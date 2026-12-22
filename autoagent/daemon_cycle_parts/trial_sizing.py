@@ -91,7 +91,7 @@ def get_redelegation_row(
 
 
 def _get_redelegation_margin(baseline: WindowCount) -> float | None:
-    """D6's: the trial's absolute primary effect, read as follow-ups per spawn."""
+    """The margin is the trial's absolute primary effect, read as follow-ups per spawn."""
     primary_rate = _get_primary_rate(baseline)
     if primary_rate is None:
         return None

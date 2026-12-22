@@ -2,14 +2,12 @@
 texts, thresholds, verdict tokens, frozen duration, the closed fingerprint scope and the refusal
 and restart reasons), the fingerprint of an installed manifest's scoped entries, the check that a
 code tree is the install its own config.toml declares, and the join, sink and overall verdicts
-with the result payload they fill. The balance and delivery criteria, which read spawn facts from hooks/, are in
-aa_criteria.py; the stages that read and write the ledger, and the engine criterion, stay in
-daemon_cycle.py.
+with the result payload they fill. The balance, delivery and engine criteria are in aa_criteria.py.
+No stage and no read or write of the ledger lives here.
 
-daemon_cycle.py re-exports every name here. Stdlib and sibling parts only, so
-it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or the
-environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
-that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global or the environment: a test's patch of `daemon_cycle.X` and a reload of
+daemon_cycle reach only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -95,7 +93,7 @@ AA = SimpleNamespace(
     SPOOL_CLOSE_COUNTS_MIGRATION="20261010000000_add_loop_event_spool_close_counts",
     UNDEFINED_COLUMN_SQLSTATE="42703",
     MINIMUM_JOIN_PERCENT=95,
-    # D2: a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
+    # a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
     BALANCE=SimpleNamespace(MINIMUM_SPAWNS=200, ALPHA=0.01),
     MINIMUM_DELIVERY_PERCENT=99,
     TOOL_USE_GUARDRAIL="tool_use",

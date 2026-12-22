@@ -1,11 +1,11 @@
 """The stderr lines of the trial, shadow, A/A, manifest-binding and graduation stages: the
 stage-area names, the WARN line every stage shares and its per-area forms, how a fault reads in
-a line, and the lines for a decided, voided, filed or unbound trial. Lines only: the stages
-that decide when to write one stay in daemon_cycle.py.
+a line, and the lines for a decided, voided, filed or unbound trial. Lines only: the caller
+decides when to write one.
 
-daemon_cycle.py re-exports every name here. Stdlib and sibling parts only,
-so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py.
 """
 
 from __future__ import annotations

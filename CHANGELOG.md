@@ -85,6 +85,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- The self-improvement daemon's log lines name the step they come from: a
+  refused or repaired diff reads `DIFF GATE` (or `normalization`), the
+  stale-diff regeneration `stale-regen` and `single-regen`, the 401 relabel
+  `auth backfill`. A filter on the old tags `F2`, `FU-3` or `P2c` needs the new
+  words.
 - An apply-only or aggregate-only dispatch of the self-improvement cycle on a
   date with no cycle records a run row, so the apply stage's health has a row
   to land on. The row reads `partial`, never `ok`: a clean apply leaves it
@@ -705,6 +710,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   key before it lands that trial's proposal, and lands only the diff, canary
   text and target the trial sealed. A call whose trial rows do not verify, or
   were sealed for another proposal, is refused (exit 29) with nothing applied.
+  The key is the one of the data root the call runs under, so this refuses rows
+  rewritten or forged without that key; it is not a boundary against a process
+  that runs as the owner and chooses the script's environment.
 - The installer's and the doctor's Python probes (can python3 build an
   environment, do the pinned packages import, which versions are installed) no
   longer read a module file or a package record from the directory they are
@@ -737,7 +745,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
   `daemon_cycle.py --aa-invalidate <A/A start id> --cause <defect>` voids every
-  held trial sized on that A/A start.
+  held trial sized on that A/A start. It cannot be undone, and that A/A's result
+  then sizes no trial: an agent and metric key that no other passed A/A covers
+  gets no proposal until you open a new A/A (`daemon_cycle.py --aa-start`) and it
+  passes.
 - The monitor answers its owner routes, reads included, only to its own page,
   and refuses cross-site and subresource reads of the API. An HTML export has
   its scripts removed and carries a no-script policy. The remote registration

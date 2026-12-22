@@ -7,11 +7,11 @@ win or a harm stop fails the A/A). No PG access, no file I/O and no clock
 read lives here; every function answers from its arguments, the AA contract and the trial engine,
 which is read through `lib_access` by attribute at call time.
 
-daemon_cycle.py re-exports every name here. Like spawn_reads.py, this imports
-from hooks/: `_outcome_signal` is stdlib-only by contract, and daemon_cycle.py puts the hooks
-directory on sys.path before it imports any part, so this imports on an install's python3 3.9 the
-same way. Imported by itself, it needs the hooks directory on sys.path. The stages that read and
-write the ledger, and the reading of the tool budget from the environment, stay in daemon_cycle.py.
+Like spawn_reads.py, this imports from hooks/: `_outcome_signal` is stdlib-only by contract, and
+daemon_cycle.py puts the hooks directory on sys.path before it imports any part, so this imports on
+an install's python3 3.9 the same way. Imported by itself, it needs the hooks directory on sys.path.
+The stages that read and write the ledger, and the reading of the tool budget from the environment,
+stay in daemon_cycle.py.
 """
 
 from __future__ import annotations

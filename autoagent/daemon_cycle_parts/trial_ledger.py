@@ -1,8 +1,8 @@
 """The live trial's reads and writes of the trial ledger: the open and held trials by agent, a
 trial's recorded looks, the open trials' pre-registration rows, the held trials sized on an
 invalidated A/A start, and the row writes (the shadow rows with the power pass count and the look
-row, the decision and the start). A read raises on a PG fault; a write says in its docstring
-whether its fault is raised, returned or one WARN line.
+row, the decision and the start). A read raises on a PG fault; a write raises it, returns it or
+gives one WARN line.
 
 daemon_cycle.py imports the names it calls from here, except the open and the held
 trials by agent: those two it reads as attributes of this module at call time

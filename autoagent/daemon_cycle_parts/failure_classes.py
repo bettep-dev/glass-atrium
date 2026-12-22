@@ -4,9 +4,9 @@ class, classify_failure_rationale. The heads: the removal and oversize-diff refu
 marker with the ceiling it records, the back-off marker, the confidence-floor hold, the supersede,
 parked-pattern and generation-closed heads, and the head of a live-trial void.
 
-daemon_cycle.py re-exports every name here. Stdlib only, so it imports on an
-install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
-of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or
+the environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
+that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ TIMEOUT_BACKOFF_RATIONALE_TEMPLATE = (
     "the next non-timeout generation. Resolve the candidate or raise the timeout."
 )
 
-# Haiku failure-class de-conflation (kill-streak root-cause fix) ------------
+# Haiku failure classes ----------------------------------------------------
 #
 # A Haiku invocation can fail two structurally distinct ways:
 #   - QUALITY reject — the model produced a genuine parsed candidate
@@ -41,13 +41,12 @@ TIMEOUT_BACKOFF_RATIONALE_TEMPLATE = (
 #     (infra non-zero exit, quota cap, local budget cap, transient overload,
 #     chronic timeout, empty/error output, mechanical supersede). No quality
 #     verdict was ever rendered → it MUST NOT advance the kill streak.
-# consecutive_reject_count historically de-conflated ONLY supersede + timeout
-# by rationale.startswith(...), so structurally-identical infra rationales
-# ('haiku non-zero exit {rc}', 'haiku quota limit detected', budget/transient)
-# silently advanced the streak → healthy patterns terminalized on infra nights.
+# An infra rationale ('haiku non-zero exit {rc}', 'haiku quota limit detected',
+# budget/transient) that advanced the streak would terminalize healthy patterns on
+# infra nights.
 # classify_failure_rationale is the SINGLE SoT mapping a persisted rationale
 # string → a failure class; the same taxonomy labels the in-cycle structured
-# failure_class (FIX #1) so the two cannot diverge.
+# failure_class so the two cannot diverge.
 FAILURE_CLASS_QUALITY = "quality"            # genuine strict/fuzzy reject → advance
 FAILURE_CLASS_SKIPPED = "skipped"            # empty / error / file-missing / generic non-zero
 FAILURE_CLASS_QUOTA = "quota-limit"          # external usage / quota ceiling
@@ -76,8 +75,7 @@ _NON_ADJUDICATION_CLASSES = frozenset(
         FAILURE_CLASS_TIMEOUT,
         FAILURE_CLASS_SUPERSEDE,
         # Auth/401 is INFRA — the kill streak must look PAST it so a credential
-        # outage never advances the reject streak (fossilizing healthy agents
-        # like dev-shell / dev-front on a credential-expired night).
+        # outage never advances the reject streak of a healthy agent.
         FAILURE_CLASS_AUTH,
         # A guarded reject judges the pattern's state, never the candidate diff.
         FAILURE_CLASS_PARKED_PATTERN,
@@ -155,15 +153,16 @@ _TRIAL_VOID_REASON = "voided live trial, never judged"
 def classify_failure_rationale(rationale: str) -> str:
     """Map a persisted proposal rationale → its failure class (the single SoT).
 
-    The de-conflation root-cause fix: consecutive_reject_count must distinguish a
-    GENUINE QUALITY reject (a strict/fuzzy candidate the review side refused) from
-    a NON-ADJUDICATION failure (infra non-zero exit, quota cap, local budget cap,
-    transient overload, chronic timeout, mechanical supersede). The persisted
-    history row carries ONLY (status, pattern_label, rationale) — parse_mode is
-    NOT a PG column — so the discriminator MUST key on the rationale text emitted
-    at the Haiku failure boundary. Anchoring on the LITERAL infra prefixes (the
-    f-string heads at the non-zero/quota/budget/transient/timeout branches +
-    _SUPERSEDE_REASON) gives one place to teach a future infra-rationale variant.
+    Only a real verdict advances the kill streak, so consecutive_reject_count must
+    distinguish a GENUINE QUALITY reject (a strict/fuzzy candidate the review side
+    refused) from a NON-ADJUDICATION failure (infra non-zero exit, quota cap,
+    local budget cap, transient overload, chronic timeout, mechanical supersede).
+    The persisted history row carries ONLY (status, pattern_label, rationale) —
+    parse_mode is NOT a PG column — so the discriminator MUST key on the rationale
+    text emitted at the Haiku failure boundary. Anchoring on the LITERAL infra
+    prefixes (the f-string heads at the non-zero/quota/budget/transient/timeout
+    branches + _SUPERSEDE_REASON) gives one place to teach a future infra-rationale
+    variant.
 
     Default-to-advance on unknown: an unrecognized rationale is treated as a
     genuine QUALITY reject (FAILURE_CLASS_QUALITY) so the kill mechanism stays
@@ -208,10 +207,8 @@ def classify_failure_rationale(rationale: str) -> str:
         return FAILURE_CLASS_TRANSIENT
     if text.startswith(_BELOW_FLOOR_REJECT_PREFIX):
         # Closed-apply terminalization (resolve_floor_terminalization) — a
-        # MECHANICAL hold while auto-apply is closed, NOT a quality verdict.
-        # It persists 'unadjudicated'
-        # ('rejected' on a pre-label schema) — no review side adjudicated it, so it MUST NOT advance
-        # the kill streak (the exact de-conflation class for a new reject variant).
+        # MECHANICAL hold while auto-apply is closed, NOT a quality verdict;
+        # stored 'unadjudicated' ('rejected' on a schema without that label).
         return FAILURE_CLASS_SKIPPED
     if text.startswith("claude CLI not found"):
         # CLI-missing is an infra/environment failure, not a quality verdict.

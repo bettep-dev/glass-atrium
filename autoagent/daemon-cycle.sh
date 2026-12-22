@@ -175,7 +175,7 @@ APPLY_SH="${SCRIPT_DIR}/daemon-apply.sh"
 # with --regression-only callers (now a no-op stub) so external references don't error.
 REGRESSION_SH="${SCRIPT_DIR}/archive/daemon-regression-deprecated-2026-05-02.sh"
 # Store-root form (same convention as CLAUDE_AUTH_ENV_LIB): hooks are consumed in
-# place from the store — ~/.claude/hooks is no longer farmed.
+# place from the store, never from ~/.claude/hooks.
 AGGREGATOR_PY="${HOME}/.glass-atrium/hooks/learning-aggregator.py"
 # The harness entry point sits at the store root, one level above this driver's own dir. Resolved
 # from SCRIPT_DIR and NOT from HOME, so a driver running out of a fixture tree reaches that tree's
@@ -363,10 +363,10 @@ run_cycle_stage() {
 run_apply_stage() {
     if [[ ! -x "${APPLY_SH}" ]]; then
         # A stage that could not run is NOT a stage that ran cleanly: the rc alone cannot tell the
-        # two apart, so the composed run status read `ok` for the mode-644 incident this branch
-        # covers. The condition travels in its own flag and reaches the operator as a distinct
-        # composed token; the rc stays 0 so an install that legitimately ships without the script
-        # is a standing warn rather than a permanently degraded exit.
+        # two apart, and a script without its execute bit would compose to `ok`. The condition
+        # travels in its own flag and reaches the operator as a distinct composed token; the rc
+        # stays 0 so an install that legitimately ships without the script is a standing warn rather
+        # than a permanently degraded exit.
         local why="not executable"
         if [[ ! -e "${APPLY_SH}" ]]; then
             why="absent"
@@ -547,11 +547,12 @@ run_pg_push_stage() {
 # --aggregate-only). Those modes never push the day's report (its nonce is not this run's), so
 # without this the day could have no core.daemon_runs row at all and the apply-health compose that
 # follows an apply-only run would match nothing. The helper's --run-row-only mode reads no report and
-# sends one ensure_daemon_run op: a row with zero patch counts, status ok and a notes line naming the
-# stage, inserted only when the date has none — a row an earlier writing run left keeps its
-# patch-generation verdict, and the compose folds apply health into that row. Never a payload, a
-# proposal or a pre-registration. Same skip rules as the push (dry run, helper absent) and the same
-# rc contract: a failed write returns non-zero for the caller to fold into PIPELINE_RC.
+# sends one ensure_daemon_run op: a row with zero patch counts, the helper's RUN_ROW_ONLY_STATUS
+# (never ok: no cycle ran) and a notes line naming the stage, inserted only when the date has none —
+# a row an earlier writing run left keeps its patch-generation verdict, and the compose folds apply
+# health into that row. Never a payload, a proposal or a pre-registration. Same skip rules as the
+# push (dry run, helper absent) and the same rc contract: a failed write returns non-zero for the
+# caller to fold into PIPELINE_RC.
 run_pg_run_row_stage() {
     local pg_push_py="${HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py" rc=0
     if [[ "${DRY_RUN}" -eq 1 || ! -f "${pg_push_py}" ]]; then
