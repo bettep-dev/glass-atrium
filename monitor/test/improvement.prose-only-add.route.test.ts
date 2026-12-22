@@ -1,4 +1,4 @@
-// T3a read half — per-target-agent prose-only-add rolling count on GET /api/improvement.
+// Read half — per-target-agent prose-only-add rolling count on GET /api/improvement.
 //
 // The +1 on a true-verdict row closes nothing on its own: a count of all proposal rows
 // satisfies it equally. The two negative controls are what discriminate them —

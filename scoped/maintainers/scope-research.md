@@ -44,8 +44,8 @@ Corpus-maintenance companion to that scope file and to `agents/glass-atrium-inte
 
 - No test reads the scope file's text.
   - The path is asserted by `scripts/test/test_agent_lifecycle_overhaul.py` (`rules["scope"] == "scoped/scope-research.md"`) and mirrored in `agent-registry.json` and `scripts/agent_lifecycle/registry_ops.py` → `SCOPE_RULE_FILES` — rename or move the file and those break.
-- `autoagent/daemon_cycle.py` → `_AGENT_SCOPE_MAP` excerpts the scope file for the daemon's rule-improvement verify prompt, keyed on the basename.
-  - Its C3 axis fails the verdict when the file reads empty, so never diet a scope file to zero bytes.
+- `autoagent/daemon_cycle_parts/verify_files.py` → `_AGENT_SCOPE_MAP` names the scope file by basename; `autoagent/daemon_cycle_parts/pre_verify_prompt.py` excerpts it into the daemon's rule-improvement verify prompt.
+  - The prompt's C3 axis fails the verdict when the file reads empty, so never diet a scope file to zero bytes.
 - `rules/glass-atrium/core-compliance-matrix.md` carries the path in inline code, which `monitor/src/server/architecture/governance-membership.ts` treats as a declared document and reports absent if the file stops existing.
 
 ## Agent body — `agents/glass-atrium-intel-researcher.md`

@@ -11,7 +11,7 @@
 #   - resolved outside the default, default POPULATED -> exactly one row, naming the census
 #   - fresh install (value = the default)           -> ZERO rows
 #   - a customization in use, default EMPTY         -> ZERO rows (the knob working as documented)
-#   AC4b a value declared EMPTY                        -> exactly one row, total unmoved
+#   - a value declared EMPTY                        -> exactly one row, total unmoved
 #   - the warning total is identical across all three shapes (kind B)
 #   - the row's identifier stem is registered kind B in the summary contract
 #   - a symlinked declaration and a symlinked default    -> ZERO rows (canonical compare)
@@ -155,7 +155,7 @@ assert_output_has() {
   assert_row_count 0
 }
 
-@test "AC4b a value declared with an empty string is reported once, total unmoved" {
+@test "a value declared with an empty string is reported once, total unmoved" {
   # ADR-6 case 5. The resolver declines it and WARNs into the nightly job's unread stderr,
   # which is the exact condition this section exists to make standing — gating the row on a
   # non-empty configured value hides the one shape the operator cannot see anywhere else.

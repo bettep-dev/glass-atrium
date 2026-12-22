@@ -733,7 +733,6 @@ INCIDENT_HEADER #   T1 envelope  — one envelope per resolved file carrying the
 INCIDENT_HEADER #   T1 fires    — take-release + net-negative delta → loud per-file WARN naming the drop count
 INCIDENT_HEADER #   T1 gate       — result=done + non-empty cid → ONE `PATCH /api/outcomes/close-by-cid?cid=…`
 INCIDENT_HEADER #   T1 the DB dual-write helper IS invoked with a well-formed envelope for the run
-INCIDENT_HEADER #   T1-T2b the three documented no-ops (the GA_SKIP_DB_SETUP opt-out, an absent migrations dir, a
 INCIDENT_HEADER #   closed block, clean tag line       ->  T1=hit  T2=hit  INLINE=miss  GUARD=n/a     tier=1
 INCIDENT_HEADER #  #25 — validity-aware LAST-preference over ALL tier-1 matches. A subagent that quotes the
 INCIDENT_HEADER # (doc#4 T9). track-outcome.sh formerly open()+json.loads'd the SUBAGENT's OWN transcript up to

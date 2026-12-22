@@ -191,7 +191,7 @@ test("the viewer's document body container declares the export shell's document 
   );
 });
 
-// ── P1a mermaid build parity ─────────────────────────────────────────────────
+// ── mermaid build parity ─────────────────────────────────────────────────
 // The config above is one file both surfaces read, but the ENGINE that reads it is not:
 // the viewer loads a repository copy of mermaid (assets/vendor/npm/mermaid@<version>/) while
 // the export injects the installed dependency's own bundle. A copy of another version makes
@@ -238,7 +238,7 @@ function getLockedMermaidVersion(): string {
 
 const viewerMermaidSrcs = getViewerScriptSrcs().filter((src) => MERMAID_VERSION_SEGMENT.test(src));
 
-test("P1a the viewer's mermaid tag names the exact version the export injects", () => {
+test("the viewer's mermaid tag names the exact version the export injects", () => {
   assert.equal(
     viewerMermaidSrcs.length,
     1,
@@ -256,13 +256,13 @@ test("P1a the viewer's mermaid tag names the exact version the export injects", 
   );
 });
 
-test("P1a the viewer's mermaid copy is the installed bundle the export injects, byte for byte", () => {
+test("the viewer's mermaid copy is the installed bundle the export injects, byte for byte", () => {
   const installed = readFileSync(resolve(MONITOR_ROOT, "node_modules", "mermaid", "dist", "mermaid.min.js"));
   const copy = readFileSync(resolve(PUBLIC_ROOT, viewerMermaidSrcs[0] ?? ""));
   assert.ok(copy.equals(installed), `${viewerMermaidSrcs[0]} differs from node_modules/mermaid/dist/mermaid.min.js — rerun npm run vendor:assets after a mermaid bump`);
 });
 
-test("P1a the installed mermaid driver is the version the lockfile resolves", () => {
+test("the installed mermaid driver is the version the lockfile resolves", () => {
   assert.equal(
     getInstalledMermaidVersion(),
     getLockedMermaidVersion(),
