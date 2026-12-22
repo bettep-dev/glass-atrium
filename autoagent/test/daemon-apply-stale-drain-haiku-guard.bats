@@ -1,6 +1,5 @@
 #!/usr/bin/env bats
-# daemon-apply.sh — coverage for two branches of the SINGLE-
-# proposal (--proposal-id) path:
+# daemon-apply.sh — coverage for two branches of the SINGLE-proposal (--proposal-id) path:
 #
 #   stale-drain — landing_zone_reject WIRES the bounded-retry stale-drain. An
 #         out_of_region single/backlog row drives mark_stale_attempt (enforce=1)
@@ -243,10 +242,6 @@ dryrun_log_path() {
   printf '%s/autoagent-applied-%s.dryrun.jsonl' "${REPORTS}" "$(date -u +%Y-%m-%d)"
 }
 
-# ---------------------------------------------------------------------------
-# stale-drain (a) — out_of_region single row WIRES stale-drain (verdict: incremented)
-# ---------------------------------------------------------------------------
-
 @test "landing_zone_reject drives mark_stale_attempt (incremented) and emits stale_drain log" {
   make_probe
   STUB_STALE_VERDICT="incremented"
@@ -266,10 +261,6 @@ dryrun_log_path() {
   grep -q 'stale_attempt_count' "${PSQL_LOG}"
 }
 
-# ---------------------------------------------------------------------------
-# stale-drain (b) — drained verdict prints the operator "drained to snoozed" WARN
-# ---------------------------------------------------------------------------
-
 @test "drained verdict emits the operator drain WARN + stale_drain_drained log" {
   make_probe
   STUB_STALE_VERDICT="drained"
@@ -280,10 +271,6 @@ dryrun_log_path() {
   # Operator-facing WARN on stderr (captured by bats in $output).
   [[ "${output}" == *"drained to snoozed"* ]]
 }
-
-# ---------------------------------------------------------------------------
-# stale-drain (b2) — H8 provenance: the terminal drain names its mover and adjudicates nothing
-# ---------------------------------------------------------------------------
 
 @test "the terminal drain stamps the drain actor and assigns no reviewed_at" {
   make_probe
@@ -320,10 +307,6 @@ dryrun_log_path() {
   }
 }
 
-# ---------------------------------------------------------------------------
-# stale-drain (c) — no_column verdict prints the migration-pending WARN (tolerant degrade)
-# ---------------------------------------------------------------------------
-
 @test "no_column verdict emits the column-absent WARN (fossil NOT drained)" {
   make_probe
   STUB_STALE_VERDICT="no_column"
@@ -333,10 +316,6 @@ dryrun_log_path() {
   grep -q '"reason":"stale_drain_no_column"' "$(applied_log_path)"
   [[ "${output}" == *"stale_attempt_count column absent"* ]]
 }
-
-# ---------------------------------------------------------------------------
-# stale-drain (d) — AUTO_REGEN gate: --auto-regen SKIPS the stale-drain (regen owns it)
-# ---------------------------------------------------------------------------
 
 @test "an --auto-regen run skips stale-drain (no mark_stale CTE, no stale_drain log)" {
   make_probe
@@ -351,10 +330,6 @@ dryrun_log_path() {
   run grep -q 'stale_attempt_count' "${PSQL_LOG}"
   [[ "${status}" -ne 0 ]]
 }
-
-# ---------------------------------------------------------------------------
-# stale-drain (e) — DRY_RUN reaches NO DB write (short-circuits before the guard)
-# ---------------------------------------------------------------------------
 
 @test "a --dry-run run short-circuits before the landing-zone guard (no mark_stale CTE)" {
   make_probe
@@ -371,10 +346,6 @@ dryrun_log_path() {
   # target this run produced — any other same-day dry-run row satisfies nothing.
   grep '"status":"dryrun"' "$(dryrun_log_path)" | grep -qF "\"target_file\":\"${AGENTS}/probe.md\""
 }
-
-# ---------------------------------------------------------------------------
-# generation gate (f) — a non-ok generation outcome is REFUSED with exit 20 (fail-closed)
-# ---------------------------------------------------------------------------
 
 @test "a non-ok or NULL generation outcome exits 20, leads with Reject, names haiku_status and the carve-out, applies nothing" {
   make_probe
@@ -401,10 +372,6 @@ dryrun_log_path() {
   done
 }
 
-# ---------------------------------------------------------------------------
-# generation gate (g) — operator carve-out admits a haiku-skipped row + prints the loud WARN
-# ---------------------------------------------------------------------------
-
 @test "AUTOAGENT_ALLOW_HAIKU_SKIP=1 admits a haiku-skipped row with a loud WARN" {
   make_probe
   STUB_STALE_VERDICT="incremented"
@@ -420,10 +387,6 @@ dryrun_log_path() {
   grep -q '"reason":"landing_zone_reject"' "$(applied_log_path)"
 }
 
-# ---------------------------------------------------------------------------
-# generation gate (h) — ok-variant (ok:retried) passes the ok-prefix check (not ='ok')
-# ---------------------------------------------------------------------------
-
 @test "ok:retried is admitted (ok-prefix check preserves the variant)" {
   make_probe
   STUB_STALE_VERDICT="incremented"
@@ -436,10 +399,6 @@ dryrun_log_path() {
   }
   grep -q '"reason":"landing_zone_reject"' "$(applied_log_path)"
 }
-
-# ---------------------------------------------------------------------------
-# generation gate (i) — SQL-shape pin: the lookup is id-only, the branch lives in the shell
-# ---------------------------------------------------------------------------
 
 @test "the single lookup selects by id only and returns status + haiku_status for the shell to branch on; an unknown id exits 19" {
   make_probe
@@ -459,7 +418,7 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# Exit split — 21 query failed · 19 not found (pinned by generation gate (i)) · 23 row unreadable · 8 terminal,
+# Exit split — 21 query failed · 19 not found (pinned by the id-only lookup test) · 23 row unreadable · 8 terminal,
 # checked in that order
 # ---------------------------------------------------------------------------
 

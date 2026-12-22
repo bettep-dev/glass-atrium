@@ -7,7 +7,7 @@
 # that window: it applies PENDING migrations after the verified file apply and before the monitor
 # restart, and it loud-fails with the named code 15 rather than skipping silently.
 #
-# Rows split into three groups, each proving something the others cannot:
+# Rows split into groups, each proving something the others cannot:
 #   - the three documented no-ops (the GA_SKIP_DB_SETUP opt-out, an absent migrations dir, a
 #     monitor whose dependencies were never installed)
 #   - the loud-fail contract (unresolvable CLI, a failing deploy) on a recording stub
@@ -15,12 +15,13 @@
 #     migration actually lands, and the only rows that can observe an unreachable server
 #   - position inside update_run: after the apply + wire step, and no rollback on failure
 #
-# NO LIVE DATABASE IS EVER CONTACTED. The real-prisma rows start their own socket-only PostgreSQL cluster and
-# create their throwaway database on it, and their monitor fixture carries a prisma.config.ts that
-# deliberately does NOT `import "dotenv/config"` — the live monitor's .env (which names the
-# production database) is therefore unreadable from the fixture, and DATABASE_URL can only come from
-# the environment this suite sets. Both rows skip when the PostgreSQL tools or a built prisma CLI are
-# unavailable, so a CI host without them stays green rather than silently weakening the contract.
+# NO LIVE DATABASE IS EVER CONTACTED. The real-prisma rows start their own socket-only PostgreSQL
+# cluster and create their throwaway database on it, and their monitor fixture carries a
+# prisma.config.ts that deliberately does NOT `import "dotenv/config"` — the live
+# monitor's .env (which names the production database) is therefore unreadable from the fixture, and
+# DATABASE_URL can only come from the environment this suite sets. Both rows skip when the PostgreSQL
+# tools or a built prisma CLI are unavailable, so a CI host without them stays green rather than
+# silently weakening the contract.
 # The backfill mode a clean deploy hands off to is always the recording stub at
 # ATRIUM_UPDATE_BACKFILL_PY, set in every driver below — no row runs the real mode.
 #

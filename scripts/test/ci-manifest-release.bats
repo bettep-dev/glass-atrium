@@ -376,22 +376,23 @@ STUB
 
 @test "the documented checked install reaches the installer only through a passing verify of the same release" {
   local block="${WORK}/block.sh" dir="${WORK}/download" published="9.8.7"
-  local row name version verify_rc want ran
+  local row name version_line verify_rc want ran
   get_checked_install_block >"${block}"
   [[ -s "${block}" ]] || { echo "SECURITY.md: no code block runs a downloaded install.sh"; return 1; }
   # an interactive shell skips a line it cannot parse and runs the next one
   bash -n "${block}" || { echo "the block as printed does not parse"; return 1; }
   write_checked_install_stubs
   local -a table=(
-    "a passing verify|${published}|0|1"
-    "a failing verify|${published}|1|0"
-    "a version left as printed, beside an older install.sh||0|0"
+    "a passing verify|version=${published}|0|1"
+    "a failing verify|version=${published}|1|0"
+    # sed puts the matched line back for an &
+    "a version left as printed, beside an older install.sh|&|0|0"
   )
   mkdir -p "${dir}"
   for row in "${table[@]}"; do
-    IFS='|' read -r name version verify_rc want <<<"${row}"
+    IFS='|' read -r name version_line verify_rc want <<<"${row}"
     printf 'echo INSTALLER-RAN\n' >"${dir}/install.sh"
-    sed "s/^version=.*/version=${version:-$(sed -n 's/^version=//p' "${block}")}/" "${block}" >"${WORK}/pasted.sh"
+    sed "s/^version=.*/${version_line}/" "${block}" >"${WORK}/pasted.sh"
     ran="$(cd -- "${dir}" && PATH="${WORK}/bin:${PATH}" PUBLISHED="${published}" GH_VERIFY_RC="${verify_rc}" \
       bash "${WORK}/pasted.sh" 2>&1 | grep -cx INSTALLER-RAN)" || true
     [[ "${ran}" -eq "${want}" ]] || { echo "${name}: the installer ran ${ran} time(s), want ${want}"; return 1; }

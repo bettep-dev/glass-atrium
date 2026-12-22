@@ -960,11 +960,9 @@ t6_build_jqless_toolbin() {
 }
 
 # === Tier-C negative guard ====================================================
-# The domain-data-separation seam moved the Tier-A daemon reports to
-# ${GA_DATA_ROOT:-~/.glass-atrium}/data, but spine_baseline_dir (Tier C) must
-# STILL default under ~/.claude — the updater consumes its own baseline during
-# the very update that would relocate it, so it is deliberately left behind. This
-# is a regression guard: it PASSES both before and after the seam conversion.
+# spine_baseline_dir (Tier C) defaults under ~/.claude, outside the GA_DATA_ROOT
+# seam that places the Tier-A daemon reports — the updater consumes its own
+# baseline during the very update that would relocate it.
 
 @test "Tier-C guard: spine_baseline_dir with no override STILL resolves ~/.claude/data/update" {
   # setup() exports ATRIUM_UPDATE_STATE_DIR; strip it AND GA_DATA_ROOT so the bare

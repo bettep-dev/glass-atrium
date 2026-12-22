@@ -15,11 +15,11 @@
 #   7. Emit per-finding lines plus a summary carrying the five counts and the bodies scanned
 #
 # Method of the two advisory counts — neither ever changes the exit status, `--strict` included:
-#   - An ID is `[A-Z]+-?[0-9]+(-[0-9]+)?[a-z]?` or `#[0-9]+`, bounded by a non-word character or line
-#     edge on both sides — the shapes scoped/shared-testing.md → ID ban names (`AC-…`, `T19`, `P0-2`,
-#     `#14`). The optional hyphen admits `AC-4`, the optional last letter a sub-item (`AC4b`). In lower
-#     case only the tag words of LOWER_TAG_WORDS count (`item4`): a general lower-case pattern matches
-#     mostly names of real things (`python3`, `sha256`, `base64`, `h1`).
+#   - An ID is a RE_ID_TAG token, bounded by a non-word character or line edge on both sides — the
+#     shapes scoped/shared-testing.md → ID ban names (`AC-…`, `T19`, `P0-2`, `#14`). The optional
+#     hyphen admits `AC-4`, the optional last letter a sub-item (`AC4b`). In lower case only
+#     the tag words of LOWER_TAG_WORDS count (`item4`): a general lower-case pattern matches mostly
+#     names of real things (`python3`, `sha256`, `base64`, `h1`).
 #   - External-name skip: a token that is the name of something outside this repository — a
 #     standard, an algorithm, a vulnerability, a tool's rule code — is no ID, in a title or a header.
 #     RE_EXTERNAL_NAME lists the accepted shapes whole (`UTF-8`, `SHA-256`, `ISO-8601`, `PEP-668`,
