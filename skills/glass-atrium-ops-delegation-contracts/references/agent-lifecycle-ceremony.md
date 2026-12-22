@@ -19,6 +19,7 @@
 5. **Commit via direct Bash CLI** — `python3 -m agent_lifecycle add <name> --scope DEV --origin user --domains "…" --gate-q1 <v> --gate-q2 <v> --body-file <path>`.
    - It writes the registry entry `~/.glass-atrium/agent-registry.json` and the body `~/.glass-atrium/agents/<name>.md`, then symlinks the body into the `~/.claude/agents/` farm — the only write Harness Path Protection covers.
 6. **Reconcile (MANDATORY post-commit gate)** — run skill `glass-atrium-ops-reconcile-inject` (`python3 -m agent_lifecycle sync-inject`) to fill the tracked roster arrays.
+   - Until it runs, the new agent receives no BUDGET-DEV sizing block and escapes the `style_ref` omission flag.
    - `orphan-scan --mode reconcile` is not this step: it writes nothing and only lists failed-rollback recovery markers.
    - **Reconcile leaves the manual-curated rosters untouched** (`BUDGET_ANALYSIS_AGENTS`, `WIKI_UNTRUSTED_AGENTS`): an agent that belongs in one is added by hand, or it silently receives no such block.
      - Curation: `core-compliance-matrix.md` → `### Injected Blocks (SubagentStart allowlist)`.

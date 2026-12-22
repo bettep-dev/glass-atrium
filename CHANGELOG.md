@@ -114,6 +114,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   A hook started by itself parses as before, and dispatch stays off by default:
   on a Linux host it is faster for calls with six or more hooks and slower for
   calls with one to four. `scripts/bench-hook-parses.sh` lists both wirings.
+- The orchestrator's completion-signal rules name the two counts a workflow
+  notice carries, of failed agents and of agents with an empty result. A run
+  that lost agents still reads `completed`, so the orchestrator reads both
+  counts first and, when either is above zero, finds the lost agent in the
+  run's `journal.jsonl`; a lost review or security stage follows the existing
+  missing-verdict rule.
 - A spawned agent receives its scope rules by reference by default: about
   23,000 UTF-16 units for an implementation agent in place of about 80,000,
   with each rule file's standing duties in print and the rest listed. It
