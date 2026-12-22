@@ -370,6 +370,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   refuses the row. The apply's path pin and the landing-zone check's scratch
   run ask the same code whether git reads the diff as an edit of the target
   alone, and a pin that cannot run refuses the row as well.
+- `wiki-query.sh` finds a word of one or two characters in a query that holds a
+  non-English letter, such as a two-syllable Korean word. Alone such a word
+  matched nothing, and beside a longer word it was dropped without a message,
+  so the answer looked like a match for both. It is now matched as a literal
+  piece of the title, tags or text and narrows the result; a word that no
+  search table can match is named on a last `[wiki-query] note:` line.
 - The self-improvement apply stage runs under the interpreter the cycle that
   starts it runs under. With `AUTOAGENT_PYTHON_BIN` set, the cycle used that
   interpreter and the apply stage a different one; both now ask one resolver
