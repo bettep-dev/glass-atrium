@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma, QueueItem } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
-import { type HostListing, type HostListings, type HostStateProvider, getWaitVerdict, isAtPrompt } from "./host-state.js";
+import { type HostListing, type HostListings, type HostStateProvider, LISTING_LIMIT, getWaitVerdict, isAtPrompt } from "./host-state.js";
 import { type PromptItemReport, putPromptItem, withdrawPromptItems } from "./items.js";
 import { storedCallsSchema } from "./owner-views.js";
 import { getNewestAt, permissionPrompts } from "./permission-prompts.js";
@@ -154,7 +154,8 @@ function toItemReport(reportId: string, item: PromptItemRow): PromptItemReport {
   };
 }
 
-function getEntryVerdict({ report, item }: PromptEntry, listing: HostListing, items: PromptReading["items"]): ReturnType<typeof getWaitVerdict> {
+function getEntryVerdict(entry: PromptEntry, listing: HostListing, items: PromptReading["items"]): ReturnType<typeof getWaitVerdict> {
+  const { report, item } = entry;
   const isShownNow = isAtPrompt(listing, report.sessionId) && !hasNamedPrompt(report.sessionId, items);
   return getWaitVerdict(listing, {
     sessionId: report.sessionId,
@@ -162,7 +163,17 @@ function getEntryVerdict({ report, item }: PromptEntry, listing: HostListing, it
     tools: report.calls.map((call) => call.tool),
     newestCallAt: getNewestAt(report),
     wasListed: isShownNow || (item !== null && item.promptConfirmedAt !== null),
+    isAlone: isWaitingAlone(entry, items),
   });
+}
+
+function isWaitingAlone({ report, item }: PromptEntry, items: PromptReading["items"]): boolean {
+  const held = permissionPrompts.findAll();
+  const openItems = [...items.values()].filter((other) => other.status === "open").map((other) => ({ id: other.promptReportId, sessionId: other.sessionId }));
+  if ([...held, ...openItems].some((other) => other.sessionId === report.sessionId && other.id !== report.id)) return false;
+  const sharedAt = held.find((own) => own.id === report.id)?.sharedAt ?? null;
+  const listedAt = item?.promptConfirmedAt ?? null;
+  return sharedAt === null || (listedAt !== null && listedAt.getTime() - sharedAt.getTime() >= LISTING_LIMIT.LAG_MS);
 }
 
 // The host answers per session → with a call reported, its prompt explains the wait and proves nothing of a prompt without one

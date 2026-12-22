@@ -80,6 +80,8 @@ export interface PromptWait {
   readonly newestCallAt: Date;
   /** An earlier listing already showed this wait. */
   readonly wasListed: boolean;
+  /** No other agent of the session waits, and none did since a listing last showed this wait → the only case an end was measured in. */
+  readonly isAlone: boolean;
 }
 
 /**
@@ -145,7 +147,7 @@ export function getWaitVerdict(listing: HostListing, wait: PromptWait): WaitVerd
   if (listing.verdict !== "read" || session === undefined || !isListedKind(session, wait)) return "unconfirmed";
   if (isAtPrompt(listing, wait.sessionId)) return "waiting";
   const isCurrent = listing.startedAt.getTime() - wait.newestCallAt.getTime() >= LISTING_LIMIT.LAG_MS;
-  return isCurrent && session.status !== null && OVER_STATUSES.has(session.status) ? "over" : "unconfirmed";
+  return wait.isAlone && isCurrent && session.status !== null && OVER_STATUSES.has(session.status) ? "over" : "unconfirmed";
 }
 
 /** The listing itself names a prompt open in the session, whichever agent opened it. */

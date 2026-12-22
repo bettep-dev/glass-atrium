@@ -62,6 +62,8 @@ export interface PromptReport {
   /** Oldest first; some may already be answered, as no event names an answered call. Empty → a notice: tool and agent unknown. */
   readonly calls: readonly PromptCall[];
   readonly openedAt: Date;
+  /** When another agent of the session last began or ended a wait beside this one; null → it always waited alone. */
+  readonly sharedAt: Date | null;
 }
 
 export interface OpenedPrompt {
@@ -131,6 +133,7 @@ export class PermissionPromptRepository {
   deleteAgent(sessionId: string, agentId: string | null): string | null {
     const report = this.findByAgent(sessionId, agentId);
     if (report === null) return null;
+    this.putSharedAt(sessionId);
     this.reports.delete(report.id);
     return report.id;
   }
@@ -157,8 +160,16 @@ export class PermissionPromptRepository {
     else this.reports.delete(previous.id);
     const agent = input.agent === null ? null : { id: input.agent.id, type: getDisplayText(input.agent.type, PROMPT_LIMIT.NAME_LENGTH) };
     const id = randomUUID();
-    this.reports.set(id, { id, sessionId, agent, promptId, calls, openedAt });
+    this.reports.set(id, { id, sessionId, agent, promptId, calls, openedAt, sharedAt: null });
+    this.putSharedAt(sessionId);
     return { id, replacedId: previous?.id ?? null };
+  }
+
+  private putSharedAt(sessionId: string): void {
+    const held = this.findBySession(sessionId);
+    if (held.length < 2) return;
+    const sharedAt = this.now();
+    for (const report of held) this.reports.set(report.id, { ...report, sharedAt });
   }
 
   private putCall(report: PromptReport, call: PromptCall): OpenedPrompt {

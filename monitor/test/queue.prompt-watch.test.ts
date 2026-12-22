@@ -348,6 +348,29 @@ describe("a wait that ended", () => {
     assert.deepEqual([item?.status, item?.withdrawReason, findReportIds(sessionId)], ["withdrawn", "prompt_closed", []]);
   });
 
+  describe("by the listing, but with two agents waiting: it ends neither, the store's reports held or lost to a restart", () => {
+    for (const isRestarted of [false, true]) {
+      test(isRestarted ? "after a restart" : "while the store holds them", async () => {
+        const sessionId = await raise([null, SUBAGENT]);
+        if (isRestarted) resetStore(sessionId);
+        await runPass([sessionId], { rows: [idle(sessionId)] });
+        assert.deepEqual(await getOutline(sessionId), ["open main", `open ${SUBAGENT.id}`]);
+      });
+    }
+  });
+
+  test("by the listing, for the agent left after another's end: only once a listing showed it waiting alone", async () => {
+    const sessionId = await raise([null, SUBAGENT]);
+    await postEnd(sessionId, SUBAGENT.id);
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+    const unproven = await getOutline(sessionId);
+    // a listing read inside the host's own lag may still show the ended agent's wait
+    await delay(LISTING_LIMIT.LAG_MS);
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+    assert.deepEqual([unproven, await getOutline(sessionId)], [["open main", `withdrawn ${SUBAGENT.id}`], ["withdrawn main", `withdrawn ${SUBAGENT.id}`]]);
+  });
+
   describe("by its agent's end event: that agent's item closes at once and no other, the store's report held or lost to a restart", () => {
     for (const isRestarted of [false, true]) {
       test(isRestarted ? "after a restart" : "while the store holds it", async () => {

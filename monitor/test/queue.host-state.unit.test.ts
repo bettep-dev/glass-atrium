@@ -208,7 +208,7 @@ describe("what a listing says of one waiting agent", () => {
     startedAt: readAt,
     sessions: new Map([[SESSION.job, { kind, status, waitingFor }]]),
   });
-  const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, wasListed: false, ...overrides });
+  const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, wasListed: false, isAlone: true, ...overrides });
 
   // the kinds whose begin and end the host was measured to list
   const confirmed: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
@@ -248,6 +248,11 @@ describe("what a listing says of one waiting agent", () => {
       assert.deepEqual(verdicts, ["unconfirmed", "unconfirmed", "unconfirmed"]);
     });
   }
+
+  test("an agent that waits beside another is confirmed by a waiting session and ended by none", () => {
+    const verdicts = ["waiting", "busy", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), buildWait({ isAlone: false })));
+    assert.deepEqual(verdicts, ["waiting", "unconfirmed", "unconfirmed"]);
+  });
 
   test("a prompt known from the listing alone ends when the listing stops showing it", () => {
     const wait = buildWait({ tools: [], wasListed: true });
