@@ -155,7 +155,6 @@ ID_TITLE @test AC3 unrecognized: tool_input is null → state=unrecognized
 ID_TITLE @test AC3 unrecognized: tool_input key absent → state=unrecognized
 ID_TITLE @test AC3: a MARKERLOST row records the omitted marker without inflating the DROP numerator
 ID_TITLE @test AC3: a failing doctor leaves the apply stage's composed outcome unchanged
-ID_TITLE @test AC3: a preflight-aborting cycle writes the abort row and NO post-gate row
 ID_TITLE @test AC3: a truncating hasher persists nothing, never the partial digest
 ID_TITLE @test AC3: an absent sink and counter yield rate 0, not missing data
 ID_TITLE @test AC3: the compose write is the LAST daemon_runs write of the dispatch
@@ -168,7 +167,6 @@ ID_TITLE @test AC4 an absent Scope Legend section fails open with an advisory no
 ID_TITLE @test AC4 an absent matrix in --roster-check is named absent, not merely unreadable
 ID_TITLE @test AC4 an unreadable registry path fails open with an advisory note
 ID_TITLE @test AC4 fail-open: python3 absent → state=empty (today's silent allow), NOT unrecognized
-ID_TITLE @test AC4: a --proposal-id run with one eligible row writes the per-patch row only, no heartbeat
 ID_TITLE @test AC4: a clean doctor verdict is recorded and raises no failure
 ID_TITLE @test AC4: a mode that never ran the apply stage writes no apply health
 ID_TITLE @test AC4: an unreadable target → empty digest, loud stderr, apply-safe status 0
@@ -181,7 +179,6 @@ ID_TITLE @test AC5: a helper/DB failure degrades the cycle instead of crashing i
 ID_TITLE @test AC5: a non-zero doctor degrades the cycle's aggregate without aborting the run
 ID_TITLE @test AC5: a present digest tool records a digest field
 ID_TITLE @test AC5: an absent digest tool writes the manifest line without a digest field
-ID_TITLE @test AC5: the heartbeat row's status literal is inside the set §14's producer pin fixes
 ID_TITLE @test AC5: the model id resolves through the shared helper; a missing lib is empty and loud
 ID_TITLE @test AC6 a Layer B fault survives a clean Layer C at the Layer-A-OK exit point
 ID_TITLE @test AC6 a Layer B fault survives a clean Layer C at the drift-report exit point
@@ -195,7 +192,6 @@ ID_TITLE @test AC6'(iv): upstream form, 2 impl spawns vs 1 sizing entry — slot
 ID_TITLE @test AC6'(v-fires): the same script with 1 sizing entry — slots=2, size-map fires, verdict unchanged
 ID_TITLE @test AC6'(v-silent): 1 computed type + 1 literal impl spawn, 2 sizing entries — slots=2, silent
 ID_TITLE @test AC6: a DB lacking the composed enum label skips the write and names the migration
-ID_TITLE @test AC6: a cycle that CLEARED the gate writes gate=cleared on the heartbeat row
 ID_TITLE @test AC6: an absent or non-executable doctor entry point skips loudly and keeps the cycle clean
 ID_TITLE @test AC6: both values arrive as psql -v bindings on a heredoc that stays quoted
 ID_TITLE @test AC7 Layer A still reports declared-missing and undeclared-present
@@ -208,7 +204,6 @@ ID_TITLE @test AC7 the prompt the model receives carries the untrusted-data clau
 ID_TITLE @test AC7(negative): simple-task alongside 3 implementation slots records no such tag
 ID_TITLE @test AC7(positive): simple-task alongside 4 implementation slots records entry-cardinality
 ID_TITLE @test AC7: a DB carrying the enum label still composes the apply health
-ID_TITLE @test AC7: a cycle that SKIPPED the gate via the operator override writes gate=skipped
 ID_TITLE @test AC7: an absent or empty report keeps a clean cycle clean and names the miss
 ID_TITLE @test AC7: coverage distinguishes a spawn that kept a block from one that shed it
 ID_TITLE @test AC7: the reader reads an absent sink as zero records, not missing data
@@ -221,7 +216,6 @@ ID_TITLE @test AC8: a failing doctor still degrades the cycle when the verdict c
 ID_TITLE @test AC8: a script satisfying the entry-cardinality condition still exits 0
 ID_TITLE @test AC8: a sentinel WITHOUT the run nonce survives as body bytes
 ID_TITLE @test AC8: manifest_block_kept case arms equal the MANIFEST_BLOCK_LABELS roster
-ID_TITLE @test AC8: the gate field is additive — the pinned status-literal set is untouched
 ID_TITLE @test AC9: an apply script with its executable bit cleared composes apply_unavailable
 ID_TITLE @test C0 setup_suite discovery sentinel is exported
 ID_TITLE @test C1 same (record_ts,agent,task_type) collides → 1 survivor (last writer), sequence gapped
@@ -773,7 +767,6 @@ INCIDENT_HEADER # code-based-grader-files-evidence.bats — T1c fail-at-HEAD cov
 INCIDENT_HEADER # daemon-apply test-suite PREFLIGHT suite (T1a root presence + T22 green-suite
 INCIDENT_HEADER # daemon-apply-marker-preservation.bats — S2 acceptance spec for clauded-docs/762.
 INCIDENT_HEADER # daemon-apply-preservation-verify.bats — T1c fail-at-HEAD coverage for T20
-INCIDENT_HEADER # daemon-apply.sh ZERO-ELIGIBLE post-gate row suite (T3-1) — pins the heartbeat row a cycle with
 INCIDENT_HEADER # daemon-apply.sh apply-time LANDING-ZONE guard suite (git-FREE, P1-T4) — pins
 INCIDENT_HEADER # daemon-apply.sh apply-time provenance suite (T130) — pins the two record-only values the status
 INCIDENT_HEADER # daemon-cycle-apply-status.bats — pins the composed apply-health write (T-B4) in the CYCLE DRIVER.

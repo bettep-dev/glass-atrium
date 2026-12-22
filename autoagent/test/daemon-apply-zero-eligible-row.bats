@@ -359,9 +359,9 @@ print(json.dumps({"patches": rows}))
   done
 }
 
-# ── AC3 — an aborting cycle never supersedes its own abort ─────────────────────────────────────
+# ── an aborting cycle never supersedes its own abort ─────────────────────────────────────
 
-@test "AC3: a preflight-aborting cycle writes the abort row and NO post-gate row" {
+@test "a preflight-aborting cycle writes the abort row and NO post-gate row" {
   # A sandbox copy WITHOUT the four test roots drives the real preflight into its abort (precedent:
   # test/doctor-apply-abort-rows.bats emit_abort_row) — the sentinel is dropped so the gate runs.
   local sandbox="${WORK}/real"
@@ -393,9 +393,9 @@ print(json.dumps({"patches": rows}))
   }
 }
 
-# ── AC4 — the normal path is untouched (no double counting) ────────────────────────────────────
+# ── the normal path is untouched (no double counting) ────────────────────────────────────
 
-@test "AC4: a --proposal-id run with one eligible row writes the per-patch row only, no heartbeat" {
+@test "a --proposal-id run with one eligible row writes the per-patch row only, no heartbeat" {
   write_probe
   # the machine actor's single apply is graduation's call: it names the stored diff and its trial
   set_graduation_expectation "$(probe_diff | base64 | tr -d '\n')"
@@ -419,9 +419,9 @@ print(json.dumps({"patches": rows}))
   }
 }
 
-# ── AC5 — the literal stays inside the already-pinned producer set ─────────────────────────────
+# ── the literal stays inside the already-pinned producer set ─────────────────────────────
 
-@test "AC5: the heartbeat row's status literal is inside the set §14's producer pin fixes" {
+@test "the heartbeat row's status literal is inside the set §14's producer pin fixes" {
   [[ -f "${ABORT_PIN_SUITE}" ]] || skip "abort-rows pin suite not found: ${ABORT_PIN_SUITE}"
   # Read the EXPECTED set out of the pin suite rather than restating it here: a second hand-copied
   # copy of that string is exactly the drift the pin exists to prevent.
@@ -446,13 +446,11 @@ print(json.dumps({"patches": rows}))
   }
 }
 
-# ── AC6/AC7 — the row states WHICH of the two things the preflight gate did ────────────────────
+# ── the row states WHICH of the two things the preflight gate did ────────────────────
 #
-# The row's own comment used to claim it was proof the cycle CLEARED the gate. That is false on the
-# operator-override hatch: the gate was skipped, nothing was verified, and doctor §14 read the row as
-# a recovery and silently cleared a real abort. A FIELD rather than a new status literal, because a
-# new literal reddens the AC5 pin under the preflight test root — tripping a fatal preflight and
-# writing the very abort row this row exists to supersede.
+# The row alone is no proof that the cycle CLEARED the gate: on the operator-override hatch the gate is
+# skipped and nothing is verified, and doctor §14 must not read that row as a recovery that clears a
+# real abort. A FIELD rather than a new status literal: LITERAL CHOICE in the header.
 
 # run_apply_gate — the same fixture cycle WITHOUT the re-entry sentinel, so the gate genuinely runs.
 # A stub runner exits 0 in place of the full suite (this suite exercises the emit, not the suite), and
@@ -473,7 +471,7 @@ run_apply_gate() {
     bash "${REAL_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
 }
 
-@test "AC6: a cycle that CLEARED the gate writes gate=cleared on the heartbeat row" {
+@test "a cycle that CLEARED the gate writes gate=cleared on the heartbeat row" {
   run_apply_gate
   [[ "${status}" -eq 0 ]] || {
     dump_log
@@ -485,7 +483,7 @@ run_apply_gate() {
   }
 }
 
-@test "AC7: a cycle that SKIPPED the gate via the operator override writes gate=skipped" {
+@test "a cycle that SKIPPED the gate via the operator override writes gate=skipped" {
   run env PATH="${MIRROR}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     AUTOAGENT_ALLOW_UNVERIFIED=1 \
     bash "${REAL_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
@@ -499,9 +497,10 @@ run_apply_gate() {
   }
 }
 
-@test "AC8: the gate field is additive — the pinned status-literal set is untouched" {
-  # The guard that keeps AC6/AC7 cheap: the status-literal-set row of doctor-apply-abort-rows.bats
-  # extracts `"status":"<lit>"` occurrences from this producer, so a new FIELD leaves it intact.
+@test "the gate field is additive — the pinned status-literal set is untouched" {
+  # What keeps the two gate-field rows above cheap: the status-literal-set row of
+  # doctor-apply-abort-rows.bats extracts `"status":"<lit>"` occurrences from this producer, so a
+  # new FIELD leaves it intact.
   # Asserted here against the producer source, so a later drift toward a dedicated literal fails on
   # the row that introduces it rather than three suites away.
   [[ "$(grep -c '"gate":"' "${REAL_SCRIPT}")" -ge 1 ]] || {
