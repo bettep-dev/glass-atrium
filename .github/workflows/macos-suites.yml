@@ -4,6 +4,7 @@
 # A failing suite turns this run red. The check is not required by branch protection and is no
 # part of ci-pass, so it blocks no merge. rerun-unassigned-jobs.yml listens to ci alone → a run
 # here that no runner took is re-run by hand.
+# Its cost: it waits for none of ci.yml's fast gates → it takes a macOS runner even when lint fails.
 #
 # One runner for all roots, not a matrix: macOS runners have a low concurrency limit, and
 # ci.yml's required macOS leg (test-install) waits in the same queue.

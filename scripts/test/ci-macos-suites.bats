@@ -47,11 +47,11 @@ _get_top_block() {
   ' "$1"
 }
 
-# `<event> <branches>` per trigger of the workflow <file>.
-_get_trigger_branches() {
+# Every event the workflow <file> starts on, each followed by its own keys but `paths:`.
+_get_triggers() {
   local triggers
   triggers="$(_get_top_block "$1" '"on"')"
-  awk '/^  [a-z_]+:$/ { event = $1 } /^    branches:/ { sub(/^ */, ""); print event, $0 }' <<<"${triggers}"
+  awk '/^  [^ ]/ || (/^    [^ ]/ && !/^    paths:/)' <<<"${triggers}"
 }
 
 # The tracked files the ci.yml detect-changes filters <key>... claim together, in byte order.
@@ -275,8 +275,8 @@ ROWS
 
 @test "macOS suites: it starts on ci.yml's events and branches, for every change but a monitor-only one" {
   local triggers want_triggers all suites monitor monitor_only want got missing extra
-  triggers="$(_get_trigger_branches "${MACOS_YML}")"
-  want_triggers="$(_get_trigger_branches "${CI_YML}")"
+  triggers="$(_get_triggers "${MACOS_YML}")"
+  want_triggers="$(_get_triggers "${CI_YML}")"
   [[ "${want_triggers}" == *push:*pull_request:* && "${triggers}" == "${want_triggers}" ]] || {
     printf 'triggers of macos-suites.yml:\n%s\nof ci.yml:\n%s\n' "${triggers}" "${want_triggers}"
     return 1
