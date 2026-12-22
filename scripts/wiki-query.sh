@@ -276,7 +276,9 @@ def run() -> int:
             if TYPE_:
                 sql += " AND n.type = ?"
                 params.append(TYPE_)
-            sql += f" ORDER BY score DESC, n.mtime DESC LIMIT {TOPK}"
+            # A plain listing has one constant score: ordering by it would bypass the mtime index.
+            order = "score DESC, n.mtime DESC" if substring else "n.mtime DESC"
+            sql += f" ORDER BY {order} LIMIT {TOPK}"
             rows = [
                 (type_, title, path, substring_snippet(content, substring), score)
                 for type_, title, path, content, score in conn.execute(sql, params)
