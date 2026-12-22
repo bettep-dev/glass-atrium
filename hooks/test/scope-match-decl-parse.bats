@@ -170,8 +170,8 @@ hooks/x.sh' \
 }
 
 # --- a value with no path list -----------------------------------------------------------------
-# Prose or shorthand in files= used to be split into words and each word compared as if it were a
-# path, so every authored file read as excess. A value with no path-shaped entry is no list.
+# A value with no path-shaped entry is no list: comparing against its words would accuse authored
+# files that are in scope.
 
 @test "a prose or shorthand files= value yields NO entries (callers skip, never compare against words)" {
   assert_entries '[SCOPE] files=the file list of the plan · deliverable=fix · out=none' '' \
