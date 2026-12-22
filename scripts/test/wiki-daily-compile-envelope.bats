@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
-# wiki-envelope.sh unit suite — pins the nonce-sentinel envelope contract that
-# replaces the model's Write tool on the nightly compile path (plan F1, pins §a
-# + D2). What is pinned here: the structural-violation set aborts with 5 and the
+# wiki-envelope.sh unit suite — pins the nonce-sentinel envelope contract of the
+# nightly compile path, where the model returns note bodies and the shell writes
+# them. What is pinned here: the structural-violation set aborts with 5 and the
 # oversize set with 6, benign incompleteness degrades to a partial capture rather
-# than an abort, a sentinel that does not carry the run nonce stays body bytes
-# (AC8/P10), and no envelope content can name a path the shell will write.
+# than an abort, a sentinel that does not carry the run nonce stays body bytes,
+# and no envelope content can name a path the shell will write.
 # Hermetic: fixtures live under mktemp WORK; the lib is sourced read-only in a
-# fresh strict-mode shell, which also pins the sourced-lib exit discipline (A7).
+# fresh strict-mode shell, which also pins the sourced-lib exit discipline.
 
 bats_require_minimum_version 1.5.0
 
@@ -156,7 +156,7 @@ body of one" ]
   [ "${status}" -eq 5 ]
   [[ "${output}" == *"violation=done-count-mismatch"* ]] || return 1
   # A section closed before the violating terminator stays STAGED in the run dir:
-  # pin A6 puts the "zero notes written" guarantee in the caller's ordering (it
+  # the "zero notes written" guarantee is in the caller's ordering (it
   # writes NOTES_DIR only on rc 0), never in a cleanup step here.
   [ -f "${RUN_DIR}/body.1" ]
   run bash -c 'ls -1 "$1"' _ "${RUN_DIR}"

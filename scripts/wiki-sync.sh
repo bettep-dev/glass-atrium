@@ -52,7 +52,7 @@ readonly MASTER_INDEX="${WIKI_ROOT}/index/master-index.md"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd -P)"
 readonly SCRIPT_DIR
 # Prefer the sibling helper; fall back to the store copy (scripts/ is consumed
-# in place from ~/.glass-atrium — the ~/.claude/scripts farm is gone).
+# in place from ~/.glass-atrium).
 if [[ -x "${SCRIPT_DIR}/wiki-lock.sh" ]]; then
   readonly LOCK_HELPER="${SCRIPT_DIR}/wiki-lock.sh"
 else
