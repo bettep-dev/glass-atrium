@@ -22,9 +22,9 @@ type Asker = "main" | "teammate" | "subagent" | "unknown";
 type Dialog = "permission" | "question" | "plan";
 
 /**
- * The prompt kinds the listing was measured to show from begin to end. A kind outside them, or a tool outside
- * DIALOG_BY_TOOL, is never confirmed or ended by the listing; a new measurement adds a row to one of the two and nothing else.
- * No subagent row for a background session: a report cannot tell a foreground subagent from a background one, and there only the latter was measured.
+ * The prompt kinds whose wait the listing was measured to show; only the main agent's it also ends (`getWaitVerdict`).
+ * A kind outside them, or a tool outside DIALOG_BY_TOOL, is never confirmed or ended by the listing.
+ * No subagent or teammate row for a background session: a report never says whether its agent runs in the background, and that one's open dialog was not measured there.
  */
 const LISTED_KINDS: ReadonlyArray<{ session: string; asker: Asker; dialog: Dialog }> = [
   { session: "interactive", asker: "main", dialog: "permission" },
@@ -35,7 +35,6 @@ const LISTED_KINDS: ReadonlyArray<{ session: string; asker: Asker; dialog: Dialo
   { session: "background", asker: "main", dialog: "permission" },
   { session: "background", asker: "main", dialog: "question" },
   { session: "background", asker: "main", dialog: "plan" },
-  { session: "background", asker: "teammate", dialog: "permission" },
 ];
 /** Which dialog each measured tool opens; a tool absent here opens one nobody measured. */
 export const DIALOG_BY_TOOL: ReadonlyMap<string, Dialog> = new Map([
@@ -143,12 +142,17 @@ export async function readHostListing(claudePath: string | null, configDir: stri
   return sessions === null ? { verdict: "unreadable" } : { verdict: "read", startedAt, sessions };
 }
 
+/**
+ * An agent's wait is confirmed, never ended: its dialog may open only after the permission hook returned, and until then
+ * the host lists the session at work → the end comes from the agent's own next event or the session's end.
+ */
 export function getWaitVerdict(listing: HostListing, wait: PromptWait): WaitVerdict {
   const session = listing.verdict === "read" ? listing.sessions.get(wait.sessionId) : undefined;
   if (listing.verdict !== "read" || session === undefined || !isListedKind(session, wait)) return "unconfirmed";
   if (isAtPrompt(listing, wait.sessionId)) return "waiting";
   const isCurrent = listing.startedAt.getTime() - wait.newestCallAt.getTime() >= LISTING_LIMIT.LAG_MS;
-  return wait.isAlone && isCurrent && session.status !== null && OVER_STATUSES.has(session.status) ? "over" : "unconfirmed";
+  const canEnd = wait.agentId === null && wait.isAlone && isCurrent;
+  return canEnd && session.status !== null && OVER_STATUSES.has(session.status) ? "over" : "unconfirmed";
 }
 
 /** The listing itself names a prompt open in the session, whichever agent opened it. */
