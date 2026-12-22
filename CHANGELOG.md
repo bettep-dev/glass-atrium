@@ -381,7 +381,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   registered type when the spawn's sidecar file is already written at its
   start: it gets its turn-budget meter, its scope rules and a trial arm, and
   its tool-use overages are stored under the registered type instead of the
-  teammate's name. A spawn whose type is not yet known at start keeps the old
+  teammate's name. The sidecar is found in a session started with
+  `CLAUDE_CONFIG_DIR` pointing at another config directory too. A spawn whose type is not yet known at start keeps the old
   delivery and is counted as `UNRESOLVED` in `logs/spawn-type.diag.log`.
 - The scope-drift advisory no longer picks a list when a plan carries more
   than one Target Files list: an HTML plan with two sections of the id (the

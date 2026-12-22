@@ -9,8 +9,9 @@
 # the same owner is covered by track-outcome-agent-identity.bats; the owner's own rows are in
 # test_spawn_type.py.
 #
-# Isolation: HOME and GA_DATA_ROOT are sandboxed, the registry, the agents directory and the rule
-# file are fixtures under the sandbox HOME, and the overage writer is a stub.
+# Isolation: HOME and GA_DATA_ROOT are sandboxed, CLAUDE_CONFIG_DIR is unset, the registry, the
+# agents directory and the rule file are fixtures under the sandbox HOME, and the overage writer is a
+# stub.
 
 # `run --separate-stderr` keeps a hook's JSON stdout parseable.
 bats_require_minimum_version 1.5.0
@@ -28,6 +29,7 @@ setup() {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   export HOME="${BATS_TEST_TMPDIR}/home"
   export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/ga"
+  unset CLAUDE_CONFIG_DIR
   ROOT="${HOME}/.glass-atrium"
   SUBAGENTS="${HOME}/.claude/projects/proj/${SESSION_ID}/subagents"
   SIDECAR="${SUBAGENTS}/agent-${AGENT_ID}.meta.json"

@@ -39,6 +39,7 @@ class SpawnTypeCase(unittest.TestCase):
         )
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
 
     def write_registry(self, agents):
         self.registry.write_text(json.dumps({"agents": agents}), encoding="utf-8")
@@ -82,6 +83,36 @@ class ResolveTest(SpawnTypeCase):
         )
         found = self.resolve(session="", transcript=str(other_dir / "agent.jsonl"))
         self.assertEqual(found.agent_type, OTHER)
+
+    def write_profile_sidecar(self, name, *layout, raw=None):
+        """A sidecar in a session of a config directory other than ~/.claude; returns that directory."""
+        profile = self.home / ("%s [x]" % name)
+        folder = profile.joinpath("projects", "proj", SESSION, "subagents", *layout)
+        folder.mkdir(parents=True, exist_ok=True)
+        text = raw if raw is not None else json.dumps({"agentType": TEAMMATE, "customAgentType": OTHER})
+        (folder / ("agent-%s.meta.json" % AGENT_ID)).write_text(text, encoding="utf-8")
+        return profile
+
+    def test_parent_transcript_path_leads_to_the_sidecar_under_any_config_directory(self):
+        for name, layout in (("flat", ()), ("workflow", ("workflows", "wf_01"))):
+            with self.subTest(layout=name):
+                profile = self.write_profile_sidecar(name, *layout)
+                parent = str(profile / "projects" / "proj" / (SESSION + ".jsonl"))
+                self.assertEqual(self.resolve(transcript=parent).agent_type, OTHER)
+
+    def test_unreadable_sidecar_of_the_parent_session_keeps_its_reason(self):
+        profile = self.write_profile_sidecar("flat", raw="{not json")
+        parent = str(profile / "projects" / "proj" / (SESSION + ".jsonl"))
+        self.assertEqual(self.resolve(transcript=parent).reason, "parse_error")
+
+    def test_session_search_starts_at_the_absolute_config_directory_else_at_the_home_one(self):
+        profile = self.write_profile_sidecar("profile")
+        self.write_sidecar({"agentType": TEAMMATE, "customAgentType": REGISTERED})
+        rows = [(str(profile), OTHER), ("profile [x]", REGISTERED), ("", REGISTERED)]
+        for value, expected in rows:
+            with self.subTest(config_dir=value):
+                with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": value}):
+                    self.assertEqual(self.resolve().agent_type, expected)
 
     def test_unknown_type_in_the_sidecar_is_not_used(self):
         self.write_sidecar({"agentType": TEAMMATE, "customAgentType": "not-in-the-registry"})
