@@ -2,8 +2,8 @@
 # python-deps-parity.bats — binds the DECLARED python dependency set (requirements.txt) to the
 # EXECUTED one (the GA_PYTHON_IMPORTS array in lib/ga-deps.sh).
 #
-# Runs UNGUARDED: every file it reads is a manifest member that exists in a consumer install, so
-# paths resolve from GA_ROOT rather than from a repo-checkout assumption.
+# Every file it reads is a manifest member that exists in a consumer install, except
+# requirements-dev.txt, whose one test skips where that file is absent.
 
 setup() {
   GA_ROOT="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
@@ -88,6 +88,7 @@ print("\n".join(sorted(out)))
 }
 
 @test "requirements-dev.txt pins every CI test package exactly" {
+  [[ -f "${GA_ROOT}/requirements-dev.txt" ]] || skip "requirements-dev.txt absent (consumer install — repo-only CI pins)"
   command -v python3 >/dev/null 2>&1 \
     || skip "python3 absent — the pin comparison has no runner"
   local pins
