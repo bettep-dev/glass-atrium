@@ -22,6 +22,18 @@ teardown() {
     || { echo "status ${status}: ${output}"; return 1; }
 }
 
+@test "a stand-in that stays alive without giving a port is reported as still running" {
+  # shellcheck disable=SC2329  # called by the helper; exec → the stand-in keeps the pid the helper stops
+  python3() { exec /bin/sleep 60; }
+  # shellcheck disable=SC2329  # called by the helper: the port never comes, so the polls need no real pause
+  sleep() { :; }
+  # not run: its subshell would keep STUB_PID, and the stand-in would outlive the test
+  local status=0
+  start_stub 2>"${BATS_TEST_TMPDIR}/reason" || status=$?
+  [[ "${status}" -ne 0 && "$(<"${BATS_TEST_TMPDIR}/reason")" == *"gave no port in time (still running); its stderr: "* ]] \
+    || { echo "status ${status}: $(<"${BATS_TEST_TMPDIR}/reason")"; return 1; }
+}
+
 # A host may answer the reverse lookup of 127.0.0.1 only after its resolver gives up, long past the wait for the port.
 @test "a host whose reverse lookup of the loopback address hangs still gets the stand-in's port" {
   # shellcheck disable=SC2329  # called by the helper; exec → the stand-in keeps the pid the helper stops
