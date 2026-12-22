@@ -1899,6 +1899,7 @@ _doctor_report_aa_state() {
     case "${state}" in
       open)
         if [[ -z "${days}" ]]; then
+          level="note"
           tail="days needed unread (${reason})"
         elif [[ "${left}" == 0 ]]; then
           level="note"

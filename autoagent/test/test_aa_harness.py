@@ -2648,7 +2648,7 @@ class AaProgressTest(_AaResultFixture):
                 )
                 self.assertEqual(
                     self._get_line(progress),
-                    f"[daemon-cycle] INFO: A/A state — open (A/A 1): window from "
+                    f"[daemon-cycle] WARN: A/A state — open (A/A 1): window from "
                     f"{_START.isoformat()}; days needed unread: {reason}; no restart since its "
                     "start\n",
                 )

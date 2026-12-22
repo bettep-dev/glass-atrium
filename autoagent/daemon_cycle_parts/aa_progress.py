@@ -189,15 +189,19 @@ def _read_window_days(latest: AaStart, agents_dir: Path, now: datetime) -> tuple
 
 def log_aa_progress(progress: AaProgress) -> None:
     """The cycle's one A/A state line: WARN when the A/A is closed without a pass, failed,
-    unread or open past its finish, INFO otherwise. The record keeps an operator's cause as
+    unread, or open past its finish or with its days unread, INFO otherwise. The record keeps an operator's cause as
     given, so the text is flattened here."""
     state = AA_PROGRESS.STATE
     is_warned = progress.state in (state.CLOSED, state.FAILED, state.UNKNOWN) or (
-        progress.days is not None and _is_due(progress.days)
+        progress.days is not None and (_is_unread(progress.days) or _is_due(progress.days))
     )
     level = "WARN" if is_warned else "INFO"
     text = flatten_log_field(_get_progress_text(progress))
     sys.stderr.write(f"[daemon-cycle] {level}: A/A state — {text}\n")
+
+
+def _is_unread(days: AaWindowDays) -> bool:
+    return days["basis"] == AA_PROGRESS.DAYS_BASIS.UNREAD
 
 
 def _is_due(days: AaWindowDays) -> bool:
@@ -226,7 +230,7 @@ def _get_progress_text(progress: AaProgress) -> str:
 
 def _get_days_text(progress: AaProgress) -> str:
     days = progress.days
-    if days is None or days["basis"] == AA_PROGRESS.DAYS_BASIS.UNREAD:
+    if days is None or _is_unread(days):
         return f"days needed unread: {progress.reason}"
     needs = f"needs {days['needed']} days ({_get_basis_text(progress, days)})"
     if _is_due(days):

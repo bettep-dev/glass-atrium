@@ -417,6 +417,14 @@ utc_days_ago() {
   assert_canary_term 0
 }
 
+@test "an open A/A whose days could not be read is a note that names the fault, never an ok row or a counted warning" {
+  aa_cycle_report 2026-10-07 '{"state":"open","reason":"ConnectionError: PG unreachable","start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days":{"needed":null,"basis":"unread","left":null}}'
+  run_doctor_sandbox
+  assert_output_has "note : A/A 3 open at the cycle of 2026-10-07 — window from 2026-10-05T04:30:00+00:00, days needed unread (ConnectionError: PG unreachable)" || return 1
+  assert_output_lacks "ok   : A/A" || return 1
+  assert_canary_term 0
+}
+
 @test "a closed or failed A/A warns, names what closed it and the command that opens the next one, and counts under canary-trial" {
   local row state reason label
   for row in "closed|\"result void\"|closed without a pass at the cycle of 2026-10-07 (result void)" \
