@@ -11,6 +11,7 @@
 HOOK_SH="${VGATE_SH:-${BATS_TEST_DIRNAME}/../enforce-verification-gate.sh}"
 NUDGE_PHRASE='carries no [SCOPE] declaration'
 NO_LIST_PHRASE='files= value holds no path list'
+NONE_REMEDY_PHRASE='none (only out= takes it: for work that writes nothing, name the paths or folders it works on)'
 GRAMMAR_PHRASE='[SCOPE] files=path/one, path/two · deliverable=<type> · out=none'
 LINE_OPENING_PHRASE='the declaration must open its own line'
 WRAPPED_TOKEN_PHRASE='neither does a [SCOPE] token wrapped in backticks or **'
@@ -50,13 +51,14 @@ run_gate() {
     'prose value|the file list of the plan · deliverable=fix · out=none|present' \
     'prose value beside a path in out=|the file list of the plan deliverable=fix out=docs/x.md|present' \
     'bare name without a folder|Makefile · deliverable=fix · out=none|present' \
+    'none on a delegation that writes nothing|none · deliverable=research · out=all edits|present' \
     'placeholder left in the list|monitor/src/a.ts, <more paths> · deliverable=fix · out=none|present' \
     'path list|monitor/src/a.ts · deliverable=fix · out=none|absent' \
     'bare name given with its folder|./Makefile · deliverable=fix · out=none|absent'; do
     IFS='|' read -r name value want <<<"${row}"
     run_gate "Implement clauded-docs/3854. ${SIZE_EST}"$'\n'"[SCOPE] files=${value}"
     got='absent'
-    [[ "${output}" != *"${NO_LIST_PHRASE}"*"${GRAMMAR_PHRASE}"* ]] || got='present'
+    [[ "${output}" != *"${NO_LIST_PHRASE}"*"${NONE_REMEDY_PHRASE}"*"${GRAMMAR_PHRASE}"* ]] || got='present'
     [[ "${status}" -eq 0 && "${got}" == "${want}" && "${output}" != *"${NUDGE_PHRASE}"* ]] || {
       echo "${name}: status ${status}, expected the no-path-list reason ${want}, got ${got} -- ${output}" >&2
       return 1

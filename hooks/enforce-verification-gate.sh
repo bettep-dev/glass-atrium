@@ -447,8 +447,9 @@ warn_deep_review() {
 # Surfaces 4+5 emitter, after any surface 1-3 warning. A missing declaration is nudged, and so is one
 # whose files= value the shared scope_decl_files reads as no path list: every later comparison skips
 # it, and only at the spawn can its author still correct it. A path list is sized.
-# [SCOPE] = the orchestrator's record of the delegation's literal scope, checked for PRESENCE only —
-# a line the shared scope_decl_select accepts, so a quoted `[SCOPE]` mention does not silence the nudge.
+# [SCOPE] = the orchestrator's record of the delegation's literal scope; its fidelity to the user
+# instruction is never checked. A declaration = a line the shared scope_decl_select accepts, so a quoted
+# `[SCOPE]` mention does not silence the nudge.
 # Selector status 2 = the declaration was never read → reported as unread, neither nudged nor sized.
 warn_scope_advisories() {
   [[ "${orchestrator_origin}" == true ]] || return 0
@@ -473,9 +474,9 @@ warn_scope_advisories() {
       warn_deep_review "${files}"
       return 0
     fi
-    reason='carries a [SCOPE] declaration whose files= value holds no path list — prose, bare names without a folder or an extension (write ./Makefile, not Makefile) or a leftover <placeholder> — so no later check compares the work against it'
+    reason='carries a [SCOPE] declaration whose files= value holds no path list — prose, a bare none (only out= takes it: for work that writes nothing, name the paths or folders it works on), bare names without a folder or an extension (write ./Makefile, not Makefile) or a leftover <placeholder> — so no later check compares the work against it'
   fi
-  printf -v note '[enforce-verification-gate] DEV spawn of %s %s. Record it in the canonical middot-separated grammar — [SCOPE] files=path/one, path/two · deliverable=<type> · out=none — so the delegation'"'"'s literal scope is fixed in text before the work starts (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Advisory only — presence is checked here, fidelity to the user instruction is not.' \
+  printf -v note '[enforce-verification-gate] DEV spawn of %s %s. Record it in the canonical middot-separated grammar — [SCOPE] files=path/one, path/two · deliverable=<type> · out=none — so the delegation'"'"'s literal scope is fixed in text before the work starts (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Advisory only — checked here are the declaration line and whether its files= value is a path list, never its fidelity to the user instruction.' \
     "${subagent_type}" "${reason}"
   print_advisory_note "${note}"
 }
