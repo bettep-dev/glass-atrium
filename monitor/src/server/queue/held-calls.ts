@@ -14,14 +14,13 @@ import { permissionRequestEventSchema } from "./schemas.js";
 
 /**
  * Past a cap the new call is not held; no cap removes, shortens or lapses another agent's call.
- * - CALL_BYTES / MACHINE_BYTES count received bytes · SESSION_CALLS / MACHINE_CALLS count calls held at once
+ * - CALL_BYTES / MACHINE.BYTES count received bytes · SESSION_CALLS / MACHINE.CALLS count calls held at once
  * - LAPSE_MS runs from the hook's last ask, the opening included → several of its short asks may fail before the call goes
  */
 export const HELD_CALL_LIMIT = {
   CALL_BYTES: 1024 * 1024,
-  MACHINE_BYTES: 16 * 1024 * 1024,
   SESSION_CALLS: 16,
-  MACHINE_CALLS: 64,
+  MACHINE: { BYTES: 16 * 1024 * 1024, CALLS: 64 },
   LAPSE_MS: 15_000,
 } as const;
 
@@ -117,12 +116,12 @@ export class HeldCallRepository {
   }
 
   private assertCapacity(sessionId: string, size: number): void {
-    const { CALL_BYTES, MACHINE_BYTES, SESSION_CALLS, MACHINE_CALLS } = HELD_CALL_LIMIT;
+    const { CALL_BYTES, SESSION_CALLS, MACHINE } = HELD_CALL_LIMIT;
     if (size > CALL_BYTES) throw new QueueRequestError(422, "held_call_size", `a held call has at most ${CALL_BYTES} bytes`);
     const calls = [...this.stored.values()].map((stored) => stored.call);
     const sessionCount = calls.filter((call) => call.sessionId === sessionId).length;
     const heldBytes = calls.reduce((sum, call) => sum + call.bytes.length, 0);
-    if (sessionCount >= SESSION_CALLS || calls.length >= MACHINE_CALLS || heldBytes + size > MACHINE_BYTES) {
+    if (sessionCount >= SESSION_CALLS || calls.length >= MACHINE.CALLS || heldBytes + size > MACHINE.BYTES) {
       throw new QueueRequestError(429, "held_call_cap", "held calls are at their session or machine cap");
     }
   }

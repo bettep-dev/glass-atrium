@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { HELD_CALL_LIMIT, HeldCallRepository } from "../src/server/queue/held-calls.js";
 
-const { CALL_BYTES, MACHINE_BYTES, SESSION_CALLS, MACHINE_CALLS, LAPSE_MS } = HELD_CALL_LIMIT;
+const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS } = HELD_CALL_LIMIT;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";
 const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string }> } = JSON.parse(
   readFileSync(new URL("./fixtures/held-call-digests.json", import.meta.url), "utf8"),
@@ -186,13 +186,13 @@ describe("caps", () => {
     },
     {
       name: "machine",
-      count: MACHINE_CALLS,
+      count: MACHINE.CALLS,
       build: () => buildEvent({ session_id: randomUUID() }),
       next: buildEvent(),
     },
     {
       name: "machine's byte",
-      count: MACHINE_BYTES / CALL_BYTES,
+      count: MACHINE.BYTES / CALL_BYTES,
       build: () => buildSizedEvent(CALL_BYTES, { session_id: randomUUID() }),
       next: buildEvent(),
     },
