@@ -42,7 +42,7 @@ export interface PromptReportInput extends PromptNotice {
   readonly target?: string | undefined;
 }
 
-type PromptIdentity = Pick<PromptReportInput, "sessionId" | "promptId" | "agent">;
+type PromptIdentity = Pick<PromptReport, "sessionId" | "promptId" | "agent">;
 
 /** One call the prompt asks about; `target` null with `isWithheld` false → the tool shows its name alone. */
 export interface PromptCall {
@@ -58,7 +58,8 @@ export interface PromptReport {
   readonly sessionId: string;
   /** null → the main session, or with no call an agent nobody named. */
   readonly agent: PromptAgent | null;
-  readonly promptId: string;
+  /** null → nobody reported the prompt: the host's listing showed it at `openedAt`. */
+  readonly promptId: string | null;
   /** Oldest first; some may already be answered, as no event names an answered call. Empty → a notice: tool and agent unknown. */
   readonly calls: readonly PromptCall[];
   readonly openedAt: Date;
@@ -107,6 +108,14 @@ export class PermissionPromptRepository {
     const held = this.findBySession(notice.sessionId);
     if (held.some((report) => report.promptId === notice.promptId)) return null;
     return this.putReport({ ...notice, agent: null }, [], this.now(), held.find(isNotice) ?? null);
+  }
+
+  /**
+   * Records a prompt only the host's listing shows, its turn, tool and agent unknown; for a session without a report.
+   * @throws QueueRequestError 429 `prompt_report_cap`
+   */
+  openListed(sessionId: string, listedAt: Date): void {
+    this.putReport({ sessionId, promptId: null, agent: null }, [], listedAt, null);
   }
 
   /** Copies, in the order the agents began to wait. */
@@ -210,7 +219,7 @@ function isNotice(report: PromptReport): boolean {
 }
 
 function assertIdentity(input: PromptIdentity): void {
-  const ids = [input.sessionId, input.promptId, ...(input.agent === null ? [] : [input.agent.id])];
+  const ids = [input.sessionId, ...(input.promptId === null ? [] : [input.promptId]), ...(input.agent === null ? [] : [input.agent.id])];
   if (ids.some((id) => id === "" || id.length > PROMPT_LIMIT.NAME_LENGTH)) {
     throw new QueueRequestError(400, "prompt_report_identity", "a session, prompt or agent id is empty or past its length cap");
   }

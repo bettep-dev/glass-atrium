@@ -21,7 +21,7 @@ import { logger } from "../src/server/logger.js";
 import { HostStateProvider, LISTING_LIMIT } from "../src/server/queue/host-state.js";
 import { type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
-import { startQueueScheduler } from "../src/server/queue/scheduler.js";
+import { getSweepDeps, startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
@@ -298,6 +298,10 @@ describe("a report becomes an item", () => {
   });
 });
 
+test("the monitor's own sweep reads the host", () => {
+  assert.ok(getSweepDeps(fixtureRoot).hostState instanceof HostStateProvider);
+});
+
 describe("a hanging host call", () => {
   test("delays no pass: another session's prompt is withdrawn and an overdue delivery moves while the call still hangs", async () => {
     const [stuck, crashed] = [await seedSession(), await seedSession()];
@@ -493,34 +497,56 @@ describe("after a monitor restart", () => {
     assert.deepEqual(await getOutline(sessionId), [`open ${UNLISTED_AGENT.id}`]);
   });
 
-  test("the start pass gives a session the host lists at a prompt an item with no tool, and only that session; the listing ends it", async () => {
+  test("a session the host lists at a prompt nobody reported gets an item with no tool once the wait has stood thirty seconds since the start pass", async () => {
     const [prompted, resting, menu] = [await seedSession(), await seedSession(), await seedSession()];
     const scope = [prompted, resting, menu];
-    await runPass(scope, { rows: [waiting(prompted), idle(resting), waiting(menu, "dialog open")], isStart: true });
+    const rows = [waiting(prompted), idle(resting), waiting(menu, "dialog open")];
+    await runPass(scope, { rows, isStart: true });
+    await runPass(scope, { rows, aheadMs: 25_000 });
+    const early = (await Promise.all(scope.map(findItems))).flat();
+    await runPass(scope, { rows, aheadMs: 30_000 });
     const items = (await Promise.all(scope.map(findItems))).flat();
+    assert.deepEqual(early, []);
+    assert.deepEqual(items.map((item) => [item.sessionId, item.status, item.promptCalls, item.promptConfirmedAt !== null]), [[prompted, "open", [], true]]);
+  });
+
+  test("a prompt the start pass found and the next listing shows ended leaves no item and no report", async () => {
+    const sessionId = await seedSession();
+    await runPass([sessionId], { rows: [waiting(sessionId)], isStart: true });
+    const foundIds = findReportIds(sessionId);
     // a listing read inside the host's own lag ends nothing
     await delay(LISTING_LIMIT.LAG_MS);
-    await runPass(scope, { rows: scope.map(idle) });
-    assert.deepEqual(items.map((item) => [item.sessionId, item.status, item.promptCalls, item.promptConfirmedAt !== null]), [[prompted, "open", [], true]]);
-    assert.deepEqual(await getOutline(prompted), ["withdrawn unnamed"]);
+    await runPass([sessionId], { rows: [idle(sessionId)], aheadMs: 30_000 });
+    assert.deepEqual([foundIds.length, findReportIds(sessionId), await getOutline(sessionId)], [1, [], []]);
   });
 
   test("the start pass adds nothing to a session whose prompt a report or an open item already tells of", async () => {
     const [reported, shown] = [await seedSession(), await raiseLost(SUBAGENT)];
     await report(reported, { ageMs: 5_000 });
     await runPass([reported, shown], { rows: [waiting(reported), waiting(shown)], isStart: true });
-    assert.deepEqual([await getOutline(reported), await getOutline(shown)], [[], [`open ${SUBAGENT.id}`]]);
+    assert.deepEqual([findReportIds(reported).length, await getOutline(reported)], [1, []]);
+    assert.deepEqual([findReportIds(shown), await getOutline(shown)], [[], [`open ${SUBAGENT.id}`]]);
   });
 
   test("only the start pass looks for prompts nobody reported", async () => {
     const sessionId = await seedSession();
     await runPass([sessionId], { rows: [waiting(sessionId)] });
-    assert.deepEqual(await getOutline(sessionId), []);
+    assert.deepEqual(findReportIds(sessionId), []);
+  });
+
+  test("the scheduler's first pass is that start pass: a prompt nobody reported gets its item from a later one", async () => {
+    const sessionId = await seedSession();
+    setListing([waiting(sessionId)]);
+    const scheduler = startQueueScheduler(buildDeps([sessionId], buildHost(), 30_000), 100);
+    for (let attempt = 0; attempt < 500 && (await getOutline(sessionId)).length === 0; attempt += 1) await delay(20);
+    await scheduler.stop();
+    assert.deepEqual(await getOutline(sessionId), ["open unnamed"]);
   });
 
   test("the main session's end event leaves an item whose agent nobody named, whether a listing ever showed it or not", async () => {
     const [listed, silent] = [await seedSession(), await seedSession()];
     await runPass([listed], { rows: [waiting(listed)], isStart: true });
+    await runPass([listed], { rows: [waiting(listed)], aheadMs: 30_000 });
     notice(silent);
     await runPass([silent], { hostState: buildHost("exit 1") });
     for (const sessionId of [listed, silent]) await postEnd(sessionId, null);

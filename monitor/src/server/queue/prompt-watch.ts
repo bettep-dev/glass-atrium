@@ -1,8 +1,6 @@
 // Permission prompts beside the sweep: which reports become items, which open items stay, and which waits are over.
 // Judged only after the host's listing is read, on each report as the store holds it then → an end event during the read wins.
 
-import { randomUUID } from "node:crypto";
-
 import type { Prisma, QueueItem } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
@@ -102,7 +100,7 @@ async function putVerdicts(check: PromptCheck, sessions: readonly WatchedSession
   let closedCount = 0;
   for (const reportId of reportIds) closedCount += await putVerdict(reportId, reading);
   if (closedCount > 0) logger.info({ closedCount }, "permission prompt items withdrawn — the host shows their prompts closed");
-  if (check.isStart) await raiseUnreported(reading);
+  if (check.isStart) putUnreported(reading);
 }
 
 /** Open prompt items of these sessions, and the closed ones whose report is still held, by report id. */
@@ -155,24 +153,31 @@ function toItemReport(reportId: string, item: PromptItemRow): PromptItemReport {
 }
 
 function getEntryVerdict(entry: PromptEntry, listing: HostListing, items: PromptReading["items"]): ReturnType<typeof getWaitVerdict> {
-  const { report, item } = entry;
+  const { report } = entry;
   const isShownNow = isAtPrompt(listing, report.sessionId) && !hasNamedPrompt(report.sessionId, items);
   return getWaitVerdict(listing, {
     sessionId: report.sessionId,
     agentId: report.agent?.id ?? null,
     tools: report.calls.map((call) => call.tool),
     newestCallAt: getNewestAt(report),
-    wasListed: isShownNow || (item !== null && item.promptConfirmedAt !== null),
+    wasListed: isShownNow || getListedAt(entry) !== null,
     isAlone: isWaitingAlone(entry, items),
   });
 }
 
-function isWaitingAlone({ report, item }: PromptEntry, items: PromptReading["items"]): boolean {
+/** When a listing last showed the wait: the item's confirmed time, or before it has one the time the start pass found it. */
+function getListedAt({ report, item }: PromptEntry): Date | null {
+  if (item !== null && item.promptConfirmedAt !== null) return item.promptConfirmedAt;
+  return permissionPrompts.find(report.id)?.promptId === null ? report.openedAt : null;
+}
+
+function isWaitingAlone(entry: PromptEntry, items: PromptReading["items"]): boolean {
+  const { report } = entry;
   const held = permissionPrompts.findAll();
   const openItems = [...items.values()].filter((other) => other.status === "open").map((other) => ({ id: other.promptReportId, sessionId: other.sessionId }));
   if ([...held, ...openItems].some((other) => other.sessionId === report.sessionId && other.id !== report.id)) return false;
   const sharedAt = held.find((own) => own.id === report.id)?.sharedAt ?? null;
-  const listedAt = item?.promptConfirmedAt ?? null;
+  const listedAt = getListedAt(entry);
   return sharedAt === null || (listedAt !== null && listedAt.getTime() - sharedAt.getTime() >= LISTING_LIMIT.LAG_MS);
 }
 
@@ -182,12 +187,12 @@ function hasNamedPrompt(sessionId: string, items: PromptReading["items"]): boole
   return [...items.values()].some((item) => item.sessionId === sessionId && item.status === "open" && storedCallsSchema.parse(item.promptCalls).length > 0);
 }
 
-/** Raised at once: such a prompt opened before this monitor ran, and the host does not say when. */
-async function raiseUnreported({ listings, items }: PromptReading): Promise<void> {
+/** Held as opened now, since the host does not say when: a later pass raises it if the wait still stands. */
+function putUnreported({ listings, items }: PromptReading): void {
   const known = new Set([...permissionPrompts.findAll(), ...[...items.values()].filter((item) => item.status === "open")].map((entry) => entry.sessionId));
   for (const [sessionId, listing] of listings) {
     if (listing.verdict !== "read" || known.has(sessionId) || !isAtPrompt(listing, sessionId)) continue;
-    await putPromptItem({ id: randomUUID(), sessionId, agent: null, calls: [], openedAt: listing.startedAt }, listing.startedAt);
+    permissionPrompts.openListed(sessionId, listing.startedAt);
   }
 }
 
