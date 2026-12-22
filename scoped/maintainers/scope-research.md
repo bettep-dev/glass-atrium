@@ -53,7 +53,7 @@ Corpus-maintenance companion to that scope file and to `agents/glass-atrium-inte
 - No test pins the body's prose; the suites name the agent only as a roster or fixture literal.
 - **Cited by name**: `### Raw Source Storage Pipeline` — `rules/glass-atrium/core-wiki-reference.md` → `## Wiki Write Operations`, `skills/glass-atrium-ops-orchestrator.md` (with the Schema/Workflow-mode persistence clause), `hooks/validate-pre-write-raw.sh` header.
 - **Raw-store write gate**: `hooks/validate-pre-write-raw.sh` enforces what that section states; a mismatch leaves every suite green.
-  - The body names the codes the agent can act on before the write: SCOPE-001 · SCOPE-002 · SCOPE-005 · SCOPE-006.
+  - The body names the codes the agent can act on before the write: SCOPE-001 · SCOPE-002 · SCOPE-005 · SCOPE-006 · SCOPE-013.
   - Left out: SCOPE-007 (`Edit` is outside the grant) · SCOPE-008 (nothing to do before the write; the hook's message states the fix).
   - Pins live in `hooks/test/` (grep `SCOPE-00N`); SCOPE-002 has none.
 - **Turn-budget stop**: `### Tool Budget & Curation-First` → **Budget** is this agent's only copy of the ~65% stop.
