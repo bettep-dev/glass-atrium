@@ -370,6 +370,7 @@ function ScreenImprovement({ onNav }) {
         /* plain ledger rows — one pattern | agent | date grid, each row a subgrid, so agent and date line up down the list */
         .i-plain-rows { display:grid; grid-template-columns:minmax(0,1fr) auto auto; }
         .i-plain-rows > li { display:grid; grid-column:1 / -1; grid-template-columns:subgrid; align-items:center; }
+        .i-plain-rows > li > .i-row-note { grid-column:1 / -1; }
         .board-terminal-grid { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); }
         @media (max-width:640px) { .board-terminal-grid { grid-template-columns:1fr; } }
         /* T6 — shared band for the APPLIED/REJECTED terminal-column headers. Both headers share min-height + vertical centring →
@@ -1902,11 +1903,12 @@ function ParkedLoopBannerI({ applyCap }) {
 	const capped = Number(applyCap.capped_patterns ?? 0);
 	if (capped <= 0) return null;
 	const agents = Number(applyCap.capped_agents ?? 0);
+	const overwritten = Number(applyCap.overwritten_patterns ?? 0);
 	// the hint stays in the wrapping body — a "do not do this" warning cannot hide behind a clamp or a hover
 	return (
 		<AlertCard
 			tone="warn"
-			title={`Repeat-apply cap — ${formatIntI(capped)} parked ${capped === 1 ? "pattern" : "patterns"} across ${formatIntI(agents)} ${agents === 1 ? "agent" : "agents"}`}
+			title={`Repeat-apply cap — ${formatIntI(capped)} parked ${capped === 1 ? "pattern" : "patterns"} across ${formatIntI(agents)} ${agents === 1 ? "agent" : "agents"}${overwritten > 0 ? ` (${formatIntI(overwritten)} with a later reason stamped over the cap's)` : ""}`}
 			body={applyCap.rearm_hint}
 		/>
 	);
@@ -2049,10 +2051,32 @@ function LedgerPlainRowsI({ rows }) {
 					<span className="fs-meta text-faint shrink-0 tnum">
 						{formatDateFullI(r.discovered_date)}
 					</span>
+					{getHeldRowNotesI(r).map((note) => (
+						<span key={note} className="i-row-note fs-meta text-dim">{note}</span>
+					))}
 				</li>
 			))}
 		</ul>
 	);
+}
+
+// Cause key of a closed row whose cap record a later reason was stamped over (server: APPLY_CAP_OVERWRITTEN_CAUSE).
+const CAP_OVERWRITTEN_CAUSE_I = "repeat-apply-cap-overwritten";
+
+// What a held row says under its name: an overwritten cap's own history and open decision. Any other row gets no line.
+function getHeldRowNotesI(row) {
+	const notes = [];
+	const record = row.cap_record;
+	if (row.cause === CAP_OVERWRITTEN_CAUSE_I && record) {
+		const applied = Number(record.applied_proposals);
+		const later = record.overwritten_by
+			? `A later rule (${record.overwritten_by}) stamped its own reason over the cap's.`
+			: "A later reason was stamped over the cap's.";
+		notes.push(
+			`The repeat-apply cap closed it after ${formatIntI(applied)} applied ${applied === 1 ? "fix" : "fixes"}. ${later} The owner decides whether the cap still holds.`,
+		);
+	}
+	return notes;
 }
 
 // Ledger section header — <Name> · <window> (<count>); no number stands without its own population (period).
