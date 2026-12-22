@@ -993,34 +993,10 @@ print_spawn_model_advisory() {
 # monitor read, in the hook's own shell, so a non-DEV or already-compliant workflow never loads it.
 # rc 1 when it cannot be loaded, which fails the walk open.
 load_monitor_lib() {
-  if declare -F hook_monitor_curl >/dev/null 2>&1; then
-    return 0
-  fi
   local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 1
   # shellcheck source=lib/hook-utils.sh
   source "${lib}" || return 1
-}
-
-# get_monitor_docs_url — the clauded-docs collection URL for the chain walk, or rc 1 when no URL can be
-# resolved (which fails the walk open). A full WORKFLOW_GATE_MONITOR_URL override wins outright so a
-# suite never touches live-install state, and one in neither shape the shared wrapper accepts
-# (hook_monitor_url_is_local) resolves to nothing rather than falling back to the live port; otherwise
-# the port comes from the shared wrapper. The caller has loaded the wrapper (load_monitor_lib).
-get_monitor_docs_url() {
-  if [[ -n "${WORKFLOW_GATE_MONITOR_URL:-}" ]]; then
-    # shellcheck disable=SC2310
-    #   Predicate call — an override in neither shape is this walk's fail-open answer.
-    hook_monitor_url_is_local "${WORKFLOW_GATE_MONITOR_URL}" || return 1
-    printf '%s' "${WORKFLOW_GATE_MONITOR_URL}"
-    return 0
-  fi
-  local port
-  # shellcheck disable=SC2310
-  #   As above — a resolver miss degrades to an empty port, which the integer test below rejects.
-  port="$(hook_monitor_port 2>/dev/null || true)"
-  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
-  printf 'http://127.0.0.1:%s/api/clauded-docs' "${port}"
 }
 
 # get_monitor_doc BASE ID — sets MONITOR_DOC_JSON to document ID's body; rc 1 on a failed or empty read.
@@ -1035,7 +1011,7 @@ get_monitor_doc() {
       return 0
     fi
   done
-  # hook_monitor_curl: no curl config file, no proxy, and only the two schemes get_monitor_docs_url
+  # hook_monitor_curl: no curl config file, no proxy, and only the two schemes hook_monitor_docs_url
   # resolves to. --: whatever the address is, it is read as an address and never as an option.
   MONITOR_DOC_JSON="$(hook_monitor_curl -sf --max-time "${WORKFLOW_GATE_CURL_TIMEOUT}" \
     -- "${base}/${id}" 2>/dev/null || true)"
@@ -1066,7 +1042,7 @@ get_supersede_chain() {
   #   fail-open answer, not an error to propagate.
   load_monitor_lib || return 1
   # shellcheck disable=SC2310
-  base="$(get_monitor_docs_url)" || return 1
+  base="$(hook_monitor_docs_url "${WORKFLOW_GATE_MONITOR_URL:-}" 2>/dev/null)" || base=""
   [[ -n "${base}" ]] || return 1
 
   while ((gets < WORKFLOW_GATE_CHAIN_MAX_HOPS)); do
@@ -1112,7 +1088,7 @@ get_unstarted_plan_id() {
   #   fail-open answer, not an error to propagate.
   load_monitor_lib || return 1
   # shellcheck disable=SC2310
-  base="$(get_monitor_docs_url)" || return 1
+  base="$(hook_monitor_docs_url "${WORKFLOW_GATE_MONITOR_URL:-}" 2>/dev/null)" || base=""
   [[ -n "${base}" ]] || return 1
   while IFS= read -r id; do
     # shellcheck disable=SC2310

@@ -475,26 +475,6 @@ warn_scope_advisories() {
   warn_deep_review "${scope_line}"
 }
 
-# get_monitor_docs_url — the clauded-docs collection URL, or rc 1 when none resolves. A full
-# VGATE_MONITOR_URL override wins outright so a suite never reaches the live monitor; otherwise the
-# port comes from the shared wrapper. Needs lib/hook-utils.sh in the calling shell (the caller
-# sources it: this function is run in a command substitution, and the caller needs the lib too).
-get_monitor_docs_url() {
-  local port
-  if [[ -n "${VGATE_MONITOR_URL:-}" ]]; then
-    # An override in neither accepted shape (lib/hook-utils.sh) resolves to nothing, never to the
-    # live port.
-    # shellcheck disable=SC2310  # predicate call — the exit status IS the answer
-    hook_monitor_url_is_local "${VGATE_MONITOR_URL}" || return 1
-    printf '%s' "${VGATE_MONITOR_URL}"
-    return 0
-  fi
-  # shellcheck disable=SC2310  # a resolver miss leaves port empty, which the integer test rejects
-  port="$(hook_monitor_port 2>/dev/null || true)"
-  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
-  printf 'http://127.0.0.1:%s/api/clauded-docs' "${port}"
-}
-
 # get_unstarted_plan_id — prints the first cited plan still at doc_review, nothing otherwise. Walks the
 # prompt's clauded-docs ids in citation order; the first planner-authored document ends the walk,
 # nudged or not, and so does the first failed GET — a hung monitor costs one timeout. Always rc 0.
@@ -510,7 +490,8 @@ get_unstarted_plan_id() {
   # shellcheck source=lib/hook-utils.sh
   source "${lib}" || return 0
   # shellcheck disable=SC2310  # an unresolvable URL is this leg's silent answer, not an error
-  base="$(get_monitor_docs_url)" || return 0
+  base="$(hook_monitor_docs_url "${VGATE_MONITOR_URL:-}")" || base=""
+  [[ -n "${base}" ]] || return 0
   while IFS= read -r id; do
     doc_tsv="$(hook_monitor_curl -sf --max-time "${MONITOR_CURL_TIMEOUT_SEC}" -- "${base}/${id}" \
       | jq -r '[(.author // ""), (.doc_status // "")] | join("\u001f")')" || return 0
