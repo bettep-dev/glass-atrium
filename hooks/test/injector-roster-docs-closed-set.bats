@@ -106,7 +106,7 @@ EOF
   }
 }
 
-@test "C1b every enumerated roster prefix is non-empty" {
+@test "every enumerated roster prefix is non-empty" {
   # The enumeration is a `sed` capture, so a declaration-syntax change could yield blank lines
   # that C3 would skip silently — leaving it iterating fewer rosters than the code declares and
   # still green. Assert the capture itself before trusting what it produced.

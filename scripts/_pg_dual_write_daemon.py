@@ -55,7 +55,7 @@
 #   {"op": "bump_wiki_dirty",            "args": {}}
 #   {"op": "write_daemon_run",           "args": {"daemon_name": "wiki", "run_date": "...", ...}}
 #   {"op": "ensure_daemon_run",          "args": <write_daemon_run args>}  (insert only when the date has no row)
-#   {"op": "merge_daemon_run",           "args": <write_daemon_run args>}  (fold a later step into the date's row)
+#   {"op": "merge_daemon_run",           "args": <write_daemon_run args> + optional is_end_kept}  (fold a later step into the date's row)
 #   {"op": "compose_daemon_run_apply_status",
 #                                        "args": {"daemon_name": "autoagent", "run_date": "...", "apply_status": "ok|apply_failed|apply_unavailable"}}
 #   {"op": "write_daemon_run_payload",   "args": {"daemon_name": "wiki", "run_date": "...", "payload": {...}}}
@@ -289,7 +289,14 @@ DAEMON_STATUS_SEVERITY = ("ok", "partial", "quota_exceeded", "error")
 
 
 def merge_daemon_run(
-    daemon_name: str, run_date: str, started_at: str, ended_at: str, status: str, **stats: Any
+    daemon_name: str,
+    run_date: str,
+    started_at: str,
+    ended_at: str,
+    status: str,
+    *,
+    is_end_kept: bool = False,
+    **stats: Any,
 ) -> int:
     """UPSERT core.daemon_runs for a LATER step of a job whose earlier step already wrote the
     day's row: the row keeps the worse of the two statuses and the earlier start time. Returns
@@ -310,6 +317,10 @@ def merge_daemon_run(
     caller names take the incoming value; a column the caller does not name keeps what the
     earlier step stored. With no row for the date the incoming one is inserted as it is.
 
+    The row's length is the job's: its first start to the end of the last whole step. A run that
+    redoes only part of the step passes is_end_kept, and a stored row then keeps its ended_at; a
+    part redone by hand hours later would otherwise stretch a run of minutes into one of hours.
+
     The worse status stays for the date until a wholesale write_daemon_run replaces the row, as
     the job's first step does on every run: a second merge the same date cannot clear the
     first one's verdict, because the row does not record which step a status came from.
@@ -322,7 +333,14 @@ def merge_daemon_run(
             % (status, " ".join(DAEMON_STATUS_SEVERITY))
         )
     return _put_daemon_run(
-        daemon_name, run_date, started_at, ended_at, status, stats, on_conflict=_ON_CONFLICT.MERGE
+        daemon_name,
+        run_date,
+        started_at,
+        ended_at,
+        status,
+        stats,
+        on_conflict=_ON_CONFLICT.MERGE,
+        kept_columns=("ended_at",) if is_end_kept else (),
     )
 
 
@@ -357,7 +375,9 @@ def _put_daemon_run(
     stats: dict[str, Any],
     *,
     on_conflict: str,
+    kept_columns: tuple[str, ...] = (),
 ) -> int:
+    """kept_columns: written on insert only; an existing row keeps its own value."""
     start_ns = time.monotonic_ns()
     cols = ["run_date", "daemon_name", "started_at", "ended_at", "status"]
     vals = [run_date, daemon_name, started_at, ended_at, status]
@@ -382,7 +402,7 @@ def _put_daemon_run(
             vals.append(stats[k])
     placeholders = ", ".join(["%s"] * len(cols))
     col_list = ", ".join(cols)
-    written = [c for c in cols if c not in ("run_date", "daemon_name")]
+    written = [c for c in cols if c not in ("run_date", "daemon_name", *kept_columns)]
     if on_conflict == _ON_CONFLICT.REPLACE:
         conflict_arm = "DO UPDATE SET %s" % ", ".join("%s = EXCLUDED.%s" % (c, c) for c in written)
     elif on_conflict == _ON_CONFLICT.MERGE:

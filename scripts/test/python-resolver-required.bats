@@ -14,7 +14,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
-  WORK="${BATS_TEST_TMPDIR}/work"
+  # physical: the scripts name the resolver by their own `pwd`, and macOS reaches TMPDIR through a link
+  WORK="$(cd -- "${BATS_TEST_TMPDIR}" && pwd -P)/work"
   export HOME="${WORK}/home"
   export GA_DATA_ROOT="${HOME}/.glass-atrium"
   export WIKI_ROOT="${WORK}/wiki"
@@ -49,4 +50,16 @@ setup() {
       return 1
     }
   done
+}
+
+@test "the context audit started by its bare name from its own directory finds the resolver beside it" {
+  cp "${GA}/scripts/lib/ga-python.sh" "${RESOLVER}"
+  cd "${WORK}/scripts"
+  run --separate-stderr bash audit-context.sh </dev/null
+  [[ "${stderr}" != *"cannot source the interpreter resolver"* ]] || {
+    printf 'exit %s\n%s\n' "${status}" "${stderr}"
+    return 1
+  }
+  # the step after the resolver check makes the output directory
+  [[ -d "${GA_DATA_ROOT}/data/audit" ]]
 }

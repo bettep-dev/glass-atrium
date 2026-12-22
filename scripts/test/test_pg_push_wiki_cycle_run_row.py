@@ -6,10 +6,11 @@ then wiki-daemon-cycle.sh pushes its report through _pg_push_wiki_cycle.py. The 
 fold into the row, never replace it: the row keeps the worse of the two statuses and the first
 start time, and ends when the second step's last stage ended.
 
-Three layers are exercised, each through the code that ships:
+Four layers are exercised, each through the code that ships:
 
   - the two steps in order — the compile step's envelope through the helper's CLI, then the real
     pusher as a subprocess — and the row they leave;
+  - the second step's wrapper with one of its stages broken, and the row it leaves;
   - the pusher's own status for one report (_aggregate);
   - the writer's merge_daemon_run over every pair of stored and incoming status.
 
@@ -27,8 +28,8 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import json
-import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -61,43 +62,22 @@ _EXIT_CALLER_CONTRACT = 6
 # Mildest first. Stated here independently of the helper and pinned against it, so a reordering
 # in one place goes red instead of silently agreeing with itself.
 _SEVERITY = ("ok", "partial", "quota_exceeded", "error")
-_COLUMNS = (
-    *("run_date", "daemon_name", "started_at", "ended_at", "status", "notes"),
-    *("deadlinks_count", "dedup_count", "compiled_count", "compiled_total", "compile_ms"),
-)
 
 
 def _make_db(root: Path) -> Path:
     db_path = root / "daemon_runs.sqlite"
-    with closing(sqlite3.connect(db_path)) as db:
-        db.execute(
-            "CREATE TABLE daemon_runs (%s, UNIQUE (run_date, daemon_name))"
-            % ", ".join("%s TEXT" % column for column in _COLUMNS)
-        )
-        db.commit()
+    stub.create_daemon_runs_table(db_path)
     return db_path
 
 
 @pytest.fixture
 def pg_shim(tmp_path: Path) -> dict[str, str]:
     """PYTHONPATH-prepended psycopg stand-in plus the sqlite file it writes to."""
-    stub.create_psycopg_package(tmp_path)
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(tmp_path), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(tmp_path)]
-    )
-    env[stub.SQLITE_PATH_ENV] = str(_make_db(tmp_path))
-    return env
-
-
-def _read_rows(db_path: str | Path) -> list[dict]:
-    with closing(sqlite3.connect(db_path)) as db:
-        rows = db.execute("SELECT %s FROM daemon_runs" % ", ".join(_COLUMNS)).fetchall()
-    return [dict(zip(_COLUMNS, row, strict=True)) for row in rows]
+    return stub.create_subprocess_env(tmp_path, _make_db(tmp_path))
 
 
 def _read_row(env: dict[str, str]) -> dict:
-    (row,) = _read_rows(env[stub.SQLITE_PATH_ENV])
+    (row,) = stub.read_daemon_runs(env[stub.SQLITE_PATH_ENV])
     return row
 
 
@@ -133,7 +113,7 @@ def _write_compile_row(env: dict[str, str], status: str) -> None:
 
 
 def _make_report(**overrides: object) -> dict:
-    """A second-step report with nothing wrong in it: the index sync ran and no call failed."""
+    """A second-step report with nothing wrong in it: no call failed and no link was dead."""
     report: dict = {
         "cycle_date": _RUN_DATE,
         "generated_at": _REPORT_GENERATED_AT,
@@ -249,11 +229,144 @@ def test_a_second_step_with_no_compile_row_writes_its_own(
     assert (row["status"], row["started_at"]) == ("ok", _CYCLE_STARTED_AT)
 
 
+# --- the second step's wrapper ---------------------------------------------
+
+# What the wrapper and its three stages load, copied so that a stage can be broken. The lock helper
+# stays out: the wrapper runs without it.
+_STORE_FILES = (
+    *("scripts/wiki-daemon-cycle.sh", "scripts/wiki_daemon_cycle.py"),
+    *("scripts/wiki-dedup.sh", "scripts/wiki_dedup.py"),
+    *("scripts/wiki-deadlinks.sh", "scripts/wiki_deadlinks.py"),
+    *("scripts/_pg_push_wiki_cycle.py", "scripts/_pg_dual_write_daemon.py"),
+    *("scripts/lib/ga-python.sh", "scripts/lib/wiki-compile-lock.sh"),
+    "scripts/lib/claude-auth-env.sh",
+)
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Path:
+    """An install's scripts/ and hooks/ over an empty wiki, with an index sync that succeeds."""
+    root = tmp_path / "store"
+    (root / "scripts" / "lib").mkdir(parents=True)
+    for name in _STORE_FILES:
+        shutil.copy2(_SCRIPTS_ROOT.parent / name, root / name)
+    shutil.copytree(
+        _SCRIPTS_ROOT.parent / "hooks", root / "hooks", ignore=shutil.ignore_patterns("test*")
+    )
+    for name in ("raw", "notes"):
+        (root / "wiki" / name).mkdir(parents=True)
+    _write_script(root / "scripts" / "wiki-sync.sh", "#!/bin/sh\nexit 0\n")
+    return root
+
+
+def _write_script(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _run_cycle_wrapper(env: dict[str, str], store: Path, *args: str) -> dict:
+    """Run the second step's wrapper on the store and return the run row it leaves."""
+    result = subprocess.run(
+        ["bash", str(store / "scripts" / "wiki-daemon-cycle.sh"), *args],
+        text=True,
+        capture_output=True,
+        timeout=_TIMEOUT_S,
+        env={
+            **env,
+            "HOME": str(store),
+            "GA_DATA_ROOT": str(store),
+            "WIKI_ROOT": str(store / "wiki"),
+            "WIKI_DAEMON_PYTHON_BIN": sys.executable,
+            "WIKI_DAEMON_CLAUDE_BIN": "/usr/bin/false",
+        },
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "PG_PUSH end rc=0" in result.stderr, result.stderr
+    return _read_row(env)
+
+
+def _crash_cycle(scripts: Path) -> None:
+    (scripts / "wiki_daemon_cycle.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+
+
+def _crash_dedup(scripts: Path) -> None:
+    (scripts / "wiki_dedup.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+
+
+def _fail_index_sync(scripts: Path) -> None:
+    _write_script(scripts / "wiki-sync.sh", "#!/bin/sh\nexit 7\n")
+
+
+def _disable_index_sync(scripts: Path) -> None:
+    (scripts / "wiki-sync.sh").chmod(0o644)
+
+
+def _disable_dedup(scripts: Path) -> None:
+    (scripts / "wiki-dedup.sh").chmod(0o644)
+
+
+def _disable_deadlinks(scripts: Path) -> None:
+    (scripts / "wiki-deadlinks.sh").chmod(0o644)
+
+
+@pytest.mark.parametrize(
+    ("break_stage", "mode", "expected"),
+    [
+        pytest.param(None, "--full-cycle", "ok", id="every stage ran"),
+        pytest.param(_crash_cycle, "--full-cycle", "partial", id="cycle stage wrote no part"),
+        pytest.param(_crash_dedup, "--full-cycle", "partial", id="duplicate check wrote no part"),
+        pytest.param(_disable_dedup, "--full-cycle", "partial", id="duplicate check not executable"),
+        pytest.param(_disable_deadlinks, "--full-cycle", "partial", id="link scan not executable"),
+        pytest.param(_crash_cycle, "--cycle-only", "partial", id="only stage failed, no report"),
+        pytest.param(_crash_cycle, "--dedup-only", "ok", id="broken stage was not asked for"),
+        pytest.param(_fail_index_sync, "--full-cycle", "partial", id="index sync failed"),
+        pytest.param(_disable_index_sync, "--full-cycle", "partial", id="index sync skipped"),
+        pytest.param(_fail_index_sync, "--skip-sync", "ok", id="index sync switched off"),
+    ],
+)
+def test_a_stage_that_was_asked_for_and_failed_makes_the_run_partial(
+    pg_shim: dict[str, str], store: Path, break_stage, mode: str, expected: str
+):
+    if break_stage:
+        break_stage(store / "scripts")
+
+    assert _run_cycle_wrapper(pg_shim, store, mode)["status"] == expected
+
+
+@pytest.mark.parametrize(
+    ("mode", "is_end_moved"),
+    [
+        pytest.param("--full-cycle", True, id="whole second step"),
+        pytest.param("--cycle-only", False, id="cycle stage alone"),
+        pytest.param("--dedup-only", False, id="duplicate check alone"),
+        pytest.param("--deadlinks-only", False, id="link scan alone"),
+    ],
+)
+def test_only_the_whole_second_step_moves_the_end_of_a_stored_run(
+    pg_shim: dict[str, str], store: Path, mode: str, is_end_moved: bool
+):
+    _run_cycle_wrapper(pg_shim, store, "--full-cycle")
+    with closing(sqlite3.connect(pg_shim[stub.SQLITE_PATH_ENV])) as db:
+        db.execute("UPDATE daemon_runs SET ended_at = ?", (_COMPILE_ENDED_AT,))
+        db.commit()
+
+    row = _run_cycle_wrapper(pg_shim, store, mode)
+
+    assert (row["ended_at"] != _COMPILE_ENDED_AT) == is_end_moved
+
+
+def test_a_single_stage_run_with_no_stored_row_records_its_own_end(
+    pg_shim: dict[str, str], store: Path
+):
+    before = _utc_now()
+
+    row = _run_cycle_wrapper(pg_shim, store, "--deadlinks-only")
+
+    assert before <= row["ended_at"] <= _utc_now()
+
+
 # --- the second step's own status ------------------------------------------
-
-
-def _sync(mode: str, exit_code: int) -> dict:
-    return {"force_index_result": {"mode": mode, "exit_code": exit_code}}
 
 
 def _dedup(**fields: object) -> dict:
@@ -269,11 +382,6 @@ _CALL_LIMIT_NOTICE = "cost-guard: LLM call limit 5 reached; 3 pairs not LLM-veri
     [
         pytest.param({}, "ok", id="clean report"),
         pytest.param(_DEAD_LINK_ERROR, "partial", id="dead-link error"),
-        pytest.param(_sync("skipped", -1), "partial", id="index sync skipped"),
-        pytest.param(_sync("real", 127), "partial", id="index sync failed"),
-        pytest.param(_sync("real", -1), "partial", id="index sync timed out"),
-        pytest.param(_sync("dry-run", -1), "ok", id="index sync switched off by the operator"),
-        pytest.param({"force_index_result": None}, "ok", id="no index sync in this report"),
         pytest.param(_dedup(llm_errors={"haiku-exit-1": 2}), "partial", id="model call failed"),
         pytest.param(_dedup(llm_errors={"auth": 1}), "partial", id="model call could not log in"),
         pytest.param(
@@ -283,17 +391,12 @@ _CALL_LIMIT_NOTICE = "cost-guard: LLM call limit 5 reached; 3 pairs not LLM-veri
         ),
         pytest.param(_dedup(), "ok", id="duplicate check with no failed-call count"),
         pytest.param({"dedup_proposals": None}, "ok", id="no duplicate check in this report"),
-        pytest.param(
-            {"compilations": [{"raw_path": "raw/fixture.md", "haiku_status": "error:fixture"}]},
-            "ok",
-            id="a field no stage writes any more is not read",
-        ),
     ],
 )
 def test_the_second_step_status_for_one_report(overrides: dict, expected: str):
     pusher = _load_pusher()
 
-    assert pusher._aggregate(_make_report(**overrides))["status"] == expected
+    assert pusher._aggregate(_make_report(**overrides), "")["status"] == expected
 
 
 # --- the writer's merge ----------------------------------------------------
@@ -332,7 +435,7 @@ def test_the_merge_keeps_the_worse_status_for_every_pair(tmp_path: Path):
             helper.merge_daemon_run(**_merge_args(incoming))
 
         worse = max(stored, incoming, key=_SEVERITY.index)
-        assert _read_rows(db_path)[0]["status"] == worse, (stored, incoming)
+        assert stub.read_daemon_runs(db_path)[0]["status"] == worse, (stored, incoming)
 
 
 def test_the_merge_keeps_a_stored_status_outside_the_order(tmp_path: Path):
@@ -342,7 +445,7 @@ def test_the_merge_keeps_a_stored_status_outside_the_order(tmp_path: Path):
     with stub.load_helper(db_path) as helper:
         helper.merge_daemon_run(**_merge_args("error"))
 
-    assert _read_rows(db_path)[0]["status"] == "stale"
+    assert stub.read_daemon_runs(db_path)[0]["status"] == "stale"
 
 
 def test_the_merge_takes_an_earlier_start_and_keeps_an_earlier_stored_one(tmp_path: Path):
@@ -356,7 +459,7 @@ def test_the_merge_takes_an_earlier_start_and_keeps_an_earlier_stored_one(tmp_pa
         with stub.load_helper(db_path) as helper:
             helper.merge_daemon_run(**_merge_args("ok", started_at=incoming))
 
-        assert _read_rows(db_path)[0]["started_at"] == earlier, (stored, incoming)
+        assert stub.read_daemon_runs(db_path)[0]["started_at"] == earlier, (stored, incoming)
 
 
 def test_the_merge_refuses_a_status_outside_the_order(pg_shim: dict[str, str]):

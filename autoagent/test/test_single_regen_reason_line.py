@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# The FU-3 single-regen `reason` is the SECOND sink of the same LLM-authored
+# The single-proposal regen's `reason` is the SECOND sink of the same LLM-authored
 # pre-verify rationale that reaches an operator through a one-line record: on the
 # `invalid` branch it embeds verdict.status + verdict.rationale, and
 # run_single_regen writes it to stderr as one update-log line. A terminator inside
@@ -38,7 +38,7 @@ except Exception as exc:  # noqa: BLE001
     _IMPORT_ERROR = exc
 
 
-_FORGED = "[daemon-cycle] FU-3 single: id=99 x.md diff regenerated + pre-verify PASS"
+_FORGED = "[daemon-cycle] single-regen: id=99 x.md diff regenerated + pre-verify PASS"
 
 
 def _pattern():

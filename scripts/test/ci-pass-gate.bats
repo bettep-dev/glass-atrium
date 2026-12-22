@@ -81,9 +81,9 @@ _run_gate() {
 every needed job green;true;.;pass
 the change filter skipped a job it gates;false;.["test-monitor"].result = "skipped";pass
 one job failed;true;.["test-bash"].result = "failure";test-bash
-one job cancelled;true;.["test-install-macos"].result = "cancelled";test-install-macos
-a never-acquired job reported as skipped;true;.["test-install-macos"].result = "skipped";test-install-macos
-a never-acquired job reported with no result;true;.["test-install-macos"].result = "";test-install-macos
+one job cancelled;true;.["test-install"].result = "cancelled";test-install
+a never-acquired job reported as skipped;true;.["test-install"].result = "skipped";test-install
+a never-acquired job reported with no result;true;.["test-install"].result = "";test-install
 a filter-gated job skipped though its filter said run;true;.["test-monitor"].result = "skipped";test-monitor
 detect-changes failed and every job it gates skipped;;.["detect-changes"].result = "failure" | .["test-bash"].result = "skipped";detect-changes
 EOF
@@ -116,7 +116,7 @@ EOF
   done <<'EOF'
 a green run with a filter-skipped job;false;.["test-monitor"].result = "skipped";pass
 a run with a failed job;true;.["test-bash"].result = "failure";fail
-a never-acquired job reported with no result;true;.["test-install-macos"].result = "";fail
+a never-acquired job reported with no result;true;.["test-install"].result = "";fail
 EOF
 }
 
@@ -143,6 +143,30 @@ EOF
   done <<<"${jobs}"
   [[ "${count}" -gt 0 ]] || {
     echo "no needs read from the ci-pass job"
+    return 1
+  }
+}
+
+# One `<job> <advisory|gating>` line per job: advisory = a job-level `continue-on-error: true`.
+_get_job_kinds() {
+  awk '
+    function flush_job() { if (job != "") print job, (is_advisory ? "advisory" : "gating") }
+    /^jobs:/ { in_jobs = 1; next }
+    in_jobs && /^  [a-z][a-z0-9-]*:$/ { flush_job(); job = $1; sub(/:$/, "", job); is_advisory = 0 }
+    in_jobs && /^    continue-on-error: true$/ { is_advisory = 1 }
+    END { flush_job() }
+  ' "${CI_YML}"
+}
+
+@test "ci-pass: it needs every job but the advisory ones" {
+  local kinds gating needs
+  kinds="$(_get_job_kinds)"
+  kinds="$(sort <<<"${kinds}")"
+  gating="$(awk '$2 == "gating" && $1 != "ci-pass" { print $1 }' <<<"${kinds}")"
+  needs="$(_get_gate_needs)"
+  needs="$(sort <<<"${needs}")"
+  [[ -n "${needs}" && "${needs}" == "${gating}" ]] || {
+    printf 'ci-pass needs:\n%s\njobs that are not advisory:\n%s\n' "${needs}" "${gating}"
     return 1
   }
 }

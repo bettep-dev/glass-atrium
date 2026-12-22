@@ -35,10 +35,12 @@ readonly RAW_DIR="${WIKI_ROOT}/raw"
 readonly INDEX_FILE="${WIKI_ROOT}/index/master-index.md"
 readonly QUERY_SH="${SCRIPT_DIR}/wiki-query.sh"
 readonly SYNC_SH="${SCRIPT_DIR}/wiki-sync.sh"
+# The sync's exit status for "local index current, nothing mirrored to the database" (its header).
+readonly SYNC_MIRROR_SKIPPED=5
 readonly INIT_SH="${SCRIPT_DIR}/wiki-init-db.sh"
 readonly LOCK_SH="${SCRIPT_DIR}/wiki-lock.sh"
 # Store-root form (same convention as WIKI_ROOT): hooks are consumed in place
-# from the store — ~/.claude/hooks is no longer farmed.
+# from the store.
 readonly VALIDATOR_SH="${HOME}/.glass-atrium/hooks/validate-pre-write-raw.sh"
 
 # KPI target values.
@@ -196,7 +198,7 @@ verdict() {
 # integration healthcheck
 run_health() {
   local -a results=()
-  local status
+  local status sync_rc
 
   # 1) wiki-init-db idempotency
   if [[ -x "${INIT_SH}" ]] && "${INIT_SH}" >/dev/null 2>&1; then
@@ -208,11 +210,19 @@ run_health() {
 
   # 2) wiki-sync idempotency (two consecutive runs)
   if [[ -x "${SYNC_SH}" ]]; then
-    if "${SYNC_SH}" >/dev/null 2>&1 && "${SYNC_SH}" >/dev/null 2>&1; then
-      status="OK"
-    else
-      status="FAIL"
-    fi
+    status="OK"
+    for _ in 1 2; do
+      sync_rc=0
+      "${SYNC_SH}" >/dev/null 2>&1 || sync_rc=$?
+      case "${sync_rc}" in
+        0) ;;
+        "${SYNC_MIRROR_SKIPPED}") status="MIRROR SKIPPED (local index current)" ;;
+        *)
+          status="FAIL"
+          break
+          ;;
+      esac
+    done
   else
     status="SKIP (missing)"
   fi

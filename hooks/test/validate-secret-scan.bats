@@ -23,8 +23,6 @@
 # an adjacent-string split alone would not defuse it.
 
 HOOK_SH="${BATS_TEST_DIRNAME}/../validate-secret-scan.sh"
-# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
-source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 SCANNER="${BATS_TEST_DIRNAME}/../../scripts/lib/secret-scan.sh"
 # the scanner's exit contract: clean · match (stdout "<code>\t<name>", or "<line index>\t<code>" rows under the
 # list-all flag); every other status is a refusal
@@ -246,6 +244,42 @@ set_list_fixture() {
     run bash -c 'ulimit -f 0 && exec "$@"' _ "${SCANNER}" ${flags[${i}]:+"${flags[${i}]}"} <<<"${text}"
     [[ "${status}" -eq "${SCAN_MATCH}" && "${output}" == "${replies[${i}]}" ]] \
       || { echo "${flags[${i}]:-no flag}: status ${status}: ${output}"; return 1; }
+  done
+}
+
+# Every name the hook or the scanner holds the scanned text in, exported by the caller: a bash local inherits the flag.
+EXPORTED_TEXT_NAMES=(INPUT=x CMD=x CONTENT=x MARKED=x input=x blob=x marked=x cmd=x bodies=x text=x marked_text=x)
+
+# PATH dir whose commands append their name and environment to a file, then run. Args: $1=that file · $2…=commands.
+make_env_recorders() {
+  local bin="${BATS_TEST_TMPDIR}/env-bin" log="${1}" tool
+  shift
+  mkdir -p "${bin}"
+  for tool in "$@"; do
+    printf '#!/bin/sh\n{ echo "child: %s"; /usr/bin/env; } >>"%s"\nexec "%s" "$@"\n' \
+      "${tool}" "${log}" "$(command -v "${tool}")" >"${bin}/${tool}"
+    chmod +x "${bin}/${tool}"
+  done
+  printf '%s\n' "${bin}"
+}
+
+# The children in record $1 whose environment holds the text $2, one name per line.
+get_leaking_children() {
+  awk -v text="${2}" '/^child: / { child = $2 } index($0, text) { print child }' "${1}" | sort -u
+}
+
+@test "scanner hands no child the text in its environment, whatever names its caller exported" {
+  local log="${BATS_TEST_TMPDIR}/env.log" bin names flags texts leaks i
+  names=("no flag" "list-all" "kept-marked")
+  flags=("" "${SCAN_LIST_FLAG}" "--kept-marked")
+  texts=("${CRED_FIXTURE}" "${CRED_FIXTURE}" $'\x1f'"kept "$'\x1f'"${CRED_FIXTURE}")
+  bin="$(make_env_recorders "${log}" cat tr grep awk python3)"
+  for i in "${!names[@]}"; do
+    : >"${log}"
+    PATH="${bin}:${PATH}" run env "${EXPORTED_TEXT_NAMES[@]}" bash "${SCANNER}" ${flags[${i}]:+"${flags[${i}]}"} <<<"${texts[${i}]}"
+    leaks="$(get_leaking_children "${log}" "${CRED_FIXTURE}")"
+    [[ "${status}" -eq "${SCAN_MATCH}" && -z "${leaks}" ]] && grep -q '^child: grep$' "${log}" \
+      || { echo "${names[${i}]}: status ${status}: ${output}; text in the environment of: ${leaks}"; return 1; }
   done
 }
 
@@ -728,6 +762,23 @@ exit ${SCAN_MATCH}")"
   [[ "${status}" -eq 1 ]] || { echo "status ${status}: ${output}"; return 1; }
 }
 
+@test "the hook hands no child the write's text in its environment, whatever names its caller exported" {
+  local log="${BATS_TEST_TMPDIR}/env.log" bin hook leaks
+  use_monitor_stub
+  # the stand-in records the scanner's own environment, then runs the scanner
+  hook="$(make_hook_layout "${BATS_TEST_TMPDIR}/install" \
+    "{ echo 'child: scanner'; /usr/bin/env; } >>\"${log}\"; exec bash \"${SCANNER}\" \"\$@\"")"
+  bin="$(make_env_recorders "${log}" python3 curl)"
+  set_nth_reply 1 409 '{"error":"scan_approval_refused","decision":"refuse"}'
+  set_nth_reply 2 200 "{\"requestId\":\"${REQUEST_ID}\"}"
+  PATH="${bin}:${PATH}" run env "${EXPORTED_TEXT_NAMES[@]}" bash "${hook}" <<<"$(get_session_envelope "${CRED_FIXTURE}")"
+  leaks="$(get_leaking_children "${log}" "${CRED_FIXTURE}")"
+  # the registered request id → the scan, the consume and the register all ran
+  [[ "${status}" -eq 2 && "${output}" == *"${REQUEST_ID}"* && -z "${leaks}" ]] \
+    || { echo "status ${status}: ${output}; text in the environment of: ${leaks}"; return 1; }
+  grep -q '^child: scanner$' "${log}" && grep -q '^child: curl$' "${log}"
+}
+
 @test "NotebookEdit channel: an AWS key in new_source blocks (SEC-001)" {
   run_hook "$(jq -cn --arg c "x = '${AWS_FIXTURE}'" '{tool_name:"NotebookEdit",tool_input:{notebook_path:"/tmp/n.ipynb",new_source:$c}}')"
   [[ "${status}" -eq 2 && "${output}" == *'"SEC-001"'* ]] || { echo "${output}"; return 1; }
@@ -832,6 +883,8 @@ get_edit_envelope() {
   names+=("a credential name written in front of a kept value") marked+=("${mark}  ${mark}${name}${mark}${value};") wants+=("${SCAN_MATCH}")
   names+=("a kept credential value made longer") marked+=("${mark}${name}${value}${mark}45${mark};") wants+=("${SCAN_MATCH}")
   names+=("a comment written after a kept credential assignment") marked+=("${mark}${name}${value};${mark} // note") wants+=("${SCAN_CLEAN}")
+  names+=("a kept connection string with a carriage return in it") marked+=("${mark}mongo""db://u"$'\r'"x@h${mark} // note") wants+=("${SCAN_CLEAN}")
+  names+=("a connection string with a carriage return finished by written text") marked+=("${mark}mongo""db://u"$'\r'"x${mark}@h") wants+=("${SCAN_MATCH}")
   for i in "${!names[@]}"; do
     run "${SCANNER}" --kept-marked <<<"${marked[${i}]}"
     [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status}"; return 1; }
@@ -886,6 +939,31 @@ get_edit_envelope() {
     [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status}: ${output}"; return 1; }
     [[ "${status}" -eq 0 || "${output}" == *'"SEC-001"'* ]] || { echo "${names[${i}]}: ${output}"; return 1; }
     [[ "${output}" != *"${key}"* && "${output}" != *"${other}"* ]] || { echo "${names[${i}]}: the refusal repeats the key"; return 1; }
+  done
+}
+
+# The host ends a hook at its time limit and lets the call through unscanned, so the gate's time must grow
+# with the text. The deadline is far above what the rows take and far below what a walk that starts from the
+# front of the text at every step takes on macOS bash 3.2.
+@test "an Edit at the sizes the gate allows gets its verdict well inside the host's time limit" {
+  local file="${BATS_TEST_TMPDIR}/large.ts" deadline_s=40 i reach keys="" lines="" many="" envelope
+  local names=() bodies=() news=() alls=() wants=()
+  # shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+  source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
+  reach="$(printf '%*s' 65500 '' | tr ' ' 'a')"
+  for ((i = 0; i < 200; i++)); do keys+="k=\"${AWS_FIXTURE}\";"; done
+  for ((i = 0; i < 1000; i++)); do lines+="const value${i} = compute(${i}, other);"$'\n'; done
+  for ((i = 0; i < 1000; i++)); do many+="k = \"${AWS_FIXTURE}\"; x = @@;"$'\n'; done
+  names+=("a thousand plain lines written") bodies+=("a = 1"$'\n'"@@") news+=("${lines}") alls+=(false) wants+=(0)
+  names+=("a thousand lines written, a key on the last") bodies+=("a = 1"$'\n'"@@") news+=("${lines}k = ${AWS_FIXTURE}") alls+=(false) wants+=(2)
+  names+=("a kept key in a one-line file, the full reach on both sides") bodies+=("k=\"${AWS_FIXTURE}\";${reach:40}@@${reach}${reach}") news+=("2") alls+=(false) wants+=(0)
+  names+=("many kept keys on one line") bodies+=("${keys}${reach:9000}@@${reach}") news+=("2") alls+=(false) wants+=(0)
+  names+=("one replacement on each of a thousand lines that hold a kept key") bodies+=("${many}") news+=("2") alls+=(true) wants+=(0)
+  for i in "${!names[@]}"; do
+    printf '%s' "${bodies[${i}]}" >"${file}"
+    envelope="$(get_edit_envelope "${file}" "@@" "${news[${i}]}" "${alls[${i}]}")"
+    run run_with_deadline "${deadline_s}" bash "${HOOK_SH}" <<<"${envelope}"
+    [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status} (${DEADLINE_STATUS} is the ${deadline_s} s deadline): ${output:0:300}"; return 1; }
   done
 }
 
@@ -967,15 +1045,45 @@ get_edit_envelope() {
   [[ "$(request_count)" -eq 0 ]] || { echo "the fake monitor was asked: $(cat "${BATS_TEST_TMPDIR}/requests.log")"; return 1; }
 }
 
+# A stand-in curl first on PATH: logs the URL each request names, sends nothing, and answers with the monitor's
+# refusal → the hook goes on to its register request. An untrusted pin sends the hook to the default port, where a real
+# monitor may listen.
+use_recording_curl() {
+  local bin="${BATS_TEST_TMPDIR}/bin"
+  CURL_LOG="${BATS_TEST_TMPDIR}/curl-urls.log"
+  mkdir -p "${bin}"
+  # reads the body to its end → the hook's writer never meets a closed pipe
+  cat >"${bin}/curl" <<SHIM
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\n' "\${@: -1}" >>"${CURL_LOG}"
+printf '%s\n409' '{"error":"scan_approval_refused","decision":"refuse"}'
+SHIM
+  chmod +x "${bin}/curl"
+  export PATH="${bin}:${PATH}"
+}
+
+# Runs the hook on a credential write → 0 only when it was refused and both requests named the default port.
+# Args: $1=row name
+check_default_port_asked() {
+  local default="http://127.0.0.1:16145" asked
+  : >"${CURL_LOG}"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  asked="$(cat "${CURL_LOG}")"
+  [[ "${status}" -eq 2 && "${asked}" == "${default}${CONSUME_ROUTE}"$'\n'"${default}${REGISTER_ROUTE}" ]] \
+    || { echo "${1}: status ${status}, asked: ${asked}; ${output}"; return 1; }
+}
+
 @test "a group-writable or symlinked port pin is not trusted" {
+  local pin
   use_monitor_stub
-  set_reply 200 "{\"decision\":\"pass\",\"requestId\":\"${REQUEST_ID}\"}"
-  chmod 664 "${GA_DATA_ROOT}/data/monitor-port.pin"
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
-  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "group-writable pin trusted: ${status} ${output}"; return 1; }
-  printf '%s\n' "${ATRIUM_MONITOR_PORT}" >"${BATS_TEST_TMPDIR}/elsewhere.pin"
-  if ga_guard_path "${GA_DATA_ROOT}"; then rm -f -- "${GA_DATA_ROOT:?}/data/monitor-port.pin"; fi
-  ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${GA_DATA_ROOT}/data/monitor-port.pin"
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
-  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "symlinked pin trusted: ${status} ${output}"; return 1; }
+  use_recording_curl
+  pin="${GA_DATA_ROOT}/data/monitor-port.pin"
+  chmod 664 "${pin}"
+  check_default_port_asked "group-writable pin" || return 1
+  # the link's target alone would be trusted → only the link is at fault
+  chmod 600 "${pin}"
+  mv -- "${pin}" "${BATS_TEST_TMPDIR}/elsewhere.pin"
+  ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${pin}"
+  check_default_port_asked "symlinked pin"
 }

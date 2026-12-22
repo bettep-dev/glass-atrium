@@ -313,7 +313,7 @@ collisions() { _collect_collision_source_urls "${RAW_DIR}"; }
   cmp -s "${raw}" "${WORK}/inlined"
 }
 
-@test "_inline_raw: a raw over the bound ends at a line end inside it, or at a character boundary" {
+@test "_inline_raw: a raw over the bound ends at a line end that keeps most of it, or at a character boundary" {
   local raw="${WORK}/big.md" row name body bound want got
   # row: name | raw bytes (printf %b) | bound | bytes expected
   # 가 is three bytes (EA B0 80); "가나\n" is seven
@@ -325,6 +325,7 @@ collisions() { _collect_collision_source_urls "${RAW_DIR}"; }
     'one line: the bound two bytes into a character backs off to its start|가나다라마|11|9'
     'one line: the bound between two characters cuts there|가나다라마|12|12'
     'one line of ASCII is cut at the bound|abcdefghij|4|4'
+    'frontmatter, then one long line: cut inside that line, not back to the frontmatter|---\na: b\n---\n가나다라마바사아자차카타파하가나다라마바사|60|58'
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r name body bound want <<<"${row}"

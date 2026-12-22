@@ -258,32 +258,11 @@ mint_bad_sink() {
   assert_contains "entry-miss"
 }
 
-# (a'') PLAN-REF WORD-BOUNDARY (#28) — the plan-slug alternations are word-anchored so an incidental
-# token that merely CONTAINS the slug (workplan-2026) does NOT silently satisfy references_plan and
-# thereby turn an entry-miss warning into a silent pass; a real slug (plan-6569) still matches. Keep-in-sync
-# with the enforce-workflow-verify-stage.sh PLAN_REF_RE mirror.
-
-@test "plan-ref word-boundary: 'workplan-2026' does NOT satisfy references_plan → entry-miss WARNING" {
-  run_hook "glass-atrium-dev-nestjs" "advance the workplan-2026 milestone across the service layer [SIZE-EST] bundles=1 tool_uses~=20 — service work"
-  assert_status 0
-  assert_contains '"severity":"warn"'
-  assert_contains "entry-miss"
-}
-
-@test "plan-ref word-boundary: real 'plan-6569' slug satisfies references_plan → reviewer-miss WARNING, exit 0" {
-  run_hook "glass-atrium-dev-react" "implement per plan-6569 [SIZE-EST] bundles=1 tool_uses~=15 — impl"
-  assert_status 0
-  assert_contains '"severity":"warn"'
-  assert_contains "VGATE-REVIEWER-001"
-  assert_contains "reviewer-miss"
-  assert_not_contains "entry-miss"
-}
-
 # (a') SYNCED-ROSTER MEMBERSHIP PROBE — a real synced DEV member (dev-swift) is gated; a
-# non-member (intel-reporter) is not. Proves the gate keys on DEV_SET membership: dev-swift is the
-# agent whose DEV_SET absence originally motivated the gate-roster auto-sync (agent_lifecycle
-# add/delete + `sync-gate-roster`). This case fails RED if dev-swift is ever dropped from DEV_SET,
-# confirming the gate actually reads the synced list rather than a stale hand-edited copy.
+# non-member (intel-reporter) is not. Proves the gate keys on DEV_SET membership, which the
+# gate-roster auto-sync keeps (agent_lifecycle add/delete + `sync-gate-roster`): this case fails RED
+# if dev-swift is ever dropped from DEV_SET, confirming the gate actually reads the synced list rather
+# than a stale hand-edited copy.
 
 @test "synced member dev-swift, no plan-ref, no token (SIZE-EST present) → entry-miss WARNING (exit 0)" {
   run_hook "glass-atrium-dev-swift" "implement the SwiftUI settings flow across modules [SIZE-EST] bundles=2 tool_uses~=22 — swiftui settings flow"

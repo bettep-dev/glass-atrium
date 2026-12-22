@@ -368,9 +368,7 @@ describe("html export loud-fail", () => {
 // (VIEWER_DOCUMENT_LANG). That value is planted in both shells (VIEWER_SHELL · getStoredBody), so
 // the only variable left in the comparison is the declared screen baseline.
 //
-// When it was written by hand, that place was two `ko` literals. If index.html switched to `en`, while follow-up 5
-// turned red at the source, only this comparison stood on the old language and stayed quietly green — the file that actually measures width
-// could not see the divergence follow-up 5 aims to close.
+// The language is read from index.html so that a change of its declaration reaches this width comparison too.
 //
 // One out-of-scope item noted: planting the same language in both shells is a choice made to leave only the screen baseline.
 // If a stored HTML document declares its own `lang`, the export draws inside that document and the viewer inside index.html,

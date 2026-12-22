@@ -94,7 +94,7 @@ stalled_agent_call() {
   local input
   input="$(stalled_agent_call agent-idle 30)"
   run_hook "${BUDGET_SH}" "${input}" GA_DATA_ROOT="${SANDBOX}"
-  [ "${status}" -eq 0 ]
+  [ "${status}" -eq 0 ] || { echo "status ${status}, stdout: ${output}, stderr: ${stderr}" >&2; return 1; }
   [[ "${stderr}" == *"[subagent-stall-advisory] agent agent-idle "* ]] || { echo "stderr: ${stderr}" >&2; return 1; }
   run read_context
   [ "${status}" -eq 0 ] || { echo "${output}" >&2; return 1; }
@@ -105,7 +105,7 @@ stalled_agent_call() {
   local input
   input="$(stalled_agent_call agent-busy 5)"
   run_hook "${BUDGET_SH}" "${input}" GA_DATA_ROOT="${SANDBOX}"
-  [ "${status}" -eq 0 ]
+  [ "${status}" -eq 0 ] || { echo "status ${status}, stdout: ${output}, stderr: ${stderr}" >&2; return 1; }
   [ -z "${output}" ] || { echo "stdout: ${output}" >&2; return 1; }
   [[ "${stderr}" != *"[subagent-stall-advisory]"* ]] || { echo "stderr: ${stderr}" >&2; return 1; }
 }

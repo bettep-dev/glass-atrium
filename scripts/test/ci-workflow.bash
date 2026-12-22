@@ -72,3 +72,10 @@ get_run_bodies() {
     END { flush_step(); exit failed }
   ' "$1"
 }
+
+# Emits one glob per `- '<glob>'` line of the detect-changes `<key>:` filter. The range ends at
+# the next bare key at any indent, so a renamed sibling cannot silently widen it.
+get_filter_globs() {
+  local ci_yml="$1" key="$2"
+  sed -n "/^[[:space:]]*${key}:[[:space:]]*\$/,/^[[:space:]]*[a-z_][a-z_]*:[[:space:]]*\$/s/^[[:space:]]*-[[:space:]]*'\\(.*\\)'[[:space:]]*\$/\\1/p" "${ci_yml}"
+}

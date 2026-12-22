@@ -589,7 +589,7 @@ button.remote-banner-device {
 	overflow: visible;
 	overflow-wrap: anywhere;
 }
-/* the Queue page on a phone (screens/queue.jsx → PHONE_Q): the header's menu replaces the shell's sidebar (hidden for every route under
+/* the Queue page on a phone (ui.jsx → PHONE_LAYOUT): the header's menu replaces the shell's sidebar (hidden for every route under
    .shell-phone-bar), the desk drops its desktop floors, the pane bleeds to the screen's edges with its content on the header's 16 inset */
 .queue-menu,
 .queue-scope-trigger,
@@ -2040,7 +2040,7 @@ button.remote-banner-device {
 		margin-inline-start: var(--space-2);
 	}
 }
-/* a short phone screen, the keyboard up included (queue.jsx → PHONE_Q.VIEWPORT resizes the page for it, about 386 left): the sheet scrolls
+/* a short phone screen, the keyboard up included (ui.jsx → PHONE_LAYOUT.VIEWPORT resizes the page for it, about 386 left): the sheet scrolls
    as one, its foot in flow after the whole body → the button row always reachable; the field label folds, still the box's name */
 @media (max-width: 640px) and (max-height: 480px) {
 	.queue-sheet {

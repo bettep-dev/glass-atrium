@@ -4,9 +4,10 @@
 // What counts as a record is the head the daemon formats, counts included
 // (daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE). The words
 // "repeat-apply cap" alone are not one: a reason that mentions the cap in prose must keep
-// the class its own opening words give it. autoagent/test/test_apply_cap_record_pin.py runs
-// the same pattern over the template's own output; the head is typed out here so a reworded
-// template also goes red on this side.
+// the class its own opening words give it. The head is typed out here, so a monitor pattern
+// that moves away from the format the daemon writes goes red. A reworded template
+// does not: autoagent/test/test_apply_cap_record_pin.py sees that one, running the pattern over
+// the template's own output.
 //
 // No DB dependency. Runner: npx tsx --test test/improvement.cap-record.unit.test.ts
 
@@ -14,6 +15,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  APPLY_CAP_OVERWRITTEN_CAUSE,
   APPLY_CAP_REASON_PREFIX,
   getApplyCapRecord,
 } from "../src/server/improvement/suppression-causes.js";
@@ -26,34 +28,35 @@ const RETIRED_RULE_REASON =
 
 test("the writer's stamp reads as a record that opens its reason", () => {
   assert.ok(CAP_STAMP.startsWith(APPLY_CAP_REASON_PREFIX));
-  assert.deepStrictEqual(getApplyCapRecord(CAP_STAMP), {
+  assert.deepStrictEqual(getApplyCapRecord(CAP_STAMP, "repeat-apply-cap"), {
     applied_proposals: 5,
-    cap: 3,
-    is_overwritten: false,
     overwritten_by: null,
   });
 });
 
 test("a record under a retired rule's reason is read, and names the rule stamped over it", () => {
-  const record = getApplyCapRecord(`${RETIRED_RULE_REASON} — earlier record: ${CAP_STAMP}`);
+  const record = getApplyCapRecord(
+    `${RETIRED_RULE_REASON} — earlier record: ${CAP_STAMP}`,
+    APPLY_CAP_OVERWRITTEN_CAUSE,
+  );
   assert.deepStrictEqual(record, {
     applied_proposals: 5,
-    cap: 3,
-    is_overwritten: true,
     overwritten_by: "Non-promptable signal (retired)",
   });
 });
 
 test("a record under a reason no marker names is still read", () => {
-  const record = getApplyCapRecord(`held by an operator; was: ${CAP_STAMP}`);
-  assert.strictEqual(record?.is_overwritten, true);
+  const record = getApplyCapRecord(
+    `held by an operator; was: ${CAP_STAMP}`,
+    APPLY_CAP_OVERWRITTEN_CAUSE,
+  );
   assert.strictEqual(record?.applied_proposals, 5);
   assert.strictEqual(record?.overwritten_by, null, "an opener with no marker has no name");
 });
 
 test("a retired-rule reason with no cap record carries none", () => {
-  assert.strictEqual(getApplyCapRecord(RETIRED_RULE_REASON), null);
-  assert.strictEqual(getApplyCapRecord(null), null);
+  assert.strictEqual(getApplyCapRecord(RETIRED_RULE_REASON, "non-promptable"), null);
+  assert.strictEqual(getApplyCapRecord(null, "other"), null);
 });
 
 test("a reason that only mentions the cap in prose carries no record", () => {
@@ -64,6 +67,6 @@ test("a reason that only mentions the cap in prose carries no record", () => {
     "repeat-apply cap: many applied proposals (cap 3)",
     "repeat-apply cap: 5 applied proposals, cap 3",
   ]) {
-    assert.strictEqual(getApplyCapRecord(prose), null, prose);
+    assert.strictEqual(getApplyCapRecord(prose, "other"), null, prose);
   }
 });

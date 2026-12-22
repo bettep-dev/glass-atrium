@@ -42,10 +42,11 @@ source "${_PROGRESS_SCRIPT_DIR}/lib/path-guard.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/claude-memory-dir.sh
 source "${_PROGRESS_SCRIPT_DIR}/lib/claude-memory-dir.sh"
 
-# Progress files live alongside MEMORY.md in Claude Code's project memory dir; path fixed
-# by GLOBAL_RULES Cross-Session Continuity. ga_get_claude_memory_dir names it (CLAUDE_CONFIG_DIR
-# when set, else ~/.claude); GA_PROGRESS_DIR overrides the whole path.
-readonly PROGRESS_DIR="${GA_PROGRESS_DIR:-$(ga_get_claude_memory_dir)}"
+# Progress files live alongside MEMORY.md in Claude Code's project memory dir, unless
+# GA_PROGRESS_DIR names another; path fixed by GLOBAL_RULES Cross-Session Continuity.
+# shellcheck disable=SC2119  # no arguments: the real paths, no placeholders
+PROGRESS_DIR="$(ga_get_progress_dir)"
+readonly PROGRESS_DIR
 readonly PROGRESS_TEMPLATE="${HOME}/.claude/agents/templates/progress.md"
 
 # Slug derivation — free-form task name → [a-z0-9-]+ (spec: progress-{slug}.md):

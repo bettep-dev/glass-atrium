@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# data-root-seam-wiki-audit.bats — pins the T4a consumer-side data-root seam for the
+# data-root-seam-wiki-audit.bats — pins the consumer-side data-root seam for the
 # wiki daemon stage runners (wiki-dedup.sh / wiki-deadlinks.sh / wiki-daemon-cycle.sh)
 # + the context-audit script (audit-context.sh). Each consumer resolves its runtime
 # output store via the HOME-anchored ${GA_DATA_ROOT:-$HOME/.glass-atrium} default (the

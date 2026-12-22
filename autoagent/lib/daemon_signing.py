@@ -342,11 +342,21 @@ def has_trial_approval(trial_key: str, agent: str, text_sha256: object) -> bool:
 
 # -- a live trial's pre-registration and win ---------------------------------------------------------
 #
-# What each seal binds is defined here, once: the cycle seals and verifies with these fields, and
-# verify-win checks a won trial with the same ones, for a caller outside the cycle.
+# What each seal binds and why a row is refused are defined here, once: the cycle and verify-win,
+# the apply script's check, ask the same functions.
 
 PROVENANCE_KEY = "provenance"
 _MAX_EVIDENCE_BYTES = 4 * 1024 * 1024
+
+
+class SEAL_REFUSAL:
+    """Why a trial's stored rows are not the daemon's own."""
+
+    UNREADABLE = "its trial rows could not be read"
+    OTHER_TRIAL_KEY = "its pre-registration names another trial key"
+    NO_PREREGISTRATION_SEAL = "its pre-registration carries no provenance the daemon sealed"
+    PREREGISTRATION_UNVERIFIED = "its pre-registration's provenance does not verify under the daemon key"
+    NO_WIN_SEAL = "its win carries no provenance the daemon sealed"
 
 
 def get_live_trial_key(proposal_id: int) -> str:
@@ -356,7 +366,7 @@ def get_live_trial_key(proposal_id: int) -> str:
     return hashlib.sha256(f"live-trial\x1f{proposal_id}".encode()).hexdigest()
 
 
-def get_preregistration_seal_fields(payload: Mapping, agent: str) -> dict[str, object] | None:
+def get_preregistration_seal_fields(payload: object, agent: str) -> dict[str, object] | None:
     """The sealed fields of a pre-registration payload read back with its row's agent; None when
     the payload lacks a field the seal binds."""
     if not isinstance(payload, Mapping):
@@ -383,6 +393,16 @@ def get_preregistration_seal_fields(payload: Mapping, agent: str) -> dict[str, o
     return fields
 
 
+def get_preregistration_refusal(payload: object, agent: str, *, key: bytes | None = None) -> str | None:
+    """Why a stored pre-registration is not the daemon's own; None when its seal verifies."""
+    fields = get_preregistration_seal_fields(payload, agent)
+    if fields is None:
+        return SEAL_REFUSAL.NO_PREREGISTRATION_SEAL
+    if not verify(PURPOSE.PREREGISTRATION, fields, payload[PROVENANCE_KEY].get("mac"), key=key):
+        return SEAL_REFUSAL.PREREGISTRATION_UNVERIFIED
+    return None
+
+
 def get_win_seal_fields(trial_key: str, agent: str, preregistration_mac: str) -> dict[str, object]:
     return {"trial_key": trial_key, "agent": agent, "outcome": "win", "preregistration": preregistration_mac}
 
@@ -403,26 +423,25 @@ def get_sealed_win(proposal_id: int, evidence: object, *, key: bytes | None = No
     and the decision payload. The trial key must be the proposal's own, so one trial's sealed rows
     never stand in for another proposal's."""
     if not isinstance(evidence, Mapping):
-        return "its trial rows could not be read"
+        return SEAL_REFUSAL.UNREADABLE
     trial_key, agent = evidence.get("trial_key"), evidence.get("agent")
     preregistration, decision = evidence.get("preregistration"), evidence.get("decision")
     if not isinstance(trial_key, str) or not isinstance(agent, str):
-        return "its trial rows could not be read"
+        return SEAL_REFUSAL.UNREADABLE
     if trial_key != get_live_trial_key(proposal_id):
-        return "its pre-registration names another trial key"
-    fields = get_preregistration_seal_fields(preregistration, agent) if isinstance(preregistration, Mapping) else None
-    if fields is None:
-        return "its pre-registration carries no provenance the daemon sealed"
-    preregistration_mac = preregistration[PROVENANCE_KEY].get("mac")
-    if not verify(PURPOSE.PREREGISTRATION, fields, preregistration_mac, key=key):
-        return "its pre-registration's provenance does not verify under the daemon key"
+        return SEAL_REFUSAL.OTHER_TRIAL_KEY
+    refusal = get_preregistration_refusal(preregistration, agent, key=key)
+    if refusal is not None:
+        return refusal
+    provenance = preregistration[PROVENANCE_KEY]
     win = decision.get("win") if isinstance(decision, Mapping) else None
     win_provenance = win.get(PROVENANCE_KEY) if isinstance(win, Mapping) else None
     win_mac = win_provenance.get("mac") if isinstance(win_provenance, Mapping) else None
-    win_fields = get_win_seal_fields(trial_key, agent, preregistration_mac)
+    win_fields = get_win_seal_fields(trial_key, agent, provenance["mac"])
     if not verify(PURPOSE.LIVE_DECISION, win_fields, win_mac, key=key):
-        return "its win carries no provenance the daemon sealed"
-    return SealedWin(str(fields["diff_sha256"]), str(fields["text_sha256"]), str(fields["target"]), agent)
+        return SEAL_REFUSAL.NO_WIN_SEAL
+    text_sha256 = preregistration["canary"]["text_sha256"]
+    return SealedWin(provenance["diff_sha256"], text_sha256, provenance["target"], agent)
 
 
 def _get_win_evidence(raw: bytes) -> object:

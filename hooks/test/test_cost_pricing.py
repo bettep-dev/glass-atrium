@@ -1,9 +1,7 @@
 """SoT-world pricing tests — pricing.json + pricing_loader + both consumers.
 
-The former lockstep contract (two hand-mirrored PRICING dict copies held
-byte-identical by this suite) is retired: cost-tracker.sh's embedded parser and
-backfill-cost-events.py both import the shared hooks/lib/pricing_loader.py over
-the hooks/pricing.json SoT (CID 2026-07-02T1055_pricing-sot_e7b2, plan P5).
+cost-tracker.sh's embedded parser and backfill-cost-events.py both import the
+shared hooks/lib/pricing_loader.py over the hooks/pricing.json SoT.
 Protected invariants:
 
 (1) SoT load/validate — the production pricing.json parses + validates, two
@@ -45,7 +43,7 @@ Protected invariants:
     SoT (loud advisory naming BOTH stamps, memo invalidated, re-lookup
     honors the caller's effective_date, steps 4-5 re-bind the refreshed
     doc); not-newer / future-bound / write-failed degrade to per-model use +
-    overlay persist as before; a schema-invalid or rate-poisoned doc is
+    overlay persist; a schema-invalid or rate-poisoned doc is
     rejected WHOLE (no write, no per-model use, chain continues); the
     kill-switch disables the refresh; the SoT-hit happy path never fetches
     or writes.
@@ -53,8 +51,6 @@ Protected invariants:
 Run with either runner:
     uv run --with pytest pytest hooks/test/test_cost_pricing.py -v
     python3 -m unittest hooks.test.test_cost_pricing -v
-
-CID: 2026-07-02T1055_pricing-sot_e7b2
 """
 
 from __future__ import annotations
@@ -185,6 +181,19 @@ def _fetch_dispatch(own_repo=None, litellm=None):
     return fetch
 
 
+# Python versions differ in the depth their JSON parser accepts and in the
+# depth their JSON writer reaches: the loader's answer is the same at each.
+_TOO_DEEP = {
+    "only newer parsers accept it": 100000,
+    "newer parsers accept it, the indenting writer cannot write it": 5000,
+}
+
+
+def _nested_json(levels):
+    """The text of `levels` lists, one inside the other."""
+    return "[" * levels + "]" * levels
+
+
 class _LoaderCase(unittest.TestCase):
     """Shared per-test hygiene: reset the loader's per-process memos (SoT cache
     + remote-failure memo) and pin the two env seams to a known state, restoring
@@ -253,12 +262,14 @@ class _LoaderCase(unittest.TestCase):
         )
         return doc
 
-    def _write_fixture(self, doc=None, raw_text=None):
-        """Serialize a SoT doc (or raw corrupt text) into a throwaway dir,
-        returning the fixture path. The dir is removed on test cleanup."""
+    def _write_fixture(self, doc=None, raw_text=None, subdir=""):
+        """Serialize a SoT doc (or raw corrupt text) into a throwaway dir, in
+        its `subdir` when given, returning the fixture path. The dir is
+        removed on test cleanup."""
         tmpdir = tempfile.mkdtemp(prefix="pricing-sot-test.")
         self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
-        path = os.path.join(tmpdir, "pricing.json")
+        path = os.path.join(tmpdir, subdir, "pricing.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             if raw_text is not None:
                 fh.write(raw_text)
@@ -274,9 +285,15 @@ class _LoaderCase(unittest.TestCase):
             os.path.dirname(sot_path), "data", "pricing-remote-overlay.json"
         )
 
+    @staticmethod
+    def _refreshed_path(sot_path):
+        """Where the self-refresh writes its copy (next to the SoT, never the
+        SoT file itself)."""
+        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
+
 
 class BackfillImportPostureTest(unittest.TestCase):
-    """P4 batch posture: the backfill import itself must gate off the remote
+    """Batch posture: the backfill import itself must gate off the remote
     step (deterministic network-free batch, operator opt-in via env)."""
 
     def test_import_disables_remote_by_default(self):
@@ -289,7 +306,7 @@ class BackfillImportPostureTest(unittest.TestCase):
 
 
 class ProductionSotTest(_LoaderCase):
-    """P1 INVARIANTS over the committed hooks/pricing.json (parses/validates,
+    """INVARIANTS over the committed hooks/pricing.json (parses/validates,
     fallback dominance, allowlist config/code coherence) plus a TWO-ROW
     transcription anchor. Exact row-set / tier-shape pins live on fixture
     docs (TierBoundaryTest / FallbackChainTest / the .bats fixture SoT) so a
@@ -327,7 +344,7 @@ class ProductionSotTest(_LoaderCase):
         self.assertGreater(doc["stale_after_days"], 0)
 
     def test_remote_sources_ordered_own_repo_then_litellm(self):
-        # P1 AC: an ORDERED array — own-repo (#1, format=sot, the exact
+        # An ORDERED array — own-repo (#1, format=sot, the exact
         # predicted post-merge raw URL) before litellm (#2, format=litellm);
         # the shared overlay config sits TOP-LEVEL, not per-source.
         doc = self._doc()
@@ -794,7 +811,7 @@ class RemoteResolutionTest(_LoaderCase):
             overlay = json.load(fh)
         entry = overlay["claude-foobar-9-9"]
         self.assertEqual(_base_fields(entry), self._CONVERTED)
-        # The winning source name is recorded alongside the rate (P2 AC).
+        # The winning source name is recorded alongside the rate.
         self.assertEqual(entry["source"], "litellm")
         # fetched_at must be a parseable timestamp (drives the TTL check).
         datetime.datetime.fromisoformat(entry["fetched_at"])
@@ -897,7 +914,7 @@ class FailedFetchMemoTest(_LoaderCase):
 
 
 class MultiSourceRemoteTest(_LoaderCase):
-    """P5 multi-source additions: declared-order iteration (own-repo #1 ->
+    """Multi-source remote: declared-order iteration (own-repo #1 ->
     litellm #2), first-sane-hit short-circuit, own-repo-404 fallthrough,
     format=sot passthrough (contrasted against litellm conversion), and
     per-source sanity rejection."""
@@ -1069,12 +1086,6 @@ class SotSelfRefreshTest(_LoaderCase):
         with open(path, "rb") as fh:
             return fh.read()
 
-    @staticmethod
-    def _refreshed_path(sot_path):
-        """Where the self-refresh writes its copy (next to the SoT, never the
-        SoT file itself)."""
-        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
-
     def _assert_no_orphan_tmp(self, path):
         leftovers = [
             name for name in os.listdir(os.path.dirname(path)) if ".tmp." in name
@@ -1151,10 +1162,9 @@ class SotSelfRefreshTest(_LoaderCase):
         self.assertTrue(record["refreshed"])
         self.assertEqual(record["rate"], intro, "re-lookup must honor eff, not today")
 
-    def test_not_newer_copy_no_write_per_model_overlay_as_today(self):
+    def test_not_newer_copy_no_write_per_model_overlay(self):
         # older AND equal fetched stamps: NO file write; the own-repo doc
-        # still serves the missing model per-model + overlay persist exactly
-        # as before the F3 feature.
+        # still serves the missing model per-model + overlay persist.
         for age_days in (0, 10):
             with self.subTest(fetched_age_days=age_days):
                 pricing_loader._reset_for_tests()
@@ -1248,7 +1258,7 @@ class SotSelfRefreshTest(_LoaderCase):
     def test_future_dated_last_verified_refused_no_write(self):
         # LLM04 lock-in defense: a far-future stamp accepted once would
         # permanently defeat the strictly-newer gate — refuse the write
-        # loudly; the sane per-model row still serves as before.
+        # loudly; the sane per-model row still serves.
         path = self._local_path(age_days=0)
         before = self._read_bytes(path)
         fetched = self._fetched_doc(last_verified="2099-01-01")
@@ -1553,7 +1563,7 @@ class SotSelfRefreshTest(_LoaderCase):
 
 class _FetchFixtureHandler(http.server.BaseHTTPRequestHandler):
     """Loopback answers for RemoteFetchBoundsTest: a document, a redirect to
-    it, and a body of a size the path names."""
+    it, a body of a size the path names, and one nested as deep as it names."""
 
     def do_GET(self):
         if self.path == "/moved":
@@ -1564,6 +1574,8 @@ class _FetchFixtureHandler(http.server.BaseHTTPRequestHandler):
         body = b'{"ok": true}'
         if self.path.startswith("/bytes/"):
             body = b'"' + b"x" * (int(self.path.rsplit("/", 1)[1]) - 2) + b'"'
+        elif self.path.startswith("/nested/"):
+            body = _nested_json(int(self.path.rsplit("/", 1)[1])).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -1617,6 +1629,12 @@ class RemoteFetchBoundsTest(unittest.TestCase):
             self.assertEqual(len(doc), 4094)
             with self.assertRaisesRegex(ValueError, "larger than 4096 bytes"):
                 pricing_loader._fetch_remote_doc(self._base + "/bytes/4097", 5)
+
+    def test_a_body_nested_too_deep_is_refused(self):
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, "nested deeper than"):
+                    pricing_loader._fetch_remote_doc(f"{self._base}/nested/{levels}", 5)
 
     def test_a_read_that_passes_the_total_deadline_is_ended(self):
         # The clock is stepped by hand: the deadline is set at 0, the first
@@ -1864,7 +1882,7 @@ class StalenessTest(_LoaderCase):
 
 
 class BackfillCalcCostTest(_LoaderCase):
-    """P4 consumer contract: calc_cost keys on the row's OWN event_date, is
+    """Consumer contract: calc_cost keys on the row's OWN event_date, is
     batch-quiet, and still ALWAYS prices unknown models (remote disabled).
     Runs on a fixture SoT with a synthetic sonnet-5 launch window via the
     PRICING_SOT_PATH env seam — the same routing the backfill itself uses."""
@@ -1948,43 +1966,92 @@ class BackfillCalcCostTest(_LoaderCase):
 class MalformedInputTest(_LoaderCase):
     """What the loader reads that is not what it expects never raises anything
     but PricingSotError out of the public functions: a file nested past the
-    parser's depth, a field of the wrong type where a name is looked up, a
-    remote price too large for a float, a model key that is not text."""
+    loader's depth bound, a field of the wrong type where a name is looked up,
+    a remote price too large for a float, a model key that is not text."""
 
-    _DEEP = "[" * 100000 + "]" * 100000
+    @staticmethod
+    def _with_nested_note(doc, levels):
+        """The text of `doc` plus a field that holds `levels` nested lists."""
+        return f'{json.dumps(doc)[:-1]}, "note": {_nested_json(levels)}}}'
 
-    def _refreshed_path(self, sot_path):
-        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
+    @staticmethod
+    def _write_text(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
 
-    def test_a_pricing_file_nested_past_the_parser_depth_is_not_valid_json(self):
-        path = self._write_fixture(raw_text=self._DEEP)
-        with self.assertRaises(pricing_loader.PricingSotError) as ctx:
-            pricing_loader.load_pricing(path)
-        self.assertIn("not valid JSON", str(ctx.exception))
+    def _write_deep_overlay(self, sot_path, levels):
+        self._write_text(
+            self._overlay_path(sot_path), f'{{"note": {_nested_json(levels)}}}'
+        )
 
-    def test_an_overlay_nested_past_the_parser_depth_reads_as_empty(self):
-        path = self._write_fixture()
-        overlay = self._overlay_path(path)
-        os.makedirs(os.path.dirname(overlay), exist_ok=True)
-        with open(overlay, "w", encoding="utf-8") as fh:
-            fh.write(self._DEEP)
-        err = io.StringIO()
-        with redirect_stderr(err):
-            record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
-        self.assertEqual(record["resolution"], "fallback")
-        self.assertIn("overlay cache unreadable", err.getvalue())
+    def test_a_pricing_file_at_the_depth_bound_loads_and_one_level_more_is_refused(self):
+        doc = self._fixture_doc()
+        # the document itself is the first level
+        bound = pricing_loader._JSON_MAX_DEPTH
+        at_bound = self._write_fixture(raw_text=self._with_nested_note(doc, bound - 1))
+        self.assertEqual(pricing_loader.load_pricing(at_bound)["models"], doc["models"])
+        past_bound = self._write_fixture(raw_text=self._with_nested_note(doc, bound))
+        with self.assertRaisesRegex(
+            pricing_loader.PricingSotError, f"nested deeper than {bound} levels"
+        ):
+            pricing_loader.load_pricing(past_bound)
 
-    def test_a_refreshed_copy_nested_past_the_parser_depth_is_ignored(self):
-        path = self._write_fixture()
-        copy_path = self._refreshed_path(path)
-        os.makedirs(os.path.dirname(copy_path), exist_ok=True)
-        with open(copy_path, "w", encoding="utf-8") as fh:
-            fh.write(self._DEEP)
-        err = io.StringIO()
-        with redirect_stderr(err):
-            record = pricing_loader.rate_for("claude-opus-4-8", sot_path=path)
-        self.assertEqual(record["resolution"], "sot")
-        self.assertIn("refreshed pricing copy ignored", err.getvalue())
+    def test_a_pricing_file_nested_too_deep_is_refused_as_unreadable(self):
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                path = self._write_fixture(raw_text=_nested_json(levels))
+                with self.assertRaisesRegex(
+                    pricing_loader.PricingSotError,
+                    "pricing SoT unreadable: .*nested deeper than",
+                ):
+                    pricing_loader.load_pricing(path)
+
+    def test_an_overlay_nested_too_deep_reads_as_empty(self):
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                path = self._write_fixture()
+                self._write_deep_overlay(path, levels)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+                self.assertEqual(record["resolution"], "fallback")
+                self.assertRegex(
+                    err.getvalue(), "overlay cache unreadable .*nested deeper than"
+                )
+
+    def test_a_fetched_rate_replaces_an_overlay_nested_too_deep(self):
+        os.environ["PRICING_REMOTE_DISABLE"] = "0"
+        fetched = RemoteResolutionTest._remote_doc()
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                path = self._write_fixture()
+                self._write_deep_overlay(path, levels)
+                with mock.patch.object(
+                    pricing_loader,
+                    "_fetch_remote_doc",
+                    side_effect=_fetch_dispatch(litellm=fetched),
+                ), redirect_stderr(io.StringIO()):
+                    record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+                self.assertEqual(record["resolution"], "remote")
+                with open(self._overlay_path(path), encoding="utf-8") as fh:
+                    self.assertEqual(list(json.load(fh)), ["claude-foobar-9-9"])
+
+    def test_a_refreshed_copy_nested_too_deep_is_ignored(self):
+        newer = self._fixture_doc(last_verified=datetime.date.today().isoformat())
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                path = self._write_fixture()
+                self._write_text(
+                    self._refreshed_path(path), self._with_nested_note(newer, levels)
+                )
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    record = pricing_loader.rate_for("claude-opus-4-8", sot_path=path)
+                self.assertEqual(record["resolution"], "sot")
+                self.assertRegex(
+                    err.getvalue(), "refreshed pricing copy ignored .*nested deeper than"
+                )
 
     def test_a_fallback_model_that_is_not_text_is_an_invalid_file(self):
         for value in ([], ["claude-fable-5"], {}, {"a": 1}, 5, None, True):
@@ -2038,6 +2105,10 @@ class NoteShapeTest(_LoaderCase):
     """A stderr note and an error text are one printable line each, whatever
     the values written into them hold."""
 
+    # a line break and a terminal control character, as a model key, a path or a reply holds them
+    _FORGED = "\nforged line\x1b"
+    _KEY = "claude-foobar-9-9" + _FORGED
+
     def test_as_one_line_replaces_what_is_not_printable_and_cuts_a_long_text(self):
         self.assertEqual(pricing_loader._as_one_line("a\nb\rc\x1b[31md\te\u2028f"), "a?b?c?[31md?e?f")
         self.assertEqual(pricing_loader._as_one_line("한글 model — ok"), "한글 model — ok")
@@ -2048,7 +2119,7 @@ class NoteShapeTest(_LoaderCase):
 
     def test_an_error_text_is_one_line(self):
         doc = self._fixture_doc()
-        doc["models"]["claude-x\nforged line\x1b"] = "not an object"
+        doc["models"]["claude-x" + self._FORGED] = "not an object"
         path = self._write_fixture(doc)
         with self.assertRaises(pricing_loader.PricingSotError) as ctx:
             pricing_loader.load_pricing(path)
@@ -2056,26 +2127,84 @@ class NoteShapeTest(_LoaderCase):
         self.assertNotIn("\n", text)
         self.assertIn("must be an object", text)
 
-    def test_a_note_about_a_key_with_a_line_break_stays_one_line(self):
-        path = self._write_fixture()
-        key = "claude-foobar-9-9\nforged line\x1b"
-        overlay = self._overlay_path(path)
-        os.makedirs(os.path.dirname(overlay), exist_ok=True)
-        with open(overlay, "w", encoding="utf-8") as fh:
-            json.dump({key: {"fetched_at": "not a time\nsecond line"}}, fh)
-        err = io.StringIO()
-        with redirect_stderr(err):
-            record = pricing_loader.rate_for(key, sot_path=path)
-        self.assertEqual(record["resolution"], "fallback")
-        lines = err.getvalue().splitlines()
-        self.assertEqual(len(lines), 1, lines)
-        self.assertTrue(lines[0].startswith("[pricing-loader] overlay entry "))
-        self.assertNotIn("\x1b", lines[0])
+    def _note_rows(self):
+        """(name, how the note begins, resolution, what provokes it) for each note that
+        carries a value from a file, a path or the network."""
+        key = self._KEY
+        today = datetime.date.today().isoformat()
+        now = datetime.datetime.now(datetime.UTC).isoformat()
+        newer = self._fixture_doc(last_verified=today)
+        # insane in a tier only, so the fallback-dominance note stays out of it
+        insane = self._fixture_doc(last_verified=today)
+        insane["models"][key] = dict(
+            _OPUS_RATE, tiers=[dict(_OPUS_RATE, input=5000.0, until="2099-01-01")]
+        )
+        above_fallback = self._fixture_doc()
+        above_fallback["models"][key] = dict(_FABLE_RATE, input=11.0)
+        refused = self._fixture_doc()
+        refused["remote_sources"][1]["url"] = "https://evil.example.com/" + self._FORGED
+        remote_doc = RemoteResolutionTest._remote_doc
+        return [
+            ("fallback row dominated", "WARNING: fallback_model", "sot", {"doc": above_fallback}),
+            ("overlay unreadable", "overlay cache unreadable", "fallback", {"overlay": "{not json"}),
+            ("overlay not an object", "overlay cache is not an object", "fallback", {"overlay": "[]"}),
+            ("overlay fetched_at malformed", "overlay entry", "fallback",
+             {"overlay": json.dumps({key: {"fetched_at": "not a time\nsecond line"}})}),
+            ("overlay rate insane", "overlay entry", "fallback",
+             {"overlay": json.dumps({key: {"fetched_at": now}})}),
+            ("overlay write failed", "overlay write failed", "remote",
+             {"is_data_dir_blocked": True, "litellm": remote_doc(key=key)}),
+            ("refreshed copy unreadable", "refreshed pricing copy ignored", "fallback",
+             {"refreshed_copy": "{not json"}),
+            ("refreshed copy insane", "refreshed pricing copy ignored", "fallback",
+             {"refreshed_copy": json.dumps(insane)}),
+            ("fetched copy insane", "own-repo SoT refresh rejected", "fallback", {"own_repo": insane}),
+            ("refresh write failed", "own-repo SoT refresh write failed", "fallback",
+             {"is_data_dir_blocked": True, "own_repo": newer}),
+            ("refresh written", "pricing refreshed from own-repo", "fallback", {"own_repo": newer}),
+            ("source refused by the allowlist", "remote_sources[litellm].url rejected", "fallback",
+             {"doc": refused}),
+            ("source unavailable", "remote litellm unavailable", "fallback",
+             {"litellm": OSError("reset" + self._FORGED)}),
+            ("remote rate insane", "remote rate for", "fallback",
+             {"litellm": remote_doc(key=key, input_cost_per_token=0.002)}),
+        ]
 
-    def test_every_note_goes_through_the_one_writer(self):
-        source = Path(pricing_loader.__file__).read_text(encoding="utf-8")
-        self.assertEqual(source.count("sys.stderr.write("), 1)
-        self.assertGreater(source.count("_write_note("), 10)
+    def _provoke_note(self, doc=None, overlay=None, refreshed_copy=None,
+                      is_data_dir_blocked=False, own_repo=None, litellm=None):
+        """(resolution, stderr) of one lookup of _KEY. The SoT's directory has _FORGED in its
+        name; an own-repo document not given is the fixture's own, which is a quiet miss."""
+        path = self._write_fixture(doc, subdir="sot" + self._FORGED)
+        data_dir = os.path.dirname(self._overlay_path(path))
+        if is_data_dir_blocked:
+            Path(data_dir).write_text("a file where the directory goes", encoding="utf-8")
+        else:
+            os.makedirs(data_dir)
+        for target, text in (
+            (self._overlay_path(path), overlay),
+            (self._refreshed_path(path), refreshed_copy),
+        ):
+            if text is not None:
+                Path(target).write_text(text, encoding="utf-8")
+        fetch = _fetch_dispatch(own_repo=own_repo or self._fixture_doc(), litellm=litellm)
+        err = io.StringIO()
+        with mock.patch.object(
+            pricing_loader, "_fetch_remote_doc", side_effect=fetch
+        ), redirect_stderr(err):
+            record = pricing_loader.rate_for(self._KEY, sot_path=path)
+        return record["resolution"], err.getvalue()
+
+    def test_a_note_is_one_printable_line_whatever_the_value_in_it_holds(self):
+        os.environ["PRICING_REMOTE_DISABLE"] = "0"
+        for name, start, expected_resolution, world in self._note_rows():
+            with self.subTest(note=name):
+                pricing_loader._reset_for_tests()
+                resolution, text = self._provoke_note(**world)
+                self.assertEqual(resolution, expected_resolution)
+                self.assertTrue(text.startswith("[pricing-loader] " + start), repr(text))
+                self.assertIn("?forged line?", text)
+                self.assertTrue(text.endswith("\n"), repr(text))
+                self.assertTrue(text[:-1].isprintable(), repr(text))
 
 
 if __name__ == "__main__":

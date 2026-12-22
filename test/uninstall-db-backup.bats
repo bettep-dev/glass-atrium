@@ -234,7 +234,7 @@ load 'lib/stat-mode'
   }
 }
 
-@test "AC-C7b the creation mask is RESTORED when the backup dir cannot be created" {
+@test "the creation mask is RESTORED when the backup dir cannot be created" {
   local blocker="${SANDBOX}/not-a-dir" probe="${SANDBOX}/mkdir-fail-probe" mode
   # The mkdir-failure arm returns EARLY, ahead of the restore that closes the function,
   # so it carries a restore of its own — and the owner-only row cannot speak for it: that probe only

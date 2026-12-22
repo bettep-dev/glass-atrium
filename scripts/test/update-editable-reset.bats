@@ -500,14 +500,23 @@ restore_leftover_request() {
 
   # An exception outside the designed OSError paths, raised at the consume move.
   if ga_guard_path "${REQ_DIR}"; then rm -f -- "${REQ_DIR:?}/consumed"; fi
+  # The updater starts its programs with -I, which ignores PYTHONPATH: a python3 first on PATH drops
+  # that one flag, so the fault module loads.
+  local real_python3
+  real_python3="$(command -v python3)"
   mkdir -p "${WORK}/pyhook"
+  {
+    printf '#!/usr/bin/env bash\n[[ "$1" != -I ]] || shift\n'
+    printf 'PYTHONPATH=%q exec %q "$@"\n' "${WORK}/pyhook" "${real_python3}"
+  } >"${WORK}/pyhook/python3"
+  chmod +x "${WORK}/pyhook/python3"
   printf '%s\n' 'import os' '_replace = os.replace' \
     'def _raising_replace(src, dst, *a, **k):' \
     '    if "/editable-reset/consumed/" in str(dst):' \
     '        raise RuntimeError("injected consume fault")' \
     '    return _replace(src, dst, *a, **k)' \
     'os.replace = _raising_replace' >"${WORK}/pyhook/sitecustomize.py"
-  PYTHONPATH="${WORK}/pyhook" run_update
+  PATH="${WORK}/pyhook:${PATH}" run_update
   [ "${status}" -eq 0 ] || return 1
   [[ "${output}" == *"consume failed (rc 5, reason=unexpected-exception)"* ]] || return 1
   [[ "${output}" == *"request ${REQUEST_ID} NOT consumed (already-at-release=1)"* ]] || return 1
@@ -521,7 +530,7 @@ restore_leftover_request() {
     '        raise OSError("injected stamp fault")' \
     '    return _replace(src, dst, *a, **k)' \
     'os.replace = _raising_replace' >"${WORK}/pyhook/sitecustomize.py"
-  PYTHONPATH="${WORK}/pyhook" run_update
+  PATH="${WORK}/pyhook:${PATH}" run_update
   [ "${status}" -eq 0 ] || return 1
   [[ "${output}" == *"request ${REQUEST_ID} is consumed but its consumed_utc stamp was not written"* ]] || return 1
   [[ "${output}" != *"NOT consumed"* && "${output}" != *"consume failed"* ]] || return 1

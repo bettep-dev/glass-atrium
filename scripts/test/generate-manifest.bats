@@ -1044,9 +1044,9 @@ readonly HASHES_KEY_SWAP_JQ='.hashes["manifest.json"] = .hashes["LICENSE"] | del
 
 # --- --carry-forward ---------------------------------------------------------
 # The release job regenerates from the tagged tree and passes the last published
-# manifest, because the committed copy is no longer refreshed on every change and
-# can lag behind what consumers last received. Each fixture writes that "last
-# release" file by hand from the committed manifest.
+# manifest, because consumers may have received retired entries and hashes the
+# committed copy does not carry. Each fixture writes that "last release" file by hand
+# from the committed manifest.
 
 # Write a last-release manifest derived from the committed one; $1 = a jq filter
 # applied to it. Sets RELEASE to its path.

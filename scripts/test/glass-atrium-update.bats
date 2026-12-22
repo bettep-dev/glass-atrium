@@ -2507,6 +2507,8 @@ seed_monitor_heal_state() {
   grep -q "<string>com.glass-atrium.update-oneshot</string>" "${WORK}/oneshot.plist"
   grep -q "<string>--headless</string>" "${WORK}/oneshot.plist" # runs headless update.sh
   grep -q "<key>RunAtLoad</key>" "${WORK}/oneshot.plist"        # one-shot: runs on bootstrap
+  # launchd passes no shell environment → the plist names the install the job updates
+  grep -A1 "<key>GA_ROOT</key>" "${WORK}/oneshot.plist" | grep -qF "<string>${INSTALL}</string>"
   if command -v plutil >/dev/null 2>&1; then
     run plutil -lint -s "${WORK}/oneshot.plist"
     [ "$status" -eq 0 ] # the rendered plist is valid
@@ -2559,7 +2561,7 @@ seed_monitor_heal_state() {
   [[ "$output" == *"claude NOT resolvable on the launchd plist PATH"* ]]
 }
 
-@test "P3: --restore-agents restores agent bodies from the agents-bak before-image (git-revert replacement)" {
+@test "--restore-agents restores agent bodies from the agents-bak before-image" {
   local cyc="2026-07-01_update-1.0.0_093000_4242"
   mkdir -p "${WORK}/agents-bak/${cyc}"
   printf 'BEFORE IMAGE BODY' >"${WORK}/agents-bak/${cyc}/dev-a.md.bak"
@@ -2586,7 +2588,7 @@ seed_monitor_heal_state() {
     ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
     AUTOAGENT_BACKUP_DIR="${WORK}/agents-bak" \
     bash "${SKILL}" --restore-agents "../etc/evil"
-  [ "$status" -eq 10 ] # SECURITY: request-supplied id cannot escape the base dir
+  [ "$status" -eq 10 ] # SECURITY: operator-supplied id argument cannot escape the base dir
   [[ "$output" == *"invalid cycle-id"* ]]
 }
 

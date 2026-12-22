@@ -54,7 +54,7 @@ const TREND_REJECT_RESULTS = new Set([
 	"all-reject-alert",
 	"reject-streak-snooze",
 ]);
-// Needs-review KPI reason segments (F12) — consumes outcomes /search directly; the classification SoT =
+// Needs-review KPI reason segments — consumes outcomes /search directly; the classification SoT =
 // reviewFlagReasons from ui.jsx (forces the same buckets as the outcomes row badges).
 // Same population as the KPI (review_flag_last_7d): days=7 + review_flag=true · poisoned rows are
 // excluded client-side (search is designed to expose poisoned rows with a badge — no server filter).
@@ -62,14 +62,12 @@ const REVIEW_REASON_ROWS_URL =
 	"/api/outcomes/search?days=7&review_flag=true&limit=200";
 const TOAST_DURATION_MS = 3200;
 
-// Kanban 3 columns — New suggestions retired.
-//   The auto tier is terminalised at creation (resolve_floor_terminalization) → the auto+pending limbo
-//   disappears → the "New suggestions" column is empty by construction → removed. Only safety-tier
-//   pending/snoozed, which need human approval, are actionable.
+// Kanban 3 columns — the auto tier is terminalised at creation (resolve_floor_terminalization) → no auto row waits,
+//   and only safety-tier pending/snoozed, which need human approval, are actionable.
 //   Awaiting approval (safety pending/snoozed) · Applied (terminal) · Rejected (terminal).
 // snoozed is non-terminal + actionable → routed to the safety actionable column
 // (prevents polluting the terminal columns) · a snoozed marker on the card.
-// variant — card density per lane (T1). full = AppliedHistoryRowI history row · compact =
+// variant — card density per lane. full = AppliedHistoryRowI history row · compact =
 // CompactProposalCardI single row. applied/safety = full, rejected = compact.
 // rejected.tone='crit' colours the ✕ glyph and the reject spark only, never the count.
 const KANBAN_COLUMNS = [
@@ -328,8 +326,8 @@ function ScreenImprovement({ onNav }) {
 		return { items, classifiedTotal: rows.length, isTruncated };
 	}, [reviewReasonState]);
 
-	// Derive the loop-events aggregate — change totals (T-IMP-1) + 2-series date trend (T-IMP-4)
-	// + reject ratio in the first/second half of the window (T-IMP-6). All real data (no fake fill).
+	// Derive the loop-events aggregate — change totals + 2-series date trend
+	// + reject ratio in the first/second half of the window. All real data (no fake fill).
 	const loopAggregate = useMI(() => {
 		if (loopEventsState.status !== "ready" || !loopEventsState.data)
 			return null;
@@ -350,17 +348,17 @@ function ScreenImprovement({ onNav }) {
         @media (prefers-reduced-motion: reduce) { .i-tile-hover { transition:none; } }
         /* board row — one line on the 32 control tier in every state; clipped text keeps its ellipsis, the full text rides in title and the drawer */
         .i-board-row { min-height:var(--ctl-min-h); }
-        /* Card meta badges — all moved to the canonical Badge (.pill family) (screen-local badge CSS retired).
+        /* Card meta badges — the canonical Badge (.pill family).
            Tone is carried by the status Badge's inner Icon (text-{tone}) · the shell is always neutral (no loud fill · keeps dual encoding). */
         /* Signature cell — 2-line clamp + minimum cell width (prevents crushing) + minimum row height (blocks the 1↔2 line jump). */
         /* line-clamp-2 = webkit box · word-break wraps even long single tokens → prevents horizontal overflow. */
-        /* Spinner — replaced the text glyph (↻) with an inline <svg> (Icon 'refresh'). On an svg root the
+        /* Spinner — an inline <svg> (Icon 'refresh'). On an svg root the
            transform-origin/transform-box defaults differ by browser, risking an off-center wobble →
            fill-box + center pins the rotation to the icon's own centre (guarantees spinning in place). Stops under reduced-motion. */
         .i-act-spin { display:inline-block; transform-box:fill-box; transform-origin:center; animation:spinI 0.7s linear infinite; }
-        /* T3 — asymmetric terminal grid (applied 2fr : rejected 1fr). No inline gridTemplateColumns
+        /* Asymmetric terminal grid (applied 2fr : rejected 1fr). No inline gridTemplateColumns
            (media queries cannot beat inline styles) → the class declaration + the <640px single-column collapse ship directly
-           in the same block (base.css L607 is drawer-only → does not handle the board collapse · verified). */
+           in the same block (base.css's own collapse is drawer-only). */
         /* loop output — column template only (SplitRow owns gap + shared tracks, no three-column preset) · the third card spans the row until three fit */
         .i-loop-grid { --i-loop-metric-h:56px; }
         @media (min-width:768px) { .i-loop-grid { grid-template-columns:repeat(2, minmax(0,1fr)); } .i-loop-grid > :nth-child(3) { grid-column:1 / -1; } }
@@ -373,7 +371,7 @@ function ScreenImprovement({ onNav }) {
         .i-plain-rows > li > .i-row-note { grid-column:1 / -1; }
         .board-terminal-grid { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); }
         @media (max-width:640px) { .board-terminal-grid { grid-template-columns:1fr; } }
-        /* T6 — shared band for the APPLIED/REJECTED terminal-column headers. Both headers share min-height + vertical centring →
+        /* Shared band for the APPLIED/REJECTED terminal-column headers. Both headers share min-height + vertical centring →
            the list below each header starts at the same Y (top/height synced across columns). */
         .i-col-header { min-height:26px; display:flex; align-items:center; }
       `}</style>
@@ -498,7 +496,7 @@ function getSuccessToastI(action, id, body) {
 const sumCountsI = (list) =>
 	list.reduce((sum, b) => sum + Number(b.count ?? 0), 0);
 
-// Loop status — only the counts that change the next action, one stat row; the alarm itself lives in the card that owns the rows (spec 44084 §3.1).
+// Loop status — only the counts that change the next action, one stat row; the alarm itself lives in the card that owns the rows.
 function StatusBandI({ asOf, statsState, listState, learningLogState, suppression, awaiting, failures, styleRef, corpusAuditState, onOpenInstrumentation }) {
 	const chips = getDeviationChipsI({ styleRef, corpusAuditState, at: asOf });
 	return (
@@ -535,7 +533,7 @@ function hasNoCycleI(stats) {
 	return Boolean(stats) && Number(stats.cycle_total_7d ?? 0) === 0 && !stats.latest_cycle_started_at;
 }
 
-// no cycle on record → one phrase, never "last None" inside a sentence (spec 44084 §2.2)
+// no cycle on record → one phrase, never "last None" inside a sentence
 function getAppliedContextI(held, stats) {
 	const total = Number(stats.cycle_total_7d ?? 0);
 	if (hasNoCycleI(stats)) return getHeldTextI(held, "No cycles yet");
@@ -551,7 +549,7 @@ function getHeldTextI(held, text) {
 	return held ? `${held} · ${text}` : text;
 }
 
-// a value slot never shows a number it did not read → busy while in flight, Not loaded once failed or empty (spec 44084 §2.2)
+// a value slot never shows a number it did not read → busy while in flight, Not loaded once failed or empty
 const BAND_ABSENT_CONTEXT_I = {
 	unavailable: () => "Not measured — this payload carried no value for it",
 	// the value already reads Not loaded → the line is the pointer alone, to whichever surface states the cause
@@ -699,7 +697,7 @@ function ViewTabsI({ view, onChange }) {
 	return <Tabs id={VIEW_TABS_ID_I} label="Learning view" tabs={tabs} value={view} onChange={onChange} className="mt-header mb-section" />;
 }
 
-// ----- Rolling trend card (T-IMP-4) ------------------------------------------
+// ----- Rolling trend card ------------------------------------------
 //
 // loop-events verified vs reject by date — one TrendChart per series (focus · read value · date ticks).
 
@@ -805,7 +803,7 @@ function LoopOutputNotesI() {
 				<span className="text-ink font-semibold">{REJECT_RATE_LABEL_I}</span> — {REJECT_RATE_NOTE_I}
 			</p>
 			<p>
-				<span className="text-ink font-semibold">{CYCLE_AA_LABEL_I}</span> — {CYCLE_AA_NOTE_I}
+				<span className="text-ink font-semibold">{CYCLE_AA_I.LABEL}</span> — {CYCLE_AA_I.MEANING}
 			</p>
 		</div>
 	);
@@ -951,7 +949,7 @@ function getCycleCostI(data) {
 function getCycleCostPartsI(cost) {
 	const waiting = cost.budgetHeld + (cost.capHeld ?? 0);
 	return {
-		label: cost.runDate ? `${CYCLE_COST_LABEL_I}, ${formatDateI(cost.runDate)}` : CYCLE_COST_LABEL_I,
+		label: getCycleRowLabelI(CYCLE_COST_LABEL_I, cost.runDate),
 		spend: `At most ${formatUsd(cost.chargedUsd)} for ${formatIntI(cost.calls)} ${cost.calls === 1 ? "call" : "calls"}`,
 		counts: [
 			...(cost.agentsStarted === null ? [] : [["Agents started", cost.agentsStarted]]),
@@ -964,19 +962,26 @@ function getCycleCostPartsI(cost) {
 	};
 }
 
+// A cycle-report row's label, dated by the report it reads
+function getCycleRowLabelI(label, runDate) {
+	return runDate ? `${label}, ${formatDateI(runDate)}` : label;
+}
+
+// A cycle-report row whose value could not be read: its label stays and reads Not loaded, with the cause on hover
+function CycleRowUnreadI({ label, cause }) {
+	return (
+		<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
+			<span className="fs-meta text-dim font-medium">{label}</span>
+			<span className="fs-meta"><AbsentValue kind="not-loaded" title={cause} /></span>
+		</div>
+	);
+}
+
 // Latest cycle spend row — sits under the cycle chips on the same text column, fed by its own read of the newest cycle report.
 // still loading, no stored report, or a report without the ledger → no row: a blank is not a zero
-// the read failed → the row keeps its label and reads Not loaded, with the reason on hover
 function CycleCostRowI({ state }) {
 	const view = getRegionView(state);
-	if (view === "error") {
-		return (
-			<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
-				<span className="fs-meta text-dim font-medium">{CYCLE_COST_LABEL_I}</span>
-				<span className="fs-meta"><AbsentValue kind="not-loaded" title={state.error} /></span>
-			</div>
-		);
-	}
+	if (view === "error") return <CycleRowUnreadI label={CYCLE_COST_LABEL_I} cause={state.error} />;
 	const cost = view === "ready" ? getCycleCostI(state.data) : null;
 	if (!cost) return null;
 	const parts = getCycleCostPartsI(cost);
@@ -1004,30 +1009,38 @@ function CycleCostRowI({ state }) {
 	);
 }
 
-const CYCLE_AA_LABEL_I = "A/A state";
-const CYCLE_AA_NOTE_I =
-	"The loop suggests nothing until an A/A has passed. The earliest finish holds only if nothing restarts the window.";
-// autoagent/daemon_cycle_parts/aa_progress.py AA_PROGRESS.STATE → the words and the Badge tone of each state a report can name
-const CYCLE_AA_STATES_I = new Map([
-	["none", { text: "No A/A yet", tone: "neutral" }],
-	["open", { text: "Open", tone: "info" }],
-	["closed", { text: "Closed without a pass", tone: "warn" }],
-	["passed", { text: "Passed", tone: "ok" }],
-	["failed", { text: "Failed", tone: "warn" }],
-	["unknown", { text: "Unknown", tone: "warn" }],
-]);
-// a reason is a fault's type and message, cut by its writer near 160 characters → a longer text is cut here, never drawn whole
-const CYCLE_AA_TEXT_MAX_I = 300;
-// a window runs 14 or 28 days (aa_contract.py AA.DURATION) → a count past ten years is not a window
-const CYCLE_AA_DAYS_MAX_I = 3660;
-// an aware datetime's isoformat(), as aa_progress.py writes window_start and earliest_finish
-const CYCLE_AA_STAMP_PATTERN_I = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
-const CYCLE_AA_DAY_PATTERN_I = /^\d{4}-\d{2}-\d{2}$/;
-const CYCLE_AA_UNREADABLE_NOTE_I = "The cycle report's A/A state is not in a form this page reads";
-const CYCLE_AA_NOT_REPORTED_NOTE_I = "The cycle report does not carry it";
-const CYCLE_AA_NO_RESTART_NOTE_I = "No restart since the window opened";
-// aa_progress.py AA_PROGRESS.REOPEN
-const CYCLE_AA_REOPEN_NOTE_I = "The next A/A opens only by daemon_cycle.py --aa-start";
+const CYCLE_AA_I = Object.freeze({
+	LABEL: "A/A state",
+	MEANING: "The loop suggests nothing until an A/A has passed. The earliest finish holds only if nothing restarts the window.",
+	// autoagent/daemon_cycle_parts/aa_progress.py AA_PROGRESS.STATE → the words and the Badge tone of each state a report can name
+	STATES: new Map([
+		["none", { text: "No A/A yet", tone: "neutral" }],
+		["open", { text: "Open", tone: "info" }],
+		["closed", { text: "Closed without a pass", tone: "warn" }],
+		["passed", { text: "Passed", tone: "ok" }],
+		["failed", { text: "Failed", tone: "warn" }],
+		["unknown", { text: "Unknown", tone: "warn" }],
+	]),
+	OVERDUE: { text: "Overdue", tone: "warn" },
+	MAX: {
+		// a reason is a fault's type and message, cut by its writer near 160 characters → a longer text is cut here, never drawn whole
+		TEXT: 300,
+		// a window runs 14 or 28 days (aa_contract.py AA.DURATION) → a count past ten years is not a window
+		DAYS: 3660,
+	},
+	PATTERN: {
+		// an aware datetime's isoformat(), as aa_progress.py writes window_start and earliest_finish
+		STAMP: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/,
+		DAY: /^\d{4}-\d{2}-\d{2}$/,
+	},
+	NOTE: {
+		UNREADABLE: "The cycle report's A/A state is not in a form this page reads",
+		NOT_REPORTED: "The cycle report does not carry it",
+		NO_RESTART: "No restart since the window opened",
+		// aa_progress.py AA_PROGRESS.REOPEN
+		REOPEN: "The next A/A opens only by daemon_cycle.py --aa-start",
+	},
+});
 
 // The readers below answer null for a field the report leaves out or writes null, and undefined for a value outside the field's shape.
 const isAbsentI = (value) => value === null || value === undefined;
@@ -1037,7 +1050,7 @@ function readAaTextI(value) {
 	if (typeof value !== "string") return undefined;
 	const text = value.replace(/\p{Cc}+/gu, " ").trim();
 	if (text === "") return null;
-	return text.length > CYCLE_AA_TEXT_MAX_I ? `${text.slice(0, CYCLE_AA_TEXT_MAX_I - 1)}…` : text;
+	return text.length > CYCLE_AA_I.MAX.TEXT ? `${text.slice(0, CYCLE_AA_I.MAX.TEXT - 1)}…` : text;
 }
 
 function readAaCountI(value, min, max) {
@@ -1045,15 +1058,23 @@ function readAaCountI(value, min, max) {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
 }
 
+// aa_progress.py AaWindowDays: no group reads like a group whose counts are null, one malformed count spoils the group
+function readAaDaysI(value) {
+	if (isAbsentI(value)) return { needed: null, left: null };
+	if (typeof value !== "object" || Array.isArray(value)) return undefined;
+	const days = { needed: readAaCountI(value.needed, 1, CYCLE_AA_I.MAX.DAYS), left: readAaCountI(value.left, 0, CYCLE_AA_I.MAX.DAYS) };
+	return days.needed === undefined || days.left === undefined ? undefined : days;
+}
+
 function readAaStampI(value) {
 	if (isAbsentI(value)) return null;
-	const isStamp = typeof value === "string" && CYCLE_AA_STAMP_PATTERN_I.test(value) && !Number.isNaN(new Date(value).getTime());
+	const isStamp = typeof value === "string" && CYCLE_AA_I.PATTERN.STAMP.test(value) && !Number.isNaN(new Date(value).getTime());
 	return isStamp ? value : undefined;
 }
 
 function readAaDayI(value) {
 	if (isAbsentI(value)) return null;
-	return typeof value === "string" && CYCLE_AA_DAY_PATTERN_I.test(value) ? value : undefined;
+	return typeof value === "string" && CYCLE_AA_I.PATTERN.DAY.test(value) ? value : undefined;
 }
 
 // The newest stored cycle report → its A/A state (payload.aa_state), or null when no report is stored or the report carries
@@ -1069,15 +1090,14 @@ function getCycleAaStateI(data) {
 	const runDate = typeof entry.run_date === "string" ? entry.run_date : null;
 	const unreadable = { runDate, isReadable: false };
 	if (typeof raw !== "object" || Array.isArray(raw)) return unreadable;
-	if (typeof raw.state !== "string" || !CYCLE_AA_STATES_I.has(raw.state)) return unreadable;
+	if (typeof raw.state !== "string" || !CYCLE_AA_I.STATES.has(raw.state)) return unreadable;
 	const isRestartedThisCycle = isAbsentI(raw.is_restarted_this_cycle) ? false : raw.is_restarted_this_cycle;
 	const fields = {
 		reason: readAaTextI(raw.reason),
 		startId: readAaCountI(raw.start_id, 0, Number.MAX_SAFE_INTEGER),
 		windowStart: readAaStampI(raw.window_start),
-		daysNeeded: readAaCountI(raw.days_needed, 1, CYCLE_AA_DAYS_MAX_I),
+		days: readAaDaysI(raw.days),
 		earliestFinish: readAaStampI(raw.earliest_finish),
-		daysLeft: readAaCountI(raw.days_left, 0, CYCLE_AA_DAYS_MAX_I),
 		restartReason: readAaTextI(raw.restart_reason),
 		restartedOn: readAaDayI(raw.restarted_on),
 	};
@@ -1085,22 +1105,27 @@ function getCycleAaStateI(data) {
 	return { runDate, isReadable: true, state: raw.state, ...fields, isRestartedThisCycle };
 }
 
-function getCycleAaLabelI(runDate) {
-	return runDate ? `${CYCLE_AA_LABEL_I}, ${formatDateI(runDate)}` : CYCLE_AA_LABEL_I;
+// The report's state is read after the cycle's A/A stage → an open A/A with no day left is one whose result did not land.
+const isAaOverdueI = (aa) => aa.state === "open" && aa.days.left === 0;
+
+// When an open A/A's result can land, as [label, value or null, what a null means]: a forecast, or the day it was due.
+function getCycleAaFinishI(aa) {
+	const finish = aa.earliestFinish === null ? null : formatKstDateTime(aa.earliestFinish);
+	if (isAaOverdueI(aa)) return ["Due since", finish === null ? null : `${finish}, result not landed`, CYCLE_AA_I.NOTE.NOT_REPORTED];
+	const left = aa.days.left === null ? "" : `, ${formatIntI(aa.days.left)} ${aa.days.left === 1 ? "day" : "days"} left`;
+	return ["Earliest finish", finish === null ? null : `${finish}${left}`, CYCLE_AA_I.NOTE.NOT_REPORTED];
 }
 
 // An open window's four facts, each [label, value or null, what a null means]. The stamps read in the display zone like the
 // page's other cycle times; the restart date is the cycle date its row carries.
 function getCycleAaFactsI(aa) {
-	const finish = aa.earliestFinish === null ? null : formatKstDateTime(aa.earliestFinish);
-	const left = aa.daysLeft === null ? "" : `, ${formatIntI(aa.daysLeft)} ${aa.daysLeft === 1 ? "day" : "days"} left`;
 	const restartDay = aa.isRestartedThisCycle ? "This cycle" : aa.restartedOn === null ? null : formatDateI(aa.restartedOn);
 	const restart = restartDay === null ? aa.restartReason : `${restartDay}, ${aa.restartReason}`;
 	return [
-		["Window from", aa.windowStart === null ? null : formatKstDateTime(aa.windowStart), CYCLE_AA_NOT_REPORTED_NOTE_I],
-		["Days needed", aa.daysNeeded === null ? null : formatIntI(aa.daysNeeded), CYCLE_AA_NOT_REPORTED_NOTE_I],
-		["Earliest finish", finish === null ? null : `${finish}${left}`, CYCLE_AA_NOT_REPORTED_NOTE_I],
-		["Last restart", aa.restartReason === null ? null : restart, CYCLE_AA_NO_RESTART_NOTE_I],
+		["Window from", aa.windowStart === null ? null : formatKstDateTime(aa.windowStart), CYCLE_AA_I.NOTE.NOT_REPORTED],
+		["Days needed", aa.days.needed === null ? null : formatIntI(aa.days.needed), CYCLE_AA_I.NOTE.NOT_REPORTED],
+		getCycleAaFinishI(aa),
+		["Last restart", aa.restartReason === null ? null : restart, CYCLE_AA_I.NOTE.NO_RESTART],
 	];
 }
 
@@ -1108,17 +1133,17 @@ function getCycleAaFactsI(aa) {
 function getCycleAaNotesI(aa) {
 	if (aa.state === "unknown") return [aa.reason === null ? "The trial ledger could not be read" : `The trial ledger could not be read: ${aa.reason}`];
 	if (aa.state === "none") return ["A writing cycle opens an install's first A/A"];
-	if (aa.state === "closed") return [...(aa.reason === null ? [] : [`Closed by: ${aa.reason}`]), CYCLE_AA_REOPEN_NOTE_I];
-	if (aa.state === "failed") return [CYCLE_AA_REOPEN_NOTE_I];
-	if (aa.state === "open" && aa.daysNeeded === null && aa.reason !== null) return [`Days needed not read: ${aa.reason}`];
+	if (aa.state === "closed") return [...(aa.reason === null ? [] : [`Closed by: ${aa.reason}`]), CYCLE_AA_I.NOTE.REOPEN];
+	if (aa.state === "failed") return [CYCLE_AA_I.NOTE.REOPEN];
+	if (aa.state === "open" && aa.days.needed === null && aa.reason !== null) return [`Days needed not read: ${aa.reason}`];
 	return [];
 }
 
 // One readable A/A state → the row's words. Only an open A/A has a window to state.
 function getCycleAaPartsI(aa) {
-	const meta = CYCLE_AA_STATES_I.get(aa.state);
+	const meta = isAaOverdueI(aa) ? CYCLE_AA_I.OVERDUE : CYCLE_AA_I.STATES.get(aa.state);
 	return {
-		label: getCycleAaLabelI(aa.runDate),
+		label: getCycleRowLabelI(CYCLE_AA_I.LABEL, aa.runDate),
 		state: { text: aa.startId === null ? meta.text : `${meta.text}, A/A ${formatIntI(aa.startId)}`, tone: meta.tone },
 		notes: getCycleAaNotesI(aa),
 		facts: aa.state === "open" ? getCycleAaFactsI(aa) : [],
@@ -1127,20 +1152,13 @@ function getCycleAaPartsI(aa) {
 
 // Latest A/A state row — under the spend row on the same text column, fed by the same read of the newest cycle report.
 // still loading, no stored report, or a report that carries no A/A state → no row: a blank is not a state
-// the read failed, or the state is not in a form this page reads → the row keeps its label and reads Not loaded, with the cause on hover
 // every value is a text child → a reason that holds markup is printed as its characters
 function CycleAaStateRowI({ state }) {
 	const view = getRegionView(state);
+	if (view === "error") return <CycleRowUnreadI label={CYCLE_AA_I.LABEL} cause={state.error} />;
 	const aa = view === "ready" ? getCycleAaStateI(state.data) : null;
-	if (view !== "error" && !aa) return null;
-	if (view === "error" || !aa.isReadable) {
-		return (
-			<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
-				<span className="fs-meta text-dim font-medium">{view === "error" ? CYCLE_AA_LABEL_I : getCycleAaLabelI(aa.runDate)}</span>
-				<span className="fs-meta"><AbsentValue kind="not-loaded" title={view === "error" ? state.error : CYCLE_AA_UNREADABLE_NOTE_I} /></span>
-			</div>
-		);
-	}
+	if (!aa) return null;
+	if (!aa.isReadable) return <CycleRowUnreadI label={getCycleRowLabelI(CYCLE_AA_I.LABEL, aa.runDate)} cause={CYCLE_AA_I.NOTE.UNREADABLE} />;
 	const parts = getCycleAaPartsI(aa);
 	return (
 		<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
@@ -1150,7 +1168,7 @@ function CycleAaStateRowI({ state }) {
 				<span key={label} className="fs-meta inline-flex items-center gap-label-inline">
 					<span>{label}</span>
 					{value === null ? (
-						<AbsentValue kind={absentNote === CYCLE_AA_NO_RESTART_NOTE_I ? "none" : "not-loaded"} title={absentNote} />
+						<AbsentValue kind={absentNote === CYCLE_AA_I.NOTE.NO_RESTART ? "none" : "not-loaded"} title={absentNote} />
 					) : (
 						<span className="text-ink tnum">{value}</span>
 					)}
@@ -1260,7 +1278,7 @@ function BoardNotesI() {
 	);
 }
 
-// head Status in the card sub slot — the live region stays mounted so a count arriving later is announced (spec 44084 §3.1)
+// head Status in the card sub slot — the live region stays mounted so a count arriving later is announced
 function HeadStatusI({ count, words }) {
 	return (
 		<span role="status" aria-live="polite" className="inline-flex">
@@ -1465,9 +1483,9 @@ const REJECT_CAUSES_I = [
 // a rejected-lane row the loop closed with no gate verdict: the word it leads with, and what that word means (board ⓘ)
 const NOT_JUDGED_TERM_I = { label: "Not judged", desc: "Closed by the loop without a verdict — not a rejection" };
 
-// T7 — REJECTED 3-way split (quality/infra/lifecycle) · shows the server aggregate (provenance filter included) as-is.
+// REJECTED 3-way split (quality/infra/lifecycle) · shows the server aggregate (provenance filter included) as-is.
 // No client re-aggregation/re-filtering — the row population differs from the server window, so the figures would disagree.
-// summary absent (old payload) → null = renders as today · chrome neutral (--crit is header-only, T7 colour reservation).
+// summary absent (old payload) → null = not drawn · chrome neutral (--crit is header-only).
 function RejectBucketSplitI({ summary, trend }) {
 	// no summary (older payload) or nothing rejected in the window → no split to show
 	if (!summary || !(Number(summary.total) > 0)) return null;
@@ -1589,7 +1607,7 @@ function groupByLabelI(rows) {
 	return [...groups].map(([label, groupRows]) => ({ label, rows: groupRows }));
 }
 
-// T5/T7 — REJECTED compact card. Single row · rationale hidden · minimal badges. Neutral chrome (grey).
+// REJECTED compact card. Single row · rationale hidden · minimal badges. Neutral chrome (grey).
 // --crit only on the ✕ symbol (background/border are neutral --line/--elev — no lane wash).
 function CompactProposalCardI({ row, onClick }) {
 	// group head carries the pattern label → the row leads with its own reason
@@ -1650,7 +1668,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 				className="i-row-card i-tile-hover text-left w-full block"
 				aria-label={`View suggestion ${row.id} details`}
 			>
-				{/* Repeated meta merged into a single badge row (USER) — all rendered with the canonical Badge (.pill family).
+				{/* Repeated meta in a single badge row — all rendered with the canonical Badge (.pill family).
             Order [agent][pre-check][NN%] … (ml-auto spacer) … [#id][date]. Tone is carried by the status Badge's
             inner Icon (text-{tone}) · the shell is always neutral (no loud green fill · keeps dual encoding).
             Neutral descriptive badges (agent·#id·date·snoozed) = metadata role, tone badges (pre-check·confidence) = status role. */}
@@ -1684,8 +1702,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 							snoozed
 						</Badge>
 					)}
-					{/* project_key (project partition hash, e.g. 6af0700947f5) judged a detail on the card face → removed (USER).
-              Still not shown in the drawer either. #id right-aligned (ml-auto is the spacer) → date after it. */}
+					{/* project_key (the project partition hash) is shown neither here nor in the drawer. #id right-aligned (ml-auto is the spacer) → date after it. */}
 					<Badge role="metadata" className="shrink-0 ml-auto">
 						#{row.id}
 					</Badge>
@@ -1695,7 +1712,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 						</Badge>
 					)}
 				</div>
-				{/* rationale = promoted to primary content (USER) — fs-body · text-ink · medium weight · 2~3-line clamp. The strongest text on the card face. Gracefully not rendered when absent. */}
+				{/* rationale = primary content — fs-body · text-ink · medium weight · 2~3-line clamp. The strongest text on the card face. Gracefully not rendered when absent. */}
 				{row.rationale && (
 					<div
 						className="fs-body text-ink font-medium mt-label line-clamp-3"
@@ -1704,7 +1721,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 						{row.rationale}
 					</div>
 				)}
-				{/* pattern_label = highly repetitive secondary category label → demoted to a tiny/faint tag under the rationale (USER: de-emphasized, no competition). */}
+				{/* pattern_label = highly repetitive secondary category label → tiny/faint tag under the rationale, so it does not compete with it. */}
 				<div
 					className="fs-meta text-faint mt-stack line-clamp-1"
 					title={String(title)}
@@ -1767,7 +1784,7 @@ function ProposalActionsI({ row, isSafety, onAction, isPending }) {
 
 // confidence_observed (NN%) badge — 0.0-1.0 value, no producer (always NULL).
 // Rendered as the canonical status Badge (.pill) — the band tone is carried by the leading Icon (TONE_ICON[tone]), the shell is neutral.
-// not measured → no chip (spec 44084 §2.2 has no n/a word) · the "Confidence " label prefix removed (percent only).
+// not measured → no chip · percent only, no "Confidence" prefix.
 function ConfidenceBadgeI({ value }) {
 	if (!isConfidenceMeasuredI(value)) return null;
 	const badge = confidenceBadgeMetaI(value);
@@ -1790,7 +1807,7 @@ function ConfidenceBadgeI({ value }) {
 // `kind` = stable identifier (for logic branching — so changing the display string never breaks logic)
 //   · `label` = user-facing label · `titleHint` = the original status (diagnostic value verbatim) — null when the label already says that word.
 function preVerifyBadgeI(status, passed) {
-	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON) — local symbol map + hardcoded Tailwind fill removed
+	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON)
 	// (same fold as the sibling confidenceBadgeMetaI/learningStatusBadgeI). Only kind/label/titleHint are mapped locally.
 	const build = (kind, tone, label, status) => ({
 		kind,
@@ -2039,23 +2056,24 @@ function LedgerPlainRowsI({ rows }) {
 	}
 	return (
 		<ul className="mt-stack i-plain-rows gap-x-label gap-y-stack">
-			{rows.map((r) => (
-				<li key={r.id} className="fs-body">
-					<span
-						className="text-ink truncate min-w-0"
-						title={patternNameI(r.pattern_signature, r.agent)}
-					>
-						{truncateI(patternNameI(r.pattern_signature, r.agent), 120)}
-					</span>
-					<AgentName name={r.agent} className="text-dim whitespace-nowrap" />
-					<span className="fs-meta text-faint shrink-0 tnum">
-						{formatDateFullI(r.discovered_date)}
-					</span>
-					{getHeldRowNotesI(r).map((note) => (
-						<span key={note} className="i-row-note fs-meta text-dim">{note}</span>
-					))}
-				</li>
-			))}
+			{rows.map((r) => {
+				const note = getHeldRowNoteI(r);
+				return (
+					<li key={r.id} className="fs-body">
+						<span
+							className="text-ink truncate min-w-0"
+							title={patternNameI(r.pattern_signature, r.agent)}
+						>
+							{truncateI(patternNameI(r.pattern_signature, r.agent), 120)}
+						</span>
+						<AgentName name={r.agent} className="text-dim whitespace-nowrap" />
+						<span className="fs-meta text-faint shrink-0 tnum">
+							{formatDateFullI(r.discovered_date)}
+						</span>
+						{note && <span className="i-row-note fs-meta text-dim">{note}</span>}
+					</li>
+				);
+			})}
 		</ul>
 	);
 }
@@ -2063,20 +2081,13 @@ function LedgerPlainRowsI({ rows }) {
 // Cause key of a closed row whose cap record a later reason was stamped over (server: APPLY_CAP_OVERWRITTEN_CAUSE).
 const CAP_OVERWRITTEN_CAUSE_I = "repeat-apply-cap-overwritten";
 
-// What a held row says under its name: an overwritten cap's own history and open decision. Any other row gets no line.
-function getHeldRowNotesI(row) {
-	const notes = [];
+// What one overwritten cap row adds to its cause's hint: the applied-fix count and the later rule's name. Any other row: null.
+function getHeldRowNoteI(row) {
 	const record = row.cap_record;
-	if (row.cause === CAP_OVERWRITTEN_CAUSE_I && record) {
-		const applied = Number(record.applied_proposals);
-		const later = record.overwritten_by
-			? `A later rule (${record.overwritten_by}) stamped its own reason over the cap's.`
-			: "A later reason was stamped over the cap's.";
-		notes.push(
-			`The repeat-apply cap closed it after ${formatIntI(applied)} applied ${applied === 1 ? "fix" : "fixes"}. ${later} The owner decides whether the cap still holds.`,
-		);
-	}
-	return notes;
+	if (row.cause !== CAP_OVERWRITTEN_CAUSE_I || !record) return null;
+	const applied = Number(record.applied_proposals);
+	const closed = `Closed by the cap after ${formatIntI(applied)} applied ${applied === 1 ? "fix" : "fixes"}`;
+	return record.overwritten_by ? `${closed} · later rule: ${record.overwritten_by}` : closed;
 }
 
 // Ledger section header — <Name> · <window> (<count>); no number stands without its own population (period).
@@ -2244,7 +2255,7 @@ function LedgerNotesI({ suppression, declined }) {
 // learning-aggregator status → dual-encoded badge (canonical 4-badge palette).
 //   applied/proposed = in progress · identified = early · rejected = rejected · anything else fallback ℹ.
 function learningStatusBadgeI(status) {
-	// symbol has a single source in the registry (TONE_GLYPH) — local tone→symbol map removed. Only status → tone/label is mapped locally.
+	// symbol has a single source in the registry (TONE_GLYPH). Only status → tone/label is mapped locally.
 	const map = {
 		applied: { tone: "ok", label: "Applied" },
 		proposed: { tone: "warn", label: "Proposed" },
@@ -2303,7 +2314,7 @@ function DetailBodyI({ fields, sections, preVerify }) {
 	);
 }
 
-// Pre-verify drawer block — badge header + rationale + keyed axis rows (P10 · replaces raw JSON).
+// Pre-verify drawer block — badge header + rationale + keyed axis rows.
 // axis value boolean → Passed/Failed state (glyph + word) · anything else → string.
 function PreVerifyDetailI({ badge, rationale, axes, labelCls }) {
 	return (
@@ -2389,7 +2400,7 @@ function buildDetailPropsI(row) {
 		row?.pre_verify_status,
 		row?.pre_verify_passed,
 	);
-	// pre-verify block: status badge + rationale + keyed axis rows (raw JSON removed · P10).
+	// pre-verify block: status badge + rationale + keyed axis rows.
 	const preVerifyDetail = composePreVerifyI(
 		preVerify,
 		row?.pre_verify_rationale,
@@ -2434,7 +2445,7 @@ function getTierWordsI(tier) {
 		: <HeadStatus tone="warn">{`Needs your approval (${tier})`}</HeadStatus>;
 }
 
-// stored machine keys → drawer words (cost guard: daemon_cycle.derive_cost_guard_state)
+// stored machine keys → drawer words (cost guard: autoagent/daemon_cycle_parts/cost_guard_alerts.py derive_cost_guard_state)
 const DETAIL_WORDS_I = {
 	status: {
 		pending: "Awaiting approval",
@@ -2500,7 +2511,7 @@ function toAxisEntriesI(axes) {
 	}));
 }
 
-// Structures the pre-verify drawer block — badge + rationale + keyed axis rows (raw JSON blob removed).
+// Structures the pre-verify drawer block — badge + rationale + keyed axis rows.
 // empty status + empty rationale + empty axes → null (not rendered).
 function composePreVerifyI(badge, rationale, axes) {
 	const entries = toAxisEntriesI(axes);
@@ -2514,12 +2525,12 @@ function composePreVerifyI(badge, rationale, axes) {
 	};
 }
 
-// ----- Change summary card (T-IMP-1 · T-IMP-6) -------------------------------
+// ----- Change summary card -------------------------------
 //
 // Path A frontend-only summary — proposal rows have neither before/after statements nor a line-diff body
 // (server/types ImprovementProposalRow), so the applied effect is expressed honestly only through the loop-events AGGREGATE
 // cycle change totals. Reuses the .diff-line glyph+colour vocabulary only for the add/remove COUNT
-// badges (not a two-column line diff). before/after fail_rate (T-IMP-6) is the reject ratio of the window's
+// badges (not a two-column line diff). before/after fail_rate is the reject ratio of the window's
 // first/second half via formatPctWithDenominator — denominator 0 → '—' (blocks a fake 0%).
 
 function ChangeSummaryCardI({ state, aggregate, onRetry, failures }) {
@@ -2850,7 +2861,7 @@ function ErrorBannerI({ source, region, error, onRetry, isBusy, failures, focusT
 
 // ----- Pure helpers ---------------------------------------------------------
 
-// loop-events response → aggregate derivation (T-IMP-1/4/6). Raw event rows are discarded (aggregate only).
+// loop-events response → aggregate derivation. Raw event rows are discarded (aggregate only).
 //   added/removed  = sum of changes_added/removed in the window (applied effect).
 //   verifiedTotal/rejectTotal = sums by eval_result category.
 //   trend          = date-ascending [{ date, verified, reject }] 2-series.
@@ -2977,7 +2988,7 @@ function getPageFailuresI(regions, view) {
 }
 
 // APPLIED / REJECTED split + explicit snoozed routing.
-//   applied / rejected → terminal-only columns (mixing retired).
+//   applied / rejected → terminal-only columns.
 //   unadjudicated → rejected column · a termination with no verdict → non-verdict marker on the card (never leaves the board).
 //   non-terminal (pending / snoozed / approved) → safety actionable column.
 //     The actionable feed is safety-tier only (auto terminalises at creation) → no tier branch needed.
@@ -3000,7 +3011,6 @@ function groupByColumnI(proposals) {
 	return out;
 }
 
-// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation dropped. Inherits the promoted negative/NaN → '—' guard.
 const formatIntI = formatInt;
 // Only for date-only "YYYY-MM-DD" strings (cycle_date · discovered_date · window_start/end ·
 // latest_window_end — serialised by the server's formatDateOnly). Only the day key goes to formatKstDay → MM-DD with no zone shift

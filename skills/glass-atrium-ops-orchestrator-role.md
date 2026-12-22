@@ -475,9 +475,10 @@ The scan establishes **routing** facts — what exists, where it lives, who owns
   - **Author rules** (detail: `skills/glass-atrium-ops-delegation-contracts/references/scope-parser.md`):
     - Write the ` · ` separators.
     - The first declaration line wins: block-quote (`> `) a relayed copy or keep it mid-line.
+    - `files=` takes no `none` (only `out=` does): a write-nothing delegation names the paths it works on.
   - **`files=` completeness duty**: declare every path the sanctioned work touches — its travelling tests, every required co-deliverable, and the coupled tests it makes stale, obsolete or wrong (`scoped/shared-testing.md` → **Coupled-test check**).
     - No safety margin: under- and over-declaring both defeat the excess check.
-  - **Honest backing — presence-checked only**: an absent line draws a stderr advisory, never a block, and every downstream check then fails open; fidelity is honor-system.
+  - **Honest backing — presence and path list only**: an absent line, or on the manual path a `files=` value that holds no path list, draws a stderr advisory at a DEV spawn, never a block, and every downstream check then fails open; fidelity is honor-system.
 - **`[PLAN-CLOSE]` — the close token, required on every plan-referencing DEV-spawning Workflow script; grammar SoT.** One line, in one of two forms:
 
   `[PLAN-CLOSE] in-script`
@@ -821,6 +822,7 @@ ERROR worker retry=3 timeout ... (이하 수백 줄)
 
 - Honest backing: nothing starts a wait for a session.
   - The turn-end check holds a main-session turn end while an item it posted awaits the owner and neither a wait nor a listener of its Claude process runs or is starting.
+    - With nothing awaiting, it holds a background job session's turn end too: no listener serves that session, so only a wait brings it an owner message or a relay.
     - Its `[ATRIUM-QUEUE] harness:` line names `wait`: start it now.
     - It holds at most once per turn, record ask included: an item posted in answer to the ask gets no reminder, so follow that post's `next` step.
   - The Queue page shows which sessions wait or listen.

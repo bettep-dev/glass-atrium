@@ -620,32 +620,37 @@ test("the inert fold holds its head and its rows; what inert means is in the car
   assert.match(ledgerNotes(SUPPRESSION).replace(/\s+/g, " "), /Inert — The loop skips these at intake every cycle\./);
 });
 
-// A capped row whose reason a later rule stamped over: the row itself says what closed it,
-// what was stamped over it and whose decision it waits on. A row of the retired rule with
-// no cap record gets none of that.
+// A capped row whose reason a later rule stamped over: the row holds only what differs per row, the applied-fix count
+// and the later rule's name. That a reason was stamped over and who decides stands once, in the cause's hint above the list.
 const OVERWRITTEN_ROW = {
   id: 903,
   pattern_signature: "overwritten signature",
   agent: "glass-atrium-dev-node",
   discovered_date: "2026-08-03",
   cause: "repeat-apply-cap-overwritten",
-  cap_record: { applied_proposals: 5, cap: 3, is_overwritten: true, overwritten_by: "Non-promptable signal (retired)" },
+  cap_record: { applied_proposals: 5, overwritten_by: "Non-promptable signal (retired)" },
 };
 const RETIRED_RULE_ROW = { ...SUPPRESSION.parked_patterns[1], cap_record: null };
 const rowsText = (rows: unknown[]) => textOf(sandbox.LedgerPlainRowsI({ rows })).replace(/\s+/g, " ");
 
-test("an overwritten cap row says what closed it, what was stamped over it and who decides", () => {
-  const text = rowsText([OVERWRITTEN_ROW]);
-  assert.match(text, /repeat-apply cap closed it after 5 applied fixes/);
-  assert.match(text, /Non-promptable signal \(retired\)\) stamped its own reason over the cap's/);
-  assert.match(text, /owner decides whether the cap still holds/);
-  assert.doesNotMatch(text, /Nothing to do/);
-  const unnamed = rowsText([{ ...OVERWRITTEN_ROW, cap_record: { ...OVERWRITTEN_ROW.cap_record, overwritten_by: null } }]);
-  assert.match(unnamed, /A later reason was stamped over the cap's/, "an opener with no marker is not given a name");
+describe("an overwritten cap row states its own facts and leaves the cause's hint to the cause", () => {
+  const { cap_record: record } = OVERWRITTEN_ROW;
+  const rows = [
+    { name: "a named later rule", record, note: "Closed by the cap after 5 applied fixes · later rule: Non-promptable signal (retired)" },
+    { name: "a later reason with no name", record: { ...record, overwritten_by: null }, note: "Closed by the cap after 5 applied fixes" },
+    { name: "one applied fix", record: { ...record, applied_proposals: 1, overwritten_by: null }, note: "Closed by the cap after 1 applied fix" },
+  ];
+  for (const row of rows) {
+    test(row.name, () => {
+      const text = rowsText([{ ...OVERWRITTEN_ROW, cap_record: row.record }]).trim();
+      assert.ok(text.endsWith(` ${row.note}`), text);
+      assert.doesNotMatch(text, /owner decides|stamped/);
+    });
+  }
 });
 
 test("a row with no cap record gets no note", () => {
-  assert.doesNotMatch(rowsText([RETIRED_RULE_ROW]), /applied fixes|owner decides/);
+  assert.doesNotMatch(rowsText([RETIRED_RULE_ROW]), /applied fix|later rule/);
 });
 
 test("an overwritten cap sits with the causes that need a human", () => {

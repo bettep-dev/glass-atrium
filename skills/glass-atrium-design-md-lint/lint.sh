@@ -387,5 +387,5 @@ export DML_DESIGN_PATH="${DESIGN_PATH}"
 export DML_TOKENS_PATH="${TOKENS_PATH}"
 export DML_OUT_FORMAT="${OUT_FORMAT}"
 rc=0
-python3 -c "${py_src}" <"${DESIGN_PATH}" || rc=$?
+python3 -I -c "${py_src}" <"${DESIGN_PATH}" || rc=$?
 exit "${rc}"

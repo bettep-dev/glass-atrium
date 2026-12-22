@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-# S1 (clauded-docs/762) — the add-only rebuild sites must REFUSE a replace-shaped
-# diff instead of rebuilding it from its added lines alone. Three sites shared the
-# defect: the normalization fallback, the F2 gate's full rebuild, and the stale
-# re-derivation. Each returned a pure append, so the removal the patch was written
-# to make became an absence nobody reads — on a loop that writes live agent bodies
-# unattended. The pure-removal generation path is deliberately untouched: it already
-# rejects visibly.
+# The add-only rebuild sites must REFUSE a replace-shaped diff instead of rebuilding
+# it from its added lines alone: the normalization fallback, the diff gate's full
+# rebuild, and the stale re-derivation. A rebuild there is a pure append, so the
+# removal the patch was written to make becomes an absence nobody reads — on a loop
+# that writes live agent bodies unattended.
 #
 # Every fixture below is a REAL stored proposal diff, frozen verbatim, and every
 # site binding was taken from an observed run rather than from the code's shape.
@@ -41,7 +39,7 @@ import daemon_cycle as dc  # noqa: E402 — autoagent dir prepended above
 # -- Frozen fixtures --------------------------------------------------------
 #
 # Captured as stored in core.autoagent_proposals.proposed_diff, never tidied.
-# Sibling task S4 consumes TRUNCATED_REPLACE_DIFF / APPLIED_PURE_REMOVAL_DIFF from here.
+# Other suites import TRUNCATED_REPLACE_DIFF / APPLIED_PURE_REMOVAL_DIFF from here.
 
 # Truncated replace — THE KEYSTONE. Recorded applied, targets the dev-db body, one
 # removed line and two added lines. The removed line is truncated mid-token
@@ -134,7 +132,7 @@ HEADERLESS_REPLACE_FRAGMENT = (
     "+- **Scope gate**: rewritten in place\n"
 )
 
-# A replace diff whose @@ header cannot be parsed OR recounted, so the F2 gate
+# A replace diff whose @@ header cannot be parsed OR recounted, so the diff gate
 # falls past its recount step into the full rebuild. A genuine CONTENT conflict
 # would not reach it — the gate treats that as parseable and returns first.
 PARSER_REJECT_REPLACE_DIFF = (
@@ -188,7 +186,7 @@ def qa_debugger_before() -> str:
 
     The applied pure-removal diff is the fixture proving removals reach production
     without the repair path, so its target is rebuilt from the stored hunk
-    (context + removed lines) rather than invented. Public because the S2 suite
+    (context + removed lines) rather than invented. Public because another suite
     consumes the same reconstruction — one definition, as with the fixtures.
     """
     body = "<!-- EDITABLE:BEGIN -->\n"
@@ -376,7 +374,7 @@ class TestRefusalLineNamesSiteAndTarget(_WorkTreeCase):
                 dc._normalize_to_unified_diff,
                 (HEADERLESS_REPLACE_FRAGMENT, self.target),
             ),
-            "F2 GATE rebuild": (
+            "DIFF GATE rebuild": (
                 dc._gate_validated_diff,
                 (PARSER_REJECT_REPLACE_DIFF, self.target, self.work_tree),
             ),

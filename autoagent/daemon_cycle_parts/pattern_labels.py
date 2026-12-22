@@ -2,9 +2,8 @@
 labels, the maps between them, the discovery families a keyless row belongs to by design, and the
 numeric-stripped match that says whether a proposal's label covers a pattern's.
 
-daemon_cycle.py re-exports every name here but the discovery-family rule, which gate_events.py
-reads. Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle
-global: a test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a
+test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -20,7 +19,7 @@ import re
 _PATTERN_NUMERIC_RE = re.compile(
     r"\d[\d.]*%?|\d{4}-\d{2}-\d{2}|avg [\d.]+|score \d+|\d+/\d+"
 )
-# Pattern-1 FAIL literals — the stable pattern_signature core (G2: never remapped).
+# Pattern-1 FAIL literals — the stable pattern_signature core, never remapped.
 # Defined here as the single in-file source of truth so _FAIL_COUNT_LABEL_PREFIXES
 # references them directly; the SOFT display labels + full decouple rationale follow
 # below (kept in sync with PATTERN1_FAIL_LABEL / PATTERN1_SOFT_LABEL in
@@ -28,9 +27,8 @@ _PATTERN_NUMERIC_RE = re.compile(
 PATTERN1_FAIL_LABEL_EN = "repeated failure by same agent"
 PATTERN1_FAIL_LABEL_KO = "동일 에이전트 반복 실패"
 # Pattern-1 signature cores — current English emit + the legacy Korean rows still live
-# in core.learning_log. Labels were deliberately kept verbatim through the AP-3
-# multi-signal re-key (pattern_signature stability), so these prefixes match both
-# pre- and post-re-key rows.
+# in core.learning_log. The label is part of pattern_signature and stays verbatim,
+# so these prefixes match every stored row.
 _FAIL_COUNT_LABEL_PREFIXES = (
     PATTERN1_FAIL_LABEL_EN,
     PATTERN1_FAIL_LABEL_KO,
@@ -64,30 +62,29 @@ def is_discovery_family_label(label: str) -> bool:
     )
 
 
-# Pattern-1 DISPLAY label decouple (mirror of learning-aggregator.py P3a). The
+# Pattern-1 DISPLAY label decouple (mirror of learning-aggregator.py). The
 # title "repeated failure by same agent" / "동일 에이전트 반복 실패" is a FACTUAL
 # MISLABEL under the fleet-wide result=fail=0 regime: the trigger is keyed on a SOFT
 # negative-signal OR-superset (review_flag / done_with_concerns / blocked /
 # revision_count>=2), NOT result=fail. The displayed/persisted pattern_label is
 # remapped to the accurate SOFT label, while the pattern_signature CORE stays the
 # FAIL literal so _FAIL_COUNT_LABEL_PREFIXES startswith-matching + the accumulated
-# core.learning_log rows survive (G2 — NO signature/prefix rename here).
+# core.learning_log rows survive — NO signature/prefix rename here.
 #
 # daemon_cycle.py does NOT import learning-aggregator.py, so the literals are copied
 # verbatim (keep in sync with PATTERN1_FAIL_LABEL / PATTERN1_SOFT_LABEL there).
 #
 # The remap is UNCONDITIONAL (always SOFT), valid ONLY under the fail=0 invariant —
 # has_actual_fail is unpersisted, so it cannot be recomputed at display time without
-# re-reading live outcomes (that would be R3, rejected for window-SoT drift). The R2
-# trigger (persist a soft/hard marker keyed on the first genuine result=fail
-# pattern-1) is documented but NOT built — premature for a signal that has never
-# once fired (no result=fail row among the recorded outcomes).
+# re-reading live outcomes, which would drift from the window SoT. A persisted
+# soft/hard marker keyed on the first genuine result=fail pattern-1 is NOT built —
+# premature while no result=fail row is among the recorded outcomes.
 PATTERN1_SOFT_LABEL_EN = "recurring negative-signal concentration"
 PATTERN1_SOFT_LABEL_KO = "반복적 부정 신호 집중"
 # Forward DISPLAY map (FAIL literal → SOFT literal): applied to the persisted
 # proposal pattern_label only. Inverse CANON map (SOFT literal → FAIL literal):
 # applied to BOTH sides of _covers_pattern_label so the FAIL-anchored intake label
-# (reconstructed from the stable signature, never remapped per G2) still covers the
+# (reconstructed from the stable signature, never remapped) still covers the
 # remapped SOFT stored proposal_label. Both maps key on the stable FAIL literals.
 _DISPLAY_SOFT_MAP: dict[str, str] = {
     PATTERN1_FAIL_LABEL_EN: PATTERN1_SOFT_LABEL_EN,
@@ -113,7 +110,7 @@ def _remap_display_label(label: str) -> str:
 
     Substring replace (the label may be the bare literal OR embedded in a
     multi-signal ``... (a / b)`` join). The pattern_signature core is untouched —
-    the intake-side Pattern.label (signature-derived) stays FAIL (G2), so the
+    the intake-side Pattern.label (signature-derived) stays FAIL, so the
     anti-fossil gates keep matching on the stable prefix.
     """
     return _apply_label_map(label, _DISPLAY_SOFT_MAP)
@@ -123,10 +120,10 @@ def _canon_cover_label(label: str) -> str:
     """Canonicalize a label to its FAIL signature core (SOFT→FAIL substring replace)
     before coverage containment.
 
-    Without this, after the display remap (T1/T2) + the data relabel (T3) the
-    FAIL-anchored intake label no longer covers the now-SOFT stored proposal_label,
-    so the reject-streak / non-auto-fixable gates stop terminalizing pattern-1 rows
-    → systemic re-emit. Keyed on the stable FAIL literals (G2-compliant).
+    The intake label is FAIL-anchored and the stored proposal_label is SOFT, so
+    without this neither covers the other and the reject-streak / non-auto-fixable
+    gates stop terminalizing pattern-1 rows → systemic re-emit. Keyed on the stable
+    FAIL literals.
     """
     return _apply_label_map(label, _COVERS_CANON_MAP)
 
@@ -165,10 +162,9 @@ def _covers_pattern_label(pattern_label: str, proposal_label: str) -> bool:
 
     Both sides are first canonicalized to the FAIL signature core (SOFT→FAIL) so the
     FAIL-anchored intake ``pattern_label`` and a remapped SOFT stored
-    ``proposal_label`` still cover each other after the display decouple + data
-    relabel (without it the reject-streak / non-auto-fixable gates would stop
-    terminalizing pattern-1 rows → re-emit regression). G2-compliant: keyed on the
-    stable FAIL literals, no signature rename.
+    ``proposal_label`` cover each other (without it the reject-streak /
+    non-auto-fixable gates would stop terminalizing pattern-1 rows → systemic
+    re-emit). Keyed on the stable FAIL literals, no signature rename.
     """
     canon_pattern = _canon_cover_label(pattern_label or "")
     needle = _PATTERN_NUMERIC_RE.sub("", canon_pattern).strip()

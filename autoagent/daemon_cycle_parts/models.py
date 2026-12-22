@@ -2,9 +2,8 @@
 the report row that joins them, with the classification and approval-tier literals and the empty
 proposal a skipped generation stands for.
 
-daemon_cycle.py re-exports every name here. Stdlib only, so it imports on
-an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
-`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a
+test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -36,7 +35,7 @@ class Pattern:
     status: str
     tier: str
     raw_line: str
-    # core.learning_log id (0 = synthetic, e.g. FU-3 regen). Lifecycle transitions
+    # core.learning_log id (0 = synthetic, e.g. a single-proposal regen). Lifecycle transitions
     # key on id — renamed rows keep a legacy signature suffix (…|nodejs-dev with
     # agent='dev-node'), so a "label|agent" reconstruction silently misses them.
     row_id: int = 0
@@ -60,11 +59,11 @@ class PatchProposal:
     estimated_added_lines: int  # for body-auto threshold
     raw_response: str           # full Haiku stdout (truncated for storage)
     # '-' line count from the FULL diff, symmetric with estimated_added_lines.
-    # proposed_diff is no longer truncated -- it is either byte-identical to that
-    # full diff or EMPTY, because a diff past STORED_DIFF_CHAR_LIMIT is refused
-    # rather than stored. Re-deriving the count from it would therefore report 0
-    # for exactly the refused rows, erasing the size of what was refused from the
-    # subtraction ratchet the count is measured by.
+    # proposed_diff is either byte-identical to that full diff or EMPTY, because a
+    # diff past STORED_DIFF_CHAR_LIMIT is refused rather than stored. Re-deriving
+    # the count from it would therefore report 0 for exactly the refused rows,
+    # erasing the size of what was refused from the subtraction ratchet the count
+    # is measured by.
     estimated_removed_lines: int = 0
     # Parse-path indicator (observability honesty):
     #   'strict'  — both RATIONALE/DIFF markers parsed via canonical regex
@@ -77,7 +76,7 @@ class PatchProposal:
     #               (returncode != 0 with a quota-specific stderr/stdout pattern).
     #               Surfaces as haiku_status='skipped:quota-limit'.
     #   'budget-too-low' — LOCAL --max-budget-usd ceiling too low (self-inflicted
-    #               config failure, NOT external quota). Split out so a budget bug
+    #               config failure, NOT external quota). Its own mode, so a budget bug
     #               never masquerades as an external quota signal. Surfaces as
     #               haiku_status='skipped:budget-too-low'.
     #   'transient-overload' — TRANSIENT infra blip (Overloaded / HTTP 529 /
@@ -85,9 +84,9 @@ class PatchProposal:
     #               (MAX_TRANSIENT_RETRIES) were exhausted. Distinct from generic
     #               'skipped' so an infra blip is told apart from a genuinely
     #               empty/parse-failed output. Surfaces as haiku_status='skipped:transient'.
-    #   'escalated' — LEGACY tag, no longer produced (escalated_timeout carries
-    #               the fact now); the derivation switch still maps it so a
-    #               persisted or out-of-tree shape keeps its status.
+    #   'escalated' — read-only tag: no producer sets it (escalated_timeout carries
+    #               the fact); the derivation switch maps it so a persisted or
+    #               out-of-tree shape keeps its status.
     parse_mode: str = "skipped"
     # Whether the call that produced this proposal ran at HAIKU_ESCALATED_TIMEOUT_SEC.
     # ORTHOGONAL to parse_mode: escalation is a timing fact, the parse path is a
@@ -97,9 +96,9 @@ class PatchProposal:
     escalated_timeout: bool = False
     # Structured failure discriminator (Loud-Fail instrumentation) — set on ANY
     # Haiku failure boundary from the classify_failure_rationale taxonomy so the
-    # in-cycle class cannot diverge from the persisted-history classifier (FIX #2
-    # SoT). Empty when no failure was captured (happy path). The remaining fields
-    # carry the per-call evidence the raw_response[:400] collapse used to destroy.
+    # in-cycle class cannot diverge from the persisted-history classifier.
+    # Empty when no failure was captured (happy path). The remaining fields carry
+    # the per-call evidence that raw_response, cut to 400 characters, loses.
     failure_class: str = ""
     failure_returncode: int | None = None     # subprocess returncode (None on timeout)
     failure_signal: str = ""                  # decoded signal name when rc<0 (e.g. SIGKILL)

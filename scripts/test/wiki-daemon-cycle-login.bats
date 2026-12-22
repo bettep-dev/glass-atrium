@@ -7,7 +7,8 @@
 # cannot refresh. The token is a secret: it is held unexported, reaches the duplicate check and its
 # model call alone, and is never printed or written to the report. A run with no token says so
 # before any call is made, stops the duplicate check's calls at the first one that cannot log in,
-# and still runs the stages that need no model.
+# and still runs the stages that need no model. The switches it accepts without effect are read by
+# the same script, so their case is here too.
 #
 # Hermetic: the scripts run from a copy under the test's own directory, with stand-ins for the
 # claude binary, the lock helper, the index sync and the database writer. Each stand-in records
@@ -40,6 +41,7 @@ setup() {
   cp "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/wiki-compile-lock.sh" \
     "${GA}/scripts/lib/claude-auth-env.sh" "${SCRIPTS}/lib/"
   cp "${GA}/hooks/daemon_config.py" "${GA}/hooks/ga_paths.py" "${GA}/hooks/claude_call_sandbox.py" \
+    "${GA}/hooks/claude_auth_failure.py" \
     "${WORK}/store/hooks/"
 
   # Three notes whose names share two of four words: every pair is a candidate the heuristic
@@ -142,7 +144,7 @@ assert_only_the_duplicate_check_saw_the_token() {
   }
   [[ "$(trace_count 'wiki_dedup.py=set')" -eq 1 ]] || { cat "${TOKEN_TRACE}"; return 1; }
   assert_only_the_duplicate_check_saw_the_token
-  run grep -c -e '"headless_token": true' -e '"llm_errors": {}' "${REPORT}"
+  run grep -c -e '"has_headless_token": true' -e '"llm_errors": {}' "${REPORT}"
   [[ "${output}" -eq 2 ]] || { cat "${REPORT}"; return 1; }
 }
 
@@ -152,6 +154,22 @@ assert_only_the_duplicate_check_saw_the_token() {
 
   [[ "$(trace_count 'claude-stub=set')" -eq 3 ]] || { cat "${TOKEN_TRACE}"; return 1; }
   assert_only_the_duplicate_check_saw_the_token
+}
+
+@test "without the login helper beside it each script stops before any child sees the token" {
+  local script
+  mv -- "${SCRIPTS}/lib/claude-auth-env.sh" "${WORK}/helper-aside"
+  for script in wiki-daemon-cycle.sh wiki-dedup.sh; do
+    : >"${TOKEN_TRACE}"
+    run env -u GA_ROOT CLAUDE_CODE_OAUTH_TOKEN="${FIXTURE_TOKEN}" WIKI_COMPILE_LOCK_HELD=1 \
+      bash "${SCRIPTS}/${script}" --out "${REPORT}"
+    [[ "${status}" -eq 2 ]] || { echo "${script}: status ${status}: ${output}"; return 1; }
+    [[ "${output}" == *"[${script%.sh}] FATAL: cannot source the login helper ${SCRIPTS}/lib/claude-auth-env.sh"* ]] || {
+      echo "${script}: ${output}"
+      return 1
+    }
+    [[ ! -s "${TOKEN_TRACE}" ]] || { echo "${script}: a child ran: $(cat "${TOKEN_TRACE}")"; return 1; }
+  done
 }
 
 @test "the token is not printed and not written to the report" {
@@ -185,7 +203,7 @@ assert_only_the_duplicate_check_saw_the_token() {
     echo "model calls: $(cat "${TOKEN_TRACE}")"
     return 1
   }
-  run grep -c -e '"headless_token": false' -e '"auth": 1' -e '"not_verified": 3' \
+  run grep -c -e '"has_headless_token": false' -e '"auth": 1' -e '"not_verified": 3' \
     -e '"true_backlog": 1' -e '"mode": "real"' -e '"deadlink_fixes"' "${REPORT}"
   [[ "${output}" -eq 6 ]] || { cat "${REPORT}"; return 1; }
   [[ "$(trace_count 'wiki-sync.sh=')" -eq 1 && "$(trace_count 'wiki_deadlinks.py=')" -eq 1 ]] || {
@@ -214,4 +232,23 @@ assert_only_the_duplicate_check_saw_the_token() {
     return 1
   }
   [[ "${output}" != *"${FIXTURE_TOKEN}"* ]] || { echo "the run printed the token"; return 1; }
+}
+
+@test "a switch kept for callers that still pass it never stops the job and changes no stage" {
+  local row expected_mode
+  # row = the switches | the index sync mode the report must show
+  for row in "--limit many|real" "--limit=many|real" "--limit|real" "--skip-haiku|real" \
+    "--limit --skip-sync|dry-run"; do
+    expected_mode="${row##*|}"
+    : >"${TOKEN_TRACE}"
+    # the row's switches are separate words
+    # shellcheck disable=SC2086
+    run env -u GA_ROOT bash "${SCRIPTS}/wiki-daemon-cycle.sh" --cycle-only --out "${REPORT}" ${row%|*}
+    [[ "${status}" -eq 0 && "$(trace_count 'wiki_daemon_cycle.py=')" -eq 1 ]] || {
+      echo "${row}: status ${status}: ${output}"
+      return 1
+    }
+    run grep -c -e '"true_backlog": 1' -e "\"mode\": \"${expected_mode}\"" "${REPORT}"
+    [[ "${output}" -eq 2 ]] || { echo "${row}: $(cat "${REPORT}")"; return 1; }
+  done
 }

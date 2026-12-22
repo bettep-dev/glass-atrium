@@ -42,10 +42,10 @@ PROSE_EXCERPT_CHARS = 500
 #   3. inline code on one line
 #   4. an address:    \b[a-zA-Z][a-zA-Z0-9+.-]*://\S+
 #   5. a tag
-# 2, 3 and 5 are patterns that read each character once. 1 and 4 are not written as patterns: as
-# patterns they retried from every opening tag that had no closing one, and from every word start of
-# a long run of scheme characters, so a 160 KB message of such text took over fifteen seconds on
-# every prompt. _strip_host_blocks and _strip_addresses take out the same text in one pass.
+# 2, 3 and 5 are patterns that read each character once. 1 and 4 are not run as patterns: a
+# pattern here would retry from every opening tag that has no closing one, or from every word start
+# of a long run of scheme characters, and take the square of the message on every prompt.
+# _strip_host_blocks and _strip_addresses take out the same text in one pass.
 _HOST_BLOCK_OPEN = re.compile(r"<(pasted_content|command-message|command-name)\b")
 _SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
 _SCHEME_MARK = "://"

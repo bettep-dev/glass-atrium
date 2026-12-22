@@ -113,18 +113,14 @@ export function buildStyleRefWhere(
   const devAgents = canonicalKeys.filter((name) =>
     name.startsWith(DEV_AGENT_PREFIX),
   );
-  // H6 rename-transition dual-match — pre-rename core.outcomes rows carry the
-  // bare 'dev-*' agent form; the graduation signal keeps that history by
-  // matching each registry DEV key alongside its bare sibling. The in-builder
-  // canonicalKeys gate stays omitted on the DEV branch: the dual-form IN-list
-  // below is derived from registry DEV keys alone, so the T8
-  // registry-as-display-SoT intent holds without it (since the registry.ts H6
-  // dual-match, canonicalKeys itself carries the bare aliases too — the gate
-  // would now be redundant rather than alias-dropping, but omission stays the
-  // simpler contract). GROUP BY agent keeps the two forms as separate rows;
-  // buildStyleRefSummary sums both into the overall rates.
+  // Dual-match of the agent rename: some core.outcomes rows carry the bare 'dev-*'
+  // agent form, and the graduation signal counts them by matching each registry DEV
+  // key alongside its bare sibling. The DEV branch passes no canonicalKeys to
+  // buildOutcomeWhere: the IN-list below is derived from registry DEV keys alone, so
+  // the registry gate would be redundant. GROUP BY agent keeps the two forms as
+  // separate rows; buildStyleRefSummary sums both into the overall rates.
   // Transition-window cleanup (reciprocal): remove this block TOGETHER with
-  // the loadCanonicalAgentKeys H6 dual-match in ../agents/registry.ts — that
+  // the loadCanonicalAgentKeys dual-match in ../agents/registry.ts — that
   // block points back here.
   const devTelemetryAgents = devAgents.flatMap((name) => [
     name,

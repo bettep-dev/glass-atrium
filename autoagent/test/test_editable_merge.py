@@ -806,7 +806,7 @@ class MergeCandidateGateTest(unittest.TestCase):
         self.assertIn("forged via status", line)
         self.assertIn("forged via axis key", line)
 
-    def test_flatten_log_field_covers_every_python_whitespace_terminator(self) -> None:
+    def test_flatten_log_field_folds_every_line_terminator_and_control_character(self) -> None:
         # Unit-level pin for the shared sanitizer. It is defined in daemon_cycle_parts
         # (beside redact_secrets, its peer boundary scrubber) and tested here,
         # beside the consumer whose forging window motivated it.
@@ -826,7 +826,11 @@ class MergeCandidateGateTest(unittest.TestCase):
         self.assertEqual(flatten(0), "0")
         self.assertEqual(flatten(False), "False")
         self.assertEqual(flatten(0, default="(none)"), "0")
-        # Non-whitespace content is never altered or truncated.
+        # Control characters outside the whitespace set (NUL, BEL, ESC, DEL, C1 CSI) fold too.
+        for control in ("\x00", "\x07", "\x1b", "\x7f", "\x9b"):
+            with self.subTest(control=repr(control)):
+                self.assertEqual(flatten(f"a{control}b"), "a b")
+        # Printable content is never altered or truncated.
         self.assertEqual(flatten("keeps — em dash, [brackets] and status=x"),
                          "keeps — em dash, [brackets] and status=x")
 

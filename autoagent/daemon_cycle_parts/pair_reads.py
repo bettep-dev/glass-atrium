@@ -42,7 +42,7 @@ def _fetch_pattern_evidence(agent: str) -> dict[str, PatternEvidence] | None:
 
 
 def drop_pair_failing_patterns(agent: str, patterns: list[Pattern]) -> list[Pattern]:
-    """Intake re-check: keep a keyed pattern only while its S2f pair passes (N49).
+    """Intake re-check: keep a keyed pattern only while its detection and confirmation pair passes.
 
     Reads the pair the aggregator's status sweep reads — the UTC-day windows of
     get_pair_windows and the floors of read_pattern_floors — and, like it, evaluates pending

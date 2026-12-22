@@ -8,8 +8,6 @@
 #   3. actions/cache for ~/.cache/ms-playwright — the chromium download that
 #      postinstall's `playwright install chromium` pulls; caching it on the
 #      lockfile hash avoids re-downloading the browser on unchanged deps.
-#
-# Behavior-identical to the inline steps it replaces; this is a pure de-dup.
 name: Set up monitor Node
 description: >-
   Install the monitor's Node toolchain (version from monitor/.nvmrc unless the

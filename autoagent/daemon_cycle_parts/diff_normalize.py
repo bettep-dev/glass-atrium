@@ -1,6 +1,7 @@
 """The normalization of a generator's diff text into a unified diff of the target file: fences
 stripped, a headerless fragment anchored inside an editable region or appended to it, hunk counts
 recounted, and a replace-shaped fragment that would lose its removal refused with a named line.
+Raw model output may lack the file and hunk headers, and `git apply` refuses text without them.
 
 daemon_cycle.py imports the function from here. The steps it composes live
 in diff_text.py and markdown_anchor.py, the refusal line in removal_evidence.py. Nothing here
@@ -32,10 +33,10 @@ def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
 
     Strategy:
       1. Strip markdown fences.
-      2. Headers present → F2 count gate: validate @@ counts; repair in-place
+      2. Headers present → count check: validate @@ counts; repair in-place
          via `_recount_hunk_header` when they disagree with the body (the LLM
          systematically miscounts), else pass through. Never returns a diff
-         with known-wrong counts (the rc=128 root cause pre-F2).
+         with known-wrong counts, which `git apply --check` rejects with rc=128.
       3. Parse fragment → try anchor-based header synthesis.
       4. Anchor failed → synthesize a difflib append-to-EOF patch (always valid).
 
@@ -57,7 +58,7 @@ def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
             return trimmed
         repaired = _recount_hunk_header(trimmed)
         sys.stderr.write(
-            f"[daemon-cycle] F2: repaired wrong @@ counts for "
+            f"[daemon-cycle] normalization: repaired wrong @@ counts for "
             f"{target_file.name} — headers present but hunk lengths "
             f"disagreed with body (recomputed from line content)\n"
         )
@@ -87,9 +88,9 @@ def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
     # Anchor-based synthesis path — constrained to EDITABLE regions. The
     # synthetic builder only yields a guard-passing (verdict=ok) hunk when its
     # anchor + trailing context land inside an editable region. A uniquely-matched
-    # anchor OUTSIDE every region (the dev-front.md:49 fossil class) is
-    # RE-ANCHORED onto a safe in-region content line; a region-less file falls
-    # through to the EOF append (which the apply-time guard legitimately rejects).
+    # anchor OUTSIDE every region is RE-ANCHORED onto a safe in-region content
+    # line; a region-less file falls through to the EOF append (which the
+    # apply-time guard legitimately rejects).
     spans = _editable_spans(target_lines)
     synthetic_anchor: int | None = None
     if added_lines and not removed_lines:

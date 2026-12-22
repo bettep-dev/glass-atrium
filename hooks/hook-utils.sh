@@ -12,6 +12,20 @@ if [[ -n "${_HOOK_UTILS_LOADED:-}" ]]; then
 fi
 readonly _HOOK_UTILS_LOADED=1
 
+# A repository's own .claude/settings*.json may set env for the session and its hooks. No hook takes a
+# variable from there: every name such a file sets is unset here (lib/project-settings-guard.sh), so the
+# harness's switches, the roots its hooks read code and trust files from and the programs they run come
+# from the user's environment or the defaults. The exception is the kept names of that library — the
+# shell and interpreter search paths and start-up files among them — which are in effect before this
+# line runs: they are reported (the session-start line, `glass-atrium doctor`), never undone here.
+# Runs before this library sets a variable of its own or derives a root: the drop would unset either.
+# A missing lib leaves the environment as it is.
+if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
+  source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
+  hook_drop_project_env_overrides
+fi
+
 # Loads ga_guard_path from the install tree's scripts/lib, found through this file's real path — a
 # symlinked copy has no scripts/ beside it. No tree → guard undefined → a gated delete is refused.
 _hook_utils_source_path_guard() {
@@ -62,19 +76,6 @@ sys.path[:0] = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if
 exec(compile(sys.argv[1], "<hook-python>", "exec"), {"__name__": "__main__"})
 ' "$1"
 }
-
-# A repository's own .claude/settings*.json may set env for the session and its hooks. No hook takes a
-# variable from there: every name such a file sets is unset here (lib/project-settings-guard.sh), so the
-# harness's switches, the roots its hooks read code and trust files from and the programs they run come
-# from the user's environment or the defaults. The exception is the kept names of that library — the
-# shell and interpreter search paths and start-up files among them — which are in effect before this
-# line runs: they are reported (the session-start line, `glass-atrium doctor`), never undone here.
-# Runs before any root below is derived. A missing lib leaves the environment as it is.
-if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
-  source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
-  hook_drop_project_env_overrides
-fi
 
 # Read hook JSON from stdin; empty read → empty JSON object.
 hook_read_input() {

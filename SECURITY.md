@@ -137,15 +137,16 @@ The build-provenance attestation proves where the release came from: that the
 asset was built by this repository's `release` workflow, run for the release's
 tag. That workflow refuses a tag whose commit is not on `main`. To check a
 downloaded asset, name the workflow and the tag as well as the repository
-(`<version>` is the release's version, as in the bundle's file name):
+(replace `X.Y.Z` with the release's version, as in the bundle's file name):
 
 ```bash
-gh attestation verify glass-atrium-bundle-<version>.tar.gz --repo bettep-dev/glass-atrium \
-  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
+version=X.Y.Z
+gh attestation verify "glass-atrium-bundle-${version}.tar.gz" --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
 gh attestation verify manifest.json --repo bettep-dev/glass-atrium \
-  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
 gh attestation verify install.sh --repo bettep-dev/glass-atrium \
-  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
 ```
 
 `--repo` alone shows only that some workflow of this repository attested the
@@ -159,13 +160,17 @@ downloaded. Nothing checks the installer before it runs, so that path relies
 on TLS and on GitHub alone for where the installer came from. `install.sh`
 then checks the bundle against the `manifest.json` of the same release, which
 shows the files arrived whole, not where they came from. To check the
-installer's origin before it runs, download it instead of piping it:
+installer's origin before it runs, download it instead of piping it. Replace
+`X.Y.Z` with the latest version on the
+[releases page](https://github.com/bettep-dev/glass-atrium/releases), without
+its `v`; the installer runs only when the download and the check both pass:
 
 ```bash
-curl -fsSLO https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh
-gh attestation verify install.sh --repo bettep-dev/glass-atrium \
-  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
-bash install.sh
+version=X.Y.Z
+curl -fsSLO "https://github.com/bettep-dev/glass-atrium/releases/download/v${version}/install.sh" &&
+  gh attestation verify install.sh --repo bettep-dev/glass-atrium \
+    --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}" &&
+  bash install.sh
 ```
 
 Releases published before provenance was added have no attestation, so the

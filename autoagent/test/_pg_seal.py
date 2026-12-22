@@ -35,13 +35,13 @@ if TYPE_CHECKING:
 
     import psycopg
 
-# Seam names keyed by the ``daemon_cycle.pg_access`` import-exception attribute that binds them
-# there; ``None`` = defined by ``daemon_cycle`` itself on every leg.
 # The two live-trial reads, which daemon_cycle.py and its parts read on
 # ``daemon_cycle.trial_ledger``, and the latest A/A start, read on ``daemon_cycle.aa_ledger``.
 _TRIAL_LEDGER_SEAMS = ("_pg_read_open_trials", "_pg_read_held_trials")
 _AA_LEDGER_SEAMS = ("_read_latest_aa_start",)
 
+# Seam names keyed by the ``daemon_cycle.pg_access`` import-exception attribute that binds them
+# there; ``None`` = the reads on ``daemon_cycle.trial_ledger``, which exist on every leg.
 _SEAMS: dict[str | None, tuple[str, ...]] = {
     "_PG_OUTCOME_IMPORT_EXC": (  # ``_pg_learning_dualwrite`` import
         "_pg_read_pending_patterns",
@@ -137,7 +137,7 @@ def seal_pg_reach(testcase: unittest.TestCase) -> list[str]:
     instead of being patched as a dead attribute while the real one stays live.
     The flags and the import seams are patched on ``daemon_cycle.pg_access``, the
     module ``daemon_cycle`` reads them from; the helper path and its subprocess leg on
-    ``daemon_cycle.loop_emit``; the rest on ``daemon_cycle`` itself.
+    ``daemon_cycle.loop_emit``; the live-trial reads on ``daemon_cycle.trial_ledger``.
     """
     dc = sys.modules["daemon_cycle"]
     pg = dc.pg_access

@@ -250,7 +250,7 @@ PROG_EMPTY="" # empty progress cell
 # instead of drifting between two in-file greps (they had already diverged on 401|403
 # vs 40[13] and the Failed-to-authenticate clause). The advisory layers its report-JSON-
 # only signatures (parse_mode/explicit_state/haiku-exit) ON TOP of this core. Mirrors the
-# autoagent/daemon_cycle_parts _HAIKU_AUTH_PATTERNS upstream reference (no shared runtime — kept
+# hooks/claude_auth_failure.py _AUTH_FAILURE_PATTERNS upstream reference (no shared runtime — kept
 # conceptually anchored by this comment, not unified across languages).
 readonly AUTH_FAIL_RE='API Error: *(401|403)|HTTP *(401|403)|Invalid authentication credentials|Failed to authenticate'
 

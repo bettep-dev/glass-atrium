@@ -2,8 +2,8 @@
 scope-*.md a target agent resolves to (axis C3) and the target agent file itself (axis C4). Both
 resolve through the `ga_paths` base root, and a miss of either is one named WARN line.
 
-daemon_cycle.py imports every name here: its prompt builder calls the two
-resolvers and its guardrail count reads the map. `ga_paths` comes from hooks/, which
+The pre-verify prompt builder calls the two resolvers. daemon_cycle.py's guardrail count reads
+the map; the other names it only re-exports, for tests. `ga_paths` comes from hooks/, which
 daemon_cycle.py puts on sys.path before it imports any part; imported by itself, this part needs
 the hooks directory there. Nothing here reads a daemon_cycle global: a test's patch of
 `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.

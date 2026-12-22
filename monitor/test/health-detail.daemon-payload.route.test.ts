@@ -80,25 +80,48 @@ const doctorOnlyPayload = {
   doctor: { rc: 1, verdict: "fail", checked_at: "2026-08-22T19:51:11Z" },
 };
 
-// Wiki shape: per-compilation reasons, plus the routine cost-guard drain notice that
-// sits under dedup_proposals on nearly every run and is not a run failure.
-const WIKI_REASON = "proposal failed: haiku-exit-1";
+// The report the wiki job writes, on a routine night: the cost-guard drain notice sits
+// under dedup_proposals on nearly every run and is not a run failure.
 const wikiPayload = {
-  cycle_date: "2026-08-22",
-  compilations: Array.from({ length: 7 }, () => ({ error: WIKI_REASON, raw_path: "raw/x.md" })),
-  deadlink_errors: [],
+  cycle_date: "2026-12-21",
+  generated_at: "2026-12-20T19:52:07.413Z",
   true_backlog: 9,
+  force_index_result: { mode: "real", exit_code: 0, duration_sec: 1.27, stderr_tail: "" },
   dedup_proposals: {
-    errors: ["cost-guard: LLM call limit 5 reached; 22 pairs not LLM-verified (drain next cycle)"],
+    scanned_notes: 212,
+    candidate_clusters: 27,
+    llm_calls_used: 5,
+    not_verified: 22,
+    llm_errors: {},
+    headless_token: true,
+    cost_guard: { dedup_max_budget_usd_per_call: "10.00", max_llm_calls: 5 },
     proposals: [],
+    errors: ["cost-guard: LLM call limit 5 reached; 22 pairs not LLM-verified (drain next cycle)"],
   },
+  deadlink_fixes: [],
+  deadlink_dryrun: [
+    {
+      source_slug: "query-rewriting",
+      line: 14,
+      broken_link: "[[vector-index-tuning]]",
+      link_target: "vector-index-tuning",
+      fix_status: "dry-run-no-match",
+      resolved_to: "",
+      candidates: [],
+      similarity: 0.0,
+    },
+  ],
+  category_mismatches: [],
+  deadlink_errors: [],
 };
 
-const cleanPayload = {
-  cycle_date: "2026-08-25",
-  compilations: [],
+// Older stored wiki report: the only wiki shape whose list items carry an `error`.
+const COMPILATION_REASON = "proposal failed: haiku-exit-1";
+const olderWikiPayload = {
+  cycle_date: "2026-08-22",
+  compilations: Array.from({ length: 7 }, () => ({ error: COMPILATION_REASON, raw_path: "raw/x.md" })),
   deadlink_errors: [],
-  true_backlog: 0,
+  true_backlog: 9,
 };
 
 function findSignature(summary: DaemonRunSummary, message: string): { message: string; count: number } | undefined {
@@ -127,18 +150,22 @@ test("deriveRunSummary: a failing doctor block alone still yields a fail verdict
   assert.match(signature.message, /rc=1/, "the exit code is part of the reason");
 });
 
-test("deriveRunSummary: wiki compilation reasons count, the cost-guard drain notice does not", () => {
-  const summary = deriveRunSummary(wikiPayload);
-  assert.strictEqual(summary.verdict, "fail");
+test("deriveRunSummary: a wiki report whose only notice is the cost-guard drain is ok", () => {
   assert.deepStrictEqual(
-    summary.error_signatures,
-    [{ message: WIKI_REASON, count: 7 }],
+    deriveRunSummary(wikiPayload),
+    { verdict: "ok", error_signatures: [] },
     "a routine drain notice would read every wiki run as failing",
   );
 });
 
-test("deriveRunSummary: a clean payload is ok, a non-object payload is unknown", () => {
-  assert.deepStrictEqual(deriveRunSummary(cleanPayload), { verdict: "ok", error_signatures: [] });
+test("deriveRunSummary: an older stored wiki report keeps its counted compilation reasons", () => {
+  assert.deepStrictEqual(deriveRunSummary(olderWikiPayload), {
+    verdict: "fail",
+    error_signatures: [{ message: COMPILATION_REASON, count: 7 }],
+  });
+});
+
+test("deriveRunSummary: a non-object payload is unknown", () => {
   assert.deepStrictEqual(deriveRunSummary(null), { verdict: "unknown", error_signatures: [] });
   assert.deepStrictEqual(deriveRunSummary("boom"), { verdict: "unknown", error_signatures: [] });
 });

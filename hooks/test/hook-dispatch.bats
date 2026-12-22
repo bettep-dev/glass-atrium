@@ -178,6 +178,35 @@ POST_PAYLOAD='{"session_id":"s1","hook_event_name":"PostToolUse","tool_name":"Ba
   [[ "${status}" -ne 0 ]] || return 1
 }
 
+@test "rows: the bindings and the fail-closed list are read in one array form, from the opening line to the closing paren" {
+  source "${HOOKS}/lib/hook-dispatch.sh"
+  # per array: a quoted row, a bare row, a blank one and a comment, then a row outside the array
+  {
+    printf '  EXPECTED_HOOK_BINDINGS=(\n    "PreToolUse\ta.sh\tBash"\nPreToolUse\tb.sh\tBash\n\n    # a note\n  )  \n    "PreToolUse\tc.sh\tBash"\n'
+    printf 'HOOK_FAIL_CLOSED_GATES=(\n    "a.sh"\nb.sh\n\n    # a note\n  )  \n    "c.sh"\n'
+  } >"${WORK}/bindings.sh"
+  run hook_dispatch_select PreToolUse Bash "${WORK}/bindings.sh"
+  [[ "${status}" -eq 0 && "${output}" == $'a.sh\nb.sh' ]] || {
+    echo "bindings: status ${status}: ${output}"
+    return 1
+  }
+  run hook_dispatch_fail_closed_gates "${WORK}/bindings.sh"
+  [[ "${status}" -eq 0 && "${output}" == $'a.sh\nb.sh' ]] || {
+    echo "gates: status ${status}: ${output}"
+    return 1
+  }
+  # a file without the list, and no file at all: no gate is fail-closed
+  bindings "PreToolUse|a.sh|Bash"
+  local file
+  for file in "${WORK}/bindings.sh" "${WORK}/absent.sh"; do
+    run hook_dispatch_fail_closed_gates "${file}"
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "${file##*/}: status ${status}: ${output}"
+      return 1
+    }
+  done
+}
+
 # ---------------------------------------------------------------- folding, synthetic hooks
 
 @test "fold: no hook prints and none fails, so the dispatcher is silent" {

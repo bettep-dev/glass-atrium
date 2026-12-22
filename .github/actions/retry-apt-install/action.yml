@@ -1,0 +1,138 @@
+# Composite action: one apt-backed install command, bounded and retried once.
+#
+# An apt fetch can stall with no output, so each attempt is bounded and a failed attempt 1 gets
+# exactly one retry. Attempt 2 runs only once attempt 1's whole process tree has exited and no
+# apt/dpkg lock has a holder; a lock file is never deleted. Composite steps take no
+# timeout-minutes: the workflow step that reaches this action sets the step bound.
+#
+# The runner image lists packages.microsoft.com as an apt source. No install here takes a package
+# from it, and a 403 from it fails every `apt-get update`, so it leaves apt's list first.
+name: Run an apt-backed install with one bounded retry
+description: >-
+  Run an install command, each attempt bounded, with one retry after a failed first attempt once
+  its processes and the apt/dpkg locks are released. The runner image's packages.microsoft.com
+  apt source is disabled first.
+
+inputs:
+  command:
+    description: Install command line, run by bash; a fixed string, never event data.
+    required: true
+  title:
+    description: Title of the warning and error annotations.
+    required: true
+  attempt-timeout:
+    description: Seconds one attempt may run before its process tree is ended.
+    required: true
+  working-directory:
+    description: Directory the command runs in, relative to the workspace.
+    required: false
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - name: Run the install (one bounded retry)
+      id: retry-apt-install
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INSTALL_COMMAND: ${{ inputs.command }}
+        INSTALL_TITLE: ${{ inputs.title }}
+        ATTEMPT_TIMEOUT: ${{ inputs.attempt-timeout }}
+        STOP_GRACE: "15"
+        LOCK_WAIT: "45"
+        LOCK_FILES: /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/cache/apt/archives/lock /var/lib/apt/lists/lock
+        APT_SOURCE_DIR: /etc/apt/sources.list.d
+      run: |
+        read -r -a locks <<<"${LOCK_FILES}"
+
+        # Matched by the URI, not the file name; apt ignores a *.disabled file. No match → no change.
+        disable_microsoft_source() {
+          local file
+          for file in "${APT_SOURCE_DIR}"/*.list "${APT_SOURCE_DIR}"/*.sources; do
+            if [[ -f "${file}" ]] && grep -qE '^[^#]*https?://packages\.microsoft\.com/' "${file}"; then
+              sudo mv -- "${file}" "${file}.disabled"
+              echo "${INSTALL_TITLE}: apt source disabled: ${file}"
+            fi
+          done
+        }
+
+        # Runs one install attempt; past ATTEMPT_TIMEOUT seconds → its process tree ended, exit 124.
+        run_attempt() {
+          local pid waited=0
+          bash -c "${INSTALL_COMMAND}" &
+          pid=$!
+          while is_running "${pid}"; do
+            if ((waited >= ATTEMPT_TIMEOUT)); then
+              echo "${INSTALL_TITLE}: attempt exceeded ${ATTEMPT_TIMEOUT}s; ending its process tree"
+              stop_tree "${pid}"
+              return 124
+            fi
+            sleep 1
+            waited=$((waited + 1))
+          done
+          wait "${pid}"
+        }
+
+        # ps, not kill -0: sudo's apt children are root-owned, and a zombie counts as exited.
+        is_running() {
+          local stat
+          stat="$(ps -o stat= -p "$1")" || return 1
+          [[ "${stat}" != *Z* ]]
+        }
+
+        # TERM to <pid> and every descendant (sudo relays it to apt-get), KILL after STOP_GRACE.
+        stop_tree() {
+          local -a tree=()
+          add_tree "$1"
+          sudo kill -TERM "${tree[@]}" 2>/dev/null || true
+          wait_until_stopped "${tree[@]}" && return 0
+          sudo kill -KILL "${tree[@]}" 2>/dev/null || true
+        }
+
+        # Snapshot first: a killed parent's children are reparented and drop out of the walk.
+        add_tree() {
+          local child
+          tree+=("$1")
+          for child in $(pgrep -P "$1" || true); do add_tree "${child}"; done
+        }
+
+        wait_until_stopped() {
+          local pid waited=0
+          for pid in "$@"; do
+            while is_running "${pid}"; do
+              ((waited < STOP_GRACE)) || return 1
+              sleep 1
+              waited=$((waited + 1))
+            done
+          done
+        }
+
+        # fuser exits 0 while any process has one of the lock files open.
+        wait_for_locks() {
+          local waited=0
+          command -v fuser >/dev/null || {
+            echo "::error title=${INSTALL_TITLE}::fuser not found; cannot confirm the apt/dpkg locks are free, so attempt 2 is not started"
+            return 1
+          }
+          while sudo fuser "${locks[@]}" >/dev/null 2>&1; do
+            if ((waited >= LOCK_WAIT)); then
+              echo "::error title=${INSTALL_TITLE}::an apt/dpkg lock is still held ${LOCK_WAIT}s after attempt 1 ended; attempt 2 not started, lock files left in place: ${LOCK_FILES}"
+              return 1
+            fi
+            sleep 1
+            waited=$((waited + 1))
+          done
+        }
+
+        disable_microsoft_source
+        status=0
+        run_attempt || status=$?
+        if ((status != 0)); then
+          echo "::warning title=${INSTALL_TITLE}::attempt 1 of 2 failed (exit ${status}); retrying once after its processes and the apt/dpkg locks are released"
+          wait_for_locks
+          sudo dpkg --configure -a
+          status=0
+          run_attempt || status=$?
+        fi
+        exit "${status}"

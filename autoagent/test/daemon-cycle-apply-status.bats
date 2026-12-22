@@ -82,9 +82,9 @@ setup() {
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/scripts" "${WORK}/real/autoagent" "${WORK}/bin"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"
   cp -p -- "${REAL_DRIVER}" "${DRIVER}"
-  # the driver sources the interpreter resolver from scripts/lib beside its own directory
+  # the driver sources the interpreter resolver and the login helper from scripts/lib beside its own directory
   mkdir -p -- "${WORK}/real/scripts/lib"
-  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${WORK}/real/scripts/lib/ga-python.sh"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${WORK}/real/scripts/lib/"
   # The driver's backfill head stage reads its trigger files here: a completion record and no re-arm
   # marker keep it not pending, so it loads no lock lib (this copied tree carries none) and calls nothing.
   BACKFILL_REPORTS="${WORK}/backfill-reports"
@@ -831,16 +831,15 @@ assert_token_reached_cycle_alone() {
   if grep -q 'oauth-' "${CALL_LOG}"; then cat "${CALL_LOG}" >&2; return 1; fi
 }
 
-@test "no auth lib: a token the environment carries reaches the cycle stage alone, never the push or the apply" {
+@test "no secrets file: a token the environment carries reaches the cycle stage alone, never the push or the apply" {
   make_token_recorders
   run_full_cycle_with_env_token
   assert_token_reached_cycle_alone oauth-env-fixture
 }
 
-@test "auth lib installed: the secrets-file token reaches the cycle stage alone, never the push or the apply" {
+@test "the secrets-file token reaches the cycle stage alone, never the push or the apply" {
   make_token_recorders
-  mkdir -p -- "${FAKE_HOME}/.glass-atrium/scripts/lib" "${FAKE_HOME}/.glass-atrium/secrets"
-  cp -- "${GA}/scripts/lib/claude-auth-env.sh" "${FAKE_HOME}/.glass-atrium/scripts/lib/claude-auth-env.sh"
+  mkdir -p -- "${FAKE_HOME}/.glass-atrium/secrets"
   printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' oauth-file-fixture >"${FAKE_HOME}/.glass-atrium/secrets/claude-auth.env"
   chmod 600 "${FAKE_HOME}/.glass-atrium/secrets/claude-auth.env"
   run_full_cycle_with_env_token

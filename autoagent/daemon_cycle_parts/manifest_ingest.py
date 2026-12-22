@@ -3,10 +3,10 @@ of a spool that is read to its end, the binding of unstored deliveries to the op
 trial, and the read of the state a binding needs.
 
 daemon_cycle.py imports the names it calls from here. The loop-event helper
-is read through `loop_emit`, and the manifest writes with their availability flags through
-`pg_access`, by attribute at call time, so a test's patch of `daemon_cycle.loop_emit.X` or
-`daemon_cycle.pg_access.X` reaches this part; the open A/A comes from aa_state.py, which reads the
-latest start on `aa_ledger`. The functions here call each other by this module's bindings.
+is read through `loop_emit`, and the manifest write through `pg_access`, by attribute at call
+time, so a test's patch of `daemon_cycle.loop_emit.X` or `daemon_cycle.pg_access.X` reaches this
+part; the open A/A comes from aa_state.py, which reads the latest start on `aa_ledger`. The
+functions here call each other by this module's bindings.
 Nothing here reads a daemon_cycle global. daemon_cycle.py imports this module after pg_access,
 for the reason pg_access.py gives. Taking the lock, and the command that calls the ingest, stay
 in daemon_cycle.py.

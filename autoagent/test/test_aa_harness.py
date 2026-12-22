@@ -138,6 +138,7 @@ class _Ledger:
         self.rows: list[_LedgerRow] = []
         self.refused: list[str] = []
         self.faulted: set[str] = set()
+        self.read_fault: Exception = ConnectionError("PG unreachable")
         self.write_fault: Exception | None = None
         self.faulted_events: set[str] = set()  # events whose writes fault, the rest land
         self.is_key_taken = False
@@ -219,7 +220,7 @@ class _LedgerCursor:
 
     def execute(self, statement: str, params: dict | tuple = ()) -> None:
         if statement in self.ledger.faulted:
-            raise ConnectionError("PG unreachable")
+            raise self.ledger.read_fault
         if statement == dc.AA.SQL.LATEST_START:
             assert isinstance(params, dict), (
                 "the open-state read binds named parameters"
@@ -2314,10 +2315,8 @@ _NO_PROGRESS = {
     "start_id": None,
     "window_start": None,
     "duration_rule": None,
-    "days_needed": None,
-    "days_basis": None,
+    "days": None,
     "earliest_finish": None,
-    "days_left": None,
     "restart_reason": None,
     "restarted_on": None,
     "is_restarted_this_cycle": False,
@@ -2380,12 +2379,38 @@ class AaProgressTest(_AaResultFixture):
                         "start_id": 1,
                         "window_start": _START.isoformat(),
                         "duration_rule": _SMALL_DURATION,
-                        "days_needed": days,
-                        "days_basis": basis,
+                        "days": {"needed": days, "basis": basis, "left": days_left},
                         "earliest_finish": (_START + timedelta(days=days)).isoformat(),
-                        "days_left": days_left,
                     },
                 )
+
+    def test_a_window_the_stage_left_open_past_its_finish_reads_due_with_no_result(self) -> None:
+        finish = _START + timedelta(days=14)
+        self.ledger.faulted_events = {stub.get_trial_ledger().EVENT.AA_INSTRUMENT_VERDICT}
+        due = f"due since {finish.isoformat()}, result not landed"
+        rows = (
+            # name, the cycle's clock, the line's level, its finish clause
+            (
+                "an hour before the finish",
+                finish - timedelta(hours=1),
+                "INFO",
+                f"earliest finish {finish.isoformat()} if nothing restarts the window, "
+                "1 day(s) left",
+            ),
+            ("at the finish", finish, "WARN", due),
+            ("a day past the finish", finish + timedelta(days=1), "WARN", due),
+        )
+        for name, now, level, clause in rows:
+            with self.subTest(name):
+                self._patch("_get_utc_now", lambda now=now: now)
+                self._evaluate()
+
+                progress = self._read()
+
+                self.assertEqual(progress.state, "open")
+                line = self._get_line(progress)
+                self.assertTrue(line.startswith(f"[daemon-cycle] {level}: A/A state — open"), line)
+                self.assertIn(f"), {clause}; no restart since its start\n", line)
 
     def test_an_extended_window_and_a_landed_verdict_give_their_days_without_a_spawn_read(
         self,
@@ -2402,7 +2427,11 @@ class AaProgressTest(_AaResultFixture):
                 progress = self._read()
 
                 self.assertEqual(
-                    (progress.days_needed, progress.days_basis, progress.earliest_finish),
+                    (
+                        progress.days["needed"],
+                        progress.days["basis"],
+                        progress.earliest_finish,
+                    ),
                     (28, basis, (_START + timedelta(days=28)).isoformat()),
                 )
                 self.assertEqual(self.spawn_reads, [])
@@ -2426,10 +2455,8 @@ class AaProgressTest(_AaResultFixture):
                 "window_start": restarted_at.isoformat(),
                 "duration_rule": _SMALL_DURATION,
                 # no roster spawn started in the 2 days of the new window
-                "days_needed": 28,
-                "days_basis": "spawn-counts-so-far",
+                "days": {"needed": 28, "basis": "spawn-counts-so-far", "left": 26},
                 "earliest_finish": (restarted_at + timedelta(days=28)).isoformat(),
-                "days_left": 26,
                 "restart_reason": "fingerprint-changed",
                 "restarted_on": "2026-10-05",
                 "is_restarted_this_cycle": False,
@@ -2488,6 +2515,23 @@ class AaProgressTest(_AaResultFixture):
                 ": invalidated: duplicate exposure; the next A/A opens only by --aa-start",
             ),
             (
+                "an invalidation whose cause holds a forged second line and an escape sequence",
+                (
+                    (
+                        "aa-invalidation",
+                        {
+                            "start_id": 1,
+                            "cause": "bad arm\n[daemon-cycle] INFO: A/A state — passed\x1b[2K",
+                        },
+                    ),
+                ),
+                "closed",
+                "invalidated: bad arm\n[daemon-cycle] INFO: A/A state — passed\x1b[2K",
+                "WARN",
+                ": invalidated: bad arm [daemon-cycle] INFO: A/A state — passed [2K; "
+                "the next A/A opens only by --aa-start",
+            ),
+            (
                 "an invalidated pass",
                 (("aa-result", {"overall": "pass"}), invalidation),
                 "closed",
@@ -2523,21 +2567,26 @@ class AaProgressTest(_AaResultFixture):
 
     def test_an_unread_ledger_reads_unknown_with_its_reason_never_none(self) -> None:
         self._write("aa-result", {"overall": "pass"}, "aa-result:1")
+        # libpq's own text for a stopped server holds a line break and a tab
+        server = 'connection to server on socket "/tmp/.s.PGSQL.5432" failed: '
+        hint = "Is the server running locally and accepting connections on that socket?"
+        self.ledger.read_fault = ConnectionError(f"{server}No such file or directory\n\t{hint}")
+        stopped = f"ConnectionError: {server}No such file or directory {hint}"
         rows = (
             (
                 "the latest-start read faults",
                 lambda: self.ledger.faulted.add(dc.AA.SQL.LATEST_START),
-                "ConnectionError: PG unreachable",
+                stopped,
             ),
             (
                 "the standing read faults",
                 lambda: self.ledger.faulted.add(dc.AA.SQL.STANDING),
-                "ConnectionError: PG unreachable",
+                stopped,
             ),
             (
                 "the invalidation read faults",
                 lambda: self.ledger.faulted.add(dc.AA.SQL.INVALIDATION),
-                "ConnectionError: PG unreachable",
+                stopped,
             ),
             # last: the patch stays for the rest of the test
             (
@@ -2594,12 +2643,12 @@ class AaProgressTest(_AaResultFixture):
                         "start_id": 1,
                         "window_start": _START.isoformat(),
                         "duration_rule": _SMALL_DURATION,
-                        "days_basis": "unread",
+                        "days": {"needed": None, "basis": "unread", "left": None},
                     },
                 )
                 self.assertEqual(
                     self._get_line(progress),
-                    f"[daemon-cycle] INFO: A/A state — open (A/A 1): window from "
+                    f"[daemon-cycle] WARN: A/A state — open (A/A 1): window from "
                     f"{_START.isoformat()}; days needed unread: {reason}; no restart since its "
                     "start\n",
                 )

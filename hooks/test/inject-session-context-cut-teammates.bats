@@ -88,7 +88,8 @@ assert_context_whole() {
   [[ "${line}" == "[CUT TEAMMATES] 1 teammate transcript(s) of this session end on an open tool call"*": shell-impl. "* ]] \
     && [[ "${line}" != *$'\n'* && "${line}" == *"message or respawn"* ]] \
     && [[ "${line}" == *"GLASS_ATRIUM_GLOBAL_RULES.md → Turn Budget & Graceful Exit → Truncation recovery"* ]] \
-    && [[ "${line}" == *"cannot tell"* ]] || {
+    && [[ "${line}" == *"successor under another name"* && "${line}" == *"completion block earlier in its transcript"* ]] \
+    && [[ "${line}" == *"work left in its worktree or progress file"* && "${line}" == *"cannot tell"* ]] || {
     echo "line: ${line}"
     return 1
   }
@@ -210,7 +211,7 @@ assert_context_whole() {
   local line count unread
   line="$(get_cut_lines)"
   count="$(sed -n 's/^\[CUT TEAMMATES\] \([0-9]*\) teammate .*/\1/p' <<<"${line}")"
-  unread="$(sed -n 's/.* more (\([0-9]*\) older transcript(s) unread)\. Check each one .*/\1/p' <<<"${line}")"
+  unread="$(sed -n 's/.* more (\([0-9]*\) older transcript(s) unread)\. .*/\1/p' <<<"${line}")"
   # 200 transcripts are read on one start; a slow machine may stop sooner, and then counts the rest as unread too.
   [[ "${line}" == *": mate-77, "* && "${count}" =~ ^[0-9]+$ && "${unread}" =~ ^[0-9]+$ ]] \
     && ((unread >= 3 && count + unread == 203)) || {

@@ -26,9 +26,9 @@ setup() {
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/hooks" "${WORK}/real/autoagent" "${WORK}/bin" "${REPORTS}"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"
   cp -p -- "${REAL_DRIVER}" "${DRIVER}"
-  # the driver sources the interpreter resolver from scripts/lib beside its own directory
+  # the driver sources the interpreter resolver and the login helper from scripts/lib beside its own directory
   mkdir -p -- "${WORK}/real/scripts/lib"
-  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${WORK}/real/scripts/lib/ga-python.sh"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${WORK}/real/scripts/lib/"
   # existence only: the driver checks this file, the python stub never reads it
   : >"${WORK}/real/autoagent/daemon_cycle.py"
   # completion record, no re-arm marker → the backfill head stage is not pending and calls nothing

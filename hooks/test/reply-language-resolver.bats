@@ -191,8 +191,8 @@ assert_rows() {
 }
 
 @test "a 400 KB message of scheme characters or of opening tags is read without a wait" {
-  # Each unit made the old patterns retry from every word start or every opening tag: 160 KB took
-  # over fifteen seconds. The prose that follows the run is still found.
+  # Each unit gives a pattern a place to retry from at every word start or every opening tag, which
+  # takes the square of the message. The prose that follows the run is still found.
   local unit
   for unit in 'a+' 'a.b' '<pasted_content>' '<command-name ' '://'; do
     python3 -I -S - "${RL_TMP}/long.jsonl" "${unit}" <<'PY'

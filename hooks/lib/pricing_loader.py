@@ -158,6 +158,10 @@ _REMOTE_MAX_BYTES = 16 * 1024 * 1024
 _REMOTE_READ_BYTES = 64 * 1024
 _REMOTE_TOTAL_TIMEOUT_FACTOR = 5
 
+# Nesting bound of every document read: pricing documents are a few levels deep,
+# and json.dump(indent=…) recurses, so a deeper one could be read but not written.
+_JSON_MAX_DEPTH = 64
+
 _ENV_SOT_PATH = "PRICING_SOT_PATH"
 _ENV_REMOTE_DISABLE = "PRICING_REMOTE_DISABLE"
 
@@ -183,7 +187,7 @@ _MODEL_KEY_RE = re.compile(r"^claude-([a-z]+)-(\d+(?:-\d+)*)$")
 
 # Per-process memos. _SOT_CACHE: resolved path -> validated SoT doc.
 # _OVERLAY_CACHE: overlay path -> (st_mtime_ns, parsed map) — see
-# _read_overlay (one cheap stat per read instead of open+json.load; a batch
+# _read_overlay (one cheap stat per read instead of open+parse; a batch
 # over N unknown-model rows re-parses the overlay once, not N times).
 # _REMOTE_FAILED_SOURCES: PER-SOURCE negative memo — a source's name is added
 # by its FIRST failure (allowlist reject / timeout / HTTP error / sanity
@@ -232,15 +236,14 @@ def load_pricing(sot_path=None):
         return cached
     try:
         with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except OSError as exc:
-        raise PricingSotError(
-            "pricing SoT unreadable: %s (%s)" % (path, exc)
-        ) from exc
-    except (ValueError, RecursionError) as exc:
-        # RecursionError: nested past the parser's depth — not a document either
+            doc = _parse_json(fh.read())
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise PricingSotError(
             "pricing SoT is not valid JSON: %s (%s)" % (path, exc)
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise PricingSotError(
+            "pricing SoT unreadable: %s (%s)" % (path, exc)
         ) from exc
     _validate_sot(doc, path)
     refreshed = _load_refreshed_copy(path, doc)
@@ -607,6 +610,31 @@ def _find_family_latest(models, key):
 
 
 # --------------------------------------------------------------------------- #
+#  Bounded JSON read (shared by every document the loader parses)              #
+# --------------------------------------------------------------------------- #
+def _parse_json(text):
+    """json.loads with one nesting bound on every Python version. Raises
+    ValueError for a text that is not JSON (JSONDecodeError) and for a
+    document nested deeper than _JSON_MAX_DEPTH."""
+    too_deep = "nested deeper than %d levels" % _JSON_MAX_DEPTH
+    try:
+        doc = json.loads(text)
+    except RecursionError as exc:
+        raise ValueError(too_deep) from exc
+    level = [[doc]]
+    for _ in range(_JSON_MAX_DEPTH + 1):
+        level = [
+            child
+            for node in level
+            for child in (node.values() if isinstance(node, dict) else node)
+            if isinstance(child, (dict, list))
+        ]
+        if not level:
+            return doc
+    raise ValueError(too_deep)
+
+
+# --------------------------------------------------------------------------- #
 #  Atomic JSON write (shared by overlay persist + F3 SoT refresh)              #
 # --------------------------------------------------------------------------- #
 def _write_json_atomic(path, doc):
@@ -651,7 +679,7 @@ def _read_overlay(overlay_path):
     """Parsed overlay map, memoized per (path, st_mtime_ns) — the overlay only
     changes via _persist_overlay_rate (which invalidates the memo), so a
     SoT-miss batch pays one cheap stat per call instead of a redundant
-    open+json.load. Missing file -> {} (normal, not an error); a
+    open+parse. Missing file -> {} (normal, not an error); a
     corrupt/non-object file -> {} with a loud stderr note, never memoized (the
     overlay is a cache — degrade loudly, never crash pricing on it). Callers
     MUST treat the returned map as read-only (shared memo) —
@@ -670,8 +698,8 @@ def _read_overlay(overlay_path):
         return cached[1]
     try:
         with open(overlay_path, encoding="utf-8") as fh:
-            loaded = json.load(fh)
-    except (OSError, ValueError, RecursionError) as exc:
+            loaded = _parse_json(fh.read())
+    except (OSError, ValueError) as exc:
         _write_note(
             "overlay cache unreadable (%s): %s — treating as empty"
             % (overlay_path, exc)
@@ -841,7 +869,7 @@ def _fetch_remote_doc(url, timeout_seconds):
                     "remote pricing doc is larger than %d bytes" % _REMOTE_MAX_BYTES
                 )
             chunks.append(chunk)
-    return json.loads(b"".join(chunks).decode("utf-8"))
+    return _parse_json(b"".join(chunks).decode("utf-8"))
 
 
 def _get_monotonic():
@@ -1022,9 +1050,9 @@ def _load_refreshed_copy(sot_path, tracked_doc):
         return None
     try:
         with open(copy_path, encoding="utf-8") as fh:
-            doc = json.load(fh)
+            doc = _parse_json(fh.read())
         _validate_sot(doc, copy_path)
-    except (OSError, ValueError, RecursionError, PricingSotError) as exc:
+    except (OSError, ValueError, PricingSotError) as exc:
         _write_note(
             f"refreshed pricing copy ignored ({copy_path}): "
             f"{exc} — using {sot_path}"

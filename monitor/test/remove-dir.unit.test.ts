@@ -59,6 +59,7 @@ describe("deleteTempDirectory", () => {
     { name: "empty path", dir: "" },
     { name: "relative path carrying the prefix", dir: `${prefix}abc` },
     { name: "absolute path outside the temp directory", dir: path.join(path.parse(tmpdir()).root, "Users", `${prefix}abc`) },
+    { name: "prefixed folder under a sibling that shares the temp directory's name as a prefix", dir: path.join(`${path.resolve(tmpdir())}-x`, `${prefix}abc`) },
     { name: "temp-directory folder without the prefix", dir: path.join(tmpdir(), "queue-fixture-abc") },
     { name: "prefixed folder nested below another temp folder", dir: path.join(tmpdir(), "other", `${prefix}abc`) },
     { name: "path climbing out of a prefixed folder", dir: path.join(tmpdir(), `${prefix}abc`, "..", "..") },

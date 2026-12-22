@@ -124,7 +124,7 @@ delete_py_scripts() {
 }
 trap 'delete_py_scripts' EXIT INT TERM
 cat >"$PY_SCRIPT_FILE" <<'PYEOF'
-import sys, json, re
+import sys, json, re, os
 
 # template ⊆ KNOWN_FIELDS — drift test in track-outcome-completion-block-select.bats
 # unlisted `key:` line → folds into the current field's value
@@ -156,22 +156,19 @@ def diag(msg):
     _append_diag_log(line)
 
 
-def _load_transcript_tail():
-    # By file path (TRANSCRIPT_TAIL_LIB) → an empty or missing path never resolves against
-    # sys.path or the cwd. None + a diag line when it cannot load: the own-transcript
-    # collectors then see no transcript rather than a wrong one.
+def _load_library(module_name, module_path, label, cost):
+    # By file path → an empty or missing path never resolves against sys.path or the cwd.
+    # None + a diag line naming the cost when it cannot load.
     import importlib.util
-    import os
-    tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
     try:
-        if not os.path.isfile(tail_lib_path):
-            raise ImportError(f'no file at {tail_lib_path!r}')
-        spec = importlib.util.spec_from_file_location('transcript_tail', tail_lib_path)
+        if not os.path.isfile(module_path):
+            raise ImportError(f'no file at {module_path!r}')
+        spec = importlib.util.spec_from_file_location(module_name, module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
     except Exception as exc:  # any load fault is reported, never raised into the hook
-        diag(f'transcript reader unavailable ({type(exc).__name__}: {exc}); own transcript unread')
+        diag(f'{label} unavailable ({type(exc).__name__}: {exc}); {cost}')
         return None
 
 
@@ -204,7 +201,11 @@ def _append_diag_log(line):
         pass
 
 
-transcript_tail = _load_transcript_tail()
+# None → the own-transcript collectors see no transcript rather than a wrong one
+tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
+transcript_tail = _load_library(
+    'transcript_tail', tail_lib_path, 'transcript reader', 'own transcript unread')
+owner_lib_path = os.environ.get('SPAWN_TYPE_LIB', '')
 
 def clamp(s, n):
     s = (s or '').strip()
@@ -337,9 +338,9 @@ def _resolve_subagent_transcript(payload_d):
     # collector reads. Never the payload transcript_path: this hook is bound to
     # SubagentStop only, where that path is the PARENT with or without an agent_id,
     # so reading it would attribute the parent's tool_use / summary to this row and
-    # scale with the parent's size. Mirrors the session_id+agent_id
-    # bounded glob in recover_agent_type_from_sidecar (two layouts: the flat
-    # subagents/ dir + the workflow-nested subagents/workflows/wf_*/ location).
+    # scale with the parent's size. Bounded glob on session_id+agent_id over two
+    # layouts: the flat subagents/ dir + the workflow-nested
+    # subagents/workflows/wf_*/ location.
     # Returns the first matching per-agent transcript, or '' when none is found.
     # glob + isfile do not raise.
     import os as _os
@@ -502,23 +503,6 @@ else:
     # explicit labels (subagent_stop_missing / agent_id_missing) for the attribution matrix.
     # Before labelling subagent_stop_missing, try agentType recovery from the .meta.json
     # sidecar co-located with transcript_path (CC keys it off session-root, not cwd).
-    def _load_spawn_type():
-        # By file path (SPAWN_TYPE_LIB), as the transcript reader is loaded. None when it cannot
-        # load: the envelope's own type is then recorded as it is.
-        import importlib.util
-        import os as _os
-        owner_lib_path = _os.environ.get('SPAWN_TYPE_LIB', '')
-        try:
-            if not _os.path.isfile(owner_lib_path):
-                raise ImportError(f'no file at {owner_lib_path!r}')
-            spec = importlib.util.spec_from_file_location('spawn_type', owner_lib_path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
-        except Exception as exc:  # any load fault is reported, never raised into the hook
-            diag(f'spawn type owner unavailable ({type(exc).__name__}: {exc}); envelope type kept')
-            return None
-
     def _resolve_spawn_type(raw_type_val, agent_id_val):
         # The registered type of this spawn, from lib/spawn_type.py — the one derivation the start
         # hooks and the budget hook share. A teammate-class spawn carries its EPHEMERAL instance
@@ -526,14 +510,14 @@ else:
         # value is used only when the registry lists it, so one unregistered name is never
         # rewritten into another. An absent/unreadable/malformed registry checks nothing
         # (fail-OPEN): the envelope type stands, and a registry outage never drops a row.
-        import os as _os
-        owner = _load_spawn_type()
+        owner = _load_library(
+            'spawn_type', owner_lib_path, 'spawn type owner', 'envelope type kept')
         if owner is None:
             return raw_type_val
         try:
             found = owner.resolve(
                 raw_type_val, agent_id_val, d.get('session_id', ''), d.get('transcript_path', ''),
-                _os.environ.get('CLAUDE_AGENT_REGISTRY_FILE') or None,
+                os.environ.get('CLAUDE_AGENT_REGISTRY_FILE') or None,
             )
         except Exception as exc:  # a fault in the owner never costs the row
             diag(f'spawn type owner failed ({type(exc).__name__}: {exc}); envelope type kept')
@@ -1451,7 +1435,8 @@ def _get_open_stop_verdict(payload_d):
     import os as _os
     if hook_event != 'SubagentStop' or not _envelope_text('agent_id'):
         return ''
-    owner = _load_spawn_type()
+    owner = _load_library(
+        'spawn_type', owner_lib_path, 'spawn type owner', 'no open-stop verdict')
     try:
         if owner is None or not owner.is_teammate(
                 _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id')):
@@ -3114,8 +3099,8 @@ if [ -x "${PG_HELPER}" ]; then
   # empty-string → null via jq if-then-else (explicit NULL, not relying on the helper's text_or_null normalizer).
   #
   # SIG_EMIT — correction-signal gate: the signals[] envelope fires on ANY correction signal, not only
-  # the regex (sig_stage1). Fires when (regex matched) OR (revision_count>0) OR (evaluative_signal==-1)
-  # OR (directive_hint non-empty), letting an agent-emitted correction populate core.correction_signals.
+  # the regex, so an agent-emitted correction populates core.correction_signals too. T9_STAGE1 = the
+  # fallback capture applied, not the row's stage1_matched below.
   # SIG_DELTA = the numeric delta: prior+1 from the hook on the regex path (authoritative cross-outcome
   # accumulation), else the agent-reported REVISION_COUNT.
   # The row's two stage flags hold one result per detector: stage1_matched = the transcript detector

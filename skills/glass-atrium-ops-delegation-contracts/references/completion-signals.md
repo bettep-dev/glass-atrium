@@ -31,7 +31,7 @@
 
 ## Why each proxy fails
 
-- A proxy licenses the two irreversible moves — committing an agent's work, and spawning an index-mutating agent into its worktree.
+- Trusting a proxy would let the two irreversible moves run while the agent is still working — committing an agent's work, and spawning an index-mutating agent into its worktree.
 - File-mtime quiet: a reading or reasoning agent writes nothing for many minutes.
 - An `idle` listing entry: it does not separate finished from waiting, and may list peer sessions.
 - A commit appearing: an agent may finish without committing, and a commit may belong to another track.

@@ -13,7 +13,7 @@ import {
 
 const { useState: useStateD, useEffect: useEffectD, useRef: useRefD, useCallback: useCallbackD } = React;
 
-// Update control constants (P3-T4) — poll interval · stale cutoff · endpoints.
+// Update control constants — poll interval · stale cutoff · endpoints.
 // UPDATE_STALE_MS mirrors the server routes/dashboard.ts DEFAULT_STALE_MS (30 min) — the client stale verdict
 //   must be at or above the server sweep cutoff so a retry (apply POST) triggers the server stale-sweep and reclaims the reserved row
 //   (below the cutoff the server still sees it as in-progress and a re-apply is blocked by single_active).
@@ -40,8 +40,8 @@ const DASH_WAVE_REGIONS = Object.keys(DASH_REGION_URLS);
 // shell-polled, not a DASH_REGION_URLS entry — its re-read is the shell's harness poll
 const HARNESS_REGION = 'harness';
 
-// Today's spend alarm cut — 1.25x the 7-day daily average (avg/day). The rule is owned by the Cost & usage plan (clauded-docs/39582);
-// the dashboard reads the same /api/cost/kpi and only consumes that verdict — the two screens must not give different answers in the same minute.
+// Today's spend alarm cut — 1.25x the 7-day daily average (avg/day).
+// The dashboard reads the same /api/cost/kpi as the Cost & usage screen — the two screens must not give different answers in the same minute.
 const SPEND_PACE_CUT = 1.25;
 const SPEND_BASELINE_DAYS = 7;
 
@@ -155,7 +155,7 @@ function ScreenDashboard({ onNav, harness, onRetryHarness }) {
         /* tracks capped at the cell cap → capped cells keep even 2px gaps instead of floating in wider tracks */
         /* one fixed label track, sized to the widest label "Wed ×2" → a folded weekday never shifts the grid */
         .dash-hour-grid { display: grid; grid-template-columns: 3rem repeat(24, minmax(0, 1.25rem)); justify-content: start; align-items: center; }
-        /* neutral ink ramp (spec 44084 §4.1) → the lowest run hour clears 3:1 on the card; a zero hour is an outline, never a fill */
+        /* neutral ink ramp → the lowest run hour clears 3:1 on the card; a zero hour is an outline, never a fill */
         .dash-hour-cell, .dash-hour-swatch { border-radius: 2px; }
         .dash-hour-cell { aspect-ratio: 1; }
         .dash-hour-swatch { width: 12px; height: 12px; }
@@ -217,7 +217,7 @@ function getPageSharedFailure(stats, panels = []) {
   return getSharedFailure([...statEntries, ...panels]) ?? getSharedFailure(statEntries);
 }
 
-// "Needs you" (spec 44084 §3.3) — one list card of alarm rows, worst first; no alarm → no card, no text, no space
+// "Needs you" — one list card of alarm rows, worst first; no alarm → no card, no text, no space
 // the polite region stays mounted so a later row is announced, and it announces each row → no row carries a role
 function AlarmLane({ alarms, onNav, updateState, updateJobState, onRefetchJob }) {
   const isIdle = alarms.length === 0;
@@ -265,7 +265,7 @@ const DASH_STATUS_ID = 'dash-status';
 
 const RESULTS_STAT_POINTER = 'the Failed or blocked stat above';
 
-// spec 44084 §9 — one card, four stats (label, value, one context line); every counting rule and window behind one ⓘ
+// One card, four stats (label, value, one context line); every counting rule and window behind one ⓘ
 function StatusCard({ stats, onRetry, sharedSources = NO_SHARED_SOURCES }) {
   const noted = stats.filter((stat) => stat.notes?.length > 0);
   const items = stats.map((stat) => buildStatItem(stat, { onRetry, isRetryShared: sharedSources.includes(stat.source) }));
@@ -288,7 +288,7 @@ function buildStatItem(stat, { onRetry, isRetryShared }) {
   };
 }
 
-// windows in labels read "7d" (spec 44084 §9); prose spells "7 days"
+// windows in labels read "7d"; prose spells "7 days"
 function getStatLabel(stat) {
   return stat.window ? `${stat.label}, ${stat.window}` : stat.label;
 }
@@ -363,7 +363,7 @@ function WeekPanel({ id, title, state, source, onRetry, render, note = null, isR
   const view = getPanelView(state);
   const hasData = view === 'ready' || view === 'held';
   const info = note && (typeof note === 'function' ? note(hasData ? state.data : null) : <p className="fs-body">{note}</p>);
-  // a held reading says Last known in plain words beside the title, never a badge (spec 44084 §3)
+  // a held reading says Last known in plain words beside the title, never a badge
   return (
     <section id={id} aria-label={title} aria-busy={state.busy ? 'true' : undefined}>
       <Card title={title} sub={view === 'held' ? LAST_KNOWN_TEXT : null} info={info}>
@@ -456,7 +456,7 @@ function ResultPanel({ panel }) {
   );
 }
 
-// the whole row is one Link (spec 44084 §9.1) → name left, count and the Link's arrow right
+// the whole row is one Link → name left, count and the Link's arrow right
 function BreakageAgents({ agents }) {
   if (agents.length === 0) return <p className="fs-meta text-dim">No agent had a failed or blocked run.</p>;
   return (
@@ -573,7 +573,7 @@ function getDrillClick(target, onNav) {
   };
 }
 
-// 0. Update control — renders the self-update notice as a compact 3-state toolbar badge (replaces the old full-width card).
+// 0. Update control — renders the self-update notice as a compact 3-state toolbar badge.
 //   Single atomic apply: yellow "Update available <target>" (click) → updating (spinner) → green "✓ <version>" (persistent
 //   resting). Driven by polling availability (/api/dashboard/update-status) + update-job (/api/dashboard/update-job) ·
 //   the {mode:'apply'} POST contract and job poll are unchanged. The 4 states share a shape (Badge) — only tone/leading icon/text/interaction
@@ -754,7 +754,7 @@ function mutationErrorMessage(status, data) {
 // ── Pure builders (the lane union and the stat row) ──
 
 // the lane union — one row per firing Status-card source + the install state; a firing stat shows only its glyph,
-// so its sentence lives here (spec 44084 §9). Learning · Wiki · Models alarms ride their own nav counts
+// so its sentence lives here. Learning · Wiki · Models alarms ride their own nav counts
 /** @param sources - the region states by key (harness, outcomesState, agentsState, costState, updateState), plus `installKind` */
 function buildAlarms(sources) {
   const rows = ALARM_SOURCES.flatMap(({ alarmId, build }) => {
@@ -1143,12 +1143,12 @@ function describeSpendTrend(harness) {
   const change = (ratio - 1) * 100;
   const comparand = `${formatUsdCompact(prior)} yesterday by this time`;
   if (change === 0) return `Level with ${comparand}`;
-  // a rise of 100% or more is a multiple (spec 44084 §2.1) → no three-digit percentage
+  // a rise of 100% or more is a multiple → no three-digit percentage
   if (ratio >= 2) return `${ratio.toFixed(1)}\u00d7 yesterday by this time (${formatUsdCompact(prior)})`;
   return `${change > 0 ? 'Up' : 'Down'} ${formatPct(Math.abs(change))} on ${comparand}`;
 }
 
-// amount first (spec 44084 §3.4) — the verdict trips on the larger of so-far and pace → the title names that leg,
+// amount first — the verdict trips on the larger of so-far and pace → the title names that leg,
 // the detail its multiple of the 7-day average
 function describeSpendAlarm(spend) {
   const soFar = formatSpendSoFar(spend.today);

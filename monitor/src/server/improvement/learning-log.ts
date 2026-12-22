@@ -255,12 +255,9 @@ export async function loadLearningLog(
     // Deliberately NOT registry-gated, for the same reason the per-cycle buckets
     // are not: the daemon's intake skip keys on the metric key and never
     // consults agent-registry.json, so gating this count would report a narrower
-    // population than the mechanism it measures. Gated, the figure that motivated
-    // this field read far below the ungated one — a gated count that
-    // silently means something narrower than it appears, which is the failure
-    // this whole payload exists to fix. The registry gate stays on the parked
-    // buckets and the lists, where it scopes a DISPLAY population rather than
-    // a claim about what the loop skips.
+    // population than the mechanism it measures. The registry gate stays on the
+    // parked buckets and the lists, where it scopes a DISPLAY population rather
+    // than a claim about what the loop skips.
     prisma.$queryRaw<PendingSplitDbRow[]>`
       SELECT COUNT(*) FILTER (WHERE ${KEYLESS_PREDICATE})::bigint AS unpromptable,
              COUNT(*)::bigint AS total
@@ -346,7 +343,7 @@ function rowToParkedPattern(row: ParkedPatternDbRow): ImprovementParkedPatternRo
   return {
     ...rowToLearningLogSummary(row),
     cause: row.cause,
-    cap_record: getApplyCapRecord(row.last_transition_reason),
+    cap_record: getApplyCapRecord(row.last_transition_reason, row.cause),
   };
 }
 

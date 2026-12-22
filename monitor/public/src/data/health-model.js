@@ -29,7 +29,7 @@ function isDaemonStale(d) {
 
 // Daemon row → display tone/label — passes the server verdict through and only delegates the mapping,
 // ui.jsx DAEMON_STATUS_TONE is the single SoT. No local literals: crit/'Overdue' and info/'No data' alike
-// are decided only in the shared table (cross-screen consistency, F04).
+// are decided only in the shared table, so every screen says the same.
 function resolveDaemonDisplayMeta(d) {
   const status = resolveDaemonStatus(d);
   return { tone: window.UI.daemonStatusTone(status), label: window.UI.daemonStatusLabel(status) };
@@ -59,7 +59,7 @@ const CARD_FACTS_RESOLVERS = {
     return { status: 'ready', tone: resolveDaemonDisplayMeta(daemon).tone, isStale: stale, daemon };
   },
 
-  // Tone source = core.hook_failures 24h recency (F08) — the config inventory is demoted to a sub-metric.
+  // Tone source = core.hook_failures 24h recency — the config inventory is demoted to a sub-metric.
   // A failure row = a write that could not be recorded and was dropped — retry_attempted=true is not recovery; a write retried after a transient DB error still failed.
   // crit = failure without retry (not a transient DB error → a defect retrying will not fix) · warn = transient DB errors only · aggregate not received → config-based fallback.
   hook(_def, { hookState, hookFailState }) {

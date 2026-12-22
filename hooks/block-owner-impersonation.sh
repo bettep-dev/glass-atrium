@@ -35,8 +35,11 @@
 # The owner-trust and owner-approval rows also read a name written with quotes or backslashes inside it (the text is
 # matched a second time with those characters removed) and a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
-# carries such a file inside a directory are not read. These three files are checked again where
-# they are used (owner, mode and shape of the file), and nothing here makes them unwritable.
+# carries such a file inside a directory are not read, and nothing here makes the three files
+# unwritable. Where they are used, the port pin and the trust list count only as a regular file of the
+# user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
+# reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
+# authoritative check.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -133,13 +136,15 @@ matches_flat() {
 # respell its commands). Anything this cannot see to be such a command counts as one that can write.
 #   · read on the command as written, lines kept, with quotes and backslashes removed, split at a
 #     line end and at ; | & — a second line is its own part, never the tail of the first
+#   · a < stands as a word of its own, because the shell ends the tool name or option before it there
 #   · each part must start with a tool of READ_ONLY_TOOLS, by its bare name or a path to it
 #   · `2>/dev/null`, `2>&1` and `>/dev/null` are no file write; any other `>` is one
-#   · find passes without an action that writes or runs and without a variable that could hold one;
-#     rg passes without a preprocessor
+#   · find passes without an action that writes or runs, rg without an option that names a program;
+#     neither passes with an option the shell could still build: a variable, or a brace list that
+#     opens a word or sits in an option (one after other text, `*.{sh,ts}`, cannot become an option)
 readonly READ_ONLY_TOOLS=' cat grep egrep fgrep rg ls head tail wc nl stat file diff cmp cut tr od strings jq sha256sum shasum md5sum md5 readlink realpath basename dirname test [ cd pwd true echo printf find '
 is_plain_read() {
-  local text part word
+  local text part word built_option='[$]|[[:space:]]([{]|-[^[:space:]]*[{])'
   text="$(printf '%s' "${CMD}" | tr -d "\"'\\\\" | tr '\r' '\n')"
   text="${text//&>\/dev\/null/}"
   text="${text//2>\/dev\/null/}"
@@ -148,16 +153,16 @@ is_plain_read() {
   # shellcheck disable=SC2016  # the literal characters of a substitution, matched as text
   [[ "${text}" != *'>'* && "${text}" != *'$('* && "${text}" != *'`'* && "${text}" != *'<('* && "${text}" != *'${'* ]] || return 1
   text="${text//[;|&]/$'\n'}"
+  text="${text//</ < }"
   while IFS= read -r part; do
     part="${part#"${part%%[![:space:]]*}"}"
     [[ -n "${part}" ]] || continue
     word="${part%%[[:space:]]*}"
     word="${word##*/}"
     [[ "${READ_ONLY_TOOLS}" == *" ${word} "* ]] || return 1
-    if [[ "${word}" == find && ("${part}" == *'$'* || "${part}" =~ [[:space:]]-(delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls)([[:space:]]|$)) ]]; then
-      return 1
-    fi
-    if [[ "${word}" == rg && "${part}" == *--pre* ]]; then return 1; fi
+    if [[ ("${word}" == find || "${word}" == rg) && "${part}" =~ ${built_option} ]]; then return 1; fi
+    if [[ "${word}" == find && "${part}" =~ [[:space:]]-(delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls)([[:space:]]|$) ]]; then return 1; fi
+    if [[ "${word}" == rg && ("${part}" == *--pre* || "${part}" == *--hostname-bin*) ]]; then return 1; fi
   done <<<"${text}"
   return 0
 }

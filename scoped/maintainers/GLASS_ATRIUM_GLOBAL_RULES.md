@@ -50,7 +50,7 @@ Heading-position suite detail:
 - **A renamed, deleted, demoted or indented heading fails the suite.** The test filters `_split_heading_blocks` on `startswith` the needle and asserts exactly one block, so any of these goes red.
 - **The `[ALL]` suffix is free, the rest of the heading is not**: the test's needle is the prefix `### Turn Budget & Graceful Exit`, used by `find` for the offset and by `startswith` for the block, so the suffix may change while no word before it may.
 - **Never write that heading literal anywhere above its own position**: the test resolves the offset with a first-occurrence find, so a second copy higher up reports the wrong offset.
-- **The test reads the tracked repo copy** (`_TRACKED_GLOBAL_RULES` → `agents/GLASS_ATRIUM_GLOBAL_RULES.md`, patched in as `daemon_cycle.GLOBAL_RULES_FILE`), so a branch run measures the branch.
+- **The test reads the tracked repo copy** (`_TRACKED_GLOBAL_RULES` → `agents/GLASS_ATRIUM_GLOBAL_RULES.md`, patched in as `GLOBAL_RULES_FILE` on `daemon_cycle_parts.pre_verify_prompt`), so a branch run measures the branch.
   - CI runs it only on the Python leg, which a markdown-only change skips: run `python3 -m unittest autoagent.test.test_pre_verify_section_excerpt` locally after a charter edit.
 - **Headroom is ample**: the heading opens far past the 6,000-character floor, and only deletion above it moves it toward that floor — added text moves it away.
   - Never record a measured offset here — it drifts on the next edit above the heading; measure the file yourself when a cut above the heading is planned.
@@ -95,7 +95,8 @@ Beyond the suites in `## Machine-read shapes (moved out of the charter body)`:
 |---|---|---|
 | `scripts/test/deploy-coverage-partition.bats` | deploy partition | pins that the EDITABLE merge loop skips this basename |
 | `hooks/enforce-delegation.sh` | basename allowlist | pass once the physical target also carries the name and is not sensitive (DEL-004 otherwise); a rename changes no verdict, but keep the literal in step with the file name |
-| `autoagent/daemon_cycle.py` | `GLOBAL_RULES_FILE`, sensitive-path regex, C2 prompt slot | path-keyed: a move breaks the Tier-2 safety trigger and the C2 excerpt |
+| `autoagent/daemon_cycle.py` | `_SAFETY_SENSITIVE_PATH_PATTERNS` by path; the whole file, at `GLOBAL_RULES_FILE` (defined in `autoagent/daemon_cycle_parts/paths.py`), for the corpus-size count | a move breaks the Tier-2 safety trigger and drops the charter from the count |
+| `autoagent/daemon_cycle_parts/pre_verify_prompt.py` | the whole file, at the same `GLOBAL_RULES_FILE`, for the C2 prompt slot | a move breaks the C2 excerpt |
 | `scripts/lib/apply-spine.sh` | basename literal | classifies the charter as a non-agent file |
 | `scripts/lib/path-guard.sh` → `ga_guard_path` | nothing — one-way: `File Deletion Policy` restates its refusal set | a guard-only change splits the two sets, and no test compares them — change both in one edit |
 | `scripts/audit-rm.sh` | `File Deletion Policy`, over the repo's in-scope shell files only | other code, other repos and agent-run commands are honor-system |

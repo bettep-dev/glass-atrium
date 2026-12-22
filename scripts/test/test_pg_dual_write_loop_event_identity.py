@@ -22,7 +22,6 @@ concurrent upserts.
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -218,12 +217,7 @@ def test_when_a_census_cause_carries_a_subject_then_it_is_refused(
 def test_when_the_cli_refuses_a_classless_verdict_then_it_exits_6(tmp_path: Path):
     # Exit 6 is the caller-contract code, not the exit-4 write-failure path: a
     # refusal must not book a hook_failures row against a database nothing reached.
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(tmp_path), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(tmp_path)]
-    )
-    env[backend.SQLITE_PATH_ENV] = str(tmp_path / "unreached.sqlite")
-    backend.create_psycopg_package(tmp_path)
+    env = backend.create_subprocess_env(tmp_path, tmp_path / "unreached.sqlite")
     envelope = json.dumps(
         {
             "op": "write_autoagent_loop_event",

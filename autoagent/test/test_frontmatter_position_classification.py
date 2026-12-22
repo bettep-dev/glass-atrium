@@ -172,7 +172,7 @@ class TestClassificationByPosition(_AgentFixture):
         )
 
     def _parse(self, diff: str) -> dc.PatchProposal:
-        """The response parser, its F2 gate pinned to the fixture tree instead of ~/.claude."""
+        """The response parser, its diff gate pinned to the fixture tree instead of ~/.claude."""
         unpinned = dc._gate_validated_diff
         dc._gate_validated_diff = functools.partial(unpinned, agents_dir=self.agents)
         self.addCleanup(setattr, dc, "_gate_validated_diff", unpinned)

@@ -1,10 +1,7 @@
 #!/usr/bin/env bats
-# Repo manifest gate. The committed manifest.json no longer has to be current on every
-# change (the release job regenerates it from the tagged tree, and CI regenerates it in
-# each job that reads it), so this suite pins what still holds on every commit: the
-# committed copy passes `generate-manifest.sh --validate`. Hermetic negative controls
-# prove --check still reports a stale copy (exit 1) — the release job and doctor rely
-# on that verdict.
+# Repo manifest gate: the committed manifest.json passes `generate-manifest.sh --validate`,
+# and hermetic negative controls prove --check reports a stale copy (exit 1) — the
+# gate-doctor CI job, the release job and doctor rely on that verdict.
 
 bats_require_minimum_version 1.5.0
 

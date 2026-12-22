@@ -1,7 +1,7 @@
 """What the generation-loop suites share: the two per-call caps, the agents of a loop, one pattern
 per agent, and the patches that stand the loop's collaborators in.
 
-Shared by test_cycle_agent_cap.py and test_cycle_budget_ceiling.py, which each kept a copy.
+Shared by test_cycle_agent_cap.py and test_cycle_budget_ceiling.py.
 ``dc`` is passed in: both suites import daemon_cycle under a guard that skips on an import failure.
 """
 

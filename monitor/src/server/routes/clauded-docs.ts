@@ -78,10 +78,9 @@ import {
   type SingleMemberRow,
   type UpdatedOrderRow,
   assignDisplayOrder,
-  clearFolder,
   clearFolderForMembers,
+  findFolderLinks,
   findGroupMemberIds,
-  findGroupMembers,
   findSingleMemberGroups,
   setFolderForMembers,
 } from "../clauded-docs/group-statements.js";
@@ -2892,7 +2891,7 @@ async function handleGroupCreate(
   const memberIdBigints = memberIds.map((id) => BigInt(id));
   let members: FolderLinkRow[];
   try {
-    members = await findGroupMembers(prisma, memberIdBigints);
+    members = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group (POST probe)", error);
   }
@@ -2955,7 +2954,7 @@ async function handleUngroup(
   let sourceRows: FolderLinkRow[];
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    sourceRows = await findGroupMembers(prisma, memberIdBigints);
+    sourceRows = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST source-fetch)", error);
   }
@@ -3137,7 +3136,7 @@ async function applyAutoUngroupForFolders(
   const soleMemberIds = singleMemberRows.map((r) => bigintToNumber(r.sole_member_id));
   const soleMemberBigints = singleMemberRows.map((r) => r.sole_member_id);
   try {
-    await clearFolder(prisma, soleMemberBigints);
+    await clearFolderForMembers(prisma, soleMemberBigints);
   } catch (error) {
     request.log.warn(
       { err: error, candidate_ids: soleMemberIds },

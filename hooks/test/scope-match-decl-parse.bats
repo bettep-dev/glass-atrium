@@ -105,6 +105,13 @@ scripts/build.sh' \
   assert_entries '[SCOPE] files=<comma-separated allowed paths> · deliverable=<type> · out=none' ''
 }
 
+@test "without separators, an angle bracket refuses the list only from inside the files= value" {
+  assert_entries '[SCOPE] files=hooks/a.sh deliverable=fix out=rename of a -> b' 'hooks/a.sh' \
+    && assert_entries '[SCOPE] files=hooks/a.sh deliverable=<deliverable type> out=none' 'hooks/a.sh' \
+    && assert_entries '[SCOPE] files=rename of hooks/a.sh -> hooks/b.sh deliverable=fix out=none' '' \
+    && assert_entries '[SCOPE] files=hooks/a.sh, <more paths> deliverable=fix out=none' ''
+}
+
 @test "a pipe inside a later field cannot truncate the file list" {
   assert_entries '[SCOPE] files=hooks/a.sh deliverable=fix out=<exclusions|none>' 'hooks/a.sh'
 }
@@ -170,13 +177,19 @@ hooks/x.sh' \
 }
 
 # --- a value with no path list -----------------------------------------------------------------
-# Prose or shorthand in files= used to be split into words and each word compared as if it were a
-# path, so every authored file read as excess. A value with no path-shaped entry is no list.
+# A value with no path-shaped entry is no list: comparing against its words would accuse authored
+# files that are in scope.
 
 @test "a prose or shorthand files= value yields NO entries (callers skip, never compare against words)" {
   assert_entries '[SCOPE] files=the file list of the plan · deliverable=fix · out=none' '' \
     && assert_entries '[SCOPE] files=as agreed, see plan 12 (section 3.2). · out=none' '' \
     && assert_entries '[SCOPE] files=none' ''
+}
+
+@test "without separators, a path in another field does not turn a prose files= value into a list" {
+  assert_entries '[SCOPE] files=the file list of the plan deliverable=fix out=none, not docs/x.md' '' \
+    && assert_entries '[SCOPE] files=the file list of the plan OUT=docs/x.md, lib/y.sh' '' \
+    && assert_declared 'hooks/a.sh' '[SCOPE] files=hooks/a.sh deliverable=fix out=none, not docs/x.md'
 }
 
 @test "a value mixing prose words and real paths stays a list, and the paths are compared" {
@@ -199,12 +212,13 @@ hooks/x.sh' \
 # A closed location set: a progress checkpoint in a profile's project memory dir, or a file under a
 # system temp root. Everything a write could do harm in stays outside it, wherever HOME sits.
 
-# $1=want (exempt|flagged), $2=path, $3=home and $4=data root the path is judged under (default: a
-# fixture pair outside every temp root).
+# $1=want (exempt|flagged), $2=path, $3=home, $4=data root and $5=install root the path is judged under
+# (default: a fixture home outside every temp root that holds the other two).
 assert_handoff() {
   local got='flagged' home="${3:-/home/fixture}"
   # shellcheck disable=SC2310  # the predicate's status is the answer
-  if HOME="${home}" GA_DATA_ROOT="${4:-${home}/.glass-atrium}" scope_path_is_handoff_file "${2}"; then
+  if HOME="${home}" GA_DATA_ROOT="${4:-${home}/.glass-atrium}" GA_ROOT="${5:-${home}/.glass-atrium}" \
+    scope_path_is_handoff_file "${2}"; then
     got='exempt'
   fi
   [[ "${got}" == "${1}" ]] || {
@@ -252,6 +266,36 @@ assert_handoff() {
   assert_handoff flagged '/tmp/sandbox/home/notes.md' '/tmp/sandbox/home' '/tmp/sandbox/data' \
     && assert_handoff flagged '/tmp/sandbox/data/logs/x.log' '/tmp/sandbox/home' '/tmp/sandbox/data' \
     && assert_handoff exempt '/tmp/sandbox/notes.md' '/tmp/sandbox/home' '/tmp/sandbox/data'
+}
+
+@test "hand-off files: a sandbox root protects its files in either spelling of a macOS temp root" {
+  local row name want path home data install
+  for row in \
+    'home short, path long|flagged|/private/tmp/sb/home/notes.md|/tmp/sb/home||' \
+    'home long, path short|flagged|/tmp/sb/home/notes.md|/private/tmp/sb/home||' \
+    'data root short, path long|flagged|/private/var/folders/ab/sb/data/x.log||/var/folders/ab/sb/data|' \
+    'data root long, path short|flagged|/var/folders/ab/sb/data/x.log||/private/var/folders/ab/sb/data|' \
+    'install root short, path long|flagged|/private/var/tmp/sb/install/x.sh|||/var/tmp/sb/install' \
+    'install root long, path short|flagged|/var/tmp/sb/install/x.sh|||/private/var/tmp/sb/install' \
+    'beside the roots, path long|exempt|/private/tmp/sb/notes.md|/tmp/sb/home|/tmp/sb/data|/tmp/sb/install' \
+    'beside the roots, path short|exempt|/tmp/sb/notes.md|/private/tmp/sb/home|/private/tmp/sb/data|/private/tmp/sb/install' \
+    'checkpoint, home short|exempt|/private/tmp/sb/home/.claude/projects/-p/memory/progress-a.md|/tmp/sb/home||' \
+    'checkpoint, home long|exempt|/tmp/sb/home/.claude/projects/-p/memory/progress-a.md|/private/tmp/sb/home||'; do
+    IFS='|' read -r name want path home data install <<<"${row}"
+    assert_handoff "${want}" "${path}" "${home}" "${data}" "${install}" || {
+      echo "${name}" >&2
+      return 1
+    }
+  done
+}
+
+@test "hand-off files: a temp-root path is exempt only as deep as the walk judges its folders" {
+  local deepest='/tmp' i
+  for ((i = 1; i <= 32; i++)); do
+    deepest="${deepest}/d${i}"
+  done
+  assert_handoff exempt "${deepest}/notes.md" \
+    && assert_handoff flagged "${deepest}/d33/notes.md"
 }
 
 @test "hand-off files: a file inside a git working tree or behind a link under a temp root stays flagged" {

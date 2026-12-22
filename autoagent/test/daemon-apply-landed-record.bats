@@ -185,6 +185,12 @@ offset_diff() {
     ' editable goal line 10' "+${ADDED_LINE}" ' editable goal line 11'
 }
 
+# offset_diff's added line at another place: it lands, and its canary text is the same.
+moved_diff() {
+  printf '%s\n' '--- a/probe.md' '+++ b/probe.md' '@@ -5,2 +5,3 @@' \
+    ' editable goal line 20' "+${ADDED_LINE}" ' editable goal line 21'
+}
+
 # Context lines that are not adjacent in the target: in-region, but git apply rejects the hunk.
 stale_diff() {
   printf '%s\n' '--- a/probe.md' '+++ b/probe.md' '@@ -21,2 +21,3 @@' \
@@ -338,6 +344,27 @@ has_abort_row() {
   [[ "$(cat "${PG}/insert/pid")" == "${ROW_ID}" ]] || return 1
   [[ "$(cat "${PG}/insert/strategy")" == "recount" ]] || return 1
   [[ "$(cat "${PG}/insert/mid")" == "$(applied_field model_id)" ]] || return 1
+}
+
+# landing_zone_guard.py imports diff_shape.py: either one started under the package interpreter would
+# put one module under two interpreters in one apply.
+@test "an apply starts the package interpreter for daemon_cycle.py alone, and the gate files under python3" {
+  local wrapper="${WORK}/package-python" starts="${WORK}/package-python-starts"
+  cat >"${wrapper}" <<WRAP
+#!/usr/bin/env bash
+printf '%s\n' "\${1##*/}" >>'${starts}'
+exec python3 "\$@"
+WRAP
+  chmod +x "${wrapper}"
+  AUTOAGENT_PYTHON_BIN="${wrapper}" run_apply offset_diff --proposal-id "${ROW_ID}" --actor monitor-user
+  [[ "${status}" -eq 0 ]] || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
+  [[ "$(sort -u "${starts}")" == "${SEAM##*/}" ]] || {
+    echo "the package interpreter started: $(sort -u "${starts}")"
+    return 1
+  }
 }
 
 @test "the record statement carries no value: every value reaches psql as a -v binding" {
@@ -760,25 +787,29 @@ has_abort_row() {
   done
 }
 
-# The other two legs of that refusal, on a call that does name its verified row: the trial's text
-# hash is another one, and no live trial names the row any more.
-@test "a graduation call whose trial answers another text hash, or no trial, is refused before any write" {
+# The other legs of that refusal, on a call that does name its verified row, over the evidence the
+# daemon sealed for it: the trial's text hash is another one, no live trial names the row any more,
+# and the stored diff puts the same text elsewhere (every text check passes it; only its hash tells).
+@test "a graduation call whose trial answers another text hash or no trial, or whose row holds another diff, is refused before any write" {
   local other_sha
   other_sha="$(printf 'another canary text\n' | python3 -I -S -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
   set_graduation_expectation "$(offset_diff | base64 | tr -d '\n')"
-  # name | the decision-state answer | the refusal
+  set_graduation_evidence "${ROW_ID}" probe "${PROBE}" "${FAKE_HOME}/.glass-atrium"
+  # name | the decision-state answer | the stored diff | the refusal
   local rows=(
-    "a won trial with another text hash|won|${other_sha}|its trial's canary text hash is not the verified ${TRIAL_SHA}"
-    "no live trial names the row|none||no live trial names it now"
+    "a won trial with another text hash|won|${other_sha}|offset_diff|its trial's canary text hash is not the verified ${TRIAL_SHA}"
+    "no live trial names the row|none||offset_diff|no live trial names it now"
+    "the stored diff adds the same text elsewhere|won|${TRIAL_SHA}|moved_diff|its stored diff is not the verified diff (sha256 ${GRADUATION_DIFF_SHA})"
   )
-  local row name state sha refusal answer
+  local row name state sha diff_fn refusal answer
   for row in "${rows[@]}"; do
-    IFS='|' read -r name state sha refusal <<<"${row}"
+    IFS='|' read -r name state sha diff_fn refusal <<<"${row}"
     answer="${state}"
     [[ "${state}" == "none" ]] || answer="${state}|${sha}"
     : >"${PG}/psql.log"
     : >"$(applied_log_path)"
-    STUB_TRIAL="${answer}" run_apply offset_diff --proposal-id "${ROW_ID}" "${GRADUATION_ARGS[@]}"
+    STUB_TRIAL="${answer}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
+      run_apply "${diff_fn}" --proposal-id "${ROW_ID}" "${GRADUATION_ARGS[@]}"
     [[ "${status}" -eq 29 && "${output}" == *"REFUSED proposal id=${ROW_ID} actor=daemon-apply-flip — ${refusal}; nothing applied, row left as it was"* ]] || {
       echo "${name}: exit ${status}: ${output}"
       return 1

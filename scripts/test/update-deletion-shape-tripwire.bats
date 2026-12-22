@@ -17,8 +17,8 @@
 #   T5 counting — only lines INSIDE EDITABLE regions count (markers + vendor prose excluded).
 #   T6 sanctioned — reset-to-release WITH a request id → INFO + an editable-resets.log row naming
 #                 the request, and NO deletion-shape-warnings.log row (that ledger stays defect-only).
-#   T6b unmeasured — the sanctioned row is written even when the delta cannot be measured.
-#   T6c retain  — a sanctioned row that cannot be written returns non-zero, so the caller retains.
+#   unmeasured  — the sanctioned row is written even when the delta cannot be measured.
+#   retain      — a sanctioned row that cannot be written returns non-zero, so the caller retains.
 #   T7 defect   — reset-to-release with `none` → the defect WARN + a deletion-shape-warnings.log row.
 #
 # Hermetic: update.sh is SOURCED (its main guard skips orchestration), the two collaborators
@@ -106,7 +106,7 @@ trip() {
   [ ! -e "${LEDGER_DIR}/conflict-declines.log" ] || return 1
 }
 
-@test "T1b merge-arbiter-resolved with a net-negative delta warns and persists a record" {
+@test "merge-arbiter-resolved with a net-negative delta warns and persists a record" {
   # The second deletion-capable verdict, and the one this branch added to the case
   # list. take-release drops local lines because the daemon never wrote them;
   # merge-arbiter-resolved drops lines the daemon DID write, by taking the release
@@ -191,7 +191,7 @@ trip() {
   oc "request=er-20260913-a" "${record}" || return 1
 }
 
-@test "T6b the sanctioned row is written even when the line delta cannot be measured" {
+@test "the sanctioned row is written even when the line delta cannot be measured" {
   seed_body "${WORK}/local.md" 'daemon line 1'
   # No candidate file: the counter fails, which must not skip the record.
   VERDICT="reset-to-release"
@@ -201,7 +201,7 @@ trip() {
   oc "deleted_lines=unmeasured" "$(cat "${LEDGER_DIR}/editable-resets.log")" || return 1
 }
 
-@test "T6c an unwritable sanctioned ledger returns non-zero so the caller retains the body" {
+@test "an unwritable sanctioned ledger returns non-zero so the caller retains the body" {
   seed_body "${WORK}/local.md" 'daemon line 1' 'daemon line 2'
   seed_body "${WORK}/candidate.md"
   # The declines dir is a FILE, so the ledger cannot be created under it.

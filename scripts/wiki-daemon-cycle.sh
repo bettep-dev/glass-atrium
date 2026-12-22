@@ -24,7 +24,7 @@
 # Usage:
 #     wiki-daemon-cycle.sh                    # full cycle (default): cycle → dedup → deadlinks
 #     wiki-daemon-cycle.sh --full-cycle       # explicit alias for default
-#     wiki-daemon-cycle.sh --cycle-only       # cycle only (legacy behavior)
+#     wiki-daemon-cycle.sh --cycle-only       # cycle only
 #     wiki-daemon-cycle.sh --dedup-only       # dedup only (against today's existing JSON)
 #     wiki-daemon-cycle.sh --deadlinks-only   # deadlinks only
 #     wiki-daemon-cycle.sh --dry-run          # propagate dry-run to all stages
@@ -40,10 +40,11 @@
 #                                             # Kept so a caller still passing it
 #                                             # does not hit the unknown-arg FATAL.
 #
-# Exits 0 even when no raws are processed (empty arrays are valid).
+# Exits 0 whatever the backlog count is.
 # Non-zero exits indicate a tooling failure (python3 missing, bad args, etc.).
-# Individual stage failures do NOT propagate — each is logged and the
-# pipeline continues. Final exit is always 0 unless argparse/setup fails.
+# Individual stage failures do NOT propagate — each is logged, the pipeline
+# continues, and the day's run row reads partial. Final exit is always 0
+# unless argparse/setup fails.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -79,22 +80,19 @@ fi
 # with the lib's non-exporting loader: the token is held in CLAUDE_AUTH_TOKEN_HELD (never exported)
 # and reaches the one stage that calls the model through claude_auth_run alone — the lock helper,
 # the cycle stage and its index sync, the dead-link stage and the PG push run without it.
-# Absent → loud WARN + keychain fallback.
+# No secrets file → loud WARN + keychain fallback. The lib ships beside this script, so a copy
+# without it is a broken install and stops here.
 CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/lib/claude-auth-env.sh"
-if [[ -f "${CLAUDE_AUTH_ENV_LIB}" ]]; then
-    # shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh disable=SC1091
-    . "${CLAUDE_AUTH_ENV_LIB}"
-    claude_auth_load_token
-else
-    printf '[wiki-daemon-cycle] WARN: claude-auth-env lib missing (%s) — keychain auth only\n' \
-        "${CLAUDE_AUTH_ENV_LIB}" >&2
-    # no lib → no held token: the model stage runs with whatever the environment already carries
-    claude_auth_run() { "$@"; }
+if [[ ! -r "${CLAUDE_AUTH_ENV_LIB}" ]]; then
+    printf '[wiki-daemon-cycle] FATAL: cannot source the login helper %s\n' "${CLAUDE_AUTH_ENV_LIB}" >&2
+    exit 2
 fi
+# shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh
+. "${CLAUDE_AUTH_ENV_LIB}"
+claude_auth_load_token
 
 # Parse CLI args
 
-LIMIT="${WIKI_DAEMON_LIMIT:-0}"
 DRY_RUN=0
 OUT_PATH=""
 EXTRA_ARGS=()
@@ -103,19 +101,18 @@ STAGE_MODE="full"  # full | cycle | dedup | deadlinks
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --limit)
-            LIMIT="${2:?--limit requires a value}"
-            shift 2
+            shift
+            # its value is dropped unread; a switch after a bare --limit is not its value
+            if [[ $# -gt 0 && "$1" != --* ]]; then
+                shift
+            fi
             ;;
-        --limit=*)
-            LIMIT="${1#--limit=}"
+        --limit=* | --skip-haiku | --force-master-index)
+            # accepted, no effect (see Usage above)
             shift
             ;;
         --dry-run)
             DRY_RUN=1
-            shift
-            ;;
-        --skip-haiku)
-            EXTRA_ARGS+=("--skip-haiku")
             shift
             ;;
         --skip-sync)
@@ -146,13 +143,6 @@ while [[ $# -gt 0 ]]; do
             STAGE_MODE="deadlinks"
             shift
             ;;
-        --force-master-index)
-            # No-op alias. wiki_daemon_cycle.py ALWAYS calls
-            # `wiki-sync.sh --force-index` per cycle, so this flag is
-            # semantically already the default. Accepted so a caller still passing
-            # it does not hit the unknown-arg FATAL below.
-            shift
-            ;;
         -h|--help)
             sed -n '2,40p' "${BASH_SOURCE[0]}"
             exit 0
@@ -163,13 +153,6 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-
-# Validate --limit (non-negative integer; 0=unbounded — mirrors autoagent daemon-cycle.sh).
-if ! [[ "${LIMIT}" =~ ^[0-9]+$ ]]; then
-    printf '[wiki-daemon-cycle] FATAL: --limit must be a non-negative integer, 0=unbounded (got %s)\n' \
-        "${LIMIT}" >&2
-    exit 2
-fi
 
 # Locate python3
 
@@ -209,7 +192,7 @@ mkdir -p "$(dirname "${OUT_PATH}")"
 
 # No token is its own state, named before a model call is made: the duplicate check then has the
 # stored login only, and stops its calls at the first one that cannot log in.
-if [[ -z "${CLAUDE_AUTH_TOKEN_HELD:-}${CLAUDE_CODE_OAUTH_TOKEN:-}" && "${DRY_RUN}" -eq 0 ]] \
+if [[ -z "${CLAUDE_AUTH_TOKEN_HELD}" && "${DRY_RUN}" -eq 0 ]] \
     && [[ "${STAGE_MODE}" == "full" || "${STAGE_MODE}" == "dedup" ]]; then
     printf '[wiki-daemon-cycle] login: no headless token is held — the duplicate check calls the model on the stored login only\n' >&2
 fi
@@ -221,9 +204,12 @@ fi
 # JSON accumulates the cycle fields + dedup_proposals + deadlink_results in a
 # single file per cycle.
 
+# stages that were asked for and failed or could not start, space-separated → the PG push
+FAILED_STAGES=""
+
 run_cycle_stage() {
     local rc=0
-    local args=("--wiki-root" "${WIKI_ROOT}" "--limit" "${LIMIT}" "--out" "${OUT_PATH}")
+    local args=("--wiki-root" "${WIKI_ROOT}" "--out" "${OUT_PATH}")
     if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
         args+=("${EXTRA_ARGS[@]}")
     fi
@@ -232,6 +218,7 @@ run_cycle_stage() {
         printf '[wiki-daemon-cycle] stage=cycle rc=0 report=%s\n' "${OUT_PATH}" >&2
     else
         printf '[wiki-daemon-cycle] stage=cycle rc=%d FAILED (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" cycle"
     fi
     return "${rc}"
 }
@@ -239,6 +226,7 @@ run_cycle_stage() {
 run_dedup_stage() {
     if [[ ! -x "${DEDUP_SH}" ]]; then
         printf '[wiki-daemon-cycle] stage=dedup SKIP: %s not executable\n' "${DEDUP_SH}" >&2
+        FAILED_STAGES+=" dedup"
         return 0
     fi
     local rc=0
@@ -254,6 +242,7 @@ run_dedup_stage() {
         printf '[wiki-daemon-cycle] stage=dedup rc=0\n' >&2
     else
         printf '[wiki-daemon-cycle] stage=dedup rc=%d (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" dedup"
     fi
     return "${rc}"
 }
@@ -262,6 +251,7 @@ run_deadlinks_stage() {
     if [[ ! -x "${DEADLINKS_SH}" ]]; then
         printf '[wiki-daemon-cycle] stage=deadlinks SKIP: %s not executable\n' \
             "${DEADLINKS_SH}" >&2
+        FAILED_STAGES+=" deadlinks"
         return 0
     fi
     local rc=0
@@ -276,6 +266,7 @@ run_deadlinks_stage() {
         printf '[wiki-daemon-cycle] stage=deadlinks rc=0\n' >&2
     else
         printf '[wiki-daemon-cycle] stage=deadlinks rc=%d (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" deadlinks"
     fi
     return "${rc}"
 }
@@ -332,17 +323,21 @@ set -e
 
 # After all stages write OUT_PATH (the daily JSON), mirror an aggregate row into
 # core.daemon_runs(daemon_name='wiki') + the full JSON into core.daemon_run_payload.
-# Skip on dry-run or when the report file is absent (cycle failed before writing).
+# Skip on dry-run, or when no stage failed and the report file is still absent.
 # Helper swallows failures (fail-loud-and-skip); pg_rc captured separately so the
 # start/end/rc trace surfaces in the loop log while || true is preserved.
 PG_PUSH_PY="${SCRIPT_DIR}/_pg_push_wiki_cycle.py"
-if [[ "${DRY_RUN}" -eq 0 && -f "${OUT_PATH}" && -f "${PG_PUSH_PY}" ]]; then
-    printf '[wiki-daemon-cycle] PG_PUSH start out=%s date=%s started=%s\n' \
-        "${OUT_PATH}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" >&2
+FAILED_STAGES="${FAILED_STAGES# }"
+if [[ "${DRY_RUN}" -eq 0 && -f "${PG_PUSH_PY}" ]] \
+    && [[ -f "${OUT_PATH}" || -n "${FAILED_STAGES}" ]]; then
+    printf '[wiki-daemon-cycle] PG_PUSH start out=%s date=%s started=%s failed_stages=%s\n' \
+        "${OUT_PATH}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" "${FAILED_STAGES:-none}" >&2
     pg_rc=0
     OUT_PATH="${OUT_PATH}" \
         CYCLE_DATE="${CYCLE_DATE}" \
         CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
+        FAILED_STAGES="${FAILED_STAGES}" \
+        STAGE_MODE="${STAGE_MODE}" \
         "${PYTHON_BIN}" "${PG_PUSH_PY}" || pg_rc=$?
     printf '[wiki-daemon-cycle] PG_PUSH end rc=%d\n' "${pg_rc}" >&2
 else

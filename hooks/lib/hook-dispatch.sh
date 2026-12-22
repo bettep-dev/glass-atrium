@@ -222,23 +222,14 @@ hook_dispatch_matches() {
 }
 
 # Prints the basenames bound to event $1 whose matcher matches tool $2, one per line, in binding order,
-# each once. $3 = the file that holds EXPECTED_HOOK_BINDINGS. Pure bash: the rows are read the way
-# test/hook-bindings-complete.bats::array_rows reads them (every line between the opening line and the
-# closing paren, indent and surrounding quotes stripped, fields split on a literal TAB).
+# each once. $3 = the file that holds EXPECTED_HOOK_BINDINGS; a row's fields are split on a literal TAB.
 # Returns 1 when the file is unreadable or holds no rows at all.
 hook_dispatch_select() {
-  local event="$1" tool="$2" sot="$3" line in_rows=0 rows=0 ev base matcher seen=$'\n'
-  [[ -r "${sot}" ]] || return 1
-  while IFS= read -r line || [[ -n "${line}" ]]; do
-    if ((in_rows == 0)); then
-      # cheap glob first: only the one opening line pays for the anchored test
-      [[ "${line}" == *"EXPECTED_HOOK_BINDINGS=("* && "${line}" =~ ^[[:space:]]*EXPECTED_HOOK_BINDINGS=\($ ]] && in_rows=1
-      continue
-    fi
-    [[ "${line}" =~ ^[[:space:]]*\)[[:space:]]*$ ]] && break
-    line="${line#"${line%%[![:space:]]*}"}"
-    line="${line#\"}"
-    line="${line%\"}"
+  local event="$1" tool="$2" sot="$3" i line rows=0 ev base matcher seen=$'\n'
+  # shellcheck disable=SC2310  # the reader's status is the answer
+  _hook_dispatch_read_rows EXPECTED_HOOK_BINDINGS "${sot}" || return 1
+  for ((i = 0; i < ${#_HOOK_DISPATCH_ROWS[@]}; i++)); do
+    line="${_HOOK_DISPATCH_ROWS[i]}"
     [[ "${line}" == *$'\t'* ]] || continue
     rows=$((rows + 1))
     ev="${line%%$'\t'*}"
@@ -254,27 +245,42 @@ hook_dispatch_select() {
     hook_dispatch_matches "${matcher}" "${tool}" || continue
     seen+="${base}"$'\n'
     printf '%s\n' "${base}"
-  done <"${sot}"
+  done
   ((rows > 0))
 }
 
-# Prints the basenames in HOOK_FAIL_CLOSED_GATES of file $1, one per line. The rows are read the way
-# hook_dispatch_select reads its rows (indent and surrounding quotes stripped). A file with no such
-# array prints nothing: no gate is fail-closed.
+# Prints the basenames in HOOK_FAIL_CLOSED_GATES of file $1, one per line. An unreadable file or one
+# with no such array prints nothing: no gate is fail-closed.
 hook_dispatch_fail_closed_gates() {
-  local sot="$1" line in_rows=0
-  [[ -r "${sot}" ]] || return 0
+  local i line
+  # shellcheck disable=SC2310  # an unreadable file is the empty list
+  _hook_dispatch_read_rows HOOK_FAIL_CLOSED_GATES "$1" || return 0
+  for ((i = 0; i < ${#_HOOK_DISPATCH_ROWS[@]}; i++)); do
+    line="${_HOOK_DISPATCH_ROWS[i]}"
+    [[ -n "${line}" && "${line}" != \#* ]] || continue
+    printf '%s\n' "${line}"
+  done
+  return 0
+}
+
+# Sets _HOOK_DISPATCH_ROWS to the lines of array $1 in file $2 between its opening line and the closing
+# paren, with indent and surrounding quotes stripped, blank and comment lines included (the reading of
+# test/hook-bindings-complete.bats::array_rows). Returns 1 when the file is unreadable. A variable, not
+# output: no child and no temp file whose failure would leave the gate list empty without a word.
+_hook_dispatch_read_rows() {
+  local name="$1" sot="$2" line in_rows=0
+  _HOOK_DISPATCH_ROWS=()
+  [[ -r "${sot}" ]] || return 1
   while IFS= read -r line || [[ -n "${line}" ]]; do
     if ((in_rows == 0)); then
-      [[ "${line}" == *"HOOK_FAIL_CLOSED_GATES=("* && "${line}" =~ ^[[:space:]]*HOOK_FAIL_CLOSED_GATES=\($ ]] && in_rows=1
+      # cheap glob first: only the one opening line pays for the anchored test
+      [[ "${line}" == *"${name}=("* && "${line}" =~ ^[[:space:]]*${name}=\($ ]] && in_rows=1
       continue
     fi
     [[ "${line}" =~ ^[[:space:]]*\)[[:space:]]*$ ]] && break
     line="${line#"${line%%[![:space:]]*}"}"
     line="${line#\"}"
-    line="${line%\"}"
-    [[ -n "${line}" && "${line}" != \#* ]] || continue
-    printf '%s\n' "${line}"
+    _HOOK_DISPATCH_ROWS+=("${line%\"}")
   done <"${sot}"
   return 0
 }

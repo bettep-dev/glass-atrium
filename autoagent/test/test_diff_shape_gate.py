@@ -15,6 +15,7 @@ Run: python3 -m unittest autoagent.test.test_diff_shape_gate
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -57,7 +58,7 @@ _GATE_FILE = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "diff_shape.py"
 
 def _apply_script_gate(
     target: str, diff_file: Path, cwd: Path, *, gate_file: Path = _GATE_FILE,
-    interpreter: str = sys.executable, env: dict[str, str] | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run the apply script's own diff_shape_violation, cut out so its preconditions never run."""
     text = _APPLY_SCRIPT.read_text(encoding="utf-8")
@@ -67,7 +68,7 @@ def _apply_script_gate(
         ["bash", "-c", f'set -uo pipefail\n{func}\ndiff_shape_violation "$1" "$2"', "_",
          target, str(diff_file)],
         capture_output=True, text=True, check=False, cwd=cwd,
-        env={**(env or os.environ), "PKG_PYTHON": interpreter, "DIFF_SHAPE_PY": str(gate_file)},
+        env={**(env or os.environ), "DIFF_SHAPE_PY": str(gate_file)},
     )
 
 
@@ -144,7 +145,7 @@ class DiffShapeGateTest(unittest.TestCase):
                 with redirect_stderr(err):
                     gated = dc._gate_validated_diff(diff, self.repo / _TARGET, self.repo)
                 self.assertEqual(gated, "")
-                self.assertIn("F2 GATE", err.getvalue())
+                self.assertIn("DIFF GATE", err.getvalue())
 
     def test_a_second_text_file_is_rejected(self) -> None:
         diff = _HUNK + "--- a/other.md\n+++ b/other.md\n@@ -4 +4 @@\n-safe body\n+evil\n"
@@ -206,14 +207,25 @@ class DiffShapeGateTest(unittest.TestCase):
                 self.assertEqual(proc.stdout, want or "", proc.stderr)
                 self.assertEqual(proc.returncode, 1 if want else 0)
 
-    def test_the_apply_script_holds_no_shape_rule_of_its_own(self) -> None:
-        """The script's function only runs the gate file: a rule spelled there would be a copy."""
-        text = _APPLY_SCRIPT.read_text(encoding="utf-8")
-        start = text.index("diff_shape_violation() {")
-        func = text[start:text.index("\n}\n", start) + 3]
-        self.assertIn('"${PKG_PYTHON}" "${DIFF_SHAPE_PY}" shape', func)
-        for word in ("git apply", "numstat", "rename", "binary", "mode"):
-            self.assertNotIn(word, func)
+    def test_the_apply_script_follows_whatever_the_gate_file_answers(self) -> None:
+        """A rule the script kept for itself would answer against one of these stand-in gates."""
+        tmp = Path(self._tmp.name)
+        diff_file = tmp / "p.diff"
+        refusing = tmp / "refusing.py"
+        refusing.write_text(
+            "import sys\nsys.stdout.write('made-up reason for ' + ' '.join(sys.argv[1:]))\n"
+            "raise SystemExit(1)\n", encoding="utf-8")
+        passing = tmp / "passing.py"
+        passing.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        refused = (1, f"made-up reason for shape {_TARGET} {diff_file}")
+        cases = {"a plain edit the gate refuses": (_HUNK, refusing, refused),
+                 **{f"{name} the gate passes": (diff, passing, (0, ""))
+                    for name, diff in self._attacks().items()}}
+        for name, (diff, gate_file, want) in cases.items():
+            with self.subTest(name):
+                diff_file.write_text(diff, encoding="utf-8")
+                proc = _apply_script_gate(_TARGET, diff_file, tmp, gate_file=gate_file)
+                self.assertEqual((proc.returncode, proc.stdout), want, proc.stderr)
 
     def test_a_gate_that_does_not_answer_refuses_the_row(self) -> None:
         tmp = Path(self._tmp.name)
@@ -223,9 +235,12 @@ class DiffShapeGateTest(unittest.TestCase):
         crashing.write_text("raise SystemExit(3)\n", encoding="utf-8")
         silent = tmp / "silent.py"
         silent.write_text("raise SystemExit(1)\n", encoding="utf-8")
+        no_python = tmp / "no-python"
+        no_python.mkdir()
+        (no_python / "bash").symlink_to(shutil.which("bash") or "/bin/bash")
         cases = {
             "the gate file is missing": {"gate_file": tmp / "absent.py"},
-            "the interpreter is missing": {"interpreter": str(tmp / "no-python")},
+            "the interpreter is missing": {"env": {**os.environ, "PATH": str(no_python)}},
             "the gate ends with another status": {"gate_file": crashing},
             "the gate reports a violation with no reason": {"gate_file": silent},
         }
@@ -413,25 +428,32 @@ class TargetQuestionTest(unittest.TestCase):
         self.assertEqual((proc.returncode, proc.stdout), (2, ""), proc.stderr)
         self.assertIn("git did not run", proc.stderr)
 
-    def test_the_apply_script_and_the_guard_keep_no_reading_of_their_own(self) -> None:
-        """The pin's git call is in the gate file alone; the two callers only ask it."""
-        text = _APPLY_SCRIPT.read_text(encoding="utf-8")
-        start = text.index("\napply_diff() {")
-        func = text[start:text.index("\n}\n", start) + 3]
-        code = "\n".join(line for line in func.splitlines() if not line.lstrip().startswith("#"))
-        self.assertIn('"${PKG_PYTHON}" "${DIFF_SHAPE_PY}" pin "${expected_path}"', code)
-        self.assertNotIn("--numstat", code)
-        self.assertEqual(code.count('git -C "${GIT_ROOT}" apply'), 1, "only the apply that writes")
-        guard = _GUARD_FILE.read_text(encoding="utf-8")
-        self.assertIn("get_pinned_target_violation(", guard)
-        self.assertNotIn("--numstat", guard)
-
-    def test_the_guard_file_finds_the_owner_from_any_directory(self) -> None:
-        """Run by path, as the apply runs it, the guard imports the package beside it."""
+    def _put_guarded_target(self) -> Path:
         target = self.root / "agents" / "guarded.md"
         target.write_text(
             "---\nname: guarded\n---\n<!-- EDITABLE:BEGIN -->\nline one\nline two\n"
             "<!-- EDITABLE:END -->\n", encoding="utf-8")
+        return target
+
+    def test_the_guard_follows_whatever_the_owner_answers(self) -> None:
+        """A target reading the guard kept for itself would answer against one of these stand-ins."""
+        target = self._put_guarded_target()
+        hunk = "@@ -5,2 +5,3 @@\n line one\n+added line\n line two\n"
+        own = "--- a/guarded.md\n+++ b/guarded.md\n" + hunk
+        sibling = "--- a/other.md\n+++ b/other.md\n" + hunk
+        rows = {
+            "an edit of the target the owner refuses": (own, "made-up reason", "foreign_target"),
+            "a sibling's diff the owner passes": (sibling, None, "ok"),
+        }
+        for name, (diff, answer, want) in rows.items():
+            with self.subTest(name), mock.patch.object(
+                dc.landing_zone_guard, "get_pinned_target_violation", return_value=answer
+            ):
+                self.assertEqual(dc.landing_zone_guard.get_verdict(diff, str(target)), want)
+
+    def test_the_guard_file_finds_the_owner_from_any_directory(self) -> None:
+        """Run by path, as the apply runs it, the guard imports the package beside it."""
+        target = self._put_guarded_target()
         inside = ("--- a/guarded.md\n+++ b/guarded.md\n@@ -5,2 +5,3 @@\n line one\n+added line\n"
                   " line two\n")
         sibling = "--- a/other.md\n+++ b/other.md\n@@ -1 +1 @@\n-safe body\n+evil\n"

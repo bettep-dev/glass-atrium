@@ -550,6 +550,21 @@ queue_delete_announce_record() {
   if ga_guard_path "${record}"; then rm -f -- "${record:?}"; fi
 }
 
+# <session id> → the turn-end check's stamp of its last wait ask, in its awaiting set; non-zero for anything but a UUID
+queue_get_nudge_stamp_path() {
+  local dir
+  dir="$(queue_get_awaiting_dir "$1")" || return 1
+  printf '%s/.nudged\n' "${dir}"
+}
+
+# <session id> → its nudge stamp gone: the asked-for wait delivered, so the next turn end with no wait running asks anew
+queue_delete_nudge_stamp() {
+  local stamp
+  # shellcheck disable=SC2310  # no UUID → no stamp to drop
+  stamp="$(queue_get_nudge_stamp_path "$1")" || return 0
+  if ga_guard_path "${stamp}"; then rm -f -- "${stamp:?}"; fi
+}
+
 # <path> → 0 when modified within QUEUE_NUDGE_INTERVAL_MIN; non-zero when older, missing or unreadable
 queue_is_touched_within_nudge() {
   local recent

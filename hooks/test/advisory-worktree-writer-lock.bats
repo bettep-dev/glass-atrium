@@ -7,8 +7,8 @@
 # explicit step, and it must land with these expectations rewritten rather than silently satisfied.
 #
 # Branches: uncontended acquire · same-holder re-entry · second-writer advisory · a missing agent_id
-# contending as the "orchestrator" singleton · TTL reclaim · non-repo write · memory/ exemption ·
-# envelope-shape drift · SubagentStop releasing only the stopping agent's lock.
+# contending as the "orchestrator" singleton · TTL reclaim · unreadable lock age · non-repo write ·
+# memory/ exemption · envelope-shape drift · SubagentStop releasing only the stopping agent's lock.
 #
 # GA_DATA_ROOT sandboxes the lock store into BATS_TEST_TMPDIR; the fake worktrees carry a `.git`
 # FILE, the shape a linked worktree actually has.
@@ -196,6 +196,37 @@ STUB
     echo "reclaim did not re-stamp the holder: $(holder_of "${WT}")" >&2
     return 1
   }
+}
+
+@test "a held lock whose age cannot be read, its age library missing or damaged, draws no warning" {
+  local copy="${BATS_TEST_TMPDIR}/copy" row
+  mkdir -p "${copy}/hooks" "${copy}/scripts"
+  cp "${BATS_TEST_DIRNAME}"/../*.sh "${copy}/hooks/"
+  cp -R "${BATS_TEST_DIRNAME}/../lib" "${copy}/hooks/lib"
+  cp -R "${BATS_TEST_DIRNAME}/../../scripts/lib" "${copy}/scripts/lib"
+  HOOK_SH="${copy}/hooks/advisory-worktree-writer-lock.sh"
+  fire_write "${WT}/src/a.txt" "agent-A"
+  # control: the same copy with its library intact warns
+  fire_write "${WT}/src/b.txt" "agent-B"
+  [[ "${status}" -eq 0 && "${output}" == *'LOCK-ADV-001'* ]] || {
+    echo "intact: exit ${status}: ${output}" >&2
+    return 1
+  }
+  for row in missing damaged; do
+    case "${row}" in
+      missing) mv -- "${copy}/scripts/lib/apply-lock.sh" "${copy}/apply-lock.intact" ;;
+      *) printf 'if then\n' >"${copy}/scripts/lib/apply-lock.sh" ;;
+    esac
+    fire_write "${WT}/src/b.txt" "agent-B"
+    [[ "${status}" -eq 0 && "${output}" != *'LOCK-ADV-001'* && "${output}" != *'additionalContext'* ]] || {
+      echo "${row}: exit ${status}: ${output}" >&2
+      return 1
+    }
+    [[ "$(holder_of "${WT}")" == "agent-A" ]] || {
+      echo "${row}: the holder's lock was touched: $(holder_of "${WT}")" >&2
+      return 1
+    }
+  done
 }
 
 @test "a write outside any repository takes no lock" {

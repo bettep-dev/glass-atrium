@@ -2,13 +2,12 @@
 its before-image was kept in, whether any line the applied diff added is still in the target, and
 the WARN tail that names the restore path while the before-image exists.
 
-daemon_cycle.py imports the names it calls from here. The before-image root is
-read from the environment at call time, and its default is the `agents-bak` directory beside
-`autoagent/`, two levels above this file's directory. The data root comes from `ga_paths` in
-hooks/, which daemon_cycle.py puts on sys.path before it imports any part; imported by itself,
-this part needs the hooks directory there. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py. The watch's
-queries, its windows and its verdict stay in daemon_cycle.py.
+daemon_cycle.py imports the names it calls from here. The before-image root is read at call time:
+the environment's value, else the `agents-bak` directory under `install_tree._INSTALL_ROOT`. The
+data root comes from `ga_paths` in hooks/, which daemon_cycle.py puts on sys.path before it imports
+any part; imported by itself, this part needs the hooks directory there. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py. The watch's queries, its windows and its verdict stay in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -19,6 +18,7 @@ from pathlib import Path
 
 import ga_paths
 
+from daemon_cycle_parts import install_tree
 from daemon_cycle_parts.diff_scans import _added_content_lines
 from daemon_cycle_parts.diff_text import _get_diff_lines
 
@@ -30,9 +30,8 @@ def _backup_subdir_path(cycle_date: object, proposal_id: object) -> Path:
     (${AUTOAGENT_BACKUP_DIR:-<root>/agents-bak}) + '<cycle>_p<id>'. Existence
     is the caller's check — retention prune may already have dropped the subdir.
     """
-    backup_root = os.environ.get("AUTOAGENT_BACKUP_DIR") or str(
-        Path(__file__).resolve().parents[2] / "agents-bak"
-    )
+    default_root = install_tree._INSTALL_ROOT / "agents-bak"
+    backup_root = os.environ.get("AUTOAGENT_BACKUP_DIR") or default_root
     return Path(backup_root) / f"{cycle_date}_p{proposal_id}"
 
 

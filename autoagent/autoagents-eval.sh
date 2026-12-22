@@ -10,7 +10,7 @@
 #   4 = claude binary not found · 5 = git status failed on the default-mode scan
 #   6 = shared path guard (scripts/lib/path-guard.sh) missing — nothing is scanned
 #
-# why this arg combo (the headless `claude -p` eval invocation further below) — plan pin E1:
+# why this arg combo (the headless `claude -p` eval invocation further below):
 #   --tools "Read,Glob,Grep" → Write-less by design: a read-only eval needs no write tool
 #   cwd "$AGENTS_DIR" → an OWNED dir, never /tmp: --setting-sources project,local resolves against cwd
 #   a world-writable cwd would let any local user plant .claude settings into the run — vector absent here

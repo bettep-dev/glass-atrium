@@ -107,13 +107,13 @@ Decided removals from the rule file — do not re-add any of them:
   - The premise-audit lead is quoted as `PREMISE_AUDIT_Q` and read by no scan; keep it byte-identical (`## Pair classifications`).
   - The rule file must never carry the whole `scoped/scope-dev.md` non-waiver bullet line: `hooks/test/inject-scope-single-delivery.bats` → `RETIRED_BLOCKS` counts that line as zero for every non-member of `scoped/scope-dev.md`.
   - Slot 1 delivers no plan-gate block — `hooks/test/inject-scope-single-delivery.bats` → `RETIRED_LEFTOVERS` asserts the retired marker and lead reach no agent — so the rule file is the gate's only delivered copy.
-- Two readers take the whole body: `hooks/lib/inject_chunk.py` (`## How the reviewer reaches this file`) and `autoagent/daemon_cycle.py`, which excerpts it into its verify prompt.
+- Two readers take the whole body: `hooks/lib/inject_chunk.py` (`## How the reviewer reaches this file`) and `autoagent/daemon_cycle_parts/pre_verify_prompt.py`, which excerpts it into the daemon's verify prompt.
   - The daemon treats an empty scope file as a failing verdict (`SCOPE_EMPTY_SIGNAL`): dieting is free; emptying is not.
   - Growth moves the QA part count under inline delivery: after an edit, `python3 hooks/lib/inject_chunk.py --audit --mode inline` should still report `events=none` for both QA agents.
 - The remaining couplings are on the path spelling and the file's existence:
   - the `rules.scope` arrays in `agent-registry.json` — permitted values are the closed frozenset in `scripts/agent_lifecycle/registry_ops.py`, pinned by `scripts/test/test_agent_lifecycle_overhaul.py`.
   - the basename-to-matrix-row check in `hooks/validate-compliance-matrix.sh` — a `-maxdepth 1` enumeration over `scoped/`, which is why this companion needs no matrix row.
   - the inline-code path in `rules/glass-atrium/core-compliance-matrix.md` that `monitor/src/server/architecture/governance-membership.ts` treats as a declared document.
-  - the agent-to-basename map in `autoagent/daemon_cycle.py`, and the manifest hash.
+  - the agent-to-basename map `_AGENT_SCOPE_MAP` in `autoagent/daemon_cycle_parts/verify_files.py`, and the manifest hash.
 - Renaming or moving the file is therefore a multi-site edit across every coupling above, not a rule edit.
 - The manifest hash for `scoped/scope-qa.md` and the row for this companion both come from `scripts/generate-manifest.sh`, a whole-tree regeneration barrier — a branch carrying an edit to either fails the manifest check until that regeneration runs.

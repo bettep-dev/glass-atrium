@@ -276,7 +276,7 @@ read_injection_hooks() {
 # Project settings for every case dir: the injection hooks only. permissions.allow binds only a launcher without
 # bypassPermissions — claude-work-dev bypasses it, so it narrows no tool there.
 write_settings() {
-  python3 -c '
+  python3 -I -c '
 import json, shlex, sys
 hooks_dir, names = sys.argv[1], sys.argv[2:]
 # the session runs each command through a shell: shlex.quote keeps a hooks dir with a space one word
@@ -352,7 +352,7 @@ review_case() {
 # Leaves the relayed reply in <case dir>/body; 1 when the launch fails, the relay block is missing or it names the corpus.
 launch_review() {
   local case_dir="${1}" name="${2}" prompt rc=0 stderr_tail
-  CASE_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+  CASE_SESSION="$(python3 -I -c 'import uuid; print(uuid.uuid4())')"
   prompt="$(build_prompt "${case_dir}/review.js")"
   (cd -- "${case_dir}" && CLAUDE_CONFIG_DIR="${CONFIG_DIR}" "${LAUNCHER}" -p --effort "${PARENT_TIER}" --setting-sources project,local \
     --session-id "${CASE_SESSION}" --output-format text "${prompt}") \
@@ -411,7 +411,7 @@ audit_transcript() {
     void_case "${name}" "no single reviewer transcript under ${CONFIG_DIR}/projects/*/${CASE_SESSION}/"
     return 1
   fi
-  fields="$(python3 -c "${TRANSCRIPT_READER}" "${REVIEWER_TRANSCRIPTS[0]}" "${INJECTION_HEADER}" "${LABEL_PATHS[@]}")"
+  fields="$(python3 -I -c "${TRANSCRIPT_READER}" "${REVIEWER_TRANSCRIPTS[0]}" "${INJECTION_HEADER}" "${LABEL_PATHS[@]}")"
   IFS=$'\x1f' read -r leak injected efforts input output cache_read cache_creation <<<"${fields}"
   add_tokens "${input}" "${output}" "${cache_read}" "${cache_creation}"
   if [[ -n "${leak}" ]]; then
@@ -491,7 +491,7 @@ count_parent_tokens() {
       "${1}" "${CASE_SESSION}" >&2
     return 0
   fi
-  fields="$(python3 -c "${TRANSCRIPT_READER}" "${PARENT_TRANSCRIPTS[0]}" "${INJECTION_HEADER}")"
+  fields="$(python3 -I -c "${TRANSCRIPT_READER}" "${PARENT_TRANSCRIPTS[0]}" "${INJECTION_HEADER}")"
   IFS=$'\x1f' read -r _leak _injected _efforts input output cache_read cache_creation <<<"${fields}"
   local -a values=("${input}" "${output}" "${cache_read}" "${cache_creation}")
   CASE_PARENT_TOKENS="$(format_tokens parent_ "${values[@]}")"

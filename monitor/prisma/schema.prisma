@@ -384,24 +384,22 @@ model Outcome {
   filesModified     String[]      @default([]) @map("files_modified") @db.Text
   correlationId     String?       @map("correlation_id") @db.VarChar(96)
   cid               String?       @db.VarChar(96)
-  // Wave 15 fix: outcome-record.sh:373-417 computes attribution provenance
-  // (agent-id-missing / cron-derived / completion-missing / etc.) — persistence
-  // wire-up was missing → learning-aggregator.py:374-389 always saw empty string.
-  // CHECK constraint (NOT VALID) over 9 canonical values:
+  // attribution_source — provenance track-outcome.sh records: how it got the row's agent and content.
+  // Values allowed by CHECK outcomes_attribution_source_check (NOT VALID → rows older than the constraint unchecked):
   //   - hook-input             : default — happy path
-  //   - cron-derived           : 5 crons such as autoagent-cron / wiki-daily-compile
+  //   - cron-derived           : known cron parent (e.g. autoagent-cron, wiki-daily-compile)
   //   - agent-id-missing       : Python label-clarification branch
   //   - subagent-stop-missing  : R1 instrumentation label
   //   - completion-missing     : detects a missing [COMPLETION] block (observation label)
   //   - conversation-only      : Tier-3 fallback — turn 0 tool_use (noise identification)
   //   - truncated_completion   : Tier-2 fallback — open tag + missing close tag (real truncation)
-  //   - completion-synthesized : block missing → deterministic record synthesized by outcome-record.sh (recovery output · added 2026-05-29)
-  //   - budget-truncation      : subagent budget-exceeded truncation label (dual-write source · 9th value)
-  //   - structuredoutput-derived   : schema-mode terminal StructuredOutput, [COMPLETION] missing → synthesized done/low (10th value)
-  //   - structuredoutput-completion: writer [COMPLETION] block recovered from the SO input completion_block field (writer-emitted · 11th value)
-  // Kept as String? (no Prisma enum). The CHECK is applied DB-side via oss-db-setup.sh post-deploy
-  // raw SQL rather than a migration (editing applied baseline SQL causes checksum drift → avoided). Nullable:
-  // historical rows pre-2026-05-09 legitimately have NULL (exempted by NOT VALID).
+  //   - completion-synthesized : block missing → deterministic record synthesized by track-outcome.sh (recovery output)
+  //   - budget-truncation      : subagent budget-exceeded truncation label (dual-write source)
+  //   - structuredoutput-derived   : schema-mode terminal StructuredOutput, [COMPLETION] missing → synthesized done/low
+  //   - structuredoutput-completion: writer [COMPLETION] block recovered from the SO input completion_block field (writer-emitted)
+  // String? instead of a Prisma enum. The CHECK is raw SQL in migration 20260718000001_db_hygiene_promote_ddl,
+  // since the Prisma DSL cannot express it; oss-db-setup.sh only verifies that it exists.
+  // NULL = no source recorded; the CHECK allows it.
   attributionSource String?       @map("attribution_source")
   summary           String
   reviewFlag        Boolean       @default(false) @map("review_flag")
@@ -853,7 +851,7 @@ model AutoagentLoopEvent {
   changesRemoved Int      @map("changes_removed")
   // Identity token of the subject a verdict adjudicates; NULL = census class.
   subject        String?  @db.VarChar(128)
-  // Spool-close counts of a `manifest-spool-closed` row (daemon_cycle.py → _close_manifest_spool), same writer.
+  // Spool-close counts of a `manifest-spool-closed` row (manifest_ingest.py → _close_manifest_spool), same writer.
   // NULL = not a spool close, or a row that predates the columns
   linesRead       Int?    @map("lines_read")
   // MANIFEST lines read minus the spawn_manifest rows present for the spool = lines lost unparsed
@@ -1219,13 +1217,12 @@ model ModelConfig {
 /// Source: orchestrator/subagent agent activation telemetry.
 /// selected=false rows are cases where a candidate was offered but not chosen (false-positive activation signal).
 /// match_score has 0.000–1.000 precision.
-/// Table name `skill_activations` kept from the Wave 2 origin (rename = candidate for a separate R2 cycle decision).
 model SkillActivation {
   id            BigInt   @id @default(autoincrement())
   occurredAt    DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
   /// 'orchestrator' | 'subagent' | 'hook' | 'manual' — free-form (making it an enum to be reviewed after usage patterns accumulate)
   source        String   @db.VarChar(32)
-  /// activated agent (e.g., 'reporter') — intended NOT NULL after the Wave m9z3 cleanup (enforced by the route)
+  /// activated agent (e.g., 'reporter') — nullable column, but the insert route requires it
   agentName     String?  @map("agent_name") @db.VarChar(64)
   /// matched trigger phrase or task description summary (≤ 500 characters recommended)
   triggerPhrase String?  @map("trigger_phrase")

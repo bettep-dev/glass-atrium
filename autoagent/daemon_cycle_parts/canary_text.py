@@ -1,11 +1,10 @@
 """The canary's text and its hashes: the block a diff's added lines render, the text field of a
 canary file's bytes as the hook reads it, and the sha256 of a text and of a text read from
-elsewhere. Text and bytes in, values out: the canary files are read and written in
-daemon_cycle.py.
+elsewhere. Text and bytes in, values out: no canary file is read or written here.
 
-daemon_cycle.py re-exports every name here. Stdlib and sibling parts only,
-so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py.
 """
 
 from __future__ import annotations

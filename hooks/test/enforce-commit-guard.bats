@@ -297,7 +297,7 @@ ${padding}"
   done
 }
 
-@test "a quoted global-option argument with a space in it no longer hides a blocked command" {
+@test "a global-option argument with a space in it hides no blocked command, however the space is quoted" {
   local row
   for row in \
     'GIT-002@@git -C "a b" reset --hard' \
@@ -305,7 +305,17 @@ ${padding}"
     'GIT-002@@git --git-dir="a b/.git" reset --hard HEAD' \
     "GIT-002@@git --work-tree='a b' --git-dir=x reset --hard" \
     'GIT-001@@git -c "user.name=a b" -C "c d" push --force origin main' \
-    'GIT-004@@git -C "a b" checkout .'; do
+    'GIT-004@@git -C "a b" checkout .' \
+    'GIT-002@@git -c user.name="a b" reset --hard' \
+    'GIT-003@@git -C "$HOME"/"a b" clean -fd' \
+    'GIT-002@@git --git-dir="a b"/.git reset --hard' \
+    'GIT-002@@git -C a\ b reset --hard' \
+    'GIT-002@@git --git-dir=a\ b/.git reset --hard' \
+    'GIT-001@@git -c user.name="a \"b\" c" push --force origin main' \
+    'GIT-002@@git -C $(git rev-parse --show-toplevel) reset --hard' \
+    'GIT-002@@git -C `git rev-parse --show-toplevel` reset --hard' \
+    'GIT-002@@git -C "a b" reset --hard "c d" && ls' \
+    "GIT-002@@bash -c 'git -C a'\\''b reset --hard' && ls"; do
     run_guard "${row#*@@}"
     [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
     [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
@@ -320,7 +330,15 @@ ${padding}"
     'git -c "alias.wipe=clean -fd" wipe' \
     'git -C sub -c alias.p="push --force" p origin main' \
     'git --no-pager -c alias.x=status x' \
-    'git --config-env=alias.x=WIPE x'; do
+    'git --config-env=alias.x=WIPE x' \
+    'git -c Alias.x=status x' \
+    'git -c "ALIAS.x=status" x' \
+    'git --namespace n -c alias.x=status x' \
+    'git --work-tree ../tree -c alias.x=status x' \
+    'git -c user.name="a b" -c alias.x=status x' \
+    'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=status git x' \
+    'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="Alias.x" GIT_CONFIG_VALUE_0=status; git x' \
+    "GIT_CONFIG_PARAMETERS=\"'user.name=a' 'alias.x=status'\" git x"; do
     run_guard "${cmd}"
     [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-007"'* ]] || {
       echo "${cmd} → status ${status}: ${GUARD_ERR}"
@@ -331,6 +349,9 @@ ${padding}"
     'git config --get-regexp alias' \
     'git config alias.st status' \
     'git commit -m "document -c alias.x for the readme"' \
+    'git -C "sub" commit -m "document -c alias.x for the readme"' \
+    'git -c user.name=alias.x status' \
+    'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=alias.x git status' \
     'git log --grep "alias." -c' \
     'rg -c alias. docs/'; do
     run_guard "${cmd}"
@@ -357,7 +378,9 @@ ${padding}"
   local cmd
   for cmd in 'git push -u origin feature-fix' 'git push --follow-tags origin main' 'git -C sub push origin main' \
     'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"' \
-    'git -C "a b" status' 'git -C "a b" commit -m "say reset --hard is blocked"' "git --git-dir='a b/.git' log -1"; do
+    'git -C "a b" status' 'git -C "a b" commit -m "say reset --hard is blocked"' "git --git-dir='a b/.git' log -1" \
+    'git -c user.name="a b" commit -m "say reset --hard is blocked"' 'git -C a\ b status' \
+    'git -C $(git rev-parse --show-toplevel) status'; do
     run_guard "${cmd}"
     [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
   done

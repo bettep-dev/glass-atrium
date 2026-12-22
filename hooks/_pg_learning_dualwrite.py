@@ -16,6 +16,7 @@
 # daemon imports this on an install's python3 3.9 → no 3.10+ construct at import
 from __future__ import annotations
 
+import json
 import sys
 import time
 from collections import defaultdict
@@ -217,21 +218,19 @@ def _emit_stderr_failure(
     payload_ref: str, retry_attempted: bool, elapsed_ms: int, message: str,
 ) -> None:
     """Single-line structured-JSON failure log + human-readable elapsed line."""
-    sys.stderr.write(
-        '{"hook":"learning-aggregator","op":"%s","target_table":"%s",'
-        '"error_kind":"%s","error_class":"%s","payload_ref":"%s",'
-        '"retry_attempted":%s,"elapsed_ms":%d,"message":"%s"}\n'
-        % (
-            op_name,
-            target_table,
-            error_kind,
-            error_class,
-            payload_ref,
-            "true" if retry_attempted else "false",
-            elapsed_ms,
-            message,
-        )
-    )
+    # payload_ref and message carry stored text → JSON escaping keeps them on this one line
+    report = {
+        "hook": "learning-aggregator",
+        "op": op_name,
+        "target_table": target_table,
+        "error_kind": error_kind,
+        "error_class": error_class,
+        "payload_ref": payload_ref,
+        "retry_attempted": retry_attempted,
+        "elapsed_ms": elapsed_ms,
+        "message": message,
+    }
+    sys.stderr.write(json.dumps(report, separators=(",", ":")) + "\n")
     sys.stderr.write(
         "[learning-aggregator] elapsed_ms=%d op=%s pg_insert=fail error_kind=%s\n"
         % (elapsed_ms, op_name, error_kind)
@@ -273,7 +272,7 @@ def _run_with_retry(
 
     error_kind = _classify_error(last_exc)
     error_class = type(last_exc).__name__
-    error_msg = str(last_exc)[:200].replace('"', "'").replace("\n", " ")
+    error_msg = str(last_exc)[:200]
     elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
 
     _emit_stderr_failure(

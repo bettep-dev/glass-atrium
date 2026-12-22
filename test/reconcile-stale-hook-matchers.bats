@@ -120,7 +120,7 @@ JSON
   [[ "$(jq -r '.model' "${SETTINGS}")" == "user-pinned-model" ]] || return 1
 }
 
-@test "b consolidated group: the reported count equals the COMMANDS actually dropped" {
+@test "a consolidated group: the reported count equals the COMMANDS actually dropped" {
   write_case2
   local before after actual reported
   before="$(count_all_cmd)"
@@ -138,7 +138,7 @@ JSON
   [[ "${output}" == *"dropped stale matcher: PreToolUse -> block-dangerous-commands.sh (matcher=Write|Edit|MultiEdit) — 1 command(s)"* ]] || return 1
 }
 
-@test "b2 two stale commands in ONE group: both drop cumulatively, the count sums" {
+@test "two stale commands in ONE group: both drop cumulatively, the count sums" {
   cat >"${SETTINGS}" <<'JSON'
 {
   "hooks": {
@@ -167,7 +167,7 @@ JSON
   [[ "$(find "${TARGET}" -name 'settings.json.ga-stale-backup.*' | wc -l | tr -d ' ')" -eq 1 ]] || return 1
 }
 
-@test "c a group emptied by the drop is removed and the event key pruned; user [] kept" {
+@test "a group emptied by the drop is removed and the event key pruned; user [] kept" {
   cat >"${SETTINGS}" <<'JSON'
 {
   "hooks": {
@@ -189,7 +189,7 @@ JSON
   [[ "$(jq -c '.hooks.UserEmpty' "${SETTINGS}")" == "[]" ]] || return 1
 }
 
-@test "d a non-matching group is untouched: matcher, siblings and other group keys kept" {
+@test "a non-matching group is untouched: matcher, siblings and other group keys kept" {
   cat >"${SETTINGS}" <<'JSON'
 {
   "hooks": {

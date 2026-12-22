@@ -84,7 +84,7 @@ block_internal() {
 # ever compared as bytes — never run, never used as a pattern.
 # Same address = what the nightly collision scan calls the same (scripts/wiki-daily-compile.sh →
 # _extract_source_url, scripts/wiki_daemon_cycle.py → _extract_source_url): the first source_url
-# line of the first --- block, ASCII space/tab trimmed, CR dropped, then byte for byte. Scheme, host
+# line of the first --- block, CR dropped, ASCII space/tab trimmed, then byte for byte. Scheme, host
 # case, trailing slash, query and fragment are not folded.
 # Stored side: regular, non-hidden *.md files in the destination's own directory, opened without
 # following a link and without waiting on a FIFO, first 4096 bytes only (a line the bound cuts is
@@ -125,11 +125,12 @@ def shown(raw, cap):
 
 line, _, dest = sys.stdin.buffer.read().partition(b"\n")
 new = value(line) if line.startswith(KEY) else b""
-folder, _, base = dest.rpartition(b"/")
+folder, base = os.path.split(dest)
+folder = folder or b"."
 if not new:
     sys.exit(0)
 try:
-    names = os.listdir(folder or b"/")
+    names = os.listdir(folder)
 except OSError as exc:
     if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
         sys.exit(0)
@@ -144,7 +145,7 @@ for name in names:
     if not name.endswith(b".md") or name.startswith(b"."):
         continue
     try:
-        fd = os.open(os.path.join(folder or b"/", name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        fd = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         continue
     try:

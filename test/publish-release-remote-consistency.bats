@@ -52,12 +52,12 @@ setup() {
   SANDBOX="$(mktemp -d -t ga-pub-consistency.XXXXXX)"
   OUT="${SANDBOX}/out"
   mkdir -p "${OUT}"
-  # canonical staged assets the replace path copies + uploads (item 4)
+  # canonical staged assets the replace path copies + uploads
   : >"${OUT}/manifest.json"
   : >"${OUT}/glass-atrium-bundle-1.0.1.tar.gz"
   : >"${OUT}/install.sh"
 
-  # --- item 3 driver: source PUB, stub git, drive verify_publish_consistency ---
+  # --- remote-tag gate driver: source PUB, stub git, drive verify_publish_consistency ---
   CDRIVER="${SANDBOX}/consistency-driver.sh"
   cat >"${CDRIVER}" <<'DRV'
 #!/usr/bin/env bash
@@ -87,7 +87,7 @@ verify_publish_consistency "$2" "$3"
 echo "GATE_OK"
 DRV
 
-  # --- item 4 driver: source PUB, stub gh, drive replace_release_assets ---
+  # --- --replace-assets driver: source PUB, stub gh, drive replace_release_assets ---
   RDRIVER="${SANDBOX}/replace-driver.sh"
   cat >"${RDRIVER}" <<'DRV'
 #!/usr/bin/env bash

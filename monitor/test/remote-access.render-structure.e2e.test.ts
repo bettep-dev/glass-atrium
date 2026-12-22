@@ -597,8 +597,8 @@ describe("remote access on with no device at 1440px, the registered devices card
   });
 });
 
-// the server's label cap (routes.ts → label maxLength 64), a real model name
-const LONG_LABEL = "Owner’s test tablet, large model (sixth unit), wireless and cellular";
+// the longest label the server accepts (routes.ts → REGISTER_ROUTE_OPTIONS)
+const LONG_LABEL = "Owner’s test tablet, large model (sixth unit), wireless cellular";
 const NARROWEST_VIEWPORT = 1024;
 // narrower than the narrowest supported width → the Device column is narrower than the long name
 const CUTTING_VIEWPORT = 800;

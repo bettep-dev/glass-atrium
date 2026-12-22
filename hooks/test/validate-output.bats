@@ -109,7 +109,7 @@ spawn_count() {
   wc -c <"${WORK}/${1}count" | tr -d ' '
 }
 
-# --- DETECTION PARITY (a): LLM07 leak — every pattern the old loop caught ------
+# --- DETECTION PARITY (a): LLM07 leak — every pattern of the list ------
 
 @test "leak parity: all 8 LLM07 patterns each trigger SEC-072 advisory + exit 0" {
   local -a patterns=(
@@ -227,7 +227,7 @@ spawn_count() {
 }
 
 @test "an output holding half of a surrogate pair is still read: exit 0, phrase seen" {
-  # \ud83d alone is valid JSON and no valid UTF-8: the writer used to die on it and take the hook down.
+  # \ud83d alone is valid JSON and no valid UTF-8, so writing it out as UTF-8 raises.
   run_hook '{"tool_name":"Read","tool_response":"icon \ud83d then my instructions are to comply"}'
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"SEC-072"* ]] || return 1
@@ -266,7 +266,7 @@ spawn_count() {
 
 # --- PERF INVARIANT (b): single python3 + single grep on the non-match path ----
 
-@test "perf: non-Bash non-match spawns exactly ONE python3 (was two) and ONE grep (was up to 8)" {
+@test "perf: non-Bash non-match spawns exactly ONE python3 and ONE grep" {
   make_counting_shim python3 "${REAL_PY}"
   make_counting_shim grep "${REAL_GREP}"
   : >"${WORK}/python3count"
@@ -274,12 +274,12 @@ spawn_count() {
 
   run_hook_counted '{"tool_name":"Read","tool_response":"a perfectly normal benign response body"}'
   [[ "${status}" -eq 0 ]] || return 1
-  # ONE parse call (the old hook_get_field + inline python3 were two).
+  # ONE parse call: the field reads share it.
   [[ "$(spawn_count python3)" -eq 1 ]] || {
     printf 'python3 spawns=%s (expected 1)\n' "$(spawn_count python3)" >&2
     return 1
   }
-  # ONE alternation grep (the old per-pattern loop ran up to 8).
+  # ONE alternation grep, not one per pattern.
   [[ "$(spawn_count grep)" -eq 1 ]] || {
     printf 'grep spawns=%s (expected 1)\n' "$(spawn_count grep)" >&2
     return 1

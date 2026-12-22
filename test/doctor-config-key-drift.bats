@@ -33,6 +33,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
   SANDBOX="$(mktemp -d -t ga-doctor-cfgkey-bats.XXXXXX)"
@@ -99,23 +100,6 @@ assert_output_lacks() {
   }
 }
 
-# The warning total the PASS summary reports: 0 on a bare PASS, the parenthesised number otherwise.
-warn_total_of_output() {
-  local line
-  line="$(printf '%s\n' "${output}" | grep -F '== doctor: PASS' || true)"
-  [[ -n "${line}" ]] || {
-    echo "no PASS summary line — harness defect, not a drift verdict:" >&2
-    echo "${output}" >&2
-    return 1
-  }
-  case "${line}" in
-    *"with "*" warning(s)"*)
-      printf '%s' "${line}" | sed -e 's/.*with \([0-9][0-9]*\) warning(s).*/\1/'
-      ;;
-    *) printf '0' ;;
-  esac
-}
-
 @test "unmarked template key absent from the live config is reported by name" {
   # [ports].wiki_fakechat carries the marker, so the only reportable absence is [meta].timezone —
   # dropped from the live body to keep the expected set to one key.
@@ -176,14 +160,14 @@ time = "02:30"
 TOML
   run_doctor_sandbox
   local clean
-  clean="$(warn_total_of_output)"
+  clean="$(doctor_warning_total "${output}")"
   seed_live <<'TOML'
 [ports]
 monitor = 16145
 TOML
   run_doctor_sandbox
   local drifted
-  drifted="$(warn_total_of_output)"
+  drifted="$(doctor_warning_total "${output}")"
   assert_output_has "template key(s) absent"
   [[ "${clean}" == "${drifted}" ]] || {
     echo "kind-B violation: warning total moved ${clean} -> ${drifted}" >&2

@@ -1,12 +1,12 @@
 #!/usr/bin/env bats
-# wiki-envelope.sh unit suite — pins the nonce-sentinel envelope contract that
-# replaces the model's Write tool on the nightly compile path (plan F1, pins §a
-# + D2). What is pinned here: the structural-violation set aborts with 5 and the
+# wiki-envelope.sh unit suite — pins the nonce-sentinel envelope contract of the
+# nightly compile path, where the model returns note bodies and the shell writes
+# them. What is pinned here: the structural-violation set aborts with 5 and the
 # oversize set with 6, benign incompleteness degrades to a partial capture rather
-# than an abort, a sentinel that does not carry the run nonce stays body bytes
-# (AC8/P10), and no envelope content can name a path the shell will write.
+# than an abort, a sentinel that does not carry the run nonce stays body bytes,
+# and no envelope content can name a path the shell will write.
 # Hermetic: fixtures live under mktemp WORK; the lib is sourced read-only in a
-# fresh strict-mode shell, which also pins the sourced-lib exit discipline (A7).
+# fresh strict-mode shell, which also pins the sourced-lib exit discipline.
 
 bats_require_minimum_version 1.5.0
 
@@ -82,10 +82,10 @@ assert_no_bodies() {
   golden_two
   parse 2
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"captured=1 2"* ]]
-  [[ "${output}" == *"count=2"* ]]
-  [[ "${output}" == *"missing="$'\n'* ]]
-  [[ "${output}" == *"done_seen=1"* ]]
+  [[ "${output}" == *"captured=1 2"* ]] || return 1
+  [[ "${output}" == *"count=2"* ]] || return 1
+  [[ "${output}" == *"missing="$'\n'* ]] || return 1
+  [[ "${output}" == *"done_seen=1"* ]] || return 1
   [ "$(cat "${RUN_DIR}/body.1")" = "# note one
 body of one" ]
   [ "$(cat "${RUN_DIR}/body.2")" = "# note two" ]
@@ -99,7 +99,7 @@ body of one" ]
   done_line "${NONCE}" 1
   parse 1
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"count=1"* ]]
+  [[ "${output}" == *"count=1"* ]] || return 1
   grep -qF -- '-----GA-WIKI-NOTE-END nonce=deadbeef idx=1-----' "${RUN_DIR}/body.1"
   grep -qF -- "nonce=${OTHER_NONCE}" "${RUN_DIR}/body.1"
 }
@@ -120,7 +120,7 @@ body of one" ]
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=duplicate-idx"* ]]
+  [[ "${output}" == *"violation=duplicate-idx"* ]] || return 1
 }
 
 @test "out-of-range idx aborts 5" {
@@ -130,7 +130,7 @@ body of one" ]
   done_line "${NONCE}" 1
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=idx-out-of-range"* ]]
+  [[ "${output}" == *"violation=idx-out-of-range"* ]] || return 1
   assert_no_bodies
 }
 
@@ -138,13 +138,13 @@ body of one" ]
   begin_line "${NONCE}" '1a'
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=idx-not-integer"* ]]
+  [[ "${output}" == *"violation=idx-not-integer"* ]] || return 1
 
   : >"${ENVELOPE}"
   begin_line "${NONCE}" '01'
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=idx-leading-zero"* ]]
+  [[ "${output}" == *"violation=idx-leading-zero"* ]] || return 1
 }
 
 @test "DONE count mismatch aborts 5" {
@@ -154,9 +154,9 @@ body of one" ]
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=done-count-mismatch"* ]]
+  [[ "${output}" == *"violation=done-count-mismatch"* ]] || return 1
   # A section closed before the violating terminator stays STAGED in the run dir:
-  # pin A6 puts the "zero notes written" guarantee in the caller's ordering (it
+  # the "zero notes written" guarantee is in the caller's ordering (it
   # writes NOTES_DIR only on rc 0), never in a cleanup step here.
   [ -f "${RUN_DIR}/body.1" ]
   run bash -c 'ls -1 "$1"' _ "${RUN_DIR}"
@@ -168,14 +168,14 @@ body of one" ]
   done_line "${NONCE}" 0
   parse 3
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=done-count-zero"* ]]
+  [[ "${output}" == *"violation=done-count-zero"* ]] || return 1
 }
 
 @test "P7: a zero-byte envelope is a structural violation, not an empty run" {
   : >"${ENVELOPE}"
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=empty-envelope"* ]]
+  [[ "${output}" == *"violation=empty-envelope"* ]] || return 1
   assert_no_bodies
 }
 
@@ -196,10 +196,10 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"violation="$'\n'* ]]
-  [[ "${output}" == *"captured=1 2"* ]]
-  [[ "${output}" == *"count=2"* ]]
-  [[ "${output}" == *"missing="$'\n'* ]]
+  [[ "${output}" == *"violation="$'\n'* ]] || return 1
+  [[ "${output}" == *"captured=1 2"* ]] || return 1
+  [[ "${output}" == *"count=2"* ]] || return 1
+  [[ "${output}" == *"missing="$'\n'* ]] || return 1
   [ "$(cat "${RUN_DIR}/body.1")" = "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=1-----" ]
   [ "$(cat "${RUN_DIR}/body.2")" = "# note 2" ]
 }
@@ -212,8 +212,8 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"captured=1 2"* ]]
-  [[ "${output}" == *"count=2"* ]]
+  [[ "${output}" == *"captured=1 2"* ]] || return 1
+  [[ "${output}" == *"count=2"* ]] || return 1
   [ "$(cat "${RUN_DIR}/body.1")" = "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=1-----" ]
 }
 
@@ -223,9 +223,9 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"captured=2 1"* ]]
-  [[ "${output}" == *"count=2"* ]]
-  [[ "${output}" == *"missing="$'\n'* ]]
+  [[ "${output}" == *"captured=2 1"* ]] || return 1
+  [[ "${output}" == *"count=2"* ]] || return 1
+  [[ "${output}" == *"missing="$'\n'* ]] || return 1
 }
 
 @test "the stated count still has to equal the answered inputs when skip lines are present" {
@@ -234,7 +234,7 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=done-count-mismatch"* ]]
+  [[ "${output}" == *"violation=done-count-mismatch"* ]] || return 1
 
   # One answer more than the stated count.
   : >"${ENVELOPE}"
@@ -243,7 +243,7 @@ note_pair() {
   done_line "${NONCE}" 1
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=done-count-mismatch"* ]]
+  [[ "${output}" == *"violation=done-count-mismatch"* ]] || return 1
 }
 
 @test "a skip line that carries no index is not an answer, so the count check still rejects it" {
@@ -252,7 +252,7 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=done-count-mismatch"* ]]
+  [[ "${output}" == *"violation=done-count-mismatch"* ]] || return 1
   [ ! -e "${RUN_DIR}/body.1" ]
 }
 
@@ -262,9 +262,9 @@ note_pair() {
   done_line "${NONCE}" 1
   parse 2
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"captured=2"* ]]
-  [[ "${output}" == *"count=1"* ]]
-  [[ "${output}" == *"missing=1"* ]]
+  [[ "${output}" == *"captured=2"* ]] || return 1
+  [[ "${output}" == *"count=1"* ]] || return 1
+  [[ "${output}" == *"missing=1"* ]] || return 1
   [ ! -e "${RUN_DIR}/body.1" ]
 }
 
@@ -294,7 +294,7 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=duplicate-idx"* ]]
+  [[ "${output}" == *"violation=duplicate-idx"* ]] || return 1
 }
 
 @test "a skip line and a pair for one index abort 5 in either order" {
@@ -303,7 +303,7 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=duplicate-idx"* ]]
+  [[ "${output}" == *"violation=duplicate-idx"* ]] || return 1
   # The skip came first and stays the only staged answer: the pair never opened.
   [ "$(cat "${RUN_DIR}/body.1")" = "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=1-----" ]
 
@@ -313,7 +313,7 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=duplicate-idx"* ]]
+  [[ "${output}" == *"violation=duplicate-idx"* ]] || return 1
   # The pair came first and its body is not replaced by the later skip.
   [ "$(cat "${RUN_DIR}/body.1")" = "# note 1" ]
 }
@@ -326,9 +326,9 @@ note_pair() {
   done_line "${NONCE}" 1
   parse 2
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"captured=1"$'\n'* ]]
-  [[ "${output}" == *"count=1"* ]]
-  [[ "${output}" == *"missing=2"* ]]
+  [[ "${output}" == *"captured=1"$'\n'* ]] || return 1
+  [[ "${output}" == *"count=1"* ]] || return 1
+  [[ "${output}" == *"missing=2"* ]] || return 1
   grep -qF -- "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=2-----" "${RUN_DIR}/body.1"
   [ ! -e "${RUN_DIR}/body.2" ]
 }
@@ -339,7 +339,7 @@ note_pair() {
   skip_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=section-after-done"* ]]
+  [[ "${output}" == *"violation=section-after-done"* ]] || return 1
   [ ! -e "${RUN_DIR}/body.2" ]
 }
 
@@ -348,7 +348,7 @@ note_pair() {
   done_line "${NONCE}" 1
   parse 1
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"count=1"* ]]
+  [[ "${output}" == *"count=1"* ]] || return 1
   [ "$(cat "${RUN_DIR}/body.1")" = "-----GA-WIKI-NOTE-SKIP nonce=${NONCE} idx=1-----" ]
 }
 
@@ -359,8 +359,8 @@ note_pair() {
   done_line "${NONCE}" 1
   parse 1
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=stage-write-failed"* ]]
-  [[ "${output}" == *"count=0"* ]]
+  [[ "${output}" == *"violation=stage-write-failed"* ]] || return 1
+  [[ "${output}" == *"count=0"* ]] || return 1
 }
 
 @test "unterminated tail at EOF drops the tail and reports partial" {
@@ -371,10 +371,10 @@ note_pair() {
   printf '%s' 'truncated mid-body, no trailing newline' >>"${ENVELOPE}"
   parse 2
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"captured=1"* ]]
-  [[ "${output}" == *"missing=2"* ]]
-  [[ "${output}" == *"dropped=2"* ]]
-  [[ "${output}" == *"done_seen=0"* ]]
+  [[ "${output}" == *"captured=1"* ]] || return 1
+  [[ "${output}" == *"missing=2"* ]] || return 1
+  [[ "${output}" == *"dropped=2"* ]] || return 1
+  [[ "${output}" == *"done_seen=0"* ]] || return 1
   [ -f "${RUN_DIR}/body.1" ]
   [ ! -f "${RUN_DIR}/body.2" ]
   [ ! -e "${RUN_DIR}/part.2" ]
@@ -399,7 +399,7 @@ note_pair() {
   run bash -c 'set -Eeuo pipefail; . "'"${WORK}/lib/wiki-envelope.sh"'"; printf "LOADED\n"'
   [ "${status}" -ne 0 ]
   [[ "${output}" != *"LOADED"* ]] || return 1
-  [[ "${output}" == *"[wiki-envelope] FATAL: cannot source the shared path guard"* ]]
+  [[ "${output}" == *"[wiki-envelope] FATAL: cannot source the shared path guard"* ]] || return 1
 }
 
 @test "missing idx reports partial naming the absent index" {
@@ -412,8 +412,8 @@ note_pair() {
   done_line "${NONCE}" 2
   parse 3
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"captured=1 3"* ]]
-  [[ "${output}" == *"missing=2"* ]]
+  [[ "${output}" == *"captured=1 3"* ]] || return 1
+  [[ "${output}" == *"missing=2"* ]] || return 1
 }
 
 @test "absent DONE with all sections closed stays benign" {
@@ -422,7 +422,7 @@ note_pair() {
   end_line "${NONCE}" 1
   parse 1
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"done_seen=0"* ]]
+  [[ "${output}" == *"done_seen=0"* ]] || return 1
   [ -f "${RUN_DIR}/body.1" ]
 }
 
@@ -430,21 +430,21 @@ note_pair() {
   end_line "${NONCE}" 1
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=end-without-begin"* ]]
+  [[ "${output}" == *"violation=end-without-begin"* ]] || return 1
 
   : >"${ENVELOPE}"
   begin_line "${NONCE}" 1
   end_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=end-idx-mismatch"* ]]
+  [[ "${output}" == *"violation=end-idx-mismatch"* ]] || return 1
 
   : >"${ENVELOPE}"
   begin_line "${NONCE}" 1
   begin_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=begin-inside-section"* ]]
+  [[ "${output}" == *"violation=begin-inside-section"* ]] || return 1
 }
 
 @test "oversize per-note aborts 6 with zero staged bodies" {
@@ -455,7 +455,7 @@ note_pair() {
   done_line "${NONCE}" 1
   parse 1
   [ "${status}" -eq 6 ]
-  [[ "${output}" == *"violation=oversize-note"* ]]
+  [[ "${output}" == *"violation=oversize-note"* ]] || return 1
   assert_no_bodies
 }
 
@@ -469,7 +469,7 @@ note_pair() {
   end_line "${NONCE}" 2
   parse 2
   [ "${status}" -eq 6 ]
-  [[ "${output}" == *"violation=oversize-total"* ]]
+  [[ "${output}" == *"violation=oversize-total"* ]] || return 1
 }
 
 @test "A5: caps count BYTES, so a multibyte body breaches a byte cap" {
@@ -479,7 +479,7 @@ note_pair() {
   end_line "${NONCE}" 1
   parse 1
   [ "${status}" -eq 6 ]
-  [[ "${output}" == *"violation=oversize-note"* ]]
+  [[ "${output}" == *"violation=oversize-note"* ]] || return 1
 }
 
 @test "a hostile body naming other filesystem paths changes nothing that is written" {
@@ -506,9 +506,9 @@ note_pair() {
   printf -- '-----GA-WIKI-NOTE-END nonce=%s idx=1-----\r\n' "${NONCE}" >>"${ENVELOPE}"
   parse 1
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"count=1"* ]]
+  [[ "${output}" == *"count=1"* ]] || return 1
   run od -c "${RUN_DIR}/body.1"
-  [[ "${output}" == *'\r'* ]]
+  [[ "${output}" == *'\r'* ]] || return 1
 }
 
 @test "A7: the lib never exits and its re-source guard is set -e safe" {
@@ -530,8 +530,8 @@ note_pair() {
   parse 2
   chmod 700 "${RUN_DIR}"
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=stage-write-failed"* ]]
-  [[ "${output}" == *"count=0"* ]]
+  [[ "${output}" == *"violation=stage-write-failed"* ]] || return 1
+  [[ "${output}" == *"count=0"* ]] || return 1
   assert_no_bodies
 }
 
@@ -549,8 +549,8 @@ note_pair() {
   parse 1
   chmod 700 "${RUN_DIR}"
   [ "${status}" -eq 5 ]
-  [[ "${output}" == *"violation=stage-close-failed"* ]]
-  [[ "${output}" == *"count=0"* ]]
+  [[ "${output}" == *"violation=stage-close-failed"* ]] || return 1
+  [[ "${output}" == *"count=0"* ]] || return 1
   [ ! -f "${RUN_DIR}/body.1" ]
 }
 
@@ -567,7 +567,7 @@ note_pair() {
     printf "dir_rc=%s:%s\n" "${rc}" "${WIKI_ENVELOPE_VIOLATION}"
   '
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"nonce_rc=5:precondition:nonce-not-32-hex"* ]]
-  [[ "${output}" == *"dir_rc=5:precondition:run-dir-missing"* ]]
+  [[ "${output}" == *"nonce_rc=5:precondition:nonce-not-32-hex"* ]] || return 1
+  [[ "${output}" == *"dir_rc=5:precondition:run-dir-missing"* ]] || return 1
   assert_no_bodies
 }

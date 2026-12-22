@@ -369,6 +369,16 @@ seed_full_context() {
   [[ "${output}" == *"[CONTINUITY] open progress files: memory/progress-alpha.md, memory/progress-beta.md"* ]] || return 1
 }
 
+@test "a progress tracker that does not parse skips only its own block: the rest of the context, exit 0" {
+  seed_tracker "memory/progress-alpha.md"
+  printf 'if then\n' >"${FAKE_HOME}/.glass-atrium/scripts/progress-tracker.sh"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"[WIKI] wiki search available"* && "${output}" != *"[CONTINUITY]"* ]] || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
+}
+
 @test "tracker with zero open files → no [CONTINUITY] header" {
   seed_tracker
   run_hook

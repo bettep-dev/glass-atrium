@@ -11,7 +11,7 @@
 #   - resolved outside the default, default POPULATED -> exactly one row, naming the census
 #   - fresh install (value = the default)           -> ZERO rows
 #   - a customization in use, default EMPTY         -> ZERO rows (the knob working as documented)
-#   AC4b a value declared EMPTY                        -> exactly one row, total unmoved
+#   - a value declared EMPTY                        -> exactly one row, total unmoved
 #   - the warning total is identical across all three shapes (kind B)
 #   - the row's identifier stem is registered kind B in the summary contract
 #   - a symlinked declaration and a symlinked default    -> ZERO rows (canonical compare)
@@ -42,6 +42,7 @@ ROW_MARKER='note : backup dir'
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
   SANDBOX="$(mktemp -d -t ga-doctor-bkpdir-bats.XXXXXX)"
@@ -115,20 +116,6 @@ assert_output_has() {
   }
 }
 
-# The warning total the PASS summary reports: 0 on a bare PASS, the parenthesised number otherwise.
-warn_total_of_output() {
-  local line
-  line="$(printf '%s\n' "${output}" | grep -F '== doctor: PASS' || true)"
-  [[ -n "${line}" ]] || {
-    printf 'no PASS summary line — harness defect, not a drift verdict:\n%s\n' "${output}" >&2
-    return 1
-  }
-  case "${line}" in
-    *"with "*" warning(s)"*) printf '%s' "${line}" | sed -e 's/.*with \([0-9][0-9]*\) warning(s).*/\1/' ;;
-    *) printf '0' ;;
-  esac
-}
-
 @test "a declared value the resolver declined is reported once, naming both paths" {
   # The live shape: the configured directory does not exist and its parent is missing, while the
   # default location already holds dumps — ADR-6 case 4, adoption declined.
@@ -168,21 +155,21 @@ warn_total_of_output() {
   assert_row_count 0
 }
 
-@test "AC4b a value declared with an empty string is reported once, total unmoved" {
+@test "a value declared with an empty string is reported once, total unmoved" {
   # ADR-6 case 5. The resolver declines it and WARNs into the nightly job's unread stderr,
   # which is the exact condition this section exists to make standing — gating the row on a
   # non-empty configured value hides the one shape the operator cannot see anywhere else.
   local healthy empty
   seed_config "${DEFAULT_DIR}"
   run_doctor_sandbox
-  healthy="$(warn_total_of_output)"
+  healthy="$(doctor_warning_total "${output}")"
 
   seed_config ""
   run_doctor_sandbox
   assert_row_count 1
   assert_output_has "backup dir unreconciled"
   assert_output_has "empty value"
-  empty="$(warn_total_of_output)"
+  empty="$(doctor_warning_total "${output}")"
   [[ "${healthy}" == "${empty}" ]] || {
     printf 'kind-B violation: warning total moved healthy=%s empty=%s\n' "${healthy}" "${empty}" >&2
     return 1
@@ -193,18 +180,18 @@ warn_total_of_output() {
   local healthy declined relocated
   seed_config "${DEFAULT_DIR}"
   run_doctor_sandbox
-  healthy="$(warn_total_of_output)"
+  healthy="$(doctor_warning_total "${output}")"
 
   seed_config "${SANDBOX}/absent-parent/backups"
   seed_dump "${DEFAULT_DIR}"
   run_doctor_sandbox
-  declined="$(warn_total_of_output)"
+  declined="$(doctor_warning_total "${output}")"
   assert_output_has "backup dir unreconciled"
 
   seed_config "${CUSTOM_DIR}"
   mkdir -p "${CUSTOM_DIR}"
   run_doctor_sandbox
-  relocated="$(warn_total_of_output)"
+  relocated="$(doctor_warning_total "${output}")"
   assert_output_has "backup dir relocated"
 
   [[ "${healthy}" == "${declined}" && "${healthy}" == "${relocated}" ]] || {

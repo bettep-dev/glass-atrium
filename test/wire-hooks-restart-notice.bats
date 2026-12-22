@@ -41,6 +41,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   command -v jq >/dev/null 2>&1 || skip "jq required"
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
@@ -159,11 +160,6 @@ set_mtime() {
   local stamp
   stamp="$(date -r "$2" +%Y%m%d%H%M.%S 2>/dev/null)" || stamp="$(date -d "@$2" +%Y%m%d%H%M.%S)"
   touch -t "${stamp}" -- "$1"
-}
-
-# Warning count off the doctor PASS breakdown; empty when the run did not reach a PASS line.
-summary_warns() {
-  printf '%s\n' "${output}" | sed -n 's/.*doctor: PASS (with \([0-9][0-9]*\) warning.*/\1/p' | head -n 1
 }
 
 @test "a run that adds bindings announces the restart and writes the marker" {
@@ -292,8 +288,8 @@ run_wire_with_options() {
 
 @test "the marker changes neither the warning count nor the exit code" {
   run_doctor_sandbox
-  local base_status="${status}" base_warns
-  base_warns="$(summary_warns)"
+  local base_status="${status}" base_warns marked_warns
+  base_warns="$(doctor_warning_total "${output}")" || return 1
 
   # No artifact seeding: neither report branch touches a counter, and the asserted substring is
   # common to both wordings — the branch the count-and-exit row does not distinguish is fixture it does not need.
@@ -304,7 +300,8 @@ run_wire_with_options() {
   run_doctor_sandbox
   assert_has "hook activity observed since the rewire" || return 1
   [[ "${status}" -eq "${base_status}" ]] || return 1
-  [[ "$(summary_warns)" == "${base_warns}" ]] || return 1
+  marked_warns="$(doctor_warning_total "${output}")" || return 1
+  [[ "${marked_warns}" -eq "${base_warns}" ]] || return 1
 }
 
 # Make-it-red recipe for the unredirected-root row: drop the TEST-HARNESS SANDBOX GUARD block from note_hook_rewire — the

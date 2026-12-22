@@ -88,8 +88,8 @@ Do not restore any item below.
 | Reader | Reads | Breaks on |
 |---|---|---|
 | both META agents, at spawn | an index line plus `## Absolute Rules` by default, the whole file under inline delivery — `rules.scope`, resolved by `hooks/lib/inject_chunk.py` | a rename or a move out of `scoped/` |
-| `autoagent/daemon_cycle.py` → `_AGENT_SCOPE_MAP` | the path, as each META agent's axis-C3 scope file | a rename or a move out of `scoped/` |
-| `autoagent/daemon_cycle.py` → `_read_sections` | whole heading blocks, the C3 excerpt in a META-agent patch's verify prompt | an empty file: `SCOPE-FILE-EMPTY`, and C3 is directed to `FAIL` |
+| `autoagent/daemon_cycle_parts/verify_files.py` → `_AGENT_SCOPE_MAP` | the path, as each META agent's axis-C3 scope file | a rename or a move out of `scoped/` |
+| `autoagent/daemon_cycle_parts/pre_verify_prompt.py` → `_read_sections` | whole heading blocks, the C3 excerpt in a META-agent patch's verify prompt | an empty file: `SCOPE-FILE-EMPTY`, and C3 is directed to `FAIL` |
 | `scripts/agent_lifecycle/registry_ops.py` | the path, as the META scope file | a rename or a move |
 | `manifest.json` | the path and its hash | a rename or a move |
 | heading pointers in `scoped/`, `skills/` and `rules/` | a heading by name | a rename — `## Heading-citation register` |

@@ -50,7 +50,7 @@ budget_hook() {
 # one tool call of AID — the hook writes its per-agent counter
 agent_call() {
   budget_hook "$(jq -nc --arg a "${AID}" \
-    '{agent_id:$a, session_id:"S1", tool_name:"Bash", tool_input:{command:"./gradlew test"}}')" >/dev/null
+    '{agent_id:$a, session_id:"S1", tool_name:"Bash", tool_input:{command:"./gradlew test"}}')"
 }
 
 # the main session's next tool call, session S1
@@ -211,8 +211,8 @@ age() {
   age "${ROOT}/counters/${AID}" 45
   mkdir "${ROOT}/counters/.stall-now"
   main_call
-  [[ "${status}" -eq 0 && "${output}" != *"${STALL_TAG}"* && "${output}" != *"internal error"* ]] || {
-    echo "fresh marker, old counter: ${output}"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "fresh marker, old counter: status ${status}: ${output}"
     return 1
   }
   age "${ROOT}/ga/data/live-children/${AID}" 30
@@ -221,4 +221,33 @@ age() {
     echo "old marker, old counter: ${output}"
     return 1
   }
+}
+
+@test "a counter-store file that cannot be written leaves no shell error in the hook's output" {
+  local row name suffix
+  local rows=(
+    "tool-call counter|"
+    "call-signature streak|.sig"
+    "stall stamp|.stall"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name suffix <<<"${row}"
+    use_root "${name// /-}"
+    : >"${ROOT}/proj/S1/subagents/agent-${AID}.jsonl"
+    tracker SubagentStart
+    # a directory in the file's place: opening it for writing fails for every user, root included
+    mkdir "${ROOT}/counters/${AID}${suffix}"
+    run agent_call
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "${name}, subagent call: status ${status}: ${output}"
+      return 1
+    }
+    age "${ROOT}/counters/${AID}" 30
+    age "${ROOT}/ga/data/live-children/${AID}" 30
+    main_call
+    [[ "${status}" -eq 0 && "${output}" == *"${STALL_TAG} agent ${AID} "* && "${output}" != *"${ROOT}/counters"* ]] || {
+      echo "${name}, main-session call: status ${status}: ${output}"
+      return 1
+    }
+  done
 }

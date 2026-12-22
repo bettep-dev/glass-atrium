@@ -11,6 +11,8 @@ source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 setup() {
   [[ -f "${HOOK_SH}" ]] || skip "hook not found: ${HOOK_SH}"
   SANDBOX="$(mktemp -d -t ga-typecheck-bats.XXXXXX)"
+  # the hook prints git's physical project root, and macOS reaches its temp directory through a symlink
+  SANDBOX="$(cd -- "${SANDBOX}" && pwd -P)"
   PROJ="${SANDBOX}/proj"
   STUB_BIN="${SANDBOX}/bin"
   NPX_LOG="${SANDBOX}/npx-args"

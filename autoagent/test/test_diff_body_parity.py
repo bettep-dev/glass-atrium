@@ -9,7 +9,7 @@ Two contracts are pinned here:
   * offender rows — shapes HEAD ``becfb284`` misread; each asserts the strict verdict;
   * parity rows — the shared fixture replayed against the HEAD baseline below; the
     new reading may only be STRICTER (safety kept, counts never lower, frontmatter
-    identical, an F2 rejection and a turn-budget site match kept), apart from the
+    identical, a gate rejection and a turn-budget site match kept), apart from the
     rows tagged in ``_LOOSENING_ROWS`` with one of the three allowed loosenings.
 
 Run: python3 -m unittest autoagent.test.test_diff_body_parity -v
@@ -53,7 +53,7 @@ _TARGET = "agents/glass-atrium-dev-x.md"
 # header/auxiliary sites. No stream-1 site (safety, counts, fragment split) is on it.
 _ALLOWED_LOOSENINGS: frozenset[str] = frozenset(
     {
-        "f2-basename-quoted-path-correction",
+        "basename-quoted-path-correction",
         "hook-touch-true-reduces-prose-only-add-warning",
         "turn-budget-site-in-hunk-plus-line-read-as-body",
     }
@@ -169,10 +169,10 @@ def _aux_rows() -> dict[str, str]:
 
 # Rows whose HEAD verdict the new reading loosens, each by an allowed loosening.
 _LOOSENING_ROWS: dict[str, str] = {
-    "aux_quoted_target_header": "f2-basename-quoted-path-correction",
+    "aux_quoted_target_header": "basename-quoted-path-correction",
     "aux_quoted_hook_header": "hook-touch-true-reduces-prose-only-add-warning",
-    "aux_quoted_empty_header": "f2-basename-quoted-path-correction",
-    "aux_quoted_empty_b_header": "f2-basename-quoted-path-correction",
+    "aux_quoted_empty_header": "basename-quoted-path-correction",
+    "aux_quoted_empty_b_header": "basename-quoted-path-correction",
     "aux_body_turn_budget_line": "turn-budget-site-in-hunk-plus-line-read-as-body",
 }
 
@@ -215,7 +215,7 @@ def _site_results(diff: str) -> dict[str, object]:
         "replace_shape": dc._diff_is_replace_shape(diff),
         "counts_valid": dc._unified_diff_counts_valid(diff),
         **_recount_totals(dc._recount_hunk_header(diff)),
-        "f2_reject": _is_f2_rejected(diff),
+        "gate_reject": _is_gate_rejected(diff),
         "hook_touch": dc._diff_touches_hook_file(diff, _TARGET),
         "landed_added": _count_landed_pieces(diff),
         "reference_added": len(dc._iter_added_reference_lines(diff)),
@@ -234,8 +234,8 @@ def _recount_totals(diff: str) -> dict[str, int]:
     return {"recount_old": old, "recount_new": new}
 
 
-def _is_f2_rejected(diff: str) -> bool:
-    """The F2 gate's header verdicts, run before any git apply: a file delete or a wrong target."""
+def _is_gate_rejected(diff: str) -> bool:
+    """The diff gate's header verdicts, run before any git apply: a file delete or a wrong target."""
     declared = dc._diff_header_target_basename(diff)
     return dc._diff_deletes_file(diff) or declared not in (None, Path(_TARGET).name)
 
@@ -247,8 +247,8 @@ def _count_landed_pieces(diff: str) -> int:
 
 # HEAD becfb284 verdicts over _fixture_rows(), recorded before the body-reading change.
 # `counts_valid` follows the recount columns: it may flip only where the body reading changed.
-# HEAD had no file-delete rejection, so its `f2_reject` column is the basename verdict alone.
-_BASELINE_KEYS: tuple[str, ...] = ('safety', 'sensitive_hit', 'added', 'removed', 'split_added', 'split_removed', 'added_content', 'frontmatter', 'replace_shape', 'counts_valid', 'recount_old', 'recount_new', 'f2_reject', 'hook_touch', 'landed_added', 'reference_added', 'turn_budget_site')
+# HEAD had no file-delete rejection, so its `gate_reject` column is the basename verdict alone.
+_BASELINE_KEYS: tuple[str, ...] = ('safety', 'sensitive_hit', 'added', 'removed', 'split_added', 'split_removed', 'added_content', 'frontmatter', 'replace_shape', 'counts_valid', 'recount_old', 'recount_new', 'gate_reject', 'hook_touch', 'landed_added', 'reference_added', 'turn_budget_site')
 _HEAD_BASELINE: dict[str, tuple[object, ...]] = {
     'git:add:sensitive:valid': ('safety', True, 1, 0, 1, 0, 1, False, False, True, 2, 3, False, False, 1, 1, False),
     'git:add:sensitive:skewed': ('safety', True, 1, 0, 1, 0, 1, False, False, False, 2, 3, False, False, 1, 1, False),
@@ -582,8 +582,8 @@ def _is_not_looser(column: str, head_row: dict[str, object], new_row: dict[str, 
         case "counts_valid":
             # Follows the recount, so it may flip only where the body reading itself changed.
             return head == new or is_reading_changed
-        case "f2_reject":
-            return not head or bool(new) or loosening == "f2-basename-quoted-path-correction"
+        case "gate_reject":
+            return not head or bool(new) or loosening == "basename-quoted-path-correction"
         case "hook_touch":
             return bool(head) or not new or loosening == "hook-touch-true-reduces-prose-only-add-warning"
         case "turn_budget_site":
@@ -682,7 +682,7 @@ class BodyReadingNeverLoosensHeadVerdicts(unittest.TestCase):
         self.assertEqual(
             _ALLOWED_LOOSENINGS,
             {
-                "f2-basename-quoted-path-correction",
+                "basename-quoted-path-correction",
                 "hook-touch-true-reduces-prose-only-add-warning",
                 "turn-budget-site-in-hunk-plus-line-read-as-body",
             },
@@ -691,7 +691,7 @@ class BodyReadingNeverLoosensHeadVerdicts(unittest.TestCase):
 
 @unittest.skipIf(_IMPORT_ERROR is not None, f"import failed: {_IMPORT_ERROR}")
 class HeaderSitesReadBodyLines(unittest.TestCase):
-    """The recount, reference, landed-history and F2 sites share the one body reading."""
+    """The recount, reference, landed-history and diff-gate sites share the one body reading."""
 
     def setUp(self) -> None:
         self.rows = {**_offender_rows(), **_aux_rows()}
@@ -764,7 +764,7 @@ def _commit_work_tree(name: str, body: str) -> tuple[Path, Path]:
 
 @unittest.skipIf(_IMPORT_ERROR is not None, f"import failed: {_IMPORT_ERROR}")
 class EmptyQuotedHeaderLandsOnTheProposalTarget(unittest.TestCase):
-    """The bound on the empty-quoted-header loosening: past F2, the only write is to the proposal's own target."""
+    """The bound on the empty-quoted-header loosening: past the diff gate, the only write is to the proposal's own target."""
 
     _BODY = "# Agent\n\n- keep\n"
 
