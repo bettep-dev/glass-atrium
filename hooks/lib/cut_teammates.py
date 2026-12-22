@@ -59,12 +59,37 @@ def main():
 
 def find_cut_teammates(envelope):
     """Returns (names of cut teammates newest first, transcripts left unread)."""
-    if not isinstance(envelope, dict) or envelope.get("source") != RESUME_SOURCE:
+    subagents = _get_subagents_dir(envelope)
+    if subagents is None:
         return [], 0
+    transcripts = _get_transcripts(subagents)
+    cut = []
+    read = 0
+    deadline = time.monotonic() + SCAN_SECONDS
+    for transcript in transcripts[:MAX_TRANSCRIPTS]:
+        if time.monotonic() > deadline:
+            break
+        read += 1
+        try:
+            teammate = _get_cut_teammate(subagents, transcript)
+        except Exception:  # one unreadable or misshapen transcript or sidecar never costs the others
+            continue
+        if teammate:
+            cut.append(teammate)
+    return cut, len(transcripts) - read
+
+
+def _get_subagents_dir(envelope):
+    if not isinstance(envelope, dict) or envelope.get("source") != RESUME_SOURCE:
+        return None
     transcript = envelope.get("transcript_path")
     if not isinstance(transcript, str) or not transcript.endswith(".jsonl"):
-        return [], 0
-    subagents = os.path.join(transcript[: -len(".jsonl")], "subagents")
+        return None
+    return os.path.join(transcript[: -len(".jsonl")], "subagents")
+
+
+def _get_transcripts(subagents):
+    """File names of the agent transcripts in `subagents`, newest first."""
     found = []
     with os.scandir(subagents) as entries:
         for entry in entries:
@@ -76,63 +101,61 @@ def find_cut_teammates(envelope):
                     found.append((-entry.stat(follow_symlinks=False).st_mtime, name))
             except OSError:
                 continue
-    found.sort()
-    cut = []
-    read = 0
-    deadline = time.monotonic() + SCAN_SECONDS
-    for _, name in found[:MAX_TRANSCRIPTS]:
-        if time.monotonic() > deadline:
-            break
-        read += 1
-        agent_id = name[len("agent-") : -len(".jsonl")]
-        try:
-            if not ends_on_open_tool_call(os.path.join(subagents, name)):
-                continue
-            teammate = get_teammate_name(os.path.join(subagents, f"agent-{agent_id}.meta.json"), agent_id)
-        except Exception:  # one unreadable or misshapen transcript or sidecar never costs the others
-            continue
-        if teammate:
-            cut.append(teammate)
-    return cut, len(found) - read
+    return [name for _, name in sorted(found)]
+
+
+def _get_cut_teammate(subagents, transcript):
+    """The teammate's name, or None when the transcript is not cut or not a teammate's."""
+    if not ends_on_open_tool_call(os.path.join(subagents, transcript)):
+        return None
+    agent_id = transcript[len("agent-") : -len(".jsonl")]
+    return get_teammate_name(os.path.join(subagents, f"agent-{agent_id}.meta.json"), agent_id)
 
 
 def ends_on_open_tool_call(path):
     answered = set()
     in_model_step = False
-    newest = True
-    for line in ReversedLines(path, cap_bytes=TAIL_BYTES):
-        if not line.strip():
-            continue
-        if not newest and '"assistant"' not in line and '"user"' not in line:
-            continue  # no record of either type: skipped unparsed
-        try:
-            record = json.loads(line)
-        except ValueError:
-            if newest:
-                newest = False
-                continue
-            return False
-        newest = False
-        kind = record.get("type") if isinstance(record, dict) else None
-        if kind not in ("assistant", "user"):
-            continue
-        blocks = _get_blocks(record)
+    for kind, blocks in _iter_turn_records(path):
         if kind == "assistant":
             in_model_step = True
-            if any(b.get("type") == "tool_use" and b.get("id") not in answered for b in blocks):
+            if any(call not in answered for call in _get_block_values(blocks, "tool_use", "id")):
                 return True
             continue
-        results = [b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result"]
+        results = _get_block_values(blocks, "tool_result", "tool_use_id")
         if in_model_step or not results:
             return False
         answered.update(r for r in results if isinstance(r, str))
     return False
 
 
+def _iter_turn_records(path):
+    """(kind, blocks) of each assistant and user record, newest first; an unparsable one ends the
+    walk unless it is the last line."""
+    newest = True
+    for line in ReversedLines(path, cap_bytes=TAIL_BYTES):
+        if not line.strip():
+            continue
+        is_last_line, newest = newest, False
+        if '"assistant"' not in line and '"user"' not in line:
+            continue  # no record of either type: skipped unparsed
+        try:
+            record = json.loads(line)
+        except ValueError:
+            if is_last_line:
+                continue
+            return
+        if isinstance(record, dict) and record.get("type") in ("assistant", "user"):
+            yield record["type"], _get_blocks(record)
+
+
 def _get_blocks(record):
     message = record.get("message")
     content = message.get("content") if isinstance(message, dict) else None
     return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def _get_block_values(blocks, block_type, key):
+    return [b.get(key) for b in blocks if b.get("type") == block_type]
 
 
 def get_teammate_name(sidecar, agent_id):
