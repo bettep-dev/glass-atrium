@@ -19,12 +19,12 @@ const {
 	useCallback: useCallbackMC,
 } = React;
 
-// Success toast duration — S9 contract (2s top-right). Same intent as clauded-docs TOAST_DURATION.
+// Success toast duration — 2s, top-right. Same intent as clauded-docs TOAST_DURATION.
 const TOAST_DURATION_MS_MC = 2000;
 
 // Validation constants — client mirror of the server SoT (routes/model-config.ts consts module). Must be kept in sync on change.
 // The known-model list is not a constant mirror; it consumes GET known_models (derived by the server from the pricing.json SoT)
-// as-is — the hardcoded mirror + bare alias (opus/sonnet/haiku) options removed (P7).
+// as-is, and offers no bare alias (opus/sonnet/haiku).
 // free-text escape hatch — lowercase alnum first + alnum/dot/hyphen/bracket ≤128 (PUT validation contract).
 const FREE_TEXT_MODEL_RE_MC = /^[a-z0-9][a-z0-9.\-[\]]{0,127}$/;
 // Every USD knob (per-call caps, per-cycle ceiling) = exactly a 2-decimal string (mirrors the server BUDGET_VALUE_PATTERN).
@@ -58,7 +58,7 @@ const OUTPUT_CAP_ENV_MC = "CLAUDE_CODE_MAX_OUTPUT_TOKENS";
 
 const CUSTOM_OPTION_MC = "__custom__";
 
-// One-line capability description per model — secondary label of the radio-card option (T-MDL-3). A derived display value absent from the GET response, so a UI constant.
+// One-line capability description per model — secondary label of the radio-card option. A derived display value absent from the GET response, so a UI constant.
 const MODEL_CAP_MC = {
 	"claude-opus-5-6": "Latest Opus — agentic coding, long-horizon work",
 	"claude-opus-5-5": "Prior Opus — agentic coding, superseded by 5.6",
@@ -221,7 +221,7 @@ function ScreenModelConfig() {
 	const [refreshTick, setRefreshTick] = useStateMC(0);
 	const [asOfAt, setAsOfAt] = useStateMC(null);
 	const [toast, setToast] = useStateMC(null); // { tone, message }
-	// discardConfirm = Discard confirmation dialog gate (T-MDL-5, destructive = edits lost).
+	// discardConfirm = Discard confirmation dialog gate (destructive = edits lost).
 	const [discardConfirm, setDiscardConfirm] = useStateMC(false);
 
 	const abortRef = useRefMC(null);
@@ -270,8 +270,8 @@ function ScreenModelConfig() {
 		[configState],
 	);
 
-	// GET known_models = dropdown/validation option SoT — derived by the server from pricing.json (P7).
-	// [] when the SoT is unreadable and fails open (D3) — only custom remains and free-text input is possible.
+	// GET known_models = dropdown/validation option SoT — derived by the server from pricing.json.
+	// [] when the SoT is unreadable and fails open — only custom remains and free-text input is possible.
 	const knownModels = useMemoMC(
 		() => configState.data?.known_models ?? [],
 		[configState],
@@ -374,8 +374,7 @@ function ScreenModelConfig() {
 	const hasAlarm = Boolean(
 		configState.error || saveError || showDrift || surfaceProblem,
 	);
-	// state prop per section rather than a lifted header — both keep the headers in every state
-	// → the smaller diff wins (plan Open Question: implementer's call).
+	// state prop per section → each section keeps its header in every state
 	const sectionState = ready
 		? "ready"
 		: configState.status === "loading"
@@ -543,7 +542,7 @@ function ScreenModelConfig() {
 				</div>
 			)}
 
-			{/* Discard confirmation dialog (T-MDL-5) — destructive (edits lost), so the confirm variant +
+			{/* Discard confirmation dialog — destructive (edits lost), so the confirm variant +
           consequence text + red-OUTLINE confirm button (not a filled .btn.danger) + secondary cancel. */}
 			{discardConfirm && (
 				<DiscardConfirmMC
@@ -552,7 +551,7 @@ function ScreenModelConfig() {
 				/>
 			)}
 
-			{/* Success toast — S9 contract: 2s top-right. The shared .doc-toast defaults to bottom-right, so
+			{/* Success toast — 2s, top-right. The shared .doc-toast defaults to bottom-right, so
           only the transient overlay position is overridden inline to top-right (shared CSS untouched). */}
 			{toast && (
 				<div
@@ -1443,7 +1442,7 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 	const label = meta ? meta.label : domain;
 
 	const handleSelect = (opt) => {
-		// entering '__custom__' = start custom mode with an empty string (same behaviour as the old custom button).
+		// entering '__custom__' = start custom mode with an empty string.
 		if (opt === CUSTOM_OPTION_MC) {
 			if (!isCustom) onChange("");
 			return;
@@ -1619,8 +1618,8 @@ function budgetPlaceholderMC() {
 }
 
 /**
- * One budget row — $ input (2-decimal string) + immediate field-adjacent role=alert on invalid (T-MDL-4)
- * + measured + ghost default/reset (T-MDL-6), all three in the line slot under the field.
+ * One budget row — $ input (2-decimal string) + immediate field-adjacent role=alert on invalid
+ * + measured + ghost default/reset, all three in the line slot under the field.
  */
 function BudgetRowMC({ view, budget: b, departure, value, defaultValue, error, onChange }) {
 	const id = `mc-budget-${b.domain}`;
@@ -1892,7 +1891,7 @@ function getMigrationCopyMC() {
 	};
 }
 
-// Discard confirmation dialog (T-MDL-5) — DetailSurface confirm variant. Explicit consequence text +
+// Discard confirmation dialog — DetailSurface confirm variant. Explicit consequence text +
 // red-OUTLINE confirm button (not a filled .btn.danger — destructive emphasis via outline) + secondary cancel.
 function DiscardConfirmMC({ onConfirm, onCancel }) {
 
@@ -2007,7 +2006,7 @@ function diffFormMC(baseline, form) {
 }
 
 // Client-side pre-validation — only a UX mirror of the server 400; the server is authoritative (validate-all-first contract).
-// No client mirror for the bare alias (opus/sonnet/haiku) reject — the server is the validation authority (plan Non-Goals).
+// No client mirror for the bare alias (opus/sonnet/haiku) reject — the server is the validation authority.
 function validateFormMC(form, knownModels) {
 	const errors = {};
 

@@ -54,7 +54,7 @@ const TREND_REJECT_RESULTS = new Set([
 	"all-reject-alert",
 	"reject-streak-snooze",
 ]);
-// Needs-review KPI reason segments (F12) — consumes outcomes /search directly; the classification SoT =
+// Needs-review KPI reason segments — consumes outcomes /search directly; the classification SoT =
 // reviewFlagReasons from ui.jsx (forces the same buckets as the outcomes row badges).
 // Same population as the KPI (review_flag_last_7d): days=7 + review_flag=true · poisoned rows are
 // excluded client-side (search is designed to expose poisoned rows with a badge — no server filter).
@@ -62,14 +62,12 @@ const REVIEW_REASON_ROWS_URL =
 	"/api/outcomes/search?days=7&review_flag=true&limit=200";
 const TOAST_DURATION_MS = 3200;
 
-// Kanban 3 columns — New suggestions retired.
-//   The auto tier is terminalised at creation (resolve_floor_terminalization) → the auto+pending limbo
-//   disappears → the "New suggestions" column is empty by construction → removed. Only safety-tier
-//   pending/snoozed, which need human approval, are actionable.
+// Kanban 3 columns — the auto tier is terminalised at creation (resolve_floor_terminalization) → no auto row waits,
+//   and only safety-tier pending/snoozed, which need human approval, are actionable.
 //   Awaiting approval (safety pending/snoozed) · Applied (terminal) · Rejected (terminal).
 // snoozed is non-terminal + actionable → routed to the safety actionable column
 // (prevents polluting the terminal columns) · a snoozed marker on the card.
-// variant — card density per lane (T1). full = AppliedHistoryRowI history row · compact =
+// variant — card density per lane. full = AppliedHistoryRowI history row · compact =
 // CompactProposalCardI single row. applied/safety = full, rejected = compact.
 // rejected.tone='crit' colours the ✕ glyph and the reject spark only, never the count.
 const KANBAN_COLUMNS = [
@@ -328,8 +326,8 @@ function ScreenImprovement({ onNav }) {
 		return { items, classifiedTotal: rows.length, isTruncated };
 	}, [reviewReasonState]);
 
-	// Derive the loop-events aggregate — change totals (T-IMP-1) + 2-series date trend (T-IMP-4)
-	// + reject ratio in the first/second half of the window (T-IMP-6). All real data (no fake fill).
+	// Derive the loop-events aggregate — change totals + 2-series date trend
+	// + reject ratio in the first/second half of the window. All real data (no fake fill).
 	const loopAggregate = useMI(() => {
 		if (loopEventsState.status !== "ready" || !loopEventsState.data)
 			return null;
@@ -350,17 +348,17 @@ function ScreenImprovement({ onNav }) {
         @media (prefers-reduced-motion: reduce) { .i-tile-hover { transition:none; } }
         /* board row — one line on the 32 control tier in every state; clipped text keeps its ellipsis, the full text rides in title and the drawer */
         .i-board-row { min-height:var(--ctl-min-h); }
-        /* Card meta badges — all moved to the canonical Badge (.pill family) (screen-local badge CSS retired).
+        /* Card meta badges — the canonical Badge (.pill family).
            Tone is carried by the status Badge's inner Icon (text-{tone}) · the shell is always neutral (no loud fill · keeps dual encoding). */
         /* Signature cell — 2-line clamp + minimum cell width (prevents crushing) + minimum row height (blocks the 1↔2 line jump). */
         /* line-clamp-2 = webkit box · word-break wraps even long single tokens → prevents horizontal overflow. */
-        /* Spinner — replaced the text glyph (↻) with an inline <svg> (Icon 'refresh'). On an svg root the
+        /* Spinner — an inline <svg> (Icon 'refresh'). On an svg root the
            transform-origin/transform-box defaults differ by browser, risking an off-center wobble →
            fill-box + center pins the rotation to the icon's own centre (guarantees spinning in place). Stops under reduced-motion. */
         .i-act-spin { display:inline-block; transform-box:fill-box; transform-origin:center; animation:spinI 0.7s linear infinite; }
-        /* T3 — asymmetric terminal grid (applied 2fr : rejected 1fr). No inline gridTemplateColumns
+        /* Asymmetric terminal grid (applied 2fr : rejected 1fr). No inline gridTemplateColumns
            (media queries cannot beat inline styles) → the class declaration + the <640px single-column collapse ship directly
-           in the same block (base.css L607 is drawer-only → does not handle the board collapse · verified). */
+           in the same block (base.css's own collapse is drawer-only). */
         /* loop output — column template only (SplitRow owns gap + shared tracks, no three-column preset) · the third card spans the row until three fit */
         .i-loop-grid { --i-loop-metric-h:56px; }
         @media (min-width:768px) { .i-loop-grid { grid-template-columns:repeat(2, minmax(0,1fr)); } .i-loop-grid > :nth-child(3) { grid-column:1 / -1; } }
@@ -372,7 +370,7 @@ function ScreenImprovement({ onNav }) {
         .i-plain-rows > li { display:grid; grid-column:1 / -1; grid-template-columns:subgrid; align-items:center; }
         .board-terminal-grid { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); }
         @media (max-width:640px) { .board-terminal-grid { grid-template-columns:1fr; } }
-        /* T6 — shared band for the APPLIED/REJECTED terminal-column headers. Both headers share min-height + vertical centring →
+        /* Shared band for the APPLIED/REJECTED terminal-column headers. Both headers share min-height + vertical centring →
            the list below each header starts at the same Y (top/height synced across columns). */
         .i-col-header { min-height:26px; display:flex; align-items:center; }
       `}</style>
@@ -497,7 +495,7 @@ function getSuccessToastI(action, id, body) {
 const sumCountsI = (list) =>
 	list.reduce((sum, b) => sum + Number(b.count ?? 0), 0);
 
-// Loop status — only the counts that change the next action, one stat row; the alarm itself lives in the card that owns the rows (spec 44084 §3.1).
+// Loop status — only the counts that change the next action, one stat row; the alarm itself lives in the card that owns the rows.
 function StatusBandI({ asOf, statsState, listState, learningLogState, suppression, awaiting, failures, styleRef, corpusAuditState, onOpenInstrumentation }) {
 	const chips = getDeviationChipsI({ styleRef, corpusAuditState, at: asOf });
 	return (
@@ -534,7 +532,7 @@ function hasNoCycleI(stats) {
 	return Boolean(stats) && Number(stats.cycle_total_7d ?? 0) === 0 && !stats.latest_cycle_started_at;
 }
 
-// no cycle on record → one phrase, never "last None" inside a sentence (spec 44084 §2.2)
+// no cycle on record → one phrase, never "last None" inside a sentence
 function getAppliedContextI(held, stats) {
 	const total = Number(stats.cycle_total_7d ?? 0);
 	if (hasNoCycleI(stats)) return getHeldTextI(held, "No cycles yet");
@@ -550,7 +548,7 @@ function getHeldTextI(held, text) {
 	return held ? `${held} · ${text}` : text;
 }
 
-// a value slot never shows a number it did not read → busy while in flight, Not loaded once failed or empty (spec 44084 §2.2)
+// a value slot never shows a number it did not read → busy while in flight, Not loaded once failed or empty
 const BAND_ABSENT_CONTEXT_I = {
 	unavailable: () => "Not measured — this payload carried no value for it",
 	// the value already reads Not loaded → the line is the pointer alone, to whichever surface states the cause
@@ -698,7 +696,7 @@ function ViewTabsI({ view, onChange }) {
 	return <Tabs id={VIEW_TABS_ID_I} label="Learning view" tabs={tabs} value={view} onChange={onChange} className="mt-header mb-section" />;
 }
 
-// ----- Rolling trend card (T-IMP-4) ------------------------------------------
+// ----- Rolling trend card ------------------------------------------
 //
 // loop-events verified vs reject by date — one TrendChart per series (focus · read value · date ticks).
 
@@ -1095,7 +1093,7 @@ function BoardNotesI() {
 	);
 }
 
-// head Status in the card sub slot — the live region stays mounted so a count arriving later is announced (spec 44084 §3.1)
+// head Status in the card sub slot — the live region stays mounted so a count arriving later is announced
 function HeadStatusI({ count, words }) {
 	return (
 		<span role="status" aria-live="polite" className="inline-flex">
@@ -1300,9 +1298,9 @@ const REJECT_CAUSES_I = [
 // a rejected-lane row the loop closed with no gate verdict: the word it leads with, and what that word means (board ⓘ)
 const NOT_JUDGED_TERM_I = { label: "Not judged", desc: "Closed by the loop without a verdict — not a rejection" };
 
-// T7 — REJECTED 3-way split (quality/infra/lifecycle) · shows the server aggregate (provenance filter included) as-is.
+// REJECTED 3-way split (quality/infra/lifecycle) · shows the server aggregate (provenance filter included) as-is.
 // No client re-aggregation/re-filtering — the row population differs from the server window, so the figures would disagree.
-// summary absent (old payload) → null = renders as today · chrome neutral (--crit is header-only, T7 colour reservation).
+// summary absent (old payload) → null = not drawn · chrome neutral (--crit is header-only).
 function RejectBucketSplitI({ summary, trend }) {
 	// no summary (older payload) or nothing rejected in the window → no split to show
 	if (!summary || !(Number(summary.total) > 0)) return null;
@@ -1424,7 +1422,7 @@ function groupByLabelI(rows) {
 	return [...groups].map(([label, groupRows]) => ({ label, rows: groupRows }));
 }
 
-// T5/T7 — REJECTED compact card. Single row · rationale hidden · minimal badges. Neutral chrome (grey).
+// REJECTED compact card. Single row · rationale hidden · minimal badges. Neutral chrome (grey).
 // --crit only on the ✕ symbol (background/border are neutral --line/--elev — no lane wash).
 function CompactProposalCardI({ row, onClick }) {
 	// group head carries the pattern label → the row leads with its own reason
@@ -1485,7 +1483,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 				className="i-row-card i-tile-hover text-left w-full block"
 				aria-label={`View suggestion ${row.id} details`}
 			>
-				{/* Repeated meta merged into a single badge row (USER) — all rendered with the canonical Badge (.pill family).
+				{/* Repeated meta in a single badge row — all rendered with the canonical Badge (.pill family).
             Order [agent][pre-check][NN%] … (ml-auto spacer) … [#id][date]. Tone is carried by the status Badge's
             inner Icon (text-{tone}) · the shell is always neutral (no loud green fill · keeps dual encoding).
             Neutral descriptive badges (agent·#id·date·snoozed) = metadata role, tone badges (pre-check·confidence) = status role. */}
@@ -1519,8 +1517,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 							snoozed
 						</Badge>
 					)}
-					{/* project_key (project partition hash, e.g. 6af0700947f5) judged a detail on the card face → removed (USER).
-              Still not shown in the drawer either. #id right-aligned (ml-auto is the spacer) → date after it. */}
+					{/* project_key (the project partition hash) is shown neither here nor in the drawer. #id right-aligned (ml-auto is the spacer) → date after it. */}
 					<Badge role="metadata" className="shrink-0 ml-auto">
 						#{row.id}
 					</Badge>
@@ -1530,7 +1527,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 						</Badge>
 					)}
 				</div>
-				{/* rationale = promoted to primary content (USER) — fs-body · text-ink · medium weight · 2~3-line clamp. The strongest text on the card face. Gracefully not rendered when absent. */}
+				{/* rationale = primary content — fs-body · text-ink · medium weight · 2~3-line clamp. The strongest text on the card face. Gracefully not rendered when absent. */}
 				{row.rationale && (
 					<div
 						className="fs-body text-ink font-medium mt-label line-clamp-3"
@@ -1539,7 +1536,7 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 						{row.rationale}
 					</div>
 				)}
-				{/* pattern_label = highly repetitive secondary category label → demoted to a tiny/faint tag under the rationale (USER: de-emphasized, no competition). */}
+				{/* pattern_label = highly repetitive secondary category label → tiny/faint tag under the rationale, so it does not compete with it. */}
 				<div
 					className="fs-meta text-faint mt-stack line-clamp-1"
 					title={String(title)}
@@ -1602,7 +1599,7 @@ function ProposalActionsI({ row, isSafety, onAction, isPending }) {
 
 // confidence_observed (NN%) badge — 0.0-1.0 value, no producer (always NULL).
 // Rendered as the canonical status Badge (.pill) — the band tone is carried by the leading Icon (TONE_ICON[tone]), the shell is neutral.
-// not measured → no chip (spec 44084 §2.2 has no n/a word) · the "Confidence " label prefix removed (percent only).
+// not measured → no chip · percent only, no "Confidence" prefix.
 function ConfidenceBadgeI({ value }) {
 	if (!isConfidenceMeasuredI(value)) return null;
 	const badge = confidenceBadgeMetaI(value);
@@ -1625,7 +1622,7 @@ function ConfidenceBadgeI({ value }) {
 // `kind` = stable identifier (for logic branching — so changing the display string never breaks logic)
 //   · `label` = user-facing label · `titleHint` = the original status (diagnostic value verbatim) — null when the label already says that word.
 function preVerifyBadgeI(status, passed) {
-	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON) — local symbol map + hardcoded Tailwind fill removed
+	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON)
 	// (same fold as the sibling confidenceBadgeMetaI/learningStatusBadgeI). Only kind/label/titleHint are mapped locally.
 	const build = (kind, tone, label, status) => ({
 		kind,
@@ -2056,7 +2053,7 @@ function LedgerNotesI({ suppression, declined }) {
 // learning-aggregator status → dual-encoded badge (canonical 4-badge palette).
 //   applied/proposed = in progress · identified = early · rejected = rejected · anything else fallback ℹ.
 function learningStatusBadgeI(status) {
-	// symbol has a single source in the registry (TONE_GLYPH) — local tone→symbol map removed. Only status → tone/label is mapped locally.
+	// symbol has a single source in the registry (TONE_GLYPH). Only status → tone/label is mapped locally.
 	const map = {
 		applied: { tone: "ok", label: "Applied" },
 		proposed: { tone: "warn", label: "Proposed" },
@@ -2115,7 +2112,7 @@ function DetailBodyI({ fields, sections, preVerify }) {
 	);
 }
 
-// Pre-verify drawer block — badge header + rationale + keyed axis rows (P10 · replaces raw JSON).
+// Pre-verify drawer block — badge header + rationale + keyed axis rows.
 // axis value boolean → Passed/Failed state (glyph + word) · anything else → string.
 function PreVerifyDetailI({ badge, rationale, axes, labelCls }) {
 	return (
@@ -2201,7 +2198,7 @@ function buildDetailPropsI(row) {
 		row?.pre_verify_status,
 		row?.pre_verify_passed,
 	);
-	// pre-verify block: status badge + rationale + keyed axis rows (raw JSON removed · P10).
+	// pre-verify block: status badge + rationale + keyed axis rows.
 	const preVerifyDetail = composePreVerifyI(
 		preVerify,
 		row?.pre_verify_rationale,
@@ -2312,7 +2309,7 @@ function toAxisEntriesI(axes) {
 	}));
 }
 
-// Structures the pre-verify drawer block — badge + rationale + keyed axis rows (raw JSON blob removed).
+// Structures the pre-verify drawer block — badge + rationale + keyed axis rows.
 // empty status + empty rationale + empty axes → null (not rendered).
 function composePreVerifyI(badge, rationale, axes) {
 	const entries = toAxisEntriesI(axes);
@@ -2326,12 +2323,12 @@ function composePreVerifyI(badge, rationale, axes) {
 	};
 }
 
-// ----- Change summary card (T-IMP-1 · T-IMP-6) -------------------------------
+// ----- Change summary card -------------------------------
 //
 // Path A frontend-only summary — proposal rows have neither before/after statements nor a line-diff body
 // (server/types ImprovementProposalRow), so the applied effect is expressed honestly only through the loop-events AGGREGATE
 // cycle change totals. Reuses the .diff-line glyph+colour vocabulary only for the add/remove COUNT
-// badges (not a two-column line diff). before/after fail_rate (T-IMP-6) is the reject ratio of the window's
+// badges (not a two-column line diff). before/after fail_rate is the reject ratio of the window's
 // first/second half via formatPctWithDenominator — denominator 0 → '—' (blocks a fake 0%).
 
 function ChangeSummaryCardI({ state, aggregate, onRetry, failures }) {
@@ -2662,7 +2659,7 @@ function ErrorBannerI({ source, region, error, onRetry, isBusy, failures, focusT
 
 // ----- Pure helpers ---------------------------------------------------------
 
-// loop-events response → aggregate derivation (T-IMP-1/4/6). Raw event rows are discarded (aggregate only).
+// loop-events response → aggregate derivation. Raw event rows are discarded (aggregate only).
 //   added/removed  = sum of changes_added/removed in the window (applied effect).
 //   verifiedTotal/rejectTotal = sums by eval_result category.
 //   trend          = date-ascending [{ date, verified, reject }] 2-series.
@@ -2789,7 +2786,7 @@ function getPageFailuresI(regions, view) {
 }
 
 // APPLIED / REJECTED split + explicit snoozed routing.
-//   applied / rejected → terminal-only columns (mixing retired).
+//   applied / rejected → terminal-only columns.
 //   unadjudicated → rejected column · a termination with no verdict → non-verdict marker on the card (never leaves the board).
 //   non-terminal (pending / snoozed / approved) → safety actionable column.
 //     The actionable feed is safety-tier only (auto terminalises at creation) → no tier branch needed.
@@ -2812,7 +2809,6 @@ function groupByColumnI(proposals) {
 	return out;
 }
 
-// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation dropped. Inherits the promoted negative/NaN → '—' guard.
 const formatIntI = formatInt;
 // Only for date-only "YYYY-MM-DD" strings (cycle_date · discovered_date · window_start/end ·
 // latest_window_end — serialised by the server's formatDateOnly). Only the day key goes to formatKstDay → MM-DD with no zone shift

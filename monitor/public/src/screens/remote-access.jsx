@@ -26,20 +26,20 @@ const CONFIRM_HEADER_RA = "x-glass-atrium-confirm";
 const CODE_WINDOW_MS_RA = 5 * 60_000;
 // while a code is open → a device that registers shows without a refresh
 const DEVICE_POLL_MS_RA = 5_000;
-// Device takes the slack; the dates and Remove hug their text (spec 44105 → Layout → Registered devices)
+// Device takes the slack; the dates and Remove hug their text
 const DEVICE_WIDTHS_RA = [undefined, "1%", "1%", "1%"];
 const DESTRUCTIVE_STYLE_RA = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))", background: "transparent" };
 
-// spec 44105 → Galaxy phone: GX-25 stands in the fold of both path steps
+// Galaxy phone: stands in the fold of both path steps
 const SEARCH_LINE_RA = { text: "Different names on your phone? Search Settings for “certificate”." };
 /**
- * The connect procedure per device (spec 44105 → Connect a device): a title, one line or one Settings path, at most three Trouble? lines.
+ * The connect procedure per device: a title, one line or one Settings path, at most three Trouble? lines.
  * hosts → the setup facts that make {address}, then {address-2} · fileName → the certificate's name on that device, null → the served name.
  * jump → the step a phone already set up opens on · lockedStep → opens only through the compare step's forward control.
  * compare → the field name the phone shows over the fingerprint, the forward control, the line in the fingerprint's place when none is read.
  * isTyped → the last step shows the address and the code first, the QR code beside them.
- * stop → a line the security ruling keeps visible beside the step's value, never behind Trouble?
- * isCodeOnly → a fold line shown only while a code is open (G5: the typed values in step 5, only beside an open code).
+ * stop → a security line, always visible beside the step's value, never behind Trouble?
+ * isCodeOnly → a fold line shown only while a code is open.
  * kind installer → a phone step whose path ends at the phone's installer, so it names no certificate.
  */
 const DEVICE_RA = {
@@ -157,7 +157,7 @@ const SLOT_RA = /(\{[a-z0-9-]+\})/;
 const PATH_SEPARATOR_RA = " › ";
 // routes.ts → SIGN_IN_FILES serves the page itself; sign-in.js reads the one fragment key → one scan fills the code
 const SIGN_IN_RA = { PATH: "/sign-in.html", FRAGMENT: "#code=" };
-// spec 44105 → The QR drawing: 4 CSS px a module, a 4-module quiet zone, modules in elev on an ink field (16.74:1)
+// The QR drawing: 4 CSS px a module, a 4-module quiet zone, modules in elev on an ink field (16.74:1)
 // LABEL names the image, never its payload → the address and code are read only beside it as text
 const QR_RA = { MODULE_PX: 4, QUIET: 4, FIELD: { fill: "rgb(var(--ink))" }, MODULE: { fill: "rgb(var(--elev))" }, LABEL: "QR code for the sign-in page with this code" };
 
@@ -167,7 +167,7 @@ const PROGRESS_ACTS_RA = {
 	choose: (_, act) => ({ device: act.device, open: 0, done: DEVICE_RA[act.device].steps.map(() => false), isTroubleOpen: false, label: null }),
 	// Change device and Connect another device → every mark dropped, so one device's progress never opens another's step
 	restart: () => CHOICE_PROGRESS_RA,
-	// hasFingerprint → the compare step moves on only with a fingerprint on screen (ruling B5)
+	// hasFingerprint → the compare step moves on only with a fingerprint on screen
 	next: (progress, act) => {
 		if (!act.hasFingerprint && getCompareStepRA(progress) === progress.open) return progress;
 		return putOpenStepRA(progress, progress.open + 1, progress.done.map((isDone, i) => isDone || i === progress.open));
@@ -443,7 +443,7 @@ function RemoteAccessPageRA({ read, onReload, onDevicesRead }) {
 	const isReadingRef = useRRA(false);
 	const data = read.data;
 	const view = data ? getViewRA(data.setup) : null;
-	// isReread → the open confirm's own read after a refusal: a confirm cancelled meanwhile stays closed, one it cannot show again closes with E-16
+	// isReread → the open confirm's own read after a refusal: a confirm cancelled meanwhile stays closed, one it cannot show again closes with its notice
 	const onWiden = (act, isReread = false) => {
 		if (isReadingRef.current) return;
 		isReadingRef.current = true;

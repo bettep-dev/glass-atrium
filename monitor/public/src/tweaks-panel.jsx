@@ -95,7 +95,7 @@ const __TWEAKS_STYLE = `
   .twk-swatch::-webkit-color-swatch{border:0;border-radius:5.5px}
   .twk-swatch::-moz-color-swatch{border:0;border-radius:5.5px}
 
-  /* §3.5 dev-only carve-out: reduce-transparency users get blur off + back to opaque (AP-5 obligation).
+  /* §3.5 dev-only carve-out: reduce-transparency users get blur off + back to opaque.
      The panel is a single light-glass — one solid fallback, a light opaque surface, is enough. */
   @media (prefers-reduced-transparency: reduce){
     .twk-panel{-webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(250,249,247,1)}

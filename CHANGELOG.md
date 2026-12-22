@@ -693,6 +693,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   rule that could match outside its parent is dropped, and the box around the
   body holds the document's fixed elements whatever the document does to its
   own container.
+  The viewer also ends a value where the browser ends it (comments, decimal
+  points, Unicode spaces, escapes, unclosed strings), so no rule hides inside
+  a value and comes out as a rule for the whole page.
 - The monitor's page loads DOMPurify 3.4.2, the version its server and tests
   already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
   The monitor never used the option that issue needs.
