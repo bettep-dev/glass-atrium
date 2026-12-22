@@ -318,7 +318,7 @@ class TestBashPythonByteParity(unittest.TestCase):
 
     This is the load-bearing guard: the two detectors key membership on the
     extracted string, so any cross-language drift silently breaks the processed
-    check. Each fixture is run through both extractors on the same file.
+    check. Each fixture is run through every reader of its key.
     """
 
     # Adversarial battery — each entry stresses one edge of the shared trim /
@@ -363,51 +363,49 @@ class TestBashPythonByteParity(unittest.TestCase):
     def test_write_gate_and_both_scans_read_one_source_url(self) -> None:
         # The write gate refuses a repeated address and the nightly scans report
         # one: a header they read differently is a repeat only one of them sees.
-        # Every header stays inside the gate's own read bound.
-        url = b"https://example.com/page"
+        url = "https://example.com/page"
         headers = {
-            "lf": (b"---\nsource_url: " + url + b"\n---\n", url),
-            "crlf": (b"---\r\nsource_url: " + url + b"\r\n---\r\n", url),
+            "lf": (f"---\nsource_url: {url}\n---\n", url),
+            "crlf": (f"---\r\nsource_url: {url}\r\n---\r\n", url),
             "stray cr in the value": (
-                b"---\nsource_url: https://example.com/pa\rge\n---\n",
+                "---\nsource_url: https://example.com/pa\rge\n---\n",
                 url,
             ),
             "space and tab around the value": (
-                b"---\nsource_url:\t " + url + b" \t\n---\n",
+                f"---\nsource_url:\t {url} \t\n---\n",
                 url,
             ),
-            "no space after the key": (b"---\nsource_url:" + url + b"\n---\n", url),
+            "no space after the key": (f"---\nsource_url:{url}\n---\n", url),
             "nbsp around the value": (
-                b"---\nsource_url: \xc2\xa0" + url + b"\xc2\xa0\n---\n",
-                b"\xc2\xa0" + url + b"\xc2\xa0",
+                f"---\nsource_url: {_NBSP}{url}{_NBSP}\n---\n",
+                f"{_NBSP}{url}{_NBSP}",
             ),
             "space and tab after the delimiter": (
-                b"--- \t\nsource_url: " + url + b"\n---\n",
+                f"--- \t\nsource_url: {url}\n---\n",
                 url,
             ),
             "text before the block": (
-                b"title: t\n---\nsource_url: " + url + b"\n---\n",
+                f"title: t\n---\nsource_url: {url}\n---\n",
                 url,
             ),
-            "last line without a line break": (b"---\nsource_url: " + url, url),
+            "last line without a line break": (f"---\nsource_url: {url}", url),
             "first of several": (
-                b"---\nsource_url: "
-                + url
-                + b"\nsource_url: https://example.com/other\n---\n",
+                f"---\nsource_url: {url}\nsource_url: https://example.com/other\n---\n",
                 url,
             ),
-            "indented key": (b"---\n source_url: " + url + b"\n---\n", b""),
+            "indented key": (f"---\n source_url: {url}\n---\n", ""),
             "key after the block": (
-                b"---\ntitle: t\n---\nsource_url: " + url + b"\n",
-                b"",
+                f"---\ntitle: t\n---\nsource_url: {url}\n",
+                "",
             ),
-            "no block": (b"source_url: " + url + b"\n", b""),
-            "empty value": (b"---\nsource_url:\n---\n", b""),
+            "no block": (f"source_url: {url}\n", ""),
+            "empty value": ("---\nsource_url:\n---\n", ""),
         }
         lookup = _load_gate_lookup()
         awk_program = _extract_bash_awk_program("_extract_source_url")
-        for name, (content, address) in headers.items():
+        for name, (header, address) in headers.items():
             with self.subTest(header=name):
+                content = header.encode()
                 self.assertLess(len(content), lookup.HEAD)
                 fixture = _write_fixture(content)
                 self._fixtures.append(fixture)
@@ -416,7 +414,7 @@ class TestBashPythonByteParity(unittest.TestCase):
                     "bash scan": _run_bash_extract(awk_program, fixture),
                     "python scan": wdc._extract_source_url(fixture),
                 }
-                self.assertEqual(readings, dict.fromkeys(readings, address.decode()))
+                self.assertEqual(readings, dict.fromkeys(readings, address))
 
 
 if __name__ == "__main__":
