@@ -445,7 +445,8 @@ def _emit_xc(
         # the rejected key is the evidence trail for the still-live upstream defect
         # (core.budget_overages.agent_type carries bare worktree slugs) → never a silent drop
         print(
-            f"[learning-aggregator] pattern skip (unregistered agent '{agent_label}')",
+            "[learning-aggregator] pattern skip "
+            f"(unregistered agent '{_get_agent_token(agent_label)}')",
             file=sys.stderr,
         )
         return "unregistered_agent"
@@ -1373,6 +1374,7 @@ def main(registry_path: str | None = None) -> None:
 
                 pat_core = _get_signature_core(pattern_label)
                 signature = f"{pat_core}|{agent_label}"
+                log_signature = f"{pat_core}|{_get_agent_token(agent_label)}"
 
                 freq_match = re.search(r'\d+', freq_str)  # "10/16" → 10, "23" → 23
                 new_freq = int(freq_match.group()) if freq_match else 0
@@ -1410,13 +1412,13 @@ def main(registry_path: str | None = None) -> None:
                 except ValueError as ve:  # state-machine regression OR input validation
                     print(
                         f"[learning-aggregator] learning_log PG skip "
-                        f"(validation): {signature[:80]} | {ve}",
+                        f"(validation): {log_signature[:80]} | {ve}",
                         file=sys.stderr,
                     )
                 except Exception as exc:  # noqa: BLE001 — defensive
                     print(
                         f"[learning-aggregator] learning_log PG skip "
-                        f"({type(exc).__name__}): {signature[:80]} | {exc}",
+                        f"({type(exc).__name__}): {log_signature[:80]} | {exc}",
                         file=sys.stderr,
                     )
             print(

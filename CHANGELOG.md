@@ -322,6 +322,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An agent name read from the database can no longer start a forged line in the
+  nightly aggregator log: the unregistered-agent and `learning_log PG skip`
+  lines print it as one bounded token, as the `keyed floors:` line does.
 - The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
   work in a second shell that could not find the database helper, so the local
   index was updated and nothing reached the database. The lock helper now

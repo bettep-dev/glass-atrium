@@ -1405,18 +1405,35 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
         self.assertNotIn("WARN", line)
         self.assertNotIn("-session-", line)
 
-    def test_an_agent_name_cannot_break_the_line(self) -> None:
-        self._put_roster((_PYTHON,))
+    def test_an_agent_name_cannot_start_a_second_log_line(self) -> None:
         forged = "evil\n[learning-aggregator] WARN: forged"
-        self.log.put_row(f"{_BUDGET_CORE}|{forged}", "identified")
-        stderr = self._run(window=[])
-        self.assertIn(
-            "evil?[learning-aggregator]?WARN:?forged budget_overage ", self._get_floor_line(stderr)
-        )
-        self.assertEqual(
-            [line for line in stderr.splitlines() if line.startswith("[learning-aggregator] WARN")],
-            [],
-        )
+        token = "evil?[learning-aggregator]?WARN:?forged"
+        signature = f"{_BUDGET_CORE}|{forged}"
+        passing = {(forged, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS}
+        rows = [
+            ("failing floor", {}, True, None, f"{token} budget_overage "),
+            ("passing floor at the intake gate", passing, True, None,
+             f"pattern skip (unregistered agent '{token}')"),
+            ("upsert refused as invalid", passing, False, ValueError("refused"),
+             f"learning_log PG skip (validation): {_BUDGET_CORE}|{token} | "),
+            ("upsert failed", passing, False, RuntimeError("lost"),
+             f"learning_log PG skip (RuntimeError): {_BUDGET_CORE}|{token} | "),
+        ]
+        for name, floors, is_registry_readable, upsert_error, expected in rows:
+            with self.subTest(name):
+                self.log = _FakeLearningLog()
+                self.log.put_row(signature, "identified")
+                if upsert_error is not None:
+                    self.log.upsert = mock.Mock(side_effect=upsert_error)
+                self._put_roster((_PYTHON,))
+                if not is_registry_readable:
+                    self.registry.unlink()
+                stderr = self._run(window=[], floors=floors)
+                self.assertIn(expected, stderr)
+                self.assertEqual(
+                    [ln for ln in stderr.splitlines() if ln.startswith("[learning-aggregator] WARN")],
+                    [],
+                )
 
     def test_a_run_with_no_keyed_family_says_so(self) -> None:
         self.registry.unlink()
