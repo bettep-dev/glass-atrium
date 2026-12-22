@@ -839,7 +839,7 @@ agent('glass-atrium-dev-node',{goal:'scattered impl 2'})"
 # (i) a regex literal /\/\//g whose inner // is no line comment: read as one it would blank the rest of
 # the line (the reviewer + dev parallel spawn) → block-norev. With regex awareness the whole line
 # survives → the reviewer spawn is seen → PASS.
-@test "regex(#29 i): /\\/\\//g before the reviewer spawn on the same line → PASS" {
+@test "regex: /\\/\\//g before the reviewer spawn on the same line → PASS" {
   run_hook "${DECL_TEAM}
 log('${SIZE_EST}')
 log('plan-ref: ${PLAN_REF}')
@@ -853,7 +853,7 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
 # would pair with the real multi-line template's backticks and engulf the declaration block →
 # block-nodecl. With regex awareness the backtick is regex content, the real template pairs
 # correctly, and the declaration is extracted → PASS.
-@test "regex(#29 ii): backtick char-class regex + multi-line template before the declaration → PASS" {
+@test "regex: backtick char-class regex + multi-line template before the declaration → PASS" {
   run_hook "const RE = /[\`]/
 const tpl = \`line1
 line2\`
@@ -920,7 +920,8 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
 # =====================================================================================================
 # SECTION K — BLOCK_ENTRY (entry-miss). Under the declaration contract the entry-miss channel fires
 #   ONLY on a would-be-PASS DEV workflow (valid declaration + reviewer + consistent) that lacks a
-#   plan-ref AND an [ENTRY-CLASS] token — an ENTRY_ADVISORY at a non-BLOCK verdict.
+#   plan-ref AND an [ENTRY-CLASS] token — an ENTRY_ADVISORY at a non-BLOCK verdict. Which texts are
+#   a plan-ref: plan-reference-parity.bats.
 # =====================================================================================================
 
 @test "entry: valid declaration + verify pair, NO plan-ref NO token → BLOCK_ENTRY (entry-miss)" {
@@ -978,32 +979,6 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
       [[ "${output}" == *"${want_phrase}"* ]] || { echo "${name}: expected ${want_phrase} -- ${output}"; return 1; }
     fi
   done
-}
-
-# #28 word-boundary (has_plan_ref; every shape: plan-reference-parity.bats): an incidental
-# 'workplan-2026' token is NOT a plan-ref, so a
-# would-be-PASS DEV workflow whose ONLY entry signal is 'workplan-2026' still lands on BLOCK_ENTRY.
-@test "entry(#28): 'workplan-2026' does NOT satisfy plan-ref → BLOCK_ENTRY" {
-  run_hook "${DECL_TEAM}
-log('${SIZE_EST}')
-log('advance the workplan-2026 milestone note')
-parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
-agent('glass-atrium-dev-nestjs',{goal:'implement'})"
-  assert_outcome warn || return 1
-  [[ "${output}" =~ "entry-miss" ]] || return 1
-  assert_trace block-entry || return 1
-}
-
-# #28 companion: a REAL 'plan-6569' slug still satisfies the plan-ref entry signal → PASS.
-@test "entry(#28): real 'plan-6569' slug satisfies plan-ref → PASS" {
-  run_hook "${DECL_TEAM}
-log('${SIZE_EST}')
-log('implement per plan-6569')
-parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
-agent('glass-atrium-dev-nestjs',{goal:'implement'})"
-  assert_outcome pass || return 1
-  [[ ! "${output}" =~ "entry-miss" ]] || return 1
-  assert_trace pass || return 1
 }
 
 # BLOCK_NODECL carries the entry addendum: a DEV workflow with NO declaration AND no entry signal

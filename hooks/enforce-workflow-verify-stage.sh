@@ -312,11 +312,12 @@
 #
 # FIRING INSTRUMENTATION (passive probe): on EVERY invocation reaching the Workflow decision point, a
 # one-line trace is appended to ${HOME}/.glass-atrium/data/workflow-gate-fired.log (timestamp · tool_name ·
-# verdict · script-length · advisory · dev · impl_slots). Trace verdict tags: pass · pass-noscript · unevaluated · block-nodecl · block-grammar ·
-# block-norev · block-noverifydev · block-declspawn · block-undecl · block-computed · block-order ·
-# block-upstream · block-docroute · block-entry · block-sizeest — each block-* tag names a tripped
-# check whose warning printed while the Workflow still ran; the names stay because
-# hooks/compliance_telemetry.py reads the block-* prefix as the trip verdict. python3-absent / helper-error
+# verdict · script-length · advisory · dev · impl_slots). Trace verdict tags: pass · pass-noscript ·
+# unevaluated · block-nodecl · block-grammar · block-norev · block-noverifydev · block-declspawn ·
+# block-undecl · block-computed · block-order · block-upstream · block-docroute · block-entry ·
+# block-sizeest — each block-* tag names a tripped check whose warning printed while the Workflow
+# still ran; the names stay because hooks/compliance_telemetry.py reads the block-* prefix as the
+# trip verdict. python3-absent / helper-error
 # fallbacks emit `unevaluated` (TRACE_UNEVALUATED), and the compliance rate leaves such a row out. How to
 # check: `cat ~/.glass-atrium/data/workflow-gate-fired.log`. The trace is fail-SAFE
 # (a logging error NEVER changes the verdict/exit code — the verdict is decided first).
@@ -1334,15 +1335,13 @@ def arm_time_limit(raw):
     except (AttributeError, OSError, ValueError):
         pass
 
-# --- retained: plan-ref / attestation literals (entry + size + docroute) ---
+# --- plan-ref / attestation literals (entry + size + docroute) ---
 # The plan-reference shapes, as enforce-verification-gate.sh → references_plan greps them
-# (hooks/test/plan-reference-parity.bats holds the two to one table):
-#   clauded-docs/[0-9]+ | [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
-#   | (^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$) | (^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)
-# grep decides that in one pass. A backtracking matcher does not: on a long run of path characters
-# the two .html shapes retry from every position, so the time grows with the square of the run.
-# has_plan_ref decides the same language in one pass: the three id shapes by a pattern with no
-# open-ended retry, the two .html shapes run by run.
+# (hooks/test/plan-reference-parity.bats holds the two to one table): the id shapes of PLAN_ID_RE, and
+#   [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
+# grep decides these two in one pass. A backtracking matcher retries them from every position of a
+# long run of path characters, so its time grows with the square of the run: has_plan_ref reads them
+# run by run instead.
 PLAN_ID_RE = re.compile(
     r"clauded-docs/[0-9]+"
     r"|(^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$)"
@@ -1879,11 +1878,13 @@ def resilience_advisory_needed(stripped):
     # prints a stderr nudge). Returns True when at least ONE UNHANDLED schema-mode agent-call site
     # remains in ANY workflow (DEV or non-DEV): a schema-mode agent() that does not emit throws in a
     # researcher or reporter fan-out as it does in a DEV one, so every schema-mode workflow is in
-    # scope. FAIL-OPEN: no schema site OR any parse uncertainty returns False (silent). A site is schema-mode per the SHARED site test
-    # (_schema_site_in_span) applied to its raw call arguments — the pinned string-mention eagerness is
-    # kept, and the key-position absent value (schema: undefined | null | void <x>) is excluded here as
-    # it already is script-wide, so the two never co-emit at opposite polarity on one fixture.
-    # A site is HANDLED when [a] a .catch member is chained onto its call, [b] it sits inside a try block, [c] it sits inside a robustAgent-style wrapper body, or
+    # scope. FAIL-OPEN: no schema site OR any parse uncertainty returns False (silent).
+    # A site is schema-mode per the SHARED site test (_schema_site_in_span) applied to its raw
+    # call arguments — the pinned string-mention eagerness is kept, and the key-position absent value
+    # (schema: undefined | null | void <x>) is excluded here as it already is script-wide, so the two
+    # never co-emit at opposite polarity on one fixture.
+    # A site is HANDLED when [a] a .catch member is chained onto its call, [b] it sits inside a try
+    # block, [c] it sits inside a robustAgent-style wrapper body, or
     # [d] it sits inside a CUSTOM-named wrapper whose OWN invocation is .catch-chained at the join (the
     # qa-named false-positive guard: a bare agent({schema}) inside such a wrapper is already handled at
     # the wrapper call site, so it must NOT be flagged). A spawn routed THROUGH the wrapper [callee

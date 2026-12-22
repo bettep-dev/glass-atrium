@@ -11,7 +11,7 @@
 HOOK_SH="${BATS_TEST_DIRNAME}/../validate-edit-syntax.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
-# run_with_deadline: stock macOS ships no timeout binary, so the rows that must not wait use the hooks' own.
+# run_with_deadline: stock macOS ships no timeout binary, so run_hook is bounded by the hooks' own.
 # shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
 source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
 
@@ -37,10 +37,10 @@ edit_input() {
     '{tool_name:"Edit",tool_input:{file_path:$fp,old_string:$o,new_string:$n}}'
 }
 
-# Run the hook. Args: $1=input JSON; $2..=extra env assignments.
+# Run the hook, ended after 20 seconds with status 124. Args: $1=input JSON; $2..=extra env assignments.
 run_hook() {
   printf '%s' "$1" >"${SANDBOX}/input.json"
-  run env "${@:2}" bash "${HOOK_SH}" <"${SANDBOX}/input.json"
+  run run_with_deadline 20 env "${@:2}" bash "${HOOK_SH}" <"${SANDBOX}/input.json"
 }
 
 @test "invalid shell Write advises by default and does not block (exit 0)" {
@@ -137,8 +137,7 @@ export const name = basename("/a/b");')"
 @test "an Edit on a pipe returns at once and passes" {
   # A pipe with no writer: a plain open would wait for one until the host's hook timeout.
   mkfifo "${SANDBOX}/pipe.sh"
-  printf '%s' "$(edit_input "${SANDBOX}/pipe.sh" 'a' 'if true')" >"${SANDBOX}/input.json"
-  run run_with_deadline 20 bash "${HOOK_SH}" <"${SANDBOX}/input.json"
+  run_hook "$(edit_input "${SANDBOX}/pipe.sh" 'a' 'if true')"
   [[ "${status}" -eq 0 ]] || { echo "status ${status} (124 = it waited): ${output}"; return 1; }
   [[ "${output}" != *"SYNTAX advisory"* ]]
 }
@@ -146,8 +145,7 @@ export const name = basename("/a/b");')"
 @test "an Edit on a link to a device that never ends returns at once and passes" {
   [[ -c /dev/zero ]] || skip "/dev/zero not present"
   ln -s /dev/zero "${SANDBOX}/endless.sh"
-  printf '%s' "$(edit_input "${SANDBOX}/endless.sh" 'a' 'if true')" >"${SANDBOX}/input.json"
-  run run_with_deadline 20 bash "${HOOK_SH}" <"${SANDBOX}/input.json"
+  run_hook "$(edit_input "${SANDBOX}/endless.sh" 'a' 'if true')"
   [[ "${status}" -eq 0 ]] || { echo "status ${status} (124 = it kept reading): ${output}"; return 1; }
   [[ "${output}" != *"SYNTAX advisory"* ]]
 }
@@ -194,8 +192,7 @@ open(sys.argv[1], "wb").write(head + body + tail)
   for row in "${rows[@]}"; do
     IFS='|' read -r name unit shown <<<"${row}"
     word="$(printf "${unit}%.0s" $(seq 1 5000))"
-    printf '%s' "$(write_input "${SANDBOX}/x.sh" "for x in a; do echo; done ${word}")" >"${SANDBOX}/input.json"
-    run run_with_deadline 20 bash "${HOOK_SH}" <"${SANDBOX}/input.json"
+    run_hook "$(write_input "${SANDBOX}/x.sh" "for x in a; do echo; done ${word}")"
     [[ "${status}" -eq 0 ]] || { echo "${name}: status ${status} (124 = still running): ${output:0:300}"; return 1; }
     note="$(printf '%s\n' "${output}" | grep -m1 '^\[edit-syntax\] SYNTAX advisory')" || { echo "${name}: ${output:0:300}"; return 1; }
     [[ "${note}" == *"the checker's first line: \""*"$(printf "${shown}%.0s" $(seq 1 20))...(cut)\". Non-blocking." ]] || { echo "${name}: ${note:0:400}"; return 1; }
