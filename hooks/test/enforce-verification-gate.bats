@@ -280,10 +280,9 @@ mint_bad_sink() {
 }
 
 # (a') SYNCED-ROSTER MEMBERSHIP PROBE — a real synced DEV member (dev-swift) is gated; a
-# non-member (intel-reporter) is not. Proves the gate keys on DEV_SET membership: dev-swift is the
-# agent whose DEV_SET absence originally motivated the gate-roster auto-sync (agent_lifecycle
-# add/delete + `sync-gate-roster`). This case fails RED if dev-swift is ever dropped from DEV_SET,
-# confirming the gate actually reads the synced list rather than a stale hand-edited copy.
+# non-member (intel-reporter) is not. Proves the gate keys on DEV_SET membership, which the
+# gate-roster auto-sync keeps (agent_lifecycle add/delete + `sync-gate-roster`): this case fails RED
+# if dev-swift is ever dropped from DEV_SET, confirming the gate actually reads the synced list rather than a stale hand-edited copy.
 
 @test "synced member dev-swift, no plan-ref, no token (SIZE-EST present) → entry-miss WARNING (exit 0)" {
   run_hook "glass-atrium-dev-swift" "implement the SwiftUI settings flow across modules [SIZE-EST] bundles=2 tool_uses~=22 — swiftui settings flow"

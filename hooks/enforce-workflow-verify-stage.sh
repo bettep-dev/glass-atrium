@@ -11,10 +11,9 @@
 # [ENTRY-CLASS] / [SIZE-EST] / [DOC-ROUTE] / plan-ref tokens): a DEV-spawning workflow MUST carry an
 # [AGENT-COMPOSITION] declaration block; the gate consistency-checks that declaration against the
 # code. Truthfulness of the declaration is NOT mechanically verifiable — identical honor-system
-# trust model as the sibling attestation tokens. This REPLACES the prior shape-inference machinery
-# (co-location window / parallel-group pairing / pipeline stage-adjacency): role information (which
-# dev is the verify partner vs the gated implementation dev) does NOT exist in the code, so any
-# inference was a guess. The author declares; the hook checks presence + consistency.
+# trust model as the sibling attestation tokens. Roles are not inferred from the code's layout: which
+# dev is the verify partner and which the gated implementation dev does NOT stand in the code, so any
+# inference is a guess. The author declares; the hook checks presence + consistency.
 #
 # SIMPLE-TASK ENTRY: a DEV workflow carrying [ENTRY-CLASS] simple-task and NO plan-reference owes no
 # other attestation token — the helper marks it ENTRY_SIMPLE, every [AGENT-COMPOSITION] / [SIZE-EST]
@@ -293,11 +292,9 @@
 # KNOWN LIMITATION / ACCEPTED FALSE-NEGATIVE (reported honestly): a fully-COMPUTED spawn whose
 # agentType resolves only at runtime (e.g. agent('x', {agentType: chosen})) with ZERO dev-* literals
 # ANYWHERE is invisible to Tier A, so the script reads as non-DEV → Stage-2 EXEMPT → PASS. This is a
-# PRE-EXISTING blind spot (Tier-A-blind by construction), retained UNCHANGED by the declaration
-# contract and accepted as a fail-open false-negative (a missed bypass beats a false BLOCK of a
-# legitimate workflow); pinned by the F7 accepted-FN bats fixture. The prior "co-located DEV cannot be
-# proven a verifier" false-negative is GONE — roles are DECLARED now, not inferred from layout.
-# DEV-verdict correctness itself stays the orchestrator honor-system authoring obligation.
+# blind spot by construction (Tier A), accepted as a fail-open false-negative (a missed bypass beats
+# a false BLOCK of a legitimate workflow); pinned by the F7 accepted-FN bats fixture. DEV-verdict
+# correctness itself stays the orchestrator honor-system authoring obligation.
 #
 # STRICTNESS-SWITCH BOUNDARY: fail-open protects an honest author from HOOK/ENVIRONMENT uncertainty
 # (tooling absent, undecodable envelope, parser crash) — those stay PASS. A well-formed sentinel pair
@@ -321,7 +318,8 @@
 # check whose warning printed while the Workflow still ran; the names stay because
 # hooks/compliance_telemetry.py reads the block-* prefix as the trip verdict. python3-absent / helper-error
 # fallbacks emit `unevaluated` (TRACE_UNEVALUATED), and the compliance rate leaves such a row out. How to
-# check: `cat ~/.glass-atrium/data/workflow-gate-fired.log`. The trace is fail-SAFE (a logging error NEVER changes the verdict/exit code — the verdict is decided first).
+# check: `cat ~/.glass-atrium/data/workflow-gate-fired.log`. The trace is fail-SAFE
+# (a logging error NEVER changes the verdict/exit code — the verdict is decided first).
 #
 # ADVISORY FIELD (presence-only, positioned after the original four fields — append-only, backward
 # compatible): `advisory=` records WHICH advisories fired on that invocation and, for the two
@@ -330,9 +328,8 @@
 # `:per-site-gap` or `:schema-absent`); the revision-cycle nudge records as `advisory=first-link`,
 # the close-token nudge as `advisory=close-token` and the stage nudge as `advisory=implementing`,
 # all unsuffixed (each carries one decision); several tags join with a comma; none fired →
-# `advisory=none`. This exists so a false-positive count across a rolling firing-log window is
-# MEASURABLE at all — before it, the record carried no advisory signal of any kind and no window
-# could be constructed. It records only that a firing happened, NEVER whether it was correct:
+# `advisory=none`. This is what makes a false-positive count across a rolling firing-log
+# window MEASURABLE. It records only that a firing happened, NEVER whether it was correct:
 # adjudication stays human, and this field touches no verdict or exit code. The field is APPENDED
 # after those four so a reader keyed on the existing positions is unaffected
 # (hooks/compliance_telemetry.py parse_gate_log splits on TAB and reads `verdict=` by key).
@@ -1342,9 +1339,9 @@ def arm_time_limit(raw):
 #   clauded-docs/[0-9]+ | [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
 #   | (^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$) | (^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)
 # grep decides that in one pass. A backtracking matcher does not: on a long run of path characters
-# the two .html shapes retry from every position, so the time grows with the square of the run (a
-# 200 KB run took over a minute). has_plan_ref decides the same language in one pass: the three id
-# shapes by a pattern with no open-ended retry, the two .html shapes run by run.
+# the two .html shapes retry from every position, so the time grows with the square of the run.
+# has_plan_ref decides the same language in one pass: the three id shapes by a pattern with no
+# open-ended retry, the two .html shapes run by run.
 PLAN_ID_RE = re.compile(
     r"clauded-docs/[0-9]+"
     r"|(^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$)"
@@ -1401,7 +1398,7 @@ LOCAL_TARGET_RE = re.compile(
 # One more local-target shape, any local path that ends in a page suffix:
 #   LOCAL_PATH_SHAPE + \.(?:html|markdown)\b   (case ignored, as above)
 # Every other shape above starts at a word and looks a bounded distance ahead. This one starts at
-# any slash, so as a pattern it retried from each slash of a long path run and took the square of
+# any slash, so a pattern here would retry from each slash of a long path run and take the square of
 # the run. has_local_page_path decides it run by run: the last suffix that ends at a word boundary,
 # and a path start somewhere before it in the same run.
 PAGE_SUFFIXES = (".html", ".markdown")
@@ -1879,14 +1876,13 @@ def match_close(struct, open_idx, opench, closech):
 def resilience_advisory_needed(stripped):
     # ADVISORY-ONLY per-site schema-spawn resilience scan (never alters the verdict; the caller only
     # prints a stderr nudge). Returns True when at least ONE UNHANDLED schema-mode agent-call site
-    # remains in ANY workflow (DEV or non-DEV). The DEV gate is GONE (#widen): the crashed runs were
-    # non-DEV researcher/reporter fan-outs, so a schema-mode agent() throws-on-non-emit crash is not a
-    # DEV-only failure mode — every schema-mode workflow is in scope. FAIL-OPEN: no schema site OR any
-    # parse uncertainty returns False (silent). A site is schema-mode per the SHARED site test
+    # remains in ANY workflow (DEV or non-DEV): a schema-mode agent() that does not emit throws in a
+    # researcher or reporter fan-out as it does in a DEV one, so every schema-mode workflow is in
+    # scope. FAIL-OPEN: no schema site OR any parse uncertainty returns False (silent). A site is schema-mode per the SHARED site test
     # (_schema_site_in_span) applied to its raw call arguments — the pinned string-mention eagerness is
     # kept, and the key-position absent value (schema: undefined | null | void <x>) is excluded here as
-    # it already is script-wide, so the two can no longer co-emit at opposite polarity on one fixture. A site is HANDLED when [a] a .catch member is chained onto its
-    # call, [b] it sits inside a try block, [c] it sits inside a robustAgent-style wrapper body, or
+    # it already is script-wide, so the two never co-emit at opposite polarity on one fixture.
+    # A site is HANDLED when [a] a .catch member is chained onto its call, [b] it sits inside a try block, [c] it sits inside a robustAgent-style wrapper body, or
     # [d] it sits inside a CUSTOM-named wrapper whose OWN invocation is .catch-chained at the join (the
     # qa-named false-positive guard: a bare agent({schema}) inside such a wrapper is already handled at
     # the wrapper call site, so it must NOT be flagged). A spawn routed THROUGH the wrapper [callee

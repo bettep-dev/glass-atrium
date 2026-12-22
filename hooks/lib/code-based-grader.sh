@@ -286,10 +286,9 @@ _cbg_normalize_path() {
 # matches its ABSOLUTE write-history entry (never a false contradiction). The directory leg is this
 # function's own: a files_changed entry may name a directory (`src/components/`), and a write under
 # it is a write of that claim — a style_ref never is one, since a directory cannot be Read.
-# Both legs compare whole components, so a name is never matched by a part of another name — the
-# former rule (substring containment either way, or equal basenames) also accepted a write of
-# another file that shared letters or a file name with the claim. $1 is already ~-expanded and
-# glob-free (the caller filters globs), so the quoted patterns match literally. Bash 3.2 safe.
+# Both legs compare whole components, so a name is never matched by a part of another name: a write
+# of another file that shares letters or a file name with the claim does not count. $1 is already
+# ~-expanded and glob-free (the caller filters globs), so the quoted patterns match literally. Bash 3.2 safe.
 # hooks/test/path-match-parity.bats holds the two implementations to one table.
 _cbg_path_matches_writes() {
   local claimed writes="${2:-}" wp
