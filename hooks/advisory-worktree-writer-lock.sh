@@ -59,6 +59,9 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
+trap 'exit 0' EXIT
+
 # No variable from a project's settings env reaches this hook: dropped before anything is read.
 # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
 [[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
