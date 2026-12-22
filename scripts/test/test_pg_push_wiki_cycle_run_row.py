@@ -27,7 +27,6 @@ from __future__ import annotations
 import importlib.util
 import itertools
 import json
-import os
 import re
 import sqlite3
 import subprocess
@@ -61,43 +60,22 @@ _EXIT_CALLER_CONTRACT = 6
 # Mildest first. Stated here independently of the helper and pinned against it, so a reordering
 # in one place goes red instead of silently agreeing with itself.
 _SEVERITY = ("ok", "partial", "quota_exceeded", "error")
-_COLUMNS = (
-    *("run_date", "daemon_name", "started_at", "ended_at", "status", "notes"),
-    *("deadlinks_count", "dedup_count", "compiled_count", "compiled_total", "compile_ms"),
-)
 
 
 def _make_db(root: Path) -> Path:
     db_path = root / "daemon_runs.sqlite"
-    with closing(sqlite3.connect(db_path)) as db:
-        db.execute(
-            "CREATE TABLE daemon_runs (%s, UNIQUE (run_date, daemon_name))"
-            % ", ".join("%s TEXT" % column for column in _COLUMNS)
-        )
-        db.commit()
+    stub.create_daemon_runs_table(db_path)
     return db_path
 
 
 @pytest.fixture
 def pg_shim(tmp_path: Path) -> dict[str, str]:
     """PYTHONPATH-prepended psycopg stand-in plus the sqlite file it writes to."""
-    stub.create_psycopg_package(tmp_path)
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(tmp_path), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(tmp_path)]
-    )
-    env[stub.SQLITE_PATH_ENV] = str(_make_db(tmp_path))
-    return env
-
-
-def _read_rows(db_path: str | Path) -> list[dict]:
-    with closing(sqlite3.connect(db_path)) as db:
-        rows = db.execute("SELECT %s FROM daemon_runs" % ", ".join(_COLUMNS)).fetchall()
-    return [dict(zip(_COLUMNS, row, strict=True)) for row in rows]
+    return stub.create_subprocess_env(tmp_path, _make_db(tmp_path))
 
 
 def _read_row(env: dict[str, str]) -> dict:
-    (row,) = _read_rows(env[stub.SQLITE_PATH_ENV])
+    (row,) = stub.read_daemon_runs(env[stub.SQLITE_PATH_ENV])
     return row
 
 
@@ -327,7 +305,7 @@ def test_the_merge_keeps_the_worse_status_for_every_pair(tmp_path: Path):
             helper.merge_daemon_run(**_merge_args(incoming))
 
         worse = max(stored, incoming, key=_SEVERITY.index)
-        assert _read_rows(db_path)[0]["status"] == worse, (stored, incoming)
+        assert stub.read_daemon_runs(db_path)[0]["status"] == worse, (stored, incoming)
 
 
 def test_the_merge_keeps_a_stored_status_outside_the_order(tmp_path: Path):
@@ -337,7 +315,7 @@ def test_the_merge_keeps_a_stored_status_outside_the_order(tmp_path: Path):
     with stub.load_helper(db_path) as helper:
         helper.merge_daemon_run(**_merge_args("error"))
 
-    assert _read_rows(db_path)[0]["status"] == "stale"
+    assert stub.read_daemon_runs(db_path)[0]["status"] == "stale"
 
 
 def test_the_merge_takes_an_earlier_start_and_keeps_an_earlier_stored_one(tmp_path: Path):
@@ -351,7 +329,7 @@ def test_the_merge_takes_an_earlier_start_and_keeps_an_earlier_stored_one(tmp_pa
         with stub.load_helper(db_path) as helper:
             helper.merge_daemon_run(**_merge_args("ok", started_at=incoming))
 
-        assert _read_rows(db_path)[0]["started_at"] == earlier, (stored, incoming)
+        assert stub.read_daemon_runs(db_path)[0]["started_at"] == earlier, (stored, incoming)
 
 
 def test_the_merge_refuses_a_status_outside_the_order(pg_shim: dict[str, str]):
