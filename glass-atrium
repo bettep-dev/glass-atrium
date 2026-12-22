@@ -965,6 +965,10 @@ Terminal commands:
                                --dry-run previews it · --purge-config also moves config.toml to the Trash
   glass-atrium remote <sub>    monitor access from registered devices on a trusted Wi-Fi:
                                on · off · list · revoke <id> · revoke-all · trust · reissue
+  glass-atrium queue-answer on <deny | deny-and-allow> | port | off | final-off
+                               macOS: answer a waiting permission prompt from the Queue page. on, port (follow
+                               the monitor's changed port) and final-off ask for the administrator password;
+                               off needs none, but a copy made before it can undo it, unlike final-off
   glass-atrium reload-launchd  re-render the launchd jobs and reload them (refused while an update runs)
   glass-atrium daemons [list | on <name> | off <name>]
                                show each launchd job's switch and loaded state, or switch off/on one of
@@ -1013,6 +1017,16 @@ main() {
     local remote_rc=0
     ga_remote_main "$@" || remote_rc=$?
     exit "${remote_rc}"
+  fi
+
+  # `queue-answer <act> [level]` takes its own argv too; loaded here alone, no other command needs the reader it brings
+  if [[ $# -gt 0 && "$1" == "queue-answer" ]]; then
+    shift
+    local answer_rc=0
+    # shellcheck source=lib/ga-queue-answer.sh
+    source "${GA_DIR}/lib/ga-queue-answer.sh" || exit 1
+    ga_queue_answer_main "$@" || answer_rc=$?
+    exit "${answer_rc}"
   fi
 
   # `daemons [list|on|off] <name>` takes its own argv too; `exit` the rc for the same reason as `remote`
