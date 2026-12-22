@@ -205,6 +205,7 @@ def _append_diag_log(line):
 tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
 transcript_tail = _load_library(
     'transcript_tail', tail_lib_path, 'transcript reader', 'own transcript unread')
+owner_lib_path = os.environ.get('SPAWN_TYPE_LIB', '')
 
 def clamp(s, n):
     s = (s or '').strip()
@@ -509,7 +510,6 @@ else:
         # value is used only when the registry lists it, so one unregistered name is never
         # rewritten into another. An absent/unreadable/malformed registry checks nothing
         # (fail-OPEN): the envelope type stands, and a registry outage never drops a row.
-        owner_lib_path = os.environ.get('SPAWN_TYPE_LIB', '')
         owner = _load_library(
             'spawn_type', owner_lib_path, 'spawn type owner', 'envelope type kept')
         if owner is None:
@@ -1436,7 +1436,7 @@ def _get_open_stop_verdict(payload_d):
     if hook_event != 'SubagentStop' or not _envelope_text('agent_id'):
         return ''
     owner = _load_library(
-        'spawn_type', os.environ.get('SPAWN_TYPE_LIB', ''), 'spawn type owner', 'no open-stop verdict')
+        'spawn_type', owner_lib_path, 'spawn type owner', 'no open-stop verdict')
     try:
         if owner is None or not owner.is_teammate(
                 _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id')):
