@@ -43,6 +43,8 @@ export interface PromptReportInput extends PromptNotice {
   readonly target?: string | undefined;
 }
 
+type PromptIdentity = Pick<PromptReportInput, "sessionId" | "promptId" | "agent">;
+
 /** One call the prompt asks about; `target` null with `isWithheld` false → the tool shows its name alone. */
 export interface PromptCall {
   readonly id: string;
@@ -81,9 +83,6 @@ export class PermissionPromptRepository {
    * @throws QueueRequestError 400 `prompt_report_identity` · 429 `prompt_report_cap`; neither carries report text
    */
   async open(input: PromptReportInput, targetDeps: TargetDeps): Promise<OpenedPrompt> {
-    assertIdentity(input);
-    const previous = this.findByAgent(input.sessionId, input.agent?.id ?? null);
-    if (previous === null) this.assertCapacity(input.sessionId);
     const call: PromptCall = {
       id: randomUUID(),
       tool: getDisplayText(input.tool, PROMPT_LIMIT.NAME_LENGTH),
@@ -91,12 +90,10 @@ export class PermissionPromptRepository {
       isWithheld: hasShownTarget(input.tool),
       reportedAt: this.now(),
     };
-    const isSameTurn = previous !== null && previous.promptId === input.promptId;
-    if (previous !== null && !isSameTurn) this.reports.delete(previous.id);
-    const report = isSameTurn ? { ...previous, calls: [...previous.calls, call].slice(-PROMPT_LIMIT.AGENT_CALLS) } : buildReport(input, [call], call.reportedAt);
-    this.reports.set(report.id, report);
-    if (call.isWithheld) this.putTarget(report.id, call.id, await getShownTarget(input.tool, input.target, targetDeps));
-    return { id: report.id, replacedId: isSameTurn ? null : (previous?.id ?? null) };
+    const previous = this.findByAgent(input.sessionId, input.agent?.id ?? null);
+    const opened = previous?.promptId === input.promptId ? this.putCall(previous, call) : this.putReport(input, [call], call.reportedAt);
+    if (call.isWithheld) this.putTarget(opened.id, call.id, await getShownTarget(input.tool, input.target, targetDeps));
+    return opened;
   }
 
   /**
@@ -105,15 +102,8 @@ export class PermissionPromptRepository {
    * @throws QueueRequestError as `open` does
    */
   openNotice(notice: PromptNotice): OpenedPrompt | null {
-    const input = { ...notice, agent: null };
-    assertIdentity(input);
     if (this.findBySession(notice.sessionId).some((report) => report.promptId === notice.promptId)) return null;
-    const previous = this.findByAgent(notice.sessionId, null);
-    if (previous === null) this.assertCapacity(notice.sessionId);
-    else this.reports.delete(previous.id);
-    const report = buildReport(input, [], this.now());
-    this.reports.set(report.id, report);
-    return { id: report.id, replacedId: previous?.id ?? null };
+    return this.putReport({ ...notice, agent: null }, [], this.now());
   }
 
   /** Copies, in the order the agents began to wait. */
@@ -160,6 +150,24 @@ export class PermissionPromptRepository {
     return [...this.reports.values()].filter((report) => report.sessionId === sessionId);
   }
 
+  /** A new report in the place of the agent's earlier one; the checks come first → a refused report removes nothing. */
+  private putReport(input: PromptIdentity, calls: readonly PromptCall[], openedAt: Date): OpenedPrompt {
+    assertIdentity(input);
+    const { sessionId, promptId } = input;
+    const previous = this.findByAgent(sessionId, input.agent?.id ?? null);
+    if (previous === null) this.assertCapacity(sessionId);
+    else this.reports.delete(previous.id);
+    const agent = input.agent === null ? null : { id: input.agent.id, type: getDisplayText(input.agent.type, PROMPT_LIMIT.NAME_LENGTH) };
+    const id = randomUUID();
+    this.reports.set(id, { id, sessionId, agent, promptId, calls, openedAt });
+    return { id, replacedId: previous?.id ?? null };
+  }
+
+  private putCall(report: PromptReport, call: PromptCall): OpenedPrompt {
+    this.reports.set(report.id, { ...report, calls: [...report.calls, call].slice(-PROMPT_LIMIT.AGENT_CALLS) });
+    return { id: report.id, replacedId: null };
+  }
+
   private putTarget(reportId: string, callId: string, target: string | null): void {
     const report = this.reports.get(reportId);
     if (report === undefined || target === null) return;
@@ -188,14 +196,9 @@ export function getNewestAt(report: { readonly calls: ReadonlyArray<Pick<PromptC
   return report.calls.at(-1)?.reportedAt ?? report.openedAt;
 }
 
-function assertIdentity(input: PromptNotice & Pick<PromptReportInput, "agent">): void {
+function assertIdentity(input: PromptIdentity): void {
   const ids = [input.sessionId, input.promptId, ...(input.agent === null ? [] : [input.agent.id])];
   if (ids.some((id) => id === "" || id.length > PROMPT_LIMIT.NAME_LENGTH)) {
     throw new QueueRequestError(400, "prompt_report_identity", "a session, prompt or agent id is empty or past its length cap");
   }
-}
-
-function buildReport(input: PromptNotice & Pick<PromptReportInput, "agent">, calls: readonly PromptCall[], openedAt: Date): PromptReport {
-  const agent = input.agent === null ? null : { id: input.agent.id, type: getDisplayText(input.agent.type, PROMPT_LIMIT.NAME_LENGTH) };
-  return { id: randomUUID(), sessionId: input.sessionId, agent, promptId: input.promptId, calls, openedAt };
 }
