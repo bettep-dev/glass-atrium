@@ -373,9 +373,9 @@ IFS=$'\n\t'
 # fail-open ERR trap — a gate that errors MUST NOT block a legitimate workflow.
 trap 'printf "[enforce-workflow-verify-stage] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
-# bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
-# not for --lint: 0 there claims "no warning"
-[[ "${1:-}" == "--lint" ]] || trap 'exit 0' EXIT
+# bash 3.2 ends the shell on a library that does not parse, past any `||` and the ERR trap → hook mode exits 0
+# --lint exits 2: 0 there claims "no warning"
+trap '[[ "${1:-}" != "--lint" ]] || exit 2; exit 0' EXIT
 
 # No variable from a project's settings env reaches this hook: dropped before anything is read.
 # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
@@ -3364,6 +3364,7 @@ print_trailing_advisories() {
 #   trace line written). --lint --template : print the canonical author-attestation scaffold and exit 0.
 if [[ "${1:-}" == "--lint" ]]; then
   LINT_MODE=1
+  trap - EXIT # the lint's own 0 and 1 must reach its caller
   shift
   if [[ "${1:-}" == "--template" ]]; then
     print_lint_template
