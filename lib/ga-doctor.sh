@@ -2025,9 +2025,9 @@ _log_keyed_cycle_row() {
     log "  warn : no keyed pattern in ${empty} cycle report(s) in a row (${span}, patterns_processed 0 in each${tail}) — the loop had nothing to generate from. Two lines say why: the aggregator's 'keyed floors:' line names the floor rule that kept each keyed family from becoming a pattern, and the cycle log's 'A/A state' line (the A/A row above) says whether a pattern that passes could reach the generator"
     warns=1
   elif [[ -n "${keyed_day}" && "${empty}" -eq 0 ]]; then
-    log "  ok   : the cycle of ${keyed_day} processed ${keyed_count} keyed pattern(s)"
+    log "  ok   : the cycle of ${keyed_day} processed ${keyed_count} keyed pattern(s)${tail}"
   elif [[ -n "${keyed_day}" ]]; then
-    log "  ok   : a keyed pattern was last processed at the cycle of ${keyed_day} (${keyed_count} of them); ${empty} cycle report(s) since without one — the doctor warns at ${limit} in a row"
+    log "  ok   : a keyed pattern was last processed at the cycle of ${keyed_day} (${keyed_count} of them); ${empty} cycle report(s) since without one${tail} — the doctor warns at ${limit} in a row"
   elif [[ "${empty}" -eq 0 ]]; then
     log "  note : keyed-pattern check skipped — none of the ${skipped} cycle report(s) carries a readable patterns_processed count"
   else

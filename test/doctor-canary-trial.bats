@@ -529,6 +529,20 @@ cycle_reports() {
   assert_canary_term 1
 }
 
+@test "an ok row says how many unreadable reports it passed over to reach the keyed pattern" {
+  export NO_KEYED_PATTERN_WARN_CYCLES=3
+  cycle_reports 1 1 2
+  cycle_report "$(seeded_cycle_day 2)" '[1'
+  run_doctor_sandbox
+  assert_output_has "ok   : the cycle of 2026-10-01 processed 2 keyed pattern(s); 1 unreadable report(s) skipped" || return 1
+  assert_canary_term 0 || return 1
+
+  cycle_reports 3 3 0
+  run_doctor_sandbox
+  assert_output_has "ok   : a keyed pattern was last processed at the cycle of 2026-10-01 (2 of them); 1 cycle report(s) since without one; 1 unreadable report(s) skipped — the doctor warns at 3 in a row" || return 1
+  assert_canary_term 0
+}
+
 @test "the doctor's own count is 42 cycle reports in a row: 41 warn nothing, the 42nd warns" {
   cycle_reports 1 41 0
   run_doctor_sandbox
