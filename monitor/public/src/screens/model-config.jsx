@@ -27,8 +27,8 @@ const TOAST_DURATION_MS_MC = 2000;
 // as-is — the hardcoded mirror + bare alias (opus/sonnet/haiku) options removed (P7).
 // free-text escape hatch — lowercase alnum first + alnum/dot/hyphen/bracket ≤128 (PUT validation contract).
 const FREE_TEXT_MODEL_RE_MC = /^[a-z0-9][a-z0-9.\-[\]]{0,127}$/;
-// per-call budget = exactly a 2-decimal string — daemon_config.py passes it verbatim as --max-budget-usd,
-// and the JSON number 0.5 loses its trailing zero and breaks the CLI cap (mirrors the server BUDGET_VALUE_PATTERN).
+// Every USD knob (per-call caps, per-cycle ceiling) = exactly a 2-decimal string (mirrors the server BUDGET_VALUE_PATTERN).
+// Per-call cap passed verbatim as --max-budget-usd (daemon_config.py) → the JSON number 0.5 would lose its trailing zero and break the CLI cap.
 const BUDGET_RE_MC = /^\d+\.\d{2}$/;
 const BUDGET_MIN_USD_MC = 0.05;
 const BUDGET_MAX_USD_MC = 50.0;
@@ -39,15 +39,14 @@ const BUDGET_SEED_DEFAULT_MC = "10.00";
 // Tier-knob mirrors of the server SoT (model-config-consts EFFORT_LEVELS / OUTPUT_CAP_PATTERN) — keep in sync.
 const EFFORT_LEVELS_MC = ["low", "medium", "high", "xhigh", "max"];
 const OUTPUT_CAP_RE_MC = /^[1-9][0-9]{0,5}$/;
-// Per-cycle ceiling — the client's copy of the server rule (model-config-consts → validateCycleBudgetValue): 2 decimals,
+// Per-cycle ceiling — the client's copy of the server rule (model-config-consts → validateCycleBudgetValue): the BUDGET_RE_MC shape,
 // at most 4 integer digits once leading zeros are dropped, at least the minimum. The server is the authority;
 // test/model-config.client.unit.test.ts holds the two to the same verdict.
-const CYCLE_BUDGET_RE_MC = /^\d+\.\d{2}$/;
 const CYCLE_BUDGET_MAX_INTEGER_DIGITS_MC = 4;
 const CYCLE_BUDGET_MIN_USD_MC = 0.05;
 
 function isCycleBudgetValueMC(value) {
-	if (!CYCLE_BUDGET_RE_MC.test(value)) return false;
+	if (!BUDGET_RE_MC.test(value)) return false;
 	const integerDigits = value.split(".", 1)[0].replace(/^0+(?=\d)/, "");
 	return integerDigits.length <= CYCLE_BUDGET_MAX_INTEGER_DIGITS_MC && Number.parseFloat(value) >= CYCLE_BUDGET_MIN_USD_MC;
 }

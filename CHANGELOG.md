@@ -350,8 +350,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   longer fills and recorded the miss as a normal skip. It now runs the script
   beside it, and a sync that is missing, not executable, timed out or exited
   non-zero fails the cycle stage (`stage=cycle rc=4 FAILED` in the cycle log).
-- Every ⓘ button in the monitor shows its name as a tooltip. The button took
-  a tooltip only from a prop no caller set, so a pointer got none.
+- Every ⓘ button in the monitor shows its name as a tooltip. Only the one on
+  the Queue page's list did before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
 - A raw source the wiki compile's model declines leaves the backlog when the

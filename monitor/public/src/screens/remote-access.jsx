@@ -606,7 +606,7 @@ function DeviceChoiceRA({ isReturned, onAct }) {
 	}, [isReturned]);
 	return (
 		<Stack gap="label" className="items-start">
-			<h3 ref={questionRef} tabIndex={-1} className="ra-pane-title fs-title font-semibold text-ink">Which device are you connecting?</h3>
+			<h3 ref={questionRef} tabIndex={-1} className="fs-title font-semibold text-ink">Which device are you connecting?</h3>
 			<div className="flex flex-col gap-control">
 				{Object.entries(DEVICE_RA).map(([key, device]) => (
 					<button key={key} type="button" className="btn" onClick={() => onAct({ type: "choose", device: key })}>{device.name}</button>
@@ -691,7 +691,7 @@ function PaneRA({ device, setup, devices, progress, onAct, onDevicesRead }) {
 		<div className="ra-pane">
 			<Stack className="ra-pane-body">
 				<Stack gap="stack">
-					<h3 ref={titleRef} tabIndex={-1} className="ra-pane-title fs-title font-semibold text-ink">{step.title}</h3>
+					<h3 ref={titleRef} tabIndex={-1} className="fs-title font-semibold text-ink">{step.title}</h3>
 					<StepLineRA step={step} fileName={device.fileName} onAct={onAct} />
 				</Stack>
 				<StepValueRA step={step} device={device} setup={setup} devices={devices} address={values.address} trouble={trouble} onAct={onAct} onDevicesRead={onDevicesRead} />
@@ -706,7 +706,7 @@ function FinishedPaneRA({ label, titleRef, onAct }) {
 	return (
 		<div className="ra-pane">
 			<Stack gap="label" className="ra-pane-body items-start">
-				<h3 ref={titleRef} tabIndex={-1} className="ra-pane-title fs-title font-semibold text-ink"><span className="text-ok">{TONE_GLYPH.ok}</span> {`“${label}” is connected.`}</h3>
+				<h3 ref={titleRef} tabIndex={-1} className="fs-title font-semibold text-ink"><span className="text-ok">{TONE_GLYPH.ok}</span> {`“${label}” is connected.`}</h3>
 				<button type="button" className="btn" onClick={() => onAct({ type: "restart" })}>Connect another device</button>
 			</Stack>
 		</div>
