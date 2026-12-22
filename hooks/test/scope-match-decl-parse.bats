@@ -179,6 +179,13 @@ hooks/x.sh' \
     && assert_entries '[SCOPE] files=none' ''
 }
 
+# A path in out= is no declared file, so the words ahead of it stay words.
+@test "without separators, a path in another field does not turn a prose files= value into a list" {
+  assert_entries '[SCOPE] files=the file list of the plan deliverable=fix out=none, not docs/x.md' '' \
+    && assert_entries '[SCOPE] files=the file list of the plan OUT=docs/x.md, lib/y.sh' '' \
+    && assert_declared 'hooks/a.sh' '[SCOPE] files=hooks/a.sh deliverable=fix out=none, not docs/x.md'
+}
+
 @test "a value mixing prose words and real paths stays a list, and the paths are compared" {
   local lit='[SCOPE] files=the parser hooks/a.sh and its README.md · deliverable=fix · out=none'
   assert_declared 'hooks/a.sh' "${lit}" \

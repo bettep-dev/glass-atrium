@@ -124,7 +124,8 @@ scope_task_type_is_code() {
 # the whole list is refused, since comparing against its words accuses every authored file. An entry
 # is path-shaped when it holds a `/` or a `*`, or its last `.` is followed only by letters, digits,
 # `_` or `-` with at least one letter (`a.sh`, `.gitignore`; not `plan.`, not `3.2`). One such entry
-# keeps the WHOLE list, bare names beside it included (`Makefile, scripts/build.sh`). Cost, accepted:
+# keeps the WHOLE list, bare names beside it included (`Makefile, scripts/build.sh`). Only an entry
+# ahead of the first sibling field name counts: a path in `out=` is no declared file. Cost, accepted:
 # a list of bare extensionless names alone (`files=Makefile`) is refused too, and prose that holds a
 # slash or a dotted name still reads as a list.
 # Args: $1=[SCOPE] line. Prints the list (possibly empty), always returns 0.
@@ -179,15 +180,16 @@ scope_decl_files() {
         */* | *.*) ;;
         *) continue ;;
       esac
+    else
+      case "${entry}" in
+        */* | *'*'*) has_path=1 ;;
+        *.*)
+          ext="${entry##*.}"
+          [[ "${ext}" == *[A-Za-z]* && "${ext}" != *[!A-Za-z0-9_-]* ]] && has_path=1
+          ;;
+        *) ;;
+      esac
     fi
-    case "${entry}" in
-      */* | *'*'*) has_path=1 ;;
-      *.*)
-        ext="${entry##*.}"
-        [[ "${ext}" == *[A-Za-z]* && "${ext}" != *[!A-Za-z0-9_-]* ]] && has_path=1
-        ;;
-      *) ;;
-    esac
     kept="${kept}${entry}"$'\n'
   done <<<"${field// /$'\n'}"
   [[ "${has_path}" -eq 1 ]] || return 0
