@@ -99,7 +99,7 @@ delete_answer_settings_check() {
 
 # set_answer_settings_from <system uid> <account uid> <folder of the halves> <settings file> <folder>... —
 # the judgment on the paths it is given, with letter case counting whatever the caller's nocasematch says.
-# For set_permission_answer_settings and the suite alone.
+# For set_permission_answer_settings, the owner's command and the suites alone.
 set_answer_settings_from() {
   if shopt -q nocasematch; then
     shopt -u nocasematch

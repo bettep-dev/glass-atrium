@@ -341,7 +341,7 @@ _ga_queue_answer_is_final_wanted() {
 
 # Final off: level off and no digest in the system file, so no copy of a half matches anything
 _ga_queue_answer_lower() {
-  local level=off port keys check_digest="" check_date="" check_files=""
+  local level=off port keys
   if _ga_queue_answer_is_final; then
     printf 'The system file states no level that a copy could bring back: this off is final.\n'
     return "${off_status}"
