@@ -338,11 +338,62 @@ get_uploaded_assets() {
   [[ -f "${GA}/${workflow}" ]] || { echo "no ${workflow}"; return 1; }
   grep -qE '^ +tags: \["v\*"\]$' "${GA}/${workflow}" || { echo "${workflow} is not started by a v* tag"; return 1; }
   grep -qF 'attest-build-provenance' "${GA}/${workflow}" || { echo "${workflow} attests nothing"; return 1; }
-  commands="$(grep -cE '^gh attestation verify ' "${GA}/SECURITY.md")"
-  tied="$(grep -cxF "  --signer-workflow ${slug}/${workflow} --source-ref refs/tags/v<version>" "${GA}/SECURITY.md")"
+  commands="$(grep -cE '^ *gh attestation verify ' "${GA}/SECURITY.md")"
+  # shellcheck disable=SC2016  # the documented line carries the reader's own ${version}, unexpanded
+  tied="$(sed -e 's/^ *//' -e 's/ &&$//' "${GA}/SECURITY.md" \
+    | grep -cxF -- "--signer-workflow ${slug}/${workflow} --source-ref \"refs/tags/v"'${version}"')" || true
   [[ "${commands}" -ge 4 ]] || { echo "SECURITY.md shows ${commands} verify commands"; return 1; }
   [[ "${tied}" -eq "${commands}" ]] || { echo "${commands} verify commands, ${tied} of them name the workflow and the tag"; return 1; }
   # each command continues onto its flags line: none ends at the repository
-  ! grep -qE "^gh attestation verify .* --repo ${slug}\$" "${GA}/SECURITY.md" \
+  ! grep -qE "^ *gh attestation verify .* --repo ${slug}( &&)?\$" "${GA}/SECURITY.md" \
     || { echo "a verify command names the repository alone"; return 1; }
+}
+
+# Emits the body of the SECURITY.md code block that runs a downloaded install.sh.
+get_checked_install_block() {
+  awk '
+    /^```/ { if (in_block && body ~ /bash install\.sh/) printf "%s", body; in_block = !in_block; body = ""; next }
+    in_block { body = body $0 "\n" }
+  ' "${GA}/SECURITY.md"
+}
+
+# curl serves install.sh from the published tag's own address alone; gh verifies install.sh against
+# that tag alone, and GH_VERIFY_RC sets its verdict there.
+write_checked_install_stubs() {
+  cat >"${WORK}/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+for arg; do url="${arg}"; done
+[[ "${url}" == *"/releases/download/v${PUBLISHED:?}/install.sh" ]] || exit 22
+printf 'echo INSTALLER-RAN\n' >install.sh
+STUB
+  cat >"${WORK}/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+[[ "$1 $2 $3" == "attestation verify install.sh" && " $* " == *" --source-ref refs/tags/v${PUBLISHED:?} "* ]] || exit 1
+exit "${GH_VERIFY_RC:?}"
+STUB
+  chmod +x "${WORK}/bin/curl" "${WORK}/bin/gh"
+}
+
+@test "the documented checked install reaches the installer only through a passing verify of the same release" {
+  local block="${WORK}/block.sh" dir="${WORK}/download" published="9.8.7"
+  local row name version verify_rc want ran
+  get_checked_install_block >"${block}"
+  [[ -s "${block}" ]] || { echo "SECURITY.md: no code block runs a downloaded install.sh"; return 1; }
+  # an interactive shell skips a line it cannot parse and runs the next one
+  bash -n "${block}" || { echo "the block as printed does not parse"; return 1; }
+  write_checked_install_stubs
+  local -a table=(
+    "a passing verify|${published}|0|1"
+    "a failing verify|${published}|1|0"
+    "a version left as printed, beside an older install.sh||0|0"
+  )
+  mkdir -p "${dir}"
+  for row in "${table[@]}"; do
+    IFS='|' read -r name version verify_rc want <<<"${row}"
+    printf 'echo INSTALLER-RAN\n' >"${dir}/install.sh"
+    sed "s/^version=.*/version=${version:-$(sed -n 's/^version=//p' "${block}")}/" "${block}" >"${WORK}/pasted.sh"
+    ran="$(cd -- "${dir}" && PATH="${WORK}/bin:${PATH}" PUBLISHED="${published}" GH_VERIFY_RC="${verify_rc}" \
+      bash "${WORK}/pasted.sh" 2>&1 | grep -cx INSTALLER-RAN)" || true
+    [[ "${ran}" -eq "${want}" ]] || { echo "${name}: the installer ran ${ran} time(s), want ${want}"; return 1; }
+  done
 }
