@@ -126,6 +126,9 @@ const INPUT_ALWAYS_RULING = "SR-9";
 // session images on reports and decisions (SR-11): the attachments row appended, nine queue reasons re-signed
 const SESSION_IMAGES_RULING = "SR-11";
 const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
+// the permission-prompt hook's two rows appended after the attachments row, five reasons re-signed in place
+const PROMPT_ROWS_CID = "2026-12-22T1730_q933-s2d-security_c7d3";
+const SIGNED_PROMPT_LINES = ["POST /api/queue/permission-prompts agent", "POST /api/queue/permission-prompts/end agent"];
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
 const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
 // each removed row as the session-images sign-off covered it, at its 0-based place in that 123-row table
@@ -133,7 +136,7 @@ const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: Re
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9 and SR-11 sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11 and permission-prompt sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -243,6 +246,37 @@ const RESIGNED_CLAUSES = [
     signed:
       "a strip is required before any route sends them further. A session's text or PDF file is served only with the attachment disposition, whatever the download flag, text as text/plain; charset=utf-8 and a PDF as application/pdf; a text download keeps its label's allowed extension.",
   },
+  // what a permission-prompt report adds to the owner reads, the reply and the session's end
+  {
+    route: "GET /api/queue/owner/items",
+    replaced: "every image view marks whose upload it is, the owner's or the item's own session's",
+    signed:
+      "every image view marks whose upload it is, the owner's or the item's own session's; a permission-prompt report adds its stored facts: who waits (the main session, an agent's type or a teammate's own name with the last 8 characters of its id, or unknown), up to 8 calls with tool name, report time and, by tool, the shown part of the target (a command, file, address or question that passed the install's secret scanner whole, home paths cut, at most 300 characters), a withheld mark, a fixed line for a plan approval, or none of these, and whether and when the host last confirmed the wait; never withheld text, the report id or the host's prompt id; an unauthenticated claim of a local hook, for display only",
+  },
+  {
+    route: "GET /api/queue/owner/orders",
+    replaced: "every image view marks whose upload it is, the owner's or the item's own session's",
+    signed:
+      "every image view marks whose upload it is, the owner's or the item's own session's; in kind item, a closed permission-prompt report adds its stored facts: who waited (the main session, an agent's type or a teammate's own name with the last 8 characters of its id, or unknown), up to 8 calls with tool name, report time and, by tool, the shown part of the target (a command, file, address or question that passed the install's secret scanner whole, home paths cut, at most 300 characters), a withheld mark, a fixed line for a plan approval, or none of these, and when the host last confirmed the wait, never marked as confirmed now; never withheld text, the report id or the host's prompt id; an unauthenticated claim of a local hook, for display only",
+  },
+  {
+    route: "GET /api/queue/owner/items/:id",
+    replaced: "page only by a new sign-off that names the page call site",
+    signed:
+      "page only by a new sign-off that names the page call site; a permission-prompt report carries the same prompt facts as the owner list",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/reply",
+    replaced: "refused the same as a missing one and nothing is recorded or linked.",
+    signed:
+      "refused the same as a missing one and nothing is recorded or linked. a permission-prompt report is refused 409 not_replyable and nothing is written, so no reply can pass for an answer to the dialog",
+  },
+  {
+    route: "POST /api/queue/sessions/deregister",
+    replaced: "work function not opened",
+    signed:
+      "work function not opened; when the call ends the session, its permission-prompt reports leave the in-memory store and its open permission-prompt items are withdrawn; no prompt is allowed or denied",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
@@ -266,10 +300,12 @@ const AGENT_PIN_TABLE = { rowCount: 120, sha256: "38fd87db9eea6512dbedfc059638df
 const SIGNAL_REMOVAL_TABLE = { rowCount: 119, sha256: "a67d39760625054c89ca4100a4e50e016dc7794ddb5d9ecc97d28e27afc68719" };
 // the 122-row table the attachments row extends → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const SCAN_APPROVAL_TABLE = { rowCount: 122, sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd" };
-// the 123-row table of the session-images sign-off → its digest verifies over the live table with the two removed rows put back
+// the 123-row table of the session-images sign-off → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const SESSION_IMAGES_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda44593ab137ee3d64025eda6a57314d852bcbb509" };
+// the 121-row table the permission-prompt rows extend → its digest verifies over the live table's leading rows
+const UNCALLED_REMOVAL_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
+const SIGNED_TABLE = { rowCount: 123, sha256: "8dc95d1086a6edebe4f3871e8bf9341c906c77c15d790a89fcdaaeda9b83ea50" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -288,7 +324,7 @@ const RESIGNED_CLASS_CHANGES = [
   "POST /api/improvement/:id/reject page",
 ];
 
-/** The live table with the two removed rows put back at their places: the 123-row table the last sign-off before the removal covered. */
+/** The live table with the two removed rows put back at their places: its first 123 rows are the table the last sign-off before the removal covered. */
 function getTableBeforeUncalledRemoval(): ReviewedRoute[] {
   const rows = [...REVIEWED_ROUTES];
   for (const removed of REMOVED_UNCALLED_ROWS) rows.splice(removed.index, 0, removed.row);
@@ -337,9 +373,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the uncalled-routes removal it rests on", () => {
+  test("the latest sign-off names the reviewer and the permission-prompt verdict it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [UNCALLED_REMOVAL_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PROMPT_ROWS_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -363,6 +399,10 @@ describe("reviewer sign-offs", () => {
       { name: "before the uncalled-routes removal", table: SESSION_IMAGES_TABLE },
     ];
     for (const row of rows) assert.equal(getRouteClassDigest(restored.slice(0, row.table.rowCount)), row.table.sha256, row.name);
+  });
+
+  test("the table before the permission-prompt rows verifies over the live table's leading rows, so those rows were appended", () => {
+    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256);
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
@@ -398,13 +438,14 @@ describe("reviewer sign-offs", () => {
         [[ORDER_SEND_KEY_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, INPUT_ALWAYS_RULING],
         [[INPUT_ALWAYS_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, SESSION_IMAGES_RULING],
         [[SESSION_IMAGES_RULING], SESSION_IMAGES_TABLE.rowCount, SESSION_IMAGES_TABLE.sha256, UNCALLED_REMOVAL_CID],
+        [[UNCALLED_REMOVAL_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, PROMPT_ROWS_CID],
       ],
     );
   });
 
-  test("every row past the first 94 of the table before the uncalled-routes removal is the reviewer's signed line at its place", () => {
+  test("with the two uncalled rows put back, every row past the first 94 is the reviewer's signed line at its place", () => {
     const added = getTableBeforeUncalledRemoval().slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
-    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE]);
+    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_PROMPT_LINES]);
   });
 
   test("the re-sign's class changes are in the table as signed", () => {
