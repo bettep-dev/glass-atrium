@@ -1,6 +1,6 @@
 // Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls) of answers and of the monitor's
 // withdrawal notices, ack (first valid ack wins),
-// withdraw (never an owner message or a relay), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
+// withdraw (only an item the session posted itself), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
 // Each transaction locks the caller's registry row before touching item rows (registry.ts lock order).
 
 import { randomUUID } from "node:crypto";
@@ -128,8 +128,9 @@ export async function ackItem(itemId: number, sessionId: string, msgId: string):
 export async function withdrawItem(itemId: number, sessionId: string): Promise<void> {
   const requestId = await getPrisma().$transaction(async (tx) => {
     await lockOwnSession(tx, sessionId);
-    const { status, kind, secretRequestId } = await assertOwnItem(tx, itemId, sessionId);
-    if (kind === "message" || kind === "relay") throw new QueueRequestError(409, "not_withdrawable", `a ${kind === "message" ? "owner message" : "relay"} cannot be withdrawn by its session`);
+    const { status, secretRequestId, ...origin } = await assertOwnItem(tx, itemId, sessionId);
+    const foreignName = getForeignName(origin);
+    if (foreignName !== null) throw new QueueRequestError(409, "not_withdrawable", `a ${foreignName} cannot be withdrawn by its session`);
     const moved = await tx.queueItem.updateMany({
       where: { id: BigInt(itemId), status: { in: WITHDRAWABLE } },
       data: { status: "withdrawn" },
@@ -154,6 +155,13 @@ async function ackNotice(tx: Prisma.TransactionClient, itemId: number, deliveryI
   if (stamped.count === 0) return "already_handled";
   await tx.queueDelivery.update({ where: { id: deliveryId }, data: { result: "acked", receiptAt: now } });
   return "first";
+}
+
+// What the refusal calls an item another party put on the session; null → the session's own post
+function getForeignName(item: { kind: QueueItemKind; promptReportId: string | null }): string | null {
+  if (item.promptReportId !== null) return "permission prompt shown by the monitor";
+  if (item.kind === "message") return "owner message";
+  return item.kind === "relay" ? "relay" : null;
 }
 
 // Re-read after the guarded write missed → a monitor withdrawal committed meanwhile is named, not reported as the earlier read's state
@@ -195,8 +203,8 @@ async function assertOwnItem(
   tx: Prisma.TransactionClient,
   itemId: number,
   sessionId: string,
-): Promise<{ status: QueueItemStatus; kind: QueueItemKind; secretRequestId: string | null }> {
-  const item = await tx.queueItem.findFirst({ where: { id: BigInt(itemId), sessionId }, select: { status: true, kind: true, secretRequestId: true } });
+): Promise<{ status: QueueItemStatus; kind: QueueItemKind; secretRequestId: string | null; promptReportId: string | null }> {
+  const item = await tx.queueItem.findFirst({ where: { id: BigInt(itemId), sessionId }, select: { status: true, kind: true, secretRequestId: true, promptReportId: true } });
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found for this session");
   return item;
 }

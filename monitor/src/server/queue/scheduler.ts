@@ -12,7 +12,7 @@ import { deleteLeftoverCaptureDirs, findClaudePath, spawnClaudeLauncher } from "
 import { secretRequests } from "./scan-approvals.js";
 import { type SweepDeps, deleteTokenFiles, deleteUnusedImages, runSweepPass } from "./sweep.js";
 
-const SWEEP_INTERVAL_MS = 30_000;
+export const SWEEP_INTERVAL_MS = 30_000;
 
 export interface QueueScheduler {
   /** Stops the interval and waits for a pass in progress. */

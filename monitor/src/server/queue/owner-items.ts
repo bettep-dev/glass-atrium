@@ -1,7 +1,7 @@
 // Owner-side item transitions: answer (decision), reply and Seen (report), Later (any open item), Resend, relay redaction.
 // Each one is a status-guarded update, so a concurrent transition loses with a conflict instead of overwriting.
 
-import type { Prisma, QueueItem, QueueItemStatus } from "../../generated/prisma/client.js";
+import type { Prisma, QueueItem, QueueItemStatus, QueueItemWithdrawReason } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import type { PageOriginSignal } from "../request-guards.js";
@@ -17,6 +17,12 @@ const RESENDABLE: QueueItemStatus[] = ["unacked", "expired", "resume_pending"];
 /** The one text a redacted relay carries in place of its title and body; no request supplies another. */
 export const RELAY_REDACTION_MARKER = "[relay text redacted by the owner]";
 
+/** What an owner act on an item the monitor withdrew is answered with. */
+const MONITOR_WITHDRAWAL: Record<QueueItemWithdrawReason, string> = {
+  monitor_request_gone: "the monitor withdrew this item because its request is gone; nothing was approved",
+  prompt_closed: "the monitor withdrew this item because its permission prompt is closed; the queue allowed and denied nothing",
+};
+
 /** Answer + its record (route, page-origin signal) in one guarded write; a secret-approval item's answer also decides its request. */
 export async function putAnswer(id: number, body: AnswerBody, signal: PageOriginSignal): Promise<void> {
   const item = await getOpenItemOrThrow(id, "decision");
@@ -31,8 +37,12 @@ export async function putAnswer(id: number, body: AnswerBody, signal: PageOrigin
   else await putScanApprovalAnswer(id, item.secretRequestId, body, signal);
 }
 
+/** @throws QueueRequestError 409 `not_replyable` on a permission prompt: no reply reaches the dialog, so none is taken as if it had */
 export async function putReply(id: number, body: ReplyBody, signal: PageOriginSignal): Promise<void> {
-  await getOpenItemOrThrow(id, "report");
+  const item = await getOpenItemOrThrow(id, "report");
+  if (item.promptReportId !== null) {
+    throw new QueueRequestError(409, "not_replyable", "a permission prompt is answered in the session's terminal; this page cannot answer it");
+  }
   // one transaction → a reply that loses the open race claims no image
   await getPrisma().$transaction(async (tx) => {
     await putOpenTransition(id, { status: "answered", answerText: body.text, answeredAt: new Date(), answerRoute: "reply", answerSignal: signal }, tx);
@@ -185,8 +195,8 @@ async function throwNotOpen(id: number): Promise<never> {
 }
 
 function getNotOpenError(item: Pick<QueueItem, "status" | "withdrawReason">): QueueRequestError {
-  if (item.withdrawReason === "monitor_request_gone") {
-    return new QueueRequestError(409, "not_open", "the monitor withdrew this item because its request is gone; nothing was approved", { withdrawReason: item.withdrawReason });
+  if (item.withdrawReason !== null) {
+    return new QueueRequestError(409, "not_open", MONITOR_WITHDRAWAL[item.withdrawReason], { withdrawReason: item.withdrawReason });
   }
   return new QueueRequestError(409, "not_open", `item in state ${item.status} is no longer open`);
 }

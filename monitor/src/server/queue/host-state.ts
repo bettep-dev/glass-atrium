@@ -32,7 +32,8 @@ const LISTED_KINDS: ReadonlyArray<{ session: string; asker: Asker; dialog: Dialo
   { session: "background", asker: "main", dialog: "question" },
   { session: "background", asker: "teammate", dialog: "permission" },
 ];
-const DIALOG_BY_TOOL: ReadonlyMap<string, Dialog> = new Map([
+/** Which dialog a tool opens; a tool absent here opens the permission dialog. */
+export const DIALOG_BY_TOOL: ReadonlyMap<string, Dialog> = new Map([
   ["AskUserQuestion", "question"],
   ["ExitPlanMode", "plan"],
 ]);

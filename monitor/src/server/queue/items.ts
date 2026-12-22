@@ -1,14 +1,16 @@
-// Queue items, session side: post, get by id (owning session only), the source facts of a pull claim, and the count-only badge numbers.
+// Queue items, session side: post, get by id (owning session only), the source facts of a pull claim, the count-only badge numbers,
+// and the permission-prompt items the monitor writes and withdraws itself.
 
 import { setTimeout } from "node:timers/promises";
 
-import { Prisma, type QueueItem, type QueueItemKind, type QueueItemWithdrawReason } from "../../generated/prisma/client.js";
+import { Prisma, type QueueItem, type QueueItemWithdrawReason } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import type { PullClaim } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { ITEM_IMAGES_ARGS, type SessionImageView, type SessionUploadView, getSessionImageViews, getSessionUploadViews, putItemImages } from "./images.js";
-import { DEVIATION_STATUSES, NOT_PROBE_ITEM_FILTER, type RelaySender, type RelaySenderRow, SENDER_ARGS, toRelaySender } from "./owner-views.js";
+import { DEVIATION_STATUSES, NOT_PROBE_ITEM_FILTER, type RelaySender, type RelaySenderRow, SENDER_ARGS, type StoredPromptCall, toRelaySender } from "./owner-views.js";
+import type { PromptCall, PromptReport } from "./permission-prompts.js";
 import { lockSession } from "./registry.js";
 import { SECRET_REQUEST_LIMIT, secretRequests } from "./scan-approvals.js";
 import type { PostItemBody, SecretApprovalBody } from "./schemas.js";
@@ -33,6 +35,9 @@ const SECRET_APPROVAL_ITEM = {
   ],
   recommendedCode: SECRET_APPROVAL_CODE.DECLINE,
 };
+
+/** A permission-prompt item's fixed text → a call's text stays in its own column, where the page shows it as data. */
+const PROMPT_ITEM = { title: "Waiting at a permission prompt", body: "Answer it in the session's terminal; this page cannot." } as const;
 
 /** The session's notice for an item the monitor withdrew: fixed words, never a captured line, hash, path or rule, nor a prompt's target. */
 const WITHDRAWAL_NOTICE: Record<QueueItemWithdrawReason, string> = {
@@ -67,13 +72,14 @@ export interface QueueItemView {
   attachments: SessionImageView[];
   /** The session's own images it posted the item with. */
   uploads: SessionUploadView[];
-  /** From the stored facts: a relay is a peer session's text, a monitor withdrawal the monitor's notice, every other item the owner's answer or message. */
+  /** From the stored facts: a relay is a peer session's text, a monitor withdrawal or a permission prompt the monitor's own words, every other item the owner's answer or message. */
   source: "owner" | "peer" | "monitor";
   /** A relay's sender: provenance facts plus the sender-controlled name kept apart from them; null on every other kind. */
   sender: RelaySender | null;
 }
 
 type SourceFacts = Pick<QueueItemView, "source" | "sender">;
+type SourceRow = Pick<QueueItem, "kind" | "withdrawReason" | "promptReportId">;
 
 /** Badge numbers only: awaiting-owner items, deviations, and the oldest awaiting item's age. */
 export interface QueueCount {
@@ -95,6 +101,44 @@ export async function createItem(body: PostItemBody): Promise<{ id: number }> {
   });
   if (body.kind === "secret-approval") await linkSecretRequest(created.id, body.requestId);
   return created;
+}
+
+/** The open prompt items a withdrawal names: one report's, one agent's (null = the main session), or with no agent named the whole session's. */
+export type PromptItemTarget = { promptReportId: string } | { sessionId: string; promptAgentId?: string | null };
+
+/**
+ * Raises the item of one permission-prompt report, or brings the one it has up to date; the agent's item for an earlier
+ * report is withdrawn. One item per report for good: read or withdrawn, it is neither raised again nor changed.
+ * @param confirmedAt - when the host's listing showed the wait; null → this pass confirmed nothing, an earlier time stays
+ * @returns the report's open item; null when none stands: closed before, or its session is unregistered or ended
+ */
+export async function putPromptItem(report: Omit<PromptReport, "promptId">, confirmedAt: Date | null): Promise<{ id: number } | null> {
+  const facts = { promptCalls: report.calls.map(toStoredCall), ...(confirmedAt === null ? {} : { promptConfirmedAt: confirmedAt }) };
+  return getPrisma().$transaction(async (tx) => {
+    const session = await lockSession(tx, report.sessionId);
+    if (session === null || session.state === "exited") return null;
+    const stored = await tx.queueItem.findUnique({ where: { promptReportId: report.id }, select: { id: true } });
+    if (stored !== null) {
+      const moved = await tx.queueItem.updateMany({ where: { id: stored.id, status: "open" }, data: facts });
+      return moved.count === 0 ? null : { id: Number(stored.id) };
+    }
+    await withdrawPromptItems({ sessionId: report.sessionId, promptAgentId: report.agent?.id ?? null }, tx);
+    const item = await tx.queueItem.create({ data: { ...buildPromptRow(report), ...facts }, select: { id: true } });
+    return { id: Number(item.id) };
+  });
+}
+
+/**
+ * The prompts are over → their items leave the owner's list; nothing is allowed or denied.
+ * Guarded on open → an item the owner marked as read stays as it is.
+ * @returns how many items it closed
+ */
+export async function withdrawPromptItems(target: PromptItemTarget, client: Prisma.TransactionClient = getPrisma()): Promise<number> {
+  const { count } = await client.queueItem.updateMany({
+    where: { promptReportId: { not: null }, ...target, status: "open" },
+    data: { status: "withdrawn", withdrawReason: "prompt_closed" },
+  });
+  return count;
 }
 
 /** A relay's first fetch is stamped → a relay read without a claim still counts toward its reader's hop. */
@@ -122,7 +166,7 @@ export type ClaimView = PullClaim & SourceFacts;
 export async function getClaimViews(claims: PullClaim[]): Promise<ClaimView[]> {
   const items = await getPrisma().queueItem.findMany({
     where: { id: { in: claims.map((claim) => BigInt(claim.id.item)) } },
-    select: { id: true, kind: true, withdrawReason: true, fromSession: SENDER_ARGS },
+    select: { id: true, kind: true, withdrawReason: true, promptReportId: true, fromSession: SENDER_ARGS },
   });
   const byId = new Map(items.map((item) => [Number(item.id), item]));
   return claims.map((claim) => {
@@ -205,13 +249,29 @@ function buildItemRow(body: PostItemBody): Prisma.QueueItemUncheckedCreateInput 
   return { ...shared, options: body.options, recommendedCode: body.recommendedCode, isApprovalClass: body.isApprovalClass };
 }
 
-function getSourceFacts(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdrawReason | null; fromSession: RelaySenderRow | null }): SourceFacts {
+function buildPromptRow(report: Omit<PromptReport, "promptId">) {
+  return {
+    ...PROMPT_ITEM,
+    kind: "report",
+    sessionId: report.sessionId,
+    askedAt: report.openedAt,
+    promptReportId: report.id,
+    promptAgentId: report.agent?.id ?? null,
+    promptAgentType: report.agent?.type ?? null,
+  } satisfies Prisma.QueueItemUncheckedCreateInput;
+}
+
+function toStoredCall({ tool, target, isWithheld, reportedAt }: PromptCall): StoredPromptCall {
+  return { tool, target, isWithheld, reportedAt: reportedAt.toISOString() };
+}
+
+function getSourceFacts(item: SourceRow & { fromSession: RelaySenderRow | null }): SourceFacts {
   return { source: getSource(item), sender: item.fromSession === null ? null : toRelaySender(item.fromSession) };
 }
 
-function getSource(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdrawReason | null }): QueueItemView["source"] {
+function getSource(item: SourceRow): QueueItemView["source"] {
   if (item.kind === "relay") return "peer";
-  return item.withdrawReason === null ? "owner" : "monitor";
+  return item.withdrawReason === null && item.promptReportId === null ? "owner" : "monitor";
 }
 
 function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | "source" | "sender"> {

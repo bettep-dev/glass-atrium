@@ -22,6 +22,7 @@ import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
+import { putPromptItem, withdrawPromptItems } from "../src/server/queue/items.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
@@ -1586,6 +1587,49 @@ describe("monitor withdrawal notice", () => {
     assert.deepEqual([response.statusCode, response.json().error], [409, "withdrawn_by_monitor"], response.body);
     assert.match(response.json().reason, /^the monitor already withdrew this item/);
   });
+});
+
+describe("a permission prompt the monitor shows for a session", () => {
+  /** The session's item for a prompt of its own, open or withdrawn by the monitor. */
+  const seedPrompt = async (sessionId: string, isClosed: boolean): Promise<number> => {
+    const reportedAt = new Date();
+    const calls = [{ id: randomUUID(), tool: "Bash", target: "npm test", isWithheld: false, reportedAt }];
+    const item = await putPromptItem({ id: randomUUID(), sessionId, agent: null, calls, openedAt: reportedAt }, reportedAt);
+    assert.ok(item !== null, "no item was raised");
+    if (isClosed) await withdrawPromptItems({ sessionId });
+    return item.id;
+  };
+  const rows = [{ name: "while it is open", isClosed: false }, { name: "once the monitor withdrew it", isClosed: true }];
+
+  for (const row of rows) {
+    test(`never wakes the session and is nothing it waits on: ${row.name}`, async () => {
+      const pid = 700_000 + Math.floor(Math.random() * 100_000);
+      const sessionId = await seedSession({ pid });
+      await seedPrompt(sessionId, row.isClosed);
+      const answered = Number(await seedItem(sessionId, { status: "answered" }));
+
+      const count = (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json();
+      const claimed = (await send("POST", "/api/queue/pending", { sessionId, pid, wait: true })).json().items;
+      const registered = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+
+      assert.deepEqual(count, { answeredWaiting: 1, relayWaiting: 0, noticeWaiting: 0, answeredItemIds: [answered] });
+      assert.deepEqual(claimed.map((claim: { id: { item: number } }) => claim.id.item), [answered]);
+      assert.deepEqual([registered.answeredWaiting, registered.noticeWaiting, registered.awaitingItemIds], [0, 0, []]);
+    });
+
+    test(`cannot be withdrawn by the session, which reads it as the monitor's: ${row.name}`, async () => {
+      const sessionId = await seedSession();
+      const itemId = await seedPrompt(sessionId, row.isClosed);
+      const status = row.isClosed ? "withdrawn" : "open";
+
+      const read = (await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`)).json();
+      const response = await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
+
+      assert.deepEqual([read.status, read.source, read.answer], [status, "monitor", { code: null, text: null }]);
+      assert.deepEqual([response.statusCode, response.json().error, await getStatus(BigInt(itemId))], [409, "not_withdrawable", status], response.body);
+      assert.match(response.json().reason, /^a permission prompt /);
+    });
+  }
 });
 
 describe("peers", () => {

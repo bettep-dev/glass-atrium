@@ -17,10 +17,13 @@ import { Client } from "pg";
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
-import { SECRET_APPROVAL_CODE } from "../src/server/queue/items.js";
+import { SECRET_APPROVAL_CODE, putPromptItem, withdrawPromptItems } from "../src/server/queue/items.js";
 import { getNameKey } from "../src/server/queue/name-key.js";
 import { RELAY_REDACTION_MARKER } from "../src/server/queue/owner-items.js";
+import { PROMPT_CONFIRMED_MS } from "../src/server/queue/owner-views.js";
+import { PermissionPromptRepository, type PromptAgent, type PromptReport, type PromptReportInput } from "../src/server/queue/permission-prompts.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
+import { SWEEP_INTERVAL_MS } from "../src/server/queue/scheduler.js";
 import { runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
@@ -649,6 +652,243 @@ async function waitForBlockedBackend(blocker: Client, count = 1): Promise<void> 
   }
   throw new Error("the answer never waited on the held item row");
 }
+
+describe("permission prompt item", () => {
+  const SUBAGENT = { id: "a0bb1d717c379c9b5", type: "general-purpose" };
+  const TEAMMATE = { id: "aprobe-mate-d50d755b7e5b94a9", type: "probe-mate" };
+  const TOKEN = { lead: ["gh", "p_"].join(""), tail: "c3".repeat(18) };
+  const CREDENTIAL = `${TOKEN.lead}${TOKEN.tail}`;
+  type ReportedCall = Pick<PromptReportInput, "tool" | "target">;
+  const COMMAND: ReportedCall = { tool: "Bash", target: "npm test" };
+
+  /** One agent's report as the store holds it after these calls of one turn; no call → the host's notification alone. */
+  const buildReport = async (sessionId: string, calls: ReportedCall[] = [COMMAND], agent: PromptAgent | null = null): Promise<PromptReport> => {
+    const store = new PermissionPromptRepository();
+    const turn = { sessionId, promptId: randomUUID() };
+    if (calls.length === 0) store.openNotice(turn);
+    for (const call of calls) await store.open({ ...turn, agent, ...call }, { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: "/Users/owner" });
+    const [report] = store.findAll();
+    assert.ok(report !== undefined, "the store holds no report");
+    return report;
+  };
+  const raise = async (report: PromptReport, confirmedAt: Date | null = new Date()): Promise<number> => {
+    const item = await putPromptItem(report, confirmedAt);
+    assert.ok(item !== null, "no item was raised");
+    return item.id;
+  };
+  const getOpenIds = async (sessionId: string): Promise<number[]> =>
+    (await send("GET", `/api/queue/owner/items?sessionId=${sessionId}`)).json().items.map((item: { id: number }) => item.id);
+  const getView = async (id: number) => (await send("GET", `/api/queue/owner/items/${id}`)).json();
+
+  describe("says who waits and for what, in every form", () => {
+    const main = { kind: "main" };
+    const rows: Array<{ name: string; calls: ReportedCall[]; agent?: PromptAgent; asker: object; shown: Array<[string, string | null, boolean]> }> = [
+      { name: "a command of the main session", calls: [COMMAND], asker: main, shown: [["Bash", "npm test", false]] },
+      {
+        name: "a subagent's file, its path under the home directory cut to two parts",
+        calls: [{ tool: "Write", target: "/Users/owner/work/harbor/src/server.ts" }],
+        agent: SUBAGENT,
+        asker: { kind: "agent", type: "general-purpose", idTail: "c379c9b5" },
+        shown: [["Write", "~/…/src/server.ts", false]],
+      },
+      {
+        name: "a teammate by its own name, its command withheld",
+        calls: [{ tool: "Bash", target: undefined }],
+        agent: TEAMMATE,
+        asker: { kind: "agent", type: "probe-mate", idTail: "7e5b94a9" },
+        shown: [["Bash", null, true]],
+      },
+      { name: "an agent whose type nothing reported", calls: [COMMAND], agent: { ...SUBAGENT, type: "" }, asker: { kind: "agent", type: null, idTail: "c379c9b5" }, shown: [["Bash", "npm test", false]] },
+      { name: "a question", calls: [{ tool: "AskUserQuestion", target: "Which cache backend?" }], asker: main, shown: [["AskUserQuestion", "Which cache backend?", false]] },
+      { name: "a plan approval, in fixed words", calls: [{ tool: "ExitPlanMode", target: undefined }], asker: main, shown: [["ExitPlanMode", "wants a plan approved", false]] },
+      { name: "any other tool, by its name alone", calls: [{ tool: "Skill", target: "deploy the harbor service" }], asker: main, shown: [["Skill", null, false]] },
+      {
+        name: "several calls of one turn, oldest first",
+        calls: [COMMAND, { tool: "WebFetch", target: "https://example.com/docs" }],
+        asker: main,
+        shown: [["Bash", "npm test", false], ["WebFetch", "https://example.com/docs", false]],
+      },
+      { name: "a prompt whose tool nothing reported, its agent unknown and never called the main session", calls: [], asker: { kind: "unknown" }, shown: [] },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const sessionId = await seedSession();
+        const report = await buildReport(sessionId, row.calls, row.agent);
+
+        const id = await raise(report);
+
+        const listed = (await send("GET", `/api/queue/owner/items?sessionId=${sessionId}`)).json().items;
+        const detail = await getView(id);
+        assert.deepEqual(listed, [detail]);
+        const { asker, calls } = detail.prompt;
+        assert.deepEqual([asker, calls.map((call: { tool: string; summary: string | null; isWithheld: boolean }) => [call.tool, call.summary, call.isWithheld])], [row.asker, row.shown]);
+        assert.deepEqual([detail.askedAt, calls.map((call: { reportedAt: string }) => call.reportedAt)], [report.openedAt.toISOString(), report.calls.map((call) => call.reportedAt.toISOString())]);
+        assert.deepEqual(
+          [detail.kind, detail.status, detail.title, detail.body],
+          ["report", "open", "Waiting at a permission prompt", "Answer it in the session's terminal; this page cannot."],
+        );
+      });
+    }
+  });
+
+  describe("says when the host last confirmed the wait, and is not confirmed once no recent listing did", () => {
+    const rows: Array<{ name: string; ageMs: number | null; isConfirmed: boolean }> = [
+      { name: "confirmed by the latest listing", ageMs: 0, isConfirmed: true },
+      { name: "confirmed once, then by no listing inside the window", ageMs: PROMPT_CONFIRMED_MS + 1_000, isConfirmed: false },
+      { name: "never confirmed", ageMs: null, isConfirmed: false },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const confirmedAt = row.ageMs === null ? null : new Date(Date.now() - row.ageMs);
+        const id = await raise(await buildReport(await seedSession()), confirmedAt);
+        const { prompt } = await getView(id);
+        assert.deepEqual([prompt.isConfirmed, prompt.confirmedAt], [row.isConfirmed, confirmedAt?.toISOString() ?? null]);
+      });
+    }
+
+    test("the window spans three sweep passes, so one slow or skipped listing leaves a wait confirmed", () => {
+      assert.equal(PROMPT_CONFIRMED_MS, 3 * SWEEP_INTERVAL_MS);
+    });
+  });
+
+  test("no other item carries prompt facts", async () => {
+    const view = await getView(Number(await seedItem(await seedSession())));
+    assert.equal(view.prompt, null);
+  });
+
+  test("a later pass updates the one item: a call that joined the turn is added, and a pass that confirms nothing keeps the last confirmed time", async () => {
+    const report = await buildReport(await seedSession(), [COMMAND, { tool: "WebFetch", target: "https://example.com/docs" }]);
+    const confirmedAt = new Date(Date.now() - 20_000);
+    const first = await raise({ ...report, calls: report.calls.slice(0, 1) }, confirmedAt);
+
+    const second = await raise(report, null);
+
+    const { prompt } = await getView(first);
+    assert.deepEqual([second, prompt.calls.length, prompt.confirmedAt], [first, 2, confirmedAt.toISOString()]);
+  });
+
+  test("an item the owner marked as read, or one already withdrawn, is neither raised again nor changed", async () => {
+    const closes: Array<{ name: string; close: (id: number, report: PromptReport) => Promise<unknown> }> = [
+      { name: "read", close: (id) => send("POST", `/api/queue/owner/items/${id}/seen`, {}) },
+      { name: "withdrawn", close: (_id, report) => withdrawPromptItems({ promptReportId: report.id }) },
+    ];
+    for (const row of closes) {
+      const sessionId = await seedSession();
+      const report = await buildReport(sessionId);
+      const id = await raise(report);
+      await row.close(id, report);
+      const closed = await getItemRow(BigInt(id));
+
+      const again = await putPromptItem(report, new Date());
+      await withdrawPromptItems({ sessionId });
+
+      const items = await getPrisma().queueItem.findMany({ where: { sessionId } });
+      assert.notEqual(closed.status, "open", row.name);
+      assert.deepEqual([again, items], [null, [closed]], row.name);
+    }
+  });
+
+  test("an agent's next prompt withdraws the item of its earlier one and leaves another agent's open", async () => {
+    const sessionId = await seedSession();
+    const earlier = await raise(await buildReport(sessionId, [COMMAND], SUBAGENT));
+    const other = await raise(await buildReport(sessionId, [COMMAND]));
+
+    const next = await raise(await buildReport(sessionId, [COMMAND], SUBAGENT));
+
+    const closed = await getItemRow(BigInt(earlier));
+    assert.deepEqual(await getOpenIds(sessionId), [other, next]);
+    assert.deepEqual([closed.status, closed.withdrawReason], ["withdrawn", "prompt_closed"]);
+  });
+
+  test("a session the registry does not hold, or holds as ended, gets no item", async () => {
+    const exited = await seedSession({ state: "exited", exitReason: "ended" });
+    const unregistered = randomUUID();
+    for (const sessionId of [exited, unregistered]) assert.equal(await putPromptItem(await buildReport(sessionId), new Date()), null);
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId: { in: [exited, unregistered] } } }), 0);
+  });
+
+  test("a reply is refused with words that point to the terminal and leaves the item as it was; marking it as read is taken", async () => {
+    const id = await raise(await buildReport(await seedSession()));
+    const raised = await getItemRow(BigInt(id));
+
+    const reply = await send("POST", `/api/queue/owner/items/${id}/reply`, { text: "allow" });
+    const untouched = await getItemRow(BigInt(id));
+    const seen = await send("POST", `/api/queue/owner/items/${id}/seen`, {});
+
+    assert.deepEqual([reply.statusCode, reply.json().error], [409, "not_replyable"], reply.body);
+    assert.match(reply.json().reason, /session's terminal/);
+    assert.deepEqual(untouched, raised);
+    assert.deepEqual([seen.statusCode, (await getItemRow(BigInt(id))).status], [200, "seen"]);
+  });
+
+  describe("a withdrawal closes the open items it names and no other", () => {
+    type Raised = { sessionId: string; reports: { main: PromptReport; subagent: PromptReport } };
+    const rows: Array<{ name: string; target: (raised: Raised) => Parameters<typeof withdrawPromptItems>[0]; left: Array<"main" | "subagent"> }> = [
+      { name: "one report's", target: ({ reports }) => ({ promptReportId: reports.subagent.id }), left: ["main"] },
+      { name: "one agent's", target: ({ sessionId }) => ({ sessionId, promptAgentId: SUBAGENT.id }), left: ["main"] },
+      { name: "the main session's own", target: ({ sessionId }) => ({ sessionId, promptAgentId: null }), left: ["subagent"] },
+      { name: "a whole session's", target: ({ sessionId }) => ({ sessionId }), left: [] },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const [sessionId, bystander] = [await seedSession(), await seedSession()];
+        const reports = { main: await buildReport(sessionId), subagent: await buildReport(sessionId, [COMMAND], SUBAGENT) };
+        const ids = { main: await raise(reports.main), subagent: await raise(reports.subagent) };
+        const ownReport = Number(await seedItem(sessionId));
+        const bystanderId = await raise(await buildReport(bystander, [COMMAND], SUBAGENT));
+
+        const count = await withdrawPromptItems(row.target({ sessionId, reports }));
+
+        assert.equal(count, 2 - row.left.length);
+        assert.deepEqual(await getOpenIds(sessionId), [...row.left.map((asker) => ids[asker]), ownReport]);
+        assert.deepEqual(await getOpenIds(bystander), [bystanderId]);
+      });
+    }
+  });
+
+  test("a withdrawn prompt leaves the owner list and reads in Done as closed, still saying what it asked; a late act on it names that reason", async () => {
+    const sessionId = await seedSession();
+    const id = await raise(await buildReport(sessionId, [COMMAND], SUBAGENT));
+
+    await withdrawPromptItems({ sessionId, promptAgentId: SUBAGENT.id });
+
+    const done = (await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`)).json().items;
+    const late = await send("POST", `/api/queue/owner/items/${id}/seen`, {});
+    assert.deepEqual(await getOpenIds(sessionId), []);
+    assert.deepEqual(
+      done.map((item: { id: number; status: string; withdrawReason: string; closedAt: string | null; prompt: { calls: Array<{ summary: string }>; isConfirmed: boolean } }) => [
+        item.id, item.status, item.withdrawReason, item.closedAt !== null, item.prompt.calls[0]?.summary, item.prompt.isConfirmed,
+      ]),
+      [[id, "withdrawn", "prompt_closed", true, "npm test", false]],
+    );
+    assert.deepEqual([late.statusCode, late.json().error, late.json().withdrawReason], [409, "not_open", "prompt_closed"]);
+    assert.match(late.json().reason, /permission prompt is closed/);
+  });
+
+  test("a credential in a call reaches no stored row and no read, while the item says the text is withheld", async () => {
+    const sessionId = await seedSession();
+    const id = await raise(await buildReport(sessionId, [{ tool: "Bash", target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` }, { tool: "Skill", target: CREDENTIAL }]));
+    const { prompt } = await getView(id);
+    const readAll = async (): Promise<string[]> => {
+      const rows = await getPrisma().$queryRaw<Array<{ row: string }>>`SELECT i::text AS "row" FROM "monitor"."queue_items" i WHERE i."session_id" = ${sessionId}::uuid`;
+      const reads = [
+        await send("GET", `/api/queue/owner/items?sessionId=${sessionId}`),
+        await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`),
+        await send("GET", `/api/queue/owner/items/${id}`),
+        await send("GET", `/api/queue/items/${id}?sessionId=${sessionId}`, undefined, { headers: {} }),
+      ];
+      return [...rows.map((row) => row.row), ...reads.map((response) => response.body)];
+    };
+
+    const open = await readAll();
+    await withdrawPromptItems({ sessionId });
+    const closed = await readAll();
+
+    assert.deepEqual(prompt.calls.map((call: { tool: string; summary: string | null; isWithheld: boolean }) => [call.tool, call.summary, call.isWithheld]), [["Bash", null, true], ["Skill", null, false]]);
+    assert.deepEqual([open.length, closed.length], [5, 5]);
+    assert.deepEqual([...open, ...closed].filter((text) => text.includes(TOKEN.tail)), []);
+  });
+});
 
 describe("close time", () => {
   test("an owner act that leaves open closes the item, at the answer time when it answers; one that stays open does not", async () => {

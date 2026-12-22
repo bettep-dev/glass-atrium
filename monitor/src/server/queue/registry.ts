@@ -124,13 +124,14 @@ export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: s
 }
 
 /**
- * What one session's pull claims: an answered item, or a monitor withdrawal notice not yet acked and held by no claim inside
- * its ack window — a notice stays withdrawn, so its open pull row, not a status move, holds the claim; a lapsed claim re-offers it.
+ * What one session's pull claims: an answered item, or the notice of its own request the monitor withdrew, not yet acked and
+ * held by no claim inside its ack window — a notice stays withdrawn, so its open pull row, not a status move, holds the claim; a lapsed claim re-offers it.
+ * A closed permission prompt is no notice: the session asked nothing of the owner there, so nothing wakes it.
  */
 export function getClaimableWhere(sessionId: string, now: Date): Prisma.QueueItemWhereInput {
   const notice = {
     status: "withdrawn",
-    withdrawReason: { not: null },
+    withdrawReason: "monitor_request_gone",
     deliveredAt: null,
     deliveries: { none: { result: "sent", ackDeadlineAt: { gt: now } } },
   } satisfies Prisma.QueueItemWhereInput;
