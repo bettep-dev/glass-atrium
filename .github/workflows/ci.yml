@@ -1310,6 +1310,14 @@ jobs:
       - name: Show /bin/bash version (bash 3.2 contract evidence on the macOS leg)
         run: /bin/bash --version
 
+      # The bats legs run on Linux, whose /bin/bash accepts text the 3.2 parser rejects, so this
+      # leg is where a shell file that breaks on a stock Mac turns CI red.
+      - name: Parse every tracked shell file with /bin/bash (macOS leg)
+        id: shell-parse
+        if: runner.os == 'macOS'
+        run: |
+          /bin/bash scripts/check-shell-parse.sh
+
       # Single source of truth for every sandbox path. `runner.temp` is an
       # Actions EXPRESSION, so it is bound to an env var and dereferenced as a
       # plain shell var — never spliced into the run: text (the repo-wide
