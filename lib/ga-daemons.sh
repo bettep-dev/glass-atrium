@@ -183,8 +183,11 @@ if ! declare -F ga_autoagent_python_bin >/dev/null && [[ -f "${BASH_SOURCE[0]%/*
   source "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh"
 fi
 
-# ga_approve_trial_is_terminal — both ends of this shell a terminal (the test seam for ga_approve_trial)
-ga_approve_trial_is_terminal() { [[ -t 0 && -t 1 ]]; }
+# ga_is_agent_session — this shell runs inside a Claude Code session; an act that is the owner's alone refuses there
+ga_is_agent_session() { [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]]; }
+
+# ga_approve_trial_is_terminal — the test seam for ga_approve_trial; the test itself is lib/ga-remote.sh's
+ga_approve_trial_is_terminal() { ga_remote_is_terminal; }
 
 # ga_approve_trial KEY — `glass-atrium approve-trial <trial key>`: the owner's approval of one open live
 # trial's canary text. Runs this install's autoagent/daemon_cycle.py --approve-trial KEY on the owner's
@@ -204,7 +207,7 @@ ga_approve_trial() {
     printf '%s\n' 'usage: glass-atrium approve-trial <trial key>   (64 lowercase hex characters, as the daemon'"'"'s warning names it)' >&2
     return 2
   fi
-  if [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]]; then
+  if ga_is_agent_session; then
     printf '%s\n' 'glass-atrium approve-trial: refused — run from an agent session; the approval is the owner'"'"'s, typed in a terminal' >&2
     return 18
   fi

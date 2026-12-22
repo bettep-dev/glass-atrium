@@ -13,6 +13,18 @@ source "${BASH_SOURCE[0]%/*}/../hooks/lib/permission-answer.sh" || {
   printf '%s\n' 'FATAL: cannot source hooks/lib/permission-answer.sh' >&2
   return 1
 }
+# the owners of ga_is_agent_session and ga_remote_is_terminal, loaded here whatever the caller has loaded: a function
+# exported into the environment never answers for them
+# shellcheck source=lib/ga-daemons.sh
+source "${BASH_SOURCE[0]%/*}/ga-daemons.sh" || {
+  printf '%s\n' 'FATAL: cannot source lib/ga-daemons.sh' >&2
+  return 1
+}
+# shellcheck source=lib/ga-remote.sh
+source "${BASH_SOURCE[0]%/*}/ga-remote.sh" || {
+  printf '%s\n' 'FATAL: cannot source lib/ga-remote.sh' >&2
+  return 1
+}
 
 GA_QUEUE_ANSWER_USAGE=2
 GA_QUEUE_ANSWER_UNSUPPORTED=3
@@ -95,8 +107,6 @@ _ga_queue_answer_run() {
 
 # sudo with a cached right ignored and none kept; it asks on the terminal itself, in an environment that names no helper
 _ga_queue_answer_sudo() { /usr/bin/env -i /usr/bin/sudo -k "$@"; }
-
-_ga_queue_answer_is_terminal() { [[ -t 0 && -t 1 ]]; }
 
 # <account uid> → the one loopback port the monitor's own service listens on, asked from the system alone; status 1 when
 # there is none or more than one
@@ -335,7 +345,7 @@ _ga_queue_answer_is_lowerable() {
 }
 
 _ga_queue_answer_is_final_wanted() {
-  _ga_queue_answer_is_terminal && ! _ga_queue_answer_is_agent && _ga_queue_answer_is_lowerable \
+  ga_remote_is_terminal && ! ga_is_agent_session && _ga_queue_answer_is_lowerable \
     && _ga_queue_answer_is_typed final
 }
 
@@ -358,14 +368,12 @@ _ga_queue_answer_lower() {
 
 # --- checks and words ------------------------------------------------------------------------------------------------
 
-_ga_queue_answer_is_agent() { [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]]; }
-
 _ga_queue_answer_can_ask_owner() {
-  if _ga_queue_answer_is_agent; then
+  if ga_is_agent_session; then
     _ga_queue_answer_refuse 'this part is the owner'"'"'s alone — run it in your own terminal, outside a Claude Code session'
     return
   fi
-  _ga_queue_answer_is_terminal || _ga_queue_answer_refuse 'this part needs an interactive terminal'
+  ga_remote_is_terminal || _ga_queue_answer_refuse 'this part needs an interactive terminal'
 }
 
 # Every folder down to the file is one the readers accept, the last may be missing, and the file is no link or folder

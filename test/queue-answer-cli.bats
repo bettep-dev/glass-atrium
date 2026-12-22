@@ -56,7 +56,7 @@ act() {
 
 # The same with whatever sudo function stands: the command's own, or one the test defines
 act_with_sudo() {
-  _ga_queue_answer_is_terminal() { "${IS_TERMINAL}"; }
+  ga_remote_is_terminal() { "${IS_TERMINAL}"; }
   _ga_queue_answer_get_port() { [[ -n "${PORT}" ]] && printf '%s\n' "${PORT}"; }
   get_integrity_drift() { printf '%s\n' "${DRIFT}"; }
   _ga_queue_answer_run "$2" "${3:-}" "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}" <<<"$1"
@@ -205,17 +205,25 @@ ROWS
   }
 }
 
+# <root> → the command's file and every file it loads, at their places under that root
+copy_command() {
+  local file
+  for file in lib/ga-queue-answer.sh lib/ga-daemons.sh lib/ga-remote.sh hooks/lib/permission-answer.sh scripts/lib/ga-python.sh scripts/lib/path-guard.sh; do
+    mkdir -p "$1/${file%/*}"
+    cp "${GA}/${file}" "$1/${file}"
+  done
+}
+
 @test "script and scratch files swapped after the display change nothing in the written bytes" {
   local copy="${BATS_TEST_TMPDIR}/copy" file
-  mkdir -p "${copy}/lib" "${copy}/hooks/lib" "${copy}/scratch"
-  cp "${LIB}" "${copy}/lib/"
-  cp "${GA}/hooks/lib/permission-answer.sh" "${copy}/hooks/lib/"
+  mkdir -p "${copy}/scratch"
+  copy_command "${copy}"
   # every file the account can write, the running command's own included, is another one when the step starts
   # mktemp by function too: macOS's own puts a nameless file in the account's folder whatever TMPDIR says
   # shellcheck disable=SC2016  # expanded by the child shell
   TMPDIR="${copy}/scratch" run bash -c 'source "$1/lib/ga-queue-answer.sh"; shift
     /usr/bin/mktemp() { command /usr/bin/mktemp "$@" "${TMPDIR}/tmp.XXXXXX"; }; mktemp() { /usr/bin/mktemp "$@"; }
-    _ga_queue_answer_is_terminal() { :; }; _ga_queue_answer_get_port() { echo 16145; }; get_integrity_drift() { echo 0; }
+    ga_remote_is_terminal() { :; }; _ga_queue_answer_get_port() { echo 16145; }; get_integrity_drift() { echo 0; }
     _ga_queue_answer_sudo() {
       [[ "$1" != -n ]] || return 1
       while IFS= read -r file; do printf "swapped\n" >"${file}"; done < <(find "${SWAP[@]}" -type f)
@@ -830,7 +838,7 @@ ROWS
 # The command's own answer in a shell of its own: what it hands to the act, one argument a line.
 # shellcheck disable=SC2016  # expanded by the child shell
 readonly SHOW_PRODUCTION='source "$1"; shift
-  _ga_queue_answer_run() { printf "%s\n" "$@"; declare -f _ga_queue_answer_sudo; }
+  _ga_queue_answer_run() { printf "%s\n" "$@"; declare -f _ga_queue_answer_sudo ga_is_agent_session ga_remote_is_terminal; }
   ga_queue_answer_main "$@"'
 
 # shellcheck disable=SC2016  # expanded by the child shell
@@ -843,7 +851,7 @@ readonly FAKE_SYSTEM='/usr/bin/env() {
     esac
   }'
 
-@test "no variable, exported function or argument moves the system folder, the account's half or the administrator step" {
+@test "no variable, exported function or argument moves the system folder, the account's half, the administrator step or who may ask" {
   local name steer=() plain steered expected
   while read -r name; do steer+=("${name}=${BATS_TEST_TMPDIR}"); done \
     < <(grep -ohE '[A-Za-z_][A-Za-z0-9_]*' "${LIB}" "${GA}/hooks/lib/permission-answer.sh" | grep -vx BASH_SOURCE | sort -u)
@@ -853,24 +861,29 @@ readonly FAKE_SYSTEM='/usr/bin/env() {
     /private/etc/glass-atrium/answer-settings / /private /private/etc /private/etc/glass-atrium)"
   plain="$(REPORTED_SYSTEM=Darwin bash -c "${FAKE_SYSTEM}; ${SHOW_PRODUCTION}" _ "${LIB}" on deny)"
   _ga_queue_answer_sudo() { echo steered; }
-  export -f _ga_queue_answer_sudo
+  ga_is_agent_session() { echo steered; }
+  ga_remote_is_terminal() { echo steered; }
+  export -f _ga_queue_answer_sudo ga_is_agent_session ga_remote_is_terminal
   steered="$(/usr/bin/env "${steer[@]}" PATH="${PATH}" bash -c "${FAKE_SYSTEM}; ${SHOW_PRODUCTION}" _ "${LIB}" on deny)"
-  [[ "${plain}" == "${expected}"$'\n'* && "${plain}" == *"/usr/bin/sudo"* && "${steered}" == "${plain}" ]] || {
+  [[ "${plain}" == "${expected}"$'\n'* && "${plain}" == *"/usr/bin/sudo"*CLAUDECODE*"-t 0"* && "${steered}" == "${plain}" ]] || {
     printf '%s\n' "expected: ${expected}" "plain: ${plain}" "steered: ${steered}"
     return 1
   }
 }
 
-@test "without the reader the command does not start, whatever the environment says in its place" {
-  mkdir -p "${BATS_TEST_TMPDIR}/copy/lib"
-  cp "${LIB}" "${BATS_TEST_TMPDIR}/copy/lib/"
-  # shellcheck disable=SC2016  # expanded by the child shell
-  run env ANSWER_SETTINGS_SYSTEM=Darwin ANSWER_SETTINGS_FILE="${SETTINGS}" bash -c 'source "$1"; echo "loaded: $?"; declare -F' \
-    _ "${BATS_TEST_TMPDIR}/copy/lib/ga-queue-answer.sh"
-  [[ "${output}" == *"loaded: 1"* && "${output}" != *"declare -f"*ga_queue_answer* ]] || {
-    echo "${output}"
-    return 1
-  }
+@test "without the reader or the owner of a shared check the command does not start, whatever the environment says in its place" {
+  local missing copy="${BATS_TEST_TMPDIR}/copy"
+  for missing in hooks/lib/permission-answer.sh lib/ga-daemons.sh lib/ga-remote.sh; do
+    copy_command "${copy}"
+    rm -- "${copy}/${missing}"
+    # shellcheck disable=SC2016  # expanded by the child shell
+    run env ANSWER_SETTINGS_SYSTEM=Darwin ANSWER_SETTINGS_FILE="${SETTINGS}" bash -c 'source "$1"; echo "loaded: $?"; declare -F' \
+      _ "${copy}/lib/ga-queue-answer.sh"
+    [[ "${output}" == *"cannot source ${missing}"*"loaded: 1"* && "${output}" != *"declare -f"*ga_queue_answer* ]] || {
+      echo "without ${missing}: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "on every system but macOS each act says that it does nothing there, and does nothing" {
