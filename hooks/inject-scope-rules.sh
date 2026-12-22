@@ -352,6 +352,27 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
+# The spawn's registered type. A registered agent started as a named teammate carries the teammate's
+# name in agent_type; lib/spawn_type.py is the one derivation of the registered type (the part
+# slots, the budget hook and the recorder ask it too). It answers `registered` with a type only when
+# the registry lists that type: the envelope's own, or the one the spawn's sidecar names when that
+# file is already written at start. Every block below, the canary arm and the MANIFEST then go by
+# that type. A spawn whose type is not known at start keeps the envelope's name — the emit block
+# alone, no arm — and the owner writes one UNRESOLVED line to ${HOOK_LOG_DIR}/spawn-type.diag.log.
+# No python3, no library or any other answer leaves AGENT_TYPE as the envelope gave it.
+set_registered_agent_type() {
+  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" registered=""
+  command -v python3 >/dev/null 2>&1 || return 0
+  [[ -f "${owner}" ]] || return 0
+  answer="$(python3 -I -S "${owner}" --bind --log --envelope <<<"${INPUT}" 2>/dev/null || true)"
+  [[ "${answer}" == registered$'\n'* ]] || return 0
+  rest="${answer#*$'\n'}"
+  registered="${rest%%$'\n'*}"
+  [[ "${registered}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 0
+  AGENT_TYPE="${registered}"
+}
+set_registered_agent_type
+
 # Extract a marked block from a rule file, dropping the two marker lines (must not reach the
 # child). sed range + grep -vxF (not awk flag-range) for BSD/GNU portability. Empty on any
 # failure (file/markers absent) — the caller treats empty as "block unavailable", not an error.
@@ -387,6 +408,8 @@ read_max_turns() {
   local agent_type="${1}" safe_type frontmatter_file raw
   safe_type="$(hook_path_safe_key "${agent_type}")"
   [[ -z "${safe_type}" ]] && return 0
+  # A name that only spells an agent once characters are cut from it is not that agent.
+  [[ "${safe_type}" == "${agent_type}" ]] || return 0
   frontmatter_file="${AGENTS_DIR}/${safe_type}.md"
   [[ -f "${frontmatter_file}" ]] || return 0
   # First maxTurns: line only; strip the value to digits (rejects a non-integer frontmatter value).
@@ -716,6 +739,8 @@ set_canary_block() {
   CANARY_FILE="${CANARY_DIR}/${safe_type}.json"
   now="$(date +%s 2>/dev/null || true)"
   [[ -n "${safe_type}" && -n "${now}" && "${now}" != *[!0-9]* && "${MANIFEST_AGENT_ID}" != "unknown" ]] || return 0
+  # A name that only spells an agent once characters are cut from it gets no arm of that agent's.
+  [[ "${safe_type}" == "${AGENT_TYPE}" ]] || return 0
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
   has_canary_entry "${safe_type}.json" || return 0
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch

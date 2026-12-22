@@ -6,6 +6,9 @@
 #       - write_wiki_note            -> wiki.notes UPSERT keyed by path
 #       - bump_wiki_dirty            -> wiki.dirty_flag id=1 UPDATE
 #       - write_daemon_run           -> core.daemon_runs UPSERT (run_date, daemon_name)
+#       - merge_daemon_run           -> that UPSERT, folding a later step into the row an
+#                                       earlier step of the same job wrote (worse status,
+#                                       first start time)
 #       - write_daemon_run_payload   -> core.daemon_run_payload UPSERT (FK 1:1)
 #       - write_autoagent_proposal   -> core.autoagent_proposals UPSERT
 #                                       key (cycle_date, pattern_label, target_file)
@@ -37,6 +40,7 @@
 #   4 = PG write failure after the retry (structured JSON + pg_write=fail stderr)
 #   5 = psycopg absent, CLI mode only (import mode re-raises ImportError instead)
 #   6 = caller contract violation — an unsupported apply_status token, a
+#       merge_daemon_run status outside DAEMON_STATUS_SEVERITY, a
 #       loop-event cause whose class disagrees with its subject (verdict cause
 #       without one, census cause with one), a loop-event subject wider than
 #       the column that keys the verdict arm, or a combined proposal push whose
@@ -51,6 +55,7 @@
 #   {"op": "bump_wiki_dirty",            "args": {}}
 #   {"op": "write_daemon_run",           "args": {"daemon_name": "wiki", "run_date": "...", ...}}
 #   {"op": "ensure_daemon_run",          "args": <write_daemon_run args>}  (insert only when the date has no row)
+#   {"op": "merge_daemon_run",           "args": <write_daemon_run args>}  (fold a later step into the date's row)
 #   {"op": "compose_daemon_run_apply_status",
 #                                        "args": {"daemon_name": "autoagent", "run_date": "...", "apply_status": "ok|apply_failed|apply_unavailable"}}
 #   {"op": "write_daemon_run_payload",   "args": {"daemon_name": "wiki", "run_date": "...", "payload": {...}}}
@@ -236,6 +241,10 @@ def clear_wiki_dirty() -> int:
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
+# What a run-row write does when the date already has a row.
+_ON_CONFLICT = SimpleNamespace(REPLACE="replace", KEEP="keep", MERGE="merge")
+
+
 def write_daemon_run(
     daemon_name: str, run_date: str, started_at: str, ended_at: str, status: str, **stats: Any
 ) -> int:
@@ -250,7 +259,7 @@ def write_daemon_run(
     omitted from kwargs default to NULL.
     """
     return _put_daemon_run(
-        daemon_name, run_date, started_at, ended_at, status, stats, should_replace=True
+        daemon_name, run_date, started_at, ended_at, status, stats, on_conflict=_ON_CONFLICT.REPLACE
     )
 
 
@@ -266,8 +275,77 @@ def ensure_daemon_run(
     erase them. Same stats kwargs as write_daemon_run; never a payload or a proposal.
     """
     return _put_daemon_run(
-        daemon_name, run_date, started_at, ended_at, status, stats, should_replace=False
+        daemon_name, run_date, started_at, ended_at, status, stats, on_conflict=_ON_CONFLICT.KEEP
     )
+
+
+# A cycle's own verdicts, mildest first: the one place that says which status is worse. The merge
+# statement's CASE is generated from this tuple, so the SQL cannot rank differently. The order
+# follows what an operator has to do: nothing, look at a part that failed, wait for the usage
+# limit to lift (no work was done), repair a run that broke. Every member is a label of
+# core."DaemonStatus"; the labels left out are never a cycle's own verdict: 'missing' and 'stale'
+# are derived by the reader, and the two apply labels belong to the apply-health compose.
+DAEMON_STATUS_SEVERITY = ("ok", "partial", "quota_exceeded", "error")
+
+
+def merge_daemon_run(
+    daemon_name: str, run_date: str, started_at: str, ended_at: str, status: str, **stats: Any
+) -> int:
+    """UPSERT core.daemon_runs for a LATER step of a job whose earlier step already wrote the
+    day's row: the row keeps the worse of the two statuses and the earlier start time. Returns
+    elapsed_ms.
+
+    For a job that runs as two scripts sharing one (run_date, daemon_name) row — the wiki job's
+    compile step, then its cycle step. A wholesale upsert by the second step would replace the
+    first step's verdict with its own, so a failed compile read 'ok' a few seconds later.
+
+    Like the apply-health compose, the choice is a SQL CASE inside the one statement and never a
+    read-modify-write: the later step does not know the earlier verdict, so only the database
+    can decide without a race. "Worse" is DAEMON_STATUS_SEVERITY. A stored status outside that
+    order is no cycle verdict this op ranks, and is kept. An incoming status outside it is
+    REFUSED (UnsupportedMergeStatus, CLI exit 6) before connecting, for the reason the compose
+    refuses a token: the CASE would otherwise fall through and report a hit.
+
+    started_at keeps the earlier of the stored and the incoming value; ended_at and the stats a
+    caller names take the incoming value; a column the caller does not name keeps what the
+    earlier step stored. With no row for the date the incoming one is inserted as it is.
+
+    The worse status stays for the date until a wholesale write_daemon_run replaces the row, as
+    the job's first step does on every run: a second merge the same date cannot clear the
+    first one's verdict, because the row does not record which step a status came from.
+
+    Same stats kwargs as write_daemon_run.
+    """
+    if status not in DAEMON_STATUS_SEVERITY:
+        raise UnsupportedMergeStatus(
+            "op=merge_daemon_run refused status=%r (accepted: %s) — run row left unchanged"
+            % (status, " ".join(DAEMON_STATUS_SEVERITY))
+        )
+    return _put_daemon_run(
+        daemon_name, run_date, started_at, ended_at, status, stats, on_conflict=_ON_CONFLICT.MERGE
+    )
+
+
+def _get_severity_rank_sql(status_expr: str) -> str:
+    """SQL integer for a status expression's place in DAEMON_STATUS_SEVERITY. A status outside
+    the order ranks above every member, so the merge never replaces it."""
+    arms = " ".join(
+        "WHEN '%s' THEN %d" % (status, rank) for rank, status in enumerate(DAEMON_STATUS_SEVERITY)
+    )
+    return "(CASE %s::text %s ELSE %d END)" % (status_expr, arms, len(DAEMON_STATUS_SEVERITY))
+
+
+def _get_merge_set_sql(column: str) -> str:
+    """One SET clause of the merge arm. Each CASE reads the stored row through the table name
+    and the incoming one through EXCLUDED."""
+    stored, incoming = "core.daemon_runs.%s" % column, "EXCLUDED.%s" % column
+    if column == "status":
+        condition = "%s > %s" % (_get_severity_rank_sql(incoming), _get_severity_rank_sql(stored))
+    elif column == "started_at":
+        condition = "%s < %s" % (incoming, stored)
+    else:
+        return "%s = %s" % (column, incoming)
+    return "%s = CASE WHEN %s THEN %s ELSE %s END" % (column, condition, incoming, stored)
 
 
 def _put_daemon_run(
@@ -278,7 +356,7 @@ def _put_daemon_run(
     status: str,
     stats: dict[str, Any],
     *,
-    should_replace: bool,
+    on_conflict: str,
 ) -> int:
     start_ns = time.monotonic_ns()
     cols = ["run_date", "daemon_name", "started_at", "ended_at", "status"]
@@ -304,13 +382,11 @@ def _put_daemon_run(
             vals.append(stats[k])
     placeholders = ", ".join(["%s"] * len(cols))
     col_list = ", ".join(cols)
-    if should_replace:
-        update_set = ", ".join(
-            "%s = EXCLUDED.%s" % (c, c)
-            for c in cols
-            if c not in ("run_date", "daemon_name")
-        )
-        conflict_arm = "DO UPDATE SET %s" % update_set
+    written = [c for c in cols if c not in ("run_date", "daemon_name")]
+    if on_conflict == _ON_CONFLICT.REPLACE:
+        conflict_arm = "DO UPDATE SET %s" % ", ".join("%s = EXCLUDED.%s" % (c, c) for c in written)
+    elif on_conflict == _ON_CONFLICT.MERGE:
+        conflict_arm = "DO UPDATE SET %s" % ", ".join(_get_merge_set_sql(c) for c in written)
     else:
         conflict_arm = "DO NOTHING"
     sql = (
@@ -338,6 +414,10 @@ class CallerContractViolation(ValueError):
 
 class UnsupportedApplyStatus(CallerContractViolation):
     """apply_status outside APPLY_STATUS_TOKENS."""
+
+
+class UnsupportedMergeStatus(CallerContractViolation):
+    """merge_daemon_run status outside DAEMON_STATUS_SEVERITY."""
 
 
 # Statuses the apply stage OWNS — the composable set of compose_daemon_run_apply_status
@@ -1597,6 +1677,7 @@ OP_TABLE: dict[str, tuple[Callable[..., int], str]] = {
     "clear_wiki_dirty": (clear_wiki_dirty, "wiki.dirty_flag"),
     "write_daemon_run": (write_daemon_run, "core.daemon_runs"),
     "ensure_daemon_run": (ensure_daemon_run, "core.daemon_runs"),
+    "merge_daemon_run": (merge_daemon_run, "core.daemon_runs"),
     "compose_daemon_run_apply_status": (
         compose_daemon_run_apply_status,
         "core.daemon_runs",

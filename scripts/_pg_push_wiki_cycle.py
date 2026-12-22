@@ -5,6 +5,11 @@
 #   * core.daemon_runs (daemon_name='wiki', run_date=CYCLE_DATE) with aggregate stats
 #   * core.daemon_run_payload (FK 1:1) with the full JSON blob
 #
+# wiki-daily-compile.sh, the first step of the same job, has usually written that
+# core.daemon_runs row already, with its own verdict. This push therefore MERGES into it
+# (helper op merge_daemon_run): the row keeps the worse of the two statuses and the first
+# start time, and ends when this step's stages are over.
+#
 # Both writes go through the sibling _pg_dual_write_daemon.py (subprocess)
 # so retry / hook_failures / fail-loud-and-skip semantics are preserved
 # identically to wiki-sync.sh writes.
@@ -21,6 +26,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 
 OUT_PATH = os.environ.get("OUT_PATH", "")
 CYCLE_DATE = os.environ.get("CYCLE_DATE", "")
@@ -30,6 +36,25 @@ HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pg_dual_writ
 # The writer imports psycopg, so it starts under the interpreter this module runs in — the one the
 # cycle wrapper resolved (the install's pinned environment, else python3).
 _PYTHON = sys.executable or "python3"
+
+
+def _is_index_sync_incomplete(result):
+    """True when the report records a forced index sync that did not complete: skipped because
+    the sync script could not be run, or run and failed. A report with no sync record (a stage
+    mode that runs none) and a sync the operator switched off (mode 'dry-run') are not faults."""
+    if not isinstance(result, dict):
+        return False
+    mode = result.get("mode")
+    if mode == "dry-run":
+        return False
+    return not (mode == "real" and result.get("exit_code") == 0)
+
+
+def _has_failed_model_call(dedup):
+    """True when the duplicate check, the one stage of this step that calls the model, counted a
+    failed call: dedup_proposals.llm_errors, error class → count. A report without the stage, and
+    calls the operator switched off (--skip-llm, --dry-run), count none."""
+    return isinstance(dedup, dict) and bool(dedup.get("llm_errors"))
 
 
 def _aggregate(payload):
@@ -46,26 +71,23 @@ def _aggregate(payload):
         dedup_count = len(_dp)
     else:
         dedup_count = 0
-    compilations = payload.get("compilations") or []
-    total_ms = 0
-    saw_ms = False
-    for c in compilations:
-        if isinstance(c, dict) and "elapsed_ms" in c:
-            try:
-                total_ms += int(c["elapsed_ms"])
-                saw_ms = True
-            except (TypeError, ValueError):
-                pass
-    compile_ms = total_ms if saw_ms else None
-    errors = payload.get("deadlink_errors") or []
-    status = "partial" if errors else "ok"
+    # This step's own verdict; the compile step's is merged in by the database. A stage that
+    # could not do its work makes the step partial: a dead-link error, an index sync that did
+    # not complete, a model call that failed.
+    is_degraded = (
+        bool(payload.get("deadlink_errors"))
+        or _is_index_sync_incomplete(payload.get("force_index_result"))
+        or _has_failed_model_call(_dp)
+    )
+    status = "partial" if is_degraded else "ok"
     # true_backlog is not aggregated here — it reaches PG via the verbatim JSONB
     # payload (core.daemon_run_payload.payload->'true_backlog'), the monitor's
-    # read path; core.daemon_runs has no column for it.
+    # read path; core.daemon_runs has no column for it. compile_ms is not named
+    # either: this step compiles nothing, and a column the merge does not name
+    # keeps what the compile step stored.
     return {
         "deadlinks_count": deadlinks_count,
         "dedup_count": dedup_count,
-        "compile_ms": compile_ms,
         "status": status,
     }
 
@@ -110,10 +132,12 @@ def main():
         return 3
 
     stats = _aggregate(payload)
-    ended_at = payload.get("generated_at") or CYCLE_STARTED_AT
+    # The cycle wrapper starts this push once its last stage has returned, so the clock here is
+    # the step's end. The report's generated_at is not: the first stage stamps it.
+    ended_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     run_env = {
-        "op": "write_daemon_run",
+        "op": "merge_daemon_run",
         "args": {
             "daemon_name": "wiki",
             "run_date": CYCLE_DATE,
@@ -122,7 +146,6 @@ def main():
             "status": stats["status"],
             "deadlinks_count": stats["deadlinks_count"],
             "dedup_count": stats["dedup_count"],
-            "compile_ms": stats["compile_ms"],
         },
     }
     payload_env = {
