@@ -1,0 +1,120 @@
+# Re-runs the jobs of a failed CI run that GitHub cancelled because no hosted runner ever took
+# them. Every other failure, and every case it cannot tell apart, is left alone. GitHub starts a
+# workflow_run workflow only from the file on the default branch.
+
+name: rerun-unassigned-jobs
+
+# SECURITY (audited-safe): workflow_run runs with a writable token even for a fork's pull request.
+# Nothing of the triggering run is executed here: no checkout, no artifact, no action. Its text
+# (branch, title, job names) is only compared inside jq, never printed or put into a command.
+"on":
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: re-run the jobs no runner took
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Covers the run and job reads and the re-run call. Annotations of a public repository need
+    # no grant; where they cannot be read, nothing is re-run.
+    permissions:
+      actions: write
+    steps:
+      # How a job no runner took is told apart:
+      #   * shape: cancelled, no runner, no step. A job still queued when a newer push cancels its
+      #     run has the same shape, so shape alone proves nothing.
+      #   * GitHub's failure annotation on that job, which names the cause. A superseded job
+      #     carries "Canceling since a higher priority waiting request ..." instead.
+      # Both are required.
+      - name: Re-run only the jobs no runner took
+        id: rerun-unassigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -Eeuo pipefail
+          # attempts of one CI run in all, the first included
+          readonly max_attempts=3
+          readonly never_acquired="The job was not acquired by Runner of type hosted"
+          readonly api="repos/${GITHUB_REPOSITORY}/actions"
+
+          leave_alone() {
+            echo "run ${RUN_ID}, attempt ${RUN_ATTEMPT}: nothing re-run: $1"
+            exit 0
+          }
+          leave_unsure() {
+            echo "::warning::run ${RUN_ID}, attempt ${RUN_ATTEMPT}: nothing re-run, cannot tell: $1"
+            exit 0
+          }
+
+          run="$(gh api "${api}/runs/${RUN_ID}")" || leave_unsure "the run is unreadable"
+          refusal="$(jq -r --argjson attempt "${RUN_ATTEMPT}" --argjson max "${max_attempts}" '
+            if .path != ".github/workflows/ci.yml" then "not a run of ci.yml"
+            elif .run_attempt != $attempt or .status != "completed" then "a later attempt exists"
+            elif .conclusion != "failure" then "the run did not fail"
+            elif .run_attempt >= $max then "the last allowed attempt is used"
+            else "" end' <<<"${run}")" || leave_unsure "the run is not the expected JSON"
+          [[ -z "${refusal}" ]] || leave_alone "${refusal}"
+
+          # ci.yml cancels the run in progress on the same ref → re-running this one would cancel
+          # the run of a newer push
+          runs="$(gh api "${api}/workflows/ci.yml/runs?per_page=100")" \
+            || leave_unsure "the newer runs are unreadable"
+          newer="$(jq -r --argjson run "${run}" '
+            [.workflow_runs[] | select(.run_number > $run.run_number and .event == $run.event
+              and .head_branch == $run.head_branch
+              and .head_repository.id == $run.head_repository.id)] | length' <<<"${runs}")" \
+            || leave_unsure "the newer runs are not the expected JSON"
+          [[ "${newer}" == 0 ]] || leave_alone "a newer run of the same branch exists"
+
+          jobs="$(gh api "${api}/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100")" \
+            || leave_unsure "the jobs are unreadable"
+          # one line per job that did not pass: its id, then unassigned (the shape) or other.
+          # A failed ci-pass only reports the others, and re-runs with any job it needs.
+          not_passed="$(jq -r '
+            if .total_count != (.jobs | length) then error("incomplete job list") else .jobs[] end
+            | select(.conclusion != "success" and .conclusion != "skipped")
+            | select((.name == "ci-pass (required)" and .conclusion == "failure") | not)
+            | if .conclusion == "cancelled" and (.runner_id // 0) == 0
+                and (.runner_name // "") == "" and .steps == []
+              then "\(.id) unassigned" else "\(.id) other" end' <<<"${jobs}")" \
+            || leave_unsure "the job list is incomplete or not the expected JSON"
+
+          lost_count=0
+          lost_id=""
+          other_count=0
+          while read -r job_id kind; do
+            [[ -n "${job_id}" ]] || continue
+            if [[ "${kind}" == unassigned ]]; then
+              notes="$(gh api "repos/${GITHUB_REPOSITORY}/check-runs/${job_id}/annotations?per_page=100")" \
+                || leave_unsure "the annotations of job ${job_id} are unreadable"
+              is_lost="$(jq -r --arg cause "${never_acquired}" '
+                any(.[]; .annotation_level == "failure" and (.message | startswith($cause)))' \
+                <<<"${notes}")" || leave_unsure "the annotations of job ${job_id} are not the expected JSON"
+              if [[ "${is_lost}" == true ]]; then
+                lost_count=$((lost_count + 1))
+                lost_id="${job_id}"
+                continue
+              fi
+            fi
+            other_count=$((other_count + 1))
+          done <<<"${not_passed}"
+
+          [[ "${lost_count}" -gt 0 ]] || leave_alone "no job is proven to have had no runner"
+          # GitHub re-runs either every failed job or one named job, each with its dependents, and
+          # takes one such call per attempt
+          if [[ "${other_count}" -eq 0 ]]; then
+            endpoint="${api}/runs/${RUN_ID}/rerun-failed-jobs"
+          elif [[ "${lost_count}" -eq 1 ]]; then
+            endpoint="${api}/jobs/${lost_id}/rerun"
+          else
+            leave_alone "several jobs had no runner and another failed, so no call re-runs only those"
+          fi
+          gh api --method POST "${endpoint}" >/dev/null
+          echo "run ${RUN_ID}, attempt ${RUN_ATTEMPT}: re-run started for ${lost_count} job(s) no runner took"
