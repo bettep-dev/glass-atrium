@@ -179,7 +179,8 @@ export const promptEndedBodySchema = z.strictObject({ sessionId, agentId: hostId
  */
 export const permissionRequestEventSchema = z.object({
   hook_event_name: z.literal("PermissionRequest"),
-  session_id: sessionId,
+  // The registry's uuid column matches in any letter case and writes lower case → the store, which compares text, keeps that one spelling
+  session_id: sessionId.toLowerCase(),
   agent_id: hostId.optional(),
 });
 

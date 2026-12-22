@@ -263,6 +263,17 @@ describe("open", () => {
     assert.deepEqual(outcomes, [["level-off", 409, "answering_off"], ["deny", 201, undefined], ["deny-and-allow", 201, undefined]]);
   });
 
+  test("a session id in capitals names the registered session, so the agent's newer call replaces its older one", async () => {
+    const sessionId = await seedSession();
+    const older = await openCall(buildEvent(sessionId, { agentId: SUBAGENT.id }));
+
+    const newer = await openCall(buildEvent(sessionId.toUpperCase(), { agentId: SUBAGENT.id }));
+
+    const held = heldCalls.findWaits().map((wait) => ({ id: wait.id, sessionId: wait.sessionId, agentId: wait.agentId }));
+    assert.deepEqual(held, [{ id: newer.id, sessionId, agentId: SUBAGENT.id }]);
+    assert.deepEqual([await ask(older), await ask(newer)], [GONE, HELD]);
+  });
+
   test("with no reader handed in, the level is the one the settings' fixed path gives", async (t) => {
     const instance = await createApp({ getAnswerSettings: undefined });
     t.after(() => instance.close());
