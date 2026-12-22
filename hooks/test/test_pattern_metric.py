@@ -1461,6 +1461,30 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
                     [],
                 )
 
+    @unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
+    def test_a_failed_database_write_reports_the_agent_name_inside_one_log_line(self) -> None:
+        forged = "evil\n[learning-aggregator] WARN: forged"
+        signature = f"{_BUDGET_CORE}|{forged}"
+        error = 'connection to "/tmp/.s.PGSQL.5432" failed\n\tIs the server running locally?'
+        self.log.put_row(signature, "identified")
+        self.log.upsert = pgdw.upsert_learning_pattern
+        self.registry.unlink()
+        refused = mock.Mock(side_effect=pgdw.psycopg.OperationalError(error))
+        with mock.patch.object(pgdw.psycopg, "connect", refused), \
+                mock.patch.object(pgdw, "RETRY_BACKOFF_SEC", 0):
+            stderr = self._run(
+                window=[], floors={(forged, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS}
+            )
+        lines = stderr.splitlines()
+        self.assertEqual(
+            [line for line in lines if line.startswith("[learning-aggregator] WARN")], []
+        )
+        reports = [json.loads(line) for line in lines if line.startswith("{")]
+        self.assertEqual(
+            [(report["op"], report["payload_ref"], report["message"]) for report in reports],
+            [("upsert_learning_pattern", signature, error)],
+        )
+
     def test_a_run_with_no_keyed_family_says_so(self) -> None:
         self.registry.unlink()
         stderr = self._run(window=[])
