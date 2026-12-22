@@ -55,7 +55,7 @@ Corpus-maintenance companion to that scope file and to `agents/glass-atrium-inte
 - **Raw-store write gate**: `hooks/validate-pre-write-raw.sh` enforces what that section states; a mismatch leaves every suite green.
   - The body names the codes the agent can act on before the write: SCOPE-001 · SCOPE-002 · SCOPE-005 · SCOPE-006 · SCOPE-013.
   - Left out: SCOPE-007 (`Edit` is outside the grant) · SCOPE-008 (nothing to do before the write; the hook's message states the fix).
-  - Pins live in `hooks/test/` (grep `SCOPE-00N`); SCOPE-002 has none.
+  - Pins live in `hooks/test/` (grep `SCOPE-0[01]`); SCOPE-002 has none.
 - **Turn-budget stop**: `### Tool Budget & Curation-First` → **Budget** is this agent's only copy of the ~65% stop.
   - `hooks/inject-scope-rules.sh` excludes the agent from `BUDGET_ANALYSIS_AGENTS` as a daemon carrier, and `hooks/test/inject-scope-rules.bats` asserts no budget block arrives, so deleting the bullet leaves no such instruction and no suite goes red.
   - State no static turn number there: the auto-injected turn meter reports the ceiling.

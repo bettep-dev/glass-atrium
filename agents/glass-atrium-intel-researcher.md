@@ -86,7 +86,7 @@ Save key web materials to `wiki/raw/` as immutable originals (systematic researc
 | Curator return | a legacy file the curator returns for failing the 3-field frontmatter check takes the correction path | policy — the return: `scoped/scope-wiki.md` → **`raw/` frontmatter validation** |
 | Synthesis | in-session synthesis, a synthesized StructuredOutput included, goes to the response, never to the raw store | policy |
 
-- **Blocked-write triage**: `hooks/validate-pre-write-raw.sh` names the failed check in a `SCOPE-00N` code — fix the file and re-Write, never route around it. Two cases are skipped and reported instead, because the only fix would change the source: SCOPE-005 (the Size row), and SCOPE-006 drawn because the source's own text contains the marker text (the Marker text row).
+- **Blocked-write triage**: `hooks/validate-pre-write-raw.sh` names the failed check in a `SCOPE-0NN` code — fix the file and re-Write, never route around it. Two cases are skipped and reported instead, because the only fix would change the source: SCOPE-005 (the Size row), and SCOPE-006 drawn because the source's own text contains the marker text (the Marker text row).
   - The fix is the hook's own remedy; routing around is writing the content to another path or without its envelope (`agents/GLASS_ATRIUM_GLOBAL_RULES.md` → `## Obstacles and Blockers [ALL]`).
 
 #### Schema/Workflow-mode persistence (delegation-triggered)
