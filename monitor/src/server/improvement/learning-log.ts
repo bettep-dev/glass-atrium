@@ -255,11 +255,9 @@ export async function loadLearningLog(
     // Deliberately NOT registry-gated, for the same reason the per-cycle buckets
     // are not: the daemon's intake skip keys on the metric key and never
     // consults agent-registry.json, so gating this count would report a narrower
-    // population than the mechanism it measures — a number that
-    // silently means something narrower than it appears, which is the failure
-    // this whole payload exists to fix. The registry gate stays on the parked
-    // buckets and the lists, where it scopes a DISPLAY population rather than
-    // a claim about what the loop skips.
+    // population than the mechanism it measures. The registry gate stays on the
+    // parked buckets and the lists, where it scopes a DISPLAY population rather
+    // than a claim about what the loop skips.
     prisma.$queryRaw<PendingSplitDbRow[]>`
       SELECT COUNT(*) FILTER (WHERE ${KEYLESS_PREDICATE})::bigint AS unpromptable,
              COUNT(*)::bigint AS total

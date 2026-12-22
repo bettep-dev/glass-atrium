@@ -40,9 +40,8 @@ const SUITE_MARKER = `impr-parked-${randomUUID().slice(0, 8)}`;
 const AGENT_A = `${SUITE_MARKER}-a`;
 const AGENT_B = `${SUITE_MARKER}-b`;
 
-// Opening literal of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out so a
-// monitor prefix that moves away from it goes red here. A reworded template does not: the tie
-// to the template itself is autoagent/test/test_apply_cap_record_pin.py.
+// Opening literal of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out for the
+// reason improvement.cap-record.unit.test.ts gives.
 const CAP_REASON =
   "repeat-apply cap: 3 applied proposals (cap 3) did NOT abate the signal";
 // The cap's record under a later reason — still a capped row.

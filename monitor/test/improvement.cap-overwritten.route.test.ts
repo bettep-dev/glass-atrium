@@ -32,9 +32,8 @@ const SUITE_MARKER = `impr-cap-over-${randomUUID().slice(0, 8)}`;
 const AGENT_A = `${SUITE_MARKER}-a`;
 const AGENT_B = `${SUITE_MARKER}-b`;
 
-// Head of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out so a monitor
-// pattern that moves away from the daemon's format goes red here. A reworded template
-// does not: the tie to the template itself is autoagent/test/test_apply_cap_record_pin.py.
+// Head of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out for the
+// reason improvement.cap-record.unit.test.ts gives.
 const capStamp = (applied: number) =>
   `repeat-apply cap: ${applied} applied proposals (cap 3) did NOT abate the signal`;
 const RETIRED_RULE_REASON =

@@ -215,8 +215,9 @@ export function getApplyCapRecord(
   reason: string | null,
   cause: string,
 ): ImprovementApplyCapRecord | null {
-  const found = reason === null ? null : new RegExp(APPLY_CAP_RECORD_PATTERN).exec(reason);
-  if (reason === null || found === null) return null;
+  if (reason === null) return null;
+  const found = new RegExp(APPLY_CAP_RECORD_PATTERN).exec(reason);
+  if (found === null) return null;
   return {
     applied_proposals: Number(found[1]),
     overwritten_by: cause === APPLY_CAP_OVERWRITTEN_CAUSE ? getOpenerLabel(reason) : null,
