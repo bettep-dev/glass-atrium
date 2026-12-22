@@ -72,6 +72,12 @@ export async function lockSession(tx: Prisma.TransactionClient, sessionId: strin
   return rows[0] ?? null;
 }
 
+/** Unlocked read, so the state may change right after; null when the session id is unknown. */
+export async function findSessionState(sessionId: string): Promise<QueueSessionState | null> {
+  const session = await getPrisma().queueSession.findUnique({ where: { sessionId }, select: { state: true } });
+  return session?.state ?? null;
+}
+
 /** Nearest directory (the cwd itself or an ancestor) holding a `.git` entry; null outside every worktree. */
 export async function findWorktreeRoot(cwd: string): Promise<string | null> {
   for (let dir = cwd; ; dir = path.dirname(dir)) {

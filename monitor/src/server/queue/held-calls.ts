@@ -33,7 +33,7 @@ export const HELD_CALL_LIMIT = {
 
 const NONCE_BYTES = 32;
 
-export type HeldCallAnswer = "deny" | "allow";
+type HeldCallAnswer = "deny" | "allow";
 
 export interface HeldCall {
   readonly id: string;
@@ -61,13 +61,13 @@ export interface OpenedCall {
 
 /**
  * Why a held call ended.
- * - listing: the host's session listing showed its dialog, and a later one that it is over
- * - unconfirmed: no listing showed the dialog of a call inside an agent within CONFIRM_MS → it may open only once the hook lets go
+ * - listing: the host's session listing ended the wait (host-state.ts → getHeldWaitVerdict)
+ * - unconfirmed: CONFIRM_MS ran out → the dialog of a call inside an agent may open only once the hook lets go
  */
 export type CloseReason = "newer_call" | "listing" | "unconfirmed" | "lapse" | "press" | "session_end";
 
 /** A reason that never closed a call of the agent is absent. */
-export type CloseCounts = Readonly<Partial<Record<CloseReason, number>>>;
+type CloseCounts = Readonly<Partial<Record<CloseReason, number>>>;
 
 type CallAgent = Pick<HeldCall, "sessionId" | "agentId">;
 

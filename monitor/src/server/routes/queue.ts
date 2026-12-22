@@ -7,7 +7,6 @@ import path from "node:path";
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { getPrisma } from "../db.js";
 import { insertAudit, setAuditRecorded, setAuditSession, setAuditTarget } from "../middleware/audit-log.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
@@ -24,7 +23,7 @@ import type { TargetDeps } from "../queue/prompt-target.js";
 import { HeldCallWatchService, endAgentPrompt, endSessionPrompts } from "../queue/prompt-watch.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
 import { getSecretScannerPath } from "../queue/relay-scan.js";
-import { deregisterSession, putSessionName, registerSession } from "../queue/registry.js";
+import { deregisterSession, findSessionState, putSessionName, registerSession } from "../queue/registry.js";
 import { findClaudePath } from "../queue/resume-spawn.js";
 import { secretRequests } from "../queue/scan-approvals.js";
 import { buildHostAllowlistHook } from "../queue/request-gate.js";
@@ -371,9 +370,9 @@ async function openHeldCall(request: FastifyRequest, digest: string, readSetting
 }
 
 async function assertSessionLive(sessionId: string): Promise<void> {
-  const session = await getPrisma().queueSession.findUnique({ where: { sessionId }, select: { state: true } });
-  if (session === null) throw new QueueRequestError(404, "unknown_session", "session not registered");
-  if (session.state !== "live") throw new QueueRequestError(409, "session_not_live", "the session is not live, so its call is not held");
+  const state = await findSessionState(sessionId);
+  if (state === null) throw new QueueRequestError(404, "unknown_session", "session not registered");
+  if (state !== "live") throw new QueueRequestError(409, "session_not_live", "the session is not live, so its call is not held");
 }
 
 async function recordRelayRefusal(request: FastifyRequest, outcome: RelayRefusal, refusal: ReturnType<typeof getRefusalResponse>): Promise<void> {
