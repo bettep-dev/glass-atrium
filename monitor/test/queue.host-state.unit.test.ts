@@ -203,16 +203,17 @@ describe("the read beside the sweep", () => {
 describe("what a listing says of one waiting agent", () => {
   const readAt = new Date("2026-12-22T04:50:00.000Z");
   const longAgo = new Date("2026-12-22T04:49:14.352Z");
-  const buildListing = (kind: string, status: string | null): HostListing => ({
+  const buildListing = (kind: string, status: string | null, waitingFor = status === "waiting" ? "permission prompt" : null): HostListing => ({
     verdict: "read",
     startedAt: readAt,
-    sessions: new Map([[SESSION.job, { kind, status, waitingFor: status === "waiting" ? "permission prompt" : null }]]),
+    sessions: new Map([[SESSION.job, { kind, status, waitingFor }]]),
   });
   const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, wasListed: false, ...overrides });
 
   // the kinds whose begin and end the host was measured to list
   const confirmed: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
     { name: "an interactive main session's command", kind: "interactive", wait: {} },
+    { name: "an interactive main session's file write", kind: "interactive", wait: { tools: ["Write"] } },
     { name: "an interactive main session's question", kind: "interactive", wait: { tools: ["AskUserQuestion"] } },
     { name: "an interactive main session's plan approval", kind: "interactive", wait: { tools: ["ExitPlanMode"] } },
     { name: "an interactive session's subagent", kind: "interactive", wait: { agentId: AGENT.subagent } },
@@ -232,6 +233,10 @@ describe("what a listing says of one waiting agent", () => {
   const unmeasured: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
     { name: "a background session's subagent, whose id never tells foreground from background", kind: "background", wait: { agentId: AGENT.subagent } },
     { name: "a question inside a teammate", kind: "interactive", wait: { agentId: AGENT.teammate, tools: ["AskUserQuestion"] } },
+    { name: "a tool whose dialog was never measured", kind: "interactive", wait: { tools: ["WebFetch"] } },
+    { name: "an MCP server's tool", kind: "interactive", wait: { tools: ["mcp__tracker__createIssue"] } },
+    { name: "a tool named like an object member", kind: "background", wait: { tools: ["constructor"] } },
+    { name: "a measured tool beside an unmeasured one", kind: "interactive", wait: { tools: ["Bash", "WebFetch"] } },
     { name: "a listed kind beside an unmeasured one", kind: "interactive", wait: { agentId: AGENT.subagent, tools: ["Bash", "AskUserQuestion"] } },
     { name: "an agent id in an unknown form", kind: "background", wait: { agentId: "worker/7" } },
     { name: "a session kind the host never listed before", kind: "remote", wait: {} },
@@ -261,9 +266,11 @@ describe("what a listing says of one waiting agent", () => {
     { name: "a listing without the session", listing: { verdict: "read", startedAt: readAt, sessions: new Map() } },
     { name: "a session with no status", listing: buildListing("background", null) },
     { name: "a status the host never showed before", listing: buildListing("background", "shell") },
+    { name: "a session waiting at an open menu", listing: buildListing("background", "waiting", "dialog open") },
+    { name: "a waiting session that names no wait", listing: buildListing("background", "waiting", null) },
   ];
   for (const row of silent) {
-    test(`${row.name} ends nothing`, () => {
+    test(`${row.name} neither confirms nor ends a prompt`, () => {
       assert.equal(getWaitVerdict(row.listing, buildWait({})), "unconfirmed");
     });
   }

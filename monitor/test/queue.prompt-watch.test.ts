@@ -206,13 +206,13 @@ describe("a report becomes an item", () => {
     const reportId = await report(sessionId, { promptId });
     await runPass([sessionId], { rows: [waiting(sessionId)] });
     const [first] = await findItems(sessionId);
-    await report(sessionId, { promptId, tool: "WebFetch", target: "https://example.com/docs", ageMs: 0 });
+    await report(sessionId, { promptId, tool: "Write", target: "/srv/shop/cart.ts", ageMs: 0 });
     await runPass([sessionId], { rows: [waiting(sessionId)] });
     const items = await findItems(sessionId);
 
     assert.deepEqual([first?.promptReportId, first?.status, first?.promptConfirmedAt !== null], [reportId, "open", true]);
     assert.deepEqual(items.map((item) => item.id), [first?.id]);
-    assert.deepEqual((items[0]?.promptCalls as Array<{ tool: string }>).map((call) => call.tool), ["Bash", "WebFetch"]);
+    assert.deepEqual((items[0]?.promptCalls as Array<{ tool: string }>).map((call) => call.tool), ["Bash", "Write"]);
     assert.ok((items[0]?.promptConfirmedAt ?? 0) > (first?.promptConfirmedAt ?? 0), "the confirmed time did not move");
   });
 
@@ -224,8 +224,9 @@ describe("a report becomes an item", () => {
   });
 
   describe("without a confirmed time, and stays through the next pass, when the host cannot say", () => {
-    const rows: Array<{ name: string; agent: PromptAgent | null; host: () => HostStateProvider; listed: (sessionId: string) => HostRow[] }> = [
+    const rows: Array<{ name: string; agent: PromptAgent | null; tool?: string; host: () => HostStateProvider; listed: (sessionId: string) => HostRow[] }> = [
       { name: "a kind the listing was never measured to show, the session listed at rest", agent: UNLISTED_AGENT, host: buildHost, listed: (sessionId) => [idle(sessionId)] },
+      { name: "a tool whose dialog was never measured, the session listed at rest", agent: null, tool: "WebFetch", host: buildHost, listed: (sessionId) => [idle(sessionId)] },
       { name: "no claude on the monitor's PATH", agent: null, host: () => new HostStateProvider(null), listed: () => [] },
       { name: "a failing call", agent: null, host: () => buildHost("exit 1"), listed: () => [] },
       { name: "a session the listing leaves out", agent: null, host: buildHost, listed: () => [] },
@@ -233,7 +234,7 @@ describe("a report becomes an item", () => {
     for (const row of rows) {
       test(row.name, async () => {
         const sessionId = await seedSession();
-        await report(sessionId, { agent: row.agent });
+        await report(sessionId, { agent: row.agent, ...(row.tool === undefined ? {} : { tool: row.tool }) });
         for (let pass = 0; pass < 2; pass += 1) await runPass([sessionId], { hostState: row.host(), rows: row.listed(sessionId) });
         assert.deepEqual((await findItems(sessionId)).map((item) => [item.status, item.promptConfirmedAt]), [["open", null]]);
       });
