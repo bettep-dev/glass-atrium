@@ -452,8 +452,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   non-English letter, such as a two-syllable Korean word. Alone such a word
   matched nothing, and beside a longer word it was dropped without a message,
   so the answer looked like a match for both. It is now matched as a literal
-  piece of the title, tags or text and narrows the result; a word that no
-  search table can match is named on a last `[wiki-query] note:` line.
+  piece of the title, tags or text and narrows the result. A word with no
+  letter or digit, such as a dash between two words, is not searched and does
+  not narrow the result; a last `[wiki-query] note:` line names it.
 - The self-improvement apply stage runs under the interpreter the cycle that
   starts it runs under. With `AUTOAGENT_PYTHON_BIN` set, the cycle used that
   interpreter and the apply stage a different one; both now ask one resolver
