@@ -479,6 +479,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   reason (and in the log as `MISSINGSOURCE … unreadable`), and every other
   rule is delivered; before, one bad byte ended the packer with an internal
   fault and nothing was delivered (`hooks/lib/inject_chunk.py`).
+- A scope-rule slot whose library does not load exits 0 and logs the reason on
+  macOS too. Under bash 3.2 a broken `hooks/lib/inject-chunk.sh` or a missing
+  `hooks/hook-utils.sh` ended the slot with exit 2 or 1 and no log row
+  (`hooks/inject-scope-part-*.sh`).
 - The edit-time syntax check no longer waits on, or reads without end from, a
   path that is not a regular file: an Edit is rebuilt only from a regular file
   of at most 2 MiB, opened without waiting. Its note names the checker on one
