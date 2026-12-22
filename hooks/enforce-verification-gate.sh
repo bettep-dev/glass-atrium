@@ -483,8 +483,8 @@ get_unstarted_plan_id() {
   ids="$(printf '%s\n' "${prompt_full}" | grep -oE 'clauded-docs/[0-9]+' | sed 's|.*/||' | awk '!seen[$0]++' || true)"
   [[ -n "${ids}" ]] || return 0
   command -v curl >/dev/null 2>&1 || return 0
-  # The shared wrapper, sourced lazily in THIS shell — this gate's own hook-utils.sh lacks the port
-  # resolver, the address check and the loopback curl call, and the read below needs all three.
+  # The shared wrapper, sourced lazily in THIS shell — this gate's own hook-utils.sh lacks the monitor's
+  # document address and the loopback curl call, and the read below needs both.
   local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 0
   # shellcheck source=lib/hook-utils.sh

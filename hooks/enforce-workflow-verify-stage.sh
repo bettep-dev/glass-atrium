@@ -988,10 +988,10 @@ print_spawn_model_advisory() {
   return 0
 }
 
-# load_monitor_lib — the shared hook wrapper (lib/hook-utils.sh): the monitor's port, the two shapes an
-# address override is taken in, and the one curl call for a request to the monitor. Loaded on the first
-# monitor read, in the hook's own shell, so a non-DEV or already-compliant workflow never loads it.
-# rc 1 when it cannot be loaded, which fails the walk open.
+# load_monitor_lib — the shared hook wrapper (lib/hook-utils.sh): the address of the monitor's documents
+# and the one curl call for a request to the monitor. Loaded on the first monitor read, in the hook's own
+# shell, so a non-DEV or already-compliant workflow never loads it. rc 1 when it cannot be loaded, which
+# fails the walk open.
 load_monitor_lib() {
   local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 1
