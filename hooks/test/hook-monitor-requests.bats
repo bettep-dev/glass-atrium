@@ -17,18 +17,18 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 LIB="${GA}/hooks/lib/hook-utils.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/queue-monitor-stub.bash
+source "${BATS_TEST_DIRNAME}/lib/queue-monitor-stub.bash"
 
 setup() {
   command -v curl >/dev/null 2>&1 || skip "curl required"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   command -v jq >/dev/null 2>&1 || skip "jq required"
   WORK="$(mktemp -d -t hook-monitor-requests.XXXXXX)"
-  SERVER_PID=""
 }
 
 teardown() {
-  # only the server this test started, by its pid
-  if [[ -n "${SERVER_PID:-}" ]]; then kill "${SERVER_PID}" 2>/dev/null || true; fi
+  stop_stub
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
@@ -42,38 +42,6 @@ make_recording_curl() {
     printf 'exit 22\n'
   } >"${WORK}/bin/curl"
   chmod +x "${WORK}/bin/curl"
-}
-
-# Start a loopback server that answers every GET with one fixed body; sets SERVER_PID and SERVER_PORT.
-start_loopback_server() {
-  python3 -c '
-import http.server, socketserver, sys
-
-class Handler(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        body = b"from-the-monitor\n"
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args):
-        pass
-
-# not HTTPServer: its bind looks up the name of 127.0.0.1, and a host with no answer for it blocks there for seconds
-server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
-with open(sys.argv[1], "w") as fh:
-    fh.write(str(server.server_address[1]))
-server.serve_forever()
-' "${WORK}/port" >/dev/null 2>&1 &
-  SERVER_PID=$!
-  local i
-  for ((i = 0; i < 100; i++)); do
-    [[ -s "${WORK}/port" ]] && break
-    sleep 0.1
-  done
-  SERVER_PORT="$(cat "${WORK}/port")"
-  [[ "${SERVER_PORT}" =~ ^[0-9]+$ ]]
 }
 
 @test "hook_monitor_port returns an exported port number, and refuses a value that is not one" {
@@ -163,20 +131,21 @@ server.serve_forever()
 }
 
 @test "hook_monitor_curl goes through no proxy the environment names" {
-  start_loopback_server
+  set_reply 200 "from-the-monitor"
+  start_stub
   # a proxy nobody listens on: a request sent to it fails
   local -a proxy_env=(http_proxy="http://127.0.0.1:9" HTTP_PROXY="http://127.0.0.1:9"
     all_proxy="http://127.0.0.1:9" ALL_PROXY="http://127.0.0.1:9" no_proxy="" NO_PROXY="")
 
   run env "${proxy_env[@]}" \
-    bash -c 'source "$1"; hook_monitor_curl -sf --max-time 5 -- "http://127.0.0.1:$2/api/doc"' _ "${LIB}" "${SERVER_PORT}"
+    bash -c 'source "$1"; hook_monitor_curl -sf --max-time 5 -- "http://127.0.0.1:$2/api/doc"' _ "${LIB}" "${ATRIUM_MONITOR_PORT}"
   [[ "${status}" -eq 0 && "${output}" == "from-the-monitor" ]] || {
     printf 'status %s: %s\n' "${status}" "${output}"
     return 1
   }
 
   # control: a plain curl in the same environment does go to the proxy and fails
-  run env "${proxy_env[@]}" curl -q -sf --max-time 5 -- "http://127.0.0.1:${SERVER_PORT}/api/doc"
+  run env "${proxy_env[@]}" curl -q -sf --max-time 5 -- "http://127.0.0.1:${ATRIUM_MONITOR_PORT}/api/doc"
   [[ "${status}" -ne 0 ]] || return 1
 }
 
