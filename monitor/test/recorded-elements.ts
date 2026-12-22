@@ -12,6 +12,12 @@ export function recordElement(type: unknown, props: Record<string, unknown> | nu
   return { type, props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] } };
 }
 
+/** What a recorded component element draws, one level down; throws on null and on a host element. */
+export function drawComponent(el: RecordedElement | null): RecordedElement {
+  if (typeof el?.type !== "function") throw new TypeError(`not a component element: ${String(el?.type)}`);
+  return (el.type as (props: Record<string, unknown>) => RecordedElement)(el.props);
+}
+
 /** Every element at and under `node`, in document order, appended to `out`. */
 export function collectElements(node: unknown, out: RecordedElement[]): RecordedElement[] {
   if (Array.isArray(node)) {

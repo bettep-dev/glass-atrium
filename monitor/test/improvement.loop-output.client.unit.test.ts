@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
-import { collectElements, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
+import { collectElements, drawComponent, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
@@ -770,10 +770,9 @@ test("a limit that was not in force reads None in the shared absent atom, a limi
 // a failed read is not an absent ledger → the row keeps its label and says so, on the chip row's column, with the reason on hover
 test("a failed cycle-report read keeps the row's label and reads Not loaded, never a figure", () => {
   const { AbsentValue } = sandbox.window.UI;
-  const row = sandbox.CycleCostRowI({ state: { status: "error", data: null, error: "HTTP 503" } });
+  const row = drawComponent(sandbox.CycleCostRowI({ state: { status: "error", data: null, error: "HTTP 503" } }));
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
-  assert.ok(row, "the row renders");
   assert.deepEqual(padOf(row), padOf(chipRow));
   assert.equal(getPrintedText(row), "Last cycle spend");
   assert.deepEqual(

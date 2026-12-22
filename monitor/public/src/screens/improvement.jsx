@@ -951,7 +951,7 @@ function getCycleCostI(data) {
 function getCycleCostPartsI(cost) {
 	const waiting = cost.budgetHeld + (cost.capHeld ?? 0);
 	return {
-		label: cost.runDate ? `${CYCLE_COST_LABEL_I}, ${formatDateI(cost.runDate)}` : CYCLE_COST_LABEL_I,
+		label: getCycleRowLabelI(CYCLE_COST_LABEL_I, cost.runDate),
 		spend: `At most ${formatUsd(cost.chargedUsd)} for ${formatIntI(cost.calls)} ${cost.calls === 1 ? "call" : "calls"}`,
 		counts: [
 			...(cost.agentsStarted === null ? [] : [["Agents started", cost.agentsStarted]]),
@@ -964,19 +964,27 @@ function getCycleCostPartsI(cost) {
 	};
 }
 
+// A cycle-report row's label, dated by the report it reads
+function getCycleRowLabelI(label, runDate) {
+	return runDate ? `${label}, ${formatDateI(runDate)}` : label;
+}
+
+// A cycle-report row whose value could not be read: its label stays and reads Not loaded, with the cause on hover
+function CycleRowUnreadI({ label, cause }) {
+	return (
+		<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
+			<span className="fs-meta text-dim font-medium">{label}</span>
+			<span className="fs-meta"><AbsentValue kind="not-loaded" title={cause} /></span>
+		</div>
+	);
+}
+
 // Latest cycle spend row — sits under the cycle chips on the same text column, fed by its own read of the newest cycle report.
 // still loading, no stored report, or a report without the ledger → no row: a blank is not a zero
 // the read failed → the row keeps its label and reads Not loaded, with the reason on hover
 function CycleCostRowI({ state }) {
 	const view = getRegionView(state);
-	if (view === "error") {
-		return (
-			<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
-				<span className="fs-meta text-dim font-medium">{CYCLE_COST_LABEL_I}</span>
-				<span className="fs-meta"><AbsentValue kind="not-loaded" title={state.error} /></span>
-			</div>
-		);
-	}
+	if (view === "error") return <CycleRowUnreadI label={CYCLE_COST_LABEL_I} cause={state.error} />;
 	const cost = view === "ready" ? getCycleCostI(state.data) : null;
 	if (!cost) return null;
 	const parts = getCycleCostPartsI(cost);
@@ -1100,10 +1108,6 @@ function getCycleAaStateI(data) {
 	return { runDate, isReadable: true, state: raw.state, ...fields, isRestartedThisCycle };
 }
 
-function getCycleAaLabelI(runDate) {
-	return runDate ? `${CYCLE_AA_I.LABEL}, ${formatDateI(runDate)}` : CYCLE_AA_I.LABEL;
-}
-
 // The report's state is read after the cycle's A/A stage → an open A/A with no day left is one whose result did not land.
 const isAaOverdueI = (aa) => aa.state === "open" && aa.days.left === 0;
 
@@ -1143,7 +1147,7 @@ function getCycleAaNotesI(aa) {
 function getCycleAaPartsI(aa) {
 	const meta = isAaOverdueI(aa) ? CYCLE_AA_I.OVERDUE : CYCLE_AA_I.STATES.get(aa.state);
 	return {
-		label: getCycleAaLabelI(aa.runDate),
+		label: getCycleRowLabelI(CYCLE_AA_I.LABEL, aa.runDate),
 		state: { text: aa.startId === null ? meta.text : `${meta.text}, A/A ${formatIntI(aa.startId)}`, tone: meta.tone },
 		notes: getCycleAaNotesI(aa),
 		facts: aa.state === "open" ? getCycleAaFactsI(aa) : [],
@@ -1156,16 +1160,10 @@ function getCycleAaPartsI(aa) {
 // every value is a text child → a reason that holds markup is printed as its characters
 function CycleAaStateRowI({ state }) {
 	const view = getRegionView(state);
+	if (view === "error") return <CycleRowUnreadI label={CYCLE_AA_I.LABEL} cause={state.error} />;
 	const aa = view === "ready" ? getCycleAaStateI(state.data) : null;
-	if (view !== "error" && !aa) return null;
-	if (view === "error" || !aa.isReadable) {
-		return (
-			<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
-				<span className="fs-meta text-dim font-medium">{view === "error" ? CYCLE_AA_I.LABEL : getCycleAaLabelI(aa.runDate)}</span>
-				<span className="fs-meta"><AbsentValue kind="not-loaded" title={view === "error" ? state.error : CYCLE_AA_I.NOTE.UNREADABLE} /></span>
-			</div>
-		);
-	}
+	if (!aa) return null;
+	if (!aa.isReadable) return <CycleRowUnreadI label={getCycleRowLabelI(CYCLE_AA_I.LABEL, aa.runDate)} cause={CYCLE_AA_I.NOTE.UNREADABLE} />;
 	const parts = getCycleAaPartsI(aa);
 	return (
 		<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">

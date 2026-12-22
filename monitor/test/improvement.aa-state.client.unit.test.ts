@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { delimiter, dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
-import { collectElements, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
+import { collectElements, drawComponent, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
@@ -452,9 +452,8 @@ test("a value an open A/A does not carry reads Not loaded, and no restart reads 
 // an A/A state the page cannot read is not an absent one → the row keeps its label and says so, never a state
 test("an unreadable A/A state keeps the row's label and reads Not loaded, never a state", () => {
   const { AbsentValue, Badge } = sandbox.window.UI;
-  const row = sandbox.CycleAaStateRowI({ state: getReady({ ...OPEN_STATE, state: "paused" }) });
+  const row = drawComponent(sandbox.CycleAaStateRowI({ state: getReady({ ...OPEN_STATE, state: "paused" }) }));
 
-  assert.ok(row, "the row renders");
   assert.equal(getPrintedText(row), "A/A state, 10-07");
   const tree = collectElements(row, []);
   assert.deepEqual(tree.filter((el) => el.type === Badge), []);
@@ -467,10 +466,9 @@ test("an unreadable A/A state keeps the row's label and reads Not loaded, never 
 // a failed read is not an absent state → the row keeps its label and says so, on the chip row's column, with the reason on hover
 test("a failed cycle-report read keeps the row's label and reads Not loaded, never a state", () => {
   const { AbsentValue } = sandbox.window.UI;
-  const row = sandbox.CycleAaStateRowI({ state: { status: "error", data: null, error: "HTTP 503" } });
+  const row = drawComponent(sandbox.CycleAaStateRowI({ state: { status: "error", data: null, error: "HTTP 503" } }));
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
-  assert.ok(row, "the row renders");
   assert.deepEqual(padOf(row), padOf(chipRow));
   assert.equal(getPrintedText(row), "A/A state");
   assert.deepEqual(
