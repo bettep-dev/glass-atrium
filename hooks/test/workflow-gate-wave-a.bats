@@ -399,23 +399,30 @@ EOF
 }
 
 @test "AC11(absent): no python3 on PATH at all still exits 0" {
-  # A PATH holding every utility the hook shells out to EXCEPT python3 — an emptied PATH would fail
-  # for the unrelated reason that `cat` is gone, which would pass this assertion for a wrong cause.
+  # A PATH holding every utility the lint needs to read its script, but no python3: without `cat` or `tr`
+  # the read itself fails (exit 2) and the missing interpreter is never reached.
   local nopy_dir tool src
   nopy_dir="${BATS_TEST_TMPDIR}/nopy"
   mkdir -p "${nopy_dir}"
   # env + bash are required by the hook's own shebang resolution, not by its body.
-  for tool in env bash sh cat dirname date grep tail mv rm mkdir mktemp jq base64; do
+  for tool in env bash sh cat tr dirname date grep sed awk tail mv rm mkdir mktemp jq base64; do
     src="$(command -v "${tool}" 2>/dev/null)" || continue
     ln -sf "${src}" "${nopy_dir}/${tool}"
   done
   command -v python3 >/dev/null 2>&1 || skip "python3 not on PATH"
   [[ ! -e "${nopy_dir}/python3" ]] || return 1
-  run bash -c '
-    file="$1"; hook="$2"; trace="$3"; nopy="$4"
-    PATH="${nopy}" WORKFLOW_GATE_FIRED_LOG="${trace}" "${hook}" --lint "${file}"
-  ' _ "${VERDICT_DIR}/block-norev.js" "${HOOK_SH}" "${TRACE_LOG}" "${nopy_dir}"
-  [[ "${status}" -eq 0 ]] || return 1
+  run_nopy_lint() {
+    run bash -c '
+      file="$1"; hook="$2"; trace="$3"; nopy="$4"
+      PATH="${nopy}" WORKFLOW_GATE_FIRED_LOG="${trace}" "${hook}" --lint "${file}"
+    ' _ "${VERDICT_DIR}/block-norev.js" "${HOOK_SH}" "${TRACE_LOG}" "${nopy_dir}"
+  }
+  run_nopy_lint
+  [[ "${status}" -eq 0 && -z "${output}" ]] || { echo "no python3: ${status} -- ${output}"; return 1; }
+  # Control: python3 added to the same PATH → the script is judged, so the 0 above came from its absence alone.
+  ln -s "$(command -v python3)" "${nopy_dir}/python3"
+  run_nopy_lint
+  [[ "${status}" -eq 1 && "${output}" == *"] WARNING ("* ]] || { echo "python3 added: ${status} -- ${output}"; return 1; }
 }
 
 # ===================================================================================================
