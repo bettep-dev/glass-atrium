@@ -515,6 +515,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   a refused login. An answer without a verdict line that mentioned, say, HTTP
   401 ended the night's calls and reported a failed login; it now counts as a
   call without a verdict, and the next pair is tried.
+- The wiki index is created on a machine whose first `sqlite3` on `PATH` has no
+  full-text search (a mobile SDK ships one): `wiki-init-db.sh` takes the first
+  one that can hold the index. When none can, it stops before it writes
+  anything and names each binary it tried and what that one refused.
 - The nightly wiki job and the self-improvement cycle stop with a line that
   names the file when `scripts/lib/claude-auth-env.sh`, the shipped login
   helper, is missing. Before, they ran on, and the wiki steps left a login

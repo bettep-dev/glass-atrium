@@ -74,6 +74,53 @@ indexed_title() {
   sqlite3 "${DB}" "SELECT title FROM notes WHERE path = '$1';"
 }
 
+# A sqlite3 built without the full-text module, in its own folder: it refuses the schema the way the
+# real one does and answers nothing else.
+install_sqlite_without_fts5() {
+  STUB_SQLITE="${WORK}/no-fts5/sqlite3"
+  mkdir -p "${STUB_SQLITE%/*}"
+  cat >"${STUB_SQLITE}" <<'SH'
+#!/bin/sh
+case "$* $(cat)" in
+  *fts5*)
+    echo "Runtime error near line 50: no such module: fts5" >&2
+    exit 1
+    ;;
+esac
+SH
+  chmod -- 755 "${STUB_SQLITE}"
+}
+
+@test "a sqlite3 without full-text search that is first on PATH is passed over for one that has it" {
+  install_stub_writer
+  install_sqlite_without_fts5
+  run --separate-stderr env PATH="${STUB_SQLITE%/*}:${PATH}" bash "${SCRIPTS}/wiki-sync.sh" </dev/null
+  [[ "${status}" -eq 0 ]] || {
+    printf 'exit %s\n%s\n' "${status}" "${stderr}"
+    return 1
+  }
+  [[ "$(indexed_title notes/alpha.md)" == "Alpha note" ]] || return 1
+}
+
+@test "with no sqlite3 that has full-text search the index is not created and the error names the binary and the module" {
+  install_sqlite_without_fts5
+  # the only other programs on PATH are the ones the script and the stub start, so no second sqlite3 is found
+  local tool
+  for tool in bash cat dirname mkdir; do
+    ln -s "$(command -v "${tool}")" "${STUB_SQLITE%/*}/${tool}"
+  done
+  run --separate-stderr env PATH="${STUB_SQLITE%/*}" bash "${SCRIPTS}/wiki-init-db.sh" </dev/null
+  [[ "${status}" -eq 1 ]] || {
+    printf 'exit %s\n%s\n' "${status}" "${stderr}"
+    return 1
+  }
+  [[ "${stderr}" == *"ERROR: "*"${STUB_SQLITE}"*"no such module: fts5"* ]] || {
+    printf '%s\n' "${stderr}"
+    return 1
+  }
+  [[ ! -e "${DB}" ]] || return 1
+}
+
 @test "a sync under the lock helper indexes the files and hands each one to the database helper" {
   install_stub_writer
   run --separate-stderr bash "${SCRIPTS}/wiki-sync.sh"
