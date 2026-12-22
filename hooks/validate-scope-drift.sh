@@ -57,8 +57,7 @@ CURL_TIMEOUT="${SCOPE_DRIFT_CURL_TIMEOUT:-2}"
 # shellcheck source=lib/scope-match.sh
 source "${BASH_SOURCE%/*}/lib/scope-match.sh"
 
-# The plan Target Files extractors live in lib/ so this hook and the delegation gate read a plan's
-# list through ONE definition (drain_after above is their pipe-end wrapper).
+# The plan Target Files extractors (drain_after above is their pipe-end wrapper).
 # shellcheck source=lib/target-files.sh
 source "${BASH_SOURCE%/*}/lib/target-files.sh"
 
