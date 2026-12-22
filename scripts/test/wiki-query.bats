@@ -124,6 +124,23 @@ ROWS
   assert_paths "notes/in-title.md notes/in-tags.md notes/in-text-new.md notes/in-text-old.md"
 }
 
+@test "a longer word ranks a title match over a tag match over a text match in both search tables" {
+  seed_index <<'ROWS'
+notes/in-text.md|concept|첫째 문서|aa bb|400|재작성 rewriting 설명
+notes/in-tags.md|concept|둘째 문서|재작성 rewriting|300|다른 본문 설명
+notes/in-title.md|concept|재작성 rewriting|aa bb|200|다른 본문 설명
+notes/unrelated-a.md|concept|셋째 문서|aa bb|100|다른 본문 설명
+notes/unrelated-b.md|concept|넷째 문서|aa bb|100|다른 본문 설명
+notes/unrelated-c.md|concept|다섯째 문서|aa bb|100|다른 본문 설명
+notes/unrelated-d.md|concept|여섯째 문서|aa bb|100|다른 본문 설명
+ROWS
+  local word
+  for word in "재작성" "rewriting"; do
+    query "${word}"
+    assert_paths "notes/in-title.md notes/in-tags.md notes/in-text.md"
+  done
+}
+
 @test "a short word found only in the title or tags shows the start of the text; deep in the text, its surroundings" {
   {
     printf 'notes/titled.md|concept|캐시 정책|aa|200|본문은 다른 주제를 다룬다.\n'
