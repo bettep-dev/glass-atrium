@@ -279,19 +279,26 @@ test("the opener admits only the bound address and the .local name at the remote
   await reopened.close();
 });
 
-/** Three connections no request completes on → the raw one first, so the server has accepted it once the two handshakes finish. */
-async function holdConnections(port: number, ca: Buffer): Promise<Socket[]> {
+/**
+ * Three held connections, the mid-request one last → its answer shows the server accepted the other two before it.
+ * Its partial request goes out in one write with a full one → the answer shows the server has read both.
+ * @returns `active`: before its ClientHello and mid-request, never idle to Node's own close · `silent`: handshaken, not one byte sent
+ */
+async function holdConnections(port: number, ca: Buffer): Promise<{ active: Socket[]; silent: Socket }> {
   const beforeClientHello = connectTcp(port, STAND_IN);
-  beforeClientHello.on("error", () => undefined);
   await once(beforeClientHello, "connect");
   const silent = connectTls({ host: STAND_IN, port, ca });
-  const partialHeaders = connectTls({ host: STAND_IN, port, ca }, () => partialHeaders.write(`GET /api/health HTTP/1.1\r\nHost: ${STAND_IN}:${port}\r\n`));
-  for (const socket of [silent, partialHeaders]) socket.on("error", () => undefined);
-  await Promise.all([once(silent, "secureConnect"), once(partialHeaders, "secureConnect")]);
-  return [beforeClientHello, silent, partialHeaders];
+  await once(silent, "secureConnect");
+  const midRequest = connectTls({ host: STAND_IN, port, ca });
+  const partial = `GET /api/health HTTP/1.1\r\nHost: ${STAND_IN}:${port}\r\n`;
+  midRequest.write(`${partial}\r\n${partial}`);
+  await once(midRequest, "data");
+  // the server's end may arrive as a reset; flowing → the end is seen at all
+  for (const socket of [beforeClientHello, silent, midRequest]) socket.on("error", () => undefined).resume();
+  return { active: [beforeClientHello, midRequest], silent };
 }
 
-test("closing the opened listener force-ends connections no request completes on, within the bound, and frees the port at once", async () => {
+test("closing the opened listener ends every held connection within the bound, force-ending those before a handshake or mid-request, and frees the port at once", async () => {
   const tls = await getTls();
   const port = await getFreePort();
   const open = buildRemoteOpener({
@@ -305,16 +312,20 @@ test("closing the opened listener force-ends connections no request completes on
     device: { revoke: async () => false, revokeAll: async () => [], turnOff: () => undefined },
   });
   const handle = await open(STAND_IN, null, tls);
-  const held = await holdConnections(port, tls.cert);
+  const { active, silent } = await holdConnections(port, tls.cert);
+  const held = [...active, silent];
+  const ended = Promise.all(held.map((socket) => new Promise((resolve) => socket.once("close", resolve))));
   let forced: number | "close_timeout";
   try {
-    forced = await Promise.race([handle.close(), delay(5_000, "close_timeout" as const, { ref: false })]);
+    const closing = Promise.all([handle.close(), ended]).then(([count]) => count);
+    forced = await Promise.race([closing, delay(5_000, "close_timeout" as const, { ref: false })]);
   } finally {
     for (const socket of held) socket.destroy();
   }
   const reopened = await open(STAND_IN, null, tls);
   await reopened.close();
-  assert.equal(forced, held.length);
+  // Node 26 ends the silent one as idle when the server closes, Node 24 leaves it to the forced end → only its place in the count differs
+  assert.ok(forced === active.length || forced === held.length, `force-ended: ${forced}`);
 });
 
 /**
