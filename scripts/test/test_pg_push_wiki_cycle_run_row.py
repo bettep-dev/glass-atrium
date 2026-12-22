@@ -113,7 +113,7 @@ def _write_compile_row(env: dict[str, str], status: str) -> None:
 
 
 def _make_report(**overrides: object) -> dict:
-    """A second-step report with nothing wrong in it: the index sync ran and no call failed."""
+    """A second-step report with nothing wrong in it: no call failed and no link was dead."""
     report: dict = {
         "cycle_date": _RUN_DATE,
         "generated_at": _REPORT_GENERATED_AT,
@@ -293,6 +293,14 @@ def _crash_dedup(scripts: Path) -> None:
     (scripts / "wiki_dedup.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
 
 
+def _fail_index_sync(scripts: Path) -> None:
+    _write_script(scripts / "wiki-sync.sh", "#!/bin/sh\nexit 7\n")
+
+
+def _disable_index_sync(scripts: Path) -> None:
+    (scripts / "wiki-sync.sh").chmod(0o644)
+
+
 def _disable_dedup(scripts: Path) -> None:
     (scripts / "wiki-dedup.sh").chmod(0o644)
 
@@ -311,6 +319,9 @@ def _disable_deadlinks(scripts: Path) -> None:
         pytest.param(_disable_deadlinks, "--full-cycle", "partial", id="link scan not executable"),
         pytest.param(_crash_cycle, "--cycle-only", "partial", id="only stage failed, no report"),
         pytest.param(_crash_cycle, "--dedup-only", "ok", id="broken stage was not asked for"),
+        pytest.param(_fail_index_sync, "--full-cycle", "partial", id="index sync failed"),
+        pytest.param(_disable_index_sync, "--full-cycle", "partial", id="index sync skipped"),
+        pytest.param(_fail_index_sync, "--skip-sync", "ok", id="index sync switched off"),
     ],
 )
 def test_a_stage_that_was_asked_for_and_failed_makes_the_run_partial(
@@ -323,10 +334,6 @@ def test_a_stage_that_was_asked_for_and_failed_makes_the_run_partial(
 
 
 # --- the second step's own status ------------------------------------------
-
-
-def _sync(mode: str, exit_code: int) -> dict:
-    return {"force_index_result": {"mode": mode, "exit_code": exit_code}}
 
 
 def _dedup(**fields: object) -> dict:
@@ -342,11 +349,6 @@ _CALL_LIMIT_NOTICE = "cost-guard: LLM call limit 5 reached; 3 pairs not LLM-veri
     [
         pytest.param({}, "ok", id="clean report"),
         pytest.param(_DEAD_LINK_ERROR, "partial", id="dead-link error"),
-        pytest.param(_sync("skipped", -1), "partial", id="index sync skipped"),
-        pytest.param(_sync("real", 127), "partial", id="index sync failed"),
-        pytest.param(_sync("real", -1), "partial", id="index sync timed out"),
-        pytest.param(_sync("dry-run", -1), "ok", id="index sync switched off by the operator"),
-        pytest.param({"force_index_result": None}, "ok", id="no index sync in this report"),
         pytest.param(_dedup(llm_errors={"haiku-exit-1": 2}), "partial", id="model call failed"),
         pytest.param(_dedup(llm_errors={"auth": 1}), "partial", id="model call could not log in"),
         pytest.param(

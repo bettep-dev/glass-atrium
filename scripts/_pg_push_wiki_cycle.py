@@ -43,18 +43,6 @@ HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_pg_dual_writ
 _PYTHON = sys.executable or "python3"
 
 
-def _is_index_sync_incomplete(result):
-    """True when the report records a forced index sync that did not complete: skipped because
-    the sync script could not be run, or run and failed. A report with no sync record (a stage
-    mode that runs none) and a sync the operator switched off (mode 'dry-run') are not faults."""
-    if not isinstance(result, dict):
-        return False
-    mode = result.get("mode")
-    if mode == "dry-run":
-        return False
-    return not (mode == "real" and result.get("exit_code") == 0)
-
-
 def _has_failed_model_call(dedup):
     """True when the duplicate check, the one stage of this step that calls the model, counted a
     failed call: dedup_proposals.llm_errors, error class → count. A report without the stage, and
@@ -78,12 +66,11 @@ def _aggregate(payload, failed_stages):
         dedup_count = 0
     # This step's own verdict; the compile step's is merged in by the database. A stage that
     # could not do its work makes the step partial: one that failed as a whole (it may have left
-    # no part in the report to judge), a dead-link error, an index sync that did not complete, a
-    # model call that failed.
+    # no part in the report to judge; the cycle stage fails when its index sync does), a
+    # dead-link error, a model call that failed.
     is_degraded = (
         bool(failed_stages)
         or bool(payload.get("deadlink_errors"))
-        or _is_index_sync_incomplete(payload.get("force_index_result"))
         or _has_failed_model_call(_dp)
     )
     status = "partial" if is_degraded else "ok"

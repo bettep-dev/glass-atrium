@@ -45,7 +45,8 @@ DEFAULT_WIKI_ROOT = Path(os.environ.get("WIKI_ROOT") or str(HOME / ".glass-atriu
 # The sync script ships beside this module (scripts/ is consumed in place from the store).
 DEFAULT_SYNC_SCRIPT = Path(__file__).resolve().parent / "wiki-sync.sh"
 # Exit status of the command line when the forced index sync did not finish cleanly: the report
-# is written first, and the stage runner (wiki-daemon-cycle.sh) logs the stage as failed.
+# is written first, and the stage runner (wiki-daemon-cycle.sh) logs the stage as failed and makes
+# the run row partial.
 EXIT_SYNC_FAILED = 4
 
 # Batch skip record written by wiki-daily-compile.sh (SKIP_RECORD) — a listed raw with no note is

@@ -97,6 +97,12 @@ class SyncOutcomeTest(unittest.TestCase):
         self.assertEqual((result["mode"], result["exit_code"]), ("real", 7))
         self.assertIn("sync broke", stderr)
 
+    def test_sync_that_times_out_is_a_failure(self) -> None:
+        script = self._write_sync_script("exec sleep 30\n")
+        result = wdc.run_force_index_sync(sync_script=script, timeout_sec=0.2)
+        self.assertEqual((result.mode, result.exit_code), ("real", -1))
+        self.assertIn("timeout", wdc.describe_sync_failure(result))
+
     def test_sync_left_out_on_request_is_not_a_failure(self) -> None:
         status, result, _ = self._run_cycle_cli("--skip-sync")
         self.assertEqual(status, 0)
