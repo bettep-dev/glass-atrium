@@ -2,6 +2,8 @@
 // sweep skip reason (Item states → Card precedence) and whether Resend is allowed.
 // The skip reason is derived from stored rows at read time, by the same rules the sweep in sweep.ts / resume-claim.ts applies.
 
+import { createHash } from "node:crypto";
+
 import { z } from "zod";
 
 import {
@@ -16,13 +18,15 @@ import {
   type QueueSession,
 } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
+import { type CallEntry, type MarkedCall, getMarkedCall, getSegmentsText } from "./call-marks.js";
 import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
+import { type CallAgent, type CloseCounts, type CloseReason, type HeldCall, type HeldCallAnswer, heldCalls } from "./held-calls.js";
 import { DIALOG_BY_TOOL } from "./host-state.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
-import { getDisplayText } from "./prompt-target.js";
+import { type TextFinding, getDisplayText, getTextFinding } from "./prompt-target.js";
 import { TERMINAL } from "./registry.js";
 import { buildResumeInFlightSql } from "./resume-claim.js";
 import { type SecretLineView, secretRequests } from "./scan-approvals.js";
@@ -36,6 +40,7 @@ export const SESSION_ID_PREFIX_LENGTH = 8;
 // an agent id's end, not its start: a teammate's id starts with its name, so only the end tells two apart
 const AGENT_ID_TAIL_LENGTH = 8;
 const PLAN_SUMMARY = "wants a plan approved";
+const NOTEBOOK_TOOL = "NotebookEdit";
 // ponytail: refusals past this cap in one page's time span are cut (isRefusalListCut) → upgrade: their own cursor
 const REFUSAL_PAGE_MAX = 100;
 // The relay refusals the relay module decided: only those audit rows carry a reason
@@ -177,6 +182,45 @@ export interface ScanApprovalLines {
   rule: string;
   agentType: string;
   lines: SecretLineView[];
+}
+
+/**
+ * Why a call that is shown whole gets the deny alone.
+ * - repeated_name: the tool input gives a name twice, every value of it flagged in the view
+ * - too_long · secret_shape · scan_unavailable: prompt-target.ts → TextFinding
+ */
+export type DenyOnlyReason = "repeated_name" | Exclude<TextFinding, "clean"> | "agent" | "notebook_edit";
+
+interface CallViewFacts {
+  id: string;
+  /** As the call's own bytes report it; any local process can send them. */
+  session: { id: string; isProven: false };
+  /** null → the main session. */
+  agentIdTail: string | null;
+  /** How often calls of exactly this agent ended, by reason; `newer_call` → replaced. */
+  closeCounts: CloseCounts;
+}
+
+/** A claim of a local process, built from the bytes it sent and nothing else. */
+export interface HeldCallView extends CallViewFacts {
+  state: "held";
+  /** A press names the call by `id` and this. */
+  digest: string;
+  openedAt: string;
+  /** What the call leaves possible, never more than the store's record; whether the owner's settings permit it is not asked here. */
+  answers: HeldCallAnswer[];
+  denyOnly: DenyOnlyReason[];
+  call: MarkedCall;
+}
+
+/** Its bytes are not one whole call or not the digested ones → no text and no answers. */
+export interface UnreadableCallView extends CallViewFacts {
+  state: "unreadable";
+}
+
+export interface ClosedCallView extends CallViewFacts {
+  state: "closed";
+  reason: CloseReason;
 }
 
 /** Reads `prompt_calls` back. */
@@ -389,6 +433,62 @@ export async function getScanApprovalLinesOrThrow(id: number): Promise<ScanAppro
 }
 
 /**
+ * The view of exactly this call, never of the one that replaced it.
+ * @throws QueueRequestError 404 `unknown_held_call` — no call had this id, or it closed too long ago to be told
+ */
+export async function getCallViewOrThrow(id: string, scannerPath: string): Promise<HeldCallView | UnreadableCallView | ClosedCallView> {
+  const call = heldCalls.find(id);
+  if (call !== null) {
+    const scan = (texts: readonly string[]) => getTextFinding(texts, scannerPath);
+    const view = await buildOpenCallView(call, { scan, closeCounts: heldCalls.findCloseCounts(call) });
+    // the call may have closed during the scan → its text is dropped with it
+    if (heldCalls.find(id) !== null) return view;
+  }
+  const closed = heldCalls.findClosed(id);
+  if (closed === null) throw new QueueRequestError(404, "unknown_held_call", "no call with this id is held or closed lately");
+  return { state: "closed", ...getCallViewFacts(id, closed, heldCalls.findCloseCounts(closed)), reason: closed.reason };
+}
+
+/** @param sources.scan - searches the call's text, one line per field, for a credential */
+export async function buildOpenCallView(
+  call: HeldCall,
+  { scan, closeCounts }: { scan: (texts: readonly string[]) => Promise<TextFinding>; closeCounts: CloseCounts },
+): Promise<HeldCallView | UnreadableCallView> {
+  const facts = getCallViewFacts(call.id, call, closeCounts);
+  const isDigested = createHash("sha256").update(call.bytes).digest("hex") === call.digest;
+  const marked = isDigested ? getMarkedCall(call.bytes) : null;
+  if (marked === null) return { state: "unreadable", ...facts };
+  const denyOnly = getDenyOnlyReasons(call, marked, await scan([...marked.host, ...marked.input].map(getEntryLine)));
+  const answers = call.answers.filter((answer) => answer === "deny" || denyOnly.length === 0);
+  return { state: "held", ...facts, digest: call.digest, openedAt: call.openedAt.toISOString(), answers, denyOnly, call: marked };
+}
+
+function getCallViewFacts(id: string, { sessionId, agentId }: CallAgent, closeCounts: CloseCounts): CallViewFacts {
+  return { id, session: { id: sessionId, isProven: false }, agentIdTail: agentId === null ? null : getAgentIdTail(agentId), closeCounts };
+}
+
+function getDenyOnlyReasons(call: HeldCall, { host, input }: MarkedCall, finding: TextFinding): DenyOnlyReason[] {
+  const tool = host.find(({ depth, name }) => depth === 0 && name !== null && getSegmentsText(name) === "tool_name");
+  const reasons: Array<DenyOnlyReason | null> = [
+    input.some((entry) => entry.isRepeated) ? "repeated_name" : null,
+    finding === "clean" ? null : finding,
+    call.agentId === null ? null : "agent",
+    tool !== undefined && getValueText(tool) === NOTEBOOK_TOOL ? "notebook_edit" : null,
+  ];
+  return reasons.filter((reason) => reason !== null);
+}
+
+/** Name and value on one line, as a setting is written → the scan reads a secret by its name too. */
+function getEntryLine(entry: CallEntry): string {
+  return entry.name === null ? getValueText(entry) : `${getSegmentsText(entry.name)}: ${getValueText(entry)}`;
+}
+
+function getValueText({ value }: CallEntry): string {
+  if (value.kind === "text") return getSegmentsText(value.segments);
+  return value.kind === "literal" ? value.source : "";
+}
+
+/**
  * The refusal records of a relay history page's time span: before the page's cursor, and from its last order's time
  * on unless it is the last page → each record lands on exactly one page. Either end in the session filter.
  */
@@ -597,7 +697,11 @@ function getPromptFacts(item: QueueItem, now: Date): PromptFacts | null {
 
 function getPromptAsker(item: Pick<QueueItem, "promptAgentId" | "promptAgentType">, hasCall: boolean): PromptAsker {
   if (item.promptAgentId === null) return { kind: hasCall ? "main" : "unknown" };
-  return { kind: "agent", type: item.promptAgentType || null, idTail: getDisplayText(item.promptAgentId.slice(-AGENT_ID_TAIL_LENGTH), AGENT_ID_TAIL_LENGTH) };
+  return { kind: "agent", type: item.promptAgentType || null, idTail: getAgentIdTail(item.promptAgentId) };
+}
+
+function getAgentIdTail(agentId: string): string {
+  return getDisplayText(agentId.slice(-AGENT_ID_TAIL_LENGTH), AGENT_ID_TAIL_LENGTH);
 }
 
 function toPromptCallView({ target, ...call }: StoredPromptCall): PromptCallView {

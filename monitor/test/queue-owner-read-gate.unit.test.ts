@@ -20,6 +20,7 @@ const READ_URLS = [
   "/api/queue/owner/resumes",
   "/api/queue/owner/orders",
   "/api/queue/owner/images/abc",
+  "/api/queue/owner/held-calls/abc",
 ] as const;
 
 /** The owner plugin's wiring (routes/queue.ts, routes/queue-owner.ts) over handlers that count their calls. */
@@ -35,7 +36,7 @@ async function buildApp(kind: "loopback" | "remote"): Promise<{ app: FastifyInst
     queue.addHook("onRequest", buildHostAllowlistHook(MONITOR_PORT));
     await queue.register(async (owner) => {
       owner.addHook("onRequest", buildPageOriginHook(getPageOrigins(MONITOR_PORT)));
-      for (const url of ["/api/queue/owner/items", "/api/queue/owner/items/:id", "/api/queue/owner/items/:id/scan-approval", "/api/queue/owner/sessions", "/api/queue/owner/resumes", "/api/queue/owner/orders", "/api/queue/owner/images/:id"]) {
+      for (const url of ["/api/queue/owner/items", "/api/queue/owner/items/:id", "/api/queue/owner/items/:id/scan-approval", "/api/queue/owner/sessions", "/api/queue/owner/resumes", "/api/queue/owner/orders", "/api/queue/owner/images/:id", "/api/queue/owner/held-calls/:id"]) {
         owner.get(url, async () => {
           handled += 1;
           return { ok: true };

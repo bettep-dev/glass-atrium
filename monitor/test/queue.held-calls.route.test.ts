@@ -24,10 +24,14 @@ import type { QueueSessionState } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { type AnswerSettingsSource, getAnswerSettings, getAnswerSettingsFrom } from "../src/server/queue/answer-settings.js";
+import { getMarkedCall } from "../src/server/queue/call-marks.js";
 import { HELD_CALL_LIMIT, type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
+import { putPromptItem } from "../src/server/queue/items.js";
 import { permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
 import { registerRequestGuards } from "../src/server/request-guards.js";
 import { type QueueRouteOptions, registerQueueRoutes } from "../src/server/routes/queue.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
@@ -75,6 +79,7 @@ after(async () => {
   await app.close();
   const prisma = getPrisma();
   await prisma.auditLog.deleteMany({ where: { targetTable: { in: [RESOURCE, "queue-session", "queue-permission-prompt"] }, eventTs: { gte: suiteStart } } });
+  await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await unlockQueueRows();
   await disconnectPrisma();
@@ -128,6 +133,8 @@ async function createApp({ hostProgramPath = null, ...overrides }: Partial<Queue
     ...overrides,
   });
   registerAuditLogHook(instance);
+  // the owner page's reads below measure the call's view, not the page session
+  askForNoOwnerSession(instance);
   await instance.ready();
   return instance;
 }
@@ -153,12 +160,34 @@ async function seedSession(state: QueueSessionState = "live", configDir: string 
 }
 
 /** As a host might write it: spaces, an escaped character and a trailing newline a parser would not give back. */
-function buildEvent(sessionId: string, { command = "npm test", agentId = null }: { command?: string; agentId?: string | null } = {}): Buffer {
+function buildEvent(sessionId: string, { command = "npm test", agentId = null, toolInput = `{ "command": ${JSON.stringify(command)} }` }: EventFields = {}): Buffer {
   const agent = agentId === null ? "" : `"agent_id": ${JSON.stringify(agentId)}, `;
   return Buffer.from(
-    `{ "session_id": "${sessionId}", ${agent}"cwd": "/srv/sh\\u006fp", "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": { "command": ${JSON.stringify(command)} } }\n`,
+    `{ "session_id": "${sessionId}", ${agent}"cwd": "/srv/sh\\u006fp", "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": ${toolInput} }\n`,
   );
 }
+
+interface EventFields {
+  command?: string;
+  agentId?: string | null;
+  /** The whole tool input as written, in place of the command. */
+  toolInput?: string;
+}
+
+/** A read of the owner page's own routes, as the page on this Mac sends it. */
+function read(url: string, { headers = { "sec-fetch-site": "same-origin" }, host = HOST, instance = app }: { headers?: Record<string, string>; host?: string; instance?: FastifyInstance } = {}): Promise<LightMyRequestResponse> {
+  return instance.inject({ method: "GET", url, headers: { host, ...headers } });
+}
+
+/** The owner page's card of a prompt of the session's main agent. */
+async function seedPromptItem(sessionId: string): Promise<number> {
+  const at = new Date();
+  const item = await putPromptItem({ id: randomUUID(), sessionId, agent: null, openedAt: at, calls: [{ tool: "Bash", target: "npm", isWithheld: false, reportedAt: at }] }, at);
+  assert.ok(item);
+  return item.id;
+}
+
+const getViewUrl = (id: string): string => `/api/queue/owner/held-calls/${id}`;
 
 function getDigest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -375,9 +404,20 @@ describe("the one-time value", () => {
       await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: null, tool: "Bash", target: "npm" }),
       await app.inject({ method: "GET", url: "/api/queue/count", headers: { host: HOST } }),
     ];
+    const heldView = await read(getViewUrl(id));
+    const itemId = await seedPromptItem(sessionId);
     const second = await openCall(bytes);
+    const ownerReads = [heldView];
+    // every read of the owner page that names a session, an item of it or a call, with the call closed and its successor held
+    for (const url of [getViewUrl(id), getViewUrl(second.id), ...["items", `items/${itemId}`, `items/${itemId}/scan-approval`, "sessions", "resumes", "orders", "orders?kind=item", "orders?kind=relay"].map((part) => `/api/queue/owner/${part}`)]) {
+      ownerReads.push(await read(url));
+    }
     const rows = await findCallRows(id, 2);
 
+    assert.deepEqual(ownerReads.map((response) => response.statusCode), [200, 200, 200, 200, 200, 404, 200, 200, 200, 200, 200]);
+    assert.deepEqual(ownerReads.slice(0, 3).map((response) => [response.json().id, response.json().state]), [[id, "held"], [id, "closed"], [second.id, "held"]]);
+    assert.ok(ownerReads[3]?.body.includes(sessionId),"the item list was read with an item of the session");
+    assert.equal(ownerReads.filter((response) => [nonce, second.nonce].some((value) => `${response.body}${JSON.stringify(response.headers)}`.includes(value))).length, 0);
     assert.deepEqual(replies.map((response) => response.statusCode), [200, 200, 400, 400, 400, 400, 400, 400, 403, 200, 200]);
     // each place was really searched: it holds what it may hold of the same call
     assert.ok(logged.includes(id) && commands.includes(`${process.pid} `), "the log and the process list were read");
@@ -405,6 +445,106 @@ describe("the one-time value", () => {
 
     assert.deepEqual(replies.map((response) => [response.statusCode, response.headers["cache-control"]]), [201, 400, 413, 200, 200, 400, 403].map((status) => [status, "no-store"]));
   });
+});
+
+describe("the whole-call view for the page on this Mac", () => {
+  test("names the held call, shows its bytes field by field, and says what is not proven and how often this agent's calls were replaced", async () => {
+    const sessionId = await seedSession();
+    const bytes = buildEvent(sessionId, { command: "echo <b>\u202etxt" });
+    for (let count = 0; count < 3; count += 1) await openCall(bytes);
+    const held = await openCall(bytes);
+
+    const response = await read(getViewUrl(held.id));
+
+    const { openedAt, call, ...view } = response.json();
+    assert.deepEqual(view, {
+      state: "held",
+      id: held.id,
+      digest: getDigest(bytes),
+      session: { id: sessionId, isProven: false },
+      agentIdTail: null,
+      closeCounts: { newer_call: 3 },
+      answers: ["deny", "allow"],
+      denyOnly: [],
+    });
+    assert.deepEqual([openedAt, call], [heldCalls.find(held.id)?.openedAt.toISOString(), JSON.parse(JSON.stringify(getMarkedCall(bytes)))]);
+    assert.deepEqual(call.input[0].value.segments, [{ text: "echo <b>" }, { mark: "U+202E", count: 1 }, { text: "txt" }]);
+  });
+
+  test("of a call a newer one replaced says closed and why, never the newer call and no text of either", async () => {
+    const sessionId = await seedSession();
+    const drawn = await openCall(buildEvent(sessionId, { command: "npm test" }));
+    await openCall(buildEvent(sessionId, { command: "npm publish" }));
+
+    const response = await read(getViewUrl(drawn.id));
+
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(response.json(), { state: "closed", id: drawn.id, session: { id: sessionId, isProven: false }, agentIdTail: null, closeCounts: { newer_call: 1 }, reason: "newer_call" });
+  });
+
+  test("of a call that closes while its text is scanned says closed, without the text", async (t) => {
+    const slowScanner = await createClaude("cat > /dev/null; sleep 0.5; exit 0");
+    const instance = await createApp({ scannerPath: slowScanner });
+    t.after(() => instance.close());
+    const held = await openCall(buildEvent(await seedSession()));
+
+    const reading = read(getViewUrl(held.id), { instance });
+    await delay(150);
+    heldCalls.close(held.id, "session_end");
+    const response = await reading;
+
+    assert.deepEqual([response.json().state, response.json().reason], ["closed", "session_end"]);
+    assert.ok(!response.body.includes("npm test"));
+  });
+
+  const rows: Array<{ name: string; event: EventFields; denyOnly: string; hasScanner?: boolean }> = [
+    { name: "a field given twice", event: { toolInput: '{ "command": "rm -rf /srv/shop", "\\u0063ommand": "npm test" }' }, denyOnly: "repeated_name" },
+    { name: "a password in the place a command line carries one", event: { command: "mysql -pexample shop" }, denyOnly: "secret_shape" },
+    { name: "such a place in any other field", event: { toolInput: '{ "command": "npm test", "env": [{ "run": "mysql -pexample shop" }] }' }, denyOnly: "secret_shape" },
+    { name: "a text past the scan's limit", event: { command: "a".repeat(TARGET_LIMIT.SCANNED_BYTES) }, denyOnly: "too_long" },
+    { name: "a call inside an agent", event: { agentId: SUBAGENT.id }, denyOnly: "agent" },
+    { name: "a scan that cannot run", event: {}, denyOnly: "scan_unavailable", hasScanner: false },
+  ];
+  for (const row of rows) {
+    test(`${row.name} leaves the deny alone, and the call is still shown whole`, async (t) => {
+      const instance = row.hasScanner === false ? await createApp({ scannerPath: path.join(tmpRoot, "no-scanner") }) : app;
+      if (instance !== app) t.after(() => instance.close());
+      const bytes = buildEvent(await seedSession(), row.event);
+      const held = await openCall(bytes);
+
+      const view = (await read(getViewUrl(held.id), { instance })).json();
+
+      assert.deepEqual([view.answers, view.denyOnly], [["deny"], [row.denyOnly]]);
+      assert.deepEqual(view.call, JSON.parse(JSON.stringify(getMarkedCall(bytes))));
+    });
+  }
+
+  test("is marked not to be stored in every reply of its own, and an id no call had is unknown", async () => {
+    const held = await openCall(buildEvent(await seedSession()));
+    const urls = [getViewUrl(held.id), getViewUrl(randomUUID()), getViewUrl("7"), `${getViewUrl(held.id)}?full=1`];
+
+    const replies = await Promise.all(urls.map((url) => read(url)));
+
+    assert.deepEqual(replies.map((response) => [response.statusCode, response.headers["cache-control"]]), [200, 404, 400, 400].map((status) => [status, "private, no-store"]));
+    assert.equal(replies[1]?.json().error, "unknown_held_call");
+  });
+
+  const foreign: Array<{ name: string; options: Parameters<typeof read>[1]; error: string }> = [
+    { name: "a foreign origin", options: { headers: { origin: "https://evil.example" } }, error: "cross_origin_read_blocked" },
+    { name: "another site's page", options: { headers: { "sec-fetch-site": "cross-site" } }, error: "cross_origin_read_blocked" },
+    { name: "a foreign host", options: { host: `evil.example:${PORT}` }, error: "host_not_allowed" },
+    { name: "no sign of the page", options: { headers: {} }, error: "not_page_origin" },
+  ];
+  for (const row of foreign) {
+    test(`a read with ${row.name} is refused without a word of the call, which stays held`, async () => {
+      const held = await openCall(buildEvent(await seedSession()));
+
+      const response = await read(getViewUrl(held.id), row.options);
+
+      assert.deepEqual([response.statusCode, response.json()], [403, { error: row.error }]);
+      assert.deepEqual(await ask(held), HELD);
+    });
+  }
 });
 
 describe("a request from a web page", () => {

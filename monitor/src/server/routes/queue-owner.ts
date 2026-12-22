@@ -7,12 +7,13 @@ import { type AuditChangeCarrier, insertAudit, setAuditTarget } from "../middlew
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
 import { putAnswer, putLater, putRedaction, putReply, putResend, putSeen } from "../queue/owner-items.js";
-import { getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
+import { getCallViewOrThrow, getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import {
   answerBodySchema,
   emptyBodySchema,
+  heldCallViewSchema,
   imageServeSchema,
   imageUploadQuerySchema,
   messageBodySchema,
@@ -36,8 +37,8 @@ const IMAGE_SERVE_HEADERS = {
   "content-security-policy": "default-src 'none'; sandbox",
   "cache-control": "private, max-age=31536000, immutable",
 } as const;
-// a captured line may be a real secret → no cache on the Mac, the phone or between them keeps a copy
-const SCAN_APPROVAL_HEADERS = { "cache-control": "private, no-store" } as const;
+// a captured line or a waiting call may hold a real secret → no cache on the Mac, the phone or between them keeps a copy
+const NO_COPY_HEADERS = { "cache-control": "private, no-store" } as const;
 
 type ItemTransition = (id: number) => Promise<void>;
 
@@ -45,6 +46,7 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   app.addHook("onRequest", buildPageOriginHook(getPageOrigins(options.port)));
   registerReadRoutes(app, options.cliPath);
   registerScanApprovalReadRoute(app);
+  registerCallViewRoute(app, options.scannerPath);
   registerRecentResumesRoute(app);
   registerOrderHistoryRoute(app);
   registerRelayRoutes(app);
@@ -79,12 +81,26 @@ function registerReadRoutes(app: FastifyInstance, cliPath: string): void {
 function registerScanApprovalReadRoute(app: FastifyInstance): void {
   app.get<{ Params: IdParams }>("/api/queue/owner/items/:id/scan-approval", async (request, reply) => {
     // set before the id and query checks → their 400s carry it too
-    reply.headers(SCAN_APPROVAL_HEADERS);
+    reply.headers(NO_COPY_HEADERS);
     return handleItemRequest(request, reply, {
       route: "/api/queue/owner/items/:id/scan-approval",
       schema: emptyBodySchema,
       input: request.query,
       work: (id) => getScanApprovalLinesOrThrow(id),
+    });
+  });
+}
+
+// The page on this Mac alone: the remote gate refuses the route's class to a registered device
+function registerCallViewRoute(app: FastifyInstance, scannerPath: string): void {
+  app.get("/api/queue/owner/held-calls/:id", async (request, reply) => {
+    // set before the id and query checks → their 400s carry it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/held-calls/:id",
+      schema: heldCallViewSchema,
+      input: { params: request.params, query: request.query },
+      work: ({ params }) => getCallViewOrThrow(params.id, scannerPath),
     });
   });
 }

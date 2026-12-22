@@ -1,5 +1,5 @@
-// What a permission-prompt item may show of a call's target: which tools show one, the secret scan over the whole text, then
-// the home-path cut and the length cap. Withheld text goes nowhere: not into the return value, an error or a log line.
+// What a permission-prompt item may show of a call's target: which tools show one, the secret scan over the whole text (a held
+// call's view asks the same scan), then the home-path cut and the length cap. Withheld text goes nowhere: not into the return value, an error or a log line.
 
 import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { INVISIBLE_CHARACTER, getStrippedText } from "./envelope.js";
@@ -70,6 +70,9 @@ export interface TargetDeps {
   homeDir: string;
 }
 
+/** `too_long` → nothing was searched · `scan_unavailable` → the scanner could not run, so nothing says the text is clean. */
+export type TextFinding = "clean" | "too_long" | "secret_shape" | "scan_unavailable";
+
 export function hasShownTarget(tool: string): boolean {
   return TARGET_FORM.has(tool);
 }
@@ -80,12 +83,29 @@ export function hasShownTarget(tool: string): boolean {
  * could not run.
  */
 export async function getShownTarget(tool: string, target: string | undefined, deps: TargetDeps): Promise<string | null> {
-  if (target === undefined || Buffer.byteLength(target, "utf8") > TARGET_LIMIT.SCANNED_BYTES) return null;
+  if (target === undefined) return null;
   const form = TARGET_FORM.get(tool);
   if (form === "program" && !PROGRAM_NAME.test(target)) return null;
-  if (hasCredentialPlace(target) || !(await isClean(target, deps.scannerPath))) return null;
+  if ((await getTextFinding([target], deps.scannerPath)) !== "clean") return null;
   const cut = form === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
   return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH);
+}
+
+/**
+ * The one search of a call's text for a credential, over all of `texts` in one scanner run. A shape found is a trigger, and
+ * "clean" no proof that there is none.
+ * @param texts - each judged on its own for a place that carries a credential; together at most SCANNED_BYTES, else nothing is searched
+ */
+export async function getTextFinding(texts: readonly string[], scannerPath: string): Promise<TextFinding> {
+  if (texts.reduce((sum, text) => sum + Buffer.byteLength(text, "utf8"), 0) > TARGET_LIMIT.SCANNED_BYTES) return "too_long";
+  if (texts.some(hasCredentialPlace)) return "secret_shape";
+  try {
+    await assertTextsClean(scannerPath, texts, "a waiting call's text");
+    return "clean";
+  } catch (error) {
+    if (!(error instanceof QueueRequestError)) throw error;
+    return error.code === "secret_match" ? "secret_shape" : "scan_unavailable";
+  }
 }
 
 /** Caller text as a page shows it: an invisible, reordering or control character as a mark, then cut to `max` code points. */
@@ -102,16 +122,6 @@ function hasCredentialPlace(target: string): boolean {
     const start = text.search(command);
     return start !== -1 && option.test(text.slice(start));
   });
-}
-
-async function isClean(target: string, scannerPath: string): Promise<boolean> {
-  try {
-    await assertTextsClean(scannerPath, [target], "permission prompt target");
-    return true;
-  } catch (error) {
-    if (error instanceof QueueRequestError) return false;
-    throw error;
-  }
 }
 
 function getPathCut(target: string, homeDir: string): string {

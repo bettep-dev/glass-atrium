@@ -194,6 +194,9 @@ export const heldCallHeadersSchema = z.object({ [CALL_DIGEST_HEADER]: sha256Hex 
 /** One held call's id and the one-time value its `open` reply gave: 32 bytes in base64url (held-calls.ts → OpenedCall). */
 export const heldCallClaimSchema = z.strictObject({ id: z.uuid(), nonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) });
 
+/** The owner page's read of one held call: its id and nothing else. */
+export const heldCallViewSchema = z.strictObject({ params: z.strictObject({ id: z.uuid() }), query: z.strictObject({}) });
+
 export const emptyBodySchema = z.strictObject({});
 
 export const answerBodySchema = z

@@ -187,6 +187,20 @@ describe("the surface behind the gate", () => {
   }
 });
 
+test("a registered device that asks for a held call's view is refused before the route runs", async () => {
+  for (const method of ["GET", "HEAD"] as const) {
+    const response = await app.inject({
+      method,
+      url: `/api/queue/owner/held-calls/${randomUUID()}`,
+      remoteAddress: PHONE,
+      headers: { host: HOST, origin: ORIGIN, "sec-fetch-site": "same-origin", cookie: `${DEVICE_COOKIE.NAME}=${issueDevice()}` },
+    });
+
+    assert.equal(response.statusCode, 403, method);
+    if (method === "GET") assert.deepEqual(response.json(), { error: "route_not_available" });
+  }
+});
+
 describe("queue answers from a registered device", () => {
   test("a registered device answers a queue item at the remote Host, by fetch metadata or by the remote page Origin", async () => {
     const rows = [
