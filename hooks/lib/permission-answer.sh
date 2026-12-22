@@ -10,7 +10,7 @@
 #   port=<1 to 65535, no leading zero>               the monitor's port; there is no default
 #   level=<deny | deny-and-allow>                    any other word is off; the switched-off form is level=off
 #   switch=<digest>                                  of the value in the account's half `switch`; none when off
-#   host-check-date=<YYYY-MM-DD, a real day>         the host check's place: these three lines, or none of them
+#   host-check-date=<YYYY-MM-DD, real day 2000-2099> the host check's place: these three lines, or none of them
 #   host-check-files=<digest>                        and the check is off
 #   host-check-switch=<digest>                       of the value in the account's half `host-check-switch`
 #   key=<pending | active> <credential id> <key>     any number, no id twice; pending = has not unlocked once yet
@@ -189,7 +189,7 @@ set_answer_settings_check() {
   check_digest="${value}"
 }
 
-# is_answer_settings_day <text> — a real day of the years 2000 to 2099, in which every fourth year is a leap year
+# is_answer_settings_day <text> — a day the calendar has, in the form's years, where every fourth one is a leap year
 is_answer_settings_day() {
   local year day
   [[ "$1" =~ ^20([0-9]{2})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]] || return 1

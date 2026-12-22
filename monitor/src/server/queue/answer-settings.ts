@@ -76,7 +76,6 @@ const settingsSchema = z.strictObject({
     .pipe(z.int().max(65_535)),
   level: z.enum(["deny", "deny-and-allow"]),
   switchDigest: digest,
-  // the years 2000 to 2099
   hostCheck: z.strictObject({ date: z.iso.date().startsWith("20"), filesDigest: digest, switchDigest: digest }).nullable(),
   keys: z.array(answerKey).refine((keys) => new Set(keys.map((key) => key.id)).size === keys.length),
 });
