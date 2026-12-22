@@ -2140,7 +2140,7 @@ _doctor_report_queue_mcp() {
 # (hooks/lib/project-settings-guard.sh → project_guard_read), so the doctor and the session-start
 # line report the same findings. Names only, never a value. No settings file there → no line.
 _doctor_report_project_settings() {
-  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" dir findings file kind name item items="" foreign=""
+  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" dir findings file kind name item items=""
   if [[ ! -r "${lib}" ]]; then
     log "  note : project settings: check skipped — ${lib} is not readable"
     return 0
@@ -2160,7 +2160,7 @@ _doctor_report_project_settings() {
     [[ -n "${kind}" ]] || continue
     case "${kind}" in
       foreignPermissionRequestHook)
-        foreign+="${dir}/.claude/${file}"$'\t'"${name}"$'\n'
+        _log_foreign_permission_hooks "${dir}/.claude/${file}" "${name}"
         continue
         ;;
       env) item="${file} env ${name}" ;;
@@ -2168,9 +2168,6 @@ _doctor_report_project_settings() {
     esac
     items="${items:+${items}, }${item}"
   done <<<"${findings}"
-  while IFS=$'\t' read -r file name; do
-    [[ -z "${file}" ]] || _log_foreign_permission_hooks "${file}" "${name}"
-  done <<<"${foreign}"
   if [[ -z "${items}" ]]; then
     log "  ok   : project settings: ${dir}/.claude sets nothing that switches the hooks off or redirects them"
     return 0

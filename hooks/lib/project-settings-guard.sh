@@ -142,7 +142,8 @@ project_guard_read() {
 }
 
 # project_guard_findings [dir] — one "<file>\t<kind>\t<name>" line per finding (kind: disableAllHooks, env,
-# foreignPermissionRequestHook, unreadable; name is the env key, never its value, or the number of hooks). Nothing when the project has no settings file. Status 0.
+# foreignPermissionRequestHook, unreadable; name is the env key, never its value, or the number of hooks).
+# Nothing when the project has no settings file. Status 0.
 project_guard_findings() {
   project_guard_read "$@" || true
 }
