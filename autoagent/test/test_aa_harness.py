@@ -2383,6 +2383,34 @@ class AaProgressTest(_AaResultFixture):
                     },
                 )
 
+    def test_a_window_the_stage_left_open_past_its_finish_reads_due_with_no_result(self) -> None:
+        finish = _START + timedelta(days=14)
+        self.ledger.faulted_events = {stub.get_trial_ledger().EVENT.AA_INSTRUMENT_VERDICT}
+        due = f"due since {finish.isoformat()}, result not landed"
+        rows = (
+            # name, the cycle's clock, the line's level, its finish clause
+            (
+                "an hour before the finish",
+                finish - timedelta(hours=1),
+                "INFO",
+                f"earliest finish {finish.isoformat()} if nothing restarts the window, "
+                "1 day(s) left",
+            ),
+            ("at the finish", finish, "WARN", due),
+            ("a day past the finish", finish + timedelta(days=1), "WARN", due),
+        )
+        for name, now, level, clause in rows:
+            with self.subTest(name):
+                self._patch("_get_utc_now", lambda now=now: now)
+                self._evaluate()
+
+                progress = self._read()
+
+                self.assertEqual(progress.state, "open")
+                line = self._get_line(progress)
+                self.assertTrue(line.startswith(f"[daemon-cycle] {level}: A/A state — open"), line)
+                self.assertIn(f"), {clause}; no restart since its start\n", line)
+
     def test_an_extended_window_and_a_landed_verdict_give_their_days_without_a_spawn_read(
         self,
     ) -> None:

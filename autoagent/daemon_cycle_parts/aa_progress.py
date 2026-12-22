@@ -203,11 +203,19 @@ def _read_window_days(latest: AaStart, agents_dir: Path, now: datetime) -> tuple
 
 
 def log_aa_progress(progress: AaProgress) -> None:
-    """The cycle's one A/A state line: WARN when the A/A is closed without a pass, failed or
-    unread, INFO otherwise."""
+    """The cycle's one A/A state line: WARN when the A/A is closed without a pass, failed,
+    unread or open past its finish, INFO otherwise."""
     state = AA_PROGRESS.STATE
-    level = "WARN" if progress.state in (state.CLOSED, state.FAILED, state.UNKNOWN) else "INFO"
+    is_warned = progress.state in (state.CLOSED, state.FAILED, state.UNKNOWN) or (
+        progress.days is not None and _is_due(progress.days)
+    )
+    level = "WARN" if is_warned else "INFO"
     sys.stderr.write(f"[daemon-cycle] {level}: A/A state — {_get_progress_text(progress)}\n")
+
+
+def _is_due(days: AaWindowDays) -> bool:
+    """The finish passed and the A/A stage, which ran before this read, landed no result."""
+    return days["left"] == 0
 
 
 def _get_progress_text(progress: AaProgress) -> str:
@@ -233,9 +241,12 @@ def _get_days_text(progress: AaProgress) -> str:
     days = progress.days
     if days is None or days["basis"] == AA_PROGRESS.DAYS_BASIS.UNREAD:
         return f"days needed unread: {progress.reason}"
+    needs = f"needs {days['needed']} days ({_get_basis_text(progress, days)})"
+    if _is_due(days):
+        return f"{needs}, due since {progress.earliest_finish}, result not landed"
     return (
-        f"needs {days['needed']} days ({_get_basis_text(progress, days)}), earliest finish "
-        f"{progress.earliest_finish} if nothing restarts the window, {days['left']} day(s) left"
+        f"{needs}, earliest finish {progress.earliest_finish} if nothing restarts the window, "
+        f"{days['left']} day(s) left"
     )
 
 

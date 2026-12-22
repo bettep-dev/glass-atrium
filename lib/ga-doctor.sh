@@ -1871,7 +1871,7 @@ _log_canary_ledger_verdict() {
 # the one counted state: no cycle opens the next one. Every unread branch is a note and adds 0.
 _doctor_report_aa_state() {
   local dir="$1" path newest="" day answer="" state reason start_id window days finish left
-  local restart restarted_on tail=""
+  local restart restarted_on tail="" level="ok  "
   for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
     [[ -f "${path}" ]] || continue
     newest="${path}"
@@ -1899,9 +1899,14 @@ _doctor_report_aa_state() {
     case "${state}" in
       open)
         tail="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
-        [[ -n "${days}" ]] || tail="days needed unread (${reason})"
+        if [[ -z "${days}" ]]; then
+          tail="days needed unread (${reason})"
+        elif [[ "${left}" == 0 ]]; then
+          level="note"
+          tail="needs ${days} days, due since ${finish}, result not landed"
+        fi
         [[ -z "${restart}" ]] || tail="${tail}; last restart ${restarted_on}: ${restart}"
-        log "  ok   : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${tail}"
+        log "  ${level} : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${tail}"
         ;;
       passed) log "  ok   : A/A ${start_id} passed (cycle of ${day})" ;;
       none) log "  note : no A/A at the cycle of ${day} — the trial ledger held no aa-start row; a writing cycle opens an install's first A/A" ;;

@@ -387,6 +387,14 @@ utc_days_ago() {
   assert_canary_term 0
 }
 
+@test "an open A/A past its finish with no result is a note that says since when, never an ok row or a counted warning" {
+  cycle_report 2026-10-20 "$(report_with_aa_state '{"state":"open","reason":null,"start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days":{"needed":14,"basis":"spawn-counts","left":0},"earliest_finish":"2026-10-19T04:30:00+00:00","restart_reason":"fingerprint-changed","restarted_on":"2026-10-05"}')"
+  run_doctor_sandbox
+  assert_output_has "note : A/A 3 open at the cycle of 2026-10-20 — window from 2026-10-05T04:30:00+00:00, needs 14 days, due since 2026-10-19T04:30:00+00:00, result not landed; last restart 2026-10-05: fingerprint-changed" || return 1
+  assert_output_lacks "ok   : A/A" || return 1
+  assert_canary_term 0
+}
+
 @test "a closed or failed A/A warns, names what closed it and the command that opens the next one, and counts under canary-trial" {
   local row state reason label body
   for row in "closed|\"result void\"|closed without a pass at the cycle of 2026-10-07 (result void)" \
