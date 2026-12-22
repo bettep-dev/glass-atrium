@@ -350,6 +350,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   longer fills and recorded the miss as a normal skip. It now runs the script
   beside it, and a sync that is missing, not executable, timed out or exited
   non-zero fails the cycle stage (`stage=cycle rc=4 FAILED` in the cycle log).
+- A stored document that carries its own utility classes is styled at once, on
+  Tailwind's default theme, when the monitor's theme file does not load; it
+  stayed unstyled until something else on the page changed. The console line
+  now says the default theme covers the whole page.
+- The document viewer's console line about a failed Tailwind script also appears
+  when the script arrives but does not run; such a runtime used to end in an
+  unhandled rejection.
 - Every ⓘ button in the monitor shows its name as a tooltip. Only the one on
   the Queue page's list did before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day

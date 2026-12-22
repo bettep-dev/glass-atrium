@@ -8,7 +8,7 @@ import type { ImprovementTier } from "../types/improvement.js";
 
 // Pushes the target_agent registry-membership fragment onto `fragments` only
 // when non-empty (fail-open — an empty registry never contributes a stray
-// predicate).
+// predicate). Shared by every WHERE builder in this file.
 function pushMembershipFragment(
   fragments: Prisma.Sql[],
   canonicalKeys: ReadonlyArray<string>,
@@ -55,14 +55,12 @@ export function buildProposalWhere(
   return Prisma.join(fragments, " AND ", "WHERE ");
 }
 
-// Actionable feed WHERE — status ∈ {pending, snoozed} AND safety-tier ONLY.
-// An auto row never waits for a human: it is pending only while its trial runs, and
-// any other auto candidate is stored with a terminal status at generation
-// (autoagent/daemon_cycle_parts/candidate_status.py resolve_floor_terminalization).
-// The feed serves the single human-approval column (Awaiting approval), so it is
-// hard-gated to the 3-value safety set and takes no `tier` param. `agent` filters,
-// preserving FE drill-down consistency with `proposals`. No recency window, so
-// actionable rows surface regardless of age.
+// Actionable feed WHERE — status ∈ {pending, snoozed} AND safety tier only.
+// - Feeds the one human-approval column (Awaiting approval) → hard-gated to the 3-value safety set, no `tier` param.
+// - An auto row waits for no person → never in it: pending only while its trial runs, any other auto candidate stored
+//   terminal at generation (autoagent/daemon_cycle_parts/candidate_status.py resolve_floor_terminalization).
+// - Only `agent` filters → the same drill-down as `proposals`.
+// - No recency window → an actionable row surfaces regardless of age.
 export function buildActionableProposalWhere(
   agent: string | null,
   canonicalKeys: ReadonlyArray<string>,
@@ -96,8 +94,6 @@ export function buildOutcomeWhere(
     // hooks/_pg_learning_dualwrite.py).
     Prisma.sql`poisoned_window = FALSE`,
   ];
-  // The outcome WHERE carries the registry-membership gate itself, so every caller
-  // that passes canonicalKeys gets it.
   pushMembershipFragment(fragments, canonicalKeys, Prisma.sql`agent`);
   if (agent !== null) {
     fragments.push(Prisma.sql`agent = ${agent}`);
@@ -106,9 +102,7 @@ export function buildOutcomeWhere(
 }
 
 // Proposal rows written by scripts/update.sh (editable-region gap accounting), not by
-// daemon-apply.sh. They land status='applied' to report the release outcome, but no
-// agents-bak before-image was ever captured for them, so `update --restore-agents` has
-// nothing to roll back for one.
+// daemon-apply.sh. A landed one is status='applied' to report the release outcome.
 const UPDATER_WRITTEN_PATTERN_LABELS: ReadonlySet<string> = new Set([
   "editable-region-arbiter-resolved",
   // Historical, and retained for that reason alone: rows written under the label the
