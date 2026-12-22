@@ -54,10 +54,13 @@
 # `grep advisory-worktree-writer-lock lib/ga-env.sh`.
 #
 # Fail-open on EVERYTHING else: absent python3, unwritable lock store, unparseable envelope, missing
-# apply-lock primitive → exit 0 silently. Worst case is a missing or spurious advisory line.
+# or damaged apply-lock primitive → exit 0 silently. Worst case is a missing or spurious advisory line.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
+
+# bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
+trap 'exit 0' EXIT
 
 # No variable from a project's settings env reaches this hook: dropped before anything is read.
 # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh

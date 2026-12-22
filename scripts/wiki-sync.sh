@@ -27,7 +27,7 @@
 # Exit status:
 #   0  the local index and master-index.md are current and the database helper was loaded
 #   1  a precondition failed (sqlite3, python3 or the interpreter resolver is missing, or a first
-#      sync found no sqlite3 with the FTS5 module)
+#      sync found no sqlite3 on PATH that can create the index)
 #   2  the wiki-sync lock timed out, or the schema is missing (3 and 64 are the lock helper's own)
 #   5  the local index and master-index.md are current, but the database helper could not be
 #      loaded, so nothing was mirrored to the database; a file that has not changed is not sent

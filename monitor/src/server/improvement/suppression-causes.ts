@@ -1,15 +1,28 @@
 // Suppression vocabulary of the self-improvement loop: the transition-reason
 // openers and loop-event tokens the daemon stamps when it holds a pattern back,
-// the operator copy for each cause, and the two helpers that turn them into SQL
-// and into reply buckets. Read by the learning-log query (learning-log.ts).
+// the operator copy for each cause, and the builders that turn them into SQL, reply
+// buckets and a row's cap record. Read by the learning-log query (learning-log.ts).
 
 import { Prisma } from "../../generated/prisma/client.js";
+import type { ImprovementApplyCapRecord } from "../types/improvement.js";
 
 // Opening literal of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, stamped onto
-// last_transition_reason by drop_apply_capped_patterns. It is the only marker that
-// separates a repeat-apply cap from any other terminal 'rejected' transition, so the
-// count keys on it rather than on status alone.
+// last_transition_reason by drop_apply_capped_patterns. It and the record pattern below
+// are the only markers that separate a repeat-apply cap from any other terminal
+// 'rejected' transition, so the count keys on them rather than on status alone.
 export const APPLY_CAP_REASON_PREFIX = "repeat-apply cap:";
+
+// The cap's record as that template formats it, counts included, wherever it sits in a
+// reason: a row another reason was stamped over keeps the record further on in the text.
+// The template owns the format; autoagent/test/test_apply_cap_record_pin.py runs this
+// pattern over the template's own output. No backslash, so the one literal reads the same
+// in PostgreSQL's ~, in RegExp and in that test. Six digits at most, far past any count
+// the daemon can write.
+export const APPLY_CAP_RECORD_PATTERN =
+  "repeat-apply cap: ([0-9]{1,6}) applied proposals [(]cap ([0-9]{1,6})[)]";
+
+// Bucket key of a closed row that carries a cap record under a later reason.
+export const APPLY_CAP_OVERWRITTEN_CAUSE = "repeat-apply-cap-overwritten";
 
 // Operator-facing text for a parked pattern, making the same claims as the daemon's
 // APPLY_CAP_REASON_TEMPLATE: a status reset is inert and lossy, because
@@ -31,9 +44,7 @@ export const APPLY_CAP_REARM_HINT =
 // -- Loop suppression surface ------------------------------------------------
 //
 // The repeat-apply cap is one of several mechanisms that stop a pattern from
-// reaching a proposal. Each of the other suppression mechanisms (non-promptable
-// selections, staleness skips, roster mismatches) outnumbered the repeat-apply cap,
-// and only the cap was visible anywhere.
+// reaching a proposal, so each cause is reported on its own.
 //
 // Reported over three populations that are never summed — contract and the reason
 // on ImprovementLoopSuppressionState (types/improvement.ts).
@@ -91,6 +102,12 @@ const SUPPRESSION_CAUSE_COPY: Record<string, { label: string; hint: string }> = 
   "repeat-apply-cap": {
     label: "Repeat-apply cap",
     hint: "Applied fixes did not reduce it, so the loop stopped. Nothing here restarts it.",
+  },
+  [APPLY_CAP_OVERWRITTEN_CAUSE]: {
+    label: "Repeat-apply cap, owner decision open",
+    hint:
+      "Closed by the repeat-apply cap, then a later reason was stamped over the cap's. " +
+      "The owner decides whether the cap still holds; nothing reopens these.",
   },
   "no-metric-key": {
     label: "No metric key",
@@ -165,6 +182,53 @@ export function buildReasonCase(prefixes: Readonly<Record<string, string>>): Pri
     ),
     " ",
   )} ELSE 'other' END`;
+}
+
+// The reason carries the cap's record under other opening words: the cap closed the row
+// and a later reason was stamped over it. Bound parameters only, as in buildReasonCase.
+export function buildCapOverwrittenPredicate(): Prisma.Sql {
+  return Prisma.sql`(last_transition_reason NOT LIKE ${`${APPLY_CAP_REASON_PREFIX}%`}
+        AND last_transition_reason ~ ${APPLY_CAP_RECORD_PATTERN})`;
+}
+
+// A closed row is capped when its reason opens with the cap's stamp or is overwritten as above.
+export function buildApplyCapPredicate(): Prisma.Sql {
+  return Prisma.sql`(last_transition_reason LIKE ${`${APPLY_CAP_REASON_PREFIX}%`}
+        OR ${buildCapOverwrittenPredicate()})`;
+}
+
+/**
+ * The parked CASE: an overwritten cap record is read before any opener and is
+ * APPLY_CAP_OVERWRITTEN_CAUSE; every other reason takes buildReasonCase's arm for its
+ * opening words.
+ */
+export function buildParkedReasonCase(): Prisma.Sql {
+  return Prisma.sql`CASE WHEN ${buildCapOverwrittenPredicate()} THEN ${APPLY_CAP_OVERWRITTEN_CAUSE}
+    ELSE ${buildReasonCase(SUPPRESSION_REASON_PREFIXES)} END`;
+}
+
+/**
+ * The cap record a reason carries, read with APPLY_CAP_RECORD_PATTERN; null when it carries none.
+ * @param cause - the row's bucket key; it alone says whether the record is overwritten.
+ */
+export function getApplyCapRecord(
+  reason: string | null,
+  cause: string,
+): ImprovementApplyCapRecord | null {
+  if (reason === null) return null;
+  const found = new RegExp(APPLY_CAP_RECORD_PATTERN).exec(reason);
+  if (found === null) return null;
+  return {
+    applied_proposals: Number(found[1]),
+    overwritten_by: cause === APPLY_CAP_OVERWRITTEN_CAUSE ? getOpenerLabel(reason) : null,
+  };
+}
+
+function getOpenerLabel(reason: string): string | null {
+  const opener = Object.entries(SUPPRESSION_REASON_PREFIXES).find(([, prefix]) =>
+    reason.startsWith(prefix),
+  );
+  return opener === undefined ? null : (SUPPRESSION_CAUSE_COPY[opener[0]]?.label ?? null);
 }
 
 // A cause with no copy entry still surfaces — an unlabelled bucket is a bug report,

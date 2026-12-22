@@ -151,6 +151,7 @@ done
 # A truncated/killed subagent never fires SubagentStop, so its marker is never
 # removed. Sweep anything older than the TTL before counting — best-effort, and a
 # sweep failure only makes the note noisier, never wrong in the blocking direction.
+# The open-stop marks (lib/open-stop.sh) go with them: past the same TTL none is listed any more.
 sweep_stale_markers() {
   local marker
   while IFS= read -r -d '' marker; do
@@ -158,7 +159,7 @@ sweep_stale_markers() {
     if ga_guard_path "${marker}"; then
       rm -f -- "${marker:?}"
     fi || true
-  done < <(find "${LIVE_CHILD_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" -print0 2>/dev/null || true)
+  done < <(find "${LIVE_CHILD_DIR}" "${OPEN_STOP_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" -print0 2>/dev/null || true)
 }
 
 # SC2310: hook_is_subagent and the drain_after reader yield verdicts — set -e disable under `if` intended.

@@ -146,3 +146,27 @@ EOF
     return 1
   }
 }
+
+# One `<job> <advisory|gating>` line per job: advisory = a job-level `continue-on-error: true`.
+_get_job_kinds() {
+  awk '
+    function flush_job() { if (job != "") print job, (is_advisory ? "advisory" : "gating") }
+    /^jobs:/ { in_jobs = 1; next }
+    in_jobs && /^  [a-z][a-z0-9-]*:$/ { flush_job(); job = $1; sub(/:$/, "", job); is_advisory = 0 }
+    in_jobs && /^    continue-on-error: true$/ { is_advisory = 1 }
+    END { flush_job() }
+  ' "${CI_YML}"
+}
+
+@test "ci-pass: it needs every job but the advisory ones" {
+  local kinds gating needs
+  kinds="$(_get_job_kinds)"
+  kinds="$(sort <<<"${kinds}")"
+  gating="$(awk '$2 == "gating" && $1 != "ci-pass" { print $1 }' <<<"${kinds}")"
+  needs="$(_get_gate_needs)"
+  needs="$(sort <<<"${needs}")"
+  [[ -n "${needs}" && "${needs}" == "${gating}" ]] || {
+    printf 'ci-pass needs:\n%s\njobs that are not advisory:\n%s\n' "${needs}" "${gating}"
+    return 1
+  }
+}

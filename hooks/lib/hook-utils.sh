@@ -94,10 +94,11 @@ hook_monitor_url_is_local() {
 # hook_monitor_docs_url [OVERRIDE] — the address of the monitor's clauded-docs collection. A non-empty
 # OVERRIDE (the hook's own *_MONITOR_URL value) is the address when it has one of the two shapes, and
 # resolves to nothing when it has not, never to the live port. Prints nothing and returns 1 when there
-# is no address. A caller tests the value, not the status: under bash 3.2 an ERR trap that ends in
-# exit 0 also runs inside the $( ), which turns the 1 into a 0.
+# is no address. Call it only inside $( ): it clears the ERR trap there, because under bash 3.2 a
+# caller's trap that ends in exit 0 also runs in that subshell and turns the 1 into a 0.
 hook_monitor_docs_url() {
   local override="${1:-}" port
+  trap - ERR
   if [[ -n "${override}" ]]; then
     # shellcheck disable=SC2310  # predicate call — the exit status IS the answer
     hook_monitor_url_is_local "${override}" || return 1

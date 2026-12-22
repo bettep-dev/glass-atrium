@@ -15,6 +15,7 @@ from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "lib"
 sys.path.insert(0, str(LIB))
+import cut_teammates  # noqa: E402
 import spawn_type  # noqa: E402
 
 REGISTERED = "glass-atrium-dev-shell"
@@ -173,6 +174,68 @@ class ResolveTest(SpawnTypeCase):
         self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
         found = self.resolve(envelope="")
         self.assertEqual((found.agent_type, found.source, found.verified), (OTHER, "sidecar", False))
+
+
+class IsTeammateTest(SpawnTypeCase):
+    def is_teammate(self, agent_id=AGENT_ID, session=SESSION, transcript=""):
+        return spawn_type.is_teammate(transcript, session, agent_id)
+
+    def test_only_the_teammate_task_kind_of_the_sidecar_is_a_teammate(self):
+        self.assertFalse(self.is_teammate(), "no sidecar")
+        rows = [
+            ({"agentType": TEAMMATE, "taskKind": "in_process_teammate"}, True),
+            ({"agentType": TEAMMATE, "customAgentType": OTHER, "taskKind": "in_process_teammate"}, True),
+            ({"agentType": REGISTERED, "customAgentType": None, "taskKind": "subagent"}, False),
+            ({"agentType": TEAMMATE, "customAgentType": OTHER}, False),
+            ({"agentType": TEAMMATE, "taskKind": ["in_process_teammate"]}, False),
+            ({"agentType": TEAMMATE, "taskKind": "IN_PROCESS_TEAMMATE "}, False),
+        ]
+        for meta, expected in rows:
+            with self.subTest(meta=meta):
+                self.write_sidecar(meta)
+                self.assertIs(self.is_teammate(), expected)
+
+    def test_an_unreadable_sidecar_or_an_id_outside_the_session_is_no_teammate(self):
+        self.write_sidecar(None, raw="{not json")
+        self.assertFalse(self.is_teammate())
+        self.write_sidecar({"taskKind": "in_process_teammate"})
+        for agent_id, session in (("../../../x", SESSION), ("*", SESSION), (AGENT_ID, "*")):
+            with self.subTest(agent_id=agent_id, session=session):
+                self.assertFalse(self.is_teammate(agent_id=agent_id, session=session))
+
+    def test_the_sidecar_beside_the_transcript_path_is_read_first(self):
+        self.write_sidecar({"taskKind": "subagent"})
+        other_dir = self.home / "elsewhere"
+        other_dir.mkdir()
+        (other_dir / ("agent-%s.meta.json" % AGENT_ID)).write_text(
+            json.dumps({"taskKind": "in_process_teammate"}), encoding="utf-8"
+        )
+        self.assertTrue(self.is_teammate(transcript=str(other_dir / "agent.jsonl")))
+
+    def find_cut_names(self):
+        """The names the resume listing gives this session, its one transcript ending on an open call."""
+        call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_1"}]}}
+        transcript = self.subagents / ("agent-%s.jsonl" % AGENT_ID)
+        transcript.write_text(json.dumps(call) + "\n", encoding="utf-8")
+        session = str(self.subagents.parent) + ".jsonl"
+        return cut_teammates.find_cut_teammates({"source": "resume", "transcript_path": session})[0]
+
+    def test_the_resume_listing_names_exactly_the_spawns_that_are_teammates(self):
+        teammate = b'{"taskKind": "in_process_teammate", "name": "seat-one"}'
+        padding = b" " * spawn_type.SIDECAR_MAX_BYTES
+        rows = [
+            ("teammate", teammate, "in_process_teammate", True),
+            ("one-shot subagent", b'{"taskKind": "subagent", "name": "seat-one"}', "in_process_teammate", False),
+            ("invalid UTF-8 in a value", teammate.replace(b"one", b"\xff"), "in_process_teammate", False),
+            ("over the size bound", teammate + padding, "in_process_teammate", False),
+            ("task kind the host renamed", teammate.replace(b"in_process", b"local"), "local_teammate", True),
+        ]
+        sidecar = self.write_sidecar({})
+        for label, raw, kind, expected in rows:
+            with self.subTest(label), unittest.mock.patch.object(spawn_type, "TEAMMATE_TASK_KIND", kind):
+                sidecar.write_bytes(raw)
+                self.assertIs(self.is_teammate(), expected)
+                self.assertEqual(self.find_cut_names(), [TEAMMATE] if expected else [])
 
 
 class BindAtStartTest(SpawnTypeCase):

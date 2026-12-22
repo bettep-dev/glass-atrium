@@ -1647,6 +1647,11 @@ run_doctor() {
   # shellcheck disable=SC2311  # stdout-only count; every branch inside prints one
   aa_state_warns="$(_doctor_report_aa_state "${apply_reports_dir}")"
   canary_warns=$((canary_warns + aa_state_warns))
+  #     Keyed-pattern leg: the cycle reports in a row that processed no keyed pattern — files only.
+  local keyed_cycle_warns=0
+  # shellcheck disable=SC2311  # stdout-only count; every branch inside prints one
+  keyed_cycle_warns="$(_doctor_report_keyed_cycles "${apply_reports_dir}")"
+  canary_warns=$((canary_warns + keyed_cycle_warns))
 
   # 29. missed nightly cycle — a UTC report date absent from the daemon-reports lookback.
   #     Registration kind A on an OPEN gap only (no report since → the cycle is still not running):
@@ -1957,6 +1962,98 @@ _log_aa_state_row() {
     unknown) log "  note : A/A state unread at the cycle of ${day} — ${reason}" ;;
     *) log "  note : A/A state unread — the cycle report of ${day} names a state this doctor does not know" ;;
   esac
+  printf '%s' "${warns}"
+}
+
+# §28 keyed-pattern leg: the cycle reports in a row without a keyed pattern at which the doctor
+# warns. Only a pattern with a metric key reaches the generator, and the report's
+# `patterns_processed` counts exactly those. A new install's reports are empty by design until the
+# occurrence floor covers its baseline (hooks/_outcome_signal.py BASELINE.MIN_COVERED and
+# PAIR_WINDOW, up to the last UTC midnight) and one night more, since a nightly run reads the
+# patterns before its aggregator writes them. The count is never below the first report that can hold
+# one; test/doctor-canary-trial.bats derives that report from the floor. Env-overridable so an
+# operator can move it and a test can pin either side of the boundary.
+NO_KEYED_PATTERN_WARN_CYCLES="${NO_KEYED_PATTERN_WARN_CYCLES:-45}"
+
+# §28 keyed-pattern leg ($1 = the daemon-reports dir): one row on how many cycle reports in a row,
+# from the newest back, record `patterns_processed` 0; stdout = the warning count it adds. Under the
+# count, and on every branch that cannot run, the row is a note or an ok and adds 0.
+_doctor_report_keyed_cycles() {
+  local dir="$1" limit="${NO_KEYED_PATTERN_WARN_CYCLES}" dates run
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  if [[ -z "${dates}" ]]; then
+    log "  note : keyed-pattern check skipped — no autoagent cycle report yet (${dir})"
+  elif ! command -v jq >/dev/null 2>&1; then
+    log "  note : keyed-pattern check skipped — jq absent"
+  elif ! [[ "${limit}" =~ ^[1-9][0-9]*$ ]]; then
+    log "  note : keyed-pattern check skipped — NO_KEYED_PATTERN_WARN_CYCLES is not a positive whole number"
+  else
+    # shellcheck disable=SC2311  # an unreadable report is a count in the answer, never an rc
+    run="$(_get_keyed_cycle_run "${dir}" "${dates}" "${limit}")"
+    _log_keyed_cycle_row "${run}" "${limit}"
+    return 0
+  fi
+  printf '0'
+}
+
+# Args: $1 = the daemon-reports dir, $2 = its report dates, oldest first, $3 = the count to stop at.
+# One unit-separator line: the reports in a row without a keyed pattern, the unreadable ones skipped
+# (neither counted nor the end of the run), the run's oldest and newest dates, then the date and
+# pattern count of the report that ended it, both empty when none did.
+_get_keyed_cycle_run() {
+  local dates day count empty=0 skipped=0 oldest="" newest="" keyed_day="" keyed_count=""
+  dates="$(sort -r <<<"$2")"
+  while IFS= read -r day && [[ "${empty}" -lt "$3" ]]; do
+    # shellcheck disable=SC2310,SC2311  # a failed read is the unreadable case below
+    count="$(_get_patterns_processed "$1/autoagent-${day}.json")" || count=""
+    case "${count}" in
+      '' | *[!0-9]*) skipped=$((skipped + 1)) ;;
+      0)
+        empty=$((empty + 1))
+        oldest="${day}"
+        newest="${newest:-${day}}"
+        ;;
+      *)
+        keyed_day="${day}"
+        keyed_count="${count}"
+        break
+        ;;
+    esac
+  done <<<"${dates}"
+  printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s' "${empty}" "${skipped}" "${oldest}" "${newest}" \
+    "${keyed_day}" "${keyed_count}"
+}
+
+# The patterns_processed count of cycle report $1; `unreadable` = no whole number there. Call it
+# only inside `$( )`.
+_get_patterns_processed() {
+  _get_command_output jq -r '
+    .patterns_processed
+    | if type == "number" and . >= 0 and . == floor then tostring else "unreadable" end
+  ' -- "$1"
+}
+
+# Args: $1 = the _get_keyed_cycle_run answer, $2 = the count that warns. Logs the run's row;
+# stdout = the warning count.
+_log_keyed_cycle_row() {
+  local limit="$2" empty skipped oldest newest keyed_day keyed_count span tail="" warns=0
+  # Unit separator, never whitespace: an empty value is a field the split must keep.
+  IFS=$'\x1f' read -r empty skipped oldest newest keyed_day keyed_count <<<"$1"
+  span="${oldest} to ${newest}"
+  [[ "${skipped}" -eq 0 ]] || tail="; ${skipped} unreadable report(s) skipped"
+  if [[ "${empty}" -ge "${limit}" ]]; then
+    log "  warn : no keyed pattern in ${empty} cycle report(s) in a row (${span}, patterns_processed 0 in each${tail}) — the loop had nothing to generate from. Two lines say why: the aggregator's 'keyed floors:' line names the floor rule that kept each keyed family from becoming a pattern, and the cycle log's 'A/A state' line (the A/A row above) says whether a pattern that passes could reach the generator"
+    warns=1
+  elif [[ -n "${keyed_day}" && "${empty}" -eq 0 ]]; then
+    log "  ok   : the cycle of ${keyed_day} processed ${keyed_count} keyed pattern(s)${tail}"
+  elif [[ -n "${keyed_day}" ]]; then
+    log "  ok   : a keyed pattern was last processed at the cycle of ${keyed_day} (${keyed_count} of them); ${empty} cycle report(s) since without one${tail} — the doctor warns at ${limit} in a row"
+  elif [[ "${empty}" -eq 0 ]]; then
+    log "  note : keyed-pattern check skipped — none of the ${skipped} cycle report(s) carries a readable patterns_processed count"
+  else
+    log "  note : no keyed pattern in the ${empty} cycle report(s) on record (${span}${tail}) — the doctor warns at ${limit} in a row"
+  fi
   printf '%s' "${warns}"
 }
 

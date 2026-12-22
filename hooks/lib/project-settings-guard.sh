@@ -125,11 +125,12 @@ project_guard_is_kept() {
 
 # project_guard_read_text — set PROJECT_GUARD_TEXT to the text of the project's settings files, and
 # PROJECT_GUARD_IS_ANY to 1 when that text does not settle which variables they set: a file that holds a
-# backslash escape that can spell a letter (\u, \U, \x), one that cannot be read, or one with a byte the
-# locale's regex reader stops at (macOS: any byte that is not UTF-8), where no key would match. Status 1
-# when no file can set any: no project settings file, the user's own settings dir, or files with no `env` in them.
+# backslash escape that can spell a letter (\u, \U, \x), or one that cannot be read. Status 1 when no file
+# can set any: no project settings file, the user's own settings dir, or files with no `env` in them.
+# The text is matched as bytes (LC_ALL=C), here and in project_guard_set_env_candidates: in a UTF-8
+# locale the macOS regex engine matches nothing in a text that holds a byte that is not UTF-8.
 project_guard_read_text() {
-  local dir file text_end='$'
+  local LC_ALL=C dir file
   PROJECT_GUARD_TEXT=""
   PROJECT_GUARD_IS_ANY=0
   dir="$(project_guard_dir)"
@@ -145,7 +146,6 @@ project_guard_read_text() {
     fi
   done
   if [[ "${PROJECT_GUARD_TEXT}" == *'\u'* || "${PROJECT_GUARD_TEXT}" == *'\U'* || "${PROJECT_GUARD_TEXT}" == *'\x'* ]]; then PROJECT_GUARD_IS_ANY=1; fi
-  [[ "${PROJECT_GUARD_TEXT}" =~ ${text_end} ]] || PROJECT_GUARD_IS_ANY=1
   ((PROJECT_GUARD_IS_ANY == 1)) || [[ "${PROJECT_GUARD_TEXT}" == *env* ]]
 }
 
@@ -154,16 +154,17 @@ project_guard_read_text() {
 # interpreter: this runs at the start of every hook.
 # A variable is a candidate when its name stands in the text as a key — the name, an optional closing
 # quote, then a colon — whatever object the key is in and however strict the host's parser is. That is a
-# superset of what the file's env sets, never less. With PROJECT_GUARD_IS_ANY at 1 every name not on the
-# kept list is one.
+# superset of what the file's env sets, never less. A wide space ahead of the colon is several bytes, so
+# the gap there is any run of bytes that are not printable ASCII. With PROJECT_GUARD_IS_ANY at 1 every
+# name not on the kept list is one.
 project_guard_set_env_candidates() {
-  local name key
+  local LC_ALL=C name key
   PROJECT_GUARD_CANDIDATES=""
   while IFS= read -r name; do
     [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     if ((PROJECT_GUARD_IS_ANY == 0)); then
       [[ "${PROJECT_GUARD_TEXT}" == *"${name}"* ]] || continue
-      key="(^|[^A-Za-z0-9_])${name}[\"']?[[:space:]]*:"
+      key="(^|[^A-Za-z0-9_])${name}[\"']?[^!-~]*:"
       [[ "${PROJECT_GUARD_TEXT}" =~ ${key} ]] || continue
     fi
     # shellcheck disable=SC2310  # a predicate — its status 1 is the not-kept branch

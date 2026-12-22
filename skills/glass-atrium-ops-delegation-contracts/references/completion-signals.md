@@ -24,12 +24,14 @@
 
 ## Signal (iii) — the liveness ledger
 
+- Only (iii) supports "no other writer is live"; it answers whether a child is live, never where.
 - `core.agent_events` is written by `hooks/agent-tracker.sh` on SubagentStart and SubagentStop.
 - (i) and (ii) enumerate only the terminations you observed, which is why only (iii) answers absence.
 - The ledger carries no cwd or worktree column.
 
 ## Why each proxy fails
 
+- Trusting a proxy would let the two irreversible moves run while the agent is still working — committing an agent's work, and spawning an index-mutating agent into its worktree.
 - File-mtime quiet: a reading or reasoning agent writes nothing for many minutes.
 - An `idle` listing entry: it does not separate finished from waiting, and may list peer sessions.
 - A commit appearing: an agent may finish without committing, and a commit may belong to another track.

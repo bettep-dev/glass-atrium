@@ -69,9 +69,9 @@ setup() {
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/scripts" "${WORK}/real/autoagent" "${WORK}/bin"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"
   cp -p -- "${REAL_DRIVER}" "${DRIVER}"
-  # the driver sources the interpreter resolver from scripts/lib beside its own directory
+  # the driver sources the interpreter resolver and the login helper from scripts/lib beside its own directory
   mkdir -p -- "${WORK}/real/scripts/lib"
-  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${WORK}/real/scripts/lib/ga-python.sh"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${WORK}/real/scripts/lib/"
   # The driver's backfill head stage reads its trigger files here: a completion record and no re-arm
   # marker keep it not pending, so it loads no lock lib (this copied tree carries none) and calls nothing.
   BACKFILL_REPORTS="${WORK}/backfill-reports"

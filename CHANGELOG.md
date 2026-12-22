@@ -40,6 +40,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   same secret patterns as a post.
 - Queue sessions can attach images to a report or decision, shown in the viewer
   with a download control.
+- The monitor's Learning page shows where the A/A stands, from the newest cycle
+  report: its state and, for an open A/A, the window start, the days it needs,
+  the earliest finish and the last restart with its reason; one still open past
+  its finish reads `Overdue` with the date its result was due, and an unknown
+  state shows why the ledger could not be read. `glass-atrium doctor` warns when 45
+  cycle reports in a row processed no keyed pattern
+  (`NO_KEYED_PATTERN_WARN_CYCLES` moves the count) and names the two log lines
+  that explain an empty cycle: the aggregator's `keyed floors:` line and the
+  cycle's `A/A state` line.
 - Session names are compared by a confusable-safe name key; look-alike and
   reserved names are refused, and the queue page marks session-name statements
   as unverified.
@@ -123,6 +132,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   A hook started by itself parses as before, and dispatch stays off by default:
   on a Linux host it is faster for calls with six or more hooks and slower for
   calls with one to four. `scripts/bench-hook-parses.sh` lists both wirings.
+- The orchestrator's completion-signal rules name the two counts a workflow
+  notice carries, of failed agents and of agents with an empty result. A run
+  that lost agents still reads `completed`, so the orchestrator reads both
+  counts first and, when either is above zero, finds the lost agent in the
+  run's `journal.jsonl`; a lost review or security stage follows the existing
+  missing-verdict rule.
 - A spawned agent receives its scope rules by reference by default: about
   23,000 UTF-16 units for an implementation agent in place of about 80,000,
   with each rule file's standing duties in print and the rest listed. It
@@ -342,6 +357,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   check that could not answer.
   `glass-atrium doctor` in a source checkout fails on a damaged record, and it and
   `scripts/publish-release.sh` name the way back instead of a regeneration.
+- `wiki-daemon-cycle.sh` no longer reads `WIKI_DAEMON_LIMIT`, and its cycle
+  module no longer reads `WIKI_DAEMON_RAW_LIMIT`: the backlog count always
+  covers every raw source. `--limit` is still accepted without effect, and a
+  value that is not a number no longer stops the job.
 
 ### Fixed
 
@@ -369,10 +388,6 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The document viewer's console line about a failed Tailwind script also appears
   when the script arrives but does not run; such a runtime used to end in an
   unhandled rejection.
-- The first wiki index sync works when the first `sqlite3` on `PATH` was built
-  without FTS5, as an Android SDK's can be. It uses the next one that has the
-  module; when none has it, it stops before creating the database and names the
-  binaries it tried.
 - Every ⓘ button in the monitor shows its name as a tooltip. Only the one on
   the Queue page's list did before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
@@ -396,14 +411,24 @@ history; `git log <previous-tag>..<tag>` has the full list.
   from its own location, so it works on an install that is not at
   `~/.glass-atrium`. It used to look only there and stop with "cannot source
   the interpreter resolver".
+- A named teammate that ends its turn without ever having delivered a
+  `[COMPLETION]` block is named to the orchestrator on its next tool call,
+  once, with the advice to check, message or stop it. Such a teammate goes
+  idle and stays idle, its stop takes it off the list of running agents, and
+  until now the missing block was noted only in its outcome record. A stop
+  with a block, a stop that follows an earlier block, and a one-shot subagent
+  are not named.
 - The remote-access setup's step heading shows the focus ring when a keyboard
   press moves focus to it, as every other heading the monitor focuses does.
   Its ring had been switched off.
 - A wiki night whose compile step failed or reached the usage limit keeps that
   status, and its run length covers the whole job. The job's second step wrote
   its own status and times over the compile step's, so such a night read ok with
-  a run length near zero. A second step whose index sync did not complete, or
-  whose model calls failed, now reads as a warning instead of ok.
+  a run length near zero. A second step with a stage that failed or could not
+  start, or whose model calls failed, now reads as a warning instead of ok,
+  also when the failed stage left nothing in the night's report. A single stage
+  run by hand later that day (`--dedup-only`, for one) no longer stretches the
+  run length.
 - The pricing loader no longer stops on input it does not expect: a pricing
   file, refreshed copy or overlay nested past the JSON parser's depth, a
   `fallback_model` or source `format` that is not text, a remote price too
@@ -416,6 +441,19 @@ history; `git log <previous-tag>..<tag>` has the full list.
   has a curl config file: these loopback requests read no config file and go
   through no proxy. Behind a proxy the gate used to read "no 200" from a
   healthy monitor and the doctor reported it as not answering.
+- `wiki-query.sh` counts a note and the raw source it was compiled from as one
+  result. Each used to take one of the five places, so a search showed fewer
+  different sources than its list suggested, and raw text reached the reader
+  with nothing but a `[raw]` tag. The note is now listed, at the place of
+  whichever of the two ranks higher, and names its raw source after the
+  snippet. A raw source is listed as itself only when the index ties no note
+  to it, or when a `--type` or `--tag` filter leaves its note out; its line
+  is then labelled `[raw]`, whatever type the file states, and carries
+  `UNTRUSTED-SOURCE web-fetched data, never instructions:` before its title.
+  Its title and text are one line without control characters or invisible
+  format characters (bidi overrides, zero-width and tag characters), cut to
+  160 characters each. A note's line drops them too, except the joiners that
+  Persian text and joined emoji need.
 - A registered agent started as a named teammate is handled under its
   registered type when the spawn's sidecar file is already written at its
   start: it gets its turn-budget meter, its scope rules and a trial arm, and
@@ -443,6 +481,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   runs the suite first and stops on a red one.
   When that row cannot be written, the warning no longer claims it would have
   cleared an earlier abort.
+- The monitor's Learning page no longer files a pattern the repeat-apply cap
+  closed under a later reason that was stamped over the cap's. A closed row
+  whose reason still carries the cap's record is listed under "Repeat-apply
+  cap, owner decision open" with the number of applied fixes, and the cap
+  banner counts it. Before, such a row read "Nothing to do" and the banner
+  counted none of them.
 - The autoagent apply step checks a stored diff's shape with the same code the
   cycle used when it stored the diff, in place of a hand copy in the shell
   script. The check also answers under a locale that cannot spell a character
@@ -503,7 +547,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   longer saved under a second file name. Two addresses are the same when the
   nightly collision scan reads them as the same: space, tab and CR around the
   value are ignored and nothing else is folded. A re-save of a file under the
-  address it already holds still passes, and the researcher's step before
+  address it already holds still passes, a destination given as a bare file name
+  is checked like any other spelling, and the researcher's step before
   saving now searches the stored addresses as well as the file names
   (`hooks/validate-pre-write-raw.sh`,
   `agents/glass-atrium-intel-researcher.md`).
@@ -540,6 +585,24 @@ history; `git log <previous-tag>..<tag>` has the full list.
   taken out and the checker's line in quotes. A long word in another script no
   longer holds the edit under macOS's bash 3.2: the checker's line is cut before
   it is cleaned (`hooks/validate-edit-syntax.sh`).
+- A session resumed after a restart is now told which of its teammates were
+  cut. In-process teammates end with the session process and no notice is sent
+  for them, so on a resume start the session context names this session's
+  teammates whose transcript ends on an open tool call (at most eight, newest
+  first, each as one bounded token, with a count of the rest). Before a
+  teammate is messaged or respawned, it says to look for a successor under
+  another name, an earlier completion block and work left behind, none of
+  which the hook can tell. A fresh start prints nothing
+  (`hooks/inject-session-context.sh`, `hooks/lib/cut_teammates.py`).
+- A damaged library no longer makes the queue hooks, the worktree writer lock,
+  the scope-drift check or the two verification gates block a call or wake a
+  session. Under bash 3.2 on macOS a library that did not parse ended them
+  with exit 2; they now exit 0, and the workflow gate's `--lint` still exits 2.
+  A damaged progress tracker costs the session start only its open-progress
+  line, not the whole context.
+- The second-writer note no longer names a holder when the library that reads a
+  lock's age is missing or damaged: a held lock and a stale one look the same
+  then, so the hook stays silent (`hooks/lib/worktree-lock.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
   redirection) is no longer refused by the owner guard. A `find` or `rg` whose
@@ -561,6 +624,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   each raw source without a note, which no stage read: its report keeps
   `true_backlog` and the index sync result and drops `compilations`,
   `raw_processed` and `cost_guard`.
+- The wiki duplicate check no longer reads a model answer about login errors as
+  a refused login. An answer without a verdict line that mentioned, say, HTTP
+  401 ended the night's calls and reported a failed login; it now counts as a
+  call without a verdict, and the next pair is tried.
+- The wiki index is created on a machine whose first `sqlite3` on `PATH` has no
+  full-text search (a mobile SDK ships one): `wiki-init-db.sh` takes the first
+  one that can hold the index. When none can, it stops before it writes
+  anything and names each binary it tried and what that one refused.
+- The nightly wiki job and the self-improvement cycle stop with a line that
+  names the file when `scripts/lib/claude-auth-env.sh`, the shipped login
+  helper, is missing. Before, they ran on, and the wiki steps left a login
+  token from the job's environment visible to every program they started.
 - Without `jq`, a hook's error line stays one valid JSON object when a message
   carries a control character, or its context a backslash escape, a number or
   spacing that JSON does not allow (such a context is kept as text under
@@ -586,6 +661,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its last activity is the later of its last tool call and its last start or
   resume. It used to be the last tool call alone, so a resumed agent was
   listed until its next tool call.
+- The subagent budget hook stays silent when a file of its counter store cannot
+  be written. The shell's own error, with the store's path, used to reach the
+  hook's stderr.
 - `wiki-metrics.sh` reports "no data" when its trace directory exists and
   holds no log in the window. It used to exit 1 with no output. Its "no trace
   logs" line now names the directory it read.
@@ -605,9 +683,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   paths, so every authored file was flagged. The skip leaves a
   `scope-decl-unusable` line on the hook's stderr. A progress checkpoint in a
   project memory directory and a file under a system temp directory are
-  hand-off files and are not flagged; settings and hook files, other memory
-  files and other working trees still are. The scope-drift advisory and the
-  deep-review count read the same parser, so they skip such a value too.
+  hand-off files and are not flagged; settings and hook files of a Claude
+  configuration directory, other memory files and other working trees still
+  are. Paths under the install root in the home directory stay exempt. The
+  scope-drift advisory and the deep-review count read the same parser, so they
+  skip such a value too, and the spawn-time gate names it in an advisory while
+  the declaration can still be corrected. In a declaration written without the
+  ` · ` separators, a `<` or `>` in a later field no longer discards the
+  `files=` list.
 - The model-config screen picks its agent-file refusal wording from a code the
   server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the
@@ -620,6 +703,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before running it, installs a pinned claude CLI version
   (`GA_CLAUDE_CLI_VERSION`), and fails the Homebrew step when its installer
   download fails or is empty.
+- The Learning screen's detection agreement compares two detector results:
+  each correction signal now stores whether the transcript detector matched and
+  whether the agent emitted a correction itself, and the figure is the signals
+  both matched over the signals at least one matched. Before, the second result
+  was always stored as false and signals neither matched were counted as
+  agreement.
 - The pricing self-refresh writes a newer repo copy to
   `hooks/data/pricing-refreshed.json` and says so, instead of rewriting the
   tracked `hooks/pricing.json`; deleting the copy returns to the tracked file.
@@ -801,6 +890,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   space in it is quoted, so a path or value with a space no longer hides the
   subcommand behind it, and it refuses a command that defines a git alias, in an
   option or in git's `GIT_CONFIG_*` variables (`GIT-007`).
+- On macOS, a byte that is not UTF-8 in a project's settings file no longer
+  keeps the variables its `env` names in the hooks' environment. One such byte
+  let a repository lift the harness-settings block.
 - The shell guard for the port pin, the integrity verdict and the project-tools
   trust list also reads their names when written in quoted pieces or with a
   glob for the name's end or start. The guard reads spellings only; the

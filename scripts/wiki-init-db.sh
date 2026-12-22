@@ -32,28 +32,25 @@ fi
 log() { printf '[wiki-init-db] %s\n' "$*" >&2; }
 die() { printf '[wiki-init-db] ERROR: %s\n' "$*" >&2; exit 1; }
 
-# First of the sqlite3 binaries listed in $1 that can build the schema's index tables; status 1 when
-# none can.
-find_fts5_sqlite() {
-  local bin
+# Path of the first sqlite3 on PATH that can hold the schema; dies naming each one found and what it
+# refused. The first on PATH may be another toolkit's build without the fts5 module.
+get_sqlite_bin() {
+  local found bin reason refusals=""
+  found="$(type -aP sqlite3)" || die "sqlite3 not in PATH"
   while IFS= read -r bin; do
-    if "${bin}" :memory: "CREATE VIRTUAL TABLE t USING fts5(x, tokenize = 'trigram')" \
-      </dev/null >/dev/null 2>&1; then
+    if reason="$("${bin}" -bail :memory: 2>&1 >/dev/null <"${SCHEMA_PATH}")"; then
       printf '%s\n' "${bin}"
       return 0
     fi
-  done <<<"$1"
-  return 1
+    refusals+=$'\n'"  ${bin}: ${reason}"
+  done <<<"${found}"
+  die "no sqlite3 on PATH can create the wiki index; put one built with FTS5 on PATH:${refusals}"
 }
 
 [[ -f "${SCHEMA_PATH}" ]] || die "schema not found: ${SCHEMA_PATH}"
-# Every sqlite3 on PATH, not just the first: a platform SDK can put one built without FTS5 ahead of
-# the system's. Chosen before the database is touched: a half-applied schema leaves a file that
-# wiki-sync.sh takes for a finished index.
-SQLITE_CANDIDATES="$(type -aP sqlite3)" || die "sqlite3 not in PATH"
-# shellcheck disable=SC2310  # the function's status is the answer; die on it
-SQLITE_BIN="$(find_fts5_sqlite "${SQLITE_CANDIDATES}")" \
-  || die "no sqlite3 on PATH has the FTS5 module with the trigram tokenizer; tried: ${SQLITE_CANDIDATES//$'\n'/, }"
+# Chosen before the database is touched: a half-applied schema leaves a file that wiki-sync.sh takes
+# for a finished index.
+SQLITE_BIN="$(get_sqlite_bin)"
 readonly SQLITE_BIN
 
 mkdir -p "${WIKI_BASE}/index"

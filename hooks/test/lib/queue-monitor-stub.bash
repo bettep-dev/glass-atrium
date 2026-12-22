@@ -26,6 +26,11 @@ start_stub() {
     "${BATS_TEST_TMPDIR}/requests.log" "${BATS_TEST_TMPDIR}/reply" >/dev/null 2>&1 3>&- &
   STUB_PID=$!
   poll_until 100 test -s "${port_file}"
+  # an empty port reads as unset → the config reader would hand out the default port, a live monitor's
+  if [[ ! -s "${port_file}" ]]; then
+    printf 'start_stub: the stand-in monitor gave no port in time\n' >&2
+    return 1
+  fi
   ATRIUM_MONITOR_PORT="$(cat "${port_file}")"
   export ATRIUM_MONITOR_PORT
 }

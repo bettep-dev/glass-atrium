@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # wiki-sync.bats — runs the real wiki-sync.sh to its end, under the real wiki-lock.sh, alone and as
-# the forced index sync of the nightly cycle (wiki_daemon_cycle.py).
+# the forced index sync of the nightly cycle (wiki_daemon_cycle.py), and the wiki-init-db.sh that
+# creates its index.
 #
 # The sync does its work in a second process that the lock helper starts. That process has to find
 # the interpreter and the database helper by itself: a value it only inherits is empty the day the
@@ -128,23 +129,22 @@ indexed_title() {
   sqlite3 "${DB}" "SELECT title FROM notes WHERE path = '$1';"
 }
 
-# Stand-in in $1 for a sqlite3 built without FTS5: like the real one it opens (creates) the database
-# file, then fails on SQL, given as an argument or on stdin, that names the module.
+# Stand-in in $1 for a sqlite3 built without the full-text module: like the real one it opens
+# (creates) the database file, then refuses SQL, given as an argument or on stdin, that names it.
 install_sqlite_without_fts5() {
   mkdir -p "$1"
   cat >"$1/sqlite3" <<'SH'
 #!/bin/sh
+[ "$1" != "-bail" ] || shift
 [ "$1" = ":memory:" ] || : >>"$1"
-sql="${2-}"
-[ -n "${sql}" ] || sql="$(cat)"
-case "${sql}" in
+case "$* $(cat)" in
   *fts5*)
-    printf 'Error: no such module: fts5\n' >&2
+    echo "Runtime error near line 50: no such module: fts5" >&2
     exit 1
     ;;
 esac
 SH
-  chmod +x "$1/sqlite3"
+  chmod -- 755 "$1/sqlite3"
 }
 
 @test "a sync under the lock helper indexes the files and hands each one to the database helper" {
@@ -221,7 +221,7 @@ SH
     printf 'exit %s, expected 1\n%s\n' "${status}" "${stderr}"
     return 1
   }
-  [[ "${stderr}" == *"FTS5"*"${WORK}/no-fts5/sqlite3"* ]] || {
+  [[ "${stderr}" == *"FTS5"*"${WORK}/no-fts5/sqlite3: "*"no such module: fts5"* ]] || {
     printf 'the line does not name the module and the binary\n%s\n' "${stderr}"
     return 1
   }
@@ -244,7 +244,7 @@ SH
 @test "the nightly cycle finds the sync script beside its module and its forced sync indexes the files" {
   install_stub_writer
   install_cycle_module
-  run --separate-stderr python3 "${SCRIPTS}/wiki_daemon_cycle.py" --skip-haiku \
+  run --separate-stderr python3 "${SCRIPTS}/wiki_daemon_cycle.py" \
     --wiki-root "${WIKI_ROOT}" --out "${WORK}/report.json"
   [[ "${status}" -eq 0 ]] || {
     printf 'exit %s\n%s\n' "${status}" "${stderr}"
@@ -273,7 +273,7 @@ import wiki_daemon_cycle as cycle
 cycle.run_force_index_sync = functools.partial(cycle.run_force_index_sync, timeout_sec=5)
 sys.exit(cycle._main(sys.argv[1:]))
 PY
-  run --separate-stderr python3 "${WORK}/short_limit.py" "${SCRIPTS}" --skip-haiku \
+  run --separate-stderr python3 "${WORK}/short_limit.py" "${SCRIPTS}" \
     --wiki-root "${WIKI_ROOT}" --out "${WORK}/report.json"
   [[ "${status}" -eq 4 && "${stderr}" == *"timeout after 5s"* ]] || {
     printf 'exit %s\n%s\n' "${status}" "${stderr}"

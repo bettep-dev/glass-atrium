@@ -361,7 +361,7 @@
 #   (block-noverifydev) · doc-routing leak (block-docroute) · entry-miss (block-entry) ·
 #   size-attestation-miss (block-sizeest).
 # --lint: 0 = no cause warning · 1 = at least one cause WARNING line (advisories alone stay 0) · 2 = an
-#   unreadable file argument. stdout stays empty (--lint --template prints the scaffold there).
+#   unreadable file argument or stdin, or a library that does not parse. stdout stays empty (--lint --template prints the scaffold there).
 # fail-open: script absent/empty/unparseable · no DEV spawn (simple workflow, Stage-2 exempt) ·
 #            wrong tool_name · any internal error → exit 0.
 
@@ -370,6 +370,10 @@ IFS=$'\n\t'
 
 # fail-open ERR trap — a gate that errors MUST NOT block a legitimate workflow.
 trap 'printf "[enforce-workflow-verify-stage] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
+
+# bash 3.2 ends the shell on a library that does not parse, past any `||` and the ERR trap → hook mode exits 0
+# --lint exits 2: 0 there claims "no warning"
+trap '[[ "${1:-}" != "--lint" ]] || exit 2; exit 0' EXIT
 
 # No variable from a project's settings env reaches this hook: dropped before anything is read.
 # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
@@ -3336,23 +3340,32 @@ print_trailing_advisories() {
 #   trace line written). --lint --template : print the canonical author-attestation scaffold and exit 0.
 if [[ "${1:-}" == "--lint" ]]; then
   LINT_MODE=1
+  trap - EXIT # the lint's own 0 and 1 must reach its caller
   shift
   if [[ "${1:-}" == "--template" ]]; then
     print_lint_template
     exit 0
   fi
   script_src=""
+  # Both reads: `trap - ERR` inside the $( ) → on bash 3.2 the inherited fail-open trap would exit the subshell 0,
+  # and the part read before the failure would be linted as the whole script.
   if [[ -n "${1:-}" ]]; then
     # Explicit file arg — a missing/unreadable path MUST fail LOUD (exit 2), not swallow the read
-    # error into an empty script that reads as a clean preview. Only the stdin path and a
+    # error into an empty script that reads as a clean preview. Only an empty stdin and a
     # readable-but-empty file mirror the hook no-script exit-0 (nothing to lint).
     if [[ ! -r "${1}" ]]; then
       printf '[lint] cannot read %s\n' "${1}" >&2
       exit 2
     fi
-    script_src="$(cat -- "${1}" 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || script_src=""
+    script_src="$(trap - ERR && cat -- "${1}" 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || {
+      printf '[lint] cannot read %s\n' "${1}" >&2
+      exit 2
+    }
   elif [[ ! -t 0 ]]; then
-    script_src="$(cat 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || script_src=""
+    script_src="$(trap - ERR && cat 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || {
+      printf '[lint] cannot read stdin\n' >&2
+      exit 2
+    }
   fi
   # Empty (readable-but-empty file, or empty stdin) → nothing to lint → exit 0 (mirrors the hook
   # no-script path).
