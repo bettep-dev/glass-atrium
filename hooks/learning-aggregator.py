@@ -1213,36 +1213,36 @@ def _put_pair_statuses(
     not this run — a row the aggregator no longer emits leaves 'identified' too (39701 → E5).
     A dormant row whose agent is off a readable registry stays dormant (roster hold).
 
-    Returns the other keyed (label, agent) whose floor passes and whose row stays dormant."""
+    Returns the keyed (label, agent) left dormant on a passing floor, roster holds excepted."""
     moves: dict[str, int] = defaultdict(int)
-    held: set[tuple[str, str]] = set()
+    dormant_keys: set[tuple[str, str]] = set()
     detection = f"{windows.start.detection:%Y-%m-%d}"
     for (stored_core, agent), row in stored.items():
-        if row.get("status") not in _PAIR_STATUSES:
+        status = row.get("status")
+        if status not in _PAIR_STATUSES:
             continue
         is_off_roster = registry is not None and _canonical_agent(agent) not in registry
-        if row.get("status") == "dormant" and is_off_roster:
+        if status == "dormant" and is_off_roster:
             continue
         core = _get_signature_core(stored_core)
         verdict = _get_pair_verdict(core, agent, pair_keys, floors)
         target = None if verdict is None else _get_pair_target(row, verdict, windows)
-        is_moved = False
         if target is not None:
             rule = f"{_KEYED_LABELS[core]} floor" if core in _KEYED_LABELS else "family emit rule"
             reason = f"{PAIR_REASON_PREFIX} {verdict}: {rule}, pair from {detection}"
             result = _pg_put_learning_pattern_status(row["id"], target, reason)
             moves[f"{target}={result.outcome}"] += 1
-            is_moved = result.row_id is not None
-        is_passing_keyed = core in _KEYED_LABELS and verdict == VERDICT_PASS
-        if is_passing_keyed and row.get("status") == "dormant" and not is_moved:
-            held.add((core, agent))
+            if result.row_id is not None:
+                status = target
+        if core in _KEYED_LABELS and verdict == VERDICT_PASS and status == "dormant":
+            dormant_keys.add((core, agent))
     if moves:
         print(
             "[learning-aggregator] pair status: "
             + ", ".join(f"{name}:{n}" for name, n in sorted(moves.items())),
             file=sys.stderr,
         )
-    return held
+    return dormant_keys
 
 
 def main(registry_path: str | None = None) -> None:

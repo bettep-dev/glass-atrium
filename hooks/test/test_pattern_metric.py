@@ -1393,20 +1393,20 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
     def test_a_passing_family_is_named_held_only_while_its_row_stays_dormant(self) -> None:
         detection = _WINDOWS.start.detection
         rows = [
-            ("pair started before the row's transition", detection + _DAY, "moved",
+            ("pair started before the row's transition", detection + _DAY, False,
              "dormant", "pass-held[dormant-row]"),
-            ("pair started after the row's transition", detection - _DAY, "moved",
+            ("pair started after the row's transition", detection - _DAY, False,
              "identified", "pass"),
-            ("the return to identified failed", detection - _DAY, "failed",
+            ("the return to identified failed", detection - _DAY, True,
              "dormant", "pass-held[dormant-row]"),
         ]
         signature = f"{_BUDGET_CORE}|{_PYTHON}"
-        for name, transition_at, outcome, status, state in rows:
+        for name, transition_at, is_write_failed, status, state in rows:
             with self.subTest(name):
                 self.log = _FakeLearningLog()
                 self.log.put_row(signature, "dormant", transition_at)
-                if outcome == "failed":
-                    failed = SimpleNamespace(outcome=outcome, row_id=None)
+                if is_write_failed:
+                    failed = SimpleNamespace(outcome="failed", row_id=None)
                     self.log.put_status = mock.Mock(return_value=failed)
                 line = self._get_floor_line(self._run(
                     window=[], floors={(_PYTHON, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS}
