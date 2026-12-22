@@ -53,6 +53,7 @@ RETIRED_JOBS=(
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1 || skip "shasum/sha256sum required"
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
@@ -346,15 +347,6 @@ STUB
     ' _ "${GA}"
 }
 
-# The N of `doctor: PASS (with N warning(s)`, 0 for a bare PASS, empty when the run did not PASS.
-pass_warning_total() {
-  if [[ "${output}" == *"== doctor: PASS =="* ]]; then
-    printf '0\n'
-    return 0
-  fi
-  printf '%s\n' "${output}" | sed -n 's/.*== doctor: PASS (with \([0-9][0-9]*\) warning(s).*/\1/p' | head -1
-}
-
 @test "a deployed plist launchd has not loaded -> one counted warn naming the label and the reload-launchd remedy" {
   deploy_ref monitor
   local warn="warn : com.glass-atrium.monitor deployed but not loaded — run 'glass-atrium reload-launchd'"
@@ -370,8 +362,7 @@ pass_warning_total() {
     else
       [[ "${output}" != *"deployed but not loaded"* ]] || { echo "${name}: unexpected warn"; echo "${output}"; return 1; }
     fi
-    total="$(pass_warning_total)"
-    [[ -n "${total}" ]] || { echo "${name}: no PASS warning total"; echo "${output}"; return 1; }
+    total="$(doctor_warning_total "${output}")" || { echo "${name}: no PASS warning total"; return 1; }
     if [[ "${expect}" == "present" ]]; then unloaded_total="${total}"; else loaded_total="${total}"; fi
   done
 
