@@ -287,6 +287,12 @@ class _LoaderCase(unittest.TestCase):
             os.path.dirname(sot_path), "data", "pricing-remote-overlay.json"
         )
 
+    @staticmethod
+    def _refreshed_path(sot_path):
+        """Where the self-refresh writes its copy (next to the SoT, never the
+        SoT file itself)."""
+        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
+
 
 class BackfillImportPostureTest(unittest.TestCase):
     """P4 batch posture: the backfill import itself must gate off the remote
@@ -1081,12 +1087,6 @@ class SotSelfRefreshTest(_LoaderCase):
     def _read_bytes(path):
         with open(path, "rb") as fh:
             return fh.read()
-
-    @staticmethod
-    def _refreshed_path(sot_path):
-        """Where the self-refresh writes its copy (next to the SoT, never the
-        SoT file itself)."""
-        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
 
     def _assert_no_orphan_tmp(self, path):
         leftovers = [
@@ -1978,13 +1978,13 @@ class MalformedInputTest(_LoaderCase):
         return f'{json.dumps(doc)[:-1]}, "note": {_nested_json(levels)}}}'
 
     @staticmethod
-    def _write_beside(path, text):
+    def _write_text(path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
 
     def _write_deep_overlay(self, sot_path, levels):
-        self._write_beside(
+        self._write_text(
             self._overlay_path(sot_path), f'{{"note": {_nested_json(levels)}}}'
         )
 
@@ -2045,9 +2045,8 @@ class MalformedInputTest(_LoaderCase):
         for name, levels in _TOO_DEEP.items():
             with self.subTest(name):
                 path = self._write_fixture()
-                self._write_beside(
-                    os.path.join(os.path.dirname(path), "data", "pricing-refreshed.json"),
-                    self._with_nested_note(newer, levels),
+                self._write_text(
+                    self._refreshed_path(path), self._with_nested_note(newer, levels)
                 )
                 err = io.StringIO()
                 with redirect_stderr(err):
