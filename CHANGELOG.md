@@ -388,7 +388,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   of at most 2 MiB, opened without waiting. Its note names the checker on one
   line (`bash -n`, not the two words on two lines), and gives the file's name
   and the checker's first line cut to a fixed length, with control characters
-  taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
+  taken out and the checker's line in quotes. A long word in another script no
+  longer holds the edit under macOS's bash 3.2: the checker's line is cut before
+  it is cleaned (`hooks/validate-edit-syntax.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
   redirection) is no longer refused by the owner guard. A `find` or `rg` whose

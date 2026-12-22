@@ -46,14 +46,13 @@ readonly MAX_NAME_CHARS=120
 readonly MAX_CHECKER_LINE_CHARS=200
 
 # print_excerpt TEXT MAX — TEXT on one line for the note: every byte outside printable ASCII becomes
-# `?`, and what is longer than MAX is cut there with a mark that says so.
+# `?`, and what is longer than MAX is cut there with a mark that says so. The cut comes first: in bash 3.2
+# a replacement takes time that grows with the square of the text's length.
 print_excerpt() {
-  local LC_ALL=C text="${1}" max="${2}"
-  text="${text//[^ -~]/?}"
-  if ((${#text} > max)); then
-    text="${text:0:max}...(cut)"
-  fi
-  printf '%s' "${text}"
+  local LC_ALL=C text="${1}" max="${2}" cut_mark=""
+  ((${#text} <= max)) || cut_mark="...(cut)"
+  text="${text:0:max}"
+  printf '%s' "${text//[^ -~]/?}${cut_mark}"
 }
 
 INPUT="$(hook_read_input)"

@@ -189,15 +189,21 @@ open(sys.argv[1], "wb").write(head + body + tail)
 }
 
 @test "the note carries a long word the checker quotes only up to its cut, in quotes, on one line" {
-  # bash -n names the word it stopped at. Here that word is 5,000 characters of the file's own text.
-  local word note
-  word="$(printf 'W%.0s' $(seq 1 5000))"
-  run_hook "$(write_input "${SANDBOX}/x.sh" "for x in a; do echo; done ${word}")"
-  [[ "${status}" -eq 0 ]]
-  note="$(printf '%s\n' "${output}" | grep -m1 '^\[edit-syntax\] SYNTAX advisory')" || { echo "${output:0:300}"; return 1; }
-  [[ "${note}" == *"the checker's first line: \""*"...(cut)\". Non-blocking." ]] || { echo "${note:0:400}"; return 1; }
-  ((${#note} < 500)) || { echo "the note is ${#note} characters long"; return 1; }
-  [[ "${note}" != *"$(printf 'W%.0s' $(seq 1 201))"* ]] || { echo "more than the cut reached the note"; return 1; }
+  # bash -n names the word it stopped at. Here that word is 5,000 characters of the file's own text;
+  # every byte of the second row's word is one the note replaces.
+  local -a rows=('ascii letters|W|W' 'another script|가|?')
+  local row name unit shown word note
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name unit shown <<<"${row}"
+    word="$(printf "${unit}%.0s" $(seq 1 5000))"
+    printf '%s' "$(write_input "${SANDBOX}/x.sh" "for x in a; do echo; done ${word}")" >"${SANDBOX}/input.json"
+    run run_with_deadline 20 bash "${HOOK_SH}" <"${SANDBOX}/input.json"
+    [[ "${status}" -eq 0 ]] || { echo "${name}: status ${status} (124 = still running): ${output:0:300}"; return 1; }
+    note="$(printf '%s\n' "${output}" | grep -m1 '^\[edit-syntax\] SYNTAX advisory')" || { echo "${name}: ${output:0:300}"; return 1; }
+    [[ "${note}" == *"the checker's first line: \""*"$(printf "${shown}%.0s" $(seq 1 20))...(cut)\". Non-blocking." ]] || { echo "${name}: ${note:0:400}"; return 1; }
+    ((${#note} < 500)) || { echo "${name}: the note is ${#note} characters long"; return 1; }
+    [[ "${note}" != *"$(printf "${shown}%.0s" $(seq 1 201))"* ]] || { echo "${name}: more than the cut reached the note"; return 1; }
+  done
 }
 
 @test "the note names the checker on one line (bash -n, not bash and -n on two)" {
