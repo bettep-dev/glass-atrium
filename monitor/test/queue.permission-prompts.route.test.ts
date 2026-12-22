@@ -66,7 +66,7 @@ function createSessionId(): string {
 }
 
 function buildOpened(sessionId: string, overrides: object = {}): object {
-  return { sessionId, promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", agent: null, tool: "Bash", target: "npm test", ...overrides };
+  return { sessionId, promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", agent: null, tool: "Bash", target: "npm", ...overrides };
 }
 
 function post(url: string, payload: object, headers: Record<string, string> = {}): Promise<LightMyRequestResponse> {
@@ -90,7 +90,7 @@ describe("an opened report", () => {
     const response = await post(OPENED, buildOpened(sessionId, { agent: TEAMMATE }));
     const [report] = findReports(sessionId);
     assert.deepEqual([response.statusCode, response.json()], [200, { reportId: report?.id }]);
-    assert.deepEqual([report?.agent, report?.calls.map((call) => [call.tool, call.target, call.isWithheld])], [TEAMMATE, [["Bash", "npm test", false]]]);
+    assert.deepEqual([report?.agent, report?.calls.map((call) => [call.tool, call.target, call.isWithheld])], [TEAMMATE, [["Bash", "npm", false]]]);
   });
 
   test("shows a path under the monitor's own home by its last two parts", async () => {
@@ -168,7 +168,7 @@ describe("refusals leave the store as it was", () => {
       { name: "an agent id holding a lone surrogate", url: OPENED, body: buildOpened(sessionId, { agent: { id: "a\ud800b", type: "" } }) },
       { name: "a prompt id past its cap", url: OPENED, body: buildOpened(sessionId, { promptId: overlongId }) },
       { name: "an empty tool", url: OPENED, body: buildOpened(sessionId, { tool: "" }) },
-      { name: "a target that is no text", url: OPENED, body: buildOpened(sessionId, { target: { command: "npm test" } }) },
+      { name: "a target that is no text", url: OPENED, body: buildOpened(sessionId, { target: { command: "npm" } }) },
       { name: "a decision", url: OPENED, body: buildOpened(sessionId, { decision: "allow" }) },
       { name: "a notification naming an agent", url: OPENED, body: { sessionId, promptId: randomUUID(), agent: SUBAGENT } },
       { name: "an end with no word on which agent", url: ENDED, body: { sessionId } },
@@ -195,19 +195,19 @@ describe("refusals leave the store as it was", () => {
 describe("text the monitor withholds", () => {
   test("a target too long to scan and a tool name past its cap still report the prompt: the one withheld, the other shortened", async () => {
     const sessionId = createSessionId();
-    await post(OPENED, buildOpened(sessionId, { target: "x".repeat(TARGET_LIMIT.SCANNED_BYTES + 1) }));
+    await post(OPENED, buildOpened(sessionId, { tool: "AskUserQuestion", target: "x".repeat(TARGET_LIMIT.SCANNED_BYTES + 1) }));
     await post(OPENED, buildOpened(sessionId, { tool: "t".repeat(PROMPT_LIMIT.NAME_LENGTH + 1) }));
     const calls = findReports(sessionId)[0]?.calls.map((call) => [call.tool.length, call.target, call.isWithheld]);
-    assert.deepEqual(calls, [["Bash".length, null, true], [PROMPT_LIMIT.NAME_LENGTH, null, false]]);
+    assert.deepEqual(calls, [["AskUserQuestion".length, null, true], [PROMPT_LIMIT.NAME_LENGTH, null, false]]);
   });
 
   test("a credential reaches no reply, log line, held report or audit row, whether the report is taken or refused", async () => {
     const sessionId = createSessionId();
-    const taken = await post(OPENED, buildOpened(sessionId, { target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` }));
+    const taken = await post(OPENED, buildOpened(sessionId, { tool: "AskUserQuestion", target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` }));
     await findAuditRows(sessionId, 1);
     const ended = await post(ENDED, { sessionId, agentId: null });
     await findAuditRows(sessionId, 2);
-    const held = await post(OPENED, buildOpened(sessionId, { target: `echo ${CREDENTIAL}` }));
+    const held = await post(OPENED, buildOpened(sessionId, { target: CREDENTIAL }));
     const audited = await findAuditRows(sessionId, 3);
     const earlierRefusals = await findAuditRows("-", 0);
     const refused = [

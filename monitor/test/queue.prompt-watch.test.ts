@@ -108,7 +108,7 @@ function runAt<T>(ageMs: number, work: () => T): T {
 
 /** One call reported `ageMs` ago → the report's id. */
 async function report(sessionId: string, options: { agent?: PromptAgent | null; ageMs?: number } & Partial<Pick<PromptReportInput, "promptId" | "tool" | "target">> = {}): Promise<string> {
-  const { agent = null, ageMs = 60_000, promptId = randomUUID(), tool = "Bash", target = "npm test" } = options;
+  const { agent = null, ageMs = 60_000, promptId = randomUUID(), tool = "Bash", target = "npm" } = options;
   return (await runAt(ageMs, () => permissionPrompts.open({ sessionId, promptId, agent, tool, target }, TARGET_DEPS))).id;
 }
 
@@ -288,7 +288,7 @@ describe("a report becomes an item", () => {
     const lines: unknown[] = [];
     for (const level of ["info", "warn", "error"] as const) t.mock.method(logger, level, (...args: unknown[]) => void lines.push(args));
     const sessionId = await seedSession();
-    await report(sessionId, { target: `deploy --token ${TOKEN.lead}${TOKEN.tail}` });
+    await report(sessionId, { tool: "AskUserQuestion", target: `deploy --token ${TOKEN.lead}${TOKEN.tail}` });
     await runPass([sessionId], { rows: [waiting(sessionId)] });
     await runPass([sessionId], { rows: [idle(sessionId)] });
     const rows = await getPrisma().$queryRaw<Array<{ row: string }>>`SELECT i::text AS "row" FROM "monitor"."queue_items" i WHERE i."session_id" = ${sessionId}::uuid`;
@@ -441,7 +441,7 @@ describe("a wait that ended", () => {
 
   test("by a later prompt of the same agent: the opened route closes the earlier item and leaves the other agents'", async () => {
     const sessionId = await raise([null, SUBAGENT]);
-    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: SUBAGENT, tool: "Bash", target: "npm run lint" });
+    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: SUBAGENT, tool: "Bash", target: "eslint" });
     assert.deepEqual(await getOutline(sessionId), ["open main", `withdrawn ${SUBAGENT.id}`]);
   });
 

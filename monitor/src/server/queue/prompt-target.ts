@@ -9,9 +9,13 @@ import { assertTextsClean } from "./post-scan.js";
 /** SCANNED_BYTES: a longer target is withheld unscanned · SHOWN_LENGTH: code points an item shows. */
 export const TARGET_LIMIT = { SCANNED_BYTES: 64 * 1024, SHOWN_LENGTH: 300 } as const;
 
-// the one list of tools whose target is shown; every other tool shows its name alone, plan approval's text included
-const TARGET_FORM: ReadonlyMap<string, "text" | "path"> = new Map([
-  ["Bash", "text"],
+/**
+ * The one list of tools whose target is shown, and what the hook reports as it; every other tool shows its name alone, plan
+ * approval's text included.
+ * - program: a shell command's program name, never its arguments · path: the file · text: the address or the question
+ */
+const TARGET_FORM: ReadonlyMap<string, "program" | "path" | "text"> = new Map([
+  ["Bash", "program"],
   ["AskUserQuestion", "text"],
   ["WebFetch", "text"],
   ["Read", "path"],
@@ -19,6 +23,9 @@ const TARGET_FORM: ReadonlyMap<string, "text" | "path"> = new Map([
   ["Edit", "path"],
   ["NotebookEdit", "path"],
 ]);
+
+// no space, quote, slash, "=" or operator → an argument, a setting or a path sent along is withheld, not cut
+const PROGRAM_NAME = /^\w[\w.+-]{0,63}$/;
 
 const MARK = "\uFFFD";
 // controls but LF and tab, and lone surrogates: Postgres JSON refuses NUL and a lone surrogate
@@ -68,13 +75,16 @@ export function hasShownTarget(tool: string): boolean {
 }
 
 /**
- * The part of a call's target an item shows; null when it is withheld: no text reported, too long to scan, a credential
- * match, text where a command line or an address carries a credential, or a scan that could not run.
+ * The part of a call's target an item shows; null when it is withheld: no text reported, more than a program name for a shell
+ * call, too long to scan, a credential match, text where a command line or an address carries a credential, or a scan that
+ * could not run.
  */
 export async function getShownTarget(tool: string, target: string | undefined, deps: TargetDeps): Promise<string | null> {
   if (target === undefined || Buffer.byteLength(target, "utf8") > TARGET_LIMIT.SCANNED_BYTES) return null;
+  const form = TARGET_FORM.get(tool);
+  if (form === "program" && !PROGRAM_NAME.test(target)) return null;
   if (hasCredentialPlace(target) || !(await isClean(target, deps.scannerPath))) return null;
-  const cut = TARGET_FORM.get(tool) === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
+  const cut = form === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
   return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH);
 }
 
@@ -109,10 +119,10 @@ function getPathCut(target: string, homeDir: string): string {
   return getHomeTail(target.slice(homeDir.length));
 }
 
-// ponytail: a path with an unescaped space inside a command is cut at the space → its later folders stay, the home directory never does
+// ponytail: a path with a space inside a question is cut at the space → its later folders stay, the home directory never does
 function getTextCut(target: string, homeDir: string): string {
   const home = homeDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const homePath = new RegExp(`(?:${home}|\\$HOME|\\$\\{HOME\\}|(?<![\\w/.-])~)(?![\\w.-])((?:/(?:\\\\.|[^\\s"'\`;|&<>(){}:,=\\\\])*)?)`, "g");
+  const homePath = new RegExp(`(?:${home}|(?<![\\w/.-])~)(?![\\w.-])((?:/[^\\s"'\`;|&<>(){}:,=\\\\]*)?)`, "g");
   return target.replace(homePath, (_match, rest: string) => getHomeTail(rest));
 }
 

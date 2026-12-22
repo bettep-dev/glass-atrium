@@ -153,7 +153,7 @@ export async function putPromptItemSeen(promptReportId: string): Promise<boolean
   return (await closePromptItems({ promptReportId }, Prisma.sql`"status" = 'seen'`, getPrisma())) === 1;
 }
 
-/** Closes the open items and drops their calls' targets in one write → no closed item keeps what a command held. */
+/** Closes the open items and drops their calls' targets in one write → no closed item keeps what a call asked for. */
 async function closePromptItems(target: PromptItemTarget, closing: Prisma.Sql, client: Prisma.TransactionClient): Promise<number> {
   return client.$executeRaw`
     UPDATE "monitor"."queue_items"

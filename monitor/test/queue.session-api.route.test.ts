@@ -1593,7 +1593,7 @@ describe("a permission prompt the monitor shows for a session", () => {
   /** The session's item for a prompt of its own, open or withdrawn by the monitor. */
   const seedPrompt = async (sessionId: string, isClosed: boolean): Promise<number> => {
     const reportedAt = new Date();
-    const calls = [{ id: randomUUID(), tool: "Bash", target: "npm test", isWithheld: false, reportedAt }];
+    const calls = [{ id: randomUUID(), tool: "Bash", target: "npm", isWithheld: false, reportedAt }];
     const item = await putPromptItem({ id: randomUUID(), sessionId, agent: null, calls, openedAt: reportedAt }, reportedAt);
     assert.ok(item !== null, "no item was raised");
     if (isClosed) await withdrawPromptItems({ sessionId });

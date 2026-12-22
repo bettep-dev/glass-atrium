@@ -156,6 +156,7 @@ const promptNotice = { sessionId, promptId: hostId };
 
 /**
  * The hook's report of one call at a permission prompt, or of the host's notification, which names no tool and no agent.
+ * `target` is the call's one short field, never its whole input: for a shell command the program name alone (prompt-target.ts → TARGET_FORM).
  * No cap on the tool, the agent type and the target: the store shortens the names and withholds an overlong target, as a refusal would hide the prompt.
  */
 export const promptOpenedBodySchema = z.union([

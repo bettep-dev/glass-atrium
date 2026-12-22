@@ -38,7 +38,7 @@ export interface PromptReportInput extends PromptNotice {
   /** null → the main session. */
   readonly agent: PromptAgent | null;
   readonly tool: string;
-  /** Raw text; absent → the hook could not send it, so a tool that shows one is withheld. */
+  /** The one short field an item shows, by tool (prompt-target.ts → TARGET_FORM); absent → a tool that shows one is withheld. */
   readonly target?: string | undefined;
 }
 

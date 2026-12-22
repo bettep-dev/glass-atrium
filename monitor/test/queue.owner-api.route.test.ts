@@ -659,7 +659,7 @@ describe("permission prompt item", () => {
   const TOKEN = { lead: ["gh", "p_"].join(""), tail: "c3".repeat(18) };
   const CREDENTIAL = `${TOKEN.lead}${TOKEN.tail}`;
   type ReportedCall = Pick<PromptReportInput, "tool" | "target">;
-  const COMMAND: ReportedCall = { tool: "Bash", target: "npm test" };
+  const COMMAND: ReportedCall = { tool: "Bash", target: "npm" };
 
   /** One agent's report as the store holds it after these calls of one turn; no call → the host's notification alone. */
   const buildReport = async (sessionId: string, calls: ReportedCall[] = [COMMAND], agent: PromptAgent | null = null): Promise<PromptReport> => {
@@ -683,7 +683,7 @@ describe("permission prompt item", () => {
   describe("says who waits and for what, in every form", () => {
     const main = { kind: "main" };
     const rows: Array<{ name: string; calls: ReportedCall[]; agent?: PromptAgent; asker: object; shown: Array<[string, string | null, boolean]> }> = [
-      { name: "a command of the main session", calls: [COMMAND], asker: main, shown: [["Bash", "npm test", false]] },
+      { name: "a command of the main session, by its program name", calls: [COMMAND], asker: main, shown: [["Bash", "npm", false]] },
       {
         name: "a subagent's file, its path under the home directory cut to two parts",
         calls: [{ tool: "Write", target: "/Users/owner/work/harbor/src/server.ts" }],
@@ -698,7 +698,7 @@ describe("permission prompt item", () => {
         asker: { kind: "agent", type: "probe-mate", idTail: "7e5b94a9" },
         shown: [["Bash", null, true]],
       },
-      { name: "an agent whose type nothing reported", calls: [COMMAND], agent: { ...SUBAGENT, type: "" }, asker: { kind: "agent", type: null, idTail: "c379c9b5" }, shown: [["Bash", "npm test", false]] },
+      { name: "an agent whose type nothing reported", calls: [COMMAND], agent: { ...SUBAGENT, type: "" }, asker: { kind: "agent", type: null, idTail: "c379c9b5" }, shown: [["Bash", "npm", false]] },
       { name: "a question", calls: [{ tool: "AskUserQuestion", target: "Which cache backend?" }], asker: main, shown: [["AskUserQuestion", "Which cache backend?", false]] },
       { name: "a plan approval, in fixed words", calls: [{ tool: "ExitPlanMode", target: undefined }], asker: main, shown: [["ExitPlanMode", "wants a plan approved", false]] },
       { name: "any other tool, by its name alone", calls: [{ tool: "Skill", target: "deploy the harbor service" }], asker: main, shown: [["Skill", null, false]] },
@@ -706,7 +706,7 @@ describe("permission prompt item", () => {
         name: "several calls of one turn, oldest first",
         calls: [COMMAND, { tool: "WebFetch", target: "https://example.com/docs" }],
         asker: main,
-        shown: [["Bash", "npm test", false], ["WebFetch", "https://example.com/docs", false]],
+        shown: [["Bash", "npm", false], ["WebFetch", "https://example.com/docs", false]],
       },
       { name: "a prompt whose tool nothing reported, its agent unknown and never called the main session", calls: [], asker: { kind: "unknown" }, shown: [] },
     ];
@@ -872,7 +872,7 @@ describe("permission prompt item", () => {
     const closes: Array<{ name: string; close: (id: number, report: PromptReport) => Promise<unknown> }> = [
       { name: "marked as read", close: (id) => send("POST", `/api/queue/owner/items/${id}/seen`, {}) },
       { name: "withdrawn", close: (_id, report) => withdrawPromptItems({ promptReportId: report.id }) },
-      { name: "replaced by the agent's next prompt", close: async (_id, report) => raise(await buildReport(report.sessionId, [{ tool: "Bash", target: "npm run build" }])) },
+      { name: "replaced by the agent's next prompt", close: async (_id, report) => raise(await buildReport(report.sessionId, [{ tool: "Bash", target: "make" }])) },
     ];
     for (const row of closes) {
       test(row.name, async () => {
@@ -893,7 +893,7 @@ describe("permission prompt item", () => {
 
   test("a credential in a call reaches no stored row and no read, while the item says the text is withheld", async () => {
     const sessionId = await seedSession();
-    const id = await raise(await buildReport(sessionId, [{ tool: "Bash", target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` }, { tool: "Skill", target: CREDENTIAL }]));
+    const id = await raise(await buildReport(sessionId, [{ tool: "AskUserQuestion", target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` }, { tool: "Skill", target: CREDENTIAL }]));
     const { prompt } = await getView(id);
     const readAll = async (): Promise<string[]> => {
       const rows = await getPrisma().$queryRaw<Array<{ row: string }>>`SELECT i::text AS "row" FROM "monitor"."queue_items" i WHERE i."session_id" = ${sessionId}::uuid`;
@@ -910,7 +910,7 @@ describe("permission prompt item", () => {
     await withdrawPromptItems({ sessionId });
     const closed = await readAll();
 
-    assert.deepEqual(prompt.calls.map((call: { tool: string; summary: string | null; isWithheld: boolean }) => [call.tool, call.summary, call.isWithheld]), [["Bash", null, true], ["Skill", null, false]]);
+    assert.deepEqual(prompt.calls.map((call: { tool: string; summary: string | null; isWithheld: boolean }) => [call.tool, call.summary, call.isWithheld]), [["AskUserQuestion", null, true], ["Skill", null, false]]);
     assert.deepEqual([open.length, closed.length], [5, 5]);
     assert.deepEqual([...open, ...closed].filter((text) => text.includes(TOKEN.tail)), []);
   });

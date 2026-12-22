@@ -33,7 +33,7 @@ function createStore() {
 }
 
 function buildInput(overrides: Partial<PromptReportInput> = {}): PromptReportInput {
-  return { sessionId: SESSION.first, agent: null, promptId: TURN.first, tool: "Bash", target: "npm test", ...overrides };
+  return { sessionId: SESSION.first, agent: null, promptId: TURN.first, tool: "Bash", target: "npm", ...overrides };
 }
 
 async function getOnlyCall(store: PermissionPromptRepository) {
@@ -57,14 +57,14 @@ describe("one report per waiting agent", () => {
 
   test("a second call of one agent in one turn joins its report: the id and the start of the wait stay", async () => {
     const { store, advance } = createStore();
-    const first = await store.open(buildInput({ agent: SUBAGENT, target: "npm test" }), DEPS);
+    const first = await store.open(buildInput({ agent: SUBAGENT }), DEPS);
     const [opened] = store.findAll();
     advance(4_000);
     const second = await store.open(buildInput({ agent: SUBAGENT, tool: "WebFetch", target: "https://example.com/docs" }), DEPS);
     const [report] = store.findAll();
     assert.deepEqual(second, { id: first.id, replacedId: null });
     assert.deepEqual(report?.openedAt, opened?.openedAt);
-    assert.deepEqual(report?.calls.map((call) => [call.tool, call.target]), [["Bash", "npm test"], ["WebFetch", "https://example.com/docs"]]);
+    assert.deepEqual(report?.calls.map((call) => [call.tool, call.target]), [["Bash", "npm"], ["WebFetch", "https://example.com/docs"]]);
     assert.equal(new Set(report?.calls.map((call) => call.id)).size, 2, "each call carries its own id");
   });
 
@@ -72,7 +72,7 @@ describe("one report per waiting agent", () => {
     const { store, advance } = createStore();
     const first = await store.open(buildInput(), DEPS);
     advance(20_000);
-    const second = await store.open(buildInput({ promptId: TURN.second, target: "npm run build" }), DEPS);
+    const second = await store.open(buildInput({ promptId: TURN.second, target: "make" }), DEPS);
     assert.equal(second.replacedId, first.id);
     assert.deepEqual(store.findAll().map((report) => [report.id, report.calls.length]), [[second.id, 1]]);
   });
@@ -82,7 +82,7 @@ describe("one report per waiting agent", () => {
     await store.open(buildInput(), DEPS);
     const call = await getOnlyCall(store);
     Object.assign(call, { target: "changed" });
-    assert.equal((await getOnlyCall(store)).target, "npm test");
+    assert.equal((await getOnlyCall(store)).target, "npm");
   });
 });
 
@@ -165,7 +165,7 @@ describe("ends", () => {
 describe("bounds", () => {
   test("past the call cap the oldest call leaves the list", async () => {
     const { store } = createStore();
-    const targets = Array.from({ length: PROMPT_LIMIT.AGENT_CALLS + 2 }, (_, i) => `npm run step-${i}`);
+    const targets = Array.from({ length: PROMPT_LIMIT.AGENT_CALLS + 2 }, (_, i) => `step-${i}`);
     for (const target of targets) await store.open(buildInput({ target }), DEPS);
     assert.deepEqual(store.findAll()[0]?.calls.map((call) => call.target), targets.slice(2));
   });
@@ -193,7 +193,7 @@ describe("bounds", () => {
     const { store, advance } = createStore();
     await store.open(buildInput(), DEPS);
     advance(HOUR_MS);
-    await store.open(buildInput({ target: "npm run build" }), DEPS);
+    await store.open(buildInput({ target: "make" }), DEPS);
     advance(PROMPT_LIMIT.KEPT_MS - 1);
     assert.equal(store.findAll().length, 1);
     advance(1);
@@ -225,26 +225,27 @@ describe("bounds", () => {
 
 describe("what a call shows of its target", () => {
   const shown: Array<{ name: string; tool: string; target: string; expected: string }> = [
-    { name: "a command", tool: "Bash", target: "git status --short", expected: "git status --short" },
-    { name: "a command's lines", tool: "Bash", target: "cd build\nmake", expected: "cd build\nmake" },
+    { name: "a command's program name", tool: "Bash", target: "git", expected: "git" },
+    { name: "a program name with a version and a hyphen", tool: "Bash", target: "clang-format-18.1", expected: "clang-format-18.1" },
+    { name: "a question's lines", tool: "AskUserQuestion", target: "Which port?\n8080 or 9090", expected: "Which port?\n8080 or 9090" },
     { name: "a question's text", tool: "AskUserQuestion", target: "Which port should the server use?", expected: "Which port should the server use?" },
     { name: "an address", tool: "WebFetch", target: "https://example.com/guide/start?lang=en", expected: "https://example.com/guide/start?lang=en" },
     { name: "a file outside the home directory, whole", tool: "Write", target: "/srv/app/config/server.ts", expected: "/srv/app/config/server.ts" },
     { name: "a file under the home directory, its last two parts", tool: "Edit", target: `${HOME}/projects/shop/src/cart.ts`, expected: "~/…/src/cart.ts" },
     { name: "a file under the home directory with a space in its path", tool: "Read", target: `${HOME}/My Projects/shop app/cart.ts`, expected: "~/…/shop app/cart.ts" },
     { name: "a file directly in the home directory, without the account name", tool: "Read", target: `${HOME}/notes.txt`, expected: "~/notes.txt" },
-    { name: "home paths inside a command", tool: "Bash", target: `cp ${HOME}/a/b/c.txt "${HOME}/d/e/f.txt" && ls ${HOME}`, expected: 'cp ~/…/b/c.txt "~/…/e/f.txt" && ls ~' },
-    { name: "a tilde path inside a command", tool: "Bash", target: "cat ~/a/b/c.txt", expected: "cat ~/…/b/c.txt" },
-    { name: "two home paths joined by a colon", tool: "Bash", target: `PATH=${HOME}/a/b/bin:${HOME}/x true`, expected: "PATH=~/…/b/bin:~/x true" },
+    { name: "home paths inside a question", tool: "AskUserQuestion", target: `Copy ${HOME}/a/b/c.txt to "${HOME}/d/e/f.txt" or to ${HOME}?`, expected: 'Copy ~/…/b/c.txt to "~/…/e/f.txt" or to ~?' },
+    { name: "a tilde path inside a question", tool: "AskUserQuestion", target: "Overwrite ~/a/b/c.txt now?", expected: "Overwrite ~/…/b/c.txt now?" },
+    { name: "two home paths joined by a colon", tool: "AskUserQuestion", target: `Search ${HOME}/a/b/bin:${HOME}/x first?`, expected: "Search ~/…/b/bin:~/x first?" },
     { name: "another account whose name starts alike, whole", tool: "Read", target: `${HOME}ops/a/b/c.txt`, expected: `${HOME}ops/a/b/c.txt` },
-    { name: "a folder option that shares a password option's letter", tool: "Bash", target: "mkdir -p build/out && ssh -p 2222 build.example.com", expected: "mkdir -p build/out && ssh -p 2222 build.example.com" },
-    { name: "a database command with a port and a password asked for at the terminal", tool: "Bash", target: "mysql -h db.example.com -P3306 -p shop", expected: "mysql -h db.example.com -P3306 -p shop" },
-    { name: "an option that shares the user option's letter", tool: "Bash", target: "git push -u origin HEAD:main", expected: "git push -u origin HEAD:main" },
-    { name: "a time format after the option for universal time", tool: "Bash", target: "date -u +%H:%M:%S", expected: "date -u +%H:%M:%S" },
-    { name: "a login that reads its password from a pipe", tool: "Bash", target: "docker login --username dev --password-stdin", expected: "docker login --username dev --password-stdin" },
-    { name: "a repository address with the fixed ssh account", tool: "Bash", target: "git clone ssh://git@code.example.com/shop.git", expected: "git clone ssh://git@code.example.com/shop.git" },
+    { name: "a folder option that shares a password option's letter", tool: "AskUserQuestion", target: "mkdir -p build/out && ssh -p 2222 build.example.com", expected: "mkdir -p build/out && ssh -p 2222 build.example.com" },
+    { name: "a database command with a port and a password asked for at the terminal", tool: "AskUserQuestion", target: "mysql -h db.example.com -P3306 -p shop", expected: "mysql -h db.example.com -P3306 -p shop" },
+    { name: "an option that shares the user option's letter", tool: "AskUserQuestion", target: "git push -u origin HEAD:main", expected: "git push -u origin HEAD:main" },
+    { name: "a time format after the option for universal time", tool: "AskUserQuestion", target: "date -u +%H:%M:%S", expected: "date -u +%H:%M:%S" },
+    { name: "a login that reads its password from a pipe", tool: "AskUserQuestion", target: "docker login --username dev --password-stdin", expected: "docker login --username dev --password-stdin" },
+    { name: "a repository address with the fixed ssh account", tool: "AskUserQuestion", target: "git clone ssh://git@code.example.com/shop.git", expected: "git clone ssh://git@code.example.com/shop.git" },
     { name: "an address with a port and an at sign in its path", tool: "WebFetch", target: "http://localhost:5173/@shop/cart@1.2.js", expected: "http://localhost:5173/@shop/cart@1.2.js" },
-    { name: "a character that reorders the line, as a mark", tool: "Bash", target: "echo \u202Eabc\u0000", expected: "echo \uFFFDabc\uFFFD" },
+    { name: "a character that reorders the line, as a mark", tool: "AskUserQuestion", target: "echo \u202Eabc\u0000", expected: "echo \uFFFDabc\uFFFD" },
   ];
   for (const row of shown) {
     test(`shows ${row.name}`, async () => {
@@ -257,9 +258,34 @@ describe("what a call shows of its target", () => {
 
   test("a long target is cut to its shown length after the whole of it was scanned", async () => {
     const { store } = createStore();
-    await store.open(buildInput({ target: "😀".repeat(TARGET_LIMIT.SHOWN_LENGTH + 1) }), DEPS);
+    await store.open(buildInput({ tool: "AskUserQuestion", target: "😀".repeat(TARGET_LIMIT.SHOWN_LENGTH + 1) }), DEPS);
     assert.equal((await getOnlyCall(store)).target, `${"😀".repeat(TARGET_LIMIT.SHOWN_LENGTH - 1)}…`);
   });
+
+  // a report whose hook sent more than the program's name shows nothing of it
+  const notProgramName = [
+    { name: "arguments", target: "git push origin main" },
+    { name: "a leading setting", target: "NODE_ENV=production" },
+    { name: "a wrapper before the program", target: "sudo systemctl" },
+    { name: "a quoted path", target: '"/opt/My Tools/build"' },
+    { name: "a path", target: `${HOME}/bin/deploy` },
+    { name: "a compound command", target: "make;ls" },
+    { name: "a second line", target: "make\nls" },
+    { name: "a line end", target: "make\n" },
+    { name: "an option alone", target: "--force" },
+    { name: "a look-alike letter", target: "g\u0456t" },
+    { name: "an invisible character", target: "gi\u200bt" },
+    { name: "no character", target: "" },
+    { name: "more characters than a program name has", target: "g".repeat(65) },
+  ];
+  for (const row of notProgramName) {
+    test(`a shell call reported with ${row.name} is withheld whole`, async () => {
+      const { store } = createStore();
+      await store.open(buildInput({ target: row.target }), DEPS);
+      const call = await getOnlyCall(store);
+      assert.deepEqual([call.tool, call.target, call.isWithheld], ["Bash", null, true]);
+    });
+  }
 
   const nameOnly = [
     { name: "a tool outside the target table", tool: "mcp__tracker__createIssue" },
@@ -279,14 +305,14 @@ describe("what a call shows of its target", () => {
   // "가" is three bytes of UTF-8 → the limit counts bytes, not characters
   const longest = `${"가".repeat(Math.floor(TARGET_LIMIT.SCANNED_BYTES / 3))}${"x".repeat(TARGET_LIMIT.SCANNED_BYTES % 3)}`;
   const withheld = [
-    { name: "a command reported without its text", target: undefined, isWithheld: true },
-    { name: "a harmless command one byte too long to scan", target: `${longest}x`, isWithheld: true },
-    { name: "a harmless command at the longest that is scanned", target: longest, isWithheld: false },
+    { name: "a question reported without its text", target: undefined, isWithheld: true },
+    { name: "a harmless question one byte too long to scan", target: `${longest}x`, isWithheld: true },
+    { name: "a harmless question at the longest that is scanned", target: longest, isWithheld: false },
   ];
   for (const row of withheld) {
     test(`${row.name} is ${row.isWithheld ? "withheld" : "shown"}`, async () => {
       const { store } = createStore();
-      await store.open(buildInput({ target: row.target }), DEPS);
+      await store.open(buildInput({ tool: "AskUserQuestion", target: row.target }), DEPS);
       const call = await getOnlyCall(store);
       assert.deepEqual([call.target === null, call.isWithheld], [row.isWithheld, row.isWithheld]);
     });
@@ -295,12 +321,15 @@ describe("what a call shows of its target", () => {
 
 describe("a credential in a call's target", () => {
   const padding = "x".repeat(TARGET_LIMIT.SHOWN_LENGTH);
+  // no tool named → a question, whose text is shown: only the credential check can withhold it
   const rows: Array<{ name: string; tool?: string; target: string; deps?: Partial<typeof DEPS> }> = [
+    { name: "as a shell call's program name", tool: "Bash", target: CREDENTIAL },
+    { name: "in a whole command sent for a program name", tool: "Bash", target: `curl -u admin:${PW} https://example.com` },
     { name: "in a command", target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` },
     { name: "past the shown length", target: `echo ${padding} ${CREDENTIAL}` },
     { name: "split by an invisible character", target: `echo ${TOKEN.lead}\u200b${TOKEN.tail}` },
     { name: "in an address", tool: "WebFetch", target: `https://example.com/?key=${CREDENTIAL}` },
-    { name: "in a question", tool: "AskUserQuestion", target: `Is ${CREDENTIAL} the right one?` },
+    { name: "in a question's own words", target: `Is ${CREDENTIAL} the right one?` },
     { name: "in a file path", tool: "Write", target: `/srv/${CREDENTIAL}/server.ts` },
     { name: "with no scanner to run", target: `echo ${CREDENTIAL}`, deps: { scannerPath: "/opt/atrium-test/no-such-scanner.sh" } },
     { name: "in an authorization header, bearer", target: `curl -H "Authorization: Bearer ${PW}" https://example.com` },
@@ -335,7 +364,7 @@ describe("a credential in a call's target", () => {
     test(`${row.name}: neither the store, before and after the scan, nor a log line holds it`, async (t) => {
       const logged = (["debug", "info", "warn", "error"] as const).map((level) => t.mock.method(logger, level, () => undefined));
       const { store } = createStore();
-      const opening = store.open(buildInput({ tool: row.tool ?? "Bash", target: row.target }), { ...DEPS, ...row.deps });
+      const opening = store.open(buildInput({ tool: row.tool ?? "AskUserQuestion", target: row.target }), { ...DEPS, ...row.deps });
       const held = [inspect(store, { depth: null, showHidden: true })];
       await opening;
       held.push(inspect(store, { depth: null, showHidden: true }), inspect(logged.flatMap((mock) => mock.mock.calls.map((call) => call.arguments)), { depth: null }));

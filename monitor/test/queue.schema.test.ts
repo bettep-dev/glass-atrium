@@ -461,7 +461,7 @@ describe("monitor.queue_items permission prompt", () => {
   const buildPrompt = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({
     ...buildReport(sessionId),
     promptReportId: randomUUID(),
-    promptCalls: [{ tool: "Bash", target: "npm test", isWithheld: false, reportedAt: SENT_AT.toISOString() }],
+    promptCalls: [{ tool: "Bash", target: "npm", isWithheld: false, reportedAt: SENT_AT.toISOString() }],
   });
   const buildCalls = (count: number): Prisma.InputJsonArray =>
     Array.from({ length: count }, () => ({ tool: "WebFetch", target: "h".repeat(TARGET_LIMIT.SHOWN_LENGTH), isWithheld: false, reportedAt: SENT_AT.toISOString() }));
