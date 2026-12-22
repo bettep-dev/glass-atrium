@@ -150,7 +150,7 @@ ga_chunk_inject() {
     return 0
   fi
 
-  # hook-utils.sh is sourced above, and a stub sources this file inside an `if`, where errexit is
+  # hook-utils.sh is sourced above, and a stub loads this file with errexit and its ERR trap
   # off: a hook-utils.sh that is absent leaves this function defined and its two readers not. Without
   # this guard the first call below would fail into the stub's ERR trap and exit 0 with no row.
   if ! declare -F hook_read_input >/dev/null 2>&1 || ! declare -F hook_get_field >/dev/null 2>&1; then

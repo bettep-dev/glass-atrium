@@ -660,6 +660,20 @@ mk_stub() {
   }
 }
 
+@test "a project-env-drop.sh that does not parse stops the slot with exit 0" {
+  # The library is in place and has a part 02 to deliver, so only the stop keeps the output empty.
+  mk_file a.md 20 2000
+  mk_registry ag '{"scope":"scoped/a.md","shared":[],"conditional":[]}'
+  mk_stub 02
+  cp "${LIB}" "${CORE}" "${STUB_HOOKS}/lib/"
+  cp "${HOOKS_DIR}/hook-utils.sh" "${STUB_HOOKS}/hook-utils.sh"
+  printf 'if then\n' >"${STUB_HOOKS}/lib/project-env-drop.sh"
+  run --separate-stderr env GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${SINK}" \
+    bash "${STUB}" <<<'{"agent_type":"ag"}'
+  assert_ok
+  assert_eq "${output}" "" "a slot that could not drop the project env must emit nothing"
+}
+
 @test "the stub's row survives an EMPTY PATH" {
   # The same property T-SEAM-3 pins for the library, asked of the one logger that is not in it.
   mk_stub 03
@@ -692,8 +706,8 @@ mk_stub() {
 }
 
 @test "a library whose hook-utils.sh is gone records the abort instead of exiting quiet" {
-  # The stub sources the library inside an `if`, where errexit is off, so a hook-utils.sh that is
-  # absent still leaves ga_chunk_inject defined — and its envelope readers not.
+  # The stub loads the library with errexit off, so an absent hook-utils.sh still
+  # leaves ga_chunk_inject defined — and its envelope readers not.
   mk_file a.md 4 500
   mk_registry ag '{"scope":"scoped/a.md","shared":[],"conditional":[]}'
   mk_stub 04
