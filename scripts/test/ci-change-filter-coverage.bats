@@ -32,7 +32,8 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # ci-apt-install-retry.bats also reads).
 # A path no filter claims (manifest.json, lib/python-pins/*.txt) gets no row and no filter entry: it
 # runs every stack as it is, and a claim by one leg would skip the others.
-# The autoagent/*.py bash rows are the modules test/ doctor suites load or copy into a sandbox.
+# The autoagent/*.py bash rows are the modules test/ doctor suites load or copy into a sandbox;
+# get_leg_rows adds the daemon_cycle_parts files, a folder those suites copy whole.
 # The shellcheck install composite is the test-bash job's own install step.
 # The migration bash row stands for every migration, which check-migration-contract.bats reads
 # as its tree check's input.
@@ -55,84 +56,6 @@ bash skills/glass-atrium-ops-token-audit/thresholds.yaml
 bash LICENSES-THIRD-PARTY.md
 bash autoagent/reviewer-catch-rate/labels.tsv
 bash autoagent/daemon_cycle.py
-bash autoagent/daemon_cycle_parts/__init__.py
-bash autoagent/daemon_cycle_parts/aa_contract.py
-bash autoagent/daemon_cycle_parts/aa_criteria.py
-bash autoagent/daemon_cycle_parts/aa_instrument.py
-bash autoagent/daemon_cycle_parts/aa_ledger.py
-bash autoagent/daemon_cycle_parts/aa_progress.py
-bash autoagent/daemon_cycle_parts/aa_records.py
-bash autoagent/daemon_cycle_parts/aa_refusals.py
-bash autoagent/daemon_cycle_parts/aa_state.py
-bash autoagent/daemon_cycle_parts/aa_void.py
-bash autoagent/daemon_cycle_parts/applied_edit.py
-bash autoagent/daemon_cycle_parts/applied_recency.py
-bash autoagent/daemon_cycle_parts/auth_backfill.py
-bash autoagent/daemon_cycle_parts/backfill_process.py
-bash autoagent/daemon_cycle_parts/budget_excerpt.py
-bash autoagent/daemon_cycle_parts/budget_family.py
-bash autoagent/daemon_cycle_parts/canary_files.py
-bash autoagent/daemon_cycle_parts/canary_text.py
-bash autoagent/daemon_cycle_parts/candidate_status.py
-bash autoagent/daemon_cycle_parts/clock.py
-bash autoagent/daemon_cycle_parts/cost_guard_alerts.py
-bash autoagent/daemon_cycle_parts/cycle_records.py
-bash autoagent/daemon_cycle_parts/cycle_verdict_store.py
-bash autoagent/daemon_cycle_parts/cycle_verdicts.py
-bash autoagent/daemon_cycle_parts/diff_normalize.py
-bash autoagent/daemon_cycle_parts/diff_scans.py
-bash autoagent/daemon_cycle_parts/diff_shape.py
-bash autoagent/daemon_cycle_parts/diff_text.py
-bash autoagent/daemon_cycle_parts/discharge_match.py
-bash autoagent/daemon_cycle_parts/dwc_share_watch.py
-bash autoagent/daemon_cycle_parts/failure_classes.py
-bash autoagent/daemon_cycle_parts/gate_events.py
-bash autoagent/daemon_cycle_parts/haiku_text.py
-bash autoagent/daemon_cycle_parts/install_tree.py
-bash autoagent/daemon_cycle_parts/lib_access.py
-bash autoagent/daemon_cycle_parts/look_counts.py
-bash autoagent/daemon_cycle_parts/loop_emit.py
-bash autoagent/daemon_cycle_parts/loop_events.py
-bash autoagent/daemon_cycle_parts/manifest_binding.py
-bash autoagent/daemon_cycle_parts/manifest_ingest.py
-bash autoagent/daemon_cycle_parts/manifest_lines.py
-bash autoagent/daemon_cycle_parts/manifest_records.py
-bash autoagent/daemon_cycle_parts/markdown_anchor.py
-bash autoagent/daemon_cycle_parts/models.py
-bash autoagent/daemon_cycle_parts/pair_reads.py
-bash autoagent/daemon_cycle_parts/park_reasons.py
-bash autoagent/daemon_cycle_parts/parked_guard.py
-bash autoagent/daemon_cycle_parts/paths.py
-bash autoagent/daemon_cycle_parts/pattern_discharge.py
-bash autoagent/daemon_cycle_parts/pattern_grouping.py
-bash autoagent/daemon_cycle_parts/pattern_labels.py
-bash autoagent/daemon_cycle_parts/pg_access.py
-bash autoagent/daemon_cycle_parts/post_apply_watch.py
-bash autoagent/daemon_cycle_parts/power_contract.py
-bash autoagent/daemon_cycle_parts/power_sizing.py
-bash autoagent/daemon_cycle_parts/pre_verify_prompt.py
-bash autoagent/daemon_cycle_parts/pre_verify_text.py
-bash autoagent/daemon_cycle_parts/prompt_memory.py
-bash autoagent/daemon_cycle_parts/prompt_signals.py
-bash autoagent/daemon_cycle_parts/proposal_reads.py
-bash autoagent/daemon_cycle_parts/redelegation_reference.py
-bash autoagent/daemon_cycle_parts/removal_evidence.py
-bash autoagent/daemon_cycle_parts/report_emit.py
-bash autoagent/daemon_cycle_parts/roster_intake.py
-bash autoagent/daemon_cycle_parts/signal_records.py
-bash autoagent/daemon_cycle_parts/sink_degradations.py
-bash autoagent/daemon_cycle_parts/spawn_reads.py
-bash autoagent/daemon_cycle_parts/spend_ledger.py
-bash autoagent/daemon_cycle_parts/stage_log.py
-bash autoagent/daemon_cycle_parts/stale_diff.py
-bash autoagent/daemon_cycle_parts/trial_ledger.py
-bash autoagent/daemon_cycle_parts/trial_math.py
-bash autoagent/daemon_cycle_parts/trial_reads.py
-bash autoagent/daemon_cycle_parts/trial_records.py
-bash autoagent/daemon_cycle_parts/trial_sizing.py
-bash autoagent/daemon_cycle_parts/trial_sql.py
-bash autoagent/daemon_cycle_parts/trial_voids.py
-bash autoagent/daemon_cycle_parts/verify_files.py
 bash autoagent/lib/editable_merge.py
 bash autoagent/lib/gap_arbiter.py
 bash autoagent/lib/roster_merge.py
@@ -234,6 +157,19 @@ monitor .github/actions/setup-postgres-peer-auth/action.yml'
 
 LEGS=(bash python monitor)
 
+# Emits the LEG_PATHS rows, then one bash row per tracked file of autoagent/daemon_cycle_parts.
+# Returns: 1 with a stderr line when git lists no file there.
+get_leg_rows() {
+  local parts_dir=autoagent/daemon_cycle_parts parts
+  parts="$(git -C "${GA}" ls-files -- "${parts_dir}")"
+  [[ -n "${parts}" ]] || {
+    printf 'no tracked file under %s — its bash rows would be empty\n' "${parts_dir}" >&2
+    return 1
+  }
+  printf '%s\n' "${LEG_PATHS}"
+  awk '{ print "bash " $0 }' <<<"${parts}"
+}
+
 # Emits one glob per `- '<glob>'` line of the detect-changes `<key>:` filter. The range ends at
 # the next bare key at any indent, so a renamed sibling cannot silently widen it.
 _filter_globs() {
@@ -277,11 +213,12 @@ _matches_any_glob() {
       "${CI_YML}" >&2
     return 1
   }
-  local leg row_leg path glob uncovered="" unclaimed=""
+  local rows leg row_leg path glob uncovered="" unclaimed=""
   local -a globs
+  rows="$(get_leg_rows)"
   while read -r row_leg path; do
     [[ " ${LEGS[*]} " == *" ${row_leg} "* ]] || unclaimed="${unclaimed}${row_leg} ${path}"$'\n'
-  done <<<"${LEG_PATHS}"
+  done <<<"${rows}"
   [[ -z "${unclaimed}" ]] || {
     printf 'row names a leg outside LEGS (%s), so no filter checks its path:\n%s' "${LEGS[*]}" "${unclaimed}" >&2
     return 1
@@ -298,7 +235,7 @@ _matches_any_glob() {
     while read -r row_leg path; do
       [[ "${row_leg}" == "${leg}" ]] || continue
       _matches_any_glob "${path}" "${globs[@]}" || uncovered="${uncovered}${leg} ${path}"$'\n'
-    done <<<"${LEG_PATHS}"
+    done <<<"${rows}"
   done
   [[ -z "${uncovered}" ]] || {
     printf 'path matches NO glob of its leg filter (a PR touching only it would skip that leg):\n%s' \
