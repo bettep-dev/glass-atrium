@@ -13,7 +13,6 @@
 # a second failure hits the unchanged preflight_fatal). A runner that REFUSES on an
 # unusable toolchain is classified apart from that red suite by the exit code the
 # runner reserves for it, since the rc is the only channel between the two scripts.
-# Every code-behavior row FAILS at HEAD (no preflight exists there) and passes after.
 #
 # Assertion idiom: `[[ ... ]] || return 1`. @test bodies run under errexit, but a
 # bare non-final `[[ ]]` / `(( ))` failure does not abort on macOS bash 3.2.57 —
@@ -290,13 +289,12 @@ assert_past_gate() {
 }
 
 # ---------------------------------------------------------------------------
-# 5. --dry-run exempts the preflight — contrasted with the batch abort so the
-#    row still fails at HEAD (batch→16 does not hold there)
+# 5. --dry-run exempts the preflight — contrasted with the batch abort
 # ---------------------------------------------------------------------------
 
 @test "dry-run: preflight is exempt (batch aborts, dry-run does not)" {
   make_sandbox noroots
-  # Batch with the same absent roots DOES abort (fails at HEAD: no preflight → 0).
+  # Batch with the same absent roots DOES abort.
   run_batch PATH="${PSQL_MASKED}"
   [[ "${status}" -eq 16 ]] || return 1
   # Dry-run over the same absent roots does NOT abort.
@@ -313,7 +311,7 @@ assert_past_gate() {
 
 @test "sentinel: AUTOAGENT_PREFLIGHT_ACTIVE=1 skips the gate despite absent roots" {
   make_sandbox noroots
-  # Without the sentinel the same absent roots abort (fails at HEAD).
+  # Without the sentinel the same absent roots abort.
   run_batch PATH="${PSQL_MASKED}"
   [[ "${status}" -eq 16 ]] || return 1
   # With the sentinel the gate is skipped.
@@ -575,7 +573,7 @@ PY
   make_sandbox roots
   make_runner "${WORK}/runner.sh" 0
 
-  # Unsentineled machine-actor single run DOES shell the runner (fails at HEAD: no preflight).
+  # Unsentineled machine-actor single run DOES shell the runner.
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
   [[ -f "${MARKER}" ]] || return 1
 
@@ -642,8 +640,6 @@ PY
 #     unread on the launchd path, so each abort also lands ONE row in the daily
 #     applied-log JSONL sink. These rows are what a doctor check can read after
 #     the cycle ends; without them a red gate leaves no durable trace at all.
-#     Reverting the sink-definition hoist turns 17/18/20 red (the abort path
-#     would call an undefined emit_log, so no row is written).
 # ---------------------------------------------------------------------------
 
 # The daily applied-log the daemon appends to under the sandbox reports dir.

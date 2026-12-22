@@ -174,7 +174,7 @@ assert_output_lacks() {
 # ── non-abort rows alone are not a supersession ─────────────────────────────────────────
 
 @test "non-abort rows with no abort in the window report no aborts, not a supersession" {
-  # The steady state of every healthy install now that the producer writes it: a heartbeat row every cycle and no
+  # The steady state of every healthy install: a heartbeat row every cycle and no
   # abort anywhere. Claiming a supersession here reports a recovery from a condition that never
   # happened — a daily false line on an install that has never aborted.
   append_zero_eligible_row "${TODAY}" backlog
@@ -216,7 +216,7 @@ assert_output_lacks() {
   assert_output_has "FAIL : autoagent apply aborted in the last" || return 1
   assert_output_has "abort row:" || return 1
   assert_output_lacks 'abort superseded by a later non-abort row not marked "gate":"skipped"' || return 1
-  # The exclusion is the clause two prior rewordings dropped, so the FAIL line has to keep stating it.
+  # The operator needs the exclusion to see why a later row left the abort live, so the FAIL line states it.
   assert_output_has 'does not supersede' || return 1
   [[ "${status}" -ne 0 ]] || {
     echo "doctor exited 0 despite the §14 FAIL line — output:" >&2
@@ -241,9 +241,8 @@ assert_output_lacks() {
 # ── a row carrying NO gate field supersedes, which is the correctness condition ─────────
 
 @test "every field-less non-abort row still supersedes an in-window abort" {
-  # Every row already in the fourteen-day window predates the field, and five of the six producer
-  # statuses will never carry one. Keying as "supersede only when it says cleared" would report
-  # every recovered daemon as still-aborted — a wider false-red than the one this task closes.
+  # Five of the six producer statuses never carry the field. Keying as "supersede only when it says
+  # cleared" would report every recovered daemon as still-aborted.
   local st failed=""
   for st in applied reject needs_regen dryrun error; do
     reset_reports || return 1
@@ -257,7 +256,7 @@ assert_output_lacks() {
     [[ "${output}" == *'abort superseded by a later non-abort row not marked "gate":"skipped"'* ]] || failed="${failed} ${st}(no-ok)"
     [[ "${output}" != *"FAIL : autoagent apply aborted"* ]] || failed="${failed} ${st}(fail-line)"
   done
-  # The legacy heartbeat shape: skip + zero_eligible, written before the gate field existed.
+  # The field-less heartbeat shape: skip + zero_eligible with no gate field.
   reset_reports || return 1
   emit_abort_row || {
     echo "producer wrote no abort row (legacy heartbeat)" >&2

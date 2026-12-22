@@ -365,7 +365,7 @@ REPORTS_DIR="${AUTOAGENT_REPORTS_DIR:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/dat
 # Glass Atrium (GA) single-monorepo target:
 #   ~/.claude/{agents,rules,...} are facade dirs whose FILES are symlinks →
 #   ~/.glass-atrium/<dir>/<file>. The transaction is git-FREE (before-image copy
-#   + atomic restore), so the loop no longer needs a git worktree. The ONLY
+#   + atomic restore), so the loop needs no git worktree. The ONLY
 #   surviving git call is `git apply --recount`, which lands the unified diff and
 #   works OUTSIDE a git repo. It needs a working dir + a pathspec, both derived as
 #   PLAIN PATHS from AGENTS_DIR (dirname/basename) after CLI parse — NO rev-parse.
@@ -893,8 +893,7 @@ preflight_abort_row() {
 # The abort also lands ONE row in the JSONL sink: stderr scrolls past on the
 # launchd path with no reader, so a gate that only prints degrades to silence
 # once the cycle ends. Emitting from the SHARED helper covers EVERY site at once —
-# a per-site emit would inherit the same blindness the incident had, and would have
-# to be remembered again each time a cause is added.
+# a per-site emit would have to be remembered again each time a cause is added.
 # The emit can NEVER change the exit: exit 16 is what the callers' tests assert,
 # so a failed row is a loud WARN and the named code is preserved.
 # The gate fires BEFORE the apply lock, so this is the sink's one unlocked write.
@@ -1052,7 +1051,7 @@ verify_test_harness
 # serializing the two writers (Precondition Loud-Fail).
 # Facade-safe default: SCRIPT_DIR is the realpathed self dir, so the lib resolves
 # to <real-tree>/scripts/lib/apply-lock.sh even when invoked via the ~/.claude
-# facade (which has NO apply-lock.sh mirror — the 2026-07-02 exit-5 incident).
+# facade (which has NO apply-lock.sh mirror).
 APPLY_LOCK_LIB="${ATRIUM_APPLY_LOCK_LIB:-${SCRIPT_DIR}/../scripts/lib/apply-lock.sh}"
 if [[ ! -f "${APPLY_LOCK_LIB}" ]]; then
     printf '[daemon-apply] FATAL: apply-lock lib missing (%s)\n' "${APPLY_LOCK_LIB}" >&2
@@ -2054,10 +2053,9 @@ apply_diff() {
             return 0
         fi
         # A LOCATED diff that won't land. Do NOT EOF-append (wrong place +
-        # debris), do NOT mark applied. Surface the ACTUAL git stderr (no longer
-        # swallowed by 2>/dev/null) and distinguish a path/file-not-found failure
-        # from a genuine recount/context reject — the 21-day backlog stall was a
-        # path bug MISLABELED as a recount reject by the old hardcoded WARN.
+        # debris), do NOT mark applied. Surface the ACTUAL git stderr and
+        # distinguish a path/file-not-found failure from a genuine recount/context
+        # reject — a path bug labelled a recount reject hides its own cause.
         local apply_stderr reason
         apply_stderr="$(cat "${apply_err}" 2>/dev/null || true)" # GA-ABSORB[handled@located-diff-WARN+emit_log-needs_regen-block]: a missing capture file still leaves the loud WARN and the needs_regen log row below
         if grep -qi 'No such file or directory' "${apply_err}"; then
@@ -2224,7 +2222,7 @@ verify_patched() {
 
     # Declared-removal multiset. Engaged ONLY when the removal gate armed THIS
     # patch (REMOVAL_DECLARED_FILE set on the live path), so every other patch
-    # keeps its exact previous semantics. Compared as MULTISETS, not as sets: a
+    # skips this check. Compared as MULTISETS, not as sets: a
     # body holding the same line twice with one instance declared removed must
     # verify, while both instances vanishing must not — a membership test passes
     # exactly the case worth catching. A line that vanished undeclared fails, and
@@ -2817,8 +2815,8 @@ VERIFY_BEFORE_IMAGE=""
 
 # Removal-gate context, SET per-iteration by assert_removal_evidence and read by
 # verify_patched (same caller-scope contract as VERIFY_BEFORE_IMAGE above). An
-# EMPTY declared-set path is the un-armed default: every patch that declares no
-# removal keeps its exact previous apply semantics.
+# EMPTY declared-set path is the un-armed default: a patch that declares no
+# removal skips the declared-removal check.
 REMOVAL_DECLARED_FILE=""
 REMOVAL_VERDICT=""
 
@@ -2953,9 +2951,8 @@ elif backlog_source_available; then
         exit 21
     fi
 else
-    # Fallback path only: an absent report = nothing to apply. (Relocated from
-    # the old line-219 guard so it no longer short-circuits the backlog path,
-    # which is the PRIMARY source and needs no today-dated report.)
+    # Fallback path only: an absent report = nothing to apply. The backlog path is
+    # the PRIMARY source and needs no today-dated report.
     # Absent = nothing at the path, link included — a present non-regular path is unreadable, not missing.
     if [[ ! -e "${REPORT_PATH}" && ! -L "${REPORT_PATH}" ]]; then
         printf '[daemon-apply] no report at %s — nothing to apply\n' "${REPORT_PATH}" >&2

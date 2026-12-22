@@ -298,18 +298,18 @@ print(json.dumps({"patches": rows}))
   esac
 }
 
-@test "batch mode is closed: every pre-closure source class lands one closed row, selects nothing and applies nothing" {
+@test "batch mode is closed: every source class lands one closed row, selects nothing and applies nothing" {
   # name | psql (stub = recording psql on PATH, masked = absent) | backlog answer | report | extra flag
   local rows=(
-    "empty backlog (was: heartbeat, backlog)|stub|empty|empty|"
-    "backlog holding eligible pending auto rows (was: apply)|stub|1|empty|"
-    "backlog above the anomaly threshold (was: exit-7 abort)|stub|3|empty|"
-    "backlog query fails (was: exit-21 abort)|stub|fail|empty|"
-    "empty report (was: heartbeat, report)|masked|empty|empty|"
-    "report carrying body-auto patches, haiku-skipped included (was: apply)|masked|empty|patches|"
-    "unreadable report (was: exit-22 abort)|masked|empty|truncated|"
-    "absent report (was: exit 0, no row)|masked|empty|absent|"
-    "dry-run batch (was: dryrun rows)|stub|1|patches|--dry-run"
+    "empty backlog|stub|empty|empty|"
+    "backlog holding eligible pending auto rows|stub|1|empty|"
+    "backlog above the anomaly threshold|stub|3|empty|"
+    "backlog query fails|stub|fail|empty|"
+    "empty report|masked|empty|empty|"
+    "report carrying body-auto patches, haiku-skipped included|masked|empty|patches|"
+    "unreadable report|masked|empty|truncated|"
+    "absent report|masked|empty|absent|"
+    "dry-run batch|stub|1|patches|--dry-run"
   )
   local row name psql backlog report flag path log other
   for row in "${rows[@]}"; do
@@ -444,13 +444,10 @@ print(json.dumps({"patches": rows}))
   }
 }
 
-# ── AC6/AC7 — the row states WHICH of the two things the preflight gate did ────────────────────
+# ── the gate field — the row states WHICH of the two things the preflight gate did ─────────────
 #
-# The row's own comment used to claim it was proof the cycle CLEARED the gate. That is false on the
-# operator-override hatch: the gate was skipped, nothing was verified, and doctor §14 read the row as
-# a recovery and silently cleared a real abort. A FIELD rather than a new status literal, because a
-# new literal reddens the AC5 pin under the preflight test root — tripping a fatal preflight and
-# writing the very abort row this row exists to supersede.
+# A run that skipped the gate verified nothing, so its row must say so: doctor §14 would read an
+# unmarked row as a recovery and silently clear a real abort.
 
 # run_apply_gate — the same fixture cycle WITHOUT the re-entry sentinel, so no escape hatch is taken.
 # A stub runner stands where the full suite would run and records that it fired (this suite exercises
@@ -472,7 +469,7 @@ run_apply_gate() {
     bash "${REAL_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
 }
 
-# The AC6 row. Closed batch mode selects nothing, so it leaves before the suite run: the row may not say
+# Closed batch mode selects nothing, so it leaves before the suite run: the row may not say
 # `cleared` for a suite that never ran, or doctor §14 would read every closed night as a recovery. The
 # `cleared` leg is pinned where a batch run can still reach it — the reopened copy in
 # daemon-apply-preflight.bats.
@@ -522,8 +519,9 @@ run_apply_gate() {
 }
 
 @test "AC8: the gate field is additive — the pinned status-literal set is untouched" {
-  # The guard that keeps AC6/AC7 cheap: doctor-apply-abort-rows.bats AC7 derives its expected set by
-  # extracting `"status":"<lit>"` occurrences from this producer, so a new FIELD leaves it intact.
+  # Why the gate outcome is a field, not a status literal: doctor-apply-abort-rows.bats derives its
+  # expected set by extracting `"status":"<lit>"` occurrences from this producer, and a FIELD leaves
+  # that set intact.
   # Asserted here against the producer source, so a later drift toward a dedicated literal fails on
   # the row that introduces it rather than three suites away.
   [[ "$(grep -c '"gate":"' "${REAL_SCRIPT}")" -ge 1 ]] || {
