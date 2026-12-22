@@ -4,7 +4,8 @@
 # per turn, asking an interactive or background session's tool-using turn for its queue record, naming the
 # wait command while an item of this session awaits the owner, no wait or listener of this Claude process runs and
 # none of its listeners ever started, or both in one block — never twice for the same items, never with item text,
-# and never when it cannot decide.
+# and never when it cannot decide. A background job session, which no listener serves, is asked for the wait with
+# nothing awaiting too, once per nudge interval; no other session kind is.
 #
 # Run via: bats hooks/test/queue-turn-end-check.bats
 # Requires: bats, bash 3.2+, jq, curl, python3
@@ -25,7 +26,7 @@ source "${BATS_TEST_DIRNAME}/lib/turn-transcript.bash"
 
 setup() {
   # the ambient session's own CLAUDE_* values must never reach the hook under test
-  unset CLAUDE_CODE_SESSION_ID CLAUDE_PID ATRIUM_MONITOR_PORT ATRIUM_QUEUE_CHECK_BUDGET_S
+  unset CLAUDE_CODE_SESSION_ID CLAUDE_PID CLAUDE_JOB_DIR ATRIUM_MONITOR_PORT ATRIUM_QUEUE_CHECK_BUDGET_S
   new_root
   # A loaded host stretches the pass before its first item fetch; rows about what the check decides run under the
   # widest budget, so only the rows about the budget itself depend on it, and those set it themselves.
@@ -43,6 +44,61 @@ setup() {
 teardown() {
   stop_stub
   stop_waiter
+  stop_session_processes
+}
+
+# ends the stand-in session processes start_session_process started
+stop_session_processes() {
+  local pid
+  for pid in ${SESSION_PIDS:-}; do
+    kill "${pid}" 2>/dev/null || true
+    wait "${pid}" 2>/dev/null || true
+  done
+  SESSION_PIDS=""
+}
+
+# <plain|bg-hosted|print-mode> → SESSION_PID: a running stand-in for a session's Claude process
+# - plain: a child of this test, as an interactive session runs under a terminal
+# - bg-hosted: its parent is a background-job pty host, as `claude --bg` runs one
+# - print-mode: its arguments carry a print flag, as a `claude -p` run's do
+start_session_process() {
+  local pid_file tries=0
+  SESSION_COUNT=$((${SESSION_COUNT:-0} + 1))
+  pid_file="${BATS_TEST_TMPDIR}/session-pid.${SESSION_COUNT}"
+  case "$1" in
+    plain)
+      sleep 300 >/dev/null 2>&1 3>&- &
+      SESSION_PID=$!
+      ;;
+    bg-hosted)
+      bash -c 'sleep 300 & printf "%s\n" "$!" >"$2"; wait' turn-end-test --bg-pty-host "${pid_file}" \
+        >/dev/null 2>&1 3>&- &
+      SESSION_PIDS="${SESSION_PIDS:-} $!"
+      while [[ ! -s "${pid_file}" ]] && ((tries < 100)); do
+        sleep 0.05
+        tries=$((tries + 1))
+      done
+      SESSION_PID="$(cat "${pid_file}")"
+      ;;
+    print-mode)
+      bash -c 'exec -a "claude --model haiku -p" sleep 300' >/dev/null 2>&1 3>&- &
+      SESSION_PID=$!
+      ;;
+  esac
+  SESSION_PIDS="${SESSION_PIDS:-} ${SESSION_PID}"
+}
+
+# <job-dir|bg-hosted> → this hook env is a background job session's: a job dir beside a plain session process, or a
+# session process under a background-job host
+set_background_session() {
+  if [[ "$1" == job-dir ]]; then
+    start_session_process plain
+    export CLAUDE_JOB_DIR="${BATS_TEST_TMPDIR}/job"
+  else
+    unset CLAUDE_JOB_DIR
+    start_session_process bg-hosted
+  fi
+  export CLAUDE_PID="${SESSION_PID}"
 }
 
 # ends the fake waiter hold_wait_lock started, if any
@@ -191,6 +247,26 @@ assert_continuation() {
     return 1
   }
   assert_no_item_text "$1"
+}
+
+# <row name> → the continuation, whose line says an item of this session awaits the owner
+assert_item_continuation() {
+  assert_continuation "$1" || return 1
+  [[ "$(get_block_reason)" == *"an item of this session awaits the owner and no wait runs"* ]] || {
+    echo "$1: not the awaiting-item line: ${output}"
+    return 1
+  }
+}
+
+# <row name> → the continuation, whose line says no listener serves this session and names no awaiting item
+assert_unlistened_continuation() {
+  local reason
+  assert_continuation "$1" || return 1
+  reason="$(get_block_reason)"
+  [[ "${reason}" == *"no listener serves this session and no wait runs"* && "${reason}" != *"awaits the owner"* ]] || {
+    echo "$1: not the unlistened-session line: ${output}"
+    return 1
+  }
 }
 
 # <row name> → one record ask, naming the record tool and the CLI's record forms, with no item text
@@ -517,6 +593,186 @@ assert_silent_turn_end() {
   run_hook
   [[ "${status}" -eq 0 && -z "${output}" && "${stderr}" == "queue-turn-end-check: no nudge stamp"* &&
     "${stderr}" != *$'\n'* ]] || {
+    echo "status=${status} stdout=${output} stderr=${stderr}"
+    return 1
+  }
+}
+
+@test "a background job session with nothing awaiting and no wait running is asked for the wait with no monitor call, once per interval and Claude process" {
+  start_stub
+  local kind row
+  for kind in job-dir bg-hosted; do
+    new_root
+    set_background_session "${kind}"
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    run_hook
+    assert_unlistened_continuation "${kind}: first turn end" || return 1
+    for row in "asked within the interval|silent" "interval passed|continue" "asked again within the interval|silent" \
+      "another Claude process|continue"; do
+      case "${row}" in
+        "interval passed"*) touch -t 200001010000 "${AWAITING}/.nudged" ;;
+        "another Claude process"*) set_background_session "${kind}" ;;
+      esac
+      run_hook
+      if [[ "${row##*|}" == silent ]]; then
+        assert_silent_turn_end "${kind}: ${row}" || return 1
+      else
+        assert_unlistened_continuation "${kind}: ${row}" || return 1
+      fi
+    done
+    [[ ! -s "${BATS_TEST_TMPDIR}/requests.log" ]] || {
+      echo "${kind}: $(requested_paths)"
+      return 1
+    }
+  done
+}
+
+@test "a background job session with nothing awaiting ends its turn silently while a wait of it runs, and on a continued stop, a subagent's stop or a payload naming no session" {
+  start_stub
+  local row payload
+  for row in "running wait" "listener holding the lock" "continued stop" "subagent" "no session"; do
+    new_root
+    set_background_session bg-hosted
+    payload="$(stop_payload)"
+    case "${row}" in
+      "running wait") hold_wait_lock live ;;
+      "listener holding the lock") hold_wait_lock listener ;;
+      "continued stop") payload="$(jq -c '.stop_hook_active = true' <<<"${payload}")" ;;
+      subagent) payload="$(jq -c '.agent_id = "a1b2c3" | .agent_type = "glass-atrium-dev-shell"' <<<"${payload}")" ;;
+      "no session") payload="$(jq -c 'del(.session_id)' <<<"${payload}")" ;;
+    esac
+    run_hook "${payload}"
+    assert_silent_turn_end "row ${row}" || return 1
+    [[ ! -s "${BATS_TEST_TMPDIR}/requests.log" ]] || {
+      echo "row ${row}: $(requested_paths)"
+      return 1
+    }
+    stop_waiter
+  done
+}
+
+@test "with nothing awaiting, a session a listener serves, a headless run and a session whose kind cannot be decided are never asked for a wait, a job dir in their env or not" {
+  start_stub
+  local row job_dir dead_pid
+  # an exited process's pid → no process runs under it
+  dead_pid="$(bash -c 'printf "%s" "$$"')"
+  for row in interactive "interactive, its listener never started" sdk-cli no-entrypoint print-mode no-pid dead-pid \
+    "parent unreadable"; do
+    for job_dir in unset set; do
+      # with a job dir these rows are a background job session, the kind that is asked: its parent is never read
+      if [[ "${job_dir}" == set && ("${row}" == interactive* || "${row}" == "parent unreadable") ]]; then continue; fi
+      new_root
+      unset CLAUDE_JOB_DIR
+      export CLAUDE_CODE_ENTRYPOINT=cli
+      start_session_process plain
+      export CLAUDE_PID="${SESSION_PID}"
+      if [[ "${job_dir}" == set ]]; then export CLAUDE_JOB_DIR="${BATS_TEST_TMPDIR}/job"; fi
+      case "${row}" in
+        interactive) put_listening_mark "${CLAUDE_PID}" ;;
+        sdk-cli) export CLAUDE_CODE_ENTRYPOINT=sdk-cli ;;
+        no-entrypoint) unset CLAUDE_CODE_ENTRYPOINT ;;
+        print-mode)
+          start_session_process print-mode
+          export CLAUDE_PID="${SESSION_PID}"
+          ;;
+        no-pid) unset CLAUDE_PID ;;
+        dead-pid) export CLAUDE_PID="${dead_pid}" ;;
+        # pid 1 has no parent a ps can name
+        "parent unreadable") export CLAUDE_PID=1 ;;
+      esac
+      run_hook
+      assert_silent_turn_end "row ${row}, job dir ${job_dir}" || return 1
+      [[ ! -s "${BATS_TEST_TMPDIR}/requests.log" && ! -e "${AWAITING}/.nudged" ]] || {
+        echo "row ${row}, job dir ${job_dir}: $(requested_paths) $(ls -A "${AWAITING}" 2>/dev/null)"
+        return 1
+      }
+      stop_session_processes
+    done
+  done
+}
+
+@test "in a background job session an awaiting item a wait resolves keeps its own line, and one no wait resolves or a dropped mark still gets the wait ask" {
+  start_stub
+  local row item_status want kept
+  for row in "open|item|yes" "answered|item|yes" "held|unlistened|yes" "delivered|unlistened|no" "404|unlistened|no"; do
+    IFS='|' read -r item_status want kept <<<"${row}"
+    new_root
+    set_background_session bg-hosted
+    mark_items 41
+    if [[ "${item_status}" == 404 ]]; then
+      set_reply 404 '{"error":"unknown_item"}'
+    else
+      set_reply 200 "$(item_reply "${item_status}")"
+    fi
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    run_hook
+    "assert_${want}_continuation" "row ${row}" || return 1
+    [[ "$(requested_paths)" == "/api/queue/items/41?sessionId=${SESSION_ID}" &&
+      "$([[ -f "${AWAITING}/41" ]] && echo yes || echo no)" == "${kept}" ]] || {
+      echo "row ${row}: $(requested_paths); mark kept should be ${kept}"
+      return 1
+    }
+    # whichever line it got, the same process is not asked again within the interval
+    run_hook
+    assert_silent_turn_end "row ${row}, the next turn end" || return 1
+  done
+}
+
+@test "in a background job session the two wait lines share one interval: after either, only a newer awaiting item or a passed interval brings the next" {
+  start_stub
+  set_background_session bg-hosted
+  local row
+  for row in "nothing awaiting|unlistened" "nothing awaiting, again|silent" "an item posted|item" \
+    "same item again|silent" "the item answered and acked|silent" "interval passed, nothing awaiting|unlistened" \
+    "an item a wait cannot resolve posted|silent" "interval passed, that item still held|unlistened"; do
+    case "${row}" in
+      "an item posted"*) mark_items 41 ;;
+      "the item answered and acked"*) mv "${AWAITING}/41" "${BATS_TEST_TMPDIR}/acked-41" ;;
+      "an item a wait cannot resolve posted"*)
+        mark_items 42
+        set_reply 200 "$(item_reply held)"
+        ;;
+      "interval passed"*) touch -t 200001010000 "${AWAITING}/.nudged" ;;
+    esac
+    run_hook
+    case "${row##*|}" in
+      silent) assert_silent_turn_end "row ${row}" || return 1 ;;
+      item) assert_item_continuation "row ${row}" || return 1 ;;
+      *) assert_unlistened_continuation "row ${row}" || return 1 ;;
+    esac
+  done
+}
+
+@test "in a background job session a monitor that cannot say whether an awaiting item resolves, or a stamp that cannot be written, ends the turn with one stderr line and no wait ask" {
+  local row
+  for row in "monitor down" "stamp unwritable"; do
+    stop_stub
+    new_root
+    set_background_session bg-hosted
+    if [[ "${row}" == "monitor down" ]]; then
+      mark_items 41
+      export ATRIUM_MONITOR_PORT=1
+    else
+      start_stub
+      # a directory in the stamp's place → the write fails as on a read-only data root
+      mkdir -p "${AWAITING}/.nudged"
+    fi
+    run_hook
+    [[ "${status}" -eq 0 && -z "${output}" && "${stderr}" == "queue-turn-end-check: "* && "${stderr}" != *$'\n'* ]] || {
+      echo "row ${row}: status=${status} stdout=${output} stderr=${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "in a background job session a missing record and no running wait end the turn in one block carrying both lines" {
+  start_stub
+  set_background_session bg-hosted
+  write_turn_transcript "${TRANSCRIPT}" start:t-1 tool result text
+  run_hook
+  local reason
+  reason="$(get_block_reason)"
+  [[ "${status}" -eq 0 && "${output}" != *$'\n'* && "${reason}" == "Queue record (harness): "*$'\n'"[ATRIUM-QUEUE] harness: no listener serves this session and no wait runs"*" ${GA_ROOT}/scripts/atrium-queue.sh wait" ]] || {
     echo "status=${status} stdout=${output} stderr=${stderr}"
     return 1
   }

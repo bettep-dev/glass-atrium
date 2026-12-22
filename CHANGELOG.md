@@ -20,6 +20,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Linux hosts run the five background jobs as systemd user units and timers.
   Install, `reload-launchd`, `daemons on|off` and uninstall pick systemd
   automatically when `launchctl` is absent; see `scripts/daemon-README.md`.
+- The nightly aggregator prints one `keyed floors:` line per run: how many
+  keyed families are in each floor state and, for up to six of them, the agent,
+  the metric key, the distinct parent sessions and the events counted in the
+  detection and the confirmation week, and the rule that set the verdict (a
+  week under five sessions, the baseline coverage, the rate, or a passing floor
+  whose row is closed). A floor that never passes now shows in the nightly log;
+  the floor itself is unchanged.
 - The installer runs on Linux: `install.sh` accepts it, and the dependency
   preflight installs through apt on Debian/Ubuntu (Node.js 24+ and bun are
   named for you to install first; a distribution without apt gets the full list
@@ -65,6 +72,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   drawer gains a "Status set by" line (you, the automatic apply, a clean-up
   step and so on), also for a proposal a machine step moved without a review
   time. `GET /api/improvement` carries it as `reviewed_by` on each proposal.
+- Each writing autoagent cycle says where the A/A stands: its report carries an
+  `aa_state` object and its log one `A/A state` line (none, open, closed
+  without a pass, passed, failed, or unknown with the reason the ledger could
+  not be read). An open A/A shows its window start, the days it needs, the
+  earliest finish if nothing restarts the window, and the last restart with
+  its reason. `glass-atrium doctor` reports the newest report's state and
+  warns when the A/A is closed without a pass or failed.
 - `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
   page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
   million tokens.
@@ -332,6 +346,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   it held were not written and the decline was not recorded.
 - A stored document whose `<style>` holds a stray `}` opens in the monitor's
   viewer. Reading its CSS used to loop until the page ran out of memory.
+- The security reviewer (`glass-atrium-sec-guard`) has five turns instead of
+  three, and its role text says that the last turn is the return call. A
+  reviewer still reading on its third turn was cut with no verdict, because
+  the return call itself needs a turn. The rule for its brief now says the
+  same and asks for the called code together with the code under judgment.
+  The turn-budget meter starts at a cap of six turns instead of four, so this
+  agent still gets none.
 - The token-audit skill's MCP scan finds the install's interpreter resolver
   from its own location, so it works on an install that is not at
   `~/.glass-atrium`. It used to look only there and stop with "cannot source
@@ -375,6 +396,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   refuses the row. The apply's path pin and the landing-zone check's scratch
   run ask the same code whether git reads the diff as an edit of the target
   alone, and a pin that cannot run refuses the row as well.
+- `wiki-query.sh` finds a word of one or two characters in a query that holds a
+  non-English letter, such as a two-syllable Korean word. Alone such a word
+  matched nothing, and beside a longer word it was dropped without a message,
+  so the answer looked like a match for both. It is now matched as a literal
+  piece of the title, tags or text and narrows the result; a word that no
+  search table can match is named on a last `[wiki-query] note:` line.
 - The self-improvement apply stage runs under the interpreter the cycle that
   starts it runs under. With `AUTOAGENT_PYTHON_BIN` set, the cycle used that
   interpreter and the apply stage a different one; both now ask one resolver
@@ -398,6 +425,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   grew with the square of its length (160 KB took over fifteen seconds on
   every prompt); it is now read in a few hundredths of a second, with the same
   result (`hooks/lib/reply_language.py`).
+- A background job session that ends a turn with no queue wait running is asked
+  to start one, whatever it has posted. No listener serves such a session, and
+  the turn-end check asked for a wait only while an item the session had posted
+  awaited the owner, so an owner message or a relay to a session that had
+  posted nothing stayed unread until some other event started a turn that
+  claimed. The ask comes at most once per turn end and once per nudge interval
+  for one session process. An interactive session, a `claude -p` run and a
+  session whose kind the hook cannot decide are not asked.
 - The workflow gate writes its firing record only into a regular file. A link
   at the record's path is no longer written through, and a named pipe there
   no longer holds the gate until the host ends it; the gate says that the

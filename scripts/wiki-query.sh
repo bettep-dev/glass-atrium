@@ -7,6 +7,9 @@
 # Dispatch strategy:
 #   * Query is pure ASCII printable  -> notes_fts (unicode61 tokenizer)
 #   * Query contains any non-ASCII   -> notes_tri (trigram tokenizer, CJK)
+#     The trigram table matches 3+ characters only: a shorter word is matched
+#     as a literal substring of title / tags / content and ANDed with the rest.
+#     Short words alone: title match first, then tags, then content; newest first.
 #
 # Usage:
 #   wiki-query.sh "keyword phrase"           # full-text match
@@ -20,6 +23,8 @@
 #
 # Output: one result per line
 #   <n>. [<type>] <title> (<path>) — <snippet>
+# A word that cannot be searched is named on one last line:
+#   [wiki-query] note: not searched (no searchable characters): <words>
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -54,9 +59,9 @@ while (( $# > 0 )); do
       ;;
     -h|--help)
       # BASH_SOURCE[0] points at this script regardless of $0 (symlink / PATH /
-      # `sh -c` invocation can leave $0 non-readable). Lines 3-22 = the header
+      # `sh -c` invocation can leave $0 non-readable). Lines 3-27 = the header
       # usage block, kept as the single source of truth.
-      sed -n '3,22p' "${BASH_SOURCE[0]}"
+      sed -n '3,27p' "${BASH_SOURCE[0]}"
       exit 0
       ;;
     *)
@@ -123,18 +128,92 @@ else:
     C_DIM = C_BOLD = C_CYAN = C_RESET = ""
 
 
+# The trigram tokenizer indexes 3-character windows; a shorter word has no token.
+TRIGRAM_MIN_CHARS = 3
+# Columns a substring word is looked up in, with the BM25 field weights.
+SUBSTRING_COLUMNS = (("n.title", 3), ("n.tags", 2), ("n.content", 1))
+# Excerpt of a row read without snippet(): its length, and the text kept before a hit.
+SNIPPET_CHARS = 140
+SNIPPET_LEAD = 40
+
+
 def is_cjk(text: str) -> bool:
     return any(ord(ch) > 127 for ch in text)
 
 
-def build_match_expr(raw: str) -> str:
-    """Turn a user query into an FTS5 MATCH expression.
+def split_words(raw: str, trigram: bool) -> tuple[list[str], list[str], list[str]]:
+    """Sort the query words into (ranked, substring, unsearchable).
 
-    Each whitespace-separated token is quoted and joined with implicit AND.
-    Embedded double quotes are stripped to avoid breaking the quoted phrase.
+    Double quotes are stripped from every word: they would break the quoted
+    FTS5 phrase. A ranked word goes to MATCH. The trigram table cannot match a
+    word under TRIGRAM_MIN_CHARS characters, so such a word is filtered by
+    substring instead. A word that leaves no token (nothing but quotes, or on
+    the unicode61 table no letter or digit) is reported, never dropped silently.
     """
-    tokens = [t.replace('"', "") for t in raw.split() if t.strip()]
-    return " ".join(f'"{t}"' for t in tokens if t)
+    ranked: list[str] = []
+    substring: list[str] = []
+    unsearchable: list[str] = []
+    for word in raw.split():
+        token = word.replace('"', "")
+        # A unicode61 token is a run of letters and digits (the query is ASCII there).
+        if not token or not (trigram or any(ch.isalnum() for ch in token)):
+            unsearchable.append(word)
+        elif trigram and len(token) < TRIGRAM_MIN_CHARS:
+            substring.append(token)
+        else:
+            ranked.append(token)
+    return ranked, substring, unsearchable
+
+
+def build_match_expr(tokens: list[str]) -> str:
+    """Turn the ranked words into an FTS5 MATCH expression.
+
+    Each word is quoted and joined with implicit AND.
+    """
+    return " ".join(f'"{t}"' for t in tokens)
+
+
+def like_pattern(word: str) -> str:
+    """LIKE pattern (ESCAPE '\\') that matches `word` literally anywhere in a column."""
+    for ch in ("\\", "%", "_"):
+        word = word.replace(ch, "\\" + ch)
+    return f"%{word}%"
+
+
+def substring_filter(words: list[str]) -> tuple[str, list[object]]:
+    """One AND clause per word: the word is in the title, the tags or the content."""
+    sql = ""
+    params: list[object] = []
+    for word in words:
+        clause = " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col, _ in SUBSTRING_COLUMNS)
+        sql += f" AND ({clause})\n"
+        params += [like_pattern(word)] * len(SUBSTRING_COLUMNS)
+    return sql, params
+
+
+def substring_score(words: list[str]) -> tuple[str, list[object]]:
+    """Field-weighted hit count: the order of a query that has no ranked word."""
+    terms = ["0"]
+    params: list[object] = []
+    for word in words:
+        terms += [f"({col} LIKE ? ESCAPE '\\') * {weight}" for col, weight in SUBSTRING_COLUMNS]
+        params += [like_pattern(word)] * len(SUBSTRING_COLUMNS)
+    return " + ".join(terms), params
+
+
+def substring_snippet(content: str, words: list[str]) -> str:
+    """Excerpt around the first substring word in the content, marked like snippet()."""
+    for word in words:
+        hit = re.search(re.escape(word), content, re.IGNORECASE)
+        if hit:
+            start = max(0, hit.start() - SNIPPET_LEAD)
+            end = min(len(content), start + SNIPPET_CHARS)
+            return (
+                (" ... " if start else "")
+                + content[start:hit.start()] + "[" + hit.group(0) + "]" + content[hit.end():end]
+                + (" ... " if end < len(content) else "")
+            )
+    return content[:SNIPPET_CHARS]
 
 
 def render_snippet(snip: str) -> str:
@@ -146,14 +225,15 @@ def run() -> int:
     conn = sqlite3.connect(DB)
     try:
         rows: list[tuple[str, str, str, str, float]] = []
+        trigram = is_cjk(QUERY)
+        ranked, substring, unsearchable = split_words(QUERY, trigram)
+        if QUERY and not any(word.strip('"') for word in QUERY.split()):
+            print("[wiki-query] empty query after tokenization")
+            return 0
+        filter_sql, filter_params = substring_filter(substring)
 
-        if QUERY:
-            fts_table = "notes_tri" if is_cjk(QUERY) else "notes_fts"
-            match_expr = build_match_expr(QUERY)
-            if not match_expr:
-                print("[wiki-query] empty query after tokenization")
-                return 0
-
+        if ranked:
+            fts_table = "notes_tri" if trigram else "notes_fts"
             sql = f"""
                 SELECT
                     n.type,
@@ -165,7 +245,8 @@ def run() -> int:
                 JOIN notes n ON n.id = {fts_table}.rowid
                 WHERE {fts_table} MATCH ?
             """
-            params: list[object] = [match_expr]
+            sql += filter_sql
+            params: list[object] = [build_match_expr(ranked), *filter_params]
             if TAG:
                 sql += "  AND (' ' || n.tags || ' ') LIKE ?\n"
                 params.append(f"% {TAG} %")
@@ -180,21 +261,26 @@ def run() -> int:
                 sys.stderr.write(f"[wiki-query] FTS error: {exc}\n")
                 return 1
             rows = list(cur.fetchall())
-        else:
+        elif substring or not QUERY:
+            # No ranked word: filter `notes` directly.
+            score_sql, params = substring_score(substring)
             sql = (
                 "SELECT n.type, n.title, n.path, "
-                "       substr(n.content, 1, 140) AS snip, 0 AS score "
-                "FROM notes n WHERE 1=1"
+                f"       n.content, {score_sql} AS score "
+                "FROM notes n WHERE 1=1" + filter_sql
             )
-            params = []
+            params += filter_params
             if TAG:
                 sql += " AND (' ' || n.tags || ' ') LIKE ?"
                 params.append(f"% {TAG} %")
             if TYPE_:
                 sql += " AND n.type = ?"
                 params.append(TYPE_)
-            sql += f" ORDER BY n.mtime DESC LIMIT {TOPK}"
-            rows = list(conn.execute(sql, params).fetchall())
+            sql += f" ORDER BY score DESC, n.mtime DESC LIMIT {TOPK}"
+            rows = [
+                (type_, title, path, substring_snippet(content, substring), score)
+                for type_, title, path, content, score in conn.execute(sql, params)
+            ]
 
         label_parts = []
         if QUERY:
@@ -205,8 +291,17 @@ def run() -> int:
             label_parts.append(f"type:{TYPE_}")
         label = " ".join(label_parts) or "(empty)"
 
+        note = ""
+        if unsearchable:
+            note = (
+                "[wiki-query] note: not searched (no searchable characters): "
+                + " ".join(dict.fromkeys(unsearchable))
+            )
+
         if not rows:
             print(f"[wiki-query] {label} — no matching wiki documents")
+            if note:
+                print(note)
             return 0
 
         print(
@@ -220,6 +315,8 @@ def run() -> int:
                 f"{C_BOLD}{title}{C_RESET} ({path}) "
                 f"{C_DIM}— {snippet_clean}{C_RESET}"
             )
+        if note:
+            print(note)
         return 0
     finally:
         conn.close()
