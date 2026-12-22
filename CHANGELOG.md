@@ -329,6 +329,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   be read to compare. Exit 1 now means plain drift only, which a regeneration
   fixes. The CI manifest check fails on either and names drift apart from a
   check that could not answer.
+  `glass-atrium doctor` in a source checkout fails on a damaged record, and it and
+  `scripts/publish-release.sh` name the way back instead of a regeneration.
 
 ### Fixed
 
@@ -626,9 +628,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
   that version. A download that is not one of the listed files is refused, and
-  so is a library whose file is missing. The `pip install --user` fallback does
-  the same; on a Python older than 3.13 it also installs the pinned
-  `typing-extensions` that `psycopg` needs.
+  so is a library whose file is missing. Only prebuilt wheels are installed
+  (`--only-binary=:all:`): a source build would fetch its build tools unpinned,
+  so where no wheel exists the step fails and says so. The `pip install --user`
+  fallback does the same; on a Python older than 3.13 it also installs the
+  pinned `typing-extensions` that `psycopg` needs.
 - The secret gate judges an Edit by the lines it leaves on disk, not by the
   replacement text alone: a key finished by the edit from text already on the
   line, or a value the edit gives a credential name, is refused. A key-shaped
@@ -713,10 +717,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   The key is the one of the data root the call runs under, so this refuses rows
   rewritten or forged without that key; it is not a boundary against a process
   that runs as the owner and chooses the script's environment.
-- The installer's and the doctor's Python probes (can python3 build an
-  environment, do the pinned packages import, which versions are installed) no
-  longer read a module file or a package record from the directory they are
-  run in.
+- The Python programs the installer, `glass-atrium doctor`, `glass-atrium
+  update`, `sync-registry-tools.sh`, `audit-context.sh`, `llm-preflight.sh`,
+  `daemon-apply.sh`, the MCP and design-file audits and the reviewer catch-rate
+  run start inline (`python3 -c`), and the installer's `venv` and `pip` starts,
+  no longer import a module file or read a package record from the directory they
+  are run in.
 - The write gates also judge `MultiEdit` and `NotebookEdit` calls, block agent
   writes to the harness's own settings and hooks, and match sensitive file
   names case-insensitively. Every inline Python call a hook makes runs in

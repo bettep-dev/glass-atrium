@@ -334,7 +334,7 @@ done
 # os.path.realpath is the portable idiom — realpath(1)/readlink -f are not on
 # the stock-macOS baseline.
 ga_realpath() {
-    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
+    python3 -I -S -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
 }
 
 # -- Self-path resolution (symlink-safe) ------------------------------------
@@ -538,6 +538,8 @@ DAEMON_CYCLE_PY="${AUTOAGENT_DAEMON_CYCLE_PY:-${SCRIPT_DIR}/daemon_cycle.py}"
 # in scripts/lib/ga-python.sh: AUTOAGENT_PYTHON_BIN when set, else the install's pinned environment
 # when it has one, else python3). Every other start in this file is standard library only and runs
 # under python3, the gate files (diff_shape.py, landing_zone_guard.py) in every form included.
+# An inline start carries -I -S: run by hand, the script stands in any directory, whose files must
+# not be imported.
 # The resolver ships with every install; readability checked first so its absence is a named line,
 # not a bare failed source.
 if [[ ! -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
@@ -838,7 +840,7 @@ emit_log() {
 # json_escape — minimal escaping for embedding strings in our JSONL payload.
 # We rely on python3 for correctness rather than hand-rolling sed.
 json_escape() {
-    python3 -c '
+    python3 -I -S -c '
 import json, sys
 sys.stdout.write(json.dumps(sys.stdin.read()))
 '
@@ -1125,7 +1127,7 @@ already_applied() {
     local cycle="$3"
     local proposal_id="$4"
     [[ -f "${APPLIED_LOG}" ]] || return 1
-    python3 - "${APPLIED_LOG}" "${label}" "${target}" "${cycle}" "${proposal_id}" <<'PY'
+    python3 -I -S - "${APPLIED_LOG}" "${label}" "${target}" "${cycle}" "${proposal_id}" <<'PY'
 import json, sys
 log_path = sys.argv[1]
 want_label, want_target, want_cycle, want_id = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
@@ -1188,7 +1190,7 @@ extract_body_auto_patches() {
         allow_haiku_skip=1
     fi
 
-    python3 - "${report}" "${allow_haiku_skip}" <<'PY'
+    python3 -I -S - "${report}" "${allow_haiku_skip}" <<'PY'
 import json, os, stat, sys
 report_path = sys.argv[1]
 allow_haiku_skip = sys.argv[2] == "1"
@@ -1315,7 +1317,7 @@ for raw in sys.stdin:
     )
 PY
 )"
-    python3 -c "${_py_reassemble}" <<<"${rows_in}"
+    python3 -I -S -c "${_py_reassemble}" <<<"${rows_in}"
 }
 
 # extract_backlog_patches — emit one JSON object per eligible auto-apply patch
@@ -2095,7 +2097,7 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
             out.append(line[1:].rstrip("\n"))
 sys.stdout.write("\n".join(out))
 '
-    addition="$(python3 -c "${_py_extract}" "${tmp}")"
+    addition="$(python3 -I -S -c "${_py_extract}" "${tmp}")"
     if [[ -n "${addition}" ]]; then
         # Ensure target ends with a newline before appending.
         if [[ -s "${target}" ]] && [[ "$(tail -c1 "${target}" | wc -l)" -eq 0 ]]; then
@@ -2305,7 +2307,7 @@ sys.exit(0 if landed else 1)
 # shellcheck disable=SC2329
 #   Called only from verify_patched, itself invoked indirectly as git_txn_apply's verify callback.
 is_trialled_text_landed() {
-    printf '%s' "${PATCH_DIFF}" | python3 -c "${_PY_TRIALLED_TEXT_LANDED}" "$1" "$2" "${TRIAL_TEXT_SHA256}"
+    printf '%s' "${PATCH_DIFF}" | python3 -I -S -c "${_PY_TRIALLED_TEXT_LANDED}" "$1" "$2" "${TRIAL_TEXT_SHA256}"
 }
 
 # short_label — first 40 chars of pattern label, sanitised for commit message.
@@ -3068,7 +3070,7 @@ except (ValueError, KeyError, TypeError) as exc:
 sys.stdout.write("".join(out))
 PY
 )"
-    python3 -c "${_py_verdict}" <<<"${guard_out}"
+    python3 -I -S -c "${_py_verdict}" <<<"${guard_out}"
 }
 
 # parked_guard_abort_row — the ONE row a guard failure lands. `abort` for the reasons at the
@@ -3180,7 +3182,7 @@ print(f"PATCH_CYCLE={shlex.quote(patch.get('cycle_date', ''))}")
 print(f"PATCH_ID={shlex.quote(str(patch.get('proposal_id', '')))}")
 PY
 )"
-    _vars="$(python3 -c "${_py_extract}" <<<"${row}")"
+    _vars="$(python3 -I -S -c "${_py_extract}" <<<"${row}")"
     eval "${_vars}"
 
     # Backlog rows transition on their OWN cycle_date; report rows on today's.
@@ -3530,8 +3532,8 @@ run_regen_for_single() {
         action="$(printf '%s' "${dc_out}" | jq -r '.action // "unrecoverable"' 2>/dev/null || true)" # GA-ABSORB[handled@action-unrecoverable-default+regen-log-line]: a parse failure falls through to the unrecoverable default, which is logged
         axes="$(printf '%s' "${dc_out}" | jq -r '(.preverify_axes // {}) | to_entries | map("\(.key)=\(.value)") | join(",")' 2>/dev/null || true)" # GA-ABSORB[benign]: axes is optional log decoration — an empty value prints as an empty axes list
     else
-        action="$(printf '%s' "${dc_out}" | python3 -c "${REGEN_PARSE_ACTION_PY}" 2>/dev/null || true)" # GA-ABSORB[handled@action-unrecoverable-default+regen-log-line]: a parse failure falls through to the unrecoverable default, which is logged
-        axes="$(printf '%s' "${dc_out}" | python3 -c "${REGEN_PARSE_AXES_PY}" 2>/dev/null || true)" # GA-ABSORB[benign]: axes is optional log decoration — an empty value prints as an empty axes list
+        action="$(printf '%s' "${dc_out}" | python3 -I -S -c "${REGEN_PARSE_ACTION_PY}" 2>/dev/null || true)" # GA-ABSORB[handled@action-unrecoverable-default+regen-log-line]: a parse failure falls through to the unrecoverable default, which is logged
+        axes="$(printf '%s' "${dc_out}" | python3 -I -S -c "${REGEN_PARSE_AXES_PY}" 2>/dev/null || true)" # GA-ABSORB[benign]: axes is optional log decoration — an empty value prints as an empty axes list
     fi
     [[ -n "${action}" ]] || action="unrecoverable"
 

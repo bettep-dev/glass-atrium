@@ -323,6 +323,35 @@ plant_drift_shape() {
   [[ "${output}" == *"manifest hash drift(s) on this consumer install"* ]]
 }
 
+@test "§8 on a source tree tells manifest drift, a damaged retired record and an unanswered check apart" {
+  seed_full_fixture
+  deploy_farmed_links
+  mkdir -p "${GA_SANDBOX}/.git"
+  export GA_GENERATE_MANIFEST="${SANDBOX}/generate-manifest.sh"
+  # name | what the generator's --check exits with | the doctor's status | the row it prints
+  local row name code want_status want
+  local rows=(
+    'clean|0|0|ok   : manifest matches generated set'
+    'drift|1|0|warn : manifest DRIFT — source-vs-manifest divergence (run scripts/generate-manifest.sh to regenerate)'
+    'damaged retired record|9|1|FAIL : manifest retired record DAMAGED — a regeneration does not restore it'
+    'no answer|4|0|warn : manifest drift gate skipped (generate-manifest --check could not answer, exit 4)'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name code want_status want <<<"${row}"
+    printf '#!/usr/bin/env bash\nexit %s\n' "${code}" >"${GA_GENERATE_MANIFEST}"
+    run_doctor_sandbox
+    [[ "${status}" -eq "${want_status}" && "${output}" == *"${want}"* ]] || {
+      echo "${name}: status ${status}, expected ${want_status} and '${want}': ${output}"
+      return 1
+    }
+    # only drift is put right by a regeneration
+    [[ "${code}" -eq 1 || "${output}" != *"to regenerate)"* ]] || {
+      echo "${name}: told to regenerate: ${output}"
+      return 1
+    }
+  done
+}
+
 # === 4. §4 source-presence NOT weakened =====================================
 
 @test "§4 still HARD-FAILs a genuinely-missing bundled source" {

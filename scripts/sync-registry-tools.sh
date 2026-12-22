@@ -363,4 +363,4 @@ export SYNC_LIB_DIR="${SCRIPT_DIR}"
 
 # The reader imports PyYAML: it starts under the install's pinned environment when there is one,
 # else under python3 (ga_python_bin, sourced above; lib/ga-doctor.sh probes the same interpreter).
-"$(ga_python_bin)" -c "${PY_SRC}"
+"$(ga_python_bin)" -c "${GA_PYTHON_CWD_OFF_PATH}${PY_SRC}"

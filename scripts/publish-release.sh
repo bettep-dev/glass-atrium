@@ -43,7 +43,8 @@
 #
 # Named exit codes: 2=usage · 3=required tool or input absent (jq/tar/generator,
 # manifest.json, install.sh) ·
-# 4=manifest --check failed (stale manifest, refuse to release) · 5=release repo
+# 4=manifest --check failed (stale manifest, damaged retired record or no answer:
+# refuse to release) · 5=release repo
 # not configured (the pending user step) · 6=gh CLI absent · 7=release consistency
 # gate failed (GA_ROOT not a work tree, dirty tree, tag != v<manifest.version>, or a
 # remote tag already pointing at a DIFFERENT commit than the verified local HEAD, or a
@@ -157,12 +158,18 @@ preflight_tools() {
 }
 
 # Refuse to release a stale manifest: --check must be clean (version + hashes +
-# file list all match the tracked tree). `!` negation is a set -e exception.
+# file list all match the tracked tree), and only drift is put right by a regeneration.
 verify_manifest() {
-  if ! "${GENERATE_MANIFEST}" --check >&2; then
-    err "manifest --check FAILED — regenerate with scripts/generate-manifest.sh before releasing"
-    exit 4
-  fi
+  local rc=0
+  "${GENERATE_MANIFEST}" --check >&2 || rc=$?
+  case "${rc}" in
+    0) return 0 ;;
+    1) err "manifest --check FAILED — regenerate with scripts/generate-manifest.sh before releasing" ;;
+    # generate-manifest.sh EXIT_RETIRED_DAMAGED
+    9) err "manifest --check FAILED — the retired record is damaged and a plain regeneration does not restore it; take the retired map from the last good manifest (scripts/generate-manifest.sh --carry-forward FILE brings back dropped keys) before releasing" ;;
+    *) err "manifest --check could not answer (exit ${rc}) — nothing released; its reason is above" ;;
+  esac
+  exit 4
 }
 
 # Resolve the push remote for the remote-tag gate: prefer 'origin', else the first

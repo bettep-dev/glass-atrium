@@ -53,8 +53,8 @@ setup() {
   ENGINE_RUNNER="${SANDBOX}/run-engine.sh"
   mkdir -p "${GA_SANDBOX}/agents" "${TARGET}" "${STATE}"
 
-  # Sandbox overrides consumed by ga_init_env + the E5 helpers. GA_LIB_DIR points the
-  # E5-lib source at the REAL scripts/lib while GA_ROOT stays the sandbox; the
+  # Sandbox overrides consumed by ga_init_env + the update-system libs. GA_LIB_DIR points
+  # their source at the REAL scripts/lib while GA_ROOT stays the sandbox; the
   # ATRIUM_* dir pins the baseline/base-content store into the sandbox.
   export REAL_GA_DIR GA_SANDBOX
   export GA_LIB_DIR="${REAL_GA_DIR}/scripts/lib"

@@ -297,4 +297,4 @@ export CLAUDE_MCP_THRESHOLDS="${THRESHOLDS}"
 export CLAUDE_MCP_OUT_PATH="${OUT_PATH}"
 # The measurement imports PyYAML: it starts under the install's pinned environment when there is
 # one, else under python3 (ga_python_bin, sourced with the precondition probe above).
-printf '%s\n' "${MCP_RAW}" | "$(ga_python_bin)" -c "${py_src}"
+printf '%s\n' "${MCP_RAW}" | "$(ga_python_bin)" -c "${GA_PYTHON_CWD_OFF_PATH}${py_src}"

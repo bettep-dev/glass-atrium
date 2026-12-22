@@ -470,7 +470,7 @@ _copy_file_atomic() {
 _store_withheld_body() {
   local _dir="$1" _base="$2" _body="$3"
   mkdir -p -- "${_dir}" || return 1
-  chmod 700 -- "${_dir}" || return 1
+  chmod -- 700 "${_dir}" || return 1
   _copy_file_atomic "${_dir}" "${_base}" "${_body}"
 }
 
@@ -488,8 +488,9 @@ _get_release_refusal() {
 }
 
 # Print the part of raw $1 the prompt inlines under the byte bound $2: the whole raw when it fits,
-# else the lines that end inside the bound. A raw with no line end inside the bound is cut at the
-# bound, moved back to a character boundary, so no UTF-8 sequence is split either way.
+# else the lines that end inside the bound. Where those lines fill less than half of it (one long
+# line after the frontmatter), the raw is cut at the bound, moved back to a character boundary, so
+# no UTF-8 sequence is split either way.
 _inline_raw() {
   python3 -I -S -c '
 import sys
@@ -499,9 +500,9 @@ with open(path, "rb") as handle:
     data = handle.read(limit + 1)
 if len(data) > limit:
     head = data[:limit]
-    line_end = head.rfind(b"\n")
-    if line_end >= 0:
-        head = head[: line_end + 1]
+    whole_lines = head.rfind(b"\n") + 1
+    if whole_lines * 2 >= limit:
+        head = head[:whole_lines]
     elif data[limit] & 0xC0 == 0x80:
         # the bound falls inside a character: drop its continuation bytes, then its lead byte
         while head and head[-1] & 0xC0 == 0x80:
@@ -992,7 +993,7 @@ BATCH=()
 BATCH_CUTS=()
 for file in "${UNPROCESSED[@]}"; do
   # The shell reads the raw (the model has no tools): cap one raw at WIKI_RAW_INLINE_MAX_BYTES,
-  # at a line end (_inline_raw).
+  # at a line end where one keeps most of it (_inline_raw).
   if ! fl_body="$(_inline_raw "${file}" "${WIKI_RAW_INLINE_MAX_BYTES}")"; then
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: cannot read raw $(basename "${file}") — left unprocessed for the next run" >>"$LOG_FILE"
     continue
