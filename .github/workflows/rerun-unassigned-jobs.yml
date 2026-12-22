@@ -39,8 +39,8 @@ jobs:
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -Eeuo pipefail
-          # attempts of one CI run in all, the first included
-          readonly max_attempts=3
+          # attempts of one CI run in all: the first and three re-runs (one started by hand counts)
+          readonly max_attempts=4
           readonly never_acquired="The job was not acquired by Runner of type hosted"
           readonly api="repos/${GITHUB_REPOSITORY}/actions"
 

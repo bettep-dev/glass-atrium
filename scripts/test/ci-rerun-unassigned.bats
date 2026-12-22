@@ -140,15 +140,19 @@ the annotations are not a list of notes;.notes["11"] = [1];none;::warning::
 ROWS
 }
 
-@test "re-run: a run gets at most three attempts in all, read from its own attempt number" {
-  local attempt want
-  for attempt in 1 2 3 4 10; do
+@test "re-run: a run is re-run at most three times, four attempts in all, read from its own attempt number" {
+  local attempt want text
+  for attempt in 1 2 3 4 5 10; do
     want=none
-    [[ "${attempt}" -lt 3 ]] && want=runs/77/rerun-failed-jobs
+    text="the last allowed attempt is used"
+    if [[ "${attempt}" -le 3 ]]; then
+      want=runs/77/rerun-failed-jobs
+      text="re-run started for 1 job(s)"
+    fi
     _write_state ".run.run_attempt = ${attempt}"
     _run_step "${attempt}"
-    [[ "${status}" -eq 0 && "${POSTED}" == "${want}" ]] || {
-      echo "attempt ${attempt}: exit ${status}, asked for ${POSTED}, want ${want}"
+    [[ "${status}" -eq 0 && "${POSTED}" == "${want}" && "${output}" == *"${text}"* ]] || {
+      echo "attempt ${attempt}: exit ${status}, asked for ${POSTED}, want ${want} and the text \"${text}\""
       echo "${output}"
       return 1
     }
