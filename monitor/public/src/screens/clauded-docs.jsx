@@ -837,7 +837,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 			? (listState.data?.hiddenDocTotal ?? null)
 			: null;
 	// Only the visible mode shows the hidden count — 'all' / 'agent-only' are meant to show everything, so 0 is displayed.
-	// Prefer the server-wide aggregate (hidden_doc_total) — subtracting from loaded pages misses unloaded rows (F40) · only the search fallback is page-based.
+	// Prefer the server-wide aggregate (hidden_doc_total) — subtracting from loaded pages misses unloaded rows · only the search fallback is page-based.
 	const hiddenCount =
 		audienceFilter === "visible"
 			? hiddenDocTotal != null
@@ -890,7 +890,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         /* highlight = a selection fill · weight is the non-colour cue (markup font-medium) */
         .doc-snippet mark { background: var(--tint-select); color: rgb(var(--ink)); border-radius: var(--radius-inline); }
         /* Body container — the document body renders here directly, with no iframe.
-           Scroll hand-off — overflow:visible + height:auto → blocks the regression where a document rescoping its own <body>{...} rule onto .doc-body-isolation won on equal selector/specificity by source order, reset overflow to visible and neutralized the wrap's overflow-y (scroll container moved to .doc-fs-body-wrap).
+           Scroll hand-off — overflow:visible + height:auto → a document's own <body>{...} rule, rescoped onto .doc-body-isolation, wins on equal specificity by source order → its reset of overflow cannot neutralize the wrap's overflow-y (the scroll container is .doc-fs-body-wrap).
            --doc-canvas — the same cool canvas as the document's own bg-zinc-950, not the warm --surface → don't swap.
            Line-height/letter-spacing base default — the winning values live in the higher-specificity .doc-fs-body-inner > .doc-body-isolation (below) · this base is the fallback when the document sets no leading.
            contain: layout — the document's fixed/absolute elements are positioned against this box → overflow is clipped by the .doc-fs-body-wrap scroll area and cannot cover the viewer chrome (paint is not used because it would also clip the wide/full-width breakout). */
@@ -908,13 +908,12 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-body-isolation .mermaid.doc-diagram-wide { width: min(100cqi - 4rem, 1600px); margin-inline: calc(50% - min(50cqi - 2rem, 800px)); }
         .doc-body-isolation .mermaid.doc-diagram-full { width: 100cqi; margin-inline: calc(50% - 50cqi); }
         /* Node corners — --radius-tile (8, same as the .arch-mermaid-canvas rule of the map canvas in architecture.jsx).
-           mermaid doesn't emit rx at all for most adopted types (computed auto), so only document nodes were square.
+           mermaid doesn't emit rx at all for most adopted types (computed auto), so document nodes would be square.
            As a CSS geometry property it wins even for types that emit presentation attributes — the same mechanism the map uses for the same reason. */
         .doc-body-isolation pre.mermaid svg :is(.node, .cluster) rect,
         .doc-body-isolation .mermaid svg :is(.node, .cluster) rect { rx: var(--radius-tile); ry: var(--radius-tile); }
         .doc-meta-row { grid-template-columns: 88px 1fr; }
         /* .doc-toast → shared SoT in base.css */
-        /* (retired) format('H')/audience/format-row/chain display badges — all moved to the canonical Badge; unused screen-local CSS removed. */
         /* code viewer (yaml/json/txt) — --doc-code surface + --doc-line border + --doc-ink text.
            github-dark.min.css colors the .hljs span.hljs-* tokens — this container only defines chrome (background/border/padding/font). */
         .doc-code-pre { margin: var(--space-4) 0; padding: var(--space-4); background: rgb(var(--doc-code)); border: 1px solid rgb(var(--doc-line)); border-radius: var(--radius-control); overflow-x: auto; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace; font-size: var(--fs-meta); line-height: 1.6; color: rgb(var(--doc-ink)); }
@@ -1234,7 +1233,7 @@ function DocListCardCD({
 	const isHeldBusy = state.busy === true && state.status === "ready" && !isLoadingMore;
 	// the header Refresh glyph already turns (its tooltip reads Refreshing…) → only a search, which it never names, speaks here
 	const busyText = isHeldBusy && isSearchMode ? "Searching…" : null;
-	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount, F40) ·
+	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount) ·
 	// search mode uses row units ("matched") + a dual "shown/total" label when some are hidden.
 	// Groups are the default unit · the document count only when it differs from the group count (don't say the same number twice).
 	// Counts only when known — in loading / error, total is downgraded to 0, so an unreceived number would read as '0 matched' (same rule as the Show menu).
@@ -1335,7 +1334,7 @@ function DocListCardCD({
 					</div>
 				)}
 			</div>
-			{/* pg_bigm absence disclosure (M6) — the server only logs a startup warning, so the degraded Korean partial matching
+			{/* pg_bigm absence disclosure — the server only logs a startup warning, so the degraded Korean partial matching
             (tsvector matches whole words only) would be invisible to users → stated on screen in search mode.
             Strict === false comparison — hidden when the field is absent (groups response · older server). */}
 			{isSearchMode &&
@@ -1347,9 +1346,6 @@ function DocListCardCD({
 						Whole-word matches only — Korean partial-word search is unavailable.
 					</div>
 				)}
-			{/* doc_type filter/badge subsystem fully removed.
-            · Why: the server dropped the doc_type column from monitor.documents → the ?doc_type filter is a no-op · the GET /:id response has no such key → the badge was always null.
-              GOLDEN RULE — align the monitor with the system (column absent). doc_status (progress/done) stays as a separate live axis. */}
 			{/* GroupActionBar (multi-select bulk action).
             · selectionSize == 0 → hint bar ("select 2 or more documents to make a group")
             · selectionSize ≥ 1 → shows N selected + ungroup enabled + (at ≥2) make group enabled
@@ -1887,7 +1883,7 @@ function GroupMembersRowsCD({
 			setMemberState({ status: "ready", data: nextMembers, error: null });
 			setReorderError(null);
 
-			// Send the full visual order as is (rep-first pin removed) — the order-0 member becomes the new representative.
+			// Send the full visual order as is — the order-0 member becomes the new representative.
 			const orderedIds = nextMembers.map((m) => m.id);
 			Promise.resolve(onReorder(folderId, orderedIds)).then((ok) => {
 				if (!ok) {
@@ -1969,7 +1965,7 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	// Phase F — inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
+	// Inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
 	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
 	const errorRow = reorderError ? (
 		<TableRow view={view} key="reorder-error" className="doc-row is-group-member" role="alert">
@@ -2074,7 +2070,7 @@ function GroupMembersRowsCD({
 						ariaLabel={`Select ${member.title}`}
 					/>
 				</TableCell>
-				{/* doc_status badge in its own column (GroupMembersRows · user directive).
+				{/* doc_status badge in its own column.
             onPickStage injected (same behaviour as list-row). */}
 				<TableCell view={view} textRole="label">
 					{member.doc_status ? (
@@ -2813,7 +2809,7 @@ function formatActorCD(model) {
 	return model === OPERATOR_ACTOR_CD ? "operator" : getDisplayName("model", String(model).replace(MODEL_CONTEXT_TAG_CD, ""));
 }
 
-// version-history (supersede chain) section — collapsible <details>, collapsed by default (T-DOC-3).
+// version-history (supersede chain) section — collapsible <details>, collapsed by default.
 //   · Current revision emphasized (--ink) + predecessor dimmed via .acked (opacity 0.5) → visually distinguishes which one is latest.
 //   · predecessor fetch + 1-hop navigation — reuses GET /api/clauded-docs/:id (server route unchanged).
 //   · AbortController makes predecessor switches race-safe · fetch failure (404 etc.) → warning shown (no silent fallback).
@@ -2933,7 +2929,7 @@ function getFreshnessInputCD(asOf, listState) {
 	return { at: asOf, regions: [listState] };
 }
 
-// spec §5 empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
+// Empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
 //   docStatus is ignored while searching → never echoed as applied
 function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (groupCounts?.total === 0 || !isFilterAppliedCD(inlineFilterProps)) {
@@ -3138,7 +3134,6 @@ function describeApiErrorCD(payload, status) {
 	}
 }
 
-// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation removed
 const formatIntCD = formatInt;
 
 // Every displayed time such as created_at = a real-UTC instant from the server's .toISOString()
@@ -3246,7 +3241,6 @@ function moveRowFocusCD(e) {
 }
 
 // Body render helpers — DOMPurify + DOMParser + React tree.
-//   · Why the iframe srcdoc + sandbox path was dropped — when the Tailwind CDN JIT is blocked, utility classes silently no-op.
 //   · Body HTML → React tree → when the body carries classes, the host-context Tailwind runtime (ensureDocTailwind) scans className → generates the CSS.
 //   · Layer 2 (client re-sanitize after server sanitize) — defense-in-depth.
 
@@ -3265,7 +3259,7 @@ function isMdPrimaryDocCD(doc) {
 }
 
 // code viewer branch detection — format ∈ {yaml, json, txt}.
-//   · Trusts the doc.format field of the server response envelope (GetClaudedDocResponse · routes/clauded-docs.ts L770-802)
+//   · Trusts the doc.format field of the server response envelope (GetClaudedDocResponse · routes/clauded-docs.ts)
 //   · yaml/json → highlight.js syntax highlighting (CDN loaded · ViewerBodyCD post-render hook)
 //   · txt → plain monospace (no highlight · no language class)
 function isCodeFormatDocCD(doc) {
@@ -3449,7 +3443,7 @@ function renderMarkdownCD(mdBody, scopeClass, title) {
 	}
 	const classed = injectMdTypographyClassesCD(rawHtml);
 	// body wrapper — htmlToReactCD lifts the body className to the container (same mechanism as HTML primary).
-	// bg-zinc-950 text-zinc-300 antialiased = dark base default (user directive + toned down for AA contrast).
+	// bg-zinc-950 text-zinc-300 antialiased = dark base default (toned down for AA contrast).
 	const wrapped = `<body class="bg-zinc-950 text-zinc-300 antialiased"><article>${classed}</article></body>`;
 	return htmlToReactCD(wrapped, scopeClass);
 }
