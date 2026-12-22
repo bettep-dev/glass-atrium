@@ -1016,6 +1016,7 @@ const CYCLE_AA_STATES_I = new Map([
 	["failed", { text: "Failed", tone: "warn" }],
 	["unknown", { text: "Unknown", tone: "warn" }],
 ]);
+const CYCLE_AA_OVERDUE_I = { text: "Overdue", tone: "warn" };
 // a reason is a fault's type and message, cut by its writer near 160 characters → a longer text is cut here, never drawn whole
 const CYCLE_AA_TEXT_MAX_I = 300;
 // a window runs 14 or 28 days (aa_contract.py AA.DURATION) → a count past ten years is not a window
@@ -1096,17 +1097,27 @@ function getCycleAaLabelI(runDate) {
 	return runDate ? `${CYCLE_AA_LABEL_I}, ${formatDateI(runDate)}` : CYCLE_AA_LABEL_I;
 }
 
+// The report's state is read after the cycle's A/A stage → an open A/A with no day left is one whose result did not land.
+const isAaOverdueI = (aa) => aa.state === "open" && aa.days.left === 0;
+
+// When an open A/A's result can land, as [label, value or null, what a null means]: a forecast, or the day it was due.
+function getCycleAaFinishI(aa) {
+	const finish = aa.earliestFinish === null ? null : formatKstDateTime(aa.earliestFinish);
+	const isOverdue = isAaOverdueI(aa);
+	const left = aa.days.left === null ? "" : `, ${formatIntI(aa.days.left)} ${aa.days.left === 1 ? "day" : "days"} left`;
+	const value = finish === null ? null : `${finish}${isOverdue ? ", result not landed" : left}`;
+	return [isOverdue ? "Due since" : "Earliest finish", value, CYCLE_AA_NOT_REPORTED_NOTE_I];
+}
+
 // An open window's four facts, each [label, value or null, what a null means]. The stamps read in the display zone like the
 // page's other cycle times; the restart date is the cycle date its row carries.
 function getCycleAaFactsI(aa) {
-	const finish = aa.earliestFinish === null ? null : formatKstDateTime(aa.earliestFinish);
-	const left = aa.days.left === null ? "" : `, ${formatIntI(aa.days.left)} ${aa.days.left === 1 ? "day" : "days"} left`;
 	const restartDay = aa.isRestartedThisCycle ? "This cycle" : aa.restartedOn === null ? null : formatDateI(aa.restartedOn);
 	const restart = restartDay === null ? aa.restartReason : `${restartDay}, ${aa.restartReason}`;
 	return [
 		["Window from", aa.windowStart === null ? null : formatKstDateTime(aa.windowStart), CYCLE_AA_NOT_REPORTED_NOTE_I],
 		["Days needed", aa.days.needed === null ? null : formatIntI(aa.days.needed), CYCLE_AA_NOT_REPORTED_NOTE_I],
-		["Earliest finish", finish === null ? null : `${finish}${left}`, CYCLE_AA_NOT_REPORTED_NOTE_I],
+		getCycleAaFinishI(aa),
 		["Last restart", aa.restartReason === null ? null : restart, CYCLE_AA_NO_RESTART_NOTE_I],
 	];
 }
@@ -1123,7 +1134,7 @@ function getCycleAaNotesI(aa) {
 
 // One readable A/A state → the row's words. Only an open A/A has a window to state.
 function getCycleAaPartsI(aa) {
-	const meta = CYCLE_AA_STATES_I.get(aa.state);
+	const meta = isAaOverdueI(aa) ? CYCLE_AA_OVERDUE_I : CYCLE_AA_STATES_I.get(aa.state);
 	return {
 		label: getCycleAaLabelI(aa.runDate),
 		state: { text: aa.startId === null ? meta.text : `${meta.text}, A/A ${formatIntI(aa.startId)}`, tone: meta.tone },

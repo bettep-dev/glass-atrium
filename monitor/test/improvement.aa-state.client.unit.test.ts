@@ -268,6 +268,21 @@ const PARTS_ROWS: Array<{ name: string; aa: CycleAaState; expected: CycleAaParts
     },
   },
   {
+    name: "an open A/A with no day left warns, says since when its result is due and that none landed, and promises no finish",
+    aa: { ...OPEN_READ, days: { needed: 14, left: 0 }, earliestFinish: "2026-10-19T04:30:00+00:00" },
+    expected: {
+      label: "A/A state, 10-07",
+      state: { text: "Overdue, A/A 3", tone: "warn" },
+      notes: [],
+      facts: [
+        ["Window from", "10-05 04:30", NOT_REPORTED],
+        ["Days needed", "14", NOT_REPORTED],
+        ["Due since", "10-19 04:30, result not landed", NOT_REPORTED],
+        ["Last restart", "10-05, fingerprint-changed", NO_RESTART],
+      ],
+    },
+  },
+  {
     name: "a restart this cycle landed says so",
     aa: { ...OPEN_READ, restartedOn: "2026-10-07", isRestartedThisCycle: true },
     expected: {
