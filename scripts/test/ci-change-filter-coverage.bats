@@ -30,6 +30,9 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # output, and each installs one requirements file; test-monitor + test-e2e run the Playwright
 # install and Postgres setup composites and the retry composite both call, which the bash-leg
 # ci-apt-install-retry.bats also reads).
+# A path no filter claims (manifest.json, lib/python-pins/*.txt) gets no row and no filter entry: it
+# runs every stack as it is, and a claim by one leg would skip the others.
+# The autoagent/*.py bash rows are the modules test/ doctor suites load or copy into a sandbox.
 # The shellcheck install composite is the test-bash job's own install step.
 # The migration bash row stands for every migration, which check-migration-contract.bats reads
 # as its tree check's input.
@@ -51,12 +54,175 @@ bash rules/glass-atrium/core-security.md
 bash skills/glass-atrium-ops-token-audit/thresholds.yaml
 bash LICENSES-THIRD-PARTY.md
 bash autoagent/reviewer-catch-rate/labels.tsv
+bash autoagent/daemon_cycle.py
+bash autoagent/daemon_cycle_parts/__init__.py
+bash autoagent/daemon_cycle_parts/aa_contract.py
+bash autoagent/daemon_cycle_parts/aa_criteria.py
+bash autoagent/daemon_cycle_parts/aa_instrument.py
+bash autoagent/daemon_cycle_parts/aa_ledger.py
+bash autoagent/daemon_cycle_parts/aa_progress.py
+bash autoagent/daemon_cycle_parts/aa_records.py
+bash autoagent/daemon_cycle_parts/aa_refusals.py
+bash autoagent/daemon_cycle_parts/aa_state.py
+bash autoagent/daemon_cycle_parts/aa_void.py
+bash autoagent/daemon_cycle_parts/applied_edit.py
+bash autoagent/daemon_cycle_parts/applied_recency.py
+bash autoagent/daemon_cycle_parts/auth_backfill.py
+bash autoagent/daemon_cycle_parts/backfill_process.py
+bash autoagent/daemon_cycle_parts/budget_excerpt.py
+bash autoagent/daemon_cycle_parts/budget_family.py
+bash autoagent/daemon_cycle_parts/canary_files.py
+bash autoagent/daemon_cycle_parts/canary_text.py
+bash autoagent/daemon_cycle_parts/candidate_status.py
+bash autoagent/daemon_cycle_parts/clock.py
+bash autoagent/daemon_cycle_parts/cost_guard_alerts.py
+bash autoagent/daemon_cycle_parts/cycle_records.py
+bash autoagent/daemon_cycle_parts/cycle_verdict_store.py
+bash autoagent/daemon_cycle_parts/cycle_verdicts.py
+bash autoagent/daemon_cycle_parts/diff_normalize.py
+bash autoagent/daemon_cycle_parts/diff_scans.py
+bash autoagent/daemon_cycle_parts/diff_shape.py
+bash autoagent/daemon_cycle_parts/diff_text.py
+bash autoagent/daemon_cycle_parts/discharge_match.py
+bash autoagent/daemon_cycle_parts/dwc_share_watch.py
+bash autoagent/daemon_cycle_parts/failure_classes.py
+bash autoagent/daemon_cycle_parts/gate_events.py
+bash autoagent/daemon_cycle_parts/haiku_text.py
+bash autoagent/daemon_cycle_parts/install_tree.py
+bash autoagent/daemon_cycle_parts/lib_access.py
+bash autoagent/daemon_cycle_parts/look_counts.py
+bash autoagent/daemon_cycle_parts/loop_emit.py
+bash autoagent/daemon_cycle_parts/loop_events.py
+bash autoagent/daemon_cycle_parts/manifest_binding.py
+bash autoagent/daemon_cycle_parts/manifest_ingest.py
+bash autoagent/daemon_cycle_parts/manifest_lines.py
+bash autoagent/daemon_cycle_parts/manifest_records.py
+bash autoagent/daemon_cycle_parts/markdown_anchor.py
+bash autoagent/daemon_cycle_parts/models.py
+bash autoagent/daemon_cycle_parts/pair_reads.py
+bash autoagent/daemon_cycle_parts/park_reasons.py
+bash autoagent/daemon_cycle_parts/parked_guard.py
+bash autoagent/daemon_cycle_parts/paths.py
+bash autoagent/daemon_cycle_parts/pattern_discharge.py
+bash autoagent/daemon_cycle_parts/pattern_grouping.py
+bash autoagent/daemon_cycle_parts/pattern_labels.py
+bash autoagent/daemon_cycle_parts/pg_access.py
+bash autoagent/daemon_cycle_parts/post_apply_watch.py
+bash autoagent/daemon_cycle_parts/power_contract.py
+bash autoagent/daemon_cycle_parts/power_sizing.py
+bash autoagent/daemon_cycle_parts/pre_verify_prompt.py
+bash autoagent/daemon_cycle_parts/pre_verify_text.py
+bash autoagent/daemon_cycle_parts/prompt_memory.py
+bash autoagent/daemon_cycle_parts/prompt_signals.py
+bash autoagent/daemon_cycle_parts/proposal_reads.py
+bash autoagent/daemon_cycle_parts/redelegation_reference.py
+bash autoagent/daemon_cycle_parts/removal_evidence.py
+bash autoagent/daemon_cycle_parts/report_emit.py
+bash autoagent/daemon_cycle_parts/roster_intake.py
+bash autoagent/daemon_cycle_parts/signal_records.py
+bash autoagent/daemon_cycle_parts/sink_degradations.py
+bash autoagent/daemon_cycle_parts/spawn_reads.py
+bash autoagent/daemon_cycle_parts/spend_ledger.py
+bash autoagent/daemon_cycle_parts/stage_log.py
+bash autoagent/daemon_cycle_parts/stale_diff.py
+bash autoagent/daemon_cycle_parts/trial_ledger.py
+bash autoagent/daemon_cycle_parts/trial_math.py
+bash autoagent/daemon_cycle_parts/trial_reads.py
+bash autoagent/daemon_cycle_parts/trial_records.py
+bash autoagent/daemon_cycle_parts/trial_sizing.py
+bash autoagent/daemon_cycle_parts/trial_sql.py
+bash autoagent/daemon_cycle_parts/trial_voids.py
+bash autoagent/daemon_cycle_parts/verify_files.py
+bash autoagent/lib/editable_merge.py
+bash autoagent/lib/gap_arbiter.py
+bash autoagent/lib/roster_merge.py
 python requirements.txt
 python requirements-dev.txt
 python hooks/track-outcome.sh
 python hooks/pricing.json
 python hooks/inject-scope-rules.sh
 python hooks/validate-compliance-matrix.sh
+python agent-registry.json
+python agents/GLASS_ATRIUM_GLOBAL_RULES.md
+python agents/glass-atrium-design-designer.md
+python agents/glass-atrium-dev-android.md
+python agents/glass-atrium-dev-angular.md
+python agents/glass-atrium-dev-animator.md
+python agents/glass-atrium-dev-aws.md
+python agents/glass-atrium-dev-db.md
+python agents/glass-atrium-dev-front.md
+python agents/glass-atrium-dev-gsap.md
+python agents/glass-atrium-dev-nestjs.md
+python agents/glass-atrium-dev-node.md
+python agents/glass-atrium-dev-python.md
+python agents/glass-atrium-dev-rag.md
+python agents/glass-atrium-dev-react.md
+python agents/glass-atrium-dev-shell.md
+python agents/glass-atrium-dev-swift.md
+python agents/glass-atrium-intel-planner.md
+python agents/glass-atrium-intel-reporter.md
+python agents/glass-atrium-intel-researcher.md
+python agents/glass-atrium-meta-agent.md
+python agents/glass-atrium-meta-prompt-engineer.md
+python agents/glass-atrium-qa-code-reviewer.md
+python agents/glass-atrium-qa-debugger.md
+python agents/glass-atrium-sec-guard.md
+python agents/glass-atrium-wiki-curator.md
+python config.toml.example
+python glass-atrium
+python lib/ga-daemons.sh
+python lib/ga-env.sh
+python lib/ga-launchd.sh
+python monitor/prisma/migrations/20260611000000_init_squashed/migration.sql
+python monitor/prisma/migrations/20260803000001_add_daemon_run_apply_status_provenance/migration.sql
+python monitor/prisma/migrations/20260817000000_add_learning_pattern_liveness/migration.sql
+python monitor/prisma/schema.prisma
+python monitor/public/src/screens/model-config.jsx
+python monitor/src/server/improvement/reject-buckets.ts
+python monitor/src/server/improvement/reject.ts
+python monitor/src/server/improvement/suppression-causes.ts
+python monitor/src/server/middleware/audit-log.ts
+python monitor/src/server/model-config-consts.ts
+python monitor/src/server/outcomes/close.ts
+python rules/glass-atrium/core-learning-log.md
+python rules/glass-atrium/core-security.md
+python scoped/scope-dev.md
+python scoped/scope-security.md
+python scoped/shared-turn-budget.md
+python scripts/gate-audit.sh
+python scripts/generate-manifest.sh
+python scripts/lib/apply-lock.sh
+python scripts/lib/apply-spine.sh
+python scripts/lib/atrium-config.sh
+python scripts/lib/claude-auth-env.sh
+python scripts/lib/claude-memory-dir.sh
+python scripts/lib/fakechat-cleanup.sh
+python scripts/lib/ga-python.sh
+python scripts/lib/mirror-farm.sh
+python scripts/lib/path-guard.sh
+python scripts/lib/pg-report-drop.sh
+python scripts/lib/secret-scan.sh
+python scripts/lib/tracked-paths.sh
+python scripts/lib/wiki-compile-lock.sh
+python scripts/lib/wiki-envelope.sh
+python scripts/monitor-log-rotate.sh
+python scripts/pg-backup.sh
+python scripts/prune-worktrees.sh
+python scripts/reconcile-backup-dir.sh
+python scripts/render-launchd-plists.sh
+python scripts/render-systemd-units.sh
+python scripts/run-bats-parallel.sh
+python scripts/systemd/glass-atrium.service.in
+python scripts/systemd/glass-atrium.timer.in
+python scripts/update.sh
+python scripts/wiki-daemon-cycle.sh
+python scripts/wiki-daily-compile.sh
+python scripts/wiki-deadlinks.sh
+python scripts/wiki-dedup.sh
+python scripts/wiki-init-db.sh
+python scripts/wiki-lock.sh
+python scripts/wiki-sync.sh
+python skills/glass-atrium-ops-orchestrator-role.md
 monitor hooks/lib/review-flag-reasons.sh
 monitor hooks/lib/style-ref-consts.sh
 monitor hooks/lib/styleref-roster.sh
@@ -101,16 +267,6 @@ _matches_any_glob() {
   return 1
 }
 
-# Succeeds when <path> matches at least one glob of the <leg> filter.
-_leg_covers() {
-  local leg="$1" path="$2" g
-  local -a globs=()
-  while IFS= read -r g; do
-    [[ -n "${g}" ]] && globs+=("${g}")
-  done < <(_filter_globs "${CI_YML}" "${leg}")
-  [[ "${#globs[@]}" -gt 0 ]] && _matches_any_glob "${path}" "${globs[@]}"
-}
-
 @test "coverage: every leg's cross-tree read matches at least one glob of that leg's filter" {
   git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
     || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
@@ -121,19 +277,22 @@ _leg_covers() {
       "${CI_YML}" >&2
     return 1
   }
-  local leg path uncovered=""
+  local leg row_leg path glob uncovered=""
+  local -a globs
   for leg in "${LEGS[@]}"; do
-    [[ -n "$(_filter_globs "${CI_YML}" "${leg}")" ]] || {
+    globs=()
+    while IFS= read -r glob; do
+      [[ -z "${glob}" ]] || globs+=("${glob}")
+    done <<<"$(_filter_globs "${CI_YML}" "${leg}")"
+    [[ "${#globs[@]}" -gt 0 ]] || {
       printf 'no %s filter globs parsed from %s — the parser lost its anchor\n' "${leg}" "${CI_YML}" >&2
       return 1
     }
+    while read -r row_leg path; do
+      [[ "${row_leg}" == "${leg}" ]] || continue
+      _matches_any_glob "${path}" "${globs[@]}" || uncovered="${uncovered}${leg} ${path}"$'\n'
+    done <<<"${LEG_PATHS}"
   done
-  while read -r leg path; do
-    [[ -n "${leg}" ]] || continue
-    _leg_covers "${leg}" "${path}" || uncovered="${uncovered}${leg} ${path}"$'\n'
-  done <<EOF
-${LEG_PATHS}
-EOF
   [[ -z "${uncovered}" ]] || {
     printf 'path matches NO glob of its leg filter (a PR touching only it would skip that leg):\n%s' \
       "${uncovered}" >&2
