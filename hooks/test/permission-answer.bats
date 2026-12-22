@@ -3,8 +3,8 @@
 # file in a chain of folders only the system account can write, matched by the account's own half.
 #
 # The settings and the halves are the examples the monitor's reader is held to as well (examples.tsv lists each).
-# Hermetic: every row reads a scratch folder, with the test account standing in for the system account. The
-# production entry is run only to compare its answer with itself; nothing is written outside BATS_TEST_TMPDIR.
+# Hermetic: every row reads a scratch folder, with the test account standing in for the system account. What the
+# production entry hands to the judgment is recorded, not judged; nothing is written outside BATS_TEST_TMPDIR.
 
 bats_require_minimum_version 1.5.0
 
@@ -62,6 +62,21 @@ assert_answer() {
     rows=$((rows + 1))
   done <"${EXAMPLES}/examples.tsv"
   [[ "${rows}" -gt 0 ]] || return 1
+}
+
+@test "letter case counts for a caller that ignores it, and the caller goes on ignoring it" {
+  local settings half _ rows=0
+  shopt -s nocasematch
+  while IFS=$'\t' read -r settings half _; do
+    set_example "${settings}" "${half}"
+    assert_answer "${settings} with ${half}" "${OFF}" "$(read_answer)" || return 1
+    rows=$((rows + 1))
+  done < <(grep '^[^#]*-uppercase' "${EXAMPLES}/examples.tsv")
+  [[ "${rows}" -gt 0 ]] || return 1
+  set_example host-check own
+  assert_answer "the form's own case" "${ON}" "$(read_answer)" || return 1
+  set_answer_settings_from "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}"
+  shopt -q nocasematch
 }
 
 @test "every example file and every half stands in a row" {
@@ -139,16 +154,36 @@ assert_answer() {
   done
 }
 
+# <path> → a link there to <path>.real that differs from a real file in the listing's type letter alone: no access for
+# others, and a target text as long as the file, since a link's listed size is the length of that text
+set_link() {
+  local target="${1##*/}.real" length=64 slashes
+  [[ ! -f "$1.real" ]] || length="$(wc -c <"$1.real")"
+  printf -v slashes '%*s' "$((length - ${#target} - 1))" ''
+  (umask 077 && ln -s ".${slashes// //}${target}" "$1")
+}
+
 @test "a symbolic link in place of the file, a folder or a half reads as off" {
   local path
   for path in "${SETTINGS}" "${FOLDER}" "${TOP}" "${HALVES}/switch"; do
     mv "${path}" "${path}.real"
-    ln -s "${path}.real" "${path}"
+    set_link "${path}"
+    [[ -e "${path}" ]] || return 1
     assert_answer "a link at ${path##*/}" "${OFF}" "$(read_answer)" || return 1
     rm -- "${path}"
     mv "${path}.real" "${path}"
   done
   assert_answer "no link" "${ON}" "$(read_answer)"
+}
+
+@test "a settings file replaced between its listing and its reading reads as off" {
+  # shellcheck disable=SC2317  # called by the library, in place of the program
+  /usr/bin/env() {
+    command /usr/bin/env "$@" || return
+    [[ "${!#}" != "${SETTINGS}" ]] || cp "${EXAMPLES}/deny.txt" "${SETTINGS}"
+  }
+  assert_answer "another good file, of another size" "${OFF}" "$(read_answer)" || return 1
+  assert_answer "that file, listed and read" "deny 16145 0 off" "$(read_answer)"
 }
 
 @test "an absent, unreadable or non-regular settings file reads as off" {
@@ -200,23 +235,56 @@ assert_answer() {
   [[ ! -e "${BATS_TEST_TMPDIR}/planted-ran" ]]
 }
 
+# The production entry's own answer, then what it hands to the judgment, one argument a line; run in a shell of its own.
+# shellcheck disable=SC2016  # expanded by the child shell
+readonly SHOW_PRODUCTION='source "$1"; shift
+  set_permission_answer_settings "$@"
+  printf "%s|" "${ANSWER_SETTINGS_LEVEL}" "${ANSWER_SETTINGS_PORT}" "${ANSWER_SETTINGS_KEYS}" "${ANSWER_SETTINGS_CHECK_DATE}"
+  set_answer_settings_from() { printf "\n%s" "$@"; }
+  set_permission_answer_settings "$@"'
+
+# <account uid> <home> → what the production entry has to hand over
+get_production_arguments() {
+  printf '\n%s' 0 "$1" "$2/.glass-atrium/data/queue-answer" /private/etc/glass-atrium/answer-settings \
+    / /private /private/etc /private/etc/glass-atrium
+}
+
 @test "neither the environment nor an argument moves what the production entry reads" {
-  local home="${BATS_TEST_TMPDIR}/home" show plain steered
+  local home="${BATS_TEST_TMPDIR}/home" expected="" plain steered name steer=()
   mkdir -p "${home}/.glass-atrium/data/queue-answer"
   cp -p "${HALVES}/"* "${home}/.glass-atrium/data/queue-answer/"
-  # shellcheck disable=SC2016  # expanded by the child shell
-  show='source "$1"; shift; set_permission_answer_settings "$@"
-    printf "%s|" "${ANSWER_SETTINGS_LEVEL}" "${ANSWER_SETTINGS_PORT}" "${ANSWER_SETTINGS_KEYS}" "${ANSWER_SETTINGS_CHECK_DATE}" "$(get_answer_settings_home)" "${ANSWER_SETTINGS_FILE}" "${ANSWER_SETTINGS_FOLDERS[*]}" "${ANSWER_SETTINGS_SYSTEM}"'
-  plain="$(bash -c "${show}" _ "${LIB}")"
-  steered="$(env HOME="${home}" GA_ROOT="${home}/.glass-atrium" GA_DATA_ROOT="${home}/.glass-atrium" USER=nobody \
-    LOGNAME=nobody EUID=0 UID=0 OSTYPE=darwin UNAME_s=Darwin _PERMISSION_ANSWER_LOADED=1 \
-    ANSWER_SETTINGS_FILE="${SETTINGS}" ANSWER_SETTINGS_FOLDERS="${FOLDER}" ANSWER_SETTINGS_SYSTEM=Darwin ANSWER_SETTINGS_LEVEL=deny \
-    bash -c "${show}" _ "${LIB}" "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}")"
-  [[ -n "${plain}" && "${steered}" == "${plain}" ]] || {
-    echo "plain: ${plain}"
-    echo "steered: ${steered}"
+  [[ "$(/usr/bin/uname -s)" != Darwin ]] || expected="$(get_production_arguments "${ACCOUNT}" "$(/usr/bin/id -P | cut -d: -f9)")"
+  # every word of the library as a variable, so that no name it could read is left out
+  while read -r name; do steer+=("${name}=${home}"); done < <(grep -oE '[A-Za-z_][A-Za-z0-9_]*' "${LIB}" | sort -u)
+  steer+=(HOME="${home}" GA_ROOT="${home}/.glass-atrium" GA_DATA_ROOT="${home}/.glass-atrium" USER=nobody LOGNAME=nobody
+    EUID=0 UID=0 OSTYPE=darwin _PERMISSION_ANSWER_LOADED=1 ANSWER_SETTINGS_FILE="${SETTINGS}"
+    ANSWER_SETTINGS_FOLDERS="${FOLDER}" ANSWER_SETTINGS_SYSTEM=Darwin ANSWER_SETTINGS_LEVEL=deny LC_ALL=C)
+  plain="$(bash -c "${SHOW_PRODUCTION}" _ "${LIB}")"
+  steered="$(env "${steer[@]}" bash -c "${SHOW_PRODUCTION}" _ "${LIB}" \
+    "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}")"
+  [[ "${plain#*|*|*|*|}" == "${expected}" && "${steered}" == "${plain}" ]] || {
+    printf '%s\n' "expected: ${expected}" "plain: ${plain}" "steered: ${steered}"
     return 1
   }
+}
+
+@test "the production entry judges the fixed path on macOS and nothing on any other system" {
+  local system expected answered fake
+  # shellcheck disable=SC2016  # expanded by the child shell
+  fake='/usr/bin/env() {
+    case "$*" in
+      "-i /usr/bin/uname -s") printf "%s\n" "${REPORTED_SYSTEM}" ;;
+      "-i /usr/bin/id -u") echo 4242 ;;
+      "-i /usr/bin/id -P") echo "tester:********:4242:20::0:0:Test Account:/Users/tester:/bin/zsh" ;;
+      *) return 1 ;;
+    esac
+  }'
+  for system in Darwin Linux ""; do
+    expected=""
+    [[ "${system}" != Darwin ]] || expected="$(get_production_arguments 4242 /Users/tester)"
+    answered="$(REPORTED_SYSTEM="${system}" bash -c "${fake}; ${SHOW_PRODUCTION}" _ "${LIB}")"
+    assert_answer "on '${system}'" "off||||${expected}" "${answered}" || return 1
+  done
 }
 
 @test "a strict caller outlives an answer of off, and gets no output from it" {

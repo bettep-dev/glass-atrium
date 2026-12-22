@@ -63,6 +63,8 @@ readonly ANSWER_SETTINGS_SYSTEM
 #   ANSWER_SETTINGS_CHECK_DATE   the day the host check was switched on, empty when it is off
 #   ANSWER_SETTINGS_CHECK_FILES  the digest of the host check's files, empty when it is off
 # Takes no argument and reads no variable of the environment. Always status 0.
+# Precondition: the calling hook's shell ran no start-up file and took no exported function from its environment.
+# Either can stand in for read, printf or readonly here, and a sourced library cannot undo that.
 set_permission_answer_settings() {
   local home uid
   delete_answer_settings
@@ -95,8 +97,20 @@ delete_answer_settings_check() {
 }
 
 # set_answer_settings_from <system uid> <account uid> <folder of the halves> <settings file> <folder>... —
-# the judgment itself, on the paths it is given. For set_permission_answer_settings and the suite alone.
+# the judgment on the paths it is given, with letter case counting whatever the caller's nocasematch says.
+# For set_permission_answer_settings and the suite alone.
 set_answer_settings_from() {
+  if shopt -q nocasematch; then
+    shopt -u nocasematch
+    set_answer_settings_judgment "$@"
+    shopt -s nocasematch
+  else
+    set_answer_settings_judgment "$@"
+  fi
+}
+
+# set_answer_settings_judgment — the judgment itself, on the arguments of set_answer_settings_from
+set_answer_settings_judgment() {
   local system_uid="$1" account_uid="$2" halves="$3" file="$4"
   local text="" bytes=0 rest value switch_digest="" check_digest=""
   local LC_ALL=C
@@ -138,6 +152,7 @@ set_answer_settings_text() {
   text=""
   # shellcheck disable=SC2310  # the status is the verdict
   is_answer_settings_path_safe "${uid}" "${pattern}" "${file}" || return 1
+  # limit: nothing here ends the wait on a pipe the account puts in a half's place after the listing
   # status 0 = the read stopped at a NUL or past the limit, not at the end of the file
   if { IFS= read -r -d '' -n "$((max + 1))" text <"${file}"; } 2>/dev/null; then return 1; fi
   [[ "${#text}" -eq "${bytes}" ]]
