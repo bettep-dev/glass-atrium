@@ -4,8 +4,8 @@ eval_result tokens of the all-reject, credential-outage, post-apply regression a
 loop events. Literals only: the gates that fill and write them, and the env-read thresholds the
 comments here call the block above, stay in daemon_cycle.py.
 
-daemon_cycle.py re-exports every name here. No imports, so it loads on an
-install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
+daemon_cycle.py re-exports every name here but the three of the no-metric-key skip, which
+gate_events.py reads. No imports, so it loads on an install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
 of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
 """
 
@@ -94,9 +94,17 @@ PAIR_FAIL_EVAL = "stale-pattern-skip"
 
 # Intake eligibility is the primary metric key: a row without one is a discovery
 # row (a self-reported family) that no trial can measure, so intake skips it
-# loudly every cycle (stderr WARN + loop event) instead of generating from it.
+# every cycle with a loop event instead of generating from it. That skip is by
+# design, so the cycle prints one INFO line counting those rows, carrying
+# NO_METRIC_KEY_REASON (gate_events.py → _send_keyless_skip_count).
 NO_METRIC_KEY_EVAL = "no-metric-key"
 NO_METRIC_KEY_REASON = (
     "no metric key: a discovery row with no primary metric — skipped at intake; "
     "only a keyed pattern is eligible"
+)
+# A keyless row of any other family is not by design and keeps its own WARN:
+# pattern_labels.py → is_discovery_family_label decides which a row is.
+NO_METRIC_KEY_UNEXPECTED_REASON = (
+    "no metric key on a row outside the discovery families: a keyed family's row "
+    "without its key, or a family intake does not know — skipped at intake, not by design"
 )

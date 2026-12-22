@@ -5,9 +5,10 @@
 # in sequence (each independent — failure of one logs but does not abort
 # the next):
 #
-#   1. cycle      — raw → Haiku proposal → classify → master-index sync
-#                   (implemented in wiki_daemon_cycle.py).
-#                   Produces compilations[] in today's JSON.
+#   1. cycle      — backlog count of raw sources with no note, then the
+#                   master-index sync (implemented in wiki_daemon_cycle.py).
+#                   Writes true_backlog + force_index_result to today's JSON.
+#                   Calls no model.
 #   2. dedup      — heuristic + Haiku duplicate cluster detection across
 #                   wiki/notes/. ALL proposals dry-run; no auto-merges.
 #                   (wiki-dedup.sh) — appends dedup_proposals[].
@@ -27,10 +28,9 @@
 #     wiki-daemon-cycle.sh --dedup-only       # dedup only (against today's existing JSON)
 #     wiki-daemon-cycle.sh --deadlinks-only   # deadlinks only
 #     wiki-daemon-cycle.sh --dry-run          # propagate dry-run to all stages
-#     wiki-daemon-cycle.sh --limit N          # cap raw files per cycle (default 0=unbounded)
-#     wiki-daemon-cycle.sh --skip-haiku       # use stubbed proposals (no LLM call)
+#     wiki-daemon-cycle.sh --limit N          # accepted, no effect: the cycle stage calls no model
+#     wiki-daemon-cycle.sh --skip-haiku       # accepted, no effect: the cycle stage calls no model
 #     wiki-daemon-cycle.sh --skip-sync        # cycle generates report but no wiki-sync
-#     wiki-daemon-cycle.sh --self-test        # run inline classify unit tests
 #     wiki-daemon-cycle.sh --out PATH         # atomic write to PATH
 #                                             # (default: daemon-reports/wiki-<date>.json)
 #     wiki-daemon-cycle.sh --force-master-index
@@ -73,12 +73,30 @@ if [[ ! -f "${PY_MODULE}" ]]; then
     exit 2
 fi
 
+# Headless claude auth (launchd keychain-bypass): the duplicate check's `claude -p` calls log in
+# with the token wiki-daily-compile.sh, the job's first step, also loads; without it they fall back
+# to the stored desktop login, which a scheduled session cannot refresh. Read the 0600 secrets file
+# with the lib's non-exporting loader: the token is held in CLAUDE_AUTH_TOKEN_HELD (never exported)
+# and reaches the one stage that calls the model through claude_auth_run alone — the lock helper,
+# the cycle stage and its index sync, the dead-link stage and the PG push run without it.
+# Absent → loud WARN + keychain fallback.
+CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/lib/claude-auth-env.sh"
+if [[ -f "${CLAUDE_AUTH_ENV_LIB}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh disable=SC1091
+    . "${CLAUDE_AUTH_ENV_LIB}"
+    claude_auth_load_token
+else
+    printf '[wiki-daemon-cycle] WARN: claude-auth-env lib missing (%s) — keychain auth only\n' \
+        "${CLAUDE_AUTH_ENV_LIB}" >&2
+    # no lib → no held token: the model stage runs with whatever the environment already carries
+    claude_auth_run() { "$@"; }
+fi
+
 # Parse CLI args
 
 LIMIT="${WIKI_DAEMON_LIMIT:-0}"
 DRY_RUN=0
 OUT_PATH=""
-SELF_TEST=0
 EXTRA_ARGS=()
 STAGE_MODE="full"  # full | cycle | dedup | deadlinks
 
@@ -110,10 +128,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --out=*)
             OUT_PATH="${1#--out=}"
-            shift
-            ;;
-        --self-test)
-            SELF_TEST=1
             shift
             ;;
         --full-cycle)
@@ -175,12 +189,6 @@ if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
     exit 3
 fi
 
-# Self-test short-circuit
-
-if [[ "${SELF_TEST}" -eq 1 ]]; then
-    exec "${PYTHON_BIN}" "${PY_MODULE}" --self-test
-fi
-
 # Resolve output destination
 
 CYCLE_DATE="$(date -u +%Y-%m-%d)"
@@ -190,8 +198,8 @@ DEFAULT_REPORT_PATH="${REPORTS_DIR}/wiki-${CYCLE_DATE}.json"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
     OUT_PATH="${OUT_PATH:-/tmp/wiki-daemon-cycle-${CYCLE_DATE}.dryrun.json}"
-    # Dry-run forces both Haiku and sync to be skipped (cost + side-effect free).
-    EXTRA_ARGS+=("--skip-haiku" "--skip-sync")
+    # Dry-run skips the index sync (side-effect free); the cycle stage calls no model.
+    EXTRA_ARGS+=("--skip-sync")
 else
     OUT_PATH="${OUT_PATH:-${DEFAULT_REPORT_PATH}}"
 fi
@@ -199,11 +207,18 @@ fi
 # Ensure reports directory exists for non-dry-run paths.
 mkdir -p "$(dirname "${OUT_PATH}")"
 
+# No token is its own state, named before a model call is made: the duplicate check then has the
+# stored login only, and stops its calls at the first one that cannot log in.
+if [[ -z "${CLAUDE_AUTH_TOKEN_HELD:-}${CLAUDE_CODE_OAUTH_TOKEN:-}" && "${DRY_RUN}" -eq 0 ]] \
+    && [[ "${STAGE_MODE}" == "full" || "${STAGE_MODE}" == "dedup" ]]; then
+    printf '[wiki-daemon-cycle] login: no headless token is held — the duplicate check calls the model on the stored login only\n' >&2
+fi
+
 # Stage runners
 #
 # Each stage runs with `set +e` locally so a non-zero exit doesn't abort the
 # pipeline — we capture and report it instead. Stages share OUT_PATH so the
-# JSON accumulates compilations + dedup_proposals + deadlink_results in a
+# JSON accumulates the cycle fields + dedup_proposals + deadlink_results in a
 # single file per cycle.
 
 run_cycle_stage() {
@@ -233,7 +248,8 @@ run_dedup_stage() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         args+=("--dry-run")
     fi
-    "${DEDUP_SH}" "${args[@]}" || rc=$?
+    # the one stage that calls the model: it alone is started with the held token
+    claude_auth_run "${DEDUP_SH}" "${args[@]}" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         printf '[wiki-daemon-cycle] stage=dedup rc=0\n' >&2
     else

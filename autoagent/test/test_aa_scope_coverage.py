@@ -207,6 +207,20 @@ _BINDINGS = (
         "hooks/lib/transcript_tail.py",
         "both inline programs read the reader path the hook hands them as TRANSCRIPT_TAIL_LIB",
     ),
+    Binding(
+        "hooks/track-outcome.sh",
+        "owner_lib_path",
+        "_os.environ.get('SPAWN_TYPE_LIB', '')",
+        "hooks/lib/spawn_type.py",
+        "the recorder's program reads the spawn-type owner's path the hook hands it as SPAWN_TYPE_LIB",
+    ),
+    Binding(
+        "hooks/lib/spawn_type.py",
+        "ga_paths_file",
+        "os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, 'ga_paths.py')",
+        "hooks/ga_paths.py",
+        "the owner's own directory joined with ../ga_paths.py, the data and log roots",
+    ),
 )
 _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
     DeclaredEdge(

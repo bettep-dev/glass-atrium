@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # advisory-subagent-budget.sh — PreToolUse advisory on a SUBAGENT's own inner tool_use.
 # On a MAIN-session call it lists this session's running agents idle past STALL_IDLE_MIN (list_stalled_agents):
-# the per-agent counter below is rewritten on every subagent call, so its mtime is the last-activity stamp.
+# the per-agent counter below is rewritten on every subagent call, so its mtime is the last-tool-call stamp;
+# the last activity is the newer of that and the agent's live-child marker (set_agent_activity).
 #
 # Per-agent_id TOOL_USE counter; fires a STDERR advisory at ~70%/~80% of a TOOL_USE budget.
 # ADVISORY-FIRST — exits 0 by default. The block path is the no-progress brake (N consecutive
@@ -71,55 +72,25 @@ source "${BASH_SOURCE%/*}/hook-utils.sh"
 # The trap prints the collected notes once, on an exit-0 path only; the exit-2 brake keeps stderr alone.
 trap '_hook_flush_advisory_on_exit PreToolUse' EXIT
 
-# recover_agent_type — resolve agent_type from the agent-<agent_id>.meta.json sidecar. Echoes
-# agentType on success, empty on ANY failure (null fallback, accepted).
+# recover_agent_type — the spawn's agent type for the overage row, asked of lib/spawn_type.py, the one
+# derivation the injector, the part slots and the recorder share: the registered type the spawn's
+# agent-<agent_id>.meta.json sidecar names (customAgentType first — a teammate's agentType is its
+# name), taken only when the registry lists it; else the spawn's own name. Echoes it, or nothing on
+# ANY failure (null fallback, accepted).
 # Args: $1=transcript_path $2=session_id $3=agent_key.
 recover_agent_type() {
-  local transcript_val="${1}" session_val="${2}" agent_key="${3}"
-  # Need agent_key AND at least one resolution anchor.
-  [[ -z "${agent_key}" ]] && return 0
-  [[ -z "${transcript_val}" && -z "${session_val}" ]] && return 0
-  local filename="agent-${agent_key}.meta.json"
-  local sidecar recovered
-
-  # (1) sidecar co-located with transcript_path's dirname.
-  if [[ -n "${transcript_val}" ]]; then
-    sidecar="$(dirname -- "${transcript_val}")/${filename}"
-    if [[ -f "${sidecar}" && -r "${sidecar}" ]]; then
-      recovered="$(jq -r '.agentType // empty' "${sidecar}" 2>/dev/null || true)"
-      if [[ -n "${recovered}" ]]; then
-        printf '%s\n' "${recovered}"
-        return 0
-      fi
-    fi
+  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" found=""
+  [[ -n "${3}" && -f "${owner}" ]] || return 0
+  # Four lines: verdict, registered type, own name, reason.
+  answer="$(python3 -I -S "${owner}" -- "" "${3}" "${2}" "${1}" 2>/dev/null || true)"
+  [[ "${answer}" == *$'\n'* ]] || return 0
+  rest="${answer#*$'\n'}"
+  found="${rest%%$'\n'*}"
+  if [[ -z "${found}" && "${rest}" == *$'\n'* ]]; then
+    rest="${rest#*$'\n'}"
+    found="${rest%%$'\n'*}"
   fi
-
-  # (2) bounded glob keyed by session_id + agent_id (cwd-independent), two layouts (flat subagents/ +
-  #     workflow-nested). agent_key is path-safe; the session_id glob segment is wildcard-bounded,
-  #     never interpolated raw into a traversal-capable position.
-  if [[ -n "${session_val}" ]]; then
-    local session_key match
-    session_key="$(hook_path_safe_key "${session_val}")"
-    if [[ -n "${session_key}" ]]; then
-      local -a patterns=(
-        "${HOME}/.claude/projects/"*"/${session_key}/subagents/${filename}"
-        "${HOME}/.claude/projects/"*"/${session_key}/subagents/workflows/wf_"*"/${filename}"
-      )
-      local pat
-      for pat in "${patterns[@]}"; do
-        # Glob expansion; nullglob-equivalent via the -f test inside the loop.
-        for match in ${pat}; do
-          if [[ -f "${match}" && -r "${match}" ]]; then
-            recovered="$(jq -r '.agentType // empty' "${match}" 2>/dev/null || true)"
-            if [[ -n "${recovered}" ]]; then
-              printf '%s\n' "${recovered}"
-              return 0
-            fi
-          fi
-        done
-      done
-    fi
-  fi
+  [[ -z "${found}" ]] || printf '%s\n' "${found}"
   return 0
 }
 
@@ -228,9 +199,9 @@ noprogress_disarmed=0
 readonly STALL_IDLE_MIN=20
 
 # list_stalled_agents — main-session branch: one stderr line per running agent of this session (live-child
-# marker + a transcript under the session's subagents dir) whose last tool call — its counter's mtime, or
-# the marker's own before the first call — is idle past STALL_IDLE_MIN and inside LIVE_CHILD_TTL_MIN.
-# Once per stall: a `.stall` stamp beside the counter, re-armed by the agent's next tool call.
+# marker + a transcript under the session's subagents dir) whose last activity (set_agent_activity) is idle
+# past STALL_IDLE_MIN and inside LIVE_CHILD_TTL_MIN.
+# Once per stall: a `.stall` stamp beside the counter, re-armed by the agent's next activity.
 # Args: $1=transcript_path of the main session.
 list_stalled_agents() {
   local subagents_dir="${1%.jsonl}/subagents" idle marker key activity stall stall_note
@@ -242,8 +213,8 @@ list_stalled_agents() {
     key="${marker##*/}"
     # shellcheck disable=SC2310  # a predicate — its status 1 is the skip branch
     is_session_agent "${subagents_dir}" "${key}" || continue
-    activity="${budget_dir}/${key}"
-    [[ -f "${activity}" ]] || activity="${marker}"
+    set_agent_activity "${marker}" "${budget_dir}/${key}"
+    activity="${agent_activity}"
     [[ $'\n'"${idle}"$'\n' == *$'\n'"${activity}"$'\n'* ]] || continue
     stall="${budget_dir}/${key}.stall"
     [[ -f "${stall}" && ! "${activity}" -nt "${stall}" ]] && continue
@@ -252,6 +223,43 @@ list_stalled_agents() {
     printf '[subagent-stall-advisory] %s\n' "${stall_note}" >&2
     hook_add_advisory "[subagent-stall-advisory] ${stall_note}"
   done
+}
+
+# set_agent_activity <marker> <counter> — sets agent_activity to the file whose modification time is the
+# agent's last activity: the newer of its live-child marker (agent-tracker.sh writes it at every
+# SubagentStart, a resume included) and its counter (rewritten on every tool call); the marker alone
+# before the first call. A resumed agent has a fresh marker and an old counter until its next call.
+# A file dated ahead of now says nothing about when the agent last acted, so the other file decides;
+# with no other file, or both ahead, the newer one stays.
+agent_activity=""
+set_agent_activity() {
+  local newer="${1}" older="${2}"
+  agent_activity="${1}"
+  [[ -f "${2}" ]] || return 0
+  if [[ ! "${1}" -nt "${2}" ]]; then
+    newer="${2}"
+    older="${1}"
+  fi
+  agent_activity="${newer}"
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the keep-the-newer branch
+  if is_ahead_of_now "${newer}" && ! is_ahead_of_now "${older}"; then
+    agent_activity="${older}"
+  fi
+  return 0
+}
+
+# is_ahead_of_now <file> — the file's modification time lies after this moment, by the clock that stamps
+# the counters: it is newer than a reference written beside them just before the comparison (a byte is
+# written, so the reference's time is this moment whether or not it existed). Asked twice, so a file
+# written between the first reference and its comparison does not read as ahead. An unwritable store →
+# not ahead.
+is_ahead_of_now() {
+  local ref="${budget_dir}/.stall-now" pass
+  for pass in 1 2; do
+    printf '%s\n' "${pass}" >"${ref}" 2>/dev/null || return 1
+    [[ "${1}" -nt "${ref}" ]] || return 1
+  done
+  return 0
 }
 
 # get_idle_files <dir> — files directly in <dir> last written between STALL_IDLE_MIN and LIVE_CHILD_TTL_MIN ago

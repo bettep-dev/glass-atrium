@@ -403,8 +403,6 @@ from daemon_cycle_parts.park_reasons import (  # noqa: E402 — hooks dir pinned
     REVERTED_SNOOZE_REASON,
     APPLY_CAP_REASON_TEMPLATE,
     PAIR_FAIL_EVAL as PAIR_FAIL_EVAL,
-    NO_METRIC_KEY_EVAL,
-    NO_METRIC_KEY_REASON,
 )
 from daemon_cycle_parts.removal_evidence import (  # noqa: E402 — hooks dir pinned above
     _warn_removal_refusal,
@@ -606,6 +604,8 @@ from daemon_cycle_parts.candidate_status import (  # noqa: E402 — hooks and sc
 )
 from daemon_cycle_parts.gate_events import (  # noqa: E402 — hooks and scripts dirs pinned above
     _warn_pattern_skip,
+    _send_keyless_skip,
+    _send_keyless_skip_count,
     _warn_floor_fail_skip,
     _send_power_verdict,
 )
@@ -1260,8 +1260,10 @@ def read_user_pending_patterns(
         - roster-mismatch rows — agent is not an agents/*.md stem: stderr WARN
           + loop-event emit, never a silent drop (Precondition Loud-Fail); the
           row moves to 'dormant' (_put_roster_dormant)
-        - keyless rows — no primary metric key, so not eligible: stderr WARN +
-          loop-event emit, never a silent drop
+        - keyless rows — no primary metric key, so not eligible: a loop-event
+          emit per row, never a silent drop. A discovery family's row is keyless
+          by design and is counted into one INFO line; any other keyless row
+          keeps its own stderr WARN
 
     live: False in a no-write cycle — a roster-mismatch row's move is logged only.
 
@@ -1283,6 +1285,7 @@ def read_user_pending_patterns(
     event_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00.000Z")
 
     patterns: list[Pattern] = []
+    design_skip_agents: list[str] = []
     for row in rows:
         agent = row["agent"]
         # Skip cross-cutting "전체"/ALL — not actionable per agent file.
@@ -1309,13 +1312,8 @@ def read_user_pending_patterns(
         # After the roster check, so a roster-absent row still reports
         # roster-mismatch whether or not it carries a key.
         if not row.get("metric_key"):
-            _warn_pattern_skip(
-                agent,
-                signature,
-                event_ts,
-                eval_result=NO_METRIC_KEY_EVAL,
-                reason=NO_METRIC_KEY_REASON,
-            )
+            if _send_keyless_skip(agent, signature, event_ts):
+                design_skip_agents.append(agent)
             continue
         discovered = row["discovered_date"]
         patterns.append(
@@ -1332,6 +1330,7 @@ def read_user_pending_patterns(
             )
         )
 
+    _send_keyless_skip_count(design_skip_agents)
     patterns.sort(key=lambda p: p.freq_int, reverse=True)
     return patterns[:limit]
 

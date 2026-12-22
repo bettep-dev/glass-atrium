@@ -5,13 +5,13 @@ pre-verify per-call budget ceiling, the background-worker model id, and the
 per-role tier knobs (effort level + output-token cap) of the worker and
 pre-verify calls. The
 "worker" is the model the unattended loops run their own LLM calls on — the
-autoagent patch generator and the wiki compile/dedup calls. It is named for that
+autoagent patch generator and the wiki duplicate-check calls. It is named for that
 ROLE, never for a model tier: the previous `haiku_*` vocabulary named a model
 the loop no longer uses. Backs the values that were previously duplicated as
 in-code literals in:
 
   - autoagent/daemon_cycle.py   (WORKER_MAX_BUDGET_USD / PRE_VERIFY_MAX_BUDGET_USD / WORKER_MODEL)
-  - scripts/wiki_daemon_cycle.py (WORKER_MAX_BUDGET_USD / WORKER_MODEL)
+  - scripts/wiki_dedup.py        (WORKER_MAX_BUDGET_USD / WORKER_MODEL)
 
 WHY a loader (not a bare json.load at each site):
   - one parse + one fallback policy → identical behavior across both packages,

@@ -330,6 +330,32 @@ def can_read_files(cfg, agent):
 # --- selection ---------------------------------------------------------------
 
 
+NO_ENTRY_FAULT = "no registry entry for agent"
+
+
+def get_spawn_agent(cfg, agent, envelope_text):
+    """(agent to plan for, why its registered type is unknown) for a start envelope.
+
+    A registered agent started as a named teammate carries the teammate's name as its agent type.
+    spawn_type.py is the one derivation of the registered type; it names one only when the
+    registry lists it, and every start hook of a spawn gets the same answer. An unresolved spawn
+    is planned under its envelope name, as before, and the reason joins its NOMEMBERSHIP row.
+    """
+    try:
+        # -I drops the script dir from sys.path → the owner is loaded from it explicitly
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import spawn_type
+    except ImportError as exc:
+        return agent, "spawn_type.py did not load: %s" % exc
+    _, agent_id, session_id, transcript_path = spawn_type.get_envelope_values(envelope_text)
+    found = spawn_type.bind_at_start(agent, agent_id, session_id, transcript_path, cfg.registry)
+    if found.source == "envelope":
+        return agent, ""
+    if found.agent_type:
+        return found.agent_type, ""
+    return agent, found.reason
+
+
 def get_membership(cfg, agent):
     """Ordered scoped/ member paths plus conditional pointers, from the registry.
 
@@ -344,7 +370,7 @@ def get_membership(cfg, agent):
 
     entry = (data.get("agents") or {}).get(agent)
     if not isinstance(entry, dict):
-        return [], [], "no registry entry for agent"
+        return [], [], NO_ENTRY_FAULT
     rules = entry.get("rules")
     if not isinstance(rules, dict) or not rules:
         return [], [], "registry entry carries no rules block"
@@ -1016,6 +1042,7 @@ def main(argv):
     parser.add_argument("--audit", action="store_true")
     parser.add_argument("--mode", default="")
     parser.add_argument("--print-mode", action="store_true")
+    parser.add_argument("--spawn-envelope", action="store_true")
     args = parser.parse_args(argv)
 
     if args.print_events:
@@ -1053,7 +1080,17 @@ def main(argv):
             warn(cfg, EVENT_SEAMFAULT, args.agent, "agent type is not a one-line name; nothing delivered")
         return 0
 
+    type_fault = ""
+    if args.spawn_envelope:
+        args.agent, type_fault = get_spawn_agent(cfg, args.agent, sys.stdin.read())
+
     parts, warnings, total = get_plan(cfg, args.agent)
+    if type_fault:
+        unresolved = "%s; registered type unresolved (%s)" % (NO_ENTRY_FAULT, type_fault)
+        warnings = [
+            (event, detail.replace(NO_ENTRY_FAULT, unresolved, 1) if event == EVENT_NOMEMBERSHIP else detail)
+            for event, detail in warnings
+        ]
     if cfg.mode_fault:
         warnings.insert(0, (EVENT_BADMODE, cfg.mode_fault))
 

@@ -1,7 +1,7 @@
 """The daemon's text-only `claude -p` calls run tool-less, env-allowlisted, in an empty cwd.
 
 Covers hooks/claude_call_sandbox.py and its three daemon call sites: the
-autoagent worker call, the autoagent pre-verify call and the wiki daemon worker
+autoagent worker call, the autoagent pre-verify call and the wiki duplicate-check
 call. A recording stub stands in for the CLI and dumps its argv, cwd, the cwd's
 contents and selected env vars.
 
@@ -134,19 +134,13 @@ class SandboxCallTest(unittest.TestCase):
             dc.run_pre_verify(patch, pattern, claude_bin=self.stub)
         self._assert_sandboxed()
 
-    def test_the_wiki_daemon_worker_call_is_sandboxed(self) -> None:
-        import wiki_daemon_cycle as wd
+    def test_the_wiki_duplicate_check_call_is_sandboxed(self) -> None:
+        import wiki_dedup as wd
 
-        raw_file = self.tmp / "raw.md"
-        raw_file.write_text("raw body\n", encoding="utf-8")
-        raw = mock.MagicMock()
-        raw.abs_path = raw_file
-        raw.rel_path = "raw.md"
-        raw.slug = "raw"
-        raw.size_bytes = 9
-        raw.mtime = "2026-12-12T00:00:00Z"
         with redirect_stderr(io.StringIO()):
-            wd.propose_compilation(raw, claude_bin=self.stub, timeout_sec=30)
+            wd._call_haiku_dedup(
+                "note-a", "body a\n", "note-b", "body b\n", claude_bin=self.stub
+            )
         self._assert_sandboxed()
 
 
