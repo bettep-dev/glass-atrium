@@ -226,6 +226,7 @@ scope_path_is_test_sibling() {
 #      Every other memory file (`MEMORY.md`, a deeper path) stays outside the set.
 #   2. a file under a system temp root (list below), unless the path
 #        - lies under $HOME, $GA_DATA_ROOT or $GA_ROOT (a sandbox may put those under a temp root),
+#          whichever spelling of the temp root (_scope_set_short_spelling) each side uses,
 #        - has a component that opens with a dot (`.claude/`, `.git/`, a dotfile),
 #        - is, or passes through, a symbolic link below the temp root, or
 #        - lies inside a git working tree (an ancestor below the temp root holds `.git`).
@@ -245,7 +246,7 @@ readonly _SCOPE_HANDOFF_TEMP_ROOTS='/tmp
 /private/var/folders'
 readonly _SCOPE_HANDOFF_CHECKPOINT_RE='/\.claude(-[A-Za-z0-9][A-Za-z0-9._-]*)?/projects/[^/]+/memory/progress-[^/]+\.md$'
 scope_path_is_handoff_file() {
-  local path="${1:-}" home="${HOME:-}" root guard dir depth=0
+  local path="${1:-}" home="${HOME:-}" short root guard dir depth=0
   # shellcheck disable=SC2088  # a literal leading ~/ is detected here and expanded by hand
   [[ "${path}" == '~/'* && -n "${home}" ]] && path="${home}/${path#\~/}"
   case "${path}/" in
@@ -254,12 +255,15 @@ scope_path_is_handoff_file() {
     *) return 1 ;;
   esac
   [[ -L "${path}" ]] && return 1
+  _scope_set_short_spelling short "${path}"
+  _scope_set_short_spelling home "${home}"
   # RHS unquoted past the literal home prefix — a quoted regex would be matched literally.
-  if [[ -n "${home}" && "${path}" =~ ^"${home%/}"${_SCOPE_HANDOFF_CHECKPOINT_RE} ]]; then
+  if [[ -n "${home}" && "${short}" =~ ^"${home%/}"${_SCOPE_HANDOFF_CHECKPOINT_RE} ]]; then
     return 0
   fi
   for guard in "${home}" "${GA_DATA_ROOT:-}" "${GA_ROOT:-}"; do
-    [[ -n "${guard}" && "${path}/" == "${guard%/}/"* ]] && return 1
+    _scope_set_short_spelling guard "${guard}"
+    [[ -n "${guard}" && "${short}/" == "${guard%/}/"* ]] && return 1
   done
   while IFS= read -r root; do
     [[ "${path}" == "${root}/"* ]] || continue
@@ -275,6 +279,15 @@ scope_path_is_handoff_file() {
     return 0
   done <<<"${_SCOPE_HANDOFF_TEMP_ROOTS}"
   return 1
+}
+
+# macOS links /tmp and /var into /private → one file, two spellings; the short one is the compared form.
+# Args: $1=name of the variable to set  $2=path (may be empty).
+_scope_set_short_spelling() {
+  case "${2}/" in
+    /private/tmp/* | /private/var/*) printf -v "${1}" '%s' "${2#/private}" ;;
+    *) printf -v "${1}" '%s' "${2}" ;;
+  esac
 }
 
 # Standing-rule vocabulary — CLOSED on purpose. The exemption below reads the agent's own

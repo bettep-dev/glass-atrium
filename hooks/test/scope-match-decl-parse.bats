@@ -199,12 +199,13 @@ hooks/x.sh' \
 # A closed location set: a progress checkpoint in a profile's project memory dir, or a file under a
 # system temp root. Everything a write could do harm in stays outside it, wherever HOME sits.
 
-# $1=want (exempt|flagged), $2=path, $3=home and $4=data root the path is judged under (default: a
-# fixture pair outside every temp root).
+# $1=want (exempt|flagged), $2=path, $3=home, $4=data root and $5=install root the path is judged under
+# (default: a fixture home outside every temp root that holds the other two).
 assert_handoff() {
   local got='flagged' home="${3:-/home/fixture}"
   # shellcheck disable=SC2310  # the predicate's status is the answer
-  if HOME="${home}" GA_DATA_ROOT="${4:-${home}/.glass-atrium}" scope_path_is_handoff_file "${2}"; then
+  if HOME="${home}" GA_DATA_ROOT="${4:-${home}/.glass-atrium}" GA_ROOT="${5:-${home}/.glass-atrium}" \
+    scope_path_is_handoff_file "${2}"; then
     got='exempt'
   fi
   [[ "${got}" == "${1}" ]] || {
@@ -252,6 +253,27 @@ assert_handoff() {
   assert_handoff flagged '/tmp/sandbox/home/notes.md' '/tmp/sandbox/home' '/tmp/sandbox/data' \
     && assert_handoff flagged '/tmp/sandbox/data/logs/x.log' '/tmp/sandbox/home' '/tmp/sandbox/data' \
     && assert_handoff exempt '/tmp/sandbox/notes.md' '/tmp/sandbox/home' '/tmp/sandbox/data'
+}
+
+@test "hand-off files: a sandbox root protects its files in either spelling of a macOS temp root" {
+  local row name want path home data install
+  for row in \
+    'home short, path long|flagged|/private/tmp/sb/home/notes.md|/tmp/sb/home||' \
+    'home long, path short|flagged|/tmp/sb/home/notes.md|/private/tmp/sb/home||' \
+    'data root short, path long|flagged|/private/var/folders/ab/sb/data/x.log||/var/folders/ab/sb/data|' \
+    'data root long, path short|flagged|/var/folders/ab/sb/data/x.log||/private/var/folders/ab/sb/data|' \
+    'install root short, path long|flagged|/private/var/tmp/sb/install/x.sh|||/var/tmp/sb/install' \
+    'install root long, path short|flagged|/var/tmp/sb/install/x.sh|||/private/var/tmp/sb/install' \
+    'beside the roots, path long|exempt|/private/tmp/sb/notes.md|/tmp/sb/home|/tmp/sb/data|/tmp/sb/install' \
+    'beside the roots, path short|exempt|/tmp/sb/notes.md|/private/tmp/sb/home|/private/tmp/sb/data|/private/tmp/sb/install' \
+    'checkpoint, home short|exempt|/private/tmp/sb/home/.claude/projects/-p/memory/progress-a.md|/tmp/sb/home||' \
+    'checkpoint, home long|exempt|/tmp/sb/home/.claude/projects/-p/memory/progress-a.md|/private/tmp/sb/home||'; do
+    IFS='|' read -r name want path home data install <<<"${row}"
+    assert_handoff "${want}" "${path}" "${home}" "${data}" "${install}" || {
+      echo "${name}" >&2
+      return 1
+    }
+  done
 }
 
 @test "hand-off files: a file inside a git working tree or behind a link under a temp root stays flagged" {
