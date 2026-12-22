@@ -276,6 +276,15 @@ assert_handoff() {
   done
 }
 
+@test "hand-off files: a temp-root path is exempt only as deep as the walk judges its folders" {
+  local deepest='/tmp' i
+  for ((i = 1; i <= 32; i++)); do
+    deepest="${deepest}/d${i}"
+  done
+  assert_handoff exempt "${deepest}/notes.md" \
+    && assert_handoff flagged "${deepest}/d33/notes.md"
+}
+
 @test "hand-off files: a file inside a git working tree or behind a link under a temp root stays flagged" {
   local base="${BATS_TEST_TMPDIR}/handoff"
   case "${base}" in
