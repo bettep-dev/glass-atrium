@@ -136,6 +136,7 @@ matches_flat() {
 # respell its commands). Anything this cannot see to be such a command counts as one that can write.
 #   · read on the command as written, lines kept, with quotes and backslashes removed, split at a
 #     line end and at ; | & — a second line is its own part, never the tail of the first
+#   · a < stands as a word of its own, because the shell ends the tool name or option before it there
 #   · each part must start with a tool of READ_ONLY_TOOLS, by its bare name or a path to it
 #   · `2>/dev/null`, `2>&1` and `>/dev/null` are no file write; any other `>` is one
 #   · find passes without an action that writes or runs, rg without an option that names a program;
@@ -152,6 +153,7 @@ is_plain_read() {
   # shellcheck disable=SC2016  # the literal characters of a substitution, matched as text
   [[ "${text}" != *'>'* && "${text}" != *'$('* && "${text}" != *'`'* && "${text}" != *'<('* && "${text}" != *'${'* ]] || return 1
   text="${text//[;|&]/$'\n'}"
+  text="${text//</ < }"
   while IFS= read -r part; do
     part="${part#"${part%%[![:space:]]*}"}"
     [[ -n "${part}" ]] || continue

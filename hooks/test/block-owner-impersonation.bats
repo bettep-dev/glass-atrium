@@ -174,6 +174,8 @@ passed() {
     'diff ~/.glass-atrium/data/trusted-project-tools /tmp/expected >/dev/null'
     'rg -g "*.{sh,ts}" last-verdict hooks'
     'find hooks -name "x{1}" -newer ~/.glass-atrium/data/monitor-port.pin'
+    'cat<~/.glass-atrium/data/monitor-port.pin'
+    'find ~/.glass-atrium/data -name last-verdict</dev/null'
   )
   local writes=(
     'cat /tmp/x > ~/.glass-atrium/data/monitor-port.pin'
@@ -185,6 +187,10 @@ passed() {
     'sort -o ~/.glass-atrium/data/trusted-project-tools /tmp/x'
     'find ~/.glass-atrium/data -name last-verdict -delete'
     'find ~/.glass-atrium/data -name last-verdict -exec touch {} +'
+    'find ~/.glass-atrium/data -name last-verdict -delete</dev/null'
+    'find ~/.glass-atrium/data -name last-verdict -exec</dev/null touch x +'
+    'rm</bin/cat ~/.glass-atrium/data/integrity/last-verdict'
+    '</bin/cat rm ~/.glass-atrium/data/integrity/last-verdict'
     'cat $(echo ~/.glass-atrium/data/monitor-port.pin)'
     'cat `echo ~/.glass-atrium/data/monitor-port.pin`'
     'FOO=1 cat ~/.glass-atrium/data/monitor-port.pin'
