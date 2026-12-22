@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 
 import { QueueRequestError } from "./errors.js";
-import { TARGET_LIMIT, type TargetDeps, getDisplayText, getShownTarget, hasShownTarget } from "./prompt-target.js";
+import { type TargetDeps, getDisplayText, getShownTarget, hasShownTarget } from "./prompt-target.js";
 
 /**
  * - AGENT_CALLS: newest calls one report lists · SESSION_AGENTS / MACHINE_AGENTS: reports held at once
@@ -18,7 +18,6 @@ export const PROMPT_LIMIT = {
   MACHINE_AGENTS: 64,
   KEPT_MS: 24 * 60 * 60_000,
   NAME_LENGTH: 200,
-  ...TARGET_LIMIT,
 } as const;
 
 /** The waiting agent inside a session; `type` is free text (a subagent's type, or a teammate's own name). */

@@ -12,6 +12,7 @@ import "dotenv/config";
 import { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { PROMPT_LIMIT } from "../src/server/queue/permission-prompts.js";
+import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
 import { RELAY_TEXT_MAX, registerBodySchema } from "../src/server/queue/schemas.js";
 
 /** Thrown last inside a case's transaction → the transaction rolls back and nothing persists. */
@@ -462,7 +463,7 @@ describe("monitor.queue_items permission prompt", () => {
     promptCalls: [{ tool: "Bash", target: "npm test", isWithheld: false, reportedAt: SENT_AT.toISOString() }],
   });
   const buildCalls = (count: number): Prisma.InputJsonArray =>
-    Array.from({ length: count }, () => ({ tool: "WebFetch", target: "h".repeat(PROMPT_LIMIT.SHOWN_LENGTH), isWithheld: false, reportedAt: SENT_AT.toISOString() }));
+    Array.from({ length: count }, () => ({ tool: "WebFetch", target: "h".repeat(TARGET_LIMIT.SHOWN_LENGTH), isWithheld: false, reportedAt: SENT_AT.toISOString() }));
   // Raw SQL change → the prompt CHECK reaches Postgres, not the typed client's own checks.
   const rows: readonly { name: string; item?: Partial<Prisma.QueueItemUncheckedCreateInput>; change?: Prisma.Sql; error?: RegExp }[] = [
     { name: "accepts an open main-session prompt" },

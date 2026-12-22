@@ -8,6 +8,7 @@ import { inspect } from "node:util";
 import { logger } from "../src/server/logger.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { PROMPT_LIMIT, PermissionPromptRepository, type PromptReportInput } from "../src/server/queue/permission-prompts.js";
+import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const SESSION = { first: "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13", second: "1b7d9e02-3c64-4f18-9d25-6a8e0c4f7b31" };
@@ -237,8 +238,8 @@ describe("what a call shows of its target", () => {
 
   test("a long target is cut to its shown length after the whole of it was scanned", async () => {
     const { store } = createStore();
-    await store.open(buildInput({ target: "😀".repeat(PROMPT_LIMIT.SHOWN_LENGTH + 1) }), DEPS);
-    assert.equal((await getOnlyCall(store)).target, `${"😀".repeat(PROMPT_LIMIT.SHOWN_LENGTH - 1)}…`);
+    await store.open(buildInput({ target: "😀".repeat(TARGET_LIMIT.SHOWN_LENGTH + 1) }), DEPS);
+    assert.equal((await getOnlyCall(store)).target, `${"😀".repeat(TARGET_LIMIT.SHOWN_LENGTH - 1)}…`);
   });
 
   const nameOnly = [
@@ -257,7 +258,7 @@ describe("what a call shows of its target", () => {
   }
 
   // "가" is three bytes of UTF-8 → the limit counts bytes, not characters
-  const longest = `${"가".repeat(Math.floor(PROMPT_LIMIT.SCANNED_BYTES / 3))}${"x".repeat(PROMPT_LIMIT.SCANNED_BYTES % 3)}`;
+  const longest = `${"가".repeat(Math.floor(TARGET_LIMIT.SCANNED_BYTES / 3))}${"x".repeat(TARGET_LIMIT.SCANNED_BYTES % 3)}`;
   const withheld = [
     { name: "a command reported without its text", target: undefined, isWithheld: true },
     { name: "a harmless command one byte too long to scan", target: `${longest}x`, isWithheld: true },
@@ -274,7 +275,7 @@ describe("what a call shows of its target", () => {
 });
 
 describe("a credential in a call's target", () => {
-  const padding = "x".repeat(PROMPT_LIMIT.SHOWN_LENGTH);
+  const padding = "x".repeat(TARGET_LIMIT.SHOWN_LENGTH);
   const rows: Array<{ name: string; tool?: string; target: string; deps?: Partial<typeof DEPS> }> = [
     { name: "in a command", target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` },
     { name: "past the shown length", target: `echo ${padding} ${CREDENTIAL}` },

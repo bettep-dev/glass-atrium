@@ -15,6 +15,7 @@ import pino from "pino";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { PROMPT_LIMIT, type PromptReport, permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
@@ -194,7 +195,7 @@ describe("refusals leave the store as it was", () => {
 describe("text the monitor withholds", () => {
   test("a target too long to scan and a tool name past its cap still report the prompt: the one withheld, the other shortened", async () => {
     const sessionId = createSessionId();
-    await post(OPENED, buildOpened(sessionId, { target: "x".repeat(PROMPT_LIMIT.SCANNED_BYTES + 1) }));
+    await post(OPENED, buildOpened(sessionId, { target: "x".repeat(TARGET_LIMIT.SCANNED_BYTES + 1) }));
     await post(OPENED, buildOpened(sessionId, { tool: "t".repeat(PROMPT_LIMIT.NAME_LENGTH + 1) }));
     const calls = findReports(sessionId)[0]?.calls.map((call) => [call.tool.length, call.target, call.isWithheld]);
     assert.deepEqual(calls, [["Bash".length, null, true], [PROMPT_LIMIT.NAME_LENGTH, null, false]]);
