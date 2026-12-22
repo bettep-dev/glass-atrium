@@ -3,42 +3,68 @@
     {
       "name": "compact call of the main session",
       "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
-      "sha256": "cbed895fffa8942a62c85e6b1b7ed2331f620f8eb4d54d73470fd93ac26e2625"
+      "sha256": "cbed895fffa8942a62c85e6b1b7ed2331f620f8eb4d54d73470fd93ac26e2625",
+      "repeat": "none"
     },
     {
       "name": "newline after the last brace is part of the bytes",
       "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0K",
-      "sha256": "8647041105e3d2f193f64b59f474b0392725ed7bdddab94c1934c55e30044257"
+      "sha256": "8647041105e3d2f193f64b59f474b0392725ed7bdddab94c1934c55e30044257",
+      "repeat": "none"
     },
     {
       "name": "spaces, tabs and CR LF between the fields",
       "base64": "ew0KCSJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiAsICAiY3dkIjoiL3Nydi9zaG9wIiwNCgkiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLA0KCSJ0b29sX25hbWUiIDogIkJhc2giLA0KCSJ0b29sX2lucHV0IiA6IHsgImNvbW1hbmQiIDogIm5wbSAgdGVzdCIgfQ0KfQ==",
-      "sha256": "1cb69cc56f2f64e6ebdc8f91c2697f1284ef539821a343a8b0289d829b8250b5"
+      "sha256": "1cb69cc56f2f64e6ebdc8f91c2697f1284ef539821a343a8b0289d829b8250b5",
+      "repeat": "none"
     },
     {
       "name": "escaped spellings of plain characters",
       "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoiZWNobyBjYWZcdTAwZTkgXHUwMDNjXC90bXBcL2luIFx1MDA2MSJ9fQ==",
-      "sha256": "4d0a3027b6fb00d5b75173693885e2666aa59679bb51f9bf90c7794280df3dfd"
+      "sha256": "4d0a3027b6fb00d5b75173693885e2666aa59679bb51f9bf90c7794280df3dfd",
+      "repeat": "none"
     },
     {
       "name": "numbers a parser rounds or shortens",
       "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QiLCJ0aW1lb3V0IjoxLjIwZTUsInJlZiI6MTIzNDU2Nzg5MDEyMzQ1Njc4OTAsInJhdGlvIjoxLjB9fQ==",
-      "sha256": "51696fae6a324a24a542e52c3917177b9f82b66f73174c4df5f573d0bfa3bdc5"
+      "sha256": "51696fae6a324a24a542e52c3917177b9f82b66f73174c4df5f573d0bfa3bdc5",
+      "repeat": "none"
     },
     {
       "name": "composed, decomposed, invisible and line-separator characters with an escaped slash",
       "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiYWdlbnRfaWQiOiJhN2MzZTlmMWQyYjRjNmU4IiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJXcml0ZSIsInRvb2xfaW5wdXQiOnsiZmlsZV9wYXRoIjoiXC9zcnZcL3Nob3BcL2EudHh0IiwiY29udGVudCI6ImNhZsOpIGNhZmXMgSDshKTsoJUg4oCL4oCuIOKAqCDwn5SSIn19",
-      "sha256": "0b6d96f8e2a7a3f83bed7791792df5668f60a5a92af8a7eba98ce672ea9623a9"
+      "sha256": "0b6d96f8e2a7a3f83bed7791792df5668f60a5a92af8a7eba98ce672ea9623a9",
+      "repeat": "none"
     },
     {
       "name": "a lone surrogate written as an upper-case escape",
       "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoiZWNobyBcdUQ4M0QifX0=",
-      "sha256": "ba5cfc33fa107362ccd3359229956dd215b73e9f074344b3012552ae2dbfa9f0"
+      "sha256": "ba5cfc33fa107362ccd3359229956dd215b73e9f074344b3012552ae2dbfa9f0",
+      "repeat": "none"
     },
     {
       "name": "a field given twice",
       "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QiLCJjb21tYW5kIjoibnBtIHJ1biBidWlsZCJ9fQ==",
-      "sha256": "74780420d7a6d75eca4ae2b3d36db9b6b1e13170e52904dc0b6c08b9515aed40"
+      "sha256": "74780420d7a6d75eca4ae2b3d36db9b6b1e13170e52904dc0b6c08b9515aed40",
+      "repeat": "tool_input"
+    },
+    {
+      "name": "a field of an object in a list given twice",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJNdWx0aUVkaXQiLCJ0b29sX2lucHV0Ijp7ImZpbGVfcGF0aCI6Ii9zcnYvc2hvcC9hLnR4dCIsImVkaXRzIjpbeyJvbGRfc3RyaW5nIjoiYSIsIm5ld19zdHJpbmciOiJiIn0seyJvbGRfc3RyaW5nIjoiYyIsIm5ld19zdHJpbmciOiJkIiwibmV3X3N0cmluZyI6ImUifV19fQ==",
+      "sha256": "bb0536a9a501031f078abb8d7f2712e8bde8a02e1ff75fbebc861a6ac58bd765",
+      "repeat": "tool_input"
+    },
+    {
+      "name": "a field given twice, once in an escaped spelling",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QiLCJcdTAwNjNvbW1hbmQiOiJucG0gcnVuIGJ1aWxkIn19",
+      "sha256": "c91e1cb7a8ade1fa4472690526a30251555ba8f630afc7cdd04521f211828ca6",
+      "repeat": "tool_input"
+    },
+    {
+      "name": "a field of the message itself given twice",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiYWdlbnRfaWQiOiJhN2MzZTlmMWQyYjRjNmU4IiwiYWdlbnRfaWQiOiJiOGQ0ZmEwMmUzYzVkN2Y5IiwiY3dkIjoiL3Nydi9zaG9wIiwiaG9va19ldmVudF9uYW1lIjoiUGVybWlzc2lvblJlcXVlc3QiLCJ0b29sX25hbWUiOiJCYXNoIiwidG9vbF9pbnB1dCI6eyJjb21tYW5kIjoibnBtIHRlc3QifX0=",
+      "sha256": "96ee8e9926e6f7bb0548b6c9e9e38e0341b3ddfded6069793dd2e4faa8e822a0",
+      "repeat": "message"
     }
   ]
 }
