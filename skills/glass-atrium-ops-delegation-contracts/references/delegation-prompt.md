@@ -51,8 +51,8 @@
 
 ## Sec-guard input
 
-- **Hand glass-atrium-sec-guard the code it judges**: every sec-guard brief carries the code under judgment, extracted into one file named by path or inline in the brief — never an instruction to locate it.
-  - Why: sec-guard holds no shell and three turns (`maxTurns: 3`), so a search spends the turns its verdict needs.
+- **Hand glass-atrium-sec-guard the code it judges**: every sec-guard brief carries the code under judgment and the code it calls, extracted into one file named by path or inline in the brief — never an instruction to locate it.
+  - Why: sec-guard holds no shell and five turns (`maxTurns: 5`) — the last is its return call and its search of the related code fits in one — so code left for it to locate spends the turns its verdict needs.
 - Extract only what the verdict covers: the changed function or hunk, plus the code it calls on the path under judgment.
 - The extract comes inline from a Read, or from a file the change's DEV spawn wrote — the orchestrator writes no scratch file (`skills/glass-atrium-ops-orchestrator-role.md` → `## Orchestrator Identity`).
 - A target too large for one extract is no sec-guard target: route it per `skills/glass-atrium-ops-orchestrator.md` → `#### Audit/Scan Routing Discipline (delegation-size, security lens) [ORCHESTRATOR]`.
