@@ -7,7 +7,7 @@ import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { constants, readFileSync } from "node:fs";
-import { chmod, copyFile, link, mkdir, mkdtemp, open, readFile, readdir, rename, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, open, readFile, readdir, rename, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -136,7 +136,7 @@ describe("what stands at the path", () => {
     const source = await createSource();
     for (const target of [...getJudgedPaths(source), path.join(source.halves, "switch")]) {
       await rename(target, `${target}.real`);
-      await symlink(`${target}.real`, target);
+      await setLink(target);
       assert.equal(await getAnswer(source), OFF, `a link at ${path.basename(target)}`);
       await unlink(target);
       await rename(`${target}.real`, target);
@@ -222,6 +222,22 @@ async function createSource(settings = "host-check", half = "own"): Promise<Answ
     await setCopy(path.join(EXAMPLES, "halves", half, name), path.join(halves, name), 0o600);
   }
   return { uid: { system: ACCOUNT, account: ACCOUNT }, folders: [top, folder], file, halves };
+}
+
+/**
+ * A link at `target` to `<target>.real` that differs from a real file in the listing's type letter alone: no access for
+ * others, and a target text as long as the file, since a link's listed size is the length of that text.
+ */
+async function setLink(target: string): Promise<void> {
+  const real = await stat(`${target}.real`);
+  const name = `${path.basename(target)}.real`;
+  const mask = process.umask(0o077);
+  try {
+    await symlink(`.${name.padStart((real.isFile() ? real.size : 64) - 1, "/")}`, target);
+  } finally {
+    process.umask(mask);
+  }
+  assert.equal((await stat(target)).ino, real.ino, "the link leads to the real one");
 }
 
 async function setCopy(from: string, to: string, mode: number): Promise<void> {
