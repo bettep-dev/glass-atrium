@@ -377,7 +377,7 @@ utc_days_ago() {
 }
 
 @test "an open A/A in the newest cycle report is one ok row with its window, days, earliest finish and last restart" {
-  local open='{"state":"open","reason":null,"start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days_needed":28,"days_basis":"spawn-counts","earliest_finish":"2026-11-02T04:30:00+00:00","days_left":26,"restart_reason":"fingerprint-changed","restarted_on":"2026-10-05","is_restarted_this_cycle":false}'
+  local open='{"state":"open","reason":null,"start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days":{"needed":28,"basis":"spawn-counts","left":26},"earliest_finish":"2026-11-02T04:30:00+00:00","restart_reason":"fingerprint-changed","restarted_on":"2026-10-05","is_restarted_this_cycle":false}'
   # an older report says otherwise: only the newest one is read
   cycle_report 2026-10-06 "$(report_with_aa_state '{"state":"failed","reason":null,"start_id":2}')"
   cycle_report 2026-10-07 "$(report_with_aa_state "${open}")"
@@ -388,12 +388,13 @@ utc_days_ago() {
 }
 
 @test "a closed or failed A/A warns, names what closed it and the command that opens the next one, and counts under canary-trial" {
-  local row state reason label
+  local row state reason label body
   for row in "closed|\"result void\"|closed without a pass at the cycle of 2026-10-07 (result void)" \
     "failed|null|failed at the cycle of 2026-10-07"; do
     IFS='|' read -r state reason label <<<"${row}"
-    cycle_report 2026-10-07 \
-      "$(report_with_aa_state "{\"state\":\"${state}\",\"reason\":${reason},\"start_id\":3}")"
+    # bash 3.2 brace-expands this literal inside "$( )" → built before the call
+    body="{\"state\":\"${state}\",\"reason\":${reason},\"start_id\":3}"
+    cycle_report 2026-10-07 "$(report_with_aa_state "${body}")"
     run_doctor_sandbox
     assert_output_has "warn : A/A 3 ${label} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once" || return 1
     assert_canary_term 1 || return 1

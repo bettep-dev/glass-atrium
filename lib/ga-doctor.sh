@@ -1890,7 +1890,7 @@ _doctor_report_aa_state() {
     log "  note : A/A state unread — jq absent"
   elif ! answer="$(_get_command_output jq -r '
       .aa_state | if type != "object" then "absent" else
-        [.state, .reason, .start_id, .window_start, .days_needed, .earliest_finish, .days_left,
+        [.state, .reason, .start_id, .window_start, .days.needed, .earliest_finish, .days.left,
          .restart_reason, .restarted_on]
         | map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f")
       end' -- "${newest}")" || [[ -z "${answer}" ]]; then
