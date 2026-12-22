@@ -1,25 +1,12 @@
 #!/usr/bin/env bats
-# completion-signals-workflow-notice-counts.bats — the completion-signal rules say where a lost
-# workflow agent shows.
+# completion-signals-workflow-notice-counts.bats — a workflow run that lost agents still reads
+# `completed`, so the rule line naming the notice's two counts is what shows the loss; for a lost
+# review or security stage it points to **Missing gate verdict** instead of restating that rule.
 #
-# WHY: a workflow run that lost agents still ends as `completed`. Its notice carries a count of
-# failed agents and a count of agents with an empty result, and no rule named them, so a loss was
-# seen only when the script itself reported it. The rule that stops a gated stage on a missing
-# review or security verdict (**Missing gate verdict**) did not say where to see the loss either.
-#
-# WHAT IS PINNED: one rule line under `#### Completion signals` in the orchestrator skill, by its
-# distinctive tokens only, so wording around them can change:
-#   * it names the workflow notice and both counts;
-#   * it names the run's journal as the place to find the lost agent;
-#   * for a review or security stage it POINTS to **Missing gate verdict** in the role file and
-#     does not restate that rule, and the pointer's target exists.
-#
-# SCOPE: document content only. No hook is invoked and nothing is executed: no hook reads these
-# counts. The field names a notice gives the two counts are not pinned, because the repository
-# does not name them.
+# Not pinned: the field names a notice gives the two counts, which the repository does not name.
 #
 # Run via: bats hooks/test/completion-signals-workflow-notice-counts.bats
-# Requires: bats, awk, grep. No monitor/DB touched.
+# Requires: bats, awk, grep.
 
 REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 SKILL="${REPO_ROOT}/skills/glass-atrium-ops-orchestrator.md"
