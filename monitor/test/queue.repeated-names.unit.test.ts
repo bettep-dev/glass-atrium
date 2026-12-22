@@ -5,19 +5,19 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { type NameRepeat, getNameRepeat } from "../src/server/queue/repeated-names.js";
+import { type NameRepeat, getEventReading, getNameRepeat } from "../src/server/queue/repeated-names.js";
 
 const EXAMPLES: { calls: Array<{ name: string; base64: string; repeat: NameRepeat }> } = JSON.parse(
   readFileSync(new URL("./fixtures/held-call-digests.json", import.meta.url), "utf8"),
 );
 const DEPTH = 100_000;
 
-const getRepeatOf = (text: string): NameRepeat => getNameRepeat(Buffer.from(text));
+const getRepeatOf = (event: Uint8Array | string): NameRepeat => getNameRepeat(getEventReading(Buffer.from(event)));
 
 describe("a shared example", () => {
   for (const example of EXAMPLES.calls) {
     test(`${example.name}: ${example.repeat}`, () => {
-      assert.equal(getNameRepeat(Buffer.from(example.base64, "base64")), example.repeat);
+      assert.equal(getRepeatOf(Buffer.from(example.base64, "base64")), example.repeat);
     });
   }
 });
@@ -78,6 +78,6 @@ describe("a search that fails says the message is ambiguous", () => {
     { name: "a leading byte-order mark", bytes: Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), event]) },
   ];
   for (const row of rows) {
-    test(row.name, () => assert.equal(getNameRepeat(row.bytes), "message"));
+    test(row.name, () => assert.equal(getRepeatOf(row.bytes), "message"));
   }
 });

@@ -17,13 +17,31 @@ interface FoundName {
   readonly isRepeated: boolean;
 }
 
-/** @param bytes - the event as received; names are compared after unescaping, as a parser compares them. Never throws. */
-export function getNameRepeat(bytes: Uint8Array): NameRepeat {
+/** The event as text and as a parser reads that text; made by getEventReading alone → `text` is JSON. */
+export interface EventReading {
+  readonly text: string;
+  readonly value: unknown;
+}
+
+/**
+ * The one strict reading of the host's event: UTF-8 with nothing repaired, a leading byte-order mark kept and so refused, then JSON.
+ * @param bytes - the event as received
+ * @returns null when they are anything else; the parser's error is dropped, as its message quotes the call
+ */
+export function getEventReading(bytes: Uint8Array): EventReading | null {
   try {
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    // Throws on anything but JSON → findNames may rely on the grammar
-    JSON.parse(text);
-    return getRepeatIn(text);
+    return { text, value: JSON.parse(text) };
+  } catch {
+    return null;
+  }
+}
+
+/** Names are compared after unescaping, as a parser compares them. Never throws. */
+export function getNameRepeat(reading: EventReading | null): NameRepeat {
+  if (reading === null) return "message";
+  try {
+    return getRepeatIn(reading.text);
   } catch {
     return "message";
   }
@@ -41,7 +59,7 @@ function getRepeatIn(text: string): NameRepeat {
   return repeat;
 }
 
-/** Every name of every object, in order. A loop, not a recursion → no nesting depth ends the search. */
+/** Every name of every object, in order; relies on the grammar of JSON. A loop, not a recursion → no nesting depth ends the search. */
 function* findNames(text: string): Generator<FoundName> {
   // One entry per open object or list; a list has no names
   const open: Array<Set<string> | null> = [];

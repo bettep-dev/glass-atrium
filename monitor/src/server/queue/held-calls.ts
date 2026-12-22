@@ -12,7 +12,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { insertHeldCallEnd } from "../middleware/audit-log.js";
 import { QueueRequestError } from "./errors.js";
 import type { HeldWait } from "./host-state.js";
-import { getNameRepeat } from "./repeated-names.js";
+import { type EventReading, getEventReading, getNameRepeat } from "./repeated-names.js";
 import { permissionRequestEventSchema } from "./schemas.js";
 
 /**
@@ -108,8 +108,9 @@ export class HeldCallRepository {
     if (getHash(bytes).toString("hex") !== digest) {
       throw new QueueRequestError(400, "held_call_digest_mismatch", "the received call does not hash to the digest sent with it");
     }
-    const agent = getCallAgentOrThrow(bytes);
-    const answers = getAnswersOrThrow(bytes);
+    const reading = getEventReading(bytes);
+    const agent = getEventAgentOrThrow(reading);
+    const answers = getAnswersOrThrow(reading);
     this.deleteLapsed();
     this.deleteAgentCall(agent);
     this.assertCapacity(agent.sessionId, bytes.length);
@@ -230,26 +231,21 @@ function getHash(input: Uint8Array | string): Buffer {
  * @throws QueueRequestError 400 `held_call_malformed`
  */
 export function getCallAgentOrThrow(bytes: Uint8Array): CallAgent {
-  const event = permissionRequestEventSchema.safeParse(getParsed(bytes));
+  return getEventAgentOrThrow(getEventReading(bytes));
+}
+
+function getEventAgentOrThrow(reading: EventReading | null): CallAgent {
+  const event = permissionRequestEventSchema.safeParse(reading?.value);
   if (!event.success) {
     throw new QueueRequestError(400, "held_call_malformed", "the received call is not a permission request of the host in valid UTF-8 JSON");
   }
   return { sessionId: event.data.session_id, agentId: event.data.agent_id ?? null };
 }
 
-function getAnswersOrThrow(bytes: Uint8Array): readonly HeldCallAnswer[] {
-  const repeat = getNameRepeat(bytes);
+function getAnswersOrThrow(reading: EventReading | null): readonly HeldCallAnswer[] {
+  const repeat = getNameRepeat(reading);
   if (repeat === "message") {
     throw new QueueRequestError(422, "held_call_repeated_name", "the received call gives a name twice outside its tool input, or cannot be searched for one");
   }
   return repeat === "none" ? ["deny", "allow"] : ["deny"];
-}
-
-/** The parsed event, or undefined; the parser's error is dropped, as its message quotes the call. */
-function getParsed(bytes: Uint8Array): unknown {
-  try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
-  } catch {
-    return undefined;
-  }
 }
