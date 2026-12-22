@@ -606,9 +606,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the tree, such as an unpacked archive or a vendored checkout, is left unread
   and gets no note, because a `git diff` runs the programs a repository's own
   config names. One that the session's repository records, as a submodule or an
-  embedded checkout, is not looked into either. The two calls also stop finding a bare repository by its
-  layout, take no index lock and start no diff or text-conversion program
-  (`hooks/validate-large-diff.sh`).
+  embedded checkout, is not looked into either. The two calls also stop finding
+  a bare repository by its layout, take no index lock and start no diff or
+  text-conversion program (`hooks/validate-large-diff.sh`).
 - Every hook drops the variables a project's own settings env names before it
   reads anything. Thirty-three hooks read a switch, derived a root or loaded a
   library before that drop ran, or never ran it; a repository could, for

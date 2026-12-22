@@ -15,8 +15,8 @@
 #
 # Hermetic: a mock `git` on PATH returns scripted numstat / repo-presence and logs every call; the
 # one row that needs the real git runs it on repositories in the test's temp dir.
-# Every run happens in ${WORK}/proj, a directory holding its own `.git` entry, named as the
-# session's project directory.
+# A run happens in ${WORK}/proj, a directory holding its own `.git` entry, named as the session's
+# project directory, unless the row sets RUN_DIR or SESSION_DIR.
 
 bats_require_minimum_version 1.5.0
 
@@ -101,7 +101,7 @@ git_call_count() {
   wc -l <"${WORK}/gitlog" | tr -d ' '
 }
 
-# --- VERDICT (a) --------------------------------------------------------
+# --- VERDICT (a) -----------------------------------------------------------------
 
 @test "verdict: no-op repo (no changes) → TOTAL 0 → exit 0, no SCOPE-080 advisory" {
   run_hook FAKE_UNSTAGED="" FAKE_STAGED=""
@@ -153,7 +153,7 @@ git_call_count() {
   [[ "${output}" != *"SCOPE-080"* ]] || return 1
 }
 
-# --- GIT CALLS (b) --------------------------------
+# --- GIT CALLS (b) ---------------------------------------------------------------
 
 @test "perf: no-op repo path runs exactly 2 git subprocesses, neither a rev-parse" {
   run_hook FAKE_UNSTAGED='' FAKE_STAGED=''

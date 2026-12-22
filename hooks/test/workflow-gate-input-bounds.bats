@@ -5,7 +5,7 @@
 # from many of its positions takes the square of its size, and past the host's own hook timeout a
 # hook is ended with nothing said.
 #
-# SAME ANSWERS (a): what each one-pass check accepts and refuses. The tables below go through the
+# ANSWERS (a): what each one-pass check accepts and refuses. The tables below go through the
 # hook, one row per shape.
 # BOUNDED TIME (b): each of the large inputs is evaluated within seconds.
 # THE LIMIT (c): a helper that does run past its limit is ended by its own timer, and the hook says
@@ -76,7 +76,7 @@ assert_evaluated_in_time() {
   }
 }
 
-# --- SAME ANSWERS (a) -------------------------------------------------------------
+# --- ANSWERS (a) ------------------------------------------------------------------
 
 @test "plan reference: each accepted shape is a reference and each look-alike is not" {
   # A DEV workflow whose only entry signal is the row's text: a reference passes the entry check, a
