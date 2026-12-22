@@ -522,6 +522,40 @@ act_with_sudo() {
   assert_answer "no key taken over" "deny 16145 0 off"
 }
 
+# <length of the first id> <length of the last> → a switched-off file of six keys
+set_long_file() {
+  local public index length filler
+  public="$(sed -n 's/^key=active [^ ]* //p' "${EXAMPLES}/keys-active-and-pending.txt")"
+  mkdir -p "${FOLDER}"
+  {
+    printf 'version=1\nport=16145\nlevel=off\n'
+    for index in 1 2 3 4 5 6; do
+      length=1364
+      [[ "${index}" -ne 1 ]] || length="$1"
+      [[ "${index}" -ne 6 ]] || length="$2"
+      printf -v filler '%*s' "$((length - 1))" ''
+      printf 'key=pending %s%s %s\n' "${index}" "${filler// /A}" "${public}"
+    done
+    printf 'end\n'
+  } >"${SETTINGS}"
+}
+
+@test "switching on fills the file up to the size the readers accept, and names that size when it would be larger" {
+  local before
+  set_long_file 1364 436
+  act_ok on on deny || return 1
+  [[ "$(wc -c <"${SETTINGS}")" -eq "${ANSWER_SETTINGS_MAX_BYTES}" ]] || return 1
+  assert_answer "the largest file" "deny 16145 6 off" || return 1
+  : >"${STEPS}"
+  set_long_file 1363 438
+  before="$(cat "${SETTINGS}")"
+  run act on on deny
+  [[ "${status}" -eq 5 && "${output}" == *"${ANSWER_SETTINGS_MAX_BYTES} bytes"* && ! -s "${STEPS}" && "$(cat "${SETTINGS}")" == "${before}" ]] || {
+    echo "one byte more: exit ${status}: ${output}"
+    return 1
+  }
+}
+
 @test "a changed port while on keeps level, keys and host check, under a new value" {
   local old
   set_state host-check own
@@ -642,26 +676,104 @@ final off
 ROWS
 }
 
-@test "a final off the administrator step refuses stays a plain off and says so" {
-  local before
-  set_state deny own
-  before="$(cat "${SETTINGS}")"
-  before_step() { STEP_PRELUDE="exit 1"; }
-  run act no final-off
-  [[ "${status}" -eq 5 && "$(cat "${SETTINGS}")" == "${before}" && "${output}" == *"copy"* ]] || {
-    echo "exit ${status}: ${output}"
-    return 1
-  }
-  assert_answer "half of a final off" "${OFF}"
+# <row> → the system file, still at the level the halves bring back, in a state the readers cannot vouch for
+set_unvouched() {
+  case "$1" in
+    open-file) chmod g+w "${SETTINGS}" ;;
+    closed-folder) chmod 600 "${FOLDER}" ;;
+    folder-elsewhere) mv "${FOLDER}" "${FOLDER}.real" && mkdir "${TOP}/empty" && ln -s empty "${FOLDER}" ;;
+    folder-entry) /bin/chmod +a "everyone allow write" "${FOLDER}" ;;
+    hidden-file) /bin/chmod +a "everyone deny readattr,readsecurity" "${SETTINGS}" ;;
+    *) return 1 ;;
+  esac
 }
 
-@test "a final off with nothing left to lower asks for no password" {
-  act_ok no final-off || return 1
+delete_unvouched() {
+  case "$1" in
+    open-file) chmod g-w "${SETTINGS}" ;;
+    closed-folder) chmod 755 "${FOLDER}" ;;
+    folder-elsewhere) rm -- "${FOLDER}" && rmdir "${TOP}/empty" && mv "${FOLDER}.real" "${FOLDER}" ;;
+    folder-entry) /bin/chmod -N "${FOLDER}" ;;
+    hidden-file) /bin/chmod -N "${SETTINGS}" ;;
+    *) return 1 ;;
+  esac
+}
+
+@test "an off is never called final while a system file nobody can vouch for may still hold the old level" {
+  local copy="${BATS_TEST_TMPDIR}/copy" row states=(open-file folder-elsewhere) act want
+  [[ "${ACCOUNT}" -eq 0 ]] || states+=(closed-folder)
+  [[ "$(/usr/bin/uname -s)" != Darwin ]] || states+=(folder-entry hidden-file)
+  for row in "${states[@]}"; do
+    for act in off final-off; do
+      want=0
+      [[ "${act}" == off ]] || want=4
+      set_state deny own
+      cp -Rp "${HALVES}/." "${copy}"
+      set_unvouched "${row}"
+      run act no "${act}"
+      delete_unvouched "${row}"
+      [[ "${status}" -eq "${want}" && "${output}" == *"not final"*"copy"* && "${output}" != *"off is final"* && ! -s "${STEPS}" ]] || {
+        echo "${row}, ${act}: exit ${status}: ${output}"
+        return 1
+      }
+      assert_answer "${row}, ${act}" "${OFF}" || return 1
+      # what the words warn of
+      cp -p "${copy}/"* "${HALVES}/"
+      assert_answer "${row}, ${act}, repaired and the copy put back" "deny 16145 0 off" || return 1
+    done
+  done
+}
+
+@test "a system file in another letter case is lowered where the disk opens it all the same" {
   set_state deny own
+  mv "${SETTINGS}" "${FOLDER}/Answer-Settings"
+  [[ -e "${SETTINGS}" ]] || skip "letter case counts on this disk"
   act_ok no final-off || return 1
-  : >"${STEPS}"
-  act_ok no final-off || return 1
-  [[ ! -s "${STEPS}" ]]
+  [[ "$(sed -n 's/^level=//p' "${SETTINGS}")" == off ]]
+}
+
+@test "following the port replaces a file nobody can vouch for by one that a copy brings nothing back from" {
+  local copy="${BATS_TEST_TMPDIR}/copy"
+  set_state deny own
+  cp -Rp "${HALVES}/." "${copy}"
+  chmod g+w "${SETTINGS}"
+  act_ok port port || return 1
+  cp -p "${copy}/"* "${HALVES}/"
+  assert_answer "the copy put back" "${OFF}" || return 1
+  run act no final-off
+  [[ "${status}" -eq 0 && "${output}" == *"off is final"* ]]
+}
+
+@test "a final off whose administrator step writes nothing stays a plain off and says so, whatever the step reports" {
+  local before result
+  for result in 1 0; do
+    set_state deny own
+    before="$(cat "${SETTINGS}")"
+    STEP_PRELUDE="exit ${result}"
+    run act no final-off
+    [[ "${status}" -eq 5 && "$(cat "${SETTINGS}")" == "${before}" && "${output}" == *"copy"* && "${output}" != *"off is final"* ]] || {
+      echo "the step reports ${result}: exit ${status}: ${output}"
+      return 1
+    }
+    assert_answer "half of a final off" "${OFF}" || return 1
+  done
+}
+
+@test "a final off with nothing left to lower asks for no password and is final" {
+  local row
+  for row in no-folder no-file lowered; do
+    case "${row}" in
+      no-file) mkdir -m 755 "${FOLDER}" ;;
+      lowered) set_state deny own && act_ok no final-off || return 1 ;;
+      *) ;;
+    esac
+    : >"${STEPS}"
+    act_ok no final-off || return 1
+    [[ ! -s "${STEPS}" && "${output}" == *"off is final"* && "${output}" != *"copy"*"not final"* ]] || {
+      echo "${row}: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "every act runs under the entry point's strict shell without tripping it" {

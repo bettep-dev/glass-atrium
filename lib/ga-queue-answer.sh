@@ -19,6 +19,8 @@ GA_QUEUE_ANSWER_UNSUPPORTED=3
 GA_QUEUE_ANSWER_REFUSED=4
 GA_QUEUE_ANSWER_FAILED=5
 
+GA_QUEUE_ANSWER_NOT_FINAL="This off is not final: the readers do not accept the system file as it stands now, and once they do again, a copy of your half made before this can bring the old level back. Repair the file or its folder, or replace the file with 'glass-atrium queue-answer port', then run 'glass-atrium queue-answer final-off'"
+
 # The whole of what runs with administrator rights, handed over as text: system programs by absolute path, nothing read
 # from a file. Arguments: <uid it must run as> <file name> <the file's text> <folder>..., the last folder being the file's.
 # The owner is set by creation, the mode before the rename, so the file is never visible with another one.
@@ -121,24 +123,17 @@ _ga_queue_answer_get_port() {
 _ga_queue_answer_raise() {
   local port="" check_digest="" check_date="" check_files="" keys="" is_file_stated=false stored_port=""
   _ga_queue_answer_can_ask_owner && _ga_queue_answer_is_place_usable && _ga_queue_answer_is_install_whole || return
-  if ! port="$(_ga_queue_answer_get_port "${account_uid}")"; then
+  port="$(_ga_queue_answer_get_port "${account_uid}")" || {
     _ga_queue_answer_refuse 'the monitor'"'"'s own service does not listen on exactly one local port — start or restart the monitor first'
     return
-  fi
+  }
   _ga_queue_answer_set_present
-  if [[ "${act}" == port ]]; then
-    if [[ "${stored_port}" == "${port}" ]]; then
-      _ga_queue_answer_say "the settings already name port ${port}; nothing was changed"
-      _ga_queue_answer_report
-      return 0
-    fi
-    # "off" is what a changed port keeps when answering is off: the old value must not come back with it
-    [[ -n "${level}" ]] || level=off
+  if [[ "${act}" == port && "${stored_port}" == "${port}" ]]; then
+    _ga_queue_answer_say "the settings already name port ${port}; nothing was changed"
+    _ga_queue_answer_report
+    return 0
   fi
-  if [[ "${level}" != off ]] && _ga_queue_answer_is_passwordless; then
-    _ga_queue_answer_refuse 'this account may use sudo without a password, so any program of yours could switch this on — remove that sudo rule first'
-    return
-  fi
+  [[ "${level}" == off ]] || _ga_queue_answer_is_password_asked || return
   _ga_queue_answer_describe
   _ga_queue_answer_is_typed "${act}" || {
     _ga_queue_answer_refuse 'not confirmed'
@@ -147,13 +142,13 @@ _ga_queue_answer_raise() {
   _ga_queue_answer_write
 }
 
-# Sets the caller's picture of what stands now: the keys and the port the file states, and, only while they read as on,
-# the level (for `port`) and the host check. What reads as off is not brought back by a later write.
+# Sets the caller's picture of what stands now: the keys and the port the file states, the level for `port`, and, only
+# while the readers answer on, the host check. What reads as off is not brought back by a later write.
 _ga_queue_answer_set_present() {
   local switch_digest=""
   _ga_queue_answer_read
+  [[ "${act}" != port ]] || level="${ANSWER_SETTINGS_LEVEL}"
   if [[ "${ANSWER_SETTINGS_LEVEL}" != off ]]; then
-    [[ "${act}" != port ]] || level="${ANSWER_SETTINGS_LEVEL}"
     check_date="${ANSWER_SETTINGS_CHECK_DATE}"
     check_files="${ANSWER_SETTINGS_CHECK_FILES}"
   fi
@@ -205,14 +200,11 @@ _ga_queue_answer_describe_keys() {
 
 # The half, then the system file, then the readers' own answer
 _ga_queue_answer_write() {
-  local digest="" expected=off
-  if [[ "${level}" != off ]]; then
-    expected="${level}"
-    if ! digest="$(_ga_queue_answer_create_half "${halves}/switch")"; then
-      _ga_queue_answer_delete_half "${halves}/switch" || true
-      _ga_queue_answer_fail "the half in ${halves} could not be written; the system file was not touched"
-      return
-    fi
+  local digest=""
+  if [[ "${level}" != off ]] && ! digest="$(_ga_queue_answer_create_half "${halves}/switch")"; then
+    _ga_queue_answer_delete_half "${halves}/switch" || true
+    _ga_queue_answer_fail "the half in ${halves} could not be written; the system file was not touched"
+    return
   fi
   if ! _ga_queue_answer_put_file; then
     [[ "${level}" == off ]] || _ga_queue_answer_delete_half "${halves}/switch" || true
@@ -221,9 +213,11 @@ _ga_queue_answer_write() {
     return
   fi
   _ga_queue_answer_report
-  if [[ "${ANSWER_SETTINGS_LEVEL}" != "${expected}" ]]; then
-    _ga_queue_answer_fail "the readers do not answer ${expected} after the write"
-    return
+  if [[ "${ANSWER_SETTINGS_LEVEL}" != "${level}" ]]; then
+    _ga_queue_answer_fail "the readers do not answer ${level} after the write"
+  elif [[ "${level}" == off ]] && ! _ga_queue_answer_is_final; then
+    # with the halves gone the readers answer off whatever the file says
+    _ga_queue_answer_fail "the system file does not verifiably say off after the write: a copy of the old half may still bring the level back"
   fi
 }
 
@@ -248,7 +242,10 @@ _ga_queue_answer_create_half() {
 _ga_queue_answer_put_file() {
   local text
   text="$(_ga_queue_answer_get_text)"
-  ((${#text} < ANSWER_SETTINGS_MAX_BYTES)) || return 1
+  ((${#text} < ANSWER_SETTINGS_MAX_BYTES)) || {
+    _ga_queue_answer_say "with these keys the file would be larger than the ${ANSWER_SETTINGS_MAX_BYTES} bytes the readers accept"
+    return 1
+  }
   printf '\nThe administrator step writes exactly this to %s, and nothing else:\n\n' "${file}"
   printf '%s\n' "${text}" | /usr/bin/sed 's/^/  | /'
   printf '\nmacOS now asks for the administrator password itself; this command never sees it.\n'
@@ -283,9 +280,12 @@ _ga_queue_answer_off() {
     _ga_queue_answer_fail 'switching off is not complete, see above'
     return
   fi
+  if _ga_queue_answer_is_final; then return 0; fi
   if _ga_queue_answer_is_lowerable; then
     printf '%s\n' "A copy of your half made before this can bring the level in the system file back, until you switch on again." \
       "The final form closes that way, with the administrator password: glass-atrium queue-answer final-off"
+  elif [[ "${act}" != final-off ]]; then
+    printf '%s\n' "${GA_QUEUE_ANSWER_NOT_FINAL}"
   fi
 }
 
@@ -312,7 +312,23 @@ _ga_queue_answer_delete_half() {
   }
 }
 
-# The system file states a level that a copied half could bring back
+# No copied half can bring a level back: there is no system file, or the file, vouched for, says off
+_ga_queue_answer_is_final() {
+  local switch_digest="" check_digest=""
+  if _ga_queue_answer_is_absent "${file}" || _ga_queue_answer_is_absent "${file%/*}"; then return 0; fi
+  set_answer_settings_stored "${system_uid}" "${file}" "${folders[@]}" && [[ "${ANSWER_SETTINGS_LEVEL}" == off ]]
+}
+
+# <path> — its folder is a real one and lists no such entry. -e alone misses an entry this account may not look at, the
+# listing alone one in another letter case, which most Macs open all the same.
+_ga_queue_answer_is_absent() {
+  local folder="${1%/*}" names
+  [[ ! -L "${folder}" && ! -e "$1" ]] || return 1
+  names="$(/usr/bin/env -i LC_ALL=C /bin/ls -a "${folder}" 2>/dev/null)" || return 1
+  [[ $'\n'"${names}"$'\n' != *$'\n'"${1##*/}"$'\n'* ]]
+}
+
+# The system file, vouched for, states a level that a copied half could bring back
 _ga_queue_answer_is_lowerable() {
   local switch_digest="" check_digest=""
   set_answer_settings_stored "${system_uid}" "${file}" "${folders[@]}" && [[ "${ANSWER_SETTINGS_LEVEL}" != off ]]
@@ -326,10 +342,14 @@ _ga_queue_answer_is_final_wanted() {
 # Final off: level off and no digest in the system file, so no copy of a half matches anything
 _ga_queue_answer_lower() {
   local level=off port keys check_digest="" check_date="" check_files=""
-  if ! _ga_queue_answer_is_lowerable; then
+  if _ga_queue_answer_is_final; then
     printf 'The system file states no level that a copy could bring back: this off is final.\n'
     return "${off_status}"
   fi
+  _ga_queue_answer_is_lowerable || {
+    _ga_queue_answer_refuse "${GA_QUEUE_ANSWER_NOT_FINAL}"
+    return
+  }
   port="${ANSWER_SETTINGS_PORT}" keys="${ANSWER_SETTINGS_KEYS}"
   _ga_queue_answer_can_ask_owner && _ga_queue_answer_is_place_usable || return
   _ga_queue_answer_write || return
@@ -370,8 +390,10 @@ _ga_queue_answer_is_install_whole() {
 
 # Any rule without a password counts: the list form is granted unasked as soon as one exists, the other covers a system
 # where listing always asks
-_ga_queue_answer_is_passwordless() {
-  { _ga_queue_answer_sudo -n -l || _ga_queue_answer_sudo -n -- /bin/sh -c :; } </dev/null >/dev/null 2>&1
+_ga_queue_answer_is_password_asked() {
+  if { _ga_queue_answer_sudo -n -l || _ga_queue_answer_sudo -n -- /bin/sh -c :; } </dev/null >/dev/null 2>&1; then
+    _ga_queue_answer_refuse 'this account may use sudo without a password, so any program of yours could switch this on — remove that sudo rule first'
+  fi
 }
 
 # <word> → 0 when exactly that word is typed
