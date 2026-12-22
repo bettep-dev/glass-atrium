@@ -164,9 +164,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and recorded in `data/daemon-reports/.cycle-verdict-malformed-reports`;
   while the file is unchanged, later cycles print one INFO count line, and a
   new or changed report is named again. The aggregator's dead-trigger-signal
-  line still lists every signal with no occurrence, and now names the count
-  that tells an unused value from a stopped writer, and each listed signal's
-  writer.
+  line still lists every signal with no occurrence, and now names the step
+  that tells a rare or unused value from a stopped writer: each listed
+  signal's writer, and the recent output that shows this writer works.
 - `autoagent/daemon-apply.sh --actor monitor-user` applies a proposal only for
   the monitor's own Approve click: the monitor writes a one-use record under
   `<data root>/data/approve-tokens/` and hands its value to the script, which

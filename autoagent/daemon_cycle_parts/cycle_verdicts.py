@@ -155,7 +155,7 @@ def _get_report_backfill(
     for day, path in _get_horizon_reports(reports_dir, current_cycle_date):
         if day in stored_dates:
             continue
-        rows = _get_readable_report_rows(path, current_cycle_date, known, malformed)
+        rows = _get_readable_report_rows(path, current_cycle_date, known or {}, malformed)
         if rows is not None:
             backfill.append((day, _get_date_verdict(rows)))
     _put_malformed_record(record_path, known, malformed)
@@ -203,11 +203,12 @@ def _warn_unusable_report(path: Path, exc: Exception) -> None:
     )
 
 
-def _get_malformed_record(record_path: Path) -> dict[str, dict[str, str]]:
-    """The recorded malformed reports by file name; empty when no record exists.
+def _get_malformed_record(record_path: Path) -> dict[str, dict[str, str]] | None:
+    """The recorded malformed reports by file name; empty when no record exists, None when the
+    record cannot be read or has another shape.
 
-    A record that cannot be read or has another shape is named on stderr and read as empty, so
-    its reports are named again and the next write replaces it.
+    An unusable record is named on stderr; its reports are named again and this cycle's write
+    replaces it, even when no report is malformed.
     """
     try:
         reports = json.loads(record_path.read_text(encoding="utf-8"))["reports"]
@@ -220,7 +221,7 @@ def _get_malformed_record(record_path: Path) -> dict[str, dict[str, str]]:
             f"[daemon-cycle] cycle verdicts: WARN — malformed-report record {record_path} "
             f"unusable, read as empty: {type(exc).__name__}: {str(exc)[:200]}\n"
         )
-        return {}
+        return None
     return {
         name: {key: value for key, value in entry.items() if isinstance(value, str)}
         for name, entry in reports.items()
@@ -229,10 +230,13 @@ def _get_malformed_record(record_path: Path) -> dict[str, dict[str, str]]:
 
 
 def _put_malformed_record(
-    record_path: Path, known: dict[str, dict[str, str]], malformed: dict[str, dict[str, str]]
+    record_path: Path,
+    known: dict[str, dict[str, str]] | None,
+    malformed: dict[str, dict[str, str]],
 ) -> None:
     """Replace the record with this cycle's malformed reports (temp + rename) and print the one
-    INFO line that counts them; a record that already says the same is left alone.
+    INFO line that counts them; a record that already says the same is left alone, and an
+    unusable one (`known` is None) never does.
 
     A failed write is named on stderr: the reports it would have kept are named again next cycle.
     """
@@ -253,7 +257,7 @@ def _put_malformed_record(
             return
     if not malformed:
         return
-    skipped = sum(1 for name, entry in malformed.items() if known.get(name) == entry)
+    skipped = sum(1 for name, entry in malformed.items() if (known or {}).get(name) == entry)
     sys.stderr.write(
         f"[daemon-cycle] cycle verdicts: INFO — malformed reports: {len(malformed) - skipped} "
         f"named above and recorded, {skipped} recorded earlier and not named again; "

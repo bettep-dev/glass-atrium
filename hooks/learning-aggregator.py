@@ -28,7 +28,7 @@ if _HOOKS_DIR not in sys.path:
 import ga_paths  # noqa: E402 — sys.path insert immediately above
 # Negative-signal rules are stdlib-only and imported OUTSIDE the PG guard below: the
 # pattern emit needs the predicate even when psycopg is absent, and routing it through
-# the guarded helper is what previously forced a second, drifting copy here.
+# the guarded helper would force a second, drifting copy here.
 from _outcome_signal import (  # noqa: E402 — sys.path insert above
     negative_signal_hits as _negative_signal_hits,
     NEGATIVE_SIGNAL_NAMES as _NEGATIVE_SIGNAL_NAMES,
@@ -263,18 +263,25 @@ def _pattern1_display_label(has_actual_fail: bool) -> str:
 # batch), not evidence of a dead metric pipeline; ~20 ≈ one full day of outcomes, the
 # smallest sample where an all-zero trigger metric is anomalous.
 DEAD_SIGNAL_MIN_SAMPLE = 20
-# Who writes each trigger signal — where the dead-signal line sends its reader when a signal
-# that used to occur has stopped. One entry per _NEGATIVE_SIGNAL_NAMES member, held complete by
-# hooks/test/test_dead_signal_step.py.
+# Who writes each trigger signal, and the output that shows this writer works — never a value the
+# recorder stores by default (grader_verdict=unverified, revision_count=0, review_flag=false).
+# One entry per _NEGATIVE_SIGNAL_NAMES member, held complete by hooks/test/test_dead_signal_step.py.
+_AGENT_BLOCK_OUTPUT = (
+    "(its output: attribution_source=hook-input or structuredoutput-completion)"
+)
 _COMPLETION_FIELD_WRITER = (
-    "the %s field of the agent's [COMPLETION] block, stored by hooks/track-outcome.sh"
+    "the %s field of the agent's [COMPLETION] block, stored by hooks/track-outcome.sh "
+    + _AGENT_BLOCK_OUTPUT
 )
 _SIGNAL_WRITERS = {
     "result=fail": _COMPLETION_FIELD_WRITER % "result",
     "result=blocked": _COMPLETION_FIELD_WRITER % "result",
     "result=done_with_concerns": _COMPLETION_FIELD_WRITER % "result",
-    "grader_verdict=verified_fail": "hooks/lib/code-based-grader.sh, run by hooks/track-outcome.sh",
-    "review_flag=true": "the review_flag rules of hooks/track-outcome.sh",
+    "grader_verdict=verified_fail": (
+        "hooks/lib/code-based-grader.sh, run by hooks/track-outcome.sh "
+        "(its output: grader_verdict=verified_pass)"
+    ),
+    "review_flag=true": f"the review_flag rules of hooks/track-outcome.sh {_AGENT_BLOCK_OUTPUT}",
     "revision_count>=2": _COMPLETION_FIELD_WRITER % "revision_count",
     "evaluative_signal=-1": _COMPLETION_FIELD_WRITER % "evaluative_signal",
 }
@@ -285,9 +292,9 @@ def _warn_dead_signals(signal_counts: dict[str, int], sample: int) -> None:
     (e.g. the grader stops writing verdicts) silently starves the re-keyed per-agent
     triggers, so surface it loudly instead of letting candidates quietly dry up.
 
-    The same line appears for a value no record ever uses and for one held only by rows the
-    run sets aside, so it names the step that tells the cases apart, and the writer of each
-    signal it lists."""
+    The same line appears for a rare or unused value and for one held only by rows the run
+    sets aside, so it names the step that tells the cases apart, and the writer of each signal
+    it lists. No count of one value proves a stopped writer: only the writer's own output does."""
     if not HAS_PG_DUALWRITE or sample < DEAD_SIGNAL_MIN_SAMPLE:
         return
     dead = [name for name in _NEGATIVE_SIGNAL_NAMES if signal_counts.get(name, 0) == 0]
@@ -300,10 +307,11 @@ def _warn_dead_signals(signal_counts: dict[str, int], sample: int) -> None:
     print(
         f"[learning-aggregator] WARN: dead trigger signals — 0 occurrences "
         f"across {sample} aggregated records: {', '.join(dead)} — step: count each as a "
-        f"column value in core.outcomes over the last 30 days. None: no record uses the value "
-        f"and nothing is broken. Rows in this batch's window: the input filter or a trigger "
-        f"carve-out set them aside (_should_include_outcome, negative_signal_hits). Only older "
-        f"rows: the writer stopped, check it — {writers}",
+        f"column value in core.outcomes over the last 30 days. Rows in this batch's window: the "
+        f"input filter or a trigger carve-out set them aside (_should_include_outcome, "
+        f"negative_signal_hits). Only older rows, or none: look for the writer's own output "
+        f"below in the last 7 days. Found: the value is rare or unused, no action. Not found: "
+        f"the writer stopped, never worked or had nothing to write, check it — {writers}",
         file=sys.stderr,
     )
 
