@@ -633,12 +633,12 @@ _provision_render_selftest() {
 # open("/dev/tty")) throws EINVAL and crashes setup-token. Gate on fd 0 AND fd 1 only — fd 2 is
 # DELIBERATELY not tested: in the menu install path it is run_gate_quiet's GATE_QUIET_LOG temp file
 # (legitimately non-tty). GA_AUTH_FORCE_TTY is a test seam (the bats harness / a subagent has NO
-# controlling terminal): 1 = force pass, 0 = force fail, unset = probe the real fds.
+# controlling terminal): 1 = force pass, 0 = force fail, unset = probe the real fds (lib/ga-remote.sh).
 _provision_tty_gate_ok() {
   case "${GA_AUTH_FORCE_TTY:-}" in
     1) return 0 ;;
     0) return 1 ;;
-    *) [[ -t 0 && -t 1 ]] ;;
+    *) ga_remote_is_terminal ;;
   esac
 }
 
