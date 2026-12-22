@@ -251,7 +251,7 @@ describe("instrumentation cards leave their tone on the glyph, never on a word o
             status: "ready",
             data: {
               total_signals: 5,
-              agreement: { total: 5, agreement_count: 3, both_matched: 2, stage1_only: 1, stage2_only: 1, neither_matched: 1 },
+              agreement: { total: 5, compared_count: 4, both_matched: 2, stage1_only: 1, stage2_only: 1, neither_matched: 1 },
               revision_delta_sum: 2,
               revision_delta_max: 1,
             },
@@ -448,7 +448,7 @@ describe("the corpus and agreement figures read their counts in words", () => {
         data: {
           total_signals: total,
           latest_event_ts: latestTs,
-          agreement: { total, agreement_count: 100, both_matched: 90, stage1_only: 18, stage2_only: 10, neither_matched: 10 },
+          agreement: { total, compared_count: 118, both_matched: 90, stage1_only: 18, stage2_only: 10, neither_matched: 10 },
           revision_delta_sum: 4,
           revision_delta_max: 2,
         },
@@ -472,6 +472,39 @@ describe("the corpus and agreement figures read their counts in words", () => {
   for (const row of rows) {
     test(row.name, () => {
       assert.equal(row.read(), row.text);
+    });
+  }
+});
+
+// the agreement share compares the two stages only on signals at least one of them matched
+describe("the agreement share is the signals both stages matched over the compared ones", () => {
+  const getShare = (agreement: Record<string, number>) => {
+    const card = (helpers.CorrectionSignalsCardI as Component)({
+      state: { status: "ready", data: { total_signals: agreement.total, agreement, revision_delta_sum: 0, revision_delta_max: 0 } },
+    });
+    const statRow = viewTree(card).find((el) => el.type === helpers.window.UI.StatRow);
+    return (statRow?.props.stats as Array<{ value: string | null }>)[0].value;
+  };
+  const rows = [
+    {
+      name: "signals neither stage matched are in neither term",
+      agreement: { total: 50, compared_count: 40, both_matched: 30, stage1_only: 6, stage2_only: 4, neither_matched: 10 },
+      value: "75.0%",
+    },
+    {
+      name: "compared signals that never agree read a measured zero",
+      agreement: { total: 12, compared_count: 12, both_matched: 0, stage1_only: 7, stage2_only: 5, neither_matched: 0 },
+      value: "0.0%",
+    },
+    {
+      name: "with no compared signal there is no share to show",
+      agreement: { total: 9, compared_count: 0, both_matched: 0, stage1_only: 0, stage2_only: 0, neither_matched: 9 },
+      value: null,
+    },
+  ];
+  for (const row of rows) {
+    test(row.name, () => {
+      assert.equal(getShare(row.agreement), row.value);
     });
   }
 });

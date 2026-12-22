@@ -31,7 +31,7 @@ const CARD_HEAD_I = Object.freeze({
 	correctionSignals: {
 		title: "Detection agreement",
 		sub: "Correction signals",
-		info: "Agreement = both + neither (the two stages concur) ÷ all signals.",
+		info: "Agreement = both ÷ signals where at least one stage matched.",
 	},
 	proposalMeasurements: { title: "Proposal measurements" },
 });
@@ -810,8 +810,10 @@ function CorrectionSignalsCardI({ state }) {
 
 	const agr = d.agreement;
 	const total = agr.total || 0;
-	// The share where stage1 and stage2 concur (both OR neither) — detector agreement.
-	const agreePct = total > 0 ? ((agr.agreement_count / total) * 100).toFixed(1) : "0.0";
+	const compared = agr.compared_count || 0;
+	// The share of compared signals (at least one stage matched) that both stages matched — detector
+	// agreement. A signal neither matched compares nothing → none compared reads as no value, never 0%.
+	const agreePct = compared > 0 ? ((agr.both_matched / compared) * 100).toFixed(1) : null;
 	const latest = d.latest_event_ts ? formatKstDay(d.latest_event_ts) : null;
 
 	return (
@@ -821,7 +823,7 @@ function CorrectionSignalsCardI({ state }) {
 					stats={[{
 						key: "agreement",
 						label: "Stage1/stage2 agreement",
-						value: `${agreePct}%`,
+						value: agreePct === null ? null : `${agreePct}%`,
 						context: `${formatIntI(total)} signals${latest ? ` · latest ${latest}` : ""}`,
 					}]}
 				/>

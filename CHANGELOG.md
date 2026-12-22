@@ -571,6 +571,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before running it, installs a pinned claude CLI version
   (`GA_CLAUDE_CLI_VERSION`), and fails the Homebrew step when its installer
   download fails or is empty.
+- The Learning screen's detection agreement compares two detector results:
+  each correction signal now stores whether the transcript detector matched and
+  whether the agent emitted a correction itself, and the figure is the signals
+  both matched over the signals at least one matched. Before, the second result
+  was always stored as false and signals neither matched were counted as
+  agreement.
 - The pricing self-refresh writes a newer repo copy to
   `hooks/data/pricing-refreshed.json` and says so, instead of rewriting the
   tracked `hooks/pricing.json`; deleting the copy returns to the tracked file.

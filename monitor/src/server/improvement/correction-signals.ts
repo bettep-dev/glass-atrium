@@ -65,13 +65,14 @@ export async function loadCorrectionSignals(
 
   const agg = aggRows[0];
   const both = agg === undefined ? 0 : bigintToNumber(agg.both_matched);
-  const neither = agg === undefined ? 0 : bigintToNumber(agg.neither_matched);
+  const stage1Only = agg === undefined ? 0 : bigintToNumber(agg.stage1_only);
+  const stage2Only = agg === undefined ? 0 : bigintToNumber(agg.stage2_only);
   const agreement: CorrectionSignalAgreement = {
     both_matched: both,
-    stage1_only: agg === undefined ? 0 : bigintToNumber(agg.stage1_only),
-    stage2_only: agg === undefined ? 0 : bigintToNumber(agg.stage2_only),
-    neither_matched: neither,
-    agreement_count: both + neither,
+    stage1_only: stage1Only,
+    stage2_only: stage2Only,
+    neither_matched: agg === undefined ? 0 : bigintToNumber(agg.neither_matched),
+    compared_count: both + stage1Only + stage2Only,
     total: agg === undefined ? 0 : bigintToNumber(agg.total),
   };
 
