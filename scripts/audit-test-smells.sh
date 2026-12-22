@@ -21,9 +21,9 @@
 #     count (`item4`): a general lower-case pattern matches mostly names of real things (`python3`,
 #     `sha256`, `base64`, `h1`).
 #   - External-name skip: a token that is the name of something outside this repository — a
-#     standard, an algorithm, a tool's rule code — is no ID, in a title or a header. RE_EXTERNAL_NAME
-#     lists the accepted shapes whole (`UTF-8`, `SHA-256`, `ISO-8601`, `PEP-668`, `FTS5`, `SC2154`);
-#     a plan or ticket tag never belongs in it.
+#     standard, an algorithm, a vulnerability, a tool's rule code — is no ID, in a title or a header.
+#     RE_EXTERNAL_NAME lists the accepted shapes whole (`UTF-8`, `SHA-256`, `ISO-8601`, `PEP-668`,
+#     `FTS5`, `CVE-2021-44228`, `SC2154`); a plan or ticket tag never belongs in it.
 #   - id_title: a Bats `@test` title, or the first string-literal argument of a single-line `test(`
 #     or `it(` call in a `.ts` file, that carries an ID.
 #   - Product-code skip: a title token is no ID when its whole hyphen-joined code (`VGATE-SIZE-001`,
@@ -176,7 +176,7 @@ readonly LOWER_TAG_WORDS='item|finding|wave'
 # group 2 = the token, group 5 = the character after it (group 4 is the lower-case tag word)
 readonly RE_ID_TAG="(^|[^[:alnum:]_])([A-Z]+-?[0-9]+(-[0-9]+)?|#[0-9]+|(${LOWER_TAG_WORDS})-?[0-9]+)([^[:alnum:]_]|\$)"
 # Whole tokens that name something outside this repository and only look like an ID.
-readonly RE_EXTERNAL_NAME='^(SC[0-9]{4}|UTF-?(8|16|32)|SHA-?(1|224|256|384|512)|MD5|ISO-?[0-9]+|RFC-?[0-9]+|PEP-?[0-9]+|FTS[345]|LLM(0[1-9]|10)|CVE-[0-9]{4})$'
+readonly RE_EXTERNAL_NAME='^(SC[0-9]{4}|UTF-?(8|16|32)|SHA-?(1|224|256|384|512)|MD5|ISO-?[0-9]+|RFC-?[0-9]+|PEP-?[0-9]+|FTS[345]|LLM(0[1-9]|10)|CVE-[0-9]{4}-[0-9]{4,})$'
 readonly RE_DATE_STAMP='(^|[^0-9])[0-9]{4}-[0-9]{2}-[0-9]{2}([^0-9]|$)'
 # shellcheck disable=SC2016  # the backticks match a literal TS template quote, never a substitution
 readonly RE_TS_TITLE='(^|[^[:alnum:]_.$])(test|it)\([[:space:]]*("[^"]*"|'"'"'[^'"'"']*'"'"'|`[^`]*`)'
