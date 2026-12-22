@@ -183,7 +183,7 @@ run_two_writers() {
 }
 
 # A scope-rule slot with no library beside it writes one fault row to its sink. The slot never loads
-# hook-utils.sh, so before this rule nothing dropped the sink a project named.
+# hook-utils.sh, so only its own load of project-env-drop.sh drops the sink a project names.
 run_slot_without_its_library() {
   mkdir -p "${SANDBOX}/slot/lib"
   cp "${HOOKS}/inject-scope-part-01.sh" "${SANDBOX}/slot/"

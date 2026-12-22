@@ -471,6 +471,17 @@ PY
   }
 }
 
+@test "the shell seam holds every character and byte limit at the core's number" {
+  # The seam runs where python3 does not, so it keeps its own copies: GA_CHUNK_<the core's name>.
+  local core seam
+  core="$(python3 -I -S "${CORE}" --print-limits | sort)"
+  seam="$(bash -c 'source "$1"; for name in ${!GA_CHUNK_*}; do
+    case "${name}" in *_CHARS | *_BYTES) printf "%s=%s\n" "${name#GA_CHUNK_}" "${!name}" ;; esac
+  done' _ "${LIB}" | sort)"
+  [[ -n "${core}" ]] || { echo "the core printed no limit"; return 1; }
+  assert_eq "${seam}" "${core}" "the seam's limits against the core's"
+}
+
 # --- the packing allowance ---------------------------------------------------
 #
 # The allowance decides which H2 sections get re-split at H3, so it is the one number that decides

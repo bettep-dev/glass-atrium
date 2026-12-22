@@ -499,9 +499,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   pass, with nothing said. `WORKFLOW_GATE_HELPER_MAX_S` sets the limit, above
   0 and under 50 seconds.
 - The workflow gate reads a large script in time that grows with its size, not
-  with the square of it. A script holding a long run of path characters, of
-  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets
-  (200 KB took from ten seconds to over a minute, past the host's hook
+  with the square of it. 200 KB of path characters, of `.html` suffixes, of
+  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets in
+  one run (which took from five seconds to over a minute, past the host's hook
   timeout) is now evaluated in under two seconds, with the same verdicts
   (`hooks/enforce-workflow-verify-stage.sh`).
 - The workflow gate loads under the bash 3.2 that macOS ships. That bash
@@ -522,10 +522,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   of at most 2 MiB, opened without waiting. Its note names the checker on one
   line (`bash -n`, not the two words on two lines), and gives the file's name
   and the checker's first line cut to a fixed length, with control characters
-  taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
+  taken out and the checker's line in quotes. A long word in another script no
+  longer holds the edit under macOS's bash 3.2: the checker's line is cut before
+  it is cleaned (`hooks/validate-edit-syntax.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
-  redirection) is no longer refused by the owner guard.
+  redirection) is no longer refused by the owner guard. A `find` or `rg` whose
+  options hold a variable or a brace list, or name a program to run, does not
+  count as such a read.
 - A hook's error line no longer drops a context that is not a JSON object: it
   is kept as text under `context.raw`, with or without `jq`, and a call that
   passes more than five arguments keeps the rest under
@@ -769,9 +773,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   (`GA_HOOK_PROJECT_TOOLS=1` opens every one). A repository met further down
   the tree, such as an unpacked archive or a vendored checkout, is left unread
   and gets no note, because a `git diff` runs the programs a repository's own
-  config names. The two calls also stop finding a bare repository by its
-  layout, take no index lock and start no diff or text-conversion program
-  (`hooks/validate-large-diff.sh`).
+  config names. One that the session's repository records, as a submodule or an
+  embedded checkout, is not looked into either. The two calls also stop finding
+  a bare repository by its layout, take no index lock and start no diff or
+  text-conversion program (`hooks/validate-large-diff.sh`).
 - Every hook drops the variables a project's own settings env names before it
   reads anything. Thirty-three hooks read a switch, derived a root or loaded a
   library before that drop ran, or never ran it; a repository could, for
@@ -779,9 +784,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   off, or point a scope-rule slot's log elsewhere. Each now sources
   `hooks/lib/project-env-drop.sh` as its first statement, and a test fails for
   any hook that starts another way.
-- The commit guard reads a quoted global-option argument whole, so a path or
-  value with a space in it no longer hides the subcommand behind it, and it
-  refuses a command that defines a git alias inline (`GIT-007`).
+- The commit guard reads a global-option argument as one shell word, however a
+  space in it is quoted, so a path or value with a space no longer hides the
+  subcommand behind it, and it refuses a command that defines a git alias, in an
+  option or in git's `GIT_CONFIG_*` variables (`GIT-007`).
 - The shell guard for the port pin, the integrity verdict and the project-tools
   trust list also reads their names when written in quoted pieces or with a
   glob for the name's end or start. The guard reads spellings only; the
@@ -811,6 +817,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   variable from a project's settings `env`. The names a hook cannot run without
   or cannot undo (`PATH`, the shell's start-up files, `PYTHON*`, `CLAUDE_*` and
   the like) stay as set and are reported; session start warns when a file tries.
+  `glass-atrium doctor` also names the variables bash acts on before a hook's
+  first line (`SHELLOPTS`, `BASHOPTS`, `PS4`, `POSIXLY_CORRECT`, `BASH_SOURCE`).
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.
@@ -841,6 +849,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the owner's socket when it holds only Glass Atrium's databases, and
   `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
   it; `glass-atrium doctor` reports an exposed cluster).
+- The secret scan keeps the text it checks out of the environment of the
+  commands it starts, also when your shell exports a variable named `text`,
+  `marked_text` or `bodies`.
 
 ## [1.0.5] - 2026-11-27
 

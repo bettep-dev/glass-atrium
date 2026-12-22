@@ -649,10 +649,19 @@ def render(cfg, agent, chunk, part, total, width, prelude, tail, listed=False):
 # --- sink --------------------------------------------------------------------
 
 
-# Longest agent type taken (the seam holds the same number: inject-chunk.sh GA_CHUNK_AGENT_MAX_CHARS).
+# Longest agent type taken.
 AGENT_MAX_CHARS = 200
 SINK_AGENT_CHARS = 120
 SINK_DETAIL_CHARS = 600
+
+# The limits the shell seam (inject-chunk.sh) also applies, as GA_CHUNK_<name>. inject-scope-chunker.bats
+# compares its copies with `--print-limits`.
+SEAM_LIMITS = (
+    ("AGENT_MAX_CHARS", AGENT_MAX_CHARS),
+    ("SINK_AGENT_CHARS", SINK_AGENT_CHARS),
+    ("SINK_DETAIL_CHARS", SINK_DETAIL_CHARS),
+    ("SINK_MAX_BYTES", SINK_MAX_BYTES),
+)
 
 
 def get_one_line(text, limit):
@@ -1039,6 +1048,7 @@ def main(argv):
     parser.add_argument("--part", type=int, default=0)
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--print-events", action="store_true")
+    parser.add_argument("--print-limits", action="store_true")
     parser.add_argument("--audit", action="store_true")
     parser.add_argument("--mode", default="")
     parser.add_argument("--print-mode", action="store_true")
@@ -1048,6 +1058,11 @@ def main(argv):
     if args.print_events:
         for event in CHUNK_EVENTS:
             print(event)
+        return 0
+
+    if args.print_limits:
+        for name, limit in SEAM_LIMITS:
+            print("%s=%d" % (name, limit))
         return 0
 
     cfg = Config()

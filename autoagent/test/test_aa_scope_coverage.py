@@ -294,6 +294,13 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
     ),
     DeclaredEdge(
         "hooks/inject-scope-rules.sh",
+        '"${lib}"',
+        "scripts/lib/claude-memory-dir.sh",
+        "the scripts library dir hook-utils.sh found, joined with claude-memory-dir.sh, the "
+        "checkpoint directory the meter names",
+    ),
+    DeclaredEdge(
+        "hooks/inject-scope-rules.sh",
         '"${module}"',
         "autoagent/lib/daemon_signing.py",
         "the canary seal check: the hook's install root joined with CANARY_VERIFY_MODULE_REL",

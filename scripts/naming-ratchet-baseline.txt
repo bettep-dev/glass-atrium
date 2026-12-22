@@ -491,8 +491,6 @@ ID_TITLE @test advisory-trace(rules): the items-scoped and risk-band caps record
 ID_TITLE @test consistency(a-count #27): honest dev-first-parallel dual-role, 2 spawns → PASS
 ID_TITLE @test consistency(a-count #27): same-type dual-role SINGLE spawn, impl-first → BLOCK_DECLSPAWN
 ID_TITLE @test consistency(b' config-array): undeclared config-array dev literal → BLOCK_UNDECL (R3 hole closed)
-ID_TITLE @test entry(#28): 'workplan-2026' does NOT satisfy plan-ref → BLOCK_ENTRY
-ID_TITLE @test entry(#28): real 'plan-6569' slug satisfies plan-ref → PASS
 ID_TITLE @test exempt(F7 accepted-FN): computed agentType + ZERO dev literals anywhere → PASS (Tier-A blind spot)
 ID_TITLE @test feature: existing NON-test files only → unverified (W1 — existence of unrelated files promotes nothing)
 ID_TITLE @test generate: modes map records a symlink's TARGET mode, not its lstat bits (FB-2)
@@ -500,8 +498,6 @@ ID_TITLE @test header: cross-references UD-1
 ID_TITLE @test norev(#26): upstream form + reviewer PROSE-MENTION only (no real spawn) → BLOCK_NOREV
 ID_TITLE @test permit path: Write over an existing raw file → exit 0, silent (no SCOPE-009, no SCOPE-008)
 ID_TITLE @test plumbing: ADR-2 addendum allowlist includes block-grammar, excludes block-entry/block-sizeest
-ID_TITLE @test regex(#29 i): /\\/\\//g before the reviewer spawn on the same line → PASS (was block-norev)
-ID_TITLE @test regex(#29 ii): backtick char-class regex + multi-line template before the declaration → PASS (was block-nodecl)
 ID_TITLE @test regex(#29 iii): char-class regex /[/]/ on a spawn-bearing line → PASS
 ID_TITLE @test regex(#29 iv): genuinely //-commented reviewer, no live reviewer → BLOCK_NOREV
 ID_TITLE @test resilience(#45 full-catch): every schema site .catch-chained → PASS, NO advisory

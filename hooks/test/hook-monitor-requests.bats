@@ -2,6 +2,7 @@
 # hook-monitor-requests.bats — how a hook talks to the monitor on this machine (hooks/lib/hook-utils.sh):
 #   * hook_monitor_port returns a port number or nothing: an exported value that is not one is refused.
 #   * hook_monitor_url_is_local takes a full address override in two shapes only (loopback http, file:///).
+#   * hook_monitor_docs_url gives the clauded-docs address: the accepted override, else the monitor's port.
 #   * hook_monitor_curl reads no curl config file and goes through no proxy the environment names.
 #   * every curl call in the hooks is that one: no hook file but the shared wrapper runs curl itself.
 #   * a hook with an address override (scope drift, verification gate, session context) makes no request
@@ -114,6 +115,26 @@ server.serve_forever()
       printf 'accepted: %s\n' "${url}"
       return 1
     fi
+  done
+}
+
+@test "hook_monitor_docs_url gives an accepted override as it is, the port's address without one, and nothing otherwise" {
+  local rows=(
+    'loopback override|http://localhost:9/docs|31000|0|http://localhost:9/docs'
+    'fixture override|file:///tmp/fixtures/docs|31000|0|file:///tmp/fixtures/docs'
+    'no override||31000|0|http://127.0.0.1:31000/api/clauded-docs'
+    'refused override, a port at hand|http://elsewhere.example/api/clauded-docs|31000|1|'
+    'no override, a value that is no port||80@elsewhere.example|1|'
+  )
+  local row name override port want_status want
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name override port want_status want <<<"${row}"
+    run env ATRIUM_MONITOR_PORT="${port}" \
+      bash -c 'source "$1"; hook_monitor_docs_url "$2" 2>/dev/null' _ "${LIB}" "${override}"
+    [[ "${status}" -eq "${want_status}" && "${output}" == "${want}" ]] || {
+      printf '%s: status %s, printed [%s]\n' "${name}" "${status}" "${output}"
+      return 1
+    }
   done
 }
 

@@ -408,14 +408,13 @@ parallel(agent('glass-atrium-qa-code-reviewer',{goal:'j'}),agent('glass-atrium-d
 
 # =====================================================================================================
 # SECTION D2 — string-mask extraction scan (stolen-match regression family). The extraction BLANKS
-#   string-masked chars to spaces BEFORE any sentinel scan: previously the block finditer ran over RAW
-#   src with post-hoc start filtering, so a string-resident OPENING sentinel stole a non-greedy match
-#   through the REAL block's closer and a genuine declaration was mis-read as unterminated
-#   (BLOCK_GRAMMAR). These fixtures pin coexistence of string mentions WITH real blocks in every state.
+#   string-masked chars to spaces BEFORE any sentinel scan: over RAW src a string-resident OPENING
+#   sentinel would steal a non-greedy match through the REAL block's closer, and a genuine
+#   declaration would be mis-read as unterminated (BLOCK_GRAMMAR). These fixtures pin
+#   coexistence of string mentions WITH real blocks in every state.
 # =====================================================================================================
 
-# (i) The live-defect shape: a string-resident opening-sentinel mention BEFORE a valid comment block.
-# Pre-fix this BLOCKED as malformed-declaration (stolen match → unterminated); it must PASS.
+# (i) A string-resident opening-sentinel mention BEFORE a valid comment block steals no match → PASS.
 @test "extract(mask): string opening-sentinel mention BEFORE a valid comment block → PASS (stolen-match repair)" {
   run_hook "const NOTE = 'mentions the [AGENT-COMPOSITION] contract token in prose'
 ${DECL_TEAM}
@@ -449,8 +448,8 @@ agent('glass-atrium-dev-shell',{goal:'implement'})"
   assert_trace block-nodecl || return 1
 }
 
-# (iv) Duplicate-detection integrity: pre-fix, a string mention BETWEEN two real blocks let the stolen
-# match swallow block 2 → hidden duplicate bypass ('ok'). Post-fix both real blocks are seen → duplicate.
+# (iv) Duplicate-detection integrity: a string mention BETWEEN two real blocks must not steal a match that
+# swallows block 2 and hides the duplicate → both real blocks are seen → duplicate.
 @test "extract(mask): 2 real blocks with a string mention BETWEEN → BLOCK_GRAMMAR (duplicate not bypassed)" {
   run_hook "/* [AGENT-COMPOSITION]
 verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
@@ -550,8 +549,8 @@ agent('glass-atrium-dev-shell',{goal:'implement per the verified plan'})"
 # #26 pin: upstream form + a quote-bounded reviewer LITERAL that is a PROSE MENTION (Tier-A presence,
 # but NOT a real Tier-B agent('reviewer',…)/agentType:'reviewer' spawn) + a matching plan-ref → the
 # Tier-A NOREV check at :687 is satisfied by the quoted literal, but the upstream form must ADDITIONALLY
-# require a real Tier-B reviewer spawn → BLOCK_NOREV. Authored to FAIL before the fix (the upstream
-# branch previously PASSed on Tier-A presence alone, waiving the real-reviewer guarantee).
+# require a real Tier-B reviewer spawn → BLOCK_NOREV: Tier-A presence alone would waive
+# the real-reviewer guarantee.
 @test "norev(#26): upstream form + reviewer PROSE-MENTION only (no real spawn) → BLOCK_NOREV" {
   run_hook "/* [AGENT-COMPOSITION]
 verify: upstream clauded-docs/3
@@ -722,7 +721,6 @@ pipeline(CFG, (b) => agent('impl', { agentType: b.a }))"
 # verify: and impl: but has only ONE Tier-B spawn, so one declared role (verify partner OR impl) is
 # provably unspawned. The greedy binding would absorb the lone spawn as the verify slot → zero impl
 # positions → ordering check (d) vacuously passes (the bypass). The count facet of check (a) blocks it.
-# Authored to FAIL before the fix (single-spawn dual-role impl-first PASSed via the ordering vacuity).
 @test "consistency(a-count #27): same-type dual-role SINGLE spawn, impl-first → BLOCK_DECLSPAWN" {
   run_hook "/* [AGENT-COMPOSITION]
 verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
@@ -838,10 +836,10 @@ agent('glass-atrium-dev-node',{goal:'scattered impl 2'})"
 #   workflow. The regression guard (iv) proves a genuine //-commented reviewer is still stripped.
 # =====================================================================================================
 
-# (i) a regex literal /\/\//g whose inner // used to trip the line-comment lexer, blanking the rest of
+# (i) a regex literal /\/\//g whose inner // is no line comment: read as one it would blank the rest of
 # the line (the reviewer + dev parallel spawn) → block-norev. With regex awareness the whole line
-# survives → the reviewer spawn is seen → PASS. Authored to FAIL before the fix.
-@test "regex(#29 i): /\\/\\//g before the reviewer spawn on the same line → PASS (was block-norev)" {
+# survives → the reviewer spawn is seen → PASS.
+@test "regex: /\\/\\//g before the reviewer spawn on the same line → PASS" {
   run_hook "${DECL_TEAM}
 log('${SIZE_EST}')
 log('plan-ref: ${PLAN_REF}')
@@ -851,11 +849,11 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   assert_trace pass || return 1
 }
 
-# (ii) a regex literal containing a backtick char-class /[\`]/ that used to open a spurious template
-# string, which then paired with the real multi-line template's backticks and engulfed the declaration
-# block → block-nodecl. With regex awareness the backtick is regex content, the real template pairs
-# correctly, and the declaration is extracted → PASS. Authored to FAIL before the fix.
-@test "regex(#29 ii): backtick char-class regex + multi-line template before the declaration → PASS (was block-nodecl)" {
+# (ii) a regex literal containing a backtick char-class /[\`]/ opens no template string: read as one it
+# would pair with the real multi-line template's backticks and engulf the declaration block →
+# block-nodecl. With regex awareness the backtick is regex content, the real template pairs
+# correctly, and the declaration is extracted → PASS.
+@test "regex: backtick char-class regex + multi-line template before the declaration → PASS" {
   run_hook "const RE = /[\`]/
 const tpl = \`line1
 line2\`
@@ -922,7 +920,8 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
 # =====================================================================================================
 # SECTION K — BLOCK_ENTRY (entry-miss). Under the declaration contract the entry-miss channel fires
 #   ONLY on a would-be-PASS DEV workflow (valid declaration + reviewer + consistent) that lacks a
-#   plan-ref AND an [ENTRY-CLASS] token — an ENTRY_ADVISORY at a non-BLOCK verdict.
+#   plan-ref AND an [ENTRY-CLASS] token — an ENTRY_ADVISORY at a non-BLOCK verdict. Which texts are
+#   a plan-ref: plan-reference-parity.bats.
 # =====================================================================================================
 
 @test "entry: valid declaration + verify pair, NO plan-ref NO token → BLOCK_ENTRY (entry-miss)" {
@@ -980,32 +979,6 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
       [[ "${output}" == *"${want_phrase}"* ]] || { echo "${name}: expected ${want_phrase} -- ${output}"; return 1; }
     fi
   done
-}
-
-# #28 word-boundary (PLAN_REF_RE mirror): an incidental 'workplan-2026' token is NOT a plan-ref, so a
-# would-be-PASS DEV workflow whose ONLY entry signal is 'workplan-2026' still lands on BLOCK_ENTRY.
-# Authored to FAIL before the anchor fix (unanchored plan-[0-9]+ matched inside 'workplan-2026' → PASS).
-@test "entry(#28): 'workplan-2026' does NOT satisfy plan-ref → BLOCK_ENTRY" {
-  run_hook "${DECL_TEAM}
-log('${SIZE_EST}')
-log('advance the workplan-2026 milestone note')
-parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
-agent('glass-atrium-dev-nestjs',{goal:'implement'})"
-  assert_outcome warn || return 1
-  [[ "${output}" =~ "entry-miss" ]] || return 1
-  assert_trace block-entry || return 1
-}
-
-# #28 companion: a REAL 'plan-6569' slug still satisfies the plan-ref entry signal → PASS.
-@test "entry(#28): real 'plan-6569' slug satisfies plan-ref → PASS" {
-  run_hook "${DECL_TEAM}
-log('${SIZE_EST}')
-log('implement per plan-6569')
-parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
-agent('glass-atrium-dev-nestjs',{goal:'implement'})"
-  assert_outcome pass || return 1
-  [[ ! "${output}" =~ "entry-miss" ]] || return 1
-  assert_trace pass || return 1
 }
 
 # BLOCK_NODECL carries the entry addendum: a DEV workflow with NO declaration AND no entry signal
@@ -1161,7 +1134,7 @@ log('[DOC-ROUTE] user-requested-local: ~/project/README.md — user asked to rev
     "docroute-gate: verb-free 'Deliverable: <path>.html' noun header → BLOCK (A4b bare-path — .html noun-headers ride A4b)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'Deliverable: ~/reports/dash.html'}))"
     "docroute-gate: verb-free 'Deliverable: <path>.md' noun header → BLOCK (A4c .md branch)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'Deliverable: ~/reports/q3.md'}))"
     "docroute-gate: passive 'should end up at <path>.html' → BLOCK (A4b)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'the dashboard should end up at ~/reports/dash.html'}))"
-    "docroute-gate: 'store the final deliverable at <path>.html' → BLOCK (A4b — former accepted FN, now TP)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'store the final deliverable at ~/reports/final.html'}))"
+    "docroute-gate: 'store the final deliverable at <path>.html' → BLOCK (A4b)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'store the final deliverable at ~/reports/final.html'}))"
     "docroute-gate: 'Target files: write everything to ~/x.md' → BLOCK (A3 residual catch under plural header)|block|pipeline(agent('glass-atrium-intel-planner',{goal:'Target files: write everything to ~/x.md'}))"
     "docroute-gate: 'Revise and save the doc to ~/project/README.md' WITHOUT token → BLOCK (adapted A19c)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'Revise and save the doc to ~/project/README.md'}))"
     "docroute-token: bare stamp without a path + real leak → BLOCK (path-after-colon required)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'save the finished report to ~/reports/q3.md'}))
@@ -1289,12 +1262,12 @@ agent('glass-atrium-dev-nestjs',{goal:'implement with a schema output'})"
   assert_trace block-norev || return 1
 }
 
-# #45 per-site scan (moved into the python helper): the whole-script false-negative (ONE catch token
-# ANYWHERE silenced the advisory) is closed. These pin the per-site classification: partially-wrapped
-# fires; fully .catch-chained is silent; robustAgent-routed is silent.
+# #45 per-site scan: ONE catch token ANYWHERE must not silence the advisory for the whole script.
+# These pin the per-site classification: partially-wrapped fires; fully .catch-chained is silent;
+# robustAgent-routed is silent.
 
 # PARTIALLY WRAPPED — one schema site is .catch-chained (handled), another is bare (unhandled) → the
-# advisory FIRES on the residual bare site. Authored to FAIL before the fix (the lone .catch silenced it).
+# advisory FIRES on the residual bare site.
 @test "resilience(#45 partial): one .catch-chained schema site + one bare schema site → PASS + advisory fires" {
   run_hook "${DECL_TEAM}
 log('plan-ref: ${PLAN_REF}')
