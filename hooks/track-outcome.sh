@@ -1435,7 +1435,8 @@ def _get_open_stop_verdict(payload_d):
     import os as _os
     if hook_event != 'SubagentStop' or not _envelope_text('agent_id'):
         return ''
-    owner = _load_spawn_type()
+    owner = _load_library(
+        'spawn_type', os.environ.get('SPAWN_TYPE_LIB', ''), 'spawn type owner', 'no open-stop verdict')
     try:
         if owner is None or not owner.is_teammate(
                 _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id')):
