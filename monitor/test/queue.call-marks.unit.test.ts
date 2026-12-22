@@ -1,5 +1,6 @@
 // What a page must show of a held call, read from its bytes alone: every field in the order sent, every value of a repeated
-// one, hidden characters as marks, look-alikes and foreign punctuation flagged, and no reading at all of a message that is not whole.
+// one, hidden characters as marks, look-alikes and foreign punctuation flagged, right-to-left letters apart, and no reading
+// at all of a message that is not whole.
 // Runner: npx tsx --test test/queue.call-marks.unit.test.ts (no database)
 
 import test, { describe } from "node:test";
@@ -12,7 +13,6 @@ import vm from "node:vm";
 import { build } from "esbuild";
 
 import { type CallEntry, type CallSegment, type MarkedCall, getMarkedCall, getSegments, getSegmentsText } from "../src/server/queue/call-marks.js";
-import { INVISIBLE_CHARACTER } from "../src/server/queue/envelope.js";
 import type { NameRepeat } from "../src/server/queue/event-values.js";
 
 const MODULE_PATH = fileURLToPath(new URL("../src/server/queue/call-marks.ts", import.meta.url));
@@ -25,7 +25,6 @@ const HOST_FIELDS = '"session_id":"8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13","hook_e
 const decode = (base64: string): Uint8Array => new Uint8Array(Buffer.from(base64, "base64"));
 const buildCall = (toolInput: string): Uint8Array => new Uint8Array(Buffer.from(`{${HOST_FIELDS},"tool_input":${toolInput}}`));
 const toMark = (codePoint: number): string => `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
-const isLoneSurrogate = (codePoint: number): boolean => codePoint >= 0xd800 && codePoint <= 0xdfff;
 const ALL_CODE_POINTS = Array.from({ length: 0x110000 }, (_, codePoint) => codePoint);
 
 function getCallOrFail(bytes: Uint8Array): MarkedCall {
@@ -40,6 +39,7 @@ function reconstruct(segments: readonly CallSegment[]): string {
     .map((segment) => {
       if ("text" in segment) return segment.text;
       if ("flagged" in segment) return segment.flagged;
+      if ("rightToLeft" in segment) return segment.rightToLeft;
       return String.fromCodePoint(Number.parseInt(segment.mark.slice(2), 16)).repeat(segment.count);
     })
     .join("");
@@ -175,16 +175,23 @@ describe("marks", () => {
     assert.deepEqual(getSegments("<img src=x onerror=alert(1)>&lt;"), [{ text: "<img src=x onerror=alert(1)>&lt;" }]);
   });
 
-  test("every invisible, direction-changing or control character and every lone surrogate is a mark, in a name as in a value", () => {
-    const members = ALL_CODE_POINTS.filter((codePoint) => {
+  test("every character that is unseen, moves others or stands for nothing known is a mark, and no other character is", () => {
+    const category = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zs}\p{Zl}\p{Zp}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]/u;
+    // letters and symbols by category that draw nothing: braille blank, musical null notehead, Egyptian full and half blank
+    const blanks = [0x2800, 0x1d159, 0x13441, 0x13442];
+    // U+0020 alone is judged by its place → the test of line breaks and spaces
+    const wrong = ALL_CODE_POINTS.filter((codePoint) => codePoint !== 0x20).filter((codePoint) => {
       const char = String.fromCodePoint(codePoint);
-      return isLoneSurrogate(codePoint) || /\p{Cc}/u.test(char) || char.replace(INVISIBLE_CHARACTER, "") === "";
+      const isMark = getSegments(char).some((segment) => "count" in segment && segment.mark === toMark(codePoint) && segment.count === 1);
+      return isMark !== (category.test(char) || blanks.includes(codePoint));
     });
-    const unmarked = members.filter((codePoint) => JSON.stringify(getSegments(`a${String.fromCodePoint(codePoint)}b`)) !== JSON.stringify([{ text: "a" }, { mark: toMark(codePoint), count: 1 }, { text: "b" }]));
-    assert.ok(members.length > 2_000);
-    assert.deepEqual(unmarked.map(toMark), []);
 
+    assert.deepEqual(wrong.map(toMark), []);
+  });
+
+  test("a hidden character in a name is a mark as in a value", () => {
     const { input } = getCallOrFail(buildCall('{"com\\u202emand":"npm test"}'));
+
     assert.deepEqual(input[0]?.name, [{ text: "com" }, { mark: "U+202E", count: 1 }, { text: "mand" }]);
   });
 
@@ -218,6 +225,11 @@ describe("flagged characters", () => {
     { name: "a hyphen that is no minus sign, which the data does not name", text: "‐", like: null },
     { name: "a division slash, which the data does not name", text: "∕", like: null },
     { name: "a box-drawing line that reads as a pipe", text: "│", like: null },
+    { name: "a Japanese length mark that reads as a dash", text: "ー", like: "-" },
+    { name: "the half-width form of that mark", text: "ｰ", like: "-" },
+    { name: "a Korean vowel that reads as a dash", text: "ㅡ", like: "-" },
+    { name: "a Korean vowel that reads as a pipe", text: "ㅣ", like: "|" },
+    { name: "a Chinese character that reads as a pipe", text: "丨", like: "|" },
   ];
   for (const row of rows) {
     test(`${row.name} is flagged`, () => {
@@ -229,7 +241,7 @@ describe("flagged characters", () => {
     const members = ALL_CODE_POINTS.filter((codePoint) => codePoint > 0x7f && /[\p{P}\p{S}]/u.test(String.fromCodePoint(codePoint)));
     const unnamed = members.filter((codePoint) => {
       const [segment, ...rest] = getSegments(String.fromCodePoint(codePoint));
-      return rest.length > 0 || segment === undefined || "text" in segment || segment.mark !== toMark(codePoint);
+      return rest.length > 0 || segment === undefined || !("mark" in segment) || segment.mark !== toMark(codePoint);
     });
 
     assert.ok(members.length > 7_000);
@@ -243,6 +255,23 @@ describe("flagged characters", () => {
   });
 });
 
+describe("right-to-left letters", () => {
+  test("stand in pieces of their own, so the digits and slashes between them are a piece in the order of the bytes", () => {
+    assert.deepEqual(getSegments("א1/2ב rm -rf /srv"), [{ rightToLeft: "א" }, { text: "1/2" }, { rightToLeft: "ב" }, { text: " rm -rf /srv" }]);
+    assert.deepEqual(getSegments("rm שלמה.txt"), [{ text: "rm " }, { rightToLeft: "שלמה" }, { text: ".txt" }]);
+  });
+
+  test("of every script written from right to left are never in a piece of plain text", () => {
+    const scripts = ["Hebrew", "Arabic", "Syriac", "Thaana", "Nko", "Samaritan", "Mandaic", "Adlam", "Mende_Kikakui", "Hanifi_Rohingya", "Yezidi", "Old_Hungarian", "Old_Turkic", "Phoenician", "Imperial_Aramaic", "Avestan", "Cypriot", "Kharoshthi", "Sogdian", "Old_South_Arabian"];
+    for (const script of scripts) {
+      const isLetter = new RegExp(`(?=\\p{L})\\p{Script=${script}}`, "u");
+      const letters = ALL_CODE_POINTS.map((codePoint) => String.fromCodePoint(codePoint)).filter((char) => isLetter.test(char));
+      assert.ok(letters.length > 0, script);
+      assert.deepEqual(letters.filter((char) => getSegments(char).some((segment) => "text" in segment)), [], script);
+    }
+  });
+});
+
 test("the text of a string's segments is that string", () => {
-  for (const text of ["", " npm  test\n\u202e", "p\u0430y \ud83d", "라벨 🔑"]) assert.equal(getSegmentsText(getSegments(text)), text);
+  for (const text of ["", " npm  test\n\u202e", "p\u0430y \ud83d", "라벨 🔑", "א1/2ב"]) assert.equal(getSegmentsText(getSegments(text)), text);
 });

@@ -1,6 +1,6 @@
 // What a page must show of a held call, read from its bytes alone: every field in the order sent, every value of a name given
-// twice, and each string as inert text whose hidden characters stand as marks and whose look-alike letters, and punctuation or
-// symbols outside ASCII, are flagged.
+// twice, and each string as inert text whose hidden characters stand as marks, whose look-alike letters, and punctuation or
+// symbols outside ASCII, are flagged, and whose right-to-left letters stand apart.
 // Stands alone, without the server or a Node API → a page in a browser reads a call by the same rules.
 // Also the monitor's one set of hidden characters.
 
@@ -11,26 +11,38 @@ const TOOL_NAME = "tool_name";
 
 /**
  * A character nobody sees, or sees as something else than it is: controls, lone surrogates, separators, every space but
- * U+0020, combining marks, private-use, unassigned, the blank glyphs braille blank + musical null notehead, and the format
- * and default-ignorable set, the direction-changing ones among them.
+ * U+0020, combining marks, private-use, unassigned, the blank glyphs braille blank + musical null notehead + Egyptian full
+ * and half blank, and the format and default-ignorable set, the direction-changing ones among them.
  */
 export const HIDDEN_CHARACTER =
-  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Mn}\p{Me}\p{Co}\p{Cn}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u2800\u{1D159}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+  /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Mn}\p{Me}\p{Co}\p{Cn}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u2800\u{1D159}\u{13441}\u{13442}\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
 
 const PUNCTUATION_OR_SYMBOL = /[\p{P}\p{S}]/u;
 const PRINTABLE_ASCII = /^[\x21-\x7e]+$/;
 // UTS #39 data, each character with the one it looks like (name-key.ts reads the same file)
-const LOOKALIKES: Readonly<Record<string, string | undefined>> = confusables;
+const LOOKALIKES: Readonly<Record<string, string | undefined>> = {
+  ...confusables,
+  // letters that are one bare stroke; the data knows them as what others look like at most, never as the ASCII sign they read as
+  "\u30FC": "-",
+  "\u3161": "-",
+  "\u3163": "|",
+  "\u4E28": "|",
+};
+// the blocks Unicode gives to right-to-left scripts, unassigned places included
+const RIGHT_TO_LEFT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 
 /**
  * One piece of a string; the pieces in order are the whole string.
- * - text: characters that are what they look like
+ * A page shows each piece isolated in direction and the pieces from left to right → they stand in the order of the bytes.
+ * - text: characters that are what they look like, none of them written from right to left
+ * - rightToLeft: characters of a right-to-left script in a row, which a browser shows in the reverse order
  * - mark: `count` equal hidden characters in a row, or spaces that could go unseen, by code point
  * - flagged: one character that looks like `like`, or a punctuation or symbol character outside ASCII (`like` null → the
- *   data names none); `mark` is its code point
+ *   data names none); `mark` is its code point; it may be a right-to-left letter
  */
 export type CallSegment =
   | { readonly text: string }
+  | { readonly rightToLeft: string }
   | { readonly mark: string; readonly count: number }
   | { readonly flagged: string; readonly mark: string; readonly like: string | null };
 
@@ -89,6 +101,7 @@ export function getSegmentsText(segments: readonly CallSegment[]): string {
     .map((segment) => {
       if ("text" in segment) return segment.text;
       if ("flagged" in segment) return segment.flagged;
+      if ("rightToLeft" in segment) return segment.rightToLeft;
       return String.fromCodePoint(Number.parseInt(segment.mark.slice(2), 16)).repeat(segment.count);
     })
     .join("");
@@ -117,27 +130,34 @@ function toValue(token: string): CallValue {
   return { kind: "literal", source: token };
 }
 
-/** Index after the run that starts at `start`: equal hidden characters, one flagged character, or text up to the next of either. */
+/** Index after the run that starts at `start`: equal hidden characters, one flagged character, or characters of one kind up to the next of another. */
 function getRunEnd(chars: readonly string[], start: number): number {
+  const kind = getKindAt(chars, start);
   let end = start + 1;
-  if (isHiddenAt(chars, start)) {
-    while (chars[end] === chars[start] && isHiddenAt(chars, end)) end += 1;
-  } else if (!isFlagged(chars[start])) {
-    while (end < chars.length && !isHiddenAt(chars, end) && !isFlagged(chars[end])) end += 1;
-  }
+  if (kind === "flagged") return end;
+  while (end < chars.length && getKindAt(chars, end) === kind && (kind !== "mark" || chars[end] === chars[start])) end += 1;
   return end;
 }
 
 function toSegment(chars: readonly string[], start: number, end: number): CallSegment {
   const char = chars[start] ?? "";
-  if (isHiddenAt(chars, start)) return { mark: getMark(char), count: end - start };
-  if (isFlagged(char)) return { flagged: char, mark: getMark(char), like: getLike(char) };
-  return { text: chars.slice(start, end).join("") };
+  const kind = getKindAt(chars, start);
+  if (kind === "mark") return { mark: getMark(char), count: end - start };
+  if (kind === "flagged") return { flagged: char, mark: getMark(char), like: getLike(char) };
+  const run = chars.slice(start, end).join("");
+  return kind === "text" ? { text: run } : { rightToLeft: run };
+}
+
+function getKindAt(chars: readonly string[], index: number): "mark" | "flagged" | "rightToLeft" | "text" {
+  const char = chars[index] ?? "";
+  if (isHiddenAt(chars, index)) return "mark";
+  if (isFlagged(char)) return "flagged";
+  return RIGHT_TO_LEFT.test(char) ? "rightToLeft" : "text";
 }
 
 /** Every punctuation or symbol character outside ASCII is flagged, whether or not the data knows what it looks like. */
-function isFlagged(char: string | undefined): boolean {
-  return char !== undefined && char > "\x7f" && (PUNCTUATION_OR_SYMBOL.test(char) || getLike(char) !== null);
+function isFlagged(char: string): boolean {
+  return char > "\x7f" && (PUNCTUATION_OR_SYMBOL.test(char) || getLike(char) !== null);
 }
 
 function isHiddenAt(chars: readonly string[], index: number): boolean {
@@ -152,8 +172,8 @@ function isHidden(char: string | undefined): boolean {
 }
 
 /** What a character other than plain ASCII looks like, by the data; a compatibility form, such as a full-width letter, only when it reads as plain ASCII. */
-function getLike(char: string | undefined): string | null {
-  if (char === undefined || char <= "\x7f") return null;
+function getLike(char: string): string | null {
+  if (char <= "\x7f") return null;
   const like = LOOKALIKES[char];
   if (like !== undefined) return like;
   const plain = [...char.normalize("NFKC")].map((part) => (part <= "\x7f" ? part : (LOOKALIKES[part] ?? part))).join("");
