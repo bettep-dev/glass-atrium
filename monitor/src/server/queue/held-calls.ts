@@ -10,10 +10,9 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
 import { insertHeldCallEnd } from "../middleware/audit-log.js";
-import { type EventReading, getEventReading } from "./call-marks.js";
 import { QueueRequestError } from "./errors.js";
+import { type EventReading, getEventReading, getNameRepeat } from "./event-values.js";
 import type { HeldWait } from "./host-state.js";
-import { getNameRepeat } from "./repeated-names.js";
 import { permissionRequestEventSchema } from "./schemas.js";
 
 /**

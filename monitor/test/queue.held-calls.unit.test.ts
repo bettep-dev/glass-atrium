@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { type CloseReason, HELD_CALL_LIMIT, HeldCallRepository, type OpenedCall } from "../src/server/queue/held-calls.js";
-import type { NameRepeat } from "../src/server/queue/repeated-names.js";
+import type { NameRepeat } from "../src/server/queue/event-values.js";
 
 const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, COUNTED_AGENTS, CLOSED_CALLS } = HELD_CALL_LIMIT;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";

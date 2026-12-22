@@ -13,7 +13,7 @@ import { build } from "esbuild";
 
 import { type CallEntry, type CallSegment, type MarkedCall, getMarkedCall, getSegments, getSegmentsText } from "../src/server/queue/call-marks.js";
 import { INVISIBLE_CHARACTER } from "../src/server/queue/envelope.js";
-import type { NameRepeat } from "../src/server/queue/repeated-names.js";
+import type { NameRepeat } from "../src/server/queue/event-values.js";
 
 const MODULE_PATH = fileURLToPath(new URL("../src/server/queue/call-marks.ts", import.meta.url));
 const readJson = (relative: string) => JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
@@ -66,7 +66,7 @@ const getSegmentsOf = ({ input, host }: MarkedCall): CallSegment[] =>
   [...host, ...input].flatMap(({ name, value }) => [...(name ?? []), ...(value.kind === "text" ? value.segments : [])]);
 
 describe("the module stands alone", () => {
-  test("bundled for a browser it holds itself and the look-alike data alone, and reads a call with no global but the text decoder", async () => {
+  test("bundled for a browser it holds itself, the reading of the event and the look-alike data alone, and reads a call with no global but the text decoder", async () => {
     const bundle = await build({ entryPoints: [MODULE_PATH], bundle: true, platform: "browser", format: "iife", globalName: "callMarks", write: false, metafile: true, logLevel: "silent" });
     const example = VIEWS.calls[1];
     assert.ok(example);
@@ -75,7 +75,7 @@ describe("the module stands alone", () => {
     const read: string = vm.runInContext(`${bundle.outputFiles[0]?.text}\nJSON.stringify(callMarks.getMarkedCall(bytes));`, context);
 
     const inputs = Object.keys(bundle.metafile.inputs).map((input) => input.split("/").at(-1));
-    assert.deepEqual(inputs.sort(), ["call-marks.ts", "confusables.json"]);
+    assert.deepEqual(inputs.sort(), ["call-marks.ts", "confusables.json", "event-values.ts"]);
     assert.deepEqual(JSON.parse(read), JSON.parse(JSON.stringify(getMarkedCall(decode(example.base64)))));
   });
 });

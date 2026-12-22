@@ -2,14 +2,12 @@
 // twice, and each string as inert text whose hidden characters stand as marks and whose look-alike letters, and punctuation or
 // symbols outside ASCII, are flagged.
 // Stands alone, without the server or a Node API → a page in a browser reads a call by the same rules.
-// Also the monitor's one tokenizer of JSON text and its one set of hidden characters.
+// Also the monitor's one set of hidden characters.
 
 import confusables from "./confusables.json" with { type: "json" };
+import { type EventValue, TOOL_INPUT, findValues, getEventReading, getRepeatIn } from "./event-values.js";
 
-const TOOL_INPUT = "tool_input";
 const TOOL_NAME = "tool_name";
-const STRUCTURE = "{}[],:";
-const SPACE = " \t\n\r";
 
 /**
  * A character nobody sees, or sees as something else than it is: controls, lone surrogates, separators, every space but
@@ -58,44 +56,6 @@ export interface MarkedCall {
   readonly input: readonly CallEntry[];
 }
 
-/** The event as text and as a parser reads that text; made by getEventReading alone → `text` is JSON. */
-export interface EventReading {
-  readonly text: string;
-  readonly value: unknown;
-}
-
-/** One value where it stands in the text. */
-interface FoundValue {
-  readonly depth: number;
-  readonly name: string | null;
-  readonly token: string;
-  isRepeated: boolean;
-}
-
-/**
- * The one strict reading of the host's event: UTF-8 with nothing repaired, a leading byte-order mark kept and so refused, then JSON.
- * @param bytes - the event as received
- * @returns null when they are anything else; the parser's error is dropped, as its message quotes the call
- */
-export function getEventReading(bytes: Uint8Array): EventReading | null {
-  try {
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    return { text, value: JSON.parse(text) };
-  } catch {
-    return null;
-  }
-}
-
-/** Every token of a JSON text as written, strings with their quotes; only the spaces between tokens are left out. */
-export function* findTokens(text: string): Generator<string> {
-  for (let at = 0; at < text.length; ) {
-    const end = getTokenEnd(text, at);
-    const token = text.slice(at, end);
-    if (!SPACE.includes(token)) yield token;
-    at = end;
-  }
-}
-
 /**
  * The whole call, or nothing of it.
  * @param bytes - as the host sent them; the caller has compared their digest
@@ -105,22 +65,10 @@ export function* findTokens(text: string): Generator<string> {
 export function getMarkedCall(bytes: Uint8Array): MarkedCall | null {
   const reading = getEventReading(bytes);
   if (reading === null) return null;
-  const [message, ...values] = findValues(reading.text);
-  if (message?.token !== "{") return null;
-
-  const host: FoundValue[] = [];
-  const input: FoundValue[] = [];
-  let field: FoundValue | null = null;
-  let hasInput = false;
-  for (const value of values) {
-    if (value.depth === 1) field = value;
-    if (field?.name !== TOOL_INPUT) host.push(value);
-    else if (value !== field) input.push(value);
-    else if (value.token !== "{" || value.isRepeated) return null;
-    else hasInput = true;
-  }
-  if (!hasInput || host.some((value) => value.isRepeated) || !host.some(({ depth, name }) => depth === 1 && name === TOOL_NAME)) return null;
-  return { host: host.map((value) => toEntry(value, 1)), input: input.map((value) => toEntry(value, 2)) };
+  const values = [...findValues(reading.text)];
+  if (!isWholeCall(values)) return null;
+  const host = values.filter(({ depth, name, isInput }) => depth > 0 && !isInput && !(depth === 1 && name === TOOL_INPUT));
+  return { host: host.map((value) => toEntry(value, 1)), input: values.filter(({ isInput }) => isInput).map((value) => toEntry(value, 2)) };
 }
 
 /** A string in pieces; a space stays text only alone between two characters that are seen. */
@@ -152,50 +100,13 @@ export function getMark(char: string): string {
   return `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
 }
 
-/** Index after the token, or after the single space character, that starts at `start`. */
-function getTokenEnd(text: string, start: number): number {
-  const char = text.charAt(start);
-  if (char === '"') return getStringEnd(text, start) + 1;
-  let end = start + 1;
-  if (STRUCTURE.includes(char) || SPACE.includes(char)) return end;
-  while (end < text.length && !STRUCTURE.includes(text.charAt(end)) && !SPACE.includes(text.charAt(end))) end += 1;
-  return end;
+function isWholeCall(values: readonly EventValue[]): boolean {
+  const fields = values.filter(({ depth }) => depth === 1);
+  const hasInput = fields.some(({ name, token }) => name === TOOL_INPUT && token === "{");
+  return values[0]?.token === "{" && hasInput && fields.some(({ name }) => name === TOOL_NAME) && getRepeatIn(values) !== "message";
 }
 
-/** Index of the quote that closes the string opened at `start`. */
-function getStringEnd(text: string, start: number): number {
-  let end = start + 1;
-  while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
-  return end;
-}
-
-/** Every value in order, the message itself first at depth 0; relies on the grammar of JSON. A loop, not a recursion → no nesting depth ends it. */
-function findValues(text: string): FoundValue[] {
-  const values: FoundValue[] = [];
-  // One entry per open object or list, an object's with its names so far; a list has none
-  const open: Array<Map<string, FoundValue> | null> = [];
-  let previous = "";
-  let name: string | null = null;
-  for (const token of findTokens(text)) {
-    const names = open.at(-1);
-    if (token === "}" || token === "]") open.pop();
-    else if (names && token.startsWith('"') && (previous === "{" || previous === ",")) name = JSON.parse(token);
-    else if (token !== "," && token !== ":") {
-      const first = name === null ? undefined : names?.get(name);
-      const value: FoundValue = { depth: open.length, name, token, isRepeated: first !== undefined };
-      if (first !== undefined) first.isRepeated = true;
-      else if (name !== null) names?.set(name, value);
-      values.push(value);
-      name = null;
-      if (token === "{") open.push(new Map());
-      else if (token === "[") open.push(null);
-    }
-    previous = token;
-  }
-  return values;
-}
-
-function toEntry({ depth, name, token, isRepeated }: FoundValue, topDepth: number): CallEntry {
+function toEntry({ depth, name, token, isRepeated }: EventValue, topDepth: number): CallEntry {
   return { depth: depth - topDepth, name: name === null ? null : getSegments(name), value: toValue(token), isRepeated };
 }
 
