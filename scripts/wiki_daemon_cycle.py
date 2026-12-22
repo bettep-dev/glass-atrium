@@ -1,23 +1,16 @@
-"""Wiki daemon — raw-file compilation proposal + classification core logic.
+"""Wiki daemon — backlog count and forced index sync of the nightly cycle.
 
 Responsibilities:
-    Proposal: For each unprocessed raw file under ``wiki/raw/``, ask Haiku to
-        draft a compilation proposal (proposed slug + initial markdown body
-        shape + source-credibility judgment). Then call ``wiki-sync.sh
-        --force-index`` once per cycle to refresh ``index/master-index.md``.
-    Classify each proposal into one of:
-            - 'notes-auto'    — clean structure (blog/README/talk transcript
-                                with author + date), can be auto-applied later
-                                by the dedup/deadlinks stages to wiki/notes/<slug>.md
-            - 'notes-dryrun'  — Haiku flagged uncertainty (low source
-                                credibility, format ambiguity, possible dup)
-            - 'reject'        — out-of-scope (raw outside wiki/raw/, slug
-                                collision with different content, or proposal
-                                empty)
+    Backlog: count the raw files under ``wiki/raw/`` that have no compiled note
+        (``detect_unprocessed_raw``, the same hybrid definition
+        wiki-daily-compile.sh uses) and publish it as ``true_backlog``.
+    Index sync: call ``wiki-sync.sh --force-index`` once per cycle to refresh
+        the search index and ``index/master-index.md``.
 
-This module ONLY generates and classifies. **Actual writes to wiki/notes/ are
-forbidden** — those happen in the dedup + deadlinks modules. The daemon-reports
-JSON is the handoff contract for those later modules.
+This module writes nothing under wiki/notes/ and its cycle calls no model: notes
+are compiled by wiki-daily-compile.sh, the first step of the same job. The
+daemon-reports JSON is shared with the dedup + deadlinks modules, which add
+their own keys.
 
 The bash entry point (wiki-daemon-cycle.sh) wires CLI args, then delegates
 everything below to the ``run_cycle()`` function.
@@ -36,7 +29,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -59,7 +52,7 @@ EXIT_SYNC_FAILED = 4
 # CLI binary — overridable for tests (matches AutoAgent convention)
 CLAUDE_BIN = os.environ.get("WIKI_DAEMON_CLAUDE_BIN", "claude")
 
-# Raw-processing cap (per cycle) — 0 = unlimited (process all unprocessed raws).
+# Default cap of detect_unprocessed_raw — 0 = unlimited. The cycle always counts the whole backlog.
 # Overridable via WIKI_DAEMON_RAW_LIMIT env (same convention as WIKI_DAEMON_CLAUDE_BIN).
 DEFAULT_RAW_LIMIT = int(os.environ.get("WIKI_DAEMON_RAW_LIMIT", "0") or "0")
 # Batch skip record written by wiki-daily-compile.sh (SKIP_RECORD) — a listed raw with no note is
@@ -159,7 +152,6 @@ def _detect_budget_too_low(stderr: str, stdout: str) -> bool:
 
 # Type aliases (assignment form — the PEP 695 `type` statement is 3.12+ syntax and
 # the CI unittest matrix floor is Python 3.11).
-Classification = Literal["notes-auto", "notes-dryrun", "reject"]
 SyncMode = Literal["real", "dry-run", "skipped"]
 
 
@@ -186,7 +178,7 @@ class CompilationProposal:
     """Haiku output describing a proposed compilation of one raw → one note.
 
     Fields populated even on Haiku failure (with empty content + ``haiku_status``
-    capturing the reason) so downstream classification has a consistent shape.
+    capturing the reason), so a caller always gets the same shape.
     """
 
     raw_rel_path: str
@@ -200,23 +192,6 @@ class CompilationProposal:
     haiku_rationale: str        # 1-2 sentences (truncated)
     haiku_status: str           # 'ok' | 'skipped:<reason>' | 'error:<short>'
     raw_response: str           # full Haiku stdout (truncated for storage)
-
-
-@dataclass
-class CompilationResult:
-    """One row in the cycle report — proposal + classification + reasoning."""
-
-    raw_path: str               # rel_path
-    proposed_slug: str
-    proposed_target: str
-    proposed_content_hash: str
-    classification: Classification
-    rationale: str              # WHY this classification (combines Haiku + classify logic)
-    source_credibility: str
-    format_clarity: str
-    duplicate_hint: str
-    haiku_status: str
-    error: str = ""
 
 
 @dataclass
@@ -235,13 +210,10 @@ class CycleReport:
 
     cycle_date: str             # YYYY-MM-DD (UTC)
     generated_at: str           # ISO8601 UTC ms
-    raw_processed: int
-    cost_guard: dict[str, str | int]
     # True hybrid unprocessed-raw count from detect_unprocessed_raw — the
     # authoritative backlog the monitor consumes (the FE reads this scalar; it
     # must not recompute rawCount − summaryCount).
     true_backlog: int = 0
-    compilations: list[CompilationResult] = field(default_factory=list)
     force_index_result: SyncResult | None = None
 
 
@@ -254,7 +226,7 @@ class CycleReport:
 #   raw like ``raw/upstage-pricing-api-2026-05-21.md`` compiles to a note
 #   like ``notes/upstage-solar-api-overview-2026.md`` — the basenames differ
 #   but the frontmatter ``source_url`` is shared. A basename-only check
-#   would miss that mapping and re-propose the already-compiled raw forever
+#   would miss that mapping and count the already-compiled raw as backlog forever
 #   (the "phantom backlog"). This MUST mirror wiki-daily-compile.sh's
 #   _extract_source_url + grep -qxF membership EXACTLY so the two detectors
 #   agree on every raw.
@@ -482,9 +454,8 @@ def detect_unprocessed_raw(
     matches only by source_raw or basename, never by the shared url. source_raw
     needs no such guard because raw basenames never collide.
 
-    Sorted by mtime descending — newest first. ``limit`` > 0 caps the count
-    (a sudden raw/ dump won't blow the per-cycle Haiku budget); ``limit`` <= 0
-    means UNBOUNDED — process every unprocessed raw.
+    Sorted by mtime descending — newest first. ``limit`` > 0 caps the count;
+    ``limit`` <= 0 means UNBOUNDED — every unprocessed raw.
     """
     raw_dir = wiki_root / "raw"
     notes_dir = wiki_root / "notes"
@@ -561,7 +532,12 @@ def detect_unprocessed_raw(
     return candidates if limit <= 0 else candidates[:limit]
 
 
-# -- Step 2: ask Haiku for a compilation proposal ---------------------------
+# -- Proposal call (not part of the cycle) ----------------------------------
+#
+# run_cycle asks for no proposal: no stage read one, and each cost a model call.
+# The call and its helpers are kept for one reason: the call-sandbox suite
+# (autoagent/test/test_claude_call_sandbox.py) pins the sandbox through
+# propose_compilation. They go once that case covers a call the daemon makes.
 
 
 _PROMPT_TEMPLATE = """You are a wiki-curator assistant for the Atrium wiki.
@@ -617,13 +593,10 @@ def propose_compilation(
 ) -> CompilationProposal:
     """Invoke Haiku via ``claude -p`` to draft a compilation proposal.
 
-    ``skip_haiku=True`` returns a synthetic proposal — used by ``--dry-run``
-    and unit tests. The synthetic shape mirrors a successful Haiku response
-    closely enough to exercise the classification gate.
+    ``skip_haiku=True`` returns a synthetic proposal without a call.
     """
     if skip_haiku:
-        # Synthetic proposal: marks credibility/clarity as 'unknown' so classify
-        # routes it to notes-dryrun (safest default for unverified content).
+        # Synthetic proposal: credibility/clarity marked 'unknown' (unverified content).
         body = _synthesize_dryrun_body(raw)
         return CompilationProposal(
             raw_rel_path=raw.rel_path,
@@ -730,7 +703,7 @@ def propose_compilation(
 
 
 def _failed_proposal(raw: RawFile, status: str, raw_response: str) -> CompilationProposal:
-    """Build a failure-shaped proposal that the classify gate will route to ``reject``."""
+    """Build a failure-shaped proposal: empty body, the reason in ``haiku_status``."""
     return CompilationProposal(
         raw_rel_path=raw.rel_path,
         proposed_slug=raw.slug,
@@ -804,102 +777,11 @@ def _parse_haiku_response(raw: RawFile, stdout: str) -> CompilationProposal:
 
 
 def _sha256(s: str) -> str:
-    """Short SHA-256 hex digest — used for collision detection in the classify gate."""
+    """SHA-256 hex digest of a proposal body."""
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
 
 
-# -- Area classification gate -----------------------------------------------
-
-# WHY this ordering (mirrors AutoAgent classify_patch_area):
-#   1. Reject FIRST — out-of-scope checks (source not under wiki/raw/, slug
-#      collision with different content) must short-circuit before we evaluate
-#      content quality.
-#   2. notes-dryrun SECOND — uncertainty signals (low credibility, ambiguous
-#      format, unknown duplicate) deserve human review even if not rejected.
-#   3. notes-auto LAST — only proposals that survived rejection AND satisfy
-#      the credibility+clarity floor reach auto-apply candidacy.
-
-
-def classify_compilation_area(
-    proposal: CompilationProposal,
-    *,
-    seen_slugs: set[str] | None = None,
-    existing_notes: set[str] | None = None,
-) -> tuple[Classification, str]:
-    """Apply-area gate — return (classification, rationale).
-
-    Args:
-        proposal: Haiku output to classify.
-        seen_slugs: slugs already proposed earlier in THIS cycle (collision guard).
-        existing_notes: set of basenames (without .md) already in wiki/notes/
-            — if proposed_slug matches AND content_hash differs, that's a
-            collision → reject. If basename match AND hash unknown → dryrun.
-
-    Returns:
-        (classification, rationale) — rationale explains the decision in
-        one sentence, suitable for direct embedding in the JSON report.
-    """
-    seen_slugs = seen_slugs or set()
-    existing_notes = existing_notes or set()
-
-    # --- reject path ------------------------------------------------------
-
-    # R1: empty proposed body → Haiku failed; nothing to classify.
-    if not proposal.proposed_content.strip():
-        return "reject", f"empty proposed body (haiku_status={proposal.haiku_status})"
-
-    # R2: source must live under wiki/raw/ — anything else is out-of-scope.
-    if not proposal.raw_rel_path.startswith("raw/"):
-        return "reject", f"source path outside wiki/raw/: {proposal.raw_rel_path}"
-
-    # R3: target must land in wiki/notes/ — never in raw/ or root.
-    if not proposal.proposed_target.startswith("notes/"):
-        return "reject", f"target outside wiki/notes/: {proposal.proposed_target}"
-
-    # R4: slug collision in this cycle (two raws → same slug = ambiguous).
-    if proposal.proposed_slug in seen_slugs:
-        return "reject", f"slug already proposed in this cycle: {proposal.proposed_slug}"
-
-    # R5: slug already exists in wiki/notes/ (different content). We can't
-    #     know the existing content hash from the basename set alone, so any
-    #     name match defers to the dedup module — classify as reject here.
-    if proposal.proposed_slug in existing_notes:
-        return "reject", (
-            f"slug collides with existing note: notes/{proposal.proposed_slug}.md "
-            f"(W5 dedup module will reconcile)"
-        )
-
-    # --- notes-dryrun (uncertainty floor) ---------------------------------
-
-    if proposal.source_credibility == "low":
-        return "notes-dryrun", "low source credibility — needs human review"
-    if proposal.format_clarity == "ambiguous":
-        return "notes-dryrun", "ambiguous format — needs human review"
-    if proposal.format_clarity == "malformed":
-        # Malformed but non-empty body — still dry-run rather than reject,
-        # because Haiku may have salvaged a usable summary.
-        return "notes-dryrun", "malformed source format — needs human review"
-    if proposal.duplicate_hint.startswith("possible-of:"):
-        return "notes-dryrun", f"possible duplicate flagged by Haiku: {proposal.duplicate_hint}"
-    if proposal.source_credibility == "unknown":
-        return "notes-dryrun", "credibility unknown — needs human review"
-
-    # --- notes-auto (final gate) ------------------------------------------
-
-    # Only reach here if: credibility ∈ {high, medium}, clarity == clean,
-    # duplicate_hint ∈ {none, unknown-already-handled-above}.
-    # We require credibility=high for auto. Medium → still dryrun (caution).
-    if proposal.source_credibility == "high":
-        return "notes-auto", (
-            f"high credibility + clean format (slug={proposal.proposed_slug})"
-        )
-
-    return "notes-dryrun", (
-        f"medium credibility (slug={proposal.proposed_slug}) — defer auto-apply"
-    )
-
-
-# -- Step 3: invoke wiki-sync.sh --force-index ------------------------------
+# -- Step 2: invoke wiki-sync.sh --force-index ------------------------------
 
 
 def run_force_index_sync(
@@ -1009,10 +891,7 @@ def _report_to_dict(report: CycleReport) -> dict:
     return {
         "cycle_date": report.cycle_date,
         "generated_at": report.generated_at,
-        "raw_processed": report.raw_processed,
         "true_backlog": report.true_backlog,
-        "cost_guard": report.cost_guard,
-        "compilations": [asdict(c) for c in report.compilations],
         "force_index_result": (
             asdict(report.force_index_result) if report.force_index_result else None
         ),
@@ -1029,13 +908,11 @@ def render_report_json(report: CycleReport) -> str:
 
 def run_cycle(
     *,
-    limit: int = DEFAULT_RAW_LIMIT,
     wiki_root: Path = DEFAULT_WIKI_ROOT,
     sync_script: Path = DEFAULT_SYNC_SCRIPT,
-    skip_haiku: bool = False,
     skip_sync: bool = False,
 ) -> CycleReport:
-    """Full cycle — detect → propose → classify → force-index.
+    """Full cycle — count the backlog → force-index.
 
     Returns the in-memory ``CycleReport``. Caller decides where to persist it.
     """
@@ -1043,181 +920,20 @@ def run_cycle(
     report = CycleReport(
         cycle_date=now.strftime("%Y-%m-%d"),
         generated_at=now.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-        raw_processed=0,
-        cost_guard={
-            "max_haiku_calls": limit,
-            "worker_max_budget_usd_per_call": WORKER_MAX_BUDGET_USD,
-            "skip_haiku": str(skip_haiku),
-            "skip_sync": str(skip_sync),
-        },
     )
 
-    # Pre-load existing notes basenames (for the slug-collision check).
-    existing_notes: set[str] = set()
-    notes_dir = wiki_root / "notes"
-    if notes_dir.is_dir():
-        for entry in notes_dir.iterdir():
-            if entry.is_file() and entry.name.endswith(".md"):
-                existing_notes.add(entry.stem)
+    # true_backlog = the UNBOUNDED hybrid unprocessed count. Reuse
+    # detect_unprocessed_raw (the single SoT predicate) — never re-derive the
+    # hybrid test here.
+    report.true_backlog = len(detect_unprocessed_raw(wiki_root, limit=0))
 
-    raws = detect_unprocessed_raw(wiki_root, limit=limit)
-    report.raw_processed = len(raws)
-    # For limit<=0 (unlimited), a literal 0 would mislead in the monitor payload →
-    # report the actual raw count to process (len(raws)).
-    report.cost_guard["max_haiku_calls"] = len(raws) if limit <= 0 else limit
-
-    # true_backlog = the UNBOUNDED hybrid unprocessed count, independent of the
-    # per-cycle Haiku `limit` cap. Reuse detect_unprocessed_raw (the single SoT
-    # predicate) — never re-derive the hybrid test here. When unlimited, raws is
-    # already the full set; only a positive limit needs the separate full scan.
-    report.true_backlog = (
-        len(raws) if limit <= 0 else len(detect_unprocessed_raw(wiki_root, limit=0))
-    )
-
-    seen_slugs: set[str] = set()
-    for raw in raws:
-        proposal = propose_compilation(raw, skip_haiku=skip_haiku)
-        classification, rationale = classify_compilation_area(
-            proposal,
-            seen_slugs=seen_slugs,
-            existing_notes=existing_notes,
-        )
-        # Reserve the slug only if it survived rejection — prevents a rejected
-        # proposal from blocking a later valid raw with the same default slug.
-        if classification != "reject":
-            seen_slugs.add(proposal.proposed_slug)
-
-        report.compilations.append(
-            CompilationResult(
-                raw_path=proposal.raw_rel_path,
-                proposed_slug=proposal.proposed_slug,
-                proposed_target=proposal.proposed_target,
-                proposed_content_hash=proposal.proposed_content_hash,
-                classification=classification,
-                rationale=rationale,
-                source_credibility=proposal.source_credibility,
-                format_clarity=proposal.format_clarity,
-                duplicate_hint=proposal.duplicate_hint,
-                haiku_status=proposal.haiku_status,
-                error=(
-                    proposal.haiku_rationale
-                    if classification == "reject" and not proposal.proposed_content
-                    else ""
-                ),
-            )
-        )
-
-    # Force-index runs ONCE per cycle, AFTER proposals (so incremental sync
-    # sees the latest disk state). Even with zero raws.
+    # Force-index runs ONCE per cycle, even with zero raws.
     report.force_index_result = run_force_index_sync(
         sync_script=sync_script,
         dry_run=skip_sync,
     )
 
     return report
-
-
-# -- Inline unit tests ------------------------------------------------------
-
-# WHY inline (not pytest): zero new dependencies, runnable as
-# ``python3 wiki_daemon_cycle.py --self-test`` from the bash entry point's
-# verification step. All three classify_compilation_area cases are covered.
-
-
-def _self_test() -> int:
-    """Run inline assertions for classify_compilation_area. Returns exit code."""
-    failures: list[str] = []
-
-    # --- blog-post raw → notes-auto --------------------------------------
-    p_auto = CompilationProposal(
-        raw_rel_path="raw/karpathy-deep-rl-blog.md",
-        proposed_slug="karpathy-deep-rl-blog",
-        proposed_target="notes/karpathy-deep-rl-blog.md",
-        proposed_content="# Karpathy on Deep RL\n\nA well-attributed blog post...",
-        proposed_content_hash=_sha256("# Karpathy on Deep RL\n\nA well-attributed blog post..."),
-        source_credibility="high",
-        format_clarity="clean",
-        duplicate_hint="none",
-        haiku_rationale="Author + date + URL clearly attributed; clean structure.",
-        haiku_status="ok",
-        raw_response="(truncated)",
-    )
-    cls, why = classify_compilation_area(p_auto, existing_notes=set(), seen_slugs=set())
-    if cls != "notes-auto":
-        failures.append(f"T1 FAIL: expected notes-auto, got {cls!r} ({why})")
-    else:
-        print(f"T1 PASS: notes-auto — {why}")
-
-    # --- ambiguous source → notes-dryrun ---------------------------------
-    p_dryrun = CompilationProposal(
-        raw_rel_path="raw/anonymous-fragment.md",
-        proposed_slug="anonymous-fragment",
-        proposed_target="notes/anonymous-fragment.md",
-        proposed_content="# Fragment\n\nSomething about transformers.",
-        proposed_content_hash=_sha256("# Fragment\n\nSomething about transformers."),
-        source_credibility="low",          # ← triggers dryrun
-        format_clarity="clean",
-        duplicate_hint="none",
-        haiku_rationale="No author/date; cannot verify origin.",
-        haiku_status="ok",
-        raw_response="(truncated)",
-    )
-    cls, why = classify_compilation_area(p_dryrun, existing_notes=set(), seen_slugs=set())
-    if cls != "notes-dryrun":
-        failures.append(f"T2 FAIL: expected notes-dryrun, got {cls!r} ({why})")
-    else:
-        print(f"T2 PASS: notes-dryrun — {why}")
-
-    # --- raw outside wiki/raw/ → reject ----------------------------------
-    p_reject = CompilationProposal(
-        raw_rel_path="notes/already-compiled.md",  # ← not under raw/ → R2
-        proposed_slug="already-compiled",
-        proposed_target="notes/already-compiled.md",
-        proposed_content="# Already Compiled\n\nThis is not a raw source.",
-        proposed_content_hash=_sha256("# Already Compiled\n\nThis is not a raw source."),
-        source_credibility="high",
-        format_clarity="clean",
-        duplicate_hint="none",
-        haiku_rationale="High quality but wrong source location.",
-        haiku_status="ok",
-        raw_response="(truncated)",
-    )
-    cls, why = classify_compilation_area(p_reject, existing_notes=set(), seen_slugs=set())
-    if cls != "reject":
-        failures.append(f"T3 FAIL: expected reject, got {cls!r} ({why})")
-    else:
-        print(f"T3 PASS: reject — {why}")
-
-    # --- slug collision → reject -----------------------------------------
-    p_collide = CompilationProposal(
-        raw_rel_path="raw/duplicate-of-existing.md",
-        proposed_slug="addyosmani-agent-skills-readme",  # exists in real wiki/notes/
-        proposed_target="notes/addyosmani-agent-skills-readme.md",
-        proposed_content="# Different Content",
-        proposed_content_hash=_sha256("# Different Content"),
-        source_credibility="high",
-        format_clarity="clean",
-        duplicate_hint="none",
-        haiku_rationale="Looks fine in isolation.",
-        haiku_status="ok",
-        raw_response="(truncated)",
-    )
-    cls, why = classify_compilation_area(
-        p_collide,
-        existing_notes={"addyosmani-agent-skills-readme"},
-        seen_slugs=set(),
-    )
-    if cls != "reject":
-        failures.append(f"T4 FAIL: expected reject (collision), got {cls!r} ({why})")
-    else:
-        print(f"T4 PASS: reject — {why}")
-
-    if failures:
-        for f in failures:
-            print(f, file=sys.stderr)
-        return 1
-    print(f"\nAll {4} classify_compilation_area tests PASSED.")
-    return 0
 
 
 # -- CLI entry --------------------------------------------------------------
@@ -1229,26 +945,21 @@ def _main(argv: list[str]) -> int:
     Production entry is wiki-daemon-cycle.sh which calls run_cycle() via this.
     """
     parser = argparse.ArgumentParser(prog="wiki_daemon_cycle")
-    parser.add_argument("--limit", type=int, default=DEFAULT_RAW_LIMIT)
+    parser.add_argument("--limit", type=int, default=DEFAULT_RAW_LIMIT,
+                        help="Accepted, no effect: the cycle calls no model")
     parser.add_argument("--dry-run", action="store_true",
-                        help="Skip Haiku calls AND skip wiki-sync invocation")
-    parser.add_argument("--skip-haiku", action="store_true")
+                        help="Skip the wiki-sync invocation")
+    parser.add_argument("--skip-haiku", action="store_true",
+                        help="Accepted, no effect: the cycle calls no model")
     parser.add_argument("--skip-sync", action="store_true")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--wiki-root", type=Path, default=DEFAULT_WIKI_ROOT)
     parser.add_argument("--sync-script", type=Path, default=DEFAULT_SYNC_SCRIPT)
-    parser.add_argument("--self-test", action="store_true",
-                        help="Run inline classify_compilation_area assertions")
     args = parser.parse_args(argv)
 
-    if args.self_test:
-        return _self_test()
-
     report = run_cycle(
-        limit=args.limit,
         wiki_root=args.wiki_root,
         sync_script=args.sync_script,
-        skip_haiku=args.skip_haiku or args.dry_run,
         skip_sync=args.skip_sync or args.dry_run,
     )
 
