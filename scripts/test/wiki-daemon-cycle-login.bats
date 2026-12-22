@@ -40,6 +40,7 @@ setup() {
   cp "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/wiki-compile-lock.sh" \
     "${GA}/scripts/lib/claude-auth-env.sh" "${SCRIPTS}/lib/"
   cp "${GA}/hooks/daemon_config.py" "${GA}/hooks/ga_paths.py" "${GA}/hooks/claude_call_sandbox.py" \
+    "${GA}/hooks/claude_auth_failure.py" \
     "${WORK}/store/hooks/"
 
   # Three notes whose names share two of four words: every pair is a candidate the heuristic

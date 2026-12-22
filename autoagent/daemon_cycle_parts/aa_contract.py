@@ -146,6 +146,7 @@ AA = SimpleNamespace(
                 "hooks/ga_paths.py",
                 "hooks/daemon_config.py",
                 "hooks/claude_call_sandbox.py",
+                "hooks/claude_auth_failure.py",
                 "hooks/compliance_telemetry.py",
                 "scripts/lib/atrium-config.sh",
                 "scripts/lib/apply-lock.sh",

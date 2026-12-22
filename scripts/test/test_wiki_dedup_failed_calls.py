@@ -32,14 +32,12 @@ from unittest import mock
 
 _SCRIPTS_ROOT = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _SCRIPTS_ROOT.parent
-# autoagent/ holds the set of login-failure signatures the duplicate check mirrors.
-for _dir in (_REPO_ROOT / "hooks", _REPO_ROOT / "autoagent", _SCRIPTS_ROOT):
+for _dir in (_REPO_ROOT / "hooks", _SCRIPTS_ROOT):
     if str(_dir) not in sys.path:
         sys.path.insert(0, str(_dir))
 
 import claude_call_sandbox as sandbox  # noqa: E402
 import wiki_dedup as wd  # noqa: E402
-from daemon_cycle_parts import haiku_text  # noqa: E402
 
 _LOGIN_REFUSED = "Failed to authenticate. API Error: 401 fixture"
 _VERDICT_LINES = "VERDICT: not-duplicate\\nRATIONALE: stand-in\\nMERGE_TARGET: either\\n"
@@ -87,14 +85,6 @@ class _TmpCase(unittest.TestCase):
         stub.write_text(body, encoding="utf-8")
         stub.chmod(0o755)
         return str(stub)
-
-
-class LoginFailureSignatureTest(unittest.TestCase):
-    def test_the_signatures_are_the_set_the_self_improvement_daemon_uses(self) -> None:
-        source = [(p.pattern, p.flags) for p in haiku_text._HAIKU_AUTH_PATTERNS]
-        # Two empty copies compare equal, so equality alone pins nothing.
-        self.assertTrue(source)
-        self.assertEqual([(p.pattern, p.flags) for p in wd._AUTH_FAILURE_PATTERNS], source)
 
 
 class CallOutcomeTest(_TmpCase):

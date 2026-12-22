@@ -47,6 +47,7 @@ if str(_HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(_HOOKS_DIR))
 from daemon_config import WORKER_MAX_BUDGET_USD, WORKER_MODEL  # noqa: E402
 import ga_paths  # noqa: E402 — hooks dir pinned by the insert above
+from claude_auth_failure import detect_auth_failure  # noqa: E402
 from claude_call_sandbox import SANDBOX_ARGV, build_child_env, sandbox_cwd  # noqa: E402
 
 # Cost guard: max 5 Haiku calls per cycle.
@@ -68,24 +69,6 @@ AUTH_ERROR_VERDICT = "error:auth"
 # The headless login token (scripts/lib/claude-auth-env.sh). The stage runner starts this module
 # with it in the environment; the call sandbox passes it on to the claude call.
 CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
-
-# Login-failure signatures in the CLI's output. Mirrors autoagent/daemon_cycle_parts/haiku_text.py
-# _HAIKU_AUTH_PATTERNS (no shared runtime; scripts/test/test_wiki_dedup_failed_calls.py holds the
-# two sets equal). The precision notes live there.
-_AUTH_FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Invalid\s+authentication\s+credentials", re.IGNORECASE),
-    re.compile(r"Failed\s+to\s+authenticate", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*401", re.IGNORECASE),
-    re.compile(r"HTTP\s*401", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*403", re.IGNORECASE),
-    re.compile(r"HTTP\s*403", re.IGNORECASE),
-)
-
-
-def _detect_auth_failure(stderr: str, stdout: str) -> bool:
-    """True iff the CLI output carries a login-failure signature."""
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return any(pat.search(combined) for pat in _AUTH_FAILURE_PATTERNS)
 
 
 def _get_error_class(verdict: str) -> str:
@@ -477,7 +460,7 @@ def _call_haiku_dedup(
 
     if completed.returncode != 0:
         # Login failure first: its text can repeat the refused credential, so none of it is kept.
-        if _detect_auth_failure(completed.stderr, completed.stdout):
+        if detect_auth_failure(completed.stderr, completed.stdout):
             return AUTH_ERROR_VERDICT, "the model call could not log in", "either"
         tail = (completed.stderr or completed.stdout or "")[:200]
         return f"error:haiku-exit-{completed.returncode}", tail, "either"
@@ -488,7 +471,7 @@ def _call_haiku_dedup(
     target_m = re.search(r"^MERGE_TARGET:\s*(\S+)", text, re.MULTILINE)
 
     # The CLI can report a login failure in its output and still exit 0.
-    if not verdict_m and _detect_auth_failure("", text):
+    if not verdict_m and detect_auth_failure("", text):
         return AUTH_ERROR_VERDICT, "the model call could not log in", "either"
 
     verdict = verdict_m.group(1).lower() if verdict_m else "error:no-verdict"
