@@ -1955,59 +1955,85 @@ _log_aa_state_row() {
 NO_KEYED_PATTERN_WARN_CYCLES="${NO_KEYED_PATTERN_WARN_CYCLES:-42}"
 
 # §28 keyed-pattern leg ($1 = the daemon-reports dir): one row on how many cycle reports in a row,
-# from the newest back, record `patterns_processed` 0; stdout = the warning count it adds. The run
-# ends at the first report that processed a keyed pattern. A report without a readable count is
-# skipped: it is neither counted nor the end of the run. Under the count, and on every branch that
-# cannot run, the row is a note or an ok and adds 0.
+# from the newest back, record `patterns_processed` 0; stdout = the warning count it adds. Under the
+# count, and on every branch that cannot run, the row is a note or an ok and adds 0.
 _doctor_report_keyed_cycles() {
-  local dir="$1" limit="${NO_KEYED_PATTERN_WARN_CYCLES}" path day answer=""
-  local index empty=0 skipped=0 oldest="" newest="" span tail=""
-  local -a paths=()
-  for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
-    [[ -f "${path}" ]] || continue
-    paths+=("${path}")
-  done
-  if [[ "${#paths[@]}" -eq 0 ]]; then
+  local dir="$1" limit="${NO_KEYED_PATTERN_WARN_CYCLES}" dates run
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  if [[ -z "${dates}" ]]; then
     log "  note : keyed-pattern check skipped — no autoagent cycle report yet (${dir})"
   elif ! command -v jq >/dev/null 2>&1; then
     log "  note : keyed-pattern check skipped — jq absent"
   elif ! [[ "${limit}" =~ ^[1-9][0-9]*$ ]]; then
     log "  note : keyed-pattern check skipped — NO_KEYED_PATTERN_WARN_CYCLES is not a positive whole number"
   else
-    for ((index = ${#paths[@]} - 1; index >= 0 && empty < limit; index--)); do
-      day="${paths[index]##*/autoagent-}"
-      day="${day%.json}"
-      # shellcheck disable=SC2016,SC2310,SC2311  # a jq program, not shell; the capture's rc IS the readable verdict
-      if ! answer="$(_get_command_output jq -r '
-          .patterns_processed
-          | if type == "number" and . >= 0 and . == floor then tostring else "unreadable" end
-        ' -- "${paths[index]}")" || ! [[ "${answer}" =~ ^[0-9]+$ ]]; then
-        skipped=$((skipped + 1))
-      elif [[ "${answer}" == "0" ]]; then
-        empty=$((empty + 1))
-        oldest="${day}"
-        [[ -n "${newest}" ]] || newest="${day}"
-      else
-        break
-      fi
-    done
-    span="${oldest} to ${newest}"
-    [[ "${skipped}" -eq 0 ]] || tail="; ${skipped} unreadable report(s) skipped"
-    if [[ "${empty}" -ge "${limit}" ]]; then
-      log "  warn : no keyed pattern in ${empty} cycle report(s) in a row (${span}, patterns_processed 0 in each${tail}) — the loop had nothing to generate from. Two lines say why: the aggregator's 'keyed floors:' line names the floor rule that kept each keyed family from becoming a pattern, and the cycle log's 'A/A state' line (the A/A row above) says whether a pattern that passes could reach the generator"
-      printf '1'
-      return 0
-    elif [[ "${index}" -ge 0 && "${empty}" -eq 0 ]]; then
-      log "  ok   : the cycle of ${day} processed ${answer} keyed pattern(s)"
-    elif [[ "${index}" -ge 0 ]]; then
-      log "  ok   : a keyed pattern was last processed at the cycle of ${day} (${answer} of them); ${empty} cycle report(s) since without one — the doctor warns at ${limit} in a row"
-    elif [[ "${empty}" -eq 0 ]]; then
-      log "  note : keyed-pattern check skipped — none of the ${skipped} cycle report(s) carries a readable patterns_processed count"
-    else
-      log "  note : no keyed pattern in the ${empty} cycle report(s) on record (${span}${tail}) — the doctor warns at ${limit} in a row"
-    fi
+    # shellcheck disable=SC2311  # an unreadable report is a count in the answer, never an rc
+    run="$(_get_keyed_cycle_run "${dir}" "${dates}" "${limit}")"
+    _log_keyed_cycle_row "${run}" "${limit}"
+    return 0
   fi
   printf '0'
+}
+
+# Args: $1 = the daemon-reports dir, $2 = its report dates, oldest first, $3 = the count to stop at.
+# One unit-separator line: the reports in a row without a keyed pattern, the unreadable ones skipped
+# (neither counted nor the end of the run), the run's oldest and newest dates, then the date and
+# pattern count of the report that ended it, both empty when none did.
+_get_keyed_cycle_run() {
+  local dates day count empty=0 skipped=0 oldest="" newest="" keyed_day="" keyed_count=""
+  dates="$(sort -r <<<"$2")"
+  while IFS= read -r day && [[ "${empty}" -lt "$3" ]]; do
+    # shellcheck disable=SC2310,SC2311  # a failed read is the unreadable case below
+    count="$(_get_patterns_processed "$1/autoagent-${day}.json")" || count=""
+    case "${count}" in
+      '' | *[!0-9]*) skipped=$((skipped + 1)) ;;
+      0)
+        empty=$((empty + 1))
+        oldest="${day}"
+        newest="${newest:-${day}}"
+        ;;
+      *)
+        keyed_day="${day}"
+        keyed_count="${count}"
+        break
+        ;;
+    esac
+  done <<<"${dates}"
+  printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s' "${empty}" "${skipped}" "${oldest}" "${newest}" \
+    "${keyed_day}" "${keyed_count}"
+}
+
+# The patterns_processed count of cycle report $1; `unreadable` = no whole number there. Call it
+# only inside `$( )`.
+_get_patterns_processed() {
+  _get_command_output jq -r '
+    .patterns_processed
+    | if type == "number" and . >= 0 and . == floor then tostring else "unreadable" end
+  ' -- "$1"
+}
+
+# Args: $1 = the _get_keyed_cycle_run answer, $2 = the count that warns. Logs the run's row;
+# stdout = the warning count.
+_log_keyed_cycle_row() {
+  local limit="$2" empty skipped oldest newest keyed_day keyed_count span tail="" warns=0
+  # Unit separator, never whitespace: an empty value is a field the split must keep.
+  IFS=$'\x1f' read -r empty skipped oldest newest keyed_day keyed_count <<<"$1"
+  span="${oldest} to ${newest}"
+  [[ "${skipped}" -eq 0 ]] || tail="; ${skipped} unreadable report(s) skipped"
+  if [[ "${empty}" -ge "${limit}" ]]; then
+    log "  warn : no keyed pattern in ${empty} cycle report(s) in a row (${span}, patterns_processed 0 in each${tail}) — the loop had nothing to generate from. Two lines say why: the aggregator's 'keyed floors:' line names the floor rule that kept each keyed family from becoming a pattern, and the cycle log's 'A/A state' line (the A/A row above) says whether a pattern that passes could reach the generator"
+    warns=1
+  elif [[ -n "${keyed_day}" && "${empty}" -eq 0 ]]; then
+    log "  ok   : the cycle of ${keyed_day} processed ${keyed_count} keyed pattern(s)"
+  elif [[ -n "${keyed_day}" ]]; then
+    log "  ok   : a keyed pattern was last processed at the cycle of ${keyed_day} (${keyed_count} of them); ${empty} cycle report(s) since without one — the doctor warns at ${limit} in a row"
+  elif [[ "${empty}" -eq 0 ]]; then
+    log "  note : keyed-pattern check skipped — none of the ${skipped} cycle report(s) carries a readable patterns_processed count"
+  else
+    log "  note : no keyed pattern in the ${empty} cycle report(s) on record (${span}${tail}) — the doctor warns at ${limit} in a row"
+  fi
+  printf '%s' "${warns}"
 }
 
 # Args: $1 = a count, $2 = the warning after it; logs nothing at a zero count.
