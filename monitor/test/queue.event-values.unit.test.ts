@@ -1,5 +1,5 @@
 // Search for repeated names: where in the host's event a name stands twice, at any depth and in any spelling.
-// Runner: npx tsx --test test/queue.repeated-names.unit.test.ts (no database)
+// Runner: npx tsx --test test/queue.event-values.unit.test.ts (no database)
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";

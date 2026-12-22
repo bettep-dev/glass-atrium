@@ -13,6 +13,7 @@ import vm from "node:vm";
 import { build } from "esbuild";
 
 import { type CallEntry, type CallSegment, type MarkedCall, getMarkedCall, getSegments, getSegmentsText } from "../src/server/queue/call-marks.js";
+import { INVISIBLE_CHARACTER } from "../src/server/queue/envelope.js";
 import type { NameRepeat } from "../src/server/queue/event-values.js";
 
 const MODULE_PATH = fileURLToPath(new URL("../src/server/queue/call-marks.ts", import.meta.url));
@@ -176,7 +177,8 @@ describe("marks", () => {
   });
 
   test("every character that is unseen, moves others or stands for nothing known is a mark, and no other character is", () => {
-    const category = /[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zs}\p{Zl}\p{Zp}\p{Mn}\p{Me}\p{Default_Ignorable_Code_Point}]/u;
+    // whatever a comparison of texts strips is a mark too
+    const category = new RegExp(String.raw`[\p{Cc}\p{Cs}\p{Co}\p{Cn}\p{Zs}\p{Zl}\p{Zp}\p{Mn}\p{Me}]|${INVISIBLE_CHARACTER.source}`, "u");
     // letters and symbols by category that draw nothing: braille blank, musical null notehead, Egyptian full and half blank
     const blanks = [0x2800, 0x1d159, 0x13441, 0x13442];
     // U+0020 alone is judged by its place → the test of line breaks and spaces

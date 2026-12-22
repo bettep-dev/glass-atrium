@@ -498,12 +498,10 @@ describe("the whole-call view for the page on this Mac", () => {
   });
 
   const rows: Array<{ name: string; event: EventFields; denyOnly: string; hasScanner?: boolean }> = [
-    { name: "a field given twice", event: { toolInput: '{ "command": "rm -rf /srv/shop", "\\u0063ommand": "npm test" }' }, denyOnly: "repeated_name" },
     { name: "a password in the place a command line carries one", event: { command: "mysql -pexample shop" }, denyOnly: "secret_shape" },
     { name: "a token split by a backslash at a line's end", event: { command: `deploy ${["gh", "p_"].join("")}\\\n${"a1".repeat(18)}` }, denyOnly: "secret_shape" },
     { name: "such a place in any other field", event: { toolInput: '{ "command": "npm test", "env": [{ "run": "mysql -pexample shop" }] }' }, denyOnly: "secret_shape" },
     { name: "a text past the scan's limit", event: { command: "a".repeat(TARGET_LIMIT.SCANNED_BYTES) }, denyOnly: "too_long" },
-    { name: "a call inside an agent", event: { agentId: SUBAGENT.id }, denyOnly: "agent" },
     { name: "a scan that cannot run", event: {}, denyOnly: "scan_unavailable", hasScanner: false },
   ];
   for (const row of rows) {

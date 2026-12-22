@@ -6,7 +6,7 @@ import { INVISIBLE_CHARACTER, getStrippedText } from "./envelope.js";
 import { QueueRequestError } from "./errors.js";
 import { assertTextsClean } from "./post-scan.js";
 
-/** SCANNED_BYTES: a longer target is withheld unscanned · SHOWN_LENGTH: code points an item shows. */
+/** SCANNED_BYTES: texts longer than this together are not scanned → no target is shown · SHOWN_LENGTH: code points an item shows. */
 export const TARGET_LIMIT = { SCANNED_BYTES: 64 * 1024, SHOWN_LENGTH: 300 } as const;
 
 /**

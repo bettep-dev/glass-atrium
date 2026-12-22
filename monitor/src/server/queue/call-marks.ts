@@ -2,7 +2,6 @@
 // twice, and each string as inert text whose hidden characters stand as marks, whose look-alike letters, and punctuation or
 // symbols outside ASCII, are flagged, and whose right-to-left letters stand apart.
 // Stands alone, without the server or a Node API → a page in a browser reads a call by the same rules.
-// Also the monitor's one set of hidden characters.
 
 import confusables from "./confusables.json" with { type: "json" };
 import { type EventValue, TOOL_INPUT, findValues, getEventReading, getRepeatIn } from "./event-values.js";
