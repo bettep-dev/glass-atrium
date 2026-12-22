@@ -926,8 +926,7 @@ preflight_fatal() {
 # mis-read to the row that is the sole evidence a cycle ran; it does not close it
 # on every row a cycle can write.
 # A FIELD rather than a new status literal, because the literal-set pin under the
-# preflight test root would redden on a new literal and trip the very abort this
-# row exists to supersede.
+# preflight test root would redden on a new literal and abort the next gated run.
 GATE_OUTCOME="cleared"
 
 # is_batch_closed — true on a batch run (no --proposal-id) while batch mode is closed until live
@@ -978,12 +977,12 @@ verify_test_harness() {
     done
 
     # T22 — green-suite gate: a full-suite run is HEAVY, but every apply no human
-    # watches needs it — the batch/cron drain and the single-proposal graduation
-    # the cycle drives under the machine actor alike. The operator approve
-    # (--proposal-id as monitor-user) is the one exemption: the click is the
-    # human-in-the-loop decision, the row stays recoverable, and the route's
-    # bounded wait has no room for a full-suite run (root presence above already
-    # ran on it).
+    # watches needs it — the single-proposal graduation the cycle drives under the
+    # machine actor, and the batch/cron drain once batch mode reopens. Two runs
+    # leave before it. The operator approve (--proposal-id as monitor-user): the
+    # click is the human-in-the-loop decision, the row stays recoverable, and the
+    # route's bounded wait has no room for a full-suite run (root presence above
+    # already ran on it). Closed batch mode: the reason sits on its return below.
     if [[ -n "${PROPOSAL_ID}" ]] && [[ "${REVIEW_ACTOR}" == monitor-user ]]; then
         return 0
     fi
@@ -2862,8 +2861,8 @@ source_read_abort_row() {
 # `skip` is DELIBERATELY reused rather than given a dedicated literal: the reader (doctor §14) keys on
 # the pre/post-gate boundary, `skip` already sits in the post-gate set the producer emits with a
 # reason field at two other sites, and a NEW literal would redden the literal-set pin under the
-# preflight test root — tripping a fatal preflight and writing the very abort row this row exists to
-# supersede. The condition itself travels in `reason`.
+# preflight test root — a fatal preflight on the next gated run. The condition itself travels in
+# `reason`.
 # $1 = the patch source this cycle drained (backlog | report | closed).
 zero_eligible_row() {
     local source="$1" ts_json source_json cycle_json
@@ -2880,17 +2879,16 @@ zero_eligible_row() {
 }
 
 # emit_zero_eligible_row — land that row, or say out loud that it could not be landed. The row is the
-# ONLY durable evidence of what this cycle did with the preflight gate — cleared it or skipped it,
-# which its `gate` field now says rather than leaves the reader to assume: without it a recovered-but-idle
-# daemon writes nothing at all, so an earlier abort in the window is never superseded and the doctor
-# keeps reporting a condition that already cleared. Never changes the exit — a cycle with nothing to
-# apply is a clean cycle whether or not its heartbeat landed.
+# ONLY durable evidence that an idle cycle ran and of what it did with the preflight gate, which its
+# `gate` field states: a `skipped` row, the one closed batch mode writes, supersedes no earlier abort,
+# and only a `cleared` row does. Never changes the exit — a cycle with nothing to apply is a clean
+# cycle whether or not its heartbeat landed.
 emit_zero_eligible_row() {
     local row=""
     if row="$(zero_eligible_row "$1")" && emit_log "${row}"; then
         printf '[daemon-apply] zero-eligible post-gate row recorded → %s\n' "${APPLIED_LOG}" >&2
     else
-        printf '[daemon-apply] WARN: zero-eligible post-gate row NOT persisted (%s) — an earlier abort in the window will not be superseded\n' \
+        printf '[daemon-apply] WARN: zero-eligible post-gate row NOT persisted (%s) — this cycle is stderr-only\n' \
             "${APPLIED_LOG}" >&2
     fi
 }

@@ -2,18 +2,17 @@
 # daemon-apply.sh ZERO-ELIGIBLE post-gate row suite (T3-1) — pins the heartbeat row a cycle with
 # nothing to apply writes.
 #
-# WHY THIS ROW EXISTS. doctor §14 reports an apply-preflight abort as a live condition until a LATER
-# post-gate row proves the gate re-opened. A cycle that clears the gate and finds zero eligible
-# patches used to print to stderr and exit 0 having written NOTHING, so a recovered-but-idle daemon
-# never superseded its own earlier abort: on the launchd path that stderr survives only in the
-# rotating /tmp/autoagent-daemon-loop.log, and the applied log — the only durable trace — stayed
-# silent. The row is the missing evidence, not a cosmetic log line.
+# WHY THIS ROW EXISTS. It is the only durable trace that an idle cycle ran, and its `gate` field
+# records what that cycle did with the preflight gate: on the launchd path stderr survives only in a
+# rotated log. doctor §14 reads the field — a row marked `skipped` verified nothing and supersedes no
+# earlier abort, and closed batch mode writes only such rows; a `cleared` row, which a batch run
+# writes once batch mode reopens, does supersede one.
 #
 # LITERAL CHOICE. The row carries the EXISTING `skip` literal with a new `reason`, never a dedicated
 # one. The producer's status-literal set is pinned by string equality in test/doctor-apply-abort-rows
-# .bats (AC7) under a preflight test root, so a new literal would redden that suite, trip the fatal
-# green-suite preflight, abort the live apply and write the very abort row this row exists to
-# supersede. AC5 below pins that the literal actually used stays inside that already-pinned set.
+# .bats under a preflight test root, so a new literal would redden that suite and trip the fatal
+# green-suite preflight of the next gated run. AC5 below pins that the literal actually used stays
+# inside that already-pinned set.
 #
 #   closed  batch mode, whatever either source holds → exit 0 and exactly ONE row: status skip, reason
 #           zero_eligible, patch_source closed; no backlog SELECT, no report read, nothing applied
@@ -504,6 +503,20 @@ run_apply_gate() {
   }
   [[ "$(row_count '"gate":"skipped"')" -eq 1 ]] || {
     dump_log
+    return 1
+  }
+}
+
+@test "a closed batch cycle whose heartbeat row cannot be written ends exit 0 with a WARN that claims no lost supersession" {
+  mkdir -- "${APPLIED_LOG}" # a directory at the log path refuses the append under any uid
+  run_apply_gate
+  [[ "${status}" -eq 0 && "${output}" == *"zero-eligible post-gate row NOT persisted (${APPLIED_LOG})"* ]] || {
+    echo "expected exit 0 and the named WARN, got rc=${status}: ${output}" >&2
+    return 1
+  }
+  # a row marked `skipped` supersedes nothing, so its loss costs no supersession
+  [[ "${output}" != *supersede* ]] || {
+    echo "the WARN claims a supersession the row could not have made: ${output}" >&2
     return 1
   }
 }

@@ -161,7 +161,7 @@ assert_output_lacks() {
     return 1
   }
   # The abort moves to yesterday's log (still in-window) so the heartbeat lands in a strictly LATER
-  # file — the cross-file ordering a recovered-but-idle daemon actually produces.
+  # file — the cross-file ordering the scan has to read.
   local aborted_on
   aborted_on="$(age_applied_log 1)"
   append_zero_eligible_row "${TODAY}" backlog
@@ -194,8 +194,9 @@ assert_output_lacks() {
     return 1
   }
   # The gate field sits AFTER patch_source, which is what keeps the status-literal pin intact. The
-  # producer-side polarities live in autoagent/test/daemon-apply-zero-eligible-row.bats;
-  # this row only pins that the fixture below spells the field where the producer does.
+  # producer side is pinned per polarity: `skipped` in autoagent/test/daemon-apply-zero-eligible-row.bats,
+  # `cleared` in autoagent/test/daemon-apply-preflight.bats (the reopened batch copy). This row only
+  # pins that append_zero_eligible_row spells the field where the producer does.
   grep -qF '"patch_source":%s,"gate":"%s"' "${APPLY_SH}" || {
     echo "producer gate-field position changed — the gate-field fixtures of this suite no longer match it" >&2
     grep -n 'zero_eligible' "${APPLY_SH}" >&2
