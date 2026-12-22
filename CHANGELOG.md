@@ -492,6 +492,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   is kept as text under `context.raw`, with or without `jq`, and a call that
   passes more than five arguments keeps the rest under
   `context.extra_arguments`.
+- The nightly wiki job's duplicate check logs in again. The job's second
+  step, `wiki-daemon-cycle.sh`, never loaded the headless login token, so its
+  model calls fell back to the stored desktop login and failed once that had
+  expired; a failed call used up the night's call limit and showed nowhere.
+  The step now loads the token as the compile step does and hands it to the
+  duplicate check alone. A failed call is counted by error class in the report
+  (`dedup_proposals.llm_errors` and `errors`), makes the run read as a warning
+  and leaves its pair for the next night; a call that cannot log in ends that
+  night's calls. The step no longer asks the model for a compile proposal for
+  each raw source without a note, which no stage read: its report keeps
+  `true_backlog` and the index sync result and drops `compilations`,
+  `raw_processed` and `cost_guard`.
 - Without `jq`, a hook's error line stays one valid JSON object when a message
   carries a control character, or its context a backslash escape, a number or
   spacing that JSON does not allow (such a context is kept as text under
