@@ -1297,9 +1297,11 @@ Close token (plan-referencing DEV scripts ONLY — ONE form; grammar SoT: skills
 EOF
 }
 
-# print_verdict_program — the verdict helper's python text. A function of its own, never a heredoc
-# written inside "$( … )": bash 3.2 tracks quotes and parens through such a heredoc, and an unpaired
-# one fails the parse of the whole hook far from its line.
+# print_verdict_program — the verdict helper's python text. The helper reads DEV_SET (arg 1) + the script
+# (stdin). Any internal exception → it prints PASS itself (belt-and-suspenders fail-open), and the bash
+# side ALSO treats a non-enumerated / errored helper as PASS.
+# A function of its own, never a heredoc written inside "$( … )": bash 3.2 tracks quotes and parens
+# through such a heredoc, and an unpaired one fails the parse of the whole hook far from its line.
 print_verdict_program() {
   cat <<'PY'
 import signal, sys, re
@@ -1462,8 +1464,7 @@ FREE_TEXT_RE = re.compile(r"\s[—–-]\s")
 
 # --- JS regex-literal disambiguation (shared by strip_comments AND _string_mask, kept in parity) ---
 # A slash begins a regex literal only in an expression-start context; after a value it is division.
-# chr(40)=open-paren, chr(91)=open-bracket, chr(123)/chr(125)=braces.
-_REGEX_PREV_CHARS = frozenset("=,:;!&|?+-*%^~<>" + chr(40) + chr(91) + chr(123) + chr(125))
+_REGEX_PREV_CHARS = frozenset("=,:;!&|?+-*%^~<>([{}")
 _REGEX_PREV_KEYWORDS = frozenset((
     "return", "typeof", "instanceof", "in", "of", "new",
     "delete", "void", "case", "do", "else", "yield", "await",
@@ -1906,7 +1907,7 @@ def resilience_advisory_needed(stripped):
         # missed handled region can only make the advisory MORE eager, never block — advisory-only).
         catch_callees = set()
         # NAME(...) callee, excluding a member access (leading dot) so a.b() records nothing here.
-        for cm in re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*" + "\\" + chr(40), struct):
+        for cm in re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", struct):
             copen = cm.end() - 1
             cclose = match_close(struct, copen, chr(40), chr(41))
             if cclose is None:
@@ -1915,7 +1916,7 @@ def resilience_advisory_needed(stripped):
                 catch_callees.add(cm.group(1))
         if catch_callees:
             # function NAME (...) { ... }
-            for fm in re.finditer(r"(?<![A-Za-z0-9_$])function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*" + "\\" + chr(40), struct):
+            for fm in re.finditer(r"(?<![A-Za-z0-9_$])function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", struct):
                 if fm.group(1) not in catch_callees:
                     continue
                 pclose = match_close(struct, fm.end() - 1, chr(40), chr(41))
@@ -1939,8 +1940,7 @@ def resilience_advisory_needed(stripped):
                     handled_spans.append((brace, end))
 
         unhandled = False
-        # "\\" + chr(40) = the regex atom for an escaped open paren.
-        for am in re.finditer(r"(?<![A-Za-z0-9_$])agent\s*" + "\\" + chr(40), struct):
+        for am in re.finditer(r"(?<![A-Za-z0-9_$])agent\s*\(", struct):
             open_idx = am.end() - 1
             close_idx = match_close(struct, open_idx, chr(40), chr(41))
             if close_idx is None:
@@ -1971,9 +1971,9 @@ def _non_dev_analysis_spawn_present(stripped, dev_set):
     # No handler of its own — every caller is a verdict-isolated predicate whose terminal
     # except -> False already owns this failure.
     dev_members = set(d for d in dev_set if d)
-    # Spawn-position literal: agent(<lit>) OR agentType: <lit>. chr(40) = the open paren.
+    # Spawn-position literal: agent(<lit>) OR agentType: <lit>.
     spawn_re = re.compile(
-        r"agent" + "\\" + chr(40) + r"\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
+        r"agent\(\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
         + r"|agentType\s*:\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
     )
     for m in spawn_re.finditer(stripped):
@@ -2651,8 +2651,8 @@ try:
     DEV_FLAG = "DEV_YES" if dev_present else "DEV_NO"
 
     # TIER B — spawn-position (agent-call first-arg OR agentType field value). The code-side operand
-    # of the declaration consistency check. Captures (position, agent-type). chr(40) = the open paren.
-    _agent_open = r"agent" + "\\" + chr(40) + r"\s*"
+    # of the declaration consistency check. Captures (position, agent-type).
+    _agent_open = r"agent\(\s*"
     _agenttype = r"agentType\s*:\s*"
     _dev_tok = r"['\"](" + dev_alt + r")['\"]"
     _rev_tok = r"['\"](" + REVIEWER_LITERAL + r")['\"]"
@@ -2906,9 +2906,6 @@ run_verdict_and_dispatch() {
     exit 0
   fi
 
-  # Verdict helper. Reads DEV_SET (arg 1) + the script (stdin). Prints exactly a verdict token + marker.
-  # Any internal exception → the helper itself prints PASS (belt-and-suspenders fail-open), and the bash
-  # side ALSO treats a non-enumerated / errored helper as PASS.
   local verdict_py
   verdict_py="$(print_verdict_program)"
 
