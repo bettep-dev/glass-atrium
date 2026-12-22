@@ -9,7 +9,7 @@ bounded token of [A-Za-z0-9._@-]; unchecked counts transcripts the scan bounds l
 Where and what (skills/glass-atrium-ops-delegation-contracts/references/completion-signals.md → Signal (ii)):
   - this session's agents sit in `<transcript_path minus .jsonl>/subagents/`, the directory rule of
     advisory-subagent-budget.sh → list_stalled_agents; workflow agents sit one level down and are not read
-  - a teammate is a sidecar with taskKind in_process_teammate (track-outcome.sh reads the same sidecar)
+  - spawn_type.py owns which sidecar is a teammate's and the bounded read of it
   - open tool call: walking back over assistant and user records, the newest model step holds a tool_use
     with no tool_result after it. Other record types are skipped, a last line cut mid-write is dropped,
     and a user record that is no tool result means the transcript has moved on
@@ -22,19 +22,18 @@ import re
 import sys
 import time
 
-# -I drops the script dir from sys.path → the shared reader is loaded from it explicitly
+# -I drops the script dir from sys.path → the sibling modules are loaded from it explicitly
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import spawn_type  # noqa: E402
 from transcript_tail import ReversedLines  # noqa: E402
 
 RESUME_SOURCE = "resume"
-TEAMMATE_TASK_KIND = "in_process_teammate"
 # Scan bounds of one start: bytes read from the end of one transcript, transcripts read (newest first),
 # and the time after which the rest are left unread. Measured on 200 transcripts: about 0.04 s when the
 # last record decides, 0.2 to 0.35 s when every tail window is parsed whole — the hook's budget is ~1 s.
 TAIL_BYTES = 256 * 1024
 MAX_TRANSCRIPTS = 200
 SCAN_SECONDS = 0.3
-SIDECAR_BYTES = 64 * 1024
 # Names shown: at most MAX_NAMES, each cut to NAME_CHARS, the joined list within NAMES_CHARS.
 MAX_NAMES = 8
 NAME_CHARS = 40
@@ -138,9 +137,8 @@ def _get_blocks(record):
 
 def get_teammate_name(sidecar, agent_id):
     """The teammate's name as one token, or None when the sidecar is not a teammate's."""
-    with open(sidecar, "rb") as fh:
-        meta = json.loads(fh.read(SIDECAR_BYTES).decode("utf-8", "replace"))
-    if not isinstance(meta, dict) or meta.get("taskKind") != TEAMMATE_TASK_KIND:
+    meta = spawn_type.get_teammate_sidecar(sidecar)
+    if meta is None:
         return None
     for value in (meta.get("name"), meta.get("agentType"), agent_id):
         token = _NOT_TOKEN.sub("_", value).strip("_")[:NAME_CHARS] if isinstance(value, str) else ""
