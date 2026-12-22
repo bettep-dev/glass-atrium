@@ -20,6 +20,8 @@ const DEPS = { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: HOME };
 const HOUR_MS = 60 * 60_000;
 const TOKEN = { lead: ["gh", "p_"].join(""), tail: "a1".repeat(18) };
 const CREDENTIAL = `${TOKEN.lead}${TOKEN.tail}`;
+// opaque: no vendor shape, so the scanner alone passes it
+const PW = "q7Lm2xWd9f";
 
 function createStore() {
   const clock = { at: new Date("2026-12-22T04:49:14.352Z") };
@@ -235,6 +237,13 @@ describe("what a call shows of its target", () => {
     { name: "a tilde path inside a command", tool: "Bash", target: "cat ~/a/b/c.txt", expected: "cat ~/…/b/c.txt" },
     { name: "two home paths joined by a colon", tool: "Bash", target: `PATH=${HOME}/a/b/bin:${HOME}/x true`, expected: "PATH=~/…/b/bin:~/x true" },
     { name: "another account whose name starts alike, whole", tool: "Read", target: `${HOME}ops/a/b/c.txt`, expected: `${HOME}ops/a/b/c.txt` },
+    { name: "a folder option that shares a password option's letter", tool: "Bash", target: "mkdir -p build/out && ssh -p 2222 build.example.com", expected: "mkdir -p build/out && ssh -p 2222 build.example.com" },
+    { name: "a database command with a port and a password asked for at the terminal", tool: "Bash", target: "mysql -h db.example.com -P3306 -p shop", expected: "mysql -h db.example.com -P3306 -p shop" },
+    { name: "an option that shares the user option's letter", tool: "Bash", target: "git push -u origin HEAD:main", expected: "git push -u origin HEAD:main" },
+    { name: "a time format after the option for universal time", tool: "Bash", target: "date -u +%H:%M:%S", expected: "date -u +%H:%M:%S" },
+    { name: "a login that reads its password from a pipe", tool: "Bash", target: "docker login --username dev --password-stdin", expected: "docker login --username dev --password-stdin" },
+    { name: "a repository address with the fixed ssh account", tool: "Bash", target: "git clone ssh://git@code.example.com/shop.git", expected: "git clone ssh://git@code.example.com/shop.git" },
+    { name: "an address with a port and an at sign in its path", tool: "WebFetch", target: "http://localhost:5173/@shop/cart@1.2.js", expected: "http://localhost:5173/@shop/cart@1.2.js" },
     { name: "a character that reorders the line, as a mark", tool: "Bash", target: "echo \u202Eabc\u0000", expected: "echo \uFFFDabc\uFFFD" },
   ];
   for (const row of shown) {
@@ -294,6 +303,32 @@ describe("a credential in a call's target", () => {
     { name: "in a question", tool: "AskUserQuestion", target: `Is ${CREDENTIAL} the right one?` },
     { name: "in a file path", tool: "Write", target: `/srv/${CREDENTIAL}/server.ts` },
     { name: "with no scanner to run", target: `echo ${CREDENTIAL}`, deps: { scannerPath: "/opt/atrium-test/no-such-scanner.sh" } },
+    { name: "in an authorization header, bearer", target: `curl -H "Authorization: Bearer ${PW}" https://example.com` },
+    { name: "in an authorization header, basic", target: `curl -H 'authorization: Basic ${PW}' https://example.com` },
+    { name: "in an authorization header set by code", target: `python3 -c "get(url, headers={\\"Authorization\\": \\"${PW}\\"})"` },
+    { name: "after a bearer option", target: `curl --oauth2-bearer ${PW} https://example.com` },
+    { name: "in a cookie header", target: `curl -H "Cookie: sid=${PW}" https://example.com` },
+    { name: "as an address's password", tool: "WebFetch", target: `https://user:${PW}@host.example.com/` },
+    { name: "as an address's password that holds a slash", target: `git clone https://user:a/${PW}@host.example.com/shop.git` },
+    { name: "as an address's user", target: `git clone https://${PW}@host.example.com/shop.git` },
+    { name: "before a host without a scheme", target: `curl admin:${PW}@host.example.com` },
+    { name: "after a user option", target: `curl -u admin:${PW} https://example.com` },
+    { name: "joined to a user option among others", target: `curl -sSuadmin:${PW} https://example.com` },
+    { name: "after a user option, quoted", target: `curl --user "shop admin:${PW}" https://example.com` },
+    { name: "after a user option on the next line", target: `curl -u \\\n  admin:${PW} https://example.com` },
+    { name: "after a password option", target: `tool login --password ${PW}` },
+    { name: "after a token option", target: `tool deploy --auth-token '${PW}'` },
+    { name: "after a key option", target: `tool deploy --api-key ${PW}` },
+    { name: "joined to a database command's password option", target: `mysqldump -uroot -p${PW} shop` },
+    { name: "after the password option of sshpass", target: `sshpass -p ${PW} ssh dev@host.example.com` },
+    { name: "after a login's short password option", target: `docker login -u dev -p ${PW} registry.example.com` },
+    { name: "after an archive's password option", target: `unzip -P ${PW} backup.zip` },
+    { name: "after a key-value store's password option", target: `redis-cli -h host.example.com -a ${PW} ping` },
+    { name: "after a directory query's password option", target: `ldapsearch -D cn=admin -w ${PW}` },
+    { name: "in a database password variable", target: `MYSQL_PWD=${PW} mysql shop` },
+    { name: "in a statement that sets a password", target: `psql -c "ALTER USER shop PASSWORD '${PW}'"` },
+    { name: "in an address's signature", tool: "WebFetch", target: `https://files.example.com/a.zip?X-Amz-Date=20261222&X-Amz-Signature=${PW}` },
+    { name: "after a registry setting's name", target: `npm config set //registry.example.com/:_authToken ${PW}` },
     { name: "of a tool that shows no target", tool: "mcp__tracker__createIssue", target: CREDENTIAL },
   ];
   for (const row of rows) {
@@ -306,7 +341,7 @@ describe("a credential in a call's target", () => {
       held.push(inspect(store, { depth: null, showHidden: true }), inspect(logged.flatMap((mock) => mock.mock.calls.map((call) => call.arguments)), { depth: null }));
       assert.equal(store.findAll().length, 1, "the prompt itself is still reported");
       assert.equal((await getOnlyCall(store)).target, null);
-      for (const text of held) assert.ok(!text.includes(TOKEN.tail), "the credential was kept");
+      for (const text of held) assert.ok(!text.includes(TOKEN.tail) && !text.includes(PW), "the credential was kept");
     });
   }
 });

@@ -2,7 +2,7 @@
 // the home-path cut and the length cap. Withheld text goes nowhere: not into the return value, an error or a log line.
 
 import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
-import { INVISIBLE_CHARACTER } from "./envelope.js";
+import { INVISIBLE_CHARACTER, getStrippedText } from "./envelope.js";
 import { QueueRequestError } from "./errors.js";
 import { assertTextsClean } from "./post-scan.js";
 
@@ -24,6 +24,39 @@ const MARK = "\uFFFD";
 // controls but LF and tab, and lone surrogates: Postgres JSON refuses NUL and a lone surrogate
 const UNSHOWABLE = /[^\n\t\P{Cc}]|\p{Cs}/gu;
 
+/**
+ * Credentials as a command line or an address carries them, which the scanner's table of tokens and assignments does not know.
+ * - judged by place, not by value → a variable reference in that place is withheld too
+ * - bounded repeats → a target at the scanned limit stays fast to judge
+ */
+const CREDENTIAL_PLACE: readonly RegExp[] = [
+  // authorization or cookie header, in a command or in code
+  /(?:authorization|cookie)[\\"'\]]*\s*[:=,]\s*\S/i,
+  /\bbearer\s+[\w.~+/=$-]{8}/i,
+  // address user info: a password, a lone user but ssh's fixed account, or the pair without a scheme
+  /:(?:\\?\/){2}[^\s/:@]{0,256}:(?!\d{1,5}[/?#])[^\s@]{1,1024}@/,
+  /(?<!ssh):(?:\\?\/){2}[^\s/?#@:]{1,1024}@/i,
+  /(?:^|[\s"'=])[^\s/:@"'=]{1,256}:[^\s/@]{1,1024}@(?!sha\d)\w/,
+  /[?&][\w-]{0,64}(?:signature|credential|sig|key|auth|pwd|pass|password|secret|token)=[^\s&]/i,
+  // user option holding "name:password"; a "+" starts a time format
+  /(?<![\w-])(?:-[a-zA-Z]{0,8}[uU]|--(?:proxy-)?user)[\s=]*(?!["']?\+)(?:["'][^"'\n]{0,256}|[^\s:]{0,256}):(?!\/\/)\S/,
+  // long option, registry setting, variable or statement named for a secret
+  /(?<![\w-])-[\w-]{0,64}(?:password|passwd|passphrase|pass|pwd|token|secret|credentials?|(?:api|access|secret|account|auth|private)[-_]?key)["']?(?:\s*=\s*|\s+)(?!-)\S/i,
+  /(?<!\w)_(?:auth(?:token)?|password)["']?[\s=]+\S/i,
+  /(?:password|passwd|passphrase|\w_pwd|\w_pass)["']?=["']?[^\s"'&=]/i,
+  /\b(?:password|identified by)\s+'/i,
+];
+
+/** The one-letter password option of the commands that have one; the same letter means something else elsewhere, as in mkdir -p. */
+const PASSWORD_OPTION: ReadonlyArray<{ command: RegExp; option: RegExp }> = [
+  // joined only: after a space these read the word as a database or a file
+  { command: /\b(?:mysql|mariadb|7z)/i, option: /(?<![\w-])-p\S/ },
+  { command: /\b(?:sshpass|mongo\w*|login)\b/i, option: /(?<![\w-])-p\s*\S/ },
+  { command: /\b(?:un)?zip\b/i, option: /(?<![\w-])-P\s*\S/ },
+  { command: /\bredis-cli\b/i, option: /(?<![\w-])-a\s*\S/ },
+  { command: /\bldap\w+\b/i, option: /(?<![\w-])-w\s*\S/ },
+];
+
 export interface TargetDeps {
   /** The install's one scanner (relay-scan.ts → getSecretScannerPath). */
   scannerPath: string;
@@ -36,11 +69,11 @@ export function hasShownTarget(tool: string): boolean {
 
 /**
  * The part of a call's target an item shows; null when it is withheld: no text reported, too long to scan, a credential
- * match, or a scan that could not run.
+ * match, text where a command line or an address carries a credential, or a scan that could not run.
  */
 export async function getShownTarget(tool: string, target: string | undefined, deps: TargetDeps): Promise<string | null> {
   if (target === undefined || Buffer.byteLength(target, "utf8") > TARGET_LIMIT.SCANNED_BYTES) return null;
-  if (!(await isClean(target, deps.scannerPath))) return null;
+  if (hasCredentialPlace(target) || !(await isClean(target, deps.scannerPath))) return null;
   const cut = TARGET_FORM.get(tool) === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
   return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH);
 }
@@ -49,6 +82,16 @@ export async function getShownTarget(tool: string, target: string | undefined, d
 export function getDisplayText(text: string, max: number): string {
   const points = [...text.replace(INVISIBLE_CHARACTER, MARK).replace(UNSHOWABLE, MARK)];
   return points.length <= max ? points.join("") : `${points.slice(0, max - 1).join("")}…`;
+}
+
+function hasCredentialPlace(target: string): boolean {
+  // as the shell reads it: a backslash at a line's end joins the next line
+  const text = getStrippedText(target).replace(/\\\r?\n/g, "");
+  if (CREDENTIAL_PLACE.some((place) => place.test(text))) return true;
+  return PASSWORD_OPTION.some(({ command, option }) => {
+    const start = text.search(command);
+    return start !== -1 && option.test(text.slice(start));
+  });
 }
 
 async function isClean(target: string, scannerPath: string): Promise<boolean> {
