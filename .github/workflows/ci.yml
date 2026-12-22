@@ -999,8 +999,6 @@ jobs:
       contents: read
     needs: [gate-lint, gate-typecheck, gate-doctor, detect-changes]
     if: needs.detect-changes.outputs.bash == 'true' || needs.detect-changes.outputs.python == 'true'
-    # Advisory / PR-optional: shows as its own non-blocking check and is
-    # excluded from ci-pass's failure gate.
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1069,7 +1067,6 @@ jobs:
 
       # A file with no report was killed at the time limit or never started.
       - name: Summarize macOS bats results
-        id: macos-summary
         if: always()
         run: |
           mkdir -p reports/bats
