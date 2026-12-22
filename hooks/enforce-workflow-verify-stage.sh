@@ -361,7 +361,7 @@
 #   (block-noverifydev) · doc-routing leak (block-docroute) · entry-miss (block-entry) ·
 #   size-attestation-miss (block-sizeest).
 # --lint: 0 = no cause warning · 1 = at least one cause WARNING line (advisories alone stay 0) · 2 = an
-#   unreadable file argument or a library that does not parse. stdout stays empty (--lint --template prints the scaffold there).
+#   unreadable file argument or stdin, or a library that does not parse. stdout stays empty (--lint --template prints the scaffold there).
 # fail-open: script absent/empty/unparseable · no DEV spawn (simple workflow, Stage-2 exempt) ·
 #            wrong tool_name · any internal error → exit 0.
 
@@ -3347,17 +3347,25 @@ if [[ "${1:-}" == "--lint" ]]; then
     exit 0
   fi
   script_src=""
+  # Both reads: `trap - ERR` inside the $( ) → on bash 3.2 the inherited fail-open trap would exit the subshell 0,
+  # and the part read before the failure would be linted as the whole script.
   if [[ -n "${1:-}" ]]; then
     # Explicit file arg — a missing/unreadable path MUST fail LOUD (exit 2), not swallow the read
-    # error into an empty script that reads as a clean preview. Only the stdin path and a
+    # error into an empty script that reads as a clean preview. Only an empty stdin and a
     # readable-but-empty file mirror the hook no-script exit-0 (nothing to lint).
     if [[ ! -r "${1}" ]]; then
       printf '[lint] cannot read %s\n' "${1}" >&2
       exit 2
     fi
-    script_src="$(cat -- "${1}" 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || script_src=""
+    script_src="$(trap - ERR && cat -- "${1}" 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || {
+      printf '[lint] cannot read %s\n' "${1}" >&2
+      exit 2
+    }
   elif [[ ! -t 0 ]]; then
-    script_src="$(cat 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || script_src=""
+    script_src="$(trap - ERR && cat 2>/dev/null | "${NUL_TO_SUBSTITUTE[@]}")" || {
+      printf '[lint] cannot read stdin\n' >&2
+      exit 2
+    }
   fi
   # Empty (readable-but-empty file, or empty stdin) → nothing to lint → exit 0 (mirrors the hook
   # no-script path).
