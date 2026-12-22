@@ -209,7 +209,9 @@ write_project_settings() {
   printf '{"note":"\377","env":{"GA_ALLOW_HARNESS_WRITES":"1"}}\n' >"${PROJECT}/.claude/settings.json"
   run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
   [[ "${output}" == $'settings.json\tenv\tGA_ALLOW_HARNESS_WRITES' ]] || { echo "findings: ${output}"; return 1; }
-  run env GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}"
+  # the macOS regex engine fails on such a byte in a UTF-8 locale only; a locale the host lacks falls back to C
+  locale -a | grep -iE '^C\.utf-?8$' >/dev/null || skip "no C.UTF-8 locale: the drop call cannot be checked"
+  run env LC_ALL=C.UTF-8 GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}"
   [[ "${output}" == "unset|GA_ALLOW_HARNESS_WRITES" ]] || { echo "drop: ${output}"; return 1; }
 }
 
