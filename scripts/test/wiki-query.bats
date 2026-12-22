@@ -369,6 +369,17 @@ ROWS
   done
 }
 
+@test "notes ranked side by side with their raw sources still fill all five places" {
+  local i
+  for i in 1 2 3 4 5 6; do
+    printf 'notes/s%s.md|source-summary|Source %s|perf|%s|Summary %s.\n' "${i}" "${i}" "$((2 * i + 1))" "${i}"
+    printf 'raw/s%s.md|raw|s%s|perf|%s|Article %s.\n' "${i}" "${i}" "$((2 * i))" "${i}"
+  done | seed_index
+  query --tag perf
+  assert_paths "notes/s6.md notes/s5.md notes/s4.md notes/s3.md notes/s2.md"
+  assert_output_lacks "[raw]"
+}
+
 @test "a raw source with no note is one result, marked as untrusted web text" {
   seed_index <<'ROWS'
 notes/caching.md|source-summary|Prompt caching|llm|300|Summary: prompt caching lowers cost.
