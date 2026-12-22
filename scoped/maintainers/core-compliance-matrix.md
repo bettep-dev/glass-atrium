@@ -54,7 +54,7 @@ Live consumers parse the matrix. Reword around what they read, never through it.
   - The latter's last case reads the real matrix and asserts it still declares `scoped/scope-dev.md` and `rules/glass-atrium/core-security.md` as inline-code paths.
 - **Fixture-driven, so they catch nothing here** — `hooks/test/validate-compliance-matrix.bats`, `scripts/test/test_inject_sync.py` and `scripts/test/test_rules_membership.py` drive temp-dir or in-memory fixtures.
   - A live edit that breaks a parser passes every one of them: run the validator and the orphan scan against the edited file itself.
-- `autoagent/daemon_cycle.py` → `_read_sections` excerpts the whole matrix, cut at heading blocks, into the daemon's rule-improvement verify prompt; it pins no literal.
+- `autoagent/daemon_cycle_parts/pre_verify_prompt.py` → `_read_sections` excerpts the whole matrix, cut at heading blocks, into the daemon's rule-improvement verify prompt; it pins no literal.
 
 ## Cell-marker decisions
 
@@ -75,4 +75,6 @@ Live consumers parse the matrix. Reword around what they read, never through it.
 ## Implementation facts behind the matrix
 
 - META's conditional exclusion: the prompt engineer's registry row keeps an empty `conditional` list, and `SCOPE_CONDITIONAL_RULES` in `scripts/agent_lifecycle/registry_ops.py` has no META entry.
-- `autoagent/daemon_cycle.py` holds a second agent→scope-file map, used only to excerpt a scope file into the daemon's rule-improvement verify prompt; no spawn path reads it.
+- `autoagent/daemon_cycle_parts/verify_files.py` → `_AGENT_SCOPE_MAP` is a second agent→scope-file map; no spawn path reads it.
+  - `_scope_file_for_agent`, in the same file, resolves the scope file excerpted into the daemon's rule-improvement verify prompt from it.
+  - `autoagent/daemon_cycle.py` → `get_guardrail_count` reads it for the size of an agent's guardrail family.

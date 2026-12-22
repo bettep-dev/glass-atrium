@@ -177,7 +177,8 @@ sleep() { return 0; } # collapse the bounded poll interval to instant
 export FAKECHAT_PORT_FREE_TIMEOUT_SECS=0
 lsof() { # `lsof -t -- <sock>` and `lsof -ti tcp:5432` — report the (fake) owning pid
   # fakechat port probe (`lsof -iTCP:<port>`): no owner, unrecorded — orthogonal to postgres; the
-  # uninstall port-free is pinned by test/uninstall-detached-daemons.bats → R2(retired).
+  # uninstall port-free is pinned by test/uninstall-detached-daemons.bats → the row that kills every
+  # retired session and frees both configured fakechat ports.
   case "${1:-}" in -iTCP:*) return 0 ;; *) ;; esac
   _rec "lsof:$*"
   [[ -n "${GA_ORPHAN_PIDS}" ]] && printf '%s\n' "${GA_ORPHAN_PIDS}"

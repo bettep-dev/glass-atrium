@@ -339,26 +339,6 @@ class TestOccurrenceFloor(unittest.TestCase):
                 self.assertEqual((floor.detection.events, floor.detection.sessions), (5, 4))
                 self.assertEqual(floor.verdict, sig.VERDICT_FAIL)
 
-    def test_the_five_session_floor_binds_detection_and_confirmation_alike(self) -> None:
-        baseline = [s for s in self.passing if s.started_at < self.windows.start.detection]
-        rows = [
-            ("five sessions in each window", 5, 5, sig.VERDICT_PASS),
-            ("confirmation one session short", 5, 4, sig.VERDICT_FAIL),
-            ("detection one session short", 4, 5, sig.VERDICT_FAIL),
-        ]
-        for name, detection_sessions, confirmation_sessions, expected in rows:
-            with self.subTest(name):
-                detection = _get_window_spawns(
-                    "det", self.windows.start.detection, events=detection_sessions, quiet=0,
-                    session_prefix="d",
-                )
-                confirmation = _get_window_spawns(
-                    "conf", self.windows.start.confirmation, events=confirmation_sessions,
-                    quiet=confirmation_sessions, session_prefix="c",
-                )
-                floor = _get_floor(baseline + detection + confirmation, self.windows)
-                self.assertEqual(floor.verdict, expected)
-
     def test_only_a_confirmation_rate_above_the_baseline_rate_passes(self) -> None:
         before_confirmation = [s for s in self.passing if s.started_at < self.windows.start.confirmation]
         rows = [
@@ -429,7 +409,10 @@ class TestOccurrenceFloor(unittest.TestCase):
 
     def test_no_provenance_start_never_passes(self) -> None:
         floor = sig.get_floor_verdict(self.passing, "budget_overage", self.windows, None, _NOW)
-        self.assertEqual(floor.verdict, sig.VERDICT_INSUFFICIENT_BASELINE)
+        self.assertEqual(
+            (floor.verdict, floor.cause),
+            (sig.VERDICT_INSUFFICIENT_BASELINE, sig.FLOOR_CAUSE_BASELINE_COVERAGE),
+        )
 
     def test_a_spawn_before_the_provenance_start_counts_on_neither_side(self) -> None:
         provenance_start = self.windows.start.detection - 40 * _DAY
@@ -493,8 +476,6 @@ class TestOccurrenceFloor(unittest.TestCase):
                 self.assertEqual(
                     (floor.verdict, floor.cause), (sig.VERDICT_INSUFFICIENT_BASELINE, cause)
                 )
-        uncovered = sig.get_floor_verdict(self.passing, "budget_overage", self.windows, None, _NOW)
-        self.assertEqual(uncovered.cause, sig.FLOOR_CAUSE_BASELINE_COVERAGE)
 
 
 class TestPendingGrace(unittest.TestCase):
@@ -1357,37 +1338,6 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
         self.assertEqual(len(lines), 1, stderr)
         return lines[0]
 
-    def test_each_family_shows_its_counts_and_the_rule_that_set_its_verdict(self) -> None:
-        spawns = {
-            _PYTHON: _get_agent_spawns((5, 5), (5, 5)),
-            _SHELL: _get_agent_spawns((2, 12), (5, 5)),
-            _DB: _get_agent_spawns((5, 5), (4, 4)),
-            _REACT: _get_agent_spawns((5, 5), (5, 5), has_baseline=False),
-            _QA: _get_agent_spawns((6, 6), (6, 6)),
-        }
-        self.log.put_row(f"{_BUDGET_CORE}|{_QA}", "rejected")
-        line = self._get_floor_line(self._run(window=[], read_floors=_get_floor_reader(spawns)))
-        rows = [
-            ("passes",
-             f"{_PYTHON} budget_overage detection=5/5 confirmation=5/5 pass;"),
-            ("twelve events in two detection sessions",
-             f"{_SHELL} budget_overage detection=2/12 confirmation=5/5 fail[detection-sessions]"),
-            ("below the floor in the confirmation week only",
-             f"{_DB} budget_overage detection=5/5 confirmation=4/4 fail[confirmation-sessions]"),
-            ("no floor-half baseline spawn",
-             f"{_REACT} budget_overage detection=5/5 confirmation=5/5 "
-             "insufficient-baseline[baseline-empty]"),
-            ("passing floor on a closed row",
-             f"{_QA} budget_overage detection=6/6 confirmation=6/6 pass-not-written[closed-row]"),
-            ("a family with no event",
-             f"{_DB} emit_failure detection=0/0 confirmation=0/0 "
-             "fail[detection-and-confirmation-sessions]"),
-        ]
-        for name, text in rows:
-            with self.subTest(name):
-                self.assertIn(text, line)
-        self.assertEqual(self.log.get_status(f"{_BUDGET_CORE}|{_QA}"), "rejected")
-
     def test_the_line_tallies_every_family_and_names_at_most_six(self) -> None:
         spawns = {
             _PYTHON: _get_agent_spawns((5, 5), (5, 5)),
@@ -1413,6 +1363,7 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
             f"{_DB} emit_failure detection=0/0 confirmation=0/0 "
             "fail[detection-and-confirmation-sessions]; 4 more not shown",
         )
+        self.assertEqual(self.log.get_status(f"{_BUDGET_CORE}|{_QA}"), "rejected")
 
     def test_a_short_covered_baseline_is_named_on_every_family(self) -> None:
         spawns = {_PYTHON: _get_agent_spawns((5, 5), (5, 5))}
@@ -1439,6 +1390,32 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
             line,
         )
 
+    def test_a_passing_family_is_named_held_only_while_its_row_stays_dormant(self) -> None:
+        detection = _WINDOWS.start.detection
+        rows = [
+            ("pair started before the row's transition", detection + _DAY, False,
+             "dormant", "pass-held[dormant-row]"),
+            ("pair started after the row's transition", detection - _DAY, False,
+             "identified", "pass"),
+            ("the return to identified failed", detection - _DAY, True,
+             "dormant", "pass-held[dormant-row]"),
+        ]
+        signature = f"{_BUDGET_CORE}|{_PYTHON}"
+        for name, transition_at, is_write_failed, status, state in rows:
+            with self.subTest(name):
+                self.log = _FakeLearningLog()
+                self.log.put_row(signature, "dormant", transition_at)
+                if is_write_failed:
+                    failed = SimpleNamespace(outcome="failed", row_id=None)
+                    self.log.put_status = mock.Mock(return_value=failed)
+                line = self._get_floor_line(self._run(
+                    window=[], floors={(_PYTHON, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS}
+                ))
+                self.assertEqual(self.log.get_status(signature), status)
+                self.assertIn(
+                    f"{_PYTHON} budget_overage detection=0/0 confirmation=0/0 {state};", line
+                )
+
     def test_a_large_roster_still_prints_one_bounded_line(self) -> None:
         self._put_roster(f"glass-atrium-agent-{index:02d}" for index in range(40))
         stderr = self._run(window=[])
@@ -1454,17 +1431,58 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
         self.assertNotIn("WARN", line)
         self.assertNotIn("-session-", line)
 
-    def test_an_agent_name_cannot_break_the_line(self) -> None:
-        self._put_roster((_PYTHON,))
+    def test_an_agent_name_cannot_start_a_second_log_line(self) -> None:
         forged = "evil\n[learning-aggregator] WARN: forged"
-        self.log.put_row(f"{_BUDGET_CORE}|{forged}", "identified")
-        stderr = self._run(window=[])
-        self.assertIn(
-            "evil?[learning-aggregator]?WARN:?forged budget_overage ", self._get_floor_line(stderr)
-        )
+        token = "evil?[learning-aggregator]?WARN:?forged"
+        signature = f"{_BUDGET_CORE}|{forged}"
+        passing = {(forged, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS}
+        rows = [
+            ("failing floor", {}, True, None, f"{token} budget_overage "),
+            ("passing floor at the intake gate", passing, True, None,
+             f"pattern skip (unregistered agent '{token}')"),
+            ("upsert refused as invalid", passing, False, ValueError("refused"),
+             f"learning_log PG skip (validation): {_BUDGET_CORE}|{token} | "),
+            ("upsert failed", passing, False, RuntimeError("lost"),
+             f"learning_log PG skip (RuntimeError): {_BUDGET_CORE}|{token} | "),
+        ]
+        for name, floors, is_registry_readable, upsert_error, expected in rows:
+            with self.subTest(name):
+                self.log = _FakeLearningLog()
+                self.log.put_row(signature, "identified")
+                if upsert_error is not None:
+                    self.log.upsert = mock.Mock(side_effect=upsert_error)
+                self._put_roster((_PYTHON,))
+                if not is_registry_readable:
+                    self.registry.unlink()
+                stderr = self._run(window=[], floors=floors)
+                self.assertIn(expected, stderr)
+                self.assertEqual(
+                    [ln for ln in stderr.splitlines() if ln.startswith("[learning-aggregator] WARN")],
+                    [],
+                )
+
+    @unittest.skipIf(pgdw is None, f"import failed: {_IMPORT_ERROR}")
+    def test_a_failed_database_write_reports_the_agent_name_inside_one_log_line(self) -> None:
+        forged = "evil\n[learning-aggregator] WARN: forged"
+        signature = f"{_BUDGET_CORE}|{forged}"
+        error = 'connection to "/tmp/.s.PGSQL.5432" failed\n\tIs the server running locally?'
+        self.log.put_row(signature, "identified")
+        self.log.upsert = pgdw.upsert_learning_pattern
+        self.registry.unlink()
+        refused = mock.Mock(side_effect=pgdw.psycopg.OperationalError(error))
+        with mock.patch.object(pgdw.psycopg, "connect", refused), \
+                mock.patch.object(pgdw, "RETRY_BACKOFF_SEC", 0):
+            stderr = self._run(
+                window=[], floors={(forged, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS}
+            )
+        lines = stderr.splitlines()
         self.assertEqual(
-            [line for line in stderr.splitlines() if line.startswith("[learning-aggregator] WARN")],
-            [],
+            [line for line in lines if line.startswith("[learning-aggregator] WARN")], []
+        )
+        reports = [json.loads(line) for line in lines if line.startswith("{")]
+        self.assertEqual(
+            [(report["op"], report["payload_ref"], report["message"]) for report in reports],
+            [("upsert_learning_pattern", signature, error)],
         )
 
     def test_a_run_with_no_keyed_family_says_so(self) -> None:

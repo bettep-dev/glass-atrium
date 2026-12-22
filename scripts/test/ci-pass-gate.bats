@@ -81,9 +81,9 @@ _run_gate() {
 every needed job green;true;.;pass
 the change filter skipped a job it gates;false;.["test-monitor"].result = "skipped";pass
 one job failed;true;.["test-bash"].result = "failure";test-bash
-one job cancelled;true;.["test-install-macos"].result = "cancelled";test-install-macos
-a never-acquired job reported as skipped;true;.["test-install-macos"].result = "skipped";test-install-macos
-a never-acquired job reported with no result;true;.["test-install-macos"].result = "";test-install-macos
+one job cancelled;true;.["test-install"].result = "cancelled";test-install
+a never-acquired job reported as skipped;true;.["test-install"].result = "skipped";test-install
+a never-acquired job reported with no result;true;.["test-install"].result = "";test-install
 a filter-gated job skipped though its filter said run;true;.["test-monitor"].result = "skipped";test-monitor
 detect-changes failed and every job it gates skipped;;.["detect-changes"].result = "failure" | .["test-bash"].result = "skipped";detect-changes
 EOF
@@ -116,7 +116,7 @@ EOF
   done <<'EOF'
 a green run with a filter-skipped job;false;.["test-monitor"].result = "skipped";pass
 a run with a failed job;true;.["test-bash"].result = "failure";fail
-a never-acquired job reported with no result;true;.["test-install-macos"].result = "";fail
+a never-acquired job reported with no result;true;.["test-install"].result = "";fail
 EOF
 }
 

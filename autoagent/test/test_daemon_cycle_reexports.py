@@ -1,10 +1,10 @@
-"""daemon_cycle re-exports — every `X as X` import from daemon_cycle_parts is read by someone.
+"""daemon_cycle re-exports — every `X as X` import is read by someone.
 
-daemon_cycle.py re-binds a part's name as `X as X` only so that code outside the module can
+daemon_cycle.py re-binds another module's name as `X as X` only so that code outside the module can
 read it as `daemon_cycle.X`. A re-export nothing reads is dead: it says a name is part of the
 module's surface when no caller uses it there.
 
-Protected invariant: each `X as X` import from `daemon_cycle_parts.*` in daemon_cycle.py has a
+Protected invariant: each `X as X` import in daemon_cycle.py, whatever module it comes from, has a
 reader outside daemon_cycle.py — a Python file that binds the module (`import daemon_cycle as
 dc`) and reads `dc.X`, names "X" as the attribute of a call on the bound module
 (`mock.patch.object(dc, "X")`, `getattr(dc, "X")`), spells the dotted target "daemon_cycle.X",
@@ -28,17 +28,14 @@ from pathlib import Path
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _MODULE = "daemon_cycle"
 _MODULE_PATH = _REPO_ROOT / "autoagent" / "daemon_cycle.py"
-_PARTS_PACKAGE = "daemon_cycle_parts"
 _SHELL_SUFFIXES = (".sh", ".bash", ".bats")
 
 
 def _get_reexports(source: str) -> dict[str, int]:
-    """name -> line of every `X as X` import from the parts package."""
+    """name -> line of every top-level `X as X` import."""
     names: dict[str, int] = {}
     for node in ast.parse(source).body:
-        if not isinstance(node, ast.ImportFrom) or node.level:
-            continue
-        if (node.module or "").split(".")[0] != _PARTS_PACKAGE:
+        if not isinstance(node, ast.ImportFrom):
             continue
         for alias in node.names:
             if alias.asname == alias.name:
@@ -119,26 +116,26 @@ def _get_tracked_paths() -> list[str]:
 
 
 class ReexportReaderTest(unittest.TestCase):
-    def test_every_parts_reexport_has_a_reader_outside_the_module(self) -> None:
+    def test_every_reexport_has_a_reader_outside_the_module(self) -> None:
         reexports = _get_reexports(_MODULE_PATH.read_text(encoding="utf-8"))
-        self.assertTrue(reexports, "no `X as X` parts import found — the scan matched nothing")
+        self.assertTrue(reexports, "no `X as X` import found — the scan matched nothing")
         reads = _get_reads(_REPO_ROOT, _get_tracked_paths())
         unread = sorted(name for name in reexports if name not in reads)
         self.assertEqual(
             unread,
             [],
-            "re-exported from daemon_cycle_parts but read by no file outside daemon_cycle.py; "
+            "re-exported by daemon_cycle.py but read by no file outside it; "
             "drop the `X as X` import, or the whole import when daemon_cycle.py does not use it",
         )
 
 
 class ScanTest(unittest.TestCase):
-    def test_only_same_name_parts_imports_count_as_reexports(self) -> None:
+    def test_a_same_name_import_from_any_module_counts_as_a_reexport(self) -> None:
         source = (
             "from daemon_cycle_parts.a import (kept as kept, plain, renamed as other)\n"
             "from _outcome_signal import outside as outside\n"
         )
-        self.assertEqual(_get_reexports(source), {"kept": 1})
+        self.assertEqual(_get_reexports(source), {"kept": 1, "outside": 2})
 
     def test_a_python_reader_is_an_attribute_a_from_import_or_a_string_name(self) -> None:
         source = (

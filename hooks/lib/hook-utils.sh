@@ -91,6 +91,25 @@ hook_monitor_url_is_local() {
   [[ "${1:-}" =~ ${HOOK_MONITOR_URL_HTTP_RE} || "${1:-}" =~ ${HOOK_MONITOR_URL_FILE_RE} ]]
 }
 
+# hook_monitor_docs_url [OVERRIDE] — the address of the monitor's clauded-docs collection. A non-empty
+# OVERRIDE (the hook's own *_MONITOR_URL value) is the address when it has one of the two shapes, and
+# resolves to nothing when it has not, never to the live port. Prints nothing and returns 1 when there
+# is no address. A caller tests the value, not the status: under bash 3.2 an ERR trap that ends in
+# exit 0 also runs inside the $( ), which turns the 1 into a 0.
+hook_monitor_docs_url() {
+  local override="${1:-}" port
+  if [[ -n "${override}" ]]; then
+    # shellcheck disable=SC2310  # predicate call — the exit status IS the answer
+    hook_monitor_url_is_local "${override}" || return 1
+    printf '%s' "${override}"
+    return 0
+  fi
+  # shellcheck disable=SC2310  # a resolver miss leaves port empty, which the integer test rejects
+  port="$(hook_monitor_port || true)"
+  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
+  printf 'http://127.0.0.1:%s/api/clauded-docs' "${port}"
+}
+
 # hook_monitor_curl ARGS… — curl for a request to the monitor on this machine. -q first: no setting
 # comes from a curl config file. --noproxy: a loopback request never goes through a proxy the
 # environment names (curl sends 127.0.0.1 to one unless told otherwise). --proto: only the two

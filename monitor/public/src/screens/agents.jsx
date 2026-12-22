@@ -46,7 +46,7 @@ const TASK_TYPE_COLUMNS = [
 ];
 
 // revision_count distribution — server enum order (stacked bar left→right).
-// a quantity, not a severity → solid --data segments split by --elev separators, counts in visible text (spec 44084 §7, §1 --data floor)
+// a quantity, not a severity → solid --data segments split by --elev separators, counts in visible text
 const REVISION_BUCKETS = [
   { key: '0',  label: '0'  },
   { key: '1',  label: '1'  },
@@ -78,7 +78,7 @@ const CIRCUIT_BREAKER_UNREADABLE_COPY = 'circuit-breaker state unreadable — ch
 // One slot for the top-N failing card and the lifecycle card it pairs with → the two fill one row height at xl.
 const PAIRED_CARD_SIZE = 'S';
 
-// Ranking minimum sample floor (A5) — pairs with a summed denominator (success+fail) < 3 have an unreliable ratio → excluded from ranking.
+// Ranking minimum sample floor — pairs with a summed denominator (success+fail) < 3 have an unreliable ratio → excluded from ranking.
 const TOPN_MIN_SAMPLE = 3;
 
 // Sparkline size for Recharts in a non-Responsive setting (success-rate matrix cell density).
@@ -96,7 +96,7 @@ const RECENT_ACTIVITY_LIMIT = 8;
 const DRAWER_SKELETON_ROW_PX = 36;
 
 // learning-aggregator synthetic fallback for outcomes with no paired SubagentStop — not a real agent.
-// A 100% success rate is an artefact of the synthetic bucket (meaningless) → separate labels/tooltips prevent misreading (CF6).
+// A 100% success rate is an artefact of the synthetic bucket (meaningless) → separate labels/tooltips prevent misreading.
 const SYNTHETIC_SENTINEL_AGENT_ID = 'subagent_stop_missing';
 const SYNTHETIC_SENTINEL_LABEL = 'Placeholder bucket (unpaired SubagentStop)';
 
@@ -208,7 +208,7 @@ function ScreenAgents() {
   const [refreshTick, setRefreshTick] = useStateAg(0);
 
   // Per-panel fetch state — independent so one failure doesn't blank the page.
-  // failureState → client-side merge into the Summary fail_count column (absorbs failure-patterns).
+  // failureState → client-side merge into the Summary fail_count column.
   // revisionState + reviewState → inputs to the drawer Quality section and the Instrumentation timeline.
   const [summaryState,   setSummaryState]   = useStateAg(INITIAL_REGION_STATE);
   const [summaryAsOfAt,  setSummaryAsOfAt]  = useStateAg(null);
@@ -250,7 +250,7 @@ function ScreenAgents() {
     abortRef.current?.abort();
     abortRef.current = ctrl;
 
-    // G3 latency server allowlist {1-30} — capped.
+    // the latency route takes 1–30 days → capped
     const latencyDays = Math.min(days, 30);
 
     runFetchAg(`/api/agents/summary?days=${days}&order=runs&limit=50`, ctrl, setSummaryState);
@@ -344,7 +344,7 @@ function ScreenAgents() {
     [successState],
   );
 
-  // Absorbs the failure-patterns API — client-side merge into the Summary fail_count column.
+  // failure-patterns API → client-side merge into the Summary fail_count column.
   // agent_id == agent_name (current cycle convention) → direct key join.
   const failureByAgent = useMemoAg(
     () => buildFailureMap(readyData(failureState)?.rows ?? []),
@@ -357,7 +357,7 @@ function ScreenAgents() {
     [overageState],
   );
 
-  // Sort state promoted to screen level — the table and the drawer Prev/Next nav share the same sort order.
+  // Sort state lives at screen level — the table and the drawer Prev/Next nav share the same sort order.
   // Riskiest agents first — the ledger opens on breakages, not the alphabet.
   const [sortBy, setSortBy] = useStateAg(() => getViewState(VIEW_STATE_AG).sort);
   useEffectAg(() => { setViewState(VIEW_STATE_AG, { days, sort: sortBy }); }, [days, sortBy]);
@@ -600,7 +600,7 @@ function getReviewFlagTotalsAg(rows) {
 }
 
 // AgentSummary — row click → drawer · Runs and No record ride their own columns.
-// Trend cell = 50×20 MiniBars (runs per day 7d) · failure column = absorbs the failure-patterns API (failureByAgent client-side merge).
+// Trend cell = 50×20 MiniBars (runs per day 7d) · failure column = the failure-patterns API (failureByAgent client-side merge).
 
 // Untoned detail fold → collapsed on load whatever its pairs: Most-failing pairs is the one first-paint place for a failing pair.
 // Flush body → the matrix edge cells and the inset blocks share one card-pad column.
@@ -1069,7 +1069,7 @@ function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', on
 }
 
 function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, trend, failure, overage, p95Scale = { cutSec: P95_AGENT.FLOOR, maxSec: null }, failureStatus = 'ready', trendStatus = 'ready' }) {
-  // The non-actionable group splits in two — the synthetic sentinel is not 'legacy/deprecated' (CF6).
+  // The non-actionable group splits in two — the synthetic sentinel is not 'legacy/deprecated'.
   const isSyntheticAgent = agent.agent_id === SYNTHETIC_SENTINEL_AGENT_ID;
   const isUnknownAgent = isNonActionableAgentAg(agent.agent_id);
   const nonActionableLabel = isSyntheticAgent ? SYNTHETIC_SENTINEL_LABEL : UNKNOWN_AGENT_LABEL;
@@ -1277,7 +1277,7 @@ function LatencyBars({ agents }) {
 // AgentDetailDrawer (right slide-in) — mirrors DetailModal (outcomes.jsx). Delegates to DetailSurface variant=drawer:
 // inherits focus-trap · scroll-lock · 3 ways to close (X·Esc·backdrop) · nav (ArrowUp/Down + Prev/Next).
 // 5 sections (Overview hero / Reliability / Performance / Quality / Recent) — each section degrades independently.
-// The Overview hero owns the single verdict + single success rate (duplicate success rate retired) · top-hairline rhythm between sections.
+// The Overview hero owns the single verdict + single success rate · top-hairline rhythm between sections.
 // The footer Delete appears only for origin:user → an irreversible-delete gate through a typed-name confirm substate inside the same surface.
 
 function AgentDetailDrawer({
@@ -1306,7 +1306,7 @@ function AgentDetailDrawer({
   const isDeletable = agent?.origin === 'user';
 
   // name-row health verdict — shares the same entry/verdict SoT as the Overview hero (both badge sites consistent).
-  // R1 low-N suppression: outcome sample < LOW_N_MIN → "No signal" neutral verdict.
+  // Low-N suppression: outcome sample < LOW_N_MIN → "No signal" neutral verdict.
   const healthRanking = useMemoAg(
     () => buildQualityHealthRanking(
       readyData(revisionState)?.rows ?? [],
@@ -1596,8 +1596,8 @@ function DrawerSectionEmpty({ message }) {
   );
 }
 
-// Self-explaining health verdict (R4) — complete without a tooltip: glyph+word + dominant driver phrase + raw index.
-// hasSignal=false (R1 low-N suppression or no entry) → "No signal" neutral verdict (no figure/driver).
+// Self-explaining health verdict — complete without a tooltip: glyph+word + dominant driver phrase + raw index.
+// hasSignal=false (low-N suppression or no entry) → "No signal" neutral verdict (no figure/driver).
 // Shared by both badge sites (Overview hero · drawer header name-row) → single SoT for the verdict wording.
 //   shape/tone are owned by the shared Badge (role=status) — this wrapper only produces the verdict label+driver+index.
 function QualityHealthVerdictPill({ entry, hasSignal, failure, watchCut }) {
@@ -1639,8 +1639,8 @@ function DrawerInfoRow({ label, value, title }) {
   );
 }
 
-// 1. Overview (hero) — identity + a single success-rate hero number (design #46399 §4.3).
-// The success rate appears only once in the whole panel (Performance's duplicate box retired) · the cost/model disclaimer moves to the section's end.
+// 1. Overview (hero) — identity + a single success-rate hero number.
+// The success rate appears only once in the whole panel · the cost/model disclaimer stands at the section's end.
 function AgentOverviewSection({ agent, drawerAgent, summaryState, onRetry }) {
 
   const view = getRegionView(summaryState);
@@ -1762,7 +1762,7 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
   );
 }
 
-// 2. Performance — RED-method single-agent view. The hero owns the success rate → the duplicate box here is retired.
+// 2. Performance — RED-method single-agent view. The hero owns the success rate → no box for it here.
 // runs/launches/needs-info/P95 2-col + latency p50/p95/p99 (the one allowed 3-up exception) + 7-day trend.
 function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyState, trendByAgent, trendDates, overageState, overageByAgent, onRetry }) {
   const view = getRegionView(summaryState);
@@ -1792,7 +1792,6 @@ function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyStat
 
   return (
     <div className="space-y-block">
-      {/* Single 2-col rhythm — success-rate box removed (owned by the hero). */}
       <div className="grid grid-cols-2 gap-block">
         <DetailMetric label="Total runs" value={formatIntAg(agent.runs)}/>
         <DetailMetric label="Launches" value={invocations == null ? <AbsentValue kind="not-loaded" title="Launch count is not in the loaded agent summary"/> : formatIntAg(invocations)}/>
@@ -2435,7 +2434,7 @@ function SuccessRateSparkline({ points, colorVar, name }) {
 }
 
 // Panel 1b: Top-N failing (agent, task_type) pairs.
-// Matrix companion — shows only pairs whose pooled success rate < threshold → action items stay visible even when most cells are green (research R2).
+// Matrix companion — shows only pairs whose pooled success rate < threshold → action items stay visible even when most cells are green.
 
 function TopNFailingAgentsCard({ failures, state, days, onRetry, failureByAgent }) {
   const [isShowingAll, setShowingAll] = useStateAg(false);
@@ -2592,9 +2591,9 @@ function getPairedColumnsAg(specs) {
 const QH_REVISION_WEIGHT = 0.6;
 const QH_REVIEW_FLAG_WEIGHT = 0.4;
 // Absolute-basis normalisation — avgRevision 0.5 (= rework on one of two tasks) is pinned as a 100% penalty.
-// peer-independent: removing one agent cannot move another agent's score (fleet min/max anchors retired).
+// peer-independent: removing one agent cannot move another agent's score.
 const QH_REVISION_TARGET = 0.5;
-// Absolute cut points for the health verdict bands — re-anchored on the post-R2 distribution (measured over 30 days): the bottom "Needs attention" band is an actionable few.
+// Absolute cut points for the health verdict bands — anchored on the distribution measured over 30 days: the bottom "Needs attention" band is an actionable few.
 const QH_HEALTH_CRIT_MAX = 0.5;
 const QH_HEALTH_WARN_MAX = 0.7;
 // review_flag timeline left/right axis labels — avoids creating new objects on every re-render (Recharts pattern).
@@ -2983,7 +2982,7 @@ function getLastReadAtAg(prevAt, state) {
 
 // Builds the agent × task_type matrix — flat rows → { agents, cells } projection.
 // CellAgg = { points: [{date, rate|null}], pooledRate, rateDenominator, totalCount, successCount, failureCount }.
-// pooledRate = period-summed success/(success+fail) — a mean of daily rates is forbidden because of sample-weight distortion (A5).
+// pooledRate = period-summed success/(success+fail) — a mean of daily rates is forbidden because of sample-weight distortion.
 function buildSuccessRateMatrix(rows) {
   if (!Array.isArray(rows) || rows.length === 0) {
     return { agents: [], cells: {} };
@@ -3023,7 +3022,7 @@ function buildSuccessRateMatrix(rows) {
     // totalCount stays raw as the disclosed total → writer-emitted + reconstructed sum to total.
     agg.successCount = Math.max(0, agg.rawSuccessCount - agg.reconstructed);
     agg.rateDenominator = agg.successCount + agg.failureCount;
-    // null = denominator 0 (only results other than success/fail exist) — blocks a fabricated 0% (A7).
+    // null = denominator 0 (only results other than success/fail exist) — blocks a fabricated 0%.
     agg.pooledRate = agg.rateDenominator > 0 ? agg.successCount / agg.rateDenominator : null;
   }
 
@@ -3204,9 +3203,9 @@ function buildReviewFlagMap(rows) {
 
 // Quality Health Index computation — health = 1 - (W_rev × normalized_revision + W_flag × review_flag_ratio).
 // Normalisation: absolute basis (avgRevision / QH_REVISION_TARGET, clamped 0..1) — peer-independent,
-//   removing one agent cannot move another agent's score (fleet min/max anchors retired).
+//   removing one agent cannot move another agent's score.
 // Returns: agents[] sorted by healthIndex ASC (lower = higher improvement priority), top N. Each entry
-//   carries dominantDriver({kind:'rework'|'flag', value}) — source of the verdict's inline driver phrase (R4).
+//   carries dominantDriver({kind:'rework'|'flag', value}) — source of the verdict's inline driver phrase.
 function buildQualityHealthRanking(revisionRows, reviewRows, topN) {
   const revisionMap = buildRevisionMap(revisionRows);
   const reviewMap = buildReviewFlagMap(reviewRows);
@@ -3300,7 +3299,6 @@ function nullableNumber(value) {
   return Number(value);
 }
 
-// Delegates to the shared formatter (ui.jsx SoT) — local reimplementation dropped
 const formatIntAg = formatInt;
 const formatPctAg = formatPct;
 const formatDecimalAg = formatDecimal;
@@ -3416,7 +3414,7 @@ function qualityHealthVerdict(index, watchCut) {
   return { tone: 'ok', label: 'Healthy' };
 }
 
-// dominantDriver → inline driver phrase (R4 self-explaining verdict · no tooltip needed).
+// dominantDriver → inline driver phrase (self-explaining verdict · no tooltip needed).
 // rework = avg revision figure · flag = review_flag % — shows only the one dominant penalty component.
 function qualityHealthDriverPhrase(driver) {
   if (!driver) return '';

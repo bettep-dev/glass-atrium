@@ -34,6 +34,7 @@ ENVELOPE_LIB="${GA}/scripts/lib/wiki-envelope.sh"
 
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+load '../../test/lib/bsd-chmod-stub'
 
 setup() {
   [[ -f "${WIKI_SCRIPT}" ]] || skip "wiki-daily-compile.sh not found: ${WIKI_SCRIPT}"
@@ -976,6 +977,11 @@ skip_state() {
 
 @test "a withheld note's body is kept for the owner alone and its line names the state and the pattern" {
   make_sandbox
+  # chmod reads its words the BSD way on every platform, so a misplaced `--` loses the body here too
+  make_bsd_chmod "${SANDBOX}/bin"
+  export BSD_CHMOD="${SANDBOX}/bin/chmod"
+  chmod() { "${BSD_CHMOD}" "$@"; }
+  export -f chmod
   seed_raw alpha.md
   write_template \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
@@ -985,6 +991,9 @@ skip_state() {
 
   run bash "${SANDBOX}/wiki-daily-compile.sh"
   [ "$status" -eq 0 ]
+  # the directory went through the stand-in, and no other word was read as a file
+  grep -qxF -- "${WIKI_ROOT}/index/withheld" "${BSD_CHMOD_OPERANDS}"
+  ! grep -qxF -- '--' "${BSD_CHMOD_OPERANDS}" || return 1
 
   grep -q "leaked AKIA""ABCDEFGHIJKLMNOP here" "${WIKI_ROOT}/index/withheld/alpha.md"
   [ "$(path_mode "${WIKI_ROOT}/index/withheld")" = "700" ]
@@ -994,6 +1003,7 @@ skip_state() {
 
   # The next run leaves a withheld note where it is: no note, body and line unchanged.
   run bash "${SANDBOX}/wiki-daily-compile.sh"
+  unset -f chmod
   [ "$status" -eq 0 ]
   [ "$(notes_file_count)" -eq 0 ]
   [ -f "${WIKI_ROOT}/index/withheld/alpha.md" ]

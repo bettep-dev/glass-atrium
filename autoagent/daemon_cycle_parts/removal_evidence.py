@@ -4,10 +4,9 @@ set a stored diff declares, the stderr line of a refused add-only rebuild, and t
 over a target body already read. The CLI arm, which reads the target file and writes the
 verdict, stays in daemon_cycle.py.
 
-daemon_cycle.py re-exports every name here. Stdlib (and sibling parts) only, so
-it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global, and the one
-environment read happens at call time: a test's patch of `daemon_cycle.X` and a reload of
-daemon_cycle reach only the code that stays in daemon_cycle.py.
+Stdlib (and sibling parts) only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global, and the one environment read happens at call time: a test's patch of
+`daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations

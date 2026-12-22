@@ -25,9 +25,11 @@ import { registerDashboardRoutes } from "../src/server/routes/dashboard.js";
 import { resetAtriumVersionCache } from "../src/server/version.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
-const ATRIUM_CFG_DIR_PREFIX = "atrium-cfg-";
-const ATRIUM_SRCDEV_DIR_PREFIX = "atrium-srcdev-";
-const ATRIUM_RELOC_DIR_PREFIX = "atrium-reloc-";
+const DIR_PREFIX = {
+  CONFIG: "atrium-cfg-",
+  SOURCE_DEV: "atrium-srcdev-",
+  RELOCATED: "atrium-reloc-",
+};
 
 // ----- env snapshot/restore so cases never leak into one another -------------
 
@@ -409,7 +411,7 @@ test("real fetch path: GitHub API non-OK → unknown", async () => {
 
 test("real fetch path: slug resolved from config.toml [release].repo", async () => {
   process.env.ATRIUM_UPDATE_CHECK_TIMEOUT_MS = "200";
-  const dir = await mkdtemp(join(tmpdir(), ATRIUM_CFG_DIR_PREFIX));
+  const dir = await mkdtemp(join(tmpdir(), DIR_PREFIX.CONFIG));
   const cfg = join(dir, "config.toml");
   await writeFile(
     cfg,
@@ -430,7 +432,7 @@ test("real fetch path: slug resolved from config.toml [release].repo", async () 
     assert.strictEqual(body.status, "current");
     assert.match(calls[0] ?? "", /repos\/acme\/atrium\/releases\/latest/, "config slug used");
   } finally {
-    deleteTempDirectory(dir, ATRIUM_CFG_DIR_PREFIX);
+    deleteTempDirectory(dir, DIR_PREFIX.CONFIG);
   }
 });
 
@@ -448,7 +450,7 @@ async function withDashboardApp(fn: (app: FastifyInstance) => Promise<void>): Pr
 }
 
 test("route: source-dev tree → 200 + status source-dev (no network)", async () => {
-  const dir = await mkdtemp(join(tmpdir(), ATRIUM_SRCDEV_DIR_PREFIX));
+  const dir = await mkdtemp(join(tmpdir(), DIR_PREFIX.SOURCE_DEV));
   await mkdir(join(dir, ".git"), { recursive: true });
   await writeFile(join(dir, "manifest.json"), JSON.stringify({ version: "1.0.0" }), "utf8");
   process.env.ATRIUM_ROOT = dir;
@@ -466,12 +468,12 @@ test("route: source-dev tree → 200 + status source-dev (no network)", async ()
       assert.strictEqual(body.latest_version, null);
     });
   } finally {
-    deleteTempDirectory(dir, ATRIUM_SRCDEV_DIR_PREFIX);
+    deleteTempDirectory(dir, DIR_PREFIX.SOURCE_DEV);
   }
 });
 
 test("route: relocated install, repo unconfigured → 200 + status unknown (no network)", async () => {
-  const dir = await mkdtemp(join(tmpdir(), ATRIUM_RELOC_DIR_PREFIX)); // no .git → relocated install
+  const dir = await mkdtemp(join(tmpdir(), DIR_PREFIX.RELOCATED)); // no .git → relocated install
   await writeFile(join(dir, "manifest.json"), JSON.stringify({ version: "1.0.0" }), "utf8");
   process.env.ATRIUM_ROOT = dir; // config.toml absent here → slug null
   process.env.ATRIUM_MANIFEST_PATH = join(dir, "manifest.json");
@@ -488,6 +490,6 @@ test("route: relocated install, repo unconfigured → 200 + status unknown (no n
       assert.match(body.reason, /not configured/);
     });
   } finally {
-    deleteTempDirectory(dir, ATRIUM_RELOC_DIR_PREFIX);
+    deleteTempDirectory(dir, DIR_PREFIX.RELOCATED);
   }
 });

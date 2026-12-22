@@ -1,7 +1,7 @@
 """A stand-in `claude` for the suites that run the daemon's `claude -p` call.
 
-Shared by test_daemon_tier_knobs.py and test_gap_arbiter.py, which each kept a copy. The stub's
-own text stays with its suite: what it records differs from one suite to the next.
+Shared by test_daemon_tier_knobs.py and test_gap_arbiter.py. The stub's own text stays with its
+suite: what it records differs from one suite to the next.
 """
 
 from __future__ import annotations

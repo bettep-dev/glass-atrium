@@ -140,11 +140,11 @@ readonly WIKI_UNTRUSTED_AGENTS=" glass-atrium-intel-planner glass-atrium-intel-r
 # assembly at 9984 bytes is 9984 units, 16 under the 10,000 cap. That 16-unit margin belongs to the
 # NO-SHED path, where no drop marker exists; on the shed path the marker is budgeted INSIDE the
 # ceiling (see INJECT_MARKER_JOIN_BYTES) rather than parked in a margin above it.
-# The ~900B meter fits even the 2KB preview, so meter delivery holds in every degradation mode. With
-# the real sources every slot-1 assembly sits far under this ceiling, so only an oversized source or
-# a synthetic fixture reaches the drop loop; the ceiling still guards that path. The zero-drop property
-# is pinned by hooks/test/inject-scope-rules-nodrop.bats
-# against the real repo sources. UNIVERSAL: the envelope
+# The emit and meter pair fits even the 2KB preview (METER_DIR_MAX_CHARS bounds its directory text),
+# so meter delivery holds in every degradation mode. With the real sources every slot-1 assembly sits
+# far under this ceiling, so only an oversized source or a synthetic fixture reaches the drop loop; the
+# ceiling still guards that path. The zero-drop property is pinned by
+# hooks/test/inject-scope-rules-nodrop.bats against the real repo sources. UNIVERSAL: the envelope
 # carries no spawn-mode discriminator, so engine/schema-mode spawns are bounded identically to
 # manual ones.
 readonly INJECT_CTX_MAX_BYTES="${INJECT_SCOPE_RULES_CTX_MAX_BYTES:-9984}"
@@ -204,8 +204,8 @@ readonly INJECT_MANIFEST_DIGEST_CMD="${INJECT_SCOPE_RULES_DIGEST_CMD:-}"
 # contract at set_canary_block only when the directory lists its exact name. No env override: the read follows the data-root seam alone, so no
 # session env can aim it elsewhere. No write guard covers the directory, so a file is delivered only
 # when the daemon's HMAC seal verifies (is_canary_sealed); a foreign text that still reached a child is
-# caught after delivery, when autoagent/daemon_cycle.py → _void_foreign_rows finds a logged delivered_hash
-# that is not the trial's pre-registered hash and voids the trial (foreign-canary-hash).
+# caught after delivery, when autoagent/daemon_cycle_parts/manifest_binding.py → _void_foreign_rows finds a
+# logged delivered_hash that is not the trial's pre-registered hash and voids the trial (foreign-canary-hash).
 readonly CANARY_DIR="${HOOK_DATA_DIR}/learning/canary"
 # Rendered-block cap — over it the block is refused whole, never truncated.
 readonly CANARY_MAX_BYTES=1200
@@ -227,11 +227,9 @@ readonly CANARY_VERIFY_MODULE_REL="autoagent/lib/daemon_signing.py"
 # ahead is refused, so a future mtime stretches the age bound by at most this.
 readonly CANARY_MTIME_SKEW_SECONDS=300
 
-# Budget-meter maxTurns floor — below this the meter is SKIPPED. An 80% working ceiling of a <=5
-# maxTurns budget (glass-atrium-sec-guard's maxTurns:5 → ceiling 4) is a self-contradictory "stop
-# after 4 of 5 turns" advisory for the verdict-only agent GLOBAL_RULES already EXEMPTS from the
-# ceiling mechanic (Turn Budget & Graceful Exit → Exempt). Requiring maxTurns >= 6 keeps the meter
-# meaningful (ceiling >= 4, a real gap) and leaves the sec-guard spawn context meter-free.
+# Budget-meter maxTurns floor — below this the meter is SKIPPED. GLOBAL_RULES exempts the verdict-only
+# agent from the ceiling mechanic (Turn Budget & Graceful Exit → Exempt), and this floor is how the hook
+# does it: it stays above `maxTurns` in agents/glass-atrium-sec-guard.md.
 readonly METER_MIN_MAX_TURNS=6
 
 # C03: the manifest block roster, in assembly display order — single-sourced because the writer
@@ -418,21 +416,31 @@ read_max_turns() {
   printf '%s\n' "${raw}"
 }
 
-# The checkpoint directory as the meter names it, resolved the way scripts/progress-tracker.sh →
-# PROGRESS_DIR reads it: GA_PROGRESS_DIR whole when set, else CLAUDE_CONFIG_DIR in place of
-# ~/.claude. A value that is not one absolute path on one line is passed over, so the text stays
-# one line of the block. With neither set the text is the default the charter names.
+# The longest directory text the meter carries: with it, and a maxTurns of three digits, the emit and
+# meter pair stays under the 2048B preview.
+readonly METER_DIR_MAX_CHARS=74
+
+# The checkpoint directory as the meter names it: the progress tracker's own (scripts/lib/
+# claude-memory-dir.sh → ga_get_progress_dir), with placeholders for the home path. The block reaches a
+# subagent as harness text and is never shed, while a project's settings can set CLAUDE_CONFIG_DIR: only
+# an absolute path of ASCII letters, digits and / . _ -, within METER_DIR_MAX_CHARS, is printed — no
+# value can add a sentence. Any other value, or no library to ask, leaves the default the charter names.
 # stdout: the directory text, ending in a slash.
 get_meter_checkpoint_dir() {
-  local progress_dir="${GA_PROGRESS_DIR:-}" config_dir="${CLAUDE_CONFIG_DIR:-}"
-  if [[ "${progress_dir}" == /* && "${progress_dir}" != *[[:cntrl:]]* ]]; then
-    printf '%s/\n' "${progress_dir%/}"
-  elif [[ "${config_dir}" == /* && "${config_dir}" != *[[:cntrl:]]* ]]; then
-    printf '%s/projects/<home-encoded>/memory/\n' "${config_dir%/}"
-  else
-    # shellcheck disable=SC2088  # the tilde is the literal path text the meter carries
-    printf '%s\n' '~/.claude/projects/<home-encoded>/memory/'
+  # byte order, so the letter ranges hold ASCII letters alone
+  local LC_ALL=C project='<home-encoded>' dir="" lib="${_HOOK_UTILS_SCRIPTS_LIB}/claude-memory-dir.sh"
+  # shellcheck disable=SC2088  # the tilde is literal path text
+  local text="~/.claude/projects/${project}/memory/"
+  if [[ -r "${lib}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/claude-memory-dir.sh
+    source "${lib}"
+    dir="$(ga_get_progress_dir '~' "${project}")"
+    dir="${dir%/}/"
   fi
+  if [[ "${dir}" == /* && "${dir//${project}/}" != *[!A-Za-z0-9/._-]* ]] && ((${#dir} <= METER_DIR_MAX_CHARS)); then
+    text="${dir}"
+  fi
+  printf '%s\n' "${text}"
 }
 
 # Build the budget-meter advisory for a known maxTurns budget. The 80%-checkpoint figure is
@@ -1008,7 +1016,6 @@ if [[ -z "${SUBAGENT_BUDGET_METER_OFF}" ]]; then
   if [[ -z "${METER_MAX_TURNS}" ]]; then
     printf '[inject-scope-rules] maxTurns un-derivable for budget meter (agent=%s)\n' "${AGENT_TYPE}" >&2
   elif [[ "$((10#${METER_MAX_TURNS}))" -lt "${METER_MIN_MAX_TURNS}" ]]; then
-    # DF-20: maxTurns below the floor (sec-guard's 5) → meter skipped, not contradictory.
     printf '[inject-scope-rules] maxTurns %s below meter floor %d; meter skipped (agent=%s)\n' "${METER_MAX_TURNS}" "${METER_MIN_MAX_TURNS}" "${AGENT_TYPE}" >&2
   else
     METER_BLOCK="$(build_meter_block "${METER_MAX_TURNS}")"

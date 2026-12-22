@@ -46,9 +46,8 @@ interface OutcomeAggDbRow {
 // a single row set: grand total (the () set, carrying the scalar
 // total/review_flag/ctm/epm FILTER counts), per-task_type (by_metric), and
 // per-result (by_result). The four conditional FILTER columns are evaluated
-// on every set row but read only from the grand-total row (foldOutcomeAgg),
-// so each bucket is reassembled byte-identically to the former 6 separate
-// COUNT/GROUP BY queries. Index: outcomes_ts_idx covers the window predicate.
+// on every set row but read only from the grand-total row (foldOutcomeAgg).
+// Index: outcomes_ts_idx covers the window predicate.
 export function fetchOutcomeAggRows(
   prisma: PrismaClient,
   outcomeWhere: Prisma.Sql,
@@ -106,16 +105,14 @@ interface FoldedOutcomeAgg {
   epmCount: number;
 }
 
-// Demultiplexes the single GROUPING SETS scan back into the six former buckets.
+// Demultiplexes the single GROUPING SETS scan back into its six buckets.
 // Each row carries a GROUPING() flag pair identifying its grouping set:
 //   grp_metric=1 & grp_result=1 → grand-total () row: the only row whose scalar
 //     FILTER columns (total/review_flag/ctm/epm) are meaningful.
 //   grp_metric=0                → per-task_type row → feeds foldMetricCounts.
 //   grp_result=0                → per-result row    → feeds foldResultCounts.
-// foldMetricCounts/foldResultCounts are reused verbatim so the zero-init skeleton
-// + overwrite semantics stay byte-identical to the pre-collapse response. An empty
-// PG result (the GROUPING SETS () set always returns ≥1 row, but the defensive
-// `undefined` path mirrors the former rows[0] guards) folds to all-zero buckets.
+// An empty row set folds to all-zero buckets (the GROUPING SETS () set always returns
+// ≥1 row, so the `undefined` path is defensive only).
 export function foldOutcomeAgg(rows: OutcomeAggDbRow[]): FoldedOutcomeAgg {
   const metricRows: MetricCountDbRow[] = [];
   const resultRows: ResultCountDbRow[] = [];

@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# spawn-registered-type.bats — a registered agent started as a named teammate is handled under its
-# registered type by the three hooks that used to take the teammate's name for it.
+# spawn-registered-type.bats — the injector slot, the rule-part slots and the budget hook handle a
+# registered agent started as a named teammate under its registered type.
 #
 # The start event of such a spawn carries the teammate's name as its agent type; the registered type
 # is in the spawn's sidecar file (customAgentType). hooks/lib/spawn_type.py is the one derivation,
@@ -9,8 +9,9 @@
 # the same owner is covered by track-outcome-agent-identity.bats; the owner's own rows are in
 # test_spawn_type.py.
 #
-# Isolation: HOME and GA_DATA_ROOT are sandboxed, the registry, the agents directory and the rule
-# file are fixtures under the sandbox HOME, and the overage writer is a stub.
+# Isolation: HOME and GA_DATA_ROOT are sandboxed, CLAUDE_CONFIG_DIR is unset, the registry, the
+# agents directory and the rule file are fixtures under the sandbox HOME, and the overage writer is a
+# stub.
 
 # `run --separate-stderr` keeps a hook's JSON stdout parseable.
 bats_require_minimum_version 1.5.0
@@ -28,6 +29,7 @@ setup() {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   export HOME="${BATS_TEST_TMPDIR}/home"
   export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/ga"
+  unset CLAUDE_CONFIG_DIR
   ROOT="${HOME}/.glass-atrium"
   SUBAGENTS="${HOME}/.claude/projects/proj/${SESSION_ID}/subagents"
   SIDECAR="${SUBAGENTS}/agent-${AGENT_ID}.meta.json"

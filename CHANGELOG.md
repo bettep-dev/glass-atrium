@@ -25,8 +25,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the metric key, the distinct parent sessions and the events counted in the
   detection and the confirmation week, and the rule that set the verdict (a
   week under five sessions, the baseline coverage, the rate, or a passing floor
-  whose row is closed). A floor that never passes now shows in the nightly log;
-  the floor itself is unchanged.
+  whose row is closed or still dormant). A floor that never passes now shows in
+  the nightly log; the floor itself is unchanged.
 - The installer runs on Linux: `install.sh` accepts it, and the dependency
   preflight installs through apt on Debian/Ubuntu (Node.js 24+ and bun are
   named for you to install first; a distribution without apt gets the full list
@@ -77,14 +77,23 @@ history; `git log <previous-tag>..<tag>` has the full list.
   without a pass, passed, failed, or unknown with the reason the ledger could
   not be read). An open A/A shows its window start, the days it needs, the
   earliest finish if nothing restarts the window, and the last restart with
-  its reason. `glass-atrium doctor` reports the newest report's state and
-  warns when the A/A is closed without a pass or failed.
+  its reason; one still open past its finish reads `due since <date>, result
+  not landed`, and one whose days could not be read names the fault. The log
+  line is a WARN and `glass-atrium doctor` prints a note in both cases. The
+  doctor reads the newest report's state and warns when the A/A is closed
+  without a pass or failed. A fault or invalidation cause with a line break or
+  an escape sequence in it stays on that one line.
 - `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
   page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
   million tokens.
 
 ### Changed
 
+- The self-improvement daemon's log lines name the step they come from: a
+  refused or repaired diff reads `DIFF GATE` (or `normalization`), the
+  stale-diff regeneration `stale-regen` and `single-regen`, the 401 relabel
+  `auth backfill`. A filter on the old tags `F2`, `FU-3` or `P2c` needs the new
+  words.
 - An apply-only or aggregate-only dispatch of the self-improvement cycle on a
   date with no cycle records a run row, so the apply stage's health has a row
   to land on. The row reads `partial`, never `ok`: a clean apply leaves it
@@ -155,14 +164,17 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and recorded in `data/daemon-reports/.cycle-verdict-malformed-reports`;
   while the file is unchanged, later cycles print one INFO count line, and a
   new or changed report is named again. The aggregator's dead-trigger-signal
-  line still lists every signal with no occurrence, and now names the count
-  that tells an unused value from a stopped writer, and each listed signal's
-  writer.
+  line still lists every signal with no occurrence, and now names the step
+  that tells a rare or unused value from a stopped writer: each listed
+  signal's writer, and the recent output that shows this writer works.
 - `autoagent/daemon-apply.sh --actor monitor-user` applies a proposal only for
   the monitor's own Approve click: the monitor writes a one-use record under
   `<data root>/data/approve-tokens/` and hands its value to the script, which
   takes the record or exits 30 with nothing applied. A run from a shell with
   that actor exits 30; approve from the monitor's Learning page instead.
+  `GA_DATA_ROOT`, when set, must be an absolute path: with a relative one the
+  monitor (HTTP 500 `apply_error`) and the script (exit 30) refuse the approve
+  and name that cause.
 - The monitor fits a phone screen on every page, not only Queue: under 640px
   wide each page lays out at the device width, the sidebar becomes a menu in
   a top line, and wide tables scroll sideways. Desktop and tablet layouts are
@@ -265,8 +277,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   browser-library timeout when it expires.
 - The release workflow builds `manifest.json` from the tagged tree, carrying
   forward the previous release's retired entries, before attesting and
-  uploading it; pull requests no longer need a regenerated copy, and CI reports
-  a stale one as a warning.
+  uploading it.
+- The release workflow signs the assets' provenance in a job of its own that
+  runs no repository script, and the release stays a draft until that succeeded
+  and its assets match what was signed.
+- A pull request whose committed `manifest.json` is stale fails the CI doctor
+  job. Run `scripts/generate-manifest.sh` and commit the result with any change
+  to a shipped file (CONTRIBUTING.md → The release manifest).
 - The one-line install fetches `install.sh` from the latest release
   (`releases/latest/download/install.sh`) instead of the `main` branch; every
   release publishes it as an asset, attested with the manifest and bundle.
@@ -308,6 +325,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   under, the zone the wiki compile matches a quota notice on, and what a page
   shows before its first health read. A detected or explicit zone is used as
   before, and Asia/Seoul still reads `KST`.
+- The monitor's Update action runs the `scripts/update.sh` of the install the
+  monitor was started for and acts on that install: `ATRIUM_ROOT`, else
+  `GA_ROOT`, else the home directory's install. The background update job keeps
+  to that install too.
 - The researcher agent skips and reports a source whose own text contains the
   raw-store envelope marker text, as the write gate's SCOPE-006 remedy says,
   instead of being told to fix the file and write again (which would have
@@ -317,25 +338,43 @@ history; `git log <previous-tag>..<tag>` has the full list.
   retired record is damaged (the `retired` key is absent or malformed, or a
   key of HEAD's or the reference's map was dropped) or HEAD's manifest cannot
   be read to compare. Exit 1 now means plain drift only, which a regeneration
-  fixes. The CI drift report treats 1 as a warning and any other code as a
-  failure, so a damaged record turns that step red instead of yellow.
+  fixes. The CI manifest check fails on either and names drift apart from a
+  check that could not answer.
+  `glass-atrium doctor` in a source checkout fails on a damaged record, and it and
+  `scripts/publish-release.sh` name the way back instead of a regeneration.
 
 ### Fixed
 
+- An agent name read from the database can no longer start a forged line in the
+  nightly aggregator log: the unregistered-agent and `learning_log PG skip`
+  lines print it as one bounded token, as the `keyed floors:` line does, and
+  the JSON line of a failed database write escapes it.
 - The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
   work in a second shell that could not find the database helper, so the local
   index was updated and nothing reached the database. The lock helper now
   starts the script itself. A sync whose database helper cannot be loaded
   still updates the local index and `master-index.md`, and exits 5 instead
-  of 0. A file indexed while the mirror was off reaches the database only when
-  it changes again.
+  of 0. `wiki-metrics.sh --health` reports that case as `MIRROR SKIPPED`, not
+  as a failed sync. A file indexed while the mirror was off reaches the
+  database only when it changes again.
 - The nightly wiki cycle runs its forced index sync again.
   `wiki_daemon_cycle.py` looked for `wiki-sync.sh` in a folder the install no
   longer fills and recorded the miss as a normal skip. It now runs the script
   beside it, and a sync that is missing, not executable, timed out or exited
   non-zero fails the cycle stage (`stage=cycle rc=4 FAILED` in the cycle log).
-- Every ⓘ button in the monitor shows its name as a tooltip. The button took
-  a tooltip only from a prop no caller set, so a pointer got none.
+- A stored document that carries its own utility classes is styled at once, on
+  Tailwind's default theme, when the monitor's theme file does not load; it
+  stayed unstyled until something else on the page changed. The console line
+  now says the default theme covers the whole page.
+- The document viewer's console line about a failed Tailwind script also appears
+  when the script arrives but does not run; such a runtime used to end in an
+  unhandled rejection.
+- The first wiki index sync works when the first `sqlite3` on `PATH` was built
+  without FTS5, as an Android SDK's can be. It uses the next one that has the
+  module; when none has it, it stops before creating the database and names the
+  binaries it tried.
+- Every ⓘ button in the monitor shows its name as a tooltip. Only the one on
+  the Queue page's list did before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
 - A raw source the wiki compile's model declines leaves the backlog when the
@@ -381,8 +420,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   registered type when the spawn's sidecar file is already written at its
   start: it gets its turn-budget meter, its scope rules and a trial arm, and
   its tool-use overages are stored under the registered type instead of the
-  teammate's name. A spawn whose type is not yet known at start keeps the old
-  delivery and is counted as `UNRESOLVED` in `logs/spawn-type.diag.log`.
+  teammate's name. The sidecar is found in a session started with
+  `CLAUDE_CONFIG_DIR` pointing at another config directory too. A spawn whose
+  type is not yet known at start keeps the old delivery and is counted as
+  `UNRESOLVED` in `logs/spawn-type.diag.log`.
 - The scope-drift advisory no longer picks a list when a plan carries more
   than one Target Files list: an HTML plan with two sections of the id (the
   last one used to win) or an md plan with the heading twice (the lists used
@@ -400,6 +441,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   field now reads `skipped`, so a closed night no longer clears an earlier
   apply abort in `glass-atrium doctor`. The graduation of a won trial still
   runs the suite first and stops on a red one.
+  When that row cannot be written, the warning no longer claims it would have
+  cleared an earlier abort.
 - The autoagent apply step checks a stored diff's shape with the same code the
   cycle used when it stored the diff, in place of a hand copy in the shell
   script. The check also answers under a locale that cannot spell a character
@@ -411,8 +454,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   non-English letter, such as a two-syllable Korean word. Alone such a word
   matched nothing, and beside a longer word it was dropped without a message,
   so the answer looked like a match for both. It is now matched as a literal
-  piece of the title, tags or text and narrows the result; a word that no
-  search table can match is named on a last `[wiki-query] note:` line.
+  piece of the title, tags or text and narrows the result. A word with no
+  letter or digit, such as a dash between two words, is not searched and does
+  not narrow the result; a last `[wiki-query] note:` line names it.
 - The self-improvement apply stage runs under the interpreter the cycle that
   starts it runs under. With `AUTOAGENT_PYTHON_BIN` set, the cycle used that
   interpreter and the apply stage a different one; both now ask one resolver
@@ -442,8 +486,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   awaited the owner, so an owner message or a relay to a session that had
   posted nothing stayed unread until some other event started a turn that
   claimed. The ask comes at most once per turn end and once per nudge interval
-  for one session process. An interactive session, a `claude -p` run and a
-  session whose kind the hook cannot decide are not asked.
+  for one session process; a wait that delivered something ends that interval
+  early, a wait that failed does not. An interactive session, a `claude -p`
+  run and a session whose kind the hook cannot decide are not asked.
 - The workflow gate writes its firing record only into a regular file. A link
   at the record's path is no longer written through, and a named pipe there
   no longer holds the gate until the host ends it; the gate says that the
@@ -469,25 +514,37 @@ history; `git log <previous-tag>..<tag>` has the full list.
   pass, with nothing said. `WORKFLOW_GATE_HELPER_MAX_S` sets the limit, above
   0 and under 50 seconds.
 - The workflow gate reads a large script in time that grows with its size, not
-  with the square of it. A script holding a long run of path characters, of
-  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets
-  (200 KB took from ten seconds to over a minute, past the host's hook
+  with the square of it. 200 KB of path characters, of `.html` suffixes, of
+  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets in
+  one run (which took from five seconds to over a minute, past the host's hook
   timeout) is now evaluated in under two seconds, with the same verdicts
   (`hooks/enforce-workflow-verify-stage.sh`).
+- The workflow gate loads under the bash 3.2 that macOS ships. That bash
+  stopped on a syntax error while reading the hook, so on a Mac with no newer
+  bash the gate and its `--lint` preview did not run and the Workflow call was
+  blocked (`hooks/enforce-workflow-verify-stage.sh`).
 - A scope-rule file that is not valid UTF-8 no longer costs a spawn all of its
   scope rules. The file is left out, named in the spawn's context with the
   reason (and in the log as `MISSINGSOURCE … unreadable`), and every other
   rule is delivered; before, one bad byte ended the packer with an internal
   fault and nothing was delivered (`hooks/lib/inject_chunk.py`).
+- A scope-rule slot whose library does not load exits 0 and logs the reason on
+  macOS too. Under bash 3.2 a broken `hooks/lib/inject-chunk.sh` or a missing
+  `hooks/hook-utils.sh` ended the slot with exit 2 or 1 and no log row
+  (`hooks/inject-scope-part-*.sh`).
 - The edit-time syntax check no longer waits on, or reads without end from, a
   path that is not a regular file: an Edit is rebuilt only from a regular file
   of at most 2 MiB, opened without waiting. Its note names the checker on one
   line (`bash -n`, not the two words on two lines), and gives the file's name
   and the checker's first line cut to a fixed length, with control characters
-  taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
+  taken out and the checker's line in quotes. A long word in another script no
+  longer holds the edit under macOS's bash 3.2: the checker's line is cut before
+  it is cleaned (`hooks/validate-edit-syntax.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
-  redirection) is no longer refused by the owner guard.
+  redirection) is no longer refused by the owner guard. A `find` or `rg` whose
+  options hold a variable or a brace list, or name a program to run, does not
+  count as such a read.
 - A hook's error line no longer drops a context that is not a JSON object: it
   is kept as text under `context.raw`, with or without `jq`, and a call that
   passes more than five arguments keeps the rest under
@@ -573,11 +630,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Queue page labels a dated time with the display zone's own abbreviation
   (`KST` in Asia/Seoul, `EST` in America/New_York) instead of `KST` on every
   machine.
-- Approving a proposal with `GA_DATA_ROOT` set to a relative path is refused
-  with that cause named, by the monitor (HTTP 500 `apply_error`) and by
-  `autoagent/daemon-apply.sh` (exit 30). Before, the monitor and the script
-  each resolved the path against its own working directory and the approve
-  ended in a refusal that named no cause.
+- A pricing document nested deeper than the loader's own bound is refused with
+  that reason on every Python version: the pricing file, the refreshed copy,
+  the rate overlay and a fetched document. Python 3.12 and later could read
+  such an overlay or fetched document and then stop the cost record when the
+  loader wrote it back (`hooks/lib/pricing_loader.py`).
 
 ### Fixed
 
@@ -648,6 +705,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   rule that could match outside its parent is dropped, and the box around the
   body holds the document's fixed elements whatever the document does to its
   own container.
+  The viewer also ends a value where the browser ends it (comments, decimal
+  points, Unicode spaces, escapes, unclosed strings), so no rule hides inside
+  a value and comes out as a rule for the whole page.
 - The monitor's page loads DOMPurify 3.4.2, the version its server and tests
   already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
   The monitor never used the option that issue needs.
@@ -661,9 +721,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
   that version. A download that is not one of the listed files is refused, and
-  so is a library whose file is missing. The `pip install --user` fallback does
-  the same; on a Python older than 3.13 it also installs the pinned
-  `typing-extensions` that `psycopg` needs.
+  so is a library whose file is missing. Only prebuilt wheels are installed
+  (`--only-binary=:all:`): a source build would fetch its build tools unpinned,
+  so where no wheel exists the step fails and says so. The `pip install --user`
+  fallback does the same; on a Python older than 3.13 it also installs the
+  pinned `typing-extensions` that `psycopg` needs.
 - The secret gate judges an Edit by the lines it leaves on disk, not by the
   replacement text alone: a key finished by the edit from text already on the
   line, or a value the edit gives a credential name, is refused. A key-shaped
@@ -724,9 +786,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   (`GA_HOOK_PROJECT_TOOLS=1` opens every one). A repository met further down
   the tree, such as an unpacked archive or a vendored checkout, is left unread
   and gets no note, because a `git diff` runs the programs a repository's own
-  config names. The two calls also stop finding a bare repository by its
-  layout, take no index lock and start no diff or text-conversion program
-  (`hooks/validate-large-diff.sh`).
+  config names. One that the session's repository records, as a submodule or an
+  embedded checkout, is not looked into either. The two calls also stop finding
+  a bare repository by its layout, take no index lock and start no diff or
+  text-conversion program (`hooks/validate-large-diff.sh`).
 - Every hook drops the variables a project's own settings env names before it
   reads anything. Thirty-three hooks read a switch, derived a root or loaded a
   library before that drop ran, or never ran it; a repository could, for
@@ -734,9 +797,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   off, or point a scope-rule slot's log elsewhere. Each now sources
   `hooks/lib/project-env-drop.sh` as its first statement, and a test fails for
   any hook that starts another way.
-- The commit guard reads a quoted global-option argument whole, so a path or
-  value with a space in it no longer hides the subcommand behind it, and it
-  refuses a command that defines a git alias inline (`GIT-007`).
+- The commit guard reads a global-option argument as one shell word, however a
+  space in it is quoted, so a path or value with a space no longer hides the
+  subcommand behind it, and it refuses a command that defines a git alias, in an
+  option or in git's `GIT_CONFIG_*` variables (`GIT-007`).
 - The shell guard for the port pin, the integrity verdict and the project-tools
   trust list also reads their names when written in quoted pieces or with a
   glob for the name's end or start. The guard reads spellings only; the
@@ -745,10 +809,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   key before it lands that trial's proposal, and lands only the diff, canary
   text and target the trial sealed. A call whose trial rows do not verify, or
   were sealed for another proposal, is refused (exit 29) with nothing applied.
-- The installer's and the doctor's Python probes (can python3 build an
-  environment, do the pinned packages import, which versions are installed) no
-  longer read a module file or a package record from the directory they are
-  run in.
+  The key is the one of the data root the call runs under, so this refuses rows
+  rewritten or forged without that key; it is not a boundary against a process
+  that runs as the owner and chooses the script's environment.
+- The Python programs the installer, `glass-atrium doctor`, `glass-atrium
+  update`, `sync-registry-tools.sh`, `audit-context.sh`, `llm-preflight.sh`,
+  `daemon-apply.sh`, the MCP and design-file audits and the reviewer catch-rate
+  run start inline (`python3 -c`), and the installer's `venv` and `pip` starts,
+  no longer import a module file or read a package record from the directory they
+  are run in.
 - The write gates also judge `MultiEdit` and `NotebookEdit` calls, block agent
   writes to the harness's own settings and hooks, and match sensitive file
   names case-insensitively. Every inline Python call a hook makes runs in
@@ -761,6 +830,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   variable from a project's settings `env`. The names a hook cannot run without
   or cannot undo (`PATH`, the shell's start-up files, `PYTHON*`, `CLAUDE_*` and
   the like) stay as set and are reported; session start warns when a file tries.
+  `glass-atrium doctor` also names the variables bash acts on before a hook's
+  first line (`SHELLOPTS`, `BASHOPTS`, `PS4`, `POSIXLY_CORRECT`, `BASH_SOURCE`).
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.
@@ -777,7 +848,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
   `daemon_cycle.py --aa-invalidate <A/A start id> --cause <defect>` voids every
-  held trial sized on that A/A start.
+  held trial sized on that A/A start. It cannot be undone, and that A/A's result
+  then sizes no trial: an agent and metric key that no other passed A/A covers
+  gets no proposal until you open a new A/A (`daemon_cycle.py --aa-start`) and it
+  passes.
 - The monitor answers its owner routes, reads included, only to its own page,
   and refuses cross-site and subresource reads of the API. An HTML export has
   its scripts removed and carries a no-script policy. The remote registration
@@ -788,6 +862,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the owner's socket when it holds only Glass Atrium's databases, and
   `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
   it; `glass-atrium doctor` reports an exposed cluster).
+- The secret scan keeps the text it checks out of the environment of the
+  commands it starts, also when your shell exports a variable named `text`,
+  `marked_text` or `bodies`.
 
 ## [1.0.5] - 2026-11-27
 

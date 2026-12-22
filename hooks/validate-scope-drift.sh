@@ -37,19 +37,11 @@ else
   }
 fi
 
-# Monitor-API config — env-overridable (test isolation), loopback-pinned.
-# Default-URL port derived via the hook_monitor_port wrapper (ADR-1: env →
-# monitor/.env → config → 16145); NO literal fallback here (the single default lives
-# in the resolver). A full SCOPE_DRIFT_MONITOR_URL override wins over the derived
-# default; a resolver failure degrades to '' (non-bindable URL, fire-and-forget).
-# shellcheck disable=SC2310
-#   Best-effort resolver — its failure is absorbed into the '' degrade described above.
-monitor_port="$(hook_monitor_port || true)"
-MONITOR_URL="${SCOPE_DRIFT_MONITOR_URL:-http://127.0.0.1:${monitor_port}/api/clauded-docs}"
-# An address in neither accepted shape (lib/hook-utils.sh) is read from nowhere: the plan leg then
-# has no plan to compare against and stays silent, as with a monitor that is down.
-# shellcheck disable=SC2310  # predicate call — the exit status IS the answer
-hook_monitor_url_is_local "${MONITOR_URL}" || MONITOR_URL=""
+# The plan leg's address. An unusable SCOPE_DRIFT_MONITOR_URL override and a port that does not resolve
+# both leave it empty: the leg then has no plan to compare against and stays silent, as with a monitor
+# that is down.
+# shellcheck disable=SC2310  # the empty value is the answer, not an error
+MONITOR_URL="$(hook_monitor_docs_url "${SCOPE_DRIFT_MONITOR_URL:-}")" || MONITOR_URL=""
 CURL_TIMEOUT="${SCOPE_DRIFT_CURL_TIMEOUT:-2}"
 
 # The comparison predicate + the `[SCOPE]` declaration parsers live in lib/ so this hook and the
@@ -57,8 +49,7 @@ CURL_TIMEOUT="${SCOPE_DRIFT_CURL_TIMEOUT:-2}"
 # shellcheck source=lib/scope-match.sh
 source "${BASH_SOURCE%/*}/lib/scope-match.sh"
 
-# The plan Target Files extractors live in lib/ so this hook and the delegation gate read a plan's
-# list through ONE definition (drain_after above is their pipe-end wrapper).
+# The plan Target Files extractors (drain_after above is their pipe-end wrapper).
 # shellcheck source=lib/target-files.sh
 source "${BASH_SOURCE%/*}/lib/target-files.sh"
 

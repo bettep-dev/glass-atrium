@@ -43,6 +43,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   command -v jq >/dev/null 2>&1 || skip "jq required"
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
@@ -242,21 +243,6 @@ assert_output_lacks() {
   }
 }
 
-# The warning total the PASS summary reports: 0 on a bare PASS, the parenthesised number otherwise.
-warn_total_of_output() {
-  local pass_line
-  pass_line="$(printf '%s\n' "${output}" | grep -F -- '== doctor: PASS' | head -n 1 || true)"
-  [[ -n "${pass_line}" ]] || {
-    echo "no doctor PASS line in output — output:" >&2
-    echo "${output}" >&2
-    return 1
-  }
-  case "${pass_line}" in
-    *'PASS (with '*) printf '%s' "${pass_line}" | sed -n 's/.*PASS (with \([0-9][0-9]*\) warning.*/\1/p' ;;
-    *) printf '0' ;;
-  esac
-}
-
 # ── branch 1: the documented opt-out reports and counts nothing ──────────────────────────
 
 @test "GA_SKIP_DB_SETUP reports a skip note and reads no rows" {
@@ -317,7 +303,7 @@ warn_total_of_output() {
 @test "the gap is reported as two populations and moves no warning total" {
   run_doctor_sandbox
   local green
-  green="$(warn_total_of_output)" || return 1
+  green="$(doctor_warning_total "${output}")" || return 1
   assert_output_has "all 240 terminal proposal row(s) name the actor that moved them" || return 1
 
   # The two-population shape: most terminal rows carry neither column, a smaller set
@@ -332,7 +318,7 @@ warn_total_of_output() {
 
   # Registration kind B: the line prints, the total does not move, the exit code does not change.
   local gap
-  gap="$(warn_total_of_output)" || return 1
+  gap="$(doctor_warning_total "${output}")" || return 1
   [[ "${gap}" -eq "${green}" ]] || {
     echo "the provenance gap reached the warning total: ${green} -> ${gap}" >&2
     echo "${output}" >&2

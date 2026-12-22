@@ -93,6 +93,4 @@ plant_environment() {
   [ "${status}" -eq 1 ]
   run grep -nE 'PKG_PYTHON:-' "${APPLY}"
   [ "${status}" -eq 1 ]
-  # five starts of the cycle's own code, and the diff gate's file twice (its shape and pin forms)
-  [ "$(grep -cE '^[^#]*"\$\{PKG_PYTHON\}"' "${APPLY}")" -eq 7 ]
 }

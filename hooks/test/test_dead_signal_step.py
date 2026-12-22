@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """The dead-signal line of learning-aggregator.py names the step it asks for.
 
-``_warn_dead_signals`` reports every trigger signal with no occurrence in the batch. A value
-no record ever uses (``result=fail`` on an install whose agents never report it), a value
-held only by rows the run sets aside, and a writer that stopped (the grader no longer storing
-verdicts) give the same line, every run. The line now says how to tell them apart and names
-the writer of each signal it lists.
+``_warn_dead_signals`` reports every trigger signal with no occurrence in the batch. A rare or
+unused value, a value held only by rows the run sets aside, and a writer that stopped give the
+same line, so the line names the step that tells them apart and the writer of each signal.
 
 Protected invariants:
 (1) the line keeps its lead and still lists exactly the signals with no occurrence;
-(2) it names a step: the count that separates an unused value, set-aside rows and a stopped
-    writer;
+(2) it names a step: the count separates set-aside rows from the rest, and a writer is judged
+    by its recent output, never by how often one value occurs;
 (3) it names the writer of each listed signal, and of no signal that did occur;
 (4) every trigger signal has a writer entry, so a new signal cannot be listed without one;
-(5) no signal is dropped from the check.
+(5) each entry names output that shows its writer works, and never a value stored by default;
+(6) no signal is dropped from the check.
 
 The check is called directly with the PG flag set, so no database and no psycopg is needed.
 
@@ -33,10 +32,12 @@ from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 _HOOKS_DIR = _REPO_ROOT / "hooks"
-if str(_HOOKS_DIR) not in sys.path:
-    sys.path.insert(0, str(_HOOKS_DIR))
+for _path in (_REPO_ROOT / "autoagent", _HOOKS_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 import _outcome_signal as sig
+from daemon_cycle_parts.dwc_share_watch import DWC_SHARE_WRITER_CHANNELS
 
 _LEAD = "[learning-aggregator] WARN: dead trigger signals — 0 occurrences across"
 _GRADER = "grader_verdict=verified_fail"
@@ -78,13 +79,33 @@ class DeadSignalStepTest(unittest.TestCase):
         self.assertEqual(len(text.splitlines()), 1, text)
         self.assertIn(f"{_LEAD} 250 aggregated records: {_FAIL}, {_GRADER}", text)
 
-    def test_the_line_names_the_count_and_what_each_of_its_results_means(self) -> None:
+    def test_the_line_names_the_count_and_judges_the_writer_by_its_recent_output(self) -> None:
         text = self._warn(self._get_live_without(_FAIL))
 
         self.assertIn("step: count each as a column value in core.outcomes", text)
-        self.assertIn("None: no record uses the value and nothing is broken", text)
         self.assertIn("the input filter or a trigger carve-out set them aside", text)
-        self.assertIn("Only older rows: the writer stopped, check it — ", text)
+        self.assertIn(
+            "Only older rows, or none: look for the writer's own output below in the last 7 days",
+            text,
+        )
+        self.assertIn("Found: the value is rare or unused, no action", text)
+        self.assertIn(
+            "Not found: the writer stopped, never worked or had nothing to write, check it — ",
+            text,
+        )
+
+    def test_the_grader_is_judged_by_a_verdict_it_never_stores_by_default(self) -> None:
+        text = self._warn(self._get_live_without(_GRADER))
+
+        self.assertIn("(its output: grader_verdict=verified_pass)", text)
+        self.assertNotIn("unverified", text)
+
+    def test_every_other_writer_is_judged_by_rows_that_carry_the_agents_own_block(self) -> None:
+        for name in self._get_live_without(_GRADER):
+            with self.subTest(name):
+                _, _, output = agg._SIGNAL_WRITERS[name].partition("(its output: ")
+                listed = output.rstrip(")").removeprefix("attribution_source=").split(" or ")
+                self.assertEqual(sorted(listed), sorted(DWC_SHARE_WRITER_CHANNELS))
 
     def test_the_line_names_the_writer_of_each_listed_signal_and_of_no_other(self) -> None:
         text = self._warn(self._get_live_without(_FAIL, _GRADER))

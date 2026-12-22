@@ -425,7 +425,7 @@ build_retired_json() {
 # --check's second verdict, apart from drift (1): the retired record is absent, malformed or has
 # lost a key, or HEAD's manifest could not be read to hold it to. A regeneration does not put that
 # right (the map it writes carries forward only what the working manifest still holds), so a
-# caller that reports drift as a warning must not report this as one.
+# caller must not report this as drift.
 readonly EXIT_RETIRED_DAMAGED=9
 
 # Emit the manifest committed at HEAD — the reference every --check holds the current

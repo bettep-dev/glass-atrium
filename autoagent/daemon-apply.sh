@@ -175,11 +175,11 @@
 # Test-suite preflight exit code (verify_test_harness — loud-fail BEFORE the
 # lock, so the daemon never mutates a harness it cannot verify):
 #     16 — test-suite preflight failed. ONE abort semantic for four causes,
-#          named distinctly on stderr: (a) a test root is absent (T1a — the
+#          named distinctly on stderr: (a) a test root is absent (the
 #          install carries no executable tests); (b) a suite prerequisite
-#          (bats / GNU parallel) is absent (T22); (c) the suite ran and exited
-#          non-zero (T22 — a RED suite, distinct from absence); (d) the runner
-#          refused to start on an unusable toolchain (T22 — it exited the
+#          (bats / GNU parallel) is absent; (c) the suite ran and exited
+#          non-zero (a RED suite, distinct from absence); (d) the runner
+#          refused to start on an unusable toolchain (it exited the
 #          reserved BATS_RUNNER_TOOLCHAIN_RC, so the suite never ran at all;
 #          distinct from the RED suite of (c)). Bypassed by
 #          AUTOAGENT_ALLOW_UNVERIFIED=1 (operator override, logged), exempted
@@ -293,7 +293,10 @@
 #          (autoagent/lib/daemon_signing.py verify-win), the trial key the proposal's own, the
 #          sealed diff and text hashes the ones this call names, and the sealed agent and target
 #          the ones this row holds (assert_sealed_row). The expectation flags are the caller's
-#          word; the seals are what this check rests on.
+#          word; the seals are what this check rests on, and they verify under the key of the data
+#          root this call runs under. So it refuses rows rewritten or forged without that key; it
+#          is no boundary against a process that runs as the owner and chooses this script's
+#          environment, the data root included.
 #          Nothing applied, row left as it was. Does NOT collide with 0/2-28.
 #
 # Approve-token exit code (assert_approve_token — every run as monitor-user, a dry run included):
@@ -331,7 +334,7 @@ done
 # os.path.realpath is the portable idiom — realpath(1)/readlink -f are not on
 # the stock-macOS baseline.
 ga_realpath() {
-    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
+    python3 -I -S -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
 }
 
 # -- Self-path resolution (symlink-safe) ------------------------------------
@@ -348,7 +351,7 @@ SCRIPT_DIR="$(dirname -- "$(ga_realpath "${BASH_SOURCE[0]}")")"
 # -- Reusable git-free transaction (shared with the glass-atrium-update E4 path) --
 # The before-image -> apply -> verify -> (leave | atomic restore) scaffold is
 # factored into lib/git-txn.sh so the update skill's agent EDITABLE-region merge
-# path (T18/T19) can reuse the SAME hardened machinery instead of a parallel
+# path can reuse the SAME hardened machinery instead of a parallel
 # merge engine. apply_patch_rows below is its first caller; it injects apply_diff
 # + verify_patched as the apply/verify callbacks and maps the structured
 # GIT_TXN_RC outcome back to its own counter buckets + emit_log.
@@ -365,9 +368,9 @@ REPORTS_DIR="${AUTOAGENT_REPORTS_DIR:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/dat
 # Glass Atrium (GA) single-monorepo target:
 #   ~/.claude/{agents,rules,...} are facade dirs whose FILES are symlinks →
 #   ~/.glass-atrium/<dir>/<file>. The transaction is git-FREE (before-image copy
-#   + atomic restore), so the loop no longer needs a git worktree. The ONLY
-#   surviving git call is `git apply --recount`, which lands the unified diff and
-#   works OUTSIDE a git repo. It needs a working dir + a pathspec, both derived as
+#   + atomic restore), so the loop needs no git worktree. The ONLY
+#   git call is `git apply --recount`, which lands the unified diff and works
+#   OUTSIDE a git repo. It needs a working dir + a pathspec, both derived as
 #   PLAIN PATHS from AGENTS_DIR (dirname/basename) after CLI parse — NO rev-parse.
 #   - AGENTS_DIR   = patch-target + verify root (real GA agents/ dir).
 #   - GIT_ROOT     = plain `git apply -C` working dir = dirname(AGENTS_DIR).
@@ -533,7 +536,10 @@ DAEMON_CYCLE_PY="${AUTOAGENT_DAEMON_CYCLE_PY:-${SCRIPT_DIR}/daemon_cycle.py}"
 # Interpreter for the daemon_cycle.py and status-backfill starts below, which import psycopg: the
 # one the cycle driver that starts this script runs the same module under (ga_autoagent_python_bin
 # in scripts/lib/ga-python.sh: AUTOAGENT_PYTHON_BIN when set, else the install's pinned environment
-# when it has one, else python3). The standard-library starts in this file keep their own python3.
+# when it has one, else python3). Every other start in this file is standard library only and runs
+# under python3, the gate files (diff_shape.py, landing_zone_guard.py) in every form included.
+# An inline start carries -I -S: run by hand, the script stands in any directory, whose files must
+# not be imported.
 # The resolver ships with every install; readability checked first so its absence is a named line,
 # not a bare failed source.
 if [[ ! -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
@@ -834,7 +840,7 @@ emit_log() {
 # json_escape — minimal escaping for embedding strings in our JSONL payload.
 # We rely on python3 for correctness rather than hand-rolling sed.
 json_escape() {
-    python3 -c '
+    python3 -I -S -c '
 import json, sys
 sys.stdout.write(json.dumps(sys.stdin.read()))
 '
@@ -893,8 +899,7 @@ preflight_abort_row() {
 # The abort also lands ONE row in the JSONL sink: stderr scrolls past on the
 # launchd path with no reader, so a gate that only prints degrades to silence
 # once the cycle ends. Emitting from the SHARED helper covers EVERY site at once —
-# a per-site emit would inherit the same blindness the incident had, and would have
-# to be remembered again each time a cause is added.
+# a per-site emit would have to be remembered again each time a cause is added.
 # The emit can NEVER change the exit: exit 16 is what the callers' tests assert,
 # so a failed row is a loud WARN and the named code is preserved.
 # The gate fires BEFORE the apply lock, so this is the sink's one unlocked write.
@@ -926,8 +931,7 @@ preflight_fatal() {
 # mis-read to the row that is the sole evidence a cycle ran; it does not close it
 # on every row a cycle can write.
 # A FIELD rather than a new status literal, because the literal-set pin under the
-# preflight test root would redden on a new literal and trip the very abort this
-# row exists to supersede.
+# preflight test root would redden on a new literal and abort the next gated run.
 GATE_OUTCOME="cleared"
 
 # is_batch_closed — true on a batch run (no --proposal-id) while batch mode is closed until live
@@ -967,7 +971,7 @@ verify_test_harness() {
         return 0
     fi
 
-    # T1a — the four test roots must be present under the GA root. Applies to
+    # The four test roots must be present under the GA root. Applies to
     # BOTH the batch and single-proposal paths (a human single-approve mutating
     # an unverifiable install is the same hazard as the autonomous cron).
     local root
@@ -977,13 +981,13 @@ verify_test_harness() {
         fi
     done
 
-    # T22 — green-suite gate: a full-suite run is HEAVY, but every apply no human
-    # watches needs it — the batch/cron drain and the single-proposal graduation
-    # the cycle drives under the machine actor alike. The operator approve
-    # (--proposal-id as monitor-user) is the one exemption: the click is the
-    # human-in-the-loop decision, the row stays recoverable, and the route's
-    # bounded wait has no room for a full-suite run (root presence above already
-    # ran on it).
+    # Green-suite gate: a full-suite run is HEAVY, but every apply no human
+    # watches needs it — the single-proposal graduation the cycle drives under the
+    # machine actor, and the batch/cron drain once batch mode reopens. Two runs
+    # leave before it. The operator approve (--proposal-id as monitor-user): the
+    # click is the human-in-the-loop decision, the row stays recoverable, and the
+    # route's bounded wait has no room for a full-suite run (root presence above
+    # already ran on it). Closed batch mode: the reason sits on its return below.
     if [[ -n "${PROPOSAL_ID}" ]] && [[ "${REVIEW_ACTOR}" == monitor-user ]]; then
         return 0
     fi
@@ -1021,7 +1025,7 @@ verify_green_suite() {
     # never pollutes the daemon's stdout JSON. ONE flaky retry: a transient
     # flake would otherwise kill the whole 1-day cron cycle, so a first failure
     # re-runs the FULL suite once (loud, named token) — a deterministic red
-    # fails BOTH runs and hits the unchanged preflight_fatal. Full-suite re-run
+    # fails BOTH runs and ends in preflight_fatal. Full-suite re-run
     # (not scoped): no target→suite mapping exists and a scoped run would weaken
     # the harness-green invariant.
     # The rc is CAPTURED rather than tested, because the clause below is chosen by its
@@ -1053,7 +1057,7 @@ verify_test_harness
 # serializing the two writers (Precondition Loud-Fail).
 # Facade-safe default: SCRIPT_DIR is the realpathed self dir, so the lib resolves
 # to <real-tree>/scripts/lib/apply-lock.sh even when invoked via the ~/.claude
-# facade (which has NO apply-lock.sh mirror — the 2026-07-02 exit-5 incident).
+# facade (which has NO apply-lock.sh mirror).
 APPLY_LOCK_LIB="${ATRIUM_APPLY_LOCK_LIB:-${SCRIPT_DIR}/../scripts/lib/apply-lock.sh}"
 if [[ ! -f "${APPLY_LOCK_LIB}" ]]; then
     printf '[daemon-apply] FATAL: apply-lock lib missing (%s)\n' "${APPLY_LOCK_LIB}" >&2
@@ -1122,7 +1126,7 @@ already_applied() {
     local cycle="$3"
     local proposal_id="$4"
     [[ -f "${APPLIED_LOG}" ]] || return 1
-    python3 - "${APPLIED_LOG}" "${label}" "${target}" "${cycle}" "${proposal_id}" <<'PY'
+    python3 -I -S - "${APPLIED_LOG}" "${label}" "${target}" "${cycle}" "${proposal_id}" <<'PY'
 import json, sys
 log_path = sys.argv[1]
 want_label, want_target, want_cycle, want_id = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
@@ -1169,10 +1173,9 @@ PY
 #                 absorbed by the retry; non-safety pre-verify failures do NOT
 #                 generate a user-approval row)
 #
-# haiku_status gate (P3b fail-open CLOSE): historically this JSON-fallback path
-# omitted the Haiku gate the single-proposal path enforces, so in psql-absent
-# (degraded) mode a non-ok haiku_status body-auto patch could still auto-apply.
-# It now mirrors assert_generation_outcome: a 'ok*' haiku_status (ok / ok:retried /
+# haiku_status gate: without it a non-ok haiku_status body-auto patch would
+# auto-apply in psql-absent (degraded) mode. It mirrors
+# assert_generation_outcome: a 'ok*' haiku_status (ok / ok:retried /
 # ok:fuzzy-parsed) is required, fail-CLOSED on skipped:*/error:/empty/missing
 # (NULL → ineligible, never an implicit pass). Operator carve-out: an operator
 # who sets AUTOAGENT_ALLOW_HAIKU_SKIP=1 may force-admit haiku-skipped patches
@@ -1186,7 +1189,7 @@ extract_body_auto_patches() {
         allow_haiku_skip=1
     fi
 
-    python3 - "${report}" "${allow_haiku_skip}" <<'PY'
+    python3 -I -S - "${report}" "${allow_haiku_skip}" <<'PY'
 import json, os, stat, sys
 report_path = sys.argv[1]
 allow_haiku_skip = sys.argv[2] == "1"
@@ -1222,7 +1225,7 @@ for patch in patches:
     # operator haiku-skip carve-out — pre-verify is a hard gate on both paths.
     if patch.get("pre_verify_passed") is not True:
         continue
-    # Haiku-skip gate (P3b, fail-CLOSED): the diff's Haiku generation outcome MUST
+    # Haiku-skip gate (fail-CLOSED): the diff's Haiku generation outcome MUST
     # be an 'ok*' verdict. A missing/empty/None/skipped:*/error: status is
     # excluded UNLESS the operator carve-out is engaged. `or ""` coerces an
     # explicit JSON null so str(None) -> "None" can never slip past startswith.
@@ -1313,7 +1316,7 @@ for raw in sys.stdin:
     )
 PY
 )"
-    python3 -c "${_py_reassemble}" <<<"${rows_in}"
+    python3 -I -S -c "${_py_reassemble}" <<<"${rows_in}"
 }
 
 # extract_backlog_patches — emit one JSON object per eligible auto-apply patch
@@ -1568,6 +1571,7 @@ assert_trial_decision_state() {
 # then holds the stored diff to that same hash), and the sealed agent and target are kept for
 # assert_sealed_row. A read that fails, a verifier that cannot run and a key that cannot be read
 # all refuse: a trial that cannot be verified is not a verified one.
+# What the check does not stop: exit code 29 in the header.
 assert_won_trial_seal() {
     local evidence sealed reason sealed_diff sealed_text sealed_target sealed_agent
     local grammar='^[0-9a-f]{64}\|[0-9a-f]{64}\|[^|/]+\|[^|]+$'
@@ -1730,7 +1734,7 @@ verify_target_in_agents() {
 #   out_of_region — a hunk anchor lands outside every region, OR a hunk has no
 #                   in-region anchor at all (pure-add into a protected zone).
 #   table_break   — every hunk anchors in-region, but an added non-pipe line lands
-#                   between two GFM table rows (splits a table) → fail-closed (RC1
+#                   between two GFM table rows (splits a table) → fail-closed (the
 #                   apply-side catch: an in-region insert that corrupts a table).
 #   outside_region_changed — the diff, applied to a scratch copy with the apply's own
 #                   flags, changes a byte outside the editable regions (frontmatter,
@@ -1842,10 +1846,10 @@ assert_removal_evidence() {
         return 1
     fi
 
-    # S2 precondition, enforced by the ARTIFACT and not only by the task graph: a
-    # deletion power without the guard that detects a wrong deletion is privilege
-    # escalation, not a feature. If this file is ever split from the marker check,
-    # the live path refuses loudly instead of removing unwatched.
+    # Precondition, enforced by the ARTIFACT: a deletion power without the guard
+    # that detects a wrong deletion is privilege escalation, not a feature. If this
+    # file is ever split from the marker check, the live path refuses loudly instead
+    # of removing unwatched.
     # Captured, not piped: a multi-line declare -f into an early-exit grep can read as absent.
     local verify_body
     verify_body="$(declare -f verify_patched)" || verify_body=""
@@ -1909,7 +1913,7 @@ diff_shape_violation() {
     local diff_file="$2"
     local reason rc=0
     # the helper's stderr stays on the log; its exit is read below
-    reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" shape "${target_base}" "${diff_file}")" || rc=$?
+    reason="$(python3 "${DIFF_SHAPE_PY}" shape "${target_base}" "${diff_file}")" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         return 0
     fi
@@ -2029,7 +2033,7 @@ apply_diff() {
         # existing needs_regen route.
         local expected_path="${GIT_PATHSPEC%/}/${target##*/}"
         local pin_reason pin_rc=0
-        pin_reason="$("${PKG_PYTHON}" "${DIFF_SHAPE_PY}" pin "${expected_path}" \
+        pin_reason="$(python3 "${DIFF_SHAPE_PY}" pin "${expected_path}" \
             "${GIT_ROOT}" "${GIT_PATHSPEC%/}" "${tmp}")" || pin_rc=$?
         if [[ "${pin_rc}" -ne 0 ]]; then
             if [[ "${pin_rc}" -ne 1 || -z "${pin_reason}" ]]; then
@@ -2055,10 +2059,9 @@ apply_diff() {
             return 0
         fi
         # A LOCATED diff that won't land. Do NOT EOF-append (wrong place +
-        # debris), do NOT mark applied. Surface the ACTUAL git stderr (no longer
-        # swallowed by 2>/dev/null) and distinguish a path/file-not-found failure
-        # from a genuine recount/context reject — the 21-day backlog stall was a
-        # path bug MISLABELED as a recount reject by the old hardcoded WARN.
+        # debris), do NOT mark applied. Surface the ACTUAL git stderr and
+        # distinguish a path/file-not-found failure from a genuine recount/context
+        # reject: a path fault labeled a recount reject hides its own cause.
         local apply_stderr reason
         apply_stderr="$(cat "${apply_err}" 2>/dev/null || true)" # GA-ABSORB[handled@located-diff-WARN+emit_log-needs_regen-block]: a missing capture file still leaves the loud WARN and the needs_regen log row below
         if grep -qi 'No such file or directory' "${apply_err}"; then
@@ -2093,7 +2096,7 @@ with open(sys.argv[1], "r", encoding="utf-8") as fh:
             out.append(line[1:].rstrip("\n"))
 sys.stdout.write("\n".join(out))
 '
-    addition="$(python3 -c "${_py_extract}" "${tmp}")"
+    addition="$(python3 -I -S -c "${_py_extract}" "${tmp}")"
     if [[ -n "${addition}" ]]; then
         # Ensure target ends with a newline before appending.
         if [[ -s "${target}" ]] && [[ "$(tail -c1 "${target}" | wc -l)" -eq 0 ]]; then
@@ -2225,7 +2228,7 @@ verify_patched() {
 
     # Declared-removal multiset. Engaged ONLY when the removal gate armed THIS
     # patch (REMOVAL_DECLARED_FILE set on the live path), so every other patch
-    # keeps its exact previous semantics. Compared as MULTISETS, not as sets: a
+    # skips this check. Compared as MULTISETS, not as sets: a
     # body holding the same line twice with one instance declared removed must
     # verify, while both instances vanishing must not — a membership test passes
     # exactly the case worth catching. A line that vanished undeclared fails, and
@@ -2303,7 +2306,7 @@ sys.exit(0 if landed else 1)
 # shellcheck disable=SC2329
 #   Called only from verify_patched, itself invoked indirectly as git_txn_apply's verify callback.
 is_trialled_text_landed() {
-    printf '%s' "${PATCH_DIFF}" | python3 -c "${_PY_TRIALLED_TEXT_LANDED}" "$1" "$2" "${TRIAL_TEXT_SHA256}"
+    printf '%s' "${PATCH_DIFF}" | python3 -I -S -c "${_PY_TRIALLED_TEXT_LANDED}" "$1" "$2" "${TRIAL_TEXT_SHA256}"
 }
 
 # short_label — first 40 chars of pattern label, sanitised for commit message.
@@ -2818,8 +2821,8 @@ VERIFY_BEFORE_IMAGE=""
 
 # Removal-gate context, SET per-iteration by assert_removal_evidence and read by
 # verify_patched (same caller-scope contract as VERIFY_BEFORE_IMAGE above). An
-# EMPTY declared-set path is the un-armed default: every patch that declares no
-# removal keeps its exact previous apply semantics.
+# EMPTY declared-set path is the un-armed default: a patch that declares no
+# removal skips the declared-removal check.
 REMOVAL_DECLARED_FILE=""
 REMOVAL_VERDICT=""
 
@@ -2862,8 +2865,8 @@ source_read_abort_row() {
 # `skip` is DELIBERATELY reused rather than given a dedicated literal: the reader (doctor §14) keys on
 # the pre/post-gate boundary, `skip` already sits in the post-gate set the producer emits with a
 # reason field at two other sites, and a NEW literal would redden the literal-set pin under the
-# preflight test root — tripping a fatal preflight and writing the very abort row this row exists to
-# supersede. The condition itself travels in `reason`.
+# preflight test root — a fatal preflight on the next gated run. The condition itself travels in
+# `reason`.
 # $1 = the patch source this cycle drained (backlog | report | closed).
 zero_eligible_row() {
     local source="$1" ts_json source_json cycle_json
@@ -2880,17 +2883,16 @@ zero_eligible_row() {
 }
 
 # emit_zero_eligible_row — land that row, or say out loud that it could not be landed. The row is the
-# ONLY durable evidence of what this cycle did with the preflight gate — cleared it or skipped it,
-# which its `gate` field now says rather than leaves the reader to assume: without it a recovered-but-idle
-# daemon writes nothing at all, so an earlier abort in the window is never superseded and the doctor
-# keeps reporting a condition that already cleared. Never changes the exit — a cycle with nothing to
-# apply is a clean cycle whether or not its heartbeat landed.
+# ONLY durable evidence that an idle cycle ran and of what it did with the preflight gate, which its
+# `gate` field states: a `skipped` row, the one closed batch mode writes, supersedes no earlier abort,
+# and only a `cleared` row does. Never changes the exit — a cycle with nothing to apply is a clean
+# cycle whether or not its heartbeat landed.
 emit_zero_eligible_row() {
     local row=""
     if row="$(zero_eligible_row "$1")" && emit_log "${row}"; then
         printf '[daemon-apply] zero-eligible post-gate row recorded → %s\n' "${APPLIED_LOG}" >&2
     else
-        printf '[daemon-apply] WARN: zero-eligible post-gate row NOT persisted (%s) — an earlier abort in the window will not be superseded\n' \
+        printf '[daemon-apply] WARN: zero-eligible post-gate row NOT persisted (%s) — this cycle is stderr-only\n' \
             "${APPLIED_LOG}" >&2
     fi
 }
@@ -2955,9 +2957,8 @@ elif backlog_source_available; then
         exit 21
     fi
 else
-    # Fallback path only: an absent report = nothing to apply. (Relocated from
-    # the old line-219 guard so it no longer short-circuits the backlog path,
-    # which is the PRIMARY source and needs no today-dated report.)
+    # Fallback path only: an absent report = nothing to apply. The backlog path
+    # is the PRIMARY source and needs no today-dated report.
     # Absent = nothing at the path, link included — a present non-regular path is unreadable, not missing.
     if [[ ! -e "${REPORT_PATH}" && ! -L "${REPORT_PATH}" ]]; then
         printf '[daemon-apply] no report at %s — nothing to apply\n' "${REPORT_PATH}" >&2
@@ -3067,7 +3068,7 @@ except (ValueError, KeyError, TypeError) as exc:
 sys.stdout.write("".join(out))
 PY
 )"
-    python3 -c "${_py_verdict}" <<<"${guard_out}"
+    python3 -I -S -c "${_py_verdict}" <<<"${guard_out}"
 }
 
 # parked_guard_abort_row — the ONE row a guard failure lands. `abort` for the reasons at the
@@ -3179,7 +3180,7 @@ print(f"PATCH_CYCLE={shlex.quote(patch.get('cycle_date', ''))}")
 print(f"PATCH_ID={shlex.quote(str(patch.get('proposal_id', '')))}")
 PY
 )"
-    _vars="$(python3 -c "${_py_extract}" <<<"${row}")"
+    _vars="$(python3 -I -S -c "${_py_extract}" <<<"${row}")"
     eval "${_vars}"
 
     # Backlog rows transition on their OWN cycle_date; report rows on today's.
@@ -3305,7 +3306,7 @@ PY
             continue
         fi
         # Every other verdict is a HARD refusal (unevidenceable removal set, or
-        # the S2 marker guard missing) — ERRORS, and drained on the same bounded
+        # the marker guard missing) — ERRORS, and drained on the same bounded
         # retry the landing-zone reject uses, since a diff that can never be
         # evidenced would otherwise re-select forever.
         ERRORS=$((ERRORS + 1))
@@ -3330,7 +3331,7 @@ PY
     short="$(short_label "${PATCH_LABEL}")"
     apply_msg="${APPLY_PREFIX} T7 patch: ${PATCH_AGENT} ${short}"
     backup_subdir="${BACKUP_DIR}/${patch_cycle}_p${patch_id}"
-    # T20: verify_patched compares the post-apply target against the before-image
+    # verify_patched compares the post-apply target against the before-image
     # git_txn_apply captures at <backup_subdir>/<target basename>.bak
     # (_git_txn_capture_before_image). verify_patched PREFERS the
     # GIT_TXN_BEFORE_IMAGE path the transaction publishes on capture (the exact
@@ -3529,8 +3530,8 @@ run_regen_for_single() {
         action="$(printf '%s' "${dc_out}" | jq -r '.action // "unrecoverable"' 2>/dev/null || true)" # GA-ABSORB[handled@action-unrecoverable-default+regen-log-line]: a parse failure falls through to the unrecoverable default, which is logged
         axes="$(printf '%s' "${dc_out}" | jq -r '(.preverify_axes // {}) | to_entries | map("\(.key)=\(.value)") | join(",")' 2>/dev/null || true)" # GA-ABSORB[benign]: axes is optional log decoration — an empty value prints as an empty axes list
     else
-        action="$(printf '%s' "${dc_out}" | python3 -c "${REGEN_PARSE_ACTION_PY}" 2>/dev/null || true)" # GA-ABSORB[handled@action-unrecoverable-default+regen-log-line]: a parse failure falls through to the unrecoverable default, which is logged
-        axes="$(printf '%s' "${dc_out}" | python3 -c "${REGEN_PARSE_AXES_PY}" 2>/dev/null || true)" # GA-ABSORB[benign]: axes is optional log decoration — an empty value prints as an empty axes list
+        action="$(printf '%s' "${dc_out}" | python3 -I -S -c "${REGEN_PARSE_ACTION_PY}" 2>/dev/null || true)" # GA-ABSORB[handled@action-unrecoverable-default+regen-log-line]: a parse failure falls through to the unrecoverable default, which is logged
+        axes="$(printf '%s' "${dc_out}" | python3 -I -S -c "${REGEN_PARSE_AXES_PY}" 2>/dev/null || true)" # GA-ABSORB[benign]: axes is optional log decoration — an empty value prints as an empty axes list
     fi
     [[ -n "${action}" ]] || action="unrecoverable"
 

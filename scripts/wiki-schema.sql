@@ -11,11 +11,8 @@
 --   * dirty_flag     : 1-row table that tracks when master-index.md needs
 --                      regeneration. Populated by AFTER triggers.
 --
--- Query dispatch (performed in wiki-query.sh, not here):
---   * pure ASCII term  -> notes_fts MATCH (unicode61)
---   * contains non-ASCII -> notes_tri MATCH (trigram)
---   * BM25 weighting: title x 3, tags x 2, content x 1
---     (applied via FTS5 "bm25(<table>, w_title, w_tags, w_content)" function)
+-- Which table answers a query, and how the columns are weighted: wiki-query.sh.
+-- Its bm25() weights are positional: keep the title, tags, content column order.
 --
 -- External-content mode:
 --   FTS5 external-content tables do NOT auto-sync. We install AFTER triggers

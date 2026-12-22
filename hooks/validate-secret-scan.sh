@@ -35,7 +35,7 @@ hook_require_python3 "SEC-017" \
   "Secret scan unavailable: python3 is required to parse hook input"
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD CONTENT MARKED input blob marked cmd
+export -n INPUT CMD CONTENT MARKED input blob marked cmd bodies
 INPUT=$(hook_read_input)
 
 # The content patterns and their scan live in the shared scanner, found through this file's real path — a symlinked
@@ -71,8 +71,8 @@ readonly REPLY_CODE_SHAPE='^[a-z_]{1,64}$'
 # it leaves as they are on disk. What old_string and new_string share at their start and at their end is left as it
 # is, so only the part between counts as written. The scanner reports a match only when a character of it is
 # written, or when it runs across a point where text was taken out (scripts/lib/secret-scan.sh, the kept-marked
-# flag) → a key-shaped string already on an edited line no longer refuses an edit that adds none. No marked form
-# when the text holds the mark character itself; the lines are then scanned whole, as before.
+# flag) → a key-shaped string the edit writes no part of does not refuse it. A text that holds the mark character
+# itself has no marked form; its lines are scanned whole.
 readonly EDIT_READ_CAP_BYTES=33554432
 readonly EDIT_LINE_REACH_CHARS=65536
 readonly SCANNED_FIELD_PY='import os, re, stat
@@ -119,7 +119,8 @@ def get_edited_lines(ti, new):
     rebuilt = "".join(parts)
     ranges = []
     for start, end in spans:
-        first = max(rebuilt.rfind("\n", 0, start) + 1, start - '"${EDIT_LINE_REACH_CHARS}"')
+        first = max(0, start - '"${EDIT_LINE_REACH_CHARS}"')
+        first = max(rebuilt.rfind("\n", first, start) + 1, first)
         last = rebuilt.find("\n", end, end + '"${EDIT_LINE_REACH_CHARS}"')
         if last < 0:
             last = min(len(rebuilt), end + '"${EDIT_LINE_REACH_CHARS}"')
@@ -130,7 +131,8 @@ def get_edited_lines(ti, new):
     plain = "\n".join(rebuilt[first:last] for first, last in ranges)
     return plain, get_marked_lines(rebuilt, ranges, written)
 def get_marked_lines(rebuilt, ranges, written):
-    marked = []
+    # lines and written stretches both run in file order → at_line: the first stretch that does not end before the line
+    marked, at_line = [], 0
     for first, last in ranges:
         line_start = first
         while True:
@@ -138,10 +140,15 @@ def get_marked_lines(rebuilt, ranges, written):
             if line_end < 0:
                 line_end = last
             pieces, at = [], line_start
-            for start, end in written:
+            while at_line < len(written) and written[at_line][1] < line_start:
+                at_line += 1
+            place = at_line
+            while place < len(written) and written[place][0] <= line_end:
+                start, end = written[place]
+                place += 1
                 # the part of a written stretch on this line; a point where text was only taken out counts when
                 # it lies on the line
-                if end < line_start or start > line_end or (start < end and (end <= at or start >= line_end)):
+                if start < end and (end <= at or start >= line_end):
                     continue
                 start, end = max(start, at), min(end, line_end)
                 pieces += [rebuilt[at:start], rebuilt[start:end]]
@@ -257,9 +264,12 @@ scan_content() {
 
 # The scanner's reply over the text, fed by a pipe: a here-string spills to a temp file (bash 3.2 always, newer bash
 # past the pipe buffer); the scanner reads to EOF before it exits → the feed never dies of SIGPIPE.
-# Args: $1=text · $2…=scanner flags, optional
+# Args: $1=blob · $2…=scanner flags, optional
 get_scan_reply() {
-  printf '%s\n' "${1}" | "${BASH}" "${SCANNER}" "${@:2}"
+  local blob="${1}"
+  # shifted, not "${@:2}": with no space in IFS bash 3.2 joins that slice into one argument
+  shift
+  printf '%s\n' "${blob}" | "${BASH}" "${SCANNER}" "$@"
 }
 
 # The scanner's reply over a blob: over its kept-marked form under that flag when there is one, else over the blob.

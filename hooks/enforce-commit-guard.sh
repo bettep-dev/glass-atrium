@@ -53,13 +53,34 @@ readonly US=$'\x1f'
 readonly IDX_VERB="[[:space:]](checkout([[:space:]]|\$)|restore[[:space:]]([^;&|]*[[:space:]])?(--staged|-[A-Za-z]*S[A-Za-z]*)([[:space:]=]|\$))"
 readonly IDX_VALUE="[\"']?[^[:space:];&|'\"]"
 readonly IDX_EXEMPT="(^|[[:space:];&|(])(GIT_INDEX_FILE=${IDX_VALUE}[^;&|]*|export[[:space:]]+([^;&|]*[[:space:]])?GIT_INDEX_FILE=${IDX_VALUE}.*)${IDX_VERB}"
+# GIT_OPTS pieces: git's global options ahead of the subcommand (-C <dir>, -c <k=v>, --git-dir=<dir>,
+# --no-pager and the like), their arguments read in two ways.
+#   - GIT_OPTS_WORD: as shell words — quoted in part or whole, a backslash before a space, or a $(…) or
+#     `…` with no parenthesis or backtick inside.
+#   - GIT_OPTS_RUN: as runs of non-space characters, for a command nested in another one's quotes, whose
+#     own quotes do not pair up in this text.
+# get_git_opts PIECE — the option list; PIECE matches one piece of an argument.
+get_git_opts() {
+  printf '%s' "([[:space:]]+((-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+${1}+|-[^[:space:]-][^[:space:]]*|--[A-Za-z]${1}*))+"
+}
+GIT_OPTS_WORD="$(get_git_opts "(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\$\\([^()]*\\)|\`[^\`]*\`|\\\\.|[^[:space:]\"'\`\\\\])")"
+GIT_OPTS_RUN="$(get_git_opts '[^[:space:]]')"
+readonly GIT_OPTS_WORD GIT_OPTS_RUN
+readonly GIT_OPTS="(${GIT_OPTS_WORD}|${GIT_OPTS_RUN})"
+# GIT-007 pieces: a config key that defines an alias, given by an option or by git's environment
+# variables. git reads the section name in any case.
+# Spellings that pass and still run an alias: one kept in a config file, git's own (git config alias.<name>)
+# or another the command points git at (GIT_CONFIG_GLOBAL=<file>, -c include.path=<file>).
+readonly ALIAS_KEY="[Aa][Ll][Ii][Aa][Ss]\."
+readonly ALIAS_OPTION="git${GIT_OPTS}?[[:space:]]+(-c[[:space:]]+|--config-env[=[:space:]][[:space:]]*)[\"']?${ALIAS_KEY}"
+readonly ALIAS_ENV="GIT_CONFIG_(KEY_[0-9]+=[\"']?|PARAMETERS=[^;&|]*)${ALIAS_KEY}"
 RULES=(
   "git\s+push\s+.*--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+reset\s+--hard|git\s+reset\s+([^;&|]*\s)?--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+clean\s+-fd|git\s+clean\s+([^;&|]*\s)?(-[a-zA-Z]*f|--force)${US}GIT-003${US}Clean force-delete blocked${US}This hook blocks a forced git clean (-f, -fd, -xfd) whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+checkout\s+\.\s*\$${US}GIT-004${US}Discard-all blocked${US}This hook blocks git checkout . whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+restore\s+\.\s*\$${US}GIT-005${US}Restore-all blocked${US}This hook blocks git restore . whatever the approval; if the user confirms it, ask them to run it themselves"
-  "git\s+((-[Cc]\s+(\"[^\"]*\"|'[^']*'|[^[:space:]]+)|-[^[:space:]]+)\s+)*(-c\s+|--config-env[=[:space:]]\s*)[\"']?alias\.${US}GIT-007${US}Inline git alias blocked${US}An alias defined in the command (-c alias.<name>=...) hides the subcommand it runs from this guard; run the git subcommand itself, spelled out"
+  "${ALIAS_OPTION}|${ALIAS_ENV}${US}GIT-007${US}Inline git alias blocked${US}An alias defined in the command (-c alias.<name>=..., GIT_CONFIG_KEY_<n>=alias.<name>) hides the subcommand it runs from this guard; run the git subcommand itself, spelled out"
   "(--work-tree|GIT_WORK_TREE)[=[:space:]][^;&|]*${IDX_VERB}|export[[:space:]]+([^;&|]*[[:space:]])?GIT_WORK_TREE=[^;&|]*[;&|].*${IDX_VERB}${US}GIT-006${US}Checkout into another work tree blocked${US}A checkout, or a restore --staged, under --work-tree or GIT_WORK_TREE (an exported one included) writes this repository's index (a --git-dir naming it included), so the other tree gets staged here; read a tree read-only with git archive <ref> | tar -x -C <dir>, or git worktree add <dir> <ref>, or give the command its own index with GIT_INDEX_FILE=<scratch file>${US}${IDX_EXEMPT}"
 )
 
@@ -75,17 +96,14 @@ pattern_compiles() {
   [[ "${rc}" -ne 2 ]]
 }
 
-# The same command with git's global options (-C <dir>, -c <k=v>, --git-dir=<dir>, --no-pager and the like)
-# cut, so `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the command as
-# typed and on this copy, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
-# An option's argument is a run of non-space characters or one quoted string, so a quoted path or value
-# with a space in it (`-C "a b"`, `--git-dir="a b/.git"`) is cut whole. sed -E has nine groups: the
-# last, \9, is the space ahead of the subcommand.
-readonly GIT_OPT_ARG="(\"[^\"]*\"|'[^']*'|[^[:space:]]+)"
-readonly GIT_GLOBAL_OPTS="(([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+${GIT_OPT_ARG})|([[:space:]]+-[^[:space:]-][^[:space:]]*)|([[:space:]]+--[A-Za-z][^[:space:]\"']*(\"[^\"]*\"|'[^']*')?))+"
-GIT_NORM=$(printf '%s' "${COMMAND}" | sed -E "s/(^|[^A-Za-z0-9_-])git${GIT_GLOBAL_OPTS}([[:space:]])/\\1git\\9/g" 2>/dev/null) || GIT_NORM="${COMMAND}"
+# The same command with git's global options cut, once per reading of their arguments, so
+# `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the command as typed
+# and on these copies, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
 SUBJECTS=("${COMMAND}")
-[[ "${GIT_NORM}" == "${COMMAND}" ]] || SUBJECTS+=("${GIT_NORM}")
+for git_opts in "${GIT_OPTS_WORD}" "${GIT_OPTS_RUN}"; do
+  GIT_NORM=$(printf '%s' "${COMMAND}" | sed -E "s/(^|[^A-Za-z0-9_-])git${git_opts}[[:space:]]/\\1git /g" 2>/dev/null) || continue
+  [[ "${GIT_NORM}" == "${SUBJECTS[${#SUBJECTS[@]} - 1]}" ]] || SUBJECTS+=("${GIT_NORM}")
+done
 
 for rule in "${RULES[@]}"; do
   IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"
@@ -146,7 +164,7 @@ sweep_stale_markers() {
 # SC2310: hook_is_subagent and the drain_after reader yield verdicts — set -e disable under `if` intended.
 # shellcheck disable=SC2310
 if [[ -d "${LIVE_CHILD_DIR}" ]] \
-  && printf '%s' "${COMMAND}" | drain_after grep -qE '(^|[^A-Za-z0-9_-])git([[:space:]]+-[^[:space:]]+)*[[:space:]]+commit([^A-Za-z0-9_-]|$)' \
+  && printf '%s' "${COMMAND}" | drain_after grep -qE "(^|[^A-Za-z0-9_-])git${GIT_OPTS}?[[:space:]]+commit([^A-Za-z0-9_-]|\$)" \
   && ! hook_is_subagent "${INPUT}"; then
   sweep_stale_markers
   live_count="$(hook_get_live_child_count)" || live_count=0

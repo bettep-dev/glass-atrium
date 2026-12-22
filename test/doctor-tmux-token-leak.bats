@@ -20,6 +20,7 @@ DUMMY_VALUE="dummy01"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
 
@@ -120,21 +121,6 @@ assert_output_lacks() {
   }
 }
 
-# The warning total the PASS summary reports: 0 on a bare PASS, the parenthesised number otherwise.
-warn_total_of_output() {
-  local pass_line
-  pass_line="$(printf '%s\n' "${output}" | grep -F -- '== doctor: PASS' | head -n 1 || true)"
-  [[ -n "${pass_line}" ]] || {
-    echo "no doctor PASS line in output — output:" >&2
-    echo "${output}" >&2
-    return 1
-  }
-  case "${pass_line}" in
-    *'PASS (with '*) printf '%s' "${pass_line}" | sed -n 's/.*PASS (with \([0-9][0-9]*\) warning.*/\1/p' ;;
-    *) printf '0' ;;
-  esac
-}
-
 # The token-leak term of the breakdown, or empty on a bare PASS.
 token_leak_term() {
   printf '%s\n' "${output}" | sed -n 's/.* \([0-9][0-9]*\) token-leak .*/\1/p' | head -n 1
@@ -144,11 +130,11 @@ token_leak_term() {
 assert_leak_delta() {
   local expected="$1" base now term
   run_doctor_sandbox
-  base="$(warn_total_of_output)" || return 1
+  base="$(doctor_warning_total "${output}")" || return 1
   "${@:2}"
   run_doctor_sandbox
   [[ "${status}" -eq 0 ]] || return 1
-  now="$(warn_total_of_output)" || return 1
+  now="$(doctor_warning_total "${output}")" || return 1
   term="$(token_leak_term)"
   [[ "$((now - base))" -eq "${expected}" && "${term:-0}" -eq "${expected}" ]] || {
     printf 'leak delta: base=%s now=%s term=%s expected=+%s\n' "${base}" "${now}" "${term}" "${expected}" >&2

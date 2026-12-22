@@ -339,7 +339,7 @@ def get_spawn_agent(cfg, agent, envelope_text):
     A registered agent started as a named teammate carries the teammate's name as its agent type.
     spawn_type.py is the one derivation of the registered type; it names one only when the
     registry lists it, and every start hook of a spawn gets the same answer. An unresolved spawn
-    is planned under its envelope name, as before, and the reason joins its NOMEMBERSHIP row.
+    is planned under its envelope name, and the reason joins its NOMEMBERSHIP row.
     """
     try:
         # -I drops the script dir from sys.path → the owner is loaded from it explicitly
@@ -649,10 +649,19 @@ def render(cfg, agent, chunk, part, total, width, prelude, tail, listed=False):
 # --- sink --------------------------------------------------------------------
 
 
-# Longest agent type taken (the seam holds the same number: inject-chunk.sh GA_CHUNK_AGENT_MAX_CHARS).
+# Longest agent type taken.
 AGENT_MAX_CHARS = 200
 SINK_AGENT_CHARS = 120
 SINK_DETAIL_CHARS = 600
+
+# The limits the shell seam (inject-chunk.sh) also applies, as GA_CHUNK_<name>. inject-scope-chunker.bats
+# compares its copies with `--print-limits`.
+SEAM_LIMITS = (
+    ("AGENT_MAX_CHARS", AGENT_MAX_CHARS),
+    ("SINK_AGENT_CHARS", SINK_AGENT_CHARS),
+    ("SINK_DETAIL_CHARS", SINK_DETAIL_CHARS),
+    ("SINK_MAX_BYTES", SINK_MAX_BYTES),
+)
 
 
 def get_one_line(text, limit):
@@ -707,7 +716,7 @@ def get_allowance(cfg, agent, members, width):
 def get_band_allowance(cfg, agent, bands, width, listed=False):
     """Largest atom that can still open a part, i.e. the H3 re-split threshold.
 
-    Two terms are charged here that used to fall to CHUNK_RESERVE. pack() opens a part
+    Two terms are charged here, never left to CHUNK_RESERVE. pack() opens a part
     with the header and then charges TWO "\n\n" joins before that first atom — one ahead
     of the band lead, one ahead of the atom — so the allowance subtracts four units of
     join, not two. And the header is rendered at the width the parts will actually carry:
@@ -1039,6 +1048,7 @@ def main(argv):
     parser.add_argument("--part", type=int, default=0)
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--print-events", action="store_true")
+    parser.add_argument("--print-limits", action="store_true")
     parser.add_argument("--audit", action="store_true")
     parser.add_argument("--mode", default="")
     parser.add_argument("--print-mode", action="store_true")
@@ -1048,6 +1058,11 @@ def main(argv):
     if args.print_events:
         for event in CHUNK_EVENTS:
             print(event)
+        return 0
+
+    if args.print_limits:
+        for name, limit in SEAM_LIMITS:
+            print("%s=%d" % (name, limit))
         return 0
 
     cfg = Config()

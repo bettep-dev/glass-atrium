@@ -14,16 +14,17 @@ import ast
 import functools
 import re
 import unittest
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TypeAlias
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RULE_FILE = _REPO_ROOT / "rules" / "glass-atrium" / "core-learning-log.md"
 _DAEMON_CYCLE = _REPO_ROOT / "autoagent" / "daemon_cycle.py"
-_POWER_CONTRACT = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "power_contract.py"
-_CANDIDATE_STATUS = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "candidate_status.py"
-_FAILURE_CLASSES = _REPO_ROOT / "autoagent" / "daemon_cycle_parts" / "failure_classes.py"
+_CYCLE_PARTS = _REPO_ROOT / "autoagent" / "daemon_cycle_parts"
+_POWER_CONTRACT = _CYCLE_PARTS / "power_contract.py"
+_CANDIDATE_STATUS = _CYCLE_PARTS / "candidate_status.py"
+_FAILURE_CLASSES = _CYCLE_PARTS / "failure_classes.py"
 _DUAL_WRITE = _REPO_ROOT / "scripts" / "_pg_dual_write_daemon.py"
 
 
@@ -63,7 +64,13 @@ class _Anchor:
     }
     PATTERN = re.compile(r"`([\w./-]+\.py)` → `(\w+)`")
     # production trees a cited function's caller may live in (test trees excluded)
-    CALLER_GLOBS = ("autoagent/*.py", "autoagent/lib/*.py", "scripts/*.py", "hooks/*.py")
+    CALLER_GLOBS = (
+        "autoagent/*.py",
+        "autoagent/daemon_cycle_parts/*.py",
+        "autoagent/lib/*.py",
+        "scripts/*.py",
+        "hooks/*.py",
+    )
 
 
 def _get_text() -> str:
@@ -123,13 +130,30 @@ def _get_callee(call: ast.Call) -> str | None:
     return None
 
 
-def _get_functions_reading(source: Path, name: str) -> set[str]:
+def _get_cycle_sources() -> Iterator[Path]:
+    yield _DAEMON_CYCLE
+    yield from sorted(_CYCLE_PARTS.glob("*.py"))
+
+
+def _get_owners(is_match: Callable[[ast.stmt], bool]) -> set[tuple[str, str]]:
+    # (file, top-level definition) of every matching cycle statement; module-level code → "<module>"
     return {
-        node.name
+        (source.name, node.name if isinstance(node, (*_FUNCTION_NODES, ast.ClassDef)) else "<module>")
+        for source in _get_cycle_sources()
         for node in _get_tree(source).body
-        if isinstance(node, _FUNCTION_NODES)
-        and any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node))
+        if is_match(node)
     }
+
+
+def _get_readers(name: str) -> set[tuple[str, str]]:
+    return _get_owners(lambda node: any(_is_read(n, name) for n in ast.walk(node)))
+
+
+def _is_read(node: ast.AST, name: str) -> bool:
+    # bare name or `module.name`, never the assignment that defines it
+    if isinstance(node, ast.Name):
+        return node.id == name and isinstance(node.ctx, ast.Load)
+    return isinstance(node, ast.Attribute) and node.attr == name and isinstance(node.ctx, ast.Load)
 
 
 def _get_run_cycle_calls() -> set[str]:
@@ -179,39 +203,32 @@ def _get_assigned_name(function: ast.FunctionDef, producer: str) -> str:
     return names[0]
 
 
-def _get_callers(callee: str) -> set[str]:
-    # every top-level daemon_cycle.py statement calling callee; a module-level call → "<module>"
-    return {
-        node.name if isinstance(node, (*_FUNCTION_NODES, ast.ClassDef)) else "<module>"
-        for node in _get_tree(_DAEMON_CYCLE).body
-        if callee in _get_called_names(node)
-    }
+def _get_callers(callee: str) -> set[tuple[str, str]]:
+    return _get_owners(lambda node: callee in _get_called_names(node))
 
 
 def _is_aa_start_written_only_by_its_two_openers() -> bool:
     # writer ← {start_aa ← the --aa-start owner, _start_first_aa ← run_aa_stage}, no other path
+    cycle = _DAEMON_CYCLE.name
     return (
-        _get_callers("_write_aa_start") == {"start_aa", "_start_first_aa"}
+        _get_callers("_write_aa_start") == {(cycle, "start_aa"), (cycle, "_start_first_aa")}
         and _get_callers("start_aa") == _get_flag_owners("--aa-start")
-        and _get_callers("_start_first_aa") == {"run_aa_stage"}
+        and _get_callers("_start_first_aa") == {(cycle, "run_aa_stage")}
     )
 
 
-def _get_flag_owners(flag: str) -> set[str]:
-    # top-level functions declaring the argparse flag
-    return {
-        node.name
-        for node in _get_tree(_DAEMON_CYCLE).body
-        if isinstance(node, ast.FunctionDef)
-        and any(
-            isinstance(n, ast.Call)
-            and _get_callee(n) == "add_argument"
-            and bool(n.args)
-            and isinstance(n.args[0], ast.Constant)
-            and n.args[0].value == flag
-            for n in ast.walk(node)
-        )
-    }
+def _get_flag_owners(flag: str) -> set[tuple[str, str]]:
+    return _get_owners(lambda node: any(_is_flag_declaration(n, flag) for n in ast.walk(node)))
+
+
+def _is_flag_declaration(node: ast.AST, flag: str) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and _get_callee(node) == "add_argument"
+        and bool(node.args)
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value == flag
+    )
 
 
 def _get_keyword_constant(source: Path, owner: str, keyword: str) -> object:
@@ -262,9 +279,6 @@ class Tier1SectionMatchesTheDaemonCode(unittest.TestCase):
     def test_section_carries_no_claim_the_cycle_code_contradicts(self) -> None:
         calls = _get_run_cycle_calls()
         closed_reason = _get_constant(_FAILURE_CLASSES, "_GENERATION_CLOSED_REASON")
-        closed_reason_readers = _get_functions_reading(
-            _FAILURE_CLASSES, "_GENERATION_CLOSED_REASON"
-        ) | _get_functions_reading(_DAEMON_CYCLE, "_GENERATION_CLOSED_REASON")
         rows = (
             (
                 "run_cycle reaches generation",
@@ -278,7 +292,8 @@ class Tier1SectionMatchesTheDaemonCode(unittest.TestCase):
             ),
             (
                 "the generation-closed rationale is read only to classify historical rows",
-                closed_reason_readers == {"classify_failure_rationale"},
+                _get_readers("_GENERATION_CLOSED_REASON")
+                == {(_FAILURE_CLASSES.name, "classify_failure_rationale")},
                 (f"`{closed_reason}`",),
             ),
         )

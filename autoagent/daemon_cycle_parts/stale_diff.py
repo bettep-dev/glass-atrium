@@ -7,7 +7,7 @@ patch file; nothing here touches PG.
 daemon_cycle.py imports the names it calls from here. Stdlib and sibling
 parts only. Nothing here reads a daemon_cycle global: a test's patch of `daemon_cycle.X` reaches
 only the code that stays in daemon_cycle.py. Tests replace `_proposal_diff_is_stale` and
-`_rederive_diff_against_file` on daemon_cycle; their caller stays there and reads that binding.
+`_rederive_diff_against_file` on daemon_cycle; their callers there read that binding.
 """
 
 from __future__ import annotations
@@ -39,13 +39,13 @@ def _diff_applies_to_file(diff_text: str, target_file: Path) -> bool:
     line counts and judge applicability purely on hunk content + offsets, so the
     verdict isolates the "does the patch fit the current file" question (offset
     collision, context drift) from the orthogonal @@-count-syntax question that
-    `_validate_unified_diff` / the F2 gate already own.
+    `_validate_unified_diff` / the diff gate already own.
 
     Return semantics (stale ⇔ NOT applies):
       - rc 0   → patch applies cleanly here → applies=True
       - rc 1   → "patch does not apply" (context/offset collision — e.g. a
                  sibling proposal already occupies the same @@ region) → False
-      - rc 128 → parser-reject / no such file → False
+      - rc 128 → a patch git cannot parse → False
       - other  → conservative non-apply → False
 
     Edge cases:
@@ -75,7 +75,7 @@ def _diff_applies_to_file(diff_text: str, target_file: Path) -> bool:
             # Loud-fail per self-improve-hygiene: log the named failure, treat as
             # non-applying (→ stale → re-derive) rather than silently swallowing.
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 apply-check subprocess failure for "
+                f"[daemon-cycle] stale-diff apply check: subprocess failure for "
                 f"{target_file.name}: {type(exc).__name__}: {str(exc)[:160]}\n"
             )
             return False
@@ -92,16 +92,16 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
 
     Two independent staleness signals (either ⇒ stale):
 
-      1. Context drift (FU-3 spec, anchor-match < 100%): a context line in the
-         stored diff no longer appears verbatim in the current file → the line
-         offsets have drifted, so the diff would apply at the wrong location.
-      2. Apply failure: the stored diff fails `git apply --check` against the
-         CURRENT target file (rc != 0). This catches BOTH:
-           - rc=128 — wrong @@ counts / parser-reject authored on an earlier
-             cycle (the F2 corruption class, ids 174/184 pattern), AND
-           - rc=1   — "patch does not apply": context lines still present but a
-             sibling proposal already occupies the same @@ region, so the hunk
-             collides (the #173-vs-#178 pattern). Context-match alone (Signal 1)
+      1. Context drift: a context line in the stored diff no longer appears
+         verbatim in the current file → the line offsets have drifted, so the
+         diff would apply at the wrong location.
+      2. Apply failure: the stored diff fails `git apply --recount --check`
+         against the CURRENT target file (rc != 0). This catches BOTH:
+           - rc=128 — a patch git cannot parse at all; wrong @@ counts alone are
+             not one, `--recount` infers them, AND
+           - rc=1   — "patch does not apply": context lines still present but the
+             hunk collides, for example because a sibling proposal already
+             occupies the same @@ region. Context-match alone (Signal 1)
              does NOT catch this — only an actual apply-check does.
          Either way difflib re-derivation against the current file is the fix.
 
@@ -109,7 +109,7 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
     applies) against `target_file`'s own repo — NOT the syntax-only
     `_validate_unified_diff` parser-reject gate, which returns True for rc=1
     and so masks the collision-stale case. The invariant is:
-    stale ⇔ NOT (git apply --check rc 0 against the current file).
+    stale ⇔ NOT (git apply --recount --check rc 0 against the current file).
 
     Edge cases:
       - target file missing → stale=True (cannot apply against absent file)
@@ -133,9 +133,7 @@ def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
         if any(ctx.rstrip("\n") not in file_lines for ctx in context):
             return True
 
-    # Signal 2 — non-applyable against the CURRENT file (rc != 0 ⇒ stale):
-    # rc=1 collision (sibling proposal owns the @@ region) OR rc=128 parser
-    # reject (wrong counts). stale ⇔ NOT applies.
+    # Signal 2 — apply failure.
     return not _diff_applies_to_file(diff_text, target_file)
 
 
@@ -152,7 +150,7 @@ def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
 
     Returns "" when the file is missing/unreadable or there are no added lines
     (caller treats "" as "cannot regenerate — leave pending diff untouched").
-    The output is passed through `_recount_hunk_header` defensively (F2 reuse).
+    The output is passed through `_recount_hunk_header` defensively.
     """
     if not target_file.exists():
         return ""
@@ -176,10 +174,9 @@ def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
         return ""
 
     rel_name = target_file.name
-    # Mirror _normalize_to_unified_diff's EDITABLE-region membership guard so a
-    # regenerated diff cannot re-fossilize an out-of-region anchor (the FU-3
-    # reuse path that reproduced dev-front.md:49). Out-of-region or no resolved
-    # anchor → difflib append; region-less file → append (the guard rejects it).
+    # The EDITABLE-region membership guard of _normalize_to_unified_diff: a regenerated
+    # diff never reuses an anchor outside the editable region. Out-of-region or no
+    # resolved anchor → difflib append; region-less file → append (the guard rejects it).
     spans = _editable_spans(target_lines)
     synthetic_anchor = _resolve_in_region_anchor(target_lines, context_lines, spans)
     if synthetic_anchor is not None:

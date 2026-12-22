@@ -225,7 +225,7 @@ function getRowLayoutI(emptyFlags) {
 	return emptyFlags.some(Boolean) ? "content" : "equal";
 }
 
-// spec 44084 §2.2 Empty: head + the shared empty state · flush body → its own inset meets the title's
+// Empty: head + the shared empty state · flush body → its own inset meets the title's
 // every gauge here reads one window → an empty one says so unless it names what writes it
 const EMPTY_WINDOW_HINT_I = "None were recorded in this window.";
 function EmptyCardI({ title, sub, info, message, hint = EMPTY_WINDOW_HINT_I }) {
@@ -352,7 +352,7 @@ function ConfidenceDistCardI({ state, confidenceDist }) {
 	);
 
 	const overallBadge = confidenceBadgeMetaI(overallAvg);
-	// C5: shows the confidence_observed mean (0-1, no producer → always null) as a position on the scale (BulletBar) — the number stays.
+	// Shows the confidence_observed mean (0-1, no producer → always null) as a position on the scale (BulletBar) — the number stays.
 	// zone bands = the same 0.4/0.7 cut-points as confidenceBadgeMetaI (low/medium/high).
 	const hasOverall =
 		overallAvg !== null &&
@@ -574,7 +574,7 @@ function StyleRefCardI({ state, styleRef }) {
 	const overallUncorroborated = styleRef.overall_uncorroborated_rate;
 	const agentRows = Array.isArray(styleRef.agents) ? styleRef.agents : [];
 
-	// C3: rate against the graduation threshold as a BulletBar (position on the scale + target marker) — the % text stays.
+	// Rate against the graduation threshold as a BulletBar (position on the scale + target marker) — the % text stays.
 	//   - emission: target=0.5 (graduation gate ≥50%) · the ≥0.5 range is the ok band.
 	//   - uncorroborated: target=0.1 (graduation gate < 10%) · <0.1 is the ok band, above it warn.
 	//     Not flipped to verified — a flipped value hides the adjudicated denominator and makes unverifiable read along with it.
@@ -782,7 +782,7 @@ function styleRefGradeBadgeI(emissionRate, uncorroboratedRate) {
 	};
 }
 
-// a known rate only — callers branch on null first (spec 44084 §2.2), so a 0 is a measured zero
+// a known rate only — callers branch on null first, so a 0 is a measured zero
 function formatRateI(rate) {
 	return `${(Number(rate) * 100).toFixed(1)}%`;
 }

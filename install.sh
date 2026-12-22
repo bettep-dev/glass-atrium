@@ -269,7 +269,7 @@ else:
     sys.exit(2)
 PY
   )"
-  python3 -c "${py_src}" "${mode}" "${manifest}" "${key}"
+  python3 -I -c "${py_src}" "${mode}" "${manifest}" "${key}"
 }
 
 # preflight (loud-fail)

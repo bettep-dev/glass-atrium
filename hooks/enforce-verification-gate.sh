@@ -317,8 +317,9 @@ is_dev_agent() {
 #      WORD-ANCHORED: the slug alternations are bounded by (^|[^A-Za-z0-9_]) … ([^A-Za-z0-9]|$) so an
 #      incidental token that merely CONTAINS the slug (workplan-2026) does NOT silently convert an
 #      entry-miss warning into a pass, while a real reference (plan-6569, docs/plan-42, 2026-plan) matches.
-# Keep in sync with enforce-workflow-verify-stage.sh's inline PLAN_REF_RE copy — both raw-scan these
-# self-attestation tokens (P0), matching regardless of comment placement (the anchors are mirrored).
+# enforce-workflow-verify-stage.sh → has_plan_ref decides the same shapes for a workflow script;
+# hooks/test/plan-reference-parity.bats holds the two to one table. Both raw-scan these
+# self-attestation tokens, matching regardless of comment placement.
 references_plan() {
   local text="${1}"
   [[ -z "${text}" ]] && return 1
@@ -474,26 +475,6 @@ warn_scope_advisories() {
   warn_deep_review "${scope_line}"
 }
 
-# get_monitor_docs_url — the clauded-docs collection URL, or rc 1 when none resolves. A full
-# VGATE_MONITOR_URL override wins outright so a suite never reaches the live monitor; otherwise the
-# port comes from the shared wrapper. Needs lib/hook-utils.sh in the calling shell (the caller
-# sources it: this function is run in a command substitution, and the caller needs the lib too).
-get_monitor_docs_url() {
-  local port
-  if [[ -n "${VGATE_MONITOR_URL:-}" ]]; then
-    # An override in neither accepted shape (lib/hook-utils.sh) resolves to nothing, never to the
-    # live port.
-    # shellcheck disable=SC2310  # predicate call — the exit status IS the answer
-    hook_monitor_url_is_local "${VGATE_MONITOR_URL}" || return 1
-    printf '%s' "${VGATE_MONITOR_URL}"
-    return 0
-  fi
-  # shellcheck disable=SC2310  # a resolver miss leaves port empty, which the integer test rejects
-  port="$(hook_monitor_port 2>/dev/null || true)"
-  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
-  printf 'http://127.0.0.1:%s/api/clauded-docs' "${port}"
-}
-
 # get_unstarted_plan_id — prints the first cited plan still at doc_review, nothing otherwise. Walks the
 # prompt's clauded-docs ids in citation order; the first planner-authored document ends the walk,
 # nudged or not, and so does the first failed GET — a hung monitor costs one timeout. Always rc 0.
@@ -502,14 +483,15 @@ get_unstarted_plan_id() {
   ids="$(printf '%s\n' "${prompt_full}" | grep -oE 'clauded-docs/[0-9]+' | sed 's|.*/||' | awk '!seen[$0]++' || true)"
   [[ -n "${ids}" ]] || return 0
   command -v curl >/dev/null 2>&1 || return 0
-  # The shared wrapper, sourced lazily in THIS shell — this gate's own hook-utils.sh lacks the port
-  # resolver, the address check and the loopback curl call, and the read below needs all three.
+  # The shared wrapper, sourced lazily in THIS shell — this gate's own hook-utils.sh lacks the monitor's
+  # document address and the loopback curl call, and the read below needs both.
   local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 0
   # shellcheck source=lib/hook-utils.sh
   source "${lib}" || return 0
   # shellcheck disable=SC2310  # an unresolvable URL is this leg's silent answer, not an error
-  base="$(get_monitor_docs_url)" || return 0
+  base="$(hook_monitor_docs_url "${VGATE_MONITOR_URL:-}")" || base=""
+  [[ -n "${base}" ]] || return 0
   while IFS= read -r id; do
     doc_tsv="$(hook_monitor_curl -sf --max-time "${MONITOR_CURL_TIMEOUT_SEC}" -- "${base}/${id}" \
       | jq -r '[(.author // ""), (.doc_status // "")] | join("\u001f")')" || return 0

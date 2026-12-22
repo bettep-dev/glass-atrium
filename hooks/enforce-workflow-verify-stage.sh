@@ -11,10 +11,9 @@
 # [ENTRY-CLASS] / [SIZE-EST] / [DOC-ROUTE] / plan-ref tokens): a DEV-spawning workflow MUST carry an
 # [AGENT-COMPOSITION] declaration block; the gate consistency-checks that declaration against the
 # code. Truthfulness of the declaration is NOT mechanically verifiable — identical honor-system
-# trust model as the sibling attestation tokens. This REPLACES the prior shape-inference machinery
-# (co-location window / parallel-group pairing / pipeline stage-adjacency): role information (which
-# dev is the verify partner vs the gated implementation dev) does NOT exist in the code, so any
-# inference was a guess. The author declares; the hook checks presence + consistency.
+# trust model as the sibling attestation tokens. Roles are not inferred from the code's layout: which
+# dev is the verify partner and which the gated implementation dev does NOT stand in the code, so any
+# inference is a guess. The author declares; the hook checks presence + consistency.
 #
 # SIMPLE-TASK ENTRY: a DEV workflow carrying [ENTRY-CLASS] simple-task and NO plan-reference owes no
 # other attestation token — the helper marks it ENTRY_SIMPLE, every [AGENT-COMPOSITION] / [SIZE-EST]
@@ -293,11 +292,9 @@
 # KNOWN LIMITATION / ACCEPTED FALSE-NEGATIVE (reported honestly): a fully-COMPUTED spawn whose
 # agentType resolves only at runtime (e.g. agent('x', {agentType: chosen})) with ZERO dev-* literals
 # ANYWHERE is invisible to Tier A, so the script reads as non-DEV → Stage-2 EXEMPT → PASS. This is a
-# PRE-EXISTING blind spot (Tier-A-blind by construction), retained UNCHANGED by the declaration
-# contract and accepted as a fail-open false-negative (a missed bypass beats a false BLOCK of a
-# legitimate workflow); pinned by the F7 accepted-FN bats fixture. The prior "co-located DEV cannot be
-# proven a verifier" false-negative is GONE — roles are DECLARED now, not inferred from layout.
-# DEV-verdict correctness itself stays the orchestrator honor-system authoring obligation.
+# blind spot by construction (Tier A), accepted as a fail-open false-negative (a missed bypass beats
+# a false BLOCK of a legitimate workflow); pinned by the F7 accepted-FN bats fixture. DEV-verdict
+# correctness itself stays the orchestrator honor-system authoring obligation.
 #
 # STRICTNESS-SWITCH BOUNDARY: fail-open protects an honest author from HOOK/ENVIRONMENT uncertainty
 # (tooling absent, undecodable envelope, parser crash) — those stay PASS. A well-formed sentinel pair
@@ -315,13 +312,15 @@
 #
 # FIRING INSTRUMENTATION (passive probe): on EVERY invocation reaching the Workflow decision point, a
 # one-line trace is appended to ${HOME}/.glass-atrium/data/workflow-gate-fired.log (timestamp · tool_name ·
-# verdict · script-length · advisory · dev · impl_slots). Trace verdict tags: pass · pass-noscript · block-nodecl · block-grammar ·
-# block-norev · block-noverifydev · block-declspawn · block-undecl · block-computed · block-order ·
-# block-upstream · block-docroute · block-entry · block-sizeest — each block-* tag names a tripped
-# check whose warning printed while the Workflow still ran; the names stay because
-# hooks/compliance_telemetry.py reads the block-* prefix as the trip verdict. python3-absent / helper-error
-# fallbacks emit bare "pass". How to check: `cat ~/.glass-atrium/data/workflow-gate-fired.log`. The trace is
-# fail-SAFE (a logging error NEVER changes the verdict/exit code — the verdict is decided first).
+# verdict · script-length · advisory · dev · impl_slots). Trace verdict tags: pass · pass-noscript ·
+# unevaluated · block-nodecl · block-grammar · block-norev · block-noverifydev · block-declspawn ·
+# block-undecl · block-computed · block-order · block-upstream · block-docroute · block-entry ·
+# block-sizeest — each block-* tag names a tripped check whose warning printed while the Workflow
+# still ran; the names stay because hooks/compliance_telemetry.py reads the block-* prefix as the
+# trip verdict. python3-absent / helper-error
+# fallbacks emit `unevaluated` (TRACE_UNEVALUATED), and the compliance rate leaves such a row out. How to
+# check: `cat ~/.glass-atrium/data/workflow-gate-fired.log`. The trace is fail-SAFE
+# (a logging error NEVER changes the verdict/exit code — the verdict is decided first).
 #
 # ADVISORY FIELD (presence-only, positioned after the original four fields — append-only, backward
 # compatible): `advisory=` records WHICH advisories fired on that invocation and, for the two
@@ -330,9 +329,8 @@
 # `:per-site-gap` or `:schema-absent`); the revision-cycle nudge records as `advisory=first-link`,
 # the close-token nudge as `advisory=close-token` and the stage nudge as `advisory=implementing`,
 # all unsuffixed (each carries one decision); several tags join with a comma; none fired →
-# `advisory=none`. This exists so a false-positive count across a rolling firing-log window is
-# MEASURABLE at all — before it, the record carried no advisory signal of any kind and no window
-# could be constructed. It records only that a firing happened, NEVER whether it was correct:
+# `advisory=none`. This is what makes a false-positive count across a rolling firing-log
+# window MEASURABLE. It records only that a firing happened, NEVER whether it was correct:
 # adjudication stays human, and this field touches no verdict or exit code. The field is APPENDED
 # after those four so a reader keyed on the existing positions is unaffected
 # (hooks/compliance_telemetry.py parse_gate_log splits on TAB and reads `verdict=` by key).
@@ -465,11 +463,14 @@ fi
 # crashed or passed its time limit. The gate still lets the workflow through, but the record does not
 # call that a pass: hooks/compliance_telemetry.py leaves such a row out of the compliance rate.
 readonly TRACE_UNEVALUATED='unevaluated'
-# Where a helper's program text is handed to python3: descriptor 3, which the call site fills with
-# the text (`3<<<`). Not `-c TEXT`: Linux refuses to start a program one of whose arguments is
-# longer than 128 KiB, and the verdict helper is most of the way there. The script being judged
-# stays on the helper's stdin.
-readonly HELPER_PROGRAM_PATH='/dev/fd/3'
+# The `-c` program that starts a helper: it runs the text the call site puts on descriptor 3
+# (`3<<<`), and sys.argv[1:] are the call's arguments. The text is not the `-c` program itself: Linux
+# refuses to start a program one of whose arguments is longer than 128 KiB, and the verdict helper is
+# most of the way there. The descriptor is read, never opened as /dev/fd/3: python3 looks for a zip
+# archive at the end of a path it runs, every open of /dev/fd/N on macOS shares one offset, and the
+# system Python 3.9 does not put it back, so it runs nothing and ends with status 0. The script being
+# judged stays on the helper's stdin.
+readonly HELPER_STARTER='import os; exec(compile(os.fdopen(3, encoding="utf-8").read(), "<gate-helper>", "exec"))'
 # What a pipeline reports when its last command was ended by the timer: 128 + SIGALRM (14).
 readonly HELPER_TIMER_STATUS=142
 readonly HELPER_TIMEOUT_MARK='WFG_HELPER_TIMEOUT'
@@ -959,7 +960,7 @@ except Exception:
     pass
 PY
   printf '%s' "${script_src}" \
-    | python3 -I -S "${HELPER_PROGRAM_PATH}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" \
+    | python3 -I -S -c "${HELPER_STARTER}" "${WORKFLOW_GATE_REGISTRY_FILE}" "${WORKFLOW_GATE_AGENTS_DIR}" \
       "${WORKFLOW_GATE_HELPER_MAX_S}" 3<<<"${scan_py}" 2>/dev/null \
     || {
       [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] \
@@ -987,39 +988,15 @@ print_spawn_model_advisory() {
   return 0
 }
 
-# load_monitor_lib — the shared hook wrapper (lib/hook-utils.sh): the monitor's port, the two shapes an
-# address override is taken in, and the one curl call for a request to the monitor. Loaded on the first
-# monitor read, in the hook's own shell, so a non-DEV or already-compliant workflow never loads it.
-# rc 1 when it cannot be loaded, which fails the walk open.
+# load_monitor_lib — the shared hook wrapper (lib/hook-utils.sh): the address of the monitor's documents
+# and the one curl call for a request to the monitor. Loaded on the first monitor read, in the hook's own
+# shell, so a non-DEV or already-compliant workflow never loads it. rc 1 when it cannot be loaded, which
+# fails the walk open.
 load_monitor_lib() {
-  if declare -F hook_monitor_curl >/dev/null 2>&1; then
-    return 0
-  fi
   local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
   [[ -r "${lib}" ]] || return 1
   # shellcheck source=lib/hook-utils.sh
   source "${lib}" || return 1
-}
-
-# get_monitor_docs_url — the clauded-docs collection URL for the chain walk, or rc 1 when no URL can be
-# resolved (which fails the walk open). A full WORKFLOW_GATE_MONITOR_URL override wins outright so a
-# suite never touches live-install state, and one in neither shape the shared wrapper accepts
-# (hook_monitor_url_is_local) resolves to nothing rather than falling back to the live port; otherwise
-# the port comes from the shared wrapper. The caller has loaded the wrapper (load_monitor_lib).
-get_monitor_docs_url() {
-  if [[ -n "${WORKFLOW_GATE_MONITOR_URL:-}" ]]; then
-    # shellcheck disable=SC2310
-    #   Predicate call — an override in neither shape is this walk's fail-open answer.
-    hook_monitor_url_is_local "${WORKFLOW_GATE_MONITOR_URL}" || return 1
-    printf '%s' "${WORKFLOW_GATE_MONITOR_URL}"
-    return 0
-  fi
-  local port
-  # shellcheck disable=SC2310
-  #   As above — a resolver miss degrades to an empty port, which the integer test below rejects.
-  port="$(hook_monitor_port 2>/dev/null || true)"
-  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
-  printf 'http://127.0.0.1:%s/api/clauded-docs' "${port}"
 }
 
 # get_monitor_doc BASE ID — sets MONITOR_DOC_JSON to document ID's body; rc 1 on a failed or empty read.
@@ -1034,7 +1011,7 @@ get_monitor_doc() {
       return 0
     fi
   done
-  # hook_monitor_curl: no curl config file, no proxy, and only the two schemes get_monitor_docs_url
+  # hook_monitor_curl: no curl config file, no proxy, and only the two schemes hook_monitor_docs_url
   # resolves to. --: whatever the address is, it is read as an address and never as an option.
   MONITOR_DOC_JSON="$(hook_monitor_curl -sf --max-time "${WORKFLOW_GATE_CURL_TIMEOUT}" \
     -- "${base}/${id}" 2>/dev/null || true)"
@@ -1065,7 +1042,7 @@ get_supersede_chain() {
   #   fail-open answer, not an error to propagate.
   load_monitor_lib || return 1
   # shellcheck disable=SC2310
-  base="$(get_monitor_docs_url)" || return 1
+  base="$(hook_monitor_docs_url "${WORKFLOW_GATE_MONITOR_URL:-}" 2>/dev/null)" || base=""
   [[ -n "${base}" ]] || return 1
 
   while ((gets < WORKFLOW_GATE_CHAIN_MAX_HOPS)); do
@@ -1111,7 +1088,7 @@ get_unstarted_plan_id() {
   #   fail-open answer, not an error to propagate.
   load_monitor_lib || return 1
   # shellcheck disable=SC2310
-  base="$(get_monitor_docs_url)" || return 1
+  base="$(hook_monitor_docs_url "${WORKFLOW_GATE_MONITOR_URL:-}" 2>/dev/null)" || base=""
   [[ -n "${base}" ]] || return 1
   while IFS= read -r id; do
     # shellcheck disable=SC2310
@@ -1314,13 +1291,10 @@ run_verdict_and_dispatch() {
   # Verdict helper. Reads DEV_SET (arg 1) + the script (stdin). Prints exactly a verdict token + marker.
   # Any internal exception → the helper itself prints PASS (belt-and-suspenders fail-open), and the bash
   # side ALSO treats a non-enumerated / errored helper as PASS.
-  # EDITING THE PYTHON BELOW — keep apostrophes PAIRED, in comments as much as in code. The heredoc is
-  # nested inside this "$( … )" substitution, through which bash still tracks quote state, so a single
-  # unpaired apostrophe shifts that state and fails the parse at EOF, hundreds of lines from the cause.
-  # bash -n is the only check that catches it; run it after ANY edit in here, comment-only edits included.
-  local verdict_py
-  verdict_py="$(
-    cat <<'PY'
+  # Read from a heredoc that stands in no "$( … )": inside one, bash 3.2 tracks quotes and brackets
+  # through the text, and one unpaired apostrophe in a Python comment fails the parse of this file.
+  local verdict_py=""
+  IFS= read -r -d '' verdict_py <<'PY' || true # EOF before a NUL is the normal end of a heredoc
 import signal, sys, re
 
 def arm_time_limit(raw):
@@ -1337,14 +1311,13 @@ def arm_time_limit(raw):
     except (AttributeError, OSError, ValueError):
         pass
 
-# --- retained: plan-ref / attestation literals (entry + size + docroute) ---
-# The plan-reference shapes, as the entry gate greps them:
-#   clauded-docs/[0-9]+ | [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
-#   | (^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$) | (^|[^A-Za-z0-9_])[0-9]+-plan([^A-Za-z0-9]|$)
-# grep decides that in one pass. A backtracking matcher does not: on a long run of path characters
-# the two .html shapes retry from every position, so the time grows with the square of the run (a
-# 200 KB run took over a minute). has_plan_ref decides the same language in one pass: the three id
-# shapes by a pattern with no open-ended retry, the two .html shapes run by run.
+# --- plan-ref / attestation literals (entry + size + docroute) ---
+# The plan-reference shapes, as enforce-verification-gate.sh → references_plan greps them
+# (hooks/test/plan-reference-parity.bats holds the two to one table): the id shapes of PLAN_ID_RE, and
+#   [A-Za-z0-9_./-]*plan[A-Za-z0-9_-]*\.html | documents/[A-Za-z0-9_./-]+\.html
+# grep decides these two in one pass. A backtracking matcher retries them from every position of a
+# long run of path characters, so its time grows with the square of the run: has_plan_ref reads them
+# run by run instead.
 PLAN_ID_RE = re.compile(
     r"clauded-docs/[0-9]+"
     r"|(^|[^A-Za-z0-9_])plan-[0-9]+([^A-Za-z0-9]|$)"
@@ -1361,13 +1334,16 @@ def has_html_plan_ref(run):
     lead = run.find(DOCUMENTS_LEAD)
     if lead >= 0 and run.rfind(HTML_TAIL) >= lead + len(DOCUMENTS_LEAD) + 1:
         return True
-    # plan<name characters>.html: the name stretch ending at a tail holds the word. Stretches before
-    # different tails are apart (a dot ends one), so every character is looked at once.
+    # plan<name characters>.html: the name stretch ending at a tail holds the word. A dot or a slash
+    # ends a stretch, and the dot of the tail before is one, so the look back stops there (floor):
+    # without it a run of many tails and no slash is walked from its start once per tail.
+    floor = 0
     tail = run.find(HTML_TAIL)
     while tail >= 0:
-        start = max(run.rfind(".", 0, tail), run.rfind("/", 0, tail)) + 1
+        start = max(run.rfind(".", floor, tail), run.rfind("/", floor, tail)) + 1
         if "plan" in run[start:tail]:
             return True
+        floor = tail
         tail = run.find(HTML_TAIL, tail + 1)
     return False
 
@@ -1383,9 +1359,6 @@ SIZE_EST_LITERAL = "[SIZE-EST]"
 DOC_ROUTE_LOCAL_LITERAL = "[DOC-ROUTE] user-requested-local:"
 LOCAL_PATH_SHAPE = r"(?:~|\$HOME|\$\{HOME\}|/)[A-Za-z0-9_./-]*"
 LEFT_BOUNDARY = r"(?<![A-Za-z0-9_.-])"
-# NOTE bash-3.2 $(...)-scan constraint: comments in this heredoc must keep quote chars in immediate
-# balanced pairs (no bare apostrophes) and parens balanced, or the outer command substitution
-# mis-parses on stock macOS bash.
 TOKEN_LINE_RE = re.compile(
     re.escape(DOC_ROUTE_LOCAL_LITERAL) + r"\s*(" + LOCAL_PATH_SHAPE + r"\.[A-Za-z0-9]+)"
 )
@@ -1401,7 +1374,7 @@ LOCAL_TARGET_RE = re.compile(
 # One more local-target shape, any local path that ends in a page suffix:
 #   LOCAL_PATH_SHAPE + \.(?:html|markdown)\b   (case ignored, as above)
 # Every other shape above starts at a word and looks a bounded distance ahead. This one starts at
-# any slash, so as a pattern it retried from each slash of a long path run and took the square of
+# any slash, so a pattern here would retry from each slash of a long path run and take the square of
 # the run. has_local_page_path decides it run by run: the last suffix that ends at a word boundary,
 # and a path start somewhere before it in the same run.
 PAGE_SUFFIXES = (".html", ".markdown")
@@ -1484,9 +1457,7 @@ FREE_TEXT_RE = re.compile(r"\s[—–-]\s")
 
 # --- JS regex-literal disambiguation (shared by strip_comments AND _string_mask, kept in parity) ---
 # A slash begins a regex literal only in an expression-start context; after a value it is division.
-# The bracket glyphs are injected via chr() so this heredoc stays balanced for the bash-3.2 $(...)-scan
-# (mirrors the chr(40) note below): chr(40)=open-paren, chr(91)=open-bracket, chr(123)/chr(125)=braces.
-_REGEX_PREV_CHARS = frozenset("=,:;!&|?+-*%^~<>" + chr(40) + chr(91) + chr(123) + chr(125))
+_REGEX_PREV_CHARS = frozenset("=,:;!&|?+-*%^~<>([{}")
 _REGEX_PREV_KEYWORDS = frozenset((
     "return", "typeof", "instanceof", "in", "of", "new",
     "delete", "void", "case", "do", "else", "yield", "await",
@@ -1861,7 +1832,7 @@ def get_close_table(struct, opench, closech):
 def match_close(struct, open_idx, opench, closech):
     # Index of the bracket closing struct[open_idx], or None when unbalanced. struct = string interiors
     # blanked, so an in-string bracket never counts. Read from the text's table when open_idx is on an
-    # opench; the scan below stays for any other index, where it has always had its own answer.
+    # opench; the scan below answers for any other index.
     if struct[open_idx:open_idx + 1] == opench:
         return get_close_table(struct, opench, closech).get(open_idx)
     depth = 0
@@ -1880,14 +1851,15 @@ def match_close(struct, open_idx, opench, closech):
 def resilience_advisory_needed(stripped):
     # ADVISORY-ONLY per-site schema-spawn resilience scan (never alters the verdict; the caller only
     # prints a stderr nudge). Returns True when at least ONE UNHANDLED schema-mode agent-call site
-    # remains in ANY workflow (DEV or non-DEV). The DEV gate is GONE (#widen): the crashed runs were
-    # non-DEV researcher/reporter fan-outs, so a schema-mode agent() throws-on-non-emit crash is not a
-    # DEV-only failure mode — every schema-mode workflow is in scope. FAIL-OPEN: no schema site OR any
-    # parse uncertainty returns False (silent). A site is schema-mode per the SHARED site test
-    # (_schema_site_in_span) applied to its raw call arguments — the pinned string-mention eagerness is
-    # kept, and the key-position absent value (schema: undefined | null | void <x>) is excluded here as
-    # it already is script-wide, so the two can no longer co-emit at opposite polarity on one fixture. A site is HANDLED when [a] a .catch member is chained onto its
-    # call, [b] it sits inside a try block, [c] it sits inside a robustAgent-style wrapper body, or
+    # remains in ANY workflow (DEV or non-DEV): a schema-mode agent() that does not emit throws in a
+    # researcher or reporter fan-out as it does in a DEV one, so every schema-mode workflow is in
+    # scope. FAIL-OPEN: no schema site OR any parse uncertainty returns False (silent).
+    # A site is schema-mode per the SHARED site test (_schema_site_in_span) applied to its raw
+    # call arguments — the pinned string-mention eagerness is kept, and the key-position absent value
+    # (schema: undefined | null | void <x>) is excluded here as it already is script-wide, so the two
+    # never co-emit at opposite polarity on one fixture.
+    # A site is HANDLED when [a] a .catch member is chained onto its call, [b] it sits inside a try
+    # block, [c] it sits inside a robustAgent-style wrapper body, or
     # [d] it sits inside a CUSTOM-named wrapper whose OWN invocation is .catch-chained at the join (the
     # qa-named false-positive guard: a bare agent({schema}) inside such a wrapper is already handled at
     # the wrapper call site, so it must NOT be flagged). A spawn routed THROUGH the wrapper [callee
@@ -1904,7 +1876,6 @@ def resilience_advisory_needed(stripped):
         n = len(struct)
 
         # HANDLED-region spans: try blocks + robustAgent-style wrapper bodies, brace-matched over struct.
-        # chr(123)/chr(125) keep the heredoc balanced for the bash-3.2 dollar-paren scan.
         handled_spans = []
         for tm in re.finditer(r"(?<![A-Za-z0-9_$])try\b", struct):
             k = tm.end()
@@ -1930,7 +1901,7 @@ def resilience_advisory_needed(stripped):
         # missed handled region can only make the advisory MORE eager, never block — advisory-only).
         catch_callees = set()
         # NAME(...) callee, excluding a member access (leading dot) so a.b() records nothing here.
-        for cm in re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*" + "\\" + chr(40), struct):
+        for cm in re.finditer(r"(?<![A-Za-z0-9_$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", struct):
             copen = cm.end() - 1
             cclose = match_close(struct, copen, chr(40), chr(41))
             if cclose is None:
@@ -1939,7 +1910,7 @@ def resilience_advisory_needed(stripped):
                 catch_callees.add(cm.group(1))
         if catch_callees:
             # function NAME (...) { ... }
-            for fm in re.finditer(r"(?<![A-Za-z0-9_$])function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*" + "\\" + chr(40), struct):
+            for fm in re.finditer(r"(?<![A-Za-z0-9_$])function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(", struct):
                 if fm.group(1) not in catch_callees:
                     continue
                 pclose = match_close(struct, fm.end() - 1, chr(40), chr(41))
@@ -1963,10 +1934,7 @@ def resilience_advisory_needed(stripped):
                     handled_spans.append((brace, end))
 
         unhandled = False
-        # The literal open paren is injected as an ESCAPED regex atom via "\\" + chr(40) (yielding the
-        # regex fragment for an escaped paren), so the source string carries no unbalanced open paren for
-        # the bash-3.2 dollar-paren scan (mirrors the _agent_open idiom below the try block).
-        for am in re.finditer(r"(?<![A-Za-z0-9_$])agent\s*" + "\\" + chr(40), struct):
+        for am in re.finditer(r"(?<![A-Za-z0-9_$])agent\s*\(", struct):
             open_idx = am.end() - 1
             close_idx = match_close(struct, open_idx, chr(40), chr(41))
             if close_idx is None:
@@ -1997,10 +1965,9 @@ def _non_dev_analysis_spawn_present(stripped, dev_set):
     # No handler of its own — every caller is a verdict-isolated predicate whose terminal
     # except -> False already owns this failure.
     dev_members = set(d for d in dev_set if d)
-    # Spawn-position literal: agent(<lit>) OR agentType: <lit>. The literal open paren is injected via
-    # chr(40) so the source stays balanced for the bash-3.2 dollar-paren scan (mirrors _agent_open).
+    # Spawn-position literal: agent(<lit>) OR agentType: <lit>.
     spawn_re = re.compile(
-        r"agent" + "\\" + chr(40) + r"\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
+        r"agent\(\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
         + r"|agentType\s*:\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
     )
     for m in spawn_re.finditer(stripped):
@@ -2492,11 +2459,11 @@ CLOSE_TOKEN_FLAG = "CLOSE_TOKEN_SILENT"
 # name its closing step → an empty value or an unfilled placeholder is neither form.
 # Deferral value → optional lead punctuation — quote, backtick, path — then a word character. `<` and the
 # host string closers \x29 , ; \x7d end the lead → an empty value closed by its quote, or a quoted
-# placeholder, still fires. Hex escapes keep this heredoc balanced for the bash-3.2 dollar-paren scan.
+# placeholder, still fires.
 CLOSE_TOKEN_RE = re.compile(r"\[PLAN-CLOSE\][ \t]+(?:in-script(?![A-Za-z0-9_-])|deferred:[ \t]*[^\s<\w\x29,;\x7d]*\w)")
 
 # REVIEW_FALLBACK_FLAG — the review-fallback nudge, printed as the THIRTEENTH output line (header ->
-# TENTH ADVISORY PASS). Hex escapes and chr() keep this heredoc balanced for the bash-3.2 dollar-paren scan.
+# TENTH ADVISORY PASS).
 REVIEW_FALLBACK_FLAG = "REVIEW_FALLBACK_SILENT"
 _ROLE_QUOTE = "[" + chr(34) + chr(39) + chr(96) + "]"
 REVIEW_ROLE_RE = re.compile(_ROLE_QUOTE + r"glass-atrium-(?:qa-code-reviewer|sec-guard)" + _ROLE_QUOTE)
@@ -2678,9 +2645,8 @@ try:
     DEV_FLAG = "DEV_YES" if dev_present else "DEV_NO"
 
     # TIER B — spawn-position (agent-call first-arg OR agentType field value). The code-side operand
-    # of the declaration consistency check. Captures (position, agent-type). bash-3.2 $(...)-scan
-    # constraint: the literal open paren is injected via chr(40) so the source stays balanced.
-    _agent_open = r"agent" + "\\" + chr(40) + r"\s*"
+    # of the declaration consistency check. Captures (position, agent-type).
+    _agent_open = r"agent\(\s*"
     _agenttype = r"agentType\s*:\s*"
     _dev_tok = r"['\"](" + dev_alt + r")['\"]"
     _rev_tok = r"['\"](" + REVIEWER_LITERAL + r")['\"]"
@@ -2918,7 +2884,6 @@ except SystemExit:
 except Exception:
     emit("PASS", "ENTRY_OK")
 PY
-  )"
 
   # Run the helper. It prints THIRTEEN lines: line 1 = verdict token, line 2 = entry marker
   # (ENTRY_OK|ENTRY_ADVISORY), line 3 = resilience flag (RESIL_ADVISE|RESIL_SILENT), line 4 =
@@ -2942,7 +2907,7 @@ PY
   local helper_why="verdict helper produced no output (python3 crash / interpreter failure)"
   helper_unevaluated=0
   helper_out="$(printf '%s' "${script_src}" \
-    | python3 -I -S "${HELPER_PROGRAM_PATH}" "${DEV_SET}" "${WORKFLOW_GATE_HELPER_MAX_S}" 3<<<"${verdict_py}" 2>/dev/null \
+    | python3 -I -S -c "${HELPER_STARTER}" "${DEV_SET}" "${WORKFLOW_GATE_HELPER_MAX_S}" 3<<<"${verdict_py}" 2>/dev/null \
     || { [[ "$?" -ne "${HELPER_TIMER_STATUS}" ]] || printf '%s\n' "${HELPER_TIMEOUT_MARK}"; })"
   if [[ "${helper_out}" == *"${HELPER_TIMEOUT_MARK}" ]]; then
     helper_why="verdict helper passed its ${WORKFLOW_GATE_HELPER_MAX_S}s time limit"

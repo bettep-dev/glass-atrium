@@ -1,9 +1,10 @@
 #!/usr/bin/env bats
 # wiki-query.bats — pins how wiki-query.sh treats the words its search tables cannot match.
 #
-# A query with a non-ASCII letter goes to the trigram table, which matches text of three
+# A query with a non-ASCII character goes to the trigram table, which matches text of three
 # characters or more. A shorter word is matched as a literal substring of title, tags and text
-# and ANDed with the rest; a word no table can search is named on a trailing note line.
+# and ANDed with the rest. In either table a word with no letter or digit is not searched: it
+# leaves the result as it is and is named on a trailing note line.
 #
 # Every index is built under BATS_TEST_TMPDIR from the shipped schema with Python's sqlite3
 # module, the module wiki-query.sh itself queries with, so the suite needs no sqlite3 binary and
@@ -37,12 +38,13 @@ conn.close()
 ' "${SCHEMA}" "${WIKI_ROOT}/index/wiki.sqlite"
 }
 
+# Insertion order is neither newest first nor oldest first, so only a sort by mtime lists the newest first.
 seed_topics() {
   seed_index <<'ROWS'
-notes/query-rewriting.md|concept|쿼리 재작성 기법|rag 검색|300|쿼리 재작성은 검색 품질을 높인다.
-notes/vector-store.md|concept|벡터 데이터베이스|db 색인|200|벡터 인덱스 구조와 검색 지연 시간을 다룬다.
-notes/prompt-caching.md|concept|프롬프트 캐싱|llm 비용|100|프롬프트 캐싱으로 비용을 줄인다.
 raw/vector-article.md|raw|벡터 인덱스 기사|db|50|벡터 인덱스 검색 기사 원문.
+notes/vector-store.md|concept|벡터 데이터베이스|db 색인|200|벡터 인덱스 구조와 검색 지연 시간을 다룬다.
+notes/query-rewriting.md|concept|쿼리 재작성 기법|rag 검색|300|쿼리 재작성은 검색 품질을 높인다.
+notes/prompt-caching.md|concept|프롬프트 캐싱|llm 비용|100|프롬프트 캐싱으로 비용을 줄인다.
 ROWS
 }
 
@@ -117,6 +119,19 @@ notes/unrelated.md|concept|넷째 문서|aa|500|다른 본문이다.
 ROWS
   query "캐시"
   assert_paths "notes/in-title.md notes/in-tags.md notes/in-text-new.md notes/in-text-old.md"
+}
+
+@test "a longer word ranks a title match over a tag match over a text match in both search tables" {
+  seed_index <<'ROWS'
+notes/in-text.md|concept|첫째 문서|aa bb|400|재작성 rewriting 설명
+notes/in-tags.md|concept|둘째 문서|재작성 rewriting|300|다른 본문 설명
+notes/in-title.md|concept|재작성 rewriting|aa bb|200|다른 본문 설명
+ROWS
+  local word
+  for word in "재작성" "rewriting"; do
+    query "${word}"
+    assert_paths "notes/in-title.md notes/in-tags.md notes/in-text.md"
+  done
 }
 
 @test "a short word found only in the title or tags shows the start of the text; deep in the text, its surroundings" {
@@ -217,17 +232,35 @@ ROWS
   done
 }
 
-@test "a one-character special word beside a longer word is a literal filter, not a wildcard" {
+@test "a special character standing alone beside a Korean word leaves the result as it is and is named" {
   seed_special_characters
   query "참고자료"
+  local all word
+  all="$(result_paths)"
   assert_line_count 6
 
-  local row word want
-  for row in '%|notes/percent.md' '_|notes/underscore.md' '\|notes/backslash.md' "'|notes/apostrophe.md"; do
-    word="${row%%|*}"
-    want="${row#*|}"
+  for word in "%" "_" "\\" "'" '"'; do
     query "${word} 참고자료"
+    assert_paths "${all}"
+    assert_line_is 6 "[wiki-query] note: not searched (no searchable characters): ${word}"
+    assert_line_count 7
+  done
+}
+
+@test "a separator between two words does not hide the note that holds both words" {
+  seed_index <<'ROWS'
+notes/korean.md|concept|쿼리 재작성 기법|rag|100|쿼리 재작성은 검색 품질을 높인다.
+notes/english.md|concept|Query rewriting|rag|200|Better quality of the answers.
+ROWS
+  local row words separator want
+  for row in '재작성 - 품질을|-|notes/korean.md' '쿼리 & 검색|&|notes/korean.md' \
+    'rewriting — quality|—|notes/english.md' 'rewriting -- quality|--|notes/english.md'; do
+    IFS='|' read -r words separator want <<<"${row}"
+    query "${words}"
     assert_paths "${want}"
+    assert_line_is 0 "[wiki-query] \"${words}\" results (top 5):"
+    assert_line_is 2 "[wiki-query] note: not searched (no searchable characters): ${separator}"
+    assert_line_count 3
   done
 }
 
@@ -247,30 +280,15 @@ ROWS
   assert_paths "notes/plain.md"
 }
 
-@test "a word with no letter or digit beside a searchable word is named on a note line after the results" {
-  seed_index <<'ROWS'
-notes/english.md|concept|Query rewriting|rag|100|Query rewriting - plain notes.
-ROWS
-  query "rewriting --"
-  assert_line_is 0 '[wiki-query] "rewriting --" results (top 5):'
-  assert_paths "notes/english.md"
-  assert_line_is 2 '[wiki-query] note: not searched (no searchable characters): --'
-  assert_line_count 3
-}
-
 @test "a query of unsearchable words reports the miss and names the words" {
   seed_topics
-  query "-- -"
-  assert_line_is 0 '[wiki-query] "-- -" — no matching wiki documents'
-  assert_line_is 1 '[wiki-query] note: not searched (no searchable characters): -- -'
-  assert_line_count 2
-}
-
-@test "a bare quote mark beside a Korean word is named on the note line" {
-  seed_topics
-  query '쿼리 "'
-  assert_paths "notes/query-rewriting.md"
-  assert_line_is 2 '[wiki-query] note: not searched (no searchable characters): "'
+  local words
+  for words in '-- -' '— ·' '———'; do
+    query "${words}"
+    assert_line_is 0 "[wiki-query] \"${words}\" — no matching wiki documents"
+    assert_line_is 1 "[wiki-query] note: not searched (no searchable characters): ${words}"
+    assert_line_count 2
+  done
 }
 
 @test "a longer Korean word and an English word keep their result lines and get no note" {

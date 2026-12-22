@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # wiki-query.sh — SQLite FTS5 backend for wiki knowledge search.
 #
-# Queries wiki.sqlite with BM25 weighting (title x3, tags x2, content x1) and
-# returns the top-5 results.
+# Queries wiki.sqlite, ranks a title match over a tag match over a content match
+# (BM25 field weights) and returns the top-5 results.
 #
 # Dispatch strategy:
 #   * Query is pure ASCII printable  -> notes_fts (unicode61 tokenizer)
@@ -23,7 +23,7 @@
 #
 # Output: one result per line
 #   <n>. [<type>] <title> (<path>) — <snippet>
-# A word that cannot be searched is named on one last line:
+# A word with no letter or digit is not searched; it is named on one last line:
 #   [wiki-query] note: not searched (no searchable characters): <words>
 
 set -Eeuo pipefail
@@ -130,8 +130,8 @@ else:
 
 # The trigram tokenizer indexes 3-character windows; a shorter word has no token.
 TRIGRAM_MIN_CHARS = 3
-# Columns a substring word is looked up in, with the BM25 field weights.
-SUBSTRING_COLUMNS = (("n.title", 3), ("n.tags", 2), ("n.content", 1))
+# Searched columns and their ranking weights, in the search tables' column order (bm25() is positional).
+SEARCH_COLUMNS = (("n.title", 3), ("n.tags", 2), ("n.content", 1))
 # Excerpt of a row read without snippet(): its length, and the text kept before a hit.
 SNIPPET_CHARS = 140
 SNIPPET_LEAD = 40
@@ -145,18 +145,17 @@ def split_words(raw: str, trigram: bool) -> tuple[list[str], list[str], list[str
     """Sort the query words into (ranked, substring, unsearchable).
 
     Double quotes are stripped from every word: they would break the quoted
-    FTS5 phrase. A ranked word goes to MATCH. The trigram table cannot match a
-    word under TRIGRAM_MIN_CHARS characters, so such a word is filtered by
-    substring instead. A word that leaves no token (nothing but quotes, or on
-    the unicode61 table no letter or digit) is reported, never dropped silently.
+    FTS5 phrase. A word with no letter or digit, such as a separator, is
+    unsearchable: it is reported and never narrows the result. A ranked word goes
+    to MATCH. The trigram table cannot match a word under TRIGRAM_MIN_CHARS
+    characters, so such a word is filtered by substring instead.
     """
     ranked: list[str] = []
     substring: list[str] = []
     unsearchable: list[str] = []
     for word in raw.split():
         token = word.replace('"', "")
-        # A unicode61 token is a run of letters and digits (the query is ASCII there).
-        if not token or not (trigram or any(ch.isalnum() for ch in token)):
+        if not any(ch.isalnum() for ch in token):
             unsearchable.append(word)
         elif trigram and len(token) < TRIGRAM_MIN_CHARS:
             substring.append(token)
@@ -185,9 +184,9 @@ def substring_filter(words: list[str]) -> tuple[str, list[object]]:
     sql = ""
     params: list[object] = []
     for word in words:
-        clause = " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col, _ in SUBSTRING_COLUMNS)
+        clause = " OR ".join(f"{col} LIKE ? ESCAPE '\\'" for col, _ in SEARCH_COLUMNS)
         sql += f" AND ({clause})\n"
-        params += [like_pattern(word)] * len(SUBSTRING_COLUMNS)
+        params += [like_pattern(word)] * len(SEARCH_COLUMNS)
     return sql, params
 
 
@@ -196,8 +195,8 @@ def substring_score(words: list[str]) -> tuple[str, list[object]]:
     terms = ["0"]
     params: list[object] = []
     for word in words:
-        terms += [f"({col} LIKE ? ESCAPE '\\') * {weight}" for col, weight in SUBSTRING_COLUMNS]
-        params += [like_pattern(word)] * len(SUBSTRING_COLUMNS)
+        terms += [f"({col} LIKE ? ESCAPE '\\') * {weight}" for col, weight in SEARCH_COLUMNS]
+        params += [like_pattern(word)] * len(SEARCH_COLUMNS)
     return " + ".join(terms), params
 
 
@@ -234,13 +233,14 @@ def run() -> int:
 
         if ranked:
             fts_table = "notes_tri" if trigram else "notes_fts"
+            weights = ", ".join(str(weight) for _, weight in SEARCH_COLUMNS)
             sql = f"""
                 SELECT
                     n.type,
                     n.title,
                     n.path,
                     snippet({fts_table}, 2, '[', ']', ' ... ', 12) AS snip,
-                    bm25({fts_table}, 3.0, 2.0, 1.0) AS score
+                    bm25({fts_table}, {weights}) AS score
                 FROM {fts_table}
                 JOIN notes n ON n.id = {fts_table}.rowid
                 WHERE {fts_table} MATCH ?
@@ -276,7 +276,9 @@ def run() -> int:
             if TYPE_:
                 sql += " AND n.type = ?"
                 params.append(TYPE_)
-            sql += f" ORDER BY score DESC, n.mtime DESC LIMIT {TOPK}"
+            # A plain listing has one constant score: ordering by it would bypass the mtime index.
+            order = "score DESC, n.mtime DESC" if substring else "n.mtime DESC"
+            sql += f" ORDER BY {order} LIMIT {TOPK}"
             rows = [
                 (type_, title, path, substring_snippet(content, substring), score)
                 for type_, title, path, content, score in conn.execute(sql, params)

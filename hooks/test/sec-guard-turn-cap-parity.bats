@@ -2,9 +2,9 @@
 # sec-guard-turn-cap-parity.bats — one turn cap for the security reviewer, stated alike everywhere.
 #
 # agents/glass-atrium-sec-guard.md → `maxTurns` is the only number the runtime reads; the role body,
-# the brief rule, the routing rule, a maintainer note and the turn-meter floor restate it, and the
-# body and the brief rule also say how the turns are spent. An agent still reading on its last turn
-# is cut with no verdict, so the restatements must agree with the cap and with each other.
+# the brief rule, the routing rule and a maintainer note restate it, and the body and the brief rule
+# also say how the turns are spent. An agent still reading on its last turn is cut with no verdict,
+# so the restatements must agree with the cap and with each other.
 #
 # - Cap source: READ from the frontmatter, never written here — a changed cap moves every row.
 # - A site that no longer carries its statement FAILS: silence is not agreement.
@@ -20,7 +20,6 @@ BRIEF_MD="${REPO_ROOT}/skills/glass-atrium-ops-delegation-contracts/references/d
 BRIEF_HEAD='## Sec-guard input'
 ROUTING_MD="${REPO_ROOT}/skills/glass-atrium-ops-orchestrator.md"
 NOTE_MD="${REPO_ROOT}/scoped/maintainers/scope-security.md"
-METER_HOOK="${REPO_ROOT}/hooks/inject-scope-rules.sh"
 
 # The integer after `maxTurns:` inside the frontmatter fence; empty when absent or not an integer.
 get_cap() {
@@ -82,7 +81,7 @@ check_all_equal_cap() {
 
 setup() {
   local required
-  for required in "${AGENT_MD}" "${BRIEF_MD}" "${ROUTING_MD}" "${NOTE_MD}" "${METER_HOOK}"; do
+  for required in "${AGENT_MD}" "${BRIEF_MD}" "${ROUTING_MD}" "${NOTE_MD}"; do
     [[ -f "${required}" ]] || {
       printf 'pin target absent: %s — the repository always ships it\n' "${required}" >&2
       return 1
@@ -197,22 +196,4 @@ setup() {
   # shellcheck disable=SC2016  # the backticks are literal Markdown, matched as text
   sed -n 's/.*`maxTurns: \([0-9]*\)` at `effort: low`.*/\1/p' "${NOTE_MD}" |
     check_all_equal_cap "${CAP}" "scope-security maintainer note" || return 1
-}
-
-@test "turn meter: the floor stays above the cap, and the hook's comments quote the cap" {
-  local floor
-  floor="$(sed -n 's/^readonly METER_MIN_MAX_TURNS=\([0-9]*\)$/\1/p' "${METER_HOOK}")"
-  [[ -n "${floor}" ]] || {
-    printf 'METER_MIN_MAX_TURNS unreadable in %s\n' "${METER_HOOK}" >&2
-    return 1
-  }
-  [[ "${CAP}" -lt "${floor}" ]] || {
-    printf 'maxTurns %s reaches the meter floor %s: the charter-exempt agent would get a turn meter\n' \
-      "${CAP}" "${floor}" >&2
-    return 1
-  }
-  sed -n "s/.*glass-atrium-sec-guard's maxTurns:\\([0-9]*\\).*/\\1/p" "${METER_HOOK}" |
-    check_all_equal_cap "${CAP}" "meter floor comment" || return 1
-  sed -n "s/.*below the floor (sec-guard's \\([0-9]*\\)).*/\\1/p" "${METER_HOOK}" |
-    check_all_equal_cap "${CAP}" "meter skip comment" || return 1
 }

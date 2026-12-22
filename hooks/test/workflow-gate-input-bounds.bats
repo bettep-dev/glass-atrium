@@ -1,13 +1,12 @@
 #!/usr/bin/env bats
 # workflow-gate-input-bounds.bats — the workflow gate reads a script of any size in bounded time.
 #
-# The gate's helpers read whatever script the model writes. Four of their checks were patterns that
-# retried from many positions of a long input, so the time grew with the square of the input: a
-# 200 KB run of path characters, of opening sentinels or of nested brackets took from ten seconds
-# to over a minute, past the host's own hook timeout, which ends a hook with nothing said.
+# The gate's helpers read whatever script the model writes. A check that goes back over a long input
+# from many of its positions takes the square of its size, and past the host's own hook timeout a
+# hook is ended with nothing said.
 #
-# SAME ANSWERS (a): the one-pass checks that replaced those patterns decide the same shapes. The
-# tables below go through the hook, one row per shape, accepted and refused.
+# ANSWERS (a): what a one-pass check accepts and refuses, one row per shape, through the hook. The
+# plan-reference shapes have their table in plan-reference-parity.bats, which drives both gates.
 # BOUNDED TIME (b): each of the large inputs is evaluated within seconds.
 # THE LIMIT (c): a helper that does run past its limit is ended by its own timer, and the hook says
 # which pass was not evaluated; a setting that is not a usable number keeps the default.
@@ -51,16 +50,16 @@ run_hook() {
   ' _ "${script}" "${HOOK_SH}"
 }
 
-# Writes ${BATS_TEST_TMPDIR}/big.js: $1 = text before, $2 = the unit repeated to 200,000 characters,
-# $3 = text after.
+# Writes ${BATS_TEST_TMPDIR}/big.js: $1 = text before, $2 = the unit repeated to $4 characters
+# (200,000 when not given), $3 = text after.
 write_big_script() {
   python3 -I -S -c '
 import sys
 head, unit, tail, out = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
-size = 200000
+size = int(sys.argv[5])
 body = (unit * (size // len(unit) + 1))[:size]
 open(out, "w", encoding="utf-8").write(head + body + tail)
-' "$1" "$2" "$3" "${BATS_TEST_TMPDIR}/big.js"
+' "$1" "$2" "$3" "${BATS_TEST_TMPDIR}/big.js" "${4:-200000}"
 }
 
 # The offline preview of big.js, bounded at 40 seconds.
@@ -77,45 +76,7 @@ assert_evaluated_in_time() {
   }
 }
 
-# --- SAME ANSWERS (a) -------------------------------------------------------------
-
-@test "plan reference: each accepted shape is a reference and each look-alike is not" {
-  # A DEV workflow whose only entry signal is the row's text: a reference passes the entry check, a
-  # look-alike draws the entry-miss warning.
-  local -a rows=(
-    "ref|see clauded-docs/12 for the plan"
-    "ref|open my-plan-v2.html"
-    "ref|open plan.html"
-    "ref|open docs/plan_x.html"
-    "ref|open a/b/c.d/the-plan.html"
-    "ref|open documents/a/b.html"
-    "ref|open documents/x.html.html"
-    "ref|per plan-42"
-    "ref|per 2026-plan"
-    "miss|advance the workplan-2026 milestone note"
-    "miss|open planning/x.html"
-    "miss|open plan.v2.html"
-    "miss|open plan/x.html"
-    "miss|open documents/.html"
-    "miss|open x.html"
-    "miss|open the plan and the page.html"
-    "miss|clauded-docs/ twelve"
-  )
-  local row want text
-  for row in "${rows[@]}"; do
-    want="${row%%|*}"
-    text="${row#*|}"
-    run_hook "${DECL_TEAM}
-log('${SIZE_EST}')
-log('${text}')
-${DEV_BODY}"
-    [[ "${status}" -eq 0 ]] || { echo "${text}: status ${status}" >&2; return 1; }
-    case "${want}" in
-      ref) [[ "${output}" != *"entry-miss"* ]] || { echo "not read as a reference: ${text}" >&2; return 1; } ;;
-      miss) [[ "${output}" == *"entry-miss"* ]] || { echo "read as a reference: ${text}" >&2; return 1; } ;;
-    esac
-  done
-}
+# --- ANSWERS (a) ------------------------------------------------------------------
 
 @test "doc route: a local path that ends in a page suffix is a local target, and a look-alike is not" {
   # shellcheck disable=SC2016  # the rows carry a literal $HOME on purpose
@@ -189,6 +150,19 @@ ${DEV_BODY}
 "
   run_big_script
   assert_evaluated_in_time "plan run" || return 1
+}
+
+# Larger than its siblings: 200 KB of this run ends inside the limit on macOS even when every page
+# suffix is looked back from to the start of the run, and the row would not tell. Where the C
+# library searches back faster, the row may pass such a reader even at this size.
+@test "size: 1 MB of page suffixes with no slash and no plan reference is evaluated in time" {
+  write_big_script "${DECL_TEAM}
+log('" "a.html" "');
+${DEV_BODY}
+" 1000000
+  run_big_script
+  assert_evaluated_in_time "page suffix run" || return 1
+  [[ "${output}" == *"entry-miss"* ]] || { echo "the script was not evaluated: ${output:0:300}" >&2; return 1; }
 }
 
 @test "size: 200 KB of path characters in a doc agent's goal is evaluated in time" {

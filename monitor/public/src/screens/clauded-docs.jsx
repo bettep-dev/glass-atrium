@@ -837,7 +837,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 			? (listState.data?.hiddenDocTotal ?? null)
 			: null;
 	// Only the visible mode shows the hidden count — 'all' / 'agent-only' are meant to show everything, so 0 is displayed.
-	// Prefer the server-wide aggregate (hidden_doc_total) — subtracting from loaded pages misses unloaded rows (F40) · only the search fallback is page-based.
+	// Prefer the server-wide aggregate (hidden_doc_total) — subtracting from loaded pages misses unloaded rows · only the search fallback is page-based.
 	const hiddenCount =
 		audienceFilter === "visible"
 			? hiddenDocTotal != null
@@ -890,7 +890,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         /* highlight = a selection fill · weight is the non-colour cue (markup font-medium) */
         .doc-snippet mark { background: var(--tint-select); color: rgb(var(--ink)); border-radius: var(--radius-inline); }
         /* Body container — the document body renders here directly, with no iframe.
-           Scroll hand-off — overflow:visible + height:auto → blocks the regression where a document rescoping its own <body>{...} rule onto .doc-body-isolation won on equal selector/specificity by source order, reset overflow to visible and neutralized the wrap's overflow-y (scroll container moved to .doc-fs-body-wrap).
+           Scroll hand-off — overflow:visible + height:auto → a document's own <body>{...} rule, rescoped onto .doc-body-isolation, wins on equal specificity by source order → its reset of overflow cannot neutralize the wrap's overflow-y (the scroll container is .doc-fs-body-wrap).
            --doc-canvas — the same cool canvas as the document's own bg-zinc-950, not the warm --surface → don't swap.
            Line-height/letter-spacing base default — the winning values live in the higher-specificity .doc-fs-body-inner > .doc-body-isolation (below) · this base is the fallback when the document sets no leading.
            contain: layout — the document's fixed/absolute elements are positioned against this box → overflow is clipped by the .doc-fs-body-wrap scroll area and cannot cover the viewer chrome (paint is not used because it would also clip the wide/full-width breakout). */
@@ -908,13 +908,12 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-body-isolation .mermaid.doc-diagram-wide { width: min(100cqi - 4rem, 1600px); margin-inline: calc(50% - min(50cqi - 2rem, 800px)); }
         .doc-body-isolation .mermaid.doc-diagram-full { width: 100cqi; margin-inline: calc(50% - 50cqi); }
         /* Node corners — --radius-tile (8, same as the .arch-mermaid-canvas rule of the map canvas in architecture.jsx).
-           mermaid doesn't emit rx at all for most adopted types (computed auto), so only document nodes were square.
+           mermaid doesn't emit rx at all for most adopted types (computed auto), so document nodes would be square.
            As a CSS geometry property it wins even for types that emit presentation attributes — the same mechanism the map uses for the same reason. */
         .doc-body-isolation pre.mermaid svg :is(.node, .cluster) rect,
         .doc-body-isolation .mermaid svg :is(.node, .cluster) rect { rx: var(--radius-tile); ry: var(--radius-tile); }
         .doc-meta-row { grid-template-columns: 88px 1fr; }
         /* .doc-toast → shared SoT in base.css */
-        /* (retired) format('H')/audience/format-row/chain display badges — all moved to the canonical Badge; unused screen-local CSS removed. */
         /* code viewer (yaml/json/txt) — --doc-code surface + --doc-line border + --doc-ink text.
            github-dark.min.css colors the .hljs span.hljs-* tokens — this container only defines chrome (background/border/padding/font). */
         .doc-code-pre { margin: var(--space-4) 0; padding: var(--space-4); background: rgb(var(--doc-code)); border: 1px solid rgb(var(--doc-line)); border-radius: var(--radius-control); overflow-x: auto; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace; font-size: var(--fs-meta); line-height: 1.6; color: rgb(var(--doc-ink)); }
@@ -945,7 +944,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-fs-body-inner > .doc-body-isolation { flex: 1 0 auto; border-radius: 0; box-shadow: none; }
         /* Justified single !important — overrides the max-w-4xl utility (fixed 56rem) the document authored so the body fills the widened inner (min 90%/1280px). Overriding a third-party class = documented exception. */
         .doc-fs-body-inner > .doc-body-isolation { max-width: 100% !important; }
-        /* the containment no document rule can lift: a rescoped body rule, a lifted class or style all lose to this → its fixed and absolute elements stay in the body cell */
+        /* holds against a plain rescoped body rule and a lifted class or style · a layered !important rule or a heavier nested one can win here → .doc-fs-body-inner above is what holds then */
         .doc-fs-body-inner > .doc-body-isolation { contain: layout !important; position: relative !important; z-index: auto !important; transform: none !important; translate: none !important; scale: none !important; rotate: none !important; }
         /* Winning line-height/letter-spacing values — > + double-class specificity (0,2,1) beats the document's rescoped body rule (0,1,0) → no !important needed.
            line-height 1.75 · letter-spacing 0.012em (light-on-dark halation correction) · inherited base → per-element local overrides (code blocks/headings etc.) still apply. */
@@ -1234,7 +1233,7 @@ function DocListCardCD({
 	const isHeldBusy = state.busy === true && state.status === "ready" && !isLoadingMore;
 	// the header Refresh glyph already turns (its tooltip reads Refreshing…) → only a search, which it never names, speaks here
 	const busyText = isHeldBusy && isSearchMode ? "Searching…" : null;
-	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount, F40) ·
+	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount) ·
 	// search mode uses row units ("matched") + a dual "shown/total" label when some are hidden.
 	// Groups are the default unit · the document count only when it differs from the group count (don't say the same number twice).
 	// Counts only when known — in loading / error, total is downgraded to 0, so an unreceived number would read as '0 matched' (same rule as the Show menu).
@@ -1335,7 +1334,7 @@ function DocListCardCD({
 					</div>
 				)}
 			</div>
-			{/* pg_bigm absence disclosure (M6) — the server only logs a startup warning, so the degraded Korean partial matching
+			{/* pg_bigm absence disclosure — the server only logs a startup warning, so the degraded Korean partial matching
             (tsvector matches whole words only) would be invisible to users → stated on screen in search mode.
             Strict === false comparison — hidden when the field is absent (groups response · older server). */}
 			{isSearchMode &&
@@ -1347,9 +1346,6 @@ function DocListCardCD({
 						Whole-word matches only — Korean partial-word search is unavailable.
 					</div>
 				)}
-			{/* doc_type filter/badge subsystem fully removed.
-            · Why: the server dropped the doc_type column from monitor.documents → the ?doc_type filter is a no-op · the GET /:id response has no such key → the badge was always null.
-              GOLDEN RULE — align the monitor with the system (column absent). doc_status (progress/done) stays as a separate live axis. */}
 			{/* GroupActionBar (multi-select bulk action).
             · selectionSize == 0 → hint bar ("select 2 or more documents to make a group")
             · selectionSize ≥ 1 → shows N selected + ungroup enabled + (at ≥2) make group enabled
@@ -1887,7 +1883,7 @@ function GroupMembersRowsCD({
 			setMemberState({ status: "ready", data: nextMembers, error: null });
 			setReorderError(null);
 
-			// Send the full visual order as is (rep-first pin removed) — the order-0 member becomes the new representative.
+			// Send the full visual order as is — the order-0 member becomes the new representative.
 			const orderedIds = nextMembers.map((m) => m.id);
 			Promise.resolve(onReorder(folderId, orderedIds)).then((ok) => {
 				if (!ok) {
@@ -1969,7 +1965,7 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	// Phase F — inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
+	// Inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
 	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
 	const errorRow = reorderError ? (
 		<TableRow view={view} key="reorder-error" className="doc-row is-group-member" role="alert">
@@ -2074,7 +2070,7 @@ function GroupMembersRowsCD({
 						ariaLabel={`Select ${member.title}`}
 					/>
 				</TableCell>
-				{/* doc_status badge in its own column (GroupMembersRows · user directive).
+				{/* doc_status badge in its own column.
             onPickStage injected (same behaviour as list-row). */}
 				<TableCell view={view} textRole="label">
 					{member.doc_status ? (
@@ -2748,7 +2744,7 @@ function DocDeleteButtonCD({ docId, pendingDelete, onDelete }) {
 }
 
 // Stage status — glyph + word, no container; the stage change rides the shared row-action menu.
-//   · every stage reads in the neutral tone (39578 §E): the terminal stage takes a check, the rest an open circle.
+//   · every stage reads in the neutral tone: the terminal stage takes a check, the rest an open circle.
 //   · the rank lives in the accessible name, so the word never carries "N of 5" on screen.
 //   · a token no stage covers renders as unavailable — distinct from a stage and from empty.
 //   · onPickStage absent → status only · a pick while changing is dropped (duplicate PUT guard).
@@ -2813,7 +2809,7 @@ function formatActorCD(model) {
 	return model === OPERATOR_ACTOR_CD ? "operator" : getDisplayName("model", String(model).replace(MODEL_CONTEXT_TAG_CD, ""));
 }
 
-// version-history (supersede chain) section — collapsible <details>, collapsed by default (T-DOC-3).
+// version-history (supersede chain) section — collapsible <details>, collapsed by default.
 //   · Current revision emphasized (--ink) + predecessor dimmed via .acked (opacity 0.5) → visually distinguishes which one is latest.
 //   · predecessor fetch + 1-hop navigation — reuses GET /api/clauded-docs/:id (server route unchanged).
 //   · AbortController makes predecessor switches race-safe · fetch failure (404 etc.) → warning shown (no silent fallback).
@@ -2933,7 +2929,7 @@ function getFreshnessInputCD(asOf, listState) {
 	return { at: asOf, regions: [listState] };
 }
 
-// spec §5 empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
+// Empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
 //   docStatus is ignored while searching → never echoed as applied
 function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (groupCounts?.total === 0 || !isFilterAppliedCD(inlineFilterProps)) {
@@ -3138,7 +3134,6 @@ function describeApiErrorCD(payload, status) {
 	}
 }
 
-// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation removed
 const formatIntCD = formatInt;
 
 // Every displayed time such as created_at = a real-UTC instant from the server's .toISOString()
@@ -3246,7 +3241,6 @@ function moveRowFocusCD(e) {
 }
 
 // Body render helpers — DOMPurify + DOMParser + React tree.
-//   · Why the iframe srcdoc + sandbox path was dropped — when the Tailwind CDN JIT is blocked, utility classes silently no-op.
 //   · Body HTML → React tree → when the body carries classes, the host-context Tailwind runtime (ensureDocTailwind) scans className → generates the CSS.
 //   · Layer 2 (client re-sanitize after server sanitize) — defense-in-depth.
 
@@ -3265,7 +3259,7 @@ function isMdPrimaryDocCD(doc) {
 }
 
 // code viewer branch detection — format ∈ {yaml, json, txt}.
-//   · Trusts the doc.format field of the server response envelope (GetClaudedDocResponse · routes/clauded-docs.ts L770-802)
+//   · Trusts the doc.format field of the server response envelope (GetClaudedDocResponse · routes/clauded-docs.ts)
 //   · yaml/json → highlight.js syntax highlighting (CDN loaded · ViewerBodyCD post-render hook)
 //   · txt → plain monospace (no highlight · no language class)
 function isCodeFormatDocCD(doc) {
@@ -3449,7 +3443,7 @@ function renderMarkdownCD(mdBody, scopeClass, title) {
 	}
 	const classed = injectMdTypographyClassesCD(rawHtml);
 	// body wrapper — htmlToReactCD lifts the body className to the container (same mechanism as HTML primary).
-	// bg-zinc-950 text-zinc-300 antialiased = dark base default (user directive + toned down for AA contrast).
+	// bg-zinc-950 text-zinc-300 antialiased = dark base default (toned down for AA contrast).
 	const wrapped = `<body class="bg-zinc-950 text-zinc-300 antialiased"><article>${classed}</article></body>`;
 	return htmlToReactCD(wrapped, scopeClass);
 }
@@ -3770,6 +3764,7 @@ function parseInlineStyleCD(cssText) {
 // A sibling of the container ('body + x') is dropped as well; a nested rule can still spell one, and the viewer
 // gives the container no sibling.
 // Tokens are read as CSS Syntax 3 reads them, so the scanner and the browser agree on where a prelude and a block end.
+// Text is passed on with its trailing blanks: the last one can end an unclosed string or belong to an escape.
 const RULE_LIST_AT_RULES_CD = new Set(["@media", "@supports", "@container", "@layer", "@starting-style"]);
 const VERBATIM_AT_RULES_CD = new Set(["@keyframes", "@font-face", "@counter-style", "@font-feature-values", "@font-palette-values"]);
 const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
@@ -3777,24 +3772,19 @@ const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
 function scopeCssRulesCD(cssSource, scopeClass) {
 	if (!cssSource || typeof cssSource !== "string") return "";
 	if (!scopeClass) return cssSource;
-	// CSS reads CR, CRLF and FF as one line feed; a line feed ends an unclosed string
-	return scopeCssListCD(cssSource.replace(/\r\n?|\f/g, "\n"), `.${scopeClass}`);
+	// CSS reads CR, CRLF and FF as one line feed, which ends an unclosed string, and NUL as a name character
+	return scopeCssListCD(cssSource.replace(/\r\n?|\f/g, "\n").replaceAll("\0", "\ufffd"), `.${scopeClass}`);
 }
 
 // A list of rules (a style sheet, or the block of an at-rule that holds rules) → its rules, scoped.
 function scopeCssListCD(src, scopeSel) {
 	const out = [];
-	let i = 0;
-	while (i < src.length) {
-		if (/\s/.test(src[i]) || src[i] === "}" || src[i] === ";") {
-			i++;
-			continue;
-		}
+	for (let i = skipCssGapCD(src, 0); i < src.length; i = skipCssGapCD(src, i)) {
 		const stop = findCssStopCD(src, i);
-		const prelude = stripCssCommentsCD(src.slice(i, stop)).trim();
+		const prelude = emptyCssCommentsCD(src.slice(i, stop));
 		if (src[stop] !== "{") {
 			if (src[stop] === ";" && prelude.startsWith("@") && getCssAtKeywordCD(prelude) === "@layer") out.push(`${prelude};`);
-			i = stop + 1;
+			i = stop;
 			continue;
 		}
 		const block = scanCssValueCD(src, stop);
@@ -3817,21 +3807,16 @@ function scopeCssListCD(src, scopeSel) {
 // on the rule's own elements and what they hold.
 function cleanCssBlockCD(src) {
 	const out = [];
-	let i = 0;
-	while (i < src.length) {
-		if (/\s/.test(src[i]) || src[i] === "}" || src[i] === ";") {
-			i++;
-			continue;
-		}
+	for (let i = skipCssGapCD(src, 0); i < src.length; i = skipCssGapCD(src, i)) {
 		let stop = findCssStopCD(src, i);
-		const head = stripCssCommentsCD(src.slice(i, stop)).trim();
+		const head = emptyCssCommentsCD(src.slice(i, stop));
 		// a custom property may hold a block as its value: one declaration, up to its ';'
-		if (src[stop] === "{" && /^--[^\s:]*\s*:/.test(head)) {
+		if (src[stop] === "{" && isCssCustomPropertyCD(head)) {
 			while (stop < src.length && src[stop] !== ";") stop = scanCssValueCD(src, stop).end;
 		}
 		if (src[stop] !== "{") {
-			if (head !== "" && !head.startsWith("@")) out.push(`${stripCssCommentsCD(src.slice(i, stop)).trim()};`);
-			i = stop + 1;
+			if (!head.startsWith("@")) out.push(`${emptyCssCommentsCD(src.slice(i, stop))};`);
+			i = stop;
 			continue;
 		}
 		const block = scanCssValueCD(src, stop);
@@ -3848,11 +3833,34 @@ function cleanCssBlockCD(src) {
 	return out.join(" ");
 }
 
+// Index of the next rule or declaration at or after i: past blanks, closed comments and any stray '}' or ';'.
+function skipCssGapCD(src, i) {
+	let j = skipCssBlankCD(src, i);
+	while (src[j] === "}" || src[j] === ";") j = skipCssBlankCD(src, j + 1);
+	return j;
+}
+
+// True when the text up to its first ':' is one custom property name. '--x.y:hover' is a selector, and so is a lone '--'.
+function isCssCustomPropertyCD(head) {
+	const name = readCssNameCD(head, 0);
+	return name.text.length > 2 && name.text.startsWith("--") && head[skipCssBlankCD(head, name.end)] === ":";
+}
+
 // Index of the first top-level '{', ';' or '}' at or after i, or the length.
 function findCssStopCD(src, i) {
 	let j = i;
 	while (j < src.length && src[j] !== "{" && src[j] !== ";" && src[j] !== "}") j = scanCssValueCD(src, j).end;
 	return j;
+}
+
+// CSS blanks are the space, the tab and the line feed; every other Unicode space is a name character
+const CSS_BLANK_CD = /[ \t\n]/;
+
+// Index past the blanks and the closed comments that start at i.
+function skipCssBlankCD(src, i) {
+	const blank = /(?:[ \t\n]+|\/\*[^]*?\*\/)*/y;
+	blank.lastIndex = i;
+	return i + blank.exec(src)[0].length;
 }
 
 const isCssNameCharCD = (ch) => ch !== undefined && (/[\w-]/.test(ch) || ch > "\x7f");
@@ -3874,22 +3882,29 @@ function readCssNameCD(src, i) {
 			text += src[j];
 			j++;
 		} else if (isCssEscapeCD(src, j)) {
-			const hex = /^[0-9a-fA-F]{1,6}/.exec(src.slice(j + 1, j + 7));
-			if (hex) {
-				const code = Number.parseInt(hex[0], 16);
-				text += code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code);
-				j += 1 + hex[0].length;
-				if (/\s/.test(src[j] || "")) j++;
-			} else {
-				const escaped = String.fromCodePoint(src.codePointAt(j + 1));
-				text += escaped;
-				j += 1 + escaped.length;
-			}
+			const escape = readCssEscapeCD(src, j);
+			text += escape.text;
+			j = escape.end;
 		} else {
 			break;
 		}
 	}
 	return { end: j, text };
+}
+
+// The escape whose backslash is at i: where it ends and what it spells. A hexadecimal one takes one blank after it along.
+function readCssEscapeCD(src, i) {
+	const hex = /^[0-9a-fA-F]{1,6}/.exec(src.slice(i + 1, i + 7));
+	if (!hex) {
+		const text = String.fromCodePoint(src.codePointAt(i + 1));
+		return { end: i + 1 + text.length, text };
+	}
+	const code = Number.parseInt(hex[0], 16);
+	const end = i + 1 + hex[0].length;
+	return {
+		end: CSS_BLANK_CD.test(src[end] || "") ? end + 1 : end,
+		text: code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code),
+	};
 }
 
 /**
@@ -3906,13 +3921,16 @@ function scanCssValueCD(src, i) {
 		if (ch === "/" && src[j + 1] === "*") {
 			const end = src.indexOf("*/", j + 2);
 			j = end < 0 ? len : end + 2;
+		} else if (src.startsWith("<!--", j)) {
+			// one token: its dashes start no name, so a url( right after it is a url()
+			j += 4;
 		} else if (ch === '"' || ch === "'") {
 			j = skipCssStringCD(src, j);
 		} else if ((ch === "#" && (isCssNameCharCD(src[j + 1]) || isCssEscapeCD(src, j + 1))) || (ch === "@" && isCssIdentStartCD(src, j + 1))) {
 			j = readCssNameCD(src, j + 1).end;
 		} else if (/^[+-]?(\d|\.\d)/.test(src.slice(j, j + 3))) {
 			// a number takes its unit with it, so '1url(' is a dimension and a bracket, never a url()
-			const number = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(j, j + 64));
+			const number = /^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(j, j + 64));
 			j = readCssNameCD(src, j + number[0].length).end;
 		} else if (isCssIdentStartCD(src, j)) {
 			const name = readCssNameCD(src, j);
@@ -3938,7 +3956,9 @@ function scanCssValueCD(src, i) {
 function skipCssStringCD(src, i) {
 	let j = i + 1;
 	while (j < src.length) {
-		if (src[j] === "\\") j += 2;
+		if (isCssEscapeCD(src, j)) j = readCssEscapeCD(src, j).end;
+		// a backslash before a line feed carries the string over to the next line
+		else if (src[j] === "\\") j += 2;
 		else if (src[j] === src[i]) return j + 1;
 		else if (src[j] === "\n") return j;
 		else j++;
@@ -3947,21 +3967,26 @@ function skipCssStringCD(src, i) {
 }
 
 // True when the 'url(' whose '(' is at i takes its address bare: a quote after it makes it an ordinary function.
-const isCssBareUrlCD = (src, i) => !/^\s*["']/.test(src.slice(i + 1, i + 256));
+function isCssBareUrlCD(src, i) {
+	let j = i + 1;
+	while (j < src.length && CSS_BLANK_CD.test(src[j])) j++;
+	return src[j] !== '"' && src[j] !== "'";
+}
 
 // Index just past the bare url() whose '(' is at i: everything up to its ')' is one token, braces, quotes and ';' included.
 function skipCssUrlCD(src, i) {
 	let j = i + 1;
-	while (j < src.length && src[j] !== ")") j += isCssEscapeCD(src, j) ? 2 : 1;
+	while (j < src.length && src[j] !== ")") j = isCssEscapeCD(src, j) ? readCssEscapeCD(src, j).end : j + 1;
 	return Math.min(j + 1, src.length);
 }
 
-function stripCssCommentsCD(text) {
+// Each comment → an empty one: it still keeps the tokens on its two sides apart.
+function emptyCssCommentsCD(text) {
 	const out = [];
 	let i = 0;
 	while (i < text.length) {
 		const next = scanCssValueCD(text, i).end;
-		if (!(text[i] === "/" && text[i + 1] === "*")) out.push(text.slice(i, next));
+		out.push(text.startsWith("/*", i) ? "/**/" : text.slice(i, next));
 		i = next;
 	}
 	return out.join("");
@@ -3988,7 +4013,7 @@ function splitCssListCD(text) {
 		i = next;
 	}
 	parts.push(text.slice(start));
-	return parts.map((part) => part.trim()).filter((part) => part !== "");
+	return parts.map((part) => part.slice(skipCssBlankCD(part, 0))).filter((part) => part !== "");
 }
 
 // Single selector → apply the scope prefix.
@@ -3997,11 +4022,10 @@ function splitCssListCD(text) {
 //   - 'p.foo' → 'scopeSel p.foo' (descendant prefix)
 //   - 'body + p' / '~ p' → '' (dropped)
 function prefixSelectorCD(sel, scopeSel) {
-	const trimmed = (sel || "").trim();
-	const root = /^(body|html|:root)(?=\s|$)/i.exec(trimmed);
-	const rest = root ? trimmed.slice(root[0].length) : ` ${trimmed}`;
+	const root = /^(body|html|:root)(?=[ \t\n]|\/\*|$)/i.exec(sel);
+	const rest = root ? sel.slice(root[0].length) : ` ${sel}`;
 	// '+ x' and '~ x' at the container are its siblings, outside the document
-	return !trimmed || /^\s*[+~]/.test(rest) ? "" : scopeSel + rest;
+	return /[+~]/.test(rest[skipCssBlankCD(rest, 0)] || "") ? "" : scopeSel + rest;
 }
 
 // Self-test — prints results to the console when window.__claudedDocsTest=true.
