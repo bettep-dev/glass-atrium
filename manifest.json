@@ -2010,7 +2010,7 @@
     "hooks/test/workflow-gate-sizeest-bounds.bats": "258b92bf817094df653d4b87d94584bb8d9b5d8b36f4cdb410c2cdc4ea92ddd7",
     "hooks/test/workflow-gate-trace-log-file.bats": "9df0f6a94e7098bf320596c75b78d960eae86efbcd6412a860b42015aa294106",
     "hooks/test/workflow-gate-wave-a.bats": "75e372829f503ba7510e870f3fe099e317cd7bcbe025a99acac9bb70d14ccc65",
-    "hooks/track-outcome.sh": "4bb53988dcffa450d95c3424b07e85b7bf06c7a0a66ecb536fead06db5fc0395",
+    "hooks/track-outcome.sh": "eeb6c36312638f6e281d005a6ec13853e9a0cd385c662a722696d4e1b05235cf",
     "hooks/validate-compliance-matrix.sh": "9c35c1654bc55aa05320803e5c038a1d331f00f647aa4cb1b4a118a7428c99f2",
     "hooks/validate-edit-syntax.sh": "2cc4f18fe9049f3f32570ef711408b7bb705d2b58b6ab83699332da0c63260f5",
     "hooks/validate-large-diff.sh": "a8cebb7dce4a566907f0de2388ac78cf7f26bb1d141e82c8ea64526058aef504",
