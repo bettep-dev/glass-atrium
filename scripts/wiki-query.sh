@@ -446,12 +446,12 @@ def fold(
 
 def render(idx: int, result: Result) -> str:
     row = result.row
-    snippet = result.snippet or ""
     if is_raw(row.path):
         # The stored type can come from the file's own frontmatter, and it would stand before the mark.
-        type_, mark, title, snippet = "raw", RAW_MARK + " ", raw_text(row.title), raw_text(snippet)
+        type_, mark, clean = "raw", RAW_MARK + " ", raw_text
     else:
-        type_, mark, title, snippet = one_line(row.type) or "?", "", one_line(row.title), one_line(snippet)
+        type_, mark, clean = one_line(row.type) or "?", "", one_line
+    title, snippet = clean(row.title), clean(result.snippet or "")
     if result.source:
         label = "raw source" if result.matched else "matched in raw source"
         snippet += f" | {label}: {one_line(result.source)}"

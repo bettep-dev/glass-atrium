@@ -563,7 +563,7 @@ ROWS
   [[ "${lines[1]}" =~ \ second\ x{93}\ \.\.\.$ ]] || { printf 'text not cut at 160 characters: %s\n' "${lines[1]}"; return 1; }
 }
 
-@test "a search by word, by short word and by filter answers on Python 3.9" {
+@test "a search by a word of the notes, by a word only their raw sources hold and by filter answers on Python 3.9" {
   local python39
   python39="$(find_python39)" || skip "no Python 3.9 on this host"
   seed_pairs
