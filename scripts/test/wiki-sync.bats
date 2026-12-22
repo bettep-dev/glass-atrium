@@ -51,6 +51,7 @@ teardown() {
 # Stand-in for _pg_dual_write_daemon.py: one line per call — the operation, whether the wiki-sync
 # lock directory existed at that moment, and the note path. With STUB_GATE set, the first note
 # written says so in <gate>.entered and waits for the gate file; the bound ends an abandoned run.
+# clear_wiki_dirty also saves the environment it was called with, NUL-separated, in <STUB_CALLS>.env.
 install_stub_writer() {
   cat >"${SCRIPTS}/_pg_dual_write_daemon.py" <<'PY'
 import os
@@ -121,10 +122,6 @@ wait_until() {
     ((SECONDS < deadline)) || return 1
     sleep 0.1
   done
-}
-
-is_lock_free() {
-  [[ ! -e "${STUB_LOCK_DIR}" ]]
 }
 
 indexed_title() {
@@ -242,7 +239,7 @@ PY
   }
 
   : >"${STUB_GATE}"
-  wait_until 30 is_lock_free || return 1
+  wait_until 30 test ! -e "${STUB_LOCK_DIR}" || return 1
   run --separate-stderr bash "${SCRIPTS}/wiki-sync.sh"
   [[ "${status}" -eq 0 && "$(indexed_title notes/alpha.md)" == "Alpha note" ]] || {
     printf 'exit %s\n%s\n' "${status}" "${stderr}"
