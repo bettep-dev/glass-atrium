@@ -62,7 +62,7 @@ class SyncOutcomeTest(unittest.TestCase):
         return script
 
     def _run_cycle_cli(self, *extra: str) -> tuple[int, dict, str]:
-        argv = ["--skip-haiku", "--wiki-root", str(self.root / "wiki"), "--out", str(self.report)]
+        argv = ["--wiki-root", str(self.root / "wiki"), "--out", str(self.report)]
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             status = wdc._main([*argv, *extra])

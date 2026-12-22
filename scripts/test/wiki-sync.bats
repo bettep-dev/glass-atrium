@@ -144,7 +144,7 @@ indexed_title() {
   # what the module imports from the hooks folder beside scripts/
   cp "${GA}/hooks/daemon_config.py" "${GA}/hooks/ga_paths.py" "${GA}/hooks/claude_call_sandbox.py" \
     "${WORK}/hooks/"
-  run --separate-stderr python3 "${SCRIPTS}/wiki_daemon_cycle.py" --skip-haiku \
+  run --separate-stderr python3 "${SCRIPTS}/wiki_daemon_cycle.py" \
     --wiki-root "${WIKI_ROOT}" --out "${WORK}/report.json"
   [[ "${status}" -eq 0 ]] || {
     printf 'exit %s\n%s\n' "${status}" "${stderr}"

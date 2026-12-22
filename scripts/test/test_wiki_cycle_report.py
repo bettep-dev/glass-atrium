@@ -43,10 +43,10 @@ class CycleReportTest(unittest.TestCase):
         self.sync.chmod(0o755)
         self.report = self.root / "report.json"
 
-    def _run_cycle_cli(self, *extra: str) -> tuple[int, dict, list[list[str]]]:
+    def _run_cycle_cli(self) -> tuple[int, dict, list[list[str]]]:
         """Run the command line; return its status, the report and every command it started."""
         argv = ["--wiki-root", str(self.root / "wiki"), "--out", str(self.report)]
-        argv += ["--sync-script", str(self.sync), *extra]
+        argv += ["--sync-script", str(self.sync)]
         with (
             mock.patch.object(wdc.subprocess, "run", wraps=wdc.subprocess.run) as started,
             contextlib.redirect_stderr(io.StringIO()),
@@ -72,20 +72,6 @@ class CycleReportTest(unittest.TestCase):
             (report["force_index_result"]["mode"], report["force_index_result"]["exit_code"]),
             ("real", 0),
         )
-
-    def test_the_no_effect_switches_are_accepted_with_any_value_and_change_nothing(self) -> None:
-        rows = {
-            "both switches": ("--limit", "1", "--skip-haiku"),
-            "a limit that is not a number": ("--limit", "many"),
-            "a limit with no value": ("--limit",),
-        }
-        for name, switches in rows.items():
-            with self.subTest(name):
-                status, report, commands = self._run_cycle_cli(*switches)
-
-                self.assertEqual(status, 0)
-                self.assertEqual(commands, [[str(self.sync), "--force-index"]])
-                self.assertEqual(report["true_backlog"], len(_LEFTOVER_RAWS))
 
 
 if __name__ == "__main__":

@@ -553,12 +553,8 @@ def _main(argv: list[str]) -> int:
     Production entry is wiki-daemon-cycle.sh which calls run_cycle() via this.
     """
     parser = argparse.ArgumentParser(prog="wiki_daemon_cycle")
-    parser.add_argument("--limit", nargs="?",
-                        help="Accepted, no effect: the cycle calls no model")
     parser.add_argument("--dry-run", action="store_true",
                         help="Skip the wiki-sync invocation")
-    parser.add_argument("--skip-haiku", action="store_true",
-                        help="Accepted, no effect: the cycle calls no model")
     parser.add_argument("--skip-sync", action="store_true")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--wiki-root", type=Path, default=DEFAULT_WIKI_ROOT)
