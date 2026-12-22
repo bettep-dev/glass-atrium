@@ -57,6 +57,7 @@ python hooks/track-outcome.sh
 python hooks/pricing.json
 python hooks/inject-scope-rules.sh
 python hooks/validate-compliance-matrix.sh
+python hooks/validate-pre-write-raw.sh
 monitor hooks/lib/review-flag-reasons.sh
 monitor hooks/lib/style-ref-consts.sh
 monitor hooks/lib/styleref-roster.sh

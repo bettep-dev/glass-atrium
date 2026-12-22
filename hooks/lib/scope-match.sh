@@ -115,8 +115,9 @@ scope_task_type_is_code() {
 #     what keeps an extensionless declared path (`Makefile`) safe — it sits in the files= list
 #     itself, ahead of any sibling field. Truncating the whole remainder instead would drop
 #     path-shaped tokens too, flipping silence into a false accusation;
-#   - an angle bracket on a token that SURVIVES those drops ⇒ the file list itself is an
-#     uninstantiated `<placeholder>` ⇒ the whole list is refused (empty output, callers skip).
+#   - an angle bracket on a token ahead of the first sibling field name ⇒ the file list itself is an
+#     uninstantiated `<placeholder>` ⇒ the whole list is refused (empty output, callers skip). One in
+#     a later field (`out=rename of a -> b`) says nothing about the list.
 # Consequence, accepted: a declared path containing a space cannot be expressed, and a prose word
 # that happens to carry a dot still matches loosely — both cost SILENCE, never a false accusation.
 #
@@ -124,7 +125,8 @@ scope_task_type_is_code() {
 # the whole list is refused, since comparing against its words accuses every authored file. An entry
 # is path-shaped when it holds a `/` or a `*`, or its last `.` is followed only by letters, digits,
 # `_` or `-` with at least one letter (`a.sh`, `.gitignore`; not `plan.`, not `3.2`). One such entry
-# keeps the WHOLE list, bare names beside it included (`Makefile, scripts/build.sh`). Cost, accepted:
+# keeps the WHOLE list, bare names beside it included (`Makefile, scripts/build.sh`). Only an entry
+# ahead of the first sibling field name counts: a path in `out=` is no declared file. Cost, accepted:
 # a list of bare extensionless names alone (`files=Makefile`) is refused too, and prose that holds a
 # slash or a dotted name still reads as a list.
 # Args: $1=[SCOPE] line. Prints the list (possibly empty), always returns 0.
@@ -168,10 +170,6 @@ scope_decl_files() {
         *) ;;
       esac
     fi
-    case "${entry}" in
-      *'<'* | *'>'*) return 0 ;;
-      *) ;;
-    esac
     # Past the first `=` token the grammar (files= deliverable= out=) puts us inside a sibling
     # field, so a token with no `/` and no `.` there is prose rather than a path.
     if [[ "${seen_field_token}" -eq 1 ]]; then
@@ -179,15 +177,17 @@ scope_decl_files() {
         */* | *.*) ;;
         *) continue ;;
       esac
+    else
+      case "${entry}" in
+        *'<'* | *'>'*) return 0 ;;
+        */* | *'*'*) has_path=1 ;;
+        *.*)
+          ext="${entry##*.}"
+          [[ "${ext}" == *[A-Za-z]* && "${ext}" != *[!A-Za-z0-9_-]* ]] && has_path=1
+          ;;
+        *) ;;
+      esac
     fi
-    case "${entry}" in
-      */* | *'*'*) has_path=1 ;;
-      *.*)
-        ext="${entry##*.}"
-        [[ "${ext}" == *[A-Za-z]* && "${ext}" != *[!A-Za-z0-9_-]* ]] && has_path=1
-        ;;
-      *) ;;
-    esac
     kept="${kept}${entry}"$'\n'
   done <<<"${field// /$'\n'}"
   [[ "${has_path}" -eq 1 ]] || return 0
@@ -226,23 +226,22 @@ scope_path_is_test_sibling() {
 #      Every other memory file (`MEMORY.md`, a deeper path) stays outside the set.
 #   2. a file under a system temp root (list below), unless the path
 #        - lies under $HOME, $GA_DATA_ROOT or $GA_ROOT (a sandbox may put those under a temp root),
+#          whichever spelling of the temp root each side uses,
 #        - has a component that opens with a dot (`.claude/`, `.git/`, a dotfile),
 #        - is, or passes through, a symbolic link below the temp root, or
 #        - lies inside a git working tree (an ancestor below the temp root holds `.git`).
 # Everything else is outside this set: a relative path, settings and hook files, the install and
 # data roots, another repository's files, any other home or system path, any path spelled with `..`.
-# The temp roots are literals, not $TMPDIR: an environment value must not widen the set.
+# The temp roots are literals, not $TMPDIR: an environment value must not widen the set. Each is listed
+# in its short spelling only (_scope_set_short_spelling).
 # Pure bash on purpose — the recorder calls this per authored path inside its stop budget.
 # The config-root part of the checkpoint shape repeats lib/claude-config-dirs.sh →
 # CLAUDE_CONFIG_ROOT_RE by hand: sourcing that library here would put one more file on the recorder's
 # evidence path. hooks/test/scope-match-decl-parse.bats holds the two to one grammar.
 # Args: $1=path. Returns: 0 = hand-off file.
 readonly _SCOPE_HANDOFF_TEMP_ROOTS='/tmp
-/private/tmp
 /var/tmp
-/private/var/tmp
-/var/folders
-/private/var/folders'
+/var/folders'
 readonly _SCOPE_HANDOFF_CHECKPOINT_RE='/\.claude(-[A-Za-z0-9][A-Za-z0-9._-]*)?/projects/[^/]+/memory/progress-[^/]+\.md$'
 scope_path_is_handoff_file() {
   local path="${1:-}" home="${HOME:-}" root guard dir depth=0
@@ -254,11 +253,14 @@ scope_path_is_handoff_file() {
     *) return 1 ;;
   esac
   [[ -L "${path}" ]] && return 1
+  _scope_set_short_spelling path "${path}"
+  _scope_set_short_spelling home "${home}"
   # RHS unquoted past the literal home prefix — a quoted regex would be matched literally.
   if [[ -n "${home}" && "${path}" =~ ^"${home%/}"${_SCOPE_HANDOFF_CHECKPOINT_RE} ]]; then
     return 0
   fi
   for guard in "${home}" "${GA_DATA_ROOT:-}" "${GA_ROOT:-}"; do
+    _scope_set_short_spelling guard "${guard}"
     [[ -n "${guard}" && "${path}/" == "${guard%/}/"* ]] && return 1
   done
   while IFS= read -r root; do
@@ -275,6 +277,15 @@ scope_path_is_handoff_file() {
     return 0
   done <<<"${_SCOPE_HANDOFF_TEMP_ROOTS}"
   return 1
+}
+
+# macOS links /tmp and /var into /private → one file, two spellings; the short one is the compared form.
+# Args: $1=name of the variable to set  $2=path (may be empty).
+_scope_set_short_spelling() {
+  case "${2}/" in
+    /private/tmp/* | /private/var/*) printf -v "${1}" '%s' "${2#/private}" ;;
+    *) printf -v "${1}" '%s' "${2}" ;;
+  esac
 }
 
 # Standing-rule vocabulary — CLOSED on purpose. The exemption below reads the agent's own

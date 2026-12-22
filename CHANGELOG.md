@@ -543,7 +543,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   longer saved under a second file name. Two addresses are the same when the
   nightly collision scan reads them as the same: space, tab and CR around the
   value are ignored and nothing else is folded. A re-save of a file under the
-  address it already holds still passes, and the researcher's step before
+  address it already holds still passes, a destination given as a bare file name
+  is checked like any other spelling, and the researcher's step before
   saving now searches the stored addresses as well as the file names
   (`hooks/validate-pre-write-raw.sh`,
   `agents/glass-atrium-intel-researcher.md`).
@@ -646,6 +647,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its last activity is the later of its last tool call and its last start or
   resume. It used to be the last tool call alone, so a resumed agent was
   listed until its next tool call.
+- The subagent budget hook stays silent when a file of its counter store cannot
+  be written. The shell's own error, with the store's path, used to reach the
+  hook's stderr.
 - `wiki-metrics.sh` reports "no data" when its trace directory exists and
   holds no log in the window. It used to exit 1 with no output. Its "no trace
   logs" line now names the directory it read.
@@ -665,9 +669,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   paths, so every authored file was flagged. The skip leaves a
   `scope-decl-unusable` line on the hook's stderr. A progress checkpoint in a
   project memory directory and a file under a system temp directory are
-  hand-off files and are not flagged; settings and hook files, other memory
-  files and other working trees still are. The scope-drift advisory and the
-  deep-review count read the same parser, so they skip such a value too.
+  hand-off files and are not flagged; settings and hook files of a Claude
+  configuration directory, other memory files and other working trees still
+  are. Paths under the install root in the home directory stay exempt. The
+  scope-drift advisory and the deep-review count read the same parser, so they
+  skip such a value too, and the spawn-time gate names it in an advisory while
+  the declaration can still be corrected. In a declaration written without the
+  ` · ` separators, a `<` or `>` in a later field no longer discards the
+  `files=` list.
 - The model-config screen picks its agent-file refusal wording from a code the
   server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the

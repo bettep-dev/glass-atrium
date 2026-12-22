@@ -59,6 +59,8 @@ trap 'printf "[subagent-tool-budget-advisory] internal error at line %d: %s — 
 
 # Counter-store dir override — captured BEFORE sourcing hook-utils.sh (which assigns HOOK_DATA_DIR
 # and would clobber a caller env value). Dedicated var name sidesteps the collision.
+# Every redirection to a file in it silences stderr first (2>/dev/null >file): redirections apply left to
+# right, and a failed open is reported on the stderr of that moment.
 readonly DEFAULT_BUDGET_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/agent-tool-budget"
 budget_dir="${SUBAGENT_TOOL_BUDGET_DIR:-${DEFAULT_BUDGET_DIR}}"
 
@@ -222,7 +224,7 @@ list_stalled_agents() {
     [[ $'\n'"${idle}"$'\n' == *$'\n'"${activity}"$'\n'* ]] || continue
     stall="${budget_dir}/${key}.stall"
     [[ -f "${stall}" && ! "${activity}" -nt "${stall}" ]] && continue
-    : >"${stall}" 2>/dev/null || true
+    : 2>/dev/null >"${stall}" || true
     stall_note="agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event. Check its output, message it, or stop it. Non-blocking."
     printf '[subagent-stall-advisory] %s\n' "${stall_note}" >&2
     hook_add_advisory "[subagent-stall-advisory] ${stall_note}"
@@ -260,7 +262,7 @@ set_agent_activity() {
 is_ahead_of_now() {
   local ref="${budget_dir}/.stall-now" pass
   for pass in 1 2; do
-    printf '%s\n' "${pass}" >"${ref}" 2>/dev/null || return 1
+    printf '%s\n' "${pass}" 2>/dev/null >"${ref}" || return 1
     [[ "${1}" -nt "${ref}" ]] || return 1
   done
   return 0
@@ -414,7 +416,7 @@ acquire_counter_lock
 prior_count=0
 if [[ -f "${counter_file}" && -r "${counter_file}" ]]; then
   # Strip to digits — a corrupt/racing/non-integer file degrades to 0, never an arithmetic error.
-  prior_count="$(tr -cd '0-9' <"${counter_file}" 2>/dev/null || true)"
+  prior_count="$(tr -cd '0-9' 2>/dev/null <"${counter_file}" || true)"
   # Empty (no digits) → 0; the documented corrupt-counter degrade target.
   [[ -z "${prior_count}" ]] && prior_count=0
 fi
@@ -425,7 +427,7 @@ fi
 new_count=0
 new_count=$((10#${prior_count} + 1))
 # Persist the incremented count; write failure → fail-open (advisory may misfire next call, never blocks).
-printf '%s\n' "${new_count}" >"${counter_file}" 2>/dev/null || exit 0
+printf '%s\n' "${new_count}" 2>/dev/null >"${counter_file}" || exit 0
 
 # 5. No-progress mechanical brake. Track the per-agent streak of exact-duplicate call signatures in a
 #    DISJOINT sibling state file (.sig, TTL-swept with the counter). A repeated identical signature is
@@ -443,7 +445,7 @@ if [[ -n "${signature}" ]]; then
     {
       IFS= read -r prior_signature
       IFS= read -r prior_repeat
-    } <"${sig_file}" 2>/dev/null || true
+    } 2>/dev/null <"${sig_file}" || true
     prior_signature="$(printf '%s' "${prior_signature}" | tr -cd 'a-f0-9')"
     [[ "${prior_repeat}" =~ ^[0-9]+$ ]] || prior_repeat=0
   fi
@@ -453,7 +455,7 @@ if [[ -n "${signature}" ]]; then
     repeat=$((10#${prior_repeat} + 1))
   fi
   # Persist the streak; write failure → fail-open (the brake may misfire next call, never crashes).
-  printf '%s\n%s\n' "${signature}" "${repeat}" >"${sig_file}" 2>/dev/null || true
+  printf '%s\n%s\n' "${signature}" "${repeat}" 2>/dev/null >"${sig_file}" || true
   release_counter_lock
 
   # Two INDEPENDENT branches over the same streak. BLOCK first (armed + streak at the block limit) so a
