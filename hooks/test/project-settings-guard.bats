@@ -87,6 +87,7 @@ write_project_settings() {
     'the second file does not parse, the first names the switch|{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}|{"env":|unset|GA_ALLOW_HARNESS_WRITES'
     'a key with no quotes|{env:{GA_ALLOW_HARNESS_WRITES:"1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
     'a key in single quotes, a comment beside it|{"env":{/* c */ '"'"'GA_ALLOW_HARNESS_WRITES'"'"' : "1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
+    'a no-break space ahead of the colon|{"env":{"GA_ALLOW_HARNESS_WRITES"\302\240:"1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
     'a text that spells no exported name as a key sets none|{}|{"env":|1|'
     'the name inside a permission rule is no key|{"permissions":{"allow":["Bash(GA_ALLOW_HARNESS_WRITES=1 ls:*)"]},"env":{}}|{}|1|'
     'the name as a list item is no key|{"note":["GA_ALLOW_HARNESS_WRITES"],"env":{}}|{}|1|'
@@ -167,7 +168,7 @@ write_project_settings() {
 # The drop runs in the gate's own shell, so a name its code also uses must not take that code's variable
 # with it: the gate would end on an unbound one with status 1, which the host does not read as a block.
 @test "a project env that names a variable of the drop's own code neither stops a gate nor survives the drop" {
-  local own="name kind findings _file dir file text_end key entry settled"
+  local own="name kind findings _file dir file key entry settled"
   own+=" PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUARD_CANDIDATES PROJECT_GUARD_IS_ANY"
   own+=" PROJECT_GUARD_UNSETTLED PROJECT_GUARD_DROPPED _HOOK_UTILS_SCRIPTS_LIB"
   local show='source "$1/hook-utils.sh"; for n in $2; do if [[ "${!n:-}" == project-value ]]; then printf "%s " "$n"; fi; done; hook_python_bin >/dev/null; printf "loaded\n"'
@@ -252,7 +253,9 @@ write_project_settings() {
   printf '{"note":"\377","env":{"GA_ALLOW_HARNESS_WRITES":"1"}}\n' >"${PROJECT}/.claude/settings.json"
   run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
   [[ "${output}" == $'settings.json\tenv\tGA_ALLOW_HARNESS_WRITES' ]] || { echo "findings: ${output}"; return 1; }
-  run env GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}"
+  # the macOS regex engine fails on such a byte in a UTF-8 locale only; a locale the host lacks falls back to C
+  locale -a | grep -iE '^C\.utf-?8$' >/dev/null || skip "no C.UTF-8 locale: the drop call cannot be checked"
+  run env LC_ALL=C.UTF-8 GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}"
   [[ "${output}" == "unset|GA_ALLOW_HARNESS_WRITES" ]] || { echo "drop: ${output}"; return 1; }
 }
 

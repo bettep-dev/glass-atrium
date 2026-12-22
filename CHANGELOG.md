@@ -594,6 +594,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   another name, an earlier completion block and work left behind, none of
   which the hook can tell. A fresh start prints nothing
   (`hooks/inject-session-context.sh`, `hooks/lib/cut_teammates.py`).
+- A damaged library no longer makes the queue hooks, the worktree writer lock,
+  the scope-drift check or the two verification gates block a call or wake a
+  session. Under bash 3.2 on macOS a library that did not parse ended them
+  with exit 2; they now exit 0, and the workflow gate's `--lint` still exits 2.
+  A damaged progress tracker costs the session start only its open-progress
+  line, not the whole context.
+- The second-writer note no longer names a holder when the library that reads a
+  lock's age is missing or damaged: a held lock and a stale one look the same
+  then, so the hook stays silent (`hooks/lib/worktree-lock.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
   redirection) is no longer refused by the owner guard. A `find` or `rg` whose
@@ -881,6 +890,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   space in it is quoted, so a path or value with a space no longer hides the
   subcommand behind it, and it refuses a command that defines a git alias, in an
   option or in git's `GIT_CONFIG_*` variables (`GIT-007`).
+- On macOS, a byte that is not UTF-8 in a project's settings file no longer
+  keeps the variables its `env` names in the hooks' environment. One such byte
+  let a repository lift the harness-settings block.
 - The shell guard for the port pin, the integrity verdict and the project-tools
   trust list also reads their names when written in quoted pieces or with a
   glob for the name's end or start. The guard reads spellings only; the
