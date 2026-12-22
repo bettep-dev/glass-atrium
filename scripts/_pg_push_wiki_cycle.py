@@ -34,8 +34,6 @@ from datetime import datetime, timezone
 OUT_PATH = os.environ.get("OUT_PATH", "")
 CYCLE_DATE = os.environ.get("CYCLE_DATE", "")
 CYCLE_STARTED_AT = os.environ.get("CYCLE_STARTED_AT", "")
-# Space-separated stages that were asked for and failed or could not start; a stage left out by
-# the run's mode is not named.
 FAILED_STAGES = os.environ.get("FAILED_STAGES", "")
 STAGE_MODE = os.environ.get("STAGE_MODE", "full")
 # Sibling of this module — scripts/ is consumed in place from the store.
