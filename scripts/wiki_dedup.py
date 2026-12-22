@@ -47,6 +47,7 @@ if str(_HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(_HOOKS_DIR))
 from daemon_config import WORKER_MAX_BUDGET_USD, WORKER_MODEL  # noqa: E402
 import ga_paths  # noqa: E402 — hooks dir pinned by the insert above
+from claude_auth_failure import detect_auth_failure, starts_with_auth_failure  # noqa: E402
 from claude_call_sandbox import SANDBOX_ARGV, build_child_env, sandbox_cwd  # noqa: E402
 
 # Cost guard: max 5 Haiku calls per cycle.
@@ -68,24 +69,6 @@ AUTH_ERROR_VERDICT = "error:auth"
 # The headless login token (scripts/lib/claude-auth-env.sh). The stage runner starts this module
 # with it in the environment; the call sandbox passes it on to the claude call.
 CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
-
-# Login-failure signatures in the CLI's output. Mirrors autoagent/daemon_cycle_parts/haiku_text.py
-# _HAIKU_AUTH_PATTERNS (no shared runtime; scripts/test/test_wiki_dedup_failed_calls.py holds the
-# two sets equal). The precision notes live there.
-_AUTH_FAILURE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Invalid\s+authentication\s+credentials", re.IGNORECASE),
-    re.compile(r"Failed\s+to\s+authenticate", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*401", re.IGNORECASE),
-    re.compile(r"HTTP\s*401", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*403", re.IGNORECASE),
-    re.compile(r"HTTP\s*403", re.IGNORECASE),
-)
-
-
-def _detect_auth_failure(stderr: str, stdout: str) -> bool:
-    """True iff the CLI output carries a login-failure signature."""
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return any(pat.search(combined) for pat in _AUTH_FAILURE_PATTERNS)
 
 
 def _get_error_class(verdict: str) -> str:
@@ -131,7 +114,7 @@ class DedupResult:
     # Failed model calls of this cycle, error class → count.
     llm_errors: dict[str, int] = field(default_factory=dict)
     # Whether the headless login token was in this stage's environment.
-    headless_token: bool = False
+    has_headless_token: bool = False
 
 
 # -- Note scanning -----------------------------------------------------------
@@ -477,7 +460,7 @@ def _call_haiku_dedup(
 
     if completed.returncode != 0:
         # Login failure first: its text can repeat the refused credential, so none of it is kept.
-        if _detect_auth_failure(completed.stderr, completed.stdout):
+        if detect_auth_failure(completed.stderr, completed.stdout):
             return AUTH_ERROR_VERDICT, "the model call could not log in", "either"
         tail = (completed.stderr or completed.stdout or "")[:200]
         return f"error:haiku-exit-{completed.returncode}", tail, "either"
@@ -487,8 +470,7 @@ def _call_haiku_dedup(
     rationale_m = re.search(r"^RATIONALE:\s*(.+)$", text, re.MULTILINE)
     target_m = re.search(r"^MERGE_TARGET:\s*(\S+)", text, re.MULTILINE)
 
-    # The CLI can report a login failure in its output and still exit 0.
-    if not verdict_m and _detect_auth_failure("", text):
+    if not verdict_m and starts_with_auth_failure(text):
         return AUTH_ERROR_VERDICT, "the model call could not log in", "either"
 
     verdict = verdict_m.group(1).lower() if verdict_m else "error:no-verdict"
@@ -532,7 +514,7 @@ def run_dedup(
         scanned_notes=len(notes),
         candidate_clusters=0,
         llm_calls_used=0,
-        headless_token=bool(os.environ.get(CLAUDE_OAUTH_TOKEN_ENV)),
+        has_headless_token=bool(os.environ.get(CLAUDE_OAUTH_TOKEN_ENV)),
     )
 
     if len(notes) < 2:
@@ -646,7 +628,7 @@ def run_dedup(
     if is_login_refused:
         held = (
             "a headless token was held"
-            if result.headless_token
+            if result.has_headless_token
             else "no headless token was held, stored login only"
         )
         result.errors.append(
@@ -675,7 +657,7 @@ def dedup_result_to_dict(result: DedupResult) -> dict:
         "llm_calls_used": result.llm_calls_used,
         "not_verified": result.not_verified,
         "llm_errors": result.llm_errors,
-        "headless_token": result.headless_token,
+        "has_headless_token": result.has_headless_token,
         # Stage-scoped budget ceiling so the per-cycle report surfaces the
         # dedup --max-budget-usd. Always the daemon_config SoT value (field
         # had no per-result variability).

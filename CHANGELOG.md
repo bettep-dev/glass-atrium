@@ -356,6 +356,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   check that could not answer.
   `glass-atrium doctor` in a source checkout fails on a damaged record, and it and
   `scripts/publish-release.sh` name the way back instead of a regeneration.
+- `wiki-daemon-cycle.sh` no longer reads `WIKI_DAEMON_LIMIT`, and its cycle
+  module no longer reads `WIKI_DAEMON_RAW_LIMIT`: the backlog count always
+  covers every raw source. `--limit` is still accepted without effect, and a
+  value that is not a number no longer stops the job.
 
 ### Fixed
 
@@ -383,10 +387,6 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The document viewer's console line about a failed Tailwind script also appears
   when the script arrives but does not run; such a runtime used to end in an
   unhandled rejection.
-- The first wiki index sync works when the first `sqlite3` on `PATH` was built
-  without FTS5, as an Android SDK's can be. It uses the next one that has the
-  module; when none has it, it stops before creating the database and names the
-  binaries it tried.
 - Every ⓘ button in the monitor shows its name as a tooltip. Only the one on
   the Queue page's list did before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
@@ -423,8 +423,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A wiki night whose compile step failed or reached the usage limit keeps that
   status, and its run length covers the whole job. The job's second step wrote
   its own status and times over the compile step's, so such a night read ok with
-  a run length near zero. A second step whose index sync did not complete, or
-  whose model calls failed, now reads as a warning instead of ok.
+  a run length near zero. A second step with a stage that failed or could not
+  start, or whose model calls failed, now reads as a warning instead of ok,
+  also when the failed stage left nothing in the night's report. A single stage
+  run by hand later that day (`--dedup-only`, for one) no longer stretches the
+  run length.
 - The pricing loader no longer stops on input it does not expect: a pricing
   file, refreshed copy or overlay nested past the JSON parser's depth, a
   `fallback_model` or source `format` that is not text, a remote price too
@@ -606,6 +609,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   each raw source without a note, which no stage read: its report keeps
   `true_backlog` and the index sync result and drops `compilations`,
   `raw_processed` and `cost_guard`.
+- The wiki duplicate check no longer reads a model answer about login errors as
+  a refused login. An answer without a verdict line that mentioned, say, HTTP
+  401 ended the night's calls and reported a failed login; it now counts as a
+  call without a verdict, and the next pair is tried.
+- The wiki index is created on a machine whose first `sqlite3` on `PATH` has no
+  full-text search (a mobile SDK ships one): `wiki-init-db.sh` takes the first
+  one that can hold the index. When none can, it stops before it writes
+  anything and names each binary it tried and what that one refused.
+- The nightly wiki job and the self-improvement cycle stop with a line that
+  names the file when `scripts/lib/claude-auth-env.sh`, the shipped login
+  helper, is missing. Before, they ran on, and the wiki steps left a login
+  token from the job's environment visible to every program they started.
 - Without `jq`, a hook's error line stays one valid JSON object when a message
   carries a control character, or its context a backslash escape, a number or
   spacing that JSON does not allow (such a context is kept as text under

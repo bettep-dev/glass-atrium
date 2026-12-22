@@ -163,17 +163,16 @@ fi
 # 0600 secrets file (render-claude-auth.sh) with the lib's non-exporting loader: the token
 # is held in CLAUDE_AUTH_TOKEN_HELD (never exported) and reaches the single claude call
 # below through claude_auth_run alone — the lock helper, wiki-sync, psql and the PG helper
-# run without it. Absent → loud WARN + keychain fallback.
+# run without it. No secrets file → loud WARN + keychain fallback. The lib ships beside this
+# script, so a copy without it is a broken install and stops here.
 CLAUDE_AUTH_ENV_LIB="$WIKI_COMPILE_SELF_DIR/lib/claude-auth-env.sh"
-if [ -f "$CLAUDE_AUTH_ENV_LIB" ]; then
-  # shellcheck source=lib/claude-auth-env.sh
-  . "$CLAUDE_AUTH_ENV_LIB"
-  claude_auth_load_token
-else
-  echo "[wiki-daily-compile] WARN: claude-auth-env lib missing ($CLAUDE_AUTH_ENV_LIB) — keychain auth only" >&2
-  # no lib → no held token: the claude call runs with whatever the environment already carries
-  claude_auth_run() { "$@"; }
+if [[ ! -r "$CLAUDE_AUTH_ENV_LIB" ]]; then
+  echo "[wiki-daily-compile] FATAL: cannot source the login helper $CLAUDE_AUTH_ENV_LIB" >&2
+  exit 1
 fi
+# shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh
+. "$CLAUDE_AUTH_ENV_LIB"
+claude_auth_load_token
 
 # Quota-footer timezone — RESOLVED [meta].timezone (env-overridable), ERE-escaped for the
 # quota greps below. Resolution rationale lives in atrium_load_timezone (lib/atrium-config.sh).

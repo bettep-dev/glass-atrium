@@ -1,11 +1,11 @@
 """Tool-less sandbox for the daemons' unattended text-only `claude -p` calls.
 
-The autoagent worker / pre-verify calls and the wiki daemon worker only need a
+The autoagent worker / pre-verify calls and the wiki duplicate check only need a
 TEXT answer back: every write is done by the daemon itself from that text. Yet a
 bare `claude -p` inherits the user's settings (hooks, permissions such as
 `Bash(*)`), MCP servers found by an upward walk from the cwd, the built-in tool
 set, and the daemon's whole environment. Prompt text the daemon embeds is
-attacker-influenced (pattern labels, agent bodies, proposed diffs, raw wiki
+attacker-influenced (pattern labels, agent bodies, proposed diffs, wiki note
 excerpts), so an injected instruction could otherwise run a shell or read files
 anywhere under $HOME during the unattended run.
 

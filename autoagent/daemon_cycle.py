@@ -78,6 +78,7 @@ for _hooks_dir in (_PG_HOOKS_DIR, _REPO_HOOKS_DIR):
     if str(_hooks_dir) not in sys.path:
         sys.path.insert(0, str(_hooks_dir))
 import ga_paths  # noqa: E402 — hooks dir pinned by the loop above
+from claude_auth_failure import detect_auth_failure  # noqa: E402 — hooks dir pinned above
 from claude_call_sandbox import (  # noqa: E402 — hooks dir pinned by the loop above
     SANDBOX_ARGV,
     build_child_env,
@@ -135,7 +136,6 @@ from daemon_cycle_parts.haiku_text import (  # noqa: E402 — hooks dir pinned a
     _CONSOLIDATED_PROMPT_TEMPLATE,
     _IANA_TZ_REGIONS,
     _detect_budget_too_low,
-    _detect_auth_failure,
     redact_secrets,
     flatten_log_field,
     _detect_transient_overload,
@@ -2002,7 +2002,7 @@ def _run_haiku_with_retry(
         # No retry: a 401 already broke the transient loop above
         # (is_exit_transient=False), and re-calling an expired credential is
         # futile. The precision-constrained patterns never steal a quota signal.
-        if _detect_auth_failure(completed.stderr, completed.stdout):
+        if detect_auth_failure(completed.stderr, completed.stdout):
             return _build_failure_proposal(
                 target_file=target_file,
                 rationale=(

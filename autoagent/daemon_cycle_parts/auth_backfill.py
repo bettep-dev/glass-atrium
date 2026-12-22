@@ -2,7 +2,9 @@
 signatures, deciding whether a stored proposal row is a mislabeled auth failure, and wording
 the corrected rationale. The PG read and the row update stay in daemon_cycle.py.
 
-Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+Beside the stdlib and a sibling part it imports `claude_auth_failure` from hooks/, which
+daemon_cycle.py puts on sys.path before it imports any part; imported by itself, this part needs
+the hooks directory there. It imports on an install's python3 3.9. Nothing here reads a
 daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
 daemon_cycle.py.
 """
@@ -14,7 +16,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from daemon_cycle_parts.haiku_text import _detect_auth_failure, redact_secrets
+from claude_auth_failure import detect_auth_failure
+from daemon_cycle_parts.haiku_text import redact_secrets
 
 
 # The mislabel state to repair + the generic-non-zero rationale prefix that the
@@ -49,7 +52,7 @@ def _collect_auth_failure_evidence(
 ) -> dict[tuple[str, str], list[tuple[Path, str]]]:
     """Map (cycle_date, agent) → matched 401 failure-log (path, returncode) list.
 
-    ONLY logs whose body carries a 401/credential signature (`_detect_auth_failure`)
+    ONLY logs whose body carries a 401/credential signature (`detect_auth_failure`)
     are recorded — a quota ('Limit reached') or transient (529 Overloaded) log for
     the same agent/day is correctly EXCLUDED, so the backfill never relabels a
     non-auth failure. Uses the ACTUAL matched file paths (no '2x' glob placeholder).
@@ -68,7 +71,7 @@ def _collect_auth_failure_evidence(
                 f"{type(exc).__name__}: {str(exc)[:160]}\n"
             )
             continue
-        if not _detect_auth_failure(content, ""):
+        if not detect_auth_failure(content, ""):
             continue
         cycle_date, agent, returncode = _parse_haiku_failure_log_meta(content)
         if not cycle_date or not agent:
