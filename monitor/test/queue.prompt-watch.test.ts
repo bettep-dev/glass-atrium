@@ -119,6 +119,7 @@ function notice(sessionId: string, ageMs = 60_000): void {
 type HostRow = { sessionId: string; status: string; waitingFor?: string; kind?: string };
 const waiting = (sessionId: string, waitingFor = "permission prompt"): HostRow => ({ sessionId, status: "waiting", waitingFor });
 const idle = (sessionId: string): HostRow => ({ sessionId, status: "idle" });
+const busy = (sessionId: string, kind: string): HostRow => ({ sessionId, status: "busy", kind });
 
 function setListing(rows: HostRow[]): void {
   writeFileSync(file.listing, JSON.stringify(rows.map((row) => ({ kind: "interactive", ...row }))));
@@ -227,6 +228,10 @@ describe("a report becomes an item", () => {
   describe("without a confirmed time, and stays through the next pass, when the host cannot say", () => {
     const rows: Array<{ name: string; agent: PromptAgent | null; tool?: string; host: () => HostStateProvider; listed: (sessionId: string) => HostRow[] }> = [
       { name: "a kind the listing was never measured to show, the session listed at rest", agent: UNLISTED_AGENT, host: buildHost, listed: (sessionId) => [idle(sessionId)] },
+      { name: "a teammate in a background session listed at work", agent: TEAMMATE, host: buildHost, listed: (sessionId) => [busy(sessionId, "background")] },
+      { name: "an agent in a background session listed at work", agent: SUBAGENT, host: buildHost, listed: (sessionId) => [busy(sessionId, "background")] },
+      { name: "a teammate in an interactive session listed at work", agent: TEAMMATE, host: buildHost, listed: (sessionId) => [busy(sessionId, "interactive")] },
+      { name: "an agent in an interactive session listed at work", agent: SUBAGENT, host: buildHost, listed: (sessionId) => [busy(sessionId, "interactive")] },
       { name: "a tool whose dialog was never measured, the session listed at rest", agent: null, tool: "WebFetch", host: buildHost, listed: (sessionId) => [idle(sessionId)] },
       { name: "no claude on the monitor's PATH", agent: null, host: () => new HostStateProvider(null), listed: () => [] },
       { name: "a failing call", agent: null, host: () => buildHost("exit 1"), listed: () => [] },
@@ -350,6 +355,20 @@ describe("a wait that ended", () => {
     await runPass([sessionId], { rows: [idle(sessionId)] });
     const [item] = await findItems(sessionId);
     assert.deepEqual([item?.status, item?.withdrawReason, findReportIds(sessionId)], ["withdrawn", "prompt_closed", []]);
+  });
+
+  describe("not by the listing for an agent inside the session: its item stays confirmed until the agent's own end event", () => {
+    for (const agent of [SUBAGENT, TEAMMATE]) {
+      test(agent === SUBAGENT ? "a subagent" : "a teammate", async () => {
+        const sessionId = await raise([agent]);
+        const [confirmed] = await findItems(sessionId);
+        await runPass([sessionId], { rows: [idle(sessionId)] });
+        const [kept] = await findItems(sessionId);
+        await postEnd(sessionId, agent.id);
+        assert.deepEqual([kept?.status, kept?.promptConfirmedAt], ["open", confirmed?.promptConfirmedAt]);
+        assert.deepEqual(await getOutline(sessionId), [`withdrawn ${agent.id}`]);
+      });
+    }
   });
 
   describe("by the listing, but with two agents waiting: it ends neither, the store's reports held or lost to a restart", () => {
@@ -482,11 +501,11 @@ describe("after a monitor restart", () => {
   };
 
   test("an open item is judged by the listing: a wait it still shows stays with a newer time, one it shows ended is withdrawn", async () => {
-    const [still, ended] = [await raiseLost(null), await raiseLost(TEAMMATE)];
+    const [still, ended] = [await raiseLost(null), await raiseLost(null)];
     const [before] = await findItems(still);
     await runPass([still, ended], { rows: [waiting(still), idle(ended)], isStart: true });
     const [kept] = await findItems(still);
-    assert.deepEqual([await getOutline(still), await getOutline(ended)], [["open main"], [`withdrawn ${TEAMMATE.id}`]]);
+    assert.deepEqual([await getOutline(still), await getOutline(ended)], [["open main"], ["withdrawn main"]]);
     assert.deepEqual([kept?.id, kept?.promptCalls], [before?.id, before?.promptCalls]);
     assert.ok((kept?.promptConfirmedAt ?? 0) > (before?.promptConfirmedAt ?? 0), "the confirmed time did not move");
   });

@@ -217,12 +217,9 @@ describe("what a listing says of one waiting agent", () => {
     { name: "an interactive main session's file edit", kind: "interactive", wait: { tools: ["Edit"] } },
     { name: "an interactive main session's question", kind: "interactive", wait: { tools: ["AskUserQuestion"] } },
     { name: "an interactive main session's plan approval", kind: "interactive", wait: { tools: ["ExitPlanMode"] } },
-    { name: "an interactive session's subagent", kind: "interactive", wait: { agentId: AGENT.subagent } },
-    { name: "an interactive session's teammate", kind: "interactive", wait: { agentId: AGENT.teammate } },
     { name: "a background main session's command", kind: "background", wait: {} },
     { name: "a background main session's question", kind: "background", wait: { tools: ["AskUserQuestion"] } },
     { name: "a background main session's plan approval beside a command", kind: "background", wait: { tools: ["Bash", "ExitPlanMode"] } },
-    { name: "a background session's teammate", kind: "background", wait: { agentId: AGENT.teammate } },
   ];
   for (const row of confirmed) {
     test(`${row.name}: a waiting session confirms it, a session no longer waiting ends it`, () => {
@@ -231,8 +228,21 @@ describe("what a listing says of one waiting agent", () => {
     });
   }
 
+  // an agent's dialog may open only after its report → until then the host lists the session at work
+  const confirmedOnly: Array<{ name: string; agentId: string }> = [
+    { name: "an interactive session's subagent", agentId: AGENT.subagent },
+    { name: "an interactive session's teammate", agentId: AGENT.teammate },
+  ];
+  for (const row of confirmedOnly) {
+    test(`${row.name}: a waiting session confirms it, a session no longer waiting does not end it`, () => {
+      const verdicts = ["waiting", "busy", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), buildWait({ agentId: row.agentId, wasListed: true })));
+      assert.deepEqual(verdicts, ["waiting", "unconfirmed", "unconfirmed"]);
+    });
+  }
+
   const unmeasured: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
     { name: "a background session's subagent, whose id never tells foreground from background", kind: "background", wait: { agentId: AGENT.subagent } },
+    { name: "a background session's teammate", kind: "background", wait: { agentId: AGENT.teammate } },
     { name: "a question inside a teammate", kind: "interactive", wait: { agentId: AGENT.teammate, tools: ["AskUserQuestion"] } },
     { name: "a tool whose dialog was never measured", kind: "interactive", wait: { tools: ["WebFetch"] } },
     { name: "an MCP server's tool", kind: "interactive", wait: { tools: ["mcp__tracker__createIssue"] } },
