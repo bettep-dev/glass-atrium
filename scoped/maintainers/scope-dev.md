@@ -22,7 +22,7 @@ Companion to `scoped/scope-dev.md`, which carries DEV-agent-facing duties only. 
 | the style_ref, minimalism and non-waiver lead lines | `hooks/test/inject-scope-single-delivery.bats` → `RETIRED_BLOCKS` | each anchor on one line, that line in no other member file |
 | the premise-audit lead | `skills/glass-atrium-ops-orchestrator.md` → `PREMISE_AUDIT_Q` | byte-identical with `scoped/scope-qa.md`; no scan reads it |
 | the `Pre-Edit Facts: <file_path>` header shape | `hooks/advisory-preedit-facts.sh`, parsing agent transcripts | change it only with the hook and `test/advisory-preedit-facts.bats` |
-| the whole file, as a rule excerpt | `autoagent/daemon_cycle.py` verify prompt (`RULE_EXCERPT_CHAR_CAP`) | nothing — restructure freely |
+| the whole file, as a rule excerpt | `autoagent/daemon_cycle_parts/pre_verify_prompt.py`, the verify prompt (`RULE_EXCERPT_CHAR_CAP`) | nothing — restructure freely |
 | the file's basename | `hooks/validate-compliance-matrix.sh` Layer A (depth-1 `find` over `scoped/`) | a Compliance Matrix row for `scope-dev.md` |
 
 - `FIRST_LINK_LITERAL`: defined in `hooks/enforce-workflow-verify-stage.sh`, cross-read by the firstlink suite.

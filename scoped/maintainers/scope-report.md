@@ -24,7 +24,7 @@ Corpus-maintenance companion to that rule file. Nothing here is delivered to an 
 |---|---|---|
 | glass-atrium-intel-reporter, at spawn | its Tier-2 rule text: an index line plus `## Absolute Rules` by default, the whole file under inline delivery | the rule leaves the reporter's context, and the body pointer naming that section dangles |
 | `scripts/test/doctrine-budget-parity.bats` | `## Pre-drawing Doctrine [REPORT]`, as the SoT it compares against the monitor sources | the suite reds — that section is machine-load-bearing in this file and cannot move here |
-| `autoagent/daemon_cycle.py` | the whole file, excerpted as the C3 axis of the rule-improvement verify prompt | an empty file directs `C3: FAIL`; a rename or a move out of `scoped/` breaks its agent→scope-file map |
+| `autoagent/daemon_cycle_parts/pre_verify_prompt.py` | the whole file, excerpted as the C3 axis of the rule-improvement verify prompt | an empty file directs `C3: FAIL`; a rename or a move out of `scoped/` breaks the agent→scope-file map in `autoagent/daemon_cycle_parts/verify_files.py` |
 | `agents/GLASS_ATRIUM_GLOBAL_RULES.md` → Monitor address | `### Emission contract`, for what to POST and when | every agent's Tier-1 pointer dangles |
 | agent bodies, skills, `scoped/scope-planning.md`, maintainer notes | the H2/H3 headings by name — find them with a corpus grep of the heading | a rename or deletion dangles them; fix every citer in the same pass |
 

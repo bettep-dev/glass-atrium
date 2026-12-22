@@ -71,7 +71,7 @@ Each duty already lives at the site named.
   - The matrix's Tier 2 table row writes the path in inline code, which `monitor/src/server/architecture/governance-membership.ts` treats as a declared document and reports absent if the source file stops existing.
   - Its Compliance Matrix `scope-wiki.md` row carries the basename in plain text.
 - After an edit, `python3 hooks/lib/inject_chunk.py --audit` should still report `events=none` for the curator.
-- `autoagent/daemon_cycle.py` → `_AGENT_SCOPE_MAP` maps the curator to the source file by basename for the daemon verify prompt's C3 axis.
+- `autoagent/daemon_cycle_parts/verify_files.py` → `_AGENT_SCOPE_MAP` maps the curator to the source file by basename for the daemon verify prompt's C3 axis.
   - A missing source file emits `SCOPE_UNRESOLVED_SIGNAL` (`_scope_file_for_agent`); an empty one emits `SCOPE_EMPTY_SIGNAL` (`_empty_excerpt_directive`, both in `autoagent/daemon_cycle_parts/pre_verify_text.py`).
   - Each warns on stderr and tells the verifier to answer C3: FAIL.
 
