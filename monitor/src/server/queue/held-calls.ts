@@ -1,0 +1,150 @@
+// Held-call store: the tool calls whose permission hook still waits for the owner, held in this process's memory only —
+// never on disk, in the database, in a log or in an error. A call is a claim of a local process, and nothing here
+// allows, denies or answers one.
+//
+// Digest rule — one rule for this store, the permission hook and the approval page; examples: test/fixtures/held-call-digests.json
+// - input: every byte the host wrote to the hook's standard input, first to last, a trailing newline included
+// - nothing decoded, trimmed, normalised, reordered or written out again before hashing
+// - SHA-256 over those bytes → 64 lowercase hex digits
+
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+
+import { QueueRequestError } from "./errors.js";
+import { permissionRequestEventSchema } from "./schemas.js";
+
+/**
+ * Past a cap the new call is not held; no cap removes, shortens or lapses another agent's call.
+ * - CALL_BYTES / MACHINE_BYTES count received bytes · SESSION_CALLS / MACHINE_CALLS count calls held at once
+ * - LAPSE_MS runs from the hook's last ask, the opening included → several of its short asks may fail before the call goes
+ */
+export const HELD_CALL_LIMIT = {
+  CALL_BYTES: 1024 * 1024,
+  MACHINE_BYTES: 16 * 1024 * 1024,
+  SESSION_CALLS: 16,
+  MACHINE_CALLS: 64,
+  LAPSE_MS: 15_000,
+} as const;
+
+const NONCE_BYTES = 32;
+
+export interface HeldCall {
+  readonly id: string;
+  /** Inside an agent this is the parent session's id. */
+  readonly sessionId: string;
+  /** null → the main session. */
+  readonly agentId: string | null;
+  /** By the digest rule above. */
+  readonly digest: string;
+  /** As received → the only source of every view of the call. */
+  readonly bytes: Uint8Array<ArrayBuffer>;
+  readonly openedAt: Date;
+}
+
+/** For the hook alone: `nonce` is the call's one-time value, handed out here once and never readable again. */
+export interface OpenedCall {
+  readonly id: string;
+  readonly nonce: string;
+}
+
+type CallAgent = Pick<HeldCall, "sessionId" | "agentId">;
+
+interface StoredCall {
+  readonly call: HeldCall;
+  readonly nonceHash: Buffer;
+  readonly askedAt: Date;
+}
+
+/** In-memory store, at most one call per agent: its newest. Every access first removes the calls whose hook stopped asking. */
+export class HeldCallRepository {
+  private readonly stored = new Map<string, StoredCall>();
+
+  constructor(private readonly now: () => Date = () => new Date()) {}
+
+  /**
+   * Holds one call, its session and agent read from the bytes themselves.
+   * The agent's older call closes even when the new one is past a cap → an owner's answer never meets a call the agent has left.
+   * @param digest - the hook's own, by the digest rule
+   * @throws QueueRequestError — 400 `held_call_digest_mismatch` or `held_call_malformed`, both leaving every call held ·
+   * 422 `held_call_size` · 429 `held_call_cap`; none carries call text
+   */
+  open(bytes: Uint8Array, digest: string): OpenedCall {
+    if (getHash(bytes).toString("hex") !== digest) {
+      throw new QueueRequestError(400, "held_call_digest_mismatch", "the received call does not hash to the digest sent with it");
+    }
+    const agent = getAgentOrThrow(bytes);
+    this.deleteLapsed();
+    this.deleteAgentCall(agent);
+    this.assertCapacity(agent.sessionId, bytes.length);
+    const id = randomUUID();
+    const nonce = randomBytes(NONCE_BYTES).toString("base64url");
+    const openedAt = this.now();
+    // new Uint8Array copies, where Buffer's own slice would share the sender's memory
+    this.stored.set(id, { call: { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt }, nonceHash: getHash(nonce), askedAt: openedAt });
+    return { id, nonce };
+  }
+
+  /** The hook asks on → true and the call lives on; false once the call is gone, and alike for a value that is not its own. */
+  ask(id: string, nonce: string): boolean {
+    this.deleteLapsed();
+    const stored = this.stored.get(id);
+    // equal-length hashes → timingSafeEqual never throws
+    if (stored === undefined || !timingSafeEqual(getHash(nonce), stored.nonceHash)) return false;
+    this.stored.set(id, { ...stored, askedAt: this.now() });
+    return true;
+  }
+
+  /** A copy, its bytes included; null once the call lapsed or its agent opened a newer one. */
+  find(id: string): HeldCall | null {
+    this.deleteLapsed();
+    return structuredClone(this.stored.get(id)?.call ?? null);
+  }
+
+  /** Removes every call whose hook has not asked for LAPSE_MS at `now` → how many. */
+  deleteLapsed(now: Date = this.now()): number {
+    let removed = 0;
+    for (const [id, { askedAt }] of this.stored) {
+      if (now.getTime() - askedAt.getTime() < HELD_CALL_LIMIT.LAPSE_MS) continue;
+      this.stored.delete(id);
+      removed += 1;
+    }
+    return removed;
+  }
+
+  private deleteAgentCall({ sessionId, agentId }: CallAgent): void {
+    for (const [id, { call }] of this.stored) {
+      if (call.sessionId === sessionId && call.agentId === agentId) this.stored.delete(id);
+    }
+  }
+
+  private assertCapacity(sessionId: string, size: number): void {
+    const { CALL_BYTES, MACHINE_BYTES, SESSION_CALLS, MACHINE_CALLS } = HELD_CALL_LIMIT;
+    if (size > CALL_BYTES) throw new QueueRequestError(422, "held_call_size", `a held call has at most ${CALL_BYTES} bytes`);
+    const calls = [...this.stored.values()].map((stored) => stored.call);
+    const sessionCount = calls.filter((call) => call.sessionId === sessionId).length;
+    const heldBytes = calls.reduce((sum, call) => sum + call.bytes.length, 0);
+    if (sessionCount >= SESSION_CALLS || calls.length >= MACHINE_CALLS || heldBytes + size > MACHINE_BYTES) {
+      throw new QueueRequestError(429, "held_call_cap", "held calls are at their session or machine cap");
+    }
+  }
+}
+
+function getHash(input: Uint8Array | string): Buffer {
+  return createHash("sha256").update(input).digest();
+}
+
+function getAgentOrThrow(bytes: Uint8Array): CallAgent {
+  const event = permissionRequestEventSchema.safeParse(getParsed(bytes));
+  if (!event.success) {
+    throw new QueueRequestError(400, "held_call_malformed", "the received call is not a permission request of the host in valid UTF-8 JSON");
+  }
+  return { sessionId: event.data.session_id, agentId: event.data.agent_id ?? null };
+}
+
+/** The parsed event, or undefined; the parser's error is dropped, as its message quotes the call. */
+function getParsed(bytes: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch {
+    return undefined;
+  }
+}

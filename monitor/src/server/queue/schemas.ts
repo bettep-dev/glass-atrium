@@ -173,6 +173,16 @@ export const promptOpenedBodySchema = z.union([
 /** The hook's report that one agent waits no longer; null = the main session, always stated. */
 export const promptEndedBodySchema = z.strictObject({ sessionId, agentId: hostId.nullable() });
 
+/**
+ * What the held-call store reads from the host's own event: whose call it is (held-calls.ts → getAgentOrThrow).
+ * No `agent_id` → the main session; every other field passes unread.
+ */
+export const permissionRequestEventSchema = z.object({
+  hook_event_name: z.literal("PermissionRequest"),
+  session_id: sessionId,
+  agent_id: hostId.optional(),
+});
+
 export const emptyBodySchema = z.strictObject({});
 
 export const answerBodySchema = z
