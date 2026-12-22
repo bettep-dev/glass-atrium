@@ -211,6 +211,15 @@ run_single_operator() {
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor monitor-user --agents-dir "${AGENTS}"
 }
 
+# assert_past_gate — the last `run` of the single path got through the gate and the lock to the
+# proposal selection, which stops on the masked psql: any other end is a run that died on the way.
+assert_past_gate() {
+  [[ "${status}" -eq 3 && "${output}" == *"--proposal-id requires psql"* ]] || {
+    echo "expected the exit-3 psql stop past the gate, got rc=${status}: ${output}" >&2
+    return 1
+  }
+}
+
 # ---------------------------------------------------------------------------
 # 1. --help stays 0 (preflight is AFTER arg-parse, so --help never reaches it)
 # ---------------------------------------------------------------------------
@@ -276,7 +285,7 @@ run_single_operator() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_ALLOW_UNVERIFIED=1 \
     bash "${SANDBOX_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  [[ "${status}" -eq 0 && "${output}" == *"batch auto-apply closed"* ]] || return 1
   [[ "${output}" == *"UNVERIFIED"* ]] || return 1
 }
 
@@ -294,7 +303,7 @@ run_single_operator() {
   run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     bash "${SANDBOX_SCRIPT}" --dry-run --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  [[ "${status}" -eq 0 && "${output}" == *"batch auto-apply closed"* ]] || return 1
   [[ "${output}" != *"test root absent"* ]] || return 1
 }
 
@@ -312,7 +321,7 @@ run_single_operator() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     bash "${SANDBOX_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  [[ "${status}" -eq 0 && "${output}" == *"batch auto-apply closed"* ]] || return 1
   [[ "${output}" != *"test root absent"* ]] || return 1
 }
 
@@ -431,7 +440,7 @@ CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","ga
   # the gate fires too → marker written.
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_past_gate || return 1
   [[ -f "${MARKER}" ]] || return 1
 
   # The same path under the explicit machine token behaves the same.
@@ -440,13 +449,13 @@ CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","ga
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh" \
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor daemon-apply-flip --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_past_gate || return 1
   [[ -f "${MARKER}" ]] || return 1
 
   # Operator approve (monitor-user): the heavy gate is exempt → marker NOT written.
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
   run_single_operator PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_past_gate || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
 
@@ -481,7 +490,7 @@ CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","ga
   make_sandbox roots
   make_runner "${WORK}/runner-red.sh" 1
   run_single_operator PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_past_gate || return 1
   [[ "${output}" != *"test suite FAILED"* ]] || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
@@ -599,7 +608,7 @@ PY
     PATH="${PSQL_MASKED}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh" \
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_past_gate || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
 
@@ -612,7 +621,7 @@ PY
   make_sandbox roots
   make_counting_runner "${WORK}/runner-flaky.sh" 1
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-flaky.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_past_gate || return 1
   [[ "${output}" == *"green_gate_flaky_retry"* ]] || return 1
   [[ "${output}" != *"test suite FAILED"* ]] || return 1
   # exactly TWO runner invocations (the red first run + the single retry),
@@ -645,7 +654,7 @@ PY
   make_sandbox roots
   make_counting_runner "${WORK}/runner-green1.sh" 0
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-green1.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_past_gate || return 1
   [[ "${output}" != *"green_gate_flaky_retry"* ]] || return 1
   [[ "$(wc -l <"${RUNNER_LOG}")" -eq 1 ]] || return 1
 }
@@ -751,11 +760,11 @@ print("%s|%s|%s|%s" % (row["status"], row["reason"], row["exit_code"], row["suit
   [[ "${fields}" == "abort|preflight_fatal|16|${WORK}/runner-red.sh" ]] || return 1
 }
 
-@test "persistence: a clean run past the gate writes no abort row" {
+@test "persistence: a run past the gate writes no abort row" {
   make_sandbox roots
   make_runner "${WORK}/runner-green.sh" 0
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-green.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_past_gate || return 1
   [[ "$(count_rows "${ABORT_ROW}")" -eq 0 ]] || return 1
 }
 
