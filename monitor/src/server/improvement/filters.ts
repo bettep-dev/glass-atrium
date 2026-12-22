@@ -92,7 +92,6 @@ export function buildOutcomeWhere(
     // hooks/_pg_learning_dualwrite.py).
     Prisma.sql`poisoned_window = FALSE`,
   ];
-  // Same registry gate as the proposal builders, on the outcomes table's `agent` column.
   pushMembershipFragment(fragments, canonicalKeys, Prisma.sql`agent`);
   if (agent !== null) {
     fragments.push(Prisma.sql`agent = ${agent}`);

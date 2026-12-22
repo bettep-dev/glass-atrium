@@ -20,12 +20,12 @@ type Listener = () => void;
 type Script = { src: string; async: boolean; addEventListener: (name: string, fn: Listener) => void };
 /** How a script ends: "error" — it does not arrive; "broken" — it arrives, does not parse or throws, and load fires all the same. */
 type Failure = "error" | "broken";
-type Page = { window: { ensureDocTailwind: () => Promise<void>; tailwind?: object; TAILWIND_CONFIG?: unknown }; builds: unknown[]; warnings: string[]; inserted: string[] };
+type Page = { window: { ensureDocTailwind: () => Promise<void>; tailwind?: object; TAILWIND_CONFIG?: unknown }; builds: object[]; warnings: string[]; inserted: string[] };
 
 /** The vendored runtime as the loader meets it: nothing is drawn when it starts, and each config assignment is a build. */
-function createRuntime(builds: unknown[]): object {
+function createRuntime(builds: object[]): object {
   return {
-    set config(theme: unknown) {
+    set config(theme: object) {
       builds.push(theme);
     },
   };
@@ -33,7 +33,7 @@ function createRuntime(builds: unknown[]): object {
 
 /** A page whose inserted scripts end as `failures` says; a src it does not list loads and runs. */
 function loadPage(failures: Record<string, Failure> = {}): Page {
-  const builds: unknown[] = [];
+  const builds: object[] = [];
   const warnings: string[] = [];
   const inserted: string[] = [];
   const window: Page["window"] = { ensureDocTailwind: () => Promise.resolve() };
@@ -53,7 +53,7 @@ function loadPage(failures: Record<string, Failure> = {}): Page {
       },
     },
   };
-  vm.runInNewContext(LOADER_SRC, { window, document, console: { warn: (line: string) => warnings.push(line) }, Promise, Error });
+  vm.runInNewContext(LOADER_SRC, { window, document, console: { warn: (line: string) => warnings.push(line) }, Promise });
   return { window, builds, warnings, inserted };
 }
 
@@ -76,8 +76,7 @@ describe("ensureDocTailwind", () => {
       const page = loadPage({ [CONFIG]: failure });
       await page.window.ensureDocTailwind();
 
-      assert.equal(page.builds.length, 1, "the runtime draws nothing until a config is assigned");
-      assert.deepEqual(Object.keys((page.builds[0] ?? { missing: true }) as object), [], "an empty config leaves the default theme in force");
+      assert.deepEqual(page.builds.map((theme) => Object.keys(theme)), [[]], "one build, on an empty config: the default theme stays in force");
       assert.equal(page.warnings.length, 1);
       assert.ok((page.warnings[0] ?? "").startsWith(`[tailwind-runtime-loader] ${CONFIG} ${said} — `), page.warnings[0]);
       assert.match(page.warnings[0] ?? "", /default theme.*whole page/);
