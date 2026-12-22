@@ -2,19 +2,17 @@
 # daemon-apply.sh ZERO-ELIGIBLE post-gate row suite — pins the heartbeat row a cycle with
 # nothing to apply writes.
 #
-# WHY THIS ROW EXISTS. doctor §14 reports an apply-preflight abort as a live condition until a LATER
-# post-gate row proves the gate re-opened. A cycle that clears the gate and finds zero eligible
-# patches used to print to stderr and exit 0 having written NOTHING, so a recovered-but-idle daemon
-# never superseded its own earlier abort: on the launchd path that stderr survives only in the
-# rotating /tmp/autoagent-daemon-loop.log, and the applied log — the only durable trace — stayed
-# silent. The row is the missing evidence, not a cosmetic log line.
+# WHY THIS ROW EXISTS. It is the only durable trace that an idle cycle ran, and its `gate` field
+# records what that cycle did with the preflight gate: on the launchd path stderr survives only in a
+# rotated log. doctor §14 reads the field — a row marked `skipped` verified nothing and supersedes no
+# earlier abort, and closed batch mode writes only such rows; a `cleared` row, which a batch run
+# writes once batch mode reopens, does supersede one.
 #
 # LITERAL CHOICE. The row carries the EXISTING `skip` literal with a new `reason`, never a dedicated
 # one. The producer's status-literal set is pinned by string equality in the status-literal-set row of
 # test/doctor-apply-abort-rows.bats under a preflight test root, so a new literal would redden that
-# suite, trip the fatal green-suite preflight, abort the live apply and write the very abort row this
-# row exists to supersede. The heartbeat-literal row below pins that the literal used stays inside
-# that already-pinned set.
+# suite and trip the fatal green-suite preflight of the next gated run. The heartbeat-literal row below
+# pins that the literal used stays inside that already-pinned set.
 #
 #   closed  batch mode, whatever either source holds → exit 0 and exactly ONE row: status skip, reason
 #           zero_eligible, patch_source closed; no backlog SELECT, no report read, nothing applied
@@ -300,18 +298,18 @@ print(json.dumps({"patches": rows}))
   esac
 }
 
-@test "batch mode is closed: every pre-closure source class lands one closed row, selects nothing and applies nothing" {
+@test "batch mode is closed: every source class lands one closed row, selects nothing and applies nothing" {
   # name | psql (stub = recording psql on PATH, masked = absent) | backlog answer | report | extra flag
   local rows=(
-    "empty backlog (was: heartbeat, backlog)|stub|empty|empty|"
-    "backlog holding eligible pending auto rows (was: apply)|stub|1|empty|"
-    "backlog above the anomaly threshold (was: exit-7 abort)|stub|3|empty|"
-    "backlog query fails (was: exit-21 abort)|stub|fail|empty|"
-    "empty report (was: heartbeat, report)|masked|empty|empty|"
-    "report carrying body-auto patches, haiku-skipped included (was: apply)|masked|empty|patches|"
-    "unreadable report (was: exit-22 abort)|masked|empty|truncated|"
-    "absent report (was: exit 0, no row)|masked|empty|absent|"
-    "dry-run batch (was: dryrun rows)|stub|1|patches|--dry-run"
+    "empty backlog|stub|empty|empty|"
+    "backlog holding eligible pending auto rows|stub|1|empty|"
+    "backlog above the anomaly threshold|stub|3|empty|"
+    "backlog query fails|stub|fail|empty|"
+    "empty report|masked|empty|empty|"
+    "report carrying body-auto patches, haiku-skipped included|masked|empty|patches|"
+    "unreadable report|masked|empty|truncated|"
+    "absent report|masked|empty|absent|"
+    "dry-run batch|stub|1|patches|--dry-run"
   )
   local row name psql backlog report flag path log other
   for row in "${rows[@]}"; do
@@ -446,11 +444,11 @@ print(json.dumps({"patches": rows}))
   }
 }
 
-# ── the row states WHICH of the two things the preflight gate did ────────────────────
+# ── the gate field — the row states WHICH of the two things the preflight gate did ─────────────
 #
-# The row alone is no proof that the cycle CLEARED the gate: on the operator-override hatch the gate is
-# skipped and nothing is verified, and doctor §14 must not read that row as a recovery that clears a
-# real abort. A FIELD rather than a new status literal: LITERAL CHOICE in the header.
+# A run that skipped the gate verified nothing, so its row must say so: doctor §14 would read an
+# unmarked row as a recovery and silently clear a real abort.
+# A FIELD rather than a new status literal: LITERAL CHOICE in the header.
 
 # run_apply_gate — the same fixture cycle WITHOUT the re-entry sentinel, so no escape hatch is taken.
 # A stub runner stands where the full suite would run and records that it fired (this suite exercises
@@ -507,10 +505,24 @@ run_apply_gate() {
   }
 }
 
+@test "a closed batch cycle whose heartbeat row cannot be written ends exit 0 with a WARN that claims no lost supersession" {
+  mkdir -- "${APPLIED_LOG}" # a directory at the log path refuses the append under any uid
+  run_apply_gate
+  [[ "${status}" -eq 0 && "${output}" == *"zero-eligible post-gate row NOT persisted (${APPLIED_LOG})"* ]] || {
+    echo "expected exit 0 and the named WARN, got rc=${status}: ${output}" >&2
+    return 1
+  }
+  # a row marked `skipped` supersedes nothing, so its loss costs no supersession
+  [[ "${output}" != *supersede* ]] || {
+    echo "the WARN claims a supersession the row could not have made: ${output}" >&2
+    return 1
+  }
+}
+
 @test "the gate field is additive — the pinned status-literal set is untouched" {
-  # What keeps the two gate-field rows above cheap: the status-literal-set row of
-  # doctor-apply-abort-rows.bats extracts `"status":"<lit>"` occurrences from this producer, so a
-  # new FIELD leaves it intact.
+  # Why the gate outcome is a field, not a status literal: the status-literal-set row of
+  # doctor-apply-abort-rows.bats extracts `"status":"<lit>"` occurrences from this producer, and a
+  # FIELD leaves that set intact.
   # Asserted here against the producer source, so a later drift toward a dedicated literal fails on
   # the row that introduces it rather than three suites away.
   [[ "$(grep -c '"gate":"' "${REAL_SCRIPT}")" -ge 1 ]] || {

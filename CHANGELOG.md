@@ -413,6 +413,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   field now reads `skipped`, so a closed night no longer clears an earlier
   apply abort in `glass-atrium doctor`. The graduation of a won trial still
   runs the suite first and stops on a red one.
+  When that row cannot be written, the warning no longer claims it would have
+  cleared an earlier abort.
 - The autoagent apply step checks a stored diff's shape with the same code the
   cycle used when it stored the diff, in place of a hand copy in the shell
   script. The check also answers under a locale that cannot spell a character
