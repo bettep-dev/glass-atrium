@@ -274,9 +274,9 @@ describe("the Mac-only admin paths on the remote listener", () => {
   });
 });
 
-describe("the session-only scan-approval paths on the remote listener", () => {
+describe("the session-only hook paths on the remote listener", () => {
   test("refuse a registered device before the handler, with a route_denied row", async () => {
-    const paths = ["/api/queue/scan-approvals", "/api/queue/scan-approvals/consume"];
+    const paths = ["/api/queue/scan-approvals", "/api/queue/scan-approvals/consume", "/api/queue/permission-prompts", "/api/queue/permission-prompts/end"];
     await runRolledBack(async () => {
       const caller = await addDevice("Owner iPhone");
       for (const url of paths) {

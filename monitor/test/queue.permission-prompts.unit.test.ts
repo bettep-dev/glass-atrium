@@ -83,6 +83,37 @@ describe("one report per waiting agent", () => {
   });
 });
 
+describe("a prompt the host only gave notice of", () => {
+  const notice = { sessionId: SESSION.first, promptId: TURN.first };
+
+  test("is held with no call in the main session's place, and that agent's first call joins it", async () => {
+    const { store } = createStore();
+    const noticed = store.openNotice(notice);
+    assert.deepEqual(store.findAll().map((report) => [report.id, report.agent, report.calls]), [[noticed?.id, null, []]]);
+    const opened = await store.open(buildInput(), DEPS);
+    assert.deepEqual([opened, store.findAll()[0]?.calls.length], [{ id: noticed?.id, replacedId: null }, 1]);
+  });
+
+  test("adds nothing in a turn any agent of the session reported, and replaces the main session's report of an earlier turn alone", async () => {
+    const { store } = createStore();
+    const main = await store.open(buildInput(), DEPS);
+    await store.open(buildInput({ agent: SUBAGENT }), DEPS);
+    assert.equal(store.openNotice(notice), null);
+    const next = store.openNotice({ ...notice, promptId: TURN.second });
+    assert.equal(next?.replacedId, main.id);
+    assert.deepEqual(store.findAll().map((report) => [report.agent, report.promptId, report.calls.length]), [[SUBAGENT, TURN.first, 1], [null, TURN.second, 0]]);
+  });
+
+  test("keeps the session cap and the age limit, counted from the notice", async () => {
+    const { store, advance } = createStore();
+    store.openNotice(notice);
+    for (let i = 0; i < PROMPT_LIMIT.SESSION_AGENTS; i += 1) await store.open(buildInput({ sessionId: SESSION.second, agent: { id: `a${i}`, type: "" }, tool: "Skill", target: undefined }), DEPS);
+    assert.throws(() => store.openNotice({ sessionId: SESSION.second, promptId: TURN.second }), getRefusal("prompt_report_cap"));
+    advance(PROMPT_LIMIT.KEPT_MS);
+    assert.deepEqual(store.findAll(), []);
+  });
+});
+
 describe("ends", () => {
   test("an agent's end clears that agent's report alone", async () => {
     const { store } = createStore();

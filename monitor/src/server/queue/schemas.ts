@@ -2,6 +2,7 @@
 
 import { z } from "zod";
 
+import { PROMPT_LIMIT } from "./permission-prompts.js";
 import { SECRET_REQUEST_LIMIT } from "./scan-approvals.js";
 
 const MAX_PID = 2_147_483_647;
@@ -148,6 +149,28 @@ export const scanApprovalRegisterBodySchema = z.strictObject({
 
 /** The hook's retry of the refused write: its tuple and the hash of every SEC-013 line, never a line. */
 export const scanApprovalConsumeBodySchema = z.strictObject({ ...scanTarget, hashes: z.array(lineHash) });
+
+// The host's own id, kept as written → text a database column takes; an agent's holds its free-text name
+const hostId = oneLineText(PROMPT_LIMIT.NAME_LENGTH).refine((value) => !/\p{Cs}/u.test(value), "must hold no lone surrogate");
+const promptNotice = { sessionId, promptId: hostId };
+
+/**
+ * The hook's report of one call at a permission prompt, or of the host's notification, which names no tool and no agent.
+ * No cap on the tool, the agent type and the target: the store shortens the names and withholds an overlong target, as a refusal would hide the prompt.
+ */
+export const promptOpenedBodySchema = z.union([
+  z.strictObject({
+    ...promptNotice,
+    // null = the main session, always stated → a report that lost its agent is refused, never taken for the main session's
+    agent: z.strictObject({ id: hostId, type: z.string() }).nullable(),
+    tool: z.string().min(1),
+    target: z.string().optional(),
+  }),
+  z.strictObject(promptNotice),
+]);
+
+/** The hook's report that one agent waits no longer; null = the main session, always stated. */
+export const promptEndedBodySchema = z.strictObject({ sessionId, agentId: hostId.nullable() });
 
 export const emptyBodySchema = z.strictObject({});
 

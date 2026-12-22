@@ -27,13 +27,17 @@ export interface PromptAgent {
   readonly type: string;
 }
 
-export interface PromptReportInput {
+/** What the host's notification tells of a prompt: neither its tool nor which agent waits. */
+export interface PromptNotice {
   /** Inside an agent this is the parent session's id. */
   readonly sessionId: string;
+  /** The host's id of the turn, shared by every call and notification in it. */
+  readonly promptId: string;
+}
+
+export interface PromptReportInput extends PromptNotice {
   /** null → the main session. */
   readonly agent: PromptAgent | null;
-  /** The host's id of the turn, shared by every call in it. */
-  readonly promptId: string;
   readonly tool: string;
   /** Raw text; absent → the hook could not send it, so a tool that shows one is withheld. */
   readonly target?: string | undefined;
@@ -53,7 +57,7 @@ export interface PromptReport {
   readonly sessionId: string;
   readonly agent: PromptAgent | null;
   readonly promptId: string;
-  /** Oldest first; some may already be answered, as no event names an answered call. */
+  /** Oldest first; some may already be answered, as no event names an answered call. Empty → a notice: tool and agent unknown. */
   readonly calls: readonly PromptCall[];
   readonly openedAt: Date;
 }
@@ -89,10 +93,27 @@ export class PermissionPromptRepository {
     };
     const isSameTurn = previous !== null && previous.promptId === input.promptId;
     if (previous !== null && !isSameTurn) this.reports.delete(previous.id);
-    const report = isSameTurn ? { ...previous, calls: [...previous.calls, call].slice(-PROMPT_LIMIT.AGENT_CALLS) } : buildReport(input, call);
+    const report = isSameTurn ? { ...previous, calls: [...previous.calls, call].slice(-PROMPT_LIMIT.AGENT_CALLS) } : buildReport(input, [call], call.reportedAt);
     this.reports.set(report.id, report);
     if (call.isWithheld) this.putTarget(report.id, call.id, await getShownTarget(input.tool, input.target, targetDeps));
     return { id: report.id, replacedId: isSameTurn ? null : (previous?.id ?? null) };
+  }
+
+  /**
+   * Records a prompt the host only gave notice of, in the main session's place: a report with no call. The host gives notice
+   * of every prompt, repeats included → null, nothing recorded, when any agent of the session has a report of that turn.
+   * @throws QueueRequestError as `open` does
+   */
+  openNotice(notice: PromptNotice): OpenedPrompt | null {
+    const input = { ...notice, agent: null };
+    assertIdentity(input);
+    if (this.findBySession(notice.sessionId).some((report) => report.promptId === notice.promptId)) return null;
+    const previous = this.findByAgent(notice.sessionId, null);
+    if (previous === null) this.assertCapacity(notice.sessionId);
+    else this.reports.delete(previous.id);
+    const report = buildReport(input, [], this.now());
+    this.reports.set(report.id, report);
+    return { id: report.id, replacedId: previous?.id ?? null };
   }
 
   /** Copies, in the order the agents began to wait. */
@@ -157,14 +178,14 @@ export class PermissionPromptRepository {
 /** The monitor process's one store → the routes and the sweep share it. */
 export const permissionPrompts = new PermissionPromptRepository();
 
-function assertIdentity(input: PromptReportInput): void {
+function assertIdentity(input: PromptNotice & Pick<PromptReportInput, "agent">): void {
   const ids = [input.sessionId, input.promptId, ...(input.agent === null ? [] : [input.agent.id])];
   if (ids.some((id) => id === "" || id.length > PROMPT_LIMIT.NAME_LENGTH)) {
     throw new QueueRequestError(400, "prompt_report_identity", "a session, prompt or agent id is empty or past its length cap");
   }
 }
 
-function buildReport(input: PromptReportInput, call: PromptCall): PromptReport {
+function buildReport(input: PromptNotice & Pick<PromptReportInput, "agent">, calls: readonly PromptCall[], openedAt: Date): PromptReport {
   const agent = input.agent === null ? null : { id: input.agent.id, type: getDisplayText(input.agent.type, PROMPT_LIMIT.NAME_LENGTH) };
-  return { id: randomUUID(), sessionId: input.sessionId, agent, promptId: input.promptId, calls: [call], openedAt: call.reportedAt };
+  return { id: randomUUID(), sessionId: input.sessionId, agent, promptId: input.promptId, calls, openedAt };
 }

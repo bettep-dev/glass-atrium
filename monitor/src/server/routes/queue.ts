@@ -14,7 +14,9 @@ import { getQueueCliPath } from "../queue/envelope.js";
 import { createSessionUpload, getQueueImageDir } from "../queue/images.js";
 import { createItem, getClaimViews, getCount, getItemOrThrow } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
+import { permissionPrompts } from "../queue/permission-prompts.js";
 import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
+import type { TargetDeps } from "../queue/prompt-target.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
 import { getSecretScannerPath } from "../queue/relay-scan.js";
 import { deregisterSession, putSessionName, registerSession } from "../queue/registry.js";
@@ -27,6 +29,8 @@ import {
   pendingBodySchema,
   pendingCountBodySchema,
   postItemBodySchema,
+  promptEndedBodySchema,
+  promptOpenedBodySchema,
   registerRouteBodySchema,
   relayBodySchema,
   scanApprovalConsumeBodySchema,
@@ -83,6 +87,7 @@ async function queuePlugin(app: FastifyInstance, options: QueueRouteOptions): Pr
   registerPeerRoute(app);
   registerRelayRoute(app, options.scannerPath);
   registerScanApprovalRoutes(app);
+  registerPermissionPromptRoutes(app, options);
   await app.register(sessionUploadPlugin, options);
   await app.register(ownerRoutesPlugin, options);
 }
@@ -255,6 +260,35 @@ function registerScanApprovalRoutes(app: FastifyInstance): void {
       },
     }),
   );
+}
+
+// The permission-prompt hook's two calls: an unauthenticated claim, for display only; neither decides, allows, denies or answers a prompt
+function registerPermissionPromptRoutes(app: FastifyInstance, targetDeps: TargetDeps): void {
+  app.post("/api/queue/permission-prompts", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/permission-prompts",
+      schema: promptOpenedBodySchema,
+      input: request.body,
+      work: async (body) => {
+        const opened = "tool" in body ? await permissionPrompts.open(body, targetDeps) : permissionPrompts.openNotice(body);
+        return getPromptReply(request, body.sessionId, opened?.id ?? null);
+      },
+    }),
+  );
+  app.post("/api/queue/permission-prompts/end", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/permission-prompts/end",
+      schema: promptEndedBodySchema,
+      input: request.body,
+      work: async (body) => getPromptReply(request, body.sessionId, permissionPrompts.deleteAgent(body.sessionId, body.agentId)),
+    }),
+  );
+}
+
+// The reply and the audit row name the same report; null = the call touched none
+function getPromptReply(request: FastifyRequest, sessionId: string, reportId: string | null): { reportId: string | null } {
+  setAuditTarget(request, { sessionId, reportId });
+  return { reportId };
 }
 
 async function recordRelayRefusal(request: FastifyRequest, outcome: RelayRefusal, refusal: ReturnType<typeof getRefusalResponse>): Promise<void> {
