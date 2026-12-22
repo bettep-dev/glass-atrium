@@ -16,12 +16,14 @@ import { permissionRequestEventSchema } from "./schemas.js";
 /**
  * Past a cap the new call is not held; no cap removes, shortens or lapses another agent's call.
  * - CALL_BYTES / MACHINE.BYTES count received bytes · SESSION_CALLS / MACHINE.CALLS count calls held at once
+ * - COUNTED_AGENTS: agents whose closes are counted; above MACHINE.CALLS → there is always one without a held call to forget
  * - LAPSE_MS runs from the hook's last ask, the opening included → several of its short asks may fail before the call goes
  */
 export const HELD_CALL_LIMIT = {
   CALL_BYTES: 1024 * 1024,
   SESSION_CALLS: 16,
   MACHINE: { BYTES: 16 * 1024 * 1024, CALLS: 64 },
+  COUNTED_AGENTS: 256,
   LAPSE_MS: 15_000,
 } as const;
 
@@ -53,6 +55,12 @@ export interface OpenedCall {
   readonly nonce: string;
 }
 
+/** Why a held call ended; `listing` → the host's session listing shows its dialog is over or never opened. */
+export type CloseReason = "newer_call" | "listing" | "lapse" | "press" | "session_end";
+
+/** A reason that never closed a call of the agent is absent. */
+export type CloseCounts = Readonly<Partial<Record<CloseReason, number>>>;
+
 type CallAgent = Pick<HeldCall, "sessionId" | "agentId">;
 
 interface StoredCall {
@@ -65,6 +73,8 @@ interface StoredCall {
 /** In-memory store, at most one call per agent: its newest. Every access first removes the calls whose hook stopped asking. */
 export class HeldCallRepository {
   private readonly stored = new Map<string, StoredCall>();
+  /** By getAgentKey, the agent with the latest close last; reasons and numbers alone, nothing of the calls. */
+  private readonly closeCounts = new Map<string, CloseCounts>();
 
   /** @param elapsedMs - measures the lapse; unlike the wall clock nobody can set it → a time change neither drops nor keeps a call */
   constructor(
@@ -106,10 +116,22 @@ export class HeldCallRepository {
     return true;
   }
 
-  /** A copy, its bytes included; null once the call lapsed or its agent opened a newer one. */
+  /** A copy, its bytes included; null once the call closed. */
   find(id: string): HeldCall | null {
     this.deleteLapsed();
     return structuredClone(this.stored.get(id)?.call ?? null);
+  }
+
+  /** Ends one hold; a call already gone stays as it closed. */
+  close(id: string, reason: CloseReason): void {
+    this.deleteLapsed();
+    this.deleteCall(id, reason);
+  }
+
+  /** A copy; how often calls of exactly this agent closed, by reason, while the agent is among the counted ones. */
+  findCloseCounts(agent: CallAgent): CloseCounts {
+    this.deleteLapsed();
+    return { ...this.closeCounts.get(getAgentKey(agent)) };
   }
 
   /** Removes every call whose hook has not asked for LAPSE_MS → how many. */
@@ -118,7 +140,7 @@ export class HeldCallRepository {
     let removed = 0;
     for (const [id, { askedMs }] of this.stored) {
       if (nowMs - askedMs < HELD_CALL_LIMIT.LAPSE_MS) continue;
-      this.stored.delete(id);
+      this.deleteCall(id, "lapse");
       removed += 1;
     }
     return removed;
@@ -126,8 +148,29 @@ export class HeldCallRepository {
 
   private deleteAgentCall({ sessionId, agentId }: CallAgent): void {
     for (const [id, { call }] of this.stored) {
-      if (call.sessionId === sessionId && call.agentId === agentId) this.stored.delete(id);
+      if (call.sessionId === sessionId && call.agentId === agentId) this.deleteCall(id, "newer_call");
     }
+  }
+
+  /** The one way a call leaves the store: it removes and counts, and creates, moves or releases nothing. */
+  private deleteCall(id: string, reason: CloseReason): void {
+    const stored = this.stored.get(id);
+    if (stored === undefined) return;
+    this.stored.delete(id);
+    const key = getAgentKey(stored.call);
+    const counts = this.closeCounts.get(key) ?? {};
+    // Deleted first → set puts the agent last
+    this.closeCounts.delete(key);
+    this.closeCounts.set(key, { ...counts, [reason]: (counts[reason] ?? 0) + 1 });
+    this.deleteOldestCounts();
+  }
+
+  /** Past the limit; an agent with a held call keeps its counts → a flood of other agents hides no replaced call from the owner. */
+  private deleteOldestCounts(): void {
+    if (this.closeCounts.size <= HELD_CALL_LIMIT.COUNTED_AGENTS) return;
+    const heldKeys = new Set([...this.stored.values()].map(({ call }) => getAgentKey(call)));
+    const oldest = [...this.closeCounts.keys()].find((key) => !heldKeys.has(key));
+    if (oldest !== undefined) this.closeCounts.delete(oldest);
   }
 
   private assertCapacity(sessionId: string, size: number): void {
@@ -140,6 +183,10 @@ export class HeldCallRepository {
       throw new QueueRequestError(429, "held_call_cap", "held calls are at their session or machine cap");
     }
   }
+}
+
+function getAgentKey({ sessionId, agentId }: CallAgent): string {
+  return JSON.stringify([sessionId, agentId]);
 }
 
 function getHash(input: Uint8Array | string): Buffer {

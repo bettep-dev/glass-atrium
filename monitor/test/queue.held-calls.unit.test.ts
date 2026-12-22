@@ -1,5 +1,5 @@
 // Held-call store: the digest rule against the shared examples, the unchangeable record, the one-time value, a name given
-// twice, the caps, the lapse and the one call held per agent.
+// twice, the caps, the lapse, the one call held per agent and the closes with their counts.
 // Runner: npx tsx --test test/queue.held-calls.unit.test.ts (no database)
 
 import test, { describe } from "node:test";
@@ -8,10 +8,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { QueueRequestError } from "../src/server/queue/errors.js";
-import { HELD_CALL_LIMIT, HeldCallRepository } from "../src/server/queue/held-calls.js";
+import { type CloseReason, HELD_CALL_LIMIT, HeldCallRepository, type OpenedCall } from "../src/server/queue/held-calls.js";
 import type { NameRepeat } from "../src/server/queue/repeated-names.js";
 
-const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS } = HELD_CALL_LIMIT;
+const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, COUNTED_AGENTS } = HELD_CALL_LIMIT;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";
 const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string; repeat: NameRepeat }> } = JSON.parse(
   readFileSync(new URL("./fixtures/held-call-digests.json", import.meta.url), "utf8"),
@@ -362,5 +362,87 @@ describe("one held call per agent", () => {
     assert.equal(getRefusal(() => open(store, buildSizedEvent(CALL_BYTES + 1))).code, "held_call_size");
 
     assert.equal(store.find(older.id), null);
+  });
+});
+
+describe("closes", () => {
+  const MAIN = { sessionId: SESSION_ID, agentId: null };
+
+  type Context = ReturnType<typeof createStore> & Record<"closing" | "other", OpenedCall>;
+  const closers: Array<{ reason: CloseReason; close: (context: Context) => void }> = [
+    { reason: "newer_call", close: ({ store }) => open(store, buildEvent()) },
+    {
+      reason: "lapse",
+      close: ({ store, advance, other }) => {
+        advance(LAPSE_MS - 1);
+        store.ask(other.id, other.nonce);
+        advance(1);
+      },
+    },
+    { reason: "listing", close: ({ store, closing }) => store.close(closing.id, "listing") },
+    { reason: "press", close: ({ store, closing }) => store.close(closing.id, "press") },
+    { reason: "session_end", close: ({ store, closing }) => store.close(closing.id, "session_end") },
+  ];
+  for (const { reason, close } of closers) {
+    test(`by ${reason}: the call is gone for its hook, counted once under that reason, and another agent's stays as it was`, () => {
+      const context = createStore();
+      const { store } = context;
+      const closing = open(store, buildEvent());
+      const other = open(store, buildEvent({ agent_id: "a7c3e9f1d2b4c6e8" }));
+      const otherBefore = store.find(other.id);
+
+      close({ ...context, closing, other });
+      // Closing a closed call changes neither its reason nor its count
+      store.close(closing.id, "press");
+
+      assert.equal(store.ask(closing.id, closing.nonce), false);
+      assert.equal(store.find(closing.id), null);
+      assert.deepEqual(store.findCloseCounts(MAIN), { [reason]: 1 });
+      assert.deepEqual(store.find(other.id), otherBefore);
+    });
+  }
+
+  test("every call an agent's newer one replaced is counted, for that agent alone", () => {
+    const { store } = createStore();
+    const other = { sessionId: SESSION_ID, agentId: "a7c3e9f1d2b4c6e8" };
+    for (const event of [buildEvent(), buildEvent({ agent_id: other.agentId }), buildEvent(), buildEvent(), buildEvent()]) open(store, event);
+
+    assert.deepEqual(store.findCloseCounts(MAIN), { newer_call: 3 });
+    assert.deepEqual(store.findCloseCounts(other), {});
+  });
+
+  test("a refused call that closes nothing counts nothing", () => {
+    const { store } = createStore();
+    open(store, buildEvent());
+
+    getRefusal(() => store.open(buildEvent(), sha256(Buffer.from("npm test"))));
+    getRefusal(() => open(store, buildEvent().subarray(0, -1)));
+    getRefusal(() => open(store, buildRepeatingEvent("cwd", '"/srv/shop"', '"/srv/bank"')));
+
+    assert.deepEqual(store.findCloseCounts(MAIN), {});
+  });
+
+  test("past the limit the count longest without a close goes, never that of an agent with a held call", () => {
+    const { store } = createStore();
+    const closeAs = (agentId: string) => store.close(open(store, buildEvent({ agent_id: agentId })).id, "press");
+    const findCounts = (agentId: string) => store.findCloseCounts({ sessionId: SESSION_ID, agentId });
+    open(store, buildEvent());
+    open(store, buildEvent());
+    for (let index = 0; index < COUNTED_AGENTS - 1; index += 1) closeAs(`agent-${index}`);
+    closeAs("agent-0");
+
+    closeAs("agent-new");
+
+    assert.deepEqual(store.findCloseCounts(MAIN), { newer_call: 1 });
+    assert.deepEqual(["agent-0", "agent-1", "agent-2", "agent-new"].map(findCounts), [{ press: 2 }, {}, { press: 1 }, { press: 1 }]);
+  });
+
+  test("a read count changes nothing the store keeps", () => {
+    const { store } = createStore();
+    store.close(open(store, buildEvent()).id, "press");
+
+    Object.assign(store.findCloseCounts(MAIN), { press: 9 });
+
+    assert.deepEqual(store.findCloseCounts(MAIN), { press: 1 });
   });
 });
