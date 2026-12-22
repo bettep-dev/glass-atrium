@@ -442,6 +442,29 @@ def _read_subagent_transcript_once(tpath):
     return parsed
 
 
+def _assistant_text(entry):
+    # The text of one transcript entry when an assistant wrote it, else ''.
+    if not isinstance(entry, dict):
+        return ''
+    msg_obj = entry.get('message')
+    if isinstance(msg_obj, dict):
+        role = msg_obj.get('role') or entry.get('type') or ''
+        content = msg_obj.get('content')
+    else:
+        role = entry.get('role') or entry.get('type') or ''
+        content = entry.get('content')
+    if role != 'assistant':
+        return ''
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(
+            str(c.get('text', '')) for c in content
+            if isinstance(c, dict) and c.get('type') == 'text'
+        )
+    return ''
+
+
 def _last_assistant_text_from_transcript(transcript_path):
     # Reconstruct the terminal assistant message text from a transcript jsonl.
     # Each assistant text/tool_use lands in its own entry, so the terminal
@@ -454,27 +477,6 @@ def _last_assistant_text_from_transcript(transcript_path):
         return ''
     _parsed, _ = _read_subagent_transcript_once(transcript_path)
     if _parsed is None:  # OS error → fail-open, caller keeps its input
-        return ''
-
-    def _assistant_text(entry):
-        if not isinstance(entry, dict):
-            return ''
-        msg_obj = entry.get('message')
-        if isinstance(msg_obj, dict):
-            role = msg_obj.get('role') or entry.get('type') or ''
-            content = msg_obj.get('content')
-        else:
-            role = entry.get('role') or entry.get('type') or ''
-            content = entry.get('content')
-        if role != 'assistant':
-            return ''
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return '\n'.join(
-                str(c.get('text', '')) for c in content
-                if isinstance(c, dict) and c.get('type') == 'text'
-            )
         return ''
 
     for _entry in reversed(_parsed):
@@ -1416,6 +1418,51 @@ out('synth_files', ', '.join(synth_files))
 out('terminal_so', terminal_so)
 out('real_agent', real_agent)
 
+
+# Open-stop verdict for lib/open-stop.sh: a named teammate (lib/spawn_type.py reads its sidecar's task
+# kind) that ended its turn with no completion block ever delivered. Delivered = a block with a valid
+# result at this stop, the verdict the shell side takes as structured, or a complete block with one in an
+# earlier assistant text of the own transcript: this parser's own parts over the memoized read, never a
+# second open. 'open', 'delivered', or '' for any other stop and for a read that cannot say "never" (no
+# own transcript, a last line still being written, a window cut by the read cap).
+def _has_valid_block(text):
+    return '[COMPLETION]' in text and any(
+        parse_completion_body(_m.group(1)).get('result', '').strip() in _VALID_RESULTS
+        for _m in re.finditer(_T1, text, re.DOTALL | re.MULTILINE))
+
+
+def _get_open_stop_verdict(payload_d):
+    import os as _os
+    if hook_event != 'SubagentStop' or not _envelope_text('agent_id'):
+        return ''
+    owner = _load_spawn_type()
+    try:
+        if owner is None or not owner.is_teammate(
+                _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id')):
+            return ''
+    except Exception as exc:  # a fault in the owner never costs the row
+        diag(f'spawn type owner failed ({type(exc).__name__}: {exc}); no open-stop verdict')
+        return ''
+    if completion.get('result', '').strip() in _VALID_RESULTS:
+        return 'delivered'
+    tpath = _resolve_subagent_transcript(payload_d)
+    items, tail_partial = _read_subagent_transcript_once(tpath) if tpath else (None, False)
+    if items is None:
+        return ''
+    if any(_has_valid_block(_assistant_text(_entry)) for _entry in items):
+        return 'delivered'
+    try:
+        capped = _os.path.getsize(tpath) > transcript_tail.get_env_bytes('OUTCOME_TRANSCRIPT_READ_CAP_BYTES')
+    except OSError:
+        return ''
+    return '' if tail_partial or capped else 'open'
+
+
+open_stop = _get_open_stop_verdict(d)
+out('open_stop', open_stop)
+# The envelope type of a teammate is its name; the shell side prints it as one bounded token.
+out('open_stop_name', _envelope_text('agent_type') if open_stop == 'open' else '')
+
 # revision_count: integer parse, 0 on non-integer/missing
 _rev_raw = completion.get('revision_count', '')
 try:
@@ -1450,6 +1497,14 @@ ENVELOPE_AGENT_ID=$(extract_field envelope_agent_id)
 ENVELOPE_SESSION_ID=$(extract_field envelope_session_id)
 # HOOK_EVENT: gates the T2 loud-fail marker (SubagentStop 0-record case) vs a quiet skip.
 HOOK_EVENT=$(extract_field hook_event)
+# Open-stop mark (lib/open-stop.sh): a teammate that ended its turn with no completion block ever delivered
+# is named on the next main-session tool call. Set here, ahead of every skip below, which such a stop can
+# also take; the parser temp file was written when this stop's hook began.
+if [[ -r "${BASH_SOURCE%/*}/lib/open-stop.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
+  source "${BASH_SOURCE%/*}/lib/open-stop.sh"
+  set_open_stop_mark "$(extract_field open_stop)" "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" "${PY_SCRIPT_FILE}"
+fi
 S_RESULT=$(extract_field c_result)
 # '' and literal 'unknown' both treated as "agent_type absent". case avoids the ||/&& precedence trap.
 case "${AGENT_TYPE:-}" in
@@ -1987,8 +2042,8 @@ fi
 # them for the always-run scan would let the detector's prior+1 count override the agent-emitted
 # revision_count in the correction-signal sink, the one overwrite this cross-check must never do.
 # The agent's emitted fields stay authoritative; the always-run verdict feeds only the disagreement
-# review-flag reason and its own user_correction_detected column. T9_CORRECTION_DETECTION=false
-# disables the whole pipeline.
+# review-flag reason, its own user_correction_detected column and the correction-signal row's
+# stage1_matched flag. T9_CORRECTION_DETECTION=false disables the whole pipeline.
 #
 # Cost: the newest-first transcript scan, bounded by T9_TAIL_WINDOW_BYTES (default: CAP_BYTES in
 # lib/transcript_tail.py), runs on every recorded stop. This hook writes no block decision and has no
@@ -2254,7 +2309,7 @@ PYEOF
     # Fallback CAPTURE arm — the agent's own correction fields always win, so the capture runs only
     # when the agent emitted none. T9_STAGE1 / T9_NEW_COUNT stay UNSET off this arm (their consumers
     # read `${T9_STAGE1:-0}` / `${T9_NEW_COUNT:-…}`), which is what keeps the always-run scan out of
-    # the correction-signal write path.
+    # the correction-signal gate and its numeric delta.
     if [ "${AGENT_PROVIDED_CORRECTION}" -eq 0 ]; then
       T9_STAGE1=$(t9_extract stage1_matched)
 
@@ -3047,6 +3102,10 @@ if [ -x "${PG_HELPER}" ]; then
   # OR (directive_hint non-empty), letting an agent-emitted correction populate core.correction_signals.
   # SIG_DELTA = the numeric delta: prior+1 from the hook on the regex path (authoritative cross-outcome
   # accumulation), else the agent-reported REVISION_COUNT.
+  # The row's two stage flags hold one result per detector: stage1_matched = the transcript detector
+  # matched on this stop (the always-run verdict; no verdict is stored as no match), stage2_matched =
+  # the agent emitted a correction field (AGENT_PROVIDED_CORRECTION). Both false = the row came from
+  # the payload directive scrape alone.
   SIG_EMIT=0
   if [ "${T9_STAGE1:-0}" = "1" ] \
     || { [ -n "${REVISION_COUNT}" ] && [ "${REVISION_COUNT}" -gt 0 ]; } \
@@ -3094,7 +3153,7 @@ if [ -x "${PG_HELPER}" ]; then
     --arg sig_event_ts "${TIMESTAMP}" \
     --arg sig_task_type "${TASK_TYPE}" \
     --arg sig_emit "${SIG_EMIT}" \
-    --arg sig_stage1 "${T9_STAGE1:-0}" \
+    --arg sig_stage2 "${AGENT_PROVIDED_CORRECTION}" \
     --arg sig_final "${T9_FINAL_DETECTED:-0}" \
     --arg sig_delta "${SIG_DELTA}" \
     '{
@@ -3123,8 +3182,8 @@ if [ -x "${PG_HELPER}" ]; then
       signals: (
         if $sig_emit == "1" then [{
           event_ts: $sig_event_ts, task_type: $sig_task_type,
-          stage1_matched: ($sig_stage1 == "1"),
-          stage2_matched: false,
+          stage1_matched: ($correction_verdict == "1"),
+          stage2_matched: ($sig_stage2 == "1"),
           final_detected: ($sig_final == "1" or $sig_emit == "1"),
           revision_count_delta: ($sig_delta | tonumber? // 0)
         }] else [] end

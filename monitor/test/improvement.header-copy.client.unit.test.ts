@@ -131,7 +131,7 @@ const rows: { title: HeadRow[]; meta: HeadRow[] } = {
     { name: "style-check rate, populated", sandbox: gauges, card: "StyleRefCardI", props: { state: READY, styleRef: { overall_emission_rate: 0.6, overall_uncorroborated_rate: 0.05, agents: [] } } },
     { name: "detection agreement, loading", sandbox: gauges, card: "CorrectionSignalsCardI", props: { state: LOADING } },
     { name: "detection agreement, none yet", sandbox: gauges, card: "CorrectionSignalsCardI", props: { state: ready({ total_signals: 0 }) } },
-    { name: "detection agreement, populated", sandbox: gauges, card: "CorrectionSignalsCardI", props: { state: ready({ total_signals: 128, latest_event_ts: "2026-09-23T05:00:00Z", agreement: { total: 128, agreement_count: 120 }, revision_delta_sum: 4, revision_delta_max: 2 }) } },
+    { name: "detection agreement, populated", sandbox: gauges, card: "CorrectionSignalsCardI", props: { state: ready({ total_signals: 128, latest_event_ts: "2026-09-23T05:00:00Z", agreement: { total: 128, compared_count: 120, both_matched: 96 }, revision_delta_sum: 4, revision_delta_max: 2 }) } },
     { name: "corpus growth, loading", sandbox: gauges, card: "CorpusGrowthCardI", props: { state: LOADING } },
     { name: "corpus growth, none yet", sandbox: gauges, card: "CorpusGrowthCardI", props: { state: ready({ audits: [], total_audits: 0 }) } },
     { name: "corpus growth, populated", sandbox: gauges, card: "CorpusGrowthCardI", props: { state: ready({ audits: [{ cycle_date: "2026-09-23", word_count: 41000, trend_delta: 120 }], total_audits: 12 }) } },

@@ -298,7 +298,7 @@ describe("a gauge card's loading, empty and data forms share title, sub and info
       empty: ready({ total_signals: 0 }),
       data: ready({
         total_signals: 128, latest_event_ts: "2026-11-22T03:00:00Z", revision_delta_sum: 4, revision_delta_max: 2,
-        agreement: { total: 128, agreement_count: 100, both_matched: 60, stage1_only: 10, stage2_only: 18, neither_matched: 40 },
+        agreement: { total: 128, compared_count: 88, both_matched: 60, stage1_only: 10, stage2_only: 18, neither_matched: 40 },
       }),
     },
     {

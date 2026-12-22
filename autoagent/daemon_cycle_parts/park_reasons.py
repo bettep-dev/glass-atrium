@@ -79,6 +79,9 @@ REVERTED_SNOOZE_REASON = (
 # tail's budget is that ceiling minus the WIDEST formatted head (the {n}/{thr}
 # substitution moves it). test_reason_tail_budget.py derives both sides and
 # fails if a future edit outgrows the budget.
+# The monitor reads {n} and {thr} back out of the head through "(cap {thr})", also
+# from a row another reason was stamped over (suppression-causes.ts
+# APPLY_CAP_RECORD_PATTERN); test_apply_cap_record_pin.py holds the two together.
 APPLY_CAP_REASON_TEMPLATE = (
     "repeat-apply cap: {n} applied proposals (cap {thr}) did NOT abate the "
     "signal — STOP PROPOSING; the underlying problem is UNRESOLVED and needs a "

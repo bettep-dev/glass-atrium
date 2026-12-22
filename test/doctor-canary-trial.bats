@@ -483,3 +483,136 @@ print(*vars(AA_PROGRESS.STATE).values(), sep="\n")')" || return 1
     assert_canary_term 0 || return 1
   done
 }
+
+# The keyed-pattern leg: cycle reports in a row whose `patterns_processed` is 0, counted from the
+# newest report back, are one counted warning once they number NO_KEYED_PATTERN_WARN_CYCLES. The
+# tests pin a count of 3 through that variable; one test reads the default.
+
+# The UTC date of the $1-th seeded cycle, 1 = 2026-10-01, up to 61 = 2026-11-30.
+seeded_cycle_day() {
+  if [[ "$1" -le 31 ]]; then
+    printf '2026-10-%02d' "$1"
+  else
+    printf '2026-11-%02d' "$(($1 - 31))"
+  fi
+}
+
+# One cycle report per seeded day $1..$2, each with patterns_processed $3.
+cycle_reports() {
+  local index
+  for ((index = $1; index <= $2; index++)); do
+    cycle_report "$(seeded_cycle_day "${index}")" \
+      "{\"cycle_date\":\"$(seeded_cycle_day "${index}")\",\"patterns_processed\":$3,\"patches\":[]}"
+  done
+}
+
+@test "as many cycle reports in a row without a keyed pattern as the doctor's count warn once, say what was counted and name the two lines that explain it" {
+  export NO_KEYED_PATTERN_WARN_CYCLES=3
+  cycle_reports 1 3 0
+  run_doctor_sandbox
+  local line
+  line="$(printf '%s\n' "${output}" | grep -F -- 'warn : no keyed pattern' || true)"
+  [[ "${line}" == *"warn : no keyed pattern in 3 cycle report(s) in a row (2026-10-01 to 2026-10-03, patterns_processed 0 in each) — "* ]] || {
+    echo "the warning does not say what it counted: '${line}' — output:" >&2
+    echo "${output}" >&2
+    return 1
+  }
+  [[ "${line}" == *"'keyed floors:'"* && "${line}" == *"'A/A state'"* ]] || {
+    echo "the warning does not name both explaining lines: '${line}'" >&2
+    return 1
+  }
+  [[ "$(printf '%s\n' "${output}" | grep -c -F -- 'no keyed pattern')" == "1" ]] || {
+    echo "the keyed-pattern leg printed more than one row — output:" >&2
+    echo "${output}" >&2
+    return 1
+  }
+  assert_canary_term 1
+}
+
+@test "one cycle report short of the count is a note with the count so far, never a warning" {
+  export NO_KEYED_PATTERN_WARN_CYCLES=3
+  cycle_reports 1 2 0
+  run_doctor_sandbox
+  assert_output_has "note : no keyed pattern in the 2 cycle report(s) on record (2026-10-01 to 2026-10-02) — the doctor warns at 3 in a row" || return 1
+  assert_output_lacks "warn : no keyed pattern" || return 1
+  assert_canary_term 0
+}
+
+@test "a report with a keyed pattern ends the run: only the reports after it are counted" {
+  export NO_KEYED_PATTERN_WARN_CYCLES=3
+  # the newest report processed keyed patterns → ok, whatever the reports before it say
+  cycle_reports 1 4 0
+  cycle_reports 5 5 2
+  run_doctor_sandbox
+  assert_output_has "ok   : the cycle of 2026-10-05 processed 2 keyed pattern(s)" || return 1
+  assert_output_lacks "no keyed pattern" || return 1
+  assert_canary_term 0 || return 1
+
+  # two reports after it: under the count
+  cycle_reports 6 7 0
+  run_doctor_sandbox
+  assert_output_has "ok   : a keyed pattern was last processed at the cycle of 2026-10-05 (2 of them); 2 cycle report(s) since without one — the doctor warns at 3 in a row" || return 1
+  assert_output_lacks "warn : no keyed pattern" || return 1
+  assert_canary_term 0 || return 1
+
+  # a third: the run reaches the count without the older reports
+  cycle_reports 8 8 0
+  run_doctor_sandbox
+  assert_output_has "warn : no keyed pattern in 3 cycle report(s) in a row (2026-10-06 to 2026-10-08, patterns_processed 0 in each) — " || return 1
+  assert_canary_term 1
+}
+
+@test "a cycle report the doctor cannot read is skipped: it is not counted and does not end the run" {
+  export NO_KEYED_PATTERN_WARN_CYCLES=3
+  cycle_reports 1 1 0
+  cycle_report "$(seeded_cycle_day 2)" '[1'
+  cycle_report "$(seeded_cycle_day 3)" '{"cycle_date":"2026-10-03","patterns_processed":"0"}'
+  cycle_reports 4 4 0
+  run_doctor_sandbox
+  assert_output_has "note : no keyed pattern in the 2 cycle report(s) on record (2026-10-01 to 2026-10-04; 2 unreadable report(s) skipped) — the doctor warns at 3 in a row" || return 1
+  assert_output_lacks "warn : no keyed pattern" || return 1
+  assert_canary_term 0 || return 1
+
+  cycle_reports 5 5 0
+  run_doctor_sandbox
+  assert_output_has "warn : no keyed pattern in 3 cycle report(s) in a row (2026-10-01 to 2026-10-05, patterns_processed 0 in each; 2 unreadable report(s) skipped) — " || return 1
+  assert_canary_term 1
+}
+
+@test "the doctor's own count is 42 cycle reports in a row: 41 warn nothing, the 42nd warns" {
+  cycle_reports 1 41 0
+  run_doctor_sandbox
+  assert_output_has "note : no keyed pattern in the 41 cycle report(s) on record (2026-10-01 to 2026-11-10) — the doctor warns at 42 in a row" || return 1
+  assert_output_lacks "warn : no keyed pattern" || return 1
+  assert_canary_term 0 || return 1
+
+  cycle_reports 42 42 0
+  run_doctor_sandbox
+  assert_output_has "warn : no keyed pattern in 42 cycle report(s) in a row (2026-10-01 to 2026-11-11, patterns_processed 0 in each) — " || return 1
+  assert_canary_term 1
+}
+
+@test "a keyed-pattern check that cannot run is a named note, never a warning" {
+  # no report at all
+  run_doctor_sandbox
+  assert_output_has "note : keyed-pattern check skipped — no autoagent cycle report yet" || return 1
+  assert_canary_term 0 || return 1
+
+  # no report the doctor can read
+  cycle_report "$(seeded_cycle_day 1)" '[1'
+  cycle_report "$(seeded_cycle_day 2)" '{"cycle_date":"2026-10-02"}'
+  run_doctor_sandbox
+  assert_output_has "note : keyed-pattern check skipped — none of the 2 cycle report(s) carries a readable patterns_processed count" || return 1
+  assert_canary_term 0 || return 1
+
+  # a count that is not a positive whole number
+  cycle_reports 3 5 0
+  local count
+  for count in 0 three -1; do
+    export NO_KEYED_PATTERN_WARN_CYCLES="${count}"
+    run_doctor_sandbox
+    assert_output_has "note : keyed-pattern check skipped — NO_KEYED_PATTERN_WARN_CYCLES is not a positive whole number" || return 1
+    assert_output_lacks "warn : no keyed pattern" || return 1
+    assert_canary_term 0 || return 1
+  done
+}

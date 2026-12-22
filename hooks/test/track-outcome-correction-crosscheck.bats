@@ -12,6 +12,9 @@
 #  * A verdict that contradicts an agent-emitted correction stamps the `correction-disagreement`
 #    review-flag reason. It never fires on the no-emit fallback path (no claim to disagree with) and
 #    never fires on a scan that reached no verdict (transcript unavailable / skipped before the regex).
+#  * The correction-signal row stores one result per detector: stage1_matched = the transcript
+#    detector matched on this stop, stage2_matched = the agent emitted a correction field. Neither
+#    is a constant, so a reader comparing the two columns compares two detectors.
 #
 # Isolation: sandboxed HOME, dual-write stubbed by a PATH python3 shim that exits non-zero for the
 # helper only (the detector still runs on real python3), spooled envelope as the assertion surface —
@@ -90,17 +93,18 @@ with open(path, "w", encoding="utf-8") as f:
 PY
 }
 
-# $1 = the [COMPLETION] block, $2 = transcript path ('' → omit the key entirely).
+# $1 = the [COMPLETION] block, $2 = transcript path ('' → omit the key entirely), $3 = the user
+# message in the payload's own message list (default: a plain delegation).
 write_payload() {
   jq -nc --arg m "${1}" --arg tp "${2-${PARENT_TRANSCRIPT}}" --arg aid "${AGENT_ID}" \
-    --arg agent "${AGENT_TYPE}" --arg sess "${SESSION_ID}" '{
+    --arg agent "${AGENT_TYPE}" --arg sess "${SESSION_ID}" --arg um "${3:-do the work}" '{
     hook_event_name: "SubagentStop",
     agent_type: $agent,
     agent_id: $aid,
     session_id: $sess,
     last_assistant_message: $m,
     messages: [
-      {role: "user", content: "do the work"},
+      {role: "user", content: $um},
       {role: "assistant", content: [{type: "tool_use", name: "Edit", input: {}}]}
     ]
   } + (if $tp == "" then {} else {transcript_path: $tp} end)' >"${PAYLOAD_FILE}"
@@ -190,8 +194,9 @@ clean_block() {
   eq "User wanted the gate moved, not the regex removed" "$(spooled_field directive_hint)" || return 1
   # The numeric delta is the agent's own count — the detector's prior+1 (1) must not reach the sink.
   eq "2" "$(spooled_signal revision_count_delta)" || return 1
-  # T9_STAGE1 stays unset off the fallback arm, so the stage-1 consumer reads its old value.
-  eq "false" "$(spooled_signal stage1_matched)" || return 1
+  # Both detectors fired, and the row says so: the detector's match and the agent's own emission.
+  eq "true" "$(spooled_signal stage1_matched)" || return 1
+  eq "true" "$(spooled_signal stage2_matched)" || return 1
   no "correction-disagreement" "$(spooled_field review_flag_reasons)" || return 1
 }
 
@@ -212,6 +217,9 @@ clean_block() {
   eq "-1" "$(spooled_field evaluative_signal)" || return 1
   eq "User wanted the gate moved, not the regex removed" "$(spooled_field directive_hint)" || return 1
   eq "2" "$(spooled_signal revision_count_delta)" || return 1
+  # The row carries the same disagreement: the detector evaluated and did not match, the agent emitted.
+  eq "false" "$(spooled_signal stage1_matched)" || return 1
+  eq "true" "$(spooled_signal stage2_matched)" || return 1
 }
 
 @test "the disagreement fires on every disagreeing fixture, whichever correction field carried it" {
@@ -223,6 +231,8 @@ clean_block() {
       'confidence: high' "${emit}" 'summary: did the work')"
     run_hook
     oc "correction-disagreement" "$(spooled_field review_flag_reasons)" || return 1
+    # Any one of the three fields is the agent's own emission.
+    eq "true" "$(spooled_signal stage2_matched)" || return 1
   done
 }
 
@@ -238,6 +248,8 @@ clean_block() {
   eq "-1" "$(spooled_field evaluative_signal)" || return 1
   eq "" "$(spooled_field directive_hint)" || return 1
   eq "true" "$(spooled_signal stage1_matched)" || return 1
+  # The agent emitted nothing: the capture's own -1 is not the agent's emission.
+  eq "false" "$(spooled_signal stage2_matched)" || return 1
   eq "1" "$(spooled_signal revision_count_delta)" || return 1
   # No agent claim exists on this path, so there is nothing to disagree with.
   no "correction-disagreement" "$(spooled_field review_flag_reasons)" || return 1
@@ -250,6 +262,17 @@ clean_block() {
   eq "0" "$(spooled_signal_count)" || return 1
   eq "false" "$(spooled_field review_flag)" || return 1
   eq "" "$(spooled_field review_flag_reasons)" || return 1
+}
+
+@test "a correction scraped from the payload's own messages alone matches neither stage" {
+  # The recorder's payload scrape fills directive_hint, which emits a signal row; the transcript
+  # detector evaluated and did not match, and the agent emitted no correction field.
+  write_parent_transcript "이어서 진행해" 0
+  write_payload "$(clean_block)" "${PARENT_TRANSCRIPT}" "please redo this from the start"
+  run_hook
+  eq "1" "$(spooled_signal_count)" || return 1
+  eq "false" "$(spooled_signal stage1_matched)" || return 1
+  eq "false" "$(spooled_signal stage2_matched)" || return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -297,6 +320,9 @@ clean_block() {
   run_hook
   no "correction-disagreement" "$(spooled_field review_flag_reasons)" || return 1
   eq "2" "$(spooled_field revision_count)" || return 1
+  # The row's first stage is a match flag, so no verdict is stored as no match; the agent emitted.
+  eq "false" "$(spooled_signal stage1_matched)" || return 1
+  eq "true" "$(spooled_signal stage2_matched)" || return 1
 }
 
 @test "a payload with no transcript at all yields no verdict, so no disagreement reason" {

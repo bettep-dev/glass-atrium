@@ -280,7 +280,7 @@ const HEAD_FORMS = [
         data: {
           total_signals: 128,
           latest_event_ts: "2026-11-20T05:00:00Z",
-          agreement: { total: 128, agreement_count: 120, both_matched: 70, stage1_only: 5, stage2_only: 3, neither_matched: 50 },
+          agreement: { total: 128, compared_count: 78, both_matched: 70, stage1_only: 5, stage2_only: 3, neither_matched: 50 },
           revision_delta_sum: 4,
           revision_delta_max: 2,
         },

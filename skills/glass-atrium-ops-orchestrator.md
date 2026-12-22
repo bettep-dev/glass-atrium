@@ -759,7 +759,6 @@ Orchestrator mechanisms read on demand, not at turn-0, each single-sited in this
 - **The orchestrator never self-authors a body** — glass-atrium-meta-prompt-engineer is the body author.
 - **Two human pauses are MANDATORY** — create-vs-extend approval after the gate dry-run (either branch) and foreground-commit approval (CREATE only).
 - **Reconcile is a MANDATORY post-commit gate** whenever the roster changed: run skill `glass-atrium-ops-reconcile-inject`.
-  - Until it runs, the new agent receives no BUDGET-DEV sizing block and escapes the `style_ref` omission flag.
 - Steps and commands, the EXTEND path, CLI refusals and exit-code recovery: `skills/glass-atrium-ops-delegation-contracts/references/agent-lifecycle-ceremony.md`.
 
 #### Completion signals
@@ -768,16 +767,15 @@ Finished means a terminal record, never an inference. Three signals establish a 
 
 - **(i) The spawning call returned its result payload** — the Agent tool's result, or an engine `agent()`/`parallel()`/`pipeline()` stage returning.
   - A null or empty return proves termination, not completion: resolve it via (ii).
+  - A workflow notice reads `completed` even with agents lost: read its failed-agent and empty-result counts first; on either above zero, find the lost agent in the run's `journal.jsonl` — a lost review or security stage: `skills/glass-atrium-ops-orchestrator-role.md` → **Missing gate verdict**.
 - **(ii) The agent's terminal on-disk record was read** — its per-subagent transcript ends structurally terminated.
   - **Where identification is unavailable** — a workflow-spawned child, or two same-type siblings in one fan-out — (ii) does not apply: fall through to (iii) and the reversible-action escape.
     - Never substitute a proxy identifier.
 - **(iii) The liveness ledger answers absence** — in `core.agent_events`, a Start with no Stop is a live agent.
-  - Only (iii) supports "no other writer is live"; it answers whether a child is live, never where.
-- Locating, identifying and reading the record, and the ledger's writer: `skills/glass-atrium-ops-delegation-contracts/references/completion-signals.md`.
+- Locating, identifying and reading the record, the ledger's writer, and why each proxy fails: `skills/glass-atrium-ops-delegation-contracts/references/completion-signals.md`.
 
 **Not completion signals** — substituting any of these is FORBIDDEN: file-mtime quiet · an `idle` listing entry · the newest `.jsonl` by mtime · a commit appearing.
 
-- Why: a proxy licenses the two irreversible moves — committing an agent's work, and spawning an index-mutating agent into its worktree.
 - **Reversible-action escape** (no signal obtainable): never wait indefinitely, and never commit into that worktree or spawn an index-mutator there.
   - Instead create a new worktree or branch and continue, probe with `SendMessage(agentId)`, or surface to the user.
 - **Honest backing**: honor-system — no hook consults the ledger at commit or spawn time.

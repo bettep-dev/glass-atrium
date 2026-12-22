@@ -293,6 +293,37 @@ seed_full_context() {
   }
 }
 
+@test "the longest resume context keeps the core, the pointer line and a full cut-teammate list under the hook cap" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v python3 >/dev/null 2>&1 || skip "python3 required"
+  command -v iconv >/dev/null 2>&1 || skip "iconv required"
+  local cap session="${SANDBOX}/projects/-work-repo/sess-resumed" i envelope units
+  cap="$(sed -n 's/^readonly CONTEXT_CAP_UNITS=\([0-9][0-9]*\)$/\1/p' "${HOOK_SH}")"
+  seed_full_context 3
+  # A user message longer than the pointer line's quote, and more long-named cut teammates than the line names.
+  mkdir -p "${session}/subagents"
+  jq -cn --arg text "$(printf 'Please continue the release work %.0s' {1..10})" \
+    '{type: "user", entrypoint: "cli", origin: {kind: "human"}, message: {role: "user", content: $text}}' >"${session}.jsonl"
+  for i in 01 02 03 04 05 06 07 08 09 10; do
+    printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}]}}' \
+      >"${session}/subagents/agent-a${i}.jsonl"
+    jq -cn --arg name "$(printf "mate${i}%.0s" {1..10})" '{taskKind: "in_process_teammate", name: $name}' \
+      >"${session}/subagents/agent-a${i}.meta.json"
+  done
+  envelope="$(jq -cn --arg transcript "${session}.jsonl" \
+    '{hook_event_name: "SessionStart", session_id: "sess-resumed", source: "resume", transcript_path: $transcript}')"
+  run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" CLAUDE_CODE_ENTRYPOINT=cli bash "${HOOK_SH}" <<<"${envelope}"
+  units="$(printf '%s' "${output}" | iconv -f UTF-8 -t UTF-16LE | wc -c)"
+  units=$((${units//[[:space:]]/} / 2))
+  # The open-plan list is what yields; the core, the pointer line and the names stay whole.
+  [[ "${status}" -eq 0 && "${output}" == "$(<"${CORE_SEED}")"$'\n'* && "${output}" == *"[REPLY LANGUAGE] "* ]] \
+    && [[ "${output}" == *"[OPEN PLANS] omitted "* && "${output}" == *"[CONTINUITY] "* ]] \
+    && [[ "${output}" == *"[CUT TEAMMATES] 10 teammate "*", +5 more. "* ]] && ((units <= cap)) || {
+    echo "the longest resume context is ${units} UTF-16 units of the ${cap}-unit cap (exit ${status}): ${output}"
+    return 1
+  }
+}
+
 @test "open plans past the row cap show the eight most recently updated and one line counting the rest" {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   local rows=(
