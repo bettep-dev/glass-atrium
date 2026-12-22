@@ -3,6 +3,8 @@
 # On a MAIN-session call it lists this session's running agents idle past STALL_IDLE_MIN (list_stalled_agents):
 # the per-agent counter below is rewritten on every subagent call, so its mtime is the last-tool-call stamp;
 # the last activity is the newer of that and the agent's live-child marker (set_agent_activity).
+# The same call lists this session's teammates that went idle with no completion block ever delivered
+# (list_open_stops, from the marks of lib/open-stop.sh).
 #
 # Per-agent_id TOOL_USE counter; fires a STDERR advisory at ~70%/~80% of a TOOL_USE budget.
 # ADVISORY-FIRST — exits 0 by default. The block path is the no-progress brake (N consecutive
@@ -67,6 +69,8 @@ overage_writer="${SUBAGENT_OVERAGE_WRITER:-${DEFAULT_OVERAGE_WRITER}}"
 
 # shellcheck source-path=SCRIPTDIR source=hook-utils.sh
 source "${BASH_SOURCE%/*}/hook-utils.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
+source "${BASH_SOURCE%/*}/lib/open-stop.sh"
 
 # Advisory lines below also go to the model as additionalContext (stderr at exit 0 never reaches it).
 # The trap prints the collected notes once, on an exit-0 path only; the exit-2 brake keeps stderr alone.
@@ -267,6 +271,45 @@ get_idle_files() {
   find "${1}" -maxdepth 1 -type f -mmin "+${STALL_IDLE_MIN}" -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true
 }
 
+# list_open_stops — main-session branch: one stderr line per teammate of this session that went idle with
+# no completion block ever delivered (its open-stop mark, lib/open-stop.sh, inside LIVE_CHILD_TTL_MIN), by
+# name, at most OPEN_STOP_LIST_MAX per call and then one line with the count left for the next call.
+# Once per stop: a listed mark is taken out of the store. A mark that is not newer than the agent's
+# live-child marker belongs to a stop before its last start, and is dropped without a line.
+# Args: $1=transcript_path of the main session.
+list_open_stops() {
+  local subagents_dir="${1%.jsonl}/subagents" fresh mark key listed=0 left=0 who note
+  [[ -n "${1}" && -d "${subagents_dir}" ]] || return 0
+  fresh="$(find "${OPEN_STOP_DIR}" -maxdepth 1 -type f -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true)"
+  [[ -n "${fresh}" ]] || return 0
+  for mark in "${OPEN_STOP_DIR}"/*; do
+    key="${mark##*/}"
+    [[ $'\n'"${fresh}"$'\n' == *$'\n'"${mark}"$'\n'* ]] || continue
+    # shellcheck disable=SC2310  # predicates — status 1 is the skip branch
+    if ! is_open_stop_key "${key}" || ! is_session_agent "${subagents_dir}" "${key}"; then continue; fi
+    if [[ -e "${LIVE_CHILD_DIR}/${key}" && ! "${mark}" -nt "${LIVE_CHILD_DIR}/${key}" ]]; then
+      delete_open_stop_mark "${key}"
+      continue
+    fi
+    if ((listed >= OPEN_STOP_LIST_MAX)); then
+      left=$((left + 1))
+      continue
+    fi
+    # shellcheck disable=SC2310  # status 1: another call of this session listed it
+    claim_open_stop_mark "${key}" || continue
+    listed=$((listed + 1))
+    who="agent ${key}"
+    [[ -z "${open_stop_token}" ]] || who+=" (teammate ${open_stop_token})"
+    note="${who} ended its turn and has delivered no [COMPLETION] block in its transcript — it is idle, and it may be waiting on a background command of its own that will not wake it. Check its output, message it, or stop it. Non-blocking."
+    printf '[subagent-open-stop-advisory] %s\n' "${note}" >&2
+    hook_add_advisory "[subagent-open-stop-advisory] ${note}"
+  done
+  ((left > 0)) || return 0
+  note="${left} more open stop(s) not listed in this note; they follow on the next tool call. Non-blocking."
+  printf '[subagent-open-stop-advisory] %s\n' "${note}" >&2
+  hook_add_advisory "[subagent-open-stop-advisory] ${note}"
+}
+
 # is_session_agent <subagents_dir> <key> — the agent's transcript sits under this session: the flat
 # Agent-tool / teammate layout, or a workflow run's.
 is_session_agent() {
@@ -283,11 +326,15 @@ input="$(hook_read_input)"
 [[ "${input}" == "{}" ]] && exit 0
 
 # 2. agent_id gate — the counter key AND the subagent-context signal. Absent = main-session tool call:
-#    no budget to count, only the stall listing (read only when a live-child marker dir exists).
+#    no budget to count, only the stall listing and the open-stop listing (the transcript path is read
+#    only when a live-child marker dir or an open-stop dir exists).
 agent_id="$(hook_get_field "${input}" "agent_id")"
 if [[ -z "${agent_id}" ]]; then
-  # shellcheck disable=SC2312  # hook_get_field degrades to empty, never fails
-  [[ -d "${LIVE_CHILD_DIR}" ]] && list_stalled_agents "$(hook_get_field "${input}" "transcript_path")"
+  if [[ -d "${LIVE_CHILD_DIR}" || -d "${OPEN_STOP_DIR}" ]]; then
+    main_transcript="$(hook_get_field "${input}" "transcript_path")"
+    [[ ! -d "${LIVE_CHILD_DIR}" ]] || list_stalled_agents "${main_transcript}"
+    [[ ! -d "${OPEN_STOP_DIR}" ]] || list_open_stops "${main_transcript}"
+  fi
   exit 0
 fi
 

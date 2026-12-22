@@ -7,6 +7,8 @@ IFS=$'\n\t'
 source "${BASH_SOURCE%/*}/hook-utils.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/worktree-lock.sh
 source "${BASH_SOURCE%/*}/lib/worktree-lock.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
+source "${BASH_SOURCE%/*}/lib/open-stop.sh"
 
 INPUT=$(hook_read_input)
 [[ "${INPUT}" == "{}" ]] && exit 0
@@ -161,6 +163,8 @@ if [[ -n "${marker_key}" ]]; then
           "Check permissions/free space on ${LIVE_CHILD_DIR}" \
           "{\"event\":\"${HOOK_EVENT}\",\"marker\":\"${marker_key}\"}"
       fi
+      # The agent runs again, a resume included: its open-stop mark (lib/open-stop.sh) no longer holds.
+      delete_open_stop_mark "${marker_key}"
       ;;
     SubagentStop)
       # shellcheck disable=SC2310  # the delete's status IS the DATA-075 branch — set -e disable intended

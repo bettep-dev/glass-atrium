@@ -357,6 +357,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   from its own location, so it works on an install that is not at
   `~/.glass-atrium`. It used to look only there and stop with "cannot source
   the interpreter resolver".
+- A named teammate that ends its turn without ever having delivered a
+  `[COMPLETION]` block is named to the orchestrator on its next tool call,
+  once, with the advice to check, message or stop it. Such a teammate goes
+  idle and stays idle, its stop takes it off the list of running agents, and
+  until now the missing block was noted only in its outcome record. A stop
+  with a block, a stop that follows an earlier block, and a one-shot subagent
+  are not named.
 - The remote-access setup's step heading shows the focus ring when a keyboard
   press moves focus to it, as every other heading the monitor focuses does.
   Its ring had been switched off.
