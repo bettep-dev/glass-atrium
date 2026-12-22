@@ -400,6 +400,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   field now reads `skipped`, so a closed night no longer clears an earlier
   apply abort in `glass-atrium doctor`. The graduation of a won trial still
   runs the suite first and stops on a red one.
+- The monitor's Learning page no longer files a pattern the repeat-apply cap
+  closed under a later reason that was stamped over the cap's. A closed row
+  whose reason still carries the cap's record is listed under "Repeat-apply
+  cap, owner decision open" with the number of applied fixes, and the cap
+  banner counts it. Before, such a row read "Nothing to do" and the banner
+  counted none of them.
 - The autoagent apply step checks a stored diff's shape with the same code the
   cycle used when it stored the diff, in place of a hand copy in the shell
   script. The check also answers under a locale that cannot spell a character

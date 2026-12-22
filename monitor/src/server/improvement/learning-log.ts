@@ -16,12 +16,14 @@ import type {
 import { toBareWhere } from "./membership-where.js";
 import {
   APPLY_CAP_REARM_HINT,
-  APPLY_CAP_REASON_PREFIX,
   DORMANT_REASON_PREFIXES,
   SUPPRESSION_EVAL_RESULTS,
-  SUPPRESSION_REASON_PREFIXES,
   SUPPRESSION_WINDOW_DAYS,
+  buildApplyCapPredicate,
+  buildCapOverwrittenPredicate,
+  buildParkedReasonCase,
   buildReasonCase,
+  getApplyCapRecord,
   suppressionBucket,
 } from "./suppression-causes.js";
 
@@ -56,6 +58,7 @@ interface LearningLogStatusDbRow {
 interface ApplyCapDbRow {
   capped_patterns: bigint;
   capped_agents: bigint;
+  overwritten_patterns: bigint;
 }
 
 interface BigintRow {
@@ -110,7 +113,7 @@ export async function loadLearningLog(
   // AND-prefixed form to it.
   const agentAndFilter = buildAgentMembershipFilter(canonicalKeys);
 
-  const suppressionCase = buildReasonCase(SUPPRESSION_REASON_PREFIXES);
+  const suppressionCase = buildParkedReasonCase();
   const dormantCase = buildReasonCase(DORMANT_REASON_PREFIXES);
   // 'dormant' compared as text: a schema without the label matches no row instead
   // of failing the cast.
@@ -158,10 +161,11 @@ export async function loadLearningLog(
     // Registry-gated like its siblings so the count agrees with the rest of the card.
     prisma.$queryRaw<ApplyCapDbRow[]>`
       SELECT COUNT(*)::bigint AS capped_patterns,
-             COUNT(DISTINCT agent)::bigint AS capped_agents
+             COUNT(DISTINCT agent)::bigint AS capped_agents,
+             COUNT(*) FILTER (WHERE ${buildCapOverwrittenPredicate()})::bigint AS overwritten_patterns
       FROM core.learning_log
       WHERE status = 'rejected'::core."LearningStatus"
-        AND last_transition_reason LIKE ${`${APPLY_CAP_REASON_PREFIX}%`}
+        AND ${buildApplyCapPredicate()}
         ${agentAndFilter}
     `,
     // Parked buckets — terminal rows by cause. Registry-gated like every other
@@ -306,6 +310,8 @@ export async function loadLearningLog(
     capped_patterns: cappedPatterns,
     capped_agents:
       applyCapRow === undefined ? 0 : bigintToNumber(applyCapRow.capped_agents),
+    overwritten_patterns:
+      applyCapRow === undefined ? 0 : bigintToNumber(applyCapRow.overwritten_patterns),
     rearm_hint: cappedPatterns > 0 ? APPLY_CAP_REARM_HINT : null,
   };
 
@@ -337,7 +343,11 @@ function rowToLearningLogSummary(row: LearningLogDbRow): ImprovementLearningLogR
 }
 
 function rowToParkedPattern(row: ParkedPatternDbRow): ImprovementParkedPatternRow {
-  return { ...rowToLearningLogSummary(row), cause: row.cause };
+  return {
+    ...rowToLearningLogSummary(row),
+    cause: row.cause,
+    cap_record: getApplyCapRecord(row.last_transition_reason),
+  };
 }
 
 function rowToLearningLogStatusBucket(

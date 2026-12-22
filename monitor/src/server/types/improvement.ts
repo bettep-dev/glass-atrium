@@ -498,7 +498,11 @@ export interface ImprovementLearningLogStatusBucket {
 // `capped_patterns` counts capped patterns, NOT every pattern row — a count over the
 // whole table reports a parked loop as parked regardless of whether it is.
 export interface ImprovementApplyCapState {
+  // Closed rows whose reason opens with the cap's stamp, plus those that carry the cap's
+  // record under a later reason.
   capped_patterns: number;
+  // The second kind alone: the cap closed the row and a later reason was stamped over it.
+  overwritten_patterns: number;
   // Distinct agents holding at least one capped pattern.
   capped_agents: number;
   // Operator recovery text; null when nothing is capped, so the banner cannot be
@@ -590,6 +594,18 @@ export interface ImprovementDormantState {
   patterns: ImprovementParkedPatternRow[];
 }
 
+// The repeat-apply cap's record as read out of a transition reason
+// (improvement/suppression-causes.ts getApplyCapRecord).
+export interface ImprovementApplyCapRecord {
+  applied_proposals: number;
+  cap: number;
+  // False when the record opens the reason: the cap's own stamp, untouched.
+  is_overwritten: boolean;
+  // Operator name of the cause whose opener was stamped over the record; null when the
+  // record is not overwritten or the opening words match no marker.
+  overwritten_by: string | null;
+}
+
 // A parked row carried with the bucket cause that parked it, so the ledger groups
 // rows under a bucket's remedy without re-deriving the transition-reason marker
 // client-side (two derivations of one marker drift apart; this one cannot).
@@ -597,6 +613,9 @@ export interface ImprovementParkedPatternRow extends ImprovementLearningLogRow {
   // Matches ImprovementSuppressionBucket.cause — 'other' when the transition reason
   // matches no marker.
   cause: string;
+  // The repeat-apply-cap record the transition reason carries, or null. The cause is
+  // 'repeat-apply-cap-overwritten' exactly when a closed row's record is overwritten.
+  cap_record: ImprovementApplyCapRecord | null;
 }
 
 export interface ImprovementLearningLogResponse {
