@@ -986,20 +986,30 @@ jobs:
   # shows as its own red check; it never gates ci-pass. No step carries
   # continue-on-error — that would paint a failure green.
   #
+  # Its cost: it blocks no merge, but it keeps the whole CI run open, and GitHub re-runs failed
+  # jobs (by hand or through rerun-unassigned-jobs.yml) only once the run is complete → a required
+  # job that failed or got no runner can wait up to this job's queue time plus timeout-minutes for
+  # its re-run, on every attempt this job is part of.
+  #
   # One runner for all roots, not a matrix: macOS runners have a low concurrency
   # limit, and test-install's required macOS leg waits in the same queue.
   # Postgres and psycopg are not installed, as on test-bash → the suites that start
   # their own cluster skip, and the summary counts them.
+  # SUITE_ROOTS and the bats install are held to test-bash's by scripts/test/ci-macos-suites.bats.
   # ---------------------------------------------------------------------------
   test-macos:
     name: "test: shell and hook suites (macOS, advisory)"
     runs-on: macos-latest
+    # TODO(bettep-dev/#625): no macOS run has been measured yet; cut this to just above the
+    # duration of the first complete one.
     timeout-minutes: 90
     permissions:
       contents: read
     needs: [gate-lint, gate-typecheck, gate-doctor, detect-changes]
     if: needs.detect-changes.outputs.bash == 'true' || needs.detect-changes.outputs.python == 'true'
     continue-on-error: true
+    env:
+      SUITE_ROOTS: test hooks/test scripts/test autoagent/test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1007,7 +1017,6 @@ jobs:
           # Same reason as test-bash: a shallow checkout makes agent-frontmatter-identity.bats skip.
           fetch-depth: 0
 
-      # Same pin and inputs as test-bash.
       - name: Install bats
         uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e # 4.1.0
         with:
@@ -1035,12 +1044,12 @@ jobs:
             exit 1
           fi
 
-      # test-bash's run step for all four roots at once: one parallel job per *.bats file, each from
+      # test-bash's run step for all roots at once: one parallel job per *.bats file, each from
       # an empty scratch cwd, its path tagged on every line (the reasons are stated there).
       # --timeout 600, not 240: processes start slower on macOS, and a slow file must not read as a hang.
       # --jobs 100% → one job per core; macOS has no nproc.
       # PARALLEL_SHELL → run_one_file is an exported bash function, which only a bash job can call.
-      - name: Run every bats root (test, hooks, scripts, autoagent)
+      - name: Run every bats root
         id: macos-bats
         env:
           PARALLEL_SHELL: /bin/bash
@@ -1056,7 +1065,8 @@ jobs:
               && bats --report-formatter junit --output "${report_dir}" "${REPO_DIR}/${1}"
           }
           export -f run_one_file
-          find test hooks/test scripts/test autoagent/test -name '*.bats' -print0 | sort -z \
+          IFS=' ' read -r -a suite_roots <<<"${SUITE_ROOTS}"
+          find "${suite_roots[@]}" -name '*.bats' -print0 | sort -z \
             | (cd -- "${scratch_cwd}" \
               && parallel -0 --timeout 600 --jobs 100% --tagstring '{}' run_one_file {})
 
@@ -1070,6 +1080,7 @@ jobs:
         if: always()
         run: |
           mkdir -p reports/bats
+          IFS=' ' read -r -a suite_roots <<<"${SUITE_ROOTS}"
           sum() {
             find reports/bats -name report.xml -exec grep -ohE "$1=\"[0-9]+\"" {} + \
               | grep -oE '[0-9]+' | awk '{ s += $1 } END { print s + 0 }'
@@ -1081,7 +1092,7 @@ jobs:
             echo ""
             echo "| file | result |"
             echo "|------|--------|"
-            find test hooks/test scripts/test autoagent/test -name '*.bats' | sort | while IFS= read -r file; do
+            find "${suite_roots[@]}" -name '*.bats' | sort | while IFS= read -r file; do
               report="reports/bats/${file%.bats}/report.xml"
               if [[ ! -f "${report}" ]]; then
                 echo "| ${file} | no report |"
