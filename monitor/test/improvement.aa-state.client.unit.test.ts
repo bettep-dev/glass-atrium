@@ -9,8 +9,9 @@
 
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { delimiter, dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
 import { collectElements, getPrintedText, padOf, plain, recordElement, type RecordedElement } from "./recorded-elements.js";
@@ -18,6 +19,7 @@ import { collectElements, getPrintedText, padOf, plain, recordElement, type Reco
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
 const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
+const REPO_ROOT = resolve(__dirname, "../..");
 
 // one stored cycle's A/A state, as getCycleAaStateI reads it out of the report's aa_state
 interface CycleAaState {
@@ -27,9 +29,8 @@ interface CycleAaState {
   reason?: string | null;
   startId?: number | null;
   windowStart?: string | null;
-  daysNeeded?: number | null;
+  days?: { needed: number | null; left: number | null };
   earliestFinish?: string | null;
-  daysLeft?: number | null;
   restartReason?: string | null;
   restartedOn?: string | null;
   isRestartedThisCycle?: boolean;
@@ -63,21 +64,53 @@ Object.assign(sandbox.window.UI, { CardHead });
 
 const READY = { status: "ready" };
 
-// aa_state of an open A/A whose window a restart opened, verbatim as aa_progress.py → AaProgress._asdict() writes it
-const OPEN_STATE = {
+// The daemon's own record of each field set, as its cycle report stores it. A field or a `days` key the daemon
+// does not write fails here, so no fixture outlives a rename in aa_progress.py.
+const RECORD_SCRIPT = `
+import json, sys
+from daemon_cycle_parts.aa_progress import AA_PROGRESS, AaProgress, AaWindowDays
+records = {}
+for name, fields in json.loads(sys.argv[1]).items():
+    if fields.get("days") and fields["days"].keys() != AaWindowDays.__required_keys__:
+        sys.exit("the daemon writes other days keys: " + str(sorted(AaWindowDays.__required_keys__)))
+    records[name] = AaProgress(**fields)._asdict()
+print(json.dumps({"states": list(vars(AA_PROGRESS.STATE).values()), "records": records}))
+`;
+
+interface DaemonAnswer<Name extends string> {
+  states: string[];
+  records: Record<Name, Record<string, unknown>>;
+}
+
+function getDaemonAnswer<Name extends string>(fields: Record<Name, Record<string, unknown>>): DaemonAnswer<Name> {
+  const stdout = execFileSync("python3", ["-B", "-c", RECORD_SCRIPT, JSON.stringify(fields)], {
+    encoding: "utf8",
+    env: { ...process.env, PYTHONPATH: [resolve(REPO_ROOT, "autoagent"), resolve(REPO_ROOT, "hooks")].join(delimiter) },
+  });
+  return JSON.parse(stdout) as DaemonAnswer<Name>;
+}
+
+const OPEN_FIELDS = {
   state: "open",
-  reason: null,
   start_id: 3,
   window_start: "2026-10-05T04:30:00+00:00",
   duration_rule: { days: 14, extended_days: 28, busiest_agents: 5, minimum_spawns: 200 },
-  days_needed: 28,
-  days_basis: "spawn-counts",
-  earliest_finish: "2026-11-02T04:30:00+00:00",
-  days_left: 26,
-  restart_reason: "fingerprint-changed",
-  restarted_on: "2026-10-05",
-  is_restarted_this_cycle: false,
 };
+
+const DAEMON = getDaemonAnswer({
+  // an open A/A whose window a restart opened
+  open: {
+    ...OPEN_FIELDS,
+    days: { needed: 28, basis: "spawn-counts", left: 26 },
+    earliest_finish: "2026-11-02T04:30:00+00:00",
+    restart_reason: "fingerprint-changed",
+    restarted_on: "2026-10-05",
+  },
+  unreadDays: { ...OPEN_FIELDS, reason: "ConnectionError: PG unreachable", days: { needed: null, basis: "unread", left: null } },
+  none: { state: "none" },
+  closed: { state: "closed", reason: "invalidated: wrong roster", start_id: 3 },
+});
+const OPEN_STATE = DAEMON.records.open;
 
 // the /api/health/daemon-payload answer for the newest autoagent report; `aaState` undefined = a report without the key
 function getReport(aaState: unknown, runDate: unknown = "2026-10-07") {
@@ -93,13 +126,20 @@ const OPEN_READ: CycleAaState = {
   reason: null,
   startId: 3,
   windowStart: "2026-10-05T04:30:00+00:00",
-  daysNeeded: 28,
+  days: { needed: 28, left: 26 },
   earliestFinish: "2026-11-02T04:30:00+00:00",
-  daysLeft: 26,
   restartReason: "fingerprint-changed",
   restartedOn: "2026-10-05",
   isRestartedThisCycle: false,
 };
+
+test("every A/A state the daemon writes is one the page reads", () => {
+  assert.notDeepEqual(DAEMON.states, []);
+  assert.deepEqual(
+    DAEMON.states.map((state) => sandbox.getCycleAaStateI(getReport({ ...DAEMON.records.none, state }))?.state),
+    DAEMON.states,
+  );
+});
 
 test("an open A/A yields its state, window start, days, earliest finish and last restart", () => {
   assert.deepEqual(plain(sandbox.getCycleAaStateI(getReport(OPEN_STATE))), OPEN_READ);
@@ -107,7 +147,7 @@ test("an open A/A yields its state, window start, days, earliest finish and last
 
 // the fields a state does not use are written null, and an older writer may leave a key out → both read null
 test("a state that carries only its name reads every other field null", () => {
-  for (const aaState of [{ state: "none", reason: null, start_id: null }, { state: "none" }]) {
+  for (const aaState of [DAEMON.records.none, { state: "none" }]) {
     assert.deepEqual(plain(sandbox.getCycleAaStateI(getReport(aaState))), {
       runDate: "2026-10-07",
       isReadable: true,
@@ -115,9 +155,8 @@ test("a state that carries only its name reads every other field null", () => {
       reason: null,
       startId: null,
       windowStart: null,
-      daysNeeded: null,
+      days: { needed: null, left: null },
       earliestFinish: null,
-      daysLeft: null,
       restartReason: null,
       restartedOn: null,
       isRestartedThisCycle: false,
@@ -162,11 +201,13 @@ describe("an A/A state outside the shape the cycle writes is unreadable as a who
     { name: "a window start that is not a timestamp", aaState: { ...OPEN_STATE, window_start: "last Monday" } },
     { name: "a window start with no such day", aaState: { ...OPEN_STATE, window_start: "2026-13-45T04:30:00+00:00" } },
     { name: "an earliest finish with trailing text", aaState: { ...OPEN_STATE, earliest_finish: "2026-11-02T04:30:00+00:00<script>" } },
-    { name: "a days-needed count that is a string", aaState: { ...OPEN_STATE, days_needed: "28" } },
-    { name: "a fractional days-needed count", aaState: { ...OPEN_STATE, days_needed: 27.5 } },
-    { name: "a days-needed count of zero", aaState: { ...OPEN_STATE, days_needed: 0 } },
-    { name: "a days-needed count no window runs", aaState: { ...OPEN_STATE, days_needed: 1_000_000 } },
-    { name: "a negative days-left count", aaState: { ...OPEN_STATE, days_left: -2 } },
+    { name: "a days group that is a number", aaState: { ...OPEN_STATE, days: 28 } },
+    { name: "a days group that is a list", aaState: { ...OPEN_STATE, days: [28, 26] } },
+    { name: "a days-needed count that is a string", aaState: { ...OPEN_STATE, days: { needed: "28", left: 26 } } },
+    { name: "a fractional days-needed count", aaState: { ...OPEN_STATE, days: { needed: 27.5, left: 26 } } },
+    { name: "a days-needed count of zero", aaState: { ...OPEN_STATE, days: { needed: 0, left: 26 } } },
+    { name: "a days-needed count no window runs", aaState: { ...OPEN_STATE, days: { needed: 1_000_000, left: 26 } } },
+    { name: "a negative days-left count", aaState: { ...OPEN_STATE, days: { needed: 28, left: -2 } } },
     { name: "a restart reason that is a list", aaState: { ...OPEN_STATE, restart_reason: ["fingerprint-changed"] } },
     { name: "a restart date that is a timestamp", aaState: { ...OPEN_STATE, restarted_on: "2026-10-05T04:30:00+00:00" } },
     { name: "a restart flag that is a string", aaState: { ...OPEN_STATE, is_restarted_this_cycle: "false" } },
@@ -213,7 +254,7 @@ const PARTS_ROWS: Array<{ name: string; aa: CycleAaState; expected: CycleAaParts
   },
   {
     name: "a window no restart opened reads None for its last restart, and one day left reads in the singular",
-    aa: { ...OPEN_READ, daysNeeded: 14, earliestFinish: "2026-10-19T04:30:00+00:00", daysLeft: 1, restartReason: null, restartedOn: null },
+    aa: { ...OPEN_READ, days: { needed: 14, left: 1 }, earliestFinish: "2026-10-19T04:30:00+00:00", restartReason: null, restartedOn: null },
     expected: {
       label: "A/A state, 10-07",
       state: { text: "Open, A/A 3", tone: "info" },
@@ -257,9 +298,9 @@ const PARTS_ROWS: Array<{ name: string; aa: CycleAaState; expected: CycleAaParts
     },
   },
   {
-    // aa_progress.py days_basis unread: the state stays open, the reason names the read that failed
+    // aa_progress.py DAYS_BASIS.UNREAD: the state stays open, the reason names the read that failed
     name: "an open A/A whose days could not be read keeps its window start and says why the days are missing",
-    aa: { ...OPEN_READ, reason: "ConnectionError: PG unreachable", daysNeeded: null, earliestFinish: null, daysLeft: null },
+    aa: { ...OPEN_READ, reason: "ConnectionError: PG unreachable", days: { needed: null, left: null }, earliestFinish: null },
     expected: {
       label: "A/A state, 10-07",
       state: { text: "Open, A/A 3", tone: "info" },
@@ -274,17 +315,17 @@ const PARTS_ROWS: Array<{ name: string; aa: CycleAaState; expected: CycleAaParts
   },
   {
     name: "a passed A/A reads Passed and nothing else",
-    aa: { ...OPEN_READ, state: "passed", daysNeeded: null, earliestFinish: null, daysLeft: null },
+    aa: { ...OPEN_READ, state: "passed", days: { needed: null, left: null }, earliestFinish: null },
     expected: { label: "A/A state, 10-07", state: { text: "Passed, A/A 3", tone: "ok" }, notes: [], facts: [] },
   },
   {
     name: "a failed A/A says what opens the next one",
-    aa: { ...OPEN_READ, state: "failed", daysNeeded: null, earliestFinish: null, daysLeft: null },
+    aa: { ...OPEN_READ, state: "failed", days: { needed: null, left: null }, earliestFinish: null },
     expected: { label: "A/A state, 10-07", state: { text: "Failed, A/A 3", tone: "warn" }, notes: [REOPEN], facts: [] },
   },
   {
     name: "an A/A closed without a pass says what closed it and what opens the next one",
-    aa: { ...OPEN_READ, state: "closed", reason: "result void", daysNeeded: null, earliestFinish: null, daysLeft: null },
+    aa: { ...OPEN_READ, state: "closed", reason: "result void", days: { needed: null, left: null }, earliestFinish: null },
     expected: {
       label: "A/A state, 10-07",
       state: { text: "Closed without a pass, A/A 3", tone: "warn" },
@@ -294,7 +335,7 @@ const PARTS_ROWS: Array<{ name: string; aa: CycleAaState; expected: CycleAaParts
   },
   {
     name: "an unknown state shows the reason the ledger could not be read",
-    aa: { runDate: "2026-10-07", isReadable: true, state: "unknown", reason: "ConnectionError: PG unreachable", startId: null, windowStart: null, daysNeeded: null, earliestFinish: null, daysLeft: null, restartReason: null, restartedOn: null, isRestartedThisCycle: false },
+    aa: { runDate: "2026-10-07", isReadable: true, state: "unknown", reason: "ConnectionError: PG unreachable", startId: null, windowStart: null, days: { needed: null, left: null }, earliestFinish: null, restartReason: null, restartedOn: null, isRestartedThisCycle: false },
     expected: {
       label: "A/A state, 10-07",
       state: { text: "Unknown", tone: "warn" },
@@ -304,7 +345,7 @@ const PARTS_ROWS: Array<{ name: string; aa: CycleAaState; expected: CycleAaParts
   },
   {
     name: "no A/A yet says what opens the first one, and a report with no readable date keeps the label without one",
-    aa: { runDate: null, isReadable: true, state: "none", reason: null, startId: null, windowStart: null, daysNeeded: null, earliestFinish: null, daysLeft: null, restartReason: null, restartedOn: null, isRestartedThisCycle: false },
+    aa: { runDate: null, isReadable: true, state: "none", reason: null, startId: null, windowStart: null, days: { needed: null, left: null }, earliestFinish: null, restartReason: null, restartedOn: null, isRestartedThisCycle: false },
     expected: {
       label: "A/A state",
       state: { text: "No A/A yet", tone: "neutral" },
@@ -357,7 +398,7 @@ test("the row sits on the chip row's text column and states an open A/A in visib
 });
 
 test("a closed A/A shows what closed it and what opens the next one as visible text", () => {
-  const row = sandbox.CycleAaStateRowI({ state: getReady({ state: "closed", reason: "invalidated: wrong roster", start_id: 3 }) });
+  const row = sandbox.CycleAaStateRowI({ state: getReady(DAEMON.records.closed) });
 
   assert.ok(row, "the row renders");
   assert.equal(getPrintedText(row), `A/A state, 10-07 Closed without a pass, A/A 3 Closed by: invalidated: wrong roster ${REOPEN}`);
@@ -378,7 +419,7 @@ test("a reason that holds markup is printed as the characters it holds", () => {
 test("a value an open A/A does not carry reads Not loaded, and no restart reads None, each in the shared absent atom", () => {
   const { AbsentValue } = sandbox.window.UI;
   const row = sandbox.CycleAaStateRowI({
-    state: getReady({ ...OPEN_STATE, reason: "ConnectionError: PG unreachable", days_needed: null, days_basis: "unread", earliest_finish: null, days_left: null, restart_reason: null, restarted_on: null }),
+    state: getReady(DAEMON.records.unreadDays),
   });
 
   assert.ok(row, "the row renders");

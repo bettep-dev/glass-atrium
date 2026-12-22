@@ -1045,6 +1045,14 @@ function readAaCountI(value, min, max) {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
 }
 
+// aa_progress.py AaWindowDays: no group reads like a group whose counts are null, one malformed count spoils the group
+function readAaDaysI(value) {
+	if (isAbsentI(value)) return { needed: null, left: null };
+	if (typeof value !== "object" || Array.isArray(value)) return undefined;
+	const days = { needed: readAaCountI(value.needed, 1, CYCLE_AA_DAYS_MAX_I), left: readAaCountI(value.left, 0, CYCLE_AA_DAYS_MAX_I) };
+	return days.needed === undefined || days.left === undefined ? undefined : days;
+}
+
 function readAaStampI(value) {
 	if (isAbsentI(value)) return null;
 	const isStamp = typeof value === "string" && CYCLE_AA_STAMP_PATTERN_I.test(value) && !Number.isNaN(new Date(value).getTime());
@@ -1075,9 +1083,8 @@ function getCycleAaStateI(data) {
 		reason: readAaTextI(raw.reason),
 		startId: readAaCountI(raw.start_id, 0, Number.MAX_SAFE_INTEGER),
 		windowStart: readAaStampI(raw.window_start),
-		daysNeeded: readAaCountI(raw.days_needed, 1, CYCLE_AA_DAYS_MAX_I),
+		days: readAaDaysI(raw.days),
 		earliestFinish: readAaStampI(raw.earliest_finish),
-		daysLeft: readAaCountI(raw.days_left, 0, CYCLE_AA_DAYS_MAX_I),
 		restartReason: readAaTextI(raw.restart_reason),
 		restartedOn: readAaDayI(raw.restarted_on),
 	};
@@ -1093,12 +1100,12 @@ function getCycleAaLabelI(runDate) {
 // page's other cycle times; the restart date is the cycle date its row carries.
 function getCycleAaFactsI(aa) {
 	const finish = aa.earliestFinish === null ? null : formatKstDateTime(aa.earliestFinish);
-	const left = aa.daysLeft === null ? "" : `, ${formatIntI(aa.daysLeft)} ${aa.daysLeft === 1 ? "day" : "days"} left`;
+	const left = aa.days.left === null ? "" : `, ${formatIntI(aa.days.left)} ${aa.days.left === 1 ? "day" : "days"} left`;
 	const restartDay = aa.isRestartedThisCycle ? "This cycle" : aa.restartedOn === null ? null : formatDateI(aa.restartedOn);
 	const restart = restartDay === null ? aa.restartReason : `${restartDay}, ${aa.restartReason}`;
 	return [
 		["Window from", aa.windowStart === null ? null : formatKstDateTime(aa.windowStart), CYCLE_AA_NOT_REPORTED_NOTE_I],
-		["Days needed", aa.daysNeeded === null ? null : formatIntI(aa.daysNeeded), CYCLE_AA_NOT_REPORTED_NOTE_I],
+		["Days needed", aa.days.needed === null ? null : formatIntI(aa.days.needed), CYCLE_AA_NOT_REPORTED_NOTE_I],
 		["Earliest finish", finish === null ? null : `${finish}${left}`, CYCLE_AA_NOT_REPORTED_NOTE_I],
 		["Last restart", aa.restartReason === null ? null : restart, CYCLE_AA_NO_RESTART_NOTE_I],
 	];
@@ -1110,7 +1117,7 @@ function getCycleAaNotesI(aa) {
 	if (aa.state === "none") return ["A writing cycle opens an install's first A/A"];
 	if (aa.state === "closed") return [...(aa.reason === null ? [] : [`Closed by: ${aa.reason}`]), CYCLE_AA_REOPEN_NOTE_I];
 	if (aa.state === "failed") return [CYCLE_AA_REOPEN_NOTE_I];
-	if (aa.state === "open" && aa.daysNeeded === null && aa.reason !== null) return [`Days needed not read: ${aa.reason}`];
+	if (aa.state === "open" && aa.days.needed === null && aa.reason !== null) return [`Days needed not read: ${aa.reason}`];
 	return [];
 }
 
