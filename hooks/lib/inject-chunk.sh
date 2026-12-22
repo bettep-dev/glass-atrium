@@ -174,7 +174,9 @@ ga_chunk_inject() {
     return 0
   fi
 
-  out="$(python3 -I -S "${GA_CHUNK_CORE}" --agent "${agent}" --part "$((10#${part}))")" || core_status=$?
+  # The envelope goes to the core on stdin: a registered agent started as a named teammate carries
+  # the teammate's name in agent_type, and the core asks lib/spawn_type.py for the registered type.
+  out="$(python3 -I -S "${GA_CHUNK_CORE}" --agent "${agent}" --part "$((10#${part}))" --spawn-envelope <<<"${input}")" || core_status=$?
   # A non-zero core exit is RECORDED, never discarded. An empty stdout is also the sanctioned
   # no-op below, so a swallowed status left an internal fault indistinguishable from a healthy
   # quiet slot. The core writes its own sink row when it still can; this row is what survives the
