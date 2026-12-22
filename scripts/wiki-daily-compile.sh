@@ -469,7 +469,7 @@ _copy_file_atomic() {
 _store_withheld_body() {
   local _dir="$1" _base="$2" _body="$3"
   mkdir -p -- "${_dir}" || return 1
-  chmod 700 -- "${_dir}" || return 1
+  chmod -- 700 "${_dir}" || return 1
   _copy_file_atomic "${_dir}" "${_base}" "${_body}"
 }
 

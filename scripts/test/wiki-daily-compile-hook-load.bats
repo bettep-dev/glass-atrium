@@ -938,14 +938,19 @@ load_ancestor_walk() {
   [ "$(notes_file_count)" -eq 3 ]
 }
 
-@test "a returned note carrying a secret is withheld, skip-recorded, and never promoted" {
-  make_sandbox
-  seed_raw alpha.md
+# The model's answer for one raw: a note whose body matches the secret pattern SEC-001.
+write_secret_note_template() {
   write_template \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
     '---' 'title: alpha' '---' "leaked AKIA""ABCDEFGHIJKLMNOP here" \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+}
+
+@test "a returned note carrying a secret is withheld, skip-recorded, and never promoted" {
+  make_sandbox
+  seed_raw alpha.md
+  write_secret_note_template
 
   run bash "${SANDBOX}/wiki-daily-compile.sh"
   [ "$status" -eq 0 ]
@@ -977,11 +982,7 @@ skip_state() {
 @test "a withheld note's body is kept for the owner alone and its line names the state and the pattern" {
   make_sandbox
   seed_raw alpha.md
-  write_template \
-    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
-    '---' 'title: alpha' '---' "leaked AKIA""ABCDEFGHIJKLMNOP here" \
-    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
-    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+  write_secret_note_template
 
   run bash "${SANDBOX}/wiki-daily-compile.sh"
   [ "$status" -eq 0 ]
@@ -998,6 +999,34 @@ skip_state() {
   [ "$(notes_file_count)" -eq 0 ]
   [ -f "${WIKI_ROOT}/index/withheld/alpha.md" ]
   [ "$(skip_state alpha.md)" = "withheld" ]
+}
+
+# Run a command whose bash scripts call the chmod in ${WORK}/bin. An exported function, not PATH: the
+# compile script puts the system folders first on its own PATH.
+with_bsd_chmod() {
+  export WORK
+  # shellcheck disable=SC2329  # called by the script under test, through the export
+  chmod() { "${WORK}/bin/chmod" "$@"; }
+  export -f chmod
+  "$@"
+}
+
+@test "a withheld note's folder is tightened by a chmod that takes every word after the mode as a file" {
+  load '../../test/lib/bsd-chmod-stub'
+  make_bsd_chmod "${WORK}/bin"
+  make_sandbox
+  seed_raw alpha.md
+  write_secret_note_template
+
+  run with_bsd_chmod bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+
+  grep -qFx -- "${WIKI_ROOT}/index/withheld" "${BSD_CHMOD_OPERANDS}"
+  [ "$(path_mode "${WIKI_ROOT}/index/withheld")" = "700" ]
+  [ -f "${WIKI_ROOT}/index/withheld/alpha.md" ]
 }
 
 @test "a note the owner released is promoted as it was kept, with no model call, and its line reads released" {
