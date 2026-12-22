@@ -14,8 +14,7 @@ export function resolveAtriumRoot(): string {
   return path.join(homedir(), ".glass-atrium");
 }
 
-// scripts/update.sh of that install — the entry of both the Update route (--render-oneshot)
-// and the Restore route (--restore-agents), so the two always run the same script. A fixed
+// scripts/update.sh of that install — the entry of the Update route (--render-oneshot). A fixed
 // path, never request-derived → not a shell-injection / SSRF surface. ATRIUM_UPDATE_SCRIPT
 // is a server-startup test seam (process env, never request-derived).
 export function resolveUpdateScript(): string {

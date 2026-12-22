@@ -39,9 +39,18 @@ const BUDGET_SEED_DEFAULT_MC = "10.00";
 // Tier-knob mirrors of the server SoT (model-config-consts EFFORT_LEVELS / OUTPUT_CAP_PATTERN) — keep in sync.
 const EFFORT_LEVELS_MC = ["low", "medium", "high", "xhigh", "max"];
 const OUTPUT_CAP_RE_MC = /^[1-9][0-9]{0,5}$/;
-// Per-cycle ceiling mirror of the server SoT (model-config-consts CYCLE_BUDGET_*) — 2 decimals, at most 4 integer digits.
-const CYCLE_BUDGET_RE_MC = /^\d{1,4}\.\d{2}$/;
+// Per-cycle ceiling — the client's copy of the server rule (model-config-consts → validateCycleBudgetValue): 2 decimals,
+// at most 4 integer digits once leading zeros are dropped, at least the minimum. The server is the authority;
+// test/model-config.client.unit.test.ts holds the two to the same verdict.
+const CYCLE_BUDGET_RE_MC = /^\d+\.\d{2}$/;
+const CYCLE_BUDGET_MAX_INTEGER_DIGITS_MC = 4;
 const CYCLE_BUDGET_MIN_USD_MC = 0.05;
+
+function isCycleBudgetValueMC(value) {
+	if (!CYCLE_BUDGET_RE_MC.test(value)) return false;
+	const integerDigits = value.split(".", 1)[0].replace(/^0+(?=\d)/, "");
+	return integerDigits.length <= CYCLE_BUDGET_MAX_INTEGER_DIGITS_MC && Number.parseFloat(value) >= CYCLE_BUDGET_MIN_USD_MC;
+}
 const NO_CEILING_LABEL_MC = "No ceiling";
 // What an unset knob ('inherit' → key removed) runs at: no --effort flag / no output-cap env.
 const CLI_DEFAULT_LABEL_MC = "CLI default";
@@ -52,13 +61,15 @@ const CUSTOM_OPTION_MC = "__custom__";
 
 // One-line capability description per model — secondary label of the radio-card option (T-MDL-3). A derived display value absent from the GET response, so a UI constant.
 const MODEL_CAP_MC = {
-	"claude-opus-5-5": "Latest Opus — agentic coding, long-horizon work",
+	"claude-opus-5-6": "Latest Opus — agentic coding, long-horizon work",
+	"claude-opus-5-5": "Prior Opus — agentic coding, superseded by 5.6",
 	"claude-opus-5": "Prior Opus — agentic coding, superseded by 5.5",
 	"claude-fable-5-2": "Latest Fable — highest capability, deep reasoning, long-horizon agents",
 	"claude-fable-5-1": "Prior Fable — deep reasoning, superseded by 5.2",
 	"claude-fable-5": "Prior Fable — deep reasoning, superseded by 5.1",
 	"claude-opus-4-8": "Strong default — implementation, review, design",
-	"claude-sonnet-5-5": "Latest Sonnet — balanced speed/cost",
+	"claude-sonnet-5-6": "Latest Sonnet — balanced speed/cost",
+	"claude-sonnet-5-5": "Prior Sonnet — balanced speed/cost, superseded by 5.6",
 	"claude-sonnet-5": "Prior Sonnet — balanced speed/cost, superseded by 5.5",
 	"claude-sonnet-4-6": "Balanced — fast turnaround on mid-complexity work",
 	"claude-haiku-4-5": "Fastest / cheapest — simple, repetitive file ops",
@@ -2032,7 +2043,7 @@ function validateFormMC(form, knownModels) {
 			errors[key] = `Pick ${CLI_DEFAULT_LABEL_MC} or one of: ${EFFORT_LEVELS_MC.join(", ")}`;
 		} else if (kind === "output-cap" && !OUTPUT_CAP_RE_MC.test(v)) {
 			errors[key] = "Whole number, 1 to 999999, or blank";
-		} else if (kind === "cycle-budget" && (!CYCLE_BUDGET_RE_MC.test(v) || Number(v) < CYCLE_BUDGET_MIN_USD_MC)) {
+		} else if (kind === "cycle-budget" && !isCycleBudgetValueMC(v)) {
 			errors[key] = `Two decimals, at least $${CYCLE_BUDGET_MIN_USD_MC.toFixed(2)}, or blank for ${NO_CEILING_LABEL_MC.toLowerCase()}`;
 		}
 	}

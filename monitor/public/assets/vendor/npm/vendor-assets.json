@@ -130,7 +130,7 @@
       "package": "@fontsource-variable/jetbrains-mono",
       "version": "5.3.1",
       "license": "OFL-1.1",
-      "upstream": "https://github.com/JetBrains/JetBrainsMono",
+      "upstream": "https://github.com/fontsource/font-files",
       "tarball_integrity": "sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg==",
       "files": {
         "files/jetbrains-mono-cyrillic-ext-wght-normal.woff2": "593ccd6fe36e299e151aeae4521be9bfe83ac487d96d7cdb44f50be4a04041c7",

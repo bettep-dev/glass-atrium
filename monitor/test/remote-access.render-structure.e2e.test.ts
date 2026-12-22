@@ -407,7 +407,8 @@ describe("remote access on at 1440px, moving through the steps", () => {
     assert.deepEqual(starts, starts.map(() => starts[0]));
   });
 
-  test("a heading a keyboard Next focuses draws no ring, so it never reads as a field", async () => {
+  // design.md §9.1: programmatic focus follows the input that caused it, with no tabindex -1 override
+  test("a heading a keyboard Next focuses draws the ring every keyboard-moved focus draws", async () => {
     await ctx.page.getByRole("button", { name: "Next", exact: true }).focus();
     await ctx.page.keyboard.press("Enter");
     await ctx.page.waitForFunction(() => document.activeElement?.tagName === "H3", null, { timeout: WAIT_TIMEOUT_MS });
@@ -417,7 +418,7 @@ describe("remote access on at 1440px, moving through the steps", () => {
       return { tag: el?.tagName, isFocusVisible: el?.matches(":focus-visible"), outline: el ? getComputedStyle(el).outlineStyle : null };
     });
 
-    assert.deepEqual(heading, { tag: "H3", isFocusVisible: true, outline: "none" });
+    assert.deepEqual(heading, { tag: "H3", isFocusVisible: true, outline: "solid" });
   });
 });
 

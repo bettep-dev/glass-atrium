@@ -72,6 +72,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   earliest finish if nothing restarts the window, and the last restart with
   its reason. `glass-atrium doctor` reports the newest report's state and
   warns when the A/A is closed without a pass or failed.
+- `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
+  page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
+  million tokens.
 
 ### Changed
 
@@ -120,11 +123,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
-- The monitor's restore route for an applied proposal
-  (`POST /api/improvement/:id/restore`) answers only its own page, like approve
-  and reject; a call without the page's headers gets 403 `not_page_origin`.
-  From a shell, `glass-atrium update --restore-agents <cycle-id>` restores the
-  same before-image.
+- The monitor no longer serves two routes that nothing called: the restore
+  route for an applied proposal (`POST /api/improvement/:id/restore`) and the
+  document move between groups (`PATCH /api/clauded-docs/:id/move-group`). From
+  a shell, `glass-atrium update --restore-agents <cycle-id>` restores the same
+  before-image the restore route did.
 - The monitor's owner routes also ask for a page session: the shell document
   sets a cookie that lasts for one monitor start, and a page request without it
   gets 403 `owner_session`. The page renews the cookie by itself and sends the
@@ -286,11 +289,6 @@ history; `git log <previous-tag>..<tag>` has the full list.
   under, the zone the wiki compile matches a quota notice on, and what a page
   shows before its first health read. A detected or explicit zone is used as
   before, and Asia/Seoul still reads `KST`.
-- The monitor's Restore action runs the `scripts/update.sh` of the same install
-  as its Update action: both follow `ATRIUM_ROOT` when the monitor was started
-  with one (Restore used the home directory's install regardless). A restore
-  that fails without printing anything now reports the error's own message
-  instead of an empty reason.
 - The researcher agent skips and reports a source whose own text contains the
   raw-store envelope marker text, as the write gate's SCOPE-006 remedy says,
   instead of being told to fix the file and write again (which would have
@@ -305,16 +303,37 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
+  work in a second shell that could not find the database helper, so the local
+  index was updated and nothing reached the database. The lock helper now
+  starts the script itself. A sync whose database helper cannot be loaded
+  still updates the local index and `master-index.md`, and exits 5 instead
+  of 0. A file indexed while the mirror was off reaches the database only when
+  it changes again.
+- The nightly wiki cycle runs its forced index sync again.
+  `wiki_daemon_cycle.py` looked for `wiki-sync.sh` in a folder the install no
+  longer fills and recorded the miss as a normal skip. It now runs the script
+  beside it, and a sync that is missing, not executable, timed out or exited
+  non-zero fails the cycle stage (`stage=cycle rc=4 FAILED` in the cycle log).
 - Every ⓘ button in the monitor shows its name as a tooltip. The button took
   a tooltip only from a prop no caller set, so a pointer got none.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
+- A raw source the wiki compile's model declines leaves the backlog when the
+  model reports it with the skip line alone. The skip line now carries the
+  input's index and counts as one answered input, with or without a
+  BEGIN/END pair around it. Before, a skip line with no pair was ignored, the
+  stated count no longer matched, and the whole answer was rejected: the notes
+  it held were not written and the decline was not recorded.
 - A stored document whose `<style>` holds a stray `}` opens in the monitor's
   viewer. Reading its CSS used to loop until the page ran out of memory.
 - The token-audit skill's MCP scan finds the install's interpreter resolver
   from its own location, so it works on an install that is not at
   `~/.glass-atrium`. It used to look only there and stop with "cannot source
   the interpreter resolver".
+- The remote-access setup's step heading shows the focus ring when a keyboard
+  press moves focus to it, as every other heading the monitor focuses does.
+  Its ring had been switched off.
 - The pricing loader no longer stops on input it does not expect: a pricing
   file, refreshed copy or overlay nested past the JSON parser's depth, a
   `fallback_model` or source `format` that is not text, a remote price too
@@ -336,6 +355,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The output check for system-instruction phrases reads the whole tool output,
   where it read the first 2000 characters, and an output that holds half of a
   surrogate pair no longer stops the hook before the check.
+- The nightly apply stage no longer runs the full test suite while batch
+  auto-apply is closed. `autoagent/daemon-apply.sh` in batch mode selects
+  nothing, so it ends with its closed row and exit 0 without starting the
+  suite; before, a suite that failed twice in a row ended the night as
+  `apply_failed` although nothing could be applied. The closed row's `gate`
+  field now reads `skipped`, so a closed night no longer clears an earlier
+  apply abort in `glass-atrium doctor`. The graduation of a won trial still
+  runs the suite first and stops on a red one.
 - The autoagent apply step checks a stored diff's shape with the same code the
   cycle used when it stored the diff, in place of a hand copy in the shell
   script. The check also answers under a locale that cannot spell a character

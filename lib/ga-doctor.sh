@@ -2187,8 +2187,9 @@ _apply_abort_scan() {
   fi
   # A non-abort row clears only an abort that PRECEDED it (state is non-empty exactly when one did);
   # with nothing to supersede the verdict stays `none`.
-  # A row whose `gate` field says `skipped` is a cycle that took a preflight escape hatch, so it
-  # verified nothing and supersedes nothing — reading it as a recovery clears real aborts silently.
+  # A row whose `gate` field says `skipped` is a cycle that took a preflight escape hatch, or a closed
+  # batch cycle that left before the suite run, so it verified nothing and supersedes nothing —
+  # reading it as a recovery clears real aborts silently.
   # ABSENCE of the field DEFAULTS to superseding, and that polarity is the correctness condition, not
   # a nicety: legacy rows carry none, and five of the six producer statuses will never carry one, so
   # keying on "supersede only when it says cleared" would report every recovered daemon as

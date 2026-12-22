@@ -371,17 +371,21 @@ collisions() { _collect_collision_source_urls "${RAW_DIR}"; }
   [[ -z "${output}" ]]
 }
 
-@test "_get_body_kind: an exact skip sentinel is a skip, the sentinel amid other text is garbled, anything else a note" {
+@test "_get_body_kind: the pair's own skip line alone is a skip, any other run-nonce skip line is garbled, anything else a note" {
   local nonce="0123456789abcdef0123456789abcdef"
-  local sentinel="-----GA-WIKI-NOTE-SKIP nonce=${nonce}-----"
-  # name|body bytes (printf %b)|expected kind
+  local sentinel="-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx=3-----"
+  # name|body bytes (printf %b)|expected kind for the pair of input 3
   local rows=(
     "the sentinel alone|${sentinel}\n|skip"
     "the sentinel with a CR line end|${sentinel}\r\n|skip"
     "the sentinel followed by a reason line|${sentinel}\nnot a source page\n|garbled-skip"
     "a blank line before the sentinel|\n${sentinel}\n|garbled-skip"
     "a space before the sentinel| ${sentinel}\n|garbled-skip"
-    "another run's nonce|-----GA-WIKI-NOTE-SKIP nonce=fedcba9876543210fedcba9876543210-----\n|note"
+    "the sentinel of another input alone|-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx=1-----\n|garbled-skip"
+    "an index that only starts like this pair's|-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx=30-----\n|garbled-skip"
+    "the sentinel of another input inside a note|---\ntitle: t\n---\n-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx=1-----\n|garbled-skip"
+    "the sentinel with no index alone|-----GA-WIKI-NOTE-SKIP nonce=${nonce}-----\n|garbled-skip"
+    "another run's nonce|-----GA-WIKI-NOTE-SKIP nonce=fedcba9876543210fedcba9876543210 idx=3-----\n|note"
     "a note body|---\ntitle: t\n---\n|note"
     "an empty body||note"
   )
@@ -389,7 +393,7 @@ collisions() { _collect_collision_source_urls "${RAW_DIR}"; }
   for row in "${rows[@]}"; do
     IFS='|' read -r name bytes want <<<"${row}"
     write_raw_bytes "${WORK}/body" "${bytes}"
-    got="$(_get_body_kind "${WORK}/body" "${nonce}")" || {
+    got="$(_get_body_kind "${WORK}/body" "${nonce}" 3)" || {
       echo "${name}: _get_body_kind failed"
       return 1
     }

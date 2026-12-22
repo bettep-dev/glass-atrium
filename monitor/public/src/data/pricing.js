@@ -12,7 +12,8 @@ const TOKEN_RATES = {
   'claude-fable-5':     { input: 10.00, output: 50.00, cache_read: 1.00,  cache_creation: 12.50 },
 
   // claude-opus-5 — priced separately from the opus-4-x generation, so it keeps its own row rather than relying on family-prefix matching
-  // 5-5 is cheaper than opus-5 on every field — without its own row it would resolve to the opus-5 prefix and be billed on every field (cache_read 2.5x)
+  // 5-6 and 5-5 are cheaper than opus-5 on every field — without their own rows they would resolve to the opus-5 prefix and be billed on every field (cache_read 2.5x)
+  'claude-opus-5-6':    { input:  4.00, output: 20.00, cache_read: 0.20,  cache_creation:  5.00 },
   'claude-opus-5-5':    { input:  4.00, output: 20.00, cache_read: 0.20,  cache_creation:  5.00 },
   'claude-opus-5':      { input:  5.00, output: 25.00, cache_read: 0.50,  cache_creation:  6.25 },
 
@@ -28,8 +29,9 @@ const TOKEN_RATES = {
   'claude-opus-4':      { input: 15.00, output: 75.00, cache_read: 1.50,  cache_creation: 18.75 },
 
   // claude-sonnet-5 — 1:1 with the SoT row (a single row with no tier → same price for every date) · the monitor/test/model-config.route.test.ts fixture uses the same notation
-  // 5-5 matches sonnet-5 on every field — its own row exists to keep SoT 1:1 parity (pinned by the OWN_ROW_IDS test)
-  'claude-sonnet-5-5':  { input:  2.00, output: 10.00, cache_read: 0.20,  cache_creation:  2.50 },
+  // 5-6 and 5-5 are cheaper than sonnet-5 on cache_read only — without their own rows they would resolve to the sonnet-5 prefix and be billed 2x on cache_read
+  'claude-sonnet-5-6':  { input:  2.00, output: 10.00, cache_read: 0.10,  cache_creation:  2.50 },
+  'claude-sonnet-5-5':  { input:  2.00, output: 10.00, cache_read: 0.10,  cache_creation:  2.50 },
   'claude-sonnet-5':    { input:  2.00, output: 10.00, cache_read: 0.20,  cache_creation:  2.50 },
 
   // claude-sonnet-4-x family
