@@ -453,6 +453,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `workflow-gate-fired.log` as `verdict=unevaluated`. It was recorded as
   `verdict=pass`, and so counted as a compliant firing; the compliance rate now
   leaves such a row out (`hooks/compliance_telemetry.py`).
+- The raw-store write gate blocks a write whose `source_url` another stored raw
+  file already holds (`SCOPE-013`) and names that file, so one web address is no
+  longer saved under a second file name. Two addresses are the same when the
+  nightly collision scan reads them as the same: space, tab and CR around the
+  value are ignored and nothing else is folded. A re-save of a file under the
+  address it already holds still passes, and the researcher's step before
+  saving now searches the stored addresses as well as the file names
+  (`hooks/validate-pre-write-raw.sh`,
+  `agents/glass-atrium-intel-researcher.md`).
 - A helper pass of the workflow gate that runs longer than 20 seconds is ended
   by its own timer, and the gate says which pass was not evaluated
   (`WFG-VERDICT-FAILOPEN … passed its 20s time limit`, or `WFG-HELPER-TIMEOUT`
