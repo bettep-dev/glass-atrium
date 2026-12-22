@@ -723,11 +723,11 @@ assert_silent_turn_end() {
   set_background_session bg-hosted
   local row
   for row in "nothing awaiting|unlistened" "nothing awaiting, again|silent" "an item posted|item" \
-    "same item again|silent" "the item answered and acked|silent" "interval passed, nothing awaiting|unlistened" \
+    "same item again|silent" "the item acked, no wait having claimed it|silent" "interval passed, nothing awaiting|unlistened" \
     "an item a wait cannot resolve posted|silent" "interval passed, that item still held|unlistened"; do
     case "${row}" in
       "an item posted"*) mark_items 41 ;;
-      "the item answered and acked"*) mv "${AWAITING}/41" "${BATS_TEST_TMPDIR}/acked-41" ;;
+      "the item acked"*) mv "${AWAITING}/41" "${BATS_TEST_TMPDIR}/acked-41" ;;
       "an item a wait cannot resolve posted"*)
         mark_items 42
         set_reply 200 "$(item_reply held)"
@@ -740,6 +740,32 @@ assert_silent_turn_end() {
       item) assert_item_continuation "row ${row}" || return 1 ;;
       *) assert_unlistened_continuation "row ${row}" || return 1 ;;
     esac
+  done
+}
+
+@test "in a background job session a wait that claimed a delivery lets the next turn end ask again within the interval, and one that ended with an error does not" {
+  start_stub
+  local row reply_status reply wait_status want
+  for row in 'claimed|200|{"items":[{"id":{"item":17,"msg":"6b0e7c1a-2f3d-4e5b-8a9c-1d2e3f4a5b6c"},"source":"owner"}]}|0|asked' \
+    'refused|409|{"error":"session_not_live","reason":"the session row is not live for this pid"}|2|silent'; do
+    IFS='|' read -r row reply_status reply wait_status want <<<"${row}"
+    new_root
+    set_background_session bg-hosted
+    run_hook
+    assert_unlistened_continuation "row ${row}: first turn end" || return 1
+    set_reply "${reply_status}" "${reply}"
+    CLAUDE_CODE_SESSION_ID="${SESSION_ID}" ATRIUM_QUEUE_WAIT_POLL_S=1 ATRIUM_QUEUE_WAIT_BOUND_S=20 \
+      run --separate-stderr "${GA}/scripts/atrium-queue.sh" wait
+    [[ "${status}" -eq "${wait_status}" ]] || {
+      echo "row ${row}: the wait ended with ${status}: ${output}${stderr}"
+      return 1
+    }
+    run_hook
+    if [[ "${want}" == silent ]]; then
+      assert_silent_turn_end "row ${row}: turn end after the wait" || return 1
+    else
+      assert_unlistened_continuation "row ${row}: turn end after the wait" || return 1
+    fi
   done
 }
 

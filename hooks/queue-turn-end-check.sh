@@ -174,19 +174,19 @@ set_tool_turn() {
 }
 
 # <session id> → wait_reason: the wait command while nothing polls the monitor for this Claude process
-# (queue_get_poller) and this process was not told to start a wait within QUEUE_NUDGE_INTERVAL_MIN, in two cases:
+# (queue_get_poller) and this process was not told to start a wait within QUEUE_NUDGE_INTERVAL_MIN — a wait that claims
+# something drops the stamp (queue_delete_nudge_stamp), one that fails keeps it — in two cases:
 # - an item of this session awaits the owner and a wait would carry it — any session; a newer item is named at once
 # - the session is a background job, which no listener serves (get_session_kind) — whatever it posted, with no
 #   monitor call of its own
 set_wait_reason() {
-  local items nudge_key dir stamp newest="" item="" lead="${WAIT_REASON_LEAD}"
+  local items nudge_key stamp newest="" item="" lead="${WAIT_REASON_LEAD}"
   items="$(queue_get_awaiting_items "$1")"
   # a listener announces the same answered items a wait would claim → a nudged wait beside it only costs turns
   [[ "${poller}" == none ]] || return 0
   nudge_key="$(queue_get_pid)"
   nudge_key="${nudge_key:-${NUDGE_NO_PID_KEY}}"
-  dir="$(queue_get_awaiting_dir "$1")"
-  stamp="${dir}/.nudged"
+  stamp="$(queue_get_nudge_stamp_path "$1")"
   if [[ -n "${items}" ]]; then
     newest="${items%%$'\n'*}"
     # shellcheck disable=SC2310  # not due leaves the item unset; an unusable monitor reply already printed its warning
@@ -201,7 +201,7 @@ set_wait_reason() {
     lead="${UNLISTENED_WAIT_REASON_LEAD}"
   fi
   # the stamp lands before the continuation → no write failure can turn into a repeated one
-  if ! (mkdir -p -- "${dir}" && printf '%s %s\n' "${nudge_key}" "${newest}" >"${stamp}") 2>/dev/null; then
+  if ! (mkdir -p -- "${stamp%/*}" && printf '%s %s\n' "${nudge_key}" "${newest}" >"${stamp}") 2>/dev/null; then
     warn "no nudge stamp could be written at ${stamp}"
     return 0
   fi

@@ -435,8 +435,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   awaited the owner, so an owner message or a relay to a session that had
   posted nothing stayed unread until some other event started a turn that
   claimed. The ask comes at most once per turn end and once per nudge interval
-  for one session process. An interactive session, a `claude -p` run and a
-  session whose kind the hook cannot decide are not asked.
+  for one session process; a wait that delivered something ends that interval
+  early, a wait that failed does not. An interactive session, a `claude -p`
+  run and a session whose kind the hook cannot decide are not asked.
 - The workflow gate writes its firing record only into a regular file. A link
   at the record's path is no longer written through, and a named pipe there
   no longer holds the gate until the host ends it; the gate says that the
