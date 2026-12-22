@@ -1390,6 +1390,32 @@ class TestAggregatorKeyedFloorLine(_AggregatorRun):
             line,
         )
 
+    def test_a_passing_family_is_named_held_only_while_its_row_stays_dormant(self) -> None:
+        detection = _WINDOWS.start.detection
+        rows = [
+            ("pair started before the row's transition", detection + _DAY, "moved",
+             "dormant", "pass-held[dormant-row]"),
+            ("pair started after the row's transition", detection - _DAY, "moved",
+             "identified", "pass"),
+            ("the return to identified failed", detection - _DAY, "failed",
+             "dormant", "pass-held[dormant-row]"),
+        ]
+        signature = f"{_BUDGET_CORE}|{_PYTHON}"
+        for name, transition_at, outcome, status, state in rows:
+            with self.subTest(name):
+                self.log = _FakeLearningLog()
+                self.log.put_row(signature, "dormant", transition_at)
+                if outcome == "failed":
+                    failed = SimpleNamespace(outcome=outcome, row_id=None)
+                    self.log.put_status = mock.Mock(return_value=failed)
+                line = self._get_floor_line(self._run(
+                    window=[], floors={(_PYTHON, sig.METRIC_BUDGET_OVERAGE): sig.VERDICT_PASS}
+                ))
+                self.assertEqual(self.log.get_status(signature), status)
+                self.assertIn(
+                    f"{_PYTHON} budget_overage detection=0/0 confirmation=0/0 {state};", line
+                )
+
     def test_a_large_roster_still_prints_one_bounded_line(self) -> None:
         self._put_roster(f"glass-atrium-agent-{index:02d}" for index in range(40))
         stderr = self._run(window=[])

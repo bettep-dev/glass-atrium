@@ -25,7 +25,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the metric key, the distinct parent sessions and the events counted in the
   detection and the confirmation week, and the rule that set the verdict (a
   week under five sessions, the baseline coverage, the rate, or a passing floor
-  whose row is closed). A floor that never passes now shows in the nightly log;
+  whose row is closed or still dormant). A floor that never passes now shows in the nightly log;
   the floor itself is unchanged.
 - The installer runs on Linux: `install.sh` accepts it, and the dependency
   preflight installs through apt on Debian/Ubuntu (Node.js 24+ and bun are

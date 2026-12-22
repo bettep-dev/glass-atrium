@@ -215,6 +215,8 @@ _PATTERN6_SUFFIX = " type low success rate"
 KEYED_FLOOR_LINE_MAX = 6
 # A passing keyed family this run does not write: its closed row, or the intake gate's reason.
 KEYED_HOLD_CLOSED_ROW = "closed-row"
+# A passing keyed family whose row the pair sweep leaves dormant: written, but no intake reads it.
+KEYED_HOLD_DORMANT_ROW = "dormant-row"
 _AGENT_NAME_MAX = 64
 # Statuses the pair verdict moves between; every other status keeps its value.
 _PAIR_STATUSES = frozenset({"identified", "dormant"})
@@ -1100,7 +1102,10 @@ def _get_keyed_emits(
 def _get_floor_state(floor: FloorResult, hold: str | None) -> str:
     if floor.verdict != VERDICT_PASS:
         return f"{floor.verdict}[{floor.cause}]"
-    return VERDICT_PASS if hold is None else f"{VERDICT_PASS}-not-written[{hold}]"
+    if hold is None:
+        return VERDICT_PASS
+    state = "held" if hold == KEYED_HOLD_DORMANT_ROW else "not-written"
+    return f"{VERDICT_PASS}-{state}[{hold}]"
 
 
 def _get_agent_token(agent: str) -> str:
@@ -1203,11 +1208,14 @@ def _put_pair_statuses(
     stored: dict, pair_keys: set[tuple[str, str]] | None,
     floors: dict[tuple[str, str], FloorResult], windows: PairWindows,
     *, registry: frozenset[str] | None = None,
-) -> None:
+) -> set[tuple[str, str]]:
     """Set every identified/dormant family row's status from its pair verdict, written or
     not this run — a row the aggregator no longer emits leaves 'identified' too (39701 → E5).
-    A dormant row whose agent is off a readable registry stays dormant (roster hold)."""
+    A dormant row whose agent is off a readable registry stays dormant (roster hold).
+
+    Returns the other keyed (label, agent) whose floor passes and whose row stays dormant."""
     moves: dict[str, int] = defaultdict(int)
+    held: set[tuple[str, str]] = set()
     detection = f"{windows.start.detection:%Y-%m-%d}"
     for (stored_core, agent), row in stored.items():
         if row.get("status") not in _PAIR_STATUSES:
@@ -1218,18 +1226,23 @@ def _put_pair_statuses(
         core = _get_signature_core(stored_core)
         verdict = _get_pair_verdict(core, agent, pair_keys, floors)
         target = None if verdict is None else _get_pair_target(row, verdict, windows)
-        if target is None:
-            continue
-        rule = f"{_KEYED_LABELS[core]} floor" if core in _KEYED_LABELS else "family emit rule"
-        reason = f"{PAIR_REASON_PREFIX} {verdict}: {rule}, pair from {detection}"
-        result = _pg_put_learning_pattern_status(row["id"], target, reason)
-        moves[f"{target}={result.outcome}"] += 1
+        is_moved = False
+        if target is not None:
+            rule = f"{_KEYED_LABELS[core]} floor" if core in _KEYED_LABELS else "family emit rule"
+            reason = f"{PAIR_REASON_PREFIX} {verdict}: {rule}, pair from {detection}"
+            result = _pg_put_learning_pattern_status(row["id"], target, reason)
+            moves[f"{target}={result.outcome}"] += 1
+            is_moved = result.row_id is not None
+        is_passing_keyed = core in _KEYED_LABELS and verdict == VERDICT_PASS
+        if is_passing_keyed and row.get("status") == "dormant" and not is_moved:
+            held.add((core, agent))
     if moves:
         print(
             "[learning-aggregator] pair status: "
             + ", ".join(f"{name}:{n}" for name, n in sorted(moves.items())),
             file=sys.stderr,
         )
+    return held
 
 
 def main(registry_path: str | None = None) -> None:
@@ -1320,7 +1333,7 @@ def main(registry_path: str | None = None) -> None:
     if HAS_PG_DUALWRITE:
         keyed_agents = _get_keyed_agents(registry, stored, contributions)
         floors = _get_keyed_floors(keyed_agents, windows, evaluated_at)
-    # passing keyed families this run does not write → (label, agent): why
+    # passing keyed families that do not go forward this run → (label, agent): why
     keyed_holds: dict[tuple[str, str], str] = {}
 
     # Patterns 7 and the emit-failure pattern are keyed (floor-gated); pattern 8 pairs the
@@ -1426,10 +1439,6 @@ def main(registry_path: str | None = None) -> None:
                 file=sys.stderr,
             )
 
-    # no floor over named agents = the read failed and warned above → no line beside that WARN
-    if HAS_PG_DUALWRITE and (floors or not keyed_agents):
-        _log_keyed_floors(floors, keyed_holds)
-
     if HAS_PG_DUALWRITE:
         pair_keys = _get_keyless_pair_keys(windows)
         if pair_keys is None:
@@ -1438,9 +1447,14 @@ def main(registry_path: str | None = None) -> None:
                 "read failed; keyless rows keep their status",
                 file=sys.stderr,
             )
-        _put_pair_statuses(
+        dormant_keys = _put_pair_statuses(
             _pg_read_learning_log_signatures(), pair_keys, floors, windows, registry=registry
         )
+        # the intake gate's reason outranks the dormant row
+        keyed_holds = {**dict.fromkeys(dormant_keys, KEYED_HOLD_DORMANT_ROW), **keyed_holds}
+        # no floor over named agents = the read failed and warned above → no line beside that WARN
+        if floors or not keyed_agents:
+            _log_keyed_floors(floors, keyed_holds)
 
     _emit_exclusion_summary(aggregated_count, exclusion_counts)
     if not new_records:
