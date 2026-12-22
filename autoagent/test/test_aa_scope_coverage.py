@@ -337,10 +337,6 @@ _DATA_HANDOFFS = {
         ('AUTOAGENT_GIT_PATHSPEC="${AUTOAGENT_GIT_PATHSPEC:-agents/}"', "a git pathspec"),
         ('OUT_PATH="${snapshot}"', "a private copy of this run's cycle report"),
         ('AUTOAGENT_RUN_NONCE="${RUN_NONCE}"', "this run's report nonce, 64 hex characters"),
-        (
-            'CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_AUTH_TOKEN_HELD}"',
-            "the held headless auth token, set for the one LLM-calling command",
-        ),
         # two sites: the report push and the run-row-only push
         ('CYCLE_DATE="${CYCLE_DATE}"', "the cycle date", 2),
         ('CYCLE_STARTED_AT="${CYCLE_STARTED_AT}"', "the cycle start time", 2),

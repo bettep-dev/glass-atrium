@@ -31,18 +31,16 @@ PY_MODULE="${SCRIPT_DIR}/wiki_dedup.py"
 # secrets file's, else the one wiki-daemon-cycle.sh started this stage with — and hand it through
 # claude_auth_run to the one command below that runs the Python module, under the lock helper when
 # this script takes the lock itself; date, mkdir and every other child run without it. The module's
-# only child is the `claude -p` call. Absent → loud WARN + keychain fallback.
+# only child is the `claude -p` call. No secrets file → loud WARN + keychain fallback. The helper
+# ships beside this script, so a copy without it is a broken install and stops here.
 CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/lib/claude-auth-env.sh"
-if [[ -f "${CLAUDE_AUTH_ENV_LIB}" ]]; then
-    # shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh disable=SC1091
-    . "${CLAUDE_AUTH_ENV_LIB}"
-    claude_auth_load_token
-else
-    printf '[wiki-dedup] WARN: claude-auth-env lib missing (%s) — keychain auth only\n' \
-        "${CLAUDE_AUTH_ENV_LIB}" >&2
-    # no lib → no held token: the model call runs with whatever the environment already carries
-    claude_auth_run() { "$@"; }
+if [[ ! -r "${CLAUDE_AUTH_ENV_LIB}" ]]; then
+    printf '[wiki-dedup] FATAL: cannot source the login helper %s\n' "${CLAUDE_AUTH_ENV_LIB}" >&2
+    exit 2
 fi
+# shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh
+. "${CLAUDE_AUTH_ENV_LIB}"
+claude_auth_load_token
 
 # shellcheck source=lib/wiki-compile-lock.sh
 source "${SCRIPT_DIR}/lib/wiki-compile-lock.sh"

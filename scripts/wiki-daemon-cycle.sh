@@ -80,18 +80,16 @@ fi
 # with the lib's non-exporting loader: the token is held in CLAUDE_AUTH_TOKEN_HELD (never exported)
 # and reaches the one stage that calls the model through claude_auth_run alone — the lock helper,
 # the cycle stage and its index sync, the dead-link stage and the PG push run without it.
-# Absent → loud WARN + keychain fallback.
+# No secrets file → loud WARN + keychain fallback. The helper ships beside this script, so a copy
+# without it is a broken install and stops here.
 CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/lib/claude-auth-env.sh"
-if [[ -f "${CLAUDE_AUTH_ENV_LIB}" ]]; then
-    # shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh disable=SC1091
-    . "${CLAUDE_AUTH_ENV_LIB}"
-    claude_auth_load_token
-else
-    printf '[wiki-daemon-cycle] WARN: claude-auth-env lib missing (%s) — keychain auth only\n' \
-        "${CLAUDE_AUTH_ENV_LIB}" >&2
-    # no lib → no held token: the model stage runs with whatever the environment already carries
-    claude_auth_run() { "$@"; }
+if [[ ! -r "${CLAUDE_AUTH_ENV_LIB}" ]]; then
+    printf '[wiki-daemon-cycle] FATAL: cannot source the login helper %s\n' "${CLAUDE_AUTH_ENV_LIB}" >&2
+    exit 2
 fi
+# shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh
+. "${CLAUDE_AUTH_ENV_LIB}"
+claude_auth_load_token
 
 # Parse CLI args
 
@@ -194,7 +192,7 @@ mkdir -p "$(dirname "${OUT_PATH}")"
 
 # No token is its own state, named before a model call is made: the duplicate check then has the
 # stored login only, and stops its calls at the first one that cannot log in.
-if [[ -z "${CLAUDE_AUTH_TOKEN_HELD:-}${CLAUDE_CODE_OAUTH_TOKEN:-}" && "${DRY_RUN}" -eq 0 ]] \
+if [[ -z "${CLAUDE_AUTH_TOKEN_HELD}" && "${DRY_RUN}" -eq 0 ]] \
     && [[ "${STAGE_MODE}" == "full" || "${STAGE_MODE}" == "dedup" ]]; then
     printf '[wiki-daemon-cycle] login: no headless token is held — the duplicate check calls the model on the stored login only\n' >&2
 fi

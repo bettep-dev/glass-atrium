@@ -156,6 +156,22 @@ assert_only_the_duplicate_check_saw_the_token() {
   assert_only_the_duplicate_check_saw_the_token
 }
 
+@test "without the login helper beside it each script stops before any child sees the token" {
+  local script
+  mv -- "${SCRIPTS}/lib/claude-auth-env.sh" "${WORK}/helper-aside"
+  for script in wiki-daemon-cycle.sh wiki-dedup.sh; do
+    : >"${TOKEN_TRACE}"
+    run env -u GA_ROOT CLAUDE_CODE_OAUTH_TOKEN="${FIXTURE_TOKEN}" WIKI_COMPILE_LOCK_HELD=1 \
+      bash "${SCRIPTS}/${script}" --out "${REPORT}"
+    [[ "${status}" -eq 2 ]] || { echo "${script}: status ${status}: ${output}"; return 1; }
+    [[ "${output}" == *"[${script%.sh}] FATAL: cannot source the login helper ${SCRIPTS}/lib/claude-auth-env.sh"* ]] || {
+      echo "${script}: ${output}"
+      return 1
+    }
+    [[ ! -s "${TOKEN_TRACE}" ]] || { echo "${script}: a child ran: $(cat "${TOKEN_TRACE}")"; return 1; }
+  done
+}
+
 @test "the token is not printed and not written to the report" {
   write_secrets_file
 

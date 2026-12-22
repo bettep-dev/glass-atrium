@@ -515,6 +515,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   a refused login. An answer without a verdict line that mentioned, say, HTTP
   401 ended the night's calls and reported a failed login; it now counts as a
   call without a verdict, and the next pair is tried.
+- The nightly wiki job and the self-improvement cycle stop with a line that
+  names the file when `scripts/lib/claude-auth-env.sh`, the shipped login
+  helper, is missing. Before, they ran on, and the wiki steps left a login
+  token from the job's environment visible to every program they started.
 - Without `jq`, a hook's error line stays one valid JSON object when a message
   carries a control character, or its context a backslash escape, a number or
   spacing that JSON does not allow (such a context is kept as text under

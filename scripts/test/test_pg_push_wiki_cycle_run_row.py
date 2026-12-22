@@ -232,13 +232,14 @@ def test_a_second_step_with_no_compile_row_writes_its_own(
 # --- the second step's wrapper ---------------------------------------------
 
 # What the wrapper and its three stages load, copied so that a stage can be broken. The lock helper
-# and the login library stay out: the wrapper runs without either.
+# stays out: the wrapper runs without it.
 _STORE_FILES = (
     *("scripts/wiki-daemon-cycle.sh", "scripts/wiki_daemon_cycle.py"),
     *("scripts/wiki-dedup.sh", "scripts/wiki_dedup.py"),
     *("scripts/wiki-deadlinks.sh", "scripts/wiki_deadlinks.py"),
     *("scripts/_pg_push_wiki_cycle.py", "scripts/_pg_dual_write_daemon.py"),
     *("scripts/lib/ga-python.sh", "scripts/lib/wiki-compile-lock.sh"),
+    "scripts/lib/claude-auth-env.sh",
 )
 
 

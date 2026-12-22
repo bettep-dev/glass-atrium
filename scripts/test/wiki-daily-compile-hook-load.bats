@@ -64,7 +64,7 @@ make_sandbox() {
   cp "${CONFIG_LIB}" "${SANDBOX}/lib/atrium-config.sh"
   cp "${GA}/scripts/lib/path-guard.sh" "${SANDBOX}/lib/path-guard.sh"
   cp "${GA}/scripts/lib/claude-memory-dir.sh" "${SANDBOX}/lib/claude-memory-dir.sh"
-  cp "${GA}/scripts/lib/ga-python.sh" "${SANDBOX}/lib/ga-python.sh"
+  cp "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/"
   cp "${SINK_LIB}" "${SANDBOX}/lib/pg-report-drop.sh"
   cp "${ENVELOPE_LIB}" "${SANDBOX}/lib/wiki-envelope.sh"
   cp "${GA}/scripts/lib/secret-scan.sh" "${SANDBOX}/lib/secret-scan.sh"
@@ -1079,7 +1079,6 @@ skip_state() {
 @test "the headless token reaches the claude call alone: the lock, sync and PG helpers run without it" {
   make_sandbox
   seed_raw alpha.md
-  cp "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/claude-auth-env.sh"
   mkdir -p "${HOME}/.glass-atrium/secrets"
   # the fake token is put together at run time, so the tracked file holds no token-shaped text
   printf 'CLAUDE_CODE_OAUTH_TOKEN=%s-ant-oat01-bats-sandbox-value\n' sk >"${HOME}/.glass-atrium/secrets/claude-auth.env"
@@ -1105,4 +1104,18 @@ PY
   grep -qx 'wiki-sync.sh=' "${TOKEN_TRACE}" || { echo "sync trace: $(cat "${TOKEN_TRACE}")"; return 1; }
   grep -qx 'pg-helper=' "${TOKEN_TRACE}" || { echo "PG helper trace: $(cat "${TOKEN_TRACE}")"; return 1; }
   ! grep -Eq '^(wiki-lock\.sh|wiki-sync\.sh|pg-helper)=set$' "${TOKEN_TRACE}" || { echo "a non-claude child saw the token: $(cat "${TOKEN_TRACE}")"; return 1; }
+}
+
+@test "without the login helper beside it the compile stops before the lock, the model call and the report" {
+  make_sandbox
+  seed_raw alpha.md
+  mv -- "${SANDBOX}/lib/claude-auth-env.sh" "${SANDBOX}/lib-aside"
+
+  run env -u GA_ROOT CLAUDE_CODE_OAUTH_TOKEN=fixture-env-token bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 1 ] || { echo "status ${status}: ${output}"; return 1; }
+  [[ "${output}" == *"[wiki-daily-compile] FATAL: cannot source the login helper ${SANDBOX}/lib/claude-auth-env.sh"* ]] || { echo "${output}"; return 1; }
+  local left
+  for left in "${LOCK_TRACE}" "${STUB_ARGV_DUMP}" "${SYNC_MARKER}" "${PG_RECORD}"; do
+    [ ! -e "${left}" ] || { echo "a child ran and left ${left}"; return 1; }
+  done
 }
