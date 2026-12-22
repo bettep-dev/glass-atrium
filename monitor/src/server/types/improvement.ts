@@ -597,11 +597,8 @@ export interface ImprovementDormantState {
 // (improvement/suppression-causes.ts getApplyCapRecord).
 export interface ImprovementApplyCapRecord {
   applied_proposals: number;
-  cap: number;
-  // False when the record opens the reason: the cap's own stamp, untouched.
-  is_overwritten: boolean;
   // Operator name of the cause whose opener was stamped over the record; null when the
-  // record is not overwritten or the opening words match no marker.
+  // row's cause is not 'repeat-apply-cap-overwritten' or the opening words match no marker.
   overwritten_by: string | null;
 }
 

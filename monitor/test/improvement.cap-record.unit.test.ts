@@ -15,6 +15,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  APPLY_CAP_OVERWRITTEN_CAUSE,
   APPLY_CAP_REASON_PREFIX,
   getApplyCapRecord,
 } from "../src/server/improvement/suppression-causes.js";
@@ -27,34 +28,35 @@ const RETIRED_RULE_REASON =
 
 test("the writer's stamp reads as a record that opens its reason", () => {
   assert.ok(CAP_STAMP.startsWith(APPLY_CAP_REASON_PREFIX));
-  assert.deepStrictEqual(getApplyCapRecord(CAP_STAMP), {
+  assert.deepStrictEqual(getApplyCapRecord(CAP_STAMP, "repeat-apply-cap"), {
     applied_proposals: 5,
-    cap: 3,
-    is_overwritten: false,
     overwritten_by: null,
   });
 });
 
 test("a record under a retired rule's reason is read, and names the rule stamped over it", () => {
-  const record = getApplyCapRecord(`${RETIRED_RULE_REASON} — earlier record: ${CAP_STAMP}`);
+  const record = getApplyCapRecord(
+    `${RETIRED_RULE_REASON} — earlier record: ${CAP_STAMP}`,
+    APPLY_CAP_OVERWRITTEN_CAUSE,
+  );
   assert.deepStrictEqual(record, {
     applied_proposals: 5,
-    cap: 3,
-    is_overwritten: true,
     overwritten_by: "Non-promptable signal (retired)",
   });
 });
 
 test("a record under a reason no marker names is still read", () => {
-  const record = getApplyCapRecord(`held by an operator; was: ${CAP_STAMP}`);
-  assert.strictEqual(record?.is_overwritten, true);
+  const record = getApplyCapRecord(
+    `held by an operator; was: ${CAP_STAMP}`,
+    APPLY_CAP_OVERWRITTEN_CAUSE,
+  );
   assert.strictEqual(record?.applied_proposals, 5);
   assert.strictEqual(record?.overwritten_by, null, "an opener with no marker has no name");
 });
 
 test("a retired-rule reason with no cap record carries none", () => {
-  assert.strictEqual(getApplyCapRecord(RETIRED_RULE_REASON), null);
-  assert.strictEqual(getApplyCapRecord(null), null);
+  assert.strictEqual(getApplyCapRecord(RETIRED_RULE_REASON, "non-promptable"), null);
+  assert.strictEqual(getApplyCapRecord(null, "other"), null);
 });
 
 test("a reason that only mentions the cap in prose carries no record", () => {
@@ -65,6 +67,6 @@ test("a reason that only mentions the cap in prose carries no record", () => {
     "repeat-apply cap: many applied proposals (cap 3)",
     "repeat-apply cap: 5 applied proposals, cap 3",
   ]) {
-    assert.strictEqual(getApplyCapRecord(prose), null, prose);
+    assert.strictEqual(getApplyCapRecord(prose, "other"), null, prose);
   }
 });

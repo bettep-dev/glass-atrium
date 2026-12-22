@@ -345,7 +345,7 @@ function rowToParkedPattern(row: ParkedPatternDbRow): ImprovementParkedPatternRo
   return {
     ...rowToLearningLogSummary(row),
     cause: row.cause,
-    cap_record: getApplyCapRecord(row.last_transition_reason),
+    cap_record: getApplyCapRecord(row.last_transition_reason, row.cause),
   };
 }
 

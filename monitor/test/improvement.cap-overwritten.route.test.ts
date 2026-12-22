@@ -61,7 +61,7 @@ interface Bucket {
 interface ParkedRow {
   pattern_signature: string;
   cause: string;
-  cap_record: { applied_proposals: number; cap: number; is_overwritten: boolean; overwritten_by: string | null } | null;
+  cap_record: { applied_proposals: number; overwritten_by: string | null } | null;
 }
 
 interface LearningLogBody {
@@ -198,12 +198,14 @@ test("a held row carries its cap record: the applied count and the rule stamped 
   if (!dbReady) return t.skip("DB unavailable");
   assert.deepStrictEqual(parkedRow(1)?.cap_record, {
     applied_proposals: 5,
-    cap: 3,
-    is_overwritten: true,
     overwritten_by: "Non-promptable signal (retired)",
   });
   assert.strictEqual(parkedRow(2)?.cap_record?.applied_proposals, 11);
-  assert.strictEqual(parkedRow(0)?.cap_record?.is_overwritten, false);
+  assert.deepStrictEqual(
+    parkedRow(0)?.cap_record,
+    { applied_proposals: 3, overwritten_by: null },
+    "nothing is stamped over a record that opens its reason",
+  );
   assert.strictEqual(parkedRow(3)?.cap_record, null);
   assert.strictEqual(parkedRow(4)?.cap_record, null, "prose about the cap is not a record");
 });

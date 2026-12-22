@@ -628,7 +628,7 @@ const OVERWRITTEN_ROW = {
   agent: "glass-atrium-dev-node",
   discovered_date: "2026-08-03",
   cause: "repeat-apply-cap-overwritten",
-  cap_record: { applied_proposals: 5, cap: 3, is_overwritten: true, overwritten_by: "Non-promptable signal (retired)" },
+  cap_record: { applied_proposals: 5, overwritten_by: "Non-promptable signal (retired)" },
 };
 const RETIRED_RULE_ROW = { ...SUPPRESSION.parked_patterns[1], cap_record: null };
 const rowsText = (rows: unknown[]) => textOf(sandbox.LedgerPlainRowsI({ rows })).replace(/\s+/g, " ");

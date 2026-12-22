@@ -207,21 +207,27 @@ export function buildParkedReasonCase(): Prisma.Sql {
     ELSE ${buildReasonCase(SUPPRESSION_REASON_PREFIXES)} END`;
 }
 
-/** The cap record a reason carries, read with APPLY_CAP_RECORD_PATTERN; null when it carries none. */
-export function getApplyCapRecord(reason: string | null): ImprovementApplyCapRecord | null {
+/**
+ * The cap record a reason carries, read with APPLY_CAP_RECORD_PATTERN; null when it carries none.
+ * @param cause - the row's bucket key; it alone says whether the record is overwritten.
+ */
+export function getApplyCapRecord(
+  reason: string | null,
+  cause: string,
+): ImprovementApplyCapRecord | null {
   const found = reason === null ? null : new RegExp(APPLY_CAP_RECORD_PATTERN).exec(reason);
   if (reason === null || found === null) return null;
+  return {
+    applied_proposals: Number(found[1]),
+    overwritten_by: cause === APPLY_CAP_OVERWRITTEN_CAUSE ? getOpenerLabel(reason) : null,
+  };
+}
+
+function getOpenerLabel(reason: string): string | null {
   const opener = Object.entries(SUPPRESSION_REASON_PREFIXES).find(([, prefix]) =>
     reason.startsWith(prefix),
   );
-  const isOverwritten = !reason.startsWith(APPLY_CAP_REASON_PREFIX);
-  return {
-    applied_proposals: Number(found[1]),
-    cap: Number(found[2]),
-    is_overwritten: isOverwritten,
-    overwritten_by:
-      isOverwritten && opener !== undefined ? (SUPPRESSION_CAUSE_COPY[opener[0]]?.label ?? null) : null,
-  };
+  return opener === undefined ? null : (SUPPRESSION_CAUSE_COPY[opener[0]]?.label ?? null);
 }
 
 // A cause with no copy entry still surfaces — an unlabelled bucket is a bug report,
