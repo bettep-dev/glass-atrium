@@ -171,12 +171,14 @@ ROWS
 
 @test "script and scratch files swapped after the display change nothing in the written bytes" {
   local copy="${BATS_TEST_TMPDIR}/copy" file
-  mkdir -p "${copy}/lib" "${copy}/hooks/lib"
+  mkdir -p "${copy}/lib" "${copy}/hooks/lib" "${copy}/scratch"
   cp "${LIB}" "${copy}/lib/"
   cp "${GA}/hooks/lib/permission-answer.sh" "${copy}/hooks/lib/"
   # every file the account can write, the running command's own included, is another one when the step starts
+  # mktemp by function too: macOS's own puts a nameless file in the account's folder whatever TMPDIR says
   # shellcheck disable=SC2016  # expanded by the child shell
-  run bash -c 'source "$1/lib/ga-queue-answer.sh"; shift
+  TMPDIR="${copy}/scratch" run bash -c 'source "$1/lib/ga-queue-answer.sh"; shift
+    /usr/bin/mktemp() { command /usr/bin/mktemp "$@" "${TMPDIR}/tmp.XXXXXX"; }; mktemp() { /usr/bin/mktemp "$@"; }
     _ga_queue_answer_is_terminal() { :; }; _ga_queue_answer_get_port() { echo 16145; }; get_integrity_drift() { echo 0; }
     _ga_queue_answer_sudo() {
       [[ "$1" != -n ]] || return 1
@@ -197,7 +199,7 @@ ROWS
 }
 
 @test "the administrator step names system programs by absolute path and no place the account can write" {
-  local word script
+  local word script="${GA_QUEUE_ANSWER_ADMINISTRATOR_STEP}"
   _ga_queue_answer_sudo() {
     [[ "$1" != -n ]] || return 1
     printf '%s\0' "$@" >"${BATS_TEST_TMPDIR}/step-arguments"
@@ -207,9 +209,18 @@ ROWS
   _ga_queue_answer_get_port() { echo 16145; }
   get_integrity_drift() { echo 0; }
   run _ga_queue_answer_run on deny "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}" <<<on
-  tr '\0' '\n' <"${BATS_TEST_TMPDIR}/step-arguments" >"${BATS_TEST_TMPDIR}/step-lines"
-  if grep -F -e "${HALVES}" -e "${GA}" "${BATS_TEST_TMPDIR}/step-lines"; then return 1; fi
-  script="${GA_QUEUE_ANSWER_ADMINISTRATOR_STEP}"
+  # a file of no keys holds no slash, so whatever does is a place
+  while IFS= read -r -d '' word; do
+    case "${word}" in
+      /bin/sh | "${script}" | "${TOP}" | "${FOLDER}") ;;
+      */*)
+        echo "the step is handed ${word}"
+        return 1
+        ;;
+      *) ;;
+    esac
+  done <"${BATS_TEST_TMPDIR}/step-arguments"
+  if grep -oE '(^|[^[:alnum:]_])/[[:alnum:]_./-]+' <<<"${script}" | grep -vE '/(usr/)?bin/[a-z]+$'; then return 1; fi
   for word in id mkdir mktemp chmod cat mv rm; do
     # every mention of the program carries its folder
     [[ "$(grep -oE "[^[:space:]\$(]*\\b${word} " <<<"${script}" | grep -cv '^/\(usr/\)\{0,1\}bin/')" -eq 0 ]] || {
@@ -238,7 +249,9 @@ use_recording_env() {
 }
 
 # A stand-in for sudo with its documented rules: a right is cached after a password unless -k comes with a command,
-# and -k also ignores a cached one. Each password asked is one line in `asked`.
+# and -k also ignores a cached one. Each password asked is one line in `asked`. A rule without a password is named in
+# `passwordless`: `all` programs, `other` for another program than the shell, which the list form is granted for too, or
+# `unlisted` for all programs on a system whose list form always asks.
 write_sudo_stand_in() {
   cat >"$1" <<SUDO
 #!/bin/bash
@@ -257,7 +270,13 @@ while [[ "${1:-}" == -* ]]; do
   esac
   shift
 done
-if [[ ! -e "${top}/passwordless" ]] && { "${is_fresh}" || [[ ! -e "${top}/cached" ]]; }; then
+rule=""
+[[ ! -e "${top}/passwordless" ]] || rule="$(cat "${top}/passwordless")"
+case "${rule}:${is_list}" in
+  all:* | other:true | unlisted:false) is_granted=true ;;
+  *) is_granted=false ;;
+esac
+if ! "${is_granted}" && { "${is_fresh}" || [[ ! -e "${top}/cached" ]]; }; then
   ! "${is_silent}" || exit 1
   echo asked >>"${top}/asked"
   "${is_fresh}" || : >"${top}/cached"
@@ -308,15 +327,18 @@ act_with_sudo() {
   [[ "${status}" -eq 0 && "$(wc -l <"${BATS_TEST_TMPDIR}/asked")" -eq 2 && ! -e "${BATS_TEST_TMPDIR}/cached" ]]
 }
 
-@test "switching on is refused where sudo asks this account for no password" {
+@test "switching on is refused where sudo asks this account for no password, for any program and in any form" {
+  local rule
   use_recording_env
   write_sudo_stand_in "${BATS_TEST_TMPDIR}/sudo-stand-in"
-  : >"${BATS_TEST_TMPDIR}/passwordless"
-  run act_with_sudo on deny
-  [[ "${status}" -eq 4 && "${output}" == *"without a password"* && ! -e "${SETTINGS}" && ! -e "${HALVES}/switch" ]] || {
-    echo "exit ${status}: ${output}"
-    return 1
-  }
+  for rule in all other unlisted; do
+    printf '%s\n' "${rule}" >"${BATS_TEST_TMPDIR}/passwordless"
+    run act_with_sudo on deny
+    [[ "${status}" -eq 4 && "${output}" == *"without a password"* && ! -e "${SETTINGS}" && ! -e "${HALVES}/switch" ]] || {
+      echo "rule ${rule}: exit ${status}: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "the random value is new each time, 256 bits from the system source, and stays out of arguments, output and traces" {
@@ -379,6 +401,37 @@ act_with_sudo() {
         *) ;;
       esac
     done
+  done
+}
+
+@test "the administrator step itself refuses a link, another kind of file and another account, whatever was checked before it" {
+  local row uid before
+  for row in none linked-folder linked-file folder-at-file account; do
+    uid="${ACCOUNT}"
+    set_state deny own
+    case "${row}" in
+      linked-folder) mv "${FOLDER}" "${FOLDER}.real" && ln -s glass-atrium.real "${FOLDER}" ;;
+      linked-file) mv "${SETTINGS}" "${SETTINGS}.real" && ln -s answer-settings.real "${SETTINGS}" ;;
+      folder-at-file) mv "${SETTINGS}" "${SETTINGS}.real" && mkdir "${SETTINGS}" ;;
+      account) uid=$((ACCOUNT + 1)) ;;
+      *) ;;
+    esac
+    before="$(get_state)"
+    run /bin/sh -c "${GA_QUEUE_ANSWER_ADMINISTRATOR_STEP}" queue-answer "${uid}" "${SETTINGS##*/}" "the ${row} text" "${TOP}" "${FOLDER}"
+    if [[ "${row}" == none ]]; then
+      [[ "${status}" -eq 0 && "$(cat "${SETTINGS}")" == "the none text" ]] || return 1
+      continue
+    fi
+    [[ "${status}" -ne 0 && "$(get_state)" == "${before}" ]] || {
+      echo "${row}: exit ${status}: ${output}"
+      return 1
+    }
+    case "${row}" in
+      linked-folder) rm -- "${FOLDER}" && mv "${FOLDER}.real" "${FOLDER}" ;;
+      linked-file) rm -- "${SETTINGS}" && mv "${SETTINGS}.real" "${SETTINGS}" ;;
+      folder-at-file) rmdir "${SETTINGS}" && mv "${SETTINGS}.real" "${SETTINGS}" ;;
+      *) ;;
+    esac
   done
 }
 
