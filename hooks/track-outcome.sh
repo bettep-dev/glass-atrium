@@ -2003,8 +2003,8 @@ fi
 # them for the always-run scan would let the detector's prior+1 count override the agent-emitted
 # revision_count in the correction-signal sink, the one overwrite this cross-check must never do.
 # The agent's emitted fields stay authoritative; the always-run verdict feeds only the disagreement
-# review-flag reason and its own user_correction_detected column. T9_CORRECTION_DETECTION=false
-# disables the whole pipeline.
+# review-flag reason, its own user_correction_detected column and the correction-signal row's
+# stage1_matched flag. T9_CORRECTION_DETECTION=false disables the whole pipeline.
 #
 # Cost: the newest-first transcript scan, bounded by T9_TAIL_WINDOW_BYTES (default: CAP_BYTES in
 # lib/transcript_tail.py), runs on every recorded stop. This hook writes no block decision and has no
@@ -2270,7 +2270,7 @@ PYEOF
     # Fallback CAPTURE arm — the agent's own correction fields always win, so the capture runs only
     # when the agent emitted none. T9_STAGE1 / T9_NEW_COUNT stay UNSET off this arm (their consumers
     # read `${T9_STAGE1:-0}` / `${T9_NEW_COUNT:-…}`), which is what keeps the always-run scan out of
-    # the correction-signal write path.
+    # the correction-signal gate and its numeric delta.
     if [ "${AGENT_PROVIDED_CORRECTION}" -eq 0 ]; then
       T9_STAGE1=$(t9_extract stage1_matched)
 
@@ -3056,6 +3056,10 @@ if [ -x "${PG_HELPER}" ]; then
   # OR (directive_hint non-empty), letting an agent-emitted correction populate core.correction_signals.
   # SIG_DELTA = the numeric delta: prior+1 from the hook on the regex path (authoritative cross-outcome
   # accumulation), else the agent-reported REVISION_COUNT.
+  # The row's two stage flags hold one result per detector: stage1_matched = the transcript detector
+  # matched on this stop (the always-run verdict; no verdict is stored as no match), stage2_matched =
+  # the agent emitted a correction field (AGENT_PROVIDED_CORRECTION). Both false = the row came from
+  # the payload directive scrape alone.
   SIG_EMIT=0
   if [ "${T9_STAGE1:-0}" = "1" ] \
     || { [ -n "${REVISION_COUNT}" ] && [ "${REVISION_COUNT}" -gt 0 ]; } \
@@ -3103,7 +3107,7 @@ if [ -x "${PG_HELPER}" ]; then
     --arg sig_event_ts "${TIMESTAMP}" \
     --arg sig_task_type "${TASK_TYPE}" \
     --arg sig_emit "${SIG_EMIT}" \
-    --arg sig_stage1 "${T9_STAGE1:-0}" \
+    --arg sig_stage2 "${AGENT_PROVIDED_CORRECTION}" \
     --arg sig_final "${T9_FINAL_DETECTED:-0}" \
     --arg sig_delta "${SIG_DELTA}" \
     '{
@@ -3132,8 +3136,8 @@ if [ -x "${PG_HELPER}" ]; then
       signals: (
         if $sig_emit == "1" then [{
           event_ts: $sig_event_ts, task_type: $sig_task_type,
-          stage1_matched: ($sig_stage1 == "1"),
-          stage2_matched: false,
+          stage1_matched: ($correction_verdict == "1"),
+          stage2_matched: ($sig_stage2 == "1"),
           final_detected: ($sig_final == "1" or $sig_emit == "1"),
           revision_count_delta: ($sig_delta | tonumber? // 0)
         }] else [] end

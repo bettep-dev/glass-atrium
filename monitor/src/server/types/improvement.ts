@@ -694,15 +694,17 @@ export interface ImprovementCorpusAuditsResponse {
 // detection agreement + revision_count delta that sit behind the aggregated
 // revision_count elsewhere.
 //
-// stage1_matched / stage2_matched = whether each detection stage flagged a
-// correction; agreement = the two stages concurred (both true OR both false).
+// stage1_matched = the transcript detector matched; stage2_matched = the agent
+// emitted a correction itself. Agreement = both_matched over compared_count: a
+// signal neither stage matched compares nothing (a correction recorded by
+// another path, or an older row stored without a second-stage result).
 export interface CorrectionSignalAgreement {
   both_matched: number; // stage1 && stage2
   stage1_only: number; // stage1 && !stage2
   stage2_only: number; // !stage1 && stage2
   neither_matched: number; // !stage1 && !stage2
-  // both_matched + neither_matched (the two stages concurred).
-  agreement_count: number;
+  // both_matched + stage1_only + stage2_only (at least one stage matched).
+  compared_count: number;
   // Sum of the four disjoint buckets.
   total: number;
 }
