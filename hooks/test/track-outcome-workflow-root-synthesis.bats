@@ -8,8 +8,8 @@
 # either: _resolve_subagent_transcript returns ''. The payload's transcript_path is the readable
 # PARENT workflow transcript, and counting its tool_uses would defeat the conversation-only skip and
 # record a completion-synthesized / done_with_concerns row under a phantom agent. The recorder reads
-# the spawn's own transcript only, so REAL_AGENT=0 and the QUIET phantom-drop (DATA-076) fires, never
-# a synthesized row or a false LOUD-FAIL (DATA-077).
+# the spawn's own transcript only, so REAL_AGENT=0 and the QUIET phantom-drop fires, never a
+# synthesized row or a false LOUD-FAIL.
 #
 # Isolation: the real track-outcome.sh is driven with a synthetic SubagentStop payload on stdin.
 # HOME is sandboxed so the own-transcript glob (~/.claude/projects/...) resolves nothing and the
