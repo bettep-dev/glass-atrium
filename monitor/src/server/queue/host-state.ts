@@ -41,6 +41,7 @@ const LISTED_KINDS: ReadonlyArray<{ session: string; asker: Asker; dialog: Dialo
 export const DIALOG_BY_TOOL: ReadonlyMap<string, Dialog> = new Map([
   ["Bash", "permission"],
   ["Write", "permission"],
+  ["Edit", "permission"],
   ["AskUserQuestion", "question"],
   ["ExitPlanMode", "plan"],
 ]);

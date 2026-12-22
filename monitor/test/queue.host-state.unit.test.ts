@@ -214,6 +214,7 @@ describe("what a listing says of one waiting agent", () => {
   const confirmed: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
     { name: "an interactive main session's command", kind: "interactive", wait: {} },
     { name: "an interactive main session's file write", kind: "interactive", wait: { tools: ["Write"] } },
+    { name: "an interactive main session's file edit", kind: "interactive", wait: { tools: ["Edit"] } },
     { name: "an interactive main session's question", kind: "interactive", wait: { tools: ["AskUserQuestion"] } },
     { name: "an interactive main session's plan approval", kind: "interactive", wait: { tools: ["ExitPlanMode"] } },
     { name: "an interactive session's subagent", kind: "interactive", wait: { agentId: AGENT.subagent } },
