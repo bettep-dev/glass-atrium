@@ -77,8 +77,12 @@ history; `git log <previous-tag>..<tag>` has the full list.
   without a pass, passed, failed, or unknown with the reason the ledger could
   not be read). An open A/A shows its window start, the days it needs, the
   earliest finish if nothing restarts the window, and the last restart with
-  its reason. `glass-atrium doctor` reports the newest report's state and
-  warns when the A/A is closed without a pass or failed.
+  its reason; one still open past its finish reads `due since <date>, result
+  not landed`, and one whose days could not be read names the fault. The log
+  line is a WARN and `glass-atrium doctor` prints a note in both cases. The
+  doctor reads the newest report's state and warns when the A/A is closed
+  without a pass or failed. A fault or invalidation cause with a line break or
+  an escape sequence in it stays on that one line.
 - `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
   page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
   million tokens.

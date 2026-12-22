@@ -240,6 +240,10 @@ def redact_secrets(text: str) -> str:
     return scrubbed
 
 
+# C0, DEL and C1
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
 def flatten_log_field(value: object, *, default: str = "") -> str:
     """Collapse one interpolated value into a single line of a log record.
 
@@ -254,9 +258,11 @@ def flatten_log_field(value: object, *, default: str = "") -> str:
     ``str.split()`` with no argument splits on every ``str.isspace()`` character,
     so one definition covers \\n, \\r, \\t, U+0085 NEL, U+2028 LINE SEPARATOR and
     U+2029 — the set a log file, a terminal, an editor and a JS-based viewer may
-    each break on. Content is preserved in full (whitespace runs collapse to a
-    single space); nothing is truncated or dropped, so a multi-line rationale
-    arrives as ONE legible record instead of several forgeable ones.
+    each break on. Every other control character (ESC, NUL, DEL, C1) becomes a
+    space first, so an escape sequence cannot redraw the record. Printable content
+    is preserved in full (whitespace runs collapse to a single space) and nothing
+    is truncated, so a multi-line rationale arrives as ONE legible record instead
+    of several forgeable ones.
 
     Bounded, pure, no side effects. Scope limit, stated so it is not assumed
     wider: this guarantees one record per event. It does NOT address field
@@ -266,7 +272,8 @@ def flatten_log_field(value: object, *, default: str = "") -> str:
     """
     # `value or ""` would fold a falsy non-None value (0, False) into the default,
     # dropping content the docstring above promises to preserve.
-    text = " ".join(("" if value is None else str(value)).split())
+    raw = "" if value is None else str(value)
+    text = " ".join(_CONTROL_CHAR_RE.sub(" ", raw).split())
     return text or default
 
 

@@ -1880,55 +1880,84 @@ _log_canary_ledger_verdict() {
 
 # §28 A/A leg ($1 = the daemon-reports dir): one row on the A/A's state as the newest cycle report
 # records it (`aa_state`, written after a writing cycle's A/A stage by the daemon's
-# daemon_cycle_parts/aa_progress.py); stdout = the warning count it adds. A closed or failed A/A is
-# the one counted state: no cycle opens the next one. Every unread branch is a note and adds 0.
+# daemon_cycle_parts/aa_progress.py); stdout = the warning count it adds (0 on every unread branch).
 _doctor_report_aa_state() {
-  local dir="$1" path newest="" day answer="" state reason start_id window days finish left
-  local restart restarted_on tail=""
-  for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
-    [[ -f "${path}" ]] || continue
-    newest="${path}"
-  done
-  day="${newest##*/autoagent-}"
-  day="${day%.json}"
-  # shellcheck disable=SC2016,SC2310,SC2311  # a jq program, not shell; the capture's rc IS the readable verdict
-  if [[ -z "${newest}" ]]; then
+  local dir="$1" dates day answer=""
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  day="${dates##*$'\n'}"
+  # shellcheck disable=SC2310,SC2311  # the capture's rc IS the readable verdict
+  if [[ -z "${day}" ]]; then
     log "  note : A/A state unread — no autoagent cycle report yet (${dir})"
   elif ! command -v jq >/dev/null 2>&1; then
     log "  note : A/A state unread — jq absent"
-  elif ! answer="$(_get_command_output jq -r '
-      .aa_state | if type != "object" then "absent" else
-        [.state, .reason, .start_id, .window_start, .days_needed, .earliest_finish, .days_left,
-         .restart_reason, .restarted_on]
-        | map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f")
-      end' -- "${newest}")" || [[ -z "${answer}" ]]; then
+  elif ! answer="$(_get_aa_state_fields "${dir}/autoagent-${day}.json")" || [[ -z "${answer}" ]]; then
     # jq answers an empty file with no line and rc 0 → the same unread row as a parse failure
     log "  note : A/A state unread — the cycle report of ${day} is not readable as a JSON object"
   elif [[ "${answer}" == "absent" ]]; then
     log "  note : A/A state unread — the cycle report of ${day} carries none (a no-write run, or a cycle from before the report had it)"
   else
-    # Unit separator, never whitespace: an empty value is a field the split must keep.
-    IFS=$'\x1f' read -r state reason start_id window days finish left restart restarted_on <<<"${answer}"
-    case "${state}" in
-      open)
-        tail="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
-        [[ -n "${days}" ]] || tail="days needed unread (${reason})"
-        [[ -z "${restart}" ]] || tail="${tail}; last restart ${restarted_on}: ${restart}"
-        log "  ok   : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${tail}"
-        ;;
-      passed) log "  ok   : A/A ${start_id} passed (cycle of ${day})" ;;
-      none) log "  note : no A/A at the cycle of ${day} — the trial ledger held no aa-start row; a writing cycle opens an install's first A/A" ;;
-      closed | failed)
-        [[ "${state}" == failed ]] || state="closed without a pass"
-        log "  warn : A/A ${start_id} ${state} at the cycle of ${day}${reason:+ (${reason})} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once (README → Self-improvement loop)"
-        printf '1'
-        return 0
-        ;;
-      unknown) log "  note : A/A state unread at the cycle of ${day} — ${reason}" ;;
-      *) log "  note : A/A state unread — the cycle report of ${day} names a state this doctor does not know" ;;
-    esac
+    _log_aa_state_row "${answer}" "${day}"
+    return 0
   fi
   printf '0'
+}
+
+# The dates of the cycle reports in dir $1, oldest first, one per line; none → no output. Exact
+# `autoagent-YYYY-MM-DD.json` names only — the dir also holds autoagent-applied-*.jsonl and
+# wiki-*.json.
+_get_cycle_report_dates() {
+  local path day
+  for path in "$1"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
+    [[ -f "${path}" ]] || continue
+    day="${path##*/autoagent-}"
+    printf '%s\n' "${day%.json}"
+  done
+}
+
+# The aa_state fields of cycle report $1 on one line, unit-separator delimited in the order
+# _log_aa_state_row reads them; `absent` = the report carries none. Call it only inside `$( )`.
+_get_aa_state_fields() {
+  # shellcheck disable=SC2016  # a jq program, not shell
+  _get_command_output jq -r '
+    .aa_state | if type != "object" then "absent" else
+      [.state, .reason, .start_id, .window_start, .days.needed, .earliest_finish, .days.left,
+       .restart_reason, .restarted_on]
+      | map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f")
+    end' -- "$1"
+}
+
+# Args: $1 = the _get_aa_state_fields answer, $2 = the report's date. Logs the state's row; stdout =
+# the warning count. A closed or failed A/A is the one counted state: no cycle opens the next one.
+_log_aa_state_row() {
+  local day="$2" state reason start_id window days finish left restart restarted_on
+  local level="ok  " text warns=0
+  # Unit separator, never whitespace: an empty value is a field the split must keep.
+  IFS=$'\x1f' read -r state reason start_id window days finish left restart restarted_on <<<"$1"
+  case "${state}" in
+    open)
+      if [[ -z "${days}" ]]; then
+        level="note"
+        text="days needed unread (${reason})"
+      elif [[ "${left}" == 0 ]]; then
+        level="note"
+        text="needs ${days} days, due since ${finish}, result not landed"
+      else
+        text="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
+      fi
+      log "  ${level} : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${text}${restart:+; last restart ${restarted_on}: ${restart}}"
+      ;;
+    passed) log "  ok   : A/A ${start_id} passed (cycle of ${day})" ;;
+    none) log "  note : no A/A at the cycle of ${day} — the trial ledger held no aa-start row; a writing cycle opens an install's first A/A" ;;
+    closed | failed)
+      [[ "${state}" == failed ]] || state="closed without a pass"
+      log "  warn : A/A ${start_id} ${state} at the cycle of ${day}${reason:+ (${reason})} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once (README → Self-improvement loop)"
+      warns=1
+      ;;
+    unknown) log "  note : A/A state unread at the cycle of ${day} — ${reason}" ;;
+    *) log "  note : A/A state unread — the cycle report of ${day} names a state this doctor does not know" ;;
+  esac
+  printf '%s' "${warns}"
 }
 
 # Args: $1 = a count, $2 = the warning after it; logs nothing at a zero count.
@@ -2280,16 +2309,13 @@ MISSED_CYCLE_WINDOW_DAYS="${MISSED_CYCLE_WINDOW_DAYS:-7}"
 # line each: `open` = no report since → the cycle is still not running · `superseded` = a later
 # report exists. Line 1 is the newest report date; no report at all → no output.
 # Today is never a gap (its cycle may not have run yet); a date before the oldest report is never a
-# gap (fresh install). Exact `autoagent-YYYY-MM-DD.json` names only — the dir also holds
-# autoagent-applied-*.jsonl and wiki-*.json. rc 1 = no BSD/GNU date(1) arithmetic.
+# gap (fresh install). rc 1 = no BSD/GNU date(1) arithmetic.
 _missed_cycle_scan() {
-  local dir="$1" days="$2" path day oldest="" newest="" offset
-  for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
-    [[ -f "${path}" ]] || continue
-    day="${path##*/autoagent-}"
-    newest="${day%.json}"
-    [[ -n "${oldest}" ]] || oldest="${newest}"
-  done
+  local dir="$1" days="$2" dates day oldest newest offset
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  oldest="${dates%%$'\n'*}"
+  newest="${dates##*$'\n'}"
   # GA-ABSORB[handled@the no-report-yet note of §29]: no report is the state that note names
   [[ -n "${newest}" ]] || return 0
   printf '%s\n' "${newest}"

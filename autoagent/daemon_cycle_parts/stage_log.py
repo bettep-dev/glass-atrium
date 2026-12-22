@@ -14,6 +14,7 @@ import sys
 from collections import defaultdict
 from types import SimpleNamespace
 
+from daemon_cycle_parts.haiku_text import flatten_log_field
 from daemon_cycle_parts.manifest_records import DeliveryBinding, ManifestRow, TrialVoid
 from daemon_cycle_parts.trial_records import TrialCanary
 
@@ -46,7 +47,7 @@ def _warn_aa(cause: str, scope: str) -> None:
 
 
 def _describe_fault(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {str(exc)[:160]}"
+    return f"{type(exc).__name__}: {flatten_log_field(exc)[:160]}"
 
 
 def _warn_unjudged(cause: str, span: str) -> None:
