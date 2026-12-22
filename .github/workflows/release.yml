@@ -127,7 +127,13 @@ jobs:
           exit 1
 
       - name: Install jq
-        run: sudo apt-get update && sudo apt-get install -y jq
+        id: release-jq-install
+        timeout-minutes: 7
+        uses: ./.github/actions/retry-apt-install
+        with:
+          title: jq install
+          command: sudo apt-get update && sudo apt-get install -y jq
+          attempt-timeout: "150"
 
       # The map consumers last received is the manifest.json ASSET of the nearest
       # earlier v* tag's Release — not the copy committed at that tag, which may

@@ -290,7 +290,14 @@ jobs:
           persist-credentials: false
 
       - name: Install jq
-        run: sudo apt-get update && sudo apt-get install -y jq
+        id: doctor-jq-install
+        timeout-minutes: 7
+        uses: ./.github/actions/retry-apt-install
+        with:
+          title: jq install
+          command: sudo apt-get update && sudo apt-get install -y jq
+          # Slowest observed success of a one-package install 134 s.
+          attempt-timeout: "150"
 
       # The committed manifest.json must describe this tree: a source-tree deploy, doctor and the
       # suites read it in place. --validate names a malformed copy (or a stale ATRIUM_VERSION
@@ -686,7 +693,13 @@ jobs:
       # `bats --jobs` shells out to GNU parallel; without it bats silently degrades
       # to serial. Install it explicitly so the parallel invocation below is honored.
       - name: Install GNU parallel (bats --jobs dependency)
-        run: sudo apt-get update && sudo apt-get install -y parallel
+        id: parallel-install
+        timeout-minutes: 7
+        uses: ./.github/actions/retry-apt-install
+        with:
+          title: GNU parallel install
+          command: sudo apt-get update && sudo apt-get install -y parallel
+          attempt-timeout: "150"
 
       # Blocking absorption audit of the SCOPE_FILES-listed unattended-execution
       # scope (the array in scripts/audit-absorption.sh is its single source of
@@ -1663,7 +1676,13 @@ jobs:
         uses: ./.github/actions/setup-monitor-node
 
       - name: Install jq
-        run: sudo apt-get update && sudo apt-get install -y jq
+        id: e2e-jq-install
+        timeout-minutes: 7
+        uses: ./.github/actions/retry-apt-install
+        with:
+          title: jq install
+          command: sudo apt-get update && sudo apt-get install -y jq
+          attempt-timeout: "150"
 
       # Native peer-auth Postgres on the /tmp socket — same composite,
       # contract and step bound as test-monitor.

@@ -30,7 +30,9 @@ scripts/publish-release.sh
 ruff.toml
 mypy.ini
 .github/workflows/ci.yml
+.github/workflows/macos-suites.yml
 .github/workflows/release.yml
+.github/workflows/rerun-unassigned-jobs.yml
 .github/actions/install-pinned-shellcheck/action.yml
 .github/actions/install-playwright-chromium/action.yml
 .github/actions/retry-apt-install/action.yml
