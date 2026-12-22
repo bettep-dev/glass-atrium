@@ -27,6 +27,7 @@ import itertools
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import site
@@ -248,6 +249,8 @@ class _LedgerCursor:
                 for row in self.ledger.rows
                 if row.event == params["event"] and row.dedupe_key == params["dedupe_key"]
             ]
+        elif statement == dc.AA.SQL.STANDING:
+            self.result = [self._get_standing(params)]
         else:
             self.ledger.refused.append(statement)
             raise AssertionError(f"statement outside the ledger fake: {statement[:80]}")
@@ -281,6 +284,22 @@ class _LedgerCursor:
                 newest.id,
             )
         ]
+
+    def _get_standing(self, params: dict) -> tuple[str | None, str | None, str | None]:
+        rows = self.ledger.rows
+        overalls = [
+            row.payload.get("overall")
+            for row in rows
+            if row.event == params["result"] and row.dedupe_key == params["result_key"]
+        ]
+        restarts = [
+            row for row in rows if row.event == params["restart"] and row.id == params["salt_id"]
+        ]
+        return (
+            overalls[0] if overalls else None,
+            restarts[0].payload["reason"] if restarts else None,
+            restarts[0].dedupe_key if restarts else None,
+        )
 
     def _get_invalidation(self, params: dict) -> tuple[bool, str | None]:
         rows = self.ledger.rows
@@ -2218,6 +2237,373 @@ class CycleWiringTest(_AaResultFixture):
         (names, _), _ = self.spawn_reads
         self.assertEqual(names, dc._get_roster_names(frozenset(_ROSTER)))
 
+    def _run_reported_cycle(self, *, skip_loop_emit: bool) -> tuple[dc.CycleReport, list[str]]:
+        """(the cycle's report, its A/A state lines on stderr)."""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            report = dc.run_cycle(
+                log_path=self.scratch / "learning-log.md",
+                agents_dir=self.agents_dir,
+                skip_haiku=True,
+                skip_pre_verify=True,
+                skip_loop_emit=skip_loop_emit,
+            )
+        self.assertEqual(self.pg_reach, [])
+        # the fake answers the A/A's statements only: the other stages' reads are refused here
+        self.assertNotIn(dc.AA.SQL.STANDING, self.ledger.refused)
+        return report, [line for line in stderr.getvalue().splitlines() if "A/A state — " in line]
+
+    def test_a_writing_cycle_reports_the_restart_it_landed_in_its_report_and_on_one_line(
+        self,
+    ) -> None:
+        self._set_hash("autoagent/daemon_cycle.py", "f" * 64)
+
+        report, lines = self._run_reported_cycle(skip_loop_emit=False)
+
+        state = json.loads(dc.render_report_json(report))["aa_state"]
+        self.assertEqual(
+            {
+                name: state[name]
+                for name in (
+                    "state",
+                    "start_id",
+                    "window_start",
+                    "restart_reason",
+                    "restarted_on",
+                    "is_restarted_this_cycle",
+                )
+            },
+            {
+                "state": "open",
+                "start_id": 1,
+                # the restart row opened the window: the ledger records it at the cycle's clock
+                "window_start": _NOW.isoformat(),
+                "restart_reason": "fingerprint-changed",
+                "restarted_on": report.cycle_date,
+                "is_restarted_this_cycle": True,
+            },
+        )
+        (line,) = lines
+        self.assertRegex(
+            line,
+            r"^\[daemon-cycle\] INFO: A/A state — open \(A/A 1\): window from "
+            + re.escape(_NOW.isoformat())
+            + r"; .*; restarted this cycle: fingerprint-changed$",
+        )
+
+    def test_a_writing_cycle_reports_the_result_its_stage_landed(self) -> None:
+        report, lines = self._run_reported_cycle(skip_loop_emit=False)
+
+        (result,) = self._get_results()
+        self.assertEqual(result.payload["overall"], "pass")
+        self.assertEqual(report.aa_state["state"], "passed")
+        self.assertEqual(lines, ["[daemon-cycle] INFO: A/A state — passed (A/A 1)"])
+
+    def test_a_dry_run_cycle_reads_no_aa_state_and_reports_none(self) -> None:
+        report, lines = self._run_reported_cycle(skip_loop_emit=True)
+
+        self.assertIsNone(report.aa_state)
+        self.assertIsNone(json.loads(dc.render_report_json(report))["aa_state"])
+        self.assertEqual(lines, [])
+
+
+# every field of the reported A/A state at its default: a test row names only what it sets
+_NO_PROGRESS = {
+    "state": None,
+    "reason": None,
+    "start_id": None,
+    "window_start": None,
+    "duration_rule": None,
+    "days_needed": None,
+    "days_basis": None,
+    "earliest_finish": None,
+    "days_left": None,
+    "restart_reason": None,
+    "restarted_on": None,
+    "is_restarted_this_cycle": False,
+}
+
+
+class AaProgressTest(_AaResultFixture):
+    """The A/A's state as a cycle reports it: read off the ledger by the stage's own rules, the
+    restart rule's row and the frozen 14 or 28 day length included; an unread ledger is `unknown`
+    with its reason, never `none`."""
+
+    def _read(self, cycle_date: str = _CYCLE_DATE):
+        progress = dc.read_aa_progress(cycle_date, self.agents_dir)
+        self.assertEqual(self.pg_reach, [])
+        self.assertEqual(self.ledger.refused, [])
+        return progress
+
+    def _get_line(self, progress) -> str:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            dc.log_aa_progress(progress)
+        return stderr.getvalue()
+
+    def _write(self, event: str, payload: dict, dedupe_key: str) -> None:
+        self.ledger.write(event, stub.get_trial_ledger().ACTOR.AA, payload, dedupe_key=dedupe_key)
+
+    def test_a_ledger_without_an_aa_start_row_reads_none(self) -> None:
+        self.ledger.rows.clear()
+
+        progress = self._read()
+
+        self.assertEqual(progress._asdict(), {**_NO_PROGRESS, "state": "none"})
+        self.assertEqual(
+            self._get_line(progress),
+            "[daemon-cycle] INFO: A/A state — none: the trial ledger holds no aa-start row\n",
+        )
+
+    def test_an_open_window_reports_the_days_the_stage_s_rule_gives_and_the_earliest_finish(
+        self,
+    ) -> None:
+        rows = (
+            # name, days into the window, the shell agent's spawns, days, basis, days left
+            ("both agents at the minimum, 5 days in", 5, 4, 14, "spawn-counts-so-far", 9),
+            ("one agent short of the minimum, 5 days in", 5, 3, 28, "spawn-counts-so-far", 23),
+            ("both agents at the minimum when the 14 days ended", 15, 4, 14, "spawn-counts", 0),
+            ("one agent short when the 14 days ended", 15, 3, 28, "spawn-counts", 13),
+        )
+        for name, elapsed, shell_spawns, days, basis, days_left in rows:
+            with self.subTest(name):
+                self._patch("_get_utc_now", lambda elapsed=elapsed: _START + timedelta(days=elapsed))
+                self.spawns["dev-shell"] = tuple(map(_exposed, _SPAWNS.shell[:shell_spawns]))
+
+                progress = self._read()
+
+                self.assertEqual(
+                    progress._asdict(),
+                    {
+                        **_NO_PROGRESS,
+                        "state": "open",
+                        "start_id": 1,
+                        "window_start": _START.isoformat(),
+                        "duration_rule": _SMALL_DURATION,
+                        "days_needed": days,
+                        "days_basis": basis,
+                        "earliest_finish": (_START + timedelta(days=days)).isoformat(),
+                        "days_left": days_left,
+                    },
+                )
+
+    def test_an_extended_window_and_a_landed_verdict_give_their_days_without_a_spawn_read(
+        self,
+    ) -> None:
+        rows = (
+            ("aa-instrument-verdict:1:extend:1", {"verdict": "extend", "window_days": 14}, "extension"),
+            ("aa-instrument-verdict:1", {"verdict": "r1-holds", "window_days": 28}, "landed-verdict"),
+        )
+        for dedupe_key, payload, basis in rows:
+            with self.subTest(basis):
+                self.ledger.rows = self.ledger.rows[:1]
+                self._write("aa-instrument-verdict", payload, dedupe_key)
+
+                progress = self._read()
+
+                self.assertEqual(
+                    (progress.days_needed, progress.days_basis, progress.earliest_finish),
+                    (28, basis, (_START + timedelta(days=28)).isoformat()),
+                )
+                self.assertEqual(self.spawn_reads, [])
+
+    def test_a_restart_moves_the_window_and_its_finish_and_names_its_reason_and_cycle_date(
+        self,
+    ) -> None:
+        restarted_at = _NOW - timedelta(days=2)
+        self.ledger.clock = restarted_at
+        restart = {"start_id": 1, "reason": "fingerprint-changed", "fingerprint": {"a": "2"}}
+        self._write("aa-restart", restart, "aa-restart:1:2026-10-05")
+
+        progress = self._read()
+
+        self.assertEqual(
+            progress._asdict(),
+            {
+                "state": "open",
+                "reason": None,
+                "start_id": 1,
+                "window_start": restarted_at.isoformat(),
+                "duration_rule": _SMALL_DURATION,
+                # no roster spawn started in the 2 days of the new window
+                "days_needed": 28,
+                "days_basis": "spawn-counts-so-far",
+                "earliest_finish": (restarted_at + timedelta(days=28)).isoformat(),
+                "days_left": 26,
+                "restart_reason": "fingerprint-changed",
+                "restarted_on": "2026-10-05",
+                "is_restarted_this_cycle": False,
+            },
+        )
+        self.assertEqual(
+            self._get_line(progress),
+            "[daemon-cycle] INFO: A/A state — open (A/A 1): window from "
+            f"{restarted_at.isoformat()}; needs 28 days (spawn counts so far; 14 once each of "
+            f"the 2 busiest agents has 4 spawns before {(restarted_at + timedelta(days=14)).isoformat()}), "
+            f"earliest finish {(restarted_at + timedelta(days=28)).isoformat()} if nothing "
+            "restarts the window, 26 day(s) left; last restart on cycle date 2026-10-05: "
+            "fingerprint-changed\n",
+        )
+        restarted_now = self._read("2026-10-05")
+        self.assertTrue(restarted_now.is_restarted_this_cycle)
+        self.assertIn(
+            "; restarted this cycle: fingerprint-changed\n", self._get_line(restarted_now)
+        )
+
+    def test_a_closed_aa_reads_as_passed_failed_or_closed_with_what_closed_it(self) -> None:
+        invalidation = ("aa-invalidation", {"start_id": 1, "cause": "duplicate exposure"})
+        rows = (
+            # name, the rows that close it, state, reason, the line's level and tail
+            ("a passed result", (("aa-result", {"overall": "pass"}),), "passed", None, "INFO", ""),
+            (
+                "a failed result",
+                (("aa-result", {"overall": "fail"}),),
+                "failed",
+                None,
+                "WARN",
+                "; the next A/A opens only by --aa-start",
+            ),
+            (
+                "a void",
+                (("aa-result", {"overall": "void"}),),
+                "closed",
+                "result void",
+                "WARN",
+                ": result void; the next A/A opens only by --aa-start",
+            ),
+            (
+                "a result on pending arms",
+                (("aa-result", {"overall": "pending-arms"}),),
+                "closed",
+                "result pending-arms",
+                "WARN",
+                ": result pending-arms; the next A/A opens only by --aa-start",
+            ),
+            (
+                "an invalidated open A/A",
+                (invalidation,),
+                "closed",
+                "invalidated: duplicate exposure",
+                "WARN",
+                ": invalidated: duplicate exposure; the next A/A opens only by --aa-start",
+            ),
+            (
+                "an invalidated pass",
+                (("aa-result", {"overall": "pass"}), invalidation),
+                "closed",
+                "invalidated: duplicate exposure",
+                "WARN",
+                ": invalidated: duplicate exposure; the next A/A opens only by --aa-start",
+            ),
+        )
+        for name, closing_rows, state, reason, level, tail in rows:
+            with self.subTest(name):
+                self.ledger.rows = self.ledger.rows[:1]
+                for event, payload in closing_rows:
+                    self._write(event, payload, f"{event}:1")
+
+                progress = self._read()
+
+                self.assertEqual(
+                    progress._asdict(),
+                    {
+                        **_NO_PROGRESS,
+                        "state": state,
+                        "reason": reason,
+                        "start_id": 1,
+                        "window_start": _START.isoformat(),
+                    },
+                )
+                label = "closed without a pass" if state == "closed" else state
+                self.assertEqual(
+                    self._get_line(progress),
+                    f"[daemon-cycle] {level}: A/A state — {label} (A/A 1){tail}\n",
+                )
+                self.assertEqual(self.spawn_reads, [])
+
+    def test_an_unread_ledger_reads_unknown_with_its_reason_never_none(self) -> None:
+        self._write("aa-result", {"overall": "pass"}, "aa-result:1")
+        rows = (
+            (
+                "the latest-start read faults",
+                lambda: self.ledger.faulted.add(dc.AA.SQL.LATEST_START),
+                "ConnectionError: PG unreachable",
+            ),
+            (
+                "the standing read faults",
+                lambda: self.ledger.faulted.add(dc.AA.SQL.STANDING),
+                "ConnectionError: PG unreachable",
+            ),
+            (
+                "the invalidation read faults",
+                lambda: self.ledger.faulted.add(dc.AA.SQL.INVALIDATION),
+                "ConnectionError: PG unreachable",
+            ),
+            # last: the patch stays for the rest of the test
+            (
+                "the PG helper did not import",
+                lambda: self._patch("HAS_PG_LOOP_WRITE", False),
+                "PG helper import failed",
+            ),
+        )
+        for name, arrange, reason in rows:
+            with self.subTest(name):
+                self.ledger.faulted.clear()
+                arrange()
+
+                progress = self._read()
+
+                self.assertEqual(
+                    progress._asdict(), {**_NO_PROGRESS, "state": "unknown", "reason": reason}
+                )
+                self.assertEqual(
+                    self._get_line(progress),
+                    "[daemon-cycle] WARN: A/A state — unknown: the trial ledger could not be "
+                    f"read: {reason}\n",
+                )
+
+    def test_an_open_window_whose_days_cannot_be_read_stays_open_and_names_the_fault(
+        self,
+    ) -> None:
+        rows = (
+            (
+                "the extension read faults",
+                lambda: self.ledger.faulted.add(dc.AA.SQL.EXTENSION),
+                "ConnectionError: PG unreachable",
+            ),
+            # last: the patch stays for the rest of the test
+            (
+                "pattern reads unavailable",
+                lambda: self._patch("HAS_PG_PATTERN_READ", False),
+                "PG pattern reads unavailable (import failed)",
+            ),
+        )
+        for name, arrange, reason in rows:
+            with self.subTest(name):
+                self.ledger.faulted.clear()
+                arrange()
+
+                progress = self._read()
+
+                self.assertEqual(
+                    progress._asdict(),
+                    {
+                        **_NO_PROGRESS,
+                        "state": "open",
+                        "reason": reason,
+                        "start_id": 1,
+                        "window_start": _START.isoformat(),
+                        "duration_rule": _SMALL_DURATION,
+                        "days_basis": "unread",
+                    },
+                )
+                self.assertEqual(
+                    self._get_line(progress),
+                    f"[daemon-cycle] INFO: A/A state — open (A/A 1): window from "
+                    f"{_START.isoformat()}; days needed unread: {reason}; no restart since its "
+                    "start\n",
+                )
+
 
 # sha256 of the empty text: the A/A's pre-registered canary
 _EMPTY_TEXT_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -3640,6 +4026,54 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
         verdict = {"verdict": "r1-holds", "window_days": 28}
         self._insert("aa-instrument-verdict", verdict, f"aa-instrument-verdict:{start}")
         self.assertEqual(dc._read_aa_verdict_days(start), 28)
+
+    def test_the_standing_read_gives_the_result_and_the_restart_that_opened_the_window(
+        self,
+    ) -> None:
+        self._use_database(self._TEMPLATE.FULL)
+        first = self._insert_start({"a": "1"}, 0)
+        self._insert_restart(first, {"a": "2"}, "2026-10-01")
+        self._insert("aa-result", {"overall": "fail"}, f"aa-result:{first}")
+        start = self._insert_start({"a": "3"}, first)
+
+        def read() -> tuple[str | None, str | None, str | None]:
+            return dc.aa_ledger._read_aa_standing(dc.aa_ledger._read_latest_aa_start())
+
+        # an earlier A/A's result and restart are not the latest start's
+        self.assertEqual(read(), (None, None, None))
+        self._insert_restart(start, None, "2026-10-08")
+        self.assertEqual(read(), (None, "fingerprint-unreadable", f"aa-restart:{start}:2026-10-08"))
+        self._insert_restart(start, {"a": "4"}, "2026-10-09")
+        newest = (None, "fingerprint-changed", f"aa-restart:{start}:2026-10-09")
+        self.assertEqual(read(), newest)
+        self._insert("aa-result", {"overall": "void", "void": {}}, f"aa-result:{start}")
+        self.assertEqual(read(), ("void", *newest[1:]))
+
+    def test_the_reported_state_reads_an_invalidated_pass_as_closed_on_the_real_ledger(
+        self,
+    ) -> None:
+        self._use_database(self._TEMPLATE.FULL)
+        start = self._insert_start({"a": "1"}, 0)
+        self._insert_restart(start, {"a": "2"}, "2026-10-09")
+        self.assertEqual(dc.read_aa_progress(_CYCLE_DATE, self.agents_dir).state, "open")
+        self._insert("aa-result", {"overall": "pass"}, f"aa-result:{start}")
+        self.assertEqual(dc.read_aa_progress(_CYCLE_DATE, self.agents_dir).state, "passed")
+        payload = {"start_id": start, "cause": "duplicate exposure"}
+        self._insert("aa-invalidation", payload, f"aa-invalidation:{start}")
+
+        progress = dc.read_aa_progress("2026-10-09", self.agents_dir)
+
+        self.assertEqual(
+            (
+                progress.state,
+                progress.reason,
+                progress.start_id,
+                progress.restart_reason,
+                progress.restarted_on,
+                progress.is_restarted_this_cycle,
+            ),
+            ("closed", "invalidated: duplicate exposure", start, "fingerprint-changed", "2026-10-09", True),
+        )
 
     def test_an_empty_ledger_reads_no_start(self) -> None:
         self._use_database(self._TEMPLATE.FULL)

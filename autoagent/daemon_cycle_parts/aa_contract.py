@@ -44,6 +44,16 @@ AA = SimpleNamespace(
             "WHERE event = ANY(%(fingerprinted)s) AND id >= s.id ORDER BY id DESC LIMIT 1) f "
             "WHERE s.event = %(start)s ORDER BY s.id DESC LIMIT 1"
         ),
+        # one start → its aa-result's overall (NULL = none landed), then the reason and dedupe key
+        # of the aa-restart row that opened its window (NULLs = the window is the start's own)
+        STANDING=(
+            "SELECT (SELECT payload->>'overall' FROM core.autoagent_trial_ledger "
+            "WHERE event = %(result)s AND dedupe_key = %(result_key)s), "
+            "(SELECT payload->>'reason' FROM core.autoagent_trial_ledger "
+            "WHERE event = %(restart)s AND id = %(salt_id)s), "
+            "(SELECT dedupe_key FROM core.autoagent_trial_ledger "
+            "WHERE event = %(restart)s AND id = %(salt_id)s)"
+        ),
         # whether an aa-start row carries the id → the cause its invalidation records, NULL = none
         INVALIDATION=(
             "SELECT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger "

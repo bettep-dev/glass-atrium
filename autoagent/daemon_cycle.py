@@ -699,6 +699,10 @@ from daemon_cycle_parts.aa_state import (  # noqa: E402 — hooks and scripts di
     _read_aa_state,
     _read_open_aa_start,
 )
+from daemon_cycle_parts.aa_progress import (  # noqa: E402 — hooks and scripts dirs pinned above
+    read_aa_progress,
+    log_aa_progress,
+)
 from daemon_cycle_parts.manifest_ingest import (  # noqa: E402 — hooks and scripts dirs pinned above
     _ingest_manifest_under_lock,
 )
@@ -7092,7 +7096,8 @@ def _run_post_trial_stages(
     agents_dir: Path,
     judged_trials: frozenset[str],
 ) -> None:
-    """The shadow and A/A stages, each contained, around the decided-proposal update."""
+    """The shadow and A/A stages, each contained, around the decided-proposal update, then the
+    A/A's state for the report and the cycle's one line on it."""
     _run_contained_stage(
         STAGE_AREA.SHADOW,
         lambda: run_shadow_stage(power, report.cycle_date, judged_trials),
@@ -7111,6 +7116,10 @@ def _run_post_trial_stages(
         None,
         "the cycle runs on to graduation",
     )
+    # after the stage → a restart or a result it landed this cycle is in the line and the report
+    progress = read_aa_progress(report.cycle_date, agents_dir)
+    log_aa_progress(progress)
+    report.aa_state = progress._asdict()
 
 
 class GenerationRun(NamedTuple):
