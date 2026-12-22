@@ -121,10 +121,13 @@ project_guard_is_kept() {
 # That is a superset of what the file's env sets, never less. Two files do not settle it by their
 # text: one that holds a backslash escape that can spell a letter (\u, \U, \x), and one that cannot
 # be read. For those every exported name not on the kept list is a candidate.
+# The text is matched as bytes (LC_ALL=C): in a UTF-8 locale the macOS regex engine matches nothing in
+# a text that holds a byte that is not UTF-8. A wide space ahead of the colon is then several bytes, so
+# the gap there is any run of bytes that are not printable ASCII.
 # No project settings file, the user's own settings dir, or files with no `env` in them → none, before
 # the environment is listed.
 project_guard_set_env_candidates() {
-  local dir="${1:-}" file text="" name key
+  local LC_ALL=C dir="${1:-}" file text="" name key
   PROJECT_GUARD_CANDIDATES=""
   PROJECT_GUARD_IS_ANY=0
   [[ -n "${dir}" ]] || dir="$(project_guard_dir)"
@@ -145,7 +148,7 @@ project_guard_set_env_candidates() {
     [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     if ((PROJECT_GUARD_IS_ANY == 0)); then
       [[ "${text}" == *"${name}"* ]] || continue
-      key="(^|[^A-Za-z0-9_])${name}[\"']?[[:space:]]*:"
+      key="(^|[^A-Za-z0-9_])${name}[\"']?[^!-~]*:"
       [[ "${text}" =~ ${key} ]] || continue
     fi
     # shellcheck disable=SC2310  # a predicate — its status 1 is the not-kept branch

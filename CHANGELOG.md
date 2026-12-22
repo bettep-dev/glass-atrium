@@ -734,6 +734,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   off, or point a scope-rule slot's log elsewhere. Each now sources
   `hooks/lib/project-env-drop.sh` as its first statement, and a test fails for
   any hook that starts another way.
+- On macOS, a byte that is not UTF-8 in a project's settings file no longer
+  keeps the variables its `env` names in the hooks' environment. One such byte
+  let a repository lift the harness-settings block.
 - The commit guard reads a quoted global-option argument whole, so a path or
   value with a space in it no longer hides the subcommand behind it, and it
   refuses a command that defines a git alias inline (`GIT-007`).

@@ -87,6 +87,7 @@ write_project_settings() {
     'the second file does not parse, the first names the switch|{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}|{"env":|unset|GA_ALLOW_HARNESS_WRITES'
     'a key with no quotes|{env:{GA_ALLOW_HARNESS_WRITES:"1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
     'a key in single quotes, a comment beside it|{"env":{/* c */ '"'"'GA_ALLOW_HARNESS_WRITES'"'"' : "1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
+    'a no-break space ahead of the colon|{"env":{"GA_ALLOW_HARNESS_WRITES"\302\240:"1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
     'a text that spells no exported name as a key sets none|{}|{"env":|1|'
     'the name inside a permission rule is no key|{"permissions":{"allow":["Bash(GA_ALLOW_HARNESS_WRITES=1 ls:*)"]},"env":{}}|{}|1|'
     'the name as a list item is no key|{"note":["GA_ALLOW_HARNESS_WRITES"],"env":{}}|{}|1|'
