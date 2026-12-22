@@ -15,7 +15,7 @@
 # HOME is sandboxed so the own-transcript glob (~/.claude/projects/...) resolves nothing and the
 # diag log is redirected into the temp dir. PG is fail-opened via PGHOST → a nonexistent socket
 # dir (no live DB). SUBAGENT_TOOL_BUDGET_OFF=1 pins the synthesis label to completion-synthesized
-# (never budget-truncation) so the pollution-case RED assertion is deterministic. Decision channel
+# (never budget-truncation) so the pollution-case assertion is deterministic. Decision channel
 # = the '[outcome-record] ...' diagnostics on stderr (captured via 2>&1). No live hook input.
 #
 # Assertion helpers (NOT bare [[ ]]): bats runs the body under errexit on both platforms, but macOS
@@ -79,7 +79,7 @@ setup() {
   AGENT_ID="wf-controller-$$-${RANDOM}"
   SESSION_ID="sess-wr-$$-${RANDOM}"
 
-  # A REAL parent workflow transcript with high tool_use — the polluting fallback source. Placed
+  # A REAL parent workflow transcript with high tool_use — the source a row must not use. Placed
   # in the temp dir (read directly by transcript_path, no glob) so it exists + is readable.
   PARENT_TRANSCRIPT="${WR_TMP}/parent-workflow.jsonl"
   PAYLOAD_FILE="${WR_TMP}/payload.json"
@@ -219,7 +219,7 @@ run_hook() {
   assert_absent "LOUD-FAIL" "${output}"
 }
 
-@test "real continuation (subagent_stop_missing WITH resolvable own transcript) is NOT phantom-dropped — no regression" {
+@test "real continuation (subagent_stop_missing WITH resolvable own transcript) is NOT phantom-dropped" {
   # Same missing-agent_type shape, but the spawn's OWN transcript IS resolvable (predicate ii
   # holds via _resolve_subagent_transcript, not the parent): a real continuation resolves its own
   # transcript, so REAL_AGENT=1 and the row is recorded (synthesized from the OWN transcript).
@@ -230,20 +230,17 @@ run_hook() {
   run_hook
   assert_status "${status}" 0
 
-  # Recorded (legitimately synthesized from the OWN transcript), NOT phantom-dropped.
   assert_absent "skip: phantom subagent-stop" "${output}"
   assert_contains "synthesize:" "${output}"
   assert_absent "LOUD-FAIL" "${output}"
 }
 
-@test "leaf subagent completion (agent_type + inline [COMPLETION]) stays hook-input, parse_tier=1 — unchanged by the fix" {
+@test "leaf subagent completion (agent_type + inline [COMPLETION]) stays hook-input, parse_tier=1" {
   write_leaf_payload
 
   run_hook
   assert_status "${status}" 0
 
-  # The leaf happy-path parses the inline [COMPLETION] as tier 1 and is never touched by the
-  # workflow-root suppression.
   assert_contains "parse_tier=1" "${output}"
   assert_absent "skip: phantom subagent-stop" "${output}"
   assert_absent "synthesize:" "${output}"
