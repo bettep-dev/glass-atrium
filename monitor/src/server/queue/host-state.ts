@@ -1,7 +1,7 @@
 // Host session state: what `claude agents --json` says of a profile's sessions, and what that proves about one waiting agent
 // or one held call.
 // The command and its arguments are fixed and the config dir comes from the session registry → no report value reaches a process.
-// The host answers per session, not per agent; anything it cannot settle stays "unconfirmed", never "over".
+// The host answers per session, not per agent → each of the two verdicts states what a listing proves for it (getWaitVerdict, getHeldWaitVerdict).
 
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import type { Readable } from "node:stream";
@@ -83,6 +83,9 @@ export type HostListing = ReadListing | { readonly verdict: "unreadable" };
 /** One listing per profile, keyed by its config dir; null = the default profile. */
 export type HostListings = ReadonlyMap<string | null, HostListing>;
 
+type ListingsWork = (listings: HostListings) => Promise<void>;
+type ListingListener = (configDir: string | null, listing: HostListing) => void;
+
 /** What the monitor holds of one waiting agent, from its report or from its stored item. */
 export interface PromptWait {
   readonly sessionId: string;
@@ -108,8 +111,8 @@ export interface HeldWait {
 }
 
 /**
- * - waiting: the host lists the session at a prompt · over: it lists the session past the prompt
- * - unconfirmed: the listing cannot say → an item stays and reads "not confirmed", a report is never dropped
+ * - waiting: the host lists the session at a prompt · over: the listing ends the wait, by the rule of the verdict asked
+ * - unconfirmed: the listing ends nothing → an item stays and reads "not confirmed", a report is never dropped, a call is not closed by it
  */
 export type WaitVerdict = "waiting" | "over" | "unconfirmed";
 
@@ -121,7 +124,7 @@ interface ListingOptions {
   readonly signal?: AbortSignal;
 }
 
-/** Reads the profiles' listings beside a sweep pass, never inside it: a hanging `claude` holds up no resume or withdrawal. */
+/** Reads the profiles' listings beside its caller, a sweep pass or a look at new held calls: a hanging `claude` holds up neither. */
 export class HostStateProvider {
   private readonly abort = new AbortController();
   private running: Promise<void> | null = null;
@@ -133,14 +136,15 @@ export class HostStateProvider {
   ) {}
 
   /**
-   * Starts one read of each named profile and returns at once.
-   * @param onRead - the work on the result; the next read starts only after it ends
-   * @returns false when a read still runs or the provider is stopped → the caller's next pass tries again
+   * Starts one read of each named profile, in the order given, and returns at once.
+   * @param onRead - the work on all the listings; the next read starts only after it ends
+   * @param onListing - told of each listing as soon as it is read → a later profile that hangs keeps none back
+   * @returns false when a read still runs or the provider is stopped → the caller tries again later
    */
-  start(configDirs: Iterable<string | null>, onRead: (listings: HostListings) => Promise<void>): boolean {
+  start(configDirs: Iterable<string | null>, onRead: ListingsWork, onListing?: ListingListener): boolean {
     if (this.running !== null || this.abort.signal.aborted) return false;
-    this.running = this.read(new Set(configDirs), onRead)
-      .catch((error: unknown) => logger.error({ err: error }, "queue host state work failed — the next sweep reads again"))
+    this.running = this.read(new Set(configDirs), onRead, onListing)
+      .catch((error: unknown) => logger.error({ err: error }, "queue host state work failed — a later sweep pass or look reads again"))
       .finally(() => {
         this.running = null;
       });
@@ -154,11 +158,13 @@ export class HostStateProvider {
   }
 
   // one after another: each call starts a whole CLI process
-  private async read(configDirs: ReadonlySet<string | null>, onRead: (listings: HostListings) => Promise<void>): Promise<void> {
+  private async read(configDirs: ReadonlySet<string | null>, onRead: ListingsWork, onListing?: ListingListener): Promise<void> {
     const listings = new Map<string | null, HostListing>();
     for (const configDir of configDirs) {
-      listings.set(configDir, await readHostListing(this.executablePath, configDir, { timeoutMs: this.timeoutMs, signal: this.abort.signal }));
+      const listing = await readHostListing(this.executablePath, configDir, { timeoutMs: this.timeoutMs, signal: this.abort.signal });
       if (this.abort.signal.aborted) return;
+      onListing?.(configDir, listing);
+      listings.set(configDir, listing);
     }
     await onRead(listings);
   }

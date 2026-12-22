@@ -71,7 +71,7 @@ before(async () => {
   tlsDir = tls.dir;
   const getHosts = () => new Set([HOST]);
   const getPageOrigins = () => new Set([ORIGIN]);
-  const queue = { port: 16145, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH };
+  const queue = { port: 16145, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH, claudePath: null };
   remote = await buildRemoteApp({
     tls,
     listener: { kind: "remote", getHosts, getPageOrigins },

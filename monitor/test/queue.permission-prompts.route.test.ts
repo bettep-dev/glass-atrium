@@ -44,7 +44,7 @@ before(async () => {
   const loggerInstance: FastifyBaseLogger = pino({ level: "trace" }, sink);
   app = Fastify({ loggerInstance });
   registerAuditLogHook(app);
-  await registerQueueRoutes(app, { port: PORT, homeDir: homedir(), cliPath: "/opt/atrium-test/atrium-queue.sh", imageDir: "/opt/atrium-test/images", scannerPath: REPO_SECRET_SCANNER_PATH });
+  await registerQueueRoutes(app, { port: PORT, homeDir: homedir(), cliPath: "/opt/atrium-test/atrium-queue.sh", imageDir: "/opt/atrium-test/images", scannerPath: REPO_SECRET_SCANNER_PATH, claudePath: null });
   await app.ready();
 });
 

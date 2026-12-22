@@ -58,7 +58,7 @@ before(async () => {
   assert.ok(startTime !== null, "start time unreadable");
   livePid = { pid: child.pid, startTime };
   app = Fastify({ logger: false });
-  await registerQueueRoutes(app, { port: PORT, cliPath: "/opt/atrium-test/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), ...TARGET_DEPS });
+  await registerQueueRoutes(app, { port: PORT, cliPath: "/opt/atrium-test/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), claudePath: null, ...TARGET_DEPS });
   await app.ready();
 });
 
@@ -534,6 +534,20 @@ describe("a held call", () => {
     await runPass([sessionId], { rows: [idle(sessionId)] });
 
     assert.equal(heldCalls.ask(held.id, held.nonce), true);
+  });
+
+  test("whose session was reported ended is still confirmed by a listing and closed by a later one at work", async () => {
+    const sessionId = await seedSession();
+    const held = hold(sessionId, SUBAGENT.id);
+    await post("/api/queue/sessions/deregister", { sessionId, pid: livePid.pid });
+    const session = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId }, select: { state: true } });
+
+    await runPass([sessionId], { rows: [waiting(sessionId)] });
+    const isSeen = heldCalls.findWaits().some((wait) => wait.id === held.id && wait.seenMs !== null);
+    await runPass([sessionId], { rows: [busy(sessionId, "interactive")] });
+
+    assert.deepEqual([session.state, isSeen, heldCalls.ask(held.id, held.nonce)], ["exited", true, false]);
+    assert.deepEqual(heldCalls.findCloseCounts({ sessionId, agentId: SUBAGENT.id }), { listing: 1 });
   });
 
   describe("of the main agent, once seen at a prompt, is not closed by", () => {

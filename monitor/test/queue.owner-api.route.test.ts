@@ -4,7 +4,7 @@
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -64,7 +64,7 @@ after(async () => {
 async function buildApp(isAudited = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger: false });
   askForNoOwnerSession(instance);
-  await registerQueueRoutes(instance, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
+  await registerQueueRoutes(instance, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH, claudePath: null });
   if (isAudited) registerAuditLogHook(instance);
   await instance.ready();
   return instance;
@@ -1177,6 +1177,18 @@ describe("list and item detail", () => {
       if (saved === undefined) delete process.env.GA_ROOT;
       else process.env.GA_ROOT = saved;
     }
+  });
+
+  test("the held calls are checked against the claude the monitor's own PATH names", (t) => {
+    const saved = process.env.PATH;
+    t.after(() => { process.env.PATH = saved; });
+    const binDir = path.join(fixtureRoot, "bin");
+    mkdirSync(binDir);
+    writeFileSync(path.join(binDir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+
+    process.env.PATH = binDir;
+
+    assert.equal(resolveQueueRouteOptions().claudePath, path.join(binDir, "claude"));
   });
 
   test("an item of a marked session carries the marker with the bg id of the spawn that set it", async () => {

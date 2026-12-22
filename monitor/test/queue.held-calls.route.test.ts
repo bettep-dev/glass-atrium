@@ -107,7 +107,7 @@ async function createClaude(body: string): Promise<string> {
 const buildRows = (sessionIds: string[], status: string): object[] =>
   sessionIds.map((sessionId) => ({ sessionId, kind: "interactive", status, ...(status === "waiting" ? { waitingFor: "permission prompt" } : {}) }));
 
-async function createApp(overrides: Partial<QueueRouteOptions>): Promise<FastifyInstance> {
+async function createApp({ claudePath = null, ...overrides }: Partial<QueueRouteOptions>): Promise<FastifyInstance> {
   const sink = new Writable({
     write(chunk, _encoding, done) {
       logged += String(chunk);
@@ -123,6 +123,7 @@ async function createApp(overrides: Partial<QueueRouteOptions>): Promise<Fastify
     cliPath: "/opt/atrium-test/atrium-queue.sh",
     imageDir: path.join(tmpRoot, "images"),
     scannerPath: REPO_SECRET_SCANNER_PATH,
+    claudePath,
     getAnswerSettings: () => getAnswerSettingsFrom(settings[level]),
     ...overrides,
   });
@@ -131,14 +132,15 @@ async function createApp(overrides: Partial<QueueRouteOptions>): Promise<Fastify
   return instance;
 }
 
-async function seedSession(state: QueueSessionState = "live"): Promise<string> {
+async function seedSession(state: QueueSessionState = "live", configDir: string | null = null): Promise<string> {
   const sessionId = randomUUID();
   trackedSessionIds.push(sessionId);
   await getPrisma().queueSession.create({
     data: {
       sessionId,
       pid: 712_345,
-      isConfigDirSet: false,
+      isConfigDirSet: configDir !== null,
+      configDir,
       profileLabel: "default",
       cwd: "/srv/shop",
       processStartTime: "Mon Nov  9 08:01:12 2026",
@@ -479,6 +481,25 @@ describe("the look at the host's listing after an open", () => {
     await delay(HELD_CALL_LIMIT.CONFIRM_MS + 500);
 
     assert.deepEqual(await ask(held), HELD);
+  });
+
+  test("a call shown at a prompt keeps its hold though the next profile's listing of the same look hangs", async (t) => {
+    const [shown, silent] = [await seedSession("live", "/Users/dev/.claude-shown"), await seedSession("live", "/Users/dev/.claude-silent")];
+    const askedPath = path.join(tmpRoot, "shown-asked-once");
+    const [busy, waiting] = ["busy", "waiting"].map((status) => JSON.stringify(buildRows([shown], status)));
+    // at a prompt only from the second look on, the first that reads both profiles
+    const body = `case "$CLAUDE_CONFIG_DIR" in *-silent) sleep 30 ;; esac\nif [ -e '${askedPath}' ]; then echo '${waiting}'; else touch '${askedPath}'; echo '${busy}'; fi`;
+    const instance = await createApp({ claudePath: await createClaude(body) });
+    t.after(() => instance.close());
+    const held = await openCall(buildEvent(shown, { agentId: SUBAGENT.id }), instance);
+    const sinceMs = performance.now();
+    const unseen = await openCall(buildEvent(silent, { agentId: SUBAGENT.id }), instance);
+
+    // opened last, so the first call's three seconds are over as well
+    await getHeldMs(unseen.id, sinceMs);
+
+    assert.deepEqual(await ask(held), HELD);
+    assert.deepEqual(heldCalls.findCloseCounts({ sessionId: silent, agentId: SUBAGENT.id }), { unconfirmed: 1 });
   });
 
   test("a call that arrives while a listing runs is judged by the next one alone, and no two run at once", async (t) => {

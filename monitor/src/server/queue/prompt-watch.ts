@@ -1,6 +1,6 @@
 // Permission prompts beside the sweep: which reports become items, which open items stay, and which waits are over.
 // Judged only after the host's listing is read, on each report as the store holds it then → an end event during the read wins.
-// The held calls are judged from the same reads by a stricter rule of their own; closing one releases nothing.
+// The held calls are judged by a stricter rule of their own, each as soon as its profile's listing is read; closing one releases nothing.
 
 import type { Prisma, QueueItem } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
@@ -50,16 +50,17 @@ interface PromptReading {
 }
 
 /**
- * Starts one host read of the profiles whose sessions have a prompt to judge, and returns without waiting for it.
+ * Starts one host read of the profiles whose sessions have a prompt or a held call to judge, and returns without waiting for it.
  * Nothing to judge → no call; a read still running → this pass starts none and the next one tries again.
  */
 export async function startPromptCheck(check: PromptCheck): Promise<void> {
   const [sessions, heldSessions] = await Promise.all([findWatchedSessions(check), findHeldSessions(heldCalls.findWaits(), check.scopeWhere)]);
   if (sessions.length + heldSessions.length === 0) return;
-  check.hostState.start([...sessions, ...heldSessions].map((session) => session.configDir), (listings) => {
-    putHeldVerdicts(heldSessions, listings);
-    return putVerdicts(check, sessions, listings);
-  });
+  check.hostState.start(
+    [...sessions, ...heldSessions].map((session) => session.configDir),
+    (listings) => putVerdicts(check, sessions, listings),
+    (configDir, listing) => putHeldVerdicts(heldSessions, configDir, listing),
+  );
 }
 
 /**
@@ -142,7 +143,10 @@ async function findWatchedSessions({ now, scopeWhere, isStart }: PromptCheck): P
   return rows.map(toWatchedSession);
 }
 
-/** In any state: a reported end may be forged, and it must not keep a hold from being looked at. */
+/**
+ * In any state: a reported end may be forged, and it must not keep a hold from being looked at.
+ * In the calls' order, the oldest first → within one look, a newer call's hanging profile keeps no older call waiting.
+ */
 async function findHeldSessions(waits: readonly HeldWait[], scopeWhere: PromptCheck["scopeWhere"] = {}): Promise<WatchedSession[]> {
   if (waits.length === 0) return [];
   const rows = await getPrisma().queueSession.findMany({
@@ -150,7 +154,8 @@ async function findHeldSessions(waits: readonly HeldWait[], scopeWhere: PromptCh
     select: WATCHED_COLUMNS,
     take: HELD_CALL_LIMIT.MACHINE.CALLS,
   });
-  return rows.map(toWatchedSession);
+  const sessions = new Map(rows.map((row) => [row.sessionId, toWatchedSession(row)]));
+  return waits.flatMap((wait) => sessions.get(wait.sessionId) ?? []);
 }
 
 function toWatchedSession(row: Prisma.QueueSessionGetPayload<{ select: typeof WATCHED_COLUMNS }>): WatchedSession {
@@ -161,18 +166,22 @@ function toWatchedSession(row: Prisma.QueueSessionGetPayload<{ select: typeof WA
 async function startHeldCheck(hostState: HostStateProvider, waits: readonly HeldWait[]): Promise<void> {
   try {
     const sessions = await findHeldSessions(waits);
-    hostState.start(sessions.map((session) => session.configDir), async (listings) => putHeldVerdicts(sessions, listings));
+    hostState.start(
+      sessions.map((session) => session.configDir),
+      async () => undefined,
+      (configDir, listing) => putHeldVerdicts(sessions, configDir, listing),
+    );
   } catch (error) {
     logger.warn({ err: error }, "held calls not looked at — their sessions could not be read");
   }
 }
 
-/** Judges each call as the store holds it now; one that opened during the read is too new for these listings. */
-function putHeldVerdicts(sessions: readonly WatchedSession[], byProfile: HostListings): void {
-  const listings = new Map(sessions.map(({ sessionId, configDir }) => [sessionId, byProfile.get(configDir)]));
+/** Judges each call of the profile's sessions as the store holds it now; one that opened during the read is too new for this listing. */
+function putHeldVerdicts(sessions: readonly WatchedSession[], configDir: string | null, listing: HostListing): void {
+  if (listing.verdict !== "read") return;
+  const sessionIds = new Set(sessions.filter((session) => session.configDir === configDir).map((session) => session.sessionId));
   for (const wait of heldCalls.findWaits()) {
-    const listing = listings.get(wait.sessionId);
-    if (listing?.verdict !== "read") continue;
+    if (!sessionIds.has(wait.sessionId)) continue;
     const verdict = getHeldWaitVerdict(listing, wait);
     if (verdict === "waiting") heldCalls.setSeen(wait.id, listing.startedMs);
     if (verdict === "over") heldCalls.close(wait.id, "listing");

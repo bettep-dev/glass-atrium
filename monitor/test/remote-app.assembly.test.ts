@@ -61,6 +61,7 @@ before(async () => {
       cliPath: "/opt/atrium-test/scripts/atrium-queue.sh",
       imageDir: path.join(fixtureRoot, "images"),
       scannerPath: REPO_SECRET_SCANNER_PATH,
+      claudePath: null,
     },
   });
   await app.ready();

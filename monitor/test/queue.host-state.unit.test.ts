@@ -237,7 +237,7 @@ describe("the read beside the sweep", () => {
     const reader = new HostStateProvider(writeClaude(HANG), 60_000);
     let resultCount = 0;
     const onRead = async () => { resultCount += 1; };
-    reader.start([null], onRead);
+    reader.start([null], onRead, () => { resultCount += 1; });
     const startedAt = performance.now();
     await reader.stop();
     assert.ok(performance.now() - startedAt < 10_000, "stop waited for the time limit");

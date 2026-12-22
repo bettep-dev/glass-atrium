@@ -68,8 +68,8 @@ export interface QueueRouteOptions {
   imageDir: string;
   /** The install's secret scanner the relay and post routes run, fixed here so no request can name another. */
   scannerPath: string;
-  /** The `claude` whose session listing the held calls are checked against, fixed here; absent or null → no listing is ever read. */
-  claudePath?: string | null;
+  /** The `claude` whose session listing the held calls are checked against, fixed here; null → no listing is ever read. */
+  claudePath: string | null;
   /** For a suite alone, which reads its own source; absent → getAnswerSettings, by its fixed path. */
   getAnswerSettings?: () => Promise<AnswerSettings>;
 }
@@ -317,7 +317,7 @@ function getPromptReply(request: FastifyRequest, sessionId: string, reportId: st
 // Its own encapsulated plugin → the raw-bytes parser and the no-store mark reach these three alone
 async function heldCallPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
   const readSettings = options.getAnswerSettings ?? getAnswerSettings;
-  const watcher = new HeldCallWatchService(options.claudePath ?? null);
+  const watcher = new HeldCallWatchService(options.claudePath);
   app.addHook("onClose", () => watcher.stop());
   app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
   app.addHook("onSend", setNoStoreHeader);

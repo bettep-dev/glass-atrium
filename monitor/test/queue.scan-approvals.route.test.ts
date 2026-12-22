@@ -57,7 +57,7 @@ before(async () => {
   app = Fastify({ loggerInstance });
   askForNoOwnerSession(app);
   registerAuditLogHook(app);
-  const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh" };
+  const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", claudePath: null };
   await registerQueueRoutes(app, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
   await app.ready();
 });
