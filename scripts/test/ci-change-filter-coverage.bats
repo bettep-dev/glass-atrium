@@ -34,8 +34,6 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # runs every stack as it is, and a claim by one leg would skip the others.
 # The autoagent/*.py bash rows are the modules test/ doctor suites load or copy into a sandbox.
 # The shellcheck install composite is the test-bash job's own install step.
-# The migration bash row stands for every migration, which check-migration-contract.bats reads
-# as its tree check's input.
 # The labels.tsv bash row stands for the reviewer catch-rate corpus data, which
 # autoagent/test/reviewer-catch-rate.bats reads as its input: `autoagent/**` sits in the python
 # filter, so only a corpus-dir glob reaches it.
@@ -49,7 +47,6 @@ bash .github/actions/install-pinned-shellcheck/action.yml
 bash .github/actions/install-playwright-chromium/action.yml
 bash .github/actions/retry-apt-install/action.yml
 bash .github/actions/setup-postgres-peer-auth/action.yml
-bash monitor/prisma/migrations/20261203000000_add_queue_image_uploader/migration.sql
 bash rules/glass-atrium/core-security.md
 bash skills/glass-atrium-ops-token-audit/thresholds.yaml
 bash LICENSES-THIRD-PARTY.md
@@ -152,8 +149,10 @@ monitor .github/actions/retry-apt-install/action.yml
 monitor .github/actions/setup-postgres-peer-auth/action.yml'
 
 # `<leg> <folder>` rows — folders that leg's suites read whole (the test/ doctor suites copy the
-# daemon parts; Python suites replay every migration), so a new file there needs no new row.
+# daemon parts, check-migration-contract.bats checks the migration tree, Python suites replay every
+# migration), so a new file there needs no new row.
 LEG_FOLDERS='bash autoagent/daemon_cycle_parts
+bash monitor/prisma/migrations
 python monitor/prisma/migrations'
 
 LEGS=(bash python monitor)
