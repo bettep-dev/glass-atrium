@@ -19,11 +19,12 @@ decision beside the spawn's tool-use counter and the others follow it; a type is
 sidecar or a decision only when the registry lists it. A spawn whose type is not known at start
 keeps its envelope name, and the injector slot records one UNRESOLVED line for it.
 
-The same sidecar says whether a spawn is a named teammate (is_teammate): its taskKind.
+The same sidecar says whether a spawn is a named teammate: its taskKind. is_teammate asks by the
+spawn's ids, get_teammate_sidecar by a sidecar path the caller already knows.
 
 Stdlib only. Started as `python3 -I -S spawn_type.py [--bind] [--log] -- TYPE ID SESSION TRANSCRIPT`,
 or with `--envelope` in place of the four values to read them from a hook envelope on stdin; loaded
-by file path from the recorder and the rule-part core.
+as a module by the recorder, the rule-part core and cut_teammates.py.
 """
 
 import collections
@@ -183,6 +184,17 @@ def find_sidecar_type(transcript_path, session_id, agent_id):
     return "", own, reason
 
 
+def _is_teammate_meta(meta):
+    return meta.get("taskKind") == TEAMMATE_TASK_KIND
+
+
+def get_teammate_sidecar(path):
+    """The JSON object of the sidecar at `path` when it is a named teammate's, else None; an
+    unreadable, oversized or undecodable sidecar is None too."""
+    meta, _reason = _read_sidecar_meta(path)
+    return meta if meta is not None and _is_teammate_meta(meta) else None
+
+
 def is_teammate(transcript_path, session_id, agent_id):
     """True when the spawn's sidecar, the first one that reads as a JSON object, names the teammate
     task kind: a named teammate, which goes idle at the end of a turn and can be woken by a message.
@@ -192,7 +204,7 @@ def is_teammate(transcript_path, session_id, agent_id):
     for path in _get_sidecar_paths(transcript_path, session_id, agent_id):
         meta, _reason = _read_sidecar_meta(path)
         if meta is not None:
-            return meta.get("taskKind") == TEAMMATE_TASK_KIND
+            return _is_teammate_meta(meta)
     return False
 
 

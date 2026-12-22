@@ -1,25 +1,12 @@
 #!/usr/bin/env bats
-# completion-signals-workflow-notice-counts.bats — the completion-signal rules say where a lost
-# workflow agent shows.
+# completion-signals-workflow-notice-counts.bats — a workflow run that lost agents still reads
+# `completed`, so the rule line naming the notice's two counts is what shows the loss; for a lost
+# review or security stage it points to **Missing gate verdict** instead of restating that rule.
 #
-# WHY: a workflow run that lost agents still ends as `completed`. Its notice carries a count of
-# failed agents and a count of agents with an empty result, and no rule named them, so a loss was
-# seen only when the script itself reported it. The rule that stops a gated stage on a missing
-# review or security verdict (**Missing gate verdict**) did not say where to see the loss either.
-#
-# WHAT IS PINNED: one rule line under `#### Completion signals` in the orchestrator skill, by its
-# distinctive tokens only, so wording around them can change:
-#   * it names the workflow notice and both counts;
-#   * it names the run's journal as the place to find the lost agent;
-#   * for a review or security stage it POINTS to **Missing gate verdict** in the role file and
-#     does not restate that rule, and the pointer's target exists.
-#
-# SCOPE: document content only. No hook is invoked and nothing is executed: no hook reads these
-# counts. The field names a notice gives the two counts are not pinned, because the repository
-# does not name them.
+# Not pinned: the field names a notice gives the two counts, which the repository does not name.
 #
 # Run via: bats hooks/test/completion-signals-workflow-notice-counts.bats
-# Requires: bats, awk, grep. No monitor/DB touched.
+# Requires: bats, awk, grep.
 
 REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 SKILL="${REPO_ROOT}/skills/glass-atrium-ops-orchestrator.md"
@@ -58,11 +45,36 @@ print_notice_lines() {
   print_completion_signals_section | grep -F -- "${NOTICE_TOKEN}"
 }
 
+# Fails unless the workflow-notice line holds every given token.
+assert_notice_line_names() {
+  local token
+  run print_notice_lines
+  [[ "${status}" -eq 0 ]] || {
+    printf 'reading the %s line ended with status %s:\n%s\n' "${NOTICE_TOKEN}" "${status}" "${output}" >&2
+    return 1
+  }
+  for token in "$@"; do
+    [[ "${output}" == *"${token}"* ]] || {
+      printf 'the %s line does not name %s:\n%s\n' "${NOTICE_TOKEN}" "${token}" "${output}" >&2
+      return 1
+    }
+  done
+}
+
 @test "the completion-signal section exists and is not empty" {
   run print_completion_signals_section
-  [[ "${status}" -eq 0 ]]
-  [[ "${lines[0]}" == "${SECTION_HEADING}" ]]
-  [[ "${#lines[@]}" -gt 1 ]]
+  [[ "${status}" -eq 0 ]] || {
+    printf 'reading the section ended with status %s:\n%s\n' "${status}" "${output}" >&2
+    return 1
+  }
+  [[ "${lines[0]}" == "${SECTION_HEADING}" ]] || {
+    printf 'the section does not open with %s:\n%s\n' "${SECTION_HEADING}" "${output}" >&2
+    return 1
+  }
+  [[ "${#lines[@]}" -gt 1 ]] || {
+    printf 'nothing stands under %s\n' "${SECTION_HEADING}" >&2
+    return 1
+  }
 }
 
 @test "one line of the section names the workflow notice" {
@@ -78,24 +90,15 @@ print_notice_lines() {
 }
 
 @test "that line names the failed-agent count and the empty-result count" {
-  run print_notice_lines
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"failed-agent"* ]]
-  [[ "${output}" == *"empty-result"* ]]
-  [[ "${output}" == *"count"* ]]
+  assert_notice_line_names 'failed-agent' 'empty-result' 'count'
 }
 
 @test "that line names the run's journal as the place to find the lost agent" {
-  run print_notice_lines
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"${JOURNAL_TOKEN}"* ]]
+  assert_notice_line_names "${JOURNAL_TOKEN}"
 }
 
 @test "that line points to the missing-verdict rule in the role file" {
-  run print_notice_lines
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == *"${POINTER_FILE}"* ]]
-  [[ "${output}" == *"${POINTER_RULE}"* ]]
+  assert_notice_line_names "${POINTER_FILE}" "${POINTER_RULE}"
 }
 
 @test "the section points to the missing-verdict rule and does not restate it" {
@@ -110,9 +113,9 @@ print_notice_lines() {
 
 @test "the pointer's target exists in the role file" {
   run grep -c -- "^${POINTER_RULE//\*/\\*}: " "${ROLE}"
-  [[ "${status}" -eq 0 ]]
-  [[ "${output}" == "1" ]] || {
-    printf 'expected one %s rule in %s, found %s\n' "${POINTER_RULE}" "${ROLE}" "${output}" >&2
+  [[ "${status}" -eq 0 && "${output}" == "1" ]] || {
+    printf 'expected one %s rule in %s, found %s (status %s)\n' \
+      "${POINTER_RULE}" "${ROLE}" "${output}" "${status}" >&2
     return 1
   }
 }

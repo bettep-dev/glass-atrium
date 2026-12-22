@@ -586,9 +586,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   cut. In-process teammates end with the session process and no notice is sent
   for them, so on a resume start the session context names this session's
   teammates whose transcript ends on an open tool call (at most eight, newest
-  first, each as one bounded token, with a count of the rest) and says to
-  check, message or respawn each. A fresh start prints nothing. A name stays
-  listed when a successor already runs, which a transcript cannot show
+  first, each as one bounded token, with a count of the rest). Before a
+  teammate is messaged or respawned, it says to look for a successor under
+  another name, an earlier completion block and work left behind, none of
+  which the hook can tell. A fresh start prints nothing
   (`hooks/inject-session-context.sh`, `hooks/lib/cut_teammates.py`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
