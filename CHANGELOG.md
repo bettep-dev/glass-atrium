@@ -530,6 +530,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its last activity is the later of its last tool call and its last start or
   resume. It used to be the last tool call alone, so a resumed agent was
   listed until its next tool call.
+- The subagent budget hook stays silent when a file of its counter store cannot
+  be written. The shell's own error, with the store's path, used to reach the
+  hook's stderr.
 - `wiki-metrics.sh` reports "no data" when its trace directory exists and
   holds no log in the window. It used to exit 1 with no output. Its "no trace
   logs" line now names the directory it read.
