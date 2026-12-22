@@ -14,6 +14,7 @@
 #   · an install with neither digest tool the hook probes, where no canary is ever delivered.
 # An A/A that is closed without a pass or failed is counted under the same term: the A/A leg reads
 # the state the newest cycle report records (`aa_state`) and says it in one row.
+# So is a run of cycle reports without a keyed pattern, counted from the newest report back.
 # Every leg is read-only: the ledger read is one SELECT, and nothing is written.
 #
 # NO DATABASE IS CONTACTED. psql resolves to a recording stub first on PATH that answers per query
