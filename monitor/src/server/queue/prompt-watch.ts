@@ -9,10 +9,10 @@ import { logger } from "../logger.js";
 import { type HostListing, type HostListings, type HostStateProvider, getWaitVerdict, isAtPrompt } from "./host-state.js";
 import { type PromptItemReport, putPromptItem, withdrawPromptItems } from "./items.js";
 import { storedCallsSchema } from "./owner-views.js";
-import { permissionPrompts } from "./permission-prompts.js";
+import { getNewestAt, permissionPrompts } from "./permission-prompts.js";
 
 /** How long a prompt stands before the owner is told → one answered sooner at the terminal leaves no item. */
-export const PROMPT_RAISE_MS = 30_000;
+const PROMPT_RAISE_MS = 30_000;
 // ponytail: 200 sessions or open items per pass, unordered → order by the last confirmed time if one machine ever holds more
 const READ_LIMIT = 200;
 const OPEN_PROMPT = { promptReportId: { not: null }, status: "open" } satisfies Prisma.QueueItemWhereInput;
@@ -181,8 +181,4 @@ async function raiseUnreported({ listings, items }: PromptReading): Promise<void
 
 function isDue(report: PromptItemReport, now: Date): boolean {
   return now.getTime() - getNewestAt(report).getTime() >= PROMPT_RAISE_MS;
-}
-
-function getNewestAt(report: PromptItemReport): Date {
-  return report.calls.at(-1)?.reportedAt ?? report.openedAt;
 }

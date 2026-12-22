@@ -175,14 +175,18 @@ export class PermissionPromptRepository {
   private deleteExpired(): void {
     const oldestKept = this.now().getTime() - PROMPT_LIMIT.KEPT_MS;
     for (const [id, report] of this.reports) {
-      const newestAt = report.calls.at(-1)?.reportedAt ?? report.openedAt;
-      if (newestAt.getTime() <= oldestKept) this.reports.delete(id);
+      if (getNewestAt(report).getTime() <= oldestKept) this.reports.delete(id);
     }
   }
 }
 
 /** The monitor process's one store → the routes and the sweep share it. */
 export const permissionPrompts = new PermissionPromptRepository();
+
+/** When the agent last asked: its newest call, or the notice itself where no call was reported. */
+export function getNewestAt(report: { readonly calls: ReadonlyArray<Pick<PromptCall, "reportedAt">>; readonly openedAt: Date }): Date {
+  return report.calls.at(-1)?.reportedAt ?? report.openedAt;
+}
 
 function assertIdentity(input: PromptNotice & Pick<PromptReportInput, "agent">): void {
   const ids = [input.sessionId, input.promptId, ...(input.agent === null ? [] : [input.agent.id])];
