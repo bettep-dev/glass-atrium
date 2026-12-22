@@ -510,8 +510,9 @@ async function handleDaemonPayload(
 
 /**
  * Failure carriers measured across the stored corpus: every top-level array whose elements
- * carry a non-empty `error` (autoagent `patches[]` · wiki `compilations[]`), plus the
- * `doctor` block, which is the only carrier on a cycle where no single item failed.
+ * carry a non-empty `error` (autoagent `patches[]` · `compilations[]`, in older stored wiki
+ * reports only), plus the `doctor` block, which is the only carrier on a cycle where no
+ * single item failed.
  * Nested string-array carriers stay out — wiki `dedup_proposals.errors` holds a routine
  * cost-guard drain notice on nearly every run, which would read every run as failing.
  * Exported for the derivation fixtures in the daemon-payload route test.

@@ -96,7 +96,7 @@ export interface HealthHookChainResponse {
 }
 
 // One distinct failure reason within a single run. Counted rather than listed: a daemon
-// outage repeats the same reason across every patch or compilation of the cycle.
+// outage repeats the same reason across every patch of the cycle.
 export interface DaemonRunErrorSignature {
   message: string;
   count: number;
@@ -119,7 +119,7 @@ export interface DaemonPayloadEntry {
   run_date: string;
   daemon_name: string;
   // payload JSONB — schema varies by daemon (autoagent: patches/cost_guard/...,
-  // wiki: compilations/deadlink_*/...). Passed through verbatim for FE drill-down.
+  // wiki: true_backlog/dedup_proposals/deadlink_*/...). Passed through verbatim for FE drill-down.
   payload: unknown;
   payload_size_bytes: number;
   summary: DaemonRunSummary;
