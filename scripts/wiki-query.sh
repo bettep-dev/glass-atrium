@@ -122,6 +122,8 @@ export WIKI_QUERY_TYPE="${FILTER_TYPE}"
 export WIKI_QUERY_TOPK="${TOP_K}"
 
 python3 - <<'PYEOF'
+from __future__ import annotations
+
 import os
 import re
 import sqlite3
