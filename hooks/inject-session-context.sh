@@ -222,7 +222,7 @@ readonly CUT_TEAMMATES_LIB="${BASH_SOURCE[0]%/*}/lib/cut_teammates.py"
 readonly CUT_TEAMMATES_NAMES_RE='^[A-Za-z0-9._@-]+(, [A-Za-z0-9._@-]+)*$'
 readonly CUT_TEAMMATES_HEAD='[CUT TEAMMATES] '
 # Model-facing wording; the %s are a count, the checked names and the count of names left out.
-readonly CUT_TEAMMATES_FULL="${CUT_TEAMMATES_HEAD}%s teammate transcript(s) of this session end on an open tool call — a teammate ends with the session process and sends no notice: %s%s. Check each one (Completion signals, signal ii), then message or respawn it; for one that left no completion block: GLASS_ATRIUM_GLOBAL_RULES.md → Turn Budget & Graceful Exit → Truncation recovery. A name stays listed when a successor already runs: this hook cannot tell."
+readonly CUT_TEAMMATES_FULL="${CUT_TEAMMATES_HEAD}%s teammate transcript(s) of this session end on an open tool call — teammates end with the session, without notice: %s%s. Before you message or respawn one, look for a successor under another name, a completion block earlier in its transcript, and work left in its worktree or progress file: this hook cannot tell. No block: GLASS_ATRIUM_GLOBAL_RULES.md → Turn Budget & Graceful Exit → Truncation recovery."
 readonly CUT_TEAMMATES_SHORT="${CUT_TEAMMATES_HEAD}%s teammate transcript(s) of this session end on an open tool call; names omitted to fit the hook cap — find them in this session's subagents directory (Completion signals, signal ii), then message or respawn each."
 
 # The [CUT TEAMMATES] line; nothing on a start that is no resume, with no cut teammate, or on any failure.
