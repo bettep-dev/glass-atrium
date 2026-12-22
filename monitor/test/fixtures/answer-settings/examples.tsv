@@ -57,6 +57,7 @@ host-check-switch-missing	own	off	-	0	off
 host-check-day-impossible	own	off	-	0	off
 host-check-leap-day-in-common-year	own	off	-	0	off
 host-check-month-impossible	own	off	-	0	off
+host-check-year-out-of-range	own	off	-	0	off
 host-check-date-with-time	own	off	-	0	off
 host-check-files-malformed	own	off	-	0	off
 host-check-switch-malformed	own	off	-	0	off
