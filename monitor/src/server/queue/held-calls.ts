@@ -10,6 +10,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
 import { QueueRequestError } from "./errors.js";
+import { getNameRepeat } from "./repeated-names.js";
 import { permissionRequestEventSchema } from "./schemas.js";
 
 /**
@@ -26,6 +27,8 @@ export const HELD_CALL_LIMIT = {
 
 const NONCE_BYTES = 32;
 
+export type HeldCallAnswer = "deny" | "allow";
+
 export interface HeldCall {
   readonly id: string;
   /** Inside an agent this is the parent session's id. */
@@ -37,6 +40,11 @@ export interface HeldCall {
   /** As received → the only source of every view of the call. */
   readonly bytes: Uint8Array<ArrayBuffer>;
   readonly openedAt: Date;
+  /**
+   * The answers the call's own text leaves possible, the one place every route asks. A route may narrow them, never widen them.
+   * A name given twice inside the tool input → the deny alone, as the value shown may not be the value that runs.
+   */
+  readonly answers: readonly HeldCallAnswer[];
 }
 
 /** For the hook alone: `nonce` is the call's one-time value, handed out here once and never readable again. */
@@ -68,21 +76,22 @@ export class HeldCallRepository {
    * Holds one call, its session and agent read from the bytes themselves.
    * The agent's older call closes even when the new one is past a cap → an owner's answer never meets a call the agent has left.
    * @param digest - the hook's own, by the digest rule
-   * @throws QueueRequestError — 400 `held_call_digest_mismatch` or `held_call_malformed`, both leaving every call held ·
-   * 422 `held_call_size` · 429 `held_call_cap`; none carries call text
+   * @throws QueueRequestError — 400 `held_call_digest_mismatch` or `held_call_malformed` · 422 `held_call_repeated_name`; these three
+   * leave every call held, as nothing certain says whose call this is · 422 `held_call_size` · 429 `held_call_cap`; none carries call text
    */
   open(bytes: Uint8Array, digest: string): OpenedCall {
     if (getHash(bytes).toString("hex") !== digest) {
       throw new QueueRequestError(400, "held_call_digest_mismatch", "the received call does not hash to the digest sent with it");
     }
     const agent = getAgentOrThrow(bytes);
+    const answers = getAnswersOrThrow(bytes);
     this.deleteLapsed();
     this.deleteAgentCall(agent);
     this.assertCapacity(agent.sessionId, bytes.length);
     const id = randomUUID();
     const nonce = randomBytes(NONCE_BYTES).toString("base64url");
     // new Uint8Array copies, where Buffer's own slice would share the sender's memory
-    const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt: this.now() };
+    const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt: this.now(), answers };
     this.stored.set(id, { call, nonceHash: getHash(nonce), askedMs: this.elapsedMs() });
     return { id, nonce };
   }
@@ -143,6 +152,14 @@ function getAgentOrThrow(bytes: Uint8Array): CallAgent {
     throw new QueueRequestError(400, "held_call_malformed", "the received call is not a permission request of the host in valid UTF-8 JSON");
   }
   return { sessionId: event.data.session_id, agentId: event.data.agent_id ?? null };
+}
+
+function getAnswersOrThrow(bytes: Uint8Array): readonly HeldCallAnswer[] {
+  const repeat = getNameRepeat(bytes);
+  if (repeat === "message") {
+    throw new QueueRequestError(422, "held_call_repeated_name", "the received call gives a name twice outside its tool input, or cannot be searched for one");
+  }
+  return repeat === "none" ? ["deny", "allow"] : ["deny"];
 }
 
 /** The parsed event, or undefined; the parser's error is dropped, as its message quotes the call. */

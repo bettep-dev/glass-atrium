@@ -1,5 +1,5 @@
-// Held-call store: the digest rule against the shared examples, the unchangeable record, the one-time value, the caps,
-// the lapse and the one call held per agent.
+// Held-call store: the digest rule against the shared examples, the unchangeable record, the one-time value, a name given
+// twice, the caps, the lapse and the one call held per agent.
 // Runner: npx tsx --test test/queue.held-calls.unit.test.ts (no database)
 
 import test, { describe } from "node:test";
@@ -9,10 +9,11 @@ import { readFileSync } from "node:fs";
 
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { HELD_CALL_LIMIT, HeldCallRepository } from "../src/server/queue/held-calls.js";
+import type { NameRepeat } from "../src/server/queue/repeated-names.js";
 
 const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS } = HELD_CALL_LIMIT;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";
-const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string }> } = JSON.parse(
+const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string; repeat: NameRepeat }> } = JSON.parse(
   readFileSync(new URL("./fixtures/held-call-digests.json", import.meta.url), "utf8"),
 );
 
@@ -48,6 +49,13 @@ function buildSizedEvent(size: number, fields: Record<string, unknown> = {}): Bu
   return buildEvent({ ...fields, tool_input: { command: "x".repeat(padding) } });
 }
 
+/** An event naming `field` twice, `first` and `last` being JSON text; the last value is the one a parser keeps. */
+function buildRepeatingEvent(field: string, first: string, last: string, { isInToolInput = false } = {}): Buffer {
+  const twice = `"${field}":${first},"${field}":${last}`;
+  const text = buildEvent(isInToolInput ? { tool_input: "TWICE" } : { [field]: "TWICE" }).toString("utf8");
+  return Buffer.from(isInToolInput ? text.replace('"TWICE"', `{${twice}}`) : text.replace(`"${field}":"TWICE"`, twice));
+}
+
 const open = (store: HeldCallRepository, bytes: Uint8Array) => store.open(bytes, sha256(bytes));
 
 function getRefusal(act: () => unknown): QueueRequestError {
@@ -61,7 +69,7 @@ function getRefusal(act: () => unknown): QueueRequestError {
 }
 
 describe("digest rule", () => {
-  for (const example of EXAMPLES.calls) {
+  for (const example of EXAMPLES.calls.filter(({ repeat }) => repeat !== "message")) {
     test(`${example.name}: held under the shared digest, which a browser computes alike, with its bytes unchanged`, async () => {
       const { store } = createStore();
       const bytes = Buffer.from(example.base64, "base64");
@@ -108,13 +116,21 @@ describe("unchangeable record", () => {
     sent.fill(0);
     read.bytes.fill(0);
     read.openedAt.setTime(0);
-    Object.assign(read, { digest: "0".repeat(64), agentId: null, sessionId: randomUUID() });
+    Object.assign(read, { digest: "0".repeat(64), agentId: null, sessionId: randomUUID(), answers: [] });
 
     const reread = store.find(id);
     assert.ok(reread);
     assert.deepEqual(
       { ...reread, bytes: Buffer.from(reread.bytes) },
-      { id, sessionId: SESSION_ID, agentId: "a7c3e9f1d2b4c6e8", digest: sha256(original), bytes: original, openedAt: clock.at },
+      {
+        id,
+        sessionId: SESSION_ID,
+        agentId: "a7c3e9f1d2b4c6e8",
+        digest: sha256(original),
+        bytes: original,
+        openedAt: clock.at,
+        answers: ["deny", "allow"],
+      },
     );
   });
 });
@@ -144,7 +160,7 @@ describe("one-time value", () => {
     const { store } = createStore();
     const { id } = open(store, buildEvent());
 
-    assert.deepEqual(Object.keys(store.find(id) ?? {}).sort(), ["agentId", "bytes", "digest", "id", "openedAt", "sessionId"]);
+    assert.deepEqual(Object.keys(store.find(id) ?? {}).sort(), ["agentId", "answers", "bytes", "digest", "id", "openedAt", "sessionId"]);
   });
 });
 
@@ -165,6 +181,51 @@ describe("input", () => {
 
       assert.equal(refusal.code, "held_call_malformed");
       assert.ok(!`${refusal.message} ${refusal.stack} ${String(refusal.cause)}`.includes(PLANTED));
+    });
+  }
+});
+
+describe("a name given twice", () => {
+  const AGENT_IDS = { first: "a7c3e9f1d2b4c6e8", last: "b8d4fa02e3c5d7f9" };
+
+  for (const { name, base64, repeat } of EXAMPLES.calls.filter((example) => example.repeat !== "message")) {
+    test(`${name}: ${repeat === "none" ? "both answers stay open" : "a deny is the only answer"}`, () => {
+      const { store } = createStore();
+
+      const held = store.find(open(store, Buffer.from(base64, "base64")).id);
+
+      assert.deepEqual(held?.answers, repeat === "none" ? ["deny", "allow"] : ["deny"]);
+    });
+  }
+
+  test("inside the tool input it still closes the agent's older call", () => {
+    const { store } = createStore();
+    const older = open(store, buildEvent());
+
+    open(store, buildRepeatingEvent("command", '"npm test"', '"npm run build"', { isInToolInput: true }));
+
+    assert.equal(store.find(older.id), null);
+  });
+
+  // JSON text of the two values; the held calls belong to the main session and to both agents
+  const rows = [
+    { name: "agent id", field: "agent_id", first: JSON.stringify(AGENT_IDS.first), last: JSON.stringify(AGENT_IDS.last) },
+    { name: "session id", field: "session_id", first: JSON.stringify(randomUUID()), last: JSON.stringify(SESSION_ID) },
+    { name: "working directory", field: "cwd", first: '"/srv/shop"', last: '"/srv/bank"' },
+    { name: "event name", field: "hook_event_name", first: '"PreToolUse"', last: '"PermissionRequest"' },
+    { name: "tool name", field: "tool_name", first: '"Read"', last: '"Bash"' },
+    { name: "tool input", field: "tool_input", first: '{"command":"npm test"}', last: '{"command":"npm run build"}' },
+    { name: "field the store does not read", field: "permission_mode", first: '"default"', last: '"plan"' },
+  ];
+  for (const row of rows) {
+    test(`a repeated ${row.name} is not held and closes no call`, () => {
+      const { store } = createStore();
+      const held = [{}, { agent_id: AGENT_IDS.first }, { agent_id: AGENT_IDS.last }].map((agent) => open(store, buildEvent(agent)));
+
+      const refusal = getRefusal(() => open(store, buildRepeatingEvent(row.field, row.first, row.last)));
+
+      assert.deepEqual([refusal.statusCode, refusal.code], [422, "held_call_repeated_name"]);
+      assert.ok(held.every(({ id }) => store.find(id) !== null));
     });
   }
 });
