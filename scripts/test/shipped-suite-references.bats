@@ -37,9 +37,6 @@ mypy.ini
 .github/actions/setup-postgres-peer-auth/action.yml
 autoagent/reviewer-catch-rate'
 
-# A finding with no skip yet; the scan fails once it is gone, so the entry cannot outlive it.
-KNOWN_FINDING=$'autoagent/test/test_daemon_cycle_reexports.py\tgit tracked-file list'
-
 setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 absent — the source scan has no runner"
 }
@@ -216,17 +213,12 @@ PY
 }
 
 @test "every shipped test reads shipped paths alone, or skips outside a checkout" {
-  local findings offenders
+  local offenders
   read_repo_lists
-  findings="$(get_unshipped_references "${GA}")"
-  offenders="$(grep -vF -- "${KNOWN_FINDING}" <<<"${findings}" || true)"
+  offenders="$(get_unshipped_references "${GA}")"
   [[ -z "${offenders}" ]] || {
     printf 'shipped test reads what an install does not hold (ship it, or declare it repo-only and skip):\n%s\n' \
       "${offenders}"
-    return 1
-  }
-  [[ "${findings}" == *"${KNOWN_FINDING}"* ]] || {
-    printf 'KNOWN_FINDING is fixed, delete it and its two uses here: %s\n' "${KNOWN_FINDING}"
     return 1
   }
 }
