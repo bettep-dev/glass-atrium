@@ -3,9 +3,8 @@
 // The shell styles itself from public/styles/tailwind.css, compiled ahead of time from the classes in public/src
 // (npm run build:css). A stored HTML document is different: an agent wrote its markup, so its utility classes
 // (bg-zinc-950, grid-cols-3, …) are in no source file the build scans. The viewer mounts that markup in the page
-// and calls this function; the runtime then scans the live DOM and writes the missing rules into a <style>, as
-// the shell's own runtime did for every page before the static build. Screens without such a document never
-// download or run its 400 KB.
+// and calls this function; the runtime then scans the live DOM and writes the missing rules into a <style>.
+// Screens without such a document never download or run its 400 KB.
 //
 // Both files are same-origin repository copies (script-src 'self'): the runtime's bytes are pinned by
 // assets/vendor/tailwindcss-play-cdn.provenance.json, the theme is public/tailwind-config.js — the same file
@@ -62,8 +61,10 @@
         // nothing writes the missing rules: the document renders from the static CSS alone
         warn(runtimeFailure, "the document's own utility classes stay unstyled");
       } else if (configFailure) {
-        // the runtime ran without the shell's theme
-        warn(configFailure, "the document's utility classes are drawn with Tailwind's default theme, not the monitor's");
+        // the runtime builds on a config assignment, not when it starts → an empty one draws its default theme at once
+        window.tailwind.config = {};
+        // its sheet covers every class on the page and lands last in <head> → the shell's own fonts change too
+        warn(configFailure, "Tailwind's default theme, not the monitor's, now styles the whole page, the document included");
       } else {
         // assigning config makes the runtime rebuild with the shell's theme (its proxy setter regenerates)
         window.tailwind.config = window.TAILWIND_CONFIG;

@@ -293,6 +293,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A stored document that carries its own utility classes is styled at once, on
+  Tailwind's default theme, when the monitor's theme file does not load; it
+  stayed unstyled until something else on the page changed. The console line
+  now says the default theme covers the whole page.
 - Every ⓘ button in the monitor shows its name as a tooltip. The button took
   a tooltip only from a prop no caller set, so a pointer got none.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day

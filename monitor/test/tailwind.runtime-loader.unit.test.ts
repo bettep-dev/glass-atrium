@@ -18,10 +18,20 @@ const THEME = { theme: "the shell's" };
 
 type Listener = () => void;
 type Script = { src: string; async: boolean; addEventListener: (name: string, fn: Listener) => void };
-type Page = { window: { ensureDocTailwind: () => Promise<void>; tailwind?: { config?: unknown }; TAILWIND_CONFIG: unknown }; warnings: string[]; inserted: string[] };
+type Page = { window: { ensureDocTailwind: () => Promise<void>; tailwind?: object; TAILWIND_CONFIG: unknown }; builds: unknown[]; warnings: string[]; inserted: string[] };
+
+/** The vendored runtime as the loader meets it: nothing is drawn when it starts, and each config assignment is a build. */
+function createRuntime(builds: unknown[]): object {
+  return {
+    set config(theme: unknown) {
+      builds.push(theme);
+    },
+  };
+}
 
 /** A page whose inserted scripts end as `failing` says: a src listed there fires error, any other fires load. */
 function loadPage(failing: string[]): Page {
+  const builds: unknown[] = [];
   const warnings: string[] = [];
   const inserted: string[] = [];
   const window: Page["window"] = { ensureDocTailwind: () => Promise.resolve(), TAILWIND_CONFIG: THEME };
@@ -35,32 +45,33 @@ function loadPage(failing: string[]): Page {
         inserted.push(el.src);
         const isRuntime = el.src !== CONFIG;
         // the runtime defines window.tailwind when it runs
-        if (isRuntime && !failing.includes(el.src)) window.tailwind = {};
+        if (isRuntime && !failing.includes(el.src)) window.tailwind = createRuntime(builds);
         queueMicrotask(() => el.listeners[failing.includes(el.src) ? "error" : "load"]?.());
       },
     },
   };
   vm.runInNewContext(LOADER_SRC, { window, document, console: { warn: (line: string) => warnings.push(line) }, Promise, Error });
-  return { window, warnings, inserted };
+  return { window, builds, warnings, inserted };
 }
 
 describe("ensureDocTailwind", () => {
-  test("both loads succeed: the runtime takes the shell's theme and nothing is logged", async () => {
+  test("both loads succeed: the runtime builds once with the shell's theme and nothing is logged", async () => {
     const page = loadPage([]);
     await page.window.ensureDocTailwind();
 
     assert.deepEqual(page.inserted, [CONFIG, RUNTIME], "the theme file is inserted first");
-    assert.deepEqual(page.window.tailwind, { config: THEME });
+    assert.deepEqual(page.builds, [THEME]);
     assert.deepEqual(page.warnings, []);
   });
 
-  test("the theme file fails: the line names it and says the runtime ran on the default theme", async () => {
+  test("the theme file fails: the runtime builds at once on its default theme, and the line names the file and the whole page", async () => {
     const page = loadPage([CONFIG]);
     await page.window.ensureDocTailwind();
 
-    assert.deepEqual(page.window.tailwind, {}, "the runtime ran and no theme was assigned");
+    assert.equal(page.builds.length, 1, "the runtime draws nothing until a config is assigned");
+    assert.deepEqual(Object.keys(page.builds[0] as object), [], "an empty config leaves the default theme in force");
     assert.equal(page.warnings.length, 1);
-    assert.match(page.warnings[0] ?? "", /^\[tailwind-runtime-loader\] tailwind-config\.js did not load — .*default theme/);
+    assert.match(page.warnings[0] ?? "", /^\[tailwind-runtime-loader\] tailwind-config\.js did not load — .*default theme.*whole page/);
   });
 
   test("the runtime fails: the line names it and says the document's own utilities stay unstyled", async () => {
