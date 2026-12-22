@@ -80,7 +80,7 @@ fi
 # with the lib's non-exporting loader: the token is held in CLAUDE_AUTH_TOKEN_HELD (never exported)
 # and reaches the one stage that calls the model through claude_auth_run alone — the lock helper,
 # the cycle stage and its index sync, the dead-link stage and the PG push run without it.
-# No secrets file → loud WARN + keychain fallback. The helper ships beside this script, so a copy
+# No secrets file → loud WARN + keychain fallback. The lib ships beside this script, so a copy
 # without it is a broken install and stops here.
 CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/lib/claude-auth-env.sh"
 if [[ ! -r "${CLAUDE_AUTH_ENV_LIB}" ]]; then

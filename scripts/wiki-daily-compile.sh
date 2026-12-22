@@ -163,7 +163,7 @@ fi
 # 0600 secrets file (render-claude-auth.sh) with the lib's non-exporting loader: the token
 # is held in CLAUDE_AUTH_TOKEN_HELD (never exported) and reaches the single claude call
 # below through claude_auth_run alone — the lock helper, wiki-sync, psql and the PG helper
-# run without it. No secrets file → loud WARN + keychain fallback. The helper ships beside this
+# run without it. No secrets file → loud WARN + keychain fallback. The lib ships beside this
 # script, so a copy without it is a broken install and stops here.
 CLAUDE_AUTH_ENV_LIB="$WIKI_COMPILE_SELF_DIR/lib/claude-auth-env.sh"
 if [[ ! -r "$CLAUDE_AUTH_ENV_LIB" ]]; then

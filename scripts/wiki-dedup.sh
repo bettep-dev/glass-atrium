@@ -31,7 +31,7 @@ PY_MODULE="${SCRIPT_DIR}/wiki_dedup.py"
 # secrets file's, else the one wiki-daemon-cycle.sh started this stage with — and hand it through
 # claude_auth_run to the one command below that runs the Python module, under the lock helper when
 # this script takes the lock itself; date, mkdir and every other child run without it. The module's
-# only child is the `claude -p` call. No secrets file → loud WARN + keychain fallback. The helper
+# only child is the `claude -p` call. No secrets file → loud WARN + keychain fallback. The lib
 # ships beside this script, so a copy without it is a broken install and stops here.
 CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/lib/claude-auth-env.sh"
 if [[ ! -r "${CLAUDE_AUTH_ENV_LIB}" ]]; then
