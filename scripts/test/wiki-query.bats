@@ -38,12 +38,13 @@ conn.close()
 ' "${SCHEMA}" "${WIKI_ROOT}/index/wiki.sqlite"
 }
 
+# Insertion order is neither newest first nor oldest first, so only a sort by mtime lists the newest first.
 seed_topics() {
   seed_index <<'ROWS'
-notes/query-rewriting.md|concept|쿼리 재작성 기법|rag 검색|300|쿼리 재작성은 검색 품질을 높인다.
-notes/vector-store.md|concept|벡터 데이터베이스|db 색인|200|벡터 인덱스 구조와 검색 지연 시간을 다룬다.
-notes/prompt-caching.md|concept|프롬프트 캐싱|llm 비용|100|프롬프트 캐싱으로 비용을 줄인다.
 raw/vector-article.md|raw|벡터 인덱스 기사|db|50|벡터 인덱스 검색 기사 원문.
+notes/vector-store.md|concept|벡터 데이터베이스|db 색인|200|벡터 인덱스 구조와 검색 지연 시간을 다룬다.
+notes/query-rewriting.md|concept|쿼리 재작성 기법|rag 검색|300|쿼리 재작성은 검색 품질을 높인다.
+notes/prompt-caching.md|concept|프롬프트 캐싱|llm 비용|100|프롬프트 캐싱으로 비용을 줄인다.
 ROWS
 }
 
