@@ -10,7 +10,7 @@
 # the single-proposal path: the unattended graduation (machine actor) runs the
 # green suite, the operator approve (monitor-user) is exempt. Plus the ONE flaky retry (a first suite
 # failure re-runs the FULL suite once behind a loud green_gate_flaky_retry WARN;
-# a second failure hits the unchanged preflight_fatal). A runner that REFUSES on an
+# a second failure ends in preflight_fatal). A runner that REFUSES on an
 # unusable toolchain is classified apart from that red suite by the exit code the
 # runner reserves for it, since the rc is the only channel between the two scripts.
 #
@@ -210,11 +210,19 @@ run_single_operator() {
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor monitor-user --agents-dir "${AGENTS}"
 }
 
-# assert_past_gate — the last `run` of the single path got through the gate and the lock to the
-# proposal selection, which stops on the masked psql: any other end is a run that died on the way.
-assert_past_gate() {
+# assert_single_past_gate / assert_batch_past_gate — the last `run` got through the gate to the end its
+# path has here: the single path passes the lock and stops on the masked psql, the batch path stops
+# on its closure. Any other end is a run that died on the way.
+assert_single_past_gate() {
   [[ "${status}" -eq 3 && "${output}" == *"--proposal-id requires psql"* ]] || {
     echo "expected the exit-3 psql stop past the gate, got rc=${status}: ${output}" >&2
+    return 1
+  }
+}
+
+assert_batch_past_gate() {
+  [[ "${status}" -eq 0 && "${output}" == *"batch auto-apply closed"* ]] || {
+    echo "expected the exit-0 batch closure past the gate, got rc=${status}: ${output}" >&2
     return 1
   }
 }
@@ -284,7 +292,7 @@ assert_past_gate() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_ALLOW_UNVERIFIED=1 \
     bash "${SANDBOX_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -eq 0 && "${output}" == *"batch auto-apply closed"* ]] || return 1
+  assert_batch_past_gate || return 1
   [[ "${output}" == *"UNVERIFIED"* ]] || return 1
 }
 
@@ -301,7 +309,7 @@ assert_past_gate() {
   run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     bash "${SANDBOX_SCRIPT}" --dry-run --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -eq 0 && "${output}" == *"batch auto-apply closed"* ]] || return 1
+  assert_batch_past_gate || return 1
   [[ "${output}" != *"test root absent"* ]] || return 1
 }
 
@@ -319,7 +327,7 @@ assert_past_gate() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     bash "${SANDBOX_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -eq 0 && "${output}" == *"batch auto-apply closed"* ]] || return 1
+  assert_batch_past_gate || return 1
   [[ "${output}" != *"test root absent"* ]] || return 1
 }
 
@@ -435,10 +443,10 @@ CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","ga
   [[ ! -f "${MARKER}" ]] || return 1
 
   # Single-proposal path under the default machine actor (the cycle's graduation):
-  # the gate fires too → marker written.
+  # the gate fires → marker written.
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
-  assert_past_gate || return 1
+  assert_single_past_gate || return 1
   [[ -f "${MARKER}" ]] || return 1
 
   # The same path under the explicit machine token behaves the same.
@@ -447,13 +455,13 @@ CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","ga
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh" \
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor daemon-apply-flip --agents-dir "${AGENTS}"
-  assert_past_gate || return 1
+  assert_single_past_gate || return 1
   [[ -f "${MARKER}" ]] || return 1
 
   # Operator approve (monitor-user): the heavy gate is exempt → marker NOT written.
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
   run_single_operator PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
-  assert_past_gate || return 1
+  assert_single_past_gate || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
 
@@ -461,7 +469,7 @@ CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","ga
   make_sandbox roots
   make_runner "${WORK}/runner-red.sh" 1
   run_single_operator PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
-  assert_past_gate || return 1
+  assert_single_past_gate || return 1
   [[ "${output}" != *"test suite FAILED"* ]] || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
@@ -584,7 +592,7 @@ PY
     PATH="${PSQL_MASKED}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh" \
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --agents-dir "${AGENTS}"
-  assert_past_gate || return 1
+  assert_single_past_gate || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
 
@@ -597,7 +605,7 @@ PY
   make_sandbox roots
   make_counting_runner "${WORK}/runner-flaky.sh" 1
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-flaky.sh"
-  assert_past_gate || return 1
+  assert_single_past_gate || return 1
   [[ "${output}" == *"green_gate_flaky_retry"* ]] || return 1
   [[ "${output}" != *"test suite FAILED"* ]] || return 1
   # exactly TWO runner invocations (the red first run + the single retry),
@@ -630,7 +638,7 @@ PY
   make_sandbox roots
   make_counting_runner "${WORK}/runner-green1.sh" 0
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-green1.sh"
-  assert_past_gate || return 1
+  assert_single_past_gate || return 1
   [[ "${output}" != *"green_gate_flaky_retry"* ]] || return 1
   [[ "$(wc -l <"${RUNNER_LOG}")" -eq 1 ]] || return 1
 }
@@ -738,7 +746,7 @@ print("%s|%s|%s|%s" % (row["status"], row["reason"], row["exit_code"], row["suit
   make_sandbox roots
   make_runner "${WORK}/runner-green.sh" 0
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-green.sh"
-  assert_past_gate || return 1
+  assert_single_past_gate || return 1
   [[ "$(count_rows "${ABORT_ROW}")" -eq 0 ]] || return 1
 }
 
@@ -763,7 +771,7 @@ print("%s|%s|%s|%s" % (row["status"], row["reason"], row["exit_code"], row["suit
 #     exit 16 and must not share a name. The mirror-equality assertion opens the
 #     test because the branch is only as good as the number it compares against:
 #     a drifted mirror would silently route every toolchain refusal back into the
-#     red-suite clause, which is exactly the mislabel this branch removes.
+#     red-suite clause, the mislabel this branch prevents.
 # ---------------------------------------------------------------------------
 
 @test "single: the reserved runner rc selects the toolchain clause, any other non-zero the red-suite one" {

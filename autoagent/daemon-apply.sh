@@ -1019,7 +1019,7 @@ verify_green_suite() {
     # never pollutes the daemon's stdout JSON. ONE flaky retry: a transient
     # flake would otherwise kill the whole 1-day cron cycle, so a first failure
     # re-runs the FULL suite once (loud, named token) — a deterministic red
-    # fails BOTH runs and hits the unchanged preflight_fatal. Full-suite re-run
+    # fails BOTH runs and ends in preflight_fatal. Full-suite re-run
     # (not scoped): no target→suite mapping exists and a scoped run would weaken
     # the harness-green invariant.
     # The rc is CAPTURED rather than tested, because the clause below is chosen by its

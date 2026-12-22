@@ -119,8 +119,7 @@ emit_abort_row() {
 
 # Append the zero-eligible heartbeat row under the date $1, in daemon-apply.sh zero_eligible_row's
 # field sequence ($2 = the drained source, default report). The field-sequence row pins the sequence against the source.
-# $3 = the gate outcome; EMPTY (the default) writes the LEGACY field-less shape every row already in
-# the window carries, which is the polarity the field-less row exists to keep passing.
+# $3 = the gate outcome; EMPTY (the default) leaves the gate field out.
 append_zero_eligible_row() {
   local date_key="$1" source="${2:-report}" gate="${3:-}" gate_field=""
   [[ -z "${gate}" ]] || gate_field="\"gate\":\"${gate}\","
@@ -174,9 +173,9 @@ assert_output_lacks() {
 # ── non-abort rows alone are not a supersession ─────────────────────────────────────────
 
 @test "non-abort rows with no abort in the window report no aborts, not a supersession" {
-  # The steady state of every healthy install: a heartbeat row every cycle and no
-  # abort anywhere. Claiming a supersession here reports a recovery from a condition that never
-  # happened — a daily false line on an install that has never aborted.
+  # The steady state of every healthy install: a heartbeat row every cycle and no abort
+  # anywhere. Claiming a supersession here reports a recovery from a condition that never happened —
+  # a daily false line on an install that has never aborted.
   append_zero_eligible_row "${TODAY}" backlog
   append_zero_eligible_row "${TODAY}" report
   run_doctor_seam
@@ -259,13 +258,13 @@ assert_output_lacks() {
   # The field-less heartbeat shape: skip + zero_eligible with no gate field.
   reset_reports || return 1
   emit_abort_row || {
-    echo "producer wrote no abort row (legacy heartbeat)" >&2
+    echo "producer wrote no abort row (field-less heartbeat)" >&2
     return 1
   }
   append_zero_eligible_row "${TODAY}" backlog
   run_doctor_seam
-  [[ "${output}" == *'abort superseded by a later non-abort row not marked "gate":"skipped"'* ]] || failed="${failed} legacy-heartbeat(no-ok)"
-  [[ "${output}" != *"FAIL : autoagent apply aborted"* ]] || failed="${failed} legacy-heartbeat(fail-line)"
+  [[ "${output}" == *'abort superseded by a later non-abort row not marked "gate":"skipped"'* ]] || failed="${failed} field-less-heartbeat(no-ok)"
+  [[ "${output}" != *"FAIL : autoagent apply aborted"* ]] || failed="${failed} field-less-heartbeat(fail-line)"
   [[ -z "${failed}" ]] || {
     echo "field-less rows that did NOT supersede:${failed}" >&2
     echo "last doctor output: ${output}" >&2
