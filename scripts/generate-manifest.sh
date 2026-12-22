@@ -33,7 +33,8 @@
 #              agent-registry.json + the glass-atrium launcher, lib/ (the
 #              install/update ENGINE the launcher SOURCES), config.toml.example,
 #              monitor/ (dashboard built + run in place; its
-#              gitignored data/node_modules/dist + monitor/test/* auto-excluded),
+#              gitignored data/node_modules/dist auto-excluded, monitor/test/ dropped
+#              but for SHIPPED_EXAMPLES),
 #              docs/assets/bulldog-braille.txt (the ONE shipped TUI art asset the
 #              launcher WHOLESALE-loads at runtime — its build-time generator .py +
 #              reference .webp are NOT scoped, runtime dep 0), and the four
@@ -46,7 +47,8 @@
 #              requirements.txt ships in that same bundle as a DECLARATION set with no
 #              runtime consumer; the executed set is GA_PYTHON_IMPORTS in lib/ga-deps.sh.
 #   EXCLUDE    dev-only: monitor/test/ (dashboard .test.ts, NOT the harness suite —
-#              no other pattern here catches .test.ts, .ts != .js), *.test.js basenames,
+#              no other pattern here catches .test.ts, .ts != .js) except SHIPPED_EXAMPLES,
+#              *.test.js basenames,
 #              */archive/*, publish-release.sh (maintainer/CI-only),
 #              autoagent/reviewer-catch-rate/ (the reviewer catch-rate answer key — an
 #              installed copy is readable to the reviewer it measures). Untracked/gitignored
@@ -210,6 +212,9 @@ readonly -a SCOPE_PATHS=(
 # The catch-rate corpus dir is dropped by its trailing slash, so the runner sharing its
 # name (autoagent/reviewer-catch-rate.sh) and its suite still ship.
 readonly EXCLUDE_RE='(^|/)monitor/test/|\.test\.js$|(^|/)archive/|(^|/)publish-release\.sh$|(^|/)autoagent/reviewer-catch-rate/'
+# The answer-settings examples ship although EXCLUDE_RE matches their folder: the shipped suites of the
+# reader the permission hook trusts (hooks/test/permission-answer.bats, test/queue-answer-cli.bats) read them.
+readonly SHIPPED_EXAMPLES='monitor/test/fixtures/answer-settings/'
 
 command -v jq >/dev/null 2>&1 || {
   echo "generate-manifest: jq required" >&2
@@ -274,7 +279,7 @@ mode_of() {
   fi
 }
 
-# NUL-delimited paths on stdin → the ones EXCLUDE_RE keeps, one per line. A kept
+# NUL-delimited paths on stdin → the ones EXCLUDE_RE keeps and SHIPPED_EXAMPLES, one per line. A kept
 # path the line pipeline (tab, newline), JSON (non-UTF-8 byte), a consumer's by-name
 # shasum (backslash → `\`-prefixed digest) or a reader assuming git never emits a
 # raw control byte cannot carry is refused by name (exit 8); an excluded one is
@@ -282,7 +287,7 @@ mode_of() {
 nul_paths_to_lines() {
   local path
   while IFS= read -r -d '' path; do
-    if [[ "${path}" =~ ${EXCLUDE_RE} ]]; then continue; fi
+    if [[ "${path}" =~ ${EXCLUDE_RE} && "${path}" != "${SHIPPED_EXAMPLES}"* ]]; then continue; fi
     # shellcheck disable=SC2310  # a false rc is the refusal below, not an error to abort on
     if ! is_carriable "${path}"; then
       printf 'generate-manifest: tracked manifest path carries a backslash, control byte or non-UTF-8 byte (unsupported): %q\n' \
