@@ -105,6 +105,13 @@ scripts/build.sh' \
   assert_entries '[SCOPE] files=<comma-separated allowed paths> · deliverable=<type> · out=none' ''
 }
 
+@test "without separators, an angle bracket refuses the list only from inside the files= value" {
+  assert_entries '[SCOPE] files=hooks/a.sh deliverable=fix out=rename of a -> b' 'hooks/a.sh' \
+    && assert_entries '[SCOPE] files=hooks/a.sh deliverable=<deliverable type> out=none' 'hooks/a.sh' \
+    && assert_entries '[SCOPE] files=rename of hooks/a.sh -> hooks/b.sh deliverable=fix out=none' '' \
+    && assert_entries '[SCOPE] files=hooks/a.sh, <more paths> deliverable=fix out=none' ''
+}
+
 @test "a pipe inside a later field cannot truncate the file list" {
   assert_entries '[SCOPE] files=hooks/a.sh deliverable=fix out=<exclusions|none>' 'hooks/a.sh'
 }

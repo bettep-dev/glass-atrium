@@ -115,8 +115,9 @@ scope_task_type_is_code() {
 #     what keeps an extensionless declared path (`Makefile`) safe — it sits in the files= list
 #     itself, ahead of any sibling field. Truncating the whole remainder instead would drop
 #     path-shaped tokens too, flipping silence into a false accusation;
-#   - an angle bracket on a token that SURVIVES those drops ⇒ the file list itself is an
-#     uninstantiated `<placeholder>` ⇒ the whole list is refused (empty output, callers skip).
+#   - an angle bracket on a token ahead of the first sibling field name ⇒ the file list itself is an
+#     uninstantiated `<placeholder>` ⇒ the whole list is refused (empty output, callers skip). One in
+#     a later field (`out=rename of a -> b`) says nothing about the list.
 # Consequence, accepted: a declared path containing a space cannot be expressed, and a prose word
 # that happens to carry a dot still matches loosely — both cost SILENCE, never a false accusation.
 #
@@ -169,10 +170,6 @@ scope_decl_files() {
         *) ;;
       esac
     fi
-    case "${entry}" in
-      *'<'* | *'>'*) return 0 ;;
-      *) ;;
-    esac
     # Past the first `=` token the grammar (files= deliverable= out=) puts us inside a sibling
     # field, so a token with no `/` and no `.` there is prose rather than a path.
     if [[ "${seen_field_token}" -eq 1 ]]; then
@@ -182,6 +179,7 @@ scope_decl_files() {
       esac
     else
       case "${entry}" in
+        *'<'* | *'>'*) return 0 ;;
         */* | *'*'*) has_path=1 ;;
         *.*)
           ext="${entry##*.}"
