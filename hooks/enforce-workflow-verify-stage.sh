@@ -315,13 +315,13 @@
 #
 # FIRING INSTRUMENTATION (passive probe): on EVERY invocation reaching the Workflow decision point, a
 # one-line trace is appended to ${HOME}/.glass-atrium/data/workflow-gate-fired.log (timestamp · tool_name ·
-# verdict · script-length · advisory · dev · impl_slots). Trace verdict tags: pass · pass-noscript · block-nodecl · block-grammar ·
+# verdict · script-length · advisory · dev · impl_slots). Trace verdict tags: pass · pass-noscript · unevaluated · block-nodecl · block-grammar ·
 # block-norev · block-noverifydev · block-declspawn · block-undecl · block-computed · block-order ·
 # block-upstream · block-docroute · block-entry · block-sizeest — each block-* tag names a tripped
 # check whose warning printed while the Workflow still ran; the names stay because
 # hooks/compliance_telemetry.py reads the block-* prefix as the trip verdict. python3-absent / helper-error
-# fallbacks emit bare "pass". How to check: `cat ~/.glass-atrium/data/workflow-gate-fired.log`. The trace is
-# fail-SAFE (a logging error NEVER changes the verdict/exit code — the verdict is decided first).
+# fallbacks emit `unevaluated` (TRACE_UNEVALUATED), and the compliance rate leaves such a row out. How to
+# check: `cat ~/.glass-atrium/data/workflow-gate-fired.log`. The trace is fail-SAFE (a logging error NEVER changes the verdict/exit code — the verdict is decided first).
 #
 # ADVISORY FIELD (presence-only, positioned after the original four fields — append-only, backward
 # compatible): `advisory=` records WHICH advisories fired on that invocation and, for the two
