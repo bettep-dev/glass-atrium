@@ -388,12 +388,13 @@ utc_days_ago() {
 }
 
 @test "a closed or failed A/A warns, names what closed it and the command that opens the next one, and counts under canary-trial" {
-  local row state reason label
+  local row state reason label body
   for row in "closed|\"result void\"|closed without a pass at the cycle of 2026-10-07 (result void)" \
     "failed|null|failed at the cycle of 2026-10-07"; do
     IFS='|' read -r state reason label <<<"${row}"
-    cycle_report 2026-10-07 \
-      "$(report_with_aa_state "{\"state\":\"${state}\",\"reason\":${reason},\"start_id\":3}")"
+    # bash 3.2 brace-expands this literal inside "$( )" → built before the call
+    body="{\"state\":\"${state}\",\"reason\":${reason},\"start_id\":3}"
+    cycle_report 2026-10-07 "$(report_with_aa_state "${body}")"
     run_doctor_sandbox
     assert_output_has "warn : A/A 3 ${label} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once" || return 1
     assert_canary_term 1 || return 1
