@@ -452,7 +452,7 @@ warn_deep_review() {
 # Selector status 2 = the declaration was never read → reported as unread, neither nudged nor sized.
 warn_scope_advisories() {
   [[ "${orchestrator_origin}" == true ]] || return 0
-  local scope_line files="" decl_status=0 reason note
+  local scope_line files decl_status=0 reason note
   # `trap - ERR` inside the $( ): the inherited fail-open trap would exit the subshell 0 and mask the 2.
   # shellcheck disable=SC2310  # the selector's status IS the answer, captured by the || below
   scope_line="$(
@@ -465,13 +465,14 @@ warn_scope_advisories() {
     print_advisory_note "${note}"
     return 0
   fi
-  [[ -z "${scope_line}" ]] || files="$(scope_decl_files "${scope_line}")"
-  if [[ -n "${files}" ]]; then
-    warn_deep_review "${files}"
-    return 0
-  fi
-  reason='carries no [SCOPE] declaration — a mid-line or quoted [SCOPE] does not count, and neither does a [SCOPE] token wrapped in backticks or ** — the declaration must open its own line with the bare token'
-  if [[ -n "${scope_line}" ]]; then
+  if [[ -z "${scope_line}" ]]; then
+    reason='carries no [SCOPE] declaration — a mid-line or quoted [SCOPE] does not count, and neither does a [SCOPE] token wrapped in backticks or ** — the declaration must open its own line with the bare token'
+  else
+    files="$(scope_decl_files "${scope_line}")"
+    if [[ -n "${files}" ]]; then
+      warn_deep_review "${files}"
+      return 0
+    fi
     reason='carries a [SCOPE] declaration whose files= value holds no path list — prose, bare names without a folder or an extension (write ./Makefile, not Makefile) or a leftover <placeholder> — so no later check compares the work against it'
   fi
   printf -v note '[enforce-verification-gate] DEV spawn of %s %s. Record it in the canonical middot-separated grammar — [SCOPE] files=path/one, path/two · deliverable=<type> · out=none — so the delegation'"'"'s literal scope is fixed in text before the work starts (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Advisory only — presence is checked here, fidelity to the user instruction is not.' \

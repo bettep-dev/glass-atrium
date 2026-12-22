@@ -44,13 +44,7 @@ run_gate() {
   [[ "${output}" == *"${NUDGE_PHRASE}"* ]] || { echo "no nudge -- ${output}" >&2; return 1; }
 }
 
-@test "a carried [SCOPE] declaration silences the nudge" {
-  run_gate "Implement clauded-docs/3854. ${SIZE_EST}"$'\n'"${SCOPE_DECL}"
-  [[ "${status}" -eq 0 ]] || return 1
-  [[ "${output}" != *"${NUDGE_PHRASE}"* ]] || { echo "nudged despite the declaration -- ${output}" >&2; return 1; }
-}
-
-@test "a [SCOPE] declaration whose files= value holds no path list draws the nudge with its own reason" {
+@test "a carried [SCOPE] declaration draws the nudge only for a files= value with no path list, with its own reason" {
   local row name value want got
   for row in \
     'prose value|the file list of the plan · deliverable=fix · out=none|present' \

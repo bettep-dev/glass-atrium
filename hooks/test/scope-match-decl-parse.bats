@@ -179,7 +179,6 @@ hooks/x.sh' \
     && assert_entries '[SCOPE] files=none' ''
 }
 
-# A path in out= is no declared file, so the words ahead of it stay words.
 @test "without separators, a path in another field does not turn a prose files= value into a list" {
   assert_entries '[SCOPE] files=the file list of the plan deliverable=fix out=none, not docs/x.md' '' \
     && assert_entries '[SCOPE] files=the file list of the plan OUT=docs/x.md, lib/y.sh' '' \
