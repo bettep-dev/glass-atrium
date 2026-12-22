@@ -493,6 +493,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `autoagent/daemon-apply.sh` (exit 30). Before, the monitor and the script
   each resolved the path against its own working directory and the approve
   ended in a refusal that named no cause.
+- A pricing document nested deeper than the loader's own bound is refused with
+  that reason on every Python version: the pricing file, the refreshed copy,
+  the rate overlay and a fetched document. Python 3.12 and later could read
+  such an overlay or fetched document and then stop the cost record when the
+  loader wrote it back (`hooks/lib/pricing_loader.py`).
 
 ### Fixed
 

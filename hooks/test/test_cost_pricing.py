@@ -185,6 +185,19 @@ def _fetch_dispatch(own_repo=None, litellm=None):
     return fetch
 
 
+# Python versions differ in the depth their JSON parser accepts and in the
+# depth their JSON writer reaches: the loader's answer is the same at each.
+_TOO_DEEP = {
+    "only newer parsers accept it": 100000,
+    "newer parsers accept it, the indenting writer cannot write it": 5000,
+}
+
+
+def _nested_json(levels):
+    """The text of `levels` lists, one inside the other."""
+    return "[" * levels + "]" * levels
+
+
 class _LoaderCase(unittest.TestCase):
     """Shared per-test hygiene: reset the loader's per-process memos (SoT cache
     + remote-failure memo) and pin the two env seams to a known state, restoring
@@ -1553,7 +1566,7 @@ class SotSelfRefreshTest(_LoaderCase):
 
 class _FetchFixtureHandler(http.server.BaseHTTPRequestHandler):
     """Loopback answers for RemoteFetchBoundsTest: a document, a redirect to
-    it, and a body of a size the path names."""
+    it, a body of a size the path names, and one nested as deep as it names."""
 
     def do_GET(self):
         if self.path == "/moved":
@@ -1564,6 +1577,8 @@ class _FetchFixtureHandler(http.server.BaseHTTPRequestHandler):
         body = b'{"ok": true}'
         if self.path.startswith("/bytes/"):
             body = b'"' + b"x" * (int(self.path.rsplit("/", 1)[1]) - 2) + b'"'
+        elif self.path.startswith("/nested/"):
+            body = _nested_json(int(self.path.rsplit("/", 1)[1])).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -1617,6 +1632,12 @@ class RemoteFetchBoundsTest(unittest.TestCase):
             self.assertEqual(len(doc), 4094)
             with self.assertRaisesRegex(ValueError, "larger than 4096 bytes"):
                 pricing_loader._fetch_remote_doc(self._base + "/bytes/4097", 5)
+
+    def test_a_body_nested_too_deep_is_refused(self):
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, "nested deeper than"):
+                    pricing_loader._fetch_remote_doc(f"{self._base}/nested/{levels}", 5)
 
     def test_a_read_that_passes_the_total_deadline_is_ended(self):
         # The clock is stepped by hand: the deadline is set at 0, the first
@@ -1948,43 +1969,93 @@ class BackfillCalcCostTest(_LoaderCase):
 class MalformedInputTest(_LoaderCase):
     """What the loader reads that is not what it expects never raises anything
     but PricingSotError out of the public functions: a file nested past the
-    parser's depth, a field of the wrong type where a name is looked up, a
-    remote price too large for a float, a model key that is not text."""
+    loader's depth bound, a field of the wrong type where a name is looked up,
+    a remote price too large for a float, a model key that is not text."""
 
-    _DEEP = "[" * 100000 + "]" * 100000
+    @staticmethod
+    def _with_nested_note(doc, levels):
+        """The text of `doc` plus a field that holds `levels` nested lists."""
+        return f'{json.dumps(doc)[:-1]}, "note": {_nested_json(levels)}}}'
 
-    def _refreshed_path(self, sot_path):
-        return os.path.join(os.path.dirname(sot_path), "data", "pricing-refreshed.json")
+    @staticmethod
+    def _write_beside(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
 
-    def test_a_pricing_file_nested_past_the_parser_depth_is_not_valid_json(self):
-        path = self._write_fixture(raw_text=self._DEEP)
-        with self.assertRaises(pricing_loader.PricingSotError) as ctx:
-            pricing_loader.load_pricing(path)
-        self.assertIn("not valid JSON", str(ctx.exception))
+    def _write_deep_overlay(self, sot_path, levels):
+        self._write_beside(
+            self._overlay_path(sot_path), f'{{"note": {_nested_json(levels)}}}'
+        )
 
-    def test_an_overlay_nested_past_the_parser_depth_reads_as_empty(self):
-        path = self._write_fixture()
-        overlay = self._overlay_path(path)
-        os.makedirs(os.path.dirname(overlay), exist_ok=True)
-        with open(overlay, "w", encoding="utf-8") as fh:
-            fh.write(self._DEEP)
-        err = io.StringIO()
-        with redirect_stderr(err):
-            record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
-        self.assertEqual(record["resolution"], "fallback")
-        self.assertIn("overlay cache unreadable", err.getvalue())
+    def test_a_pricing_file_at_the_depth_bound_loads_and_one_level_more_is_refused(self):
+        doc = self._fixture_doc()
+        # the document itself is the first level
+        bound = pricing_loader._JSON_MAX_DEPTH
+        at_bound = self._write_fixture(raw_text=self._with_nested_note(doc, bound - 1))
+        self.assertEqual(pricing_loader.load_pricing(at_bound)["models"], doc["models"])
+        past_bound = self._write_fixture(raw_text=self._with_nested_note(doc, bound))
+        with self.assertRaisesRegex(
+            pricing_loader.PricingSotError, f"nested deeper than {bound} levels"
+        ):
+            pricing_loader.load_pricing(past_bound)
 
-    def test_a_refreshed_copy_nested_past_the_parser_depth_is_ignored(self):
-        path = self._write_fixture()
-        copy_path = self._refreshed_path(path)
-        os.makedirs(os.path.dirname(copy_path), exist_ok=True)
-        with open(copy_path, "w", encoding="utf-8") as fh:
-            fh.write(self._DEEP)
-        err = io.StringIO()
-        with redirect_stderr(err):
-            record = pricing_loader.rate_for("claude-opus-4-8", sot_path=path)
-        self.assertEqual(record["resolution"], "sot")
-        self.assertIn("refreshed pricing copy ignored", err.getvalue())
+    def test_a_pricing_file_nested_too_deep_is_refused_as_unreadable(self):
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                path = self._write_fixture(raw_text=_nested_json(levels))
+                with self.assertRaisesRegex(
+                    pricing_loader.PricingSotError,
+                    "pricing SoT unreadable: .*nested deeper than",
+                ):
+                    pricing_loader.load_pricing(path)
+
+    def test_an_overlay_nested_too_deep_reads_as_empty(self):
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                path = self._write_fixture()
+                self._write_deep_overlay(path, levels)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+                self.assertEqual(record["resolution"], "fallback")
+                self.assertRegex(
+                    err.getvalue(), "overlay cache unreadable .*nested deeper than"
+                )
+
+    def test_a_fetched_rate_replaces_an_overlay_nested_too_deep(self):
+        os.environ["PRICING_REMOTE_DISABLE"] = "0"
+        fetched = RemoteResolutionTest._remote_doc()
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                path = self._write_fixture()
+                self._write_deep_overlay(path, levels)
+                with mock.patch.object(
+                    pricing_loader,
+                    "_fetch_remote_doc",
+                    side_effect=_fetch_dispatch(litellm=fetched),
+                ), redirect_stderr(io.StringIO()):
+                    record = pricing_loader.rate_for("claude-foobar-9-9", sot_path=path)
+                self.assertEqual(record["resolution"], "remote")
+                with open(self._overlay_path(path), encoding="utf-8") as fh:
+                    self.assertEqual(list(json.load(fh)), ["claude-foobar-9-9"])
+
+    def test_a_refreshed_copy_nested_too_deep_is_ignored(self):
+        newer = self._fixture_doc(last_verified=datetime.date.today().isoformat())
+        for name, levels in _TOO_DEEP.items():
+            with self.subTest(name):
+                path = self._write_fixture()
+                self._write_beside(
+                    os.path.join(os.path.dirname(path), "data", "pricing-refreshed.json"),
+                    self._with_nested_note(newer, levels),
+                )
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    record = pricing_loader.rate_for("claude-opus-4-8", sot_path=path)
+                self.assertEqual(record["resolution"], "sot")
+                self.assertRegex(
+                    err.getvalue(), "refreshed pricing copy ignored .*nested deeper than"
+                )
 
     def test_a_fallback_model_that_is_not_text_is_an_invalid_file(self):
         for value in ([], ["claude-fable-5"], {}, {"a": 1}, 5, None, True):
