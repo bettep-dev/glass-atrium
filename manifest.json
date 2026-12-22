@@ -1929,7 +1929,7 @@
     "hooks/test/prune-mtime-portable.bats": "841da9c99d3a03a6671ea51ddbeb9af52c25515bbb21bcfd913326c4bfe24e80",
     "hooks/test/python-isolation.bats": "602e505e75ac710bd4efbd3dac35773ff3867d1d460e0af8b72d68eccc9cb3b9",
     "hooks/test/queue-listener.bats": "1c59e01d7d4656c55e873a9907b17a13114668b7d29c7eb868803625ae8a9fb1",
-    "hooks/test/queue-monitor-stub.bats": "0761b8d19d6a90aee936f7519dd781d445c6b5cbbb78c8a3f5f572c8b228d90b",
+    "hooks/test/queue-monitor-stub.bats": "e6827830e3fece1bdb03bfabea9ad026b0a972d267557f7896cfb4bf2c1638f3",
     "hooks/test/queue-session.bats": "d041b2903cca52487920be1540eeefdfee1a3b6def284320962d1ff454e5cf3f",
     "hooks/test/queue-turn-end-check.bats": "139bfe5f3bb9aef6c5e700c813e119d16dbb7b72a90b50ecf0e67961e191ea82",
     "hooks/test/reply-language-resolver.bats": "2042d90a4d40b7a5e2547ce448c47221d570929c61a10a54fad43c7b9622fc06",
