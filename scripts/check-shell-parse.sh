@@ -25,12 +25,14 @@ main() {
     printf 'usage: check-shell-parse.sh [<repo root>]\n' >&2
     exit 2
   }
-  local root="${1:-${SCRIPT_DIR%/*}}" tracked="" path="" count=0
+  local root="${1:-${SCRIPT_DIR%/*}}" tracked="" bash_version="" path="" count=0
   # shellcheck disable=SC2310  # the status is branched on, never left to errexit
   tracked="$(ga_get_tracked_paths "${root}")" || {
     printf 'cannot list the tracked files of %s\n' "${root}" >&2
     exit 3
   }
+  # shellcheck disable=SC2016  # /bin/bash expands its own version
+  bash_version="$(/bin/bash -c 'printf "%s" "${BASH_VERSION}"')"
   while IFS= read -r path; do
     # shellcheck disable=SC2310  # a predicate: its status is the answer
     is_shell_file "${root}/${path}" || continue
@@ -60,9 +62,5 @@ is_shell_file() {
   IFS= read -r first <"${file}" || true
   [[ "${first}" == '#!'*bash* ]]
 }
-
-# shellcheck disable=SC2016  # /bin/bash expands its own version
-bash_version="$(/bin/bash -c 'printf "%s" "${BASH_VERSION}"')"
-readonly bash_version
 
 main "$@"
