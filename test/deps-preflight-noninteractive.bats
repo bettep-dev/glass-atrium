@@ -966,7 +966,7 @@ extract_launcher_fn() {
   [[ "${body}" == *'ceiling="${GA_PG_WAIT_TIMEOUT_SECS:-15}"'* ]] || return 1
   [[ "${body}" == *'started="${SECONDS}"'* ]] || return 1
   [[ "${body}" == *'"$((SECONDS - started))" -lt "${ceiling}"'* ]] || return 1
-  # the OLD iteration counter is GONE (the drift-to-worst-case bug this fix removes).
+  # no iteration counter: the bound is wall-anchored.
   [[ "${body}" != *'waited='* ]] || return 1
   # probes: pg_isready primary, psql SELECT 1 fallback — both on the peer-auth socket SoT.
   [[ "${body}" == *'pg_isready -h "${PG_SOCKET}"'* ]] || return 1
@@ -1667,18 +1667,15 @@ SH
 
 # === WATCHDOG — auth-probe ceiling is GENUINELY HARD via the uncatchable SIGKILL ======
 #
-# The auth-status corroboration probe is bounded by a background WATCHDOG (no macOS `timeout`). The bug:
-# the watchdog sent a bare SIGTERM while the comment promised SIGKILL — a probe that TRAPS/IGNORES SIGTERM
-# would survive the watchdog, so the following BLOCKING `wait "${pid}"` never returns = an unbounded hang.
-# The fix sends `kill -KILL` (uncatchable → `wait` is GUARANTEED to return). The happy path (probe exits
-# before the ceiling → watchdog reaped, never fires) is unchanged.
+# The auth-status corroboration probe is bounded by a background WATCHDOG (no macOS `timeout`). It sends
+# `kill -KILL` (uncatchable → the BLOCKING `wait "${pid}"` is GUARANTEED to return): a probe that
+# TRAPS/IGNORES SIGTERM survives a bare SIGTERM = an unbounded hang.
 
 @test "watchdog(live): a TERM-IGNORING probe is SIGKILLed within the ceiling → bounded 'absent' (no unbounded wait)" {
   local stub="${SANDBOX}/bin"
   mkdir -p "${stub}"
-  # a claude whose 'auth status' IGNORES SIGTERM then hangs — ONLY SIGKILL can end it. A watchdog that
-  # sent mere SIGTERM would never reap it → the blocking `wait` hangs forever, and
-  # the OUTER poll+kill bound below catches that as bounded=0 (fail-before). The SIGKILL fix reaps it fast.
+  # a claude whose 'auth status' IGNORES SIGTERM then hangs — ONLY SIGKILL can end it. A `wait` that
+  # hangs on it is caught by the OUTER poll+kill bound below as bounded=0.
   # The hang is a SINGLE process blocking on the writer-less FIFO open (NOT a forked `sleep`), so SIGKILL
   # leaves ZERO orphan to hold the bats harness fd — a `trap+sleep` stub would orphan its sleep child.
   local fifo="${SANDBOX}/hangfifo"
@@ -1745,12 +1742,12 @@ SH
 # naming both accepted parsers + the brew remedy. All dynamic runs are hermetic: an
 # allowlisted TOOLBIN of symlinks (never the live PATH) or awk-extracted function drivers.
 
-INSTALL_SH_T6="${GA}/install.sh"
+INSTALL_SH="${GA}/install.sh"
 
 # install.sh is a REPO-ONLY bootstrap (deliberately not a manifest bundle member), so a
 # consumer install has nothing to test here — skip there; in the repo these rows run in full.
-t6_require_install_sh() {
-  [[ -f "${INSTALL_SH_T6}" ]] || skip "install.sh absent (consumer install — repo-only bootstrap)"
+require_install_sh() {
+  [[ -f "${INSTALL_SH}" ]] || skip "install.sh absent (consumer install — repo-only bootstrap)"
 }
 
 # Symlink an allowlist of real tools into a fresh TOOLBIN (the ONLY PATH entry for the
@@ -1759,7 +1756,7 @@ t6_require_install_sh() {
 # macOS-only install contract, and the real uname would exit-10 the preflight on a
 # Linux CI host BEFORE the stage under test is ever reached (platform-honest, same
 # pattern as the AUTH-block uname stubs above).
-t6_build_toolbin() {
+build_toolbin() {
   TOOLBIN="${SANDBOX}/toolbin"
   mkdir -p "${TOOLBIN}"
   local t src
@@ -1778,14 +1775,14 @@ SH
 }
 
 # Extract a single top-level function body from install.sh into $2 (driver file).
-t6_extract_fn() {
-  awk -v fn="$1" '$0 == fn "() {" {f=1} f{print} f&&/^}/{exit}' "${INSTALL_SH_T6}" >"$2"
+extract_install_sh_fn() {
+  awk -v fn="$1" '$0 == fn "() {" {f=1} f{print} f&&/^}/{exit}' "${INSTALL_SH}" >"$2"
   [[ -s "$2" ]]
 }
 
 @test "static: install.sh preflight requires tar+curl+sha256+manifest parser — no jq, no gh" {
-  t6_require_install_sh
-  body="$(awk '/^preflight\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${INSTALL_SH_T6}")"
+  require_install_sh
+  body="$(awk '/^preflight\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${INSTALL_SH}")"
   [[ "${body}" == *'require_tool tar'* ]] || return 1
   [[ "${body}" == *'require_tool curl'* ]] || return 1
   [[ "${body}" == *'require_sha256'* ]] || return 1
@@ -1795,34 +1792,34 @@ t6_extract_fn() {
 }
 
 @test "static: zero gh invocations remain in install.sh AND scripts/update.sh" {
-  t6_require_install_sh
+  require_install_sh
   # comment-stripped scan: any non-comment gh invocation is a regression
   # (unauthenticated curl is the ONLY fetch path).
-  run bash -c "sed 's/#.*//' '${INSTALL_SH_T6}' '${GA}/scripts/update.sh' | grep -nE '(^|[^a-zA-Z0-9_./-])gh[[:space:]]+(release|api|auth)'"
+  run bash -c "sed 's/#.*//' '${INSTALL_SH}' '${GA}/scripts/update.sh' | grep -nE '(^|[^a-zA-Z0-9_./-])gh[[:space:]]+(release|api|auth)'"
   [[ "${status}" -ne 0 ]] || return 1
   ! grep -qE '^[[:space:]]*(require_tool|update_require_tools)[[:space:]].*\bgh\b' \
-    "${INSTALL_SH_T6}" "${GA}/scripts/update.sh" || return 1
+    "${INSTALL_SH}" "${GA}/scripts/update.sh" || return 1
 }
 
 @test "install.sh: stock-Mac preflight PASSES with no gh and no jq on PATH (runnable python3 fallback)" {
-  t6_require_install_sh
+  require_install_sh
   # TOOLBIN carries only what a stock Mac ships (+ python3); GA_RELEASE_REPO is a
   # deliberately slash-less slug so the run exits 12 in fetch_release — PROOF that
   # preflight (and the parser resolution) already passed without gh/jq, with zero network.
-  t6_build_toolbin uname tar shasum curl python3 mktemp mkdir dirname ls cp rm mv cat || return 1
+  build_toolbin uname tar shasum curl python3 mktemp mkdir dirname ls cp rm mv cat || return 1
   run env -i PATH="${TOOLBIN}" HOME="${SANDBOX}" GA_DATA_ROOT="${SANDBOX}/.glass-atrium" TMPDIR="${SANDBOX}" \
     GA_DIR="${SANDBOX}/ga-dir" GA_RELEASE_REPO="no-slash-slug" \
-    /bin/bash "${INSTALL_SH_T6}"
+    /bin/bash "${INSTALL_SH}"
   [[ "${status}" -eq 12 ]] || return 1
   [[ "${output}" == *"<owner>/<repo> slug"* ]] || return 1
 }
 
 @test "install.sh preflight: neither jq nor python3 usable → loud exit 11 naming BOTH parsers + the brew remedy" {
-  t6_require_install_sh
-  t6_build_toolbin uname tar shasum curl mktemp mkdir dirname ls cp rm mv cat || return 1
+  require_install_sh
+  build_toolbin uname tar shasum curl mktemp mkdir dirname ls cp rm mv cat || return 1
   run env -i PATH="${TOOLBIN}" HOME="${SANDBOX}" GA_DATA_ROOT="${SANDBOX}/.glass-atrium" TMPDIR="${SANDBOX}" \
     GA_DIR="${SANDBOX}/ga-dir" GA_RELEASE_REPO="owner/repo" \
-    /bin/bash "${INSTALL_SH_T6}"
+    /bin/bash "${INSTALL_SH}"
   [[ "${status}" -eq 11 ]] || return 1
   [[ "${output}" == *"brew install jq"* ]] || return 1
   [[ "${output}" == *"python3"* ]] || return 1
@@ -1834,9 +1831,9 @@ t6_extract_fn() {
 # Build a probe driver: the extracted python3_runnable + a `command` shadow resolving
 # python3 to $1 (empty → not found) + an xcode-select shadow returning $2. `uname` is shadowed as
 # Darwin: the CLT gate is the Apple shim's, and the probe applies it on macOS only.
-t6_build_probe() {
+build_python3_probe() {
   local py_path="$1" clt_rc="$2" driver="${SANDBOX}/probe.sh"
-  t6_extract_fn python3_runnable "${driver}" || return 1
+  extract_install_sh_fn python3_runnable "${driver}" || return 1
   cat >>"${driver}" <<PROBE
 command() {
   if [[ "\$1" == "-v" && "\${2:-}" == "python3" ]]; then
@@ -1854,29 +1851,29 @@ PROBE
 }
 
 @test "install.sh python3 probe REJECTS the Apple /usr/bin/python3 shim when CLT is absent (GUI stub ≠ runnable)" {
-  t6_require_install_sh
-  driver="$(t6_build_probe /usr/bin/python3 2)" || return 1
+  require_install_sh
+  driver="$(build_python3_probe /usr/bin/python3 2)" || return 1
   run bash "${driver}"
   [[ "${status}" -eq 1 ]] || return 1
 }
 
 @test "install.sh python3 probe accepts /usr/bin/python3 when CLT is present (xcode-select -p succeeds)" {
-  t6_require_install_sh
-  driver="$(t6_build_probe /usr/bin/python3 0)" || return 1
+  require_install_sh
+  driver="$(build_python3_probe /usr/bin/python3 0)" || return 1
   run bash "${driver}"
   [[ "${status}" -eq 0 ]] || return 1
 }
 
 @test "install.sh python3 probe: the CLT gate applies ONLY to the Apple shim — a brew python3 passes WITHOUT CLT" {
-  t6_require_install_sh
-  driver="$(t6_build_probe /opt/homebrew/bin/python3 2)" || return 1
+  require_install_sh
+  driver="$(build_python3_probe /opt/homebrew/bin/python3 2)" || return 1
   run bash "${driver}"
   [[ "${status}" -eq 0 ]] || return 1
 }
 
 @test "install.sh python3 probe: no python3 on PATH at all → returns 1" {
-  t6_require_install_sh
-  driver="$(t6_build_probe '' 0)" || return 1
+  require_install_sh
+  driver="$(build_python3_probe '' 0)" || return 1
   run bash "${driver}"
   [[ "${status}" -eq 1 ]] || return 1
 }
@@ -1884,9 +1881,9 @@ PROBE
 # --- manifest_get: jq-hidden backend parity (// empty · // \"unknown\" · .files[]) ----------
 
 # Build a manifest_get driver pinned to backend $1; invoked as: bash driver <mode> <file>.
-t6_build_manifest_get() {
+build_manifest_get() {
   local backend="$1" driver="${SANDBOX}/mg-${backend}.sh"
-  t6_extract_fn manifest_get "${driver}" || return 1
+  extract_install_sh_fn manifest_get "${driver}" || return 1
   cat >>"${driver}" <<DRIVER
 _ga_manifest_parser="${backend}"
 manifest_get "\$1" "\$2"
@@ -1894,15 +1891,15 @@ DRIVER
   printf '%s\n' "${driver}"
 }
 
-t6_seed_manifests() {
+seed_manifests() {
   printf '%s' '{}' >"${SANDBOX}/empty.json"
   printf '%s' '{"version":"1.2.3","files":["a","b/c"]}' >"${SANDBOX}/full.json"
 }
 
 @test "manifest parser: python3 backend parity — version-or-empty ≡ jq '.version // empty'" {
-  t6_require_install_sh
-  t6_seed_manifests
-  driver="$(t6_build_manifest_get python3)" || return 1
+  require_install_sh
+  seed_manifests
+  driver="$(build_manifest_get python3)" || return 1
   run bash "${driver}" version-or-empty "${SANDBOX}/empty.json"
   [[ "${status}" -eq 0 && -z "${output}" ]] || return 1
   run bash "${driver}" version-or-empty "${SANDBOX}/full.json"
@@ -1910,9 +1907,9 @@ t6_seed_manifests() {
 }
 
 @test "manifest parser: python3 backend parity — version-or-unknown ≡ jq '.version // \"unknown\"'" {
-  t6_require_install_sh
-  t6_seed_manifests
-  driver="$(t6_build_manifest_get python3)" || return 1
+  require_install_sh
+  seed_manifests
+  driver="$(build_manifest_get python3)" || return 1
   run bash "${driver}" version-or-unknown "${SANDBOX}/empty.json"
   [[ "${status}" -eq 0 && "${output}" == "unknown" ]] || return 1
   run bash "${driver}" version-or-unknown "${SANDBOX}/full.json"
@@ -1920,9 +1917,9 @@ t6_seed_manifests() {
 }
 
 @test "manifest parser: python3 backend parity — files ≡ jq '.files[]' (incl. iterate-null → exit 5)" {
-  t6_require_install_sh
-  t6_seed_manifests
-  driver="$(t6_build_manifest_get python3)" || return 1
+  require_install_sh
+  seed_manifests
+  driver="$(build_manifest_get python3)" || return 1
   run bash "${driver}" files "${SANDBOX}/full.json"
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == "$(printf 'a\nb/c')" ]] || return 1
@@ -1931,11 +1928,11 @@ t6_seed_manifests() {
 }
 
 @test "manifest parser: jq and python3 backends emit IDENTICAL output across all three modes" {
-  t6_require_install_sh
+  require_install_sh
   command -v jq >/dev/null 2>&1 || skip "jq required for the cross-backend compare"
-  t6_seed_manifests
-  jq_drv="$(t6_build_manifest_get jq)" || return 1
-  py_drv="$(t6_build_manifest_get python3)" || return 1
+  seed_manifests
+  jq_drv="$(build_manifest_get jq)" || return 1
+  py_drv="$(build_manifest_get python3)" || return 1
   local mode file
   for mode in version-or-empty version-or-unknown files; do
     for file in empty.json full.json; do
