@@ -11,7 +11,8 @@ import json
 import os
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 
 PORT_FILE, LOG_FILE, REPLY_FILE = sys.argv[1], sys.argv[2], sys.argv[3]
 request_count = 0
@@ -56,7 +57,8 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-server = HTTPServer(("127.0.0.1", 0), Handler)
+# not HTTPServer: its bind looks up the name of 127.0.0.1, and a host with no answer for it blocks there for seconds
+server = TCPServer(("127.0.0.1", 0), Handler)
 with open(PORT_FILE + ".tmp", "w", encoding="utf-8") as port_file:
     port_file.write(str(server.server_address[1]))
 # rename → a reader never sees a half-written port

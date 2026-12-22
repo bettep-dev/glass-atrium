@@ -62,7 +62,7 @@ teardown() {
 # Refuses as the monitor's remote-cli gate does (cli-routes.ts → refuseUnlessCli) before any route answers.
 start_monitor_stub() {
   cat >"${SANDBOX}/stub.py" <<'PY'
-import http.server, json, re, sys
+import http.server, json, re, socketserver, sys
 log, routes, portfile = sys.argv[1:4]
 BROWSER = ("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "origin", "referer", "cookie")
 def route_answer(method, path):
@@ -93,8 +93,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = answer
     def log_message(self, *args):
         pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-open(portfile, "w").write(str(server.server_port))
+# not HTTPServer: its bind looks up the name of 127.0.0.1, and a host with no answer for it blocks there for seconds
+server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+open(portfile, "w").write(str(server.server_address[1]))
 server.serve_forever()
 PY
   python3 -I "${SANDBOX}/stub.py" "${REQUESTS}" "${ROUTES}" "${SANDBOX}/port" 3>&- &
