@@ -1,0 +1,8 @@
+version=1
+port=16145
+level=deny-and-allow
+switch=a8ae6e6ee929abea3afcfc5258c8ccd6f85273e0d4626d26c7279f3250f77c8e
+host-check-date=2026-03-14
+host-check-files=16c45aed9f3bcedfac392e03b0a0a2f07d3db63ebd12706d565eba026642e66
+host-check-switch=7b9d07f2404b102b3c62fede026097c5ab81668f18414abd8ea560cecb008006
+end

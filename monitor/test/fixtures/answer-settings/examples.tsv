@@ -1,0 +1,91 @@
+# Every example and what a reader answers for it; the form itself: hooks/lib/permission-answer.sh.
+# A row reads the settings file <settings>.txt beside the values in halves/<half>/, all of them with the right
+# owner and mode. A port of - and no key go with the level off; a host check is off, or on since its date.
+# settings	half	level	port	keys	host check
+# read as written
+deny	own	deny	16145	0	off
+deny-and-allow	own	deny-and-allow	16145	0	off
+deny-with-key	own	deny	16145	1	off
+keys-active-and-pending	own	deny-and-allow	16145	2	off
+host-check	own	deny-and-allow	16145	1	2026-03-14
+host-check-at-deny	own	deny	16145	0	2026-03-14
+host-check-leap-day	own	deny-and-allow	16145	0	2028-02-29
+port-lowest	own	deny-and-allow	1	0	off
+port-highest	own	deny-and-allow	65535	0	off
+key-id-shortest	own	deny-and-allow	16145	1	off
+key-id-longest	own	deny-and-allow	16145	1	off
+size-at-limit	own	deny-and-allow	16145	6	off
+# switched off
+level-off	own	off	-	0	off
+# the whole text
+empty	own	off	-	0	off
+end-missing	own	off	-	0	off
+last-line-unended	own	off	-	0	off
+text-after-end	own	off	-	0	off
+line-ends-crlf	own	off	-	0	off
+nul-byte-inside	own	off	-	0	off
+nul-byte-after-end	own	off	-	0	off
+byte-order-mark	own	off	-	0	off
+blank-line	own	off	-	0	off
+comment-line	own	off	-	0	off
+leading-space	own	off	-	0	off
+trailing-space	own	off	-	0	off
+unknown-field	own	off	-	0	off
+lines-out-of-order	own	off	-	0	off
+size-over-limit	own	off	-	0	off
+# version, port and level
+version-missing	own	off	-	0	off
+version-unknown	own	off	-	0	off
+port-missing	own	off	-	0	off
+port-zero	own	off	-	0	off
+port-over-highest	own	off	-	0	off
+port-leading-zero	own	off	-	0	off
+port-not-a-number	own	off	-	0	off
+level-missing	own	off	-	0	off
+level-unknown	own	off	-	0	off
+level-uppercase	own	off	-	0	off
+level-twice	own	off	-	0	off
+# the switch digest
+switch-missing	own	off	-	0	off
+switch-none	own	off	-	0	off
+switch-uppercase	own	off	-	0	off
+switch-too-long	own	off	-	0	off
+# the place of the host check: all three lines or none
+host-check-date-missing	own	off	-	0	off
+host-check-files-missing	own	off	-	0	off
+host-check-switch-missing	own	off	-	0	off
+host-check-day-impossible	own	off	-	0	off
+host-check-leap-day-in-common-year	own	off	-	0	off
+host-check-month-impossible	own	off	-	0	off
+host-check-date-with-time	own	off	-	0	off
+host-check-files-malformed	own	off	-	0	off
+host-check-switch-malformed	own	off	-	0	off
+host-check-after-key	own	off	-	0	off
+# the unlock keys
+key-state-missing	own	off	-	0	off
+key-state-unknown	own	off	-	0	off
+key-id-too-short	own	off	-	0	off
+key-id-too-long	own	off	-	0	off
+key-id-impossible-length	own	off	-	0	off
+key-id-padded	own	off	-	0	off
+key-id-other-alphabet	own	off	-	0	off
+key-id-stray-bits-of-sixteen-bytes	own	off	-	0	off
+key-id-stray-bits-of-twenty-bytes	own	off	-	0	off
+key-id-twice	own	off	-	0	off
+key-public-other-curve	own	off	-	0	off
+key-public-compressed-point	own	off	-	0	off
+key-public-stray-bits	own	off	-	0	off
+key-public-other-alphabet	own	off	-	0	off
+key-public-missing	own	off	-	0	off
+key-with-fourth-field	own	off	-	0	off
+# the two values in the account's own folder, against the digests
+host-check	switch-other	off	-	0	off
+host-check	switch-absent	off	-	0	off
+host-check	switch-emptied	off	-	0	off
+host-check	switch-unended	off	-	0	off
+host-check	switch-two-lines	off	-	0	off
+host-check	swapped	off	-	0	off
+switch-of-short-value	switch-short	off	-	0	off
+host-check	host-check-other	deny-and-allow	16145	1	off
+host-check	host-check-absent	deny-and-allow	16145	1	off
+host-check	host-check-emptied	deny-and-allow	16145	1	off
