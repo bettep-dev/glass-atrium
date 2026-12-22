@@ -2561,7 +2561,7 @@ seed_monitor_heal_state() {
   [[ "$output" == *"claude NOT resolvable on the launchd plist PATH"* ]]
 }
 
-@test "P3: --restore-agents restores agent bodies from the agents-bak before-image (git-revert replacement)" {
+@test "--restore-agents restores agent bodies from the agents-bak before-image" {
   local cyc="2026-07-01_update-1.0.0_093000_4242"
   mkdir -p "${WORK}/agents-bak/${cyc}"
   printf 'BEFORE IMAGE BODY' >"${WORK}/agents-bak/${cyc}/dev-a.md.bak"
@@ -2588,7 +2588,7 @@ seed_monitor_heal_state() {
     ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
     AUTOAGENT_BACKUP_DIR="${WORK}/agents-bak" \
     bash "${SKILL}" --restore-agents "../etc/evil"
-  [ "$status" -eq 10 ] # SECURITY: request-supplied id cannot escape the base dir
+  [ "$status" -eq 10 ] # SECURITY: operator-supplied id argument cannot escape the base dir
   [[ "$output" == *"invalid cycle-id"* ]]
 }
 

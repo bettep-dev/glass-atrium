@@ -90,7 +90,7 @@
 #                        install-parity post-step (monitor rebuild + launchd
 #                        refresh).
 #   --restore-agents ID  restore agents/*.md from the agents-bak <ID> before-image
-#                        (git-revert replacement, consumed by P3-T5).
+#                        (run by an operator from a shell).
 #   --render-oneshot     render the DECOUPLED one-shot launchd plist and print its
 #                        path to stdout (ZERO writes elsewhere; no lock/DB). The
 #                        on-demand entry point P3-T3's route calls BEFORE
@@ -4016,7 +4016,7 @@ update_post_step() {
 }
 
 # ---------------------------------------------------------------------------
-# P3 — agents-bak restore (git-revert replacement, consumed by P3-T5) + retention
+# agents-bak restore + retention
 # ---------------------------------------------------------------------------
 #
 # The E4 merge writes a per-run before-image copy of each touched agent md into
@@ -4238,7 +4238,7 @@ update_restore_base_entry() {
 update_restore_agents() {
   local cycle_id="${1:-}" root base restore_dir bak bak_name rel target real store count=0 fail=0
   [[ -n "${cycle_id}" ]] || update_die_code 10 "--restore-agents requires a <cycle-id>"
-  # SECURITY: reject path separators / traversal in the request-supplied cycle-id.
+  # SECURITY: reject path separators / traversal in the operator-supplied cycle-id argument.
   case "${cycle_id}" in
     */* | *'..'*) update_die_code 10 "invalid cycle-id (no path separators): ${cycle_id}" ;;
     *) ;; # a plain <cycle_date>_update-<version>_<HHMMSS>_<pid> token — safe
