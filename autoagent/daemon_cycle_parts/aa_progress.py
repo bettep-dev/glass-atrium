@@ -189,8 +189,8 @@ def _read_window_days(latest: AaStart, agents_dir: Path, now: datetime) -> tuple
 
 def log_aa_progress(progress: AaProgress) -> None:
     """The cycle's one A/A state line: WARN when the A/A is closed without a pass, failed,
-    unread, or open past its finish or with its days unread, INFO otherwise. The record keeps an operator's cause as
-    given, so the text is flattened here."""
+    unread, or open past its finish or with its days unread, INFO otherwise. The record keeps an
+    operator's cause as given, so the text is flattened here."""
     state = AA_PROGRESS.STATE
     is_warned = progress.state in (state.CLOSED, state.FAILED, state.UNKNOWN) or (
         progress.days is not None and (_is_unread(progress.days) or _is_due(progress.days))

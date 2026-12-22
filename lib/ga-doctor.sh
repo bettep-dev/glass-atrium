@@ -1923,9 +1923,15 @@ _log_aa_state_row() {
   IFS=$'\x1f' read -r state reason start_id window days finish left restart restarted_on <<<"$1"
   case "${state}" in
     open)
-      [[ -n "${days}" && "${left}" != 0 ]] || level="note"
-      # shellcheck disable=SC2311  # a pure formatter: every branch prints
-      text="$(_get_open_aa_days_text "${days}" "${finish}" "${left}" "${reason}")"
+      if [[ -z "${days}" ]]; then
+        level="note"
+        text="days needed unread (${reason})"
+      elif [[ "${left}" == 0 ]]; then
+        level="note"
+        text="needs ${days} days, due since ${finish}, result not landed"
+      else
+        text="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
+      fi
       log "  ${level} : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${text}${restart:+; last restart ${restarted_on}: ${restart}}"
       ;;
     passed) log "  ok   : A/A ${start_id} passed (cycle of ${day})" ;;
@@ -1939,18 +1945,6 @@ _log_aa_state_row() {
     *) log "  note : A/A state unread — the cycle report of ${day} names a state this doctor does not know" ;;
   esac
   printf '%s' "${warns}"
-}
-
-# Args: $1 = the days an open A/A needs (empty = unread), $2 = its finish, $3 = the days left,
-# $4 = why the days are unread.
-_get_open_aa_days_text() {
-  if [[ -z "$1" ]]; then
-    printf 'days needed unread (%s)' "$4"
-  elif [[ "$3" == 0 ]]; then
-    printf 'needs %s days, due since %s, result not landed' "$1" "$2"
-  else
-    printf 'needs %s days, earliest finish %s if nothing restarts the window (%s day(s) left)' "$1" "$2" "$3"
-  fi
 }
 
 # Args: $1 = a count, $2 = the warning after it; logs nothing at a zero count.
