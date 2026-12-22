@@ -145,16 +145,16 @@ def _get_restart_date(latest: AaStart, restart_key: str | None) -> str | None:
 def _read_window_forecast(latest: AaStart, agents_dir: Path, now: datetime) -> dict:
     """The open window's days, their basis, the earliest finish and the days left; a read fault
     gives the unread basis with its reason instead."""
-    basis = AA_PROGRESS.DAYS_BASIS
     try:
-        needed, source = _read_window_days(latest, agents_dir, now)
+        needed, basis = _read_window_days(latest, agents_dir, now)
     except Exception as exc:  # noqa: BLE001 — the state stays open; only its days are unread
         reason = str(exc) if isinstance(exc, AaEvidenceUnreadable) else _describe_fault(exc)
-        return {"days": AaWindowDays(needed=None, basis=basis.UNREAD, left=None), "reason": reason}
+        unread = AaWindowDays(needed=None, basis=AA_PROGRESS.DAYS_BASIS.UNREAD, left=None)
+        return {"days": unread, "reason": reason}
     finish = latest.window_start + timedelta(days=needed)
     left = max(0, math.ceil((finish - now) / timedelta(days=1)))
     return {
-        "days": AaWindowDays(needed=needed, basis=source, left=left),
+        "days": AaWindowDays(needed=needed, basis=basis, left=left),
         "earliest_finish": finish.isoformat(),
     }
 

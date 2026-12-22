@@ -1898,12 +1898,13 @@ _doctor_report_aa_state() {
     IFS=$'\x1f' read -r state reason start_id window days finish left restart restarted_on <<<"${answer}"
     case "${state}" in
       open)
-        tail="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
         if [[ -z "${days}" ]]; then
           tail="days needed unread (${reason})"
         elif [[ "${left}" == 0 ]]; then
           level="note"
           tail="needs ${days} days, due since ${finish}, result not landed"
+        else
+          tail="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
         fi
         [[ -z "${restart}" ]] || tail="${tail}; last restart ${restarted_on}: ${restart}"
         log "  ${level} : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${tail}"

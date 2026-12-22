@@ -241,7 +241,7 @@ def redact_secrets(text: str) -> str:
     return scrubbed
 
 
-# C0, DEL and C1: an escape sequence redraws a terminal line without a line terminator
+# C0, DEL and C1
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
