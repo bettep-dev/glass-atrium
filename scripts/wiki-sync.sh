@@ -3,7 +3,8 @@
 #
 # Pipeline:
 #   1. Ensure DB exists (delegates to wiki-init-db.sh).
-#   2. Acquire wiki-lock (name: wiki-sync) to avoid concurrent compile races.
+#   2. Acquire wiki-lock (name: wiki-sync) to avoid concurrent compile races: the lock helper
+#      starts this script a second time as its command, and that run does steps 3-5.
 #   3. Walk wiki/notes/*.md and wiki/raw/*.md. For each file:
 #        - parse frontmatter (title, tags, type, source_url)
 #        - compare mtime against notes.mtime
@@ -22,6 +23,14 @@
 # Usage:
 #   wiki-sync.sh                # sync + regenerate master-index if dirty
 #   wiki-sync.sh --force-index  # force master-index regen even if clean
+#
+# Exit status:
+#   0  the local index and master-index.md are current and the database helper was loaded
+#   1  a precondition failed (sqlite3, python3 or the interpreter resolver is missing)
+#   2  the wiki-sync lock timed out, or the schema is missing (3 and 64 are the lock helper's own)
+#   5  the local index and master-index.md are current, but the database helper could not be
+#      loaded, so nothing was mirrored to the database; a file that has not changed is not sent
+#      again by a later sync
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -31,7 +40,7 @@ IFS=$'\n\t'
 # master-index.md write (regenerate_master_index) is the wikilink browse index
 # (LLM-only, no Obsidian app), not a data sink — also preserved.
 # WIKI_ROOT: single source of truth for the wiki data root (default = glass-atrium
-# store). WIKI_BASE is the alias the inner python heredoc reads (export below).
+# store). WIKI_BASE is the alias the inner python heredoc reads (passed by run_sync).
 WIKI_ROOT="${WIKI_ROOT:-${HOME}/.glass-atrium/wiki}"
 readonly WIKI_ROOT
 readonly WIKI_BASE="${WIKI_ROOT}"
@@ -83,12 +92,15 @@ fi
 run_sync() {
   local force_index="$1"
 
-  WIKI_BASE="${WIKI_BASE}" \
-  DB_PATH="${DB_PATH}" \
-  MASTER_INDEX="${MASTER_INDEX}" \
-  FORCE_INDEX="${force_index}" \
-  PG_HELPER_DIR="${SCRIPT_DIR}" \
-  "${PKG_PYTHON}" - <<'PYEOF'
+  # Every name the program below reads is given here, through env(1): the first three are
+  # readonly in this shell, and a readonly name cannot take a per-command assignment.
+  env \
+    WIKI_BASE="${WIKI_BASE}" \
+    DB_PATH="${DB_PATH}" \
+    MASTER_INDEX="${MASTER_INDEX}" \
+    FORCE_INDEX="${force_index}" \
+    PG_HELPER_DIR="${SCRIPT_DIR}" \
+    "${PKG_PYTHON}" - <<'PYEOF'
 import os
 import re
 import sqlite3
@@ -100,6 +112,8 @@ WIKI_BASE    = Path(os.environ["WIKI_BASE"])
 DB_PATH      = Path(os.environ["DB_PATH"])
 MASTER_INDEX = Path(os.environ["MASTER_INDEX"])
 FORCE_INDEX  = os.environ.get("FORCE_INDEX", "0") == "1"
+# Exit status of a run that indexed everything locally and mirrored nothing (see the header).
+EXIT_MIRROR_SKIPPED = 5
 
 # Dual-write: import shared helper. Failure to import (psycopg missing,
 # helper renamed) MUST NOT block SQLite writes — set a sentinel and proceed
@@ -417,6 +431,12 @@ def main() -> int:
         )
     finally:
         conn.close()
+    if not _PG_AVAILABLE:
+        sys.stderr.write(
+            "[wiki-sync] the local index and master index are current, but nothing was mirrored "
+            "to the database: the helper could not be loaded (exit %d)\n" % EXIT_MIRROR_SKIPPED
+        )
+        return EXIT_MIRROR_SKIPPED
     return 0
 
 
@@ -425,13 +445,14 @@ PYEOF
 }
 
 # 2. Run under wiki-lock
-# Export so the nested bash -c subshell sees them.
-export WIKI_BASE DB_PATH MASTER_INDEX
-
-if [[ -x "${LOCK_HELPER}" ]]; then
-  "${LOCK_HELPER}" with wiki-sync 60 -- \
-    bash -c "$(declare -f run_sync); run_sync ${FORCE_INDEX}"
-else
+# The lock helper starts this script a second time as its command, marked by WIKI_SYNC_LOCK_HELD,
+# and that run does the sync. It is handed nothing but its arguments: it resolves SCRIPT_DIR, the
+# interpreter and the paths above by itself, so no value has to be exported for it.
+if [[ "${WIKI_SYNC_LOCK_HELD:-0}" != 1 ]]; then
+  if [[ -x "${LOCK_HELPER}" ]]; then
+    WIKI_SYNC_LOCK_HELD=1 exec "${LOCK_HELPER}" with wiki-sync 60 -- \
+      bash "${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}" ${1+"$@"}
+  fi
   log "lock helper missing; running without lock"
-  run_sync "${FORCE_INDEX}"
 fi
+run_sync "${FORCE_INDEX}"

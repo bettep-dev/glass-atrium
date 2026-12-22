@@ -50,7 +50,11 @@ HOME = Path(os.environ.get("HOME", str(Path.home())))
 DEFAULT_WIKI_ROOT = Path(os.environ.get("WIKI_ROOT") or str(HOME / ".glass-atrium" / "wiki"))
 # DEFAULT_REPORTS_DIR derives from the ga_paths seam — defined below, AFTER the
 # hooks-dir sys.path insert that makes ga_paths importable.
-DEFAULT_SYNC_SCRIPT = HOME / ".claude" / "scripts" / "wiki-sync.sh"
+# The sync script ships beside this module (scripts/ is consumed in place from the store).
+DEFAULT_SYNC_SCRIPT = Path(__file__).resolve().parent / "wiki-sync.sh"
+# Exit status of the command line when the forced index sync did not finish cleanly: the report
+# is written first, and the stage runner (wiki-daemon-cycle.sh) logs the stage as failed.
+EXIT_SYNC_FAILED = 4
 
 # CLI binary — overridable for tests (matches AutoAgent convention)
 CLAUDE_BIN = os.environ.get("WIKI_DAEMON_CLAUDE_BIN", "claude")
@@ -219,7 +223,7 @@ class CompilationResult:
 class SyncResult:
     """Outcome of the once-per-cycle ``wiki-sync.sh --force-index`` invocation."""
 
-    mode: SyncMode              # 'real' | 'dry-run' | 'skipped'
+    mode: SyncMode              # 'real' | 'dry-run' | 'skipped' (script missing or not executable)
     exit_code: int              # -1 if not executed
     duration_sec: float
     stderr_tail: str            # last 400 chars (master-index regen log)
@@ -958,6 +962,20 @@ def run_force_index_sync(
     )
 
 
+def describe_sync_failure(result: SyncResult | None) -> str:
+    """Say why the forced index sync counts as failed; empty when it does not.
+
+    A sync left out on request ('dry-run') is not a failure. Every other outcome but a run that
+    exited 0 is: the script was missing or not executable ('skipped'), the run timed out, or it
+    exited non-zero. The index was due and is not known to be current.
+    """
+    if result is None or result.mode == "dry-run":
+        return ""
+    if result.mode == "real" and result.exit_code == 0:
+        return ""
+    return f"mode={result.mode} exit_code={result.exit_code}: {result.stderr_tail.strip()}"
+
+
 # -- Report emission --------------------------------------------------------
 
 
@@ -1242,6 +1260,10 @@ def _main(argv: list[str]) -> int:
     else:
         sys.stdout.write(payload + "\n")
 
+    sync_failure = describe_sync_failure(report.force_index_result)
+    if sync_failure:
+        sys.stderr.write(f"[wiki-daemon-cycle] forced index sync failed: {sync_failure}\n")
+        return EXIT_SYNC_FAILED
     return 0
 
 

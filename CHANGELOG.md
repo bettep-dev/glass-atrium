@@ -296,6 +296,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
+  work in a second shell that could not find the database helper, so the local
+  index was updated and nothing reached the database. The lock helper now
+  starts the script itself. A sync whose database helper cannot be loaded
+  still updates the local index and `master-index.md`, and exits 5 instead
+  of 0. A file indexed while the mirror was off reaches the database only when
+  it changes again.
+- The nightly wiki cycle runs its forced index sync again.
+  `wiki_daemon_cycle.py` looked for `wiki-sync.sh` in a folder the install no
+  longer fills and recorded the miss as a normal skip. It now runs the script
+  beside it, and a sync that is missing, not executable, timed out or exited
+  non-zero fails the cycle stage (`stage=cycle rc=4 FAILED` in the cycle log).
 - Every ⓘ button in the monitor shows its name as a tooltip. The button took
   a tooltip only from a prop no caller set, so a pointer got none.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
