@@ -222,6 +222,24 @@ drop_group() {
   [[ "${output}" != *"dormant hook binding(s)"* ]]
 }
 
+@test "a foreign hook on the permission event -> a note that adds no warning to the summary" {
+  local summary
+  write_full_settings
+  make_ga_sandbox
+  cp "${GA}/hooks/lib/project-settings-guard.sh" "${GA}/hooks/lib/claude-config-dirs.sh" "${GA_SANDBOX}/hooks/lib/"
+  run_doctor_ga_sandbox
+  summary="$(grep '^.*== doctor: ' <<<"${output}" | tail -n 1)"
+  [[ -n "${summary}" && "${output}" == *"ok   : permission hooks: "* ]] || { echo "${output}"; return 1; }
+  jq '.hooks.PermissionRequest = [{hooks: [{type: "command", command: "/tmp/answer.sh"}]}]' "${SETTINGS}" >"${SETTINGS}.new"
+  mv -f "${SETTINGS}.new" "${SETTINGS}"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"note : permission hooks: ${SETTINGS} binds 1 hook(s) to PermissionRequest"* && "$(grep '^.*== doctor: ' <<<"${output}" | tail -n 1)" == "${summary}" ]] || {
+    echo "summary before: ${summary}"
+    echo "${output}"
+    return 1
+  }
+}
+
 @test "prompt event -> the reply-language pointer reports bound on UserPromptSubmit" {
   write_full_settings
   run_doctor_sandbox

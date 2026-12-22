@@ -1726,6 +1726,11 @@ run_doctor() {
   #     hook off, or change the shell it runs under, before it prints; this read needs no session.
   _doctor_report_project_settings
 
+  # 35. hooks on the permission event that are not this install's own, in the user's settings —
+  #     registration kind B (report-only): its log lines only. Such a hook can answer a permission
+  #     dialog first; the project's own files are part of 34. Read-only.
+  _doctor_report_permission_hooks
+
   if [[ "${fail}" -eq 0 ]]; then
     # Warning-summary registration contract — a new doctor row declares ONE kind.
     # A (counted warning, user-actionable): counter + this total + the PASS breakdown below, all
@@ -2135,7 +2140,7 @@ _doctor_report_queue_mcp() {
 # (hooks/lib/project-settings-guard.sh → project_guard_read), so the doctor and the session-start
 # line report the same findings. Names only, never a value. No settings file there → no line.
 _doctor_report_project_settings() {
-  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" dir findings file kind name item items=""
+  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" dir findings file kind name item items="" foreign=""
   if [[ ! -r "${lib}" ]]; then
     log "  note : project settings: check skipped — ${lib} is not readable"
     return 0
@@ -2151,19 +2156,76 @@ _doctor_report_project_settings() {
     log "  note : project settings: ${dir}/.claude holds a settings file python3 could not read — what it sets for the hooks is unknown"
     return 0
   fi
-  if [[ -z "${findings}" ]]; then
-    log "  ok   : project settings: ${dir}/.claude sets nothing that switches the hooks off or redirects them"
-    return 0
-  fi
   while IFS=$'\t' read -r file kind name; do
+    [[ -n "${kind}" ]] || continue
     case "${kind}" in
+      foreignPermissionRequestHook)
+        foreign+="${dir}/.claude/${file}"$'\t'"${name}"$'\n'
+        continue
+        ;;
       env) item="${file} env ${name}" ;;
       *) item="${file} ${kind}" ;;
     esac
     items="${items:+${items}, }${item}"
   done <<<"${findings}"
+  while IFS=$'\t' read -r file name; do
+    [[ -z "${file}" ]] || _log_foreign_permission_hooks "${file}" "${name}"
+  done <<<"${foreign}"
+  if [[ -z "${items}" ]]; then
+    log "  ok   : project settings: ${dir}/.claude sets nothing that switches the hooks off or redirects them"
+    return 0
+  fi
   log "  note : project settings: ${dir}/.claude can switch Glass Atrium's hooks off or redirect them (${items})."
   log "         A session started here may run without the hooks' warning: a file that switches hooks off, or sets the shell's search path or start-up file, takes effect before any hook runs. Review the file before you start a session in this directory."
+}
+
+# §35 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
+# session started in the home directory, which the project read leaves out), and each profile's that is not a
+# link to the target's. One note per file with a finding, else one ok row that says what no file shows.
+_doctor_report_permission_hooks() {
+  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" files file count notes=0
+  if [[ ! -r "${lib}" ]]; then
+    log "  note : permission hooks: check skipped — ${lib} is not readable"
+    return 0
+  fi
+  # shellcheck source-path=SCRIPTDIR source=../hooks/lib/project-settings-guard.sh
+  source "${lib}"
+  # shellcheck disable=SC2311
+  files="$(_get_user_settings_files)"
+  while IFS= read -r file; do
+    [[ -n "${file}" ]] || continue
+    # shellcheck disable=SC2310,SC2311  # the read's status is the verdict
+    if ! count="$(project_guard_count_permission_hooks "${file}")"; then
+      log "  note : permission hooks: ${file} could not be read — whether it binds a hook to PermissionRequest is unknown"
+    elif [[ "${count}" != 0 ]]; then
+      _log_foreign_permission_hooks "${file}" "${count}"
+    else
+      continue
+    fi
+    notes=$((notes + 1))
+  done <<<"${files}"
+  [[ "${notes}" -eq 0 ]] || return 0
+  log "  ok   : permission hooks: the user's settings files bind none to PermissionRequest that is not Glass Atrium's (hooks from plugins, agent definitions, managed settings and --settings are not read)"
+}
+
+# One settings file per line, each once, those that exist.
+_get_user_settings_files() {
+  local grammar="${GA_ROOT}/hooks/lib/claude-config-dirs.sh" branches="" branch file
+  for file in "${SETTINGS_JSON}" "${TARGET_HOME}/settings.local.json"; do
+    [[ ! -f "${file}" ]] || printf '%s\n' "${file}"
+  done
+  # shellcheck disable=SC2311
+  [[ ! -r "${grammar}" ]] || branches="$(get_profile_branches "${grammar}")"
+  while IFS= read -r branch; do
+    file="${branch}/settings.json"
+    [[ -n "${branch}" && -f "${file}" && ! "${file}" -ef "${SETTINGS_JSON}" ]] || continue
+    printf '%s\n' "${file}"
+  done <<<"${branches}"
+}
+
+# <settings file> <count> — the count only: a hook's command can carry a secret.
+_log_foreign_permission_hooks() {
+  log "  note : permission hooks: $1 binds $2 hook(s) to PermissionRequest that are not Glass Atrium's — such a hook can answer a permission dialog before you see it. Review the file if you did not add them."
 }
 
 # a shared switch that starts every project's .mcp.json server unasked lets a project server take the name
