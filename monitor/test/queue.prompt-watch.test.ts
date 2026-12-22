@@ -1,12 +1,13 @@
 // Permission prompts across sweep passes: which reports become items once the host's listing is read, and every way a wait
-// ends — the agent's end event, the listing, the session's end or crash, a later prompt, a monitor restart.
+// ends — the agent's end event, the listing, the session's end or crash, a later prompt, a monitor restart. Beside them, what
+// the same reads do to a held call.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.prompt-watch.test.ts
 // The host is a script printing this file's listing; every pass is scoped to the test's own sessions.
 
 import test, { after, afterEach, before, describe, mock } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -18,6 +19,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
+import { type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
 import { HostStateProvider, LISTING_LIMIT } from "../src/server/queue/host-state.js";
 import { type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
@@ -488,6 +490,75 @@ describe("a wait that ended", () => {
     await runPass([held, restarted]);
     assert.deepEqual([await getOutline(held), await getOutline(restarted)], [["withdrawn main", `withdrawn ${UNLISTED_AGENT.id}`], ["withdrawn main"]]);
     assert.deepEqual([findReportIds(held), readFileSync(file.calls, "utf8")], [[], ""]);
+  });
+});
+
+describe("a held call", () => {
+  const heldIds: string[] = [];
+
+  afterEach(() => {
+    for (const id of heldIds.splice(0)) heldCalls.close(id, "lapse");
+  });
+
+  function hold(sessionId: string, agentId: string | null = null): OpenedCall {
+    const event = { session_id: sessionId, ...(agentId === null ? {} : { agent_id: agentId }), cwd: fixtureRoot, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm test" } };
+    const bytes = Buffer.from(JSON.stringify(event));
+    const opened = heldCalls.open(bytes, createHash("sha256").update(bytes).digest("hex"));
+    heldIds.push(opened.id);
+    return opened;
+  }
+
+  for (const agentId of [null, SUBAGENT.id]) {
+    test(`${agentId === null ? "of the main agent" : "inside an agent"} is kept while the listing shows its session at a prompt and closed by the listing once a later one shows it at work, in its own profile`, async () => {
+      const sessionId = await seedSession({ configDir: "/Users/dev/.claude-held" });
+      const held = hold(sessionId, agentId);
+      writeFileSync(file.calls, "");
+
+      await runPass([sessionId], { rows: [waiting(sessionId)] });
+      await runPass([sessionId], { rows: [waiting(sessionId)] });
+      const isHeldAtPrompt = heldCalls.ask(held.id, held.nonce);
+      await runPass([sessionId], { rows: [busy(sessionId, "interactive")] });
+
+      assert.deepEqual([isHeldAtPrompt, heldCalls.ask(held.id, held.nonce)], [true, false]);
+      assert.deepEqual(heldCalls.findCloseCounts({ sessionId, agentId }), { listing: 1 });
+      assert.deepEqual(readFileSync(file.calls, "utf8").trim().split("\n"), Array(3).fill("/Users/dev/.claude-held"));
+      assert.deepEqual(await getOutline(sessionId), [], "a held call alone raises no item");
+    });
+  }
+
+  test("no listing showed at a prompt is not closed by listings that show its session at work", async () => {
+    const sessionId = await seedSession();
+    const held = hold(sessionId);
+
+    await runPass([sessionId], { rows: [busy(sessionId, "interactive")] });
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+
+    assert.equal(heldCalls.ask(held.id, held.nonce), true);
+  });
+
+  describe("of the main agent, once seen at a prompt, is not closed by", () => {
+    const rows: Array<{ name: string; getRows?: (sessionId: string) => HostRow[]; prelude?: string; timeoutMs?: number }> = [
+      { name: "a failed listing", prelude: "exit 1" },
+      { name: "a listing past its time limit", prelude: "sleep 30", timeoutMs: 300 },
+      { name: "a listing cut off on its way", prelude: `printf '[{"sessionId":'; exit 0` },
+      { name: "a listing with a row in another shape", getRows: (sessionId) => [busy(sessionId, "interactive"), { sessionId: randomUUID(), status: 7 } as unknown as HostRow] },
+      { name: "a status the host never showed before", getRows: (sessionId) => [{ sessionId, status: "shell" }] },
+      { name: "a listing without its session", getRows: () => [busy(randomUUID(), "interactive")] },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const sessionId = await seedSession();
+        const held = hold(sessionId);
+        await runPass([sessionId], { rows: [waiting(sessionId)] });
+
+        await runPass([sessionId], { rows: row.getRows?.(sessionId) ?? [busy(sessionId, "interactive")], hostState: buildHost(row.prelude, row.timeoutMs) });
+
+        assert.equal(heldCalls.ask(held.id, held.nonce), true);
+        // the same call by the next listing that counts → the pass above did look at it
+        await runPass([sessionId], { rows: [busy(sessionId, "interactive")] });
+        assert.equal(heldCalls.ask(held.id, held.nonce), false);
+      });
+    }
   });
 });
 

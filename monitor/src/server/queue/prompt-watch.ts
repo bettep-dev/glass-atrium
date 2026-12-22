@@ -1,10 +1,12 @@
 // Permission prompts beside the sweep: which reports become items, which open items stay, and which waits are over.
 // Judged only after the host's listing is read, on each report as the store holds it then → an end event during the read wins.
+// The held calls are judged from the same reads by a stricter rule of their own; closing one releases nothing.
 
 import type { Prisma, QueueItem } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
-import { type HostListing, type HostListings, type HostStateProvider, LISTING_LIMIT, getWaitVerdict, isAtPrompt } from "./host-state.js";
+import { HELD_CALL_LIMIT, heldCalls } from "./held-calls.js";
+import { type HeldWait, type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, getHeldWaitVerdict, getWaitVerdict, isAtPrompt } from "./host-state.js";
 import { type PromptItemReport, putPromptItem, withdrawPromptItems } from "./items.js";
 import { storedCallsSchema } from "./owner-views.js";
 import { getNewestAt, permissionPrompts } from "./permission-prompts.js";
@@ -13,6 +15,9 @@ import { getNewestAt, permissionPrompts } from "./permission-prompts.js";
 const PROMPT_RAISE_MS = 30_000;
 // ponytail: 200 sessions or open items per pass, unordered → order by the last confirmed time if one machine ever holds more
 const READ_LIMIT = 200;
+/** Between two looks at new held calls → the first may start before the host lists their dialog. */
+const LOOK_GAP_MS = 500;
+const WATCHED_COLUMNS = { sessionId: true, isConfigDirSet: true, configDir: true } satisfies Prisma.QueueSessionSelect;
 const OPEN_PROMPT = { promptReportId: { not: null }, status: "open" } satisfies Prisma.QueueItemWhereInput;
 
 export interface PromptCheck {
@@ -49,9 +54,53 @@ interface PromptReading {
  * Nothing to judge → no call; a read still running → this pass starts none and the next one tries again.
  */
 export async function startPromptCheck(check: PromptCheck): Promise<void> {
-  const sessions = await findWatchedSessions(check);
-  if (sessions.length === 0) return;
-  check.hostState.start(sessions.map((session) => session.configDir), (listings) => putVerdicts(check, sessions, listings));
+  const [sessions, heldSessions] = await Promise.all([findWatchedSessions(check), findHeldSessions(heldCalls.findWaits(), check.scopeWhere)]);
+  if (sessions.length + heldSessions.length === 0) return;
+  check.hostState.start([...sessions, ...heldSessions].map((session) => session.configDir), (listings) => {
+    putHeldVerdicts(heldSessions, listings);
+    return putVerdicts(check, sessions, listings);
+  });
+}
+
+/**
+ * The looks at the host in a new held call's first seconds, one at a time; the sweep's passes look at it afterwards.
+ * A call inside an agent that none of them confirms is let go when they end, whatever became of the host's program.
+ */
+export class HeldCallWatchService {
+  private readonly hostState: HostStateProvider;
+  /** By call id, while its first seconds run. */
+  private readonly windows = new Map<string, NodeJS.Timeout>();
+  private nextLook: NodeJS.Timeout | null = null;
+
+  /** @param claudePath - as HostStateProvider's; a call of the host's program gets no longer than the window it serves */
+  constructor(claudePath: string | null) {
+    this.hostState = new HostStateProvider(claudePath, HELD_CALL_LIMIT.CONFIRM_MS);
+  }
+
+  watch(id: string): void {
+    this.windows.set(id, setTimeout(() => this.endWindow(id), HELD_CALL_LIMIT.CONFIRM_MS).unref());
+    if (this.nextLook === null) this.look();
+  }
+
+  /** Ends a running look; nothing is looked at or let go afterwards. */
+  async stop(): Promise<void> {
+    for (const timer of this.windows.values()) clearTimeout(timer);
+    this.windows.clear();
+    if (this.nextLook !== null) clearTimeout(this.nextLook);
+    await this.hostState.stop();
+  }
+
+  private endWindow(id: string): void {
+    this.windows.delete(id);
+    const wait = heldCalls.findWaits().find((held) => held.id === id);
+    if (wait !== undefined && wait.agentId !== null && wait.seenMs === null) heldCalls.close(id, "unconfirmed");
+  }
+
+  private look(): void {
+    const waits = heldCalls.findWaits().filter((wait) => this.windows.has(wait.id) && wait.seenMs === null);
+    this.nextLook = waits.length === 0 ? null : setTimeout(() => this.look(), LOOK_GAP_MS).unref();
+    if (waits.length > 0) void startHeldCheck(this.hostState, waits);
+  }
 }
 
 /**
@@ -87,10 +136,47 @@ async function findWatchedSessions({ now, scopeWhere, isStart }: PromptCheck): P
   const watched: Prisma.QueueSessionWhereInput = isStart ? {} : { OR: [{ sessionId: { in: dueIds } }, { items: { some: OPEN_PROMPT } }] };
   const rows = await getPrisma().queueSession.findMany({
     where: { AND: [scopeWhere, watched, { state: { in: ["live", "stale"] } }] },
-    select: { sessionId: true, isConfigDirSet: true, configDir: true },
+    select: WATCHED_COLUMNS,
     take: READ_LIMIT,
   });
-  return rows.map((row) => ({ sessionId: row.sessionId, configDir: row.isConfigDirSet ? row.configDir : null }));
+  return rows.map(toWatchedSession);
+}
+
+/** In any state: a reported end may be forged, and it must not keep a hold from being looked at. */
+async function findHeldSessions(waits: readonly HeldWait[], scopeWhere: PromptCheck["scopeWhere"] = {}): Promise<WatchedSession[]> {
+  if (waits.length === 0) return [];
+  const rows = await getPrisma().queueSession.findMany({
+    where: { AND: [scopeWhere, { sessionId: { in: waits.map((wait) => wait.sessionId) } }] },
+    select: WATCHED_COLUMNS,
+    take: HELD_CALL_LIMIT.MACHINE.CALLS,
+  });
+  return rows.map(toWatchedSession);
+}
+
+function toWatchedSession(row: Prisma.QueueSessionGetPayload<{ select: typeof WATCHED_COLUMNS }>): WatchedSession {
+  return { sessionId: row.sessionId, configDir: row.isConfigDirSet ? row.configDir : null };
+}
+
+/** A read still running → this one is skipped and the next look tries again. */
+async function startHeldCheck(hostState: HostStateProvider, waits: readonly HeldWait[]): Promise<void> {
+  try {
+    const sessions = await findHeldSessions(waits);
+    hostState.start(sessions.map((session) => session.configDir), async (listings) => putHeldVerdicts(sessions, listings));
+  } catch (error) {
+    logger.warn({ err: error }, "held calls not looked at — their sessions could not be read");
+  }
+}
+
+/** Judges each call as the store holds it now; one that opened during the read is too new for these listings. */
+function putHeldVerdicts(sessions: readonly WatchedSession[], byProfile: HostListings): void {
+  const listings = new Map(sessions.map(({ sessionId, configDir }) => [sessionId, byProfile.get(configDir)]));
+  for (const wait of heldCalls.findWaits()) {
+    const listing = listings.get(wait.sessionId);
+    if (listing?.verdict !== "read") continue;
+    const verdict = getHeldWaitVerdict(listing, wait);
+    if (verdict === "waiting") heldCalls.setSeen(wait.id, listing.startedMs);
+    if (verdict === "over") heldCalls.close(wait.id, "listing");
+  }
 }
 
 async function putVerdicts(check: PromptCheck, sessions: readonly WatchedSession[], byProfile: HostListings): Promise<void> {

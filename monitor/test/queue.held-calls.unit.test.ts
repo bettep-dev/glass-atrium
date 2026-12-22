@@ -366,6 +366,34 @@ describe("one held call per agent", () => {
   });
 });
 
+describe("what the store keeps of a call's wait", () => {
+  test("the latest sighting stays, through a later ask and an older sighting told late, and no other call is seen", () => {
+    const { store, advance } = createStore();
+    const seen = open(store, buildEvent());
+    advance(1_000);
+    const other = open(store, buildEvent({ agent_id: "a7c3e9f1d2b4c6e8" }));
+
+    store.setSeen(seen.id, 900);
+    store.setSeen(seen.id, 400);
+    store.ask(seen.id, seen.nonce);
+
+    assert.deepEqual(store.findWaits(), [
+      { id: seen.id, sessionId: SESSION_ID, agentId: null, openedMs: 0, seenMs: 900 },
+      { id: other.id, sessionId: SESSION_ID, agentId: "a7c3e9f1d2b4c6e8", openedMs: 1_000, seenMs: null },
+    ]);
+  });
+
+  test("a sighting of a closed call brings nothing back", () => {
+    const { store } = createStore();
+    const { id } = open(store, buildEvent());
+    store.close(id, "listing");
+
+    store.setSeen(id, 900);
+
+    assert.deepEqual([store.findWaits(), store.find(id)], [[], null]);
+  });
+});
+
 describe("closes", () => {
   const MAIN = { sessionId: SESSION_ID, agentId: null };
 
@@ -381,6 +409,7 @@ describe("closes", () => {
       },
     },
     { reason: "listing", close: ({ store, closing }) => store.close(closing.id, "listing") },
+    { reason: "unconfirmed", close: ({ store, closing }) => store.close(closing.id, "unconfirmed") },
     { reason: "press", close: ({ store, closing }) => store.close(closing.id, "press") },
     { reason: "session_end", close: ({ store, closing }) => store.close(closing.id, "session_end") },
   ];

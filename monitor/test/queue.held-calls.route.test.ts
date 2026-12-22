@@ -6,7 +6,8 @@ import test, { after, afterEach, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, copyFile, mkdir, mkdtemp } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { chmod, copyFile, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -53,12 +54,14 @@ let tmpRoot = "";
 let settings: Record<"deny" | "deny-and-allow" | "level-off", AnswerSettingsSource>;
 let level: keyof typeof settings = "deny";
 let app: FastifyInstance;
+let claudeCount = 0;
 
 before(async () => {
   await lockQueueRows();
   tmpRoot = await mkdtemp(path.join(tmpdir(), TEMP_PREFIX));
   settings = { deny: await createSettings("deny"), "deny-and-allow": await createSettings("deny-and-allow"), "level-off": await createSettings("level-off") };
-  app = await createApp({ getAnswerSettings: () => getAnswerSettingsFrom(settings[level]) });
+  // a host that shows every session at a prompt → no call inside an agent is let go while its test runs
+  app = await createApp({ claudePath: await createClaude(`cat '${path.join(tmpRoot, "all-waiting.json")}'`) });
 });
 
 // the store is the process's one → a call left behind would count against the next test's caps
@@ -93,6 +96,17 @@ async function createSettings(name: string): Promise<AnswerSettingsSource> {
   return { uid: { system: account, account }, folders: [tmpRoot, folder], file, halves };
 }
 
+/** A stand-in for the host's program. */
+async function createClaude(body: string): Promise<string> {
+  claudeCount += 1;
+  const filePath = path.join(tmpRoot, `claude-${claudeCount}`);
+  await writeFile(filePath, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  return filePath;
+}
+
+const buildRows = (sessionIds: string[], status: string): object[] =>
+  sessionIds.map((sessionId) => ({ sessionId, kind: "interactive", status, ...(status === "waiting" ? { waitingFor: "permission prompt" } : {}) }));
+
 async function createApp(overrides: Partial<QueueRouteOptions>): Promise<FastifyInstance> {
   const sink = new Writable({
     write(chunk, _encoding, done) {
@@ -109,6 +123,7 @@ async function createApp(overrides: Partial<QueueRouteOptions>): Promise<Fastify
     cliPath: "/opt/atrium-test/atrium-queue.sh",
     imageDir: path.join(tmpRoot, "images"),
     scannerPath: REPO_SECRET_SCANNER_PATH,
+    getAnswerSettings: () => getAnswerSettingsFrom(settings[level]),
     ...overrides,
   });
   registerAuditLogHook(instance);
@@ -131,6 +146,7 @@ async function seedSession(state: QueueSessionState = "live"): Promise<string> {
       lastSeenAt: new Date(),
     },
   });
+  await writeFile(path.join(tmpRoot, "all-waiting.json"), JSON.stringify(buildRows(trackedSessionIds, "waiting")));
   return sessionId;
 }
 
@@ -162,8 +178,8 @@ function sendOpen(bytes: Buffer, { headers = {}, payload = bytes, instance = app
   });
 }
 
-async function openCall(bytes: Buffer): Promise<OpenedCall> {
-  const response = await sendOpen(bytes);
+async function openCall(bytes: Buffer, instance = app): Promise<OpenedCall> {
+  const response = await sendOpen(bytes, { instance });
   assert.equal(response.statusCode, 201, response.body);
   const opened: OpenedCall = response.json();
   openedIds.push(opened.id);
@@ -246,7 +262,7 @@ describe("open", () => {
   });
 
   test("with no reader handed in, the level is the one the settings' fixed path gives", async (t) => {
-    const instance = await createApp({});
+    const instance = await createApp({ getAnswerSettings: undefined });
     t.after(() => instance.close());
 
     const response = await sendOpen(buildEvent(randomUUID()), { instance });
@@ -415,6 +431,76 @@ describe("ask and collect", () => {
     const claims = [{ id: randomUUID(), nonce: held.nonce }, { id: held.id, nonce: other.nonce }];
 
     for (const claim of claims) assert.deepEqual([await ask(claim), (await post(ROUTE.collect, claim)).json()], [GONE, NOTHING_TO_COLLECT]);
+  });
+});
+
+describe("the look at the host's listing after an open", () => {
+  /** Held → how long after `sinceMs` the store let it go. */
+  async function getHeldMs(id: string, sinceMs: number): Promise<number> {
+    while (heldCalls.find(id) !== null) {
+      assert.ok(performance.now() - sinceMs < HELD_CALL_LIMIT.LAPSE_MS - 1_000, "the call was held until its lapse");
+      await delay(20);
+    }
+    return performance.now() - sinceMs;
+  }
+
+  const silent: Array<{ name: string; getBody: (sessionId: string) => string }> = [
+    { name: "shows its session at work", getBody: (sessionId) => `echo '${JSON.stringify(buildRows([sessionId], "busy"))}'` },
+    { name: "fails", getBody: () => "exit 1" },
+    { name: "hangs", getBody: () => "sleep 30" },
+  ];
+  for (const row of silent) {
+    test(`a host program that ${row.name}: a call inside an agent is let go to the terminal in three seconds, and the main agent's stays`, async (t) => {
+      const sessionId = await seedSession();
+      const instance = await createApp({ claudePath: await createClaude(row.getBody(sessionId)) });
+      t.after(() => instance.close());
+      const main = await openCall(buildEvent(sessionId), instance);
+      const sinceMs = performance.now();
+      const inAgent = await openCall(buildEvent(sessionId, { agentId: SUBAGENT.id }), instance);
+      const atFirst = await ask(inAgent);
+
+      const heldMs = await getHeldMs(inAgent.id, sinceMs);
+
+      assert.ok(heldMs >= HELD_CALL_LIMIT.CONFIRM_MS - 5 && heldMs < HELD_CALL_LIMIT.CONFIRM_MS + 1_500, `let go after ${heldMs} ms`);
+      assert.deepEqual([atFirst, await ask(inAgent), (await post(ROUTE.collect, inAgent)).json(), await ask(main)], [HELD, GONE, NOTHING_TO_COLLECT, HELD]);
+      assert.deepEqual(heldCalls.findCloseCounts({ sessionId, agentId: SUBAGENT.id }), { unconfirmed: 1 });
+      assert.deepEqual((await findCallRows(inAgent.id, 2)).at(-1)?.payload, { change: { sessionId, callId: inAgent.id, reason: "unconfirmed" } });
+    });
+  }
+
+  test("a call inside an agent whose session is shown at a prompt, even if not at once, keeps its hold past the three seconds", async (t) => {
+    const sessionId = await seedSession();
+    const askedPath = path.join(tmpRoot, "asked-once");
+    const [busy, waiting] = ["busy", "waiting"].map((status) => JSON.stringify(buildRows([sessionId], status)));
+    const instance = await createApp({ claudePath: await createClaude(`if [ -e '${askedPath}' ]; then echo '${waiting}'; else touch '${askedPath}'; echo '${busy}'; fi`) });
+    t.after(() => instance.close());
+    const held = await openCall(buildEvent(sessionId, { agentId: SUBAGENT.id }), instance);
+
+    await delay(HELD_CALL_LIMIT.CONFIRM_MS + 500);
+
+    assert.deepEqual(await ask(held), HELD);
+  });
+
+  test("a call that arrives while a listing runs is judged by the next one alone, and no two run at once", async (t) => {
+    const sessionId = await seedSession();
+    const logPath = path.join(tmpRoot, "listing-calls");
+    const [busy, waiting] = ["busy", "waiting"].map((status) => JSON.stringify(buildRows([sessionId], status)));
+    // only the first listing, running as the second call arrives, shows the session at a prompt
+    const body = `if [ -e '${logPath}' ]; then rows='${busy}'; else rows='${waiting}'; fi\necho start >> '${logPath}'; sleep 0.6; echo end >> '${logPath}'; echo "$rows"`;
+    const instance = await createApp({ claudePath: await createClaude(body) });
+    t.after(() => instance.close());
+    await openCall(buildEvent(sessionId), instance);
+    for (let attempt = 0; attempt < 200 && !existsSync(logPath); attempt += 1) await delay(10);
+    const sinceMs = performance.now();
+    const late = await openCall(buildEvent(sessionId, { agentId: SUBAGENT.id }), instance);
+
+    await getHeldMs(late.id, sinceMs);
+
+    const counts = [null, SUBAGENT.id].map((agentId) => heldCalls.findCloseCounts({ sessionId, agentId }));
+    assert.deepEqual(counts, [{ listing: 1 }, { unconfirmed: 1 }], "the first listing showed the first call's dialog and said nothing of the late call");
+    const marks = (await readFile(logPath, "utf8")).trim().split("\n");
+    assert.ok(marks.length >= 3, "a second listing ran for the late call");
+    assert.deepEqual(marks, marks.map((_mark, index) => (index % 2 === 0 ? "start" : "end")));
   });
 });
 

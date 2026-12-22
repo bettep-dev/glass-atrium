@@ -11,6 +11,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 
 import { insertHeldCallEnd } from "../middleware/audit-log.js";
 import { QueueRequestError } from "./errors.js";
+import type { HeldWait } from "./host-state.js";
 import { getNameRepeat } from "./repeated-names.js";
 import { permissionRequestEventSchema } from "./schemas.js";
 
@@ -19,6 +20,7 @@ import { permissionRequestEventSchema } from "./schemas.js";
  * - CALL_BYTES / MACHINE.BYTES count received bytes · SESSION_CALLS / MACHINE.CALLS count calls held at once
  * - COUNTED_AGENTS: agents whose closes are counted; above MACHINE.CALLS → there is always one without a held call to forget
  * - LAPSE_MS runs from the hook's last ask, the opening included → several of its short asks may fail before the call goes
+ * - CONFIRM_MS runs from the opening: how long a call inside an agent stays held without a listing that shows its session at a prompt
  */
 export const HELD_CALL_LIMIT = {
   CALL_BYTES: 1024 * 1024,
@@ -26,6 +28,7 @@ export const HELD_CALL_LIMIT = {
   MACHINE: { BYTES: 16 * 1024 * 1024, CALLS: 64 },
   COUNTED_AGENTS: 256,
   LAPSE_MS: 15_000,
+  CONFIRM_MS: 3_000,
 } as const;
 
 const NONCE_BYTES = 32;
@@ -56,8 +59,12 @@ export interface OpenedCall {
   readonly nonce: string;
 }
 
-/** Why a held call ended; `listing` → the host's session listing shows its dialog is over or never opened. */
-export type CloseReason = "newer_call" | "listing" | "lapse" | "press" | "session_end";
+/**
+ * Why a held call ended.
+ * - listing: the host's session listing showed its dialog, and a later one that it is over
+ * - unconfirmed: no listing showed the dialog of a call inside an agent within CONFIRM_MS → it may open only once the hook lets go
+ */
+export type CloseReason = "newer_call" | "listing" | "unconfirmed" | "lapse" | "press" | "session_end";
 
 /** A reason that never closed a call of the agent is absent. */
 export type CloseCounts = Readonly<Partial<Record<CloseReason, number>>>;
@@ -70,8 +77,11 @@ type CloseListener = (call: Pick<HeldCall, "id" | "sessionId">, reason: CloseRea
 interface StoredCall {
   readonly call: HeldCall;
   readonly nonceHash: Buffer;
-  /** On the store's elapsed clock. */
+  // the three times are on the store's elapsed clock
+  readonly openedMs: number;
   readonly askedMs: number;
+  /** As HeldWait.seenMs. */
+  readonly seenMs: number | null;
 }
 
 /** In-memory store, at most one call per agent: its newest. Every access first removes the calls whose hook stopped asking. */
@@ -107,7 +117,8 @@ export class HeldCallRepository {
     const nonce = randomBytes(NONCE_BYTES).toString("base64url");
     // new Uint8Array copies, where Buffer's own slice would share the sender's memory
     const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt: this.now(), answers };
-    this.stored.set(id, { call, nonceHash: getHash(nonce), askedMs: this.elapsedMs() });
+    const openedMs = this.elapsedMs();
+    this.stored.set(id, { call, nonceHash: getHash(nonce), openedMs, askedMs: openedMs, seenMs: null });
     return { id, nonce };
   }
 
@@ -125,6 +136,18 @@ export class HeldCallRepository {
   find(id: string): HeldCall | null {
     this.deleteLapsed();
     return structuredClone(this.stored.get(id)?.call ?? null);
+  }
+
+  /** Every held call's wait, none of its text. */
+  findWaits(): HeldWait[] {
+    this.deleteLapsed();
+    return [...this.stored.values()].map(({ call: { id, sessionId, agentId }, openedMs, seenMs }) => ({ id, sessionId, agentId, openedMs, seenMs }));
+  }
+
+  /** A listing begun at `seenMs` showed the call's session at a prompt; the latest one stays, and a call already gone stays gone. */
+  setSeen(id: string, seenMs: number): void {
+    const stored = this.stored.get(id);
+    if (stored !== undefined) this.stored.set(id, { ...stored, seenMs: Math.max(seenMs, stored.seenMs ?? seenMs) });
   }
 
   /** Ends one hold; a call already gone stays as it closed. */

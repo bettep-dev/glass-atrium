@@ -21,10 +21,11 @@ import { getPeerSessions } from "../queue/owner-sessions.js";
 import { permissionPrompts } from "../queue/permission-prompts.js";
 import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
 import type { TargetDeps } from "../queue/prompt-target.js";
-import { endAgentPrompt, endSessionPrompts } from "../queue/prompt-watch.js";
+import { HeldCallWatchService, endAgentPrompt, endSessionPrompts } from "../queue/prompt-watch.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
 import { getSecretScannerPath } from "../queue/relay-scan.js";
 import { deregisterSession, putSessionName, registerSession } from "../queue/registry.js";
+import { findClaudePath } from "../queue/resume-spawn.js";
 import { secretRequests } from "../queue/scan-approvals.js";
 import { buildHostAllowlistHook } from "../queue/request-gate.js";
 import { hasBrowserSignal } from "../request-guards.js";
@@ -67,6 +68,8 @@ export interface QueueRouteOptions {
   imageDir: string;
   /** The install's secret scanner the relay and post routes run, fixed here so no request can name another. */
   scannerPath: string;
+  /** The `claude` whose session listing the held calls are checked against, fixed here; absent or null → no listing is ever read. */
+  claudePath?: string | null;
   /** For a suite alone, which reads its own source; absent → getAnswerSettings, by its fixed path. */
   getAnswerSettings?: () => Promise<AnswerSettings>;
 }
@@ -80,6 +83,7 @@ export function resolveQueueRouteOptions(): QueueRouteOptions {
     cliPath: getQueueCliPath(gaRoot),
     imageDir: getQueueImageDir(gaRoot),
     scannerPath: getSecretScannerPath(gaRoot),
+    claudePath: findClaudePath(),
   };
 }
 
@@ -313,6 +317,8 @@ function getPromptReply(request: FastifyRequest, sessionId: string, reportId: st
 // Its own encapsulated plugin → the raw-bytes parser and the no-store mark reach these three alone
 async function heldCallPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
   const readSettings = options.getAnswerSettings ?? getAnswerSettings;
+  const watcher = new HeldCallWatchService(options.claudePath ?? null);
+  app.addHook("onClose", () => watcher.stop());
   app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
   app.addHook("onSend", setNoStoreHeader);
   app.post("/api/queue/held-calls/open", HELD_CALL_ROUTE_OPTIONS, async (request, reply) =>
@@ -322,6 +328,7 @@ async function heldCallPlugin(app: FastifyInstance, options: QueueRouteOptions):
       input: request.headers,
       work: async ({ [CALL_DIGEST_HEADER]: digest }) => {
         const opened = await openHeldCall(request, digest, readSettings);
+        watcher.watch(opened.id);
         reply.code(201);
         return opened;
       },
