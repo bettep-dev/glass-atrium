@@ -200,7 +200,7 @@ class IsTeammateTest(SpawnTypeCase):
             ("over the size bound", teammate + padding, "in_process_teammate", False),
             ("task kind the host renamed", teammate.replace(b"in_process", b"local"), "local_teammate", True),
         ]
-        sidecar = self.subagents / ("agent-%s.meta.json" % AGENT_ID)
+        sidecar = self.write_sidecar({})
         for label, raw, kind, expected in rows:
             with self.subTest(label), unittest.mock.patch.object(spawn_type, "TEAMMATE_TASK_KIND", kind):
                 sidecar.write_bytes(raw)

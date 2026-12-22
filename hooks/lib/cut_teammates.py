@@ -131,17 +131,14 @@ def ends_on_open_tool_call(path):
 def _iter_turn_records(path):
     """(kind, blocks) of each assistant and user record, newest first; an unparsable one ends the
     walk unless it is the last line."""
-    newest = True
-    for line in ReversedLines(path, cap_bytes=TAIL_BYTES):
-        if not line.strip():
-            continue
-        is_last_line, newest = newest, False
+    lines = (line for line in ReversedLines(path, cap_bytes=TAIL_BYTES) if line.strip())
+    for index, line in enumerate(lines):
         if '"assistant"' not in line and '"user"' not in line:
             continue  # no record of either type: skipped unparsed
         try:
             record = json.loads(line)
         except ValueError:
-            if is_last_line:
+            if index == 0:
                 continue
             return
         if isinstance(record, dict) and record.get("type") in ("assistant", "user"):

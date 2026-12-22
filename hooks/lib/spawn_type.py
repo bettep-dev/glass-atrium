@@ -20,7 +20,7 @@ sidecar or a decision only when the registry lists it. A spawn whose type is not
 keeps its envelope name, and the injector slot records one UNRESOLVED line for it.
 
 The same sidecar says whether a spawn is a named teammate: its taskKind. is_teammate asks by the
-spawn's ids, get_teammate_sidecar by a sidecar path the caller already knows (cut_teammates.py).
+spawn's ids, get_teammate_sidecar by a sidecar path the caller already knows.
 
 Stdlib only. Started as `python3 -I -S spawn_type.py [--bind] [--log] -- TYPE ID SESSION TRANSCRIPT`,
 or with `--envelope` in place of the four values to read them from a hook envelope on stdin; loaded
