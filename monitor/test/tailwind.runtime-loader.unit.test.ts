@@ -9,10 +9,11 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
-const LOADER_SRC = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../public/tailwind-runtime-loader.js"), "utf8");
+const PUBLIC_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../public");
+const LOADER_SRC = readFileSync(resolve(PUBLIC_ROOT, "tailwind-runtime-loader.js"), "utf8");
+const PROVENANCE = JSON.parse(readFileSync(resolve(PUBLIC_ROOT, "assets/vendor/tailwindcss-play-cdn.provenance.json"), "utf8")) as { bundle_file: string };
 const CONFIG = "tailwind-config.js";
-// the runtime's path as the loader spells it (the vendor-pin suite holds that spelling to the provenance record)
-const RUNTIME = /RUNTIME_SRC = "([^"]+)"/.exec(LOADER_SRC)?.[1] ?? "";
+const RUNTIME = `assets/vendor/${PROVENANCE.bundle_file}`;
 const THEME = { theme: "the shell's" };
 
 type Listener = () => void;
