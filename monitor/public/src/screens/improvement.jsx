@@ -2246,7 +2246,7 @@ function getTierWordsI(tier) {
 		: <HeadStatus tone="warn">{`Needs your approval (${tier})`}</HeadStatus>;
 }
 
-// stored machine keys → drawer words (cost guard: daemon_cycle.derive_cost_guard_state)
+// stored machine keys → drawer words (cost guard: autoagent/daemon_cycle_parts/cost_guard_alerts.py derive_cost_guard_state)
 const DETAIL_WORDS_I = {
 	status: {
 		pending: "Awaiting approval",

@@ -2507,6 +2507,8 @@ seed_monitor_heal_state() {
   grep -q "<string>com.glass-atrium.update-oneshot</string>" "${WORK}/oneshot.plist"
   grep -q "<string>--headless</string>" "${WORK}/oneshot.plist" # runs headless update.sh
   grep -q "<key>RunAtLoad</key>" "${WORK}/oneshot.plist"        # one-shot: runs on bootstrap
+  # launchd passes no shell environment → the plist names the install the job updates
+  grep -A1 "<key>GA_ROOT</key>" "${WORK}/oneshot.plist" | grep -qF "<string>${INSTALL}</string>"
   if command -v plutil >/dev/null 2>&1; then
     run plutil -lint -s "${WORK}/oneshot.plist"
     [ "$status" -eq 0 ] # the rendered plist is valid

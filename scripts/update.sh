@@ -3561,9 +3561,11 @@ update_launchd_log_dir() {
 
 # Render the decoupled one-shot plist to update_oneshot_plist_path(). Env (HOME + a
 # PATH leading with the node + claude bins) is config-derived so `claude` resolves
-# for the merge stage; NO secret is embedded (the OAuth token is loaded at runtime
-# from the 0600 secrets file by claude_auth_load_env). RunAtLoad=true + no KeepAlive
-# = a one-shot that runs on bootstrap then exits. Echoes the rendered path.
+# for the merge stage; GA_ROOT names this install, since launchd passes no shell env
+# and an unset GA_ROOT means the home install; NO secret is embedded (the OAuth token
+# is loaded at runtime from the 0600 secrets file by claude_auth_load_env).
+# RunAtLoad=true + no KeepAlive = a one-shot that runs on bootstrap then exits.
+# Echoes the rendered path.
 update_render_oneshot_plist() {
   local out root node_bin node_dir claude_bin claude_dir path_value tmp
   local e_home e_root e_script e_path log_dir e_log
@@ -3614,6 +3616,8 @@ update_render_oneshot_plist() {
 	<dict>
 		<key>HOME</key>
 		<string>${e_home}</string>
+		<key>GA_ROOT</key>
+		<string>${e_root}</string>
 		<key>PATH</key>
 		<string>${e_path}</string>
 	</dict>
