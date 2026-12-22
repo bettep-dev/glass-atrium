@@ -8,12 +8,18 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
+import { logger } from "../logger.js";
 import type { RemoteAuditWriter } from "../remote/gate.js";
 // Shared with the request gate — this hook must observe exactly the set the gate judges.
 import { MUTATION_METHODS } from "../request-guards.js";
 
 // The monitor page's actor: every covered route the page drives (the owner routes admit only its origin).
 export const AUDIT_ACTOR = "monitor-web";
+
+// An act of the monitor itself, which no request's own row records.
+const MONITOR_ACTOR = "monitor";
+
+const HELD_CALL_RESOURCE = "queue-held-call";
 
 // audit_log.actor is VarChar(64); a session id is a 36-char UUID, so the cap only guards a malformed caller.
 const ACTOR_MAX_LENGTH = 64;
@@ -61,6 +67,9 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   // Permission-prompt reports, session-only: the row names the session and the report, never a tool, an agent or a target
   ["/api/queue/permission-prompts", "queue-permission-prompt"],
   ["/api/queue/permission-prompts/end", "queue-permission-prompt"],
+  // A held permission call, session-only: this row is the start of the hold and insertHeldCallEnd writes its end → the hook's polls
+  // between them (ask, collect) are not covered, as each would add a row every few seconds
+  ["/api/queue/held-calls/open", HELD_CALL_RESOURCE],
   // Session image upload: the row's change names the uploading session and the stored image id, never the bytes or the name
   ["/api/queue/attachments", "queue-image"],
   // Session lifecycle (SessionStart / SessionEnd and a name update): one row per call, naming the session, never its paths or name
@@ -77,6 +86,7 @@ export const SESSION_ACTOR_ROUTES: ReadonlySet<string> = new Set([
   "/api/queue/scan-approvals/consume",
   "/api/queue/permission-prompts",
   "/api/queue/permission-prompts/end",
+  "/api/queue/held-calls/open",
   "/api/queue/attachments",
 ]);
 
@@ -283,6 +293,26 @@ export async function insertAudit(request: FastifyRequest, outcome: AuditOutcome
 /** The response is already covered by a written row (its own, or a refusal window's one counted row) → the hook writes none. */
 export function setAuditRecorded(request: FastifyRequest): void {
   (request as FastifyRequest & AuditChangeCarrier).isAuditWritten = true;
+}
+
+/**
+ * The end of one held permission call, its start being the row of its `open` request: never a tool, an agent or call text.
+ * Never rejects: a failed INSERT is logged and the call stays closed. Calls held when the monitor stops leave no end row.
+ */
+export async function insertHeldCallEnd(call: { id: string; sessionId: string }, reason: string): Promise<void> {
+  const change = { sessionId: call.sessionId, callId: call.id, reason };
+  try {
+    await writeAuditRow(getPrisma(), {
+      actor: MONITOR_ACTOR,
+      actionKind: `${HELD_CALL_RESOURCE}.close`,
+      resultCode: "success",
+      targetTable: HELD_CALL_RESOURCE,
+      targetId: null,
+      payload: { change },
+    });
+  } catch (error) {
+    logger.warn({ err: error, ...change }, "audit row of a held call's end not written");
+  }
 }
 
 /** Row a mutating covered route's response records; null for a read, an unmatched or an uncovered route. */

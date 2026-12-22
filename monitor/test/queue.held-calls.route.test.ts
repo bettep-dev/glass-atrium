@@ -1,0 +1,461 @@
+// Held-call routes: a local hook hands in the call it waits on, keeps asking for it and takes its answer. Nothing makes an answer
+// here, so these tests hold what the three may refuse, keep and reveal; the store's own rules: queue.held-calls.unit.test.ts.
+// Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.held-calls.route.test.ts
+
+import test, { after, afterEach, before, describe } from "node:test";
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, copyFile, mkdir, mkdtemp } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { Readable, Writable } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import "dotenv/config";
+
+import Fastify, { type FastifyBaseLogger, type FastifyInstance, type LightMyRequestResponse } from "fastify";
+import pino from "pino";
+
+import type { QueueSessionState } from "../src/generated/prisma/client.js";
+import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
+import { type AnswerSettingsSource, getAnswerSettings, getAnswerSettingsFrom } from "../src/server/queue/answer-settings.js";
+import { HELD_CALL_LIMIT, type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
+import { permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { registerRequestGuards } from "../src/server/request-guards.js";
+import { type QueueRouteOptions, registerQueueRoutes } from "../src/server/routes/queue.js";
+import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
+
+const execFileAsync = promisify(execFile);
+
+const PORT = 16149;
+const HOST = `127.0.0.1:${PORT}`;
+const ROUTE = { open: "/api/queue/held-calls/open", ask: "/api/queue/held-calls/ask", collect: "/api/queue/held-calls/collect" } as const;
+const DIGEST_HEADER = "x-glass-atrium-call-digest";
+const RESOURCE = "queue-held-call";
+const SUBAGENT = { id: "a0bb1d717c379c9b5", type: "general-purpose" };
+const SETTINGS_EXAMPLES = fileURLToPath(new URL("./fixtures/answer-settings", import.meta.url));
+const TEMP_PREFIX = "held-call-routes-";
+const HELD = { isHeld: true, hasAnswer: false };
+const GONE = { isHeld: false, hasAnswer: false };
+const NOTHING_TO_COLLECT = { answer: null };
+
+const suiteStart = new Date();
+const trackedSessionIds: string[] = [];
+const openedIds: string[] = [];
+let logged = "";
+let tmpRoot = "";
+let settings: Record<"deny" | "deny-and-allow" | "level-off", AnswerSettingsSource>;
+let level: keyof typeof settings = "deny";
+let app: FastifyInstance;
+
+before(async () => {
+  await lockQueueRows();
+  tmpRoot = await mkdtemp(path.join(tmpdir(), TEMP_PREFIX));
+  settings = { deny: await createSettings("deny"), "deny-and-allow": await createSettings("deny-and-allow"), "level-off": await createSettings("level-off") };
+  app = await createApp({ getAnswerSettings: () => getAnswerSettingsFrom(settings[level]) });
+});
+
+// the store is the process's one → a call left behind would count against the next test's caps
+afterEach(() => {
+  level = "deny";
+  for (const id of openedIds) heldCalls.close(id, "lapse");
+  for (const sessionId of trackedSessionIds) permissionPrompts.deleteSession(sessionId);
+});
+
+after(async () => {
+  await app.close();
+  const prisma = getPrisma();
+  await prisma.auditLog.deleteMany({ where: { targetTable: { in: [RESOURCE, "queue-session", "queue-permission-prompt"] }, eventTs: { gte: suiteStart } } });
+  await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
+  await unlockQueueRows();
+  await disconnectPrisma();
+  deleteTempDirectory(tmpRoot, TEMP_PREFIX);
+});
+
+/** One settings example with the owner and modes the owner command gives it; the test account stands in for the system account. */
+async function createSettings(name: string): Promise<AnswerSettingsSource> {
+  const account = process.getuid?.() ?? -1;
+  const folder = path.join(tmpRoot, name);
+  const halves = path.join(tmpRoot, `${name}-halves`);
+  await mkdir(folder);
+  await mkdir(halves);
+  await Promise.all([chmod(tmpRoot, 0o755), chmod(folder, 0o755)]);
+  const file = path.join(folder, "answer-settings");
+  await copyFile(path.join(SETTINGS_EXAMPLES, `${name}.txt`), file);
+  await copyFile(path.join(SETTINGS_EXAMPLES, "halves", "own", "switch"), path.join(halves, "switch"));
+  await Promise.all([chmod(file, 0o644), chmod(path.join(halves, "switch"), 0o600)]);
+  return { uid: { system: account, account }, folders: [tmpRoot, folder], file, halves };
+}
+
+async function createApp(overrides: Partial<QueueRouteOptions>): Promise<FastifyInstance> {
+  const sink = new Writable({
+    write(chunk, _encoding, done) {
+      logged += String(chunk);
+      done();
+    },
+  });
+  const loggerInstance: FastifyBaseLogger = pino({ level: "trace" }, sink);
+  const instance = Fastify({ loggerInstance });
+  registerRequestGuards(instance);
+  await registerQueueRoutes(instance, {
+    port: PORT,
+    homeDir: homedir(),
+    cliPath: "/opt/atrium-test/atrium-queue.sh",
+    imageDir: path.join(tmpRoot, "images"),
+    scannerPath: REPO_SECRET_SCANNER_PATH,
+    ...overrides,
+  });
+  registerAuditLogHook(instance);
+  await instance.ready();
+  return instance;
+}
+
+async function seedSession(state: QueueSessionState = "live"): Promise<string> {
+  const sessionId = randomUUID();
+  trackedSessionIds.push(sessionId);
+  await getPrisma().queueSession.create({
+    data: {
+      sessionId,
+      pid: 712_345,
+      isConfigDirSet: false,
+      profileLabel: "default",
+      cwd: "/srv/shop",
+      processStartTime: "Mon Nov  9 08:01:12 2026",
+      state,
+      lastSeenAt: new Date(),
+    },
+  });
+  return sessionId;
+}
+
+/** As a host might write it: spaces, an escaped character and a trailing newline a parser would not give back. */
+function buildEvent(sessionId: string, { command = "npm test", agentId = null }: { command?: string; agentId?: string | null } = {}): Buffer {
+  const agent = agentId === null ? "" : `"agent_id": ${JSON.stringify(agentId)}, `;
+  return Buffer.from(
+    `{ "session_id": "${sessionId}", ${agent}"cwd": "/srv/sh\\u006fp", "hook_event_name": "PermissionRequest", "tool_name": "Bash", "tool_input": { "command": ${JSON.stringify(command)} } }\n`,
+  );
+}
+
+function getDigest(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+interface OpenRequest {
+  headers?: Record<string, string>;
+  /** What is sent in place of the bytes the digest header names. */
+  payload?: Buffer | Readable;
+  instance?: FastifyInstance;
+}
+
+function sendOpen(bytes: Buffer, { headers = {}, payload = bytes, instance = app }: OpenRequest = {}): Promise<LightMyRequestResponse> {
+  return instance.inject({
+    method: "POST",
+    url: ROUTE.open,
+    headers: { host: HOST, "content-type": "application/octet-stream", [DIGEST_HEADER]: getDigest(bytes), ...headers },
+    payload,
+  });
+}
+
+async function openCall(bytes: Buffer): Promise<OpenedCall> {
+  const response = await sendOpen(bytes);
+  assert.equal(response.statusCode, 201, response.body);
+  const opened: OpenedCall = response.json();
+  openedIds.push(opened.id);
+  return opened;
+}
+
+function post(url: string, payload: object, headers: Record<string, string> = {}): Promise<LightMyRequestResponse> {
+  return app.inject({ method: "POST", url, headers: { host: HOST, ...headers }, payload });
+}
+
+async function ask(claim: OpenedCall): Promise<unknown> {
+  const response = await post(ROUTE.ask, claim);
+  return response.json();
+}
+
+function getOutcome(response: LightMyRequestResponse): [number, string] {
+  return [response.statusCode, response.json().error];
+}
+
+/** The audit rows of one call, start first, once `count` have landed → both are written unawaited. */
+async function findCallRows(callId: string, count: number) {
+  const where = { targetTable: RESOURCE, payload: { path: ["change", "callId"], equals: callId } };
+  for (let attempt = 0; attempt < 80 && (await getPrisma().auditLog.count({ where })) < count; attempt += 1) await delay(25);
+  const rows = await getPrisma().auditLog.findMany({ where, select: { actor: true, actionKind: true, resultCode: true, payload: true } });
+  return rows.sort((a, b) => b.actionKind.localeCompare(a.actionKind));
+}
+
+/** The monitor's tables with a row holding `text` in any column. */
+async function findTablesWith(text: string): Promise<string[]> {
+  const tables = await getPrisma().$queryRaw<Array<{ name: string }>>`
+    SELECT quote_ident(table_name) AS "name" FROM information_schema.tables WHERE table_schema = 'monitor' AND table_type = 'BASE TABLE'`;
+  const found = await Promise.all(
+    tables.map(async ({ name }) => {
+      const [row] = await getPrisma().$queryRawUnsafe<Array<{ isFound: boolean }>>(`SELECT EXISTS (SELECT 1 FROM monitor.${name} AS r WHERE strpos(r::text, $1) > 0) AS "isFound"`, text);
+      return row?.isFound === true ? [name] : [];
+    }),
+  );
+  return found.flat();
+}
+
+describe("open", () => {
+  test("a call of exactly the size cap is held with every byte as sent, and its reply holds the id and the one-time value alone", async () => {
+    const sessionId = await seedSession();
+    const padding = HELD_CALL_LIMIT.CALL_BYTES - buildEvent(sessionId, { command: "" }).length;
+    const bytes = buildEvent(sessionId, { command: "x".repeat(padding) });
+    assert.equal(bytes.length, HELD_CALL_LIMIT.CALL_BYTES);
+
+    const response = await sendOpen(bytes);
+
+    const opened: OpenedCall = response.json();
+    openedIds.push(opened.id);
+    assert.equal(response.statusCode, 201);
+    assert.deepEqual(Object.keys(opened).sort(), ["id", "nonce"]);
+    assert.ok(Buffer.from(heldCalls.find(opened.id)?.bytes ?? []).equals(bytes), "the held bytes are the sent ones");
+  });
+
+  test("a body past the cap, its length told or streamed, is cut off: nothing is held and the agent's held call stays", async () => {
+    const sessionId = await seedSession();
+    const held = await openCall(buildEvent(sessionId));
+    const tooLong = buildEvent(sessionId, { command: "x".repeat(HELD_CALL_LIMIT.CALL_BYTES) });
+
+    const told = await sendOpen(tooLong);
+    const streamed = await sendOpen(tooLong, { payload: Readable.from([tooLong.subarray(0, 700_000), tooLong.subarray(700_000)]) });
+
+    assert.deepEqual([told.statusCode, streamed.statusCode], [413, 413]);
+    assert.deepEqual(await ask(held), HELD);
+  });
+
+  test("at the level off no call is held, and at either other level one is", async () => {
+    const sessionId = await seedSession();
+    const outcomes: unknown[] = [];
+    for (const each of ["level-off", "deny", "deny-and-allow"] as const) {
+      level = each;
+      const response = await sendOpen(buildEvent(sessionId));
+      if (response.statusCode === 201) openedIds.push(response.json().id);
+      outcomes.push([each, ...getOutcome(response)]);
+    }
+
+    assert.deepEqual(outcomes, [["level-off", 409, "answering_off"], ["deny", 201, undefined], ["deny-and-allow", 201, undefined]]);
+  });
+
+  test("with no reader handed in, the level is the one the settings' fixed path gives", async (t) => {
+    const instance = await createApp({});
+    t.after(() => instance.close());
+
+    const response = await sendOpen(buildEvent(randomUUID()), { instance });
+
+    const expected = (await getAnswerSettings()).level === "off" ? "answering_off" : "unknown_session";
+    assert.equal(response.json().error, expected);
+  });
+
+  describe("a refused call is not held and closes no call of the session it names", () => {
+    const rows: Array<{ name: string; state?: QueueSessionState; expected: [number, string]; send: (sessionId: string) => Promise<LightMyRequestResponse> }> = [
+      { name: "an ended session", state: "exited", expected: [409, "session_not_live"], send: (sessionId) => sendOpen(buildEvent(sessionId)) },
+      { name: "a session not seen for long", state: "stale", expected: [409, "session_not_live"], send: (sessionId) => sendOpen(buildEvent(sessionId)) },
+      { name: "a session nobody registered", expected: [404, "unknown_session"], send: () => sendOpen(buildEvent(randomUUID())) },
+      {
+        name: "bytes that are not the digested ones",
+        expected: [400, "held_call_digest_mismatch"],
+        send: (sessionId) => sendOpen(buildEvent(sessionId), { payload: buildEvent(sessionId, { command: "npm run build" }) }),
+      },
+      {
+        name: "a call cut short on its way",
+        expected: [400, "held_call_malformed"],
+        send: (sessionId) => sendOpen(buildEvent(sessionId), { payload: buildEvent(sessionId).subarray(0, -10) }),
+      },
+      { name: "no digest", expected: [400, "invalid_input"], send: (sessionId) => sendOpen(buildEvent(sessionId), { headers: { [DIGEST_HEADER]: "" } }) },
+      {
+        name: "a call sent as JSON, whose bytes a parser consumed",
+        expected: [400, "held_call_malformed"],
+        send: (sessionId) => sendOpen(buildEvent(sessionId), { headers: { "content-type": "application/json" } }),
+      },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const sessionId = await seedSession();
+        const held = await openCall(buildEvent(sessionId));
+        if (row.state !== undefined) await getPrisma().queueSession.update({ where: { sessionId }, data: { state: row.state, exitReason: row.state === "exited" ? "ended" : null } });
+
+        const response = await row.send(sessionId);
+
+        assert.deepEqual(getOutcome(response), row.expected);
+        assert.deepEqual(await ask(held), HELD);
+      });
+    }
+  });
+});
+
+describe("the one-time value", () => {
+  test("a second open gives a new entry and a new value, and the first value gets nothing on either entry", async () => {
+    const bytes = buildEvent(await seedSession());
+    const first = await openCall(bytes);
+
+    const second = await openCall(bytes);
+
+    assert.notEqual(second.id, first.id);
+    assert.notEqual(second.nonce, first.nonce);
+    assert.deepEqual([await ask(first), await ask({ id: second.id, nonce: first.nonce }), await ask(second)], [GONE, GONE, HELD]);
+  });
+
+  test("the digest the store keeps of it is not taken for it, in either spelling", async () => {
+    const held = await openCall(buildEvent(await seedSession()));
+    const digest = createHash("sha256").update(held.nonce).digest();
+
+    const sameForm = { id: held.id, nonce: digest.toString("base64url") };
+    const hex = { id: held.id, nonce: digest.toString("hex") };
+
+    assert.deepEqual([await ask(sameForm), (await post(ROUTE.collect, sameForm)).json()], [GONE, NOTHING_TO_COLLECT]);
+    for (const url of [ROUTE.ask, ROUTE.collect]) assert.deepEqual(getOutcome(await post(url, hex)), [400, "invalid_input"], url);
+    assert.deepEqual(await ask(held), HELD);
+  });
+
+  test("stands in the reply to its own open and in no other reply, count read, log line, audit row, record or process argument", async () => {
+    const sessionId = await seedSession();
+    const bytes = buildEvent(sessionId);
+    const opened = await sendOpen(bytes);
+    const claim: OpenedCall = opened.json();
+    const { id, nonce } = claim;
+    openedIds.push(id);
+    const { stdout: commands } = await execFileAsync("/bin/ps", ["-axww", "-o", "pid=,command="], { maxBuffer: 64 * 1024 * 1024 });
+
+    const replies = [
+      await post(ROUTE.ask, claim),
+      await post(ROUTE.collect, claim),
+      await post(ROUTE.ask, { id: nonce, nonce: id }),
+      await post(ROUTE.ask, { ...claim, [nonce]: 1 }),
+      await post(ROUTE.collect, { ...claim, nonce: `${nonce}${nonce}` }),
+      await app.inject({ method: "POST", url: ROUTE.collect, headers: { host: HOST, "content-type": "application/json" }, payload: `{"nonce":"${nonce}"` }),
+      await sendOpen(bytes, { headers: { [DIGEST_HEADER]: nonce } }),
+      await sendOpen(Buffer.from(nonce)),
+      await post(ROUTE.ask, claim, { cookie: "theme=dark" }),
+      await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: null, tool: "Bash", target: "npm" }),
+      await app.inject({ method: "GET", url: "/api/queue/count", headers: { host: HOST } }),
+    ];
+    const second = await openCall(bytes);
+    const rows = await findCallRows(id, 2);
+
+    assert.deepEqual(replies.map((response) => response.statusCode), [200, 200, 400, 400, 400, 400, 400, 400, 403, 200, 200]);
+    // each place was really searched: it holds what it may hold of the same call
+    assert.ok(logged.includes(id) && commands.includes(`${process.pid} `), "the log and the process list were read");
+    assert.deepEqual([rows.length, await findTablesWith(id)], [2, ["audit_log"]]);
+    const headers = [opened, ...replies].map((response) => JSON.stringify(response.headers));
+    const places = [...replies.map((response) => response.body), ...headers, JSON.stringify(second), JSON.stringify(heldCalls.find(second.id)), logged, commands];
+    assert.equal(places.filter((text) => text.includes(nonce)).length, 0);
+    assert.deepEqual(await findTablesWith(nonce), []);
+  });
+
+  test("every reply of the three routes is marked not to be stored, a refusal included", async () => {
+    const claim = await openCall(buildEvent(await seedSession()));
+    const opened = await sendOpen(buildEvent(await seedSession()));
+    openedIds.push(opened.json().id);
+
+    const replies = [
+      opened,
+      await sendOpen(Buffer.from("{")),
+      await sendOpen(Buffer.alloc(HELD_CALL_LIMIT.CALL_BYTES + 1)),
+      await post(ROUTE.ask, claim),
+      await post(ROUTE.collect, claim),
+      await post(ROUTE.ask, {}),
+      await post(ROUTE.collect, claim, { cookie: "theme=dark" }),
+    ];
+
+    assert.deepEqual(replies.map((response) => [response.statusCode, response.headers["cache-control"]]), [201, 400, 413, 200, 200, 400, 403].map((status) => [status, "no-store"]));
+  });
+});
+
+describe("a request from a web page", () => {
+  const rows: Array<{ name: string; headers: Record<string, string>; error: string }> = [
+    { name: "a foreign origin", headers: { origin: "https://evil.example" }, error: "cross_origin_blocked" },
+    { name: "a foreign host", headers: { host: `evil.example:${PORT}` }, error: "host_not_allowed" },
+    { name: "a mark only a browser sends", headers: { referer: "https://evil.example/" }, error: "browser_request_refused" },
+  ];
+  for (const row of rows) {
+    test(`with ${row.name} is refused on all three routes with no cross-origin permission, and the held call stays`, async () => {
+      const sessionId = await seedSession();
+      const held = await openCall(buildEvent(sessionId));
+
+      const replies = [await sendOpen(buildEvent(sessionId), { headers: row.headers }), await post(ROUTE.ask, held, row.headers), await post(ROUTE.collect, held, row.headers)];
+
+      assert.deepEqual(replies.map(getOutcome), replies.map(() => [403, row.error]));
+      assert.deepEqual(replies.flatMap((response) => Object.keys(response.headers).filter((name) => name.startsWith("access-control-"))), []);
+      assert.deepEqual(await ask(held), HELD);
+    });
+  }
+
+  test("asking for cross-origin permission first gets none", async () => {
+    for (const url of Object.values(ROUTE)) {
+      const preflight = await app.inject({ method: "OPTIONS", url, headers: { host: HOST, origin: "https://evil.example", "access-control-request-method": "POST", "access-control-request-headers": DIGEST_HEADER } });
+
+      assert.equal(preflight.statusCode, 404, url);
+      assert.deepEqual(Object.keys(preflight.headers).filter((name) => name.startsWith("access-control-")), [], url);
+    }
+  });
+});
+
+describe("ask and collect", () => {
+  test("a held call has no answer waiting and nothing to collect, and collecting leaves it held", async () => {
+    const held = await openCall(buildEvent(await seedSession()));
+
+    const collected = await post(ROUTE.collect, held);
+
+    assert.deepEqual([collected.statusCode, collected.json()], [200, NOTHING_TO_COLLECT]);
+    assert.deepEqual(await ask(held), HELD);
+  });
+
+  test("a call that is not held and a wrong value get the same replies, so neither tells whether the call exists", async () => {
+    const held = await openCall(buildEvent(await seedSession()));
+    const other = await openCall(buildEvent(await seedSession()));
+    const claims = [{ id: randomUUID(), nonce: held.nonce }, { id: held.id, nonce: other.nonce }];
+
+    for (const claim of claims) assert.deepEqual([await ask(claim), (await post(ROUTE.collect, claim)).json()], [GONE, NOTHING_TO_COLLECT]);
+  });
+});
+
+describe("what a local process reports about the prompt never closes a held call", () => {
+  const LATER_PROMPT = { promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", tool: "Bash", target: "npm" };
+  const rows: Array<{ name: string; agentId: string | null; report: (sessionId: string) => Promise<LightMyRequestResponse> }> = [
+    { name: "a display report of the main session", agentId: null, report: (sessionId) => post("/api/queue/permission-prompts", { sessionId, agent: null, ...LATER_PROMPT }) },
+    { name: "a display report of its agent", agentId: SUBAGENT.id, report: (sessionId) => post("/api/queue/permission-prompts", { sessionId, agent: SUBAGENT, ...LATER_PROMPT }) },
+    { name: "the end of the main session's wait", agentId: null, report: (sessionId) => post("/api/queue/permission-prompts/end", { sessionId, agentId: null }) },
+    { name: "the end of its agent's wait", agentId: SUBAGENT.id, report: (sessionId) => post("/api/queue/permission-prompts/end", { sessionId, agentId: SUBAGENT.id }) },
+    { name: "the end of the session", agentId: null, report: (sessionId) => post("/api/queue/sessions/deregister", { sessionId }) },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const sessionId = await seedSession();
+      const held = await openCall(buildEvent(sessionId, { agentId: row.agentId }));
+
+      const reported = await row.report(sessionId);
+
+      assert.equal(reported.statusCode, 200, reported.body);
+      assert.deepEqual(await ask(held), HELD);
+    });
+  }
+});
+
+describe("audit record", () => {
+  test("a hold leaves one row at its start and one at its end, however often its hook asks, and neither holds call text", async () => {
+    const sessionId = await seedSession();
+    const held = await openCall(buildEvent(sessionId, { command: "npm run deploy-4417", agentId: SUBAGENT.id }));
+    for (let asked = 0; asked < 5; asked += 1) await post(ROUTE.ask, held);
+    await post(ROUTE.collect, held);
+
+    await openCall(buildEvent(sessionId, { agentId: SUBAGENT.id }));
+
+    const change = { sessionId, callId: held.id };
+    assert.deepEqual(await findCallRows(held.id, 2), [
+      { actor: `session:${sessionId}`, actionKind: `${RESOURCE}.open`, resultCode: "success", payload: { method: "POST", route: ROUTE.open, status_code: 201, change } },
+      { actor: "monitor", actionKind: `${RESOURCE}.close`, resultCode: "success", payload: { change: { ...change, reason: "newer_call" } } },
+    ]);
+    // a poll's own row would name no call
+    assert.deepEqual([await findTablesWith(ROUTE.ask), await findTablesWith(ROUTE.collect)], [[], []]);
+    assert.deepEqual([logged.includes("deploy-4417"), await findTablesWith("deploy-4417")], [false, []]);
+  });
+});

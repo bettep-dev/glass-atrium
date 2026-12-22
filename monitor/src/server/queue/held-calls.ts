@@ -9,6 +9,7 @@
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 
+import { insertHeldCallEnd } from "../middleware/audit-log.js";
 import { QueueRequestError } from "./errors.js";
 import { getNameRepeat } from "./repeated-names.js";
 import { permissionRequestEventSchema } from "./schemas.js";
@@ -63,6 +64,9 @@ export type CloseCounts = Readonly<Partial<Record<CloseReason, number>>>;
 
 type CallAgent = Pick<HeldCall, "sessionId" | "agentId">;
 
+/** Told of each close once, with nothing of the call but whose it was; must not throw. */
+type CloseListener = (call: Pick<HeldCall, "id" | "sessionId">, reason: CloseReason) => void;
+
 interface StoredCall {
   readonly call: HeldCall;
   readonly nonceHash: Buffer;
@@ -78,6 +82,7 @@ export class HeldCallRepository {
 
   /** @param elapsedMs - measures the lapse; unlike the wall clock nobody can set it → a time change neither drops nor keeps a call */
   constructor(
+    private readonly onClose: CloseListener,
     private readonly now: () => Date = () => new Date(),
     private readonly elapsedMs: () => number = () => performance.now(),
   ) {}
@@ -93,7 +98,7 @@ export class HeldCallRepository {
     if (getHash(bytes).toString("hex") !== digest) {
       throw new QueueRequestError(400, "held_call_digest_mismatch", "the received call does not hash to the digest sent with it");
     }
-    const agent = getAgentOrThrow(bytes);
+    const agent = getCallAgentOrThrow(bytes);
     const answers = getAnswersOrThrow(bytes);
     this.deleteLapsed();
     this.deleteAgentCall(agent);
@@ -152,7 +157,7 @@ export class HeldCallRepository {
     }
   }
 
-  /** The one way a call leaves the store: it removes and counts, and creates, moves or releases nothing. */
+  /** The one way a call leaves the store: it removes, counts and reports, and creates, moves or releases nothing. */
   private deleteCall(id: string, reason: CloseReason): void {
     const stored = this.stored.get(id);
     if (stored === undefined) return;
@@ -163,6 +168,7 @@ export class HeldCallRepository {
     this.closeCounts.delete(key);
     this.closeCounts.set(key, { ...counts, [reason]: (counts[reason] ?? 0) + 1 });
     this.deleteOldestCounts();
+    this.onClose({ id, sessionId: stored.call.sessionId }, reason);
   }
 
   /** Past the limit; an agent with a held call keeps its counts → a flood of other agents hides no replaced call from the owner. */
@@ -185,6 +191,9 @@ export class HeldCallRepository {
   }
 }
 
+/** The process's one store: the routes of every listener and the sweep share it. */
+export const heldCalls = new HeldCallRepository((call, reason) => void insertHeldCallEnd(call, reason));
+
 function getAgentKey({ sessionId, agentId }: CallAgent): string {
   return JSON.stringify([sessionId, agentId]);
 }
@@ -193,7 +202,11 @@ function getHash(input: Uint8Array | string): Buffer {
   return createHash("sha256").update(input).digest();
 }
 
-function getAgentOrThrow(bytes: Uint8Array): CallAgent {
+/**
+ * Whose call the bytes say they are, unproven: neither the digest nor a name given twice is checked here (open checks both).
+ * @throws QueueRequestError 400 `held_call_malformed`
+ */
+export function getCallAgentOrThrow(bytes: Uint8Array): CallAgent {
   const event = permissionRequestEventSchema.safeParse(getParsed(bytes));
   if (!event.success) {
     throw new QueueRequestError(400, "held_call_malformed", "the received call is not a permission request of the host in valid UTF-8 JSON");

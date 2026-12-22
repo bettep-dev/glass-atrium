@@ -22,12 +22,13 @@ const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes)
 
 function createStore() {
   const clock = { at: new Date("2026-11-25T05:56:12.345Z"), elapsedMs: 0 };
-  const store = new HeldCallRepository(() => clock.at, () => clock.elapsedMs);
+  const ends: unknown[] = [];
+  const store = new HeldCallRepository((call, reason) => ends.push({ ...call, reason }), () => clock.at, () => clock.elapsedMs);
   const advance = (ms: number) => {
     clock.at = new Date(clock.at.getTime() + ms);
     clock.elapsedMs += ms;
   };
-  return { store, clock, advance };
+  return { store, clock, ends, advance };
 }
 
 function buildEvent(fields: Record<string, unknown> = {}): Buffer {
@@ -384,9 +385,9 @@ describe("closes", () => {
     { reason: "session_end", close: ({ store, closing }) => store.close(closing.id, "session_end") },
   ];
   for (const { reason, close } of closers) {
-    test(`by ${reason}: the call is gone for its hook, counted once under that reason, and another agent's stays as it was`, () => {
+    test(`by ${reason}: the call is gone for its hook, counted and reported once under that reason, and another agent's stays as it was`, () => {
       const context = createStore();
-      const { store } = context;
+      const { store, ends } = context;
       const closing = open(store, buildEvent());
       const other = open(store, buildEvent({ agent_id: "a7c3e9f1d2b4c6e8" }));
       const otherBefore = store.find(other.id);
@@ -398,6 +399,7 @@ describe("closes", () => {
       assert.equal(store.ask(closing.id, closing.nonce), false);
       assert.equal(store.find(closing.id), null);
       assert.deepEqual(store.findCloseCounts(MAIN), { [reason]: 1 });
+      assert.deepEqual(ends, [{ id: closing.id, sessionId: SESSION_ID, reason }]);
       assert.deepEqual(store.find(other.id), otherBefore);
     });
   }

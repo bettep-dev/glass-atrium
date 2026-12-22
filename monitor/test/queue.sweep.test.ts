@@ -6,10 +6,11 @@
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, realpathSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import "dotenv/config";
 
@@ -20,6 +21,7 @@ import { UNUSED_IMAGE_TTL_MS, createImage, createSessionUpload } from "../src/se
 import { createItem } from "../src/server/queue/items.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
+import { HELD_CALL_LIMIT, heldCalls } from "../src/server/queue/held-calls.js";
 import { registerSession } from "../src/server/queue/registry.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { startQueueScheduler } from "../src/server/queue/scheduler.js";
@@ -319,6 +321,26 @@ describe("scan-approval expiry", () => {
     await scheduler.stop();
 
     assert.deepEqual([secretRequests.find(approvedId), secretRequests.find(pendingId)?.state], [null, "pending"]);
+  });
+});
+
+describe("held-call lapse", () => {
+  test("on a monitor nobody asks, a pass removes the call whose hook stopped asking and leaves the one record of its end", async (t) => {
+    const sessionId = randomUUID();
+    const bytes = Buffer.from(JSON.stringify({ session_id: sessionId, hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm test" } }));
+    const { id } = heldCalls.open(bytes, createHash("sha256").update(bytes).digest("hex"));
+    const where = { actionKind: "queue-held-call.close", payload: { path: ["change", "callId"], equals: id } };
+    const getElapsedMs = performance.now.bind(performance);
+    t.mock.method(performance, "now", () => getElapsedMs() + HELD_CALL_LIMIT.LAPSE_MS);
+
+    const scheduler = startQueueScheduler(buildDeps([]), 60 * MINUTE_MS);
+    await scheduler.stop();
+
+    // read from the record alone: any call to the store would itself remove what lapsed
+    for (let attempt = 0; attempt < 80 && (await getPrisma().auditLog.count({ where })) === 0; attempt += 1) await delay(25);
+    const rows = await getPrisma().auditLog.findMany({ where, select: { payload: true } });
+    await getPrisma().auditLog.deleteMany({ where });
+    assert.deepEqual(rows, [{ payload: { change: { sessionId, callId: id, reason: "lapse" } } }]);
   });
 });
 

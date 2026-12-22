@@ -758,6 +758,8 @@ describe("post and get by id", () => {
       { route: "POST /api/queue/scan-approvals/consume", body: { sessionId } },
       { route: "POST /api/queue/permission-prompts", body: { sessionId, promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44" } },
       { route: "POST /api/queue/permission-prompts/end", body: { sessionId, agentId: null } },
+      { route: "POST /api/queue/held-calls/ask", body: { id: randomUUID(), nonce: "A".repeat(43) } },
+      { route: "POST /api/queue/held-calls/collect", body: { id: randomUUID(), nonce: "A".repeat(43) } },
     ];
     const replies = [];
     for (const row of rows) {
