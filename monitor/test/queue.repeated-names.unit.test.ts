@@ -5,7 +5,8 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { type NameRepeat, getEventReading, getNameRepeat } from "../src/server/queue/repeated-names.js";
+import { getEventReading } from "../src/server/queue/call-marks.js";
+import { type NameRepeat, getNameRepeat } from "../src/server/queue/repeated-names.js";
 
 const EXAMPLES: { calls: Array<{ name: string; base64: string; repeat: NameRepeat }> } = JSON.parse(
   readFileSync(new URL("./fixtures/held-call-digests.json", import.meta.url), "utf8"),

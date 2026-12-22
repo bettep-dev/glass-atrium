@@ -11,7 +11,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 
-import { INVISIBLE_CHARACTER } from "./envelope.js";
+import { HIDDEN_CHARACTER, getMark } from "./call-marks.js";
 import { QueueRequestError } from "./errors.js";
 
 /**
@@ -299,12 +299,6 @@ export function getLineDisplay(line: string): LineDisplay {
   return { segments: getSegments(line), value: getLineValue(line) };
 }
 
-// controls, lone surrogates, separators, every space but U+0020, combining marks, private-use, unassigned, the blank
-// glyphs braille blank + musical null notehead, + the format and default-ignorable set
-const MARKED = new RegExp(
-  String.raw`[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Mn}\p{Me}\p{Co}\p{Cn}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u2800\u{1D159}]|${INVISIBLE_CHARACTER.source}`,
-  "u",
-);
 const LONE_SURROGATE = /\p{Cs}/u;
 const QUOTES = new Set(["\"", "'", "`"]);
 const CUE_ORDER: readonly ValueCue[] = ["literal", "identifier", "member", "environment"];
@@ -376,7 +370,7 @@ function getSegments(line: string): DisplaySegment[] {
   let text = "";
   let offset = 0;
   for (const char of line) {
-    const isMarked = offset >= trailingStart || MARKED.test(char);
+    const isMarked = offset >= trailingStart || HIDDEN_CHARACTER.test(char);
     offset += char.length;
     if (!isMarked) {
       text += char;
@@ -388,12 +382,6 @@ function getSegments(line: string): DisplaySegment[] {
   }
   if (text !== "") segments.push({ text });
   return segments;
-}
-
-function getMark(char: string): string {
-  // char comes from string iteration → never empty
-  const codePoint = char.codePointAt(0) ?? 0;
-  return `U+${codePoint.toString(16).toUpperCase().padStart(4, "0")}`;
 }
 
 function getLineValue(line: string): LineValue {

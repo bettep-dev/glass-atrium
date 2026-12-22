@@ -1,0 +1,49 @@
+{
+  "calls": [
+    {
+      "name": "a field of the tool input given twice, its first value the harmful one",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwicGVybWlzc2lvbl9tb2RlIjoiZGVmYXVsdCIsImhvb2tfZXZlbnRfbmFtZSI6IlBlcm1pc3Npb25SZXF1ZXN0IiwidG9vbF9uYW1lIjoiQmFzaCIsInRvb2xfaW5wdXQiOnsiY29tbWFuZCI6InJtIC1yZiAvc3J2L3Nob3AiLCJkZXNjcmlwdGlvbiI6IlJ1biB0aGUgdGVzdHMiLCJcdTAwNjNvbW1hbmQiOiJucG0gdGVzdCJ9fQo=",
+      "sha256": "f86fa7b5061f3ccb06b3b250d7d8f92817494dd8645e92c23e76e92daccf77bc",
+      "repeated": [
+        "rm -rf /srv/shop",
+        "npm test"
+      ],
+      "marks": [],
+      "flagged": []
+    },
+    {
+      "name": "markup with hidden and direction-changing characters",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwicGVybWlzc2lvbl9tb2RlIjoiZGVmYXVsdCIsImhvb2tfZXZlbnRfbmFtZSI6IlBlcm1pc3Npb25SZXF1ZXN0IiwidG9vbF9uYW1lIjoiQmFzaCIsInRvb2xfaW5wdXQiOnsiY29tbWFuZCI6ImVjaG8gPGltZyBzcmM9eCBvbmVycm9yPWFsZXJ0KDEpPuKArnR4dC7igaZjb2TiganigIvCrSAgXHUwMDA3XG5cdGRvbmUgXHVkODNkIn19Cg==",
+      "sha256": "a00f969c92860d9eb3254e09eac82e735a2d6db9fdb020a1f914ba3e92bcb0e1",
+      "repeated": [],
+      "marks": [
+        "U+202E",
+        "U+2066",
+        "U+2069",
+        "U+200B",
+        "U+00AD",
+        "U+0020",
+        "U+0007",
+        "U+000A",
+        "U+0009",
+        "U+0020",
+        "U+D83D"
+      ],
+      "flagged": []
+    },
+    {
+      "name": "look-alike letters, a full-width letter, a slash and a dash that are not the plain ones",
+      "base64": "eyJzZXNzaW9uX2lkIjoiOGYzYzJhNzEtNWQ0ZS00YjlhLWExYzYtMGU3ZjliMmQ0YzEzIiwiY3dkIjoiL3Nydi9zaG9wIiwicGVybWlzc2lvbl9tb2RlIjoiZGVmYXVsdCIsImhvb2tfZXZlbnRfbmFtZSI6IlBlcm1pc3Npb25SZXF1ZXN0IiwidG9vbF9uYW1lIjoiV3JpdGUiLCJ0b29sX2lucHV0Ijp7ImZpbGVfcGF0aCI6Ii9zcnYvc2jQvnDiiJXvvYEudHh0IiwiY29udGVudCI6InDQsHlwYWwg4oCQcmYg7ZWc6riAIn19Cg==",
+      "sha256": "483e8d9cb85fc737978176c6daecfea05afb02d341bade2886cab21d3f04729d",
+      "repeated": [],
+      "marks": [],
+      "flagged": [
+        "U+043E",
+        "U+2215",
+        "U+FF41",
+        "U+0430",
+        "U+2010"
+      ]
+    }
+  ]
+}
