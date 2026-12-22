@@ -15,8 +15,8 @@ teardown() {
 @test "a stand-in that gives no port within the wait fails its test with a named reason, its state and its stderr" {
   # shellcheck disable=SC2329  # called by the helper: a stand-in that never writes its port
   python3() { echo 'no such module' >&2; }
-  # shellcheck disable=SC2329  # called by the helper: the port never comes, so the polls need no real pause
-  sleep() { :; }
+  # shellcheck disable=SC2329  # called by the helper: a poll pauses only until the stand-in ended → its state is certain
+  sleep() { wait "${STUB_PID}" || true; }
   run start_stub
   [[ "${status}" -ne 0 && "${output}" == *"start_stub: the stand-in monitor gave no port in time (ended); its stderr: no such module"* ]] \
     || { echo "status ${status}: ${output}"; return 1; }
