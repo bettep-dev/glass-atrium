@@ -137,6 +137,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   `<data root>/data/approve-tokens/` and hands its value to the script, which
   takes the record or exits 30 with nothing applied. A run from a shell with
   that actor exits 30; approve from the monitor's Learning page instead.
+  `GA_DATA_ROOT`, when set, must be an absolute path: with a relative one the
+  monitor (HTTP 500 `apply_error`) and the script (exit 30) refuse the approve
+  and name that cause.
 - The monitor fits a phone screen on every page, not only Queue: under 640px
   wide each page lays out at the device width, the sidebar becomes a menu in
   a top line, and wide tables scroll sideways. Desktop and tablet layouts are
@@ -481,11 +484,6 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Queue page labels a dated time with the display zone's own abbreviation
   (`KST` in Asia/Seoul, `EST` in America/New_York) instead of `KST` on every
   machine.
-- Approving a proposal with `GA_DATA_ROOT` set to a relative path is refused
-  with that cause named, by the monitor (HTTP 500 `apply_error`) and by
-  `autoagent/daemon-apply.sh` (exit 30). Before, the monitor and the script
-  each resolved the path against its own working directory and the approve
-  ended in a refusal that named no cause.
 
 ### Fixed
 
