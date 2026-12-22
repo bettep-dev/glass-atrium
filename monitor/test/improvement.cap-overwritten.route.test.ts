@@ -1,9 +1,8 @@
 // GET /api/improvement/learning-log — a capped row whose reason was stamped over.
 //
-// The repeat-apply cap closes a row with a reason that opens with its own record. When a
-// later reason is stamped over a closed row and keeps that record further on, the route
-// read only the opening words: the row was filed under the later reason's cause and the
-// cap counter left it out. The cap record decides here, and the counter counts the row.
+// The repeat-apply cap closes a row with a reason that opens with its own record, and a
+// later reason stamped over the row can keep that record further on. A closed row that
+// carries the record is classified and counted by it, whatever its opening words are.
 //
 // Controls: a retired-rule row with no record, one that only mentions the cap in prose,
 // and an open row whose reason holds a record — none may be read as capped.
@@ -33,8 +32,9 @@ const SUITE_MARKER = `impr-cap-over-${randomUUID().slice(0, 8)}`;
 const AGENT_A = `${SUITE_MARKER}-a`;
 const AGENT_B = `${SUITE_MARKER}-b`;
 
-// Verbatim head of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out
-// so a reworded stamp goes red here.
+// Head of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out so a monitor
+// pattern that moves away from the daemon's format goes red here. A reworded template
+// does not: the tie to the template itself is autoagent/test/test_apply_cap_record_pin.py.
 const capStamp = (applied: number) =>
   `repeat-apply cap: ${applied} applied proposals (cap 3) did NOT abate the signal`;
 const RETIRED_RULE_REASON =

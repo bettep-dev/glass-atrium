@@ -4,9 +4,10 @@
 // What counts as a record is the head the daemon formats, counts included
 // (daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE). The words
 // "repeat-apply cap" alone are not one: a reason that mentions the cap in prose must keep
-// the class its own opening words give it. autoagent/test/test_apply_cap_record_pin.py runs
-// the same pattern over the template's own output; the head is typed out here so a reworded
-// template also goes red on this side.
+// the class its own opening words give it. The head is typed out here, so a monitor pattern
+// that moves away from the format the daemon writes goes red. A reworded template
+// does not: autoagent/test/test_apply_cap_record_pin.py sees that one, running the pattern over
+// the template's own output.
 //
 // No DB dependency. Runner: npx tsx --test test/improvement.cap-record.unit.test.ts
 

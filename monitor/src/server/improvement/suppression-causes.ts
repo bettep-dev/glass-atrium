@@ -1,7 +1,7 @@
 // Suppression vocabulary of the self-improvement loop: the transition-reason
 // openers and loop-event tokens the daemon stamps when it holds a pattern back,
-// the operator copy for each cause, and the two helpers that turn them into SQL
-// and into reply buckets. Read by the learning-log query (learning-log.ts).
+// the operator copy for each cause, and the builders that turn them into SQL, reply
+// buckets and a row's cap record. Read by the learning-log query (learning-log.ts).
 
 import { Prisma } from "../../generated/prisma/client.js";
 import type { ImprovementApplyCapRecord } from "../types/improvement.js";
@@ -44,9 +44,7 @@ export const APPLY_CAP_REARM_HINT =
 // -- Loop suppression surface ------------------------------------------------
 //
 // The repeat-apply cap is one of several mechanisms that stop a pattern from
-// reaching a proposal. Each of the other suppression mechanisms (non-promptable
-// selections, staleness skips, roster mismatches) outnumbered the repeat-apply cap,
-// and only the cap was visible anywhere.
+// reaching a proposal, so each cause is reported on its own.
 //
 // Reported over three populations that are never summed — contract and the reason
 // on ImprovementLoopSuppressionState (types/improvement.ts).
@@ -202,7 +200,7 @@ export function buildApplyCapPredicate(): Prisma.Sql {
 /**
  * The parked CASE: an overwritten cap record is read before any opener and is
  * APPLY_CAP_OVERWRITTEN_CAUSE; every other reason takes buildReasonCase's arm for its
- * opening words, as before.
+ * opening words.
  */
 export function buildParkedReasonCase(): Prisma.Sql {
   return Prisma.sql`CASE WHEN ${buildCapOverwrittenPredicate()} THEN ${APPLY_CAP_OVERWRITTEN_CAUSE}
