@@ -49,6 +49,7 @@ import _pg_stub_backend as stub
 import daemon_cycle as dc
 import trial_design
 from _outcome_signal import (
+    FLOOR_CAUSE_PASSED,
     FloorResult,
     SpawnFacts,
     WindowCount,
@@ -133,7 +134,7 @@ def _build_design_effect_payload(
 
 def _floor(verdict: str = "pass", baseline: WindowCount = _BASELINE) -> FloorResult:
     window = WindowCount(spawns=6, events=6, sessions=6)
-    return FloorResult(verdict, window, window, baseline, 0, 0)
+    return FloorResult(verdict, window, window, baseline, 0, 0, FLOOR_CAUSE_PASSED)
 
 
 def _get_power_inputs(

@@ -320,6 +320,20 @@ _MINUTE = timedelta(minutes=1)
 VERDICT_PASS = "pass"
 VERDICT_FAIL = "fail"
 VERDICT_INSUFFICIENT_BASELINE = "insufficient-baseline"
+# FloorResult.cause → the `_get_verdict` rule that set the verdict, the first that applied
+FLOOR_CAUSE_BASELINE_COVERAGE = "baseline-coverage"  # covered baseline under BASELINE.MIN_COVERED
+FLOOR_CAUSE_BASELINE_EMPTY = "baseline-empty"  # no floor-half spawn in the covered baseline
+FLOOR_CAUSE_DETECTION = "detection-sessions"  # that week under FLOOR_MIN_SESSIONS event sessions
+FLOOR_CAUSE_CONFIRMATION = "confirmation-sessions"
+FLOOR_CAUSE_BOTH_WEEKS = "detection-and-confirmation-sessions"
+FLOOR_CAUSE_RATE = "confirmation-rate"  # confirmation rate not above the floor-half baseline rate
+FLOOR_CAUSE_PASSED = "passed"
+# (detection short, confirmation short) → cause
+_SHORT_WEEK_CAUSES = MappingProxyType({
+    (True, False): FLOOR_CAUSE_DETECTION,
+    (False, True): FLOOR_CAUSE_CONFIRMATION,
+    (True, True): FLOOR_CAUSE_BOTH_WEEKS,
+})
 
 
 class WindowStarts(NamedTuple):
@@ -386,6 +400,7 @@ class FloorResult(NamedTuple):
     baseline: WindowCount  # floor half of the provenance-covered baseline
     unjoinable: int
     pending: int  # spawns that may still be running at evaluation
+    cause: str  # FLOOR_CAUSE_*
 
 
 class OutcomeFacts(NamedTuple):
@@ -653,7 +668,9 @@ def get_floor_verdict(
     its first spawn's window and half; a task open at `evaluated_at` counts on no side, its
     spawns in `pending`. `emit_failure` counts spawns. A spawn outside
     [windows.start.baseline, windows.end) is a task member only. `tool_budget` None → the
-    budget this process's environment resolves (`get_tool_budget`)."""
+    budget this process's environment resolves (`get_tool_budget`). `cause` names the rule
+    that set the verdict: an insufficient baseline ahead of a short week, a short week ahead
+    of the rate."""
     if metric_key not in METRIC_KEYS:
         raise ValueError(f"get_floor_verdict: unknown metric key {metric_key!r}")
     units = _get_counted_units(
@@ -670,9 +687,9 @@ def get_floor_verdict(
     )
     confirmation = _get_window_count(units.counted, windows.start.confirmation, windows.end)
     is_covered = windows.start.detection - covered_start >= BASELINE.MIN_COVERED
-    verdict = _get_verdict(detection, confirmation, baseline, is_covered=is_covered)
+    verdict, cause = _get_verdict(detection, confirmation, baseline, is_covered=is_covered)
     return FloorResult(
-        verdict, detection, confirmation, baseline, units.unjoinable, units.pending
+        verdict, detection, confirmation, baseline, units.unjoinable, units.pending, cause
     )
 
 
@@ -776,12 +793,19 @@ def _get_window_count(units: list[_Unit], start: datetime, end: datetime) -> Win
 
 def _get_verdict(
     detection: WindowCount, confirmation: WindowCount, baseline: WindowCount, *, is_covered: bool
-) -> str:
-    if not is_covered or baseline.spawns == 0:
-        return VERDICT_INSUFFICIENT_BASELINE
-    if min(detection.sessions, confirmation.sessions) < FLOOR_MIN_SESSIONS:
-        return VERDICT_FAIL
+) -> tuple[str, str]:
+    """(verdict, FLOOR_CAUSE_* of the rule that set it)."""
+    if not is_covered:
+        return VERDICT_INSUFFICIENT_BASELINE, FLOOR_CAUSE_BASELINE_COVERAGE
+    if baseline.spawns == 0:
+        return VERDICT_INSUFFICIENT_BASELINE, FLOOR_CAUSE_BASELINE_EMPTY
+    short = (
+        detection.sessions < FLOOR_MIN_SESSIONS,
+        confirmation.sessions < FLOOR_MIN_SESSIONS,
+    )
+    if any(short):
+        return VERDICT_FAIL, _SHORT_WEEK_CAUSES[short]
     # rates compared by cross-multiplication → exact on integer counts
     if confirmation.events * baseline.spawns > baseline.events * confirmation.spawns:
-        return VERDICT_PASS
-    return VERDICT_FAIL
+        return VERDICT_PASS, FLOOR_CAUSE_PASSED
+    return VERDICT_FAIL, FLOOR_CAUSE_RATE

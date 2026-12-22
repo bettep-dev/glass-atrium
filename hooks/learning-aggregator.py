@@ -34,6 +34,7 @@ from _outcome_signal import (  # noqa: E402 — sys.path insert above
     NEGATIVE_SIGNAL_NAMES as _NEGATIVE_SIGNAL_NAMES,
     METRIC_BUDGET_OVERAGE,
     METRIC_EMIT_FAILURE,
+    FLOOR_MIN_SESSIONS,
     VERDICT_FAIL,
     VERDICT_PASS,
     FloorResult,
@@ -210,6 +211,11 @@ _KEYLESS_FAMILY_PREFIXES = (
     SIZE_EST_UNDER_LABEL,
 )
 _PATTERN6_SUFFIX = " type low success rate"
+# Families the per-run keyed-floor line names: passes, then most events; the rest are counted.
+KEYED_FLOOR_LINE_MAX = 6
+# A passing keyed family this run does not write: its closed row, or the intake gate's reason.
+KEYED_HOLD_CLOSED_ROW = "closed-row"
+_AGENT_NAME_MAX = 64
 # Statuses the pair verdict moves between; every other status keeps its value.
 _PAIR_STATUSES = frozenset({"identified", "dormant"})
 # Lead of every status reason this aggregator writes.
@@ -1063,6 +1069,57 @@ def _get_keyed_emits(
     return emits
 
 
+def _get_floor_state(floor: FloorResult, hold: str | None) -> str:
+    if floor.verdict != VERDICT_PASS:
+        return f"{floor.verdict}[{floor.cause}]"
+    return VERDICT_PASS if hold is None else f"{VERDICT_PASS}-not-written[{hold}]"
+
+
+def _get_agent_token(agent: str) -> str:
+    """An agent name as one bounded log token: no whitespace, no control character."""
+    token = "".join(char if char.isprintable() and not char.isspace() else "?" for char in agent)
+    return token[:_AGENT_NAME_MAX] or "?"
+
+
+def _get_floor_rank(item: tuple[tuple[str, str], FloorResult]) -> tuple[bool, int, str, str]:
+    (label, agent), floor = item
+    events = floor.detection.events + floor.confirmation.events
+    return (floor.verdict != VERDICT_PASS, -events, agent, label)
+
+
+def _log_keyed_floors(
+    floors: dict[tuple[str, str], FloorResult], holds: dict[tuple[str, str], str]
+) -> None:
+    """One info line per run: every keyed family's floor state tallied, then at most
+    KEYED_FLOOR_LINE_MAX families with the sessions/events the floor counted in each week.
+    Counts and cause are the FloorResult's own. Agent names and metric keys only."""
+    if not floors:
+        print("[learning-aggregator] keyed floors: no keyed family", file=sys.stderr)
+        return
+    states = {key: _get_floor_state(floor, holds.get(key)) for key, floor in floors.items()}
+    tally: dict[str, int] = defaultdict(int)
+    for state in states.values():
+        tally[state] += 1
+    ranked = sorted(floors.items(), key=_get_floor_rank)
+    parts = [
+        f"{_get_agent_token(agent)} {_KEYED_LABELS[label]} "
+        f"detection={floor.detection.sessions}/{floor.detection.events} "
+        f"confirmation={floor.confirmation.sessions}/{floor.confirmation.events} "
+        f"{states[label, agent]}"
+        for (label, agent), floor in ranked[:KEYED_FLOOR_LINE_MAX]
+    ]
+    if len(ranked) > KEYED_FLOOR_LINE_MAX:
+        parts.append(f"{len(ranked) - KEYED_FLOOR_LINE_MAX} more not shown")
+    print(
+        f"[learning-aggregator] keyed floors: {len(floors)} families "
+        f"(min {FLOOR_MIN_SESSIONS} sessions per week): "
+        + ", ".join(f"{state}={count}" for state, count in sorted(tally.items()))
+        + "; sessions/events: "
+        + "; ".join(parts),
+        file=sys.stderr,
+    )
+
+
 def _get_keyless_pair_keys(windows: PairWindows) -> set[tuple[str, str]] | None:
     """(signature core, agent) keys whose family emit rule holds in detection AND in
     confirmation, over window rows — never a batch. None = a window read failed."""
@@ -1231,10 +1288,12 @@ def main(registry_path: str | None = None) -> None:
         EMIT_FAILURE_LABEL: _cluster_emit_failures(included),
     }
     floors: dict[tuple[str, str], FloorResult] = {}
+    keyed_agents: set[str] = set()
     if HAS_PG_DUALWRITE:
-        floors = _get_keyed_floors(
-            _get_keyed_agents(registry, stored, contributions), windows, evaluated_at
-        )
+        keyed_agents = _get_keyed_agents(registry, stored, contributions)
+        floors = _get_keyed_floors(keyed_agents, windows, evaluated_at)
+    # passing keyed families this run does not write → (label, agent): why
+    keyed_holds: dict[tuple[str, str], str] = {}
 
     # Patterns 7 and the emit-failure pattern are keyed (floor-gated); pattern 8 pairs the
     # measured tool_use count against the declared [SIZE-EST] on one outcome row. The
@@ -1254,6 +1313,8 @@ def main(registry_path: str | None = None) -> None:
         reason = _emit_xc(entries, entry, emit.agent, registry)
         if reason:
             emit_skips[reason] += 1
+            if emit.label in _KEYED_LABELS:
+                keyed_holds[(emit.label, emit.agent)] = reason
 
     # Outside the `if entries:` block on purpose — a run whose every pattern was gated still
     # reports the drop total, so the filtered signal never disappears with the rows.
@@ -1294,6 +1355,8 @@ def main(registry_path: str | None = None) -> None:
                 # terminal rows (rejected/applied) are already adjudicated — re-emitting as
                 # 'identified' is an illegal state-machine regression; skip (no signal lost).
                 if existing and existing.get("status") in ("rejected", "applied"):
+                    if pat_core in _KEYED_LABELS:
+                        keyed_holds[key] = KEYED_HOLD_CLOSED_ROW
                     # The skip stays exactly as it was; the observation records that this
                     # signature was still clustering when the run discarded it.
                     emit_liveness_observation(signature, agent_label, today_date, new_freq)
@@ -1333,6 +1396,10 @@ def main(registry_path: str | None = None) -> None:
                 f"[learning-aggregator] {new_count} new + {updated_count} frequency-updated",
                 file=sys.stderr,
             )
+
+    # no floor over named agents = the read failed and warned above → no line beside that WARN
+    if HAS_PG_DUALWRITE and (floors or not keyed_agents):
+        _log_keyed_floors(floors, keyed_holds)
 
     if HAS_PG_DUALWRITE:
         pair_keys = _get_keyless_pair_keys(windows)
