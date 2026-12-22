@@ -138,6 +138,8 @@ audit_body() {
     $'a Bats title carrying a task ID is reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "T19: keeps the pin" {\\n  true\\n}\x1fid_title\x1f1'
     $'a Bats title carrying a qualified task ID is reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "G7(static): reads the file" {\\n  true\\n}\x1fid_title\x1f1'
     $'a Bats title carrying a hyphenated ticket ID is reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "AC-4: renders the label" {\\n  true\\n}\x1fid_title\x1f1'
+    $'a plan tag ending in one lower-case letter is reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "AC4b keeps the pin" {\\n  true\\n}\\n%%test%% "AC-C7b: keeps the order" {\\n  true\\n}\x1fid_title\x1f2'
+    $'a header plan tag ending in one lower-case letter is reported\x1fbats\x1f#!/usr/bin/env bats\\n# Pins the T4a consumer seam.\\n%%test%% "keeps the pin" {\\n  true\\n}\x1fincident_header\x1f1'
     $'a title whose digits are not an ID is not reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "runs under bash 3.2" {\\n  true\\n}\\n%%test%% "reports exit 143 on timeout" {\\n  true\\n}\\n%%test%% "hashes with sha256" {\\n  true\\n}\x1fid_title\x1f0'
     $'a TS test title carrying an ID is reported\x1fts\x1fimport test from "node:test";\\ntest("P0-2 keeps the order", () => {});\\nit("renders the label", () => {});\x1fid_title\x1f1'
     $'a Bats file header carrying an ID is reported\x1fbats\x1f#!/usr/bin/env bats\\n# Regression for #14 — keeps the pin.\\n%%test%% "keeps the pin" {\\n  true\\n}\x1fincident_header\x1f1'

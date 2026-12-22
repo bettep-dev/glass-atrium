@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # code-based-grader-crosscheck-persist.bats — acceptance spec for persisting the Step 4-5
-# cross-check state (plan clauded-docs/1466 T131a). Sibling of code-based-grader-crosscheck.bats,
+# cross-check state. Sibling of code-based-grader-crosscheck.bats,
 # which pins the collapsed VERDICT; this one pins the four-value STATE the collapse discards.
 #
 # PINNED:

@@ -15,11 +15,11 @@
 #   7. Emit per-finding lines plus a summary carrying the five counts and the bodies scanned
 #
 # Method of the two advisory counts — neither ever changes the exit status, `--strict` included:
-#   - An ID is `[A-Z]+-?[0-9]+(-[0-9]+)?` or `#[0-9]+`, bounded by a non-word character or line edge
-#     on both sides — the shapes scoped/shared-testing.md → ID ban names (`AC-…`, `T19`, `P0-2`,
-#     `#14`). The optional hyphen admits `AC-4`. In lower case only the tag words of LOWER_TAG_WORDS
-#     count (`item4`): a general lower-case pattern matches mostly names of real things (`python3`,
-#     `sha256`, `base64`, `h1`).
+#   - An ID is `[A-Z]+-?[0-9]+(-[0-9]+)?[a-z]?` or `#[0-9]+`, bounded by a non-word character or line
+#     edge on both sides — the shapes scoped/shared-testing.md → ID ban names (`AC-…`, `T19`, `P0-2`,
+#     `#14`). The optional hyphen admits `AC-4`, the optional last letter a sub-item (`AC4b`). In lower
+#     case only the tag words of LOWER_TAG_WORDS count (`item4`): a general lower-case pattern matches
+#     mostly names of real things (`python3`, `sha256`, `base64`, `h1`).
 #   - External-name skip: a token that is the name of something outside this repository — a
 #     standard, an algorithm, a vulnerability, a tool's rule code — is no ID, in a title or a header.
 #     RE_EXTERNAL_NAME lists the accepted shapes whole (`UTF-8`, `SHA-256`, `ISO-8601`, `PEP-668`,
@@ -174,7 +174,7 @@ readonly RE_ASSERTION_HEAD='^(\[|assert_)'
 # `plan`, `phase` and `tier` are left out because the product numbers its own steps, plans and tiers.
 readonly LOWER_TAG_WORDS='item|finding|wave'
 # group 2 = the token, group 5 = the character after it (group 4 is the lower-case tag word)
-readonly RE_ID_TAG="(^|[^[:alnum:]_])([A-Z]+-?[0-9]+(-[0-9]+)?|#[0-9]+|(${LOWER_TAG_WORDS})-?[0-9]+)([^[:alnum:]_]|\$)"
+readonly RE_ID_TAG="(^|[^[:alnum:]_])([A-Z]+-?[0-9]+(-[0-9]+)?[a-z]?|#[0-9]+|(${LOWER_TAG_WORDS})-?[0-9]+)([^[:alnum:]_]|\$)"
 # Whole tokens that name something outside this repository and only look like an ID.
 readonly RE_EXTERNAL_NAME='^(SC[0-9]{4}|UTF-?(8|16|32)|SHA-?(1|224|256|384|512)|MD5|ISO-?[0-9]+|RFC-?[0-9]+|PEP-?[0-9]+|FTS[345]|LLM(0[1-9]|10)|CVE-[0-9]{4}-[0-9]{4,})$'
 readonly RE_DATE_STAMP='(^|[^0-9])[0-9]{4}-[0-9]{2}-[0-9]{2}([^0-9]|$)'

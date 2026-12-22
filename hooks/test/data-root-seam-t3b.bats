@@ -1,13 +1,10 @@
 #!/usr/bin/env bats
-# data-root-seam-t3b.bats — pins the T3b advisory/enforce/prune consumer conversion (+ the
-# post-edit-typecheck T3a marker-dir straggler) onto the
+# data-root-seam-t3b.bats — pins the advisory/enforce/prune hook consumers and the
+# post-edit-typecheck marker dir to the
 # HOME-anchored GA_DATA_ROOT seam (${GA_DATA_ROOT:-$HOME/.glass-atrium}). Each hook's DEFAULT
 # runtime data/log path (no per-file override) must resolve under $HOME/.glass-atrium/data, not
 # $HOME/.claude/data. Every assertion is behavioral: the hook READS a seeded default-path store or
 # WRITES its trace/marker to the default path — never a source grep.
-#
-# HEAD (pre-conversion) resolves these defaults to $HOME/.claude/data, so every @test below FAILS
-# at HEAD (the seeded/asserted .glass-atrium path is untouched) and PASSES after the conversion.
 #
 # Run via: bats hooks/test/data-root-seam-t3b.bats
 # Hermetic: HOME is repointed to a per-test mktemp sandbox; GA_DATA_ROOT + each per-file override

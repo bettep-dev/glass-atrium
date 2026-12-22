@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
-# daemon-apply.sh — coverage for the two P1a/P3b branches added to the SINGLE-
+# daemon-apply.sh — coverage for two branches of the SINGLE-
 # proposal (--proposal-id) path:
 #
-#   P1a — landing_zone_reject now WIRES the bounded-retry stale-drain. An
+#   stale-drain — landing_zone_reject WIRES the bounded-retry stale-drain. An
 #         out_of_region single/backlog row drives mark_stale_attempt (enforce=1)
 #         BEFORE the trailing `continue` leaves the row pending (git-free: the
 #         reject runs before any apply, so no bytes were written and there is
@@ -11,7 +11,7 @@
 #         AUTO_REGEN -ne 1 && PATCH_SOURCE in {backlog,single}. DRY_RUN reaches
 #         NO DB write (short-circuits before the guard).
 #
-#   P3b — the single lookup selects by id only and the shell branches on what it
+#   generation gate — the single lookup selects by id only and the shell branches on what it
 #         returns, in order: query failed → 21 · no row → 19 · row unreadable → 23 ·
 #         terminal status → 8 · (parked guard 17/18, pinned in daemon-apply-parked-guard.bats) · generation
 #         outcome (haiku_status) not ok-prefixed → 20 (NULL/skipped/error fail closed)
@@ -244,10 +244,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P1a (a) — out_of_region single row WIRES stale-drain (verdict: incremented)
+# stale-drain (a) — out_of_region single row WIRES stale-drain (verdict: incremented)
 # ---------------------------------------------------------------------------
 
-@test "P1a: landing_zone_reject drives mark_stale_attempt (incremented) and emits stale_drain log" {
+@test "landing_zone_reject drives mark_stale_attempt (incremented) and emits stale_drain log" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   run_single "ok"
@@ -267,10 +267,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P1a (b) — drained verdict prints the operator "drained to snoozed" WARN
+# stale-drain (b) — drained verdict prints the operator "drained to snoozed" WARN
 # ---------------------------------------------------------------------------
 
-@test "P1a: drained verdict emits the operator drain WARN + stale_drain_drained log" {
+@test "drained verdict emits the operator drain WARN + stale_drain_drained log" {
   make_probe
   STUB_STALE_VERDICT="drained"
   run_single "ok"
@@ -282,10 +282,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P1a (b2) — H8 provenance: the terminal drain names its mover and adjudicates nothing
+# stale-drain (b2) — H8 provenance: the terminal drain names its mover and adjudicates nothing
 # ---------------------------------------------------------------------------
 
-@test "P1a: the terminal drain stamps the drain actor and assigns no reviewed_at" {
+@test "the terminal drain stamps the drain actor and assigns no reviewed_at" {
   make_probe
   STUB_STALE_VERDICT="drained"
   run_single "ok"
@@ -321,10 +321,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P1a (c) — no_column verdict prints the migration-pending WARN (tolerant degrade)
+# stale-drain (c) — no_column verdict prints the migration-pending WARN (tolerant degrade)
 # ---------------------------------------------------------------------------
 
-@test "P1a: no_column verdict emits the column-absent WARN (fossil NOT drained)" {
+@test "no_column verdict emits the column-absent WARN (fossil NOT drained)" {
   make_probe
   STUB_STALE_VERDICT="no_column"
   run_single "ok"
@@ -335,10 +335,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P1a (d) — AUTO_REGEN gate: --auto-regen SKIPS the stale-drain (regen owns it)
+# stale-drain (d) — AUTO_REGEN gate: --auto-regen SKIPS the stale-drain (regen owns it)
 # ---------------------------------------------------------------------------
 
-@test "P1a: --auto-regen skips stale-drain (no mark_stale CTE, no stale_drain log)" {
+@test "an --auto-regen run skips stale-drain (no mark_stale CTE, no stale_drain log)" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   run_single "ok" --auto-regen
@@ -353,10 +353,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P1a (e) — DRY_RUN reaches NO DB write (short-circuits before the guard)
+# stale-drain (e) — DRY_RUN reaches NO DB write (short-circuits before the guard)
 # ---------------------------------------------------------------------------
 
-@test "P1a: --dry-run short-circuits before the landing-zone guard (no mark_stale CTE)" {
+@test "a --dry-run run short-circuits before the landing-zone guard (no mark_stale CTE)" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   run_single "ok" --dry-run
@@ -373,10 +373,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P3b (f) — a non-ok generation outcome is REFUSED with exit 20 (fail-closed)
+# generation gate (f) — a non-ok generation outcome is REFUSED with exit 20 (fail-closed)
 # ---------------------------------------------------------------------------
 
-@test "P3b: a non-ok or NULL generation outcome exits 20, leads with Reject, names haiku_status and the carve-out, applies nothing" {
+@test "a non-ok or NULL generation outcome exits 20, leads with Reject, names haiku_status and the carve-out, applies nothing" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   local haiku applied_log
@@ -402,10 +402,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P3b (g) — operator carve-out admits a haiku-skipped row + prints the loud WARN
+# generation gate (g) — operator carve-out admits a haiku-skipped row + prints the loud WARN
 # ---------------------------------------------------------------------------
 
-@test "P3b: AUTOAGENT_ALLOW_HAIKU_SKIP=1 admits a haiku-skipped row with a loud WARN" {
+@test "AUTOAGENT_ALLOW_HAIKU_SKIP=1 admits a haiku-skipped row with a loud WARN" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   ALLOW="1" run_single "skipped:empty-or-error"
@@ -421,10 +421,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P3b (h) — ok-variant (ok:retried) passes the ok-prefix check (not ='ok')
+# generation gate (h) — ok-variant (ok:retried) passes the ok-prefix check (not ='ok')
 # ---------------------------------------------------------------------------
 
-@test "P3b: ok:retried is admitted (ok-prefix check preserves the variant)" {
+@test "ok:retried is admitted (ok-prefix check preserves the variant)" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   run_single "ok:retried"
@@ -438,10 +438,10 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# P3b (i) — SQL-shape pin: the lookup is id-only, the branch lives in the shell
+# generation gate (i) — SQL-shape pin: the lookup is id-only, the branch lives in the shell
 # ---------------------------------------------------------------------------
 
-@test "P3b: the single lookup selects by id only and returns status + haiku_status for the shell to branch on; an unknown id exits 19" {
+@test "the single lookup selects by id only and returns status + haiku_status for the shell to branch on; an unknown id exits 19" {
   make_probe
   STUB_NO_ROW="1" run_single "ok"
 
@@ -459,7 +459,7 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# Exit split — 21 query failed · 19 not found (pinned by P3b (i)) · 23 row unreadable · 8 terminal,
+# Exit split — 21 query failed · 19 not found (pinned by generation gate (i)) · 23 row unreadable · 8 terminal,
 # checked in that order
 # ---------------------------------------------------------------------------
 

@@ -8,14 +8,14 @@
 # restart, and it loud-fails with the named code 15 rather than skipping silently.
 #
 # Rows split into three groups, each proving something the others cannot:
-#   T1-T2b the three documented no-ops (the GA_SKIP_DB_SETUP opt-out, an absent migrations dir, a
-#          monitor whose dependencies were never installed)
-#   T3-T5  the loud-fail contract (unresolvable CLI, a failing deploy) on a recording stub
-#   T6-T7  the REAL prisma binary against a REAL throwaway database — the only rows that prove a
-#          migration actually lands, and the only rows that can observe an unreachable server
-#   T8-T9  position inside update_run: after the apply + wire step, and no rollback on failure
+#   - the three documented no-ops (the GA_SKIP_DB_SETUP opt-out, an absent migrations dir, a
+#     monitor whose dependencies were never installed)
+#   - the loud-fail contract (unresolvable CLI, a failing deploy) on a recording stub
+#   - the REAL prisma binary against a REAL throwaway database — the only rows that prove a
+#     migration actually lands, and the only rows that can observe an unreachable server
+#   - position inside update_run: after the apply + wire step, and no rollback on failure
 #
-# NO LIVE DATABASE IS EVER CONTACTED. T6/T7 start their own socket-only PostgreSQL cluster and
+# NO LIVE DATABASE IS EVER CONTACTED. The real-prisma rows start their own socket-only PostgreSQL cluster and
 # create their throwaway database on it, and their monitor fixture carries a prisma.config.ts that
 # deliberately does NOT `import "dotenv/config"` — the live monitor's .env (which names the
 # production database) is therefore unreadable from the fixture, and DATABASE_URL can only come from
@@ -34,7 +34,7 @@
 # BOTH. Every assertion here `return 1`s on mismatch, so each one independently fails the test.
 #
 # Run via: bats scripts/test/update-migrate-deploy.bats
-# Requires: bats >= 1.5.0, bash 3.2+ (T6/T7 additionally: postgres + a built monitor prisma CLI)
+# Requires: bats >= 1.5.0, bash 3.2+ (the real-prisma rows additionally: postgres + a built monitor prisma CLI)
 
 bats_require_minimum_version 1.5.0
 
@@ -206,7 +206,7 @@ assert_prisma_never_ran() {
   assert_prisma_ran || return 1
 }
 
-# ── T2b — a monitor whose dependencies were never installed is a loud skip, NOT a failed update ──
+# ── a monitor whose dependencies were never installed is a loud skip, NOT a failed update ──
 
 # The migrations directory SHIPS with the release, so every install gains it by updating — while
 # node_modules never ships and is deliberately removed by uninstall as a regenerable artifact
@@ -214,7 +214,7 @@ assert_prisma_never_ran() {
 # reaches by updating, and failing the whole update there would brick `glass-atrium update` on it.
 # The row pins the skip AND its remedy text, because a skip nobody can act on is the silent failure
 # this step exists to remove.
-@test "T2b: an uninstalled monitor skips loudly with the npm ci remedy instead of failing the update" {
+@test "an uninstalled monitor skips loudly with the npm ci remedy instead of failing the update" {
   seed_migrations # migrations present; node_modules deliberately absent
 
   # No ATRIUM_UPDATE_PRISMA override: the default derivation is what has to notice.
