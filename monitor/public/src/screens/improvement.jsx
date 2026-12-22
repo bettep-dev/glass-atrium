@@ -45,7 +45,7 @@ const CORRECTION_SIGNALS_URL = "/api/improvement/correction-signals?limit=1";
 // corpus-audits — cycle_date UPSERT, so one row per cycle. Consumes only the latest reading + spark → a 60-cycle window.
 const CORPUS_AUDITS_URL = "/api/improvement/corpus-audits?limit=60";
 // The newest stored cycle report, through the read the health drill-down already uses. This screen consumes only its
-// cost_guard spend ledger (written by autoagent/daemon_cycle.py run_cycle) → one report is the whole window.
+// cost_guard spend ledger and its aa_state (both written by autoagent/daemon_cycle.py run_cycle) → one report is the whole window.
 const CYCLE_REPORT_URL = "/api/health/daemon-payload?daemon=autoagent&limit=1";
 // verified = applied/verified success (next to CTM) · the reject family = rejected/failed (next to EPM) → classified into the 2-series trend.
 const TREND_REJECT_RESULTS = new Set([
@@ -120,7 +120,7 @@ function ScreenImprovement({ onNav }) {
 	const [loopEventsState, setLoopEventsState] = useSI(INITIAL_REGION_STATE);
 	const [correctionState, setCorrectionState] = useSI(INITIAL_REGION_STATE);
 	const [corpusAuditState, setCorpusAuditState] = useSI(INITIAL_REGION_STATE);
-	// newest cycle report — feeds the spend row alone, which states its own failed read → outside the page's region list below
+	// newest cycle report — feeds the spend row and the A/A state row, which each state their own failed read → outside the page's region list below
 	const [cycleReportState, setCycleReportState] = useSI(INITIAL_REGION_STATE);
 	const [drawerRow, setDrawerRow] = useSI(null);
 	const [toast, setToast] = useSI(null);
@@ -792,7 +792,8 @@ function RejectRateHeadlineI({ before, after }) {
 	);
 }
 
-// "How this is counted" drawer of the Loop output head — what the cycle spend row's amount means, then the reject headline's two lines.
+// "How this is counted" drawer of the Loop output head — what the cycle spend row's amount means, then the reject headline's two lines,
+// then what the A/A state row's state decides.
 function LoopOutputNotesI() {
 	return (
 		<div className="flex flex-col gap-list fs-body">
@@ -801,6 +802,9 @@ function LoopOutputNotesI() {
 			</p>
 			<p>
 				<span className="text-ink font-semibold">{REJECT_RATE_LABEL_I}</span> — {REJECT_RATE_NOTE_I}
+			</p>
+			<p>
+				<span className="text-ink font-semibold">{CYCLE_AA_LABEL_I}</span> — {CYCLE_AA_NOTE_I}
 			</p>
 		</div>
 	);
@@ -851,6 +855,7 @@ function LoopOutputGroupI({
 				<CycleDecompositionRowI stats={statsState.data} />
 			) : null}
 			<CycleCostRowI state={cycleReportState} />
+			<CycleAaStateRowI state={cycleReportState} />
 			{/* The three cards are three answers to one question, so side by side in one row — stacking them would make the group header's basis
           read as attached to the first card only (wireframe Tier 4 = 3-col). */}
 			<SplitRow layout="aligned" className="i-loop-grid">
@@ -993,6 +998,165 @@ function CycleCostRowI({ state }) {
 						<span className="text-ink tnum">{value}</span>
 					)}
 				</span>
+			))}
+		</div>
+	);
+}
+
+const CYCLE_AA_LABEL_I = "A/A state";
+const CYCLE_AA_NOTE_I =
+	"The loop suggests nothing until an A/A has passed. The earliest finish holds only if nothing restarts the window.";
+// autoagent/daemon_cycle_parts/aa_progress.py AA_PROGRESS.STATE → the words and the Badge tone of each state a report can name
+const CYCLE_AA_STATES_I = new Map([
+	["none", { text: "No A/A yet", tone: "neutral" }],
+	["open", { text: "Open", tone: "info" }],
+	["closed", { text: "Closed without a pass", tone: "warn" }],
+	["passed", { text: "Passed", tone: "ok" }],
+	["failed", { text: "Failed", tone: "warn" }],
+	["unknown", { text: "Unknown", tone: "warn" }],
+]);
+// a reason is a fault's type and message, cut by its writer near 160 characters → a longer text is cut here, never drawn whole
+const CYCLE_AA_TEXT_MAX_I = 300;
+// a window runs 14 or 28 days (aa_contract.py AA.DURATION) → a count past ten years is not a window
+const CYCLE_AA_DAYS_MAX_I = 3660;
+// an aware datetime's isoformat(), as aa_progress.py writes window_start and earliest_finish
+const CYCLE_AA_STAMP_PATTERN_I = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
+const CYCLE_AA_DAY_PATTERN_I = /^\d{4}-\d{2}-\d{2}$/;
+const CYCLE_AA_UNREADABLE_NOTE_I = "The cycle report's A/A state is not in a form this page reads";
+const CYCLE_AA_NOT_REPORTED_NOTE_I = "The cycle report does not carry it";
+const CYCLE_AA_NO_RESTART_NOTE_I = "No restart since the window opened";
+// aa_progress.py AA_PROGRESS.REOPEN
+const CYCLE_AA_REOPEN_NOTE_I = "The next A/A opens only by daemon_cycle.py --aa-start";
+
+// The readers below answer null for a field the report leaves out or writes null, and undefined for a value outside the field's shape.
+const isAbsentI = (value) => value === null || value === undefined;
+
+function readAaTextI(value) {
+	if (isAbsentI(value)) return null;
+	if (typeof value !== "string") return undefined;
+	const text = value.replace(/\p{Cc}+/gu, " ").trim();
+	if (text === "") return null;
+	return text.length > CYCLE_AA_TEXT_MAX_I ? `${text.slice(0, CYCLE_AA_TEXT_MAX_I - 1)}…` : text;
+}
+
+function readAaCountI(value, min, max) {
+	if (isAbsentI(value)) return null;
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
+}
+
+function readAaStampI(value) {
+	if (isAbsentI(value)) return null;
+	const isStamp = typeof value === "string" && CYCLE_AA_STAMP_PATTERN_I.test(value) && !Number.isNaN(new Date(value).getTime());
+	return isStamp ? value : undefined;
+}
+
+function readAaDayI(value) {
+	if (isAbsentI(value)) return null;
+	return typeof value === "string" && CYCLE_AA_DAY_PATTERN_I.test(value) ? value : undefined;
+}
+
+// The newest stored cycle report → its A/A state (payload.aa_state), or null when no report is stored or the report carries
+// none: a report from before the cycle recorded the A/A and a no-write run both leave it out, and neither is an A/A state of "none".
+// The report is data another process wrote → every field is checked against the shape aa_progress.py writes. A state name this
+// page does not know, or one field of another type or outside its range → isReadable false and no field at all, never part of a state.
+function getCycleAaStateI(data) {
+	const entry = data?.entries?.[0];
+	const payload = entry?.payload;
+	if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
+	const raw = payload.aa_state;
+	if (isAbsentI(raw)) return null;
+	const runDate = typeof entry.run_date === "string" ? entry.run_date : null;
+	const unreadable = { runDate, isReadable: false };
+	if (typeof raw !== "object" || Array.isArray(raw)) return unreadable;
+	if (typeof raw.state !== "string" || !CYCLE_AA_STATES_I.has(raw.state)) return unreadable;
+	const isRestartedThisCycle = isAbsentI(raw.is_restarted_this_cycle) ? false : raw.is_restarted_this_cycle;
+	const fields = {
+		reason: readAaTextI(raw.reason),
+		startId: readAaCountI(raw.start_id, 0, Number.MAX_SAFE_INTEGER),
+		windowStart: readAaStampI(raw.window_start),
+		daysNeeded: readAaCountI(raw.days_needed, 1, CYCLE_AA_DAYS_MAX_I),
+		earliestFinish: readAaStampI(raw.earliest_finish),
+		daysLeft: readAaCountI(raw.days_left, 0, CYCLE_AA_DAYS_MAX_I),
+		restartReason: readAaTextI(raw.restart_reason),
+		restartedOn: readAaDayI(raw.restarted_on),
+	};
+	if (typeof isRestartedThisCycle !== "boolean" || Object.values(fields).some((value) => value === undefined)) return unreadable;
+	return { runDate, isReadable: true, state: raw.state, ...fields, isRestartedThisCycle };
+}
+
+function getCycleAaLabelI(runDate) {
+	return runDate ? `${CYCLE_AA_LABEL_I}, ${formatDateI(runDate)}` : CYCLE_AA_LABEL_I;
+}
+
+// An open window's four facts, each [label, value or null, what a null means]. The stamps read in the display zone like the
+// page's other cycle times; the restart date is the cycle date its row carries.
+function getCycleAaFactsI(aa) {
+	const finish = aa.earliestFinish === null ? null : formatKstDateTime(aa.earliestFinish);
+	const left = aa.daysLeft === null ? "" : `, ${formatIntI(aa.daysLeft)} ${aa.daysLeft === 1 ? "day" : "days"} left`;
+	const restartDay = aa.isRestartedThisCycle ? "This cycle" : aa.restartedOn === null ? null : formatDateI(aa.restartedOn);
+	const restart = restartDay === null ? aa.restartReason : `${restartDay}, ${aa.restartReason}`;
+	return [
+		["Window from", aa.windowStart === null ? null : formatKstDateTime(aa.windowStart), CYCLE_AA_NOT_REPORTED_NOTE_I],
+		["Days needed", aa.daysNeeded === null ? null : formatIntI(aa.daysNeeded), CYCLE_AA_NOT_REPORTED_NOTE_I],
+		["Earliest finish", finish === null ? null : `${finish}${left}`, CYCLE_AA_NOT_REPORTED_NOTE_I],
+		["Last restart", aa.restartReason === null ? null : restart, CYCLE_AA_NO_RESTART_NOTE_I],
+	];
+}
+
+// What a state says beyond its name, as whole sentences: why it is unknown, what closed it, what opens the next one.
+function getCycleAaNotesI(aa) {
+	if (aa.state === "unknown") return [aa.reason === null ? "The trial ledger could not be read" : `The trial ledger could not be read: ${aa.reason}`];
+	if (aa.state === "none") return ["A writing cycle opens an install's first A/A"];
+	if (aa.state === "closed") return [...(aa.reason === null ? [] : [`Closed by: ${aa.reason}`]), CYCLE_AA_REOPEN_NOTE_I];
+	if (aa.state === "failed") return [CYCLE_AA_REOPEN_NOTE_I];
+	if (aa.state === "open" && aa.daysNeeded === null && aa.reason !== null) return [`Days needed not read: ${aa.reason}`];
+	return [];
+}
+
+// One readable A/A state → the row's words. Only an open A/A has a window to state.
+function getCycleAaPartsI(aa) {
+	const meta = CYCLE_AA_STATES_I.get(aa.state);
+	return {
+		label: getCycleAaLabelI(aa.runDate),
+		state: { text: aa.startId === null ? meta.text : `${meta.text}, A/A ${formatIntI(aa.startId)}`, tone: meta.tone },
+		notes: getCycleAaNotesI(aa),
+		facts: aa.state === "open" ? getCycleAaFactsI(aa) : [],
+	};
+}
+
+// Latest A/A state row — under the spend row on the same text column, fed by the same read of the newest cycle report.
+// still loading, no stored report, or a report that carries no A/A state → no row: a blank is not a state
+// the read failed, or the state is not in a form this page reads → the row keeps its label and reads Not loaded, with the cause on hover
+// every value is a text child → a reason that holds markup is printed as its characters
+function CycleAaStateRowI({ state }) {
+	const view = getRegionView(state);
+	const aa = view === "ready" ? getCycleAaStateI(state.data) : null;
+	if (view !== "error" && !aa) return null;
+	if (view === "error" || !aa.isReadable) {
+		return (
+			<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
+				<span className="fs-meta text-dim font-medium">{view === "error" ? CYCLE_AA_LABEL_I : getCycleAaLabelI(aa.runDate)}</span>
+				<span className="fs-meta"><AbsentValue kind="not-loaded" title={view === "error" ? state.error : CYCLE_AA_UNREADABLE_NOTE_I} /></span>
+			</div>
+		);
+	}
+	const parts = getCycleAaPartsI(aa);
+	return (
+		<div className="flex items-center gap-list mt-label px-card-pad flex-wrap">
+			<span className="fs-meta text-dim font-medium">{parts.label}</span>
+			<Badge role="status" tone={parts.state.tone}>{parts.state.text}</Badge>
+			{parts.facts.map(([label, value, absentNote]) => (
+				<span key={label} className="fs-meta inline-flex items-center gap-label-inline">
+					<span>{label}</span>
+					{value === null ? (
+						<AbsentValue kind={absentNote === CYCLE_AA_NO_RESTART_NOTE_I ? "none" : "not-loaded"} title={absentNote} />
+					) : (
+						<span className="text-ink tnum">{value}</span>
+					)}
+				</span>
+			))}
+			{parts.notes.map((note) => (
+				<span key={note} className="fs-meta">{note}</span>
 			))}
 		</div>
 	);

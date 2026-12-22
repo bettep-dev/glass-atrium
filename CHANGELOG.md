@@ -40,6 +40,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   same secret patterns as a post.
 - Queue sessions can attach images to a report or decision, shown in the viewer
   with a download control.
+- The monitor's Learning page shows where the A/A stands, from the newest cycle
+  report: its state and, for an open A/A, the window start, the days it needs,
+  the earliest finish and the last restart with its reason; an unknown state
+  shows why the ledger could not be read. `glass-atrium doctor` warns when 42
+  cycle reports in a row processed no keyed pattern
+  (`NO_KEYED_PATTERN_WARN_CYCLES` moves the count) and names the two log lines
+  that explain an empty cycle: the aggregator's `keyed floors:` line and the
+  cycle's `A/A state` line.
 - Session names are compared by a confusable-safe name key; look-alike and
   reserved names are refused, and the queue page marks session-name statements
   as unverified.
