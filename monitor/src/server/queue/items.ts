@@ -37,7 +37,10 @@ const SECRET_APPROVAL_ITEM = {
 };
 
 /** A permission-prompt item's fixed text → a call's text stays in its own column, where the page shows it as data. */
-const PROMPT_ITEM = { title: "Waiting at a permission prompt", body: "Answer it in the session's terminal; this page cannot." } as const;
+const PROMPT_ITEM = {
+  title: "Waiting at a permission prompt",
+  body: "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page cannot.",
+} as const;
 
 /** The session's notice for an item the monitor withdrew: fixed words, never a captured line, hash, path or rule, nor a prompt's target. */
 const WITHDRAWAL_NOTICE: Record<QueueItemWithdrawReason, string> = {

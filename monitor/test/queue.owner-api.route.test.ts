@@ -725,7 +725,7 @@ describe("permission prompt item", () => {
         assert.deepEqual([detail.askedAt, calls.map((call: { reportedAt: string }) => call.reportedAt)], [report.openedAt.toISOString(), report.calls.map((call) => call.reportedAt.toISOString())]);
         assert.deepEqual(
           [detail.kind, detail.status, detail.title, detail.body],
-          ["report", "open", "Waiting at a permission prompt", "Answer it in the session's terminal; this page cannot."],
+          ["report", "open", "Waiting at a permission prompt", "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page cannot."],
         );
       });
     }
