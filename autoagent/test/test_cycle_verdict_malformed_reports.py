@@ -197,6 +197,19 @@ class MalformedReportRecordTest(unittest.TestCase):
                 self.assertIn(f"WARN — report {path} {_NAMED}", err)
                 self.assertEqual(list(self._get_recorded()), [path.name])
 
+    def test_an_unusable_record_with_no_malformed_report_is_named_once_and_replaced(self) -> None:
+        self._write_readable("2026-06-07")
+        for name, body in (("empty", ""), ("not JSON", "{"), ("wrong shape", '{"reports": []}')):
+            with self.subTest(name):
+                self.record.write_text(body, encoding="utf-8")
+
+                _, first_err = self._backfill()
+                _, second_err = self._backfill(_NEXT_CYCLE_DATE)
+
+                self.assertIn(f"WARN — malformed-report record {self.record} unusable", first_err)
+                self.assertEqual(second_err, "")
+                self.assertEqual(self._get_recorded(), {})
+
     def test_a_record_that_cannot_be_written_is_named_and_the_report_is_named_again(
         self,
     ) -> None:
