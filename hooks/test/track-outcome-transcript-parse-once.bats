@@ -355,21 +355,43 @@ PY
   done
 }
 
-@test "a missing transcript reader leaves a diag line and an unread transcript, never a crash" {
-  local hooks_copy="${PO_TMP}/hooks"
-  mkdir -p "${hooks_copy}"
-  local entry
+# Point the run at a copy of the hooks tree that lacks library file $1.
+use_hooks_copy_without() {
+  local hooks_copy="${PO_TMP}/hooks" entry
+  mkdir -p "${hooks_copy}" "${PO_TMP}/scripts"
   for entry in "${HOOKS_DIR}"/*; do
     [[ "${entry##*/}" == test ]] || cp -R "${entry}" "${hooks_copy}/"
   done
-  mkdir -p "${PO_TMP}/scripts"
   cp -R "${HOOKS_DIR}/../scripts/lib" "${PO_TMP}/scripts/"
-  mv "${hooks_copy}/lib/transcript_tail.py" "${PO_TMP}/"
+  mv "${hooks_copy}/lib/${1}" "${PO_TMP}/"
   HOOK_SH="${hooks_copy}/track-outcome.sh"
+}
+
+@test "a missing transcript reader leaves a diag line and an unread transcript, never a crash" {
+  use_hooks_copy_without transcript_tail.py
   write_transcript_block
   write_payload
   run_hook
   [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
   [[ "${output}" == *"transcript reader unavailable"* ]] || { echo "${output}"; return 1; }
   [ "$(open_count)" = "0" ] || { echo "opens=$(open_count)"; return 1; }
+}
+
+@test "a missing spawn-type owner leaves a diag line and a row under the envelope's type, never a crash" {
+  use_hooks_copy_without spawn_type.py
+  write_transcript_block
+  write_payload
+  run_hook
+  [ "${status}" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+  [[ "${output}" == *"spawn type owner unavailable"*"envelope type kept"* ]] || {
+    echo "${output}"
+    return 1
+  }
+  [[ "${output}" == *"\"agent\":\"${UNIQUE_AGENT}\""* ]] || {
+    echo "${output}"
+    return 1
+  }
 }

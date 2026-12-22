@@ -210,7 +210,7 @@ _BINDINGS = (
     Binding(
         "hooks/track-outcome.sh",
         "owner_lib_path",
-        "_os.environ.get('SPAWN_TYPE_LIB', '')",
+        "os.environ.get('SPAWN_TYPE_LIB', '')",
         "hooks/lib/spawn_type.py",
         "the recorder's program reads the spawn-type owner's path the hook hands it as SPAWN_TYPE_LIB",
     ),
@@ -1334,6 +1334,25 @@ _ENV_POSITIONS = {  # the argument an os process call takes its child's environm
 }
 
 
+def _get_passed_arguments(tree: ast.Module) -> dict[str, list[ast.expr]]:
+    """Function parameter → what each call by the function's name passes for it; a call that passes
+    nothing for it gives the bare parameter, which evaluates to nothing."""
+    parameters = {
+        node.name: [arg.arg for arg in node.args.args]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+    }
+    passed: dict[str, list[ast.expr]] = {}
+    for call in ast.walk(tree):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+            continue
+        for position, name in enumerate(parameters.get(call.func.id, [])):
+            by_keyword = (k.value for k in call.keywords if k.arg == name)
+            given = call.args[position] if position < len(call.args) else next(by_keyword, None)
+            passed.setdefault(name, []).append(given or ast.Name(name))
+    return passed
+
+
 class _PythonScope:
     def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
@@ -1343,6 +1362,7 @@ class _PythonScope:
         self.part_imports: dict[str, tuple[str, str]] = {}
         # name → the daemon_cycle part imported whole under it (`from daemon_cycle_parts import X`)
         self.part_modules: dict[str, str] = {}
+        self.passed = _get_passed_arguments(tree)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module == "daemon_cycle_parts":
                 for alias in node.names:
@@ -1406,13 +1426,16 @@ class _PythonScope:
         return _PythonScope(source, ast.parse(text)).get_name(name, seen | {hop})
 
     def get_choices(self, node: ast.expr) -> list[ast.expr]:
-        """The values a for-loop target takes over a literal tuple or list; else the node."""
+        """The values a for-loop target takes over a literal tuple or list, or a parameter takes
+        at each call; else the node."""
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str":
             node = node.args[0]
         if isinstance(node, ast.Name) and node.id in self.loops:
             loop = self.loops[node.id]
             if isinstance(loop, (ast.Tuple, ast.List)):
                 return list(loop.elts)
+        if isinstance(node, ast.Name) and node.id not in self.values:
+            return self.passed.get(node.id, [node])
         return [node]
 
     def evaluate(self, node: ast.expr, seen: frozenset[str] = frozenset()) -> str | None:
@@ -1567,11 +1590,8 @@ def _get_run_edges(scope: _PythonScope, node: ast.Call) -> list[Edge]:
     name = ast.unparse(node.func)
     tail = name.rsplit(".", 1)[-1]
     if tail in _LOAD_CALLS and node.args:
-        return [
-            _get_python_target(
-                scope, node.args[-1 if tail == "spec_from_file_location" else 0], None
-            )
-        ]
+        loaded = node.args[-1 if tail == "spec_from_file_location" else 0]
+        return [_get_python_target(scope, choice, None) for choice in scope.get_choices(loaded)]
     if not _is_run_call(node):
         return []
     argv = (
@@ -2167,6 +2187,24 @@ class HandoffShapeTest(unittest.TestCase):
                 scope = _PythonScope("autoagent/fixture.py", ast.parse(text))
 
                 self.assertEqual(scope.get_name("X", frozenset()), expected)
+
+    def test_a_loader_reaches_the_path_each_of_its_calls_passes(self) -> None:
+        loader = "def load(name, lib):\n    spec_from_file_location(name, lib)\n"
+        rows = (
+            (
+                "two calls, by position and by keyword",
+                "load('a', 'hooks/a.py')\nload('b', lib='hooks/b.py')\n",
+                ["hooks/a.py", "hooks/b.py"],
+            ),
+            ("a call whose path the row cannot evaluate", "load('a', pick())\n", [None]),
+            ("a call that passes no path", "load('a')\n", [None]),
+            ("a loader nothing calls", "", [None]),
+        )
+        for name, calls, expected in rows:
+            with self.subTest(name):
+                edges = _get_python_edges("hooks/fixture.py", loader + calls)
+
+                self.assertEqual([edge.target for edge in edges], expected)
 
     def test_every_value_a_python_child_environment_receives_is_an_edge(self) -> None:
         for name, text, expected in _PYTHON_HANDOFF_ROWS:

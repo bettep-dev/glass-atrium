@@ -126,28 +126,46 @@ def read_sidecar(path):
     return candidate, own, "" if candidate else "missing_field"
 
 
-def find_sidecar_type(transcript_path, session_id, agent_id):
-    """(candidate type, own name, reason) from the spawn's sidecar: beside the transcript path,
-    then under the session's subagents directories."""
-    if not is_path_segment(agent_id):
-        return "", "", "unsafe_id"
-    filename = "agent-%s.meta.json" % agent_id
+def get_config_dir():
+    """The host's config directory: CLAUDE_CONFIG_DIR when it is an absolute path, else ~/.claude."""
+    configured = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    return configured if os.path.isabs(configured) else os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def find_session_sidecars(session_pattern, filename):
+    """Existing sidecar files under the session directories a glob pattern matches."""
+    paths = []
+    for tail in (("subagents",), ("subagents", "workflows", "wf_*")):
+        paths.extend(sorted(glob.glob(os.path.join(session_pattern, *tail, glob.escape(filename)))))
+    return paths
+
+
+def find_sidecar_paths(transcript_path, session_id, filename):
+    """Places to read the sidecar, in order: the session directory of a parent's transcript, beside
+    a transcript that is the agent's own, then the session under the config directory."""
     paths = []
     if isinstance(transcript_path, str) and transcript_path:
+        paths += find_session_sidecars(glob.escape(transcript_path.removesuffix(".jsonl")), filename)
         paths.append(os.path.join(os.path.dirname(transcript_path), filename))
     if is_path_segment(session_id):
-        base = os.path.join(
-            glob.escape(os.path.expanduser("~")), ".claude", "projects", "*", glob.escape(session_id)
-        )
-        for tail in (("subagents",), ("subagents", "workflows", "wf_*")):
-            paths.extend(sorted(glob.glob(os.path.join(base, *tail, glob.escape(filename)))))
+        base = os.path.join(glob.escape(get_config_dir()), "projects", "*", glob.escape(session_id))
+        paths += find_session_sidecars(base, filename)
+    return paths
+
+
+def find_sidecar_type(transcript_path, session_id, agent_id):
+    """(candidate type, own name, reason) from the first of the spawn's sidecar places that names
+    one; a place without a file never hides the reason of a file that was there."""
+    if not is_path_segment(agent_id):
+        return "", "", "unsafe_id"
     own, reason = "", "enoent"
-    for path in paths:
+    for path in find_sidecar_paths(transcript_path, session_id, "agent-%s.meta.json" % agent_id):
         candidate, found_own, found_reason = read_sidecar(path)
         own = own or found_own
         if candidate:
             return candidate, own, ""
-        reason = found_reason
+        if found_reason != "enoent":
+            reason = found_reason
     return "", own, reason
 
 
