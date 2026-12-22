@@ -377,7 +377,7 @@ utc_days_ago() {
 }
 
 @test "an open A/A in the newest cycle report is one ok row with its window, days, earliest finish and last restart" {
-  local open='{"state":"open","reason":null,"start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days_needed":28,"days_basis":"spawn-counts","earliest_finish":"2026-11-02T04:30:00+00:00","days_left":26,"restart_reason":"fingerprint-changed","restarted_on":"2026-10-05","is_restarted_this_cycle":false}'
+  local open='{"state":"open","reason":null,"start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days":{"needed":28,"basis":"spawn-counts","left":26},"earliest_finish":"2026-11-02T04:30:00+00:00","restart_reason":"fingerprint-changed","restarted_on":"2026-10-05","is_restarted_this_cycle":false}'
   # an older report says otherwise: only the newest one is read
   cycle_report 2026-10-06 "$(report_with_aa_state '{"state":"failed","reason":null,"start_id":2}')"
   cycle_report 2026-10-07 "$(report_with_aa_state "${open}")"

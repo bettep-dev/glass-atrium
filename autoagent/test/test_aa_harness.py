@@ -2314,10 +2314,8 @@ _NO_PROGRESS = {
     "start_id": None,
     "window_start": None,
     "duration_rule": None,
-    "days_needed": None,
-    "days_basis": None,
+    "days": None,
     "earliest_finish": None,
-    "days_left": None,
     "restart_reason": None,
     "restarted_on": None,
     "is_restarted_this_cycle": False,
@@ -2380,10 +2378,8 @@ class AaProgressTest(_AaResultFixture):
                         "start_id": 1,
                         "window_start": _START.isoformat(),
                         "duration_rule": _SMALL_DURATION,
-                        "days_needed": days,
-                        "days_basis": basis,
+                        "days": {"needed": days, "basis": basis, "left": days_left},
                         "earliest_finish": (_START + timedelta(days=days)).isoformat(),
-                        "days_left": days_left,
                     },
                 )
 
@@ -2402,7 +2398,11 @@ class AaProgressTest(_AaResultFixture):
                 progress = self._read()
 
                 self.assertEqual(
-                    (progress.days_needed, progress.days_basis, progress.earliest_finish),
+                    (
+                        progress.days["needed"],
+                        progress.days["basis"],
+                        progress.earliest_finish,
+                    ),
                     (28, basis, (_START + timedelta(days=28)).isoformat()),
                 )
                 self.assertEqual(self.spawn_reads, [])
@@ -2426,10 +2426,8 @@ class AaProgressTest(_AaResultFixture):
                 "window_start": restarted_at.isoformat(),
                 "duration_rule": _SMALL_DURATION,
                 # no roster spawn started in the 2 days of the new window
-                "days_needed": 28,
-                "days_basis": "spawn-counts-so-far",
+                "days": {"needed": 28, "basis": "spawn-counts-so-far", "left": 26},
                 "earliest_finish": (restarted_at + timedelta(days=28)).isoformat(),
-                "days_left": 26,
                 "restart_reason": "fingerprint-changed",
                 "restarted_on": "2026-10-05",
                 "is_restarted_this_cycle": False,
@@ -2594,7 +2592,7 @@ class AaProgressTest(_AaResultFixture):
                         "start_id": 1,
                         "window_start": _START.isoformat(),
                         "duration_rule": _SMALL_DURATION,
-                        "days_basis": "unread",
+                        "days": {"needed": None, "basis": "unread", "left": None},
                     },
                 )
                 self.assertEqual(

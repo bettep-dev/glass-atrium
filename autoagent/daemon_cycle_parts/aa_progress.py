@@ -27,7 +27,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict
 
 from _outcome_signal import SpawnFacts
 
@@ -49,7 +49,7 @@ AA_PROGRESS = SimpleNamespace(
         FAILED="failed",
         UNKNOWN="unknown",  # the ledger could not be read — never reported as none
     ),
-    # where an open window's days_needed comes from
+    # where an open window's needed days come from
     DAYS_BASIS=SimpleNamespace(
         VERDICT="landed-verdict",  # the landed instrument verdict's window days
         EXTENSION="extension",  # the window was extended at its duration end
@@ -63,26 +63,33 @@ AA_PROGRESS = SimpleNamespace(
 )
 
 
+class AaWindowDays(TypedDict):
+    """An open window's days; on the unread basis both counts are None. A dict, so
+    `AaProgress._asdict()` stays JSON-ready."""
+
+    needed: int | None  # the days the window runs under the frozen rule
+    basis: str  # AA_PROGRESS.DAYS_BASIS
+    left: int | None  # whole days from now to earliest_finish, rounded up, 0 once due
+
+
 class AaProgress(NamedTuple):
     """Where the latest A/A stands after a cycle's A/A stage. Every value is JSON-ready: the
     cycle report stores `_asdict()` as its `aa_state`."""
 
     state: str  # AA_PROGRESS.STATE
-    # unknown: why the ledger could not be read · closed: what closed it · open with days_basis
-    # unread: the read that failed
+    # unknown: why the ledger could not be read · closed: what closed it · open on the unread
+    # days basis: the read that failed
     reason: str | None = None
     start_id: int | None = None
     # recorded_at of the start row, or of the restart row that opened the current window
     window_start: str | None = None
     # open only: the duration rule frozen in the start row (AA.DURATION's keys)
     duration_rule: dict | None = None
-    days_needed: int | None = None  # open only: the days the window runs under that rule
-    days_basis: str | None = None  # AA_PROGRESS.DAYS_BASIS
-    # open only, a forecast: window_start + days_needed, the earliest the result can land under
+    days: AaWindowDays | None = None  # open only
+    # open only, a forecast: window_start + the needed days, the earliest the result can land under
     # the frozen rule if nothing restarts the window; a straddle at the duration end can still
     # extend it, and on the so-far basis the extended length shortens once no agent is short
     earliest_finish: str | None = None
-    days_left: int | None = None  # whole days from now to earliest_finish, rounded up, 0 once due
     restart_reason: str | None = None  # AA.RESTART_REASON of the restart that opened the window
     restarted_on: str | None = None  # that restart's cycle date
     is_restarted_this_cycle: bool = False
@@ -155,16 +162,15 @@ def _read_window_forecast(latest: AaStart, agents_dir: Path, now: datetime) -> d
     gives the unread basis with its reason instead."""
     basis = AA_PROGRESS.DAYS_BASIS
     try:
-        days, days_basis = _read_window_days(latest, agents_dir, now)
+        needed, source = _read_window_days(latest, agents_dir, now)
     except Exception as exc:  # noqa: BLE001 — the state stays open; only its days are unread
         reason = str(exc) if isinstance(exc, AaEvidenceUnreadable) else _describe_fault(exc)
-        return {"days_basis": basis.UNREAD, "reason": reason}
-    finish = latest.window_start + timedelta(days=days)
+        return {"days": AaWindowDays(needed=None, basis=basis.UNREAD, left=None), "reason": reason}
+    finish = latest.window_start + timedelta(days=needed)
+    left = max(0, math.ceil((finish - now) / timedelta(days=1)))
     return {
-        "days_needed": days,
-        "days_basis": days_basis,
+        "days": AaWindowDays(needed=needed, basis=source, left=left),
         "earliest_finish": finish.isoformat(),
-        "days_left": max(0, math.ceil((finish - now) / timedelta(days=1))),
     }
 
 
@@ -224,27 +230,27 @@ def _get_progress_text(progress: AaProgress) -> str:
 
 
 def _get_days_text(progress: AaProgress) -> str:
-    if progress.days_basis == AA_PROGRESS.DAYS_BASIS.UNREAD:
+    days = progress.days
+    if days is None or days["basis"] == AA_PROGRESS.DAYS_BASIS.UNREAD:
         return f"days needed unread: {progress.reason}"
     return (
-        f"needs {progress.days_needed} days ({_get_basis_text(progress)}), earliest finish "
-        f"{progress.earliest_finish} if nothing restarts the window, {progress.days_left} "
-        "day(s) left"
+        f"needs {days['needed']} days ({_get_basis_text(progress, days)}), earliest finish "
+        f"{progress.earliest_finish} if nothing restarts the window, {days['left']} day(s) left"
     )
 
 
-def _get_basis_text(progress: AaProgress) -> str:
+def _get_basis_text(progress: AaProgress, days: AaWindowDays) -> str:
     basis = AA_PROGRESS.DAYS_BASIS
     rule = progress.duration_rule
-    if progress.days_basis == basis.VERDICT:
+    if days["basis"] == basis.VERDICT:
         return "its landed instrument verdict"
-    if progress.days_basis == basis.EXTENSION:
+    if days["basis"] == basis.EXTENSION:
         return "extended at its duration end"
     if rule is None or progress.window_start is None:
-        return str(progress.days_basis)
-    if progress.days_basis == basis.SPAWN_COUNTS:
+        return days["basis"]
+    if days["basis"] == basis.SPAWN_COUNTS:
         return f"spawn counts over its first {rule['days']} days"
-    if progress.days_needed == rule["days"]:
+    if days["needed"] == rule["days"]:
         return "spawn counts so far"
     duration_end = datetime.fromisoformat(progress.window_start) + timedelta(days=rule["days"])
     return (
