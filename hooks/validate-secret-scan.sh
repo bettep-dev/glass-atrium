@@ -71,8 +71,8 @@ readonly REPLY_CODE_SHAPE='^[a-z_]{1,64}$'
 # it leaves as they are on disk. What old_string and new_string share at their start and at their end is left as it
 # is, so only the part between counts as written. The scanner reports a match only when a character of it is
 # written, or when it runs across a point where text was taken out (scripts/lib/secret-scan.sh, the kept-marked
-# flag) → a key-shaped string already on an edited line no longer refuses an edit that adds none. No marked form
-# when the text holds the mark character itself; the lines are then scanned whole, as before.
+# flag) → a key-shaped string the edit writes no part of does not refuse it. A text that holds the mark character
+# itself has no marked form; its lines are scanned whole.
 readonly EDIT_READ_CAP_BYTES=33554432
 readonly EDIT_LINE_REACH_CHARS=65536
 readonly SCANNED_FIELD_PY='import os, re, stat
