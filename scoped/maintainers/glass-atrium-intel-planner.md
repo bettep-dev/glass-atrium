@@ -16,7 +16,7 @@ Corpus-maintenance companion. The agent never reads this file; the body holds ag
 | `scripts/test/agent-frontmatter-identity.bats` | frontmatter `name` / `tools` / `scope` against the cycle base | pins identity only; body text is outside its parse |
 | `lib/ga-doctor.sh` → `get_integrity_drift` | live frontmatter identity keys (name, tools, scope) and text outside EDITABLE regions | a live edit to either is reported as drift, never blocked |
 | `autoagent/lib/editable_merge.py` | EDITABLE region count and order, local vs release | a count change routes the merge to the manual structural-change ceremony |
-| `scripts/test/manifest-check-clean.bats` | the `manifest.json` hash entry for this path | any body edit needs a manifest regeneration — a whole-tree barrier, never run beside other writers |
+| `.github/workflows/ci.yml` → `gate-doctor` → step `manifest-drift` | the `manifest.json` hash entry for this path | any body edit needs a manifest regeneration — a whole-tree barrier, never run beside other writers |
 | `hooks/validate-scope-drift.sh` | a plan's `<section id="target-files">` (HTML) or `## Target Files` (md) | the body's `### Target-Files Section` shape rules are what this parser reads in plans — load-bearing |
 | `scripts/test/doctrine-budget-parity.bats` | `scoped/scope-report.md` + `scoped/scope-planning.md` only | never opens this body; the Pre-drawing decision core is a hand-synced copy no suite guards |
 
