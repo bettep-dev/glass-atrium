@@ -75,6 +75,13 @@ run_hook() {
     || { echo "false advisory on declared path: ${output}" >&2; return 1; }
 }
 
+@test "a prose [SCOPE] files= value is no path list → no scope-decl advisory against its words" {
+  seed_transcript '[SCOPE] files=the file list of the plan · deliverable=x · out=y'
+  run_hook "/repo/hooks/a.sh"
+  [[ "${status}" -eq 0 ]] && [[ "${output}" != *SCOPE-070* ]] \
+    || { echo "edit judged against the words of a prose declaration: ${output}" >&2; return 1; }
+}
+
 @test "plan-doc source keeps its own payload label (sources are distinguishable)" {
   seed_transcript 'no declaration in this delegation'
   printf '%s\n' '## Target Files' '- hooks/a.sh' >"${WORK}/plan.md"
