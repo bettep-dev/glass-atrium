@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# spawn-registered-type.bats — a registered agent started as a named teammate is handled under its
-# registered type by the three hooks that used to take the teammate's name for it.
+# spawn-registered-type.bats — the injector slot, the rule-part slots and the budget hook handle a
+# registered agent started as a named teammate under its registered type.
 #
 # The start event of such a spawn carries the teammate's name as its agent type; the registered type
 # is in the spawn's sidecar file (customAgentType). hooks/lib/spawn_type.py is the one derivation,

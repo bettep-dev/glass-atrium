@@ -339,7 +339,7 @@ def get_spawn_agent(cfg, agent, envelope_text):
     A registered agent started as a named teammate carries the teammate's name as its agent type.
     spawn_type.py is the one derivation of the registered type; it names one only when the
     registry lists it, and every start hook of a spawn gets the same answer. An unresolved spawn
-    is planned under its envelope name, as before, and the reason joins its NOMEMBERSHIP row.
+    is planned under its envelope name, and the reason joins its NOMEMBERSHIP row.
     """
     try:
         # -I drops the script dir from sys.path → the owner is loaded from it explicitly
@@ -707,7 +707,7 @@ def get_allowance(cfg, agent, members, width):
 def get_band_allowance(cfg, agent, bands, width, listed=False):
     """Largest atom that can still open a part, i.e. the H3 re-split threshold.
 
-    Two terms are charged here that used to fall to CHUNK_RESERVE. pack() opens a part
+    Two terms are charged here, never left to CHUNK_RESERVE. pack() opens a part
     with the header and then charges TWO "\n\n" joins before that first atom — one ahead
     of the band lead, one ahead of the atom — so the allowance subtracts four units of
     join, not two. And the header is rendered at the width the parts will actually carry:
