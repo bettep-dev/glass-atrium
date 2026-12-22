@@ -310,7 +310,7 @@ PY
     inherited+=("${entry}")
   done <"${STUB_CALLS}.env"
   : >"${STUB_CALLS}"
-  run --separate-stderr env -i "${inherited[@]}" bash "${SCRIPTS}/wiki-sync.sh" --force-index
+  run --separate-stderr env "${inherited[@]}" bash "${SCRIPTS}/wiki-sync.sh" --force-index
   [[ "${status}" -eq 0 ]] || {
     printf 'exit %s\n%s\n' "${status}" "${stderr}"
     return 1
