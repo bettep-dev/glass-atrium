@@ -54,7 +54,7 @@
 # `grep advisory-worktree-writer-lock lib/ga-env.sh`.
 #
 # Fail-open on EVERYTHING else: absent python3, unwritable lock store, unparseable envelope, missing
-# apply-lock primitive → exit 0 silently. Worst case is a missing or spurious advisory line.
+# or damaged apply-lock primitive → exit 0 silently. Worst case is a missing or spurious advisory line.
 
 set -Eeuo pipefail
 IFS=$'\n\t'

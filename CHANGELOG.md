@@ -495,6 +495,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with exit 2; they now exit 0, and the workflow gate's `--lint` still exits 2.
   A damaged progress tracker costs the session start only its open-progress
   line, not the whole context.
+- The second-writer note no longer names a holder when the library that reads a
+  lock's age is missing or damaged: a held lock and a stale one look the same
+  then, so the hook stays silent (`hooks/lib/worktree-lock.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
   redirection) is no longer refused by the owner guard.
