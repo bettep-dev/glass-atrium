@@ -23,7 +23,7 @@
 #
 # Output: one result per line
 #   <n>. [<type>] <title> (<path>) — <snippet>
-# A word that cannot be searched is named on one last line:
+# A word with no letter or digit is not searched; it is named on one last line:
 #   [wiki-query] note: not searched (no searchable characters): <words>
 
 set -Eeuo pipefail
@@ -145,18 +145,17 @@ def split_words(raw: str, trigram: bool) -> tuple[list[str], list[str], list[str
     """Sort the query words into (ranked, substring, unsearchable).
 
     Double quotes are stripped from every word: they would break the quoted
-    FTS5 phrase. A ranked word goes to MATCH. The trigram table cannot match a
-    word under TRIGRAM_MIN_CHARS characters, so such a word is filtered by
-    substring instead. A word that leaves no token (nothing but quotes, or on
-    the unicode61 table no letter or digit) is reported, never dropped silently.
+    FTS5 phrase. A word with no letter or digit, such as a separator, is
+    unsearchable: it is reported and never narrows the result. A ranked word goes
+    to MATCH. The trigram table cannot match a word under TRIGRAM_MIN_CHARS
+    characters, so such a word is filtered by substring instead.
     """
     ranked: list[str] = []
     substring: list[str] = []
     unsearchable: list[str] = []
     for word in raw.split():
         token = word.replace('"', "")
-        # A unicode61 token is a run of letters and digits (the query is ASCII there).
-        if not token or not (trigram or any(ch.isalnum() for ch in token)):
+        if not any(ch.isalnum() for ch in token):
             unsearchable.append(word)
         elif trigram and len(token) < TRIGRAM_MIN_CHARS:
             substring.append(token)

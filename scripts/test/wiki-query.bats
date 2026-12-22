@@ -1,9 +1,10 @@
 #!/usr/bin/env bats
 # wiki-query.bats — pins how wiki-query.sh treats the words its search tables cannot match.
 #
-# A query with a non-ASCII letter goes to the trigram table, which matches text of three
+# A query with a non-ASCII character goes to the trigram table, which matches text of three
 # characters or more. A shorter word is matched as a literal substring of title, tags and text
-# and ANDed with the rest; a word no table can search is named on a trailing note line.
+# and ANDed with the rest. In either table a word with no letter or digit is not searched: it
+# leaves the result as it is and is named on a trailing note line.
 #
 # Every index is built under BATS_TEST_TMPDIR from the shipped schema with Python's sqlite3
 # module, the module wiki-query.sh itself queries with, so the suite needs no sqlite3 binary and
@@ -81,6 +82,10 @@ assert_line_is() {
 
 assert_line_count() {
   [[ "${#lines[@]}" -eq "${1}" ]] || { printf 'expected %s lines, got %s in:\n%s\n' "${1}" "${#lines[@]}" "${output}"; return 1; }
+}
+
+assert_last_line_is() {
+  assert_line_is "$((${#lines[@]} - 1))" "${1}"
 }
 
 assert_no_note() {
@@ -217,17 +222,32 @@ ROWS
   done
 }
 
-@test "a one-character special word beside a longer word is a literal filter, not a wildcard" {
+@test "a special character standing alone beside a Korean word leaves the result as it is and is named" {
   seed_special_characters
   query "참고자료"
+  local all word
+  all="$(result_paths)"
   assert_line_count 6
 
-  local row word want
-  for row in '%|notes/percent.md' '_|notes/underscore.md' '\|notes/backslash.md' "'|notes/apostrophe.md"; do
-    word="${row%%|*}"
-    want="${row#*|}"
+  for word in "%" "_" "\\" "'"; do
     query "${word} 참고자료"
+    assert_paths "${all}"
+    assert_last_line_is "[wiki-query] note: not searched (no searchable characters): ${word}"
+  done
+}
+
+@test "a separator between two words does not hide the note that holds both words" {
+  seed_index <<'ROWS'
+notes/korean.md|concept|쿼리 재작성 기법|rag|100|쿼리 재작성은 검색 품질을 높인다.
+notes/english.md|concept|Query rewriting|rag|200|Better quality of the answers.
+ROWS
+  local row words separator want
+  for row in '재작성 - 품질을|-|notes/korean.md' '쿼리 & 검색|&|notes/korean.md' \
+    'rewriting — quality|—|notes/english.md' 'rewriting -- quality|--|notes/english.md'; do
+    IFS='|' read -r words separator want <<<"${row}"
+    query "${words}"
     assert_paths "${want}"
+    assert_last_line_is "[wiki-query] note: not searched (no searchable characters): ${separator}"
   done
 }
 
@@ -260,10 +280,13 @@ ROWS
 
 @test "a query of unsearchable words reports the miss and names the words" {
   seed_topics
-  query "-- -"
-  assert_line_is 0 '[wiki-query] "-- -" — no matching wiki documents'
-  assert_line_is 1 '[wiki-query] note: not searched (no searchable characters): -- -'
-  assert_line_count 2
+  local words
+  for words in '-- -' '— ·' '———'; do
+    query "${words}"
+    assert_line_is 0 "[wiki-query] \"${words}\" — no matching wiki documents"
+    assert_line_is 1 "[wiki-query] note: not searched (no searchable characters): ${words}"
+    assert_line_count 2
+  done
 }
 
 @test "a bare quote mark beside a Korean word is named on the note line" {
