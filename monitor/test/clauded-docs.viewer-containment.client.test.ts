@@ -94,6 +94,7 @@ const SCOPED_ROWS = [
   { name: "a quote after a long run of blanks makes url() a function", css: `p { a: url(${" ".repeat(300)}" ) " ) } * { b: c }`, out: '.S p { a: url( " ) " ) } .S * { b: c }' },
   { name: "a url() right after an html comment opener", css: "p { a: <!--url({); } * { b: c }", out: ".S p { a: <!--url({) } .S * { b: c }" },
   { name: "the line feed that ends an unclosed string stays before the ';'", css: 'p { a: "\n; b: "} * { c: d } "; }', out: '.S p { a: " ; b: "} * { c: d } " }' },
+  { name: "a line feed after a hexadecimal escape in a string belongs to the escape", css: 'p { content: "\\2014\n"; } * { color: red } "; }', out: '.S p { content: "\\2014 " } .S * { color: red }' },
   { name: "the blank an escape holds stays before the ';'", css: "p { :not(&), w\\ ; .x { a: b } }", out: ".S p { :not(&), w\\ ; .x { a: b } }" },
   // at-rules: a rule list is scoped, the listed declaration-only rules pass, a layer order statement passes
   { name: "the rules inside a layer, and a layer order statement", css: "@layer base, doc; @layer doc { p { a: b } }", out: "@layer base, doc; @layer doc { .S p { a: b } }" },

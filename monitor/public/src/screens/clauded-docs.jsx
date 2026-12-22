@@ -3882,22 +3882,29 @@ function readCssNameCD(src, i) {
 			text += src[j];
 			j++;
 		} else if (isCssEscapeCD(src, j)) {
-			const hex = /^[0-9a-fA-F]{1,6}/.exec(src.slice(j + 1, j + 7));
-			if (hex) {
-				const code = Number.parseInt(hex[0], 16);
-				text += code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code);
-				j += 1 + hex[0].length;
-				if (CSS_BLANK_CD.test(src[j] || "")) j++;
-			} else {
-				const escaped = String.fromCodePoint(src.codePointAt(j + 1));
-				text += escaped;
-				j += 1 + escaped.length;
-			}
+			const escape = readCssEscapeCD(src, j);
+			text += escape.text;
+			j = escape.end;
 		} else {
 			break;
 		}
 	}
 	return { end: j, text };
+}
+
+// The escape whose backslash is at i: where it ends and what it spells. A hexadecimal one takes one blank after it along.
+function readCssEscapeCD(src, i) {
+	const hex = /^[0-9a-fA-F]{1,6}/.exec(src.slice(i + 1, i + 7));
+	if (!hex) {
+		const text = String.fromCodePoint(src.codePointAt(i + 1));
+		return { end: i + 1 + text.length, text };
+	}
+	const code = Number.parseInt(hex[0], 16);
+	const end = i + 1 + hex[0].length;
+	return {
+		end: CSS_BLANK_CD.test(src[end] || "") ? end + 1 : end,
+		text: code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code),
+	};
 }
 
 /**
@@ -3949,7 +3956,9 @@ function scanCssValueCD(src, i) {
 function skipCssStringCD(src, i) {
 	let j = i + 1;
 	while (j < src.length) {
-		if (src[j] === "\\") j += 2;
+		if (isCssEscapeCD(src, j)) j = readCssEscapeCD(src, j).end;
+		// a backslash before a line feed carries the string over to the next line
+		else if (src[j] === "\\") j += 2;
 		else if (src[j] === src[i]) return j + 1;
 		else if (src[j] === "\n") return j;
 		else j++;
@@ -3967,7 +3976,7 @@ function isCssBareUrlCD(src, i) {
 // Index just past the bare url() whose '(' is at i: everything up to its ')' is one token, braces, quotes and ';' included.
 function skipCssUrlCD(src, i) {
 	let j = i + 1;
-	while (j < src.length && src[j] !== ")") j += isCssEscapeCD(src, j) ? 2 : 1;
+	while (j < src.length && src[j] !== ")") j = isCssEscapeCD(src, j) ? readCssEscapeCD(src, j).end : j + 1;
 	return Math.min(j + 1, src.length);
 }
 
