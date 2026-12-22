@@ -14,7 +14,9 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
-  WORK="${BATS_TEST_TMPDIR}/work"
+  # the physical path: a script may name its folder with symlinks resolved, and the macOS temp
+  # folder is reached through one
+  WORK="$(cd -- "${BATS_TEST_TMPDIR}" && pwd -P)/work"
   export HOME="${WORK}/home"
   export GA_DATA_ROOT="${HOME}/.glass-atrium"
   export WIKI_ROOT="${WORK}/wiki"
