@@ -57,6 +57,8 @@ trap 'printf "[subagent-tool-budget-advisory] internal error at line %d: %s — 
 
 # Counter-store dir override — captured BEFORE sourcing hook-utils.sh (which assigns HOOK_DATA_DIR
 # and would clobber a caller env value). Dedicated var name sidesteps the collision.
+# Every redirection to a file in it silences stderr first (2>/dev/null >file): redirections apply left to
+# right, and a failed open is reported on the stderr of that moment.
 readonly DEFAULT_BUDGET_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/agent-tool-budget"
 budget_dir="${SUBAGENT_TOOL_BUDGET_DIR:-${DEFAULT_BUDGET_DIR}}"
 
@@ -252,8 +254,7 @@ set_agent_activity() {
 # the counters: it is newer than a reference written beside them just before the comparison (a byte is
 # written, so the reference's time is this moment whether or not it existed). Asked twice, so a file
 # written between the first reference and its comparison does not read as ahead. An unwritable store →
-# not ahead, and silent: stderr is silenced before the reference opens, as at every counter-store file in
-# this hook, because the shell reports a failed open on the stderr of that moment.
+# not ahead.
 is_ahead_of_now() {
   local ref="${budget_dir}/.stall-now" pass
   for pass in 1 2; do
