@@ -25,8 +25,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the metric key, the distinct parent sessions and the events counted in the
   detection and the confirmation week, and the rule that set the verdict (a
   week under five sessions, the baseline coverage, the rate, or a passing floor
-  whose row is closed). A floor that never passes now shows in the nightly log;
-  the floor itself is unchanged.
+  whose row is closed or still dormant). A floor that never passes now shows in
+  the nightly log; the floor itself is unchanged.
 - The installer runs on Linux: `install.sh` accepts it, and the dependency
   preflight installs through apt on Debian/Ubuntu (Node.js 24+ and bun are
   named for you to install first; a distribution without apt gets the full list
@@ -345,6 +345,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An agent name read from the database can no longer start a forged line in the
+  nightly aggregator log: the unregistered-agent and `learning_log PG skip`
+  lines print it as one bounded token, as the `keyed floors:` line does, and
+  the JSON line of a failed database write escapes it.
 - The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
   work in a second shell that could not find the database helper, so the local
   index was updated and nothing reached the database. The lock helper now
@@ -479,8 +483,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   awaited the owner, so an owner message or a relay to a session that had
   posted nothing stayed unread until some other event started a turn that
   claimed. The ask comes at most once per turn end and once per nudge interval
-  for one session process. An interactive session, a `claude -p` run and a
-  session whose kind the hook cannot decide are not asked.
+  for one session process; a wait that delivered something ends that interval
+  early, a wait that failed does not. An interactive session, a `claude -p`
+  run and a session whose kind the hook cannot decide are not asked.
 - The workflow gate writes its firing record only into a regular file. A link
   at the record's path is no longer written through, and a named pipe there
   no longer holds the gate until the host ends it; the gate says that the

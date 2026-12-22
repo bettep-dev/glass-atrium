@@ -467,6 +467,8 @@ poll_wait() {
   print_claims "${claims}"
   session_id="$(queue_get_session_id)"
   queue_delete_announce_record "${session_id}"
+  # shellcheck disable=SC2310  # a stamp left behind delays one ask; its status must not read as no reply
+  queue_delete_nudge_stamp "${session_id}" || true
 }
 
 # <last poll outcome> → exits 1 on no reply, else 4 with the step by what polls once this wait ends (queue_get_poller):

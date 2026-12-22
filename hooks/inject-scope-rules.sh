@@ -227,11 +227,9 @@ readonly CANARY_VERIFY_MODULE_REL="autoagent/lib/daemon_signing.py"
 # ahead is refused, so a future mtime stretches the age bound by at most this.
 readonly CANARY_MTIME_SKEW_SECONDS=300
 
-# Budget-meter maxTurns floor — below this the meter is SKIPPED. An 80% working ceiling of a <=5
-# maxTurns budget (glass-atrium-sec-guard's maxTurns:5 → ceiling 4) is a self-contradictory "stop
-# after 4 of 5 turns" advisory for the verdict-only agent GLOBAL_RULES already EXEMPTS from the
-# ceiling mechanic (Turn Budget & Graceful Exit → Exempt). Requiring maxTurns >= 6 keeps the meter
-# meaningful (ceiling >= 4, a real gap) and leaves the sec-guard spawn context meter-free.
+# Budget-meter maxTurns floor — below this the meter is SKIPPED. GLOBAL_RULES exempts the verdict-only
+# agent from the ceiling mechanic (Turn Budget & Graceful Exit → Exempt), and this floor is how the hook
+# does it: it stays above `maxTurns` in agents/glass-atrium-sec-guard.md.
 readonly METER_MIN_MAX_TURNS=6
 
 # C03: the manifest block roster, in assembly display order — single-sourced because the writer
@@ -1018,7 +1016,6 @@ if [[ -z "${SUBAGENT_BUDGET_METER_OFF}" ]]; then
   if [[ -z "${METER_MAX_TURNS}" ]]; then
     printf '[inject-scope-rules] maxTurns un-derivable for budget meter (agent=%s)\n' "${AGENT_TYPE}" >&2
   elif [[ "$((10#${METER_MAX_TURNS}))" -lt "${METER_MIN_MAX_TURNS}" ]]; then
-    # DF-20: maxTurns below the floor (sec-guard's 5) → meter skipped, not contradictory.
     printf '[inject-scope-rules] maxTurns %s below meter floor %d; meter skipped (agent=%s)\n' "${METER_MAX_TURNS}" "${METER_MIN_MAX_TURNS}" "${AGENT_TYPE}" >&2
   else
     METER_BLOCK="$(build_meter_block "${METER_MAX_TURNS}")"
