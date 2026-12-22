@@ -10,6 +10,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 LIB="${GA}/lib/ga-queue-answer.sh"
 EXAMPLES="${GA}/monitor/test/fixtures/answer-settings"
 
+load 'lib/stat-mode'
+
 readonly OFF="off - 0 off"
 
 setup() {
@@ -49,6 +51,11 @@ before_step() { :; }
 # <typed word> <act> [level] → the act on the scratch folder
 act() {
   _ga_queue_answer_sudo() { _ga_queue_answer_sudo_stand_in "$@"; }
+  act_with_sudo "$@"
+}
+
+# The same with whatever sudo function stands: the command's own, or one the test defines
+act_with_sudo() {
   _ga_queue_answer_is_terminal() { "${IS_TERMINAL}"; }
   _ga_queue_answer_get_port() { [[ -n "${PORT}" ]] && printf '%s\n' "${PORT}"; }
   get_integrity_drift() { printf '%s\n' "${DRIFT}"; }
@@ -92,13 +99,42 @@ set_state() {
   chmod 600 "${HALVES}/"*
 }
 
+# <row> → the system file, still at the level the halves bring back, in a state the readers cannot vouch for
+set_unvouched() {
+  case "$1" in
+    open-file) chmod g+w "${SETTINGS}" ;;
+    open-folder) chmod g+w "${FOLDER}" ;;
+    closed-folder) chmod 600 "${FOLDER}" ;;
+    linked-file) mv "${SETTINGS}" "${SETTINGS}.real" && ln -s answer-settings.real "${SETTINGS}" ;;
+    linked-folder) mv "${FOLDER}" "${FOLDER}.real" && ln -s glass-atrium.real "${FOLDER}" ;;
+    folder-elsewhere) mv "${FOLDER}" "${FOLDER}.real" && mkdir "${TOP}/empty" && ln -s empty "${FOLDER}" ;;
+    folder-at-file) mv "${SETTINGS}" "${SETTINGS}.real" && mkdir "${SETTINGS}" ;;
+    folder-entry) /bin/chmod +a "everyone allow write" "${FOLDER}" ;;
+    hidden-file) /bin/chmod +a "everyone deny readattr,readsecurity" "${SETTINGS}" ;;
+    *) return 1 ;;
+  esac
+}
+
+delete_unvouched() {
+  case "$1" in
+    open-file) chmod g-w "${SETTINGS}" ;;
+    open-folder) chmod g-w "${FOLDER}" ;;
+    closed-folder) chmod 755 "${FOLDER}" ;;
+    linked-file) rm -- "${SETTINGS}" && mv "${SETTINGS}.real" "${SETTINGS}" ;;
+    linked-folder) rm -- "${FOLDER}" && mv "${FOLDER}.real" "${FOLDER}" ;;
+    folder-elsewhere) rm -- "${FOLDER}" && rmdir "${TOP}/empty" && mv "${FOLDER}.real" "${FOLDER}" ;;
+    folder-at-file) rmdir "${SETTINGS}" && mv "${SETTINGS}.real" "${SETTINGS}" ;;
+    folder-entry) /bin/chmod -N "${FOLDER}" ;;
+    hidden-file) /bin/chmod -N "${SETTINGS}" ;;
+    *) return 1 ;;
+  esac
+}
+
 # Everything an act could change, as text
 get_state() { (
   cd -- "${BATS_TEST_TMPDIR}" && ls -lnR system data 2>/dev/null
   cat "${SETTINGS}" "${HALVES}/"* 2>/dev/null
 ) || true; }
-
-get_mode() { perl -e 'printf "%o\n", (stat $ARGV[0])[2] & 07777' -- "$1"; }
 
 @test "switching on writes the form and both halves of the switch, at either level" {
   local level value
@@ -114,7 +150,7 @@ end" ]] || {
       return 1
     }
     assert_answer "${level}" "${level} 16145 0 off" || return 1
-    [[ "$(get_mode "${SETTINGS}") $(get_mode "${FOLDER}") $(get_mode "${HALVES}/switch")" == "644 755 600" ]] || return 1
+    [[ "$(mode_of "${SETTINGS}") $(mode_of "${FOLDER}") $(mode_of "${HALVES}/switch")" == "644 755 600" ]] || return 1
     [[ "${output}" == *"The readers now answer: ${level}, port 16145"* ]] || return 1
   done
 }
@@ -205,10 +241,7 @@ ROWS
     printf '%s\0' "$@" >"${BATS_TEST_TMPDIR}/step-arguments"
     return 1
   }
-  _ga_queue_answer_is_terminal() { :; }
-  _ga_queue_answer_get_port() { echo 16145; }
-  get_integrity_drift() { echo 0; }
-  run _ga_queue_answer_run on deny "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}" <<<on
+  run act_with_sudo on on deny
   # a file of no keys holds no slash, so whatever does is a place
   while IFS= read -r -d '' word; do
     case "${word}" in
@@ -234,7 +267,6 @@ ROWS
 use_recording_env() {
   ARGUMENTS="${BATS_TEST_TMPDIR}/arguments"
   : >"${ARGUMENTS}"
-  # shellcheck disable=SC2317
   /usr/bin/env() {
     printf '%s\n' "$*" >>"${ARGUMENTS}"
     [[ "$*" == *"/usr/bin/sudo"* ]] || {
@@ -286,14 +318,6 @@ SUDO
   chmod +x "$1"
 }
 
-# The command with its own sudo function, over the stand-in
-act_with_sudo() {
-  _ga_queue_answer_is_terminal() { :; }
-  _ga_queue_answer_get_port() { echo 16145; }
-  get_integrity_drift() { echo 0; }
-  _ga_queue_answer_run "$1" "${2:-}" "${ACCOUNT}" "${ACCOUNT}" "${HALVES}" "${SETTINGS}" "${TOP}" "${FOLDER}" <<<"$1"
-}
-
 @test "sudo runs by its absolute path in a cleared environment, past a planted one and a password helper" {
   local bin="${BATS_TEST_TMPDIR}/bin"
   mkdir "${bin}"
@@ -302,7 +326,7 @@ act_with_sudo() {
   use_recording_env
   write_sudo_stand_in "${BATS_TEST_TMPDIR}/sudo-stand-in"
   export SUDO_ASKPASS="${bin}/askpass"
-  PATH="${bin}:${PATH}" run act_with_sudo on deny
+  PATH="${bin}:${PATH}" run act_with_sudo on on deny
   [[ "${status}" -eq 0 && ! -e "${BATS_TEST_TMPDIR}/planted-ran" ]] || {
     echo "exit ${status}: ${output}"
     return 1
@@ -317,13 +341,13 @@ act_with_sudo() {
   use_recording_env
   write_sudo_stand_in "${BATS_TEST_TMPDIR}/sudo-stand-in"
   : >"${BATS_TEST_TMPDIR}/cached"
-  run act_with_sudo on deny
+  run act_with_sudo on on deny
   [[ "${status}" -eq 0 && "$(wc -l <"${BATS_TEST_TMPDIR}/asked")" -eq 1 ]] || {
     echo "first run: ${output}"
     return 1
   }
   mv "${BATS_TEST_TMPDIR}/cached" "${BATS_TEST_TMPDIR}/cached-by-another-program"
-  run act_with_sudo on deny
+  run act_with_sudo on on deny
   [[ "${status}" -eq 0 && "$(wc -l <"${BATS_TEST_TMPDIR}/asked")" -eq 2 && ! -e "${BATS_TEST_TMPDIR}/cached" ]]
 }
 
@@ -333,7 +357,7 @@ act_with_sudo() {
   write_sudo_stand_in "${BATS_TEST_TMPDIR}/sudo-stand-in"
   for rule in all other unlisted; do
     printf '%s\n' "${rule}" >"${BATS_TEST_TMPDIR}/passwordless"
-    run act_with_sudo on deny
+    run act_with_sudo on on deny
     [[ "${status}" -eq 4 && "${output}" == *"without a password"* && ! -e "${SETTINGS}" && ! -e "${HALVES}/switch" ]] || {
       echo "rule ${rule}: exit ${status}: ${output}"
       return 1
@@ -345,14 +369,13 @@ act_with_sudo() {
   local first value
   use_recording_env
   write_sudo_stand_in "${BATS_TEST_TMPDIR}/sudo-stand-in"
-  run act_with_sudo on deny
+  run act_with_sudo on on deny
   first="$(cat "${HALVES}/switch")"
-  # shellcheck disable=SC2317
   traced() {
     set -x
     act_with_sudo "$@"
   }
-  run traced on deny
+  run traced on on deny
   value="$(cat "${HALVES}/switch")"
   [[ "${status}" -eq 0 && "${value}" =~ ^[0-9a-f]{64}$ && "${value}" != "${first}" ]] || {
     echo "exit ${status}: ${value} after ${first}"
@@ -381,11 +404,7 @@ act_with_sudo() {
         port) PORT="" ;;
         passwordless) IS_PASSWORDLESS=true ;;
         word) typed="y" ;;
-        linked-folder) mv "${FOLDER}" "${FOLDER}.real" && ln -s glass-atrium.real "${FOLDER}" ;;
-        linked-file) mv "${SETTINGS}" "${SETTINGS}.real" && ln -s answer-settings.real "${SETTINGS}" ;;
-        folder-at-file) mv "${SETTINGS}" "${SETTINGS}.real" && mkdir "${SETTINGS}" ;;
-        open-folder) chmod g+w "${FOLDER}" ;;
-        *) return 1 ;;
+        *) set_unvouched "${row}" ;;
       esac
       before="$(get_state)"
       run act "${typed}" "${act}" "${level}"
@@ -394,10 +413,7 @@ act_with_sudo() {
         return 1
       }
       case "${row}" in
-        linked-folder) rm -- "${FOLDER}" && mv "${FOLDER}.real" "${FOLDER}" ;;
-        linked-file) rm -- "${SETTINGS}" && mv "${SETTINGS}.real" "${SETTINGS}" ;;
-        folder-at-file) rmdir "${SETTINGS}" && mv "${SETTINGS}.real" "${SETTINGS}" ;;
-        open-folder) chmod g-w "${FOLDER}" ;;
+        *folder* | *file*) delete_unvouched "${row}" ;;
         *) ;;
       esac
     done
@@ -410,11 +426,9 @@ act_with_sudo() {
     uid="${ACCOUNT}"
     set_state deny own
     case "${row}" in
-      linked-folder) mv "${FOLDER}" "${FOLDER}.real" && ln -s glass-atrium.real "${FOLDER}" ;;
-      linked-file) mv "${SETTINGS}" "${SETTINGS}.real" && ln -s answer-settings.real "${SETTINGS}" ;;
-      folder-at-file) mv "${SETTINGS}" "${SETTINGS}.real" && mkdir "${SETTINGS}" ;;
+      none) ;;
       account) uid=$((ACCOUNT + 1)) ;;
-      *) ;;
+      *) set_unvouched "${row}" ;;
     esac
     before="$(get_state)"
     run /bin/sh -c "${GA_QUEUE_ANSWER_ADMINISTRATOR_STEP}" queue-answer "${uid}" "${SETTINGS##*/}" "the ${row} text" "${TOP}" "${FOLDER}"
@@ -426,12 +440,7 @@ act_with_sudo() {
       echo "${row}: exit ${status}: ${output}"
       return 1
     }
-    case "${row}" in
-      linked-folder) rm -- "${FOLDER}" && mv "${FOLDER}.real" "${FOLDER}" ;;
-      linked-file) rm -- "${SETTINGS}" && mv "${SETTINGS}.real" "${SETTINGS}" ;;
-      folder-at-file) rmdir "${SETTINGS}" && mv "${SETTINGS}.real" "${SETTINGS}" ;;
-      *) ;;
-    esac
+    [[ "${row}" == account ]] || delete_unvouched "${row}"
   done
 }
 
@@ -676,29 +685,6 @@ final off
 ROWS
 }
 
-# <row> → the system file, still at the level the halves bring back, in a state the readers cannot vouch for
-set_unvouched() {
-  case "$1" in
-    open-file) chmod g+w "${SETTINGS}" ;;
-    closed-folder) chmod 600 "${FOLDER}" ;;
-    folder-elsewhere) mv "${FOLDER}" "${FOLDER}.real" && mkdir "${TOP}/empty" && ln -s empty "${FOLDER}" ;;
-    folder-entry) /bin/chmod +a "everyone allow write" "${FOLDER}" ;;
-    hidden-file) /bin/chmod +a "everyone deny readattr,readsecurity" "${SETTINGS}" ;;
-    *) return 1 ;;
-  esac
-}
-
-delete_unvouched() {
-  case "$1" in
-    open-file) chmod g-w "${SETTINGS}" ;;
-    closed-folder) chmod 755 "${FOLDER}" ;;
-    folder-elsewhere) rm -- "${FOLDER}" && rmdir "${TOP}/empty" && mv "${FOLDER}.real" "${FOLDER}" ;;
-    folder-entry) /bin/chmod -N "${FOLDER}" ;;
-    hidden-file) /bin/chmod -N "${SETTINGS}" ;;
-    *) return 1 ;;
-  esac
-}
-
 @test "an off is never called final while a system file nobody can vouch for may still hold the old level" {
   local copy="${BATS_TEST_TMPDIR}/copy" row states=(open-file folder-elsewhere) act want
   [[ "${ACCOUNT}" -eq 0 ]] || states+=(closed-folder)
@@ -798,19 +784,23 @@ delete_unvouched() {
 }
 
 @test "a final off is refused to an agent and without a terminal once the plain off is done" {
-  set_state deny own
-  IS_TERMINAL=false
-  run act no final-off
-  [[ "${status}" -eq 4 && ! -s "${STEPS}" ]] || {
-    echo "exit ${status}: ${output}"
-    return 1
-  }
-  assert_answer "the plain half of it" "${OFF}"
+  local row
+  for row in agent terminal; do
+    set_state deny own
+    case "${row}" in
+      agent) CLAUDECODE=1 run act no final-off ;;
+      *) IS_TERMINAL=false run act no final-off ;;
+    esac
+    [[ "${status}" -eq 4 && ! -s "${STEPS}" ]] || {
+      echo "${row}: exit ${status}: ${output}"
+      return 1
+    }
+    assert_answer "${row}: the plain half of it" "${OFF}" || return 1
+  done
 }
 
 @test "the port is the one loopback port the monitor's own service listens on" {
   local job listing want got rows=0
-  # shellcheck disable=SC2317
   /usr/bin/env() {
     case "$*" in
       "-i /bin/launchctl print gui/${ACCOUNT}/com.glass-atrium.monitor") [[ -n "${job}" ]] && printf 'gui/x = {\n\tstate = running\n\t%b\n}\n' "${job}" ;;
@@ -862,7 +852,6 @@ readonly FAKE_SYSTEM='/usr/bin/env() {
   expected="$(printf '%s\n' on deny 0 4242 /Users/tester/.glass-atrium/data/queue-answer \
     /private/etc/glass-atrium/answer-settings / /private /private/etc /private/etc/glass-atrium)"
   plain="$(REPORTED_SYSTEM=Darwin bash -c "${FAKE_SYSTEM}; ${SHOW_PRODUCTION}" _ "${LIB}" on deny)"
-  # shellcheck disable=SC2317
   _ga_queue_answer_sudo() { echo steered; }
   export -f _ga_queue_answer_sudo
   steered="$(/usr/bin/env "${steer[@]}" PATH="${PATH}" bash -c "${FAKE_SYSTEM}; ${SHOW_PRODUCTION}" _ "${LIB}" on deny)"
