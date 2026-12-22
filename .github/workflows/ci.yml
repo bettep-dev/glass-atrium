@@ -433,6 +433,14 @@ jobs:
               # scripts/test/check-migration-contract.bats reads every migration (the pairing
               # rule's tree check). Pinned by scripts/test/ci-change-filter-coverage.bats.
               - 'monitor/prisma/migrations/**'
+              # Daemon modules test/ doctor suites load or copy into a sandbox; `autoagent/**` is the
+              # python filter. The parts folder whole (the suites copy it whole), the rest exact paths, so
+              # other autoagent changes skip this leg. Pinned by scripts/test/ci-change-filter-coverage.bats.
+              - 'autoagent/daemon_cycle.py'
+              - 'autoagent/daemon_cycle_parts/**'
+              - 'autoagent/lib/editable_merge.py'
+              - 'autoagent/lib/gap_arbiter.py'
+              - 'autoagent/lib/roster_merge.py'
             python:
               - 'autoagent/**'
               - '**/*.py'
@@ -444,6 +452,88 @@ jobs:
               # scripts/test/ci-change-filter-coverage.bats.
               - 'requirements.txt'
               - 'requirements-dev.txt'
+              # Files of the other trees Python suites read. The migrations folder whole (the suites
+              # replay every migration), the rest exact paths, so other changes there skip this leg.
+              # Pinned by scripts/test/ci-change-filter-coverage.bats.
+              - 'agent-registry.json'
+              - 'agents/GLASS_ATRIUM_GLOBAL_RULES.md'
+              - 'agents/glass-atrium-design-designer.md'
+              - 'agents/glass-atrium-dev-android.md'
+              - 'agents/glass-atrium-dev-angular.md'
+              - 'agents/glass-atrium-dev-animator.md'
+              - 'agents/glass-atrium-dev-aws.md'
+              - 'agents/glass-atrium-dev-db.md'
+              - 'agents/glass-atrium-dev-front.md'
+              - 'agents/glass-atrium-dev-gsap.md'
+              - 'agents/glass-atrium-dev-nestjs.md'
+              - 'agents/glass-atrium-dev-node.md'
+              - 'agents/glass-atrium-dev-python.md'
+              - 'agents/glass-atrium-dev-rag.md'
+              - 'agents/glass-atrium-dev-react.md'
+              - 'agents/glass-atrium-dev-shell.md'
+              - 'agents/glass-atrium-dev-swift.md'
+              - 'agents/glass-atrium-intel-planner.md'
+              - 'agents/glass-atrium-intel-reporter.md'
+              - 'agents/glass-atrium-intel-researcher.md'
+              - 'agents/glass-atrium-meta-agent.md'
+              - 'agents/glass-atrium-meta-prompt-engineer.md'
+              - 'agents/glass-atrium-qa-code-reviewer.md'
+              - 'agents/glass-atrium-qa-debugger.md'
+              - 'agents/glass-atrium-sec-guard.md'
+              - 'agents/glass-atrium-wiki-curator.md'
+              - 'config.toml.example'
+              - 'glass-atrium'
+              - 'lib/ga-daemons.sh'
+              - 'lib/ga-env.sh'
+              - 'lib/ga-launchd.sh'
+              - 'monitor/prisma/migrations/**'
+              - 'monitor/prisma/schema.prisma'
+              - 'monitor/public/src/screens/model-config.jsx'
+              - 'monitor/src/server/improvement/reject-buckets.ts'
+              - 'monitor/src/server/improvement/reject.ts'
+              - 'monitor/src/server/improvement/suppression-causes.ts'
+              - 'monitor/src/server/middleware/audit-log.ts'
+              - 'monitor/src/server/model-config-consts.ts'
+              - 'monitor/src/server/outcomes/close.ts'
+              - 'rules/glass-atrium/core-learning-log.md'
+              - 'rules/glass-atrium/core-security.md'
+              - 'scoped/scope-dev.md'
+              - 'scoped/scope-security.md'
+              - 'scoped/shared-turn-budget.md'
+              - 'scripts/gate-audit.sh'
+              - 'scripts/generate-manifest.sh'
+              - 'scripts/lib/apply-lock.sh'
+              - 'scripts/lib/apply-spine.sh'
+              - 'scripts/lib/atrium-config.sh'
+              - 'scripts/lib/claude-auth-env.sh'
+              - 'scripts/lib/claude-memory-dir.sh'
+              - 'scripts/lib/fakechat-cleanup.sh'
+              - 'scripts/lib/ga-python.sh'
+              - 'scripts/lib/mirror-farm.sh'
+              - 'scripts/lib/path-guard.sh'
+              - 'scripts/lib/pg-report-drop.sh'
+              - 'scripts/lib/secret-scan.sh'
+              - 'scripts/lib/tracked-paths.sh'
+              - 'scripts/lib/wiki-compile-lock.sh'
+              - 'scripts/lib/wiki-envelope.sh'
+              - 'scripts/monitor-log-rotate.sh'
+              - 'scripts/pg-backup.sh'
+              - 'scripts/prune-worktrees.sh'
+              - 'scripts/reconcile-backup-dir.sh'
+              - 'scripts/render-launchd-plists.sh'
+              - 'scripts/render-systemd-units.sh'
+              - 'scripts/run-bats-parallel.sh'
+              - 'scripts/systemd/glass-atrium.service.in'
+              - 'scripts/systemd/glass-atrium.timer.in'
+              - 'scripts/update.sh'
+              - 'scripts/wiki-daemon-cycle.sh'
+              - 'scripts/wiki-daily-compile.sh'
+              - 'scripts/wiki-deadlinks.sh'
+              - 'scripts/wiki-dedup.sh'
+              - 'scripts/wiki-init-db.sh'
+              - 'scripts/wiki-lock.sh'
+              - 'scripts/wiki-sync.sh'
+              - 'skills/glass-atrium-ops-orchestrator-role.md'
             monitor:
               - 'monitor/**'
               - '**/*.ts'
@@ -1309,6 +1399,14 @@ jobs:
       # bash` from PATH by their shebang, which is fine and is NOT that surface.
       - name: Show /bin/bash version (bash 3.2 contract evidence on the macOS leg)
         run: /bin/bash --version
+
+      # The bats legs run on Linux, whose /bin/bash accepts text the 3.2 parser rejects, so this
+      # leg is where a shell file that breaks on a stock Mac turns CI red.
+      - name: Parse every tracked shell file with /bin/bash (macOS leg)
+        id: shell-parse
+        if: runner.os == 'macOS'
+        run: |
+          /bin/bash scripts/check-shell-parse.sh
 
       # Single source of truth for every sandbox path. `runner.temp` is an
       # Actions EXPRESSION, so it is bound to an env var and dereferenced as a
