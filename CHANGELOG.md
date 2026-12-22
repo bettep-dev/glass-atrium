@@ -552,9 +552,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   paths, so every authored file was flagged. The skip leaves a
   `scope-decl-unusable` line on the hook's stderr. A progress checkpoint in a
   project memory directory and a file under a system temp directory are
-  hand-off files and are not flagged; settings and hook files, other memory
-  files and other working trees still are. The scope-drift advisory and the
-  deep-review count read the same parser, so they skip such a value too.
+  hand-off files and are not flagged; settings and hook files of a Claude
+  configuration directory, other memory files and other working trees still
+  are. Paths under the install root in the home directory stay exempt. The
+  scope-drift advisory and the deep-review count read the same parser, so they
+  skip such a value too.
 - The model-config screen picks its agent-file refusal wording from a code the
   server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the
