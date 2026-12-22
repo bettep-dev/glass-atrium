@@ -358,6 +358,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The document viewer's console line about a failed Tailwind script also appears
   when the script arrives but does not run; such a runtime used to end in an
   unhandled rejection.
+- The first wiki index sync works when the first `sqlite3` on `PATH` was built
+  without FTS5, as an Android SDK's can be. It uses the next one that has the
+  module; when none has it, it stops before creating the database and names the
+  binaries it tried.
 - Every ⓘ button in the monitor shows its name as a tooltip. Only the one on
   the Queue page's list did before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day

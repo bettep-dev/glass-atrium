@@ -128,6 +128,25 @@ indexed_title() {
   sqlite3 "${DB}" "SELECT title FROM notes WHERE path = '$1';"
 }
 
+# Stand-in in $1 for a sqlite3 built without FTS5: like the real one it opens (creates) the database
+# file, then fails on SQL, given as an argument or on stdin, that names the module.
+install_sqlite_without_fts5() {
+  mkdir -p "$1"
+  cat >"$1/sqlite3" <<'SH'
+#!/bin/sh
+[ "$1" = ":memory:" ] || : >>"$1"
+sql="${2-}"
+[ -n "${sql}" ] || sql="$(cat)"
+case "${sql}" in
+  *fts5*)
+    printf 'Error: no such module: fts5\n' >&2
+    exit 1
+    ;;
+esac
+SH
+  chmod +x "$1/sqlite3"
+}
+
 @test "a sync under the lock helper indexes the files and hands each one to the database helper" {
   install_stub_writer
   run --separate-stderr bash "${SCRIPTS}/wiki-sync.sh"
@@ -176,6 +195,37 @@ indexed_title() {
   [[ ! -e "${STUB_CALLS}" ]] || return 1
   run grep -F -- '- [Alpha note](notes/alpha.md)' "${MASTER_INDEX}"
   [[ "${status}" -eq 0 ]] || return 1
+}
+
+@test "a first sync passes over a sqlite3 without FTS5 and builds the index with the next one on PATH" {
+  install_stub_writer
+  install_sqlite_without_fts5 "${WORK}/no-fts5"
+  run --separate-stderr env PATH="${WORK}/no-fts5:${PATH}" bash "${SCRIPTS}/wiki-sync.sh"
+  [[ "${status}" -eq 0 ]] || {
+    printf 'exit %s\n%s\n' "${status}" "${stderr}"
+    return 1
+  }
+  [[ "$(indexed_title notes/alpha.md)" == "Alpha note" ]] || return 1
+}
+
+@test "with no FTS5 sqlite3 on PATH a first sync names the binary and the module and leaves no database" {
+  local tool
+  install_stub_writer
+  install_sqlite_without_fts5 "${WORK}/no-fts5"
+  # the only folder on PATH: the system folders hold a sqlite3 of their own
+  for tool in bash cat dirname env mkdir python3; do
+    ln -s "$(command -v "${tool}")" "${WORK}/no-fts5/${tool}"
+  done
+  run --separate-stderr env PATH="${WORK}/no-fts5" bash "${SCRIPTS}/wiki-sync.sh"
+  [[ "${status}" -eq 1 ]] || {
+    printf 'exit %s, expected 1\n%s\n' "${status}" "${stderr}"
+    return 1
+  }
+  [[ "${stderr}" == *"FTS5"*"${WORK}/no-fts5/sqlite3"* ]] || {
+    printf 'the line does not name the module and the binary\n%s\n' "${stderr}"
+    return 1
+  }
+  [[ ! -e "${DB}" ]] || return 1
 }
 
 @test "a copy with no lock helper beside it says so and still syncs" {
