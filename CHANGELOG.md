@@ -556,7 +556,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   configuration directory, other memory files and other working trees still
   are. Paths under the install root in the home directory stay exempt. The
   scope-drift advisory and the deep-review count read the same parser, so they
-  skip such a value too.
+  skip such a value too, and the spawn-time gate names it in an advisory while
+  the declaration can still be corrected.
 - The model-config screen picks its agent-file refusal wording from a code the
   server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the

@@ -1,9 +1,6 @@
 #!/usr/bin/env bats
-# enforce-verification-gate-scope.bats — pins the [SCOPE] presence NUDGE (surface 4).
-#
-# ADVISORY ONLY (stderr + exit 0). The nudge is emitted only where surfaces 1-3 stay silent, so the
-# cases below assert both halves: it appears on a clean spawn, and a spawn that draws a surface 1-3
-# warning carries that warning with the nudge nowhere in sight.
+# enforce-verification-gate-scope.bats — pins the [SCOPE] nudge (surface 4) and the Deep-review
+# advisory (surface 5). Both are ADVISORY ONLY (stderr + exit 0) and follow any surface 1-3 warning.
 #
 # Fixtures mirror the sibling [PLAN-SUBSET] suite: a [SIZE-EST] attestation and a pre-stamped
 # qa-code-reviewer marker keep the other two surfaces from preempting this one.
@@ -13,6 +10,8 @@
 
 HOOK_SH="${VGATE_SH:-${BATS_TEST_DIRNAME}/../enforce-verification-gate.sh}"
 NUDGE_PHRASE='carries no [SCOPE] declaration'
+NO_LIST_PHRASE='files= value holds no path list'
+GRAMMAR_PHRASE='[SCOPE] files=path/one, path/two · deliverable=<type> · out=none'
 LINE_OPENING_PHRASE='the declaration must open its own line'
 WRAPPED_TOKEN_PHRASE='neither does a [SCOPE] token wrapped in backticks or **'
 
@@ -49,6 +48,26 @@ run_gate() {
   run_gate "Implement clauded-docs/3854. ${SIZE_EST}"$'\n'"${SCOPE_DECL}"
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" != *"${NUDGE_PHRASE}"* ]] || { echo "nudged despite the declaration -- ${output}" >&2; return 1; }
+}
+
+@test "a [SCOPE] declaration whose files= value holds no path list draws the nudge with its own reason" {
+  local row name value want got
+  for row in \
+    'prose value|the file list of the plan · deliverable=fix · out=none|present' \
+    'prose value beside a path in out=|the file list of the plan deliverable=fix out=docs/x.md|present' \
+    'bare name without a folder|Makefile · deliverable=fix · out=none|present' \
+    'placeholder left in the list|monitor/src/a.ts, <more paths> · deliverable=fix · out=none|present' \
+    'path list|monitor/src/a.ts · deliverable=fix · out=none|absent' \
+    'bare name given with its folder|./Makefile · deliverable=fix · out=none|absent'; do
+    IFS='|' read -r name value want <<<"${row}"
+    run_gate "Implement clauded-docs/3854. ${SIZE_EST}"$'\n'"[SCOPE] files=${value}"
+    got='absent'
+    [[ "${output}" != *"${NO_LIST_PHRASE}"*"${GRAMMAR_PHRASE}"* ]] || got='present'
+    [[ "${status}" -eq 0 && "${got}" == "${want}" && "${output}" != *"${NUDGE_PHRASE}"* ]] || {
+      echo "${name}: status ${status}, expected the no-path-list reason ${want}, got ${got} -- ${output}" >&2
+      return 1
+    }
+  done
 }
 
 @test "a simple-task spawn without a plan-reference is never nudged" {
