@@ -133,9 +133,9 @@ describe("ends", () => {
 
   test("a session's end clears every report of that session and none of another", async () => {
     const { store } = createStore();
-    const ended = [await store.open(buildInput(), DEPS), await store.open(buildInput({ agent: SUBAGENT }), DEPS)];
+    for (const agent of [null, SUBAGENT]) await store.open(buildInput({ agent }), DEPS);
     const kept = await store.open(buildInput({ sessionId: SESSION.second }), DEPS);
-    assert.deepEqual(store.deleteSession(SESSION.first), ended.map((opened) => opened.id));
+    store.deleteSession(SESSION.first);
     assert.deepEqual(store.findAll().map((report) => report.id), [kept.id]);
   });
 

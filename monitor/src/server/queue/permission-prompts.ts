@@ -118,9 +118,9 @@ export class PermissionPromptRepository {
     return structuredClone(this.reports.get(id) ?? null);
   }
 
-  /** Removes one report the host shows is over; false when it was already gone. */
-  delete(id: string): boolean {
-    return this.reports.delete(id);
+  /** Removes one report the host shows is over. */
+  delete(id: string): void {
+    this.reports.delete(id);
   }
 
   /**
@@ -134,11 +134,9 @@ export class PermissionPromptRepository {
     return report.id;
   }
 
-  /** A session's end → the ids of its reports. */
-  deleteSession(sessionId: string): string[] {
-    const ids = this.findBySession(sessionId).map((report) => report.id);
-    for (const id of ids) this.reports.delete(id);
-    return ids;
+  /** A session's end → every agent's report goes. */
+  deleteSession(sessionId: string): void {
+    for (const report of this.findBySession(sessionId)) this.reports.delete(report.id);
   }
 
   private findByAgent(sessionId: string, agentId: string | null): PromptReport | null {
