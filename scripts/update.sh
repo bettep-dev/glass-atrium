@@ -4012,7 +4012,7 @@ update_post_step() {
 }
 
 # ---------------------------------------------------------------------------
-# agents-bak restore (run by an operator from a shell) + retention
+# agents-bak restore + retention
 # ---------------------------------------------------------------------------
 #
 # The E4 merge writes a per-run before-image copy of each touched agent md into
