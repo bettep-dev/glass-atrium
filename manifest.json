@@ -1565,7 +1565,7 @@
     "autoagent/lib/autoagent_pause.py": "4a68e71c0992b04b73acf9de2dbc8b02b16424bd5e780589e688f8fcb81f6a0c",
     "autoagent/lib/confidence.py": "76d5805c9f6e4cf406f5fcf3b406d3f4b4c03fc810843aaf6e683bdf65f8131f",
     "autoagent/lib/daemon_signing.py": "aa82df86811275bad4816eaec1add61c5721dd61ffc342e962187ac90c39fd3c",
-    "autoagent/lib/editable_merge.py": "3b9087ce10bf6634481d6f5045175532151bb04785e93184b5ac322c5c8986ad",
+    "autoagent/lib/editable_merge.py": "b09bb84e3781e13ac69216389a2b0f93d12295c1f049360eb387b1b850c41c3d",
     "autoagent/lib/editable_reset.py": "7082d6f9fa729c3057d2e5b9c106a3f33e2e2e8a7b2e18c0d1296585bcea8453",
     "autoagent/lib/gap_arbiter.py": "529784f0d9ff3775ae7344821c138f9b2741f9e500ce1c36e23b0ac582b71012",
     "autoagent/lib/git-txn.sh": "2cd34cf05f41fcbe51447eb4a8112a8183dffa6aeada45314568c12a28101495",
