@@ -317,6 +317,8 @@ ${padding}"
     'GIT-001@@git -C $(dirname $(pwd)) push --force' \
     'GIT-002@@git --git-dir=$(dirname $(pwd))/repo reset --hard' \
     'GIT-002@@git -C "$(dirname "$(dirname "$(pwd)")")" reset --hard' \
+    'GIT-002@@git -C "$(dirname "/u/My Project/app")" reset --hard' \
+    'GIT-001@@git -C "$(dirname "/u/My Project/$(id -un)")" push --force' \
     'GIT-002@@git -C `dirname \`pwd\`` reset --hard' \
     'GIT-002@@git -C ${DIR:-a b} reset --hard' \
     'GIT-002@@git -C ${DIR:-${HOME} b} reset --hard' \
@@ -329,7 +331,7 @@ ${padding}"
   done
 }
 
-@test "a blocked command inside the argument of a global option is blocked, nested or not" {
+@test "a blocked command inside a global option's unquoted argument is blocked: one level deep with no spaced argument of its own, two levels deep with one" {
   local cmd
   for cmd in \
     'git -C $(git -C x reset --hard) status' \
@@ -406,6 +408,7 @@ ${padding}"
     'git -C $(git rev-parse --show-toplevel) status' 'git -C $(dirname $(pwd)) push origin main' \
     'git -C ${DIR:-a b} reset --soft HEAD~1' \
     'git -C $(dirname $(pwd)) commit -m "say reset --hard is blocked"' \
+    'git -C "$(dirname "/u/My Project/app")" commit -m "say (reset --hard) is blocked"' \
     'git -C ${DIR:-a b} commit -m "say reset --hard is blocked"' 'git -C `dirname \`pwd\`` log -1'; do
     run_guard "${cmd}"
     [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }

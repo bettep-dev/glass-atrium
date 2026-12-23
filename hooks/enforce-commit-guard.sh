@@ -57,20 +57,24 @@ readonly IDX_EXEMPT="(^|[[:space:];&|(])(GIT_INDEX_FILE=${IDX_VALUE}[^;&|]*|expo
 # --no-pager and the like), their arguments read in three ways.
 #   - GIT_OPTS_WORD: as shell words — quoted in part or whole, a backslash before a space, or a $(…) or
 #     `…` with no parenthesis or backtick inside.
-#   - GIT_OPTS_NEST: the same, plus a $(…) or ${…} with one more level of its kind inside, and a `…` with
-#     escaped backticks inside; the $ is not part of the piece, as it is escaped in another command's quotes.
+#   - GIT_OPTS_NEST: the same, plus a $(…) or ${…} with one more level of its kind inside, a `…` with
+#     escaped backticks inside, and a "…" whose $(…) holds double quotes of its own, "$(a "b c")". Outside
+#     such a "…" the $ is not part of the piece, as it is escaped in another command's quotes.
 #     WORD stays its own reading: a cut that takes the outer $(…) whole takes a blocked command inside it too.
 #   - GIT_OPTS_RUN: as runs of non-space characters, for a command nested in another one's quotes, whose
 #     own quotes do not pair up in this text.
-# Spellings that pass: an argument with a space in it that nests one level deeper, $(a $(b $(c))), or that
-# holds an unpaired parenthesis or brace, $(a ")").
+# Spellings that pass:
+#   - an argument with a space in it that nests one level deeper, $(a $(b $(c))), that holds an unpaired
+#     parenthesis or brace, $(a ")"), or that has double quotes inside a quoted ${…} or `…`, "${A:-"b c"}";
+#   - a blocked command inside the argument whose own option argument has a quoted space: one level deep,
+#     git -C $(git -C "a b" <blocked subcommand>) status, and two levels deep when the outer one is quoted.
 # get_git_opts PIECE — the option list; PIECE matches one piece of an argument.
 get_git_opts() {
   printf '%s' "([[:space:]]+((-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+${1}+|-[^[:space:]-][^[:space:]]*|--[A-Za-z]${1}*))+"
 }
 readonly WORD_PIECE="(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\$\\([^()]*\\)|\`[^\`]*\`|\\\\.|[^[:space:]\"'\`\\\\])"
 GIT_OPTS_WORD="$(get_git_opts "${WORD_PIECE}")"
-GIT_OPTS_NEST="$(get_git_opts "(${WORD_PIECE}|\\(([^()]|\\([^()]*\\))*\\)|\\{([^{}]|\\{[^{}]*\\})*\\}|\`([^\`\\\\]|\\\\.)*\`)")"
+GIT_OPTS_NEST="$(get_git_opts "(${WORD_PIECE}|\"([^\"\\\\]|\\\\.|\\\$\\(([^()]|\\([^()]*\\))*\\))*\"|\\(([^()]|\\([^()]*\\))*\\)|\\{([^{}]|\\{[^{}]*\\})*\\}|\`([^\`\\\\]|\\\\.)*\`)")"
 GIT_OPTS_RUN="$(get_git_opts '[^[:space:]]')"
 readonly GIT_OPTS_WORD GIT_OPTS_NEST GIT_OPTS_RUN
 readonly GIT_OPTS="(${GIT_OPTS_NEST}|${GIT_OPTS_RUN})"
