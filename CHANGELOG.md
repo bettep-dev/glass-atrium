@@ -95,6 +95,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
   page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
   million tokens.
+- The Queue page's image viewer zooms and pans: buttons, `+` `-` `0`, the wheel,
+  a double-click and a drag on a computer; pinch, double tap and one finger on
+  a phone.
 
 ### Changed
 

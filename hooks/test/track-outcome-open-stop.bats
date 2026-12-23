@@ -317,11 +317,13 @@ get_stop_state() {
 @test "the send-back survives an interrupted write" {
   write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
   get_stop_envelope "${AID}" mate-one S1 >"${SANDBOX}/stop.json"
-  FORCED_CHANNEL=stdout run_forced_hook "${OPEN_STOP_HOOKS}/track-outcome.sh" "${SANDBOX}/stop.json" \
+  # 6 s: the transcript parse comes before the write
+  FORCED_CHANNEL=stdout FORCED_CHILD_SECS=6 run_forced_hook "${OPEN_STOP_HOOKS}/track-outcome.sh" "${SANDBOX}/stop.json" \
     HOME="${OS_HOME}" GA_DATA_ROOT="${OS_DATA}" PGHOST="/nonexistent-socket-xyzzy" CLAUDE_GATE_INFLIGHT="" \
     OUTCOME_SPOOL_DIR="${SANDBOX}/spool" CLAUDE_AGENT_REGISTRY_FILE="${SANDBOX}/no-registry.json"
   [[ "${status}" -eq 0 && "$(jq -r .decision <<<"${output}")" == block ]] || {
     echo "status ${status}, output: ${output}"
     return 1
   }
+  run ! grep -F 'write error' "${FORCED_DIR}/other"
 }

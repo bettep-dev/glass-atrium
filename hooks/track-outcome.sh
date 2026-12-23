@@ -1756,8 +1756,8 @@ if [[ -n "${open_stop_reason}" ]]; then
   # shellcheck disable=SC2310  # status 1: the one send-back is used, or cannot be kept
   if [[ "${HAS_STRUCTURED}" != "true" && "${TERMINAL_SO}" != "1" ]] \
     && create_send_back "${ENVELOPE_AGENT_ID}" "${OPEN_STOP_COMMANDS}"; then
-    # external writer: a builtin write can fail on an interrupt, and the row is already given up here
-    /usr/bin/printf '{"decision":"block","reason":"%s"}\n' "${OPEN_STOP_SEND_BACK_TEXT}" || true
+    # subshell write → no interrupt from an un-waited child reaches it; the row is already given up here
+    (printf '{"decision":"block","reason":"%s"}\n' "${OPEN_STOP_SEND_BACK_TEXT}") || true
     exit 0
   fi
   create_open_stop_mark "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" "${OPEN_STOP_COMMANDS}"
