@@ -354,7 +354,7 @@ run_doctor() {
         # from the release by the updater, which preserves the EDITABLE regions and the live-only
         # `model:` pins. "Regenerate on the source tree" could not clear it — the source tree has no drift.
         log "  ---- ${drift} manifest hash drift(s) on this consumer install ----"
-        log "         remedy: run 'glass-atrium update' to restore the listed file(s) from the release (EDITABLE regions + model: pins are preserved)"
+        log "         remedy: run 'glass-atrium update' to restore the listed file(s) from the release (EDITABLE regions + an operator's model: and effort: lines are preserved)"
       fi
     fi
   fi
