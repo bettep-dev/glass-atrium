@@ -4,6 +4,7 @@
 import type { Prisma, QueueItem, QueueItemStatus, QueueItemWithdrawReason } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
+import type { AuditTarget } from "../middleware/audit-log.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { QueueRequestError } from "./errors.js";
 import { putItemImages, putSentOnImages } from "./images.js";
@@ -19,10 +20,13 @@ const RESENDABLE: QueueItemStatus[] = ["unacked", "expired", "resume_pending"];
 export const RELAY_REDACTION_MARKER = "[relay text redacted by the owner]";
 
 /** What a removal's audit row names: ids and a state, never a text. */
-export type RemovalFacts = { itemId: number; formerStatus: QueueItemStatus };
+export type RemovalTarget = { itemId: number; formerStatus: QueueItemStatus };
 
 /** What a send's audit row names: the item and its session, and the new item with the receiver; never a text. */
-export type SentOnFacts = RemovalFacts & { sessionId: string; sentOn: { itemId: number; sessionId: string } };
+export type SendOnTarget = RemovalTarget & { sessionId: string; sentOn: { itemId: number; sessionId: string } };
+
+/** Writes an owner act's awaited audit row in the act's own transaction → no act stands without its record. */
+export type ActRecord<Target extends AuditTarget> = (tx: Prisma.TransactionClient, target: Target) => Promise<void>;
 
 const SEND_ON_REFUSAL: Record<SendOnRefusal | "receiver" | "moved", string> = {
   order: "an owner order is not sent on — remove it and send the other session a new one",
@@ -103,10 +107,9 @@ export async function putResend(id: number): Promise<void> {
  * Removal: the owner ends an item that has nowhere to go; the answer and its record stay on the row, for the owner's views.
  * Locks the session row first → a returned session or a resume that just claimed the item wins. No delivery row, no marker change.
  * A held scan-approval request is dropped once the removal commits.
- * @param record - the awaited audit row, written in the same transaction → no removal stands without its record
  * @throws QueueRequestError 404 unknown_item · 409 not_removable
  */
-export async function putRemoval(id: number, record: (tx: Prisma.TransactionClient, facts: RemovalFacts) => Promise<void>): Promise<void> {
+export async function putRemoval(id: number, record: ActRecord<RemovalTarget>): Promise<void> {
   const sessionId = await getSessionIdOrThrow(id);
   const requestId = await getPrisma().$transaction(async (tx) => {
     await lockSession(tx, sessionId);
@@ -126,10 +129,9 @@ export async function putRemoval(id: number, record: (tx: Prisma.TransactionClie
  * Locks both session rows first → a returned session, a resume that just claimed the item or a receiver that ended wins.
  * No delivery row, no marker change: the receiver's own claim delivers the new item.
  * @param receiverId - one of the original session's listed live peers, read again under the locks
- * @param record - the awaited audit row, written in the same transaction → no send stands without its record
  * @throws QueueRequestError 404 unknown_item · 409 send_on_<a key of SEND_ON_REFUSAL>
  */
-export async function putSendOn(id: number, receiverId: string, record: (tx: Prisma.TransactionClient, facts: SentOnFacts) => Promise<void>): Promise<void> {
+export async function putSendOn(id: number, receiverId: string, record: ActRecord<SendOnTarget>): Promise<void> {
   const sessionId = await getSessionIdOrThrow(id);
   // Postgres uuid ignores letter case → the listed row's own spelling is the one compared and stored
   const peer = (await getPeerRows(sessionId)).find((row) => row.id === receiverId.toLowerCase());
@@ -218,7 +220,7 @@ async function getRemovableItemOrThrow(tx: Prisma.TransactionClient, id: number)
     where: { id: BigInt(id) },
     select: { kind: true, status: true, secretRequestId: true, session: { select: { state: true } } },
   });
-  if (!canRemove({ kind: item.kind, status: item.status, sessionState: item.session.state })) {
+  if (!canRemove(item)) {
     throw new QueueRequestError(409, "not_removable", `a ${item.kind} in state ${item.status} of a session in state ${item.session.state} cannot be removed now`);
   }
   return item;

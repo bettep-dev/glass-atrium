@@ -3,11 +3,10 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
-import type { Prisma } from "../../generated/prisma/client.js";
 import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
-import { putAnswer, putLater, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
+import { type ActRecord, putAnswer, putLater, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
 import { getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -57,7 +56,7 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   registerTransitionRoute(app, "later", putLater);
   registerTransitionRoute(app, "seen", putSeen);
   registerTransitionRoute(app, "resend", putResend);
-  registerTransitionRoute(app, "remove", (id, request) => putAuditedWithdrawal(request, (record) => putRemoval(id, record)));
+  registerTransitionRoute(app, "remove", (id, request) => putAuditedAct(request, (record) => putRemoval(id, record)));
   registerSendOnRoute(app);
 }
 
@@ -124,11 +123,7 @@ function registerRelayRoutes(app: FastifyInstance): void {
       route: "/api/queue/owner/items/:id/redact",
       schema: emptyBodySchema,
       input: request.body,
-      work: async (id) => {
-        setAuditTarget(request, { signal: getPageOriginSignalOrThrow(request) });
-        await withResponseAuditOnRollback(request, putRedaction(id, (tx) => insertAudit(request, { statusCode: 200 }, tx)));
-        return { ok: true };
-      },
+      work: (id) => putAuditedAct(request, (record) => putRedaction(id, (tx) => record(tx, {}))).then(() => ({ ok: true })),
     }),
   );
 }
@@ -224,33 +219,24 @@ function registerSendOnRoute(app: FastifyInstance): void {
       route: "/api/queue/owner/items/:id/send-on",
       schema: sendOnBodySchema,
       input: request.body,
-      work: (id, body) => putAuditedWithdrawal(request, (record) => putSendOn(id, body.sessionId, record)).then(() => ({ ok: true })),
+      work: (id, body) => putAuditedAct(request, (record) => putSendOn(id, body.sessionId, record)).then(() => ({ ok: true })),
     }),
   );
 }
 
-/** Runs an owner withdrawal whose audit row names its facts and the page-origin signal; a refused or rolled-back one's row names the signal alone. */
-async function putAuditedWithdrawal<Facts extends AuditTarget>(
-  request: FastifyRequest,
-  act: (record: (tx: Prisma.TransactionClient, facts: Facts) => Promise<void>) => Promise<void>,
-): Promise<void> {
+/**
+ * Runs an owner act that writes its audit row in its own transaction: the row names what the act names and the page-origin signal.
+ * A refused or rolled-back act leaves no such row → the response's own row stands in and names the signal alone.
+ */
+async function putAuditedAct(request: FastifyRequest, act: (record: ActRecord<AuditTarget>) => Promise<void>): Promise<void> {
   const signal = getPageOriginSignalOrThrow(request);
-  setAuditTarget(request, { signal });
-  const withdrawal = act((tx, facts) => {
-    setAuditTarget(request, { ...facts, signal });
-    return insertAudit(request, { statusCode: 200 }, tx);
-  });
-  await withResponseAuditOnRollback(request, withdrawal).catch((error: unknown) => {
-    setAuditTarget(request, { signal });
-    throw error;
-  });
-}
-
-/** For an act whose audit row is written in its own transaction: that row rolls back with a failed act → the response's own row stands in. */
-async function withResponseAuditOnRollback(request: FastifyRequest, act: Promise<void>): Promise<void> {
   try {
-    await act;
+    await act((tx, target) => {
+      setAuditTarget(request, { ...target, signal });
+      return insertAudit(request, { statusCode: 200 }, tx);
+    });
   } catch (error) {
+    setAuditTarget(request, { signal });
     (request as FastifyRequest & AuditChangeCarrier).isAuditWritten = false;
     throw error;
   }

@@ -136,6 +136,11 @@ function decisionItem(overrides: Partial<Prisma.QueueItemUncheckedCreateInput> =
   };
 }
 
+/** A decision as the owner's answer leaves it, its record included. */
+function answeredDecisionItem(overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Partial<Prisma.QueueItemUncheckedCreateInput> {
+  return decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata", ...overrides });
+}
+
 function ownerMessageItem(): Partial<Prisma.QueueItemUncheckedCreateInput> {
   return {
     kind: "message",
@@ -511,7 +516,7 @@ describe("register", () => {
     const otherSessionId = await seedSession();
     const id = {
       openDecision: await seedItem(sessionId, decisionItem({ status: "open" })),
-      answeredDecision: await seedItem(sessionId, decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata" })),
+      answeredDecision: await seedItem(sessionId, answeredDecisionItem()),
       answeredReport: await seedItem(sessionId, { status: "answered", answerText: "Rerun the sweep.", answeredAt: new Date(), answerRoute: "reply", answerSignal: "fetch_metadata" }),
       openReport: await seedItem(sessionId, { status: "open" }),
       deliveredDecision: await seedItem(sessionId, decisionItem({ status: "delivered" })),
@@ -1505,11 +1510,10 @@ describe("withdraw", () => {
   test("refuses an owner message, a peer's relay or an answer the owner sent on to the session in every withdrawable state and leaves it in place", async () => {
     const sessionId = await seedSession();
     const peer = await seedSession();
-    const answer = { status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata" } as const;
     const kinds = [
       { name: "owner message", getFields: async () => ownerMessageItem() },
       { name: "relay", getFields: async () => ({ kind: "relay" as const, fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green." }) },
-      { name: "sent-on answer", getFields: async () => decisionItem({ ...answer, sentOnFromId: await seedItem(peer, decisionItem(answer)) }) },
+      { name: "sent-on answer", getFields: async () => answeredDecisionItem({ sentOnFromId: await seedItem(peer, answeredDecisionItem()) }) },
     ];
     for (const kind of kinds) {
       for (const status of ["answered", "unacked", "held", "expired", "resume_pending"] as const) {
@@ -1839,7 +1843,7 @@ describe("owner withdrawal notice", () => {
   for (const { route, deliver, withdrawal } of lateAcks) {
     test(`an ack of the ${route} that carried the answer before the owner ${withdrawal.act} the item is already handled, and the notice still waits for its own claim`, async () => {
       const sessionId = await seedSession();
-      const itemId = Number(await seedItem(sessionId, decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: SIGNAL })));
+      const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
       const answerMsgId = await deliver(itemId, sessionId);
       await withdrawal.withdraw(itemId);
       await setLive(sessionId);
@@ -1882,7 +1886,7 @@ describe("an answer the owner sent on to this session", () => {
 
   test("an approval counts once, on the first ack of its first delivery, and stays an approval", async () => {
     const [asker, receiver] = [await seedSession({ state: "exited", exitReason: "ended" }), await seedSession()];
-    const approval = decisionItem({ isApprovalClass: true, status: "unacked", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: SIGNAL });
+    const approval = answeredDecisionItem({ isApprovalClass: true, status: "unacked" });
     const newId = await sendItemOn(Number(await seedItem(asker, approval)), receiver);
 
     const [claim] = await pull(receiver);
@@ -1895,7 +1899,7 @@ describe("an answer the owner sent on to this session", () => {
 
   test("an answer to the session's own question is not marked as sent on", async () => {
     const sessionId = await seedSession();
-    const itemId = Number(await seedItem(sessionId, decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: SIGNAL })));
+    const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
 
     const claims = await pull(sessionId);
 

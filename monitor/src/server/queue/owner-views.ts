@@ -12,7 +12,6 @@ import {
   type QueueItemStatus,
   type QueueItemWithdrawReason,
   type QueueSession,
-  type QueueSessionState,
 } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
@@ -242,18 +241,11 @@ export interface ResendFacts {
   resumeAttempts: number[];
 }
 
-/** Inputs of the Remove rule, shared by the views and the removal so page and server agree. */
-export interface RemoveFacts {
-  kind: QueueItemKind;
-  status: QueueItemStatus;
-  sessionState: QueueSessionState;
-}
+/** What the Remove rule reads of an item: the views and the removal pass the row they hold, so page and server agree. */
+export type RemoveFacts = Pick<QueueItem, "kind" | "status"> & { session: Pick<QueueSession, "state"> };
 
-/** What the Send rule reads of an item: the views and the send pass the row they hold, so page and server agree. */
-export type SendOnFacts = Pick<QueueItem, "kind" | "status" | "secretRequestId" | "answerRoute"> & {
-  session: Pick<QueueSession, "state">;
-  sentOnTo: Pick<QueueItem, "id"> | null;
-};
+/** What the Send rule reads of an item, shared as the Remove rule's facts are. */
+export type SendOnFacts = RemoveFacts & Pick<QueueItem, "secretRequestId" | "answerRoute"> & { sentOnTo: Pick<QueueItem, "id"> | null };
 
 /** Why an item's answer cannot go to another session now. */
 export type SendOnRefusal = "order" | "relay" | "secret_approval" | "repeated" | "closed" | "delivering" | "session_running" | "unanswered" | "unrecorded";
@@ -297,9 +289,9 @@ export function canResend(facts: ResendFacts): boolean {
  * - exited session: an answer or order it never took, or a decision still open (an open report ends by Seen)
  * - live or stale session: only an answer or order whose delivery failed; it still takes or waits on the rest
  */
-export function canRemove({ kind, status, sessionState }: RemoveFacts): boolean {
+export function canRemove({ kind, status, session }: RemoveFacts): boolean {
   if (kind === "relay" || status === "delivering") return false;
-  if (sessionState !== "exited") return status === "unacked" || status === "expired";
+  if (session.state !== "exited") return status === "unacked" || status === "expired";
   return ACKABLE.includes(status) || (status === "open" && kind === "decision");
 }
 
@@ -574,7 +566,7 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     deviation: item.kind === "relay" ? null : getDeviation(item.status),
     skipReason: item.status === "resume_pending" ? getSkipReason(item, factsById) : null,
     canResend: canResend({ kind: item.kind, status: item.status, nextAttempt: item.nextAttempt, isSessionMarked, resumeAttempts: resumes.map((resume) => resume.attempt) }),
-    canRemove: canRemove({ kind: item.kind, status: item.status, sessionState: item.session.state }),
+    canRemove: canRemove(item),
     canSendOn: getSendOnRefusal(item) === null,
     sentOn: { fromId: toNumberOrNull(item.sentOnFromId), toId: toNumberOrNull(item.sentOnTo?.id) },
     relay: getRelayFacts(item),

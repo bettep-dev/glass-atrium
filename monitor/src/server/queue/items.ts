@@ -221,7 +221,7 @@ function getSource(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdra
 }
 
 /** An item the owner withdrew, as its session still reads it: its own question stays; the owner's answer goes, and an owner message's title and body, the owner's words. */
-function withholdOwnerText<T extends QueueItem>(item: T): T {
+function withholdOwnerText(item: QueueItem): QueueItem {
   const withheld = { ...item, answerCode: null, answerText: null };
   return item.kind === "message" ? { ...withheld, title: "", body: "" } : withheld;
 }
