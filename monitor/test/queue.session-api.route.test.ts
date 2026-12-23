@@ -67,6 +67,11 @@ after(async () => {
   deleteDirectory(fixtureRoot);
 });
 
+/** A whole-number constant of the queue client's library, as its source declares it; NaN when it declares none. */
+function getQueueOpsNumber(name: string): number {
+  return Number(new RegExp(`^readonly ${name}=(\\d+)$`, "m").exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+}
+
 async function buildApp(logger: FastifyServerOptions["logger"] = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger });
   instance.get("/api/root-probe", async () => ({ ok: true }));
@@ -927,7 +932,7 @@ describe("post secret scan", () => {
     ];
     for (const row of rows) {
       test(row.name, () => {
-        const clientMaxS = Number(new RegExp(`^readonly ${row.clientLimit}=(\\d+)$`, "m").exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+        const clientMaxS = getQueueOpsNumber(row.clientLimit);
         assert.ok(row.scanMs + 2_000 <= clientMaxS * 1_000, `scan ${row.scanMs} ms, client ${clientMaxS} s`);
       });
     }
@@ -1375,7 +1380,7 @@ describe("pending count (listener read)", () => {
   });
 
   test("the answered-ids bound is what one queue CLI pull drains: its pull rounds times the claim batch", () => {
-    const rounds = Number(/^readonly QUEUE_PULL_ROUNDS_MAX=(\d+)$/m.exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+    const rounds = getQueueOpsNumber("QUEUE_PULL_ROUNDS_MAX");
 
     assert.equal(ANSWERED_IDS_LIMIT, rounds * PULL.BATCH_LIMIT);
   });

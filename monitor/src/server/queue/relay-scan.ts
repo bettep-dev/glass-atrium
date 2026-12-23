@@ -38,7 +38,7 @@ export function getSecretScannerPath(gaRoot: string): string {
   return path.join(gaRoot, "scripts", "lib", "secret-scan.sh");
 }
 
-/** How one scanner process ended: its exit, or the error that kept it from starting. */
+/** How one scanner process ended: its exit, or the error that kept it from starting (its code is then null). */
 interface ScannerRun {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -58,8 +58,8 @@ const fileScanLine = new TurnLine(SCAN.FILE_PROCESSES_MAX);
 export async function scanText(scannerPath: string, text: string, { route, timeoutMs = SCAN.TIMEOUT_MS, isFile = false }: ScanSource): Promise<ScanOutcome> {
   const startedAt = performance.now();
   const run = await runScannerInTurn(scannerPath, text, timeoutMs, isFile);
-  if (run.error === undefined && run.code === SCAN.EXIT_CLEAN) return { verdict: "clean" };
-  if (run.error === undefined && run.code === SCAN.EXIT_MATCH) {
+  if (run.code === SCAN.EXIT_CLEAN) return { verdict: "clean" };
+  if (run.code === SCAN.EXIT_MATCH) {
     const pattern = run.stdout.split("\t")[0] ?? "";
     return { verdict: "match", pattern: PATTERN_CODE.test(pattern) ? pattern : null };
   }
