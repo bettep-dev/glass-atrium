@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # SubagentStop — parse [COMPLETION] block + synthesize/persist an Outcome Record
+# Disposition reask, for a named teammate only: at an open stop (lib/open-stop.sh) it prints stdout
+# {"decision":"block","reason":…} at exit 0, once, and the teammate works on. Every other stop leaves stdout empty.
 
 set -Eeuo pipefail
 
@@ -27,6 +29,16 @@ else
     cat >/dev/null || true
     return "${rc}"
   }
+fi
+
+if [[ -r "${BASH_SOURCE%/*}/lib/open-stop.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
+  source "${BASH_SOURCE%/*}/lib/open-stop.sh"
+else
+  # Library missing or unreadable → no mark and no send-back; the row is recorded as ever.
+  open_stop_reason=""
+  set_open_stop_mark() { return 0; }
+  is_sent_back() { return 1; }
 fi
 
 # DF-21: the 7-param override's free-text fields (message/suggestion, EN+KO) carried the same raw
@@ -107,9 +119,13 @@ readonly CONCERNS_MAX=800
 # No directive_hint truncation cap: the correction fallback writes an empty
 # directive_hint (raw user text must never reach it). See the correction-capture block.
 
-# stop_hook_active check (infinite-loop prevention)
+# stop_hook_active: the turn goes on after a stop hook's block. Only the end of a continuation this hook
+# itself asked for is recorded, its first stop having left no row; it is never sent back a second time.
 STOP_ACTIVE=$(printf '%s' "$INPUT" | python3 -I -S -c "import sys,json; d=json.load(sys.stdin); print(d.get('stop_hook_active',False))" 2>/dev/null || echo "False")
-[ "$STOP_ACTIVE" = "True" ] && exit 0
+if [ "$STOP_ACTIVE" = "True" ]; then
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the exit branch
+  is_sent_back "$(hook_get_field "${INPUT}" agent_id)" || exit 0
+fi
 
 # Field extraction + [COMPLETION] parsing + body-signal extraction (single python3 call)
 PY_SCRIPT_FILE=$(mktemp -t outcome-record-XXXXXX.py)
@@ -1419,35 +1435,74 @@ out('terminal_so', terminal_so)
 out('real_agent', real_agent)
 
 
-# Open-stop verdict for lib/open-stop.sh: a named teammate (lib/spawn_type.py reads its sidecar's task
-# kind) that ended its turn with no completion block ever delivered. Delivered = a block with a valid
-# result at this stop, the verdict the shell side takes as structured, or a complete block with one in an
-# earlier assistant text of the own transcript: this parser's own parts over the memoized read, never a
-# second open. 'open', 'delivered', or '' for any other stop and for a read that cannot say "never" (no
-# own transcript, a last line still being written, a window cut by the read cap).
+# The two facts lib/open-stop.sh judges a named teammate's stop by (lib/spawn_type.py reads its sidecar's
+# task kind), both over the memoized read of the own transcript, never a second open:
+# - the block verdict. Delivered = a block with a valid result at this stop, the verdict the shell side
+#   takes as structured, or a complete block with one in an earlier assistant text. 'open', 'delivered', or
+#   '' for any other stop and for a read that cannot say "never" (no own transcript, a last line still being
+#   written, a window cut by the read cap).
+# - the background commands the teammate started that have not reported their end. A window cut by the read
+#   cap can only miss one, since the end always follows the start; a last line still being written may be
+#   that end, so it names none.
 def _has_valid_block(text):
     return '[COMPLETION]' in text and any(
         parse_completion_body(_m.group(1)).get('result', '').strip() in _VALID_RESULTS
         for _m in re.finditer(_T1, text, re.DOTALL | re.MULTILINE))
 
 
-def _get_open_stop_verdict(payload_d):
-    import os as _os
+_COMMAND_ID_RE = re.compile(r'[A-Za-z0-9_-]{1,64}')
+_NOTICE_ID_RE = re.compile(r'<task-id>([A-Za-z0-9_-]{1,64})</task-id>')
+_COMMAND_IDS_MAX = 20
+
+
+def _get_reported_command(entry):
+    # The command id whose end this entry reports: the host's end notice, or the agent's own TaskStop.
+    # A notice with no <status> reports something else than an end.
+    if entry.get('type') == 'user':
+        result = entry.get('toolUseResult')
+        return result.get('task_id') if isinstance(result, dict) and result.get('task_type') else None
+    note = entry.get('attachment') if entry.get('type') == 'attachment' else None
+    if not isinstance(note, dict) or note.get('commandMode') != 'task-notification':
+        return None
+    prompt = str(note.get('prompt') or '')
+    found = _NOTICE_ID_RE.search(prompt)
+    return found.group(1) if found and '<status>' in prompt else None
+
+
+def _get_unreported_commands(items):
+    # The start is read from the tool result: the host also moves a call to the background by itself, with no
+    # flag on the call. Both ends are matched by record type: other types hold second copies of the messages.
+    started = {}
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        result = entry.get('toolUseResult') if entry.get('type') == 'user' else None
+        command_id = result.get('backgroundTaskId') if isinstance(result, dict) else None
+        if isinstance(command_id, str) and _COMMAND_ID_RE.fullmatch(command_id):
+            started[command_id] = True
+        reported = _get_reported_command(entry)
+        if isinstance(reported, str):
+            started.pop(reported, None)
+    return list(started)[-_COMMAND_IDS_MAX:]
+
+
+def _is_teammate_stop():
     if hook_event != 'SubagentStop' or not _envelope_text('agent_id'):
-        return ''
+        return False
     owner = _load_library(
         'spawn_type', owner_lib_path, 'spawn type owner', 'no open-stop verdict')
     try:
-        if owner is None or not owner.is_teammate(
-                _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id')):
-            return ''
+        return owner is not None and owner.is_teammate(
+            _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id'))
     except Exception as exc:  # a fault in the owner never costs the row
         diag(f'spawn type owner failed ({type(exc).__name__}: {exc}); no open-stop verdict')
-        return ''
+        return False
+
+
+def _get_block_verdict(tpath, items, tail_partial):
+    import os as _os
     if completion.get('result', '').strip() in _VALID_RESULTS:
         return 'delivered'
-    tpath = _resolve_subagent_transcript(payload_d)
-    items, tail_partial = _read_subagent_transcript_once(tpath) if tpath else (None, False)
     if items is None:
         return ''
     if any(_has_valid_block(_assistant_text(_entry)) for _entry in items):
@@ -1459,10 +1514,17 @@ def _get_open_stop_verdict(payload_d):
     return '' if tail_partial or capped else 'open'
 
 
-open_stop = _get_open_stop_verdict(d)
+open_stop, open_stop_commands = '', []
+if _is_teammate_stop():
+    own_tpath = _resolve_subagent_transcript(d)
+    own_items, own_tail_partial = _read_subagent_transcript_once(own_tpath) if own_tpath else (None, False)
+    open_stop = _get_block_verdict(own_tpath, own_items, own_tail_partial)
+    if own_items and not own_tail_partial:
+        open_stop_commands = _get_unreported_commands(own_items)
 out('open_stop', open_stop)
+out('open_stop_commands', ' '.join(open_stop_commands))
 # The envelope type of a teammate is its name; the shell side prints it as one bounded token.
-out('open_stop_name', _envelope_text('agent_type') if open_stop == 'open' else '')
+out('open_stop_name', _envelope_text('agent_type') if open_stop == 'open' or open_stop_commands else '')
 
 # revision_count: integer parse, 0 on non-integer/missing
 _rev_raw = completion.get('revision_count', '')
@@ -1498,14 +1560,11 @@ ENVELOPE_AGENT_ID=$(extract_field envelope_agent_id)
 ENVELOPE_SESSION_ID=$(extract_field envelope_session_id)
 # HOOK_EVENT: gates the T2 loud-fail marker (SubagentStop 0-record case) vs a quiet skip.
 HOOK_EVENT=$(extract_field hook_event)
-# Open-stop mark (lib/open-stop.sh): a teammate that ended its turn with no completion block ever delivered
-# is named on the next main-session tool call. Set here, ahead of every skip below, which such a stop can
-# also take; the parser temp file was written when this stop's hook began.
-if [[ -r "${BASH_SOURCE%/*}/lib/open-stop.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
-  source "${BASH_SOURCE%/*}/lib/open-stop.sh"
-  set_open_stop_mark "$(extract_field open_stop)" "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" "${PY_SCRIPT_FILE}"
-fi
+# Open-stop mark (lib/open-stop.sh): a teammate at an open stop is named on the next main-session tool call.
+# Set here, ahead of every skip below, which such a stop can also take; the parser temp file was written when
+# this stop's hook began.
+set_open_stop_mark "$(extract_field open_stop)" "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" \
+  "${PY_SCRIPT_FILE}" "$(extract_field open_stop_commands)"
 S_RESULT=$(extract_field c_result)
 # '' and literal 'unknown' both treated as "agent_type absent". case avoids the ||/&& precedence trap.
 case "${AGENT_TYPE:-}" in
@@ -1688,6 +1747,16 @@ if [ -n "${S_RESULT:-}" ]; then
     done | done_with_concerns | blocked | needs_context | fail) HAS_STRUCTURED="true" ;;
     *) ;;
   esac
+fi
+
+# Send-back: the teammate works on, and the stop that ends its continuation is the one recorded. A block in
+# this stop's own message is a delivered report: it is recorded below and the mark alone names the command.
+# shellcheck disable=SC2310  # status 1: the one send-back is used, or cannot be kept
+if [[ -n "${open_stop_reason}" && "${HAS_STRUCTURED}" != "true" && "${TERMINAL_SO}" != "1" ]] \
+  && create_send_back "${ENVELOPE_AGENT_ID}"; then
+  # external writer: a builtin write can fail on an interrupt, and the row is already given up here
+  /usr/bin/printf '{"decision":"block","reason":"%s"}\n' "${OPEN_STOP_SEND_BACK_TEXT}" || true
+  exit 0
 fi
 
 # attribution_source classification (agent_type/agent_id/[COMPLETION]/cron-parent → 5 sources):

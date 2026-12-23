@@ -727,9 +727,8 @@ HOOK_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
 # A truncated agent fires no SubagentStop → a marker older than the TTL counts as dead, not running.
 LIVE_CHILD_DIR="${HOOK_DATA_DIR}/live-children"
 LIVE_CHILD_TTL_MIN=360
-# One small file per teammate that went idle with no completion block ever delivered (lib/open-stop.sh:
-# track-outcome.sh writes it at the stop, the next main-session tool call lists it once, agent-tracker.sh
-# removes it when the agent starts again). A mark older than LIVE_CHILD_TTL_MIN is no longer listed.
+# The open stops of teammates: marks, send-back state and named commands (lib/open-stop.sh). A mark older
+# than LIVE_CHILD_TTL_MIN is no longer listed.
 # shellcheck disable=SC2034  # read by the hooks that source lib/open-stop.sh
 OPEN_STOP_DIR="${HOOK_DATA_DIR}/open-stops"
 

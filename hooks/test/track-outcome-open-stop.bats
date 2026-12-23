@@ -3,14 +3,17 @@
 #
 # A named teammate that ends its turn goes idle and stays idle; the recorder is the hook that reads its
 # transcript at that moment. It marks the stop only when the agent is a teammate (its sidecar's task kind)
-# and no [COMPLETION] block was ever delivered in its transcript: a stop with a block, and a stop that
-# follows an earlier block, leave no mark. The listing of the mark is advisory-subagent-budget-open-stop.bats.
+# and either no [COMPLETION] block was ever delivered in its transcript or a background command it started
+# has not reported its end. An open stop also sends the teammate back to work, once.
+# The listing of the mark is advisory-subagent-budget-open-stop.bats.
 # shellcheck disable=SC2154  # bats assigns BATS_TEST_DIRNAME; lib/open-stop.bash assigns the sandbox paths
 
 bats_require_minimum_version 1.5.0
 
 # shellcheck source-path=SCRIPTDIR source=lib/open-stop.bash
 source "${BATS_TEST_DIRNAME}/lib/open-stop.bash"
+# shellcheck source-path=SCRIPTDIR source=lib/forced-write.bash
+source "${BATS_TEST_DIRNAME}/lib/forced-write.bash"
 
 AID="amate-one-1f2e3d4c5b6a7980"
 NO_BLOCK_MESSAGE="The run is going; I will report when it ends."
@@ -102,6 +105,211 @@ setup() {
   stop_agent "mate one" mate-one S1
   [[ ! -d "${OS_MARKS}" || -z "$(ls -A "${OS_MARKS}")" ]] || {
     echo "mark written: $(ls -A "${OS_MARKS}")"
+    return 1
+  }
+}
+
+# → what the last stop left: "<none, no-block or command-unreported>,<sent or kept>"
+get_stop_state() {
+  local reason=none sent=kept
+  if [[ -f "${OS_MARKS}/${AID}" ]]; then
+    reason="$(sed -n 2p "${OS_MARKS}/${AID}")"
+    reason="${reason:-no-block}"
+  fi
+  [[ -z "$(get_send_back)" ]] || sent=sent
+  printf '%s,%s' "${reason}" "${sent}"
+}
+
+@test "an own background command with no end reported makes a teammate's stop open, and sends it back, whatever block came earlier" {
+  local row name kind tokens message cap expect state entries
+  local block=$'[COMPLETION]\nresult: needs_context\ntask_type: cleanup\nmetric_pass: false\nconfidence: low\nsummary: waiting\n[/COMPLETION]'
+  local rows=(
+    "earlier block, own command unreported|${TEAMMATE_KIND}|block command:b1 text|||command-unreported,sent"
+    "no block, own command unreported|${TEAMMATE_KIND}|command:b1 text|||command-unreported,sent"
+    "no block, no command|${TEAMMATE_KIND}|work text|||no-block,sent"
+    "command the host moved to the background|${TEAMMATE_KIND}|block moved:b1 text|||command-unreported,sent"
+    "command reported|${TEAMMATE_KIND}|block command:b1 work notice:b1 text|||none,kept"
+    "command reported as failed|${TEAMMATE_KIND}|block command:b1 work failed:b1 text|||none,kept"
+    "command the teammate stopped itself|${TEAMMATE_KIND}|block command:b1 stopped:b1 text|||none,kept"
+    "one of two commands reported|${TEAMMATE_KIND}|block command:b1 command:b2 notice:b1 text|||command-unreported,sent"
+    "a notice that reports no end|${TEAMMATE_KIND}|block command:b1 progress:b1 text|||command-unreported,sent"
+    "only the host's second copy of the notice|${TEAMMATE_KIND}|block command:b1 blob:b1 text|||command-unreported,sent"
+    "the notice text only inside a tool result|${TEAMMATE_KIND}|block command:b1 quoted:b1 text|||command-unreported,sent"
+    "earlier block, no command|${TEAMMATE_KIND}|work block work text|||none,kept"
+    "block in the stop's own message, command unreported|${TEAMMATE_KIND}|command:b1|${block}||command-unreported,kept"
+    "transcript cut before its start, command inside the window|${TEAMMATE_KIND}|pad command:b1 text||2500|command-unreported,sent"
+    "last line still being written|${TEAMMATE_KIND}|block command:b1 torn|||none,kept"
+    "one-shot subagent|subagent|command:b1 text|||none,kept"
+    "agent with no sidecar|none|command:b1 text|||none,kept"
+    "schema-mode agent|${TEAMMATE_KIND}|command:b1 structured|||command-unreported,kept"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r -d '' name kind tokens message cap expect <<<"${row}" || true
+    expect="${expect%$'\n'}"
+    IFS=' ' read -r -a entries <<<"${tokens}"
+    open_stop_sandbox "${name//[^a-z]/-}"
+    write_agent "${AID}" "${kind}" S1 "${entries[@]}"
+    OUTCOME_TRANSCRIPT_READ_CAP_BYTES="${cap}" stop_agent "${AID}" mate-one S1 "${message:-${NO_BLOCK_MESSAGE}}"
+    state="$(get_stop_state)"
+    [[ "${state}" == "${expect}" ]] || {
+      echo "${name}: ${state}, want ${expect}"
+      return 1
+    }
+  done
+}
+
+@test "a sent-back teammate is told its three ways on, and is not sent back again until it starts again" {
+  local reason
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
+  stop_agent "${AID}" mate-one S1
+  reason="$(get_send_back)"
+  [[ "${reason}" == *"inish the work"*"foreground"*"needs_context"*"[COMPLETION]"* && "${reason}" != *$'\n'* ]] || {
+    echo "reason: ${reason}"
+    return 1
+  }
+  stop_agent "${AID}" mate-one S1 "" true
+  [[ "$(get_stop_state)" == "no-block,kept" ]] || {
+    echo "continued stop: $(get_stop_state)"
+    return 1
+  }
+  stop_agent "${AID}" mate-one S1
+  [[ "$(get_stop_state)" == "no-block,kept" ]] || {
+    echo "stop with no start in between: $(get_stop_state)"
+    return 1
+  }
+  track_agent SubagentStart "${AID}"
+  stop_agent "${AID}" mate-one S1
+  [[ "$(get_stop_state)" == "no-block,sent" ]] || {
+    echo "stop after a new start: $(get_stop_state)"
+    return 1
+  }
+}
+
+@test "one unreported command opens one stop only, and a further one opens the next" {
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 block command:b1 text
+  stop_agent "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}"
+  stop_agent "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}" true
+  [[ "$(get_stop_state)" == "command-unreported,kept" ]] || {
+    echo "continued stop: $(get_stop_state)"
+    return 1
+  }
+  track_agent SubagentStart "${AID}"
+  stop_agent "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}"
+  [[ "$(get_stop_state)" == "none,kept" ]] || {
+    echo "same command after a new start: $(get_stop_state)"
+    return 1
+  }
+  track_agent SubagentStart "${AID}"
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 block command:b1 text command:b2 text
+  stop_agent "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}"
+  [[ "$(get_stop_state)" == "command-unreported,sent" ]] || {
+    echo "further command: $(get_stop_state)"
+    return 1
+  }
+}
+
+@test "a sent-back stop records no outcome row, and the stop that ends its continuation records one" {
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
+  stop_agent "${AID}" mate-one S1
+  [[ -n "$(get_send_back)" && "$(get_row_count)" -eq 0 ]] || {
+    echo "sent-back stop: $(get_row_count) row(s)"
+    return 1
+  }
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text work block
+  stop_agent "${AID}" mate-one S1 "" true
+  [[ "$(get_stop_state)" == "none,kept" && "$(get_row_count)" -eq 1 ]] || {
+    echo "continued stop: $(get_stop_state), $(get_row_count) row(s)"
+    return 1
+  }
+}
+
+@test "a continued stop this hook did not cause records nothing" {
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 work block
+  stop_agent "${AID}" mate-one S1 "" true
+  [[ "$(get_stop_state)" == "none,kept" && "$(get_row_count)" -eq 0 ]] || {
+    echo "$(get_stop_state), $(get_row_count) row(s)"
+    return 1
+  }
+}
+
+@test "neither a workflow agent nor the main session is marked or sent back" {
+  local dir="${OS_PROJECT}/S1/subagents" envelope
+  write_agent "${AID}" workflow S1 command:b1 text
+  mkdir -p "${dir}/workflows/wf_1"
+  mv -- "${dir}/agent-${AID}.jsonl" "${dir}/agent-${AID}.meta.json" "${dir}/workflows/wf_1/"
+  stop_agent "${AID}" worker S1 "${NO_BLOCK_MESSAGE}"
+  [[ "$(get_stop_state)" == "none,kept" && "$(get_row_count)" -eq 1 ]] || {
+    echo "workflow agent: $(get_stop_state), $(get_row_count) row(s)"
+    return 1
+  }
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 command:b1 text
+  envelope="$(get_stop_envelope "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}" | jq -c '.hook_event_name = "Stop"')"
+  get_stop_envelope() { printf '%s' "${envelope}"; }
+  stop_agent
+  [[ "$(get_stop_state)" == "none,kept" ]] || {
+    echo "main session: $(get_stop_state)"
+    return 1
+  }
+}
+
+@test "a stop with no readable transcript is let through with no mark" {
+  local row dir="${OS_PROJECT}/S1/subagents"
+  for row in missing malformed; do
+    write_agent "${AID}" "${TEAMMATE_KIND}" S1 command:b1 text
+    mv -- "${dir}/agent-${AID}.jsonl" "${SANDBOX}/unread.jsonl"
+    [[ "${row}" == missing ]] || printf 'not json\n[1]\n"x"\n{"type": "user", "toolUseResult": 3}\n{"type": "attachment"}\n{' >"${dir}/agent-${AID}.jsonl"
+    stop_agent "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}" || {
+      echo "${row}: hook status $?"
+      return 1
+    }
+    [[ "$(get_stop_state)" == "none,kept" ]] || {
+      echo "${row}: $(get_stop_state)"
+      return 1
+    }
+  done
+}
+
+@test "no send-back happens when its once-only state cannot be kept" {
+  mkdir -p "${OS_DATA}/data"
+  : >"${OS_MARKS}"
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
+  stop_agent "${AID}" mate-one S1
+  [[ -z "$(get_send_back)" && "$(get_row_count)" -eq 1 ]] || {
+    echo "sent: $(get_send_back), $(get_row_count) row(s)"
+    return 1
+  }
+}
+
+@test "a sent-back teammate keeps its live-child marker whichever hook of the stop runs first, and loses it at its real end" {
+  local order
+  for order in tracker-first recorder-first; do
+    open_stop_sandbox "${order}"
+    write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
+    track_agent SubagentStart "${AID}"
+    age "${OS_LIVE}/${AID}" 5
+    [[ "${order}" != tracker-first ]] || track_agent SubagentStop "${AID}"
+    stop_agent "${AID}" mate-one S1
+    [[ "${order}" != recorder-first ]] || track_agent SubagentStop "${AID}"
+    [[ -n "$(get_send_back)" && -f "${OS_LIVE}/${AID}" ]] || {
+      echo "${order}: sent-back teammate has no live-child marker"
+      return 1
+    }
+    track_agent SubagentStop "${AID}" true
+    [[ ! -e "${OS_LIVE}/${AID}" ]] || {
+      echo "${order}: marker kept after the real end"
+      return 1
+    }
+  done
+}
+
+@test "the send-back survives an interrupted write" {
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
+  get_stop_envelope "${AID}" mate-one S1 >"${SANDBOX}/stop.json"
+  FORCED_CHANNEL=stdout run_forced_hook "${OPEN_STOP_HOOKS}/track-outcome.sh" "${SANDBOX}/stop.json" \
+    HOME="${OS_HOME}" GA_DATA_ROOT="${OS_DATA}" PGHOST="/nonexistent-socket-xyzzy" CLAUDE_GATE_INFLIGHT="" \
+    OUTCOME_SPOOL_DIR="${SANDBOX}/spool" CLAUDE_AGENT_REGISTRY_FILE="${SANDBOX}/no-registry.json"
+  [[ "${status}" -eq 0 && "$(jq -r .decision <<<"${output}")" == block ]] || {
+    echo "status ${status}, output: ${output}"
     return 1
   }
 }

@@ -1,13 +1,21 @@
 #!/usr/bin/env bash
-# open-stop.sh — the open-stop mark: one small file per teammate that ended its turn with no completion
-# block ever delivered in its transcript. Such a teammate stays idle until a message wakes it, and its
-# SubagentStop removes its live-child marker, so nothing else names it afterwards.
-#   written   track-outcome.sh, at the SubagentStop, from the verdict of its own transcript read
-#   listed    advisory-subagent-budget.sh, once, on the owning main session's next tool call
-#   removed   by that listing · by agent-tracker.sh when the agent starts again · by track-outcome.sh at
-#             a later stop with a delivered block · by enforce-commit-guard.sh past LIVE_CHILD_TTL_MIN
-# The file is named after the agent id and holds the teammate's name as one token. An id or a name comes
-# from hook input: it is matched or rewritten here, and never evaluated.
+# open-stop.sh — the open stop: a teammate that ended its turn with no completion block ever delivered in
+# its transcript, or while a background command it started had not reported its end. Such a teammate stays
+# idle until a message wakes it (the end of its own command does not), and its SubagentStop removes its
+# live-child marker, so nothing else names it afterwards. Three files per agent id, all in OPEN_STOP_DIR:
+#   <id>            the mark: the teammate's name as one token, then the reason word when it is
+#                   OPEN_STOP_COMMAND; one line alone means OPEN_STOP_NO_BLOCK
+#     written       track-outcome.sh, at the SubagentStop, from the verdict of its own transcript read
+#     listed        advisory-subagent-budget.sh, once, on the owning main session's next tool call
+#     removed       by that listing · by agent-tracker.sh when the agent starts again · by track-outcome.sh
+#                   at a later stop that is not open
+#   <id>.sent       the send-back: track-outcome.sh returned the teammate to work at an open stop, and does
+#                   it no second time while the file exists; removed at the agent's next start and at a stop
+#                   that is not open. The host sends no SubagentStart for the continuation itself.
+#   <id>.commands   the command ids an open stop already named, so one command opens one stop
+# enforce-commit-guard.sh sweeps all three past LIVE_CHILD_TTL_MIN. A mark's name has no dot, so the listing
+# never takes the other two for one. An id or a name comes from hook input: it is matched or rewritten here,
+# and never evaluated.
 # Declaration-only. The sourcing hook loads hook-utils.sh first (OPEN_STOP_DIR, LIVE_CHILD_DIR, ga_guard_path);
 # without it every function here does nothing.
 # Bash 3.2+ (macOS stock).
@@ -15,6 +23,11 @@
 # The two verdict words track-outcome.sh's parser prints for a teammate stop (its open_stop field).
 readonly OPEN_STOP_OPEN=open
 readonly OPEN_STOP_DELIVERED=delivered
+# The two reasons a stop is open, as the listing prints them.
+readonly OPEN_STOP_NO_BLOCK=no-block
+readonly OPEN_STOP_COMMAND=command-unreported
+# shellcheck disable=SC2034  # printed by track-outcome.sh
+readonly OPEN_STOP_SEND_BACK_TEXT="This turn ended with no [COMPLETION] block delivered, or while a background command you started has not reported its end. Once you are idle, the end of that command does not wake you. Do one of these now: finish the work and deliver your [COMPLETION] block; or wait for your own command in the foreground, then finish; or report result: needs_context in your [COMPLETION] block. This note is sent once."
 # shellcheck disable=SC2034  # read by advisory-subagent-budget.sh → list_open_stops
 readonly OPEN_STOP_LIST_MAX=5
 readonly OPEN_STOP_KEY_MAX=200
@@ -38,46 +51,116 @@ set_open_stop_token() {
   open_stop_token="${text:0:OPEN_STOP_NAME_MAX}"
 }
 
-# set_open_stop_mark <verdict> <agent id> <name> <stop reference> — one teammate stop: OPEN_STOP_OPEN writes
-# the agent's mark, OPEN_STOP_DELIVERED removes it, any other verdict changes nothing. No mark is written
-# when the agent's live-child marker is newer than <stop reference>, a file written when this stop's hook
-# began: the agent started again while the stop was being read. Always status 0.
+# set_open_stop_mark <verdict> <agent id> <name> <stop reference> <command ids> — one teammate stop. It is
+# open when a command among <command ids> (space-separated, unreported at this stop) calls for it, else as
+# <verdict> says: OPEN_STOP_OPEN writes the agent's mark, OPEN_STOP_DELIVERED removes it and the send-back
+# state, any other verdict changes nothing. No mark is written when the agent's live-child marker is newer
+# than <stop reference>, a file written when this stop's hook began: the agent started again while the stop
+# was being read. Sets open_stop_reason to the reason of a stop it marked, else empty. Always status 0.
+open_stop_reason=""
 set_open_stop_mark() {
-  local verdict="${1:-}" key="${2:-}"
+  local verdict="${1:-}" key="${2:-}" reason="${OPEN_STOP_NO_BLOCK}"
+  open_stop_reason=""
   # shellcheck disable=SC2310  # a predicate — its status 1 is the do-nothing branch
   if [[ -z "${OPEN_STOP_DIR:-}" ]] || ! is_open_stop_key "${key}"; then return 0; fi
+  # shellcheck disable=SC2310  # a predicate — its status 1 leaves the verdict as it is
+  if has_open_command "${key}" "${5:-}"; then
+    verdict="${OPEN_STOP_OPEN}"
+    reason="${OPEN_STOP_COMMAND}"
+  fi
   case "${verdict}" in
-    "${OPEN_STOP_DELIVERED}") delete_open_stop_mark "${key}" ;;
+    "${OPEN_STOP_DELIVERED}")
+      delete_open_stop_mark "${key}"
+      delete_send_back "${key}"
+      ;;
     "${OPEN_STOP_OPEN}")
       if [[ -n "${4:-}" && "${LIVE_CHILD_DIR:-}/${key}" -nt "${4}" ]]; then return 0; fi
-      set_open_stop_token "${3:-}"
-      { mkdir -p "${OPEN_STOP_DIR}" && printf '%s\n' "${open_stop_token}" >"${OPEN_STOP_DIR}/${key}"; } 2>/dev/null || true
+      open_stop_reason="${reason}"
+      create_open_stop_mark "${key}" "${3:-}" "${5:-}"
       ;;
     *) ;;
   esac
   return 0
 }
 
+# create_open_stop_mark <agent id> <name> <command ids> — the mark for open_stop_reason, and the ids it names
+create_open_stop_mark() {
+  local lines known=""
+  set_open_stop_token "${2}"
+  lines="${open_stop_token}"
+  [[ "${open_stop_reason}" != "${OPEN_STOP_COMMAND}" ]] || lines+=$'\n'"${open_stop_reason}"
+  { mkdir -p "${OPEN_STOP_DIR}" && printf '%s\n' "${lines}" >"${OPEN_STOP_DIR}/${1}"; } 2>/dev/null || return 0
+  [[ -n "${3}" ]] || return 0
+  IFS= read -r known 2>/dev/null <"${OPEN_STOP_DIR}/${1}.commands" || true
+  printf '%s\n' "${known:+${known} }${3}" 2>/dev/null >"${OPEN_STOP_DIR}/${1}.commands" || true
+}
+
+# has_open_command <agent id> <command ids> — an unreported command makes this stop open: one no earlier open
+# stop named, or any of them while the send-back they caused still stands.
+has_open_command() {
+  local known="" id ids
+  [[ -n "${2}" ]] || return 1
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the look-further branch
+  if is_sent_back "${1}"; then return 0; fi
+  [[ ! -r "${OPEN_STOP_DIR}/${1}.commands" ]] || IFS= read -r known <"${OPEN_STOP_DIR}/${1}.commands" || true
+  IFS=' ' read -r -a ids <<<"${2}"
+  for id in "${ids[@]}"; do
+    [[ " ${known} " == *" ${id} "* ]] || return 0
+  done
+  return 1
+}
+
+# is_sent_back <agent id> — an open stop sent this agent back to work, and it has not started again since
+is_sent_back() {
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the no branch
+  [[ -n "${OPEN_STOP_DIR:-}" ]] && is_open_stop_key "${1:-}" && [[ -e "${OPEN_STOP_DIR}/${1}.sent" ]]
+}
+
+# create_send_back <agent id> — takes the one send-back this agent has: status 0 when it was free, 1 when it
+# is used or cannot be kept. The agent goes on working with no new SubagentStart, so its live-child marker,
+# which the stop's other hook may have removed, is written again.
+create_send_back() {
+  (set -o noclobber && : >"${OPEN_STOP_DIR}/${1}.sent") 2>/dev/null || return 1
+  set_live_child_marker "${1}"
+}
+
+# set_live_child_marker <agent id> — the marker agent-tracker.sh writes at a start. Always status 0.
+set_live_child_marker() {
+  { mkdir -p "${LIVE_CHILD_DIR}" && : >"${LIVE_CHILD_DIR}/${1}"; } 2>/dev/null || true
+}
+
 # delete_open_stop_mark <agent id> — removes the agent's mark when there is one. Always status 0.
 delete_open_stop_mark() {
-  local mark="${OPEN_STOP_DIR:-}/${1:-}"
+  delete_open_stop_file "${1:-}" ""
+}
+
+# delete_send_back <agent id> — the agent may be sent back again. Always status 0.
+delete_send_back() {
+  delete_open_stop_file "${1:-}" .sent
+}
+
+# delete_open_stop_file <agent id> <suffix> — removes one of the agent's files when it exists. Always status 0.
+delete_open_stop_file() {
+  local target="${OPEN_STOP_DIR:-}/${1}${2}"
   # shellcheck disable=SC2310  # a predicate — its status 1 is the do-nothing branch
-  if [[ -z "${OPEN_STOP_DIR:-}" || ! -e "${mark}" ]] || ! is_open_stop_key "${1:-}"; then return 0; fi
+  if [[ -z "${OPEN_STOP_DIR:-}" || ! -e "${target}" ]] || ! is_open_stop_key "${1}"; then return 0; fi
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-  if ga_guard_path "${mark}"; then
-    rm -f -- "${mark:?}"
+  if ga_guard_path "${target}"; then
+    rm -f -- "${target:?}"
   fi || true
   return 0
 }
 
 # claim_open_stop_mark <agent id> — takes the agent's mark out of the store, so that of several callers
-# reading it at once only one lists it: status 0 with open_stop_token set to the name it held, 1 when
-# another caller took it first.
+# reading it at once only one lists it: status 0 with open_stop_token set to the name it held and
+# open_stop_reason to its reason, 1 when another caller took it first.
 claim_open_stop_mark() {
-  local mark="${OPEN_STOP_DIR}/${1}" claim="${OPEN_STOP_DIR}/${1}.$$" name=""
+  local mark="${OPEN_STOP_DIR}/${1}" claim="${OPEN_STOP_DIR}/${1}.$$" name="" reason=""
   mv -- "${mark}" "${claim}" 2>/dev/null || return 1
-  IFS= read -r name <"${claim}" 2>/dev/null || true
+  { IFS= read -r name && IFS= read -r reason; } 2>/dev/null <"${claim}" || true
   set_open_stop_token "${name}"
+  open_stop_reason="${OPEN_STOP_NO_BLOCK}"
+  [[ "${reason}" != "${OPEN_STOP_COMMAND}" ]] || open_stop_reason="${reason}"
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
   if ga_guard_path "${claim}"; then
     rm -f -- "${claim:?}"

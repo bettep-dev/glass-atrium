@@ -25,7 +25,12 @@ open_stop_sandbox() {
 # <agent id> <task kind, or none for no sidecar> <session> <token>... → the agent's sidecar and its own
 # transcript, oldest entry first: work (a tool call and its result) · text (a closing message with no
 # block) · block (a message holding a complete [COMPLETION] block) · mention (prose that names the block
-# without holding one) · pad (about 4 KB of plain text); non-zero on an unknown token
+# without holding one) · pad (about 4 KB of plain text) · structured (a consumed StructuredOutput call) ·
+# torn (a last line cut mid-write) · and, for the background command <id>: command:<id> (started with the
+# call flag) · moved:<id> (a foreground call the host moved to the background) · notice:<id>, failed:<id>
+# (its end notice) · progress:<id> (a notice that reports no end) · blob:<id> (the host's second copy of the
+# end notice) · quoted:<id> (the notice text inside a tool result) · stopped:<id> (the agent's own TaskStop);
+# non-zero on an unknown token
 write_agent() {
   local aid="$1" kind="$2" dir="${OS_PROJECT}/$3/subagents" token pad
   shift 3
@@ -44,6 +49,20 @@ write_agent() {
       block) write_agent_text $'Finished.\n\n[COMPLETION]\nresult: done\ntask_type: cleanup\nmetric_pass: true\nconfidence: high\nsummary: tidied the imports\n[/COMPLETION]' ;;
       mention) write_agent_text "I will send the [COMPLETION] block once the run ends." ;;
       pad) write_agent_text "${pad// /x}" ;;
+      structured) write_agent_call toolu_so StructuredOutput '{"summary": "ok"}' '{}' ;;
+      torn) printf '{"type": "assis' ;;
+      command:*) write_agent_call "toolu_${token#*:}" Bash '{"command": "make long", "run_in_background": true}' \
+        "$(jq -nc --arg i "${token#*:}" '{stdout: "", backgroundTaskId: $i, backgroundOutputPath: "/tmp/\($i).output"}')" ;;
+      moved:*) write_agent_call "toolu_${token#*:}" Bash '{"command": "make long"}' \
+        "$(jq -nc --arg i "${token#*:}" '{stdout: "", backgroundTaskId: $i, backgroundOutputPath: "/tmp/\($i).output"}')" ;;
+      notice:*) write_agent_notice "${token#*:}" '<status>completed</status>' ;;
+      failed:*) write_agent_notice "${token#*:}" '<status>failed</status>' ;;
+      progress:*) write_agent_notice "${token#*:}" '<event>one line</event>' ;;
+      blob:*) write_agent_notice "${token#*:}" '<status>completed</status>' | jq -c '.type = "api-request-blob"' ;;
+      quoted:*) write_agent_call toolu_q Bash '{"command": "cat notes"}' \
+        "$(write_agent_notice "${token#*:}" '<status>completed</status>' | jq -c '{stdout: .attachment.prompt}')" ;;
+      stopped:*) write_agent_call toolu_s TaskStop "$(jq -nc --arg i "${token#*:}" '{task_id: $i}')" \
+        "$(jq -nc --arg i "${token#*:}" '{message: "stopped", task_id: $i, task_type: "local_bash", command: "make long"}')" ;;
       *) return 1 ;;
     esac >>"${dir}/agent-${aid}.jsonl"
   done
@@ -53,21 +72,52 @@ write_agent_text() {
   jq -nc --arg t "$1" '{type: "assistant", message: {role: "assistant", content: [{type: "text", text: $t}]}}'
 }
 
-# <agent id> <name> <session> [last_assistant_message] → the agent's SubagentStop through the recorder;
-# the envelope carries the teammate's name as its type and the PARENT transcript, as the host's does
+# <tool use id> <tool name> <input JSON> <toolUseResult JSON> → a call and its result
+write_agent_call() {
+  jq -nc --arg i "$1" --arg n "$2" --argjson in "$3" --argjson r "$4" \
+    '{type: "assistant", message: {role: "assistant", content: [{type: "tool_use", id: $i, name: $n, input: $in}]}},
+     {type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: $i, content: ($r.stdout // "ok")}]},
+      toolUseResult: $r}'
+}
+
+# <command id> <status or event tag> → the host's notice about a background command
+write_agent_notice() {
+  jq -nc --arg i "$1" --arg s "$2" '{type: "attachment", attachment: {type: "queued_command",
+    commandMode: "task-notification", origin: {kind: "task-notification", producer: "system"},
+    prompt: "<task-notification>\n<task-id>\($i)</task-id>\n<tool-use-id>toolu_\($i)</tool-use-id>\n\($s)\n<summary>done</summary>\n</task-notification>"}}'
+}
+
+# <agent id> <name> <session> [last_assistant_message] [stop_hook_active] → the envelope of the agent's
+# SubagentStop: the teammate's name as its type and the PARENT transcript, as the host's does
+get_stop_envelope() {
+  jq -nc --arg a "$1" --arg n "$2" --arg s "$3" --arg t "${OS_PROJECT}/$3.jsonl" --arg m "${4:-}" --argjson c "${5:-false}" \
+    '{hook_event_name: "SubagentStop", agent_id: $a, agent_type: $n, session_id: $s, transcript_path: $t, stop_hook_active: $c}
+     + (if $m == "" then {} else {last_assistant_message: $m} end)'
+}
+
+# the arguments of get_stop_envelope → that stop through the recorder; its stdout is kept for get_send_back
 stop_agent() {
-  jq -nc --arg a "$1" --arg n "$2" --arg s "$3" --arg t "${OS_PROJECT}/$3.jsonl" --arg m "${4:-}" \
-    '{hook_event_name: "SubagentStop", agent_id: $a, agent_type: $n, session_id: $s, transcript_path: $t}
-     + (if $m == "" then {} else {last_assistant_message: $m} end)' \
+  get_stop_envelope "$@" \
     | env HOME="${OS_HOME}" GA_DATA_ROOT="${OS_DATA}" PGHOST="/nonexistent-socket-xyzzy" \
       CLAUDE_GATE_INFLIGHT="" T9_CORRECTION_DETECTION="false" CLAUDE_AGENT_REGISTRY_FILE="${SANDBOX}/no-registry.json" \
       SUBAGENT_TOOL_BUDGET_DIR="${SANDBOX}/counters" OUTCOME_SPOOL_DIR="${SANDBOX}/spool" \
-      bash "${OPEN_STOP_HOOKS}/track-outcome.sh" >/dev/null 2>&1
+      bash "${OPEN_STOP_HOOKS}/track-outcome.sh" >"${SANDBOX}/stop.out" 2>/dev/null
 }
 
-# <hook_event_name> <agent id> → agent-tracker.sh writes or removes the agent's live-child marker
+# → the reason the last stop sent its agent back with; nothing when it let the stop stand
+get_send_back() {
+  [[ ! -s "${SANDBOX}/stop.out" ]] || jq -r 'select(.decision == "block") | .reason' "${SANDBOX}/stop.out"
+}
+
+# → how many outcome rows the recorder kept: every one is spooled, the database being unreachable
+get_row_count() {
+  find "${SANDBOX}/spool" -type f 2>/dev/null | wc -l | tr -d ' '
+}
+
+# <hook_event_name> <agent id> [stop_hook_active] → agent-tracker.sh writes or removes the agent's live-child marker
 track_agent() {
-  jq -nc --arg e "$1" --arg a "$2" '{hook_event_name: $e, agent_id: $a, agent_type: "mate-one"}' \
+  jq -nc --arg e "$1" --arg a "$2" --argjson c "${3:-false}" \
+    '{hook_event_name: $e, agent_id: $a, agent_type: "mate-one", stop_hook_active: $c}' \
     | GA_DATA_ROOT="${OS_DATA}" PGHOST="/nonexistent-socket-xyzzy" bash "${OPEN_STOP_HOOKS}/agent-tracker.sh" >/dev/null 2>&1
 }
 
