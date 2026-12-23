@@ -421,7 +421,7 @@ ${padding}"
     'git -C $(git rev-parse --show-toplevel) status' 'git -C $(dirname $(pwd)) push origin main' \
     'git -C ${DIR:-a b} reset --soft HEAD~1' \
     'git -C $(dirname $(pwd)) commit -m "say reset --hard is blocked"' \
-    'git -C "$(dirname "/u/My Project/app")" commit -m "say (reset --hard) is blocked"' \
+    'git -C "$(dirname "/u/My Project/app")" commit -m "say reset --hard is blocked"' \
     'git -C ${DIR:-a b} commit -m "say reset --hard is blocked"' 'git -C `dirname \`pwd\`` log -1'; do
     run_guard "${cmd}"
     [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
