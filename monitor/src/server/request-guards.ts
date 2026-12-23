@@ -30,13 +30,16 @@ const ALLOWED_MUTATION_FETCH_SITES: ReadonlySet<string> = new Set(["same-origin"
 // same-origin = the page's own fetch · none = a typed address or bookmark, which reads only.
 const ALLOWED_FETCH_SITES: ReadonlySet<string> = new Set(["same-origin", "none"]);
 const LOOPBACK_HOSTNAMES = ["127.0.0.1", "localhost", "[::1]"] as const;
-// the approval page stands at a new one-time name per opening, one label below this fixed part
-const APPROVAL_ORIGIN = {
-  ANY: /(?:\/\/|\.)queue-answer\.localhost\.?(?::\d+)?$/,
-  ONE_TIME: /^http:\/\/[a-z0-9-]+\.queue-answer\.localhost(?=:|$)/,
+// the approval page stands at a new one-time name per opening, one label below the fixed part, and nowhere else
+const APPROVAL = {
+  ORIGIN: {
+    ANY: /(?:\/\/|\.)queue-answer\.localhost\.?(?::\d+)?$/,
+    // the shape alone, no proof that the name was issued → the page's route itself must match the exact issued, unused name
+    ONE_TIME: /^http:\/\/[a-z0-9-]+\.queue-answer\.localhost(?=:|$)/,
+  },
+  // route patterns served at one-time names only, and the only ones those names reach; empty → the names are refused everywhere
+  ROUTES: new Set<string>(),
 } as const;
-/** The approval page's route patterns: the only ones its names reach. Empty → those names are refused on every page and route. */
-const APPROVAL_ROUTES: ReadonlySet<string> = new Set();
 const BROWSER_HEADERS = ["origin", "referer", "cookie"] as const;
 const FETCH_METADATA_PREFIX = "sec-fetch-";
 
@@ -66,12 +69,12 @@ export function getLoopbackPageOrigins(port: number): ReadonlySet<string> {
  * body-limit leg rides an onRoute hook, which only sees routes added after it.
  * @param pageOrigins - the origins the monitor page is served from; an Origin-only browser request
  *   (no fetch metadata) passes only from one of them. Defaults to the loopback names at the monitor port.
- * @param approvalRoutes - route patterns that admit the approval names; a request at such a name has only that name as its page origin
+ * @param approvalRoutes - route patterns served at one-time approval names only; a request at such a name has only that name as its page origin
  */
 export function registerRequestGuards(
   app: FastifyInstance,
   pageOrigins: ReadonlySet<string> = getLoopbackPageOrigins(getMonitorPort()),
-  approvalRoutes: ReadonlySet<string> = APPROVAL_ROUTES,
+  approvalRoutes: ReadonlySet<string> = APPROVAL.ROUTES,
 ): void {
   // first → the rules below judge an approval name only on a route that admits it
   registerApprovalNameGuard(app, pageOrigins, approvalRoutes);
@@ -143,34 +146,35 @@ export function registerRequestGuards(
 }
 
 /**
- * Refuses the approval names outside `approvalRoutes`. In the monitor the Host allowlist (queue/request-gate.ts) runs before this
- * and admits no approval name at all → a declared route serves one only once that allowlist lets it through as well.
+ * Refuses the approval names outside `approvalRoutes`, and those routes at every other name. In the monitor the Host allowlist
+ * (queue/request-gate.ts) runs before this and admits no approval name at all → a declared route is served only once that allowlist
+ * lets one-time names through to it as well.
  */
 function registerApprovalNameGuard(app: FastifyInstance, pageOrigins: ReadonlySet<string>, approvalRoutes: ReadonlySet<string>): void {
   app.addHook("onRequest", async (request, reply) => {
     const { host } = request.headers;
     const route = request.routeOptions?.url;
-    const isAdmitted = route !== undefined && approvalRoutes.has(route) && getApprovalOrigin(host, pageOrigins) !== null;
-    if (!isApprovalName(host) || isAdmitted) {
+    const isApprovalRoute = route !== undefined && approvalRoutes.has(route);
+    if (isApprovalRoute ? getApprovalOrigin(host, pageOrigins) !== null : !isApprovalName(host)) {
       return;
     }
-    request.log.warn({ route: route ?? request.url, method: request.method }, "approval name refused: not a route of the approval page");
+    request.log.warn({ route: route ?? request.url, method: request.method, isApprovalRoute }, "Host refused: one-time approval names and approval routes admit only each other");
     await reply.code(HTTP_FORBIDDEN).send({ error: "host_not_allowed" });
   });
 }
 
 /** The fixed part itself or any name below it, whatever its case, root dot or port. */
 function isApprovalName(host: string | undefined): boolean {
-  return APPROVAL_ORIGIN.ANY.test(getSerializedOrigin(`http://${host ?? ""}`) ?? "");
+  return APPROVAL.ORIGIN.ANY.test(getSerializedOrigin(`http://${host ?? ""}`) ?? "");
 }
 
 /** The origin of a request at a one-time name on the monitor page's own port, else null. */
 function getApprovalOrigin(host: string | undefined, pageOrigins: ReadonlySet<string>): string | null {
   const origin = getSerializedOrigin(`http://${host ?? ""}`);
-  if (origin === null || !APPROVAL_ORIGIN.ONE_TIME.test(origin)) {
+  if (origin === null || !APPROVAL.ORIGIN.ONE_TIME.test(origin)) {
     return null;
   }
-  return pageOrigins.has(origin.replace(APPROVAL_ORIGIN.ONE_TIME, "http://localhost")) ? origin : null;
+  return pageOrigins.has(origin.replace(APPROVAL.ORIGIN.ONE_TIME, "http://localhost")) ? origin : null;
 }
 
 /** At a one-time name only that name is the request's own page → no other opening and no monitor page passes for it. */

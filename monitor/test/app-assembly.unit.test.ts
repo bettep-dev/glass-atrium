@@ -56,8 +56,6 @@ test("every loopback route refuses a Host outside the loopback names at the moni
     { name: "static shell, rebound name", url: "/", host: "attacker.example:16145", refused: true },
     { name: "api route, injected default Host", url: "/api/health/architecture-budget", host: "localhost:80", refused: true },
     { name: "api route, tunnel name at the right port", url: "/api/health/architecture-budget", host: "tunnel.example:16145", refused: true },
-    { name: "static shell, one-time approval name", url: "/", host: "0f8c2b6e1d4a4953.queue-answer.localhost:16145", refused: true },
-    { name: "api route, one-time approval name", url: "/api/health/architecture-budget", host: "0f8c2b6e1d4a4953.queue-answer.localhost:16145", refused: true },
     { name: "static shell, loopback name", url: "/", host: "127.0.0.1:16145", refused: false },
     { name: "api route, localhost name", url: "/api/health/architecture-budget", host: "localhost:16145", refused: false },
   ];

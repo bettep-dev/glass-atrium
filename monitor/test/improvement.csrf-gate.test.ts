@@ -11,7 +11,7 @@
 //   - read gate · API GET/HEAD from another site, or as an image/script/frame load, refused; page fetch, typed address, curl pass
 //   - form leg · a form content type (urlencoded, multipart, text/plain), empty or filled → 415 before any handler,
 //     on every method the gate judges and every POST route of the route table; JSON still passes
-//   - approval names · refused on every page and route but the declared ones; there only the request's own name is its page origin
+//   - approval names · they and the declared routes admit only each other; there only the request's own name is its page origin
 //   - body-limit leg · over-limit JSON → 413
 //   - production assembly · guards ahead of the routes (queue owner route: text/plain → 415) and attached (cross-site → 403)
 //
@@ -296,8 +296,8 @@ describe("read gate on API GET and HEAD", () => {
 
 describe("the approval names", () => {
   const ONE_TIME_NAME = "0f8c2b6e1d4a49539a7be3c05d61f284.queue-answer.localhost";
-  const APPROVAL_HOST = `${ONE_TIME_NAME}:${MONITOR_PORT}`;
-  const APPROVAL_URL = "/approval-page";
+  const APPROVAL = { HOST: `${ONE_TIME_NAME}:${MONITOR_PORT}`, URL: "/approval-page", READ_URL: "/api/approval-read" };
+  const DECLARED_ROUTES = [`GET ${APPROVAL.URL}`, `POST ${APPROVAL.URL}`, `GET ${APPROVAL.READ_URL}`];
   const REFUSAL = { status: 403, error: "host_not_allowed" };
   let shippedApp: FastifyInstance;
   let declaredApp: FastifyInstance;
@@ -305,8 +305,8 @@ describe("the approval names", () => {
   async function buildGuardedApp(...approvalRoutes: [] | [ReadonlySet<string>]): Promise<FastifyInstance> {
     const guarded = Fastify({ logger: false });
     registerRequestGuards(guarded, getLoopbackPageOrigins(MONITOR_PORT), ...approvalRoutes);
-    for (const url of ["/", READ_URL, APPROVAL_URL]) guarded.get(url, async () => ({ ok: true }));
-    for (const url of [MUTATION_URL, APPROVAL_URL]) guarded.post(url, async () => ({ ok: true }));
+    for (const url of ["/", READ_URL, APPROVAL.URL, APPROVAL.READ_URL]) guarded.get(url, async () => ({ ok: true }));
+    for (const url of [MUTATION_URL, APPROVAL.URL]) guarded.post(url, async () => ({ ok: true }));
     await guarded.ready();
     return guarded;
   }
@@ -320,19 +320,19 @@ describe("the approval names", () => {
 
   before(async () => {
     shippedApp = await buildGuardedApp();
-    declaredApp = await buildGuardedApp(new Set([APPROVAL_URL]));
+    declaredApp = await buildGuardedApp(new Set([APPROVAL.URL, APPROVAL.READ_URL]));
   });
 
   after(async () => {
     await Promise.all([shippedApp.close(), declaredApp.close()]);
   });
 
-  const everyRoute = ["GET /", `GET ${READ_URL}`, `POST ${MUTATION_URL}`, `GET ${APPROVAL_URL}`, `POST ${APPROVAL_URL}`, "GET /no-such-page"];
+  const everyRoute = ["GET /", `GET ${READ_URL}`, `POST ${MUTATION_URL}`, "GET /no-such-page", ...DECLARED_ROUTES];
   const spellings = [
-    { name: "a one-time name", host: APPROVAL_HOST },
+    { name: "a one-time name", host: APPROVAL.HOST },
     { name: "the fixed part alone", host: `queue-answer.localhost:${MONITOR_PORT}` },
-    { name: "a name two levels below the fixed part", host: `a.${APPROVAL_HOST}` },
-    { name: "a one-time name in capitals", host: APPROVAL_HOST.toUpperCase() },
+    { name: "a name two levels below the fixed part", host: `a.${APPROVAL.HOST}` },
+    { name: "a one-time name in capitals", host: APPROVAL.HOST.toUpperCase() },
     { name: "a one-time name with the root dot", host: `${ONE_TIME_NAME}.:${MONITOR_PORT}` },
     { name: "a one-time name without a port", host: ONE_TIME_NAME },
   ];
@@ -345,36 +345,51 @@ describe("the approval names", () => {
   }
 
   test("a declared route admits a one-time name, and that name reaches nothing else", async () => {
-    const headers = { host: APPROVAL_HOST, "sec-fetch-site": "same-origin" };
+    const headers = { host: APPROVAL.HOST, "sec-fetch-site": "same-origin" };
     for (const route of everyRoute) {
-      const expected = route.endsWith(` ${APPROVAL_URL}`) ? { status: 200 } : REFUSAL;
+      const expected = DECLARED_ROUTES.includes(route) ? { status: 200 } : REFUSAL;
       assert.deepEqual(await send(declaredApp, route, headers), expected, route);
     }
   });
 
-  test("a declared route still refuses the fixed part, any deeper name and any other port", async () => {
-    for (const host of [`queue-answer.localhost:${MONITOR_PORT}`, `a.${APPROVAL_HOST}`, `${ONE_TIME_NAME}:3000`, ONE_TIME_NAME]) {
-      assert.deepEqual(await send(declaredApp, `GET ${APPROVAL_URL}`, { host }), REFUSAL, host);
-    }
-  });
+  const otherHosts = [
+    { name: "127.0.0.1", host: `127.0.0.1:${MONITOR_PORT}` },
+    { name: "localhost", host: `localhost:${MONITOR_PORT}` },
+    { name: "[::1]", host: `[::1]:${MONITOR_PORT}` },
+    { name: "the fixed part alone", host: `queue-answer.localhost:${MONITOR_PORT}` },
+    { name: "a name two levels below the fixed part", host: `a.${APPROVAL.HOST}` },
+    { name: "a one-time name on another port", host: `${ONE_TIME_NAME}:3000` },
+    { name: "a one-time name without a port", host: ONE_TIME_NAME },
+  ];
+  for (const { name, host } of otherHosts) {
+    test(`no declared route is served at ${name}`, async () => {
+      for (const route of DECLARED_ROUTES) {
+        assert.deepEqual(await send(declaredApp, route, { host, "sec-fetch-site": "same-origin" }), REFUSAL, route);
+      }
+    });
+  }
 
-  test("an Origin-only post at a one-time name passes only from that same name", async () => {
-    const origins = [
-      { name: "its own name", origin: `http://${APPROVAL_HOST}`, expected: { status: 200 } },
-      { name: "another one-time name", origin: `http://b${APPROVAL_HOST}`, expected: { status: 403, error: "cross_origin_blocked" } },
-      { name: "the monitor page", origin: LOOPBACK_ORIGIN, expected: { status: 403, error: "cross_origin_blocked" } },
-      { name: "its own name on another port", origin: `http://${ONE_TIME_NAME}:3000`, expected: { status: 403, error: "cross_origin_blocked" } },
-    ];
-    for (const { name, origin, expected } of origins) {
-      assert.deepEqual(await send(declaredApp, `POST ${APPROVAL_URL}`, { host: APPROVAL_HOST, origin }), expected, name);
-    }
-  });
+  const originGates = [
+    { name: "post", route: `POST ${APPROVAL.URL}`, error: "cross_origin_blocked" },
+    { name: "API read", route: `GET ${APPROVAL.READ_URL}`, error: "cross_origin_read_blocked" },
+  ];
+  for (const { name, route, error } of originGates) {
+    test(`an Origin-only ${name} at a one-time name passes only from that same name`, async () => {
+      const origins = [
+        { name: "its own name", origin: `http://${APPROVAL.HOST}`, expected: { status: 200 } },
+        { name: "another one-time name", origin: `http://b${APPROVAL.HOST}`, expected: { status: 403, error } },
+        { name: "the monitor page", origin: LOOPBACK_ORIGIN, expected: { status: 403, error } },
+        { name: "its own name on another port", origin: `http://${ONE_TIME_NAME}:3000`, expected: { status: 403, error } },
+      ];
+      for (const { name: source, origin, expected } of origins) {
+        assert.deepEqual(await send(declaredApp, route, { host: APPROVAL.HOST, origin }), expected, source);
+      }
+    });
+  }
 
-  test("a one-time name is no origin of the monitor page, on a declared route as on any other", async () => {
-    for (const route of [`POST ${MUTATION_URL}`, `POST ${APPROVAL_URL}`]) {
-      const headers = { host: `127.0.0.1:${MONITOR_PORT}`, origin: `http://${APPROVAL_HOST}` };
-      assert.deepEqual(await send(declaredApp, route, headers), { status: 403, error: "cross_origin_blocked" }, route);
-    }
+  test("a one-time name is no origin of the monitor page", async () => {
+    const headers = { host: `127.0.0.1:${MONITOR_PORT}`, origin: `http://${APPROVAL.HOST}` };
+    assert.deepEqual(await send(declaredApp, `POST ${MUTATION_URL}`, headers), { status: 403, error: "cross_origin_blocked" });
   });
 
   test("the ordinary names, and names that only resemble the fixed part, are not judged as approval names", async () => {
