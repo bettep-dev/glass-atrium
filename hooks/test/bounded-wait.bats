@@ -45,6 +45,8 @@ start_tree() {
     sleep 300 &
     printf '%s\n' "$!" >>"${pid_file}"
   )
+  # a signal sent before the background subshell wrote its pid would end it first → the tree is complete on return
+  until (($(wc -l <"${pid_file}") >= 3)); do sleep 0.05; done
 }
 hang() {
   start_tree
@@ -59,6 +61,14 @@ hang_after_signal() {
   start_tree
   kill -s "$1" -- "$2$$"
   wait
+}
+# first sleep → the caller is waiting when its signal comes; the trap's → longer than the watchdog's cancel takes
+clean_up_on_signal() {
+  trap 'sleep 1; echo cleaned up; exit' TERM
+  sleep 0.5
+  kill -s TERM "$$"
+  # 2>/dev/null → this shell's own notice of its killed sleep stays out of the checked stderr
+  while :; do sleep 0.1; done 2>/dev/null
 }
 outlive_signal() {
   kill -s "$1" "$$"
@@ -223,6 +233,8 @@ stdin line two"
       return 1
     }
   done
+  run_bounded "${SPARE_DEADLINE}" clean_up_on_signal
+  check_run "the command cleans up on TERM" 143 "cleaned up" || return 1
 }
 
 @test "a caller's own answer to TERM holds during the call and after it" {
