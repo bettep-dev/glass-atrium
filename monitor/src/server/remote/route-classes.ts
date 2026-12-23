@@ -810,7 +810,7 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     // every earlier row carried unchanged in route, class and order, so the 123-row digest still verifies as a prefix
     // three reasons re-signed in place for the held call and the owner's deny: GET /api/queue/owner/items, GET /api/queue/owner/items/:id and GET /api/queue/owner/orders
     // all eight reasons stand word for word as the verdict states them (q12-rows-ruling.md)
-    // signed for the deny alone: nothing behind these rows stores, releases or returns an allow
+    // signed for the deny alone: no allow can be pressed, released or collected through these rows; the store and the whole-call view name an allow only as a possible answer, which is no permission
     cids: [HELD_CALL_ROWS_CID],
     rowCount: 128,
     sha256: "b3915f4bf9c9527e639e8cd85e5ce61456988ab65e336e5eb1ea2e09be608a42",
