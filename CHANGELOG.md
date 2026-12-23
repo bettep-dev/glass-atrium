@@ -154,6 +154,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
+- A queue post, attachment or relay is no longer lost to a slow secret scan on
+  a loaded machine: a clean text costs one search instead of one per pattern,
+  the scan may take six seconds instead of two, and the queue CLI and MCP tools
+  send once more when it could not run, then say what was not stored and why.
 - The monitor no longer serves two routes that nothing called: the restore
   route for an applied proposal (`POST /api/improvement/:id/restore`) and the
   document move between groups (`PATCH /api/clauded-docs/:id/move-group`). From
