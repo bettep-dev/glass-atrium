@@ -19,12 +19,13 @@
 #   SIMPLE-TASK ENTRY — a spawn carrying [ENTRY-CLASS] simple-task and NO plan-reference exits 0
 #      silently before surfaces 2-5 and 7: it owes no other attestation token and no reviewer.
 #   4) scope-miss ADVISORY (stderr, exit 0 — never a block) — an orchestrator-origin DEV spawn whose
-#      prompt carries no bare line-opening [SCOPE] declaration, whatever surfaces 1-3 reported.
+#      prompt carries no bare line-opening [SCOPE] declaration, or one whose files= value holds no
+#      path list, whatever surfaces 1-3 reported.
 #   5) deep-review ADVISORY (stderr, exit 0 — never a block) — a carried [SCOPE] declaration listing
 #      DEEP_REVIEW_FILE_THRESHOLD or more paths, or any path under DEEP_REVIEW_SENSITIVE_PREFIXES,
 #      nudges the orchestrator to compose a Deep (4-pass) review whatever confidence the writer
-#      reports. Counts through the shared scope_decl_files parser; an unparseable declaration is
-#      silence, never a guess. The routing decision itself stays orchestrator prose (honor-system).
+#      reports. Counts through the shared scope_decl_files parser; a value with no path list is
+#      surface 4's, never sized. The routing decision itself stays orchestrator prose (honor-system).
 #   6) implementing ADVISORY (stderr, exit 0 — never a block) — an orchestrator-origin, plan-referencing
 #      DEV spawn whose cited plan (authored by glass-atrium-intel-planner) is
 #      still at doc_review is nudged to record the `implementing` stage, so the session-start open-plan
@@ -75,6 +76,13 @@ IFS=$'\n\t'
 # fail-open ERR trap — never interfere with spawn.
 trap 'printf "[enforce-verification-gate] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
+trap 'exit 0' EXIT
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 readonly DEFAULT_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
 # Capture the data dir BEFORE sourcing hook-utils.sh — that library assigns HOOK_DATA_DIR
 # unconditionally, which would clobber the Bats-sandbox env override read here.
@@ -98,6 +106,17 @@ fi
 
 # shellcheck source=hook-utils.sh
 source "${BASH_SOURCE%/*}/hook-utils.sh"
+
+# Every warning and advisory below also goes to the model as additionalContext (stderr at exit 0 never
+# reaches it). The trap prints the collected notes once, on exit 0; this gate never exits 2.
+trap '_hook_flush_advisory_on_exit PreToolUse' EXIT
+
+# print_advisory_note TEXT — the stderr line for the debug log plus the same note for the model.
+print_advisory_note() {
+  # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
+  (printf '%s\n' "${1}") >&2 || true
+  hook_add_advisory "${1}"
+}
 
 # The `[SCOPE]` declaration selector and parser are shared with validate-scope-drift.sh and
 # track-outcome.sh, so surfaces 4 and 5 cannot disagree with them about which line declares what.
@@ -188,6 +207,7 @@ emit_gate_trace() {
 warn_tripped_check() {
   local code="${1}" reason="${2}" fix="${3}" ctx="${4}" trace_tag="${5}"
   emit_error "${code}" "warn" "${reason}" "${fix}" "${ctx}"
+  hook_add_advisory "[enforce-verification-gate] ${code}: ${reason} ${fix} Non-blocking."
   emit_gate_trace "${trace_tag}" "${subagent_type:-}"
 }
 
@@ -301,8 +321,9 @@ is_dev_agent() {
 #      WORD-ANCHORED: the slug alternations are bounded by (^|[^A-Za-z0-9_]) … ([^A-Za-z0-9]|$) so an
 #      incidental token that merely CONTAINS the slug (workplan-2026) does NOT silently convert an
 #      entry-miss warning into a pass, while a real reference (plan-6569, docs/plan-42, 2026-plan) matches.
-# Keep in sync with enforce-workflow-verify-stage.sh's inline PLAN_REF_RE copy — both raw-scan these
-# self-attestation tokens (P0), matching regardless of comment placement (the anchors are mirrored).
+# enforce-workflow-verify-stage.sh → has_plan_ref decides the same shapes for a workflow script;
+# hooks/test/plan-reference-parity.bats holds the two to one table. Both raw-scan these
+# self-attestation tokens, matching regardless of comment placement.
 references_plan() {
   local text="${1}"
   [[ -z "${text}" ]] && return 1
@@ -341,7 +362,7 @@ warn_multi_unit_spawn() {
   units="$(hook_get_size_est_units "${prompt_full}")"
   advice="$(hook_get_multi_unit_advice "${units}")"
   [[ -n "${advice}" ]] || return 0
-  (printf '[enforce-verification-gate] DEV spawn of %s %s\n' "${subagent_type}" "${advice}") >&2 || true
+  print_advisory_note "[enforce-verification-gate] DEV spawn of ${subagent_type} ${advice}"
 }
 
 # Prints each distinct absolute worktree path a `worktree <path> — INDEX OWNER` contract names; a
@@ -366,7 +387,7 @@ get_index_owner_paths() {
 # SC2154: the worktree_lock_* result globals are assigned inside the sourced library.
 # shellcheck disable=SC2310,SC2154
 warn_live_index_owner() {
-  local paths root holder self lib="${BASH_SOURCE%/*}/lib/worktree-lock.sh"
+  local paths root holder self note lib="${BASH_SOURCE%/*}/lib/worktree-lock.sh"
   paths="$(get_index_owner_paths)"
   [[ -n "${paths}" && -r "${lib}" ]] || return 0
   # shellcheck source=lib/worktree-lock.sh
@@ -380,8 +401,9 @@ warn_live_index_owner() {
     worktree_lock_read_holder "${worktree_lock_dir_out}" || continue
     holder="${worktree_lock_holder_out}"
     [[ "${holder}" != "${self}" ]] || continue
-    (printf '[enforce-verification-gate] Worktree %s already has a live index owner: %s holds its writer lock, and this spawn of %s names a second INDEX OWNER there. Stop or finish the holder first (an idle agent that still has a queued message can resume editing), or give this track its own worktree. Checked at spawn because the write-time lock warns only on a Write/Edit call: the holder'"'"'s Bash-run writes (a build, a git command) race the one index unseen. Advisory only — a holder that never fired SubagentStop stays listed until the lock TTL (%ss).\n' \
-      "${root}" "${holder}" "${subagent_type}" "${WORKTREE_LOCK_TTL_SECS:-${WORKTREE_LOCK_TTL_DEFAULT}}") >&2 || true
+    printf -v note '[enforce-verification-gate] Worktree %s already has a live index owner: %s holds its writer lock, and this spawn of %s names a second INDEX OWNER there. Stop or finish the holder first (an idle agent that still has a queued message can resume editing), or give this track its own worktree. Checked at spawn because the write-time lock warns only on a Write/Edit call: the holder'"'"'s Bash-run writes (a build, a git command) race the one index unseen. Advisory only — a holder that never fired SubagentStop stays listed until the lock TTL (%ss).' \
+      "${root}" "${holder}" "${subagent_type}" "${WORKTREE_LOCK_TTL_SECS:-${WORKTREE_LOCK_TTL_DEFAULT}}"
+    print_advisory_note "${note}"
   done <<<"${paths}"
 }
 
@@ -408,14 +430,11 @@ scope_files_sensitive_prefix() {
   return 0
 }
 
-# Surface 5 emitter — the file-count / sensitive-path Deep-review advisory. Counts through the shared
-# scope_decl_files parser: an unparseable or empty declaration is SILENCE (fail-open), never a guess.
+# Surface 5 emitter — the file-count / sensitive-path Deep-review advisory.
 # Only the count and the matched prefix reach stderr — the prompt itself never does.
-# Args: $1=the selected declaration line.
+# Args: $1=newline-separated declared paths, never empty.
 warn_deep_review() {
-  local scope_line="${1}" files count prefix prefix_note=""
-  files="$(scope_decl_files "${scope_line}")"
-  [[ -n "${files}" ]] || return 0
+  local files="${1}" count prefix prefix_note="" note
   count="$(printf '%s' "${files}" | grep -c '[^[:space:]]' || true)"
   prefix="$(scope_files_sensitive_prefix "${files}")"
   if ((count < DEEP_REVIEW_FILE_THRESHOLD)) && [[ -z "${prefix}" ]]; then
@@ -424,17 +443,21 @@ warn_deep_review() {
   if [[ -n "${prefix}" ]]; then
     prefix_note=", one of them under the sensitive prefix ${prefix}"
   fi
-  printf '[enforce-verification-gate] This delegation declares %d [SCOPE] file(s)%s — compose a Deep (4-pass) review of the result regardless of the writer-reported confidence (thresholds: skills/glass-atrium-ops-orchestrator.md → Quality Gates). Advisory only — the declaration is counted here, the routing decision is not enforced.\n' \
-    "${count}" "${prefix_note}" >&2
+  printf -v note '[enforce-verification-gate] This delegation declares %d [SCOPE] file(s)%s — compose a Deep (4-pass) review of the result regardless of the writer-reported confidence (thresholds: skills/glass-atrium-ops-orchestrator.md → Quality Gates). Advisory only — the declaration is counted here, the routing decision is not enforced.' \
+    "${count}" "${prefix_note}"
+  print_advisory_note "${note}"
 }
 
-# Surfaces 4+5 emitter, after any surface 1-3 warning. A missing declaration is nudged; a present one is sized.
-# [SCOPE] = the orchestrator's record of the delegation's literal scope, checked for PRESENCE only —
-# a line the shared scope_decl_select accepts, so a quoted `[SCOPE]` mention does not silence the nudge.
+# Surfaces 4+5 emitter, after any surface 1-3 warning. A missing declaration is nudged, and so is one
+# whose files= value the shared scope_decl_files reads as no path list: every later comparison skips
+# it, and only at the spawn can its author still correct it. A path list is sized.
+# [SCOPE] = the orchestrator's record of the delegation's literal scope; its fidelity to the user
+# instruction is never checked. A declaration = a line the shared scope_decl_select accepts, so a quoted
+# `[SCOPE]` mention does not silence the nudge.
 # Selector status 2 = the declaration was never read → reported as unread, neither nudged nor sized.
 warn_scope_advisories() {
   [[ "${orchestrator_origin}" == true ]] || return 0
-  local scope_line decl_status=0
+  local scope_line files decl_status=0 reason note
   # `trap - ERR` inside the $( ): the inherited fail-open trap would exit the subshell 0 and mask the 2.
   # shellcheck disable=SC2310  # the selector's status IS the answer, captured by the || below
   scope_line="$(
@@ -442,35 +465,24 @@ warn_scope_advisories() {
     printf '%s\n' "${prompt_full}" | drain_after scope_decl_select
   )" || decl_status=$?
   if ((decl_status != 0)); then
-    (printf '[enforce-verification-gate] DEV spawn of %s: a [SCOPE] declaration could not be read (selector status %d), so neither its presence nor its file count was checked — the prompt may still carry one, so this is not a missing-declaration report. Advisory only.\n' \
-      "${subagent_type}" "${decl_status}") >&2 || true
+    printf -v note '[enforce-verification-gate] DEV spawn of %s: a [SCOPE] declaration could not be read (selector status %d), so neither its presence nor its file count was checked — the prompt may still carry one, so this is not a missing-declaration report. Advisory only.' \
+      "${subagent_type}" "${decl_status}"
+    print_advisory_note "${note}"
     return 0
   fi
   if [[ -z "${scope_line}" ]]; then
-    printf '[enforce-verification-gate] DEV spawn of %s carries no [SCOPE] declaration — a mid-line or quoted [SCOPE] does not count, and neither does a [SCOPE] token wrapped in backticks or ** — the declaration must open its own line with the bare token. Record it in the canonical middot-separated grammar — [SCOPE] files=path/one, path/two · deliverable=<type> · out=none — so the delegation'"'"'s literal scope is fixed in text before the work starts (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Advisory only — presence is checked here, fidelity to the user instruction is not.\n' \
-      "${subagent_type}" >&2
-    return 0
+    reason='carries no [SCOPE] declaration — a mid-line or quoted [SCOPE] does not count, and neither does a [SCOPE] token wrapped in backticks or ** — the declaration must open its own line with the bare token'
+  else
+    files="$(scope_decl_files "${scope_line}")"
+    if [[ -n "${files}" ]]; then
+      warn_deep_review "${files}"
+      return 0
+    fi
+    reason='carries a [SCOPE] declaration whose files= value holds no path list — prose, a bare none (only out= takes it: for work that writes nothing, name the paths or folders it works on), bare names without a folder or an extension (write ./Makefile, not Makefile) or a leftover <placeholder> — so no later check compares the work against it'
   fi
-  warn_deep_review "${scope_line}"
-}
-
-# get_monitor_docs_url — the clauded-docs collection URL, or rc 1 when none resolves. A full
-# VGATE_MONITOR_URL override wins outright so a suite never reaches the live monitor; otherwise the
-# port comes from the shared wrapper, sourced lazily — this gate's own hook-utils.sh lacks it.
-get_monitor_docs_url() {
-  if [[ -n "${VGATE_MONITOR_URL:-}" ]]; then
-    printf '%s' "${VGATE_MONITOR_URL}"
-    return 0
-  fi
-  local lib port
-  lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
-  [[ -r "${lib}" ]] || return 1
-  # shellcheck source=lib/hook-utils.sh
-  source "${lib}" || return 1
-  # shellcheck disable=SC2310  # a resolver miss leaves port empty, which the integer test rejects
-  port="$(hook_monitor_port 2>/dev/null || true)"
-  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
-  printf 'http://127.0.0.1:%s/api/clauded-docs' "${port}"
+  printf -v note '[enforce-verification-gate] DEV spawn of %s %s. Record it in the canonical middot-separated grammar — [SCOPE] files=path/one, path/two · deliverable=<type> · out=none — so the delegation'"'"'s literal scope is fixed in text before the work starts (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Advisory only — checked here are the declaration line and whether its files= value is a path list, never its fidelity to the user instruction.' \
+    "${subagent_type}" "${reason}"
+  print_advisory_note "${note}"
 }
 
 # get_unstarted_plan_id — prints the first cited plan still at doc_review, nothing otherwise. Walks the
@@ -481,10 +493,17 @@ get_unstarted_plan_id() {
   ids="$(printf '%s\n' "${prompt_full}" | grep -oE 'clauded-docs/[0-9]+' | sed 's|.*/||' | awk '!seen[$0]++' || true)"
   [[ -n "${ids}" ]] || return 0
   command -v curl >/dev/null 2>&1 || return 0
+  # The shared wrapper, sourced lazily in THIS shell — this gate's own hook-utils.sh lacks the monitor's
+  # document address and the loopback curl call, and the read below needs both.
+  local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
+  [[ -r "${lib}" ]] || return 0
+  # shellcheck source=lib/hook-utils.sh
+  source "${lib}" || return 0
   # shellcheck disable=SC2310  # an unresolvable URL is this leg's silent answer, not an error
-  base="$(get_monitor_docs_url)" || return 0
+  base="$(hook_monitor_docs_url "${VGATE_MONITOR_URL:-}")" || base=""
+  [[ -n "${base}" ]] || return 0
   while IFS= read -r id; do
-    doc_tsv="$(curl -sf --max-time "${MONITOR_CURL_TIMEOUT_SEC}" "${base}/${id}" \
+    doc_tsv="$(hook_monitor_curl -sf --max-time "${MONITOR_CURL_TIMEOUT_SEC}" -- "${base}/${id}" \
       | jq -r '[(.author // ""), (.doc_status // "")] | join("\u001f")')" || return 0
     [[ -n "${doc_tsv}" ]] || return 0
     IFS=$'\x1f' read -r author stage <<<"${doc_tsv}"
@@ -495,19 +514,18 @@ get_unstarted_plan_id() {
   return 0
 }
 
-# Surface 6 emitter — isolated the way emit_gate_trace is: the subshell's own stderr is discarded and
-# the enclosing statement always succeeds, so no failure here can alter the exit code; only the
-# advisory line reaches stderr, through fd 3.
+# Surface 6 emitter — the live read is isolated the way emit_gate_trace is: its subshell's own stderr
+# is discarded and the enclosing statement always succeeds, so no failure there can alter the exit
+# code. The note is printed outside the subshell so it also reaches the model.
 warn_unstarted_plan() {
   [[ "${orchestrator_origin}" == true ]] || return 0
-  (
-    local plan_id
-    # shellcheck disable=SC2310  # errexit is off in this ||-guarded subshell by design; every step fails explicitly
-    plan_id="$(get_unstarted_plan_id)"
-    [[ -n "${plan_id}" ]] || exit 0
-    printf '[enforce-verification-gate] Plan clauded-docs/%s is still at doc_review while DEV agent %s starts on it — record the implementing stage before this first DEV spawn, so the session-start open-plan list carries the plan until it closes (stage write recipe: skills/glass-atrium-ops-orchestrator.md → Managed Document Completion (Direct Handling)). Advisory only — the stage is read live, and a monitor that is down or unreachable yields silence, so no nudge never means checked-and-clean.\n' \
-      "${plan_id}" "${subagent_type}" >&3
-  ) 3>&2 2>/dev/null || true
+  local plan_id note
+  # shellcheck disable=SC2310  # errexit is off in this ||-guarded subshell by design; every step fails explicitly
+  plan_id="$( (get_unstarted_plan_id) 2>/dev/null)" || plan_id=""
+  [[ "${plan_id}" =~ ^[0-9]+$ ]] || return 0
+  printf -v note '[enforce-verification-gate] Plan clauded-docs/%s is still at doc_review while DEV agent %s starts on it — record the implementing stage before this first DEV spawn, so the session-start open-plan list carries the plan until it closes (stage write recipe: skills/glass-atrium-ops-orchestrator.md → Managed Document Completion (Direct Handling)). Advisory only — the stage is read live, and a monitor that is down or unreachable yields silence, so no nudge never means checked-and-clean.' \
+    "${plan_id}" "${subagent_type}"
+  print_advisory_note "${note}"
 }
 
 # 1. READ reviewer-present snapshot from PRIOR EXECUTED spawns (PostToolUse stamps only — DF-5).
@@ -646,9 +664,9 @@ if references_plan "${prompt_full}"; then
   # SC2310: has_plan_subset_token is a pure predicate — set -e disable under `if` intended.
   # shellcheck disable=SC2310
   if [[ "${orchestrator_origin}" == true ]] && ! has_plan_subset_token "${prompt_full}"; then
-    # Subshell owns no child → no SIGCHLD can interrupt the write (bash 3.2 EINTR); status ignored.
-    (printf '[enforce-verification-gate] Plan-referencing spawn of %s carries no [PLAN-SUBSET] token. If this delegation is a strict subset of the plan, classify each included task'"'"'s declared predecessors first and record [PLAN-SUBSET] included=<ids> landed=<ids|none> excluded=<ids|none> order=<edges|n/a>. Advisory only — absence is correct for a whole-plan delegation.\n' \
-      "${subagent_type}") >&2 || true
+    printf -v plan_subset_note '[enforce-verification-gate] Plan-referencing spawn of %s carries no [PLAN-SUBSET] token. If this delegation is a strict subset of the plan, classify each included task'"'"'s declared predecessors first and record [PLAN-SUBSET] included=<ids> landed=<ids|none> excluded=<ids|none> order=<edges|n/a>. Advisory only — absence is correct for a whole-plan delegation.' \
+      "${subagent_type}"
+    print_advisory_note "${plan_subset_note}"
   fi
   # 4. Reviewer-miss: a plan-referencing DEV spawn with no qa-code-reviewer recorded before it
   # (sequential reviewer→DEV satisfies it). An orchestrator-origin spawn (agent_id absent) composes
@@ -662,7 +680,7 @@ if references_plan "${prompt_full}"; then
       warn_tripped_check "VGATE-REVIEWER-001" "${reviewer_reason}" "${reviewer_fix}" \
         "{\"subagent_type\":\"${subagent_type}\",\"reason\":\"reviewer-miss\"}" "block-reviewer"
     else
-      printf '[enforce-verification-gate] %s\n' "${reviewer_reason}" >&2
+      print_advisory_note "[enforce-verification-gate] ${reviewer_reason}"
     fi
   fi
 else

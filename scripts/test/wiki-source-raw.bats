@@ -303,6 +303,66 @@ collisions() { _collect_collision_source_urls "${RAW_DIR}"; }
   [[ "${output}" == "2026-02-02-twice.md" ]]
 }
 
+@test "_inline_raw: a raw that fits the bound is inlined byte for byte" {
+  local raw="${WORK}/fits.md"
+  printf '첫 줄\nsecond line\nno newline at the end' >"${raw}"
+  _inline_raw "${raw}" 60000 >"${WORK}/inlined"
+  cmp -s "${raw}" "${WORK}/inlined"
+  # exactly at the bound is still whole
+  _inline_raw "${raw}" "$(wc -c <"${raw}" | tr -d ' ')" >"${WORK}/inlined"
+  cmp -s "${raw}" "${WORK}/inlined"
+}
+
+@test "_inline_raw: a raw over the bound ends at a line end that keeps most of it, or at a character boundary" {
+  local raw="${WORK}/big.md" row name body bound want got
+  # row: name | raw bytes (printf %b) | bound | bytes expected
+  # 가 is three bytes (EA B0 80); "가나\n" is seven
+  local rows=(
+    'lines: the bound inside the second line keeps the first|가나\n다라\n마바\n|10|7'
+    'lines: the bound on a line end keeps both lines|가나\n다라\n마바\n|14|14'
+    'lines: the bound one byte past a line end keeps both lines|가나\n다라\n마바\n|15|14'
+    'one line: the bound inside a character backs off to its start|가나다라마|10|9'
+    'one line: the bound two bytes into a character backs off to its start|가나다라마|11|9'
+    'one line: the bound between two characters cuts there|가나다라마|12|12'
+    'one line of ASCII is cut at the bound|abcdefghij|4|4'
+    'frontmatter, then one long line: cut inside that line, not back to the frontmatter|---\na: b\n---\n가나다라마바사아자차카타파하가나다라마바사|60|58'
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name body bound want <<<"${row}"
+    printf '%b' "${body}" >"${raw}"
+    _inline_raw "${raw}" "${bound}" >"${WORK}/inlined"
+    got="$(wc -c <"${WORK}/inlined" | tr -d ' ')"
+    [[ "${got}" -eq "${want}" ]] || {
+      echo "${name}: ${got} bytes, expected ${want}"
+      return 1
+    }
+    # a prefix of the raw, and whole characters only
+    head -c "${got}" "${raw}" | cmp -s - "${WORK}/inlined" || {
+      echo "${name}: not a prefix of the raw"
+      return 1
+    }
+    python3 -I -S -c 'import sys; open(sys.argv[1], "rb").read().decode("utf-8")' "${WORK}/inlined" || {
+      echo "${name}: a character was split"
+      return 1
+    }
+  done
+}
+
+@test "_record_cut: one line per raw with the bytes inlined and the raw size, written once" {
+  local record="${WORK}/index/compile-cuts.tsv"
+  _record_cut "${record}" "2026-02-03-big.md" 59990 81234
+  _record_cut "${record}" "2026-02-03-big.md" 59990 81234
+  _record_cut "${record}" "2026-02-03-other.md" 60000 60001
+  [[ "$(wc -l <"${record}" | tr -d ' ')" -eq 2 ]] || {
+    cat "${record}"
+    return 1
+  }
+  [[ "$(cut -f1-3 "${record}")" == $'2026-02-03-big.md\t59990\t81234\n2026-02-03-other.md\t60000\t60001' ]] || {
+    cat "${record}"
+    return 1
+  }
+}
+
 @test "_collect_skipped_raws: an absent record reads as an empty set" {
   run _collect_skipped_raws "${WORK}/index/compile-skips.tsv"
   [[ "${status}" -eq 0 ]] || {
@@ -312,17 +372,21 @@ collisions() { _collect_collision_source_urls "${RAW_DIR}"; }
   [[ -z "${output}" ]]
 }
 
-@test "_get_body_kind: an exact skip sentinel is a skip, the sentinel amid other text is garbled, anything else a note" {
+@test "_get_body_kind: the pair's own skip line alone is a skip, any other run-nonce skip line is garbled, anything else a note" {
   local nonce="0123456789abcdef0123456789abcdef"
-  local sentinel="-----GA-WIKI-NOTE-SKIP nonce=${nonce}-----"
-  # name|body bytes (printf %b)|expected kind
+  local sentinel="-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx=3-----"
+  # name|body bytes (printf %b)|expected kind for the pair of input 3
   local rows=(
     "the sentinel alone|${sentinel}\n|skip"
     "the sentinel with a CR line end|${sentinel}\r\n|skip"
     "the sentinel followed by a reason line|${sentinel}\nnot a source page\n|garbled-skip"
     "a blank line before the sentinel|\n${sentinel}\n|garbled-skip"
     "a space before the sentinel| ${sentinel}\n|garbled-skip"
-    "another run's nonce|-----GA-WIKI-NOTE-SKIP nonce=fedcba9876543210fedcba9876543210-----\n|note"
+    "the sentinel of another input alone|-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx=1-----\n|garbled-skip"
+    "an index that only starts like this pair's|-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx=30-----\n|garbled-skip"
+    "the sentinel of another input inside a note|---\ntitle: t\n---\n-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx=1-----\n|garbled-skip"
+    "the sentinel with no index alone|-----GA-WIKI-NOTE-SKIP nonce=${nonce}-----\n|garbled-skip"
+    "another run's nonce|-----GA-WIKI-NOTE-SKIP nonce=fedcba9876543210fedcba9876543210 idx=3-----\n|note"
     "a note body|---\ntitle: t\n---\n|note"
     "an empty body||note"
   )
@@ -330,7 +394,7 @@ collisions() { _collect_collision_source_urls "${RAW_DIR}"; }
   for row in "${rows[@]}"; do
     IFS='|' read -r name bytes want <<<"${row}"
     write_raw_bytes "${WORK}/body" "${bytes}"
-    got="$(_get_body_kind "${WORK}/body" "${nonce}")" || {
+    got="$(_get_body_kind "${WORK}/body" "${nonce}" 3)" || {
       echo "${name}: _get_body_kind failed"
       return 1
     }

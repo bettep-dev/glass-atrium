@@ -1,6 +1,6 @@
-"""Behavioral tests for the C1 post-apply regression watch (detection-only).
+"""Behavioral tests for the post-apply regression watch (detection-only).
 
-``run_cycle`` now ends with ``alert_post_apply_regression``: for each recently
+``run_cycle`` ends with ``alert_post_apply_regression``: for each recently
 APPLIED proposal, the target agent's Beta(1,1)-smoothed soft-negative outcome
 rate BEFORE the apply is compared to the rate AFTER it; degradation (delta >=
 ``POST_APPLY_REGRESSION_RATE_DELTA`` with post-window n >=
@@ -16,8 +16,6 @@ re-application. No test writes PG — every PG surface is mocked or sealed.
 Run with either runner:
     uv run --with pytest --with psycopg pytest autoagent/test/test_post_apply_regression.py -v
     python3 -m unittest autoagent.test.test_post_apply_regression -v
-
-CID: 2026-07-20T2330_harness-improve_d8f2
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -53,9 +51,9 @@ except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]  # sentinel consumed by skipIf only
     _IMPORT_ERROR = exc
 
-from _pg_seal import seal_pg_reach  # noqa: E402 — test dir anchored above
+from _pg_seal import get_seam_owner, seal_pg_reach  # noqa: E402 — test dir anchored above
 
-_APPLIED_TS = datetime(2026, 7, 1, 12, 0, 0, tzinfo=timezone.utc)
+_APPLIED_TS = datetime(2026, 7, 1, 12, 0, 0, tzinfo=UTC)
 _PROBE_AGENT = "post-apply-probe-agent"
 _PROBE_LABEL = "post-apply probe pattern"
 _PROPOSAL_ID = 123
@@ -89,7 +87,7 @@ def _marker_row() -> tuple[str, str, str]:
 
 # Full watch dependency set — every name the alert touches must be bound.
 _WATCH_READY = dc is not None and all(
-    getattr(dc, flag, False)
+    getattr(get_seam_owner(flag), flag, False)
     for flag in ("HAS_PG_LOOP_WRITE", "HAS_PG_OUTCOME_READ", "HAS_CONFIDENCE_LIB")
 )
 
@@ -144,7 +142,7 @@ def _windows(pre_negatives: int, pre_n: int, post_negatives: int, post_n: int) -
 @unittest.skipIf(
     dc is None
     or not getattr(dc, "HAS_CONFIDENCE_LIB", False)
-    or not getattr(dc, "HAS_PG_OUTCOME_READ", False),
+    or not getattr(dc.pg_access, "HAS_PG_OUTCOME_READ", False),
     f"import failed: {_IMPORT_ERROR}"
     if dc is None
     else "psycopg / confidence lib absent: shared predicate or smoothing unbound",
@@ -263,7 +261,7 @@ class TestBetaSmoothedRate(unittest.TestCase):
     else "psycopg / confidence lib absent: watch dependencies unbound",
 )
 class TestAlertPostApplyRegression(unittest.TestCase):
-    """AC1-1..AC1-3: one dedup-keyed WARN loop event, detection-only, n-floor.
+    """One dedup-keyed WARN loop event, detection-only, n-floor.
 
     Sealed: every PG seam refuses and records, then the flags the alert gates on
     are re-armed and its two reads are faked; every run asserts nothing reached PG.
@@ -309,7 +307,7 @@ class TestAlertPostApplyRegression(unittest.TestCase):
             ),
             ("_pg_read_outcomes_since", lambda since_epoch, **kw: self.window_rows),
         ):
-            patcher = mock.patch.object(dc, target, repl)
+            patcher = mock.patch.object(get_seam_owner(target), target, repl)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -436,7 +434,7 @@ class TestAlertPostApplyRegression(unittest.TestCase):
     def test_when_same_cycle_rerun_then_dedup_key_is_identical(self) -> None:
         # The loop-event UPSERT keys on (event_ts, agent, eval_result); the
         # apply-timestamp event_ts makes a re-run land on the SAME row →
-        # 0 duplicate rows persisted (AC1-1 same-cycle re-run clause).
+        # 0 duplicate rows persisted.
         self.window_rows = _windows(1, 10, 3, 5)
         self._run()
         self._run()
@@ -449,7 +447,7 @@ class TestAlertPostApplyRegression(unittest.TestCase):
         self.assertEqual(keys[0], keys[1])
 
     def test_when_regression_detected_then_zero_side_effect_calls(self) -> None:
-        # AC1-2: detection-only — the ONLY write op is the loop event.
+        # detection-only — the ONLY write op is the loop event.
         self.window_rows = _windows(1, 10, 3, 5)
         self._run()
 
@@ -459,7 +457,7 @@ class TestAlertPostApplyRegression(unittest.TestCase):
         )
 
     def test_when_post_window_below_floor_then_silent(self) -> None:
-        # AC1-3: 4 post outcomes (all negative) < floor 5 → no event.
+        # 4 post outcomes (all negative) < floor 5 → no event.
         self.window_rows = _windows(0, 10, 4, 4)
         err = self._run()
 
@@ -489,10 +487,36 @@ class TestAlertPostApplyRegression(unittest.TestCase):
 
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
-class TestRevertedStatusBranches(unittest.TestCase):
-    """AC1-4: neither status-classification branch resurrects a reverted row."""
+class TestBeforeImageRoot(unittest.TestCase):
+    """Where the watch looks for a before-image when the environment names no root."""
 
-    def _report(self, statuses: list[str]) -> "dc.CycleReport":
+    def test_without_the_environment_value_the_root_follows_the_install_root(self) -> None:
+        from daemon_cycle_parts import applied_edit
+
+        install_root = Path(tempfile.gettempdir()) / "other-install"
+        with (
+            mock.patch.dict(os.environ),
+            mock.patch.object(dc.install_tree, "_INSTALL_ROOT", install_root),
+        ):
+            os.environ.pop("AUTOAGENT_BACKUP_DIR", None)
+            path = applied_edit._backup_subdir_path(_CYCLE_DATE, _PROPOSAL_ID)
+
+        self.assertEqual(path, install_root / "agents-bak" / f"{_CYCLE_DATE}_p{_PROPOSAL_ID}")
+
+
+@unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
+class TestInstallRoot(unittest.TestCase):
+    """The install root the stages read is the directory that holds autoagent/."""
+
+    def test_the_install_root_is_the_directory_above_autoagent(self) -> None:
+        self.assertEqual(dc.install_tree._INSTALL_ROOT, _REPO_ROOT)
+
+
+@unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
+class TestRevertedStatusBranches(unittest.TestCase):
+    """Neither status-classification branch resurrects a reverted row."""
+
+    def _report(self, statuses: list[str]) -> dc.CycleReport:
         return dc.CycleReport(
             cycle_date="2026-07-01",
             generated_at="2026-07-01T00:00:00.000Z",
@@ -587,7 +611,7 @@ class TestBackoffMarkerCycleRegression(unittest.TestCase):
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
 class TestDropRevertedPatterns(unittest.TestCase):
-    """AC1-4: a covering reverted proposal excludes the pattern from re-application."""
+    """A covering reverted proposal excludes the pattern from re-application."""
 
     def setUp(self) -> None:
         self.emitted: list[dict] = []
@@ -602,7 +626,7 @@ class TestDropRevertedPatterns(unittest.TestCase):
             return pattern_id
 
         # create=True: _pg_reject_learning_pattern is a CONDITIONAL import
-        # (daemon_cycle try-block alias — absent when psycopg is missing, the
+        # (pg_access try-block alias — absent when psycopg is missing, the
         # CI condition). This class is pure-mock and must keep running PG-less
         # (unlike test_pattern_lifecycle_gates, which co-imports the PG helper
         # and skips wholesale because its live-PG classes need psycopg anyway);
@@ -612,11 +636,11 @@ class TestDropRevertedPatterns(unittest.TestCase):
             ("_invoke_pg_helper", _record_event),
             ("_pg_reject_learning_pattern", _record_transition),
         ):
-            patcher = mock.patch.object(dc, target, repl, create=True)
+            patcher = mock.patch.object(get_seam_owner(target), target, repl, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def _pattern(self, row_id: int = 15) -> "dc.Pattern":
+    def _pattern(self, row_id: int = 15) -> dc.Pattern:
         return dc.Pattern(
             date="2026-07-01",
             label=_PROBE_LABEL,

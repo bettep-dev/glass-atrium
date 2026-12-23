@@ -44,24 +44,31 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=approve-token.bash
+source "${GA}/autoagent/test/approve-token.bash"
 
 BEGIN_MARK='<!-- EDITABLE:BEGIN -->'
 END_MARK='<!-- EDITABLE:END -->'
 
 setup() {
   [[ -x "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not executable: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-marker.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-marker.XXXXXX)"
 
   # Extract verify_patched (header line through the first column-0 close brace) —
   # daemon-apply.sh runs top-level code and is not sourceable.
   SNIPPET="${WORK}/verify_patched.sh"
   awk '/^verify_patched\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
     "${REAL_SCRIPT}" >"${SNIPPET}"
-  [[ -s "${SNIPPET}" ]] || skip "could not extract verify_patched from daemon-apply.sh"
+  [[ -s "${SNIPPET}" ]] || {
+    echo "could not extract verify_patched from daemon-apply.sh" >&2
+    return 1
+  }
+  # verify_patched asks the guard file for the outside-region verdict; the real script sets this name.
+  export LANDING_ZONE_GUARD_PY="${GA}/autoagent/lib/landing_zone_guard.py"
 }
 
 teardown() {
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX -- "${WORK}" 2>/dev/null || true
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
@@ -190,7 +197,7 @@ verify() {
 # multi-cycle). It honors the mark_stale_attempt CTE's increment-then-flip-at-threshold
 # semantics; the id-only
 # single lookup returns the row with its stored status and an ok generation outcome; the
-# apply-record table probe answers present.
+# live-trial read answers that no trial names the row; the apply-record table probe answers present.
 install_psql_stub() {
   cat >"$1/psql" <<'STUB'
 #!/usr/bin/env bash
@@ -222,6 +229,8 @@ emit_row() {
 }
 
 case "${sql}" in
+  # live-trial decision-state read: no trial names the row, so it is the operator's to apply
+  *"core.autoagent_trial_ledger"*) : ;;
   *stale_attempt_count*)
     row_count=$((row_count + 1))
     verdict=incremented
@@ -307,7 +316,8 @@ gutting_diff_b64() {
   } | base64 | tr -d '\n'
 }
 
-# run_apply ARGS... — invoke daemon-apply DIRECTLY (never `bash <path>`), with the
+# run_apply ARGS... — invoke daemon-apply DIRECTLY (never `bash <path>`) as the operator's
+# approve click (the gutting fixture removes lines, which no trial pre-registers), with the
 # stub PATH, a temp HOME (so no live install script or HOME-anchored daemon path is reached)
 # and the re-entry sentinel that keeps a bats-invoked run from shelling the full
 # suite recursively.
@@ -318,8 +328,11 @@ gutting_diff_b64() {
 # rows exist to pin is never reached. Arming keeps the branch reachable AND makes
 # the pin stronger — the failure still fires with removals live.
 run_apply() {
+  local token
+  token="$(issue_approve_token "${FAKE_HOME}/.glass-atrium" 2762)"
   run env PATH="${STUB}:${PATH}" \
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" \
+    AUTOAGENT_APPROVE_TOKEN="${token}" \
     AUTOAGENT_REMOVAL_LIVE=1 \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 \
@@ -332,7 +345,7 @@ run_apply() {
     STUB_AGENT="probe" \
     STUB_TARGET="${PROBE}" \
     STUB_DIFF_B64="$(gutting_diff_b64)" \
-    "${REAL_SCRIPT}" --agents-dir "${AGENTS}" "$@"
+    "${REAL_SCRIPT}" --agents-dir "${AGENTS}" --actor monitor-user "$@"
 }
 
 applied_log_path() {

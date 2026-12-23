@@ -1,9 +1,22 @@
 # Glass Atrium — Python dependency DECLARATION set.
 #
 # The end-user install never reads this file: its EXECUTED set is the GA_PYTHON_IMPORTS
-# array in lib/ga-deps.sh, which the dependency-bootstrap preflight installs unpinned.
-# test/python-deps-parity.bats binds the two by package name, so adding a package means
-# editing BOTH — the suite stays red until it does.
+# array in lib/ga-deps.sh, which the dependency-bootstrap preflight installs with these same
+# exact pins. test/python-deps-parity.bats binds the two by package name AND pin, so adding or
+# bumping a package means editing BOTH — the suite stays red until it does.
+#
+# Where they land: the harness's own virtual environment, <runtime root>/venv (by default
+# ~/.glass-atrium/venv), built with `python3 -m venv` and filled by its own pip — not the user
+# or system site-packages. Every harness start that imports one of these packages resolves its
+# interpreter through scripts/lib/ga-python.sh: the environment's python3 when it exists, else
+# python3. Where python3 cannot build an environment the preflight says so and falls back to
+# `pip install --user`, which installs only the packages that do not import yet.
+# Both installs run with `--require-hashes` from lib/python-pins/<package>.txt: one file per pin
+# below, holding the pin, the packages it needs and the sha256 of every file PyPI serves for each.
+# After a pin changes here, run `python3 scripts/generate-python-pins.py` to write those files
+# again (it reads PyPI); test/python-deps-parity.bats stays red until the files name the new pins.
+# `glass-atrium doctor` reports which of the two is in use; `glass-atrium update` re-syncs an
+# existing environment after a pin below changes.
 # The test-python CI job installs this file as written, so the exact pins below are the
 # versions CI tests against (scripts/test/ci-python-deps-source.bats).
 #

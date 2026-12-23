@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 import { buildUiSandbox } from "./client-sandbox.js";
 
@@ -68,22 +68,7 @@ interface McHelpers {
 let mcCodeCache: string | null = null;
 async function buildMcCode(): Promise<string> {
   if (mcCodeCache !== null) return mcCodeCache;
-  const built = await esbuild.build({
-    entryPoints: [MC_SRC],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    // esm/plain script (the module has no import/export) → top-level fn decls
-    // become context-global properties, reachable for direct unit assertions.
-    format: "esm",
-  });
-  const output = built.outputFiles[0];
-  assert.ok(output, "esbuild emitted output for model-config.jsx");
-  mcCodeCache = output.text;
+  mcCodeCache = await transformClientScript(MC_SRC);
   return mcCodeCache;
 }
 
@@ -189,7 +174,11 @@ test("client budget regex + bound mirrors match server SoT (via validateFormMC)"
 });
 
 test("client tier mirrors match server validateTierValue on every knob (via validateFormMC)", () => {
-  const samples = [INHERIT_VALUE, ...EFFORT_LEVELS, "HIGH", "ultra", "", " high", "16000", "999999", "1000000", "0", "0123", "1.5", "-1"];
+  const samples = [
+    INHERIT_VALUE, ...EFFORT_LEVELS, "HIGH", "ultra", "", " high", "16000", "999999", "1000000", "0", "0123", "1.5", "-1",
+    // the per-cycle ceiling's own shapes: the band's two ends, the digit limit with and without leading zeros, the decimals
+    "25.00", "0.05", "0.04", "0000.05", "9999.99", "10000.00", "00012.00", "012345.00", "12.5", "12.500", ".50", "12.00 ",
+  ];
   for (const def of TIER_DOMAINS) {
     for (const value of samples) {
       const clientErr = !!sameRealm(
@@ -286,6 +275,7 @@ describe("validateFormMC: a field alert fits the 160 control slot", () => {
     { name: "cap outside the bounds", form: { models: {}, budgets: { "budget.worker_max_usd": "50.01" } }, key: "budget.worker_max_usd" },
     { name: "effort off the level list", form: { models: {}, budgets: {}, tiers: { "tier.worker_effort": "ultra" } }, key: "tier.worker_effort" },
     { name: "output tokens off the whole-number form", form: { models: {}, budgets: {}, tiers: { "tier.worker_max_output_tokens": "0" } }, key: "tier.worker_max_output_tokens" },
+    { name: "cycle ceiling off the two-decimal form", form: { models: {}, budgets: {}, tiers: { "tier.cycle_max_budget_usd": "25" } }, key: "tier.cycle_max_budget_usd" },
   ];
   for (const row of rows) {
     test(`${row.name}: the alert holds the 12-word bar`, () => {
@@ -300,6 +290,14 @@ describe("validateFormMC: a field alert fits the 160 control slot", () => {
     const tokens = sameRealm(mc.validateFormMC(rows[5].form, []))[rows[5].key];
     assert.deepStrictEqual([cap, tokens], ["Two decimals, $0.05 to $50.00", "Whole number, 1 to 999999, or blank"]);
   });
+});
+
+test("validateFormMC: the per-cycle ceiling takes two decimals from $0.05, up to 4 integer digits, or blank", () => {
+  const check = (value: string) => sameRealm(mc.validateFormMC({ models: {}, budgets: {}, tiers: { "tier.cycle_max_budget_usd": value } }, []))["tier.cycle_max_budget_usd"];
+  assert.deepStrictEqual(["0.05", "25.00", "9999.99", INHERIT_VALUE].map(check), [undefined, undefined, undefined, undefined], "accepted");
+  for (const value of ["0.01", "0.00", "25", "25.5", "10000.00", "-1.00"]) {
+    assert.strictEqual(check(value), "Two decimals, at least $0.05, or blank for no ceiling", value);
+  }
 });
 
 // --- diffFormMC: partial-PUT payload builder (only changed fields, null when none) ---
@@ -919,7 +917,7 @@ test("the header sync token speaks only when the file needs action and leaves th
   // Loading and error are distinct readings — neither may look like a settled 'in sync'.
   const unavailable = textMc(renderComponentMc(screens.SyncTokenMC, { state: "error", sync: undefined }));
   assert.ok(unavailable.includes("unavailable") && !unavailable.includes("In sync"), "error never reads as in sync");
-  // the Refresh label already reads Loading… → the token adds no second busy cue
+  // the Refresh glyph already turns (its tooltip reads Loading…) → the token adds no second busy cue
   assert.strictEqual(textMc(renderComponentMc(screens.SyncTokenMC, { state: "loading", sync: undefined })), "");
 });
 

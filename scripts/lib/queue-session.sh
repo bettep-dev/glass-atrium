@@ -4,6 +4,8 @@
 # check, the monitor reply framing, the item status sets and read, the awaiting marks, the turn record and the
 # wait-lock reader. Sourced, not executable; never reads the messaging token, and sends a pid, never a start time.
 
+# An inherited _QUEUE_SESSION_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _QUEUE_SESSION_LOADED 2>/dev/null || true
 if [[ -n "${_QUEUE_SESSION_LOADED:-}" ]]; then
   return 0
 fi
@@ -165,7 +167,10 @@ queue_send() {
   local method="$1" route="$2" body="${3:-}" max_time="${4:-${QUEUE_MAX_TIME_S}}" type="${5:-application/json}"
   local port query
   shift "$(($# < 5 ? $# : 5))"
-  port="$(atrium_monitor_port 2>/dev/null)" || return 1
+  # QUEUE_PINNED_PORT: a caller that must not trust agent-editable port sources (the secret-scan approval
+  # lookup) assigns it from the install-time pin; every other caller resolves the live port as before.
+  port="${QUEUE_PINNED_PORT:-}"
+  [[ -n "${port}" ]] || port="$(atrium_monitor_port 2>/dev/null)" || return 1
   local -a args=(--silent --connect-timeout "${QUEUE_CONNECT_TIMEOUT_S}" --max-time "${max_time}"
     --request "${method}" --write-out '\n%{http_code}')
   if [[ -n "${body}" ]]; then
@@ -175,7 +180,9 @@ queue_send() {
   fi
   # curl URL-encodes each value → no caller text shapes the query
   for query in "$@"; do args+=(--url-query "${query}"); done
-  curl "${args[@]}" "http://127.0.0.1:${port}${route}" 2>/dev/null
+  # -q first: no curlrc is read, so a config file cannot add a proxy, a second URL or an output file to this request.
+  # --noproxy '*': a proxy variable in the environment never carries a loopback request off the machine.
+  curl -q --noproxy '*' "${args[@]}" "http://127.0.0.1:${port}${route}" 2>/dev/null
 }
 
 # <queue_send reply> → its HTTP status
@@ -541,6 +548,21 @@ queue_delete_announce_record() {
   # shellcheck disable=SC2310  # no UUID → no record to drop
   record="$(queue_get_announce_record_path "$1")" || return 0
   if ga_guard_path "${record}"; then rm -f -- "${record:?}"; fi
+}
+
+# <session id> → the turn-end check's stamp of its last wait ask, in its awaiting set; non-zero for anything but a UUID
+queue_get_nudge_stamp_path() {
+  local dir
+  dir="$(queue_get_awaiting_dir "$1")" || return 1
+  printf '%s/.nudged\n' "${dir}"
+}
+
+# <session id> → its nudge stamp gone: the asked-for wait delivered, so the next turn end with no wait running asks anew
+queue_delete_nudge_stamp() {
+  local stamp
+  # shellcheck disable=SC2310  # no UUID → no stamp to drop
+  stamp="$(queue_get_nudge_stamp_path "$1")" || return 0
+  if ga_guard_path "${stamp}"; then rm -f -- "${stamp:?}"; fi
 }
 
 # <path> → 0 when modified within QUEUE_NUDGE_INTERVAL_MIN; non-zero when older, missing or unreadable

@@ -26,6 +26,7 @@ import { getRoleKeys } from "./lib/role-keys.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 const INSTRUMENTATION_SRC = resolve(
   __dirname,
   "../public/src/screens/improvement-instrumentation.jsx",
@@ -69,7 +70,7 @@ function findHintHosts(node: unknown, out: RecordedElement[]): RecordedElement[]
   return out;
 }
 
-const sandbox = await buildScreenSandbox<BannerSandbox>(IMPROVEMENT_SRC);
+const sandbox = await buildScreenSandbox<BannerSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
@@ -173,7 +174,7 @@ function listComponentOrder(node: RenderedNode | string | null, out: string[] = 
 
 test("the view switch is a tab row under the page header, never a control in its action slot", async () => {
   const ui = await loadScreenModule(resolve(__dirname, "../public/src/ui.jsx"));
-  const screen = await loadScreenModule(IMPROVEMENT_SRC, { UI: ui.UI });
+  const screen = await loadScreenModule(IMPROVEMENT_SRC, { UI: ui.UI }, [SHARED_SRC]);
   const rendered = renderScreen((screen.ScreenImprovement as (props: unknown) => unknown)({})) as RenderedNode;
   const nodes: RenderedNode[] = [];
   const walk = (node: RenderedNode | string) => {
@@ -194,7 +195,7 @@ test("the view switch is a tab row under the page header, never a control in its
 
 test("the operator view keeps the five-surface spine order", async () => {
   const ui = await loadScreenModule(resolve(__dirname, "../public/src/ui.jsx"));
-  const screen = await loadScreenModule(IMPROVEMENT_SRC, { UI: ui.UI });
+  const screen = await loadScreenModule(IMPROVEMENT_SRC, { UI: ui.UI }, [SHARED_SRC]);
   const spine = ["AlarmLaneI", "StatusBandI", "KanbanCardI", "PatternLedgerCardI", "LoopOutputGroupI"];
   const rendered = listComponentOrder(renderScreen((screen.ScreenImprovement as (props: unknown) => unknown)({})));
   const order = rendered.filter((name, at) => spine.includes(name) && rendered.indexOf(name) === at);

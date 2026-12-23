@@ -25,6 +25,8 @@ invariants:
     instead of silently running at the default tier;
 (7) the monitor (model-config-consts.ts) accepts exactly the effort levels and
     output-cap shape this loader accepts — the monitor writes the file read here.
+(8) a file that exists but cannot be used (invalid JSON, not an object) is named
+    in CONFIG_FILE_ERROR so the daemon can fail the cycle; a missing file is not.
 
 No database needed. Each error-branch case writes a throwaway config into a
 TemporaryDirectory and passes it via the ``path`` injection arg.
@@ -71,8 +73,15 @@ _CONTRACT_KEYS = {
         "pre_verify_effort",
         "worker_max_output_tokens",
         "pre_verify_max_output_tokens",
+        "cycle_max_budget_usd",
+        "cycle_max_agents",
     ),
-    "non_empty": ("worker_max_budget_usd", "pre_verify_max_budget_usd", "worker_model"),
+    "non_empty": (
+        "worker_max_budget_usd",
+        "pre_verify_max_budget_usd",
+        "worker_model",
+        "cycle_max_agents",
+    ),
 }
 
 _ABSENT = object()
@@ -356,6 +365,68 @@ class BudgetFloorTest(unittest.TestCase):
             )
 
 
+class ValueRangeTest(unittest.TestCase):
+    """Budget and model values read from disk follow the monitor's own write-side rules."""
+
+    def _load(self, payload: dict[str, str]) -> tuple[dict[str, str], str]:
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            out = dc.load_daemon_config(path=_write_config(payload))
+        return out, buf.getvalue()
+
+    def test_in_range_values_are_kept(self) -> None:
+        out, err = self._load(
+            {
+                "worker_max_budget_usd": "0.05",
+                "pre_verify_max_budget_usd": "50.00",
+                "worker_model": "claude-sonnet-5[1m]",
+            }
+        )
+        self.assertEqual(out["worker_max_budget_usd"], "0.05")
+        self.assertEqual(out["pre_verify_max_budget_usd"], "50.00")
+        self.assertEqual(out["worker_model"], "claude-sonnet-5[1m]")
+        self.assertEqual(dc.VALUE_ERRORS, {})
+        self.assertEqual(err, "")
+
+    def test_out_of_range_or_malformed_budget_falls_back(self) -> None:
+        for bad in ("99999.00", "50.01", "0.04", "10", "1.5", "-1.00", "1e3", " 1.00"):
+            with self.subTest(value=bad):
+                out, err = self._load({"worker_max_budget_usd": bad})
+                self.assertEqual(
+                    out["worker_max_budget_usd"], dc._FALLBACK["worker_max_budget_usd"]
+                )
+                self.assertIn("worker_max_budget_usd", dc.VALUE_ERRORS)
+                self.assertIn("WARN: worker_max_budget_usd=", err)
+
+    def test_bad_model_falls_back(self) -> None:
+        for bad in ("sonnet", "Claude-Sonnet", "-x", "a b", "x" * 129, "m;rm"):
+            with self.subTest(value=bad):
+                out, _ = self._load({"worker_model": bad})
+                self.assertEqual(out["worker_model"], dc._FALLBACK["worker_model"])
+                self.assertIn("worker_model", dc.VALUE_ERRORS)
+
+    def test_legacy_key_value_is_checked_too(self) -> None:
+        out, _ = self._load({"haiku_max_budget_usd": "500.00"})
+        self.assertEqual(out["worker_max_budget_usd"], dc._FALLBACK["worker_max_budget_usd"])
+        self.assertIn("worker_max_budget_usd", dc.VALUE_ERRORS)
+
+    def test_silent_load_records_without_writing(self) -> None:
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            out = dc.load_daemon_config(
+                path=_write_config({"pre_verify_max_budget_usd": "75.00"}), warn=False
+            )
+        self.assertEqual(out["pre_verify_max_budget_usd"], dc._FALLBACK["pre_verify_max_budget_usd"])
+        self.assertIn("pre_verify_max_budget_usd", dc.VALUE_ERRORS)
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_next_load_clears_previous_errors(self) -> None:
+        self._load({"worker_max_budget_usd": "99.99"})
+        self.assertTrue(dc.VALUE_ERRORS)
+        self._load({"worker_max_budget_usd": "1.00"})
+        self.assertEqual(dc.VALUE_ERRORS, {})
+
+
 class LegacyKeyCompatTest(unittest.TestCase):
     """Read-side compatibility for a daemon-config.json written before the rename.
 
@@ -592,6 +663,69 @@ class TierKnobTest(unittest.TestCase):
         self.assertEqual(cap.group(1), dc._OUTPUT_CAP_PATTERN.pattern)
 
 
+class MonitorValueRuleParityTest(unittest.TestCase):
+    """The loader's budget and model copies stay equal to the monitor's write-side rules."""
+
+    # The monitor writes daemon-config.json and this loader reads it; a value one side
+    # accepts and the other rejects stops the daemon's calls or hides a usable setting.
+    def setUp(self) -> None:
+        self.consts = _MONITOR_CONSTS_PATH.read_text(encoding="utf-8")
+
+    def _literal(self, pattern: str) -> str:
+        found = re.search(pattern, self.consts, re.M)
+        self.assertIsNotNone(found, f"{pattern!r} not found in model-config-consts.ts")
+        return found.group(1)
+
+    def test_the_budget_range_equals_the_monitors(self) -> None:
+        low = self._literal(r"^export const BUDGET_MIN_USD = ([0-9.]+);$")
+        high = self._literal(r"^export const BUDGET_MAX_USD = ([0-9.]+);$")
+        self.assertEqual(dc._BUDGET_MIN_USD, float(low))
+        self.assertEqual(dc._BUDGET_MAX_USD, float(high))
+
+    def test_the_budget_shape_equals_the_monitors_pattern_and_digit_limit(self) -> None:
+        # The monitor checks the shape and the integer-digit limit in two steps; the
+        # loader's one pattern carries both, so it is rebuilt from the monitor's two values.
+        shape = self._literal(r"^export const BUDGET_VALUE_PATTERN = /\^(.*)\$/;$")
+        digits = self._literal(r"^export const BUDGET_MAX_INTEGER_DIGITS = ([0-9]+);$")
+        self.assertEqual(shape, r"\d+\.\d{2}")
+        self.assertEqual(dc._BUDGET_PATTERN.pattern, rf"[0-9]{{1,{digits}}}\.[0-9]{{2}}")
+
+    def test_the_rejected_alias_words_equal_the_monitors(self) -> None:
+        words = self._literal(
+            r"^export const REJECTED_ALIAS_VALUES: ReadonlySet<string> = new Set\(\[([^\]]*)\]\);$"
+        )
+        self.assertEqual(frozenset(re.findall(r'"([^"]*)"', words)), dc._REJECTED_MODEL_ALIASES)
+
+    def test_the_model_id_pattern_accepts_exactly_what_the_monitors_accepts(self) -> None:
+        # JS /^…$/ without flags anchors the whole string, as the loader's fullmatch does.
+        # The two sources differ only in how "[" is written inside the class, so the
+        # monitor's source is compiled here and the two are compared by what they accept.
+        source = self._literal(r"^export const FREE_TEXT_MODEL_PATTERN = /\^(.*)\$/;$")
+        monitor_pattern = re.compile(source)
+        for value in (
+            "claude-opus-4-8",
+            "claude-opus-4-8[1m]",
+            "a",
+            "0",
+            "a" * 128,
+            "a" * 129,
+            "",
+            "Claude",
+            "-leading-dash",
+            "[1m]",
+            "claude opus",
+            "claude_opus",
+            "claude/opus",
+            "claude-opus\n",
+            "opus",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    monitor_pattern.fullmatch(value) is not None,
+                    dc._MODEL_PATTERN.fullmatch(value) is not None,
+                )
+
+
 class CostTierRuleTextTest(unittest.TestCase):
     """T13 AC1 — the Cost-Tier rule text is labeled a judgment heuristic and cites
     the daemon's configuration-read mechanism."""
@@ -616,6 +750,123 @@ class CostTierRuleTextTest(unittest.TestCase):
             section,
             "must state the pinned worker-model-id fallback",
         )
+
+
+class CycleBudgetTest(unittest.TestCase):
+    """cycle_max_budget_usd: unset → "" (no ceiling); 2-decimal → kept; anything else → "0.00" + named."""
+
+    def test_unset_means_no_ceiling(self) -> None:
+        for payload in ({}, {"cycle_max_budget_usd": ""}):
+            out = dc.load_daemon_config(_write_config(payload))
+            self.assertEqual(out["cycle_max_budget_usd"], "")
+            self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+    def test_a_two_decimal_string_is_kept_verbatim(self) -> None:
+        out = dc.load_daemon_config(_write_config({"cycle_max_budget_usd": "40.00"}))
+        self.assertEqual(out["cycle_max_budget_usd"], "40.00")
+        self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+    def test_a_malformed_value_fails_closed_and_is_named(self) -> None:
+        for bad in ("40", "forty", 40, 40.0, "-1.00"):
+            with self.subTest(bad=bad):
+                out = dc.load_daemon_config(_write_config({"cycle_max_budget_usd": bad}))
+                self.assertEqual(out["cycle_max_budget_usd"], "0.00")
+                self.assertIn("is not a valid cycle budget", dc.CYCLE_BUDGET_ERROR)
+
+    def test_the_error_clears_on_the_next_load(self) -> None:
+        dc.load_daemon_config(_write_config({"cycle_max_budget_usd": "x"}))
+        dc.load_daemon_config(_write_config({}))
+        self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+
+class CycleAgentCapTest(unittest.TestCase):
+    """cycle_max_agents: unset → the default count; a count (string or JSON int) → its string,
+    "0" = no cap; anything else → the default count + named."""
+
+    def test_the_default_is_a_small_positive_cap(self) -> None:
+        # hand-written: a changed default is a behaviour change the owner signs off on
+        self.assertEqual(dc.DEFAULT_CYCLE_MAX_AGENTS, 5)
+        self.assertEqual(dc._FALLBACK["cycle_max_agents"], "5")
+
+    def test_unset_means_the_default_cap(self) -> None:
+        for payload in ({}, {"cycle_max_agents": ""}, {"cycle_max_agents": None}):
+            with self.subTest(payload=payload):
+                out = dc.load_daemon_config(_write_config(payload))
+                self.assertEqual(out["cycle_max_agents"], "5")
+                self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_a_missing_file_means_the_default_cap(self) -> None:
+        out = dc.load_daemon_config(_create_scratch_dir() / "does-not-exist.json")
+        self.assertEqual(out["cycle_max_agents"], "5")
+        self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_a_count_is_kept_as_its_string(self) -> None:
+        for given, kept in (("1", "1"), ("12", "12"), ("999", "999"), (3, "3"), (999, "999")):
+            with self.subTest(given=given):
+                out = dc.load_daemon_config(_write_config({"cycle_max_agents": given}))
+                self.assertEqual(out["cycle_max_agents"], kept)
+                self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_zero_restores_no_cap(self) -> None:
+        for given in ("0", 0):
+            with self.subTest(given=given):
+                out = dc.load_daemon_config(_write_config({"cycle_max_agents": given}))
+                self.assertEqual(out["cycle_max_agents"], "0")
+                self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_a_malformed_value_keeps_the_default_and_is_named(self) -> None:
+        for bad in ("five", "-1", -1, "1000", 1000, "05", "3.0", 3.5, True, False, [3], {"n": 3}, " 3"):
+            with self.subTest(bad=bad):
+                out = dc.load_daemon_config(_write_config({"cycle_max_agents": bad}))
+                self.assertEqual(out["cycle_max_agents"], "5")
+                self.assertIn("is not a valid agent cap", dc.CYCLE_AGENTS_ERROR)
+                self.assertIn("or 0 for no cap", dc.CYCLE_AGENTS_ERROR)
+
+    def test_the_error_quotes_the_value_as_written(self) -> None:
+        dc.load_daemon_config(_write_config({"cycle_max_agents": "five"}))
+        self.assertTrue(dc.CYCLE_AGENTS_ERROR.startswith('"five" is not a valid agent cap'))
+        dc.load_daemon_config(_write_config({"cycle_max_agents": True}))
+        self.assertTrue(dc.CYCLE_AGENTS_ERROR.startswith("true is not a valid agent cap"))
+
+    def test_the_error_clears_on_the_next_load(self) -> None:
+        dc.load_daemon_config(_write_config({"cycle_max_agents": "x"}))
+        dc.load_daemon_config(_write_config({}))
+        self.assertEqual(dc.CYCLE_AGENTS_ERROR, "")
+
+    def test_the_cap_does_not_disturb_the_budget_ceiling(self) -> None:
+        out = dc.load_daemon_config(
+            _write_config({"cycle_max_agents": "x", "cycle_max_budget_usd": "40.00"})
+        )
+        self.assertEqual(out["cycle_max_budget_usd"], "40.00")
+        self.assertEqual(dc.CYCLE_BUDGET_ERROR, "")
+
+
+class ConfigFileErrorTest(unittest.TestCase):
+    """A file that exists but cannot be used is named in CONFIG_FILE_ERROR; a missing one is not."""
+
+    def _load(self, path: Path) -> dict[str, str]:
+        with redirect_stderr(io.StringIO()):
+            return dc.load_daemon_config(path, warn=False)
+
+    def test_a_json_syntax_error_is_named_and_drops_the_ceiling(self) -> None:
+        out = self._load(_write_raw('{"cycle_max_budget_usd": "40.00" "worker_model": "x"}'))
+        self.assertEqual(out, dict(dc._FALLBACK))
+        self.assertEqual(out["cycle_max_budget_usd"], "")
+        self.assertTrue(dc.CONFIG_FILE_ERROR.startswith("JSONDecodeError: "), dc.CONFIG_FILE_ERROR)
+
+    def test_a_non_object_payload_is_named(self) -> None:
+        self._load(_write_config(["cycle_max_budget_usd", "40.00"]))
+        self.assertEqual(dc.CONFIG_FILE_ERROR, "the file is not a JSON object")
+
+    def test_a_missing_or_valid_file_is_not_an_error(self) -> None:
+        for name, path in (
+            ("missing", _create_scratch_dir() / "does-not-exist.json"),
+            ("valid", _write_config({"cycle_max_budget_usd": "40.00"})),
+        ):
+            with self.subTest(name):
+                self._load(_write_raw("{ not json"))
+                self._load(path)
+                self.assertEqual(dc.CONFIG_FILE_ERROR, "")
 
 
 if __name__ == "__main__":

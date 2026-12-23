@@ -16,7 +16,8 @@ export interface WindowLimit {
 export const REMOTE_LIMITS = {
   PRE_AUTH: { limit: 60, windowMs: 60_000 },
   CODE_PER_ADDRESS: { limit: 3, windowMs: 60_000 },
-  CODE_TOTAL: { limit: 10, windowMs: 60_000 },
+  // far above one LAN host's share → a few hosts cannot hold the owner's own entry at 429 (the 60-bit code carries the guessing bound)
+  CODE_TOTAL: { limit: 120, windowMs: 60_000 },
   FAILED_SESSION: { limit: 20, windowMs: 10 * 60_000, blockMs: 15 * 60_000 },
   DEVICE_REQUESTS: { limit: 600, windowMs: 60_000 },
   DEVICE_MUTATIONS: { limit: 60, windowMs: 60_000 },

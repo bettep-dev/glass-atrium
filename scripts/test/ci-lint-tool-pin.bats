@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
-# ci-lint-tool-pin.bats — the gate-lint job's actionlint and shellcheck come only from archives
-# matching pinned sha256 digests, and the lint runs that installed shellcheck, never one on PATH,
-# over workflow and composite action run: bodies alike.
-# Runs the job's real step bodies against stub tools; repo-only, like ci-change-filter-coverage.
+# ci-lint-tool-pin.bats — actionlint and shellcheck come only from archives matching pinned sha256
+# digests, and every lint step runs the installed shellcheck, never one on PATH: the gate-lint
+# job's over workflow and composite action run: bodies, the test-bash job's over delete targets.
+# Runs the real step bodies against stub tools; repo-only, like ci-change-filter-coverage.
 #
 # Run via: bats scripts/test/ci-lint-tool-pin.bats
 # Requires: bats >= 1.5.0, bash 3.2+, sha256sum, tar with gzip + xz, git, shellcheck
@@ -12,12 +12,13 @@ bats_require_minimum_version 1.5.0
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 CI_YML="${GA}/.github/workflows/ci.yml"
+SHELLCHECK_YML="${GA}/.github/actions/install-pinned-shellcheck/action.yml"
 # shellcheck source=scripts/test/ci-workflow.bash
 source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 
 setup() {
   git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
+    || skip "Repo-only: .github/ is absent from a consumer install"
 }
 
 # curl stub: serves, for each release URL, a well-formed archive holding a fake tool — so an
@@ -70,37 +71,31 @@ STUB
   chmod +x "${path}"
 }
 
-@test "install: an archive that differs from its pinned sha256 stops the step before any tool is installed" {
-  local body="${BATS_TEST_TMPDIR:?}/install.sh" runner_temp="${BATS_TEST_TMPDIR:?}/runner-temp"
-  local github_env="${BATS_TEST_TMPDIR:?}/github-env" fixture_dir="${BATS_TEST_TMPDIR:?}/fixture"
-  get_step_run_body "${CI_YML}" lint-tools >"${body}"
-  mkdir -p "${runner_temp}" "${fixture_dir}"
-  : >"${github_env}"
-  _create_curl_stub "${BATS_TEST_TMPDIR}/stub-bin"
-  run env PATH="${BATS_TEST_TMPDIR}/stub-bin:${PATH}" FIXTURE_DIR="${fixture_dir}" \
-    RUNNER_TEMP="${runner_temp}" GITHUB_ENV="${github_env}" bash "${body}" </dev/null
-  [[ "${status}" -ne 0 ]] || {
-    echo "the step accepted archives whose digests match no pin"
-    echo "${output}"
-    return 1
-  }
-  [[ "${output}" == *FAILED* ]] || {
-    echo "the step failed before any sha256 check ran"
-    echo "${output}"
-    return 1
-  }
-  local installed
-  installed="$(find "${runner_temp}" -type f \( -name actionlint -o -name shellcheck \))"
-  [[ -z "${installed}" ]] || {
-    echo "a tool was extracted from an unverified archive:"
-    echo "${installed}"
-    return 1
-  }
-  [[ ! -s "${github_env}" ]] || {
-    echo "the step exported a tool directory after a failed check:"
-    cat "${github_env}"
-    return 1
-  }
+@test "install: an archive that differs from its pinned sha256 stops the step before the tool is installed" {
+  local name file step dir installed
+  while IFS='|' read -r name file step; do
+    dir="${BATS_TEST_TMPDIR:?}/${name}"
+    mkdir -p "${dir}/runner-temp" "${dir}/fixture"
+    : >"${dir}/github-env"
+    get_step_run_body "${file}" "${step}" >"${dir}/install.sh"
+    _create_curl_stub "${dir}/stub-bin"
+    run env PATH="${dir}/stub-bin:${PATH}" FIXTURE_DIR="${dir}/fixture" \
+      RUNNER_TEMP="${dir}/runner-temp" GITHUB_ENV="${dir}/github-env" bash "${dir}/install.sh" </dev/null
+    [[ "${status}" -ne 0 && "${output}" == *FAILED* ]] || {
+      echo "${name}: the step did not stop at the sha256 check (exit ${status})"
+      echo "${output}"
+      return 1
+    }
+    installed="$(find "${dir}/runner-temp" -type f -name "${name}")"
+    [[ -z "${installed}" && ! -s "${dir}/github-env" ]] || {
+      echo "${name}: installed or exported from an unverified archive: ${installed}"
+      cat "${dir}/github-env"
+      return 1
+    }
+  done <<EOF
+actionlint|${CI_YML}|actionlint-install
+shellcheck|${SHELLCHECK_YML}|shellcheck-install
+EOF
 }
 
 @test "lint: actionlint runs with the installed shellcheck, the log shows its version, and a finding fails the step" {
@@ -114,8 +109,8 @@ STUB
   local name lint_exit want_status
   while IFS='|' read -r name lint_exit want_status; do
     : >"${calls}"
-    run env PATH="${path_bin}:${PATH}" LINT_BIN_DIR="${lint_bin}" TOOL_CALLS="${calls}" \
-      LINT_EXIT="${lint_exit}" bash "${body}" </dev/null
+    run env PATH="${path_bin}:${PATH}" ACTIONLINT_BIN="${lint_bin}/actionlint" \
+      SHELLCHECK_BIN="${lint_bin}/shellcheck" TOOL_CALLS="${calls}" LINT_EXIT="${lint_exit}" bash "${body}" </dev/null
     [[ "${status}" -eq "${want_status}" ]] || {
       echo "${name}: exit ${status}, want ${want_status}"
       echo "${output}"
@@ -161,7 +156,7 @@ EOF
     git -C "${repo}" init -q
     git -C "${repo}" add -- "${path}"
     # shellcheck disable=SC2016  # the inner script expands its own arguments
-    run env PATH="${path_bin}:${PATH}" LINT_BIN_DIR="${lint_bin}" RUNNER_TEMP="${repo}-runner-temp" \
+    run env PATH="${path_bin}:${PATH}" SHELLCHECK_BIN="${lint_bin}/shellcheck" RUNNER_TEMP="${repo}-runner-temp" \
       bash -c 'cd -- "$1" && exec bash "$2"' _ "${repo}" "${body}" </dev/null
     [[ "${status}" -eq "${want_status}" && "${output}" == *"${want_text}"* ]] || {
       echo "${name}: exit ${status}, want ${want_status} with: ${want_text}"
@@ -178,5 +173,43 @@ a composite outside .github/actions fails on its finding;tools/quartz/action.yml
 an sh step is checked as sh;.github/actions/lumen/action.yml;1;SC3010;    - shell: sh\n      run: |\n        [[ -n "$1" ]] && echo ok
 a run key without a block body fails;.github/actions/lumen/action.yml;1;not a block scalar;    - shell: bash\n      run: echo "$1"
 a run step without a plain shell name fails;.github/actions/lumen/action.yml;1;no plain shell;    - run: |\n        echo "$1"
+EOF
+}
+
+@test "test-bash delete-target lint: the step runs the installed shellcheck, never one on PATH, and its finding fails the step" {
+  local body="${BATS_TEST_TMPDIR:?}/sc2115.sh" lint_bin="${BATS_TEST_TMPDIR:?}/lint-bin"
+  local path_bin="${BATS_TEST_TMPDIR:?}/path-bin" calls="${BATS_TEST_TMPDIR:?}/tool-calls"
+  local repo="${BATS_TEST_TMPDIR:?}/repo"
+  get_step_run_body "${CI_YML}" sc2115 >"${body}"
+  _create_tool_stub "${lint_bin}/shellcheck" 'version: 0.0.0-installed'
+  _create_tool_stub "${path_bin}/shellcheck" 'version: 0.0.0-from-path'
+  mkdir -p "${repo}"
+  printf '#!/usr/bin/env bash\necho harbor\n' >"${repo}/meadow.sh"
+  git -C "${repo}" init -q
+  git -C "${repo}" add -- meadow.sh
+  local name lint_exit want_status
+  while IFS='|' read -r name lint_exit want_status; do
+    : >"${calls}"
+    # shellcheck disable=SC2016  # the inner script expands its own arguments
+    run env PATH="${path_bin}:${PATH}" SHELLCHECK_BIN="${lint_bin}/shellcheck" TOOL_CALLS="${calls}" \
+      LINT_EXIT="${lint_exit}" bash -ec 'cd -- "$1" && bash -e "$2"' _ "${repo}" "${body}" </dev/null
+    [[ "${status}" -eq "${want_status}" ]] || {
+      echo "${name}: exit ${status}, want ${want_status}"
+      echo "${output}"
+      return 1
+    }
+    [[ "${output}" == *'version: 0.0.0-installed'* && "${output}" != *'0.0.0-from-path'* ]] || {
+      echo "${name}: the log does not show the installed shellcheck version alone"
+      echo "${output}"
+      return 1
+    }
+    [[ "$(cat "${calls}")" == "${lint_bin}/shellcheck --include=SC2115 meadow.sh" ]] || {
+      echo "${name}: the installed shellcheck did not lint the tracked file alone; calls:"
+      cat "${calls}"
+      return 1
+    }
+  done <<'EOF'
+a clean file passes|0|0
+a finding fails the step|1|1
 EOF
 }

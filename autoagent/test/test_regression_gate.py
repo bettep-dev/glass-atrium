@@ -38,7 +38,7 @@ import io
 import os
 import sys
 import unittest
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from unittest import mock
 
@@ -107,7 +107,7 @@ LABEL_A_3 = (
 # Solo proposal label — stored as the bare label, no join.
 LABEL_SOLO_BUDGET = _BUDGET_CORE
 
-_NOW = datetime(2026, 7, 31, 12, 0, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 7, 31, 12, 0, 0, tzinfo=UTC)
 
 
 def _ts(days_ago: float) -> datetime:
@@ -119,16 +119,16 @@ def _index() -> dict:
     # Two-part PG-less pattern (mirrors test_pg_pattern_intake): flip the
     # HAS_PG_PATTERN_READ gate — get_pattern_rows_by_agent returns None without it
     # — AND patch the reader with create=True, since _pg_read_pending_patterns is a
-    # CONDITIONAL import (daemon_cycle try-block alias, unbound when psycopg is
+    # CONDITIONAL import (pg_access try-block alias, unbound when psycopg is
     # absent, the CI condition). The replacement opens no cursor, so this keeps the
     # tests RUNNING PG-less rather than skipping.
-    with mock.patch.object(dc, "HAS_PG_PATTERN_READ", True), mock.patch.object(
-        dc, "_pg_read_pending_patterns", return_value=list(STORED_ROWS), create=True
+    with mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True), mock.patch.object(
+        dc.pg_access, "_pg_read_pending_patterns", return_value=list(STORED_ROWS), create=True
     ):
         return dc.get_pattern_rows_by_agent()
 
 
-def _pattern(row_id: int, agent: str, label: str) -> "dc.Pattern":
+def _pattern(row_id: int, agent: str, label: str) -> dc.Pattern:
     return dc.Pattern(
         date="2026-07-01",
         label=label,
@@ -328,7 +328,7 @@ class DryRunReportTest(unittest.TestCase):
     def _report(self):
         # build_* resolves liveness against the real clock, so the fixture age
         # is a delta from it rather than from the frozen instant.
-        fresh = datetime.now(timezone.utc) - timedelta(days=9)
+        fresh = datetime.now(UTC) - timedelta(days=9)
         with mock.patch.object(
             dc, "_fetch_regression_warnings", return_value=[(fresh, _AGENT_B)]
         ):

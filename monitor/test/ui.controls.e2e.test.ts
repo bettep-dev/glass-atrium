@@ -1,7 +1,7 @@
 // Shared bar controls and layout primitives in a real browser: the filter trigger's menu-button keyboard contract, the filter bar's reset slot,
 // the roving choice sets (segmented range, tabs), one box per control in every state, and spacing on role tokens.
 // Runner: npx tsx --test test/ui.controls.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { resolve, dirname } from "node:path";
@@ -73,7 +73,7 @@ const MOUNT_FIXTURE = `(fixture) => {
     const [model, setModel] = React.useState('opus');
     return h(UI.Stack, { gap: 'block' },
       h(UI.Cluster, { gap: 'control' },
-        h(UI.BarSearch, { label: 'Search outcomes', value: query, onChange: setQuery, placeholder: 'Search' }),
+        h(UI.BarSearch, { label: 'Search outcomes', value: query, onChange: setQuery, placeholder: 'Search…' }),
         h(UI.QuietButton, { icon: 'refresh', onClick: () => {} }, 'Refresh')),
       h('p', null, 'Read the ', h(UI.Link, { href: '#outcomes' }, 'Task results')),
       h(UI.Select, { id: 'model', label: 'Model', value: model, onChange: setModel,
@@ -215,7 +215,7 @@ describe("filter trigger — menu-button contract", () => {
 describe("filter bar reset", () => {
   test("at defaults the reset is hidden and out of the Tab order", async () => {
     const page = await openFixture("filters");
-    const reset = page.locator("#fixture button", { hasText: "Reset filters" });
+    const reset = page.locator('#fixture button[aria-label="Reset filters"]');
     await resultTrigger(page).focus();
     await page.keyboard.press("Tab");
 
@@ -229,7 +229,7 @@ describe("filter bar reset", () => {
     await openShowMenu(page);
     await page.keyboard.press("End");
     await page.keyboard.press("Enter");
-    const reset = page.locator("#fixture button", { hasText: "Reset filters" });
+    const reset = page.locator('#fixture button[aria-label="Reset filters"]');
     const visibility = await reset.evaluate((el) => getComputedStyle(el).visibility);
     await reset.focus();
     await page.keyboard.press("Enter");

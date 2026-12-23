@@ -21,6 +21,9 @@ function isStatusHost(node: { type: string }): boolean {
   return node.type === "span" || node.type === "ui-atom";
 }
 
+// the map imports the health model; these renders judge no part, so a model with an empty parts roster answers the import
+const NO_HEALTH_MODEL = { HEALTH_CARD_DEFS: [] };
+
 // window.UI stub — components resolve to transparent host elements; state helpers and constants stay real.
 function uiStub(overrides: Record<string, unknown>): unknown {
   return new Proxy(
@@ -53,6 +56,7 @@ function getColdRetryState(): RegionState {
 test("the page alert shows its Retry in flight and hands focus to the verdict, which outlives recovery", async () => {
   const retrying = getColdRetryState();
   const mod = (await loadScreenModule(ARCH_SRC, {
+    HealthModel: NO_HEALTH_MODEL,
     UI: uiStub({ INITIAL_REGION_STATE: retrying }),
     React: createReactStub(),
   })) as { React: { createElement: (t: unknown, p: unknown) => unknown }; ScreenArchitecture: Component };
@@ -69,6 +73,7 @@ test("the page alert shows its Retry in flight and hands focus to the verdict, w
 
 test("a cold map Retry keeps the map's failure card in place with a focus target that outlives recovery", async () => {
   const mod = (await loadScreenModule(ARCH_SRC, {
+    HealthModel: NO_HEALTH_MODEL,
     UI: uiStub({ INITIAL_REGION_STATE: getColdRetryState() }),
     React: createReactStub(),
   })) as { React: { createElement: (t: unknown, p: unknown) => unknown }; ScreenArchitecture: Component };
@@ -164,6 +169,7 @@ test("a cold map read the page alert speaks for keeps a quiet placeholder in the
   const initial = realUi.INITIAL_REGION_STATE as Record<string, unknown>;
   const down = { ...initial, status: "error", data: null, error: "HTTP 503 Service Unavailable — down", busy: false };
   const mod = (await loadScreenModule(ARCH_SRC, {
+    HealthModel: NO_HEALTH_MODEL,
     UI: uiStub({ INITIAL_REGION_STATE: down }),
     React: createReactStub(),
   })) as { React: { createElement: (t: unknown, p: unknown) => unknown }; ScreenArchitecture: Component };
@@ -178,7 +184,7 @@ test("a cold map read the page alert speaks for keeps a quiet placeholder in the
 });
 
 test("the node drawer names each of its sections with a heading element", async () => {
-  const mod = (await loadScreenModule(ARCH_SRC, { UI: uiStub({}), React: createReactStub() })) as {
+  const mod = (await loadScreenModule(ARCH_SRC, { UI: uiStub({}), React: createReactStub(), HealthModel: NO_HEALTH_MODEL })) as {
     React: { createElement: (t: unknown, p: unknown) => unknown };
     NodeDetailBody: Component;
   };
@@ -200,7 +206,7 @@ test("the node drawer names each of its sections with a heading element", async 
 });
 
 test("the node drawer stacks the prose Description above its label's edge and keeps the file path on one row", async () => {
-  const mod = (await loadScreenModule(ARCH_SRC, { UI: uiStub({}), React: createReactStub() })) as {
+  const mod = (await loadScreenModule(ARCH_SRC, { UI: uiStub({}), React: createReactStub(), HealthModel: NO_HEALTH_MODEL })) as {
     React: { createElement: (t: unknown, p: unknown) => unknown };
     NodeDetailBody: Component;
   };
@@ -247,7 +253,7 @@ test("the node drawer titles its sections at the title step in sans and writes i
 });
 
 async function loadArch(overrides: Record<string, unknown> = {}): Promise<ArchModule> {
-  return (await loadScreenModule(ARCH_SRC, { UI: uiStub(overrides), React: createReactStub() })) as ArchModule;
+  return (await loadScreenModule(ARCH_SRC, { UI: uiStub(overrides), React: createReactStub(), HealthModel: NO_HEALTH_MODEL })) as ArchModule;
 }
 
 function getMapSlot(tree: ReturnType<typeof renderScreen>): { region: { props: Record<string, unknown> }; placeholder: { props: Record<string, unknown> } } {
@@ -308,7 +314,8 @@ test("a diagram with no source says so without naming the field", async () => {
   const diagState = { status: "ready", data: { diagrams: [] }, error: null, busy: false };
   const tree = renderScreen(mod.React.createElement(mod.DiagramBody, { diagState, activeDiagram: { id: "canonical", mermaid_source: "  " } }));
 
-  assert.deepEqual(findNodes(tree, (n) => n.props.atom === "EmptyState").map((n) => n.props.message), ["This diagram has no source."]);
+  assert.deepEqual(findNodes(tree, (n) => n.props.atom === "EmptyState").map((n) => [n.props.message, n.props.hint]),
+    [["This diagram has no source", "Its entry in the diagram source is empty."]]);
 });
 
 // §12.5: the six-key legend keeps its place under the h1 whatever the map read did
@@ -596,7 +603,7 @@ test("the node drawer reads None for every value its payloads leave out and date
   assert.doesNotMatch(text, /2026-11-23/, "a run list inside one window takes the Day form, not the full date");
 });
 
-test("a part's Open box action is the quiet ghost button, so a list of parts carries no column of bordered buttons", async () => {
+test("a part's open action is a quiet ghost icon button named for its box, so a list of parts carries no column of bordered buttons", async () => {
   const mod = await loadArch();
   const nodeIndex = new Map([["canonical.cron", { id: "canonical.cron", label: "Scheduled background jobs" }]]);
   const row = { id: "cron", name: "cron", tone: "crit", statusLabel: "Overdue", nodeIds: ["cron"], lastRunAt: null, nextRunAt: null, cadenceMinutes: null, cause: null };
@@ -606,6 +613,9 @@ test("a part's Open box action is the quiet ghost button, so a list of parts car
   const [action] = findNodes(tree, (n) => n.type === "button");
   assert.match(String(action.props.className), /\bbtn\b/);
   assert.match(String(action.props.className), /\bghost\b/, "the row action takes the quiet tier");
+  assert.match(String(action.props.className), /\bicon\b/, "the row action is the square icon target");
+  assert.deepEqual([action.props["aria-label"], action.props.title], ["Open Scheduled background jobs for cron", "Open Scheduled background jobs"]);
+  assert.equal(collectText(action).trim(), "", "the glyph alone, no visible word");
 });
 
 // A part's verdict word sits at the meta step, where warn/ok/info text falls below 4.5:1 — the tone rides the status atom's glyph.

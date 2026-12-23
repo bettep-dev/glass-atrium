@@ -7,6 +7,10 @@ Responsibilities:
 
     ALL proposals go to dry-run — zero auto-writes.  User decision only.
 
+    A model call that fails stores no verdict and is counted by error class in
+    the report (llm_errors, errors); one that cannot log in ends the calls of
+    that cycle.
+
 No third-party dependencies — stdlib only (difflib, re, json, pathlib,
 subprocess, hashlib, dataclasses).  Python 3.12+ idioms.
 """
@@ -21,9 +25,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
-from typing import Literal
 
 # -- Constants ---------------------------------------------------------------
 
@@ -45,6 +47,8 @@ if str(_HOOKS_DIR) not in sys.path:
     sys.path.insert(0, str(_HOOKS_DIR))
 from daemon_config import WORKER_MAX_BUDGET_USD, WORKER_MODEL  # noqa: E402
 import ga_paths  # noqa: E402 — hooks dir pinned by the insert above
+from claude_auth_failure import detect_auth_failure, starts_with_auth_failure  # noqa: E402
+from claude_call_sandbox import SANDBOX_ARGV, build_child_env, sandbox_cwd  # noqa: E402
 
 # Cost guard: max 5 Haiku calls per cycle.
 MAX_LLM_CALLS = 5
@@ -57,6 +61,19 @@ NOTE_EXCERPT_CHARS = 4000          # chars fed to Haiku per note
 
 # Similarity threshold for LLM skip (already same cluster, heuristic enough).
 NEAR_IDENTICAL_THRESHOLD = 0.90
+
+# A failed model call's verdict is 'error:<class>[:<detail>]'; the class is what the report counts.
+_ERROR_VERDICT_PREFIX = "error:"
+# The call could not log in. Every later call of the cycle would fail the same way.
+AUTH_ERROR_VERDICT = "error:auth"
+# The headless login token (scripts/lib/claude-auth-env.sh). The stage runner starts this module
+# with it in the environment; the call sandbox passes it on to the claude call.
+CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def _get_error_class(verdict: str) -> str:
+    """'error:haiku-exit-1' → 'haiku-exit-1'; a trailing detail (a binary path) is dropped."""
+    return verdict[len(_ERROR_VERDICT_PREFIX):].split(":", 1)[0]
 
 # -- Data models -------------------------------------------------------------
 
@@ -90,9 +107,14 @@ class DedupResult:
     llm_calls_used: int
     proposals: list[DedupProposal] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
-    # Pairs still awaiting LLM verification after this cycle's budget
-    # (monotonically drains across cycles via verified-hash persistence).
+    # Pairs still without a model verdict after this cycle: past the call
+    # budget, their call failed, or not tried after a call could not log in
+    # (drains across cycles via verified-hash persistence).
     not_verified: int = 0
+    # Failed model calls of this cycle, error class → count.
+    llm_errors: dict[str, int] = field(default_factory=dict)
+    # Whether the headless login token was in this stage's environment.
+    has_headless_token: bool = False
 
 
 # -- Note scanning -----------------------------------------------------------
@@ -131,7 +153,7 @@ def _parse_frontmatter_tags(text: str) -> list[str]:
     block_m = re.search(r"^tags:\s*\n((?:\s+-\s*.+\n?)*)", fm_block, re.MULTILINE)
     if block_m:
         lines = block_m.group(1).strip().splitlines()
-        return [re.sub(r"^\s*-\s*", "", l).strip() for l in lines if l.strip()]
+        return [re.sub(r"^\s*-\s*", "", line).strip() for line in lines if line.strip()]
     return []
 
 
@@ -413,26 +435,33 @@ def _call_haiku_dedup(
     )
 
     try:
-        completed = subprocess.run(  # noqa: S603
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", WORKER_MAX_BUDGET_USD,
-                "--model", WORKER_MODEL,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=HAIKU_TIMEOUT_SEC,
-            check=False,
-            env={**os.environ, "OTEL_METRICS_EXPORTER": "none"},
-        )
+        # Text-only verdict on wiki note bodies: tool-less sandbox (claude_call_sandbox).
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # noqa: S603
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", WORKER_MAX_BUDGET_USD,
+                    "--model", WORKER_MODEL,
+                    *SANDBOX_ARGV,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=HAIKU_TIMEOUT_SEC,
+                check=False,
+                env={**build_child_env(), "OTEL_METRICS_EXPORTER": "none"},
+                cwd=call_cwd,
+            )
     except subprocess.TimeoutExpired:
         return "error:haiku-timeout", "dedup verifier call timed out", "either"
     except FileNotFoundError:
         return f"error:claude-cli-missing:{claude_bin}", "claude CLI not found", "either"
 
     if completed.returncode != 0:
+        # Login failure first: its text can repeat the refused credential, so none of it is kept.
+        if detect_auth_failure(completed.stderr, completed.stdout):
+            return AUTH_ERROR_VERDICT, "the model call could not log in", "either"
         tail = (completed.stderr or completed.stdout or "")[:200]
         return f"error:haiku-exit-{completed.returncode}", tail, "either"
 
@@ -440,6 +469,9 @@ def _call_haiku_dedup(
     verdict_m = re.search(r"^VERDICT:\s*(duplicate|not-duplicate)\b", text, re.MULTILINE | re.IGNORECASE)
     rationale_m = re.search(r"^RATIONALE:\s*(.+)$", text, re.MULTILINE)
     target_m = re.search(r"^MERGE_TARGET:\s*(\S+)", text, re.MULTILINE)
+
+    if not verdict_m and starts_with_auth_failure(text):
+        return AUTH_ERROR_VERDICT, "the model call could not log in", "either"
 
     verdict = verdict_m.group(1).lower() if verdict_m else "error:no-verdict"
     rationale = rationale_m.group(1).strip() if rationale_m else text[:200]
@@ -468,6 +500,11 @@ def run_dedup(
     are skipped (no re-spend), so the fixed per-cycle budget reaches the
     otherwise-starved sub-0.90 tail and the backlog drains monotonically.
     Pass ``verified_hashes_path=None`` to disable persistence (test isolation).
+
+    A failed call stores no verdict: its pair stays unverified and is tried again in a later
+    cycle, and the failure is counted by error class. A call that cannot log in also ends the
+    calls of this cycle — every later one would fail the same way, so none is spent on it.
+    Other error classes are handled call by call.
     """
     # Honor explicit notes_dir end-to-end; otherwise derive from wiki_root.
     effective_notes_dir = notes_dir if notes_dir is not None else (wiki_root / "notes")
@@ -477,6 +514,7 @@ def run_dedup(
         scanned_notes=len(notes),
         candidate_clusters=0,
         llm_calls_used=0,
+        has_headless_token=bool(os.environ.get(CLAUDE_OAUTH_TOKEN_ENV)),
     )
 
     if len(notes) < 2:
@@ -495,7 +533,10 @@ def run_dedup(
 
     llm_calls = 0
     seen_cluster_hashes: set[str] = set()
-    not_verified = 0
+    # Pairs without a verdict, by reason: past the call budget, not tried after a login failure.
+    over_budget = 0
+    not_tried = 0
+    is_login_refused = False
 
     for note_a, note_b, score in pairs:
         ch = _cluster_hash(note_a.slug, note_b.slug)
@@ -519,9 +560,13 @@ def run_dedup(
             if ch in prior_verified:
                 continue
 
+            if is_login_refused:
+                not_tried += 1
+                continue
+
             if llm_calls >= max_llm_calls:
                 # Cost guard: count remaining unverified pairs (drains next cycle).
-                not_verified += 1
+                over_budget += 1
                 continue
 
             try:
@@ -540,6 +585,10 @@ def run_dedup(
             # Record real LLM verdicts (not skipped/error) for cross-cycle skip.
             if verdict in ("duplicate", "not-duplicate"):
                 newly_verified.add(ch)
+            elif verdict.startswith(_ERROR_VERDICT_PREFIX):
+                error_class = _get_error_class(verdict)
+                result.llm_errors[error_class] = result.llm_errors.get(error_class, 0) + 1
+                is_login_refused = verdict == AUTH_ERROR_VERDICT
 
         # Only emit proposal when LLM-confirmed or heuristic near-identical.
         emit_heuristic = score >= NEAR_IDENTICAL_THRESHOLD and not version_only
@@ -566,12 +615,30 @@ def run_dedup(
             ))
 
     result.llm_calls_used = llm_calls
-    result.not_verified = not_verified
-    if not_verified:
+    result.not_verified = over_budget + not_tried + sum(result.llm_errors.values())
+    if over_budget:
         result.errors.append(
             f"cost-guard: LLM call limit {max_llm_calls} reached; "
-            f"{not_verified} pairs not LLM-verified (drain next cycle)"
+            f"{over_budget} pairs not LLM-verified (drain next cycle)"
         )
+    for error_class in sorted(result.llm_errors):
+        result.errors.append(
+            f"llm-call-failed: {error_class} x{result.llm_errors[error_class]} (no verdict stored)"
+        )
+    if is_login_refused:
+        held = (
+            "a headless token was held"
+            if result.has_headless_token
+            else "no headless token was held, stored login only"
+        )
+        result.errors.append(
+            f"login-failed: the model call could not log in ({held}); "
+            f"calls stopped for this cycle, {not_tried} more pairs not tried"
+        )
+    if result.llm_errors:
+        # The report's error list, on the stage log as well.
+        for line in result.errors:
+            sys.stderr.write(f"[wiki-dedup] {line}\n")
 
     # Persist this cycle's new verifications (best-effort; merge with prior).
     if verified_hashes_path is not None and not skip_llm and newly_verified:
@@ -589,6 +656,8 @@ def dedup_result_to_dict(result: DedupResult) -> dict:
         "candidate_clusters": result.candidate_clusters,
         "llm_calls_used": result.llm_calls_used,
         "not_verified": result.not_verified,
+        "llm_errors": result.llm_errors,
+        "has_headless_token": result.has_headless_token,
         # Stage-scoped budget ceiling so the per-cycle report surfaces the
         # dedup --max-budget-usd. Always the daemon_config SoT value (field
         # had no per-result variability).

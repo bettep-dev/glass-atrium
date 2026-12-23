@@ -60,12 +60,12 @@ Each copy is in `agents/glass-atrium-design-designer.md`:
 ## Readers, coupled tests, and operational constraints
 
 - **No test quotes the rule file's text**: a bare `scope-design` grep over `test/`, `hooks/test/`, `scripts/test/`, `monitor/test/` and `autoagent/test/` returns no hit; `hooks/test/inject-scope-chunker.bats` → T-CAP-1 reads it through the registry and asserts only the per-part cap.
-- **Whole-text readers** quote no literal, so a wording edit breaks neither: `hooks/lib/inject_chunk.py` and `autoagent/daemon_cycle.py` → `_read_sections` (the C3 excerpt).
+- **Whole-text readers** quote no literal, so a wording edit breaks neither: `hooks/lib/inject_chunk.py` and `autoagent/daemon_cycle_parts/pre_verify_prompt.py` → `_read_sections` (the C3 excerpt).
 - **Path-only consumers** break on a rename or a move out of `scoped/`:
   - `agent-registry.json` (`rules.scope`);
-  - `autoagent/daemon_cycle.py` → `_AGENT_SCOPE_MAP`;
+  - `autoagent/daemon_cycle_parts/verify_files.py` → `_AGENT_SCOPE_MAP`;
   - `scripts/agent_lifecycle/registry_ops.py` → `SCOPE_RULE_FILES`;
   - `rules/glass-atrium/core-compliance-matrix.md` (read by `hooks/validate-compliance-matrix.sh`);
   - `manifest.json`.
-- **Never diet the file to zero bytes**: `autoagent/daemon_cycle.py` → `SCOPE_EMPTY_SIGNAL` (`SCOPE-FILE-EMPTY`) directs a `C3: FAIL` verdict on an empty scope file.
+- **Never diet the file to zero bytes**: `autoagent/daemon_cycle_parts/pre_verify_text.py` → `SCOPE_EMPTY_SIGNAL` (`SCOPE-FILE-EMPTY`) directs a `C3: FAIL` verdict on an empty scope file.
 - **Manifest**: `manifest.json` carries a sha256 row for this note and for the rule file, so an edit to either needs a manifest regeneration — a whole-tree barrier step.

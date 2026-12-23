@@ -1,7 +1,7 @@
-// Shared ELK-proof probes for the mermaid layout work (plan D5-2 §7 공용 판정 도구).
+// Shared ELK-proof probes for the mermaid layout work (shared judging tools of the layout plan).
 // Three tools, each closing one hole the others leave open: a dagre control (a layout
 // claim is empty without one), an orthogonality verdict over a flat coordinate
-// sequence plus its positive counterpart that counts the control's diagonals (ADR-3),
+// sequence plus its positive counterpart that counts the control's diagonals (the axis rule),
 // and a console watch whose zero-count only means something while the page carries
 // logLevel <= 3.
 
@@ -15,18 +15,18 @@ export interface Point {
 }
 
 export interface RenderProbe {
-	// 라벨 → 노드 변환 원점. DOM id 는 렌더마다 카운터가 붙어 대조군과 키가 어긋남.
+	// Label → node translation origin. DOM ids get a counter per render, so keys wouldn't match the control.
 	nodes: Record<string, Point>;
 	links: string[];
 }
 
-// 원문: `Layout algorithm <x> is not registered. Using <y> as fallback.`
+// Original text: `Layout algorithm <x> is not registered. Using <y> as fallback.`
 const FALLBACK_MARKERS = ["Layout algorithm", "not registered"] as const;
 
-// mermaid 기본 logLevel 5(fatal) 에서는 log.warn 이 no-op 으로 재바인딩돼 경고가 나오지 않음.
+// At mermaid's default logLevel 5 (fatal), log.warn is rebound to a no-op and the warning doesn't appear.
 const WARN_LOG_LEVEL = 3;
 
-// ADR-3 축 정렬 허용 오차.
+// ADR-3 axis-alignment tolerance.
 const AXIS_TOLERANCE = 0.5;
 
 export interface FallbackWatch {
@@ -34,7 +34,7 @@ export interface FallbackWatch {
 	clear(): void;
 }
 
-/** 도구 3 — 렌더 중 폴백 경고만 골라 모음. 다른 warn(설정 deprecation 등)은 문자열 불일치로 버림. */
+/** Tool 3 — collects only fallback warnings during rendering. Other warns (config deprecation etc.) are dropped by string mismatch. */
 export function createFallbackWatch(page: Page): FallbackWatch {
 	const messages: string[] = [];
 	page.on("console", (message) => {
@@ -49,7 +49,7 @@ export function createFallbackWatch(page: Page): FallbackWatch {
 	};
 }
 
-/** 도구 3 의 전제 — 이걸 통과하지 못하면 "경고 0건" 은 공허함. */
+/** Tool 3's premise — if this doesn't pass, "0 warnings" is vacuous. */
 export async function assertFallbackWarningVisible(page: Page): Promise<void> {
 	const level = await page.evaluate(() => {
 		const w = window as never as {
@@ -63,7 +63,7 @@ export async function assertFallbackWarningVisible(page: Page): Promise<void> {
 	);
 }
 
-/** 루트 선택자 아래의 노드 원점 + 엣지 path 를 걷어옴. 라벨이 좌표 키이므로 유일성까지 확인한다. */
+/** Gathers node origins + edge paths under the root selector. Labels are the coordinate keys, so uniqueness is checked too. */
 export async function getProbe(page: Page, root: string, context: string): Promise<RenderProbe> {
 	const probe = await page.evaluate((selector: string) => {
 		const host = document.querySelector(selector);
@@ -92,7 +92,7 @@ export async function getProbe(page: Page, root: string, context: string): Promi
 	return { nodes: probe.nodes, links: probe.links };
 }
 
-/** 소스를 페이지에서 렌더해 전용 호스트에 붙인 뒤 그 호스트를 잼. */
+/** Renders the source in the page, attaches it to a dedicated host, then measures that host. */
 export async function getRenderProbe(page: Page, id: string, source: string): Promise<RenderProbe> {
 	const hostId = `probe-host-${id}`;
 	await page.evaluate(
@@ -111,7 +111,7 @@ export async function getRenderProbe(page: Page, id: string, source: string): Pr
 	return await getProbe(page, `#${hostId}`, id);
 }
 
-/** 도구 1 — 대조군. 좌표가 같으면 ELK 요청이 조용히 dagre 로 떨어진 것과 구별되지 않음. */
+/** Tool 1 — the control. If coordinates were equal, it would be indistinguishable from an ELK request quietly falling back to dagre. */
 export function assertLayoutsDiffer(elk: RenderProbe, dagre: RenderProbe): void {
 	assert.deepStrictEqual(
 		Object.keys(elk.nodes).sort(),
@@ -125,11 +125,11 @@ export function assertLayoutsDiffer(elk: RenderProbe, dagre: RenderProbe): void 
 	);
 }
 
-/** 명령별 피연산자 개수 — 판정이 정의된 명령의 유일한 목록이기도 하다. */
+/** Operand count per command — also the only list of commands the verdict is defined for. */
 const FLAT_COMMANDS: Record<string, number> = { M: 2, L: 2, Q: 4 };
 const CURVE_COMMANDS: Record<string, number> = { M: 2, L: 2, Q: 4, C: 6, S: 4 };
 
-/** path `d` → 좌표쌍 열. 허용 목록 밖의 명령은 조용히 통과시키지 않고 throw. */
+/** path `d` → sequence of coordinate pairs. Commands outside the allow list throw rather than passing silently. */
 function readPathPoints(d: string, allowed: Record<string, number>): Point[] {
 	const points: Point[] = [];
 	for (const group of d.match(/[A-Za-z][^A-Za-z]*/g) ?? []) {
@@ -152,24 +152,24 @@ function readPathPoints(d: string, allowed: Record<string, number>): Point[] {
 }
 
 /**
- * path `d` 를 평탄 좌표열로 (ADR-3).
- * Q 는 제어점(=모서리 꼭짓점)과 끝점(=다음 직선 시작점)을 순서대로 둘 다 싣는다.
- * M/L/Q 밖의 명령은 판정이 정의되지 않으므로 조용히 통과시키지 않고 throw.
+ * path `d` to a flat coordinate sequence (ADR-3).
+ * Q carries both the control point (=corner vertex) and the end point (=start of the next line) in order.
+ * The verdict is undefined for commands outside M/L/Q, so they throw rather than pass silently.
  */
 export function getFlatPoints(d: string): Point[] {
 	return readPathPoints(d, FLAT_COMMANDS);
 }
 
 /**
- * 곡선 제어점까지 실은 좌표열 — dagre 가 그리는 C/S 를 같은 축 규칙 위에 올리는 확장.
- * C 는 (제어점1, 제어점2, 끝점), S 는 (제어점2, 끝점) 순 — 제어점이 축을 벗어나면 인접 쌍이 대각으로 잡힌다.
- * M/L/Q/C/S 밖의 명령은 여기서도 throw: "못 읽었다" 를 "대각이다" 로 세지 않기 위함이다.
+ * Coordinate sequence including curve control points — an extension putting dagre's C/S on the same axis rule.
+ * C is (control1, control2, end), S is (control2, end) — if a control point leaves the axis, the adjacent pair reads as diagonal.
+ * Commands outside M/L/Q/C/S throw here too: so that "couldn't read" isn't counted as "diagonal".
  */
 export function getControlPolygon(d: string): Point[] {
 	return readPathPoints(d, CURVE_COMMANDS);
 }
 
-/** 축 정렬을 어긴 인접 쌍의 시작 인덱스. 첫/끝 세그먼트는 마커 오프셋 때문에 예외(ADR-3). */
+/** Start indices of adjacent pairs violating axis alignment. The first/last segments are exceptions due to marker offsets (ADR-3). */
 export function findNonOrthogonalPairs(points: Point[]): number[] {
 	const offending: number[] = [];
 	for (let i = 0; i + 1 < points.length; i += 1) {
@@ -181,7 +181,7 @@ export function findNonOrthogonalPairs(points: Point[]): number[] {
 	return offending;
 }
 
-/** 위반 쌍 → 읽을 수 있는 한 줄. 아래 두 판정이 같은 형식으로 보고하도록 한 자리에 둠. */
+/** Violating pairs → one readable line. Kept in one place so the two verdicts below report in the same format. */
 function describeNonOrthogonalPairs(points: Point[], index: number): string[] {
 	return findNonOrthogonalPairs(points).map(
 		(pair) =>
@@ -189,7 +189,7 @@ function describeNonOrthogonalPairs(points: Point[], index: number): string[] {
 	);
 }
 
-/** 도구 2 — 엣지 전수 직교성 판정. M/L/Q 밖의 명령은 통과가 아니라 throw 로 드러난다. */
+/** Tool 2 — orthogonality verdict over all edges. Commands outside M/L/Q surface as a throw, not a pass. */
 export function assertOrthogonalLinks(links: string[], context: string): void {
 	assert.ok(
 		links.length > 0,
@@ -202,9 +202,9 @@ export function assertOrthogonalLinks(links: string[], context: string): void {
 }
 
 /**
- * 도구 2b — 같은 축 규칙의 양성 형태. 대각 세그먼트를 세어 돌려준다(곡선 제어점 포함).
- * 대조군은 "판정을 통과하지 못했다" 가 아니라 "대각을 가졌다" 로 세워야 한다.
- * 파싱 실패를 통과 실패로 세면 대각이 하나도 없는 렌더도 대조군 노릇을 하게 된다.
+ * Tool 2b — the positive form of the same axis rule. Counts and returns diagonal segments (curve control points included).
+ * The control must be established as "has diagonals", not "failed the verdict".
+ * Counting a parse failure as a verdict failure would let a render with no diagonals at all serve as the control.
  */
 export function findDiagonalSegments(links: string[], context: string): string[] {
 	assert.ok(

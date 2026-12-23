@@ -146,7 +146,7 @@ run_doctor() {
         bound_seen="${bound_seen} ${pre_hook} "
       fi
     done
-    local binding event hook matcher hook_path
+    local binding event hook matcher hook_path via
     for binding in "${EXPECTED_HOOK_BINDINGS[@]}"; do
       IFS=$'\t' read -r event hook matcher <<<"${binding}"
       # matcher-scoped check so the same hook bound under two matchers (e.g. validate-secret-scan.sh
@@ -154,7 +154,10 @@ run_doctor() {
       # is_hook_bound is a stdout verdict (exits 0) → SC2311 masking intentional (no file-scope set -e).
       # shellcheck disable=SC2310,SC2311,SC2312
       if [[ "$(is_hook_bound "${event}" "${hook}" "${matcher}")" == "yes" ]]; then
-        log "  ok   : hook bound — ${event} -> ${hook} (matcher=${matcher:-<none>})"
+        via=""
+        # shellcheck disable=SC2310,SC2311,SC2312
+        [[ "$(is_event_dispatched "${event}")" != "yes" ]] || via=" — run by $(get_hook_dispatcher "${event}")"
+        log "  ok   : hook bound — ${event} -> ${hook} (matcher=${matcher:-<none>})${via}"
         # mode is a per-FILE property (the binding is per-tuple), so a hook wired under two matchers
         # reports ONE executability line — the seen-list is a bash-3.2-safe substring set (no assoc arrays).
         hook_path="${GA_ROOT}/hooks/${hook}"
@@ -171,6 +174,8 @@ run_doctor() {
         unbound=$((unbound + 1))
       fi
     done
+    # shellcheck disable=SC2311  # stdout = the count of bound-yet-inert dispatchers
+    nonexec=$((nonexec + $(_doctor_report_hook_dispatchers)))
   fi
   # two CLASS-SCOPED aggregates so a mixed run (a facet miss AND a genuinely unbound hook) reports
   # both truthfully — one flattened line would either mislabel the facet or suppress the remedy the
@@ -283,7 +288,8 @@ run_doctor() {
   #    (mirrors §9b): a source-dev tree keeps the git-backed --check; a consumer install falls back to
   #    a git-INDEPENDENT hash reconciliation (sha256 each manifest.hashes entry vs its on-disk file),
   #    which catches real content drift + a listed-but-missing file without needing git. Still a
-  #    WARNING either way (doctor PASSes on §1-7); a skip (missing tool/generator) stays loud.
+  #    WARNING either way (doctor PASSes on §1-7); a skip (missing tool/generator) stays loud. The one
+  #    FAIL is --check's damaged retired record (generate-manifest.sh EXIT_RETIRED_DAMAGED).
   #    A merge-claimed row whose whole-file hash moved is compared on its vendor-owned part only, so
   #    designed local evolution — daemon-learned EDITABLE-region bullets, an operator `model:` pin, a
   #    roster file's live rows — stays clean while an identity-key or vendor-text edit reads as drift.
@@ -292,13 +298,25 @@ run_doctor() {
   local drift=0
   if [[ -e "${GA_ROOT}/.git" ]]; then
     if [[ -x "${GENERATE_MANIFEST}" ]]; then
-      if bash "${GENERATE_MANIFEST}" --check >/dev/null 2>&1; then
-        log "  ok   : manifest matches generated set (generate-manifest --check)"
-      else
-        log "  warn : manifest DRIFT — source-vs-manifest divergence (run scripts/generate-manifest.sh to regenerate)"
-        log "         detail: bash scripts/generate-manifest.sh --check"
-        drift=1
-      fi
+      local manifest_rc=0
+      bash "${GENERATE_MANIFEST}" --check >/dev/null 2>&1 || manifest_rc=$?
+      case "${manifest_rc}" in
+        0) log "  ok   : manifest matches generated set (generate-manifest --check)" ;;
+        1)
+          log "  warn : manifest DRIFT — source-vs-manifest divergence (run scripts/generate-manifest.sh to regenerate)"
+          drift=1
+          ;;
+        9)
+          log "  FAIL : manifest retired record DAMAGED — a regeneration does not restore it; take the retired map from the last good manifest (scripts/generate-manifest.sh --carry-forward FILE brings back dropped keys)"
+          fail=1
+          integrity_unread=1
+          ;;
+        *)
+          log "  warn : manifest drift gate skipped (generate-manifest --check could not answer, exit ${manifest_rc})"
+          integrity_unread=1
+          ;;
+      esac
+      [[ "${manifest_rc}" -eq 0 ]] || log "         detail: bash scripts/generate-manifest.sh --check"
     else
       log "  warn : manifest drift gate skipped (generator not executable: ${GENERATE_MANIFEST})"
       integrity_unread=1
@@ -525,7 +543,7 @@ run_doctor() {
   # itself reads (GA_CHUNK_REGISTRY overrides it there too); without jq only readability is checked.
   local slot_python_ok=0 slot_registry_ok=0
   local slot_registry="${GA_CHUNK_REGISTRY:-${GA_ROOT}/agent-registry.json}"
-  python3 -c 'import sys' >/dev/null 2>&1 && slot_python_ok=1
+  python3 -I -c 'import sys' >/dev/null 2>&1 && slot_python_ok=1
   if [[ -r "${slot_registry}" ]]; then
     if ! command -v jq >/dev/null 2>&1 \
       || jq -e '.agents | type == "object"' "${slot_registry}" >/dev/null 2>&1; then
@@ -557,6 +575,29 @@ run_doctor() {
     else
       log "  ok   : injector slot count agrees — ${slot_declared} part-slot binding row(s), chunker slots=${slot_constant}"
     fi
+
+    # Delivery mode. Both modes are named with where the mode was set, because the audit totals
+    # read below describe an index plus core sections in one and the printed corpus in the other,
+    # and `source=default` against a config.toml path is how a reader tells an install that never
+    # set the key from one that carries an explicit value. A setting that is not a mode is a warn:
+    # the core delivers inline then and records it on its own sink only, at the next spawn.
+    local slot_mode=""
+    # GA-ABSORB[handled@the case below]: stderr only — an empty line matches neither arm and the audit above already proved the core runs
+    slot_mode="$(GA_CHUNK_RULES_ROOT="${GA_ROOT}" python3 "${chunk_core}" --print-mode 2>/dev/null)" || slot_mode=""
+    case "${slot_mode}" in
+      *" setting=invalid "*)
+        log "  warn : scope-rule delivery mode is set to a value that is neither inline nor reference (${slot_mode#* setting=invalid }) — every spawn receives the inline delivery"
+        log "         fix: set [hooks] scope_rules = \"inline\" or \"reference\" in config.toml"
+        inject_slot_warns=$((inject_slot_warns + 1))
+        ;;
+      "mode=reference "*)
+        log "  ok   : scope rules are delivered by reference (${slot_mode#* setting=valid }) — the totals audited here are the index and core sections a spawn receives"
+        ;;
+      "mode=inline "*)
+        log "  ok   : scope rules are printed in full (${slot_mode#* setting=valid }) — an explicit setting; with no [hooks] scope_rules key a spawn receives the index and core sections instead"
+        ;;
+      *) ;;
+    esac
 
     # Whole-spawn capacity, two reads of the SAME audit and two different questions.
     #
@@ -824,7 +865,7 @@ run_doctor() {
             abort_cause="the apply-record table core.autoagent_apply_records could not be confirmed, so nothing was applied; run the pending monitor migration ('glass-atrium db-setup'), then let the next cycle apply"
             ;;
           *'"reason":"apply_record_failed"'*)
-            abort_cause="a patch landed and its row is applied, but its database record was not written — the JSONL applied row holds the record, so nothing re-applies; the cause is only on the daemon's 'apply record NOT written cause=' stderr line (patch_source backlog: /tmp/autoagent-daemon-loop.log · single: the monitor log for an Approve), fix it, then let the next cycle drain the rest"
+            abort_cause="a patch landed and its row is applied, but its database record was not written — the JSONL applied row holds the record, so nothing re-applies; the cause is only on the daemon's 'apply record NOT written cause=' stderr line (patch_source backlog: ~/.glass-atrium/logs/autoagent-daemon-loop.log · single: the monitor log for an Approve), fix it, then let the next cycle drain the rest"
             ;;
           *)
             abort_cause="the daemon has not reached its apply loop since; fix the named cause, then let the next cycle re-open the gate"
@@ -950,7 +991,8 @@ run_doctor() {
   # answering and this route is not there — which is a partial deploy, exactly the state a doctor
   # exists to name rather than to disguise as a monitor being down. The status rides on its own
   # trailing line so a body that fails to parse cannot swallow it.
-  elif ! liveness_raw="$(curl -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
+  # -q first and --noproxy '*': the route is on this machine — no curl config file, no proxy in between.
+  elif ! liveness_raw="$(curl -q --noproxy '*' -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
     "http://127.0.0.1:${liveness_port}/api/outcomes/channel-liveness" 2>/dev/null)"; then # GA-ABSORB[handled@this elif's monitor-not-answering note]: stderr only — the rc routes to that row
     log "  note : monitor not answering on :${liveness_port} — recording-channel liveness not read (advisory)"
   elif
@@ -1301,6 +1343,29 @@ run_doctor() {
     fi
   fi
 
+  # 21b. PostgreSQL exposure. GA's apps log in only over the Unix socket as the OS user, so a trust
+  #      rule another local user can reach (TCP while listening, or a socket others may open) hands any
+  #      local process the database for nothing. WARN with the remedy; the probe is lib/ga-deps.sh's
+  #      (sourced by the launcher), so a doctor run without it skips the check with a note.
+  local pg_exposure=0 pg_exposure_verdict=""
+  if [[ -n "${GA_SKIP_DB_SETUP:-}" ]]; then
+    :
+  elif ! declare -F ga_detect_pg_exposure >/dev/null 2>&1; then
+    log "  note : PostgreSQL exposure check skipped — run it through 'glass-atrium doctor'"
+  else
+    pg_exposure_verdict="$(ga_detect_pg_exposure)"
+    case "${pg_exposure_verdict}" in
+      ok) log "  ok   : PostgreSQL admits no password-less login from other local users" ;;
+      down) log "  note : PostgreSQL exposure unread — no server on ${PG_SOCKET}" ;;
+      unknown) log "  note : PostgreSQL exposure unread — pg_hba rules not readable by this role" ;;
+      exposed:*)
+        pg_exposure=1
+        log "  warn : PostgreSQL lets other local users log in without a password (${pg_exposure_verdict#exposed:}) — run 'glass-atrium pg-harden'"
+        ;;
+      *) log "  note : PostgreSQL exposure unread (${pg_exposure_verdict})" ;;
+    esac
+  fi
+
   # 22. config.toml key drift vs the shipped template. Registration kind B (report-only): its log
   #     lines only — no counter, no term in the warning total, exit code unchanged. render_config
   #     returns early once no unexpanded ${HOME} token remains, so a key added to or removed from
@@ -1358,9 +1423,10 @@ run_doctor() {
   tools_mirror_tool="${tools_mirror_dir}/sync-registry-tools.sh"
   if [[ -z "${tools_mirror_dir}" || ! -f "${tools_mirror_tool}" ]]; then
     log "  note : registry tools mirror not compared — no sync tool beside this install's lib dir"
-  # ONE probe for BOTH legs: an absent python3 and a python3 without PyYAML are the same condition
-  # for this reader — the tool cannot run — and the tool invokes a bare `python3` itself.
-  elif ! python3 -c 'import yaml' >/dev/null 2>&1; then
+  # ONE probe for BOTH legs: an absent interpreter and one without PyYAML are the same condition
+  # for this reader — the tool cannot run — and the tool starts under the same resolved interpreter
+  # (ga_python_bin: the pinned environment when the install has one, else python3).
+  elif ! ga_python_run_from_root "$(ga_python_bin)" -c 'import yaml' >/dev/null 2>&1; then
     log "  note : registry tools mirror not compared — python3 with PyYAML unavailable (the mirror reader needs both)"
   # The rc IS the verdict: 0 clean, 3 drift, anything else the tool declining to answer. Captured
   # through an `if` so the drift exit code cannot abort run_doctor under the caller's set -e.
@@ -1401,9 +1467,9 @@ run_doctor() {
   #
   #     The resolver declines a configured [paths].backup_dir it cannot safely adopt and says so
   #     ONCE, on stderr, in whichever process resolved it. The nightly launchd job is that process,
-  #     and its stderr goes to /tmp/pg-backup.log (scripts/render-launchd-plists.sh sets both
-  #     StandardOutPath and StandardErrorPath there) — a file nobody opens unless something has
-  #     already gone wrong, and one /tmp clears on reboot. So the WARN is written but unread, and
+  #     and its stderr goes to ~/.glass-atrium/logs/pg-backup.log (scripts/render-launchd-plists.sh
+  #     sets both StandardOutPath and StandardErrorPath there) — a file nobody opens unless something
+  #     has already gone wrong. So the WARN is written but unread, and
   #     between runs of the reconciler a declined value is effectively invisible. These rows are
   #     the standing surface for that.
   #
@@ -1576,6 +1642,16 @@ run_doctor() {
   # shellcheck disable=SC2311  # stdout-only count; every branch inside prints one
   canary_ledger_warns="$(_doctor_report_canary_ledger)"
   canary_warns=$((canary_warns + canary_ledger_warns))
+  #     A/A leg: the state the newest cycle report records, read from the file — no ledger read.
+  local aa_state_warns=0
+  # shellcheck disable=SC2311  # stdout-only count; every branch inside prints one
+  aa_state_warns="$(_doctor_report_aa_state "${apply_reports_dir}")"
+  canary_warns=$((canary_warns + aa_state_warns))
+  #     Keyed-pattern leg: the cycle reports in a row that processed no keyed pattern — files only.
+  local keyed_cycle_warns=0
+  # shellcheck disable=SC2311  # stdout-only count; every branch inside prints one
+  keyed_cycle_warns="$(_doctor_report_keyed_cycles "${apply_reports_dir}")"
+  canary_warns=$((canary_warns + keyed_cycle_warns))
 
   # 29. missed nightly cycle — a UTC report date absent from the daemon-reports lookback.
   #     Registration kind A on an OPEN gap only (no report since → the cycle is still not running):
@@ -1649,6 +1725,20 @@ run_doctor() {
   #     that would shadow the name. Reads one mcpServers key of the target home's file; never writes.
   _doctor_report_queue_mcp
 
+  # 33. python packages — the interpreter the psycopg / PyYAML starts run under (ga_python_bin) and
+  #     the versions it holds, against the pins of lib/ga-deps.sh GA_PYTHON_IMPORTS. Registration
+  #     kind A, never FAIL: an environment that does not hold the pins, or has no interpreter that
+  #     runs, is a counted warning. An install running from the user site, and one with a package
+  #     missing, are notes (the install step owns both). Read-only.
+  local python_env=0
+  # shellcheck disable=SC2311
+  python_env="$(_doctor_report_python_env)"
+
+  # 34. this directory's own Claude Code settings — registration kind B (report-only): its log line
+  #     only. The session-start hook prints the same findings, but a project file can switch that
+  #     hook off, or change the shell it runs under, before it prints; this read needs no session.
+  _doctor_report_project_settings
+
   if [[ "${fail}" -eq 0 ]]; then
     # Warning-summary registration contract — a new doctor row declares ONE kind.
     # A (counted warning, user-actionable): counter + this total + the PASS breakdown below, all
@@ -1656,7 +1746,7 @@ run_doctor() {
     # B (report-only): its log line ONLY — no counter, no total, no breakdown term, exit code
     #   unchanged. C (wording): the existing row's log line only.
     # Parity of the two expressions below is machine-checked by test/doctor-summary-contract.bats.
-    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns))
+    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure + python_env))
     if [[ "${warns}" -eq 0 ]]; then
       log "== doctor: PASS =="
     else
@@ -1664,7 +1754,7 @@ run_doctor() {
       # term happened to be last, so every downstream glob written against that term broke the next
       # time a category was appended (adding channel-silent did exactly that to
       # doctor-launchd-deploy-drift.bats). Leading, every term is `<n> <name>` and none is special.
-      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access — see above) =="
+      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure + ${python_env} python-env — see above) =="
     fi
     return 0
   fi
@@ -1793,6 +1883,180 @@ _log_canary_ledger_verdict() {
   printf '%s' "${total}"
 }
 
+# §28 A/A leg ($1 = the daemon-reports dir): one row on the A/A's state as the newest cycle report
+# records it (`aa_state`, written after a writing cycle's A/A stage by the daemon's
+# daemon_cycle_parts/aa_progress.py); stdout = the warning count it adds (0 on every unread branch).
+_doctor_report_aa_state() {
+  local dir="$1" dates day answer=""
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  day="${dates##*$'\n'}"
+  # shellcheck disable=SC2310,SC2311  # the capture's rc IS the readable verdict
+  if [[ -z "${day}" ]]; then
+    log "  note : A/A state unread — no autoagent cycle report yet (${dir})"
+  elif ! command -v jq >/dev/null 2>&1; then
+    log "  note : A/A state unread — jq absent"
+  elif ! answer="$(_get_aa_state_fields "${dir}/autoagent-${day}.json")" || [[ -z "${answer}" ]]; then
+    # jq answers an empty file with no line and rc 0 → the same unread row as a parse failure
+    log "  note : A/A state unread — the cycle report of ${day} is not readable as a JSON object"
+  elif [[ "${answer}" == "absent" ]]; then
+    log "  note : A/A state unread — the cycle report of ${day} carries none (a no-write run, or a cycle from before the report had it)"
+  else
+    _log_aa_state_row "${answer}" "${day}"
+    return 0
+  fi
+  printf '0'
+}
+
+# The dates of the cycle reports in dir $1, oldest first, one per line; none → no output. Exact
+# `autoagent-YYYY-MM-DD.json` names only — the dir also holds autoagent-applied-*.jsonl and
+# wiki-*.json.
+_get_cycle_report_dates() {
+  local path day
+  for path in "$1"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
+    [[ -f "${path}" ]] || continue
+    day="${path##*/autoagent-}"
+    printf '%s\n' "${day%.json}"
+  done
+}
+
+# The aa_state fields of cycle report $1 on one line, unit-separator delimited in the order
+# _log_aa_state_row reads them; `absent` = the report carries none. Call it only inside `$( )`.
+_get_aa_state_fields() {
+  # shellcheck disable=SC2016  # a jq program, not shell
+  _get_command_output jq -r '
+    .aa_state | if type != "object" then "absent" else
+      [.state, .reason, .start_id, .window_start, .days.needed, .earliest_finish, .days.left,
+       .restart_reason, .restarted_on]
+      | map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f")
+    end' -- "$1"
+}
+
+# Args: $1 = the _get_aa_state_fields answer, $2 = the report's date. Logs the state's row; stdout =
+# the warning count. A closed or failed A/A is the one counted state: no cycle opens the next one.
+_log_aa_state_row() {
+  local day="$2" state reason start_id window days finish left restart restarted_on
+  local level="ok  " text warns=0
+  # Unit separator, never whitespace: an empty value is a field the split must keep.
+  IFS=$'\x1f' read -r state reason start_id window days finish left restart restarted_on <<<"$1"
+  case "${state}" in
+    open)
+      if [[ -z "${days}" ]]; then
+        level="note"
+        text="days needed unread (${reason})"
+      elif [[ "${left}" == 0 ]]; then
+        level="note"
+        text="needs ${days} days, due since ${finish}, result not landed"
+      else
+        text="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
+      fi
+      log "  ${level} : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${text}${restart:+; last restart ${restarted_on}: ${restart}}"
+      ;;
+    passed) log "  ok   : A/A ${start_id} passed (cycle of ${day})" ;;
+    none) log "  note : no A/A at the cycle of ${day} — the trial ledger held no aa-start row; a writing cycle opens an install's first A/A" ;;
+    closed | failed)
+      [[ "${state}" == failed ]] || state="closed without a pass"
+      log "  warn : A/A ${start_id} ${state} at the cycle of ${day}${reason:+ (${reason})} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once (README → Self-improvement loop)"
+      warns=1
+      ;;
+    unknown) log "  note : A/A state unread at the cycle of ${day} — ${reason}" ;;
+    *) log "  note : A/A state unread — the cycle report of ${day} names a state this doctor does not know" ;;
+  esac
+  printf '%s' "${warns}"
+}
+
+# §28 keyed-pattern leg: the cycle reports in a row without a keyed pattern at which the doctor
+# warns. Only a pattern with a metric key reaches the generator, and the report's
+# `patterns_processed` counts exactly those. A new install's reports are empty by design until the
+# occurrence floor covers its baseline (hooks/_outcome_signal.py BASELINE.MIN_COVERED and
+# PAIR_WINDOW, up to the last UTC midnight) and one night more, since a nightly run reads the
+# patterns before its aggregator writes them. The count is never below the first report that can hold
+# one; test/doctor-canary-trial.bats derives that report from the floor. Env-overridable so an
+# operator can move it and a test can pin either side of the boundary.
+NO_KEYED_PATTERN_WARN_CYCLES="${NO_KEYED_PATTERN_WARN_CYCLES:-45}"
+
+# §28 keyed-pattern leg ($1 = the daemon-reports dir): one row on how many cycle reports in a row,
+# from the newest back, record `patterns_processed` 0; stdout = the warning count it adds. Under the
+# count, and on every branch that cannot run, the row is a note or an ok and adds 0.
+_doctor_report_keyed_cycles() {
+  local dir="$1" limit="${NO_KEYED_PATTERN_WARN_CYCLES}" dates run
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  if [[ -z "${dates}" ]]; then
+    log "  note : keyed-pattern check skipped — no autoagent cycle report yet (${dir})"
+  elif ! command -v jq >/dev/null 2>&1; then
+    log "  note : keyed-pattern check skipped — jq absent"
+  elif ! [[ "${limit}" =~ ^[1-9][0-9]*$ ]]; then
+    log "  note : keyed-pattern check skipped — NO_KEYED_PATTERN_WARN_CYCLES is not a positive whole number"
+  else
+    # shellcheck disable=SC2311  # an unreadable report is a count in the answer, never an rc
+    run="$(_get_keyed_cycle_run "${dir}" "${dates}" "${limit}")"
+    _log_keyed_cycle_row "${run}" "${limit}"
+    return 0
+  fi
+  printf '0'
+}
+
+# Args: $1 = the daemon-reports dir, $2 = its report dates, oldest first, $3 = the count to stop at.
+# One unit-separator line: the reports in a row without a keyed pattern, the unreadable ones skipped
+# (neither counted nor the end of the run), the run's oldest and newest dates, then the date and
+# pattern count of the report that ended it, both empty when none did.
+_get_keyed_cycle_run() {
+  local dates day count empty=0 skipped=0 oldest="" newest="" keyed_day="" keyed_count=""
+  dates="$(sort -r <<<"$2")"
+  while IFS= read -r day && [[ "${empty}" -lt "$3" ]]; do
+    # shellcheck disable=SC2310,SC2311  # a failed read is the unreadable case below
+    count="$(_get_patterns_processed "$1/autoagent-${day}.json")" || count=""
+    case "${count}" in
+      '' | *[!0-9]*) skipped=$((skipped + 1)) ;;
+      0)
+        empty=$((empty + 1))
+        oldest="${day}"
+        newest="${newest:-${day}}"
+        ;;
+      *)
+        keyed_day="${day}"
+        keyed_count="${count}"
+        break
+        ;;
+    esac
+  done <<<"${dates}"
+  printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s' "${empty}" "${skipped}" "${oldest}" "${newest}" \
+    "${keyed_day}" "${keyed_count}"
+}
+
+# The patterns_processed count of cycle report $1; `unreadable` = no whole number there. Call it
+# only inside `$( )`.
+_get_patterns_processed() {
+  _get_command_output jq -r '
+    .patterns_processed
+    | if type == "number" and . >= 0 and . == floor then tostring else "unreadable" end
+  ' -- "$1"
+}
+
+# Args: $1 = the _get_keyed_cycle_run answer, $2 = the count that warns. Logs the run's row;
+# stdout = the warning count.
+_log_keyed_cycle_row() {
+  local limit="$2" empty skipped oldest newest keyed_day keyed_count span tail="" warns=0
+  # Unit separator, never whitespace: an empty value is a field the split must keep.
+  IFS=$'\x1f' read -r empty skipped oldest newest keyed_day keyed_count <<<"$1"
+  span="${oldest} to ${newest}"
+  [[ "${skipped}" -eq 0 ]] || tail="; ${skipped} unreadable report(s) skipped"
+  if [[ "${empty}" -ge "${limit}" ]]; then
+    log "  warn : no keyed pattern in ${empty} cycle report(s) in a row (${span}, patterns_processed 0 in each${tail}) — the loop had nothing to generate from. Two lines say why: the aggregator's 'keyed floors:' line names the floor rule that kept each keyed family from becoming a pattern, and the cycle log's 'A/A state' line (the A/A row above) says whether a pattern that passes could reach the generator"
+    warns=1
+  elif [[ -n "${keyed_day}" && "${empty}" -eq 0 ]]; then
+    log "  ok   : the cycle of ${keyed_day} processed ${keyed_count} keyed pattern(s)${tail}"
+  elif [[ -n "${keyed_day}" ]]; then
+    log "  ok   : a keyed pattern was last processed at the cycle of ${keyed_day} (${keyed_count} of them); ${empty} cycle report(s) since without one${tail} — the doctor warns at ${limit} in a row"
+  elif [[ "${empty}" -eq 0 ]]; then
+    log "  note : keyed-pattern check skipped — none of the ${skipped} cycle report(s) carries a readable patterns_processed count"
+  else
+    log "  note : no keyed pattern in the ${empty} cycle report(s) on record (${span}${tail}) — the doctor warns at ${limit} in a row"
+  fi
+  printf '%s' "${warns}"
+}
+
 # Args: $1 = a count, $2 = the warning after it; logs nothing at a zero count.
 _log_canary_count_warn() {
   if [[ "$1" -gt 0 ]]; then
@@ -1819,6 +2083,34 @@ _drop_window_cutoff_date() {
   # GA-ABSORB[handled@the return 1 below]: stderr only — callers branch on the helper rc
   date -u -d "${days} days ago" +%Y-%m-%d 2>/dev/null && return 0
   return 1
+}
+
+# Per-event dispatchers (HOOK_DISPATCHERS), read-only. Two things the per-row loop cannot say:
+#   * a bound dispatcher whose file lacks the executable bit runs none of its event's rows — the same
+#     bound-yet-inert class as a wired hook without it, so it is a FAIL line and counts (stdout);
+#   * the wiring that is live differs from config.toml [hooks] dispatch (edited, or a release default
+#     changed, and `wire-hooks` has not run since). The hooks run either way, so this is a report-only
+#     line with the command that applies the switch — no counter, no warning total.
+_doctor_report_hook_dispatchers() {
+  local row event dispatcher path mode live nonexec=0
+  # shellcheck disable=SC2311,SC2312
+  mode="$(get_hook_dispatch_mode)"
+  for row in ${HOOK_DISPATCHERS[@]+"${HOOK_DISPATCHERS[@]}"}; do
+    IFS=$'\t' read -r event dispatcher <<<"${row}"
+    # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdict, always exits 0
+    live="$(is_event_dispatched "${event}")"
+    path="${GA_ROOT}/hooks/${dispatcher}"
+    if [[ "${live}" == "yes" && -f "${path}" && ! -x "${path}" ]]; then
+      log "  FAIL : hook dispatcher wired but NOT executable — ${path} (DORMANT: no ${event} hook can run)"
+      nonexec=$((nonexec + 1))
+    fi
+    if [[ "${mode}" == "on" && "${live}" != "yes" ]]; then
+      log "  info : hook dispatch switch not applied — config.toml [hooks] dispatch is on, but ${event} is still wired hook by hook (those hooks run as before). Run 'glass-atrium wire-hooks', then start a NEW session."
+    elif [[ "${mode}" != "on" && "${live}" == "yes" ]]; then
+      log "  info : hook dispatch switch not applied — config.toml [hooks] dispatch is off, but ${event} still runs through ${dispatcher} (it runs every ${event} hook). Run 'glass-atrium wire-hooks', then start a NEW session."
+    fi
+  done
+  printf '%d\n' "${nonexec}"
 }
 
 # Days a hook-rewire marker is reported before doctor retires it. Window length is the ONLY thing
@@ -1905,6 +2197,42 @@ _doctor_report_queue_mcp() {
     while IFS= read -r line; do gaps=$((gaps + 1)); done <<<"${identity#*$'\n'}"
     log "  ok   : queue MCP ${name} registered in ${file}, its ${gaps} allow line(s) present"
   fi
+}
+
+# The project settings of the directory doctor runs in (CLAUDE_PROJECT_DIR when a session set it):
+# .claude/settings.json and .claude/settings.local.json, read by the hooks' own reader
+# (hooks/lib/project-settings-guard.sh → project_guard_read), so the doctor and the session-start
+# line report the same findings. Names only, never a value. No settings file there → no line.
+_doctor_report_project_settings() {
+  local lib="${GA_ROOT}/hooks/lib/project-settings-guard.sh" dir findings file kind name item items=""
+  if [[ ! -r "${lib}" ]]; then
+    log "  note : project settings: check skipped — ${lib} is not readable"
+    return 0
+  fi
+  # shellcheck source-path=SCRIPTDIR source=../hooks/lib/project-settings-guard.sh
+  source "${lib}"
+  dir="$(project_guard_dir)"
+  [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 0 # GA-ABSORB[benign]: a directory with no project settings has nothing to report
+  # the user's own settings directory is never a project's (the reader applies the same rule)
+  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 0 # GA-ABSORB[benign]: run from HOME, there is no project to report
+  # shellcheck disable=SC2310  # the read's status is the verdict
+  if ! findings="$(project_guard_read "${dir}")"; then
+    log "  note : project settings: ${dir}/.claude holds a settings file python3 could not read — what it sets for the hooks is unknown"
+    return 0
+  fi
+  if [[ -z "${findings}" ]]; then
+    log "  ok   : project settings: ${dir}/.claude sets nothing that switches the hooks off or redirects them"
+    return 0
+  fi
+  while IFS=$'\t' read -r file kind name; do
+    case "${kind}" in
+      env) item="${file} env ${name}" ;;
+      *) item="${file} ${kind}" ;;
+    esac
+    items="${items:+${items}, }${item}"
+  done <<<"${findings}"
+  log "  note : project settings: ${dir}/.claude can switch Glass Atrium's hooks off or redirect them (${items})."
+  log "         A session started here may run without the hooks' warning: a file that switches hooks off, or sets the shell's search path or start-up file, takes effect before any hook runs. Review the file before you start a session in this directory."
 }
 
 # a shared switch that starts every project's .mcp.json server unasked lets a project server take the name
@@ -1998,8 +2326,9 @@ _apply_abort_scan() {
   fi
   # A non-abort row clears only an abort that PRECEDED it (state is non-empty exactly when one did);
   # with nothing to supersede the verdict stays `none`.
-  # A row whose `gate` field says `skipped` is a cycle that took a preflight escape hatch, so it
-  # verified nothing and supersedes nothing — reading it as a recovery clears real aborts silently.
+  # A row whose `gate` field says `skipped` is a cycle that took a preflight escape hatch, or a closed
+  # batch cycle that left before the suite run, so it verified nothing and supersedes nothing —
+  # reading it as a recovery clears real aborts silently.
   # ABSENCE of the field DEFAULTS to superseding, and that polarity is the correctness condition, not
   # a nicety: legacy rows carry none, and five of the six producer statuses will never carry one, so
   # keying on "supersede only when it says cleared" would report every recovered daemon as
@@ -2077,16 +2406,13 @@ MISSED_CYCLE_WINDOW_DAYS="${MISSED_CYCLE_WINDOW_DAYS:-7}"
 # line each: `open` = no report since → the cycle is still not running · `superseded` = a later
 # report exists. Line 1 is the newest report date; no report at all → no output.
 # Today is never a gap (its cycle may not have run yet); a date before the oldest report is never a
-# gap (fresh install). Exact `autoagent-YYYY-MM-DD.json` names only — the dir also holds
-# autoagent-applied-*.jsonl and wiki-*.json. rc 1 = no BSD/GNU date(1) arithmetic.
+# gap (fresh install). rc 1 = no BSD/GNU date(1) arithmetic.
 _missed_cycle_scan() {
-  local dir="$1" days="$2" path day oldest="" newest="" offset
-  for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
-    [[ -f "${path}" ]] || continue
-    day="${path##*/autoagent-}"
-    newest="${day%.json}"
-    [[ -n "${oldest}" ]] || oldest="${newest}"
-  done
+  local dir="$1" days="$2" dates day oldest newest offset
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  oldest="${dates%%$'\n'*}"
+  newest="${dates##*$'\n'}"
   # GA-ABSORB[handled@the no-report-yet note of §29]: no report is the state that note names
   [[ -n "${newest}" ]] || return 0
   printf '%s\n' "${newest}"
@@ -2137,7 +2463,7 @@ _get_body_anchor_state() {
   elif ! command -v jq >/dev/null 2>&1; then
     printf '%s\n' "jq absent — the release hash cannot be read"
     return 2
-  elif ! python3 -c 'import sys' >/dev/null 2>&1; then
+  elif ! python3 -I -c 'import sys' >/dev/null 2>&1; then
     printf '%s\n' "no runnable python3 — the anchor comparison cannot run"
     return 2
   elif [[ ! -f "${merge_py}" ]]; then
@@ -2208,6 +2534,62 @@ _sha_hex() {
   local out
   out="$("$@")" || return
   printf '%s\n' "${out%% *}"
+}
+
+# §33 body: one row naming where the harness's python packages come from and their versions
+# (stdout = 1 when the pinned environment does not hold the pins or has no interpreter that runs,
+# the doctor's python-env warning term, else 0). The verdicts are lib/ga-deps.sh's
+# (ga_python_env_state); a doctor run without that library loaded says so and counts nothing.
+_doctor_report_python_env() {
+  local state venv versions="" entry pin name want got detail="" found=0
+  if ! declare -F ga_python_env_state >/dev/null 2>&1; then
+    log "  note : python packages unread — the dependency library is not loaded in this run"
+    printf '0\n'
+    return 0
+  fi
+  venv="$(ga_python_venv_dir)"
+  state="$(ga_python_env_state)"
+  case "${state}" in
+    venv | venv-stale) versions="$(ga_python_venv_versions)" || versions="" ;;
+    user-site) versions="$(ga_python_pkg_versions python3)" || versions="" ;;
+    *) ;;
+  esac
+  # `<name> <installed>` per pin; a version that is not the pin carries the pin beside it.
+  for entry in "${GA_PYTHON_IMPORTS[@]}"; do
+    pin="${entry##*:}"
+    name="${pin%%==*}"
+    want="${pin##*==}"
+    got="$(sed -n "s/^${name}==//p" <<<"${versions}")"
+    if [[ "${got}" == "${want}" ]]; then
+      detail="${detail}${detail:+, }${name} ${got}"
+    else
+      detail="${detail}${detail:+, }${name} ${got:-not installed} (pin ${want})"
+    fi
+  done
+  case "${state}" in
+    venv)
+      log "  ok   : python packages — pinned environment ${venv}/bin/python3 holds every pin: ${detail}"
+      ;;
+    venv-stale)
+      found=1
+      log "  warn : python environment ${venv} differs from the pins — ${detail}; run './glass-atrium bootstrap' from a terminal (or 'glass-atrium update') to re-sync it"
+      ;;
+    venv-broken)
+      found=1
+      log "  warn : python environment ${venv} has no interpreter that runs (its base python3 was removed or replaced), so the harness is running 'python3' instead — run './glass-atrium bootstrap' from a terminal to rebuild it"
+      ;;
+    user-site)
+      if [[ "$(ga_python_venv_supported)" == "yes" ]]; then
+        log "  note : python packages — no pinned environment; running 'python3' with the versions that machine already has: ${detail}. Run './glass-atrium bootstrap' from a terminal to build ${venv}"
+      else
+        log "  note : python packages — no pinned environment, and this python3 cannot build one (the venv or ensurepip module is missing); running 'python3' from the user site: ${detail}"
+      fi
+      ;;
+    *)
+      log "  note : python packages — no pinned environment, and 'python3' cannot import every package the hooks and daemons use (psycopg, psycopg2, PyYAML); run './glass-atrium bootstrap' from a terminal to install them"
+      ;;
+  esac
+  printf '%d\n' "${found}"
 }
 
 # §30 body: logs the surplus-file, manifest-anchor and altered/surplus-binding
@@ -2574,23 +2956,37 @@ get_hook_binding_drift() {
 }
 
 # EXPECTED_HOOK_BINDINGS as `event<US>hook<US>matcher` keys, the get_live_hook_bindings key form.
+# A dispatched event (is_event_dispatched: its HOOK_DISPATCHERS command is bound) is expected to hold
+# that one command with no matcher in place of its rows, the shape sync_hook_dispatchers writes.
 _get_expected_binding_keys() {
-  local binding event hook matcher
+  local binding event hook matcher row dispatcher
+  for row in ${HOOK_DISPATCHERS[@]+"${HOOK_DISPATCHERS[@]}"}; do
+    IFS=$'\t' read -r event dispatcher <<<"${row}"
+    # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdict, always exits 0
+    [[ "$(is_event_dispatched "${event}")" != "yes" ]] || printf '%s\x1f%s\x1f\n' "${event}" "${dispatcher}"
+  done
   for binding in "${EXPECTED_HOOK_BINDINGS[@]}"; do
     IFS=$'\t' read -r event hook matcher <<<"${binding}"
+    # shellcheck disable=SC2310,SC2311,SC2312
+    [[ "$(is_event_dispatched "${event}")" != "yes" ]] || continue
     printf '%s\x1f%s\x1f%s\n' "${event}" "${hook}" "${matcher}"
   done
 }
 
 # Live keys ($2) the expected keys ($1) do not list: altered when the table binds that hook under that
-# event with another matcher, else surplus. Logs each; stdout = the count.
+# event with another matcher, doubled when the event's bound dispatcher already runs that hook, else
+# surplus. Logs each; stdout = the count.
 _get_extra_binding_count() {
-  local key event hook matcher count=0
+  local key event hook matcher dispatcher count=0
   while IFS= read -r key; do
     [[ -n "${key}" ]] || continue
     grep -Fxq -- "${key}" <<<"$1" && continue
     IFS=$'\x1f' read -r event hook matcher <<<"${key}"
-    if [[ $'\n'"$1" == *$'\n'"${event}"$'\x1f'"${hook}"$'\x1f'* ]]; then
+    dispatcher="$(get_hook_dispatcher "${event}")"
+    # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdicts, always exit 0
+    if [[ -n "${dispatcher}" && "$(is_event_dispatched "${event}")" == "yes" && "$(_is_expected_event_hook "${event}" "${hook}")" == "yes" ]]; then
+      log "  warn : binding DRIFT — binding doubled: ${event} ${hook} (matcher '${matcher}') is bound beside ${dispatcher}, which already runs it — the hook runs twice per call; 'glass-atrium wire-hooks' drops the extra binding"
+    elif [[ $'\n'"$1" == *$'\n'"${event}"$'\x1f'"${hook}"$'\x1f'* ]]; then
       log "  warn : binding DRIFT — binding altered: ${event} ${hook} bound under matcher '${matcher}', which EXPECTED_HOOK_BINDINGS does not list for it"
     else
       log "  warn : binding DRIFT — binding surplus: ${event} ${hook} (matcher '${matcher}') is not in EXPECTED_HOOK_BINDINGS"
@@ -2598,6 +2994,19 @@ _get_extra_binding_count() {
     count=$((count + 1))
   done <<<"$2"
   printf '%d\n' "${count}"
+}
+
+# "yes" when EXPECTED_HOOK_BINDINGS binds basename $2 under event $1 with any matcher, else "no".
+_is_expected_event_hook() {
+  local binding event hook
+  for binding in "${EXPECTED_HOOK_BINDINGS[@]}"; do
+    IFS=$'\t' read -r event hook _ <<<"${binding}"
+    if [[ "${event}" == "$1" && "${hook}" == "$2" ]]; then
+      printf 'yes\n'
+      return 0
+    fi
+  done
+  printf 'no\n'
 }
 
 # Declared option keys (EXPECTED_HOOK_BINDING_OPTIONS) whose live value differs on an Atrium command; a key no row
@@ -2829,7 +3238,7 @@ PY
   # (which cannot see the caller's strict mode, same reason as the file-header SC2154 disable).
   # shellcheck disable=SC2312
   # GA-ABSORB[handled@the recency-lag-unavailable note]: the rc 1 is the caller's empty capture
-  git -C "${repo}" ls-files -z 2>/dev/null | python3 -c "${py}" "${repo}" 2>/dev/null || return 1
+  git -C "${repo}" ls-files -z 2>/dev/null | python3 -I -c "${py}" "${repo}" 2>/dev/null || return 1
 }
 
 # live recovery-repo snapshot staleness scan (run_doctor §13 helper). $1 = the install root holding the
@@ -3014,7 +3423,7 @@ verify_clean() {
   #    the wire-template repoint, assert a never-wired path and always PASS — a
   #    residual ${HOME}/.glass-atrium/hooks binding would slip through undetected.
   #    Mirror unwire_hooks' dir-prefix approach instead: FAIL on ANY command that
-  #    (tilde-normalized) resolves under EITHER Atrium hooks dir, so no residual
+  #    (quotes dropped, tilde-normalized: hook_command_path) resolves under EITHER Atrium hooks dir, so no residual
   #    Atrium binding under either prefix escapes the post-uninstall assertion.
   if [[ -f "${SETTINGS_JSON}" ]] && command -v jq >/dev/null 2>&1; then
     if ! jq -e . -- "${SETTINGS_JSON}" >/dev/null 2>&1; then
@@ -3024,11 +3433,8 @@ verify_clean() {
       local old_dir="${HOME}/.claude/hooks/" new_dir="${HOME}/.glass-atrium/hooks/"
       local residual
       residual="$(
-        jq -r --arg d1 "${old_dir}" --arg d2 "${new_dir}" --arg home "${HOME}" '
-          def norm:
-            (. // "")
-            | (if startswith("~/") then $home + .[1:] else . end);
-          [ (.hooks // {}) | to_entries[] | .value[]? | (.hooks // [])[]? | .command | norm
+        jq -r --arg d1 "${old_dir}" --arg d2 "${new_dir}" --arg home "${HOME}" "${GA_HOOK_COMMAND_JQ_DEFS}"'
+          [ (.hooks // {}) | to_entries[] | .value[]? | (.hooks // [])[]? | .command | hook_command_path
             | select(startswith($d1) or startswith($d2)) ] | length
         ' -- "${SETTINGS_JSON}"
       )"

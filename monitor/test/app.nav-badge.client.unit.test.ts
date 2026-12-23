@@ -16,8 +16,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
-import { readFile } from "node:fs/promises";
+import { transformClientScript } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const APP_SRC = resolve(__dirname, "../public/src/app.jsx");
@@ -63,18 +62,7 @@ interface AppSurface extends AppHelpers {
 }
 
 async function transform(srcPath: string): Promise<string> {
-  const built = await esbuild.build({
-    entryPoints: [srcPath],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    format: "esm",
-  });
-  return built.outputFiles[0].text;
+  return transformClientScript(srcPath);
 }
 
 async function loadApp(): Promise<AppSurface> {
@@ -98,13 +86,15 @@ async function loadApp(): Promise<AppSurface> {
     { get: (t: Record<string, unknown>, p: string) => (p in t ? t[p] : () => ({})) },
   );
   const location = { hash: "" };
+  // Bootstrap fetch at module tail — leave pending so sync eval finishes, no mount.
+  const fetch = () => new Promise(() => {});
   const ctx: Record<string, unknown> = {
-    window: { location, useTweaks: () => [{}, () => {}] },
+    // a browser window carries fetch itself — the shell wraps it at load
+    window: { location, fetch, useTweaks: () => [{}, () => {}] },
     React: reactStub,
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     document: { getElementById: () => ({}), querySelector: () => null, documentElement: { style: {} } },
-    // Bootstrap fetch at module tail — leave pending so sync eval finishes, no mount.
-    fetch: () => new Promise(() => {}),
+    fetch,
     Intl,
     console,
     setInterval: () => 0,
@@ -114,7 +104,7 @@ async function loadApp(): Promise<AppSurface> {
   vm.createContext(ctx);
   // Script order mirrors index.html: ui.js → health-model.js → app.js.
   vm.runInContext(uiCode, ctx);
-  vm.runInContext(await readFile(HEALTH_MODEL_SRC, "utf8"), ctx);
+  vm.runInContext(await transform(HEALTH_MODEL_SRC), ctx);
   vm.runInContext(code, ctx);
 
   const h = ctx as unknown as AppHelpers;

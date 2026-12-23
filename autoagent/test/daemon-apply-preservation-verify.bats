@@ -60,13 +60,18 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${DAEMON_APPLY}" ]] || skip "daemon-apply.sh not found: ${DAEMON_APPLY}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-preservation.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-preservation.XXXXXX)"
 
   # Extract verify_patched (header line through the first column-0 close brace).
   SNIPPET="${WORK}/verify_patched.sh"
   awk '/^verify_patched\(\)[[:space:]]*\{/{f=1} f{print} f&&/^\}/{exit}' \
     "${DAEMON_APPLY}" >"${SNIPPET}"
-  [[ -s "${SNIPPET}" ]] || skip "could not extract verify_patched from daemon-apply.sh"
+  [[ -s "${SNIPPET}" ]] || {
+    echo "could not extract verify_patched from daemon-apply.sh" >&2
+    return 1
+  }
+  # verify_patched asks the guard file for the outside-region verdict; the real script sets this name.
+  export LANDING_ZONE_GUARD_PY="${GA}/autoagent/lib/landing_zone_guard.py"
 
   # Before-image fixtures.
   BEFORE_FM="${WORK}/before_fm.md"       # frontmatter + heading + body

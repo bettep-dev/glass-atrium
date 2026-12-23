@@ -15,22 +15,28 @@ authored); for anything contributed to this repository, English wins.
 
 ## Development setup
 
-macOS is the primary platform (the installer and launchd integration target
-it). Linux works for most of the bats suites — CI runs them on `ubuntu-latest`
-with the same hermetic sandboxes.
+macOS is the primary platform. The installer also runs on Linux (apt on
+Debian/Ubuntu, systemd user units in place of launchd), and CI runs the bats
+suites and the install path on Ubuntu 24.04 with the same hermetic
+sandboxes. A change to the install path can only be exercised on one of the
+two from a single machine — say in the PR which one you ran.
 
 Shell/test tooling:
 
 ```sh
-brew install bats-core jq shellcheck
+brew install bats-core jq shellcheck          # macOS
+sudo apt-get install bats jq shellcheck       # Debian/Ubuntu
 ```
 
 The monitor additionally needs:
 
-- **Node 24** (pinned in `monitor/.nvmrc`)
+- **Node 24 or newer** (CI default pinned in `monitor/.nvmrc`)
 - **A local PostgreSQL (14+)** with peer authentication, listening on the
   `/tmp` Unix socket (the `host=/tmp` contract baked into
-  `monitor/.env.example`). No passwords — peer auth only.
+  `monitor/.env.example`). No passwords — peer auth only. On Linux the
+  default socket directory is `/var/run/postgresql` (where Debian/Ubuntu
+  packages listen); `GA_PG_SOCKET` names any other directory, and the setup
+  script writes it into `monitor/.env`.
 
 Bootstrap the monitor in one step (runs `npm ci`, renders `monitor/.env`,
 creates the main + shadow databases, runs `prisma generate` and
@@ -51,10 +57,23 @@ bats hooks/test/      # hook suites
 bats scripts/test/    # operational-script suites
 ```
 
-AutoAgent Python suites (pure stdlib, no third-party deps):
+AutoAgent Python suites (pure stdlib, no third-party deps). The Python test
+modules need **Python 3.11 or newer**, here and under `hooks/test` and
+`scripts/test`; the daemon and the hooks themselves run on 3.9, which CI
+checks by importing them there. `scripts/run-bats-parallel.sh` stops with a
+named line when `python3` is older:
 
 ```sh
 python3 -m unittest discover -s autoagent/test -p 'test_*.py' -v
+```
+
+Python lint and type check (CI pins the versions in the `gate-lint` job; the rule set is
+`ruff.toml`, the type-checked modules and settings are `mypy.ini`; `mypy` reads the DB modules
+against `psycopg`, so it needs that package installed beside it, as in that job):
+
+```sh
+ruff check .
+mypy
 ```
 
 Monitor typecheck + tests (Playwright chromium; run `oss-db-setup.sh` first,
@@ -81,6 +100,7 @@ Typecheck without a database is possible:
 - Run `npm --prefix monitor run db:generate:offline`, then `npm --prefix monitor run typecheck` — the `gate-typecheck` CI job runs the same script.
 - The script sets placeholder connection values itself, since Prisma's config resolves `env()` eagerly even though `prisma generate` never connects — export nothing, and put no credential on the command line.
 - In a fresh checkout or git worktree, run the script rather than copying `monitor/src/generated` from another worktree.
+- The client scripts (`monitor/public/src`) have their own check, which needs no database either: `npm --prefix monitor run lint` — ESLint with `monitor/eslint.config.mjs`, the last step of the same CI job.
 
 ## Testing changes against a live install
 
@@ -178,15 +198,82 @@ a conflicted region requires. The pair below is the repair that works:
    a green suite afterwards does not, since it cannot distinguish a resolved
    region from an untouched one.
 
+## Database migrations
+
+`glass-atrium update` applies pending migrations while the old monitor server is
+still running, and restarts it only afterwards. A migration that drops or renames
+something the old server reads (a column, a constraint, a table, a type or enum
+value) leaves that server failing every such request until the restart. Ship such
+a change as an **expand → contract** pair over two releases:
+
+1. **Expand** (release N): the code stops reading and writing the thing, and any
+   schema it moves to is added. Ship a migration for this half even when it changes
+   no schema; its SQL can be a comment saying which reads stopped.
+2. **Contract** (a later release): the migration drops or renames it, and carries
+   one marker line naming the expand half's migration directory:
+
+   ```sql
+   -- contract-of: 20270101000000_stop_reading_queue_item_flag
+   ALTER TABLE "monitor"."queue_items" DROP COLUMN "flag";
+   ```
+
+Before any file is swapped, the updater runs `scripts/check-migration-contract.py`
+over the arriving migrations and refuses (exit 20, nothing applied) a destructive
+one that has no marker, or whose expand half is not installed yet or arrives in the
+same update. `ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1` applies past it, for an
+operator who stops the monitor first. A constraint dropped and added again under
+the same name in one file is a replacement and passes. `glass-atrium db-setup`, the
+first-install path, runs no check: no old server is running then.
+`scripts/test/check-migration-contract.bats` runs the same rule over the tree, so a
+new unpaired destructive migration fails CI; the migrations written before the
+rule existed are exempt.
+
 ## Before you push
 
-- `./scripts/generate-manifest.sh` — regenerate `manifest.json` if you touched
-  any bundled file (agents/, autoagent/, rules/, scripts/, skills/, hooks/,
-  scoped/, monitor/ …). The manifest is CI-gated: a stale one fails the
-  `glass-atrium doctor` integrity check.
-- `scripts/pii-scan.sh --worktree-only` — must pass.
+- `manifest.json` — must be current when you change, add, rename or delete a
+  shipped file: run `./scripts/generate-manifest.sh` (it lists tracked files, so
+  `git add` a new one first) and commit the result. CI fails a stale copy before
+  any test job starts. See [The release manifest](#the-release-manifest).
+- `scripts/pii-scan.sh --worktree-only` — must pass. It also flags credential
+  shapes (private key headers, GitHub / `sk-` / AWS / Slack tokens); a deliberate
+  fake token in a test fixture carries `# pii-scan: allow` on its own line.
 - `shellcheck` any shell files you touched.
 - Run the bats suites covering the directories you changed.
+
+## The release manifest
+
+`manifest.json` lists every shipped file with its SHA-256 and mode, the
+version, and a `retired` map of files the project used to ship (the updater
+uses it to remove an old file only while it is still unmodified). It is
+generated by `./scripts/generate-manifest.sh` and never edited by hand.
+
+Who refreshes it:
+
+- **Release workflow** (`.github/workflows/release.yml`). On a `v*` tag it
+  downloads the previous release's `manifest.json` asset, regenerates the
+  manifest from the tagged tree with
+  `generate-manifest.sh --carry-forward <previous asset>`, checks it with
+  `--check --reference <previous asset>`, then builds the assets into a draft
+  release, attests them and publishes the draft.
+  `--carry-forward` keeps every retired entry and every hash consumers received,
+  so one missing from the committed copy is not lost.
+- **You, in every PR that touches a shipped file**, a bump of `ATRIUM_VERSION`
+  in `scripts/generate-manifest.sh` included.
+
+What CI holds a PR to:
+
+- the committed copy passes `generate-manifest.sh --validate manifest.json`
+  (valid JSON, the shape a regeneration writes, the current version stamp) —
+  a hand-mangled conflict resolution fails here;
+- it passes `generate-manifest.sh --check`: the file list, hashes and modes
+  match the tree. Both run on the doctor job, which every test job waits for;
+- the retired map keeps every key the target branch carries (checked in the
+  install job).
+
+Several suites read the member list as the deploy set, so regenerate before you
+run them locally too. If `manifest.json` conflicts during a merge or rebase,
+take the target branch's copy (`git checkout --theirs manifest.json` during a
+merge), then regenerate.
 
 ## Commits, branches, and PRs
 
@@ -211,7 +298,3 @@ background self-improvement loop patches them from accumulated outcome
 records. PRs touching these files are welcome, but please explain the intent
 in the PR body so the maintainer can reconcile your change with the live
 evolution stream.
-
-<!-- ci full-run trigger 1 (plan clauded-docs/39631 §4.2.1 T2) -->
-
-<!-- ci full-run trigger 2 (plan clauded-docs/39631 §4.2.1 T2) -->

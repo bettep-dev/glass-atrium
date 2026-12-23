@@ -1,5 +1,5 @@
-// PART_NODE_BINDINGS 단위 테스트 (B2-2) — 헬스 부품 명부와 그려지는 지도를 맞대는 지배 계기.
-// 부품 하나가 늘거나 노드 하나가 빠지면 붉어짐: 커버리지가 예산을 대신해 볼륨을 지킴 (ADR-14).
+// PART_NODE_BINDINGS unit test — the governing gauge matching the health part roster against the drawn map.
+// Turns red if one part is added or one node goes missing: coverage guards the volume in place of a budget.
 // Runner: npx tsx --test test/architecture.health-binding.test.ts
 
 import test from "node:test";
@@ -28,8 +28,8 @@ interface HealthModelApi {
 	HEALTH_CARD_DEFS: HealthCardDef[];
 }
 
-// health-model.js 는 호출 시점에 window.UI 를 읽고 자기 자신을 window 에 등록함 — 먼저 스텁함.
-// (architecture.daemon-binding.test.ts 의 같은 본. 명부를 여기 다시 적으면 계기가 사본을 재게 됨.)
+// health-model.js reads window.UI at call time and registers itself on window — stub first.
+// (Same as in architecture.daemon-binding.test.ts. Rewriting the roster here would make the gauge measure a copy.)
 (globalThis as { window?: unknown }).window = { UI: {} };
 await import("../public/src/data/health-model.js");
 const registeredHealthModel = (globalThis as { window?: { HealthModel?: HealthModelApi } }).window
@@ -37,8 +37,8 @@ const registeredHealthModel = (globalThis as { window?: { HealthModel?: HealthMo
 assert.ok(registeredHealthModel, "health-model.js must register window.HealthModel");
 const HealthModel: HealthModelApi = registeredHealthModel;
 
-// 그려지는 단 한 편의 노드 집합 — 커버리지의 계수 단위 (payload 노드 집합이 아님: 존 id 가
-// payload 노드로 등록되므로 존을 부품 노드로 오인하는 경로가 그쪽에만 있음).
+// The node set of the single drawn view — the counting unit of coverage (not the payload node set: zone ids are
+// registered as payload nodes, so only that path has the route of mistaking a zone for a part node).
 const DRAWN_NODE_IDS = new Set(
 	getMermaidCensus(CANONICAL_MAP.mermaid_drawn).nodes.map((node) => node.id),
 );
@@ -79,7 +79,7 @@ test("AC-B2-2c the live overlay carries the server table as part_bindings", asyn
 		warn: (obj: object) => degraded.push(String((obj as { signal?: string }).signal)),
 		info: () => {},
 	};
-	// PG 신호는 전부 degrade 시킴 — 재는 것은 전송이지 데몬 판정이 아님.
+	// Degrades every PG signal — what is measured is transport, not the daemon verdict.
 	resetOverlayCache();
 	const overlay = await getLiveOverlay({} as unknown as PrismaClient, logger);
 	resetOverlayCache();
@@ -94,7 +94,7 @@ test("AC-B2-2d daemon parts carry the drawn projection of the daemon binding tab
 	for (const def of daemonDefs) {
 		const daemonName = def.daemonName as string;
 		const projection = getDrawnProjection(DAEMON_NODE_BINDINGS[daemonName] ?? []);
-		// 공허 방지 — 양변이 함께 비면 등식은 아무것도 재지 않음 (ADR-19 잔여 위험).
+		// Vacuity guard — if both sides are empty together, the equality measures nothing (ADR-19 residual risk).
 		assert.ok(
 			projection.length >= 1,
 			`daemon '${daemonName}' projects to no drawn node — the equality below would be vacuous`,

@@ -34,7 +34,7 @@ setup() {
   [[ -f "${REAL_SPINE}" ]] || skip "apply-spine.sh not found: ${REAL_SPINE}"
   # pwd -P resolves /var -> /private/var so GA_ROOT (pwd -P inside the script)
   # matches the paths the test computes.
-  WORK="$(cd -- "$(mktemp -d -t genman-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t genman-bats.XXXXXX)"
   SCRIPT="${WORK}/scripts/generate-manifest.sh"
   MANIFEST="${WORK}/manifest.json"
   mkdir -p "${WORK}/scripts/lib" "${WORK}/agents" "${WORK}/rules"
@@ -674,13 +674,32 @@ ship_lib_a() {
   [[ "${output}" == *"RETIRED delta"* ]] || return 1
 }
 
-@test "--check: exit 1 when the manifest carries no retired key at all" {
+@test "--check: exit 9 when the manifest carries no retired key at all" {
   "${SCRIPT}"
   jq 'del(.retired)' "${MANIFEST}" >"${MANIFEST}.tmp"
   mv -f "${MANIFEST}.tmp" "${MANIFEST}"
   run "${SCRIPT}" --check
-  [[ "${status}" -eq 1 ]] || return 1
+  [[ "${status}" -eq 9 ]] || { echo "status ${status}: ${output}"; return 1; }
   [[ "${output}" == *"RETIRED key ABSENT"* ]] || return 1
+  [[ "${output}" == *"RETIRED RECORD DAMAGED"* && "${output}" != *"DIVERGED"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "--check: a damaged retired record beside plain drift still exits 9, and names both" {
+  "${SCRIPT}"
+  jq 'del(.retired)' "${MANIFEST}" >"${MANIFEST}.tmp"
+  mv -f "${MANIFEST}.tmp" "${MANIFEST}"
+  printf 'changed\n' >>"${WORK}/LICENSE"
+  run "${SCRIPT}" --check
+  [[ "${status}" -eq 9 ]] || { echo "status ${status}: ${output}"; return 1; }
+  [[ "${output}" == *"HASH mismatches"* && "${output}" == *"RETIRED key ABSENT"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "--check: plain drift alone stays exit 1 and is not called damage" {
+  "${SCRIPT}"
+  printf 'changed\n' >>"${WORK}/LICENSE"
+  run "${SCRIPT}" --check
+  [[ "${status}" -eq 1 ]] || { echo "status ${status}: ${output}"; return 1; }
+  [[ "${output}" == *"DIVERGED"* && "${output}" != *"RETIRED RECORD DAMAGED"* ]] || { echo "${output}"; return 1; }
 }
 
 # Retire scripts/lib/a.sh through a real regeneration and keep that manifest as the
@@ -699,13 +718,13 @@ drop_lib_a_from_current_retired() {
   mv -f "${MANIFEST}.tmp" "${MANIFEST}"
 }
 
-@test "--check: exit 1 names a retired key the working map dropped from HEAD's committed map" {
+@test "--check: exit 9 names a retired key the working map dropped from HEAD's committed map" {
   retire_lib_a_into_reference
   git -C "${WORK}" add manifest.json
   git -C "${WORK}" commit -qm retire-a
   drop_lib_a_from_current_retired
   run "${SCRIPT}" --check
-  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+  [[ "${status}" -eq 9 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"RETIRED-DROPPED (1):"* ]] || return 1
   [[ "${output}" == *"- scripts/lib/a.sh"* ]] || return 1
 }
@@ -718,7 +737,7 @@ drop_lib_a_from_current_retired() {
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
 }
 
-@test "--check: exit 1 with one named line when HEAD's committed manifest exists but cannot be read" {
+@test "--check: exit 9 with one named line when HEAD's committed manifest exists but cannot be read" {
   "${SCRIPT}" >/dev/null
   git -C "${WORK}" add manifest.json
   git -C "${WORK}" commit -qm stamp
@@ -734,17 +753,17 @@ drop_lib_a_from_current_retired() {
   } >"${shim}/git"
   chmod 755 "${shim}/git"
   PATH="${shim}:${PATH}" run --separate-stderr "${SCRIPT}" --check
-  [[ "${status}" -eq 1 ]] || { echo "${output}${stderr}"; return 1; }
+  [[ "${status}" -eq 9 ]] || { echo "${output}${stderr}"; return 1; }
   named="$(grep -c '^generate-manifest' <<<"${stderr}" || true)"
   [[ "${named}" -eq 1 ]] || { echo "${stderr}"; return 1; }
   [[ "${stderr}" == *"generate-manifest --check: HEAD manifest unreadable"* ]] || { echo "${stderr}"; return 1; }
 }
 
-@test "--check --reference: exit 1 names each reference retired key the current map dropped" {
+@test "--check --reference: exit 9 names each reference retired key the current map dropped" {
   retire_lib_a_into_reference
   drop_lib_a_from_current_retired
   run "${SCRIPT}" --check --reference "${REFERENCE}"
-  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
+  [[ "${status}" -eq 9 ]] || { echo "${output}"; return 1; }
   [[ "${output}" == *"RETIRED-DROPPED (1):"* ]] || return 1
   [[ "${output}" == *"- scripts/lib/a.sh"* ]] || return 1
 }
@@ -814,31 +833,31 @@ check_with_retired_entry() {
   run "${SCRIPT}" --check
 }
 
-@test "--check: exit 1 names a dot-dot escaping retired key" {
+@test "--check: exit 9 names a dot-dot escaping retired key" {
   check_with_retired_entry "../../escape"
-  [ "${status}" -eq 1 ] || return 1
+  [ "${status}" -eq 9 ] || return 1
   [[ "${output}" == *"RETIRED shape INVALID:"* ]] || return 1
   [[ "${output}" == *'! "../../escape"'* ]] || return 1
 }
 
-@test "--check: exit 1 names an absolute retired key" {
+@test "--check: exit 9 names an absolute retired key" {
   check_with_retired_entry "/scripts/lib/gone.sh"
-  [ "${status}" -eq 1 ] || return 1
+  [ "${status}" -eq 9 ] || return 1
   [[ "${output}" == *"RETIRED shape INVALID:"* ]] || return 1
   [[ "${output}" == *'! "/scripts/lib/gone.sh"'* ]] || return 1
 }
 
-@test "--check: exit 1 names a retired key with a mid-path dot-dot segment" {
+@test "--check: exit 9 names a retired key with a mid-path dot-dot segment" {
   check_with_retired_entry "a/../../x"
-  [ "${status}" -eq 1 ] || return 1
+  [ "${status}" -eq 9 ] || return 1
   [[ "${output}" == *"RETIRED shape INVALID:"* ]] || return 1
   [[ "${output}" == *'! "a/../../x"'* ]] || return 1
 }
 
-@test "--check: exit 1 names a retired key whose value is not 64-hex" {
+@test "--check: exit 9 names a retired key whose value is not 64-hex" {
   check_with_retired_entry "scripts/lib/gone.sh" \
     "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
-  [ "${status}" -eq 1 ] || return 1
+  [ "${status}" -eq 9 ] || return 1
   [[ "${output}" == *"RETIRED shape INVALID:"* ]] || return 1
   [[ "${output}" == *'! "scripts/lib/gone.sh"'* ]] || return 1
 }
@@ -1021,4 +1040,99 @@ readonly HASHES_KEY_SWAP_JQ='.hashes["manifest.json"] = .hashes["LICENSE"] | del
       return 1
     }
   done
+}
+
+# --- --carry-forward ---------------------------------------------------------
+# The release job regenerates from the tagged tree and passes the last published
+# manifest, because consumers may have received retired entries and hashes the
+# committed copy does not carry. Each fixture writes that "last release" file by hand
+# from the committed manifest.
+
+# Write a last-release manifest derived from the committed one; $1 = a jq filter
+# applied to it. Sets RELEASE to its path.
+write_last_release() {
+  RELEASE="${BATS_TEST_TMPDIR}/last-release.json"
+  jq "$1" "${MANIFEST}" >"${RELEASE}"
+}
+
+@test "--carry-forward: a dropped path is retired at the committed hash and the last release's hash" {
+  local committed released
+  committed="$(ship_lib_a)"
+  released="ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+  write_last_release ".hashes[\"scripts/lib/a.sh\"] = \"${released}\""
+  git -C "${WORK}" rm -q scripts/lib/a.sh
+  git -C "${WORK}" commit -qm drop-a
+
+  run "${SCRIPT}" --carry-forward "${RELEASE}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"RETIRED + scripts/lib/a.sh (${released})"* ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -r '.retired["scripts/lib/a.sh"] | join(",")' "${MANIFEST}")" \
+    == "$(printf '%s\n' "${committed}" "${released}" | LC_ALL=C sort | paste -sd, -)" ]] || return 1
+}
+
+@test "--carry-forward: a retired key only the last release carries survives the regeneration" {
+  ship_lib_a >/dev/null
+  write_last_release '.retired = {"scripts/lib/gone.sh": ["cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34"]}'
+  jq -e '.retired | has("scripts/lib/gone.sh") | not' "${MANIFEST}" >/dev/null || return 1
+
+  run "${SCRIPT}" --carry-forward "${RELEASE}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  jq -e '.retired["scripts/lib/gone.sh"] == ["cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34"]' \
+    "${MANIFEST}" >/dev/null || return 1
+  # a later plain regeneration keeps it, carried from the manifest it now sits in
+  run "${SCRIPT}"
+  [[ "${status}" -eq 0 ]] || return 1
+  jq -e '.retired | has("scripts/lib/gone.sh")' "${MANIFEST}" >/dev/null || return 1
+}
+
+@test "--carry-forward: a path the last release shipped that git still tracks is not retired" {
+  ship_lib_a >/dev/null
+  write_last_release '.hashes["agents/alpha.md"] = "ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56ef56"'
+  run "${SCRIPT}" --carry-forward "${RELEASE}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(jq -r '.retired | length' "${MANIFEST}")" == "0" ]] || return 1
+  [[ "${output}" != *"RETIRED +"* ]] || return 1
+}
+
+@test "--carry-forward: the regenerated manifest passes --check --reference against the same file" {
+  ship_lib_a >/dev/null
+  write_last_release '.retired = {"scripts/lib/gone.sh": ["cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34cd34"]}'
+  # the committed copy lags: content changed after the last regeneration
+  printf '# lib a, edited after the last regeneration\n' >"${WORK}/scripts/lib/a.sh"
+  git -C "${WORK}" commit -qam edit-a
+  # the lagging copy also lacks the key the last release carries: that is the damage verdict, not plain drift
+  run "${SCRIPT}" --check --reference "${RELEASE}"
+  [[ "${status}" -eq 9 ]] || { echo "${output}"; return 1; }
+
+  "${SCRIPT}" --carry-forward "${RELEASE}" >/dev/null 2>&1
+  run "${SCRIPT}" --check --reference "${RELEASE}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+}
+
+@test "--carry-forward: exit 2 and an unchanged manifest on a file that cannot be read as a manifest" {
+  ship_lib_a >/dev/null
+  local before bad_dir="${BATS_TEST_TMPDIR}"
+  before="$(cat "${MANIFEST}")"
+  printf 'not json\n' >"${bad_dir}/not-json.json"
+  printf '{"retired":[]}\n' >"${bad_dir}/array-retired.json"
+  local -a rows=(
+    "absent file|${bad_dir}/absent.json"
+    "not JSON|${bad_dir}/not-json.json"
+    "retired not an object|${bad_dir}/array-retired.json"
+  )
+  local row
+  for row in "${rows[@]}"; do
+    run "${SCRIPT}" --carry-forward "${row#*|}"
+    [[ "${status}" -eq 2 ]] || { echo "${row%%|*}: status ${status}: ${output}"; return 1; }
+    [[ "${output}" == *"generate-manifest --carry-forward: reference manifest"* ]] || return 1
+    [[ "$(cat "${MANIFEST}")" == "${before}" ]] || { echo "${row%%|*}: manifest rewritten"; return 1; }
+  done
+}
+
+@test "--carry-forward: exit 2 on a missing or extra argument" {
+  "${SCRIPT}" >/dev/null
+  run "${SCRIPT}" --carry-forward
+  [[ "${status}" -eq 2 ]] || return 1
+  run "${SCRIPT}" --carry-forward "${MANIFEST}" extra
+  [[ "${status}" -eq 2 ]] || return 1
 }

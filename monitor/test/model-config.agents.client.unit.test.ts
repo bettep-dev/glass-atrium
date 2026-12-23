@@ -68,7 +68,7 @@ describe("a 200 answer becomes a toast when every ticked file took the model, el
   const failures = [
     {
       name: "one refused of three → one line, singular",
-      results: [ok("glass-atrium-dev-android"), { name: "glass-atrium-dev-react", status: "refused", reason: "File is outside the agents folder" }, ok("glass-atrium-intel-researcher", "unchanged")],
+      results: [ok("glass-atrium-dev-android"), { name: "glass-atrium-dev-react", status: "refused", reason: "File is outside the agents folder", code: "outside_folder" }, ok("glass-atrium-intel-researcher", "unchanged")],
       title: "1 of 3 agents not changed — reason on its row",
       retry: ["glass-atrium-dev-react"],
     },
@@ -77,7 +77,7 @@ describe("a 200 answer becomes a toast when every ticked file took the model, el
       results: [
         ok("glass-atrium-dev-android"),
         { name: "glass-atrium-dev-shell", status: "changed_since_load" },
-        { name: "glass-atrium-sec-guard", status: "refused", reason: "File is outside the agents folder" },
+        { name: "glass-atrium-sec-guard", status: "refused", reason: "File is outside the agents folder", code: "outside_folder" },
         ok("glass-atrium-intel-researcher", "unchanged"),
         { name: "glass-atrium-old-agent", status: "gone" },
       ],
@@ -101,6 +101,9 @@ describe("each per-file failure reads as the spec's words on its row", () => {
   const rows = [
     { name: "a pin moved since the page loaded", result: { status: "changed_since_load" }, words: "Not changed — the file changed after this page loaded" },
     { name: "a refusal the screen has no words for keeps the server's reason", result: { status: "refused", reason: "More than one model line" }, words: "Not changed — more than one model line" },
+    { name: "the screen's own words follow the code, whatever the reason text", result: { status: "refused", reason: "Reworded by the server", code: "outside_folder" }, words: "Not changed — the file is outside the agents folder" },
+    { name: "a reason text with no code is never matched to the screen's words", result: { status: "refused", reason: "File is outside the agents folder" }, words: "Not changed — file is outside the agents folder" },
+    { name: "a code the screen does not know keeps the server's reason", result: { status: "refused", reason: "Some new refusal", code: "toString" }, words: "Not changed — some new refusal" },
   ];
   for (const row of rows) {
     test(row.name, () => assert.strictEqual(fn("getAgentReasonMC")({ name: "x", ...row.result }), row.words));
@@ -189,15 +192,18 @@ describe("the selection bar reads its state in words", () => {
     assert.strictEqual(text, "Select agents to set one model for all of them");
     assert.doesNotMatch(html, /<select|<button/);
   });
-  test("ticked → the count, the model choice in order, Apply naming the count and Clear selection", () => {
+  test("ticked → the count, the model choice in order, Apply naming the count and the Clear selection glyph button", () => {
     const { html, text } = barText({ count: 3 });
-    assert.match(text, /^3 selected .*Apply to 3 agents Clear selection$/);
+    assert.match(text, /^3 selected .*Apply to 3 agents$/);
+    const [clear] = [...html.matchAll(/<button[^>]*aria-label="Clear selection"[^>]*>/g)].map((m) => m[0]);
+    assert.match(clear ?? "", /class="btn ghost icon ms-auto"/);
+    assert.match(clear ?? "", /title="Clear selection"/);
     const options = [...html.matchAll(/<option[^>]*value="([^"]*)"/g)].map((m) => m[1]);
     assert.deepStrictEqual(options, ["", OPUS, SONNET, "inherit"]);
     assert.match(html, /<option[^>]*value="inherit"[^>]*>No pin — session model</);
     assert.match(html, /<option[^>]*value=""[^>]*>Choose a model</);
   });
-  test("one ticked → the singular", () => assert.match(barText({ count: 1 }).text, /Apply to 1 agent Clear/));
+  test("one ticked → the singular", () => assert.match(barText({ count: 1 }).text, /Apply to 1 agent$/));
   test("Apply with no model → the alert and the select's crit edge", () => {
     const { html } = barText({ count: 3, isModelMissing: true });
     assert.match(html, /role="alert"[^>]*>(?:<[^>]+>)*✕/);
@@ -225,12 +231,35 @@ describe("the card states", () => {
   test("a failed read says the agent list could not be read", () => {
     assert.match(collectText(section({ state: "unavailable", agents: undefined })), /Not available — the agent list could not be read\./);
   });
-  test("a listed card carries the timing sub, the cost line foot and the head mark for unreadable files", () => {
-    const text = collectText(section({ unreadable: UNREADABLE }));
+  test("a listed card carries the timing sub and the head mark for unreadable files, and no foot line", () => {
+    const tree = section({ unreadable: UNREADABLE });
+    const text = collectText(tree);
     assert.match(text, /Agent models/);
     assert.match(text, /Applies after a session restart/);
-    assert.match(text, /Fable and Opus: deepest, costliest\. Haiku: fastest, cheapest\./);
     assert.match(text, /1 file not readable/);
+    assert.doesNotMatch(text, /deepest, costliest/, "how the model families differ is not a line on the card");
+    assert.strictEqual(findNodes(tree, (n) => String(n.props.className ?? "").split(/\s+/).includes("card-foot")).length, 0);
+  });
+  // a sentence that only explains the model choice sits behind the card's ⓘ, beside the timing caveat and the spawn order
+  test("the card's ⓘ says how the model families differ", () => {
+    const text = collectText(render("AgentInfoMC", {})).replace(/\s+/g, " ");
+    assert.match(text, /deepest, costliest\. .*fastest, cheapest\./);
+    assert.match(text, /How a spawn picks its model/);
+    assert.match(text, /Where a pin lives/);
+  });
+  // design.md §5.3 → a column's definition opens from the card's ⓘ, never from a hover-only title on its head
+  test("the Model column's definition is a term in the card's ⓘ, worded as it was, and no title on the card carries it", () => {
+    const sentence = "Read from each agent file's model line";
+    const info = render("AgentInfoMC", {});
+    const terms = findNodes(info, (n) => n.type === "dt").map((n) => collectText(n).trim());
+    assert.ok(terms.includes("Model"), `the ⓘ lists Model among its terms: ${terms.join(" | ")}`);
+    assert.match(getHtml(info), new RegExp(`<dt[^>]*>Model</dt>\\s*<dd[^>]*>${sentence}</dd>`), "Model reads its sentence unchanged");
+
+    const card = section({});
+    const heads = findNodes(card, (n) => n.type === "th").map((n) => collectText(n).trim());
+    assert.ok(heads.includes("Model"), `the table still heads the column Model: ${heads.join(" | ")}`);
+    assert.strictEqual(findNodes(card, (n) => String(n.props.title ?? "").includes("model line")).length, 0, "no hover title holds the definition");
+    assert.ok(!getHtml(card).includes(sentence), "the sentence sits behind the ⓘ, not on the card face");
   });
   test("loading holds twelve skeleton rows under the header", () => {
     const tree = section({ state: "loading", agents: undefined });

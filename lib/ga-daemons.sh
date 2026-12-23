@@ -175,3 +175,50 @@ stop_detached_daemons() {
   # postgres server + /tmp socket intentionally NOT touched — a healthy server is the user's (orphan clear is install-scoped).
   return 0
 }
+
+# The interpreter resolver (ga_autoagent_python_bin) is loaded here when this lib is sourced alone (the
+# launcher's engine has already loaded it through lib/ga-env.sh).
+if ! declare -F ga_autoagent_python_bin >/dev/null && [[ -f "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" ]]; then
+  # shellcheck source=scripts/lib/ga-python.sh
+  source "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh"
+fi
+
+# ga_approve_trial_is_terminal — both ends of this shell a terminal (the test seam for ga_approve_trial)
+ga_approve_trial_is_terminal() { [[ -t 0 && -t 1 ]]; }
+
+# ga_approve_trial KEY — `glass-atrium approve-trial <trial key>`: the owner's approval of one open live
+# trial's canary text. Runs this install's autoagent/daemon_cycle.py --approve-trial KEY on the owner's
+# own terminal: it shows the exact text every treatment-arm spawn will receive (control characters
+# escaped) and records a sealed approval only when the first characters of the text's sha256 are typed
+# back. Until then the daemon writes no canary for that trial. The daemon module enforces every rule
+# itself (agent-session env refused, both ends a terminal, open trial, sealed pre-registration, hash
+# match); the checks here only fail early with the CLI's own usage line, and its exit code passes
+# through (18 = refused, nothing written). Python: ga_autoagent_python_bin's answer
+# (AUTOAGENT_PYTHON_BIN, else the install's pinned environment when it has one, else python3) — the
+# interpreter daemon-cycle.sh runs the module with. Returns 2 on a usage error.
+ga_approve_trial() {
+  local key="${1:-}" python_bin
+  python_bin="$(ga_autoagent_python_bin)"
+  local module="${GA_ROOT}/autoagent/daemon_cycle.py"
+  if [[ $# -ne 1 || ! "${key}" =~ ^[0-9a-f]{64}$ ]]; then
+    printf '%s\n' 'usage: glass-atrium approve-trial <trial key>   (64 lowercase hex characters, as the daemon'"'"'s warning names it)' >&2
+    return 2
+  fi
+  if [[ -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" ]]; then
+    printf '%s\n' 'glass-atrium approve-trial: refused — run from an agent session; the approval is the owner'"'"'s, typed in a terminal' >&2
+    return 18
+  fi
+  if ! ga_approve_trial_is_terminal; then
+    printf '%s\n' 'glass-atrium approve-trial: refused — no interactive terminal' >&2
+    return 18
+  fi
+  if [[ ! -f "${module}" ]]; then
+    printf 'glass-atrium approve-trial: %s not found — is this an installed tree?\n' "${module}" >&2
+    return 1
+  fi
+  if ! command -v "${python_bin}" >/dev/null 2>&1; then
+    printf 'glass-atrium approve-trial: %s not found\n' "${python_bin}" >&2
+    return 1
+  fi
+  "${python_bin}" "${module}" --approve-trial "${key}"
+}

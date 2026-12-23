@@ -38,10 +38,11 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -177,6 +178,15 @@ class ProposalStatusSent(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         (proposal,) = [e for e in sent if e["op"] == _OP.PLAIN]
         return proposal["args"]
+
+    def test_the_run_row_of_a_cycle_sends_empty_notes(self) -> None:
+        # the upsert keeps a column the write does not name, so a run-row-only record's notes on
+        # the same date would outlive the cycle that replaces its row unless the notes are sent
+        exit_code, sent, _ = self._push([_patch()])
+        self.assertEqual(exit_code, 0)
+        (run_row,) = [e for e in sent if e["op"] == "write_daemon_run"]
+        self.assertEqual(run_row["args"]["notes"], "")
+        self.assertFalse(run_row["args"]["notes"].startswith(writer.RUN_ROW_ONLY_NOTE_PREFIX))
 
     def test_a_carried_status_is_sent_and_only_an_absent_one_falls_back(self) -> None:
         rows = [
@@ -345,7 +355,7 @@ class ProposalStatusSent(unittest.TestCase):
         )
         baseline = dc.WindowCount(spawns=200, events=20, sessions=20)
         power_pass = dc.PowerPass(pattern, baseline, 1.5, 500.0, [], None, None)
-        windows = dc.get_pair_windows(datetime(2026, 10, 3, 2, 0, tzinfo=timezone.utc))
+        windows = dc.get_pair_windows(datetime(2026, 10, 3, 2, 0, tzinfo=UTC))
         power = dc.PowerResult({}, [power_pass], windows)
         with tempfile.TemporaryDirectory() as tmp:
             agents_dir = Path(tmp)
@@ -370,12 +380,14 @@ class ProposalStatusSent(unittest.TestCase):
                     lambda *a, **k: dc.PreVerifyResult(True, "ok", {}, "ok", 0),
                 ),
                 # the roster read at its DB seam: every roster name answered, no spawn
-                mock.patch.object(dc, "HAS_PG_PATTERN_READ", True),
+                mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True),
                 mock.patch.object(
-                    dc,
+                    dc.pg_access,
                     "_pg_read_spawn_facts",
                     lambda names, _windows: (None, {name: [] for name in names}),
                 ),
+                # the bound payload is sealed with the daemon key → a key under this data root only
+                mock.patch.dict(os.environ, {"GA_DATA_ROOT": tmp}),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
                 return dc.build_patch_result(
@@ -457,6 +469,79 @@ class CycleReportJson(unittest.TestCase):
             written = json.loads(out.read_text(encoding="utf-8"))
         self.assertEqual(written["cycle_date"], "2026-10-03")
         self.assertNotIn("solution_history", written)
+
+
+class RunRowOnly(unittest.TestCase):
+    """--run-row-only: one insert-if-absent run row, never the report, a payload or a proposal."""
+
+    def _push(self, stage: str, *, is_committed: bool = True) -> tuple[int, list[dict], str]:
+        sent: list[dict] = []
+
+        def record(envelope: dict) -> bool:
+            sent.append(envelope)
+            return is_committed
+
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            # a report at OUT_PATH from an earlier run: run-row-only must not read it
+            report = Path(tmp) / "autoagent-2026-10-03.json"
+            report.write_text(
+                json.dumps({"patches": [{"pattern_label": "p", "target_file": "agents/a.md"}]}),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(writer, "OUT_PATH", str(report)),
+                mock.patch.object(writer, "CYCLE_DATE", "2026-10-03"),
+                mock.patch.object(writer, "CYCLE_STARTED_AT", "2026-10-03T02:00:00Z"),
+                mock.patch.object(writer, "_invoke_helper", side_effect=record),
+                mock.patch.dict(os.environ, {"RUN_ROW_STAGE": stage}),
+                contextlib.redirect_stderr(stderr),
+            ):
+                exit_code = writer.main(["--run-row-only"])
+        return exit_code, sent, stderr.getvalue()
+
+    def test_each_stage_sends_one_insert_if_absent_run_row_and_nothing_else(self) -> None:
+        for stage in ("apply", "aggregate"):
+            with self.subTest(stage):
+                exit_code, sent, _ = self._push(stage)
+
+                self.assertEqual(exit_code, 0)
+                (envelope,) = sent
+                self.assertEqual(envelope["op"], "ensure_daemon_run")
+                args = envelope["args"]
+                self.assertEqual(
+                    {key: args[key] for key in ("daemon_name", "run_date", "started_at", "status")},
+                    {
+                        "daemon_name": "autoagent",
+                        "run_date": "2026-10-03",
+                        "started_at": "2026-10-03T02:00:00Z",
+                        # never ok: no cycle ran, so the day must not read as a clean one
+                        "status": "partial",
+                    },
+                )
+                self.assertTrue(args["notes"].startswith(f"run row only: {stage}-only dispatch"))
+                self.assertEqual(
+                    (args["patches_count"], args["patches_apply_count"], args["patches_reject_count"]),
+                    (0, 0, 0),
+                )
+                self.assertIn(f"{stage}-only", args["notes"])
+                self.assertNotIn("payload", args)
+
+    def test_an_unknown_stage_sends_nothing_and_fails(self) -> None:
+        exit_code, sent, stderr_text = self._push("cycle")
+
+        self.assertEqual((exit_code, sent), (1, []))
+        self.assertIn("run-row-only refused", stderr_text)
+
+    def test_a_failed_write_exits_non_zero(self) -> None:
+        exit_code, sent, stderr_text = self._push("apply", is_committed=False)
+
+        self.assertEqual((exit_code, len(sent)), (1, 1))
+        self.assertIn("run-row-only write failed", stderr_text)
+
+    def test_an_unknown_argument_is_a_usage_error(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(writer.main(["--payload-too"]), 2)
 
 
 if __name__ == "__main__":

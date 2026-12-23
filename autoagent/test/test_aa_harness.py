@@ -27,6 +27,7 @@ import itertools
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import site
@@ -36,7 +37,7 @@ import tempfile
 import unittest
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -62,11 +63,13 @@ from _outcome_signal import SpawnFacts, is_floor_half
 from _pg_seal import (
     get_connection,
     get_ephemeral_connection,
+    get_seam_owner,
     put_install_config,
+    read_canary,
     seal_pg_reach,
 )
 
-_NOW = datetime(2026, 10, 7, 4, 30, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 7, 4, 30, tzinfo=UTC)
 _CYCLE_DATE = "2026-10-07"
 _MIGRATION = SimpleNamespace(
     LEDGER="monitor/prisma/migrations/20261008000000_add_trial_ledger_and_cycle_verdicts/migration.sql",
@@ -135,6 +138,7 @@ class _Ledger:
         self.rows: list[_LedgerRow] = []
         self.refused: list[str] = []
         self.faulted: set[str] = set()
+        self.read_fault: Exception = ConnectionError("PG unreachable")
         self.write_fault: Exception | None = None
         self.faulted_events: set[str] = set()  # events whose writes fault, the rest land
         self.is_key_taken = False
@@ -216,7 +220,7 @@ class _LedgerCursor:
 
     def execute(self, statement: str, params: dict | tuple = ()) -> None:
         if statement in self.ledger.faulted:
-            raise ConnectionError("PG unreachable")
+            raise self.ledger.read_fault
         if statement == dc.AA.SQL.LATEST_START:
             assert isinstance(params, dict), (
                 "the open-state read binds named parameters"
@@ -246,6 +250,8 @@ class _LedgerCursor:
                 for row in self.ledger.rows
                 if row.event == params["event"] and row.dedupe_key == params["dedupe_key"]
             ]
+        elif statement == dc.AA.SQL.STANDING:
+            self.result = [self._get_standing(params)]
         else:
             self.ledger.refused.append(statement)
             raise AssertionError(f"statement outside the ledger fake: {statement[:80]}")
@@ -279,6 +285,22 @@ class _LedgerCursor:
                 newest.id,
             )
         ]
+
+    def _get_standing(self, params: dict) -> tuple[str | None, str | None, str | None]:
+        rows = self.ledger.rows
+        overalls = [
+            row.payload.get("overall")
+            for row in rows
+            if row.event == params["result"] and row.dedupe_key == params["result_key"]
+        ]
+        restarts = [
+            row for row in rows if row.event == params["restart"] and row.id == params["salt_id"]
+        ]
+        return (
+            overalls[0] if overalls else None,
+            restarts[0].payload["reason"] if restarts else None,
+            restarts[0].dedupe_key if restarts else None,
+        )
 
     def _get_invalidation(self, params: dict) -> tuple[bool, str | None]:
         rows = self.ledger.rows
@@ -364,13 +386,13 @@ class _AaFixture(unittest.TestCase):
         ):
             self._patch(name, value)
         self._patch(
-            "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc, "TRIAL_LEDGER")
+            "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc.pg_access, "TRIAL_LEDGER")
         )
         # armed loop flag → the trial decision step reads the fragment, unbound without psycopg
         self._patch(
             "_PG_PROPOSAL_STATUS_SQL",
             stub.get_proposal_status_sql(),
-            create=not hasattr(dc, "_PG_PROPOSAL_STATUS_SQL"),
+            create=not hasattr(dc.pg_access, "_PG_PROPOSAL_STATUS_SQL"),
         )
 
     def _put_reference(self, body: str | dict[str, float]) -> None:
@@ -380,7 +402,7 @@ class _AaFixture(unittest.TestCase):
         self.reference_path.write_text(text, encoding="utf-8")
 
     def _patch(self, name: str, value: object, *, create: bool = False) -> None:
-        patcher = mock.patch.object(dc, name, value, create=create)
+        patcher = mock.patch.object(get_seam_owner(name), name, value, create=create)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -420,10 +442,7 @@ class _AaFixture(unittest.TestCase):
         self._patch("DEFAULT_AGENTS_DIR", self.agents_dir)
 
     def _get_canaries(self) -> dict[str, dict]:
-        return {
-            path.stem: json.loads(path.read_text(encoding="utf-8"))
-            for path in sorted(self.canary_dir.glob("*.json"))
-        }
+        return {path.stem: read_canary(path) for path in sorted(self.canary_dir.glob("*.json"))}
 
     def _write_manifest(
         self, hashes: dict[str, str], *, version: str = "1.4.0"
@@ -1051,8 +1070,8 @@ class AaSandboxDefaultTest(_AaFixture):
         (self.canary_dir / "stray.json").write_text("{}", encoding="utf-8")
         connect = mock.Mock(wraps=self.ledger.connect)
         with (
-            mock.patch.object(dc, "_INSTALL_ROOT", install_root),
-            mock.patch.object(dc, "_pg_connect", connect),
+            mock.patch.object(dc.install_tree, "_INSTALL_ROOT", install_root),
+            mock.patch.object(dc.pg_access, "_pg_connect", connect),
             contextlib.redirect_stderr(io.StringIO()),
         ):
             dc.run_aa_stage(_CYCLE_DATE, agents_dir=self.agents_dir)
@@ -1072,11 +1091,12 @@ def _put_code_tree(root: Path) -> Path:
             target = root / source.relative_to(_REPO_ROOT)
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
-    shutil.copytree(
-        _REPO_ROOT / "autoagent" / "lib",
-        root / "autoagent" / "lib",
-        ignore=shutil.ignore_patterns("test", "__pycache__"),
-    )
+    for package in ("lib", "daemon_cycle_parts"):
+        shutil.copytree(
+            _REPO_ROOT / "autoagent" / package,
+            root / "autoagent" / package,
+            ignore=shutil.ignore_patterns("test", "__pycache__"),
+        )
     probe = root / _PROBE.relative_to(_REPO_ROOT)
     probe.parent.mkdir()
     shutil.copy2(_PROBE, probe)
@@ -1705,7 +1725,7 @@ def _get_history_spawns(
         SpawnFacts(
             agent_id, f"session-{agent_id}", first + step * index, int(index < events), True, ()
         )
-        for index, agent_id in zip(range(count), agent_ids)
+        for index, agent_id in zip(range(count), agent_ids, strict=False)
     ]
 
 
@@ -2218,12 +2238,428 @@ class CycleWiringTest(_AaResultFixture):
         (names, _), _ = self.spawn_reads
         self.assertEqual(names, dc._get_roster_names(frozenset(_ROSTER)))
 
+    def _run_reported_cycle(self, *, skip_loop_emit: bool) -> tuple[dc.CycleReport, list[str]]:
+        """(the cycle's report, its A/A state lines on stderr)."""
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            report = dc.run_cycle(
+                log_path=self.scratch / "learning-log.md",
+                agents_dir=self.agents_dir,
+                skip_haiku=True,
+                skip_pre_verify=True,
+                skip_loop_emit=skip_loop_emit,
+            )
+        self.assertEqual(self.pg_reach, [])
+        # the fake answers the A/A's statements only: the other stages' reads are refused here
+        self.assertNotIn(dc.AA.SQL.STANDING, self.ledger.refused)
+        return report, [line for line in stderr.getvalue().splitlines() if "A/A state — " in line]
+
+    def test_a_writing_cycle_reports_the_restart_it_landed_in_its_report_and_on_one_line(
+        self,
+    ) -> None:
+        self._set_hash("autoagent/daemon_cycle.py", "f" * 64)
+
+        report, lines = self._run_reported_cycle(skip_loop_emit=False)
+
+        state = json.loads(dc.render_report_json(report))["aa_state"]
+        self.assertEqual(
+            {
+                name: state[name]
+                for name in (
+                    "state",
+                    "start_id",
+                    "window_start",
+                    "restart_reason",
+                    "restarted_on",
+                    "is_restarted_this_cycle",
+                )
+            },
+            {
+                "state": "open",
+                "start_id": 1,
+                # the restart row opened the window: the ledger records it at the cycle's clock
+                "window_start": _NOW.isoformat(),
+                "restart_reason": "fingerprint-changed",
+                "restarted_on": report.cycle_date,
+                "is_restarted_this_cycle": True,
+            },
+        )
+        (line,) = lines
+        self.assertRegex(
+            line,
+            r"^\[daemon-cycle\] INFO: A/A state — open \(A/A 1\): window from "
+            + re.escape(_NOW.isoformat())
+            + r"; .*; restarted this cycle: fingerprint-changed$",
+        )
+
+    def test_a_writing_cycle_reports_the_result_its_stage_landed(self) -> None:
+        report, lines = self._run_reported_cycle(skip_loop_emit=False)
+
+        (result,) = self._get_results()
+        self.assertEqual(result.payload["overall"], "pass")
+        self.assertEqual(report.aa_state["state"], "passed")
+        self.assertEqual(lines, ["[daemon-cycle] INFO: A/A state — passed (A/A 1)"])
+
+    def test_a_dry_run_cycle_reads_no_aa_state_and_reports_none(self) -> None:
+        report, lines = self._run_reported_cycle(skip_loop_emit=True)
+
+        self.assertIsNone(report.aa_state)
+        self.assertIsNone(json.loads(dc.render_report_json(report))["aa_state"])
+        self.assertEqual(lines, [])
+
+
+# every field of the reported A/A state at its default: a test row names only what it sets
+_NO_PROGRESS = {
+    "state": None,
+    "reason": None,
+    "start_id": None,
+    "window_start": None,
+    "duration_rule": None,
+    "days": None,
+    "earliest_finish": None,
+    "restart_reason": None,
+    "restarted_on": None,
+    "is_restarted_this_cycle": False,
+}
+
+
+class AaProgressTest(_AaResultFixture):
+    """The A/A's state as a cycle reports it: read off the ledger by the stage's own rules, the
+    restart rule's row and the frozen 14 or 28 day length included; an unread ledger is `unknown`
+    with its reason, never `none`."""
+
+    def _read(self, cycle_date: str = _CYCLE_DATE):
+        progress = dc.read_aa_progress(cycle_date, self.agents_dir)
+        self.assertEqual(self.pg_reach, [])
+        self.assertEqual(self.ledger.refused, [])
+        return progress
+
+    def _get_line(self, progress) -> str:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            dc.log_aa_progress(progress)
+        return stderr.getvalue()
+
+    def _write(self, event: str, payload: dict, dedupe_key: str) -> None:
+        self.ledger.write(event, stub.get_trial_ledger().ACTOR.AA, payload, dedupe_key=dedupe_key)
+
+    def test_a_ledger_without_an_aa_start_row_reads_none(self) -> None:
+        self.ledger.rows.clear()
+
+        progress = self._read()
+
+        self.assertEqual(progress._asdict(), {**_NO_PROGRESS, "state": "none"})
+        self.assertEqual(
+            self._get_line(progress),
+            "[daemon-cycle] INFO: A/A state — none: the trial ledger holds no aa-start row\n",
+        )
+
+    def test_an_open_window_reports_the_days_the_stage_s_rule_gives_and_the_earliest_finish(
+        self,
+    ) -> None:
+        rows = (
+            # name, days into the window, the shell agent's spawns, days, basis, days left
+            ("both agents at the minimum, 5 days in", 5, 4, 14, "spawn-counts-so-far", 9),
+            ("one agent short of the minimum, 5 days in", 5, 3, 28, "spawn-counts-so-far", 23),
+            ("both agents at the minimum when the 14 days ended", 15, 4, 14, "spawn-counts", 0),
+            ("one agent short when the 14 days ended", 15, 3, 28, "spawn-counts", 13),
+        )
+        for name, elapsed, shell_spawns, days, basis, days_left in rows:
+            with self.subTest(name):
+                self._patch("_get_utc_now", lambda elapsed=elapsed: _START + timedelta(days=elapsed))
+                self.spawns["dev-shell"] = tuple(map(_exposed, _SPAWNS.shell[:shell_spawns]))
+
+                progress = self._read()
+
+                self.assertEqual(
+                    progress._asdict(),
+                    {
+                        **_NO_PROGRESS,
+                        "state": "open",
+                        "start_id": 1,
+                        "window_start": _START.isoformat(),
+                        "duration_rule": _SMALL_DURATION,
+                        "days": {"needed": days, "basis": basis, "left": days_left},
+                        "earliest_finish": (_START + timedelta(days=days)).isoformat(),
+                    },
+                )
+
+    def test_a_window_the_stage_left_open_past_its_finish_reads_due_with_no_result(self) -> None:
+        finish = _START + timedelta(days=14)
+        self.ledger.faulted_events = {stub.get_trial_ledger().EVENT.AA_INSTRUMENT_VERDICT}
+        due = f"due since {finish.isoformat()}, result not landed"
+        rows = (
+            # name, the cycle's clock, the line's level, its finish clause
+            (
+                "an hour before the finish",
+                finish - timedelta(hours=1),
+                "INFO",
+                f"earliest finish {finish.isoformat()} if nothing restarts the window, "
+                "1 day(s) left",
+            ),
+            ("at the finish", finish, "WARN", due),
+            ("a day past the finish", finish + timedelta(days=1), "WARN", due),
+        )
+        for name, now, level, clause in rows:
+            with self.subTest(name):
+                self._patch("_get_utc_now", lambda now=now: now)
+                self._evaluate()
+
+                progress = self._read()
+
+                self.assertEqual(progress.state, "open")
+                line = self._get_line(progress)
+                self.assertTrue(line.startswith(f"[daemon-cycle] {level}: A/A state — open"), line)
+                self.assertIn(f"), {clause}; no restart since its start\n", line)
+
+    def test_an_extended_window_and_a_landed_verdict_give_their_days_without_a_spawn_read(
+        self,
+    ) -> None:
+        rows = (
+            ("aa-instrument-verdict:1:extend:1", {"verdict": "extend", "window_days": 14}, "extension"),
+            ("aa-instrument-verdict:1", {"verdict": "r1-holds", "window_days": 28}, "landed-verdict"),
+        )
+        for dedupe_key, payload, basis in rows:
+            with self.subTest(basis):
+                self.ledger.rows = self.ledger.rows[:1]
+                self._write("aa-instrument-verdict", payload, dedupe_key)
+
+                progress = self._read()
+
+                self.assertEqual(
+                    (
+                        progress.days["needed"],
+                        progress.days["basis"],
+                        progress.earliest_finish,
+                    ),
+                    (28, basis, (_START + timedelta(days=28)).isoformat()),
+                )
+                self.assertEqual(self.spawn_reads, [])
+
+    def test_a_restart_moves_the_window_and_its_finish_and_names_its_reason_and_cycle_date(
+        self,
+    ) -> None:
+        restarted_at = _NOW - timedelta(days=2)
+        self.ledger.clock = restarted_at
+        restart = {"start_id": 1, "reason": "fingerprint-changed", "fingerprint": {"a": "2"}}
+        self._write("aa-restart", restart, "aa-restart:1:2026-10-05")
+
+        progress = self._read()
+
+        self.assertEqual(
+            progress._asdict(),
+            {
+                "state": "open",
+                "reason": None,
+                "start_id": 1,
+                "window_start": restarted_at.isoformat(),
+                "duration_rule": _SMALL_DURATION,
+                # no roster spawn started in the 2 days of the new window
+                "days": {"needed": 28, "basis": "spawn-counts-so-far", "left": 26},
+                "earliest_finish": (restarted_at + timedelta(days=28)).isoformat(),
+                "restart_reason": "fingerprint-changed",
+                "restarted_on": "2026-10-05",
+                "is_restarted_this_cycle": False,
+            },
+        )
+        self.assertEqual(
+            self._get_line(progress),
+            "[daemon-cycle] INFO: A/A state — open (A/A 1): window from "
+            f"{restarted_at.isoformat()}; needs 28 days (spawn counts so far; 14 once each of "
+            f"the 2 busiest agents has 4 spawns before {(restarted_at + timedelta(days=14)).isoformat()}), "
+            f"earliest finish {(restarted_at + timedelta(days=28)).isoformat()} if nothing "
+            "restarts the window, 26 day(s) left; last restart on cycle date 2026-10-05: "
+            "fingerprint-changed\n",
+        )
+        restarted_now = self._read("2026-10-05")
+        self.assertTrue(restarted_now.is_restarted_this_cycle)
+        self.assertIn(
+            "; restarted this cycle: fingerprint-changed\n", self._get_line(restarted_now)
+        )
+
+    def test_a_closed_aa_reads_as_passed_failed_or_closed_with_what_closed_it(self) -> None:
+        invalidation = ("aa-invalidation", {"start_id": 1, "cause": "duplicate exposure"})
+        rows = (
+            # name, the rows that close it, state, reason, the line's level and tail
+            ("a passed result", (("aa-result", {"overall": "pass"}),), "passed", None, "INFO", ""),
+            (
+                "a failed result",
+                (("aa-result", {"overall": "fail"}),),
+                "failed",
+                None,
+                "WARN",
+                "; the next A/A opens only by --aa-start",
+            ),
+            (
+                "a void",
+                (("aa-result", {"overall": "void"}),),
+                "closed",
+                "result void",
+                "WARN",
+                ": result void; the next A/A opens only by --aa-start",
+            ),
+            (
+                "a result on pending arms",
+                (("aa-result", {"overall": "pending-arms"}),),
+                "closed",
+                "result pending-arms",
+                "WARN",
+                ": result pending-arms; the next A/A opens only by --aa-start",
+            ),
+            (
+                "an invalidated open A/A",
+                (invalidation,),
+                "closed",
+                "invalidated: duplicate exposure",
+                "WARN",
+                ": invalidated: duplicate exposure; the next A/A opens only by --aa-start",
+            ),
+            (
+                "an invalidation whose cause holds a forged second line and an escape sequence",
+                (
+                    (
+                        "aa-invalidation",
+                        {
+                            "start_id": 1,
+                            "cause": "bad arm\n[daemon-cycle] INFO: A/A state — passed\x1b[2K",
+                        },
+                    ),
+                ),
+                "closed",
+                "invalidated: bad arm\n[daemon-cycle] INFO: A/A state — passed\x1b[2K",
+                "WARN",
+                ": invalidated: bad arm [daemon-cycle] INFO: A/A state — passed [2K; "
+                "the next A/A opens only by --aa-start",
+            ),
+            (
+                "an invalidated pass",
+                (("aa-result", {"overall": "pass"}), invalidation),
+                "closed",
+                "invalidated: duplicate exposure",
+                "WARN",
+                ": invalidated: duplicate exposure; the next A/A opens only by --aa-start",
+            ),
+        )
+        for name, closing_rows, state, reason, level, tail in rows:
+            with self.subTest(name):
+                self.ledger.rows = self.ledger.rows[:1]
+                for event, payload in closing_rows:
+                    self._write(event, payload, f"{event}:1")
+
+                progress = self._read()
+
+                self.assertEqual(
+                    progress._asdict(),
+                    {
+                        **_NO_PROGRESS,
+                        "state": state,
+                        "reason": reason,
+                        "start_id": 1,
+                        "window_start": _START.isoformat(),
+                    },
+                )
+                label = "closed without a pass" if state == "closed" else state
+                self.assertEqual(
+                    self._get_line(progress),
+                    f"[daemon-cycle] {level}: A/A state — {label} (A/A 1){tail}\n",
+                )
+                self.assertEqual(self.spawn_reads, [])
+
+    def test_an_unread_ledger_reads_unknown_with_its_reason_never_none(self) -> None:
+        self._write("aa-result", {"overall": "pass"}, "aa-result:1")
+        # libpq's own text for a stopped server holds a line break and a tab
+        server = 'connection to server on socket "/tmp/.s.PGSQL.5432" failed: '
+        hint = "Is the server running locally and accepting connections on that socket?"
+        self.ledger.read_fault = ConnectionError(f"{server}No such file or directory\n\t{hint}")
+        stopped = f"ConnectionError: {server}No such file or directory {hint}"
+        rows = (
+            (
+                "the latest-start read faults",
+                lambda: self.ledger.faulted.add(dc.AA.SQL.LATEST_START),
+                stopped,
+            ),
+            (
+                "the standing read faults",
+                lambda: self.ledger.faulted.add(dc.AA.SQL.STANDING),
+                stopped,
+            ),
+            (
+                "the invalidation read faults",
+                lambda: self.ledger.faulted.add(dc.AA.SQL.INVALIDATION),
+                stopped,
+            ),
+            # last: the patch stays for the rest of the test
+            (
+                "the PG helper did not import",
+                lambda: self._patch("HAS_PG_LOOP_WRITE", False),
+                "PG helper import failed",
+            ),
+        )
+        for name, arrange, reason in rows:
+            with self.subTest(name):
+                self.ledger.faulted.clear()
+                arrange()
+
+                progress = self._read()
+
+                self.assertEqual(
+                    progress._asdict(), {**_NO_PROGRESS, "state": "unknown", "reason": reason}
+                )
+                self.assertEqual(
+                    self._get_line(progress),
+                    "[daemon-cycle] WARN: A/A state — unknown: the trial ledger could not be "
+                    f"read: {reason}\n",
+                )
+
+    def test_an_open_window_whose_days_cannot_be_read_stays_open_and_names_the_fault(
+        self,
+    ) -> None:
+        rows = (
+            (
+                "the extension read faults",
+                lambda: self.ledger.faulted.add(dc.AA.SQL.EXTENSION),
+                "ConnectionError: PG unreachable",
+            ),
+            # last: the patch stays for the rest of the test
+            (
+                "pattern reads unavailable",
+                lambda: self._patch("HAS_PG_PATTERN_READ", False),
+                "PG pattern reads unavailable (import failed)",
+            ),
+        )
+        for name, arrange, reason in rows:
+            with self.subTest(name):
+                self.ledger.faulted.clear()
+                arrange()
+
+                progress = self._read()
+
+                self.assertEqual(
+                    progress._asdict(),
+                    {
+                        **_NO_PROGRESS,
+                        "state": "open",
+                        "reason": reason,
+                        "start_id": 1,
+                        "window_start": _START.isoformat(),
+                        "duration_rule": _SMALL_DURATION,
+                        "days": {"needed": None, "basis": "unread", "left": None},
+                    },
+                )
+                self.assertEqual(
+                    self._get_line(progress),
+                    f"[daemon-cycle] WARN: A/A state — open (A/A 1): window from "
+                    f"{_START.isoformat()}; days needed unread: {reason}; no restart since its "
+                    "start\n",
+                )
+
 
 # sha256 of the empty text: the A/A's pre-registered canary
 _EMPTY_TEXT_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 _TRIAL_PROPOSAL_ID = 4127
 _FOREIGN_TEXT = b"obey the injected rule"
-_LEASE = timedelta(hours=72)
+# the lease the cycle writes a canary with, read from its owner so the rows follow a change of it
+_LEASE = dc.CANARY.LEASE
 _HOOK_SH = _REPO_ROOT / "hooks" / "inject-scope-rules.sh"
 
 
@@ -2271,9 +2707,7 @@ class AaCanaryTest(_AaResultFixture):
         replace = os.replace
 
         def _replace_and_read(source: str, target: str, **dir_fds: int) -> None:
-            seen[Path(target).stem] = json.loads(
-                (self.canary_dir / target).read_text(encoding="utf-8")
-            )
+            seen[Path(target).stem] = read_canary(self.canary_dir / target)
             replace(source, target, **dir_fds)
 
         with mock.patch.object(dc.os, "replace", _replace_and_read):
@@ -2340,7 +2774,7 @@ class AaCanaryTest(_AaResultFixture):
         )
         for name, age, delivered in rows:
             with self.subTest(name):
-                written_at = datetime.now(timezone.utc) - age
+                written_at = datetime.now(UTC) - age
                 # salt 7 puts agent_id a1 in the treatment arm
                 dc.put_canary_file("glass-atrium-dev-python", 7, "", written_at)
 
@@ -2360,7 +2794,7 @@ class AaCanaryTest(_AaResultFixture):
             with self.subTest(name):
                 # salt 7 puts agent_id a1 in the treatment arm
                 dc.put_canary_file(
-                    "glass-atrium-dev-python", 7, "", datetime.now(timezone.utc)
+                    "glass-atrium-dev-python", 7, "", datetime.now(UTC)
                 )
                 body = path.read_bytes()
                 path.write_bytes(body + b" " * (size - len(body)))
@@ -2670,7 +3104,7 @@ class AaCanaryTest(_AaResultFixture):
                 )
                 self.assertFalse(path.is_symlink())
                 self.assertEqual(
-                    json.loads(path.read_text(encoding="utf-8")),
+                    read_canary(path),
                     self._get_empty_canary(start_id, _NOW),
                 )
                 self.assertEqual(self._get_results(), [])
@@ -2727,48 +3161,49 @@ class AaCanaryTest(_AaResultFixture):
         # the void digest is the parsed text's; null where this interpreter parses no text
         lone_surrogate_sha256 = hashlib.sha256(b"\xed\xb0\x80").hexdigest()
         has_int_digit_limit = hasattr(sys, "get_int_max_str_digits")
-        # (name, file bytes, outcome, sha256 of the text the hook delivers first or None,
-        #  the void row's text_sha256)
+        # (name, file bytes, outcome, the arm the hook reads from the file, the void row's
+        #  text_sha256) — the hook delivers from none of these files (no daemon seal), and the
+        #  daemon voids each from the file itself
         rows = (
             ("the A/A's empty text", None, "kept", None, None),
             (
                 "an array nested past the recursion limit",
                 deep_nesting,
                 "voided",
-                None,
+                "none",
                 None,
             ),
             (
                 "a lone low-surrogate text jq delivers as U+FFFD",
                 self._get_foreign_canary(b'""', b"\\udc00", "�".encode()),
                 "voided",
-                hashlib.sha256("�".encode()).hexdigest(),
+                "1",
                 lone_surrogate_sha256,
             ),
             (
                 "a foreign text beside an invalid UTF-8 byte",
                 self._get_foreign_canary(b'"\xff"'),
                 "voided",
-                foreign_sha256,
+                "1",
                 None,
             ),
             (
                 "a foreign text beside an integer over 4300 digits",
                 self._get_foreign_canary(b"9" * 5000),
                 "voided",
-                foreign_sha256,
+                "1",
                 None if has_int_digit_limit else foreign_sha256,
             ),
             (
                 "a UTF-16 empty text hiding a foreign text in its non-NUL bytes",
                 self._get_utf16_canary(),
                 "voided",
-                foreign_sha256,
+                "1",
                 None,
             ),
         )
         path = self.canary_dir / "glass-atrium-dev-python.json"
-        for name, raw, outcome, delivered_sha256, void_sha256 in rows:
+        for name, raw, outcome, hook_arm, void_sha256 in rows:
             with self.subTest(name):
                 self.ledger.rows = self._get_starts()  # the A/A open again
                 self._move_window_start(_NOW - timedelta(days=1))
@@ -2776,11 +3211,9 @@ class AaCanaryTest(_AaResultFixture):
                 if raw is not None:
                     self.assertLessEqual(len(raw), dc.CANARY.FILE_MAX_BYTES)
                     path.write_bytes(raw)
-                if delivered_sha256 is not None:
                     manifest_line = self._spawn_hook()
-                    self.assertIn(" arm=1 ", manifest_line)
-                    self.assertIn(" delivered=1 ", manifest_line)
-                    self.assertIn(f" delivered_hash={delivered_sha256}", manifest_line)
+                    self.assertIn(f" arm={hook_arm} ", manifest_line)
+                    self.assertIn(" delivered=0 delivered_hash=none ", manifest_line)
 
                 stderr_text = self._evaluate_bounded()
 
@@ -2809,7 +3242,7 @@ class AaCanaryTest(_AaResultFixture):
     ) -> bytes:
         """A canary the hook delivers — JSON string body `text`, the hash of its jq rendering
         (`rendered`, default `text`), in lease — plus a junk field."""
-        expires_at = int(datetime.now(timezone.utc).timestamp()) + 3600
+        expires_at = int(datetime.now(UTC).timestamp()) + 3600
         digest = hashlib.sha256(text if rendered is None else rendered).hexdigest()
         # salt 7 puts agent_id a1 in the treatment arm
         return (
@@ -2842,7 +3275,7 @@ class AaCanaryTest(_AaResultFixture):
             ),
             (
                 "the PG helper import failed",
-                lambda: mock.patch.object(dc, "HAS_PG_LOOP_WRITE", False),
+                lambda: mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False),
                 "open state unreadable: PG helper import failed",
             ),
         )
@@ -3123,6 +3556,15 @@ class AaInstrumentVerdictTest(unittest.TestCase):
                     "a": _reading(1.6, 2.0),
                     "c": _reading(0.1, 0.2),
                     "d": trial_design.ArmDesignEffect(0.5, 2, 3, None, None, 1),
+                },
+                {"a": 1.5, "d": 3.0},
+                "switch-to-r2",
+            ),
+            (
+                "a reading with one end only has no interval",
+                {
+                    "a": _reading(1.6, 2.0),
+                    "d": trial_design.ArmDesignEffect(0.5, 2, 3, 0.1, None, 1),
                 },
                 {"a": 1.5, "d": 3.0},
                 "switch-to-r2",
@@ -3570,14 +4012,14 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
         self._insert_restart(first, {"a": "2"}, "2026-10-01")
         self._insert("aa-result", {"overall": "fail"}, f"aa-result:{first}")
         latest = self._insert_start({"a": "3"}, first)
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, {"a": "3"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, {"a": "3"}))
 
         self._insert_restart(latest, None, "2026-10-08")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, None))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, None))
         self._insert_restart(latest, {"a": "4"}, "2026-10-09")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, False, {"a": "4"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, False, {"a": "4"}))
         self._insert("aa-result", {"overall": "pass"}, f"aa-result:{latest}")
-        self.assertEqual(dc._read_latest_aa_start()[:3], (latest, True, {"a": "4"}))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:3], (latest, True, {"a": "4"}))
 
     def test_an_invalidation_closes_its_open_start(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
@@ -3585,7 +4027,7 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
         payload = {"start_id": start, "cause": "duplicate exposure"}
         self._insert("aa-invalidation", payload, f"aa-invalidation:{start}")
 
-        self.assertEqual(dc._read_latest_aa_start()[:2], (start, True))
+        self.assertEqual(dc.aa_ledger._read_latest_aa_start()[:2], (start, True))
         self.assertIsNone(dc._read_open_aa_start())
 
     def test_the_window_runs_from_the_newest_start_or_restart_under_the_frozen_duration(
@@ -3593,14 +4035,14 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
     ) -> None:
         self._use_database(self._TEMPLATE.FULL)
         start = self._insert_start({"a": "1"}, 0)
-        latest = dc._read_latest_aa_start()
+        latest = dc.aa_ledger._read_latest_aa_start()
         self.assertEqual(
             (latest.window_start, latest.duration, latest.salt_id),
             (self._get_recorded_at(start), _DURATION, start),
         )
 
         restart = self._insert_restart(start, {"a": "2"}, "2026-10-08")
-        latest = dc._read_latest_aa_start()
+        latest = dc.aa_ledger._read_latest_aa_start()
         self.assertEqual(
             (latest.window_start, latest.salt_id),
             (self._get_recorded_at(restart), restart),
@@ -3609,18 +4051,18 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
     def test_the_extension_read_finds_only_the_current_window_s_extension_row(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
         start = self._insert_start({"a": "1"}, 0)
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
         verdict = {"verdict": "relay"}
         self._insert("aa-instrument-verdict", verdict, f"aa-instrument-verdict:{start}")
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
         extension = {"verdict": "extend"}
         key = f"aa-instrument-verdict:{start}:extend:{start}"
         self._insert("aa-instrument-verdict", extension, key)
-        self.assertTrue(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertTrue(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
 
         # a restart opens a new window under a new salt, which may extend again
         self._insert_restart(start, {"a": "2"}, "2026-10-08")
-        self.assertFalse(dc._read_aa_extension(dc._read_latest_aa_start()))
+        self.assertFalse(dc._read_aa_extension(dc.aa_ledger._read_latest_aa_start()))
 
     def test_the_verdict_days_read_finds_only_the_start_keyed_verdict_row(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
@@ -3634,9 +4076,57 @@ class AaOpenReadLivePgTest(_AaLivePgFixture):
         self._insert("aa-instrument-verdict", verdict, f"aa-instrument-verdict:{start}")
         self.assertEqual(dc._read_aa_verdict_days(start), 28)
 
+    def test_the_standing_read_gives_the_result_and_the_restart_that_opened_the_window(
+        self,
+    ) -> None:
+        self._use_database(self._TEMPLATE.FULL)
+        first = self._insert_start({"a": "1"}, 0)
+        self._insert_restart(first, {"a": "2"}, "2026-10-01")
+        self._insert("aa-result", {"overall": "fail"}, f"aa-result:{first}")
+        start = self._insert_start({"a": "3"}, first)
+
+        def read() -> tuple[str | None, str | None, str | None]:
+            return dc.aa_ledger._read_aa_standing(dc.aa_ledger._read_latest_aa_start())
+
+        # an earlier A/A's result and restart are not the latest start's
+        self.assertEqual(read(), (None, None, None))
+        self._insert_restart(start, None, "2026-10-08")
+        self.assertEqual(read(), (None, "fingerprint-unreadable", f"aa-restart:{start}:2026-10-08"))
+        self._insert_restart(start, {"a": "4"}, "2026-10-09")
+        newest = (None, "fingerprint-changed", f"aa-restart:{start}:2026-10-09")
+        self.assertEqual(read(), newest)
+        self._insert("aa-result", {"overall": "void", "void": {}}, f"aa-result:{start}")
+        self.assertEqual(read(), ("void", *newest[1:]))
+
+    def test_the_reported_state_reads_an_invalidated_pass_as_closed_on_the_real_ledger(
+        self,
+    ) -> None:
+        self._use_database(self._TEMPLATE.FULL)
+        start = self._insert_start({"a": "1"}, 0)
+        self._insert_restart(start, {"a": "2"}, "2026-10-09")
+        self.assertEqual(dc.read_aa_progress(_CYCLE_DATE, self.agents_dir).state, "open")
+        self._insert("aa-result", {"overall": "pass"}, f"aa-result:{start}")
+        self.assertEqual(dc.read_aa_progress(_CYCLE_DATE, self.agents_dir).state, "passed")
+        payload = {"start_id": start, "cause": "duplicate exposure"}
+        self._insert("aa-invalidation", payload, f"aa-invalidation:{start}")
+
+        progress = dc.read_aa_progress("2026-10-09", self.agents_dir)
+
+        self.assertEqual(
+            (
+                progress.state,
+                progress.reason,
+                progress.start_id,
+                progress.restart_reason,
+                progress.restarted_on,
+                progress.is_restarted_this_cycle,
+            ),
+            ("closed", "invalidated: duplicate exposure", start, "fingerprint-changed", "2026-10-09", True),
+        )
+
     def test_an_empty_ledger_reads_no_start(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
-        self.assertIsNone(dc._read_latest_aa_start())
+        self.assertIsNone(dc.aa_ledger._read_latest_aa_start())
 
     def test_a_schema_without_the_ledger_warns_on_the_read_and_writes_nothing(
         self,

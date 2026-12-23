@@ -93,20 +93,20 @@ STUB
 }
 
 run_render() {
-  run env -u ATRIUM_CONFIG_TOML GA_ROOT="${SANDBOX}" PATH="${STUB_BIN}:${PATH}" bash "${RENDER_SH}"
+  run env -u ATRIUM_CONFIG_TOML -u GA_DATA_ROOT GA_ROOT="${SANDBOX}" PATH="${STUB_BIN}:${PATH}" bash "${RENDER_SH}"
 }
 
 @test "append onto a newline-less .env keeps each key on its own line" {
   printf 'SHADOW_DATABASE_URL=postgresql:///glass_atrium_shadow?host=/tmp' >"${SANDBOX}/monitor/.env"
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   grep -q '^ATRIUM_MONITOR_PORT=17842$' "${SANDBOX}/monitor/.env"
   grep -q '^SHADOW_DATABASE_URL=postgresql:///glass_atrium_shadow?host=/tmp$' "${SANDBOX}/monitor/.env"
 }
 
 @test "fresh .env (absent) renders all three keys on own lines" {
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   grep -q '^ATRIUM_MONITOR_PORT=17842$' "${SANDBOX}/monitor/.env"
   grep -q "^CLAUDED_DOCS_HTML_ROOT=${SANDBOX}/monitor/data/documents$" "${SANDBOX}/monitor/.env"
   # tz key present + a CONCRETE resolved zone (the injected host), never 'auto'.
@@ -116,10 +116,35 @@ run_render() {
 
 @test "re-run upserts in place (idempotent, no duplicate keys)" {
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   [[ "$(grep -c '^ATRIUM_MONITOR_PORT=' "${SANDBOX}/monitor/.env")" -eq 1 ]]
+}
+
+@test "an in-place rewrite lands by rename and leaves no temp copy of .env behind" {
+  run_render
+  [[ "${status}" -eq 0 ]] || return 1
+  local tmpdir="${SANDBOX}/tmpdir"
+  mkdir -p "${tmpdir}"
+  run env -u ATRIUM_CONFIG_TOML GA_ROOT="${SANDBOX}" TMPDIR="${tmpdir}" PATH="${STUB_BIN}:${PATH}" bash "${RENDER_SH}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ -z "$(ls -A "${tmpdir}")" ]] || { ls -la "${tmpdir}"; return 1; }
+  [[ "$(find "${SANDBOX}/monitor" -maxdepth 1 -name '.env.*' | wc -l)" -eq 0 ]] || return 1
+  [[ "$(grep -c '^ATRIUM_MONITOR_PORT=17842$' "${SANDBOX}/monitor/.env")" -eq 1 ]]
+}
+
+@test "a failed rewrite keeps the old .env whole, removes its temp file and exits 19" {
+  run_render
+  [[ "${status}" -eq 0 ]] || return 1
+  cp "${SANDBOX}/monitor/.env" "${SANDBOX}/env.before"
+  mkdir -p "${STUB_BIN}"
+  printf '#!/usr/bin/env bash\nexit 1\n' >"${STUB_BIN}/mv"
+  chmod +x "${STUB_BIN}/mv"
+  run_render
+  [[ "${status}" -eq 19 ]] || { echo "status=${status} ${output}"; return 1; }
+  cmp -s "${SANDBOX}/env.before" "${SANDBOX}/monitor/.env"
+  [[ "$(find "${SANDBOX}/monitor" -maxdepth 1 -name '.env.*' | wc -l)" -eq 0 ]]
 }
 
 # ---------------------------------------------------------------------------
@@ -129,7 +154,7 @@ run_render() {
 @test "'auto' default resolves to a concrete host IANA name (literal 'auto' never rendered)" {
   # setup() wrote timezone='auto' + injected host=${HOST_TZ}.
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   grep -q "^ATRIUM_TIMEZONE=${HOST_TZ}$" "${SANDBOX}/monitor/.env"
   ! grep -q '^ATRIUM_TIMEZONE=auto$' "${SANDBOX}/monitor/.env"
 }
@@ -137,7 +162,7 @@ run_render() {
 @test "absent [meta].timezone defaults to auto → resolves to the host IANA name" {
   write_config "" # omit the [meta].timezone key entirely
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   grep -q "^ATRIUM_TIMEZONE=${HOST_TZ}$" "${SANDBOX}/monitor/.env"
   ! grep -q '^ATRIUM_TIMEZONE=auto$' "${SANDBOX}/monitor/.env"
 }
@@ -146,7 +171,7 @@ run_render() {
   # Injected host is ${HOST_TZ}; an explicit, DIFFERENT zone must win unchanged.
   write_config "Europe/Berlin"
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   grep -q '^ATRIUM_TIMEZONE=Europe/Berlin$' "${SANDBOX}/monitor/.env"
 }
 
@@ -162,7 +187,7 @@ run_render() {
   # Pre-seed the key so render hits the update-in-place (awk) branch.
   printf 'CLAUDED_DOCS_HTML_ROOT=/stale/path\n' >"${SANDBOX}/monitor/.env"
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   # Exact-line match: no `&` expansion, no duplication.
   grep -qxF "CLAUDED_DOCS_HTML_ROOT=${docs}" "${SANDBOX}/monitor/.env"
   [[ "$(grep -c '^CLAUDED_DOCS_HTML_ROOT=' "${SANDBOX}/monitor/.env")" -eq 1 ]]
@@ -174,7 +199,7 @@ run_render() {
   write_config "auto" "${docs}"
   printf 'CLAUDED_DOCS_HTML_ROOT=/stale/path\n' >"${SANDBOX}/monitor/.env"
   run_render
-  [[ "${status}" -eq 0 ]]
+  [[ "${status}" -eq 0 ]] || return 1
   grep -qxF "CLAUDED_DOCS_HTML_ROOT=${docs}" "${SANDBOX}/monitor/.env"
   [[ "$(grep -c '^CLAUDED_DOCS_HTML_ROOT=' "${SANDBOX}/monitor/.env")" -eq 1 ]]
 }
@@ -457,4 +482,19 @@ run_install_env_step() {
     return 1
   }
   [[ ! -e "${SANDBOX}/monitor/.env" && ! -e "${docs}" ]]
+}
+
+@test "the render pins the monitor port for the approval lookup, owner-only, and never through a symlink" {
+  run_render
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(cat "${SANDBOX}/data/monitor-port.pin")" == 17842 ]] || return 1
+  local mode
+  mode="$(stat -c '%a' "${SANDBOX}/data/monitor-port.pin" 2>/dev/null || stat -f '%Lp' "${SANDBOX}/data/monitor-port.pin")"
+  [[ "${mode}" == 600 ]] || { echo "pin mode ${mode}"; return 1; }
+  if ga_guard_path "${SANDBOX}"; then rm -f -- "${SANDBOX:?}/data/monitor-port.pin"; fi
+  printf 'victim\n' >"${SANDBOX}/victim"
+  ln -s "${SANDBOX}/victim" "${SANDBOX}/data/monitor-port.pin"
+  run_render
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(cat "${SANDBOX}/victim")" == victim ]] || { echo "pinned through a symlink"; return 1; }
 }

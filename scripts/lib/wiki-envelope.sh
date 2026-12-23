@@ -5,13 +5,13 @@
 # The compile model returns note bodies wrapped in per-run nonce sentinels; this
 # lib validates that envelope and stages each body under the caller's run dir,
 # keyed by the SHELL-assigned integer index. Model output is never consulted for
-# a filename or a path (pin: F1 injection boundary) — the caller derives every
+# a filename or a path (the injection boundary) — the caller derives every
 # note path from its own input array and writes into NOTES_DIR only after this
 # parser returns 0. That ORDERING, not any cleanup step, is what guarantees zero
-# notes written on abort (pin A6); a section closed before a later violation
+# notes written on abort; a section closed before a later violation
 # stays staged in the run dir and is simply never promoted.
 #
-# Contract (pin A7 — sourced-lib exit discipline: this lib MUST NOT call `exit`,
+# Contract (sourced-lib exit discipline: this lib MUST NOT call `exit`,
 # which would kill the sourcing script; the caller maps the return to
 # exit + stderr + PG row):
 #
@@ -28,7 +28,8 @@
 #   Outputs (globals, reset on every call):
 #     WIKI_ENVELOPE_VIOLATION       violation kind, empty on success
 #     WIKI_ENVELOPE_CAPTURED_IDX    space-separated idx list, capture order
-#     WIKI_ENVELOPE_CAPTURED_COUNT  count of fully validated sections
+#     WIKI_ENVELOPE_CAPTURED_COUNT  count of answered inputs: fully validated
+#                                   sections plus skip lines outside a pair
 #     WIKI_ENVELOPE_MISSING_IDX     space-separated 1..total not captured — a
 #                                   log/diagnostic convenience, not the only
 #                                   source: a caller walking its own input array
@@ -47,7 +48,20 @@
 # A violation kind never interpolates model-controlled text: idx/count fields are
 # attacker-shaped, so only the fixed kind name reaches stderr and the PG row.
 #
-# Byte caps are RUNAWAY GUARDS, not the real output limiter (pin P1): the model /
+# An input is ANSWERED by a closed BEGIN/END pair or by a skip line, the decline
+# that carries the input's own index:
+#   -----GA-WIKI-NOTE-SKIP nonce=<nonce> idx=<K>-----
+# Outside a pair the skip line is a whole answer: it is staged as body.<K> holding
+# exactly that line — the body a pair that holds only the line also stages — so
+# the caller reads one decline shape. It counts once in WIKI_ENVELOPE_CAPTURED_COUNT,
+# and therefore once toward the DONE count, which stays strict. One answer per
+# index covers both shapes: a second skip, or a skip and a pair, for one index is
+# duplicate-idx, never an override in either direction. Inside a pair the line is
+# body text and nothing more, so it can never answer an index other than its
+# pair's; whether that body is a clean decline is the caller's test. A skip line
+# without an index is not a sentinel: no input can be named from it.
+#
+# Byte caps are RUNAWAY GUARDS, not the real output limiter: the model /
 # CLI max-output-token ceiling bites long before 512 KiB per note or 8 MiB total,
 # so the true output-size ceiling is the caller's chunking concern, not these.
 # Overridable so the suite can breach them without generating half a megabyte.
@@ -88,7 +102,7 @@ wiki_envelope_reset() {
   WIKI_ENVELOPE_CHATTER_BYTES=0
 }
 
-# Integer guard then range guard (pin A3): decimal 1..total, no sign, no leading
+# Integer guard then range guard: decimal 1..total, no sign, no leading
 # zero. Digits are proven by `case` BEFORE any `-lt`/`-gt`, whose arithmetic
 # context would otherwise re-evaluate an attacker-shaped operand; the length
 # pre-check short-circuits a 30-digit idx out of the comparison entirely.
@@ -114,11 +128,11 @@ wiki_envelope_check_idx() {
 
 wiki_envelope_parse() {
   local envelope_file="${1:-}" nonce="${2:-}" total="${3:-}" run_dir="${4:-}"
-  # Byte-accurate caps (pins A5/P6): without C collation `${#line}` counts
+  # Byte-accurate caps: without C collation `${#line}` counts
   # characters, and a Korean note under-counts roughly 3x. `local` restores the
   # caller's locale on return.
   local LC_ALL=C
-  local line="" probe="" idx="" begin_pfx="" end_pfx="" done_pfx=""
+  local line="" probe="" idx="" begin_pfx="" end_pfx="" done_pfx="" skip_pfx=""
   local open_idx="" done_count="" note_bytes=0 total_bytes=0 line_bytes=0 i=1
   local captured
   captured=()
@@ -151,7 +165,7 @@ wiki_envelope_parse() {
     WIKI_ENVELOPE_VIOLATION="precondition:envelope-file-missing"
     return 5
   fi
-  # A zero-byte envelope is structural, never a benign zero-section run (pin P7).
+  # A zero-byte envelope is structural, never a benign zero-section run.
   if [[ ! -s "${envelope_file}" ]]; then
     WIKI_ENVELOPE_VIOLATION="empty-envelope"
     return 5
@@ -160,11 +174,45 @@ wiki_envelope_parse() {
   begin_pfx="-----GA-WIKI-NOTE-BEGIN nonce=${nonce} idx="
   end_pfx="-----GA-WIKI-NOTE-END nonce=${nonce} idx="
   done_pfx="-----GA-WIKI-ENVELOPE-DONE nonce=${nonce} count="
+  skip_pfx="-----GA-WIKI-NOTE-SKIP nonce=${nonce} idx="
 
   # `|| [[ -n "${line}" ]]` recovers a final line with no trailing newline.
   while IFS= read -r line || [[ -n "${line}" ]]; do
     # One optional CR stripped for the sentinel test only — body keeps raw bytes.
     probe="${line%$'\r'}"
+    # A skip line outside a pair answers its input by itself. Tested only while no
+    # pair is open: inside one the line falls through to the body branch below.
+    if [[ -z "${open_idx}" ]]; then
+      case "${probe}" in
+        "${skip_pfx}"*-----)
+          if [[ "${WIKI_ENVELOPE_DONE_SEEN}" -eq 1 ]]; then
+            WIKI_ENVELOPE_VIOLATION="section-after-done"
+            return 5
+          fi
+          idx="${probe#"${skip_pfx}"}"
+          idx="${idx%-----}"
+          wiki_envelope_check_idx "${idx}" "${total}" || return 5
+          # Same first-answer rule as a pair: a skip never replaces an
+          # answer already taken for its index, and the BEGIN guard below keeps a
+          # later pair from replacing the skip.
+          if [[ -n "${captured[${idx}]:-}" ]]; then
+            WIKI_ENVELOPE_VIOLATION="duplicate-idx"
+            return 5
+          fi
+          # The staged line is rebuilt from the run nonce and the checked index,
+          # never copied from the envelope. Fail-closed like every staging write.
+          if ! printf '%s\n' "${skip_pfx}${idx}-----" >"${run_dir}/body.${idx}"; then
+            WIKI_ENVELOPE_VIOLATION="stage-write-failed"
+            return 5
+          fi
+          captured[idx]=1
+          WIKI_ENVELOPE_CAPTURED_IDX="${WIKI_ENVELOPE_CAPTURED_IDX}${WIKI_ENVELOPE_CAPTURED_IDX:+ }${idx}"
+          WIKI_ENVELOPE_CAPTURED_COUNT=$((WIKI_ENVELOPE_CAPTURED_COUNT + 1))
+          continue
+          ;;
+        *) ;;
+      esac
+    fi
     case "${probe}" in
       "${begin_pfx}"*-----)
         if [[ "${WIKI_ENVELOPE_DONE_SEEN}" -eq 1 ]]; then
@@ -179,7 +227,7 @@ wiki_envelope_parse() {
         idx="${idx%-----}"
         wiki_envelope_check_idx "${idx}" "${total}" || return 5
         # First valid pair per idx is authoritative; a later duplicate aborts
-        # rather than overriding it (pin P8 — last-wins would hand a
+        # rather than overriding it (last-wins would hand a
         # model-mediated attacker a content override).
         if [[ -n "${captured[${idx}]:-}" ]]; then
           WIKI_ENVELOPE_VIOLATION="duplicate-idx"
@@ -253,7 +301,7 @@ wiki_envelope_parse() {
           return 5
         fi
         # count=0 against a non-empty input list slips a naive M == captured
-        # check (0 == 0), so it is pinned structural on its own (pin P7).
+        # check (0 == 0), so it is pinned structural on its own.
         if [[ "${done_count}" -eq 0 ]] && [[ "${total}" -ge 1 ]]; then
           WIKI_ENVELOPE_VIOLATION="done-count-zero"
           return 5
@@ -284,7 +332,7 @@ wiki_envelope_parse() {
     esac
   done <"${envelope_file}"
 
-  # Benign incompleteness (D2 row 3): an unterminated tail is the budget-truncation
+  # Benign incompleteness: an unterminated tail is the budget-truncation
   # shape — drop it, keep every fully validated section, and name the misses so the
   # caller can log one line per basename.
   if [[ -n "${open_idx}" ]]; then

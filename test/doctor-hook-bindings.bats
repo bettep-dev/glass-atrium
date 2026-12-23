@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# D-5 doctor hook event-binding check (glass-atrium run_doctor §6).
+# Doctor hook event-binding check (glass-atrium run_doctor §6).
 #
 # The installer deploys hook FILES but the event->hook WIRING lives only in the
 # user-owned settings.json (NOT in manifest.json). A clean/partial install leaves
@@ -67,28 +67,31 @@ write_full_settings() {
       { "matcher": "Agent", "hooks": [ { "type": "command", "command": "~/.claude/hooks/advisory-spawn-budget.sh" } ] },
       { "matcher": "Agent", "hooks": [ { "type": "command", "command": "~/.claude/hooks/advisory-spawn-cost.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/advisory-subagent-budget.sh" } ] },
-      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/advisory-worktree-writer-lock.sh" } ] },
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/advisory-worktree-writer-lock.sh" } ] },
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/block-dangerous-commands.sh" } ] },
+      { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/block-owner-impersonation.sh" } ] },
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-commit-guard.sh" } ] },
-      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-delegation.sh" } ] },
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-delegation.sh" } ] },
+      { "matcher": "NotebookEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-delegation.sh" } ] },
       { "matcher": "Agent", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-verification-gate.sh" } ] },
       { "matcher": "Workflow", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-workflow-verify-stage.sh" } ] },
       { "matcher": "Workflow", "hooks": [ { "type": "command", "command": "~/.claude/hooks/lint-workflow-template-literal.sh" } ] },
       { "matcher": "Agent", "hooks": [ { "type": "command", "command": "~/.claude/hooks/telemetry-activation.sh" } ] },
-      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-edit-syntax.sh" } ] },
-      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-pre-write-raw.sh" } ] },
-      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-prompt.sh" } ] },
-      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-scope-drift.sh" } ] },
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-edit-syntax.sh" } ] },
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-pre-write-raw.sh" } ] },
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-prompt.sh" } ] },
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-scope-drift.sh" } ] },
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-secret-scan.sh" } ] },
-      { "matcher": "Write|Edit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-secret-scan.sh" } ] }
+      { "matcher": "NotebookEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-secret-scan.sh" } ] },
+      { "matcher": "Write|Edit|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-secret-scan.sh" } ] }
     ],
     "PostToolUse": [
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.claude/hooks/detect-secret-file-write.sh" } ] },
       { "matcher": "Agent", "hooks": [ { "type": "command", "command": "~/.claude/hooks/enforce-verification-gate.sh" } ] },
-      { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-format.sh" } ] },
+      { "matcher": "Edit|Write|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-format.sh" } ] },
       { "matcher": "Write", "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-outcome-sync.sh" } ] },
-      { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-typecheck.sh" } ] },
-      { "matcher": "Edit|Write", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-large-diff.sh" } ] },
+      { "matcher": "Edit|Write|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-typecheck.sh" } ] },
+      { "matcher": "Edit|Write|MultiEdit", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-large-diff.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-output.sh" } ] },
       { "matcher": "WebFetch|WebSearch|mcp__.*(fetch|get|read|search).*", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-tool-response.sh" } ] }
     ],
@@ -162,7 +165,8 @@ run_doctor_sandbox() {
 # symlink chain back to its origin (a symlinked entry would re-resolve to the repo).
 # The hook files are stubs: the check stats the mode, never the content.
 make_ga_sandbox() {
-  GA_SANDBOX="$(mktemp -d -t ga-doctor-bats-root.XXXXXX)"
+  # Resolved: the copied entry point prints GA_ROOT through `pwd -P`, and a temp dir can sit behind a symlink.
+  GA_SANDBOX="$(ga_mktemp_dir_resolved -t ga-doctor-bats-root.XXXXXX)"
   mkdir -p "${GA_SANDBOX}/hooks"
   cp "${REAL_GA}" "${GA_SANDBOX}/glass-atrium"
   chmod 755 "${GA_SANDBOX}/glass-atrium"
@@ -231,7 +235,7 @@ drop_group() {
   # masks the other.
   write_full_settings
   run_doctor_sandbox
-  [[ "${output}" == *"ok   : hook bound — PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit)"* ]]
+  [[ "${output}" == *"ok   : hook bound — PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit|MultiEdit)"* ]]
   [[ "${output}" == *"ok   : hook bound — PreToolUse -> validate-secret-scan.sh (matcher=Bash)"* ]]
   [[ "${output}" != *"dormant hook binding(s)"* ]]
 }
@@ -244,12 +248,12 @@ drop_group() {
   drop_group Bash validate-secret-scan.sh
   run_doctor_sandbox
   [[ "${output}" == *"warn : hook matcher facet NOT wired — PreToolUse -> validate-secret-scan.sh (matcher=Bash) (PARTIAL"* ]] \
-    && [[ "${output}" == *"ok   : hook bound — PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit)"* ]] \
+    && [[ "${output}" == *"ok   : hook bound — PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit|MultiEdit)"* ]] \
     && [[ "${output}" != *"validate-secret-scan.sh (matcher=Bash) (DORMANT"* ]] \
     && [[ "${output}" != *"dormant hook binding(s)"* ]]
 }
 
-# --- facet-vs-whole-gate diagnostic classification (F-DOC / T6) ----------------
+# --- facet-vs-whole-gate diagnostic classification ----------------
 #
 # A per-tuple miss on a hook that IS wired under another matcher is NOT a dormant
 # gate: the hook fires. Reporting it as "deployed but never fires" is wrong in the
@@ -257,7 +261,7 @@ drop_group() {
 # warning about a facet, while the protection is already live. The rows below pin the
 # two classes apart; the negative control is what stops a blanket reword from passing.
 
-@test "DX2 NEGATIVE CONTROL: hook bound under NO matcher -> whole-gate dormant preserved" {
+@test "NEGATIVE CONTROL: hook bound under NO matcher -> whole-gate dormant preserved" {
   # advisory-spawn-budget.sh has exactly one binding; dropping it leaves the hook wired
   # nowhere. This row is what a blanket reword cannot satisfy: the genuinely-dormant
   # signal must survive verbatim, and the facet wording must NOT appear for it.
@@ -269,19 +273,19 @@ drop_group() {
     && [[ "${output}" != *"advisory-spawn-budget.sh (matcher=Agent) (PARTIAL"* ]]
 }
 
-@test "DX3 facet-only miss -> aggregate line is facet-scoped, no whole-gate dormant claim" {
+@test "facet-only miss -> aggregate line is facet-scoped, no whole-gate dormant claim" {
   write_full_settings
-  drop_group 'Write|Edit' validate-secret-scan.sh
+  drop_group 'Write|Edit|MultiEdit' validate-secret-scan.sh
   run_doctor_sandbox
   [[ "${output}" == *"unwired matcher facet(s) on hooks that ARE wired and firing"* ]] \
     && [[ "${output}" != *"dormant hook binding(s)"* ]]
 }
 
-@test "DX4 facet-only miss -> remediation never steers to a redeploy" {
+@test "facet-only miss -> remediation never steers to a redeploy" {
   # the redeploy path is hazardous until the reconcile fix lands, and it is not the
   # remedy for a facet miss anyway — the fix is a hand edit of one matcher list.
   write_full_settings
-  drop_group 'Write|Edit' validate-secret-scan.sh
+  drop_group 'Write|Edit|MultiEdit' validate-secret-scan.sh
   run_doctor_sandbox
   # scoped to the §6 facet lines: an unrelated section may legitimately mention the installer,
   # so a whole-output grep would be a false positive. Line count asserted first — an empty
@@ -295,7 +299,7 @@ drop_group() {
     && [[ "${output}" != *"add each to"* ]]
 }
 
-@test "DX5 mixed run: facet miss AND a truly unbound hook -> BOTH classes reported" {
+@test "mixed run: facet miss AND a truly unbound hook -> BOTH classes reported" {
   # a single-branch reword either mislabels the facet miss or suppresses the remedy the
   # genuine miss needs; both aggregates must fire independently in one run.
   #
@@ -303,14 +307,14 @@ drop_group() {
   # pins the warn line's ${event} field. Every other warn-line assertion in this file names a
   # PreToolUse tuple, so hardcoding `PreToolUse` at that log call passes the entire suite while
   # naming the wrong .hooks.<event> key in the one line that carries the remedy — the
-  # wrong-remedy class DX3/DX4 exist to prevent. The settings-ABSENT row cannot host this pin:
+  # wrong-remedy class the two remedy rows exist to prevent. The settings-ABSENT row cannot host this pin:
   # that branch reports the aggregate only and emits no per-tuple line at all.
   write_full_settings
-  drop_group 'Write|Edit' validate-secret-scan.sh
+  drop_group 'Write|Edit|MultiEdit' validate-secret-scan.sh
   drop_group Agent advisory-spawn-budget.sh
   drop_group '' cost-tracker.sh Stop
   run_doctor_sandbox
-  [[ "${output}" == *"warn : hook matcher facet NOT wired — PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit) (PARTIAL"* ]] \
+  [[ "${output}" == *"warn : hook matcher facet NOT wired — PreToolUse -> validate-secret-scan.sh (matcher=Write|Edit|MultiEdit) (PARTIAL"* ]] \
     && [[ "${output}" == *"warn : hook NOT bound — PreToolUse -> advisory-spawn-budget.sh (matcher=Agent) (DORMANT: deployed but never fires)"* ]] \
     && [[ "${output}" == *"warn : hook NOT bound — Stop -> cost-tracker.sh (matcher=<none>) (DORMANT: deployed but never fires)"* ]] \
     && [[ "${output}" == *"unwired matcher facet(s) on hooks that ARE wired and firing"* ]] \
@@ -460,6 +464,115 @@ drop_group() {
   [[ "${output}" != *"NOT executable"* ]]
   [[ "${output}" == *"doctor: PASS"* ]]
   [[ "${status}" -eq 0 ]]
+}
+
+# --- per-event dispatchers (lib/ga-env.sh HOOK_DISPATCHERS) -------------------
+#
+# With config.toml [hooks] dispatch = true, wire-hooks binds one dispatcher per PreToolUse /
+# PostToolUse event in place of that event's rows, and the dispatcher runs the rows. The doctor
+# judges the wiring that is live: a dispatched event's rows read bound through the dispatcher,
+# the integrity comparison expects the dispatcher and none of the rows, and a switch that
+# wire-hooks has not applied yet is one report-only line per event — never a dormant hook.
+
+# write_full_settings with PreToolUse and PostToolUse rewritten to the dispatched shape.
+write_dispatched_settings() {
+  write_full_settings
+  jq '.hooks.PreToolUse = [ { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/dispatch-pretooluse.sh" } ] } ]
+    | .hooks.PostToolUse = [ { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/dispatch-posttooluse.sh" } ] } ]' \
+    "${SETTINGS}" >"${SETTINGS}.new"
+  mv -f "${SETTINGS}.new" "${SETTINGS}"
+}
+
+# $1 = true | false: the [hooks] dispatch value the doctor run reads.
+set_dispatch_switch() {
+  export GA_CONFIG_TOML="${TARGET}/config.toml"
+  printf '[meta]\ntimezone = "auto"\n\n[hooks]\ndispatch = %s\n' "$1" >"${GA_CONFIG_TOML}"
+}
+
+@test "dispatch: dispatched events read every row bound through the dispatcher, with no binding drift" {
+  make_ga_sandbox
+  write_dispatched_settings
+  set_dispatch_switch true
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : hook bound — PreToolUse -> block-dangerous-commands.sh (matcher=Bash) — run by dispatch-pretooluse.sh"* ]] || return 1
+  [[ "${output}" == *"ok   : hook bound — PostToolUse -> validate-output.sh (matcher=<none>) — run by dispatch-posttooluse.sh"* ]] || return 1
+  # an event with no dispatcher keeps its plain line
+  [[ "${output}" == *"ok   : hook bound — Stop -> cost-tracker.sh (matcher=<none>)"$'\n'* ]] || return 1
+  [[ "${output}" != *"NOT bound"* && "${output}" != *"dormant hook binding(s)"* ]] || return 1
+  [[ "${output}" != *"binding DRIFT"* && "${output}" != *"switch not applied"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
+@test "dispatch: per-hook wiring with the switch off prints no dispatcher line (negative control)" {
+  make_ga_sandbox
+  write_full_settings
+  set_dispatch_switch false
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : hook bound — PreToolUse -> block-dangerous-commands.sh (matcher=Bash)"$'\n'* ]] || return 1
+  [[ "${output}" != *"run by dispatch-"* && "${output}" != *"switch not applied"* ]] || return 1
+  [[ "${output}" != *"binding DRIFT"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
+@test "dispatch: switch on but still wired hook by hook -> one info line per event, no dormant hook, no drift" {
+  # an install whose config (or a release default) turned dispatch on before wire-hooks ran
+  make_ga_sandbox
+  write_full_settings
+  set_dispatch_switch true
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"info : hook dispatch switch not applied — config.toml [hooks] dispatch is on, but PreToolUse is still wired hook by hook"* ]] || return 1
+  [[ "${output}" == *"info : hook dispatch switch not applied — config.toml [hooks] dispatch is on, but PostToolUse is still wired hook by hook"* ]] || return 1
+  [[ "$(grep -c "switch not applied" <<<"${output}")" -eq 2 ]] || return 1
+  [[ "${output}" == *"glass-atrium wire-hooks"* ]] || return 1
+  [[ "${output}" != *"NOT bound"* && "${output}" != *"binding DRIFT"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
+@test "dispatch: switch off but a dispatcher still bound -> one info line per event, no dormant hook, no drift" {
+  make_ga_sandbox
+  write_dispatched_settings
+  set_dispatch_switch false
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"info : hook dispatch switch not applied — config.toml [hooks] dispatch is off, but PreToolUse still runs through dispatch-pretooluse.sh"* ]] || return 1
+  [[ "${output}" == *"info : hook dispatch switch not applied — config.toml [hooks] dispatch is off, but PostToolUse still runs through dispatch-posttooluse.sh"* ]] || return 1
+  [[ "${output}" != *"NOT bound"* && "${output}" != *"binding DRIFT"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
+}
+
+@test "dispatch: a row bound beside the dispatcher that already runs it reads as doubled" {
+  make_ga_sandbox
+  write_dispatched_settings
+  set_dispatch_switch true
+  jq '.hooks.PreToolUse += [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/block-dangerous-commands.sh" } ] } ]' \
+    "${SETTINGS}" >"${SETTINGS}.new"
+  mv -f "${SETTINGS}.new" "${SETTINGS}"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"binding DRIFT — binding doubled: PreToolUse block-dangerous-commands.sh (matcher 'Bash') is bound beside dispatch-pretooluse.sh"* ]] || return 1
+  [[ "$(grep -c "binding DRIFT" <<<"${output}")" -eq 1 ]] || return 1
+  # a foreign hook beside the dispatcher is the user's own and is never read
+  write_dispatched_settings
+  jq '.hooks.PreToolUse += [ { "matcher": "Bash", "hooks": [ { "type": "command", "command": "~/my-hooks/mine.sh" } ] } ]' \
+    "${SETTINGS}" >"${SETTINGS}.new"
+  mv -f "${SETTINGS}.new" "${SETTINGS}"
+  run_doctor_ga_sandbox
+  [[ "${output}" != *"binding DRIFT"* ]] || return 1
+}
+
+@test "dispatch: a bound dispatcher without the executable bit -> FAIL line naming it + non-zero verdict" {
+  make_ga_sandbox
+  write_dispatched_settings
+  set_dispatch_switch true
+  chmod 644 "${GA_SANDBOX}/hooks/dispatch-posttooluse.sh"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"FAIL : hook dispatcher wired but NOT executable — ${GA_SANDBOX}/hooks/dispatch-posttooluse.sh (DORMANT: no PostToolUse hook can run)"* ]] || return 1
+  [[ "${output}" != *"dispatch-pretooluse.sh (DORMANT"* ]] || return 1
+  [[ "${output}" == *"doctor: FAIL"* && "${status}" -ne 0 ]] || return 1
+  # an unbound dispatcher's mode is never read: per-hook wiring, same chmod
+  write_full_settings
+  set_dispatch_switch false
+  run_doctor_ga_sandbox
+  [[ "${output}" != *"hook dispatcher wired but NOT executable"* ]] || return 1
+  [[ "${output}" == *"doctor: PASS"* && "${status}" -eq 0 ]] || return 1
 }
 
 # --- wired-roster ship invariants: git index mode + manifest membership -------
@@ -673,6 +786,9 @@ drop_all_part_groups() {
   for ((i = 0; i < 200; i++)); do
     printf '## S%d\n%s\n\n' "${i}" "${section}" >>"${GA_SANDBOX}/scoped/probe.md"
   done
+  # Slot overflow is a property of the printed delivery: by reference this document is one index
+  # line. The install under inspection states the mode whose plan the row is about.
+  printf '[hooks]\nscope_rules = "inline"\n' >"${GA_SANDBOX}/config.toml"
   run_doctor_ga_sandbox
   [[ "${output}" == *"source demand at or above the 110000-unit soft envelope"* ]] || {
     echo "no envelope warn for an over-envelope member set: ${output}"
@@ -692,6 +808,22 @@ drop_all_part_groups() {
   }
   [[ "${output}" == *"recoverable by Read, not lost"* ]] || {
     echo "the overflow warn overstates the loss: ${output}"
+    return 1
+  }
+  # The same corpus with no setting: the doctor audits the plan a spawn receives, and the default
+  # plan lists the document, so it needs one part and no slot is short.
+  if ga_guard_path "${GA_SANDBOX}"; then
+    rm -f -- "${GA_SANDBOX:?}/config.toml"
+  else
+    return 1
+  fi
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"scope rules are delivered by reference (source=default)"* ]] || {
+    echo "the default mode was not named: ${output}"
+    return 1
+  }
+  [[ "${output}" != *"available slot(s)"* ]] || {
+    echo "the default delivery reported a slot overflow for a listed document: ${output}"
     return 1
   }
 }
@@ -718,6 +850,52 @@ drop_all_part_groups() {
   }
   [[ "${output}" == *"injector slot count agrees"* ]] || {
     echo "the healthy path did not report agreement: ${output}"
+    return 1
+  }
+}
+
+# The delivery mode is the core's to resolve; the doctor reports what it resolved and where it was
+# set, so an install that never set the key reads apart from one that carries an explicit value.
+@test "split channel: the delivery mode is named with its source, and a non-mode is a warn" {
+  make_ga_sandbox
+  write_chunk_registry
+  write_full_settings
+  mkdir -p "${GA_SANDBOX}/scoped"
+  printf '## S0\nbody\n' >"${GA_SANDBOX}/scoped/probe.md"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : scope rules are delivered by reference (source=default)"* ]] || {
+    echo "an install with no setting did not report the default mode: ${output}"
+    return 1
+  }
+  [[ "${output}" != *"printed in full"* && "${output}" != *"scope-rule delivery mode"* ]] || {
+    echo "an install with no setting reported another mode as well: ${output}"
+    return 1
+  }
+  printf '[hooks]\nscope_rules = "reference"\n' >"${GA_SANDBOX}/config.toml"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : scope rules are delivered by reference (source=${GA_SANDBOX}/config.toml)"* ]] || {
+    echo "the reference mode was not named with its source: ${output}"
+    return 1
+  }
+  # An explicit inline is a valid choice: named, never a warn.
+  printf '[hooks]\nscope_rules = "inline"\n' >"${GA_SANDBOX}/config.toml"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"ok   : scope rules are printed in full (source=${GA_SANDBOX}/config.toml)"* ]] || {
+    echo "an explicit inline was not named with its source: ${output}"
+    return 1
+  }
+  [[ "${output}" != *"delivered by reference"* && "${output}" != *"scope-rule delivery mode"* ]] || {
+    echo "an explicit inline was reported as another mode or as a fault: ${output}"
+    return 1
+  }
+  printf '[hooks]\nscope_rules = "on"\n' >"${GA_SANDBOX}/config.toml"
+  run_doctor_ga_sandbox
+  [[ "${output}" == *"warn : scope-rule delivery mode is set to a value that is neither inline nor reference (source=${GA_SANDBOX}/config.toml)"* ]] || {
+    echo "a non-mode value was not reported: ${output}"
+    return 1
+  }
+  [[ "${output}" == *"every spawn receives the inline delivery"* && "${output}" != *"delivered by reference"* ]] || {
+    echo "the non-mode warn does not state what a spawn receives: ${output}"
     return 1
   }
 }

@@ -6,7 +6,7 @@
 // predating the carrier reads as the EMPTY array (column is NOT NULL DEFAULT '{}'), which
 // is what keeps an unclassified legacy row distinguishable from an unknown recorded token.
 //
-// DB: real Postgres — seed summary carries SUITE_MARKER → ?q 한정 조회, cleanup 은 cid LIKE.
+// DB: real Postgres — seed summary carries SUITE_MARKER → ?q-scoped queries, cleanup by cid LIKE.
 // Skips gracefully when the DB is unreachable.
 //
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/outcomes.review-flag-reasons.route.test.ts

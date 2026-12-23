@@ -230,9 +230,9 @@ When something stops a step, classify it before you stop or push on.
 
 ## Cross-Session Continuity (progress.md) [ALL]
 
-- For a task long enough to span turns or be cut off by a budget, create `~/.claude-personal/projects/<home-encoded>/memory/progress-{task-name}.md` (template: `~/.claude/agents/templates/progress.md`).
+- For a task long enough to span turns or be cut off by a budget, create `~/.claude/projects/<home-encoded>/memory/progress-{task-name}.md` (template: `~/.claude/agents/templates/progress.md`).
 - Update it on each major step (current state + next steps); on task completion, change its status to `completed`.
-- **Scope**: the tracker directory is `~/.claude-personal/projects/<home-encoded>/memory/` — the path `scripts/progress-tracker.sh` actually reads, where `<home-encoded>` is `$HOME` with `/` replaced by `-` (e.g. `/Users/x` → `-Users-x`).
+- **Scope**: the tracker directory is `~/.claude/projects/<home-encoded>/memory/` — the path `scripts/progress-tracker.sh` actually reads, with `$CLAUDE_CONFIG_DIR` in place of `~/.claude` when set, and `<home-encoded>` is `$HOME` with `/` replaced by `-` (e.g. `/Users/x` → `-Users-x`).
   - It is session-internal state — not subject to the monitor clauded-docs HTML routing (scope-report.md / scope-planning.md Output Format Routing); always Markdown.
 
 ### Session-Start Continuity Header
@@ -254,7 +254,7 @@ When something stops a step, classify it before you stop or push on.
 - Frontmatter `maxTurns` is a hard cap that kills the run mid-tool-use, so work to a ceiling of 80% of it.
 - On approaching the ceiling, stop rather than push through:
   - finish the current write to a valid state (no partial files);
-  - log done/remaining to `~/.claude-personal/projects/<home-encoded>/memory/progress-{task-name}.md`;
+  - log done/remaining to `~/.claude/projects/<home-encoded>/memory/progress-{task-name}.md`;
   - return `result: needs_context` in `[COMPLETION]` with `summary` = a 1-line resume point.
 - Splitting beats truncation: a split resumes cleanly on the next run, while a truncated run loses its tail.
 - The SubagentStart turn meter and the PreToolUse tool-use advisory state your run's live thresholds; both only advise, so the graceful exit stays your duty.

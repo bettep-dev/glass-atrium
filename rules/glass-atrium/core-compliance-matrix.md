@@ -103,11 +103,11 @@ SubagentStart channels carry text and divide the work by kind:
 
 | Channel | Code | What it carries |
 |---|---|---|
-| Part slots | `hooks/inject-scope-part-*.sh` → `hooks/lib/inject_chunk.py` | the row's `scope` and `shared` `scoped/` files, whole at heading boundaries · `.conditional` entries as path pointers |
+| Part slots | `hooks/inject-scope-part-*.sh` → `hooks/lib/inject_chunk.py` | the row's `scope` and `shared` `scoped/` files: by default one index line per large file plus its core sections, and each small file whole; every file whole at heading boundaries under `[hooks] scope_rules = "inline"` · `.conditional` entries as path pointers |
 | Slot 1 | `hooks/inject-scope-rules.sh` | the named blocks below, plus the emit-format directive and turn-budget meter, built in the hook rather than extracted |
 
 - **Slot 1 MUST carry no scope-file text**: Tier-2 and Tier-3 bodies ride the part slots only, and no Tier-2 or Tier-3 file carries a slot-1 marker.
-- **Overflow audit**: `python3 hooks/lib/inject_chunk.py --audit` MUST report `events=none` for every agent. An OVERFLOW displaces a member band, and no slot-1 copy remains behind it.
+- **Overflow audit**: `python3 hooks/lib/inject_chunk.py --audit --mode inline` and `--audit --mode reference` MUST each report `events=none` for every agent. An OVERFLOW displaces a member band or an index line, and no slot-1 copy remains behind it.
 - **Degraded mode**: an install with no runnable python3, or an unreadable registry, delivers no scope-file text at all; `lib/ga-doctor.sh` MUST warn when a part slot is bound in that state.
 
 ### Injected Blocks (SubagentStart allowlist)
@@ -149,8 +149,8 @@ Tier membership — which rules a scope *should* load — is distinct from deliv
 | Tier | Channel | Arrives? |
 |---|---|---|
 | Tier 1 — Core bodies | HOST project-instructions (no ceiling; size budget unmeasured) | YES — every Tier-1 file |
-| Tier 2 — the agent's own scope file | the part slots, from the registry row's `rules.scope` | YES |
-| Tier 3 — unconditional `shared-*` members | the part slots, from `rules.shared` | YES |
+| Tier 2 — the agent's own scope file | the part slots, from the registry row's `rules.scope` | YES in inline mode. In reference mode (the default): the file's core section and a member of at most 2,000 units arrive whole, the rest as an index line the agent opens by path. |
+| Tier 3 — unconditional `shared-*` members | the part slots, from `rules.shared` | YES in inline mode. In reference mode (the default): the file's core section and a member of at most 2,000 units arrive whole, the rest as an index line the agent opens by path. |
 | Tier 3 — conditional `scoped/` members (footnote or `subset` rows) | path pointer only | NO body — selection cannot key on a task at spawn |
 | `rules/glass-atrium/` members without `paths:` frontmatter, and the ALL column | HOST project-instructions | YES — the part slots skip them, to avoid delivering them twice |
 | `scoped/orchestrator-core.md` | SessionStart hook output (`hooks/inject-session-context.sh`) | YES to the main session, whole · NO to a spawned subagent |
@@ -175,7 +175,7 @@ Tier membership — which rules a scope *should* load — is distinct from deliv
   - What resolves an agent's Tier-2 file at spawn is its `agent-registry.json` row's `rules.scope`, never the Tier 2 table: no `agents/*.md` frontmatter carries a `scope:` key, and the registry carries no top-level `scope` field.
   - The reconcile binding the two is `agent_lifecycle orphan-scan --mode rules-membership-mismatch`, run off the delivery path.
   - **Why the registry and not this file:** the registry is merge-claimed by the updater (`autoagent/lib/roster_merge.py`) and this file is not, so a lifecycle-created agent's row survives a deploy and a hand-added Scope Legend row does not.
-- **Standing consequence**: a standing duty, binding an agent on every turn, may live in that agent's `rules.scope` or `rules.shared` member file. It may never live in a conditional `scoped/` member, an un-membered file, or a skill the reader never loads — those deliver a pointer at most.
+- **Standing consequence**: a standing duty, binding an agent on every turn, may live in that agent's `rules.scope` or `rules.shared` member file. It may never live in a conditional `scoped/` member, an un-membered file, or a skill the reader never loads — those deliver a pointer at most. In reference mode a standing duty sits in the member's core section or in a member of at most 2,000 units.
   - Sanctioned case: a task-conditional procedure may live in a conditional `scoped/` member, because its pointer stanza (`hooks/lib/inject_chunk.py` → `build_conditional_stanza`) tells the reader to read it in full before acting under its `when`.
     - Its members: `scoped/shared-hook-capability-contract.md` · `scoped/shared-destructive-path-suite-safety.md`.
   - A body mirror whose canonical reaches the same reader is redundant; keep a mirror only where the canonical sits in a home the lead rules out.

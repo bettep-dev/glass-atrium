@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import vm from "node:vm";
+import { LOOPBACK_PAGE_UI } from "./lib/app-shell-names.js";
 import {
   collectText,
   createReactStub,
@@ -40,6 +41,8 @@ const UI_SCALARS: Record<string, unknown> = {
 const REAL_UI = (await loadScreenModule(resolve(__dirname, "../public/src/ui.jsx"))).UI as Record<string, unknown>;
 const REGION_MEMBERS = ["INITIAL_REGION_STATE", "getRegionView", "hasRegionRows", "getRegionSummary", "getSharedFailure", "getSourceFailures", "putRegionRequest", "putRegionData", "putRegionFailure", "getRowFocusProps", "ROW_CONTROL_PROPS"];
 for (const name of REGION_MEMBERS) UI_SCALARS[name] = REAL_UI[name];
+// The time range and sort open from the address through the shipped view-state helper (no address here → the defaults).
+for (const name of ["getViewState", "setViewState", "watchViewState"]) UI_SCALARS[name] = REAL_UI[name];
 // Count text rides the shipped formatter, so a KPI sub reads as it does on the page.
 UI_SCALARS.formatInt = REAL_UI.formatInt;
 UI_SCALARS.formatPct = REAL_UI.formatPct;
@@ -419,6 +422,9 @@ test("every in-screen hash link resolves to a hash-router screen id", async () =
   const { readFile } = await import("node:fs/promises");
   const screenSource = await readFile(AGENTS_SRC, "utf8");
   const app = await loadScreenModule(resolve(__dirname, "../public/src/app.jsx"), {
+    // the shell imports from ui.js and the health model; this read needs only the three ui.js calls it makes at load
+    UI: LOOPBACK_PAGE_UI,
+    HealthModel: {},
     ReactDOM: { createRoot: () => ({ render: () => {} }) },
     location: { hash: "" },
     document: { getElementById: () => null, querySelector: () => null },
@@ -2269,15 +2275,15 @@ describe("the drawer's breakage block states Failed, Blocked and Rate once each,
 
 describe("the Agents empty and count lines use the designer's words", () => {
   const ready = (data: unknown) => ({ status: "ready", data, error: null });
-  test("no pair at or below the cut reads as one left-aligned empty line", async () => {
+  test("no pair at or below the cut reads as the empty state: the cut as its title, no sentence repeating it", async () => {
     const tree = await renderComponent("TopNFailingAgentsBody", { state: ready({ rows: [] }), days: 30, pairs: [], onRetry: () => undefined });
-    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => n.props.message), ["No pair at or below 95%."]);
+    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => [n.props.message, n.props.hint]), [["No pair at or below 95%", undefined]]);
     assert.equal(findAtoms(tree, "Badge").length, 0, "no ok badge");
   });
 
-  test("no review flag rows reads as No review flags.", async () => {
+  test("no review flag rows reads as No review flags, with no sentence repeating it", async () => {
     const tree = await renderComponent("QualityHealthTimeline", { state: ready({ rows: [] }), onRetry: () => undefined });
-    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => n.props.message), ["No review flags."]);
+    assert.deepEqual(findAtoms(tree, "EmptyState").map((n) => [n.props.message, n.props.hint]), [["No review flags", undefined]]);
   });
 
   test("the ledger sub counts agents, never calls the whole fleet active", async () => {
@@ -2346,12 +2352,20 @@ test("the day tooltip heads its reasons with how many runs have one, the two rea
   assert.match(text, /9 of 20 have a recorded reason/, "a run with no self-check cannot also mismatch its confidence, so the reasons add up");
 });
 
-test("the No record and Unfinished definitions ride each card's info button alone, never a line on the page", async () => {
+// the shared StatNotes atom draws one `label — sentence` paragraph per stat → the stats are the drawer's terms, in order
+function getInfoTerms(card: RenderedNode | undefined): Array<{ label: string; info: string }> {
+  const [notes] = findAtoms(renderScreen(card?.props.info as never), "StatNotes");
+  // copied out of the screen's sandbox realm → the terms compare by value with arrays written here
+  return Array.from((notes?.props.stats ?? []) as Array<{ label: string; info: string }>, ({ label, info }) => ({ label, info }));
+}
+
+test("the No record and Unfinished definitions ride each card's info button, never a line on the page", async () => {
   const rows = [
     {
       name: "the ledger's No record",
       component: "AgentSummaryCard",
       props: { state: { status: "ready", data: { agents: [], meta: { total_agents: 0 } }, error: null }, days: 30, onRetry: () => undefined },
+      label: "No record",
       info: /Launches minus runs, from the agent summary/,
     },
     {
@@ -2361,6 +2375,7 @@ test("the No record and Unfinished definitions ride each card's info button alon
         state: { status: "ready", data: { rows: [{ agent_type: "glass-atrium-dev-shell", start_count: 4, stop_count: 3, completed_count: 3 }] }, error: null },
         days: 30, onSelect: () => undefined, onRetry: () => undefined,
       },
+      label: "Unfinished",
       info: /SubagentStart events minus completed outcomes/,
     },
   ];
@@ -2369,7 +2384,156 @@ test("the No record and Unfinished definitions ride each card's info button alon
     const [card] = findAtoms(tree, "Card");
     assert.equal(card?.props.foot || null, null, `${row.name}: no foot line`);
     assert.doesNotMatch(collectText(tree), /No record =|Unfinished =/, `${row.name}: no definition on the page`);
-    assert.match(String(card?.props.info), row.info, `${row.name}: the full definition in the card's info drawer`);
+    const term = getInfoTerms(card).find((t) => t.label === row.label);
+    assert.match(String(term?.info), row.info, `${row.name}: the full definition in the card's info drawer`);
+  }
+});
+
+// design.md §5.3 / §12.8: what a column head means opens from the card's focusable ⓘ, never from a hover-only title
+describe("a column head's definition sits in its card's info drawer, the head carrying no hover-only title", () => {
+  const lifecycleRow = { agent_type: "glass-atrium-dev-shell", start_count: 4, stop_count: 3, completed_count: 3 };
+  type HeadTermCase = {
+    name: string;
+    component: string;
+    props: Record<string, unknown>;
+    terms: Array<{ label: string; info: string | RegExp }>;
+    repeated: string[];
+  };
+  const rows: HeadTermCase[] = [
+    {
+      name: "Performance by agent",
+      component: "AgentSummaryCard",
+      props: {
+        state: { status: "ready", data: { agents: LEDGER_AGENTS, meta: { total_agents: LEDGER_AGENTS.length } }, error: null },
+        days: 30, sortBy: "failures", onSortChange: () => undefined, selectedAgent: null, onSelect: () => undefined, onRetry: () => undefined,
+        trendByAgent: new Map(), failureByAgent: new Map(), overageByAgent: new Map(), failureStatus: "ready", trendStatus: "ready",
+        revisionState: LOADING_STATE, reviewByAgentState: LOADING_STATE,
+      },
+      terms: [
+        { label: "Runs", info: "Times the agent finished and reported a result (outcome records)" },
+        { label: "No record", info: /^Launches minus runs, from the agent summary/ },
+        { label: "Failed or blocked", info: "Failed or blocked = fail + blocked (blocked = a compliant halt, not a defect)" },
+        { label: "P95", info: "p95 of paired Start→Stop durations — the response-time card folded into this column" },
+      ],
+      // the repeated definition: its hover says what the drawer says, so it is not hover-only
+      repeated: ["No record"],
+    },
+    {
+      name: "Most-failing pairs",
+      component: "TopNFailingAgentsCard",
+      props: { state: { status: "ready", data: { rows: getFailingRows(3) }, error: null }, days: 30, onRetry: () => undefined, failureByAgent: new Map() },
+      terms: [
+        { label: "Last failure", info: "Most recent failure per agent — failure-patterns last_breakage_at (fail+blocked) preferred · falls back to success-rate event_date (fail only)" },
+      ],
+      repeated: [],
+    },
+    {
+      name: "No completion record",
+      component: "LifecycleStatsCard",
+      props: { state: { status: "ready", data: { rows: [lifecycleRow] }, error: null }, days: 30, onSelect: () => undefined, onRetry: () => undefined },
+      terms: [
+        { label: "Finished", info: "completed outcome count (finished normally)" },
+        { label: "Unfinished", info: /^SubagentStart events minus completed outcomes/ },
+      ],
+      repeated: ["Unfinished"],
+    },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const tree = await renderComponent(row.component, row.props) as RenderedNode;
+      const [card] = findAtoms(tree, "Card");
+      assert.equal(card?.props.infoLabel, undefined, "the drawer takes the shared name, holding more than one term");
+
+      const terms = getInfoTerms(card);
+      assert.deepEqual(terms.map((t) => t.label), row.terms.map((t) => t.label), "one paragraph per defined head, in column order");
+      for (const [i, expected] of row.terms.entries()) {
+        if (typeof expected.info === "string") assert.equal(terms[i].info, expected.info, `${expected.label}: the sentence as it was`);
+        else assert.match(terms[i].info, expected.info, `${expected.label}: the shared note`);
+      }
+
+      const heads = findColumnHeads(tree);
+      assert.ok(heads.length > 0, "the table draws its heads");
+      for (const term of row.terms) {
+        const head = heads.find((th) => collectText(th).trim().startsWith(term.label));
+        assert.ok(head, `${term.label}: the head renders`);
+        const titled = findNodes(head, (n) => typeof n.props?.title === "string" && n.props.title !== "");
+        if (row.repeated.includes(term.label)) {
+          const info = terms.find((t) => t.label === term.label)?.info;
+          assert.deepEqual(titled.map((n) => n.props.title), [info], `${term.label}: the hover repeats the drawer's paragraph`);
+        } else {
+          assert.equal(titled.length, 0, `${term.label}: no hover-only definition on the head`);
+        }
+      }
+    });
+  }
+});
+
+// the agent drawer has no card head → its own terms open from the ⓘ in the drawer's head (design.md §5.3 / §12.8)
+describe("the agent drawer's definitions sit behind the info button in its head, their lines carrying no hover-only title", () => {
+  const agentId = "glass-atrium-dev-react";
+  const idle = { status: "idle", data: null, error: null };
+  const ready = (rows: unknown[]) => ({ status: "ready", data: { rows }, error: null });
+  const TERMS = [
+    { label: "Why tasks failed", info: "Combined result IN ('fail','blocked') — same scope as the summary Failed or blocked column (needs_context excluded)" },
+    { label: "Lifecycle avg · p95 · max", info: "avg takes in the slowest runs beyond p95, so a long tail can lift it above p95" },
+    { label: "reworks", info: "sum of revision_count across runs (a 4+ bucket counts as 4) — higher means more user-requested rework" },
+    { label: "review_flag rate", info: "share of outcomes auto-flagged for review" },
+  ];
+
+  test("the drawer hands the surface its four terms, top to bottom, each sentence as it was", async () => {
+    const agent = { agent_id: agentId, agent_name: agentId, status: "active", origin: "system" };
+    const tree = await renderComponent("AgentDetailDrawer", {
+      drawerAgent: agentId, sortedAgents: [agent], summaryState: { status: "ready", data: { agents: [agent] }, error: null },
+      revisionState: idle, reviewByAgentState: idle, latencyState: idle, failureState: idle, lifecycleState: idle,
+      detailState: idle, blockedState: idle, recentState: idle, trendByAgent: null, trendDates: [], failureByAgent: null, days: 30,
+      onClose: () => undefined, onNav: () => undefined, onRetry: () => undefined, onDeleted: () => undefined,
+    });
+    const [surface] = findAtoms(tree, "DetailSurface");
+    assert.equal(surface?.props.infoLabel, undefined, "the drawer takes the shared name, holding more than one term");
+    assert.deepEqual(getInfoTerms(surface), TERMS);
+  });
+
+  const rows = [
+    {
+      name: "Why tasks failed",
+      component: "MergedBreakageSection",
+      props: { detailState: idle, blockedState: idle, days: 30, onRetry: () => undefined },
+      lines: [/Why tasks failed/],
+    },
+    {
+      name: "the lifecycle duration line",
+      component: "AgentReliabilityLifecycle",
+      props: {
+        agent: null, drawerAgent: agentId, onRetry: () => undefined,
+        lifecycleState: ready([{ agent_type: agentId, start_count: 10, completed_count: 9, avg_duration_sec: 30, p95_duration_sec: 60, max_duration_sec: 90 }]),
+      },
+      lines: [/avg .*p95 .*max/],
+    },
+    {
+      name: "reworks and review_flag rate",
+      component: "AgentQualitySignalsSection",
+      props: {
+        drawerAgent: agentId, onRetry: () => undefined,
+        revisionState: ready([{ agent: agentId, revision_bucket: "0", occurrence_count: 40 }, { agent: agentId, revision_bucket: "1", occurrence_count: 5 }]),
+        reviewByAgentState: ready([{ agent: agentId, review_flagged_count: 10, total_count: 40 }]),
+      },
+      lines: [/reworks/, /review_flag rate/],
+    },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const tree = await renderComponent(row.component, row.props);
+      for (const line of row.lines) {
+        // every node that draws the line, from the block down to the line itself
+        const drawn = findNodes(tree, (n) => line.test(collectText(n).replace(/\s+/g, " ")));
+        assert.ok(drawn.length > 0, `${line}: the line renders`);
+        const titled = drawn.filter((n) => typeof n.props?.title === "string" && n.props.title !== "");
+        assert.deepEqual(titled.map((n) => n.props.title), [], `${line}: no hover-only definition on the line`);
+      }
+      const sentences = TERMS.map((term) => term.info);
+      const moved = findNodes(tree, (n) => sentences.includes(String(n.props?.title)));
+      assert.equal(moved.length, 0, "no moved sentence is left on a hover");
+    });
   }
 });
 
@@ -2608,7 +2772,8 @@ test("a run's rework count reads in the row meta tier, its warn tone on a glyph 
 test("an empty failure-cause window reads as the shared empty state with no tone border", async () => {
   const empty = await renderComponent("MergedBreakageBody", { merged: { total: 0, reasons: [] }, days: 30 });
   const [state] = findAtoms(empty, "EmptyState");
-  assert.match(String(state?.props.message ?? ""), /No failed or blocked tasks in the last 30 days/);
+  assert.equal(state?.props.message, "No failed or blocked tasks");
+  assert.equal(state?.props.hint, "None were recorded in the last 30 days.");
   assert.deepEqual(getTintedNodes(empty), [], "an empty state carries no tone border");
 });
 

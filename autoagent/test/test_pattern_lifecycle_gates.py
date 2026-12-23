@@ -36,10 +36,11 @@ CID: 2026-06-10T0810_atrium-normalize_b3f1
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import sys
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -59,7 +60,7 @@ if str(_AUTOAGENT_DIR) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _pg_seal import get_ephemeral_connection, seal_pg_reach
+from _pg_seal import get_ephemeral_connection, get_seam_owner, seal_pg_reach
 
 try:
     import _pg_learning_dualwrite as pgdw
@@ -83,7 +84,7 @@ def _pattern(
     agent: str = "wiki-curator",
     row_id: int = 15,
     discovered_date: str = "2026-06-01",
-) -> "dc.Pattern":
+) -> dc.Pattern:
     return dc.Pattern(
         date=discovered_date,
         label=label,
@@ -107,7 +108,7 @@ def _applied(label: str = _LEGACY_PROPOSAL_LABEL) -> tuple[str, str, str]:
     return ("applied", label, "landed")
 
 
-_NOW = datetime(2026, 10, 5, 23, 55, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 5, 23, 55, tzinfo=UTC)
 _DETECTION = "2026-09-21"
 _KEYED_AGENT = "glass-atrium-dev-python"
 _BUDGET_KEY = "budget_overage"
@@ -115,7 +116,7 @@ _EMIT_KEY = "emit_failure"
 _KEYED_LABELS = {_BUDGET_KEY: "budget-overage concentration", _EMIT_KEY: "emit-failure concentration"}
 
 
-def _keyed_pattern(metric_key: str, row_id: int = 21) -> "dc.Pattern":
+def _keyed_pattern(metric_key: str, row_id: int = 21) -> dc.Pattern:
     label = _KEYED_LABELS[metric_key]
     return dc.Pattern(
         date=_DETECTION,
@@ -240,7 +241,7 @@ class _GateFixture(unittest.TestCase):
             ("_invoke_pg_helper", _record_event),
             ("_pg_reject_learning_pattern", _record_transition),
         ):
-            patcher = mock.patch.object(dc, target, repl)
+            patcher = mock.patch.object(get_seam_owner(target), target, repl)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -407,7 +408,7 @@ class TestApplyCapNamingBoundary(_GateFixture):
         super().setUp()
         self.discharges: list[tuple[int, str]] = []
         patcher = mock.patch.object(
-            dc,
+            dc.pg_access,
             "_pg_discharge_learning_pattern",
             lambda pattern_id, reason: self.discharges.append((pattern_id, reason)),
         )
@@ -460,7 +461,7 @@ class TestDropPairFailingPatterns(_GateFixture):
             ("_pg_read_pattern_floors", _read_floors),
             ("_get_utc_now", lambda: _NOW),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         stderr = io.StringIO()
@@ -488,6 +489,16 @@ class TestDropPairFailingPatterns(_GateFixture):
                 self.assertIn(f"budget_overage pair from {_DETECTION}: {reason}", stderr_text)
                 self.assertEqual(self.transitions, [])
 
+    def test_a_keyless_row_is_skipped_as_unreadable_whatever_the_floors_hold(self) -> None:
+        keyless = dataclasses.replace(_keyed_pattern(_BUDGET_KEY), metric_key=None)
+
+        kept, stderr_text = self._drop({_floor_key(_BUDGET_KEY): _floor("pass")}, [keyless])
+
+        self.assertEqual(kept, [])
+        self.assertEqual(self._event_results(), [dc.PAIR_FAIL_EVAL])
+        self.assertIn(f"None pair from {_DETECTION}: floor unreadable", stderr_text)
+        self.assertEqual(self.transitions, [])
+
     def test_a_row_passing_its_pair_goes_on_to_the_next_gate(self) -> None:
         pattern = _keyed_pattern(_BUDGET_KEY)
         kept, _ = self._drop({_floor_key(_BUDGET_KEY): _floor("pass")}, [pattern])
@@ -505,10 +516,10 @@ class TestDropPairFailingPatterns(_GateFixture):
     def test_the_pair_read_is_the_utc_day_pair_evaluated_at_its_day_anchor(self) -> None:
         self._drop({}, [_keyed_pattern(_BUDGET_KEY)])
         agents, windows, evaluated_at = self.floor_reads[0]
-        day = datetime(2026, 10, 5, tzinfo=timezone.utc)
+        day = datetime(2026, 10, 5, tzinfo=UTC)
         self.assertEqual(
             (agents, windows.start.detection, windows.end, evaluated_at),
-            ([_KEYED_AGENT], datetime(2026, 9, 21, tzinfo=timezone.utc), day, day),
+            ([_KEYED_AGENT], datetime(2026, 9, 21, tzinfo=UTC), day, day),
         )
 
     def test_reads_unavailable_skip_every_row_without_a_floor_read(self) -> None:
@@ -541,7 +552,7 @@ class _NonCommittingConn:
     def __init__(self, conn: object) -> None:
         self._conn = conn
 
-    def __enter__(self) -> "_NonCommittingConn":
+    def __enter__(self) -> _NonCommittingConn:
         return self
 
     def __exit__(self, *exc: object) -> bool:

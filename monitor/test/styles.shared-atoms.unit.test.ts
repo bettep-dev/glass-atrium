@@ -59,10 +59,18 @@ function resolveVars(value: string, depth = 0): string {
   return next === value ? value : resolveVars(next, depth + 1);
 }
 
+// a px length, or a calc() that sums px terms each scaled by plain numbers (`calc(32px + 2 * 6px)` → 44)
 function getPx(value: string): number {
-  const m = resolveVars(value).match(/^(\d+(?:\.\d+)?)px$/);
-  assert.ok(m, `${value} does not resolve to a px length`);
-  return Number(m[1]);
+  const resolved = resolveVars(value);
+  const sum = resolved.match(/^calc\((.+)\)$/)?.[1] ?? resolved;
+  const terms = sum.split(/\s\+\s/).map((term) => {
+    const factors = term.split("*").map((factor) => factor.trim());
+    const px = factors.filter((factor) => /^\d+(?:\.\d+)?px$/.test(factor));
+    const scales = factors.filter((factor) => /^\d+(?:\.\d+)?$/.test(factor));
+    assert.ok(px.length === 1 && px.length + scales.length === factors.length, `${value} does not resolve to a px length`);
+    return scales.reduce((total, scale) => total * Number(scale), Number.parseFloat(px[0]!));
+  });
+  return terms.reduce((total, term) => total + term, 0);
 }
 
 const TOKENS = getRootBlock(TOKENS_CSS);
@@ -330,6 +338,15 @@ describe("each atom variant a screen names sets only its own declarations, in on
     { name: "a flush card's direct body gives a failed region the card inset", selector: ".card-body.flush > .region-unavailable", decls: { "padding-inline": "var(--card-pad)" } },
     { name: "a card box holding its content bare gives its empty line the card inset", selector: ".card > .placeholder", decls: { "padding-inline": "var(--card-pad)" } },
     { name: "a failed region drops the alarm row's inline padding, its host already on the card column", selector: ".alarm-row.region-unavailable", decls: { "padding-inline": "0" } },
+    { name: "the empty state is a borderless left-aligned block padded by the card inset, its title at the control size", selector: ".placeholder",
+      decls: { "padding-block": "var(--card-pad)", color: "rgb(var(--ink))", "text-align": "left", "font-size": "var(--fs-control)" } },
+    { name: "the empty state's glyph is a dim block of its own height, the label gap above the title", selector: ".placeholder-icon",
+      decls: { display: "flex", "margin-bottom": "var(--gap-label)", color: "rgb(var(--dim))" } },
+    { name: "the empty state's title is the one 500 line", selector: ".placeholder-title", decls: { "font-weight": "500" } },
+    { name: "the empty state's description is 13 dim, the stack gap under the title", selector: ".placeholder-hint",
+      decls: { "margin-top": "var(--gap-stack)", "font-size": "var(--fs-meta)", "line-height": "1.4", color: "rgb(var(--dim))" } },
+    { name: "the empty state's one action sits the label gap under the description", selector: ".placeholder-action",
+      decls: { display: "flex", "margin-top": "var(--gap-label)" } },
     { name: "a group-header cell is a 600 heading, 12 above and 4 below", selector: ".tbl .tbl-cell--group-header",
       decls: { "font-weight": "600", "padding-block": "var(--space-3) var(--space-1)" } },
     { name: "the row-line key sets only the row line box, doubled to outrank a same-element type step", selector: ".leading-row.leading-row",

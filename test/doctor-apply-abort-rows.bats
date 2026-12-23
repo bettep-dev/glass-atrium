@@ -13,18 +13,18 @@
 # PRODUCER-AUTHORED (the real daemon-apply.sh is driven into its root-absence abort against the
 # fixture reports dir), so a producer-side rename fails these tests instead of degrading the check.
 # Superseding rows need the heavier producer harness (PATH mirror, psql shim, report fixture), so
-# they are hand-written AND the producer's whole literal set is pinned in AC5 and AC7.
+# they are hand-written AND the producer's whole literal set is pinned by the two producer rows below (row literals, status-literal set).
 #
 # ACs pinned here:
-#   AC1  an in-window abort row with no later non-abort row FAILs and names the clause.
-#   AC2  a later landed-patch row supersedes the abort → ok.
-#   AC3  no rows at all → ok, never an error.
-#   AC4  an abort row older than the window is history → ok.
-#   AC5  the producer literals §14 classifies on are the ones daemon-apply.sh writes.
-#   AC6  a later NON-landing non-abort row (skip/reject/needs_regen/dryrun/error) also supersedes —
+#   - an in-window abort row with no later non-abort row FAILs and names the clause.
+#   - a later landed-patch row supersedes the abort → ok.
+#   - no rows at all → ok, never an error.
+#   - an abort row older than the window is history → ok.
+#   - the producer literals §14 classifies on are the ones daemon-apply.sh writes.
+#   - a later NON-landing non-abort row (skip/reject/needs_regen/dryrun/error) also supersedes —
 #        a recovered daemon with nothing eligible to apply never lands a patch, so keying only on
 #        `applied` would hold the verdict red for the rest of the window.
-#   AC7  the producer's full status-literal set is the one the abort/non-abort split assumes, so a
+#   - the producer's full status-literal set is the one the abort/non-abort split assumes, so a
 #        NEW unclassified literal fails loudly instead of being read as recovery.
 #   reason → remedy  each abort reason with a dedicated clause (backlog anomaly · apply-record table
 #        unconfirmed · apply record not written) is classified as an abort (not as recovery) and its
@@ -61,7 +61,7 @@ setup() {
   [[ -f "${APPLY_SH}" ]] || skip "daemon-apply.sh not found: ${APPLY_SH}"
   TARGET="$(mktemp -d -t ga-doctor-abort-target.XXXXXX)"
   DATA_ROOT="$(mktemp -d -t ga-doctor-abort-data.XXXXXX)"
-  WORK="$(cd -- "$(mktemp -d -t ga-doctor-abort-work.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-doctor-abort-work.XXXXXX)"
   REPORTS="${DATA_ROOT}/data/daemon-reports"
   mkdir -p "${TARGET}/bin" "${REPORTS}" "${WORK}/agents" "${WORK}/home" "${WORK}/ga-root"
   make_remote_stub_root "${WORK}/ga-root" "${GA}"
@@ -100,8 +100,10 @@ emit_abort_row() {
   cp -p -- "${APPLY_SH}" "${sandbox}/autoagent/daemon-apply.sh"
   cp -p -- "${GA}/autoagent/lib/git-txn.sh" "${sandbox}/autoagent/lib/git-txn.sh"
   cp -p -- "${GA}/autoagent/daemon_cycle.py" "${sandbox}/autoagent/daemon_cycle.py"
+  cp -Rp -- "${GA}/autoagent/daemon_cycle_parts" "${sandbox}/autoagent/daemon_cycle_parts"
   cp -p -- "${GA}/scripts/lib/apply-lock.sh" "${sandbox}/scripts/lib/apply-lock.sh"
   cp -p -- "${GA}/scripts/lib/path-guard.sh" "${sandbox}/scripts/lib/path-guard.sh"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${sandbox}/scripts/lib/ga-python.sh"
   printf '%s\n' '{"patches": []}' >"${WORK}/report.json"
   # No test roots under the sandbox → the first preflight abort site fires (exit 16 + one row).
   env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
@@ -116,7 +118,7 @@ emit_abort_row() {
 
 # Append one non-abort row ($2 = its status literal) under the date $1. Hand-written: reaching the
 # producer sites needs the heavier producer harness. The literals used here are pinned against the
-# producer source by AC5 and AC7.
+# producer source by the two producer rows below (row literals, status-literal set).
 append_non_abort_row() {
   local date_key="$1" status="$2"
   printf '%s\n' \
@@ -148,9 +150,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC1 — an unsuperseded in-window abort FAILs and names the clause ───────────────────────────
+# ── an unsuperseded in-window abort FAILs and names the clause ───────────────────────────
 
-@test "AC1: an in-window abort row with no later non-abort row FAILs and names the clause" {
+@test "an in-window abort row with no later non-abort row FAILs and names the clause" {
   emit_abort_row || {
     echo "producer wrote no abort row" >&2
     return 1
@@ -162,9 +164,9 @@ assert_output_lacks() {
   assert_output_has "abort row:" || return 1
 }
 
-# ── AC2 — a later landed-patch row supersedes the abort ────────────────────────────────────────
+# ── a later landed-patch row supersedes the abort ────────────────────────────────────────
 
-@test "AC2: a later landed-patch (applied) row supersedes the abort → ok" {
+@test "a later landed-patch (applied) row supersedes the abort → ok" {
   emit_abort_row || {
     echo "producer wrote no abort row" >&2
     return 1
@@ -175,18 +177,18 @@ assert_output_lacks() {
   assert_output_lacks "FAIL : autoagent apply aborted"
 }
 
-# ── AC3 — no rows at all is a pass, never an error ─────────────────────────────────────────────
+# ── no rows at all is a pass, never an error ─────────────────────────────────────────────
 
-@test "AC3: an empty daemon-reports dir passes rather than erroring" {
+@test "an empty daemon-reports dir passes rather than erroring" {
   [[ -z "$(ls -A "${REPORTS}")" ]] || return 1
   run_doctor_seam
   assert_output_has "no autoagent apply aborts in the last" || return 1
   assert_output_lacks "FAIL : autoagent apply aborted"
 }
 
-# ── AC4 — an aged-out abort is history ─────────────────────────────────────────────────────────
+# ── an aged-out abort is history ─────────────────────────────────────────────────────────
 
-@test "AC4: an abort row older than the window is history, not a live condition" {
+@test "an abort row older than the window is history, not a live condition" {
   emit_abort_row || {
     echo "producer wrote no abort row" >&2
     return 1
@@ -197,9 +199,9 @@ assert_output_lacks() {
   assert_output_lacks "FAIL : autoagent apply aborted"
 }
 
-# ── AC5 — producer-grammar pin ─────────────────────────────────────────────────────────────────
+# ── producer-grammar pin ─────────────────────────────────────────────────────────────────
 
-@test "AC5: the row literals §14 classifies on are the ones daemon-apply.sh writes" {
+@test "the row literals §14 classifies on are the ones daemon-apply.sh writes" {
   emit_abort_row || {
     echo "producer wrote no abort row" >&2
     return 1
@@ -214,9 +216,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC6 — a non-landing non-abort row supersedes too ──────────────────────────────────────────
+# ── a non-landing non-abort row supersedes too ──────────────────────────────────────────
 
-@test "AC6: any non-abort row supersedes the abort, not only a landed patch" {
+@test "any non-abort row supersedes the abort, not only a landed patch" {
   local status failed=""
   for status in skip reject needs_regen dryrun error; do
     if ga_guard_path "${REPORTS}"; then
@@ -241,9 +243,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC7 — producer literal-SET pin (guards the abort/non-abort split) ──────────────────────────
+# ── producer literal-SET pin (guards the abort/non-abort split) ──────────────────────────
 
-@test "AC7: the producer's status-literal set is the one the abort/non-abort split assumes" {
+@test "the producer's status-literal set is the one the abort/non-abort split assumes" {
   local observed expected
   # grep -o yields one `"status":"<lit>"` per emit site; strip to the bare literal and dedupe.
   observed="$(grep -o '"status":"[a-z_]*"' "${APPLY_SH}" | sed 's/^"status":"//;s/"$//' | sort -u | tr '\n' ' ')"

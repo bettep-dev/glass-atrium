@@ -1,6 +1,6 @@
 // agent-registry.json loader → agent name → AgentRegistryEntry Map (singleton cache).
 // SoT: `~/.glass-atrium/agent-registry.json` (env `AGENT_REGISTRY_PATH` override).
-// singleton 이유: static 파일이라 per-request fs read + JSON.parse 회피 → /api/agents/summary p95 budget 보호.
+// Singleton because the file is static: avoids a per-request fs read + JSON.parse → protects the /api/agents/summary p95 budget.
 
 import type { Dirent } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
@@ -42,6 +42,8 @@ export interface AgentFile {
 export interface UnreadableAgentFile {
   file: string;
   reason: string;
+  // Set when the page words the refusal itself, so it never keys on `reason`'s text
+  code?: AgentFileRefusalCode;
 }
 
 /** Both lists sorted by file name. */
@@ -68,8 +70,10 @@ const ROLE_LINE_DANGLING_TAIL = /(?:[\s,;:/–—-]+|\s+(?:and|or|of|for|to|into
 // Lowercase kebab name + `.md` → GLASS_ATRIUM_GLOBAL_RULES.md, references/ and templates/ never match.
 const AGENT_FILE_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*\.md$/;
 
-// Refusal shown for a file whose realpath leaves the agents folder → the listing and the pin writer show the same words.
+// Refusal shown for a file whose realpath leaves the agents folder → the listing and the pin writer show the same words and code.
 export const AGENT_OUTSIDE_FOLDER_REASON = "File is outside the agents folder";
+export const AGENT_OUTSIDE_FOLDER_CODE = "outside_folder";
+export type AgentFileRefusalCode = typeof AGENT_OUTSIDE_FOLDER_CODE;
 
 // Raw JSON shape — unknown before validation.
 interface RawRegistryRoot {
@@ -84,7 +88,7 @@ let cachedEntries: Map<string, AgentRegistryEntry> | null = null;
 // mismatch means the cached Map is stale and must be re-read (no restart needed).
 let cachedMtimeMs: number | null = null;
 
-// warn once — corrupt registry 가 매 요청마다 stderr 범람하는 것 방지
+// warn once — keeps a corrupt registry from flooding stderr on every request
 let warnedOnce = false;
 
 /**
@@ -172,7 +176,7 @@ const CANONICAL_KEY_PREFIX = "glass-atrium-";
  * H6 rename-transition dual-match: every `glass-atrium-*` key is returned ALONGSIDE its de-prefixed legacy
  * alias (`glass-atrium-dev-shell` → `dev-shell`), deduped — pre-rename outcome/cost/dashboard rows carry the
  * bare form, so a prefixed-only IN-list would hide that history. Mirrors the DEV_AGENT_PREFIX dual-match in
- * routes/improvement.ts (style_ref telemetry); remove both together when the transition window closes.
+ * improvement/style-ref.ts (style_ref telemetry); remove both together when the transition window closes.
  */
 export async function loadCanonicalAgentKeys(): Promise<string[]> {
   const entries = await loadAgentRegistry();
@@ -358,7 +362,7 @@ async function readAgentFile(dir: string, realDir: string, file: string): Promis
   try {
     const resolved = await realpath(join(dir, file));
     if (dirname(resolved) !== realDir) {
-      return { file, reason: AGENT_OUTSIDE_FOLDER_REASON };
+      return { file, reason: AGENT_OUTSIDE_FOLDER_REASON, code: AGENT_OUTSIDE_FOLDER_CODE };
     }
     raw = await readFile(resolved, "utf8");
   } catch {
@@ -451,7 +455,7 @@ function cutAtWord(phrase: string): string {
   return `${kept.replace(ROLE_LINE_DANGLING_TAIL, "")}…`;
 }
 
-// compatibility normalize — non-empty string 만 허용, 그 외 → null (미선언 + 손상값 모두 null 로 일관)
+// compatibility normalize — only a non-empty string is accepted, anything else → null (undeclared and corrupt values both map to null)
 function normalizeCompatibility(value: unknown): string | null {
   if (typeof value !== "string") {
     return null;

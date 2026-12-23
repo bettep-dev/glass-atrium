@@ -84,7 +84,7 @@ make_gen_fixture() {
 # target mode the map records, so an enforcement without the link skip aborts.
 # $1 = with-modes|no-modes|bad-octal|symlink.
 make_install_fixture() {
-  local variant="$1" h_probe h_launcher h_spine m_spine modes_json h_charter
+  local variant="$1" h_probe h_launcher h_spine m_spine h_guard m_guard modes_json h_charter
   BUNDLE_ROOT="${SANDBOX}/bundle-root"
   GA_DIR_FIX="${SANDBOX}/ga-home"
   mkdir -p "${BUNDLE_ROOT}/hooks" "${BUNDLE_ROOT}/scripts/lib"
@@ -98,6 +98,9 @@ make_install_fixture() {
   h_launcher="$(shasum -a 256 "${BUNDLE_ROOT}/glass-atrium" | awk '{print $1}')"
   h_spine="$(shasum -a 256 "${BUNDLE_ROOT}/scripts/lib/apply-spine.sh" | awk '{print $1}')"
   m_spine="$(mode_of "${BUNDLE_ROOT}/scripts/lib/apply-spine.sh")"
+  # install.sh → verify_bootstrap_libs wants a hash for every lib it loads before the apply
+  h_guard="$(shasum -a 256 "${BUNDLE_ROOT}/scripts/lib/path-guard.sh" | awk '{print $1}')"
+  m_guard="$(mode_of "${BUNDLE_ROOT}/scripts/lib/path-guard.sh")"
   h_charter=""
   if [[ "${variant}" == "symlink" ]]; then
     mkdir -p "${BUNDLE_ROOT}/agents" "${BUNDLE_ROOT}/rules"
@@ -110,10 +113,10 @@ make_install_fixture() {
   fi
   case "${variant}" in
     with-modes)
-      modes_json="{\"glass-atrium\":\"755\",\"hooks/probe.sh\":\"755\",\"scripts/lib/apply-spine.sh\":\"${m_spine}\"}"
+      modes_json="{\"glass-atrium\":\"755\",\"hooks/probe.sh\":\"755\",\"scripts/lib/apply-spine.sh\":\"${m_spine}\",\"scripts/lib/path-guard.sh\":\"${m_guard}\"}"
       ;;
     bad-octal)
-      modes_json="{\"glass-atrium\":\"755\",\"hooks/probe.sh\":\"9zz\",\"scripts/lib/apply-spine.sh\":\"${m_spine}\"}"
+      modes_json="{\"glass-atrium\":\"755\",\"hooks/probe.sh\":\"9zz\",\"scripts/lib/apply-spine.sh\":\"${m_spine}\",\"scripts/lib/path-guard.sh\":\"${m_guard}\"}"
       ;;
     no-modes)
       modes_json=""
@@ -121,15 +124,15 @@ make_install_fixture() {
     symlink)
       # the link row maps the TARGET's mode — what generate-manifest.sh's
       # `stat -L` probe reads through the link
-      modes_json="{\"glass-atrium\":\"755\",\"hooks/probe.sh\":\"755\",\"scripts/lib/apply-spine.sh\":\"${m_spine}\",\"agents/charter.md\":\"644\",\"rules/charter.md\":\"644\"}"
+      modes_json="{\"glass-atrium\":\"755\",\"hooks/probe.sh\":\"755\",\"scripts/lib/apply-spine.sh\":\"${m_spine}\",\"scripts/lib/path-guard.sh\":\"${m_guard}\",\"agents/charter.md\":\"644\",\"rules/charter.md\":\"644\"}"
       ;;
   esac
   SRC_MANIFEST="${SANDBOX}/manifest.json"
   jq -n \
-    --arg hp "${h_probe}" --arg hl "${h_launcher}" --arg hs "${h_spine}" \
+    --arg hp "${h_probe}" --arg hl "${h_launcher}" --arg hs "${h_spine}" --arg hg "${h_guard}" \
     '{version:"9.9.9",
-      files:["glass-atrium","hooks/probe.sh","scripts/lib/apply-spine.sh"],
-      hashes:{"glass-atrium":$hl,"hooks/probe.sh":$hp,"scripts/lib/apply-spine.sh":$hs}}' \
+      files:["glass-atrium","hooks/probe.sh","scripts/lib/apply-spine.sh","scripts/lib/path-guard.sh"],
+      hashes:{"glass-atrium":$hl,"hooks/probe.sh":$hp,"scripts/lib/apply-spine.sh":$hs,"scripts/lib/path-guard.sh":$hg}}' \
     >"${SRC_MANIFEST}"
   if [[ -n "${h_charter}" ]]; then
     # target first so the staged link resolves at its own row's position
@@ -222,7 +225,6 @@ require_install_sh() {
 
 @test "install: mode-stripped hook lands executable via apply-then-verify (direct command)" {
   require_install_sh
-  [[ "$(uname -s)" == "Darwin" ]] || skip "install.sh is macOS-only"
   make_install_fixture with-modes
   run -0 env GA_DIR="${GA_DIR_FIX}" GA_NO_RUN=1 \
     GA_INSTALL_SRC_MANIFEST="${SRC_MANIFEST}" GA_INSTALL_SRC_BUNDLE="${SRC_BUNDLE}" \
@@ -237,7 +239,6 @@ require_install_sh() {
 
 @test "install: modes-less manifest skips fail-open with one notice" {
   require_install_sh
-  [[ "$(uname -s)" == "Darwin" ]] || skip "install.sh is macOS-only"
   make_install_fixture no-modes
   run -0 env GA_DIR="${GA_DIR_FIX}" GA_NO_RUN=1 \
     GA_INSTALL_SRC_MANIFEST="${SRC_MANIFEST}" GA_INSTALL_SRC_BUNDLE="${SRC_BUNDLE}" \
@@ -249,7 +250,6 @@ require_install_sh() {
 
 @test "install: symlink mode row is skipped, link intact, target row converged" {
   require_install_sh
-  [[ "$(uname -s)" == "Darwin" ]] || skip "install.sh is macOS-only"
   make_install_fixture symlink
   run -0 env GA_DIR="${GA_DIR_FIX}" GA_NO_RUN=1 \
     GA_INSTALL_SRC_MANIFEST="${SRC_MANIFEST}" GA_INSTALL_SRC_BUNDLE="${SRC_BUNDLE}" \
@@ -266,7 +266,6 @@ require_install_sh() {
 
 @test "install: malformed octal in modes map is a loud named failure (exit 19)" {
   require_install_sh
-  [[ "$(uname -s)" == "Darwin" ]] || skip "install.sh is macOS-only"
   make_install_fixture bad-octal
   run -19 env GA_DIR="${GA_DIR_FIX}" GA_NO_RUN=1 \
     GA_INSTALL_SRC_MANIFEST="${SRC_MANIFEST}" GA_INSTALL_SRC_BUNDLE="${SRC_BUNDLE}" \
@@ -276,7 +275,7 @@ require_install_sh() {
 
 @test "install: file_mode_octal settles the stat flavour, so enforce completes on GNU (PATH shim)" {
   require_install_sh
-  [[ "$(uname -s)" == "Darwin" ]] || skip "install.sh is macOS-only"
+  [[ "$(uname -s)" == "Darwin" ]] || skip "the stat shim hands -c to the BSD stat at /usr/bin/stat"
   # GNU-emulating stat shim, faithful to a MEASURED GNU coreutils run:
   #   --version → exit 0 (what the discriminator keys on; BSD stat fails it)
   #   -f        → --file-system on GNU, so the STATFS BLOCK lands on STDOUT and

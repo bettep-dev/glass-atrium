@@ -62,12 +62,12 @@ scan_denylist() {
 
 @test "AC-16: no tracked repo path matches the third-party denylist" {
   local out paths status=0
-  # AC-16 은 repo 추적 집합에 대한 검사 — 소비자 설치본에는 git 트리가 없어 수행 자체가 불가함.
-  # (sibling manifest-check-clean.bats 와 같은 형태의 repo-only 가드.)
+  # AC-16 checks the repo's tracked set — a consumer install has no git tree, so it cannot run at all.
+  # (Same shape of repo-only guard as the sibling manifest-check-clean.bats.)
   git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
     skip "not a git work tree (consumer install — repo-only check)"
-  # 파이프로 이으면 상태가 scan_denylist 것으로 덮여 git 실패(설치본 = 비-repo)가 삼켜지고
-  # 0건을 훑고도 통과함 — 목록을 먼저 잡아 비었으면 붉게 실패시킴.
+  # Piping would overwrite the status with scan_denylist's, swallowing a git failure (install = non-repo)
+  # and passing after scanning zero entries — capture the list first and fail red if it is empty.
   paths="$(git -C "${GA}" ls-files)" || {
     printf 'git ls-files failed in %s — the scan would be vacuous\n' "${GA}" >&2
     return 1

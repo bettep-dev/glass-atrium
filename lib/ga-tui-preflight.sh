@@ -87,7 +87,17 @@ preflight_eval_brew_shellenv() {
 
 # preflight_shell_rc — echo the login-shell rc file to persist PATH lines into. Default ~/.zshrc
 # (macOS default since Catalina) when $SHELL is unset/unrecognized. Echo-only so callers grep-guard the append.
+# Linux: bash reads ~/.bashrc in the terminals a desktop opens (creating a ~/.bash_profile there would
+# shadow the distribution's ~/.profile), and an unrecognized shell gets ~/.profile.
 preflight_shell_rc() {
+  if [[ "$(uname -s 2>/dev/null)" == "Linux" ]]; then
+    case "${SHELL:-}" in
+      */zsh) printf '%s\n' "${HOME}/.zshrc" ;;
+      */bash) printf '%s\n' "${HOME}/.bashrc" ;;
+      *) printf '%s\n' "${HOME}/.profile" ;;
+    esac
+    return 0
+  fi
   case "${SHELL:-}" in
     */zsh) printf '%s\n' "${HOME}/.zshrc" ;;
     */bash) printf '%s\n' "${HOME}/.bash_profile" ;;
@@ -421,7 +431,7 @@ ga_claude_auth_env_lib() { printf '%s\n' "${GA_DIR}/scripts/lib/claude-auth-env.
 # Anthropic credential in the install shell cannot SHADOW the rendered OAuth token (the false-401 root
 # cause). On failure it emits an ACTIONABLE stderr message disambiguating token-absent from token-
 # rejected — never printing the token value. The probe output is scanned for
-# the daemon_cycle.py auth signatures (401/403 / "Invalid authentication credentials" / "Failed to
+# the autoagent/daemon_cycle_parts auth signatures (401/403 / "Invalid authentication credentials" / "Failed to
 # authenticate") so a non-zero-masking CLI that still 401s is caught. Output is otherwise DISCARDED
 # (never logged) — it could echo the rejected credential. The probe is BOUNDED by run_with_timeout
 # (GA_AUTH_SELFTEST_TIMEOUT_SECS, default 30s) so a hung CLI on this menu hot path cannot stall the
@@ -501,7 +511,7 @@ headless_auth_selftest() {
 
   # SELF-TEST FAILURE = a non-zero probe exit (a non-zero `claude -p` OR a run_with_timeout expiry,
   # exit 124) OR a rc-0-masking 401/credential signature in the body (the CLI can exit 0 while
-  # reporting an API error in-band; matches the daemon_cycle.py _HAIKU_AUTH_PATTERNS set). Consolidated
+  # reporting an API error in-band; matches the hooks/claude_auth_failure.py _AUTH_FAILURE_PATTERNS set). Consolidated
   # so the diagnostic disambiguation below runs for BOTH failure modes before the single return 1.
   local failed=0
   if [[ "${probe_rc}" -ne 0 ]]; then
@@ -731,7 +741,7 @@ _read_pasted_token() {
 #   4 — render-claude-auth.sh rejected the value (its own exit 6/7/8 propagated)
 preflight_provision_headless_token() {
   local secrets_file render_script env_val sanitized captured_value pasted tty_mode setup_bin st_rc=0 pv_rc=0
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   render_script="$(ga_render_auth_script)"
 
   preflight_line ""
@@ -916,7 +926,7 @@ preflight_provision_headless_token() {
 # CLAUDE bin is stubbable via GA_AUTH_CLAUDE_BIN (shared with headless_auth_selftest).
 doctor_headless_auth_advisory() {
   local secrets_file reports_dir advise=0
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   reports_dir="${DOCTOR_AUTH_REPORTS_DIR:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/daemon-reports}"
 
   log "  ---- headless launchd auth advisory (non-fatal) ----"
@@ -1010,10 +1020,10 @@ preflight_install_fakechat() {
   local rc=0
   # prerequisite: register the official marketplace when it is not yet present.
   if [[ "$(ga_marketplace_present)" == "no" ]]; then
-    preflight_run_cmd "fakechat: add official marketplace" "$(ga_cmd_marketplace_add)" || rc=$?
+    preflight_run_cmd "fakechat: add marketplace ${GA_PLUGIN_MARKETPLACE_REPO} (GitHub)" "$(ga_cmd_marketplace_add)" || rc=$?
     [[ "${rc}" -eq 0 ]] || return "${rc}"
   fi
-  preflight_run_cmd "fakechat: install plugin" "$(ga_cmd_fakechat_install)" || rc=$?
+  preflight_run_cmd "fakechat: install plugin ${GA_FAKECHAT_PLUGIN}" "$(ga_cmd_fakechat_install)" || rc=$?
   return "${rc}"
 }
 
@@ -1027,29 +1037,42 @@ _preflight_fakechat_boxed() {
   [[ "$(ga_detect_fakechat)" == "present" ]] && return 0
   local rc=0
   if [[ "$(ga_marketplace_present)" == "no" ]]; then
-    preflight_panel_step "fakechat: add official marketplace" \
+    preflight_panel_step "fakechat: add marketplace ${GA_PLUGIN_MARKETPLACE_REPO} (GitHub)" \
       "adding marketplace (git clone, may take a minute)…" "$(ga_cmd_marketplace_add)" || rc=$?
     [[ "${rc}" -eq 0 ]] || return "${rc}"
   fi
-  preflight_panel_step "fakechat: install plugin" "" "$(ga_cmd_fakechat_install)" || rc=$?
+  preflight_panel_step "fakechat: install plugin ${GA_FAKECHAT_PLUGIN}" "" "$(ga_cmd_fakechat_install)" || rc=$?
   return "${rc}"
 }
 
-# preflight_install_python_libs — AUTO-WITH-CONSENT (install ORDER step 8), PEP-668
-# aware. PRIMARY: pip install --user the missing set. On an externally-managed
-# (PEP-668) failure, AUTO-retry with --break-system-packages (no second typed gate):
-# the grouped consent already covered installing the python libs, and the retry is
-# `pip install --user --break-system-packages` — USER site-packages, not system, the
-# low-risk PEP-668 escape hatch — so the override auto-proceeds, logged VISIBLY (a
-# system-policy override, no longer a blocking prompt). requirements.txt declares the
-# package set and GA_PYTHON_IMPORTS executes it; the command builders target only the
-# genuinely-missing subset for a fast re-run.
-# Returns 0 on success; on a retry FAILURE it returns that rc so the caller warns and
+# preflight_install_python_libs — AUTO-WITH-CONSENT (install ORDER step 8).
+# PRIMARY: build the harness's own virtual environment under the runtime root and install the
+# exact pins into it with its own pip (ga_python_env_install) — no --user, no
+# --break-system-packages. FALLBACK, so the step never does less than it did before the
+# environment existed: when python3 cannot build one (no venv/ensurepip module) or the build
+# fails, say so VISIBLY and install the missing set with pip --user; on an externally-managed
+# (PEP-668) failure of that line, AUTO-retry with --break-system-packages (no second typed gate:
+# the grouped consent already covered installing the python libs, and the retry still targets the
+# USER site-packages). requirements.txt declares the package set and GA_PYTHON_IMPORTS executes it.
+# Returns 0 on success; on a fallback FAILURE it returns that rc so the caller warns and
 # continues (non-fatal — a manual install path exists).
 preflight_install_python_libs() {
   [[ "$(ga_detect_python_libs)" == "present" ]] && return 0
 
-  local user_cmd rc=0
+  local env_cmd user_cmd rc=0
+  env_cmd="$(ga_cmd_python_env)"
+  if [[ -n "${env_cmd}" ]]; then
+    preflight_run_cmd "python libs (pinned environment)" "${env_cmd}" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      return 0
+    fi
+    preflight_line ""
+    preflight_line "$(c "${C_ALERT}" "the pinned python environment was not built — falling back to pip --user (packages in the user site).")"
+  else
+    preflight_line "$(c "${C_ALERT}" "python3 cannot build a virtual environment here (venv or ensurepip is missing) — installing with pip --user instead.")"
+  fi
+
+  rc=0
   user_cmd="$(ga_cmd_python_libs_user)"
   [[ -n "${user_cmd}" ]] || return 0
   preflight_run_cmd "python libs (pip --user)" "${user_cmd}" || rc=$?
@@ -1070,20 +1093,31 @@ preflight_install_python_libs() {
   return "${rc}"
 }
 
-# _preflight_python_libs_boxed — MENU render of preflight_install_python_libs: the pip --user attempt
-# stays FRAMED as a 1/1 panel step (G3), and ONLY on its PEP-668 failure the --break-system-packages
-# retry AUTO-runs as another framed panel step — no alt-screen bracket, no typed consent. The grouped
-# consent already covered the python-libs install and the override targets USER site-packages, so it
-# auto-proceeds; the override is surfaced VISIBLY via the retry step's ACTIVE label (the panel frame
-# stays intact — no bracket to clear, hence no enter_run_state re-engage). Same builders + detect
-# guards as the scroll variant. Returns 0 on success; on a retry FAILURE it returns that rc so the
-# caller warns and continues (non-fatal).
+# _preflight_python_libs_boxed — MENU render of preflight_install_python_libs: the environment
+# build is the FRAMED, counted panel step (G3). Only when no environment can be built, or its build
+# fails, the pip --user fallback runs as another framed panel step, and ONLY on that line's PEP-668
+# failure the --break-system-packages retry AUTO-runs as a third — no alt-screen bracket, no typed
+# consent (the grouped consent already covered the python-libs install and the override targets
+# USER site-packages). Each fallback is surfaced VISIBLY via its step's ACTIVE label (the panel
+# frame stays intact — no bracket to clear, hence no enter_run_state re-engage); the extra steps are
+# uncounted and absorbed by the shared counter's clamp. Same builders + detect guards as the scroll
+# variant. Returns 0 on success; on a fallback FAILURE it returns that rc so the caller warns and
+# continues (non-fatal).
 _preflight_python_libs_boxed() {
   [[ "$(ga_detect_python_libs)" == "present" ]] && return 0
-  local user_cmd rc=0
+  local env_cmd user_cmd user_active="" rc=0
+  env_cmd="$(ga_cmd_python_env)"
+  if [[ -n "${env_cmd}" ]]; then
+    preflight_panel_step "python libs (pinned environment)" "" "${env_cmd}" || rc=$?
+    [[ "${rc}" -eq 0 ]] && return 0
+    user_active="environment not built — falling back to pip --user…"
+  else
+    user_active="python3 cannot build a virtual environment — installing with pip --user…"
+  fi
+  rc=0
   user_cmd="$(ga_cmd_python_libs_user)"
   [[ -n "${user_cmd}" ]] || return 0
-  preflight_panel_step "python libs (pip --user)" "" "${user_cmd}" || rc=$?
+  preflight_panel_step "python libs (pip --user)" "${user_active}" "${user_cmd}" || rc=$?
   [[ "${rc}" -eq 0 ]] && return 0
   # --user failed (likely PEP-668) → AUTO-retry with the override as a framed panel step. The ACTIVE
   # label documents the override so the user SEES --break-system-packages was used (visible, not a
@@ -1105,9 +1139,13 @@ preflight_build_summary() {
   # token the builder now emits (meaningless in the consent / missing-set print), mirroring
   # the claude CLI line below.
   [[ "$(ga_detect_homebrew)" == "absent" ]] \
-    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}Homebrew (official curl|bash installer)"$'\n'
+    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_label_homebrew_install)"$'\n'
   # (3) brew batch — only when the missing-set is non-empty.
   cmd="$(ga_cmd_brew_batch)"
+  [[ -n "${cmd}" ]] && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}${cmd}"$'\n'
+  # (3b) apt backend — the system-package step's own lines (package install, service start, role);
+  # empty on the Homebrew backend and when the step has no work.
+  cmd="$(ga_label_apt_bootstrap)"
   [[ -n "${cmd}" ]] && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}${cmd}"$'\n'
   # (4) postgres service + role.
   # one-shot postgres VERSION advisory (EOL/upgrade note). WHY here: its module-global
@@ -1116,16 +1154,20 @@ preflight_build_summary() {
   # this display layer. stderr-only (no PREFLIGHT_SUMMARY line); self-guards on psql
   # presence + major, so safe to call unconditionally.
   ga_warn_postgres_version
-  [[ "$(ga_detect_postgres)" == "present-but-down" ]] \
-    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_cmd_pg_service_start)"$'\n'
-  [[ "$(ga_detect_postgres_role)" == "absent" ]] \
-    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_cmd_pg_create_role)"$'\n'
+  # Homebrew backend only: on apt the service start + role are lines of the apt step above.
+  if [[ "$(ga_pkg_manager)" == "brew" ]]; then
+    [[ "$(ga_detect_postgres)" == "present-but-down" ]] \
+      && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_cmd_pg_service_start)"$'\n'
+    [[ "$(ga_detect_postgres_role)" == "absent" ]] \
+      && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_cmd_pg_create_role)"$'\n'
+  fi
   # (5) claude CLI — a human-readable label, NOT the bare ga_claude_install function
   # token the builder emits (meaningless in the consent / missing-set print).
   [[ "$(ga_detect_claude_cli)" == "absent" ]] \
-    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}claude CLI (native installer, npm fallback)"$'\n'
-  # (8) python libs
-  cmd="$(ga_cmd_python_libs_user)"
+    && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}$(ga_label_claude_cli_install)"$'\n'
+  # (8) python libs — a human-readable line (the environment build + its pins, or the user-site
+  # pip line where no environment can be built), NOT the worker's function token.
+  cmd="$(ga_label_python_env)"
   [[ -n "${cmd}" ]] && PREFLIGHT_SUMMARY="${PREFLIGHT_SUMMARY}${cmd}"$'\n'
   # explicit success: a trailing false `[[ ]] &&` would otherwise leak non-zero as the
   # return, tripping the caller's set -e.
@@ -1164,12 +1206,59 @@ preflight_all_present() {
   printf 'yes\n'
 }
 
+# preflight_only_python_env_pending — 'yes' when the python-libs line is the WHOLE consent summary,
+# every package still imports under the interpreter the harness starts (ga_python_runtime_ready: a
+# user-site install with no environment yet, or an environment at other versions than the pins) and
+# every guide gate is satisfied: the one case where an un-consented run loses nothing by continuing.
+preflight_only_python_env_pending() {
+  local label
+  label="$(ga_label_python_env)"
+  if [[ -n "${label}" && "${PREFLIGHT_SUMMARY}" == "${label}"$'\n' &&
+    "$(ga_python_runtime_ready)" == "yes" &&
+    "$(ga_detect_xcode_clt)" == "present" && "$(ga_detect_claude_auth)" == "present" &&
+    "$(ga_detect_fakechat)" == "present" ]]; then
+    printf 'yes\n'
+  else
+    printf 'no\n'
+  fi
+}
+
+# preflight_report_manual_set — name what the selected package manager cannot install ($1 = the
+# newline-separated ga_manual_missing_set) and how to continue. stderr, like the non-interactive
+# FATAL below: visible on the CLI path, captured + surfaced on abort by the menu path.
+preflight_report_manual_set() {
+  local line
+  if [[ "$(ga_pkg_manager)" == "none" ]]; then
+    printf 'FATAL: no supported package manager found (Homebrew on macOS, apt-get on Debian/Ubuntu).\n' >&2
+    printf '       install the following by hand, then re-run:\n' >&2
+  else
+    printf 'FATAL: these dependencies are not in the stock apt repositories.\n' >&2
+    printf '       install them by hand, then re-run (the rest is installed with your consent):\n' >&2
+  fi
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] && printf '         - %s\n' "${line}" >&2
+  done <<EOF
+$1
+EOF
+  return 0
+}
+
 # run_dependency_preflight — the orchestrator. ALWAYS-ON, runs FIRST in bootstrap.
 # Returns 0 to let bootstrap proceed; a non-zero return aborts the caller (the
 # passthrough exits PREFLIGHT_EXIT_BLOCKED, the menu renders the failure). Detect ->
 # no-op when fully provisioned -> else drive the consent/guide flow in install order.
 run_dependency_preflight() {
   preflight_build_summary
+
+  # MANUAL SET — what the selected package manager cannot install (apt: Node.js 24+ and bun; no
+  # supported package manager: everything missing). Listed and stopped on BEFORE any consent or
+  # install, so a run never half-provisions a host it cannot finish. Always empty on Homebrew.
+  local manual_set
+  manual_set="$(ga_manual_missing_set)"
+  if [[ -n "${manual_set}" ]]; then
+    preflight_report_manual_set "${manual_set}"
+    return 1
+  fi
 
   # FAST NO-OP — fully provisioned machine: log + continue silently. Uses the
   # engine log() (stderr) not the TTY chrome: the no-op path runs with no TTY
@@ -1182,6 +1271,16 @@ run_dependency_preflight() {
 
   # something needs attention — acquire a TTY for the prompts.
   preflight_ensure_tty
+
+  # NON-INTERACTIVE, and the ONLY pending item is building or re-syncing the pinned python
+  # environment while every package still imports: every consumer keeps working, so this is not an
+  # unmet entry condition — say what is pending and continue, as the same machine did before the
+  # environment existed. Anything else missing takes the loud-fail below.
+  if [[ "${PREFLIGHT_NONINTERACTIVE}" == "true" && "$(preflight_only_python_env_pending)" == "yes" ]]; then
+    log "== dependency preflight: every python package imports, but the pinned environment is not built or not at the pinned versions yet (run './glass-atrium bootstrap' from an interactive terminal to finish it) — continuing =="
+    preflight_release_tty
+    return 0
+  fi
 
   # NON-INTERACTIVE with missing deps: cannot consent — loud-fail (no silent
   # absorption of an unmet entry condition; Precondition Loud-Fail principle).
@@ -1270,6 +1369,14 @@ EOF
       preflight_eval_brew_shellenv
     fi
 
+    # (2b) apt backend — ONE step: install the missing packages, start PostgreSQL, create the
+    # peer-auth role. UNFRAMED like the Homebrew installer: sudo prompts on the live terminal.
+    # After it the PostgreSQL detects below read 'present', so the brew-shaped steps (3)-(4) no-op.
+    if [[ "$(ga_apt_bootstrap_needed)" == "yes" ]]; then
+      preflight_run_or_bail "system packages + PostgreSQL (apt-get)" "$(ga_cmd_apt_bootstrap)" || return $?
+      hash -r
+    fi
+
     # (3) brew batch — single grouped `brew install` of only the missing formulae.
     local brew_cmd
     brew_cmd="$(ga_cmd_brew_batch)"
@@ -1321,14 +1428,21 @@ EOF
     # is idempotent (\gexec NOT-EXISTS guard + ON_ERROR_STOP=1), so a re-run over an existing role is
     # a safe no-op and a truly-down server fails loudly rather than being silently skipped.
     if [[ "$(ga_detect_postgres_role)" != "present" ]]; then
-      preflight_run_or_bail_framed "postgres: create superuser role" "$(ga_cmd_pg_create_role)" || return $?
+      preflight_run_or_bail_framed "postgres: create database role" "$(ga_cmd_pg_create_role)" || return $?
+    fi
+    # (4b) a cluster another local user can log in to without a password (trust over TCP, or over
+    # a socket others may open) is restricted to this user: peer socket only, TCP off, socket 0700.
+    # ga_pg_harden changes only the brew cluster GA manages holding only GA databases, else it prints the
+    # steps; UNCOUNTED extra step like initdb (clamp-absorbed).
+    if [[ "$(ga_detect_pg_exposure)" == exposed:* ]]; then
+      preflight_run_or_bail_framed "postgres: restrict logins to this user" "ga_pg_harden" || return $?
     fi
 
     # (5) claude CLI — native installer FIRST (curl|sh -> ~/.local/bin/claude), npm -g
     # fallback (node@24 from the brew batch above, so npm exists by now). The builder
     # emits the ga_claude_install token; run_step calls it in-process.
     if [[ "$(ga_detect_claude_cli)" == "absent" ]]; then
-      preflight_run_or_bail_framed "claude CLI (native installer, npm fallback)" "$(ga_cmd_claude_cli_install)" || return $?
+      preflight_run_or_bail_framed "claude CLI ${GA_CLAUDE_CLI_VERSION} (native installer, npm fallback)" "$(ga_cmd_claude_cli_install)" || return $?
     fi
 
     # commit the framed sequence's final row. install RENDER_MODE reuses ONE physical
@@ -1362,8 +1476,8 @@ EOF
     preflight_line "$(c "${C_ALERT}" "[warn]") fakechat install did not complete — continuing (non-fatal)."
   fi
 
-  # (8) python libs — AUTO-WITH-CONSENT (covered by the grouped consent), PEP-668
-  # fallback behind its own consent. A skip here is non-fatal (manual path exists).
+  # (8) python libs — AUTO-WITH-CONSENT (covered by the grouped consent): the pinned environment,
+  # else the surfaced pip --user fallback. A skip here is non-fatal (manual path exists).
   if [[ "$(ga_detect_python_libs)" != "present" ]]; then
     if ! preflight_install_python_libs; then
       preflight_line "$(c "${C_ALERT}" "[warn]") python libs not installed — continuing (install manually)."
@@ -1410,7 +1524,9 @@ preflight_count_and_gate() {
   # contains 'postgresql@18'.
   if [[ "${missing_set}" == *"postgresql@18"* ]]; then
     g1=$((g1 + 2))
-  else
+  elif [[ "$(ga_pkg_manager)" == "brew" ]]; then
+    # Homebrew backend only: on apt the service start + role run inside the unframed apt step
+    # (uncounted, like the Homebrew installer), so no framed pg step follows it.
     [[ "$(ga_detect_postgres)" == "present-but-down" ]] && g1=$((g1 + 1))
     [[ "$(ga_detect_postgres_role)" == "absent" ]] && g1=$((g1 + 1))
   fi
@@ -1446,7 +1562,7 @@ preflight_count_and_gate() {
 }
 
 # _run_dependency_preflight_boxed — the MENU render path: the SAME install-order flow, but the
-# INTERACTIVE gates (Xcode CLT, grouped consent, claude auth/token, python --break) drop to a
+# INTERACTIVE gates (Xcode CLT, grouped consent, claude auth/token) drop to a
 # cooked-scrollback alt-screen bracket (preflight_bracket, mirroring _confirm_pregate), and the two
 # contiguous NON-interactive install groups render INSIDE the work box as 1/1 panel steps
 # (enter_run_state + STEP scaffolding + RENDER_MODE=panel run_step, mirroring
@@ -1497,6 +1613,14 @@ EOF
       preflight_eval_brew_shellenv
     fi
 
+    # (2b) apt backend — the system-package step, UNFRAMED in its own bracket for the same reason
+    # as Homebrew (a live sudo prompt); identical to the scroll path otherwise.
+    if [[ "$(ga_apt_bootstrap_needed)" == "yes" ]]; then
+      preflight_bracket preflight_run_or_bail "system packages + PostgreSQL (apt-get)" "$(ga_cmd_apt_bootstrap)" || rc=$?
+      [[ "${rc}" -eq 0 ]] || return "${rc}"
+      hash -r
+    fi
+
     # ENGAGE1 — dim the menu + show the work box for the framed non-interactive group. Placed AFTER
     # the Homebrew bracket so this repaints the full frame the bracket left cleared [G5]. blank work-box hang fix: gate
     # on GROUP1's runnable count so an all-present group (every ENGAGE1 predicate already satisfied)
@@ -1541,7 +1665,7 @@ EOF
     [[ "${pg_guard_rc}" -eq 0 ]] || return "${pg_guard_rc}"
 
     # (A3) initialize an UNINITIALIZED cluster data dir (identical rationale to the scroll path) —
-    # the "@18 install 중단" data-dir fallback. UNCOUNTED extra step (clamp-absorbed), gated on the
+    # the "@18 install aborted" data-dir fallback. UNCOUNTED extra step (clamp-absorbed), gated on the
     # PG_VERSION marker so a re-run / non-brew cluster is a no-op.
     if [[ "$(ga_pg_data_dir_initialized)" == "no" ]]; then
       preflight_panel_step_or_bail "postgres: initialize data dir" "" "$(ga_cmd_pg_initdb)" || return $?
@@ -1575,12 +1699,22 @@ EOF
     pg_role_verdict="$(ga_detect_postgres_role)"
     stop_idle_spinner
     if [[ "${pg_role_verdict}" != "present" ]]; then
-      preflight_panel_step_or_bail "postgres: create superuser role" "" "$(ga_cmd_pg_create_role)" || return $?
+      preflight_panel_step_or_bail "postgres: create database role" "" "$(ga_cmd_pg_create_role)" || return $?
+    fi
+    # (4b) owner-only logins (see the scroll path); its detect runs in its own idle bracket too.
+    local pg_exposure_verdict
+    STEP_INDEX="${STEP_INDEX:-0}"
+    STEP_BAR_CUR="$(build_run_bar)"
+    start_idle_spinner "Resolving PostgreSQL"
+    pg_exposure_verdict="$(ga_detect_pg_exposure)"
+    stop_idle_spinner
+    if [[ "${pg_exposure_verdict}" == exposed:* ]]; then
+      preflight_panel_step_or_bail "postgres: restrict logins to this user" "" "ga_pg_harden" || return $?
     fi
 
     # (5) claude CLI — native installer FIRST, npm fallback — framed panel step.
     if [[ "$(ga_detect_claude_cli)" == "absent" ]]; then
-      preflight_panel_step_or_bail "claude CLI (native installer, npm fallback)" "" "$(ga_cmd_claude_cli_install)" || return $?
+      preflight_panel_step_or_bail "claude CLI ${GA_CLAUDE_CLI_VERSION} (native installer, npm fallback)" "" "$(ga_cmd_claude_cli_install)" || return $?
     fi
   fi
 
@@ -1608,7 +1742,8 @@ EOF
   # (7) fakechat — AUTO-NO-CONSENT (marketplace-add prereq THEN plugin install). Non-fatal: a failure
   # is warn-and-continue in the scroll path, so here it just leaves its last box frame and proceeds.
   _preflight_fakechat_boxed || true
-  # (8) python libs — AUTO-WITH-CONSENT (--user framed; --break consent bracketed). Also non-fatal.
+  # (8) python libs — AUTO-WITH-CONSENT (the environment build framed; each fallback a further
+  # framed step). Also non-fatal.
   if [[ "$(ga_detect_python_libs)" != "present" ]]; then
     _preflight_python_libs_boxed || true
   fi

@@ -11,7 +11,7 @@
 //   (c) /search response shape is UNCHANGED — no reconstructed_count leaks onto
 //       search rows (the split is /cross-analysis-only per contract).
 //
-// DB: real Postgres — seed summary carries SUITE_MARKER → ?q 한정 조회, cleanup 은 cid LIKE.
+// DB: real Postgres — seed summary carries SUITE_MARKER → ?q-scoped queries, cleanup by cid LIKE.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
@@ -28,17 +28,17 @@ import type {
   OutcomeSearchResponse,
 } from "../src/server/types/outcomes.js";
 
-// SUITE_MARKER — summary(필터 키) + cid(cleanup 키) 양쪽에 삽입
+// SUITE_MARKER — inserted into both summary (filter key) + cid (cleanup key)
 const SUITE_MARKER = `reconstructed-split-test-${randomUUID()}`;
 let app: FastifyInstance;
 
-// Seed 설계 — 판별식의 각 arm 을 독립 검증:
+// Seed design — verifies each arm of the discriminator independently:
 //   done_with_concerns × 4: writer 2 (hook-input, downgrade_origin NULL)
-//     + reconstructed 2 (완전 합성행: downgrade_origin+attribution 동시 / budget-truncation arm 단독)
+//     + reconstructed 2 (fully synthesized rows: downgrade_origin+attribution together / budget-truncation arm alone)
 //   done × 4: writer 1 (hook-input) + reconstructed 3
-//     (downgrade_origin arm 단독, attribution NULL
-//      / schema-mode 실전형: structuredoutput-derived + synthesized 양쪽 필드
-//      / structuredoutput-derived attribution arm 단독 — origin NULL 에도 fold 유지)
+//     (downgrade_origin arm alone, attribution NULL
+//      / schema-mode real-world shape: both structuredoutput-derived + synthesized fields
+//      / structuredoutput-derived attribution arm alone — fold kept even with origin NULL)
 interface SeedRow {
   result: "done" | "done_with_concerns";
   attribution_source: string | null;
@@ -82,7 +82,7 @@ after(async () => {
   } catch {
     // best-effort
   }
-  // DB scrub — seed 행만 제거(cid 에 SUITE_MARKER). 동시 세션 행 보존.
+  // DB scrub — removes only seed rows (SUITE_MARKER in cid). Keeps concurrent session rows.
   try {
     const prisma = getPrisma();
     await prisma.$executeRaw`
@@ -100,7 +100,7 @@ async function seedRows(): Promise<void> {
     const row = SEED_ROWS[i];
     if (row === undefined) continue;
     const cid = `${SUITE_MARKER}-${i}`;
-    const minutesAgo = i + 1; // 1..6 분 전 — window 무관(days=all 조회).
+    const minutesAgo = i + 1; // 1..6 minutes ago — window-independent (queried with days=all).
     await prisma.$executeRaw`
       INSERT INTO core.outcomes
         (record_ts, agent, task_type, result, summary,
@@ -118,8 +118,8 @@ async function seedRows(): Promise<void> {
   }
 }
 
-// include_all=1 — 합성 비-레지스트리 seed agent(reconstructed-split-agent-*)를 O2
-// 레지스트리 게이트 밖(forensic 뷰)에서 조회. 이 스위트의 관심사(by_result 분해)와 직교.
+// include_all=1 — queries synthetic non-registry seed agents (reconstructed-split-agent-*) outside the O2
+// registry gate (forensic view). Orthogonal to this suite's concern (the by_result breakdown).
 async function fetchCrossAnalysisSeed(): Promise<OutcomeCrossAnalysisResponse> {
   const res = await app.inject({
     method: "GET",
@@ -129,7 +129,7 @@ async function fetchCrossAnalysisSeed(): Promise<OutcomeCrossAnalysisResponse> {
   return res.json() as OutcomeCrossAnalysisResponse;
 }
 
-// (a) 판별식 — 두 OR arm 각각 단독으로 reconstructed 판정.
+// (a) Discriminator — each of the two OR arms alone yields a reconstructed verdict.
 
 test("/cross-analysis by_result splits reconstructed rows per discriminator (both OR arms)", async () => {
   const body = await fetchCrossAnalysisSeed();
@@ -138,7 +138,7 @@ test("/cross-analysis by_result splits reconstructed rows per discriminator (bot
   const dwc = byResult.get("done_with_concerns");
   assert.ok(dwc, "done_with_concerns bucket present");
   assert.strictEqual(dwc.count, DWC_TOTAL, "count keeps ALL-rows semantics (writer + reconstructed)");
-  // 완전 합성행(양쪽 필드) 1 + budget-truncation arm 단독 1 = 2 (행 단위 카운트, 이중집계 없음).
+  // 1 fully synthesized row (both fields) + 1 budget-truncation arm alone = 2 (per-row count, no double counting).
   assert.strictEqual(
     dwc.reconstructed_count,
     DWC_RECONSTRUCTED,
@@ -148,8 +148,8 @@ test("/cross-analysis by_result splits reconstructed rows per discriminator (bot
   const done = byResult.get("done");
   assert.ok(done, "done bucket present");
   assert.strictEqual(done.count, DONE_TOTAL);
-  // downgrade arm 단독 1 + schema-mode 실전형(양쪽 필드) 1
-  // + structuredoutput-derived attribution arm 단독 1 = 3 (행 단위, 이중집계 없음).
+  // 1 downgrade arm alone + 1 schema-mode real-world shape (both fields)
+  // + 1 structuredoutput-derived attribution arm alone = 3 (per row, no double counting).
   assert.strictEqual(
     done.reconstructed_count,
     DONE_RECONSTRUCTED,
@@ -157,7 +157,7 @@ test("/cross-analysis by_result splits reconstructed rows per discriminator (bot
   );
 });
 
-// (b) 불변식 — 모든 행에서 0 <= reconstructed_count <= count (writer 도출 안전).
+// (b) Invariant — 0 <= reconstructed_count <= count on every row (writer derivation safe).
 
 test("/cross-analysis by_result rows all carry 0 <= reconstructed_count <= count", async () => {
   const body = await fetchCrossAnalysisSeed();
@@ -176,7 +176,7 @@ test("/cross-analysis by_result rows all carry 0 <= reconstructed_count <= count
   }
 });
 
-// (c) /search 응답 shape 불변 — 분리는 /cross-analysis 전용 계약.
+// (c) /search response shape unchanged — the split is a /cross-analysis-only contract.
 
 test("/search response shape unchanged — rows carry no reconstructed_count", async () => {
   const res = await app.inject({
@@ -197,7 +197,7 @@ test("/search response shape unchanged — rows carry no reconstructed_count", a
       !("reconstructed_count" in row),
       "search rows must NOT grow a reconstructed_count field",
     );
-    // 기존 필드는 유지 — raw attribution_source verbatim 노출 계약.
+    // Existing fields kept — the contract exposing raw attribution_source verbatim.
     assert.ok("attribution_source" in row, "search rows keep attribution_source");
     assert.ok("downgrade_origin" in row, "search rows keep downgrade_origin");
   }

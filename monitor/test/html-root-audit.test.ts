@@ -1,13 +1,13 @@
-// html-root-audit 부팅 감사 테스트 (M7 회귀 고정).
+// html-root-audit boot audit test (pins a regression).
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/html-root-audit.test.ts
 //
-// Pinned invariant: root 밖을 가리키는 html_path 행은 mismatched 로 집계 +
-// 최신순 sample 에 노출 · trailing-separator 가드로 sibling-prefix(/a/b vs /a/bc)
-// 는 매치로 오인하지 않음. 실 DB 의 타 행 오염을 피해 본 suite 행의 포함/제외만 단언.
+// Pinned invariant: html_path rows pointing outside root are tallied as mismatched +
+// exposed in the newest-first sample · the trailing-separator guard keeps sibling-prefix (/a/b vs /a/bc)
+// from being mistaken for a match. To avoid contamination from other rows in the real DB, only inclusion/exclusion of this suite's rows is asserted.
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +20,9 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { auditHtmlRootPrefixes } from "../src/server/maintenance/html-root-audit.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const HTML_ROOT_AUDIT_DIR_PREFIX = "html-root-audit-";
 
 const SUITE_MARKER = `root-audit-test-${randomUUID().slice(0, 8)}`;
 
@@ -38,7 +41,7 @@ function makeHtmlBody(salt: string): string {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "html-root-audit-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), HTML_ROOT_AUDIT_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
@@ -73,19 +76,19 @@ after(async () => {
   } catch (error) {
     console.error("[html-root-audit cleanup] DB scrub failed:", error);
   }
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, HTML_ROOT_AUDIT_DIR_PREFIX);
   await disconnectPrisma();
 });
 
-test("root 안의 행은 mismatch sample 에 미포함", async () => {
+test("rows inside root are not in the mismatch sample", async () => {
   const result = await auditHtmlRootPrefixes(htmlSuiteRoot);
   assert.ok(result.total >= 1, "total counts rows");
-  assert.ok(!result.sampleIds.includes(docId), "정상 행은 sample 미포함");
+  assert.ok(!result.sampleIds.includes(docId), "normal rows are not in the sample");
 });
 
-test("sibling-prefix 경로(root + '-x/...')는 mismatched 로 검출 (separator 가드)", async () => {
-  // 문자열 prefix 는 공유하지만 디렉터리 경계 밖 — starts_with(root) 단순 비교라면
-  // 매치로 오인하는 케이스. UPDATE 는 본 suite 행만 변조.
+test("a sibling-prefix path (root + '-x/...') is detected as mismatched (separator guard)", async () => {
+  // Shares the string prefix but lies outside the directory boundary — a case a plain starts_with(root) comparison
+  // would mistake for a match. The UPDATE modifies only this suite's rows.
   const prisma = getPrisma();
   const siblingPath = `${htmlSuiteRoot}-sibling/${SUITE_MARKER}.html`;
   await prisma.$executeRaw`

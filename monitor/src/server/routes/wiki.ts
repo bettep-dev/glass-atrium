@@ -1,4 +1,4 @@
-// Wiki monitoring API — read-only endpoints for the dedicated "위키" page.
+// Wiki monitoring API — read-only endpoints for the dedicated Wiki page.
 // PG-only by design (zero filesystem coupling = relocation-immune) → every source is a PG table (wiki.notes / wiki.dirty_flag / core.daemon_runs / core.daemon_run_payload).
 // Duration is derived (ended_at - started_at), not compile_ms — compile_ms is 100% NULL for wiki rows.
 
@@ -7,6 +7,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { Prisma } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
+import { readSwitchedOffDaemons } from "../daemon-switches.js";
 import type {
   WikiBacklog,
   WikiBacklogResponse,
@@ -68,6 +69,7 @@ async function handleSummary(
   try {
     // Single round-trip — core.daemon_runs aggregates (p95 / last-row status / freshness) + a wiki.notes COUNT scalar subquery.
     // PERCENTILE_CONT runs only over completed cycles (ended_at IS NOT NULL) · 0-row → NULL p95 + NULL last → graceful zeros below.
+    const switchedOffRead = readSwitchedOffDaemons();
     const rows = await prisma.$queryRaw<SummaryRow[]>`
       SELECT
         (
@@ -112,6 +114,7 @@ async function handleSummary(
 
     const row = rows[0];
     const lastStartedAt = row?.last_cycle_started_at ?? null;
+    const switchedOff = await switchedOffRead;
     const summary: WikiSummary = {
       latest_compiled_count: row?.latest_compiled_count ?? null,
       notes_total: row === undefined ? 0 : bigintToNumber(row.notes_total),
@@ -132,6 +135,7 @@ async function handleSummary(
         lastStartedAt === null
           ? null
           : Math.max(0, Math.floor((Date.now() - lastStartedAt.getTime()) / 3_600_000)),
+      switched_off: switchedOff.has("wiki"),
       timezone: "UTC",
     };
 
@@ -348,7 +352,7 @@ async function handleBacklog(
 }
 
 // Pull the FE-relevant slices out of the JSONB payload · the payload shape varies by cycle.
-// Absent keys degrade to null/undefined rather than throwing · raw_processed is defensively coerced to number | null.
+// Absent keys degrade to null rather than throwing.
 // Exported as a pure helper for direct import in unit tests (mirrors the route module's export convention).
 export function extractBacklog(
   runDate: Date,
@@ -356,15 +360,12 @@ export function extractBacklog(
   proposalFirstSeen: Record<string, string> = {},
 ): WikiBacklog {
   const obj = payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
-  const rawProcessed = obj.raw_processed;
   const trueBacklog = obj.true_backlog;
   return {
     run_date: formatDateOnly(runDate),
     dedup_proposals: obj.dedup_proposals ?? null,
     deadlink_dryrun: obj.deadlink_dryrun ?? null,
     deadlink_fixes: obj.deadlink_fixes ?? null,
-    raw_processed:
-      typeof rawProcessed === "number" && Number.isFinite(rawProcessed) ? rawProcessed : null,
     // Daemon-published authoritative backlog count (detect_unprocessed_raw) · do NOT recompute rawCount − summaryCount.
     // A negative value is contractually meaningless · mirrors the FE selectBacklogW (>= 0) guard → degrade to null.
     true_backlog:

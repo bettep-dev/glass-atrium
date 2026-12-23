@@ -41,8 +41,8 @@
 #     daemon-cycle.sh --full-cycle        # explicit alias for default
 #     daemon-cycle.sh --dry-run           # propagate dry-run to all stages
 #                                         # (also implies --skip-pre-verify on cycle stage)
-#     daemon-cycle.sh --limit N           # pattern limit
-#                                         # (default 0 = unbounded, process all; N>0 caps)
+#     daemon-cycle.sh --limit N           # per-cycle agent cap (N>0 caps, 0 = unbounded;
+#                                         # default: daemon-config.json cycle_max_agents)
 #     daemon-cycle.sh --apply-limit N     # per-cycle apply cap
 #                                         # (default 0 = unbounded, drain all; N>0 caps)
 #     daemon-cycle.sh --out PATH          # atomic JSON write to PATH
@@ -50,10 +50,10 @@
 #
 # JSON is written via --out internally. All human-readable per-stage status
 # lines go to STDERR (`>&2`), NOT stdout — STDOUT carries no status. The
-# canonical run log is the launchd-redirected sink (the plist points
-# StandardOutPath/StandardErrorPath at /tmp/autoagent-daemon-loop.log), NOT the
-# launchd StandardOutPath as a separate phantom file. Inspect that single sink
-# for a run trace.
+# canonical run log is the scheduler-redirected sink (the launchd plist's
+# StandardOutPath/StandardErrorPath and the systemd unit's StandardOutput/
+# StandardError both point at ~/.glass-atrium/logs/autoagent-daemon-loop.log),
+# NOT a separate phantom file. Inspect that single sink for a run trace.
 #
 # Exit codes:
 #     0 — all dispatched stages succeeded (clean cycle)
@@ -62,7 +62,8 @@
 #         its own rc, but the aggregate surfaces here so launchd/monitoring can
 #         distinguish a degraded cycle from a clean one)
 #     2 — argument error / unknown stage mode
-#     3 — python3 not found on PATH
+#     3 — python3 not found on PATH, or a shipped library this driver sources (the interpreter
+#         resolver scripts/lib/ga-python.sh, the login helper scripts/lib/claude-auth-env.sh) missing
 #     4 — claude binary not found on PATH/known locations
 #     130 / 143 — INT / TERM while the backfill stage holds .apply-lock (released first)
 
@@ -99,27 +100,6 @@ fi
 # shorter name (no current caller, but cheap to provide).
 export AUTOAGENT_CLAUDE_BIN
 export CLAUDE_BIN="${AUTOAGENT_CLAUDE_BIN}"
-
-# -- Headless claude auth (launchd keychain-bypass) ------------------------
-# A launchd-spawned `claude -p` (non-GUI session) authenticating ONLY via the
-# GUI macOS Keychain OAuth item returns 401; the env token bypasses it. Source
-# the 0600 secrets file (render-claude-auth.sh output) so CLAUDE_CODE_OAUTH_TOKEN
-# is exported into daemon_cycle.py's subprocess env (it spawns claude with full
-# os.environ inheritance). Absent file → loud WARN + keychain fallback. The lib
-# is resolved relative to ~/.glass-atrium/scripts/lib (the canonical store) since
-# daemon-cycle.sh's own dir has no shared lib.
-CLAUDE_AUTH_ENV_LIB="${HOME}/.glass-atrium/scripts/lib/claude-auth-env.sh"
-if [[ -f "${CLAUDE_AUTH_ENV_LIB}" ]]; then
-    # Runtime-resolved HOME-anchored path, not statically followable; the `-f`
-    # guard above already gates the source. SC1090 (non-constant source) +
-    # SC1091 (file-not-found at lint time) are both expected here.
-    # shellcheck disable=SC1090,SC1091
-    . "${CLAUDE_AUTH_ENV_LIB}"
-    claude_auth_load_env
-else
-    printf '[daemon-cycle] WARN: claude-auth-env lib missing (%s) — keychain auth only\n' \
-        "${CLAUDE_AUTH_ENV_LIB}" >&2
-fi
 
 # -- Glass Atrium (GA) single-monorepo git target --------------------------
 # ~/.claude/{agents,rules,...} are facade dirs whose files symlink → ~/.glass-atrium.
@@ -160,8 +140,7 @@ APPLY_SH="${SCRIPT_DIR}/daemon-apply.sh"
 # DEPRECATED: daemon-regression.sh archived. Variable kept for backward-compat
 # with --regression-only callers (now a no-op stub) so external references don't error.
 REGRESSION_SH="${SCRIPT_DIR}/archive/daemon-regression-deprecated-2026-05-02.sh"
-# Store-root form (same convention as CLAUDE_AUTH_ENV_LIB): hooks are consumed in
-# place from the store — ~/.claude/hooks is no longer farmed.
+# Store-root form: hooks are consumed in place from the store, never from ~/.claude/hooks.
 AGGREGATOR_PY="${HOME}/.glass-atrium/hooks/learning-aggregator.py"
 # The harness entry point sits at the store root, one level above this driver's own dir. Resolved
 # from SCRIPT_DIR and NOT from HOME, so a driver running out of a fixture tree reaches that tree's
@@ -173,9 +152,35 @@ if [[ ! -f "${PY_MODULE}" ]]; then
     exit 2
 fi
 
+# -- Headless claude auth (launchd keychain-bypass) ------------------------
+# A launchd-spawned `claude -p` (non-GUI session) authenticating ONLY via the
+# GUI macOS Keychain OAuth item returns 401; the env token bypasses it. Read
+# the 0600 secrets file (render-claude-auth.sh output) with the lib's
+# non-exporting loader. No secrets file → loud WARN + keychain fallback. The lib
+# ships with every install, so a tree without it is broken and stops here.
+# The token is held in an unexported variable (CLAUDE_AUTH_TOKEN_HELD) and handed to the two
+# daemon_cycle.py stages that make `claude -p` calls (claude_auth_run), never exported to every
+# child: psql, curl, the apply script, the aggregator and the doctor run without it. daemon_cycle.py in
+# turn takes it out of its own environment and adds it to the claude call alone.
+CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/../scripts/lib/claude-auth-env.sh"
+if [[ ! -r "${CLAUDE_AUTH_ENV_LIB}" ]]; then
+    printf '[daemon-cycle] FATAL: cannot source the login helper %s\n' "${CLAUDE_AUTH_ENV_LIB}" >&2
+    exit 3
+fi
+# shellcheck source-path=SCRIPTDIR source=../scripts/lib/claude-auth-env.sh
+. "${CLAUDE_AUTH_ENV_LIB}"
+claude_auth_load_token
+
 # -- Parse CLI args --------------------------------------------------------
 
-LIMIT="${AUTOAGENT_DAEMON_LIMIT:-0}"
+# LIMIT_GIVEN=0 → no --limit reaches the module, which then reads AUTOAGENT_AGENT_LIMIT, else
+# daemon-config.json cycle_max_agents (default 5). An explicit 0, by AUTOAGENT_DAEMON_LIMIT
+# or --limit, still means unbounded.
+LIMIT="${AUTOAGENT_DAEMON_LIMIT:-}"
+LIMIT_GIVEN=0
+if [[ -n "${LIMIT}" ]]; then
+    LIMIT_GIVEN=1
+fi
 # Default 0 = unbounded → drain the ENTIRE eligible pending backlog each run.
 # 0 maps to daemon-apply.sh's own LIMIT=0 unbounded semantics.
 # AUTOAGENT_APPLY_LIMIT env override + --apply-limit N CLI still cap when N>0.
@@ -192,10 +197,12 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --limit)
             LIMIT="${2:?--limit requires a value}"
+            LIMIT_GIVEN=1
             shift 2
             ;;
         --limit=*)
             LIMIT="${1#--limit=}"
+            LIMIT_GIVEN=1
             shift
             ;;
         --apply-limit)
@@ -258,7 +265,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Validate limits.
-if ! [[ "${LIMIT}" =~ ^[0-9]+$ ]]; then
+if [[ "${LIMIT_GIVEN}" -eq 1 ]] && ! [[ "${LIMIT}" =~ ^[0-9]+$ ]]; then
     printf '[daemon-cycle] FATAL: --limit must be a non-negative integer, 0=unbounded (got %s)\n' \
         "${LIMIT}" >&2
     exit 2
@@ -273,6 +280,16 @@ fi
 
 CYCLE_DATE="$(date -u +%Y-%m-%d)"
 CYCLE_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# This run's nonce: the cycle stage writes it into its report and the PG push ingests a report only
+# when it carries it — a report this run did not write (an earlier run's, or one another process put
+# at the dated path) never reaches the database. 32 random bytes as hex; od is POSIX. None drawn →
+# empty, named: the cycle still runs and this run pushes nothing (run_pg_push_stage).
+# GA-ABSORB[handled@the 64-hex guard below]: a failed draw leaves the nonce empty, which the guard names on stderr
+RUN_NONCE="$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n' 2>/dev/null)" || RUN_NONCE=""
+if ! [[ "${RUN_NONCE}" =~ ^[0-9a-f]{64}$ ]]; then
+    RUN_NONCE=""
+    printf '[daemon-cycle] WARN: no run nonce could be drawn from /dev/urandom — this run pushes no report\n' >&2
+fi
 REPORTS_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/daemon-reports"
 DEFAULT_REPORT_PATH="${REPORTS_DIR}/autoagent-${CYCLE_DATE}.json"
 
@@ -286,7 +303,18 @@ fi
 
 # -- Locate python3 --------------------------------------------------------
 
-PYTHON_BIN="${AUTOAGENT_PYTHON_BIN:-python3}"
+# ga_autoagent_python_bin (scripts/lib/ga-python.sh): AUTOAGENT_PYTHON_BIN when set, else the
+# install's pinned environment when it has one, else python3 — the same call the apply stage and
+# `glass-atrium approve-trial` make. The cycle, its PG writers and the aggregator import psycopg,
+# which a plain python3 finds only when the packages live in the user site. The resolver ships with
+# every install; readability checked first so its absence is a named line, not a bare failed source.
+if [[ ! -r "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" ]]; then
+    printf '[daemon-cycle] FATAL: cannot source the interpreter resolver %s\n' "${SCRIPT_DIR}/../scripts/lib/ga-python.sh" >&2
+    exit 3
+fi
+# shellcheck source-path=SCRIPTDIR source=../scripts/lib/ga-python.sh
+. "${SCRIPT_DIR}/../scripts/lib/ga-python.sh"
+PYTHON_BIN="$(ga_autoagent_python_bin)"
 if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
     printf '[daemon-cycle] FATAL: %s not found on PATH\n' "${PYTHON_BIN}" >&2
     exit 3
@@ -299,11 +327,15 @@ fi
 
 run_cycle_stage() {
     local rc=0
-    local args=("--limit" "${LIMIT}" "--out" "${OUT_PATH}")
+    local args=("--out" "${OUT_PATH}")
+    if [[ "${LIMIT_GIVEN}" -eq 1 ]]; then
+        args+=("--limit" "${LIMIT}")
+    fi
     if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
         args+=("${EXTRA_ARGS[@]}")
     fi
-    "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
+    AUTOAGENT_RUN_NONCE="${RUN_NONCE}" \
+        claude_auth_run "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         printf '[daemon-cycle] stage=cycle rc=0 report=%s\n' "${OUT_PATH}" >&2
     else
@@ -315,10 +347,10 @@ run_cycle_stage() {
 run_apply_stage() {
     if [[ ! -x "${APPLY_SH}" ]]; then
         # A stage that could not run is NOT a stage that ran cleanly: the rc alone cannot tell the
-        # two apart, so the composed run status read `ok` for the mode-644 incident this branch
-        # covers. The condition travels in its own flag and reaches the operator as a distinct
-        # composed token; the rc stays 0 so an install that legitimately ships without the script
-        # is a standing warn rather than a permanently degraded exit.
+        # two apart, and a script without its execute bit would compose to `ok`. The condition
+        # travels in its own flag and reaches the operator as a distinct composed token; the rc
+        # stays 0 so an install that legitimately ships without the script is a standing warn rather
+        # than a permanently degraded exit.
         local why="not executable"
         if [[ ! -e "${APPLY_SH}" ]]; then
             why="absent"
@@ -360,7 +392,7 @@ run_regenerate_stale_stage() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         args+=("--dry-run")
     fi
-    "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
+    claude_auth_run "${PYTHON_BIN}" "${PY_MODULE}" ${args[@]+"${args[@]}"} || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         printf '[daemon-cycle] stage=regenerate-stale rc=0\n' >&2
     else
@@ -397,21 +429,83 @@ run_regression_stage() {
 # cycle → pg-push → apply → aggregate; other modes call it at the tail.
 # runs/payload writes read OUT_PATH's already-final stats (apply never mutates
 # OUT_PATH), so moving the helper earlier is behavior-preserving for them.
-# Skip on dry-run + when the report file is absent or 0-byte (cycle failed).
-# The helper attempts every write (never blocks the daemon) but now EXITS
+# Skip on dry-run + when the report file is absent or 0-byte (cycle failed), and when the report does
+# not carry this run's nonce (RUN_NONCE): a dispatch whose cycle stage wrote nothing — --apply-only,
+# --aggregate-only, a cycle that failed before its write — never ingests the day's report, which an
+# earlier run or another process left at the dated path. The push reads a private copy of the report
+# taken when its nonce is checked.
+# The helper attempts every write (never blocks the daemon) and EXITS
 # NON-ZERO when a write fails (DB down); that rc is returned here so the caller
-# folds it into PIPELINE_RC and a DB-down cycle surfaces as degraded (DF-16). A
+# folds it into PIPELINE_RC and a DB-down cycle surfaces as degraded. A
 # skip (dry-run / absent report) returns 0 — nothing was pushed, nothing failed.
+# snapshot_run_report DEST — copy OUT_PATH to DEST when it is a regular file holding one JSON object
+# whose run_nonce is this run's; non-zero otherwise. The copy is what the push reads, so the file at
+# the dated path cannot change between this check and the ingest.
+snapshot_run_report() {
+    "${PYTHON_BIN}" -I -S - "${OUT_PATH}" "$1" "${RUN_NONCE}" <<'PY'
+import json, os, stat, sys
+src, dest, nonce = sys.argv[1:4]
+fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+with os.fdopen(fd, "rb") as handle:
+    info = os.fstat(handle.fileno())
+    if not stat.S_ISREG(info.st_mode):
+        raise SystemExit("not a regular file")
+    raw = handle.read()
+report = json.loads(raw.decode("utf-8"))
+if not isinstance(report, dict) or report.get("run_nonce") != nonce:
+    raise SystemExit("run_nonce is not this run's")
+out = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(out, "wb") as handle:
+    handle.write(raw)
+# the push records the report's mtime as its source mtime → the copy keeps it
+os.utime(dest, ns=(info.st_atime_ns, info.st_mtime_ns))
+PY
+}
+
+# delete_push_snapshot SNAPSHOT SNAPSHOT_DIR — remove this run's private report copy and its mktemp
+# directory. The delete passes the shared path guard; when the guard cannot be loaded the copy stays
+# and stderr names it.
+delete_push_snapshot() {
+    local snapshot="$1" snapshot_dir="$2"
+    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/path-guard.sh
+    if [[ -r "${SCRIPT_DIR}/../scripts/lib/path-guard.sh" ]] && . "${SCRIPT_DIR}/../scripts/lib/path-guard.sh"; then
+        # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+        if ga_guard_path "${snapshot}"; then rm -f -- "${snapshot:?}"; fi
+    else
+        printf '[daemon-cycle] PG_PUSH WARN: the shared path guard could not be loaded — the private report copy stays at %s\n' \
+            "${snapshot}" >&2
+    fi
+    rmdir -- "${snapshot_dir}" 2>/dev/null || true # GA-ABSORB[benign]: teardown of a mktemp dir that may already be gone or still hold the kept copy
+}
+
 run_pg_push_stage() {
     local pg_push_py="${HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py"
-    local pg_rc=0
+    local pg_rc=0 snapshot_dir="" snapshot=""
     if [[ "${DRY_RUN}" -eq 0 && -s "${OUT_PATH}" && -f "${pg_push_py}" ]]; then
+        if [[ -z "${RUN_NONCE}" ]]; then
+            printf '[daemon-cycle] PG_PUSH SKIP reason=no_run_nonce out=%s\n' "${OUT_PATH}" >&2
+            return 0
+        fi
+        if ! snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/autoagent-push.XXXXXX")"; then
+            printf '[daemon-cycle] PG_PUSH SKIP reason=no_snapshot_dir out=%s\n' "${OUT_PATH}" >&2
+            return 1
+        fi
+        # the copy keeps the report's own name: the push records its basename as the source file
+        snapshot="${snapshot_dir}/${OUT_PATH##*/}"
+        if ! snapshot_run_report "${snapshot}" 2>/dev/null; then # GA-ABSORB[handled@PG_PUSH SKIP not_this_run]: the status is branched on and the skip is named on stderr
+            # not this run's report (or unreadable): nothing pushed, nothing failed
+            printf '[daemon-cycle] PG_PUSH SKIP reason=not_this_run out=%s — the report does not carry this run'"'"'s nonce; it is never ingested\n' \
+                "${OUT_PATH}" >&2
+            delete_push_snapshot "${snapshot}" "${snapshot_dir}"
+            return 0
+        fi
         printf '[daemon-cycle] PG_PUSH start out=%s date=%s started=%s\n' \
             "${OUT_PATH}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" >&2
-        OUT_PATH="${OUT_PATH}" \
+        OUT_PATH="${snapshot}" \
             CYCLE_DATE="${CYCLE_DATE}" \
             CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
             "${PYTHON_BIN}" "${pg_push_py}" || pg_rc=$?
+        delete_push_snapshot "${snapshot}" "${snapshot_dir}"
         printf '[daemon-cycle] PG_PUSH end rc=%d\n' "${pg_rc}" >&2
     else
         # skip reason — 5 fields: DRY_RUN flag / OUT_PATH presence / file size / helper presence / OUT_PATH
@@ -431,6 +525,37 @@ run_pg_push_stage() {
             "${DRY_RUN}" "${out_size_label}" "${helper_label}" "${OUT_PATH}" >&2
     fi
     return "${pg_rc}"
+}
+
+# PG_RUN_ROW: the run record of a dispatch whose cycle stage writes no report (--apply-only,
+# --aggregate-only). Those modes never push the day's report (its nonce is not this run's), so
+# without this the day could have no core.daemon_runs row at all and the apply-health compose that
+# follows an apply-only run would match nothing. The helper's --run-row-only mode reads no report and
+# sends one ensure_daemon_run op: a row with zero patch counts, the helper's RUN_ROW_ONLY_STATUS
+# (never ok: no cycle ran) and a notes line naming the stage, inserted only when the date has none —
+# a row an earlier writing run left keeps its patch-generation verdict, and the compose folds apply
+# health into that row. Never a payload, a proposal or a pre-registration. Same skip rules as the
+# push (dry run, helper absent) and the same rc contract: a failed write returns non-zero for the
+# caller to fold into PIPELINE_RC.
+run_pg_run_row_stage() {
+    local pg_push_py="${HOME}/.glass-atrium/scripts/_pg_push_autoagent_cycle.py" rc=0
+    if [[ "${DRY_RUN}" -eq 1 || ! -f "${pg_push_py}" ]]; then
+        local helper_label="missing"
+        if [[ -f "${pg_push_py}" ]]; then
+            helper_label="present"
+        fi
+        printf '[daemon-cycle] PG_RUN_ROW SKIP dry=%d helper=%s stage=%s\n' \
+            "${DRY_RUN}" "${helper_label}" "${STAGE_MODE}" >&2
+        return 0
+    fi
+    printf '[daemon-cycle] PG_RUN_ROW start stage=%s date=%s started=%s\n' \
+        "${STAGE_MODE}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" >&2
+    RUN_ROW_STAGE="${STAGE_MODE}" \
+        CYCLE_DATE="${CYCLE_DATE}" \
+        CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
+        "${PYTHON_BIN}" "${pg_push_py}" --run-row-only || rc=$?
+    printf '[daemon-cycle] PG_RUN_ROW end rc=%d\n' "${rc}" >&2
+    return "${rc}"
 }
 
 # Every enum label the compose op's SQL can cast to (`'<label>'::core."DaemonStatus"`), paired with
@@ -883,8 +1008,8 @@ run_retire_stage() {
 # and does NOT abort the next stage), but a non-zero rc from ANY dispatched
 # stage is OR-accumulated into PIPELINE_RC so the final exit can report a
 # degraded cycle (exit 1) instead of an unconditional clean exit 0. The PG_PUSH
-# stage now contributes: a write failure (DB down) returns non-zero and is
-# folded in so a DB-down cycle surfaces as degraded (DF-16). Helper: run a
+# stage contributes: a write failure (DB down) returns non-zero and is
+# folded in so a DB-down cycle surfaces as degraded. Helper: run a
 # stage, fold its rc into PIPELINE_RC.
 PIPELINE_RC=0
 record_stage_rc() {
@@ -933,7 +1058,7 @@ case "${STAGE_MODE}" in
         record_stage_rc "$?"
         # Push proposals to PG BEFORE apply so the apply backlog drain finds
         # same-cycle auto-tier rows (produce-before-consume). A write failure
-        # (DB down) is folded into PIPELINE_RC (DF-16).
+        # (DB down) is folded into PIPELINE_RC.
         run_pg_push_stage
         record_stage_rc "$?"
         FULL_MODE_PG_PUSHED=1
@@ -985,22 +1110,29 @@ set -e
 # Per-patch UPSERT into core.autoagent_proposals + core.daemon_runs +
 # core.daemon_run_payload via run_pg_push_stage (defined above).
 # In `full` mode the push already ran BEFORE apply (produce-before-consume), so
-# this tail call is GUARDED against a second push. Non-`full` dispatch modes
-# (--cycle-only / --apply-only / --aggregate-only / --regression-only) keep the
-# tail-push behavior.
+# this tail call is GUARDED against a second push. --cycle-only keeps the tail push.
+# --regression-only reaches it too, but it runs no cycle stage, so the report carries no
+# nonce of this run and the push skips (not_this_run): that mode writes no run row.
+# --apply-only / --aggregate-only write no report of their own,
+# so they record their run row alone (run_pg_run_row_stage) — the row the apply-health
+# compose below folds into.
 if [[ "${FULL_MODE_PG_PUSHED}" -eq 0 ]]; then
     # `|| pg_tail_rc=$?` keeps set -e from aborting on a non-zero push (DB down);
     # the rc is folded into PIPELINE_RC so non-full modes also surface degraded.
     pg_tail_rc=0
-    run_pg_push_stage || pg_tail_rc=$?
+    case "${STAGE_MODE}" in
+        apply | aggregate) run_pg_run_row_stage || pg_tail_rc=$? ;;
+        *) run_pg_push_stage || pg_tail_rc=$? ;;
+    esac
     record_stage_rc "${pg_tail_rc}"
 fi
 # PHASE2-AUTOAGENT-DUALWRITE-END
 
 # APPLY-HEALTH-COMPOSE-BEGIN
-# Sequenced AFTER the tail push on purpose: in `apply` mode FULL_MODE_PG_PUSHED
-# stays 0, so the tail push above runs post-apply and would blind-overwrite an
-# earlier composed status with the pre-apply one. Only a dispatch that actually
+# Sequenced AFTER the tail write on purpose: in `apply` mode FULL_MODE_PG_PUSHED
+# stays 0, so the tail run-row write above runs post-apply — it is what gives the
+# compose a row on a day no writing run has pushed yet, and a write placed after the
+# compose could only race it. Only a dispatch that actually
 # ran the apply stage writes here — the cycle/regression/aggregate modes leave
 # apply health untouched rather than asserting a clean apply that never ran.
 if [[ "${APPLY_RAN}" -eq 1 ]]; then
@@ -1023,8 +1155,8 @@ record_stage_rc "${doctor_rc}"
 
 # Final exit reflects the aggregate dispatch result: 0 = all dispatched stages
 # clean · 1 = degraded (≥1 stage non-zero) · 2 = arg/stage-mode error · 3 =
-# python3 missing · 4 = claude missing. PG_PUSH now folds its write-failure rc
-# into this aggregate (DF-16 — a DB-down cycle is degraded). This lets
+# python3 missing · 4 = claude missing. PG_PUSH folds its write-failure rc
+# into this aggregate (a DB-down cycle is degraded). This lets
 # launchd/monitoring distinguish a degraded run from a clean one instead of
 # always seeing success.
 if [[ "${PIPELINE_RC}" -ne 0 ]]; then

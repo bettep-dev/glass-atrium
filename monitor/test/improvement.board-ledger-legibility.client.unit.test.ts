@@ -17,6 +17,7 @@ import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 interface RecordedElement {
   type: unknown;
@@ -33,6 +34,7 @@ interface Sandbox {
   groupByLabelI: (rows: unknown[]) => Array<{ label: string; rows: unknown[] }>;
   AppliedHistoryRowI: Component;
   RejectedGroupI: Component;
+  RejectedCompactListI: Component;
   LedgerPlainRowsI: Component;
   CandidateRowI: Component;
   RecurrenceRowsI: Component;
@@ -99,7 +101,7 @@ function occurrences(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
 }
 
-const sandbox = await buildScreenSandbox<Sandbox>(IMPROVEMENT_SRC);
+const sandbox = await buildScreenSandbox<Sandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
@@ -108,6 +110,8 @@ Object.assign(sandbox.window.UI, {
   TONE_GLYPH: { ok: "✓", warn: "⚠", crit: "✕", info: "ℹ" },
   titleOf: (value: unknown) => value,
 });
+// the expected stamps below are written in Asia/Seoul → seed it, as a health read from a machine there would
+(sandbox.window.UI.setDisplayTimezone as (zone: string) => void)("Asia/Seoul");
 
 const AGENT = "glass-atrium-dev-node";
 const SIGNATURE = `size est overrun concentration|${AGENT}`;
@@ -248,7 +252,33 @@ test("the board header's info states the window its applied and rejected counts 
   });
   const [head] = findAll(tree, (el) => el.props.title === "Suggestion board");
   assert.ok(head, "board header missing");
-  assert.match(String(head.props.info), /latest 50 suggestions/);
+  assert.match(visibleText(head.props.info), /Applied and rejected lanes read the latest 50 suggestions\. Awaiting shows every open one\./);
+});
+
+// design.md §5.3 / §12.8: a term's definition opens from the head's focusable ⓘ, never from a hover-only title
+test("the board header's info defines each reject cause and the not-judged lead", () => {
+  const tree = sandbox.KanbanCardI({
+    state: { status: "ready", data: {} },
+    columnRows: { safety: [], applied: [], rejected: [] },
+    onRowClick: () => {},
+    onRetry: () => {},
+  });
+  const [head] = findAll(tree, (el) => el.props.title === "Suggestion board");
+  const info = visibleText(head?.props.info);
+
+  assert.match(info, /Quality\s+—\s+A diff existed and was rejected on substance/);
+  assert.match(info, /Infra\s+—\s+Never judged — the model call yielded no usable diff/);
+  assert.match(info, /Lifecycle\s+—\s+Superseded by a fresher same-agent proposal/);
+  assert.match(info, /Not judged\s+—\s+Closed by the loop without a verdict — not a rejection/);
+});
+
+test("a not-judged row prints its lead without a hover-only definition", () => {
+  const rows = [{ id: 3, summary: "s", status: "unadjudicated", cycle_date: "2026-09-10" }];
+  const tree = sandbox.RejectedCompactListI({ rows, onRowClick: () => {} });
+  const [lead] = findRendered(tree, (el) => el.props.children === "Not judged");
+
+  assert.ok(lead, "the not-judged lead renders");
+  assert.equal(lead.props.title, undefined);
 });
 
 describe("the board draws its lanes only when some lane holds a suggestion", () => {
@@ -268,7 +298,7 @@ describe("the board draws its lanes only when some lane holds a suggestion", () 
       const lines = findAll(tree, (el) => el.type === sandbox.window.UI.EmptyState);
       assert.equal(findAll(tree, (el) => el.type === sandbox.KanbanColumnI).length, row.lanes);
       assert.equal(lines.length, row.lines);
-      for (const line of lines) assert.equal(line.props.hint, undefined, "the empty board states one line, no hint");
+      for (const line of lines) assert.match(String(line.props.hint), /^[A-Z][^.]*\.$/, "the empty board states its title over one sentence");
     });
   }
 });
@@ -695,6 +725,7 @@ describe("the drawer prints each field in words, never the stored machine key", 
     haiku_status: "skipped:quota-limit",
     cost_guard_state: "warn",
     reviewed_at: "2026-09-10T05:20:07Z",
+    reviewed_by: "daemon-apply-drain",
   };
   const facts = getDrawerFacts(sandbox.DetailBodyI(sandbox.buildDetailPropsI(row)));
   const terms = findAll(facts, (el) => el.type === "dt");
@@ -707,6 +738,7 @@ describe("the drawer prints each field in words, never the stored machine key", 
     { name: "cost guard", label: "Cost guard", printed: "Quota or budget cap hit", mono: false },
     { name: "cycle date", label: "Cycle date", printed: "2026-09-10", mono: false },
     { name: "review time in the Day + time form", label: "Reviewed at", printed: "09-10 14:20", mono: false },
+    { name: "who set the status", label: "Status set by", printed: "Stale proposal clean-up", mono: false },
     { name: "target file path", label: "Target file", printed: row.target_file, mono: true },
   ];
   for (const item of rows) {

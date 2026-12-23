@@ -4,8 +4,9 @@
 #
 # Slot 1 carries only the non-droppable emit/meter pair, the wiki-untrusted clause, the two budget
 # blocks and the canary block. Scope-file text (comment-logging, style_ref, minimalism, naming,
-# plan-gate) is NOT extracted here: the part slots (inject-scope-part-NN.sh) deliver it whole by
-# registry membership, so a slot-1 copy would reach the agent twice.
+# plan-gate) is NOT extracted here: the part slots (inject-scope-part-NN.sh) deliver it by registry
+# membership — an index plus each file's core sections by default, every file whole under
+# `scope_rules = "inline"` — so a slot-1 copy would reach the agent twice.
 # Two BUDGET-SIZING blocks (shared-turn-budget.md — injection-text SoT; policy SoT = GLOBAL_RULES
 # Turn Budget & Graceful Exit) ride DISJOINT rosters: BUDGET-DEV (sizing-only — the non-droppable
 # meter block already owns the 80%-ceiling half) → BUDGET_DEV_AGENTS, DEV(13) minus the four
@@ -51,8 +52,9 @@
 # (SoT core-compliance-matrix.md → "Membership vs. Delivery (per tier)").
 # So the SubagentStart channel is the only path a scope-file body can take: the part slots select
 # per agent from the registry row (agent-registry.json → agents[<type>].rules) and chunk the
-# selected bodies across the bound slots. `rules.conditional` entries are NOT chunked — they
-# ride as path pointers, because selection cannot key on a task at spawn.
+# selected bodies across the bound slots (by default the large ones are listed by path, not
+# chunked). `rules.conditional` entries are NOT chunked — they ride as path pointers, because
+# selection cannot key on a task at spawn.
 # Degraded mode: a part slot needs python3 and a readable registry, this slot needs neither — so an
 # install lacking either receives no scope-file text through any channel.
 
@@ -138,11 +140,11 @@ readonly WIKI_UNTRUSTED_AGENTS=" glass-atrium-intel-planner glass-atrium-intel-r
 # assembly at 9984 bytes is 9984 units, 16 under the 10,000 cap. That 16-unit margin belongs to the
 # NO-SHED path, where no drop marker exists; on the shed path the marker is budgeted INSIDE the
 # ceiling (see INJECT_MARKER_JOIN_BYTES) rather than parked in a margin above it.
-# The ~900B meter fits even the 2KB preview, so meter delivery holds in every degradation mode. With
-# the real sources every slot-1 assembly sits far under this ceiling, so only an oversized source or
-# a synthetic fixture reaches the drop loop; the ceiling still guards that path. The zero-drop property
-# is pinned by hooks/test/inject-scope-rules-nodrop.bats
-# against the real repo sources. UNIVERSAL: the envelope
+# The emit and meter pair fits even the 2KB preview (METER_DIR_MAX_CHARS bounds its directory text),
+# so meter delivery holds in every degradation mode. With the real sources every slot-1 assembly sits
+# far under this ceiling, so only an oversized source or a synthetic fixture reaches the drop loop; the
+# ceiling still guards that path. The zero-drop property is pinned by
+# hooks/test/inject-scope-rules-nodrop.bats against the real repo sources. UNIVERSAL: the envelope
 # carries no spawn-mode discriminator, so engine/schema-mode spawns are bounded identically to
 # manual ones.
 readonly INJECT_CTX_MAX_BYTES="${INJECT_SCOPE_RULES_CTX_MAX_BYTES:-9984}"
@@ -200,30 +202,35 @@ readonly INJECT_MANIFEST_DIGEST_CMD="${INJECT_SCOPE_RULES_DIGEST_CMD:-}"
 
 # Per-agent canary file — daemon-written (temp file + rename), one per agent type, read under the file
 # contract at set_canary_block only when the directory lists its exact name. No env override: the read follows the data-root seam alone, so no
-# session env can aim it elsewhere. No write guard covers the directory: a foreign text is caught after
-# delivery, when autoagent/daemon_cycle.py → _void_foreign_rows finds a logged delivered_hash that is not
-# the trial's pre-registered hash and voids the trial (foreign-canary-hash).
+# session env can aim it elsewhere. No write guard covers the directory, so a file is delivered only
+# when the daemon's HMAC seal verifies (is_canary_sealed); a foreign text that still reached a child is
+# caught after delivery, when autoagent/daemon_cycle_parts/manifest_binding.py → _void_foreign_rows finds a
+# logged delivered_hash that is not the trial's pre-registered hash and voids the trial (foreign-canary-hash).
 readonly CANARY_DIR="${HOOK_DATA_DIR}/learning/canary"
 # Rendered-block cap — over it the block is refused whole, never truncated.
 readonly CANARY_MAX_BYTES=1200
 # Bounded spawn-path read: the capped text at worst-case JSON escaping (\u00XX, 6 B per text byte →
 # 7200 B) plus the other fields.
 readonly CANARY_FILE_MAX_BYTES=16384
-# Maximum lease, minutes (96 h) — bounds both the file age and the embedded expiry's distance from now,
+# Maximum lease, minutes (60 h) — bounds both the file age and the embedded expiry's distance from now,
 # so no writer-set expiry or mtime extends delivery past it. The daemon renews each daily cycle with a
-# 72 h lease (3 intervals, so two skipped cycles keep delivery); the extra interval keeps the age check
-# from binding before a daemon-written expiry, so it bites only on a file no renewal rewrote.
-readonly CANARY_MAX_LEASE_MINUTES=5760
+# 52 h lease (autoagent/daemon_cycle_parts/canary_files.py → CANARY.LEASE: 2 intervals and a 4 h start slack, so one
+# skipped cycle keeps delivery); the extra 8 h keeps the age check from binding before a daemon-written
+# expiry, so it bites only on a file no renewal rewrote.
+readonly CANARY_MAX_LEASE_MINUTES=3600
+# The daemon's signing module (autoagent/lib/daemon_signing.py, stdlib only), resolved from this hook's
+# own real location — never from the environment, so no session env can aim the check at another
+# script. Its `verify-canary - <agent key>` checks the HMAC the daemon seals each canary file with,
+# under the key in ${GA_DATA_ROOT}/secrets, over the exact bytes this hook read and delivers from.
+readonly CANARY_VERIFY_MODULE_REL="autoagent/lib/daemon_signing.py"
 # Tolerance for a canary mtime ahead of now: a small backward clock step after the write. A file further
 # ahead is refused, so a future mtime stretches the age bound by at most this.
 readonly CANARY_MTIME_SKEW_SECONDS=300
 
-# Budget-meter maxTurns floor — below this the meter is SKIPPED. An 80% working ceiling of a <=3
-# maxTurns budget (glass-atrium-sec-guard's maxTurns:3 → ceiling 2) is a self-contradictory "stop
-# after 2 of 3 turns" advisory for the verdict-only agent GLOBAL_RULES already EXEMPTS from the
-# ceiling mechanic (Turn Budget & Graceful Exit → Exempt). Requiring maxTurns >= 4 keeps the meter
-# meaningful (ceiling >= 3, a real gap) and leaves the sec-guard spawn context meter-free.
-readonly METER_MIN_MAX_TURNS=4
+# Budget-meter maxTurns floor — below this the meter is SKIPPED. GLOBAL_RULES exempts the verdict-only
+# agent from the ceiling mechanic (Turn Budget & Graceful Exit → Exempt), and this floor is how the hook
+# does it: it stays above `maxTurns` in agents/glass-atrium-sec-guard.md.
+readonly METER_MIN_MAX_TURNS=6
 
 # C03: the manifest block roster, in assembly display order — single-sourced because the writer
 # (build_manifest_blocks) and the reader (aggregate_manifest_coverage) previously each spelled it
@@ -343,6 +350,27 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
+# The spawn's registered type. A registered agent started as a named teammate carries the teammate's
+# name in agent_type; lib/spawn_type.py is the one derivation of the registered type (the part
+# slots, the budget hook and the recorder ask it too). It answers `registered` with a type only when
+# the registry lists that type: the envelope's own, or the one the spawn's sidecar names when that
+# file is already written at start. Every block below, the canary arm and the MANIFEST then go by
+# that type. A spawn whose type is not known at start keeps the envelope's name — the emit block
+# alone, no arm — and the owner writes one UNRESOLVED line to ${HOOK_LOG_DIR}/spawn-type.diag.log.
+# No python3, no library or any other answer leaves AGENT_TYPE as the envelope gave it.
+set_registered_agent_type() {
+  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" registered=""
+  command -v python3 >/dev/null 2>&1 || return 0
+  [[ -f "${owner}" ]] || return 0
+  answer="$(python3 -I -S "${owner}" --bind --log --envelope <<<"${INPUT}" 2>/dev/null || true)"
+  [[ "${answer}" == registered$'\n'* ]] || return 0
+  rest="${answer#*$'\n'}"
+  registered="${rest%%$'\n'*}"
+  [[ "${registered}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 0
+  AGENT_TYPE="${registered}"
+}
+set_registered_agent_type
+
 # Extract a marked block from a rule file, dropping the two marker lines (must not reach the
 # child). sed range + grep -vxF (not awk flag-range) for BSD/GNU portability. Empty on any
 # failure (file/markers absent) — the caller treats empty as "block unavailable", not an error.
@@ -378,12 +406,41 @@ read_max_turns() {
   local agent_type="${1}" safe_type frontmatter_file raw
   safe_type="$(hook_path_safe_key "${agent_type}")"
   [[ -z "${safe_type}" ]] && return 0
+  # A name that only spells an agent once characters are cut from it is not that agent.
+  [[ "${safe_type}" == "${agent_type}" ]] || return 0
   frontmatter_file="${AGENTS_DIR}/${safe_type}.md"
   [[ -f "${frontmatter_file}" ]] || return 0
   # First maxTurns: line only; strip the value to digits (rejects a non-integer frontmatter value).
   raw="$(grep -m1 '^maxTurns:' "${frontmatter_file}" 2>/dev/null | tr -cd '0-9' || true)"
   [[ -z "${raw}" ]] && return 0
   printf '%s\n' "${raw}"
+}
+
+# The longest directory text the meter carries: with it, and a maxTurns of three digits, the emit and
+# meter pair stays under the 2048B preview.
+readonly METER_DIR_MAX_CHARS=74
+
+# The checkpoint directory as the meter names it: the progress tracker's own (scripts/lib/
+# claude-memory-dir.sh → ga_get_progress_dir), with placeholders for the home path. The block reaches a
+# subagent as harness text and is never shed, while a project's settings can set CLAUDE_CONFIG_DIR: only
+# an absolute path of ASCII letters, digits and / . _ -, within METER_DIR_MAX_CHARS, is printed — no
+# value can add a sentence. Any other value, or no library to ask, leaves the default the charter names.
+# stdout: the directory text, ending in a slash.
+get_meter_checkpoint_dir() {
+  # byte order, so the letter ranges hold ASCII letters alone
+  local LC_ALL=C project='<home-encoded>' dir="" lib="${_HOOK_UTILS_SCRIPTS_LIB}/claude-memory-dir.sh"
+  # shellcheck disable=SC2088  # the tilde is literal path text
+  local text="~/.claude/projects/${project}/memory/"
+  if [[ -r "${lib}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../scripts/lib/claude-memory-dir.sh
+    source "${lib}"
+    dir="$(ga_get_progress_dir '~' "${project}")"
+    dir="${dir%/}/"
+  fi
+  if [[ "${dir}" == /* && "${dir//${project}/}" != *[!A-Za-z0-9/._-]* ]] && ((${#dir} <= METER_DIR_MAX_CHARS)); then
+    text="${dir}"
+  fi
+  printf '%s\n' "${text}"
 }
 
 # Build the budget-meter advisory for a known maxTurns budget. The 80%-checkpoint figure is
@@ -407,7 +464,8 @@ read_max_turns() {
 # reciprocal pointer so the drift is at least visible from the corpus side.
 # Args: $1=max_turns (integer) · stdout: the meter block text.
 build_meter_block() {
-  local max_turns="${1}" ceiling=0
+  local max_turns="${1}" ceiling=0 checkpoint_dir
+  checkpoint_dir="$(get_meter_checkpoint_dir)"
   # 80% working ceiling, integer floor (e.g. 40→32, 25→20, 3→2). max_turns is already digit-
   # stripped to a non-empty positive integer by read_max_turns; ceiling is default-initialized
   # above so no arithmetic edge leaves it unbound under set -u. Force base-10: a leading-zero
@@ -418,7 +476,7 @@ build_meter_block() {
     "**Turn-budget meter (auto-injected · GLOBAL_RULES Turn Budget & Graceful Exit)**" \
     "- Your maxTurns hard cap is ${max_turns} turns (a turn cap, not a tool_use cap). Hitting it ends the run mid-tool-use → no [COMPLETION] block → costly orchestrator recovery." \
     "- Working ceiling = ${ceiling} turns (80% of cap). Near ${ceiling}, wrap up as below; do not push to the hard cap." \
-    "- On approach: finish the current write (no partial files), checkpoint done/remaining with Write/Edit to progress-{task}.md in ~/.claude-personal/projects/<home-encoded>/memory/ (Bash-only agent: put done/remaining in summary; the orchestrator writes the file), then emit a terminal [COMPLETION] block with result: needs_context and a 1-line resume point in summary. (schema-mode: block in completion_block, StructuredOutput still the LAST call.)" \
+    "- On approach: finish the current write (no partial files), checkpoint done/remaining with Write/Edit to progress-{task}.md in ${checkpoint_dir} (Bash-only agent: put done/remaining in summary; the orchestrator writes the file), then emit a terminal [COMPLETION] block with result: needs_context and a 1-line resume point in summary. (schema-mode: block in completion_block, StructuredOutput still the LAST call.)" \
     "- Splitting > truncation: a clean needs_context handoff resumes cleanly; a hard-cap kill does not."
 }
 
@@ -689,6 +747,8 @@ set_canary_block() {
   CANARY_FILE="${CANARY_DIR}/${safe_type}.json"
   now="$(date +%s 2>/dev/null || true)"
   [[ -n "${safe_type}" && -n "${now}" && "${now}" != *[!0-9]* && "${MANIFEST_AGENT_ID}" != "unknown" ]] || return 0
+  # A name that only spells an agent once characters are cut from it gets no arm of that agent's.
+  [[ "${safe_type}" == "${AGENT_TYPE}" ]] || return 0
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
   has_canary_entry "${safe_type}.json" || return 0
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
@@ -702,14 +762,46 @@ set_canary_block() {
   set_canary_delivery "${raw}" "${now}"
 }
 
+# Install root of this hook: its own real directory's parent, each file-level symlink followed (bash
+# 3.2 has no readlink -f), so a hook reached through a link still finds the tree it ships in. stdout:
+# the root, or empty when unresolvable.
+get_hook_install_root() {
+  local src="${BASH_SOURCE[0]}" dir="" target=""
+  while [[ -L "${src}" ]]; do
+    dir="$(cd -P -- "${src%/*}" 2>/dev/null && pwd -P)" || return 0
+    target="$(readlink -- "${src}" 2>/dev/null)" || return 0
+    case "${target}" in
+      /*) src="${target}" ;;
+      *) src="${dir}/${target}" ;;
+    esac
+  done
+  [[ "${src}" == */* ]] || src="./${src}"
+  (cd -P -- "${src%/*}/.." 2>/dev/null && pwd -P) || true
+}
+
+# 0 when canary JSON $1 for agent key $2 carries the daemon's seal: the signing module's verify-canary
+# on these exact bytes (stdin — no second open a writer could race) exits 0. It reads the key under the
+# same data root this hook reads the canary directory from (HOOK_DATA_DIR = ${GA_DATA_ROOT}/data), the
+# root the daemon wrote both under. No python3, no module, no key, an unsealed or foreign file → 1.
+is_canary_sealed() {
+  local root="" module=""
+  command -v python3 >/dev/null 2>&1 || return 1
+  root="$(get_hook_install_root)"
+  [[ -n "${root}" ]] || return 1
+  module="${root}/${CANARY_VERIFY_MODULE_REL}"
+  [[ -f "${module}" && ! -L "${module}" ]] || return 1
+  printf '%s' "${1}" | GA_DATA_ROOT="${HOOK_DATA_DIR%/data}" python3 -I -S "${module}" verify-canary - "${2}" >/dev/null 2>&1
+}
+
 # Treatment-arm delivery of canary JSON $1 at now $2: IS_CANARY_DELIVERABLE=1 only when the file is
 # current, well-formed and in lease, sha256 of its exact text bytes (a trailing newline counts, as in
-# the daemon's Python hashlib) equals the stored hash, and the text fits CANARY_MAX_BYTES. No digest
-# tool → no match. Otherwise no block.
+# the daemon's Python hashlib) equals the stored hash, the text fits CANARY_MAX_BYTES, and the daemon's
+# seal verifies over the same bytes (is_canary_sealed — a file any other process wrote never does). No
+# digest tool → no match. Otherwise no block.
 # The text is the rendered block, delivered verbatim: no hook-side wrapper, so an empty text adds zero
 # bytes and pre-registration sizes exactly what is delivered.
 set_canary_delivery() {
-  local raw="${1}" now="${2}" stored="" computed="" text="" text_bytes=""
+  local raw="${1}" now="${2}" stored="" computed="" text="" text_bytes="" key=""
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
   is_canary_file_current "${CANARY_FILE}" "${now}" || return 0
   stored="$(get_canary_stored_hash "${raw}" "${now}")"
@@ -723,6 +815,11 @@ set_canary_delivery() {
   [[ "${computed}" == "${stored}" ]] || return 0
   text_bytes="$(byte_len "${text}")"
   [[ "${text_bytes}" -le "${CANARY_MAX_BYTES}" ]] || return 0
+  # Last, as the one check that starts an interpreter: only a file every cheaper check passed gets here.
+  # The key is the file's own name, which the daemon seals each file under.
+  key="${CANARY_FILE##*/}"
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  is_canary_sealed "${raw}" "${key%.json}" || return 0
   CANARY_BLOCK="${text}"
   CANARY_HASH="${stored}"
   IS_CANARY_DELIVERABLE=1
@@ -919,7 +1016,6 @@ if [[ -z "${SUBAGENT_BUDGET_METER_OFF}" ]]; then
   if [[ -z "${METER_MAX_TURNS}" ]]; then
     printf '[inject-scope-rules] maxTurns un-derivable for budget meter (agent=%s)\n' "${AGENT_TYPE}" >&2
   elif [[ "$((10#${METER_MAX_TURNS}))" -lt "${METER_MIN_MAX_TURNS}" ]]; then
-    # DF-20: maxTurns below the floor (sec-guard's 3) → meter skipped, not contradictory.
     printf '[inject-scope-rules] maxTurns %s below meter floor %d; meter skipped (agent=%s)\n' "${METER_MAX_TURNS}" "${METER_MIN_MAX_TURNS}" "${AGENT_TYPE}" >&2
   else
     METER_BLOCK="$(build_meter_block "${METER_MAX_TURNS}")"

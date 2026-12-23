@@ -9,7 +9,6 @@
 import { execFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -19,6 +18,7 @@ import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { buildDayWindow, computeBucketTzToday, DAY_BUCKET_TIMEZONE } from "../timezone.js";
 import { nextOccurrenceUtc, DAEMON_CRON_SCHEDULE } from "../schedule-next-fire.js";
+import { readSwitchedOffDaemons } from "../daemon-switches.js";
 import {
 	queryDaemonAggRows,
 	resolveDaemonStatuses,
@@ -26,6 +26,11 @@ import {
 } from "../architecture/live-overlay.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { getUpdateStatus } from "../update-status.js";
+import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
+import { getMonitorPort } from "../monitor-port.js";
+import { FAILURE_RESULTS_SQL } from "../outcomes/literals.js";
+import { readExecFileFailure } from "../exec-failure.js";
+import { buildUpdateScriptEnv, resolveAtriumRoot, resolveUpdateScript } from "../install-root.js";
 import type {
   CostTimeseriesPoint,
   CostTimeseriesPriorWindow,
@@ -87,7 +92,8 @@ export async function registerDashboardRoutes(app: FastifyInstance): Promise<voi
   app.get("/api/dashboard/update-status", handleUpdateStatus);
   // P3-T3 self-update control plane — kept INSIDE this registrar (routes/index.ts
   // barrel-registers only registerDashboardRoutes, never edited).
-  app.post("/api/dashboard/update", handleUpdate);
+  // Owner-only: self-update runs install code, so only the monitor page may start it.
+  app.post("/api/dashboard/update", { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) }, handleUpdate);
   app.get("/api/dashboard/update-job", handleUpdateJob);
 }
 
@@ -152,7 +158,7 @@ async function handleKpi(
           COUNT(*) FILTER (WHERE result = 'fail') AS fail_count_24h,
           COUNT(*) FILTER (WHERE result = 'blocked') AS blocked_count_24h
         FROM core.outcomes
-        WHERE result IN ('blocked', 'fail')
+        WHERE result IN (${FAILURE_RESULTS_SQL})
           AND record_ts > NOW() - INTERVAL '24 hours'
           ${agentMembership}
       `,
@@ -171,7 +177,7 @@ async function handleKpi(
       last_1h_fail_count: bigintToNumber(fail.last_1h_fail_count),
       fail_count_24h: bigintToNumber(fail.fail_count_24h),
       blocked_count_24h: bigintToNumber(fail.blocked_count_24h),
-      // True UTC instant (KST wall-clock converted in SQL) — client renders via formatKst*.
+      // True UTC instant (bucket-zone wall-clock converted in SQL) — client renders via formatKst*.
       last_etl_at: cost.last_etl_at === null ? null : cost.last_etl_at.toISOString(),
       today_session_count: bigintToNumber(cost.today_session_count),
       yesterday_session_count: bigintToNumber(cost.yesterday_session_count),
@@ -304,8 +310,11 @@ async function handleDaemonStatus(
   try {
     // Shared latest-row-per-daemon + install-anchor fetch (live-overlay.ts) so this board
     // resolves off the SAME DISTINCT ON query as the architecture overlay. DAEMON_BOARD-aligned.
-    const [rows, installAnchor] = await queryDaemonAggRows(prisma);
-    const items = buildDaemonStatusItems(rows, new Date(), installAnchor);
+    const [[rows, installAnchor], switchedOff] = await Promise.all([
+      queryDaemonAggRows(prisma),
+      readSwitchedOffDaemons(),
+    ]);
+    const items = buildDaemonStatusItems(rows, new Date(), installAnchor, switchedOff);
 
     request.log.info(
       { route: "/api/dashboard/daemon-status", durationMs: Date.now() - start },
@@ -323,25 +332,37 @@ async function handleDaemonStatus(
 // SAME synthesized 'missing'/'stale' semantics as the architecture overlay + health board
 // (a never-run daemon → 'missing', an overdue one → 'stale') instead of the raw last_status
 // this route used to leak — then attaches the dashboard-only next-fire field.
+// A switched-off daemon carries switched_off, its last reported status (never a synthesized 'stale'),
+// and no next fire: launchd will not start it.
 export function buildDaemonStatusItems(
   rows: DaemonAggRow[],
   now: Date,
   installAnchor: Date | null,
+  switchedOff: ReadonlySet<string> = new Set(),
 ): DaemonStatusItem[] {
   const statusByName = new Map(
-    resolveDaemonStatuses(rows, now.getTime(), installAnchor).map(
+    resolveDaemonStatuses(rows, now.getTime(), installAnchor, switchedOff).map(
       (d) => [d.daemon_name, d] as const,
     ),
   );
+  const rowByName = new Map(rows.map((row) => [row.daemon_name, row] as const));
   return DAEMON_BOARD.map((name) => {
     const resolved = statusByName.get(name);
+    const isSwitchedOff = resolved?.switched_off === true;
     return {
       daemon_name: name,
       last_run_at: resolved?.last_run_at ?? null,
       // resolveDaemonStatuses already synthesized missing/stale; narrow the string union
       // (unknown enum values defensively coerce to null rather than leaking raw text).
-      last_status: narrowDaemonStatus(resolved?.effective_status ?? null),
-      expected_next_at: nextOccurrenceUtc(DAEMON_CRON_SCHEDULE[name], DAY_BUCKET_TIMEZONE, now),
+      last_status: narrowDaemonStatus(
+        isSwitchedOff
+          ? (rowByName.get(name)?.last_status ?? null)
+          : (resolved?.effective_status ?? null),
+      ),
+      switched_off: isSwitchedOff,
+      expected_next_at: isSwitchedOff
+        ? null
+        : nextOccurrenceUtc(DAEMON_CRON_SCHEDULE[name], DAY_BUCKET_TIMEZONE, now),
     };
   });
 }
@@ -585,7 +606,7 @@ async function runUpdateApply(
   try {
     await enqueueDecoupledJob(bigintToNumber(rowId));
   } catch (error) {
-    const parsed = parseExecErr(error);
+    const parsed = readExecFileFailure(error);
     request.log.error(
       { route: "/api/dashboard/update", jobId: rowId.toString(), stderr: parsed.stderr },
       "decoupled update job enqueue failed",
@@ -657,25 +678,7 @@ function mapJobStatus(status: "in_progress" | "failed" | "completed"): UpdateJob
 
 // update.sh + launchctl invocation (fixed home-dir paths, env-seamed)
 
-// Live install root — ATRIUM_ROOT env override (mirrors update-status.ts) → ~/.glass-atrium, never request-derived.
-function resolveAtriumRoot(): string {
-  const override = process.env.ATRIUM_ROOT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return path.join(homedir(), ".glass-atrium");
-}
-
-// scripts/update.sh — the P3-T2 headless entry point. ATRIUM_UPDATE_SCRIPT is a
-// server-startup test seam (process-env, never request-derived), mirroring
-// improvement.ts resolveRestoreScript.
-function resolveUpdateScript(): string {
-  const override = process.env.ATRIUM_UPDATE_SCRIPT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return path.join(resolveAtriumRoot(), "scripts", "update.sh");
-}
+// The install root and its scripts/update.sh come from install-root.ts.
 
 function resolveLaunchctlBin(): string {
   const override = process.env.ATRIUM_UPDATE_LAUNCHCTL;
@@ -708,10 +711,11 @@ function resolveOneshotPlistPath(): string {
  */
 async function enqueueDecoupledJob(jobId: number): Promise<void> {
   const render = await execFileAsync(resolveUpdateScript(), ["--render-oneshot"], {
+    env: buildUpdateScriptEnv(),
     timeout: ENQUEUE_TIMEOUT_MS,
     maxBuffer: ENQUEUE_MAX_BUFFER,
   });
-  const rendered = asString(render.stdout).trim();
+  const rendered = render.stdout.trim();
   const plistPath = rendered.length > 0 ? rendered : resolveOneshotPlistPath();
   await setPlistJobId(plistPath, jobId);
 
@@ -798,35 +802,6 @@ async function isExecutable(candidate: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-// execFile output normalization (stdout/stderr — like improvement.ts / agents.ts,
-// minus the exit-code field this update path never branches on)
-
-function parseExecErr(error: unknown): { stdout: string; stderr: string } {
-  if (typeof error !== "object" || error === null) {
-    return { stdout: "", stderr: String(error) };
-  }
-  const record = error as Record<string, unknown>;
-  const stdout = asString(record.stdout);
-  let stderr = asString(record.stderr);
-  if (stderr.length === 0 && typeof record.message === "string") {
-    stderr = record.message;
-  }
-  if (typeof record.code === "string" && stderr.length === 0) {
-    stderr = record.code; // spawn error string code (ENOENT)
-  }
-  return { stdout, stderr };
-}
-
-function asString(raw: unknown): string {
-  if (typeof raw === "string") {
-    return raw;
-  }
-  if (raw instanceof Buffer) {
-    return raw.toString("utf8");
-  }
-  return "";
 }
 
 // Single-line, length-clamped text for user-facing error bodies + logs.

@@ -13,6 +13,24 @@
 # atrium_monitor_port (ADR-1 precedence, loud on a configured invalid) and
 # atrium_backup_dir (ADR-6 existence/population adoption, loud fallback).
 
+# The owner-only directory the daemons' log files live in: the launchd and systemd jobs' output,
+# the logs the daemons append themselves, and what the log rotation walks. It is `logs` under a
+# runtime root, and it has two readers:
+#   atrium_daemon_log_dir                  — under this process's runtime root (GA_DATA_ROOT honoured).
+#   atrium_daemon_log_dir_of_home HOME_DIR — under that home's default runtime root, which is what a
+#     rendered job sees at run time (the jobs set no GA_DATA_ROOT).
+_atrium_log_dir_under() {
+  printf '%s\n' "${1}/logs"
+}
+
+atrium_daemon_log_dir() {
+  _atrium_log_dir_under "${GA_DATA_ROOT:-${HOME}/.glass-atrium}"
+}
+
+atrium_daemon_log_dir_of_home() {
+  _atrium_log_dir_under "${1}/.glass-atrium"
+}
+
 # Resolved config.toml path (may not exist — accessors degrade to defaults).
 atrium_config_file() {
   printf '%s\n' "${ATRIUM_CONFIG_TOML:-${GA_ROOT:-${HOME}/.glass-atrium}/config.toml}"
@@ -235,7 +253,7 @@ atrium_get_node_timezone() {
 # Host-tz detection cascade shared by both atrium_resolve_timezone branches:
 # /etc/localtime symlink (TZ-immune primary) → Node Intl (secondary). Echoes the
 # detected zone, empty on a full miss — NO last-resort here (the auto path
-# appends Asia/Seoul, the explicit path uses the detected value only to warn).
+# appends UTC, the explicit path uses the detected value only to warn).
 _atrium_detect_host_tz() {
   local host_tz
   host_tz="$(atrium_get_host_timezone)"
@@ -248,7 +266,8 @@ _atrium_detect_host_tz() {
 # literal 'auto' — downstream renders (.env, launchd plists) need a concrete zone
 # (the monitor feeds it to Intl/PG, where 'auto' is invalid).
 # Auto-path cascade: /etc/localtime symlink (TZ-immune primary) → Node Intl
-# (secondary) → Asia/Seoul (last-resort, backward-compat); never hard-fails.
+# (secondary) → UTC (last-resort: a host whose zone cannot be read gets UTC
+# days and timestamps, never another region's); never hard-fails.
 # An EXPLICIT value diverging from the detected host zone emits a one-line stderr
 # WARNING (loud), then uses the explicit value; the auto path never warns.
 # Args: $1 = configured value ('auto' | '' | explicit IANA name).
@@ -256,7 +275,7 @@ atrium_resolve_timezone() {
   local configured="${1:-}" host_tz
   if [[ -z "${configured}" || "${configured}" == "auto" ]]; then
     host_tz="$(_atrium_detect_host_tz)"
-    [[ -n "${host_tz}" ]] || host_tz="Asia/Seoul"
+    [[ -n "${host_tz}" ]] || host_tz="UTC"
     printf '%s\n' "${host_tz}"
     return 0
   fi
@@ -274,7 +293,7 @@ atrium_resolve_timezone() {
 # verbatim, else resolve [meta].timezone (default 'auto') to a concrete host zone.
 # WHY concrete: the REPL prints quota reset times in the HOST tz, so detection
 # keys on the resolved zone — literal 'auto' never matches the quota greps, and a
-# hardcoded Asia/Seoul silently breaks detection on non-KST deploys.
+# hardcoded zone silently breaks detection on every host outside it.
 atrium_load_timezone() {
   printf '%s\n' "${ATRIUM_TIMEZONE:-$(atrium_resolve_timezone "$(atrium_config_get '[meta]' 'timezone' 'auto')")}"
 }
@@ -752,4 +771,49 @@ atrium_backup_dir() {
   _atrium_backup_dir_warn "${configured}" "${default_dir}" "${cand_dumps}" "${default_dumps}" \
     "${reason}"
   printf '%s\n' "${default_dir}"
+}
+
+# The Linux candidate directories, colon-separated, in probe order. hooks/_pg_connect.py →
+# LINUX_SOCKET_CANDIDATES holds the same list; scripts/test/atrium-config.bats compares the two.
+atrium_pg_socket_default_candidates() {
+  printf '/var/run/postgresql:/tmp\n'
+}
+
+# PostgreSQL Unix-socket directory — the ONE setting every shell consumer resolves
+# (installer probes, monitor DB setup, the DATABASE_URL `host=` it renders).
+# Precedence:
+#   1. GA_PG_SOCKET — explicit, taken verbatim.
+#   2. Any host that is not Linux (macOS): /tmp, where Homebrew PostgreSQL listens.
+#   3. Linux: the first candidate directory holding a server socket
+#      (/var/run/postgresql, then /tmp); with no server up yet, /var/run/postgresql,
+#      where the PostgreSQL packaged by Debian and Ubuntu listens.
+# Always echoes a directory and returns 0. hooks/_pg_connect.py applies the same rule
+# for the python writers, with one difference of form: where this function echoes the
+# platform default (/tmp off Linux, the first candidate with no server up), the python
+# side leaves libpq's own default in force. scripts/test/atrium-config.bats runs both
+# over the same states and compares them.
+#
+# SEAM: ATRIUM_PG_SOCKET_CANDIDATES is a TEST-ONLY override of the Linux candidate
+# list (colon-separated), so a suite never probes the host's real socket directories.
+atrium_pg_socket_dir() {
+  if [[ -n "${GA_PG_SOCKET:-}" ]]; then
+    printf '%s\n' "${GA_PG_SOCKET}"
+    return 0
+  fi
+  local os dir candidates
+  candidates="${ATRIUM_PG_SOCKET_CANDIDATES:-$(atrium_pg_socket_default_candidates)}"
+  os="$(uname -s 2>/dev/null || printf 'unknown')"
+  if [[ "${os}" != "Linux" ]]; then
+    printf '/tmp\n'
+    return 0
+  fi
+  local IFS=':'
+  for dir in ${candidates}; do
+    if [[ -n "${dir}" && -S "${dir}/.s.PGSQL.5432" ]]; then
+      printf '%s\n' "${dir}"
+      return 0
+    fi
+  done
+  # no live socket: the first candidate is the platform default
+  printf '%s\n' "${candidates%%:*}"
 }

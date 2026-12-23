@@ -20,6 +20,7 @@ const AGENTS_SRC = resolve(__dirname, "../public/src/screens/agents.jsx");
 const OUTCOMES_SRC = resolve(__dirname, "../public/src/screens/outcomes.jsx");
 const DOCS_SRC = resolve(__dirname, "../public/src/screens/clauded-docs.jsx");
 const LEARNING_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const LEARNING_SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 type Component = (props: Record<string, unknown>) => unknown;
 
@@ -60,14 +61,14 @@ function uiStub(): unknown {
   );
 }
 
-async function loadScreen(src: string): Promise<Record<string, unknown>> {
-  return loadScreenModule(src, { UI: uiStub(), Recharts: uiStub(), React: createReactStub() });
+async function loadScreen(src: string, neighbours: string[] = []): Promise<Record<string, unknown>> {
+  return loadScreenModule(src, { UI: uiStub(), Recharts: uiStub(), React: createReactStub() }, neighbours);
 }
 
 const agentsMod = await loadScreen(AGENTS_SRC);
 const outcomesMod = await loadScreen(OUTCOMES_SRC);
 const docsMod = await loadScreen(DOCS_SRC);
-const learningMod = await loadScreen(LEARNING_SRC);
+const learningMod = await loadScreen(LEARNING_SRC, [LEARNING_SHARED_SRC]);
 
 function render(mod: Record<string, unknown>, name: string, props: Record<string, unknown>): RenderedNode | string | null {
   const React = mod.React as { createElement: (t: unknown, p: unknown) => unknown };

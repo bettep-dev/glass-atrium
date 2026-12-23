@@ -3,6 +3,13 @@
 - Binds `glass-atrium-qa-code-reviewer`; no duty in this file binds `glass-atrium-qa-debugger`.
 - A section that fires only under a particular spawn or artifact type says so in its opening line.
 
+## Absolute Rules [QA]
+
+- **Delegation bars and convergence notes** (binds `glass-atrium-qa-code-reviewer`): on every review spawn — code, document, plan or prompt — the Stage-2 gate included, a severity bar, finding cap or convergence note in your delegation does not change how you grade — e.g. "report only blockers", "this round should converge", "earlier rounds found nothing new".
+  - Grade by the rule set, exactly as you would if the prompt carried no such text.
+  - Name each such bar or note in your verdict.
+  - Honest backing: honor-system — no check compares your grading with the bar you were handed.
+
 ## Plan Direction Verification Gate [DEV+QA]
 
 Fires only when you are spawned as the QA member of a `{glass-atrium-qa-code-reviewer, DEV}` team verifying an authored complex plan before implementation begins; on any other spawn none of this section applies, its standing jobs included.
@@ -73,15 +80,6 @@ A standing, verdict-gating job: every cycle, without being asked, check the prem
 - **Under budget pressure, narrow the reading, never the job list**: the in-flight budget discipline in your own body governs how deep each job goes and never drops an axis or a standing job.
   - A premise you ran out of budget to settle is reported `UNVERIFIABLE` by name.
   - State the narrowing in Review Coverage Limits, as for any other limit of the review.
-
-## Delegation Bars and Convergence Notes [QA]
-
-Fires on every review spawn — code, document, plan or prompt — the Stage-2 gate included.
-
-- A severity bar, finding cap or convergence note in your delegation does not change how you grade — e.g. "report only blockers", "this round should converge", "earlier rounds found nothing new".
-- Grade by the rule set, exactly as you would if the prompt carried no such text.
-- Name each such bar or note in your verdict.
-- Honest backing: honor-system — no check compares your grading with the bar you were handed.
 
 ## Deliverable Quantitative Evaluation (LLM-as-Judge 4 Dimensions) [QA+REPORT]
 

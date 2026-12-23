@@ -18,6 +18,7 @@
 	--focus-ring-offset: 2px;
 
 	--fs-display: 24px;
+	--fs-title: 16px;
 	--fs-body: 15px;
 	--fs-control: 14px;
 	--fs-meta: 13px;
@@ -56,6 +57,13 @@ body {
 	margin: 0;
 	padding: 0;
 }
+/* as the monitor's own pages (styles/base.css): a press on a control acts at once, and its flash is the selection tint */
+html {
+	-webkit-tap-highlight-color: rgb(var(--ink) / 0.08);
+}
+:is(a, button, input, label) {
+	touch-action: manipulation;
+}
 
 body {
 	font-family: "Pretendard Variable", Pretendard, ui-sans-serif, system-ui, sans-serif;
@@ -64,17 +72,20 @@ body {
 	-webkit-font-smoothing: antialiased;
 }
 
-*::-webkit-scrollbar {
-	width: 10px;
-	height: 10px;
-}
-*::-webkit-scrollbar-thumb {
-	background: rgb(var(--line));
-	border-radius: 6px;
-	border: 2px solid rgb(var(--surface));
-}
-*::-webkit-scrollbar-thumb:hover {
-	background: rgb(var(--faint));
+/* a mouse only, as the monitor's own pages (styles/tokens.css): a touch screen keeps its native overlay bar */
+@media (pointer: fine) {
+	*::-webkit-scrollbar {
+		width: 10px;
+		height: 10px;
+	}
+	*::-webkit-scrollbar-thumb {
+		background: rgb(var(--line));
+		border-radius: 6px;
+		border: 2px solid rgb(var(--surface));
+	}
+	*::-webkit-scrollbar-thumb:hover {
+		background: rgb(var(--faint));
+	}
 }
 
 /* the one focus indicator — outline + offset gap */
@@ -165,6 +176,13 @@ body {
 .field.is-error,
 .field.is-error:focus-visible {
 	border-color: rgb(var(--crit));
+}
+
+/* a phone's typed text is the 16 step, as the monitor's own pages (styles/base.css): iOS zooms the page in on a focused field under 16 */
+@media (max-width: 640px) {
+	.field {
+		font-size: var(--fs-title);
+	}
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -237,23 +237,89 @@ get_pointer_quote() {
   }
 }
 
-@test "a dozen long-titled open plans fit beside the core, five progress files and a changed-since integrity line under the hook cap" {
-  command -v jq >/dev/null 2>&1 || skip "jq required"
+# Seeds the longest startup context the hook can print: a dozen long-titled open plans (eight rows and the
+# "+N more" line), five full progress-file paths and an integrity line with findings and a changed-since suffix.
+# Args: $1=recorded integrity verdict count.
+seed_full_context() {
   local rows memory
-  rows="$(jq -cn '[range(12) | {id: (43800 + .), title: ("Plan — a direction plan whose title runs on past one hundred and forty characters, as the longest of the open plans do, so a whole title per row spends the budget " + (. | tostring)), doc_status: "implementing", last_status_model: "claude-opus-5-5"}]')"
+  rows="$(jq -cn '[range(12) | {id: (43800 + .), title: ("Plan — a direction plan whose title runs on past one hundred and forty characters, as the longest of the open plans do, so a whole title per row spends the budget " + (. | tostring)), doc_status: "implementing"}]')"
   seed_open_plans '{"total":12,"rows":'"${rows}"','"${OPEN_STAGES_FILTER}"'}'
   # Full tracker paths, as progress-tracker.sh lists them.
-  memory=/Users/operator/.claude-personal/projects/-Users-operator/memory
+  memory=/Users/operator/.claude-alt/projects/-Users-operator/memory
   seed_tracker "${memory}/progress-release-batch-lane-h.md" "${memory}/progress-queue-batch3-layout.md" \
     "${memory}/progress-monitor-phone-layout.md" "${memory}/progress-hooks-down-diagnosis.md" \
     "${memory}/progress-wiki-deadlink-lines.md"
-  record_integrity_verdict 0
+  record_integrity_verdict "${1}"
   touch -t 209901010000 "${SANDBOX}/ga/hooks/hook-a.sh"
+}
+
+@test "a dozen long-titled open plans fit beside the core, five progress files and a changed-since integrity line under the hook cap" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  seed_full_context 0
   run_hook
   [[ "${status}" -eq 0 && "${output}" == *"[OPEN PLANS] 12 "* && "${output}" == *"clauded-docs/43811 "* ]] \
     && [[ "${output}" != *"[OPEN PLANS] omitted"* && "${output}" == *"[CONTINUITY] "* ]] \
     && [[ "${output}" == *"1 tracked file(s) changed since"* ]] || {
     echo "exit ${status}: ${output}"
+    return 1
+  }
+}
+
+@test "the longest startup context leaves at least the headroom floor under the hook cap" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v iconv >/dev/null 2>&1 || skip "iconv required"
+  # Room the next core or hook line can take before the open-plan list starts yielding to its overflow line.
+  # A resume, compact or fork start adds a pointer line of up to about 420 units on top; the list yields there first.
+  local floor=500 cap units headroom
+  cap="$(sed -n 's/^readonly CONTEXT_CAP_UNITS=\([0-9][0-9]*\)$/\1/p' "${HOOK_SH}")"
+  [[ "${cap}" =~ ^[0-9]+$ ]] || {
+    echo "CONTEXT_CAP_UNITS not found in ${HOOK_SH}"
+    return 1
+  }
+  seed_full_context 3
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"[OPEN PLANS] 12 "* && "${output}" == *"3 finding(s)"* ]] \
+    && [[ "${output}" == *"changed since"* && "${output}" == *"[CONTINUITY] "* ]] || {
+    echo "the longest-context fixture did not print every leg (exit ${status}): ${output}"
+    return 1
+  }
+  units="$(printf '%s' "${output}" | iconv -f UTF-8 -t UTF-16LE | wc -c)"
+  units=$((${units//[[:space:]]/} / 2))
+  headroom=$((cap - units))
+  ((headroom >= floor)) || {
+    echo "session context headroom is ${headroom} UTF-16 units (longest startup context ${units} of the ${cap}-unit cap), under the ${floor}-unit floor"
+    echo "trim scoped/orchestrator-core.md, or shorten a line inject-session-context.sh prints, before adding to either"
+    return 1
+  }
+}
+
+@test "the longest resume context keeps the core, the pointer line and a full cut-teammate list under the hook cap" {
+  command -v jq >/dev/null 2>&1 || skip "jq required"
+  command -v python3 >/dev/null 2>&1 || skip "python3 required"
+  command -v iconv >/dev/null 2>&1 || skip "iconv required"
+  local cap session="${SANDBOX}/projects/-work-repo/sess-resumed" i envelope units
+  cap="$(sed -n 's/^readonly CONTEXT_CAP_UNITS=\([0-9][0-9]*\)$/\1/p' "${HOOK_SH}")"
+  seed_full_context 3
+  # A user message longer than the pointer line's quote, and more long-named cut teammates than the line names.
+  mkdir -p "${session}/subagents"
+  jq -cn --arg text "$(printf 'Please continue the release work %.0s' {1..10})" \
+    '{type: "user", entrypoint: "cli", origin: {kind: "human"}, message: {role: "user", content: $text}}' >"${session}.jsonl"
+  for i in 01 02 03 04 05 06 07 08 09 10; do
+    printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}]}}' \
+      >"${session}/subagents/agent-a${i}.jsonl"
+    jq -cn --arg name "$(printf "mate${i}%.0s" {1..10})" '{taskKind: "in_process_teammate", name: $name}' \
+      >"${session}/subagents/agent-a${i}.meta.json"
+  done
+  envelope="$(jq -cn --arg transcript "${session}.jsonl" \
+    '{hook_event_name: "SessionStart", session_id: "sess-resumed", source: "resume", transcript_path: $transcript}')"
+  run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" CLAUDE_CODE_ENTRYPOINT=cli bash "${HOOK_SH}" <<<"${envelope}"
+  units="$(printf '%s' "${output}" | iconv -f UTF-8 -t UTF-16LE | wc -c)"
+  units=$((${units//[[:space:]]/} / 2))
+  # The open-plan list is what yields; the core, the pointer line and the names stay whole.
+  [[ "${status}" -eq 0 && "${output}" == "$(<"${CORE_SEED}")"$'\n'* && "${output}" == *"[REPLY LANGUAGE] "* ]] \
+    && [[ "${output}" == *"[OPEN PLANS] omitted "* && "${output}" == *"[CONTINUITY] "* ]] \
+    && [[ "${output}" == *"[CUT TEAMMATES] 10 teammate "*", +5 more. "* ]] && ((units <= cap)) || {
+    echo "the longest resume context is ${units} UTF-16 units of the ${cap}-unit cap (exit ${status}): ${output}"
     return 1
   }
 }
@@ -301,6 +367,16 @@ get_pointer_quote() {
   run_hook
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"[CONTINUITY] open progress files: memory/progress-alpha.md, memory/progress-beta.md"* ]] || return 1
+}
+
+@test "a progress tracker that does not parse skips only its own block: the rest of the context, exit 0" {
+  seed_tracker "memory/progress-alpha.md"
+  printf 'if then\n' >"${FAKE_HOME}/.glass-atrium/scripts/progress-tracker.sh"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"[WIKI] wiki search available"* && "${output}" != *"[CONTINUITY]"* ]] || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
 }
 
 @test "tracker with zero open files → no [CONTINUITY] header" {
@@ -446,6 +522,37 @@ get_pointer_quote() {
   }
 }
 
+@test "a curl config file in the home directory never diverts the open-plan list" {
+  seed_open_plans '{"total":1,"rows":[
+    {"id":40619,"title":"Plan — reconcile and close","doc_status":"implementing","last_status_model":null}],
+    '"${OPEN_STAGES_FILTER}"'}'
+  printf 'output = "%s"\n' "${SANDBOX}/diverted" >"${FAKE_HOME}/.curlrc"
+  run env -u CURL_HOME -u XDG_CONFIG_HOME HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" bash "${HOOK_SH}" \
+    <<<'{"hook_event_name":"SessionStart","session_id":"sess-smoke"}'
+  [[ "${status}" -eq 0 && ! -e "${SANDBOX}/diverted" ]] \
+    && printf '%s\n' "${output}" | grep -qxF -- '- clauded-docs/40619 · implementing · Plan — reconcile and close' || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
+}
+
+@test "the open-plan request reads no curl config and goes through no proxy" {
+  local stub="${SANDBOX}/bin" log="${SANDBOX}/curl.log"
+  mkdir -p "${stub}"
+  # shellcheck disable=SC2016  # $* and CURL_LOG expand inside the stub, not here
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'printf "%s\n" "$*" >>"${CURL_LOG}"' \
+    "printf '%s\\n' '{\"total\":0,\"rows\":[],${OPEN_STAGES_FILTER}}'" >"${stub}/curl"
+  chmod +x "${stub}/curl"
+  run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" CURL_LOG="${log}" PATH="${stub}:${PATH}" bash "${HOOK_SH}" \
+    <<<'{"hook_event_name":"SessionStart","session_id":"sess-smoke"}'
+  # curl honours -q only as its first argument
+  [[ "${status}" -eq 0 && -f "${log}" && "$(head -n 1 -- "${log}")" == "-q --noproxy * "* ]] || {
+    echo "exit ${status}: $(cat -- "${log}" 2>/dev/null)"
+    return 1
+  }
+}
+
 @test "canary: session-start envelope → canary glyph on stdout exactly once" {
   run_hook
   [[ "${status}" -eq 0 ]] || return 1
@@ -541,11 +648,36 @@ record_integrity_verdict() {
     IFS='|' read -r name verdict touch want <<<"${row}"
     if ga_guard_path "${FAKE_HOME}"; then rm -rf -- "${FAKE_HOME:?}/.glass-atrium/data"; fi
     [[ -z "${verdict}" ]] || record_integrity_verdict "${verdict}"
-    [[ -z "${touch}" ]] || touch -t 209901010000 "${SANDBOX}/ga/${touch}"
+    # ctime has one-second grain on some filesystems: step past the verdict's second before the change
+    [[ -z "${touch}" ]] || { sleep 1; touch -t 209901010000 "${SANDBOX}/ga/${touch}"; }
     run_hook
     [[ "${status}" -eq 0 && "${output}" == *"${want}"* ]] || {
       echo "${name}: status ${status}, no '${want}' in: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
       return 1
     }
   done
+}
+
+@test "an edited tracked file back-dated with touch is still named as changed since" {
+  mkdir -p "${FAKE_HOME}/.claude" && printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
+  record_integrity_verdict 0
+  sleep 1
+  printf 'exit 1\n' >"${SANDBOX}/ga/hooks/hook-a.sh"
+  touch -t 200001010000 "${SANDBOX}/ga/hooks/hook-a.sh" "${SANDBOX}/ga/hooks"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"tracked file(s) changed since"* ]] || {
+    echo "status ${status}: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
+    return 1
+  }
+}
+
+@test "a verdict re-dated past its recorded stamp reads as re-dated, never clean" {
+  mkdir -p "${FAKE_HOME}/.claude" && printf '{}\n' >"${FAKE_HOME}/.claude/settings.json"
+  record_integrity_verdict 0
+  touch -t 209901010000 "${FAKE_HOME}/.glass-atrium/data/integrity/last-verdict"
+  run_hook
+  [[ "${status}" -eq 0 && "${output}" == *"[INTEGRITY] the verdict file was re-dated"* && "${output}" != *"clean at the last check"* ]] || {
+    echo "status ${status}: $(printf '%s\n' "${output}" | grep -F '[INTEGRITY]')"
+    return 1
+  }
 }

@@ -272,13 +272,53 @@ run_hook() {
     || { echo "md plan without a heading bound something: ${output}" >&2; return 1; }
 }
 
-@test "an html Target Files section with a nested <section> reads as no list (advisory stays silent)" {
-  # The delegation gate fails closed on this parse anomaly; this advisory keeps reading it as no list.
+@test "an html Target Files section with a nested <section>: the comparison is reported as not run, no drift verdict" {
   set_list_rows '{"id":5,"doc_status":"implementing","format":"html","created_at":"2026-07-01T00:00:00Z"}'
   write_doc 5 html '<section id="target-files"><section><h3>x</h3></section><ul><li>src/owned.sh</li></ul></section>'
   SCOPE_DRIFT_CACHE_BYPASS=1 run_hook "/work/repo/src/other/out-of-scope.ts"
   [[ "${status}" -eq 0 ]] && [[ "${output}" != *SCOPE-070* ]] \
     || { echo "nested section bound a list: exit ${status}: ${output}" >&2; return 1; }
+  [[ "${output}" == *"plan comparison did not run"* && "${output}" == *"plan #5"* ]] \
+    || { echo "no did-not-run note: ${output}" >&2; return 1; }
+}
+
+# A plan carries exactly one list. With two, the hook cannot know which is the list: it says so and
+# gives no verdict either way.
+@test "an html plan with two Target Files sections: the comparison is reported as not run, for a path in either list" {
+  set_list_rows '{"id":5,"doc_status":"implementing","format":"html","created_at":"2026-07-01T00:00:00Z"}'
+  write_doc 5 html '<section id="target-files"><ul><li>src/first/a.ts</li></ul></section><section id="notes"><p>n</p></section><section id="target-files"><ul><li>src/second/b.ts</li></ul></section>'
+  local fp
+  for fp in "/work/repo/src/first/a.ts" "/work/repo/src/second/b.ts" "/work/repo/src/other/out-of-scope.ts"; do
+    SCOPE_DRIFT_CACHE_BYPASS=1 run_hook "${fp}"
+    [[ "${status}" -eq 0 ]] && [[ "${output}" != *SCOPE-070* ]] \
+      || { echo "${fp}: a verdict from two lists: exit ${status}: ${output}" >&2; return 1; }
+    [[ "${output}" == *"plan comparison did not run"* ]] \
+      || { echo "${fp}: no did-not-run note: ${output}" >&2; return 1; }
+  done
+}
+
+@test "an md plan with the Target Files heading twice: the comparison is reported as not run" {
+  set_list_rows '{"id":7,"doc_status":"implementing","format":"md","created_at":"2026-07-01T00:00:00Z"}'
+  write_doc 7 md "$(printf '%s\n' '# Plan' '## Target Files' '- src/first/a.ts' '## Notes' '- n' \
+    '## Target Files' '- src/second/b.ts')"
+  SCOPE_DRIFT_CACHE_BYPASS=1 run_hook "/work/repo/src/other/out-of-scope.ts"
+  [[ "${status}" -eq 0 ]] && [[ "${output}" != *SCOPE-070* ]] \
+    || { echo "a verdict from two lists: exit ${status}: ${output}" >&2; return 1; }
+  [[ "${output}" == *"plan comparison did not run"* && "${output}" == *"plan #7"* ]] \
+    || { echo "no did-not-run note: ${output}" >&2; return 1; }
+}
+
+@test "an unread plan list is not cached: once the plan carries one list, the next edit is compared" {
+  set_list_rows '{"id":7,"doc_status":"implementing","format":"md","created_at":"2026-07-01T00:00:00Z"}'
+  write_doc 7 md "$(printf '%s\n' '## Target Files' '- src/first/a.ts' '## Notes' '## Target Files' '- src/second/b.ts')"
+  run_hook "/work/repo/src/other/out-of-scope.ts"
+  [[ "${output}" == *"plan comparison did not run"* ]] || return 1
+
+  write_doc 7 md "$(printf '%s\n' '## Target Files' '- src/first/a.ts' '## Notes' '- n')"
+  run_hook "/work/repo/src/other/out-of-scope.ts"
+  [[ "${status}" -eq 0 ]] && [[ "${output}" == *SCOPE-070* ]] \
+    || { echo "the repaired plan gave no verdict: exit ${status}: ${output}" >&2; return 1; }
+  [[ "${output}" != *"plan comparison did not run"* ]] || return 1
 }
 
 @test "no binding unless exactly one plan is implementing" {

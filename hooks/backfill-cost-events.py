@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Backfill core.cost_events from session transcripts (token-collection fix).
 
-CID 2026-06-05T1734_token-collect_b2c3 — Phase 4 (backfill).
-
 WHY this exists
 ---------------
 Legacy cost_events rows captured only a small fraction of true session tokens.
@@ -15,7 +13,7 @@ Three root causes (see migration 20260605173400 + cost-tracker.sh header):
         keeping only the last assistant block of a multi-tool turn.
   RC2 — the old time-based dedup key (session_id, event_date, event_time) never
         collided across Stop multi-fires → every fire INSERTed. Fixed by the
-        stable (session_id, dedup_key) UPSERT arbiter (migration Phase 1).
+        stable (session_id, dedup_key) UPSERT arbiter (that same migration).
   RC3 — subagent (Task/workflow) tokens live in SEPARATE files under
         <session_dir>/subagents/**/agent-*.jsonl (flat + nested workflows/). The
         hook never opened them. A RECURSIVE glob is mandatory.
@@ -237,7 +235,7 @@ def derive_session_rows(main_jsonl: Path):
 
     # ---- MAIN: forward-segment into turns ---------------------------------- #
     try:
-        with open(main_jsonl, "r", encoding="utf-8", errors="replace") as fh:
+        with open(main_jsonl, encoding="utf-8", errors="replace") as fh:
             records = []
             for line in fh:
                 line = line.strip()
@@ -337,7 +335,7 @@ def derive_session_rows(main_jsonl: Path):
             aseen = set()
             a_date = a_time = None
             try:
-                with open(fpath, "r", encoding="utf-8", errors="replace") as afh:
+                with open(fpath, encoding="utf-8", errors="replace") as afh:
                     for aline in afh:
                         aline = aline.strip()
                         if not aline:
@@ -533,7 +531,7 @@ def apply_rows(per_session_rows):
         with conn.cursor() as cur:
             before = _current_stored_totals(cur, session_ids)
             pending = 0
-            for sid, rows in per_session_rows.items():
+            for rows in per_session_rows.values():
                 for row in rows:
                     cur.execute(sql, [row[c] for c in _COST_COLUMNS])
                     pending += 1
@@ -637,7 +635,7 @@ def main():
 
     derived_total = 0
     row_total = 0
-    for sid, rows in per_session_rows.items():
+    for rows in per_session_rows.values():
         derived_total += _session_totals(rows)
         row_total += len(rows)
 

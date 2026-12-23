@@ -3,7 +3,7 @@
 // every open step fitting the owner's window, and the device table on the card's inline column.
 //
 // Runner: npx tsx --test test/remote-access.render-structure.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify answering the Mac-only reads below; every act is recorded, never performed.
 
 import test, { after, before, describe } from "node:test";
@@ -29,7 +29,7 @@ const SETUP_OFF = {
 };
 const SETUP_ON = { ...SETUP_OFF, enabled: true, listenReason: "trusted", isNetworkTrusted: true, trustedCount: 1, isAnswering: true };
 const DEVICES = [
-  { id: "3", label: "Minji's iPhone 15 Pro Max", createdAt: "2026-11-17T08:41:40.123Z", lastSeenAt: "2026-11-17T14:02:11.456Z" },
+  { id: "3", label: "Owner's test phone, large model", createdAt: "2026-11-17T08:41:40.123Z", lastSeenAt: "2026-11-17T14:02:11.456Z" },
   { id: "7", label: "iPad", createdAt: "2026-11-02T21:15:02.001Z", lastSeenAt: "2026-11-16T23:48:59.999Z" },
   { id: "9", label: "Living-room tablet (kitchen)", createdAt: "2026-10-28T07:03:12.500Z", lastSeenAt: null },
 ];
@@ -407,7 +407,8 @@ describe("remote access on at 1440px, moving through the steps", () => {
     assert.deepEqual(starts, starts.map(() => starts[0]));
   });
 
-  test("a heading a keyboard Next focuses draws no ring, so it never reads as a field", async () => {
+  // design.md §9.1: programmatic focus follows the input that caused it, with no tabindex -1 override
+  test("a heading a keyboard Next focuses draws the ring every keyboard-moved focus draws", async () => {
     await ctx.page.getByRole("button", { name: "Next", exact: true }).focus();
     await ctx.page.keyboard.press("Enter");
     await ctx.page.waitForFunction(() => document.activeElement?.tagName === "H3", null, { timeout: WAIT_TIMEOUT_MS });
@@ -417,7 +418,7 @@ describe("remote access on at 1440px, moving through the steps", () => {
       return { tag: el?.tagName, isFocusVisible: el?.matches(":focus-visible"), outline: el ? getComputedStyle(el).outlineStyle : null };
     });
 
-    assert.deepEqual(heading, { tag: "H3", isFocusVisible: true, outline: "none" });
+    assert.deepEqual(heading, { tag: "H3", isFocusVisible: true, outline: "solid" });
   });
 });
 
@@ -596,8 +597,8 @@ describe("remote access on with no device at 1440px, the registered devices card
   });
 });
 
-// the server's label cap (routes.ts → label maxLength 64), a real model name
-const LONG_LABEL = "Minji’s iPad Pro 12.9-inch (6th generation) Wi-Fi + Cellular 1TB";
+// the longest label the server accepts (routes.ts → REGISTER_ROUTE_OPTIONS)
+const LONG_LABEL = "Owner’s test tablet, large model (sixth unit), wireless cellular";
 const NARROWEST_VIEWPORT = 1024;
 // narrower than the narrowest supported width → the Device column is narrower than the long name
 const CUTTING_VIEWPORT = 800;

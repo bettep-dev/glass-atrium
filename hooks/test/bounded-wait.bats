@@ -46,6 +46,26 @@ has_no_sleep() {
   ! pgrep -f "^sleep $1\$" >/dev/null
 }
 
+# 0 when <pid> runs no more: it left the process table, or it is a zombie — killed, and waiting for a
+# parent that was killed with it. `kill -0` cannot tell that from a live process; the state can.
+has_ended() {
+  local state
+  state="$(ps -o stat= -p "$1" 2>/dev/null)" || return 0
+  state="${state//[[:space:]]/}"
+  [[ -z "${state}" || "${state}" == Z* ]]
+}
+
+# 0 once "$@" holds, asked every 0.1 s for about three seconds: a signalled process ends a moment
+# after the signal is sent, so one look right after the call can still see it. 1 when it never holds.
+settles() {
+  local tries=30
+  until "$@"; do
+    tries=$((tries - 1))
+    [[ "${tries}" -gt 0 ]] || return 1
+    sleep 0.1
+  done
+}
+
 @test "a command that ends before the deadline keeps its own status, its output and the caller's stdin, and leaves no watchdog behind" {
   local row name command expected_status expected_output started elapsed
   printf 'stdin line one\nstdin line two\n' >"${BATS_TEST_TMPDIR}/stdin"
@@ -65,7 +85,7 @@ stdin line two"
       echo "${name}: status=${status} elapsed=${elapsed}s output=${output} stderr=${stderr}"
       return 1
     }
-    has_no_sleep "${SPARE_DEADLINE}" || {
+    settles has_no_sleep "${SPARE_DEADLINE}" || {
       echo "${name}: the watchdog's sleep outlived the call"
       return 1
     }
@@ -83,9 +103,9 @@ stdin line two"
     return 1
   }
   child_pid="$(<"${BATS_TEST_TMPDIR}/child.pid")"
-  if kill -0 "${child_pid}" 2>/dev/null; then
+  settles has_ended "${child_pid}" || {
     echo "the hung command's child ${child_pid} outlived the deadline"
     kill -KILL "${child_pid}" 2>/dev/null || true
     return 1
-  fi
+  }
 }

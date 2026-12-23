@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
@@ -30,21 +30,6 @@ type ClosureAction =
 interface OutcomesHelpers {
   resultColorVarO: (result: string, closedAt?: string | null) => string;
   buildClosureState: (state: ClosureState, action: ClosureAction) => ClosureState;
-}
-
-async function transform(src: string, format: "iife" | "esm"): Promise<string> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    format,
-  });
-  return built.outputFiles[0].text;
 }
 
 function getReactStub(): unknown {
@@ -73,7 +58,7 @@ async function loadHelpers(): Promise<OutcomesHelpers> {
   };
   uiCtx.globalThis = uiCtx;
   vm.createContext(uiCtx);
-  vm.runInContext(await transform(UI_SRC, "iife"), uiCtx);
+  vm.runInContext(await transformClientScript(UI_SRC), uiCtx);
 
   const outCtx: Record<string, unknown> = {
     window: { UI: uiWindow.UI },
@@ -86,7 +71,8 @@ async function loadHelpers(): Promise<OutcomesHelpers> {
   };
   outCtx.globalThis = outCtx;
   vm.createContext(outCtx);
-  vm.runInContext(await transform(OUTCOMES_SRC, "esm"), outCtx);
+  // the screen imports from ui.js → the shared helper answers that import with window.UI and keeps top-level names
+  vm.runInContext(await transformClientScript(OUTCOMES_SRC), outCtx);
   return outCtx as unknown as OutcomesHelpers;
 }
 

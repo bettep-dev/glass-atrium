@@ -24,5 +24,5 @@ export const LOGGER_OPTIONS: LoggerOptions = {
   base: { service: "claude-monitor" },
 };
 
-// FastifyBaseLogger 타입(not pino.Logger) → Fastify 기본 generic 유지 → route helper 가 비특화 FastifyInstance 사용 가능
+// FastifyBaseLogger type (not pino.Logger) → keeps Fastify's default generic → route helpers can use a non-specialized FastifyInstance
 export const logger: FastifyBaseLogger = pino(LOGGER_OPTIONS);

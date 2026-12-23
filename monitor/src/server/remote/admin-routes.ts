@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
 import { AUDIT_ACTOR } from "../middleware/audit-log.js";
+import { OWNER_SESSION_ERROR, hasOwnerSession } from "../owner-session.js";
 import { getPageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition, setNoStoreHeader } from "../response-headers.js";
 import { type WaitBound, getWithin } from "../wait.js";
@@ -224,6 +225,7 @@ function buildLimitHook(limit: WindowLimit, deps: Pick<RemoteAdminDeps, "now">):
 async function refuseUnlessMacPage(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply | undefined> {
   if (request.headers["sec-fetch-site"] !== "same-origin") return reply.code(403).send({ error: "not_mac_page" });
   if (request.headers[MAC_PAGE_HEADER.NAME] !== MAC_PAGE_HEADER.VALUE) return reply.code(403).send({ error: "not_mac_page" });
+  if (!hasOwnerSession(request)) return reply.code(403).send({ error: OWNER_SESSION_ERROR });
   if (hasBody(request)) return reply.code(400).send({ error: "body_not_allowed" });
   return undefined;
 }

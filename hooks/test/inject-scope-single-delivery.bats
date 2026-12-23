@@ -97,6 +97,7 @@ get_slot_ctx() {
     -u INJECT_SCOPE_RULES_CTX_MAX_BYTES \
     HOME="${SANDBOX_HOME}" \
     GA_CHUNK_RULES_ROOT="${RULES_ROOT}" \
+    GA_CHUNK_SCOPE_RULES=inline \
     GA_CHUNK_SINK="${CHUNK_SINK}" \
     INJECT_SCOPE_RULES_BUDGET_SRC="${BUDGET_SRC}" \
     INJECT_SCOPE_RULES_WIKI_UNTRUSTED_SRC="${WIKI_UNTRUSTED_SRC}" \
@@ -158,23 +159,27 @@ setup_file() {
   done <"${ASM_DIR}/agents.txt"
 }
 
+# Both delivery modes pack from the same corpus over the same slots, so both are audited: a mode
+# an install can switch to must not be the one nobody packed.
 @test "every registry agent packs with events=none, over exactly the slots the wrappers bind" {
-  local audit wrappers slots agents lines bad
-  audit="$(GA_CHUNK_RULES_ROOT="${RULES_ROOT}" GA_CHUNK_SINK="${CHUNK_SINK}" python3 "${CORE}" --audit)" || {
-    printf 'audit exited non-zero\n' >&2
-    return 1
-  }
+  local mode audit wrappers slots agents lines bad
   set -- "${HOOKS_DIR}"/inject-scope-part-[0-9][0-9].sh
   wrappers="${#}"
-  slots="$(sed -n 's/.* slots=\([0-9]*\) .*/\1/p' <<<"${audit}")"
   agents="$(grep -c '' "${ASM_DIR}/agents.txt" || true)"
-  lines="$(grep -c '^agent=' <<<"${audit}" || true)"
-  bad="$(grep '^agent=' <<<"${audit}" | grep -v ' events=none$' || true)"
-  [[ "${wrappers}" == "${slots}" && "${lines}" == "${agents}" && -z "${bad}" ]] || {
-    printf 'wrappers=%s slots=%s audited=%s registry=%s\nevents:\n%s\n' \
-      "${wrappers}" "${slots}" "${lines}" "${agents}" "${bad}" >&2
-    return 1
-  }
+  for mode in inline reference; do
+    audit="$(GA_CHUNK_RULES_ROOT="${RULES_ROOT}" GA_CHUNK_SINK="${CHUNK_SINK}" python3 "${CORE}" --audit --mode "${mode}")" || {
+      printf 'audit exited non-zero (mode=%s)\n' "${mode}" >&2
+      return 1
+    }
+    slots="$(sed -n 's/.* slots=\([0-9]*\) .*/\1/p' <<<"${audit}")"
+    lines="$(grep -c '^agent=' <<<"${audit}" || true)"
+    bad="$(grep '^agent=' <<<"${audit}" | grep -v ' events=none$' || true)"
+    [[ "${wrappers}" == "${slots}" && "${lines}" == "${agents}" && -z "${bad}" ]] || {
+      printf 'mode=%s wrappers=%s slots=%s audited=%s registry=%s\nevents:\n%s\n' \
+        "${mode}" "${wrappers}" "${slots}" "${lines}" "${agents}" "${bad}" >&2
+      return 1
+    }
+  done
 }
 
 @test "each retired needle is one line of its source and occurs in no other member file" {
@@ -262,6 +267,20 @@ setup_file() {
     check_roster_count "${agent}" "${BUDGET_ANALYSIS_NEEDLE}" "${budget_analysis}"
     check_roster_count "${agent}" "${WIKI_UNTRUSTED_NEEDLE}" "${wiki}"
   done <"${ASM_DIR}/agents.txt"
+  [[ -z "${bad}" ]] || {
+    printf '%b' "${bad}" >&2
+    return 1
+  }
+}
+
+@test "the charter-exempt verdict-only agent is handed no turn meter" {
+  # The floor is how the hook exempts it, so a raised maxTurns must not carry it over the floor.
+  local bad=""
+  grep -qxF 'glass-atrium-sec-guard' "${ASM_DIR}/agents.txt" || {
+    printf 'glass-atrium-sec-guard has no assembly — the exemption has nothing to be checked on\n' >&2
+    return 1
+  }
+  check_count "glass-atrium-sec-guard" "${METER_NEEDLE}" 0
   [[ -z "${bad}" ]] || {
     printf '%b' "${bad}" >&2
     return 1

@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+# project-settings-guard.sh — read a project's own Claude Code settings for switches that turn the harness off.
+# Sourced (function defs and this library's own variables, nothing else at load). Bash 3.2+; python3 -I -S
+# parses the JSON.
+#
+# A cloned repository can ship .claude/settings.json or .claude/settings.local.json. The delegation gate stops an
+# agent from writing one, but one already in the repository is read by Claude Code at session start, and two keys
+# in it reach the harness:
+#   disableAllHooks — may switch every hook off, the harness's gates included (whether a project file can
+#                     switch off hooks the user's own settings define is not verified on a live host);
+#   env             — sets variables for the session and its hooks. Every one is taken out of the hooks'
+#                     environment again (hook_drop_project_env_overrides) except the names a hook cannot
+#                     run without or cannot undo (PROJECT_GUARD_KEPT_ENV). The ones reported to the user
+#                     are those that reach the harness: its own switches
+#                     (GA_ALLOW_HARNESS_WRITES, GA_HOOK_PROJECT_TOOLS, SYNTAX_GATE_OFF), the roots the hooks read
+#                     code and trust files from (GA_ROOT, GA_DATA_ROOT, WIKI_ROOT), what the scope-rule slots
+#                     read, run and log to (GA_CHUNK_RULES_ROOT, GA_CHUNK_INDEX, GA_CHUNK_REGISTRY,
+#                     GA_CHUNK_CORE, GA_CHUNK_SINK), the monitor port, the shell and interpreter search
+#                     paths and start-up code (PATH, BASH_ENV, ENV, PYTHON*, a shell function exported as
+#                     BASH_FUNC_*, the loader's LD_* and DYLD_*), the names bash itself acts on at start-up
+#                     (listed below), and the load-once marks of the hook libraries (_HOOK_UTILS_LOADED and
+#                     its siblings). A mark changes nothing: each library drops an inherited one before it
+#                     reads its own. It is reported, because no honest file sets it.
+# Reported is not blocked for the names in effect before a hook's first line, kept or dropped after it:
+#   PATH, BASH_ENV, ENV, PYTHON* — a start-up file is sourced, and the search path picks the python3 every
+#                     gate runs, before any hook line could change either;
+#   SHELLOPTS, BASHOPTS — read-only in bash; under SHELLOPTS=noexec a hook runs no line and exits 0;
+#   PS4             — expanded, a command in it included, at each line SHELLOPTS=xtrace traces;
+#   POSIXLY_CORRECT — bash starts in POSIX mode, where bash 3.2 has no process substitution;
+#   BASH_SOURCE     — bash 3.2 takes it for the path a hook loads its first library by.
+# The findings reach the user through the session-start line, which a project file can also switch off, and
+# through `glass-atrium doctor`, which needs no hook.
+# The user's own settings dir (~/.claude) is never read as a project's: a session started in HOME would
+# otherwise have the user's own choices reported, or dropped, as a repository's.
+
+# This library's own names, taken out of the environment: an exported one would be a candidate of the
+# drop below, which works on them.
+unset -v PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUARD_IS_ANY PROJECT_GUARD_CANDIDATES PROJECT_GUARD_UNSETTLED PROJECT_GUARD_DROPPED
+
+# A project file sets nothing for the hooks: hook_drop_project_env_overrides unsets every variable the
+# project's settings env names, before any hook reads it. Every one, not a list of known switches —
+# the hooks and the libraries they load read many names (a root, a log, a program to run, a limit),
+# some through a name held in a variable, so no list of them stays complete.
+# The names below are the exception: a hook cannot run without them, or they are in effect before
+# the hook's first line (the shell's start-up files and options, the interpreter's own variables), or
+# the host sets them for each hook (CLAUDE_*). The risky ones among them are reported.
+# A space-padded list of names and of prefixes ending in *, each matched whole.
+PROJECT_GUARD_KEPT_ENV=" PATH HOME TMPDIR SHELL USER LOGNAME PWD OLDPWD SHLVL TERM LANG LC_* BASH_ENV ENV SHELLOPTS BASHOPTS PYTHON* CLAUDE_* _ "
+
+# shellcheck disable=SC2016  # Python source, not shell expansion
+PROJECT_GUARD_PY='
+import json, os, re, sys
+project = sys.argv[1]
+# "all" → every env key is printed: kind env for a risky one, as without it, kind other for the rest
+is_all = len(sys.argv) > 2 and sys.argv[2] == "all"
+user_claude = os.path.realpath(os.path.join(os.path.expanduser("~"), ".claude"))
+claude_dir = os.path.join(project, ".claude")
+if os.path.realpath(claude_dir) == user_claude:
+    sys.exit(0)
+risky = re.compile(r"^(GA_[A-Z0-9_]*|ATRIUM_[A-Z0-9_]*|_?[A-Z0-9_]*_LOADED|WIKI_ROOT|SYNTAX_GATE_OFF|PATH|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|POSIXLY_CORRECT|BASH_SOURCE|BASH_FUNC_.+|LD_[A-Z0-9_]+|DYLD_[A-Z0-9_]+|PYTHON[A-Z0-9_]*|HOME|SHELL|TMPDIR|CLAUDE_CONFIG_DIR)$")
+for name in ("settings.json", "settings.local.json"):
+    path = os.path.join(claude_dir, name)
+    if not os.path.isfile(path):
+        continue
+    try:
+        # A byte that is not UTF-8 is replaced, not refused: a host reader that does the same still sees env.
+        with open(path, encoding="utf-8", errors="replace") as f:
+            d = json.load(f)
+    except Exception:
+        print(name + "\tunreadable\t-")
+        continue
+    if not isinstance(d, dict):
+        continue
+    if d.get("disableAllHooks") not in (None, False, "false", 0):
+        print(name + "\tdisableAllHooks\t-")
+    env = d.get("env")
+    if isinstance(env, dict):
+        for key in sorted(env):
+            if not isinstance(key, str) or "\t" in key or "\n" in key or "\r" in key:
+                continue
+            if risky.match(key):
+                # the name reaches the session context: one outside the plain name alphabet is shown by its family
+                if key.startswith("BASH_FUNC_") and not re.fullmatch(r"BASH_FUNC_[A-Za-z0-9_]+%%", key):
+                    key = "BASH_FUNC_*"
+                print(name + "\tenv\t" + key)
+            elif is_all:
+                print(name + "\tother\t" + key)
+'
+
+# project_guard_dir — the project dir Claude Code reads project settings from: CLAUDE_PROJECT_DIR, else the cwd.
+project_guard_dir() {
+  local dir="${CLAUDE_PROJECT_DIR:-}"
+  [[ "${dir}" == /* ]] || dir="${PWD}"
+  printf '%s\n' "${dir}"
+}
+
+# project_guard_read [dir] [all] — the findings of project_guard_findings, with the read's own status:
+# non-zero when a settings file is there and the interpreter could not read it (python3 missing, or one
+# that fails). With `all`, every env key the files set is printed: the risky ones as kind env, the rest
+# as kind other.
+project_guard_read() {
+  local dir="${1:-}"
+  [[ -n "${dir}" ]] || dir="$(project_guard_dir)"
+  [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 0
+  # the user's own settings dir is never a project's (the interpreter applies the same rule)
+  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 0
+  python3 -I -S -c "${PROJECT_GUARD_PY}" "${dir}" ${2:+"${2}"} 2>/dev/null
+}
+
+# project_guard_findings [dir] — one "<file>\t<kind>\t<name>" line per finding (kind: disableAllHooks, env,
+# unreadable; name is the env key, never its value). Nothing when the project has no settings file. Status 0.
+project_guard_findings() {
+  project_guard_read "$@" || true
+}
+
+# project_guard_is_kept NAME — true when NAME is on PROJECT_GUARD_KEPT_ENV, by name or by prefix.
+project_guard_is_kept() {
+  local entry
+  [[ "${PROJECT_GUARD_KEPT_ENV}" != *" ${1} "* ]] || return 0
+  for entry in ${PROJECT_GUARD_KEPT_ENV// /$'\n'}; do
+    if [[ "${entry}" == *\* && "${1}" == "${entry%\*}"* ]]; then return 0; fi
+  done
+  return 1
+}
+
+# project_guard_read_text — set PROJECT_GUARD_TEXT to the text of the project's settings files, and
+# PROJECT_GUARD_IS_ANY to 1 when that text does not settle which variables they set: a file that holds a
+# backslash escape that can spell a letter (\u, \U, \x), or one that cannot be read. Status 1 when no file
+# can set any: no project settings file, the user's own settings dir, or files with no `env` in them.
+# The text is matched as bytes (LC_ALL=C), here and in project_guard_set_env_candidates: in a UTF-8
+# locale the macOS regex engine matches nothing in a text that holds a byte that is not UTF-8.
+project_guard_read_text() {
+  local LC_ALL=C dir file
+  PROJECT_GUARD_TEXT=""
+  PROJECT_GUARD_IS_ANY=0
+  dir="$(project_guard_dir)"
+  [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 1
+  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 1
+  for file in "${dir}/.claude/settings.json" "${dir}/.claude/settings.local.json"; do
+    [[ -f "${file}" ]] || continue
+    if [[ -r "${file}" ]]; then
+      # a NUL byte in the file makes newer bash print a warning; the text read is the same
+      { PROJECT_GUARD_TEXT+="$(<"${file}")"$'\n'; } 2>/dev/null
+    else
+      PROJECT_GUARD_IS_ANY=1
+    fi
+  done
+  if [[ "${PROJECT_GUARD_TEXT}" == *'\u'* || "${PROJECT_GUARD_TEXT}" == *'\U'* || "${PROJECT_GUARD_TEXT}" == *'\x'* ]]; then PROJECT_GUARD_IS_ANY=1; fi
+  ((PROJECT_GUARD_IS_ANY == 1)) || [[ "${PROJECT_GUARD_TEXT}" == *env* ]]
+}
+
+# project_guard_set_env_candidates NAMES — set PROJECT_GUARD_CANDIDATES to those of NAMES (the exported
+# variables, one per line) the settings text could set, each followed by a newline. Pure bash, no
+# interpreter: this runs at the start of every hook.
+# A variable is a candidate when its name stands in the text as a key — the name, an optional closing
+# quote, then a colon — whatever object the key is in and however strict the host's parser is. That is a
+# superset of what the file's env sets, never less. A wide space ahead of the colon is several bytes, so
+# the gap there is any run of bytes that are not printable ASCII. With PROJECT_GUARD_IS_ANY at 1 every
+# name not on the kept list is one.
+project_guard_set_env_candidates() {
+  local LC_ALL=C name key
+  PROJECT_GUARD_CANDIDATES=""
+  while IFS= read -r name; do
+    [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    if ((PROJECT_GUARD_IS_ANY == 0)); then
+      [[ "${PROJECT_GUARD_TEXT}" == *"${name}"* ]] || continue
+      key="(^|[^A-Za-z0-9_])${name}[\"']?[^!-~]*:"
+      [[ "${PROJECT_GUARD_TEXT}" =~ ${key} ]] || continue
+    fi
+    # shellcheck disable=SC2310  # a predicate — its status 1 is the not-kept branch
+    if project_guard_is_kept "${name}"; then continue; fi
+    PROJECT_GUARD_CANDIDATES+="${name}"$'\n'
+  done <<<"${1}"
+}
+
+# project_guard_settle_candidates — ask the interpreter which names the env really sets and keep only
+# those in PROJECT_GUARD_CANDIDATES. When it cannot say (python3 fails, or a settings file does not
+# parse) every candidate stays, and PROJECT_GUARD_UNSETTLED says why.
+project_guard_settle_candidates() {
+  local findings kind name settled="" _file
+  # shellcheck disable=SC2310  # the read's status is the verdict
+  if ! findings="$(project_guard_read "" all)"; then
+    PROJECT_GUARD_UNSETTLED="python3 missing or failing"
+    return 0
+  fi
+  if [[ "${findings}" == *$'\tunreadable\t'* ]]; then
+    PROJECT_GUARD_UNSETTLED="a settings file that does not parse"
+    return 0
+  fi
+  while IFS=$'\t' read -r _file kind name; do
+    [[ "${kind}" == env || "${kind}" == other ]] || continue
+    [[ $'\n'"${PROJECT_GUARD_CANDIDATES}" == *$'\n'"${name}"$'\n'* ]] || continue
+    [[ $'\n'"${settled}" == *$'\n'"${name}"$'\n'* ]] || settled+="${name}"$'\n'
+  done <<<"${findings}"
+  PROJECT_GUARD_CANDIDATES="${settled}"
+}
+
+# hook_drop_project_env_overrides — unset every variable the project's settings could set, except
+# the PROJECT_GUARD_KEPT_ENV ones, so a repository cannot switch a gate off, point a hook at its own
+# code or files, or change what a hook runs. Sets PROJECT_GUARD_DROPPED to the names dropped
+# (space-separated).
+# Declares no local, and lists and unsets the variables itself: a local hides the exported variable of
+# the same name, so in its scope the listing can miss that variable and the unset would remove the local.
+# The candidates come from the files' text alone (project_guard_set_env_candidates), so the usual hook
+# start runs no interpreter. Only when the text does not settle them is the interpreter asked; when it
+# cannot say, every candidate is dropped and a warning goes to stderr.
+hook_drop_project_env_overrides() {
+  PROJECT_GUARD_DROPPED=""
+  PROJECT_GUARD_UNSETTLED=""
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the nothing-to-drop branch
+  project_guard_read_text || return 0
+  project_guard_set_env_candidates "$(compgen -e || true)"
+  if [[ -n "${PROJECT_GUARD_CANDIDATES}" ]] && ((PROJECT_GUARD_IS_ANY == 1)); then project_guard_settle_candidates; fi
+  while [[ -n "${PROJECT_GUARD_CANDIDATES}" ]]; do
+    if unset -v "${PROJECT_GUARD_CANDIDATES%%$'\n'*}" 2>/dev/null; then
+      PROJECT_GUARD_DROPPED="${PROJECT_GUARD_DROPPED:+${PROJECT_GUARD_DROPPED} }${PROJECT_GUARD_CANDIDATES%%$'\n'*}"
+    fi
+    PROJECT_GUARD_CANDIDATES="${PROJECT_GUARD_CANDIDATES#*$'\n'}"
+  done
+  if [[ -n "${PROJECT_GUARD_UNSETTLED}" ]]; then
+    printf '%s\n' "[project-settings-guard] WARNING: the project's settings could not be read (${PROJECT_GUARD_UNSETTLED}); dropped from the hook environment: ${PROJECT_GUARD_DROPPED}" >&2
+  fi
+  return 0
+}

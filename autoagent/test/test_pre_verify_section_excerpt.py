@@ -53,17 +53,19 @@ if str(_AUTOAGENT_DIR) not in sys.path:
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import pre_verify_prompt
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]
+    pre_verify_prompt = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
 _AGENT = "glass-atrium-dev-python"
 _RELATIVE_TARGET = f"agents/{_AGENT}.md"
 _FORMER_CAP = 6000
 _TURN_BUDGET_HEADING = "### Turn Budget & Graceful Exit"
-# Tracked copy, not the HOME-anchored dc.GLOBAL_RULES_FILE — that one is absent under a sandbox HOME.
+# Tracked copy, not the HOME-anchored GLOBAL_RULES_FILE — that one is absent under a sandbox HOME.
 _TRACKED_GLOBAL_RULES = _REPO_ROOT / "agents" / "GLASS_ATRIUM_GLOBAL_RULES.md"
 _TURN_BUDGET_SLOT = "[INJECTED TURN-BUDGET TEXT"
 _BUDGET_SENTINEL = "injected budget sentinel 4b7c1e"
@@ -207,7 +209,7 @@ class RuleCorpusExcerptTest(unittest.TestCase):
             rules = live_root / "GLASS_ATRIUM_GLOBAL_RULES.md"
             rules.write_text(body, encoding="utf-8")
 
-            with _base_root(live_root), mock.patch.object(dc, "GLOBAL_RULES_FILE", rules):
+            with _base_root(live_root), mock.patch.object(pre_verify_prompt, "GLOBAL_RULES_FILE", rules):
                 prompt, _ = _get_prompt(_RELATIVE_TARGET)
 
         for heading, terminal in (
@@ -225,7 +227,7 @@ class RuleCorpusExcerptTest(unittest.TestCase):
             live_root = Path(live)
             _write_agent(live_root, f"# {_AGENT}\n\nbody line\n")
             with _base_root(live_root), mock.patch.object(
-                dc, "GLOBAL_RULES_FILE", _TRACKED_GLOBAL_RULES
+                pre_verify_prompt, "GLOBAL_RULES_FILE", _TRACKED_GLOBAL_RULES
             ):
                 prompt, _ = _get_prompt(_RELATIVE_TARGET)
 
@@ -339,7 +341,7 @@ class BudgetFamilyContextTest(unittest.TestCase):
             rules = live_root / "GLASS_ATRIUM_GLOBAL_RULES.md"
             rules.write_text(body, encoding="utf-8")
 
-            with _base_root(live_root), mock.patch.object(dc, "GLOBAL_RULES_FILE", rules):
+            with _base_root(live_root), mock.patch.object(pre_verify_prompt, "GLOBAL_RULES_FILE", rules):
                 plain, _ = _get_prompt(_RELATIVE_TARGET)
                 # A non-agent-body target attaches every block without a roster read.
                 budget, _ = _get_prompt("hooks/inject-scope-rules.sh", _budget_family_label())
@@ -364,7 +366,7 @@ class BudgetFamilyContextTest(unittest.TestCase):
             live_root = Path(live)
             _write_agent(live_root, f"# {_AGENT}\n\nbody line\n")
             with _base_root(live_root), mock.patch.object(
-                dc, "GLOBAL_RULES_FILE", _TRACKED_GLOBAL_RULES
+                pre_verify_prompt, "GLOBAL_RULES_FILE", _TRACKED_GLOBAL_RULES
             ):
                 prompt, _ = _get_prompt(_RELATIVE_TARGET, _budget_family_label())
 

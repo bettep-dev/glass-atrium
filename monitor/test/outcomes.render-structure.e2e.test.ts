@@ -2,7 +2,7 @@
 // render cannot hold — whether a block's title, share and status hold one line.
 //
 // Runner: npx tsx --test test/outcomes.render-structure.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the cross-analysis payload below; every other /api read answers empty.
 
 import test, { after, before, describe } from "node:test";
@@ -328,7 +328,8 @@ describe("the Results filter bar drives the ledger fetch", () => {
         ["Agent", "All"], ["Result", "All"], ["Flagged", "All"], ["Task type", "All"], ["Confidence", "All"],
         ["Self-check", "All"], ["Attribution", "All"], ["Scope", "Registry agents"], ["Sort", "Newest first"],
       ]);
-      assert.equal(await page.locator('#outcomes-ledger [aria-haspopup="dialog"]').count(), 0, "Filters popover trigger");
+      // the card head's ⓘ opens a drawer of its own → the claim is about the bar
+      assert.equal(await page.locator(`${BAR} [aria-haspopup="dialog"]`).count(), 0, "Filters popover trigger");
     } finally {
       await page.close();
     }

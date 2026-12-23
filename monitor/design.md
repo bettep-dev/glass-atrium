@@ -1,79 +1,79 @@
 # Atrium Monitor — Design System SoT
 
-- **범위**: Atrium Monitor(`monitor/public`) 시각 언어의 규칙 SoT — 출하된 토큰 · component class · `window.UI` atom 이 따르는 규칙.
-- **값의 출처**: `public/styles/tokens.css`(토큰) · `public/styles/base.css`(class) · `public/src/ui.jsx`(atom). 본 문서의 값 블록은 그 미러 → 어긋나면 같은 변경에서 둘 다 고친다.
-- **번호 고정**: 코드 주석 · 테스트가 `design.md §N` 으로 인용한다 → 섹션 · 소절 번호를 바꾸지 않는다.
+- **Scope**: the rule SoT for the visual language of Atrium Monitor (`monitor/public`) — the rules the shipped tokens, component classes and `window.UI` atoms follow.
+- **Source of values**: `public/styles/tokens.css` (tokens) · `public/styles/base.css` (classes) · `public/src/ui.jsx` (atoms). The value blocks in this document mirror them → when they drift, fix both in the same change.
+- **Fixed numbering**: code comments and tests cite `design.md §N` → never change a section or subsection number.
 - **Admin-console system**: §12 (movement "Quiet Instrument") supersedes the clauses §12.11 lists; a class still on a retired look is marked deprecated in `base.css` and leaves with its last caller.
-- **스택**:
-  - React 18 + JSX → esbuild precompile(`npm run build:jsx` → `public/dist/` · screen 은 `public/dist/screens/`). 로드 순서 tweaks-panel → ui → screens → app (window-global 의존).
-  - Tailwind CDN(JIT) + 런타임 `tailwind.config` 객체 · `rgb(var(--ink) / <alpha>)` 규약.
-  - 아이콘: Lucide 0.469 를 `Icon` atom 으로만 (기본 size 16 · stroke 1.6). 손수 복사한 SVG path 금지.
-  - 한 테마, dark — 값은 `tokens.css` `:root` 한 세트 (§3).
+- **Stack**:
+  - React 18 + JSX → esbuild precompile (`npm run build:jsx` → `public/dist/` · screens in `public/dist/screens/`). Each file is an ES module and takes shared names by `import`; `window` carries only the names listed in `eslint.config.mjs` → `WINDOW_GLOBALS`.
+  - Tailwind 3.4 static build (`npm run build:css` → the committed `public/styles/tailwind.css`) · the theme is the `window.TAILWIND_CONFIG` object in `public/tailwind-config.js` · the `rgb(var(--ink) / <alpha>)` convention.
+  - Icons: Lucide 0.469, only through the `Icon` atom (default size 16 · stroke 1.6). No hand-copied SVG paths.
+  - One theme, dark — the values are one set in `tokens.css` `:root` (§3).
   - System map: mermaid 11 + svg-pan-zoom.
-- 용어는 영어 토큰/CSS 원형, 설명은 한국어.
+- Terms keep their original English token/CSS form; the prose is English.
 
 **Movement — "Daylight Atrium"**
 
-- 유리 지붕이 중앙 보이드를 가장 밝은 면으로 만들고, 갤러리는 보이드를 가리지 않고 물러난다 → 데이터 밀집 대시보드의 시각 원칙.
-- "Glass" = 표면마다 바르는 blur 가 아니라 **빛 · 개방감 · 구조적 명료성의 에토스**. 투명도는 transient 표면에만, 가독성 · 성능 · 명암비 근거와 함께.
+- The glass roof makes the central void the brightest surface, and the galleries recede without covering the void → the visual principle for a data-dense dashboard.
+- "Glass" = not a blur applied to every surface but **an ethos of light, openness and structural clarity**. Transparency goes only on transient surfaces, together with a legibility, performance and contrast rationale.
 
 **Referent — "Quiet Ledger"**
 
-- Payload 3 admin list view · Strapi 5 content manager: 14–16px body, 한 줄 panel header, 얇은 border, resting shadow 없음.
-- 가장 가까운 5-Direction = `tech-utility` (dense table · hairline border · tabular numerics). palette · Pretendard/JetBrains Mono · radius role 은 monitor 고유값.
-- Signature move 1개: 한 단계 큰 type scale + 짧은 copy. 나머지는 정렬.
+- Payload 3 admin list view · Strapi 5 content manager: 14–16px body, a one-line panel header, thin borders, no resting shadow.
+- The closest 5-Direction = `tech-utility` (dense table · hairline border · tabular numerics). The palette, Pretendard/JetBrains Mono and the radius roles are the monitor's own values.
+- One signature move: a type scale one step larger + short copy. The rest is alignment.
 
 ---
 
-## 1. 디자인 철학 (Design Philosophy)
+## 1. Design Philosophy
 
-- Atrium Monitor = self-improving 멀티에이전트 하니스를 실시간으로 읽는 **운영 계기판**. "지금 무엇이 위험한가" 를 1초 안에 판독 → 최우선 가치 = **판독 속도**, 미감은 종속.
+- Atrium Monitor = an **operations instrument panel** that reads a self-improving multi-agent harness in real time. "What is at risk right now" is read within one second → the top value = **reading speed**; aesthetics are subordinate.
 
-1) **중심 명료 영역** — 본문 데이터 면(카드 그리드 · 차트 · 테이블)이 뷰포트에서 가장 밝고 선명한 plane. 사이드바 · 페이지 헤더 chrome 은 `--dim`/`--faint` 로 물러난다 (`aside` = `bg-elev` · `border-r`).
-2) **가리지 않는 깊이** — 깊이 = **휘도 차 + border**, blur 아님. 사이드바 · 카드 = raised · drawer/dialog/popover = overlay (§6.1).
+1) **A clear central area** — the body data surface (card grid · charts · tables) is the brightest and sharpest plane in the viewport. The sidebar and page-header chrome recede to `--dim`/`--faint` (`aside` = `bg-elev` · `border-r`).
+2) **Depth that does not cover** — depth = **luminance difference + border**, not blur. Sidebar and cards = raised · drawer/dialog/popover = overlay (§6.1).
    - Every product surface is opaque, the drawer and dialog scrim included (§12.9); blur stays only in the dev-only tweaks panel (§3.5).
 3) **Flat surfaces** — a card is one hairline on the page ground: no shadow, no inset highlight; the fill step alone raises it (§6.2 · §7.1 · §12.9).
-4) **숨 쉴 공간** — 하나의 간격 세트: the `--gap-*` role tokens (§12.1). 글자가 커지면 padding 은 **더 좁게**.
-   - zone 당 1차 초점 요소 ≤ 5. 밀도는 여백이 아니라 sparkline · 점진적 공개로:
-     - `Disclosure` fold: `kind="status"` 열림 시작 · `kind="detail"` 접힘 시작 · warn/crit 이 되면 스스로 열리고 회복해도 강제로 닫지 않는다 (`getDisclosureOpen`).
-     - `CardInfo` ⓘ → `DetailSurface` drawer (cap 초과 설명, §5.3) · `Popover` (card-head 아래 non-modal, §6.5) · 행 클릭 → 레코드 상세 `DetailSurface`.
-5) **구조적 투명성** — 배치 · 타이포 위계 · 색 코딩으로 위계가 첫눈에 읽힌다 (좌상단 = 가장 중요 · weight 등급 · severity 기호+색). 어떤 glass 효과보다 먼저.
-6) **빈 공간이 아니라 내용의 크기를 맞춘다** — 한 행의 peer 카드는 높이를 맞춘다 (`SplitRow layout="equal"`).
-   - **stretch 는 짧은 카드의 natural body 가 긴 카드의 ≥ 75% 일 때만 유효** (`improvement.instrumentation-rows.e2e` → `STRETCH_FLOOR`).
-   - 미만이면 순서대로: (a) row budget — 두 목록을 같은 visible row 수로 cap + `Show all N` foot → (b) condensed — 짧은 카드를 S 로 내려 다른 짧은 카드와 한 `SplitColumn` 에 → (c) re-pair — 비슷한 높이의 카드 옆으로.
-   - filler(발명한 내용)로 채우지 않는다. 메커니즘: §7.11.
+4) **Room to breathe** — one spacing set: the `--gap-*` role tokens (§12.1). When the type grows, the padding gets **narrower**.
+   - Primary focal elements per zone ≤ 5. Density comes from sparklines and progressive disclosure, not from whitespace:
+     - `Disclosure` fold: `kind="status"` starts open · `kind="detail"` starts collapsed · it opens by itself on warn/crit and is not forced shut on recovery (`getDisclosureOpen`).
+     - `CardInfo` ⓘ → `DetailSurface` drawer (an explanation over its cap, §5.3) · `Popover` (non-modal, under the card-head, §6.5) · row click → the record-detail `DetailSurface`.
+5) **Structural transparency** — placement, type hierarchy and colour coding make the hierarchy readable at first glance (top-left = most important · weight grades · severity symbol + colour). This comes before any glass effect.
+6) **Match the size of the content, not the empty space** — peer cards in one row match heights (`SplitRow layout="equal"`).
+   - **Stretch is valid only when the shorter card's natural body is ≥ 75% of the taller card's** (`improvement.instrumentation-rows.e2e` → `STRETCH_FLOOR`).
+   - Below that, in order: (a) row budget — cap both lists at the same visible row count + a `Show all N` foot → (b) condensed — drop the short card to S and put it in one `SplitColumn` with another short card → (c) re-pair — move it beside a card of similar height.
+   - Never fill with filler (invented content). Mechanism: §7.11.
 
 ---
 
-## 2. 디자인 원칙 (Design Principles)
+## 2. Design Principles
 
-각 원칙은 검증 가능한 기준을 동반한다. 연구 출처는 문서 말미.
+Each principle comes with a verifiable criterion. Research sources are at the end of the document.
 
-1. **Data-density first** — 장식이 데이터 표면의 명료성을 떨어뜨리면 제거 (Smashing: zone 당 1차 초점 ≤ ~5).
-2. **Legibility is non-negotiable** — 렌더된 실제 배경 대비 WCAG AA (본문 4.5:1 · large-text 3:1, 측정표 §4.1) · 렌더 텍스트 ≥ 13px (§5.2) · 투명 표면 위 텍스트는 scrim (§6.4 · §9).
+1. **Data-density first** — remove decoration that lowers the clarity of the data surface (Smashing: primary focal elements per zone ≤ ~5).
+2. **Legibility is non-negotiable** — WCAG AA against the actual rendered background (body 4.5:1 · large-text 3:1, measured table §4.1) · rendered text ≥ 13px (§5.2) · text on a transparent surface takes a scrim (§6.4 · §9).
 3. **Restraint** — every product surface is opaque, the overlay scrim included (§12.9); the dev-only tweaks panel is the one glass carve-out (§3.5).
-4. **Elevation through border and luminance, not blur** — 채널: §6.1 · §6.2.
-5. **정확히 4단계 elevation** — `sunken → base → raised → overlay`. raised-2 는 raised 의 hover/focus 상태이지 단계가 아니다.
-6. **Semantic 토큰은 상태 · 역할을 이름 짓는 곳을 매개한다** — Tier 2 alias 가 primitive 에 상태나 역할 이름을 붙이면(예: `--surface-raised-2` · `--control-edge`) alias 를 쓴다. 그 외엔 primitive(`--elev` · `--overlay-surface` · `--line`) 직접 참조 가능. 새 **색** 은 primitive 로만 (§3.2a).
-7. **Motion clarifies change, never decorates** — no ambient loop, no blinking status mark (§12.9). 로딩 표시(skeleton pulse · spinner)는 로딩 중에만 도는 별도 범주, `prefers-reduced-motion` 게이트 필수 (§8).
-8. **색맹 안전 (dual-encoding)** — severity = 기호 + 색 + 단어, 색 단독 금지 (`TONE_GLYPH` ✓/⚠/✕/ℹ). tone 은 선행 glyph 에만 — shell · stripe · 카드 fill · tone border 아님 (§4.2).
-   - `ui.jsx` → `Badge` 주석의 "DESIGN.md §8" 은 이 원칙 8 을 가리킨다.
+4. **Elevation through border and luminance, not blur** — channels: §6.1 · §6.2.
+5. **Exactly four elevation levels** — `sunken → base → raised → overlay`. raised-2 is the hover/focus state of raised, not a level.
+6. **Semantic tokens mediate where a state or a role is named** — where a Tier 2 alias gives a primitive a state or role name (e.g. `--surface-raised-2` · `--control-edge`), use the alias. Otherwise a primitive (`--elev` · `--overlay-surface` · `--line`) may be referenced directly. A new **colour** is added only as a primitive (§3.2a).
+7. **Motion clarifies change, never decorates** — no ambient loop, no blinking status mark (§12.9). Loading marks (skeleton pulse · spinner) are a separate category that runs only while loading; the `prefers-reduced-motion` gate is required (§8).
+8. **Colour-blind safe (dual-encoding)** — severity = symbol + colour + word, never colour alone (`TONE_GLYPH` ✓/⚠/✕/ℹ). Tone goes on the leading glyph only — not on the shell, a stripe, the card fill or a tone border (§4.2).
+   - "DESIGN.md §8" in the `ui.jsx` → `Badge` comment points to this principle 8.
 9. **No product backdrop-filter** — overlay scrims are solid (§12.9); the dev-only tweaks panel keeps the §9.2 budget.
 
 ---
 
-## 3. 토큰 시스템 (Token Architecture — 3-Tier)
+## 3. Token System (Token Architecture — 3-Tier)
 
-### 3.0 구조
+### 3.0 Structure
 
-- **Tier 1 — primitive**: `tokens.css` `:root`. 색은 raw `R G B` triplet (kind A), 길이·스칼라·그림자·z 는 완결 리터럴 (kind B).
-- **Tier 2 — semantic / material**: 표면 elevation alias · shadow 합성 토큰.
+- **Tier 1 — primitive**: `tokens.css` `:root`. Colours are raw `R G B` triplets (kind A); lengths, scalars, shadows and z are complete literals (kind B).
+- **Tier 2 — semantic / material**: surface elevation aliases · composite shadow tokens.
 - **Tier 3 — component**: `base.css` class + `window.UI` atom (§3.3).
 - **One theme, dark**: one set of values; `:root` declares `color-scheme: dark` first, so native widgets (option lists, scrollbars, bare form controls) draw dark whatever the OS setting; the page reads no OS colour setting.
 
-### 3.1 Tier 1 — PRIMITIVE (kind A 색 · 전체)
+### 3.1 Tier 1 — PRIMITIVE (kind A colours · all)
 
-- 규약: 모든 색 값은 `R G B` (콤마 아님) space-separated triplet. alpha 는 저장하지 않고 사용처에서 `rgb(var(--ink) / α)` 로 합성.
+- Convention: every colour value is a space-separated `R G B` triplet (no commas). Alpha is not stored; it is composed at the point of use as `rgb(var(--ink) / α)`.
 
 ```css
 :root {
@@ -82,8 +82,8 @@
   --surface: 12 10 9;  --elev: 28 25 23;  --sunken: 24 20 17;  --line: 41 37 36;
   --ink: 250 250 249;  --dim: 214 211 209;  --faint: 160 154 150;
   /* interaction */
-  --accent: 96 165 250;       /* fallback — 런타임 값은 Tweaks accent (§4.4) */
-  --focus-ring: 96 165 250;   /* 고정색, accent 와 분리 */
+  --accent: 96 165 250;       /* fallback — the run-time value is the Tweaks accent (§4.4) */
+  --focus-ring: 96 165 250;   /* fixed colour, separate from accent */
   --selected-fill: 214 211 209;  --selected-ink: 12 10 9;
   --pip-empty: 120 113 108;
   /* severity */
@@ -104,7 +104,7 @@
 ```css
 :root {
   /* surface elevation aliases */
-  --surface-raised-2: var(--elev-2);          /* 휘도 step (36 > 28) */
+  --surface-raised-2: var(--elev-2);          /* luminance step (36 > 28) */
   --surface-overlay:  var(--overlay-surface);
   --control-edge:     var(--pip-empty);       /* resting toggle and field edge — ≥3:1 on every opaque surface, under the --faint hover edge (§4.1) */
   --tint-select: rgb(var(--ink) / 0.08);      /* here, or mine — a selected or scoped row, a picked option (§12.4) */
@@ -120,27 +120,27 @@
 }
 ```
 
-- **휘도 서열**: `base(--surface 12) < sunken(24) < raised(--elev 28) < raised-2(--elev-2 36)` → z 가 오를수록 R 값 단조 증가, 휘도 step 단독으로 elevation 성립.
+- **Luminance order**: `base(--surface 12) < sunken(24) < raised(--elev 28) < raised-2(--elev-2 36)` → the R value rises monotonically as z rises, so the luminance step alone establishes elevation.
 - **Tints**: an existing colour at a fixed alpha; text on a tint is always ink.
   - `--tint-select` · `--tint-fill` · `--tint-warn` — the three shell and selection tints.
   - `--tint-row-1` … `--tint-row-3` — the row-state ladder; contrast §4.1.
   - `--heat-1` … `--heat-4` — the hour-grid ramp, ink at four steps.
 - `--data` is the one colour primitive added after the base set: the `--faint` value held as its own token, so the chart data colour can move without moving metadata text.
-- shadow 의 내부 `rgba()` 농도는 의도적으로 alpha-비합성 — box-shadow 는 `<alpha-value>` 보간 대상이 아니므로 값에 baked-in.
+- The `rgba()` density inside a shadow is deliberately not alpha-composed — a box-shadow is not subject to `<alpha-value>` interpolation, so it is baked into the value.
 
-### 3.2a 토큰 종류 2종 (Dual Token Convention)
+### 3.2a Two token kinds (Dual Token Convention)
 
-| Kind | 형식 | 범위 | 소비 |
+| Kind | Format | Scope | Consumption |
 |------|------|------|------|
-| **A — RGB-triplet** | `R G B` (alpha 없음) | §3.1 의 모든 색 · 표면 (23개). 그중 Tailwind `theme.extend.colors` 매핑은 12개 (surface · elev · sunken · line · ink · dim · faint · accent · crit · warn · ok · info) | `rgb(var(--ink) / α)` · Tailwind `bg-elev` 등 |
-| **B — 완결 리터럴** | length · scalar · box-shadow · z-index | 아래 블록 + §3.2 의 shadow | `var(--fs-meta)` 그대로 (alpha 합성 불가) |
+| **A — RGB-triplet** | `R G B` (no alpha) | every colour and surface in §3.1 (28). Of those, 12 are mapped in Tailwind `theme.extend.colors` (surface · elev · sunken · line · ink · dim · faint · accent · crit · warn · ok · info) | `rgb(var(--ink) / α)` · Tailwind `bg-elev` etc. |
+| **B — complete literal** | length · scalar · box-shadow · z-index | the block below + the shadows in §3.2 | `var(--fs-meta)` as is (no alpha composition) |
 
 ```css
 :root {
-  /* type steps — 유일한 스케일 소스, 정수 px, 13px floor (§5.2) */
+  /* type steps — the only scale source, whole px, 13px floor (§5.2) */
   --fs-display: 24px;  --fs-stat: 20px;  --fs-title: 16px;
   --fs-body: 15px;  --fs-control: 14px;  --fs-meta: 13px;
-  --fs-micro: var(--fs-meta);   /* 은퇴한 step — floor 아래로 떨어지지 않게 alias 만 유지 */
+  --fs-micro: var(--fs-meta);   /* retired step — kept only as an alias so nothing drops below the floor */
   /* radius by role — inline < control < tile < card/overlay */
   --radius-inline: 4px;  --radius-control: 6px;  --radius-tile: 8px;  --radius-card: 12px;
   /* hit height · card anatomy */
@@ -165,96 +165,96 @@
 }
 ```
 
-- 새 **색/표면** 토큰은 kind A 로만 추가. kind B 는 length · scalar · shadow · z 에 한정.
+- A new **colour/surface** token is added only as kind A. Kind B is limited to length · scalar · shadow · z.
 - line-height: control and table rows take `--lh-ctl` · `--lh-row`; text classes keep literals (§5.2).
-- **Tailwind role keys** (`index.html` → `tailwind.config`): padding `page` and `card-pad`; gap, margin and space take every other `--gap-*` role by name — no `page`, no `card`. Tests read the config as a syntax tree through `test/lib/role-keys.ts`.
+- **Tailwind role keys** (`public/tailwind-config.js` → `window.TAILWIND_CONFIG`): padding `page` and `card-pad`; gap, margin and space take every other `--gap-*` role by name — no `page`, no `card`. Tests read the config as a syntax tree through `test/lib/role-keys.ts`.
 
 ### 3.3 Tier 3 — COMPONENT (`window.UI` atom + `base.css` class)
 
-- 화면은 `window.UI` atom 을 조합한다. atom 이 있는 역할을 screen-local JSX/CSS 로 다시 만들지 않는다.
-- atom 인벤토리 (`ui.jsx`):
+- A screen composes `window.UI` atoms. A role that has an atom is never rebuilt in screen-local JSX/CSS.
+- Atom inventory (`ui.jsx`):
 
-| 역할 | atom | styling class |
+| Role | atom | styling class |
 |------|------|---------------|
-| 카드 | `Card` · `CardHead` · `CardInfo` | `.card*` · `.sub-card` |
-| 레이아웃 | `SplitRow` · `SplitColumn` | `.split-row*` · `.split-col*` |
-| overlay | `DetailSurface` · `Modal`(= confirm 위임) · `Popover` | `.detail-*` · `.popover-*` |
-| 공개 | `Disclosure` · `DisclosureButton` | `.disclosure` (also on a `summary`) · `.card.is-collapsed` |
-| 배지·상태 | `Badge` · `StatusDot` | `.pill*` |
-| agent 이름 | `AgentName` | caller `className` (텍스트만) |
-| 수치 | `StatRow` · `StatNotes` · `ToneGlyph` · `HeadStatus` · `Sparkline` · `MiniBars` · `TrendChart` · `Bar` · `BulletBar` | `.stat-row` · `.stat*` · `.tone-glyph` · `.one-line-box` |
-| 표 | `Table` · `TableHead` | `.tbl` |
-| 페이지 | `PageHeader` · `SectionLabel` · `EmptyState` | `.section-label` · `.placeholder` (deprecated, §12.5) |
-| 신선도 | `FreshnessStamp` · `RefreshButton` | `.fs-meta` sans tnum `--faint` (§12.2) · `.btn.ghost.sm` |
-| 로딩 | `LoadingPlaceholder` · `SkeletonRows` | `role="status"` `.fs-meta` `--dim` · inline bar |
-| 오류 · region | `RegionFailure`(→ `RegionUnavailable` / `RegionCovered`) · `PageErrorBanner`(→ `AlertCard`) · `AlertCard` · `AlarmRow` · `RetryButton` | `.stack` · `.fs-meta` · `.alert-card*` · `.alarm-row*` · `.btn.sm` |
-| 기타 | `Icon` · `DetailField` | `.seg` |
+| Card | `Card` · `CardHead` · `CardInfo` | `.card*` · `.sub-card` |
+| Layout | `SplitRow` · `SplitColumn` | `.split-row*` · `.split-col*` |
+| overlay | `DetailSurface` · `Modal` (= delegates to confirm) · `Popover` | `.detail-*` · `.popover-*` |
+| Disclosure | `Disclosure` · `DisclosureButton` | `.disclosure` (also on a `summary`) · `.card.is-collapsed` |
+| Badge · status | `Badge` · `StatusDot` | `.pill*` |
+| Agent name | `AgentName` | caller `className` (text only) |
+| Numbers | `StatRow` · `StatNotes` · `ToneGlyph` · `HeadStatus` · `Sparkline` · `MiniBars` · `TrendChart` · `Bar` · `BulletBar` | `.stat-row` · `.stat*` · `.tone-glyph` · `.one-line-box` |
+| Table | `Table` · `TableHead` | `.tbl` |
+| Page | `PageHeader` · `SectionLabel` · `EmptyState` | `.section-label` · `.placeholder` + `-icon` · `-title` · `-hint` · `-action` (the atom's own, §7.10) |
+| Freshness | `FreshnessStamp` · `RefreshButton` | `.fs-meta` sans tnum `--faint` (§12.2) · `.btn.ghost.sm` |
+| Loading | `LoadingPlaceholder` · `SkeletonRows` | `role="status"` `.fs-meta` `--dim` · inline bar |
+| Error · region | `RegionFailure`(→ `RegionUnavailable` / `RegionCovered`) · `PageErrorBanner`(→ `AlertCard`) · `AlertCard` · `AlarmRow` · `RetryButton` | `.stack` · `.fs-meta` · `.alert-card*` · `.alarm-row*` · `.btn.sm` |
+| Other | `Icon` · `DetailField` | `.seg` |
 | control row · inline target | — (class only) | `.control-row` · `.inline-target` (§7.15 · §7.16) |
-| 본문 텍스트 | `ProseText` · parser `getProseBlocks` | `.prose-text` · `.prose-text--compact` · `.prose-pre` · `.prose-fold` · `.prose-table-frame` · `.prose-table` · `a.prose-link` (§7.13) |
+| Body text | `ProseText` · parser `getProseBlocks` | `.prose-text` · `.prose-text--compact` · `.prose-pre` · `.prose-fold` · `.prose-table-frame` · `.prose-table` · `a.prose-link` (§7.13) |
 
 - **Taxonomy** (§12.3): every interactive or informational thing takes one row's look there. The atoms it names that `ui.jsx` lacks — `Segmented`, `Tab`, filter trigger, bar search, `Select`, quiet button, `Link`, `Stack`, `Cluster`, the machine-string atom — join this table in the change that ships each.
 
-- **`AgentName`**: `glass-atrium-` prefix 를 뗀 짧은 이름 + 전체 이름은 sr-only 텍스트 · `title`. agent 식별은 이 텍스트로만 (아바타 없음 — §4.3).
-- **`MiniBars`**: `Sparkline` 과 같은 60×22 SVG 막대 · `label` 있으면 `role="img"`, 없으면 aria-hidden.
-- **신선도**:
-  - `FreshnessStamp` = "as of HH:MM" · `--fs-meta` sans tnum `--faint` (§12.2) · nowrap. 선행 glyph 만 색 — Fresh ✓ `--ok` · Stale / Partial ⚠ `--warn` · Not read ✕ `--crit`. 단어 sr-only, 전체 시각 `title`. 첫 read 진행 중엔 stamp 없음 (Refresh 라벨 `Loading…` 이 유일한 busy cue) · 새로고침 중엔 직전 stamp 와 그 settled glyph 유지 + `aria-busy`. `Last known` 은 실패한 region 이 아직 data 를 들고 있을 때만 (아니면 `read just now · 1 of 7 failed`).
-  - `RefreshButton` = `btn ghost sm` 고정 폭 `w-28` · 라벨 끝 정렬(`justify-end`) → 보이는 라벨 끝이 콘텐츠 열 오른쪽 가장자리에 맞음 · refresh icon `motion-safe:animate-spin` · 라벨 "Refreshing…"(직전 read 있음) / "Loading…"(첫 read).
-- **로딩**:
-  - `LoadingPlaceholder` = `role="status"` · `--fs-meta` `--dim` · refresh icon `motion-safe:animate-spin` + "Loading <label>…" · `minHeight` 로 settled 높이 예약 → layout shift 0.
-  - `SkeletonRows` = 실제 `tbody` 안 · 실제 header 아래 · 실제 row 높이의 aria-hidden 행. 셀마다 정적 bar (높이 10 · 폭 70% · `--radius-inline` · `--faint` 0.3), pulse 없음.
-- **오류 · region 상태**:
-  - 실패한 region 은 `RegionFailure` 로만 — banner 나 sibling region 이 같은 source 를 말하면 `RegionCovered`, 아니면 `RegionUnavailable`. 둘 다 tile 없이 region 카드 body 에 놓이고 `minHeight` 로 grid slot 유지.
-    - `RegionUnavailable`: `AlarmRow` geometry (`.alarm-row.region-unavailable`) — crit glyph 는 card column · 원인 문장 `--fs-body` + 다음 단계 `--fs-meta` `--dim` + 접힌 Details(raw 응답) 는 glyph 뒤 content column · `RetryButton` 은 row 끝 (오른쪽 card column) · 뒤에 내용이 이어지면 hairline 하나. inline padding 규칙은 `.placeholder` 와 같음 (§7.10).
-    - `RegionCovered`: pointer 1줄 `--fs-meta` `--dim` — `Not loaded — see the notice above.` (page banner) · `Not loaded — see the <source> notice.` (sibling region). region 이름 · 문장 · Retry 없음 (카드 제목이 이미 이름을 말함). pointer 문구는 `getNoticePointer` 가 소유.
-  - 2개 이상 region 이 같은 장애를 공유 → `PageErrorBanner` = `AlertCard tone="crit"` + `RetryButton` 1개 (§7.9). 복구 시 focus 는 첫 covered region 카드로.
-  - `RetryButton` · `RefreshButton`: busy 중에도 native `disabled` 금지 — `aria-disabled` + `aria-busy` + click guard 로 키보드 focus 유지. 라벨 "Retrying…".
+- **`AgentName`**: the short name with the `glass-atrium-` prefix removed + the full name as sr-only text and `title`. An agent is identified by this text only (no avatar — §4.3).
+- **`MiniBars`**: SVG bars at the same 60×22 as `Sparkline` · with a `label` it is `role="img"`, without one aria-hidden.
+- **Freshness**:
+  - `FreshnessStamp` = "as of HH:MM" · `--fs-meta` sans tnum `--faint` (§12.2) · nowrap. Only the leading glyph is coloured — Fresh ✓ `--ok` · Stale / Partial ⚠ `--warn` · Not read ✕ `--crit`. The word is sr-only, the full time is the `title`. No stamp while the first read is in flight (the Refresh label `Loading…` is the only busy cue) · during a refresh the previous stamp and its settled glyph stay + `aria-busy`. `Last known` shows only while a failed region still holds data (otherwise `read just now · 1 of 7 failed`).
+  - `RefreshButton` = an icon button `.btn.ghost.icon` (§7.4), its 32 square on the content column's right edge · refresh icon `motion-safe:animate-spin` · while a read is in flight the word "Refreshing…" (a prior read exists) / "Loading…" (the first read) is drawn under the square (`.refresh-busy`: `--fs-meta` `--dim`, one line of the header → content gap, end-aligned on the square, out of flow → no state moves the header's line) and is the tooltip; the name stays the act.
+- **Loading**:
+  - `LoadingPlaceholder` = `role="status"` · `--fs-meta` `--dim` · refresh icon `motion-safe:animate-spin` + "Loading <label>…" · `minHeight` reserves the settled height → layout shift 0.
+  - `SkeletonRows` = aria-hidden rows inside the real `tbody`, under the real header, at the real row height. A static bar in each cell (height 10 · width 70% · `--radius-inline` · `--faint` 0.3), no pulse.
+- **Error · region states**:
+  - A failed region is drawn only through `RegionFailure` — `RegionCovered` when a banner or a sibling region already states the same source, otherwise `RegionUnavailable`. Both sit in the region card's body with no tile and keep the grid slot through `minHeight`.
+    - `RegionUnavailable`: the `AlarmRow` geometry (`.alarm-row.region-unavailable`) — the crit glyph on the card column · the cause sentence `--fs-body` + the next step `--fs-meta` `--dim` + a collapsed Details (the raw response) on the content column after the glyph · `RetryButton` at the row end (the right card column) · one hairline when content follows. The inline padding rule is the same as `.placeholder` (§7.10).
+    - `RegionCovered`: a one-line pointer `--fs-meta` `--dim` — `Not loaded — see the notice above.` (page banner) · `Not loaded — see the <source> notice.` (sibling region). No region name, sentence or Retry (the card title already says the name). `getNoticePointer` owns the pointer wording.
+  - Two or more regions share one failure → `PageErrorBanner` = `AlertCard tone="crit"` + one `RetryButton` (§7.9). On recovery, focus moves to the first covered region card.
+  - `RetryButton` · `RefreshButton`: never the native `disabled`, even while busy — `aria-disabled` + `aria-busy` + a click guard keep keyboard focus. Label "Retrying…".
 
-### 3.4 소비 경로 · shadow 규칙
+### 3.4 Consumption paths · shadow rule
 
-- **Tailwind 유틸**: 매핑된 12색만 (`bg-elev` · `text-dim` · `border-line` …). 그 외 토큰은 class 안 `var()` 또는 inline style.
-- **CDN 런타임 class-scan 유지** (`index.html` → "Tailwind CDN (JIT) — viewer R6 path" 주석): PostCSS 빌드로 바꾸면 런타임 유틸이 조용히 빠진다.
-- **Shadow 는 `--shadow-*` 만**:
-  - 떠 있는 면 (Recharts tooltip `tooltipStyle` · `.doc-stage-menu` · `.doc-toast`) = `--overlay-surface` + 1px `--line` + `--shadow-overlay`.
-  - 하드코딩 그림자 finder (comma · space 문법 둘 다, 토큰 경유 `rgb(var(--…))` ring 제외): `grep -rnE "(boxShadow|box-shadow)[^;]*rgba?\([0-9]" public/src public/styles` → 허용 hit 은 `tweaks-panel.jsx` ×5 (§3.5) 뿐.
+- **Tailwind utilities**: the 12 mapped colours only (`bg-elev` · `text-dim` · `border-line` …). Every other token goes through `var()` inside a class or an inline style.
+- **Static build + run-time for document bodies only**: screen utilities enter the static CSS through a scan of `public/src` — after adding a class, run `npm run build:css` (`test/tailwind.static-css.unit.test.ts` goes red when it is stale). A class assembled only from a variable (`text-${tone}`) is invisible to the scan, so it goes in the `tailwind.config.cjs` safelist. The classes of a stored HTML document body exist in no source, so the viewer loads the vendored run-time for that document only (`tailwind-runtime-loader.js`).
+- **Shadows are `--shadow-*` only**:
+  - A floating surface (Recharts tooltip `tooltipStyle` · `.doc-stage-menu` · `.doc-toast`) = `--overlay-surface` + 1px `--line` + `--shadow-overlay`.
+  - Hardcoded-shadow finder (both the comma and the space syntax, excluding token-routed `rgb(var(--…))` rings): `grep -rnE "(boxShadow|box-shadow)[^;]*rgba?\([0-9]" public/src public/styles` → the only allowed hits are `tweaks-panel.jsx` ×5 (§3.5).
 
 ### 3.5 tweaks-panel glass — dev-only carve-out
 
-- `tweaks-panel.jsx` → `__TWEAKS_STYLE` 의 `.twk-panel` = 개발용 floating 패널, glass 가 있는 유일한 상시 chrome.
-  - `backdrop-filter: blur(24px) saturate(160%)` — 12px cap 초과, `saturate` 는 예산 어휘 밖.
-  - 하드코딩 색 (`rgba(250,249,247,.78)` · `#29261b` · `rgba(255,255,255,.6)`) — `--glass-*` 토큰 비구동.
-  - `@media (prefers-reduced-transparency: reduce)` → blur 해제 + 불투명 `rgba(250,249,247,1)`.
-  - 텍스트 `--fs-control` / `--fs-meta` (13px floor 준수) · z-index 2147483646 (§6.5 스택 밖).
-- **분류**: 사용자 대면 화면이 아니므로 12px cap · ≤ 2 예산에서 제외. reduced-transparency fallback 의무는 dev 도구에도 적용 (충족).
+- `.twk-panel` in `tweaks-panel.jsx` → `__TWEAKS_STYLE` = the floating development panel, the only persistent chrome with glass.
+  - `backdrop-filter: blur(24px) saturate(160%)` — over the 12px cap; `saturate` is outside the budget's vocabulary.
+  - Hardcoded colours (`rgba(250,249,247,.78)` · `#29261b` · `rgba(255,255,255,.6)`) — not driven by `--glass-*` tokens.
+  - `@media (prefers-reduced-transparency: reduce)` → blur removed + opaque `rgba(250,249,247,1)`.
+  - Text `--fs-control` / `--fs-meta` (meets the 13px floor) · z-index 2147483646 (outside the §6.5 stack).
+- **Classification**: not a user-facing screen, so it is excluded from the 12px cap and the ≤ 2 budget. The reduced-transparency fallback duty also applies to dev tools (met).
 
 ---
 
-## 4. 컬러 (Color — Semantic · Severity vs Categorical)
+## 4. Color — Semantic · Severity vs Categorical
 
-- 베이스 = **warm-stone** 중립 (≈ Tailwind stone). 새 hue 를 발명하지 않는다. triplet 값은 §3.1.
+- Base = **warm-stone** neutral (≈ Tailwind stone). Never invent a new hue. Triplet values: §3.1.
 
-### 4.1 Semantic 토큰 (name · role)
+### 4.1 Semantic tokens (name · role)
 
 | Token | Role |
 |-------|------|
-| `--surface` | 페이지 바탕 (가장 어두움) |
-| `--elev` | 카드 · 패널 · 사이드바 면 (raised) |
+| `--surface` | page ground (the darkest) |
+| `--elev` | card · panel · sidebar surface (raised) |
 | `--elev-2` | raised-2 fill |
-| `--overlay-surface` | drawer · dialog · popover 불투명 면 |
-| `--sunken` | 함몰 홈 · `th` · 배지 shell |
-| `--line` | 1px 경계선 · ring |
-| `--ink` | 본문 텍스트 (순백 아님) |
-| `--dim` | 읽는 캡션 · 2차 텍스트 · card meta |
-| `--faint` | timestamp · ID · 차트 tick 같은 진짜 메타데이터만 (`base.css` → `.card-sub` 주석) |
-| `--accent` | 인터랙션 (fallback 값 — §4.4) |
-| `--focus-ring` | focus outline — 고정색, accent 와 분리 |
+| `--overlay-surface` | opaque surface of the drawer · dialog · popover |
+| `--sunken` | sunken well · `th` · badge shell |
+| `--line` | 1px border line · ring |
+| `--ink` | body text (not pure white) |
+| `--dim` | captions that are read · secondary text · card meta |
+| `--faint` | true metadata only, such as a timestamp · ID · chart tick (`base.css` → `.card-sub` comment) |
+| `--accent` | interaction (fallback value — §4.4) |
+| `--focus-ring` | focus outline — fixed colour, separate from accent |
 | `--selected-fill` / `--selected-ink` | checkbox checked / mixed fill only (`.ctl-checkbox`); toggles mark selection by thumb or edge (§7.6) |
-| `--pip-empty` | 빈 stage pip — 불투명 면(surface · elev · sunken · elev-2)에서 ≥ 3:1 |
+| `--pip-empty` | empty stage pip — ≥ 3:1 on the opaque surfaces (surface · elev · sunken · elev-2) |
 | `--data` | chart data colour — every series mark that carries a quantity, not a severity (§4.3); ≥ 3:1 on elev · surface · sunken |
 | `--heat-1` … `--heat-4` | hour-grid density ramp — ink at four steps; step 1 ≥ 3:1 on `--elev`, each step ≥ 1.4:1 over the one below |
 | `--tint-row-1` / `-2` / `-3` | ledger row states on `--elev` — opened · checked · both; every row mark on them keeps its floor (table below) |
 | `--control-edge` | alias of `--pip-empty` — the resting edge of the secondary `.btn`, of the selected `.seg` thumb and of the form-field family (`.field`, `.field-select`, the `.field-affix` wrapper; never a bar search, §12.3), ≥ 3:1 on every opaque surface (WCAG 1.4.11) and one step under the `--faint` hover edge |
 
-- **계산된 명암비** (WCAG 2.2 상대휘도):
+- **Computed contrast ratios** (WCAG 2.2 relative luminance):
 
 | fg | elev / surface / sunken / elev-2 |
 |----|----------------------------------|
@@ -266,12 +266,12 @@
 | `--control-edge` → `--pip-empty` (≥3:1 UI, resting toggle and field edge) | 3.65 / 4.12 / 3.82 / 3.37 |
 | `--data` (≥3:1 UI) | 6.29 / 7.11 / 6.59 / 5.81 |
 | `--selected-ink` on `--selected-fill` | 13.26 |
-| `--crit` (텍스트 ≥4.5 — 단어를 싣는 유일한 tone) | 6.32 / 7.14 / 6.62 / 5.84 |
+| `--crit` (text ≥4.5 — the only tone that carries a word) | 6.32 / 7.14 / 6.62 / 5.84 |
 | `--warn` (glyph ≥3:1) | 10.48 / 11.83 / 10.97 / 9.67 |
 | `--ok` (glyph ≥3:1) | 9.10 / 10.28 / 9.52 / 8.40 |
 | `--info` (glyph ≥3:1) | 9.68 / 10.93 / 10.13 / 8.94 |
 
-- 모든 텍스트 쌍 ≥ 4.5 (AA), 모든 UI 쌍 ≥ 3.0 — 불투명 토큰 면 기준.
+- Every text pair ≥ 4.5 (AA), every UI pair ≥ 3.0 — measured on the opaque token surfaces.
 - **Heat ramp** (composited on `--elev`, ≥ 3:1 UI at step 1, ≥ 1.4:1 per step):
 
 | Pair | Ratio |
@@ -289,290 +289,293 @@
 | `--tint-row-3` | 14.05 | 9.85 | 5.28 | 5.31 | 8.79 | 3.06 |
 
   - Ceiling: `--tint-row-3` stays at or under 0.066 — the empty pip reaches 3.0 at 0.072. `--tint-select` (0.08) is no row state: the empty pip on it is 2.93.
-- 회귀 테스트: `test/tokens.contrast.unit.test.ts` — `:root` 블록 하나를 파싱, `--crit` ≥ 4.5 와 모든 tone ≥ 3.0 (elev · surface · sunken · elev-2) 고정. `--control-edge` 는 alias 를 target 으로 풀어 elev · surface · sunken · elev-2 위 ≥ 3.0, `--faint` hover edge 가 그보다 한 step 위임을 고정. 렌더된 값은 `test/ui.control-state.e2e.test.ts` 가 고정 — toggle 은 card 위, field family 는 elev · surface · sunken 위 ≥ 3.0. `test/tokens.contrast.unit.test.ts` also pins `--data` on elev · surface · sunken, the heat ramp's step-1 and per-step floors, and every row-state ladder pair above.
+- Regression test: `test/tokens.contrast.unit.test.ts` — parses the one `:root` block and pins `--crit` ≥ 4.5 and every tone ≥ 3.0 (elev · surface · sunken · elev-2). For `--control-edge` it resolves the alias to its target and pins ≥ 3.0 on elev · surface · sunken · elev-2, and that the `--faint` hover edge is one step above it. The rendered values are pinned by `test/ui.control-state.e2e.test.ts` — a toggle on the card, the field family on elev · surface · sunken, ≥ 3.0. `test/tokens.contrast.unit.test.ts` also pins `--data` on elev · surface · sunken, the heat ramp's step-1 and per-step floors, and every row-state ladder pair above.
 
-### 4.2 Severity (crit / warn / info / ok) — 색만 쓰지 말 것
+### 4.2 Severity (crit / warn / info / ok) — never colour alone
 
-| Token | 의미 | `TONE_GLYPH` |
+| Token | Meaning | `TONE_GLYPH` |
 |-------|------|--------------|
-| `--crit` | 실패 · 위험 | ✕ |
-| `--warn` | 경고 · 주의 | ⚠ |
-| `--ok` | 정상 · 성공 | ✓ |
-| `--info` | 정보 · blocked(중립) | ℹ |
-| neutral | 톤 없음 | ℹ |
+| `--crit` | failure · danger | ✕ |
+| `--warn` | warning · caution | ⚠ |
+| `--ok` | normal · success | ✓ |
+| `--info` | information · blocked (neutral) | ℹ |
+| neutral | no tone | ℹ |
 
-- **인코딩 = glyph + 색 + 단어, neutral shell 위.**
-  - tone 은 선행 glyph(또는 `Icon`, `TONE_ICON` check/warn/x/info)에만 `text-<tone>`. 라벨은 `--dim`/`--ink`.
-  - shell(배지 배경 · 카드 fill · 행 배경) · 좌측 stripe · tone border 에 칠하지 않는다 — 아래 허용 예외만 예외.
-  - `StatusDot`: glyph + sr-only 단어(`STATUS_DOT_WORD` OK/Warning/Critical/Info) · 미지 status 는 `–` + "Unknown" (`--faint`).
-- **허용 예외** — tone border/stroke 가 glyph 또는 단어와 짝을 이룰 때만:
-  - **폼 오류** (`.field.is-error` · `.field-affix.is-error`, §7.13): full-opacity `--crit` border (hover · focus 중에도 유지) + 메시지 `fs-meta text-crit` `role="alert"` = 단어.
-    - 메시지 crit 은 모든 불투명 면에서 ≥ 4.5: 최저 5.84 (`--elev-2`; `--sunken` 6.62 — hover 된 `.tbl` 행 포함 · `--elev` 6.32 · `--surface` 7.14).
-  - **System map 상태 링** (`architecture.jsx` → `LIVE_RING_CLASS` / `ZONE_RING_CLASS`, §7.14): warn · crit 노드와 zone.
-    - 링 = 노드 도형 밖의 별도 `rect.arch-ring-state`, 2.5px full-opacity tone stroke. 노드 자체 border 는 범주 border(map border key) → shell 에 tone 없음.
-    - 짝: 모서리 badge (`rect.arch-ring-glyph-pill` `--surface` fill · 1.5px tone stroke + `text.arch-ring-glyph` mark `!` warn · `!!` crit, label 크기 700) + 노드 accessible name 의 health word (`HEALTH_WORD_AR`).
-    - ok 는 링 없음 · unverified = `--faint` dashed 링 · focus = 그 바깥 `rect.arch-ring-focus` `--focus-ring`.
-    - 명암비 (`--surface` · `--elev` 위): warn ≥ 10.48 · crit ≥ 6.32 (UI 3:1).
-  - **System map 범례 swatch** (`base.css` → `.arch-legend-swatch-warn` / `-crit` / `-count`, the map-legend mark) = 링의 key: 2px tone border + mark (`!` · `!!` · `!!×N`) + `--dim` 라벨 ("Needs attention" · "Critical" · "N parts in this box need attention"). page `--surface` 위 → warn 11.83 · crit 7.14.
+- **Encoding = glyph + colour + word, on a neutral shell.**
+  - Tone is `text-<tone>` on the leading glyph only (or on an `Icon`, `TONE_ICON` check/warn/x/info). The label is `--dim`/`--ink`.
+  - Never paint it on a shell (badge background · card fill · row background), a left stripe or a tone border — the allowed exceptions below are the only exceptions.
+  - `StatusDot`: glyph + sr-only word (`STATUS_DOT_WORD` OK/Warning/Critical/Info) · an unknown status is `–` + "Unknown" (`--faint`).
+- **Allowed exceptions** — only where a tone border/stroke is paired with a glyph or a word:
+  - **Form error** (`.field.is-error` · `.field-affix.is-error`, §7.13): a full-opacity `--crit` border (kept during hover and focus) + the message `fs-meta text-crit` `role="alert"` = the word.
+    - The message's crit is ≥ 4.5 on every opaque surface: lowest 5.84 (`--elev-2`; `--sunken` 6.62 — a hovered `.tbl` row included · `--elev` 6.32 · `--surface` 7.14).
+  - **System map state ring** (`architecture.jsx` → `LIVE_RING_CLASS` / `ZONE_RING_CLASS`, §7.14): warn and crit nodes and zones.
+    - The ring = a separate `rect.arch-ring-state` outside the node shape, a 2.5px full-opacity tone stroke. The node's own border is the category border (the map border key) → no tone on the shell.
+    - Its pair: a corner badge (`rect.arch-ring-glyph-pill` `--surface` fill · 1.5px tone stroke + `text.arch-ring-glyph` mark `!` warn · `!!` crit, label size, 700) + the health word in the node's accessible name (`HEALTH_WORD_AR`).
+    - ok has no ring · unverified = a `--faint` dashed ring · focus = `rect.arch-ring-focus` `--focus-ring` outside it.
+    - Contrast (on `--surface` · `--elev`): warn ≥ 10.48 · crit ≥ 6.32 (UI 3:1).
+  - **System map legend swatch** (`base.css` → `.arch-legend-swatch-warn` / `-crit` / `-count`, the map-legend mark) = the key to the ring: 2px tone border + mark (`!` · `!!` · `!!×N`) + a `--dim` label ("Needs attention" · "Critical" · "N parts in this box need attention"). On the page `--surface` → warn 11.83 · crit 7.14.
   - **Amber badge** (`.pill--warn`, §7.3): `--tint-warn` shell + `⚠` + word, both in ink — the tint alone is 1.43 on `--elev`, so the glyph shape and the word carry it; ink on it ≥ 9.33.
-- **범위 밖 — destructive action** (severity 아닌 action role, 단어 = 버튼 라벨): `.btn.danger` · red-outline 버튼 (`DELETE_OUTLINE_STYLE` · `DiscardConfirmMC`) — §7.4.
+- **Out of scope — destructive action** (an action role, not a severity; the word = the button label): `.btn.danger` · the red-outline buttons (`DELETE_OUTLINE_STYLE` · `DiscardConfirmMC`) — §7.4.
 - **Badge 3 role** (`ui.jsx` → `Badge`):
-  - `status` — 반응이 필요한 lifecycle/health. 선행 glyph 가 tone, 라벨 `--dim`. `glyph` false 면 tone 없음 (라벨도 neutral).
-  - `metadata` — 서술 속성 (agent-only · md · model id): neutral · glyph 없음 · 소문자.
-  - `count` — 순수 수량: neutral · glyph 없음 · sans tabular (§12.2, look → §12.3 Count); a count in prose or a row retires to a plain sans tnum number (§12.3).
-  - 변형: `absent`(무테 · 무배경 · `--faint`) · `interactive`(`<button>`).
-- **alert-card glyph** (`base.css` → `.alert-card-glyph`): bare tone glyph on the card surface — no well, fill or radius (§12.3 Icons). 명암비 (raised `--elev` / inset `--sunken`): warn 10.48 / 10.97 · ok 9.10 / 9.52 · info 9.68 / 10.13 · crit 6.32 / 6.62.
-- **severity 요소는 glass/blur 위에 두지 않는다** — desaturation 이 응급 신호를 약화 (§6.3).
-- **finder** (merged tree 기준): hit 마다 읽고 아래 분류에 넣는다. 분류 밖 hit = 새 위반.
+  - `status` — a lifecycle/health state that needs a response. The leading glyph carries the tone, the label is `--dim`. With `glyph` false there is no tone (the label is neutral too).
+  - `metadata` — a descriptive attribute (agent-only · md · model id): neutral · no glyph · lowercase.
+  - `count` — a pure quantity: neutral · no glyph · sans tabular (§12.2, look → §12.3 Count); a count in prose or a row retires to a plain sans tnum number (§12.3).
+  - Variants: `absent` (no border · no background · `--faint`) · `interactive` (`<button>`).
+- **alert-card glyph** (`base.css` → `.alert-card-glyph`): bare tone glyph on the card surface — no well, fill or radius (§12.3 Icons). Contrast (raised `--elev` / inset `--sunken`): warn 10.48 / 10.97 · ok 9.10 / 9.52 · info 9.68 / 10.13 · crit 6.32 / 6.62.
+- **A severity element never sits on glass/blur** — desaturation weakens the emergency signal (§6.3).
+- **finder** (run on the merged tree): read every hit and put it in a class below. A hit outside the classes = a new violation.
   - finder 1 (alpha tint · inset stripe): `grep -rnE "var\((--(crit|warn|ok|info)|(--)?[$]\{[^}]+\})\) */ *0?\.[0-9]+|(bg|border)-(crit|warn|ok|info)/|inset [0-9]+px 0 0 rgb\(var\(--(crit|warn|ok|info)\)\)" public/src public/styles`.
-    - 보간 tone 은 두 형태 모두 잡는다: `var(--${…})` · 변수가 `--` 를 담은 `var(${…})`.
-    - 허용 hit: over-threshold chart mark (`cost.jsx` session outlier `Cell` + its legend swatch · log-integrity `critBar` · `agents.jsx` → `LegendSwatch`, the fail-share legend) · the amber badge tint (`tokens.css` → `--tint-warn`, 위 Amber badge).
-    - 허용 hit: categorical fill (`cost.jsx` token-type chart fill · category share bar — `--cat-*` only, §4.3).
-    - 허용 hit: the bar atoms themselves (`ui.jsx` → `Bar` fill · `BulletBar` fill and zone bands) — the tone arrives from the caller through `BAR_TONE_VAR`, so each caller's tone is read at its call site under §4.3 (a severity tone only over a stated threshold).
+    - It catches an interpolated tone in both forms: `var(--${…})` · `var(${…})` where the variable holds the `--`.
+    - Allowed hit: over-threshold chart mark (`cost.jsx` session outlier `Cell` + its legend swatch · log-integrity `critBar` · `agents.jsx` → `LegendSwatch`, the fail-share legend) · the amber badge tint (`tokens.css` → `--tint-warn`, Amber badge above).
+    - Allowed hit: categorical fill (`cost.jsx` token-type chart fill · category share bar — `--cat-*` only, §4.3).
+    - Allowed hit: the bar atoms themselves (`ui.jsx` → `Bar` fill · `BulletBar` fill and zone bands) — the tone arrives from the caller through `BAR_TONE_VAR`, so each caller's tone is read at its call site under §4.3 (a severity tone only over a stated threshold).
   - finder 1b (full-opacity tone border · stroke · box-shadow): `grep -rnE "(border(-[a-z]+)?|stroke|outline|box-shadow) *: *[^;\"]*rgb\(var\(--(crit|warn|ok|info)\)\)|(border[A-Za-z]*|stroke|boxShadow) *: *[\"'][^\"']*rgb\(var\(--(crit|warn|ok|info)\)\)|stroke=\"rgb\(var\(--(crit|warn|ok|info)\)\)\"" public/src public/styles`.
-    - 허용 hit: 위 허용 예외 (폼 오류 · System map 링 · 범례) · destructive action (`.btn.danger` · `DELETE_OUTLINE_STYLE` · `DiscardConfirmMC`). No chart stroke.
-  - finder 2 (tone 을 칠한 라벨 · 수치): `grep -rnE "text-(crit|warn|ok|info)\b" public/src` + 보간 class `grep -rnE 'text-\$\{' public/src`.
-    - 준수 hit: class 가 glyph · `Icon` · `SymI` 에 붙거나, 그 class 를 담는 tone 표 · 헬퍼 반환값 (`clauded-docs.jsx` → `TONE_TEXT_CLASS_CD`) · 정렬 class (`` `text-${align}` ``) · 차트 막대 `currentColor`.
-    - 단어를 감싸는 허용 hit 은 폼 오류 메시지뿐 (`model-config.jsx` field 메시지 · save-banner 요약 · `agents.jsx` 이름 불일치 메시지).
+    - Allowed hit: the allowed exceptions above (form error · System map ring · legend) · destructive action (`.btn.danger` · `DELETE_OUTLINE_STYLE` · `DiscardConfirmMC`). No chart stroke.
+  - finder 2 (a label or a number painted with a tone): `grep -rnE "text-(crit|warn|ok|info)\b" public/src` + interpolated classes `grep -rnE 'text-\$\{' public/src`.
+    - Compliant hit: the class sits on a glyph, an `Icon` or `SymI`, or it is a tone table or a helper return value that holds the class (`clauded-docs.jsx` → `TONE_TEXT_CLASS_CD`) · an alignment class (`` `text-${align}` ``) · a chart bar's `currentColor`.
+    - The only allowed hits that wrap a word are form error messages (`model-config.jsx` field message · save-banner summary · `agents.jsx` name-mismatch message).
   - finder 3 (full-opacity tone **fill** — `background` · SVG `fill` · `bg-<tone>`): `grep -rnE "(background(-color)?|fill) *: *[^;\"]*rgb\(var\(--(crit|warn|ok|info|alert-tone)\)\)|(background|backgroundColor|fill) *[:=] *[\"'{][^\"'}]*rgb\(var\(--(crit|warn|ok|info)\)\)|bg-(crit|warn|ok|info)\b[^/]" public/src public/styles`.
-    - 허용 hit — full-opacity tone fill 의 전체 목록:
-      - `wiki.jsx` status mix 막대: a share of run states, each segment keyed by its state's glyph + word — not a quantity series.
-      - destructive action `.btn.danger` (§7.4) · System map 링 badge glyph (`text.arch-ring-glyph` fill = glyph 의 tone).
+    - Allowed hits — the complete list of full-opacity tone fills:
+      - `wiki.jsx` status mix bar: a share of run states, each segment keyed by its state's glyph + word — not a quantity series.
+      - destructive action `.btn.danger` (§7.4) · the System map ring badge glyph (`text.arch-ring-glyph` fill = the glyph's tone).
 
-### 4.3 Categorical — 차트 · 식별 전용
+### 4.3 Categorical — charts · identification only
 
-- `--cat-1..4` (값 §3.1) = 분류 시각화 (chart fill · swatch) 전용, 위험도용 아님.
-- `--data` (값 §3.1) = the chart data colour: one neutral token for every series mark that carries a quantity, not a severity or a category. ≥ 3:1 on elev · surface · sunken (§4.1). A severity colour is never a series colour.
+- `--cat-1..4` (values §3.1) = for category visualization only (chart fill · swatch), not for severity.
+- `--data` (value §3.1) = the chart data colour: one neutral token for every series mark that carries a quantity, not a severity or a category. ≥ 3:1 on elev · surface · sunken (§4.1). A severity colour is never a series colour.
   - closed day = filled bar · today's partial day = 1px dashed `--data` outline (or dashed line segment), no fill · zero day = no mark over one 1px `--line` baseline.
   - second series over bars = straight `--ink` 1.5px polyline (no smoothing, no dots) over a 3.5px `--elev` under-stroke → its neighbour is the card ground (16.74), never a `--data` bar (2.66).
   - reference line (threshold · normal) = 1px dashed `--faint` · hovered mark + readout = `--ink` · `--accent` paints no chart mark.
   - severity colour only on a mark itself over a stated threshold, keyed by glyph + word in the legend (`cost.jsx` session outlier band · log-integrity day over threshold · `agents.jsx` success-rate matrix sparkline of a pair over the fail-share step).
   - a share-of-states stack keeps each state's tone, every segment keyed by its glyph + word — a split of one total by state, not a quantity series (`wiki.jsx` status mix · `outcomes.jsx` attribution mix · grader breakdown).
   - a bar atom asks for the data colour by `tone="data"` (`ui.jsx` → `BAR_TONE_VAR`), never `neutral` (= `--faint`, a text role).
-- `--cat-1..4` on `--elev` 6.43 · 9.39 · 6.88 · 6.60 → **fill/swatch 한정, text 색 금지** — 명암이 아니라 역할 (분류 시각화 전용, 위) 이 막는다.
-- **agent 식별은 `AgentName` 텍스트로만** (§3.3) — 이니셜 아바타 없음. 모든 이름이 `glass-atrium-` 으로 시작해 이니셜이 전부 G (`agents.screen-render.client.test.ts`).
+- `--cat-1..4` on `--elev` 6.43 · 9.39 · 6.88 · 6.60 → **fill/swatch only, never a text colour** — what forbids it is the role (category visualization only, above), not the contrast.
+- **An agent is identified by the `AgentName` text only** (§3.3) — no initial avatars. Every name starts with `glass-atrium-`, so every initial is G (`agents.screen-render.client.test.ts`).
 
 ### 4.4 Accent
 
-- `--accent` 는 인터랙션 전용 (focus 된 field border · 선택 hint). 화면당 ≤ 2 (CTA/인터랙션 한정, 장식 금지). categorical 팔레트에 새 색 추가 금지.
-- **런타임 값은 Tweaks**: `App` effect 가 `<html>` 에 `--accent` 를 `tweaks.accent` 로 inline 기록 (기본 `#3b82f6` = 59 130 246) → `tokens.css` 값은 fallback.
+- `--accent` is for interaction only (a focused field's border · a selection hint). ≤ 2 per screen (CTA/interaction only, never decoration). Never add a new colour to the categorical palette.
+- **The run-time value comes from Tweaks**: an `App` effect writes `--accent` inline on `<html>` from `tweaks.accent` (default `#3b82f6` = 59 130 246) → the `tokens.css` value is the fallback.
 - Selected and current marks (tab, current page, selected row, checks) never take accent — strong ink (§12.4).
-- accent 가 사용자 선택이므로 focus 는 `--focus-ring` (고정 값, 모든 면에서 ≥ 3:1).
-- 본문 링크 (`outcomes.jsx` → `.outcome-md a`) = `--ink` 텍스트 + `currentColor` underline — accent 는 링크 텍스트를 칠하지 않는다 (사용자 선택이라 명암 무한정). 링크 신호는 underline (색 단독 아님), ink 는 모든 면에서 ≥ 15.46 (§4.1).
+- Because accent is the user's choice, focus uses `--focus-ring` (a fixed value, ≥ 3:1 on every surface).
+- Body links (`outcomes.jsx` → `.outcome-md a`) = `--ink` text + a `currentColor` underline — accent never paints link text (it is the user's choice, so its contrast is unbounded). The link signal is the underline (not colour alone), and ink is ≥ 15.46 on every surface (§4.1).
 
 ---
 
-## 5. 타이포그래피 (Typography)
+## 5. Typography
 
 ### 5.1 Family · OpenType
 
-| 역할 | Family | 비고 |
+| Role | Family | Notes |
 |------|--------|------|
-| UI 본문 · 제목 | `'Pretendard Variable'` → Pretendard → system-ui | `body` 전역 |
+| UI body · titles | `'Pretendard Variable'` → Pretendard → system-ui | global on `body` |
 | machine strings (§12.2) | `'JetBrains Mono'` → ui-monospace | `ui.jsx` → `MachineString` (`.machine`) only |
 
-- `body`: `font-feature-settings: 'tnum' 1, 'cv11' 1`. 금융/데이터 수치(stat value · 비용 · token 수 · latency)는 tnum 필수 — sans (`body` tnum) 로 충족; a number is never mono (§12.2).
-- Inter / Roboto / Arial / Fraunces 를 1차로 두지 않는다.
+- `body`: `font-feature-settings: 'tnum' 1, 'cv11' 1`. Financial/data numbers (stat value · cost · token count · latency) require tnum — met by sans (`body` tnum); a number is never mono (§12.2).
+- Inter / Roboto / Arial / Fraunces is never the primary family.
 
 ### 5.2 Type scale (13px floor)
 
-- `tokens.css` 의 `--fs-*` 가 **유일한 스케일 소스**. `TypeScaleStyle`(`ui.jsx`)은 `.fs-*` class 만 싣는다.
+- The `--fs-*` tokens in `tokens.css` are **the only scale source**. `TypeScaleStyle` (`ui.jsx`) carries only the `.fs-*` classes.
 
-| Token | px | 역할 |
+| Token | px | Role |
 |-------|----|------|
 | `--fs-display` | 24 | page title (h1) |
 | `--fs-stat` | 20 | stat-row value · a card's lead number |
 | `--fs-title` | 16 | card title · drawer title |
-| `--fs-body` | 15 | 행 primary · prose · toast |
-| `--fs-control` | 14 | button · input · table cell · nav label |
+| `--fs-body` | 15 | row primary · prose · toast |
+| `--fs-control` | 14 | button · input (16 on a phone, §9.1) · table cell · nav label |
 | `--fs-meta` | 13 | **floor** — label · `th` · caption · badge · chart tick · card meta |
 
-- **floor**: 렌더되는 모든 text node ≥ 13px — default view 의 System map label · tweaks 패널 포함. `--fs-micro` 는 `--fs-meta` alias. px 리터럴 font-size 금지.
-- **named exception (deprecated)**: `.hero-stat` 30px (`TypeScaleStyle`, 소비처 `agents.jsx` 1곳) — no big-number tiles (§12.2); it leaves with its caller.
-- **line-height** (텍스트 class 는 리터럴, control · table 행은 `--lh-ctl` · `--lh-row` 토큰 — §3.2): `.fs-title` 1.4 · `.fs-body` 1.45 · `.fs-meta` 1.4 · `.card-sub` 1.5 · control `--lh-ctl` 18 · table cell and `.inline-target` `--lh-row` 20 · a list row's text `fs-body leading-row` / `fs-meta leading-row` → `--lh-row` 20 (`base.css` → `.leading-row`, doubled so it outranks the `.fs-*` line-height).
-- **weight (≤ 3 · signature 1)**: 400 regular · 500 medium (label · nav active · button · badge) · 600 semibold (card title · stat value §12.8 · page title). signature = 600 + sans tnum 수치. glass 표면 위 라벨은 한 step 무겁게 (600).
-- **수치**: value:unit — the unit sits beside its value one step down in faint ink (20 ↔ 13 · 15 ↔ 13, §12.2).
+- **floor**: every rendered text node ≥ 13px — the System map labels in the default view and the tweaks panel included. `--fs-micro` is an alias of `--fs-meta`. No px-literal font-size.
+- **named exception (deprecated)**: `.hero-stat` 30px (`TypeScaleStyle`, one consumer, `agents.jsx`) — no big-number tiles (§12.2); it leaves with its caller.
+- **line-height** (text classes take literals, control and table rows take the `--lh-ctl` · `--lh-row` tokens — §3.2): `.fs-title` 1.4 · `.fs-body` 1.45 · `.fs-meta` 1.4 · `.card-sub` 1.5 · control `--lh-ctl` 18 · table cell and `.inline-target` `--lh-row` 20 · a list row's text `fs-body leading-row` / `fs-meta leading-row` → `--lh-row` 20 (`base.css` → `.leading-row`, doubled so it outranks the `.fs-*` line-height).
+- **weight (≤ 3 · signature 1)**: 400 regular · 500 medium (label · nav active · button · badge) · 600 semibold (card title · stat value §12.8 · page title). signature = 600 + sans tnum numbers. A label on a glass surface goes one step heavier (600).
+- **Numbers**: value:unit — the unit sits beside its value one step down in faint ink (20 ↔ 13 · 15 ↔ 13, §12.2).
 - **page header** (`PageHeader`): h1 = `--fs-display` 600 · line-height `--ctl-min-h` 32, one line box with the back link, the status pill and the header controls · no sub-line or intro sentence after the h1; a meta line carries only new facts (count, id, time) — layout §12.3.
-- **chart tick**: `CHART_AXIS_TICK_STYLE` = `--fs-meta` · sans by inheritance + `tabular-nums` (§12.2) · `--faint`. 겹침 판정 문자 폭 `CHART_TICK_CHAR_PX` 8 (Pretendard tnum digit 0.614em × 13 ≈ 7.98) · tick 간 최소 간격 `CHART_TICK_MIN_GAP_PX` 8.
+- **chart tick**: `CHART_AXIS_TICK_STYLE` = `--fs-meta` · sans by inheritance + `tabular-nums` (§12.2) · `--faint`. Character width for the overlap test `CHART_TICK_CHAR_PX` 8 (Pretendard tnum digit 0.614em × 13 ≈ 7.98) · minimum gap between ticks `CHART_TICK_MIN_GAP_PX` 8.
 
-### 5.3 카피 규칙 (Copy Rules)
+### 5.3 Copy Rules
 
-- **문장보다 라벨** — "This shows… / counts every…" 금지, 숫자나 명사로 시작.
-- **길이 cap**:
+- **Labels over sentences** — no "This shows… / counts every…"; start with a number or a noun.
+- **Length caps**:
 
-| 텍스트 | cap | 테스트 |
+| Text | cap | Test |
 |--------|-----|--------|
-| card title | ≤ 24자 | `outcomes.screen-render` → `COPY_CAP.title` |
-| header meta | ≤ 32자 | `COPY_CAP.meta` · `ui.card-layout.e2e` → `CAPPED_META` |
-| stat label | 글자 cap 없음 — 줄바꿈, 자르지 않음 (§12.8) | `ui.display-atoms.e2e` → "a label that wraps keeps every value of its row on one line, the label shown whole" |
-| stat context | 1줄 — 기간 또는 delta (§12.8) | — |
-| footnote | ≤ 90자, 카드당 최대 1개 | `FOOTNOTE_CAP` (dashboard · improvement · wiki) |
+| card title | ≤ 24 characters | `outcomes.screen-render` → `COPY_CAP.title` |
+| header meta | ≤ 32 characters | `COPY_CAP.meta` · `ui.card-layout.e2e` → `CAPPED_META` |
+| stat label | no character cap — it wraps, never truncates (§12.8) | `ui.display-atoms.e2e` → "a label that wraps keeps every value of its row on one line, the label shown whole" |
+| stat context | one line — period or delta (§12.8) | — |
+| footnote | ≤ 90 characters, at most one per card | `FOOTNOTE_CAP` (dashboard · improvement · wiki) |
 
-- **cap 초과 설명** → card header 의 focusable ⓘ (`CardInfo`)가 여는 drawer 로. **hover-only `title` 로 정의를 숨기지 않는다.**
-  - drawer 제목 = `infoLabel`: 기본 "How this is counted" · 설정 용어집 "About settings" (`model-config.jsx` → `SETTINGS_INFO_LABEL_MC`). ⓘ 의 `aria-describedby` = 카드 제목.
-- **데이터는 고치지 않고 clamp**: 요약 · 문서 제목 = 1줄 ellipsis + `title` (Tailwind `truncate` 또는 `-webkit-line-clamp: 1`) · 사유 · 제안 = 2줄 (`-webkit-line-clamp: 2`), 전문은 행 drawer.
-- **header-meta slack**: 전체가 읽혀야 하는 header meta 는 텍스트를 1.1배 넓게 그려도 들어가야 한다 (`improvement.loop-output.e2e` → `TEXT_SCALE`, `test/lib/painted-text.ts`).
-  - 긴 형태는 caller 의 `<span title>` 에 — node meta 엔 `CardHead` 가 title 을 달지 않는다 (예: `improvement.jsx` → `getLoopBasisI` = `{ text, title }`).
+- **Search placeholder**: every search or filter text field (`BarSearch`) shows a placeholder that ends with an ellipsis `…` (one character, never three dots) — `Search…`, or the fields it reads: `Search summary, lesson, concerns…`. The atom's default is `Search…`; the accessible name stays on `aria-label`, never on the placeholder. An example value in a form field (`model id (lowercase)`) is not a search prompt and takes no ellipsis.
+- **An explanation over its cap** → goes in the drawer opened by the focusable ⓘ (`CardInfo`) in the card header. **Never hide a definition in a hover-only `title`.**
+  - Drawer title = `infoLabel`: default "How this is counted" · the settings glossary "About settings" (`model-config.jsx` → `SETTINGS_INFO_LABEL_MC`). The ⓘ's `aria-describedby` = the card title.
+  - A record drawer has no card header → its own terms go behind the same ⓘ in the drawer's head (`DetailSurface` `info`, §7.8).
+  - A fold card takes the same ⓘ in its header (`Disclosure` `info`, §7.12).
+- **Clamp data, never rewrite it**: a summary or a document title = one line with an ellipsis + `title` (Tailwind `truncate` or `-webkit-line-clamp: 1`) · a reason or a suggestion = two lines (`-webkit-line-clamp: 2`), the full text in the row drawer.
+- **header-meta slack**: header meta that must be read whole has to fit even when its text is drawn 1.1 times wider (`improvement.loop-output.e2e` → `TEXT_SCALE`, `test/lib/painted-text.ts`).
+  - The long form goes on the caller's `<span title>` — `CardHead` sets no title on node meta (e.g. `improvement.jsx` → `getLoopBasisI` = `{ text, title }`).
 
 ---
 
-## 6. 표면 · 깊이 · 유리 머티리얼 (Surface · Depth · Glass)
+## 6. Surface · Depth · Glass Material
 
-### 6.1 4-Level Elevation (정본)
+### 6.1 4-Level Elevation (canonical)
 
-| Level | 토큰 | 쓰임 | 값 |
+| Level | Token | Use | Value |
 |-------|------|------|-----|
-| **sunken** | `--sunken` | 홈 · `th` · 배지 shell · 미니바 트랙 | 24 fill |
-| **base** | `--surface` | 페이지 바탕 | 12 (가장 어두움) |
-| **raised** | `--elev` | 카드 · 사이드바 | 28 fill + 1px `--line`, **shadow · inset 없음** |
-| raised-2 (상태) | `--surface-raised-2` | 인터랙티브 타일 hover (`.i-tile-hover`) | 36 fill + `--shadow-raised-2` |
+| **sunken** | `--sunken` | well · `th` · badge shell · mini-bar track | 24 fill |
+| **base** | `--surface` | page ground | 12 (the darkest) |
+| **raised** | `--elev` | card · sidebar | 28 fill + 1px `--line`, **no shadow or inset** |
+| raised-2 (state) | `--surface-raised-2` | interactive tile hover (`.i-tile-hover`) | 36 fill + `--shadow-raised-2` |
 | **overlay** | `--surface-overlay` | drawer · dialog · popover | 28 fill + `--shadow-overlay` |
 
-- 5단계 이상 금지. overlay 는 그림자 필수.
+- Never five or more levels. An overlay requires a shadow.
 - raised = fill step + one hairline, `.card` included; shadows only on floating layers (popover · dialog · toast · scrolled table header, §12.9).
 
-### 6.2 떠오름 채널 — blur 가 아니라 border · luminance
+### 6.2 Lift channels — border and luminance, not blur
 
-- resting 카드 = one hairline 1px `--line`, no shadow or inset (`base.css` → `.card` 주석).
-- shadow 가 거의 안 보이므로 휘도 step 이 주채널 (raised 28 → raised-2 36), shadow 는 보조.
-- **상단 inset 하이라이트**: retired on `.card` — one hairline (§12.9).
+- A resting card = one hairline 1px `--line`, no shadow or inset (`base.css` → `.card` comment).
+- A shadow is barely visible, so the luminance step is the main channel (raised 28 → raised-2 36); the shadow is secondary.
+- **Top inset highlight**: retired on `.card` — one hairline (§12.9).
 
-### 6.3 backdrop-filter — 허용 / 금지
+### 6.3 backdrop-filter — allowed / forbidden
 
-- 단일 규칙: **product surfaces carry no blur** — the overlay scrim is solid; the dev-only tweaks panel is the one carve-out.
-- **허용**:
+- The single rule: **product surfaces carry no blur** — the overlay scrim is solid; the dev-only tweaks panel is the one carve-out.
+- **Allowed**:
   - overlay scrim: `.detail-overlay` = solid `rgb(0 0 0 / 0.42)`, no blur (§12.9).
-  - 떠 있는 chrome 1개 (dev-only `.twk-panel`, §3.5).
-  - 사이드바는 본문과 겹치지 않는 별도 grid 컬럼 → blur 불필요, 불투명.
-- **금지**:
-  - 테이블/리스트 row 개별 blur (`.tbl tbody tr` · `.alarm-row`): row 마다 컴포지팅 레이어 → 스크롤 frame drop.
-  - 카드 그리드 일괄 blur (`.card` ×N): GPU 예산 초과 + 카드끼리 뭉개짐.
-  - severity 요소(`.alert-card` · `Badge`/`.pill` · `.alarm-row`) 위 blur: desaturation.
-  - 폼 필드, 실시간 차트 · 로그 스트림 위 정적 glass.
+  - One floating chrome (dev-only `.twk-panel`, §3.5).
+  - The sidebar is a separate grid column that does not overlap the body → no blur needed, opaque.
+- **Forbidden**:
+  - Per-row blur on a table or list (`.tbl tbody tr` · `.alarm-row`): a compositing layer per row → frame drops on scroll.
+  - Blanket blur on the card grid (`.card` ×N): over the GPU budget + the cards smear into each other.
+  - Blur over a severity element (`.alert-card` · `Badge`/`.pill` · `.alarm-row`): desaturation.
+  - Static glass over form fields, real-time charts or log streams.
 
-**Anti-pattern 체크**: AP-1 모든 카드 blur · AP-2 scrim 없는 raw glass 위 텍스트 · AP-3 동적 콘텐츠 위 glass · AP-4 dark 휘도 보상 없는 glass · AP-5 `prefers-reduced-transparency` fallback 누락 · AP-6 severity 색 dilution · AP-7 blur 3겹 이상 · AP-8 border 없는 glass.
+**Anti-pattern check**: AP-1 blur on every card · AP-2 text on raw glass with no scrim · AP-3 glass over dynamic content · AP-4 glass with no dark luminance compensation · AP-5 missing `prefers-reduced-transparency` fallback · AP-6 severity colour dilution · AP-7 3 or more blur layers · AP-8 glass with no border.
 
-### 6.4 Glass 를 쓸 때의 필수 4종 세트
+### 6.4 The four requirements when glass is used
 
-1. **Scrim**: 텍스트가 얹히면 그 뒤에 `rgb(var(--elev) / 0.85)` 이상 면 — 4.5:1 확보.
-2. **Border**: `1px solid` `--line` — 경계가 blur 에만 의존하지 않게.
-3. **dark 보상**: fill 불투명도 ↑, 휘도 step 확보.
-4. **Fallback**: `@media (prefers-reduced-transparency)` 로 불투명 대체 (§9.3).
+1. **Scrim**: where text sits on it, a surface of `rgb(var(--elev) / 0.85)` or more behind the text — secures 4.5:1.
+2. **Border**: `1px solid` `--line` — so the edge does not depend on blur alone.
+3. **Dark compensation**: fill opacity ↑, secure the luminance step.
+4. **Fallback**: an opaque replacement through `@media (prefers-reduced-transparency)` (§9.3).
 
-### 6.5 기타 표면 · z stack
+### 6.5 Other surfaces · z stack
 
-- **`.sub-card`** (`AlertCard` `surface="inset"` 껍데기): `--radius-tile` 8 · padding `--card-pad` 16 · ring = `box-shadow 0 0 0 1px` `--line` (box model 무영향) — one hairline, no shadow or inset. 면 = `ui.jsx` → `ALERT_CARD_SHELLS.inset`.
-- **`.popover-panel`** (`Popover`, non-modal): 트리거 아래 우측 정렬 (`top: calc(100% + 4px)`) · min 240 · max min(360px, 100vw − 32px) · max-h 60vh · inset `--card-pad` · rows stacked on `--gap-list` · `--overlay-surface` + 1px `--line` + `--radius-card` + `--shadow-overlay`.
-  - z = overlay − 1 → 열린 `DetailSurface` 가 덮는다. 열려 있는 동안만 카드가 overflow 를 푼다 (`.card:has(.popover-panel)`).
-- **`.save-banner`**: sticky bottom dirty-state 바 — 불투명 `--elev` + 상단 1px `--line` + `--shadow-overlay` · z 10 · padding 12px 20px.
-- **`.doc-toast`**: 유일한 toast (소비처 clauded-docs · model-config · improvement `ToastI`), z 200 의 overlay 면.
-  - fixed 우하단 24px (model-config 는 위치만 inline 으로 우상단) · `--radius-tile` · `--fs-body` · max-w 480 · 불투명 `--overlay-surface` + 1px `--line` + `--shadow-overlay` · 텍스트 `--ink`.
-  - tone class (`.info` · `.ok` · `.warn` · `.crit`) 는 root 에서 `--toast-tone` 만 정하고, 그 색은 메시지 앞 `.doc-toast-glyph` (`TONE_GLYPH`, aria-hidden) 에만.
-  - 명암 (불투명 shell → 어떤 면 위에서도 같다): 텍스트 16.74 · glyph ≥ 6.32.
-- **문서 viewer chrome** (`clauded-docs.jsx` fullscreen viewer):
-  - viewer 는 고정 캔버스 (`.doc-fs-container` · 본문 `--doc-canvas` · meta aside `--doc-side` · 둘 사이 선 `--doc-line`); chrome 은 root 토큰을 그대로 쓴다.
-  - chrome = head · superseded 알림 · meta aside · 비-ready 상태 (idle · loading · read 실패 · 렌더 불가). 렌더된 문서 본문은 토큰 체계 밖 carve-out.
-  - 검증: `clauded-docs.load-more.e2e` — chrome 텍스트 ≥ 4.5.
-- **z stack** (`tokens.css` → `--z-overlay` 주석):
+- **`.sub-card`** (the shell of `AlertCard` `surface="inset"`): `--radius-tile` 8 · padding `--card-pad` 16 · ring = `box-shadow 0 0 0 1px` `--line` (no effect on the box model) — one hairline, no shadow or inset. Surface = `ui.jsx` → `ALERT_CARD_SHELLS.inset`.
+- **`.popover-panel`** (`Popover`, non-modal): right-aligned under the trigger (`top: calc(100% + 4px)`) · min 240 · max min(360px, 100vw − 32px) · max-h 60vh · inset `--card-pad` · rows stacked on `--gap-list` · `--overlay-surface` + 1px `--line` + `--radius-card` + `--shadow-overlay`.
+  - z = overlay − 1 → an open `DetailSurface` covers it. The card releases its overflow only while it is open (`.card:has(.popover-panel)`).
+- **`.save-banner`**: the sticky bottom dirty-state bar — opaque `--elev` + 1px `--line` on top + `--shadow-overlay` · z 10 · padding 12px 20px.
+- **`.doc-toast`**: the only toast (consumers clauded-docs · model-config · improvement `ToastI`), an overlay surface at z 200.
+  - fixed, 24px from the bottom right (model-config moves only the position, inline, to the top right) · `--radius-tile` · `--fs-body` · max-w 480 · opaque `--overlay-surface` + 1px `--line` + `--shadow-overlay` · text `--ink`.
+  - A tone class (`.info` · `.ok` · `.warn` · `.crit`) only sets `--toast-tone` on the root; that colour goes only on the `.doc-toast-glyph` before the message (`TONE_GLYPH`, aria-hidden).
+  - Contrast (opaque shell → the same over any surface): text 16.74 · glyph ≥ 6.32.
+- **Document viewer chrome** (`clauded-docs.jsx` fullscreen viewer):
+  - The viewer is a fixed canvas (`.doc-fs-container` · body `--doc-canvas` · meta aside `--doc-side` · the line between them `--doc-line`); the chrome uses the root tokens as they are.
+  - chrome = head · superseded notice · meta aside · the non-ready states (idle · loading · read failed · cannot render). The rendered document body is a carve-out outside the token system.
+  - Verified by: `clauded-docs.load-more.e2e` — chrome text ≥ 4.5.
+- **z stack** (`tokens.css` → `--z-overlay` comment):
 
-| z | 레이어 |
+| z | Layer |
 |---|--------|
 | 1 | sticky `th` (`STICKY_TH_STYLE`) |
 | 10 | `.save-banner` |
 | 99 (`--z-overlay` − 1) | `.popover-panel` |
 | 100 `--z-overlay` | `.detail-overlay` · `.skip-link` |
-| 150 `--z-confirm` | drawer/fullscreen 위 confirm (`.detail-overlay.detail-confirm`) |
+| 150 `--z-confirm` | a confirm over a drawer/fullscreen (`.detail-overlay.detail-confirm`) |
 | 200 `--z-toast` | `.doc-toast` |
-| 2147483646 | `.twk-panel` (dev-only, 스택 밖) |
+| 2147483646 | `.twk-panel` (dev-only, outside the stack) |
 
 ---
 
-## 7. 컴포넌트 가이드 (Component Guide)
+## 7. Component Guide
 
-- 기준은 `window.UI` atom (§3.3). class 를 직접 쓸 때도 아래 규칙을 따른다.
-- 컴포넌트 = 7 속성 (BG / Text / Padding / Radius / Shadow / Hover / Purpose). state layer (hover/focus/active alpha) 구체값은 dev-front State Layers SSoT, 본 문서는 표면 · 깊이 · 치수.
+- The baseline is the `window.UI` atoms (§3.3). The rules below also hold where a class is used directly.
+- A component = 7 properties (BG / Text / Padding / Radius / Shadow / Hover / Purpose). The concrete state-layer values (hover/focus/active alpha) belong to the dev-front State Layers SSoT; this document covers surface, depth and dimensions.
 
 ### 7.1 Card — `Card` · `CardHead` · `CardInfo` (`.card*`)
 
-- **anatomy** = flex column, head(고정) · body(남은 높이) · foot(하단 고정):
-  - `.card`: `--elev` fill · 1px `--line` · `--radius-card` 12 · `overflow: hidden` · shadow · inset 없음.
-  - `.card-head`: 한 줄 · min-height `--card-head-h` 48 · padding `4px` × `--card-pad` · gap 8×12 · 하단 1px `--line`. 컨트롤이 안 들어갈 때만 wrap.
-  - `.card-body`: padding `--card-pad` 16 · `flex: 1 1 auto` · `.flush` = padding 0. `max-height: 70vh` 내부 스크롤은 **혼자 놓인 무크기 또는 L 카드에만** — stretched row · S · M 카드는 스크롤 없이 자란다.
+- **anatomy** = flex column, head (fixed) · body (the remaining height) · foot (pinned to the bottom):
+  - `.card`: `--elev` fill · 1px `--line` · `--radius-card` 12 · `overflow: hidden` · no shadow or inset.
+  - `.card-head`: one line · min-height `--card-head-h` 48 · padding `4px` × `--card-pad` · gap 8×12 · 1px `--line` below. It wraps only when the controls do not fit.
+  - `.card-body`: padding `--card-pad` 16 · `flex: 1 1 auto` · `.flush` = padding 0. The `max-height: 70vh` inner scroll applies **only to a card standing alone that is unsized or L** — a stretched row and S and M cards grow without scrolling.
     - `.card--fill > .card-body`: the body hands its whole box to one child that sizes or pans itself (a diagram canvas) → `flex: 1` column · no `max-height` cap · no scroller of its own.
   - `.card-bar` (`Card` `bar`): between head and body · padding 8 × `--card-pad`. `.card--bar-flush > .card-bar` = padding 0 + 1px `--line` below → a bar whose content carries its own inset (a full-width strip).
-  - `.card-foot`: `margin-top: auto` · min-height `--row-h` 40 · `--fs-meta` `--dim` · 상단 1px `--line`. 내용 = `Show all N` · `Other` · footnote 1줄 중 하나.
-- **head 내용**:
+  - `.card-foot`: `margin-top: auto` · min-height `--row-h` 40 · `--fs-meta` `--dim` · 1px `--line` on top. Content = one of `Show all N` · `Other` · a one-line footnote.
+- **head content**:
   - title (`.card-title`, h2): `--fs-title` 600 · -0.005em · ellipsis.
     - `CardHead` `isCompact` → `.card-head--compact`: a viewer's thin header, the title one step down at `--fs-control`.
-  - meta (`.card-sub`): `--fs-meta` · `--dim` · Pretendard · 1줄 ellipsis · 문자열 meta 엔 `CardHead` 가 `title` 툴팁. `contain: inline-size` → 컨트롤 wrap 전에 meta 가 먼저 ellipsis · `.is-wrap` = 구조적/인터랙티브 meta 의 opt-out.
-  - ⓘ (`CardInfo`): `btn ghost sm icon` 32×32 · `aria-label` = `infoLabel` (기본 "How this is counted") · `aria-describedby` = 제목 id · `aria-haspopup="dialog"` → `DetailSurface` drawer.
-  - actions: 우측 정렬 (ⓘ → 컨트롤 순).
+  - meta (`.card-sub`): `--fs-meta` · `--dim` · Pretendard · one line with an ellipsis · on string meta `CardHead` sets a `title` tooltip. `contain: inline-size` → the meta takes its ellipsis before the controls wrap · `.is-wrap` = the opt-out for structural/interactive meta.
+  - ⓘ (`CardInfo`): `btn ghost sm icon` 32×32 · `aria-label` = `infoLabel` (default "How this is counted") · `aria-describedby` = the title id · `aria-haspopup="dialog"` → `DetailSurface` drawer.
+  - actions: right-aligned (ⓘ, then the controls).
 - **S/M/L slot** (`CARD_SLOTS`, `getSlotRows`):
 
-| Size | visible rows | chart plot | 쓰임 |
+| Size | visible rows | chart plot | Use |
 |------|--------------|-----------|------|
-| S | 5 | 160px | ≤ 5 항목 · 단일 stat + bar set |
-| M | 8 | 220px | 기본 목록 · 차트 |
-| L | 12 | 300px | 화면의 1차 ledger |
+| S | 5 | 160px | ≤ 5 items · a single stat + bar set |
+| M | 8 | 220px | default list · chart |
+| L | 12 | 300px | the screen's primary ledger |
 
-  - 한 행의 peer 는 같은 slot → 끝선 일치 (두 M 목록 = 8 × 40 + 40 foot).
-  - `getSlotRows` 가 row budget 으로 자르고 숨긴 개수를 돌려준다 → foot 의 `Show all N` / `Show top N` 이 제자리에서 토글.
+  - Peers in one row take the same slot → their end lines match (two M lists = 8 × 40 + 40 foot).
+  - `getSlotRows` cuts to the row budget and returns the hidden count → the foot's `Show all N` / `Show top N` toggles in place.
 
 ### 7.3 Badge — `Badge` (`.pill*`)
 
-- **neutral shell 하나** (모든 role · tone 공용): `--sunken` bg · `--dim` text · no border · min-height 24 · padding 0 8px · `--radius-inline` 4 · `--fs-meta` · 500 · Pretendard · nowrap.
-- tone 은 내부 glyph/Icon 에만 (§4.2), 라벨은 항상 `--dim`.
-  - glyph 명암 (`--sunken` shell 위): warn 10.97 · info 10.13 · ok 9.52 · crit 6.62.
-- 변형: `.pill--absent` (투명 · `--faint` · no border) · `.pill--meta` (소문자) · `.pill--count` (sans tabular, §12.2, look → §12.3 Count) · `.pill--ctl-h` (deprecated — a badge never height-matches a control, §12.3) · `.pill--interactive` (`<button>` · min-height `--ctl-min-h` · min-width 24 · a transparent 1px edge no state resizes).
+- **One neutral shell** (shared by every role and tone): `--sunken` bg · `--dim` text · no border · min-height 24 · padding 0 8px · `--radius-inline` 4 · `--fs-meta` · 500 · Pretendard · nowrap.
+- Tone goes only on the inner glyph/Icon (§4.2); the label is always `--dim`.
+  - Glyph contrast (on the `--sunken` shell): warn 10.97 · info 10.13 · ok 9.52 · crit 6.62.
+- Variants: `.pill--absent` (transparent · `--faint` · no border) · `.pill--meta` (lowercase) · `.pill--count` (sans tabular, §12.2, look → §12.3 Count) · `.pill--ctl-h` (deprecated — a badge never height-matches a control, §12.3) · `.pill--interactive` (`<button>` · min-height `--ctl-min-h` · min-width 24 · a transparent 1px edge no state resizes).
 - **fill** (`Badge fill`): `quiet` (default — the neutral shell above) · `solid` = `.pill--solid`, `--ink` shell + `--surface` text — waits for the owner · `tag` = `.pill--tag`, `--tint-fill` + ink — a fact worth a glance · `warn` = `.pill--warn`, `--tint-warn` + ink, led by an ink `⚠` the atom draws — did not arrive. Every fill is 13 / 600, line 1, 20 high, no border.
   - **Count shape** (`role="count"` with a fill; every nav count takes the tag fill (§7.7)): `.pill--num` — min-width 20, padding 0 6, radius 999, tnum, centred; above 99 it reads `99+` (`window.UI.getBadgeCount`).
   - Never two solid badges on one row; a badge always holds a word or a number. The accent never fills a badge — it is the owner's run-time choice, so text on it has no guaranteed contrast.
-- glass 위에 올리지 않는다 (AP-6).
+- Never placed on glass (AP-6).
 
 ### 7.4 Button — `.btn`
 
-- base: padding 6px 12px · min-height `--ctl-min-h` 32 · `--radius-control` 6 · `--fs-control` 14 · 500 · `--elev` fill · 1px `--control-edge` · transition 120ms (hover 표준). hover: `--sunken` + border `--faint`. glass 불필요.
-- Tiers (§12.3): primary `.primary` = `--ink` fill + `--surface` text, the one commit action per surface · secondary = base `.btn`, elev fill + 1px `--control-edge` (fill + border is an open decision) · quiet `.ghost` = 투명 · `--dim` → hover `--sunken` + `--ink`, every action inside a bar or header line.
-- Queue screen (`.queue-screen`, its image viewer's bar included; a drawer's own close excluded): a word button carries a 1px edge at rest — the quiet one `--control-edge` too. Hover / pressed walk the edge control edge → `--faint` → `--ink` and the primary's fill `--ink` → `--dim` → `--faint`. Disabled = no fill · `--line` edge · `--faint` label at full opacity. In progress (`aria-busy`) = the rest look at full opacity with the `…ing…` label. Other screens keep the system button.
-  - A familiar glyph that is not a commit is an icon button `.btn.ghost.icon`: the glyph alone, 16 in a 32 square, no edge in any state · `--dim` glyph at rest · hover `--tint-select` fill (the sunken fill is 1.05:1 on the card, no shape) + `--ink` glyph · held `--tint-fill`, one step stronger · disabled `--faint` glyph, no fill · an `aria-label` with the act, a `title` with the act and its key (`Back to the list (Esc)`) · the global focus ring. A commit, a re-send (`Try again` on a failed upload), `later`, `Show`, `Show more` and `Show earlier` keep their word; on a phone sheet's button row, `later` is the `clock` glyph, named and titled with its words.
+- base: padding 6px 12px · min-height `--ctl-min-h` 32 · `--radius-control` 6 · `--fs-control` 14 · 500 · `--elev` fill · 1px `--control-edge` · transition 120ms (the hover standard). hover: `--sunken` + border `--faint`. No glass needed.
+- Tiers (§12.3): primary `.primary` = `--ink` fill + `--surface` text, the one commit action per surface · secondary = base `.btn`, elev fill + 1px `--control-edge` (fill + border is an open decision) · quiet `.ghost` = transparent · `--dim` → hover `--sunken` + `--ink`, every action inside a bar or header line.
+- Queue screen (`.queue-screen`, its image viewer's bar included; a drawer's own close excluded): a word button carries a 1px edge at rest — the quiet one `--control-edge` too. Hover / pressed walk the edge control edge → `--faint` → `--ink` and the primary's fill `--ink` → `--dim` → `--faint`. Disabled = no fill · `--line` edge · `--faint` label at full opacity. In progress (`aria-busy`) = the rest look at full opacity with the `…ing…` label. Other screens keep the system word button.
+- Every screen: a familiar glyph that is not a commit is an icon button `.btn.ghost.icon`: the glyph alone, 16 in a 32 square, no edge in any state · `--dim` glyph at rest · hover `--tint-select` fill (the sunken fill is 1.05:1 on the card, no shape) + `--ink` glyph · held `--tint-fill`, one step stronger · disabled `--faint` glyph, no fill · an `aria-label` with the act, a `title` with the act and its key (`Back to the list (Esc)`) · the global focus ring · in progress (`aria-busy`, the page header's Refresh) = the turning glyph at the system's half strength, the word `Refreshing…` / `Loading…` under the square and in the tooltip (a phone shows no tooltip, reduced motion no turn), the name unchanged · on a phone (≤640) the square is a 44 target on every route · a drawer's own close keeps the system look. One glyph size: every icon button draws 16; 14 is the glyph that leads a word (`Reset` on the System map, `Delete document`). The square, not the glyph, sits on the line's column edge: a header's Refresh, a card head's ⓘ and a bar's last icon button end on the content column like any other control, so the glyph stands 8 inside it — the edge a hover fill, a focus ring and the 44 target are measured from. Previous / Next (a ledger's pages: `chevron-left` / `chevron-right`; a drawer's records and the Queue's items: `chevron-up` / `chevron-down`) a filter bar's Reset filters (`filter-x`) and a selection bar's Clear selection (`x`) are icon buttons, each named and titled with the words it used to show. A commit, a re-send (`Try again` on a failed upload), `later`, `Show`, `Show more` and `Show earlier` keep their word; on a phone sheet's button row, `later` is the `clock` glyph, named and titled with its words.
 - `.danger`: `--crit` fill + `--elev` knock-out text — 6.32.
-- **red-outline destructive** (§4.2 destructive action): `.btn` variant 아닌 screen-local inline style — crit 텍스트 + crit border, fill 없음.
-  - `agents.jsx` → `DELETE_OUTLINE_STYLE` "Delete": `.btn` 의 `--elev` 위 6.32 · hover `--sunken` 6.62.
-  - `model-config.jsx` → `DiscardConfirmMC` "Discard changes": `background: transparent` → `.detail-foot` `--sunken` 위, rest · hover 6.62.
+- **red-outline destructive** (§4.2 destructive action): not a `.btn` variant but a screen-local inline style — crit text + crit border, no fill.
+  - `agents.jsx` → `DELETE_OUTLINE_STYLE` "Delete": 6.32 on the `.btn`'s `--elev` · hover `--sunken` 6.62.
+  - `model-config.jsx` → `DiscardConfirmMC` "Discard changes": `background: transparent` → on the `.detail-foot`'s `--sunken`, rest and hover 6.62.
 - Learning suggestion pair (`improvement.jsx` → `ProposalActionsI`) = content-width `.btn sm` ×2 at the row end, `Reject` then `Approve`, words only, no tone.
-- `.sm`: padding 6px 8px (`--space-1_5` × `--space-2`) · `--fs-meta`. `.icon`: 32×32 정사각, padding 0.
+- `.sm`: padding 6px 8px (`--space-1_5` × `--space-2`) · `--fs-meta`. `.icon`: a 32×32 square, padding 0.
 - disabled: opacity 0.5 · `not-allowed`. pressed (`aria-pressed="true"`) keeps its resting fill: ink edge + ink text + a leading ✓ glyph, no `--selected-fill` inversion. Every toggle (`.btn[aria-pressed]`) holds the ✓ slot at rest, so pressing never widens it; the quiet toggle (`.btn.ghost`) pressed = ink text + ✓, no edge, no fill.
 
 ### 7.5 Table — `Table` · `TableHead` (`.tbl`)
 
-- `.tbl`: `--fs-control` · line-height `--lh-row` 20 · `td` height `--row-h` 40 · 하단 1px `--line` · `.num` sans tnum (§12.2) 우측 정렬 nowrap.
+- `.tbl`: `--fs-control` · line-height `--lh-row` 20 · `td` height `--row-h` 40 · 1px `--line` below · `.num` sans tnum (§12.2) right-aligned, nowrap.
   - cell padding: block `--tbl-pad-block` (8 less half the rule) · inline 12 interior, 16 at the edge columns · a cell holding a 32px control takes `--tbl-ctl-pad-block` (4 less half the rule).
   - `.tbl--own-face`: geometry-only routing — padding, row height and alignment from `.tbl`, body size · header face · row states from the table's own classes.
-- `th`: `--fs-meta` · sentence case · 500 · `--dim` on `--sunken` · `TableHead` 가 `scope="col"`.
-- sticky head (`isHeadSticky` → `STICKY_TH_STYLE`): 불투명 `--elev`, z 1 — 스크롤 시 본문을 가리지 않게.
-- row: cursor pointer · hover `--sunken` · 마지막 행 border 없음. **row blur 금지.**
-- **행 상태 fill** (clauded-docs ledger, stripe 없음): selector `.tbl tbody tr.doc-row` 로 공용 hover 를 이기고 hover 중에도 유지.
-  - viewer 행 (`.is-selected`): `--tint-row-1` + 제목 600 + `aria-current="true"`.
-    - viewer 를 닫아도 마지막으로 연 행에 남는다 — 다른 행을 열거나 목록을 다시 읽을 때까지.
-  - checked (`.is-multi-selected`): `--tint-row-2` · 비-색 cue = checkbox. viewer + checked = `--tint-row-3`.
-  - 삭제 대기 (`.is-pending-delete`): 행 opacity 없음 — 제목 line-through + `aria-busy` + 제목 앞 crit glyph.
+- `th`: `--fs-meta` · sentence case · 500 · `--dim` on `--sunken` · `TableHead` sets `scope="col"`.
+- sticky head (`isHeadSticky` → `STICKY_TH_STYLE`): opaque `--elev`, z 1 — so that it does not obscure the body on scroll.
+- row: cursor pointer · hover `--sunken` · no border on the last row. **No row blur.**
+- **Row-state fills** (clauded-docs ledger, no stripe): the selector `.tbl tbody tr.doc-row` outranks the shared hover, and the fills hold during hover.
+  - viewer row (`.is-selected`): `--tint-row-1` + title 600 + `aria-current="true"`.
+    - It stays on the last opened row after the viewer closes — until another row is opened or the list is read again.
+  - checked (`.is-multi-selected`): `--tint-row-2` · non-colour cue = the checkbox. viewer + checked = `--tint-row-3`.
+  - pending delete (`.is-pending-delete`): no row opacity — title line-through + `aria-busy` + a crit glyph before the title.
   - the row-state ladder takes no stripe, border or accent; its fills, the text and glyph pairs on each and the `--tint-row-3` ceiling: §4.1 table.
-- 그룹 행 (`.is-grouped`, `model-config.jsx`): 하단 border 없음.
-- caption: 기본 sr-only, `isCaptionShown` 이면 section-label 스타일.
+- Group row (`.is-grouped`, `model-config.jsx`): no bottom border.
+- caption: sr-only by default; with `isCaptionShown`, the section-label style.
 - sortable column header (Task results Time): `btn ghost sm tbl-sort` inside the `th` (`aria-sort` on the `th`) · pulled back by the `.sm` inline padding + 1px edge → the label stays on the column's text axis (body cells · card head at an edge column), the 32 box overhangs into the cell padding.
-- ledger pagination (card foot, Task results): "Previous / Next" at `btn ghost sm`, the DetailSurface record nav's variant (§7.8) — one variant per pagination role.
+- ledger pagination (card foot, Task results): Previous / Next are icon buttons `btn ghost icon` (§7.4) — `chevron-left` / `chevron-right`, named and titled `Previous page` / `Next page`, an end step `aria-disabled` and still focusable. The DetailSurface record nav (§7.8) is the same variant with `chevron-up` / `chevron-down` — one variant per pagination role.
 
 ### 7.6 Segmented — `.seg`
 
 - `.seg` (a page-wide window such as range 7d/30d/90d — never a list filter): sunken track, no outer ring · `--radius-control` · clip. Items 14/500 `--dim` in every state · min-height 32. Selected = `--surface-raised-2` thumb + inset 1px `--control-edge` + ink text.
 - **No filled selected state on toggles**: `.seg` takes the thumb; pressed `.btn` takes ink edge + ink text + ✓; `--selected-fill` stays the checkbox checked fill (§7.15). The selected rule sets no weight — each atom keeps its one resting weight (500), so selecting never widens the box (`test/ui.control-state.e2e.test.ts`).
-  - stage menu 의 checked 항목 (screen-local) = ✓ on the chosen value, as in every menu (§12.3). A block-width menu row keeps its box with or without the mark, so it is the one exemption from the no-state-glyph rule (§7.16).
-- `.seg` focus ring 은 inset (`outline-offset` = −ring width) — `.seg` 가 자식을 clip 하므로.
+  - A checked item of the stage menu (screen-local) = ✓ on the chosen value, as in every menu (§12.3). A block-width menu row keeps its box with or without the mark, so it is the one exemption from the no-state-glyph rule (§7.16).
+- The `.seg` focus ring is inset (`outline-offset` = −ring width) — because `.seg` clips its children.
 
 ### 7.7 Sidebar — `.shell-sidebar` · `.nav-item`
 
-- 폭 220px. **< 1200px 에서 56px icon rail**: 라벨은 제거하지 않고 clip (`.rail-hide`) → 접근 이름 유지. 항목의 count 는 가장 나쁜 tone 이 먼저 → 첫 `.nav-count` (항목의 최악 tone) 는 아이콘 아래에 쌓여 아이콘을 가리지 않고, 나머지 `.nav-count` 는 clip.
-- 면: `bg-elev` 불투명 · `border-r` · sticky, glass 금지.
+- Width 220px. **A 56px icon rail at < 1200px**: labels are clipped, not removed (`.rail-hide`) → the accessible name stays. An item's counts come worst tone first → the first `.nav-count` (the item's worst tone) stacks under the icon without covering it, and the remaining `.nav-count` are clipped.
+- Surface: `bg-elev` opaque · `border-r` · sticky, no glass.
 - `.nav-item`: `--fs-control` · `--dim` · padding 6px 10px · `--radius-control` · Icon 14 · current = `--tint-select` + ink + 500, `aria-current="page"`; hover = `--sunken` + ink.
 - Icons (`app.jsx` → `NAV`): Learning `repeat` · Wiki `book-open` · System map `network` · Task results `target`.
 - `.nav-count`: every nav numeral is `Badge role="count"` in the Count shape (§7.3) — sans tnum 13, fill only, no border; `99+` cap; content = tone glyph (aria-hidden) + value + sr-only description (`title` beside it).
@@ -580,32 +583,33 @@
 
 ### 7.8 DetailSurface — drawer · fullscreen · confirm (`.detail-*`)
 
-- 유일한 overlay 컴포넌트. `Modal()` = `variant="confirm"` 위임 alias.
+- The only overlay component. `Modal()` = an alias that delegates to `variant="confirm"`.
 - **variant**:
 
-| variant | 배치 | 치수 | 진입 모션 |
+| variant | Placement | Dimensions | Entry motion |
 |---------|------|------|-----------|
-| `drawer` (기본) | 우측, 전고 | min(720px, 92vw) · 좌측 border 만 · ≤ 640px 에서 100vw 시트 | translateX 100%→0, 240ms `cubic-bezier(0.16,1,0.3,1)` |
-| `fullscreen` | 중앙 | 100% × 100%, max-w 980 | opacity, 180ms ease-out |
-| `confirm` | 중앙 소형 | min(560px, 92vw) · max-h 86vh · `--radius-card` | opacity + scale 0.97→1, 180ms ease-out |
+| `drawer` (default) | right, full height | min(720px, 92vw) · left border only · a 100vw sheet at ≤ 640px | translateX 100%→0, 240ms `cubic-bezier(0.16,1,0.3,1)` |
+| `fullscreen` | centre | 100% × 100%, max-w 980 | opacity, 180ms ease-out |
+| `confirm` | centre, small | min(560px, 92vw) · max-h 86vh · `--radius-card` | opacity + scale 0.97→1, 180ms ease-out |
 
-- 면: `.detail-panel` = `--overlay-surface` 불투명 + `--shadow-overlay` + 1px `--line` (텍스트 대비 보장).
+- Surface: `.detail-panel` = opaque `--overlay-surface` + `--shadow-overlay` + 1px `--line` (guarantees text contrast).
 - head = card-head: min-height `--card-head-h` 48 including its 1px rule · padding-block (48 − `--ctl-min-h` − 1) / 2 = 7.5 · inline 24 · top-aligned, so a one-line head is exactly 48.
   - `.detail-title` `--fs-title` 600 on a 24 line box (1.5 × `--fs-title`) offset 4 = (32 − 24) / 2 → its first line centres on the 32 close button whether a `.detail-sub` (`--fs-meta` `--faint`) follows or the title wraps; a wrapped title keeps normal leading.
   - close = `btn ghost sm icon` 32×32, the one icon-only close class (`CardInfo` and the Documents viewer use the same).
+  - ⓘ (`info`, optional): `CardInfo` before close, the card ⓘ's class, name (`infoLabel`, default "How this is counted") and drawer (§5.3) · `aria-describedby` = the head title · a `bare` surface draws no head, so no ⓘ.
 - body 16px 24px · foot 12px 24px `--sunken`.
-- **상호작용 계약**: 닫기 X · Esc · backdrop · focus trap (진입 포커스 + Tab 순환 + 닫힐 때 트리거 복귀) · 배경 `inert` + body scroll-lock · 가장 나중에 열린 surface 가 키보드 소유 (drawer 위 confirm) · `nav` 제공 시 foot 에 "Previous / Next" (`btn ghost sm`) + Arrow 키.
-- **scrim**: 솔리드 `rgba(0,0,0,0.42)`, no blur (§6.3 · §9.3 · §12.9). z: §6.5.
+- **Interaction contract**: close X · Esc · backdrop · focus trap (focus on entry + Tab cycling + return to the trigger on close) · background `inert` + body scroll-lock · the surface opened last owns the keyboard (a confirm over a drawer) · when `nav` is given, Previous / Next icon buttons in the foot (`btn ghost icon`, `chevron-up` / `chevron-down`, `aria-label` = `title` = `Previous record` / `Next record`) + the Arrow keys.
+- **scrim**: solid `rgba(0,0,0,0.42)`, no blur (§6.3 · §9.3 · §12.9). z: §6.5.
 - No `.modal` class remains; every dialog is `DetailSurface`.
 
 ### 7.9 Alarm row · Alert card — `.alarm-row` · `AlertCard` (`.alert-card`)
 
-- 둘 다 불투명 면 위, blur 금지.
+- Both sit on an opaque surface; no blur.
 - Attention placement: §12.7 — cross-page attention = the Dashboard "Needs you" list + nav badges.
 - **Alarm row — one geometry** for `.alarm-row` and `.alert-card-grid` (`base.css`):
   - grid `auto minmax(0, 1fr) auto` (glyph · content · actions) · column gap `--space-3` · padding `--space-2` × `--card-pad`.
   - first line box 32 (`--ctl-min-h`): the 16 glyph (its 32 slot), the 20 title line (content offset 6) and a 32 action centre on it → a one-line row is 48, the card-head height; with a detail line ≈ 70 (8 + 6 + 20 + 4 + 18.2 + 6 + 8 — the detail keeps `--fs-meta` × 1.4).
-  - glyph: `Icon` `TONE_ICON[tone]` 16 (inset `AlertCard` 14), bare, `aria-hidden`, `color: rgb(var(--<tone>))` — no well, fill or radius; tone on the glyph only (명암비 §4.2).
+  - glyph: `Icon` `TONE_ICON[tone]` 16 (inset `AlertCard` 14), bare, `aria-hidden`, `color: rgb(var(--<tone>))` — no well, fill or radius; tone on the glyph only (contrast §4.2).
   - title `--fs-body` 500 ink, one sentence, sr-only tone word first · detail `--fs-meta` dim, max 72ch, only a fact the title does not hold.
   - actions at the row end: one Link (ink, trailing →) when the fix is on another page, else at most two `.btn.sm` · at a container width ≤ 36rem they drop under the content.
   - between rows of a list: one hairline `--line`, none after the last.
@@ -617,57 +621,68 @@
   - consumers: the Dashboard alarm list (`dashboard.jsx` → `AlarmLaneRow`) · the Cost spend card (`cost.jsx` → `SpendAlarmRowsC`).
 - **Dashboard alarm list** ("Needs you", §12.7): one list card (no visible head, region `aria-label="Needs you"`), one alarm row per alarm, worst first, action = Link to the owning page.
   - sources and row copy: §12.7 → Dashboard.
-- **`AlertCard({ tone, surface, title, body, subjects, details, actions, hasLiveHost })`**: 조건부 알림 카드의 유일한 atom — `.alert-card` 를 직접 조립하지 않는다.
-  - `surface`: `raised`(기본, 페이지 레벨 `.card`) · `inset`(카드 · 패널 안 `.sub-card.bg-sunken`) · `bare`(`.alert-card--bare`: shell · fill · radius 없음, glyph · title · actions 한 줄, actions 는 행 끝 — 어느 폭에서도 content 아래로 내려가지 않음).
-    - `bare` 의 Retry = `RetryButton isInline` (`.retry-inline`: border · box 없는 `--fs-meta` dim text action, `inline-target` 24 hit area).
-  - tone: `crit` · `warn` · `info` · `ok` · `neutral`(glyph `--dim`). title 앞 sr-only 단어 (Critical / Warning / Notice / Resolved).
-  - role: `hasLiveHost` 면 없음, 아니면 crit = `alert` · 그 외 = `status`.
-  - `subjects` = neutral `Badge` chip · `details` = 접힌 Details 의 raw 오류 · `actions` = `.btn.sm` 최대 2개.
-  - 화면 배너 함수는 AlertCard 의 얇은 wrapper (screen-local tint 배너 금지):
+- **`AlertCard({ tone, surface, title, body, subjects, details, actions, hasLiveHost })`**: the only atom for a conditional notice card — never assemble `.alert-card` by hand.
+  - `surface`: `raised` (default, a page-level `.card`) · `inset` (`.sub-card.bg-sunken` inside a card or panel) · `bare` (`.alert-card--bare`: no shell, fill or radius; glyph · title · actions on one line, the actions at the row end — they never drop under the content at any width).
+    - The Retry of `bare` = `RetryButton isInline` (`.retry-inline`: a `--fs-meta` dim text action with no border or box, `inline-target` 24 hit area).
+  - tone: `crit` · `warn` · `info` · `ok` · `neutral` (glyph `--dim`). An sr-only word before the title (Critical / Warning / Notice / Resolved).
+  - role: none with `hasLiveHost`; otherwise crit = `alert` · everything else = `status`.
+  - `subjects` = neutral `Badge` chips · `details` = the raw error in a collapsed Details · `actions` = at most 2 `.btn.sm`.
+  - A screen's banner function is a thin wrapper over AlertCard (no screen-local tint banner):
     - `raised`: `PageErrorBanner` (§3.3) · `ParkedLoopBannerI` · `DriftBannerMC` · `ErrorBannerMC` · `SilentChannelRowO` · `BlockedBannerO` · System map alarm lane `AlarmRowAR` · Queue `QueueFailureQ`.
-    - `inset`: `AgentDeleteConfirmPanel` 안내 · 실패 · `ErrorBannerCD` · 문서 viewer superseded 알림 · Dashboard panel `PanelFailure`.
-  - 고유 role 이 필요한 행은 AlertCard 를 감싼다: `AlarmRowAR` = `.arch-alarm-row` wrapper (`role="alert"` + `data-alarm` / `data-alarm-tone`, tint · border · padding 없음) 안에 `hasLiveHost` AlertCard.
+    - `inset`: `AgentDeleteConfirmPanel` guidance and failure · `ErrorBannerCD` · the document viewer's superseded notice · Dashboard panel `PanelFailure`.
+  - A row that needs its own role wraps AlertCard: `AlarmRowAR` = a `hasLiveHost` AlertCard inside an `.arch-alarm-row` wrapper (`role="alert"` + `data-alarm` / `data-alarm-tone`, no tint, border or padding).
 - **`.alert-card`**: the alarm row (above) on a card shell — the `.alert-card-grid` holds the padding, the shell none · `surface="inset"` keeps its `.sub-card.bg-sunken` shell.
-  - content: gap 4 · body max 72ch · container query (≤ 36rem) 에서 액션이 content 아래로.
-  - 진입 150ms opacity (`detailFade`), reduced-motion 시 정지.
+  - content: gap 4 · body max 72ch · in the container query (≤ 36rem) the actions drop under the content.
+  - Entry 150ms opacity (`detailFade`), stopped under reduced-motion.
 
 ### 7.10 Empty state — `EmptyState` (`.placeholder`)
 
-- `.placeholder` (deprecated for `EmptyState`): borderless · no fill · padding-block `--card-pad` · `--ink` `--fs-control` · 좌측 정렬. Two empty states: §12.5.
-  - inline: host 가 이미 card column 위 (padded card body · fold body) → 0 · flush card 의 직접 body (`.card-body.flush` · body 없이 content 를 담은 `.card`) → `--card-pad`. 어느 쪽이든 message x = card title x.
-- `EmptyState`: message 1줄 (원인) + 선택 hint (다음 단계) + 선택 action (재시도 버튼).
-- 가짜 SVG 일러스트 · 더미 데이터 금지. 실 자산은 사용자에게 요청.
+- `.placeholder` (`EmptyState`'s own class, never set by a screen): borderless · no fill · padding-block `--card-pad` · `--ink` `--fs-control` · left-aligned. Two empty states: §12.5.
+  - inline: the host is already on the card column (padded card body · fold body) → 0 · the direct body of a flush card (`.card-body.flush` · a `.card` that holds content with no body) → `--card-pad`. Either way, message x = card title x.
+- `EmptyState` = one structure for every empty screen, list and table state, top to bottom on one column (the shape of Geist's Empty State and shadcn/ui's Empty, kept left-aligned on the card column, §12.5):
+  - **icon** (`.placeholder-icon`): one bare Lucide glyph, 20, `--dim`, `aria-hidden` — `inbox` for first use, `search-x` for no results, or the caller's `icon` for the thing that is missing (`file-text`, `smartphone`, `chart-line`). Never boxed or tiled (§12.3 Icons) and never an illustration. `--gap-label` 8 below it.
+  - **title** (`message`, `.placeholder-title`): what is missing, a few words with no closing period — `--fs-control` 14 / 500 `--ink`. It is the state's first `div`, so its x is the card title's x.
+  - **description** (`hint`, `.placeholder-hint`): one sentence — the window that was read, when the list fills, or the next step — `--fs-meta` 13 `--dim`, `--gap-stack` 4 under the title. Optional: a call site passes one only where it adds something the title does not; a sentence that repeats the title is left out.
+  - **action** (`action` or the no-results `onReset`, `.placeholder-action`): at most one, a quiet or small button with its words, `--gap-label` 8 under the description. An empty state never holds two.
+- No fake SVG illustrations or dummy data. Ask the user for real assets.
 
-### 7.11 레이아웃 — `SplitRow` · `SplitColumn` · 간격 그리드
+### 7.11 Layout — `SplitRow` · `SplitColumn` · spacing grid
 
 - **`SplitRow({ ratio = '1:1', layout = 'equal' })`**:
-  - ratio: `1:1` · `2:1` 만 (`SPLIT_ROW_RATIOS`), 미지 값은 1:1. 예외: `cost` 의 lg 2fr/1fr override.
-  - layout: `equal`(기본, peer 높이 맞춤) · `content`(opt-in — rail 컬럼과 peer 가 아닌 행), 미지 값은 equal.
+  - ratio: `1:1` · `2:1` only (`SPLIT_ROW_RATIOS`); an unknown value is 1:1. Exception: the lg 2fr/1fr override in `cost`.
+  - layout: `equal` (default, peer heights match) · `content` (opt-in — a rail column and rows that are not peers); an unknown value is equal.
   - `divided`: two in-card blocks (no `Card`) parted by one `--line` hairline, `--gap-section` clear of each — above the second block when stacked, between the two from xl.
-  - < 1280px 세로 스택 · ≥ 1280px 나란히 · gap `--gap-section` 16.
-  - wrapper 로 감싼 카드도 stretch 높이를 물려받는다. 접힌 fold(`.is-collapsed`)는 header 높이를 유지하고 늘어나지 않는다.
-  - stretch 유효 조건과 해법 (a)→(b)→(c): §1 의 6) — `STRETCH_FLOOR` 0.75.
-- **`SplitColumn({ isRail })`**: 한 컬럼의 카드 스택, gap `--gap-section` 16 · `isRail` → ≥ 1280px 에서 top 24 sticky.
-- **간격 · radius · breakpoint** (spacing roles: §12.1):
+  - < 1280px stacked vertically · ≥ 1280px side by side · gap `--gap-section` 16.
+  - A card inside a wrapper inherits the stretch height too. A collapsed fold (`.is-collapsed`) keeps its header height and does not stretch.
+  - The stretch validity condition and the remedies (a)→(b)→(c): §1 item 6) — `STRETCH_FLOOR` 0.75.
+- **`SplitColumn({ isRail })`**: a stack of cards in one column, gap `--gap-section` 16 · `isRail` → sticky at top 24 from ≥ 1280px.
+- **Spacing · radius · breakpoints** (spacing roles: §12.1):
 
-| 항목 | 값 |
+| Item | Value |
 |------|----|
 | main padding | `--gap-page` 24, 16 at ≤ 640px (`<main>` role key `p-page`) |
 | card gap · section gap | `--gap-section` 16 (`gap-section` · `space-y-section`); `.gap-card` · `.space-cards` · `.space-sections` deprecated |
-| card 내부 | `--card-pad` 16 · head 48 · row 40 |
+| card interior | `--card-pad` 16 · head 48 · row 40 |
 | radius role | inline 4 < control 6 < tile 8 < card 12 · badge 6 |
-| SplitRow 나란히 | ≥ 1280px |
+| SplitRow side by side | ≥ 1280px |
 | sidebar rail | < 1200px |
-| drawer 전면 시트 | ≤ 640px |
+| drawer full-width sheet | ≤ 640px |
+| phone layout | screen width < 640px → every route is device width (`app.jsx` `setViewport`); instead of the sidebar, a one-line `.shell-phone-bar` at the top (a 44 menu button + the page name, opening the same nav as a drawer; the Queue uses the menu in its own header) · a wide `Table` scrolls sideways inside its wrapper · a tablet and a landscape phone get 1280 |
 
-- 한 view 에서 radius family 를 섞지 않는다 — 역할로만 스케일.
-- **Queue desk** (`.queue-screen` · `.queue-desk` · `.queue-pane`): viewport 높이를 채우는 3열 grid — rail(`--queue-rail-w`, 1440 · 1728 · 2240 · 2560 media query 단계) · 가운데 pane(고정 `--queue-page-max` = `--measure-prose` 한 열 + 32 gutter 둘: list, 또는 그 자리의 sheet; Orders 가 `--queue-orders-min` 을 못 지키는 창에서만 줄어듦) · Orders(나머지 전부, 최소 `--queue-orders-min`). 페이지는 스크롤하지 않고 각 pane 의 `.card-body` 만 스크롤. 641–1279 는 가로 스크롤(`min-width: 1012px`). ≤ 640px (폰, Queue 만 기기 폭) 은 한 열에 한 view — list(또는 그 자리의 sheet) · Sessions · Orders (`.queue-desk[data-view]`). `SplitRow` 가 아닌 이유: 비율 2종 + 1280 미만 stack.
-  - `.queue-row`(모든 폭에서 68 / 88; 첫 열은 queue 번호 `#839` 40(`.queue-row-id`, `MachineString` 13/400 `--dim`, 잘리지 않음, refusal 은 빈 칸), 다음 세션 이름 열 `--queue-name-w` 104 → 12 뒤 제목과 meta 줄, 한 세션만 체크하면 이름 열 없음; 584 미만 list(1280)는 chevron 16 을 빼고, 폰의 tag band 는 age 32 를 뺌(age 는 row 이름과 sheet 의 날짜 줄에 남음); sheet head 는 같은 번호(`.queue-sheet-id`)를 back 바로 뒤에, 폰 sheet 는 모두, 584 미만 desk sheet(1280)는 8자 id 가 붙은 것만 head 두 줄 — back · 번호 · `N of M` · 이전/다음, 다음 줄에 letterhead 전체 폭; `N of M` 은 584 미만 desk 의 한 줄 head 에서만 숨김(읽힘), 두 줄 head·1440·폰에서는 보임) · `.queue-sheet`(`--card-pad` → `--space-8`) · `.queue-option` · `.queue-composer` — 화면 전용 class 는 `base.css` 에만(§12.1 lint).
-  - `.queue-rail-row`(68: 이름 줄 20 + 상태 줄 20, count badge 는 flex 상자라 20 을 넘지 않음; 왼쪽부터 checkbox · 상태 표시 8(live `--ok` 점, 그 밖 `--faint` 고리) · 이름 · count, rail band 의 master box 와 Ended chevron 은 box 열, label 은 이름 열) — row 전체가 checkbox 의 `label`(button 없음), 체크된 row 는 `--tint-select`; `All sessions` band 는 master box 의 `label`.
-  - list head(`.queue-list > .card-head`): 줄바꿈 없는 48 한 줄 — 범위 제목이 pane 보다 길면 제목만 말줄임(전체는 `title`), `N waiting` 과 단축키 button 은 그 줄에 남아 Orders head 와 높이가 같음.
-  - focus ring 은 card 가 clip 하는 행(`.queue-row` · `.queue-order`, 그리고 box 에 focus 가 있는 `.queue-rail-row`)에서 inset(`outline-offset` = −`--focus-ring-offset`) — `.seg` 와 같은 이유.
-  - **Orders** (`.queue-orders` · `.queue-orders-card`): 항상 열린 셋째 열 — head · thread · composer 가 시작 16 inset 에서 한 열, 최대 `--queue-thread-w`(남는 폭은 끝쪽에만). composer 버튼은 pane 폭 420 부터 box 옆, 그 아래에서는 box 아래 — label 길이가 아니라 pane 폭(container query `queue-orders`)이 정하므로 tick 으로 모양이 바뀌지 않음. 줄어드는 쪽은 box 가 아니라 label — button 은 보이는 label 만큼만 넓고 box 가 나머지, button 이 쓸 수 있는 폭은 box 옆이면 box 220 을 뺀 남는 폭, 아래면 줄 전체; 잘리는 것은 한 세션의 이름뿐(3ch 까지), `· resumes N ended` 는 그 폭에 3ch 이름 옆으로 다 들어갈 때만 보이고 아니면 통째로 빠지며 폭도 남기지 않음(말줄임 없음, `getSendTailFitQ`), 전체 label 은 button 의 `title`(`getSendPartsQ`). `.queue-order` 는 열 끝 정렬, 최대 `min(--measure-prose, 85%)`; `.queue-bubble` 은 `--tint-fill`, 12줄 초과는 `.is-clamped`(줄 수는 `ORDERS_Q.CLAMP_LINES` 가 `--queue-clamp-lines` 로 넘김); 수신자 5명 이상은 `.queue-roll-up` 한 줄; composer 의 label 줄은 받는 session 을 모두 이름으로(`.queue-order-to`).
-  - **Images** (`.queue-compose-box.has-images` · `.queue-thumbs` · `.queue-bubble-images` · `.queue-viewer`): report·decision·order composer 만(secret approval 은 box 도 없음) — box 끝 마지막 줄의 icon-only `Add images`(32, ghost, box 가장자리에서 `--space-1`), text 는 그 40 을 비움. box 안 text 위 thumbnail 56(`--radius-control`, 1px `--line`) + 24 target 안 20 `--elev` 제거 사각(`--radius-inline`, 항상 보임) + 마지막 뒤 13/dim 개수 줄; 업로드 중 0.5, 실패는 ✕ 칸. 파일이 위에 있으면 box 는 ink edge + `--tint-select`. bubble 안 text 아래 96 버튼(clamp 밖에 남음), 못 읽으면 ✕ + 파일 이름 칸. viewer 는 `DetailSurface` fullscreen 의 한 장(창에 맞춤, 확대·다운로드 없음). 한도 8장 · 10 MB 는 `IMAGES_Q`(서버 값과 테스트로 묶임).
+- Never mix radius families in one view — scale by role only.
+- **Queue desk** (`.queue-screen` · `.queue-desk` · `.queue-pane`): a 3-column grid that fills the viewport height — the rail (`--queue-rail-w`, stepped by media queries at 1440 · 1728 · 2240 · 2560) · the middle pane (fixed `--queue-page-max` = one `--measure-prose` column + two 32 gutters: the list, or the sheet in its place; it shrinks only in a window where Orders cannot keep `--queue-orders-min`) · Orders (all the rest, at least `--queue-orders-min`). The page does not scroll; only each pane's `.card-body` scrolls. 641–1279 scrolls sideways (`min-width: 1012px`). ≤ 640px (a phone, device width) shows one view in one column — the list (or the sheet in its place) · Sessions · Orders (`.queue-desk[data-view]`). Why it is not a `SplitRow`: that atom has 2 ratios and stacks under 1280.
+  - `.queue-row` (68 / 88 at every width; the first column is the queue number `#839` at 40 (`.queue-row-id`, `MachineString` 13/400 `--dim`, never truncated, an empty cell for a refusal), then the session-name column `--queue-name-w` 104 → after 12, the title and the meta line; with only one session ticked there is no name column; a list under 584 (1280) drops the chevron 16, and the phone's tag band drops the age 32 (the age stays in the row's name and on the sheet's date line); the sheet head puts the same number (`.queue-sheet-id`) right after back; every phone sheet, and a desk sheet under 584 (1280) only where it carries an 8-character id, has a two-line head — back · number · `N of M` · previous/next, then the letterhead at full width on the next line; `N of M` is hidden (still read) only in the one-line head of a desk under 584, and shown in a two-line head, at 1440 and on a phone) · `.queue-sheet` (`--card-pad` → `--space-8`) · `.queue-option` · `.queue-composer` — screen-only classes live in `base.css` only (§12.1 lint).
+  - `.queue-rail-row` (68: a name line 20 + a status line 20; the count badge is a flex box, so it never exceeds 20; from the left: checkbox · status mark 8 (a `--ok` dot when live, otherwise a `--faint` ring) · name · count; the rail band's master box and the Ended chevron sit in the box column, the label in the name column) — the whole row is the checkbox's `label` (no button), a checked row takes `--tint-select`; the `All sessions` band is the master box's `label`.
+  - list head (`.queue-list > .card-head`): one 48 line that never wraps — when the scope title is longer than the pane, only the title is cut with an ellipsis (the whole title is in `title`); `N waiting` and the shortcut-key button stay on that line, so its height equals the Orders head.
+  - The focus ring is inset (`outline-offset` = −`--focus-ring-offset`) on rows the card clips (`.queue-row` · `.queue-order`, and a `.queue-rail-row` whose box has focus) — the same reason as `.seg`.
+  - **Orders** (`.queue-orders` · `.queue-orders-card`): the always-open third column — head · thread · composer form one column from a start inset of 16, at most `--queue-thread-w` (spare width goes only to the end side). The composer button sits beside the box from a pane width of 420, and under the box below that — the pane width (container query `queue-orders`), not the label length, decides it, so a tick never changes the shape. What shrinks is the label, not the box — the button is only as wide as its visible label and the box takes the rest; the width the button may use is the spare width less the box's 220 when it is beside the box, and the whole line when it is under it; the only thing cut is one session's name (down to 3ch); `· resumes N ended` shows only when it fits whole in that width beside a 3ch name, and otherwise leaves entirely and keeps no width (no ellipsis, `getSendTailFitQ`); the full label is the button's `title` (`getSendPartsQ`). `.queue-order` is aligned to the column's end, at most `min(--measure-prose, 85%)`; `.queue-bubble` is `--tint-fill`, and over 12 lines it is `.is-clamped` (`ORDERS_Q.CLAMP_LINES` passes the line count as `--queue-clamp-lines`); 5 or more recipients are one `.queue-roll-up` line; the composer's label line names every receiving session (`.queue-order-to`).
+  - **Images** (`.queue-compose-box.has-images` · `.queue-thumbs` · `.queue-bubble-images` · `.queue-viewer`): the report, decision and order composers only (a secret approval has no box at all) — an icon-only `Add images` on the last line at the box's end (32, ghost, `--space-1` from the box edge); the text leaves that 40 clear. Inside the box, above the text: thumbnails at 56 (`--radius-control`, 1px `--line`) + a 20 `--elev` remove square inside a 24 target (`--radius-inline`, always visible) + a 13/dim count line after the last one; 0.5 while uploading, a ✕ cell on failure. While a file is over it, the box takes an ink edge + `--tint-select`. Inside a bubble, under the text: 96 buttons (they stay outside the clamp); one that cannot be read is a ✕ + file-name cell. The limits, 8 images · 10 MB, are in `IMAGES_Q` (tied to the server's values by a test).
+    - Viewer: one image in a `DetailSurface` fullscreen, opened and stepped to at fit (the window, never past natural size), over one foot bar: name · size · place, the zoom group, previous / next, Download, Close.
+    - Zoom: from fit to the larger of natural size and 5 × fit (`ZOOM_Q`); the level is a percentage of natural size in a cell of fixed width; enlarged = the larger of natural size and 2 × fit; a picture's edge never comes inside the stage's.
+    - Pointer: wheel = zoom around the pointer · double-click = fitted ↔ enlarged · drag = pan. Touch: pinch · double tap · one-finger pan; the page's own zoom stays allowed off the stage (the bar).
+    - Keys: `+` · `-` · `0`; the arrows step at fit and pan while zoomed, when the previous / next titles name no key. Ctrl and Cmd stay the browser's, with a key or the wheel.
+    - A zoom control at its limit is `aria-disabled`, so it keeps the focus; when the layout takes a focused one away, the viewer's panel takes the focus; the level is announced once it has rested (`role="status"`).
+    - Phone (≤ 640px): one button, `Enlarge image` ↔ `Fit to window`, in place of the group and the level; the place is never cut.
 
 ### 7.12 Disclosure · Popover
 
@@ -677,20 +692,21 @@
   - A fold whose summary is its full-width head row (label left, count at the far end — the Wiki folds) sets that `summary` to block flex screen-locally; the 32 height, the gap and the states stay the atom's.
   - A `.tbl` cell holding one takes the control-cell step, so the row stays 40.
   - `.disclosure-body`: what the trigger opens starts on its label — start inset 18 = chevron 14 (`DISCLOSURE_CHEVRON_PX`) + the gap 4.
-- **`Disclosure({ kind, title, sub, tone, isInline })`**: `.card` 위 fold. header = `DisclosureButton` — 제목 500 `--ink` + sub `--fs-meta` `--faint`. 열림 규칙: §1 의 4).
+- **`Disclosure({ kind, title, sub, tone, isInline, info })`**: a fold on a `.card`. header = `DisclosureButton` — title 500 `--ink` + sub `--fs-meta` `--faint`. Open rule: §1 item 4).
+  - `info` → the fold's own terms behind an ⓘ (`CardInfo`, §5.3) at the header's right end, beside the trigger and never inside it; `aria-describedby` = the fold's title.
   - `isInline`: a fold nested in a card body — the trigger row and its body on the host's inset, no `.card` box; same open rule.
-- **`Popover({ label, title })`** (ⓘ and info panels only — a filter axis is a trigger on the bar, §12.3): 트리거 = `btn ghost sm` (`aria-haspopup="dialog"` · `aria-expanded`) · 패널 `role="dialog"`.
-  - non-modal: inert · scroll-lock · trap 없음. Esc 또는 바깥 press 로 닫히고 포커스는 트리거로. 치수 §6.5.
+- **`Popover({ label, title })`** (ⓘ and info panels only — a filter axis is a trigger on the bar, §12.3): trigger = `btn ghost sm` (`aria-haspopup="dialog"` · `aria-expanded`) · panel `role="dialog"`.
+  - non-modal: no inert, scroll-lock or trap. Esc or an outside press closes it and focus returns to the trigger. Dimensions §6.5.
 
-### 7.13 폼 · 기타 atom
+### 7.13 Forms · other atoms
 
 - **`.field`** (form input · select — never a bar search, §12.3): min-height `--ctl-h` 32 · padding `--ctl-pad-y` × `--ctl-pad-x` · `--ctl-font` · `--elev` · 1px `--control-edge` (resting edge, §7.16) · `--ctl-radius` · disabled opacity 0.5.
-  - hover border `--faint` · focus = `--accent` border + 전역 focus outline · error `.is-error` = `--crit` border (error 가 hover 보다 우선 — hover 중에도 `--crit`) + `--fs-meta` crit 메시지 — §4.2 허용 예외 (메시지는 crit ≥ 4.5 인 면 위에서만).
-  - `.field--mono`: mono tnum · `.field-select`: `--faint` chevron · `.field-affix` (`$` 등): wrapper 가 border (`--control-edge`) · focus 소유, `:has(:focus-visible)` 로 outline.
-- **`.stage-pip`**: 8px 원 · 빈 pip `--pip-empty` · 채움 `--ink`.
-- **`.low-sample`** (`LowSampleMark`): 작은 표본 비율 옆 `--faint` `(n=N)`, no italic.
-- **`.section-label`** (`SectionLabel`): `--fs-meta` 600 sentence case `--dim`, 실제 h2/h3.
-- **`.skip-link`**: 첫 Tab stop, focus 시 화면 안으로.
+  - hover border `--faint` · focus = `--accent` border + the global focus outline · error `.is-error` = `--crit` border (error outranks hover — `--crit` during hover too) + a `--fs-meta` crit message — a §4.2 allowed exception (the message only on a surface where crit ≥ 4.5).
+  - `.field--mono`: mono tnum · `.field-select`: `--faint` chevron · `.field-affix` (`$` etc.): the wrapper owns the border (`--control-edge`) and the focus, with the outline through `:has(:focus-visible)`.
+- **`.stage-pip`**: an 8px circle · empty pip `--pip-empty` · filled `--ink`.
+- **`.low-sample`** (`LowSampleMark`): a `--faint` `(n=N)` beside a small-sample rate, no italic.
+- **`.section-label`** (`SectionLabel`): `--fs-meta` 600 sentence case `--dim`, a real h2/h3.
+- **`.skip-link`**: the first Tab stop; it moves into the screen on focus.
 - **`.prose-text`** (`ProseText`): agent-written Markdown (queue items and orders) — never the document viewer's markdown pipeline.
   - 15 / 400 / ink on a 24 line; `.prose-text--compact` 14 / 22 (order bubble) · `max-width: var(--measure-prose)` (66ch of its own size) · `word-break: keep-all` + `overflow-wrap: anywhere`.
   - Sets its own line height → its element never takes `.fs-body` (`TypeScaleStyle`'s later 1.45 wins at the same specificity).
@@ -705,55 +721,55 @@
 
 ### 7.14 System map — R2 two-column layout (`architecture.jsx`)
 
-- **두 컬럼, 각각 위→아래**:
+- **Two columns, each top → bottom**:
 
-| 컬럼 | zone (위 → 아래) | 역할 |
+| Column | zone (top → bottom) | Role |
 |------|------------------|------|
-| 좌 `map_col_sources` | Inputs (`entry`) → Daemons (`daemon`, 멤버는 선언 순서로 세로 스택) | 일을 시작하는 쪽 |
-| 우 `map_col_pipeline` | Orchestrator → Agents → Safety (`hooks`) → Store (`data`) → Documents (`export`) | 일이 처리되는 spine |
+| left `map_col_sources` | Inputs (`entry`) → Daemons (`daemon`, members stacked vertically in declaration order) | the side that starts work |
+| right `map_col_pipeline` | Orchestrator → Agents → Safety (`hooks`) → Store (`data`) → Documents (`export`) | the spine where work is processed |
 
-- **배치** (`MAP.COL`, SVG 단위): 컬럼 사이 gutter 80 · sources 컬럼은 Orchestrator 와 상단 정렬 · spine zone 간격 `GAP.SPINE` 52 · 재스택 멤버 간격 `GAP.MEMBER` 24 · 컬럼당 frame 폭 하나 (가장 넓은 zone 기준).
-- **edge** — 총 link 7 · crossing 0 (`architecture.map-fit.e2e`):
-  - spine 4 (assigns work · tool calls · saves results · renders stored content) — 직선 수직.
-  - bus 2: user → Orchestrator · Daemons → Orchestrator 가 gutter 중앙을 내려와 Orchestrator 좌측으로 진입.
-  - bypass 1: "saves documents" (Agents → Store) 는 spine 오른쪽 60 lane (`BYPASS.LANE`), 라벨은 lane 오른쪽.
-  - 화면이 그리는 bus 2 · bypass 1 (`createScreenPathAR`) = 그려진 `path.flowchart-link` 의 clone — 같은 class · marker, id `L_<from>_<to>_screen`, `data-arch-edge="bus"` / `"bypass"`. 직교성 검사가 이 셋도 canvas link 로 센다 (`architecture.merged-surface.e2e`).
-- **spine label**: **자기 edge 의 오른쪽**, edge 와 `LABEL_PAD` 16 · 다른 edge 와 ≥ 16.
-- **크기**:
-  - arrowhead 2× (`ARROW_SCALE`) · default view = contain fit 의 `DEFAULT_VIEW_SHARE` 0.9, 단 라벨 ceiling 16px (`MAP_LABEL.ceilingPx`) 를 넘지 않음 → default view 라벨 13–16px (1024 에서 13.49px · 1440 · 1920 에서 16px 측정).
-  - ceiling 이 걸리면 pane 은 그림 높이로 줄고 (contain frame) System parts 가 첫 화면에 올라옴.
-  - map pane 높이 floor 500px (`PANE.FLOOR_PX`) — 좁거나 낮은 창에서만 걸림: 첫 화면 높이가 모자라면 floor 가 이기고 System parts 는 첫 화면 아래로.
-  - zoom 컨트롤용 우측 inset ≥ 48px (`CONTROLS_MIN_INSET_PX`) — 컨트롤 아래 box 0개.
-  - canvas = map card 의 body, hairline 에 flush (`card-body flush`) — 안쪽 band 없음 · canvas 자체 radius 0, 모서리는 card 가 clip (`architecture.map-fit.e2e`).
-- **Tab 순서**: sources 컬럼 위→아래, 그다음 spine 위→아래 (`data-arch-rank`).
-- **상태 링**: warn · crit 노드/zone = tone 링 + 모서리 `!` / `!!` badge + accessible name health word, caption 범례가 key — §4.2 허용 예외.
-  - 범례 줄 = 뜻만, mark 는 swatch 가 보여 줌 (`getMapLegendItemsAR`): `Needs attention` · `Critical` · `N parts in this box need attention` · `Not verified` · `Orchestrator` · `Safety checks`.
-  - badge 는 위 테두리에 반쯤 걸침: 노드는 오른쪽 모서리, zone 은 왼쪽 모서리 — 들어오는 edge 라벨이 spine 오른쪽에서 zone 위 테두리에 끝남 (`getCornerBadgeGeometryAR`, `architecture.render-structure.e2e`).
-- **h1 아래**: 범례 한 줄, 그 아래 `Click a box for details` (`fs-meta` `--faint`, swatch 없음) — verdict 줄 · chip 없음, 캔버스 위 안내 chip 없음. 상태는 System parts card head 의 `card-sub` 한 번: 가장 나쁜 tone glyph + 개수 + 범례의 tone 낱말 (`1 critical · 1 needs attention` — 셈한 모든 행에 참인 낱말, Down · Overdue 둘 다 critical), glyph 간격과 가운데 정렬은 행 status atom 과 같음, 잡아 둔 읽기면 뒤에 `Last known`, 걸린 부품이 없으면 없음 (`getPartHealthStatusAR`).
-- **지도 칸** (`MapRegionAR`): 그리지 못한 지도 (읽는 중 · 실패 · 그릴 것 없음) = 칸이 내용 높이에서 끝남 (`arch-main-undrawn`). 범례는 지도 읽기와 무관하게 h1 아래 (§12.5).
-  - 지도만 실패 = 화면의 실패 모양 하나: alarm card (`PageErrorBanner`), Retry 는 행 끝. page alert 가 지도를 이미 말하면 지도 크기 pointer 한 줄.
-  - 빈 상태 문장: `No diagrams to show.` · `This diagram has no source.`.
-  - stamp 는 지도 읽기가 답한 뒤 (실패 포함) 읽은 시각을 댐 (`getFreshnessInputAR`).
-- **드로어 Health 행**: 데몬 이름 = `MachineString`. 모든 행의 상태 = bare glyph + 낱말, chip 없음 (`DrawerStatusAR`). 항목 사이 = `Stack gap="block"`, hairline 없음.
-  - 펼친 상세 (`Recent runs`, 훅 구성) = `disclosure-body`: trigger 의 label 에서 시작. drill chevron 은 부품 이름의 x.
-  - 훅 구성 = 두 가장자리: settings 경로 · 이벤트 chevron / 이벤트 이름 · matcher · 명령 (18 = chevron 14 + gap 4). matcher 는 dim, 명령은 ink.
-  - pricing advisory: 목록에 모델이 있으면 all-clear 문장 없음 — head 의 개수 = 목록과 서버 개수 중 큰 쪽.
-  - `Description` = `DetailField isStacked` (label 위, value 아래, 같은 시작 가장자리). `File path` 는 한 줄.
-- **데몬 판정 하나** (`getDaemonVerdictAR`): schedule 과 목록의 run 중 나쁜 쪽. run 실패 + schedule ok · idle → `Needs attention`, cause = `N of M runs clean`. 드로어 행과 System parts 행이 같은 행을 읽음.
-- **System parts 목록** (`PartHealthBlockAR`): 카드 이름 = Dashboard stat 의 명사 `System parts`. 목록 하나 — flagged 먼저 (worst first), 그다음 not loaded · idle. 걸린 부품이 없으면 맨 위에 all-clear 한 줄.
-  - lead 줄 (`getAttentionEmptyAR`): `No system part needs attention` · 잡아 둔 읽기 `Last known: no system part needed attention` · `Checking system parts…` · `System parts not read yet`. 읽기 실패 = lead 없음 (alarm 행이 이미 말함).
-  - 행 한 줄 = 이름 → status atom → cause (`--fs-meta` `--dim`, 말줄임), meta 줄 (box · last run · schedule) 은 그 아래. box 는 이름이 부품 이름과 다를 때만 (`in PostgreSQL` 없음). 행 글자 = `fs-body leading-row` (20 row line).
-  - status atom = `HeadStatus` (`fs-meta`, gap 4) · 잡아 둔 판정 (`Last known`) 과 판정 없는 행은 glyph 없이 낱말만. 행 action "Open box" = `btn ghost sm` (quiet tier).
-  - healthy 부품은 `N system parts healthy` fold (1 이면 `1 system part healthy`) (`details` + `summary.disclosure`) 안으로 접힘 — 접힌 기본 상태. fold 안 행은 status atom 없음 (summary 가 이미 healthy) — 잡아 둔 읽기의 `Last known` 만 행에 남음.
-- **역할 테두리**: Orchestrator `--cat-2` · Safety checks `--cat-1`, 범례 swatch 와 노드 테두리가 한 key (`MAP_BORDER_KEY_AR`) — swatch 는 `--surface` 위 ≥ 3.0; 노드 테두리는 `getMapBorderRulesAR` 가 `#${ARCH_CANVAS_ID}` 범위에서 classDef stroke 를 같은 `--cat-*` 로 덮는다. 라벨도 같은 범위: box 라벨 `p` 의 `--ink` · zone 제목과 edge 라벨의 `--dim`.
+- **Placement** (`MAP.COL`, SVG units): gutter between columns 80 · the sources column is top-aligned with the Orchestrator · spine zone gap `GAP.SPINE` 52 · restacked member gap `GAP.MEMBER` 24 · one frame width per column (set by the widest zone).
+- **edge** — 7 links in total · 0 crossings (`architecture.map-fit.e2e`):
+  - spine 4 (assigns work · tool calls · saves results · renders stored content) — straight vertical.
+  - bus 2: user → Orchestrator · Daemons → Orchestrator run down the centre of the gutter and enter the Orchestrator from its left.
+  - bypass 1: "saves documents" (Agents → Store) takes a lane 60 to the right of the spine (`BYPASS.LANE`), its label to the right of the lane.
+  - The bus 2 · bypass 1 that the screen draws (`createScreenPathAR`) = clones of a drawn `path.flowchart-link` — the same class and marker, id `L_<from>_<to>_screen`, `data-arch-edge="bus"` / `"bypass"`. The orthogonality check counts these three as canvas links too (`architecture.merged-surface.e2e`).
+- **spine label**: **to the right of its own edge**, `LABEL_PAD` 16 from the edge · ≥ 16 from any other edge.
+- **Size**:
+  - arrowhead 2× (`ARROW_SCALE`) · default view = `DEFAULT_VIEW_SHARE` 0.9 of the contain fit, but never over the label ceiling of 16px (`MAP_LABEL.ceilingPx`) → default-view labels 13–16px (measured 13.49px at 1024 · 16px at 1440 · 1920).
+  - When the ceiling applies, the pane shrinks to the drawing's height (contain frame) and System parts rises into the first screen.
+  - map pane height floor 500px (`PANE.FLOOR_PX`) — it applies only in a narrow or short window: when the first screen is not tall enough, the floor wins and System parts goes below the first screen.
+  - right inset for the zoom controls ≥ 48px (`CONTROLS_MIN_INSET_PX`) — 0 boxes under the controls.
+  - canvas = the map card's body, flush to the hairline (`card-body flush`) — no inner band · the canvas's own radius is 0, the card clips the corners (`architecture.map-fit.e2e`).
+- **Tab order**: the sources column top → bottom, then the spine top → bottom (`data-arch-rank`).
+- **State ring**: a warn or crit node/zone = tone ring + a corner `!` / `!!` badge + the health word in the accessible name; the caption legend is the key — a §4.2 allowed exception.
+  - A legend line = the meaning only; the swatch shows the mark (`getMapLegendItemsAR`): `Needs attention` · `Critical` · `N parts in this box need attention` · `Not verified` · `Orchestrator` · `Safety checks`.
+  - The badge straddles the top border by half: the right corner on a node, the left corner on a zone — an incoming edge's label ends at the zone's top border on the right of the spine (`getCornerBadgeGeometryAR`, `architecture.render-structure.e2e`).
+- **Under the h1**: one legend line, and under it `Click a box for details` (`fs-meta` `--faint`, no swatch) — no verdict line or chip, no guidance chip over the canvas. The status appears once, in the `card-sub` of the System parts card head: the worst tone glyph + the count + the legend's tone word (`1 critical · 1 needs attention` — a word true of every counted row; Down and Overdue are both critical); the glyph gap and the centring match the row status atom; a held read is followed by `Last known`; nothing shows when no part is flagged (`getPartHealthStatusAR`).
+- **Map region** (`MapRegionAR`): a map that was not drawn (reading · failed · nothing to draw) = the region ends at its content height (`arch-main-undrawn`). The legend stays under the h1 whatever the map read does (§12.5).
+  - Only the map failed = the screen's one failure shape: an alarm card (`PageErrorBanner`), Retry at the row end. When a page alert already names the map, a map-sized one-line pointer.
+  - Empty-state sentences: `No diagrams to show.` · `This diagram has no source.`.
+  - The stamp gives the read time once the map read has answered (a failure included) (`getFreshnessInputAR`).
+- **Drawer Health rows**: a daemon name = `MachineString`. Every row's status = bare glyph + word, no chip (`DrawerStatusAR`). Between items = `Stack gap="block"`, no hairline.
+  - Opened detail (`Recent runs`, hook configuration) = `disclosure-body`: it starts on the trigger's label. The drill chevron sits on the part name's x.
+  - Hook configuration = two edges: settings path · event chevron / event name · matcher · command (18 = chevron 14 + gap 4). The matcher is dim, the command is ink.
+  - pricing advisory: no all-clear sentence when the list holds a model — the head's count = the larger of the list's count and the server's count.
+  - `Description` = `DetailField isStacked` (label above, value below, the same start edge). `File path` is one line.
+- **One daemon verdict** (`getDaemonVerdictAR`): the worse of the schedule and the listed runs. A failed run + schedule ok or idle → `Needs attention`, cause = `N of M runs clean`. The drawer row and the System parts row read the same row.
+- **System parts list** (`PartHealthBlockAR`): the card name = the Dashboard stat's noun `System parts`. One list — flagged first (worst first), then not loaded · idle. When no part is flagged, one all-clear line at the top.
+  - lead line (`getAttentionEmptyAR`): `No system part needs attention` · a held read `Last known: no system part needed attention` · `Checking system parts…` · `System parts not read yet`. A failed read = no lead (the alarm row already says it).
+  - One row line = name → status atom → cause (`--fs-meta` `--dim`, ellipsis); the meta line (box · last run · schedule) goes under it. The box shows only when its name differs from the part's name (no `in PostgreSQL`). Row text = `fs-body leading-row` (20 row line).
+  - status atom = `HeadStatus` (`fs-meta`, gap 4) · a held verdict (`Last known`) and a row with no verdict show the word only, no glyph. Row action "Open box" = `btn ghost sm` (quiet tier).
+  - Healthy parts fold into the `N system parts healthy` fold (`1 system part healthy` when it is 1) (`details` + `summary.disclosure`) — collapsed by default. A row inside the fold has no status atom (the summary already says healthy) — only a held read's `Last known` stays on the row.
+- **Role borders**: Orchestrator `--cat-2` · Safety checks `--cat-1`; the legend swatch and the node border share one key (`MAP_BORDER_KEY_AR`) — the swatch is ≥ 3.0 on `--surface`; for the node border, `getMapBorderRulesAR` overrides the classDef stroke with the same `--cat-*` within the `#${ARCH_CANVAS_ID}` scope. Labels take the same scope: `--ink` on the box label `p` · `--dim` on zone titles and edge labels.
 
 ### 7.15 Control size tiers
 
 | Tier · members | Height | Padding (block / inline) | Font (size / line / weight) | Outline mechanism |
 |---|---|---|---|---|
 | C32 button · `.btn` | 32 | 6 / 12 | 14 / 18 / 500 | 1px border, width constant, color swaps only; pressed = ink edge + ✓; ghost = transparent border |
-| C32 small · `.btn.sm`, pagination, drawer nav, load-more, Refresh | 32 | 6 / 8 | 13 / 18 / 500 | as C32 button |
-| C32 icon-only · `.btn.icon` (close, zoom +/−) | 32 x 32 | 0 | glyph 14 | as C32 button |
+| C32 small · `.btn.sm`, load-more | 32 | 6 / 8 | 13 / 18 / 500 | as C32 button |
+| C32 icon-only · `.btn.icon` (close, zoom +/−, Refresh, pagination, drawer nav, Reset filters) | 32 x 32 | 0 | glyph 16 | as C32 button |
 | C32 segment · `.seg` option (page-wide range) | 32 | 6 / 8 | 14 / 18 / 500 in every state | no group ring; selected = raised thumb + inset 1px control edge; focus outline inset −2 |
 | C32 field · `.field`, `.field-select`, `.field-affix` (form inputs) | 32 | 6 / 8; select inline-end = chevron gutter | 14 / 18 / 400 | 1px border resting on the control edge; focus = border color plus global outline |
 | C32 bar search (filter bar or card head) | 32 | 6 / 8; inline-start = icon gutter | 14 / 18 / 400 | no border: sunken fill + leading faint search icon; focus = global outline |
@@ -795,74 +811,81 @@
 
 ---
 
-## 8. 모션 (Motion — 절제된 라이브 마이크로 인터랙션)
+## 8. Motion — Restrained Live Micro-interactions
 
 - **No ambient loop** — a status mark never blinks or pulses (§12.9).
-- **로딩 표시** (로딩 중에만 돈다, 모두 reduced-motion 게이트 필수 §8.4):
-  - skeleton pulse 1.4s ease-in-out — 화면 `<style>` class 로만 (inline `animation` 은 reduce 블록이 덮지 못해 금지): `.skel-pulse-c`(cost).
+- **Loading marks** (they run only while loading; every one requires the reduced-motion gate, §8.4):
+  - skeleton pulse 1.4s ease-in-out — only through a class in a screen `<style>` (an inline `animation` is forbidden because the reduce block cannot override it): `.skel-pulse-c` (cost).
   - spinner: `.ga-spin` 0.9s (dashboard) · `.doc-action-spinner` 900ms (clauded-docs) · `.i-act-spin` 0.7s (improvement) · `RefreshButton` · `LoadingPlaceholder` icon `motion-safe:animate-spin` (Tailwind 1s).
-  - 정적 skeleton: `SkeletonRows` — 애니메이션 없음 (§3.3).
-  - 새 로딩 표시는 `LoadingPlaceholder` (region) · `SkeletonRows` (표) atom 으로. screen-local skeleton keyframe 신설 금지.
+  - static skeleton: `SkeletonRows` — no animation (§3.3).
+  - A new loading mark uses the `LoadingPlaceholder` (region) · `SkeletonRows` (table) atoms. Never add a screen-local skeleton keyframe.
 
 ### 8.1 Motion hierarchy
 
-- **primary — overlay 진입** (퇴장 모션 없음 — 즉시 닫힘):
+- **primary — overlay entry** (no exit motion — it closes at once):
   - drawer: `detailDrawerSlide` translateX 100%→0, 240ms `cubic-bezier(0.16, 1, 0.3, 1)`.
   - fullscreen: `detailFade` opacity, 180ms ease-out · confirm: `detailPop` opacity + scale 0.97→1, 180ms ease-out.
   - alert-card: `detailFade` 150ms `cubic-bezier(0.2, 0, 0, 1)` (effects-fast).
-- **secondary — hover 깊이 · 상태**: `border-color` + `box-shadow` (+ `background`) 120ms — `.btn` · `.field` · 화면 행 `.doc-row` · `.outcome-row` (background) · improvement 타일 `.i-tile-hover` (box-shadow, transform lift 없음). Tailwind 유틸은 `motion-safe:` + `duration-[120ms]`.
+- **secondary — hover depth · state**: `border-color` + `box-shadow` (+ `background`) 120ms — `.btn` · `.field` · the screen rows `.doc-row` · `.outcome-row` (background) · the improvement tile `.i-tile-hover` (box-shadow, no transform lift). Tailwind utilities take `motion-safe:` + `duration-[120ms]`. The image viewer's zoom by a button, a key, a double-click or a double tap: `transform` 120ms; the wheel, a drag and a pinch follow the hand at once.
 - **ambient**: none.
-- **즉시** (transition 없음): disclosure chevron 회전 · checkbox toggle (`.ctl-checkbox`) · Recharts `Tooltip` 추종 (`isAnimationActive={false}`, series 와 동일).
+- **instant** (no transition): disclosure chevron rotation · checkbox toggle (`.ctl-checkbox`) · Recharts `Tooltip` following (`isAnimationActive={false}`, the same as the series).
 
-### 8.2 데이터 변경 신호
+### 8.2 Data-change signal
 
-- 데이터 변경은 애니메이션하지 않는다 — 새 값은 제자리에서 다시 렌더. 리스트 reorder transition · sparkline draw 도 없다.
+- A data change is never animated — the new value re-renders in place. There is no list reorder transition or sparkline draw either.
 
-### 8.3 타이밍 표준
+### 8.3 Timing standard
 
-- hover/state-change 120ms · alert 진입 150ms · fullscreen/confirm 진입 180ms · drawer 진입 240ms · skeleton 1.4s · spinner 0.7–1s.
-- informational 요소의 `animation: infinite` 는 로딩 표시 외 금지.
-- toast 는 진입 모션 없음. 화면 배너는 AlertCard 진입(150ms)을 물려받는다 — screen-local 진입 keyframe 금지.
-- dev-only `.twk-panel` thumb · toggle 150ms 는 product chrome 밖 (§3.5), reduce 게이트 있음.
+- hover/state-change 120ms · alert entry 150ms · fullscreen/confirm entry 180ms · drawer entry 240ms · skeleton 1.4s · spinner 0.7–1s.
+- `animation: infinite` on an informational element is forbidden except for a loading mark.
+- A toast has no entry motion. A screen banner inherits the AlertCard entry (150ms) — no screen-local entry keyframe.
+- The 150ms of the dev-only `.twk-panel` thumb · toggle is outside product chrome (§3.5) and has the reduce gate.
 
-### 8.4 prefers-reduced-motion 계약 (필수)
+### 8.4 prefers-reduced-motion contract (required)
 
-- 모든 모션은 `@media (prefers-reduced-motion: reduce)` 게이트를 갖는다. reduce 범위:
-  - `base.css` (파일 순서): `DetailSurface` 3 variant 진입 (`.detail-drawer` · `.detail-fullscreen` · `.detail-confirm` 의 `.detail-panel`) `animation-duration: 0.01ms !important` · `.alert-card` 애니메이션 정지 · `.btn` transition 제거 · `.field` · `.field-affix` transition 제거.
-  - 화면별 `<style>`: `.ga-spin` · `.skel-pulse-c` · `.outcome-row` · `.doc-action-spinner` · `.doc-row` · `.tbl.doc-ledger-busy` · `.i-act-spin` (`animation-duration: 0.01ms`) · `.i-tile-hover` · architecture 노드 · dev-only `.twk-seg-thumb` · `.twk-toggle` (`__TWEAKS_STYLE`).
-  - Tailwind 유틸: `motion-safe:` prefix 가 게이트 (`animate-spin` · `transition-colors` · `transition-opacity`).
-- **finder** (merged tree 에서 허용 hit 만):
-  - CSS: `grep -rnE "@keyframes|animation *:|transition *:|translateY" public/src public/styles` — hit 마다 같은 selector 의 reduce 블록이 있어야 한다. 허용 hit: 위 reduce 범위의 rule 과 그 keyframe · 정적 `translateY(-50%)` ×2 · 주석.
-  - Tailwind (게이트 prefix 없는 유틸): `grep -rnE "(^|[^:a-z_-])(transition|transition-[a-z]+|animate-[a-z]+)([^a-z_:-]|$)" public/src` — 허용 hit: 주석 · prose 문자열뿐.
-  - grep 밖: Recharts `Tooltip` 기본값 `isAnimationActive` (wrapper `transition: transform 400ms`) — 모든 `<Tooltip>` 에 `isAnimationActive={false}` 가 있는지 눈으로 확인.
+- Every motion has the `@media (prefers-reduced-motion: reduce)` gate. What reduce covers:
+  - `base.css` (in file order): `.queue-viewer-figure > img.is-eased` transition removed · the entry of the 3 `DetailSurface` variants (the `.detail-panel` of `.detail-drawer` · `.detail-fullscreen` · `.detail-confirm`) `animation-duration: 0.01ms !important` · `.alert-card` animation stopped · `.btn` transition removed · `.field` · `.field-affix` transition removed.
+  - per-screen `<style>`: `.ga-spin` · `.skel-pulse-c` · `.outcome-row` · `.doc-action-spinner` · `.doc-row` · `.tbl.doc-ledger-busy` · `.i-act-spin` (`animation-duration: 0.01ms`) · `.i-tile-hover` · architecture nodes · dev-only `.twk-seg-thumb` · `.twk-toggle` (`__TWEAKS_STYLE`).
+  - Tailwind utilities: the `motion-safe:` prefix is the gate (`animate-spin` · `transition-colors` · `transition-opacity`).
+- **finder** (allowed hits only on the merged tree):
+  - CSS: `grep -rnE "@keyframes|animation *:|transition *:|translateY" public/src public/styles` — every hit must have a reduce block for the same selector. Allowed hits: the rules covered by reduce above and their keyframes · static `translateY(-50%)` ×2 · comments.
+  - Tailwind (a utility with no gate prefix): `grep -rnE "(^|[^:a-z_-])(transition|transition-[a-z]+|animate-[a-z]+)([^a-z_:-]|$)" public/src` — allowed hits: comments and prose strings only.
+  - Outside grep: the Recharts `Tooltip` default `isAnimationActive` (wrapper `transition: transform 400ms`) — check by eye that every `<Tooltip>` carries `isAnimationActive={false}`.
 
 ---
 
-## 9. 접근성 & 성능 가드레일 (A11y & Performance)
+## 9. Accessibility & Performance Guardrails
 
-### 9.1 WCAG (검증 가능 항목)
+### 9.1 WCAG (verifiable items)
 
-- 본문 텍스트 ≥ **4.5:1** · large-text (≥ 18.66px bold · ≥ 24px) ≥ 3:1 · UI · glyph ≥ 3:1 · AAA (7:1) 권장. 모든 면(`--elev-2` 포함)에서 — §4.1 표. `cat-2` / `cat-4` 는 text 색 금지.
-- 투명 표면 위 텍스트는 렌더된 합성(glass + 실배경) 기준, 가장 불리한 배경에서 측정 · scrim `rgb(var(--elev) / ≥0.85)`.
-- **hit target**: 인터랙티브 atom 최소 높이 `--ctl-min-h` 32px. 절대 하한 = WCAG 2.2 §2.5.8 24×24 (`.pill--interactive` min-width 24 · ≤ 640px drawer head 버튼 ≥ 24).
-- **One focus rule**: the ring shows iff `:focus-visible` matches, operable or not = `outline` `--focus-ring-width` solid `--focus-ring` + `--focus-ring-offset`. box-shadow ring 금지.
+- Body text ≥ **4.5:1** · large-text (≥ 18.66px bold · ≥ 24px) ≥ 3:1 · UI and glyphs ≥ 3:1 · AAA (7:1) recommended. On every surface (`--elev-2` included) — §4.1 table. `cat-2` / `cat-4` are never a text colour.
+- Text on a transparent surface is judged on the rendered composite (glass + the real background), measured over the least favourable background · scrim `rgb(var(--elev) / ≥0.85)`.
+- **hit target**: minimum height of an interactive atom `--ctl-min-h` 32px. Absolute floor = WCAG 2.2 §2.5.8 24×24 (`.pill--interactive` min-width 24 · drawer head buttons at ≤ 640px ≥ 24).
+  - **Phone (≤ 640px)**: a tap target is 44 = `--ctl-min-h` + two `--space-1_5`. Every icon button, a segmented choice, a menu's item and the navigation's rows are 44 boxes; a stat label's ⓘ keeps its one-line box and takes the 44 through its hit area, on both axes.
+  - A 44 icon button never changes the height of the line that holds it: in a card head, a card bar (a bulk-action bar included), a toolbar row, a filter bar, a pagination row, a drawer head or foot and a stacked table row it overhangs the line's own padding by the 12 it grew. A plain table row with a row-menu glyph is the one line that grows (40 → 52), so the targets of two neighbouring rows never overlap.
+- **Touch**: every control (`a` · `button` · `input` · `select` · `textarea` · `label` · `summary` · the control roles · a focusable `tabindex`) is `touch-action: manipulation` → a press acts at once, the page still pans and pinches. The press flash is `--tint-select` (`-webkit-tap-highlight-color` on `html`). A drawer's `.detail-body` is `overscroll-behavior: contain`. The sign-in page carries the same two rules in its own sheet.
+- **Typed text on a phone (≤ 640px)**: `.field` · `.bar-search-field` · `.queue-compose-text` take `--fs-title` 16 — iOS zooms the page in on a focused field under 16 and leaves it zoomed; the line box and the 32 height stay. Sign-in page included.
+  - A machine string field (a custom model id, the agent name that confirms a delete) is typed as written: `autoComplete="off"` · `autoCapitalize="none"` · `autoCorrect="off"` · `spellCheck={false}`.
+  - `BarSearch`: `autoComplete="off"` · `spellCheck={false}` · `enterKeyHint="search"` (the list filters as the text changes).
+- **Browser bars**: `<meta name="theme-color">` = `--surface` as hex (`#0c0a09`) on `index.html` and `sign-in.html`.
+- **One focus rule**: the ring shows iff `:focus-visible` matches, operable or not = `outline` `--focus-ring-width` solid `--focus-ring` + `--focus-ring-offset`. No box-shadow ring.
   - Programmatic focus follows the input that caused it: after a keyboard action it rings, after a mouse click it does not (route h1 · Retry hand-off). No marker attribute forces a ring; no `[tabindex="-1"]:focus { outline: none }` override.
   - First load moves no focus (`app.jsx` → `focusedRoute` guard).
-  - `.seg` 버튼은 inset ring (`outline-offset` = −`--focus-ring-width`) · `.field-affix` 는 `:has(:focus-visible)` 로 wrapper outline · `outline: none` 은 대체 표시가 있을 때만.
+  - A `.seg` button takes an inset ring (`outline-offset` = −`--focus-ring-width`) · `.field-affix` outlines its wrapper through `:has(:focus-visible)` · `outline: none` only where a replacement indicator exists.
   - Panel ring: a panel over a scrim (drawer · fullscreen · confirm) rings inset, on its own fill; a floating panel with no scrim (popover) keeps the outer 2px gap ring.
     - Why: an outer ring on a scrim-backed panel lands on the scrim or off the viewport edge.
     - Pinned: `app.focus-ring.e2e` — every surface ≥3:1 against the colours under its ring.
-- skip link = 첫 Tab stop → `#main-content`.
-- ⓘ 정의는 버튼 + `aria-describedby`, hover-only 금지. tone glyph 는 aria-hidden, 단어는 sr-only (`StatusDot` · nav badge).
-- 키보드: overlay 는 focus trap + 트리거 복귀 (§7.8) · 테이블 행 · chip 은 roving focus 헬퍼 (`getRovingIndex` · `getRowFocusProps`).
+- skip link = the first Tab stop → `#main-content`.
+- An ⓘ definition is a button + `aria-describedby`, never hover-only. A tone glyph is aria-hidden, its word sr-only (`StatusDot` · nav badge).
+- Keyboard: an overlay has a focus trap + return to the trigger (§7.8) · table rows and chips use the roving focus helpers (`getRovingIndex` · `getRowFocusProps`).
 
-### 9.2 backdrop-filter 성능 예산
+### 9.2 backdrop-filter performance budget
 
 - **Product surfaces: no backdrop-filter** — the overlay scrim is solid (§12.9). The budget below binds only the dev-only tweaks panel (§3.5).
-- blur radius ≤ 12px · 뷰포트당 ≤ 2 · 스크롤 리스트 아이템 금지.
-- 각 backdrop-filter = 새 GPU 컴포지팅 레이어 + 스크롤마다 repaint → 상시 표면 금지.
+- blur radius ≤ 12px · ≤ 2 per viewport · never on a scrolling list item.
+- Each backdrop-filter = a new GPU compositing layer + a repaint on every scroll → never on a persistent surface.
 
-### 9.3 prefers-reduced-transparency 계약
+### 9.3 prefers-reduced-transparency contract
 
 - Product overlays are solid only; a glass declaration (dev-only `.twk-panel`) keeps a solid reduced-transparency fallback.
 
@@ -872,90 +895,90 @@
 
 ---
 
-## 10. 일관성 체크리스트 (Consistency Checklist)
+## 10. Consistency Checklist
 
-모든 monitor 디자인/구현 작업은 아래를 만족한다.
+Every monitor design or implementation task satisfies the items below.
 
-**토큰**
-- [ ] 새 hue 없음 — 신규 색은 warm-stone 에서 도출한 kind A triplet, alpha 는 사용처 합성. 토큰 변경은 `tokens.css` 와 §3 블록을 같은 변경에서.
-- [ ] spacing 은 `--gap-*` role token · role key 만 (§12.1) — 화면에 ladder step · numeric Tailwind spacing · px 리터럴 없음.
-- [ ] font-size 는 `--fs-*` 만 (px 리터럴 없음) · radius 는 role 토큰 · shadow 는 `--shadow-*` 만 (하드코딩 금지, §3.4 finder 허용 hit 만).
+**Tokens**
+- [ ] No new hue — a new colour is a kind A triplet derived from warm-stone, with alpha composed at the point of use. A token change updates `tokens.css` and the §3 blocks in the same change.
+- [ ] Spacing uses only the `--gap-*` role tokens and role keys (§12.1) — no ladder step, numeric Tailwind spacing or px literal in a screen.
+- [ ] font-size is `--fs-*` only (no px literal) · radius uses the role tokens · shadow is `--shadow-*` only (nothing hardcoded; only the allowed hits of the §3.4 finder).
 
-**타이포 · 카피**
-- [ ] 렌더 텍스트 ≥ 13px (map default view · tweaks 패널 포함) · six steps (§12.2) · 수치는 sans tnum, mono 는 machine string 만 · sentence case · italic 없음 · unit 은 value 한 step 아래.
-- [ ] copy cap: card title ≤ 24 · header meta ≤ 32 · stat label 줄바꿈 (자르지 않음) · stat context 1줄 · footnote ≤ 90 (카드당 1). 초과 설명은 ⓘ drawer — hover-only `title` 아님.
-- [ ] 데이터 텍스트는 clamp, 고쳐 쓰지 않음. 전체가 읽혀야 하는 header meta 는 텍스트 1.1배에서도 들어가고, 긴 형태는 caller span 의 `title`.
+**Type · copy**
+- [ ] Rendered text ≥ 13px (the map default view and the tweaks panel included) · six steps (§12.2) · numbers are sans tnum, mono is for machine strings only · sentence case · no italics · a unit is one step below its value.
+- [ ] copy caps: card title ≤ 24 · header meta ≤ 32 · a stat label wraps (never truncates) · stat context 1 line · footnote ≤ 90 (1 per card). An explanation over its cap goes in the ⓘ drawer — not a hover-only `title`.
+- [ ] Data text is clamped, never rewritten. Header meta that must be read whole fits at 1.1 times its text too, and the long form is the `title` of the caller's span.
 
-**레이아웃 · 카드**
-- [ ] card head 는 한 줄 48px, 긴 설명은 ⓘ · 아이콘은 `Icon`(Lucide) 으로만, bare (circle · tile 금지) · menu · tab 은 label 만.
-- [ ] O1–O5 (§12.3 · §12.1 · §12.6): bar control 무테 · filter trigger = dim axis + ink value, colon 없음 · current page = sunken square, ink 500 · bar 마다 같은 `--card-pad` inline column · page header 한 줄, sub-line 없음.
-- [ ] taxonomy (§12.3): 정보에는 edge · control 높이 · pointer 없음 · 상단 수치는 stat row (§12.8) · record detail 은 drawer, modal 은 destructive confirm 만.
-- [ ] `SplitRow` 는 `1:1`/`2:1` · layout `equal` 기본, rail/non-peer 는 `content`.
-- [ ] peer 행 stretch 는 ≥ 75% 일 때만 — 아니면 row budget → condensed S → re-pair, filler 금지.
-- [ ] 목록은 S/M/L slot 의 row budget + `Show all N` foot, stretched 행 안 중첩 스크롤 없음.
+**Layout · cards**
+- [ ] A card head is one 48px line, and a long explanation goes behind ⓘ · icons only through `Icon` (Lucide), bare (no circle or tile) · menus and tabs are label-only.
+- [ ] O1–O5 (§12.3 · §12.1 · §12.6): bar controls have no border · filter trigger = dim axis + ink value, no colon · current page = sunken square, ink 500 · the same `--card-pad` inline column on every bar · the page header is one line, no sub-line.
+- [ ] taxonomy (§12.3): information has no edge, control height or pointer · top-line numbers are a stat row (§12.8) · record detail opens in a drawer, a modal only for a destructive confirm.
+- [ ] `SplitRow` is `1:1`/`2:1` · layout `equal` by default, `content` for a rail or non-peers.
+- [ ] A peer row stretches only at ≥ 75% — otherwise row budget → condensed S → re-pair, never filler.
+- [ ] A list takes the row budget of its S/M/L slot + a `Show all N` foot; no nested scroll inside a stretched row.
 
-**색 · severity**
-- [ ] severity = glyph + 색 + 단어. tone 은 glyph 에만 — shell · stripe · fill · border 아님 (예외는 §4.2 의 허용 예외 · finder 허용 hit 목록 그대로). §4.2 finder 1 · 1b · 2 · 3 은 허용 hit 만.
-- [ ] accent 는 링크 · focus ring 에만, selected · current mark 는 ink (§12.4) · 한 view 에 한 fact 한 자리 (§12.7).
-- [ ] severity 요소를 glass/blur 위에 올리지 않음 · `--cat-*` 는 분류(차트)에만, cat-2/4 text 금지 · focus 는 `--focus-ring` (`--accent` 아님).
+**Colour · severity**
+- [ ] severity = glyph + colour + word. Tone goes on the glyph only — not on a shell, stripe, fill or border (the exceptions are exactly the §4.2 allowed exceptions and the finders' allowed-hit lists). The §4.2 finders 1 · 1b · 2 · 3 return allowed hits only.
+- [ ] Accent never paints link text or the focus ring (§4.4): links are ink, the ring is `--focus-ring`; selected and current marks are ink (§12.4) · one fact, one place per view (§12.7).
+- [ ] No severity element on glass/blur · `--cat-*` only for categories (charts), cat-2/4 never as text · focus is `--focus-ring` (not `--accent`).
 
-**유리 · 깊이**
-- [ ] product 표면에 backdrop-filter 없음 — scrim solid 0.42 · card = one hairline, shadow · inset 없음 (§12.9); dev-only tweaks 패널만 예외 (§3.5).
-- [ ] raised = border 만, shadow 는 raised-2 · overlay 부터 · 떠오름은 휘도 step.
-- [ ] glass 표면에 scrim + border + dark 보상 + reduced-transparency fallback.
+**Glass · depth**
+- [ ] No backdrop-filter on a product surface — scrim solid 0.42 · card = one hairline, no shadow or inset (§12.9); the dev-only tweaks panel is the only exception (§3.5).
+- [ ] raised = border only; shadows start at raised-2 and overlay · lift comes from the luminance step.
+- [ ] A glass surface has scrim + border + dark compensation + reduced-transparency fallback.
 
-**모션**
-- [ ] ambient 루프 없음 (status mark 의 blink · pulse 금지), 로딩 표시는 로딩 중에만 · 타이밍 hover 120 · alert 150 · fullscreen/confirm 180 · drawer 240ms.
-- [ ] 모든 모션에 `prefers-reduced-motion: reduce` 게이트 — CSS 는 reduce 블록, Tailwind 유틸은 `motion-safe:`, inline `animation` 금지. §8.4 finder 2개는 허용 hit 만 · Recharts `Tooltip` 은 `isAnimationActive={false}`.
+**Motion**
+- [ ] No ambient loop (a status mark never blinks or pulses); loading marks run only while loading · timing hover 120 · alert 150 · fullscreen/confirm 180 · drawer 240ms.
+- [ ] Every motion has the `prefers-reduced-motion: reduce` gate — a reduce block for CSS, `motion-safe:` for Tailwind utilities, no inline `animation`. The 2 §8.4 finders return allowed hits only · a Recharts `Tooltip` has `isAnimationActive={false}`.
 
-**접근성 · 성능**
-- [ ] 본문 텍스트 ≥ 4.5:1, UI · glyph ≥ 3:1 — 모든 면에서. glass/투명 표면 위 텍스트는 합성 대비를 가장 불리한 배경에서 실측해 기록 (토큰 self-attestation 아님).
-- [ ] 인터랙티브 atom 높이 ≥ `--ctl-min-h` 32, 절대 하한 24×24 · 보이는 focus outline 하나, ring iff `:focus-visible` (§9.1), `outline: none` 은 대체 표시와 함께만.
+**Accessibility · performance**
+- [ ] Body text ≥ 4.5:1, UI and glyphs ≥ 3:1 — on every surface. For text on a glass/transparent surface, measure the composite contrast over the least favourable background and record it (not a token self-attestation).
+- [ ] Interactive atom height ≥ `--ctl-min-h` 32, absolute floor 24×24 · one visible focus outline, ring iff `:focus-visible` (§9.1), `outline: none` only together with a replacement indicator.
 
-**슬롭 금지**
-- [ ] 더미 섹션 · 발명 통계 · lorem 채움 · 가짜 SVG 일러스트 없음 (빈자리는 `EmptyState` 또는 레이아웃).
-- [ ] aggressive 그라데이션 · beige/peach 캔버스 기본값 · 순백(#fff) dark 텍스트 없음.
+**No slop**
+- [ ] No dummy sections, invented statistics, lorem filler or fake SVG illustrations (an empty spot takes `EmptyState` or the layout).
+- [ ] No aggressive gradients, beige/peach canvas defaults or pure-white (#fff) dark-theme text.
 
 ---
 
-## 11. AI Model Guidelines (MCP / Codegen 소비 규칙)
+## 11. AI Model Guidelines (MCP / Codegen Consumption Rules)
 
-- Figma Make · MCP-fed coding agent 가 이 문서를 소비할 때의 규칙. 자동 생성 레이아웃은 §1 철학과 §10 체크리스트로 검토한 뒤 머지한다.
-- **스택 사실 (코드 생성 전 필수)**:
-  - Tailwind CDN-JIT + 런타임 `tailwind.config` 객체. Tailwind v4 `@theme` / Oxide / OKLCH 가 **아니다** → `@theme` 자동 토큰 · `text-[var(…)]` 색 파싱 가정 불가.
-  - JSX 는 esbuild 로 precompile — `public/src` 의 `.jsx` 를 고치면 `npm run build:jsx` (`public/src/data/*.js` 는 빌드 없이 로드).
-    - 새 `.jsx` 파일은 `package.json` → `build:jsx` 진입점 목록과 `index.html` 의 `dist/` script 태그에 함께 추가 — 목록 밖 파일은 빌드 · 로드되지 않는다.
-  - UI 는 `window.UI` atom 으로 생성 (`Card` · `CardHead` · `SplitRow` · `DetailSurface` · `Badge` · `Table` · `StatRow` · `EmptyState` · `AgentName`).
-  - 로딩 · 오류 · 신선도 상태도 atom 으로: `LoadingPlaceholder` · `SkeletonRows` · `RegionFailure` · `PageErrorBanner` · `AlertCard` · `RetryButton` · `FreshnessStamp` · `RefreshButton` (§3.3).
+- The rules for when Figma Make or an MCP-fed coding agent consumes this document. An auto-generated layout is reviewed against the §1 philosophy and the §10 checklist before it is merged.
+- **Stack facts (required before generating code)**:
+  - Tailwind 3.4 static build + the `public/tailwind-config.js` theme object. It is **not** Tailwind v4 `@theme` / Oxide / OKLCH → never assume `@theme` automatic tokens or `text-[var(…)]` colour parsing.
+  - JSX is precompiled by esbuild — after editing a `.jsx` in `public/src`, run `npm run build:jsx` (`public/src/data/*.js` loads without a build).
+    - A new `.jsx` file is added to both the `package.json` → `build:jsx` entry-point list and the `dist/` script tags in `index.html` — a file outside the list is neither built nor loaded.
+  - Generate UI from the `window.UI` atoms (`Card` · `CardHead` · `SplitRow` · `DetailSurface` · `Badge` · `Table` · `StatRow` · `EmptyState` · `AgentName`).
+  - Loading, error and freshness states come from atoms too: `LoadingPlaceholder` · `SkeletonRows` · `RegionFailure` · `PageErrorBanner` · `AlertCard` · `RetryButton` · `FreshnessStamp` · `RefreshButton` (§3.3).
 
 **Non-negotiable**
 
-- warm-stone 팔레트 + `tokens.css` 토큰, 새 hue 금지, 새 색 토큰은 kind A triplet.
-- type 은 `--fs-*` 만 · 13px floor · px 리터럴 금지. copy cap (title 24 · meta 32 · stat label 줄바꿈 · stat context 1줄 · footnote 90), 초과분은 ⓘ drawer.
-- `SplitRow` ratio 는 `1:1` / `2:1` 만.
+- The warm-stone palette + the `tokens.css` tokens, no new hue, a new colour token is a kind A triplet.
+- Type is `--fs-*` only · 13px floor · no px literal. Copy caps (title 24 · meta 32 · a stat label wraps · stat context 1 line · footnote 90); the excess goes in the ⓘ drawer.
+- The `SplitRow` ratio is `1:1` / `2:1` only.
 - spacing = `--gap-*` role tokens / role keys only (§12.1) · numbers sans tnum, mono only for machine strings, sentence case, no italics (§12.2) · one look per taxonomy row under the O1 law (§12.3).
-- severity = glyph + 색 + 단어, tone 은 glyph 에만 — shell · stripe · fill · border 금지 (§4.2 허용 예외만).
-- focus 는 `--focus-ring` outline (`--accent` 아님), ring iff `:focus-visible` · 인터랙티브 atom 높이 `--ctl-min-h`.
-- 모든 product 표면 불투명, scrim solid, card = one hairline (§12.9).
-- raised = border 만 · raised-2 = `--elev-2`.
-- 모든 glass 에 reduced-transparency fallback, 모든 모션에 reduced-motion 게이트.
+- severity = glyph + colour + word, tone on the glyph only — never a shell, stripe, fill or border (only the §4.2 allowed exceptions).
+- Focus is a `--focus-ring` outline (not `--accent`), ring iff `:focus-visible` · interactive atom height `--ctl-min-h`.
+- Every product surface is opaque, the scrim solid, card = one hairline (§12.9).
+- raised = border only · raised-2 = `--elev-2`.
+- Every glass has a reduced-transparency fallback, every motion a reduced-motion gate.
 
 **Flexible**
 
-- dev-only glass blur (8–12px) · glass fill 불투명도 0.8–0.85.
-- 카드 slot 선택 (S/M/L) · `SplitRow layout` 선택 (근거: peer 여부).
-- overlay 진입 easing (effects 계열, overshoot 없음).
+- dev-only glass blur (8–12px) · glass fill opacity 0.8–0.85.
+- The card slot choice (S/M/L) · the `SplitRow layout` choice (basis: whether the cards are peers).
+- The overlay entry easing (the effects family, no overshoot).
 
-**Bad examples (생성 금지 앵커)**
+**Bad examples (anchors for what never to generate)**
 
-- ✕ `.card { backdrop-filter: blur(16px); }` — 상시 카드 그리드 일괄 blur (AP-1 · 성능 · 뭉개짐).
-- ✕ `.alarm-row[data-tone="crit"] { background: rgb(var(--crit) / 0.12); backdrop-filter: blur(10px); }` — tone 을 행 fill 에 칠하고 severity 위 blur (AP-6).
-- ✕ `<span className="pill" style={{ background: 'rgb(var(--warn) / 0.15)' }}>` — tone 을 배지 shell 에 칠함. `Badge role="status" tone="warn"` 로.
-- ✕ `.card-sub { font-size: 12px; }` — floor 아래 px 리터럴.
+- ✕ `.card { backdrop-filter: blur(16px); }` — a blanket blur on the persistent card grid (AP-1 · performance · smearing).
+- ✕ `.alarm-row[data-tone="crit"] { background: rgb(var(--crit) / 0.12); backdrop-filter: blur(10px); }` — paints the tone on the row fill and blurs over a severity element (AP-6).
+- ✕ `<span className="pill" style={{ background: 'rgb(var(--warn) / 0.15)' }}>` — paints the tone on the badge shell. Use `Badge role="status" tone="warn"`.
+- ✕ `.card-sub { font-size: 12px; }` — a px literal under the floor.
 - ✕ `<input className="field" type="search">` in a filter bar — a bordered bar search (O1); the bar search is sunken fill + icon (§12.3).
 - ✕ `<h3 className="uppercase tracking-wider">` — an eyebrow label; sentence case (§12.2).
 - ✕ `className="p-3 mb-4 gap-1.5"` in a screen — raw ladder steps; take a role key (§12.1).
-- ✕ 빈 카드를 발명 통계("99% faster") · 더미 차트로 채우기 (슬롭).
+- ✕ Filling an empty card with invented statistics ("99% faster") or a dummy chart (slop).
 
 ## 12. Admin-console system — Quiet Instrument
 
@@ -982,7 +1005,7 @@
 | `--gap-control` / `--gap-control-group` | 8 / 16 | toolbars, header line, card-head right slot: inside a group / between groups |
 | `--gap-chart-cell` | 2 | between cells of a heat grid or a swatch strip; nothing else |
 
-- Role keys (`index.html` → `tailwind.config`): padding `page`, `card-pad`; gap, margin and space every other role by name (`gap-control`, `space-y-section`, `mb-label`); no key is named `card`.
+- Role keys (`public/tailwind-config.js`): padding `page`, `card-pad`; gap, margin and space every other role by name (`gap-control`, `space-y-section`, `mb-label`); no key is named `card`.
 - Atom-owned padding, no inset role:
   - table cells → the cell atom; indented detail lines → the span cell's detail kind;
   - toolbars and captions → the `Table` caption slot and the `Card` bar slot; tiles and boxes → `Card` body blocks, rows or the stat row;
@@ -1036,7 +1059,8 @@
 |---|---|---|
 | Button — primary | the one commit action in a surface (Save, Approve) | ink fill, surface text, h32, radius 6, 14/500 |
 | Button — secondary | any other in-page action outside a bar (Show all) | elev fill + 1px `--control-edge`, h32, radius 6, 14/500 — fill + border is an open decision |
-| Button — quiet | an action inside a bar or header line (Refresh, Previous/Next, Reset filters) | no edge or fill at rest, dim text + icon, sunken fill on hover |
+| Button — quiet | an action inside a bar or header line whose act needs its word (Turn off, Show all) | no edge or fill at rest, dim text + icon, sunken fill on hover |
+| Button — icon | a familiar act inside a bar or header line (Refresh, Previous / Next, Reset filters, Clear selection, ⓘ, close) | the glyph alone, 16 in a 32 square, no edge or fill at rest; named by `aria-label` and `title`; selection-tint fill on hover (§7.4) |
 | Link | navigation to another page or document ("Task results →") | ink text, trailing →, underline on hover, no box, inline height |
 | Inline link | a document reference inside body text (`ProseText`, §7.13) | `a.prose-link`: ink text, always underlined (1 px, offset 0.2em; 2 px on hover), no arrow — the underline is its non-colour cue |
 | Search (bar) | free-text filter in a filter bar or card head | sunken fill + leading search icon, no border, h32, radius 6; focus ring on focus |
@@ -1054,7 +1078,7 @@
 - Retire: the `.pill` border, `.pill--ctl-h`, the Filters popover, `Badge role="count"` in prose, `Badge role="status"` in table cells, the `.seg` outer ring, the bordered `.field` as a bar search, the `--selected-fill` inversion on toggles.
 - **Filter bar**:
   - Every filter axis is a trigger on the bar showing its value; too many axes for one line → the bar wraps, never one "Filters · N" button.
-  - Reset filters (quiet) shows only while a filter is applied; at defaults it is hidden with its slot kept.
+  - Reset filters is an icon button (`filter-x`, `aria-label` = `title` = `Reset filters`) at the bar's end; it shows only while a filter is applied; at defaults it is hidden with its slot kept.
 - **Menu**: one surface for filter triggers and row-action overflow — inset and item gaps on role tokens, ✓ on chosen values, label-only items.
 - **Card head**: title 16/600 + sub 13 dim on one baseline; right slot = ⓘ icon button + at most one action (Link or quiet); never a badge beside a button at control height.
 - **Page header** (O5): one title line.
@@ -1072,20 +1096,21 @@
   - selected row = sunken fill + checked checkbox (multi-select tables); opened row (drawer open) = sunken fill + `aria-current="true"` + the drawer itself as the cue; a ledger with both states takes the `--tint-row-*` ladder (§7.5); hover stays `--sunken`;
   - nav current item = `--tint-select` + ink + 500 (§7.7); hover `--sunken` + ink;
   - selected segment / tab / current page = §12.3 and §12.6.
-- Accent marks text links and the focus ring only; selected and current marks use strong ink.
+- Accent never paints link text or the focus ring (§4.4): links are ink, the ring is `--focus-ring`. Selected and current marks use strong ink.
 - Status by colour alone is forbidden: a tone always rides a glyph + word; a bare coloured dot is never a status.
 
 ### 12.5 States — empty, loading, error
 
 - Every list, form and control specs empty, loading, error, invalid, disabled and in-progress.
-- Two empty states, both left-aligned on the card column (the card title's x), message 14 ink + hint 13 dim, no border or fill:
-  - **First use**: what is missing + when it fills or the action that creates it ("No runs yet — the wiki compiles nightly at 04:30").
-  - **No results**: `No records match these filters.` + Reset filters (quiet).
+- Two empty states, one structure (§7.10): icon 20 dim · title 14/500 ink · an optional description sentence 13 dim · at most one action — stacked and left-aligned on the card column (the card title's x), no border or fill:
+  - **First use**: the title says what is missing, the description when it fills or the action that creates it (`No runs yet` over `The first wiki cycle has not started.`). A window-scoped list names the thing in its title and the window in its description (`No cost events` over `None were recorded in the last 30 days.`).
+  - **No results**: the title `No results` + `No records match these filters.` (or the caller's sentence naming the filters) + Reset filters (quiet, its words kept: an empty state's one action is read, not guessed from a glyph).
+  - A tile's or a chart slot's own one-line reading of nothing (`No spend recorded`, `No data in range`) is a value, not an empty state, and stays one dim line.
 - Loading: skeleton rows at the real row height under the real header (loading marks: §8).
 - In-card error: the alarm-row geometry (§7.9) — glyph on the card column, cause and next step on the content column after it, Retry at the row end on the right card column, one hairline under it when more follows in the card; no tint, no radius.
 - A card has one head in every state: title, sub and ⓘ do not change with the data — the ⓘ says what the card measures, which still holds at zero.
 - Peer lanes in one card are a CSS grid with `grid-template-rows: subgrid` (header · body · foot), so headers share height and empty bodies share height; a lane header holds one line, secondary breakdowns move into the body or behind ⓘ.
-- An empty card collapses to its head + one empty line; it never keeps a stretched blank body.
+- An empty card collapses to its head + its one empty state; it never keeps a stretched blank body.
 
 ### 12.6 Tables, pagination and drawers
 
@@ -1093,14 +1118,14 @@
 - `th`: sentence case, 13/500 dim.
 - **Group header** (`TableCell kind="group-header"`, a `role="heading"` cell): 600, 12 above and 4 below — one kind, one look on every screen.
 - **Sort**: the sorted column shows an up/down arrow + `aria-sort`; other sortable columns a two-way icon; a separate "Sort" trigger only where no column carries the key.
-- **Numbers**: right-aligned, sans `tnum`; a unit attaches to its number (`148,203 runs`, Korean `148,203회`).
+- **Numbers**: right-aligned, sans `tnum`; a unit attaches to its number (`148,203 runs`).
 - **Cells**: a status column only where status varies; an empty cell reads `None` in faint ink, never blank.
   - Exception: a cell whose group heading fixes its value for every row in that group stays visually empty, with `None` in sr-only text; a `None` that varies by row stays faint `None`.
 - **Fixtures**: test and screenshot data mix long names, empty values and 1,000+ numbers.
-- **Row actions**: visible on every row, two at most, the second an overflow menu (⋯); or the whole row is the click target with no action buttons.
+- **Row actions**: visible on every row, two at most, the second an overflow menu (⋯); or the whole row is the click target with no action buttons. A menu's items are one control height tall, 44 on a phone (§9.1).
 - **Master–detail desk**: a screen whose rows are pending owner actions (the Queue) opens the pressed row in the list's own pane, with a way back and previous / next; record detail elsewhere still opens in the drawer.
 - **One selection**: on such a desk one tick per row of its rail is the whole selection — the scope of the list, the filter of the side thread and the recipients of the next send; a row is its checkbox's label, and opening, stepping or going back changes no tick.
-- **Pagination** (O3): left column = the range line, sans tnum 13 dim; right column = Previous / Next quiet. Page numbers, where shown: current = sunken-fill square + ink label at 500; others dim at 400; no border on any.
+- **Pagination** (O3): left column = the range line, sans tnum 13 dim; right column = Previous / Next icon buttons (§7.5). Page numbers, where shown: current = sunken-fill square + ink label at 500; others dim at 400; no border on any.
 - **No horizontal scroll** in drawers or cards: width overflow is solved by stacking, not scrolling.
 - Stacked mode: when the measured width of the table's own wrapper falls under the table's threshold, rows become stacked two-line items (primary 15 ink + meta line 13 dim), not a scrolling grid.
 - **Nested ledger** (`Table isNested`): a table inside a padded card body sits on that body's column — caption, first and last cell and stacked rows take no inset of their own; interior 12, row rule and row height stay the house ones, group and clickable rows included.
@@ -1138,7 +1163,7 @@
 - **Stat row** (`StatRow`, `ui.jsx`) — a card's top-line numbers, never a tile per stat:
   - One card, its stats divided by vertical hairlines, each = label 13/500 dim · value `--fs-stat` + unit · one context line (period or delta).
   - The stats share one label row, one value line and one context row: a label that wraps lowers the row's value line, never only its own value; a label wraps, never truncates.
-  - A label holding its counting rule's ⓘ (`CardInfo`) stays one line tall: the trigger sits in a box one label line tall, its 24 target a hit area that adds no height, so every label's text shares one top.
+  - A label holding its counting rule's ⓘ (`CardInfo`) stays one line tall: the trigger sits in a box one label line tall, its 24 target (44 on a phone, §9.1) a hit area that adds no height, so every label's text shares one top.
   - Only signals that change the next action; source and as-of time sit once in the card sub-line when every stat shares them, else on the stat's context line.
   - A stat that opens a drill-down is a Link-styled value, not a button tile.
   - Detail past a stat's context line goes to the card's one ⓘ, its body `StatNotes({ stats })`: one paragraph per stat with a note, 8 apart (`--gap-list`), its label in ink, then the note — a string, or a node such as `DayTokens` to keep a window token whole. Callers: Wiki Health (`wiki.jsx` → `WikiTileBand`) · Dashboard Status (`dashboard.jsx` → `StatusCard`).
@@ -1149,6 +1174,8 @@
   - No percentage-of-percentage or window-arithmetic prose: one delta ("+0.2 pt") with its comparison window inside ⓘ.
   - A fraction "(182/14,318)" is dropped when the count is already shown.
   - Counting method, sampling window, lane caps, glyph legends → ⓘ (`CardInfo`) — except the System map legend, the key to the canvas, which stays on the page (§7.14).
+    - The same holds for a sentence that only says what a section, a column or a control's choices mean (the Pattern ledger's `Live`, `Inert` and `×N`; how the model families of the Models page differ): it is the same in every state, so it sits in the card's ⓘ as `label — sentence`, never as a line or a footnote on the face.
+    - Sentences that stay on the face: a reading of this window's data (`Cycles ran on 5 of the 7 days.`), what an act will do before it is taken (a merge proposal, a turn-off, a delete), a degraded or failed state, an empty state's description (§12.5), and the steps of a setup flow.
   - A source repeated per row ("Read from daemon-config.json" ×6) → once in the card foot.
   - One-row summary rails that re-group the table beside them are removed.
 - **Charts**: only a pattern one number cannot show, typed by the question (trend, comparison, composition, distribution); a sparkline draws a real series or is removed.
@@ -1203,18 +1230,29 @@
 - Heat ramp and row-state ladder (composited on `--elev`): `--heat-1` 3.25, each step ≥ 1.44 over the one below · lowest row-state pairs (`--tint-row-3`) empty pip 3.06 · faint 5.28 · crit glyph 5.31 — full tables §4.1.
 - Regression: `test/tokens.contrast.unit.test.ts` (base-look pairs on every surface, ring on surface, the tints and badge fills on every ground they stand on, `--data`, the heat ramp, the row-state ladder).
 
+### 12.13 View state in the address
+
+- **What goes in**: what the person typed or picked on that screen — filters, search text, sort, the selected tab, the time range and the page number — as a query after the screen id: `#outcomes?q=timeout&result=fail&page=3`. Never a token or server data. A record id an older link carries (`doc`, `item`, `to`) stays where it is; the helper does not write it.
+- **One helper** (`window.UI.getViewState` · `setViewState` · `watchViewState` · `getViewHash`): a screen declares its keys once, each a choice from an allowed set, a whole number in a range or free text up to 200 characters.
+- **Defaults are omitted**: a key at its default leaves the address, so an untouched screen stays a bare `#screen` and Reset filters clears the query.
+- **Reading never fails**: an unknown key, a value outside the allowed set or range and text that does not decode all read as the default. Values are written with `encodeURIComponent`.
+- **Replace, never push**: every view-state write — a keystroke in a search field, a filter, sort, tab or range pick, a page step — replaces the current history entry; none adds one. Moving to another screen drops the previous screen's query.
+- **The address leads**: Back, Forward and a hand edit (`hashchange`) update the screen's state. The page number counts from 1 and returns to 1 when a filter changes.
+- **Keys**: `days` (Task results, Cost, Agents, Wiki run table) · `q` (Task results, Documents) · `sort` (Task results, Agents) · `page`, `agent`, `task_type`, `result`, `confidence`, `metric_pass`, `review_flag`, `attribution_source`, `scope` (Task results) · `view` (Learning) · `show`, `audience` (Documents) · `profile` (Queue).
+- Regression: `test/ui.view-state.client.unit.test.ts` · `test/screens.view-state.client.test.ts`.
+
 ---
 
 ### Research references (synthesized)
 
-- Axess Lab — *Glassmorphism Meets Accessibility* (blur-on-dynamic-bg · 4.5:1 실패 · reduced-transparency fallback).
-- Microsoft Learn (Fluent) — *Materials in Windows apps* (Acrylic transient / Mica 불투명 / Solid 상시 — §6.3 근거).
+- Axess Lab — *Glassmorphism Meets Accessibility* (blur-on-dynamic-bg · 4.5:1 failure · reduced-transparency fallback).
+- Microsoft Learn (Fluent) — *Materials in Windows apps* (Acrylic transient / Mica opaque / Solid persistent — the basis for §6.3).
 - Create with Swift — *Legibility & contrast in visionOS*.
-- Infinum — *iOS 26 Liquid Glass* (1.5:1 실측 · severity desaturation 경고).
+- Infinum — *iOS 26 Liquid Glass* (1.5:1 measured · severity desaturation warning).
 - Orizon — *Glassmorphism in 2026* ("never body text on raw glass" · ≤ 2 blur layers).
-- Design Systems Surf · Atlassian Elevation · Muzli (dark 는 그림자 대신 surface color step · 4단계 elevation).
-- Matuzo — *prefers-reduced-transparency* (fallback 패턴).
+- Design Systems Surf · Atlassian Elevation · Muzli (dark uses a surface color step instead of a shadow · 4-level elevation).
+- Matuzo — *prefers-reduced-transparency* (fallback pattern).
 - Smashing — *UX for Real-Time Dashboards* (≤ 5 focal/zone).
 - Feature-Sliced Design — *Design Token Architecture* (primitive → semantic → component).
 - Payload 3 admin · Strapi 5 content manager · PatternFly card sizing (Quiet Ledger referent · S/M/L slot).
-- Atrium (architecture) — glass-roofed central void · diffuse top-light · layered galleries (movement 근거).
+- Atrium (architecture) — glass-roofed central void · diffuse top-light · layered galleries (the basis for the movement).

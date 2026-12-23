@@ -4,6 +4,20 @@
   - Every edit stays inside the change's declared file set (`scoped/scope-dev.md` → `## Modification Scope Constraint (Surface Area Constraint) [DEV]`).
   - A pre-existing violation in a test the change does not touch, or an owning file outside that set, goes into `concerns` and is never edited.
 
+## Agent Injection Core
+
+- **Coupled-test check**: on every change, check the tests and CI jobs that exercise or read what the change touched — a green run reveals none of the classes below.
+  - Find them by grepping the test and CI trees for each symbol, string literal, heading or path the change removed or renamed, then reading every hit.
+  - Stale: its subject remains, but it asserts or names the old text or behavior and still passes.
+  - Obsolete: exercises nothing the change left, or now skips silently.
+  - Wrong: its subject remains, but it fails because it expects the old text or behavior.
+  - Fix each inside the declared file set; outside it → name the test and its class in `concerns`.
+  - Remove or rename a test only for a reason this check accepts, named in `concerns` as its sub-bullets state; never delete, skip or loosen a test to turn a red run green.
+    - Every test the change loosens (wider tolerance, weaker bound, an exact match widened to a partial one) or re-pins (changed expected value) is named in `concerns` with the rule change that requires it and that rule's source: the user's words, or a plan line the user approved.
+    - Every test the change renames or retires is named in `concerns` with its own reason: a **Deletion duty** subsumption, stale or obsolete under this check, the **ID ban**, or a **Fold-back** merge.
+    - "To make it pass" or a bare "by design" is never a reason.
+  - Why: agents fix what fails and miss what stays green, so a stale test survives every run.
+
 ## Test Quality
 
 ### What makes a test a test
@@ -146,17 +160,6 @@ Every table row carries a name stating its condition — an unnamed row fails wi
   - Coverage may point at an untested risky branch; it never decides that a test is needed or that testing is enough.
   - Keep a project's existing coverage gate; never add one.
   - Why: a coverage target buys tests that execute code without checking it.
-- **Coupled-test check**: on every change, check the tests and CI jobs that exercise or read what the change touched — a green run reveals none of the classes below.
-  - Find them by grepping the test and CI trees for each symbol, string literal, heading or path the change removed or renamed, then reading every hit.
-  - Stale: its subject remains, but it asserts or names the old text or behavior and still passes.
-  - Obsolete: exercises nothing the change left, or now skips silently.
-  - Wrong: its subject remains, but it fails because it expects the old text or behavior.
-  - Fix each inside the declared file set; outside it → name the test and its class in `concerns`.
-  - Remove or rename a test only for a reason this check accepts, named in `concerns` as its sub-bullets state; never delete, skip or loosen a test to turn a red run green.
-    - Every test the change loosens (wider tolerance, weaker bound, an exact match widened to a partial one) or re-pins (changed expected value) is named in `concerns` with the rule change that requires it and that rule's source: the user's words, or a plan line the user approved.
-    - Every test the change renames or retires is named in `concerns` with its own reason: a **Deletion duty** subsumption, stale or obsolete under this check, the **ID ban**, or a **Fold-back** merge.
-    - "To make it pass" or a bare "by design" is never a reason.
-  - Why: agents fix what fails and miss what stays green, so a stale test survives every run.
 
 ### Legitimate example tests (this is NOT a ban on examples)
 

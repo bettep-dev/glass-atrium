@@ -16,7 +16,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -31,6 +31,9 @@ import { registerDashboardRoutes } from "../src/server/routes/dashboard.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import type { CostKpiResponse } from "../src/server/types/cost.js";
 import type { KpiResponse } from "../src/server/types/dashboard.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const DC_KPI_GATE_DIR_PREFIX = "dc-kpi-gate-";
 
 const SUITE_MARKER = `dc-kpi-gate-${randomUUID().slice(0, 8)}`;
 const CANONICAL_AGENT = `${SUITE_MARKER}-canon`;
@@ -49,7 +52,7 @@ let tmpRoot: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "dc-kpi-gate-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), DC_KPI_GATE_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -88,7 +91,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, DC_KPI_GATE_DIR_PREFIX);
 });
 
 test("dashboard KPI: fail_count_24h delta counts only the canonical row", async (t) => {

@@ -73,7 +73,7 @@ const r = await agent('glass-atrium-intel-researcher', { goal: 'survey', schema:
   GATE_DEFS="${BATS_TEST_TMPDIR}/gate_defs.py"
   PROBE_PY="${BATS_TEST_TMPDIR}/probe.py"
   # Definitions only: cut at the module-level `try:` so importing runs no argv-reading dispatch.
-  awk 'index($0, "cat <<\047PY\047") > 0 { f = 1; next }
+  awk 'index($0, "verdict_py <<\047PY\047") > 0 { f = 1; next }
        f && $0 == "PY" { exit }
        f && $0 == "try:" { exit }
        f' "${HOOK_SH}" >"${GATE_DEFS}"

@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # advisory-subagent-budget.sh — PreToolUse advisory on a SUBAGENT's own inner tool_use.
 # On a MAIN-session call it lists this session's running agents idle past STALL_IDLE_MIN (list_stalled_agents):
-# the per-agent counter below is rewritten on every subagent call, so its mtime is the last-activity stamp.
+# the per-agent counter below is rewritten on every subagent call, so its mtime is the last-tool-call stamp;
+# the last activity is the newer of that and the agent's live-child marker (set_agent_activity).
+# The same call lists this session's teammates that went idle with no completion block ever delivered
+# (list_open_stops, from the marks of lib/open-stop.sh).
 #
 # Per-agent_id TOOL_USE counter; fires a STDERR advisory at ~70%/~80% of a TOOL_USE budget.
 # ADVISORY-FIRST — exits 0 by default. The block path is the no-progress brake (N consecutive
@@ -46,12 +49,18 @@ IFS=$'\n\t'
 # fail-open ERR trap — never interfere with the tool call.
 trap 'printf "[subagent-tool-budget-advisory] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Instant kill switch — non-empty value disables without touching settings.json (the other disable is
 # removing the single PreToolUse entry).
 [[ -n "${SUBAGENT_TOOL_BUDGET_OFF:-}" ]] && exit 0
 
 # Counter-store dir override — captured BEFORE sourcing hook-utils.sh (which assigns HOOK_DATA_DIR
 # and would clobber a caller env value). Dedicated var name sidesteps the collision.
+# Every redirection to a file in it silences stderr first (2>/dev/null >file): redirections apply left to
+# right, and a failed open is reported on the stderr of that moment.
 readonly DEFAULT_BUDGET_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/agent-tool-budget"
 budget_dir="${SUBAGENT_TOOL_BUDGET_DIR:-${DEFAULT_BUDGET_DIR}}"
 
@@ -62,56 +71,32 @@ overage_writer="${SUBAGENT_OVERAGE_WRITER:-${DEFAULT_OVERAGE_WRITER}}"
 
 # shellcheck source-path=SCRIPTDIR source=hook-utils.sh
 source "${BASH_SOURCE%/*}/hook-utils.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
+source "${BASH_SOURCE%/*}/lib/open-stop.sh"
 
-# recover_agent_type — resolve agent_type from the agent-<agent_id>.meta.json sidecar. Echoes
-# agentType on success, empty on ANY failure (null fallback, accepted).
+# Advisory lines below also go to the model as additionalContext (stderr at exit 0 never reaches it).
+# The trap prints the collected notes once, on an exit-0 path only; the exit-2 brake keeps stderr alone.
+trap '_hook_flush_advisory_on_exit PreToolUse' EXIT
+
+# recover_agent_type — the spawn's agent type for the overage row, asked of lib/spawn_type.py, the one
+# derivation the injector, the part slots and the recorder share: the registered type the spawn's
+# agent-<agent_id>.meta.json sidecar names (customAgentType first — a teammate's agentType is its
+# name), taken only when the registry lists it; else the spawn's own name. Echoes it, or nothing on
+# ANY failure (null fallback, accepted).
 # Args: $1=transcript_path $2=session_id $3=agent_key.
 recover_agent_type() {
-  local transcript_val="${1}" session_val="${2}" agent_key="${3}"
-  # Need agent_key AND at least one resolution anchor.
-  [[ -z "${agent_key}" ]] && return 0
-  [[ -z "${transcript_val}" && -z "${session_val}" ]] && return 0
-  local filename="agent-${agent_key}.meta.json"
-  local sidecar recovered
-
-  # (1) sidecar co-located with transcript_path's dirname.
-  if [[ -n "${transcript_val}" ]]; then
-    sidecar="$(dirname -- "${transcript_val}")/${filename}"
-    if [[ -f "${sidecar}" && -r "${sidecar}" ]]; then
-      recovered="$(jq -r '.agentType // empty' "${sidecar}" 2>/dev/null || true)"
-      if [[ -n "${recovered}" ]]; then
-        printf '%s\n' "${recovered}"
-        return 0
-      fi
-    fi
+  local owner="${BASH_SOURCE[0]%/*}/lib/spawn_type.py" answer="" rest="" found=""
+  [[ -n "${3}" && -f "${owner}" ]] || return 0
+  # Four lines: verdict, registered type, own name, reason.
+  answer="$(python3 -I -S "${owner}" -- "" "${3}" "${2}" "${1}" 2>/dev/null || true)"
+  [[ "${answer}" == *$'\n'* ]] || return 0
+  rest="${answer#*$'\n'}"
+  found="${rest%%$'\n'*}"
+  if [[ -z "${found}" && "${rest}" == *$'\n'* ]]; then
+    rest="${rest#*$'\n'}"
+    found="${rest%%$'\n'*}"
   fi
-
-  # (2) bounded glob keyed by session_id + agent_id (cwd-independent), two layouts (flat subagents/ +
-  #     workflow-nested). agent_key is path-safe; the session_id glob segment is wildcard-bounded,
-  #     never interpolated raw into a traversal-capable position.
-  if [[ -n "${session_val}" ]]; then
-    local session_key match
-    session_key="$(hook_path_safe_key "${session_val}")"
-    if [[ -n "${session_key}" ]]; then
-      local -a patterns=(
-        "${HOME}/.claude/projects/"*"/${session_key}/subagents/${filename}"
-        "${HOME}/.claude/projects/"*"/${session_key}/subagents/workflows/wf_"*"/${filename}"
-      )
-      local pat
-      for pat in "${patterns[@]}"; do
-        # Glob expansion; nullglob-equivalent via the -f test inside the loop.
-        for match in ${pat}; do
-          if [[ -f "${match}" && -r "${match}" ]]; then
-            recovered="$(jq -r '.agentType // empty' "${match}" 2>/dev/null || true)"
-            if [[ -n "${recovered}" ]]; then
-              printf '%s\n' "${recovered}"
-              return 0
-            fi
-          fi
-        done
-      done
-    fi
-  fi
+  [[ -z "${found}" ]] || printf '%s\n' "${found}"
   return 0
 }
 
@@ -121,7 +106,7 @@ recover_agent_type() {
 # Args: $1=agent_id $2=agent_type $3=tool_use_count $4=budget $5=crossed_pct.
 record_overage() {
   local a_id="${1}" a_type="${2}" count="${3}" budget="${4}" pct="${5}" row_json
-  row_json="$(AID="${a_id}" ATYPE="${a_type}" CNT="${count}" BUD="${budget}" PCT="${pct}" python3 -c '
+  row_json="$(AID="${a_id}" ATYPE="${a_type}" CNT="${count}" BUD="${budget}" PCT="${pct}" python3 -I -S -c '
 import json, os
 atype = os.environ.get("ATYPE", "") or None
 print(json.dumps({
@@ -133,7 +118,13 @@ print(json.dumps({
 }))
 ' 2>/dev/null || true)"
   [[ -z "${row_json}" ]] && return 0
-  printf '%s' "${row_json}" | "${overage_writer}" advisory-subagent-budget core.budget_overages >/dev/null 2>&1 || true
+  # The shipped writer imports psycopg2, so it starts under hook_python_bin (the install's pinned
+  # environment, else python3 — what its own shebang names). An override is executed as given.
+  if [[ "${overage_writer}" == "${DEFAULT_OVERAGE_WRITER}" ]]; then
+    printf '%s' "${row_json}" | "$(hook_python_bin)" "${overage_writer}" advisory-subagent-budget core.budget_overages >/dev/null 2>&1 || true
+  else
+    printf '%s' "${row_json}" | "${overage_writer}" advisory-subagent-budget core.budget_overages >/dev/null 2>&1 || true
+  fi
 }
 
 # compute_signature — stable sha256 of the call signature (tool_name + canonical tool_input JSON). Two
@@ -143,7 +134,7 @@ print(json.dumps({
 # failure (absent python3 / malformed input / non-object root) → the caller then skips the brake (fail-open).
 # Args: $1=json_input.
 compute_signature() {
-  printf '%s\n' "${1}" | python3 -c '
+  printf '%s\n' "${1}" | python3 -I -S -c '
 import sys, json, hashlib
 try:
     d = json.load(sys.stdin)
@@ -214,12 +205,12 @@ noprogress_disarmed=0
 readonly STALL_IDLE_MIN=20
 
 # list_stalled_agents — main-session branch: one stderr line per running agent of this session (live-child
-# marker + a transcript under the session's subagents dir) whose last tool call — its counter's mtime, or
-# the marker's own before the first call — is idle past STALL_IDLE_MIN and inside LIVE_CHILD_TTL_MIN.
-# Once per stall: a `.stall` stamp beside the counter, re-armed by the agent's next tool call.
+# marker + a transcript under the session's subagents dir) whose last activity (set_agent_activity) is idle
+# past STALL_IDLE_MIN and inside LIVE_CHILD_TTL_MIN.
+# Once per stall: a `.stall` stamp beside the counter, re-armed by the agent's next activity.
 # Args: $1=transcript_path of the main session.
 list_stalled_agents() {
-  local subagents_dir="${1%.jsonl}/subagents" idle marker key activity stall
+  local subagents_dir="${1%.jsonl}/subagents" idle marker key activity stall stall_note
   [[ -n "${1}" && -d "${subagents_dir}" ]] || return 0
   # shellcheck disable=SC2312  # get_idle_files cannot fail: its find ends in || true
   idle="$(get_idle_files "${LIVE_CHILD_DIR}")"$'\n'"$(get_idle_files "${budget_dir}")"
@@ -228,20 +219,100 @@ list_stalled_agents() {
     key="${marker##*/}"
     # shellcheck disable=SC2310  # a predicate — its status 1 is the skip branch
     is_session_agent "${subagents_dir}" "${key}" || continue
-    activity="${budget_dir}/${key}"
-    [[ -f "${activity}" ]] || activity="${marker}"
+    set_agent_activity "${marker}" "${budget_dir}/${key}"
+    activity="${agent_activity}"
     [[ $'\n'"${idle}"$'\n' == *$'\n'"${activity}"$'\n'* ]] || continue
     stall="${budget_dir}/${key}.stall"
     [[ -f "${stall}" && ! "${activity}" -nt "${stall}" ]] && continue
-    : >"${stall}" 2>/dev/null || true
-    printf '[subagent-stall-advisory] %s\n' \
-      "agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event. Check its output, message it, or stop it. Non-blocking." >&2
+    : 2>/dev/null >"${stall}" || true
+    stall_note="agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event. Check its output, message it, or stop it. Non-blocking."
+    printf '[subagent-stall-advisory] %s\n' "${stall_note}" >&2
+    hook_add_advisory "[subagent-stall-advisory] ${stall_note}"
   done
+}
+
+# set_agent_activity <marker> <counter> — sets agent_activity to the file whose modification time is the
+# agent's last activity: the newer of its live-child marker (agent-tracker.sh writes it at every
+# SubagentStart, a resume included) and its counter (rewritten on every tool call); the marker alone
+# before the first call. A resumed agent has a fresh marker and an old counter until its next call.
+# A file dated ahead of now says nothing about when the agent last acted, so the other file decides;
+# with no other file, or both ahead, the newer one stays.
+agent_activity=""
+set_agent_activity() {
+  local newer="${1}" older="${2}"
+  agent_activity="${1}"
+  [[ -f "${2}" ]] || return 0
+  if [[ ! "${1}" -nt "${2}" ]]; then
+    newer="${2}"
+    older="${1}"
+  fi
+  agent_activity="${newer}"
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the keep-the-newer branch
+  if is_ahead_of_now "${newer}" && ! is_ahead_of_now "${older}"; then
+    agent_activity="${older}"
+  fi
+  return 0
+}
+
+# is_ahead_of_now <file> — the file's modification time lies after this moment, by the clock that stamps
+# the counters: it is newer than a reference written beside them just before the comparison (a byte is
+# written, so the reference's time is this moment whether or not it existed). Asked twice, so a file
+# written between the first reference and its comparison does not read as ahead. An unwritable store →
+# not ahead.
+is_ahead_of_now() {
+  local ref="${budget_dir}/.stall-now" pass
+  for pass in 1 2; do
+    printf '%s\n' "${pass}" 2>/dev/null >"${ref}" || return 1
+    [[ "${1}" -nt "${ref}" ]] || return 1
+  done
+  return 0
 }
 
 # get_idle_files <dir> — files directly in <dir> last written between STALL_IDLE_MIN and LIVE_CHILD_TTL_MIN ago
 get_idle_files() {
   find "${1}" -maxdepth 1 -type f -mmin "+${STALL_IDLE_MIN}" -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true
+}
+
+# list_open_stops — main-session branch: one stderr line per teammate of this session that went idle at an
+# open stop (its open-stop mark, lib/open-stop.sh, inside LIVE_CHILD_TTL_MIN), by name and reason, at most
+# OPEN_STOP_LIST_MAX per call and then one line with the count left for the next call.
+# Once per stop: a listed mark is taken out of the store. A mark that is not newer than the agent's
+# live-child marker belongs to a stop before its last start or send-back, and is dropped without a line.
+# Args: $1=transcript_path of the main session.
+list_open_stops() {
+  local subagents_dir="${1%.jsonl}/subagents" fresh mark key listed=0 left=0 who what note
+  [[ -n "${1}" && -d "${subagents_dir}" ]] || return 0
+  fresh="$(find "${OPEN_STOP_DIR}" -maxdepth 1 -type f -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true)"
+  [[ -n "${fresh}" ]] || return 0
+  for mark in "${OPEN_STOP_DIR}"/*; do
+    key="${mark##*/}"
+    [[ $'\n'"${fresh}"$'\n' == *$'\n'"${mark}"$'\n'* ]] || continue
+    # shellcheck disable=SC2310  # predicates — status 1 is the skip branch
+    if ! is_open_stop_key "${key}" || ! is_session_agent "${subagents_dir}" "${key}"; then continue; fi
+    if [[ -e "${LIVE_CHILD_DIR}/${key}" && ! "${mark}" -nt "${LIVE_CHILD_DIR}/${key}" ]]; then
+      delete_open_stop_mark "${key}"
+      continue
+    fi
+    if ((listed >= OPEN_STOP_LIST_MAX)); then
+      left=$((left + 1))
+      continue
+    fi
+    # shellcheck disable=SC2310  # status 1: another call of this session listed it
+    claim_open_stop_mark "${key}" || continue
+    listed=$((listed + 1))
+    who="agent ${key}"
+    [[ -z "${open_stop_token}" ]] || who+=" (teammate ${open_stop_token})"
+    what="and has delivered no [COMPLETION] block in its transcript — it is idle, and it may be waiting on a background command of its own that will not wake it"
+    [[ "${open_stop_reason}" != "${OPEN_STOP_COMMAND}" ]] \
+      || what="while a background command it started has not reported its end — it is idle, and the end of that command will not wake it"
+    note="${who} ended its turn ${what} (reason: ${open_stop_reason}). Check its output, message it, or stop it. Non-blocking."
+    printf '[subagent-open-stop-advisory] %s\n' "${note}" >&2
+    hook_add_advisory "[subagent-open-stop-advisory] ${note}"
+  done
+  ((left > 0)) || return 0
+  note="${left} more open stop(s) not listed in this note; they follow on the next tool call. Non-blocking."
+  printf '[subagent-open-stop-advisory] %s\n' "${note}" >&2
+  hook_add_advisory "[subagent-open-stop-advisory] ${note}"
 }
 
 # is_session_agent <subagents_dir> <key> — the agent's transcript sits under this session: the flat
@@ -260,11 +331,15 @@ input="$(hook_read_input)"
 [[ "${input}" == "{}" ]] && exit 0
 
 # 2. agent_id gate — the counter key AND the subagent-context signal. Absent = main-session tool call:
-#    no budget to count, only the stall listing (read only when a live-child marker dir exists).
+#    no budget to count, only the stall listing and the open-stop listing (the transcript path is read
+#    only when a live-child marker dir or an open-stop dir exists).
 agent_id="$(hook_get_field "${input}" "agent_id")"
 if [[ -z "${agent_id}" ]]; then
-  # shellcheck disable=SC2312  # hook_get_field degrades to empty, never fails
-  [[ -d "${LIVE_CHILD_DIR}" ]] && list_stalled_agents "$(hook_get_field "${input}" "transcript_path")"
+  if [[ -d "${LIVE_CHILD_DIR}" || -d "${OPEN_STOP_DIR}" ]]; then
+    main_transcript="$(hook_get_field "${input}" "transcript_path")"
+    [[ ! -d "${LIVE_CHILD_DIR}" ]] || list_stalled_agents "${main_transcript}"
+    [[ ! -d "${OPEN_STOP_DIR}" ]] || list_open_stops "${main_transcript}"
+  fi
   exit 0
 fi
 
@@ -290,10 +365,61 @@ crit_threshold=$((10#${tool_budget} * 8 / 10))
 #    file → exit 0. A corrupt/non-integer existing value resets to this call's count, never crashes.
 [[ -d "${budget_dir}" ]] || mkdir -p "${budget_dir}" 2>/dev/null || exit 0
 
+# Serialize the read-increment-write (and the .sig streak below) per agent. Parallel tool calls from
+# one subagent run this hook concurrently; without a lock two calls read the same prior value, one
+# increment is lost, and an exact-equality threshold can be stepped over. mkdir is atomic on every
+# filesystem this runs on. The lock is held for a few file ops, so a lock still present after the wait
+# is a leftover from a killed hook: remove it and try once more. Still no lock → proceed unlocked
+# (fail-open: the cost is a lost increment, never a block).
+lock_dir="${counter_file}.lock"
+lock_held=0
+release_counter_lock() {
+  if ((lock_held == 1)); then
+    rmdir -- "${lock_dir}" 2>/dev/null || true
+    lock_held=0
+  fi
+}
+# This EXIT trap replaces the one set above, so it also flushes the advisory notes, using the exit
+# status captured before the lock is released (exit 0 only; the exit-2 brake keeps stderr alone).
+# shellcheck disable=SC2329  # invoked by the EXIT trap below
+release_lock_and_flush_on_exit() {
+  local rc=$?
+  release_counter_lock
+  if ((rc == 0)); then
+    hook_flush_advisory PreToolUse || true
+  fi
+  return 0
+}
+trap release_lock_and_flush_on_exit EXIT
+acquire_counter_lock() {
+  local tries=0
+  while ((tries < LOCK_WAIT_TRIES)); do
+    if mkdir -- "${lock_dir}" 2>/dev/null; then
+      lock_held=1
+      return 0
+    fi
+    tries=$((tries + 1))
+    sleep 0.02 2>/dev/null || sleep 1
+  done
+  rmdir -- "${lock_dir}" 2>/dev/null || true
+  if mkdir -- "${lock_dir}" 2>/dev/null; then
+    lock_held=1
+  fi
+  return 0
+}
+# TUNE: 100 x 20 ms = a 2 s wait before a lock is treated as left over.
+lock_wait_tries="${SUBAGENT_TOOL_BUDGET_LOCK_TRIES:-100}"
+[[ "${lock_wait_tries}" =~ ^[0-9]+$ ]] || lock_wait_tries=100
+readonly LOCK_WAIT_TRIES=$((10#${lock_wait_tries}))
+# The signature hash (one python3 start) is computed BEFORE taking the lock, so the lock covers only
+# a few small file reads and writes.
+signature="$(compute_signature "${input}")"
+acquire_counter_lock
+
 prior_count=0
 if [[ -f "${counter_file}" && -r "${counter_file}" ]]; then
   # Strip to digits — a corrupt/racing/non-integer file degrades to 0, never an arithmetic error.
-  prior_count="$(tr -cd '0-9' <"${counter_file}" 2>/dev/null || true)"
+  prior_count="$(tr -cd '0-9' 2>/dev/null <"${counter_file}" || true)"
   # Empty (no digits) → 0; the documented corrupt-counter degrade target.
   [[ -z "${prior_count}" ]] && prior_count=0
 fi
@@ -304,7 +430,7 @@ fi
 new_count=0
 new_count=$((10#${prior_count} + 1))
 # Persist the incremented count; write failure → fail-open (advisory may misfire next call, never blocks).
-printf '%s\n' "${new_count}" >"${counter_file}" 2>/dev/null || exit 0
+printf '%s\n' "${new_count}" 2>/dev/null >"${counter_file}" || exit 0
 
 # 5. No-progress mechanical brake. Track the per-agent streak of exact-duplicate call signatures in a
 #    DISJOINT sibling state file (.sig, TTL-swept with the counter). A repeated identical signature is
@@ -312,7 +438,6 @@ printf '%s\n' "${new_count}" >"${counter_file}" 2>/dev/null || exit 0
 #    hard limit → BLOCK (exit 2) when the burn-in flag is armed, else a one-shot STDERR advisory.
 #    AD-4 deviation: plan specified "signature + zero-file-delta", but signature-only ships — the exact-duplicate call-signature sha256 is the tractable PreToolUse-only proxy; true zero-file-delta needs PostToolUse file-diff state not available in this hook's event.
 #    Precedent note: the ag2/AutoGen max_consecutive_auto_reply citation is goal-level only — that API is absent from ag2 1.0.0b0 (it lived in legacy AutoGen 0.x), so this streak brake is Atrium-designed, not a 1:1 port.
-signature="$(compute_signature "${input}")"
 if [[ -n "${signature}" ]]; then
   sig_file="${counter_file}.sig"
   prior_signature=""
@@ -323,7 +448,7 @@ if [[ -n "${signature}" ]]; then
     {
       IFS= read -r prior_signature
       IFS= read -r prior_repeat
-    } <"${sig_file}" 2>/dev/null || true
+    } 2>/dev/null <"${sig_file}" || true
     prior_signature="$(printf '%s' "${prior_signature}" | tr -cd 'a-f0-9')"
     [[ "${prior_repeat}" =~ ^[0-9]+$ ]] || prior_repeat=0
   fi
@@ -333,7 +458,8 @@ if [[ -n "${signature}" ]]; then
     repeat=$((10#${prior_repeat} + 1))
   fi
   # Persist the streak; write failure → fail-open (the brake may misfire next call, never crashes).
-  printf '%s\n%s\n' "${signature}" "${repeat}" >"${sig_file}" 2>/dev/null || true
+  printf '%s\n%s\n' "${signature}" "${repeat}" 2>/dev/null >"${sig_file}" || true
+  release_counter_lock
 
   # Two INDEPENDENT branches over the same streak. BLOCK first (armed + streak at the block limit) so a
   # streak that climbed past both limits blocks rather than re-advising. Otherwise a one-shot advisory
@@ -347,18 +473,28 @@ if [[ -n "${signature}" ]]; then
       "{\"consecutive_identical_calls\":${repeat},\"limit\":${noprogress_block_limit}}"
     exit 2
   elif ((repeat == noprogress_limit)); then
-    printf '[subagent-tool-budget-advisory] %s\n' \
-      "NO-PROGRESS advisory: ${repeat} consecutive identical tool calls (same tool + input) — a stuck loop with zero forward delta. Vary the approach or emit a terminal [COMPLETION] (result: needs_context). Non-blocking (advisory only; the separate SUBAGENT_NOPROGRESS_BLOCK_LIMIT gates exit 2)." >&2
+    advisory_note="NO-PROGRESS advisory: ${repeat} consecutive identical tool calls (same tool + input) — a stuck loop with zero forward delta. Vary the approach or emit a terminal [COMPLETION] (result: needs_context). Non-blocking (advisory only; the separate SUBAGENT_NOPROGRESS_BLOCK_LIMIT gates exit 2)."
+    printf '[subagent-tool-budget-advisory] %s\n' "${advisory_note}" >&2
+    hook_add_advisory "[subagent-tool-budget-advisory] ${advisory_note}"
   fi
 fi
 
-# 6. Threshold comparison. Fire ONCE at each crossing (equality test → not repeated every call).
-if ((new_count == crit_threshold)); then
-  printf '[subagent-tool-budget-advisory] %s\n' \
-    "TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 80% of the ${tool_budget}-tool_use budget (anchored to the observed 40-52 tool_use truncation band, skills/glass-atrium-ops-orchestrator-role.md → Delegation-size discipline). NOTE: this is a TOOL_USE count, NOT a maxTurns/% — distinct units. Consider checkpointing to memory/progress-{task}.md and emitting a terminal [COMPLETION] (result: needs_context) with a resume point before truncation. Non-blocking — the tool call proceeds." >&2
-elif ((new_count == warn_threshold)); then
-  printf '[subagent-tool-budget-advisory] %s\n' \
-    "TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 70% of the ${tool_budget}-tool_use budget. NOTE: TOOL_USE count, NOT maxTurns/%. Plan to wrap up: finish the current work-unit, checkpoint remaining work to memory/progress-{task}.md. Non-blocking — the tool call proceeds." >&2
+release_counter_lock
+
+# 6. Threshold comparison. Fire ONCE at each crossing: the call that moves the count from below a
+#    threshold to at-or-above it. A crossing test (not bare equality) still fires once if the count
+#    ever steps over a threshold, e.g. after a reset from a corrupt counter file.
+crossed() { ((10#${prior_count} < $1 && new_count >= $1)); }
+advisory_note=""
+# shellcheck disable=SC2310  # crossed is a predicate; its status 1 is the no-crossing branch
+if crossed "${crit_threshold}"; then
+  advisory_note="TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 80% of the ${tool_budget}-tool_use budget (anchored to the observed 40-52 tool_use truncation band, skills/glass-atrium-ops-orchestrator-role.md → Delegation-size discipline). NOTE: this is a TOOL_USE count, NOT a maxTurns/% — distinct units. Consider checkpointing to memory/progress-{task}.md and emitting a terminal [COMPLETION] (result: needs_context) with a resume point before truncation. Non-blocking — the tool call proceeds."
+elif crossed "${warn_threshold}"; then
+  advisory_note="TOOL_USE budget advisory: this subagent has made ${new_count} tool calls, crossing 70% of the ${tool_budget}-tool_use budget. NOTE: TOOL_USE count, NOT maxTurns/%. Plan to wrap up: finish the current work-unit, checkpoint remaining work to memory/progress-{task}.md. Non-blocking — the tool call proceeds."
+fi
+if [[ -n "${advisory_note}" ]]; then
+  printf '[subagent-tool-budget-advisory] %s\n' "${advisory_note}" >&2
+  hook_add_advisory "[subagent-tool-budget-advisory] ${advisory_note}"
 fi
 
 # 7. Overage recording (durable signal). Fires ONLY on a crossing, so sidecar recovery + PG write cost

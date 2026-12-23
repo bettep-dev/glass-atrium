@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveApplyScript } from "../src/server/routes/improvement.js";
+import { resolveApplyScript } from "../src/server/improvement/apply-script.js";
 import { getHtmlBodyRoot, resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 
 const SERVER_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "server");

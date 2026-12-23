@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
@@ -99,28 +99,13 @@ interface OutcomesHelpers {
   BandRulesO: (props: { tiles: BandTile[]; reasons: { key: string; label: string; count: number | null; tone: string }[]; priorRange: string | null }) => RenderNode;
   getNeedsYouReasonO: (row: LedgerRow & { review_flag_reasons?: string[] }, closedAt: string | null) => { label: string; note: string } | null;
   AttributionSummaryRow: (props: { summary: Record<string, unknown> | null; totalAttributed: number }) => RenderNode;
-  window: { UI: { getAgentDisplayName: (name: string) => string; Popover: unknown; Card: unknown; StatRow: unknown } };
+  window: { UI: { getAgentDisplayName: (name: string) => string; Popover: unknown; Card: unknown; StatRow: unknown; StatNotes: unknown } };
 }
 
 interface RenderNode {
   type: unknown;
   props: Record<string, unknown> | null;
   children: unknown[];
-}
-
-async function transform(src: string, format: "iife" | "esm"): Promise<string> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    format,
-  });
-  return built.outputFiles[0].text;
 }
 
 // Element trees stay inspectable — a render branch is asserted by the component it names.
@@ -154,7 +139,7 @@ async function loadHelpers(): Promise<OutcomesHelpers> {
   };
   uiCtx.globalThis = uiCtx;
   vm.createContext(uiCtx);
-  vm.runInContext(await transform(UI_SRC, "iife"), uiCtx);
+  vm.runInContext(await transformClientScript(UI_SRC), uiCtx);
 
   const outCtx: Record<string, unknown> = {
     window: { UI: uiWindow.UI },
@@ -167,7 +152,8 @@ async function loadHelpers(): Promise<OutcomesHelpers> {
   };
   outCtx.globalThis = outCtx;
   vm.createContext(outCtx);
-  vm.runInContext(await transform(OUTCOMES_SRC, "esm"), outCtx);
+  // the screen imports from ui.js → the shared helper answers that import with window.UI and keeps top-level names
+  vm.runInContext(await transformClientScript(OUTCOMES_SRC), outCtx);
   return outCtx as unknown as OutcomesHelpers;
 }
 
@@ -1146,15 +1132,15 @@ describe("buildAgentOptionsO: All first, and the chosen agent is always one opti
   }
 });
 
-describe("the Why words: the first reason that applies, in sentence case, with every reason's note behind it", () => {
+describe("the Why words: the first reason that applies, in sentence case, with every reason behind it — a flag with its note, a Why word by name", () => {
   const rows = [
     { name: "a flagged row reads its reason", row: ledgerRowOf("done", { review_flag: true, review_flag_reasons: ["scope-excess"] }), label: "Outside declared scope", notes: [/^Outside declared scope: /] },
     { name: "a second flag counts after the first", row: ledgerRowOf("done", { review_flag: true, review_flag_reasons: ["overconfidence", "scope-excess"] }), label: "Overconfident +1", notes: [/Overconfident: /, /Outside declared scope: /] },
-    { name: "an open caveat", row: ledgerRowOf("done_with_concerns"), label: "Caveat open", notes: [/caveat/i] },
-    { name: "a flag outranks an open caveat, whose note still follows", row: ledgerRowOf("done_with_concerns", { review_flag: true, review_flag_reasons: ["overconfidence"] }), label: "Overconfident", notes: [/Overconfident: /, /caveat/i] },
-    { name: "a quarantined row", row: ledgerRowOf("done", { poisoned_window: true }), label: "Quarantined", notes: [/analysis/] },
-    { name: "a budget-killed row", row: ledgerRowOf("fail", { attribution_source: "budget-truncation" }), label: "Budget-killed", notes: [/budget/] },
-    { name: "quarantine outranks the budget kill", row: ledgerRowOf("done", { poisoned_window: true, attribution_source: "budget-truncation" }), label: "Quarantined", notes: [/analysis/, /budget/] },
+    { name: "an open caveat", row: ledgerRowOf("done_with_concerns"), label: "Caveat open", notes: [/^Caveat open$/] },
+    { name: "a flag outranks an open caveat, whose name still follows", row: ledgerRowOf("done_with_concerns", { review_flag: true, review_flag_reasons: ["overconfidence"] }), label: "Overconfident", notes: [/^Overconfident: /, / · Caveat open$/] },
+    { name: "a quarantined row", row: ledgerRowOf("done", { poisoned_window: true }), label: "Quarantined", notes: [/^Quarantined$/] },
+    { name: "a budget-killed row", row: ledgerRowOf("fail", { attribution_source: "budget-truncation" }), label: "Budget-killed", notes: [/^Budget-killed$/] },
+    { name: "quarantine outranks the budget kill", row: ledgerRowOf("done", { poisoned_window: true, attribution_source: "budget-truncation" }), label: "Quarantined", notes: [/^Quarantined · Budget-killed$/] },
   ];
   for (const row of rows) {
     test(row.name, () => {
@@ -1348,13 +1334,14 @@ describe("Task results reads opt into the prior window", () => {
 
 const ledgerCellsOf = (tr: RenderNode): RenderNode[] => expandNodes(tr).filter((n) => n.type === "td");
 
-describe("ledger row: the Why cell names the reason in ink, the full note in its title, and the Summary cell holds the text alone", () => {
+describe("ledger row: the Why cell names the reason in ink, a title only for what the cell does not read, and the Summary cell holds the text alone", () => {
   const rows = [
-    { name: "an open caveat", row: ledgerRowOf("done_with_concerns", { summary: "Caveat" }), why: "Caveat open" },
-    { name: "a flagged row", row: ledgerRowOf("done", { summary: "Flagged", review_flag: true, review_flag_reasons: ["scope-excess", "overconfidence"] }), why: "Overconfident +1" },
-    { name: "a routine row", row: ledgerRowOf("done", { summary: "Routine" }), why: "None" },
+    { name: "an open caveat", row: ledgerRowOf("done_with_concerns", { summary: "Caveat" }), why: "Caveat open", title: undefined },
+    { name: "a flagged row", row: ledgerRowOf("done", { summary: "Flagged", review_flag: true, review_flag_reasons: ["scope-excess", "overconfidence"] }), why: "Overconfident +1", title: /^Overconfident: .+ · Outside declared scope: / },
+    { name: "a quarantined row killed by its budget", row: ledgerRowOf("done", { summary: "Held out", poisoned_window: true, attribution_source: "budget-truncation" }), why: "Quarantined", title: /^Quarantined · Budget-killed$/ },
+    { name: "a routine row", row: ledgerRowOf("done", { summary: "Routine" }), why: "None", title: undefined },
   ];
-  for (const { name, row, why } of rows) {
+  for (const { name, row, why, title } of rows) {
     test(name, () => {
       const rendered = renderLedgerRow(row);
       const cells = ledgerCellsOf(rendered);
@@ -1364,12 +1351,50 @@ describe("ledger row: the Why cell names the reason in ink, the full note in its
       assert.doesNotMatch(renderText(whyCell), /^flagged:/i);
       assert.match(String(whyCell.props?.className), /\bwhitespace-nowrap\b/, "the reason never wraps");
       assert.doesNotMatch(String(whyCell.props?.className), /\btruncate\b/, "the reason is never cut");
-      assert.strictEqual(whyCell.props?.title, helpers.getNeedsYouReasonO(row, null)?.note);
+      if (title === undefined) assert.strictEqual(whyCell.props?.title, undefined, "a cell that reads its whole reason carries no hover title");
+      else assert.match(String(whyCell.props?.title), title, "every reason that applies rides the title");
       assert.strictEqual(renderText(summaryCell).trim(), row.summary, "the summary starts the cell, no glyph or word before it");
       assert.strictEqual(expandNodes(summaryCell).filter((n) => n.type === "svg" || n.props?.role === "img").length, 0);
       if (why !== "None") assert.match(String(rendered.props!["aria-label"]), new RegExp(why.replace("+", "\\+")));
     });
   }
+});
+
+// design.md copy rule: a definition opens from the card's focusable ⓘ, never a hover-only title
+describe("Results card: the Why words' definitions open from the card's ⓘ, wording as it was", () => {
+  const card = flattenNodes(helpers.ResultTableCard({
+    state: { status: "ready" }, rows: [ledgerRowOf("done_with_concerns")], totalMatched: 1, page: 0, limit: 50, sort: "record_ts:desc", filter: { days: 30 },
+    closure: { pendingIds: new Set(), closedOverrides: new Map() }, needsYou: null, needsYouCap: 10,
+  })).find((n) => n.props?.title === "Results")!;
+  const info = card.props!.info as RenderNode;
+
+  test("the ⓘ lists the three Why words in reason order, each with its sentence", () => {
+    assert.strictEqual(info.type, helpers.window.UI.StatNotes, "the shared label — sentence notes");
+    // the terms originate in the vm realm → copy them out before comparing
+    const terms = Array.from(info.props!.stats as { label: string; info: string }[], ({ label, info: sentence }) => `${label}: ${sentence}`);
+    assert.deepStrictEqual(terms, [
+      "Caveat open: done, with a caveat not yet closed",
+      "Quarantined: left out of analysis stats",
+      "Budget-killed: hit its budget before reporting",
+    ]);
+  });
+
+  test("the drawer keeps the shared name", () => {
+    assert.strictEqual(card.props!.infoLabel, undefined);
+  });
+
+  test("no Why word's definition is left in a hover title", () => {
+    const rows = [
+      ledgerRowOf("done_with_concerns"),
+      ledgerRowOf("done", { poisoned_window: true }),
+      ledgerRowOf("fail", { attribution_source: "budget-truncation" }),
+      ledgerRowOf("done_with_concerns", { poisoned_window: true, attribution_source: "budget-truncation", review_flag: true, review_flag_reasons: ["overconfidence"] }),
+    ];
+    for (const row of rows) {
+      const note = helpers.getNeedsYouReasonO(row, null)?.note ?? "";
+      assert.doesNotMatch(note, /not yet closed|analysis stats|before reporting/, `${note} names the reasons only`);
+    }
+  });
 });
 
 describe("ledger row: only an open caveat offers Close caveat, a quiet button in the row's action cell", () => {

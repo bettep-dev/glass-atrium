@@ -51,7 +51,7 @@ setup() {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   # pwd -P resolves /var -> /private/var so the link targets the engine derives
   # (resolve_self pwd -P) match the paths the test computes.
-  WORK="$(cd -- "$(mktemp -d -t mirror-farm-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t mirror-farm-bats.XXXXXX)"
   GAROOT="${WORK}/garoot"        # sandbox GA root (real engine copy)
   FACADE="${WORK}/claude-target" # sandbox facade home (GA_TARGET_HOME pin)
   mkdir -p "${GAROOT}/lib" "${GAROOT}/scripts/lib" "${GAROOT}/skills/testkit"

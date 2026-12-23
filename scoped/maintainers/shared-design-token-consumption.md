@@ -14,7 +14,7 @@ Maintainer-facing material for that rule file. Nothing here binds an agent.
 - The UI-emitting DEV subset is declared per agent on the `agent-registry.json` rows and summarized in `rules/glass-atrium/core-compliance-matrix.md` (Tier-3 table, ‡ footnote).
   - The rule file states no roster, only the task condition in its opening line.
 - `scripts/agent_lifecycle/registry_ops.py` → `RULE_FILES` adds the file by hand; the comment there says why.
-- **Canonical split with dev-front**: the rule file's `## Mandatory Pre-Execution Gate` and `## Drift Prevention` are canonical for every UI-emitting DEV agent.
+- **Canonical split with dev-front**: the rule file's `## Agent Injection Core` (the pre-execution gate) and `## Drift Prevention` are canonical for every UI-emitting DEV agent.
   - The dev-front body keeps only its agent-specific delta (map `DESIGN.md` tokens → its 3-tier system); the rule reaches it through its registry row.
 
 ## Motion-token conflict — how it was resolved
@@ -47,7 +47,7 @@ Maintainer-facing material for that rule file. Nothing here binds an agent.
 |---|---|
 | `## Motion Tokens` | UI DEV bodies (reduced motion, motion families) · reporter, planner bodies · html-co-emission skill · maintainer notes |
 | `## Token Lookup Order` | `scoped/maintainers/glass-atrium-design-designer.md` → `## Copies kept in step with this body` |
-| `## Mandatory Pre-Execution Gate` | dev-animator **Motion philosophy** · dev-android **Motion** · dev-android note |
+| `## Agent Injection Core` (the pre-execution gate) | dev-animator **Motion philosophy** · dev-android **Motion** · dev-android note |
 
 - `## Motion Tokens`: keep it literal; add a sub-heading under it rather than renaming.
 - The `agents/references/design-motion-tokens.md` title is a name clash, not a citer.
@@ -59,4 +59,6 @@ Maintainer-facing material for that rule file. Nothing here binds an agent.
 - Its path is pinned in `RULE_FILES` and in the manifest.
   - `scripts/test/test_agent_lifecycle_overhaul.py` pins it by exact equality: absent from the DEV defaults, appended by the per-agent shared-rule add case.
 - `scoped/maintainers/scope-dev.md` → `### glass-atrium-dev-front exposed-doc HTML participation = EXTEND, not creation` cites the file by name to say it does not gate a self-contained Tailwind-CDN exposed document; the citation resolves.
-- Growth check: the rule file is delivered whole to every UI DEV row, so re-run `python3 hooks/lib/inject_chunk.py --audit` after growing it and expect `events=none`.
+- Delivery: by default every UI DEV row receives `## Agent Injection Core` in print plus an index line for the rest; under `[hooks] scope_rules = "inline"` the whole file.
+  - **Admission test**: the core holds the pre-execution gate — the duty to read the project's design documents first, which decides whether every later rule in the file can be followed at all. The lookup order, the drift table and the motion rules stay listed.
+  - Growth check: re-run `python3 hooks/lib/inject_chunk.py --audit --mode inline` and `--audit --mode reference` after growing the file and expect `events=none` from each.

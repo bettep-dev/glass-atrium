@@ -43,9 +43,11 @@ except Exception as exc:  # noqa: BLE001 — import failure -> skip, not error
     _IMPORT_ERROR = exc
 
 import _pg_stub_backend as stub  # noqa: E402 — stub dir anchored above
+from _claude_stub import keep_stub_env, write_stub  # noqa: E402 — test dir anchored above
 from _pg_seal import (  # noqa: E402 — test dir anchored above
     create_live_trial,
     create_trial_ledger_table,
+    get_seam_owner,
     seal_pg_reach,
 )
 
@@ -60,12 +62,21 @@ exit 0
 
 _REJECTED_TIER = '"ultra" is not a valid tier (allowed: low, medium, high, xhigh, max)'
 
+# The daemon's `claude -p` child env is allowlisted (hooks/claude_call_sandbox.py);
+# keep this suite's CLI-stub control vars on it.
+_ENV_KEEP_PATCH = keep_stub_env("KNOB_STUB_")
+
+
+def setUpModule() -> None:  # noqa: N802 — unittest hook name
+    _ENV_KEEP_PATCH.start()
+
+
+def tearDownModule() -> None:  # noqa: N802 — unittest hook name
+    _ENV_KEEP_PATCH.stop()
+
 
 def _write_stub(dirpath: Path) -> str:
-    stub = dirpath / "claude-stub"
-    stub.write_text(_STUB, encoding="utf-8")
-    stub.chmod(0o755)
-    return str(stub)
+    return write_stub(dirpath, _STUB)
 
 
 def _patch_proposal() -> dc.PatchProposal:
@@ -201,6 +212,22 @@ class MainKnobGateTest(unittest.TestCase):
                 self.assertIn(key, fatal[0])
                 self.assertIn('"ultra"', fatal[0])
 
+    def test_cycle_mode_warns_once_per_rejected_budget_or_model_value(self) -> None:
+        # A rejected budget/model value already fell back to its default, so the cycle is not
+        # stopped; the WARN is printed before the knob gate, which stops here (KNOB_ERRORS set)
+        # so run_cycle is never reached.
+        value_errors = {
+            "worker_max_budget_usd": "'99999.00' is outside 0.05-50.00; using '10.00'",
+            "worker_model": "'sonnet' is a bare alias; use a concrete model id; using 'x'",
+        }
+        with mock.patch.object(dc, "VALUE_ERRORS", value_errors):
+            rc, _stdout, stderr = self._run_main(["--dry-run"], {"worker_effort": _REJECTED_TIER})
+        self.assertEqual(rc, dc.ExitCode.DAEMON_CONFIG_INVALID)
+        warn = [line for line in stderr.splitlines() if "[daemon-config] WARN:" in line]
+        self.assertEqual(len(warn), 2, stderr)
+        self.assertIn("worker_max_budget_usd='99999.00'", warn[0])
+        self.assertIn("worker_model=", warn[1])
+
     def test_single_regen_keeps_its_one_object_stdout_contract_when_gated(self) -> None:
         rc, stdout, stderr = self._run_main(
             ["--regenerate-stale", "--proposal-id", "4242"],
@@ -305,7 +332,7 @@ class MainAuthOutageExitTest(unittest.TestCase):
         self.pg_reach = seal_pg_reach(self)
         # The loop-event sink is faked on purpose, after the seal.
         self.envelopes: list[dict[str, object]] = []
-        patcher = mock.patch.object(dc, "_invoke_pg_helper", self._record)
+        patcher = mock.patch.object(dc.loop_emit, "_invoke_pg_helper", self._record)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -437,11 +464,11 @@ class _RegenStoreFixture(unittest.TestCase):
             ("_rederive_diff_against_file", lambda *_args: _DIFF.REDERIVED),
             ("_gate_validated_diff", lambda diff, *_args: diff),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         patcher = mock.patch.object(
-            dc, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc, "TRIAL_LEDGER")
+            dc.pg_access, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc.pg_access, "TRIAL_LEDGER")
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -484,8 +511,10 @@ class SingleRegenTrialTest(_RegenStoreFixture):
             with self.subTest(row=label):
                 classified: list[int] = []
 
-                def _classify(*, proposal_id: int, **_kwargs: object) -> object:
-                    classified.append(proposal_id)
+                def _classify(
+                    *, proposal_id: int, _classified: list[int] = classified, **_kwargs: object
+                ) -> object:
+                    _classified.append(proposal_id)
                     return dc.SingleRegenResult(
                         proposal_id=proposal_id,
                         action="regenerated",

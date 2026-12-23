@@ -25,6 +25,8 @@ import { runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const PORT = 16145;
 const CLI_PATH = "/opt/atrium-test/scripts/atrium-queue.sh";
@@ -58,7 +60,8 @@ after(async () => {
 
 async function buildApp(isAudited = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger: false });
-  await registerQueueRoutes(instance, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  askForNoOwnerSession(instance);
+  await registerQueueRoutes(instance, { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
   if (isAudited) registerAuditLogHook(instance);
   await instance.ready();
   return instance;
@@ -173,8 +176,27 @@ describe("page origin", () => {
     }
   });
 
-  test("owner reads need no sign-in and no page-origin header", async () => {
-    assert.equal((await send("GET", "/api/queue/owner/items?limit=1", undefined, { headers: {} })).statusCode, 200);
+  test("an owner read needs no sign-in, and is answered only to the monitor's own page", async () => {
+    const itemId = await seedDecision(await seedSession());
+    const rows: Array<{ name: string; headers: Record<string, string>; status: number }> = [
+      { name: "fetch metadata same-origin", headers: { "sec-fetch-site": "same-origin" }, status: 200 },
+      { name: "fetch metadata none (address bar)", headers: { "sec-fetch-site": "none" }, status: 200 },
+      { name: "Referer only, the page at the monitor port", headers: { referer: `http://127.0.0.1:${PORT}/` }, status: 200 },
+      { name: "Origin only, localhost at the monitor port", headers: { origin: `http://localhost:${PORT}` }, status: 200 },
+      { name: "no page signal at all", headers: {}, status: 403 },
+      { name: "fetch metadata cross-site", headers: { "sec-fetch-site": "cross-site" }, status: 403 },
+      { name: "fetch metadata same-site", headers: { "sec-fetch-site": "same-site" }, status: 403 },
+      { name: "a Referer on another port", headers: { referer: `http://127.0.0.1:${PORT + 1}/` }, status: 403 },
+      { name: "a foreign Origin beside the page's Referer", headers: { origin: "https://evil.example", referer: `http://127.0.0.1:${PORT}/` }, status: 403 },
+    ];
+    const urls = ["/api/queue/owner/items?limit=1", `/api/queue/owner/items/${itemId}`, `/api/queue/owner/items/${itemId}/scan-approval`, "/api/queue/owner/sessions", "/api/queue/owner/resumes", "/api/queue/owner/orders?kind=item"];
+    for (const row of rows) {
+      for (const url of urls) {
+        const response = await send("GET", url, undefined, { headers: row.headers });
+        // an admitted read may still answer 4xx of its own (an item with no scan request); only the gate answers not_page_origin
+        assert.equal(response.statusCode === 403 && response.json().error === "not_page_origin", row.status === 403, `${row.name} ${url}: ${response.statusCode} ${response.body}`);
+      }
+    }
   });
 
   test("a foreign Host is refused on owner and session routes even with same-origin fetch metadata", async () => {
@@ -800,7 +822,7 @@ describe("list and item detail", () => {
 
   test("an item's session carries the same name and registered flag as its session-list row", async () => {
     const profileLabel = `.claude-name-${randomUUID().slice(0, 8)}`;
-    const ids = [await seedSession({ profileLabel, name: "harbor" }), await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/library" })];
+    const ids = [await seedSession({ profileLabel, name: "harbor" }), await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/orchard" })];
     const itemIds = await Promise.all(ids.map((sessionId) => seedItem(sessionId)));
 
     const listed = (await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`)).json().sessions as Array<Record<string, unknown>>;
@@ -821,7 +843,7 @@ describe("list and item detail", () => {
     const itemIds = { waiting: await seedItem(id.waiting), idle: await seedItem(id.idle) };
 
     const pull = await send("POST", "/api/queue/pending", { sessionId: id.waiting, pid, wait: true }, { headers: {} });
-    const listed = (await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`, undefined, { headers: {} })).json().sessions;
+    const listed = (await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`)).json().sessions;
     const details = await Promise.all([itemIds.waiting, itemIds.idle].map(async (itemId) => (await send("GET", `/api/queue/owner/items/${itemId}`)).json()));
 
     assert.equal(pull.statusCode, 200, pull.body);
@@ -957,7 +979,7 @@ describe("session list", () => {
     const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
     const id = {
       liveOld: await seedSession({ profileLabel, name: "queue-sessions M2", lastSeenAt: minutesAgo(30) }),
-      liveNew: await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/library", lastSeenAt: minutesAgo(1) }),
+      liveNew: await seedSession({ profileLabel, cwd: "/Users/owner/Desktop/git/orchard", lastSeenAt: minutesAgo(1) }),
       stale: await seedSession({ profileLabel, state: "stale", lastSeenAt: minutesAgo(5) }),
       exitedWithItems: await seedSession({ profileLabel, state: "exited", exitReason: "ended", lastSeenAt: minutesAgo(60), resumeAwaitingRegisterAt: minutesAgo(2) }),
       replaced: await seedSession({ profileLabel, state: "exited", exitReason: "replaced", lastSeenAt: minutesAgo(70) }),
@@ -969,7 +991,7 @@ describe("session list", () => {
     await seedItem(id.replaced, { status: "open", askedAt: minutesAgo(70) });
     await seedSession({ name: "another account" });
 
-    const response = await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`, undefined, { headers: {} });
+    const response = await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`);
 
     assert.equal(response.statusCode, 200, response.body);
     const { sessions, hasMore } = response.json();
@@ -980,7 +1002,7 @@ describe("session list", () => {
       "exited without items left out; live first, then newest activity",
     );
     const [liveNew, liveOld, , exitedWithItems, replaced] = sessions;
-    assert.deepEqual([liveNew.name, liveNew.isNameRegistered], ["library", false], "start-directory fallback");
+    assert.deepEqual([liveNew.name, liveNew.isNameRegistered], ["orchard", false], "start-directory fallback");
     assert.deepEqual([liveOld.name, liveOld.isNameRegistered], ["queue-sessions M2", true]);
     assert.deepEqual(liveOld.count, { awaiting: 1, inDelivery: 1 });
     assert.deepEqual([liveOld.profileLabel, liveOld.cwdTail, liveOld.sessionIdPrefix], [profileLabel, "glass-atrium/monitor", id.liveOld.slice(0, 8)]);
@@ -1007,7 +1029,7 @@ describe("session list", () => {
     await seedItem(id.unusedWithItem);
 
     const read = async (query: string) => {
-      const response = await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}${query}`, undefined, { headers: {} });
+      const response = await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}${query}`);
       assert.equal(response.statusCode, 200, response.body);
       return new Map((response.json().sessions as Array<{ id: string; isHidden: boolean }>).map((row) => [row.id, row.isHidden]));
     };
@@ -1254,6 +1276,32 @@ describe("owner message send", () => {
       assert.equal((await getMessages([harbor, meadow])).length, 1);
     });
 
+    test("a repeat with the same key matches the stored order inside the replay window and is refused after it", async () => {
+      const rows = [
+        { name: "sent 23 hours before the repeat", hoursAgo: 23, expected: { statusCode: 201, error: undefined, copies: 1 } },
+        { name: "sent 25 hours before the repeat", hoursAgo: 25, expected: { statusCode: 409, error: "send_key_expired", copies: 1 } },
+      ];
+      for (const row of rows) {
+        const target = await seedSession();
+        const body = { sessionIds: [target], text: `Rebase onto main ${randomUUID()}.`, sendKey: randomUUID() };
+        const first = await sendOrder(body);
+        assert.equal(first.statusCode, 201, first.body);
+        await getPrisma().$executeRaw`
+          UPDATE monitor.queue_items SET asked_at = asked_at - make_interval(hours => ${row.hoursAgo}) WHERE send_key = ${body.sendKey}::uuid
+        `;
+
+        const repeat = await sendOrder(body);
+
+        assert.deepEqual(
+          { statusCode: repeat.statusCode, error: repeat.json().error, copies: (await getMessages([target])).length },
+          row.expected,
+          row.name,
+        );
+        assert.equal(repeat.body.includes(body.text), false, `${row.name}: the stored text is never echoed`);
+        if (row.expected.statusCode === 201) assert.equal(repeat.json().sendId, first.json().sendId, row.name);
+      }
+    });
+
     test("a keyed repeat whose insert breaks another unique index answers that failure, never the stored order", async () => {
       const target = await seedSession();
       const body = { sessionIds: [target], text: "Rebase onto main.", sendKey: randomUUID() };
@@ -1279,7 +1327,7 @@ describe("owner message send", () => {
 
 describe("order history", () => {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
-  const getOrders = (query: string) => send("GET", `/api/queue/owner/orders?${query}`, undefined, { headers: {} });
+  const getOrders = (query: string) => send("GET", `/api/queue/owner/orders?${query}`);
 
   function seedMessage(sessionId: string, answeredAt: Date, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
     return seedItem(sessionId, {
@@ -1393,8 +1441,8 @@ describe("order history", () => {
 describe("relay history", () => {
   const text = "Rebased feature/queue-mcp onto main; the relay suite is green.";
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
-  const getHistory = (query: string) => send("GET", `/api/queue/owner/orders?kind=relay&${query}`, undefined, { headers: {} });
-  const getOrders = (query: string) => send("GET", `/api/queue/owner/orders?${query}`, undefined, { headers: {} });
+  const getHistory = (query: string) => send("GET", `/api/queue/owner/orders?kind=relay&${query}`);
+  const getOrders = (query: string) => send("GET", `/api/queue/owner/orders?${query}`);
   // refusal rows placed in the past fall before suiteStart → removed here by id
   const placedRefusalIds: bigint[] = [];
 
@@ -1483,7 +1531,7 @@ describe("relay history", () => {
     const ids = { fromNamed: await seedRelay(named, nameless, minutesAgo(6)), fromNameless: await seedRelay(nameless, named, minutesAgo(5)) };
 
     const entries = (await getHistory(`sessionIds=${named}`)).json().items as Array<{ id: number; session: { key: unknown }; relay: { sender: { selfDeclaredName: string | null; key: unknown } } }>;
-    const rows = (await send("GET", `/api/queue/owner/sessions?profile=${encodeURIComponent(profileLabel)}`, undefined, { headers: {} })).json().sessions as Array<{ id: string; key: unknown }>;
+    const rows = (await send("GET", `/api/queue/owner/sessions?profile=${encodeURIComponent(profileLabel)}`)).json().sessions as Array<{ id: string; key: unknown }>;
 
     const [fromNamed, fromNameless] = [ids.fromNamed, ids.fromNameless].map((id) => entries.find((entry) => entry.id === Number(id)));
     const key = { named: getKey(named, "harbor", "meadow"), nameless: getKey(nameless, "monitor", "monitor") };
@@ -1510,7 +1558,7 @@ describe("relay history", () => {
     const states = ["answered", "delivering", "unacked", "held", "expired", "delivered", "withdrawn"] as const;
     for (const status of states) {
       const relayId = await seedRelay(sender, recipient, minutesAgo(5), { status, deliveredAt: status === "delivered" ? minutesAgo(4) : null, relayClosedAt: status === "withdrawn" ? minutesAgo(1) : null });
-      const view = (await send("GET", `/api/queue/owner/items/${relayId}`, undefined, { headers: {} })).json();
+      const view = (await send("GET", `/api/queue/owner/items/${relayId}`)).json();
       const before = await getItemRow(relayId);
 
       const resend = await send("POST", `/api/queue/owner/items/${relayId}/resend`);
@@ -1569,7 +1617,7 @@ describe("relay history", () => {
 
 describe("done items", () => {
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
-  const getDone = (query: string) => send("GET", `/api/queue/owner/orders?kind=item&${query}`, undefined, { headers: {} });
+  const getDone = (query: string) => send("GET", `/api/queue/owner/orders?kind=item&${query}`);
   const getIdTimes = (response: LightMyRequestResponse) =>
     (response.json().items as Array<{ id: number; closedAt: string | null }>).map((item) => [item.id, item.closedAt]);
 
@@ -1687,8 +1735,8 @@ describe("relay redaction", () => {
     const sources = {
       "stored row": asJson(await getItemRow(itemId)),
       "audit rows": asJson(await getPrisma().auditLog.findMany({ where: { targetId: itemId } })),
-      "owner item": (await send("GET", `/api/queue/owner/items/${itemId}`, undefined, { headers: {} })).body,
-      "relay history": (await send("GET", `/api/queue/owner/orders?kind=relay&sessionIds=${recipient}`, undefined, { headers: {} })).body,
+      "owner item": (await send("GET", `/api/queue/owner/items/${itemId}`)).body,
+      "relay history": (await send("GET", `/api/queue/owner/orders?kind=relay&sessionIds=${recipient}`)).body,
       "session get": (await send("GET", `/api/queue/items/${itemId}?sessionId=${recipient}`, undefined, { headers: {} })).body,
       "session claim": (await send("POST", "/api/queue/pending", { sessionId: recipient }, { headers: {} })).body,
     };

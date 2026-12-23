@@ -239,20 +239,13 @@ export function createFakeDocument(): FakeDocument {
 
 // Evaluates the shipped screen module in a sandbox and returns its top-level
 // bindings (functions and consts), the same shape the existing client tests read.
+// neighbours: files beside the screen that it imports (not ui.js or a data file) and the test wants real — each
+// runs first in the same context, so the screen's import of it reads the neighbour's own names (runNeighbours).
 export async function loadScreenModule(
   src: string,
   globals: Record<string, unknown> = {},
+  neighbours: string[] = [],
 ): Promise<Record<string, unknown>> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    format: "iife",
-    target: "es2020",
-  });
-
   const context: Record<string, unknown> = {
     React: createReactStub(),
     console,
@@ -265,10 +258,8 @@ export async function loadScreenModule(
   context.window = context.window ?? context;
   context.globalThis = context;
   vm.createContext(context);
-  // esbuild emits `"use strict";\n(() => { … })();` — unwrap by locating the
-  // wrapper itself, so the module's top-level declarations land on the context
-  // (a line-anchored regex misses the leading directive and cuts only the tail).
-  vm.runInContext(unwrapIife(built.outputFiles[0].text), context);
+  await runNeighbours(context, context.window as Record<string, unknown>, neighbours);
+  vm.runInContext(await transformClientScript(src), context);
   return context;
 }
 
@@ -371,6 +362,101 @@ export function collectText(node: RenderedNode | string | null): string {
   return node.children.map(collectText).join(" ");
 }
 
+// import path → the window global the imported file publishes: ui.js → window.UI,
+// data/health-model.js → window.HealthModel, every other file → window itself (it assigns its names there).
+// A screen written as an ES module names its neighbours by path. A vm context has no module loader, so esbuild's
+// iife output asks require() for each one. The answer is carried in the script itself: loadScreenModule and a vm
+// context a test builds by hand read the same map, and neither needs wiring of its own.
+// The health model is read name by name when the screen uses it, not when the screen loads: a hand-built context may
+// run the model after the screen, or never, when the test calls nothing that reads it.
+const IMPORT_ANSWER = [
+  "var require = globalThis.require ?? ((specifier) =>",
+  "  /(^|\\/)ui\\.js$/.test(specifier) ? window.UI",
+  "  : /(^|\\/)data\\/health-model\\.js$/.test(specifier) ? new Proxy({}, { get: (_target, name) => window.HealthModel?.[name] })",
+  "  : window);",
+  "",
+].join("\n");
+
+/**
+ * One client source as a plain vm script — written as an ES module or as a plain script.
+ * An import becomes a require() answered with the window global that file publishes; an export is dropped;
+ * every top-level declaration stays, used or not, and lands on the vm context.
+ * @param srcPath - absolute path of a file under public/src
+ */
+export async function transformClientScript(srcPath: string): Promise<string> {
+  const built = await esbuild.build({
+    entryPoints: [srcPath],
+    bundle: false,
+    write: false,
+    loader: { ".jsx": "jsx" },
+    jsx: "transform",
+    jsxFactory: "React.createElement",
+    jsxFragment: "React.Fragment",
+    target: "es2022",
+    format: "iife",
+    treeShaking: false,
+  });
+  const output = built.outputFiles[0];
+  if (output === undefined) {
+    throw new Error(`esbuild produced no output for ${srcPath}`);
+  }
+
+  return IMPORT_ANSWER + unwrapIife(output.text);
+}
+
+/**
+ * Runs one shipped data file (public/src/data) in a vm of its own and returns the window it put its names on.
+ * For a test that stubs part of a data file and takes the rest as shipped.
+ * @param srcPath - absolute path of a file under public/src/data
+ */
+export async function loadDataGlobals(srcPath: string): Promise<Record<string, unknown>> {
+  const window: Record<string, unknown> = {};
+  const context: Record<string, unknown> = { window };
+  context.globalThis = context;
+  vm.createContext(context);
+  vm.runInContext(await transformClientScript(srcPath), context);
+
+  return window;
+}
+
+/**
+ * Runs each neighbour file in the context, then puts every name it exports on `win`, where a screen's import of
+ * that file is answered. A neighbour exports its names as declared (`export { A }`, never `export { A as B }`).
+ * @param context - the vm context the screen will run in
+ * @param win - the object the context answers non-ui imports with (its window)
+ * @param neighbours - absolute paths of files under public/src
+ */
+export async function runNeighbours(context: Record<string, unknown>, win: Record<string, unknown>, neighbours: string[]): Promise<void> {
+  for (const neighbour of neighbours) {
+    vm.runInContext(await transformClientScript(neighbour), context);
+    for (const name of await getExportNames(neighbour)) {
+      win[name] = vm.runInContext(name, context);
+    }
+  }
+}
+
+async function getExportNames(srcPath: string): Promise<string[]> {
+  const built = await esbuild.build({
+    entryPoints: [srcPath],
+    bundle: false,
+    write: false,
+    metafile: true,
+    loader: { ".jsx": "jsx" },
+    jsx: "transform",
+    format: "esm",
+    outdir: "neighbour-exports",
+  });
+  const [output] = Object.values(built.metafile.outputs);
+  if (output === undefined || output.exports.length === 0) {
+    throw new Error(`${srcPath} exports nothing — it is no neighbour to import from`);
+  }
+
+  return output.exports;
+}
+
+// esbuild emits `"use strict";\n(() => { … })();` — unwrap by locating the
+// wrapper itself, so the module's top-level declarations land on the context
+// (a line-anchored regex misses the leading directive and cuts only the tail).
 function unwrapIife(text: string): string {
   const open = text.indexOf(IIFE_OPEN);
   const close = text.lastIndexOf(IIFE_CLOSE);

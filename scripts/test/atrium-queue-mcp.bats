@@ -203,7 +203,7 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
 }
 
 @test "the post tool's attachments take 1 to 8 path strings, described in the owner-approved words" {
-  local words="a report's or decision's images: 1 to 8 absolute paths of PNG, JPEG, WebP or GIF files, read and uploaded by this session's own process for the owner to view and download, never one showing a credential, token, key or personal data"
+  local words="a report's or decision's files: 1 to 8 absolute paths of PNG, JPEG, WebP or GIF images, text files (.txt, .md, .json, .csv, .log or source code) or PDFs, read and uploaded by this session's own process for the owner to view and download, never one showing a credential, token, key or personal data"
   run_adapter '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
   get_response 2 | jq -e --arg words "${words}" '.result.tools[] | select(.name == "post") | .inputSchema.properties.attachments
     | .type == "array" and .minItems == 1 and .maxItems == 8 and .items.type == "string" and .description == $words' >/dev/null || {
@@ -437,6 +437,24 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   }
   [[ "${stderr}" == *"awaiting mark could not be written"* && "${stderr}" != *"${MARK}"* ]] || {
     echo "stderr: ${stderr}"
+    return 1
+  }
+}
+
+@test "a post whose secret scan could not run is sent once more by the adapter too, and a second failure is an error result naming it" {
+  start_stub
+  set_nth_reply 1 503 '{"error":"scan_unavailable"}'
+  set_nth_reply 2 201 '{"id":21}'
+  set_nth_reply 3 503 '{"error":"scan_unavailable"}'
+  set_nth_reply 4 503 '{"error":"scan_unavailable"}'
+  run_adapter "$(get_call 1 post "${REPORT_ARGS}")" "$(get_call 2 post "${REPORT_ARGS}")"
+  [[ "$(get_response 1 | jq -c '.result.isError')" == false && "$(get_document 1 | jq -c '.id')" == 21 ]] || {
+    echo "retried post: ${output} ${stderr}"
+    return 1
+  }
+  [[ "$(get_response 2 | jq -c '.result.isError')" == true && "$(get_document 2 | jq -r '.code')" == scan_unavailable &&
+    "$(get_document 2 | jq -r '.message')" == *"the post was not stored"* && "$(wc -l <"${BATS_TEST_TMPDIR}/requests.log" | tr -d ' ')" -eq 4 ]] || {
+    echo "failed post: ${output} ${stderr}"
     return 1
   }
 }

@@ -12,8 +12,13 @@ import type { RemoteAuditWriter } from "../remote/gate.js";
 // Shared with the request gate — this hook must observe exactly the set the gate judges.
 import { MUTATION_METHODS } from "../request-guards.js";
 
-// Single audit actor — the monitor web server is the sole write-action origin.
+// The monitor page's actor: every covered route the page drives (the owner routes admit only its origin).
 export const AUDIT_ACTOR = "monitor-web";
+
+// audit_log.actor is VarChar(64); a session id is a 36-char UUID, so the cap only guards a malformed caller.
+const ACTOR_MAX_LENGTH = 64;
+// A session-side row whose input named no session (refused before or at the parse) → the session is unknown, still not the page.
+const UNKNOWN_SESSION = "-";
 
 // VarChar64 defensive cap on action_kind — resource+verb never reaches it, but a malformed/oversized route key must not throw a length error into the path.
 const ACTION_KIND_MAX = 64;
@@ -29,10 +34,8 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/clauded-docs/group", "clauded-docs-group"],
   ["/api/clauded-docs/ungroup", "clauded-docs-group"],
   ["/api/clauded-docs/group/:rootId/reorder", "clauded-docs-group"],
-  ["/api/clauded-docs/:id/move-group", "clauded-docs-group"],
   ["/api/improvement/:id/approve", "improvement"],
   ["/api/improvement/:id/reject", "improvement"],
-  ["/api/improvement/:id/restore", "improvement"],
   ["/api/model-config", "model-config"],
   // Agent model pins: the row names each agent and its old → new pin, never the request body
   ["/api/model-config/agents", "model-config"],
@@ -57,6 +60,19 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/queue/scan-approvals/consume", "queue-scan-approval"],
   // Session image upload: the row's change names the uploading session and the stored image id, never the bytes or the name
   ["/api/queue/attachments", "queue-image"],
+  // Session lifecycle (SessionStart / SessionEnd and a name update): one row per call, naming the session, never its paths or name
+  ["/api/queue/sessions/register", "queue-session"],
+  ["/api/queue/sessions/deregister", "queue-session"],
+]);
+
+// Covered routes a session calls, never the page: the row's actor is `session:<id>` of the session the parsed input names.
+export const SESSION_ACTOR_ROUTES: ReadonlySet<string> = new Set([
+  "/api/queue/sessions/register",
+  "/api/queue/sessions/deregister",
+  "/api/queue/relay",
+  "/api/queue/scan-approvals",
+  "/api/queue/scan-approvals/consume",
+  "/api/queue/attachments",
 ]);
 
 // Routes whose handler writes files with no transaction to roll back → the trail must hold the attempt before the write
@@ -74,13 +90,25 @@ export interface AuditChangeCarrier {
   isAuditWritten?: boolean;
   /** The awaited intent row of an AWAITED_INTENT_ROUTES request → the onResponse hook closes it in place of an INSERT. */
   auditIntentId?: bigint;
+  /** The session a SESSION_ACTOR_ROUTES request's parsed input names → the row's actor. */
+  auditSessionId?: string;
 }
 
 export function setAuditTarget(request: FastifyRequest, target: AuditTarget): void {
   (request as FastifyRequest & AuditChangeCarrier).auditChange = target;
 }
 
-// HTTP method → coarse verb. The route's literal suffix (e.g. 'approve', 'move-group') is a
+/** Record the session a request's validated input names; only a SESSION_ACTOR_ROUTES row reads it as its actor. */
+export function setAuditSession(request: FastifyRequest, sessionId: string): void {
+  (request as FastifyRequest & AuditChangeCarrier).auditSessionId = sessionId;
+}
+
+/** `session:<id | ->` → the actor of a row a session's call writes. */
+export function getSessionActor(sessionId: string | undefined): string {
+  return `session:${sessionId ?? UNKNOWN_SESSION}`.slice(0, ACTOR_MAX_LENGTH);
+}
+
+// HTTP method → coarse verb. The route's literal suffix (e.g. 'approve', 'reorder') is a
 // more specific verb when present and takes precedence (see deriveActionKind).
 const METHOD_VERB: Readonly<Record<string, string>> = {
   POST: "create",
@@ -98,6 +126,7 @@ export interface AuditOutcome {
 }
 
 interface AuditSnapshot {
+  actor: string;
   actionKind: string;
   resultCode: AuditResultCode;
   targetTable: string;
@@ -132,7 +161,7 @@ export function deriveResultCode(statusCode: number): AuditResultCode {
 
 /**
  * Derive action_kind as '<resource>.<verb>'.
- * The route's trailing literal segment (approve / reject / ungroup / move-group / reorder)
+ * The route's trailing literal segment (approve / reject / ungroup / reorder)
  * is a more meaningful verb than the bare HTTP method, so it wins when the last path segment
  * is a non-parameter literal; otherwise the method verb (create/update/delete) is used.
  */
@@ -260,6 +289,7 @@ function getAuditSnapshot(request: FastifyRequest, { statusCode, resultCode }: A
     return null;
   }
   return {
+    actor: SESSION_ACTOR_ROUTES.has(routeKey) ? getSessionActor((request as FastifyRequest & AuditChangeCarrier).auditSessionId) : AUDIT_ACTOR,
     actionKind: deriveActionKind(routeKey, method, resource),
     resultCode: resultCode ?? deriveResultCode(statusCode),
     targetTable: resource,
@@ -276,7 +306,7 @@ async function writeAuditRow(db: Prisma.TransactionClient, snapshot: AuditSnapsh
       (event_ts, actor, action_kind, target_table, target_id, payload, result_code)
     VALUES (
       NOW(),
-      ${AUDIT_ACTOR},
+      ${snapshot.actor},
       ${snapshot.actionKind},
       ${snapshot.targetTable},
       ${snapshot.targetId},
@@ -292,7 +322,7 @@ async function insertAuditIntent(db: Prisma.TransactionClient, snapshot: AuditSn
   const rows = await db.$queryRaw<{ id: bigint }[]>`
     INSERT INTO monitor.audit_log
       (event_ts, actor, action_kind, target_table, target_id, payload, result_code)
-    VALUES (NOW(), ${AUDIT_ACTOR}, ${snapshot.actionKind}, ${snapshot.targetTable}, ${snapshot.targetId}, ${intent}::jsonb, 'error'::monitor."AuditResultCode")
+    VALUES (NOW(), ${snapshot.actor}, ${snapshot.actionKind}, ${snapshot.targetTable}, ${snapshot.targetId}, ${intent}::jsonb, 'error'::monitor."AuditResultCode")
     RETURNING id
   `;
   const id = rows[0]?.id;

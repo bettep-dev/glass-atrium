@@ -36,7 +36,7 @@ setup() {
   # NON-existent / glob / prose forms are exhaustively pinned in the sibling
   # code-based-grader-files-evidence.bats — this suite keeps only representative
   # existing-path promotion + non-test/embedded-substring guards.
-  SANDBOX="$(cd -- "$(mktemp -d -t ga-grader.XXXXXX)" && pwd -P)"
+  SANDBOX="$(ga_mktemp_dir_resolved -t ga-grader.XXXXXX)"
   EX_TEST="${SANDBOX}/auth.test.ts"
   EX_SPEC="${SANDBOX}/login.spec.ts"
   EX_BATS="${SANDBOX}/new-hook.test.bats"

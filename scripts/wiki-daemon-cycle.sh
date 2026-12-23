@@ -5,9 +5,10 @@
 # in sequence (each independent — failure of one logs but does not abort
 # the next):
 #
-#   1. cycle      — raw → Haiku proposal → classify → master-index sync
-#                   (implemented in wiki_daemon_cycle.py).
-#                   Produces compilations[] in today's JSON.
+#   1. cycle      — backlog count of raw sources with no note, then the
+#                   master-index sync (implemented in wiki_daemon_cycle.py).
+#                   Writes true_backlog + force_index_result to today's JSON.
+#                   Calls no model.
 #   2. dedup      — heuristic + Haiku duplicate cluster detection across
 #                   wiki/notes/. ALL proposals dry-run; no auto-merges.
 #                   (wiki-dedup.sh) — appends dedup_proposals[].
@@ -23,14 +24,13 @@
 # Usage:
 #     wiki-daemon-cycle.sh                    # full cycle (default): cycle → dedup → deadlinks
 #     wiki-daemon-cycle.sh --full-cycle       # explicit alias for default
-#     wiki-daemon-cycle.sh --cycle-only       # cycle only (legacy behavior)
+#     wiki-daemon-cycle.sh --cycle-only       # cycle only
 #     wiki-daemon-cycle.sh --dedup-only       # dedup only (against today's existing JSON)
 #     wiki-daemon-cycle.sh --deadlinks-only   # deadlinks only
 #     wiki-daemon-cycle.sh --dry-run          # propagate dry-run to all stages
-#     wiki-daemon-cycle.sh --limit N          # cap raw files per cycle (default 0=unbounded)
-#     wiki-daemon-cycle.sh --skip-haiku       # use stubbed proposals (no LLM call)
+#     wiki-daemon-cycle.sh --limit N          # accepted, no effect: the cycle stage calls no model
+#     wiki-daemon-cycle.sh --skip-haiku       # accepted, no effect: the cycle stage calls no model
 #     wiki-daemon-cycle.sh --skip-sync        # cycle generates report but no wiki-sync
-#     wiki-daemon-cycle.sh --self-test        # run inline classify unit tests
 #     wiki-daemon-cycle.sh --out PATH         # atomic write to PATH
 #                                             # (default: daemon-reports/wiki-<date>.json)
 #     wiki-daemon-cycle.sh --force-master-index
@@ -40,10 +40,11 @@
 #                                             # Kept so a caller still passing it
 #                                             # does not hit the unknown-arg FATAL.
 #
-# Exits 0 even when no raws are processed (empty arrays are valid).
+# Exits 0 whatever the backlog count is.
 # Non-zero exits indicate a tooling failure (python3 missing, bad args, etc.).
-# Individual stage failures do NOT propagate — each is logged and the
-# pipeline continues. Final exit is always 0 unless argparse/setup fails.
+# Individual stage failures do NOT propagate — each is logged, the pipeline
+# continues, and the day's run row reads partial. Final exit is always 0
+# unless argparse/setup fails.
 
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -73,31 +74,45 @@ if [[ ! -f "${PY_MODULE}" ]]; then
     exit 2
 fi
 
+# Headless claude auth (launchd keychain-bypass): the duplicate check's `claude -p` calls log in
+# with the token wiki-daily-compile.sh, the job's first step, also loads; without it they fall back
+# to the stored desktop login, which a scheduled session cannot refresh. Read the 0600 secrets file
+# with the lib's non-exporting loader: the token is held in CLAUDE_AUTH_TOKEN_HELD (never exported)
+# and reaches the one stage that calls the model through claude_auth_run alone — the lock helper,
+# the cycle stage and its index sync, the dead-link stage and the PG push run without it.
+# No secrets file → loud WARN + keychain fallback. The lib ships beside this script, so a copy
+# without it is a broken install and stops here.
+CLAUDE_AUTH_ENV_LIB="${SCRIPT_DIR}/lib/claude-auth-env.sh"
+if [[ ! -r "${CLAUDE_AUTH_ENV_LIB}" ]]; then
+    printf '[wiki-daemon-cycle] FATAL: cannot source the login helper %s\n' "${CLAUDE_AUTH_ENV_LIB}" >&2
+    exit 2
+fi
+# shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh
+. "${CLAUDE_AUTH_ENV_LIB}"
+claude_auth_load_token
+
 # Parse CLI args
 
-LIMIT="${WIKI_DAEMON_LIMIT:-0}"
 DRY_RUN=0
 OUT_PATH=""
-SELF_TEST=0
 EXTRA_ARGS=()
 STAGE_MODE="full"  # full | cycle | dedup | deadlinks
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --limit)
-            LIMIT="${2:?--limit requires a value}"
-            shift 2
+            shift
+            # its value is dropped unread; a switch after a bare --limit is not its value
+            if [[ $# -gt 0 && "$1" != --* ]]; then
+                shift
+            fi
             ;;
-        --limit=*)
-            LIMIT="${1#--limit=}"
+        --limit=* | --skip-haiku | --force-master-index)
+            # accepted, no effect (see Usage above)
             shift
             ;;
         --dry-run)
             DRY_RUN=1
-            shift
-            ;;
-        --skip-haiku)
-            EXTRA_ARGS+=("--skip-haiku")
             shift
             ;;
         --skip-sync)
@@ -110,10 +125,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --out=*)
             OUT_PATH="${1#--out=}"
-            shift
-            ;;
-        --self-test)
-            SELF_TEST=1
             shift
             ;;
         --full-cycle)
@@ -132,13 +143,6 @@ while [[ $# -gt 0 ]]; do
             STAGE_MODE="deadlinks"
             shift
             ;;
-        --force-master-index)
-            # No-op alias. wiki_daemon_cycle.py ALWAYS calls
-            # `wiki-sync.sh --force-index` per cycle, so this flag is
-            # semantically already the default. Accepted so a caller still passing
-            # it does not hit the unknown-arg FATAL below.
-            shift
-            ;;
         -h|--help)
             sed -n '2,40p' "${BASH_SOURCE[0]}"
             exit 0
@@ -150,25 +154,22 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-# Validate --limit (non-negative integer; 0=unbounded — mirrors autoagent daemon-cycle.sh).
-if ! [[ "${LIMIT}" =~ ^[0-9]+$ ]]; then
-    printf '[wiki-daemon-cycle] FATAL: --limit must be a non-negative integer, 0=unbounded (got %s)\n' \
-        "${LIMIT}" >&2
-    exit 2
-fi
-
 # Locate python3
 
-PYTHON_BIN="${WIKI_DAEMON_PYTHON_BIN:-python3}"
+# No override → the shared resolver's answer (lib/ga-python.sh): the install's pinned environment
+# when it has one, else python3. The cycle's PG push starts the psycopg writer under the interpreter
+# it runs in. The resolver ships beside this script; readability checked first so its absence is a
+# named line, not a bare failed source.
+if [[ ! -r "${SCRIPT_DIR}/lib/ga-python.sh" ]]; then
+    printf '[wiki-daemon-cycle] FATAL: cannot source the interpreter resolver %s\n' "${SCRIPT_DIR}/lib/ga-python.sh" >&2
+    exit 2
+fi
+# shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+. "${SCRIPT_DIR}/lib/ga-python.sh"
+PYTHON_BIN="${WIKI_DAEMON_PYTHON_BIN:-$(ga_python_bin)}"
 if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
     printf '[wiki-daemon-cycle] FATAL: %s not found on PATH\n' "${PYTHON_BIN}" >&2
     exit 3
-fi
-
-# Self-test short-circuit
-
-if [[ "${SELF_TEST}" -eq 1 ]]; then
-    exec "${PYTHON_BIN}" "${PY_MODULE}" --self-test
 fi
 
 # Resolve output destination
@@ -180,8 +181,8 @@ DEFAULT_REPORT_PATH="${REPORTS_DIR}/wiki-${CYCLE_DATE}.json"
 
 if [[ "${DRY_RUN}" -eq 1 ]]; then
     OUT_PATH="${OUT_PATH:-/tmp/wiki-daemon-cycle-${CYCLE_DATE}.dryrun.json}"
-    # Dry-run forces both Haiku and sync to be skipped (cost + side-effect free).
-    EXTRA_ARGS+=("--skip-haiku" "--skip-sync")
+    # Dry-run skips the index sync (side-effect free); the cycle stage calls no model.
+    EXTRA_ARGS+=("--skip-sync")
 else
     OUT_PATH="${OUT_PATH:-${DEFAULT_REPORT_PATH}}"
 fi
@@ -189,16 +190,26 @@ fi
 # Ensure reports directory exists for non-dry-run paths.
 mkdir -p "$(dirname "${OUT_PATH}")"
 
+# No token is its own state, named before a model call is made: the duplicate check then has the
+# stored login only, and stops its calls at the first one that cannot log in.
+if [[ -z "${CLAUDE_AUTH_TOKEN_HELD}" && "${DRY_RUN}" -eq 0 ]] \
+    && [[ "${STAGE_MODE}" == "full" || "${STAGE_MODE}" == "dedup" ]]; then
+    printf '[wiki-daemon-cycle] login: no headless token is held — the duplicate check calls the model on the stored login only\n' >&2
+fi
+
 # Stage runners
 #
 # Each stage runs with `set +e` locally so a non-zero exit doesn't abort the
 # pipeline — we capture and report it instead. Stages share OUT_PATH so the
-# JSON accumulates compilations + dedup_proposals + deadlink_results in a
+# JSON accumulates the cycle fields + dedup_proposals + deadlink_results in a
 # single file per cycle.
+
+# stages that were asked for and failed or could not start, space-separated → the PG push
+FAILED_STAGES=""
 
 run_cycle_stage() {
     local rc=0
-    local args=("--wiki-root" "${WIKI_ROOT}" "--limit" "${LIMIT}" "--out" "${OUT_PATH}")
+    local args=("--wiki-root" "${WIKI_ROOT}" "--out" "${OUT_PATH}")
     if [[ ${#EXTRA_ARGS[@]} -gt 0 ]]; then
         args+=("${EXTRA_ARGS[@]}")
     fi
@@ -207,6 +218,7 @@ run_cycle_stage() {
         printf '[wiki-daemon-cycle] stage=cycle rc=0 report=%s\n' "${OUT_PATH}" >&2
     else
         printf '[wiki-daemon-cycle] stage=cycle rc=%d FAILED (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" cycle"
     fi
     return "${rc}"
 }
@@ -214,6 +226,7 @@ run_cycle_stage() {
 run_dedup_stage() {
     if [[ ! -x "${DEDUP_SH}" ]]; then
         printf '[wiki-daemon-cycle] stage=dedup SKIP: %s not executable\n' "${DEDUP_SH}" >&2
+        FAILED_STAGES+=" dedup"
         return 0
     fi
     local rc=0
@@ -223,11 +236,13 @@ run_dedup_stage() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         args+=("--dry-run")
     fi
-    "${DEDUP_SH}" "${args[@]}" || rc=$?
+    # the one stage that calls the model: it alone is started with the held token
+    claude_auth_run "${DEDUP_SH}" "${args[@]}" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         printf '[wiki-daemon-cycle] stage=dedup rc=0\n' >&2
     else
         printf '[wiki-daemon-cycle] stage=dedup rc=%d (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" dedup"
     fi
     return "${rc}"
 }
@@ -236,6 +251,7 @@ run_deadlinks_stage() {
     if [[ ! -x "${DEADLINKS_SH}" ]]; then
         printf '[wiki-daemon-cycle] stage=deadlinks SKIP: %s not executable\n' \
             "${DEADLINKS_SH}" >&2
+        FAILED_STAGES+=" deadlinks"
         return 0
     fi
     local rc=0
@@ -250,6 +266,7 @@ run_deadlinks_stage() {
         printf '[wiki-daemon-cycle] stage=deadlinks rc=0\n' >&2
     else
         printf '[wiki-daemon-cycle] stage=deadlinks rc=%d (continuing)\n' "${rc}" >&2
+        FAILED_STAGES+=" deadlinks"
     fi
     return "${rc}"
 }
@@ -306,17 +323,21 @@ set -e
 
 # After all stages write OUT_PATH (the daily JSON), mirror an aggregate row into
 # core.daemon_runs(daemon_name='wiki') + the full JSON into core.daemon_run_payload.
-# Skip on dry-run or when the report file is absent (cycle failed before writing).
+# Skip on dry-run, or when no stage failed and the report file is still absent.
 # Helper swallows failures (fail-loud-and-skip); pg_rc captured separately so the
 # start/end/rc trace surfaces in the loop log while || true is preserved.
 PG_PUSH_PY="${SCRIPT_DIR}/_pg_push_wiki_cycle.py"
-if [[ "${DRY_RUN}" -eq 0 && -f "${OUT_PATH}" && -f "${PG_PUSH_PY}" ]]; then
-    printf '[wiki-daemon-cycle] PG_PUSH start out=%s date=%s started=%s\n' \
-        "${OUT_PATH}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" >&2
+FAILED_STAGES="${FAILED_STAGES# }"
+if [[ "${DRY_RUN}" -eq 0 && -f "${PG_PUSH_PY}" ]] \
+    && [[ -f "${OUT_PATH}" || -n "${FAILED_STAGES}" ]]; then
+    printf '[wiki-daemon-cycle] PG_PUSH start out=%s date=%s started=%s failed_stages=%s\n' \
+        "${OUT_PATH}" "${CYCLE_DATE}" "${CYCLE_STARTED_AT}" "${FAILED_STAGES:-none}" >&2
     pg_rc=0
     OUT_PATH="${OUT_PATH}" \
         CYCLE_DATE="${CYCLE_DATE}" \
         CYCLE_STARTED_AT="${CYCLE_STARTED_AT}" \
+        FAILED_STAGES="${FAILED_STAGES}" \
+        STAGE_MODE="${STAGE_MODE}" \
         "${PYTHON_BIN}" "${PG_PUSH_PY}" || pg_rc=$?
     printf '[wiki-daemon-cycle] PG_PUSH end rc=%d\n' "${pg_rc}" >&2
 else

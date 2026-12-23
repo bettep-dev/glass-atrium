@@ -7,9 +7,10 @@ import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
@@ -22,7 +23,9 @@ import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
+import { FILE_SCAN_TIMEOUT_MS, createSessionUpload } from "../src/server/queue/images.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
+import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -30,6 +33,7 @@ import { deleteDirectory } from "./lib/remove-dir.js";
 import { SCAN_ITEM_BODY } from "./lib/queue-render-fixtures.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
 import { recordQueries } from "./lib/query-recorder.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const PORT = 16145;
 const CLI_PATH = "/opt/atrium-test/scripts/atrium-queue.sh";
@@ -63,10 +67,15 @@ after(async () => {
   deleteDirectory(fixtureRoot);
 });
 
+/** A whole-number constant of the queue client's library, as its source declares it; NaN when it declares none. */
+function getQueueOpsNumber(name: string): number {
+  return Number(new RegExp(`^readonly ${name}=(\\d+)$`, "m").exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+}
+
 async function buildApp(logger: FastifyServerOptions["logger"] = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger });
   instance.get("/api/root-probe", async () => ({ ok: true }));
-  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
   await instance.ready();
   return instance;
 }
@@ -782,6 +791,154 @@ interface HookPayloads {
 // fixture-only: a hand-written subagent PreToolUse payload, not a capture → which session id a live subagent payload carries is not shown here
 const hookPayloads: HookPayloads = JSON.parse(readFileSync(new URL("./fixtures/subagent-hook-payloads.json", import.meta.url), "utf8"));
 
+describe("post secret scan", () => {
+  const value = "correct-horse-battery";
+  const credential = `${["pass", "word"].join("")} = ${value}`;
+  const report = (sessionId: string, extra: object = {}): object => ({ kind: "report", sessionId, title: "Deploy finished", body: "Every probe passed.", ...extra });
+  const decision = (sessionId: string, label: string): object => ({
+    kind: "decision",
+    sessionId,
+    title: "Pick the cache backend",
+    body: "Two options fit the measured load.",
+    options: [
+      { code: "R1", label, pros: "no new service", cons: "slower reads" },
+      { code: "R2", label: "Redis", pros: "fast", cons: "one more daemon" },
+    ],
+    recommendedCode: "R1",
+  });
+
+  test("a post whose title, body or option text matches a credential pattern is refused naming only the pattern code, and stores nothing", async () => {
+    const sessionId = await seedSession();
+    const rows = [
+      { name: "a credential in the title", body: report(sessionId, { title: `the db ${credential}` }), pattern: "SEC-013", leak: value },
+      { name: "a credential in the body", body: report(sessionId, { body: `Deployed.\nthe db ${credential}` }), pattern: "SEC-013", leak: value },
+      { name: "a zero-width-split token in the body", body: report(sessionId, { body: `use ${["gh", "p_"].join("")}\u200b${"a1".repeat(18)} for the push` }), pattern: "SEC-002", leak: "a1".repeat(18) },
+      { name: "a credential in an option label", body: decision(sessionId, `keep ${credential}`), pattern: "SEC-013", leak: value },
+    ];
+    for (const row of rows) {
+      const response = await send("POST", "/api/queue/items", row.body);
+      assert.deepEqual([response.statusCode, response.json().error, response.json().pattern], [422, "secret_match", row.pattern], row.name);
+      assert.ok(!response.body.includes(row.leak), `${row.name}: no matched text in the reply`);
+    }
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  });
+
+  test("a post with no credential shape is stored", async () => {
+    const sessionId = await seedSession();
+    const response = await send("POST", "/api/queue/items", report(sessionId, { body: "The password rule changed; see the doc." }));
+    assert.equal(response.statusCode, 201, response.body);
+  });
+
+  /** Posts one report through an app whose scanner is the given stand-in; an absent body names no file. */
+  async function postWithScanner(sessionId: string, name: string, script?: string): Promise<LightMyRequestResponse> {
+    const scannerPath = path.join(fixtureRoot, `${name}.sh`);
+    if (script !== undefined) writeFileSync(scannerPath, `#!/bin/bash\n${script}\n`, { mode: 0o755 });
+    const instance = Fastify({ logger: false });
+    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath });
+    await instance.ready();
+    try {
+      return await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
+    } finally {
+      await instance.close();
+    }
+  }
+
+  test("a post is refused with 503 and stores nothing when its scan gives no verdict, and the log names the post route and whether the scan timed out", async (t) => {
+    const rows = [
+      { name: "no-such-scanner", isTimedOut: false },
+      { name: "exits-2", script: "cat > /dev/null\nexit 2", isTimedOut: false },
+      { name: "never-ends", script: "exec sleep 60", isTimedOut: true },
+    ];
+    const warn = t.mock.method(logger, "warn", () => undefined);
+    for (const row of rows) {
+      const sessionId = await seedSession();
+      warn.mock.resetCalls();
+
+      const response = await postWithScanner(sessionId, row.name, row.script);
+
+      assert.deepEqual([response.statusCode, response.json().error], [503, "scan_unavailable"], row.name);
+      assert.equal(response.json().reason, "the secret scan could not run — the post's text was not stored", row.name);
+      assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0, row.name);
+      assert.equal(warn.mock.callCount(), 1, row.name);
+      const [facts, message] = warn.mock.calls[0]?.arguments as unknown as [{ route: string; isTimedOut?: boolean; elapsedMs?: number }, string];
+      assert.deepEqual([facts.route, facts.isTimedOut ?? false], ["post", row.isTimedOut], row.name);
+      // a timer may fire a fraction of a millisecond early → the floor sits just under the limit
+      if (row.isTimedOut) assert.ok((facts.elapsedMs ?? 0) > SCAN.TIMEOUT_MS - 50, `${row.name}: elapsed ${facts.elapsedMs} ms`);
+      assert.ok(!`${JSON.stringify(facts)}${message}`.includes("Every probe passed."), `${row.name}: no scanned text in the log`);
+    }
+  });
+
+  test("a post whose scan takes a little over two seconds is stored", async () => {
+    const sessionId = await seedSession();
+    const response = await postWithScanner(sessionId, "over-two-seconds", "cat > /dev/null\nsleep 2.2\nexit 0");
+    assert.equal(response.statusCode, 201, response.body);
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 1);
+  });
+
+  test("scans asked for at the same moment run at most SCAN.PROCESSES_MAX scanners at once, and each still gets its verdict", async () => {
+    const scanner = path.join(fixtureRoot, "counts-itself.sh");
+    const log = `${scanner}.log`;
+    writeFileSync(scanner, `#!/bin/bash\ncat > /dev/null\necho 1 >> "$0.log"\nsleep 0.3\necho -1 >> "$0.log"\n`, { mode: 0o755 });
+
+    const outcomes = await Promise.all(Array.from({ length: SCAN.PROCESSES_MAX * 3 }, () => scanText(scanner, "Every probe passed.", { route: "post", timeoutMs: 60_000 })));
+
+    let running = 0;
+    const counts = readFileSync(log, "utf8").trim().split("\n").map((step) => (running += Number(step)));
+    assert.deepEqual(new Set(outcomes.map((outcome) => outcome.verdict)), new Set(["clean"]));
+    assert.ok(Math.max(...counts) <= SCAN.PROCESSES_MAX, `${Math.max(...counts)} scanners at once`);
+  });
+
+  test("a scan still waiting for its turn at its limit gives no verdict and starts no scanner", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const held = path.join(fixtureRoot, "never-ends-held.sh");
+    const waiting = path.join(fixtureRoot, "marks-its-start.sh");
+    writeFileSync(held, "#!/bin/bash\nexec sleep 60\n", { mode: 0o755 });
+    writeFileSync(waiting, `#!/bin/bash\ntouch "$0.started"\n`, { mode: 0o755 });
+
+    const holders = Array.from({ length: SCAN.PROCESSES_MAX }, () => scanText(held, "held", { route: "post", timeoutMs: 6_000 }));
+    const outcome = await scanText(waiting, "waiting", { route: "post", timeoutMs: 3_000 });
+    await Promise.all(holders);
+
+    assert.equal(outcome.verdict, "unavailable");
+    assert.equal(existsSync(`${waiting}.started`), false);
+  });
+
+  test("uploads whose file scans never end leave a place in which a post's scan still gets its verdict", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const sessionId = await seedSession();
+    const held = path.join(fixtureRoot, "held-file-scan.sh");
+    const clean = path.join(fixtureRoot, "clean.sh");
+    writeFileSync(held, `#!/bin/bash\necho started >> "$0.log"\nwhile [ ! -e "$0.release" ]; do sleep 0.1; done\nexit 2\n`, { mode: 0o755 });
+    writeFileSync(clean, "#!/bin/bash\ncat > /dev/null\n", { mode: 0o755 });
+    const getStartedCount = () => (existsSync(`${held}.log`) ? readFileSync(`${held}.log`, "utf8").trim().split("\n").length : 0);
+
+    const uploads = Array.from({ length: SCAN.PROCESSES_MAX }, () =>
+      createSessionUpload(path.join(fixtureRoot, "images"), Buffer.from("suite log line one\n"), "run.log", sessionId, held).catch((error: unknown) => error),
+    );
+    const deadline = Date.now() + FILE_SCAN_TIMEOUT_MS;
+    while (getStartedCount() < SCAN.FILE_PROCESSES_MAX && Date.now() < deadline) await delay(20);
+    const outcome = await scanText(clean, "Every probe passed.", { route: "post" });
+    const startedCount = getStartedCount();
+    writeFileSync(`${held}.release`, "");
+    await Promise.all(uploads);
+
+    assert.deepEqual([outcome.verdict, startedCount], ["clean", SCAN.FILE_PROCESSES_MAX]);
+  });
+
+  describe("a scan limit leaves the queue client at least two seconds of its request limit to get the refusal", () => {
+    const rows = [
+      { name: "a post or a relay", scanMs: SCAN.TIMEOUT_MS, clientLimit: "QUEUE_OPS_MAX_TIME_S" },
+      { name: "an attachment", scanMs: FILE_SCAN_TIMEOUT_MS, clientLimit: "QUEUE_UPLOAD_MAX_TIME_S" },
+    ];
+    for (const row of rows) {
+      test(row.name, () => {
+        const clientMaxS = getQueueOpsNumber(row.clientLimit);
+        assert.ok(row.scanMs + 2_000 <= clientMaxS * 1_000, `scan ${row.scanMs} ms, client ${clientMaxS} s`);
+      });
+    }
+  });
+});
+
 describe("secret-approval post", () => {
   /** A request as the hook registers it from the subagent payload: that payload's session id, its agent as information. */
   const createRequest = (sessionId: string): string => {
@@ -1223,7 +1380,7 @@ describe("pending count (listener read)", () => {
   });
 
   test("the answered-ids bound is what one queue CLI pull drains: its pull rounds times the claim batch", () => {
-    const rounds = Number(/^readonly QUEUE_PULL_ROUNDS_MAX=(\d+)$/m.exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+    const rounds = getQueueOpsNumber("QUEUE_PULL_ROUNDS_MAX");
 
     assert.equal(ANSWERED_IDS_LIMIT, rounds * PULL.BATCH_LIMIT);
   });
@@ -1537,7 +1694,7 @@ describe("peers", () => {
     const caller = await seedSession();
     const missingTranscript = path.join(fixtureRoot, "projects", `${randomUUID()}.jsonl`);
     const id = {
-      named: await seedSession({ name: "queue relay", cwd: "/Users/owner/Desktop/git/library" }),
+      named: await seedSession({ name: "queue relay", cwd: "/Users/owner/Desktop/git/orchard" }),
       probe: await seedSession({ isProbe: true }),
       unused: await seedSession({ transcriptPath: missingTranscript }),
       stale: await seedSession({ state: "stale" }),
@@ -1555,7 +1712,7 @@ describe("peers", () => {
       name: "queue relay",
       isNameRegistered: true,
       profileLabel: "default",
-      cwdTail: "git/library",
+      cwdTail: "git/orchard",
       state: "live",
       isWaiting: false,
     });

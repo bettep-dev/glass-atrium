@@ -20,16 +20,16 @@ const STYLES = resolve(HERE, "..", "public", "styles");
 
 type Component = (props: unknown) => unknown;
 const ui = await loadScreenModule(resolve(HERE, "../public/src/ui.jsx"));
+const SHARED_SRC = resolve(HERE, "../public/src/screens/improvement-shared.jsx");
 const learningScreen = await loadScreenModule(resolve(HERE, "../public/src/screens/improvement.jsx"), {
   UI: ui.UI,
   React: createReactStub(),
   localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
-});
+}, [SHARED_SRC]);
 const instrumentationScreen = await loadScreenModule(resolve(HERE, "../public/src/screens/improvement-instrumentation.jsx"), {
   UI: ui.UI,
   React: createReactStub(),
-  ImprovementShared: learningScreen.ImprovementShared,
-});
+}, [SHARED_SRC]);
 const getMarkup = (component: string, props: Record<string, unknown>, screen = learningScreen): string =>
   getHtml(renderScreen((screen[component] as Component)(props)) as RenderedNode);
 // the screen's style block carries the .fs-* type scale too (TypeScaleStyle renders inside it)
@@ -37,7 +37,7 @@ const SCREEN_CSS = findNodes(renderScreen((learningScreen.ScreenImprovement as C
   .map((n) => collectText(n))
   .join("\n");
 
-// The app loads Tailwind preflight and utilities from its CDN; these are the rules the measured geometry depends on, at their
+// The app takes Tailwind preflight and utilities from its built stylesheet (styles/tailwind.css); these are the rules the measured geometry depends on, at their
 // shipped values — the board rows and proposal cards lay out on the utilities.
 const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html { line-height: 1.5; font-family: ui-sans-serif, system-ui, sans-serif; }

@@ -50,7 +50,7 @@ setup() {
   [[ -f "${REAL_FARM}" ]] || skip "mirror-farm.sh not found: ${REAL_FARM}"
   # pwd -P resolves /var -> /private/var so paths the test computes match the
   # paths install.sh derives (same idiom as generate-manifest.bats).
-  WORK="$(cd -- "$(mktemp -d -t ga-install-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-install-bats.XXXXXX)"
   FAKE_HOME="${WORK}/home" # belt-and-suspenders: nothing may deref the real HOME
   TARGET="${WORK}/target"  # the GA_DIR under test — never the real ~/.glass-atrium
   SRC="${WORK}/src"        # synthetic minimal release source tree
@@ -63,10 +63,13 @@ teardown() {
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
-# install.sh's preflight requires Darwin (named exit 10 elsewhere) — cases 1-4
-# drive the real script, so they skip on non-macOS runners.
-require_darwin() {
-  [[ "$(uname -s)" == "Darwin" ]] || skip "install.sh preflight requires macOS"
+# install.sh's preflight accepts macOS and Linux (named exit 10 elsewhere) — cases 1-4
+# drive the real script, so they skip only on a platform the installer refuses.
+require_supported_os() {
+  case "$(uname -s)" in
+    Darwin | Linux) ;;
+    *) skip "install.sh preflight requires macOS or Linux" ;;
+  esac
 }
 
 # The synthetic release member set (== manifest.files of every built release).
@@ -158,7 +161,7 @@ run_install() {
 # 1. fresh install → runnable no-.git tree
 
 @test "fresh install from a local bundle+manifest (test seam) yields a runnable no-.git tree" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -179,7 +182,7 @@ run_install() {
 # 2. reinstall preserves runtime data byte-intact (merge-not-wipe)
 
 @test "reinstall over an existing tree keeps the preserve-set byte-intact (merge-not-wipe)" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -225,7 +228,7 @@ run_install() {
 # 3. idempotency: same version + passing verify = no-op
 
 @test "idempotent reinstall: same version + passing verify is a documented no-op (zero churn)" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -245,7 +248,7 @@ run_install() {
 # 4. same-version-different-bytes → per-file verify rejects (exit 15)
 
 @test "same-version-different-bytes: per-file SHA-256 verify rejects loudly (exit 15), zero writes" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -266,7 +269,7 @@ run_install() {
 }
 
 @test "partial bundle: a spine that cannot load its path guard fails verify (exit 15), zero writes" {
-  require_darwin
+  require_supported_os
   local members
   members="$(list_members | grep -vxF 'scripts/lib/path-guard.sh')"
   list_members() { printf '%s\n' "${members}"; }
@@ -343,7 +346,7 @@ run_install() {
 # 6. consent gate: manifest-present + zero-links → NO farm write
 
 @test "consent gate: a prior extract without a consented deploy never fires the mirror farm" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install # fresh extract — the user then exits the menu WITHOUT installing
   [ "$status" -eq 0 ]
@@ -362,7 +365,7 @@ run_install() {
 # 7. consent gate: GA-pointing links present → reinstall refresh fires
 
 @test "consent gate: an existing consented deploy (GA-pointing links) arms the reinstall refresh" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   run_install
   [ "$status" -eq 0 ]
@@ -402,7 +405,7 @@ build_escaping_release() {
 }
 
 @test "install: an escaping files[] row exits 20 before verify_bundle and writes nothing" {
-  require_darwin
+  require_supported_os
   build_escaping_release
   run_install
   [ "${status}" -eq 20 ] || {
@@ -416,7 +419,7 @@ build_escaping_release() {
 }
 
 @test "install: an escaping modes key exits 20 and leaves the outside file's mode alone" {
-  require_darwin
+  require_supported_os
   build_release "1.0.0-test"
   printf 'outside\n' >"${WORK}/outside.txt"
   chmod 600 "${WORK}/outside.txt"
@@ -446,7 +449,7 @@ seed_symlinked_target_dir() {
 }
 
 @test "install: a files[] row through a symlinked GA_DIR directory exits 17 and creates nothing outside" {
-  require_darwin
+  require_supported_os
   seed_symlinked_target_dir
   mkdir -p "${SRC}/ext/new"
   printf 'payload\n' >"${SRC}/ext/new/x.txt"
@@ -467,7 +470,7 @@ seed_symlinked_target_dir() {
 }
 
 @test "install: a modes key through a symlinked GA_DIR directory is skipped with a WARN" {
-  require_darwin
+  require_supported_os
   seed_symlinked_target_dir
   build_release "1.0.0-test"
   jq '.modes = {"glass-atrium": "755", "ext/f.txt": "755"}' \
@@ -492,4 +495,130 @@ seed_symlinked_target_dir() {
     booted="$(bash -c 'source "$1"; ga_guard_path "$2" 2>&1; printf "rc=%s" "$?"' _ "${boot}" "${input}")"
     [[ "${booted}" == "${shared}" ]] || { echo "diverges on '${input}': install=${booted} shared=${shared}"; return 1; }
   done
+}
+
+# Downgrade guard, pre-source hash checks and argument parsing. These cases stop at
+# or before verify_bundle, so a `uname` stub that answers Darwin lets them run on any
+# runner; the full install they set up first goes through the same stub.
+fake_darwin() {
+  mkdir -p "${WORK}/fakebin"
+  cat >"${WORK}/fakebin/uname" <<'UNAME'
+#!/bin/sh
+if [ "${1:-}" = "-s" ]; then echo Darwin; exit 0; fi
+exec /usr/bin/uname "$@"
+UNAME
+  chmod +x "${WORK}/fakebin/uname"
+  PATH="${WORK}/fakebin:${PATH}"
+}
+
+# run_install plus extra command-line arguments.
+run_install_args() {
+  run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" \
+    GA_DIR="${TARGET}" \
+    GA_NO_RUN=1 \
+    GA_FARM_CALL_LOG="${WORK}/farm-calls.log" \
+    GA_INSTALL_SRC_BUNDLE="${RELEASE}/bundle.tar.gz" \
+    GA_INSTALL_SRC_MANIFEST="${RELEASE}/manifest.json" \
+    bash "${INSTALL_SH}" "$@"
+}
+
+@test "install: a release older than the installed version is refused (exit 21), nothing written" {
+  fake_darwin
+  build_release "1.4.0"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  build_release "1.3.9"
+  run_install
+  [ "${status}" -eq 21 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'older than the installed version (1.4.0)'* ]] || return 1
+  [[ "${output}" == *'--allow-downgrade'* ]] || return 1
+  [[ "${output}" != *'Verifying per-file SHA-256'* ]] || return 1
+  [[ "$(jq -r '.version' "${TARGET}/manifest.json")" == "1.4.0" ]] || return 1
+}
+
+@test "install: --allow-downgrade and GA_ALLOW_DOWNGRADE=1 both let an older release through" {
+  fake_darwin
+  build_release "2.0.0"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  build_release "1.10.0"
+  run_install_args --allow-downgrade
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'Downgrading'*'2.0.0 -> 1.10.0'* ]] || return 1
+  [[ "$(jq -r '.version' "${TARGET}/manifest.json")" == "1.10.0" ]] || return 1
+
+  build_release "1.9.0"
+  GA_ALLOW_DOWNGRADE=1 run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "$(jq -r '.version' "${TARGET}/manifest.json")" == "1.9.0" ]] || return 1
+}
+
+@test "install: a newer release and a non-numeric version are not treated as downgrades" {
+  fake_darwin
+  build_release "1.2.0"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  build_release "1.10.0"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" != *'older than the installed version'* ]] || return 1
+  build_release "nightly"
+  run_install
+  [ "${status}" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'downgrade check skipped'* ]] || return 1
+}
+
+@test "install: version ordering compares numeric parts and ignores a pre-release suffix" {
+  local fn="${BATS_TEST_TMPDIR}/version-is-older.sh"
+  awk '/^version_is_older\(\) \{/ { f = 1 } f { print } f && /^}/ { exit }' "${INSTALL_SH}" >"${fn}"
+  [[ -s "${fn}" ]] || { echo "install.sh defines no version_is_older"; return 1; }
+  # shellcheck source=/dev/null
+  source "${fn}"
+  version_is_older 1.9.0 1.10.0
+  version_is_older 1.2 1.2.1
+  version_is_older 0.9.9-rc1 1.0.0
+  run version_is_older 1.10.0 1.9.0
+  [ "${status}" -eq 1 ]
+  run version_is_older 1.0.0 1.0.0-test
+  [ "${status}" -eq 1 ]
+  run version_is_older 1.0 1.0.0
+  [ "${status}" -eq 1 ]
+  run version_is_older nightly 1.0.0
+  [ "${status}" -eq 2 ]
+  run version_is_older 1.0.0 unknown
+  [ "${status}" -eq 2 ]
+}
+
+@test "install: a bundle spine whose bytes differ from the manifest is refused before it is sourced" {
+  fake_darwin
+  build_release "1.0.0-test"
+  # Replace the spine in the bundle with a script that would leave a marker if it ran.
+  printf 'touch "%s"\n' "${WORK}/spine-ran" >"${SRC}/scripts/lib/apply-spine.sh"
+  tar -czf "${RELEASE}/bundle.tar.gz" -C "${SRC}" -T "${RELEASE}/filelist.txt"
+  run_install
+  [ "${status}" -eq 15 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'hash mismatch for the bundle'*'scripts/lib/apply-spine.sh'* ]] || return 1
+  [ ! -e "${WORK}/spine-ran" ] || return 1
+  [ ! -e "${TARGET}" ] || return 1
+}
+
+@test "install: a bundle path guard whose bytes differ from the manifest is refused before loading" {
+  fake_darwin
+  build_release "1.0.0-test"
+  printf 'touch "%s"\n' "${WORK}/guard-ran" >"${SRC}/scripts/lib/path-guard.sh"
+  tar -czf "${RELEASE}/bundle.tar.gz" -C "${SRC}" -T "${RELEASE}/filelist.txt"
+  run_install
+  [ "${status}" -eq 15 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'scripts/lib/path-guard.sh'* ]] || return 1
+  [ ! -e "${WORK}/guard-ran" ] || return 1
+  [ ! -e "${TARGET}" ] || return 1
+}
+
+@test "install: an unknown argument exits 22 before anything is fetched" {
+  fake_darwin
+  build_release "1.0.0-test"
+  run_install_args --frobnicate
+  [ "${status}" -eq 22 ] || { printf '%s\n' "${output}"; return 1; }
+  [[ "${output}" == *'unknown argument: --frobnicate'* ]] || return 1
+  [ ! -e "${TARGET}" ] || return 1
 }

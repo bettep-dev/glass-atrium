@@ -90,7 +90,7 @@
 #                        install-parity post-step (monitor rebuild + launchd
 #                        refresh).
 #   --restore-agents ID  restore agents/*.md from the agents-bak <ID> before-image
-#                        (git-revert replacement, consumed by P3-T5).
+#                        (run by an operator from a shell).
 #   --render-oneshot     render the DECOUPLED one-shot launchd plist and print its
 #                        path to stdout (ZERO writes elsewhere; no lock/DB). The
 #                        on-demand entry point P3-T3's route calls BEFORE
@@ -133,7 +133,11 @@
 # db-setup`, then `npm run build` in the monitor, then restart it) · 19 the release's
 # hooks/pricing.json has no row for a model id this install ran in the last 30 days or holds
 # in its model config (update_check_pricing_roster) — caught after verify, before the swap,
-# nothing applied; ATRIUM_UPDATE_ALLOW_UNPRICED=1 applies past it with a WARN.
+# nothing applied; ATRIUM_UPDATE_ALLOW_UNPRICED=1 applies past it with a WARN · 20 an arriving
+# migration drops or renames what the running monitor reads and is not the contract half of an
+# expand → contract pair whose expand half is installed (update_check_migration_contract) — caught
+# after verify, before the swap, nothing applied; ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1 applies
+# past it with a WARN.
 # The record subcommand also exits 16, writing nothing, for a pending request, an
 # invalid or non-merge-claimed name, an absent body, or a body without EDITABLE
 # regions; the reset restore exits 10 (the restore code) on any missing, refused or
@@ -180,6 +184,7 @@
 # ATRIUM_UPDATE_RENDER_LAUNCHD · ATRIUM_UPDATE_RENDER_MONITOR_ENV ·
 # ATRIUM_UPDATE_CLAUDE_BIN · ATRIUM_UPDATE_PRISMA (the monitor's prisma CLI) ·
 # ATRIUM_UPDATE_PRICING_CHECK (scripts/check-pricing-roster.sh beside the running updater) ·
+# ATRIUM_UPDATE_MIGRATION_CHECK (scripts/check-migration-contract.py beside the running updater) ·
 # AUTOAGENT_BACKUP_DIR (agents-bak base). GA_SKIP_DB_SETUP (the shared install /
 # doctor DB opt-out) additionally skips the post-apply migrate step.
 
@@ -268,6 +273,21 @@ update_require_tools() {
     fi
   done
   [[ "${missing}" -eq 0 ]] || update_die "missing required tool(s) — install and retry"
+}
+
+# Interpreter for the updater's starts that import psycopg (the dual-write helper, the daemon
+# cycle's backfill mode): the install's pinned environment when it has one, else python3 — the
+# shared resolver beside the running updater (lib/ga-python.sh). The updater's own
+# standard-library starts keep python3.
+update_get_pkg_python() {
+  local resolver="${_update_script_dir}/lib/ga-python.sh"
+  if [[ -n "${_update_script_dir}" && -r "${resolver}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
+    source "${resolver}"
+    ga_python_bin
+  else
+    printf 'python3\n'
+  fi
 }
 
 # Refuse the WHOLE run when a files[] entry or modes key escapes the install root.
@@ -609,7 +629,7 @@ update_emit_resolved_records() {
       GA_REC_HUNKS="${hunks}" GA_REC_DROPPED="${dropped}" GA_REC_ADDED="${added}" \
       GA_REC_REGIONS="${regions}" GA_REC_DIFF="${diff_file}" GA_REC_LANDED="${landed}" \
       GA_REC_DROPPED_TEXT="${dropped_text}" GA_REC_NEEDS_LLM="${needs_llm}" \
-      python3 -c "${_UPDATE_PROPOSAL_PY}" | python3 "${helper}" >/dev/null 2>&1; then
+      python3 -I -c "${_UPDATE_PROPOSAL_PY}" | "$(update_get_pkg_python)" "${helper}" >/dev/null 2>&1; then
       update_log "  resolved-gap discard recorded → core.autoagent_proposals (${target}, landed=${landed})"
     else
       update_log "WARN: could not record the resolved-gap discard for ${target} — this discard is stderr-only (deploy continues)"
@@ -733,7 +753,7 @@ update_record_sanctioned_reset() {
   local root="$1" rel="$2" local_file="$3" candidate="$4" reset_id="$5" before after counts
   local deleted='unmeasured' added='unmeasured'
   if [[ -f "${candidate}.reset.json" ]]; then
-    if counts="$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1], encoding="utf-8")); print(len(s["dropped"]), int(s["added_count"]), sep="\t")' \
+    if counts="$(python3 -I -c 'import json, sys; s = json.load(open(sys.argv[1], encoding="utf-8")); print(len(s["dropped"]), int(s["added_count"]), sep="\t")' \
       "${candidate}.reset.json")"; then
       IFS=$'\t' read -r deleted added <<<"${counts}"
     fi
@@ -815,7 +835,7 @@ update_validate_editable_reset() {
   state_dir="$(spine_baseline_dir)"
   # No request is the normal state: no reader fork on every update.
   [[ -e "${state_dir}/editable-reset/pending.json" ]] || return 0 # GA-ABSORB[benign]: no pending request — every reset site stays a no-op.
-  rows="$(python3 -c "${_UPDATE_RESET_READ_PY}" "${_update_merge_lib_dir}" "${state_dir}")" || rc=$?
+  rows="$(python3 -I -c "${_UPDATE_RESET_READ_PY}" "${_update_merge_lib_dir}" "${state_dir}")" || rc=$?
   case "${rc}" in
     0) ;;
     4) update_die_code 16 "editable reset request invalid (reason=malformed) under ${state_dir}/editable-reset — nothing applied; cancel and re-record the request" ;;
@@ -848,7 +868,7 @@ update_validate_editable_reset() {
       actual="$(spine_sha256_of "${root}/${target}")" || actual='unreadable'
       if [[ "${actual}" != "${live_sha}" ]]; then
         check_rc=0
-        anchor="$(python3 -c "${_UPDATE_RESET_AT_TARGET_PY}" "${_update_merge_lib_dir}" "${state_dir}" \
+        anchor="$(python3 -I -c "${_UPDATE_RESET_AT_TARGET_PY}" "${_update_merge_lib_dir}" "${state_dir}" \
           "${target}" "${root}/${target}" "${new_dir}/${target}")" || check_rc=$?
         case "${check_rc}" in
           0)
@@ -1008,7 +1028,7 @@ update_consume_editable_reset() {
   state_dir="$(spine_baseline_dir)"
   out="$(update_declines_dir "${root}")/editable-resets/${_update_reset_id}/outcome-$(date -u +%Y%m%dT%H%M%SZ).json"
   local lines
-  lines="$(python3 -c "${_UPDATE_RESET_CONSUME_PY}" \
+  lines="$(python3 -I -c "${_UPDATE_RESET_CONSUME_PY}" \
     "${state_dir}/editable-reset/pending.json" "${state_dir}/editable-reset/consumed" \
     "${_update_reset_run_dir}/outcomes.tsv" "${_update_reset_run_dir}/base-drift.list" "${out}")" || rc=$?
   while IFS=$'\t' read -r kind rel outcome detail; do
@@ -1252,7 +1272,7 @@ update_record_editable_reset() {
     seen="${seen}${rel}"$'\n'
     targets+=("${rel}")
   done <<<"${names}"
-  out="$(python3 -c "${_UPDATE_RESET_OPERATOR_PY}" record "${_update_merge_lib_dir}" "${state_dir}" "${root}" \
+  out="$(python3 -I -c "${_UPDATE_RESET_OPERATOR_PY}" record "${_update_merge_lib_dir}" "${state_dir}" "${root}" \
     "${reason}" "${targets[@]}")" || rc=$?
   case "${rc}" in
     0) ;;
@@ -1276,7 +1296,7 @@ update_show_editable_reset() {
   update_require_tools python3
   update_serialize_begin
   state_dir="$(spine_baseline_dir)"
-  python3 -c "${_UPDATE_RESET_OPERATOR_PY}" show "${_update_merge_lib_dir}" "${state_dir}" "${root}" || rc=$?
+  python3 -I -c "${_UPDATE_RESET_OPERATOR_PY}" show "${_update_merge_lib_dir}" "${state_dir}" "${root}" || rc=$?
   case "${rc}" in
     0) ;;
     4) update_die_code 16 "editable reset: the pending request is invalid (reason on the line above)" ;;
@@ -1297,7 +1317,7 @@ update_cancel_editable_reset() {
     update_log "editable reset: none pending (${state_dir}/editable-reset) — nothing to cancel"
     return 0
   fi
-  out="$(python3 -c "${_UPDATE_RESET_OPERATOR_PY}" cancel "${_update_merge_lib_dir}" "${state_dir}" "${root}" \
+  out="$(python3 -I -c "${_UPDATE_RESET_OPERATOR_PY}" cancel "${_update_merge_lib_dir}" "${state_dir}" "${root}" \
     "${pending}" "${state_dir}/editable-reset/cancelled")" || rc=$?
   [[ "${rc}" -eq 0 ]] \
     || update_die "editable reset: cancel failed (rc ${rc}) — ${pending} may still be pending; check it with --show-editable-reset"
@@ -1330,7 +1350,7 @@ update_restore_editable_reset() {
   [[ -d "${dir}" ]] || update_die_code 10 "no editable reset record for request '${rid}' (${dir})"
   store="$(update_base_store_dir)"
   update_serialize_begin
-  rows="$(python3 -c "${_UPDATE_RESET_OPERATOR_PY}" landed "${_update_merge_lib_dir}" '' "${root}" "${dir}")" || rc=$?
+  rows="$(python3 -I -c "${_UPDATE_RESET_OPERATOR_PY}" landed "${_update_merge_lib_dir}" '' "${root}" "${dir}")" || rc=$?
   [[ "${rc}" -eq 0 ]] \
     || update_die_code 10 "editable reset restore: the outcome records under ${dir} could not be read (rc ${rc}) — nothing restored"
   [[ -n "${rows}" ]] || update_die_code 10 "editable reset restore: request ${rid} landed no body (${dir}) — nothing to restore"
@@ -1811,7 +1831,7 @@ update_roster_orphan_registry_removes() {
 # daemon's ga_realpath — a facade ~/.claude/agents/X.md follows to its real GA
 # body). python3 is already a required tool (update_run).
 update_realpath() {
-  python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
+  python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
 }
 
 # Extract a `key=value` token's value from an editable_merge plan line (values
@@ -1907,7 +1927,7 @@ _update_agent_apply() {
 #   Invoked INDIRECTLY as the verify callback NAME injected into git_txn_apply.
 _update_agent_verify() {
   local on_disk="$1"
-  python3 -c "${_UPDATE_VERIFY_PY}" \
+  python3 -I -c "${_UPDATE_VERIFY_PY}" \
     "${_update_merge_lib_dir}" "${_update_agent_verify_target}" \
     "${_update_agent_verify_local}" "${_update_agent_verify_release}" \
     "" "${_update_agent_verify_agent}" "${_update_state_dir}" "${on_disk}" >&2 || return 1
@@ -2203,7 +2223,7 @@ update_merge_agent_editable_regions() {
     # body and leaves the run's total at the body count times the ceiling. The file
     # lives in this run's merge dir, so it is created and torn down with the run.
     plan_line="$(GA_ARBITER_RUN_COUNTER="${merge_dir}/arbiter-calls" \
-      python3 "${_update_merge_lib_dir}/editable_merge.py" plan \
+      update_run_with_claude_auth python3 "${_update_merge_lib_dir}/editable_merge.py" plan \
       --target "agents/${base}" --local "${local_file}" --release "${file}" \
       --out "${candidate}" --agent "${base%.md}" \
       --diff-out "${merge_dir}/${base}.resolved.diff" \
@@ -2427,7 +2447,7 @@ _update_roster_verify() {
       return 1
     fi
   fi
-  python3 -c "${_UPDATE_ROSTER_SHAPE_PY}" \
+  python3 -I -c "${_UPDATE_ROSTER_SHAPE_PY}" \
     "${_update_merge_lib_dir}" "${_update_roster_verify_target}" "${on_disk}" >&2 || return 1
   return 0
 }
@@ -2887,8 +2907,9 @@ update_wire_hooks_post_apply() {
 # Post-apply `npm ci` / `prisma generate` on an apply-set trigger or a self-heal need
 # (update_get_monitor_heal): a release ships a new package-lock or schema but never node_modules
 # or the git-ignored generated client, and the build's tsc fails on them yet still emits dist/server.
-#   * Registry reach — the updater's only one: this `npm ci`, stdin closed, fetch-bounded,
-#     never `npx`; the bounds miss the postinstall (playwright install chromium).
+#   * Registry reach — the updater's only npm one: this `npm ci`, stdin closed, fetch-bounded,
+#     never `npx`; the bounds miss the postinstall (playwright install chromium). The python
+#     environment re-sync (update_sync_python_env) is the one PyPI reach.
 #   * Never-installed monitor (no node_modules) → the heal's case (update_get_monitor_heal).
 #   * prisma.config.ts reads DATABASE_URL + SHADOW_DATABASE_URL through env(), which throws when
 #     unset → generate needs monitor/.env, though no DB connection; GA_SKIP_DB_SETUP never skips
@@ -3134,7 +3155,7 @@ update_run_unadjudicated_backfill() {
   fi
   reports="$(apply_lock_get_reports_dir)"
   update_log "migrate: running the unadjudicated backfill (${reports})"
-  python3 "${mode}" --backfill-unadjudicated --reports-dir "${reports}" >&2 || rc=$?
+  "$(update_get_pkg_python)" "${mode}" --backfill-unadjudicated --reports-dir "${reports}" >&2 || rc=$?
   update_log_backfill_rc "${rc}"
 }
 
@@ -3149,7 +3170,7 @@ update_backfill_target_override() {
   fi
 }
 
-# One named line per backfill exit code (autoagent/daemon_cycle.py → ExitCode).
+# One named line per backfill exit code (autoagent/daemon_cycle_parts/cycle_records.py → ExitCode).
 update_log_backfill_rc() {
   local rc="$1" retry="the re-arm marker stays and the daemon cycle retries it (update continues)"
   case "${rc}" in
@@ -3454,12 +3475,25 @@ update_verify_claude_precondition() {
   update_log "claude precondition ok (resolved in the job env)"
 }
 
-# Headless-guarded auth load: source claude-auth-env.sh's exporter (a launchd job
+# Headless-guarded auth load: claude-auth-env.sh's non-exporting loader (a launchd job
 # cannot use the GUI keychain; the 0600 token file is the headless path). Best-effort.
+# The token is held in CLAUDE_AUTH_TOKEN_HELD, never exported: git, curl, tar, npm, psql
+# and every other child of the update run without it, and only the merge planner — whose
+# gap arbiter makes the claude call — gets it (update_run_with_claude_auth).
 update_headless_load_claude_auth() {
   [[ "${_update_headless}" -eq 1 ]] || return 0
-  if declare -F claude_auth_load_env >/dev/null 2>&1; then
-    claude_auth_load_env || true
+  if declare -F claude_auth_load_token >/dev/null 2>&1; then
+    claude_auth_load_token || true
+  fi
+}
+
+# update_run_with_claude_auth CMD... — CMD with the held token in its environment alone (none held,
+# or an interactive run that loaded none → CMD as is).
+update_run_with_claude_auth() {
+  if declare -F claude_auth_run >/dev/null 2>&1; then
+    claude_auth_run "$@"
+  else
+    "$@"
   fi
 }
 
@@ -3513,15 +3547,34 @@ update_xml_escape() {
   printf '%s' "${s}"
 }
 
+# Owner-only log dir the launchd plists write StandardOutPath/StandardErrorPath into (never /tmp, which every
+# local account shares). launchd creates no parent dir, so it must exist before a job loads. The install's
+# lib/ga-launchd.sh owns the dir and its rules (0700, this user's, never a symlink): ensure_launchd_log_dir
+# makes it, get_launchd_log_dir names it. Non-zero when the lib cannot load or the dir cannot be trusted.
+# Echoes the dir.
+update_launchd_log_dir() {
+  local root
+  root="$(update_ga_root)"
+  update_run_ga_lib "${root}" ensure_launchd_log_dir >/dev/null 2>&1 || return 1
+  update_run_ga_lib "${root}" get_launchd_log_dir
+}
+
 # Render the decoupled one-shot plist to update_oneshot_plist_path(). Env (HOME + a
 # PATH leading with the node + claude bins) is config-derived so `claude` resolves
-# for the merge stage; NO secret is embedded (the OAuth token is loaded at runtime
-# from the 0600 secrets file by claude_auth_load_env). RunAtLoad=true + no KeepAlive
-# = a one-shot that runs on bootstrap then exits. Echoes the rendered path.
+# for the merge stage; GA_ROOT names this install, since launchd passes no shell env
+# and an unset GA_ROOT means the home install; NO secret is embedded (the OAuth token
+# is loaded at runtime from the 0600 secrets file by claude_auth_load_env).
+# RunAtLoad=true + no KeepAlive = a one-shot that runs on bootstrap then exits.
+# Echoes the rendered path.
 update_render_oneshot_plist() {
   local out root node_bin node_dir claude_bin claude_dir path_value tmp
-  local e_home e_root e_script e_path
+  local e_home e_root e_script e_path log_dir e_log
   out="$(update_oneshot_plist_path)"
+  log_dir="$(update_launchd_log_dir)" || {
+    update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable, or the install's lib/ did not load — one-shot plist not rendered"
+    return 1
+  }
+  e_log="$(update_xml_escape "${log_dir}/glass-atrium-update-oneshot.log")"
   root="$(update_ga_root)"
   node_bin=""
   if declare -F atrium_config_get >/dev/null 2>&1; then
@@ -3556,13 +3609,15 @@ update_render_oneshot_plist() {
 	<key>WorkingDirectory</key>
 	<string>${e_root}</string>
 	<key>StandardOutPath</key>
-	<string>/tmp/glass-atrium-update-oneshot.log</string>
+	<string>${e_log}</string>
 	<key>StandardErrorPath</key>
-	<string>/tmp/glass-atrium-update-oneshot.log</string>
+	<string>${e_log}</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>HOME</key>
 		<string>${e_home}</string>
+		<key>GA_ROOT</key>
+		<string>${e_root}</string>
 		<key>PATH</key>
 		<string>${e_path}</string>
 	</dict>
@@ -3611,6 +3666,8 @@ update_render_parity() {
   # skip here is exactly how the monitor boots without ATRIUM_* env → dev-fallback schedules + UTC
   # day-bucket under the launchd TZ=UTC shadow (Next-due 9h late). The WARN persists via update_log
   # (stderr → the one-shot job's StandardErrorPath log), so the skip is diagnosable, never invisible.
+  # the rendered plists log into the owner-only data-root dir, which launchd needs to exist
+  update_launchd_log_dir >/dev/null || update_log "WARN: launchd log dir is a symlink, foreign-owned or not creatable, or the install's lib/ did not load — the daemons' logs will not open"
   if [[ -x "${render_launchd}" ]]; then
     "${render_launchd}" >/dev/null 2>&1 || update_log "WARN: render-launchd-plists failed — launchd parity skipped"
   else
@@ -3765,7 +3822,7 @@ update_report_integrity() {
     return 0
   fi
   # GA-ABSORB[handled@the could-not-run line below]: a failed source or init is reported, never fatal
-  report="$(update_get_integrity_report "${root}")" || report=""
+  report="$(update_run_ga_lib "${root}" get_integrity_drift 2>&1)" || report=""
   count="${report##*$'\n'}"
   if [[ ! "${count}" =~ ^[0-9]+$ ]]; then
     update_log "integrity ${stage} update: the check could not run — run 'glass-atrium doctor'"
@@ -3777,16 +3834,75 @@ update_report_integrity() {
   update_log "integrity ${stage} update: ${count} finding(s) (detection only — 'glass-atrium doctor' lists the current ones)"
 }
 
-# get_integrity_drift's report (stderr findings + the stdout count) from install root $1, rc 1 when
-# the engine cannot load. Isolated subshell for the reason update_launchd_jobs_from_ga_env gives:
-# ga-env.sh's readonly globals must not reach this script.
-update_get_integrity_report() (
+# One install-lib function ($2, its arguments after it) from install root $1, rc 1 when the engine cannot
+# load or the lib there has no such function. Isolated subshell for the reason
+# update_launchd_jobs_from_ga_env gives: ga-env.sh's readonly globals must not reach this script.
+# lib/ga-deps.sh is loaded where the root has it; lib/ga-core.sh does not source it.
+update_run_ga_lib() (
   trap - ERR
   # shellcheck source=/dev/null
   source "${1}/lib/ga-core.sh" >/dev/null 2>&1 || exit 1
+  if [[ -r "${1}/lib/ga-deps.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "${1}/lib/ga-deps.sh" >/dev/null 2>&1 || exit 1
+  fi
   ga_init_env "${1}" >/dev/null 2>&1 || exit 1
-  get_integrity_drift 2>&1
+  declare -F "${2}" >/dev/null || exit 1
+  "${@:2}"
 )
+
+# Owner-only PostgreSQL logins for existing installs: lib/ga-deps.sh ga_pg_harden restricts the brew cluster GA manages
+# when it holds only GA databases (anything else gets the manual steps), keeping the old pg_hba.conf beside
+# the new one. GA_SKIP_DB_SETUP or GA_PG_HARDEN=0 skips it. Never fails the update: a refusal or a failed
+# restart is logged with its remedy ('glass-atrium pg-harden', 'glass-atrium doctor').
+update_pg_harden() {
+  local root out rc=0
+  if [[ -n "${GA_SKIP_DB_SETUP:-}" || "${GA_PG_HARDEN:-1}" == "0" ]]; then
+    update_log "postgres access: not checked (GA_SKIP_DB_SETUP or GA_PG_HARDEN=0 set) — 'glass-atrium doctor' reports it"
+    return 0
+  fi
+  root="$(update_ga_root)"
+  [[ -f "${root}/lib/ga-deps.sh" ]] || return 0
+  out="$(update_run_ga_lib "${root}" ga_pg_harden 2>&1)" || rc=$?
+  [[ -z "${out}" ]] || update_log "postgres access: ${out//$'\n'/ · }"
+  if [[ "${rc}" -ne 0 ]]; then
+    update_log "postgres access: WARN — the restriction did not complete (rc=${rc}); run '${root}/glass-atrium pg-harden', then '${root}/glass-atrium doctor'"
+  fi
+  return 0
+}
+
+# Re-sync an EXISTING pinned python environment (lib/ga-deps.sh, <runtime root>/venv) to the applied
+# release's pins: a release that moves a pin leaves the environment holding the old versions, and an
+# environment whose interpreter no longer runs gets rebuilt. Its own pip installs the pins from PyPI,
+# stdin closed. An install with NO environment is left exactly as it is — packages in the user site
+# keep working through the resolver's python3 fallback, and building an environment stays the
+# install step's consented work ('glass-atrium bootstrap'). Never fails the update: the files are
+# applied, and a failed re-sync is logged with its remedy while the old versions stay in use.
+update_sync_python_env() {
+  local root venv state rc=0
+  root="$(update_ga_root)"
+  [[ -f "${root}/lib/ga-deps.sh" && -r "${root}/scripts/lib/ga-python.sh" ]] || return 0
+  venv="$(
+    # shellcheck source=/dev/null
+    source "${root}/scripts/lib/ga-python.sh" && ga_python_venv_dir
+  )" || venv=""
+  # no environment (the common case, and every install that predates it): nothing to load or probe
+  if [[ -z "${venv}" || (! -e "${venv}" && ! -L "${venv}") ]]; then return 0; fi
+  state="$(update_run_ga_lib "${root}" ga_python_env_state 2>/dev/null)" || state=""
+  case "${state}" in
+    venv-stale | venv-broken) ;;
+    *) return 0 ;;
+  esac
+  update_log "python environment: does not hold the release's pinned versions (${state}) — re-syncing with its own pip from PyPI"
+  update_ticker_start
+  update_run_ga_lib "${root}" ga_python_env_install </dev/null || rc=$?
+  update_ticker_stop
+  if [[ "${rc}" -ne 0 ]]; then
+    update_log "python environment: WARN — the re-sync did not complete (rc=${rc}; PyPI unreachable?); run '${root}/glass-atrium bootstrap' from a terminal, then '${root}/glass-atrium doctor'"
+    return 0
+  fi
+  update_log "python environment: re-synced to the release's pins"
+}
 
 # Re-deploy + reload EVERY resident (already-loaded) com.glass-atrium.* launchd job whose
 # deployed plist has DRIFTED from the freshly-rendered SoT, so a renderer / PATH /
@@ -3900,7 +4016,7 @@ update_post_step() {
 }
 
 # ---------------------------------------------------------------------------
-# P3 — agents-bak restore (git-revert replacement, consumed by P3-T5) + retention
+# agents-bak restore + retention
 # ---------------------------------------------------------------------------
 #
 # The E4 merge writes a per-run before-image copy of each touched agent md into
@@ -4122,7 +4238,7 @@ update_restore_base_entry() {
 update_restore_agents() {
   local cycle_id="${1:-}" root base restore_dir bak bak_name rel target real store count=0 fail=0
   [[ -n "${cycle_id}" ]] || update_die_code 10 "--restore-agents requires a <cycle-id>"
-  # SECURITY: reject path separators / traversal in the request-supplied cycle-id.
+  # SECURITY: reject path separators / traversal in the operator-supplied cycle-id argument.
   case "${cycle_id}" in
     */* | *'..'*) update_die_code 10 "invalid cycle-id (no path separators): ${cycle_id}" ;;
     *) ;; # a plain <cycle_date>_update-<version>_<HHMMSS>_<pid> token — safe
@@ -4329,6 +4445,43 @@ update_refuse_unpriced_models() {
   fi
   update_job_fail "pricing-roster: no pricing row for ${ids} (exit=19)"
   update_die_code 19 "the release's hooks/pricing.json has no row for model id(s) this install ran: ${ids} — the cost hook would price them at a guessed rate; update once a release adds the rows, or apply anyway with ATRIUM_UPDATE_ALLOW_UNPRICED=1"
+}
+
+# Migration contract gate. Step 9 migrates while the old monitor server still runs and restarts it only
+# afterwards, so a migration that drops or renames what that server reads leaves it failing those requests
+# until the restart. Such a migration ships as the contract half of an expand → contract pair, the expand
+# half in an earlier release (CONTRIBUTING.md → Database migrations); scripts/check-migration-contract.py
+# reads the arriving migrations against the installed ones. $1 = staging dir (the verified copies) ·
+# $2 = install root · $3 = the apply set file. No arriving migration → no check.
+update_check_migration_contract() {
+  local staging="$1" root="$2" apply_paths="$3" checker verdict rc=0
+  local -a names=()
+  local path name
+  while IFS= read -r path; do
+    name="${path#monitor/prisma/migrations/}"
+    [[ "${name}" != "${path}" && "${name}" == */migration.sql && "${name%/migration.sql}" != */* ]] || continue
+    names+=("${name%/migration.sql}")
+  done <"${apply_paths}"
+  [[ "${#names[@]}" -gt 0 ]] || return 0
+  checker="${ATRIUM_UPDATE_MIGRATION_CHECK:-${_update_script_dir}/check-migration-contract.py}"
+  verdict="$(python3 "${checker}" update "${staging}/monitor/prisma/migrations" "${root}/monitor/prisma/migrations" "${names[@]}")" || rc=$? # GA-ABSORB[handled@update_check_migration_contract]: rc selects pass, refuse or no-verdict below
+  case "${rc}" in
+    0)
+      update_log "migration contract check: ${#names[@]} arriving migration(s), none drops or renames what the running server reads"
+      return 0
+      ;;
+    3) ;;
+    *) verdict="the check gave no verdict (rc=${rc}) — see its stderr above" ;;
+  esac
+  if [[ -n "${ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION:-}" ]]; then
+    update_log "WARN: ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION set — applying past the migration contract check; the running monitor fails requests that read what is dropped until its restart:"
+    update_log "  ${verdict//$'\n'/$'\n'  }"
+    return 0
+  fi
+  update_log "migration contract check refused:"
+  update_log "  ${verdict//$'\n'/$'\n'  }"
+  update_job_fail "migration contract: a destructive migration without its expand half installed (exit=20)"
+  update_die_code 20 "the release brings a migration that drops or renames what the running monitor reads, and its expand half is not installed — nothing was applied; update to the release that ships the expand half first, or stop the monitor and apply anyway with ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION=1"
 }
 
 # The committing callback for the non-agent sync: snapshot+swap the staged change
@@ -4743,7 +4896,7 @@ update_run() {
   local orphan_removes
   root="$(update_ga_root)"
   # git is NOT required — requiring it would loud-fail the
-  # git-less no-.git consumer install Phase 2 exists to enable.
+  # git-less (no-.git) release install this updater serves.
   update_require_tools jq python3
 
   # Retention: prune agents-bak before-image snapshots older than 14 days at the
@@ -4755,8 +4908,8 @@ update_run() {
   update_serialize_begin
 
   # Headless only: open the update_job tracking row (single-active enforced by the
-  # partial unique index → exit 8 on a 2nd active) + load the launchd claude auth
-  # token so the merge stage's gap arbiter inherits it (no-ops interactively).
+  # partial unique index → exit 8 on a 2nd active) + hold the launchd claude auth
+  # token for the merge stage's gap arbiter alone (no-ops interactively).
   update_job_begin
   update_headless_load_claude_auth
 
@@ -4873,6 +5026,10 @@ update_run() {
   # the release's pricing.json cannot price.
   update_check_pricing_roster "${new_dir}" "${manifest}" "${root}"
 
+  # Step 4.6 — migration contract gate: exit 20 before the swap on an arriving migration that drops
+  # or renames what the still-running old server reads, unless it is the contract half of a pair.
+  update_check_migration_contract "${staging}" "${root}" "${apply_paths}"
+
   # Step 5 — deterministic snapshot+swap of every staged change.
   _update_apply_paths="$(cat "${apply_paths}")"
   _update_staging="${staging}"
@@ -4912,12 +5069,20 @@ update_run() {
   # the CLI the release pins) and before the build — see update_install_monitor_deps.
   update_install_monitor_deps
 
+  # Step 8.6 — re-sync an existing pinned python environment to the release's pins, before the
+  # daemons restart onto it — see update_sync_python_env. Report-only on failure.
+  update_sync_python_env
+
   # Step 9 — apply PENDING Prisma migrations. Position is load-bearing: AFTER the
   # verified file apply (so the new migration directories are on disk) and BEFORE
   # update_finalize_success rebuilds/restarts the monitor (so the restarted server
   # never runs over an older schema). Loud-fails with the named code 15 and leaves
   # the applied files in place — see update_migrate_deploy_post_apply.
   update_migrate_deploy_post_apply
+
+  # Step 9.2 — restrict an existing install's PostgreSQL cluster to this user (peer socket only,
+  # TCP off, socket 0700). Report-only on failure: the files are applied and the database works as before.
+  update_pg_harden
 
   # Step 9.5 — record the restored state, so the session-start line stops showing the preflight count.
   update_report_integrity after
@@ -5085,7 +5250,7 @@ update_main() {
   # shellcheck source=/dev/null
   source "${lib_dir}/apply-spine.sh"
   # Headless claude auth: a launchd job cannot use the GUI keychain, so the merge
-  # stage's gap arbiter needs the 0600 token file's exporter. Function-only source.
+  # stage's gap arbiter needs the 0600 token file's loader. Function-only source.
   # shellcheck source=/dev/null
   source "${lib_dir}/claude-auth-env.sh"
   # The facade mirror-farm refresh wrapper (incident #58325) — farm_refresh /

@@ -39,7 +39,7 @@ setup() {
   [[ -f "${GA}/autoagent/daemon-apply.sh" ]] || skip "daemon-apply.sh not found: ${GA}/autoagent/daemon-apply.sh"
   [[ -f "${GA}/scripts/lib/apply-lock.sh" ]] || skip "apply-lock.sh not found: ${GA}/scripts/lib/apply-lock.sh"
   # pwd -P resolves /var -> /private/var so realpath comparisons stay canonical.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-facade-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-facade-bats.XXXXXX)"
 
   # Sandbox REAL tree — copies (not symlinks) of the live repo subset, so the
   # realpath of a facade symlink terminates INSIDE the sandbox and the run can
@@ -49,9 +49,12 @@ setup() {
   cp -p "${GA}/autoagent/daemon-apply.sh" "${REAL}/autoagent/daemon-apply.sh"
   cp -p "${GA}/autoagent/daemon-cycle.sh" "${REAL}/autoagent/daemon-cycle.sh"
   cp -p "${GA}/autoagent/daemon_cycle.py" "${REAL}/autoagent/daemon_cycle.py"
+  cp -Rp "${GA}/autoagent/daemon_cycle_parts" "${REAL}/autoagent/daemon_cycle_parts"
   cp -p "${GA}/autoagent/lib/git-txn.sh" "${REAL}/autoagent/lib/git-txn.sh"
   cp -p "${GA}/scripts/lib/apply-lock.sh" "${REAL}/scripts/lib/apply-lock.sh"
   cp -p "${GA}/scripts/lib/path-guard.sh" "${REAL}/scripts/lib/path-guard.sh"
+  cp -p "${GA}/scripts/lib/ga-python.sh" "${REAL}/scripts/lib/ga-python.sh"
+  cp -p "${GA}/scripts/lib/claude-auth-env.sh" "${REAL}/scripts/lib/claude-auth-env.sh"
 
   # FACADE — per-file symlinks mirroring the ~/.claude layout. The mirrors that
   # existed at incident time (daemon scripts + the manually-added git-txn.sh)

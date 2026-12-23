@@ -3,13 +3,17 @@
 # Glass Atrium — database provisioning/recreate + drop-with-backup + monitor health gate domain. Sourced in-process by lib/ga-core.sh; no file-scope strict mode / traps (owned by the entry point).
 
 # DB-setup precondition guard (recreate_db_gate / run_db_setup shared) — asserts the oss-db-setup.sh
-# script exists AND the /tmp-seam guard holds, dying with the exact remediation on either; both callers
-# invoke it first so the two preconditions always travel together.
-# SEAM GUARD (fail-closed): oss-db-setup.sh hardcodes PG_SOCKET=/tmp + ignores GA_PG_SOCKET. A non-/tmp
-# seam socket would delegate against the LIVE /tmp cluster (silent probe/mutate split) → refuse.
+# script exists, dying with the exact remediation; both callers invoke it first.
 _require_db_setup_ready() {
   [[ -f "${DB_SETUP_SCRIPT}" ]] || die "DB setup script missing: ${DB_SETUP_SCRIPT}"
-  [[ "${PG_SOCKET}" == "/tmp" ]] || die "GA_PG_SOCKET seam active (${PG_SOCKET}) but oss-db-setup.sh is /tmp-only — set GA_SKIP_DB_SETUP=1 (or GA_DB_NAME) for DB isolation"
+}
+
+# Hands the setup script this engine's socket directory (called inside the delegation subshell), so
+# the probes here and the createdb/migrate there always address the same server — a suite that points
+# GA_PG_SOCKET at a scratch directory has the setup script work there, never on a live cluster.
+# On the /tmp default nothing is exported: the script resolves /tmp on its own, exactly as before.
+_export_db_setup_socket() {
+  [[ "${PG_SOCKET}" == "/tmp" ]] || export GA_PG_SOCKET="${PG_SOCKET}"
 }
 
 # GA-database existence probe (setup_database / drop_databases shared) — the single injection-safe
@@ -133,7 +137,7 @@ recreate_db_gate() {
   # before db_rc is captured. Suspend the trap for the bracketed call, restore it after.
   set +e
   trap - ERR
-  (cd -- "${GA_ROOT}/monitor" && GA_DB_RECREATE=1 bash "${DB_SETUP_SCRIPT}")
+  (cd -- "${GA_ROOT}/monitor" && _export_db_setup_socket && GA_DB_RECREATE=1 bash "${DB_SETUP_SCRIPT}")
   db_rc=$?
   trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
   set -e
@@ -157,7 +161,7 @@ run_db_setup() {
   # before db_rc is captured. Suspend the trap for the bracketed call, restore it after.
   set +e
   trap - ERR
-  (cd -- "${GA_ROOT}/monitor" && bash "${DB_SETUP_SCRIPT}")
+  (cd -- "${GA_ROOT}/monitor" && _export_db_setup_socket && bash "${DB_SETUP_SCRIPT}")
   db_rc=$?
   trap 'echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
   set -e
@@ -371,7 +375,11 @@ bootstrap_health_gate() {
 
   # precondition (loud-fail): a pre-existing listener on the gate's own port (e.g. an already-loaded
   # launchd monitor) would answer curl 200 from the STALE instance, masking the freshly-built dist/ — refuse.
-  if curl -s -o /dev/null --fail --connect-timeout 2 --max-time 5 "http://127.0.0.1:${port}/api/health" 2>/dev/null; then
+  # -q first and --noproxy '*' on every probe below: the health route is on this machine, so the probe
+  # reads no curl config file and goes through no proxy the environment names (curl sends 127.0.0.1
+  # to one unless told otherwise — a proxied shell would see "no 200" from a healthy monitor, or a
+  # 200 the proxy made up).
+  if curl -q --noproxy '*' -s -o /dev/null --fail --connect-timeout 2 --max-time 5 "http://127.0.0.1:${port}/api/health" 2>/dev/null; then
     die "port ${port} already serving /api/health (launchd monitor up?) — stop it (launchctl bootout gui/${UID}/com.glass-atrium.monitor) before the bootstrap gate, else the gate validates the stale instance, not the rebuilt dist/"
   fi
 
@@ -399,7 +407,7 @@ bootstrap_health_gate() {
   # bound each probe so a still-booting monitor cannot wedge the poll.
   local http_code="" body="" resp="" elapsed=0
   while [[ "${elapsed}" -lt "${BOOTSTRAP_HEALTH_WINDOW_SECS}" ]]; do
-    resp="$(curl -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
+    resp="$(curl -q --noproxy '*' -s --connect-timeout 2 --max-time 5 -w '\n%{http_code}' \
       "http://127.0.0.1:${port}/api/health" 2>/dev/null || true)"
     http_code="$(printf '%s\n' "${resp}" | tail -n1)"
     body="$(printf '%s\n' "${resp}" | sed '$d')"

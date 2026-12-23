@@ -290,7 +290,7 @@ class NeverLockoutTest(unittest.TestCase):
 class RejectedMarkerHistoryTest(unittest.TestCase):
     """The reader's own SQL keys on rationale alone — a marker's status is invisible."""
 
-    def _read(self, marker_status: str) -> "dc.BackoffState":
+    def _read(self, marker_status: str) -> dc.BackoffState:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         db = Path(tmp.name) / "proposals.sqlite"
@@ -309,8 +309,8 @@ class RejectedMarkerHistoryTest(unittest.TestCase):
                 ],
             )
             conn.commit()
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
-            dc, "_pg_connect", lambda: stub.create_connection(db), create=True
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+            dc.pg_access, "_pg_connect", lambda: stub.create_connection(db), create=True
         ):
             return dc.read_backoff_state("/tmp/probe-agent.md")
 
@@ -327,19 +327,19 @@ class RejectedMarkerHistoryTest(unittest.TestCase):
 class ReadSeamTest(unittest.TestCase):
     """The PG reader keeps its fail-OPEN posture — a read error never snoozes."""
 
-    def _read(self, rows: list[tuple[str]]) -> "dc.BackoffState":
+    def _read(self, rows: list[tuple[str]]) -> dc.BackoffState:
         cursor = mock.MagicMock()
         cursor.fetchall.return_value = rows
         conn = mock.MagicMock()
         conn.cursor.return_value.__enter__.return_value = cursor
         connect = mock.MagicMock()
         connect.return_value.__enter__.return_value = conn
-        # create=True: _pg_connect is a CONDITIONAL import (daemon_cycle try-block
+        # create=True: _pg_connect is a CONDITIONAL import (pg_access try-block
         # alias, unbound when psycopg is absent — the CI condition). The connect
         # replacement is a MagicMock that opens nothing, so patching the name into
         # existence keeps the fail-open assertions RUNNING PG-less.
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True):
-            with mock.patch.object(dc, "_pg_connect", connect, create=True):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True):
+            with mock.patch.object(dc.pg_access, "_pg_connect", connect, create=True):
                 return dc.read_backoff_state("/tmp/probe-agent.md")
 
     def test_when_rows_read_then_state_built_from_them(self):
@@ -352,8 +352,8 @@ class ReadSeamTest(unittest.TestCase):
 
     def test_when_read_fails_then_fail_open_zero(self):
         connect = mock.MagicMock(side_effect=RuntimeError("pg down"))
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True):
-            with mock.patch.object(dc, "_pg_connect", connect, create=True):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True):
+            with mock.patch.object(dc.pg_access, "_pg_connect", connect, create=True):
                 with _capture_stderr() as err:
                     state = dc.read_backoff_state("/tmp/probe-agent.md")
         self.assertEqual(state.streak, 0)
@@ -362,7 +362,7 @@ class ReadSeamTest(unittest.TestCase):
         self.assertIn("fail-open", err.getvalue())
 
     def test_when_pg_absent_then_zero(self):
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", False):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False):
             state = dc.read_backoff_state("/tmp/probe-agent.md")
         self.assertEqual(state.streak, 0)
 
@@ -410,10 +410,10 @@ class CycleSeamTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.pg_reach = seal_pg_reach(self)
 
-    def _run(self, *, state: "dc.BackoffState") -> tuple["dc.PatchResult", str]:
+    def _run(self, *, state: dc.BackoffState) -> tuple[dc.PatchResult, str]:
         self.generated = False
 
-        def _probe_generation(*args: object, **kwargs: object) -> "dc.PatchProposal":
+        def _probe_generation(*args: object, **kwargs: object) -> dc.PatchProposal:
             self.generated = True
             return dc.PatchProposal(
                 target_file=str(self.target_md),

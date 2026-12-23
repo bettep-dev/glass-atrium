@@ -1,9 +1,9 @@
 #!/usr/bin/env bats
-# T0 golden-fixture correctness suite (Track B stage 0, plan §7 U2). Each fixture is a
+# Golden-fixture correctness suite of the comment classifier. Each fixture is a
 # small file with KNOWN, hand-labeled comment/code/preserve counts; the classifier output
 # MUST equal the labels exactly. Every downstream gate (ratio, no-code-change, preserve
-# floor, banner) reduces to this classifier being correct, so T0 is not accepted until
-# all of these pass. The hand labels are derived from the §7 contract, never from the
+# floor, banner) reduces to this classifier being correct, so all of these must pass
+# first. The hand labels are derived from the classifier's contract, never from the
 # classifier output (no fudging to mask a bug).
 #
 # Run via: bats test/comment-audit/classifier.bats
@@ -105,7 +105,7 @@ classify_cols() {
   [ "${SEC}" -eq 0 ]
 }
 
-@test "fx-extref.ts: real refs counted, in-string URL/A01 not counted" {
+@test "fx-extref.ts: real refs counted, a URL or ticket-shaped token inside a string not counted" {
   classify_cols fx-extref.ts
   [ "${CMT}" -eq 4 ]
   [ "${COD}" -eq 2 ]
@@ -159,12 +159,12 @@ classify_cols() {
 
 # --- baseline scratch cleanup ----------------------------------------------
 
-# Throwaway repo with one file per build_surface root: the live install ships neither
-# install.sh nor build-glass-atrium.sh, so baseline cannot run against the real root there.
+# Throwaway repo with one file per build_surface root: the live install does not ship
+# install.sh, so baseline cannot run against the real root there.
 make_baseline_repo() {
   local repo="$1" rel
   for rel in lib/ga-x.sh hooks/x.sh hooks/lib/x.sh scripts/x.sh scripts/lib/x.sh \
-    monitor/scripts/oss-db-setup.sh build-glass-atrium.sh install.sh \
+    monitor/scripts/oss-db-setup.sh install.sh \
     hooks/test/x.bats scripts/test/x.bats monitor/src/server/x.ts; do
     mkdir -p -- "$(dirname -- "${repo}/${rel}")"
     printf '# c\n:\n' >"${repo}/${rel}"

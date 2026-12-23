@@ -30,19 +30,25 @@ F3 own-repo self-refresh (inside step 3, format=sot sources only): when the
 fetched document (a) passes full _validate_sot, (b) carries a last_verified
 STRICTLY newer than the local SoT's AND within today + 1 day (far-future
 lock-in defense [LLM04]), and (c) passes a rate-sanity sweep over EVERY
-model base+tier row (_RATE_MAX_PER_MTOK ceiling), the local pricing.json is
-atomically REPLACED whole-file (no merge; sibling temp + os.replace), the
-load_pricing memo invalidated, and the lookup re-attempted in the refreshed
-SoT with the caller's effective_date (windowed tiers honored). Manual local
-edits MUST bump last_verified — a newer repo copy overwrites uncommitted
-local edits by design. Recovery from a bad local stamp (e.g. a far-future
-date that starves refresh): the strictly-newer gate compares against the
-LOCAL stamp, so lower/restore the local last_verified (or restore the file
-from the repo). A schema-invalid or rate-poisoned fetched doc is untrusted
+model base+tier row (_RATE_MAX_PER_MTOK ceiling), the fetched copy is written
+whole-file (no merge; sibling temp + os.replace) to a separate refreshed copy,
+data/pricing-refreshed.json next to the SoT (gitignored, outside the release
+manifest) — the tracked pricing.json itself is never rewritten. Every refresh
+is announced on stderr with both last_verified values, where the copy was
+written, and how to go back. The load_pricing memo is invalidated and the
+lookup re-attempted in the refreshed doc with the caller's effective_date
+(windowed tiers honored).
+
+load_pricing prefers the refreshed copy over the tracked file only while the
+copy passes the same gates (valid, last_verified strictly newer than the
+tracked file's and within today + 1 day, every row rate-sane); a copy that
+fails a gate is ignored with a stderr note, and one that a later tracked
+update has caught up with is ignored quietly. Deleting the copy returns to
+the tracked file. A schema-invalid or rate-poisoned fetched doc is untrusted
 ENTIRELY (loud reject, no write, no per-model use, chain continues); a
 not-newer / future-bound / write-failed refresh degrades to per-model use +
 overlay persist exactly as before. PRICING_REMOTE_DISABLE disables the
-refresh along with all remote I/O; the happy path never rewrites anything.
+refresh along with all remote I/O; the happy path never writes anything.
 Resolution records carry a `refreshed` bool (extra key, backward-safe) —
 current callers (hook advisory / backfill) may surface or ignore it.
 
@@ -68,7 +74,33 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
+
+
+# A note or an error text is one line a reader can trust the shape of. The values
+# written into one (a model key, a source name, a URL, a path, another error's
+# text) come from files and from the network, so the whole text is reduced before
+# it is written: anything that is not a printable character becomes "?", and a
+# text past the cap is cut. A value can then neither start a line of its own nor
+# carry a terminal control sequence.
+_NOTE_MAX_CHARS = 1000
+_NOTE_CUT_MARK = " [cut]"
+
+
+def _as_one_line(text):
+    """`text` as one printable line of at most _NOTE_MAX_CHARS characters."""
+    if not isinstance(text, str):
+        text = str(text)
+    cleaned = "".join(ch if ch.isprintable() else "?" for ch in text)
+    if len(cleaned) > _NOTE_MAX_CHARS:
+        cleaned = cleaned[: _NOTE_MAX_CHARS - len(_NOTE_CUT_MARK)] + _NOTE_CUT_MARK
+    return cleaned
+
+
+def _write_note(text):
+    """The loader's one stderr writer: `[pricing-loader] <text>` on one line."""
+    sys.stderr.write("[pricing-loader] %s\n" % _as_one_line(text))
 
 
 class PricingSotError(RuntimeError):
@@ -76,7 +108,11 @@ class PricingSotError(RuntimeError):
 
     Loud-fail by design: pricing must never silently degrade to a partial or
     guessed rate table (shared-self-improve-hygiene Precondition Loud-Fail).
+    Its text is one printable line (callers print it as it is).
     """
+
+    def __init__(self, message=""):
+        super().__init__(_as_one_line(message))
 
 
 SCHEMA_VERSION_SUPPORTED = 1
@@ -115,6 +151,17 @@ _LITELLM_FIELD_MAP = {
     "cache_creation": "cache_creation_input_token_cost",
 }
 
+# Bounds of one remote fetch (_fetch_remote_doc). The largest document
+# fetched today, the litellm price map, is under 2 MiB. The whole read may
+# take this many times the source's per-socket timeout.
+_REMOTE_MAX_BYTES = 16 * 1024 * 1024
+_REMOTE_READ_BYTES = 64 * 1024
+_REMOTE_TOTAL_TIMEOUT_FACTOR = 5
+
+# Nesting bound of every document read: pricing documents are a few levels deep,
+# and json.dump(indent=…) recurses, so a deeper one could be read but not written.
+_JSON_MAX_DEPTH = 64
+
 _ENV_SOT_PATH = "PRICING_SOT_PATH"
 _ENV_REMOTE_DISABLE = "PRICING_REMOTE_DISABLE"
 
@@ -125,12 +172,22 @@ _DEFAULT_SOT_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pricing.json"
 )
 
+# The refreshed copy written by the own-repo self-refresh, relative to the SoT
+# file's own directory (hooks/data/ is gitignored and outside the manifest).
+_REFRESHED_COPY_REL = os.path.join("data", "pricing-refreshed.json")
+
+# The fields a refreshed copy supplies. A refreshed copy is a fetched document:
+# it brings prices, and nothing that says where this loader reads or writes.
+# The overlay path, the overlay's lifetime, the remote sources and the
+# staleness bound always come from the tracked file the operator installed.
+_REFRESHED_DATA_FIELDS = ("models", "last_verified", "fallback_model")
+
 # Model-id shape for family parsing: claude-<family>-<version[-version...]>.
 _MODEL_KEY_RE = re.compile(r"^claude-([a-z]+)-(\d+(?:-\d+)*)$")
 
 # Per-process memos. _SOT_CACHE: resolved path -> validated SoT doc.
 # _OVERLAY_CACHE: overlay path -> (st_mtime_ns, parsed map) — see
-# _read_overlay (one cheap stat per read instead of open+json.load; a batch
+# _read_overlay (one cheap stat per read instead of open+parse; a batch
 # over N unknown-model rows re-parses the overlay once, not N times).
 # _REMOTE_FAILED_SOURCES: PER-SOURCE negative memo — a source's name is added
 # by its FIRST failure (allowlist reject / timeout / HTTP error / sanity
@@ -154,7 +211,9 @@ def normalize_model_key(model_key):
     "claude-haiku-4-5-20251001" are snapshot aliases of the same base rate.
     Idempotent for keys carrying neither suffix. Moved verbatim from the two
     former mirrors (cost-tracker.sh heredoc + backfill-cost-events.py)."""
-    if not model_key:
+    if not model_key or not isinstance(model_key, str):
+        # nothing to strip: an empty key, or a value that is not text (a record
+        # whose model field holds a number, a list, …) — handed back as it came
         return model_key
     base = model_key.split("[", 1)[0]
     base = re.sub(r"-\d{8}$", "", base)
@@ -166,23 +225,30 @@ def load_pricing(sot_path=None):
 
     Path resolution: explicit sot_path arg -> PRICING_SOT_PATH env -> the
     default sibling hooks/pricing.json. Raises PricingSotError on a missing,
-    unparseable, or schema-invalid file (loud-fail, never a partial load)."""
+    unparseable, or schema-invalid file (loud-fail, never a partial load).
+    While a refreshed copy (data/pricing-refreshed.json next to the SoT)
+    passes _load_refreshed_copy's gates, its prices (_REFRESHED_DATA_FIELDS)
+    are served over the tracked file's; every other field stays the tracked
+    file's."""
     path = _resolve_sot_path(sot_path)
     cached = _SOT_CACHE.get(path)
     if cached is not None:
         return cached
     try:
-        with open(path, "r", encoding="utf-8") as fh:
-            doc = json.load(fh)
-    except OSError as exc:
-        raise PricingSotError(
-            "pricing SoT unreadable: %s (%s)" % (path, exc)
-        ) from exc
-    except ValueError as exc:
+        with open(path, encoding="utf-8") as fh:
+            doc = _parse_json(fh.read())
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise PricingSotError(
             "pricing SoT is not valid JSON: %s (%s)" % (path, exc)
         ) from exc
+    except (OSError, ValueError) as exc:
+        raise PricingSotError(
+            "pricing SoT unreadable: %s (%s)" % (path, exc)
+        ) from exc
     _validate_sot(doc, path)
+    refreshed = _load_refreshed_copy(path, doc)
+    if refreshed is not None:
+        doc = refreshed
     _SOT_CACHE[path] = doc
     return doc
 
@@ -220,6 +286,16 @@ def rate_for(model_key, effective_date=None, sot_path=None):
         eff = None
     else:
         eff = _coerce_date(effective_date)
+
+    # A key that is not a non-empty string names no model (a record with no
+    # model field, or one holding a number or a list). It is priced at the
+    # fallback row straight away: nothing is looked up under it, in the files
+    # or on the network.
+    if not isinstance(key, str) or not key:
+        fallback_key = sot["fallback_model"]
+        return _build_record(
+            _select_rate(models[fallback_key], eff), "fallback", key, fallback_key
+        )
 
     # Step 1 — SoT row (the happy path: zero network I/O by construction).
     if key in models:
@@ -277,7 +353,9 @@ def rate_for(model_key, effective_date=None, sot_path=None):
 def is_known(model_key, sot_path=None):
     """SoT membership after normalization — Python-side parity with the
     monitor's isPricingKnown (both key on the same SoT models set)."""
-    return normalize_model_key(model_key) in load_pricing(sot_path)["models"]
+    key = normalize_model_key(model_key)
+    models = load_pricing(sot_path)["models"]
+    return isinstance(key, str) and key in models
 
 
 def staleness_days(today=None, sot_path=None):
@@ -366,7 +444,8 @@ def _validate_sot(doc, path):
         # Membership against the single format registry — a format absent
         # from _SOURCE_FORMATS is rejected HERE, so the dispatch sites below
         # can never silently misparse it with another format's semantics.
-        if source.get("format") not in _SOURCE_FORMATS:
+        source_format = source.get("format")
+        if not isinstance(source_format, str) or source_format not in _SOURCE_FORMATS:
             _fail_invalid(
                 path,
                 "%s.format must be one of: %s"
@@ -425,7 +504,7 @@ def _validate_sot(doc, path):
                 _fail_invalid(path, "%s.until is not an ISO date: %r" % (label, until))
             _validate_rate_fields(tier, label, path)
     fallback = doc.get("fallback_model")
-    if fallback not in models:
+    if not isinstance(fallback, str) or fallback not in models:
         _fail_invalid(path, "fallback_model %r is not a models key" % (fallback,))
     # Dominance advisory (non-fatal): the fallback row SHOULD dominate every
     # base row — the conservative most-expensive invariant. A violation
@@ -435,10 +514,10 @@ def _validate_sot(doc, path):
     for key, entry in models.items():
         for field in _RATE_FIELDS:
             if entry[field] > fb_rate[field]:
-                sys.stderr.write(
-                    "[pricing-loader] WARNING: fallback_model %s does not dominate "
+                _write_note(
+                    "WARNING: fallback_model %s does not dominate "
                     "models.%s.%s (%s < %s) — unknown-model pricing is no longer "
-                    "conservative; update fallback_model in %s\n"
+                    "conservative; update fallback_model in %s"
                     % (fallback, key, field, fb_rate[field], entry[field], path)
                 )
 
@@ -531,6 +610,31 @@ def _find_family_latest(models, key):
 
 
 # --------------------------------------------------------------------------- #
+#  Bounded JSON read (shared by every document the loader parses)              #
+# --------------------------------------------------------------------------- #
+def _parse_json(text):
+    """json.loads with one nesting bound on every Python version. Raises
+    ValueError for a text that is not JSON (JSONDecodeError) and for a
+    document nested deeper than _JSON_MAX_DEPTH."""
+    too_deep = "nested deeper than %d levels" % _JSON_MAX_DEPTH
+    try:
+        doc = json.loads(text)
+    except RecursionError as exc:
+        raise ValueError(too_deep) from exc
+    level = [[doc]]
+    for _ in range(_JSON_MAX_DEPTH + 1):
+        level = [
+            child
+            for node in level
+            for child in (node.values() if isinstance(node, dict) else node)
+            if isinstance(child, (dict, list))
+        ]
+        if not level:
+            return doc
+    raise ValueError(too_deep)
+
+
+# --------------------------------------------------------------------------- #
 #  Atomic JSON write (shared by overlay persist + F3 SoT refresh)              #
 # --------------------------------------------------------------------------- #
 def _write_json_atomic(path, doc):
@@ -575,7 +679,7 @@ def _read_overlay(overlay_path):
     """Parsed overlay map, memoized per (path, st_mtime_ns) — the overlay only
     changes via _persist_overlay_rate (which invalidates the memo), so a
     SoT-miss batch pays one cheap stat per call instead of a redundant
-    open+json.load. Missing file -> {} (normal, not an error); a
+    open+parse. Missing file -> {} (normal, not an error); a
     corrupt/non-object file -> {} with a loud stderr note, never memoized (the
     overlay is a cache — degrade loudly, never crash pricing on it). Callers
     MUST treat the returned map as read-only (shared memo) —
@@ -593,17 +697,17 @@ def _read_overlay(overlay_path):
     if cached is not None and cached[0] == mtime_ns:
         return cached[1]
     try:
-        with open(overlay_path, "r", encoding="utf-8") as fh:
-            loaded = json.load(fh)
+        with open(overlay_path, encoding="utf-8") as fh:
+            loaded = _parse_json(fh.read())
     except (OSError, ValueError) as exc:
-        sys.stderr.write(
-            "[pricing-loader] overlay cache unreadable (%s): %s — treating as empty\n"
+        _write_note(
+            "overlay cache unreadable (%s): %s — treating as empty"
             % (overlay_path, exc)
         )
         return {}
     if not isinstance(loaded, dict):
-        sys.stderr.write(
-            "[pricing-loader] overlay cache is not an object (%s) — treating as empty\n"
+        _write_note(
+            "overlay cache is not an object (%s) — treating as empty"
             % overlay_path
         )
         return {}
@@ -627,8 +731,8 @@ def _find_fresh_overlay_rate(sot, sot_path, key):
     try:
         fetched = datetime.datetime.fromisoformat(fetched_raw)
     except ValueError:
-        sys.stderr.write(
-            "[pricing-loader] overlay entry %s has malformed fetched_at %r — ignoring\n"
+        _write_note(
+            "overlay entry %s has malformed fetched_at %r — ignoring"
             % (key, fetched_raw)
         )
         return None
@@ -639,8 +743,8 @@ def _find_fresh_overlay_rate(sot, sot_path, key):
         return None
     rate = {field: entry.get(field) for field in _RATE_FIELDS}
     if not _is_rate_sane(rate):
-        sys.stderr.write(
-            "[pricing-loader] overlay entry %s failed rate sanity — ignoring\n" % key
+        _write_note(
+            "overlay entry %s failed rate sanity — ignoring" % key
         )
         return None
     source = entry.get("source")
@@ -665,8 +769,8 @@ def _persist_overlay_rate(sot, sot_path, key, rate, source_name):
         _write_json_atomic(overlay_path, overlay)
         _OVERLAY_CACHE.pop(overlay_path, None)
     except OSError as exc:
-        sys.stderr.write(
-            "[pricing-loader] overlay write failed (%s): %s — rate still applied this run\n"
+        _write_note(
+            "overlay write failed (%s): %s — rate still applied this run"
             % (overlay_path, exc)
         )
 
@@ -730,10 +834,47 @@ def _fetch_remote_doc(url, timeout_seconds):
     # off the zero-network happy path (hook completes <1s).
     import urllib.request
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        """The allowlist pinned this URL and nothing else: a redirect is not
+        followed, so the answer is an HTTP error like any other."""
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
     # SECURITY: url is pre-validated by _is_remote_url_allowed (https + pinned
-    # host/path) before this call — see _try_remote_rate gate order.
-    with urllib.request.urlopen(url, timeout=timeout_seconds) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    # host/path) before this call — see _try_remote_rate gate order. Three
+    # bounds hold the fetch to that one document: no redirect is followed
+    # (above); the body is read in pieces and refused past
+    # _REMOTE_MAX_BYTES; and the whole read ends at a deadline, because
+    # timeout_seconds alone bounds each socket wait, not their sum.
+    opener = urllib.request.build_opener(_NoRedirect)
+    deadline = _get_monotonic() + timeout_seconds * _REMOTE_TOTAL_TIMEOUT_FACTOR
+    chunks = []
+    size = 0
+    with opener.open(url, timeout=timeout_seconds) as resp:
+        while True:
+            if _get_monotonic() > deadline:
+                raise TimeoutError(
+                    "remote pricing doc not read within %s s"
+                    % (timeout_seconds * _REMOTE_TOTAL_TIMEOUT_FACTOR)
+                )
+            # read1: at most one wait on the socket, so the deadline is
+            # looked at between waits
+            chunk = resp.read1(_REMOTE_READ_BYTES)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > _REMOTE_MAX_BYTES:
+                raise ValueError(
+                    "remote pricing doc is larger than %d bytes" % _REMOTE_MAX_BYTES
+                )
+            chunks.append(chunk)
+    return _parse_json(b"".join(chunks).decode("utf-8"))
+
+
+def _get_monotonic():
+    """Monotonic clock — isolated seam so the fetch-deadline tests can step time."""
+    return time.monotonic()
 
 
 def _extract_sot_entry(doc, key):
@@ -787,7 +928,11 @@ def _convert_litellm_entry(entry):
         value = entry.get(theirs)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
-        rate[ours] = round(value * 1_000_000.0, 9)
+        try:
+            rate[ours] = round(value * 1_000_000.0, 9)
+        except OverflowError:
+            # an integer too large for a float: no price, so no rate
+            return None
     return rate
 
 
@@ -819,11 +964,11 @@ def _is_rate_sane(rate):
     return True
 
 
-# _try_sot_refresh outcomes. REPLACED -> local file swapped + memo
+# _try_sot_refresh outcomes. REPLACED -> refreshed copy written + memo
 # invalidated (caller reloads + re-looks-up); SKIPPED -> no write, per-model
 # use proceeds (not-newer / future-bound); REJECTED -> whole doc UNTRUSTED,
 # no write AND no per-model use (schema-invalid / rate-poisoned) [LLM04];
-# WRITE_FAILED -> replace I/O failed, memo intact, per-model use proceeds.
+# WRITE_FAILED -> the copy's write failed, memo intact, per-model use proceeds.
 _REFRESH_REPLACED = "replaced"
 _REFRESH_SKIPPED = "skipped"
 _REFRESH_REJECTED = "rejected"
@@ -850,6 +995,86 @@ def _find_insane_model_row(doc):
     return None
 
 
+def _refreshed_copy_path(sot_path):
+    """Where the self-refresh writes, resolved against the SoT's directory."""
+    return os.path.join(os.path.dirname(sot_path), _REFRESHED_COPY_REL)
+
+
+# _refresh_gate outcomes (the kind half of its (kind, message) result).
+_GATE_OK = "ok"
+_GATE_NOT_NEWER = "not_newer"
+_GATE_FUTURE = "future"
+_GATE_INSANE = "insane"
+
+
+def _refresh_gate(doc, base_verified):
+    """(kind, message) deciding whether a validated newer copy may be used
+    over a doc stamped base_verified. Shared by the refresh write and the
+    refreshed-copy load. kind: _GATE_OK, _GATE_NOT_NEWER (quiet steady
+    state), _GATE_FUTURE (beyond today + skew) or _GATE_INSANE (a row fails
+    rate sanity); message explains the last two."""
+    fetched_verified = datetime.date.fromisoformat(doc["last_verified"])
+    if fetched_verified <= base_verified:
+        return _GATE_NOT_NEWER, ""
+    bound = datetime.date.today() + datetime.timedelta(
+        days=_LAST_VERIFIED_MAX_FUTURE_DAYS
+    )
+    if fetched_verified > bound:
+        message = (
+            f"last_verified {doc['last_verified']} is beyond "
+            f"today+{_LAST_VERIFIED_MAX_FUTURE_DAYS}d ({bound})"
+        )
+        return _GATE_FUTURE, message
+    insane_row = _find_insane_model_row(doc)
+    if insane_row is not None:
+        message = (
+            f"{insane_row} fails rate sanity (must be positive and "
+            f"< {_RATE_MAX_PER_MTOK}/MTok)"
+        )
+        return _GATE_INSANE, message
+    return _GATE_OK, ""
+
+
+def _load_refreshed_copy(sot_path, tracked_doc):
+    """tracked_doc with the prices of the refreshed copy next to sot_path, when
+    that copy may be used for lookups, else None. Only _REFRESHED_DATA_FIELDS
+    come from the copy: where the overlay is written, how long it lives, which
+    sources are fetched and when the file counts as stale are the tracked
+    file's own, so a fetched document cannot move any of them. Absent -> None
+    (quiet). Unreadable / invalid / future-bound / rate-insane -> None with
+    one stderr note (memoized with the load, so once per process). Not newer
+    than the tracked file -> None (quiet: a tracked update has caught up with
+    it)."""
+    copy_path = _refreshed_copy_path(sot_path)
+    if not os.path.exists(copy_path):
+        return None
+    try:
+        with open(copy_path, encoding="utf-8") as fh:
+            doc = _parse_json(fh.read())
+        _validate_sot(doc, copy_path)
+    except (OSError, ValueError, PricingSotError) as exc:
+        _write_note(
+            f"refreshed pricing copy ignored ({copy_path}): "
+            f"{exc} — using {sot_path}"
+        )
+        return None
+    kind, reason = _refresh_gate(
+        doc, datetime.date.fromisoformat(tracked_doc["last_verified"])
+    )
+    if kind == _GATE_NOT_NEWER:
+        return None
+    if kind != _GATE_OK:
+        _write_note(
+            f"refreshed pricing copy ignored ({copy_path}): "
+            f"{reason} — using {sot_path}"
+        )
+        return None
+    merged = dict(tracked_doc)
+    for field in _REFRESHED_DATA_FIELDS:
+        merged[field] = doc[field]
+    return merged
+
+
 def _try_sot_refresh(fetched_doc, local_sot, sot_path, source_name, url):
     """F3 whole-file self-refresh attempt from a fetched format=sot doc.
 
@@ -864,69 +1089,62 @@ def _try_sot_refresh(fetched_doc, local_sot, sot_path, source_name, url):
       4. rate-sanity sweep over EVERY model base+tier row — a poisoned row
          -> REJECTED (never written) [LLM04].
 
-    The replace is whole-file (no merge), atomic via _write_json_atomic (the
-    write helper shared with _persist_overlay_rate), followed by a loud
-    advisory naming BOTH last_verified values + memo invalidation for
-    sot_path. A write OSError -> WRITE_FAILED (loud, memo NOT invalidated;
-    the helper unlinks the orphaned temp).
+    The write is whole-file (no merge), atomic via _write_json_atomic (the
+    write helper shared with _persist_overlay_rate), to the refreshed copy
+    (_refreshed_copy_path) — never to sot_path itself — followed by a loud
+    advisory naming BOTH last_verified values, the copy's path and how to go
+    back, plus memo invalidation for sot_path. A write OSError ->
+    WRITE_FAILED (loud, memo NOT invalidated; the helper unlinks the orphaned
+    temp).
 
-    local_sot arrives pre-validated via load_pricing — an unreadable/invalid
-    LOCAL SoT loud-fails in rate_for long before this point and is never
-    "recovered" by a refresh (safety: no replace over an unknown local
-    state)."""
+    local_sot arrives pre-validated via load_pricing (the tracked file, or a
+    refreshed copy already in use) — an unreadable/invalid tracked SoT
+    loud-fails in rate_for long before this point and is never "recovered"
+    by a refresh (no write over an unknown local state)."""
     label = "remote:%s (%s)" % (source_name, url)
     try:
         _validate_sot(fetched_doc, label)
     except PricingSotError as exc:
-        sys.stderr.write(
-            "[pricing-loader] own-repo SoT refresh rejected: fetched doc "
+        _write_note(
+            "own-repo SoT refresh rejected: fetched doc "
             "failed validation — not written, no per-model use, chain "
-            "continues (%s)\n" % exc
+            "continues (%s)" % exc
         )
         return _REFRESH_REJECTED
-    local_verified = datetime.date.fromisoformat(local_sot["last_verified"])
-    fetched_verified = datetime.date.fromisoformat(fetched_doc["last_verified"])
-    if fetched_verified <= local_verified:
+    kind, reason = _refresh_gate(
+        fetched_doc, datetime.date.fromisoformat(local_sot["last_verified"])
+    )
+    if kind == _GATE_NOT_NEWER:
         # Steady state (repo copy not newer) — quiet skip, per-model use only.
         return _REFRESH_SKIPPED
-    bound = datetime.date.today() + datetime.timedelta(
-        days=_LAST_VERIFIED_MAX_FUTURE_DAYS
-    )
-    if fetched_verified > bound:
-        sys.stderr.write(
-            "[pricing-loader] own-repo SoT refresh refused: fetched "
-            "last_verified %s is beyond today+%dd (%s) — not written; "
-            "per-model use only [LLM04 lock-in defense]\n"
-            % (fetched_doc["last_verified"], _LAST_VERIFIED_MAX_FUTURE_DAYS, bound)
-        )
-        return _REFRESH_SKIPPED
-    insane_row = _find_insane_model_row(fetched_doc)
-    if insane_row is not None:
-        sys.stderr.write(
-            "[pricing-loader] own-repo SoT refresh rejected: %s fails rate "
-            "sanity (must be positive and < %s/MTok) — not written, no "
-            "per-model use, chain continues\n" % (insane_row, _RATE_MAX_PER_MTOK)
+    if kind == _GATE_INSANE:
+        _write_note(
+            f"own-repo SoT refresh rejected: {reason} — not "
+            "written, no per-model use, chain continues"
         )
         return _REFRESH_REJECTED
+    if kind == _GATE_FUTURE:
+        _write_note(
+            f"own-repo SoT refresh refused: fetched {reason} — "
+            "not written; per-model use only [LLM04 lock-in defense]"
+        )
+        return _REFRESH_SKIPPED
+    copy_path = _refreshed_copy_path(sot_path)
     try:
-        _write_json_atomic(sot_path, fetched_doc)
+        os.makedirs(os.path.dirname(copy_path), exist_ok=True)
+        _write_json_atomic(copy_path, fetched_doc)
     except OSError as exc:
-        sys.stderr.write(
-            "[pricing-loader] own-repo SoT refresh write failed (%s): %s — "
-            "local file untouched, continuing with per-model use\n"
-            % (sot_path, exc)
+        _write_note(
+            f"own-repo SoT refresh write failed ({copy_path}): "
+            f"{exc} — nothing written, continuing with per-model use"
         )
         return _REFRESH_WRITE_FAILED
     _SOT_CACHE.pop(_resolve_sot_path(sot_path), None)
-    sys.stderr.write(
-        "[pricing-loader] local pricing SoT refreshed from %s: last_verified "
-        "%s -> %s (%s)\n"
-        % (
-            source_name,
-            local_sot["last_verified"],
-            fetched_doc["last_verified"],
-            sot_path,
-        )
+    _write_note(
+        f"pricing refreshed from {source_name}: last_verified "
+        f"{local_sot['last_verified']} -> {fetched_doc['last_verified']}, "
+        f"written to {copy_path}; {sot_path} is unchanged (delete the "
+        "refreshed copy to go back to it)"
     )
     return _REFRESH_REPLACED
 
@@ -958,9 +1176,9 @@ def _try_remote_rate(sot, sot_path, key, eff):
         # Deliberate operator/test choice — silent skip, not a failure.
         return None, False
     refreshed = False
-    # Rebound to the refreshed doc after a replace; iteration stays on the
-    # PRE-refresh source list for this pass (a refreshed doc's remote_sources
-    # applies from the next load — no mid-loop source mutation).
+    # Rebound to the refreshed doc after a replace. The source list is the
+    # tracked file's before and after: a refreshed doc brings prices only
+    # (_REFRESHED_DATA_FIELDS), never a source list.
     active_sot = sot
     for source in sot["remote_sources"]:
         name = source["name"]
@@ -971,10 +1189,10 @@ def _try_remote_rate(sot, sot_path, key, eff):
         url = source["url"]
         if not _is_remote_url_allowed(url, name):
             _REMOTE_FAILED_SOURCES.add(name)
-            sys.stderr.write(
-                "[pricing-loader] remote_sources[%s].url rejected by allowlist "
+            _write_note(
+                "remote_sources[%s].url rejected by allowlist "
                 "pin (%s) — fetch refused, no network I/O performed; source "
-                "disabled for this process\n" % (name, url)
+                "disabled for this process" % (name, url)
             )
             continue
         try:
@@ -983,9 +1201,9 @@ def _try_remote_rate(sot, sot_path, key, eff):
             _REMOTE_FAILED_SOURCES.add(name)
             # "remote own-repo unavailable" is the plan's distinct advisory for
             # the expected pre-push 404 — same shape for every source.
-            sys.stderr.write(
-                "[pricing-loader] remote %s unavailable (%s) — source disabled "
-                "for the remainder of this process\n" % (name, exc)
+            _write_note(
+                "remote %s unavailable (%s) — source disabled "
+                "for the remainder of this process" % (name, exc)
             )
             continue
         fmt = _SOURCE_FORMATS[source["format"]]
@@ -1018,10 +1236,10 @@ def _try_remote_rate(sot, sot_path, key, eff):
         rate = fmt.convert(entry)
         if rate is None or not _is_rate_sane(rate):
             _REMOTE_FAILED_SOURCES.add(name)
-            sys.stderr.write(
-                "[pricing-loader] remote rate for %s from %s failed sanity "
+            _write_note(
+                "remote rate for %s from %s failed sanity "
                 "validation — rejected (not persisted); source disabled for "
-                "this process\n" % (key, name)
+                "this process" % (key, name)
             )
             continue
         _persist_overlay_rate(active_sot, sot_path, key, rate, name)

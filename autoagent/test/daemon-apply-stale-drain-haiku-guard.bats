@@ -1,8 +1,7 @@
 #!/usr/bin/env bats
-# daemon-apply.sh — coverage for the two P1a/P3b branches added to the SINGLE-
-# proposal (--proposal-id) path:
+# daemon-apply.sh — coverage for two branches of the SINGLE-proposal (--proposal-id) path:
 #
-#   P1a — landing_zone_reject now WIRES the bounded-retry stale-drain. An
+#   stale-drain — landing_zone_reject WIRES the bounded-retry stale-drain. An
 #         out_of_region single/backlog row drives mark_stale_attempt (enforce=1)
 #         BEFORE the trailing `continue` leaves the row pending (git-free: the
 #         reject runs before any apply, so no bytes were written and there is
@@ -11,7 +10,7 @@
 #         AUTO_REGEN -ne 1 && PATCH_SOURCE in {backlog,single}. DRY_RUN reaches
 #         NO DB write (short-circuits before the guard).
 #
-#   P3b — the single lookup selects by id only and the shell branches on what it
+#   generation gate — the single lookup selects by id only and the shell branches on what it
 #         returns, in order: query failed → 21 · no row → 19 · row unreadable → 23 ·
 #         terminal status → 8 · (parked guard 17/18, pinned in daemon-apply-parked-guard.bats) · generation
 #         outcome (haiku_status) not ok-prefixed → 20 (NULL/skipped/error fail closed)
@@ -37,6 +36,8 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=graduation-expectation.bash
+source "${GA}/autoagent/test/graduation-expectation.bash"
 
 # build_full_stub — symlink every real command into $1 EXCEPT psql. The whole-PATH
 # mirror (vs a hand-maintained allowlist) keeps the fixture robust as the git-free
@@ -72,7 +73,7 @@ setup_file() {
 
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-sd-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-sd-bats.XXXXXX)"
   # STUB and GUARD_SEAM point at the file-scoped fixtures pre-built once in setup_file; only per-test
   # fixture state (git repo, reports, psql log) is created here under the throwaway WORK.
   STUB="${BATS_FILE_TMPDIR}/bin"
@@ -88,7 +89,7 @@ setup() {
 }
 
 teardown() {
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX -- "${WORK}" 2>/dev/null || true
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
@@ -133,6 +134,10 @@ b64() {
 }
 
 case "${sql}" in
+  # live-trial decision-state read: a won trial names the row — the machine actor applies no
+  # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
+  *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"translate(encode(convert_to"*)
     # single lookup — the backlog's 6 fields (free text base64-encoded, as the SELECT does), then
     # status, approval_tier (auto) and haiku_status (unset → ok, empty = NULL). STUB_RAW_ROW replaces
@@ -192,11 +197,21 @@ oor_diff_b64() {
 
 # run_single — invoke daemon-apply in single mode with the stub PATH + STUB_*
 # row fixture. Extra args ($2..) are forwarded (e.g. --dry-run, --auto-regen).
-# $1 = haiku_status the stub reports for the row.
+# The call names the stored diff and its won trial's text hash, as graduation's does.
+# $1 = haiku_status the stub reports for the row. AUTOAGENT_PREFLIGHT_ACTIVE=1: this
+# suite exercises the stale-drain guard, not the green-suite gate, and the default
+# machine actor would otherwise shell the full suite from inside it.
 run_single() {
-  local haiku="$1"
+  local haiku="$1" diff_b64
   shift
+  diff_b64="$(oor_diff_b64)"
+  set_graduation_expectation "${diff_b64}"
+  # the daemon key that seals the won trial lives under this run's own data root
+  set_graduation_evidence 7301 probe "${AGENTS}/probe.md" "${WORK}/home/.glass-atrium"
   run env PATH="${STUB}" \
+    HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" \
+    STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
+    AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     STUB_PSQL_LOG="${PSQL_LOG}" \
     STUB_ROW_ID="7301" \
@@ -204,7 +219,8 @@ run_single() {
     STUB_LABEL="${LABEL:-probe-stale}" \
     STUB_AGENT="probe" \
     STUB_TARGET="${AGENTS}/probe.md" \
-    STUB_DIFF_B64="$(oor_diff_b64)" \
+    STUB_DIFF_B64="${diff_b64}" \
+    STUB_TRIAL="${GRADUATION_TRIAL}" \
     STUB_HAIKU="${haiku}" \
     AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" \
     ${STUB_STALE_VERDICT:+STUB_STALE_VERDICT="${STUB_STALE_VERDICT}"} \
@@ -213,7 +229,7 @@ run_single() {
     ${STUB_SINGLE_RC:+STUB_SINGLE_RC="${STUB_SINGLE_RC}"} \
     ${STUB_RAW_ROW:+STUB_RAW_ROW="${STUB_RAW_ROW}"} \
     ${ALLOW:+AUTOAGENT_ALLOW_HAIKU_SKIP="${ALLOW}"} \
-    bash "${REAL_SCRIPT}" --proposal-id 7301 --agents-dir "${AGENTS}" "$@"
+    bash "${REAL_SCRIPT}" --proposal-id 7301 --agents-dir "${AGENTS}" "$@" "${GRADUATION_ARGS[@]}"
 }
 
 applied_log_path() {
@@ -226,11 +242,7 @@ dryrun_log_path() {
   printf '%s/autoagent-applied-%s.dryrun.jsonl' "${REPORTS}" "$(date -u +%Y-%m-%d)"
 }
 
-# ---------------------------------------------------------------------------
-# P1a (a) — out_of_region single row WIRES stale-drain (verdict: incremented)
-# ---------------------------------------------------------------------------
-
-@test "P1a: landing_zone_reject drives mark_stale_attempt (incremented) and emits stale_drain log" {
+@test "landing_zone_reject drives mark_stale_attempt (incremented) and emits stale_drain log" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   run_single "ok"
@@ -249,11 +261,7 @@ dryrun_log_path() {
   grep -q 'stale_attempt_count' "${PSQL_LOG}"
 }
 
-# ---------------------------------------------------------------------------
-# P1a (b) — drained verdict prints the operator "drained to snoozed" WARN
-# ---------------------------------------------------------------------------
-
-@test "P1a: drained verdict emits the operator drain WARN + stale_drain_drained log" {
+@test "drained verdict emits the operator drain WARN + stale_drain_drained log" {
   make_probe
   STUB_STALE_VERDICT="drained"
   run_single "ok"
@@ -264,11 +272,7 @@ dryrun_log_path() {
   [[ "${output}" == *"drained to snoozed"* ]]
 }
 
-# ---------------------------------------------------------------------------
-# P1a (b2) — H8 provenance: the terminal drain names its mover and adjudicates nothing
-# ---------------------------------------------------------------------------
-
-@test "P1a: the terminal drain stamps the drain actor and assigns no reviewed_at" {
+@test "the terminal drain stamps the drain actor and assigns no reviewed_at" {
   make_probe
   STUB_STALE_VERDICT="drained"
   run_single "ok"
@@ -303,11 +307,7 @@ dryrun_log_path() {
   }
 }
 
-# ---------------------------------------------------------------------------
-# P1a (c) — no_column verdict prints the migration-pending WARN (tolerant degrade)
-# ---------------------------------------------------------------------------
-
-@test "P1a: no_column verdict emits the column-absent WARN (fossil NOT drained)" {
+@test "no_column verdict emits the column-absent WARN (fossil NOT drained)" {
   make_probe
   STUB_STALE_VERDICT="no_column"
   run_single "ok"
@@ -317,11 +317,7 @@ dryrun_log_path() {
   [[ "${output}" == *"stale_attempt_count column absent"* ]]
 }
 
-# ---------------------------------------------------------------------------
-# P1a (d) — AUTO_REGEN gate: --auto-regen SKIPS the stale-drain (regen owns it)
-# ---------------------------------------------------------------------------
-
-@test "P1a: --auto-regen skips stale-drain (no mark_stale CTE, no stale_drain log)" {
+@test "an --auto-regen run skips stale-drain (no mark_stale CTE, no stale_drain log)" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   run_single "ok" --auto-regen
@@ -335,11 +331,7 @@ dryrun_log_path() {
   [[ "${status}" -ne 0 ]]
 }
 
-# ---------------------------------------------------------------------------
-# P1a (e) — DRY_RUN reaches NO DB write (short-circuits before the guard)
-# ---------------------------------------------------------------------------
-
-@test "P1a: --dry-run short-circuits before the landing-zone guard (no mark_stale CTE)" {
+@test "a --dry-run run short-circuits before the landing-zone guard (no mark_stale CTE)" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   run_single "ok" --dry-run
@@ -355,11 +347,7 @@ dryrun_log_path() {
   grep '"status":"dryrun"' "$(dryrun_log_path)" | grep -qF "\"target_file\":\"${AGENTS}/probe.md\""
 }
 
-# ---------------------------------------------------------------------------
-# P3b (f) — a non-ok generation outcome is REFUSED with exit 20 (fail-closed)
-# ---------------------------------------------------------------------------
-
-@test "P3b: a non-ok or NULL generation outcome exits 20, leads with Reject, names haiku_status and the carve-out, applies nothing" {
+@test "a non-ok or NULL generation outcome exits 20, leads with Reject, names haiku_status and the carve-out, applies nothing" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   local haiku applied_log
@@ -384,11 +372,7 @@ dryrun_log_path() {
   done
 }
 
-# ---------------------------------------------------------------------------
-# P3b (g) — operator carve-out admits a haiku-skipped row + prints the loud WARN
-# ---------------------------------------------------------------------------
-
-@test "P3b: AUTOAGENT_ALLOW_HAIKU_SKIP=1 admits a haiku-skipped row with a loud WARN" {
+@test "AUTOAGENT_ALLOW_HAIKU_SKIP=1 admits a haiku-skipped row with a loud WARN" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   ALLOW="1" run_single "skipped:empty-or-error"
@@ -403,11 +387,7 @@ dryrun_log_path() {
   grep -q '"reason":"landing_zone_reject"' "$(applied_log_path)"
 }
 
-# ---------------------------------------------------------------------------
-# P3b (h) — ok-variant (ok:retried) passes the ok-prefix check (not ='ok')
-# ---------------------------------------------------------------------------
-
-@test "P3b: ok:retried is admitted (ok-prefix check preserves the variant)" {
+@test "ok:retried is admitted (ok-prefix check preserves the variant)" {
   make_probe
   STUB_STALE_VERDICT="incremented"
   run_single "ok:retried"
@@ -420,11 +400,7 @@ dryrun_log_path() {
   grep -q '"reason":"landing_zone_reject"' "$(applied_log_path)"
 }
 
-# ---------------------------------------------------------------------------
-# P3b (i) — SQL-shape pin: the lookup is id-only, the branch lives in the shell
-# ---------------------------------------------------------------------------
-
-@test "P3b: the single lookup selects by id only and returns status + haiku_status for the shell to branch on; an unknown id exits 19" {
+@test "the single lookup selects by id only and returns status + haiku_status for the shell to branch on; an unknown id exits 19" {
   make_probe
   STUB_NO_ROW="1" run_single "ok"
 
@@ -442,7 +418,7 @@ dryrun_log_path() {
 }
 
 # ---------------------------------------------------------------------------
-# Exit split — 21 query failed · 19 not found (pinned by P3b (i)) · 23 row unreadable · 8 terminal,
+# Exit split — 21 query failed · 19 not found (pinned by the id-only lookup test) · 23 row unreadable · 8 terminal,
 # checked in that order
 # ---------------------------------------------------------------------------
 

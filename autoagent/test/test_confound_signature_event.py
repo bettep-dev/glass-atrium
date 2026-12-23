@@ -36,7 +36,7 @@ import os
 import re
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from unittest import mock
 
@@ -65,7 +65,7 @@ except Exception as exc:  # noqa: BLE001 — import failure → skip, not error
 _SHELL = "glass-atrium-dev-shell"
 _REACT = "glass-atrium-dev-react"
 
-_NOW = datetime(2026, 7, 31, 12, 0, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 7, 31, 12, 0, 0, tzinfo=UTC)
 # One apply, 7 days back: the post window spans 7 full days of observation.
 _APPLIED_TS = _NOW - timedelta(days=7)
 _POST_SPAN_DAYS = 7.0
@@ -164,8 +164,7 @@ class EventRowShapeTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.emitted: list[dict] = []
-        patcher = mock.patch.object(
-            dc, "_invoke_pg_helper", side_effect=self.emitted.append
+        patcher = mock.patch.object(dc.loop_emit, "_invoke_pg_helper", side_effect=self.emitted.append
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -176,14 +175,14 @@ class EventRowShapeTest(unittest.TestCase):
             p = mock.patch.object(dc, name, lambda v=value: v)
             p.start()
             self.addCleanup(p.stop)
-        p = mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True)
+        p = mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True)
         p.start()
         self.addCleanup(p.stop)
-        # create=True: _pg_connect is a CONDITIONAL import (daemon_cycle try-block
+        # create=True: _pg_connect is a CONDITIONAL import (pg_access try-block
         # alias, unbound when psycopg is absent — the CI condition). This probe
         # asserts the detector never opens a cursor, so patching the name into
         # existence keeps the assertion RUNNING PG-less rather than skipping it.
-        self.pg_connect = mock.patch.object(dc, "_pg_connect", create=True).start()
+        self.pg_connect = mock.patch.object(dc.pg_access, "_pg_connect", create=True).start()
         self.addCleanup(mock.patch.stopall)
 
     def _run(self) -> str:
@@ -254,12 +253,11 @@ class AmbiguityEmitsNothingTest(unittest.TestCase):
         self.assertEqual(found, ())
 
     def test_when_read_outage_then_no_event_and_loud_skip(self):
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
             dc, "_fetch_applied_for_confound", lambda: None
         ), mock.patch.object(
             dc, "_fetch_overage_rows", lambda: []
-        ), mock.patch.object(
-            dc, "_invoke_pg_helper"
+        ), mock.patch.object(dc.loop_emit, "_invoke_pg_helper"
         ) as emit:
             with _capture_stderr() as err:
                 dc.alert_attribution_confound(now=_NOW)
@@ -269,17 +267,16 @@ class AmbiguityEmitsNothingTest(unittest.TestCase):
     def test_when_signature_fires_then_nothing_is_excluded_or_terminalized(self):
         # The lockout pin: this detector owns no gate and no transition. It is
         # pinned by call, not by comment.
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
             dc, "_fetch_applied_for_confound", lambda: [_applied(_SHELL)]
         ), mock.patch.object(
             dc, "_fetch_overage_rows", lambda: _overages(_SHELL, 14, 7)
+        ), mock.patch.object(dc.loop_emit, "_invoke_pg_helper"
         ), mock.patch.object(
-            dc, "_invoke_pg_helper"
-        ), mock.patch.object(
-            dc, "_pg_discharge_learning_pattern"
+            dc.pg_access, "_pg_discharge_learning_pattern"
         ) as discharge, mock.patch.object(
             # create=True: conditional import, unbound when psycopg is absent.
-            dc,
+            dc.pg_access,
             "_pg_reject_learning_pattern",
             create=True,
         ) as reject:

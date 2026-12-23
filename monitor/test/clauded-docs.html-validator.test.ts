@@ -6,7 +6,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -21,6 +21,12 @@ import {
   validateHtmlStructure,
   loadD8Thresholds,
 } from "../src/server/clauded-docs/html-validator.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const DIR_PREFIX = {
+  THRESHOLDS: "d8-thresh-",
+  MALFORMED: "d8-bad-",
+};
 
 // Minimal HTML that satisfies every rule. Used as the baseline for negative
 // tests (each variant strips exactly one element).
@@ -231,8 +237,8 @@ test("validateHtmlStructure: empty string input → all 7 fields missing", () =>
 });
 
 // comparison-table column cap.
-// 비교 표 ≤5 columns 만 허용 — `<th>` 존재 (= 비교 의도) 시에만 게이트 발동.
-// `<th>` 0건 표는 layout/grid 추정해 skip (over-enforcement 회피) · violation 시 1번째 위반 표의 1-based nth-of-type index 반환.
+// Comparison tables allow only ≤5 columns — the gate triggers only when `<th>` exists (= comparison intent).
+// Tables with 0 `<th>` are presumed layout/grid and skipped (avoids over-enforcement) · on violation returns the 1-based nth-of-type index of the first violating table.
 
 test("validateHtmlStructure: 5-column comparison table passes (cap inclusive)", () => {
   const html = wrapHtml(buildComparisonTable(MAX_COMPARISON_COLUMNS));
@@ -253,8 +259,8 @@ test("validateHtmlStructure: 6-column comparison table → d8_p2_violation", () 
 });
 
 test("validateHtmlStructure: table without <th> (layout table) skipped", () => {
-  // 6 columns of <td> 이지만 <th> 없음 → 비교 의도 아닌 layout 추정 → skip.
-  // (over-enforcement 회피 — 비교 표 식별 신호는 `<th>` 존재).
+  // 6 columns of <td> but no <th> → presumed layout, not comparison intent → skip.
+  // (avoids over-enforcement — the signal identifying a comparison table is the presence of `<th>`).
   const layoutTable = "<table><tr>" + "<td>x</td>".repeat(6) + "</tr></table>";
   const html = wrapHtml(layoutTable);
   assert.deepStrictEqual(check(html), OK_NO_NOTICES);
@@ -268,7 +274,7 @@ test("validateHtmlStructure: multiple tables, all ≤5 columns → ok", () => {
 
 test("validateHtmlStructure: multiple tables, 2nd violates → tableIndex=2", () => {
   // 1st table = 3 cols (pass), 2nd table = 7 cols (violate). nth-of-type
-  // index 가 2 로 보고되어 viewer 가 DOM 상 위치를 식별 가능해야 함.
+  // The index must be reported as 2 so the viewer can locate it in the DOM.
   const inner = buildComparisonTable(3) + buildComparisonTable(7);
   const html = wrapHtml(inner);
   const result = check(html);
@@ -318,14 +324,14 @@ test("assertComparisonTableColumns: standalone helper — 5 columns no-throw", (
   assert.doesNotThrow(() => assertComparisonTableColumns(html));
 });
 
-// 테스트 픽스처 헬퍼 — N 칸 `<th>` 헤더 + 데이터 1행 비교 표 빌더 (column count 의도 가시화).
+// Test fixture helper — builder for a comparison table with an N-cell `<th>` header + 1 data row (makes the column-count intent visible).
 function buildComparisonTable(columns: number): string {
   const ths = Array.from({ length: columns }, (_, i) => `<th>H${i + 1}</th>`).join("");
   const tds = Array.from({ length: columns }, (_, i) => `<td>v${i + 1}</td>`).join("");
   return `<table><thead><tr>${ths}</tr></thead><tbody><tr>${tds}</tr></tbody></table>`;
 }
 
-// 본문 fixture — semantic landmark + 필수 구조를 만족시켜 컬럼 캡 단독 검증.
+// Body fixture — satisfies semantic landmarks + required structure to verify the column cap alone.
 function wrapHtml(inner: string): string {
   return [
     "<!doctype html>",
@@ -350,7 +356,7 @@ test("injecting a JSON SoT with cap=4 makes a 5-column table violate (no code ch
   // pure loader the module init uses, and feed it via the injectable seam.
   // A 5-column comparison table (valid under the shipped cap=5) MUST now
   // surface d8_p2_violation — proving the cap flows from data, not a literal.
-  const dir = mkdtempSync(join(tmpdir(), "d8-thresh-"));
+  const dir = mkdtempSync(join(tmpdir(), DIR_PREFIX.THRESHOLDS));
   const fixturePath = join(dir, "d8-thresholds.json");
   writeFileSync(
     fixturePath,
@@ -377,18 +383,18 @@ test("injecting a JSON SoT with cap=4 makes a 5-column table violate (no code ch
       assert.fail(`expected d8_p2_violation under cap=4, got ${JSON.stringify(result)}`);
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    deleteTempDirectory(dir, DIR_PREFIX.THRESHOLDS);
   }
 });
 
 test("loadD8Thresholds rejects a malformed JSON SoT (missing maxColumns)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "d8-bad-"));
+  const dir = mkdtempSync(join(tmpdir(), DIR_PREFIX.MALFORMED));
   const bad = join(dir, "d8-thresholds.json");
   writeFileSync(bad, JSON.stringify({ comparisonTable: {} }));
   try {
     assert.throws(() => loadD8Thresholds(bad), /maxColumns/);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    deleteTempDirectory(dir, DIR_PREFIX.MALFORMED);
   }
 });
 

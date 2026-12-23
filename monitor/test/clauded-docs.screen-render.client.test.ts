@@ -63,6 +63,10 @@ const SHIPPED_ATOMS = {
   Table: shippedUi.Table,
   TableRow: shippedUi.TableRow,
   TableCell: shippedUi.TableCell,
+  // the filters open from the address through the shipped view-state helper (no query here → the entry view)
+  getViewState: shippedUi.getViewState,
+  setViewState: shippedUi.setViewState,
+  watchViewState: shippedUi.watchViewState,
 };
 
 // in-memory Storage → the screen's group-expand hydrate reads an empty store instead of failing
@@ -896,10 +900,10 @@ test("while searching, a note says every stage is read, the stored stage stays c
 describe("an empty list shows first use on an empty corpus, else no-results only while a filter is applied", () => {
   const entry = { keyword: "", docStatusFilter: "open", audienceFilter: "all" };
   const rows = [
-    { name: "the entry view on an empty corpus", filters: entry, groupCounts: { open: 0, done: 0, total: 0 }, kind: undefined, hasReset: false, isApplied: false, hint: /once an agent posts/ },
-    { name: "the entry view while done documents exist", filters: entry, groupCounts: { open: 0, done: 3, total: 3 }, kind: undefined, hasReset: false, isApplied: false, hint: /All in Show/ },
-    { name: "the all stage on an empty corpus", filters: { ...entry, docStatusFilter: "" }, groupCounts: { open: 0, done: 0, total: 0 }, kind: undefined, hasReset: false, isApplied: true, hint: /once an agent posts/ },
-    { name: "an audience", filters: { ...entry, audienceFilter: "agent-only" }, groupCounts: null, kind: "no-results", hasReset: true, isApplied: true, hint: /audience:/ },
+    { name: "the entry view on an empty corpus", filters: entry, groupCounts: { open: 0, done: 0, total: 0 }, kind: undefined, hasReset: false, isApplied: false, message: "No documents yet", hint: /^A document appears here once one is saved\.$/ },
+    { name: "the entry view while done documents exist", filters: entry, groupCounts: { open: 0, done: 3, total: 3 }, kind: undefined, hasReset: false, isApplied: false, message: "No open documents", hint: /^No document is in an open stage; the other stages hold the rest\.$/ },
+    { name: "the all stage on an empty corpus", filters: { ...entry, docStatusFilter: "" }, groupCounts: { open: 0, done: 0, total: 0 }, kind: undefined, hasReset: false, isApplied: true, message: "No documents yet", hint: /^A document appears here once one is saved\.$/ },
+    { name: "an audience", filters: { ...entry, audienceFilter: "agent-only" }, groupCounts: null, kind: "no-results", hasReset: true, isApplied: true, message: undefined, hint: /audience:/ },
   ];
   for (const row of rows) {
     test(row.name, async () => {
@@ -913,7 +917,8 @@ describe("an empty list shows first use on an empty corpus, else no-results only
       assert.equal(states[0].props.kind, row.kind);
       assert.equal(typeof states[0].props.onReset === "function", row.hasReset);
       assert.equal((screen.isFilterAppliedCD as (f: unknown) => boolean)(filters), row.isApplied, "the bar keeps its own applied rule");
-      if (row.hint) assert.match(String(states[0].props.hint), row.hint);
+      if (row.message !== undefined) assert.equal(states[0].props.message, row.message);
+      assert.match(String(states[0].props.hint), row.hint, "every empty list carries its one sentence");
     });
   }
 });
@@ -1088,7 +1093,7 @@ describe("the list sets only the document id in the machine-string face", () => 
   }
 });
 
-// spacing reads the role-key ladder (index.html tailwind config) → a number or a px value in a list node or its rule is drift
+// spacing reads the role-key ladder (public/tailwind-config.js) → a number or a px value in a list node or its rule is drift
 const NUMERIC_SPACING_CLASS = /(^|\s)-?(p|m|gap|space)(x|y|t|r|b|l|s|e)?-(\d|\[)/;
 
 describe("the bulk bar and the whole-word note space on role keys only", () => {
@@ -1252,7 +1257,7 @@ describe("ledger meta cells, title lines, the search snippet and the Show counts
     created_at: "2026-09-01T00:00:00Z" };
   // a factory: the shared noop stub is declared further down the file
   const memberProps = () => ({
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   });
@@ -1357,7 +1362,7 @@ test("a search snippet's highlight takes font-medium on the select tint, never t
 test("a loaded previous revision reads in text-faint and the screen sets no opacity on it", async () => {
   const react = stubbedStateReact({ status: "ready", data: { id: 7, title: "Plan v1", doc_status: "done", format: "md", created_at: "2026-09-01T00:00:00Z" }, error: null });
   const screen = await loadDocsScreen(react);
-  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, currentDoc: viewerDoc(), onNavigate: noop }));
+  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, onNavigate: noop }));
   const [panel] = findNodes(tree, (n) => String(n.props?.className ?? "").split(/\s+/).includes("doc-revision-predecessor"));
   assert.ok(panel, "the previous revision renders");
   assert.match(String(panel.props.className), /(^|\s)text-faint(\s|$)/);
@@ -1402,6 +1407,26 @@ test("the bulk bar selection count takes fs-body and its rule sets no size or we
 
   assert.match(String(count.props.className), /(^|\s)fs-body(\s|$)/);
   assert.doesNotMatch(cssRuleBodyIfAny(getScreenCss(screen), ".doc-group-action-bar .selection-count"), /(^|[;\s])font-(size|weight)\s*:/);
+});
+
+test("the bulk bar's download and clear are glyph buttons named by aria-label and title; Group and Ungroup keep their words", async () => {
+  const screen = await loadDocsScreen();
+  const render = (selectionSize: number) =>
+    findNodes(renderScreen((screen.GroupActionBarCD as Component)({ selectionSize, canGroup: true, canUngroup: true })), (n) => n.type === "button")
+      .map((n) => ({ words: collectText(n).trim(), label: n.props["aria-label"], title: n.props.title, className: String(n.props.className), isDisabled: n.props.disabled === true }));
+
+  const [group, ungroup, download, clear] = render(2);
+  const [, , over] = render(51);
+
+  assert.deepEqual([group.words, ungroup.words], ["Group", "Ungroup"]);
+  assert.deepEqual(
+    [download, clear],
+    [
+      { words: "", label: "Download as zip", title: "Download 2 as zip", className: "btn ghost icon", isDisabled: false },
+      { words: "", label: "Clear selection", title: "Clear selection", className: "btn ghost icon", isDisabled: false },
+    ],
+  );
+  assert.deepEqual({ title: over.title, isDisabled: over.isDisabled }, { title: "Up to 50 documents per download", isDisabled: true });
 });
 
 test("the last stage actor rides the Status cell's tooltip, never a line under the status", async () => {
@@ -1480,6 +1505,9 @@ test("a ready viewer renders its head, the metadata rail and exactly one documen
   assert.equal(heads[0].props.isCompact, true, "the viewer head is the compact head, so the reading area keeps the width");
   assert.equal(findNodes(tree, (n) => n.type === "aside" && n.props["aria-label"] === "Document metadata").length, 1, "the metadata rail");
   assert.equal(findNodes(tree, hasClass("doc-body-isolation")).length, 1, "one document body");
+  // the scoper drops a document rule for a sibling of the container only where the rule names the container itself
+  const [inner] = findNodes(tree, hasClass("doc-fs-body-inner"));
+  assert.deepEqual((inner?.children ?? []).filter((child) => typeof child !== "string").map((child) => hasClass("doc-body-isolation")(child as RenderedNode)), [true], "the body is the wrapper's only child");
 });
 
 test("the viewer's reading column centres on mx-auto, and its screen rule sets no margin", async () => {
@@ -1602,7 +1630,7 @@ test("no rule in the Documents style block paints words or a row fill in a sever
 describe("a tone in the Documents screen rides a leading glyph while its words stay neutral", () => {
   const member = { id: 21, title: "Member", doc_status: "open", format: "md", audience: "exposed", author: "a", created_at: "2026-09-01T00:00:00Z" };
   const memberProps = {
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   };
@@ -1619,7 +1647,7 @@ describe("a tone in the Documents screen rides a leading glyph while its words s
     },
     {
       name: "a previous revision that failed to load", tone: "warn", text: /Couldn't load previous revision/,
-      render: (s: Record<string, unknown>) => (s.PredecessorPanelCD as Component)({ predecessorId: 7, currentDoc: viewerDoc(), onNavigate: noop }),
+      render: (s: Record<string, unknown>) => (s.PredecessorPanelCD as Component)({ predecessorId: 7, onNavigate: noop }),
       react: () => stubbedStateReact({ status: "error", data: null, error: "HTTP 404" }),
     },
   ];
@@ -1652,7 +1680,7 @@ test("a group member's title row opens on an indent slot before its lead, and no
   const member = { id: 21, title: "Member", doc_status: "open", format: "md", audience: "exposed", author: "a", created_at: "2026-09-01T00:00:00Z" };
   const screen = await loadDocsScreen(stubbedStateReact({ status: "ready", data: [member, { ...member, id: 22 }], error: null }));
   const tree = renderScreen(inTbody((screen.GroupMembersRowsCD as Component)({
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   })));
@@ -1669,7 +1697,7 @@ test("a group member's title row opens on an indent slot before its lead, and no
 describe("a group member state line keeps the cell atom's padding and colours its words on a class", () => {
   const member = { id: 21, title: "Member", doc_status: "open", format: "md", audience: "exposed", author: "a", created_at: "2026-09-01T00:00:00Z" };
   const memberProps = {
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   };
@@ -1697,7 +1725,7 @@ describe("a group member state line keeps the cell atom's padding and colours it
 
 describe("a group member row draws its title and Created in the root row's face", () => {
   const memberProps = {
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   };
@@ -1727,7 +1755,7 @@ describe("a group member row draws its title and Created in the root row's face"
 // design.md §12.6 Cells: an empty ledger cell reads None in faint ink → the shared absent atom, never a dash
 describe("an absent ledger value reads None through the shared absent atom, never a dash", () => {
   const memberProps = {
-    folderId: 5, representativeId: 21, memberCount: 2, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
+    folderId: 5, representativeId: 21, onReorder: noop, isSearchMode: false, hasTagsColumn: false,
     selectedId: null, selectedIds: new Set(), pendingDelete: null, onSelect: noop, onToggleSelection: noop, onPickStage: noop,
     togglingIds: new Set(), optimisticStatusOverrides: new Map(),
   };
@@ -1761,7 +1789,7 @@ describe("an absent ledger value reads None through the shared absent atom, neve
 
 test("the version history names the current revision in ink, never in a severity tone", async () => {
   const screen = await loadDocsScreen();
-  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, currentDoc: viewerDoc(), onNavigate: noop }));
+  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, onNavigate: noop }));
   const [label] = findNodes(tree, (n) => n.type === "span" && collectText(n).trim() === "Current revision");
   const classes = String(label.props.className ?? "").split(/\s+/);
   assert.ok(classes.includes("text-ink"), "ink utility");
@@ -1881,7 +1909,7 @@ test("every transition and animation in the Documents style block stops under re
 
 test("a loading previous revision shows the shared loading placeholder, never an inline animated block", async () => {
   const screen = await loadDocsScreen();
-  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, currentDoc: viewerDoc(), onNavigate: noop }));
+  const tree = renderScreen((screen.PredecessorPanelCD as Component)({ predecessorId: 7, onNavigate: noop }));
   assert.equal(findNodes(tree, isAtom("LoadingPlaceholder")).length, 1);
   assert.deepEqual(findNodes(tree, (n) => (n.props.style as { animation?: unknown } | undefined)?.animation != null), []);
 });
@@ -1900,4 +1928,29 @@ describe("a #clauded-docs?doc=<id> link opens that document in the viewer", () =
       assert.equal((screen.getHashDocIdCD as () => number | null)(), row.expected);
     });
   }
+});
+
+// design.md §5.3 / §12.8: what the +N revisions pill counts opens from one focusable ⓘ on the list bar, never from a hover on each pill
+describe("a search row's +N revisions pill is defined once, in the list bar's ⓘ", () => {
+  const infoOf = (tree: ReturnType<typeof renderScreen>) => findNodes(tree as RenderedNode, (n) => n.type === "CardInfo");
+
+  test("a list with a collapsed revision draws the pill with no hover and one ⓘ in the bar", async () => {
+    const screen = await loadDocsScreen();
+    const base = listCardProps(() => undefined);
+    const rows = (base.rows as Record<string, unknown>[]).map((row, index) => (index === 0 ? { ...row, revision_count: 2 } : row));
+    const tree = renderListCard(screen, { rows, isSearchMode: true });
+    const [pill] = findNodes(tree, (n) => String(n.props.className).includes("doc-revision-count"));
+
+    assert.deepEqual([collectText(pill), pill?.props.title], ["+2 revisions", undefined]);
+    assert.deepEqual(infoOf(tree).map((n) => n.props.label), ["How this is counted"]);
+    const [notes] = findNodes(infoOf(tree)[0], (n) => n.type === "StatNotes");
+    assert.deepEqual(JSON.parse(JSON.stringify(notes?.props.stats)), [
+      { label: "+N revisions", info: "older revisions of the document that match this search. Open the document's version history to reach them." },
+    ]);
+  });
+
+  test("a list with no collapsed revision draws no ⓘ", async () => {
+    const screen = await loadDocsScreen();
+    assert.deepEqual(infoOf(renderListCard(screen, {})), []);
+  });
 });

@@ -1,4 +1,4 @@
-"""Behavioral tests for the optimizer-side avoid-memory block (SkillOpt R2).
+"""Behavioral tests for the optimizer-side avoid-memory block.
 
 ``daemon_cycle.generate_consolidated_proposal`` now prepends this agent's recent
 pre_verify-FAILED diff shapes into the generation prompt so the generator learns
@@ -50,10 +50,12 @@ from _pg_seal import seal_pg_reach  # noqa: E402 — anchors pinned by the loop 
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import loop_events
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]
+    loop_events = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
 _AVOID_HEADER = "diff types that previously failed pre_verify for this agent"
@@ -77,11 +79,11 @@ class TestFetchPreVerifyFailures(unittest.TestCase):
     """Helper fail-OPEN discipline (test a)."""
 
     def test_when_pg_off_then_returns_none(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", False):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", False):
             self.assertIsNone(dc._fetch_pre_verify_failures("dev-python"))
 
     def test_when_agent_empty_then_returns_none(self) -> None:
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True):
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True):
             self.assertIsNone(dc._fetch_pre_verify_failures(""))
 
 
@@ -142,8 +144,8 @@ class TestFetchPreVerifyFailuresAdjudicatedOnly(unittest.TestCase):
         # Sealed first: every other PG seam refuses, and on the import-succeeded
         # leg a renamed _pg_connect fails here instead of staying live.
         pg_reach = seal_pg_reach(self)
-        armed = mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True)
-        seam = mock.patch.object(dc, "_pg_connect", lambda: stub.create_connection(self.db))
+        armed = mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True)
+        seam = mock.patch.object(dc.pg_access, "_pg_connect", lambda: stub.create_connection(self.db))
         with armed, seam:
             rows = dc._fetch_pre_verify_failures(_MEMORY_AGENT, limit)
         self.assertEqual(pg_reach, [])
@@ -425,7 +427,7 @@ class TestPureAddPrompt(unittest.TestCase):
 class TestLoopEventRemovedLines(unittest.TestCase):
     """Line counts are measured from the FULL diff — never the stored one, never the generator's claim."""
 
-    def _proposal_from_raw(self, diff: str) -> "dc.PatchProposal":
+    def _proposal_from_raw(self, diff: str) -> dc.PatchProposal:
         raw = f"RATIONALE: fixture\nTOUCHES_FRONTMATTER: false\nADDED_LINES: 1\nDIFF:\n{diff}"
         with mock.patch.object(dc, "_gate_validated_diff", lambda d, t: d):
             return dc._parse_haiku_response(raw, Path("dev-python.md"))
@@ -451,7 +453,7 @@ class TestLoopEventRemovedLines(unittest.TestCase):
                 )
             ],
         )
-        return dc._aggregate_loop_events(report)
+        return loop_events._aggregate_loop_events(report)
 
     def test_when_diff_exceeds_stored_bound_then_removed_count_is_from_full_diff(
         self,

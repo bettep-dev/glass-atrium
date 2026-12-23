@@ -102,7 +102,8 @@ restore_launchd_monitor() {
   # indefinitely on a half-open socket).
   local ceiling="${BOOTSTRAP_HEALTH_WINDOW_SECS}" started="${SECONDS}"
   while [[ "$((SECONDS - started))" -lt "${ceiling}" ]]; do
-    if curl -sf -o /dev/null --connect-timeout 2 --max-time 5 "http://127.0.0.1:${port}/api/health" 2>/dev/null; then
+    # -q first and --noproxy '*': the route is on this machine — no curl config file, no proxy in between.
+    if curl -q --noproxy '*' -sf -o /dev/null --connect-timeout 2 --max-time 5 "http://127.0.0.1:${port}/api/health" 2>/dev/null; then
       log "== install: launchd monitor restored (now serving the rebuilt dist) =="
       return 0
     fi

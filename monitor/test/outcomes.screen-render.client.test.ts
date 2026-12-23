@@ -364,10 +364,10 @@ describe("a block's own status is the shared head Status on its title's line", (
 describe("an empty ledger names the window when no filter is applied, and leaves the reset to the filter bar when one is", () => {
   const onResetFilter = () => undefined;
   const rows = [
-    { name: "no filter, the 30-day window", filter: { days: 30 }, includeAll: false, text: "No task results in the last 30 days.", canReset: false },
-    { name: "no filter, the 7-day window", filter: { days: 7 }, includeAll: false, text: "No task results in the last 7 days.", canReset: false },
-    { name: "an agent filter", filter: { days: 30, agent: "glass-atrium-dev-front" }, includeAll: false, text: "No records match these filters.", canReset: false },
-    { name: "the include-all toggle", filter: { days: 30 }, includeAll: true, text: "No records match these filters.", canReset: false },
+    { name: "no filter, the 30-day window", filter: { days: 30 }, includeAll: false, text: "No task results None were recorded in the last 30 days.", canReset: false },
+    { name: "no filter, the 7-day window", filter: { days: 7 }, includeAll: false, text: "No task results None were recorded in the last 7 days.", canReset: false },
+    { name: "an agent filter", filter: { days: 30, agent: "glass-atrium-dev-front" }, includeAll: false, text: "No results No records match these filters.", canReset: false },
+    { name: "the include-all toggle", filter: { days: 30 }, includeAll: true, text: "No results No records match these filters.", canReset: false },
   ];
   for (const row of rows) {
     test(row.name, async () => {
@@ -778,7 +778,7 @@ describe("the Record attribution head names the missing-report level with no rat
       }
       if (row.title) assert.ok(String(absent[0]?.props.title).includes(row.title), "the failed read's own cause is in the title");
       if (row.isBodyEmpty !== undefined) {
-        const isBodyEmpty = /No attributed runs in this period/.test(collectText(tree));
+        const isBodyEmpty = /No attributed runs/.test(collectText(tree));
         assert.equal(isBodyEmpty, row.isBodyEmpty, "the head reads None exactly when the body reads the window as empty");
       }
     });
@@ -827,5 +827,120 @@ describe("By task type names a failing type in words, never by colour alone", as
     assert.equal(status.props["data-tone"], "crit");
     assert.equal(collectPaintedText(status).trim(), "High failure rate");
     assert.equal(getSub(rows.slice(1)), null);
+  });
+});
+
+// design.md §5.3 / §12.8: a definition opens from the block head's focusable ⓘ, never from a hover-only title
+describe("the cross table and the record attribution block say their marks in the head ⓘ", () => {
+  const infoTextOf = (tree: RenderedNode): string | null => {
+    const [block] = findNodes(tree, (n) => n.type === "FoldBlockO");
+    // text runs join with a space each → one space between words
+    return block?.props.info ? collectText(renderScreen(block.props.info) as RenderedNode).replace(/\s+/g, " ").trim() : null;
+  };
+  const load = async () => {
+    const mod = await loadScreenModule(OUTCOMES_SRC, { UI: ui.UI, location: { hash: "" }, URLSearchParams });
+    const create = (mod.React as { createElement: (t: unknown, p: unknown) => unknown }).createElement;
+    return (name: string, props: Record<string, unknown>) => renderScreen(create(mod[name] as Component, props)) as RenderedNode;
+  };
+  const attribution = (breakdown: Record<string, number> | null) => ({
+    status: "ready", busy: false, error: null,
+    data: { window_summary: { total_attributed: 40, literal_omission_rate: 0.1, literal_omission_breakdown: breakdown }, days_series: [] },
+  });
+
+  test("the cross table's ⓘ says what ⚠ marks", async () => {
+    const render = await load();
+    const state = { status: "ready", busy: false, error: null, data: { crosstab: { total: 40, polarTotal: 4, byCell: { "high|false": { count: 4, isPolar: true } } } } };
+    assert.match(
+      String(infoTextOf(render("CrosstabBlock", { state, onRetry: () => undefined }))),
+      /⚠ marks a cell where confidence and check disagree: high confidence with a failed check, or low confidence with a passed one\./,
+    );
+  });
+
+  test("the attribution block's ⓘ says what the split line adds up to, and the line carries no hover", async () => {
+    const render = await load();
+    const tree = render("AttributionHealthBlock", { state: attribution({ budget_truncation: 2, truncated_completion: 1, completion_missing: 1 }), period: 30, onRetry: () => undefined, shared: {} });
+    assert.equal(
+      infoTextOf(tree),
+      "Missing report — the line under it splits the count into budget kill, truncated completion and completion missing. The three sum to the count; the rate is unchanged.",
+    );
+    const [line] = findNodes(tree, (n) => n.type === "div" && String(n.props.className).includes("leading-relaxed"));
+    assert.match(collectText(line).replace(/\s+/g, " "), /budget-kill 2 · truncated 1 · missing 1/);
+    assert.ok(line, "the split line renders");
+    assert.deepEqual(findNodes(line, (n) => n.props.title !== undefined), []);
+  });
+
+  test("with no split line the attribution block draws no ⓘ", async () => {
+    const render = await load();
+    assert.equal(infoTextOf(render("AttributionHealthBlock", { state: attribution(null), period: 30, onRetry: () => undefined, shared: {} })), null);
+  });
+});
+
+// design.md §5.3 / §7.8: a record drawer has no card head → what each review flag means opens from the ⓘ in the drawer's head
+describe("the record drawer defines the row's review flags behind the info button in its head, the badges carrying no hover-only title", async () => {
+  const mod = await loadScreenModule(OUTCOMES_SRC, { UI: ui.UI, location: { hash: "" }, URLSearchParams });
+  const create = (mod.React as { createElement: (t: unknown, p: unknown) => unknown }).createElement;
+  const reasonMeta = (ui.UI as unknown as { REVIEW_FLAG_REASON_META: Record<string, { label: string; title: string }> }).REVIEW_FLAG_REASON_META;
+  const rowOf = (extra: Record<string, unknown>) => ({
+    id: 7, agent: "glass-atrium-dev-react", task_type: "feature", result: "done", record_ts: "2026-09-01T10:00:00.000Z", summary: "A row", ...extra,
+  });
+  const renderDrawer = (row: Record<string, unknown>): RenderedNode => renderScreen(create(mod.DetailModal as Component, {
+    detailRow: row, detailState: { status: "loading", data: null, error: null }, rows: [row], onClose: () => undefined, onNav: () => undefined,
+  })) as RenderedNode;
+  // the ⓘ draws its note only once opened → read the paragraphs the surface was handed, each `label — sentence`
+  const getTerms = (tree: RenderedNode): string[] => {
+    const [panel] = findNodes(tree, (n) => n.type === "DetailSurfacePanel");
+    assert.ok(panel, "the drawer is a DetailSurface");
+    return findNodes(renderScreen(panel.props.info), (n) => n.type === "p").map((p) => collectText(p).replace(/\s+/g, " ").trim());
+  };
+  const getInfoButtons = (tree: RenderedNode): RenderedNode[] => {
+    const [head] = findNodes(tree, (n) => n.props.className === "detail-head");
+    return findNodes(head, (n) => n.type === "button" && n.props["aria-haspopup"] === "dialog");
+  };
+  const getFlagBadges = (tree: RenderedNode): RenderedNode[] => findNodes(tree, (n) => n.type === "ReviewFlagFactO").flatMap((fact) => findNodes(fact, (n) => n.type === "Badge"));
+
+  test("a flagged row: one paragraph per badge in badge order, each sentence as it was, under the shared drawer name", () => {
+    const tree = renderDrawer(rowOf({ review_flag: true, review_flag_reasons: ["scope-excess", "overconfidence"] }));
+    const badges = getFlagBadges(tree);
+
+    assert.deepEqual(badges.map((badge) => collectText(badge).trim()), ["Overconfident", "Outside declared scope"]);
+    assert.deepEqual(badges.map((badge) => badge.props.title), [undefined, undefined], "no hover-only definition on a badge");
+    assert.deepEqual(getTerms(tree), [
+      "Overconfident — Said sure, but the check failed",
+      "Outside declared scope — An edited path fell outside the file list the delegation declared",
+    ]);
+    assert.deepEqual(getInfoButtons(tree).map((button) => button.props["aria-label"]), ["How this is counted"]);
+  });
+
+  test("every recorded reason reads its own label and note", () => {
+    const codes = Object.keys(reasonMeta);
+    assert.ok(codes.length > 0, "the shared vocabulary loads");
+    for (const code of codes) {
+      const tree = renderDrawer(rowOf({ review_flag: true, review_flag_reasons: [code] }));
+      assert.deepEqual(getTerms(tree), [`${reasonMeta[code].label} — ${reasonMeta[code].title}`.replace(/\s+/g, " ")], code);
+    }
+  });
+
+  test("a flag with no recorded reason, and reasons this build does not know, keep their notes", () => {
+    const rows = [
+      { name: "no reason recorded", reasons: [], terms: ["Unclassified — Flagged before reasons were recorded — open the row"] },
+      {
+        name: "two unknown reasons",
+        reasons: ["ghost-a", "ghost-b"],
+        terms: ["Unknown reason — Reason not recognized by this build: ghost-a", "Unknown reason — Reason not recognized by this build: ghost-b"],
+      },
+    ];
+    for (const row of rows) {
+      const tree = renderDrawer(rowOf({ review_flag: true, review_flag_reasons: row.reasons }));
+      assert.deepEqual(getTerms(tree), row.terms, row.name);
+      assert.deepEqual(getFlagBadges(tree).map((badge) => badge.props.title), row.terms.map(() => undefined), `${row.name}: no hover on a badge`);
+    }
+  });
+
+  test("a row that is not flagged shows no badge, so its drawer draws no info button", () => {
+    for (const extra of [{ review_flag: false }, {}]) {
+      const tree = renderDrawer(rowOf(extra));
+      assert.deepEqual(getFlagBadges(tree), []);
+      assert.deepEqual(getInfoButtons(tree), []);
+    }
   });
 });

@@ -47,7 +47,7 @@ for _anchor in (_HOOKS_DIR, _AUTOAGENT_DIR, _STUB_DIR, Path(__file__).resolve().
         sys.path.insert(0, str(_anchor))
 
 import _pg_stub_backend as stub  # noqa: E402 — anchors pinned by the loop above
-from _pg_seal import create_live_trial, create_trial_ledger_table, seal_pg_reach
+from _pg_seal import create_live_trial, create_trial_ledger_table, get_seam_owner, seal_pg_reach
 
 try:
     import daemon_cycle as dc
@@ -152,7 +152,9 @@ _HOLDER = "glass-atrium-dev-python"  # holds an open live trial on its pending r
 _FREE = "glass-atrium-dev-shell"  # holds none
 _TRIAL_PROPOSAL_ID = 7
 # the gate's read, kept before any test's seal replaces it with a refusal
-_READ_HELD_TRIALS = getattr(dc, "_pg_read_held_trials", None) if dc is not None else None
+_READ_HELD_TRIALS = (
+    getattr(dc.trial_ledger, "_pg_read_held_trials", None) if dc is not None else None
+)
 
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
@@ -194,8 +196,8 @@ class TestOneRunningTrialGate(unittest.TestCase):
             ("HAS_PG_LOOP_WRITE", True, False),
             ("_pg_connect", lambda: stub.create_connection(self.db), False),
             ("_pg_read_held_trials", self._read_held_trials, _READ_HELD_TRIALS is None),
-            ("TRIAL_LEDGER", stub.get_trial_ledger(), not hasattr(dc, "TRIAL_LEDGER")),
-            ("_PG_PROPOSAL_STATUS_SQL", fragment, dc._PG_LOOP_IMPORT_EXC is not None),
+            ("TRIAL_LEDGER", stub.get_trial_ledger(), not hasattr(dc.pg_access, "TRIAL_LEDGER")),
+            ("_PG_PROPOSAL_STATUS_SQL", fragment, dc.pg_access._PG_LOOP_IMPORT_EXC is not None),
             ("_drop_gated_patterns", lambda _agent, patterns, _gate: patterns, False),
             ("consecutive_timeout_count", lambda *_args: 0, False),
             ("INTER_CALL_SPACING_SEC", 0, False),
@@ -204,7 +206,7 @@ class TestOneRunningTrialGate(unittest.TestCase):
             # safety-routed → pending → the supersede runs over the agent's file
             ("classify_safety_tier", lambda *a, **k: "safety", False),
         ):
-            patcher = mock.patch.object(dc, name, value, create=is_created)
+            patcher = mock.patch.object(get_seam_owner(name), name, value, create=is_created)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -215,7 +217,7 @@ class TestOneRunningTrialGate(unittest.TestCase):
         self.reads.append(None)
         return _READ_HELD_TRIALS()
 
-    def _generate(self, agent: str, *_args: object, **_kwargs: object) -> "dc.PatchProposal":
+    def _generate(self, agent: str, *_args: object, **_kwargs: object) -> dc.PatchProposal:
         self.generated.append(agent)
         return dc.PatchProposal(
             target_file=self._target(agent),
@@ -247,7 +249,7 @@ class TestOneRunningTrialGate(unittest.TestCase):
         return err.getvalue()
 
     @staticmethod
-    def _pattern(agent: str) -> "dc.Pattern":
+    def _pattern(agent: str) -> dc.Pattern:
         return dc.Pattern(
             date="2026-10-10",
             label="another passing pattern",
@@ -275,7 +277,7 @@ class TestOneRunningTrialGate(unittest.TestCase):
         def _fault() -> None:
             raise sqlite3.OperationalError("no such table: core.autoagent_trial_ledger")
 
-        with mock.patch.object(dc, "_pg_read_held_trials", _fault):
+        with mock.patch.object(dc.trial_ledger, "_pg_read_held_trials", _fault):
             err = self._loop(_HOLDER, _FREE)
         self.assertEqual(self.generated, [])
         self.assertIn(

@@ -40,6 +40,15 @@ run_guard() {
   [[ "${output}" == *'GIT-ADV-001'* ]] || { echo "no advisory in: ${output}" >&2; return 1; }
 }
 
+@test "git commit behind a global option with an argument of its own raises the live-child advisory" {
+  : >"${MARKER_DIR}/child-001"
+  local cmd
+  for cmd in 'git -C sub commit -m wip' 'git -c user.name="a b" commit -m wip'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 && "${output}" == *'GIT-ADV-001'* ]] || { echo "${cmd} → ${status}: ${output}" >&2; return 1; }
+  done
+}
+
 @test "no live-child marker → silent" {
   run_guard 'git commit -m "wip"'
   [[ "${status}" -eq 0 ]] || return 1
@@ -62,6 +71,19 @@ run_guard() {
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" != *'GIT-ADV-001'* ]] || { echo "stale marker raised: ${output}" >&2; return 1; }
   [[ ! -e "${stale}" ]] || { echo "stale marker not swept" >&2; return 1; }
+}
+
+@test "the sweep of stale markers also removes every open-stop file past the TTL and keeps a fresh one" {
+  local marks="${GA_DATA}/data/open-stops"
+  mkdir -p "${marks}"
+  : >"${marks}/mate-stale"
+  : >"${marks}/mate-stale.sent"
+  : >"${marks}/mate-stale.commands"
+  : >"${marks}/mate-fresh"
+  touch -t "$(date -v-7H +%Y%m%d%H%M 2>/dev/null || date -d '7 hours ago' +%Y%m%d%H%M)" "${marks}"/mate-stale*
+  run_guard 'git commit -m "wip"'
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "$(ls "${marks}")" == "mate-fresh" ]] || { echo "after the sweep: $(ls "${marks}")" >&2; return 1; }
 }
 
 @test "git commit on line 1 of a command larger than the pipe buffer still raises the live-child advisory" {

@@ -31,6 +31,10 @@ IFS=$'\n\t'
 # Fail-open ERR trap (stderr only) — never break the session on internal error.
 trap 'printf "[style-ref-verify] internal error at line %d: %s\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
   # shellcheck source=lib/pipe-drain.sh
   source "${BASH_SOURCE%/*}/lib/pipe-drain.sh"
@@ -181,7 +185,7 @@ PY
 STYLE_REF_MATCH_LIB="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/lib/style_ref_match.py"
 
 PIPELINE_OUT=""
-PIPELINE_OUT="$(printf '%s' "${INPUT}" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" python3 -c "${PIPELINE_PY}" 2>/dev/null)" || PIPELINE_OUT=""
+PIPELINE_OUT="$(printf '%s' "${INPUT}" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" python3 -I -S -c "${PIPELINE_PY}" 2>/dev/null)" || PIPELINE_OUT=""
 
 extract_field() {
   printf '%s\n' "${PIPELINE_OUT}" | sed -n "s/^@@${1}@@//p" | drain_after head -1

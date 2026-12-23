@@ -9,6 +9,7 @@
 #   * dirty tree (staged only)   -> exit 7
 #   * --tag != v<version>        -> exit 7
 #   * the existing generate-manifest --check gate is preserved (runs first)
+#   * install.sh is staged beside the manifest and bundle, and named in the upload
 # Hermetic: per-test standalone git repo under a pwd -P temp root, with COPIES of the
 # real scripts at <sandbox>/scripts/ so their BASH_SOURCE-derived GA_ROOT resolves to
 # the sandbox, never the live ~/.glass-atrium tree. A gh stub satisfies the publish
@@ -40,7 +41,7 @@ setup() {
 
   # pwd -P resolves /var -> /private/var so GA_ROOT (pwd -P inside the script)
   # matches the paths the test computes.
-  WORK="$(cd -- "$(mktemp -d -t pubrel-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t pubrel-bats.XXXXXX)"
   SCRIPT="${WORK}/scripts/publish-release.sh"
   MANIFEST="${WORK}/manifest.json"
   OUT="${WORK}/relout"
@@ -58,6 +59,8 @@ setup() {
   # WITHOUT perturbing the --check gate.
   printf '# agent alpha\n' >"${WORK}/agents/alpha.md"
   printf 'release notes scratch\n' >"${WORK}/notes.txt"
+  # The repo-root bootstrap every release carries as an asset (outside SCOPE_PATHS too).
+  printf '#!/usr/bin/env bash\necho sandbox installer\n' >"${WORK}/install.sh"
 
   # Seed the minimal manifest the generator refuses to regenerate without
   # (files/hashes start empty, then get stamped).
@@ -106,6 +109,36 @@ teardown() {
   [[ -f "${OUT}/glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz" ]] || return 1
 }
 
+@test "publish: install.sh is staged byte-identical and named in the upload command" {
+  run "${SCRIPT}" publish --out "${OUT}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  cmp -s "${WORK}/install.sh" "${OUT}/install.sh" || return 1
+  # The out dir holds exactly the three release assets.
+  local staged
+  staged="$(cd -- "${OUT}" && ls | LC_ALL=C sort | paste -sd' ' -)"
+  [[ "${staged}" == "glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz install.sh manifest.json" ]] \
+    || { echo "staged: ${staged}"; return 1; }
+  [[ "${output}" == *"gh release create v${MANIFEST_VERSION} "*" ${OUT}/manifest.json ${OUT}/glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz ${OUT}/install.sh" ]] \
+    || { echo "${output}"; return 1; }
+}
+
+@test "publish --replace-assets: the dry run names install.sh with the other two assets" {
+  run "${SCRIPT}" publish --replace-assets --out "${OUT}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"--clobber ${OUT}/manifest.json ${OUT}/glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz ${OUT}/install.sh" ]] \
+    || { echo "${output}"; return 1; }
+}
+
+@test "build: a tree without install.sh is refused (exit 3) before any asset is staged" {
+  git -C "${WORK}" rm -q install.sh
+  git -C "${WORK}" commit -qm 'drop the installer'
+
+  run "${SCRIPT}" build --out "${OUT}"
+  [[ "${status}" -eq 3 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"installer not found"* ]] || return 1
+  [[ ! -e "${OUT}" ]] || return 1
+}
+
 @test "publish: dirty working tree (unstaged) -> consistency gate exit 7" {
   # Modify an out-of-scope tracked file so generate-manifest --check still passes
   # but the git work tree is dirty.
@@ -141,7 +174,16 @@ teardown() {
 
   run "${SCRIPT}" publish --out "${OUT}"
   [[ "${status}" -eq 4 ]] || return 1
-  [[ "${output}" == *"manifest --check FAILED"* ]] || return 1
+  [[ "${output}" == *"manifest --check FAILED — regenerate with scripts/generate-manifest.sh"* ]] || return 1
+}
+
+@test "publish: a manifest check that cannot answer is refused (exit 4) without the regenerate advice" {
+  printf '#!/usr/bin/env bash\nexit 6\n' >"${WORK}/scripts/generate-manifest.sh"
+
+  run "${SCRIPT}" publish --out "${OUT}"
+  [[ "${status}" -eq 4 ]] || return 1
+  [[ "${output}" == *"manifest --check could not answer (exit 6)"* ]] || return 1
+  [[ "${output}" != *"regenerate with"* ]] || return 1
 }
 
 @test "publish: a manifest without the retired key fails verify_manifest (exit 4)" {
@@ -156,6 +198,7 @@ teardown() {
   run "${SCRIPT}" publish --out "${OUT}"
   [[ "${status}" -eq 4 ]] || return 1
   [[ "${output}" == *"RETIRED key ABSENT"* ]] || return 1
-  [[ "${output}" == *"manifest --check FAILED"* ]] || return 1
+  [[ "${output}" == *"manifest --check FAILED — the retired record is damaged"*"--carry-forward FILE"* ]] || return 1
+  [[ "${output}" != *"regenerate with"* ]] || return 1
   [[ ! -e "${OUT}/glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz" ]] || return 1
 }

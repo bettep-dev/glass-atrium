@@ -19,6 +19,10 @@ IFS=$'\n\t'
 # fail-open ERR trap — a lint that errors MUST NOT block a legitimate workflow.
 trap 'printf "[lint-workflow-template-literal] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # stdin non-interactive → drain once, else fail-open.
 input=""
 if [[ ! -t 0 ]]; then
@@ -199,7 +203,15 @@ except Exception:
 PY
 )"
 
-helper_out="$(printf '%s' "${script_src}" | python3 -c "${scanner_py}" 2>/dev/null)" || helper_out="PASS"
+# The scanner did not run to its end (a crash, an interpreter that cannot start) → fail-open as designed,
+# with one stderr line, so a lint that was skipped does not read as one that passed.
+helper_rc=0
+# `trap - ERR` inside the $( ): on bash 3.2 the inherited fail-open trap would exit the subshell 0 and mask the status.
+helper_out="$(trap - ERR && printf '%s' "${script_src}" | python3 -I -S -c "${scanner_py}" 2>/dev/null)" || helper_rc=$?
+if [[ "${helper_rc}" -ne 0 ]]; then
+  printf '[lint-workflow-template-literal] UNCHECKED: the scanner ended with status %d, so the script was not linted — fail-open (exit 0)\n' "${helper_rc}" >&2
+  exit 0
+fi
 
 # Verdict = FIRST line only. Pure parameter expansion — cannot trip the ERR trap.
 verdict="${helper_out%%$'\n'*}"

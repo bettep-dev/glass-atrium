@@ -5,8 +5,8 @@
 # MUST be called once with the entry point's resolved root before any other fn — GA_ROOT is passed in,
 # NEVER self-derived from this file's BASH_SOURCE (which would resolve to <root>/lib/, one dir too deep).
 
-# thin-loader: source the seven functional-domain siblings
-# ga-core.sh is a THIN LOADER — it sources the seven domain siblings then defines the flow functions
+# thin-loader: source the functional-domain siblings
+# ga-core.sh is a THIN LOADER — it sources the domain siblings then defines the flow functions
 # below; `source lib/ga-core.sh` transitively loads every domain (zero consumer edits). Self-locates its
 # lib/ dir from BASH_SOURCE (source-path agnostic), but GA_ROOT still arrives ONLY via ga_init_env's $1,
 # never self-derived here. Env-first order (D2): the only source-time stmt is ga-env.sh's path-guard load,
@@ -33,6 +33,11 @@ source "${__ga_core_libdir}/ga-config-hooks.sh" || {
 # shellcheck source=lib/ga-launchd.sh
 source "${__ga_core_libdir}/ga-launchd.sh" || {
   printf "%s\n" "FATAL: cannot source ga-launchd.sh" >&2
+  return 1
+}
+# shellcheck source=lib/ga-systemd.sh
+source "${__ga_core_libdir}/ga-systemd.sh" || {
+  printf "%s\n" "FATAL: cannot source ga-systemd.sh" >&2
   return 1
 }
 # shellcheck source=lib/ga-db.sh
@@ -90,11 +95,41 @@ remove_node_modules() {
   return 0
 }
 
+# remove_python_venv — uninstall teardown: delete the pinned python environment the python-libs step
+# built (ga_python_venv_dir: <runtime root>/venv). It is regenerable — the install step rebuilds it
+# from the pins — so it is deleted, not moved to the Trash, like node_modules above. Packages a
+# fallback install put in the user site are not GA's to remove and stay. IDEMPOTENT (no environment
+# = quiet skip). Best-effort, never fatal: a refused or failed delete warns and the teardown goes on.
+remove_python_venv() {
+  local venv
+  venv="$(ga_python_venv_dir)"
+  if [[ ! -e "${venv}" && ! -L "${venv}" ]]; then
+    log "uninstall: no python environment to remove (${venv})"
+    return 0
+  fi
+  if "${DRY_RUN}"; then
+    log "dry-run: would delete the python environment (${venv})"
+    return 0
+  fi
+  # A guard refusal counts as a failed removal (else false), so it takes the same warn branch.
+  # shellcheck disable=SC2310  # guard verdict branched on — a refusal is a skip, never an abort
+  if ga_guard_path "${venv:-}"; then
+    rm -rf -- "${venv:?}"
+  else
+    false
+  fi || {
+    log "uninstall: warn: could not fully remove the python environment (${venv}) — remove it by hand"
+    return 0
+  }
+  log "uninstall: removed the python environment (${venv}); the install step rebuilds it from the pins"
+  return 0
+}
+
 # remove_rc_lines — uninstall teardown: strip the PATH-export lines install persisted into the user's
 # login-shell rc (inverse of preflight_persist_rc_line). Install tags EVERY line with a trailing
 # ` # glass-atrium` marker; this removes ONLY lines bearing that EXACT marker — never a bare `export PATH`
-# (which would clobber the user's own). Both ~/.zshrc AND ~/.bash_profile are swept ($SHELL may differ from
-# install time). SAFETY: a timestamped .ga-backup is taken BEFORE any edit; marker lines are removed via
+# (which would clobber the user's own). Every file preflight_shell_rc can pick is swept — ~/.zshrc and
+# ~/.bash_profile (macOS), ~/.bashrc and ~/.profile (Linux) — since $SHELL may differ from install time. SAFETY: a timestamped .ga-backup is taken BEFORE any edit; marker lines are removed via
 # grep -v → temp file + atomic mv (never a partial rc). IDEMPOTENT (absent/no-marker = skip), GRACEFUL
 # (returns 0 — an rc edit failure NEVER aborts uninstall). LEGACY CAVEAT: pre-marker installs wrote UNMARKED
 # rc lines this deliberately won't catch — the accepted safe forward path (leave a stale-but-harmless PATH
@@ -105,7 +140,7 @@ remove_rc_lines() {
     return 0
   fi
   local marker=" # glass-atrium" rc backup tmp removed before after
-  for rc in "${HOME}/.zshrc" "${HOME}/.bash_profile"; do
+  for rc in "${HOME}/.zshrc" "${HOME}/.bash_profile" "${HOME}/.bashrc" "${HOME}/.profile"; do
     # IDEMPOTENT: absent rc, or one with no GA-marked line, is a clean skip. grep -F
     # (fixed-string) on the exact marker — no regex, no bare-export match.
     [[ -f "${rc}" ]] || continue
@@ -611,7 +646,7 @@ run_bootstrap() {
   # is a loud-fail with a named exit code (no silent absorption).
   log "== bootstrap [2/3]: monitor build (npm run build, cwd=${GA_ROOT}/monitor) =="
   command -v npm >/dev/null 2>&1 \
-    || die "npm not found — monitor build needs Node.js (install Node 24, then re-run bootstrap)"
+    || die "npm not found — monitor build needs Node.js (install Node 24 or newer, then re-run bootstrap)"
   # npm-ci self-heal before the monitor build — `npm ci` (idempotent + atomic from package-lock.json)
   # when the tsc binary is absent, inside the SAME subshell as the build. Snippet is
   # DUPLICATED verbatim from the TUI build_monitor (glass-atrium); a shared helper is not
@@ -639,7 +674,7 @@ run_bootstrap() {
 # uninstall orchestration
 # Parallel to run_install: the default removal path (--verify-clean / --orphan-scan are mutually-exclusive
 # standalone modes the launcher dispatches before here). Order: launchd teardown → DB drop → node_modules
-# removal → manifest-link removal → orphan sweep → empty-dir cleanup → hook un-wire → shell-rc PATH-line
+# removal → python environment removal → manifest-link removal → orphan sweep → empty-dir cleanup → hook un-wire → shell-rc PATH-line
 # removal → (opt-in config purge). launchd teardown runs FIRST so the daemons stop (connections drain)
 # before the DB is dropped and their symlinked files vanish.
 run_uninstall() {
@@ -654,6 +689,9 @@ run_uninstall() {
   # procs. MUST run BEFORE the DB drop so the daemons release their DB connections
   # first. The postgres server + its socket are left untouched (never GA's to stop).
   stop_detached_daemons
+  # STEP1b2 — the headless daemon token is a credential only the daemons stopped above used, so it
+  # is removed with them instead of outliving the install. Never fails the uninstall.
+  remove_headless_token
   # STEP1c — remote access: delete the device rows BEFORE the pre-drop backup copies them, remove the
   # key dir, turn access off, tell the owner to drop each device's CA trust. Never fails the uninstall.
   ga_remote_uninstall
@@ -664,6 +702,8 @@ run_uninstall() {
   drop_databases
   # STEP3 — reclaim disk: remove the regenerable monitor/node_modules.
   remove_node_modules
+  # STEP3b — remove the pinned python environment (regenerable; no daemon is left to run from it).
+  remove_python_venv
   remove_manifest_links
   sweep_orphans
 
@@ -699,7 +739,37 @@ run_uninstall() {
   log "== uninstall: done (real files + user files + never-touch untouched) =="
 }
 
-# T26: non-symlink update-state teardown (uninstall)
+# remove_headless_token — uninstall teardown: delete the 0600 secrets file holding the headless launchd
+# OAuth token (CLAUDE_CODE_OAUTH_TOKEN, written by Token Setup). Only the launchd daemons read it, and
+# uninstall has just stopped them, so a kept copy would be a live credential with no user. Deleted, not
+# moved to the Trash: a credential in the Trash is still a credential on disk. Removing the file does
+# not revoke the token itself; the log line says so. Graceful — an absent file is a quiet no-op and a
+# failed delete warns without failing the uninstall.
+remove_headless_token() {
+  local secrets_file
+  secrets_file="$(claude_auth_secrets_file)"
+  if [[ ! -e "${secrets_file}" && ! -L "${secrets_file}" ]]; then
+    log "uninstall: no headless auth token file to remove (${secrets_file})"
+    return 0
+  fi
+  if "${DRY_RUN}"; then
+    log "dry-run: would delete the headless auth token file (${secrets_file})"
+    return 0
+  fi
+  # A guard refusal counts as a failed removal (else false), so it takes the same warn branch.
+  # shellcheck disable=SC2310  # guard verdict branched on — a refusal is a skip, never an abort
+  if ga_guard_path "${secrets_file}"; then
+    rm -f -- "${secrets_file:?}"
+  else
+    false
+  fi || {
+    log "uninstall: warn: could not delete the headless auth token file (${secrets_file}) — remove it by hand"
+    return 0
+  }
+  log "uninstall: deleted the headless auth token file (${secrets_file}); deleting the file does not revoke the token itself"
+}
+
+# Non-symlink update-state teardown (uninstall)
 # remove_manifest_links/sweep_orphans only unlink SYMLINKS; the update system's runtime/recovery state
 # lives in PLAIN files they never reach, so this explicit step tears them down:
 #   * base@install baseline (the next update's diff base): RECOVERY state — KEPT by default (mirrors

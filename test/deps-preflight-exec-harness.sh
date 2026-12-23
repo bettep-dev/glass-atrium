@@ -47,6 +47,9 @@ SCRATCH_DIR="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
 # Covers the socket-scoped lsof + the stale-socket rm — NOT the port-scoped `lsof -ti tcp:5432` fallback
 GA_PG_SOCK_DIR="$(mktemp -d "${SCRATCH_DIR}/ga-pgsafe-sock.XXXXXX")"
 export GA_PG_SOCKET="${GA_PG_SOCK_DIR}"
+# Package-manager backend pinned to Homebrew: every scenario here scripts the brew-shaped flow, and a
+# Debian/Ubuntu runner (apt-get on PATH) would otherwise select the apt backend.
+export GA_PKG_MANAGER=brew
 
 # --- source the launcher as a library (main skipped by the source-guard) --------------
 # shellcheck source=/dev/null
@@ -147,6 +150,7 @@ ga_cmd_pg_create_role() { printf 'rec_pg_create_role\n'; }
 ga_cmd_claude_cli_install() { printf 'rec_claude_cli\n'; }
 ga_cmd_fakechat_install() { printf 'rec_fakechat_install\n'; }
 ga_cmd_marketplace_add() { printf 'rec_marketplace_add\n'; }
+ga_cmd_python_env() { printf 'rec_python_env\n'; }
 ga_cmd_python_libs_user() { printf 'rec_python_user\n'; }
 ga_cmd_python_libs_break_system() { printf 'rec_python_break\n'; }
 
@@ -188,6 +192,10 @@ rec_fakechat_install() {
 }
 rec_marketplace_add() {
   _rec 'marketplace_add'
+  return 0
+}
+rec_python_env() {
+  _rec 'python_env'
   return 0
 }
 rec_python_user() {
@@ -531,7 +539,7 @@ echo "==========================================================================
 set +e
 trap - ERR
 apply_scenario S2 # fresh bare-Mac all-absent (postgresql@18 in the missing-set)
-SC_PG_INIT="no"   # data dir uninitialized ("@18 install 중단") => initdb must fire
+SC_PG_INIT="no"   # data dir uninitialized ("@18 install aborted") => initdb must fire
 SC_PG_UTC="down"  # no live server yet => guard is a no-op
 run_scenario_path _run_dependency_preflight_boxed
 rc=$?
@@ -589,10 +597,11 @@ assert_absent "D4 no restart attempted (no brew keg)" "pg_restart" "${rec_d4}"
 
 echo ""
 echo "============================================================================"
-echo "(E) PEP-668 fallback — pip --user FAIL AUTO-retries --break-system-packages"
+echo "(E) python libs — environment build FIRST; its failure falls back to pip --user,"
+echo "    whose PEP-668 failure AUTO-retries --break-system-packages"
 echo "============================================================================"
-# Drive the REAL python-libs installers with a pip --user that FAILS (the PEP-668
-# externally-managed marker) and assert the --break-system-packages retry fires
+# Drive the REAL python-libs installers with an environment build that FAILS and a pip
+# --user that FAILS (the PEP-668 externally-managed marker) and assert each fallback fires
 # AUTOMATICALLY — no typed consent, no alt-screen bracket — and is non-fatal on a
 # retry-failure. Re-extract the REAL scroll entry (the scenario stub above replaced it;
 # bash defs do NOT stack). _preflight_python_libs_boxed is already the REAL sourced fn.
@@ -618,6 +627,10 @@ _e_run() {
   _rec_reset
   STEP_INDEX=""
   STEP_TOTAL=""
+  rec_python_env() {
+    _rec 'python_env'
+    return "${E_ENV_RC:-1}"
+  } # the environment build (fails unless E_ENV_RC=0)
   rec_python_user() {
     _rec 'python_user'
     return 1
@@ -638,7 +651,15 @@ for variant in preflight_install_python_libs _preflight_python_libs_boxed; do
   rec_e="$(_rec_dump)"
   echo "    observed(${variant}): $(printf '%s' "${rec_e}" | tr '\n' ' ')"
   assert_eq "${variant}: returns 0 when the --break retry succeeds" "0" "${rc}"
-  assert_contains "${variant}: pip --user attempted FIRST" "python_user" "${rec_e}"
+  assert_contains "${variant}: the environment build attempted" "python_env" "${rec_e}"
+  assert_contains "${variant}: pip --user attempted after the failed build" "python_user" "${rec_e}"
+  e_ln="$(printf '%s' "${rec_e}" | grep -nE '^python_env$' | head -1 | cut -d: -f1)"
+  f_ln="$(printf '%s' "${rec_e}" | grep -nE '^python_user$' | head -1 | cut -d: -f1)"
+  if [[ -n "${e_ln}" && -n "${f_ln}" && "${e_ln}" -lt "${f_ln}" ]]; then
+    pass "${variant}: the environment build runs BEFORE the pip --user fallback (e=${e_ln} u=${f_ln})"
+  else
+    fail "${variant}: build/fallback ordering (e=${e_ln} u=${f_ln})"
+  fi
   assert_contains "${variant}: --break-system-packages retry AUTO-fires" "python_break" "${rec_e}"
   assert_absent "${variant}: NO typed break consent" "FORBIDDEN_confirm_typed" "${rec_e}"
   assert_absent "${variant}: NO alt-screen bracket" "FORBIDDEN_bracket" "${rec_e}"
@@ -651,9 +672,23 @@ for variant in preflight_install_python_libs _preflight_python_libs_boxed; do
   fi
 done
 
-# the scroll variant LOGS the override VISIBLY (preflight_line names --break-system-packages).
+# a build that SUCCEEDS is the whole step: neither pip --user line runs.
+for variant in preflight_install_python_libs _preflight_python_libs_boxed; do
+  E_ENV_RC=0 _e_run "${variant}"
+  rc=$?
+  rec_e="$(_rec_dump)"
+  echo "    observed(${variant}, build ok): $(printf '%s' "${rec_e}" | tr '\n' ' ')"
+  assert_eq "${variant}: returns 0 when the environment builds" "0" "${rc}"
+  assert_contains "${variant}: the environment build ran" "python_env" "${rec_e}"
+  assert_absent "${variant}: no pip --user after a successful build" "python_user" "${rec_e}"
+  assert_absent "${variant}: no --break-system-packages after a successful build" "python_break" "${rec_e}"
+done
+
+# the scroll variant LOGS the fallback and the override VISIBLY.
 _e_run preflight_install_python_libs
 rec_e="$(_rec_dump)"
+assert_contains "scroll: the fallback to the user site is LOGGED visibly" \
+  "falling back to pip --user" "${rec_e}"
 assert_contains "scroll: override is LOGGED visibly (--break-system-packages named)" \
   "auto-retrying with --break-system-packages" "${rec_e}"
 
@@ -664,6 +699,10 @@ trap - ERR
 _rec_reset
 STEP_INDEX=""
 STEP_TOTAL=""
+rec_python_env() {
+  _rec 'python_env'
+  return 1
+}
 rec_python_user() {
   _rec 'python_user'
   return 1

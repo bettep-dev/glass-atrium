@@ -16,13 +16,14 @@
 # daemon imports this on an install's python3 3.9 → no 3.10+ construct at import
 from __future__ import annotations
 
+import json
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Iterable
-from datetime import datetime, timedelta
+from collections.abc import Callable, Iterable
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import Any, NamedTuple, cast
 
 try:
     import psycopg
@@ -162,7 +163,7 @@ def _validate_status_transition(old_status: str | None, new_status: str) -> None
 # Shared utility: error classification + hook_failures emission
 # ---------------------------------------------------------------------------
 
-def _classify_error(exc):
+def _classify_error(exc: Exception | None) -> str:
     """Map an exception to a hook_failures.error_kind string."""
     if isinstance(exc, pg_errors.IntegrityError):
         return "constraint_violation"
@@ -178,7 +179,18 @@ def _classify_error(exc):
     return "unknown"
 
 
-def _record_hook_failure(target_table, error_kind, payload_ref, retry_attempted):
+def _fetch_first_column(cur: psycopg.Cursor[Any]) -> Any:
+    """First column of the row the last statement returned. The statements read this way (an
+    EXISTS, an aggregate) always return one row; none at all is raised, not read as a value."""
+    row = cur.fetchone()
+    if row is None:
+        raise LookupError("the statement returned no row")
+    return row[0]
+
+
+def _record_hook_failure(
+    target_table: str, error_kind: str, payload_ref: str, retry_attempted: bool
+) -> None:
     """Best-effort secondary INSERT into core.hook_failures. ANY exception swallowed."""
     try:
         with psycopg.connect("dbname=glass_atrium", connect_timeout=CONNECT_TIMEOUT_SEC) as conn:
@@ -201,24 +213,24 @@ def _record_hook_failure(target_table, error_kind, payload_ref, retry_attempted)
         pass
 
 
-def _emit_stderr_failure(op_name, target_table, error_kind, error_class,
-                         payload_ref, retry_attempted, elapsed_ms, message):
+def _emit_stderr_failure(
+    op_name: str, target_table: str, error_kind: str, error_class: str,
+    payload_ref: str, retry_attempted: bool, elapsed_ms: int, message: str,
+) -> None:
     """Single-line structured-JSON failure log + human-readable elapsed line."""
-    sys.stderr.write(
-        '{"hook":"learning-aggregator","op":"%s","target_table":"%s",'
-        '"error_kind":"%s","error_class":"%s","payload_ref":"%s",'
-        '"retry_attempted":%s,"elapsed_ms":%d,"message":"%s"}\n'
-        % (
-            op_name,
-            target_table,
-            error_kind,
-            error_class,
-            payload_ref,
-            "true" if retry_attempted else "false",
-            elapsed_ms,
-            message,
-        )
-    )
+    # payload_ref and message carry stored text → JSON escaping keeps them on this one line
+    report = {
+        "hook": "learning-aggregator",
+        "op": op_name,
+        "target_table": target_table,
+        "error_kind": error_kind,
+        "error_class": error_class,
+        "payload_ref": payload_ref,
+        "retry_attempted": retry_attempted,
+        "elapsed_ms": elapsed_ms,
+        "message": message,
+    }
+    sys.stderr.write(json.dumps(report, separators=(",", ":")) + "\n")
     sys.stderr.write(
         "[learning-aggregator] elapsed_ms=%d op=%s pg_insert=fail error_kind=%s\n"
         % (elapsed_ms, op_name, error_kind)
@@ -229,12 +241,14 @@ def _emit_stderr_failure(op_name, target_table, error_kind, error_class,
 # Generic UPSERT runner with 1 retry after RETRY_BACKOFF_SEC
 # ---------------------------------------------------------------------------
 
-def _run_with_retry(op_name, target_table, payload_ref, fn):
+def _run_with_retry(
+    op_name: str, target_table: str, payload_ref: str, fn: Callable[[], None]
+) -> int:
     """Execute fn() with 1 retry on failure. Always returns elapsed_ms, never
     raises (except ValueError); final failure emits structured stderr +
     best-effort hook_failures INSERT."""
     start_ns = time.monotonic_ns()
-    last_exc = None
+    last_exc: Exception | None = None
     retry_attempted = False
     for attempt in (1, 2):
         try:
@@ -258,7 +272,7 @@ def _run_with_retry(op_name, target_table, payload_ref, fn):
 
     error_kind = _classify_error(last_exc)
     error_class = type(last_exc).__name__
-    error_msg = str(last_exc)[:200].replace('"', "'").replace("\n", " ")
+    error_msg = str(last_exc)[:200]
     elapsed_ms = (time.monotonic_ns() - start_ns) // 1_000_000
 
     _emit_stderr_failure(
@@ -326,7 +340,7 @@ WHERE pattern_signature = %(pattern_signature)s
 
 def upsert_learning_pattern(
     pattern_signature: str,
-    discovered_date,
+    discovered_date: date | str,
     frequency: int,
     agent: str | None,
     status: str,
@@ -381,7 +395,7 @@ def upsert_learning_pattern(
         "approval_tier": mapped_tier,
     }
 
-    def _do():
+    def _do() -> None:
         # autocommit=False so SELECT-validate-UPSERT runs in one transaction,
         # closing the race between reading old_status and the UPSERT.
         with psycopg.connect(
@@ -396,7 +410,7 @@ def upsert_learning_pattern(
                 cur.execute(_LEARNING_LOG_UPSERT_SQL, row)
                 if metric_key is not None:
                     cur.execute(_COLUMN_SQL.METRIC_KEY)
-                    if cur.fetchone()[0]:
+                    if _fetch_first_column(cur):
                         cur.execute(
                             _LEARNING_LOG_METRIC_KEY_SQL,
                             {"metric_key": metric_key, "pattern_signature": pattern_signature},
@@ -453,7 +467,7 @@ def reject_learning_pattern(pattern_id: int, reason: str) -> int | None:
 
     updated: list[int] = []
 
-    def _do():
+    def _do() -> None:
         with psycopg.connect(
             "dbname=glass_atrium", connect_timeout=CONNECT_TIMEOUT_SEC, autocommit=False
         ) as conn:
@@ -536,7 +550,7 @@ def discharge_learning_pattern(pattern_id: int, reason: str) -> DischargeResult:
     updated: list[int] = []
     committed: list[bool] = []
 
-    def _do():
+    def _do() -> None:
         # A retry re-runs the whole round-trip — a stale first-attempt id must
         # not survive into the answer.
         updated.clear()
@@ -640,7 +654,7 @@ def put_learning_pattern_status(
     updated: list[int] = []
     committed: list[bool] = []
 
-    def _do():
+    def _do() -> None:
         # A retry re-runs the whole round-trip — a stale first-attempt id must not survive.
         updated.clear()
         committed.clear()
@@ -692,7 +706,7 @@ ON CONFLICT (name) DO UPDATE SET
 
 def update_aggregator_state(
     name: str,
-    last_processed_ts,
+    last_processed_ts: datetime,
     lag_seconds: int | None = None,
 ) -> int:
     """UPSERT single-row state for the named aggregator.
@@ -713,7 +727,7 @@ def update_aggregator_state(
         "lag_seconds": lag_seconds,
     }
 
-    def _do():
+    def _do() -> None:
         with psycopg.connect(
             "dbname=glass_atrium", connect_timeout=CONNECT_TIMEOUT_SEC, autocommit=False
         ) as conn:
@@ -788,7 +802,7 @@ def insert_audit_queue_rows(rows: list[dict]) -> int:
             "excluded_at": row.get("excluded_at"),  # None → SQL COALESCE to now()
         })
 
-    def _do():
+    def _do() -> None:
         with psycopg.connect(
             "dbname=glass_atrium", connect_timeout=CONNECT_TIMEOUT_SEC, autocommit=False
         ) as conn:
@@ -824,7 +838,7 @@ ON CONFLICT (pattern_signature, run_date) DO NOTHING
 def insert_liveness_observation(
     pattern_signature: str,
     agent: str | None,
-    run_date,
+    run_date: date,
     frequency: int,
 ) -> bool:
     """Append one liveness observation. True when this call wrote the row.
@@ -1026,7 +1040,7 @@ def read_pending_learning_patterns() -> list[dict]:
         with psycopg.connect("dbname=glass_atrium", connect_timeout=1, autocommit=True) as conn:
             with conn.cursor() as cur:
                 cur.execute(_COLUMN_SQL.METRIC_KEY)
-                has_metric_key = cur.fetchone()[0]
+                has_metric_key = _fetch_first_column(cur)
                 cur.execute(
                     _PENDING_PATTERNS_SELECT_SQL
                     if has_metric_key
@@ -1471,7 +1485,8 @@ def _read_spawn_facts(
     spawns: defaultdict[str, list[SpawnFacts]] = defaultdict(list)
     for (
         agent_type, agent_id, session_id, started_at, overage_rows, stopped_at, attributions,
-        verdicts, tool_use_actual, *exposure, activations,
+        verdicts, tool_use_actual, arm, salt_id, is_delivered, delivered_hash, is_any_delivered,
+        activations,
     ) in rows:
         spawns[agent_type].append(SpawnFacts(
             agent_id, session_id, started_at, int(overage_rows), stopped_at is not None,
@@ -1479,8 +1494,8 @@ def _read_spawn_facts(
                 {"attribution_source": source, "grader_verdict": verdict}
                 for source, verdict in zip(attributions, verdicts)
             ),
-            stopped_at, None if tool_use_actual is None else int(tool_use_actual), *exposure,
-            int(activations),
+            stopped_at, None if tool_use_actual is None else int(tool_use_actual),
+            arm, salt_id, is_delivered, delivered_hash, is_any_delivered, int(activations),
         ))
     return provenance_start, spawns
 
@@ -1501,9 +1516,9 @@ def _fetch_spawn_rows(
     with psycopg.connect("dbname=glass_atrium", connect_timeout=2, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute(_PROVENANCE_START_SQL)
-            provenance_start = cur.fetchone()[0]
+            provenance_start = _fetch_first_column(cur)
             cur.execute(_COLUMN_SQL.EXPOSURE)
-            has_exposure = cur.fetchone()[0]
+            has_exposure = _fetch_first_column(cur)
             variants = _SPAWN_FACTS_SELECT_SQL.EXPOSURE_COLUMNS
             columns = variants.FULL if has_exposure else variants.PRE_EXPOSURE
             sql = _SPAWN_FACTS_SELECT_SQL.TEMPLATE.format(exposure_columns=columns)
@@ -1540,7 +1555,8 @@ def read_pattern_evidence(
             for metric_key in sorted(METRIC_KEYS)
         }
         agent_ids = sorted(
-            {spawn.agent_id for triggering in events.values() for spawn in triggering}
+            # a counted unit holds joinable spawns only (_get_counted_units), so the id is set
+            {cast(str, spawn.agent_id) for triggering in events.values() for spawn in triggering}
         )
         facts = _read_outcome_facts(agent_ids) if agent_ids else {}
     except Exception as exc:  # every failure renders as unavailable evidence
@@ -1580,14 +1596,15 @@ def _get_triggering_spawns(
 def _get_triggering_spawn(
     spawn: SpawnFacts, facts: dict[str, OutcomeFacts]
 ) -> TriggeringSpawn:
-    outcome = facts.get(spawn.agent_id, OutcomeFacts(0, None))
+    agent_id = cast(str, spawn.agent_id)  # a triggering spawn is joinable, so the id is set
+    outcome = facts.get(agent_id, OutcomeFacts(0, None))
     attributions = tuple(
         str(row["attribution_source"])
         for row in spawn.outcomes
         if row.get("attribution_source")
     )
     return TriggeringSpawn(
-        spawn.agent_id,
+        agent_id,
         spawn.started_at,
         spawn.overage_rows,
         attributions,

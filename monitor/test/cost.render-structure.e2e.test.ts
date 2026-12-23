@@ -4,7 +4,7 @@
 // those structures are pinned in cost.client.unit.test.ts.
 //
 // Runner: npx tsx --test test/cost.render-structure.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the seven cost payloads; registerCostRoutes stays out, its
 // Prisma-backed output would make a structure assertion a data assertion.
 
@@ -206,7 +206,7 @@ async function openRenderContext(fixture: CostFixture): Promise<RenderContext> {
   assert.equal(
     runtimeReady,
     true,
-    "page-level network prerequisite unmet — React/Recharts CDN runtime did not load",
+    "page-level prerequisite unmet — the React/Recharts runtime did not load from its repository copies",
   );
 
   if (fixture.isOutage) {
@@ -234,7 +234,9 @@ async function closeRenderContext(ctx: RenderContext | undefined): Promise<void>
 }
 
 // Plain card titles + Disclosure header titles — coupled to the Disclosure atom's markup (ui.jsx)
-const CARD_TITLE_SELECTOR = ".cost-screen .card-title, .cost-screen .cost-inst > h3 .font-medium";
+// A fold with an ⓘ wraps its heading and the ⓘ in one header row, so the heading sits one level deeper there.
+const CARD_TITLE_SELECTOR =
+  ".cost-screen .card-title, .cost-screen .cost-inst > h3 .font-medium, .cost-screen .cost-inst > div > h3 .font-medium";
 
 // Card titles in document order — the screen's rendered tier sequence.
 function getCardTitles(page: Page): Promise<string[]> {

@@ -1,4 +1,4 @@
-// Integration tests for /api/cost (비용·토큰 detail screen).
+// Integration tests for /api/cost (cost/token detail screen).
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/cost.route.test.ts
 // DB: real Postgres (read-only) — existing cost_events fixture drives assertions.
 
@@ -288,7 +288,7 @@ test("GET /api/cost/kpi: KPI band shape + invariants (R09)", async () => {
       "cost_per_done = window_7d / done_count_7d",
     );
   }
-  // 응답 echo = timezone.ts 가 해석한 설정값 (이 suite 는 PINNED_BUCKET_TIMEZONE 고정).
+  // response echo = the setting resolved by timezone.ts (this suite pins PINNED_BUCKET_TIMEZONE).
   assert.strictEqual(body.day_bucket_timezone, DAY_BUCKET_TIMEZONE);
   assert.ok(/\d{4}-\d{2}-\d{2}T/.test(body.fetched_at), "fetched_at is ISO");
 });

@@ -17,13 +17,13 @@
 //
 // DB: real Postgres. The skip gate covers ONLY an unreachable/unprovisioned
 // database — a seed failure or a non-200 route answer reds this suite, because it
-// is the sole guard on the S4a tie-break and a self-skipping guard guards nothing.
+// is the sole guard on the tie-break and a self-skipping guard guards nothing.
 //
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/improvement.loop-events.route.test.ts
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -35,6 +35,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const IMPR_LOOPEV_REGISTRY_DIR_PREFIX = "impr-loopev-registry-";
 
 // Only the two ordering keys are read back; this suite asserts nothing about the
 // other payload columns.
@@ -79,7 +82,7 @@ const seededIds: bigint[] = [];
 const sharedInstantIds: bigint[] = [];
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "impr-loopev-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), IMPR_LOOPEV_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -125,7 +128,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, IMPR_LOOPEV_REGISTRY_DIR_PREFIX);
 });
 
 // One row on the older instant + three on the newer one. subject is left NULL, so

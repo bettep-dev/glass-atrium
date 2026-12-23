@@ -182,7 +182,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - Measured, workflow path: of two spawns of one agent whose live frontmatter pinned a heavier model, the one carrying `model: 'sonnet'` ran every turn on the lighter model; the one without it ran on the pin.
   - Unmeasured: the manual `Agent` call's `model` input against a pin, and any `effort` tier on the lighter model.
   - Main-session copy: `scoped/orchestrator-core.md` → `## Request flow` step 4 carries the rule's short form; edit the two together.
-  - No hook, lint or test reads the option or the rule's text.
+  - One advisory reads the option: `hooks/enforce-workflow-verify-stage.sh` (hook and `--lint`) flags a judging or planning agent type (agent-registry.json phase `review` or `planning`) spawned with a `model` option other than its frontmatter pin, on stderr and as additionalContext; it never blocks, and no test reads the rule's text.
   - No failure cue rides on the dashboard `fail_rate`: monitor `agents.ts` groups it by agent alone, so it cannot tell a light spawn from the same agent's spawns on its pin.
 - The rule file's "every pin is LIVE-ONLY, and the updater preserves it across updates" (`### Cost-Tier Selection` → Model pins) is implemented by `autoagent/lib/editable_merge.py` → `_LOCAL_ONLY_FRONTMATTER_KEYS`, exactly `("model",)`.
   - `effort` is not in it: `_BASE_AWARE_FRONTMATTER_KEYS` keeps a live `effort` line only when it differs from base@install, or always when no base anchor exists (live-wins), so the LIVE-ONLY sentence never extends to `effort`.
@@ -211,7 +211,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 ### `### Context Handoff Size`
 
 - The `[SCOPE]` and `[PLAN-CLOSE]` grammar SoTs sit in the rule file; every other file carries a pointer only.
-- The `[SCOPE]` author rules keep two binding lines in the rule file, the separators and first-wins with relaying.
+- The `[SCOPE]` author rules keep these binding lines in the rule file: the separators, first-wins with relaying, and no `none` in `files=`.
   - `references/scope-parser.md` → `## Author rules — detail` holds only what the rule file does not say: never-merged, the bare-form relay case and the space-in-path limit.
 - The simple-task waiver lives once at `#### Entry classification (DEV delegations)` → **Simple-task waiver**; the H3 does not repeat it; its `[SCOPE]` and `[PLAN-CLOSE]` grammar leads state only where each token is required.
 - The `[PLAN-CLOSE]` advisory is advisory, not a block, because a multi-script track legitimately closes in a later script, which a block would false-positive on.
@@ -254,7 +254,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 
 ### `## Harness Path Protection`
 
-- No hook stands behind the section: Rule 1 is honor-system, and no write in its scope is blocked.
+- No hook verifies Rule 1: it is honor-system. Of the writes in its scope, `hooks/enforce-delegation.sh` blocks the `DEL-005` targets (**Honest backing**); no other write there is blocked.
 - The detection statement is single-sited at `rules/glass-atrium/core-security.md` → `### Enforcement boundary` → **Harness integrity**.
   - The section (its `### Write routes` included), `scoped/orchestrator-core.md` → `## Harness path protection`, `skills/glass-atrium-ops-orchestrator.md` and `references/deploy-safety-idiom.md` each point there; none restates the compared kinds.
 
@@ -277,6 +277,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 - The posting table defines a background job session by how it started, never by `CLAUDE_JOB_DIR`.
   - Why: a process started inside a job inherits that variable (`scripts/lib/queue-session.sh` → `queue_get_job_name`).
   - The listener's run condition does read that variable, in the closed direction only: an inherited one costs a session its listener and never starts one (`hooks/queue-listener.sh` → `is_listenable_session`).
+  - The turn-end check reads it too, in the open direction: an inherited one makes a session a background job session there, asked for a wait with nothing awaiting (`hooks/lib/session-kind.sh` → `get_session_kind` · `hooks/queue-turn-end-check.sh` → `set_wait_reason`).
 
 ### Owner Queue — split points
 
@@ -326,8 +327,8 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 - The server instructions are the MCP adapter's own text (`scripts/atrium-queue-mcp.sh` → `SERVER_INSTRUCTIONS`), shown to every session that lists the tools.
   - They restate, in short form, the tools, the main-session rule, the record duty, the source-and-first keying, the relay reading and the shadowing rule, and point at `## Owner Queue` for the rest.
 - Texts that tell a session whether to start a `wait`, each keyed on the session's wait state; a change to one lands in each of the others:
-  - `scripts/lib/queue-ops.sh` → `queue_get_wait_step` (the `next` step of a post, a `pending` and a register) · `scripts/atrium-queue.sh` → `end_wait_at_bound` · `hooks/queue-turn-end-check.sh` → `WAIT_REASON_LEAD`;
-  - all three read the session's state through one reader: `scripts/lib/queue-session.sh` → `queue_get_poller`;
+  - `scripts/lib/queue-ops.sh` → `queue_get_wait_step` (the `next` step of a post, a `pending` and a register) · `scripts/atrium-queue.sh` → `end_wait_at_bound` · `hooks/queue-turn-end-check.sh` → `WAIT_REASON_LEAD` · `UNLISTENED_WAIT_REASON_LEAD`;
+  - all of them read the session's state through one reader: `scripts/lib/queue-session.sh` → `queue_get_poller`;
   - `### Wait or listener` · the wait table's two `next` rows — the second keys on the phrase "this session's listener", which the `next` step and the wait's exit line both carry.
 - Texts that name `wait` where the rule withholds it from an interactive session — a divergence to keep in view, not a mirror:
   - `scripts/atrium-queue.sh` → `print_usage` (`On a wait's exit`) · `end_wait_at_bound`: "wait again", for every session kind;
@@ -437,7 +438,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
 ### Owner Queue Listener — texts in sync
 
 - Texts that tell the session the same thing; a change to one lands in each of the others:
-  - the `[ATRIUM-QUEUE]` literal: `hooks/queue-session-register.sh` · `scripts/atrium-queue.sh` → `LISTEN_WAKE_LEAD` · `hooks/queue-turn-end-check.sh` → `WAIT_REASON_LEAD` · the core's trigger line;
+  - the `[ATRIUM-QUEUE]` literal: `hooks/queue-session-register.sh` · `scripts/atrium-queue.sh` → `LISTEN_WAKE_LEAD` · `hooks/queue-turn-end-check.sh` → `WAIT_REASON_LEAD` · `UNLISTENED_WAIT_REASON_LEAD` · the core's trigger line;
   - the count-and-`pending` sentence: `scripts/lib/queue-session.sh` → `queue_get_count_line`, printed by `hooks/queue-session-register.sh` and `scripts/atrium-queue.sh` → `print_wake` · the wait table's `[ATRIUM-QUEUE]` `pending` row;
   - the re-arm line and its end-the-turn action: `scripts/atrium-queue.sh` → `LISTEN_REARM_LINE` · the wait table's re-arm row · `## Owner Queue Listener`;
     - the CLI line states the action bare; the rule scopes it to a turn the line started, so a line folded into a working turn ends no work;

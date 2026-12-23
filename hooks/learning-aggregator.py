@@ -28,12 +28,13 @@ if _HOOKS_DIR not in sys.path:
 import ga_paths  # noqa: E402 — sys.path insert immediately above
 # Negative-signal rules are stdlib-only and imported OUTSIDE the PG guard below: the
 # pattern emit needs the predicate even when psycopg is absent, and routing it through
-# the guarded helper is what previously forced a second, drifting copy here.
+# the guarded helper would force a second, drifting copy here.
 from _outcome_signal import (  # noqa: E402 — sys.path insert above
     negative_signal_hits as _negative_signal_hits,
     NEGATIVE_SIGNAL_NAMES as _NEGATIVE_SIGNAL_NAMES,
     METRIC_BUDGET_OVERAGE,
     METRIC_EMIT_FAILURE,
+    FLOOR_MIN_SESSIONS,
     VERDICT_FAIL,
     VERDICT_PASS,
     FloorResult,
@@ -210,6 +211,13 @@ _KEYLESS_FAMILY_PREFIXES = (
     SIZE_EST_UNDER_LABEL,
 )
 _PATTERN6_SUFFIX = " type low success rate"
+# Families the per-run keyed-floor line names: passes, then most events; the rest are counted.
+KEYED_FLOOR_LINE_MAX = 6
+# A passing keyed family this run does not write: its closed row, or the intake gate's reason.
+KEYED_HOLD_CLOSED_ROW = "closed-row"
+# A passing keyed family whose row the pair sweep leaves dormant: written, but no intake reads it.
+KEYED_HOLD_DORMANT_ROW = "dormant-row"
+_AGENT_NAME_MAX = 64
 # Statuses the pair verdict moves between; every other status keeps its value.
 _PAIR_STATUSES = frozenset({"identified", "dormant"})
 # Lead of every status reason this aggregator writes.
@@ -255,20 +263,55 @@ def _pattern1_display_label(has_actual_fail: bool) -> str:
 # batch), not evidence of a dead metric pipeline; ~20 ≈ one full day of outcomes, the
 # smallest sample where an all-zero trigger metric is anomalous.
 DEAD_SIGNAL_MIN_SAMPLE = 20
+# Who writes each trigger signal, and the output that shows this writer works — never a value the
+# recorder stores by default (grader_verdict=unverified, revision_count=0, review_flag=false).
+# One entry per _NEGATIVE_SIGNAL_NAMES member, held complete by hooks/test/test_dead_signal_step.py.
+_AGENT_BLOCK_OUTPUT = (
+    "(its output: attribution_source=hook-input or structuredoutput-completion)"
+)
+_COMPLETION_FIELD_WRITER = (
+    "the %s field of the agent's [COMPLETION] block, stored by hooks/track-outcome.sh "
+    + _AGENT_BLOCK_OUTPUT
+)
+_SIGNAL_WRITERS = {
+    "result=fail": _COMPLETION_FIELD_WRITER % "result",
+    "result=blocked": _COMPLETION_FIELD_WRITER % "result",
+    "result=done_with_concerns": _COMPLETION_FIELD_WRITER % "result",
+    "grader_verdict=verified_fail": (
+        "hooks/lib/code-based-grader.sh, run by hooks/track-outcome.sh "
+        "(its output: grader_verdict=verified_pass)"
+    ),
+    "review_flag=true": f"the review_flag rules of hooks/track-outcome.sh {_AGENT_BLOCK_OUTPUT}",
+    "revision_count>=2": _COMPLETION_FIELD_WRITER % "revision_count",
+    "evaluative_signal=-1": _COMPLETION_FIELD_WRITER % "evaluative_signal",
+}
 
 
 def _warn_dead_signals(signal_counts: dict[str, int], sample: int) -> None:
     """WARN when a trigger metric never fired across the batch — a dead metric pipeline
     (e.g. the grader stops writing verdicts) silently starves the re-keyed per-agent
-    triggers, so surface it loudly instead of letting candidates quietly dry up."""
+    triggers, so surface it loudly instead of letting candidates quietly dry up.
+
+    The same line appears for a rare or unused value and for one held only by rows the run
+    sets aside, so it names the step that tells the cases apart, and the writer of each signal
+    it lists. No count of one value proves a stopped writer: only the writer's own output does."""
     if not HAS_PG_DUALWRITE or sample < DEAD_SIGNAL_MIN_SAMPLE:
         return
     dead = [name for name in _NEGATIVE_SIGNAL_NAMES if signal_counts.get(name, 0) == 0]
     if not dead:
         return
+    writers = "; ".join(
+        f"{name} ← {_SIGNAL_WRITERS.get(name, 'no writer listed in _SIGNAL_WRITERS')}"
+        for name in dead
+    )
     print(
         f"[learning-aggregator] WARN: dead trigger signals — 0 occurrences "
-        f"across {sample} aggregated records: {', '.join(dead)}",
+        f"across {sample} aggregated records: {', '.join(dead)} — step: count each as a "
+        f"column value in core.outcomes over the last 30 days. Rows in this batch's window: the "
+        f"input filter or a trigger carve-out set them aside (_should_include_outcome, "
+        f"negative_signal_hits). Only older rows, or none: look for the writer's own output "
+        f"below in the last 7 days. Found: the value is rare or unused, no action. Not found: "
+        f"the writer stopped, never worked or had nothing to write, check it — {writers}",
         file=sys.stderr,
     )
 
@@ -412,7 +455,8 @@ def _emit_xc(
         # the rejected key is the evidence trail for the still-live upstream defect
         # (core.budget_overages.agent_type carries bare worktree slugs) → never a silent drop
         print(
-            f"[learning-aggregator] pattern skip (unregistered agent '{agent_label}')",
+            "[learning-aggregator] pattern skip "
+            f"(unregistered agent '{_get_agent_token(agent_label)}')",
             file=sys.stderr,
         )
         return "unregistered_agent"
@@ -447,12 +491,12 @@ def load_outcome(path: str) -> dict | None:
     A per-file exception is logged + returns None so one bad file cannot abort the aggregation."""
     # UTF-8 strict first, errors='replace' on failure (lossy is fine — only frontmatter needed)
     try:
-        with open(path, 'r', encoding='utf-8') as f:
+        with open(path, encoding='utf-8') as f:
             content = f.read()
     except UnicodeDecodeError as e:
         print(f"[learning-aggregator] UTF-8 decode failed, errors='replace' fallback: {os.path.basename(path)} ({e})", file=sys.stderr)
         try:
-            with open(path, 'r', encoding='utf-8', errors='replace') as f:
+            with open(path, encoding='utf-8', errors='replace') as f:
                 content = f.read()
         except OSError as e2:
             print(f"[learning-aggregator] fallback read also failed, skip: {os.path.basename(path)} ({e2})", file=sys.stderr)
@@ -605,7 +649,7 @@ def _append_audit_queue(path: str, reason: str) -> None:
     # idempotency: skip if the line already exists (keeps the file bounded)
     try:
         if os.path.exists(AUDIT_QUEUE_FILE):
-            with open(AUDIT_QUEUE_FILE, "r", encoding="utf-8") as f:
+            with open(AUDIT_QUEUE_FILE, encoding="utf-8") as f:
                 if line in f.read():
                     return
     except OSError as e:
@@ -639,7 +683,7 @@ def _read_audit_queue_pg_offset() -> int:
     Missing / unreadable / non-int → 0 (re-mirror from the top — the watermark only ever advances
     after a successful PG push, so a reset-to-0 cannot skip an un-pushed line)."""
     try:
-        with open(AUDIT_QUEUE_PG_OFFSET_FILE, "r", encoding="utf-8") as f:
+        with open(AUDIT_QUEUE_PG_OFFSET_FILE, encoding="utf-8") as f:
             return max(0, int(f.read().strip()))
     except (OSError, ValueError):
         return 0
@@ -667,7 +711,7 @@ def _sync_audit_queue_to_pg() -> int:
     if not HAS_PG_DUALWRITE:
         return 0
     try:
-        with open(AUDIT_QUEUE_FILE, "r", encoding="utf-8") as f:
+        with open(AUDIT_QUEUE_FILE, encoding="utf-8") as f:
             all_lines = f.readlines()
     except FileNotFoundError:
         return 0  # no file yet → nothing to mirror
@@ -867,7 +911,7 @@ def _load_registry_agents(path: str) -> frozenset[str] | None:
     Missing/unreadable/malformed → None, meaning validation is SKIPPED (fail-open: a registry
     problem must never drop real patterns)."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return None
@@ -1063,6 +1107,60 @@ def _get_keyed_emits(
     return emits
 
 
+def _get_floor_state(floor: FloorResult, hold: str | None) -> str:
+    if floor.verdict != VERDICT_PASS:
+        return f"{floor.verdict}[{floor.cause}]"
+    if hold is None:
+        return VERDICT_PASS
+    state = "held" if hold == KEYED_HOLD_DORMANT_ROW else "not-written"
+    return f"{VERDICT_PASS}-{state}[{hold}]"
+
+
+def _get_agent_token(agent: str) -> str:
+    """An agent name as one bounded log token: no whitespace, no control character."""
+    token = "".join(char if char.isprintable() and not char.isspace() else "?" for char in agent)
+    return token[:_AGENT_NAME_MAX] or "?"
+
+
+def _get_floor_rank(item: tuple[tuple[str, str], FloorResult]) -> tuple[bool, int, str, str]:
+    (label, agent), floor = item
+    events = floor.detection.events + floor.confirmation.events
+    return (floor.verdict != VERDICT_PASS, -events, agent, label)
+
+
+def _log_keyed_floors(
+    floors: dict[tuple[str, str], FloorResult], holds: dict[tuple[str, str], str]
+) -> None:
+    """One info line per run: every keyed family's floor state tallied, then at most
+    KEYED_FLOOR_LINE_MAX families with the sessions/events the floor counted in each week.
+    Counts and cause are the FloorResult's own. Agent names and metric keys only."""
+    if not floors:
+        print("[learning-aggregator] keyed floors: no keyed family", file=sys.stderr)
+        return
+    states = {key: _get_floor_state(floor, holds.get(key)) for key, floor in floors.items()}
+    tally: dict[str, int] = defaultdict(int)
+    for state in states.values():
+        tally[state] += 1
+    ranked = sorted(floors.items(), key=_get_floor_rank)
+    parts = [
+        f"{_get_agent_token(agent)} {_KEYED_LABELS[label]} "
+        f"detection={floor.detection.sessions}/{floor.detection.events} "
+        f"confirmation={floor.confirmation.sessions}/{floor.confirmation.events} "
+        f"{states[label, agent]}"
+        for (label, agent), floor in ranked[:KEYED_FLOOR_LINE_MAX]
+    ]
+    if len(ranked) > KEYED_FLOOR_LINE_MAX:
+        parts.append(f"{len(ranked) - KEYED_FLOOR_LINE_MAX} more not shown")
+    print(
+        f"[learning-aggregator] keyed floors: {len(floors)} families "
+        f"(min {FLOOR_MIN_SESSIONS} sessions per week): "
+        + ", ".join(f"{state}={count}" for state, count in sorted(tally.items()))
+        + "; sessions/events: "
+        + "; ".join(parts),
+        file=sys.stderr,
+    )
+
+
 def _get_keyless_pair_keys(windows: PairWindows) -> set[tuple[str, str]] | None:
     """(signature core, agent) keys whose family emit rule holds in detection AND in
     confirmation, over window rows — never a batch. None = a window read failed."""
@@ -1118,33 +1216,41 @@ def _put_pair_statuses(
     stored: dict, pair_keys: set[tuple[str, str]] | None,
     floors: dict[tuple[str, str], FloorResult], windows: PairWindows,
     *, registry: frozenset[str] | None = None,
-) -> None:
+) -> set[tuple[str, str]]:
     """Set every identified/dormant family row's status from its pair verdict, written or
     not this run — a row the aggregator no longer emits leaves 'identified' too (39701 → E5).
-    A dormant row whose agent is off a readable registry stays dormant (roster hold)."""
+    A dormant row whose agent is off a readable registry stays dormant (roster hold).
+
+    Returns the keyed (label, agent) left dormant on a passing floor, roster holds excepted."""
     moves: dict[str, int] = defaultdict(int)
+    dormant_keys: set[tuple[str, str]] = set()
     detection = f"{windows.start.detection:%Y-%m-%d}"
     for (stored_core, agent), row in stored.items():
-        if row.get("status") not in _PAIR_STATUSES:
+        status = row.get("status")
+        if status not in _PAIR_STATUSES:
             continue
         is_off_roster = registry is not None and _canonical_agent(agent) not in registry
-        if row.get("status") == "dormant" and is_off_roster:
+        if status == "dormant" and is_off_roster:
             continue
         core = _get_signature_core(stored_core)
         verdict = _get_pair_verdict(core, agent, pair_keys, floors)
         target = None if verdict is None else _get_pair_target(row, verdict, windows)
-        if target is None:
-            continue
-        rule = f"{_KEYED_LABELS[core]} floor" if core in _KEYED_LABELS else "family emit rule"
-        reason = f"{PAIR_REASON_PREFIX} {verdict}: {rule}, pair from {detection}"
-        result = _pg_put_learning_pattern_status(row["id"], target, reason)
-        moves[f"{target}={result.outcome}"] += 1
+        if target is not None:
+            rule = f"{_KEYED_LABELS[core]} floor" if core in _KEYED_LABELS else "family emit rule"
+            reason = f"{PAIR_REASON_PREFIX} {verdict}: {rule}, pair from {detection}"
+            result = _pg_put_learning_pattern_status(row["id"], target, reason)
+            moves[f"{target}={result.outcome}"] += 1
+            if result.row_id is not None:
+                status = target
+        if core in _KEYED_LABELS and verdict == VERDICT_PASS and status == "dormant":
+            dormant_keys.add((core, agent))
     if moves:
         print(
             "[learning-aggregator] pair status: "
             + ", ".join(f"{name}:{n}" for name, n in sorted(moves.items())),
             file=sys.stderr,
         )
+    return dormant_keys
 
 
 def main(registry_path: str | None = None) -> None:
@@ -1231,10 +1337,12 @@ def main(registry_path: str | None = None) -> None:
         EMIT_FAILURE_LABEL: _cluster_emit_failures(included),
     }
     floors: dict[tuple[str, str], FloorResult] = {}
+    keyed_agents: set[str] = set()
     if HAS_PG_DUALWRITE:
-        floors = _get_keyed_floors(
-            _get_keyed_agents(registry, stored, contributions), windows, evaluated_at
-        )
+        keyed_agents = _get_keyed_agents(registry, stored, contributions)
+        floors = _get_keyed_floors(keyed_agents, windows, evaluated_at)
+    # passing keyed families that do not go forward this run → (label, agent): why
+    keyed_holds: dict[tuple[str, str], str] = {}
 
     # Patterns 7 and the emit-failure pattern are keyed (floor-gated); pattern 8 pairs the
     # measured tool_use count against the declared [SIZE-EST] on one outcome row. The
@@ -1254,6 +1362,8 @@ def main(registry_path: str | None = None) -> None:
         reason = _emit_xc(entries, entry, emit.agent, registry)
         if reason:
             emit_skips[reason] += 1
+            if emit.label in _KEYED_LABELS:
+                keyed_holds[(emit.label, emit.agent)] = reason
 
     # Outside the `if entries:` block on purpose — a run whose every pattern was gated still
     # reports the drop total, so the filtered signal never disappears with the rows.
@@ -1282,10 +1392,10 @@ def main(registry_path: str | None = None) -> None:
                 freq_str = cols[3]
                 agent_label = cols[4]
                 status_label = cols[5]
-                tier_label = cols[6] if len(cols) > 6 else "user-pending"
 
                 pat_core = _get_signature_core(pattern_label)
                 signature = f"{pat_core}|{agent_label}"
+                log_signature = f"{pat_core}|{_get_agent_token(agent_label)}"
 
                 freq_match = re.search(r'\d+', freq_str)  # "10/16" → 10, "23" → 23
                 new_freq = int(freq_match.group()) if freq_match else 0
@@ -1295,6 +1405,8 @@ def main(registry_path: str | None = None) -> None:
                 # terminal rows (rejected/applied) are already adjudicated — re-emitting as
                 # 'identified' is an illegal state-machine regression; skip (no signal lost).
                 if existing and existing.get("status") in ("rejected", "applied"):
+                    if pat_core in _KEYED_LABELS:
+                        keyed_holds[key] = KEYED_HOLD_CLOSED_ROW
                     # The skip stays exactly as it was; the observation records that this
                     # signature was still clustering when the run discarded it.
                     emit_liveness_observation(signature, agent_label, today_date, new_freq)
@@ -1321,13 +1433,13 @@ def main(registry_path: str | None = None) -> None:
                 except ValueError as ve:  # state-machine regression OR input validation
                     print(
                         f"[learning-aggregator] learning_log PG skip "
-                        f"(validation): {signature[:80]} | {ve}",
+                        f"(validation): {log_signature[:80]} | {ve}",
                         file=sys.stderr,
                     )
                 except Exception as exc:  # noqa: BLE001 — defensive
                     print(
                         f"[learning-aggregator] learning_log PG skip "
-                        f"({type(exc).__name__}): {signature[:80]} | {exc}",
+                        f"({type(exc).__name__}): {log_signature[:80]} | {exc}",
                         file=sys.stderr,
                     )
             print(
@@ -1343,9 +1455,14 @@ def main(registry_path: str | None = None) -> None:
                 "read failed; keyless rows keep their status",
                 file=sys.stderr,
             )
-        _put_pair_statuses(
+        dormant_keys = _put_pair_statuses(
             _pg_read_learning_log_signatures(), pair_keys, floors, windows, registry=registry
         )
+        # the intake gate's reason outranks the dormant row
+        keyed_holds = {**dict.fromkeys(dormant_keys, KEYED_HOLD_DORMANT_ROW), **keyed_holds}
+        # no floor over named agents = the read failed and warned above → no line beside that WARN
+        if floors or not keyed_agents:
+            _log_keyed_floors(floors, keyed_holds)
 
     _emit_exclusion_summary(aggregated_count, exclusion_counts)
     if not new_records:

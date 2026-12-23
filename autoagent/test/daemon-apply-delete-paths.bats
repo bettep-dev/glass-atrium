@@ -17,7 +17,7 @@ setup() {
   # shellcheck source=../../scripts/lib/path-guard.sh
   source "${GA}/scripts/lib/path-guard.sh"
   [[ -f "${APPLY_SH}" ]] || skip "daemon-apply.sh not found: ${APPLY_SH}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-delete.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-delete.XXXXXX)"
   local name
   for name in prune_backup_retention delete_expired_backups delete_scratch_files; do
     sed -n "/^${name}() {\$/,/^}\$/p" "${APPLY_SH}"

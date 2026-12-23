@@ -14,8 +14,8 @@
 #
 # Falsifiability: at HEAD the quota stubs return 1 with the credential diagnostic on stderr; post-fix
 # they return 3 with the quota advisory and NEITHER credential string. The polarity cases pin that a
-# genuine AUTH_FAIL_RE body still returns 1 with the unchanged advisory (AC-A3) and that the lib-absent
-# rc 2 path is untouched (AC-A4).
+# genuine AUTH_FAIL_RE body still returns 1 with the unchanged advisory and that the lib-absent
+# rc 2 path is untouched.
 #
 # Hermetic: the functions under test are EVAL'd into the test shell (extract_fn) — no TUI, no TTY, no
 # real `claude`, no real credential. Mirrors the cred-isolation sibling suite.
@@ -42,7 +42,7 @@ setup() {
   # shellcheck source=../scripts/lib/atrium-config.sh
   source "${GA}/scripts/lib/atrium-config.sh"
   SANDBOX="$(mktemp -d -t ga-auth-quota.XXXXXX)"
-  # the daemon_cycle.py auth-signature set, verbatim from the launcher.
+  # the autoagent/daemon_cycle_parts auth-signature set, verbatim from the launcher.
   AUTH_FAIL_RE='API Error: *(401|403)|HTTP *(401|403)|Invalid authentication credentials|Failed to authenticate'
   unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
   GA_AUTH_DAEMON_CONFIG="${SANDBOX}/daemon-config.json"
@@ -107,7 +107,7 @@ _assert_no_cred_advisory() {
   [[ "${out}" != *"provisioning did not deliver a token"* ]] || return 1
 }
 
-# === AC-A1 — non-zero rc + session-limit body with a reset time -> rc 3 + reset-naming advisory ======
+# === a non-zero rc + session-limit body with a reset time -> rc 3 + reset-naming advisory ===
 
 @test "selftest(quota): a non-zero session-limit body returns rc 3 and names the reset time" {
   extract_fn run_with_timeout || return 1
@@ -138,7 +138,7 @@ _assert_no_cred_advisory() {
   _assert_no_cred_advisory "${out}" || return 1
 }
 
-# === AC-A2 — bounded-probe timeout (rc 124) carrying a quota body is a QUOTA event ==================
+# === a bounded-probe timeout (rc 124) carrying a quota body is a QUOTA event ==========
 
 @test "selftest(quota): a timed-out probe whose body carries the quota signature returns rc 3" {
   extract_fn run_with_timeout || return 1
@@ -171,7 +171,7 @@ _assert_no_cred_advisory() {
   [[ "${out}" != *"quota window active"* ]] || return 1
 }
 
-# === AC-A3 — polarity: a genuine credential body is unchanged (rc 1 + credential advisory) ==========
+# === polarity: a genuine credential body is unchanged (rc 1 + credential advisory) ====
 
 @test "selftest(cred): a genuine 401 body still returns rc 1 with the credential advisory" {
   extract_fn run_with_timeout || return 1
@@ -218,7 +218,7 @@ _assert_no_cred_advisory() {
   [[ "${probe_body}" == *'run_with_timeout "${GA_AUTH_SELFTEST_TIMEOUT_SECS:-30}" env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN "${claude_bin}" -p --output-format text --model "${worker_model}" "reply with OK" </dev/null 2>&1'* ]] || return 1
 }
 
-# === AC-A4 — rc 2 (auth-env lib absent) semantics untouched by the quota branch =====================
+# === rc 2 (auth-env lib absent) semantics untouched by the quota branch ===============
 
 @test "selftest(lib-absent): an absent claude-auth-env lib still returns rc 2" {
   extract_fn run_with_timeout || return 1

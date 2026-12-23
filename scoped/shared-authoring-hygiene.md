@@ -2,7 +2,7 @@
 
 Binds every prompt, agent instruction, rule and skill you author or edit, and every document you author that directs work.
 
-## Authoring Hygiene
+## Agent Injection Core
 
 - **Document kind decides the call**: these rules bind a plan, a handoff record and a rule body alike — a reach past the prompt corpus, deliberate and matching a membership that covers PLANNING and REPORT.
   - Exception: a measurement document, whose figures and their dates are its content, not its history.
@@ -31,7 +31,7 @@ Binds every prompt, agent instruction, rule and skill you author or edit, and ev
   - A booster with no constraint behind it: `agents/glass-atrium-meta-prompt-engineer.md` → `## Structure Self-Check` → `No caps inflation`.
 - **Trigger text**: every `description` field keeps its calibrated urgency.
 - **Fragile operations**: in Atrium these are git, deploy, destructive commands, the updater seam, harness paths and secrets — their text keeps its exact wording.
-- **Honest-backing notes**: they stay; their single site is `## Authoring Hygiene` → `No history-type content` → its carve-out.
+- **Honest-backing notes**: they stay; their single site is `## Agent Injection Core` → `No history-type content` → its carve-out.
 - **Test-consumed literals**: a finding that would change text a coupled test asserts (`agents/glass-atrium-meta-prompt-engineer.md` → `## Corpus Edit Pass` → **Coupled test**) drops to `flag` when its hunk cannot carry the test change.
 - **API-feature replacements**: a `replace-with-API-feature` finding stays in the report only, as `flag` — its edit lands in agent frontmatter, harness settings or daemon `claude -p` flags, which other gates and plans own.
 - **Group 2 findings**: an edit that a guide Group 2 row marks as proposed only is applied only when an `agents/glass-atrium-meta-prompt-engineer.md` → `## Structure Self-Check` row or a named diet component independently supports it; otherwise it stays proposed-only.

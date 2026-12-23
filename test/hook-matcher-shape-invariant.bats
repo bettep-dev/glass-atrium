@@ -4,7 +4,7 @@
 # so such a token is otherwise invisible; the exact-set-membership rows also pin
 # the matcher semantics so the unanchored-substring assumption cannot recur.
 #
-# S1 SoT — the matcher column of EXPECTED_HOOK_BINDINGS (lib/ga-env.sh), the
+# Single source of truth — the matcher column of EXPECTED_HOOK_BINDINGS (lib/ga-env.sh), the
 # enumeration `wire_hooks` UPSERTS into the user-owned settings.json. That is what
 # the host actually dispatches on; settings.template.json is a seed the host never
 # reads, so a dead token there is inert in a way a dead token here is not.
@@ -29,9 +29,12 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 # Tool names established as live-registered on the recorded host among the tokens
 # this repo's matchers reference. Deliberately NOT a full host inventory — its
-# scope is exactly those tokens. MultiEdit stays out: it has zero registrations on
-# the recorded host, so a matcher naming it guards nothing.
-RECORDED_HOST_TOOLS=(Agent Bash Edit WebFetch WebSearch Workflow Write)
+# scope is exactly those tokens. NotebookEdit is a live file-writing tool (notebook_path +
+# new_source), bound to the write gates on rows of its own. MultiEdit has no registration on the
+# recorded host but is a file-writing tool of other Claude Code releases (file_path + edits[]);
+# it is admitted by decision, not by host evidence, so a write gate is never skipped whole on a
+# host that ships it (lib/ga-env.sh -> MATCHER CONVENTION).
+RECORDED_HOST_TOOLS=(Agent Bash Edit MultiEdit NotebookEdit WebFetch WebSearch Workflow Write)
 
 # Regex-shaped alternatives are admitted only for the MCP tool family, whose member
 # names are not knowable at wiring time. The prefix is the whole admission rule.
@@ -135,7 +138,7 @@ seed_binding_matcher() {
   ' "${src}" >"${dest}"
 }
 
-@test "S1 anti-vacuity: wired-matcher extraction covers every recorded tool and keeps regex shapes whole" {
+@test "anti-vacuity: wired-matcher extraction covers every recorded tool and keeps regex shapes whole" {
   local extracted tool
   extracted=()
   while read -r tool; do
@@ -157,7 +160,7 @@ seed_binding_matcher() {
   }
 }
 
-@test "S1: every wired matcher alternative is a recorded token or a well-formed MCP-family regex" {
+@test "every wired matcher alternative is a recorded token or a well-formed MCP-family regex" {
   run validate_matcher_alternatives "${GA_ENV}"
   if [[ "${status}" -ne 0 ]]; then
     echo "${output}"
@@ -165,21 +168,21 @@ seed_binding_matcher() {
   fi
 }
 
-@test "S2: a matcher alternative in neither literal fails the invariant" {
+@test "a matcher alternative in neither literal fails the invariant" {
   local seeded="${FIXTURE}/seeded-new-dead-token.sh"
-  seed_binding_matcher "${GA_ENV}" "${seeded}" 'Write|NotebookEdit'
+  seed_binding_matcher "${GA_ENV}" "${seeded}" 'Write|PatchEdit'
   run validate_matcher_alternatives "${seeded}"
   if [[ "${status}" -eq 0 ]]; then
-    echo "seeded NotebookEdit alternative was accepted — the row has lost its discriminating power"
+    echo "seeded PatchEdit alternative was accepted — the row has lost its discriminating power"
     return 1
   fi
-  echo "${output}" | grep -q 'NotebookEdit' || {
+  echo "${output}" | grep -q 'PatchEdit' || {
     echo "offender not named in the failure output: ${output}"
     return 1
   }
 }
 
-@test "S2: substring-shaped and non-MCP regex alternatives fail the invariant" {
+@test "substring-shaped and non-MCP regex alternatives fail the invariant" {
   # Edi / EditFile catch a substring-matching membership test in either direction;
   # Web.* catches a regex shape admitted outside the declared MCP family.
   local seeded tok
@@ -192,4 +195,22 @@ seed_binding_matcher() {
       return 1
     fi
   done
+}
+
+@test "the file-writing security gates are bound to NotebookEdit as well as Write|Edit|MultiEdit" {
+  local hook
+  for hook in enforce-delegation.sh validate-secret-scan.sh; do
+    grep -qF "\"PreToolUse	${hook}	NotebookEdit\"" "${GA_ENV}" || { echo "${hook}: no NotebookEdit row"; return 1; }
+    grep -qF "\"PreToolUse	${hook}	Write|Edit|MultiEdit\"" "${GA_ENV}" || { echo "${hook}: no Write|Edit|MultiEdit row"; return 1; }
+  done
+}
+
+@test "every Write/Edit-family row carries MultiEdit, so no write gate is skipped for it" {
+  local m bad=""
+  while read -r m; do
+    case "|${m}|" in
+      *"|Edit|"* | *"|Write|"*) [[ "|${m}|" == *"|MultiEdit|"* || "${m}" == "Write" ]] || bad="${bad} ${m}" ;;
+    esac
+  done < <(binding_matchers "${GA_ENV}")
+  [[ -z "${bad}" ]] || { echo "write-family matcher(s) without MultiEdit:${bad}"; return 1; }
 }

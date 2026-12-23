@@ -65,10 +65,11 @@ Save key web materials to `wiki/raw/` as immutable originals (systematic researc
 - **Extract** via WebFetch, with this prompt:
   - `"Extract the original markdown as-is, as faithfully as possible. Summarization, interpretation, translation, section restructuring, or merging with other sources is forbidden. Preserve code blocks, tables, lists, and quotes exactly as in the original. Preserve the original language."`
 - **Frontmatter** (hook SCOPE-001): exactly 3 fields, no additions — `source_url`, `collected`, `collector`.
-- **Provenance envelope** (hook SCOPE-006, LLM01): in the body, wrap the extracted content between an opening `<!-- UNTRUSTED-SOURCE -->` marker and a closing `<!-- /UNTRUSTED-SOURCE -->` marker, opening first.
+- **Provenance envelope** (hook SCOPE-006, LLM01): after the frontmatter, put the whole extracted content between one opening `<!-- UNTRUSTED-SOURCE -->` line and one closing `<!-- /UNTRUSTED-SOURCE -->` line, with nothing outside them.
   - The markers frame the preserved content, so as-is fidelity holds.
+  - A source whose own text contains the marker text is skipped and reported: the hook rejects it, and taking the text out would break as-is fidelity.
 - **Filename**: kebab-case English lowercase, title-abbreviated, prefixed with the author when significant.
-  - `Glob wiki/raw/*{keyword}*` first to prevent duplicates.
+  - `Glob wiki/raw/*{keyword}*` and `Grep` `wiki/raw/` for the URL's host and path, without its query string, first to prevent duplicates — a URL already stored is not saved under a second name (hook SCOPE-013): use the stored file.
 - **Save** to `~/.glass-atrium/wiki/raw/{slug}.md`.
 
 #### raw/ constraints
@@ -77,15 +78,17 @@ Save key web materials to `wiki/raw/` as immutable originals (systematic researc
 |---|---|---|
 | `source_url` | one single URL, no second URL on the line | hook SCOPE-002 |
 | Size | 50KB upper bound; a source over it is skipped and reported, never split or trimmed | hook SCOPE-005 |
-| One source per file | 1 URL = 1 file, no merged sources in the body | policy — the hook checks the frontmatter only |
+| Marker text | a source whose own text contains the envelope marker text is skipped and reported, never edited to pass | hook SCOPE-006 |
+| One source per file | 1 URL = 1 file, no merged sources in the body | hook SCOPE-013 (URL already stored); merged sources: policy |
 | Body fidelity | extraction output as-is, original language preserved — no opinions, summaries, translations or restructuring | policy |
 | Write overwrite | not blocked; immutable after save except the correction path | policy |
 | Correction path | a full-content Write over the file, the one sanctioned overwrite | policy |
 | Curator return | a legacy file the curator returns for failing the 3-field frontmatter check takes the correction path | policy — the return: `scoped/scope-wiki.md` → **`raw/` frontmatter validation** |
 | Synthesis | in-session synthesis, a synthesized StructuredOutput included, goes to the response, never to the raw store | policy |
 
-- **Blocked-write triage**: `hooks/validate-pre-write-raw.sh` names the failed check in a `SCOPE-00N` code — fix the file and re-Write, never route around it; a source that draws SCOPE-005 is skipped and reported per the Size row.
+- **Blocked-write triage**: `hooks/validate-pre-write-raw.sh` names the failed check in a `SCOPE-0NN` code — fix the file and re-Write, never route around it. Two cases are skipped and reported instead, because the only fix would change the source: SCOPE-005 (the Size row), and SCOPE-006 drawn because the source's own text contains the marker text (the Marker text row).
   - The fix is the hook's own remedy; routing around is writing the content to another path or without its envelope (`agents/GLASS_ATRIUM_GLOBAL_RULES.md` → `## Obstacles and Blockers [ALL]`).
+  - SCOPE-013 (the **Filename** step) is not fixed in the file: use the stored file the message names; a correction of its content takes the Correction path row.
 
 #### Schema/Workflow-mode persistence (delegation-triggered)
 

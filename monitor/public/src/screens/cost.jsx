@@ -1,8 +1,22 @@
 // Screen 02 — Cost / Token (live data via /api/dashboard/* + /api/cost/*).
 // Decision tier: Spend stat card (its alarm rows first) → cost trend → model ledger → session list.
 // Instrumentation tier: three closed disclosures — token volume, turn statistics, log integrity.
-// Single global period 토글이 모든 fetch 의 days 매개변수를 구동 (AbortController 1개/wave).
-// Hooks C-suffix aliased — window-scope 충돌 방지.
+// A single global period toggle drives the days parameter of every fetch (one AbortController per wave).
+import {
+  AbsentValue, AlarmRow, Badge, CARD_SLOTS, CHART_TICK_CHAR_PX, Card, Cluster, DateRange, DayTokens, DetailSurface,
+  Disclosure, DisclosureChevron, EmptyState, FreshnessStamp, INITIAL_REGION_STATE, LAST_KNOWN_TEXT, Link,
+  LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader, QuietButton, RefreshButton, RegionFailure,
+  SectionLabel, SplitRow, Stack, StatNotes, StatRow, TONE_GLYPH, Table, TableCell, TableRow, ToneGlyph,
+  TypeScaleStyle, formatDecimal, formatInt, formatKstDay, formatKstFull, formatPct, formatRelativeTime,
+  formatSpendMultiple, formatSpendSoFar, formatTokenCompact, formatUsdCompact, getChartImageProps, getChartReadout,
+  getChartXAxisProps, getDisplayName, getFetchError, getHeldCause, getMoneyColumnFormat, getReadFailureCause,
+  getRegionSummary, getRegionView, getRovingIndex, getRowFocusProps, getSourceFailures, getViewState, hasFieldValue,
+  hasRegionRows, putRegionData, putRegionFailure, putRegionRequest, setViewState, watchViewState,
+} from "../ui.js";
+// a data file ships unbuilt from src/data, so this path names the same file from src/screens and from dist/screens
+import { TOKEN_CATEGORY_RATES, getTokenRate } from "../../src/data/pricing.js";
+
+// Hooks C-suffix aliased — prevents window-scope collisions.
 const {
   useState: useStateC,
   useEffect: useEffectC,
@@ -11,22 +25,28 @@ const {
   useMemo: useMemoC,
 } = React;
 
-// 숫자 포맷 — ui.jsx 공용 SoT 소비 (ui.js 가 cost.js 보다 먼저 로드 → window.UI 가용).
-// C-suffix 로컬 별칭 유지 — 차트 tickFormatter 등 다수 call site 식별자 보존.
-const formatUsdC = window.UI.formatUsdCompact;
-const formatTokenCompactC = window.UI.formatTokenCompact;
-const formatIntC = window.UI.formatInt;
+// Number formatting — consumes the shared ui.jsx SoT.
+// Keeps the C-suffix local aliases — preserves the identifiers at many call sites such as chart tickFormatter.
+const formatUsdC = formatUsdCompact;
+const formatTokenCompactC = formatTokenCompact;
+const formatIntC = formatInt;
 
-// 서버 allowlist (routes/cost.ts + dashboard.ts) 와 동기화 필수.
+// Must stay in sync with the server allowlist (routes/cost.ts + dashboard.ts).
 const COST_PERIODS = [
   { value: 7,  label: '7d'  },
   { value: 30, label: '30d' },
   { value: 90, label: '90d' },
 ];
 
-// Token categories (legend order; the chart stacks by window total) — --cat-1~4 단일 토큰셋.
-// ModelCostCard 의 cost_cache_creation→--cat-1 … cost_output→--cat-4 매핑과 1:1 정렬
-// → 원장 카테고리 행 · Token volume 스택 · 모델 sub-bar 간 legend 색상 일관성.
+// View state in the address (design.md §12.13): #cost?days=7
+const VIEW_STATE_C = {
+  screen: 'cost',
+  keys: { days: { kind: 'choice', values: COST_PERIODS.map((p) => p.value), fallback: 30 } },
+};
+
+// Token categories (legend order; the chart stacks by window total) — a single --cat-1~4 token set.
+// Aligned 1:1 with ModelCostCard's cost_cache_creation→--cat-1 … cost_output→--cat-4 mapping
+// → consistent legend colours across ledger category rows · Token volume stack · model sub-bars.
 const TOKEN_CATEGORIES = [
   { key: 'cache_creation_tokens', label: 'Cache write', colorVar: '--cat-1' },
   { key: 'cache_read_tokens',     label: 'Cache read', colorVar: '--cat-2' },
@@ -34,7 +54,7 @@ const TOKEN_CATEGORIES = [
   { key: 'output_tokens',         label: 'Output',      colorVar: '--cat-4' },
 ];
 
-// 세션 비용 분포 히스토그램 bins. 마지막 bin = open-ended outlier ($100+, --warn).
+// Session cost distribution histogram bins. Last bin = open-ended outlier ($100+, --warn).
 const SESSION_COST_BINS = [
   { label: '$0–0.01',   min: 0,    max: 0.01,        isOutlier: false },
   { label: '$0.01–0.05',min: 0.01, max: 0.05,        isOutlier: false },
@@ -48,34 +68,32 @@ const SESSION_COST_BINS = [
   { label: '$100+',     min: 100,  max: Infinity,    isOutlier: true  },
 ];
 
-// parse_error_ratio 임계 — 초과일 막대 --crit 강조.
+// parse_error_ratio threshold — bars on days above it get --crit emphasis.
 const PARSE_ERROR_CRIT_THRESHOLD = 0.05;
 
-// 7d window = 1주 사용 패턴 흡수 · ±2σ = 정규분포 95% CI → band 밖 = anomaly (RED 방법론).
+// 7d window = absorbs a week's usage pattern · ±2σ = 95% CI of a normal distribution → outside the band = anomaly (RED method).
 const ROLLING_WINDOW = 7;
 const ANOMALY_SIGMA = 2;
 
 function ScreenCost() {
-  const {
-    PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner, INITIAL_REGION_STATE, getRegionSummary,
-    SplitRow, Disclosure,
-  } = window.UI;
 
-  const [days, setDays] = useStateC(30);
+  const [days, setDays] = useStateC(() => getViewState(VIEW_STATE_C).days);
+  useEffectC(() => { setViewState(VIEW_STATE_C, { days }); }, [days]);
+  useEffectC(() => watchViewState(VIEW_STATE_C, (view) => setDays(view.days)), []);
   const [refreshTick, setRefreshTick] = useStateC(0);
   // "As of" = client receive time of the LATEST successful fetch → one stamp per screen, kept across waves.
   const [asOfAt, setAsOfAt] = useStateC(null);
 
-  // 패널별 fetch state 분리 — 한 fetch 실패가 화면 전체를 blank 시키지 않도록.
-  const [kpiState,      setKpiState]      = useStateC(INITIAL_REGION_STATE); // KPI band (고정 윈도우 — days 무관)
+  // Separate fetch state per panel — so one failed fetch does not blank the whole screen.
+  const [kpiState,      setKpiState]      = useStateC(INITIAL_REGION_STATE); // KPI band (fixed window — independent of days)
   const [tokenState,    setTokenState]    = useStateC(INITIAL_REGION_STATE);
   const [modelState,    setModelState]    = useStateC(INITIAL_REGION_STATE);
   const [cacheState,    setCacheState]    = useStateC(INITIAL_REGION_STATE);
   const [sessionState,  setSessionState]  = useStateC(INITIAL_REGION_STATE);
   const [errorState,    setErrorState]    = useStateC(INITIAL_REGION_STATE);
-  const [turnState,     setTurnState]     = useStateC(INITIAL_REGION_STATE); // 턴 통계 (stop_reason 분포 + turns 집계)
+  const [turnState,     setTurnState]     = useStateC(INITIAL_REGION_STATE); // Turn statistics (stop_reason distribution + turns aggregate)
 
-  // wave 당 단일 AbortController — period 변경 / refresh 시 in-flight 요청 취소.
+  // A single AbortController per wave — cancels in-flight requests on period change / refresh.
   const abortRef = useRefC(null);
 
   const triggerRefresh = useCallbackC(() => setRefreshTick((t) => t + 1), []);
@@ -108,7 +126,7 @@ function ScreenCost() {
     return () => ctrl.abort();
   }, [days, refreshTick]);
 
-  // 패널 로딩 중 period 토글 비활성화 — 빠른 연타 시 abort 스톰 차단.
+  // Disable the period toggle while panels load — blocks an abort storm from rapid clicks.
   // Every payload counts: a gate reading a subset lets the toggle fire while a panel is still in flight.
   const panelStates = [kpiState, tokenState, modelState, cacheState, sessionState, errorState, turnState];
   const freshnessInput = getFreshnessInputC(asOfAt, panelStates);
@@ -120,7 +138,7 @@ function ScreenCost() {
 
   return (
     <div className="cost-screen flex flex-col">
-      {/* 공유 타입스케일(--fs 토큰 + fs 클래스) 마운트 — SPA 단일 screen 모델: cost 활성 시 토큰·클래스 가용화 (ui.jsx 정의 소비, 미정의 시 클래스 no-op 회귀 차단). */}
+      {/* Mounts the shared type scale (--fs tokens + fs classes) — single-screen SPA model: makes tokens and classes available while cost is active (consumes the ui.jsx definitions; blocks the classes regressing to no-ops when undefined). */}
       <TypeScaleStyle/>
       <div className="flex-shrink-0">
         <PageHeader
@@ -196,7 +214,8 @@ function ScreenCost() {
         {/* both cards fit the 920px lg column at 2:1 → split from lg (a 1:1 half overlaps the stop-reason table); the decision pair's session table does not, so it keeps xl */}
         <SplitRow ratio="2:1" layout="equal" className="lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <Disclosure kind="status" level={3} title="Turn statistics" sub="Stop reasons and turn counts"
-            isFlush={window.UI.hasRegionRows(turnState, turnState.data?.stop_reasons ?? [])} className="cost-inst">
+            info={<StatNotes stats={TURN_STAT_TERMS_C}/>}
+            isFlush={hasRegionRows(turnState, turnState.data?.stop_reasons ?? [])} className="cost-inst">
             <RefreshingRegionC id={COST_REGION_IDS.turns} states={[turnState]}>
               <TurnStatsBody state={turnState} days={days} onRetry={triggerRefresh} failures={sourceFailures}/>
             </RefreshingRegionC>
@@ -220,7 +239,7 @@ function getFreshnessInputC(asOfAt, panelStates) {
 
 // Render order, one entry per region → the trend payload drawn twice counts once and speaks from its first region.
 function getCostSourceFailuresC({ kpiState, tokenState, modelState, cacheState, sessionState, errorState, turnState }) {
-  return window.UI.getSourceFailures([
+  return getSourceFailures([
     { source: 'cost KPIs', error: kpiState.error },
     { source: 'cost trend', error: tokenState.error },
     { source: 'cost by model', error: modelState.error },
@@ -250,7 +269,6 @@ function RefreshingRegionC({ id, states, className = '', children }) {
 }
 
 function InstrumentationTierC({ children }) {
-  const { SectionLabel } = window.UI;
 
   return (
     <section aria-labelledby="cost-instrumentation" className="mt-group-above">
@@ -317,10 +335,9 @@ const OUTSIDE_RANGE_C = 'outside its 7-day normal range';
  */
 function getSpendAlarmCopyC(hot, outsideDay) {
   if (!isSpendLegHotC(hot)) {
-    const day = window.UI.formatKstDay(outsideDay.fullDate);
+    const day = formatKstDay(outsideDay.fullDate);
     return { title: `${formatUsdC(outsideDay.actual)} on ${day}, ${OUTSIDE_RANGE_C}`, detail: formatNormalRangeC(outsideDay) };
   }
-  const { formatSpendSoFar, formatSpendMultiple } = window.UI;
   const isPaced = hot.paceCost !== null;
   const soFar = formatSpendSoFar(hot.todayCost);
   const title = isPaced ? `${soFar}, on pace for ${formatUsdC(hot.paceCost)} by end of day` : soFar;
@@ -330,7 +347,7 @@ function getSpendAlarmCopyC(hot, outsideDay) {
 
 // a trend day's band in words, "Normal range $a – $b" — the alarm detail, the keyboard readout and the hover tooltip read one form; both bounds one precision
 function formatNormalRangeC(row) {
-  const formatBound = window.UI.getMoneyColumnFormat([row.lowerBand, row.upperBand]);
+  const formatBound = getMoneyColumnFormat([row.lowerBand, row.upperBand]);
   return `Normal range ${formatBound(row.lowerBand)} \u2013 ${formatBound(row.upperBand)}`;
 }
 
@@ -346,7 +363,7 @@ function getLatestOutsideBandC(trendState) {
   return latest?.isAnomaly ? latest : null;
 }
 
-// cost-timeseries 응답은 `points` (구버전 `rows` 폴백 보존) · 미로드 state → 빈 배열.
+// The cost-timeseries response is `points` (`rows` is the fallback) · state not loaded → empty array.
 function getTrendPoints(trendState) {
   if (trendState.status !== 'ready') return [];
   return trendState.data?.points ?? trendState.data?.rows ?? [];
@@ -365,7 +382,6 @@ function isParseErrorCritDay(row) {
 
 // the Spend card's alarm rows under its head; a hairline closes the list above the stats
 function SpendAlarmRowsC({ rows }) {
-  const { AlarmRow } = window.UI;
 
   if (rows.length === 0) {
     return null;
@@ -396,7 +412,7 @@ function toFiniteOrNull(value) {
  */
 function getStatStatus(state, value, isEmpty) {
   // same branch as the payload's error card → a cold error stays 'error' while its Retry is in flight
-  if (window.UI.getRegionView(state) === 'error') return 'error';
+  if (getRegionView(state) === 'error') return 'error';
   if (state.status === 'loading') return 'loading';
   if (state.status === 'error') return 'error';
   if (isEmpty) return 'empty';
@@ -447,7 +463,7 @@ function getDayHoursLeft(fetchedAt, timeZone) {
   try {
     parts = new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', minute: 'numeric', hourCycle: 'h23' })
       .formatToParts(new Date(ms));
-  } catch (err) {
+  } catch {
     return null; // unknown zone → RangeError → the pace clause drops rather than guessing a zone
   }
   const hour = Number(parts.find((p) => p.type === 'hour')?.value);
@@ -519,7 +535,6 @@ function computeCacheShare(modelState) {
 const KPI_SOURCE_C = 'cost KPIs';
 
 function SpendCardC({ kpiState, hot, alarmRows = [], trendState, modelState, days, failures, onRetry }) {
-  const { getRegionView, RegionFailure, Card, Stack, StatRow, StatNotes } = window.UI;
   const stats = buildSpendStatsC({ kpiState, hot, trendState, modelState, days });
   const notes = stats.filter((stat) => stat.info);
 
@@ -579,20 +594,20 @@ function buildSpendStatsC({ kpiState, hot, trendState, modelState, days }) {
       status: getStatStatus(kpiState, costPerDone, false),
       value: formatUsdC(costPerDone),
       hint: `${formatIntC(doneCount)} finished tasks`,
-      info: <window.UI.DayTokens>Fixed 7-day window — the range above does not change it.</window.UI.DayTokens>,
+      info: <DayTokens>Fixed 7-day window — the range above does not change it.</DayTokens>,
       unavailableNote: 'No finished task in the last 7 days.',
     },
     {
       key: 'cache', label: `Cache share, ${modelDays}d`,
       source: 'cost by model', isHeld: isRegionHeldC(modelState), error: modelState.error,
       status: getStatStatus(modelState, cacheShare.share, cacheShare.isEmpty),
-      value: cacheShare.share === null ? null : window.UI.formatPct(cacheShare.share * 100),
+      value: cacheShare.share === null ? null : formatPct(cacheShare.share * 100),
       hint: cacheShare.cacheCost === null ? '' : `${formatUsdC(cacheShare.cacheCost)} on cache reads + writes`,
       // the window ("30 days") stays one token; the sentence wraps around it
       info: cacheShare.totalCost === null ? null : (
-        <window.UI.DateRange range={getDaySpanC(modelDays)}>
+        <DateRange range={getDaySpanC(modelDays)}>
           {getCacheTotalNoteC({ listTotal: cacheShare.totalCost, days: modelDays })}
-        </window.UI.DateRange>
+        </DateRange>
       ),
       unavailableNote: 'No priced model cost in this window.',
     },
@@ -606,7 +621,7 @@ function getDaySpanC(days) {
   return `${days} days`;
 }
 
-// one sum, no reconciling clause → the list-price and recorded totals differ only by the window's edge-day cut (spec 44084 §9.2)
+// one sum, no reconciling clause → the list-price and recorded totals differ only by the window's edge-day cut
 function getCacheTotalNoteC({ listTotal, days }) {
   return `of ${formatUsdC(listTotal)} at list token prices, last ${getDaySpanC(days)}.`;
 }
@@ -622,7 +637,6 @@ function getShownDays(state, requestedDays) {
 
 // stat model → one StatRow stat; a non-ready stat says why on its context line, under its None or Not loaded word
 function buildStatC(stat) {
-  const { DayTokens, LAST_KNOWN_TEXT, getHeldCause } = window.UI;
   // an empty source → the loader reads Loading… alone; the stat label above already names the figure
   if (stat.status === 'loading') return { key: stat.key, label: stat.label, isLoading: true, source: '' };
   const value = <SpendStatValueC stat={stat}/>;
@@ -636,16 +650,15 @@ function buildStatC(stat) {
   return { key: stat.key, label: stat.label, value, context: note ? <span title={note}><DayTokens>{note}</DayTokens></span> : null };
 }
 
-// a failed read states its cause under Not loaded (spec 44084 §2.2) — the notice carries the next step
+// a failed read states its cause under Not loaded — the notice carries the next step
 function getStatContextNoteC(stat) {
   if (stat.status === 'ready') return stat.hint || null;
   if (stat.status !== 'error') return getStatNote(stat.status, stat.unavailableNote);
-  return window.UI.getReadFailureCause(stat.error);
+  return getReadFailureCause(stat.error);
 }
 
 // Report surface → neutral chrome; a hot day carries its tone on a glyph beside the figure, the alarm rows hold the words.
 function SpendStatValueC({ stat }) {
-  const { AbsentValue, ToneGlyph } = window.UI;
   // a failed read is Not loaded, a read that holds nothing is None → the context line names the cause
   if (stat.status !== 'ready') return <AbsentValue kind={stat.status === 'error' ? 'not-loaded' : 'none'}/>;
   if (!stat.tone) return stat.value;
@@ -669,7 +682,6 @@ function getPriorCutTextC(prior) {
 
 // Window change — direction rides on the glyph, never on the text colour; an equal window reads level, with no glyph.
 function TrendDeltaTextC({ delta, prior, noun }) {
-  const { DayTokens } = window.UI;
   if (!prior) return 'No comparison — the prior window did not arrive with this range.';
   const span = `the previous ${prior.days} days`;
   if (delta === null) return <DayTokens>{`No comparison — ${span} held no ${noun}.`}</DayTokens>;
@@ -679,7 +691,7 @@ function TrendDeltaTextC({ delta, prior, noun }) {
     <>
       <span className="mr-label-inline" aria-hidden="true">{glyph}</span>
       <span className="sr-only">{direction} </span>
-      <DayTokens>{`${window.UI.formatPct(Math.abs(delta))} on ${span}`}</DayTokens>
+      <DayTokens>{`${formatPct(Math.abs(delta))} on ${span}`}</DayTokens>
     </>
   );
 }
@@ -690,7 +702,6 @@ function TrendDeltaTextC({ delta, prior, noun }) {
  * the very series already drawn.
  */
 function CostTrendCard({ state, days, failures, onRetry }) {
-  const { Card, QuietButton } = window.UI;
   const [bandOn, setBandOn] = useStateC(false);
 
   const points = getTrendPoints(state);
@@ -717,7 +728,6 @@ function CostTrendCard({ state, days, failures, onRetry }) {
 }
 
 function CostTrendBody({ state, days, bandOn, failures, onRetry }) {
-  const { getRegionView, LoadingPlaceholder, RegionFailure } = window.UI;
 
   if (getRegionView(state) === 'loading') {
     return <LoadingPlaceholder label="cost trend" minHeight={260}/>;
@@ -729,7 +739,7 @@ function CostTrendBody({ state, days, bandOn, failures, onRetry }) {
 
   const points = getTrendPoints(state);
   if (points.length === 0) {
-    return <EmptyStateC message={`No cost events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No cost events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   // Band rows extend buildTrendRow, so both chart modes read one row shape.
@@ -778,7 +788,7 @@ function toTrendReadoutPoint(row) {
 
 // Focus/arrow readout carries the same normal range the hover tooltip shows → keyboard users get the σ context too.
 function getTrendReadout(row, bandOn) {
-  const base = window.UI.getChartReadout(toTrendReadoutPoint(row), formatUsdC);
+  const base = getChartReadout(toTrendReadoutPoint(row), formatUsdC);
   const hasBand = bandOn && Number.isFinite(row.lowerBand) && Number.isFinite(row.upperBand);
   return hasBand ? `${base}, ${formatNormalRangeC(row).toLowerCase()}` : base;
 }
@@ -794,7 +804,6 @@ function getBandRangeC(row) {
  */
 function CostTrendChart({ rows, bandOn }) {
   const { ResponsiveContainer, ComposedChart, Line, Area, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine } = window.Recharts;
-  const { getChartImageProps, getRovingIndex } = window.UI;
   const [activeIndex, setActiveIndex] = useStateC(null);
 
   const points = rows.map(toTrendReadoutPoint);
@@ -971,7 +980,6 @@ function CostTrendTooltipC({ active, payload, bandOn }) {
 }
 
 function TokenStackedBody({ state, days, failures, onRetry }) {
-  const { getRegionView, LoadingPlaceholder, RegionFailure, Stack } = window.UI;
 
   if (getRegionView(state) === 'loading') {
     return <LoadingPlaceholder label="token trend" minHeight={300}/>;
@@ -983,7 +991,7 @@ function TokenStackedBody({ state, days, failures, onRetry }) {
 
   const points = getTrendPoints(state);
   if (points.length === 0) {
-    return <EmptyStateC message={`No cost events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No cost events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   const shares = computeTokenShares(points);
@@ -1003,7 +1011,7 @@ function TokenStackedBody({ state, days, failures, onRetry }) {
       {shares && <TokenShareRowC shares={shares}/>}
       {/* 7d = stacked column · 30d/90d = stacked area. */}
       <div style={{ width: '100%', height: 280 }}
-        {...window.UI.getChartImageProps(getGapNameC('Daily tokens', dayPoints), dayPoints, formatTokenCompactC)}>
+        {...getChartImageProps(getGapNameC('Daily tokens', dayPoints), dayPoints, formatTokenCompactC)}>
         {days === 7 ? <TokenStackedColumn points={points} order={order}/> : <TokenStackedArea points={points} order={order}/>}
       </div>
     </Stack>
@@ -1019,7 +1027,7 @@ function getTokenTotal(row) {
   return TOKEN_CATEGORIES.reduce((sum, cat) => sum + (Number(row[cat.key]) || 0), 0);
 }
 
-// 토큰 누적 차트용 row builder (Area·Column 공유).
+// Row builder for the cumulative token chart (shared by Area and Column).
 function toTokenChartRows(points) {
   return points.map((p) => {
     const isNoData = isNoDataPointC(p);
@@ -1080,7 +1088,7 @@ function getTokenStackOrder(shares) {
 }
 
 function formatTokenShareC(share) {
-  return window.UI.formatPct(share * 100, 1);
+  return formatPct(share * 100, 1);
 }
 
 // Input/Output are invisible against cache read on the shared axis → their shares stated as text.
@@ -1221,19 +1229,18 @@ function TokenTooltipC({ active, payload }) {
  * under-report output. A model with no catalog price falls back to that count ratio.
  */
 function computeCategoryCostRows(modelCostRows) {
-  const categoryRates = window.TOKEN_CATEGORY_RATES || [];
-  const acc = new Map(categoryRates.map((cat) => [cat.key, { tokens: 0, cost: 0 }]));
+  const acc = new Map(TOKEN_CATEGORY_RATES.map((cat) => [cat.key, { tokens: 0, cost: 0 }]));
 
   for (const m of modelCostRows) {
-    for (const cat of categoryRates) {
+    for (const cat of TOKEN_CATEGORY_RATES) {
       const bucket = acc.get(cat.key);
       bucket.tokens += m[cat.key];
       bucket.cost += m[`cost_${cat.rateKey}`];
     }
   }
 
-  const totalCost = categoryRates.reduce((s, cat) => s + acc.get(cat.key).cost, 0);
-  return categoryRates.map((cat) => ({
+  const totalCost = TOKEN_CATEGORY_RATES.reduce((s, cat) => s + acc.get(cat.key).cost, 0);
+  return TOKEN_CATEGORY_RATES.map((cat) => ({
     key: cat.key,
     label: cat.label,
     colorVar: cat.colorVar,
@@ -1246,7 +1253,7 @@ function computeCategoryCostRows(modelCostRows) {
 // Row 0 of the ledger — where the money goes by token category, as one 100% bar plus its legend.
 function CategoryShareRowC({ rows }) {
   const total = rows.reduce((s, r) => s + r.cost, 0);
-  const formatCost = window.UI.getMoneyColumnFormat(rows.map((r) => r.cost));
+  const formatCost = getMoneyColumnFormat(rows.map((r) => r.cost));
   if (total <= 0) {
     return <div role="note" className="fs-meta text-dim">No priced token cost in this window — category split unavailable.</div>;
   }
@@ -1256,7 +1263,7 @@ function CategoryShareRowC({ rows }) {
       <div
         className="flex h-2 rounded-sm overflow-hidden bg-sunken"
         role="img"
-        aria-label={rows.map((r) => `${r.label} ${window.UI.formatPct(r.pct * 100)}`).join(', ')}>
+        aria-label={rows.map((r) => `${r.label} ${formatPct(r.pct * 100)}`).join(', ')}>
         {rows.map((r) => (
           <div key={r.key} style={{ width: `${r.pct * 100}%`, background: `rgb(var(${r.colorVar}) / 0.8)` }}/>
         ))}
@@ -1265,7 +1272,7 @@ function CategoryShareRowC({ rows }) {
         {rows.map((r) => (
           <span key={r.key} className="flex items-center gap-label-inline fs-meta text-dim">
             <span className="w-2.5 h-2.5 rounded-sm" style={{ background: `rgb(var(${r.colorVar}))` }}/>
-            {r.label} {window.UI.formatPct(r.pct * 100)} · {formatCost(r.cost)}
+            {r.label} {formatPct(r.pct * 100)} · {formatCost(r.cost)}
           </span>
         ))}
       </div>
@@ -1273,10 +1280,10 @@ function CategoryShareRowC({ rows }) {
   );
 }
 
-// ModelCostCard — 모델별 누적 비용 (4분류 contribution 분해 stacked bar).
+// ModelCostCard — cumulative cost per model (stacked bar breaking down the 4-category contribution).
 
-// 비실모델 버킷 — 'unknown' = COALESCE(model,'unknown') 미귀속 legacy 행 ·
-// '<synthetic>' = subagent-scan sentinel (서버가 zero-token 행은 제외, 잔존 행도 실모델 아님).
+// Non-real-model buckets — 'unknown' = legacy rows not attributed by COALESCE(model,'unknown') ·
+// '<synthetic>' = subagent-scan sentinel (the server excludes zero-token rows; leftover rows are not real models either).
 const UNATTRIBUTED_MODEL_KEYS = new Set(['unknown', '<synthetic>']);
 const UNATTRIBUTED_MODEL_LABEL = 'Unattributed';
 
@@ -1285,17 +1292,13 @@ function isUnattributedModel(model) {
 }
 
 function ModelCostCard({ state, days, failures, onRetry }) {
-  const { Card, Link } = window.UI;
   const [isShowingAll, setShowingAll] = useStateC(false);
 
   const rows = state.status === 'ready' ? (state.data?.rows ?? []) : [];
-  // pill 카운트 분리 — 실모델 N개 + 미귀속 legacy 1개를 합산 표기하지 않음.
-  const unattributedCount = rows.reduce((s, r) => s + (isUnattributedModel(r.model) ? 1 : 0), 0);
-  const realModelCount = rows.length - unattributedCount;
-  // 단가 카탈로그 미등록 실모델 — COUNT 폴백 분배 중임을 카드 레벨에서 가시화 (F28).
-  // getTokenRate = exact + family-prefix → date-suffixed id 는 family 단가로 해소되므로 실제 miss 만 카운트.
+  // Real models missing from the price catalogue — makes the COUNT fallback distribution visible at card level.
+  // getTokenRate = exact + family-prefix → date-suffixed ids resolve to the family price, so only real misses count.
   const fallbackCount = rows.reduce(
-    (s, r) => s + (!isUnattributedModel(r.model) && !window.getTokenRate(r.model) ? 1 : 0), 0);
+    (s, r) => s + (!isUnattributedModel(r.model) && !getTokenRate(r.model) ? 1 : 0), 0);
   const modelRows = buildModelCostRows(rows);
   const { other } = rollupModelRows(modelRows, getListBudgetC(CARD_SIZE.MODEL));
   const fallbackNote = fallbackCount > 0
@@ -1306,7 +1309,7 @@ function ModelCostCard({ state, days, failures, onRetry }) {
     <Card
       size={CARD_SIZE.MODEL}
       title="Cost by model"
-      isFlush={window.UI.hasRegionRows(state, state.data?.rows ?? [])}
+      isFlush={hasRegionRows(state, state.data?.rows ?? [])}
       info={`Cost per agent is not available — cost events carry a model, not an agent. A session using several models counts under each, so the Total row carries no session count.${fallbackNote}`}
       foot={other && (
         <ModelCostFootC modelCount={modelRows.length} isShowingAll={isShowingAll} onToggle={() => setShowingAll((v) => !v)}/>
@@ -1340,11 +1343,11 @@ function ModelCostFootC({ modelCount, isShowingAll, onToggle }) {
 const CARD_SIZE = Object.freeze({ MODEL: 'M', SESSION: 'L' });
 
 function getListBudgetC(size) {
-  return window.UI.CARD_SLOTS[size].rowCount;
+  return CARD_SLOTS[size].rowCount;
 }
 
-// Top-N 실모델 + 나머지 'Other' 롤업 (T-CST-3 — NOT pie). 미귀속/단가미상 행은 정상 실모델과
-// 동일 정렬 풀에서 비용 desc → 상위 N 외 전부 단일 Other 버킷으로 합산 — N = 카드 행 예산, 초과 없음.
+// Top-N real models + the rest rolled up as 'Other' (never a pie). Unattributed/unknown-price rows sort by cost desc
+// in the same pool as normal real models → everything outside the top N is summed into one Other bucket — N = card row budget, never exceeded.
 function rollupModelRows(modelRows, topN) {
   const sorted = modelRows.slice().sort((a, b) => b.cost_usd - a.cost_usd);
   if (sorted.length <= topN) {
@@ -1363,7 +1366,6 @@ function rollupModelRows(modelRows, topN) {
 }
 
 function ModelCostBody({ state, days, failures, onRetry, isShowingAll = false }) {
-  const { getRegionView, LoadingPlaceholder, RegionFailure, SectionLabel, Stack, Table, TableRow, TableCell } = window.UI;
 
   if (getRegionView(state) === 'loading') {
     return <LoadingPlaceholder label="cost by model" minHeight={300}/>;
@@ -1375,14 +1377,14 @@ function ModelCostBody({ state, days, failures, onRetry, isShowingAll = false })
 
   const rows = state.data?.rows ?? [];
   if (rows.length === 0) {
-    return <EmptyStateC message={`No per-model cost events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No per-model cost events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   const modelRows = buildModelCostRows(rows);
   const { top, other } = rollupModelRows(modelRows, isShowingAll ? modelRows.length : getListBudgetC(CARD_SIZE.MODEL));
   const totalCost = modelRows.reduce((s, r) => s + r.cost_usd, 0);
-  const formatCost = window.UI.getMoneyColumnFormat([...top.map((r) => r.cost_usd), ...(other ? [other.cost_usd] : []), totalCost]);
-  const formatAvg = window.UI.getMoneyColumnFormat(top.map(getAvgPerSessionC).filter((v) => v !== null));
+  const formatCost = getMoneyColumnFormat([...top.map((r) => r.cost_usd), ...(other ? [other.cost_usd] : []), totalCost]);
+  const formatAvg = getMoneyColumnFormat(top.map(getAvgPerSessionC).filter((v) => v !== null));
 
   return (
     // the body is flush for the ledger → the labels and the share block take the card padding themselves
@@ -1421,10 +1423,10 @@ function ModelCostBody({ state, days, failures, onRetry, isShowingAll = false })
 // Sessions + Avg / session as one right-aligned cell — a session using several models counts under each, so a folded row sums neither
 function NotSummedCellC({ view }) {
   return (
-    <window.UI.TableCell view={view} kind="span" start={2} textRole="meta" isNumeric className="text-faint"
+    <TableCell view={view} kind="span" start={2} textRole="meta" isNumeric className="text-faint"
       title="Not summed: a session using several models counts under each.">
       Not summed
-    </window.UI.TableCell>
+    </TableCell>
   );
 }
 
@@ -1442,10 +1444,9 @@ function getAvgPerSessionC(r) {
 /**
  * One ledger row — token columns behind the row's own expand.
  * The default table stays at the four columns a spend decision needs.
- * formatCost / formatAvg are required: the card picks one precision per money column (window.UI.getMoneyColumnFormat).
+ * formatCost / formatAvg are required: the card picks one precision per money column (getMoneyColumnFormat).
  */
 function ModelCostRow({ r, view, formatCost, formatAvg }) {
-  const { DisclosureChevron, TableRow, TableCell } = window.UI;
   const [expanded, setExpanded] = useStateC(false);
   const avgPerSession = getAvgPerSessionC(r);
 
@@ -1465,10 +1466,10 @@ function ModelCostRow({ r, view, formatCost, formatAvg }) {
         </TableCell>
         <TableCell view={view} textRole="meta" label="Cost" isNumeric>{formatCost(r.cost_usd)}</TableCell>
         <TableCell view={view} textRole="meta" label="Sessions" isNumeric>
-          {r.session_count === null ? <window.UI.AbsentValue kind="none"/> : formatIntC(r.session_count)}
+          {r.session_count === null ? <AbsentValue kind="none"/> : formatIntC(r.session_count)}
         </TableCell>
         <TableCell view={view} textRole="meta" label="Avg / session" isNumeric>
-          {avgPerSession === null ? <window.UI.AbsentValue kind="none"/> : formatAvg(avgPerSession)}
+          {avgPerSession === null ? <AbsentValue kind="none"/> : formatAvg(avgPerSession)}
         </TableCell>
       </TableRow>
       {expanded && (
@@ -1488,9 +1489,9 @@ function getModelTokenDetail(r) {
     + ` · cache read ${formatTokenCompactC(r.cache_read_tokens)} · cache write ${formatTokenCompactC(r.cache_creation_tokens)}`;
 }
 
-// 모델별 카테고리 USD 기여도 (sub-bar · computeCategoryCostRows 입력) — 단가 가중(tokens × rate/1M) 분배.
-// 토큰 COUNT 비율은 카테고리간 단가차(output vs cache_read ~50배) 무시 → output 과소표시 → 단가 가중으로 교정.
-// 단가 미상 모델(카탈로그 키 부재) → rate=1 = COUNT 비율 폴백 + rateFallback 마킹 (silent degrade 차단, F28).
+// Per-model category USD contribution (sub-bar · computeCategoryCostRows input) — distributed weighted by price (tokens × rate/1M).
+// A token COUNT ratio ignores the price gap between categories (output vs cache_read ~50x) → understates output → corrected by price weighting.
+// Model with unknown price (no catalogue key) → rate=1 = COUNT ratio fallback + rateFallback marking (blocks a silent degrade).
 function buildModelCostRows(rows) {
   return mergeUnattributedRowsC(rows.map((r) => {
     const inputN  = Number(r.input_tokens) || 0;
@@ -1499,8 +1500,8 @@ function buildModelCostRows(rows) {
     const cacheC  = Number(r.cache_creation_tokens) || 0;
     const cost    = Number(r.cost_usd) || 0;
     const unattributed = isUnattributedModel(r.model);
-    // getTokenRate = exact + family-prefix — date-suffixed id 도 family 단가로 해소.
-    const rates = window.getTokenRate(r.model);
+    // getTokenRate = exact + family-prefix — date-suffixed ids also resolve to the family price.
+    const rates = getTokenRate(r.model);
     const rateFallback = !rates;
     const rateOf = (key) => (rates ? (Number(rates[key]) || 0) : 1);
     const weights = {
@@ -1512,7 +1513,7 @@ function buildModelCostRows(rows) {
     const weightSum = weights.input + weights.output + weights.cache_read + weights.cache_creation;
     const split = (w) => (weightSum > 0 ? (cost * w) / weightSum : 0);
     return {
-      // 미귀속 legacy 행은 축약 정규식 비매치 → 명시 라벨로 치환.
+      // Unattributed legacy rows do not match the abbreviation regex → replaced with an explicit label.
       model: getModelLabelC(r.model),
       fullModel: r.model,
       unattributed,
@@ -1553,11 +1554,7 @@ function mergeUnattributedRowsC(modelRows) {
   return [...modelRows.filter((r) => !r.unattributed), merged];
 }
 
-// C2 결정(차트→테이블 전환 KEEP)으로 ModelCostChart / ModelCostTooltipC 제거 — 모델별 비용은
-// ModelCostBody 테이블이 담당(share 막대 스캔 가능). Recharts 는 다른 차트에서 계속 사용.
-
 function CacheHitBody({ state, days, failures, onRetry }) {
-  const { getRegionView, LoadingPlaceholder, RegionFailure, Stack } = window.UI;
 
   if (getRegionView(state) === 'loading') {
     return <LoadingPlaceholder label="cache hit rate" minHeight={220}/>;
@@ -1569,12 +1566,12 @@ function CacheHitBody({ state, days, failures, onRetry }) {
 
   const rows = state.data?.rows ?? [];
   if (rows.length === 0) {
-    return <EmptyStateC message={`No cache-hit events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No cache-hit events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
-  // 헤더 summary = 합산(pooled) 적중률 — Σcache_read / Σ(input+cache_read).
-  // 일별 비율 평균(mean-of-daily-rates)은 저트래픽 일을 고트래픽 일과 동일 가중해 왜곡 →
-  // 표본 가중 합산으로 교정 (A5). 서버 per-day 분모(input+cache_read)와 동일 기준.
+  // Header summary = pooled hit rate — Σcache_read / Σ(input+cache_read).
+  // A mean of daily rates weights low-traffic days the same as high-traffic days and distorts →
+  // corrected with a sample-weighted pool. Same basis as the server's per-day denominator (input+cache_read).
   const totalCacheRead = rows.reduce((s, r) => s + (Number(r.total_cache_read) || 0), 0);
   const totalInputAll  = rows.reduce((s, r) => s + (Number(r.total_input) || 0), 0);
   const pooledDenominator = totalInputAll + totalCacheRead;
@@ -1590,7 +1587,7 @@ function CacheHitBody({ state, days, failures, onRetry }) {
     total_input: Number(r.total_input) || 0,
   }));
 
-  // 실측 범위로 Y 도메인 auto-zoom — 고정 [0,100] 은 99%대 변동을 평탄화함.
+  // Y-domain auto-zoom to the measured range — a fixed [0,100] flattens variation in the 99% range.
   const yDomain = computeCacheYDomain(chartRows);
   // line gaps (connectNulls off) stay silent on their own → the strip names them
   const gapLabel = getNoDataLabelC(chartRows.map((r) => r.rate_pct));
@@ -1601,25 +1598,25 @@ function CacheHitBody({ state, days, failures, onRetry }) {
     <Stack gap="block">
       <div className="flex items-baseline gap-label">
         <div className="fs-stat font-semibold tabular-nums">
-          {pooledRate === null ? <window.UI.AbsentValue kind="none"/> : window.UI.formatPct(pooledRate * 100)}
+          {pooledRate === null ? <AbsentValue kind="none"/> : formatPct(pooledRate * 100)}
         </div>
         <div className="fs-meta text-dim">pooled hit rate</div>
         {gapLabel && <div className="fs-meta text-faint">{gapLabel}</div>}
       </div>
       {flatRate === null ? (
         <div style={{ width: '100%', height: 220 }}
-          {...window.UI.getChartImageProps(getGapNameC('Daily cache hit rate', ratePoints), ratePoints, (v) => window.UI.formatPct(v))}>
+          {...getChartImageProps(getGapNameC('Daily cache hit rate', ratePoints), ratePoints, (v) => formatPct(v))}>
           <CacheHitChart rows={chartRows} yDomain={yDomain}/>
         </div>
       ) : (
-        <div className="fs-meta text-dim">{`Flat at ${window.UI.formatPct(flatRate)} every day with data — no line to draw.`}</div>
+        <div className="fs-meta text-dim">{`Flat at ${formatPct(flatRate)} every day with data — no line to draw.`}</div>
       )}
     </Stack>
   );
 }
 
-// 적중률 라인 Y 도메인 — 실측 min/max 에 패딩(±1%p) 후 [0,100] 클램프.
-// 유효값 0개 / 단일값이면 고정 [0,100] 폴백 (auto-zoom 무의미).
+// Hit-rate line Y domain — measured min/max padded (±1%p), then clamped to [0,100].
+// 0 valid values / a single value → fixed [0,100] fallback (auto-zoom is meaningless).
 function computeCacheYDomain(chartRows) {
   const vals = chartRows
     .map((r) => r.rate_pct)
@@ -1636,14 +1633,14 @@ function computeCacheYDomain(chartRows) {
 function getFlatCacheRate(chartRows) {
   const vals = chartRows.map((r) => r.rate_pct).filter(Number.isFinite);
   if (vals.length === 0) return null;
-  const labels = new Set(vals.map((v) => window.UI.formatPct(v)));
+  const labels = new Set(vals.map((v) => formatPct(v)));
   return labels.size === 1 ? vals[0] : null;
 }
 
 // Widest tick label ("100.0%") sets the axis width → the top label is never clipped.
 function getCacheAxisWidth(yDomain, decimals) {
   const widest = Math.max(...yDomain.map((v) => `${v.toFixed(decimals)}%`.length));
-  return widest * window.UI.CHART_TICK_CHAR_PX + 12;
+  return widest * CHART_TICK_CHAR_PX + 12;
 }
 
 // Multiples of one 1/2/5 step inside the domain → a top clamped at 100 is always a tick; a ≥5-point domain steps in whole percents.
@@ -1663,7 +1660,7 @@ function getRoundStepC(raw) {
 function CacheHitChart({ rows, yDomain = [0, 100] }) {
   const { ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid } = window.Recharts;
 
-  // 실측 도메인 폭이 좁으면(<5%p) 소수 1자리 눈금, 넓으면 정수 눈금 — 한 축 한 정밀도 (design.md §12.2 Axis precision).
+  // Narrow measured domain (<5%p) → one-decimal ticks, wide → integer ticks — one precision per axis (design.md §12.2 Axis precision).
   const narrow = yDomain[1] - yDomain[0] < 5;
 
   return (
@@ -1679,7 +1676,7 @@ function CacheHitChart({ rows, yDomain = [0, 100] }) {
         <YAxis
           domain={yDomain}
           ticks={getCacheTicks(yDomain)}
-          tickFormatter={(v) => window.UI.formatPct(v, narrow ? 1 : 0)}
+          tickFormatter={(v) => formatPct(v, narrow ? 1 : 0)}
           tick={axisTickStyle}
           axisLine={{ stroke: 'rgb(var(--line))' }}
           tickLine={false}
@@ -1711,7 +1708,7 @@ function CacheHitTooltipC({ active, payload }) {
     <div className={tooltip.className} style={tooltip.style}>
       <div className="mb-label text-ink font-semibold">{row.fullDate}</div>
       <div className="text-dim">
-        Hit rate {ratePct === null || ratePct === undefined ? 'no data' : window.UI.formatPct(ratePct)}
+        Hit rate {ratePct === null || ratePct === undefined ? 'no data' : formatPct(ratePct)}
       </div>
       <div className="text-dim">
         cache_read {formatTokenCompactC(row.total_cache_read)} · input {formatTokenCompactC(row.total_input)}
@@ -1752,11 +1749,10 @@ const SESSION_RANK_NOTE_C = 'Sessions ranked by spend in this window.';
 function getSpendConcentrationText(concentration, sessionCount) {
   if (!concentration) return null;
   const who = concentration.count === 1 ? 'The costliest session' : `The costliest ${concentration.count} sessions`;
-  return `${who} of ${formatIntC(sessionCount)} ${concentration.count === 1 ? 'holds' : 'hold'} ${window.UI.formatPct(concentration.share * 100)} of the spend in this window.`;
+  return `${who} of ${formatIntC(sessionCount)} ${concentration.count === 1 ? 'holds' : 'hold'} ${formatPct(concentration.share * 100)} of the spend in this window.`;
 }
 
 function SessionDistributionCard({ state, days, failures, onRetry }) {
-  const { Card } = window.UI;
   const [histogramOpen, setHistogramOpen] = useStateC(false);
   const truncated = state.status === 'ready' && state.data?.truncated === true;
   const totalCount = state.status === 'ready' ? Number(state.data?.total_session_count) || 0 : 0;
@@ -1773,7 +1769,7 @@ function SessionDistributionCard({ state, days, failures, onRetry }) {
     <Card
       size={CARD_SIZE.SESSION}
       title="Most expensive sessions"
-      isFlush={window.UI.hasRegionRows(state, rollup.top)}
+      isFlush={hasRegionRows(state, rollup.top)}
       sub={sessions.length > 0 ? `Top ${Math.min(budget, sessions.length)} of ${formatIntC(sessions.length)}` : undefined}
       info={info}
       infoLabel="How spend concentrates"
@@ -1809,7 +1805,6 @@ const SESSION_COLUMNS = [
 
 // rows = the card's budgeted top sessions; the rest is the card foot's Other line.
 function SessionDistributionBody({ state, rows = [], days, failures, onRetry }) {
-  const { getRegionView, LoadingPlaceholder, RegionFailure, Table, getRowFocusProps } = window.UI;
   const [openSession, setOpenSession] = useStateC(null);
   const [activeRow, setActiveRow] = useStateC(0);
 
@@ -1821,10 +1816,10 @@ function SessionDistributionBody({ state, rows = [], days, failures, onRetry }) 
       onRetry={onRetry} failures={failures} minHeight={220}/>;
   }
   if (rows.length === 0) {
-    return <EmptyStateC message={`No session events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No session events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
-  const formatCost = window.UI.getMoneyColumnFormat(rows.map((s) => s.total_cost_usd));
+  const formatCost = getMoneyColumnFormat(rows.map((s) => s.total_cost_usd));
   const openRow = (index) => setOpenSession(rows[index]);
   const getFocusProps = (index) => getRowFocusProps({
     index, activeIndex: activeRow, count: rows.length, onActivate: openRow, onActiveChange: setActiveRow,
@@ -1847,7 +1842,7 @@ function SessionDistributionBody({ state, rows = [], days, failures, onRetry }) 
 // One label per model across the ledger, the session table and the drawer.
 function getModelLabelC(model) {
   if (!model || isUnattributedModel(model)) return UNATTRIBUTED_MODEL_LABEL;
-  return window.UI.getDisplayName('model', model) ?? UNATTRIBUTED_MODEL_LABEL;
+  return getDisplayName('model', model) ?? UNATTRIBUTED_MODEL_LABEL;
 }
 
 const SESSION_SHORT_ID_LENGTH = 8;
@@ -1867,7 +1862,6 @@ function getClampedInstantC(iso, nowMs) {
 
 // Drawer facts, a field with no value dropped rather than shown as a placeholder.
 function getSessionFactsC(session, nowMs) {
-  const { formatKstFull, hasFieldValue } = window.UI;
   const lastSeen = getClampedInstantC(session.last_event_at, nowMs);
   const facts = [
     ['Session', session.session_id, true],
@@ -1881,7 +1875,6 @@ function getSessionFactsC(session, nowMs) {
 }
 
 function SessionRowC({ session, view, formatCost, focusProps, onOpen }) {
-  const { formatRelativeTime, formatKstFull, MachineString, TableRow, TableCell } = window.UI;
   const modelLabel = getModelLabelC(session.top_model);
   const shortId = getSessionShortId(session.session_id);
   const lastSeen = getClampedInstantC(session.last_event_at, Date.now());
@@ -1898,14 +1891,13 @@ function SessionRowC({ session, view, formatCost, focusProps, onOpen }) {
       <TableCell view={view} textRole="meta" label="Cost" isNumeric className="text-ink font-semibold">{formatCost(session.total_cost_usd)}</TableCell>
       <TableCell view={view} textRole="meta" label="Tokens" isNumeric>{formatTokenCompactC(session.total_tokens)}</TableCell>
       <TableCell view={view} textRole="meta" label="Last seen" isNumeric title={lastSeen ? formatKstFull(lastSeen) : undefined}>
-        {lastSeen ? formatRelativeTime(lastSeen) : <window.UI.AbsentValue kind="none"/>}
+        {lastSeen ? formatRelativeTime(lastSeen) : <AbsentValue kind="none"/>}
       </TableCell>
     </TableRow>
   );
 }
 
 function SessionDetailDrawerC({ session, onClose }) {
-  const { Cluster, DetailSurface, Link, MachineString } = window.UI;
   const facts = getSessionFactsC(session, Date.now());
 
   return (
@@ -1947,7 +1939,6 @@ function SessionIdCopyC({ id }) {
 }
 
 function SessionHistogramDrawerC({ bins, total, onClose }) {
-  const { DetailSurface } = window.UI;
 
   return (
     <DetailSurface open onClose={onClose} variant="drawer"
@@ -1973,7 +1964,7 @@ function SessionHistogramLegendC() {
       {items.map((item) => (
         <li key={item.key} className="flex items-center gap-label-inline">
           <span className="inline-block w-3 h-3 rounded-sm" style={{ background: item.color }} aria-hidden="true"/>
-          {item.tone && <span className={`text-${item.tone}`} aria-hidden="true">{window.UI.TONE_GLYPH[item.tone]}</span>}
+          {item.tone && <span className={`text-${item.tone}`} aria-hidden="true">{TONE_GLYPH[item.tone]}</span>}
           {item.label}
         </li>
       ))}
@@ -2030,7 +2021,6 @@ function SessionBinTooltipC({ active, payload }) {
 }
 
 function ParseErrorBody({ state, days, failures, onRetry }) {
-  const { getRegionView, Badge, LoadingPlaceholder, RegionFailure, Stack, StatRow } = window.UI;
 
   if (getRegionView(state) === 'loading') {
     return <LoadingPlaceholder label="unreadable log entries" minHeight={220}/>;
@@ -2042,13 +2032,13 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
 
   const rows = state.data?.rows ?? [];
   if (rows.length === 0) {
-    return <EmptyStateC message={`No data in the last ${days} days.`}/>;
+    return <EmptyStateC message="No data" hint={`Nothing was recorded in the last ${days} days.`}/>;
   }
 
   const totalErrors = rows.reduce((s, r) => s + (Number(r.error_count) || 0), 0);
   const totalEvents = rows.reduce((s, r) => s + (Number(r.total_count) || 0), 0);
 
-  // 마지막 발생일 — rows 는 event_date ASC 정렬 (server) · findLast 대신 수동 역순.
+  // Last occurrence date — rows are sorted event_date ASC (server) · manual reverse scan instead of findLast.
   let lastErrorDate = null;
   for (let i = rows.length - 1; i >= 0; i--) {
     if ((Number(rows[i].error_count) || 0) > 0) {
@@ -2073,12 +2063,12 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
           {critDays > 0 && (
             <div>
               {/* The Spend card's alarm rows own this alarm; inside the disclosure the count is a neutral fact. */}
-              <Badge role="metadata">{critDays} of <window.UI.NoWrap>{dayCount} days</window.UI.NoWrap> over threshold</Badge>
+              <Badge role="metadata">{critDays} of <NoWrap>{dayCount} days</NoWrap> over threshold</Badge>
             </div>
           )}
           <Stack gap="label">
-            <div style={{ width: '100%', height: window.UI.CARD_SLOTS.M.plotPx }}
-              {...window.UI.getChartImageProps('Daily unreadable log entries',
+            <div style={{ width: '100%', height: CARD_SLOTS.M.plotPx }}
+              {...getChartImageProps('Daily unreadable log entries',
                 rows.map((r) => ({ label: r.event_date, value: Number(r.error_count) || 0 })), formatIntC)}>
               <ParseErrorChart rows={chartRows}/>
             </div>
@@ -2086,8 +2076,8 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
           </Stack>
         </>
       ) : (
-        <EmptyStateC message={`No unreadable entries in ${days} days.`}
-          hint={`${rows.length} days analyzed · ${formatIntC(totalEvents)} events total`}/>
+        <EmptyStateC message="No unreadable entries"
+          hint={`${rows.length} day${rows.length === 1 ? '' : 's'} analyzed in the last ${days} days · ${formatIntC(totalEvents)} events total`}/>
       )}
     </Stack>
   );
@@ -2131,7 +2121,7 @@ function ParseErrorLegendC({ hasCritDay }) {
     <ul className="flex flex-wrap gap-x-block gap-y-list mt-label fs-meta text-dim" aria-label="Log integrity legend">
       <li className="flex items-center gap-label-inline"><span aria-hidden="true" className={swatchClass} style={{ background: PARSE_ERROR_COLOR.bar }}/>Unreadable entries</li>
       {hasCritDay && (
-        <li className="flex items-center gap-label-inline"><span aria-hidden="true" className={swatchClass} style={{ background: PARSE_ERROR_COLOR.critBar }}/><span className="text-crit" aria-hidden="true">{window.UI.TONE_GLYPH.crit}</span>Day over threshold</li>
+        <li className="flex items-center gap-label-inline"><span aria-hidden="true" className={swatchClass} style={{ background: PARSE_ERROR_COLOR.critBar }}/><span className="text-crit" aria-hidden="true">{TONE_GLYPH.crit}</span>Day over threshold</li>
       )}
       <li className="flex items-center gap-label-inline">
         <span aria-hidden="true" style={{ display: 'inline-block', width: 14, borderTop: `1px dashed ${PARSE_ERROR_COLOR.threshold}` }}/>
@@ -2196,14 +2186,14 @@ function ParseErrorTooltipC({ active, payload }) {
         Errors {formatIntC(row.error_count)} / total {formatIntC(row.total_count)}
       </div>
       <div className="text-dim">
-        Rate {window.UI.formatPct(row.error_ratio_pct)} · threshold {formatIntC(Math.ceil(row.threshold_count))}{row.isCrit ? ' · over threshold' : ''}
+        Rate {formatPct(row.error_ratio_pct)} · threshold {formatIntC(Math.ceil(row.threshold_count))}{row.isCrit ? ' · over threshold' : ''}
       </div>
     </div>
   );
 }
 
-// 7일 rolling window mean + std → ±N σ band. window 미만 / 빈 slice 행 → rollingMean=null (chart skip).
-// points 정렬은 ASC (cost-timeseries API).
+// 7-day rolling window mean + std → ±N σ band. Rows short of the window / empty slice → rollingMean=null (chart skip).
+// points are sorted ASC (cost-timeseries API).
 function computeAnomalyRows(points, window, sigma) {
   return points.map((p, i) => {
     const base = {
@@ -2214,7 +2204,7 @@ function computeAnomalyRows(points, window, sigma) {
       isAnomaly: false,
     };
     if (i < window - 1) return base;
-    // 직전 window 행 (현재 포함) → population std (N divisor).
+    // Preceding window rows (current included) → population std (N divisor).
     const slice = [];
     for (let j = i - window + 1; j <= i; j++) {
       if (isNoDataPointC(points[j])) continue;
@@ -2227,7 +2217,7 @@ function computeAnomalyRows(points, window, sigma) {
     const variance = slice.reduce((s, v) => s + (v - mean) ** 2, 0) / n;
     const std = Math.sqrt(variance);
     const upperBand = mean + sigma * std;
-    // 비용 음수 불가 → lower 클램프. std≈0 시 모두 정상 (isAnomaly=false).
+    // Cost cannot be negative → clamp lower. std≈0 → all normal (isAnomaly=false).
     const lowerBand = Math.max(0, mean - sigma * std);
     const isAnomaly = std > 0 && (base.actual > upperBand || base.actual < lowerBand);
     return { ...base, rollingMean: mean, upperBand, lowerBand, isAnomaly };
@@ -2261,10 +2251,10 @@ function getGapNameC(name, points) {
 }
 
 function getDayAxisPropsC(rows) {
-  return window.UI.getChartXAxisProps(rows.map((row) => row.date));
+  return getChartXAxisProps(rows.map((row) => row.date));
 }
 
-// cost-timeseries point → daily cost (USD). cost_usd 우선 · split 합산 폴백 보존.
+// cost-timeseries point → daily cost (USD). cost_usd first · keeps the split-sum fallback.
 function pointCostC(p) {
   if (!p) return 0;
   const direct = Number(p.cost_usd ?? p.total_cost_usd);
@@ -2273,14 +2263,14 @@ function pointCostC(p) {
   return Number.isFinite(split) ? split : 0;
 }
 
-// Axis style hoist — JSX inline-object 할당 회피.
+// Axis style hoist — avoids JSX inline-object allocation.
 // CSS style, not the font-size attribute — an SVG presentation attribute cannot resolve the --fs-meta token
 const axisTickStyle = { style: { fontSize: 'var(--fs-meta)', fontVariantNumeric: 'tabular-nums' }, fill: 'rgb(var(--faint))' };
 const anomalyAxisLineStyle = { stroke: 'rgb(var(--line))' };
 
-// Turn statistics body — /api/cost/turn-stats: stop_reason 분포 + turns 집계.
-// no_assistant_in_turn = tool-only(LLM 미응답) 턴 · end_turn = 실 LLM 턴.
-// 분포는 인라인 가로 막대(테이블 기반, sandbox-safe) — Recharts 미사용.
+// Turn statistics body — /api/cost/turn-stats: stop_reason distribution + turns aggregate.
+// no_assistant_in_turn = tool-only turn (no LLM reply) · end_turn = real LLM turn.
+// The distribution uses inline horizontal bars (table-based, sandbox-safe) — no Recharts.
 
 // stop_reason → label + one-line description; an undefined reason falls back to its raw id
 const STOP_REASON_META = {
@@ -2296,7 +2286,6 @@ function turnStopReasonMeta(reason) {
 }
 
 function TurnStatsBody({ state, days, failures, onRetry }) {
-  const { getRegionView, LoadingPlaceholder, RegionFailure, Stack } = window.UI;
 
   if (getRegionView(state) === 'loading') {
     return <LoadingPlaceholder label="turn statistics" minHeight={220}/>;
@@ -2310,7 +2299,7 @@ function TurnStatsBody({ state, days, failures, onRetry }) {
   const sessionPopulation = Number(state.data?.stop_reason_session_count) || 0;
   const turns = state.data?.turns ?? null;
   if (stopReasons.length === 0) {
-    return <EmptyStateC message={`No turn events in the last ${days} days.`}/>;
+    return <EmptyStateC message="No turn events" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   const totalEvents = stopReasons.reduce((s, r) => s + (Number(r.event_count) || 0), 0);
@@ -2336,37 +2325,36 @@ function getSessionTurnStat(turns, sessionPopulation) {
   const label = 'Turns per session';
   const counted = Number(turns.turn_session_count) || 0;
   if (counted === 0) return { label, value: null, context: 'No session logged a turn count.' };
-  const value = window.UI.formatDecimal(Number(turns.avg_turns_per_session) || 0);
+  const value = formatDecimal(Number(turns.avg_turns_per_session) || 0);
   const context = counted >= sessionPopulation
     ? `${formatIntC(counted)} sessions`
     : `${formatIntC(counted)} of ${formatIntC(sessionPopulation)} sessions`;
   return { label, value, context };
 }
 
-// 주 지표 = 세션당 턴 (SUM per session → AVG, 서버 집계) — maxTurns 예산 산정용 (F29).
-// 이벤트당 평균은 skew-sensitive 보조 지표로 격하.
+// Primary metric = turns per session (SUM per session → AVG, server aggregate) — for sizing the maxTurns budget.
+// The per-event average is demoted to a skew-sensitive secondary metric.
 function TurnAggregateRow({ turns, sessionPopulation }) {
   const stats = [
     getSessionTurnStat(turns, sessionPopulation),
-    { label: 'Avg turns per event', value: window.UI.formatDecimal(Number(turns.avg_turns) || 0) },
+    { label: 'Avg turns per event', value: formatDecimal(Number(turns.avg_turns) || 0) },
     { label: 'Most turns in one event', value: formatIntC(Number(turns.max_turns) || 0) },
     { label: 'Total turns', value: formatIntC(Number(turns.total_turns) || 0) },
   ];
 
   // the body is flush for the stop-reason table → the aggregates take the card padding themselves
-  return <window.UI.StatRow stats={stats} className="px-card-pad"/>;
+  return <StatRow stats={stats} className="px-card-pad"/>;
 }
 
-// stop_reason 분포 — 4컬럼 테이블 (분류 · 이벤트수+인라인바 · 세션수 · 비중). ≤5컬럼.
+// stop_reason distribution — 4-column table (category · event count + inline bar · session count · share). ≤5 columns.
 function getStopReasonSessionShare(sessionCount, population) {
   return population > 0 ? sessionCount / population : null;
 }
 
 function TurnStopReasonTable({ rows, totalEvents, sessionPopulation }) {
-  const { Table, TableRow, TableCell } = window.UI;
 
   return (
-    <Table caption="Counted once per stop reason" isCaptionShown columns={STOP_REASON_COLUMNS}>
+    <Table caption="Stop reasons" isCaptionShown columns={STOP_REASON_COLUMNS}>
       {(view) => rows.map((r) => {
         const meta = turnStopReasonMeta(r.stop_reason);
         const events = Number(r.event_count) || 0;
@@ -2387,16 +2375,21 @@ function TurnStopReasonTable({ rows, totalEvents, sessionPopulation }) {
             <TableCell view={view} textRole="meta" label="Sessions" isNumeric>
               {formatIntC(sessions)}
               {sessionShare !== null && (
-                <span className="text-dim"> · {window.UI.formatPct(sessionShare * 100, 0)}</span>
+                <span className="text-dim"> · {formatPct(sessionShare * 100, 0)}</span>
               )}
             </TableCell>
-            <TableCell view={view} textRole="meta" label="Event share" isNumeric>{window.UI.formatPct(pct * 100, 1)}</TableCell>
+            <TableCell view={view} textRole="meta" label="Event share" isNumeric>{formatPct(pct * 100, 1)}</TableCell>
           </TableRow>
         );
       })}
     </Table>
   );
 }
+
+// what the Sessions column counts → the Turn statistics head's ⓘ, never the table's caption
+const TURN_STAT_TERMS_C = Object.freeze([
+  { label: 'Sessions', info: 'a session counts once under each stop reason it logged, so the column is not a total.' },
+]);
 
 const STOP_REASON_COLUMNS = Object.freeze([
   { key: 'reason', label: 'Stop reason' },
@@ -2405,13 +2398,12 @@ const STOP_REASON_COLUMNS = Object.freeze([
   { key: 'share', label: 'Event share', isNumeric: true },
 ]);
 
-// 공통 chrome
+// Shared chrome
 function EmptyStateC({ message, hint }) {
-  const { EmptyState } = window.UI;
   return <EmptyState message={message} hint={hint} />;
 }
 
-// 순수 helper
+// Pure helpers
 // tooltip = HTML DOM div → fs-meta supporting-content tier · padding = card-pad, as on the base.css overlay surfaces (.popover-panel / .menu)
 const tooltip = {
   className: 'p-card-pad border border-line fs-meta tabular-nums',
@@ -2426,13 +2418,12 @@ const tooltip = {
 
 async function fetchJsonC(url, signal) {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) throw await window.UI.getFetchError(res);
+  if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
 // one wave-scoped request per region → a superseded wave never lands, held data stays until settle
 function runFetchC(url, request, setter, onReceived) {
-  const { putRegionRequest, putRegionData, putRegionFailure } = window.UI;
   setter((state) => putRegionRequest(state, url, request));
   return fetchJsonC(url, request.signal)
     .then((data) => {
@@ -2443,7 +2434,7 @@ function runFetchC(url, request, setter, onReceived) {
 }
 
 function computeSessionBins(sessions) {
-  // bin 별 count 배열 → 각 세션을 total_cost_usd 로 분류.
+  // Per-bin count array → classify each session by total_cost_usd.
   const counts = SESSION_COST_BINS.map(() => 0);
   for (const s of sessions) {
     const cost = Number(s?.total_cost_usd) || 0;
@@ -2464,14 +2455,14 @@ function computeSessionBins(sessions) {
   }));
 }
 
-// series 첫→끝 변화율 (%) — computePriorDelta 의 이전 창 대비 delta.
-// 길이 < 2 또는 baseline=0 이면 null.
+// First→last change rate of the series (%) — delta vs the previous window, as in computePriorDelta.
+// null when length < 2 or baseline = 0.
 function computeSparkDeltaC(series) {
   if (!Array.isArray(series) || series.length < 2) return null;
   const first = Number(series[0]) || 0;
   const last  = Number(series[series.length - 1]) || 0;
   if (first === 0) {
-    // 0→양수 +100% · 0→0 0% · 0→음수 -100% (음수 비용 방어).
+    // 0→positive +100% · 0→0 0% · 0→negative -100% (guards against negative cost).
     if (last > 0) return 100;
     if (last < 0) return -100;
     return 0;
@@ -2479,4 +2470,4 @@ function computeSparkDeltaC(series) {
   return ((last - first) / Math.abs(first)) * 100;
 }
 
-window.ScreenCost = ScreenCost;
+export { ScreenCost };

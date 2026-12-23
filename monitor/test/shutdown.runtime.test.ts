@@ -38,7 +38,7 @@ async function getListenPort(lines: LogLine[]): Promise<number> {
   }
 }
 
-test("SIGTERM with a held connection and a remote stop that never ends still completes, naming each step that timed out", { timeout: 40_000 }, async () => {
+test("SIGTERM with a connection held mid-request and a remote stop that never ends still completes, naming each step that timed out", { timeout: 40_000 }, async () => {
   const child = spawn(process.execPath, ["--import", "tsx", CHILD], {
     cwd: MONITOR_DIR,
     env: { PATH: process.env.PATH ?? "", LOG_LEVEL: "info" },
@@ -47,11 +47,14 @@ test("SIGTERM with a held connection and a remote stop that never ends still com
   const lines = getLogLines(child);
   const exited = once(child, "exit") as Promise<[number | null, NodeJS.Signals | null]>;
   const held = new net.Socket();
+  // the child's exit may end it as a reset
+  held.on("error", () => undefined);
   try {
     const port = await getListenPort(lines);
     await new Promise<void>((resolve) => held.connect(port, "127.0.0.1", resolve));
-    // a full request on a second connection answered → the held one, accepted before it, is open on the server
-    await (await fetch(`http://127.0.0.1:${port}/`, { headers: { connection: "close" } })).text();
+    // the full request answered → the partial one sent with it is read too: mid-request, never a connection Node's own close ends as idle
+    held.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET / HTTP/1.1\r\n");
+    await once(held, "data");
     const startedAt = Date.now();
     child.kill("SIGTERM");
     const exit = await Promise.race([exited, new Promise<null>((resolve) => setTimeout(() => resolve(null), SHUTDOWN_BOUND_MS + 3_000))]);

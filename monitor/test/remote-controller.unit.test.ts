@@ -9,7 +9,7 @@ import { type RemoteListenerHandle, RemoteListenerController, getInterfaceAddres
 import type { RemoteTls } from "../src/server/remote/listener.js";
 import { type NetworkIdentity, type NetworkReadFailure, NetworkReadError } from "../src/server/remote/network.js";
 
-const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "50:0e:a5:07:1c:f2", interface: "en1" };
+const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "02:1b:2c:0d:4e:5f", interface: "en1" };
 const OFFICE: NetworkIdentity = { gateway: "10.20.0.1", hardwareAddress: "a4:5e:60:11:22:33", interface: "en1" };
 const LEAF: RemoteTls = { key: Buffer.from("leaf key A"), cert: Buffer.from("leaf cert A") };
 

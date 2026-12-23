@@ -1,6 +1,8 @@
 // Route barrel — single entry point for app.ts (buildApp) to register all /api/* routes.
 
 import type { FastifyInstance } from "fastify";
+
+import { registerPageReadHook } from "../page-reads.js";
 import { registerHealthRoute } from "./health.js";
 import { registerDashboardRoutes } from "./dashboard.js";
 import { registerHealthDetailRoutes } from "./health-detail.js";
@@ -21,6 +23,7 @@ import { registerModelConfigRoutes } from "./model-config.js";
 import { type QueueRouteOptions, registerQueueRoutes, resolveQueueRouteOptions } from "./queue.js";
 
 export async function registerRoutes(app: FastifyInstance, queue: QueueRouteOptions = resolveQueueRouteOptions()): Promise<void> {
+  registerPageReadHook(app);
   await registerHealthRoute(app);
   await registerDashboardRoutes(app);
   await registerHealthDetailRoutes(app);

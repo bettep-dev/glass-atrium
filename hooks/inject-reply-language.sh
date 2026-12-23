@@ -7,6 +7,10 @@ IFS=$'\n\t'
 # Fail open: an errexit abort, a set -u miss or a resolver fault all leave through this trap.
 trap 'exit 0' EXIT
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # Model-facing wording, audited as one unit; each quote %s is a JSON string of the user's own words.
 readonly MACHINE_POINTER="The newest user-role message, %s, holds no prose of the user's own; the user's latest own message begins %s. Write the final message of each turn, your report to the user, in that message's language unless the user asked for a different reply language."
 readonly SESSION_POINTER="[REPLY LANGUAGE] The user's latest own message begins %s. Write the final message of each turn, your report to the user, in that message's language unless the user asked for a different reply language."
@@ -114,7 +118,7 @@ get_newest_quote() {
 find_newest_prose() {
   command -v python3 >/dev/null 2>&1 || return 0
   [[ -f "${RESOLVER}" ]] || return 0
-  python3 "${RESOLVER}" transcript "${1}"
+  python3 -I -S "${RESOLVER}" transcript "${1}"
 }
 
 # stdout: $1 cleaned, capped and JSON-quoted; empty when nothing is left.

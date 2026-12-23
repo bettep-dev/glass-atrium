@@ -3,7 +3,7 @@
 // other measured geometry: the tab row's gap to the first card and the awaiting list's ring room.
 //
 // Runner: npx tsx --test test/improvement.ledger-columns.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the payloads below; every other /api read answers empty.
 
 import test from "node:test";

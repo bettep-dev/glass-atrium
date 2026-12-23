@@ -45,7 +45,7 @@ except Exception as exc:  # noqa: BLE001 — import failure → skip, not error
     dc = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
-from _pg_seal import seal_pg_reach  # noqa: E402 — test dir anchored above
+from _pg_seal import get_seam_owner, seal_pg_reach  # noqa: E402 — test dir anchored above
 
 _PS_STUB = """#!/bin/sh
 printf 'called\\n' >> "$PS_STUB_CALLS"
@@ -273,7 +273,7 @@ class UnadjudicatedBackfillTest(unittest.TestCase):
             ("get_proposal_status_label_state", lambda _conn: self.label_state),
             ("_PG_PROPOSAL_STATUS_SQL", _STATUS_PARAM_SQL),
         ):
-            patcher = mock.patch.object(dc, name, value, create=True)
+            patcher = mock.patch.object(get_seam_owner(name), name, value, create=True)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -436,7 +436,7 @@ class UnadjudicatedBackfillTest(unittest.TestCase):
             (self.reports_dir / ".apply-lock" / "pid").unlink()
 
         def helper_import_failed() -> None:
-            dc.HAS_PG_LOOP_WRITE = False
+            dc.pg_access.HAS_PG_LOOP_WRITE = False
 
         def label(state: str) -> object:
             return lambda: setattr(self, "label_state", state)
@@ -497,7 +497,7 @@ class UnadjudicatedBackfillTest(unittest.TestCase):
         for name, setup, want_rc, want_ps, want_connects in rows:
             with self.subTest(name):
                 self._reset_row()
-                with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True):
+                with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True):
                     setup()
                     rc, stderr = self._run()
                 self.assertEqual(rc, want_rc, stderr)
@@ -560,7 +560,7 @@ class UnadjudicatedBackfillTest(unittest.TestCase):
         def _refused() -> _FakeConnection:
             raise RuntimeError("connection to server on socket failed")
 
-        with mock.patch.object(dc, "_pg_connect", _refused):
+        with mock.patch.object(dc.pg_access, "_pg_connect", _refused):
             rc, stderr = self._run()
         self.assertEqual(rc, dc.ExitCode.BACKFILL_PG, stderr)
         self.assertIn("unadjudicated backfill", stderr)

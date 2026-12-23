@@ -27,7 +27,7 @@ import tempfile
 import unittest
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -52,6 +52,7 @@ import _pg_stub_backend as stub  # noqa: E402 — anchors above
 from _pg_seal import (  # noqa: E402 — anchors above
     get_connection,
     get_ephemeral_connection,
+    get_seam_owner,
     put_install_config,
     seal_pg_reach,
     set_install_tree,
@@ -65,9 +66,9 @@ except Exception as exc:  # noqa: BLE001 — an unimportable daemon skips, not e
     dc = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
-_CYCLE_1 = datetime(2026, 10, 5, 3, 0, 0, tzinfo=timezone.utc)
-_CYCLE_2 = datetime(2026, 10, 6, 3, 0, 0, tzinfo=timezone.utc)
-_CYCLE_3 = datetime(2026, 10, 7, 3, 0, 0, tzinfo=timezone.utc)
+_CYCLE_1 = datetime(2026, 10, 5, 3, 0, 0, tzinfo=UTC)
+_CYCLE_2 = datetime(2026, 10, 6, 3, 0, 0, tzinfo=UTC)
+_CYCLE_3 = datetime(2026, 10, 7, 3, 0, 0, tzinfo=UTC)
 
 
 def _get_line(
@@ -101,7 +102,7 @@ _AA = SimpleNamespace(
     SHA256=hashlib.sha256(b"").hexdigest(),
     SALT="7",
     # recorded_at carries microseconds, a MANIFEST started_at whole seconds; off the minute
-    WINDOW_START=datetime(2026, 10, 5, 12, 0, 37, 500_000, tzinfo=timezone.utc),
+    WINDOW_START=datetime(2026, 10, 5, 12, 0, 37, 500_000, tzinfo=UTC),
     FIRST_SECOND="2026-10-05T12:00:37Z",
     LAST_SECOND_BEFORE="2026-10-05T12:00:36Z",
     IN_WINDOW="2026-10-05T17:00:00Z",
@@ -120,8 +121,8 @@ _TRIAL = SimpleNamespace(
     TEXT=_TRIAL_TEXT,
     SHA256=hashlib.sha256(_TRIAL_TEXT.encode("utf-8")).hexdigest(),
     PATTERN_ID=41,
-    COMMIT=datetime(2026, 10, 5, 10, 0, 12, 250_000, tzinfo=timezone.utc),
-    START=datetime(2026, 10, 5, 12, 0, 37, 500_000, tzinfo=timezone.utc),
+    COMMIT=datetime(2026, 10, 5, 10, 0, 12, 250_000, tzinfo=UTC),
+    START=datetime(2026, 10, 5, 12, 0, 37, 500_000, tzinfo=UTC),
     BEFORE_COMMIT="2026-10-05T10:00:11Z",
     BEFORE_START="2026-10-05T11:00:00Z",
     START_SECOND="2026-10-05T12:00:37Z",
@@ -343,7 +344,7 @@ class _TrialLedger:
         if (fault := self.fault["salt"]) is not None:
             raise fault
         decided = self.get_decided_keys()
-        preregistration = dc.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION
+        preregistration = dc.pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION
         trial_by_id = {int(trial["salt"]): trial for trial in self.trials}
         rows: list[tuple[object, ...]] = []
         for row_id in ids:
@@ -406,7 +407,7 @@ def _get_parameter_refusal(statement: str, params: dict | tuple) -> str | None:
     positional statement here takes the live pre-registration event alone — the invalidated
     trials' read, that event around the invalidation event."""
     if isinstance(params, tuple):
-        event = dc.TRIAL_LEDGER.EVENT
+        event = dc.pg_access.TRIAL_LEDGER.EVENT
         expected = (event.LIVE_PREREGISTRATION,)
         if statement == dc.LIVE_TRIAL.INVALIDATED_SQL:
             expected = (
@@ -461,12 +462,12 @@ class _IngestCase(unittest.TestCase):
             ("_pg_write_trial_ledger_row", self.ledger.write),
             ("_INSTALL_ROOT", self.base_root),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         # Armed loop flag → the void names TRIAL_LEDGER, unbound when psycopg is absent.
         ledger_names = mock.patch.object(
-            dc, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc, "TRIAL_LEDGER")
+            dc.pg_access, "TRIAL_LEDGER", stub.get_trial_ledger(), create=not hasattr(dc.pg_access, "TRIAL_LEDGER")
         )
         ledger_names.start()
         self.addCleanup(ledger_names.stop)
@@ -579,7 +580,7 @@ class TestManifestRotation(_IngestCase):
                     "a5e0c1d2b3f4a6978",
                     "glass-atrium-qa-code-reviewer",
                     None,
-                    datetime(2026, 1, 14, 9, 41, 23, tzinfo=timezone.utc),
+                    datetime(2026, 1, 14, 9, 41, 23, tzinfo=UTC),
                     3081,
                     "emit:/Users/dev/.glass-atrium/hooks/inject-scope-rules.sh"
                     ";lesson:/Users/dev/.glass-atrium/data/lessons.json",
@@ -669,6 +670,14 @@ class _DeliveryCase(_IngestCase):
     """An open A/A, open live trials and canary files over one ingest and one trial stage."""
 
     cycle = _CYCLE_1
+
+    def setUp(self) -> None:
+        super().setUp()
+        # every trial here is trusted: the owner-approval and sealed pre-registration gate is
+        # held by test_shadow_engine's TrialTrustTest
+        trust = mock.patch.object(dc, "get_trial_trust_refusal", lambda trial: None)
+        trust.start()
+        self.addCleanup(trust.stop)
 
     def _open_aa(self) -> None:
         self.ledger.latest = dc.AaStart(
@@ -770,8 +779,8 @@ class TestManifestDeliveryBinding(_DeliveryCase):
         self.assertEqual(
             (write["event"], write["actor"], write["dedupe_key"]),
             (
-                dc.TRIAL_LEDGER.EVENT.LIVE_DECISION,
-                dc.TRIAL_LEDGER.ACTOR.LIVE,
+                dc.pg_access.TRIAL_LEDGER.EVENT.LIVE_DECISION,
+                dc.pg_access.TRIAL_LEDGER.ACTOR.LIVE,
                 f"{_TRIAL.KEY}:decision",
             ),
         )
@@ -871,7 +880,7 @@ class TestManifestDeliveryBinding(_DeliveryCase):
                 self.assertEqual(filing, [(_TRIAL.KEY, "1", filed, unfiled)], name)
 
     def test_a_racing_row_leaves_the_open_trial_open_unless_it_names_another_agents_trial(self) -> None:
-        events = dc.TRIAL_LEDGER.EVENT
+        events = dc.pg_access.TRIAL_LEDGER.EVENT
         own_sha256 = hashlib.sha256(b"an earlier trial of the agent").hexdigest()
         other_sha256 = hashlib.sha256(b"a trial of another agent").hexdigest()
         # name, the row's salt, its hash, whether the open trial is voided
@@ -969,7 +978,7 @@ class TestManifestDeliveryBinding(_DeliveryCase):
             with self.subTest(name):
                 self._put_binding_case(f"logs-{hour}", declared, is_open=is_open)
                 count = mock.Mock(wraps=self.table.count)
-                with mock.patch.object(dc, "_pg_count_spawn_manifest", count):
+                with mock.patch.object(dc.pg_access, "_pg_count_spawn_manifest", count):
                     self._ingest(_CYCLE_1 + timedelta(hours=hour))
 
                 observed = (self.live_log.exists(), self.ledger.get_events(), self._get_canaries())
@@ -993,7 +1002,7 @@ class TestManifestDeliveryBinding(_DeliveryCase):
 
     def test_the_a_a_last_day_deliveries_never_read_as_no_trial_after_its_result(self) -> None:
         self._open_aa()
-        self.ledger.event_by_id = {int(_AA.SALT): dc.TRIAL_LEDGER.EVENT.AA_START}
+        self.ledger.event_by_id = {int(_AA.SALT): dc.pg_access.TRIAL_LEDGER.EVENT.AA_START}
         self._put_canaries()
         last_day = _get_delivery_line(_ROSTER[0]) + _get_delivery_line(_ROSTER[1])
         self._append(self.live_log, last_day)
@@ -1133,7 +1142,7 @@ class TestManifestDeliveryBinding(_DeliveryCase):
     def test_with_no_open_trial_only_a_racing_row_escapes_the_unbound_row_and_the_removal(
         self,
     ) -> None:
-        events = dc.TRIAL_LEDGER.EVENT
+        events = dc.pg_access.TRIAL_LEDGER.EVENT
         own_sha256 = hashlib.sha256(b"an earlier trial of the agent").hexdigest()
         other_sha256 = hashlib.sha256(b"a trial of another agent").hexdigest()
         # name, the row's salt, its hash, whether it is unbound (row, WARN, file removed)
@@ -1337,7 +1346,7 @@ class TestStoredRowsJudgment(_DeliveryCase):
         super().setUp()
         # the stage's instant: a day after the trials' commit, inside every stated horizon
         self.now = _CYCLE_2
-        clock = mock.patch.object(dc, "_get_utc_now", lambda: self.now)
+        clock = mock.patch.object(dc.clock, "_get_utc_now", lambda: self.now)
         clock.start()
         self.addCleanup(clock.stop)
 
@@ -1667,7 +1676,7 @@ class TestStoredRowsJudgment(_DeliveryCase):
         unstarted_void = {"void": {"reason": dc.LIVE_TRIAL.UNSTARTED_REASON, "agent": past_bound}}
         self.assertEqual(
             self.ledger.rows,
-            [(dc.TRIAL_LEDGER.EVENT.LIVE_DECISION, unstarted_void, "live-trial-9003:decision")],
+            [(dc.pg_access.TRIAL_LEDGER.EVENT.LIVE_DECISION, unstarted_void, "live-trial-9003:decision")],
         )
         # one file not renewed, the other not written
         self.assertEqual(self._get_canary_files(), {started: b"{}"})
@@ -1702,7 +1711,7 @@ class TestStoredRowsJudgment(_DeliveryCase):
         self,
     ) -> None:
         own_text, other_text = "an earlier trial of the agent", "a trial of another agent"
-        self.ledger.event_by_id = {int(_AA.SALT): dc.TRIAL_LEDGER.EVENT.AA_START}
+        self.ledger.event_by_id = {int(_AA.SALT): dc.pg_access.TRIAL_LEDGER.EVENT.AA_START}
 
         def open_trials() -> None:
             self._open_trial()
@@ -1957,6 +1966,20 @@ class TestManifestLineParse(unittest.TestCase):
 _FIELD_RE = re.compile(r" (\w+)=(\S*)")
 
 
+def _seal_canary_body(data_root: Path, agent: str, body: dict) -> str:
+    """The mac the daemon seals a canary body with, under the key in `data_root`/secrets (created)."""
+    lib = str(_AUTOAGENT_DIR / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import daemon_signing  # noqa: PLC0415 — stdlib-only module beside the daemon
+
+    with mock.patch.dict(os.environ, {"GA_DATA_ROOT": str(data_root)}):
+        key = daemon_signing.get_key(should_create=True)
+    return daemon_signing.sign(
+        daemon_signing.PURPOSE.CANARY_FILE, daemon_signing.get_canary_fields(agent, body), key=key
+    )
+
+
 def _get_arm(salt_id: str, agent_id: str) -> str:
     """The daemon's recomputation: sha256 of the decimal salt then the MANIFEST agent_id, mod 2."""
     return str(int(hashlib.sha256(f"{salt_id}{agent_id}".encode()).hexdigest(), 16) % 2)
@@ -1980,17 +2003,15 @@ class TestManifestArmParity(unittest.TestCase):
         return dict(_FIELD_RE.findall(line.split(" blocks=", 1)[0]))
 
     def _spawn_line(self, salt: int, raw_agent_id: str, text: str) -> str:
-        self.canary.write_text(
-            json.dumps(
-                {
-                    "salt": salt,
-                    "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                    "expires_at": int(datetime.now(timezone.utc).timestamp()) + 3600,
-                    "text": text,
-                }
-            ),
-            encoding="utf-8",
-        )
+        body = {
+            "salt": salt,
+            "text_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "expires_at": int(datetime.now(UTC).timestamp()) + 3600,
+            "text": text,
+        }
+        # sealed as the daemon seals it — the hook delivers no file without the daemon key's mac
+        body["mac"] = _seal_canary_body(self.root, self._AGENT, body)
+        self.canary.write_text(json.dumps(body), encoding="utf-8")
         log = self.root / "manifest.log"
         log.unlink(missing_ok=True)
         result = subprocess.run(
@@ -2155,7 +2176,7 @@ class TestManifestIngestCycleWiring(unittest.TestCase):
             ("_pg_write_trial_ledger_row", get_unreachable("trial-ledger-write")),
             ("_pg_read_held_trials", get_unreachable("held-trials-read")),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         # armed loop flag → TRIAL_LEDGER + status fragment read, both unbound without psycopg
@@ -2163,7 +2184,7 @@ class TestManifestIngestCycleWiring(unittest.TestCase):
             ("TRIAL_LEDGER", stub.get_trial_ledger()),
             ("_PG_PROPOSAL_STATUS_SQL", stub.get_proposal_status_sql()),
         ):
-            patcher = mock.patch.object(dc, name, value, create=not hasattr(dc, name))
+            patcher = mock.patch.object(get_seam_owner(name), name, value, create=not hasattr(get_seam_owner(name), name))
             patcher.start()
             self.addCleanup(patcher.stop)
         return calls
@@ -2226,7 +2247,7 @@ class TestSpawnManifestWriterLivePg(unittest.TestCase):
         self._run_admin(f'CREATE DATABASE "{dbname}" TEMPLATE "{self._LEDGER_TEMPLATE}"')
         self.addCleanup(self._run_admin, f'DROP DATABASE "{dbname}" WITH (FORCE)')
         self.ledger = lambda: get_connection(dbname)
-        patcher = mock.patch.object(dc, "_pg_connect", self.ledger)
+        patcher = mock.patch.object(dc.pg_access, "_pg_connect", self.ledger)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -2420,7 +2441,7 @@ class TestSpawnManifestWriterLivePg(unittest.TestCase):
         self,
     ) -> None:
         absent = mock.patch.object(
-            dc, "_pg_connect", lambda: get_connection(self._ABSENT_DB)
+            dc.pg_access, "_pg_connect", lambda: get_connection(self._ABSENT_DB)
         )
         absent.start()
         self.addCleanup(absent.stop)

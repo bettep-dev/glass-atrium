@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---------|-----------|
-| Latest release (v1.0.1 line) | Yes |
+| Latest release (see [CHANGELOG.md](CHANGELOG.md)) | Yes |
 | Older releases | No — please reproduce on the latest release |
 
 ## Reporting a vulnerability
@@ -58,8 +58,17 @@ appreciated).
   installed tree.
 - **Loopback-only monitor by default** — the monitor binds `127.0.0.1:16145`;
   only the opt-in remote listener below ever binds another interface.
-  PostgreSQL is peer-auth over a Unix socket with no password material in
-  the repository.
+  PostgreSQL is reached only over its Unix socket with peer auth: the
+  installer and the updater set GA's own Homebrew cluster to TCP off
+  (`listen_addresses = ''`), an owner-only socket (`0700`) and a `pg_hba.conf`
+  of `peer` for the socket and `scram-sha-256` for TCP, keeping the old file
+  as `pg_hba.conf.ga-backup-<epoch>`. A cluster that also holds other
+  programs' databases is left as it is with the manual steps printed;
+  `glass-atrium doctor` warns while any local user can log in without a
+  password, and `glass-atrium pg-harden` applies the change. A role GA
+  creates is `LOGIN CREATEDB`, not a superuser; on a Homebrew cluster the
+  OS user is still the bootstrap superuser initdb made. No password
+  material is in the repository.
 - **Least-privilege agents** — each agent's tool allowlist is frozen at spawn
   time; high-impact actions require explicit user approval.
 - **Owner queue approvals** — an owner answer or owner message counts as
@@ -117,6 +126,55 @@ appreciated).
     shadows the queue server with no line.
 - **CI least privilege** — deny-all workflow token (`permissions: {}`),
   `pull_request` (never `pull_request_target`), pinned action SHAs.
+- **Signed build provenance** — each release's `manifest.json`, bundle and
+  `install.sh` carry a GitHub build-provenance attestation; see
+  [Verifying a release](#verifying-a-release).
+
+## Verifying a release
+
+The per-file SHA-256 manifest proves that installed files match the release.
+The build-provenance attestation proves where the release came from: that the
+asset was built by this repository's `release` workflow, run for the release's
+tag. That workflow refuses a tag whose commit is not on `main`. To check a
+downloaded asset, name the workflow and the tag as well as the repository
+(replace `X.Y.Z` with the release's version, as in the bundle's file name):
+
+```bash
+version=X.Y.Z
+gh attestation verify "glass-atrium-bundle-${version}.tar.gz" --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
+gh attestation verify manifest.json --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
+gh attestation verify install.sh --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
+```
+
+`--repo` alone shows only that some workflow of this repository attested the
+file. `--signer-workflow` ties it to the release workflow and `--source-ref`
+to the tag. `gh attestation` needs GitHub CLI 2.49 or later, and the two
+further flags a newer one: `gh attestation verify --help` lists them when
+yours has them.
+
+The one-line install runs the latest release's `install.sh` asset as it was
+downloaded. Nothing checks the installer before it runs, so that path relies
+on TLS and on GitHub alone for where the installer came from. `install.sh`
+then checks the bundle against the `manifest.json` of the same release, which
+shows the files arrived whole, not where they came from. To check the
+installer's origin before it runs, download it instead of piping it. Replace
+`X.Y.Z` with the latest version on the
+[releases page](https://github.com/bettep-dev/glass-atrium/releases), without
+its `v`; the installer runs only when the download and the check both pass:
+
+```bash
+version=X.Y.Z
+curl -fsSLO "https://github.com/bettep-dev/glass-atrium/releases/download/v${version}/install.sh" &&
+  gh attestation verify install.sh --repo bettep-dev/glass-atrium \
+    --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}" &&
+  bash install.sh
+```
+
+Releases published before provenance was added have no attestation, so the
+command reports none for them.
 
 ## Remote access (opt-in)
 

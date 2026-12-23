@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import type { BrowserContext, Page } from "playwright";
 import { parse as parseHtml } from "node-html-parser";
 
+import { TurnLine } from "../turn-line.js";
 import { acquireBrowser, BrowserPoolError } from "./browser-pool.js";
 import { normalizeMermaidSource } from "./mermaid-normalize.js";
 import {
@@ -90,6 +91,29 @@ export class HtmlExportError extends Error {
     this.name = "HtmlExportError";
     this.stage = stage;
   }
+}
+
+/**
+ * The policy every exported file carries: no script runs when it is opened — not an external one, not an inline one,
+ * not an event handler and not a `javascript:` link — whatever a parser makes of the stored body.
+ * Styles, images and inline <svg> are left as they are.
+ */
+export const EXPORT_CSP = "script-src 'none'; object-src 'none'; base-uri 'none'";
+const EXPORT_CSP_META = `<meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">`;
+const LEADING_DOCTYPE_RE = /^<!doctype html>\s*/i;
+
+/**
+ * Puts the export policy ahead of everything the stored body contributed: right after the doctype, before <html>.
+ * The HTML parser opens <head> for a <meta> met there, so the policy is in force before any later markup is read,
+ * and the placement never depends on where this module's own parser believes <head> starts.
+ * Call it on the finished document only — a policy present during the render would stop the injected mermaid driver.
+ */
+export function sealExportHtml(html: string): string {
+  const doctype = LEADING_DOCTYPE_RE.exec(html)?.[0] ?? null;
+  if (doctype === null) {
+    return `<!DOCTYPE html>\n${EXPORT_CSP_META}${html}`;
+  }
+  return `${doctype}${EXPORT_CSP_META}${html.slice(doctype.length)}`;
 }
 
 /**
@@ -268,10 +292,10 @@ export async function renderSelfContainedHtml(
         // the degradation is visible in the artifact rather than silent — NOT the
         // artifact md exported before fences were spliced; see degradeMdToPlainShell
         // for what that shell actually renders.
-        return degradeMdToPlainShell(shell, error);
+        return sealExportHtml(degradeMdToPlainShell(shell, error));
       }
     }
-    return shell;
+    return sealExportHtml(shell);
   }
   return runExclusiveRender(() => renderHtmlThroughBrowser(storedBody), signal);
 }
@@ -313,19 +337,11 @@ export class RenderLineError extends Error {
   }
 }
 
-interface RenderTurn {
-  /** runs the render and settles the caller's promise; never rejects */
-  readonly run: () => Promise<void>;
-  /** rejects the caller's promise without running the render */
-  readonly drop: () => void;
-}
-
-const waitingTurns: Array<{ readonly start: () => void }> = [];
-let isRendering = false;
+const renderLine = new TurnLine(1);
 
 /** Places taken in the render line, the running render included. */
 export function getRenderLineLength(): number {
-  return waitingTurns.length + (isRendering ? 1 : 0);
+  return renderLine.length;
 }
 
 /**
@@ -334,37 +350,16 @@ export function getRenderLineLength(): number {
  * @param signal - aborted while the render still waits → dropped from the line, rejected with caller_gone
  * @throws RenderLineError full when the line already holds RENDER_LINE.MAX_LENGTH places
  */
-export function runExclusiveRender<T>(render: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (getRenderLineLength() >= RENDER_LINE.MAX_LENGTH) return Promise.reject(new RenderLineError("full"));
-  if (signal?.aborted === true) return Promise.reject(new RenderLineError("caller_gone"));
-  return new Promise<T>((resolve, reject) => {
-    const run = (): Promise<void> => Promise.resolve().then(render).then(resolve, reject);
-    putRenderTurn({ run, drop: () => reject(new RenderLineError("caller_gone")) }, signal);
+export async function runExclusiveRender<T>(render: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (renderLine.length >= RENDER_LINE.MAX_LENGTH) throw new RenderLineError("full");
+  const giveBack = await renderLine.take(signal).catch(() => {
+    throw new RenderLineError("caller_gone");
   });
-}
-
-function putRenderTurn(turn: RenderTurn, signal: AbortSignal | undefined): void {
-  const onAbort = (): void => {
-    const index = waitingTurns.indexOf(entry);
-    if (index === -1) return;
-    waitingTurns.splice(index, 1);
-    turn.drop();
-  };
-  const entry = {
-    start: (): void => {
-      signal?.removeEventListener("abort", onAbort);
-      void turn.run().finally(startNextRender);
-    },
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-  waitingTurns.push(entry);
-  if (!isRendering) startNextRender();
-}
-
-function startNextRender(): void {
-  const next = waitingTurns.shift();
-  isRendering = next !== undefined;
-  next?.start();
+  try {
+    return await render();
+  } finally {
+    giveBack();
+  }
 }
 
 async function renderHtmlThroughBrowser(storedBody: string): Promise<string> {
@@ -440,6 +435,13 @@ async function renderHtmlThroughBrowser(storedBody: string): Promise<string> {
     }
 
     try {
+      // The browser that built this DOM removes its scripts → the string pass below is a second net, not the only one:
+      // a second parser reading the serialized text need not see every element this one made.
+      await page.evaluate(() => {
+        // Runs in chromium; tsconfig lib has no DOM → the same locally-typed globalThis cast the mermaid driver uses.
+        const g = globalThis as unknown as { document: { querySelectorAll: (sel: string) => ArrayLike<{ remove: () => void }> } };
+        for (const script of Array.from(g.document.querySelectorAll("script"))) script.remove();
+      });
       serialized = await page.content();
     } catch (error) {
       throw new HtmlExportError(
@@ -660,6 +662,12 @@ async function waitForTailwindStylesheet(page: Page): Promise<void> {
 // CDN host substrings whose <link href> + <style>@import refs are stripped for
 // zero network on open. Font-family fallback stack stays intact (only the remote
 // @import is removed → system/local Pretendard resolves on the user's machine).
+/**
+ * Longest run the @import strip reads between "@import" and a CDN host: room for
+ * url( + quote + scheme + padding, nothing more.
+ */
+export const CDN_IMPORT_SCAN_MAX = 256;
+
 const WEBFONT_HOST_HINTS: readonly string[] = [
   "fonts.googleapis.com",
   "fonts.gstatic.com",
@@ -690,16 +698,28 @@ const DIAGRAM_CONTAINER_STYLE =
  * Removes CDN <script src> / runtime inline scripts + webfont <link>/@import
  * refs from the serialized HTML, leaving the Tailwind-injected <style> and the
  * inline Mermaid <svg> intact. Uses node-html-parser (NOT regex). Inserts the
- * offline-fonts + pinned-mermaid-version marker comments.
+ * offline-fonts + pinned-mermaid-version marker comments, then seals the document
+ * with the export policy (sealExportHtml) — the script removal here is best effort,
+ * the policy is what holds when a parser disagrees.
  *
  * NEVER calls sanitizeHtmlBody — that would strip the <svg> (svg-strip invariant).
  */
 export function stripCdnScriptsAndFonts(html: string): string {
   const root = parseHtml(html, {
     comment: true,
-    // Keep <style>/<script> bodies intact so we decide per-node what to drop.
-    blockTextElements: { script: true, style: true, pre: true, code: true },
+    // Keep <style>/<script> bodies intact so we decide per-node what to drop. <pre> and <code> are NOT kept as text:
+    // a <script> nested in one is an element to the browser, and as raw text it would pass the loop below unseen.
+    blockTextElements: { script: true, style: true },
   });
+
+  // Inside <svg> or <math> a <style> is no raw-text element: the browser parses what it holds as markup. Its
+  // serialized text carries a "<" only when it holds elements, so only then is it re-read the browser's way.
+  for (const style of root.querySelectorAll("svg style, math style")) {
+    const held = style.innerHTML;
+    if (held.includes("<")) {
+      style.set_content(held, { comment: true, blockTextElements: {} });
+    }
+  }
 
   // Drop ALL <script> — none are load-bearing post-capture (CDN scripts already
   // ran; inline runtime scripts would re-fetch/mutate on open). An offline file
@@ -723,8 +743,12 @@ export function stripCdnScriptsAndFonts(html: string): string {
     h.replace(/\./g, "\\."),
   ).join("|");
   // Covers all quote styles + optional url() wrapper + optional trailing semicolon.
+  // The scan from "@import" to the host stays inside one statement (no ; { }) and is length-bound:
+  // an open-ended scan re-read the rest of the sheet from every "@import", so a stored body
+  // made of many of them cost quadratic time on the server, and a match could swallow the
+  // rules between an unrelated @import and a later mention of the host.
   const cdnImportRe = new RegExp(
-    `@import\\s+(?:url\\()?[\\s\\S]*?(?:${hostPattern})[^;]*;?`,
+    `@import\\s[^;{}]{0,${CDN_IMPORT_SCAN_MAX}}?(?:${hostPattern})[^;]*;?`,
     "gi",
   );
   for (const style of root.querySelectorAll("style")) {
@@ -749,13 +773,9 @@ export function stripCdnScriptsAndFonts(html: string): string {
   // beforeend, not afterbegin — a later sheet wins specificity ties with the stored body's own styles.
   head.insertAdjacentHTML("beforeend", `<style>${DIAGRAM_CONTAINER_STYLE}</style>`);
 
-  // node-html-parser toString() drops the DOCTYPE → prepend unconditionally,
-  // guarding double-prepend in case a future version preserves it.
-  const serialized = root.toString();
-  if (/^<!doctype\s/i.test(serialized)) {
-    return serialized;
-  }
-  return `<!DOCTYPE html>\n${serialized}`;
+  // node-html-parser toString() drops the DOCTYPE → sealExportHtml writes one when none leads the text,
+  // and keeps the one a future version might preserve.
+  return sealExportHtml(root.toString());
 }
 
 const HTML_ESCAPE_MAP: ReadonlyMap<string, string> = new Map([

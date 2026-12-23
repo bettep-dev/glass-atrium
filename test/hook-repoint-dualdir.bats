@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# Hook command-path repoint (P2 essential-symlinks-only): the ~/.claude/hooks farm
+# Hook command-path repoint (essential-symlinks-only): the ~/.claude/hooks farm
 # is dropped and hooks fire in place from ~/.glass-atrium/hooks. This suite covers
 # the two primitives that make an EXISTING install survive the repoint:
 #   * rewrite_hook_paths — run inside wire_hooks BEFORE the idempotency loop.
@@ -180,4 +180,39 @@ JSON
   [[ "${status}" -eq 0 ]]
   [[ "${output}" == *"zero Atrium hook bindings in settings.json"* ]]
   [[ "${output}" == *"verify-clean: PASS"* ]]
+}
+
+# ---- a HOME with a space: the repointed command is stored quoted -----------------------------------
+
+@test "rewrite: old-dir commands under a HOME with a space are repointed to the quoted new-dir form" {
+  local spaced="${TARGET}/my home"
+  mkdir -p -- "${spaced}"
+  jq -n --arg h "${spaced}" '{
+    hooks: {
+      PreToolUse: [ { matcher: "Agent", hooks: [ { type: "command", command: ($h + "/.claude/hooks/advisory-spawn-budget.sh") } ] } ],
+      PostToolUse: [ { hooks: [ { type: "command", command: ("\u0027" + $h + "/.claude/hooks/validate-output.sh\u0027") } ] } ],
+      Stop: [ { hooks: [ { type: "command", command: "~/.claude/hooks/cost-tracker.sh" } ] } ]
+    } }' >"${SETTINGS}"
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_wire_sandbox
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "$(count_cmd "/.claude/hooks/")" -eq 0 ]] || { cat "${SETTINGS}"; return 1; }
+  local base
+  for base in advisory-spawn-budget.sh validate-output.sh cost-tracker.sh; do
+    [[ "$(jq -c --arg b "${base}" '[ .hooks[][] | .hooks[] | .command | select(contains("/" + $b)) ]' "${SETTINGS}")" \
+      == "$(jq -cn --arg c "'${spaced}/.glass-atrium/hooks/${base}'" '[$c]')" ]] || {
+      echo "${base}:"
+      cat "${SETTINGS}"
+      return 1
+    }
+  done
+}
+
+@test "verify_clean: a residual quoted Atrium binding FAILS" {
+  local spaced="${TARGET}/my home"
+  mkdir -p -- "${spaced}"
+  jq -n --arg c "'${spaced}/.glass-atrium/hooks/advisory-spawn-budget.sh'" \
+    '{ hooks: { PreToolUse: [ { matcher: "Agent", hooks: [ { type: "command", command: $c } ] } ] } }' >"${SETTINGS}"
+  HOME="${spaced}" GA_DATA_ROOT="${TARGET}/data" run_verify_clean_sandbox
+  [[ "${status}" -ne 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == *"1 Atrium hook binding(s) still present"* ]] || { echo "${output}"; return 1; }
 }

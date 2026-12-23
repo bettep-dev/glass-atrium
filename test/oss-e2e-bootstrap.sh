@@ -48,6 +48,9 @@ readonly E2E_DB="claude_oss_e2e"
 readonly E2E_DB_SHADOW="${E2E_DB}_shadow"
 readonly E2E_PORT="${GA_E2E_PORT:-17842}"
 readonly PG_SOCKET="/tmp"
+# The launcher and the setup script resolve their socket directory from GA_PG_SOCKET; pin it to the
+# directory every probe below uses, so the run does not depend on the platform default.
+export GA_PG_SOCKET="${PG_SOCKET}"
 readonly STARTUP_WINDOW_SECS=30
 
 SANDBOX="${GA_E2E_SANDBOX:-}"

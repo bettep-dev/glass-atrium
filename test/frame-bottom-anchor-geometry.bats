@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# frame-bottom-anchor-geometry.bats — pure-math golden pins for the VERTICALLY-CENTERED block geometry
-# (T1). compute_menu_geometry centers the whole stack as ONE unit: top_pad = (rows - BLOCK_H)/2 (floor
+# frame-bottom-anchor-geometry.bats — pure-math golden pins for the VERTICALLY-CENTERED block geometry.
+# compute_menu_geometry centers the whole stack as ONE unit: top_pad = (rows - BLOCK_H)/2 (floor
 # >= 1) blank rows above, then the block chained DOWNWARD from block_top = top_pad + 1, then the
 # remaining rows blank below. The keyhint is the block's LAST row (it travels WITH the block, no longer
 # pinned to the terminal's last row). The menu + work area are ONE merged box split by an internal
@@ -9,7 +9,7 @@
 #
 #   block_top | (art tier: art ART_ROWS + 1 gap, then) wordmark block_top(+19)..+1 |
 #   blank ex-separator +2 | box top rail +3 | menu items +4..+(3+C) | blank pad +(4+C) |
-#   'work' divider +(5+C) | LINE1 +(6+C) | LINE2 +(7+C) | bottom rail +(8+C) | keyhint +(9+C)
+#   'work' divider +(5+C) | work line 1 +(6+C) | work line 2 +(7+C) | bottom rail +(8+C) | keyhint +(9+C)
 #
 # BLOCK_H per tier (WORDMARK_OK always true in the fullscreen range): no-art = 10 + C (=15 at C=5);
 # art = ART_ROWS + 11 + C (=34 at C=5). The +1 vs the pre-pad model is the USER-DIRECTED blank interior

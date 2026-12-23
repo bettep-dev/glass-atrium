@@ -5,6 +5,14 @@
 	outline: var(--focus-ring-width) solid rgb(var(--focus-ring));
 	outline-offset: var(--focus-ring-offset);
 }
+/* a press on a control acts at once: the browser holds no tap back for a double-tap zoom there; the page still pans and pinches */
+:is(a, button, input, select, textarea, label, summary, [role="button"], [role="tab"], [role="switch"], [role="option"], [role="menuitem"], [tabindex]:not([tabindex="-1"])) {
+	touch-action: manipulation;
+}
+/* the flash a touch browser lays over a pressed control is the system's own selection tint, never the engine's grey or blue */
+html {
+	-webkit-tap-highlight-color: var(--tint-select);
+}
 /* a disclosure chevron marks the open state — instant, so nothing to reduce under prefers-reduced-motion */
 details[open] > summary.disclosure > .disclosure-chevron {
 	transform: rotate(90deg);
@@ -150,6 +158,22 @@ label.ctl-checkbox-hit {
 .page-head-group {
 	column-gap: var(--space-3);
 }
+/* the Refresh square and its in-flight word: the word hangs under the square, out of flow, on the header → content gap's one line →
+   no state moves the header's line or a sibling; end-aligned on the square's own end edge, the content column's */
+.refresh-ctl {
+	position: relative;
+	display: inline-flex;
+}
+.refresh-busy {
+	position: absolute;
+	inset-block-start: 100%;
+	inset-inline-end: 0;
+	font-size: var(--fs-meta);
+	line-height: var(--gap-header);
+	color: rgb(var(--dim));
+	white-space: nowrap;
+	pointer-events: none;
+}
 
 /* flex column → the body takes the remaining height and the foot pins to the bottom edge.
    One hairline edge — no shadow, no inset highlight.
@@ -213,9 +237,9 @@ label.ctl-checkbox-hit {
 .card-head--compact .card-title {
 	font-size: var(--fs-control);
 }
-/* 카드 캡션/설명 공용 — 읽기용 산문이라 --dim(AA-clean) + Pretendard sans.
-   --faint + mono 는 timestamp/id 같은 진짜 메타데이터 전용 (이 클래스 대상 아님).
-   기본 1행 클램프(nowrap+ellipsis) → 전체 내용은 native title 툴팁으로 hover 노출. */
+/* Shared card caption/description — reading prose, so --dim (AA-clean) + Pretendard sans.
+   --faint + mono is reserved for real metadata such as timestamps/ids (not this class).
+   Default one-line clamp (nowrap+ellipsis) → the full content shows on hover via the native title tooltip. */
 .card-sub {
 	font-size: var(--fs-meta);
 	color: rgb(var(--dim));
@@ -225,8 +249,8 @@ label.ctl-checkbox-hit {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* 구조적/인터랙티브 card-sub(요약 토글·자식요소 블록 등)는 클램프 opt-out.
-   .card-sub 보다 specificity 가 높아 source order 무관. */
+/* Structural/interactive card-sub (summary toggle, child-element blocks, etc.) opts out of the clamp.
+   Higher specificity than .card-sub, so source order does not matter. */
 .card-sub.is-wrap {
 	white-space: normal;
 	overflow: visible;
@@ -328,7 +352,7 @@ label.ctl-checkbox-hit {
 	padding: var(--space-1_5) var(--space-2);
 	font-size: var(--fs-meta);
 }
-/* 라벨 없는 아이콘 전용 버튼 — 정사각 --ctl-min-h 로 WCAG 2.2 §2.5.8 최소 타깃 확보 (.sm 뒤 = 패딩 override 순서 의존). */
+/* Icon-only button with no label — square --ctl-min-h secures the WCAG 2.2 §2.5.8 minimum target (after .sm = depends on padding override order). */
 .btn.icon {
 	padding: 0;
 	width: var(--ctl-min-h);
@@ -346,12 +370,30 @@ label.ctl-checkbox-hit {
 	opacity: 0.5;
 	cursor: not-allowed;
 }
+/* §7.4 — a glyph button (.btn.ghost.icon) on every screen: no edge in any state (the ghost's transparent one) → the hover square is the
+   pointer's only shape cue, so it takes the selection tint a person can see (the sunken fill is 1.05:1 on the card) + ink glyph;
+   held = the tag fill, one step stronger; disabled = the faint glyph at full strength on no fill; in progress (aria-busy) keeps the
+   system's half strength. A drawer's own close button (.detail-head) stays the system's. */
+.btn.ghost.icon:not(:disabled, [aria-disabled="true"], .detail-head .btn):hover {
+	background: var(--tint-select);
+	color: rgb(var(--ink));
+}
+.btn.ghost.icon:not(:disabled, [aria-disabled="true"], .detail-head .btn):active {
+	background: var(--tint-fill);
+	color: rgb(var(--ink));
+}
+.btn.ghost.icon:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"], .detail-head .btn),
+.btn.ghost.icon:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"], .detail-head .btn):is(:hover, :active) {
+	opacity: 1;
+	background: transparent;
+	color: rgb(var(--faint));
+}
 
-/* ── Badge shell — 단일 canonical FORM (전 role/변형 공용) ────────────────────
-   window.UI.Badge(ui.jsx) 의 styling layer. 모든 role 이 이 neutral shell FORM 을 공유한다:
-   neutral(--sunken/--dim, 테두리 없음) · height 20 + padding-block 0 / inline 8 · gap 4 (border-box) · --radius-inline · --fs-meta · weight 500.
-   20 → 정보 표기, 32px 컨트롤 높이에 맞추지 않음 (spec §3 Badge).
-   tone 은 shell 에 칠하지 않는다 — 내부 심볼(Icon/glyph)에 text-{tone} 로만 (dead .pill.crit/.warn/.info/.ok 제거). */
+/* ── Badge shell — single canonical FORM (shared by every role/variant) ────────────────────
+   The styling layer of window.UI.Badge (ui.jsx). Every role shares this neutral shell FORM:
+   neutral (--sunken/--dim, no border) · height 20 + padding-block 0 / inline 8 · gap 4 (border-box) · --radius-inline · --fs-meta · weight 500.
+   20 → informational label, not matched to the 32px control height (spec §3 Badge).
+   Tone is never painted on the shell — only on the inner symbol (Icon/glyph) via text-{tone} (dead .pill.crit/.warn/.info/.ok removed). */
 .pill {
 	display: inline-flex;
 	align-items: center;
@@ -368,13 +410,13 @@ label.ctl-checkbox-hit {
 	font-family: "Pretendard Variable", Pretendard, ui-sans-serif, system-ui, sans-serif;
 	white-space: nowrap;
 }
-/* absent-data variant — 부재/미기록 값을 present 값보다 조용하게 (무배경 + faint). canonical FORM 상속. */
+/* absent-data variant — absent/unrecorded values quieter than present ones (no background + faint). Inherits the canonical FORM. */
 .pill--absent {
 	background: transparent;
 	color: rgb(var(--faint));
 }
-/* metadata / count role — neutral(톤 없음), canonical FORM 상속(radius/height/font/weight 공유).
-   divergent radius/font-size/weight 제거 · 유일한 role 구분만 남긴다: meta=소문자 서술 속성 · count=sans tabular-nums 수량. */
+/* metadata / count role — neutral (no tone), inherits the canonical FORM (shares radius/height/font/weight).
+   Divergent radius/font-size/weight removed · only the role distinction remains: meta = lowercase descriptive attribute · count = sans tabular-nums quantity. */
 .pill--meta {
 	text-transform: lowercase;
 }
@@ -409,16 +451,16 @@ label.ctl-checkbox-hit {
 	justify-content: center;
 	font-variant-numeric: tabular-nums;
 }
-/* height-match variant — model-config 메타/상태 배지를 같은 행 폼컨트롤(<select> · $ 입력, 둘 다 .field) 과 동일 HEIGHT 로 세로 정렬.
-   canonical FORM(너비/폰트/radius) 유지 · HEIGHT 만 --ctl-h 로 .field 와 lockstep — min-height 가 base 24px 를 지배.
-   box-sizing 은 base .pill 의 border-box 상속. */
+/* height-match variant — vertically aligns model-config meta/status badges to the same HEIGHT as the form controls in the same row (<select> · $ input, both .field).
+   Keeps the canonical FORM (width/font/radius) · only HEIGHT moves in lockstep with .field via --ctl-h — min-height dominates the base 24px.
+   box-sizing inherits border-box from the base .pill. */
 /* TODO(mon-ui/43942): deprecated — a badge never height-matches a control; delete once no caller remains */
 .pill--ctl-h {
 	height: auto;
 	min-height: var(--ctl-h);
 }
-/* interactive variant — Badge interactive=true 시 <button> 렌더. min-height --ctl-min-h 로 .btn 패밀리와 정합(height rhythm)
-   · min-width 24px 는 WCAG 2.2 §2.5.8 최소 타깃 유지 + UA button reset(appearance/margin) · focus ring = global :focus-visible. canonical FORM 유지. */
+/* interactive variant — renders a <button> when Badge interactive=true. min-height --ctl-min-h matches the .btn family (height rhythm)
+   · min-width 24px keeps the WCAG 2.2 §2.5.8 minimum target + UA button reset (appearance/margin) · focus ring = global :focus-visible. Keeps the canonical FORM. */
 .pill--interactive {
 	height: auto;
 	min-height: var(--ctl-min-h);
@@ -530,8 +572,25 @@ label.ctl-checkbox-hit {
 .remote-banner {
 	padding: var(--space-2) var(--space-6);
 }
-/* the Queue page on a phone (screens/queue.jsx → PHONE_Q): the header's menu replaces the shell's sidebar, the desk drops its
-   desktop floors, the pane bleeds to the screen's edges with its content on the header's 16 inset. Other routes keep 1280 → never match */
+/* a cut device label is a button (app.jsx → RemoteDeviceLabel) that still reads as the label: no chrome, the banner's type and ink */
+button.remote-banner-device {
+	padding: 0;
+	border: 0;
+	background: none;
+	font: inherit;
+	text-align: start;
+	cursor: pointer;
+}
+/* tapped open → the whole label on as many lines as it takes, in the room the acts leave it */
+.remote-banner-device[aria-expanded="true"] {
+	flex: 1 1 auto;
+	min-width: 0;
+	white-space: normal;
+	overflow: visible;
+	overflow-wrap: anywhere;
+}
+/* the Queue page on a phone (ui.jsx → PHONE_LAYOUT): the header's menu replaces the shell's sidebar (hidden for every route under
+   .shell-phone-bar), the desk drops its desktop floors, the pane bleeds to the screen's edges with its content on the header's 16 inset */
 .queue-menu,
 .queue-scope-trigger,
 .queue-orders-open,
@@ -553,9 +612,6 @@ label.ctl-checkbox-hit {
 	.card-bar:has(> .queue-names-note:only-child) {
 		display: block;
 		text-wrap: pretty;
-	}
-	[data-route="queue"] > .shell-sidebar {
-		display: none;
 	}
 	.queue-menu.btn.icon {
 		display: inline-flex;
@@ -1043,6 +1099,41 @@ label.ctl-checkbox-hit {
 	gap: var(--space-2);
 	margin-top: var(--space-2);
 }
+/* a session's text and PDF files: one row each, a text file's start under its row as plain preformatted text */
+.queue-files {
+	display: flex;
+	flex-direction: column;
+	gap: var(--gap-list);
+	margin-top: var(--space-2);
+}
+.queue-file-head {
+	display: flex;
+	align-items: center;
+	gap: var(--gap-control);
+	min-width: 0;
+}
+.queue-file-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.queue-file-size {
+	flex: none;
+}
+.queue-file-text {
+	max-height: 24rem;
+	margin-top: var(--space-1);
+	padding: var(--space-2);
+	overflow: auto;
+	border: 1px solid rgb(var(--line));
+	border-radius: var(--radius-tile);
+	background: rgb(var(--sunken));
+	font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+	font-size: var(--fs-meta);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
 /* a decision's fold → its option list stands off the session's images by the row's own top gap */
 .queue-kind > .queue-bubble-images + .prose-text {
 	margin-top: var(--space-2);
@@ -1086,7 +1177,7 @@ label.ctl-checkbox-hit {
 	font-size: var(--fs-meta);
 	color: rgb(var(--dim));
 }
-/* the image viewer: one picture at its natural size, fitted to the window on the page ground over one foot bar; no zoom */
+/* the image viewer: one picture at its natural size, fitted to the window on the page ground over one foot bar; a zoom is a transform on the fitted picture, clipped by the figure */
 /* `.detail-panel` in the selector → outranks the `max-width` of `.detail-fullscreen .detail-panel`, which comes later on the same element */
 .detail-fullscreen .detail-panel.queue-viewer {
 	max-width: none;
@@ -1105,6 +1196,9 @@ label.ctl-checkbox-hit {
 	margin: 0;
 	min-height: 0;
 	padding: var(--space-6);
+	overflow: hidden;
+	-webkit-user-select: none;
+	user-select: none;
 }
 .queue-viewer-figure > .queue-bubble-broken {
 	flex: none;
@@ -1119,6 +1213,25 @@ label.ctl-checkbox-hit {
 	height: auto;
 	object-fit: contain;
 }
+/* on the whole stage, its empty area included, two fingers zoom the picture, never the page; off the stage (the bar) the browser keeps its own pinch, and so it does over a broken tile's stage */
+.queue-viewer-figure:has(> img) {
+	touch-action: none;
+}
+.queue-viewer-figure.is-zoomed {
+	cursor: grab;
+}
+.queue-viewer-figure.is-zoomed:active {
+	cursor: grabbing;
+}
+/* a button's, a key's or a double-click's zoom eases at the hover standard; the wheel, a drag and a pinch follow the hand at once */
+.queue-viewer-figure > img.is-eased {
+	transition: transform 0.12s;
+}
+@media (prefers-reduced-motion: reduce) {
+	.queue-viewer-figure > img.is-eased {
+		transition: none;
+	}
+}
 .queue-viewer-bar {
 	flex: none;
 	display: flex;
@@ -1131,6 +1244,22 @@ label.ctl-checkbox-hit {
 }
 .queue-viewer-bar > .btn {
 	flex: none;
+}
+/* the zoom group stands a group gap off the image's own controls, the bar's gap counted in */
+.queue-viewer-zoom {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: var(--gap-control);
+	margin-inline-end: calc(var(--gap-control-group) - var(--space-2));
+}
+/* wide enough for any level up to the maximum (queue.jsx → ZOOM_Q), three digits and the sign → a changing level moves no control */
+.queue-viewer-level {
+	width: 5ch;
+	text-align: center;
+	font-size: var(--fs-meta);
+	font-variant-numeric: tabular-nums;
+	color: rgb(var(--dim));
 }
 /* the name gives way first; the size and the place keep their leading ` · ` (pre) and are never cut */
 .queue-viewer-name {
@@ -1151,7 +1280,7 @@ label.ctl-checkbox-hit {
 	flex: none;
 	white-space: pre;
 }
-/* the viewer on a phone: the picture full-bleed, the four 44 targets abutting after the text's 8, the size left to the thumbnail's title */
+/* the viewer on a phone: the picture full-bleed, the five 44 targets abutting after the text's 8, the size left to the thumbnail's title */
 @media (max-width: 640px) {
 	.queue-viewer-figure {
 		padding: 0;
@@ -1162,6 +1291,9 @@ label.ctl-checkbox-hit {
 	}
 	.queue-viewer-name {
 		margin-inline-end: var(--space-2);
+	}
+	.queue-viewer-zoom {
+		margin-inline-end: 0;
 	}
 	.queue-viewer-size {
 		display: none;
@@ -1347,6 +1479,11 @@ label.ctl-checkbox-hit {
 	[data-cols="tag fact"] > .queue-row:has(> .queue-row-who) .queue-row-tag-narrow {
 		display: inline-flex;
 	}
+}
+/* a row with no tag in a band that draws the tag column → its title runs over that column instead of leaving it empty (screens/queue.jsx →
+   QueueRowQ draws no tag cell); the cells after it keep the band's columns */
+[data-cols~="tag"] > .queue-row:not(:has(> .queue-row-tag)) > .queue-row-title {
+	grid-column: span 2;
 }
 /* an ended request's word in the tag column → only where its fact cell is left out */
 .queue-row-tag-narrow {
@@ -1608,24 +1745,6 @@ label.ctl-checkbox-hit {
 	min-height: var(--lh-row);
 	font-size: var(--fs-meta);
 	line-height: var(--lh-row);
-	color: rgb(var(--dim));
-}
-/* the key list: the meanings in one column directly after the keys */
-.queue-keys {
-	display: grid;
-	grid-template-columns: max-content minmax(0, 1fr);
-	gap: var(--space-1) var(--space-4);
-	margin: 0;
-	font-size: var(--fs-meta);
-	line-height: var(--lh-row);
-}
-.queue-keys > dt {
-	font-weight: 600;
-	color: rgb(var(--ink));
-	white-space: nowrap;
-}
-.queue-keys > dd {
-	margin: 0;
 	color: rgb(var(--dim));
 }
 .queue-sheet .card-title {
@@ -1962,7 +2081,7 @@ label.ctl-checkbox-hit {
 		margin-inline-start: var(--space-2);
 	}
 }
-/* a short phone screen, the keyboard up included (queue.jsx → PHONE_Q.VIEWPORT resizes the page for it, about 386 left): the sheet scrolls
+/* a short phone screen, the keyboard up included (ui.jsx → PHONE_LAYOUT.VIEWPORT resizes the page for it, about 386 left): the sheet scrolls
    as one, its foot in flow after the whole body → the button row always reachable; the field label folds, still the box's name */
 @media (max-width: 640px) and (max-height: 480px) {
 	.queue-sheet {
@@ -2101,17 +2220,7 @@ label.ctl-checkbox-hit {
 .queue-screen .btn:is(:disabled, [aria-disabled="true"]):not([aria-busy="true"], .detail-head .btn, .icon):is(:hover, :active) {
 	border-color: rgb(var(--line));
 }
-/* a glyph button: no edge in any state (the ghost's transparent one) → the hover square is the pointer's only shape cue, so it takes
-   the selection tint a person can see (the sunken fill is 1.05:1 on the card) + ink glyph; held = the tag fill, one step stronger;
-   the drawer's own close button (.detail-head) stays the system's, as with the word buttons */
-.queue-screen .btn.ghost.icon:not(:disabled, [aria-disabled="true"], .detail-head .btn):hover {
-	background: var(--tint-select);
-	color: rgb(var(--ink));
-}
-.queue-screen .btn.ghost.icon:not(:disabled, [aria-disabled="true"], .detail-head .btn):active {
-	background: var(--tint-fill);
-	color: rgb(var(--ink));
-}
+/* a glyph button's hover and held fills are the shared .btn.ghost.icon rule's (every screen), the drawer's own close button excepted */
 /* a box that takes images (§9.8): Add images on its last line at its end, 4 from the edge; the text keeps that 40 free */
 .queue-compose-box.has-images {
 	position: relative;
@@ -2327,10 +2436,6 @@ button.ra-step:hover {
 .ra-pane-body > * {
 	max-width: var(--measure-prose);
 }
-/* a tabindex -1 landing for assistive tech, not a control → no ring that reads as a field */
-.ra-pane-title:focus {
-	outline: none;
-}
 /* on the pane's bottom edge → Next keeps one place on the rail-high steps */
 .ra-pane-foot {
 	margin-block-start: auto;
@@ -2375,23 +2480,23 @@ button.ra-step:hover {
 	}
 }
 
-/* ── Sub-card primitive (W1-T3) — 중첩 섹션/메트릭 타일 공용 면 ─────────────────
-   발산하던 idiom(드로어 hairline · DetailMetric ring 타일 · i-card-shadow)을 단일 수렴점으로.
-   ring 은 box-shadow 로 표현(box model 무영향) — .card 와 달리 1px line 만, 그림자 없음(z-depth 하위). */
+/* ── Sub-card primitive (W1-T3) — shared surface for nested sections/metric tiles ─────────────────
+   Converges the divergent idioms (drawer hairline · DetailMetric ring tile · i-card-shadow) into one.
+   The ring is drawn with box-shadow (no box-model effect) — unlike .card, a 1px line only, no shadow (lower z-depth). */
 .sub-card {
 	border-radius: var(--radius-tile);
 	padding: var(--card-pad);
 	box-shadow: 0 0 0 1px rgb(var(--line));
 }
-/* 섹션 라벨 — 문장형 대소문자 --dim, multi-section 뷰의 구획 헤더. */
+/* Section label — sentence case --dim, the divider header of multi-section views. */
 .section-label {
 	font-size: var(--fs-meta);
 	font-weight: 600;
 	color: rgb(var(--dim));
 }
 
-/* ── Spacing standard (W1-T3) — 카드·섹션 채널 모두 --gap-section ────────
-   카드 그리드/스택·독립 섹션 사이 모두 --gap-section. Tailwind gap/space-y 와 병용 가능. */
+/* ── Spacing standard (W1-T3) — --gap-section for both card and section channels ────────
+   --gap-section between card grids/stacks and standalone sections alike. Can be combined with Tailwind gap/space-y. */
 /* TODO(mon-ui/43942): deprecated for the Stack role keys — delete once no caller remains */
 .gap-card { gap: var(--gap-section); }
 .space-cards > * + * { margin-top: var(--gap-section); }
@@ -3165,7 +3270,7 @@ a.prose-link:hover {
 	text-align: left;
 }
 
-/* pagination — range on the left column, quiet Previous · current · Next on the right */
+/* pagination — range on the left column, the Previous and Next glyph buttons (§7.4) around the current page on the right */
 .pagination {
 	flex: 1 1 auto;
 	display: flex;
@@ -3229,7 +3334,7 @@ a.prose-link:hover {
 	line-height: 1.4;
 	color: rgb(var(--dim));
 }
-/* an ⓘ trigger in a label: a box one label line tall → the label's text keeps the plain labels' top; the 24 hit area reaches past the line, adding no height */
+/* an ⓘ trigger in a label: a box one label line tall → the label's text keeps the plain labels' top; the 24 hit area (44 on a phone) reaches past the line, adding no height */
 .stat-label > .btn.icon {
 	position: relative;
 	height: 1lh;
@@ -3346,6 +3451,89 @@ a.prose-link:hover {
 	}
 	.shell-sidebar .nav-count {
 		margin-left: 0;
+	}
+}
+
+/* the phone layout (app.jsx → setViewport lays every route out at the device width under 640): the sidebar gives way to one 45 line at the
+   top — the menu that opens the same nav list in a drawer, then the page's name. Queue's own header carries that menu → no line there.
+   Desktop and tablets lay out at 640 or wider → nothing here applies to them */
+.shell-phone-bar {
+	display: none;
+}
+@media (max-width: 640px) {
+	/* the route attribute lifts this over the sidebar's own display utility, which the precompiled styles/tailwind.css loads after this file */
+	[data-route] > .shell-sidebar {
+		display: none;
+	}
+	.shell-phone-bar {
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
+		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5) + 1px);
+		padding-inline: calc(var(--gap-page) - var(--space-3)) var(--gap-page);
+		border-bottom: 1px solid rgb(var(--line));
+		background: rgb(var(--elev));
+	}
+	[data-route="queue"] .shell-phone-bar {
+		display: none;
+	}
+	/* a 44 target, its glyph on the same column as the Queue header's menu */
+	.shell-phone-bar > .btn.icon {
+		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	.shell-phone-title {
+		min-width: 0;
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		font-size: var(--fs-title);
+		font-weight: 600;
+	}
+	/* the menu's rows are 44 targets on every route, as on Queue */
+	[data-route] > .detail-drawer .nav-item {
+		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	/* a table wider than the screen scrolls sideways in its wrapper instead of being cut at the card's edge; a stacked table fits already,
+	   and a row menu still lifts the clip (.tbl-wrap:has(.menu)) */
+	.tbl-wrap:not([data-table-mode="stacked"]):not(:has(.menu)) {
+		overflow-x: auto;
+	}
+	/* a segmented control wider than the screen scrolls inside its own rounded box */
+	.seg {
+		max-width: 100%;
+		overflow-x: auto;
+	}
+	/* code, pictures and canvases never widen the page */
+	#main-content :is(pre, img, video, canvas) {
+		max-width: 100%;
+	}
+	#main-content pre {
+		overflow-x: auto;
+	}
+}
+/* the phone's tap targets beyond the Queue: a segmented choice (Wiki's run-table range and its kin) and every glyph button on every route
+   (the page header's Refresh, a card's ⓘ, a row's menu, a System map part row's open glyph) reach 44 = --ctl-min-h + its two 6 pads,
+   as the Queue's controls and the menu's rows do. A stat label's ⓘ stays its label line's height: its own hit area reaches the same 44
+   past the line, on both axes. A menu's items are 44 rows too */
+@media (max-width: 640px) {
+	.seg button,
+	.menu-item {
+		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	.stat-label > .btn.icon::after {
+		inset: calc((100% - (var(--ctl-min-h) + 2 * var(--space-1_5))) / 2);
+	}
+	.btn.icon:not(.stat-label > .btn.icon) {
+		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
+	}
+	/* outside the Queue (its heads are the 44 line themselves): in a card head, a card bar (a bulk-action bar), a toolbar row, a filter bar, the Models
+	   selection bar, a pagination row, a drawer head or foot, or a stacked table row the 44 box overhangs the line's own padding by its two 6 → the 48 head
+	   and bar, the 40 foot and the 56 row keep their height, the title its centre line. A plain table row is not in the list: a row with a glyph
+	   button grows to hold the 44 target, so the targets of two neighbouring rows never overlap */
+	[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon) {
+		margin-block: calc(-1 * var(--space-1_5));
 	}
 }
 
@@ -3519,20 +3707,24 @@ a.prose-link:hover {
 	background: rgb(var(--ink));
 }
 
-/* ── DetailSurface — 공용 오버레이 (variant: drawer/fullscreen/confirm) ──────
-   overlay 는 fixed 전면 스크림 + variant 별 배치/모션. 면 색상·그림자·라인은 tokens.css 재참조. */
+/* ── DetailSurface — shared overlay (variant: drawer/fullscreen/confirm) ──────
+   overlay = fixed full-screen scrim + per-variant placement/motion. Surface colour, shadow and lines re-reference tokens.css. */
+/* the overlay renders where its opener sits → a stack rule of that parent (`.queue-sheet-body > * + *`, a `space-y-*` utility) would give
+   it a top margin and push the scrim down off the viewport's top edge, the page under it showing in a band; important → no such rule
+   wins, whatever its weight or file order */
 .detail-overlay {
 	position: fixed;
 	inset: 0;
-	background: rgba(0, 0, 0, 0.42); /* 솔리드 scrim (§9.3 fallback-first) */
+	margin: 0 !important;
+	background: rgba(0, 0, 0, 0.42); /* solid scrim (§9.3 fallback-first) */
 	z-index: var(--z-overlay);
 	display: flex;
 }
-/* drawer = 우측 정렬 슬라이드인 · fullscreen = 중앙 충만 · confirm = 중앙 소형 */
+/* drawer = right-aligned slide-in · fullscreen = centred fill · confirm = centred small */
 .detail-drawer { justify-content: flex-end; }
 .detail-fullscreen { align-items: stretch; justify-content: center; }
 .detail-confirm { align-items: center; justify-content: center; }
-/* confirm 은 열린 drawer/fullscreen 위로 재차 스택 — 더 높은 z 로 위 레이어 확보. */
+/* confirm stacks again above an open drawer/fullscreen — a higher z secures the top layer. */
 .detail-overlay.detail-confirm { z-index: var(--z-confirm); }
 
 /* Low-sample marker (LowSampleMark) — muted n beside a small-sample rate */
@@ -3574,7 +3766,7 @@ a.prose-link:hover {
 }
 
 .detail-panel {
-	background: rgb(var(--overlay-surface)); /* 불투명 오버레이 면 (텍스트 대비 보장) */
+	background: rgb(var(--overlay-surface)); /* opaque overlay surface (guarantees text contrast) */
 	box-shadow: var(--shadow-overlay);
 	border: 1px solid rgb(var(--line));
 	display: flex;
@@ -3633,8 +3825,9 @@ a.prose-link:hover {
 	color: rgb(var(--ink));
 }
 .detail-sub { margin-top: var(--space-0_5); font-size: var(--fs-meta); color: rgb(var(--faint)); }
-.detail-body { padding: var(--space-4) var(--space-6); overflow-y: auto; flex: 1 1 auto; }
-/* bare — children 이 자체 header/close 소유 시 padding 만 제거 (overflow/flex 스크롤 거동 유지) */
+/* a drawer's scroll ends at its own edge → the page under the scrim never takes the rest of the gesture */
+.detail-body { padding: var(--space-4) var(--space-6); overflow-y: auto; overscroll-behavior: contain; flex: 1 1 auto; }
+/* bare — removes only the padding when children own their header/close (keeps overflow/flex scroll behaviour) */
 .detail-body--bare { padding: 0; }
 .detail-foot {
 	padding: var(--space-3) var(--space-6);
@@ -3647,32 +3840,45 @@ a.prose-link:hover {
 }
 .detail-nav { display: flex; gap: 8px; margin-right: auto; }
 
-/* drawer slide keyframes — improvement.jsx drawerSlideI 를 공용 규칙으로 승격. */
+/* drawer slide keyframes — promotes improvement.jsx drawerSlideI to a shared rule. */
 @keyframes detailDrawerSlide { from { transform: translateX(100%); } to { transform: translateX(0); } }
 @keyframes detailFade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes detailPop { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: scale(1); } }
 
-/* 모바일 ~640px — drawer 가 전면 시트로 전환 (width 100vw). close 타깃 ≥24×24. */
+/* Mobile ~640px — the drawer switches to a full-screen sheet (width 100vw). Close target ≥24×24. */
 @media (max-width: 640px) {
 	.detail-drawer .detail-panel { width: 100vw; max-width: 100vw; }
 	.detail-head .btn { min-width: 24px; min-height: 24px; }
 }
 
-/* reduced-motion 가드 — 모든 variant 진입 모션 정지. */
+/* reduced-motion guard — stops entry motion for every variant. */
 @media (prefers-reduced-motion: reduce) {
 	.detail-drawer .detail-panel,
 	.detail-fullscreen .detail-panel,
 	.detail-confirm .detail-panel { animation-duration: 0.01ms !important; }
 }
 
-/* TODO(mon-ui/43942): direct className="placeholder" use in screens deprecated for EmptyState — move each screen caller; .placeholder + .placeholder-hint stay as EmptyState's own styling */
-/* the one empty-state form — borderless, left-aligned, message in ink at the control size, hint 13 dim under it.
+/* the one empty-state form (§7.10 · §12.5, window.UI.EmptyState) — borderless, left-aligned on the card column, top to bottom:
+   a bare dim glyph · the title in ink at the control size, 500 · an optional description sentence 13 dim · at most one action.
    Its host already sits on the card column (a padded card body, a fold body) → no inline padding of its own */
 .placeholder {
 	padding-block: var(--card-pad);
 	color: rgb(var(--ink));
 	text-align: left;
 	font-size: var(--fs-control);
+}
+/* flex → the glyph is a block of its own height, never a line box that the title's line height would stretch */
+.placeholder-icon {
+	display: flex;
+	margin-bottom: var(--gap-label);
+	color: rgb(var(--dim));
+}
+.placeholder-title {
+	font-weight: 500;
+}
+.placeholder-action {
+	display: flex;
+	margin-top: var(--gap-label);
 }
 /* a failed region sits on its host's card column like any card content → the alarm row's inline padding goes */
 .alarm-row.region-unavailable {
@@ -3686,14 +3892,14 @@ a.prose-link:hover {
 	padding-inline: var(--card-pad);
 }
 .placeholder-hint {
-	margin-top: var(--space-1);
+	margin-top: var(--gap-stack);
 	font-size: var(--fs-meta);
 	line-height: 1.4;
 	color: rgb(var(--dim));
 }
 
-/* prefers-reduced-motion 계약 (§8.4) — 모든 신규/기존 모션 게이트.
-   브라우저/OS 가 자동 반영. transform 기반 enter/reorder 는 transition 제거로 즉시 적용. */
+/* prefers-reduced-motion contract (§8.4) — gates every new/existing motion.
+   Browser/OS apply it automatically. transform-based enter/reorder applies instantly with the transition removed. */
 @media (prefers-reduced-motion: reduce) {
 	.alert-card {
 		animation: none;
@@ -3704,14 +3910,14 @@ a.prose-link:hover {
 }
 
 /* ── Shared form controls (R1 subtle polish) ─────────────────────────────────
-   Chrome 정합: .btn(radius 6px·elev fill·0.12s transition·disabled opacity 0.5) + .seg(elev resting fill) 미러 ·
-   테두리 = 1px --control-edge(토글 resting edge — plain .btn 의 --line 아님) · focus = accent border + 전역 :focus-visible ring.
-   신규 토큰 없음 — 전부 tokens.css 재참조.
-   높이 = padding 6px+6px + --lh-ctl line box + 1px×2 border = --ctl-min-h(32px) 정확히. */
+   Chrome alignment: mirrors .btn (radius 6px · elev fill · 0.12s transition · disabled opacity 0.5) + .seg (elev resting fill) ·
+   border = 1px --control-edge (toggle resting edge — not plain .btn's --line) · focus = accent border + global :focus-visible ring.
+   No new tokens — everything re-references tokens.css.
+   height = padding 6px+6px + --lh-ctl line box + 1px×2 border = exactly --ctl-min-h (32px). */
 
-/* 폼컨트롤 박스 치수 SoT — .field(<select>)와 .pill--ctl-h(height-match 배지)가 공유.
-   한 곳만 바꾸면 SAVED TARGET <select> 와 MODEL ASSIGNMENT 메타 배지가 같은 높이로 움직임(lockstep).
-   --ctl-h = .field 외곽 박스 최소 높이(border-box) = --ctl-min-h(32px). */
+/* Form-control box dimension SoT — shared by .field (<select>) and .pill--ctl-h (height-match badge).
+   Changing one place moves the SAVED TARGET <select> and the MODEL ASSIGNMENT meta badge to the same height (lockstep).
+   --ctl-h = minimum height of the .field outer box (border-box) = --ctl-min-h (32px). */
 :root {
 	--ctl-pad-y: var(--space-1_5);
 	--ctl-pad-x: var(--space-2);
@@ -3726,25 +3932,25 @@ a.prose-link:hover {
 	box-sizing: border-box;
 	min-height: var(--ctl-h);
 	padding: var(--ctl-pad-y) var(--ctl-pad-x);
-	font-size: var(--ctl-font);        /* .btn 본문과 동일 — fs-body 계열 */
+	font-size: var(--ctl-font);        /* same as .btn body — fs-body family */
 	line-height: var(--ctl-line);
 	color: rgb(var(--ink));
-	background: rgb(var(--elev));       /* .btn/.seg resting fill 정합 */
+	background: rgb(var(--elev));       /* matches .btn/.seg resting fill */
 	border: 1px solid rgb(var(--control-edge)); /* the control edge → the box reads at rest on every surface, one step under the --faint hover */
-	border-radius: var(--ctl-radius);  /* .btn radius 정합 */
+	border-radius: var(--ctl-radius);  /* matches .btn radius */
 	transition: border-color 0.12s, box-shadow 0.12s, background 0.12s;
 	-webkit-appearance: none;
 	appearance: none;
 }
 .field::placeholder { color: rgb(var(--faint)); }
 
-/* mono variant — model id / 예산 숫자 입력 (기존 font-mono w-full / w-24 text-right 대체용) */
+/* mono variant — model id / budget number input (replaces the old font-mono w-full / w-24 text-right) */
 .field--mono {
 	font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 	font-feature-settings: "tnum" 1;
 }
 
-/* hover — control-edge→faint 한 단계 · 오류 필드는 --crit 유지 (error 가 hover 보다 우선) */
+/* hover — one step control-edge→faint · an error field keeps --crit (error wins over hover) */
 .field:hover:not(:disabled):not(:focus-visible):not(.is-error) {
 	border-color: rgb(var(--faint));
 }
@@ -3754,14 +3960,14 @@ a.prose-link:hover {
 	border-color: rgb(var(--accent));
 }
 
-/* disabled — .btn:disabled 정합 */
+/* disabled — matches .btn:disabled */
 .field:disabled {
 	opacity: 0.5;
 	cursor: not-allowed;
 }
 
-/* error — ring/​border hue 만 --crit 으로 교체 (모양·높이 불변, dual-encoding 은
-   기존 fs-meta text-crit 메시지가 담당). focus 시에도 crit 유지. */
+/* error — swaps only the ring/border hue to --crit (shape and height unchanged; the dual encoding is
+   carried by the existing fs-meta text-crit message). Stays crit on focus too. */
 .field.is-error {
 	border-color: rgb(var(--crit));
 }
@@ -3769,10 +3975,10 @@ a.prose-link:hover {
 	border-color: rgb(var(--crit));
 }
 
-/* ── select — native <select> 유지 + 토큰 색 chevron ─────────────────────────
-   appearance:none 으로 OS 기본 화살표 제거 후, currentColor 대신 --faint 고정색
-   인라인 SVG data-uri (--faint 160 154 150 톤) 를 우측에 배치. 우측 padding 으로
-   chevron 자리 확보. background 는 fill(elev) + chevron 2겹 합성. */
+/* ── select — keeps native <select> + token-coloured chevron ─────────────────────────
+   appearance:none removes the OS default arrow, then an inline SVG data-uri in the fixed --faint colour
+   (--faint 160 154 150 tone) instead of currentColor sits on the right. Right padding reserves
+   the chevron's spot. background composites two layers: fill (elev) + chevron. */
 .field-select {
 	--select-chevron: 12px;  /* the chevron's size (a size, outside the ladder) */
 	/* the chevron gutter = inset + chevron + the same gap before the value text (28 today) */
@@ -3784,13 +3990,23 @@ a.prose-link:hover {
 	cursor: pointer;
 }
 .field-select:focus-visible {
-	background-position: right var(--space-2) center; /* focus 시 ring 추가돼도 chevron 고정 */
+	background-position: right var(--space-2) center; /* chevron stays put even when the focus ring is added */
 }
-/* 옵션 목록은 OS 네이티브 렌더 — tokens.css 의 color-scheme: dark 가 다크로 그림 */
+/* The option list is OS-native rendering — tokens.css color-scheme: dark draws it dark */
 
-/* ── inline-affix wrapper — 예산 "$" 등 ($ 가 input 높이 안에서 정렬, 높이 불변) ──
-   wrapper 가 border/radius/fill/focus-ring 을 소유, 내부 input 은 borderless 투명.
-   기존 "<span>$</span> + <input w-24 text-right>" 패턴 대체 — 높이/baseline 일관. */
+/* a phone's typed text is the 16 step: iOS zooms the page in on a focused field under 16 and leaves it zoomed.
+   The line box and the 32 height stay → only the glyphs grow */
+@media (max-width: 640px) {
+	.field,
+	.bar-search-field,
+	.queue-compose-text {
+		font-size: var(--fs-title);
+	}
+}
+
+/* ── inline-affix wrapper — budget "$" etc. ($ aligns within the input height, height unchanged) ──
+   The wrapper owns border/radius/fill/focus-ring; the inner input is borderless and transparent.
+   Replaces the old "<span>$</span> + <input w-24 text-right>" pattern — consistent height/baseline. */
 .field-affix {
 	display: inline-flex;
 	align-items: center;
@@ -3800,7 +4016,7 @@ a.prose-link:hover {
 	border-radius: var(--radius-control);
 	transition: border-color 0.12s, box-shadow 0.12s;
 	min-height: var(--ctl-h);          /* the wrapper owns the border → it, not the inner field, holds the 32px control height */
-	padding-left: var(--ctl-pad-x);    /* affix 좌측 gutter = a field's own inline padding — input 자체 좌패딩은 제거 */
+	padding-left: var(--ctl-pad-x);    /* affix left gutter = a field's own inline padding — the input's own left padding is removed */
 	width: 100%;                       /* the wrapper is the field's box → it fills its column as a bare .field does */
 }
 .field-affix:hover:not(:focus-within):not(.is-error) { border-color: rgb(var(--faint)); }
@@ -3813,30 +4029,30 @@ a.prose-link:hover {
 }
 .field-affix__sym {
 	font-size: var(--fs-control);
-	color: rgb(var(--dim));            /* 기존 "$" span 의 text-dim 정합 */
+	color: rgb(var(--dim));            /* matches the old "$" span's text-dim */
 	font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 	user-select: none;
 	flex-shrink: 0;
 }
-/* wrapper 안의 input — 테두리/배경 제거, focus ring 은 wrapper 가 소유 */
+/* input inside the wrapper — border/background removed, the wrapper owns the focus ring */
 .field-affix .field {
 	border: none;
 	background: transparent;
 	box-shadow: none;
-	padding-left: 4px;                 /* sym 과 값 사이 간격 */
+	padding-left: 4px;                 /* gap between sym and value */
 	min-height: 0;                     /* borderless inside the wrapper → 6 + line + 6, the wrapper borders make it 32 */
 	flex: 1 1 auto;                    /* the rest of the wrapper after the affix */
 	min-width: 0;                      /* an input's intrinsic width never pushes past the wrapper */
 }
 .field-affix .field:focus-visible,
 .field-affix .field:focus { box-shadow: none; border: none; outline: none; }
-/* affix error — wrapper hue 교체 (input 은 그대로 borderless) */
+/* affix error — swaps the wrapper hue (the input stays borderless) */
 .field-affix.is-error { border-color: rgb(var(--crit)); }
 .field-affix.is-error:focus-within {
 	border-color: rgb(var(--crit));
 }
 
-/* reduced-motion — transition 제거 (base.css §8.4 계약 정합). 색 변화는 즉시 적용. */
+/* reduced-motion — transition removed (matches the base.css §8.4 contract). Colour changes apply instantly. */
 @media (prefers-reduced-motion: reduce) {
 	.field, .field-affix { transition: none; }
 }
@@ -3852,9 +4068,9 @@ a.prose-link:hover {
 	gap: var(--space-2) var(--space-3);
 	min-height: var(--ctl-min-h);
 }
-/* break = the widest one-line content: count cell 134 + 12 + select 189 + 8 + `Apply to 99 agents` 131 + 12 + Clear selection 122 ≈ 608.
+/* break = the widest one-line content: count cell 134 + 12 + select 189 + 8 + `Apply to 99 agents` 131 + 12 + the Clear selection glyph button 32 = 518.
    Under it: line 1 count (or the idle line) + Clear end-aligned, line 2 select + Apply; both lines held in every state → no row moves */
-@container agent-bar (width < 608px) {
+@container agent-bar (width < 518px) {
 	.agent-bar-line {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
@@ -3940,9 +4156,9 @@ a.prose-link:hover {
 	justify-self: end;
 }
 
-/* ── Save banner (model-config S9) — sticky 하단 dirty-state 바.
-   상시(permanent) 표면이라 불투명 --elev fill (reduced-transparency safe, blur 없음).
-   상단 1px --line 경계 + 위로 향한 --shadow-overlay 로 콘텐츠 위에 떠 있음을 표현. */
+/* ── Save banner (model-config S9) — sticky bottom dirty-state bar.
+   A permanent surface, so an opaque --elev fill (reduced-transparency safe, no blur).
+   A 1px --line top border + upward --shadow-overlay express that it floats above the content. */
 .save-banner {
 	position: sticky;
 	bottom: 0;

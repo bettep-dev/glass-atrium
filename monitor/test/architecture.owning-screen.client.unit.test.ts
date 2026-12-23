@@ -9,6 +9,7 @@ import { dirname, resolve } from "node:path";
 import vm from "node:vm";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
+import { LOOPBACK_PAGE_UI } from "./lib/app-shell-names.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -27,6 +28,9 @@ interface OwningSandbox {
 const sandbox = await buildScreenSandbox<OwningSandbox>(ARCH_SRC);
 
 const app = await loadScreenModule(APP_SRC, {
+  // the shell imports from ui.js and the health model; this read needs only the three ui.js calls it makes at load
+  UI: LOOPBACK_PAGE_UI,
+  HealthModel: {},
   ReactDOM: { createRoot: () => ({ render: () => {} }) },
   location: { hash: "" },
   document: { getElementById: () => null, querySelector: () => null },

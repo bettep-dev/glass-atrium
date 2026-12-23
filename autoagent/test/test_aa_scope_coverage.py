@@ -58,7 +58,7 @@ _ROOTS = {
 }
 # a writer touching only columns no criterion reads stays unscoped, pinned to those columns
 _COLUMN_ONLY_WRITERS = {
-    "monitor/src/server/routes/outcomes.ts": {"outcomes": frozenset({"closed_at"})},
+    "monitor/src/server/outcomes/close.ts": {"outcomes": frozenset({"closed_at"})},
 }
 # the A/A read and evaluate path: the daemon, the cycle entry that runs it, the named evidence files
 _READERS = (
@@ -188,13 +188,6 @@ _BINDINGS = (
     ),
     Binding(
         "autoagent/daemon-cycle.sh",
-        "PYTHON_BIN",
-        '"${AUTOAGENT_PYTHON_BIN:-python3}"',
-        "python3",
-        "an interpreter override, never a repo file",
-    ),
-    Binding(
-        "autoagent/daemon-cycle.sh",
         "BACKFILL_LOCK_LIB",
         '"${ATRIUM_APPLY_LOCK_LIB:-${SCRIPT_DIR}/../scripts/lib/apply-lock.sh}"',
         "scripts/lib/apply-lock.sh",
@@ -214,6 +207,20 @@ _BINDINGS = (
         "hooks/lib/transcript_tail.py",
         "both inline programs read the reader path the hook hands them as TRANSCRIPT_TAIL_LIB",
     ),
+    Binding(
+        "hooks/track-outcome.sh",
+        "owner_lib_path",
+        "os.environ.get('SPAWN_TYPE_LIB', '')",
+        "hooks/lib/spawn_type.py",
+        "the recorder's program reads the spawn-type owner's path the hook hands it as SPAWN_TYPE_LIB",
+    ),
+    Binding(
+        "hooks/lib/spawn_type.py",
+        "ga_paths_file",
+        "os.path.join(os.path.dirname(os.path.realpath(__file__)), os.pardir, 'ga_paths.py')",
+        "hooks/ga_paths.py",
+        "the owner's own directory joined with ../ga_paths.py, the data and log roots",
+    ),
 )
 _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
     DeclaredEdge(
@@ -223,10 +230,22 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
         "the loader's own dir joined with ../scripts/lib/path-guard.sh",
     ),
     DeclaredEdge(
+        "hooks/hook-utils.sh",
+        '"${_HOOK_UTILS_SCRIPTS_LIB}/ga-python.sh"',
+        "scripts/lib/ga-python.sh",
+        "the loader's own dir joined with ../scripts/lib/ga-python.sh, the interpreter resolver",
+    ),
+    DeclaredEdge(
         "hooks/lib/hook-utils.sh",
         '"${config_lib}"',
         "scripts/lib/atrium-config.sh",
         "the install root _hook_utils_ga_root prints, joined with scripts/lib/atrium-config.sh",
+    ),
+    DeclaredEdge(
+        "hooks/lib/project-settings-guard.sh",
+        'python3 -c "${PROJECT_GUARD_PY}"',
+        None,
+        "the project settings scan: Python source held in the library's own literal, never a file",
     ),
     DeclaredEdge(
         "hooks/hook-utils.sh",
@@ -273,8 +292,22 @@ _DECLARED_EDGES: tuple[DeclaredEdge, ...] = (
         None,
         "ps or its AUTOAGENT_PS_BIN override, not a repo file",
     ),
+    DeclaredEdge(
+        "hooks/inject-scope-rules.sh",
+        '"${lib}"',
+        "scripts/lib/claude-memory-dir.sh",
+        "the scripts library dir hook-utils.sh found, joined with claude-memory-dir.sh, the "
+        "checkpoint directory the meter names",
+    ),
+    DeclaredEdge(
+        "hooks/inject-scope-rules.sh",
+        '"${module}"',
+        "autoagent/lib/daemon_signing.py",
+        "the canary seal check: the hook's install root joined with CANARY_VERIFY_MODULE_REL",
+    ),
 )
-# env hand-offs the row cannot evaluate; each passes data, never a code path
+# env hand-offs the row cannot evaluate; each passes data, never a code path. A row is
+# (raw, reason) or (raw, reason, sites) where the walk meets it at more than one site.
 _DATA_HANDOFFS = {
     "hooks/track-outcome.sh": (
         ('T9_TRANSCRIPT="${T9_TRANSCRIPT_PATH}"', "the transcript the T9 program reads"),
@@ -288,6 +321,9 @@ _DATA_HANDOFFS = {
     ),
     "hooks/agent-tracker.sh": (
         ('TIMESTAMP="${TIMESTAMP}"', "the event timestamp"),
+    ),
+    "hooks/inject-scope-rules.sh": (
+        ('GA_DATA_ROOT="${HOOK_DATA_DIR%/data}"', "the data root the seal key lives under"),
     ),
     "hooks/advisory-subagent-budget.sh": tuple(
         (f'{name}="${{{value}}}"', "a field of the overage row")
@@ -306,15 +342,18 @@ _DATA_HANDOFFS = {
         ),
         ('AUTOAGENT_GIT_ROOT="${AUTOAGENT_GIT_ROOT:-${HOME}/.glass-atrium}"', "the git root dir"),
         ('AUTOAGENT_GIT_PATHSPEC="${AUTOAGENT_GIT_PATHSPEC:-agents/}"', "a git pathspec"),
-        ('OUT_PATH="${OUT_PATH}"', "the cycle report's output file"),
-        ('CYCLE_DATE="${CYCLE_DATE}"', "the cycle date"),
-        ('CYCLE_STARTED_AT="${CYCLE_STARTED_AT}"', "the cycle start time"),
+        ('OUT_PATH="${snapshot}"', "a private copy of this run's cycle report"),
+        ('AUTOAGENT_RUN_NONCE="${RUN_NONCE}"', "this run's report nonce, 64 hex characters"),
+        # two sites: the report push and the run-row-only push
+        ('CYCLE_DATE="${CYCLE_DATE}"', "the cycle date", 2),
+        ('CYCLE_STARTED_AT="${CYCLE_STARTED_AT}"', "the cycle start time", 2),
+        ('RUN_ROW_STAGE="${STAGE_MODE}"', "the dispatch stage, apply or aggregate"),
     ),
 }
 _DECLARED_EDGES += tuple(
-    DeclaredEdge(source, raw, None, reason)
+    DeclaredEdge(source, raw, None, reason, *sites)
     for source, rows in _DATA_HANDOFFS.items()
-    for raw, reason in rows
+    for raw, reason, *sites in rows
 )
 _USED_BINDINGS: set[Binding] = set()
 
@@ -641,6 +680,14 @@ _NON_RUN_WORDS = frozenset(
 )
 _ARGV_WORDS = frozenset({'"$@"', "$@", '"${@}"', "${@}"})
 _INTERPRETERS = frozenset({"bash", "sh", "zsh", "python", "python3"})
+# A start through the shared interpreter resolver (scripts/lib/ga-python.sh, and the hooks' lazy
+# wrapper of it) is a python3 start: the resolver prints the install's pinned environment's python3
+# or the bare name, never a repo file, and the script operand after it is the edge. The autoagent
+# resolver in the same file prints the owner's interpreter override first (AUTOAGENT_PYTHON_BIN),
+# which is an interpreter too, not a repo file.
+_INTERPRETER_RESOLVER = re.compile(
+    r'"?\$\((?:ga_python_bin|ga_autoagent_python_bin|hook_python_bin)\)"?'
+)
 _SELF_DIR = re.compile(
     r'^"?\$\(\s*(?:cd\s+(?:-P\s+)?)?"?\$\(\s*dirname\s+"?\$\{?(?:BASH_SOURCE(?:\[0\])?|0)\}?"?\s*\)'
     r'(?P<tail>/[\w./-]*)?"?(?:\s*(?:>\s*/dev/null|2>&1))*\s*(?:&&\s*pwd(?:\s+-P)?\s*)?\)"?$'
@@ -910,6 +957,8 @@ class _ShellScope:
         ansi_c = _ANSI_C_WORD.fullmatch(word)
         if ansi_c:
             return _get_ansi_c_text(ansi_c.group(1))
+        if _INTERPRETER_RESOLVER.fullmatch(word):
+            return "python3"
         if "$(" in word or "`" in word:
             return None
         value = self._substitute(word.replace('"', "").replace("'", ""), seen)
@@ -989,7 +1038,7 @@ def _is_inline_python(scope: _ShellScope, heredoc: Heredoc) -> bool:
     ref = re.compile(r'"?\$\{?' + name + r'\}?"?')
     return any(
         word in _INTERPRETERS
-        and any(ref.fullmatch(operand) for operand in words[index + 1 : index + 3])
+        and any(ref.fullmatch(operand) for operand in _get_past_mode_flags(words[index + 1 :])[:2])
         for words in scope.commands
         for index, word in enumerate(words)
     )
@@ -1212,7 +1261,21 @@ def _get_command_words(words: list[str]) -> list[str]:
     return kept
 
 
+# Options that only set an interpreter's start-up mode and take no argument: they sit between the
+# interpreter and its -c / - / script operand (``python3 -I -S -c ...``) and name no edge themselves.
+_INTERPRETER_MODE_FLAGS = frozenset({"-I", "-S", "-P", "-s", "-E", "-B", "-u"})
+
+
+def _get_past_mode_flags(words: list[str]) -> list[str]:
+    """The words after an interpreter, without the start-up mode flags that lead them."""
+    first = 0
+    while first < len(words) and words[first] in _INTERPRETER_MODE_FLAGS:
+        first += 1
+    return words[first:]
+
+
 def _get_interpreter_edges(scope: _ShellScope, words: list[str], inline: set[str]) -> list[Edge]:
+    words = words[:1] + _get_past_mode_flags(words[1:])
     if "-c" in words[1:2] and len(words) > 2:
         return _get_inline_code_edges(scope, words[2], inline)
     operands = [word for word in words[1:] if not word.startswith("-")]
@@ -1267,12 +1330,47 @@ _ENV_POSITIONS = {  # the argument an os process call takes its child's environm
 }
 
 
+def _get_passed_arguments(tree: ast.Module) -> dict[str, list[ast.expr]]:
+    """Function parameter → what each call by the function's name passes for it; a call that passes
+    nothing for it gives the bare parameter, which evaluates to nothing."""
+    parameters = {
+        node.name: [arg.arg for arg in node.args.args]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+    }
+    passed: dict[str, list[ast.expr]] = {}
+    for call in ast.walk(tree):
+        if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+            continue
+        for position, name in enumerate(parameters.get(call.func.id, [])):
+            by_keyword = (k.value for k in call.keywords if k.arg == name)
+            given = call.args[position] if position < len(call.args) else next(by_keyword, None)
+            passed.setdefault(name, []).append(given or ast.Name(name))
+    return passed
+
+
 class _PythonScope:
     def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
         self.values: dict[str, list[ast.expr]] = {}
         self.loops: dict[str, ast.expr] = {}
+        # name → (the daemon_cycle part that defines it, its name there)
+        self.part_imports: dict[str, tuple[str, str]] = {}
+        # name → the daemon_cycle part imported whole under it (`from daemon_cycle_parts import X`)
+        self.part_modules: dict[str, str] = {}
+        self.passed = _get_passed_arguments(tree)
         for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "daemon_cycle_parts":
+                for alias in node.names:
+                    self.part_modules[alias.asname or alias.name] = (
+                        f"autoagent/daemon_cycle_parts/{alias.name}.py"
+                    )
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+                "daemon_cycle_parts."
+            ):
+                source = "autoagent/" + (node.module or "").replace(".", "/") + ".py"
+                for alias in node.names:
+                    self.part_imports[alias.asname or alias.name] = (source, alias.name)
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name):
@@ -1295,19 +1393,45 @@ class _PythonScope:
             }:
                 _USED_BINDINGS.add(binding)
                 return binding.value
-        if name in seen or not nodes:
+        if name in seen:
             return None
+        if not nodes:
+            return self._get_part_name(name, seen)
         values = {self.evaluate(node, seen | {name}) for node in nodes}
         return values.pop() if len(values) == 1 else None
 
+    def _get_part_name(self, name: str, seen: frozenset[str]) -> str | None:
+        """The value of a name this file only imports from a daemon_cycle part, read there."""
+        if name not in self.part_imports:
+            return None
+        source, original = self.part_imports[name]
+        return self._get_name_in_part(source, original, f"{self.path}::{name}", seen)
+
+    def _get_part_attribute(self, module: str, name: str, seen: frozenset[str]) -> str | None:
+        """The value of `module.name` where this file imports the part `module` whole."""
+        source = self.part_modules[module]
+        return self._get_name_in_part(source, name, f"{self.path}::{module}.{name}", seen)
+
+    @staticmethod
+    def _get_name_in_part(source: str, name: str, hop: str, seen: frozenset[str]) -> str | None:
+        # the part is another scope, where the name is an assignment: mark the hop by
+        # file, so that two parts importing each other still end
+        text = _read(source)
+        if text is None or hop in seen:
+            return None
+        return _PythonScope(source, ast.parse(text)).get_name(name, seen | {hop})
+
     def get_choices(self, node: ast.expr) -> list[ast.expr]:
-        """The values a for-loop target takes over a literal tuple or list; else the node."""
+        """The values a for-loop target takes over a literal tuple or list, or a parameter takes
+        at each call; else the node."""
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "str":
             node = node.args[0]
         if isinstance(node, ast.Name) and node.id in self.loops:
             loop = self.loops[node.id]
             if isinstance(loop, (ast.Tuple, ast.List)):
                 return list(loop.elts)
+        if isinstance(node, ast.Name) and node.id not in self.values:
+            return self.passed.get(node.id, [node])
         return [node]
 
     def evaluate(self, node: ast.expr, seen: frozenset[str] = frozenset()) -> str | None:
@@ -1318,6 +1442,10 @@ class _PythonScope:
                 return self.get_name(name, seen)
             case ast.BinOp(left=left, op=ast.Div(), right=right):
                 return self._join(self.evaluate(left, seen), self.evaluate(right, seen))
+            case ast.Attribute(value=ast.Name(id=module), attr=name) if (
+                module in self.part_modules
+            ):
+                return self._get_part_attribute(module, name, seen)
             case ast.Attribute(value=inner, attr="parent"):
                 value = self.evaluate(inner, seen)
                 return None if value is None else _get_parent(value)
@@ -1458,11 +1586,8 @@ def _get_run_edges(scope: _PythonScope, node: ast.Call) -> list[Edge]:
     name = ast.unparse(node.func)
     tail = name.rsplit(".", 1)[-1]
     if tail in _LOAD_CALLS and node.args:
-        return [
-            _get_python_target(
-                scope, node.args[-1 if tail == "spec_from_file_location" else 0], None
-            )
-        ]
+        loaded = node.args[-1 if tail == "spec_from_file_location" else 0]
+        return [_get_python_target(scope, choice, None) for choice in scope.get_choices(loaded)]
     if not _is_run_call(node):
         return []
     argv = (
@@ -1861,7 +1986,7 @@ _HANDOFF_ROWS = (
         "env $'LIB=hooks/lib/style_ref_match.py' ./run.sh",
         [("env $'LIB=hooks/lib/style_ref_match.py'", "hooks/lib/style_ref_match.py")],
     ),
-    ("export operand quoted whole", f'export "A=$(pick)"', [('"A=$(pick)"', None)]),
+    ("export operand quoted whole", 'export "A=$(pick)"', [('"A=$(pick)"', None)]),
     (
         "export operand single-quoted code path",
         "export 'LIB=hooks/lib/style_ref_match.py'",
@@ -2000,6 +2125,83 @@ class HandoffShapeTest(unittest.TestCase):
 
                 self.assertEqual(_get_site_mismatches(used), expected)
 
+    def test_a_name_imported_from_a_part_is_read_in_that_part(self) -> None:
+        rows = (
+            (
+                "a path built on a part's value",
+                "from daemon_cycle_parts.paths import HOME\nX = HOME / '.claude' / 'hooks'\n",
+                "~/.claude/hooks",
+            ),
+            (
+                "a name the part does not define",
+                "from daemon_cycle_parts.paths import NO_SUCH_NAME\nX = NO_SUCH_NAME / 'a'\n",
+                None,
+            ),
+            (
+                "a part that is not in the tree",
+                "from daemon_cycle_parts.no_such_part import HOME\nX = HOME / 'a'\n",
+                None,
+            ),
+            (
+                "a name from any other module",
+                "from somewhere_else import HOME\nX = HOME / 'a'\n",
+                None,
+            ),
+        )
+        for name, text, expected in rows:
+            with self.subTest(name):
+                scope = _PythonScope("autoagent/fixture.py", ast.parse(text))
+
+                self.assertEqual(scope.get_name("X", frozenset()), expected)
+
+    def test_an_attribute_of_a_part_imported_whole_is_read_in_that_part(self) -> None:
+        rows = (
+            (
+                "a path built on a part module's value",
+                "from daemon_cycle_parts import install_tree\n"
+                "X = install_tree._INSTALL_ROOT / 'autoagent' / 'daemon-apply.sh'\n",
+                "autoagent/daemon-apply.sh",
+            ),
+            (
+                "an attribute the part does not define",
+                "from daemon_cycle_parts import install_tree\nX = install_tree.NO_SUCH_NAME / 'a'\n",
+                None,
+            ),
+            (
+                "a part that is not in the tree",
+                "from daemon_cycle_parts import no_such_part\nX = no_such_part.HOME / 'a'\n",
+                None,
+            ),
+            (
+                "an attribute of any other module",
+                "import somewhere_else\nX = somewhere_else.HOME / 'a'\n",
+                None,
+            ),
+        )
+        for name, text, expected in rows:
+            with self.subTest(name):
+                scope = _PythonScope("autoagent/fixture.py", ast.parse(text))
+
+                self.assertEqual(scope.get_name("X", frozenset()), expected)
+
+    def test_a_loader_reaches_the_path_each_of_its_calls_passes(self) -> None:
+        loader = "def load(name, lib):\n    spec_from_file_location(name, lib)\n"
+        rows = (
+            (
+                "two calls, by position and by keyword",
+                "load('a', 'hooks/a.py')\nload('b', lib='hooks/b.py')\n",
+                ["hooks/a.py", "hooks/b.py"],
+            ),
+            ("a call whose path the row cannot evaluate", "load('a', pick())\n", [None]),
+            ("a call that passes no path", "load('a')\n", [None]),
+            ("a loader nothing calls", "", [None]),
+        )
+        for name, calls, expected in rows:
+            with self.subTest(name):
+                edges = _get_python_edges("hooks/fixture.py", loader + calls)
+
+                self.assertEqual([edge.target for edge in edges], expected)
+
     def test_every_value_a_python_child_environment_receives_is_an_edge(self) -> None:
         for name, text, expected in _PYTHON_HANDOFF_ROWS:
             with self.subTest(name):
@@ -2012,6 +2214,73 @@ class HandoffShapeTest(unittest.TestCase):
                 ]
 
                 self.assertEqual(edges, expected)
+
+
+# name, shell text, the targets its run edges reach (None = an edge the row cannot resolve)
+_RESOLVER_START_ROWS = (
+    (
+        "the hooks' wrapper before a script",
+        '"$(hook_python_bin)" "${BASH_SOURCE%/*}/_pg_dual_write.py"',
+        ["hooks/_pg_dual_write.py"],
+    ),
+    (
+        "a variable holding the resolver's answer",
+        'PY="$(ga_python_bin)"\n"${PY}" "${BASH_SOURCE%/*}/_pg-write.py"',
+        ["hooks/_pg-write.py"],
+    ),
+    (
+        "a variable holding the autoagent resolver's answer",
+        'PY="$(ga_autoagent_python_bin)"\n"${PY}" "${BASH_SOURCE%/*}/_pg-write.py"',
+        ["hooks/_pg-write.py"],
+    ),
+    (
+        "mode flags between the resolver and the script",
+        '"$(hook_python_bin)" -I "${BASH_SOURCE%/*}/_pg-write.py"',
+        ["hooks/_pg-write.py"],
+    ),
+    (
+        "any other command substitution stays unresolved",
+        '"$(pick_tool)" "${BASH_SOURCE%/*}/_pg-write.py"',
+        [None],
+    ),
+    (
+        "a resolver call inside a longer word stays unresolved",
+        '"$(ga_python_bin)-wrapper" "${BASH_SOURCE%/*}/_pg-write.py"',
+        [None],
+    ),
+)
+
+
+class ResolverStartTest(unittest.TestCase):
+    def test_a_start_through_the_interpreter_resolver_reaches_its_script_operand(self) -> None:
+        for name, text, expected in _RESOLVER_START_ROWS:
+            with self.subTest(name):
+                scope = _ShellScope("hooks/fixture.sh", text)
+                targets = [
+                    edge.target
+                    for words in scope.commands
+                    for edge in _get_command_edges(scope, words, set())
+                ]
+
+                self.assertEqual(targets, expected)
+
+    def test_the_resolver_is_scoped_and_walked(self) -> None:
+        self.assertIn("scripts/lib/ga-python.sh", dc.AA.SCOPE.FILES)
+        self.assertIn("scripts/lib/ga-python.sh", _get_closure().walked)
+
+    def test_a_heredoc_program_started_behind_mode_flags_is_scanned_as_python(self) -> None:
+        rows = (
+            ("no mode flag", 'python3 "${PROGRAM}"'),
+            ("isolated and without site", 'python3 -I -S "${PROGRAM}"'),
+        )
+        for name, start in rows:
+            with self.subTest(name):
+                text = f"cat >\"${{PROGRAM}}\" <<'PYEOF'\nimport json\nPYEOF\n{start}\n"
+                scope = _ShellScope("hooks/fixture.sh", text)
+
+                self.assertEqual(
+                    [_is_inline_python(scope, heredoc) for heredoc in scope.heredocs], [True]
+                )
 
 
 # -- the retire stop's reason ------------------------------------------------------------------

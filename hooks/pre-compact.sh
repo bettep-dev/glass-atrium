@@ -7,6 +7,10 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # OS-portable bulk stat args — BSD `-f '%m %N'` vs GNU `-c '%Y %n'` (both emit `<epoch> <path>`).
 # GNU `-f` = --file-system → bare BSD `-f '%m %N'` is misparsed as a path, giving garbage sort keys on Linux.
 # Detect ONCE at load: a plain var is inherited by the `$(...)`/xargs subshells, keeping the O(1)-fork scan.
@@ -131,7 +135,7 @@ detail_label="summary"
 # regardless, and an empty result simply falls through to the legacy .md scan below.
 PG_READ_HELPER="${_HOOK_DIR}/_pg_outcome_read.py"
 if [[ -z "${PRECOMPACT_DB_DISABLE:-}" && -r "${PG_READ_HELPER}" ]] && command -v python3 >/dev/null 2>&1; then
-  db_tuples="$(python3 "${PG_READ_HELPER}" "${DB_FETCH_LIMIT}" || true)"
+  db_tuples="$("$(hook_python_bin)" "${PG_READ_HELPER}" "${DB_FETCH_LIMIT}" || true)"
   [[ -n "${db_tuples}" ]] && outcome_tuples="${db_tuples}"
 fi
 

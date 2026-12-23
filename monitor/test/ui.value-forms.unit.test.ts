@@ -14,6 +14,9 @@ interface UiSurface {
   formatSpendSoFar: (amount: number) => string;
   formatSpendMultiple: (ratio: number, basis: number) => string;
   setDisplayTimezone: (tz: string) => void;
+  getDisplayTimezone: () => string;
+  tzShortLabel: (tz?: string) => string;
+  formatKstFull: (iso: string | null) => string;
 }
 
 const UI = await buildUiSandbox<UiSurface>();
@@ -80,6 +83,45 @@ describe("money set form", () => {
       assert.deepEqual(row.values.map(format), row.texts);
     });
   }
+});
+
+// its own sandbox: the zone a page shows before any health read seeds one is only readable on a fresh module
+describe("the display zone before and after it is seeded", () => {
+  const iso = "2026-11-14T15:20:05Z";
+
+  test("an unseeded page reads every time in UTC, labelled UTC", async () => {
+    const fresh = await buildUiSandbox<UiSurface>();
+    assert.deepEqual(
+      [fresh.getDisplayTimezone(), fresh.tzShortLabel(), fresh.formatKstDateTime(iso), fresh.formatKstFull(iso)],
+      ["UTC", "UTC", "11-14 15:20", "2026-11-14 15:20:05 UTC"],
+    );
+  });
+
+  test("a page whose shell brought the server's zone reads in it from the start", async () => {
+    const fresh = await buildUiSandbox<UiSurface>("ga_owner_1=x; ga_zone=Asia%2FSeoul; theme=dark");
+    assert.deepEqual(
+      [fresh.getDisplayTimezone(), fresh.tzShortLabel(), fresh.formatKstFull(iso)],
+      ["Asia/Seoul", "KST", "2026-11-15 00:20:05 KST"],
+    );
+  });
+
+  test("a shell zone that is unknown, mangled or under another name leaves the page on UTC", async () => {
+    for (const cookie of ["ga_zone=Not%2FA_Zone", "ga_zone=%E0%A4%A", "ga_zone=", "xga_zone=Asia%2FSeoul", ""]) {
+      const fresh = await buildUiSandbox<UiSurface>(cookie);
+      assert.equal(fresh.getDisplayTimezone(), "UTC", JSON.stringify(cookie));
+    }
+  });
+
+  test("a missing or unknown zone keeps the zone in use; Asia/Seoul still reads KST", async () => {
+    const fresh = await buildUiSandbox<UiSurface>();
+    fresh.setDisplayTimezone("");
+    fresh.setDisplayTimezone("Not/A_Zone");
+    assert.equal(fresh.getDisplayTimezone(), "UTC");
+    fresh.setDisplayTimezone("Asia/Seoul");
+    assert.deepEqual([fresh.tzShortLabel(), fresh.formatKstFull(iso)], ["KST", "2026-11-15 00:20:05 KST"]);
+    fresh.setDisplayTimezone("Not/A_Zone");
+    assert.equal(fresh.getDisplayTimezone(), "Asia/Seoul");
+  });
 });
 
 describe("day and day + time forms in the display zone", () => {

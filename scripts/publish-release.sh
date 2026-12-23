@@ -4,7 +4,10 @@
 # SCAFFOLD (E1/T04). Transport = GitHub Releases assets: each release carries
 # manifest.json (version + per-file SHA-256) + a hashed bundle, consumed by the
 # update skill over HTTPS — integrity verified per-file against manifest hashes,
-# never raw `main`, no git remote on the CONSUMER.
+# never raw `main`, no git remote on the CONSUMER. The release also carries
+# install.sh, a byte copy of the repo-root bootstrap at the released commit: the
+# documented one-line install fetches it from releases/latest/download/install.sh,
+# so the installer and the bundle it installs come from the same release.
 #
 # This helper NEVER creates a git remote and NEVER pushes a tag. `build` only
 # stages assets; `publish` only uploads to an ALREADY-EXISTING remote via
@@ -24,7 +27,10 @@
 #   2. (commit + push the manifest via the normal PR flow)
 #   3. ATRIUM_RELEASE_REPO=<owner/repo> \
 #        scripts/publish-release.sh publish --execute    # after the repo exists
-#   - CI alternative: push a `v*` tag → .github/workflows/release.yml runs this.
+#   - CI alternative (preferred): push a `v*` tag → .github/workflows/release.yml
+#     regenerates the manifest from the tagged tree with --carry-forward of the
+#     last release's manifest.json asset, then runs `build`. The
+#     ATRIUM_VERSION bump lands first, through steps 1-2.
 #
 # Repo slug resolution: ATRIUM_RELEASE_REPO env → config.toml [release].repo →
 # unset (publish refuses). The slug is the ONLY repo coordinate — no URL is ever
@@ -35,8 +41,10 @@
 #   GA_RELEASE_OUT      asset staging dir   (default: $TMPDIR/glass-atrium-release)
 #   ATRIUM_RELEASE_REPO owner/repo slug     (overrides config [release].repo)
 #
-# Named exit codes: 2=usage · 3=required tool absent (jq/tar/generator) ·
-# 4=manifest --check failed (stale manifest, refuse to release) · 5=release repo
+# Named exit codes: 2=usage · 3=required tool or input absent (jq/tar/generator,
+# manifest.json, install.sh) ·
+# 4=manifest --check failed (stale manifest, damaged retired record or no answer:
+# refuse to release) · 5=release repo
 # not configured (the pending user step) · 6=gh CLI absent · 7=release consistency
 # gate failed (GA_ROOT not a work tree, dirty tree, tag != v<manifest.version>, or a
 # remote tag already pointing at a DIFFERENT commit than the verified local HEAD, or a
@@ -52,6 +60,10 @@ readonly GA_ROOT="${GA_ROOT:-${GA_ROOT_DEFAULT}}"
 readonly MANIFEST="${GA_ROOT}/manifest.json"
 readonly GENERATE_MANIFEST="${GA_ROOT}/scripts/generate-manifest.sh"
 readonly BUNDLE_PREFIX="glass-atrium-bundle"
+# The one-line bootstrap, staged under its own name. It is not a manifest member
+# (nothing installs it), so it rides the release beside the bundle, not inside it.
+readonly INSTALLER_ASSET="install.sh"
+readonly INSTALLER="${GA_ROOT}/${INSTALLER_ASSET}"
 
 # Default asset staging dir (printed, NOT auto-removed — the user uploads from
 # it). Trailing slash on $TMPDIR is stripped so the path never doubles up.
@@ -92,7 +104,8 @@ usage() {
   cat <<'USAGE'
 usage: publish-release.sh <build|publish> [--out DIR] [--tag TAG] [--execute] [--replace-assets]
 
-  build              stage manifest.json + the hashed file bundle into --out
+  build              stage manifest.json, the hashed file bundle and install.sh
+                     into --out
   publish            upload the staged assets to the configured GitHub repo
                      (DRY RUN unless --execute; never creates a remote or tag)
 
@@ -138,15 +151,25 @@ preflight_tools() {
     err "manifest not found: ${MANIFEST} — run scripts/generate-manifest.sh first"
     exit 3
   }
+  [[ -f "${INSTALLER}" ]] || {
+    err "installer not found: ${INSTALLER} — a release ships it as the ${INSTALLER_ASSET} asset"
+    exit 3
+  }
 }
 
 # Refuse to release a stale manifest: --check must be clean (version + hashes +
-# file list all match the tracked tree). `!` negation is a set -e exception.
+# file list all match the tracked tree), and only drift is put right by a regeneration.
 verify_manifest() {
-  if ! "${GENERATE_MANIFEST}" --check >&2; then
-    err "manifest --check FAILED — regenerate with scripts/generate-manifest.sh before releasing"
-    exit 4
-  fi
+  local rc=0
+  "${GENERATE_MANIFEST}" --check >&2 || rc=$?
+  case "${rc}" in
+    0) return 0 ;;
+    1) err "manifest --check FAILED — regenerate with scripts/generate-manifest.sh before releasing" ;;
+    # generate-manifest.sh EXIT_RETIRED_DAMAGED
+    9) err "manifest --check FAILED — the retired record is damaged and a plain regeneration does not restore it; take the retired map from the last good manifest (scripts/generate-manifest.sh --carry-forward FILE brings back dropped keys) before releasing" ;;
+    *) err "manifest --check could not answer (exit ${rc}) — nothing released; its reason is above" ;;
+  esac
+  exit 4
 }
 
 # Resolve the push remote for the remote-tag gate: prefer 'origin', else the first
@@ -168,12 +191,13 @@ publish_release_remote() {
   printf '%s\n' "${remotes%%$'\n'*}"
 }
 
-# Refuse to publish an inconsistent release. The bundle is tarred from the WORKING
-# TREE (build_assets), so the released bytes must already exist in a commit, and the
+# Refuse to publish an inconsistent release. The bundle is tarred and install.sh
+# copied from the WORKING TREE (build_assets), so the released bytes must already
+# exist in a commit, and the
 # release tag must be the manifest version of record. Four fail-closed gates:
 #   (1) CLEAN-TREE  — GA_ROOT is a git work tree with no unstaged/staged changes
-#                     (whole-tree, so manifest.json — uploaded but outside the
-#                     manifest SCOPE_PATHS — is covered too).
+#                     (whole-tree, so manifest.json and install.sh — uploaded but
+#                     outside the manifest SCOPE_PATHS — are covered too).
 #   (2) TAG-VERSION — the release tag equals v<manifest.version> (mirrors the
 #                     release.yml tag-assert so the version of record cannot drift
 #                     from the asset it ships).
@@ -249,9 +273,9 @@ verify_publish_consistency() {
   fi
 }
 
-# Stage manifest.json + the hashed bundle (exactly the manifest.files set) into
-# the out dir. Echoes nothing; assets land at deterministic names the caller
-# reconstructs from the version.
+# Stage manifest.json, the hashed bundle (exactly the manifest.files set) and
+# install.sh into the out dir. Echoes nothing; assets land at deterministic names
+# the caller reconstructs from the version.
 build_assets() {
   local out="$1" version filelist bundle
   version="$(manifest_version)"
@@ -261,6 +285,7 @@ build_assets() {
   }
   mkdir -p -- "${out}"
   cp -- "${MANIFEST}" "${out}/manifest.json"
+  cp -- "${INSTALLER}" "${out}/${INSTALLER_ASSET}"
 
   filelist="$(mktemp -t ga-release-filelist.XXXXXX)"
   TMP_FILES+=("${filelist}")
@@ -279,6 +304,7 @@ print_build_summary() {
 publish-release: staged release assets (version ${version})
   manifest : ${out}/manifest.json
   bundle   : ${out}/${BUNDLE_PREFIX}-${version}.tar.gz
+  installer: ${out}/${INSTALLER_ASSET}
   integrity: per-file SHA-256 in manifest.json .hashes (verified by the consumer)
 SUMMARY
 }
@@ -301,13 +327,15 @@ cmd_build() {
 #      rename, so a same-version replace must still clobber the canonical name AFTER the
 #      new bytes are proven uploadable — that clobber is the swap;
 #   3. every re-upload failure is LOUD (exit 8 + message), never `|| true`-absorbed;
-#   4. POST-VERIFY the canonical manifest.json + bundle are actually present (a silent
-#      'success' that dropped the bundle is caught here, exit 8), THEN drop the temp.
+#   4. POST-VERIFY the canonical manifest.json + bundle + install.sh are actually
+#      present (a silent 'success' that dropped one is caught here, exit 8), THEN drop
+#      the temp.
 # The `.swap` suffix is invisible to the consumer glob (glass-atrium-bundle-*.tar.gz).
 replace_release_assets() {
   local tag="$1" slug="$2" version="$3" out="$4" bundle="$5"
   local canonical="${BUNDLE_PREFIX}-${version}.tar.gz"
   local manifest="${out}/manifest.json"
+  local installer="${out}/${INSTALLER_ASSET}"
 
   if ! gh release view "${tag}" --repo "${slug}" >/dev/null 2>&1; then
     err "release ${tag} not found on ${slug} — --replace-assets replaces an EXISTING release (publish it first)"
@@ -325,13 +353,14 @@ replace_release_assets() {
     exit 8
   fi
 
-  # swap: the new bytes are proven uploadable → clobber the canonical manifest + bundle.
-  if ! gh release upload "${tag}" --repo "${slug}" --clobber "${manifest}" "${bundle}"; then
+  # swap: the new bytes are proven uploadable → clobber the canonical manifest + bundle
+  # + installer.
+  if ! gh release upload "${tag}" --repo "${slug}" --clobber "${manifest}" "${bundle}" "${installer}"; then
     err "canonical asset upload FAILED after staging on ${tag} — the new bundle is preserved as '${swap_name}'; re-run 'publish --replace-assets'"
     exit 8
   fi
 
-  # (4) POST-VERIFY both canonical assets landed (--jq reads gh's embedded jq).
+  # (4) POST-VERIFY every canonical asset landed (--jq reads gh's embedded jq).
   local assets
   if ! assets="$(gh release view "${tag}" --repo "${slug}" --json assets --jq '.assets[].name')"; then
     err "post-replace asset verification failed (gh release view ${tag}) — verify the release manually"
@@ -345,13 +374,18 @@ replace_release_assets() {
     err "release ${tag} is MISSING manifest.json after replace — re-run 'publish --replace-assets'"
     exit 8
   }
+  grep -qxF "${INSTALLER_ASSET}" <<<"${assets}" || {
+    err "release ${tag} is MISSING ${INSTALLER_ASSET} after replace — re-run 'publish --replace-assets'"
+    exit 8
+  }
 
   # best-effort temp cleanup — a lingering '.swap' asset is harmless (the consumer glob
   # ignores it); stderr is NOT swallowed so a failure stays visible.
   gh release delete-asset "${tag}" "${swap_name}" --repo "${slug}" --yes >/dev/null || {
     warn "temp swap asset '${swap_name}' not removed on ${tag} — harmless (consumer glob ignores '.swap'); delete manually if desired"
   }
-  printf 'publish-release: replaced assets on %s (verified manifest.json + %s; upload-then-swap)\n' "${tag}" "${canonical}"
+  printf 'publish-release: replaced assets on %s (verified manifest.json + %s + %s; upload-then-swap)\n' \
+    "${tag}" "${canonical}" "${INSTALLER_ASSET}"
 }
 
 cmd_publish() {
@@ -386,8 +420,8 @@ cmd_publish() {
   local -a gh_cmd=(
     gh release create "${tag}" --repo "${slug}"
     --title "Glass Atrium ${version}"
-    --notes "Glass Atrium release ${version} (manifest + hashed bundle)."
-    "${out}/manifest.json" "${bundle}"
+    --notes "Glass Atrium release ${version} (manifest + hashed bundle + install.sh)."
+    "${out}/manifest.json" "${bundle}" "${out}/${INSTALLER_ASSET}"
   )
 
   if [[ "${EXECUTE}" -eq 1 ]]; then
@@ -401,8 +435,8 @@ cmd_publish() {
     fi
   else
     if [[ "${REPLACE_ASSETS}" -eq 1 ]]; then
-      printf 'publish-release: DRY RUN — re-run with --execute to replace. Would upload-then-swap:\n  gh release upload %s --repo %s --clobber %s %s\n' \
-        "${tag}" "${slug}" "${out}/manifest.json" "${bundle}"
+      printf 'publish-release: DRY RUN — re-run with --execute to replace. Would upload-then-swap:\n  gh release upload %s --repo %s --clobber %s %s %s\n' \
+        "${tag}" "${slug}" "${out}/manifest.json" "${bundle}" "${out}/${INSTALLER_ASSET}"
     else
       # space-join the argv for display (IFS-independent: $'\n\t' would otherwise
       # newline-split "${gh_cmd[*]}").

@@ -5,8 +5,8 @@
 export interface KpiResponse {
   today_cost_usd: number;
   yesterday_cost_usd: number;
-  // Yesterday cumulative cut at the current KST wall-clock time — like-for-like delta
-  // basis ('어제 동시각 대비') so a partial today never compares against yesterday's full
+  // Yesterday cumulative cut at the current day-bucket-zone wall-clock time — like-for-like delta
+  // basis ('vs. yesterday at the same time') so a partial today never compares against yesterday's full
   // day. Always ⊆ the full-day aggregates.
   yesterday_same_time_cost_usd: number;
   yesterday_same_time_session_count: number;
@@ -20,7 +20,7 @@ export interface KpiResponse {
   yesterday_session_count: number;
   timezone: "UTC";
   // Day buckets (today/yesterday) are pinned in SQL to the configured day-bucket
-  // timezone (config.toml [meta].timezone → ATRIUM_TIMEZONE, default Asia/Seoul)
+  // timezone (config.toml [meta].timezone → ATRIUM_TIMEZONE, last resort UTC)
   // — independent of the PG session timezone. Echoes timezone.ts DAY_BUCKET_TIMEZONE.
   day_bucket_timezone: string;
 }
@@ -75,6 +75,8 @@ export interface DaemonStatusItem {
   daemon_name: "autoagent" | "wiki";
   last_run_at: string | null;
   last_status: DaemonStatusValue | null;
+  // The user turned this daemon off (`glass-atrium daemons off`) → no next fire, never overdue.
+  switched_off: boolean;
   expected_next_at: string | null;
 }
 

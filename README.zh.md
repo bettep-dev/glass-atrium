@@ -7,12 +7,18 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
-![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
-![Node 24](https://img.shields.io/badge/node-24.x-339933?logo=nodedotjs&logoColor=white)
+![Platform: macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-black)
+![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
 
 [English](README.md) · [한국어](README.ko.md) · **中文** · [日本語](README.ja.md)
+
+> [!NOTE]
+> **一览：安装会改动什么，以及如何撤销**
+> - **会安装：** 缺少的依赖（macOS 通过 Homebrew，Debian/Ubuntu 通过 apt，逐项征得同意）、`~/.glass-atrium` 中的框架文件、`~/.claude` 中的逐文件链接和钩子配置（`settings.json` 会先备份）、位于 `http://127.0.0.1:16145` 的本地监控及其 PostgreSQL 数据库，以及 shell rc 中的一行 PATH。
+> - **会自动运行：** 五个后台任务（macOS 上是 launchd，Linux 上是 systemd 用户单元）。监控、日志轮转和数据库备份始终运行；autoagent-cycle 和 wiki-compile 会按计划调用 Claude，可用 `glass-atrium daemons off <名称>` 关闭。
+> - **如何撤销：** `glass-atrium uninstall`（或菜单中的 **Uninstall**）会停止这些任务，删除链接、钩子配置和 PATH 行，并在备份后删除数据库。`~/.glass-atrium` 和你自己的文件会保留。详见[卸载](#卸载)。
 
 - 由单个编排器（orchestrator）统一监督和掌控一支专业智能体队伍。
   - 绝不允许智能体之间相互移交任务、最终陷入失控的结构。
@@ -24,6 +30,7 @@
 > [!WARNING]
 > - 一经安装，后台守护进程便会**自动运行**。
 >   - 其中一部分每天都会自动调用 Claude，因此即便你不去管它，也会消耗 token（产生费用）。
+>   - 五个之中调用 Claude 的只有 autoagent-cycle 和 wiki-compile 两个，可用 `glass-atrium daemons off <名称>` 关闭（用 `glass-atrium daemons list` 查看状态）；监控、日志轮转和数据库备份始终运行。
 > - 这套 harness 是一个**高 token 消耗的系统**。
 >   - 编排器会把一次请求拆分给一支专业智能体团队，于是一次请求便会扩散成多次子智能体调用，token 消耗可能达到单个智能体的数倍。
 > - 不过，这些 token 并不是通过直连 Anthropic API、按用量计费的方式使用的。
@@ -59,7 +66,7 @@
 - 在此之上，它还增添了以下五样东西，仅凭默认安装，它们便会结合成一套统一一致的系统。
   - 一支**按能力进行路由的专业智能体队伍**，取代用单一的通用提示词包揽一切（按技术栈划分的开发者，外加 QA、企划、研究、报告、设计、安全、wiki、元层）
   - 一套**分层规则系统**，用一份矩阵定义哪个智能体加载哪些规则
-  - 一条**生命周期钩子（hook）流水线**，在每一个工具边界上*机械地*强制执行这些规则（密钥、危险命令、预算、产出物）
+  - 一条**生命周期钩子（hook）流水线**，在每一个工具边界上检查这些规则（密钥、危险命令、预算、产出物）
   - 一块**实时监控仪表盘**（Atrium Monitor），把所有成本、结果与智能体事件集中呈现于一处
   - 一个**自我改进循环**，被设计为把反复出现的失败转化为智能体指令补丁
     - 自动指令补丁只有在与未改动的指令对比的真实环境试验中胜出后才会应用，而高风险的变更须经用户批准后才会应用。
@@ -87,8 +94,10 @@
   - 它把你的意图*分解*为子任务，*委派*给专业智能体，再*汇总*结果。
   - 它独自掌握全局上下文，并在每一个委派边界上保持控制权。
 - 它亲自动手的只有那些移交成本比工作本身还大的极小修改，而且会先用一句话告诉你理由。
-  - 因钩子拦截而始终委派的对象：harness 路径 · `.env`、凭据、密钥等敏感文件 · 新的文档文件 · 进行中（`implementing`）计划的目标文件
-  - 若无法读取计划列表，则拦截修改（fail closed）。
+  - 因钩子在 Write 和 Edit 工具上拦截而始终委派的对象：`.env`、凭据、密钥等敏感文件，以及 harness 自身的钩子、规则和脚本，均按书写的路径和实际路径两方面判断。
+  - Claude Code 设置文件决定运行哪些钩子，因此在这些工具上对包括子智能体在内的所有智能体一律拦截；这类修改由你自己完成。
+  - 通过 Bash 进行的写入不受这些钩子拦截；对象和限制列在 `rules/glass-atrium/core-security.md` → **Harness integrity** 中。
+  - 若钩子无法判断目标路径，则拦截修改（fail closed）。
 - 与之相对的模型——**Handoff Pattern（智能体之间直接相互移交控制权的方式）**——则**刻意不予支持**，而这恰恰是关键所在。
 - **委派与恢复**
   - 每个子任务都按能力而非关键字、别名匹配进行路由，因此谁负责什么都被精确掌握。
@@ -98,7 +107,7 @@
 - **上限**
   - 各智能体的轮次预算：由 harness 在派生（spawn）时刻作为硬上限施加。
   - 并发上限：由工作流引擎运行时施加。
-  - 派生深度：不是靠一个策略数字，而是靠结构约束——没有任何智能体的 frontmatter 被授予再次派生的工具（Agent/Task/Workflow），而这份工具清单在派生时刻即被冻结。
+  - 派生深度：不是靠一个策略数字，而是靠结构约束——没有任何智能体的 frontmatter 被授予再次派生的工具（Agent/Task/Workflow），而这份工具清单在派生时刻即被冻结。从 shell 启动的 `claude` 进程不在此约束之内，由下文的 `MAX_DEPTH=2` 策略处理。
 - **机械层与自律层** — 仓库里的规则文件自己也是这样划分的。
   - 机械层（真实的代码）：PreToolUse 钩子流水线 · 将安装版本与发布清单（manifest）比对的 harness 完整性检测（`glass-atrium doctor`——检测而非拦截，恢复用 `glass-atrium update`） · 派生时刻的工具冻结
   - 自律（honor-system）层：委派的重试、回退、上报 · `MAX_DEPTH=2` 这个策略数字及其深度计数
@@ -113,7 +122,7 @@
 1. **你向编排器（主会话）请求某件事**——修复 bug、企划功能、撰写报告。
 2. **编排器进行调查与分解**之后，参照能力注册表，组建一支专业智能体团队并确定执行顺序。
 3. **它逐一委派子任务**——每一次委派都会在实际执行*之前*先经过 PreToolUse 钩子（拦截危险命令、扫描密钥、标记越界范围、计划验证门）。
-4. **专业智能体执行工作**——在 SubagentStart 钩子所注入的自身范围规则之内。
+4. **专业智能体执行工作**——在 SubagentStart 钩子所交付的自身范围规则之内。默认交付规则文档的索引和每份文档的核心章节，设置 `[hooks] scope_rules = "inline"` 时交付全文。
    - 轮次预算是派生时刻施加的硬上限，而工具预算只是发出告警的建议性计量。
    - 较长的任务在触及上限之前先记下进度、停在可恢复的状态，这是设计出来的自律，而非机械保证。
    - 一旦自律没有守住，硬上限就会在作业途中把它切断。
@@ -144,12 +153,11 @@
 - **专业智能体队伍** — 按能力注册表（`agent-registry.json`）而非关键字进行路由（涵盖按技术栈划分的开发者、QA、企划/研究/报告、设计、安全、wiki、元层）。
 - **分层规则系统** — 用一份明确的合规矩阵，把全局宪章（`agents/GLASS_ATRIUM_GLOBAL_RULES.md`）、核心横切规则（`rules/`）与按范围划分的规则（`scoped/`）绑在一起。
   - 每次会话都常驻加载的规则里只放每次会话都需要的语句，细节则放在按需读取的参考文件中。
-    - 常驻加载集（全局宪章 + 不带 `paths:` 的 `rules/glass-atrium/*.md`，共 8 个文件）：156,912 → 69,405 UTF-16 单位
-      - 占比最大的是常驻加载规则 `rules/glass-atrium/orchestrator-role.md`（66,061 → 775 单位）——其正文已移至按需读取的 `skills/glass-atrium-ops-orchestrator-role.md`，只留下一个存根。
-    - 主会话还会额外收到由 SessionStart 钩子注入的编排器核心（`scoped/orchestrator-core.md`，7,504 单位）。
-    - 按需读取的编排器技能（`skills/glass-atrium-ops-orchestrator.md`）：142,358 → 99,449 字节
-  - CI 测试（`scripts/test/startup-budget.bats`）把常驻加载集守在 145,000 UTF-16 单位以下。
-- **生命周期钩子流水线** — 一组钩子脚本（`hooks/`），在每一个工具边界上机械地强制执行密钥、危险命令、预算与结果记录。
+    - 常驻加载集：全局宪章 + 不带 `paths:` 的 `rules/glass-atrium/*.md`。
+      - `rules/glass-atrium/orchestrator-role.md` 在这里只是一个存根——其正文位于按需读取的 `skills/glass-atrium-ops-orchestrator-role.md`。
+    - 主会话还会额外收到由 SessionStart 钩子注入的编排器核心（`scoped/orchestrator-core.md`）。
+  - 常驻加载集在每次会话开始时都会加载，因此设有上限：CI 测试（`scripts/test/startup-budget.bats`）把它守在 145,000 UTF-16 单位以内。启动加载总量的目标是低于 150,000 字符，其间的差额留给测试看不到的文本（用户的记忆索引、用户的 `CLAUDE.md`）。
+- **生命周期钩子流水线** — 一组钩子脚本（`hooks/`），在每一个工具边界上检查密钥、危险命令、预算与结果记录。危险命令过滤器是启发式的安全网，而不是安全边界。
 - **自我改进循环** — autoagent 守护进程（`autoagent/`）被设计为把累积的结果记录与纠正信号转化为智能体指令补丁。
   - 只自动应用安全的补丁；应用前先保存原文，验证失败时便回滚。
   - 有风险的变更（删除、外部调用、权限、智能体身份等）会进入用户审批队列。
@@ -157,7 +165,7 @@
     - 没有通过的 A/A 结果就无法通过检验力（power）检查，因此一个补丁都不会生成。
     - 新安装的首次 A/A 会在第一个写入周期（不是 `--dry-run` 的周期）自动开启。
     - A/A 关闭之后，包括以失败告终的情形，只有亲自运行 `daemon_cycle.py --aa-start`，才会开启下一次 A/A。
-      - 它运行的不是检出目录，而是安装版本（`~/.glass-atrium/autoagent/daemon_cycle.py`），并使用定时周期所用的 Python 解释器（`autoagent/daemon-cycle.sh` 的 `AUTOAGENT_PYTHON_BIN`）运行一次。
+      - 它运行的不是检出目录，而是安装版本（`~/.glass-atrium/autoagent/daemon_cycle.py`），并使用定时周期所用的 Python 解释器运行一次：安装时若已建好 Python 环境，就是 `~/.glass-atrium/venv/bin/python3`，否则是 `python3`（`autoagent/daemon-cycle.sh` 的 `AUTOAGENT_PYTHON_BIN` 会覆盖这两者）。
       - 该命令不会确认运行位置是否为安装版本。
       - 若被拒绝，它会说明原因，不记录任何内容，并以非 0 的退出码结束。
     - 处于开启状态的 A/A，在部署使安装指纹发生变化后，会在下一个写入周期自行重启测量窗口，因此无需你另外操作。
@@ -185,6 +193,7 @@
   - 守护进程卡片：自我改进·wiki 编译调用的模型 · 每次调用的预算上限 · 生成·预验证各阶段的 effort 与输出 token 上限
     - 预算不是月度账单上限，而是用来阻止单次调用失控的每次调用硬上限。
     - 守护进程每个周期读取一次 `daemon-config.json` 并加以应用，若保存的值与实际生效的值不同，就会出现 drift 警告。
+    - 若要为整个自我改进周期设上限，请在 `daemon-config.json` 中加入 `"cycle_max_budget_usd": "40.00"`（两位小数的金额）。每次调用按其单次上限计算，下一个智能体放不下时，其余的留到下一个周期。未设置则没有周期上限；值格式错误，或 `daemon-config.json` 不是有效的 JSON 时，周期会失败（exit 9），直到修正为止。检查在每个智能体开始前进行，已开始的智能体会完成它的重试：每次工作模型重试（临时失败后最多 2 次，回复无法解析后 1 次）都再按工作模型单次上限计算，因此一个周期最多可能超出上限 3 个工作模型单次上限。上限低于一个智能体的预留额（工作模型上限 + 预验证上限）时不会启动任何智能体，日志会说明这一点。只有自我改进循环受此上限约束；wiki 守护进程的调用不计入。
 - **所有者队列** — 在监控的 **Queue** 界面回复会话提交的决定与报告，并向各会话下达工作命令。
   - 界面是占满一屏电脑屏幕的工作台（手机见下方远程访问），三栏固定不动：左侧会话列表 · 中间条目列表 · 右侧 **Orders**。
     - 从列表中选中的决定·报告，会在中间一栏里取代列表、以单页报告的形式展开，并在页面下方的输入框中回复。
@@ -221,7 +230,7 @@
   - 每次开始新的调查/分析之前会先行查询，以复用既有知识。
 - **内部智能体技能** — 由智能体和编排器自动调用、采用渐进式披露的 `SKILL.md` 包（参见[技能](#技能内部质量层)）。
 - **按文件的符号链接群安装** — 为与用户自有文件互不冲突地共存，以文件（而非目录）为单位，幂等地创建 `~/.claude/<rel>` → `~/.glass-atrium/<rel>` 符号链接。
-- **5 个后台守护进程** — `com.glass-atrium.*` 的 launchd 作业，全部在 `config.toml` 中声明。
+- **5 个后台守护进程** — `com.glass-atrium.*` 的 launchd 作业（Linux 上为 systemd 用户单元），全部在 `config.toml` 中声明。
   - 常驻（keepalive）1 个：monitor
   - 定时 4 个：监控日志轮转 · PG 备份 · autoagent cycle · wiki compile
   - 就像整夜运转的供暖与通风，没有谁一直攥着开关，而是这栋建筑从设计之初就注定不会停歇的设备间。
@@ -233,7 +242,7 @@
   - 四项全部通过才会删除：分支已包含在 main（或 `--deployed` 提交）中 · 没有未提交的改动或未跟踪的文件 · 没有写锁 · 文件夹内没有正在运行的进程
     - 无主进程用终止信号（TERM）清理，若存在其他会话的进程，则该工作树原样保留。
   - 不使用强制删除，也不删除分支。git 若拒绝，那就是结论。
-- **存储库中零密钥素材** — 仅用 peer-auth 的 PostgreSQL（无密码）、密钥扫描钩子、发布门 PII 扫描。
+- **存储库中零密钥素材** — 仅经 Unix 套接字 peer-auth 的 PostgreSQL（无密码、关闭 TCP、仅所有者可用的套接字；不符时 `glass-atrium doctor` 会警告）、密钥扫描钩子、发布门 PII 扫描。
   - 密钥扫描钩子拦截写入后，就此保持被拦截的状态。
     - 只有一个例外：仅触发通用凭据赋值规则（`SEC-013`）的写入，所有者可以在 Queue 界面上，仅针对这几行批准一次。
       - 钩子把被拦截的行作为请求登记到监控后，会话只提交不含行内容的请求编号，作为审批决定。
@@ -252,19 +261,23 @@
 
 ## 快速开始
 
-- **前置要求**：macOS（Apple Silicon 与 Intel 均支持） · **已登录的 Claude 订阅账号**
+- **前置要求**：macOS（Apple Silicon 与 Intel 均支持）或 Debian/Ubuntu Linux · **已登录的 Claude 订阅账号**
   - 包括 Claude Code CLI 在内的其余依赖，都由安装 TUI 征得同意后探测并安装。
   - 有两步需要你亲自完成。
-    - 批准 Xcode Command Line Tools 的安装对话框
+    - 批准 Xcode Command Line Tools 的安装对话框（macOS）
     - `claude` 登录（若未通过，安装就会停在这里）
-- 一次同意即可安装的东西：`postgresql@18` · `node@24` · `bun` · 支持 FTS5 的 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · Python 库（`psycopg`、`psycopg2-binary`、`PyYAML`）
+  - 在 Linux 上，需要先自行安装 Node.js 24 及以上版本和 bun：默认的 apt 软件源里两者都没有，安装程序会列出它们并停止。没有 apt 的发行版会得到一份需要手动安装的完整清单。
+- 一次同意即可安装的东西：`postgresql@18` · `node@24` · `bun` · 支持 FTS5 的 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 固定版本的 Python 库（`psycopg`、`psycopg2-binary`、`PyYAML`）
   - 已经装好的会被跳过。
-  - 首次安装的耗时大多取决于 Homebrew 的下载与监控端的构建。
+  - Python 库会装进本工具自己的虚拟环境（`~/.glass-atrium/venv`，用 `python3 -m venv` 创建），而不是你的用户或系统 site-packages。如果 `python3` 无法创建虚拟环境，安装程序会说明这一点并改用 `pip install --user`；`glass-atrium doctor` 会显示当前用的是哪一种以及各库的版本，`glass-atrium update` 会让已有的环境保持在固定版本。
+  - 在 Debian/Ubuntu 上，同一组依赖通过 apt 安装（`postgresql`、`sqlite3`、命令行工具、`python3-venv`、`python3-pip`），不包括 Node.js 和 bun。
+  - 首次安装的耗时大多取决于软件包的下载与监控端的构建。
 
 ```sh
-curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
+curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- 这一行会直接运行最新发布版的 `install.sh`，其来源仅依靠 TLS 和 GitHub 来保证。若要先确认安装脚本的来源，请按 [Verifying a release](SECURITY.md#verifying-a-release) 所示先下载并验证，然后再运行。
 - 交互式菜单打开后，请选择 **Install**。
   - 菜单项有 Install · Token Setup（只签发供守护进程使用的无头 OAuth 令牌） · Monitor（用浏览器打开仪表盘） · Uninstall · Quit。
   - 安装完成后，依赖与守护进程会自动配置并运行。
@@ -351,6 +364,11 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
   - 远程访问密钥与已注册设备记录（各设备上已信任的 CA 需自行删除）
 - 用户自有文件不会被改动。
   - 存放真实文件的 `~/.glass-atrium` 文件夹同样会保留。
+- 守护进程使用的无头令牌文件（`~/.glass-atrium/secrets/claude-auth.env`，由 Token Setup 写入）会被删除。
+  - 删除文件并不会吊销令牌本身。它由 `claude setup-token` 签发，有效期一年，在到期之前一直有效。
+- 安装时创建的 Python 环境（`~/.glass-atrium/venv`）会被删除，重新安装时会重建。通过备用方式装进用户 site 的 Python 库会保留。
+- PostgreSQL 本身以及安装时经你同意装上的软件包会保留。
+  - 服务器会继续运行；其他软件可能正在使用它，所以卸载不会停止它。如果没有其他用途，请自行停止（macOS 为 `brew services stop postgresql@<版本>`，Linux 为 `sudo systemctl stop postgresql`）。
 - `~/.claude` 并**不会**被彻底清空。
   - 更新基线（`~/.claude/data/update/baseline-manifest.json`）与 base@install 的智能体原文保管处（`~/.claude/data/update/base-agents/`）默认会保留下来。
   - 因为重新安装时，正是靠这些基准点才能通过三锚点合并接续你对智能体所做的编辑。

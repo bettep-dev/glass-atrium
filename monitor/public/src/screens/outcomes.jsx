@@ -1,8 +1,22 @@
-// Screen 04 — Outcome analysis (live data via /api/outcomes/*) · window.ScreenOutcomes.
+// Screen 04 — Outcome analysis (live data via /api/outcomes/*) · exports ScreenOutcomes.
 // Analysis sections on top, explorer below (filter bar under the Results card head + results table).
 // Hooks aliased with an O suffix → no window-scope collisions across modules.
 //
 // SECURITY: body_md carries user-supplied strings (concerns/lesson) → MarkdownView injects HTML only past the DOMPurify gate, else raw pre (core-security.md).
+import {
+  AbsentValue, AgentName, AlertCard, Badge, Bar, BarSearch, Card, CardInfo, Cluster, DateRange, DetailField,
+  DetailSurface, Disclosure, EMPTY_VALUE_TEXT, EmptyState, FilterBar, FilterTrigger, FreshnessStamp, HeadStatus,
+  INITIAL_REGION_STATE, Icon, LOW_N_MIN, LoadingPlaceholder, LowSampleMark, MachineString, OUTCOME_BREAKAGE_CRIT_SHARE,
+  OUTCOME_MISSING_REPORT_WARN_SHARE, OUTCOME_OPEN_CAVEAT_WARN_SHARE, PageErrorBanner, PageHeader, Pagination,
+  QuietButton, ROW_CONTROL_PROPS, RefreshButton, RegionFailure, RegionUnavailable, RowActions, SANITIZE_CONFIG,
+  SectionLabel, SkeletonRows, SplitRow, Stack, StatNotes, StatRow, StatusDot, Table, TableCell, TableRow, TypeScaleStyle,
+  formatDayRange, formatDecimal, formatInt, formatKstDateTime, formatKstDay, formatPct, getAgentDisplayName,
+  getChartIndexAtRatio, getChartTicks, getErrorCopy, getFetchError, getFreshnessVerdict, getRegionSummary,
+  getRegionView, getRovingIndex, getRowFocusProps, getSharedFailure, getViewState, getWriterCount, getWriterOpenCount,
+  getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
+  resolveResultMeta, reviewFlagReasons, setViewState, watchViewState,
+} from "../ui.js";
+
 const {
   useState: useStateO,
   useEffect: useEffectO,
@@ -11,14 +25,14 @@ const {
   useMemo: useMemoO,
 } = React;
 
-// budget-truncation attribution_source 리터럴 — track-outcome.sh + 서버 3파일과 byte-identical (rename 금지).
+// budget-truncation attribution_source literal — byte-identical to track-outcome.sh + 3 server files (do not rename).
 const ATTRIBUTION_SOURCE_BUDGET_TRUNCATION = 'budget-truncation';
 
-// 북마크된 'all' 창은 wire sentinel 로 보존 (route parseDaysParam 가 {7,30,90,'all'} 만 허용).
-// filter.days 는 number {7,30,90} | 'all' 의 tri-state → buildSearchUrlO 의 String(filter.days) 가 그대로 직렬화.
+// A bookmarked 'all' window is kept as a wire sentinel (route parseDaysParam accepts only {7,30,90,'all'}).
+// filter.days is the tri-state number {7,30,90} | 'all' → buildSearchUrlO's String(filter.days) serialises it as-is.
 const OUTCOME_ALL_PERIOD = 'all';
 
-// task_type — core-outcome-record.md enum (9 values). 백엔드 축당 단일값 → FE single-select.
+// task_type — core-outcome-record.md enum (9 values). The backend takes one value per axis → FE single-select.
 const TASK_TYPE_OPTIONS = [
   { value: '',          label: 'All'      },
   { value: 'bug-fix',   label: 'bug-fix'  },
@@ -66,27 +80,27 @@ const REVIEW_FLAG_OPTIONS = [
   { value: 'false', label: 'Clear'   },
 ];
 
-// attribution_source exact-match 필터 (선택) — raw source 는 오픈 enum 이라 관심 신호 1종(budget-truncation)만 노출.
+// attribution_source exact-match filter (optional) — the raw source is an open enum, so only the one signal of interest (budget-truncation) is exposed.
 const ATTRIBUTION_SOURCE_OPTIONS = [
   { value: '',                                   label: 'All'         },
   { value: ATTRIBUTION_SOURCE_BUDGET_TRUNCATION, label: 'budget-kill' },
 ];
 
-// grader_verdict (측정 신호) — 결정론적 grader 산출 (writer self-report metric_pass 와 분리, 색맹 안전 듀얼인코딩).
-//   verified_pass = 측정 통과 · unverified = 미측정(중립, 실패 아님) · verified_fail = 측정 실패 · NULL = 레거시(grader 도입 전).
-//   unverified/NULL 은 crit(빨강) 절대 금지 — "측정 안 됨" 중립 muted.
-// icon = window.UI.Icon 이름(렌더 경로 전용, FIX-D 중앙화) · symbol = 문자열 폴백(레거시/비-Icon 컨텍스트).
-//   ✓→check · ○→circle(측정 안 됨 중립) · ✕→x · –→minus(레거시 dash). crit 회귀 차단 톤은 colorVar 가 담당.
+// grader_verdict (measurement signal) — deterministic grader output (separate from the writer self-report metric_pass, colour-blind-safe dual encoding).
+//   verified_pass = measured pass · unverified = not measured (neutral, not a failure) · verified_fail = measured fail · NULL = legacy (before the grader).
+//   unverified/NULL must never be crit (red) — "not measured" is neutral muted.
+// icon = ui.jsx's Icon name (render path only) · symbol = string fallback (legacy/non-Icon contexts).
+//   ✓→check · ○→circle (not-measured neutral) · ✕→x · –→minus (legacy dash). colorVar carries the tone that blocks a crit regression.
 const GRADER_VERDICT_META = {
   verified_pass: { label: 'Check passed', symbol: '✓', icon: 'check',  colorVar: '--ok'   },
   unverified:    { label: 'Auto-check N/A',  symbol: '○', icon: 'circle', colorVar: '--dim'  },
   verified_fail: { label: 'Check failed', symbol: '✕', icon: 'x',      colorVar: '--crit' },
 };
 
-// NULL grader_verdict (레거시 un-graded 행) — unverified 와 구분해 명시적 "Pre-grader (legacy)" 표기.
+// NULL grader_verdict (legacy un-graded rows) — an explicit "Pre-grader (legacy)" label, distinct from unverified.
 const GRADER_VERDICT_NULL_META = { label: 'Pre-grader (legacy)', symbol: '–', icon: 'minus', colorVar: '--faint' };
 
-// 측정 분포 카드 버킷 순서 + 메타 — cross-analysis grader_breakdown 소비 (verified_pass/unverified/verified_fail + not_measured).
+// Measurement distribution card bucket order + meta — consumes cross-analysis grader_breakdown (verified_pass/unverified/verified_fail + not_measured).
 const GRADER_BREAKDOWN_ORDER = ['verified_pass', 'unverified', 'verified_fail', 'not_measured'];
 const GRADER_BREAKDOWN_META = {
   verified_pass: { label: 'Check passed',             symbol: '✓', icon: 'check',  colorVar: '--ok'    },
@@ -95,8 +109,8 @@ const GRADER_BREAKDOWN_META = {
   not_measured:  { label: 'Legacy',                   symbol: '–', icon: 'minus',  colorVar: '--faint' },
 };
 
-// downgrade_origin 분포 순서 + 메타 — cross-analysis downgrade_breakdown 소비. writer_true_downgraded
-// (작성자 pass 주장 ↔ grader 불일치)가 가장 actionable. not_recorded(레거시 NULL)는 disagreement 아님 → muted.
+// downgrade_origin distribution order + meta — consumes cross-analysis downgrade_breakdown. writer_true_downgraded
+// (author claims pass ↔ grader disagrees) is the most actionable. not_recorded (legacy NULL) is not a disagreement → muted.
 // writer_true_downgraded is left out: the Check failed stat already counts it
 const DOWNGRADE_BREAKDOWN_ORDER = ['writer_false', 'synthesized', 'not_recorded'];
 const DOWNGRADE_BREAKDOWN_LABELS = {
@@ -105,21 +119,20 @@ const DOWNGRADE_BREAKDOWN_LABELS = {
   not_recorded: 'Older record, source not tracked',
 };
 
-// grader_verdict 문자열 → 표시 메타 조회. NULL/미인식 drift → 레거시 muted 폴백 (crit 회귀 차단).
+// grader_verdict string → display meta lookup. NULL/unrecognised drift → legacy muted fallback (blocks a crit regression).
 function graderVerdictMetaO(verdict) {
   if (verdict == null) return GRADER_VERDICT_NULL_META;
   return GRADER_VERDICT_META[verdict] || GRADER_VERDICT_NULL_META;
 }
 
-// 렌더 심볼 SoT (FIX-D 중앙화) — 화면 로컬 meta.icon(Icon 이름)을 window.UI.Icon 으로 렌더.
-//   aria-hidden 기본 장식 + stroke=currentColor → 감싸는 span 의 tone 색 상속(색+기호+텍스트 3중 인코딩 보존).
-//   name 부재 시 미렌더 (드리프트 방어). 색은 호출부 wrapping 이 style={{color}} 로 공급.
+// Render symbol SoT — renders the screen-local meta.icon (Icon name) via ui.jsx's Icon.
+//   aria-hidden decorative by default + stroke=currentColor → inherits the wrapping span's tone colour (keeps the colour+symbol+text triple encoding).
+//   Not rendered when name is absent (drift guard). Colour is supplied by the caller's wrapping style={{color}}.
 function GlyphO({ name, size = 12, className = '' }) {
-  const { Icon } = window.UI;
   return name ? <Icon name={name} size={size} className={className} /> : null;
 }
 
-// Pagination — 테이블 응답성 보존.
+// Pagination — keeps the table responsive.
 const PAGE_LIMIT_DEFAULT = 50;
 // Needs-you rows shown before 'Show N more' — a full page of them buries Routine below the fold.
 const NEEDS_YOU_PAGE_CAP = 10;
@@ -131,31 +144,31 @@ const SORT_OPTIONS = [
   { value: 'revision_count:desc', label: 'Most reworked' },
 ];
 
-// 연속 5xx/network 30s 경과 시 'blocked' 상태로 전환.
+// Switches to the 'blocked' state after 30s of consecutive 5xx/network errors.
 const BACKEND_FAIL_THRESHOLD_MS = 30_000;
 
-// 키워드 입력 debounce — 타이핑 중 request storm 방지.
+// Keyword input debounce — prevents a request storm while typing.
 const KEYWORD_DEBOUNCE_MS = 300;
 
-// Distinct agents 는 현재 페이지 행 기준 — discovery 요청 회피.
-// 페이지 외 agent 는 dropdown 미노출 → 페이지네이션 후 재선택.
+// Distinct agents come from the current page's rows — avoids a discovery request.
+// Agents outside the page do not appear in the dropdown → reselect after paginating.
 
-// result enum → CSS 토큰 var 명. tone 은 RESULT_META(ui.jsx) SoT 가 결정 — 로컬 result→color 맵 금지(T-OUT-1).
-//   ok/warn/crit/info 는 동명 토큰, needs_context(neutral tone) 만 화면 관례상 accent 강조 (4-KPI 밖 세그먼트).
+// result enum → CSS token var name. The tone is decided by the RESULT_META (ui.jsx) SoT — no local result→color map.
+//   ok/warn/crit/info use same-named tokens; only needs_context (neutral tone) gets accent emphasis by screen convention (a segment outside the 4 KPIs).
 const RESULT_COLOR_VAR = { ok: '--ok', warn: '--warn', crit: '--crit', info: '--info', neutral: '--accent' };
 
-// result enum → 화면 표시 색 토큰 var. resolveResultMeta(ui.jsx) 경유 → 단일 출처 보장 (no local result→color map).
-// closedAt 지정 시 종결 행은 --dim 으로 탈강조 — neutral tone 의 화면 관례색(--accent)은 강조라 부적합.
+// result enum → display colour token var. Goes through resolveResultMeta (ui.jsx) → guarantees a single source (no local result→color map).
+// With closedAt, a closed row is de-emphasised with --dim — the neutral tone's screen convention colour (--accent) is emphasis, so unsuitable.
 function resultColorVarO(result, closedAt) {
-  const meta = window.UI.resolveResultMeta(result, closedAt);
+  const meta = resolveResultMeta(result, closedAt);
   if (meta.closed) return '--dim';
   return RESULT_COLOR_VAR[meta.tone] || '--dim';
 }
 
-// DWC 종결 토글의 optimistic 상태 (clauded-docs doc-status-toggle 선례 미러 — pending Set + override Map).
-// 순수 전이 함수로 분리해 pending 생명주기를 단위 테스트 가능하게 유지한다.
-//   begin  → pending 진입 (중복 클릭 차단은 호출부 가드)
-//   settle → 성공/실패 모두 pending 해제 · closedAt 있을 때만 override 기록 (실패 시 amber 유지)
+// Optimistic state of the DWC close toggle (mirrors the clauded-docs doc-status-toggle precedent — pending Set + override Map).
+// Split into pure transition functions so the pending lifecycle stays unit-testable.
+//   begin  → enter pending (duplicate clicks are blocked by the caller's guard)
+//   settle → release pending on both success and failure · records an override only when closedAt is present (stays amber on failure)
 const CLOSURE_STATE_EMPTY = { pendingIds: new Set(), closedOverrides: new Map() };
 
 function buildClosureState(state, action) {
@@ -179,11 +192,11 @@ function toneFromColorVarO(colorVar) {
   return (t === 'ok' || t === 'warn' || t === 'crit' || t === 'info') ? t : 'neutral';
 }
 
-// KPI 4 버킷 — 라벨/색/기호는 RESULT_META SoT 에서 파생 (로컬 중복 맵 제거, T-OUT-1).
+// The 4 KPI buckets — labels/colours/symbols derived from the RESULT_META SoT.
 const ANALYTICS_KPI_ORDER = ['done', 'done_with_concerns', 'blocked', 'fail'];
 
-// Attribution Health 상수 — /api/outcomes/attribution-daily 4-category 분해 (sum-complete, 색맹 안전 듀얼인코딩).
-// 의미: literal_omission = actionable 위생 신호 · attribution_loss = 잔존 버그 신호(감소 모니터) · synthesized = 복구 산물(실패 아님).
+// Attribution Health constants — the 4-category breakdown of /api/outcomes/attribution-daily (sum-complete, colour-blind-safe dual encoding).
+// Meaning: literal_omission = actionable hygiene signal · attribution_loss = residual bug signal (watch for decline) · synthesized = recovery artefact (not a failure).
 const ATTRIBUTION_CATEGORY_ORDER = ['healthy', 'attribution_loss', 'literal_omission', 'synthesized'];
 const ATTRIBUTION_CATEGORY_META = {
   healthy:          { label: 'Recorded',      symbol: '✓', icon: 'check', colorVar: '--ok'   },
@@ -192,31 +205,31 @@ const ATTRIBUTION_CATEGORY_META = {
   synthesized:      { label: 'Reconstructed', symbol: '⚠', icon: 'warn',  colorVar: '--warn' },
 };
 
-// literal_omission 선택 기간 비율 → 심각도 밴드 (분모 = 선택 기간 전체 창).
+// literal_omission ratio over the selected period → severity band (denominator = the whole selected window).
 const ATTRIBUTION_OMISSION_BANDS = [
   { max: 0.03,     colorVar: '--ok',   label: 'normal'   },
   { max: 0.08,     colorVar: '--warn', label: 'high'     },
   { max: Infinity, colorVar: '--crit', label: 'critical' },
 ];
 
-// Channel liveness 표시 메타 — 3-상태 듀얼인코딩(기호+텍스트, 색 단독 의존 금지).
-// 판정(alerting/eligible)은 서버가 내리고 카드는 그 값만 읽는다 → 임계값이 프런트에 재등장하지 않음.
+// Channel liveness display meta — 3-state dual encoding (symbol + text, never colour alone).
+// The verdict (alerting/eligible) is made by the server and the card only reads it → thresholds never reappear on the frontend.
 const CHANNEL_LIVENESS_META = {
   alerting: { label: 'Silent',      colorVar: '--crit' },
   live:     { label: 'Recording',   colorVar: '--ok'   },
   low:      { label: 'Below floor', colorVar: '--info' },
 };
 
-// 채널 1건 → 표시 메타. eligible 하지 않은 채널의 침묵은 뉴스가 아니므로 'low' 로 내린다.
+// One channel → display meta. Silence from a channel that is not eligible is not news, so it drops to 'low'.
 function channelLivenessMetaO(channel) {
   if (channel.alerting) return CHANNEL_LIVENESS_META.alerting;
   return channel.eligible ? CHANNEL_LIVENESS_META.live : CHANNEL_LIVENESS_META.low;
 }
 
-// literal_omission_breakdown → 'Missing report' 세부 3-분해 (budget-kill / truncated / missing).
-//   세 값 합 = literal_omission window count (budget_truncation = attribution_source=='budget-truncation' 행).
-//   'Missing report' 총계·비율은 불변 → 이 sub-line 은 그 count 의 내역만 표기 (rate 미변경).
-//   부재/전-필드(레거시) 행 → null → sub-line 미렌더 (수치 fabrication 회피).
+// literal_omission_breakdown → the 3-way split under 'Missing report' (budget-kill / truncated / missing).
+//   The three values sum to the literal_omission window count (budget_truncation = rows with attribution_source=='budget-truncation').
+//   The 'Missing report' total and ratio are unchanged → this sub-line shows only the breakdown of that count (rate unchanged).
+//   Absent/all-field (legacy) rows → null → sub-line not rendered (avoids fabricating figures).
 function buildLiteralOmissionBreakdownO(breakdown) {
   if (!breakdown || typeof breakdown !== 'object') return null;
   const budget    = Number(breakdown.budget_truncation)    || 0;
@@ -227,15 +240,14 @@ function buildLiteralOmissionBreakdownO(breakdown) {
 }
 
 // window_summary.dev_scope → DEV-agent truncation/synthesized baseline (StatRow).
-//   同一 window 텔레메트리의 DEV 하위집합 — no-[COMPLETION]/budget-truncation 실패 모드를
-//   DEV 에이전트 한정으로 가시화 + rolling baseline(비율 자체가 baseline).
-//   DEV window 에 귀속행 0건(부재/빈 subset) → null (0/0 clutter 회피).
+//   The DEV subset of the same window's telemetry — makes the no-[COMPLETION]/budget-truncation failure modes
+//   visible for DEV agents only + a rolling baseline (the ratio itself is the baseline).
+//   0 attributed rows in the DEV window (absent/empty subset) → null (avoids 0/0 clutter).
 function AttributionDevScopeO({ devScope }) {
   if (!devScope || typeof devScope !== 'object') return null;
   const total = Number(devScope.total_attributed) || 0;
   if (total <= 0) return null;
   const truncCount = Number(devScope.budget_truncation_count) || 0;
-  const { Stack, StatRow } = window.UI;
   const stats = [
     { key: 'budget_kill', label: 'Budget-kill rate', value: formatRateO(devScope.budget_truncation_rate), context: `${formatIntO(truncCount)} of ${formatIntO(total)}` },
     { key: 'synthesized', label: 'Synthesized rate', value: formatRateO(devScope.synthesized_rate), context: 'recovered from missing report' },
@@ -248,18 +260,17 @@ function AttributionDevScopeO({ devScope }) {
   );
 }
 
-// budget_truncation_by_agent → 'Budget-killed subagents (7d)' 컴팩트 미니리스트 (agent → count, 서버가 count DESC 정렬).
-//   빈 배열/부재 → null (저볼륨 신호라 non-empty 일 때만 노출 · 빈-상태 clutter 회피).
+// budget_truncation_by_agent → compact 'Budget-killed subagents (7d)' mini-list (agent → count, sorted count DESC by the server).
+//   Empty array/absent → null (a low-volume signal, shown only when non-empty · avoids empty-state clutter).
 function AttributionBudgetKillListO({ rows }) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
-  const { Stack } = window.UI;
   return (
     <Stack gap="label">
       <div className="fs-meta text-dim">Budget-killed subagents (7d)</div>
       <Stack gap="stack">
         {rows.map((r) => (
           <div key={r.agent} className="flex items-center justify-between fs-meta tabular-nums">
-            <span className="text-dim truncate" style={{ maxWidth: 220 }} title={r.agent}><window.UI.AgentName name={r.agent}/></span>
+            <span className="text-dim truncate" style={{ maxWidth: 220 }} title={r.agent}><AgentName name={r.agent}/></span>
             <span className="text-ink font-semibold tabular-nums">{formatIntO(r.count)}</span>
           </div>
         ))}
@@ -268,17 +279,17 @@ function AttributionBudgetKillListO({ rows }) {
   );
 }
 
-// 일별 그리드 막대 수 — 비활성일은 series 누락 → FE 가 0-fill (활동일만 backend 전송).
+// Number of daily grid bars — inactive days are missing from the series → the FE fills 0 (the backend sends active days only).
 const ATTRIBUTION_GRID_BARS = 30;
 
-// 헤더의 단일 window 컨트롤 — band · ledger · 분석이 같은 창을 읽는다 (사이드바 period 병합).
+// The header's single window control — band · ledger · analysis read the same window (merged with the sidebar period).
 const ANALYTICS_PERIOD_OPTIONS = [
   { value: 7,  label: '7d'  },
   { value: 30, label: '30d' },
   { value: 90, label: '90d' },
 ];
 
-// 분석 라우트는 {7,30,90} 만 받는다 → 그 밖의 ledger 창(북마크된 'all')은 드롭 대신 최대 창으로 해소.
+// The analysis routes accept only {7,30,90} → any other ledger window (a bookmarked 'all') resolves to the largest window instead of being dropped.
 function analyticsDaysO(days) {
   return ANALYTICS_PERIOD_OPTIONS.some((o) => o.value === days) ? days : 90;
 }
@@ -288,9 +299,9 @@ function buildAnalyticsUrlO(days) {
   return `/api/outcomes/cross-analysis?days=${days}&prior_window=1`;
 }
 
-// Needs-you 질의 — 서버 parseFilters 는 needs_attention 에 'true'|'false' 만 받는다(그 밖 → 400).
-// 창은 analyticsDaysO 로 접힌 분석 창: 타일 1 의 분자·분모가 다른 창을 읽으면 비율이 성립하지 않는다.
-// limit=1 → total 만 소비.
+// Needs-you query — the server parseFilters accepts only 'true'|'false' for needs_attention (anything else → 400).
+// The window is the analysis window folded by analyticsDaysO: if tile 1's numerator and denominator read different windows, the ratio breaks.
+// limit=1 → only total is consumed.
 function buildAttentionParamsO(days, part = {}) {
   return new URLSearchParams({ days: String(days), needs_attention: 'true', ...part, limit: '1' });
 }
@@ -315,8 +326,8 @@ async function fetchAttentionO(days, signal) {
   };
 }
 
-// 자가개선 데몬 사이클 raw 이벤트 로그 — Learning 화면에서 이관(operational data, 집계 신호 아님).
-//   소유 endpoint: /api/improvement/loop-events (core.autoagent_loop_events per-cycle stage stream).
+// Raw event log of the self-improvement daemon cycle (operational data, not an aggregate signal).
+//   Owning endpoint: /api/improvement/loop-events (core.autoagent_loop_events per-cycle stage stream).
 const LOOP_EVENTS_URL = '/api/improvement/loop-events?limit=50';
 
 // daemon eval_result → glyph + word (tone color + symbol + label, color-blind safe)
@@ -325,27 +336,11 @@ function loopResultMetaO(result) {
   if (result === 'verified') return { tone: 'ok', symbol: '✓', icon: 'check', label: 'Passed' };
   if (result === 'reject' || result === 'fail') return { tone: 'crit', symbol: '✕', icon: 'x', label: result === 'fail' ? 'Failed' : 'Declined' };
   if (typeof result === 'string' && result.endsWith('_dryrun')) return { tone: 'warn', symbol: '⚠', icon: 'warn', label: 'Dry run' };
-  return { tone: 'info', symbol: 'ℹ', icon: 'info', label: result || window.UI.EMPTY_VALUE_TEXT };
+  return { tone: 'info', symbol: 'ℹ', icon: 'info', label: result || EMPTY_VALUE_TEXT };
 }
 
-// 비-actionable pseudo-agent ID — attribution-fallback 버킷 (실 agent 아님).
-// agents.jsx NON_ACTIONABLE_AGENT_IDS 와 동일 집합 (named-token 정합, T14).
-// 서버가 registry 게이트(T7)하므로 canonical agent 는 이 집합에 절대 없음 → 집합은
-// O2 include_all 포렌식 뷰 + 빈-레지스트리 fail-open 에서 sentinel 이 표면화될 때만 적용.
-const UNKNOWN_AGENT_ID_O = 'unknown';
-const SYNTHETIC_SENTINEL_AGENT_ID_O = 'subagent_stop_missing';
-const NON_ACTIONABLE_AGENT_IDS_O = new Set([UNKNOWN_AGENT_ID_O, SYNTHETIC_SENTINEL_AGENT_ID_O]);
-
-// T14 double-filter guard — 서버 registry 게이트(T7) 이후, 이 클라이언트 시각 집합은
-// canonical agent 에는 절대 매칭되지 않으므로 "정말 non-actionable 인 sentinel 만" 표식.
-// Pure: agent id + 시각 집합 → non-actionable 여부. 두 화면(agents.jsx 미러)이 동일
-// 게이트를 균일 적용하도록 인라인 `.has` 를 중앙화 (uneven cross-screen application 제거).
-function isNonActionableAgentO(agentId, visualSet = NON_ACTIONABLE_AGENT_IDS_O) {
-  return visualSet.has(agentId);
-}
-
-// Polar-mismatch cross-tab 상수 — /api/outcomes/cross-analysis cells[] (행=confidence × 열=metric_pass, 서버가 is_polar_mismatch 계산).
-// polar mismatch(overconfidence high+fail · underconfidence low+pass) = core-outcome-record.md Mismatch Review Trigger → ⚠ 기호 표식.
+// Polar-mismatch cross-tab constants — /api/outcomes/cross-analysis cells[] (rows = confidence × columns = metric_pass, the server computes is_polar_mismatch).
+// polar mismatch (overconfidence high+fail · underconfidence low+pass) = core-outcome-record.md Mismatch Review Trigger → ⚠ symbol marker.
 const CROSSTAB_CONFIDENCE_ROWS = ['high', 'medium', 'low', 'null'];
 const CROSSTAB_METRIC_COLS = [
   { key: 'true',  label: 'Pass' },
@@ -353,22 +348,22 @@ const CROSSTAB_METRIC_COLS = [
   { key: 'null',  label: 'None' },
 ];
 
-// cells[].metric_pass (boolean|null) → 'true'|'false'|'null' 문자열 키 (열 매핑용).
+// cells[].metric_pass (boolean|null) → 'true'|'false'|'null' string key (for column mapping).
 function crosstabMetricKeyO(metricPass) {
   if (metricPass === true)  return 'true';
   if (metricPass === false) return 'false';
   return 'null';
 }
 
-// cells[].confidence (string|null) → 'high'|'medium'|'low'|'null' 행 키.
+// cells[].confidence (string|null) → 'high'|'medium'|'low'|'null' row key.
 function crosstabConfidenceKeyO(confidence) {
   return confidence === null || confidence === undefined ? 'null' : String(confidence);
 }
 
-// 화면 전용 inline CSS — render 마다 string 재할당 회피 위해 모듈 상수.
+// Screen-only inline CSS — a module constant to avoid reallocating the string on every render.
 const SCREEN_OUTCOMES_CSS = `
 .outcome-md { font-size: var(--fs-body); line-height: 1.6; color: rgb(var(--ink)); font-family: 'Pretendard Variable', Pretendard, ui-sans-serif, system-ui, sans-serif; }
-/* md 헤딩 3레벨 → title 토큰 공통 (동일 content-level) · 시각 위계는 font-weight 600 + margin 으로 보존 */
+/* md headings at 3 levels → shared title token (same content level) · visual hierarchy kept via font-weight 600 + margin */
 .outcome-md h1, .outcome-md h2, .outcome-md h3, .outcome-md h4 { font-weight: 600; margin: var(--space-3) 0 var(--space-1_5); line-height: 1.3; }
 .outcome-md h1, .outcome-md h2, .outcome-md h3 { font-size: var(--fs-title); }
 .outcome-md p { margin: 6px 0; }
@@ -389,39 +384,35 @@ const SCREEN_OUTCOMES_CSS = `
 }
 `;
 
-function ScreenOutcomes({ onNav }) {
-  const {
-    PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner,
-    INITIAL_REGION_STATE, getRegionSummary, getSharedFailure,
-  } = window.UI;
+function ScreenOutcomes() {
 
-  // Filter state — URL hash 초기화 → 북마크 / 직접링크 복원.
-  const [filter, setFilter] = useStateO(() => readFilterFromHashO());
-  const [page,   setPage]   = useStateO(0);
-  const [sort,   setSort]   = useStateO(() => readSortFromHashO());
+  // Filter state — initialised from the URL hash → restores bookmarks / direct links.
+  const [filter, setFilter] = useStateO(() => readViewFromHashO().filter);
+  const [page,   setPage]   = useStateO(() => readViewFromHashO().page);
+  const [sort,   setSort]   = useStateO(() => readViewFromHashO().sort);
 
-  // 키워드 입력은 filter 와 분리 → debounce 가능 (request thrashing 회피).
+  // Keyword input is separate from filter → can be debounced (avoids request thrashing).
   const [keywordInput, setKeywordInput] = useStateO(filter.q || '');
 
   const [searchState, setSearchState] = useStateO(INITIAL_REGION_STATE);
-  // ledger 의 Needs-you 섹션 — 페이지가 아닌 창 전체를 읽는다(stream 1 attention 술어).
+  // The ledger's Needs-you section — reads the whole window, not the page (stream 1 attention predicate).
   const [needsYouState, setNeedsYouState] = useStateO(INITIAL_REGION_STATE);
 
-  // 창은 filter.days 하나 — 헤더 컨트롤이 ledger 와 분석을 함께 움직인다 (두 period 컨트롤 병합).
+  // The window is filter.days alone — the header control moves the ledger and the analysis together (two period controls merged).
   const analyticsPeriod = analyticsDaysO(filter.days);
   const [analyticsState,  setAnalyticsState]  = useStateO(INITIAL_REGION_STATE);
 
-  // Attribution Health — /api/outcomes/attribution-daily (analyticsPeriod 와 동일 window).
+  // Attribution Health — /api/outcomes/attribution-daily (same window as analyticsPeriod).
   const [attributionState, setAttributionState] = useStateO(INITIAL_REGION_STATE);
 
-  // Channel liveness — /api/outcomes/channel-liveness. analyticsPeriod 에 연동하지 않는다:
-  // eligibility 는 peak-daily 를 읽으므로 창을 넓히면 수 주 전 버스트로 계속 자격이 유지된다.
+  // Channel liveness — /api/outcomes/channel-liveness. Not tied to analyticsPeriod:
+  // eligibility reads peak-daily, so widening the window keeps a channel eligible from a burst weeks ago.
   const [channelLivenessState, setChannelLivenessState] = useStateO(INITIAL_REGION_STATE);
 
-  // Needs-you 모집단 — 서버 attention 술어(needs_attention) 를 그대로 읽는다. limit=1 → total 만 소비.
+  // Needs-you population — reads the server attention predicate (needs_attention) as-is. limit=1 → only total is consumed.
   const [attentionState, setAttentionState] = useStateO(INITIAL_REGION_STATE);
 
-  // Loop-events raw 로그 — Learning 에서 이관(operational data). period 무관 all-time → refreshTick 만 의존.
+  // Loop-events raw log (operational data). All-time, independent of the period → depends only on refreshTick.
   const [loopEventsState, setLoopEventsState] = useStateO(INITIAL_REGION_STATE);
 
   // Detail modal — active row + body_md (optional).
@@ -431,17 +422,17 @@ function ScreenOutcomes({ onNav }) {
 
   const [refreshTick, setRefreshTick] = useStateO(0);
 
-  // as-of = 마지막으로 성공한 fetch 의 수신 시각 (요청 시각 아님) — 화면 전체에 하나만 둔다.
+  // as-of = receive time of the last successful fetch (not the request time) — only one for the whole screen.
   const [asOfAt, setAsOfAt] = useStateO(null);
   const markFreshO = useCallbackO(() => setAsOfAt(new Date().toISOString()), []);
 
-  // T13 (O2) — canonical agent facet 소스 (registry 게이트된 /api/agents/summary).
+  // Canonical agent facet source (registry-gated /api/agents/summary).
   const [canonicalAgentsState, setCanonicalAgentsState] = useStateO(INITIAL_REGION_STATE);
 
-  // T7 (O2) — forensic 'show all' 토글: include_all 파라미터로 서버 registry 게이트 해제.
-  const [includeAll, setIncludeAll] = useStateO(false);
+  // Forensic 'show all' toggle: lifts the server registry gate via the include_all parameter.
+  const [includeAll, setIncludeAll] = useStateO(() => readViewFromHashO().includeAll);
 
-  // DWC 종결 토글 상태 — 서버 응답 전 즉시 반영(optimistic) + in-flight 중복 PATCH 차단.
+  // DWC close toggle state — reflected immediately before the server responds (optimistic) + blocks duplicate in-flight PATCHes.
   const [closureState, setClosureState] = useStateO(CLOSURE_STATE_EMPTY);
 
   const markClosedO = useCallbackO(async (id) => {
@@ -455,7 +446,7 @@ function ScreenOutcomes({ onNav }) {
         closedAt = body && body.closed_at ? body.closed_at : null;
       }
     } catch (_e) {
-      // 네트워크 실패 → override 미기록 = 행이 amber 로 남는다 (거짓 종결 표시 차단).
+      // Network failure → no override recorded = the row stays amber (blocks a false closed display).
     }
     setClosureState((prev) => buildClosureState(prev, { type: 'settle', id, closedAt }));
   }, [closureState.pendingIds]);
@@ -463,10 +454,10 @@ function ScreenOutcomes({ onNav }) {
   const filterAbortRef = useRefO(null);
   const detailAbortRef = useRefO(null);
 
-  // first-failure timestamp — 30s 경과 시 'error' → 'blocked' 전환용.
+  // first-failure timestamp — for switching 'error' → 'blocked' after 30s.
   const firstFailAtRef = useRefO(null);
 
-  // 키워드 debounce → filter.q 패치. 초기 마운트(input == filter.q) 시 skip.
+  // Keyword debounce → patches filter.q. Skipped on initial mount (input == filter.q).
   useEffectO(() => {
     if (keywordInput === (filter.q || '')) return;
     const id = setTimeout(() => {
@@ -476,10 +467,20 @@ function ScreenOutcomes({ onNav }) {
     return () => clearTimeout(id);
   }, [keywordInput]);
 
-  // URL hash 동기화 — page 는 의도적으로 share-URL 에서 제외.
+  // URL hash sync — filters, scope, sort and page (design.md §12.13).
   useEffectO(() => {
-    writeFilterToHashO(filter, sort);
-  }, [filter, sort]);
+    writeViewToHashO({ filter, sort, page, includeAll });
+  }, [filter, sort, page, includeAll]);
+
+  // Back / Forward / a hand-edited address → the screen follows the address.
+  useEffectO(() => watchViewState(VIEW_STATE_O, (view) => {
+    const next = getViewPartsO(view);
+    setFilter(next.filter);
+    setKeywordInput(next.filter.q);
+    setSort(next.sort);
+    setPage(next.page);
+    setIncludeAll(next.includeAll);
+  }), []);
 
   const triggerRefresh = useCallbackO(() => setRefreshTick((t) => t + 1), []);
 
@@ -502,9 +503,8 @@ function ScreenOutcomes({ onNav }) {
     setPage(0);
   }, []);
 
-  // 탐색기 fetch — filter / sort / page / refresh 변경 시 재실행.
+  // Explorer fetch — reruns on filter / sort / page / refresh changes.
   useEffectO(() => {
-    const { putRegionRequest, putRegionData } = window.UI;
     const searchUrl = buildSearchUrlO(filter, sort, page, PAGE_LIMIT_DEFAULT, includeAll);
     const ctrl = new AbortController();
     filterAbortRef.current?.abort();
@@ -527,12 +527,12 @@ function ScreenOutcomes({ onNav }) {
     return () => ctrl.abort();
   }, [filter, sort, page, refreshTick, includeAll]);
 
-  // page 무관 — Needs-you 는 매 페이지 같은 창 전체 집합이라 page hop 에 재요청하지 않는다.
+  // Independent of page — Needs-you is the same whole-window set on every page, so it is not re-requested on a page hop.
   useEffectO(() => {
     return runRegionFetchO(setNeedsYouState, buildNeedsYouUrlO(filter, sort, PAGE_LIMIT_DEFAULT, includeAll));
   }, [filter, sort, refreshTick, includeAll]);
 
-  // 분석 fetch — 창 변경 시 재실행. AbortController 분리 → 탐색기 wave 와 독립.
+  // Analysis fetch — reruns on window change. Separate AbortController → independent of the explorer wave.
   useEffectO(() => {
     return runRegionFetchO(setAnalyticsState, buildAnalyticsUrlO(analyticsPeriod), {
       mapData: buildAnalyticsDataO,
@@ -540,34 +540,34 @@ function ScreenOutcomes({ onNav }) {
     });
   }, [analyticsPeriod, refreshTick]);
 
-  // Attribution Health fetch — 같은 window, AbortController 공유 회피 위해 별도 effect.
-  // analyticsPeriod {7,30,90} 가 backend 의 ALLOWED_DAYS_NUMERIC 와 동일 → param 검증 추가 불필요.
+  // Attribution Health fetch — same window, a separate effect to avoid sharing the AbortController.
+  // analyticsPeriod {7,30,90} equals the backend ALLOWED_DAYS_NUMERIC → no extra param validation needed.
   useEffectO(() => {
     return runRegionFetchO(setAttributionState, `/api/outcomes/attribution-daily?days=${analyticsPeriod}`, { onData: markFreshO });
   }, [analyticsPeriod, refreshTick]);
 
-  // Channel liveness fetch — days 파라미터 미전달 → 라우트 기본 창을 그대로 사용(카드가 창 폭을
-  // 재선언하지 않도록). 표시 라벨은 응답의 days 에서 파생.
+  // Channel liveness fetch — no days parameter → uses the route's default window as-is (so the card does not
+  // re-declare the window width). The display label is derived from the response's days.
   useEffectO(() => {
     return runRegionFetchO(setChannelLivenessState, '/api/outcomes/channel-liveness', { onData: markFreshO });
   }, [refreshTick]);
 
-  // Loop-events raw 로그 fetch — period 무관(all-time stream). AbortController 분리 → 부분 실패 격리.
+  // Loop-events raw log fetch — independent of period (all-time stream). Separate AbortController → isolates partial failures.
   useEffectO(() => {
     return runRegionFetchO(setLoopEventsState, LOOP_EVENTS_URL, { onData: markFreshO });
   }, [refreshTick]);
 
-  // T13 (O2) — canonical agent facet 소스 fetch. 레코드 로그는 서버가 registry 로
-  // 게이트(T7)하므로 agent facet 은 registry 집합을 나열 (페이지 rows 아님). 소스는
-  // /api/agents/summary (registry 게이트 · 활동 스코프) — 넓은 90d 창 + 최대 limit 으로
-  // 활성 registry 를 커버. 실패 → 빈 facet (graceful · 'All' 옵션은 항상 유지).
-  // explorer 필터와 독립 → 페이지네이션·기간 변경에도 안정.
+  // Canonical agent facet source fetch. The server registry-gates the record log,
+  // so the agent facet lists the registry set (not the page rows). The source is
+  // /api/agents/summary (registry-gated · activity-scoped) — a wide 90d window + the maximum limit
+  // cover the active registry. Failure → empty facet (graceful · the 'All' option always stays).
+  // Independent of the explorer filters → stable across pagination and period changes.
   useEffectO(() => {
     return runRegionFetchO(setCanonicalAgentsState, '/api/agents/summary?days=90&order=runs&limit=50');
   }, [refreshTick]);
 
   useEffectO(() => {
-    // include_all 미전송 — 분모(cross-analysis)가 registry 스코프이므로 분자도 같은 스코프를 읽는다.
+    // include_all not sent — the denominator (cross-analysis) is registry-scoped, so the numerator reads the same scope.
     const params = buildAttentionParamsO(analyticsPeriod);
     return runRegionFetchO(setAttentionState, `/api/outcomes/search?${params.toString()}`, {
       onData: markFreshO,
@@ -575,14 +575,14 @@ function ScreenOutcomes({ onNav }) {
     });
   }, [analyticsPeriod, refreshTick]);
 
-  // Detail fetch — modal open / nav 시 active row 변경에 반응.
+  // Detail fetch — reacts to the active row changing on modal open / nav.
   useEffectO(() => {
     if (!detailRow) {
       setDetailState({ status: 'idle', data: null, error: null });
       return;
     }
     if (!detailRow.has_body_md) {
-      // body_md 없음 → fetch skip + summary fallback.
+      // no body_md → skip the fetch + summary fallback.
       setDetailState({ status: 'ready', data: { ...detailRow, body_md: null }, error: null });
       return;
     }
@@ -615,16 +615,16 @@ function ScreenOutcomes({ onNav }) {
   // drawer Prev/Next + counter walk the grouped order the ledger draws, not the search order
   const displayRows = getLedgerDisplayRowsO(buildLedgerSectionsO(rows, closureState, ledgerNeedsYou, needsYouCap));
 
-  // T13 (O2) — facet 옵션을 현재 페이지 rows 대신 canonical registry 집합에서 생성
-  // (페이지네이션 안정). registry 소스는 /api/agents/summary 응답의 agent_id 들.
+  // Facet options built from the canonical registry set, not the current page rows
+  // (stable across pagination). The registry source is the agent_ids of the /api/agents/summary response.
   const canonicalAgentKeys = useMemoO(
     () => extractCanonicalAgentIdsO(canonicalAgentsState.status === 'ready' ? canonicalAgentsState.data : null),
     [canonicalAgentsState],
   );
   const distinctAgents = useMemoO(() => buildAgentFacetOptionsO(canonicalAgentKeys), [canonicalAgentKeys]);
 
-  // Modal navigation — 현재 페이지 내 prev/next 만 지원. cross-page (TODO MON-OUTCOMES-NAV-PERSIST):
-  // 가장자리 진입 시 page hop + index 복원이 필요해 v1 에서는 페이지네이션으로 더 로드 후 재선택.
+  // Modal navigation — prev/next within the current page only: reaching an edge would need a page hop and an
+  // index restore, so the reader pages the table and selects again.
   const handleNavDetail = useCallbackO((direction) => {
     if (!detailRow || displayRows.length === 0) return;
     const idx = displayRows.findIndex((r) => r.id === detailRow.id);
@@ -652,13 +652,12 @@ function ScreenOutcomes({ onNav }) {
 
   return (
     <div className="flex flex-col min-h-0">
-      {/* 공유 타입스케일(fs 토큰 + fs 클래스) 마운트 — SPA 단일 screen 모델: outcomes 활성 시 토큰·클래스 가용화 (ui.jsx 정의 소비, 미정의 시 클래스 no-op 회귀 차단). */}
+      {/* Mounts the shared type scale (fs tokens + fs classes) — single-screen SPA model: makes tokens and classes available while outcomes is active (consumes the ui.jsx definitions; blocks the classes regressing to no-ops when undefined). */}
       <TypeScaleStyle/>
       <style>{SCREEN_OUTCOMES_CSS}</style>
       <div className="flex-shrink-0">
         <PageHeader
           title="Task results"
-          sub="Agent task outcomes"
           freshness={<FreshnessStamp {...getFreshnessInputO(asOfAt, stampRegions)}/>}
           range={<WindowSeg value={filter.days} onChange={setWindowDays}/>}
           refresh={
@@ -723,36 +722,36 @@ function ScreenOutcomes({ onNav }) {
       <div className="mt-section">
         <AgentFailureTableO state={analyticsState} {...regionRetry}/>
       </div>
-      <window.UI.Disclosure kind="status" title="Reporting health" sub={reportingHealthSummaryO(channelLivenessState, attributionState)} className="mt-section">
-        <window.UI.Stack>
-          <window.UI.SplitRow ratio="1:1-wide" layout="divided">
+      <Disclosure kind="status" title="Reporting health" sub={reportingHealthSummaryO(channelLivenessState, attributionState)} className="mt-section">
+        <Stack>
+          <SplitRow ratio="1:1-wide" layout="divided">
             <AttributionHealthBlock state={attributionState} period={analyticsPeriod} {...regionRetry}/>
             <ChannelLivenessBlock state={channelLivenessState} {...regionRetry}/>
-          </window.UI.SplitRow>
-          <window.UI.Disclosure kind="detail" level={3} isInline title="Daily breakdown" sub="Budget-killed subagents">
+          </SplitRow>
+          <Disclosure kind="detail" level={3} isInline title="Daily breakdown" sub="Budget-killed subagents">
             <AttributionBreakdownO state={attributionState}/>
-          </window.UI.Disclosure>
-        </window.UI.Stack>
-      </window.UI.Disclosure>
+          </Disclosure>
+        </Stack>
+      </Disclosure>
 
-      <window.UI.Disclosure kind="status" title="Self-report quality" sub={selfReportSummaryO(analyticsState)} className="mt-section">
-        <window.UI.Stack>
-          <window.UI.SplitRow ratio="1:1" layout="divided">
+      <Disclosure kind="status" title="Self-report quality" sub={selfReportSummaryO(analyticsState)} className="mt-section">
+        <Stack>
+          <SplitRow ratio="1:1" layout="divided">
             <GraderBreakdownBlock state={analyticsState} {...regionRetry}/>
             <CrosstabBlock state={analyticsState} {...regionRetry}/>
-          </window.UI.SplitRow>
-          <window.UI.Disclosure kind="detail" level={3} isInline title="By task type"
+          </SplitRow>
+          <Disclosure kind="detail" level={3} isInline title="By task type"
             tone={getTaskTypeFoldToneO(taskTypeRows)}
             sub={getTaskTypeFoldSubO(taskTypeRows)}>
             <TaskTypeGraderCrosstabO rows={taskTypeRows}/>
-          </window.UI.Disclosure>
-        </window.UI.Stack>
-      </window.UI.Disclosure>
+          </Disclosure>
+        </Stack>
+      </Disclosure>
 
-      {/* Learning 에서 이관된 raw 데몬 사이클 이벤트 로그 — operational data (집계 신호 아님 · W3-T3/T7). */}
-      <window.UI.Disclosure kind="detail" title="Learning-run events" sub={loopEventsSummaryO(loopEventsState)} isFlush className="mt-section">
+      {/* Raw daemon cycle event log — operational data, not an aggregate signal. */}
+      <Disclosure kind="detail" title="Learning-run events" sub={loopEventsSummaryO(loopEventsState)} isFlush className="mt-section">
         <LoopEventsRegion state={loopEventsState} {...regionRetry}/>
-      </window.UI.Disclosure>
+      </Disclosure>
 
       {detailRow && (
         <DetailModal
@@ -767,8 +766,8 @@ function ScreenOutcomes({ onNav }) {
   );
 }
 
-// 예약 레인 — 침묵한 기록 채널과 지속 장애(blocked)만 싣는다. payload 실패 배너는 소유 그룹 자리에 둔다
-// (stream 3) — 레인에 쌓으면 어느 그룹이 비었는지 떨어져 읽힌다.
+// Reserved lane — carries only silenced recording channels and persistent outages (blocked). Payload failure banners sit in the owning group's spot
+// (stream 3) — stacking them in the lane would make which group is empty read detached from it.
 function AlarmLaneO({ channelLivenessState, searchState }) {
   const silent = channelLivenessState.status === 'ready' ? (channelLivenessState.data?.alerting || []) : [];
   const isBlocked = searchState.status === 'blocked';
@@ -783,9 +782,8 @@ function AlarmLaneO({ channelLivenessState, searchState }) {
   );
 }
 
-// 고volume 채널의 침묵은 다른 모든 카드에서 '품질 변화' 로 위장한다 → 레인 행 자격.
+// Silence from a high-volume channel disguises itself as a 'quality change' on every other card → qualifies for a lane row.
 function SilentChannelRowO({ channels }) {
-  const { AlertCard } = window.UI;
   return (
     <AlertCard
       tone="crit"
@@ -822,7 +820,7 @@ function WindowSeg({ value, onChange }) {
   );
 }
 
-// 미적재 payload 의 요약 토큰 — loading 과 실패를 구분하고, 어느 쪽도 '이상 없음' 으로 읽히지 않게.
+// Summary token for an unloaded payload — tells loading apart from failure, and neither reads as 'all clear'.
 function getUnloadedSummaryO(status) {
   return status === 'loading' ? 'Loading…' : 'Unavailable';
 }
@@ -841,7 +839,7 @@ function reportingHealthSummaryO(channelLivenessState, attributionState) {
 function selfReportSummaryO(analyticsState) {
   if (analyticsState.status !== 'ready') return getUnloadedSummaryO(analyticsState.status);
   const overall = analyticsState.data?.overall;
-  return `${formatIntO(window.UI.getWriterTotal(overall))} of ${formatIntO(Number(overall?.total) || 0)} self-reported`;
+  return `${formatIntO(getWriterTotal(overall))} of ${formatIntO(Number(overall?.total) || 0)} self-reported`;
 }
 
 function loopEventsSummaryO(loopEventsState) {
@@ -850,7 +848,7 @@ function loopEventsSummaryO(loopEventsState) {
   return `${formatIntO(Array.isArray(events) ? events.length : 0)} recent cycle events`;
 }
 
-// Needs-you tile → ledger 의 창 전체 Needs-you 헤딩 (hash 라우터라 href 앵커 대신 focus 이동).
+// Needs-you tile → the ledger's whole-window Needs-you heading (a hash router, so focus moves instead of an href anchor).
 const LEDGER_NEEDS_YOU_ID = 'ledger-needs-you';
 // focus lands on a region's card when a focused Retry leaves on recovery
 const REGION_CARD_IDS = {
@@ -864,24 +862,20 @@ const REGION_CARD_IDS = {
   ledger: 'outcomes-ledger',
 };
 
-// Status band — 4 타일. 값은 모집단·창과 용접되고, tone 은 글리프에만 탄다 (39578 §D-§E).
+// Status band — 4 tiles. Values are welded to their population and window, and tone rides only on the glyph.
 
-// 타일 tone/값 산출 — 임계 판정은 공유 SoT(window.UI.outcomeShareTone) 뿐이고 여기서 두 번째 규칙을 만들지 않는다.
-// 모집단이 low-N 이면 tone 주장을 포기한다(neutral) — 소표본의 한 건이 crit 으로 보이면 안 된다.
+// Tile tone/value computation — the threshold verdict comes only from the shared SoT (ui.jsx's outcomeShareTone); no second rule here.
+// If the population is low-N, the tone claim is dropped (neutral) — one case in a small sample must not look crit.
 function buildStatusBandTilesO(data, attentionCount) {
-  const {
-    getWriterTotal, outcomeShareTone, LOW_N_MIN,
-    OUTCOME_BREAKAGE_CRIT_SHARE, OUTCOME_OPEN_CAVEAT_WARN_SHARE, OUTCOME_MISSING_REPORT_WARN_SHARE,
-  } = window.UI;
 
   const byResult    = data?.byResultCount || {};
   const total       = Number(data?.overall?.total) || 0;
   const writerTotal = getWriterTotal(data?.overall);
   const broken      = (byResult.fail || 0) + (byResult.blocked || 0);
   const omitted     = Math.max(0, total - writerTotal);
-  // /search attention 술어는 오염 창 행을 빼지 않는다 → 분모에 excluded_poisoned_count 를 되돌린다.
+  // The /search attention predicate does not drop poisoned-window rows → excluded_poisoned_count is added back to the denominator.
   const attentionTotal = total + (Number(data?.overall?.excluded_poisoned_count) || 0);
-  // 두 모집단은 서로 다른 사실을 센다 — writer-emitted 사실은 writerTotal, 창 전체 사실은 total.
+  // The two populations count different facts — writer-emitted facts use writerTotal, whole-window facts use total.
   const hasWriterFloor    = writerTotal >= LOW_N_MIN;
   const hasRecordFloor    = total >= LOW_N_MIN;
   const hasAttentionFloor = attentionTotal >= LOW_N_MIN;
@@ -891,7 +885,7 @@ function buildStatusBandTilesO(data, attentionCount) {
       key: 'attention',
       label: 'Needs you',
       count: attentionCount,
-      // 서버 attention 술어는 복구행을 빼지 않는다 → 분모도 창 전체 기록. writerTotal 이면 100% 초과 가능.
+      // The server attention predicate does not drop recovery rows → the denominator is also the whole window's records. writerTotal could exceed 100%.
       population: attentionTotal,
       tone: !hasAttentionFloor || attentionCount === null
         ? 'neutral'
@@ -911,11 +905,11 @@ function buildStatusBandTilesO(data, attentionCount) {
     },
     {
       key: 'recorded',
-      // 'Recorded properly' = attribution healthy 모집단 전용 라벨 — writer 발신 전체(untraceable 포함)는 다른 이름.
+      // 'Recorded properly' = a label for the attribution-healthy population only — the whole writer-sent set (untraceable included) has another name.
       label: 'Self-reported',
       count: writerTotal,
       population: total,
-      // 누락 보고는 여기 글리프가 유일한 등급 채널 — 레인 행으로 올리지 않는다.
+      // The glyph here is the only grading channel for missing reports — not raised to a lane row.
       tone: !hasRecordFloor
         ? 'neutral'
         : (outcomeShareTone(omitted, total, OUTCOME_MISSING_REPORT_WARN_SHARE, 'warn') || 'ok'),
@@ -926,7 +920,7 @@ function buildStatusBandTilesO(data, attentionCount) {
       label: 'Done',
       count: byResult.done || 0,
       population: writerTotal,
-      // 볼륨 사실 — 위험 주장이 아니므로 tone 을 태우지 않는다.
+      // A volume fact — not a risk claim, so no tone.
       tone: 'neutral',
       hint: 'Writer-emitted records completed without a concern recorded',
     },
@@ -947,20 +941,18 @@ function buildBandTrendsO(data, tiles, priorAttentionCount) {
 }
 
 function getBandTrendO(tile, priorTile) {
-  const { LOW_N_MIN } = window.UI;
   if (tile.count === null || priorTile.count === null || tile.population < LOW_N_MIN) return null;
   if (priorTile.population < LOW_N_MIN) return 'No comparison';
   const points = (tile.count / tile.population - priorTile.count / priorTile.population) * 100;
   if (Math.abs(points) < 0.05) return 'Level';
   // U+2212 minus → read as "minus", never as a dash; the points figure in the Dashboard trend's form
-  return `${points > 0 ? '+' : '\u2212'}${window.UI.formatDecimal(Math.abs(points))} pts`;
+  return `${points > 0 ? '+' : '\u2212'}${formatDecimal(Math.abs(points))} pts`;
 }
 
 // One stat row card — needs you · failed or blocked · the volume facts; the window once in the sub-line.
 function StatusBandO({ analyticsState, attentionState, windowDays, freshness, onRetry, shared }) {
-  const { getRegionView, getFreshnessVerdict, Card, StatRow, Stack } = window.UI;
   const view = getRegionView(analyticsState);
-  // blocked 는 레인의 장애 배너가 원인을 소유 → 여기선 '적재 실패' 만. 그 밖의 실패는 band 자리의 배너 하나.
+  // For blocked, the lane's outage banner owns the cause → here only 'failed to load'. Any other failure gets one banner in the band's spot.
   if (analyticsState.status === 'blocked') {
     return (
       <div className="mb-section flex-shrink-0" aria-label="Status band">
@@ -977,14 +969,14 @@ function StatusBandO({ analyticsState, attentionState, windowDays, freshness, on
   }
 
   const isLoading = view === 'loading';
-  // attention payload 가 아직/영영 없을 때 0 을 그리면 '해결됨' 으로 읽힌다 → null → em-dash.
+  // Drawing 0 while the attention payload is not (or never) there reads as 'resolved' → null → em-dash.
   const attentionCount = attentionState.status === 'ready'
     ? (Number(attentionState.data?.total) || 0)
     : null;
   const bandTiles = buildStatusBandTilesO(analyticsState.data, attentionCount);
   const trends = isLoading ? {} : buildBandTrendsO(analyticsState.data, bandTiles, attentionState.data?.priorTotal ?? null);
   const prior = analyticsState.data?.overall?.prior_window;
-  const priorRange = prior ? window.UI.formatDayRange(prior) : null;
+  const priorRange = prior ? formatDayRange(prior) : null;
   // stale or partial read → an ok tile drops to neutral, warn/crit kept (the freshness rule)
   const tiles = bandTiles
     .map((tile) => ({ ...tile, trend: trends[tile.key] ?? null }))
@@ -1043,7 +1035,6 @@ function BandStatLabelO({ tile }) {
 // a reachable count jumps to its ledger section → a link-styled control, never a button tile
 // an unread count says so instead of a dash that reads as data: unloadedText when the tile names its own wait, else Not loaded
 function BandStatValueO({ tile, isLoading, unloadedText }) {
-  const { LoadingPlaceholder, AbsentValue } = window.UI;
   if (isLoading) {
     return <span className="inline-flex"><LoadingPlaceholder label={tile.label.toLowerCase()}/></span>;
   }
@@ -1086,7 +1077,6 @@ function formatShareO(count, population) {
 
 // the counting method and the delta's comparison window live here, never on a tile
 function BandRulesO({ tiles, reasons, priorRange }) {
-  const { DateRange, LOW_N_MIN } = window.UI;
   return (
     <dl className="fs-body flex flex-col gap-list">
       {tiles.map((tile) => (
@@ -1104,7 +1094,7 @@ function BandRulesO({ tiles, reasons, priorRange }) {
             <dd key={reason.key} className="flex items-center gap-label-inline text-dim">
               {glyph && <span className={`text-${reason.tone}`} aria-hidden="true"><GlyphO name={glyph} size={12}/></span>}
               {reason.label}
-              <span className="ml-auto tabular-nums text-ink">{reason.count === null ? <window.UI.AbsentValue kind="not-loaded" title="The open-caveat records were not read"/> : formatIntO(reason.count)}</span>
+              <span className="ml-auto tabular-nums text-ink">{reason.count === null ? <AbsentValue kind="not-loaded" title="The open-caveat records were not read"/> : formatIntO(reason.count)}</span>
             </dd>
           );
         })}
@@ -1127,7 +1117,7 @@ function getBandTileGlyphO(tone) {
   return null;
 }
 
-// 헤딩으로 즉시 스크롤(모션 없음 → reduced-motion 무관) 후 focus — 스크린리더가 도착 지점을 읽는다.
+// Scroll to the heading immediately (no motion → unaffected by reduced-motion), then focus — a screen reader reads where it landed.
 function focusLedgerSectionO(id, doc = document) {
   const el = doc.getElementById(id);
   if (!el) return false;
@@ -1136,12 +1126,11 @@ function focusLedgerSectionO(id, doc = document) {
   return true;
 }
 
-// registry 스코프 by-agent 실패 표 — 누적 막대가 답하지 못한 단 하나의 질문('누가 깨졌나')만 남긴다.
-// 행 자체가 조치 대상이므로 tone 은 글리프가 아니라 숫자의 존재로 운반된다(0 행은 아예 렌더하지 않음).
+// Registry-scoped by-agent failure table — keeps only the one question the stacked bar could not answer ('who broke').
+// The row itself is the action item, so tone is carried by the number's presence, not a glyph (0 rows are not rendered at all).
 // by_agent_top_10 → per-agent open-caveat lookup. The stack rows (by_agent_result) carry no
 // such field, so it joins on the agent key — an agent outside the top-10 rollup has no loaded count.
 function buildAgentOpenCaveatMapO(byAgentTop) {
-  const { getWriterOpenCount } = window.UI;
   const rows = Array.isArray(byAgentTop) ? byAgentTop : [];
   return new Map(rows.map((row) => [row?.agent, getWriterOpenCount(row)]));
 }
@@ -1166,7 +1155,7 @@ function buildAgentFailureRowO(entry, openByAgent) {
     openCaveats: openByAgent.has(entry.agent) ? openByAgent.get(entry.agent) : null,
     total,
     rate: total > 0 ? (failed + blocked) / total : 0,
-    isLowSample: window.UI.isLowSample(total),
+    isLowSample: isLowSample(total),
   };
 }
 
@@ -1178,7 +1167,6 @@ function compareAgentFailureRowsO(a, b) {
 }
 
 function AgentFailureTableO({ state, onRetry, shared }) {
-  const { Card } = window.UI;
 
   return (
     <div id={REGION_CARD_IDS.agentFailures}>
@@ -1208,12 +1196,12 @@ const AGENT_FAILURE_STACK_BELOW_PX = 560;
 const OWN_FACE_TABLE_CLASS_O = 'tbl--own-face fs-meta border-separate border-spacing-0 [&_thead_th]:text-dim [&_thead_th]:font-medium [&_thead_th]:whitespace-nowrap';
 
 function AgentFailureBodyO({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   // the table keeps its shape while loading — an empty body would read as 'no agent failed'
   if (view === 'loading') {
-    return <window.UI.Table caption="Loading by-agent failures" columns={AGENT_FAILURE_COLUMNS_O} widths={AGENT_FAILURE_WIDTHS_O}
+    return <Table caption="Loading by-agent failures" columns={AGENT_FAILURE_COLUMNS_O} widths={AGENT_FAILURE_WIDTHS_O}
       isHeadSticky className={OWN_FACE_TABLE_CLASS_O}
-      bodies={[{ key: 'skeleton', rows: <window.UI.SkeletonRows rows={3} columns={AGENT_FAILURE_COLUMNS_O.length}/>, isBusy: true, className: 'tbl-compact' }]}/>;
+      bodies={[{ key: 'skeleton', rows: <SkeletonRows rows={3} columns={AGENT_FAILURE_COLUMNS_O.length}/>, isBusy: true, className: 'tbl-compact' }]}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="by-agent failures" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.agentFailures} isInset/>;
@@ -1221,13 +1209,13 @@ function AgentFailureBodyO({ state, onRetry, shared }) {
 
   const rows = buildAgentFailureRowsO(state.data?.agentStack, state.data?.overall?.by_agent_top_10);
   if (rows.length === 0) {
-    return <window.UI.EmptyState message="No registry agent failed or blocked in this window."/>;
+    return <EmptyState message="No failed or blocked agent"/>;
   }
 
   // the table's .tbl-wrap clips sideways and never scrolls → the sticky head reaches the 70vh card body, the scroller that does
   const maxRate = getFailureRateMaxO(rows);
   const getRows = (tableView) => rows.map((row) => <AgentFailureRowO key={row.agent} row={row} maxRate={maxRate} view={tableView}/>);
-  return <window.UI.Table caption="Failure rate by registry agent, worst first" columns={AGENT_FAILURE_COLUMNS_O} widths={AGENT_FAILURE_WIDTHS_O} isHeadSticky
+  return <Table caption="Failure rate by registry agent, worst first" columns={AGENT_FAILURE_COLUMNS_O} widths={AGENT_FAILURE_WIDTHS_O} isHeadSticky
     stackBelowPx={AGENT_FAILURE_STACK_BELOW_PX} className={OWN_FACE_TABLE_CLASS_O}
     bodies={[{ key: 'agents', rows: getRows, className: 'tbl-compact' }]}/>;
 }
@@ -1239,10 +1227,9 @@ function getFailureRateMaxO(rows) {
 }
 
 function AgentFailureRowO({ row, maxRate, view }) {
-  const { TableRow, TableCell } = window.UI;
   return (
     <TableRow view={view} className="outcome-row">
-      <TableCell view={view} className="text-ink truncate" title={row.agent}><window.UI.AgentName name={row.agent}/></TableCell>
+      <TableCell view={view} className="text-ink truncate" title={row.agent}><AgentName name={row.agent}/></TableCell>
       <AgentFailureRateCellO row={row} maxRate={maxRate} view={view}/>
       <TableCell view={view} textRole="meta" label="Failed" isNumeric className="text-ink">{formatIntO(row.failed)}</TableCell>
       <TableCell view={view} textRole="meta" label="Blocked" isNumeric className="text-ink">{formatIntO(row.blocked)}</TableCell>
@@ -1260,7 +1247,6 @@ const FAILURE_RATE_SLOT_WIDTH_O = '14ch';
 
 // bar = a neutral quantity against the column's worst rate · severity = a crit word over the breakage share · low-sample rows claim none
 function AgentFailureRateCellO({ row, maxRate, view }) {
-  const { Bar, StatusDot, LowSampleMark, TableCell, outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE } = window.UI;
   const isHigh = !row.isLowSample && Boolean(outcomeShareTone(row.failed + row.blocked, row.total, OUTCOME_BREAKAGE_CRIT_SHARE, 'crit'));
   const runsNote = `${formatIntO(row.failed + row.blocked)} of ${formatIntO(row.total)} runs failed or blocked`;
   return (
@@ -1281,10 +1267,10 @@ function AgentFailureRateCellO({ row, maxRate, view }) {
 // null = the agent sits outside the top-10 rollup → Not loaded, never a zero that was not read
 function OpenCaveatCellO({ count, view }) {
   return (
-    <window.UI.TableCell view={view} textRole="meta" label="Open caveats" isNumeric className="text-ink">
+    <TableCell view={view} textRole="meta" label="Open caveats" isNumeric className="text-ink">
       {count !== null ? formatIntO(count)
-        : <window.UI.AbsentValue kind="not-loaded" title="Only the top 10 agents by volume carry an open-caveat count"/>}
-    </window.UI.TableCell>
+        : <AbsentValue kind="not-loaded" title="Only the top 10 agents by volume carry an open-caveat count"/>}
+    </TableCell>
   );
 }
 
@@ -1295,7 +1281,7 @@ function OpenCaveatCellO({ count, view }) {
 
 // a toned state → the shared head Status · no tone (nothing read, or nothing to count) → its faint word alone, no mark
 function BlockStatusO({ tone, children }) {
-  if (tone) return <window.UI.HeadStatus tone={tone}>{children}</window.UI.HeadStatus>;
+  if (tone) return <HeadStatus tone={tone}>{children}</HeadStatus>;
   return <span className="fs-meta text-dim">{children}</span>;
 }
 
@@ -1304,7 +1290,6 @@ function BlockStatusO({ tone, children }) {
  * @param isFlush - a table body whose edge cells carry the card padding → the head and foot take the same inset
  */
 function FoldBlockO({ id, title, status, info, isFlush = false, foot, children }) {
-  const { Stack, SectionLabel, CardInfo } = window.UI;
   const titleId = `${id}-title`;
   const inset = isFlush ? 'px-card-pad' : '';
 
@@ -1324,14 +1309,24 @@ function FoldBlockO({ id, title, status, info, isFlush = false, foot, children }
   );
 }
 
+// what the split line under the 'Missing report' stat adds up to → the block head's ⓘ, never a hover on the line
+const OMISSION_BREAKDOWN_TERM_O = Object.freeze({
+  label: 'Missing report',
+  info: 'the line under it splits the count into budget kill, truncated completion and completion missing. The three sum to the count; the rate is unchanged.',
+});
+
 function AttributionHealthBlock({ state, period, onRetry, shared }) {
   const badge = getAttributionHeadBadgeO(state, period);
+  // the ⓘ names the split line, so it shows only when that line does
+  const summary = getRegionView(state) === 'ready' ? state.data?.window_summary : null;
+  const hasBreakdown = Number(summary?.total_attributed) > 0 && buildLiteralOmissionBreakdownO(summary?.literal_omission_breakdown) != null;
 
   // one inline span → the flex gap sits after the glyph only, never between the sentence's own runs
   return (
     <FoldBlockO
       id={REGION_CARD_IDS.attribution}
       title="Record attribution"
+      info={hasBreakdown ? <StatNotes stats={[OMISSION_BREAKDOWN_TERM_O]}/> : null}
       status={badge && (
         <BlockStatusO tone={badge.colorVar && toneFromColorVarO(badge.colorVar)}>
           <span>Missing reports {badge.text}</span>
@@ -1348,7 +1343,6 @@ const ATTRIBUTION_NO_SUMMARY_TITLE_O = 'The attribution read landed with no wind
 // first read in flight → no head (the body's loading status is the loading look) · failed or summary-less → Not loaded + its cause ·
 // read → the window's rate
 function getAttributionHeadBadgeO(state, period) {
-  const { getRegionView, getErrorCopy, AbsentValue } = window.UI;
   const view = getRegionView(state);
   if (view === 'loading') return null;
   if (view === 'error') {
@@ -1361,9 +1355,9 @@ function getAttributionHeadBadgeO(state, period) {
 }
 
 function AttributionHealthBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="record attribution" minHeight={200}/>;
+    return <LoadingPlaceholder label="record attribution" minHeight={200}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="record attribution" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.attribution}/>;
@@ -1371,20 +1365,20 @@ function AttributionHealthBody({ state, onRetry, shared }) {
 
   const summary = state.data?.window_summary;
   if (!summary) {
-    return <window.UI.AbsentValue kind="not-loaded" title={ATTRIBUTION_NO_SUMMARY_TITLE_O}/>;
+    return <AbsentValue kind="not-loaded" title={ATTRIBUTION_NO_SUMMARY_TITLE_O}/>;
   }
   const totalAttributed = Number(summary.total_attributed) || 0;
 
-  // 귀속 기록된 실행 0건 (빈 window) → 안내 indicator.
+  // 0 attributed runs recorded (empty window) → notice indicator.
   if (totalAttributed === 0) {
-    return <window.UI.EmptyState message="No attributed runs in this period."/>;
+    return <EmptyState message="No attributed runs"/>;
   }
 
   return (
-    <window.UI.Stack>
+    <Stack>
       <AttributionSummaryRow summary={summary} totalAttributed={totalAttributed}/>
       <AttributionDevScopeO devScope={summary?.dev_scope}/>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -1394,18 +1388,18 @@ function AttributionBreakdownO({ state }) {
   if (state.status !== 'ready' || !summary) return null;
 
   if (!(Number(summary.total_attributed) > 0)) {
-    return <window.UI.EmptyState message="No daily breakdown in this period."/>;
+    return <EmptyState message="No daily breakdown"/>;
   }
 
   // backend sends active days only → 0-fill into the last ATTRIBUTION_GRID_BARS days.
   const series = Array.isArray(state.data?.days_series) ? state.data.days_series : [];
 
   return (
-    <window.UI.Stack>
+    <Stack>
       <AttributionDailyChart grid={buildAttributionGridO(series, ATTRIBUTION_GRID_BARS)}/>
       <AttributionLegend/>
       <AttributionBudgetKillListO rows={summary.budget_truncation_by_agent}/>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -1414,7 +1408,6 @@ function AttributionBreakdownO({ state }) {
 function AttributionSummaryRow({ summary, totalAttributed }) {
   const omissionBreakdown = buildLiteralOmissionBreakdownO(summary?.literal_omission_breakdown);
   const omissionMeta = ATTRIBUTION_CATEGORY_META.literal_omission;
-  const { Stack, StatRow } = window.UI;
   const stats = ATTRIBUTION_CATEGORY_ORDER.map((key) => {
     const meta = ATTRIBUTION_CATEGORY_META[key];
     const rate = summary ? summary[`${key}_rate`] : null;
@@ -1425,9 +1418,7 @@ function AttributionSummaryRow({ summary, totalAttributed }) {
     <Stack gap="label">
       <StatRow stats={stats}/>
       {omissionBreakdown && (
-        <div
-          className="fs-meta text-dim leading-relaxed"
-          title={`Missing report breakdown — budget kill ${formatIntO(omissionBreakdown.budget)}, truncated completion ${formatIntO(omissionBreakdown.truncated)}, completion missing ${formatIntO(omissionBreakdown.missing)} (sums to the Missing report count; the rate is unchanged)`}>
+        <div className="fs-meta text-dim leading-relaxed">
           {/* glyph + label as one unbreakable unit → the × never wraps onto a line of its own */}
           <span className="inline-flex items-center gap-label-inline whitespace-nowrap mr-label-inline">
             <span style={{ color: `rgb(var(${omissionMeta.colorVar}))` }} aria-hidden="true"><GlyphO name={omissionMeta.icon}/></span>
@@ -1448,8 +1439,8 @@ function StatGlyphLabelO({ meta }) {
   </span>;
 }
 
-// 일별 stacked-bar — 각 일자 1막대, 4-category 비례 stack (inline SVG, 외부 라이브러리 없음).
-// bar 폭/간격은 grid 길이 기준 자동 분배. 0건 일자는 빈 트랙 표시.
+// Daily stacked bar — one bar per day, a 4-category proportional stack (inline SVG, no external library).
+// Bar width/gap is distributed automatically from the grid length. Days with 0 show an empty track.
 // one daily chart per screen → a fixed id for its keyboard note
 const DAILY_CHART_KEYS_ID = 'outcomes-daily-chart-keys';
 
@@ -1480,7 +1471,7 @@ function AttributionDailyChart({ grid }) {
         {grid.map((point, di) => {
           const x = di * slot + barGap;
           if (point.total <= 0) {
-            // out-of-range(데이터 창 시작 전) → 점선 hairline + 더 옅게 / 진짜 0활동일 → 실선 hairline.
+            // out-of-range (before the data window starts) → dashed hairline, fainter / a real zero-activity day → solid hairline.
             const isOut = point.outOfRange === true;
             return (
               <rect
@@ -1562,7 +1553,6 @@ function StackedYAxisO({ barAreaH, chartHeight }) {
 // pointer + arrow/Home/End → one active day; the first arrow press lands on the latest day
 function useStackedChartReadoutO(count) {
   const [activeIndex, setActiveIndex] = useStateO(null);
-  const { getRovingIndex, getChartIndexAtRatio } = window.UI;
   const handlers = {
     onPointerMove: (e) => {
       const box = e.currentTarget.getBoundingClientRect();
@@ -1581,7 +1571,7 @@ function useStackedChartReadoutO(count) {
 }
 
 function StackedChartTicksO({ grid }) {
-  const ticks = window.UI.getChartTicks(grid.length);
+  const ticks = getChartTicks(grid.length);
   const last = grid.length - 1;
   return (
     <div className="relative fs-meta tabular-nums text-faint mt-stack" style={{ height: 18 }} aria-hidden="true">
@@ -1615,7 +1605,7 @@ function getStackedChartLabelO(grid) {
 const EMPTY_DAY_LABEL_NO_RECORDS = 'No records';
 const EMPTY_DAY_LABEL_NOT_READ = 'Not read (before the data window)';
 
-// dual-encoded 범례 — 색상 + 기호 + 라벨 3중 부호화 (color-blind safety).
+// dual-encoded legend — triple encoding of colour + symbol + label (colour-blind safety).
 function AttributionLegend() {
   return (
     <div className="flex flex-wrap gap-list fs-meta text-faint">
@@ -1623,7 +1613,7 @@ function AttributionLegend() {
         const meta = ATTRIBUTION_CATEGORY_META[key];
         return (
           <span key={key} className="flex items-center gap-label-inline">
-            {/* 범례 점 크기 통일 — w-2 h-2 (화면 공통, W3-T7). */}
+            {/* Unified legend dot size — w-2 h-2 (shared across screens). */}
             <span
               className="w-2 h-2 rounded-sm inline-flex items-center justify-center"
               style={{ background: `rgb(var(${meta.colorVar}))` }}
@@ -1646,11 +1636,10 @@ function AttributionLegend() {
   );
 }
 
-// ----- Channel liveness (기록 채널 감시) --------------------------------------
-// /api/outcomes/channel-liveness — 기록 채널이 조용해진 것을 사람이 알아채기 전에 지목한다.
-// 대부분의 outcome 을 실어 나르던 채널이 0 으로 떨어진 채 하루 넘게 방치됐고, 그 공백이
-// 대시보드에서는 품질 저하처럼 읽혔다. 판정(eligible/alerting)과 임계값은 전부 서버 응답에서
-// 오며 카드는 어떤 수치도 재계산하지 않는다 — doctor §16 과 같은 정의 하나를 공유하기 위함.
+// ----- Channel liveness (recording channel watch) --------------------------------------
+// /api/outcomes/channel-liveness — points out a recording channel going quiet before a person notices.
+// Unwatched, a quiet channel reads as a quality drop on the dashboard. The verdict (eligible/alerting) and thresholds all
+// come from the server response, and the card recomputes no figure — so it shares the one definition doctor uses.
 
 function ChannelLivenessBlock({ state, onRetry, shared }) {
   const badge = getChannelLivenessBadgeO(state);
@@ -1681,7 +1670,6 @@ function getChannelWatchNoteO(threshold) {
 
 // first read in flight → no head · failed → Not loaded · no channel read → None · 'All recording' only over a read channel list
 function getChannelLivenessBadgeO(state) {
-  const { getRegionView, AbsentValue } = window.UI;
   const view = getRegionView(state);
   if (view === 'loading') return null;
   if (view === 'error') return { tone: null, text: <AbsentValue kind="not-loaded"/> };
@@ -1694,9 +1682,9 @@ function getChannelLivenessBadgeO(state) {
 }
 
 function ChannelLivenessBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="recording channels" minHeight={120}/>;
+    return <LoadingPlaceholder label="recording channels" minHeight={120}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="recording channels" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.channels}/>;
@@ -1704,15 +1692,15 @@ function ChannelLivenessBody({ state, onRetry, shared }) {
 
   const channels = getChannelsO(state);
   if (channels.length === 0) {
-    return <window.UI.EmptyState message="No recording channel wrote in this window."/>;
+    return <EmptyState message="No channel activity"/>;
   }
 
-  // 침묵한 채널을 먼저 — 조치가 필요한 행이 스크롤 아래로 밀리지 않게.
+  // Silenced channels first — so rows that need action are not pushed below the scroll.
   const ordered = [...channels].sort((a, b) => Number(b.alerting) - Number(a.alerting));
   const columns = getChannelColumnsO(state.data?.days, state.data?.thresholds?.eligibility_recency_days);
 
   return (
-    <window.UI.Table caption="Recording channels by state" columns={columns} widths={CHANNEL_WIDTHS_O} className={OWN_FACE_TABLE_CLASS_O}
+    <Table caption="Recording channels by state" columns={columns} widths={CHANNEL_WIDTHS_O} className={OWN_FACE_TABLE_CLASS_O}
       stackBelowPx={CHANNEL_STACK_BELOW_PX}
       bodies={[{ key: 'body', rows: (view) => ordered.map((channel) => (
         <ChannelRowO key={channel.attribution_source} channel={channel} view={view}/>
@@ -1736,7 +1724,6 @@ function getChannelColumnsO(days, recencyDays) {
 }
 
 function ChannelRowO({ channel, view }) {
-  const { TableRow, TableCell, StatusDot, MachineString } = window.UI;
   const meta = channelLivenessMetaO(channel);
 
   // the dot's sr-only word names the state → the painted word is for sight only
@@ -1756,14 +1743,14 @@ function ChannelRowO({ channel, view }) {
   );
 }
 
-// ----- 측정 분포 (artifact-vs-quality breakdown) -----------------------------
-// /api/outcomes/cross-analysis grader_breakdown — grader_verdict 버킷 분포.
-//   verified_pass/unverified/verified_fail = graded_total 분모 · not_measured(레거시 NULL) 은 비율 분모 제외.
-//   목적: 측정 산물(unverified/legacy)을 품질 실패로 오독하지 않게 측정 신호를 명시 노출.
+// ----- Measurement distribution (artifact-vs-quality breakdown) -----------------------------
+// /api/outcomes/cross-analysis grader_breakdown — grader_verdict bucket distribution.
+//   verified_pass/unverified/verified_fail = graded_total denominator · not_measured (legacy NULL) is excluded from the ratio denominator.
+//   Purpose: expose the measurement signal explicitly so measurement artefacts (unverified/legacy) are not misread as quality failures.
 
 function GraderBreakdownBlock({ state, onRetry, shared }) {
   // the foot footnotes the drawn breakdown → absent while the body shows loading, error or empty
-  const isReady = window.UI.getRegionView(state) === 'ready' && Boolean(state.data?.overall?.grader_breakdown);
+  const isReady = getRegionView(state) === 'ready' && Boolean(state.data?.overall?.grader_breakdown);
   const segments = isReady ? getDowngradeSegmentsO(state.data.overall.downgrade_breakdown) : [];
 
   return (
@@ -1780,9 +1767,9 @@ function getGraderTileKeysO(breakdown) {
 }
 
 function GraderBreakdownBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="check results" minHeight={120}/>;
+    return <LoadingPlaceholder label="check results" minHeight={120}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="check results" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.checks}/>;
@@ -1790,7 +1777,7 @@ function GraderBreakdownBody({ state, onRetry, shared }) {
 
   const breakdown = state.data?.overall?.grader_breakdown;
   if (!breakdown) {
-    return <window.UI.EmptyState message="No check data in this period."/>;
+    return <EmptyState message="No check data"/>;
   }
 
   const gradedTotal = Number(breakdown.graded_total) || 0;
@@ -1800,7 +1787,7 @@ function GraderBreakdownBody({ state, onRetry, shared }) {
     return { key, label: <StatGlyphLabelO meta={meta}/>, value: formatIntO(count), context: getGraderStatContextO(key, count, gradedTotal) };
   });
 
-  return <window.UI.StatRow stats={stats}/>;
+  return <StatRow stats={stats}/>;
 }
 
 // a share of graded_total · not_measured (legacy NULL) sits outside it · an empty window → no line under its zero
@@ -1809,8 +1796,8 @@ function getGraderStatContextO(key, count, gradedTotal) {
   return gradedTotal > 0 ? formatPctO(count / gradedTotal * 100) : undefined;
 }
 
-// downgrade_origin 분포 서브라인 — grader_verdict 카드에 종속. writer_true_downgraded(작성자 pass
-// 주장 ↔ grader 불일치)를 우선 노출, 나머지 provenance 는 muted. 전 표본 0 → 미렌더(no fake zero).
+// downgrade_origin distribution sub-line — subordinate to the grader_verdict card. writer_true_downgraded (author claims
+// pass ↔ grader disagrees) shown first, the remaining provenance muted. All samples 0 → not rendered (no fake zero).
 function getDowngradeSegmentsO(breakdown) {
   if (!breakdown) return [];
   return DOWNGRADE_BREAKDOWN_ORDER
@@ -1823,15 +1810,14 @@ const CHECK_COUNTING_NOTE_O = 'Shares count graded records only. Legacy records 
 // the counting rule in every state; the source table joins it only under a drawn breakdown
 function CheckNotesO({ segments }) {
   return (
-    <window.UI.Stack gap="block">
+    <Stack gap="block">
       <p>{CHECK_COUNTING_NOTE_O}</p>
       {segments.length > 0 && <DowngradeSourcesO segments={segments}/>}
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
 function DowngradeSourcesO({ segments }) {
-  const { Table, TableRow, TableCell } = window.UI;
   return (
     <Table caption="Where each verdict came from" isCaptionShown columns={DOWNGRADE_SOURCE_COLUMNS_O}
       bodies={[{ key: 'sources', rows: (view) => segments.map(({ key, count }) => (
@@ -1856,22 +1842,21 @@ function getTaskTypeFoldToneO(rows) {
 // the fold head's worst state in words → the colour of an opened fold is never its only cue
 function getTaskTypeFoldSubO(rows) {
   if (getTaskTypeFoldToneO(rows) !== 'crit') return null;
-  return <window.UI.HeadStatus tone="crit">{HIGH_FAILURE_RATE_WORD_O}</window.UI.HeadStatus>;
+  return <HeadStatus tone="crit">{HIGH_FAILURE_RATE_WORD_O}</HeadStatus>;
 }
 
 // a checkable type whose failed checks reach the breakage share, low samples excluded
 function isTaskTypeFailingO(row) {
-  const { outcomeShareTone, isLowSample, OUTCOME_BREAKAGE_CRIT_SHARE } = window.UI;
   const total = Number(row.total) || 0;
   return row.by_design_unverified !== true && !isLowSample(total)
     && outcomeShareTone(row.verified_fail, total, OUTCOME_BREAKAGE_CRIT_SHARE, 'crit') === 'crit';
 }
 
-// ----- 9-type × grader_verdict 교차 (F16) ------------------------------------
-// cross-analysis task_type_grader_breakdown — 서버 고정 9행 (task_type enum 순).
-// by_design_unverified(review/diagnosis/doc/cleanup) 그룹 분리 — grader 가 설계상
-// unverified 로 skip 하는 유형을 측정 대상 유형과 섞으면 품질 신호로 오독 (R07).
-// 막대 폭 ∝ 행 합/최대 (볼륨) · 내부 분할 = grader 버킷 구성비 (색 = 버킷 카드 SoT).
+// ----- 9-type × grader_verdict cross ------------------------------------
+// cross-analysis task_type_grader_breakdown — 9 fixed server rows (task_type enum order).
+// by_design_unverified (review/diagnosis/doc/cleanup) group split off — mixing the types the grader skips as unverified
+// by design with measured types would be misread as a quality signal.
+// Bar width ∝ row sum/max (volume) · inner split = grader bucket composition (colour = bucket card SoT).
 function TaskTypeGraderCrosstabO({ rows }) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
 
@@ -1941,7 +1926,7 @@ function TaskTypeGraderBarO({ row, maxTotal, hasStateSlot = false, isMuted }) {
       </div>
       {hasStateSlot && (
         <span className="fs-meta inline-flex items-center gap-label-inline whitespace-nowrap text-ink" style={{ width: TASK_TYPE_STATE_SLOT_WIDTH_O, flexShrink: 0 }}>
-          {isFailing && <><window.UI.StatusDot status="crit" word={HIGH_FAILURE_RATE_WORD_O} isInText/><span aria-hidden="true">{HIGH_FAILURE_RATE_WORD_O}</span></>}
+          {isFailing && <><StatusDot status="crit" word={HIGH_FAILURE_RATE_WORD_O} isInText/><span aria-hidden="true">{HIGH_FAILURE_RATE_WORD_O}</span></>}
         </span>
       )}
       <span className="fs-meta tabular-nums text-dim" style={{ width: 56, flexShrink: 0, textAlign: 'right' }}>
@@ -1952,9 +1937,9 @@ function TaskTypeGraderBarO({ row, maxTotal, hasStateSlot = false, isMuted }) {
 }
 
 // ----- Polar-mismatch cross-tab (confidence × metric_pass) -------------------
-// /api/outcomes/cross-analysis cells[] — 서버 계산 is_polar_mismatch 시각화.
-// 행 4 (confidence) × 열 3 (metric_pass) = 12 셀 + 합계 행/열 → 5열 이내(라벨+pass+fail+null+합계).
-// polar mismatch(overconfidence high+fail · underconfidence low+pass) → ⚠ 기호 + warn 색조 (dual-encoding).
+// /api/outcomes/cross-analysis cells[] — visualises the server-computed is_polar_mismatch.
+// 4 rows (confidence) × 3 columns (metric_pass) = 12 cells + total row/column → within 5 columns (label+pass+fail+null+total).
+// polar mismatch (overconfidence high+fail · underconfidence low+pass) → ⚠ symbol + warn tint (dual encoding).
 
 function CrosstabBlock({ state, onRetry, shared }) {
   const crosstab   = state.status === 'ready' ? state.data?.crosstab : null;
@@ -1975,11 +1960,16 @@ function CrosstabBlock({ state, onRetry, shared }) {
             </span>
           )}
           {state.status === 'ready' && (polarTotal > 0
-            ? <window.UI.HeadStatus tone="warn">{formatIntO(polarTotal)} mismatches</window.UI.HeadStatus>
-            : <window.UI.AbsentValue kind="none"/>)}
+            ? <HeadStatus tone="warn">{formatIntO(polarTotal)} mismatches</HeadStatus>
+            : <AbsentValue kind="none"/>)}
         </span>
       )}
-      info={<p className="fs-body">Records whose writer reported high confidence while the record's own check failed. Empty rows are hidden.</p>}
+      info={(
+        <div className="flex flex-col gap-list fs-body">
+          <p>Records whose writer reported high confidence while the record's own check failed. Empty rows are hidden.</p>
+          <p>{POLAR_CELL_INFO_O}</p>
+        </div>
+      )}
       // the table's edge cells carry the card padding → the head takes the same inset; loading, error and empty keep none
       isFlush={hasTable}>
       <CrosstabBody state={state} onRetry={onRetry} shared={shared}/>
@@ -1988,9 +1978,9 @@ function CrosstabBlock({ state, onRetry, shared }) {
 }
 
 function CrosstabBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="cross table" minHeight={160}/>;
+    return <LoadingPlaceholder label="cross table" minHeight={160}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="cross table" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.crosstab}/>;
@@ -1998,12 +1988,12 @@ function CrosstabBody({ state, onRetry, shared }) {
 
   const crosstab = state.data?.crosstab;
   if (!crosstab || crosstab.total === 0) {
-    return <window.UI.EmptyState message="No confidence-vs-self-check records in this period."/>;
+    return <EmptyState message="No confidence-vs-self-check records"/>;
   }
 
   // the page's own-face table class: the .tbl cell geometry and the ledger's column-header face, no clickable-row hover (these rows open nothing)
   return (
-    <window.UI.Table caption="Records by writer confidence and self-check result" columns={CROSSTAB_COLUMNS_O}
+    <Table caption="Records by writer confidence and self-check result" columns={CROSSTAB_COLUMNS_O}
       className={OWN_FACE_TABLE_CLASS_O}
       bodies={[{ key: 'body', rows: (view) => getCrosstabVisibleRowsO(crosstab.byCell).map((rowKey) => (
         <CrosstabRow key={rowKey} view={view} rowKey={rowKey} byCell={crosstab.byCell}/>
@@ -2019,7 +2009,6 @@ const CROSSTAB_COLUMNS_O = [
 ];
 
 function CrosstabRow({ view, rowKey, byCell }) {
-  const { TableRow, TableCell } = window.UI;
   let rowTotal = 0;
   for (const col of CROSSTAB_METRIC_COLS) {
     rowTotal += (byCell[`${rowKey}|${col.key}`]?.count) || 0;
@@ -2037,18 +2026,18 @@ function CrosstabRow({ view, rowKey, byCell }) {
   );
 }
 
-// high confidence with a failed check, or low confidence with a passed one
+// high confidence with a failed check, or low confidence with a passed one · the cell's read-aloud name carries the note; what ⚠ means → the block head's ⓘ
 const POLAR_CELL_NOTE_O = 'confidence and check disagree';
+const POLAR_CELL_INFO_O = `⚠ marks a cell where ${POLAR_CELL_NOTE_O}: high confidence with a failed check, or low confidence with a passed one.`;
 
 function CrosstabCell({ view, cell, rowLabel, colLabel }) {
-  const { TableCell } = window.UI;
   const count = cell.count || 0;
 
   return (
     <TableCell
       view={view}
       isNumeric
-      title={`${rowLabel} × ${colLabel}: ${formatIntO(count)}${cell.isPolar ? ` · ${POLAR_CELL_NOTE_O}` : ''}`}
+      title={`${rowLabel} × ${colLabel}: ${formatIntO(count)}`}
       aria-label={`confidence ${rowLabel} metric ${colLabel} ${count}${cell.isPolar ? `, ${POLAR_CELL_NOTE_O}` : ''}`}>
       <span className="inline-flex items-center gap-label-inline justify-end">
         {cell.isPolar && count > 0 && <span aria-hidden="true" style={{ color: 'rgb(var(--warn))' }}><GlyphO name="warn"/></span>}
@@ -2059,7 +2048,6 @@ function CrosstabCell({ view, cell, rowLabel, colLabel }) {
 }
 
 function CrosstabTotalRow({ view, byCell, total }) {
-  const { TableRow, TableCell } = window.UI;
   return (
     <TableRow view={view}>
       <TableCell view={view} kind="row-header" className="font-medium">Total</TableCell>
@@ -2105,9 +2093,9 @@ function LoopEventsRegion({ state, onRetry, shared }) {
 }
 
 function LoopEventsBody({ state, onRetry, shared }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="run events" minHeight={200}/>;
+    return <LoadingPlaceholder label="run events" minHeight={200}/>;
   }
   if (view === 'error') {
     return <RegionErrorO source="run events" state={state} onRetry={onRetry} shared={shared} focusTargetId={REGION_CARD_IDS.loopEvents} isInset/>;
@@ -2118,8 +2106,8 @@ function LoopEventsBody({ state, onRetry, shared }) {
   const dist     = Array.isArray(state.data?.result_distribution) ? state.data.result_distribution : [];
 
   if (total === 0 || events.length === 0) {
-    // 폴드 body 는 flush(테이블 가장자리 셀이 inset 소유) → empty 줄만 card-pad 를 직접 받음
-    return <div className="p-card-pad"><window.UI.EmptyState message="No run events recorded yet."/></div>;
+    // The fold body is flush (the table's edge cells own the inset) → only the empty line takes card-pad directly
+    return <div className="p-card-pad"><EmptyState message="No run events recorded yet" hint="The first recorded run appears here."/></div>;
   }
 
   const distMap = {};
@@ -2134,7 +2122,6 @@ function LoopEventsBody({ state, onRetry, shared }) {
     ['info', 'info',  'All events',    total],
   ];
 
-  const { Stack, Cluster, Table } = window.UI;
   const getRows = (tableView) => events.map((event) => <LoopEventRowO key={event.id} event={event} view={tableView}/>);
   return (
     <Stack gap="block" className="pt-card-pad">
@@ -2167,15 +2154,14 @@ const LOOP_EVENT_COLUMNS_O = Object.freeze([
 const LOOP_EVENT_STACK_BELOW_PX = 480;
 
 function LoopEventRowO({ event, view }) {
-  const { TableRow, TableCell } = window.UI;
   const meta = loopResultMetaO(event.eval_result);
   return (
     <TableRow view={view}>
       <TableCell view={view} textRole="meta" label="Time" className="text-faint tabular-nums whitespace-nowrap">
-        {window.UI.formatKstDateTime(event.event_ts)}
+        {formatKstDateTime(event.event_ts)}
       </TableCell>
       <TableCell view={view} className="text-dim truncate" style={{ maxWidth: 160 }} title={event.agent || ''}>
-        <window.UI.AgentName name={event.agent}/>
+        <AgentName name={event.agent}/>
       </TableCell>
       <TableCell view={view} textRole="meta" label="Result" title={String(event.eval_result || '')}>
         <span className="inline-flex items-center gap-label-inline text-ink whitespace-nowrap">
@@ -2215,10 +2201,9 @@ function ResultFilterBarO({
   filter, sort, keywordInput, distinctAgents, includeAll,
   onPatchFilter, onKeywordChange, onToggleIncludeAll, onSortChange, onReset,
 }) {
-  const { FilterBar, BarSearch } = window.UI;
   return <FilterBar label="Result filters" isApplied={isFilterAppliedO(filter, includeAll)} onReset={onReset}>
     <BarSearch label="Keyword search" value={keywordInput} onChange={onKeywordChange}
-      placeholder="Search summary, lesson, concerns" />
+      placeholder="Search summary, lesson, concerns…" />
     <FilterAxisTriggerO axis="Agent" options={buildAgentOptionsO(distinctAgents, filter.agent)} value={filter.agent || ''}
       onPick={(agent) => onPatchFilter({ agent })} />
     {FILTER_AXES_O.map(({ axis, label, options }) => <FilterAxisTriggerO key={axis} axis={label} options={options}
@@ -2231,14 +2216,14 @@ function ResultFilterBarO({
 
 // One radio axis — '' (All) is a real option, so the trigger always names the value in force.
 function FilterAxisTriggerO({ axis, options, value, onPick }) {
-  return <window.UI.FilterTrigger axis={axis} value={getOptionLabelO(options, value)}
+  return <FilterTrigger axis={axis} value={getOptionLabelO(options, value)}
     options={options.map(({ value: key, label }) => ({ key, label }))} chosenKeys={[value]} onPick={onPick} />;
 }
 
 // distinct agent ids → the Agent axis options, All first, each under its display name
 // a chosen agent outside the facet set (a hash link) stays an option → its trigger and check still name it
 function buildAgentOptionsO(agents, chosen) {
-  const getName = window.UI.getAgentDisplayName;
+  const getName = getAgentDisplayName;
   const ids = chosen && !agents.includes(chosen) ? [chosen, ...agents] : agents;
   return [{ value: '', label: 'All' }, ...ids.map((agent) => ({ value: agent, label: getName(agent) }))];
 }
@@ -2250,7 +2235,6 @@ function ResultTableCard({
   onPageChange, onSortChange, onResetFilter, onRowClick, onRetry, shared, closure, needsYou, needsYouCap, onToggleNeedsYou,
   filterControls = {},
 }) {
-  const { Card, Pagination } = window.UI;
   const { keywordInput = '', distinctAgents = [], includeAll = false, ...barHandlers } = filterControls;
 
   return (
@@ -2260,6 +2244,7 @@ function ResultTableCard({
         className="[&>.card-body]:max-h-none [&>.card-body]:overflow-y-visible"
         isFlush
         title="Results"
+        info={<StatNotes stats={WHY_TERMS_O}/>}
         sub={state.status === 'ready'
           ? `${formatIntO(totalMatched)} matched`
           : state.status === 'loading' ? 'Loading…' : 'Records unavailable'}
@@ -2300,11 +2285,11 @@ function getDetailValueLabelO(axis, value) {
 function ResultTableBody({
   state, rows, filter, isFilterApplied, sort, onSortChange, onRowClick, onRetry, shared, closure, needsYou, needsYouCap, onToggleNeedsYou,
 }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
     const columns = getLedgerColumnsO(sort, onSortChange);
-    return <window.UI.Table caption="Loading outcome records" columns={columns} widths={LEDGER_WIDTHS_O} isHeadSticky className={OWN_FACE_TABLE_CLASS_O}
-      bodies={[{ key: 'skeleton', rows: <window.UI.SkeletonRows rows={NEEDS_YOU_PAGE_CAP} columns={columns.length}/>, isBusy: true }]}/>;
+    return <Table caption="Loading outcome records" columns={columns} widths={LEDGER_WIDTHS_O} isHeadSticky className={OWN_FACE_TABLE_CLASS_O}
+      bodies={[{ key: 'skeleton', rows: <SkeletonRows rows={NEEDS_YOU_PAGE_CAP} columns={columns.length}/>, isBusy: true }]}/>;
   }
   if (state.status === 'blocked') {
     return <PayloadUnavailableO label="Records" isInset/>;
@@ -2314,8 +2299,8 @@ function ResultTableBody({
   }
   if (rows.length === 0) {
     return isFilterApplied
-      ? <window.UI.EmptyState kind="no-results"/>
-      : <window.UI.EmptyState message={`No task results in the last ${filter.days} days.`}/>;
+      ? <EmptyState kind="no-results"/>
+      : <EmptyState message="No task results" hint={`None were recorded in the last ${filter.days} days.`}/>;
   }
 
   return (
@@ -2325,15 +2310,15 @@ function ResultTableBody({
   );
 }
 
-// 서버 attention 술어의 클라이언트 미러 — 한 곳에서만 판정해 같은 행이 두 섹션에 겹치지 않게 한다.
+// Client mirror of the server attention predicate — judged in one place only so the same row never overlaps two sections.
 function isNeedsYouRowO(row, closedAt) {
   if (row.review_flag === true) return true;
   if (row.result === 'fail' || row.result === 'blocked') return true;
   return row.result === 'done_with_concerns' && !closedAt;
 }
 
-// [Needs you, Routine] 섹션. 빈 섹션은 헤딩째 렌더하지 않는다(빈 자리가 0 으로 읽히지 않게).
-// windowNeedsYou 가 있으면 Needs-you 는 창 전체 질의 결과, 없으면 이 페이지 분할로 되돌아간다.
+// [Needs you, Routine] sections. An empty section is not rendered, heading included (so an empty spot does not read as 0).
+// With windowNeedsYou, Needs-you is the whole-window query result; without it, it falls back to splitting this page.
 // needsYouCap → Needs-you shows its first N rows and counts the rest in hiddenCount; null shows all.
 function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null) {
   const pageNeedsYou = [];
@@ -2386,7 +2371,7 @@ function ResultTable({ rows, sort, onSortChange, onRowClick, closure, needsYou, 
   const [activeRow, setActiveRow] = useStateO(0);
   const rowStarts = getLedgerRowStartsO(sections);
   const rowCount = getLedgerDisplayRowsO(sections).length;
-  const getFocusProps = (row, index) => window.UI.getRowFocusProps({
+  const getFocusProps = (row, index) => getRowFocusProps({
     index, activeIndex: activeRow, count: rowCount, onActivate: () => onRowClick(row), onActiveChange: setActiveRow,
   });
   const getRows = (view) => sections.flatMap((section, sectionIndex) => (section.rows.length === 0 ? [] : [
@@ -2398,7 +2383,7 @@ function ResultTable({ rows, sort, onSortChange, onRowClick, closure, needsYou, 
   ]));
 
   // the table's .tbl-wrap is positioned → AgentName's sr-only spans resolve inside it; clipped, never a scroller → the sticky head reaches the page
-  return <window.UI.Table caption="Outcome records" columns={getLedgerColumnsO(sort, onSortChange)} widths={LEDGER_WIDTHS_O}
+  return <Table caption="Outcome records" columns={getLedgerColumnsO(sort, onSortChange)} widths={LEDGER_WIDTHS_O}
     isHeadSticky stackBelowPx={LEDGER_STACK_BELOW_PX} className={OWN_FACE_TABLE_CLASS_O} bodies={[{ key: 'ledger', rows: getRows }]}/>;
 }
 
@@ -2426,7 +2411,6 @@ function getLedgerColumnsO(sort, onSortChange) {
 }
 
 function LedgerGroupRowO({ section, view }) {
-  const { TableRow, TableCell } = window.UI;
   return <TableRow view={view}><TableCell view={view} kind="group-header" id={section.anchorId}>{section.heading}</TableCell></TableRow>;
 }
 
@@ -2436,7 +2420,6 @@ function NeedsYouToggleRowO({ section, isCapped, onToggle, view }) {
   const hasToggle = typeof onToggle === 'function'
     && (isCapped ? section.hiddenCount > 0 : needsYouTotal > NEEDS_YOU_PAGE_CAP);
   if (!hasToggle) return null;
-  const { TableRow, TableCell } = window.UI;
   return (
     <TableRow view={view}>
       <TableCell view={view} kind="span">
@@ -2474,7 +2457,7 @@ function SortButtonO({ label, sortKey, currentSort, onSortChange, descOnly }) {
   const isActive = field === sortKey;
   const arrowIcon = getSortArrowIcon(isActive, dir);
 
-  // descOnly (e.g. revision_count) → backend allowlist 가 desc 만 허용. 활성 상태에서 클릭하면 방향 토글.
+  // descOnly (e.g. revision_count) → the backend allowlist allows desc only. Clicking while active toggles the direction.
   const handleClick = () => {
     if (descOnly) {
       onSortChange(`${sortKey}:desc`);
@@ -2504,8 +2487,8 @@ function parseQaScoreO(qaScore) {
   return { sum, avg: sum / nums.length };
 }
 
-// 테이블 metric 컬럼의 점수 슬롯 — 합계를 숫자로 노출 (dot 은 4개 항목 분해를 못 실어 detail 패널에만 남긴다).
-//   미보고 행도 '—' 로 같은 폭을 차지해야 열이 세로로 정렬된다.
+// Score slot of the table's metric column — shows the sum as a number (a dot cannot carry the 4-item breakdown, so that stays in the detail panel).
+//   Unreported rows also take the same width with '—' so the column stays vertically aligned.
 function QaScoreDotsO({ qaScore }) {
   const score = parseQaScoreO(qaScore);
   if (score == null) return null;
@@ -2528,17 +2511,16 @@ function QaScoreDotsO({ qaScore }) {
   );
 }
 
-// revision_count 미니 flag — ≥2 (process improvement 대상, core-learning-log.md) 일 때 UI.Bar 막대 표식.
-//   숫자 + warn-tone Bar (max 5 정규화) dual-encode. <2 = 숫자만 (또는 0=dash).
+// revision_count mini flag — a UI.Bar marker when ≥2 (process improvement target, core-learning-log.md).
+//   number + warn-tone Bar (normalised to max 5) dual-encoded. <2 = number only (or 0 = dash).
 function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, focusProps }) {
-  const { TableRow, TableCell } = window.UI;
   const ts      = formatTimestampO(row.record_ts);
   const summary  = row.summary || '';
-  // result tone/icon/label = RESULT_META SoT (T-OUT-1 — 로컬 result→color map 제거, 색맹 안전 듀얼인코딩).
-  // closedAt = optimistic override 우선 → 서버 응답 도착 전에도 즉시 종결 표시.
+  // result tone/icon/label = RESULT_META SoT (colour-blind-safe dual encoding).
+  // closedAt = optimistic override first → shows closed immediately even before the server response arrives.
   const closedAt    = closure?.closedOverrides.get(row.id) ?? row.closed_at ?? null;
-  const resultMeta  = window.UI.resolveResultMeta(row.result, closedAt);
-  const resultLabel = window.UI.resolveResultMeta(row.result, null).label;
+  const resultMeta  = resolveResultMeta(row.result, closedAt);
+  const resultLabel = resolveResultMeta(row.result, null).label;
   const resultColor = `rgb(var(${resultColorVarO(row.result, closedAt)}))`;
   const isClosing   = closure?.pendingIds.has(row.id) === true;
   const canClose    = row.result === 'done_with_concerns' && !closedAt && typeof closure?.onMarkClosed === 'function';
@@ -2554,10 +2536,10 @@ function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, foc
       {...focusProps}
       aria-label={[row.agent, row.task_type, resultMeta.label, why?.label, row.summary].filter(Boolean).join(' ')}>
       <TableCell view={view} textRole="meta" label="Time" className="text-ink tabular-nums whitespace-nowrap">
-        {ts ?? <window.UI.AbsentValue kind="none" title="No record time"/>}
+        {ts ?? <AbsentValue kind="none" title="No record time"/>}
       </TableCell>
       <TableCell view={view} textRole="meta" label="Agent" className="text-ink truncate" style={{ maxWidth: 140 }} title={row.agent}>
-        <window.UI.AgentName name={row.agent}/>
+        <AgentName name={row.agent}/>
       </TableCell>
       <TableCell view={view} textRole="meta" label="Task type" className="text-dim whitespace-nowrap">{row.task_type}</TableCell>
       <TableCell view={view} textRole="meta" label="Result" title={resultMeta.label}>
@@ -2576,8 +2558,8 @@ function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, foc
           )}
         </span>
       </TableCell>
-      <TableCell view={view} textRole="meta" label={isWhyBlank ? undefined : 'Why'} className="text-ink whitespace-nowrap" title={why?.note}>
-        {isWhyBlank ? <span className="sr-only">{window.UI.EMPTY_VALUE_TEXT}</span> : (why?.label ?? <window.UI.AbsentValue kind="none"/>)}
+      <TableCell view={view} textRole="meta" label={isWhyBlank ? undefined : 'Why'} className="text-ink whitespace-nowrap" title={getWhyTitleO(why)}>
+        {isWhyBlank ? <span className="sr-only">{EMPTY_VALUE_TEXT}</span> : (why?.label ?? <AbsentValue kind="none"/>)}
       </TableCell>
       {/* width 100% + max-width 0 → the column takes only the width left in the scroller, so the ellipsis stays inside the card */}
       {/* stacked → the summary leads its two-line item at full width, so the wide-mode squeeze drops */}
@@ -2593,7 +2575,6 @@ function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, foc
 
 // row onClick opens the drawer → the press stops here; pending dims only, no colour turn (a new meaning would read in)
 function CloseCaveatActionO({ rowId, isClosing, onClose }) {
-  const { RowActions, QuietButton, ROW_CONTROL_PROPS } = window.UI;
   return <RowActions label={`Actions for record ${rowId}`} action={
     <QuietButton {...ROW_CONTROL_PROPS} className="sm" aria-busy={isClosing} style={isClosing ? { opacity: 0.65 } : undefined}
       onClick={(e) => {
@@ -2607,13 +2588,21 @@ function CloseCaveatActionO({ rowId, isClosing, onClose }) {
 
 const SUMMARY_WIDE_STYLE_O = Object.freeze({ width: '100%', maxWidth: 0 });
 
-const WHY_CAVEAT_OPEN_O = Object.freeze({ label: 'Caveat open', note: 'Caveat open: done, with a caveat not yet closed' });
-const WHY_QUARANTINED_O = Object.freeze({ label: 'Quarantined', note: 'Quarantined: left out of analysis stats' });
-const WHY_BUDGET_KILLED_O = Object.freeze({ label: 'Budget-killed', note: 'Budget-killed: hit its budget before reporting' });
+// The Why column's own words: each definition opens from the Results head's ⓘ, never a hover-only title (design.md §5.3 · §12.8).
+const WHY_CAVEAT_OPEN_O = Object.freeze({ label: 'Caveat open', info: 'done, with a caveat not yet closed' });
+const WHY_QUARANTINED_O = Object.freeze({ label: 'Quarantined', info: 'left out of analysis stats' });
+const WHY_BUDGET_KILLED_O = Object.freeze({ label: 'Budget-killed', info: 'hit its budget before reporting' });
+const WHY_TERMS_O = Object.freeze([WHY_CAVEAT_OPEN_O, WHY_QUARANTINED_O, WHY_BUDGET_KILLED_O]);
 
-// Why a row needs a look → the first reason that applies + every reason's note; null when none applies (a broken row's Result cell says it)
+// the hover lists every reason that applies; a cell that already reads the whole note takes none
+function getWhyTitleO(why) {
+  return why && why.note !== why.label ? why.note : undefined;
+}
+
+// Why a row needs a look → the first reason that applies + every reason behind it (a flag with its recorder note, a Why word by name);
+// null when none applies (a broken row's Result cell says it)
 function getNeedsYouReasonO(row, closedAt) {
-  const flags = window.UI.reviewFlagReasons(row);
+  const flags = reviewFlagReasons(row);
   const whys = [
     flags.length > 0 && {
       label: `${flags[0].label}${flags.length > 1 ? ` +${flags.length - 1}` : ''}`,
@@ -2624,14 +2613,20 @@ function getNeedsYouReasonO(row, closedAt) {
     row.attribution_source === ATTRIBUTION_SOURCE_BUDGET_TRUNCATION && WHY_BUDGET_KILLED_O,
   ].filter(Boolean);
   if (whys.length === 0) return null;
-  return { label: whys[0].label, note: whys.map((why) => why.note).join(' · ') };
+  return { label: whys[0].label, note: whys.map((why) => why.note ?? why.label).join(' · ') };
+}
+
+// What each review flag on the row means → the ⓘ in the row drawer's head, one `label — sentence` paragraph per badge the row
+// shows, in badge order (design.md §5.3 · §7.8); the badge itself carries no hover-only title. An unflagged row shows no
+// badge → no terms. Unknown reasons share one label → the index keeps their keys apart.
+function getReviewFlagTermsO(row) {
+  return reviewFlagReasons(row).map((reason, i) => ({ key: `${reason.key}#${i}`, label: reason.label, info: reason.title }));
 }
 
 // ----- Detail Modal (body_md preview + nav) ----------------------------------
 
 function DetailModal({ detailRow, detailState, rows, onClose, onNav }) {
-  // 오버레이/계약(focus-trap · scroll-lock · Esc/X/backdrop · nav Arrow 바인딩)은 DetailSurface 위임.
-  const { DetailSurface } = window.UI;
+  // Overlay/contract (focus-trap · scroll-lock · Esc/X/backdrop · nav Arrow bindings) delegated to DetailSurface.
 
   if (!detailRow) return null;
 
@@ -2643,8 +2638,9 @@ function DetailModal({ detailRow, detailState, rows, onClose, onNav }) {
 
   // identity only — result and time are facts in the body, so the title never restates the ledger row
   const titleParts = [detailRow?.agent, detailRow?.task_type].filter(Boolean);
+  const flagTerms = getReviewFlagTermsO(detailRow);
 
-  // nav footer 와 병존하는 추가 footer — 페이지 내 위치 인디케이터 + 1차 Close 버튼.
+  // An extra footer coexisting with the nav footer — in-page position indicator + primary Close button.
   const extraFoot = (
     <>
       <div className="fs-meta text-dim tabular-nums mr-auto">
@@ -2663,13 +2659,14 @@ function DetailModal({ detailRow, detailState, rows, onClose, onNav }) {
       variant="drawer"
       title={titleParts.join(' · ')}
       nav={{ onPrev: () => onNav('prev'), onNext: () => onNav('next'), hasPrev, hasNext }}
+      info={flagTerms.length > 0 ? <StatNotes stats={flagTerms}/> : undefined}
       footer={extraFoot}>
       {/* body order: identity (title) → facts → narrative → references */}
-      <window.UI.Stack gap="block">
+      <Stack gap="block">
         <DetailMetadata row={detailRow} detail={detailState?.status === 'ready' ? detailState.data : null} recordFields={fields}/>
         <DetailNarrative row={detailRow} detailState={detailState} markdown={body}/>
         <DetailReferences row={detailRow}/>
-      </window.UI.Stack>
+      </Stack>
     </DetailSurface>
   );
 }
@@ -2683,7 +2680,6 @@ function getGraderNoteO(verdict) {
 function DetailMetadata({ row, detail, recordFields = [] }) {
   // defensive guard — undefined row from a React batching edge case
   if (!row) return null;
-  const { Stack, DetailField } = window.UI;
   return (
     <Stack gap="list">
       {getDetailFactsO(row, detail, recordFields).map((fact) => (
@@ -2694,7 +2690,7 @@ function DetailMetadata({ row, detail, recordFields = [] }) {
 }
 
 /**
- * Drawer facts in reading order, an absent fact left out (spec §6: a detail list, not a table cell).
+ * Drawer facts in reading order, an absent fact left out (a detail list, not a table cell).
  * evaluative_signal / metric_type exist only on the /api/outcomes/:id detail response → absent until it loads.
  */
 function getDetailFactsO(row, detail, recordFields) {
@@ -2716,7 +2712,7 @@ function getDetailFactsO(row, detail, recordFields) {
 }
 
 function ResultFactO({ result }) {
-  const meta = window.UI.resolveResultMeta(result, null);
+  const meta = resolveResultMeta(result, null);
   return (
     <span className="inline-flex items-center gap-label-inline">
       <span style={{ color: `rgb(var(${resultColorVarO(result, null)}))` }} aria-hidden="true"><GlyphO name={meta.icon}/></span>
@@ -2740,13 +2736,12 @@ function GraderFactO({ verdict }) {
 }
 
 function ReviewFlagFactO({ row }) {
-  const { Badge, reviewFlagReasons } = window.UI;
   return (
     <span className="inline-flex items-center justify-end gap-label-inline flex-wrap">
       {row.review_flag ? 'Yes' : 'No'}
       {/* unknown reasons fold several tokens into one bucket key → index mixed into the React key to avoid collisions */}
       {row.review_flag === true && reviewFlagReasons(row).map((r, i) => (
-        <Badge key={`${r.key}#${i}`} role="status" tone="warn" icon title={r.title}>{r.label}</Badge>
+        <Badge key={`${r.key}#${i}`} role="status" tone="warn" icon>{r.label}</Badge>
       ))}
     </span>
   );
@@ -2756,26 +2751,26 @@ function QaScoreFactO({ qaScore }) {
   return (
     <span className="inline-flex items-center gap-label-inline">
       <QaScoreDotsO qaScore={qaScore}/>
-      <window.UI.MachineString className="text-dim">{qaScore}</window.UI.MachineString>
+      <MachineString className="text-dim">{qaScore}</MachineString>
     </span>
   );
 }
 
-// 서사 영역 (S2 narrative) — lesson(작성자 distilled 패턴) + body_md(전문). 식별/수치 다음, references 앞.
+// Narrative area — lesson (the author's distilled pattern) + body_md (full text). After identity/figures, before references.
 function DetailNarrative({ row, detailState, markdown }) {
   const { lesson, body } = splitLessonO(dropAbsentSectionsO(markdown));
   const lessonText = lesson || row?.lesson;
 
   return (
-    <window.UI.Stack gap="block">
+    <Stack gap="block">
       {lessonText && (
-        <window.UI.Stack gap="label">
+        <Stack gap="label">
           <h3 className="fs-title font-semibold">Lesson</h3>
           <p className="fs-body text-ink">{lessonText}</p>
-        </window.UI.Stack>
+        </Stack>
       )}
       <DetailBody detailState={detailState} markdown={body}/>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -2789,7 +2784,7 @@ function splitLessonO(markdown) {
 // Fields the drawer already shows — title (agent/type/result) and references (cid).
 const RECORD_FIELDS_SHOWN_ELSEWHERE = new Set(['Agent', 'Task type', 'Result', 'Correlation ID']);
 
-// body_md '## Heading' section holding only a recorder placeholder → left out (spec §6: an absent fact is omitted)
+// body_md '## Heading' section holding only a recorder placeholder → left out
 function dropAbsentSectionsO(markdown) {
   return markdown.replace(/^##[ \t]+[^\n]*\n([\s\S]*?)(?=^#{1,2}\s|(?![\s\S]))/gm, (section, body) => (isAbsentRecordValueO(body) ? '' : section)).trim();
 }
@@ -2809,10 +2804,10 @@ function splitRecordFieldsO(markdown) {
 const RECORDER_PLACEHOLDERS_O = new Set(['(none)', '(not recorded)']);
 
 function isAbsentRecordValueO(value) {
-  return RECORDER_PLACEHOLDERS_O.has(value.trim().toLowerCase()) || !window.UI.hasFieldValue(value);
+  return RECORDER_PLACEHOLDERS_O.has(value.trim().toLowerCase()) || !hasFieldValue(value);
 }
 
-// path-valued record fields → machine strings (spec §2 family rule); Files one path per line (spec §6)
+// path-valued record fields → machine strings; Files one path per line
 function getRecordFactO(label, value) {
   if (label === 'Tool use') return { label, value: formatToolUseO(value) };
   if (label === 'Style Ref') return { label, value, isMachine: true };
@@ -2825,7 +2820,7 @@ function FileListO({ files }) {
   const paths = files.split(',').map((path) => path.trim()).filter(Boolean);
   return (
     <ul>
-      {paths.map((path, i) => <li key={`${path}#${i}`}><window.UI.MachineString>{path}</window.UI.MachineString></li>)}
+      {paths.map((path, i) => <li key={`${path}#${i}`}><MachineString>{path}</MachineString></li>)}
     </ul>
   );
 }
@@ -2841,10 +2836,10 @@ function formatToolUseO(value) {
 // references block — the delegation's correlation id, last in the drawer
 function DetailReferences({ row }) {
   if (!row?.cid) return null;
-  return <window.UI.DetailField label="Correlation ID" value={row.cid} mono/>;
+  return <DetailField label="Correlation ID" value={row.cid} mono/>;
 }
 
-// evaluative_signal (-1/0/+1 ternary) → 부호 + 의미 라벨. 숫자 단독 대신 의미 부여 (dual-encoding).
+// evaluative_signal (-1/0/+1 ternary) → sign + meaning label. Gives meaning instead of a bare number (dual encoding).
 function formatEvaluativeSignalO(signal) {
   const n = Number(signal);
   if (n > 0)  return '+1 (praised)';
@@ -2853,14 +2848,13 @@ function formatEvaluativeSignalO(signal) {
 }
 
 function DetailBody({ detailState, markdown }) {
-  // defensive guard + optional chaining 보존.
-  if (!detailState) return <window.UI.LoadingPlaceholder label="body" minHeight={200}/>;
+  // keeps the defensive guard + optional chaining.
+  if (!detailState) return <LoadingPlaceholder label="body" minHeight={200}/>;
 
   if (detailState?.status === 'idle' || detailState?.status === 'loading') {
-    return <window.UI.LoadingPlaceholder label="body" minHeight={200}/>;
+    return <LoadingPlaceholder label="body" minHeight={200}/>;
   }
   if (detailState?.status === 'error') {
-    const { RegionUnavailable } = window.UI;
     return <RegionUnavailable source="the record body" error={detailState.error}/>;
   }
 
@@ -2873,8 +2867,8 @@ function DetailBody({ detailState, markdown }) {
   return <MarkdownView markdown={markdown}/>;
 }
 
-// SECURITY: marked.parse → DOMPurify.sanitize → HTML. DOMPurify 부재 / parse 실패 시 null 반환 →
-// 호출처가 plain <pre> fallback (unsanitized HTML 주입 방지 — core-security.md / OWASP A03).
+// SECURITY: marked.parse → DOMPurify.sanitize → HTML. Returns null when DOMPurify is absent / parse fails →
+// the caller falls back to a plain <pre> (prevents injecting unsanitized HTML — core-security.md / OWASP A03).
 function sanitizeMarkdownToHtmlO(markdown) {
   const marked   = window.marked;
   const purifier = window.DOMPurify;
@@ -2890,13 +2884,15 @@ function sanitizeMarkdownToHtmlO(markdown) {
   return purifier.sanitize(raw, getBodySanitizeConfigO());
 }
 
-// the shared viewer config + no style tag or attribute → nothing paints outside the drawer, which has no style containment
+// the shared viewer config + no style tag or attribute → nothing paints outside the drawer, which has no style containment;
+// no class or id either: the page's own utility classes (fixed, inset-0, z-50, …) would let a record body lay an overlay over
+// the whole screen, and an id would clobber a page global or retarget an in-page anchor. The drawer's .outcome-md rules style
+// bare elements only, so markdown loses nothing.
 function getBodySanitizeConfigO() {
-  const { SANITIZE_CONFIG } = window.UI;
   return {
     ...SANITIZE_CONFIG,
     FORBID_TAGS: [...SANITIZE_CONFIG.FORBID_TAGS, 'style'],
-    FORBID_ATTR: [...SANITIZE_CONFIG.FORBID_ATTR, 'style'],
+    FORBID_ATTR: [...SANITIZE_CONFIG.FORBID_ATTR, 'style', 'class', 'id'],
     WHOLE_DOCUMENT: false,
   };
 }
@@ -2905,7 +2901,7 @@ function MarkdownView({ markdown }) {
   const html = useMemoO(() => sanitizeMarkdownToHtmlO(markdown), [markdown]);
 
   if (html === null) {
-    // Fallback — raw text as <pre>, HTML interpretation 없음.
+    // Fallback — raw text as <pre>, no HTML interpretation.
     return (
       <pre className="code-block" style={{ maxHeight: '60vh', overflowY: 'auto' }}>
         {String(markdown || '')}
@@ -2913,7 +2909,7 @@ function MarkdownView({ markdown }) {
     );
   }
 
-  // SECURITY: html 은 sanitizeMarkdownToHtmlO 의 DOMPurify 통과 결과.
+  // SECURITY: html is the DOMPurify-passed result of sanitizeMarkdownToHtmlO.
   return (
     <div
       className="outcome-md"
@@ -2932,7 +2928,6 @@ function MarkdownView({ markdown }) {
  * @param isInset - a flush card body → the failure takes the card padding as its own inset
  */
 function RegionErrorO({ source, state, onRetry, shared, focusTargetId, isInset = false }) {
-  const { RegionFailure } = window.UI;
   return <RegionFailure source={source} error={state.error} shared={shared} onRetry={onRetry} isBusy={state.busy} focusTargetId={focusTargetId} className={isInset ? 'p-card-pad' : ''}/>;
 }
 
@@ -2948,7 +2943,6 @@ function PayloadUnavailableO({ label, isInset = false }) {
 // blocked banner — shown when 30s+ of repeated backend failures suggest an outage rather than a
 // transient network blip. User can still trigger refresh manually via the page header.
 function BlockedBannerO({ detail }) {
-  const { AlertCard } = window.UI;
   return (
     <AlertCard
       tone="warn"
@@ -2959,12 +2953,6 @@ function BlockedBannerO({ detail }) {
 }
 
 // ----- Pure helpers ---------------------------------------------------------
-
-// URL hash days 복원 — 'all' 문자열 보존 (북마크/새로고침 시 전체 기간 뷰 유지).
-function normalizeDaysFromHashO(raw, fallback) {
-  if (raw === OUTCOME_ALL_PERIOD) return OUTCOME_ALL_PERIOD;
-  return Number(raw) || fallback;
-}
 
 function defaultFilterO() {
   return {
@@ -2985,44 +2973,44 @@ function isFilterAppliedO(filter, includeAll) {
   return includeAll || Boolean(filter.agent || filter.q) || FILTER_AXES_O.some(({ axis }) => filter[axis]);
 }
 
-// URL hash format: #outcomes?days=30&agent=glass-atrium-dev-react&q=phase&sort=record_ts:desc
-// 'outcomes' prefix 는 app.jsx 라우팅 소유, '?' 이후만 파싱. RFC 3986 fragment 내 ':' 안전.
-function getHashSearchParams() {
-  try {
-    const hash = window.location.hash.slice(1);
-    const qIdx = hash.indexOf('?');
-    return qIdx < 0 ? null : new URLSearchParams(hash.slice(qIdx + 1));
-  } catch (_e) {
-    return null;
-  }
+// URL hash format: #outcomes?days=7&agent=glass-atrium-dev-react&q=phase&sort=record_ts%3Aasc&page=3
+// The 'outcomes' prefix is owned by app.jsx routing; the query is read and written through ui.jsx's view-state helper (design.md §12.13).
+// days keeps 'all' (the full-period view survives bookmarks/refresh); agent and attribution_source are open sets → free text.
+const getAxisValuesO = (options) => options.map((option) => option.value);
+const VIEW_PAGE_MAX_O = 100000;
+const VIEW_STATE_O = {
+  screen: 'outcomes',
+  keys: {
+    days:        { kind: 'choice', values: [...getAxisValuesO(ANALYTICS_PERIOD_OPTIONS), OUTCOME_ALL_PERIOD], fallback: 30 },
+    agent:       { kind: 'text', fallback: '' },
+    task_type:   { kind: 'choice', values: getAxisValuesO(TASK_TYPE_OPTIONS), fallback: '' },
+    result:      { kind: 'choice', values: getAxisValuesO(RESULT_OPTIONS), fallback: '' },
+    confidence:  { kind: 'choice', values: getAxisValuesO(CONFIDENCE_OPTIONS), fallback: '' },
+    metric_pass: { kind: 'choice', values: getAxisValuesO(METRIC_PASS_OPTIONS), fallback: '' },
+    review_flag: { kind: 'choice', values: getAxisValuesO(REVIEW_FLAG_OPTIONS), fallback: '' },
+    attribution_source: { kind: 'text', fallback: '' },
+    q:           { kind: 'text', fallback: '' },
+    scope:       { kind: 'choice', values: getAxisValuesO(SCOPE_OPTIONS_O), fallback: 'registry' },
+    sort:        { kind: 'choice', values: getAxisValuesO(SORT_OPTIONS), fallback: 'record_ts:desc' },
+    page:        { kind: 'int', min: 1, max: VIEW_PAGE_MAX_O, fallback: 1 },
+  },
+};
+
+// address view state → the screen's four pieces of state; the address counts pages from 1, the screen from 0
+function getViewPartsO(view) {
+  const { scope, sort, page, ...filter } = view;
+  return { filter, sort, page: page - 1, includeAll: scope === 'all' };
 }
 
-function readFilterFromHashO() {
-  const def = defaultFilterO();
-  const params = getHashSearchParams();
-  if (!params) return def;
-  return {
-    days:        normalizeDaysFromHashO(params.get('days'), def.days),
-    agent:       params.get('agent')       || '',
-    task_type:   params.get('task_type')   || '',
-    result:      params.get('result')      || '',
-    confidence:  params.get('confidence')  || '',
-    metric_pass: params.get('metric_pass') || '',
-    review_flag: params.get('review_flag') || '',
-    attribution_source: params.get('attribution_source') || '',
-    q:           params.get('q')           || '',
-  };
+function readViewFromHashO() {
+  return getViewPartsO(getViewState(VIEW_STATE_O));
 }
 
-function readSortFromHashO() {
-  const fallback = 'record_ts:desc';
-  const params = getHashSearchParams();
-  if (!params) return fallback;
-  const sort = params.get('sort');
-  return SORT_OPTIONS.some((o) => o.value === sort) ? sort : fallback;
+function writeViewToHashO({ filter, sort, page, includeAll }) {
+  setViewState(VIEW_STATE_O, { ...filter, sort, page: page + 1, scope: includeAll ? 'all' : 'registry' });
 }
 
-// filter 객체에서 빈 값을 제외하고 URLSearchParams 에 set 하는 공통 옵셔널 축 목록.
+// List of shared optional axes set on URLSearchParams after dropping empty values from the filter object.
 const OPTIONAL_FILTER_AXES = ['agent', 'task_type', 'result', 'confidence', 'metric_pass', 'review_flag', 'attribution_source', 'q'];
 
 function setOptionalAxesO(params, filter) {
@@ -3031,30 +3019,10 @@ function setOptionalAxesO(params, filter) {
   }
 }
 
-function writeFilterToHashO(filter, sort) {
-  try {
-    const def = defaultFilterO();
-    const params = new URLSearchParams();
-    if (filter.days && filter.days !== def.days) params.set('days', String(filter.days));
-    setOptionalAxesO(params, filter);
-    if (sort && sort !== 'record_ts:desc') params.set('sort', sort);
-
-    const hash = window.location.hash.slice(1);
-    const qIdx = hash.indexOf('?');
-    const screenId = qIdx < 0 ? hash : hash.slice(0, qIdx);
-    const search = params.toString();
-    const newHash = search ? `${screenId}?${search}` : screenId;
-    if (window.location.hash.slice(1) !== newHash) {
-      // replaceState → 필터 조정마다 history entry 누적 방지.
-      window.history.replaceState(null, '', `#${newHash}`);
-    }
-  } catch (_e) { /* hash sync best-effort */ }
-}
-
-// T7 (O2) forensic 'show all' — include_all=1 은 서버 registry 게이트를 해제해 전체
-// all-records 뷰(de-registered / sentinel 포함)를 반환. Pure param setter
-// (setOptionalAxesO 미러): 토글 on 일 때만 set, idempotent, side-channel state 없음.
-// off → param 생략 → 서버가 기본 registry 게이트 적용.
+// Forensic 'show all' — include_all=1 lifts the server registry gate and returns the whole
+// all-records view (de-registered / sentinels included). Pure param setter
+// (mirrors setOptionalAxesO): set only when the toggle is on, idempotent, no side-channel state.
+// off → param omitted → the server applies the default registry gate.
 function setIncludeAllParamO(params, includeAll) {
   if (includeAll) params.set('include_all', '1');
   return params;
@@ -3071,15 +3039,14 @@ function buildSearchUrlO(filter, sort, page, limit, includeAll) {
   return `/api/outcomes/search?${params.toString()}`;
 }
 
-// Needs-you 창 전체 질의 — ledger 필터 그대로 + attention 술어, 항상 첫 행부터 (page 무관).
+// Needs-you whole-window query — the ledger filters as-is + the attention predicate, always from the first row (independent of page).
 function buildNeedsYouUrlO(filter, sort, limit, includeAll) {
   return `${buildSearchUrlO(filter, sort, 0, limit, includeAll)}&needs_attention=true`;
 }
 
-// T13 (O2) — agent facet 옵션을 canonical registry 집합에서 생성 (현재 페이지 rows
-// 파생 아님 · 구 collectDistinctAgentsO 는 페이지 스코프라 페이지네이션마다 드롭다운이
-// 흔들렸다). Pure: canonical keys in → 정렬·중복제거된 non-empty 옵션값 out.
-// 빈/부재 입력 → [] (facet 은 'All' 만 노출).
+// Builds agent facet options from the canonical registry set, not the current page rows, so the dropdown
+// holds still across pagination. Pure: canonical keys in → sorted, de-duplicated non-empty option values out.
+// Empty/absent input → [] (the facet shows only 'All').
 function buildAgentFacetOptionsO(canonicalKeys) {
   if (!Array.isArray(canonicalKeys)) return [];
   const set = new Set();
@@ -3089,8 +3056,8 @@ function buildAgentFacetOptionsO(canonicalKeys) {
   return Array.from(set).sort();
 }
 
-// /api/agents/summary 응답 → canonical agent-id 배열 (서버가 registry 게이트).
-// facet 소스가 페이지 rows 대신 registry 집합이 되도록 summary rows 의 agent_id 만 추출.
+// /api/agents/summary response → canonical agent-id array (registry-gated by the server).
+// Extracts only the agent_ids of the summary rows so the facet source is the registry set, not page rows.
 function extractCanonicalAgentIdsO(summaryData) {
   const agents = summaryData && Array.isArray(summaryData.agents) ? summaryData.agents : [];
   const out = [];
@@ -3102,7 +3069,7 @@ function extractCanonicalAgentIdsO(summaryData) {
 
 async function fetchJsonO(url, signal) {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) throw await window.UI.getFetchError(res);
+  if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
@@ -3114,7 +3081,6 @@ async function fetchJsonO(url, signal) {
  * @returns cleanup that aborts the wave; a superseded or aborted wave never lands
  */
 function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {}) {
-  const { putRegionRequest, putRegionData, putRegionFailure } = window.UI;
   const ctrl = new AbortController();
   setter((s) => putRegionRequest(s, url, ctrl));
 
@@ -3131,7 +3097,7 @@ function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {
 
 // no rows held + failing past the threshold → outage ('blocked'); held rows stay on screen instead
 function putSearchFailureO(state, request, err, elapsedMs) {
-  const next = window.UI.putRegionFailure(state, request, err);
+  const next = putRegionFailure(state, request, err);
   const isOutage = next !== state && next.status === 'error' && elapsedMs >= BACKEND_FAIL_THRESHOLD_MS;
   return isOutage ? { ...next, status: 'blocked' } : next;
 }
@@ -3141,23 +3107,22 @@ function errorMessage(err) {
 }
 
 function handleErrorO(err, setter) {
-  // AbortError = filter/navigation 전환 — user-visible failure 아님.
+  // AbortError = filter/navigation switch — not a user-visible failure.
   if (err && err.name === 'AbortError') return;
   setter({ status: 'error', data: null, error: errorMessage(err) });
 }
 
 
-// 공용 formatInt 위임 (ui.jsx SoT) — 로컬 재구현 폐기. 음수/NaN → '—' 가드 승격 상속.
-const formatIntO = window.UI.formatInt;
-const formatPctO = window.UI.formatPct;
-const formatDecimalO = window.UI.formatDecimal;
+const formatIntO = formatInt;
+const formatPctO = formatPct;
+const formatDecimalO = formatDecimal;
 
-// record_ts = real-UTC ISO (server .toISOString()) → 표시 tz 'MM-DD HH:mm' 표시 · 없음 → null (호출부가 None 표시).
-// 직접 getHours()/getMinutes() = 브라우저 로컬 tz → 사용자 지시 'tz 명시' 위반 →
-// window.UI.formatKstDateTime (Intl timeZone = config 시드 표시 tz, 로컬 tz 독립) 위임.
+// record_ts = real-UTC ISO (server .toISOString()) → shown as 'MM-DD HH:mm' in the display tz · absent → null (the caller shows None).
+// Calling getHours()/getMinutes() directly = the browser's local tz → violates the user's 'explicit tz' instruction →
+// delegates to ui.jsx's formatKstDateTime (Intl timeZone = config-seeded display tz, independent of the local tz).
 function formatTimestampO(iso) {
   if (!iso) return null;
-  return window.UI.formatKstDateTime(iso);
+  return formatKstDateTime(iso);
 }
 
 // held page → the last page that still has rows; an in-range page stays where it is
@@ -3168,7 +3133,7 @@ function getClampedPageO(page, total, pageSize) {
 
 // ----- Attribution Health helpers -------------------------------------------
 
-// 비율(0-1 fraction) → 백분율 문자열 · fixedDigits = 표 열 고정 소수. null/NaN (분모 0) → null → StatRow/호출부가 None 표시.
+// Ratio (0-1 fraction) → percentage string · fixedDigits = fixed decimals for a table column. null/NaN (denominator 0) → null → StatRow/caller shows None.
 function formatRateO(rate, fixedDigits) {
   if (rate === null || rate === undefined || Number.isNaN(Number(rate))) return null;
   return formatPctO(Number(rate) * 100, fixedDigits);
@@ -3178,7 +3143,7 @@ function formatRateO(rate, fixedDigits) {
 // no rate (no attributed run) → None with no tone, never a band
 function attributionOmissionBadgeO(rate) {
   const band = getAttributionOmissionBandO(rate);
-  return band ? { colorVar: band.colorVar, text: band.label } : { colorVar: null, text: <window.UI.AbsentValue kind="none"/> };
+  return band ? { colorVar: band.colorVar, text: band.label } : { colorVar: null, text: <AbsentValue kind="none"/> };
 }
 
 function getAttributionOmissionBandO(rate) {
@@ -3187,9 +3152,9 @@ function getAttributionOmissionBandO(rate) {
   return ATTRIBUTION_OMISSION_BANDS.find((b) => value < b.max) || ATTRIBUTION_OMISSION_BANDS[ATTRIBUTION_OMISSION_BANDS.length - 1];
 }
 
-// 활동일만 담긴 days_series ('YYYY-MM-DD' ASC) → 최근 N 일 0-fill 그리드.
-// backend 가 비활동일을 누락하므로 day → point map 으로 매핑, 없는 날짜는 0 막대.
-// 최초 활동일보다 이전 날짜는 out-of-range(데이터 창 미포함) → outOfRange 플래그로 진짜 0활동일과 구분.
+// days_series holding active days only ('YYYY-MM-DD' ASC) → a 0-filled grid of the last N days.
+// The backend omits inactive days, so map day → point; missing dates are 0 bars.
+// Dates before the first active day are out-of-range (not in the data window) → the outOfRange flag tells them apart from real zero-activity days.
 function buildAttributionGridO(series, barCount) {
   const byDay = new Map();
   let earliestKey = null;
@@ -3202,8 +3167,8 @@ function buildAttributionGridO(series, barCount) {
 
   const out = [];
   const cursor = new Date();
-  // 가장 최신 활동일 기준이 아닌 '오늘' 기준 N일 — series 마지막 날짜가 오늘이 아닐 수 있으나
-  // backend day 는 UTC date_trunc → ISO 'YYYY-MM-DD' 키 직접 비교로 정렬 일관 유지.
+  // N days back from 'today', not from the latest active day — the series' last date may not be today, but
+  // the backend day is a UTC date_trunc → comparing ISO 'YYYY-MM-DD' keys directly keeps the order consistent.
   for (let i = barCount - 1; i >= 0; i--) {
     const d = new Date(cursor);
     d.setUTCDate(d.getUTCDate() - i);
@@ -3213,14 +3178,14 @@ function buildAttributionGridO(series, barCount) {
       out.push({ ...hit, outOfRange: false });
       continue;
     }
-    // earliestKey 보다 이전 = 데이터 창 시작 전(out-of-range) · 그 이후 = 진짜 0활동일.
+    // Before earliestKey = before the data window starts (out-of-range) · after it = real zero-activity days.
     const outOfRange = earliestKey !== null && key < earliestKey;
     out.push({ day: key, healthy: 0, attribution_loss: 0, literal_omission: 0, synthesized: 0, total: 0, outOfRange });
   }
   return out;
 }
 
-// Date → 'YYYY-MM-DD' (UTC) — backend date_trunc('day', record_ts) 키와 정합.
+// Date → 'YYYY-MM-DD' (UTC) — matches the backend date_trunc('day', record_ts) key.
 function isoDayKeyO(date) {
   const yyyy = date.getUTCFullYear();
   const mm   = String(date.getUTCMonth() + 1).padStart(2, '0');
@@ -3228,20 +3193,20 @@ function isoDayKeyO(date) {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-// 'YYYY-MM-DD' → 'MM-DD' (축 라벨용)
-const attributionDayLabelO = window.UI.formatKstDay;
+// 'YYYY-MM-DD' → 'MM-DD' (for axis labels)
+const attributionDayLabelO = formatKstDay;
 
-// ----- 분석 섹션 helpers -----------------------------------------------------
+// ----- Analysis section helpers -----------------------------------------------------
 
-// cross-analysis by_result → { result: writer-emitted count } — 모집단 writerTotal 과 같은 사실 (getWriterCount SoT).
-// ANALYTICS_KPI_ORDER 4 키 기본값 0 보장.
+// cross-analysis by_result → { result: writer-emitted count } — the same fact as the writerTotal population (getWriterCount SoT).
+// Guarantees the 4 ANALYTICS_KPI_ORDER keys default to 0.
 function buildByResultCountMapO(byResult) {
   const out = {};
   for (const key of ANALYTICS_KPI_ORDER) out[key] = 0;
   if (!Array.isArray(byResult)) return out;
   for (const row of byResult) {
     if (row && typeof row.result === 'string') {
-      out[row.result] = window.UI.getWriterCount(row);
+      out[row.result] = getWriterCount(row);
     }
   }
   return out;
@@ -3257,12 +3222,11 @@ function buildAnalyticsDataO(overall) {
   };
 }
 
-// cross-analysis by_agent_result (단일 GROUP BY (agent, result)) → 에이전트별 스택 행.
-// 이전 per-result top-10 4-list stitch(는 #11↓ agent 를 소리없이 누락 = 근사치)를 대체 —
-// 서버가 canonical agent 전체의 모든 result 를 한 쿼리로 반환하므로 per-agent total 이 정확히 정합.
-// resultOrder(4-KPI) 밖 result(needs_context 등)는 스택 미표시 → total/byResult 에서 제외(막대 합 100%).
-// reconstructed = reconstructed_count 누적(합성 복구행) — headline 을 writer-emitted(total-reconstructed)로 분리.
-// 반환: total desc top-N (topN 생략 시 전체).
+// cross-analysis by_agent_result (a single GROUP BY (agent, result)) → stacked rows per agent.
+// The server returns every result for all canonical agents in one query, so per-agent totals match exactly.
+// Results outside resultOrder (4 KPIs), such as needs_context, are not stacked → excluded from total/byResult (bar sums to 100%).
+// reconstructed = accumulated reconstructed_count (synthetic recovery rows) — splits the headline to writer-emitted (total-reconstructed).
+// Returns: total desc top-N (all when topN is omitted).
 function buildAgentStackO(byAgentResult, resultOrder, topN) {
   const resultSet = new Set(resultOrder);
   const byAgent = new Map();
@@ -3282,8 +3246,8 @@ function buildAgentStackO(byAgentResult, resultOrder, topN) {
     .slice(0, topN);
 }
 
-// cross-analysis cells[] (12-cell) → confidence×metric_pass 조회 맵 + 합계 (P2 polar-mismatch cross-tab).
-// 반환: { byCell:{ 'high|true': {count,isPolar}, ... }, total, polarTotal } — null/누락 셀은 0 채움.
+// cross-analysis cells[] (12 cells) → confidence×metric_pass lookup map + totals (polar-mismatch cross-tab).
+// Returns: { byCell:{ 'high|true': {count,isPolar}, ... }, total, polarTotal } — null/missing cells are filled with 0.
 function buildCrosstabO(cells) {
   const byCell = {};
   let total = 0;
@@ -3303,4 +3267,4 @@ function buildCrosstabO(cells) {
   return { byCell, total, polarTotal };
 }
 
-window.ScreenOutcomes = ScreenOutcomes;
+export { ScreenOutcomes };

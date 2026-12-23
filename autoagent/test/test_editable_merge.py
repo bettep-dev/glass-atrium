@@ -133,6 +133,9 @@ def setUpModule() -> None:
         ("ATRIUM_UPDATE_STATE_DIR", str(state)),
         ("AUTOAGENT_CLAUDE_BIN", str(stub)),
         ("DAEMON_CONFIG", str(root / "daemon-config.json")),
+        # The daemon's `claude -p` child env is allowlisted
+        # (hooks/claude_call_sandbox.py); keep the CLI stub's control vars.
+        ("GA_CLAUDE_CALL_ENV_KEEP", "ARB_STUB_"),
     ):
         _SUITE_ENV_RESTORE[key] = os.environ.get(key)
         os.environ[key] = value
@@ -712,7 +715,7 @@ class MergeCandidateGateTest(unittest.TestCase):
                 self.assertEqual(cand.verify(str(p)), 0)
         self.assertNotIn("pre-verify REJECTED", captured.getvalue())
 
-    def _reject_line(self, stub: "_StubVerify") -> str:
+    def _reject_line(self, stub: _StubVerify) -> str:
         base = _doc(top="# A", region="b1\nb2", bottom="z")
         local = _doc(top="# A", region="LOCAL\nb1\nb2", bottom="z")
         release = _doc(top="# A", region="b1\nb2\nVENDOR", bottom="z")
@@ -803,8 +806,8 @@ class MergeCandidateGateTest(unittest.TestCase):
         self.assertIn("forged via status", line)
         self.assertIn("forged via axis key", line)
 
-    def test_flatten_log_field_covers_every_python_whitespace_terminator(self) -> None:
-        # Unit-level pin for the shared sanitizer. It is defined in daemon_cycle
+    def test_flatten_log_field_folds_every_line_terminator_and_control_character(self) -> None:
+        # Unit-level pin for the shared sanitizer. It is defined in daemon_cycle_parts
         # (beside redact_secrets, its peer boundary scrubber) and tested here,
         # beside the consumer whose forging window motivated it.
         flatten = em.dc.flatten_log_field
@@ -823,7 +826,11 @@ class MergeCandidateGateTest(unittest.TestCase):
         self.assertEqual(flatten(0), "0")
         self.assertEqual(flatten(False), "False")
         self.assertEqual(flatten(0, default="(none)"), "0")
-        # Non-whitespace content is never altered or truncated.
+        # Control characters outside the whitespace set (NUL, BEL, ESC, DEL, C1 CSI) fold too.
+        for control in ("\x00", "\x07", "\x1b", "\x7f", "\x9b"):
+            with self.subTest(control=repr(control)):
+                self.assertEqual(flatten(f"a{control}b"), "a b")
+        # Printable content is never altered or truncated.
         self.assertEqual(flatten("keeps — em dash, [brackets] and status=x"),
                          "keeps — em dash, [brackets] and status=x")
 
@@ -2054,7 +2061,7 @@ class ContestedRegionKeepsLivePinsTest(unittest.TestCase):
             verify_fn=stub,
         )
 
-        # Phase 1 half: the contested region emits no marker, so apply accepts it.
+        # First half: the contested region emits no marker, so apply accepts it.
         self.assertEqual(cand.resolution.verdict, em.MERGE_PENDING_ARBITRATION)
         self.assertFalse(cand.resolution.has_conflict)
         with tempfile.TemporaryDirectory() as d:
@@ -2063,7 +2070,7 @@ class ContestedRegionKeepsLivePinsTest(unittest.TestCase):
             self.assertEqual(cand.verify(str(path)), 0)
             landed = path.read_text(encoding="utf-8")
 
-        # Phase 0 half: read back from DISK, not from the in-memory candidate — the
+        # Second half: read back from DISK, not from the in-memory candidate — the
         # carry is only proven once it survives the write.
         self.assertIn("model: claude-opus-5\n", landed)  # live-only, live-wins
         self.assertIn("effort: xhigh\n", landed)  # base-aware pin, differs from base
@@ -2175,7 +2182,7 @@ class ArbiterRecordReplayTest(unittest.TestCase):
 
     # -- helpers -------------------------------------------------------------
 
-    def _plan(self, answer: str = None) -> em.MergeCandidate:
+    def _plan(self, answer: str | None = None) -> em.MergeCandidate:
         """Derive in-process under the plan mode, with the seam stubbed."""
         with _stub_model(answer or self._INTERLEAVE):
             return em.build_merge_candidate(
@@ -2638,7 +2645,7 @@ class ArbiterResolvedGateTest(unittest.TestCase):
     def test_when_no_answer_is_reached_then_the_gate_never_runs(self) -> None:
         """The arbiter-unavailable rung — the shape every contested file had
         before A6, and the live one while the model CLI is exhausted."""
-        cand, calls, applied, gate = self._drive("not an answer")
+        cand, calls, _applied, _gate = self._drive("not an answer")
 
         self.assertEqual(cand.resolution.verdict, em.MERGE_PENDING_ARBITRATION)
         self.assertFalse(cand.resolution.needs_llm)
@@ -2651,7 +2658,7 @@ class ArbiterResolvedGateTest(unittest.TestCase):
         its before-image — the restore itself is driven over the real
         transaction by "T19: a failed per-file transaction summarizes as
         rolled-back/unapplied" in scripts/test/glass-atrium-update.bats."""
-        cand, calls, applied, gate = self._drive(self._ANSWER, passed=False)
+        _cand, calls, _applied, gate = self._drive(self._ANSWER, passed=False)
 
         self.assertEqual(len(calls), 1)
         self.assertEqual(gate, 1)

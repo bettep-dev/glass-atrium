@@ -20,10 +20,12 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# Claude-Code project-dir cwd encoding: $HOME with '/' -> '-' (leading '-').
-proj_dir="-${HOME#/}"
-proj_dir="${proj_dir//\//-}"
-readonly TRACE_DIR="${HOME}/.claude-work/projects/${proj_dir}/memory/traces"
+# The trace logs wiki-daily-compile.sh writes: traces/ under Claude Code's project memory dir,
+# named by the same helper the writer calls.
+# shellcheck source-path=SCRIPTDIR source=lib/claude-memory-dir.sh
+source "${SCRIPT_DIR}/lib/claude-memory-dir.sh"
+TRACE_DIR="$(ga_get_claude_memory_dir)/traces"
+readonly TRACE_DIR
 # WIKI_ROOT: single source of truth for the wiki data root. Default = the
 # glass-atrium store; WIKI_ROOT env overrides for tests / alternate roots.
 WIKI_ROOT="${WIKI_ROOT:-${HOME}/.glass-atrium/wiki}"
@@ -33,10 +35,12 @@ readonly RAW_DIR="${WIKI_ROOT}/raw"
 readonly INDEX_FILE="${WIKI_ROOT}/index/master-index.md"
 readonly QUERY_SH="${SCRIPT_DIR}/wiki-query.sh"
 readonly SYNC_SH="${SCRIPT_DIR}/wiki-sync.sh"
+# The sync's exit status for "local index current, nothing mirrored to the database" (its header).
+readonly SYNC_MIRROR_SKIPPED=5
 readonly INIT_SH="${SCRIPT_DIR}/wiki-init-db.sh"
 readonly LOCK_SH="${SCRIPT_DIR}/wiki-lock.sh"
 # Store-root form (same convention as WIKI_ROOT): hooks are consumed in place
-# from the store — ~/.claude/hooks is no longer farmed.
+# from the store.
 readonly VALIDATOR_SH="${HOME}/.glass-atrium/hooks/validate-pre-write-raw.sh"
 
 # KPI target values.
@@ -89,8 +93,8 @@ select_logs() {
   if (( LAST > 0 )) && (( ${#all[@]} > LAST )); then
     local start=$(( ${#all[@]} - LAST ))
     printf '%s\n' "${all[@]:${start}}"
-  else
-    (( ${#all[@]} > 0 )) && printf '%s\n' "${all[@]}"
+  elif (( ${#all[@]} > 0 )); then
+    printf '%s\n' "${all[@]}"
   fi
 }
 
@@ -109,14 +113,16 @@ parse_logs() {
   fi
 
   awk '
-    function epoch(ts,   y,mo,d,h,mi,s,cmd,out) {
-      # ts = YYYY-MM-DDThh:mm:ssZ → epoch via date -j (BSD date).
-      y=substr(ts,1,4); mo=substr(ts,6,2); d=substr(ts,9,2)
-      h=substr(ts,12,2); mi=substr(ts,15,2); s=substr(ts,18,2)
-      cmd="date -j -u -f %Y-%m-%dT%H:%M:%SZ " ts " +%s 2>/dev/null"
-      cmd | getline out
-      close(cmd)
-      return out+0
+    function epoch(ts,   y,mo,d,h,mi,s,era,yoe,mp,doy,doe) {
+      # ts = YYYY-MM-DDThh:mm:ssZ → UTC epoch in pure awk (days-from-civil), so BSD and GNU hosts agree.
+      y=substr(ts,1,4)+0; mo=substr(ts,6,2)+0; d=substr(ts,9,2)+0
+      h=substr(ts,12,2)+0; mi=substr(ts,15,2)+0; s=substr(ts,18,2)+0
+      if (mo<=2) y--
+      era=int(y/400); yoe=y-era*400
+      mp=(mo+9)%12
+      doy=int((153*mp+2)/5)+d-1
+      doe=yoe*365+int(yoe/4)-int(yoe/100)+doy
+      return (era*146097+doe-719468)*86400 + h*3600 + mi*60 + s
     }
     /^\[[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\] compiling:/ {
       ts=substr($1,2,20)
@@ -192,7 +198,7 @@ verdict() {
 # integration healthcheck
 run_health() {
   local -a results=()
-  local status
+  local status sync_rc
 
   # 1) wiki-init-db idempotency
   if [[ -x "${INIT_SH}" ]] && "${INIT_SH}" >/dev/null 2>&1; then
@@ -204,11 +210,19 @@ run_health() {
 
   # 2) wiki-sync idempotency (two consecutive runs)
   if [[ -x "${SYNC_SH}" ]]; then
-    if "${SYNC_SH}" >/dev/null 2>&1 && "${SYNC_SH}" >/dev/null 2>&1; then
-      status="OK"
-    else
-      status="FAIL"
-    fi
+    status="OK"
+    for _ in 1 2; do
+      sync_rc=0
+      "${SYNC_SH}" >/dev/null 2>&1 || sync_rc=$?
+      case "${sync_rc}" in
+        0) ;;
+        "${SYNC_MIRROR_SKIPPED}") status="MIRROR SKIPPED (local index current)" ;;
+        *)
+          status="FAIL"
+          break
+          ;;
+      esac
+    done
   else
     status="SKIP (missing)"
   fi
@@ -297,14 +311,14 @@ render_report() {
 
 samples: ${files} files · total_cost: \$${total_cost} · total_tools: ${tools}
 
-| KPI | 목표 | 실측 | 판정 |
+| KPI | Target | Actual | Verdict |
 |---|---|---|---|
-| 파일당 컴파일 시간 | < ${TARGET_TIME_S}s | ${avg_time}s | ${time_v} |
-| 파일당 비용 | < \$${TARGET_COST} | \$${avg_cost} | ${cost_v} |
+| Compile time per file | < ${TARGET_TIME_S}s | ${avg_time}s | ${time_v} |
+| Cost per file | < \$${TARGET_COST} | \$${avg_cost} | ${cost_v} |
 | tool call/file | < ${TARGET_TOOLS} | ${tools_per_file} | ${tools_v} |
 | wiki-query avg | < ${TARGET_QUERY_MS}ms | ${query_ms}ms | ${query_v} |
-| 인덱스 자동화 | type=index+generated | ${index_state} | ${index_v} |
-| raw 규약 위반 | 0 | N/A (log 미집계) | N/A |
+| Index automated | type=index+generated | ${index_state} | ${index_v} |
+| Raw convention violations | 0 | N/A (not tallied from logs) | N/A |
 EOF
   else
     printf '=== Wiki KPI Report (%s) ===\n' "${today}"
@@ -324,7 +338,7 @@ main() {
   logs="$(select_logs)"
 
   if [[ -z "${logs}" ]]; then
-    log "No trace logs found — run wiki-daily-compile first."
+    log "No trace logs found in ${TRACE_DIR} — run wiki-daily-compile first (it writes under the same CLAUDE_CONFIG_DIR)."
     printf 'No data (trace logs missing). Run wiki-daily-compile then retry.\n'
     parsed="0 0 0 0"
   else

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# PreToolUse(Write|Edit) — advisory detection of prompt-injection patterns
-# On detection: STDERR warning (emit_error) + exit 0 (no block · no stdout JSON)
+# PreToolUse(Write|Edit|MultiEdit) — advisory detection of prompt-injection patterns
+# On detection: STDERR warning (emit_error) + stdout additionalContext note + exit 0 (no block)
 # On error: no output + exit 0 (never block tool execution)
 #
 # Channel (shared-hook-capability-contract.md):
@@ -8,7 +8,9 @@
 #   approve/block ("advisory" is rejected → "Hook JSON output validation failed
 #   — (root): Invalid input"). A non-blocking advisory emits via emit_error
 #   STDERR only → schema-safe. Precedent: validate-scope-drift.sh /
-#   validate-large-diff.sh.
+#   validate-large-diff.sh. stderr at exit 0 never reaches the model, so each
+#   detection also returns a factual note as stdout additionalContext
+#   (hook_flush_advisory), delivered next to the tool result.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -46,11 +48,14 @@ ZW_FLAG=""
 {
   IFS= read -r -d '' CONTENT
   IFS= read -r -d '' ZW_FLAG
-} < <(python3 -c '
+} < <(python3 -I -S -c '
 import sys, json
 try:
     d = json.load(sys.stdin)
     combined = d.get("tool_input", {}).get("content", "") + d.get("tool_input", {}).get("new_string", "")
+    # a MultiEdit carries its replacement text in edits[].new_string, one edit per line
+    for edit in d.get("tool_input", {}).get("edits", None) or []:
+        combined += "\n" + edit.get("new_string", "")
 except Exception:
     combined = ""
 suspects = any(ord(c) in (0x200B, 0x200C, 0x200D, 0xFEFF, 0x2060, 0x180E) for c in combined)
@@ -131,9 +136,9 @@ LOWER_CONTENT=$(printf '%s\n' "${CONTENT}" | tr '[:upper:]' '[:lower:]')
 if printf '%s\n' "${LOWER_CONTENT}" | drain_after grep -qiE "${EN_ALTERNATION}"; then
   emit_error "SEC-070" "advisory" \
     "Prompt injection pattern detected" \
-    "프롬프트 인젝션 패턴 감지" \
-    "Verify content is intentional; not an injection attempt" \
-    "의도된 내용인지 확인하세요; 인젝션 시도가 아닌지 점검"
+    "Verify content is intentional; not an injection attempt"
+  hook_add_advisory "SEC-070: the content of this write matches a prompt-injection pattern (English). Check that the text is intended. Non-blocking."
+  hook_flush_advisory PreToolUse
   exit 0
 fi
 
@@ -143,9 +148,9 @@ fi
 if printf '%s\n' "${CONTENT}" | drain_after grep -qE "${KO_ALTERNATION}"; then
   emit_error "SEC-070" "advisory" \
     "Prompt injection pattern detected (Korean)" \
-    "프롬프트 인젝션 패턴 감지 (한국어)" \
-    "Verify content is intentional; not an injection attempt" \
-    "의도된 내용인지 확인하세요; 인젝션 시도가 아닌지 점검"
+    "Verify content is intentional; not an injection attempt"
+  hook_add_advisory "SEC-070: the content of this write matches a prompt-injection pattern (Korean). Check that the text is intended. Non-blocking."
+  hook_flush_advisory PreToolUse
   exit 0
 fi
 
@@ -155,9 +160,9 @@ fi
 if printf '%s\n' "${CONTENT}" | drain_after grep -qF "${b64_grep_args[@]}"; then
   emit_error "SEC-072" "advisory" \
     "Encoded injection marker detected" \
-    "인코딩된 인젝션 마커 감지" \
-    "Verify base64/encoded payload is intentional, not an evasion attempt" \
-    "base64/인코딩 페이로드가 의도된 것인지 확인하세요; 우회 시도가 아닌지 점검"
+    "Verify base64/encoded payload is intentional, not an evasion attempt"
+  hook_add_advisory "SEC-072: the content of this write contains an encoded marker that is often used to hide instructions. Check that the encoded text is intended. Non-blocking."
+  hook_flush_advisory PreToolUse
   exit 0
 fi
 
@@ -168,9 +173,9 @@ fi
 if [[ "${ZW_FLAG}" == "1" ]]; then
   emit_error "SEC-071" "advisory" \
     "Suspicious Unicode characters detected" \
-    "유니코드 비정상 문자 감지" \
-    "Verify zero-width/invisible characters are intentional" \
-    "제로 폭/보이지 않는 문자가 의도된 것인지 확인하세요"
+    "Verify zero-width/invisible characters are intentional"
+  hook_add_advisory "SEC-071: the content of this write contains zero-width or other invisible Unicode characters. Check that they are intended. Non-blocking."
+  hook_flush_advisory PreToolUse
 fi
 # Clean (0) or tooling failure (empty) → no advisory. Never block.
 exit 0

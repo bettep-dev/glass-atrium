@@ -9,6 +9,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
 import {
   collectText,
   createStatefulReact,
@@ -58,14 +59,16 @@ const readyOnceAnswered = (stores: Record<string, { status: string }>) =>
     ? { status: "loading" }
     : { status: "ready", downNames: [], failCount1h: 0 };
 
-async function mountShell({ fetch = () => new Promise(() => undefined), createRoot = () => ({ render: () => undefined }), screens, foldHarness }: {
+async function mountShell({ fetch = () => new Promise(() => undefined), createRoot = () => ({ render: () => undefined }), screens, foldHarness, shellZone = "UTC" }: {
+  /** the zone the page starts in: what the shell document brought, UTC when it brought none */
+  shellZone?: string;
   fetch?: (url: string) => Promise<unknown>;
   createRoot?: () => { render: (node: unknown) => void };
   screens?: ScreenFactory;
   foldHarness?: (stores: Record<string, { status: string; error?: string | null }>) => unknown;
 } = {}) {
   const { react, flushEffects, resetCursor } = createStatefulReact();
-  let displayTimezone = "Asia/Seoul";
+  let displayTimezone = shellZone;
   const focusLog: FakeElement[] = [];
   const heading = fakeElement("h1", null, focusLog);
   const main = fakeElement("main", heading, focusLog);
@@ -102,6 +105,8 @@ async function mountShell({ fetch = () => new Promise(() => undefined), createRo
     },
     ScreenDashboard: function ScreenDashboard() { return react.createElement("time", null, displayTimezone); },
     ScreenCost: screen("Cost & usage"),
+    QueueNav: IDLE_QUEUE_NAV,
+    TweaksPanel,
     ...screens?.(react, ui),
   });
 
@@ -233,13 +238,43 @@ test("a timezone arriving on the health read re-keys the page, so every time str
   });
   const getPage = (tree: RenderedNode) => findNodes(tree, (n) => n.type === "ScreenDashboard")[0];
 
-  assert.equal(getPage(render()).props.key, "Asia/Seoul", "the default zone renders before the read settles");
+  assert.equal(getPage(render()).props.key, "UTC", "the default zone renders before the read settles");
   await new Promise((settle) => setImmediate(settle));
   render();
   const page = getPage(render());
 
   assert.equal(page.props.key, "America/New_York");
   assert.deepEqual(findNodes(page, (n) => n.type === "time").map((n) => n.children[0]), ["America/New_York"]);
+});
+
+// a zone that landed one render after its read would remount a page that had already drawn that read
+test("the timezone reaches the page in the render that first holds the read that brought it", async () => {
+  const health = { ok: true, json: async () => ({ timezone: "America/New_York" }) };
+  const { render } = await mountShell({
+    fetch: (url) => (url === "/api/health" ? Promise.resolve(health) : Promise.reject(new Error("HTTP 503"))),
+  });
+  const getPage = (tree: RenderedNode) => findNodes(tree, (n) => n.type === "ScreenDashboard")[0];
+
+  render();
+  await new Promise((settle) => setImmediate(settle));
+
+  assert.equal(getPage(render()).props.key, "America/New_York", "the first render after the read settles");
+});
+
+// the shell document brings the zone the health read reports, so the read changes nothing the page is keyed on
+test("a page that started in the server's zone keeps its key when the health read brings that zone", async () => {
+  const health = { ok: true, json: async () => ({ timezone: "America/New_York" }) };
+  const { render } = await mountShell({
+    shellZone: "America/New_York",
+    fetch: (url) => (url === "/api/health" ? Promise.resolve(health) : Promise.reject(new Error("HTTP 503"))),
+  });
+  const getKey = (tree: RenderedNode) => findNodes(tree, (n) => n.type === "ScreenDashboard")[0].props.key;
+
+  const first = getKey(render());
+  await new Promise((settle) => setImmediate(settle));
+  render();
+
+  assert.deepEqual([first, getKey(render())], ["America/New_York", "America/New_York"]);
 });
 
 // Harness endpoints answer on demand; one /api/dashboard/kpi request marks one harness read.

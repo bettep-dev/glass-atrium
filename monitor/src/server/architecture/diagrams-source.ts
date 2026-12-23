@@ -1,10 +1,10 @@
-// 클로드 시스템 설계도 SoT — 7 v2 mermaid 다이어그램 source + description.
-// TS 모듈 채택 이유(rejected: 옵시디언 md 의존) — md 의존 제거로 fs.stat ENOENT 회귀 차단 · Node loader 의 import 영구 캐시로 mtime 폴링 불요 · as const 로 7 카운트를 컴파일 타임 검증.
-// 편집 후 반영: npm run build → launchctl kickstart 재기동.
+// SoT for the Claude system design diagrams — 7 v2 mermaid diagram sources + descriptions.
+// Why a TS module (rejected: depending on Obsidian md) — dropping the md dependency blocks the fs.stat ENOENT regression · the Node loader's permanent import cache removes mtime polling · as const verifies the count of 7 at compile time.
+// To apply after editing: npm run build → restart with launchctl kickstart.
 
 import type { DetailGrade } from "./content-budget.js";
 
-// 7 v2 mermaid 다이어그램. slug 는 frontend TAB_ORDER 와 1:1 매칭.
+// 7 v2 mermaid diagrams. slug matches the frontend TAB_ORDER 1:1.
 export interface DiagramSource {
 	id: number;
 	slug: string;
@@ -13,10 +13,10 @@ export interface DiagramSource {
 	mermaid_source: string;
 }
 
-// slug 는 parser.ts slugifySection 의 v2-* 매핑과 일치 — frontend TAB_ORDER 의존.
-// 가독성 분할: overview/loops/team 각각 2개로 split (≈15-20 노드/그래프) + 경계 노드로 cross-graph 링크 보존.
-// 노드 라벨 1줄 압축 — 상세는 클릭 모달 (description / 연결 flow) 에서 표현.
-// 라벨/제목/설명은 영문 (배포 가시 표면) · edge/node 라벨 어휘는 flow-extractor LABEL_RULES / NODE_TYPE_RULES 키워드와 결합 — 라벨 수정 시 분류 parity 테스트 (architecture.flow-extractor) 필수.
+// slug matches the v2-* mapping of parser.ts slugifySection — the frontend TAB_ORDER depends on it.
+// Readability split: overview/loops/team each split into 2 (≈15-20 nodes/graph) + boundary nodes keep cross-graph links.
+// Node labels compressed to 1 line — details are shown in the click modal (description / connected flows).
+// Labels/titles/descriptions are English (shipped visible surface) · edge/node label vocabulary is coupled to the flow-extractor LABEL_RULES / NODE_TYPE_RULES keywords — label changes require the classification parity test (architecture.flow-extractor).
 
 export const DIAGRAMS = [
 	{
@@ -384,23 +384,23 @@ export const DIAGRAMS = [
 	},
 ] as const satisfies readonly DiagramSource[];
 
-// 컴파일 타임 카운트 검증 — parser.ts 가 의존하는 7 다이어그램 불변식 (v2-team 2분할).
+// Compile-time count check — the 7-diagram invariant parser.ts depends on (v2-team split in 2).
 type _AssertDiagramCount = (typeof DIAGRAMS)["length"] extends 7 ? true : never;
 const _diagramCount: _AssertDiagramCount = true;
-// 사용처 없음 → tsc unused-local 차단을 위한 void 참조.
+// No usages → void reference to avoid the tsc unused-local error.
 void _diagramCount;
 
-// 데몬 → mermaid 노드 id 명시 바인딩 — live overlay 노드 ring 점등의 유일 근거.
-// 노드 id 는 위 DIAGRAMS mermaid_source 에 실재해야 함 (architecture.daemon-binding 테스트가 검증).
+// Explicit daemon → mermaid node id binding — the sole basis for lighting node rings in the live overlay.
+// Node ids must exist in the DIAGRAMS mermaid_source above (verified by the architecture.daemon-binding test).
 export const DAEMON_NODE_BINDINGS: Readonly<Record<string, readonly string[]>> = {
 	autoagent: ["autoagent_d"],
 	wiki: ["wiki_d"],
 };
 
-// 헬스 부품(health-model.js HEALTH_CARD_DEFS) → canonical drawn 노드 id (ADR-11).
-// 링과 표가 같은 명부를 읽게 하는 자리 — 부품 전원이 그려지는 노드를 가져야 하고
-// 빈 목록은 실패임 (ADR-14: 지배값은 예산이 아니라 부품 커버리지임).
-// DAEMON_NODE_BINDINGS 와 겹치는 데몬 둘은 그 표와 같은 노드를 가리킴 (ADR-19).
+// Health parts (health-model.js HEALTH_CARD_DEFS) → canonical drawn node ids (ADR-11).
+// The place that makes the ring and the table read the same roster — every part must have a drawn node, and
+// an empty list is a failure (ADR-14: the governing value is part coverage, not the budget).
+// The two daemons that overlap with DAEMON_NODE_BINDINGS point to the same nodes as that table (ADR-19).
 export const PART_NODE_BINDINGS: Readonly<Record<string, readonly string[]>> = {
 	pg: ["pg_db"],
 	browser: ["doc_export"],
@@ -409,13 +409,13 @@ export const PART_NODE_BINDINGS: Readonly<Record<string, readonly string[]>> = {
 	"hook-chain": ["hook_pipeline"],
 };
 
-// 그려지는 노드 → 상세 패널이 읽는 서술 (ADR-20). 스키마의 FlowNode.description 은 처음부터
-// 클릭 상세용으로 선언돼 있었으나(types/architecture.ts) 채우는 자리가 없어 아홉 노드 전부 비어
-// 있었음 — 표를 걷어내며 상세가 유일한 표면이 되므로 여기서 채움.
-// 키는 unscoped mermaid id 임: 같은 id 를 쓰는 source 여섯 편의 노드에도 같은 서술이 붙는데,
-// 그쪽은 그려지지 않는 문서이고 id 가 같으면 같은 부품이라 어긋나지 않음.
-// 내용 규칙 — 라벨을 고쳐 쓰지 않음(패널이 라벨을 이미 이름으로 냄). 그린 엣지와 canonical
-// 서술이 말하는 것만 적음: 여기 없는 사실을 적으면 지도가 아니라 이 표가 출처가 됨.
+// Drawn node → the description the detail panel reads (ADR-20). The schema's FlowNode.description was declared
+// for click details from the start (types/architecture.ts), but nothing filled it, so all nine nodes were
+// empty — removing the table makes the details the only surface, so it is filled here.
+// Keys are unscoped mermaid ids: nodes in the six source pieces that use the same id get the same description too,
+// but those are documents that aren't drawn, and the same id means the same part, so they don't diverge.
+// Content rule — don't rewrite the label (the panel already shows the label as the name). Write only what the drawn edges and the canonical
+// description say: writing a fact not found there would make this table, not the map, the source.
 export const NODE_DESCRIPTIONS: Readonly<Record<string, string>> = {
 	user: "Where a run starts when a person types. The utterance goes to the orchestrator, which decides what work it implies.",
 	autoagent_d:
@@ -439,81 +439,81 @@ export const DIAGRAMS_SOURCE_PATH = "monitor/src/server/architecture/diagrams-so
 
 export type DiagramSlug = (typeof DIAGRAMS)[number]["slug"];
 
-// 화면에 실제로 그려지는 단일 canonical 맵. 예산(content-budget)은 이 drawn 문자열에만 걸리고 source 7편은 무수정으로 남음
-// — daemon-binding · flow-extractor parity 가 계속 source 를 대상으로 함.
-// 편집 규칙: 라벨/산문 수정은 언제나 mermaid_source 에 적용하고 drawn 은 감축을 다시 적용해 재생성함.
+// The single canonical map actually drawn on screen. The budget (content-budget) applies only to this drawn string; the 7 source pieces stay unmodified
+// — daemon-binding · flow-extractor parity keep targeting the source.
+// Editing rule: always apply label/prose changes to mermaid_source and regenerate drawn by reapplying the reduction.
 export interface CanonicalMap {
 	slug: DiagramSlug;
 	mermaid_drawn: string;
 	detail: DetailGrade;
-	// drawn 이 그리는 흐름을 말하는 자기 서술 (ADR-9). source 서술은 source 를 말해야 하므로 둘은 갈라짐 —
-	// drawn 에 없는 `repo` 를 source 서술이 부르기 때문. 미설정이면 파서가 source 서술로 되돌아감.
+	// Self-description of the flow drawn (ADR-9). The source description must speak about the source, so the two diverge —
+	// because the source description names `repo`, which isn't in drawn. When unset, the parser falls back to the source description.
 	description?: string;
-	// 그려지는 것을 말하는 제목 (ADR-16). SVG 의 aria-label 과 내장 <title> 이 이 문자열을 실으므로
-	// source 제목이 남으면 스크린리더가 그리지 않는 그림을 먼저 읽음. 미설정이면 서술과 같은 자리에서 source 제목으로 되돌아감.
+	// Title that speaks about what is drawn (ADR-16). The SVG's aria-label and embedded <title> carry this string, so
+	// if the source title remained, screen readers would first read a picture that isn't drawn. When unset, it falls back to the source title in the same place as the description.
 	title?: string;
-	// drawn 에서 빠진 source 노드 id. 각 항목의 실재/부재는 예산 테스트가 검사하나 목록의 완전성은 기계가 보지 못함.
+	// Source node ids dropped from drawn. The budget test checks each entry's presence/absence, but no machine checks the list's completeness.
 	omitted_node_ids: readonly string[];
 }
 
 export const CANONICAL_MAP: CanonicalMap = {
 	slug: "v2-overview-entry",
-	// `faithful` 재배정 (ADR-15) — 확정 흐름은 `balanced`(9/6) 아래에서 엣지 7/6 으로 fail 임.
-	// 상한 행의 값은 건드리지 않고 이미 선언된 행으로 옮김 — 계기를 그림에 맞춰 고치는 것과 다른 행위임.
-	// 정직하게: `faithful` 은 오늘까지 한 번도 집행된 적 없는 행이라 검증된 행이 아니라 처음 켜지는 행임.
-	// 밴드가 느슨해진 만큼(9/14)은 예산이 아니라 회귀 잠금 ①②③ 과 커버리지 단언이 메움.
+	// `faithful` reassignment (ADR-15) — the settled flow fails under `balanced` (9/6) with edges 7/6.
+	// The cap row values are untouched; the assignment moves to an already declared row — a different act from fitting the gauge to the picture.
+	// Honestly: `faithful` is a row never enforced until today, so it isn't a verified row but one being switched on for the first time.
+	// The slack in the band (9/14) is covered not by the budget but by regression locks ①②③ and the coverage assertion.
 	detail: "faithful",
-	// 그려지는 것을 말하는 제목 (ADR-16) — 그림이 배정에서 끝나지 않고 저장·내보내기까지 감.
+	// Title that speaks about what is drawn (ADR-16) — the picture doesn't stop at assignment; it goes on to saving and export.
 	title: "How a command is carried out",
-	// 그려지는 것을 말하는 서술 (ADR-9) — 흐름의 일곱 마디를 모두 이름으로 부르고 `repo` 는 부르지 않음.
+	// Description that speaks about what is drawn (ADR-9) — names all seven steps of the flow and does not name `repo`.
 	description:
 		"A user utterance or a scheduled background job wakes the orchestrator; the orchestrator plans the work and assigns it to the specialist agents; every tool call the agents make passes through the hook pipeline's safety checks and tracking, and the resulting records are saved to the PostgreSQL database, from which finished documents are rendered for export by a headless Chromium.",
 	/**
-	 * 감축본 — 렌더 제약(폭·content-budget 계수기)을 통과하도록 손본 형태.
-	 * 지도가 아니라 명령이 수행되는 흐름임 (ADR-6): 발화·예약 작업 → 오케스트레이터 → 에이전트 → 훅 →
-	 * PostgreSQL → 문서 내보내기. 마지막 마디는 장식이 아니라 `/api/health` 의 `browser` 판정이 실제로 재는
-	 * 대상임 — clauded-docs 내보내기용 공유 chromium 의 기동 결과이고, 저장된 것을 사람이 가져갈 형태로
-	 * 만드는 것이 명령이 끝나는 자리임 (ADR-14: 지배값은 예산이 아니라 부품 커버리지임).
-	 * 감축: 경계 노드 2종과 그 엣지 제거 — 나머지 여섯 편이 그려지지 않아 도착지 없는 표식임.
-	 * source 의 문서 마디는 경계 노드(`to_html_gate`)로 나가나 drawn 은 그 경계를 지우므로 목적지를
-	 * 데이터 존으로 당김 — 39546 ADR-7 이 `to_data` 에 대해 한 것과 같은 흡수임.
-	 * `repo` 는 흐름에 마디가 없어 빠짐 (ADR-8) — source 에는 그대로 남고 원장에 오름.
-	 * 자리가 없어서가 아님: `faithful` 아래에서 되돌려도 10노드·8엣지로 여전히 pass 임 (ADR-15 §8).
-	 * 라벨 여유: `main_session` 의 `Plans the work, then assigns it` 이 최장 라벨로 31자, faithful 라벨 상한은 50 임.
-	 * 라벨은 30px 지도 글꼴에서 한 줄로 그려지는 짧은 표시명임 — 긴 설명은 NODE_DESCRIPTIONS 가 실음.
-	 * 라벨이 존 제목으로 시작하지 않으므로 존 제목은 모두 보임 (제목 숨김은 단일 멤버가 제목을 되풀이할 때만).
-	 * 라벨의 `daemon` · `Chromium` 은 flow-extractor NODE_TYPE_RULES 가 노드 type 을 읽는 낱말이라 지우면 FlowNode.type 이 거짓이 됨.
-	 * 노드 9/14 · 엣지 7/18 도 같은 방향으로 느슨함 — 그래서 볼륨을 지키는 것은 밴드가 아니라
-	 * `architecture.budget.test.ts` 의 회귀 잠금 ①(실측값 정확 고정)②(상한 두 행 고정)③(drawn ⊆ source)임.
-	 * 이 주석을 mermaid 문자열 안으로 옮기지 말 것 — drawn 은 계수 대상이라 주석이 콘텐츠로 세어짐.
-	 * 방향 LR — source 일곱 편과 같은 방향임. drawn 만 다른 방향을 쓰면 계수는 같아도(AC-10) 사람이 읽는 형태가 갈라짐.
-	 * 화면은 이 문자열을 렌더 시점에 두 줄로 나눠 ⊐ 로 쌓음 — 위 줄 LR(Inputs→Agents) · 아래 줄 RL(Safety→Documents),
-	 * Safety 가 Agents 아래에 섬. 두 줄을 잇는 엣지 둘은 레이아웃에서 빼고 화면이 직교 꺾은선으로 그림
-	 * (architecture.jsx getMapRowsAR · setMapRowLayoutAR) — 저장 문자열은 그대로임.
-	 * 캔버스의 기본 보기는 `0.7 × min(contain, 1)` 배율로 그림 전체를 가운데에 담는 개요이고 하한이 없어 잘리지 않음
-	 * (architecture.jsx getDefaultViewScaleAR) — 세부는 확대해서 읽으므로, 개요의 글자 크기는 방향이 아니라 pane 대비 그래프 변의 길이가 정함.
-	 * 라벨·존 제목·엣지 라벨의 `<br/>` 은 그림의 줄을 정하지 않음 — 화면(architecture.jsx buildSingleLineMapSourceAR)이 모두 지우고 한 줄로 그림.
-	 * 남기는 이유: 파서가 `<br/>` 을 접어 source 라벨과 같게 읽는지를 flow-extractor ADR-20 절이 이 문자열로 잼.
-	 * 글자는 한 자도 빠지지 않음: `<br/>` 을 이미 있는 공백 옆에 넣었고 계수기가 태그를 지우므로
-	 * (content-budget getLabelText) 라벨 글자 수가 그대로 남고, 화면의 라벨→node id 각인도 textContent 를 읽어 맞음.
-	 * 감축은 drawn 에만 넣음 — source 일곱 편은 그려지지 않는 문서인데 flow-extractor 테스트가 그 존 제목
-	 * 문자열을 정확히 대조하므로, 같은 `<br/>` 을 source 에 넣으면 그리는 것은 그대로인 채 그 대조만 깨짐.
-	 * 그려진 ⊐ 의 변 (mermaid 11.15.0 + ELK + public/mermaid-config.js, SVG 사용자 단위, 실측): 1452×853.
-	 * pane 폭 = 뷰포트 폭 - 290px · 높이 = 뷰포트 높이 - 158px (실측 1396×800→1106×642 · 1512×850→1222×692 ·
-	 * 1920×1080→1630×922) — 지도가 pane 을 다 쓰는 배분임 (ADR-20).
-	 * 높이 쪽이 비율이 아니라 상수인 이유: 위 chrome(main padding · PageHeader · 카드 테두리/여백)이
-	 * 픽셀 고정이라 뷰포트가 커져도 그 몫은 안 커짐. 위 실측 158 은 헬스 저장소 경보 띠(45)가 서 있는
-	 * 계기 픽스처의 값이고, 그 띠가 없으면 113 임(같은 세 뷰포트에서 687 · 737 · 967).
-	 * 종전에는 여기에 base.css 의 `.card-body { max-height: 70vh }` 가 얹혀 높이가 뷰포트의 0.68 배로
-	 * 잘렸고(1396×800 에서 pane 540), 그 상한을 이 화면에서 풀어 지금 값이 됨.
-	 * ⊐ 은 폭보다 높이가 먼저 걸릴 수 있음 — pane 높이는 그 아래 부품 헬스 블록의 제목이 첫 화면에 남도록 묶임
+	 * Reduced version — shaped to pass the render constraints (width · content-budget counter).
+	 * It is the flow by which a command is carried out, not a map (ADR-6): utterance · scheduled job → orchestrator → agents → hooks →
+	 * PostgreSQL → document export. The last step isn't decoration but what the `/api/health` `browser` verdict actually
+	 * measures — the startup result of the shared chromium used for clauded-docs export, and turning what was saved into a form
+	 * people can take away is where the command ends (ADR-14: the governing value is part coverage, not the budget).
+	 * Reduction: the 2 boundary node kinds and their edges are removed — the other six pieces aren't drawn, so they are markers with no destination.
+	 * The source's document step exits through a boundary node (`to_html_gate`), but drawn erases that boundary, so the destination is
+	 * pulled into the data zone — the same absorption 39546 ADR-7 did for `to_data`.
+	 * `repo` has no step in the flow, so it is dropped (ADR-8) — it stays in the source and goes on the ledger.
+	 * Not for lack of room: reverting it under `faithful` would still pass at 10 nodes · 8 edges (ADR-15 §8).
+	 * Label headroom: `main_session`'s `Plans the work, then assigns it` is the longest label at 31 characters; the faithful label cap is 50.
+	 * Labels are short display names drawn on one line in the 30px map font — long explanations are carried by NODE_DESCRIPTIONS.
+	 * Labels don't start with the zone title, so every zone title is visible (titles are hidden only when a single member repeats the title).
+	 * The words `daemon` · `Chromium` in labels are what flow-extractor NODE_TYPE_RULES reads the node type from; removing them makes FlowNode.type false.
+	 * Nodes 9/14 · edges 7/18 are loose in the same direction — so what guards volume is not the band but
+	 * the regression locks in `architecture.budget.test.ts`: ① (exact measured values pinned) ② (both cap rows pinned) ③ (drawn ⊆ source).
+	 * Don't move this comment into the mermaid string — drawn is counted, so a comment would be counted as content.
+	 * Direction LR — the same direction as the seven source pieces. If only drawn used a different direction, the counts would match (AC-10) but the form people read would diverge.
+	 * The screen splits this string into two rows at render time and stacks them as ⊐ — top row LR (Inputs→Agents) · bottom row RL (Safety→Documents),
+	 * with Safety standing under Agents. The two edges joining the rows are left out of the layout and drawn by the screen as orthogonal polylines
+	 * (architecture.jsx getMapRowsAR · setMapRowLayoutAR) — the stored string is unchanged.
+	 * The canvas's default view is an overview fitting the whole picture centered at `0.7 × min(contain, 1)` scale, with no floor so nothing is clipped
+	 * (architecture.jsx getDefaultViewScaleAR) — details are read by zooming in, so the overview's text size is set by the graph's side length relative to the pane, not the direction.
+	 * `<br/>` in labels · zone titles · edge labels doesn't decide the picture's lines — the screen (architecture.jsx buildSingleLineMapSourceAR) removes them all and draws one line.
+	 * Why they stay: the flow-extractor ADR-20 section uses this string to measure whether the parser folds `<br/>` and reads it the same as the source labels.
+	 * Not a single character is lost: `<br/>` was inserted next to existing spaces and the counter strips tags
+	 * (content-budget getLabelText), so label character counts stay the same, and the screen's label→node id stamping also reads textContent and matches.
+	 * The reduction goes into drawn only — the seven source pieces are documents that aren't drawn, but the flow-extractor test matches their zone title
+	 * strings exactly, so adding the same `<br/>` to the source would only break that match while the drawing stays the same.
+	 * Sides of the drawn ⊐ (mermaid 11.15.0 + ELK + public/mermaid-config.js, SVG user units, measured): 1452×853.
+	 * pane width = viewport width - 290px · height = viewport height - 158px (measured 1396×800→1106×642 · 1512×850→1222×692 ·
+	 * 1920×1080→1630×922) — an allocation where the map uses the whole pane (ADR-20).
+	 * Why the height side is a constant, not a ratio: the chrome above (main padding · PageHeader · card border/margin) is
+	 * fixed in pixels, so that share doesn't grow with the viewport. The measured 158 above is from the gauge fixture with the health
+	 * storage alert strip (45) showing; without that strip it is 113 (687 · 737 · 967 at the same three viewports).
+	 * Previously base.css's `.card-body { max-height: 70vh }` sat on top of this and clipped the height to 0.68 of the viewport
+	 * (pane 540 at 1396×800); lifting that cap on this screen gave the current values.
+	 * The ⊐ may hit height before width — the pane height is bounded so the title of the part health block below it stays on the first screen
 	 * (architecture.jsx getFirstScreenCanvasHeightAR).
-	 * 방향을 되돌리거나 노드·라벨을 늘리면 개요 배율과 확대 후 라벨 크기가 바뀌므로 다시 잴 것 —
-	 * 계기는 test/architecture.map-fit.e2e 이고, 그 세 뷰포트에서 잘림을 배율이 아니라 상자 위치로 직접 잼.
-	 * 레이아웃·테마는 public/mermaid-config.js 가 전역으로 준다 — 여기에 `%%{init}%%` 지시자를 두면 그 설정의 사본이 된다.
-	 * 같은 설정을 YAML frontmatter 로 실으면 `---` 두 줄이 엣지로 세어져 계수가 정확히 2 늘어남
-	 * (`faithful` 아래에서는 그래도 상한 안이므로 계기는 상한 위반이 아니라 그 증분을 잼).
-	 * 소스에는 역할 색만 남음 — classDef 배정은 어느 노드가 초점인지를 말하는 콘텐츠라 설정이 대신할 수 없음.
+	 * Reverting the direction or adding nodes/labels changes the overview scale and the zoomed label size, so re-measure —
+	 * the gauge is test/architecture.map-fit.e2e, which measures clipping at those three viewports directly by box position, not by scale.
+	 * Layout/theme are supplied globally by public/mermaid-config.js — a `%%{init}%%` directive here would become a copy of that config.
+	 * Carrying the same config as YAML frontmatter would count the two `---` lines as edges, raising the count by exactly 2
+	 * (still within the cap under `faithful`, so the gauge measures that increment rather than a cap violation).
+	 * Only role colors remain in the source — classDef assignment is content saying which node is the focus, so config can't replace it.
 	 */
 	mermaid_drawn: `flowchart LR
     subgraph entry["Inputs"]

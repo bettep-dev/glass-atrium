@@ -29,6 +29,7 @@ import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 interface RecordedElement {
   type: unknown;
@@ -49,9 +50,11 @@ interface Sandbox {
   LedgerLiveSectionI: unknown;
   LedgerInertSectionI: unknown;
   LedgerHeldSectionI: (props: { suppression: unknown }) => RecordedElement | null;
+  LedgerPlainRowsI: (props: { rows: unknown }) => RecordedElement;
   HeldCauseTableI: (props: { buckets: unknown; rows: unknown }) => RecordedElement;
   HeldCauseRowsI: unknown;
   LedgerRecurrenceSectionI: unknown;
+  LedgerSectionHeadI: unknown;
   LedgerFooterI: (props: Record<string, unknown>) => RecordedElement;
 }
 
@@ -116,7 +119,7 @@ function detailsOf(node: unknown, out: RecordedElement[]): RecordedElement[] {
   return out;
 }
 
-const sandbox = await buildScreenSandbox<Sandbox>(IMPROVEMENT_SRC);
+const sandbox = await buildScreenSandbox<Sandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
@@ -541,17 +544,26 @@ test("every ledger section head reads <Name> · <window> (<count>)", () => {
   assert.match(text, /Recurrence rates · last 7 days/);
 });
 
-describe("the Live list's key line shows only while the list holds a row", () => {
+// What a section or the count column means is a definition: it sits behind the card's ⓘ in every state, never on the face.
+describe("the ledger's section and column definitions sit behind its ⓘ, not on its face", () => {
+  const TERMS = [
+    /Live\s+—\s+Patterns the loop can still propose a fix for\./,
+    /Inert\s+—\s+The loop skips these at intake every cycle\./,
+    /×N\s+—\s+Times seen, all time\./,
+  ];
   const rows = [
-    { name: "a live row brings the ×N key", patterns: LEDGER_STATE.data.patterns, hasKey: true },
-    { name: "an empty live list drops the ×N key", patterns: [LEDGER_STATE.data.patterns[1]], hasKey: false },
+    { name: "a ledger with a live row", patterns: LEDGER_STATE.data.patterns },
+    { name: "a ledger with no live row", patterns: [LEDGER_STATE.data.patterns[1]] },
   ];
   for (const row of rows) {
     test(row.name, () => {
       const state = { ...LEDGER_STATE, data: { ...LEDGER_STATE.data, patterns: row.patterns } };
-      const text = textOf(sandbox.PatternLedgerCardI({ state, suppression: SUPPRESSION, onRowClick: () => {} }));
-      assert.equal(text.includes("×N = times seen, all time"), row.hasKey);
-      assert.match(text, /Patterns the loop can still propose a fix for\./, "the Live head's plain line stays");
+      const tree = sandbox.PatternLedgerCardI({ state, suppression: SUPPRESSION, onRowClick: () => {} });
+      const face = faceTextOf(tree).replace(/\s+/g, " ");
+      const notes = textOf(findByType(tree, sandbox.window.UI.CardHead)?.props.info).replace(/\s+/g, " ");
+      for (const term of TERMS) assert.match(notes, term);
+      assert.doesNotMatch(face, /can still propose a fix|skips these at intake|times seen|Times seen/, "no definition line on the face");
+      assert.match(face, /Live · last 7 days/, "the section heads stay");
     });
   }
 });
@@ -583,7 +595,81 @@ describe("the recurrence head says on how many days cycles ran only when fewer t
   }
 });
 
-test("the inert fold says what inert means under its head", () => {
+// design.md §5.3 / §12.8: what the section counts opens from the card's focusable ⓘ, never from a hover-only title
+test("what the recurrence rates count is in the card's ⓘ, not on the section head's hover", () => {
+  const section = (sandbox.LedgerRecurrenceSectionI as (props: { suppression: unknown }) => RecordedElement | null)({
+    suppression: SUPPRESSION,
+  });
+  const head = findByType(section, sandbox.LedgerSectionHeadI);
+  assert.ok(head, "the section head renders");
+  assert.equal(head.props.label, "Recurrence rates");
+  assert.equal(head.props.title, undefined);
+  const drawn = (sandbox.LedgerSectionHeadI as (props: Record<string, unknown>) => RecordedElement)(head.props);
+  assert.equal(drawn.props.title, undefined);
+  assert.doesNotMatch(textOf(section), /not distinct patterns/);
+
+  const definition = /Recurrence rates — Recurrences, not distinct patterns — these mechanisms write no lifecycle transition, so the same row is re-suppressed on every cycle\./;
+  assert.match(ledgerNotes(SUPPRESSION).replace(/\s+/g, " "), definition);
+  assert.doesNotMatch(ledgerNotes({ ...SUPPRESSION, per_cycle: [] }).replace(/\s+/g, " "), /Recurrence rates/);
+});
+
+test("the inert fold holds its head and its rows; what inert means is in the card's ⓘ", () => {
   const [fold] = detailsOf(sandbox.PatternLedgerCardI({ state: LEDGER_STATE, suppression: SUPPRESSION }), []).filter((g) => /Inert\s+·/.test(textOf(g)));
-  assert.match(textOf(fold), /The loop skips these at intake every cycle\./);
+  assert.ok(fold, "the fold is drawn");
+  assert.doesNotMatch(textOf(fold), /skips these at intake/);
+  assert.match(ledgerNotes(SUPPRESSION).replace(/\s+/g, " "), /Inert — The loop skips these at intake every cycle\./);
+});
+
+// A capped row whose reason a later rule stamped over: the row holds only what differs per row, the applied-fix count
+// and the later rule's name. That a reason was stamped over and who decides stands once, in the cause's hint above the list.
+const OVERWRITTEN_ROW = {
+  id: 903,
+  pattern_signature: "overwritten signature",
+  agent: "glass-atrium-dev-node",
+  discovered_date: "2026-08-03",
+  cause: "repeat-apply-cap-overwritten",
+  cap_record: { applied_proposals: 5, overwritten_by: "Non-promptable signal (retired)" },
+};
+const RETIRED_RULE_ROW = { ...SUPPRESSION.parked_patterns[1], cap_record: null };
+const rowsText = (rows: unknown[]) => textOf(sandbox.LedgerPlainRowsI({ rows })).replace(/\s+/g, " ");
+
+describe("an overwritten cap row states its own facts and leaves the cause's hint to the cause", () => {
+  const { cap_record: record } = OVERWRITTEN_ROW;
+  const rows = [
+    { name: "a named later rule", record, note: "Closed by the cap after 5 applied fixes · later rule: Non-promptable signal (retired)" },
+    { name: "a later reason with no name", record: { ...record, overwritten_by: null }, note: "Closed by the cap after 5 applied fixes" },
+    { name: "one applied fix", record: { ...record, applied_proposals: 1, overwritten_by: null }, note: "Closed by the cap after 1 applied fix" },
+  ];
+  for (const row of rows) {
+    test(row.name, () => {
+      const text = rowsText([{ ...OVERWRITTEN_ROW, cap_record: row.record }]).trim();
+      assert.ok(text.endsWith(` ${row.note}`), text);
+      assert.doesNotMatch(text, /owner decides|stamped/);
+    });
+  }
+});
+
+test("a row with no cap record gets no note", () => {
+  assert.doesNotMatch(rowsText([RETIRED_RULE_ROW]), /applied fix|later rule/);
+});
+
+test("an overwritten cap sits with the causes that need a human", () => {
+  const buckets = [
+    ...SUPPRESSION.parked,
+    { cause: "repeat-apply-cap-overwritten", label: "Repeat-apply cap, owner decision open", count: 2, agents: 2, hint: "owner remedy text" },
+  ];
+  const table = sandbox.HeldCauseTableI({ buckets, rows: [] });
+  const view = { isStacked: false, columnCount: 3 };
+  const leads = Array.from(table.props.bodies as Array<{ rows: (view: unknown) => RecordedElement[] }>, (body) =>
+    faceTextOf(body.rows(view)[0]).replace(/\s+/g, " ").trim());
+  assert.deepEqual(leads, ["Needs a human (3)", "Set aside by design (7)"]);
+});
+
+test("the cap banner says how many of its rows carry a later reason", () => {
+  const title = (overwritten: number) =>
+    String(sandbox.ParkedLoopBannerI({
+      applyCap: { capped_patterns: 3, capped_agents: 2, overwritten_patterns: overwritten, rearm_hint: "hint" },
+    })?.props.title);
+  assert.match(title(2), /3 parked patterns across 2 agents \(2 with a later reason stamped over the cap's\)/);
+  assert.doesNotMatch(title(0), /later reason/, "a banner with no such row keeps its title");
 });

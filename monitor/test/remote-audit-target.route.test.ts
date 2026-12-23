@@ -29,6 +29,8 @@ import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 import { createStandInTls } from "./lib/remote-tls.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const HOST = "owner-mac.local:16146";
 const ORIGIN = `https://${HOST}`;
@@ -69,7 +71,7 @@ before(async () => {
   tlsDir = tls.dir;
   const getHosts = () => new Set([HOST]);
   const getPageOrigins = () => new Set([ORIGIN]);
-  const queue = { port: 16145, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" };
+  const queue = { port: 16145, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH };
   remote = await buildRemoteApp({
     tls,
     listener: { kind: "remote", getHosts, getPageOrigins },
@@ -100,6 +102,8 @@ before(async () => {
   await remote.ready();
   // documents are created by local agents only (POST /api/clauded-docs is agent class) → seeded over a loopback-style app
   local = Fastify({ logger: false });
+  // a fixture that seeds rows, not the listener under test → it asks for no page session
+  askForNoOwnerSession(local);
   await registerClaudedDocsRoutes(local);
   await registerQueueRoutes(local, { ...queue, port: LOOPBACK_PORT });
   await local.ready();

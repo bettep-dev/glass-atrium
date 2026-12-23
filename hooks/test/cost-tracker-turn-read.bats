@@ -4,8 +4,10 @@
 # CAP_BYTES in lib/transcript_tail.py). A turn whose start lies beyond the cap is recorded as a
 # parse_error note, never as a partial sum.
 #
-# Method: the parser python is sliced out of the hook and run directly. A sitecustomize.py shim on
-# PYTHONPATH tallies the bytes .read() / .readlines() return for the transcript basename.
+# Method: the parser python is sliced out of the hook and run as the hook starts it, isolated and
+# without site (python3 -I -S), behind a preamble that wraps builtins.open and tallies the bytes
+# .read() / .readlines() return for the transcript basename. PYTHONPATH and sitecustomize do not
+# reach that start, so a parser that needed either would fail here as it would in the hook.
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 HOOK_SH="${HOOKS_DIR}/cost-tracker.sh"
@@ -19,9 +21,10 @@ setup() {
   SHIM_DIR="${CT_TMP}/pyshim"
   READ_LOG="${CT_TMP}/read_bytes.log"
   mkdir -p "${SHIM_DIR}"
-  cat >"${SHIM_DIR}/sitecustomize.py" <<'PY'
+  cat >"${SHIM_DIR}/count_read.py" <<'PY'
 import builtins
 import os
+import sys
 
 _real_open = builtins.open
 _log = os.environ.get("READ_BYTES_FILE", "")
@@ -66,6 +69,11 @@ def _open(file, *a, **k):
 
 
 builtins.open = _open
+# the program runs as `python3 -c` runs it: its own __main__ namespace, argv ["-c"]
+with _real_open(sys.argv[1], encoding="utf-8") as _program:
+    _source = _program.read()
+sys.argv = ["-c"]
+exec(compile(_source, "<string>", "exec"), {"__name__": "__main__", "__builtins__": builtins})
 PY
 }
 
@@ -76,13 +84,14 @@ teardown() {
 # Run the sliced parser. $1=transcript $2=read cap bytes (empty → the default cap).
 run_parser() {
   local body
-  body="$(sed -n "/^PARSED=\$(DATE/,/^' 2>/p" "${HOOK_SH}" | sed -n "/python3 -c '/,/^' 2>/p" | sed '1d;$d')"
+  body="$(sed -n "/^PARSED=\$(DATE/,/^' 2>/p" "${HOOK_SH}" | sed -n "/python3 -I -S -c '/,/^' 2>/p" | sed '1d;$d')"
+  printf '%s\n' "${body}" >"${CT_TMP}/parser.py"
   : >"${READ_LOG}"
   run env DATE="2026-12-16" TIME="01:00:00" SESSION_ID="sess-turn-read" \
     TRANSCRIPT_PATH="${1}" COST_TRACKER_TODAY="2026-12-16" COST_TRACKER_READ_CAP_BYTES="${2}" \
     PRICING_LIB_DIR="${HOOKS_DIR}/lib" PRICING_REMOTE_DISABLE=1 HOME="${CT_TMP}" GA_DATA_ROOT="${CT_TMP}/.glass-atrium" \
-    PYTHONPATH="${SHIM_DIR}" READ_TARGET="${1##*/}" READ_BYTES_FILE="${READ_LOG}" \
-    python3 -c "${body}"
+    READ_TARGET="${1##*/}" READ_BYTES_FILE="${READ_LOG}" \
+    python3 -I -S "${SHIM_DIR}/count_read.py" "${CT_TMP}/parser.py"
 }
 
 read_bytes() {

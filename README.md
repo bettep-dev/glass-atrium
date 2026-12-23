@@ -7,12 +7,18 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
-![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
-![Node 24](https://img.shields.io/badge/node-24.x-339933?logo=nodedotjs&logoColor=white)
+![Platform: macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-black)
+![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
 
 **English** · [한국어](README.ko.md) · [中文](README.zh.md) · [日本語](README.ja.md)
+
+> [!NOTE]
+> **At a glance: what the install changes and how to undo it**
+> - **Installs:** missing dependencies through Homebrew on macOS or apt on Debian/Ubuntu (each with your consent), the harness files in `~/.glass-atrium`, per-file links and hook wiring in `~/.claude` (`settings.json` is backed up first), a local monitor at `http://127.0.0.1:16145` with its PostgreSQL database, and a PATH line in your shell rc.
+> - **Runs on its own:** five background jobs (launchd on macOS, systemd user units on Linux). The monitor, log rotation and DB backup always run; autoagent-cycle and wiki-compile call Claude on a schedule and can be switched off with `glass-atrium daemons off <name>`.
+> - **Undo:** `glass-atrium uninstall` (or **Uninstall** in the menu) stops the jobs, removes the links, hook wiring and PATH line, and drops the database after backing it up. `~/.glass-atrium` and your own files stay. Details in [Uninstall](#uninstall).
 
 - A single orchestrator watches over and reins in a fleet of specialist agents.
   - It never allows a setup where agents pass work back and forth among themselves until it spirals out of control.
@@ -24,6 +30,7 @@
 > [!WARNING]
 > - Once installed, background daemons start running **automatically**.
 >   - Some of them call Claude on a daily schedule, so tokens (and cost) are spent even if you never touch it.
+>   - Two of the five call Claude: autoagent-cycle and wiki-compile. Switch either off with `glass-atrium daemons off <name>` (`glass-atrium daemons list` shows the switches); the monitor, log rotation and DB backup always run.
 > - This harness is a **high-token-usage system**.
 >   - Because the orchestrator splits a single request across a team of specialist agents, one request fans out into many subagent calls, and token consumption can run to several times that of a single agent.
 > - That said, these tokens are not billed per use through a direct Anthropic API connection.
@@ -59,7 +66,7 @@
 - On top of that, a default install alone adds five things that come together as one coherent system.
   - A **capability-routed fleet of specialist agents** in place of a single general-purpose prompt (developers per stack, plus QA, planning, research, reporting, design, security, wiki, and meta)
   - A **layered rule system** that defines, in a matrix, which agent loads which rules
-  - A **lifecycle hook pipeline** that enforces those rules (secrets, dangerous commands, budgets, deliverables) *mechanically* at every tool boundary
+  - A **lifecycle hook pipeline** that checks those rules (secrets, dangerous commands, budgets, deliverables) at every tool boundary
   - A **real-time monitoring dashboard** (the Atrium Monitor) that gathers every cost, outcome, and agent event in one place
   - A **self-improvement loop** designed to turn recurring failures into agent-instruction patches
     - Automatic instruction patches apply only after they win a live trial against the unchanged instructions, and risky changes apply only after user approval.
@@ -87,8 +94,10 @@
   - It *decomposes* your intent into sub-tasks, *delegates* each one to a specialist, and *synthesizes* the results.
   - It holds the full context alone and keeps control at every delegation boundary.
 - The only work it does itself is a tiny fix where handing it off would cost more than the work, and it first tells you why in one line.
-  - Targets a hook blocks, so they are always delegated: harness paths · sensitive files such as `.env`, credentials, and keys · new document files · the target files of an in-progress (`implementing`) plan
-  - If the plan list cannot be read, the edit is blocked (fail closed).
+  - Targets a hook blocks on the Write and Edit tools, so they are always delegated: sensitive files such as `.env`, credentials, and keys, and the harness's own hooks, rules, and scripts, each judged on the path as written and on its physical path
+  - Claude Code settings files are blocked on those tools for every agent, subagents included, because they decide which hooks run; you make those changes yourself.
+  - A write made through Bash is not blocked by these hooks; `rules/glass-atrium/core-security.md` → **Harness integrity** lists the targets and the limits.
+  - If the hook cannot judge a target path, the edit is blocked (fail closed).
 - The opposite model, the **Handoff Pattern** (agents transferring control directly among themselves), is **deliberately not supported** — and that is precisely the point.
 - **Delegation and recovery**
   - Each sub-task is routed by capability rather than by keyword or alias matching, so it is always clear who is doing what.
@@ -98,7 +107,7 @@
 - **Limits**
   - Per-agent turn budget: the harness applies it as a hard cap at spawn time.
   - Concurrency cap: the workflow engine runtime enforces it.
-  - Spawn depth: bounded structurally rather than by a policy number — no agent's frontmatter grants a re-spawn tool (Agent/Task/Workflow), and that tool list is frozen at spawn time.
+  - Spawn depth: bounded structurally rather than by a policy number — no agent's frontmatter grants a re-spawn tool (Agent/Task/Workflow), and that tool list is frozen at spawn time. A `claude` process started from a shell is outside this bound and falls under the `MAX_DEPTH=2` policy below.
 - **Mechanical layer and discipline layer** — the repository's rule files describe themselves the same way.
   - Mechanical layer (real code): the PreToolUse hook pipeline · harness integrity detection that compares the install against the release manifest (`glass-atrium doctor` — it detects rather than blocks; `glass-atrium update` restores) · the spawn-time tool freeze
   - Discipline (honor-system) layer: delegation retry, fallback, and escalation · the `MAX_DEPTH=2` policy number and its depth counting
@@ -113,7 +122,7 @@
 1. **You ask the orchestrator** (the main session) for something — fix a bug, plan a feature, write a report.
 2. **The orchestrator investigates and decomposes** the request, then consults the capability registry to assemble a team of specialist agents and an execution order.
 3. **It delegates each sub-task** — every delegation clears the PreToolUse hooks (dangerous-command blocking, secret scanning, scope-drift flagging, plan-verification gate) *before* the action actually runs.
-4. **The specialist agent does the work** — within its own scope rules, injected by the SubagentStart hook.
+4. **The specialist agent does the work** — within its own scope rules, delivered by the SubagentStart hook: by default an index of the rule documents plus each document's core sections, and the full text with `[hooks] scope_rules = "inline"`.
    - The turn budget is a hard cap applied at spawn time; the tool budget is an advisory meter that only warns.
    - A long task writing down its progress and stopping in a resumable state before it reaches the limit is designed discipline, not a mechanical guarantee.
    - Where the discipline does not hold, the hard cap cuts the work off mid-flight.
@@ -144,12 +153,11 @@
 - **Fleet of specialist agents** — routed by a capability registry (`agent-registry.json`) rather than by keyword (developers per stack, plus QA, planning · research · reporting, design, security, wiki, and meta).
 - **Layered rule system** — a global charter (`agents/GLASS_ATRIUM_GLOBAL_RULES.md`), core cross-cutting rules (`rules/`), and per-scope rules (`scoped/`), bound together by an explicit compliance matrix.
   - The rules loaded in every session hold only the sentences every session needs; the detail lives in reference files read on demand.
-    - Always-loaded set (the global charter + the `rules/glass-atrium/*.md` files without `paths:`, 8 files): 156,912 → 69,405 UTF-16 units
-      - The largest share is the always-loaded rule `rules/glass-atrium/orchestrator-role.md` (66,061 → 775 units) — its body moved to the on-demand `skills/glass-atrium-ops-orchestrator-role.md`, leaving only a stub.
-    - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`, 7,504 units), added by the SessionStart hook.
-    - The on-demand orchestrator skill (`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 99,449 bytes
-  - A CI test (`scripts/test/startup-budget.bats`) keeps the always-loaded set under 145,000 UTF-16 units.
-- **Lifecycle hook pipeline** — a set of hook scripts (`hooks/`) that mechanically enforce secrets, dangerous commands, budgets, and outcome records at every tool boundary.
+    - Always-loaded set: the global charter + the `rules/glass-atrium/*.md` files without `paths:`.
+      - `rules/glass-atrium/orchestrator-role.md` is only a stub there — its body lives in the on-demand `skills/glass-atrium-ops-orchestrator-role.md`.
+    - The main session additionally receives the orchestrator core (`scoped/orchestrator-core.md`), added by the SessionStart hook.
+  - Every session starts with the always-loaded set, so it has a cap: a CI test (`scripts/test/startup-budget.bats`) keeps it within 145,000 UTF-16 units. The goal for the whole startup load is under 150,000 characters; the difference is room for text the test cannot see (the user's memory index, a user `CLAUDE.md`).
+- **Lifecycle hook pipeline** — a set of hook scripts (`hooks/`) that check secrets, dangerous commands, budgets, and outcome records at every tool boundary. The dangerous-command filter is a heuristic safety net, not a security boundary.
 - **Self-improvement loop** — the autoagent daemon (`autoagent/`) is designed to turn accumulated outcome records and correction signals into agent-instruction patches.
   - It auto-applies only safe patches, keeps the original before each apply, and restores it if verification fails.
   - Risky changes (deletion, external calls, permissions, agent identity, and the like) go to a user-approval queue.
@@ -157,7 +165,7 @@
     - With no passed A/A result, the power check cannot pass, so no patch is generated.
     - A new install's first A/A opens automatically on its first writing cycle (a cycle that is not `--dry-run`).
     - Once an A/A has closed, failed closes included, the next one opens only when you run `daemon_cycle.py --aa-start` yourself.
-      - Run the installed copy (`~/.glass-atrium/autoagent/daemon_cycle.py`), not the checkout, once, with the Python interpreter the scheduled cycle uses (`AUTOAGENT_PYTHON_BIN` in `autoagent/daemon-cycle.sh`).
+      - Run the installed copy (`~/.glass-atrium/autoagent/daemon_cycle.py`), not the checkout, once, with the Python interpreter the scheduled cycle uses: `~/.glass-atrium/venv/bin/python3` when the install built its Python environment, otherwise `python3` (`AUTOAGENT_PYTHON_BIN` in `autoagent/daemon-cycle.sh` overrides both).
       - The command does not check that you are running it from the install.
       - If it is refused, it states the reason and exits non-zero without recording anything.
     - An open A/A restarts its measurement window by itself on the next writing cycle after a deploy changes the install fingerprint, so there is nothing for you to do.
@@ -185,6 +193,7 @@
   - Daemon cards: the model for self-improvement and wiki-compile calls · a per-call budget cap · effort and output-token limits for each generation and pre-verify stage
     - The budget is not a monthly billing limit but a per-call hard cap that stops a single call from running away.
     - The daemon reads `daemon-config.json` once per cycle and applies it; a drift warning appears when the saved value differs from the one actually applied.
+    - To cap a whole self-improvement cycle, add `"cycle_max_budget_usd": "40.00"` (any 2-decimal amount) to `daemon-config.json`. Each call counts at its per-call cap, and once the next agent would not fit, the rest wait for the next cycle. Unset means no cycle cap; a malformed value, or a `daemon-config.json` that is not valid JSON, fails the cycle (exit 9) until it is fixed. The check runs before each agent starts, and an agent that has started finishes its retries: each worker retry (up to two after a transient failure, plus one after an unparseable reply) counts at the worker cap again, so a cycle can end up to three worker caps above the ceiling. A ceiling below one agent's worker + pre-verify caps starts no agent, and the log says so. Only the self-improvement loop is capped; the wiki daemon's calls are not counted.
 - **Owner queue** — on the monitor's **Queue** screen you answer the decisions and reports that sessions post, and send work orders to sessions.
   - The screen is a desk that fills one PC screen (for a phone, see Remote access below), and its three columns stay put: the session list on the left · the item list in the middle · **Orders** on the right.
     - A decision or report picked from the list opens in the middle column as a one-page sheet in place of the list, and you answer in the input below the sheet.
@@ -221,7 +230,7 @@
   - It is consulted first, ahead of any new research or analysis, to reuse existing knowledge.
 - **Internal agent skills** — progressive-disclosure `SKILL.md` packages that the agents and orchestrator invoke automatically (see [Skills](#skills-the-internal-quality-layer)).
 - **Per-file symlink farm install** — idempotently creates `~/.claude/<rel>` → `~/.glass-atrium/<rel>` symlinks at the file level, not the directory level, so they coexist with user-owned files without conflict.
-- **5 background daemons** — `com.glass-atrium.*` launchd jobs, all declared in `config.toml`.
+- **5 background daemons** — `com.glass-atrium.*` launchd jobs (systemd user units on Linux), all declared in `config.toml`.
   - 1 resident (keepalive): monitor
   - 4 scheduled: monitor log rotation · PG backup · autoagent cycle · wiki compile
   - Like heating and ventilation left running through the night, they are the building's utility room — designed never to stop, with nobody's hand on the switch.
@@ -233,7 +242,7 @@
   - A worktree is deleted only when all four checks pass: its branch is contained in main (or the `--deployed` commit) · there are no uncommitted changes or untracked files · there is no write lock · no process is running inside the folder
     - A process with no owner is cleaned up with a termination signal (TERM); if a process belongs to another session, that worktree is left as it is.
   - It never uses a forced delete and never deletes a branch. If git refuses, that is the answer.
-- **Zero secret material in the repository** — peer-auth-only PostgreSQL (no passwords), secret-scan hooks, and a release-gate PII scan.
+- **Zero secret material in the repository** — PostgreSQL over its Unix socket with peer auth only (no passwords, TCP off, owner-only socket; `glass-atrium doctor` warns otherwise), secret-scan hooks, and a release-gate PII scan.
   - When the secret-scan hook blocks a write, it stays blocked.
     - There is one exception. A write caught only by the generic credential-assignment rule (`SEC-013`) can be approved once by the owner on the Queue screen, for exactly those lines.
       - The hook registers the blocked lines with the monitor as a request, and the session posts only the request number, without the line contents, as an approval decision.
@@ -252,19 +261,23 @@
 
 ## Quickstart
 
-- **Prerequisites**: macOS (Apple Silicon and Intel alike) · a **logged-in Claude subscription account**
+- **Prerequisites**: macOS (Apple Silicon and Intel alike) or Debian/Ubuntu Linux · a **logged-in Claude subscription account**
   - Every other dependency, the Claude Code CLI included, is detected and installed by the install TUI with your consent.
   - Two steps are yours to take.
-    - Approving the Xcode Command Line Tools install dialog
+    - Approving the Xcode Command Line Tools install dialog (macOS)
     - Logging in with `claude` (the install stops here if that does not go through)
-- What a single consent can install: `postgresql@18` · `node@24` · `bun` · `sqlite` with FTS5 support · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · the `claude` CLI · Python libraries (`psycopg` · `psycopg2-binary` · `PyYAML`)
+  - On Linux, install Node.js 24+ and bun yourself first: the stock apt repositories carry neither, so the installer names them and stops. A distribution without apt gets the full list of what to install by hand.
+- What a single consent can install: `postgresql@18` · `node@24` · `bun` · `sqlite` with FTS5 support · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · the `claude` CLI · Python libraries at pinned versions (`psycopg` · `psycopg2-binary` · `PyYAML`)
   - Anything already present is skipped.
-  - Most of a first install's time goes to Homebrew downloads and the monitor build.
+  - The Python libraries go into the harness's own virtual environment (`~/.glass-atrium/venv`, built with `python3 -m venv`), not into your user or system site-packages. Where `python3` cannot build one, the installer says so and falls back to `pip install --user`; `glass-atrium doctor` shows which of the two is in use and with which versions, and `glass-atrium update` keeps an existing environment at the pinned versions.
+  - On Debian/Ubuntu the same set comes from apt (`postgresql`, `sqlite3`, the CLI tools, `python3-venv`, `python3-pip`), without Node.js and bun.
+  - Most of a first install's time goes to package downloads and the monitor build.
 
 ```sh
-curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
+curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- This one line runs the latest release's `install.sh` as it was downloaded, relying on TLS and on GitHub alone for where it came from. To check the installer's origin first, download it and verify it as [Verifying a release](SECURITY.md#verifying-a-release) shows, then run it.
 - When the interactive menu opens, choose **Install**.
   - The menu entries are Install · Token Setup (issues only the headless OAuth token the daemons use) · Monitor (opens the dashboard in a browser) · Uninstall · Quit.
   - Once it finishes, the dependencies and daemons are configured and started automatically.
@@ -351,6 +364,11 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
   - The remote access keys and registered-device records (the CA each device trusts you must remove yourself)
 - Your own files are left untouched.
   - The `~/.glass-atrium` folder holding the real files also remains.
+- The daemons' headless token file (`~/.glass-atrium/secrets/claude-auth.env`, written by Token Setup) is deleted.
+  - Deleting the file does not revoke the token itself. `claude setup-token` issues it for one year, and it stays valid until that year ends.
+- The Python environment the install built (`~/.glass-atrium/venv`) is deleted; a reinstall rebuilds it. Python libraries that a fallback install put in your user site stay.
+- PostgreSQL itself and the packages the install added with your consent stay.
+  - The server keeps running; the uninstall never stops it, since other software may be using it. If nothing else does, stop it yourself (`brew services stop postgresql@<version>` on macOS, `sudo systemctl stop postgresql` on Linux).
 - `~/.claude` is **not** emptied completely.
   - The update baseline (`~/.claude/data/update/baseline-manifest.json`) and the base@install store of original agents (`~/.claude/data/update/base-agents/`) stay by default.
   - They are the reference points that let a reinstall carry your own agent edits forward through a 3-anchor merge.

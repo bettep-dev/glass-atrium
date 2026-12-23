@@ -27,6 +27,13 @@ import Fastify, { type FastifyInstance } from "fastify";
 
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerDashboardRoutes } from "../src/server/routes/dashboard.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const DASHBOARD_UPDATE_STUB_DIR_PREFIX = "dashboard-update-stub-";
+
+// The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
 
 const MARKER = `dashupd-${randomUUID().slice(0, 8)}`;
 const VERSION = `9.9.9-${MARKER}`;
@@ -38,6 +45,7 @@ let app: FastifyInstance;
 let stubDir: string;
 let launchctlLog: string;
 let updateArgvLog: string;
+let updateRootLog: string;
 let headlessSentinel: string;
 let oneshotPlist: string;
 let updateStub: string;
@@ -48,9 +56,10 @@ let dbReady = false;
 const createdJobIds: bigint[] = [];
 
 before(async () => {
-  stubDir = mkdtempSync(path.join(tmpdir(), "dashboard-update-stub-"));
+  stubDir = mkdtempSync(path.join(tmpdir(), DASHBOARD_UPDATE_STUB_DIR_PREFIX));
   launchctlLog = path.join(stubDir, "launchctl.log");
   updateArgvLog = path.join(stubDir, "update-argv.log");
+  updateRootLog = path.join(stubDir, "update-root.log");
   headlessSentinel = path.join(stubDir, "headless-called");
   oneshotPlist = path.join(stubDir, "com.glass-atrium.update-oneshot.plist");
 
@@ -62,6 +71,7 @@ before(async () => {
     `#!/usr/bin/env bash
 set -u
 printf '%s\\n' "$*" >> "\${STUB_UPDATE_ARGV_LOG}"
+printf '%s\\n' "\${GA_ROOT:-}" >> "\${STUB_UPDATE_ROOT_LOG}"
 case "$1" in
   --render-oneshot)
     out="\${ATRIUM_UPDATE_ONESHOT_PLIST}"
@@ -114,8 +124,10 @@ esac
   process.env.STUB_HEADLESS_SENTINEL = headlessSentinel;
   process.env.STUB_LAUNCHCTL_LOG = launchctlLog;
   process.env.STUB_UPDATE_ARGV_LOG = updateArgvLog;
+  process.env.STUB_UPDATE_ROOT_LOG = updateRootLog;
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerDashboardRoutes(app);
   await app.ready();
 
@@ -139,6 +151,7 @@ after(async () => {
     "STUB_LAUNCHCTL_LOG",
     "STUB_LAUNCHCTL_EXIT",
     "STUB_UPDATE_ARGV_LOG",
+    "STUB_UPDATE_ROOT_LOG",
     "ATRIUM_UPDATE_STALE_MS",
   ]) {
     delete process.env[key];
@@ -157,7 +170,7 @@ after(async () => {
   }
   await disconnectPrisma();
   if (stubDir) {
-    rmSync(stubDir, { recursive: true, force: true });
+    deleteTempDirectory(stubDir, DASHBOARD_UPDATE_STUB_DIR_PREFIX);
   }
 });
 
@@ -177,6 +190,7 @@ beforeEach(async () => {
   rmSync(headlessSentinel, { force: true });
   rmSync(launchctlLog, { force: true });
   rmSync(updateArgvLog, { force: true });
+  rmSync(updateRootLog, { force: true });
   if (dbReady) {
     await scrubJobs();
   }
@@ -211,7 +225,7 @@ async function reservedRows(since: Date): Promise<Array<{ id: string; status: st
 async function apply(): Promise<{ statusCode: number; body: Record<string, unknown> }> {
   const res = await app.inject({
     method: "POST",
-    url: "/api/dashboard/update",
+    url: "/api/dashboard/update", headers: PAGE_HEADERS,
     payload: { mode: "apply" },
   });
   const body = res.json() as Record<string, unknown>;
@@ -226,7 +240,7 @@ async function apply(): Promise<{ statusCode: number; body: Record<string, unkno
 // the two-step modes are rejected at the boundary.
 // ---------------------------------------------------------------------------
 test("validation: non-object body → 400 invalid_body(field=body)", async () => {
-  const res = await app.inject({ method: "POST", url: "/api/dashboard/update", payload: [] });
+  const res = await app.inject({ method: "POST", url: "/api/dashboard/update", headers: PAGE_HEADERS, payload: [] });
   assert.strictEqual(res.statusCode, 400);
   assert.deepStrictEqual(res.json(), { error: "invalid_body", field: "body", reason: "must be a JSON object" });
 });
@@ -234,7 +248,7 @@ test("validation: non-object body → 400 invalid_body(field=body)", async () =>
 test("validation: unknown mode → 400 invalid_body(field=mode)", async () => {
   const res = await app.inject({
     method: "POST",
-    url: "/api/dashboard/update",
+    url: "/api/dashboard/update", headers: PAGE_HEADERS,
     payload: { mode: "nope" },
   });
   assert.strictEqual(res.statusCode, 400);
@@ -244,7 +258,7 @@ test("validation: unknown mode → 400 invalid_body(field=mode)", async () => {
 test("validation: two-step mode 'preview' → 400 invalid_body(field=mode)", async () => {
   const res = await app.inject({
     method: "POST",
-    url: "/api/dashboard/update",
+    url: "/api/dashboard/update", headers: PAGE_HEADERS,
     payload: { mode: "preview" },
   });
   assert.strictEqual(res.statusCode, 400);
@@ -254,7 +268,7 @@ test("validation: two-step mode 'preview' → 400 invalid_body(field=mode)", asy
 test("validation: two-step mode 'commit' → 400 invalid_body(field=mode)", async () => {
   const res = await app.inject({
     method: "POST",
-    url: "/api/dashboard/update",
+    url: "/api/dashboard/update", headers: PAGE_HEADERS,
     payload: { mode: "commit", confirm: "a".repeat(64) },
   });
   assert.strictEqual(res.statusCode, 400);
@@ -310,6 +324,21 @@ test("apply enqueued: the route invokes update.sh with --render-oneshot and noth
 
   const argv = readFileSync(updateArgvLog, "utf8").trim().split("\n");
   assert.deepStrictEqual(argv, ["--render-oneshot"], "one updater invocation, --render-oneshot");
+});
+
+test("apply under an ATRIUM_ROOT override: update.sh renders for that install", async (t) => {
+  if (!dbReady) return t.skip("DB unavailable");
+  if (await foreignInProgress()) return t.skip("foreign in-progress row present");
+  const root = path.join(stubDir, "other-install");
+  process.env.ATRIUM_ROOT = root;
+  t.after(() => {
+    delete process.env.ATRIUM_ROOT;
+  });
+
+  const { statusCode } = await apply();
+
+  assert.strictEqual(statusCode, 200);
+  assert.strictEqual(readFileSync(updateRootLog, "utf8"), `${root}\n`);
 });
 
 // ---------------------------------------------------------------------------

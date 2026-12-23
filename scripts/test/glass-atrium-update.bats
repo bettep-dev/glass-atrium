@@ -36,7 +36,7 @@ setup() {
   command -v jq >/dev/null 2>&1 || skip "jq required"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   command -v diff >/dev/null 2>&1 || skip "diff required"
-  WORK="$(cd -- "$(mktemp -d -t ga-update-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-update-bats.XXXXXX)"
   INSTALL="${WORK}/install" # sandbox GA_ROOT (the live install under test)
   NEWSRC="${WORK}/newsrc"   # the staged new-release tree (test seam source)
   STATE="${WORK}/state"     # reports / baseline sandbox
@@ -103,6 +103,18 @@ write_manifest() {
     printf '{"version":"1.0.0","files":[%s],"hashes":{%s}}\n' \
       "${files%,}" "${hashes%,}" >"${out}"
   fi
+}
+
+# Give the sandbox install the lib functions the render step calls for the job log dir (update.sh →
+# update_launchd_log_dir), naming a dir under WORK so no run makes one in the real HOME.
+# test/launchd-log-dir.bats runs the real functions.
+seed_log_dir_lib() {
+  mkdir -p -- "${INSTALL}/lib"
+  cat >"${INSTALL}/lib/ga-core.sh" <<STUB
+ga_init_env() { :; }
+get_launchd_log_dir() { printf '%s\\n' "${WORK}/logs"; }
+ensure_launchd_log_dir() { mkdir -p -- "${WORK}/logs"; }
+STUB
 }
 
 # Seed the charter pair as the live tree carries it: a real file plus the link row
@@ -1032,7 +1044,8 @@ print(em.load_base_text("agents/dev-a.md", state_dir="'"${STATE}/update-state"'"
   [ "${op_line}" -lt "${emit_line}" ]
   # Non-comment occurrences only: the header seam list names the env var in prose.
   [ "$(grep -n 'ATRIUM_UPDATE_PG_HELPER' "${SKILL}" | grep -cvE ':[[:space:]]*#')" -eq 1 ]
-  [ "$(grep -cF 'python3 "${helper}"' "${SKILL}")" -eq 1 ]
+  # the pipe starts under the resolved interpreter (the pinned environment, else python3)
+  [ "$(grep -cF '"$(update_get_pkg_python)" "${helper}"' "${SKILL}")" -eq 1 ]
 
   # Leg 3 — observe the write channels on a real INTERACTIVE run. All three anchors
   # of the EDITABLE region differ, so the gap is contested; the dual-write CLI is
@@ -1931,6 +1944,7 @@ MOCK
   write_mock_npm "${WORK}/npm"
   write_mock_launchctl "${WORK}/launchctl"
   mkdir -p "${WORK}/monitor" # a monitor dir so the build step runs
+  seed_log_dir_lib
   seed_file "${INSTALL}" "scripts/tool.sh" "old"
   seed_file "${NEWSRC}" "scripts/tool.sh" "new content"
   write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
@@ -2198,6 +2212,7 @@ printf 'glass-atrium: unknown internal subcommand: %s\n' "$1" >&2
 exit 2
 STUB
   chmod +x "${INSTALL}/glass-atrium"
+  seed_log_dir_lib
   run --separate-stderr bash -c '
     '"$(declare -f load_skill)"'
     INSTALL="'"${INSTALL}"'"; STATE="'"${STATE}"'"
@@ -2476,6 +2491,7 @@ seed_monitor_heal_state() {
   local claude="${WORK}/bin/claude"
   mkdir -p "${WORK}/bin"
   write_mock_claude "${claude}"
+  seed_log_dir_lib
   run bash -c '
     '"$(declare -f load_skill)"'
     INSTALL="'"${INSTALL}"'"; STATE="'"${STATE}"'"
@@ -2491,6 +2507,8 @@ seed_monitor_heal_state() {
   grep -q "<string>com.glass-atrium.update-oneshot</string>" "${WORK}/oneshot.plist"
   grep -q "<string>--headless</string>" "${WORK}/oneshot.plist" # runs headless update.sh
   grep -q "<key>RunAtLoad</key>" "${WORK}/oneshot.plist"        # one-shot: runs on bootstrap
+  # launchd passes no shell environment → the plist names the install the job updates
+  grep -A1 "<key>GA_ROOT</key>" "${WORK}/oneshot.plist" | grep -qF "<string>${INSTALL}</string>"
   if command -v plutil >/dev/null 2>&1; then
     run plutil -lint -s "${WORK}/oneshot.plist"
     [ "$status" -eq 0 ] # the rendered plist is valid
@@ -2543,7 +2561,7 @@ seed_monitor_heal_state() {
   [[ "$output" == *"claude NOT resolvable on the launchd plist PATH"* ]]
 }
 
-@test "P3: --restore-agents restores agent bodies from the agents-bak before-image (git-revert replacement)" {
+@test "--restore-agents restores agent bodies from the agents-bak before-image" {
   local cyc="2026-07-01_update-1.0.0_093000_4242"
   mkdir -p "${WORK}/agents-bak/${cyc}"
   printf 'BEFORE IMAGE BODY' >"${WORK}/agents-bak/${cyc}/dev-a.md.bak"
@@ -2570,7 +2588,7 @@ seed_monitor_heal_state() {
     ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
     AUTOAGENT_BACKUP_DIR="${WORK}/agents-bak" \
     bash "${SKILL}" --restore-agents "../etc/evil"
-  [ "$status" -eq 10 ] # SECURITY: request-supplied id cannot escape the base dir
+  [ "$status" -eq 10 ] # SECURITY: operator-supplied id argument cannot escape the base dir
   [[ "$output" == *"invalid cycle-id"* ]]
 }
 
@@ -4186,4 +4204,80 @@ STUB
     cat "${ledger}"
     return 1
   }
+}
+
+# Apply of a changed scripts/tool.sh beside one arriving migration (MIG_SQL) under the real migration
+# contract checker. MIG_INSTALLED names a migration already on the install; MIG_SAME names a second
+# migration that arrives in the same update. GA_SKIP_DB_SETUP keeps the run off any database; the
+# monitor build the arriving migration triggers runs `true` in place of npm.
+run_migration_gate_apply() {
+  local migrations="monitor/prisma/migrations" rels=("scripts/tool.sh")
+  local arriving="${migrations}/20270102000000_drop_meadow/migration.sql"
+  seed_file "${INSTALL}" "scripts/tool.sh" "old"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "new content"
+  seed_file "${INSTALL}" "${migrations}/20260101000000_init/migration.sql" "CREATE TABLE t (meadow int);"
+  seed_file "${NEWSRC}" "${migrations}/20260101000000_init/migration.sql" "CREATE TABLE t (meadow int);"
+  rels+=("${migrations}/20260101000000_init/migration.sql")
+  if [[ -n "${MIG_INSTALLED:-}" ]]; then
+    seed_file "${INSTALL}" "${migrations}/${MIG_INSTALLED}/migration.sql" "-- reads of meadow stop here"
+    seed_file "${NEWSRC}" "${migrations}/${MIG_INSTALLED}/migration.sql" "-- reads of meadow stop here"
+    rels+=("${migrations}/${MIG_INSTALLED}/migration.sql")
+  fi
+  if [[ -n "${MIG_SAME:-}" ]]; then
+    seed_file "${NEWSRC}" "${migrations}/${MIG_SAME}/migration.sql" "-- reads of meadow stop here"
+    rels+=("${migrations}/${MIG_SAME}/migration.sql")
+  fi
+  seed_file "${NEWSRC}" "${arriving}" "${MIG_SQL}"
+  rels+=("${arriving}")
+  write_manifest "${WORK}/manifest.json" "${rels[@]}"
+  run --separate-stderr env -u ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION -u ATRIUM_UPDATE_MIGRATION_CHECK \
+    GA_SKIP_DB_SETUP=1 \
+    ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION="${ALLOW_DESTRUCTIVE:-}" \
+    GA_ROOT="${INSTALL}" \
+    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
+    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
+    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
+    ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
+    ATRIUM_UPDATE_NPM=true \
+    bash "${SKILL}"
+}
+
+@test "the migration contract gate refuses an arriving destructive migration before any file is swapped, unless its expand half is installed" {
+  local drop='ALTER TABLE t DROP COLUMN meadow;'
+  local marked='-- contract-of: 20270101000000_expand_meadow\nALTER TABLE t DROP COLUMN meadow;'
+  # name | sql (printf %b) | installed expand | expand in the same update | override | want status | applied | stderr needle
+  local rows=(
+    "an additive migration applies|ALTER TABLE t ADD COLUMN harbor int;||||0|1|none drops or renames"
+    "an unmarked column drop is refused with the named code|${drop}||||20|0|no '-- contract-of:' line"
+    "a contract half whose expand half is installed applies|${marked}|20270101000000_expand_meadow|||0|1|none drops or renames"
+    "a contract half arriving with its expand half is refused|${marked}||20270101000000_expand_meadow||20|0|arrives in this same update"
+    "the override applies past an unmarked column drop|${drop}|||1|0|1|ATRIUM_UPDATE_ALLOW_DESTRUCTIVE_MIGRATION set"
+  )
+  local row name want_status want_applied needle applied i=0
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name MIG_SQL MIG_INSTALLED MIG_SAME ALLOW_DESTRUCTIVE want_status want_applied needle <<<"${row}"
+    MIG_SQL="$(printf '%b' "${MIG_SQL}")"
+    i=$((i + 1))
+    WORK="${BATS_TEST_TMPDIR:?}/gate-row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state"
+    mkdir -p -- "${INSTALL}" "${NEWSRC}" "${STATE}"
+    run_migration_gate_apply
+    [[ "${status}" -eq "${want_status}" ]] || {
+      echo "${name}: status ${status}"
+      echo "${stderr}"
+      return 1
+    }
+    applied=0
+    [[ "$(cat "${INSTALL}/scripts/tool.sh")" != "new content" ]] || applied=1
+    [[ "${applied}" -eq "${want_applied}" ]] || {
+      echo "${name}: applied=${applied}"
+      echo "${stderr}"
+      return 1
+    }
+    [[ "${stderr}" == *"${needle}"* ]] || {
+      echo "${name}: stderr lacks ${needle}"
+      echo "${stderr}"
+      return 1
+    }
+  done
 }

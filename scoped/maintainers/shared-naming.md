@@ -22,13 +22,13 @@ Maintainer-facing material for that rule file. Nothing here binds an agent; the 
 
 ## The delta-core — edit rules
 
-- **Delivery**: the whole rule file reaches every member through the part slots (`hooks/lib/inject_chunk.py`, selected by `rules.shared`), packed at heading boundaries.
+- **Delivery**: the rule file reaches every member through the part slots (`hooks/lib/inject_chunk.py`, selected by `rules.shared`) — by default `## Agent Injection Core` and `## Core rules outside the delta-core` in print plus an index line for the rest; under `[hooks] scope_rules = "inline"` the whole file, packed at heading boundaries.
   - It carries no `AGENT-INJECT` marker: `rules/glass-atrium/core-compliance-matrix.md` → **Slot 1 MUST carry no scope-file text**.
 - **Admission test**: the delta-core and `## Core rules outside the delta-core` hold only rules an agent gets wrong without them — a divergence from the model's default, or a closed vocabulary it cannot guess.
   - Model-inferable rules stay out: padding verbs and the noise nouns Data/Info/Manager.
   - Lookup tables stay in the skill (`## On-demand detail`).
   - The delta-core carries each rule, one Bad → Good pair and the exclusions a DEV agent needs to write a compliant name.
-- **Edge-case verdicts**: every other verdict that shapes a name lives once in the `## Edge-case verdicts —` sections, which DEV agents and the reviewer both receive.
+- **Edge-case verdicts**: every other verdict that shapes a name lives once in the `## Edge-case verdicts —` sections, which DEV agents and the reviewer both receive — named in the index line by default, in print under inline delivery.
   - A shape the rule text already settles word for word gets no row (a plain generic-terminal, bound-qualifier or `user`/`newUser` case); add a row only where two readers could split.
   - The reviewer keeps review mechanics only, in `agents/glass-atrium-qa-code-reviewer.md` → `### Naming Checks`: which identifiers it judges, the severity, and the **Naming edge cases** lead.
   - Rename `### Naming Checks` or the **Naming edge cases** lead and fix this note in the same pass.
@@ -84,8 +84,9 @@ Requirements for any regeneration of `manifest.json`; check each against the tre
 - **Fix any demoted file mode first**: `scripts/generate-manifest.sh` records the raw `stat` mode unnormalised and both install paths chmod landed files to it, so a demoted mode is regenerated at that mode and then applied at it.
 - **Track every new file first**: the script takes its file list from `git ls-files`.
 - **Commit the output with the rest of the change set.**
-- **It is a PR-time gate**: `.github/workflows/ci.yml` → `test-install-macos` carries no path filter and no `if:`, so it runs on every PR into `main` or `feature/pa-epic`, and its `publish-release.sh build` step runs `verify_manifest` → `generate-manifest.sh --check`.
-  - `scripts/test/manifest-check-clean.bats` runs the same check in the path-filtered `scripts/test` bats leg.
+- **It is a PR-time gate**: `.github/workflows/ci.yml` → `gate-doctor` → step `manifest-drift` runs `generate-manifest.sh --validate`, then `--check`, on the committed copy, and a stale one fails the job.
+  - The job carries no path filter and no `if:`, so it runs on every PR into `main`, `develop` or `feature/pa-epic`; every test job needs it, so none runs until the manifest is current.
+  - `scripts/test/manifest-check-clean.bats` checks the committed copy's structure only (`--validate`).
   - `scripts/generate-manifest.sh --check` shows whether the tree has diverged; a regeneration closes every stale hash, not only those of the files it adds.
 
 ## Open

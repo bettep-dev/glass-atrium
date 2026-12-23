@@ -8,6 +8,8 @@
 # Reconciled by agent_lifecycle sync-inject as one of its tracked arrays: the writer edits THIS
 # file for STYLEREF_AGENTS and inject-scope-rules.sh for BUDGET_DEV_AGENTS.
 
+# An inherited _STYLEREF_ROSTER_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _STYLEREF_ROSTER_LOADED 2>/dev/null || true
 # Double-source guard.
 if [[ -n "${_STYLEREF_ROSTER_LOADED:-}" ]]; then
   return 0 2>/dev/null || true

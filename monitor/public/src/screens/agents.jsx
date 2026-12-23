@@ -1,6 +1,19 @@
-// 에이전트 성과 화면 (live data via /api/agents/*) — RED method 6-카드.
-// 단일 글로벌 period 토글 → 모든 fetch days 동기 (AbortController 1개/wave) · G4 failure-reasons 만 selectedAgent 변경 시 별도 wave.
-// Hooks aliased with Ag suffix — window-scope collision 회피.
+// Agent performance screen (live data via /api/agents/*) — RED method 6 cards.
+// A single global period toggle → every fetch's days stays in sync (one AbortController per wave) · only the drawer's failure-reasons fetch runs a separate wave when selectedAgent changes.
+// Hooks aliased with Ag suffix — avoids window-scope collisions.
+import {
+  AbsentValue, AgentName, AlertCard, Badge, Bar, BulletBar, CARD_SLOTS, Card, CardInfo, Cluster, DayTokens, DetailField,
+  DetailSurface, Disclosure, DisclosureButton, EMPTY_VALUE_TEXT, EmptyState, FreshnessStamp, HeadStatus,
+  INITIAL_REGION_STATE, Icon, LOW_N_MIN, LoadingPlaceholder, LowSampleMark, MachineString, MiniBars, NoWrap,
+  OUTCOME_BREAKAGE_CRIT_SHARE, PageErrorBanner, PageHeader, RefreshButton, RegionFailure, RegionUnavailable,
+  SectionLabel, SplitRow, Stack, StatNotes, StatRow, StatusDot, TONE_ICON, Table, TableCell, TableRow, TrendChart,
+  TypeScaleStyle, formatDecimal, formatDuration, formatInt, formatKstDateTime, formatKstDay, formatKstFull, formatPct,
+  formatPctWithDenominator, formatRelativeTime, getAgentDisplayName, getChartImageProps, getChartXAxisProps,
+  getErrorCopy, getFetchError, getReadFailureCause, getRegionSummary, getRegionView, getRowFocusProps, getSlotRows,
+  getSourceFailures, getViewState, hasRegionRows, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
+  setViewState, watchViewState,
+} from "../ui.js";
+
 const {
   useState: useStateAg,
   useEffect: useEffectAg,
@@ -16,10 +29,10 @@ const AGENT_PERIODS = [
   { value: 90, label: '90d' },
 ];
 
-// core-outcome-record.md task_type 9종 canonical enum mirror — 서버 SoT 는
-// src/server/task-types.ts TASK_TYPES (Babel-standalone in-browser JSX 라 import 불가 ·
-// 값 동기는 이 cross-layer 참조 주석으로 추적). 비코드 4종 (review/diagnosis/doc/cleanup)
-// 누락 시 해당 outcome 이 매트릭스에서 조용히 사라진다.
+// Mirror of the 9 canonical task_type enum values in core-outcome-record.md — the server SoT is
+// src/server/task-types.ts TASK_TYPES (Babel-standalone in-browser JSX cannot import it ·
+// value sync is tracked by this cross-layer reference comment). If the 4 non-code values (review/diagnosis/doc/cleanup)
+// are missing, those outcomes silently vanish from the matrix.
 const TASK_TYPE_COLUMNS = [
   { key: 'bug-fix',   label: 'bug-fix'   },
   { key: 'feature',   label: 'feature'   },
@@ -32,8 +45,8 @@ const TASK_TYPE_COLUMNS = [
   { key: 'cleanup',   label: 'cleanup'   },
 ];
 
-// revision_count 분포 — server enum 순서 (stacked bar left→right).
-// a quantity, not a severity → solid --data segments split by --elev separators, counts in visible text (spec 44084 §7, §1 --data floor)
+// revision_count distribution — server enum order (stacked bar left→right).
+// a quantity, not a severity → solid --data segments split by --elev separators, counts in visible text
 const REVISION_BUCKETS = [
   { key: '0',  label: '0'  },
   { key: '1',  label: '1'  },
@@ -44,19 +57,19 @@ const REVISION_BUCKETS = [
 
 const MATRIX_AGENT_CAP = 25;
 
-// PG fallback 분류 — learning-aggregator.py 3-종 (agent_id_missing / deprecated_agent / legacy_unknown).
-// 정상 agent 와 시각적 분리 + 라벨/툴팁으로 식별성 보존.
+// PG fallback categories — the 3 from learning-aggregator.py (agent_id_missing / deprecated_agent / legacy_unknown).
+// Visually separated from normal agents + identifiability kept through labels/tooltips.
 const UNKNOWN_AGENT_ID = 'unknown';
 const UNKNOWN_AGENT_LABEL = 'Unidentified (old)';
 const UNKNOWN_AGENT_TITLE =
   "Work that couldn't be matched to a current agent — agent_id_missing / deprecated_agent / legacy_unknown (PG fallback)";
 
-// 저활용 agent 임계 anchor — 30일 기준 SubagentStart < 3 회.
-// 정보성 badge — 삭제 trigger 아님 (삭제 의사결정은 별도 단계).
-// invocations 는 선택 ?days window 상대값 → 임계도 window 비례 환산 (아래 helper).
+// Underused agent threshold anchor — SubagentStart < 3 times over 30 days.
+// Informational badge — not a delete trigger (the delete decision is a separate step).
+// invocations are relative to the selected ?days window → the threshold is scaled to the window too (helper below).
 const LOW_INVOCATION_PER_30D = 3;
 
-// 30d anchor 임계를 선택 window 로 비례 환산 — 최소 1 (0 임계는 badge 무의미).
+// Scales the 30d anchor threshold to the selected window — minimum 1 (a 0 threshold makes the badge meaningless).
 function lowInvocationThresholdForWindow(days) {
   return Math.max(1, Math.round(LOW_INVOCATION_PER_30D * (Number(days) || 30) / 30));
 }
@@ -65,10 +78,10 @@ const CIRCUIT_BREAKER_UNREADABLE_COPY = 'circuit-breaker state unreadable — ch
 // One slot for the top-N failing card and the lifecycle card it pairs with → the two fill one row height at xl.
 const PAIRED_CARD_SIZE = 'S';
 
-// 랭킹 최소 표본 floor (A5) — 합산 분모(성공+실패) < 3 쌍은 비율 신뢰 불가 → 랭킹 제외.
+// Ranking minimum sample floor — pairs with a summed denominator (success+fail) < 3 have an unreliable ratio → excluded from ranking.
 const TOPN_MIN_SAMPLE = 3;
 
-// Recharts 비-Responsive 환경의 sparkline 크기 (success-rate matrix cell 밀도).
+// Sparkline size for Recharts in a non-Responsive setting (success-rate matrix cell density).
 const SPARK_WIDTH  = 60;
 const SPARK_HEIGHT = 20;
 
@@ -77,13 +90,13 @@ const CONCERN_CLAMP_STYLE = { display: '-webkit-box', WebkitLineClamp: 2, Webkit
 // Delete reads destructive without the filled weight of a primary action.
 const DELETE_OUTLINE_STYLE = { color: 'rgb(var(--crit))', borderColor: 'rgb(var(--crit))' };
 
-// 드로어 Recent activity 섹션 — per-agent 최근 outcomes 표시 건수 (drawer 높이 대비 확정값).
+// Drawer Recent activity section — number of recent per-agent outcomes shown (settled against the drawer height).
 const RECENT_ACTIVITY_LIMIT = 8;
 // per-row height reserved while a drawer section loads — matches a settled row, so the section does not jump
 const DRAWER_SKELETON_ROW_PX = 36;
 
-// SubagentStop 미페어 outcome 의 learning-aggregator 합성 fallback — 실 에이전트 아님.
-// 100% 성공률은 합성 버킷의 산물 (의미 없음) → 라벨/툴팁 분리로 오인 차단 (CF6).
+// learning-aggregator synthetic fallback for outcomes with no paired SubagentStop — not a real agent.
+// A 100% success rate is an artefact of the synthetic bucket (meaningless) → separate labels/tooltips prevent misreading.
 const SYNTHETIC_SENTINEL_AGENT_ID = 'subagent_stop_missing';
 const SYNTHETIC_SENTINEL_LABEL = 'Placeholder bucket (unpaired SubagentStop)';
 
@@ -135,13 +148,46 @@ const NOTE = {
     + 'No record (agent ledger) counts launches minus runs from the agent summary, so the two can differ.',
 };
 
-// 'unknown' / 'subagent_stop_missing' — non-actionable agent ID 묶음 (radar / row 시각 분리).
+// What a column head means is the same in every state of its table → the card's ⓘ, one `label — sentence` paragraph per
+// head (StatNotes), never a hover-only title on the head (design.md §5.3 · §12.8).
+// No record and Unfinished keep their head hover as well: it repeats their ⓘ paragraph, so nothing is hover-only.
+const SUMMARY_TERMS = [
+  { label: 'Runs', info: 'Times the agent finished and reported a result (outcome records)' },
+  { label: 'No record', info: NOTE.NO_RECORD },
+  { label: 'Failed or blocked', info: 'Failed or blocked = fail + blocked (blocked = a compliant halt, not a defect)' },
+  { label: 'P95', info: 'p95 of paired Start→Stop durations — the response-time card folded into this column' },
+];
+const FAILING_PAIRS_TERMS = [
+  {
+    label: 'Last failure',
+    info: 'Most recent failure per agent — failure-patterns last_breakage_at (fail+blocked) preferred · falls back to success-rate event_date (fail only)',
+  },
+];
+const LIFECYCLE_TERMS = [
+  { label: 'Finished', info: 'completed outcome count (finished normally)' },
+  { label: 'Unfinished', info: NOTE.UNFINISHED },
+];
+// The agent drawer's own terms, top to bottom (Reliability, then Quality) → the ⓘ in the drawer's head, the lines they
+// explain carrying no hover-only title.
+const AGENT_DRAWER_TERMS = [
+  {
+    label: 'Why tasks failed',
+    info: "Combined result IN ('fail','blocked') — same scope as the summary Failed or blocked column (needs_context excluded)",
+  },
+  { label: 'Lifecycle avg · p95 · max', info: 'avg takes in the slowest runs beyond p95, so a long tail can lift it above p95' },
+  {
+    label: 'reworks',
+    info: 'sum of revision_count across runs (a 4+ bucket counts as 4) — higher means more user-requested rework',
+  },
+  { label: 'review_flag rate', info: 'share of outcomes auto-flagged for review' },
+];
+
+// 'unknown' / 'subagent_stop_missing' — the non-actionable agent ID group (visually separated in radar / rows).
 const NON_ACTIONABLE_AGENT_IDS = new Set([UNKNOWN_AGENT_ID, SYNTHETIC_SENTINEL_AGENT_ID]);
 
-// T14 double-filter guard (outcomes.jsx isNonActionableAgentO 미러) — /api/agents/* 는
-// 이제 서버가 registry 게이트하므로 이 클라이언트 시각 집합은 정말 non-actionable 인
-// sentinel(빈-레지스트리 fail-open)에만 매칭. Pure: agent id + 집합 → non-actionable 여부.
-// 두 화면이 집합을 균일 적용하도록 인라인 `.has` 를 중앙화 (uneven cross-screen application 제거).
+// Double-filter guard — /api/agents/* is registry-gated by the server, so this client
+// visual set matches only truly non-actionable sentinels (empty-registry fail-open).
+// Pure: agent id + set → whether non-actionable. Centralises the inline `.has` for this screen.
 function isNonActionableAgentAg(agentId, visualSet = NON_ACTIONABLE_AGENT_IDS) {
   return visualSet.has(agentId);
 }
@@ -157,45 +203,41 @@ const AGENTS_INLINE_CSS = ''
   + 'tr[data-roving-row]:focus-visible { outline-offset: calc(var(--focus-ring-width) * -1); }';
 
 function ScreenAgents() {
-  const {
-    PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner,
-    getRegionSummary,
-  } = window.UI;
 
-  const [days, setDays] = useStateAg(30);
+  const [days, setDays] = useStateAg(() => getViewState(VIEW_STATE_AG).days);
   const [refreshTick, setRefreshTick] = useStateAg(0);
 
   // Per-panel fetch state — independent so one failure doesn't blank the page.
-  // failureState → Summary fail_count 컬럼 client-side merge (failure-patterns 흡수).
-  // revisionState + reviewState → 드로어 Quality 섹션과 Instrumentation 타임라인 입력.
-  const [summaryState,   setSummaryState]   = useStateAg(window.UI.INITIAL_REGION_STATE);
+  // failureState → client-side merge into the Summary fail_count column.
+  // revisionState + reviewState → inputs to the drawer Quality section and the Instrumentation timeline.
+  const [summaryState,   setSummaryState]   = useStateAg(INITIAL_REGION_STATE);
   const [summaryAsOfAt,  setSummaryAsOfAt]  = useStateAg(null);
-  const [latencyState,   setLatencyState]   = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [successState,   setSuccessState]   = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [revisionState,  setRevisionState]  = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [reviewState,    setReviewState]    = useStateAg(window.UI.INITIAL_REGION_STATE);
-  // reviewByAgentState → Health Index review_flag 성분 (per-agent ratio · CF1 P0).
-  // reviewState(date-only)는 timeline 차트 전용으로 분리 유지.
-  const [reviewByAgentState, setReviewByAgentState] = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [failureState,   setFailureState]   = useStateAg(window.UI.INITIAL_REGION_STATE);
-  // lifecycleState → start/stop/completed gap(orphan spawn) + duration 분포 패널.
-  const [lifecycleState,  setLifecycleState]  = useStateAg(window.UI.INITIAL_REGION_STATE);
-  // overageState → budget_overages(P95 막대 크로싱 표기). 404/503(테이블 미배포) 시 error → 표기 미렌더.
-  const [overageState,    setOverageState]    = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [latencyState,   setLatencyState]   = useStateAg(INITIAL_REGION_STATE);
+  const [successState,   setSuccessState]   = useStateAg(INITIAL_REGION_STATE);
+  const [revisionState,  setRevisionState]  = useStateAg(INITIAL_REGION_STATE);
+  const [reviewState,    setReviewState]    = useStateAg(INITIAL_REGION_STATE);
+  // reviewByAgentState → Health Index review_flag component (per-agent ratio).
+  // reviewState (date-only) stays separate, for the timeline chart only.
+  const [reviewByAgentState, setReviewByAgentState] = useStateAg(INITIAL_REGION_STATE);
+  const [failureState,   setFailureState]   = useStateAg(INITIAL_REGION_STATE);
+  // lifecycleState → start/stop/completed gap (orphan spawn) + duration distribution panel.
+  const [lifecycleState,  setLifecycleState]  = useStateAg(INITIAL_REGION_STATE);
+  // overageState → budget_overages (P95 bar crossing marker). On 404/503 (table not deployed) → error → marker not rendered.
+  const [overageState,    setOverageState]    = useStateAg(INITIAL_REGION_STATE);
   // summary only — its totals span the whole window whatever the row limit
-  const [activationState, setActivationState] = useStateAg(window.UI.INITIAL_REGION_STATE);
+  const [activationState, setActivationState] = useStateAg(INITIAL_REGION_STATE);
 
-  // selectedAgent = 키보드/행 하이라이트 (드릴 진입점) · 드로어 열림과 독립 — 하이라이트는 클릭·포커스로,
-  // 드로어는 클릭/Enter 로만 (open trigger 분리).
+  // selectedAgent = keyboard/row highlight (drill entry point) · independent of the drawer being open — highlight via click/focus,
+  // drawer via click/Enter only (separate open trigger).
   const [selectedAgent, setSelectedAgent] = useStateAg(null);
-  // drawerAgent = 명시적 행 클릭으로만 set 되는 드로어 대상 agent_id. null = 드로어 닫힘 (로드 시 자동 열림 없음).
+  // drawerAgent = the drawer's target agent_id, set only by an explicit row click. null = drawer closed (no auto-open on load).
   const [drawerAgent, setDrawerAgent] = useStateAg(null);
-  // P2-B — fail/blocked 2종 분리 fetch. blocked 가 지배적 장애 유형 (fail 0 + blocked 다수 빈번).
-  // 드로어 Failures 섹션 데이터 → drawerAgent 변경 시 발화 (드로어 열림과 동기).
-  const [detailState, setDetailState] = useStateAg(window.UI.INITIAL_REGION_STATE);
-  const [blockedState, setBlockedState] = useStateAg(window.UI.INITIAL_REGION_STATE);
-  // Recent activity 섹션 — 드로어 열림 시 per-agent outcomes 최신순 fetch (유일한 신규 요청).
-  const [recentState, setRecentState] = useStateAg(window.UI.INITIAL_REGION_STATE);
+  // fail/blocked are fetched separately. blocked is the dominant failure type (fail 0 + many blocked is common).
+  // Drawer Failures section data → fires when drawerAgent changes (in sync with the drawer opening).
+  const [detailState, setDetailState] = useStateAg(INITIAL_REGION_STATE);
+  const [blockedState, setBlockedState] = useStateAg(INITIAL_REGION_STATE);
+  // Recent activity section — fetches per-agent outcomes newest first when the drawer opens (the only new request).
+  const [recentState, setRecentState] = useStateAg(INITIAL_REGION_STATE);
 
   const abortRef = useRefAg(null);
   const detailAbortRef = useRefAg(null);
@@ -208,7 +250,7 @@ function ScreenAgents() {
     abortRef.current?.abort();
     abortRef.current = ctrl;
 
-    // G3 latency 서버 allowlist {1-30} — 캐핑.
+    // the latency route takes 1–30 days → capped
     const latencyDays = Math.min(days, 30);
 
     runFetchAg(`/api/agents/summary?days=${days}&order=runs&limit=50`, ctrl, setSummaryState);
@@ -216,24 +258,24 @@ function ScreenAgents() {
     runFetchAg(`/api/agents/success-rate?days=${days}`, ctrl, setSuccessState);
     runFetchAg(`/api/agents/revision-distribution?days=${days}`, ctrl, setRevisionState);
     runFetchAg(`/api/agents/review-flag-timeseries?days=${days}`, ctrl, setReviewState);
-    // CF1 P0 — Health Index review_flag 성분을 per-agent 실비율로 공급.
-    // 404 (pre-deploy) 시 error 상태 → buildQualityHealthRanking 이 revision 단독으로 graceful degrade.
+    // Supplies the Health Index review_flag component as a real per-agent ratio.
+    // 404 (pre-deploy) → error state → buildQualityHealthRanking degrades gracefully to revision alone.
     runFetchAg(`/api/agents/review-flag-by-agent?days=${days}`, ctrl, setReviewByAgentState);
     runFetchAg(`/api/agents/failure-patterns?days=${days}`, ctrl, setFailureState);
     runFetchAg(`/api/agents/lifecycle-stats?days=${days}`, ctrl, setLifecycleState);
-    // budget_overages P95 막대 크로싱 표기 — days ∈ {7,30,90} 서버 allowlist 와 동일.
+    // budget_overages P95 bar crossing marker — days ∈ {7,30,90}, same as the server allowlist.
     runFetchAg(`/api/agents/budget-overages?days=${days}`, ctrl, setOverageState);
     runFetchAg(`/api/telemetry/activations?days=${days}&limit=1`, ctrl, setActivationState);
 
     return () => ctrl.abort();
   }, [days, refreshTick]);
 
-  // G4 wave — drawerAgent (드로어 열림) 또는 period 변경 시 발화. 메인 wave 와 독립.
-  // fail/blocked 2종 동시 fetch — 단일 AbortController 로 동기 abort. 드로어 Failures 섹션 데이터.
+  // Drawer wave — fires on drawerAgent (drawer open) or a period change. Independent of the main wave.
+  // fail/blocked fetched together — aborted together via a single AbortController. Drawer Failures section data.
   useEffectAg(() => {
     if (!drawerAgent) {
-      setDetailState(window.UI.INITIAL_REGION_STATE);
-      setBlockedState(window.UI.INITIAL_REGION_STATE);
+      setDetailState(INITIAL_REGION_STATE);
+      setBlockedState(INITIAL_REGION_STATE);
       return undefined;
     }
     const ctrl = new AbortController();
@@ -241,7 +283,7 @@ function ScreenAgents() {
     detailAbortRef.current = ctrl;
 
     const agentParam = encodeURIComponent(drawerAgent);
-    // result 미지정 → 서버 default fail (기존 동작 유지).
+    // result unspecified → server default fail (keeps the existing behaviour).
     runFetchAg(
       `/api/agents/failure-reasons?agent=${agentParam}&days=${days}&result=fail`,
       ctrl,
@@ -256,11 +298,11 @@ function ScreenAgents() {
     return () => ctrl.abort();
   }, [drawerAgent, days, refreshTick]);
 
-  // Recent-activity wave — 드로어 열림 시 per-agent outcomes 최신순 8건 (유일한 신규 엔드포인트).
-  // agent 필터 축 = agent NAME (outcomes/search 계약). drawerAgent==agent_id==agent_name (현 cycle convention).
+  // Recent-activity wave — 8 per-agent outcomes newest first when the drawer opens (the only new endpoint).
+  // agent filter axis = agent NAME (outcomes/search contract). drawerAgent==agent_id==agent_name (current cycle convention).
   useEffectAg(() => {
     if (!drawerAgent) {
-      setRecentState(window.UI.INITIAL_REGION_STATE);
+      setRecentState(INITIAL_REGION_STATE);
       return undefined;
     }
     const ctrl = new AbortController();
@@ -291,8 +333,8 @@ function ScreenAgents() {
   const isRetrying = regionStates.some((state) => state.error != null && state.busy);
   const sourceFailures = getAgentSourceFailures(regionEntries);
 
-  // 추세 셀 데이터 — success-rate 일별 합계를 agent_id 별 group → 최근 7일 시리즈.
-  // useMemo 로 row 마다 재계산 회피.
+  // Trend cell data — groups the daily success-rate totals by agent_id → last 7 days series.
+  // useMemo avoids recomputing per row.
   const trendByAgent = useMemoAg(
     () => buildAgentTrendMap(readyData(successState)?.rows ?? []),
     [successState],
@@ -302,30 +344,35 @@ function ScreenAgents() {
     [successState],
   );
 
-  // failure-patterns API 흡수 — Summary 의 fail_count 컬럼 client-side merge.
-  // agent_id == agent_name (현 cycle convention) → 직접 key join.
+  // failure-patterns API → client-side merge into the Summary fail_count column.
+  // agent_id == agent_name (current cycle convention) → direct key join.
   const failureByAgent = useMemoAg(
     () => buildFailureMap(readyData(failureState)?.rows ?? []),
     [failureState],
   );
 
-  // budget_overages P95 막대 크로싱 표기 — agent_type == agent_id (현 cycle convention) 직접 key join.
+  // budget_overages P95 bar crossing marker — agent_type == agent_id (current cycle convention), direct key join.
   const overageByAgent = useMemoAg(
     () => buildOverageMap(readyData(overageState)?.rows ?? []),
     [overageState],
   );
 
-  // 정렬 상태를 화면 레벨로 승격 — 테이블과 드로어 Prev/Next nav 가 동일 정렬 순서를 공유 (AC3).
+  // Sort state lives at screen level — the table and the drawer Prev/Next nav share the same sort order.
   // Riskiest agents first — the ledger opens on breakages, not the alphabet.
-  const [sortBy, setSortBy] = useStateAg('failures');
+  const [sortBy, setSortBy] = useStateAg(() => getViewState(VIEW_STATE_AG).sort);
+  useEffectAg(() => { setViewState(VIEW_STATE_AG, { days, sort: sortBy }); }, [days, sortBy]);
+  useEffectAg(() => watchViewState(VIEW_STATE_AG, (view) => {
+    setDays(view.days);
+    setSortBy(view.sort);
+  }), []);
 
-  // 드로어 nav 가 walk 하는 현재 정렬된 agent 행 — DetailModal 이 rows 위 idx 도출하는 패턴 미러.
+  // The currently sorted agent rows the drawer nav walks — mirrors the pattern where DetailModal derives idx over rows.
   const sortedAgents = useMemoAg(
     () => sortAgentSummary(readyData(summaryState)?.agents ?? [], sortBy, readyData(failureState) ? failureByAgent : null),
     [summaryState, sortBy, failureState, failureByAgent],
   );
 
-  // 행 클릭 → 하이라이트 + 드로어 동시 (open trigger). 키보드 하이라이트와 독립 유지.
+  // Row click → highlight + drawer together (open trigger). Stays independent of the keyboard highlight.
   const handleSelectRow = useCallbackAg((agentId) => {
     setSelectedAgent(agentId);
     setDrawerAgent(agentId);
@@ -333,15 +380,15 @@ function ScreenAgents() {
 
   const closeDrawer = useCallbackAg(() => setDrawerAgent(null), []);
 
-  // 드로어 내 삭제 성공 → drawer 닫고 summary 재페치 (삭제된 행 제거 반영).
+  // Delete succeeded inside the drawer → close the drawer and refetch the summary (reflects the deleted row's removal).
   const handleDeleted = useCallbackAg(() => {
     setDrawerAgent(null);
     setSelectedAgent(null);
     setRefreshTick((t) => t + 1);
   }, []);
 
-  // Prev/Next + ArrowUp/Down — sortedAgents 위 현재 drawerAgent 인덱스 기준 이동.
-  // 인덱스 계산은 updater 밖에서 (StrictMode double-invoke 안전 · setter 부수효과 회피).
+  // Prev/Next + ArrowUp/Down — moves by the current drawerAgent index over sortedAgents.
+  // The index is computed outside the updater (StrictMode double-invoke safe · avoids setter side effects).
   const navDrawer = useCallbackAg((dir) => {
     const idx = sortedAgents.findIndex((a) => a.agent_id === drawerAgent);
     if (idx < 0) return;
@@ -356,7 +403,7 @@ function ScreenAgents() {
 
   return (
     <div className="flex flex-col">
-      {/* 공유 타입스케일(--fs 토큰 + fs 클래스) 마운트 — SPA 단일 screen 모델: agents 활성 시 토큰·클래스 가용화 (ui.jsx 정의 소비 · 미정의 시 클래스 no-op 회귀 차단 · 멱등). */}
+      {/* Mounts the shared type scale (--fs tokens + fs classes) — single-screen SPA model: makes tokens and classes available while agents is active (consumes the ui.jsx definitions · blocks the classes regressing to no-ops when undefined · idempotent). */}
       <TypeScaleStyle/>
       <style>{AGENTS_INLINE_CSS}</style>
       <div className="flex-shrink-0">
@@ -403,10 +450,10 @@ function ScreenAgents() {
       <AgentStatusBand failures={sourceFailures} tiles={statusTiles} onRetry={triggerRefresh}/>
 
       {/* Both "which agent is broken" lists side by side at xl, stacked below it. */}
-      <window.UI.SplitRow ratio="1:1" layout="equal">
+      <SplitRow ratio="1:1" layout="equal">
         <TopNFailingAgentsCard failures={sourceFailures} state={successState} days={days} onRetry={triggerRefresh} failureByAgent={failureByAgent}/>
         <LifecycleStatsCard failures={sourceFailures} state={lifecycleState} days={days} onSelect={setSelectedAgent} onRetry={triggerRefresh}/>
-      </window.UI.SplitRow>
+      </SplitRow>
 
       {/* decision entry point — row click → right slide-in drawer */}
         <AgentSummaryCard
@@ -433,7 +480,7 @@ function ScreenAgents() {
       </div>
       </div>
 
-      {/* 행 클릭 시에만 마운트 (로드 시 자동 열림 없음). DetailSurface variant=drawer — focus-trap/scroll-lock/3 닫기 상속. */}
+      {/* Mounted only on row click (no auto-open on load). DetailSurface variant=drawer — inherits focus-trap/scroll-lock/3 ways to close. */}
       {drawerAgent && (
         <AgentDetailDrawer
           drawerAgent={drawerAgent}
@@ -465,7 +512,6 @@ function ScreenAgents() {
 
 // Ledger head: crit rows and agents past the fleet cut as counts, names on the rows; a clear fleet stays silent
 function HealthMarkAg({ agents, failureByAgent, revisionState, reviewByAgentState }) {
-  const { Icon, Cluster, TONE_ICON } = window.UI;
   const marks = getAgentMarksAg(agents, failureByAgent, revisionState, reviewByAgentState);
   const critCount = marks.filter((entry) => entry.mark === 'crit').length;
   const watchCount = marks.filter((entry) => entry.mark === 'warn').length;
@@ -519,12 +565,12 @@ function formatAgentCountAg(count) {
 // Status fold — open by default; the head carries both shares, the body the chart alone.
 function InstrumentationFold({ failures, reviewState, activationState, onRetry }) {
   return (
-    <window.UI.Disclosure kind="status" title="Instrumentation" sub={getInstrumentationSub(reviewState, activationState)}>
+    <Disclosure kind="status" title="Instrumentation" sub={getInstrumentationSub(reviewState, activationState)}>
       {/* id'd wrapper → the region failure's focus target */}
       <div id={IDS.REGION_CARD.reviewFlags} className="min-w-0">
         <QualityHealthTimeline failures={failures} state={reviewState} onRetry={onRetry}/>
       </div>
-    </window.UI.Disclosure>
+    </Disclosure>
   );
 }
 
@@ -554,15 +600,15 @@ function getReviewFlagTotalsAg(rows) {
 }
 
 // AgentSummary — row click → drawer · Runs and No record ride their own columns.
-// 추세 셀 = 50×20 MiniBars (runs per day 7d) · 실패 컬럼 = failure-patterns API 흡수 (failureByAgent client-side merge).
+// Trend cell = 50×20 MiniBars (runs per day 7d) · failure column = the failure-patterns API (failureByAgent client-side merge).
 
 // Untoned detail fold → collapsed on load whatever its pairs: Most-failing pairs is the one first-paint place for a failing pair.
 // Flush body → the matrix edge cells and the inset blocks share one card-pad column.
 function TaskTypeFold({ failures, state, days, onRetry }) {
   return (
-    <window.UI.Disclosure kind="detail" isFlush title="By task type" sub={`Success rate · last ${days} days`}>
+    <Disclosure kind="detail" isFlush title="By task type" sub={`Success rate · last ${days} days`}>
       <SuccessRateMatrixRegion failures={failures} state={state} days={days} onRetry={onRetry}/>
-    </window.UI.Disclosure>
+    </Disclosure>
   );
 }
 
@@ -582,8 +628,7 @@ function getOffTargetRowsAg(matrix) {
 // is clear. An unreadable state dir renders unavailable; it is never a zero.
 // A failed read renders nothing: the Unsafe to route stat reads the same source and speaks for it.
 function AgentAlarmLane({ state }) {
-  const { Badge, Card, Cluster, Stack } = window.UI;
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
 
   if (view === 'loading') {
     return (
@@ -623,11 +668,10 @@ function AgentAlarmLane({ state }) {
 }
 
 function AgentAlarmRow({ alarm }) {
-  const { Badge, AgentName } = window.UI;
   const nextStep = getAlarmNextStepAg(alarm);
 
   return (
-    <window.UI.Cluster>
+    <Cluster>
       <Badge role="status" tone={getBreakerTone(alarm)}>{getBreakerLabel(alarm)}</Badge>
       <AgentName name={alarm.agent}/>
       <span className="text-faint fs-meta">
@@ -635,7 +679,7 @@ function AgentAlarmRow({ alarm }) {
         {alarm.suspended_at && <> · since <SuspendedStampAg iso={alarm.suspended_at}/></>}
       </span>
       {nextStep && <span className="text-faint fs-meta">{nextStep}</span>}
-    </window.UI.Cluster>
+    </Cluster>
   );
 }
 
@@ -655,7 +699,7 @@ function getAgentSourceFailures(regionEntries) {
   const slotRows = FAILURE_SLOTS.map(([source, region]) => ({ source, region, error: errorBySource.get(source) }));
   // drawer-only reads (latency, revision counts…) have no page slot, so they speak only through the banner
   const readRows = regionEntries.map(([source, state]) => ({ source, error: state.error }));
-  return window.UI.getSourceFailures([...slotRows, ...readRows]);
+  return getSourceFailures([...slotRows, ...readRows]);
 }
 
 // Status band — the four fleet questions the first screenful answers, one stat row.
@@ -665,9 +709,9 @@ function AgentStatusBand({ failures, tiles, onRetry }) {
   const notes = tiles.filter((tile) => tile.info).map((tile) => ({ key: tile.key, label: tile.label, info: tile.info }));
   return (
     <div id={cardId} className="min-w-0">
-      <window.UI.Card title="Status" info={<window.UI.StatNotes stats={notes}/>} infoLabel="How the status counts work">
-        <window.UI.StatRow stats={tiles.map((tile) => buildStatusStatAg({ ...tile, failures, cardId, onRetry }))}/>
-      </window.UI.Card>
+      <Card title="Status" info={<StatNotes stats={notes}/>} infoLabel="How the status counts work">
+        <StatRow stats={tiles.map((tile) => buildStatusStatAg({ ...tile, failures, cardId, onRetry }))}/>
+      </Card>
     </div>
   );
 }
@@ -687,7 +731,7 @@ function buildAgentStatusTiles({ summaryState, failureState, overageState, failu
     : null;
   const needsContextCount = summaryState.status === 'ready' ? sumAgentFieldAg(summary, 'needs_context_count') : null;
   const totalRuns = summaryState.status === 'ready' ? sumAgentFieldAg(summary, 'runs') : 0;
-  const summaryView = window.UI.getRegionView(summaryState);
+  const summaryView = getRegionView(summaryState);
 
   return [
     {
@@ -711,7 +755,7 @@ function buildAgentStatusTiles({ summaryState, failureState, overageState, failu
         ? `${formatIntAg(blocked.runs)} blocked runs in ${formatAgentCountAg(blocked.agents)}`
         : 'agents with a failed run',
       info: 'Agents with at least one failed run. Blocked runs are a compliant halt, not a defect. The ledger counts them under Failed or blocked.',
-      status: window.UI.getRegionView(failureState),
+      status: getRegionView(failureState),
       busy: failureState.busy,
       value: failedAgents ? failedAgents.length : null,
       tone: failedAgents?.length ? 'crit' : 'ok',
@@ -723,7 +767,7 @@ function buildAgentStatusTiles({ summaryState, failureState, overageState, failu
       label: 'Over tool-use cap',
       sub: getRunRateTextAg(overCapCount, totalRuns),
       info: 'Runs over their tool-use budget, as a share of all runs.',
-      status: window.UI.getRegionView(overageState),
+      status: getRegionView(overageState),
       busy: overageState.busy,
       value: overCapCount,
       tone: getRunRateToneAg(overCapCount, totalRuns),
@@ -758,7 +802,7 @@ const KPI_RATE_WARN_SHARE = 0.05;
 
 function getRunRateToneAg(count, runs) {
   if (!count) return 'ok';
-  return window.UI.outcomeShareTone(count, runs, KPI_RATE_WARN_SHARE, 'warn');
+  return outcomeShareTone(count, runs, KPI_RATE_WARN_SHARE, 'warn');
 }
 
 function getRunRateTextAg(count, runs) {
@@ -773,7 +817,7 @@ function joinSubAg(parts) {
 // tile model → one StatRow stat; the counting rules ride the card head's one ⓘ
 function buildStatusStatAg({ key, label, sub, info, unavailableSub, status, failures, cardId, onRetry, ...state }) {
   const isCovered = status === 'error' && isStatCoveredAg(failures, state.feeder, label.toLowerCase());
-  const cause = isCovered ? window.UI.getReadFailureCause(state.error) : null;
+  const cause = isCovered ? getReadFailureCause(state.error) : null;
   return {
     key,
     label,
@@ -792,13 +836,12 @@ function isStatCoveredAg(failures, source, region) {
 // Calm is silence → only a crit or warn count carries a glyph, its word for screen readers.
 // A covered failed read → the faint Not loaded word; the banner's Retry still lands on this card
 function StatusStatValueAg({ label, status, isCovered, feeder, value, tone, error, busy, failures, cardId, onRetry }) {
-  const { Badge, Icon, TONE_ICON } = window.UI;
   if (status === 'loading') return <span className="text-faint" aria-busy="true">…</span>;
   if (status === 'error' && isCovered) {
     return <span data-covered-card-id={failures?.banner?.sources?.includes(feeder) ? cardId : undefined}>{getUnreadValueAg({ error }, feeder)}</span>;
   }
   if (status === 'error') {
-    return <window.UI.RegionFailure source={feeder} region={label.toLowerCase()} error={error} isBusy={busy} failures={failures} focusTargetId={cardId} onRetry={onRetry}/>;
+    return <RegionFailure source={feeder} region={label.toLowerCase()} error={error} isBusy={busy} failures={failures} focusTargetId={cardId} onRetry={onRetry}/>;
   }
   if (status === 'unavailable') return <Badge role="status" tone="warn">unavailable</Badge>;
   const count = typeof value === 'number' ? formatIntAg(value) : value;
@@ -823,16 +866,24 @@ const SUMMARY_SORT_DIR = {
   p95: 'descending',
 };
 
+// View state in the address (design.md §12.13): #agents?days=7&sort=runs
+const VIEW_STATE_AG = {
+  screen: 'agents',
+  keys: {
+    days: { kind: 'choice', values: AGENT_PERIODS.map((p) => p.value), fallback: 30 },
+    sort: { kind: 'choice', values: Object.keys(SUMMARY_SORT_DIR), fallback: 'failures' },
+  },
+};
+
 const MINIBAR_WIDTH = 50;
 const MINIBAR_HEIGHT = 20;
 
 function AgentSummaryCard({ failures, state, revisionState, reviewByAgentState, days, sortBy, onSortChange, selectedAgent, onSelect, onRetry, trendByAgent, failureByAgent, overageByAgent, failureStatus, trendStatus }) {
-  const { Card } = window.UI;
   const data = readyData(state);
   const totalAgents = data?.meta?.total_agents ?? 0;
   const subText = data
     ? formatAgentCountAg(totalAgents)
-    : (window.UI.getRegionView(state) === 'loading' ? 'Loading…' : "Couldn't load");
+    : (getRegionView(state) === 'loading' ? 'Loading…' : "Couldn't load");
 
   // the sort lives on the column heads → the head's right cluster keeps only the fallback-order note, while there are rows to order
   const hasRows = (data?.agents ?? []).length > 0;
@@ -841,20 +892,19 @@ function AgentSummaryCard({ failures, state, revisionState, reviewByAgentState, 
     <div id={IDS.REGION_CARD.summary} className="min-w-0">
       <Card
         className="[&>.card-body]:max-h-none [&>.card-body]:overflow-y-visible"
-        isFlush={window.UI.hasRegionRows(state, data?.agents ?? [])}
+        isFlush={hasRegionRows(state, data?.agents ?? [])}
         title="Performance by agent"
         sub={subText}
-        info={NOTE.NO_RECORD}
-        infoLabel="How No record is counted"
+        info={<StatNotes stats={SUMMARY_TERMS}/>}
         right={hasRows && (
-          <window.UI.Cluster gap="control-group">
+          <Cluster gap="control-group">
             <HealthMarkAg
               agents={getActionableAgentsAg(data?.agents)}
               failureByAgent={failureStatus === 'ready' ? failureByAgent : null}
               revisionState={revisionState}
               reviewByAgentState={reviewByAgentState}/>
             <SummarySortNoteAg note={getSummarySortNoteAg(sortBy, failureStatus)}/>
-          </window.UI.Cluster>
+          </Cluster>
         )}>
       <AgentSummaryBody
         failures={failures}
@@ -893,7 +943,6 @@ function getSummarySortKeyAg(sortBy, failureStatus) {
 
 // A sortable head's label is its sort button: the sorted column draws its arrow, the others the two-way icon.
 function SummarySortButtonAg({ label, isActive, direction, onClick }) {
-  const { Icon } = window.UI;
   const icon = !isActive ? 'arrow-up-down' : direction === 'ascending' ? 'arrow-up' : 'arrow-down';
   return (
     <button type="button" className="btn ghost sm tbl-sort" onClick={onClick}>
@@ -904,19 +953,19 @@ function SummarySortButtonAg({ label, isActive, direction, onClick }) {
 }
 
 function AgentSummaryBody({ failures, state, days, sortBy, onSortChange, selectedAgent, onSelect, onRetry, trendByAgent, failureByAgent, overageByAgent, failureStatus, trendStatus }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="agent performance" minHeight={240}/>;
+    return <LoadingPlaceholder label="agent performance" minHeight={240}/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionFailure source={REGION_FEEDERS.summary} region="agent performance" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.summary} onRetry={onRetry}/>;
+    return <RegionFailure source={REGION_FEEDERS.summary} region="agent performance" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.summary} onRetry={onRetry}/>;
   }
   const agents = readyData(state)?.agents ?? [];
   if (agents.length === 0) {
-    return <window.UI.EmptyState message={`No agent activity in the last ${days} days.`}/>;
+    return <EmptyState message="No agent activity" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
-  // pseudo-agent(subagent_stop_missing / unknown) 는 정렬 대상 아님 → 하단 collapsed footer 로 분리.
+  // pseudo-agents (subagent_stop_missing / unknown) are not sorted → split off into a collapsed footer at the bottom.
   const actionable = getActionableAgentsAg(agents);
   const pseudoAgents = agents.filter((a) => isNonActionableAgentAg(a.agent_id));
   // unread breakages → run order; the card head announces it (getSummarySortNoteAg)
@@ -942,11 +991,11 @@ function AgentSummaryBody({ failures, state, days, sortBy, onSortChange, selecte
 
 const SUMMARY_COLUMNS = [
   { key: 'agent', sortKey: 'name', label: 'Agent' },
-  { key: 'runs', sortKey: 'runs', isNumeric: true, label: <span title="Times the agent finished and reported a result (outcome records)">Runs</span> },
+  { key: 'runs', sortKey: 'runs', isNumeric: true, label: 'Runs' },
   { key: 'noRecord', isNumeric: true, label: <span title={NOTE.NO_RECORD}>No record</span> },
   { key: 'success', sortKey: 'success', isNumeric: true, label: 'Success rate' },
-  { key: 'failed', sortKey: 'failures', isNumeric: true, label: <span title="Failed or blocked = fail + blocked (blocked = a compliant halt, not a defect)">Failed or blocked</span> },
-  { key: 'p95', sortKey: 'p95', isNumeric: true, label: <span title="p95 of paired Start→Stop durations — the response-time card folded into this column">P95</span> },
+  { key: 'failed', sortKey: 'failures', isNumeric: true, label: 'Failed or blocked' },
+  { key: 'p95', sortKey: 'p95', isNumeric: true, label: 'P95' },
   { key: 'trend', label: 'Runs, 7d' },
 ];
 
@@ -963,7 +1012,6 @@ function getSummaryColumnsAg(sortKey, onSortChange) {
 }
 
 function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', onSortChange = () => {}, selectedAgent, onSelect, trendByAgent, failureByAgent, overageByAgent, failureStatus, trendStatus }) {
-  const { Table, TableRow, TableCell } = window.UI;
   const [showPseudo, setShowPseudo] = useStateAg(false);
   const [activeIndex, setActiveIndex] = useStateAg(0);
   const [activePseudoIndex, setActivePseudoIndex] = useStateAg(0);
@@ -975,7 +1023,7 @@ function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', on
     <AgentSummaryRow
       key={a.agent_id}
       view={view}
-      focusProps={window.UI.getRowFocusProps({
+      focusProps={getRowFocusProps({
         index,
         activeIndex: rowSet === agents ? activeIndex : activePseudoIndex,
         count: rowSet.length,
@@ -1001,7 +1049,7 @@ function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', on
       <>
         <TableRow view={view}>
           <TableCell view={view} kind="span">
-            <window.UI.DisclosureButton
+            <DisclosureButton
               isOpen={showPseudo}
               onToggle={() => setShowPseudo((v) => !v)}
               className="w-full text-left fs-meta"
@@ -1021,8 +1069,7 @@ function AgentSummaryTable({ agents, pseudoAgents, days, sortBy = 'failures', on
 }
 
 function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, trend, failure, overage, p95Scale = { cutSec: P95_AGENT.FLOOR, maxSec: null }, failureStatus = 'ready', trendStatus = 'ready' }) {
-  const { MiniBars, Bar, LOW_N_MIN, Icon, TONE_ICON, AgentName, TableRow, TableCell } = window.UI;
-  // non-actionable 묶음을 2종으로 분기 — synthetic sentinel 은 'legacy/deprecated' 가 아님 (CF6).
+  // The non-actionable group splits in two — the synthetic sentinel is not 'legacy/deprecated'.
   const isSyntheticAgent = agent.agent_id === SYNTHETIC_SENTINEL_AGENT_ID;
   const isUnknownAgent = isNonActionableAgentAg(agent.agent_id);
   const nonActionableLabel = isSyntheticAgent ? SYNTHETIC_SENTINEL_LABEL : UNKNOWN_AGENT_LABEL;
@@ -1033,7 +1080,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
   const successTitle = successDenominator > 0
     ? `passed ${successNumerator} ÷ denominator ${successDenominator} (done+dwc+blocked+fail) · needs_context ${needsContextCount} excluded${isLowSample ? ` · small sample (n=${successDenominator} < ${LOW_N_MIN})` : ''}`
     : 'no outcomes besides needs_context — success rate undefined';
-  // invocations = window 상대 spawn 빈도 (invocations_30d 는 deprecated alias — 1 release 유지).
+  // invocations = window-relative spawn frequency (invocations_30d is its deprecated alias).
   const invocations = agent.invocations !== undefined ? agent.invocations : agent.invocations_30d;
   const p95Sec = agent.p95_ms == null ? null : Number(agent.p95_ms) / 1000;
   const isTooSlow = isTooSlowAg(agent, p95Scale);
@@ -1042,7 +1089,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
   const overageNote = overageCount > 0
     ? `${overageCount} tool_use-budget crossing${overageCount === 1 ? '' : 's'} in the last ${days}d · peak ${formatPctAg(Number(overage.max_crossed_pct) || 0)} of budget`
     : null;
-  // 추세 데이터 — null 이면 미렌더 (추정값 주입 금지).
+  // Trend data — null means not rendered (no injected estimates).
   const hasTrend = Array.isArray(trend) && trend.length > 0;
   const runs = Number(agent.runs) || 0;
   const noRecord = { count: invocations == null ? null : Math.max(0, Number(invocations) - runs) };
@@ -1084,7 +1131,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
       </TableCell>
       <TableCell view={view} isNumeric>{formatIntAg(runs)}</TableCell>
       <TableCell view={view} isNumeric title={`${noRecord.title} · ${formatInvocationsTitle(invocations, days)}`}>
-        {noRecord.count == null ? <window.UI.AbsentValue kind="none"/> : formatIntAg(noRecord.count)}
+        {noRecord.count == null ? <AbsentValue kind="none"/> : formatIntAg(noRecord.count)}
       </TableCell>
       <TableCell view={view} isNumeric title={successTitle}>
         <span className="inline-flex items-center justify-end gap-label-inline">
@@ -1095,7 +1142,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
       </TableCell>
       <TableCell view={view} isNumeric title={failTitle}>
         {!isFailureRead ? (
-          <window.UI.AbsentValue kind="not-loaded" title={failTitle}/>
+          <AbsentValue kind="not-loaded" title={failTitle}/>
         ) : breakage.count > 0 ? (
           <span className="inline-flex items-baseline justify-end gap-label-inline">
             <FailShareGlyph tone={failTone} label={getFailShareLabel('failed')}/>
@@ -1103,7 +1150,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
             {blockedCount > 0 && <span className="fs-meta text-faint">{formatIntAg(blockedCount)} blocked</span>}
           </span>
         ) : (
-          <window.UI.AbsentValue kind="none"/>
+          <AbsentValue kind="none"/>
         )}
       </TableCell>
       <TableCell view={view}
@@ -1117,7 +1164,7 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
               <span className="sr-only">Too slow</span>
             </>
           )}
-          {p95Sec != null ? <span>{formatDurationSecAg(p95Sec)}</span> : <window.UI.AbsentValue kind="none"/>}
+          {p95Sec != null ? <span>{formatDurationSecAg(p95Sec)}</span> : <AbsentValue kind="none"/>}
         </span>
         {p95Sec != null && (
           <Bar
@@ -1129,19 +1176,19 @@ function AgentSummaryRow({ view, agent, days, isSelected, onSelect, focusProps, 
       </TableCell>
       <TableCell view={view}>
         {!isTrendRead ? (
-          <window.UI.AbsentValue kind="not-loaded" title={getNotLoadedTitleAg('7-day trend', trendStatus)}/>
+          <AbsentValue kind="not-loaded" title={getNotLoadedTitleAg('7-day trend', trendStatus)}/>
         ) : hasTrend ? (
           <MiniBars data={trend} w={MINIBAR_WIDTH} h={MINIBAR_HEIGHT} color="rgb(var(--data))" label={`${agent.agent_name} runs per day, last 7 days`}/>
         ) : (
-          <window.UI.AbsentValue kind="none" title="no 7-day daily success-rate breakdown"/>
+          <AbsentValue kind="none" title="no 7-day daily success-rate breakdown"/>
         )}
       </TableCell>
     </TableRow>
   );
 }
 
-// registry compatibility 필드 시각화 — 행 chip (trunc + tooltip) · 상세 패널 (full 텍스트).
-// 미선언 agent 미렌더 (UI noise 회피).
+// Visualises the registry compatibility field — row chip (truncated + tooltip) · detail panel (full text).
+// Agents that declare nothing render nothing (avoids UI noise).
 
 // short tag in the row → the full requirement rides its title, screen-reader text and the drawer
 function CompatibilityMark({ compatibility }) {
@@ -1165,7 +1212,6 @@ function getActivityWordAg(status) {
 
 // an error adds the table's 13px crit glyph before the same faint word
 function ActivityMark({ status, lastRunAt }) {
-  const { Icon, TONE_ICON } = window.UI;
   const word = getActivityWordAg(status);
   if (!word) return null;
   const title = lastRunAt ? `Last run ${formatRelativeTimeAg(lastRunAt)}` : undefined;
@@ -1177,8 +1223,8 @@ function ActivityMark({ status, lastRunAt }) {
   );
 }
 
-// LatencyBars (col-span-full) — 단일 바에 P50(불투명)/P95(0.65)/P99(0.35) 3-레이어 absolute 포지셔닝.
-// max = 표시 대상 p99 최대값으로 동적 정규화 (정적 고정 대비 분포 폭 다양 → 시각감 우수).
+// LatencyBars (col-span-full) — absolute positioning of 3 layers P50 (opaque)/P95 (0.65)/P99 (0.35) on a single bar.
+// max = dynamically normalised to the largest p99 shown (distribution widths vary compared with a fixed static value → reads better).
 
 const LATENCY_LAYERS = [
   { key: 'p99', label: 'P99', field: 'p99_ms', opacity: 0.35 },
@@ -1187,7 +1233,7 @@ const LATENCY_LAYERS = [
 ];
 
 function LatencyBars({ agents }) {
-  // 동적 max — p99 outlier 가 50배 격차일 수 있으므로 정적 50000ms 대신 적응 normalize.
+  // Dynamic max — a p99 outlier can be 50x apart, so adaptive normalisation instead of a static 50000ms.
   const maxMs = agents.reduce((m, a) => Math.max(m, Number(a.p99_ms) || 0), 0) || 1;
 
   return (
@@ -1199,7 +1245,7 @@ function LatencyBars({ agents }) {
         return (
           <div key={a.agent_id} className="fs-body">
             <div className="flex items-center gap-label mb-stack">
-              <window.UI.AgentName name={a.agent_name} className="flex-1 truncate"/>
+              <AgentName name={a.agent_name} className="flex-1 truncate"/>
               <span className="text-faint fs-meta tnum">P95 {formatDurationMsAg(p95)}</span>
             </div>
             <div
@@ -1228,11 +1274,11 @@ function LatencyBars({ agents }) {
   );
 }
 
-// AgentDetailDrawer (우측 슬라이드인) — DetailModal(outcomes.jsx) 미러. DetailSurface variant=drawer 위임:
-// focus-trap · scroll-lock · 3 닫기(X·Esc·backdrop) · nav(ArrowUp/Down + Prev/Next) 상속.
-// 5 섹션 (Overview hero / Reliability / Performance / Quality / Recent) — 각 섹션 독립 degrade.
-// Overview hero 가 단일 verdict + 단일 success-rate 소유 (중복 success-rate 폐지) · 섹션 간 top-hairline 리듬.
-// 푸터 Delete 는 origin:user 만 노출 → 같은 surface 안 typed-name confirm 서브상태로 비가역 삭제 게이트.
+// AgentDetailDrawer (right slide-in) — mirrors DetailModal (outcomes.jsx). Delegates to DetailSurface variant=drawer:
+// inherits focus-trap · scroll-lock · 3 ways to close (X·Esc·backdrop) · nav (ArrowUp/Down + Prev/Next).
+// 5 sections (Overview hero / Reliability / Performance / Quality / Recent) — each section degrades independently.
+// The Overview hero owns the single verdict + single success rate · top-hairline rhythm between sections.
+// The footer Delete appears only for origin:user → an irreversible-delete gate through a typed-name confirm substate inside the same surface.
 
 function AgentDetailDrawer({
   drawerAgent, sortedAgents, summaryState, revisionState, reviewByAgentState,
@@ -1240,28 +1286,27 @@ function AgentDetailDrawer({
   detailState, blockedState, recentState, trendByAgent, trendDates, failureByAgent,
   overageState, overageByAgent, days, onClose, onNav, onRetry, onDeleted,
 }) {
-  const { DetailSurface } = window.UI;
 
-  // summary 행에서 선택 agent 도출 — 모든 섹션의 1차 소스. 미발견 시 id 만으로 헤더 표시.
+  // Derive the selected agent from the summary row — the primary source of every section. If not found, the header shows the id alone.
   const agent = (readyData(summaryState)?.agents ?? []).find((a) => a.agent_id === drawerAgent) || null;
   const agentName = agent?.agent_name || drawerAgent;
 
-  // 삭제 서브상태 — confirming = typed-name 패널 노출 · confirmText 일치 시에만 커밋 · committing/error 표시.
-  // origin:user 만 진입 가능 (footer 버튼 게이트). 일치 + 성공 시 onDeleted 로 부모가 drawer 닫고 refetch.
+  // Delete substate — confirming = typed-name panel shown · commits only when confirmText matches · shows committing/error.
+  // Only origin:user can enter (footer button gate). On a match + success, onDeleted makes the parent close the drawer and refetch.
   const [confirming, setConfirming] = useStateAg(false);
   const [confirmText, setConfirmText] = useStateAg('');
   const [committing, setCommitting] = useStateAg(false);
   const [deleteError, setDeleteError] = useStateAg(null);
 
-  // nav 어댑터 — DetailModal 의 rows-index 패턴 미러 (현재 정렬된 행 위 위치 도출).
+  // nav adapter — mirrors DetailModal's rows-index pattern (derives the position over the currently sorted rows).
   const idx = sortedAgents.findIndex((a) => a.agent_id === drawerAgent);
   const hasPrev = idx > 0;
   const hasNext = idx >= 0 && idx < sortedAgents.length - 1;
 
   const isDeletable = agent?.origin === 'user';
 
-  // name-row health verdict — Overview hero 와 동일 entry/verdict SoT 공유 (양 badge site 일관).
-  // R1 low-N 억제: outcome 표본 < LOW_N_MIN → "No signal" neutral verdict.
+  // name-row health verdict — shares the same entry/verdict SoT as the Overview hero (both badge sites consistent).
+  // Low-N suppression: outcome sample < LOW_N_MIN → "No signal" neutral verdict.
   const healthRanking = useMemoAg(
     () => buildQualityHealthRanking(
       readyData(revisionState)?.rows ?? [],
@@ -1271,7 +1316,7 @@ function AgentDetailDrawer({
     [revisionState, reviewByAgentState],
   );
   const headerHealthEntry = healthRanking.find((a) => a.agent === drawerAgent) || null;
-  const headerHasSignal = !!headerHealthEntry && headerHealthEntry.totalRevisions >= window.UI.LOW_N_MIN;
+  const headerHasSignal = !!headerHealthEntry && headerHealthEntry.totalRevisions >= LOW_N_MIN;
 
   // DetailSurface names the dialog by this whole node → sr-only commas keep name, activity and health apart
   const title = (
@@ -1311,7 +1356,7 @@ function AgentDetailDrawer({
         onDeleted(agentName);
         return;
       }
-      // refused / rolled_back / recovery_needed — 비-deleted 결과는 사유 노출 후 drawer 유지.
+      // refused / rolled_back / recovery_needed — a non-deleted result shows the reason and keeps the drawer open.
       setDeleteError(formatDeleteFailureAg(data));
     } catch (err) {
       setDeleteError(messageOfAg(err));
@@ -1320,7 +1365,7 @@ function AgentDetailDrawer({
     }
   };
 
-  // 푸터 — confirm 서브상태 진입 전/후로 액션 세트 전환 (nav 는 surface 가 별도 슬롯에 승격).
+  // Footer — switches the action set before/after entering the confirm substate (the surface promotes nav to a separate slot).
   const footer = confirming ? (
     <>
       <div className="fs-meta text-dim mr-auto">Type the name to delete</div>
@@ -1353,6 +1398,7 @@ function AgentDetailDrawer({
       title={title}
       sub={sub}
       nav={confirming ? undefined : { onPrev: () => onNav('prev'), onNext: () => onNav('next'), hasPrev, hasNext }}
+      info={confirming ? undefined : <StatNotes stats={AGENT_DRAWER_TERMS}/>}
       footer={footer}>
       {confirming ? (
         <AgentDeleteConfirmPanel
@@ -1363,7 +1409,7 @@ function AgentDetailDrawer({
           onChange={setConfirmText}
         />
       ) : (
-        <window.UI.Stack gap="block">
+        <Stack gap="block">
           <AgentDrawerSection id={IDS.DRAWER_SECTION.overview} title="Overview">
             <AgentCircuitBreakerLine agent={agent} summaryState={summaryState}/>
             <AgentOverviewSection
@@ -1410,9 +1456,9 @@ function AgentDetailDrawer({
             <a className="btn ghost sm self-start" href="#improvement">Open in Learning</a>
           </AgentDrawerSection>
           <AgentDrawerSection id={IDS.DRAWER_SECTION.recent} title="Recent">
-            <AgentRecentActivitySection recentState={recentState} days={days} onRetry={onRetry}/>
+            <AgentRecentActivitySection recentState={recentState} onRetry={onRetry}/>
           </AgentDrawerSection>
-        </window.UI.Stack>
+        </Stack>
       )}
     </DetailSurface>
   );
@@ -1420,19 +1466,18 @@ function AgentDetailDrawer({
 
 // the dialog takes its name from the title → hyphens read out one by one, so the spoken form splits them into words
 function AgentDrawerNameAg({ name }) {
-  const words = window.UI.getAgentDisplayName(name).split('-').filter(Boolean).join(' ');
+  const words = getAgentDisplayName(name).split('-').filter(Boolean).join(' ');
   return (
     <span>
-      <span aria-hidden="true"><window.UI.AgentName name={name}/></span>
+      <span aria-hidden="true"><AgentName name={name}/></span>
       <span className="sr-only">{words}</span>
     </span>
   );
 }
 
-// typed-name 삭제 확인 패널 — drawer 본문 서브상태.
-// full name 정확 일치 시에만 푸터 커밋 버튼 활성 (비가역 작업 게이트는 푸터가 소유 · 여기선 입력+공시).
+// Typed-name delete confirmation panel — a substate of the drawer body.
+// The footer commit button is enabled only on an exact full-name match (the footer owns the irreversible-action gate · input + disclosure here).
 function AgentDeleteConfirmPanel({ agentName, value, committing, error, onChange }) {
-  const { AlertCard, MachineString } = window.UI;
   const matches = value === agentName;
   return (
     <div className="space-y-block">
@@ -1452,6 +1497,10 @@ function AgentDeleteConfirmPanel({ agentName, value, committing, error, onChange
           className={`field field--mono${value.length > 0 && !matches ? ' is-error' : ''}`}
           value={value}
           placeholder={agentName}
+          autoComplete="off"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           disabled={committing}
           onChange={(e) => onChange(e.target.value)}
           aria-label="Type the agent name to confirm deletion"
@@ -1470,10 +1519,9 @@ function AgentDeleteConfirmPanel({ agentName, value, committing, error, onChange
 // rendered as unavailable, never as "not suspended". A summary still loading or
 // failed is neither: the overview section below carries its skeleton / retry banner.
 function AgentCircuitBreakerLine({ agent, summaryState }) {
-  const { Badge } = window.UI;
   const breaker = agent ? agent.circuit_breaker : null;
 
-  const view = window.UI.getRegionView(summaryState);
+  const view = getRegionView(summaryState);
   if (view === 'loading') {
     return <div className="text-faint fs-meta" aria-busy="true">Checking circuit-breaker state…</div>;
   }
@@ -1502,7 +1550,6 @@ function AgentCircuitBreakerLine({ agent, summaryState }) {
 
 // the breaker marker's raw server stamp → the shared Day + time form, the full stamp on hover
 function SuspendedStampAg({ iso }) {
-  const { formatKstDateTime, formatKstFull } = window.UI;
   return <span title={formatKstFull(iso)}>{formatKstDateTime(iso)}</span>;
 }
 
@@ -1521,12 +1568,11 @@ function getBreakerLabel(breaker) {
 
 // an alarm read without its count → Not loaded, never a printed `undefined`
 function formatConsecutiveFails(count) {
-  if (!Number.isFinite(count)) return <window.UI.AbsentValue kind="not-loaded" title="The breaker reading carries no fail count"/>;
+  if (!Number.isFinite(count)) return <AbsentValue kind="not-loaded" title="The breaker reading carries no fail count"/>;
   return `${count} consecutive ${count === 1 ? 'fail' : 'fails'}`;
 }
 
 function AgentDrawerSection({ id, title, children }) {
-  const { SectionLabel, Stack } = window.UI;
   return (
     <section id={id}>
       <SectionLabel level={2}>{title}</SectionLabel>
@@ -1535,28 +1581,26 @@ function AgentDrawerSection({ id, title, children }) {
   );
 }
 
-// 드로어 섹션 공통 degrade primitive — skeleton / inline-error-retry / dashed-empty.
-// 섹션마다 status 기반으로 호출, 한 섹션 실패가 다른 섹션을 blank 시키지 않도록 독립 적용.
+// Shared degrade primitive for drawer sections — skeleton / inline-error-retry / dashed-empty.
+// Called per section based on status, applied independently so one failed section does not blank another.
 
 function DrawerSectionSkeleton({ rows = 2, label }) {
-  const { LoadingPlaceholder } = window.UI;
   return <LoadingPlaceholder label={label} minHeight={rows * DRAWER_SKELETON_ROW_PX}/>;
 }
 
 function DrawerSectionEmpty({ message }) {
   return (
     <p className="fs-meta text-faint">
-      <window.UI.DayTokens>{message}</window.UI.DayTokens>
+      <DayTokens>{message}</DayTokens>
     </p>
   );
 }
 
-// Self-explaining health verdict (R4) — tooltip 없이도 의미 완결: glyph+word + 지배 driver phrase + raw index.
-// hasSignal=false (R1 low-N 억제 또는 entry 부재) → "No signal" neutral verdict (수치/driver 없음).
-// 양 badge site(Overview hero · drawer header name-row) 공유 → verdict 문구 단일 SoT.
-//   shape/tone 은 공용 Badge(role=status)가 소유 — 본 wrapper 는 verdict label+driver+index 산출만 담당.
+// Self-explaining health verdict — complete without a tooltip: glyph+word + dominant driver phrase + raw index.
+// hasSignal=false (low-N suppression or no entry) → "No signal" neutral verdict (no figure/driver).
+// Shared by both badge sites (Overview hero · drawer header name-row) → single SoT for the verdict wording.
+//   shape/tone are owned by the shared Badge (role=status) — this wrapper only produces the verdict label+driver+index.
 function QualityHealthVerdictPill({ entry, hasSignal, failure, watchCut }) {
-  const { Badge } = window.UI;
   const verdict = getDrawerHealthVerdictAg(entry, hasSignal, failure, watchCut);
   return (
     <Badge role="status" tone={verdict.tone}>
@@ -1595,32 +1639,31 @@ function DrawerInfoRow({ label, value, title }) {
   );
 }
 
-// 1. Overview (hero) — identity + 단일 success-rate hero number (디자인 #46399 §4.3).
-// success-rate 는 패널 전체에서 단 한 번 (Performance 의 중복 박스 폐지) · 비용/모델 disclaimer 는 섹션 끝으로 후퇴.
+// 1. Overview (hero) — identity + a single success-rate hero number.
+// The success rate appears only once in the whole panel · the cost/model disclaimer stands at the section's end.
 function AgentOverviewSection({ agent, drawerAgent, summaryState, onRetry }) {
-  const { formatPctWithDenominator, Badge } = window.UI;
 
-  const view = window.UI.getRegionView(summaryState);
+  const view = getRegionView(summaryState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={3} label="overview"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="overview" error={summaryState.error} isBusy={summaryState.busy} focusTargetId={IDS.DRAWER_SECTION.overview} onRetry={onRetry}/>;
+    return <RegionUnavailable source="overview" error={summaryState.error} isBusy={summaryState.busy} focusTargetId={IDS.DRAWER_SECTION.overview} onRetry={onRetry}/>;
   }
   if (!agent) {
     return <DrawerSectionEmpty message={`No summary row for ${drawerAgent} in this window.`}/>;
   }
 
-  const lastRun = agent.last_run_at ? formatRelativeTimeAg(agent.last_run_at) : <window.UI.AbsentValue kind="none"/>;
+  const lastRun = agent.last_run_at ? formatRelativeTimeAg(agent.last_run_at) : <AbsentValue kind="none"/>;
   const phaseLabel = agent.dual_phase ? 'dual-phase' : 'single-phase';
 
-  // 단일 success-rate hero — Performance 의 분모 산식 동일 (needs_context 제외).
+  // Single success-rate hero — same denominator formula as Performance (needs_context excluded).
   const { denominator: successDenominator, numerator: successNumerator, tone: failShareTone } = getSummaryRateAg(agent);
   const successTone = successDenominator > 0 ? '' : 'text-faint';
 
   return (
     <div className="space-y-block">
-      {/* 식별(이름·뱃지·verdict)은 항상-노출 헤더가 단독 소유 → 본문은 success-rate hero(DetailMetric) 하나로 시작 */}
+      {/* Identity (name · badge · verdict) is owned solely by the always-visible header → the body starts with the single success-rate hero (DetailMetric) */}
       <DetailMetric
         label="Success rate"
         tone={successTone}
@@ -1630,13 +1673,13 @@ function AgentOverviewSection({ agent, drawerAgent, summaryState, onRetry }) {
         </>}
       />
 
-      {/* role-description 단락 = body anchor (proportional, mono 아님). 부재 시 status 라인의
-          em-dash 로 축약 — 빈 박스로 면적을 차지하지 않음 (#4 recession = AREA). */}
+      {/* role-description paragraph = body anchor (proportional, not mono). When absent, it shrinks to the status line's
+          em-dash — no empty box taking up area (#4 recession = AREA). */}
       {agent.description && (
         <div className="fs-body text-dim leading-relaxed truncate" title={agent.description}>{agent.description}</div>
       )}
 
-      {/* last-run 1 메타 라인 (activity 단어는 drawer head 소유). 설명 부재 → 같은 줄 끝에 조용한 em-dash 로 신호. */}
+      {/* One last-run meta line (the activity word belongs to the drawer head). No description → a quiet em-dash at the end of the same line signals it. */}
       <div className="fs-meta text-dim">
         Last run <span title={agent.last_run_at || undefined}>{lastRun}</span>
         {!agent.description && (
@@ -1644,9 +1687,9 @@ function AgentOverviewSection({ agent, drawerAgent, summaryState, onRetry }) {
         )}
       </div>
 
-      <window.UI.DetailField label="Requires" value={agent.compatibility}/>
+      <DetailField label="Requires" value={agent.compatibility}/>
 
-      {/* config 한 줄 — dual-phase + origin pill · 부재 origin 은 dashed muted 변형 → present 데이터보다 조용하게 */}
+      {/* One config line — dual-phase + origin pill · an absent origin uses the dashed muted variant → quieter than present data */}
       <div className="flex items-center gap-list flex-wrap">
         <Badge role="metadata">{phaseLabel}</Badge>
         {agent.origin ? (
@@ -1659,8 +1702,8 @@ function AgentOverviewSection({ agent, drawerAgent, summaryState, onRetry }) {
   );
 }
 
-// 4. Quality signals (was "Health summary", #2→#4 강등 — verdict 는 hero 가 소유, 여기엔 중복 pill 없음).
-// rework 분포 + review_flag 비율 + 공식 caption(끝 muted). buildQualityHealthRanking 동일 entry 재사용.
+// 4. Quality signals (was "Health summary", demoted #2→#4 — the hero owns the verdict, so no duplicate pill here).
+// rework distribution + review_flag ratio + formula caption (muted, at the end). Reuses the same buildQualityHealthRanking entry.
 function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentState, onRetry }) {
   const ranking = useMemoAg(
     () => buildQualityHealthRanking(
@@ -1671,7 +1714,7 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
     [revisionState, reviewByAgentState],
   );
 
-  const views = [revisionState, reviewByAgentState].map((state) => window.UI.getRegionView(state));
+  const views = [revisionState, reviewByAgentState].map((state) => getRegionView(state));
   const bothLoading = views.every((view) => view === 'loading');
   const bothError = views.every((view) => view === 'error');
   if (bothLoading) {
@@ -1679,7 +1722,7 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
   }
   if (bothError) {
     return (
-      <window.UI.RegionUnavailable
+      <RegionUnavailable
         source="quality signals"
         error={revisionState.error || reviewByAgentState.error}
         isBusy={Boolean(revisionState.busy || reviewByAgentState.busy)}
@@ -1694,10 +1737,9 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
     return <DrawerSectionEmpty message="No revision/review_flag signal for this agent."/>;
   }
 
-  const { Bar } = window.UI;
   const flagRatio = entry.reviewFlagRatio;
   const flagPct = formatPctAg(flagRatio * 100);
-  // high-when-bad 지표 — 낮은 비율은 neutral(녹색 불필요), 높을수록 warn→crit.
+  // high-when-bad metric — a low ratio is neutral (no green needed), higher goes warn→crit.
   const flagBarTone = flagRatio >= 0.5 ? 'crit' : flagRatio >= 0.25 ? 'warn' : 'neutral';
 
   return (
@@ -1706,14 +1748,9 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
         <DrawerInfoRow
           label="reworks"
           value={`${formatIntAg(entry.buckets.weightedRevisions)} in ${formatIntAg(entry.totalRevisions)} runs (avg ${formatDecimalAg(entry.avgRevision)})`}
-          title="sum of revision_count across runs (a 4+ bucket counts as 4) — higher means more user-requested rework"
         />
-        <DrawerInfoRow
-          label="review_flag rate"
-          value={flagPct}
-          title="share of outcomes auto-flagged for review"
-        />
-        {/* review_flag-rate 비례 막대 — 위 텍스트(Track B driver) 유지한 채 % shape 보강. */}
+        <DrawerInfoRow label="review_flag rate" value={flagPct}/>
+        {/* review_flag-rate proportional bar — adds a % shape while keeping the text above (Track B driver). */}
         <Bar
           value={flagRatio}
           tone={flagBarTone}
@@ -1725,16 +1762,15 @@ function AgentQualitySignalsSection({ drawerAgent, revisionState, reviewByAgentS
   );
 }
 
-// 2. Performance — RED-method 단일 agent 뷰. success-rate 는 hero 가 소유 → 여기선 중복 박스 폐지.
-// runs/launches/needs-info/P95 2-col + latency p50/p95/p99 (허용된 단일 3-up 예외) + 7일 추세.
+// 2. Performance — RED-method single-agent view. The hero owns the success rate → no box for it here.
+// runs/launches/needs-info/P95 2-col + latency p50/p95/p99 (the one allowed 3-up exception) + 7-day trend.
 function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyState, trendByAgent, trendDates, overageState, overageByAgent, onRetry }) {
-  const { TrendChart } = window.UI;
-  const view = window.UI.getRegionView(summaryState);
+  const view = getRegionView(summaryState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={3} label="performance"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="performance" error={summaryState.error} isBusy={summaryState.busy} focusTargetId={IDS.DRAWER_SECTION.performance} onRetry={onRetry}/>;
+    return <RegionUnavailable source="performance" error={summaryState.error} isBusy={summaryState.busy} focusTargetId={IDS.DRAWER_SECTION.performance} onRetry={onRetry}/>;
   }
   if (!agent) {
     return <DrawerSectionEmpty message="No performance data for this agent in the window."/>;
@@ -1743,12 +1779,12 @@ function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyStat
   const needsContextCount = Number(agent.needs_context_count) || 0;
   const invocations = agent.invocations !== undefined ? agent.invocations : agent.invocations_30d;
 
-  // latency 행 (p50/p95/p99) — 미페어 시 error/empty 독립 표기.
+  // latency row (p50/p95/p99) — when unpaired, error/empty shown independently.
   const latency = (readyData(latencyState)?.agents ?? []).find((a) => a.agent_id === drawerAgent) || null;
   const p95Sec = latency?.p95_ms != null ? Number(latency.p95_ms) / 1000 : null;
   // no P95 in a read latency payload → None; an unread payload → its loading look or Not loaded
   const p95Display = readyData(latencyState)
-    ? (p95Sec == null ? <window.UI.AbsentValue kind="none"/> : formatDurationSecAg(p95Sec))
+    ? (p95Sec == null ? <AbsentValue kind="none"/> : formatDurationSecAg(p95Sec))
     : getUnreadValueAg(latencyState, 'response-time');
   const trend = trendByAgent ? trendByAgent.get(drawerAgent) : null;
   const hasTrend = Array.isArray(trend) && trend.length > 0;
@@ -1756,10 +1792,9 @@ function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyStat
 
   return (
     <div className="space-y-block">
-      {/* 단일 2-col 리듬 — success-rate 박스 제거 (hero 소유). */}
       <div className="grid grid-cols-2 gap-block">
         <DetailMetric label="Total runs" value={formatIntAg(agent.runs)}/>
-        <DetailMetric label="Launches" value={invocations == null ? <window.UI.AbsentValue kind="not-loaded" title="Launch count is not in the loaded agent summary"/> : formatIntAg(invocations)}/>
+        <DetailMetric label="Launches" value={invocations == null ? <AbsentValue kind="not-loaded" title="Launch count is not in the loaded agent summary"/> : formatIntAg(invocations)}/>
         <DetailMetric label="Needs info" value={formatIntAg(needsContextCount)}/>
         <DetailMetric label="P95" value={p95Display}/>
         <DetailMetric label="Budget crossings" value={crossing.count}/>
@@ -1768,9 +1803,9 @@ function AgentPerformanceSection({ agent, drawerAgent, summaryState, latencyStat
 
       <AgentLatencyRow latency={latency} state={latencyState} onRetry={onRetry}/>
 
-      {/* 7일 성공-기반 추세 — 데이터 없으면 미렌더 (추정값 주입 금지). */}
+      {/* 7-day success-based trend — not rendered without data (no injected estimates). */}
       <div>
-        <div className="fs-meta text-faint mb-label">Runs per day · last <window.UI.NoWrap>7 days</window.UI.NoWrap></div>
+        <div className="fs-meta text-faint mb-label">Runs per day · last <NoWrap>7 days</NoWrap></div>
         {hasTrend ? (
           <TrendChart
             label={`${agent.agent_name || drawerAgent} runs per day`}
@@ -1794,30 +1829,29 @@ function getCrossingMetricsAg(overageState, overageByAgent, agentId) {
   }
   const overage = overageByAgent?.get(agentId);
   const count = overage ? overage.overage_count : 0;
-  return { count: formatIntAg(count), peak: count > 0 ? `${formatPctAg(overage.max_crossed_pct)} of budget` : <window.UI.AbsentValue kind="none"/> };
+  return { count: formatIntAg(count), peak: count > 0 ? `${formatPctAg(overage.max_crossed_pct)} of budget` : <AbsentValue kind="none"/> };
 }
 
 // a drawer value whose read has not landed: in flight → the loading look; failed → Not loaded, its cause on hover
 function getUnreadValueAg(state, source) {
-  const { getRegionView, getErrorCopy, LoadingPlaceholder, AbsentValue } = window.UI;
   if (getRegionView(state) === 'loading') return <LoadingPlaceholder label={source} className="justify-start"/>;
   const { sentence, detail } = getErrorCopy(state?.error, `the ${source} read`);
   return <AbsentValue kind="not-loaded" title={`${sentence} ${detail}`}/>;
 }
 
-// latency p50/p95/p99 한 줄 — 페어링 없으면 inline empty (Performance 내부 독립 degrade).
+// One latency p50/p95/p99 line — inline empty when unpaired (independent degrade inside Performance).
 function AgentLatencyRow({ latency, state, onRetry }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={1} label="latency"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="latency" error={state.error} isBusy={state.busy} focusTargetId={IDS.DRAWER_SECTION.performance} onRetry={onRetry}/>;
+    return <RegionUnavailable source="latency" error={state.error} isBusy={state.busy} focusTargetId={IDS.DRAWER_SECTION.performance} onRetry={onRetry}/>;
   }
   if (!latency || (latency.p50_ms == null && latency.p95_ms == null && latency.p99_ms == null)) {
     return <DrawerSectionEmpty message="No paired response-time data (no Start↔Stop events)."/>;
   }
-  const fmt = (ms) => ms == null ? <window.UI.AbsentValue kind="none"/> : formatDurationMsAg(ms);
+  const fmt = (ms) => ms == null ? <AbsentValue kind="none"/> : formatDurationMsAg(ms);
   return (
     <div className="space-y-block">
       <div className="grid grid-cols-3 gap-block">
@@ -1825,7 +1859,7 @@ function AgentLatencyRow({ latency, state, onRetry }) {
         <DetailMetric label="P95" value={fmt(latency.p95_ms)}/>
         <DetailMetric label="P99" value={fmt(latency.p99_ms)}/>
       </div>
-      {/* typical/slow/worst spread 를 shape 로 — 3 숫자 비교 대신 막대 폭(LatencyBars 재사용). */}
+      {/* typical/slow/worst spread as a shape — bar widths (reusing LatencyBars) instead of comparing 3 numbers. */}
       <LatencyBars agents={[latency]}/>
     </div>
   );
@@ -1857,18 +1891,18 @@ function AgentReliabilitySection({ agent, drawerAgent, failureByAgent, failureSt
   );
 }
 
-// (a) Breakages — failure-patterns(필터) 요약 + 기존 MergedBreakageSection(fail/blocked 키워드 분류) 재사용.
+// (a) Breakages — failure-patterns (filtered) summary + reuses the existing MergedBreakageSection (fail/blocked keyword categories).
 function AgentReliabilityBreakages({ drawerAgent, failureByAgent, failureState, detailState, blockedState, days, onRetry }) {
-  const view = window.UI.getRegionView(failureState);
+  const view = getRegionView(failureState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={2} label="failures"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="failure patterns" error={failureState.error} isBusy={failureState.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>;
+    return <RegionUnavailable source="failure patterns" error={failureState.error} isBusy={failureState.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>;
   }
 
   const failure = failureByAgent ? failureByAgent.get(drawerAgent) : null;
-  // failure-patterns row 의 top_concerns — failureByAgent map 은 미보유 → 원본 rows 에서 직접 조회.
+  // top_concerns of the failure-patterns row — the failureByAgent map lacks it → looked up directly from the source rows.
   const raw = (readyData(failureState)?.rows ?? []).find((r) => r.agent === drawerAgent) || null;
   const topConcerns = Array.isArray(raw?.top_concerns) ? raw.top_concerns : [];
   return (
@@ -1891,7 +1925,7 @@ function AgentReliabilityBreakages({ drawerAgent, failureByAgent, failureState, 
             </div>
             <DrawerInfoRow
               label="last breakage"
-              value={failure.last_breakage_at ? formatRelativeTimeAg(failure.last_breakage_at) : <window.UI.AbsentValue kind="none"/>}
+              value={failure.last_breakage_at ? formatRelativeTimeAg(failure.last_breakage_at) : <AbsentValue kind="none"/>}
               title={failure.last_breakage_at || undefined}
             />
             {topConcerns.length > 0 && (
@@ -1910,7 +1944,7 @@ function AgentReliabilityBreakages({ drawerAgent, failureByAgent, failureState, 
         )}
       </div>
 
-      {/* fail/blocked 키워드 원인 분류 — 기존 컴포넌트 재사용. */}
+      {/* fail/blocked keyword cause categories — reuses the existing component. */}
       <MergedBreakageSection
         detailState={detailState}
         blockedState={blockedState}
@@ -1926,19 +1960,19 @@ function getConcernTextAg(raw) {
   return String(raw).replace(/\s+/g, ' ').trim().replace(/^(?:[\])}>,.;:!?]|\[\]|\(\)|\{\})+\s*/u, '');
 }
 
-// (b) Lifecycle — lifecycle-stats(agent_type 필터) start/completed gap + duration 분포(1 mono 라인 collapse).
+// (b) Lifecycle — lifecycle-stats (agent_type filter) start/completed gap + duration distribution (collapsed into 1 mono line).
 function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry }) {
-  const view = window.UI.getRegionView(lifecycleState);
+  const view = getRegionView(lifecycleState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={2} label="lifecycle"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="lifecycle stats" error={lifecycleState.error} isBusy={lifecycleState.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>;
+    return <RegionUnavailable source="lifecycle stats" error={lifecycleState.error} isBusy={lifecycleState.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>;
   }
 
-  // agent_type == agent_id == drawerAgent (현 cycle convention).
+  // agent_type == agent_id == drawerAgent (current cycle convention).
   const row = (readyData(lifecycleState)?.rows ?? []).find((r) => r.agent_type === drawerAgent) || null;
-  const lastRun = agent?.last_run_at ? formatRelativeTimeAg(agent.last_run_at) : <window.UI.AbsentValue kind="none"/>;
+  const lastRun = agent?.last_run_at ? formatRelativeTimeAg(agent.last_run_at) : <AbsentValue kind="none"/>;
 
   if (!row) {
     return (
@@ -1952,17 +1986,16 @@ function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry
     );
   }
 
-  const { BulletBar, Badge } = window.UI;
   const startCount = Number(row.start_count) || 0;
   const completedCount = Number(row.completed_count) || 0;
   const orphans = Math.max(0, startCount - completedCount);
   const orphanRatio = startCount > 0 ? orphans / startCount : 0;
   const orphanTone = orphanRatio >= ORPHAN_RATIO_CRIT_THRESHOLD ? 'crit'
     : orphanRatio >= ORPHAN_RATIO_WARN_THRESHOLD ? 'warn' : 'ok';
-  // finished/started 비율 — orphanTone(누수 심각도)을 fill 톤으로 재사용, BulletBar 의 shape 보강.
+  // finished/started ratio — reuses orphanTone (leak severity) as the fill tone, adding shape to the BulletBar.
   const finishedRatio = startCount > 0 ? completedCount / startCount : 0;
 
-  const fmtDur = (sec) => sec == null ? <window.UI.AbsentValue kind="none"/> : formatDurationSecAg(sec);
+  const fmtDur = (sec) => sec == null ? <AbsentValue kind="none"/> : formatDurationSecAg(sec);
 
   return (
     <div>
@@ -1986,7 +2019,7 @@ function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry
           <DetailMetric label="Finished" value={formatIntAg(completedCount)}/>
         </div>
         {/* duration triplet on one line — tnum digit alignment */}
-        <div className="fs-meta text-dim tnum" title="avg takes in the slowest runs beyond p95, so a long tail can lift it above p95">
+        <div className="fs-meta text-dim tnum">
           avg {fmtDur(row.avg_duration_sec)} · p95 {fmtDur(row.p95_duration_sec)} · max {fmtDur(row.max_duration_sec)}
         </div>
       </div>
@@ -1994,14 +2027,14 @@ function AgentReliabilityLifecycle({ agent, drawerAgent, lifecycleState, onRetry
   );
 }
 
-// 5. Recent activity — 드로어 열림 시 fetch 한 per-agent 최신 outcomes (result dual-encoded).
-function AgentRecentActivitySection({ recentState, days, onRetry }) {
-  const view = window.UI.getRegionView(recentState);
+// 5. Recent activity — the latest per-agent outcomes fetched when the drawer opens (result dual-encoded).
+function AgentRecentActivitySection({ recentState, onRetry }) {
+  const view = getRegionView(recentState);
   if (view === 'loading') {
     return <DrawerSectionSkeleton rows={3} label="recent activity"/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionUnavailable source="recent activity" error={recentState.error} isBusy={recentState.busy} focusTargetId={IDS.DRAWER_SECTION.recent} onRetry={onRetry}/>;
+    return <RegionUnavailable source="recent activity" error={recentState.error} isBusy={recentState.busy} focusTargetId={IDS.DRAWER_SECTION.recent} onRetry={onRetry}/>;
   }
   const rows = readyData(recentState)?.rows ?? [];
   if (rows.length === 0) {
@@ -2016,7 +2049,7 @@ function AgentRecentActivitySection({ recentState, days, onRetry }) {
   );
 }
 
-// result → tone+glyph dual-encoding (resultToneO 매핑과 동일 의미 · TONE_GLYPH 글리프).
+// result → tone+glyph dual encoding (same meaning as the resultToneO mapping · TONE_GLYPH glyphs).
 function resultToneAg(result) {
   if (result === 'done') return 'ok';
   if (result === 'done_with_concerns') return 'warn';
@@ -2027,7 +2060,6 @@ function resultToneAg(result) {
 }
 
 function RecentActivityRow({ row }) {
-  const { Badge, Icon, TONE_ICON, MachineString } = window.UI;
   const revision = Number(row.revision_count) || 0;
   return (
     <div className="flex items-center justify-between gap-label min-h-[var(--row-h)] fs-body">
@@ -2049,30 +2081,27 @@ function RecentActivityRow({ row }) {
   );
 }
 
-// 실패/차단 통합 sub-section — fail/blocked 2 fetch 를 카테고리 단위로 client merge.
-// 비율 분모 = fail+blocked 합산 (per-fetch pct 는 합산 후 무의미 → count 로 재계산).
+// Combined fail/blocked sub-section — client merge of the 2 fail/blocked fetches by category.
+// Ratio denominator = fail+blocked summed (per-fetch pct is meaningless after summing → recomputed from counts).
 function MergedBreakageSection({ detailState, blockedState, days, onRetry }) {
-  const { Icon } = window.UI;
   const merged = useMemoAg(
     () => mergeBreakageReasons(readyData(detailState), readyData(blockedState)),
     [detailState, blockedState],
   );
 
-  const isLoading = [detailState, blockedState].some((s) => window.UI.getRegionView(s) === 'loading');
-  const firstError = [detailState, blockedState].find((s) => window.UI.getRegionView(s) === 'error');
+  const isLoading = [detailState, blockedState].some((s) => getRegionView(s) === 'loading');
+  const firstError = [detailState, blockedState].find((s) => getRegionView(s) === 'error');
 
   return (
     <div>
-      <div
-        className="fs-meta text-faint mb-label flex items-center gap-label-inline"
-        title="Combined result IN ('fail','blocked') — same scope as the summary Failed or blocked column (needs_context excluded)">
+      <div className="fs-meta text-faint mb-label flex items-center gap-label-inline">
         <Icon name="x" size={12}/>
         Why tasks failed · fail+blocked ({days}d)
       </div>
       {isLoading ? (
         <DrawerSectionSkeleton rows={3} label="failure causes"/>
       ) : firstError ? (
-        <window.UI.RegionUnavailable source="failure causes" error={firstError.error} isBusy={firstError.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>
+        <RegionUnavailable source="failure causes" error={firstError.error} isBusy={firstError.busy} focusTargetId={IDS.DRAWER_SECTION.reliability} onRetry={onRetry}/>
       ) : (
         <MergedBreakageBody merged={merged} days={days}/>
       )}
@@ -2081,9 +2110,8 @@ function MergedBreakageSection({ detailState, blockedState, days, onRetry }) {
 }
 
 function MergedBreakageBody({ merged, days }) {
-  const { EmptyState, MachineString } = window.UI;
   if (!merged || merged.total === 0) {
-    return <EmptyState message={`No failed or blocked tasks in the last ${days} days`}/>;
+    return <EmptyState message="No failed or blocked tasks" hint={`None were recorded in the last ${days} days.`}/>;
   }
 
   return (
@@ -2110,8 +2138,8 @@ function MergedBreakageBody({ merged, days }) {
   );
 }
 
-// fail/blocked failure-reasons 응답 2건 → 카테고리 합산 merge.
-// 응답별 pct 는 자기 분모 기준이라 폐기, count 합산 후 통합 분모로 재산출 (호출처).
+// The 2 fail/blocked failure-reasons responses → merged by category.
+// Each response's pct uses its own denominator, so it is discarded; counts are summed and re-derived on the combined denominator (caller).
 function mergeBreakageReasons(failData, blockedData) {
   const byCategory = new Map();
   const addReasons = (data, side) => {
@@ -2157,12 +2185,11 @@ function SuccessRateMatrixRegion({ failures, state, days, onRetry }) {
 
 // non-table blocks of the flush fold → the card-pad inset the table's edge cells carry
 function MatrixInsetAg({ children }) {
-  return <div className="px-card-pad pb-card-pad"><window.UI.Stack gap="block">{children}</window.UI.Stack></div>;
+  return <div className="px-card-pad pb-card-pad"><Stack gap="block">{children}</Stack></div>;
 }
 
 // server SUCCESS_RATE_LIMIT saturated → rows cut, matrix incomplete · status = glyph + word, tone on the glyph only
 function MatrixRowLimitNote() {
-  const { Icon, TONE_ICON } = window.UI;
 
   return (
     <p className="inline-flex items-center gap-label-inline fs-meta text-dim" title="Server row limit hit — matrix incomplete. Shorten the time range for complete data.">
@@ -2173,23 +2200,23 @@ function MatrixRowLimitNote() {
 }
 
 function SuccessRateMatrixBody({ failures, state, days, onRetry }) {
-  // Hooks 는 early return 이전에 실행.
+  // Hooks run before the early return.
   const matrix = useMemoAg(
     () => buildSuccessRateMatrix(readyData(state)?.rows ?? []),
     [state],
   );
 
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <MatrixInsetAg><window.UI.LoadingPlaceholder label="success matrix" minHeight={280}/></MatrixInsetAg>;
+    return <MatrixInsetAg><LoadingPlaceholder label="success matrix" minHeight={280}/></MatrixInsetAg>;
   }
   if (view === 'error') {
-    return <MatrixInsetAg><window.UI.RegionFailure source={REGION_FEEDERS.success} region="success rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.successRates} onRetry={onRetry}/></MatrixInsetAg>;
+    return <MatrixInsetAg><RegionFailure source={REGION_FEEDERS.success} region="success rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.successRates} onRetry={onRetry}/></MatrixInsetAg>;
   }
 
   const notice = readyData(state)?.truncated === true && <MatrixRowLimitNote/>;
   if (matrix.agents.length === 0) {
-    return <MatrixInsetAg>{notice}<window.UI.EmptyState message={`No success-rate events in the last ${days} days.`}/></MatrixInsetAg>;
+    return <MatrixInsetAg>{notice}<EmptyState message="No success-rate events" hint={`None were recorded in the last ${days} days.`}/></MatrixInsetAg>;
   }
   return <SuccessRateMatrixPanel matrix={matrix} notice={notice}/>;
 }
@@ -2206,16 +2233,16 @@ function SuccessRateMatrixPanel({ matrix, notice }) {
       <MatrixInsetAg>
         {notice}
         <SuccessRateOffTargetList rows={getOffTargetRowsAg(matrix)}/>
-        <window.UI.Cluster gap="control-group" className="items-center">
-          <window.UI.DisclosureButton
+        <Cluster gap="control-group" className="items-center">
+          <DisclosureButton
             isOpen={isOpen}
             onToggle={() => setOpen((v) => !v)}
             controls={MATRIX_FULL_ID}
             className="fs-meta"
             label={`Full matrix — ${agentCount} ${agentCount === 1 ? 'agent' : 'agents'} × ${TASK_TYPE_COLUMNS.length} task types`}
           />
-          <window.UI.CardInfo label="How the task-type matrix is counted"><SuccessRateLegend/></window.UI.CardInfo>
-        </window.UI.Cluster>
+          <CardInfo label="How the task-type matrix is counted"><SuccessRateLegend/></CardInfo>
+        </Cluster>
       </MatrixInsetAg>
       <div id={MATRIX_FULL_ID} hidden={!isOpen}>
         {isOpen && <SuccessRateMatrixTable matrix={matrix}/>}
@@ -2244,7 +2271,7 @@ function SuccessRateOffTargetRow({ agent, pairs }) {
       <span className="text-ink min-w-0 truncate" title={isUnknownAgent ? UNKNOWN_AGENT_TITLE : agent}>
         {isUnknownAgent
           ? <span className="text-dim">{UNKNOWN_AGENT_LABEL}</span>
-          : <window.UI.AgentName name={agent}/>}
+          : <AgentName name={agent}/>}
       </span>
       <ul aria-label={`${agent} off-target task types`} className="flex flex-wrap gap-control">
         {pairs.map(({ taskType, cell }) => <SuccessRateOffTargetPair key={taskType} taskType={taskType} cell={cell}/>)}
@@ -2281,7 +2308,7 @@ const MATRIX_STACK_BELOW_PX = MATRIX_AGENT_NAME_PX
 
 function SuccessRateMatrixTable({ matrix }) {
   return (
-    <window.UI.Table
+    <Table
       caption="Success rate per agent and task type"
       columns={MATRIX_COLUMNS}
       isHeadSticky
@@ -2291,7 +2318,6 @@ function SuccessRateMatrixTable({ matrix }) {
 }
 
 function SuccessRateMatrixRow({ view, agent, cells }) {
-  const { TableRow, TableCell } = window.UI;
   const isUnknownAgent = agent === UNKNOWN_AGENT_ID;
 
   return (
@@ -2299,7 +2325,7 @@ function SuccessRateMatrixRow({ view, agent, cells }) {
       <TableCell view={view} kind="row-header" title={isUnknownAgent ? UNKNOWN_AGENT_TITLE : agent}>
         {isUnknownAgent
           ? <span className="text-dim">{UNKNOWN_AGENT_LABEL}</span>
-          : <window.UI.AgentName name={agent}/>}
+          : <AgentName name={agent}/>}
       </TableCell>
       {TASK_TYPE_COLUMNS.map((c) => (
         <SuccessRateCell key={c.key} view={view} agent={agent} taskType={c.label} cell={cells[`${agent}|${c.key}`]}/>
@@ -2311,14 +2337,14 @@ function SuccessRateMatrixRow({ view, agent, cells }) {
 // ⓘ body of the task-type fold → glyph legend + counting method off the page
 function SuccessRateLegend() {
   return (
-    <window.UI.Stack gap="label" className="fs-meta text-dim">
-      <window.UI.Cluster gap="control-group" className="items-center">
+    <Stack gap="label" className="fs-meta text-dim">
+      <Cluster gap="control-group" className="items-center">
         <span className="text-faint">Legend</span>
         <LegendSwatch colorVar="--crit"  label={getFailShareLabel()}/>
-        <LegendSwatch colorVar="--data"  label={`below that, or n < ${window.UI.LOW_N_MIN}`}/>
-      </window.UI.Cluster>
+        <LegendSwatch colorVar="--data"  label={`below that, or n < ${LOW_N_MIN}`}/>
+      </Cluster>
       <p>n = passed + failed; reconstructed records and other results are left out, so it can sit below the ledger's count</p>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -2333,7 +2359,7 @@ function LegendSwatch({ colorVar, label }) {
 
 // rateDenominator = success + failure with reconstructed rows removed — never totalCount · low sample → no tone.
 function getCellFailShareTone(cell) {
-  if (!cell || cell.pooledRate === null || cell.rateDenominator < window.UI.LOW_N_MIN) return null;
+  if (!cell || cell.pooledRate === null || cell.rateDenominator < LOW_N_MIN) return null;
   return getFailShareTone(cell.failureCount, cell.rateDenominator);
 }
 
@@ -2341,18 +2367,18 @@ function SuccessRateCell({ view, agent, taskType, cell }) {
   const cellProps = { view, textRole: 'meta', label: taskType, isNumeric: true };
 
   if (!cell || cell.totalCount === 0) {
-    return <window.UI.TableCell {...cellProps} title={`${agent} · ${taskType} — no data`}><window.UI.AbsentValue kind="none"/></window.UI.TableCell>;
+    return <TableCell {...cellProps} title={`${agent} · ${taskType} — no data`}><AbsentValue kind="none"/></TableCell>;
   }
   // denominator 0 (only non-success/fail results) → rate undefined — None, never a fabricated 0%
   if (cell.pooledRate === null) {
     return (
-      <window.UI.TableCell {...cellProps} title={`${agent} · ${taskType} — nothing conclusive to rate (no success/fail · ${cell.totalCount} total)`}>
-        <window.UI.AbsentValue kind="none"/> <span className="text-dim">· {cell.totalCount}</span>
-      </window.UI.TableCell>
+      <TableCell {...cellProps} title={`${agent} · ${taskType} — nothing conclusive to rate (no success/fail · ${cell.totalCount} total)`}>
+        <AbsentValue kind="none"/> <span className="text-dim">· {cell.totalCount}</span>
+      </TableCell>
     );
   }
 
-  const isLowSample = cell.rateDenominator < window.UI.LOW_N_MIN;
+  const isLowSample = cell.rateDenominator < LOW_N_MIN;
   const failShareTone = getCellFailShareTone(cell);
   const isCrit = failShareTone === 'crit';
   const isStacked = view?.isStacked ?? false;
@@ -2363,8 +2389,8 @@ function SuccessRateCell({ view, agent, taskType, cell }) {
     (isCrit ? ` (${getFailShareLabel()} — check this pair)` : '');
 
   return (
-    <window.UI.TableCell {...cellProps}
-      title={`${agent} · ${taskType}\npooled ${formatPctAg(cell.pooledRate * 100)} (${cell.successCount}/${cell.rateDenominator})${isLowSample ? ` · small sample (n=${cell.rateDenominator} < ${window.UI.LOW_N_MIN})` : ''} · ${cell.totalCount} total${cell.reconstructed > 0 ? ` · ${cell.reconstructed} reconstructed excluded` : ''}`}
+    <TableCell {...cellProps}
+      title={`${agent} · ${taskType}\npooled ${formatPctAg(cell.pooledRate * 100)} (${cell.successCount}/${cell.rateDenominator})${isLowSample ? ` · small sample (n=${cell.rateDenominator} < ${LOW_N_MIN})` : ''} · ${cell.totalCount} total${cell.reconstructed > 0 ? ` · ${cell.reconstructed} reconstructed excluded` : ''}`}
       aria-label={ariaLabel}>
       {/* wide: sparkline over rate over sample, each unbroken → a column is as wide as its longest line · stacked: one inline fact, no sparkline */}
       <div className={isStacked ? 'inline-flex items-center gap-label-inline' : 'flex flex-col items-end gap-stack'}>
@@ -2374,17 +2400,17 @@ function SuccessRateCell({ view, agent, taskType, cell }) {
           <span className="font-semibold">{formatPctAg(cell.pooledRate * 100, 0)}</span>
         </div>
         <div className="text-dim whitespace-nowrap">
-          {isLowSample ? <window.UI.LowSampleMark n={cell.rateDenominator}/> : `n=${cell.rateDenominator}`}
+          {isLowSample ? <LowSampleMark n={cell.rateDenominator}/> : `n=${cell.rateDenominator}`}
         </div>
       </div>
-    </window.UI.TableCell>
+    </TableCell>
   );
 }
 
 function SuccessRateSparkline({ points, colorVar, name }) {
   const { LineChart, Line, YAxis } = window.Recharts;
 
-  // Recharts non-Responsive 사용은 명시 width/height 필요 — matrix 밀도상 ResponsiveContainer 비현실적.
+  // Non-Responsive Recharts needs an explicit width/height — ResponsiveContainer is impractical at matrix density.
   return (
     <span role="img" aria-label={`${name} daily success rate`} title={`${name} daily success rate`} className="inline-flex">
     <LineChart
@@ -2408,31 +2434,32 @@ function SuccessRateSparkline({ points, colorVar, name }) {
 }
 
 // Panel 1b: Top-N failing (agent, task_type) pairs.
-// 매트릭스 companion — 합산 성공률 < threshold 쌍만 노출 → 대부분 green 이어도 action item 가시 유지 (research R2).
+// Matrix companion — shows only pairs whose pooled success rate < threshold → action items stay visible even when most cells are green.
 
 function TopNFailingAgentsCard({ failures, state, days, onRetry, failureByAgent }) {
   const [isShowingAll, setShowingAll] = useStateAg(false);
 
-  // 매트릭스와 동일 row 입력 — duplicate fetch 회피 · every failing pair kept, the slot decides how many show.
+  // Same row input as the matrix — avoids a duplicate fetch · every failing pair kept, the slot decides how many show.
   const { failingPairs, failingTotal, measuredPairs } = useMemoAg(
     () => buildTopNFailing(readyData(state)?.rows ?? [], Number.POSITIVE_INFINITY),
     [state],
   );
-  const { rows, hiddenCount } = window.UI.getSlotRows(failingPairs, PAIRED_CARD_SIZE);
+  const { rows, hiddenCount } = getSlotRows(failingPairs, PAIRED_CARD_SIZE);
 
   // Denominator = the agent × task-type pairs actually measured in the window.
   return (
     <div id={IDS.REGION_CARD.failingPairs} className="min-w-0">
-      <window.UI.Card
+      <Card
         size={PAIRED_CARD_SIZE}
         title="Most-failing pairs"
         sub={getFailingPairsSub(state.status, failingTotal, measuredPairs, days)}
-        isFlush={window.UI.hasRegionRows(state, failingPairs)}
+        info={<StatNotes stats={FAILING_PAIRS_TERMS}/>}
+        isFlush={hasRegionRows(state, failingPairs)}
         foot={state.status === 'ready' && (hiddenCount > 0 || isShowingAll) && (
           <PairedCardFootAg total={failingPairs.length} isShowingAll={isShowingAll} onToggle={() => setShowingAll((v) => !v)}/>
         )}>
         <TopNFailingAgentsBody failures={failures} state={state} days={days} onRetry={onRetry} pairs={isShowingAll ? failingPairs : rows} failureByAgent={failureByAgent}/>
-      </window.UI.Card>
+      </Card>
     </div>
   );
 }
@@ -2452,28 +2479,28 @@ function getFailingPairsSub(status, failingTotal, measuredCount, days) {
 function PairedCardFootAg({ total, isShowingAll, onToggle }) {
   return (
     <button type="button" className="btn ghost sm ml-auto shrink-0" aria-expanded={isShowingAll} onClick={onToggle}>
-      {isShowingAll ? `Show top ${window.UI.CARD_SLOTS[PAIRED_CARD_SIZE].rowCount}` : `Show all ${total}`}
+      {isShowingAll ? `Show top ${CARD_SLOTS[PAIRED_CARD_SIZE].rowCount}` : `Show all ${total}`}
     </button>
   );
 }
 
 function TopNFailingAgentsBody({ failures, state, days, onRetry, pairs, failureByAgent }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="most-failing pairs" minHeight={200}/>;
+    return <LoadingPlaceholder label="most-failing pairs" minHeight={200}/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionFailure source={REGION_FEEDERS.success} region="failure rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.failingPairs} onRetry={onRetry}/>;
+    return <RegionFailure source={REGION_FEEDERS.success} region="failure rates" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.failingPairs} onRetry={onRetry}/>;
   }
   if (pairs.length === 0) {
-    return <window.UI.EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}.`}/>;
+    return <EmptyState message={`No pair at or below ${getOffTargetRateLabelAg()}`}/>;
   }
 
   return <TopNFailingAgentsTable pairs={pairs} failureByAgent={failureByAgent} days={days}/>;
 }
 
-// 서버 last_breakage_at(MAX(record_ts), blocked 포함) 우선 · 미존재 시 client event_date 도출 fallback.
-// 서버값은 절대 타임스탬프 → 가시 텍스트는 상대시간(tz-무관) · 툴팁 절대값은 KST 고정, client 도출값은 YYYY-MM-DD 문자열 그대로.
+// Server last_breakage_at (MAX(record_ts), blocked included) first · when absent, falls back to a client-derived event_date.
+// The server value is an absolute timestamp → visible text is relative time (tz-independent) · the tooltip absolute value reads in the display zone; a client-derived value stays a YYYY-MM-DD string.
 function getPairOutcomesHref(pair, days) {
   return `#outcomes?agent=${encodeURIComponent(pair.agent)}&task_type=${encodeURIComponent(pair.task_type)}&days=${days}`;
 }
@@ -2481,26 +2508,25 @@ function getPairOutcomesHref(pair, days) {
 function resolveLastBreakage(pair, failureByAgent) {
   const serverTs = failureByAgent?.get(pair.agent)?.last_breakage_at;
   if (serverTs) {
-    return { text: formatRelativeTimeAg(serverTs), title: `Last failure (fail+blocked) ${window.UI.formatKstFull(serverTs)}`, fromServer: true };
+    return { text: formatRelativeTimeAg(serverTs), title: `Last failure (fail+blocked) ${formatKstFull(serverTs)}`, fromServer: true };
   }
   if (pair.lastFailureDate) {
-    return { text: window.UI.formatKstDay(pair.lastFailureDate), title: `Last fail event_date (client-derived · blocked not included) ${pair.lastFailureDate}`, fromServer: false };
+    return { text: formatKstDay(pair.lastFailureDate), title: `Last fail event_date (client-derived · blocked not included) ${pair.lastFailureDate}`, fromServer: false };
   }
-  return { text: window.UI.EMPTY_VALUE_TEXT, title: 'no failure data', fromServer: false };
+  return { text: EMPTY_VALUE_TEXT, title: 'no failure data', fromServer: false };
 }
 
-// thead 컬럼 driver — alignment / width / 라벨만 다르고 sticky 스타일은 공통.
+// thead column driver — only alignment / width / label differ; the sticky style is shared.
 const TOPN_FAILING_COLUMNS = [
   { key: 'agent',   label: 'Agent',   align: 'left',  width: 'auto', title: undefined },
   { key: 'task',    label: 'Task',    align: 'left',  width: 'auto', title: undefined },
   { key: 'success', label: 'Success', align: 'right', width: '7rem', title: undefined },
-  // failure-patterns last_breakage_at (서버 MAX(record_ts) · blocked 포함) 우선 채택.
-  { key: 'last',    label: 'Last failure', align: 'right', width: '6rem', title: 'Most recent failure per agent — failure-patterns last_breakage_at (fail+blocked) preferred · falls back to success-rate event_date (fail only)' },
+  // failure-patterns last_breakage_at (server MAX(record_ts) · blocked included) adopted first — what the column reads is in the card's ⓘ (FAILING_PAIRS_TERMS).
+  { key: 'last',    label: 'Last failure', align: 'right', width: '6rem', title: undefined },
 ];
 
 function TopNFailingAgentsTable({ pairs, failureByAgent, days }) {
-  const { Table, TableRow, TableCell } = window.UI;
-  const lowN = window.UI.LOW_N_MIN;
+  const lowN = LOW_N_MIN;
   const solidPairs = pairs.filter((p) => p.rateDenominator >= lowN);
   const lowPairs = pairs.filter((p) => p.rateDenominator < lowN);
 
@@ -2511,7 +2537,7 @@ function TopNFailingAgentsTable({ pairs, failureByAgent, days }) {
       <TableRow view={view} key={`${p.agent}|${p.task_type}`}>
         <TableCell view={view} className="text-ink truncate" style={{ maxWidth: 160 }} title={`Open ${p.agent} · ${p.task_type} in Task results`}>
           <a className="inline-target max-w-full underline decoration-dotted" href={getPairOutcomesHref(p, days)}>
-            <window.UI.AgentName name={p.agent} className="truncate"/>
+            <AgentName name={p.agent} className="truncate"/>
           </a>
         </TableCell>
         <TableCell view={view} textRole="meta" className="text-dim">
@@ -2520,8 +2546,8 @@ function TopNFailingAgentsTable({ pairs, failureByAgent, days }) {
         <TableCell view={view}
           isNumeric
           title={`pooled passed ${p.successCount} / (passed+failed) ${p.rateDenominator} · ${p.totalCount} total${isLowSample ? ` · small sample (n=${p.rateDenominator} < ${lowN})` : ''}`}>
-          {window.UI.formatPctWithDenominator(p.successCount, p.rateDenominator)}
-          {isLowSample && <window.UI.LowSampleMark n={p.rateDenominator}/>}
+          {formatPctWithDenominator(p.successCount, p.rateDenominator)}
+          {isLowSample && <LowSampleMark n={p.rateDenominator}/>}
         </TableCell>
         <TableCell view={view}
           isNumeric
@@ -2555,24 +2581,24 @@ function getPairedColumnsAg(specs) {
   return specs.map((c) => ({ key: c.key, isNumeric: c.align === 'right', label: <span title={c.title}>{c.label}</span> }));
 }
 
-// AgentQualityHealth (col-span-full) — 자가개선 신호 단일화.
-// 좌 60% review_flag 7일 timeline (ComposedChart bars + ratio line) + 우 40% Quality Health Index TOP 5 compact list.
-// revisionState + reviewState 병렬 fetch 결과를 agent key 로 client-side join.
+// AgentQualityHealth (col-span-full) — unifies the self-improvement signals.
+// Left 60% review_flag 7-day timeline (ComposedChart bars + ratio line) + right 40% Quality Health Index TOP 5 compact list.
+// Client-side join of the parallel revisionState + reviewState fetch results on the agent key.
 
-// Quality Health Index 가중치 — health = 1 - (0.6 × normalized_revision + 0.4 × review_flag_ratio).
-// 점수 높을수록 건강 · TOP 5 = 점수 낮은 순 (개선 ROI 큰 순).
-// TODO(maintainer/TICKET-quality-weights): 가중치 튜닝 — 데이터 7일 누적 후 재산정
+// Quality Health Index weights — health = 1 - (0.6 × normalized_revision + 0.4 × review_flag_ratio).
+// Higher score is healthier · TOP 5 = lowest scores first (biggest improvement ROI first).
+// TODO(maintainer/TICKET-quality-weights): tune the weights — recompute after 7 days of data accumulate
 const QH_REVISION_WEIGHT = 0.6;
 const QH_REVIEW_FLAG_WEIGHT = 0.4;
-// 절대 기준 정규화 — avgRevision 0.5(=두 task 중 한 번 rework)를 100% 페널티로 고정.
-// peer-independent: 한 agent 제거가 다른 agent 점수를 움직이지 못함 (fleet min/max 앵커 폐지).
+// Absolute-basis normalisation — avgRevision 0.5 (= rework on one of two tasks) is pinned as a 100% penalty.
+// peer-independent: removing one agent cannot move another agent's score.
 const QH_REVISION_TARGET = 0.5;
-// 건강 verdict 밴드 절대 cut point — post-R2 분포(30일 측정) 재앵커: 하위 "Needs attention" 밴드를 actionable 소수로.
+// Absolute cut points for the health verdict bands — anchored on the distribution measured over 30 days: the bottom "Needs attention" band is an actionable few.
 const QH_HEALTH_CRIT_MAX = 0.5;
 const QH_HEALTH_WARN_MAX = 0.7;
-// review_flag timeline 좌축/우축 라벨 — re-render 마다 신규 객체 생성 회피 (Recharts 패턴).
-// 좌축 막대는 flag "사유"(empty_metric + polar_mismatch) 스택이지 총 flag 수가 아님 →
-// 'Flagged per day' 는 과대표시 (총 flagged 는 우측 rate 라인·툴팁이 담당). 라벨을 사유 기준으로 정정.
+// review_flag timeline left/right axis labels — avoids creating new objects on every re-render (Recharts pattern).
+// The left-axis bars stack flag "reasons" (empty_metric + polar_mismatch), not the total flag count →
+// 'Flagged per day' overstates it (the total flagged is carried by the right rate line and tooltip). Label corrected to the reason basis.
 const QH_TIMELINE = Object.freeze({
   AXIS_LABEL: {
     COUNT: {
@@ -2595,16 +2621,16 @@ const QH_TIMELINE = Object.freeze({
 });
 
 function QualityHealthTimeline({ failures, state, onRetry }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="review_flag timeline" minHeight={260}/>;
+    return <LoadingPlaceholder label="review_flag timeline" minHeight={260}/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionFailure source={REGION_FEEDERS.review} region="review_flag data" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.reviewFlags} onRetry={onRetry}/>;
+    return <RegionFailure source={REGION_FEEDERS.review} region="review_flag data" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.reviewFlags} onRetry={onRetry}/>;
   }
   const rows = readyData(state)?.rows ?? [];
   if (rows.length === 0) {
-    return <window.UI.EmptyState message="No review flags."/>;
+    return <EmptyState message="No review flags"/>;
   }
 
   const chartRows = rows.map((r) => ({
@@ -2615,7 +2641,7 @@ function QualityHealthTimeline({ failures, state, onRetry }) {
     empty_metric_count:    Number(r.empty_metric_count) || 0,
     polar_mismatch_count:  Number(r.polar_mismatch_count) || 0,
     review_flag_ratio_pct: (Number(r.review_flag_ratio) || 0) * 100,
-    // 응답에 이미 존재하나 미표시였던 비율 필드 (count 와 함께 절대·비중 동시 제공).
+    // Ratio fields already present in the response but not shown (absolute and share provided together with the count).
     empty_metric_ratio_pct: (Number(r.empty_metric_ratio) || 0) * 100,
   }));
 
@@ -2636,13 +2662,13 @@ function QualityHealthTimelineChart({ rows }) {
   const ratePoints = rows.map((r) => ({ label: r.fullDate, value: r.review_flag_ratio_pct }));
 
   return (
-    <div style={REVIEW_FLAG_CHART_STYLE} {...window.UI.getChartImageProps('Daily flagged rate', ratePoints, formatPctAg)}>
+    <div style={REVIEW_FLAG_CHART_STYLE} {...getChartImageProps('Daily flagged rate', ratePoints, formatPctAg)}>
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart data={rows} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
           <CartesianGrid stroke="rgb(var(--line))" strokeDasharray="3 3" vertical={false}/>
           <XAxis
             dataKey="date"
-            {...window.UI.getChartXAxisProps(rows.map((row) => row.date))}
+            {...getChartXAxisProps(rows.map((row) => row.date))}
             axisLine={{ stroke: 'rgb(var(--line))' }}
             tickLine={false}
           />
@@ -2713,7 +2739,7 @@ function QualityHealthTimelineTooltip({ active, payload }) {
   );
 }
 
-// revision_count 분포 inline mini-bar — one --data hue; position + separators split the buckets, the line below names each count.
+// revision_count distribution inline mini-bar — one --data hue; position + separators split the buckets, the line below names each count.
 function RevisionInlineMiniBar({ buckets, total }) {
   if (total === 0) {
     return <div className="fs-meta text-faint">no revision data</div>;
@@ -2750,10 +2776,10 @@ function getRevisionMixText(drawn, buckets) {
     .join(' · ');
 }
 
-// LifecycleStats (col-span-2) — orphan spawn gap + duration 분포 (/api/agents/lifecycle-stats).
-// start − completed = 미완 spawn(orphan) 누수 신호 · 행 클릭 → DetailPanel 갱신 (agent_type == agent_id convention).
+// LifecycleStats (col-span-2) — orphan spawn gap + duration distribution (/api/agents/lifecycle-stats).
+// start − completed = unfinished spawn (orphan) leak signal · row click → refreshes DetailPanel (agent_type == agent_id convention).
 
-// orphan gap 임계 — start 대비 미완(completed 미도달) 비율. crit/warn 톤 분기.
+// orphan gap threshold — unfinished (never reached completed) ratio relative to start. Splits crit/warn tones.
 const ORPHAN_RATIO_CRIT_THRESHOLD = 0.35;
 const ORPHAN_RATIO_WARN_THRESHOLD = 0.2;
 
@@ -2765,22 +2791,21 @@ function LifecycleStatsCard({ failures, state, days, onSelect, onRetry }) {
     ? getOrphanTotalAg(readyRows)
     : 0;
   const lifecycleRows = useMemoAg(() => getLifecycleRowsAg(readyRows), [state]);
-  const { rows, hiddenCount } = window.UI.getSlotRows(lifecycleRows, PAIRED_CARD_SIZE);
+  const { rows, hiddenCount } = getSlotRows(lifecycleRows, PAIRED_CARD_SIZE);
 
   return (
     <div id={IDS.REGION_CARD.lifecycle} className="min-w-0">
-      <window.UI.Card
+      <Card
         size={PAIRED_CARD_SIZE}
         title="No completion record"
-        sub={totalOrphans > 0 && <window.UI.HeadStatus tone="warn">{formatIntAg(totalOrphans)} unfinished</window.UI.HeadStatus>}
-        isFlush={window.UI.hasRegionRows(state, lifecycleRows)}
-        info={NOTE.UNFINISHED}
-        infoLabel="How Unfinished is counted"
+        sub={totalOrphans > 0 && <HeadStatus tone="warn">{formatIntAg(totalOrphans)} unfinished</HeadStatus>}
+        isFlush={hasRegionRows(state, lifecycleRows)}
+        info={<StatNotes stats={LIFECYCLE_TERMS}/>}
         foot={state.status === 'ready' && (hiddenCount > 0 || isShowingAll) && (
           <PairedCardFootAg total={lifecycleRows.length} isShowingAll={isShowingAll} onToggle={() => setShowingAll((v) => !v)}/>
         )}>
         <LifecycleStatsBody failures={failures} state={state} days={days} rows={isShowingAll ? lifecycleRows : rows} onSelect={onSelect} onRetry={onRetry}/>
-      </window.UI.Card>
+      </Card>
     </div>
   );
 }
@@ -2793,30 +2818,29 @@ function getLifecycleRowsAg(rows) {
 }
 
 function LifecycleStatsBody({ failures, state, days, rows, onSelect, onRetry }) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   if (view === 'loading') {
-    return <window.UI.LoadingPlaceholder label="lifecycle stats" minHeight={260}/>;
+    return <LoadingPlaceholder label="lifecycle stats" minHeight={260}/>;
   }
   if (view === 'error') {
-    return <window.UI.RegionFailure source={REGION_FEEDERS.lifecycle} region="lifecycle stats" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.lifecycle} onRetry={onRetry}/>;
+    return <RegionFailure source={REGION_FEEDERS.lifecycle} region="lifecycle stats" error={state.error} isBusy={state.busy} failures={failures} focusTargetId={IDS.REGION_CARD.lifecycle} onRetry={onRetry}/>;
   }
   if (rows.length === 0) {
-    return <window.UI.EmptyState message={`No lifecycle events in the last ${days} days.`}/>;
+    return <EmptyState message="No lifecycle events" hint={`None were recorded in the last ${days} days.`}/>;
   }
   return <LifecycleStatsTable rows={rows} onSelect={onSelect}/>;
 }
 
-// 컬럼 driver — start/completed/orphan/p95 (5 컬럼 cap 준수: Agent + 4 메트릭).
+// Column driver — start/completed/orphan/p95 (keeps the 5-column cap: Agent + 4 metrics).
 const LIFECYCLE_COLUMNS = [
   { key: 'agent',     label: 'Agent',     align: 'left',  title: undefined },
   { key: 'start',     label: 'Started',     align: 'right', title: undefined },
-  { key: 'completed', label: 'Finished', align: 'right', title: 'completed outcome count (finished normally)' },
+  { key: 'completed', label: 'Finished', align: 'right', title: undefined },
   { key: 'orphan',    label: 'Unfinished',    align: 'right', title: NOTE.UNFINISHED },
   { key: 'p95',       label: 'P95',       align: 'right', title: undefined },
 ];
 
 function LifecycleStatsTable({ rows, onSelect }) {
-  const { Table } = window.UI;
   const [activeIndex, setActiveIndex] = useStateAg(0);
   // a row with no completion has nothing for the drawer to show → out of the roving order
   const openable = rows.filter((r) => (Number(r.completed_count) || 0) > 0);
@@ -2829,7 +2853,7 @@ function LifecycleStatsTable({ rows, onSelect }) {
         view={view}
         row={r}
         onSelect={index < 0 ? null : onSelect}
-        focusProps={index < 0 ? null : window.UI.getRowFocusProps({
+        focusProps={index < 0 ? null : getRowFocusProps({
           index, activeIndex, count: openable.length, onActivate: () => onSelect(r.agent_type), onActiveChange: setActiveIndex,
         })}
       />
@@ -2846,7 +2870,6 @@ function LifecycleStatsRow({ view, row, onSelect, focusProps }) {
   const orphanRatio = startCount > 0 ? orphanCount / startCount : 0;
   const orphanTone = orphanRatioTone(orphanRatio);
   const p95Sec = row.p95_duration_sec == null ? null : Number(row.p95_duration_sec);
-  const { StatusDot, TableRow, TableCell } = window.UI;
 
   const handleClick = onSelect ? () => onSelect(row.agent_type) : undefined;
 
@@ -2859,7 +2882,7 @@ function LifecycleStatsRow({ view, row, onSelect, focusProps }) {
       title={`${row.agent_type} — start ${startCount} · stop ${formatIntAg(row.stop_count)} · completed ${completedCount} · orphan ${orphanCount} (${formatPctAg(orphanRatio * 100)})`}>
       <TableCell view={view} className="text-ink truncate" style={{ maxWidth: 160 }}>
         <span className="flex items-center gap-label-inline">
-          <window.UI.AgentName name={row.agent_type} className="truncate"/>
+          <AgentName name={row.agent_type} className="truncate"/>
         </span>
       </TableCell>
       <TableCell view={view} isNumeric textRole="meta" className="text-dim">{formatIntAg(startCount)}</TableCell>
@@ -2869,7 +2892,7 @@ function LifecycleStatsRow({ view, row, onSelect, focusProps }) {
         {orphanCount > 0 ? `${formatIntAg(orphanCount)} · ${formatPctAg(orphanRatio * 100, 0)}` : '0'}
       </TableCell>
       <TableCell view={view} isNumeric textRole="meta" className="text-dim">
-        {p95Sec == null ? <window.UI.AbsentValue kind="none"/> : formatDurationSecAg(p95Sec)}
+        {p95Sec == null ? <AbsentValue kind="none"/> : formatDurationSecAg(p95Sec)}
       </TableCell>
     </TableRow>
   );
@@ -2892,12 +2915,12 @@ const tooltip = {
 
 async function fetchJsonAg(url, signal) {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) throw await window.UI.getFetchError(res);
+  if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
-// DELETE helper — 서버는 refused(409)/rolled_back(500)/recovery_needed(500) 도 구조화 본문(result
-// 필드)으로 반환 → result 있으면 결과 상태로 취급, error 필드(invalid_body / mutation_in_progress 등)만 throw.
+// DELETE helper — the server also returns refused(409)/rolled_back(500)/recovery_needed(500) as a structured body (result
+// field) → when result is present treat it as a result state; only an error field (invalid_body / mutation_in_progress etc.) throws.
 async function sendAgentAg(method, url, body) {
   const res = await fetch(url, {
     method,
@@ -2909,7 +2932,7 @@ async function sendAgentAg(method, url, body) {
   try {
     data = await res.json();
   } catch (_e) {
-    // 본문 파싱 실패 — 아래 HTTP 상태로 폴백.
+    // Body parse failure — falls back to the HTTP status below.
   }
 
   if (data && typeof data.result === 'string') return data;
@@ -2924,7 +2947,7 @@ function messageOfAg(err) {
   return err && err.message ? err.message : String(err);
 }
 
-// 비-deleted commit 결과(refused / rolled_back / recovery_needed) → 사용자 노출 1줄 사유.
+// Non-deleted commit result (refused / rolled_back / recovery_needed) → a one-line reason shown to the user.
 function formatDeleteFailureAg(data) {
   if (!data) return 'The delete did not complete.';
   const reasons = Array.isArray(data.reasons) ? data.reasons.join('; ') : '';
@@ -2936,7 +2959,6 @@ function formatDeleteFailureAg(data) {
 
 // the controller doubles as the request identity the region atoms settle on — one per region per wave
 function runFetchAg(url, request, setter) {
-  const { putRegionData, putRegionFailure } = window.UI;
   setter((state) => putRegionRequestAg(state, url, request));
   return fetchJsonAg(url, request.signal)
     .then((data) => setter((state) => putRegionData(state, request, data)))
@@ -2945,11 +2967,10 @@ function runFetchAg(url, request, setter) {
 
 // a new key (period or agent change) drops the held payload; a refresh of the same key keeps it on screen
 function putRegionRequestAg(state, key, request) {
-  const { INITIAL_REGION_STATE, putRegionRequest } = window.UI;
   return putRegionRequest(state.key === key ? state : INITIAL_REGION_STATE, key, request);
 }
 
-// state.status === 'ready' 가드 — body 부 ready data 접근 패턴 압축.
+// state.status === 'ready' guard — compacts the pattern of accessing ready data in the body.
 function readyData(state) {
   return state.status === 'ready' ? state.data : null;
 }
@@ -2959,9 +2980,9 @@ function getLastReadAtAg(prevAt, state) {
   return readyData(state)?.fetched_at ?? prevAt;
 }
 
-// agent × task_type 매트릭스 build — flat row → { agents, cells } projection.
+// Builds the agent × task_type matrix — flat rows → { agents, cells } projection.
 // CellAgg = { points: [{date, rate|null}], pooledRate, rateDenominator, totalCount, successCount, failureCount }.
-// pooledRate = 기간 합산 성공/(성공+실패) — 일별 비율 평균(mean-of-daily-rates)은 표본 가중 왜곡으로 금지 (A5).
+// pooledRate = period-summed success/(success+fail) — a mean of daily rates is forbidden because of sample-weight distortion.
 function buildSuccessRateMatrix(rows) {
   if (!Array.isArray(rows) || rows.length === 0) {
     return { agents: [], cells: {} };
@@ -2982,7 +3003,7 @@ function buildSuccessRateMatrix(rows) {
     const total   = Number(r.total_count) || 0;
     const success = Number(r.success_count) || 0;
     const failure = Number(r.failure_count) || 0;
-    // 합성 복구행(reconstructed)은 done/done_with_concerns(success 버킷) 귀속 → success 로 clamp.
+    // Synthetic recovery rows (reconstructed) are attributed to done/done_with_concerns (success bucket) → clamped to success.
     const reconstructed = Math.min(Number(r.reconstructed_count) || 0, success);
     const rate    = nullableNumber(r.success_rate);
 
@@ -2997,15 +3018,15 @@ function buildSuccessRateMatrix(rows) {
 
   for (const agg of cellMap.values()) {
     agg.points.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-    // writer-emitted 기준 단일화 — 합성 복구행을 성공/분모에서 제외 (headline·ratio 를 화면 타 카드와 동일 basis).
-    // totalCount 는 disclosed total 로 raw 유지 → writer-emitted + reconstructed 가 total 로 합산.
+    // Unified on the writer-emitted basis — synthetic recovery rows are excluded from success/denominator (headline and ratio on the same basis as the screen's other cards).
+    // totalCount stays raw as the disclosed total → writer-emitted + reconstructed sum to total.
     agg.successCount = Math.max(0, agg.rawSuccessCount - agg.reconstructed);
     agg.rateDenominator = agg.successCount + agg.failureCount;
-    // null = 분모 0 (success/fail 외 result 만 존재) — fabricated 0% 차단 (A7).
+    // null = denominator 0 (only results other than success/fail exist) — blocks a fabricated 0%.
     agg.pooledRate = agg.rateDenominator > 0 ? agg.successCount / agg.rateDenominator : null;
   }
 
-  // 'unknown' 은 정상 agent 아래에 강제 배치 (시각 분리). 나머지는 total DESC + alpha.
+  // 'unknown' is forced below the normal agents (visual separation). The rest sort by total DESC + alpha.
   const agents = Array.from(agentTotals.entries())
     .sort((a, b) => {
       const aUnknown = a[0] === UNKNOWN_AGENT_ID;
@@ -3031,7 +3052,7 @@ function buildTopNFailing(rows, limit) {
 
   for (const r of rows) {
     if (!r || !r.agent || !r.task_type) continue;
-    // 'unknown' 은 actionable agent 아님 — 매트릭스에서만 시각화 (정보 손실 X).
+    // 'unknown' is not an actionable agent — visualised only in the matrix (no information loss).
     if (r.agent === UNKNOWN_AGENT_ID) continue;
     const key = `${r.agent}|${r.task_type}`;
     let agg = pairMap.get(key);
@@ -3050,13 +3071,13 @@ function buildTopNFailing(rows, limit) {
     const total   = Number(r.total_count) || 0;
     const success = Number(r.success_count) || 0;
     const failure = Number(r.failure_count) || 0;
-    // 합성 복구행은 success 버킷 귀속 → success 로 clamp (매트릭스와 동일 basis).
+    // Synthetic recovery rows are attributed to the success bucket → clamped to success (same basis as the matrix).
     const reconstructed = Math.min(Number(r.reconstructed_count) || 0, success);
     agg.totalCount     += total;
     agg.successCount   += success;
     agg.failureCount   += failure;
     agg.reconstructed  += reconstructed;
-    // YYYY-MM-DD lex compare — 최신 failure date 추적.
+    // YYYY-MM-DD lex compare — tracks the latest failure date.
     if (failure > 0 && typeof r.event_date === 'string') {
       if (!agg.lastFailureDate || r.event_date > agg.lastFailureDate) {
         agg.lastFailureDate = r.event_date;
@@ -3065,10 +3086,10 @@ function buildTopNFailing(rows, limit) {
   }
 
   const failingPairs = [];
-  // 분모 = min-sample 를 넘겨 실제로 판정된 pair 수 (일자별 행 수가 아님).
+  // Denominator = number of pairs that passed min-sample and were actually judged (not the number of per-day rows).
   let measuredPairs = 0;
   for (const agg of pairMap.values()) {
-    // writer-emitted 성공/분모 — 합성 복구행 제외 (headline basis 단일화).
+    // writer-emitted success/denominator — synthetic recovery rows excluded (single headline basis).
     const writerSuccess = Math.max(0, agg.successCount - agg.reconstructed);
     const rateDenominator = writerSuccess + agg.failureCount;
     if (rateDenominator < TOPN_MIN_SAMPLE) continue;
@@ -3092,13 +3113,13 @@ function buildTopNFailing(rows, limit) {
   }
 
   // solid samples rank first → the limit never drops a real signal for a worse small sample
-  const lowN = window.UI.LOW_N_MIN;
+  const lowN = LOW_N_MIN;
   failingPairs.sort((a, b) => (Number(a.rateDenominator < lowN) - Number(b.rateDenominator < lowN)) || (a.pooledRate - b.pooledRate));
   return { failingPairs: failingPairs.slice(0, limit), failingTotal: failingPairs.length, measuredPairs };
 }
 
-// Project /api/agents/revision-distribution rows → per-agent buckets map (Quality Health 좌측 input).
-// 입력 row 구조: { agent, revision_bucket, occurrence_count } — buckets key = '0'/'1'/'2'/'3'/'4+'.
+// Project /api/agents/revision-distribution rows → per-agent buckets map (Quality Health left input).
+// Input row shape: { agent, revision_bucket, occurrence_count } — buckets key = '0'/'1'/'2'/'3'/'4+'.
 function buildRevisionMap(rows) {
   const byAgent = new Map();
   if (!Array.isArray(rows)) return byAgent;
@@ -3116,32 +3137,32 @@ function buildRevisionMap(rows) {
       entry[bucketKey] += count;
     }
     entry.total += count;
-    // weightedRevisions = revision_count 평균 분자 (0→0, 1→1, ..., 4+→4 가정).
+    // weightedRevisions = numerator of the revision_count average (assumes 0→0, 1→1, ..., 4+→4).
     const numericLevel = r.revision_bucket === '4+' ? 4 : Number(r.revision_bucket) || 0;
     entry.weightedRevisions += numericLevel * count;
   }
   return byAgent;
 }
 
-// Project review_flag rows → per-agent aggregate (Health Index review_flag 성분).
-// 입력 row 구조: { agent?, total_count, review_flagged_count, reconstructed_count?, ... }.
-// 주 입력원 = /api/agents/review-flag-by-agent (agent 컬럼 보유 → per-agent ratio · CF1 P0).
-// agent 미포함 (legacy date-only) → __overall__ 단일 비율 fallback 유지.
+// Project review_flag rows → per-agent aggregate (Health Index review_flag component).
+// Input row shape: { agent?, total_count, review_flagged_count, reconstructed_count?, ... }.
+// Primary input = /api/agents/review-flag-by-agent (has an agent column → per-agent ratio).
+// Without agent (legacy date-only) → keeps the single __overall__ ratio fallback.
 //
-// reconstructed_count = review_flagged_count 중 합성 복구행(harness-synthesized) 몫. 합성 backstop 이
-// metric_pass=EMPTY → review_flag=true 로 기록하므로 QA/intel/design 계열의 flagged 는 대부분 recording
-// artifact. 따라서 headline `flagged` + Health Index `ratio` 를 writer-emitted (flagged - reconstructed)
-// 로 기본 분리 — KpiBucket 패턴. rawFlagged/reconstructed 는 artifact sub-line 노출용으로 보존.
-// 필드 부재(구 응답) → reconstructed 0 (writer-emitted == raw, 분리 없음과 동일).
+// reconstructed_count = the share of review_flagged_count from synthetic recovery rows (harness-synthesized). The synthetic backstop
+// records metric_pass=EMPTY → review_flag=true, so most flagged rows in the QA/intel/design families are recording
+// artefacts. Hence the headline `flagged` + Health Index `ratio` are split by default to writer-emitted (flagged - reconstructed)
+// — the KpiBucket pattern. rawFlagged/reconstructed are kept for the artefact sub-line.
+// Field absent (old response) → reconstructed 0 (writer-emitted == raw, same as no split).
 function buildReviewFlagMap(rows) {
   const byAgent = new Map();
   if (!Array.isArray(rows)) return byAgent;
 
-  // agent 컬럼 존재 여부 — 미존재 시 전체 평균만 산출.
+  // Whether the agent column exists — if not, only the overall average is computed.
   const hasAgentColumn = rows.length > 0 && Object.prototype.hasOwnProperty.call(rows[0], 'agent');
 
   if (!hasAgentColumn) {
-    // 전체 평균을 sentinel key 로 보관 (buildQualityHealthRanking 에서 fallback).
+    // Keep the overall average under a sentinel key (fallback in buildQualityHealthRanking).
     let total = 0;
     let rawFlagged = 0;
     let reconstructed = 0;
@@ -3159,7 +3180,7 @@ function buildReviewFlagMap(rows) {
     return byAgent;
   }
 
-  // agent 컬럼 존재 시 — agent 별 집계.
+  // With the agent column — aggregate per agent.
   for (const r of rows) {
     if (!r || !r.agent) continue;
     let entry = byAgent.get(r.agent);
@@ -3173,47 +3194,47 @@ function buildReviewFlagMap(rows) {
     entry.reconstructed += Math.min(Number(r.reconstructed_count) || 0, rf);
   }
   for (const entry of byAgent.values()) {
-    // headline/ratio = writer-emitted (합성 복구행 제외); reconstructed 는 sub-line 용 보존.
+    // headline/ratio = writer-emitted (synthetic recovery rows excluded); reconstructed kept for the sub-line.
     entry.flagged = Math.max(0, entry.rawFlagged - entry.reconstructed);
     entry.ratio = entry.total > 0 ? entry.flagged / entry.total : 0;
   }
   return byAgent;
 }
 
-// Quality Health Index 산출 — health = 1 - (W_rev × normalized_revision + W_flag × review_flag_ratio).
-// normalization 방식: 절대 기준 (avgRevision / QH_REVISION_TARGET, 0..1 clamp) — peer-independent,
-//   한 agent 제거가 타 agent 점수를 움직이지 못함 (fleet min/max 앵커 폐지).
-// 반환: agents[] sorted by healthIndex ASC (낮을수록 개선 우선), 상위 N개. 각 entry 는
-//   dominantDriver({kind:'rework'|'flag', value}) 보유 — verdict inline driver phrase 소스 (R4).
+// Quality Health Index computation — health = 1 - (W_rev × normalized_revision + W_flag × review_flag_ratio).
+// Normalisation: absolute basis (avgRevision / QH_REVISION_TARGET, clamped 0..1) — peer-independent,
+//   removing one agent cannot move another agent's score.
+// Returns: agents[] sorted by healthIndex ASC (lower = higher improvement priority), top N. Each entry
+//   carries dominantDriver({kind:'rework'|'flag', value}) — source of the verdict's inline driver phrase.
 function buildQualityHealthRanking(revisionRows, reviewRows, topN) {
   const revisionMap = buildRevisionMap(revisionRows);
   const reviewMap = buildReviewFlagMap(reviewRows);
 
   if (revisionMap.size === 0) return [];
 
-  // 1단계 — agent 별 avg_revision_count 계산.
+  // Step 1 — compute avg_revision_count per agent.
   const agentMetrics = [];
   for (const [agent, rev] of revisionMap.entries()) {
     const avgRevision = rev.total > 0 ? rev.weightedRevisions / rev.total : 0;
     const reviewEntry = reviewMap.get(agent);
-    // agent 별 review_flag 미존재 시 전체 평균 fallback (__overall__).
+    // When an agent has no review_flag, fall back to the overall average (__overall__).
     const overallEntry = reviewMap.get('__overall__');
     const sourceEntry = reviewEntry || overallEntry || null;
-    // ratio 는 이미 writer-emitted (buildReviewFlagMap 에서 flagged - reconstructed 기준).
+    // ratio is already writer-emitted (flagged - reconstructed basis in buildReviewFlagMap).
     const reviewFlagRatio = sourceEntry ? sourceEntry.ratio : 0;
     agentMetrics.push({
       agent,
       avgRevision,
       reviewFlagRatio,
-      // artifact sub-line 용 — flagged headline 중 합성 복구행 몫 (writer-emitted 분리 근거).
+      // For the artefact sub-line — the share of the flagged headline from synthetic recovery rows (basis for the writer-emitted split).
       reviewFlaggedReconstructed: sourceEntry ? (sourceEntry.reconstructed || 0) : 0,
       totalRevisions: rev.total,
       buckets: rev,
     });
   }
 
-  // 2단계 — health_index 산출 + dominantDriver 도출 + sort ASC (낮을수록 우선).
-  // 절대 정규화 → peer-independent. dominantDriver = 두 페널티 성분 중 큰 쪽 (verdict inline phrase).
+  // Step 2 — compute health_index + derive dominantDriver + sort ASC (lower first).
+  // Absolute normalisation → peer-independent. dominantDriver = the larger of the two penalty components (verdict inline phrase).
   for (const m of agentMetrics) {
     const normalizedRevision = Math.min(1, m.avgRevision / QH_REVISION_TARGET);
     const reworkPenalty = QH_REVISION_WEIGHT * normalizedRevision;
@@ -3223,43 +3244,41 @@ function buildQualityHealthRanking(revisionRows, reviewRows, topN) {
       ? { kind: 'rework', value: m.avgRevision }
       : { kind: 'flag', value: m.reviewFlagRatio };
   }
-  // low-N floor (DF-29) — outcome 표본(총 발생 건수) < LOW_N_MIN 인 agent 는 비율 신뢰 불가 → 랭킹 제외
-  // (thin-data agent 가 개선 우선순위 상단을 점유하는 왜곡 차단). 헤더 verdict 게이트와 동일 SoT ·
-  // 테스트 격리(window.UI 미정의) 시 3 폴백.
-  const lowNMin = Number(window.UI && window.UI.LOW_N_MIN) || 3;
-  const ranked = agentMetrics.filter((m) => m.totalRevisions >= lowNMin);
+  // low-N floor — agents with an outcome sample (total occurrences) < LOW_N_MIN have an unreliable ratio → excluded from ranking
+  // (blocks thin-data agents from occupying the top of the improvement priority). Same SoT as the header verdict gate.
+  const ranked = agentMetrics.filter((m) => m.totalRevisions >= LOW_N_MIN);
   ranked.sort((a, b) => a.healthIndex - b.healthIndex);
 
   return ranked.slice(0, topN);
 }
 
-// failure-patterns rows → agent → row map (Summary 컬럼 client-side merge).
+// failure-patterns rows → agent → row map (Summary column client-side merge).
 function buildFailureMap(rows) {
   const map = new Map();
   if (!Array.isArray(rows)) return map;
   for (const r of rows) {
     if (!r || !r.agent) continue;
     const totalBreakages = Number(r.total_breakages) || 0;
-    // reconstructed_count = total_breakages 중 합성 복구행 몫 (harness-synthesized). writer-emitted
-    // breakages = total_breakages - reconstructed. breakages 는 fail/blocked 이라 합성 backstop
-    // (done_with_concerns 기록)과 겹치는 경우가 드물지만, 판별식을 전 aggregation 에 균일 적용해
-    // headline 을 일관되게 writer-emitted 로 노출. 필드 부재(구 응답) → 0.
+    // reconstructed_count = the share of total_breakages from synthetic recovery rows (harness-synthesized). writer-emitted
+    // breakages = total_breakages - reconstructed. Breakages are fail/blocked, so overlap with the synthetic backstop
+    // (recorded as done_with_concerns) is rare, but applying the discriminant uniformly across every aggregation
+    // keeps the headline consistently writer-emitted. Field absent (old response) → 0.
     const reconstructed = Math.min(Number(r.reconstructed_count) || 0, totalBreakages);
     map.set(r.agent, {
       fail_count: Number(r.fail_count) || 0,
       blocked_count: Number(r.blocked_count) || 0,
       total_breakages: totalBreakages,
       reconstructed,
-      // breakage_rate = (fail+blocked)/전체 — fail_rate 는 deprecated alias (동일값 · 1 release 유지).
+      // breakage_rate = (fail+blocked)/all — fail_rate is a deprecated alias (same value).
       breakage_rate: Number(r.breakage_rate ?? r.fail_rate) || 0,
-      // 서버 정확 타임스탬프 (MAX(record_ts) · blocked 포함). client event_date 도출보다 정확.
+      // Exact server timestamp (MAX(record_ts) · blocked included). More accurate than a client-derived event_date.
       last_breakage_at: r.last_breakage_at || null,
     });
   }
   return map;
 }
 
-// budget-overages API → agent_type-keyed Map (P95 막대 크로싱 표기 조회). 미배포 테이블(빈 rows) → 빈 Map.
+// budget-overages API → agent_type-keyed Map (lookup for the P95 bar crossing marker). Undeployed table (empty rows) → empty Map.
 function buildOverageMap(rows) {
   const map = new Map();
   if (!Array.isArray(rows)) return map;
@@ -3280,25 +3299,23 @@ function nullableNumber(value) {
   return Number(value);
 }
 
-// 공용 포매터 위임 (ui.jsx SoT) — 로컬 재구현 폐기
-const formatIntAg = window.UI.formatInt;
-const formatPctAg = window.UI.formatPct;
-const formatDecimalAg = window.UI.formatDecimal;
-const formatRelativeTimeAg = window.UI.formatRelativeTime;
+const formatIntAg = formatInt;
+const formatPctAg = formatPct;
+const formatDecimalAg = formatDecimal;
+const formatRelativeTimeAg = formatRelativeTime;
 
 // Tone / formatting helpers
 
 // One Agents rate scale — the shared breakage crit step over a surface's own failed count; steady state stays neutral.
 // Low-N guard stays at each call site.
 function getFailShareTone(failedCount, denominator) {
-  const { outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE } = window.UI;
   return outcomeShareTone(failedCount, denominator, OUTCOME_BREAKAGE_CRIT_SHARE, 'crit');
 }
 
 // a rate alone — its passed ÷ denominator fraction stays in the cell's tooltip
 function formatRateAg(numerator, denominator) {
   const den = Number(denominator);
-  if (!Number.isFinite(den) || den <= 0) return window.UI.EMPTY_VALUE_TEXT;
+  if (!Number.isFinite(den) || den <= 0) return EMPTY_VALUE_TEXT;
   return formatPctAg(((Number(numerator) || 0) / den) * 100, 1);
 }
 
@@ -3308,24 +3325,23 @@ function getSummaryRateAg(agent) {
   const needsContextCount = Number(agent.needs_context_count) || 0;
   const denominator = Math.max(0, (Number(agent.runs) || 0) - needsContextCount);
   const numerator = Math.round((successPct / 100) * denominator);
-  const isLowSample = denominator > 0 && denominator < window.UI.LOW_N_MIN;
+  const isLowSample = denominator > 0 && denominator < LOW_N_MIN;
   const tone = denominator === 0 || isLowSample ? null : getFailShareTone(denominator - numerator, denominator);
   return { successPct, needsContextCount, denominator, numerator, isLowSample, tone };
 }
 
 // success side of the same crit step → the rate Most-failing pairs names, so its copy and the matrix glyph share one boundary
 function getOffTargetRateLabelAg() {
-  return formatPctAg((1 - window.UI.OUTCOME_BREAKAGE_CRIT_SHARE) * 100);
+  return formatPctAg((1 - OUTCOME_BREAKAGE_CRIT_SHARE) * 100);
 }
 
 function getFailShareLabel(outcome = 'failed or blocked') {
-  return `${outcome} ≥ ${formatPctAg(window.UI.OUTCOME_BREAKAGE_CRIT_SHARE * 100)}`;
+  return `${outcome} ≥ ${formatPctAg(OUTCOME_BREAKAGE_CRIT_SHARE * 100)}`;
 }
 
 // Tone rides a glyph beside the success numeral, never the numeral itself.
 function FailShareGlyph({ tone, label = getFailShareLabel() }) {
   if (tone !== 'crit') return null;
-  const { Icon, TONE_ICON } = window.UI;
 
   return (
     <span className="text-crit inline-flex items-center" title={label}>
@@ -3371,11 +3387,11 @@ function getP95ScaleAg(agents) {
 // Failed-or-blocked share → tone KEY for its glyph and bar — the one Agents rate scale over the agent's outcomes (population = count ÷ rate).
 function failureTone(count, rate) {
   const population = count > 0 && rate > 0 ? Math.round(count / rate) : 0;
-  if (population < window.UI.LOW_N_MIN) return 'neutral';
+  if (population < LOW_N_MIN) return 'neutral';
   return getFailShareTone(count, population) === 'crit' ? 'crit' : 'neutral';
 }
 
-// 호출 컬럼 hover title — null vs 0 vs >0 분기 명시 (시각만으로는 ambiguous).
+// Invocation column hover title — spells out the null vs 0 vs >0 branches (ambiguous by visuals alone).
 function formatInvocationsTitle(count, days) {
   const threshold = lowInvocationThresholdForWindow(days);
   if (count == null) {
@@ -3390,34 +3406,34 @@ function formatInvocationsTitle(count, days) {
   return `${count} SubagentStart events in the last ${days} days`;
 }
 
-// Quality Health Index → verdict {tone, label} SoT — ledger head 와 drawer 공유.
-// tone = TONE_GLYPH 키(crit/warn/ok) · Watch = penalty 가 fleet cut(getWatchCutAg) 초과일 때만.
+// Quality Health Index → verdict {tone, label} SoT — shared by the ledger head and the drawer.
+// tone = TONE_GLYPH key (crit/warn/ok) · Watch only when the penalty exceeds the fleet cut (getWatchCutAg).
 function qualityHealthVerdict(index, watchCut) {
   if (index < QH_HEALTH_CRIT_MAX) return { tone: 'crit', label: 'Needs attention' };
   if (1 - index > watchCut) return { tone: 'warn', label: 'Watch' };
   return { tone: 'ok', label: 'Healthy' };
 }
 
-// dominantDriver → inline driver phrase (R4 self-explaining verdict · tooltip 불필요).
-// rework = avg revision 수치 · flag = review_flag % — 페널티 지배 성분 하나만 노출.
+// dominantDriver → inline driver phrase (self-explaining verdict · no tooltip needed).
+// rework = avg revision figure · flag = review_flag % — shows only the one dominant penalty component.
 function qualityHealthDriverPhrase(driver) {
   if (!driver) return '';
   if (driver.kind === 'flag') return `flag ${formatPctAg(driver.value * 100)}`;
   return `high rework ${formatDecimalAg(driver.value)}`;
 }
 
-// orphan spawn 비율(start 대비 미완) → StatusDot tone KEY — 높을수록 누수 심각, 미달 = null.
+// orphan spawn ratio (unfinished relative to start) → StatusDot tone KEY — higher is a worse leak, below threshold = null.
 function orphanRatioTone(ratio) {
   if (ratio >= ORPHAN_RATIO_CRIT_THRESHOLD) return 'crit';
   if (ratio >= ORPHAN_RATIO_WARN_THRESHOLD) return 'warn';
   return null;
 }
 
-// duration_sec → 인간화 (≥60s "Mm Ss") — 공용 formatDuration(ui.jsx SoT)에 위임, lifecycle p95 표시.
-const formatDurationSecAg = (sec) => window.UI.formatDuration(sec);
+// duration_sec → humanised (≥60s "Mm Ss") — delegates to the shared formatDuration (ui.jsx SoT), lifecycle p95 display.
+const formatDurationSecAg = (sec) => formatDuration(sec);
 
-// latency_ms → 인간화 (<1s "NNNms" · ≥60s "Mm Ss") — 공용 formatDuration('ms') 위임, p50/p95/p99 표시.
-const formatDurationMsAg = (ms) => window.UI.formatDuration(ms, 'ms');
+// latency_ms → humanised (<1s "NNNms" · ≥60s "Mm Ss") — delegates to the shared formatDuration('ms'), p50/p95/p99 display.
+const formatDurationMsAg = (ms) => formatDuration(ms, 'ms');
 
 // Last seven reported dates, oldest first — shared by the series map and the drawer's day labels.
 function getTrendDates(rows) {
@@ -3433,7 +3449,7 @@ function getTrendDates(rows) {
 function buildAgentTrendMap(rows) {
   if (!Array.isArray(rows) || rows.length === 0) return new Map();
 
-  // 1단계 — (agent, date) → cumulative count.
+  // Step 1 — (agent, date) → cumulative count.
   const byAgent = new Map();
   for (const r of rows) {
     if (!r || !r.agent || !r.event_date) continue;
@@ -3449,7 +3465,7 @@ function buildAgentTrendMap(rows) {
   const lastSeven = getTrendDates(rows);
   if (lastSeven.length === 0) return new Map();
 
-  // 3단계 — agent → 7개 슬롯 배열 (없는 일자=0). 전체 0 시리즈는 제외.
+  // Step 3 — agent → array of 7 slots (missing days = 0). All-zero series are excluded.
   const trendMap = new Map();
   for (const [agent, dateMap] of byAgent.entries()) {
     const series = lastSeven.map((d) => dateMap.get(d) || 0);
@@ -3502,4 +3518,4 @@ function getFailedRateAg(failure) {
   return (rate * (Number(failure.fail_count) || 0)) / breakages;
 }
 
-window.ScreenAgents = ScreenAgents;
+export { ScreenAgents };

@@ -98,7 +98,7 @@ export interface OutcomeSearchRow {
   attribution_source: string | null;
   // QA-review score string (shape cov=N,ins=N,instr=N,clar=N). NULL for non-QA rows — FE renders no dots.
   qa_score: string | null;
-  // NULL = 열린 행 (legacy 행 포함) → done_with_concerns amber 유지. 비-NULL = 종결 시각.
+  // NULL = open row (legacy rows included) → done_with_concerns stays amber. Non-NULL = close time.
   closed_at: string | null;
 }
 
@@ -150,7 +150,7 @@ export interface OutcomeDetailResponse {
   qa_score: string | null;
   // Full markdown body (no truncation) — null when DB column is NULL.
   body_md: string | null;
-  // NULL = 열린 행 (legacy 행 포함) → done_with_concerns amber 유지. 비-NULL = 종결 시각.
+  // NULL = open row (legacy rows included) → done_with_concerns stays amber. Non-NULL = close time.
   closed_at: string | null;
   inserted_at: string;
 }
@@ -302,7 +302,7 @@ export interface OutcomeCrossAnalysisResponse {
   // keeps its ALL-rows meaning for the distribution display.
   reconstructed_total: number;
   // poisoned_window=TRUE rows excluded from every aggregate above — feeds the
-  // on-screen '오염 제외 N건' disclosure chip.
+  // on-screen disclosure chip that shows how many were excluded.
   excluded_poisoned_count: number;
   // Always 12 cells (4 metric_pass values × 3 confidence values).
   cells: OutcomeCrossAnalysisCell[];
@@ -324,12 +324,12 @@ export interface OutcomeCrossAnalysisResponse {
 
 /**
  * The `days` window immediately before the current one, under the same filters, poisoned exclusion and agent scope.
- * Bounds are the DB's own CURRENT_DATE anchor → a client labels the span without date arithmetic of its own.
+ * Bounds are the server's bucket-tz days → a client labels the span without date arithmetic of its own.
  */
 export interface OutcomeCrossAnalysisPriorWindow {
-  // YYYY-MM-DD, inclusive — CURRENT_DATE - 2 × days.
+  // YYYY-MM-DD bucket-tz day, inclusive — today - (2 × days - 1).
   period_start: string;
-  // YYYY-MM-DD, exclusive — CURRENT_DATE - days, the current window's inclusive start.
+  // YYYY-MM-DD bucket-tz day, exclusive — today - (days - 1), the current window's inclusive start.
   period_end: string;
   total: number;
   reconstructed_total: number;
@@ -342,8 +342,8 @@ export interface OutcomeCrossAnalysisPriorWindow {
 // DOW × Hour grid filter token.
 //   'all'    → no result filter
 //   'empty'  → metric_pass IS NULL (Empty-signal cohort)
-//   'failed' → result IN ('blocked','fail') — agents.ts failure_count semantics
-//   'done'   → result IN ('done','done_with_concerns') — agents.ts success_count semantics
+//   'failed' → the failure cohort (outcomes/literals.ts → FAILURE_RESULTS)
+//   'done'   → the success cohort (outcomes/literals.ts → SUCCESS_RESULTS)
 export type OutcomeHeatmapResultFilter = "all" | "empty" | "failed" | "done";
 
 export interface OutcomeHeatmapMeta {
@@ -352,20 +352,20 @@ export interface OutcomeHeatmapMeta {
   result: OutcomeHeatmapResultFilter;
   // Sum of every cell — the FE asserts equality vs. the row/col totals.
   total_count: number;
-  // ISO date strings (YYYY-MM-DD, UTC midnight floor).
+  // The window's first and last day in `timezone` (YYYY-MM-DD, both inclusive) — equal to bucket_dates.first / .last.
   period_start: string;
   period_end: string;
   // EXTRACT(DOW/HOUR) runs against record_ts AT TIME ZONE <this value> (config.toml
   // [meta].timezone → ATRIUM_TIMEZONE), so the grid is tz-bucketed server-side — callers
   // render Sun~Sat / hours 0-23 directly, no client-side shift.
   timezone: string;
-  // Dates in `timezone` the window touches — differs from the UTC period_start/period_end when the dates disagree
+  // Dates in `timezone` the window covers
   bucket_dates: OutcomeHeatmapBucketDates;
 }
 
 /**
  * YYYY-MM-DD in the bucket timezone; first/last inclusive, count = dates from first to last.
- * first = the UTC-midnight window anchor seen in that tz; last = that tz's today.
+ * last = that tz's today; first = `days - 1` dates before it, so count = the window's days.
  */
 export interface OutcomeHeatmapBucketDates {
   first: string;

@@ -16,7 +16,7 @@
 # PART C — the symlink passes (sweep_orphans, verify_clean) reach a target home
 #   that is itself a symlink, and never descend a symlinked directory below it.
 #
-# ESSENTIAL-SYMLINKS-ONLY drop-set (P2): hooks/ + scoped/ (prefixes) and
+# ESSENTIAL-SYMLINKS-ONLY drop-set: hooks/ + scoped/ (prefixes) and
 #   agent-registry.json + glass-atrium (exacts) are is_symlink_excluded — bundled
 #   + hash-verified but consumed IN PLACE from ~/.glass-atrium, never farmed into
 #   ~/.claude. is_symlink_excluded is the SINGLE choke point consulted at all
@@ -31,7 +31,7 @@
 #
 # Hermetic strategy (mirrors unwire-hooks.bats / install-update-state.bats):
 # GA_TARGET_HOME points the install target at a throwaway temp dir, GA_MANIFEST at
-# a synthetic manifest, and GA_LIB_DIR at the REAL scripts/lib (the E5 libs
+# a synthetic manifest, and GA_LIB_DIR at the REAL scripts/lib (the libs
 # ga_init_env sources). Each driver sources the REAL engine + ga_init_env's fresh
 # in its own subprocess under the entry point's `set -Eeuo pipefail`, so
 # `readonly GA_ROOT` never leaks and no real ~/.claude is touched.

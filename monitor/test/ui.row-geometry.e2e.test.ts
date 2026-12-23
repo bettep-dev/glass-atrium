@@ -23,14 +23,14 @@ const TYPE_SCALE_CSS = findNodes(renderScreen((ui.UI as { TypeScaleStyle: (props
   .map((n) => collectText(n))
   .join("\n");
 
-// The app loads Tailwind preflight from its CDN; these are the preflight rules the measured geometry depends on — the block svg
+// The app takes Tailwind preflight from its built stylesheet (styles/tailwind.css); these are the preflight rules the measured geometry depends on — the block svg
 // is the cause of the icon-over-label defect, so the fixture has to carry it for the test to mean anything.
 const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html { line-height: 1.5; }
   svg { display: block; vertical-align: middle; }
   table { border-collapse: collapse; }
   button, input, select { font: inherit; line-height: inherit; color: inherit; margin: 0; padding: 0; }
-  .w-28 { width: 7rem; } .justify-center { justify-content: center; } .justify-end { justify-content: flex-end; }`;
+  .justify-center { justify-content: center; } .justify-end { justify-content: flex-end; }`;
 
 const render = (type: unknown, props: Record<string, unknown>, ...children: unknown[]): string =>
   getHtml(renderScreen(React.createElement(type, props, ...children)) as RenderedNode);
@@ -155,10 +155,12 @@ const COMPACT_ROWS = [
       COMPACT_GLYPH_VALUE) },
 ] as const;
 
-// the page-header Refresh at rest and mid-read — the busy label is the widest it draws
+// the page-header Refresh at rest and mid-read — a glyph button, the same square in both
 const REFRESH_STATES = [
-  { name: "at rest", id: "refresh-idle", markup: render(ui.RefreshButton, { onRefresh: () => {} }) },
-  { name: "refreshing", id: "refresh-busy", markup: render(ui.RefreshButton, { isBusy: true, hasRead: true, onRefresh: () => {} }) },
+  { name: "at rest", id: "refresh-idle", word: null, markup: render(ui.RefreshButton, { onRefresh: () => {} }) },
+  { name: "refreshing", id: "refresh-busy", word: "Refreshing…", markup: render(ui.RefreshButton, { isBusy: true, hasRead: true, onRefresh: () => {} }) },
+  // the first wave: busy before any read has landed
+  { name: "loading", id: "refresh-loading", word: "Loading…", markup: render(ui.RefreshButton, { isBusy: true, onRefresh: () => {} }) },
 ] as const;
 
 const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body style="margin: 0; padding: 24px;">
@@ -502,21 +504,43 @@ describe("a value + bar cell keeps the row at 40", () => {
   });
 });
 
-describe("the page-header Refresh ends its label on the content column's edge", () => {
+describe("the page-header Refresh is one glyph square in every state", () => {
   for (const state of REFRESH_STATES) {
-    test(`${state.name}, its label ends on the box's content edge and the box stays 112 wide`, async () => {
+    test(`${state.name}, it draws no word and its glyph sits in the middle of a 32 square`, async () => {
       const fit = await page.$eval(`#${state.id} button`, (button) => {
-        const label = [...button.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()).at(-1);
-        if (!label) throw new Error("the Refresh button draws no label");
-        const range = document.createRange();
-        range.selectNodeContents(label);
+        const words = [...button.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()).length;
+        const glyph = button.querySelector("svg")?.getBoundingClientRect();
+        if (!glyph) throw new Error("the Refresh button draws no glyph");
         const box = button.getBoundingClientRect();
-        const style = getComputedStyle(button);
-        const inset = parseFloat(style.borderRightWidth) + parseFloat(style.paddingRight);
-        return { labelRight: range.getBoundingClientRect().right, contentRight: box.right - inset, width: box.width };
+        return { words, width: box.width, height: box.height, glyphWidth: glyph.width,
+          offX: (glyph.left + glyph.right) / 2 - (box.left + box.right) / 2, offY: (glyph.top + glyph.bottom) / 2 - (box.top + box.bottom) / 2 };
       });
-      assert.equal(fit.width, 112);
-      assert.ok(Math.abs(fit.labelRight - fit.contentRight) < 0.5, `label ends at ${fit.labelRight}, content edge at ${fit.contentRight}`);
+      assert.equal(fit.words, 0, "no visible word");
+      assert.deepEqual([fit.width, fit.height], [32, 32]);
+      assert.equal(fit.glyphWidth, 16);
+      assert.ok(Math.abs(fit.offX) < 0.5 && Math.abs(fit.offY) < 0.5, `glyph centre off by ${fit.offX}, ${fit.offY}`);
     });
   }
+
+  test("the in-flight word hangs under the square, end-aligned on it, and leaves the line's height as it was", async () => {
+    const [idle, ...inFlight] = await Promise.all(REFRESH_STATES.map((state) => page.$eval(`#${state.id}`, (group) => {
+      const word = group.querySelector(".refresh-busy")?.getBoundingClientRect();
+      const button = group.querySelector("button")!.getBoundingClientRect();
+      return {
+        height: group.getBoundingClientRect().height,
+        text: group.querySelector(".refresh-busy")?.textContent ?? null,
+        word: word ? { top: word.top, right: word.right, height: word.height } : null,
+        buttonBottom: button.bottom,
+        buttonRight: button.right,
+      };
+    })));
+    assert.equal(idle!.word, null, "no word at rest");
+    assert.deepEqual(inFlight.map((busy) => busy.text), REFRESH_STATES.slice(1).map((state) => state.word));
+    for (const busy of inFlight) {
+      assert.equal(busy.height, idle!.height, `${busy.text}: the group's line keeps its height`);
+      assert.ok(Math.abs(busy.word!.top - busy.buttonBottom) < 0.5, `${busy.text}: the word starts at ${busy.word!.top}, the square ends at ${busy.buttonBottom}`);
+      assert.ok(Math.abs(busy.word!.right - busy.buttonRight) < 0.5, `${busy.text}: the word ends at ${busy.word!.right}, the square at ${busy.buttonRight}`);
+      assert.equal(busy.word!.height, 16, `${busy.text}: one line of the header → content gap`);
+    }
+  });
 });

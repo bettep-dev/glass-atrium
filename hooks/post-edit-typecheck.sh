@@ -5,7 +5,10 @@
 #   - Stop / SubagentStop: marker present → run tsc --noEmit once per recorded root, then remove.
 # Non-blocking: type error → exit 0 + stderr only (by choice — a Stop block would continue the turn,
 # never undo it). Marker key = session_id (Stop payload carries no file_path). emit_error EXEMPT: raw
-# tsc output IS the error display. tsc resolution: ${root}/node_modules/.bin/tsc, else npx tsc.
+# tsc output IS the error display. tsc resolution: ${root}/node_modules/.bin/tsc, else an already-installed
+# tsc through `npx --no-install tsc` (never a download at turn end).
+# tsc runs only in a project the user trusts (hook_project_tools_trusted), because the project's own
+# binary and its tsconfig plugins are code the repository ships.
 # Env (testing): TYPECHECK_MARKER_DIR (marker dir) · TYPECHECK_DRY_RUN=1 (print plan, no tsc).
 
 set -Eeuo pipefail
@@ -70,7 +73,7 @@ record_marker() {
   command -v python3 >/dev/null 2>&1 || return 0
 
   printf '%s' "${project_root}" | TYPECHECK_MARKER_PATH="${marker_path}" \
-    TYPECHECK_SESSION_ID="${SESSION_ID}" python3 -c '
+    TYPECHECK_SESSION_ID="${SESSION_ID}" python3 -I -S -c '
 import json, os, sys
 
 root = sys.stdin.read().strip()
@@ -103,28 +106,46 @@ run_typecheck_for_root() {
   [[ -d "${project_root}" ]] || return 0
   [[ -f "${project_root}/tsconfig.json" ]] || return 0
 
-  # Direct binary preferred, otherwise npx fallback.
-  local tsc_bin
-  if [[ -x "${project_root}/node_modules/.bin/tsc" ]]; then
-    tsc_bin="${project_root}/node_modules/.bin/tsc"
-  else
-    tsc_bin="npx tsc"
+  local trust_status=0
+  hook_project_tools_trusted "${project_root}" || trust_status=$?
+  if ((trust_status == 2)); then
+    printf '[post-edit-typecheck] skipped %s: project tools are not trusted — %s is not read: it must be %s (or set GA_HOOK_PROJECT_TOOLS=1)\n' \
+      "${project_root}" "${HOOK_PROJECT_TOOLS_TRUST}" "${HOOK_PROJECT_TOOLS_LIST_RULE}" >&2
+    return 0
   fi
+  if ((trust_status != 0)); then
+    printf '[post-edit-typecheck] skipped %s: project tools are not trusted (set GA_HOOK_PROJECT_TOOLS=1 or list the root in %s)\n' \
+      "${project_root}" "${HOOK_PROJECT_TOOLS_TRUST}" >&2
+    return 0
+  fi
+
+  # Direct binary preferred, otherwise npx fallback. An array, because IFS is $'\n\t' here: a
+  # "npx tsc" string would never split on its space and the fallback would run a binary named
+  # "npx tsc". --no-install keeps npx to an already-installed tsc; it never fetches a package
+  # (the npm package named "tsc" is not TypeScript).
+  local -a tsc_cmd
+  if [[ -x "${project_root}/node_modules/.bin/tsc" ]]; then
+    tsc_cmd=("${project_root}/node_modules/.bin/tsc")
+  else
+    tsc_cmd=(npx --no-install tsc)
+  fi
+  # Space-joined copy for the dry-run line ("${tsc_shown}" would join on IFS, a newline here).
+  local tsc_shown
+  printf -v tsc_shown '%s ' "${tsc_cmd[@]}"
+  tsc_shown="${tsc_shown% }"
 
   # Project references → --build, otherwise -p tsconfig.json.
   if grep -q '"references"' "${project_root}/tsconfig.json" 2>/dev/null; then
     if [[ "${TYPECHECK_DRY_RUN:-}" == "1" ]]; then
-      printf '[post-edit-typecheck] DRY-RUN: %s --build --noEmit (root=%s)\n' "${tsc_bin}" "${project_root}"
+      printf '[post-edit-typecheck] DRY-RUN: %s --build --noEmit (root=%s)\n' "${tsc_shown}" "${project_root}"
     else
-      # shellcheck disable=SC2086  # tsc_bin is intentionally split (npx tsc) — safe even as a single token.
-      (cd -- "${project_root}" && ${tsc_bin} --build --noEmit 2>&1 | head -20) || true
+      (cd -- "${project_root}" && "${tsc_cmd[@]}" --build --noEmit 2>&1 | head -20) || true
     fi
   else
     if [[ "${TYPECHECK_DRY_RUN:-}" == "1" ]]; then
-      printf '[post-edit-typecheck] DRY-RUN: %s --noEmit -p tsconfig.json (root=%s)\n' "${tsc_bin}" "${project_root}"
+      printf '[post-edit-typecheck] DRY-RUN: %s --noEmit -p tsconfig.json (root=%s)\n' "${tsc_shown}" "${project_root}"
     else
-      # shellcheck disable=SC2086  # tsc_bin is intentionally split (npx tsc) — safe even as a single token.
-      (cd -- "${project_root}" && ${tsc_bin} --noEmit -p "${project_root}/tsconfig.json" 2>&1 | head -20) || true
+      (cd -- "${project_root}" && "${tsc_cmd[@]}" --noEmit -p "${project_root}/tsconfig.json" 2>&1 | head -20) || true
     fi
   fi
 }
@@ -141,7 +162,7 @@ run_pending_typechecks() {
 
   # Extract the PROJECT_ROOT list (newline-separated).
   local roots
-  roots="$(TYPECHECK_MARKER_PATH="${marker_path}" python3 -c '
+  roots="$(TYPECHECK_MARKER_PATH="${marker_path}" python3 -I -S -c '
 import json, os, sys
 
 mp = os.environ["TYPECHECK_MARKER_PATH"]

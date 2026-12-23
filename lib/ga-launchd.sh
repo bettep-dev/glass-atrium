@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154  # references shared globals (GA_ROOT/LAUNCH_AGENTS/LAUNCHD_JOBS/LAUNCHD_RETIRED_JOBS/GA_DAEMON_SESSIONS/LAUNCHD_LABEL_PREFIX/PLIST_RENDERER/RENDERED_PLIST_DIR/CONFIG_TOML/BOOTSTRAP_EXIT_*/DRY_RUN/LOAD_LAUNCHD/REPOINT_LAUNCHD) assigned by ga_init_env in ga-env.sh — present at runtime after lib/ga-core.sh sources every domain, unresolvable when linted standalone
+# shellcheck disable=SC2154  # references shared globals (GA_ROOT/LAUNCH_AGENTS/LAUNCHD_JOBS/LAUNCHD_TOGGLEABLE_JOBS/LAUNCHD_RETIRED_JOBS/GA_DAEMON_SESSIONS/LAUNCHD_LABEL_PREFIX/PLIST_RENDERER/RENDERED_PLIST_DIR/CONFIG_TOML/BOOTSTRAP_EXIT_*/DRY_RUN/LOAD_LAUNCHD/REPOINT_LAUNCHD) assigned by ga_init_env in ga-env.sh — present at runtime after lib/ga-core.sh sources every domain, unresolvable when linted standalone
 # Glass Atrium — launchd plist render + job load/unload lifecycle domain. Sourced in-process by lib/ga-core.sh; no file-scope strict mode / traps (owned by the entry point).
 
 # launchd repoint (guarded, OFF by default, never in dry-run)
@@ -10,6 +10,11 @@ repoint_launchd() {
   fi
   if ! "${REPOINT_LAUNCHD}"; then
     log "launchd repoint OFF (default) — pass --repoint-launchd to enable"
+    return 0
+  fi
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then
+    log "launchd repoint skipped — this host runs the jobs as systemd user units; 'glass-atrium reload-launchd' restarts the monitor"
     return 0
   fi
   command -v launchctl >/dev/null 2>&1 || die "launchctl not found"
@@ -23,6 +28,30 @@ repoint_launchd() {
     || launchctl unload -w "${plist}" 2>/dev/null || true
   launchctl bootstrap "gui/${UID}" "${plist}"
   log "launchd repoint done"
+}
+
+# get_launchd_log_dir — the log dir both renderers write into their jobs (DATA_LOG_DIR in
+# scripts/render-launchd-plists.sh and scripts/render-systemd-units.sh): this user's, from the same
+# function the renderers call (scripts/lib/atrium-config.sh → atrium_daemon_log_dir_of_home, loaded by
+# ga_init_env).
+get_launchd_log_dir() {
+  atrium_daemon_log_dir_of_home "${HOME}"
+}
+
+# ensure_launchd_log_dir — make the owner-only log dir the rendered plists point StandardOutPath and
+# StandardErrorPath at (scripts/render-launchd-plists.sh -> DATA_LOG_DIR), and the rendered systemd units their
+# StandardOutput and StandardError (scripts/render-systemd-units.sh). launchd and systemd open those paths themselves
+# and create no parent dir, so the dir must exist before a job loads. 0700, owned by this user, never a
+# symlink: a dir anyone else can write or swap would take the daemons' output. Dies on a dir it cannot trust.
+ensure_launchd_log_dir() {
+  local dir
+  dir="$(get_launchd_log_dir)"
+  if [[ -L "${dir}" ]]; then
+    die "launchd log dir ${dir} is a symlink — refusing to point daemon logs through it; remove it and re-run"
+  fi
+  (umask 077 && mkdir -p -- "${dir}") || die "cannot create launchd log dir ${dir}"
+  [[ -O "${dir}" ]] || die "launchd log dir ${dir} is not owned by $(id -un) — refusing to write daemon logs there"
+  chmod -- 700 "${dir}" || die "cannot set 0700 on launchd log dir ${dir}"
 }
 
 # launchd plist render (file-write only — NEVER touches launchctl). Renders the active-roster
@@ -39,6 +68,10 @@ render_plists() {
   # config; GA_PLIST_OUT passes through from the environment.
   GA_CONFIG_TOML="${CONFIG_TOML}" bash "${PLIST_RENDERER}" \
     || die "launchd plist render failed — exit codes: 3=config 4=key 5=lint 6=path-leak"
+  ensure_launchd_log_dir
+  # on a systemd host the units are what gets loaded; the plists stay rendered for the doctor's reference render
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then render_systemd_units; fi
 }
 
 # launchd job load (OPT-IN: --load-launchd, post-health-gate only)
@@ -51,6 +84,12 @@ render_plists() {
 load_launchd_jobs() {
   # default OFF — the no-flag path emits NOTHING and never calls launchctl.
   if ! "${LOAD_LAUNCHD}"; then
+    return 0
+  fi
+  # a Linux host loads the same roster as systemd user units (lib/ga-systemd.sh)
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then
+    load_systemd_jobs
     return 0
   fi
 
@@ -74,22 +113,45 @@ load_launchd_jobs() {
 
   # dry-run: report what WOULD load, touch neither launchctl nor LaunchAgents.
   if "${DRY_RUN}"; then
-    local job
+    local job would_load=0 would_skip=0
     for job in "${LAUNCHD_JOBS[@]}"; do
+      # shellcheck disable=SC2310  # the switch verdict is branched on
+      if ! ga_daemon_is_enabled "${job}"; then
+        log "  dry-run: would skip ${LAUNCHD_LABEL_PREFIX}.${job} — switched off ([daemon.${job}] enabled = false)"
+        would_skip=$((would_skip + 1))
+        continue
+      fi
       log "  dry-run: would load ${LAUNCHD_LABEL_PREFIX}.${job} (copy → ${LAUNCH_AGENTS}, launchctl bootstrap gui/${UID})"
+      would_load=$((would_load + 1))
     done
-    log "== bootstrap: dry-run — --load-launchd would load ${#LAUNCHD_JOBS[@]} jobs (no launchctl invoked) =="
+    log "== bootstrap: dry-run — --load-launchd would load ${would_load}/${#LAUNCHD_JOBS[@]} jobs (${would_skip} switched off, no launchctl invoked) =="
     return 0
   fi
 
   command -v launchctl >/dev/null 2>&1 || die "launchctl not found — required for --load-launchd"
   mkdir -p -- "${LAUNCH_AGENTS}"
+  ensure_launchd_log_dir
 
-  local job label src dst loaded=0
+  local job label src dst loaded=0 skipped=0
   for job in "${LAUNCHD_JOBS[@]}"; do
     label="${LAUNCHD_LABEL_PREFIX}.${job}"
     src="${RENDERED_PLIST_DIR}/${label}.plist"
     dst="${LAUNCH_AGENTS}/${label}.plist"
+
+    # STEP0 — a job the user switched off (`[daemon.<job>] enabled = false`, only the Claude-calling jobs) leaves the
+    # domain: settled bootout + removal of its deployed copy, so it stops spending tokens, the doctor (which reads only
+    # deployed plists) stays quiet, and the updater (which reloads only loaded jobs) never brings it back.
+    # shellcheck disable=SC2310  # the switch verdict is branched on
+    if ! ga_daemon_is_enabled "${job}"; then
+      # shellcheck disable=SC2310  # a not-loaded label is a no-op bootout
+      bootout_launchd_label "${label}" || true
+      wait_launchd_label_unloaded "${label}"
+      # shellcheck disable=SC2310  # an absent copy is the already-off state
+      delete_launchd_plist "${label}" || true
+      log "  skip: ${label} switched off ([daemon.${job}] enabled = false) — not loaded, deployed plist removed"
+      skipped=$((skipped + 1))
+      continue
+    fi
 
     # per-job render-gap guard — a partial render (some plists missing) loud-fails, never loads a subset.
     if [[ ! -f "${src}" ]]; then
@@ -127,7 +189,177 @@ load_launchd_jobs() {
     loaded=$((loaded + 1))
   done
 
-  log "== bootstrap: --load-launchd done — ${loaded}/${#LAUNCHD_JOBS[@]} launchd jobs loaded =="
+  log "== bootstrap: --load-launchd done — ${loaded}/${#LAUNCHD_JOBS[@]} launchd jobs loaded (${skipped} switched off) =="
+}
+
+# is_toggleable_daemon — 0 when $1 is one of LAUNCHD_TOGGLEABLE_JOBS (the jobs that call Claude on a schedule).
+is_toggleable_daemon() {
+  local job
+  for job in "${LAUNCHD_TOGGLEABLE_JOBS[@]}"; do
+    [[ "${job}" == "$1" ]] && return 0
+  done
+  return 1
+}
+
+# ga_daemon_is_enabled — 0 when launchd job $1 should load. Only a toggleable job reads its switch; every other job
+# is always on. Absent key or `true` → on (the stock default); `false` → off. Any other value is FAIL-SAFE ON with a
+# warning: a typo must never silently stop a daemon the user did not mean to stop (turning one off is opt-in).
+ga_daemon_is_enabled() {
+  local job="$1" raw
+  # shellcheck disable=SC2310  # pure predicate
+  is_toggleable_daemon "${job}" || return 0
+  raw="$(ATRIUM_CONFIG_TOML="${CONFIG_TOML}" atrium_toml_get "[daemon.${job}]" "enabled")"
+  case "${raw}" in
+    "" | true) return 0 ;;
+    false) return 1 ;;
+    *)
+      log "  warn : [daemon.${job}] enabled = '${raw}' is neither true nor false — ${job} stays on"
+      return 0
+      ;;
+  esac
+}
+
+# ga_daemons_set_enabled — atomic write of `enabled = <true|false>` into config.toml's existing [daemon.<job>] stanza
+# (same temp-file + mv idiom as ga_remote_set_config). Replaces the key when present, otherwise adds it at the end of
+# the stanza. Returns 1, leaving the file untouched, when config.toml or the stanza is absent.
+ga_daemons_set_enabled() {
+  local job="$1" value="$2" tmp
+  [[ -f "${CONFIG_TOML}" ]] || return 1
+  tmp="$(umask 077 && mktemp "$(dirname -- "${CONFIG_TOML}")/.config.toml.XXXXXX")" || return 1
+  if TABLE="[daemon.${job}]" VALUE="${value}" awk '
+    function put() { if (in_table && !done) { print "enabled = " ENVIRON["VALUE"]; done = 1 } }
+    function flush() { if (blank != "") { printf "%s", blank; blank = "" } }
+    /^[[:space:]]*\[/ { h = $0; gsub(/[[:space:]]/, "", h); put(); flush(); in_table = (h == ENVIRON["TABLE"]); seen = seen || in_table; print; next }
+    in_table && /^[[:space:]]*enabled[[:space:]]*=/ { flush(); put(); next }
+    in_table && /^[[:space:]]*$/ { blank = blank $0 "\n"; next }
+    { flush(); print }
+    END { put(); flush(); exit (seen ? 0 : 3) }
+  ' "${CONFIG_TOML}" >"${tmp}"; then
+    mv -f -- "${tmp}" "${CONFIG_TOML}"
+  else
+    if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
+    return 1
+  fi
+}
+
+# join_words — its arguments on one line, separated by single spaces. The entry point runs with IFS=$'\n\t', so a
+# bare "${array[*]}" joins with newlines and splits a one-line message; the local IFS keeps the join a space.
+join_words() {
+  local IFS=' '
+  printf '%s' "$*"
+}
+
+# ga_daemons_list — the `daemons list` table: per job its switch in config.toml (on / off / always-on) and whether
+# the service manager has it loaded right now (loaded / not loaded, or n/a when it cannot be asked). On a launchd
+# host that is `launchctl list`; on a systemd host (ga_scheduler) it is the job's timer or service being active in
+# `systemctl --user list-units`. A switch value other than true/false is reported on stderr (the job stays on),
+# and a switch the loaded state disagrees with is named with the command that applies it. Read-only: that one
+# listing is the only service-manager call.
+ga_daemons_list() {
+  local job label when state loaded verdict warn listing="" can_probe=false manager=LAUNCHD
+  local -a warnings=() off_but_loaded=() on_but_unloaded=()
+  # every substitution here ends in a command that succeeds: bash 3.2 fires an inherited ERR trap inside `$( )`
+  # on a failing last command even under `if`, so a failure is carried out as text instead
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then
+    manager=SYSTEMD
+    listing="$(systemd_units_listing)"
+    if [[ "${listing}" == *'#probed' ]]; then can_probe=true; fi
+  elif command -v launchctl >/dev/null 2>&1; then
+    listing="$(launchctl list 2>/dev/null && printf '%s' '#probed' || :)"
+    if [[ "${listing}" == *'#probed' ]]; then can_probe=true; fi
+  fi
+  printf '%-20s %-10s %-11s %s\n' "JOB" "SWITCH" "${manager}" "WHAT IT DOES"
+  for job in "${LAUNCHD_JOBS[@]}"; do
+    label="${LAUNCHD_LABEL_PREFIX}.${job}"
+    state=always-on
+    # shellcheck disable=SC2310  # pure predicate
+    if is_toggleable_daemon "${job}"; then
+      # the switch verdict and its invalid-value warning come from the one rule load_launchd_jobs uses; the
+      # warning is captured (not dropped) and the verdict rides out as the last line
+      # shellcheck disable=SC2310  # the verdict is carried as text
+      verdict="$(ga_daemon_is_enabled "${job}" 2>&1 && printf '\n=on' || printf '\n=off')"
+      state="${verdict##*=}"
+      warn="${verdict%=*}"
+      warn="${warn%$'\n'}"
+      if [[ -n "${warn}" ]]; then warnings+=("${warn#"${warn%%[![:space:]]*}"}"); fi
+    fi
+    loaded=n/a
+    if "${can_probe}"; then
+      loaded="not loaded"
+      if [[ "${manager}" == SYSTEMD ]]; then
+        # shellcheck disable=SC2310  # pure predicate
+        if systemd_job_is_loaded "${job}" "${listing}"; then loaded=loaded; fi
+      elif awk -v l="${label}" '$3 == l { found = 1 } END { exit found ? 0 : 1 }' <<<"${listing}"; then
+        loaded=loaded
+      fi
+      if [[ "${state}" == off && "${loaded}" == loaded ]]; then off_but_loaded+=("${job}"); fi
+      if [[ "${state}" != off && "${loaded}" != loaded ]]; then on_but_unloaded+=("${job}"); fi
+    fi
+    if [[ "${state}" == always-on ]]; then
+      printf '%-20s %-10s %-11s %s\n' "${job}" "${state}" "${loaded}" "core job, cannot be switched off"
+    else
+      when="$(ATRIUM_CONFIG_TOML="${CONFIG_TOML}" atrium_toml_get "[daemon.${job}]" "time")"
+      when="${when:+daily at ${when}}"
+      printf '%-20s %-10s %-11s %s\n' "${job}" "${state}" "${loaded}" "calls Claude ${when:-on its schedule}"
+    fi
+  done
+  if ! "${can_probe}"; then
+    if [[ "${manager}" == SYSTEMD ]]; then
+      printf '\nSYSTEMD n/a: systemctl --user could not list the units here (no systemctl, or no user systemd instance for this login), so only the switches are shown.\n'
+    else
+      printf '\nLAUNCHD n/a: launchctl is not available here (launchd runs only on macOS), so only the switches are shown.\n'
+    fi
+  fi
+  if [[ "${#off_but_loaded[@]}" -gt 0 ]]; then
+    printf "\nSwitched off but still loaded: %s — run 'glass-atrium reload-launchd' to unload.\n" "$(join_words "${off_but_loaded[@]}")"
+  fi
+  if [[ "${#on_but_unloaded[@]}" -gt 0 ]]; then
+    printf "\nOn but not loaded: %s — run 'glass-atrium reload-launchd' to load.\n" "$(join_words "${on_but_unloaded[@]}")"
+  fi
+  # the `+` form, because bash 3.2 under `set -u` treats an empty array as unbound
+  for warn in ${warnings[@]+"${warnings[@]}"}; do
+    printf 'daemons: %s\n' "${warn}" >&2
+  done
+  return 0
+}
+
+# ga_daemons_main — the `daemons` subcommand: list the launchd jobs with their switch and loaded state, or switch one
+# of the Claude-calling jobs on/off and reload. Exit: 0 done · 1 config write or reload failed · 2 usage/refused name.
+ga_daemons_main() {
+  local sub="${1:-list}" job="${2:-}" value names
+  names="$(join_words "${LAUNCHD_TOGGLEABLE_JOBS[@]}")"
+  case "${sub}" in
+    list)
+      ga_daemons_list
+      return 0
+      ;;
+    on) value=true ;;
+    off) value=false ;;
+    *)
+      printf 'usage: glass-atrium daemons [list | on <name> | off <name>]   (names: %s)\n' "${names}" >&2
+      return 2
+      ;;
+  esac
+  # shellcheck disable=SC2310  # pure predicate
+  if ! is_toggleable_daemon "${job}"; then
+    printf "daemons: '%s' cannot be switched — only the jobs that call Claude can: %s\n" "${job}" "${names}" >&2
+    return 2
+  fi
+  # shellcheck disable=SC2310  # verdict branched on
+  if ! ga_daemons_set_enabled "${job}" "${value}"; then
+    printf 'daemons: could not write [daemon.%s] enabled = %s in %s — nothing changed\n' "${job}" "${value}" "${CONFIG_TOML}" >&2
+    return 1
+  fi
+  printf 'daemons: %s switched %s in %s\n' "${job}" "${sub}" "${CONFIG_TOML}"
+  # a subshell, because reload_launchd_jobs exits (not returns) on a held apply lock or a failed bootstrap
+  local reload_rc=0
+  (reload_launchd_jobs) || reload_rc=$?
+  if [[ "${reload_rc}" -ne 0 ]]; then
+    printf "daemons: the setting is saved, but the launchd reload failed (rc=%s) — run 'glass-atrium reload-launchd' to apply it\n" "${reload_rc}" >&2
+    return 1
+  fi
+  return 0
 }
 
 # reload_launchd_jobs — the `reload-launchd` subcommand: re-render the plists and reload every active job through
@@ -181,6 +413,12 @@ unload_launchd_jobs() {
     log "uninstall: sandbox target — launchd domain untouched (bootout + plist rm skipped)"
     return 0
   fi
+  # the systemd user manager is per-UID too, so the sandbox guard above covers it as well
+  # shellcheck disable=SC2310  # pure predicate
+  if is_systemd_scheduler; then
+    unload_systemd_jobs
+    return 0
+  fi
   if ! command -v launchctl >/dev/null 2>&1; then
     log "uninstall: launchctl not found — skipping launchd teardown"
     return 0
@@ -205,7 +443,7 @@ unload_launchd_jobs() {
 # Returns 1 only when observed residue is still present after acting; the best-effort port free never sets it.
 retire_launchd_jobs() {
   if "${DRY_RUN}"; then
-    log "dry-run: skipping retired launchd job retirement (${LAUNCHD_RETIRED_JOBS[*]} + ${GA_DAEMON_SESSIONS[*]})"
+    log "dry-run: skipping retired launchd job retirement ($(join_words "${LAUNCHD_RETIRED_JOBS[@]}") + $(join_words "${GA_DAEMON_SESSIONS[@]}"))"
     return 0
   fi
   # is_sandbox_target returns 0 by contract (stdout verdict) → masking is intentional
@@ -221,7 +459,7 @@ retire_launchd_jobs() {
   local residue kind name
   residue="$(get_retired_residue)"
   if [[ -z "${residue}" ]]; then
-    log "retire: no retired residue (${LAUNCHD_RETIRED_JOBS[*]} + ${GA_DAEMON_SESSIONS[*]}) — nothing to do"
+    log "retire: no retired residue ($(join_words "${LAUNCHD_RETIRED_JOBS[@]}") + $(join_words "${GA_DAEMON_SESSIONS[@]}")) — nothing to do"
     return 0
   fi
   log "retire: retired residue present — ${residue//$'\n'/, }"

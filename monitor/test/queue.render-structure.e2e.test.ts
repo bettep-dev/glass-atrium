@@ -2,7 +2,7 @@
 // and the frame-independent facts every page stream keeps.
 //
 // Runner: npx tsx --test test/queue.render-structure.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network (React and the fonts).
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // Captures: QUEUE_SHOTS_DIR (absolute) names a folder that keeps them; unset → a fresh mktemp folder, removed when its test ends.
 // Harness: test/lib/queue-render-harness.ts; a queue read with no fixture route answers 404 and is recorded.
 
@@ -10,17 +10,17 @@ import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 
-import type { Locator, Page } from "playwright";
+import type { Page } from "playwright";
 
 import {
   DONE_IDS, EDGE_IDS, EDGE_LONG_SESSION_NAME, EDGE_LONG_TITLE, EDGE_SESSION_IDS, FIXTURE_IMAGES,
-  FIXTURE_ORDER_TEXT, FIXTURE_SESSION_IDS, getArrivalFixture, getConfusableNameFixture, CONFUSABLE_SESSION_ID, getDoneFixture, getDoneOnlyFixture, getDoneRelaysFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
+  FIXTURE_NOW, FIXTURE_ORDER_TEXT, FIXTURE_SESSION_IDS, getArrivalFixture, getConfusableNameFixture, CONFUSABLE_SESSION_ID, getDoneFixture, getDoneOnlyFixture, getDoneRelaysFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
   getNotListeningEdgeFixture, getNotListeningFixture, getNotReceivedFixture, getOrderFirstFixture, getProseFixture, getRailFixture, getRelayListFixture, getRelayRecordFixture, getRelayRowFixture, getRestFixture, getStoppedFixture,
   FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, NOT_LISTENING_SESSION_IDS,
   getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS, withKey, getSessionImagesFixture, MISSING_SESSION_IMAGE, SESSION_IMAGE_IDS, SESSION_IMAGES,
 } from "./lib/queue-render-fixtures.js";
 import {
-  addOrderFiles, ANSWER_STATES, arriveItem, arriveOffView, askRedaction, closeHarness, confirmRedaction, DESK_WIDTHS, focusByKeyboard, getButtonFacts, getComposerFacts, getDeskFacts, getFocusRing, getHeadEnd, getHeadHeights, getIconLooks, getImageFile, getListFacts, getPngSize, getRailColumnFacts, getRankLook, getRestReadyText, getRingToken, getSelfNamedFixture, getSettledLook, getSheetFacts, getShotsDir, getStartDirectoryFixture, getTintFills, getTokenPaint, type Harness, MARKUP_BODY, MARKUP_TITLE, MIN_WINDOW, openEdgePage, openEndedBand, openHarness, openQueuePage, ORDER_BOX_ID, ORDER_TO, ORDERS, OWNER_WINDOW, PARTLY_REDACTED_LINE, pickWithNote, type QueueState, readQueueState, READY_TIMEOUT_MS, refuseOneRedaction, selectProseRow, selectRow, setFiles, SHELL_INLINE, showAnswerImages, showMoreDone, showSheetEnd, showThreadText, tickOrdersTo, tickSessions, type Viewport, VIEWPORTS, waitForAllOrders, waitForDoneBands, waitForImages,
+  addOrderFiles, ANSWER_STATES, arriveItem, arriveOffView, askRedaction, closeHarness, confirmRedaction, DESK_WIDTHS, focusByKeyboard, getButtonFacts, getComposerFacts, getDeskFacts, getFocusRing, getHeadEnd, getHeadHeights, getIconLooks, getImageFile, getListFacts, getPngSize, getRailColumnFacts, getRankLook, getRestReadyText, getRingToken, getSelfNamedFixture, getSettledLook, getSheetFacts, getShotsDir, getStartDirectoryFixture, getTintFills, getTokenPaint, type Harness, MARKUP_BODY, MARKUP_TITLE, MIN_WINDOW, openEdgePage, openEndedBand, openHarness, openQueuePage, ORDER_BOX_ID, ORDER_TO, ORDERS, OWNER_WINDOW, PARTLY_REDACTED_LINE, pickWithNote, type QueueState, readQueueState, READY_TIMEOUT_MS, refuseOneRedaction, selectProseRow, selectRow, setFiles, SHELL_INLINE, showAnswerImages, showMoreDone, showSheetEnd, showThreadText, tickOrdersTo, tickSessions, type Viewport, VIEWPORTS, waitForAllOrders, waitForDoneBands, waitForImages, waitForRedactionDone,
 } from "./lib/queue-render-harness.js";
 
 describe("queue page on the mockup fixtures", () => {
@@ -135,8 +135,8 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual({ named, missedReads: harness.missedReads }, { named: 0, missedReads: [] });
   });
 
-  // layout §6 → Gone: the rail foot holds one button, Automatic resumes
-  test("the rail foot holds one button, Automatic resumes, its label on one line inside the foot at every window width, with relays on record", async () => {
+  // layout §6 → Gone: the rail foot holds no button; the record of automatic resumes is not on the page
+  test("the rail foot holds no button at any window width, with relays on record", async () => {
     harness.fixture = getRelayRecordFixture();
     const found = [];
     for (const viewport of [MIN_WINDOW, ...VIEWPORTS]) {
@@ -158,7 +158,7 @@ describe("queue page on the mockup fixtures", () => {
 
     assert.deepEqual(found, [MIN_WINDOW, ...VIEWPORTS].map(({ width }) => ({
       width,
-      buttons: [{ label: "Automatic resumes 2", lines: 1, isInside: true }],
+      buttons: [],
     })));
   });
 
@@ -273,7 +273,7 @@ describe("queue page on the mockup fixtures", () => {
     const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
     await askRedaction(page);
     await confirmRedaction(page);
-    await page.locator(".queue-sheet .card-foot", { hasText: "Text redacted." }).waitFor();
+    await waitForRedactionDone(page);
     await page.getByRole("dialog", { name: "Redact this relay's text?" }).waitFor({ state: "detached" });
     const found = await page.evaluate(() => ({
       focused: document.activeElement?.tagName === "H3" ? document.activeElement.textContent : null,
@@ -389,9 +389,9 @@ describe("queue page on the mockup fixtures", () => {
     const firstRow = await page.locator(".queue-row").first().getAttribute("id");
     await selectRow(page, 160);
     const first = await head();
-    await page.keyboard.press("j");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
     const second = await head();
-    await page.keyboard.press("k");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Previous item" }).click();
     const back = await head();
     await page.close();
 
@@ -502,7 +502,7 @@ describe("queue page on the mockup fixtures", () => {
       assert.equal(gaps.below, gaps.rowTop);
     });
 
-    test("the viewer over a session's images steps among them alone; its bar reads prev, next, a 32 Download link carrying the download flag, close", async () => {
+    test("the viewer over a session's images steps among them alone; its bar reads zoom out, zoom in, fit, prev, next, a 32 Download link carrying the download flag, close", async () => {
       harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, 2));
       const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
       await selectRow(page, SESSION_IMAGE_IDS.report);
@@ -517,11 +517,285 @@ describe("queue page on the mockup fixtures", () => {
 
       const button = (name: string, title: string) => ({ tag: "button", name, title, href: null, isDownload: false, size: [32, 32] });
       assert.deepEqual(bar, [
+        button("Zoom out", "Zoom out (-)"), button("Zoom in", "Zoom in (+)"), button("Fit to window", "Fit to window (0)"),
         button("Previous image", "Previous image (←)"), button("Next image", "Next image (→)"),
         { tag: "a", name: "Download image", title: "Download image", href: `/api/queue/owner/images/${SESSION_IMAGES[1]!.id}?download=1`, isDownload: true, size: [32, 32] },
         button("Close", "Close (Esc)"),
       ]);
       assert.match(text, /harbor-shot-02\.webp · .* · 2 of 2/);
+    });
+
+    // the picture and the bar as drawn, the eased zoom settled first
+    const getZoomFacts = (page: Page) => page.evaluate(async () => {
+      const picture = document.querySelector<HTMLImageElement>(".queue-viewer-figure > img")!;
+      await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+      await Promise.all(picture.getAnimations().map((animation) => animation.finished));
+      const [box, stage] = [picture, picture.parentElement!].map((node) => node.getBoundingClientRect()) as [DOMRect, DOMRect];
+      const buttons = [...document.querySelectorAll<HTMLElement>(".queue-viewer-bar .btn")];
+      return {
+        box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width }, stage: { left: stage.left, top: stage.top, right: stage.right, bottom: stage.bottom },
+        natural: picture.naturalWidth, level: document.querySelector<HTMLElement>(".queue-viewer-level")!.innerText.replace(/^Zoom\s*/, ""),
+        off: buttons.filter((node) => node.ariaDisabled === "true").map((node) => node.ariaLabel), focus: document.activeElement?.getAttribute("aria-label"),
+        lefts: buttons.map((node) => node.getBoundingClientRect().left), steps: buttons.filter((node) => /image$/.test(node.ariaLabel ?? "")).map((node) => node.title),
+        place: document.querySelector<HTMLElement>(".queue-viewer-place")!.innerText, download: document.querySelector(".queue-viewer-bar a")?.getAttribute("href"),
+      };
+    });
+    const openZoomViewer = async (images = SESSION_IMAGES.slice(0, 3), isClockDriven = false) => {
+      harness.fixture = getSessionImagesFixture(images);
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture), isClockDriven);
+      await selectRow(page, SESSION_IMAGE_IDS.report);
+      await page.locator(".queue-sheet .queue-bubble-image").first().click();
+      await waitForPicture(page);
+      return page;
+    };
+    // Zoom in answers only once the shown picture has loaded and been measured
+    const waitForPicture = (page: Page) => page.locator('.queue-viewer-bar .btn[aria-label="Zoom in"]:not([aria-disabled])').waitFor();
+    const press = (page: Page, name: string) => page.locator(".queue-viewer-bar").getByRole("button", { name, exact: true }).click();
+    const isClose = (actual: number, expected: number, slack = 1) => Math.abs(actual - expected) <= slack;
+    const getCentre = ({ stage }: { stage: { left: number; right: number; top: number; bottom: number } }) => ({ x: (stage.left + stage.right) / 2, y: (stage.top + stage.bottom) / 2 });
+    const getPercent = (facts: { box: { width: number }; natural: number }) => `${Math.round((facts.box.width / facts.natural) * 100)}%`;
+
+    test("Zoom in, Zoom out and Fit act on the picture, the level reads its share of natural size, and no control moves", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      const once = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      await press(page, "Zoom out");
+      const back = await getZoomFacts(page);
+      await press(page, "Fit to window");
+      const refitted = await getZoomFacts(page);
+      await page.close();
+
+      assert.ok(isClose(once.box.width, fitted.box.width * 1.25) && isClose(back.box.width, once.box.width), `${fitted.box.width} → ${once.box.width} → ${back.box.width}`);
+      assert.deepEqual(refitted.box, fitted.box);
+      assert.deepEqual([fitted.level, once.level], [getPercent(fitted), getPercent(once)]);
+      assert.deepEqual([fitted.off, once.off], [["Zoom out", "Fit to window"], []]);
+      assert.deepEqual([once.lefts, refitted.lefts], [fitted.lefts, fitted.lefts]);
+      assert.equal(refitted.focus, "Fit to window", "a control that reached its limit keeps the focus");
+    });
+
+    test("Zoom in stops at the larger of natural size and five times the fit, unavailable and still focused", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      for (let count = 0; count < 12; count += 1) await page.keyboard.press("Enter");
+      const atMax = await getZoomFacts(page);
+      await page.close();
+
+      assert.ok(isClose(atMax.box.width, Math.max(fitted.natural, fitted.box.width * 5), 2), `${atMax.box.width}`);
+      assert.deepEqual([atMax.off, atMax.focus, atMax.lefts], [["Zoom in"], "Zoom in", fitted.lefts]);
+    });
+
+    test("the wheel zooms around the pointer: the image point under it stays under it", async () => {
+      const page = await openZoomViewer();
+      await press(page, "Zoom in");
+      const before = await getZoomFacts(page);
+      const centre = getCentre(before);
+      const point = { x: centre.x + 60, y: centre.y - 40 };
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.wheel(0, -200);
+      await page.waitForFunction((level) => document.querySelector<HTMLElement>(".queue-viewer-level")!.innerText.replace(/^Zoom\s*/, "") !== level, before.level);
+      const after = await getZoomFacts(page);
+      await page.close();
+
+      const getShare = ({ box }: typeof before) => [(point.x - box.left) / box.width, (point.y - box.top) / box.width] as const;
+      const [from, to] = [getShare(before), getShare(after)];
+      assert.ok(after.box.width > before.box.width);
+      assert.ok(isClose(from[0], to[0], 0.002) && isClose(from[1], to[1], 0.002), `${from} → ${to}`);
+    });
+
+    for (const row of [
+      { name: "the wheel zooms the picture and never reaches the page", modifier: {}, isTaken: true },
+      { name: "with Ctrl held the wheel is left to the browser", modifier: { ctrlKey: true }, isTaken: false },
+      { name: "with Cmd held the wheel is left to the browser", modifier: { metaKey: true }, isTaken: false },
+    ]) {
+      test(row.name, async () => {
+        const page = await openZoomViewer();
+        const before = await getZoomFacts(page);
+        const isKept = await page.locator(".queue-viewer-figure").evaluate((figure, modifier) => {
+          const event = new WheelEvent("wheel", { deltaY: -200, bubbles: true, cancelable: true, ...modifier });
+          figure.dispatchEvent(event);
+          return event.defaultPrevented;
+        }, row.modifier);
+        const after = await getZoomFacts(page);
+        await page.close();
+
+        assert.deepEqual({ isKept, isZoomed: after.level !== before.level }, { isKept: row.isTaken, isZoomed: row.isTaken });
+      });
+    }
+
+    // the page's clock stands still between the steps → the pauses are the test's own, never the machine's
+    test("a run of wheel steps is announced once, politely, at the level it came to rest at", async () => {
+      const page = await openZoomViewer(SESSION_IMAGES.slice(0, 3), true);
+      await page.clock.pauseAt(FIXTURE_NOW + 3_600_000);
+      const status = page.locator('.queue-viewer-zoom [role="status"]');
+      const level = page.locator(".queue-viewer-level");
+      const during: Array<string | null> = [];
+      for (let step = 0; step < 6; step += 1) {
+        const before = await level.textContent();
+        await page.locator(".queue-viewer-figure").dispatchEvent("wheel", { deltaY: -50 });
+        await page.waitForFunction((text) => document.querySelector(".queue-viewer-level")!.textContent !== text, before);
+        await page.clock.runFor(100);
+        during.push(await status.textContent());
+      }
+      await page.clock.runFor(1000);
+      const rested = await level.textContent();
+      await status.getByText(rested!, { exact: true }).waitFor({ timeout: 5000 });
+      await page.close();
+
+      assert.deepEqual(during, ["", "", "", "", "", ""]);
+    });
+
+    test("a double-click goes between fitted and enlarged, a drag pans the zoomed picture inside its bounds, and none of them closes the viewer", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      const { x, y } = getCentre(fitted);
+      const drag = async (dx: number, dy: number) => {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y + dy, { steps: 4 });
+        await page.mouse.up();
+        return getZoomFacts(page);
+      };
+      const draggedAtFit = await drag(90, 60);
+      await page.mouse.dblclick(x, y);
+      const enlarged = await getZoomFacts(page);
+      const dragged = await drag(90, 60);
+      const pushed = await drag(5000, 5000);
+      await page.mouse.dblclick(x, y);
+      const refitted = await getZoomFacts(page);
+      await page.mouse.click(fitted.stage.left + 4, fitted.stage.top + 4);
+      const isOpen = await page.locator(".queue-viewer").isVisible();
+      await page.close();
+
+      assert.deepEqual([draggedAtFit.box, refitted.box], [fitted.box, fitted.box], "at fit there is nothing to pan");
+      assert.ok(enlarged.box.width >= fitted.box.width * 2 - 1 && enlarged.box.width >= fitted.natural - 1, `${enlarged.box.width}`);
+      assert.ok(isClose(dragged.box.left - enlarged.box.left, 90) && isClose(dragged.box.top - enlarged.box.top, 60), JSON.stringify([enlarged.box, dragged.box]));
+      assert.ok(isClose(pushed.box.left, pushed.stage.left) && isClose(pushed.box.top, pushed.stage.top), "the picture's edge stops at the stage's");
+      assert.equal(isOpen, true);
+    });
+
+    // CDP, not page.mouse → the buttons a move reports are the test's own; a modifier of 2 is Ctrl
+    for (const row of [
+      { name: "a drag with Ctrl held, a Mac's right-click, does not pan", modifiers: 2, buttons: 1 },
+      { name: "a press whose release never reached the page lets go at the next move with no button held", modifiers: 0, buttons: 0 },
+    ]) {
+      test(row.name, async () => {
+        const page = await openZoomViewer();
+        for (const key of ["+", "+", "+", "+"]) await page.keyboard.press(key);
+        const zoomed = await getZoomFacts(page);
+        const { x, y } = getCentre(zoomed);
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1, modifiers: row.modifiers });
+        for (const share of [0.5, 1]) await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + 100 * share, y: y + 60 * share, buttons: row.buttons, modifiers: row.modifiers });
+        const moved = await getZoomFacts(page);
+        await page.close();
+
+        assert.deepEqual(moved.box, zoomed.box);
+      });
+    }
+
+    test("while zoomed the arrows pan and the steps' titles name no key; 0 fits and the arrows step again", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      for (const key of ["+", "+", "+", "+"]) await page.keyboard.press(key);
+      const zoomed = await getZoomFacts(page);
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowDown");
+      const panned = await getZoomFacts(page);
+      await page.keyboard.press("-");
+      const out = await getZoomFacts(page);
+      await page.keyboard.press("0");
+      const refitted = await getZoomFacts(page);
+      await page.keyboard.press("ArrowRight");
+      const stepped = await getZoomFacts(page);
+      await page.close();
+
+      assert.ok(isClose(zoomed.box.width, fitted.box.width * 1.25 ** 4, 2) && out.box.width < zoomed.box.width);
+      assert.ok(panned.box.left < zoomed.box.left && panned.box.top < zoomed.box.top, "Right and Down show what lies right and below");
+      assert.deepEqual([zoomed.steps, refitted.steps], [["Previous image", "Next image", "Download image"], ["Previous image (←)", "Next image (→)", "Download image"]]);
+      assert.deepEqual([panned.place, refitted.box, stepped.place].map((value) => (typeof value === "string" ? value.trim() : value)), ["· 1 of 3", fitted.box, "· 2 of 3"]);
+    });
+
+    test("Previous, Next and Download work while zoomed, and an image stepped to or back to starts at fit", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      const zoomed = await getZoomFacts(page);
+      await press(page, "Next image");
+      await waitForPicture(page);
+      const next = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      await press(page, "Previous image");
+      await waitForPicture(page);
+      const back = await getZoomFacts(page);
+      await page.close();
+
+      assert.equal(zoomed.download, `/api/queue/owner/images/${SESSION_IMAGES[0]!.id}?download=1`);
+      assert.deepEqual([next.place.trim(), next.off], ["· 2 of 3", ["Zoom out", "Fit to window"]]);
+      assert.deepEqual([back.off, back.box], [["Zoom out", "Fit to window"], fitted.box]);
+    });
+
+    test("a window made smaller keeps the zoom at or above fit and the picture inside its pan bounds", async () => {
+      const page = await openZoomViewer();
+      for (const key of ["+", "+", "+", "+", "+"]) await page.keyboard.press(key);
+      for (let count = 0; count < 20; count += 1) await page.keyboard.press("ArrowRight");
+      const before = await getZoomFacts(page);
+      await page.setViewportSize({ width: 1100, height: 600 });
+      await page.waitForFunction((right) => document.querySelector(".queue-viewer-figure")!.getBoundingClientRect().right < right, before.stage.right);
+      const after = await getZoomFacts(page);
+      await page.keyboard.press("0");
+      const fitted = await getZoomFacts(page);
+      await page.close();
+
+      assert.ok(after.box.width >= fitted.box.width);
+      assert.ok(after.box.left <= after.stage.left + 1 && after.box.right >= after.stage.right - 1, JSON.stringify(after));
+      assert.ok(fitted.box.left >= fitted.stage.left && fitted.box.right <= fitted.stage.right);
+    });
+
+    for (const row of [
+      { name: "Escape", close: (page: Page) => page.keyboard.press("Escape") },
+      { name: "the Close button", close: (page: Page) => press(page, "Close") },
+    ]) {
+      test(`${row.name} closes the zoomed viewer and the focus goes back to its thumbnail`, async () => {
+        const page = await openZoomViewer();
+        await page.keyboard.press("+");
+        await page.locator(".queue-viewer-figure.is-zoomed").waitFor();
+        await row.close(page);
+        const after = await page.evaluate(() => ({ isOpen: document.querySelector(".queue-viewer") !== null, focus: document.activeElement?.getAttribute("aria-label") }));
+        await page.close();
+
+        assert.deepEqual(after, { isOpen: false, focus: "Open image 1 of 3: harbor-shot-01.webp" });
+      });
+    }
+
+    for (const [motion, duration] of [["no-preference", "0.12s"], ["reduce", "0s"]] as const) {
+      test(`with prefers-reduced-motion: ${motion} a button's zoom takes ${duration}`, async () => {
+        const page = await openZoomViewer();
+        await page.emulateMedia({ reducedMotion: motion });
+        await press(page, "Zoom in");
+        const found = await page.locator(".queue-viewer-figure > img").evaluate((picture) => ({ duration: getComputedStyle(picture).transitionDuration, isZoomed: getComputedStyle(picture).transform !== "none" || picture.getAnimations().length > 0 }));
+        await page.close();
+
+        assert.deepEqual(found, { duration, isZoomed: true });
+      });
+    }
+
+    test("an image that failed to load offers no active zoom control, by button, key or double-click", async () => {
+      harness.fixture = getSessionImagesFixture([MISSING_SESSION_IMAGE]);
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
+      await selectRow(page, SESSION_IMAGE_IDS.report);
+      await page.locator(".queue-sheet .queue-bubble-image").first().click();
+      await page.locator(".queue-viewer .queue-bubble-broken").waitFor();
+      await page.keyboard.press("+");
+      await page.locator(".queue-viewer-figure").dblclick();
+      const found = await page.evaluate(() => ({
+        off: [...document.querySelectorAll('.queue-viewer-zoom .btn[aria-disabled="true"]')].map((node) => node.ariaLabel), level: document.querySelector(".queue-viewer-level")!.textContent, isZoomed: document.querySelector(".is-zoomed") !== null,
+      }));
+      await page.close();
+
+      assert.deepEqual(found, { off: ["Zoom out", "Zoom in", "Fit to window"], level: "", isZoomed: false });
     });
 
     test("a missing image draws ✕ and its name in the row and in the viewer, whose Download is then a disabled button", async () => {
@@ -684,8 +958,8 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual(cell, { isNameCut: true, mark: { text: "self", isOutsideName: true, isWhole: true }, ends: { text: true, isAfterMark: true }, label: true });
   });
 
-  // spec §11: the desk's keys on the real page, and the inset ring on the rows the cards clip
-  test("J / K move the focus on the list, Enter opens the sheet, J steps it, a digit picks, Esc returns to the row, N puts the caret in Orders and Esc gives the focus back to the middle pane", async () => {
+  // spec §11: the desk's keys on the real page (arrows, Enter, Esc; no single-letter keys), and the inset ring on the rows the cards clip
+  test("arrow keys move the focus on the list, Enter opens the sheet, a letter does nothing, Esc returns to the row and Esc in Orders gives the focus back to the middle pane", async () => {
     harness.fixture = getRestFixture();
     const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
     const active = () => page.evaluate(() => {
@@ -694,15 +968,19 @@ describe("queue page on the mockup fixtures", () => {
     });
     const rowIds = await page.evaluate(() => [...document.querySelectorAll(".queue-row")].map((row) => row.id));
     await page.focus(`#${rowIds[0]}`);
-    await page.keyboard.press("j");
+    await page.keyboard.press("ArrowDown");
     const stepped = { ...(await active()), isSheet: await page.locator(".queue-sheet").count() };
-    await page.keyboard.press("k");
+    await page.keyboard.press("ArrowUp");
     await page.keyboard.press("Enter");
     const entered = { ...(await active()), hash: await page.evaluate(() => window.location.hash) };
-    await page.keyboard.press("2");
-    const picked = await page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>(".queue-sheet input[type=radio]")].findIndex((radio) => radio.checked));
-    await page.keyboard.press("j");
-    const next = await page.evaluate(() => [window.location.hash, (document.activeElement as HTMLElement).className]);
+    for (const key of ["2", "j", "n"]) await page.keyboard.press(key);
+    const ignored = await page.evaluate(() => ({
+      hash: window.location.hash,
+      picked: [...document.querySelectorAll<HTMLInputElement>(".queue-sheet input[type=radio]")].findIndex((radio) => radio.checked),
+      focus: (document.activeElement as HTMLElement).id,
+    }));
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
+    const next = await page.evaluate(() => window.location.hash);
     await page.keyboard.press("Escape");
     const back = await active();
     await page.focus(".queue-rail-row .ctl-checkbox");
@@ -710,20 +988,17 @@ describe("queue page on the mockup fixtures", () => {
       const row = (document.activeElement as HTMLElement).closest(".queue-rail-row") as HTMLElement;
       return { offset: getComputedStyle(row).outlineOffset, style: getComputedStyle(row).outlineStyle };
     });
-    await page.keyboard.press("n");
-    const box = await active();
     await page.focus(".queue-order");
     await page.keyboard.press("Escape");
     const returned = await active();
     await page.close();
 
-    assert.deepEqual([stepped.id, stepped.isSheet], [rowIds[1], 0], "J focuses the next row and opens nothing");
+    assert.deepEqual([stepped.id, stepped.isSheet], [rowIds[1], 0], "ArrowDown focuses the next row and opens nothing");
     assert.deepEqual([entered.inSheet, entered.cls, entered.hash], [true, "card-body", `#queue?item=${rowIds[0]!.slice("queue-row-".length)}`], "Enter opens the row's sheet, the focus on its body");
-    assert.equal(picked, 1, "2 picks the second option");
-    assert.deepEqual(next, [`#queue?item=${rowIds[1]!.slice("queue-row-".length)}`, "card-body"], "J on the sheet opens the next item, the focus on its body");
+    assert.deepEqual(ignored, { hash: entered.hash, picked: -1, focus: entered.id }, "a digit or a letter picks, steps and moves nothing");
+    assert.equal(next, `#queue?item=${rowIds[1]!.slice("queue-row-".length)}`, "Next item opens the next item");
     assert.deepEqual([back.id, back.offset], [rowIds[1], "-2px"], "Esc gives the focus back to the row just read, its ring inset");
     assert.deepEqual([rail.style, rail.offset], ["solid", "-2px"], "a focused rail box rings its row, inset");
-    assert.equal(box.id, "queue-order-text", "N puts the caret in the order box");
     assert.deepEqual([returned.id, returned.offset], [rowIds[1], "-2px"], "Esc in Orders gives the focus back to the middle pane: the list's current row");
   });
 
@@ -855,7 +1130,7 @@ describe("queue page on the mockup fixtures", () => {
     const before = await read();
     await selectRow(page, 103);
     const opened = await read();
-    await page.keyboard.press("j");
+    await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
     const stepped = await read();
     await page.getByRole("button", { name: "Back to the list" }).click();
     const back = await read();
@@ -1225,7 +1500,7 @@ describe("queue page on the mockup fixtures", () => {
     assert.deepEqual(ends, ends.map((row) => ({ ...row, queue: row.docs })));
   });
 
-  // an answer held in flight → its composer's other button disabled; the not-received order's Resend → a secondary on the same desk
+  // at rest Answer later is the desk's quiet button; an answer held in flight → it is disabled; the not-received order's Resend → a secondary on the same desk
   test("every word button of the open decision's desk has a 1 px edge at rest in its rank's colour, a quiet label is dim, and a disabled one keeps a faint label at full strength on the line edge", async () => {
     harness.fixture = getNotReceivedFixture();
     let release = () => {};
@@ -1233,19 +1508,26 @@ describe("queue page on the mockup fixtures", () => {
     try {
       const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
       await pickWithNote(page);
+      // the pointer off every button and the 0.12 s edge transition settled first → never a hover or a mid-step colour
+      const readSettled = async () => {
+        await page.mouse.move(0, 0);
+        await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => undefined));
+        return page.evaluate(getButtonFacts);
+      };
+      const atRest = await readSettled();
       await page.locator(".queue-sheet").getByRole("button", { name: "Send answer" }).click();
       await page.locator(".queue-sheet [aria-busy='true']").waitFor();
-      await page.mouse.move(0, 0);
-      // the 0.12 s edge transition into the disabled look settled first → never a mid-step colour
-      await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)).then(() => undefined));
-      const facts = await page.evaluate(getButtonFacts);
+      const inFlight = await readSettled();
       release();
       await page.close();
 
+      const facts = { tokens: atRest.tokens, buttons: [...atRest.buttons, ...inFlight.buttons] };
       const looks = facts.buttons.map((button) => ({ name: button.name, look: button.look }));
       const expected = facts.buttons.map((button) => ({ name: button.name, look: getRankLook(facts.tokens, button) }));
       assert.deepEqual(looks, expected);
-      assert.deepEqual([...new Set(facts.buttons.map((button) => button.rank))].sort(), ["disabled", "primary", "quiet", "secondary"], "the open sheet shows every rank");
+      assert.deepEqual([...new Set(facts.buttons.map((button) => button.rank))].sort(), ["disabled", "primary", "quiet", "secondary"], "the open sheet, at rest and with its answer in flight, shows every rank");
+      const laterRanks = [atRest, inFlight].map((read) => read.buttons.find((button) => button.name === "Answer later")?.rank);
+      assert.deepEqual(laterRanks, ["quiet", "disabled"], "Answer later is quiet at rest and disabled while the answer is in flight");
     } finally {
       release();
       harness.heldAct = null;
@@ -1317,7 +1599,10 @@ describe("queue page on the mockup fixtures", () => {
       await page.locator(".queue-bubble-image img").first().waitFor();
       await page.locator(".queue-bubble-image").first().click();
       await page.locator(".queue-viewer img").waitFor();
+      await page.locator('.queue-viewer-bar .btn[aria-label="Zoom in"]:not([aria-disabled])').waitFor();
       const inViewer = await page.evaluate(getIconLooks);
+      // a zoom control at its limit stays focusable → aria-disabled, drawn as a disabled one
+      const atLimit = await page.locator('.queue-viewer-bar .btn[aria-disabled="true"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
       await page.keyboard.press("Escape");
       await selectRow(page, 103);
       const onSheet = await page.evaluate(getIconLooks);
@@ -1327,10 +1612,10 @@ describe("queue page on the mockup fixtures", () => {
       const hasListText = await page.evaluate(() => [...document.querySelectorAll("button")].some((button) => /\bList\b/.test(button.textContent ?? "")));
 
       const byName = new Map([...atRest, ...onSheet, ...onFailure, ...inViewer].map((look) => [look.name, look]));
-      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Keyboard shortcuts", "Next image", "Next item", "Previous image", "Previous item"]);
+      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Fit to window", "Next image", "Next item", "Previous image", "Previous item", "Zoom in", "Zoom out"]);
       const looks = [...byName.values()];
       const expected = looks.map((look) => ({
-        ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled ? tokens.faint : tokens.dim, isDrawn: true,
+        ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled || atLimit.includes(look.name) ? tokens.faint : tokens.dim, isDrawn: true,
         title: look.title.startsWith(look.name) ? look.title : `${look.name} …`,
       }));
       assert.deepEqual(looks, expected);
@@ -1370,43 +1655,6 @@ describe("queue page on the mockup fixtures", () => {
       hovered: { fill: tint, glyph: tokens.ink, isEdgeless: true },
       held: { fill: tintFill, glyph: tokens.ink, isEdgeless: true },
       focused: { isVisible: true, outline: `rgb(${ringToken}) solid 2px`, offset: "2px" },
-    });
-  });
-
-  // spec §12.5 Reach: the system drawer opened on the Queue screen keeps its own close button → the system ghost's sunken fill, never the Queue tints
-  test("the Automatic resumes drawer's close button hovered and held takes the system ghost's sunken fill and ink glyph, and the Queue's icon buttons keep their tints", async () => {
-    harness.fixture = getRestFixture();
-    const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText());
-    const tokens = await page.evaluate(getButtonFacts).then((facts) => facts.tokens);
-    const [tint, tintFill] = await getTintFills(page);
-    const readFill = async (button: Locator) => {
-      const look = await getSettledLook(button);
-      return { fill: look.fill, glyph: look.label };
-    };
-    await page.getByRole("button", { name: /^Automatic resumes/ }).click();
-    const close = page.getByRole("dialog", { name: "Recent automatic resumes" }).getByRole("button", { name: "Close details" });
-    await close.hover();
-    const closeHovered = await readFill(close);
-    await page.mouse.down();
-    const closeHeld = await readFill(close);
-    await page.mouse.move(0, 0);
-    await page.mouse.up();
-    await page.keyboard.press("Escape");
-    await page.getByRole("dialog", { name: "Recent automatic resumes" }).waitFor({ state: "detached" });
-    const keys = page.getByRole("button", { name: "Keyboard shortcuts" });
-    await keys.hover();
-    const keysHovered = await readFill(keys);
-    await page.mouse.down();
-    const keysHeld = await readFill(keys);
-    await page.mouse.move(0, 0);
-    await page.mouse.up();
-    await page.close();
-
-    assert.deepEqual({ closeHovered, closeHeld, keysHovered, keysHeld }, {
-      closeHovered: { fill: tokens.sunken, glyph: tokens.ink },
-      closeHeld: { fill: tokens.sunken, glyph: tokens.ink },
-      keysHovered: { fill: tint, glyph: tokens.ink },
-      keysHeld: { fill: tintFill, glyph: tokens.ink },
     });
   });
 
@@ -1492,7 +1740,7 @@ describe("queue page on the mockup fixtures", () => {
   test("the Orders send label stays inside its row and leaves the box 220 beside it or the whole row under it, a 100-character name cut with the whole label in the title, from 1440 to 1920", async () => {
     const ticks = [
       { names: [EDGE_LONG_SESSION_NAME], label: `Send to ${EDGE_LONG_SESSION_NAME}`, isCut: true },
-      { names: ["harbor", "portfolio"], label: "Send to 2 sessions · resumes 1 ended", isCut: false },
+      { names: ["harbor", "pebble"], label: "Send to 2 sessions · resumes 1 ended", isCut: false },
     ];
     const rows = [];
     for (const width of [1440, 1568, 1605, 1645, 1728, 1920]) {
@@ -1531,9 +1779,9 @@ describe("queue page on the mockup fixtures", () => {
 
   // a commit button never ends in a broken word nor in blank: the resume tail stays whole where the button's room (the row less
   // the 220 box beside it, the whole row under it) holds it beside the head and the name at its 3ch floor, and a dropped tail
-  // leaves no width behind → the button ends where its shown label ends. portfolio is the edge fixture's ended session
+  // leaves no width behind → the button ends where its shown label ends. pebble is the edge fixture's ended session
   test("the Orders send button holds the label it shows: the resume tail whole where the button's room holds it beside the name at its floor, else dropped with no blank left, and the head whole, from 1440 to 1920", async () => {
-    const ticks = [["portfolio"], ["harbor", "portfolio"]];
+    const ticks = [["pebble"], ["harbor", "pebble"]];
     const rows = [];
     for (const width of [1440, 1568, 1605, 1645, 1690, 1728, 1920]) {
       for (const names of ticks) {
@@ -1881,7 +2129,7 @@ describe("queue page on the mockup fixtures", () => {
       }));
       await page.locator(".queue-sheet .card-foot", { hasText: "Answer R1 ·" }).waitFor();
       const answered = await getSheet();
-      await page.keyboard.press("j");
+      await page.locator(".queue-sheet-head").getByRole("button", { name: "Next item" }).click();
       await page.locator(".queue-sheet .card-foot", { hasText: "Read ·" }).waitFor();
       const read = { ...(await getSheet()), hash: await page.evaluate(() => location.hash) };
       await page.close();
@@ -2706,21 +2954,25 @@ describe("queue page on the mockup fixtures", () => {
     });
 
     // spec §4.2 → Column rule, §14.3: one 44 line — number 40 · name 104 · title · tag 80 · fact 64 · age 32 · chevron 16, 8 between them and 12 on
-    // either side of the title; a band draws the tag and the fact column only while one of its rows fills it, then on every row, an empty
-    // cell keeping its width; a column a band leaves out gives the title its width (tag 88, fact 72); a list under 584 (1280) draws no
+    // either side of the title; a band draws the tag and the fact column only while one of its rows fills it: the fact cell then on every row, an
+    // empty one keeping its width, the tag cell on a tagged row alone, an untagged row's title running over that column (its 80 and the 8 before it);
+    // a column a band leaves out gives the title its width (tag 88, fact 72); a list under 584 (1280) draws no
     // chevron, and with names shown and the tag drawn leaves the fact column out → a drawn title holds 160 from 1440 and 154 at 1280.
     // The edge fixture's 100-character session is one recipient of a seven-session order → the name fixture sends one open item from it;
     // the Done bands (spec §4.6), relays on their way (spec §9.9) and Done and refused relays beside decisions and reports (layout §6 → Shared x) follow the same rule
-    test("with nothing ticked every list row, open, done, a relay on its way, a Done relay or a refused one, is one 44 line on its band's columns at 1280, 1440 and 1568: the number first, tag and fact drawn only in a band whose rows fill them, each drawn column at one x in every band, the title taking a left-out column's width, at least 160 of it from 1440 and 154 at 1280 where no chevron is drawn, a 100-character name cut inside its 104", async () => {
-      // each cell's x from the row's start and its width; a cell the band does not draw → `-`
-      const getLayout = (width: number, cols: string) => {
+    test("with nothing ticked every list row, open, done, a relay on its way, a Done relay or a refused one, is one 44 line on its band's columns at 1280, 1440 and 1568: the number first, tag and fact drawn only in a band whose rows fill them, each drawn column at one x in every band, the title taking a left-out column's width and an untagged row's title its band's tag column, at least 160 of it from 1440 and 154 at 1280 where no chevron is drawn, a 100-character name cut inside its 104", async () => {
+      // each cell's x from the row's start and its width; a cell the band or the row does not draw → `-`; a row with no tag in a band that
+      // draws the tag column → no tag cell, its title 88 wider, every later cell on the band's x
+      const getLayout = (width: number, cols: string, isTagged = true) => {
         const isTagShown = cols.split(" ").includes("tag");
         const isFactShown = cols.split(" ").includes("fact") && !(isTagShown && width < 584);
         const trailing = [isTagShown ? 80 : 0, isFactShown ? 64 : 0, 32, width < 584 ? 0 : 16];
         const drawn = trailing.filter((cell) => cell > 0);
         const title = width - 32 - 40 - 8 - 104 - drawn.reduce((sum, one) => sum + one) - 8 * (1 + drawn.length) - 8;
+        const span = isTagShown && !isTagged ? 80 + 8 : 0;
+        if (span > 0) trailing[0] = 0;
         let x = 16;
-        return [[40, 8], [104, 12], [title, 12], ...trailing.map((cell) => [cell, cell === 0 ? 0 : 8])].map(([cell, after]) => {
+        return [[40, 8], [104, 12], [title + span, 12], ...trailing.map((cell) => [cell, cell === 0 ? 0 : 8])].map(([cell, after]) => {
           const at = cell === 0 ? "-" : `${x}+${cell}`;
           x += cell! + after!;
           return at;
@@ -2741,12 +2993,18 @@ describe("queue page on the mockup fixtures", () => {
             }).join(" ");
             const long = [...document.querySelectorAll<HTMLElement>(".queue-row-name")].find((name) => name.title === longName);
             const longBox = long?.closest(".queue-row-who")?.getBoundingClientRect();
+            const isTagged = (row: Element) => row.querySelector(":scope > .queue-row-tag") !== null;
             return {
               rowWidths: [...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().width)))],
-              bands: [...document.querySelectorAll<HTMLElement>(".queue-listbox [role='group']")]
-                .map((band) => ({ cols: band.dataset.cols ?? "unset", layouts: [...new Set([...band.querySelectorAll(".queue-row")].map(getCells))] })),
+              bands: [...document.querySelectorAll<HTMLElement>(".queue-listbox [role='group']")].map((band) => {
+                const bandRows = [...band.querySelectorAll(".queue-row")];
+                return {
+                  cols: band.dataset.cols ?? "unset",
+                  tagged: [...new Set(bandRows.filter(isTagged).map(getCells))],
+                  untagged: [...new Set(bandRows.filter((row) => !isTagged(row)).map(getCells))],
+                };
+              }),
               heights: [...new Set(rows.map((row) => Math.round(row.getBoundingClientRect().height)))],
-              emptyTags: rows.filter((row) => row.querySelector(".queue-row-tag")?.childElementCount === 0).length,
               isLongCut: long === undefined || (longBox !== undefined && getComputedStyle(long).textOverflow === "ellipsis" && long.scrollWidth > long.clientWidth && long.getBoundingClientRect().right <= longBox.right + 0.5),
             };
           }, EDGE_LONG_SESSION_NAME);
@@ -2756,14 +3014,20 @@ describe("queue page on the mockup fixtures", () => {
       }
 
       assert.ok(shown.every((one) => one.rowWidths.length === 1), "rows of one width");
-      assert.ok(shown.some((one) => one.emptyTags > 0), "a drawn tag column keeps an empty cell's width");
+      const allBands = shown.flatMap((one) => one.bands);
+      assert.ok(allBands.some((band) => band.cols.split(" ").includes("tag") && band.untagged.length > 0), "a band that draws the tag column holds a row with no tag");
+      assert.ok(allBands.every((band) => (band.tagged.length > 0) === band.cols.split(" ").includes("tag")), "a tag cell is drawn only in a band that draws the tag column, on at least one of its rows");
       assert.deepEqual([...new Set(shown.flatMap((one) => one.bands.map((band) => band.cols)))].sort(), ["", "fact", "tag fact"], "bands that draw neither, the fact alone, and both");
       assert.deepEqual(
         shown.map(({ width, rowWidths, bands, heights, isLongCut }) => ({ width, bands, heights, isLongCut, pane: rowWidths[0] })),
-        shown.map(({ width, rowWidths, bands }) => ({ width, bands: bands.map(({ cols }) => ({ cols, layouts: [getLayout(rowWidths[0]!, cols)] })), heights: [44], isLongCut: true, pane: rowWidths[0] })),
+        shown.map(({ width, rowWidths, bands }) => ({
+          width,
+          bands: bands.map(({ cols, tagged, untagged }) => ({ cols, tagged: tagged.map(() => getLayout(rowWidths[0]!, cols)), untagged: untagged.map(() => getLayout(rowWidths[0]!, cols, false)) })),
+          heights: [44], isLongCut: true, pane: rowWidths[0],
+        })),
       );
       assert.deepEqual(shown.filter((one) => one.width < 1568).map((one) => one.rowWidths[0]), [482, 482, 482, 482, 586, 586, 586, 586], "the panes of DESK_WIDTHS, less the card's two 1 px borders");
-      const titlesByWidth = shown.map((one) => ({ width: one.width, titles: one.bands.map((band) => Number(band.layouts[0]?.split(" ")[2]?.split("+")[1])) }));
+      const titlesByWidth = shown.map((one) => ({ width: one.width, titles: one.bands.map((band) => Number((band.tagged[0] ?? band.untagged[0])?.split(" ")[2]?.split("+")[1])) }));
       const [titles, titles1280] = [titlesByWidth.filter((one) => one.width >= 1440), titlesByWidth.filter((one) => one.width === 1280)].map((set) => set.flatMap((one) => one.titles));
       assert.ok(titles.every((title) => title >= 160), `the title from 1440 holds 160: ${titles}`);
       assert.ok(titles1280.length > 0 && titles1280.every((title) => title >= 154), `the 1280 title holds 154: ${titles1280}`);

@@ -22,6 +22,10 @@ IFS=$'\n\t'
 # Diagnostic ERR trap — stderr only, fail-open so an internal error never breaks session-end.
 trap 'printf "[preedit-facts-advisory] internal error at line %d: %s\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
   # shellcheck source=lib/pipe-drain.sh
   source "${BASH_SOURCE%/*}/lib/pipe-drain.sh"
@@ -223,7 +227,7 @@ PY
 )
 
 PIPELINE_OUT=""
-PIPELINE_OUT="$(printf '%s' "${INPUT}" | python3 -c "${PIPELINE_PY}" 2>/dev/null)" || PIPELINE_OUT=""
+PIPELINE_OUT="$(printf '%s' "${INPUT}" | python3 -I -S -c "${PIPELINE_PY}" 2>/dev/null)" || PIPELINE_OUT=""
 
 extract_field() {
   printf '%s\n' "${PIPELINE_OUT}" | sed -n "s/^@@${1}@@//p" | drain_after head -1

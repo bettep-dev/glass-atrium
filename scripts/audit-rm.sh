@@ -47,10 +47,10 @@ readonly SCOPE_FILES
 readonly OPTIONAL_SCOPE_FILE='install.sh'
 # Tracked shell files no scope entry reaches — the scope itself is the owner's decision:
 #   - monitor/scripts/*: the monitor session's area;
-#   - build-glass-atrium.sh and the two skills scripts: widening the scope to them is the owner's call.
+#   - the two skills scripts: widening the scope to them is the owner's call.
 # scripts/test/audit-rm.bats fails when a tracked shell file sits outside scope without an entry here.
 UNREAD_FILES=(
-  build-glass-atrium.sh
+  monitor/scripts/create-label-absent-db.sh
   monitor/scripts/oss-db-setup.sh
   monitor/scripts/prune-dist.sh
   skills/glass-atrium-design-md-lint/lint.sh

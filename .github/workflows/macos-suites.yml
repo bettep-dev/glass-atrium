@@ -1,0 +1,154 @@
+# Shell and hook suites on macOS: every bats root of ci.yml's test-bash plus the daemon signing
+# suite, under the system bash 3.2 and the BSD tools an install runs on.
+#
+# A failing suite turns this run red. The check is not required by branch protection and is no
+# part of ci-pass, so it blocks no merge. rerun-unassigned-jobs.yml listens to ci alone → a run
+# here that no runner took is re-run by hand.
+# Its cost: it waits for none of ci.yml's fast gates → it takes a macOS runner even when lint fails.
+#
+# One runner for all roots, not a matrix: macOS runners have a low concurrency limit, and
+# ci.yml's required macOS leg (test-install) waits in the same queue.
+# Postgres and psycopg are not installed, as on test-bash → the suites that start their own
+# cluster skip, and the summary counts them.
+# scripts/test/ci-macos-suites.bats holds the triggers, the paths, SUITE_ROOTS and the bats
+# install to ci.yml's.
+
+name: macos-suites
+
+# SECURITY (audited-safe): `pull_request`, not `pull_request_target` → a fork's code runs with a
+# read-only token and no secret.
+"on":
+  push:
+    branches: [main, develop]
+    # Every path but those that only ci.yml's `monitor` filter claims: a monitor-only change
+    # starts no run. The last pattern a path matches decides.
+    paths: &suite-paths
+      - '**'
+      - '!monitor/**'
+      # monitor/ files the `bash` or `python` filter claims
+      - 'monitor/**/*.sh'
+      - 'monitor/**/*.bats'
+      - 'monitor/**/*.md'
+      - 'monitor/**/*.py'
+      - 'monitor/prisma/migrations/**'
+      - 'monitor/prisma/schema.prisma'
+      - 'monitor/public/src/screens/model-config.jsx'
+      - 'monitor/src/server/improvement/reject-buckets.ts'
+      - 'monitor/src/server/improvement/reject.ts'
+      - 'monitor/src/server/improvement/suppression-causes.ts'
+      - 'monitor/src/server/middleware/audit-log.ts'
+      - 'monitor/src/server/model-config-consts.ts'
+      - 'monitor/src/server/outcomes/close.ts'
+  pull_request:
+    branches: [main, develop, feature/pa-epic]
+    paths: *suite-paths
+
+# Cancel superseded runs on the same ref; the group is this workflow's own, so it never cancels
+# a ci run and no ci run cancels it.
+concurrency:
+  group: macos-suites-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos:
+    name: "test: shell and hook suites (macOS)"
+    runs-on: macos-latest
+    # TODO(bettep-dev/#625): no macOS run has been measured yet; cut this to just above the
+    # duration of the first complete one.
+    timeout-minutes: 90
+    env:
+      SUITE_ROOTS: test hooks/test scripts/test autoagent/test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Same reason as ci.yml's test-bash: a shallow checkout makes agent-frontmatter-identity.bats skip.
+          fetch-depth: 0
+
+      - name: Install bats
+        uses: bats-core/bats-action@3566550e0f594451ac0f58fcbfdeca93aa29a45e # 4.1.0
+        with:
+          bats-version: 1.14.0
+          github-token: ${{ github.token }}
+          support-install: false
+          assert-install: false
+          detik-install: false
+          file-install: false
+
+      # The image carries jq, python3 and git; it has no GNU parallel.
+      - name: Install GNU parallel
+        timeout-minutes: 10
+        run: brew install parallel shellcheck
+
+      # bats and the suites start `bash` from PATH. A newer one there would hide every 3.2
+      # failure, so it fails the job. After the installs → a bash that brew pulls in is seen.
+      - name: Require the system bash 3.2 on PATH
+        id: macos-bash
+        run: |
+          version="$(bash -c 'echo "${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"')"
+          echo "bash on PATH: $(command -v bash) (${version})"
+          if [[ "${version}" != 3.2 ]]; then
+            echo "::error title=macOS suites need bash 3.2::bash on PATH is ${version}; the suites would not test the system bash"
+            exit 1
+          fi
+
+      # ci.yml's test-bash run step for all roots at once: one parallel job per *.bats file, each from
+      # an empty scratch cwd, its path tagged on every line (the reasons are stated there).
+      # --timeout 600, not 240: processes start slower on macOS, and a slow file must not read as a hang.
+      # --jobs 100% → one job per core; macOS has no nproc.
+      # PARALLEL_SHELL → run_one_file is an exported bash function, which only a bash job can call.
+      - name: Run every bats root
+        id: macos-bats
+        env:
+          PARALLEL_SHELL: /bin/bash
+        run: |
+          set -Eeuo pipefail
+          REPO_DIR="${PWD}"
+          REPORTS_DIR="${REPO_DIR}/reports/bats"
+          export REPO_DIR REPORTS_DIR
+          scratch_cwd="$(mktemp -d)"
+          run_one_file() {
+            local report_dir="${REPORTS_DIR}/${1%.bats}"
+            mkdir -p "${report_dir}" \
+              && bats --report-formatter junit --output "${report_dir}" "${REPO_DIR}/${1}"
+          }
+          export -f run_one_file
+          IFS=' ' read -r -a suite_roots <<<"${SUITE_ROOTS}"
+          find "${suite_roots[@]}" -name '*.bats' -print0 | sort -z \
+            | (cd -- "${scratch_cwd}" \
+              && parallel -0 --timeout 600 --jobs 100% --tagstring '{}' run_one_file {})
+
+      # always(): a red bats step must not hide this suite's own result.
+      - name: Run the daemon signing suite
+        if: always()
+        run: python3 -m unittest discover -s autoagent/test -p 'test_daemon_signing.py' -v
+
+      # A file with no report was killed at the time limit or never started.
+      - name: Summarize macOS bats results
+        if: always()
+        run: |
+          mkdir -p reports/bats
+          IFS=' ' read -r -a suite_roots <<<"${SUITE_ROOTS}"
+          sum() {
+            find reports/bats -name report.xml -exec grep -ohE "$1=\"[0-9]+\"" {} + \
+              | grep -oE '[0-9]+' | awk '{ s += $1 } END { print s + 0 }'
+          }
+          {
+            echo "## macOS shell and hook suites"
+            echo ""
+            echo "- tests: $(sum tests) · failed: $(sum failures) · errors: $(sum errors) · skipped: $(sum skipped)"
+            echo ""
+            echo "| file | result |"
+            echo "|------|--------|"
+            find "${suite_roots[@]}" -name '*.bats' | sort | while IFS= read -r file; do
+              report="reports/bats/${file%.bats}/report.xml"
+              if [[ ! -f "${report}" ]]; then
+                echo "| ${file} | no report |"
+              elif grep -q '<failure' "${report}"; then
+                echo "| ${file} | failed |"
+              fi
+            done
+          } >>"${GITHUB_STEP_SUMMARY}"

@@ -1,9 +1,7 @@
 #!/usr/bin/env bats
-# Cycle-boundary manifest gate — `generate-manifest.sh --check` must exit 0 on this
-# repo (AC-17): the tracked manifest and the git-tracked file set agree in both
-# directions (ORPHAN · MISSING · HASH · MODES). A hermetic negative control proves the
-# assertion is not vacuous: a deliberately stale manifest copy in a sandbox repo must
-# exit 1.
+# Repo manifest gate: the committed manifest.json passes `generate-manifest.sh --validate`,
+# and hermetic negative controls prove --check reports a stale copy (exit 1) — the
+# gate-doctor CI job, the release job and doctor rely on that verdict.
 
 bats_require_minimum_version 1.5.0
 
@@ -13,8 +11,8 @@ REAL_SPINE="${GA}/scripts/lib/apply-spine.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
 
-# 전제 미충족을 skip 으로 흡수하지 않고 붉게 실패시킴 — 두 파일 모두 manifest 추적
-# 대상이므로 부재는 깨진 트리이며, skip 은 AC-17 단언을 조용히 무력화함.
+# A missing precondition fails red instead of being absorbed as a skip — both files are tracked by
+# the manifest, so their absence is a broken tree, and a skip would quietly disable this suite's assertions.
 setup() {
   if [[ ! -f "${REAL_SCRIPT}" ]]; then
     echo "broken tree: generate-manifest.sh missing at ${REAL_SCRIPT}" >&2
@@ -33,7 +31,7 @@ teardown() {
 # Sandbox repo with a COPY of the generator, so its BASH_SOURCE-derived GA_ROOT
 # resolves inside the sandbox and never touches the live tree.
 make_sandbox() {
-  WORK="$(cd -- "$(mktemp -d -t manifest-check-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t manifest-check-bats.XXXXXX)"
   mkdir -p "${WORK}/scripts/lib" "${WORK}/agents"
   cp "${REAL_SCRIPT}" "${WORK}/scripts/generate-manifest.sh"
   cp "${REAL_SPINE}" "${WORK}/scripts/lib/apply-spine.sh"
@@ -65,9 +63,6 @@ make_sandbox() {
   [[ "${output}" == *MISSING* ]] || [[ "${output}" == *agents/beta.md* ]]
 }
 
-@test "AC-17: generate-manifest.sh --check exits 0 on this repo" {
-  # 소비자 설치본에는 .git 이 없어 generate-manifest.sh 가 exit 3 으로 끝남 — repo 전용 검사임.
-  git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 ||
-    skip "not a git work tree (consumer install — repo-only check)"
-  run -0 "${REAL_SCRIPT}" --check
+@test "the committed manifest.json passes structural validation" {
+  run -0 "${REAL_SCRIPT}" --validate "${GA}/manifest.json"
 }

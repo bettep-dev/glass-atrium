@@ -3,6 +3,14 @@
 // DB (saved target) = UI SoT · actual = measured at the consumption point — a gap shows as a drift warning glyph + word.
 // Budget = per-call HARD CAP (claude -p --max-budget-usd), not a monthly billing cap under the OAuth subscription → stops a single runaway call.
 // Hooks MC-suffix aliased → no window-scope collision.
+import {
+  AgentName, AlarmRow, AlertCard, Badge, Card, Checkbox, DetailSurface, EMPTY_VALUE_TEXT, EmptyState, FreshnessStamp,
+  INITIAL_REGION_STATE, Icon, Link, MachineString, NOT_LOADED_TEXT, PageHeader, RefreshButton, RegionUnavailable,
+  SectionLabel, Select, SkeletonRows, SplitColumn, SplitRow, Stack, TONE_GLYPH, Table, TableCell, TableRow,
+  TypeScaleStyle, formatKstTime, getAgentDisplayName, getDisplayName, getErrorCopy, getFetchError, getFreshnessVerdict,
+  getRowFocusProps, putRegionData, putRegionFailure, putRegionRequest,
+} from "../ui.js";
+
 const {
 	useState: useStateMC,
 	useEffect: useEffectMC,
@@ -11,26 +19,38 @@ const {
 	useCallback: useCallbackMC,
 } = React;
 
-// 성공 토스트 표시 시간 — S9 계약(2s top-right). clauded-docs TOAST_DURATION 와 동일 의도.
+// Success toast duration — 2s, top-right. Same intent as clauded-docs TOAST_DURATION.
 const TOAST_DURATION_MS_MC = 2000;
 
-// 검증 상수 — 서버 SoT(routes/model-config.ts consts 모듈) 의 클라이언트 미러. 변경 시 동기화 필수.
-// known-model 목록은 상수 미러가 아니라 GET known_models(서버가 pricing.json SoT 에서 파생)를
-// 그대로 소비 — 하드코딩 미러 + bare alias(opus/sonnet/haiku) 옵션 제거 (P7).
-// free-text escape hatch — 소문자 alnum 선두 + alnum/dot/hyphen/bracket ≤128 (PUT 검증 계약).
+// Validation constants — client mirror of the server SoT (routes/model-config.ts consts module). Must be kept in sync on change.
+// The known-model list is not a constant mirror; it consumes GET known_models (derived by the server from the pricing.json SoT)
+// as-is, and offers no bare alias (opus/sonnet/haiku).
+// free-text escape hatch — lowercase alnum first + alnum/dot/hyphen/bracket ≤128 (PUT validation contract).
 const FREE_TEXT_MODEL_RE_MC = /^[a-z0-9][a-z0-9.\-[\]]{0,127}$/;
-// per-call 예산 = 정확히 2-decimal 문자열 — daemon_config.py 가 --max-budget-usd 로 verbatim 전달,
-// JSON number 0.5 는 trailing-zero 가 사라져 CLI 캡을 깨뜨림 (서버 BUDGET_VALUE_PATTERN 미러).
+// Every USD knob (per-call caps, per-cycle ceiling) = exactly a 2-decimal string (mirrors the server BUDGET_VALUE_PATTERN).
+// Per-call cap passed verbatim as --max-budget-usd (daemon_config.py) → the JSON number 0.5 would lose its trailing zero and break the CLI cap.
 const BUDGET_RE_MC = /^\d+\.\d{2}$/;
 const BUDGET_MIN_USD_MC = 0.05;
 const BUDGET_MAX_USD_MC = 50.0;
-// 배포 기본 per-call 상한 미러 — 서버 BUDGET_SEED_DEFAULT_USD (DB seed 행 + daemon_config.py
-// _FALLBACK 과 동일 값). 필드를 한 번도 건드리지 않은 운영자가 실제로 돌리고 있는 값이라
-// 빈 입력의 placeholder 는 이 값을 광고해야 한다.
+// Mirror of the shipped default per-call cap — server BUDGET_SEED_DEFAULT_USD (same value as the DB seed row + daemon_config.py
+// _FALLBACK). It is the value an operator who never touched the field is actually running, so
+// the placeholder of an empty input must advertise it.
 const BUDGET_SEED_DEFAULT_MC = "10.00";
 // Tier-knob mirrors of the server SoT (model-config-consts EFFORT_LEVELS / OUTPUT_CAP_PATTERN) — keep in sync.
 const EFFORT_LEVELS_MC = ["low", "medium", "high", "xhigh", "max"];
 const OUTPUT_CAP_RE_MC = /^[1-9][0-9]{0,5}$/;
+// Per-cycle ceiling — the client's copy of the server rule (model-config-consts → validateCycleBudgetValue): the BUDGET_RE_MC shape,
+// at most 4 integer digits once leading zeros are dropped, at least the minimum. The server is the authority;
+// test/model-config.client.unit.test.ts holds the two to the same verdict.
+const CYCLE_BUDGET_MAX_INTEGER_DIGITS_MC = 4;
+const CYCLE_BUDGET_MIN_USD_MC = 0.05;
+
+function isCycleBudgetValueMC(value) {
+	if (!BUDGET_RE_MC.test(value)) return false;
+	const integerDigits = value.split(".", 1)[0].replace(/^0+(?=\d)/, "");
+	return integerDigits.length <= CYCLE_BUDGET_MAX_INTEGER_DIGITS_MC && Number.parseFloat(value) >= CYCLE_BUDGET_MIN_USD_MC;
+}
+const NO_CEILING_LABEL_MC = "No ceiling";
 // What an unset knob ('inherit' → key removed) runs at: no --effort flag / no output-cap env.
 const CLI_DEFAULT_LABEL_MC = "CLI default";
 const EFFORT_FLAG_MC = "--effort";
@@ -38,7 +58,7 @@ const OUTPUT_CAP_ENV_MC = "CLAUDE_CODE_MAX_OUTPUT_TOKENS";
 
 const CUSTOM_OPTION_MC = "__custom__";
 
-// 모델별 1줄 역량 설명 — radio-card 옵션 보조 라벨 (T-MDL-3). GET 응답에 없는 표시 파생값이라 UI 상수.
+// One-line capability description per model — secondary label of the radio-card option. A derived display value absent from the GET response, so a UI constant.
 const MODEL_CAP_MC = {
 	"claude-opus-5-6": "Latest Opus — agentic coding, long-horizon work",
 	"claude-opus-5-5": "Prior Opus — agentic coding, superseded by 5.6",
@@ -53,8 +73,8 @@ const MODEL_CAP_MC = {
 	"claude-sonnet-4-6": "Balanced — fast turnaround on mid-complexity work",
 	"claude-haiku-4-5": "Fastest / cheapest — simple, repetitive file ops",
 };
-// 도메인 표시 메타 — 라벨/전문 설명
-// (GET 응답에 없는 파생 표시값이라 UI 상수로 유지).
+// Domain display meta — label/full description
+// (a derived display value absent from the GET response, so kept as a UI constant).
 const DOMAIN_META_MC = {
 	"model.daemon_cycle_worker": {
 		label: "Self-improve and wiki compile",
@@ -64,7 +84,7 @@ const DOMAIN_META_MC = {
 	},
 };
 
-// 테이블 행 순서 — 미지의 도메인(서버가 먼저 확장된 경우)은 뒤에 그대로 덧붙임 (silent drop 금지).
+// Table row order — unknown domains (when the server was extended first) are appended as-is (no silent drop).
 const DOMAIN_ORDER_MC = ["model.daemon_cycle_worker"];
 
 // Take-effect timing — GET apply_mode → "Applies <when>" header meta; desc = the caveat the drawer carries.
@@ -100,8 +120,8 @@ const SYNC_META_MC = {
 		tone: "warn",
 		desc: "daemon-config.json was not found — press Save to recreate it",
 	},
-	// 마이그레이션 미적용 DB — 이름이 바뀐 도메인의 값을 구 키 행에서 읽어온 상태.
-	// 파일과 값이 우연히 맞아도 in sync 로 표시하지 않는다 (없는 행 위의 공허한 green 금지).
+	// DB without the migration applied — the renamed domain's value was read from the old-key row.
+	// Even if the file and the value happen to match, do not show in sync (no hollow green over a missing row).
 	"pending-migration": {
 		label: "Pending migration",
 		tone: "warn",
@@ -114,8 +134,8 @@ const SYNC_META_MC = {
 	},
 };
 
-// 예산 도메인 표시 메타 — 라벨/전문 설명. key = GET budgets[].domain (BudgetDomainKey).
-// 미지의 key(서버 먼저 확장)는 fallback 메타로 그대로 렌더 (silent drop 금지).
+// Budget domain display meta — label/full description. key = GET budgets[].domain (BudgetDomainKey).
+// Unknown keys (server extended first) render as-is with fallback meta (no silent drop).
 const BUDGET_META_MC = {
 	"budget.worker_max_usd": {
 		label: "Generation and wiki compile",
@@ -164,6 +184,15 @@ const TIER_META_MC = {
 		kind: "output-cap",
 		source: "daemon-config.json",
 	},
+	"tier.cycle_max_budget_usd": {
+		label: "Self-improve budget per cycle",
+		desc: "Counts each call at its per-call cap; agents past the ceiling wait for the next cycle",
+		machine: "cycle_max_budget_usd",
+		note: `Blank = ${NO_CEILING_LABEL_MC}`,
+		kind: "cycle-budget",
+		unsetLabel: NO_CEILING_LABEL_MC,
+		source: "daemon-config.json",
+	},
 };
 
 // One daemon row: control cell 3.5 + 32 control + 4 + the 24 line slot + 3.5, plus the 1 rule → skeleton rows hold it until the read lands.
@@ -171,7 +200,7 @@ const LEDGER_ROW_HEIGHT_MC = 68;
 // PUT validation answers name the rejected field — kept longer than a GET error body for Details.
 const SAVE_ERROR_BODY_MAX_MC = 300;
 
-// 테이블 행 순서 — 미지의 도메인은 뒤에 그대로 덧붙임.
+// Table row order — unknown domains are appended as-is.
 const BUDGET_ORDER_MC = ["budget.worker_max_usd", "budget.pre_verify_max_usd"];
 
 // Ledger anchors — a failed read's Retry hands focus to the model ledger.
@@ -182,21 +211,6 @@ const FORM_GROUP_ROWS_MC = { models: "domains", budgets: "budgets", tiers: "tier
 const FORM_GROUPS_MC = Object.keys(FORM_GROUP_ROWS_MC);
 
 function ScreenModelConfig() {
-	const {
-		PageHeader,
-		TypeScaleStyle,
-		FreshnessStamp,
-		RefreshButton,
-		RegionUnavailable,
-		INITIAL_REGION_STATE,
-		putRegionRequest,
-		putRegionData,
-		putRegionFailure,
-		SplitRow,
-		SplitColumn,
-		formatKstTime,
-		TONE_GLYPH,
-	} = window.UI;
 
 	const [configState, setConfigState] = useStateMC(INITIAL_REGION_STATE);
 	// form = edit buffer { models, budgets, tiers }, each keyed by GET domain → mirrors GET desired.
@@ -207,7 +221,7 @@ function ScreenModelConfig() {
 	const [refreshTick, setRefreshTick] = useStateMC(0);
 	const [asOfAt, setAsOfAt] = useStateMC(null);
 	const [toast, setToast] = useStateMC(null); // { tone, message }
-	// discardConfirm = Discard 확인 다이얼로그 게이트 (T-MDL-5, destructive=편집분 소실).
+	// discardConfirm = Discard confirmation dialog gate (destructive = edits lost).
 	const [discardConfirm, setDiscardConfirm] = useStateMC(false);
 
 	const abortRef = useRefMC(null);
@@ -256,8 +270,8 @@ function ScreenModelConfig() {
 		[configState],
 	);
 
-	// GET known_models = 드롭다운/검증 옵션 SoT — 서버가 pricing.json 에서 파생 (P7).
-	// SoT unreadable fail-open 시 [] (D3) — 옵션은 custom 만 남고 free-text 로 입력 가능.
+	// GET known_models = dropdown/validation option SoT — derived by the server from pricing.json.
+	// [] when the SoT is unreadable and fails open — only custom remains and free-text input is possible.
 	const knownModels = useMemoMC(
 		() => configState.data?.known_models ?? [],
 		[configState],
@@ -270,10 +284,10 @@ function ScreenModelConfig() {
 	const payload = baseline && form ? diffFormMC(baseline, form) : null;
 	const hasErrors = Object.keys(errors).length > 0;
 	const changeCount = countChangesMC(payload);
-	// dirty = 저장할 변경분 존재 — save-banner 노출 + beforeunload 경고 게이트.
+	// dirty = there are changes to save — gates the save-banner and the beforeunload warning.
 	const isDirty = payload !== null;
 
-	// 미저장 변경 보호 — dirty 상태에서 탭/창 이탈 시 브라우저 기본 확인 다이얼로그.
+	// Unsaved-change protection — browser default confirm dialog when leaving the tab/window while dirty.
 	useEffectMC(() => {
 		if (!isDirty) return undefined;
 		const warn = (e) => {
@@ -284,7 +298,7 @@ function ScreenModelConfig() {
 		return () => window.removeEventListener("beforeunload", warn);
 	}, [isDirty]);
 
-	// 언마운트 시 토스트 타이머 해제 — leaked timer 방지.
+	// Clear the toast timer on unmount — prevents a leaked timer.
 	useEffectMC(
 		() => () => {
 			if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -313,7 +327,7 @@ function ScreenModelConfig() {
 		// the PUT answer supersedes an in-flight read → that read must not land over it
 		abortRef.current?.abort();
 		try {
-			// PUT 응답 = GET shape + per-surface 결과 → 응답으로 화면/버퍼 재초기화 (재fetch 불요).
+			// PUT response = GET shape + per-surface results → reinitialise screen/buffer from the response (no refetch needed).
 			const data = await putJsonMC("/api/model-config", body);
 			setConfigState((s) => putRegionData(putRegionRequest(s, "save", body), body, data));
 			setForm(buildFormMC(data));
@@ -330,7 +344,7 @@ function ScreenModelConfig() {
 	};
 	const save = () => submit(payload);
 
-	// Discard — 편집 버퍼를 저장된 baseline 로 되돌림 (네트워크 호출 없음). confirm 게이트 통과 후 실행.
+	// Discard — reverts the edit buffer to the saved baseline (no network call). Runs after passing the confirm gate.
 	const discard = () => {
 		if (!isDirty || saving) return;
 		setForm(
@@ -360,8 +374,7 @@ function ScreenModelConfig() {
 	const hasAlarm = Boolean(
 		configState.error || saveError || showDrift || surfaceProblem,
 	);
-	// state prop per section rather than a lifted header — both keep the headers in every state
-	// → the smaller diff wins (plan Open Question: implementer's call).
+	// state prop per section → each section keeps its header in every state
 	const sectionState = ready
 		? "ready"
 		: configState.status === "loading"
@@ -529,8 +542,8 @@ function ScreenModelConfig() {
 				</div>
 			)}
 
-			{/* Discard 확인 다이얼로그 (T-MDL-5) — destructive(편집분 소실)라 confirm variant +
-          consequence text + red-OUTLINE 확인 버튼(.btn.danger 채움 아님) + secondary 취소. */}
+			{/* Discard confirmation dialog — destructive (edits lost), so the confirm variant +
+          consequence text + red-OUTLINE confirm button (not a filled .btn.danger) + secondary cancel. */}
 			{discardConfirm && (
 				<DiscardConfirmMC
 					onConfirm={discard}
@@ -538,8 +551,8 @@ function ScreenModelConfig() {
 				/>
 			)}
 
-			{/* 성공 토스트 — S9 계약: 2s top-right. shared .doc-toast 는 bottom-right 기본이라
-          transient 오버레이 위치만 inline 으로 top-right override (shared CSS 미수정). */}
+			{/* Success toast — 2s, top-right. The shared .doc-toast defaults to bottom-right, so
+          only the transient overlay position is overridden inline to top-right (shared CSS untouched). */}
 			{toast && (
 				<div
 					className={`doc-toast ${toast.tone}`}
@@ -560,9 +573,8 @@ function ScreenModelConfig() {
 // Header sync token — answers "is what I saved what runs?" once per screen, never per row.
 // Tone rides the glyph, text stays plain.
 function SyncTokenMC({ state, sync, freshness }) {
-	const { Icon, getFreshnessVerdict } = window.UI;
 
-	// the Refresh label already reads Loading… · agreement is silence · an empty roster → its cards say so
+	// the Refresh glyph already turns (its tooltip reads Loading…) · agreement is silence · an empty roster → its cards say so
 	if (state === "loading" || sync === "ok" || sync === "empty") return null;
 	if (state !== "ready" || !sync) {
 		return <span className="fs-meta text-faint">Sync state unavailable</span>;
@@ -604,7 +616,7 @@ function getReadAnnouncementMC(state, asOfAt, refreshTick) {
 
 	if (state.error != null) return state.data != null ? "" : "Couldn't read model config.";
 
-	const time = asOfAt !== null ? window.UI.formatKstTime(asOfAt) : null;
+	const time = asOfAt !== null ? formatKstTime(asOfAt) : null;
 	return state.key === "config" && time ? `Model config reloaded — as of ${time}.` : "";
 }
 
@@ -612,7 +624,6 @@ const SETTINGS_INFO_LABEL_MC = "About settings";
 
 // About settings drawer — the card's timing caveat, an optional lead line, then its glossary.
 function SettingsInfoMC({ caveat, lead, title, rows }) {
-	const { Stack } = window.UI;
 	return (
 		<Stack gap="block" className="fs-body">
 			{caveat && <p>{caveat}</p>}
@@ -641,7 +652,10 @@ const AGENT_SPAWN_ORDER_MC = [
 	{ label: "2 · The agent's pin", desc: "The model line of the agent's file" },
 	{ label: "3 · No pin", desc: "The model of the conversation that starts it, unless CLAUDE_CODE_SUBAGENT_MODEL is set" },
 ];
+// the Model column's own definition opens from the card's ⓘ, never a hover-only title on its head (design.md §5.3 · §12.8)
+const AGENT_MODEL_COLUMN_MC = { label: "Model", desc: "Read from each agent file's model line" };
 const AGENT_PIN_HOME_MC = [
+	AGENT_MODEL_COLUMN_MC,
 	{ label: "Model line", desc: "The model line of each file in ~/.glass-atrium/agents. Updates keep it." },
 	{ label: "Not registered", desc: NOT_REGISTERED_TITLE_MC },
 ];
@@ -656,20 +670,18 @@ const TICKED_ROW_STYLE_MC = { background: "rgb(var(--sunken))" };
 const TWIN_CELL_STYLE_MC = { gridArea: "1 / 1" };
 const TWIN_HIDDEN_STYLE_MC = { ...TWIN_CELL_STYLE_MC, visibility: "hidden" };
 const AGENT_DONE_STATUSES_MC = ["applied", "unchanged"];
+// keyed on the refusal code the server sends beside its reason; read_back = the write would change more than the model line, or would not read back as written
 const AGENT_REASON_WORDS_MC = {
-	"File is outside the agents folder": "the file is outside the agents folder",
-	"The file could not be written": "the file could not be written",
+	outside_folder: "the file is outside the agents folder",
+	write_failed: "the file could not be written",
+	read_back: "only the model line may change, and more would have",
 };
-const AGENT_LINE_ONLY_WORDS_MC = "only the model line may change, and more would have";
-// the read-back refusals: the write would change more than the model line, or would not read back as written
-const AGENT_READ_BACK_RE_MC = /^The writ(?:e|ten) /;
 
 /**
  * Agent models card — one model line per agent file, set for every ticked agent at once.
  * Apply is its own immediate PUT, apart from the buffered daemon Save; nothing on it is optimistic.
  */
 function AgentModelsSectionMC({ state, agents, unreadable, knownModels, onAgentsRead, showToast }) {
-	const { Card, Link } = window.UI;
 	const cardRef = useRefMC(null);
 	const apply = useAgentApplyMC({ agents, onAgentsRead, showToast, cardRef });
 	const items = getAgentListMC(agents || [], unreadable || []);
@@ -692,7 +704,6 @@ function AgentModelsSectionMC({ state, agents, unreadable, knownModels, onAgents
 					</Link>
 				}
 				bar={isListed ? <AgentBarMC {...apply.bar} knownModels={knownModels} /> : null}
-				foot={isEmpty ? null : AGENT_FOOT_MC}
 				isFlush={isListed}>
 				<AgentBodyMC state={state} items={items} isEmpty={isEmpty} knownModels={knownModels} apply={apply} />
 			</Card>
@@ -771,7 +782,6 @@ async function putAgentApplyMC({ model, agents, ticked, setIsApplying, setOutcom
 }
 
 function AgentBodyMC({ state, items, isEmpty, knownModels, apply }) {
-	const { AlarmRow, EmptyState, MachineString } = window.UI;
 	if (state === "unavailable") return <SectionUnavailableMC message="Not available — the agent list could not be read." />;
 	if (isEmpty) {
 		return (
@@ -792,7 +802,6 @@ function AgentBodyMC({ state, items, isEmpty, knownModels, apply }) {
 }
 
 function AgentTableMC({ state, items, knownModels, apply }) {
-	const { Checkbox, SkeletonRows, Table, getRowFocusProps } = window.UI;
 	const [activeIndex, setActiveIndex] = useStateMC(0);
 	const names = items.filter((item) => item.agent).map((item) => item.agent.name);
 	const tickedCount = names.filter((name) => apply.ticked.has(name)).length;
@@ -841,7 +850,8 @@ function getAgentColumnsMC(master) {
 		{ key: "tick", label: master },
 		{ key: "agent", label: "Agent" },
 		{ key: "role", label: <span className="agent-head-role">Role</span> },
-		{ key: "model", label: <span title="Read from each agent file's model line">Model</span> },
+		// the span stays → the stacked head ends on its text, over the model cell
+		{ key: "model", label: <span>{AGENT_MODEL_COLUMN_MC.label}</span> },
 	];
 }
 
@@ -850,7 +860,6 @@ function getAgentColumnsMC(master) {
  * A failure reason rides a detail row under it, after the tick and agent columns, on the row's own fill.
  */
 function AgentRowMC({ view, item, isTicked = false, isApplying = false, reason, knownModels, focusProps, onToggle }) {
-	const { TableCell, TableRow } = window.UI;
 	const isPressable = Boolean(item.agent) && !isApplying;
 
 	return (
@@ -889,7 +898,6 @@ function stopRowPressMC(event) {
 }
 
 function AgentCellsMC({ view, agent, isTicked, isApplying, knownModels, onToggle }) {
-	const { AgentName, Checkbox, TableCell } = window.UI;
 	const id = `mc-agent-${agent.name}`;
 	const role = <AgentRoleCellMC view={view} role={agent.role} />;
 
@@ -919,7 +927,6 @@ function AgentCellsMC({ view, agent, isTicked, isApplying, knownModels, onToggle
 
 // stacked → the role is the row's second line, from the name's x to the row end
 function AgentRoleCellMC({ view, role }) {
-	const { EMPTY_VALUE_TEXT, TableCell } = window.UI;
 	const size = view?.isStacked ? "fs-meta" : "fs-body tbl-first-line";
 	return (
 		<TableCell view={view} textRole="label" className={view?.isStacked ? "agent-row-sub min-w-0" : "min-w-0"}>
@@ -936,7 +943,6 @@ function AgentRoleCellMC({ view, role }) {
 
 // pinned vs default is told by words: a model name, or "No pin"; a pin outside the roster shows its id and the fallback-rate note
 function AgentModelCellMC({ pin, knownModels }) {
-	const { MachineString } = window.UI;
 	if (pin === null) return <span className="fs-body text-dim tbl-first-line">{AGENT_NO_PIN_LABEL_MC}</span>;
 	if (knownModels.includes(pin)) {
 		return (
@@ -957,7 +963,6 @@ function AgentModelCellMC({ pin, knownModels }) {
 
 // a .md the list could not read: shown, never hidden — no box, the reason in the role column
 function UnreadableCellsMC({ view, file }) {
-	const { MachineString, NOT_LOADED_TEXT, TableCell } = window.UI;
 	const reason = (
 		<TableCell view={view} textRole="label" className={view?.isStacked ? "agent-row-sub" : undefined}>
 			<span className={`text-dim ${view?.isStacked ? "fs-meta" : "fs-body tbl-first-line"}`}>{file.reason}</span>
@@ -982,7 +987,6 @@ function UnreadableCellsMC({ view, file }) {
 
 /** The card's selection bar: always laid out; its controls appear only while a row is ticked. */
 function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onModel, onApply, onClear }) {
-	const { QuietButton, Select } = window.UI;
 	if (count === 0) {
 		return (
 			<div className="agent-bar">
@@ -1013,9 +1017,10 @@ function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onM
 						{isApplying ? "Applying…" : `Apply to ${getAgentCountTextMC(count)}`}
 					</button>
 				</div>
-				<QuietButton className="ms-auto" onClick={onClear} disabled={isApplying}>
-					Clear selection
-				</QuietButton>
+				{/* a glyph button (design §7.4), the Documents bulk bar's own: an x named and titled with its words */}
+				<button type="button" className="btn ghost icon ms-auto" aria-label="Clear selection" title="Clear selection" onClick={onClear} disabled={isApplying}>
+					<Icon name="x" size={16} />
+				</button>
 			</div>
 		</div>
 	);
@@ -1046,10 +1051,11 @@ function getAgentModelOptionsMC(knownModels) {
 }
 
 function AgentInfoMC() {
-	const { Stack } = window.UI;
 	return (
 		<Stack gap="block" className="fs-body">
 			<p>{AGENT_TIMING_MC.caveat}</p>
+			{/* how the model families differ: it only explains the model choice → here, never a foot line on the card (the constant keeps its first name) */}
+			<p>{AGENT_FOOT_MC}</p>
 			<TierNotesMC title="How a spawn picks its model" rows={AGENT_SPAWN_ORDER_MC} />
 			<TierNotesMC title="Where a pin lives" rows={AGENT_PIN_HOME_MC} />
 		</Stack>
@@ -1099,7 +1105,7 @@ function getAgentApplyOutcomeMC(results, model) {
 
 // one line: the count agrees in number; a retried file's row names its cause, a gone file has no row → named here
 function getAgentFailedLineMC(failedCount, total, retry, gone) {
-	const namesOf = (results) => results.map((result) => window.UI.getAgentDisplayName(result.name)).join(", ");
+	const namesOf = (results) => results.map((result) => getAgentDisplayName(result.name)).join(", ");
 	const causes = [
 		retry.length > 0 && (retry.length === 1 ? "reason on its row" : "reasons on their rows"),
 		gone.length > 0 && `${namesOf(gone)} — ${gone.length === 1 ? "its file is" : "their files are"} no longer in the folder`,
@@ -1122,10 +1128,10 @@ function getAgentCountTextMC(count) {
 	return `${count} ${count === 1 ? "agent" : "agents"}`;
 }
 
-// A failed file's row line; a refusal the screen has no words for keeps the server's reason.
-function getAgentReasonMC({ status, reason }) {
+// A failed file's row line; a refusal with no code the screen words keeps the server's reason.
+function getAgentReasonMC({ status, reason, code }) {
 	if (status === "changed_since_load") return "Not changed — the file changed after this page loaded";
-	const text = AGENT_REASON_WORDS_MC[reason] ?? (AGENT_READ_BACK_RE_MC.test(reason ?? "") ? AGENT_LINE_ONLY_WORDS_MC : null);
+	const text = Object.hasOwn(AGENT_REASON_WORDS_MC, code ?? "") ? AGENT_REASON_WORDS_MC[code] : null;
 	if (text) return `Not changed — ${text}`;
 	return reason ? `Not changed — ${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : "Not changed";
 }
@@ -1169,7 +1175,7 @@ const LINK_CLASS_MC = "text-dim underline underline-offset-2";
 // a link beside a card's or a row's controls → the 24 target (§7.15)
 const LINK_TARGET_CLASS_MC = `inline-target ${LINK_CLASS_MC}`;
 
-// 모델 도메인 섹션 — 편집값(Model) vs 실측(Live) + 반영 시점.
+// Model domain section — edited value (Model) vs measured (Live) + when it takes effect.
 function DomainsSectionMC({
 	state,
 	domains,
@@ -1179,7 +1185,6 @@ function DomainsSectionMC({
 	errors,
 	onModelChange,
 }) {
-	const { Card, SkeletonRows, Table } = window.UI;
 	const rows = sortDomainsMC(domains || []);
 	const timing = getApplyTimingMC(rows);
 
@@ -1241,7 +1246,6 @@ function DomainsSectionMC({
 
 // Empty roster — states zero rows explicitly, so it never reads as a failed load.
 function EmptyRowMC({ view, message }) {
-	const { TableCell, TableRow } = window.UI;
 	return (
 		<TableRow view={view}>
 			<TableCell view={view} kind="span">
@@ -1259,7 +1263,6 @@ function RowHintMC({ hint }) {
 
 // Full descriptions in one labelled list per section — a note per row repeats one affordance N times.
 function TierNotesMC({ title, rows }) {
-	const { MachineString, SectionLabel } = window.UI;
 	const notes = rows.filter((meta) => meta && (meta.desc || meta.savedId));
 	if (notes.length === 0) return null;
 
@@ -1285,7 +1288,6 @@ function TierNotesMC({ title, rows }) {
 function getDescNodesMC({ desc, machine }) {
 	const at = machine ? desc.indexOf(machine) : -1;
 	if (at === -1) return desc;
-	const { MachineString } = window.UI;
 
 	return (
 		<>
@@ -1346,7 +1348,6 @@ function AlertLineMC({ id, detail, children }) {
 
 // one line: the glyph and words name the state, the value is cut with its title; the line's title says what to do
 function InEffectLineMC({ value, title }) {
-	const { Icon } = window.UI;
 	return (
 		<div className="flex items-center gap-label-inline min-w-0" style={SAVED_LINE_STYLE_MC} title={title}>
 			<Icon name="warn" size={12} className="text-warn flex-shrink-0" />
@@ -1393,10 +1394,9 @@ function DomainRowMC({
 		label: d.domain,
 		editable: d.editable !== false,
 	};
-	// 서버 editable=false 가 우선 — UI 메타와 어긋나면 보수적으로 read-only.
+	// Server editable=false wins — if it disagrees with the UI meta, conservatively read-only.
 	const editable = d.editable !== false && meta.editable !== false;
 	const id = `mc-model-${d.domain}`;
-	const { TableCell, TableRow } = window.UI;
 
 	return (
 		<TableRow view={view} className="is-top-aligned">
@@ -1442,7 +1442,7 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 	const label = meta ? meta.label : domain;
 
 	const handleSelect = (opt) => {
-		// '__custom__' 진입 = 빈 문자열로 custom 모드 시작 (기존 custom 버튼과 동일 동작).
+		// entering '__custom__' = start custom mode with an empty string.
 		if (opt === CUSTOM_OPTION_MC) {
 			if (!isCustom) onChange("");
 			return;
@@ -1450,7 +1450,6 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 		onChange(opt);
 	};
 
-	const { Select } = window.UI;
 	const selectOptions = [
 		...knownModels.map((opt) => ({ key: opt, label: getModelOptionLabelMC(opt), title: getModelOptionTitleMC(opt) })),
 		{ key: CUSTOM_OPTION_MC, label: "custom…" },
@@ -1475,6 +1474,10 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 					className={`field field--mono${error ? " is-error" : ""}`}
 					value={value}
 					placeholder="model id (lowercase)"
+					autoComplete="off"
+					autoCapitalize="none"
+					autoCorrect="off"
+					spellCheck={false}
 					onChange={(e) => onChange(e.target.value)}
 					aria-label={`${label} custom model id`}
 					aria-invalid={error ? "true" : undefined}
@@ -1487,7 +1490,7 @@ function ModelSelectMC({ id, domain, knownModels, value, error, onChange }) {
 
 // The select shows the friendly name, so its column never clips an id mid-word; an id outside the naming pattern shows itself.
 function getModelOptionLabelMC(model) {
-	return window.UI.getDisplayName("model", model) ?? model;
+	return getDisplayName("model", model) ?? model;
 }
 
 // The full id leads the option tooltip, then the capability line.
@@ -1497,7 +1500,6 @@ function getModelOptionTitleMC(model) {
 
 // Unpriced tier only — the section header carries the one Cost & usage link.
 function PricingNoteMC({ pricingKnown }) {
-	const { TONE_GLYPH } = window.UI;
 	if (pricingKnown !== false) return null;
 
 	return (
@@ -1534,7 +1536,7 @@ function GhostResetMC({ overridden, defaultValue, onReset }) {
 	);
 }
 
-// per-call 예산 상한 섹션 — 입력 + 실측 + 반영 시점 (월 청구 캡이 아니라 단일 호출 캡).
+// per-call budget cap section — input + measured + when it takes effect (a single-call cap, not a monthly billing cap).
 function BudgetsSectionMC({
 	state,
 	budgets,
@@ -1543,7 +1545,6 @@ function BudgetsSectionMC({
 	errors,
 	onBudgetChange,
 }) {
-	const { Card, Link, SkeletonRows, Table } = window.UI;
 	const rows = sortBudgetsMC(budgets || []);
 	const timing = getApplyTimingMC(rows);
 
@@ -1609,20 +1610,19 @@ function BudgetsSectionMC({
 	);
 }
 
-// per-call 상한 입력의 placeholder — 미입력 상태에서 실제로 적용 중인 배포 기본값을 광고.
-// top-level `const` 는 vm 샌드박스 테스트에서 도달 불가(모듈 렉시컬 스코프)지만 top-level
-// function 은 도달 가능 — 미러가 서버 SoT 와 어긋나면 client unit test 가 잡는다.
+// Placeholder of the per-call cap input — advertises the shipped default actually in force when nothing is entered.
+// A top-level `const` is unreachable from the vm sandbox test (module lexical scope), but a top-level
+// function is reachable — the client unit test catches the mirror drifting from the server SoT.
 function budgetPlaceholderMC() {
 	return BUDGET_SEED_DEFAULT_MC;
 }
 
 /**
- * 예산 1행 — $ 입력(2-decimal 문자열) + invalid 즉시 field-adjacent role=alert (T-MDL-4)
- * + 실측 + ghost default/reset (T-MDL-6), all three in the line slot under the field.
+ * One budget row — $ input (2-decimal string) + immediate field-adjacent role=alert on invalid
+ * + measured + ghost default/reset, all three in the line slot under the field.
  */
 function BudgetRowMC({ view, budget: b, departure, value, defaultValue, error, onChange }) {
 	const id = `mc-budget-${b.domain}`;
-	const { TableCell, TableRow } = window.UI;
 	const meta = BUDGET_META_MC[b.domain] || { label: b.domain };
 	// Save banner points at "the highlighted fields" → the field is marked the moment it is invalid.
 	const showError = Boolean(error);
@@ -1642,6 +1642,7 @@ function BudgetRowMC({ view, budget: b, departure, value, defaultValue, error, o
 						className="field tabular-nums text-right"
 						value={value}
 						placeholder={budgetPlaceholderMC()}
+						autoComplete="off"
 						onChange={(e) => onChange(e.target.value)}
 						aria-label={`${meta.label} per-call cap in USD`}
 						aria-invalid={showError ? "true" : undefined}
@@ -1674,7 +1675,6 @@ function TiersSectionMC({
 	errors,
 	onTierChange,
 }) {
-	const { Card, SkeletonRows, Table } = window.UI;
 	// server order = TIER_DOMAINS order; an unknown knob renders with fallback meta (never dropped)
 	const rows = tiers || [];
 	const timing = getApplyTimingMC(rows);
@@ -1697,7 +1697,7 @@ function TiersSectionMC({
 				<SectionUnavailableMC />
 			) : (
 				<Table
-					caption="Effort level and output-token cap per background call"
+					caption="Effort level and output-token cap per background call, and the self-improve budget per cycle"
 					widths={LEDGER_COL_WIDTHS_MC}
 					className={LEDGER_TABLE_CLASS_MC}
 					bodies={[{ key: "tiers", isBusy: state === "loading", rows: (
@@ -1747,10 +1747,10 @@ const EFFORT_OPTIONS_MC = ["inherit", ...EFFORT_LEVELS_MC].map((level) =>
 function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFileRead, onChange }) {
 	const meta = TIER_META_MC[t.domain] || { label: t.domain, kind: "", source: "daemon-config.json" };
 	const showError = Boolean(error);
+	const unsetLabel = meta.unsetLabel ?? CLI_DEFAULT_LABEL_MC;
 	// absent key = the unset state, not an unread one — unless the file itself was not read
-	const live = t.actual ?? (isFileRead ? CLI_DEFAULT_LABEL_MC : null);
-	const labelOf = (v) => (v === "inherit" ? CLI_DEFAULT_LABEL_MC : v);
-	const { Select, TableCell, TableRow } = window.UI;
+	const live = t.actual ?? (isFileRead ? unsetLabel : null);
+	const labelOf = (v) => (v === "inherit" ? unsetLabel : v);
 	const id = `mc-tier-${t.domain}`;
 
 	return (
@@ -1775,10 +1775,11 @@ function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFil
 				) : (
 					<input
 						type="text"
-						inputMode="numeric"
+						inputMode={meta.kind === "cycle-budget" ? "decimal" : "numeric"}
 						className={`field tabular-nums${showError ? " is-error" : ""}`}
 						value={value === "inherit" ? "" : value}
-						placeholder={CLI_DEFAULT_LABEL_MC}
+						placeholder={unsetLabel}
+						autoComplete="off"
 						onChange={(e) => onChange(e.target.value === "" ? "inherit" : e.target.value)}
 						aria-label={meta.label}
 						aria-invalid={showError ? "true" : undefined}
@@ -1803,19 +1804,20 @@ function TierRowMC({ view, tier: t, departure, value, defaultValue, error, isFil
 	);
 }
 
-// Save 의 daemon-config.json 결과 공시 — 깨끗이 쓰이지 않은 저장만 (silent skip 금지).
+// Disclosure of the daemon-config.json result on Save — only for saves that did not write cleanly (no silent skip).
 function SurfaceResultCardMC({ result, onDismiss }) {
-	const { Card, Icon } = window.UI;
 
 	return (
 		<Card
 			title="Save touched 1 surface"
 			right={
 				<button
-					className="btn ghost sm"
+					type="button"
+					className="btn ghost icon"
 					onClick={onDismiss}
-					aria-label="Dismiss save results">
-					<Icon name="x" size={14} />
+					aria-label="Dismiss save results"
+					title="Dismiss save results">
+					<Icon name="x" size={16} />
 				</button>
 			}>
 			<SurfaceResultRowMC result={result} />
@@ -1831,7 +1833,6 @@ const SURFACE_STATUS_MC = {
 
 // Words for the status, mono for the surface id alone — a missing reason is left out, never dashed.
 function SurfaceResultRowMC({ result: r }) {
-	const { Badge, MachineString } = window.UI;
 	const status = SURFACE_STATUS_MC[r.status];
 
 	return (
@@ -1848,9 +1849,8 @@ function SurfaceResultRowMC({ result: r }) {
 }
 
 // Config drift banner — one remedy, carried here only: file mismatch or any drifted row raises it.
-// warn-tone: 구조 정합성 신호 (info-tone 은 architecture 화면 전용).
+// warn-tone: structural consistency signal (info-tone is architecture-screen only).
 function DriftBannerMC({ sync, onResync, saving }) {
-	const { AlertCard } = window.UI;
 	// Remedies differ — Save fixes drift/file-missing/file-invalid, db-setup fixes pending-migration.
 	const pendingMigration = sync === "pending-migration";
 	const { title, body } = getDriftCopyMC(sync);
@@ -1879,7 +1879,6 @@ function getDriftCopyMC(sync) {
 }
 
 function getMigrationCopyMC() {
-	const { MachineString } = window.UI;
 	return {
 		title: "Config rows still carry their pre-rename names",
 		body: (
@@ -1892,10 +1891,9 @@ function getMigrationCopyMC() {
 	};
 }
 
-// Discard 확인 다이얼로그 (T-MDL-5) — DetailSurface confirm variant. consequence 문구 명시 +
-// red-OUTLINE 확인 버튼(filled .btn.danger 아님 — 파괴 강조는 outline 으로) + secondary 취소.
+// Discard confirmation dialog — DetailSurface confirm variant. Explicit consequence text +
+// red-OUTLINE confirm button (not a filled .btn.danger — destructive emphasis via outline) + secondary cancel.
 function DiscardConfirmMC({ onConfirm, onCancel }) {
-	const { DetailSurface } = window.UI;
 
 	const footer = (
 		<>
@@ -1940,9 +1938,8 @@ function DiscardConfirmMC({ onConfirm, onCancel }) {
 	);
 }
 
-// 공통 chrome
+// Shared chrome
 function ErrorBannerMC({ title, detail, onRetry }) {
-	const { AlertCard, getErrorCopy } = window.UI;
 	const copy = getErrorCopy(detail, "");
 	const retry = (
 		<button className="btn sm" onClick={onRetry} aria-label="Retry">
@@ -1969,7 +1966,6 @@ function UnreadMarkMC({ rows, metaOf }) {
 
 // One warn glyph + words in a card head — said once per card, never per row.
 function HeadMarkMC({ text }) {
-	const { Icon } = window.UI;
 	return (
 		<span className="fs-meta text-dim flex items-center gap-label-inline">
 			<Icon name="warn" size={12} className="text-warn" />
@@ -1983,7 +1979,7 @@ function SectionUnavailableMC({ message = "Not available — the saved config co
 	return <div className="fs-meta text-faint">{message}</div>;
 }
 
-// 순수 helper
+// Pure helpers
 function buildFormMC(data) {
 	const form = {};
 	for (const [group, rowsKey] of Object.entries(FORM_GROUP_ROWS_MC)) {
@@ -1996,7 +1992,7 @@ function buildFormMC(data) {
 	return form;
 }
 
-// 변경분만 PUT (partial 계약) — 변경 없음 = null (Save 비활성 근거).
+// PUT only the changes (partial contract) — no changes = null (basis for disabling Save).
 function diffFormMC(baseline, form) {
 	const payload = {};
 	for (const group of FORM_GROUPS_MC) {
@@ -2009,8 +2005,8 @@ function diffFormMC(baseline, form) {
 	return Object.keys(payload).length > 0 ? payload : null;
 }
 
-// 클라이언트 측 사전 검증 — 서버 400 의 UX 미러일 뿐 권위는 서버 (validate-all-first 계약).
-// bare alias(opus/sonnet/haiku) reject 는 클라 미러 없음 — 서버가 검증 권위 (plan Non-Goals).
+// Client-side pre-validation — only a UX mirror of the server 400; the server is authoritative (validate-all-first contract).
+// No client mirror for the bare alias (opus/sonnet/haiku) reject — the server is the validation authority.
 function validateFormMC(form, knownModels) {
 	const errors = {};
 
@@ -2024,7 +2020,7 @@ function validateFormMC(form, knownModels) {
 		}
 	}
 
-	// per-call 캡은 각각 독립 검증 — daily≤monthly 류의 cross-field 불변식 없음 (단일 호출 캡).
+	// Each per-call cap is validated independently — no cross-field invariant like daily≤monthly (single-call cap).
 	for (const [key, v] of Object.entries(form.budgets)) {
 		if (!BUDGET_RE_MC.test(v)) {
 			errors[key] = `Two decimals, $${BUDGET_MIN_USD_MC.toFixed(2)} to $${BUDGET_MAX_USD_MC.toFixed(2)}`;
@@ -2045,6 +2041,8 @@ function validateFormMC(form, knownModels) {
 			errors[key] = `Pick ${CLI_DEFAULT_LABEL_MC} or one of: ${EFFORT_LEVELS_MC.join(", ")}`;
 		} else if (kind === "output-cap" && !OUTPUT_CAP_RE_MC.test(v)) {
 			errors[key] = "Whole number, 1 to 999999, or blank";
+		} else if (kind === "cycle-budget" && !isCycleBudgetValueMC(v)) {
+			errors[key] = `Two decimals, at least $${CYCLE_BUDGET_MIN_USD_MC.toFixed(2)}, or blank for ${NO_CEILING_LABEL_MC.toLowerCase()}`;
 		}
 	}
 
@@ -2131,7 +2129,7 @@ async function fetchJsonMC(url, signal) {
 		signal,
 		headers: { Accept: "application/json" },
 	});
-	if (!res.ok) throw await window.UI.getFetchError(res);
+	if (!res.ok) throw await getFetchError(res);
 	return res.json();
 }
 
@@ -2141,8 +2139,8 @@ async function putJsonMC(url, payload) {
 		headers: { "content-type": "application/json", Accept: "application/json" },
 		body: JSON.stringify(payload),
 	});
-	if (!res.ok) throw await window.UI.getFetchError(res, SAVE_ERROR_BODY_MAX_MC);
+	if (!res.ok) throw await getFetchError(res, SAVE_ERROR_BODY_MAX_MC);
 	return res.json();
 }
 
-window.ScreenModelConfig = ScreenModelConfig;
+export { ScreenModelConfig };

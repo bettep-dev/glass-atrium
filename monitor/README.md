@@ -33,7 +33,7 @@ routing key, `label` the displayed (English UI) name.
 
 ### Backend
 
-- **Runtime**: Node.js 24 LTS (`.nvmrc` = `24`, `engines.node` = `>=24.0.0 <25.0.0`)
+- **Runtime**: Node.js 24 or newer (`.nvmrc` = `24` is the CI default, `engines.node` = `>=24.0.0`)
 - **Web framework**: Fastify `^5.8.5` (`@fastify/static` `^9.1.3` for SPA static serving)
 - **ORM**: Prisma `^7.8.0` (driver-adapter mode — `@prisma/adapter-pg` `^7.8.0` + `pg` `^8.20.0`)
 - **Logger**: Fastify built-in Pino (transport configured in `logger.ts`)
@@ -63,14 +63,16 @@ routing key, `label` the displayed (English UI) name.
 
 ### Frontend (no bundler · esbuild precompile)
 
-- **React 18.3.1 UMD** (`react` / `react-dom` UMD CDN)
-- **JSX transpile**: `npm run build:jsx` pre-compiles `public/src/*.jsx` with **esbuild** to IIFE-format (`--format=iife`, `--jsx=transform`) `public/dist/*.js`. In-browser Babel-standalone transpilation is retired (see the `public/index.html` comment)
-- **Load-order dependency**: `tweaks-panel → ui → screens/* → app` (window-globals) — guaranteed by the `<script src="dist/...">` order in `index.html`
-- **Tailwind CDN (JIT)** + in-house token CSS (`public/styles/tokens.css`, `base.css`) — the clauded-docs viewer depends on runtime className scanning, so do NOT replace this with a PostCSS build
+- **React 18.3.1 UMD** (`react` / `react-dom` production builds)
+- **No CDN**: every browser library, stylesheet and font is a repository copy under `public/assets/vendor/npm/<package>@<version>/`, byte for byte from the npm tarball and pinned by `vendor-assets.json` — the UI works with no internet. `npm run vendor:assets` refetches them after a version bump
+- **JSX transpile**: `npm run build:jsx` pre-compiles `public/src/*.jsx` with **esbuild** to one ES module per file (`--format=esm`, `--jsx=transform`) under `public/dist/`, which `public/index.html` loads with `type="module"`. In-browser Babel-standalone transpilation is retired (see the `public/index.html` comment)
+- **Module loading**: every file under `public/src` is an ES module and takes what it needs by `import` (`app` imports the screens, the screens import `ui.js` and the data files), so the import graph, not the `<script>` order in `index.html`, decides what runs first. The vendored libraries are classic scripts and run before any module. A name is shared through `window` only when `eslint.config.mjs` → `WINDOW_GLOBALS` lists it.
+- **Tailwind 3.4.17, precompiled**: `public/styles/tailwind.css` is committed, built by `npm run build:css` from the classes in `public/index.html` + `public/src/` with the theme in `public/tailwind-config.js`; `test/tailwind.static-css.unit.test.ts` fails while it is stale. After adding a class to a screen, run `npm run build:css`. A class only a variable names (`text-${tone}`) needs a safelist entry in `tailwind.config.cjs`. Stored HTML documents carry their own utility classes, which no source names: the document viewer starts the vendored Tailwind runtime for those only (`public/tailwind-runtime-loader.js`)
+- In-house token CSS (`public/styles/tokens.css`, `base.css`)
 - **Charts**: Recharts 2.15.4 UMD (with the `prop-types` UMD peer dep)
-- **Architecture diagrams**: Mermaid 11 CDN (`mermaid.render()` to SVG, `startOnLoad:false`) + svg-pan-zoom 3.6.2 (wheel zoom + drag pan)
+- **Architecture diagrams**: Mermaid 11.15.0, the same bytes as the installed dependency (`mermaid.render()` to SVG, `startOnLoad:false`) + svg-pan-zoom 3.6.2 (wheel zoom + drag pan)
 - **Document-viewer extras**: highlight.js 11 (agent-only YAML/JSON syntax highlight) · marked 13 (Outcome markdown parser) · DOMPurify 3 (sanitizer)
-- **Fonts**: Pretendard + JetBrains Mono CDN
+- **Fonts**: Pretendard (variable) + JetBrains Mono (variable), self-hosted through `public/styles/fonts.css`
 
 ## Directory Layout
 
@@ -82,6 +84,9 @@ monitor/
 ├── src/server/                 # Fastify backend
 │   ├── main.ts                 # entry point (port via ATRIUM_MONITOR_PORT, default 16145, 127.0.0.1)
 │   ├── db.ts                   # Prisma client + driver adapter
+│   ├── db-values.ts            # bigint / Decimal / DATE converters shared by the query modules
+│   ├── exec-failure.ts         # the one reader of a failed child process: exit code, stdout, stderr
+│   ├── install-root.ts         # the install root (ATRIUM_ROOT, else GA_ROOT), its scripts/update.sh and that script's env
 │   ├── logger.ts               # Pino config
 │   ├── routes/                 # API routes
 │   │   ├── index.ts            # route barrel — registerRoutes (12 registrations)
@@ -101,19 +106,82 @@ monitor/
 │   │   ├── sanitize.ts         # DOMPurify HTML sanitize
 │   │   ├── storage.ts          # HTML primary FS storage
 │   │   ├── pdf-export.ts       # Playwright headless PDF
+│   │   ├── format.ts           # body format tokens + file-extension mapping
+│   │   ├── audience.ts         # exposure bit: allowed values, per-format default, stored-value normalization
+│   │   ├── stages.ts           # work-stage vocabulary: stage list, write/read sets, stage SQL fragments, move + cascade predicates
+│   │   ├── row.ts              # monitor.documents row shape + the one selected column list
+│   │   ├── row-reads.ts        # reads keyed by id or content hash: one row, a batch, existence probe, content-hash probes, newest successor, revision-chain walk
+│   │   ├── row-writes.ts       # row writes: insert (closes the superseded row), compare-and-set update, status write for a row or its group, delete (returns the row as it was)
+│   │   ├── list-reads.ts       # the two list reads: flat page (or one group's members), page of groups with its counts, row → response-row mapping
+│   │   ├── group-statements.ts # group (folder) statements: member lookups, group/ungroup/move, display order, lone-member probe
+│   │   ├── search-reads.ts     # the search reads: pg_bigm probe, page of hits with its count, hit → response-row mapping
 │   │   └── search-sql.ts / indexable-text.ts
 │   ├── architecture/           # architecture screen backend
 │   │   ├── diagrams-source.ts  # Mermaid diagram SoT
 │   │   ├── parser.ts           # SystemFlowGraph parser
 │   │   ├── flow-extractor.ts
 │   │   └── live-overlay.ts
-│   ├── agents/                 # agent-registry join helpers
+│   ├── agents/                 # agents screen backend
+│   │   ├── registry.ts         # agent-registry join + canonical-membership gate
+│   │   ├── circuit-breaker.ts  # per-agent circuit-breaker snapshot
+│   │   ├── outcome-stats.ts    # core.outcomes aggregations (queries + row mapping)
+│   │   ├── event-stats.ts      # agent_events lifecycle / latency + budget-overage rollups
+│   │   ├── summary.ts          # summary list: queries, status buckets, sort + limit
+│   │   ├── failure-reasons.ts  # breakage rows + keyword classification
+│   │   ├── lifecycle-cli.ts    # agent_lifecycle CLI runner + exit codes
+│   │   └── delete-request.ts   # DELETE validation, argv, dry-run report parser
+│   ├── outcomes/               # outcomes screen backend
+│   │   ├── attribution-daily.ts # attribution_source daily series: category map, queries, pivots
+│   │   ├── channel-liveness.ts # recording-channel watchdog: thresholds, query, verdict
+│   │   ├── close.ts            # the two close mutations (closed_at only)
+│   │   ├── cross-analysis.ts   # cross-analysis aggregates: queries, row shapes, pivots
+│   │   ├── detail.ts           # single-row query + response mapping
+│   │   ├── filters.ts          # shared filter set: WHERE builder, row count, prior-window bounds
+│   │   ├── heatmap.ts          # DOW × Hour activity grid: query, grid fill, window dates
+│   │   ├── literals.ts         # closed literal sets of core.outcomes columns + normalizers
+│   │   ├── search.ts           # /search rows + total + prior window, row mapping, sort
+│   │   └── ratio.ts            # shared rate helper
+│   ├── improvement/            # improvement screen backend
+│   │   ├── apply-script.ts     # daemon-apply.sh runner, exit codes, stderr readers
+│   │   ├── confidence-distribution.ts # main view: confidence_observed per promotion lane
+│   │   ├── corpus-audits.ts    # /corpus-audits: series rows + count + newest cycle date
+│   │   ├── correction-signals.ts # /correction-signals: agreement counts + recent rows
+│   │   ├── filters.ts          # WHERE builders: proposal window, actionable feed, outcome window, daemon provenance
+│   │   ├── grader-crosscheck.ts # main view: grader cross-check state distribution
+│   │   ├── join-meta.ts        # main view: outcome agents linked to proposals, orphan count
+│   │   ├── learning-log.ts     # /learning-log: patterns, parked + dormant rows, suppression buckets
+│   │   ├── loop-events.ts      # /loop-events: recent events + result distribution
+│   │   ├── membership-where.ts # WHERE wrapper for the registry-membership fragment
+│   │   ├── outcome-summary.ts  # main view: outcome aggregate scan + fold
+│   │   ├── overview.ts         # main view loader: query batches, optional-metric fallback, folds
+│   │   ├── proposals.ts        # main view: proposal list, actionable feed, row mapper
+│   │   ├── prose-only-add.ts   # main view: prose-only-add count per agent
+│   │   ├── reject-buckets.ts   # main view: reject lifecycle / infra / quality split
+│   │   ├── reject.ts           # reject write: pending / snoozed proposal → rejected
+│   │   ├── stats.ts            # /stats: tier distribution, apply / reject counts, cycle counts
+│   │   ├── style-ref.ts        # main view: style_ref telemetry population, counts, summary
+│   │   ├── suppression-causes.ts # suppression reason openers, event tokens, operator copy
+│   │   ├── tier-breakdown.ts   # main view: 3-Tier baseline cohort split
+│   │   └── tier-distribution.ts # DB approval tiers folded into the two public tiers
+│   ├── cost/                   # cost screen backend
+│   │   ├── by-model.ts         # per-model token + cost totals
+│   │   ├── cache-hit.ts        # daily cache-hit rate (gap-filled days)
+│   │   ├── session-distribution.ts # top sessions by cost + session counts
+│   │   ├── parse-errors.ts     # daily turn-parse error ratio (gap-filled days)
+│   │   ├── turn-stats.ts       # stop_reason distribution + num_turns aggregates
+│   │   └── kpi.ts              # top KPI band figures
+│   ├── telemetry/              # activation telemetry backend
+│   │   ├── activation-insert.ts # the INSERT of one core.skill_activations row
+│   │   ├── activation-list.ts  # list read: page of rows, summary counts, false-positive distribution
+│   │   └── values.ts           # the two converters of these rows (not the shared db-values ones)
 │   ├── middleware/             # Fastify middleware
 │   └── types/                  # per-screen response types
 └── public/                     # frontend (no bundler)
-    ├── index.html              # CDN script tags + dist/* load order
-    ├── dist/                   # esbuild output (build:jsx) — *.js IIFE
-    ├── styles/                 # tokens.css + base.css
+    ├── index.html              # same-origin script tags + dist/* load order
+    ├── tailwind-config.js      # Tailwind theme (static build + the viewer's runtime)
+    ├── assets/vendor/npm/      # browser libraries + fonts, copied from npm tarballs (vendor:assets)
+    ├── dist/                   # esbuild output (build:jsx) — *.js ES modules
+    ├── styles/                 # tokens.css + base.css + tailwind.css (build:css, committed) + fonts.css
     └── src/
         ├── app.jsx             # NAV registry + screen dispatcher
         ├── ui.jsx              # shared UI helpers
@@ -126,7 +194,7 @@ monitor/
 
 ### Prerequisites
 
-1. Node.js 24 (`nvm use` picks up `.nvmrc` automatically)
+1. Node.js 24 or newer (`nvm use` picks up `.nvmrc`, which pins the CI default 24)
 2. A running PostgreSQL **14+** instance with Unix-socket peer auth (current OS
    user = DB superuser) — the `glass_atrium` DB is created by the fresh-install step
    below
@@ -189,6 +257,7 @@ npm start                       # node dist/server/main.js
 npm run db:status               # migration status
 npm run db:studio               # Prisma Studio (GUI)
 npm run typecheck               # tsc --noEmit
+npm run lint                    # eslint over public/src (eslint.config.mjs)
 ```
 
 ## Environment Variables (`.env`)

@@ -157,7 +157,7 @@ Every delegation carries all six: **Goal · Target files/paths · Constraints ·
 ### Brief Lines by Recipient [ORCHESTRATOR]
 
 - **Every DEV delegation**: one `[VERIFY]` line naming its spawn's verification scope — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Verification-scope line`.
-- **Every glass-atrium-sec-guard delegation**: the code it judges, extracted into one file or inline — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Sec-guard input`.
+- **Every glass-atrium-sec-guard delegation**: the code under judgment and the code it calls, extracted into one file or inline — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Sec-guard input`.
 
 ### Prompt Injection Gate [LLM01:2025]
 
@@ -185,8 +185,8 @@ The delegation-size discipline (`skills/glass-atrium-ops-orchestrator-role.md` �
 | code-level security work | `glass-atrium-dev-python` |
 | bounded pre-action verdict (single target, terse verdict) | `glass-atrium-sec-guard` |
 
-- Never route the first row to `glass-atrium-sec-guard` (maxTurns: 3, verdict-only).
-  - Why: its 3-turn budget cannot both analyze a large surface and emit a structured result, so the StructuredOutput / `[COMPLETION]` emit never happens and the result is lost.
+- Never route the first row to `glass-atrium-sec-guard` (maxTurns: 5, verdict-only).
+  - Why: its 5-turn budget cannot both analyze a large surface and emit a structured result, so the StructuredOutput / `[COMPLETION]` emit never happens and the result is lost.
   - Under ultracode that non-emit also crashes the run unless the spawn is wrapped per `#### Resilient Workflow Authoring`.
 
 ### Quality Gates [ORCHESTRATOR]
@@ -220,7 +220,7 @@ The delegation-size discipline (`skills/glass-atrium-ops-orchestrator-role.md` �
 ### Review rounds and reviewer prompts
 
 - Every review round the orchestrator composes, on the manual and the ultracode path alike, follows `skills/glass-atrium-ops-delegation-contracts/references/review-rounds.md`: the non-convergence routing and what a reviewer prompt may carry.
-- Reviewer-side counterpart: `scoped/scope-qa.md` → `## Delegation Bars and Convergence Notes [QA]`.
+- Reviewer-side counterpart: `scoped/scope-qa.md` → `## Absolute Rules [QA]` → **Delegation bars and convergence notes**.
 
 ### Architecture Patterns [ORCHESTRATOR]
 
@@ -265,7 +265,7 @@ These bind every workflow output schema you author. The failure they prevent (`S
 - **A retry must change strategy** — loosen (or drop the caps outright), switch to file-handoff, or fall through to the text-mode fallback.
   - Re-sending the identical tight schema reproduces the identical cap-exceeded failure.
 
-- **Backstop**: a non-blocking `PreToolUse(Workflow)` schema-cap advisory in `hooks/enforce-workflow-verify-stage.sh` (stderr-only — it never alters a verdict or an exit code).
+- **Backstop**: a non-blocking `PreToolUse(Workflow)` schema-cap advisory in `hooks/enforce-workflow-verify-stage.sh` (a note on stderr and in hook context — it never alters a verdict or an exit code).
 - **Machine-checked repetition** — rewording a rule out of existence turns these suites red:
   - `hooks/test/orchestrator-skill-schema-example.bats` greps this live file for each rule phrase above and the backstop hook's filename in the **Backstop** bullet.
   - `hooks/test/schema-cap-authority-single-site.bats` requires this section's heading, its parent section's heading and the no-`maxLength` phrase to survive here, as the target the charter and the META body point at.
@@ -759,7 +759,6 @@ Orchestrator mechanisms read on demand, not at turn-0, each single-sited in this
 - **The orchestrator never self-authors a body** — glass-atrium-meta-prompt-engineer is the body author.
 - **Two human pauses are MANDATORY** — create-vs-extend approval after the gate dry-run (either branch) and foreground-commit approval (CREATE only).
 - **Reconcile is a MANDATORY post-commit gate** whenever the roster changed: run skill `glass-atrium-ops-reconcile-inject`.
-  - Until it runs, the new agent receives no BUDGET-DEV sizing block and escapes the `style_ref` omission flag.
 - Steps and commands, the EXTEND path, CLI refusals and exit-code recovery: `skills/glass-atrium-ops-delegation-contracts/references/agent-lifecycle-ceremony.md`.
 
 #### Completion signals
@@ -768,19 +767,18 @@ Finished means a terminal record, never an inference. Three signals establish a 
 
 - **(i) The spawning call returned its result payload** — the Agent tool's result, or an engine `agent()`/`parallel()`/`pipeline()` stage returning.
   - A null or empty return proves termination, not completion: resolve it via (ii).
+  - A workflow notice reads `completed` even with agents lost: read its failed-agent and empty-result counts first; on either above zero, find the lost agent in the run's `journal.jsonl` — a lost review or security stage: `skills/glass-atrium-ops-orchestrator-role.md` → **Missing gate verdict**.
 - **(ii) The agent's terminal on-disk record was read** — its per-subagent transcript ends structurally terminated.
   - **Where identification is unavailable** — a workflow-spawned child, or two same-type siblings in one fan-out — (ii) does not apply: fall through to (iii) and the reversible-action escape.
     - Never substitute a proxy identifier.
 - **(iii) The liveness ledger answers absence** — in `core.agent_events`, a Start with no Stop is a live agent.
-  - Only (iii) supports "no other writer is live"; it answers whether a child is live, never where.
-- Locating, identifying and reading the record, and the ledger's writer: `skills/glass-atrium-ops-delegation-contracts/references/completion-signals.md`.
+- Locating, identifying and reading the record, the ledger's writer, why each proxy fails, open stops and the backing: `skills/glass-atrium-ops-delegation-contracts/references/completion-signals.md`.
 
 **Not completion signals** — substituting any of these is FORBIDDEN: file-mtime quiet · an `idle` listing entry · the newest `.jsonl` by mtime · a commit appearing.
 
-- Why: a proxy licenses the two irreversible moves — committing an agent's work, and spawning an index-mutating agent into its worktree.
+- A teammate idle with no `[COMPLETION]` block yet, or with its own background command still running: message or stop it.
 - **Reversible-action escape** (no signal obtainable): never wait indefinitely, and never commit into that worktree or spawn an index-mutator there.
   - Instead create a new worktree or branch and continue, probe with `SendMessage(agentId)`, or surface to the user.
-- **Honest backing**: honor-system — no hook consults the ledger at commit or spawn time.
 
 ### Reply Form Contract (main-session user-facing replies)
 
@@ -1038,7 +1036,7 @@ The orchestrator handles monitor-managed clauded-docs deletion directly — no s
 The orchestrator records the stages of a document a DEV spawn builds from, from the first DEV spawn through its close at the delivery point.
 
 - **Target store and scope**: every `monitor.ClaudedDoc` managed doc (monitor-internal root); supersede and completion key on topic + `id`.
-- **Stages** — `doc_status` takes one of these values (`monitor/src/server/routes/clauded-docs.ts` → `DOC_STAGES`); a POST without it stores `doc_review`:
+- **Stages** — `doc_status` takes one of these values (`monitor/src/server/clauded-docs/stages.ts` → `DOC_STAGES`); a POST without it stores `doc_review`:
 
 | Stage | Holds | Written by |
 |---|---|---|

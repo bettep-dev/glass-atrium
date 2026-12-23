@@ -30,7 +30,7 @@
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
@@ -55,19 +55,23 @@ import {
 } from "../src/server/clauded-docs/html-export.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { getMermaidThemeValue } from "./lib/mermaid-config-source.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX = "clauded-docs-htmlexp-html-";
 
 const SUITE_MARKER = `html-export-test-${randomUUID()}`;
 
-// 중복 판정 키는 제목이 아니라 저장 본문의 해시다(routes/clauded-docs.ts checkDuplicateContent).
-// 픽스처 본문이 실행마다 같으면 지난 실행이 남긴 행 하나가 이 파일의 모든 POST 를
-// 409 duplicate_content 로 떨어뜨린다 — 실측된 실패 방식이다. 그래서 표식을 제목뿐
-// 아니라 본문에도 박는다.
-// 테스트 DB 분리(B0-2) 이후에도 이 nonce 는 남는다: 분리가 없앤 것은 라이브 저장소와의
-// 충돌이고, 같은 테스트 DB 를 쓰는 두 실행(같은 기계의 다른 워크트리, 정리 전에 끊긴
-// 지난 실행) 사이의 충돌은 그대로 남기 때문이다.
+// The duplicate key is the hash of the stored body, not the title (routes/clauded-docs.ts checkDuplicateContent).
+// If the fixture body were the same every run, one row left by a previous run would drop every POST in this file
+// to 409 duplicate_content — the observed failure mode. So the mark is stamped into the body too,
+// not only the title.
+// This nonce remains even after the test DB split (B0-2): what the split removed was collisions with the live
+// store, while collisions between two runs using the same test DB (another worktree on the same machine, a previous run
+// cut off before cleanup) remain as they were.
 const RUN_NONCE = randomUUID();
 
-// 이 실행이 만든 문서 id — after() 가 문서화된 DELETE 라우트로 전부 되돌린다.
+// Document ids this run created — after() reverts them all via the documented DELETE route.
 const createdDocIds: number[] = [];
 
 let htmlSuiteRoot: string;
@@ -78,9 +82,9 @@ function makeTitle(label: string): string {
 }
 
 /**
- * 저장 본문에 실행 표식을 남겨 본문 해시를 실행마다 가른다.
- * 속성이나 주석이 아니라 본문 텍스트로 두는 이유 — sanitize 정책이 무엇을 걷어내든 살아남아야
- * 해시가 실제로 갈리고, 그렇지 않으면 표식이 조용히 사라져 원래의 충돌로 되돌아간다.
+ * Leaves a run mark in the stored body so the body hash differs per run.
+ * Why body text rather than an attribute or comment — it must survive whatever the sanitize policy strips
+ * for the hash to actually differ; otherwise the mark quietly vanishes and it falls back to the original collision.
  */
 function withRunMark(htmlBody: string): string {
   const mark = `<p>run-mark ${RUN_NONCE}</p>`;
@@ -118,7 +122,7 @@ const MERMAID_V11_SRC = "flowchart TD\n  A[Start] --> B{Choice}\n  B -->|yes| C[
 // tolerant. Dual-corpus gate: both MUST render under the single v11 driver.
 const MERMAID_V10_SRC = "graph LR\n  X-->Y\n  Y-->Z\n  classDef hot fill:#f96;\n  class X hot;";
 
-/** 제목을 직접 정하는 자리(한글 제목 다리)까지 한 문으로 모음 — 표식과 id 기록이 갈라지지 않게. */
+/** Gathers even the place that sets the title directly (the Korean title leg) into one door — so marking and id recording don't diverge. */
 async function postHtmlDoc(title: string, htmlBody: string): Promise<{ id: number }> {
   const res = await app.inject({
     method: "POST",
@@ -137,7 +141,7 @@ function seedHtmlDoc(label: string, htmlBody: string): Promise<{ id: number }> {
 
 async function seedPlainDoc(label: string): Promise<{ id: number }> {
   const title = makeTitle(label);
-  // 제목이 본문 안에 들어가고 그 제목이 실행마다 갈리므로 md 본문은 이미 유일함.
+  // The title goes into the body and differs per run, so the md body is already unique.
   const mdBody = `---\naudience: agent-only\nagent: reporter\ntokens_estimate: 50\n---\n# ${title}\n\n- k: v\n\n결론: 1줄.\n`;
   const res = await app.inject({
     method: "POST",
@@ -156,20 +160,21 @@ async function fetchStoredPath(id: number): Promise<string> {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-htmlexp-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   registerBrowserShutdownHook(app);
   await registerClaudedDocsRoutes(app);
   await app.ready();
 });
 
 after(async () => {
-  // 이 실행이 만든 문서를 문서화된 경로(DELETE /api/clauded-docs/:id)로 되돌림 — 라우트가 DB 행과
-  // 저장 파일을 함께 지운다. app.close() 앞에 두어야 inject 가 살아 있고, 어떤 다리가 어떻게
-  // 끝났든 돌도록 건별로 삼킨다 — 여기서 한 건이 던지면 나머지 행이 공용 DB 에 그대로 남는다.
+  // Reverts the documents this run created via the documented path (DELETE /api/clauded-docs/:id) — the route deletes the DB row and
+  // the stored file together. It must sit before app.close() so inject is still alive, and each failure is swallowed individually so it runs
+  // however a leg ended — if one threw here, the remaining rows would stay in the shared DB.
   for (const id of createdDocIds) {
     try {
       const res = await app.inject({ method: "DELETE", url: `/api/clauded-docs/${id}` });
@@ -188,7 +193,7 @@ after(async () => {
     // Best-effort.
   }
   await resetBrowserForTests();
-  // 위 라우트 정리가 놓친 것에 대한 backstop — 201 을 받았지만 id 를 기록하기 전에 끊긴 경우.
+  // Backstop for what the route cleanup above missed — cases cut off after receiving 201 but before recording the id.
   try {
     const prisma = getPrisma();
     await prisma.$executeRaw`
@@ -198,7 +203,7 @@ after(async () => {
     logCleanupFailure("DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });
@@ -449,13 +454,14 @@ test("both Chromium paths of renderSelfContainedHtml wait in the render line, so
 test("both export routes answer 503 export_busy with a retry hint while the render line is full", LINE_TEST_OPTIONS, async () => {
   const { id } = await postHtmlDoc(makeTitle("line-full-route"), makePreOnlyMermaidBody("line-full-route", MERMAID_V11_SRC));
   const requests = [
-    { name: "single export", method: "GET", url: `/api/clauded-docs/${id}/html-export`, payload: undefined },
-    { name: "multi export", method: "POST", url: "/api/clauded-docs/html-export", payload: { ids: [id] } },
+    { name: "single export", method: "GET", url: `/api/clauded-docs/${id}/html-export`, headers: {}, payload: undefined },
+    // the page-origin hook gates the multi export: the monitor page sends same-origin fetch metadata, so this row does too
+    { name: "multi export", method: "POST", url: "/api/clauded-docs/html-export", headers: { "sec-fetch-site": "same-origin" }, payload: { ids: [id] } },
   ] as const;
   const release = holdRenderLine(RENDER_LINE.MAX_LENGTH);
   try {
     for (const request of requests) {
-      const res = await app.inject({ method: request.method, url: request.url, payload: request.payload });
+      const res = await app.inject({ method: request.method, url: request.url, headers: request.headers, payload: request.payload });
       assert.deepStrictEqual([res.statusCode, res.json(), res.headers["retry-after"]], [503, { error: "export_busy" }, "5"], request.name);
     }
   } finally {
@@ -645,8 +651,8 @@ function makeOwnBundleMermaidBody(salt: string, mermaidSrc: string): string {
     '<html lang="ko" class="bg-zinc-950">' +
     `<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${salt}</title>` +
     '<script src="https://cdn.tailwindcss.com"></script>' +
-    // 본 번들이 startOnLoad:true(기본값)으로 <pre class="mermaid">를 자동 렌더 →
-    // 드라이버가 live DOM textContent를 읽으면 오염된 SVG 레이블 텍스트 취득 → 실패.
+    // The bundle auto-renders <pre class="mermaid"> with startOnLoad:true (the default) →
+    // if the driver reads the live DOM textContent, it gets corrupted SVG label text → failure.
     '<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>' +
     "</head>" +
     `<body><main><h1>${salt}</h1>` +
@@ -694,10 +700,9 @@ test("GET /:id/html-export: render-time SSRF interceptor — Tailwind allowed (n
 });
 
 test("GET /:id/html-export: OWN-BUNDLE — own mermaid CDN script does not pollute export (doc 6768 corpus class)", async () => {
-  // 본 테스트는 픽스 전에 RED: 자체 번들이 startOnLoad로 <pre>를 SVG로 변환 →
-  // driveMermaidRender가 live textContent(SVG 레이블)를 mermaid.render()에 전달 →
-  // "No diagram type detected" 예외 → 503 반환.
-  // 픽스 후 GREEN: raw storedBody 문자열에서 소스 추출 → 엔티티 디코드 → 렌더링 성공.
+  // A document's own bundle converts <pre> to SVG via startOnLoad, so the live textContent holds SVG labels, and
+  // handing that to mermaid.render() ends in "No diagram type detected" and a 503. The export reads the source
+  // from the raw storedBody string (entity-decoded) instead, so the render succeeds.
   const { id } = await seedHtmlDoc(
     "own-bundle",
     makeOwnBundleMermaidBody("own-bundle", OWN_BUNDLE_SEQUENCE_SRC),

@@ -100,7 +100,7 @@ PARSED=$(DATE="${DATE}" TIME="${TIME}" SESSION_ID="${SESSION_ID}" \
   MTIME_CACHE_FILE="${MTIME_CACHE_FILE}" \
   COST_TRACKER_TODAY="${COST_TRACKER_TODAY:-}" \
   PRICING_LIB_DIR="${PRICING_LIB_DIR}" \
-  python3 -c '
+  python3 -I -S -c '
 import datetime
 import json
 import os
@@ -623,12 +623,15 @@ fi
 # N-subagent fan-out was the Stop-event latency spike). PG_HELPER = sibling of the
 # CANONICALIZED script path (realpath discipline like PRICING_LIB_DIR — a
 # symlinked invocation's unresolved dirname would point at a dir without the
-# helper). Passed via env: __file__ absent under -c.
+# helper). Passed via env: __file__ absent under -c. PG_PYTHON = the interpreter the helper starts
+# under (hook_python_bin): the driver itself needs no package and keeps -I -S, which would hide the
+# pinned environment's packages from the helper if it ran in the driver's interpreter.
 # shellcheck disable=SC2016
 PG_LINES="${PARSED}" \
   SESSION_ID="${SESSION_ID}" \
   PG_HELPER="${COST_TRACKER_REAL%/*}/_pg_dual_write.py" \
-  python3 -c '
+  PG_PYTHON="$(hook_python_bin)" \
+  python3 -I -S -c '
 import json, os, sys, subprocess
 
 lines = os.environ.get("PG_LINES", "")
@@ -725,7 +728,7 @@ if batch:
     }
     try:
         result = subprocess.run(
-            ["python3", helper],
+            [os.environ.get("PG_PYTHON") or "python3", helper],
             input=json.dumps(envelope),
             text=True,
             timeout=30,

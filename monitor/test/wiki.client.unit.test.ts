@@ -188,6 +188,15 @@ test("every feeder that errored is named unchecked, and none is named when all a
   assert.deepEqual([...allAnswered.alarms], []);
 });
 
+test("a silent cycle raises the missed-cycle alarm only while wiki-compile is switched on", () => {
+  // the lane is built in the sandbox realm → copied into this one before comparing
+  const lane = (summary: FetchState) => [
+    ...helpers.buildAlarmLaneModel(summary, ready({}), ready({ backlog: null }), ready({ cycles: [] })).alarms.map((a) => a.key),
+  ];
+  assert.deepEqual(lane(healthySummary({ hours_since_last_cycle: 400 })), ["cycle-overdue"]);
+  assert.deepEqual(lane(healthySummary({ hours_since_last_cycle: 400, switched_off: true })), []);
+});
+
 test("a feeder still loading marks the lane pending rather than clear", () => {
   const model = helpers.buildAlarmLaneModel(loading, ready({}), ready({ backlog: null }), ready({ cycles: [] }));
   assert.equal(model.pending, true);
@@ -582,6 +591,7 @@ describe("the last-run tile keeps the shared freshness rule over a failed refres
     { name: "a failed run held under a failed read keeps its alarm", summary: warm(healthySummary({ last_status: "fail" })), sub: /^Last known: Failed$/, tone: "crit" },
     { name: "a settled missed cycle reads Overdue", summary: healthySummary({ hours_since_last_cycle: 40 }), sub: /^Overdue$/, tone: "crit" },
     { name: "a missed cycle held under a failed read reads Last known: Overdue and keeps crit", summary: warm(healthySummary({ hours_since_last_cycle: 40 })), sub: /^Last known: Overdue$/, tone: "crit" },
+    { name: "a switched-off cycle reads Off however long it has been silent, never Overdue", summary: healthySummary({ hours_since_last_cycle: 400, switched_off: true }), sub: /^Off$/, tone: "neutral" },
   ];
   for (const row of rows) {
     test(row.name, () => {

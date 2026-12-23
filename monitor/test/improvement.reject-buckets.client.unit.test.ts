@@ -22,6 +22,7 @@ import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
+const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
 
 interface RecordedElement {
   type: unknown;
@@ -84,7 +85,7 @@ function readCounts(node: unknown): Record<string, string> {
   return counts;
 }
 
-const sandbox = await buildScreenSandbox<SplitSandbox>(IMPROVEMENT_SRC);
+const sandbox = await buildScreenSandbox<SplitSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
 sandbox.React.createElement = (
   type: unknown,
   props: Record<string, unknown> | null,
@@ -109,6 +110,20 @@ test("each bucket renders the server count it was given", () => {
   assert.equal(counts.Quality, "3", "quality is the only substantive reject bucket");
   assert.equal(counts.Infra, "7", "infra never reached a quality verdict");
   assert.equal(counts.Lifecycle, "2", "lifecycle rows were superseded, not judged");
+});
+
+// design.md §5.3 / §12.8: each cause's definition opens from the board head's ⓘ, never from a hover-only title
+test("a cause chip carries no hover-only definition", () => {
+  const titled: string[] = [];
+  const walk = (node: unknown): void => {
+    if (Array.isArray(node)) return node.forEach(walk);
+    if (!isElement(node)) return;
+    if (typeof node.props.title === "string") titled.push(node.props.title);
+    walk(node.props.children);
+  };
+  walk(sandbox.RejectBucketSplitI({ summary: MIXED }));
+
+  assert.deepEqual(titled.filter((title) => /rejected on substance|Never judged|Superseded/.test(title)), []);
 });
 
 // The discriminating case for a falsy guard: a measured zero is a real count, and

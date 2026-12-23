@@ -1,7 +1,27 @@
-// 앱 셸 — sidebar + screen routing + Tweaks panel
+// App shell — sidebar + screen routing + Tweaks panel
+import {
+  Badge, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount, getDisplayTimezone,
+  getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone,
+  setShellBridge,
+} from "./ui.js";
+import { TweakColor, TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
+// a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
+import { foldHarness } from "../src/data/health-model.js";
+import { ScreenDashboard } from "./screens/dashboard.js";
+import { ScreenCost } from "./screens/cost.js";
+import { ScreenModelConfig } from "./screens/model-config.js";
+import { ScreenAgents } from "./screens/agents.js";
+import { ScreenOutcomes } from "./screens/outcomes.js";
+import { ScreenImprovement } from "./screens/improvement.js";
+import { ScreenWiki } from "./screens/wiki.js";
+import { ScreenArchitecture } from "./screens/architecture.js";
+import { ScreenClaudedDocs } from "./screens/clauded-docs.js";
+import { ScreenQueue, QueueNav } from "./screens/queue.js";
+import { ScreenRemoteAccess } from "./screens/remote-access.js";
+
 const { useState: useS, useEffect: useE, useLayoutEffect: useLE, useRef: useR, useCallback: useC } = React;
 
-// NAV 메뉴 — id=해시 라우팅 키 · badge=폴링 주입
+// NAV menu — id = hash routing key · badge = injected by polling
 const NAV = [
 	{ id: "dashboard", label: "Dashboard", icon: "dashboard" },
 	{ id: "cost", label: "Cost & usage", icon: "coin" },
@@ -17,25 +37,25 @@ const NAV = [
 	{ id: "remote-access", label: "Remote access", icon: "smartphone", isLoopbackOnly: true },
 ];
 
-// EDITMODE 마커 — host 프로토콜이 디스크 위 JSON 블록 재기록
+// EDITMODE marker — the host protocol rewrites the JSON block on disk
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
 	density: "comfortable",
 	accent: "#3b82f6",
 } /*EDITMODE-END*/;
 
-// id → screen 컴포넌트 매핑 — 각 screens/*.jsx 가 window 에 self-register
+// id → screen component mapping — each screens/*.jsx exports its component
 const Screens = {
-	dashboard: window.ScreenDashboard,
-	cost: window.ScreenCost,
-	"model-config": window.ScreenModelConfig,
-	agents: window.ScreenAgents,
-	outcomes: window.ScreenOutcomes,
-	improvement: window.ScreenImprovement,
-	wiki: window.ScreenWiki,
-	architecture: window.ScreenArchitecture,
-	"clauded-docs": window.ScreenClaudedDocs,
-	queue: window.ScreenQueue,
-	"remote-access": window.ScreenRemoteAccess,
+	dashboard: ScreenDashboard,
+	cost: ScreenCost,
+	"model-config": ScreenModelConfig,
+	agents: ScreenAgents,
+	outcomes: ScreenOutcomes,
+	improvement: ScreenImprovement,
+	wiki: ScreenWiki,
+	architecture: ScreenArchitecture,
+	"clauded-docs": ScreenClaudedDocs,
+	queue: ScreenQueue,
+	"remote-access": ScreenRemoteAccess,
 };
 
 const NAV_BADGE_POLL_MS = 60_000;
@@ -82,7 +102,7 @@ function onSkipToContent(event) {
 	focusRouteHeading(document.getElementById(MAIN_CONTENT_ID));
 }
 
-// hash 형식 `#screen?per-screen-query` — '?' 앞부분만 screen id
+// hash format `#screen?per-screen-query` — only the part before '?' is the screen id
 function parseHashScreen() {
 	const raw = window.location.hash.replace(/^#/, "").split("?")[0];
 	return NAV_ITEMS.some((n) => n.id === raw) ? raw : "dashboard";
@@ -90,7 +110,6 @@ function parseHashScreen() {
 
 // the icon rail keeps only an item's first count → worst tone first (stable: equal tones keep their source order)
 function getNavBadgesWorstFirst(badges) {
-	const { SEVERITY_RANK } = window.UI;
 	return [...badges].sort((a, b) => (SEVERITY_RANK[b.badgeTone] || 0) - (SEVERITY_RANK[a.badgeTone] || 0));
 }
 
@@ -114,20 +133,32 @@ function Sidebar({ active, onNav, harness, agentsState, queueBadges }) {
 	);
 }
 
+// the phone layout's top line (base.css → .shell-phone-bar, drawn under 640 alone): the menu that stands in for the sidebar, then the page's name;
+// the Queue page draws its own menu in its header and hides this line
+function PhoneBar({ label, onOpenMenu }) {
+	return (
+		<header className="shell-phone-bar">
+			<button type="button" className="btn ghost icon" aria-label="Open the menu" title="Open the menu" onClick={onOpenMenu}>
+				<Icon name="menu" size={16} />
+			</button>
+			<span className="shell-phone-title">{label}</span>
+		</header>
+	);
+}
+
 // the shell's one nav list, badges included → hosted by the sidebar and by the phone layout's menu drawer
 function NavList({ active, onNav, harness, agentsState, queueBadges }) {
-	const { Icon, Badge, getBadgeCount } = window.UI;
 	const dynamicBadges = { ...harnessToNavBadges(harness), ...agentsToNavBadges(agentsState), ...queueBadges };
 	return (
 		<nav aria-label="Primary" className="flex-1 p-2 overflow-y-auto">
 			<div className="space-y-0.5">
 				{NAV_ITEMS.map((n) => {
-					// dynamicBadges 키 존재 = polled (null 이어도 정적 fallback 차단)
+					// a dynamicBadges key present = polled (blocks the static fallback even when null)
 					const hasDyn =
 						dynamicBadges &&
 						Object.prototype.hasOwnProperty.call(dynamicBadges, n.id);
 					const dyn = hasDyn ? dynamicBadges[n.id] : null;
-					// 합성 신호는 `badges` 배열, 단일 신호는 `badge`/`badgeTone` — 둘 다 동일 슬롯 렌더.
+					// a composite signal uses the `badges` array, a single signal `badge`/`badgeTone` — both render in the same slot.
 					const badges = getNavBadgesWorstFirst(
 						dyn?.badges ??
 							(hasDyn
@@ -147,7 +178,7 @@ function NavList({ active, onNav, harness, agentsState, queueBadges }) {
 							title={n.label}
 						>
 							<Icon name={n.icon} size={14} />
-							{/* min-w-0 + truncate — 영문 라벨 + 복수 배지 동시 표시 시 220px 초과분은 라벨 말줄임 (배지는 shrink-0 보존). */}
+							{/* min-w-0 + truncate — with an English label plus several badges, anything over 220px truncates the label (badges keep shrink-0). */}
 							<span className="rail-hide flex-1 min-w-0 truncate">{n.label}</span>
 							{badges.map((b, i) => {
 								// FilledBadge caps only a number child → the numeral is capped here, inside the glyph + description children
@@ -171,20 +202,20 @@ function NavList({ active, onNav, harness, agentsState, queueBadges }) {
 	);
 }
 
-// fetch 헬퍼 — non-2xx 를 reject 로 변환 (Promise.allSettled status='rejected')
+// fetch helper — turns non-2xx into a reject (Promise.allSettled status='rejected')
 function fetchJson(url) {
 	return fetch(url, { headers: { Accept: "application/json" } }).then((r) =>
 		r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)),
 	);
 }
 
-// harness 스토어 초기값 — 'loading' 은 '아직 모름'이고 0 이 아니다(가짜 정상 차단).
+// harness store initial value — 'loading' means 'not known yet', not 0 (blocks a fake healthy).
 const HARNESS_STORE_INITIAL = { status: "loading", data: null };
 
 /**
- * allSettled 결과 → harness 스토어 상태.
- * 실패한 재폴링 → 직전 판독 유지 + `error` 기록 → 표면은 unknown 으로 판독, healthy 아님.
- * 한 번도 답하지 않은 스토어만 error 상태 → fold 가 미수신 구분.
+ * allSettled result → harness store state.
+ * A failed re-poll → keep the previous reading + record `error` → the surface reads unknown, not healthy.
+ * Only a store that never answered is in the error state → the fold can tell not-received apart.
  */
 function toStoreState(settled, prev) {
 	if (settled.status === "fulfilled") return { status: "ready", data: settled.value, error: null };
@@ -217,7 +248,7 @@ async function readHarnessSources(read = fetchJson) {
  * @returns the harness fold, widened with the failed stores' labels and the first failure as the shared-outage cause
  */
 function getHarness(stores) {
-	const fold = window.HealthModel.foldHarness(stores);
+	const fold = foldHarness(stores);
 	const failedKeys = Object.keys(HARNESS_SOURCES).filter((key) => stores[key]?.error != null);
 	return {
 		...fold,
@@ -227,9 +258,9 @@ function getHarness(stores) {
 	};
 }
 
-// harness fold → architecture(System map) nav 슬롯. 두 기여분(KPI 실패 카운트 · 다운 파트)이
-// 한 fold 에서 같이 나오므로 소스별 병합이 필요 없다 — 재폴링이 서로를 덮을 수 없음.
-// 키 존재 = polled 계약 유지: fold 가 아직 아무것도 관측 못 했으면 키 자체를 내지 않는다.
+// harness fold → architecture (System map) nav slot. Both contributions (KPI failure count · down parts)
+// come out of one fold, so no per-source merge is needed — re-polls cannot overwrite each other.
+// Keeps the key-present = polled contract: if the fold has observed nothing yet, the key is not emitted at all.
 function harnessToNavBadges(harness) {
 	if (!harness || harness.status !== "ready") return {};
 
@@ -237,13 +268,13 @@ function harnessToNavBadges(harness) {
 	const failCount = harness.failCount1h;
 	if (failCount > 0) {
 		const title = `${failCount} failed ${failCount === 1 ? "task" : "tasks"} in the last hour`;
-		badges.push({ badge: String(failCount), badgeTone: "warn", glyph: window.UI.TONE_GLYPH.warn, source: "kpi", title, description: title });
+		badges.push({ badge: String(failCount), badgeTone: "warn", glyph: TONE_GLYPH.warn, source: "kpi", title, description: title });
 	}
 	// downNames = the Dashboard lane's harness-alarm set (crit) → numeral + tone match the page, daemons or not
 	const downCount = harness.downNames.length;
 	if (downCount > 0) {
 		const title = `${downCount} harness ${downCount === 1 ? "part" : "parts"} down: ${harness.downNames.join(" · ")}`;
-		badges.push({ badge: String(downCount), badgeTone: "crit", glyph: window.UI.TONE_GLYPH.crit, source: "down", title, description: title });
+		badges.push({ badge: String(downCount), badgeTone: "crit", glyph: TONE_GLYPH.crit, source: "down", title, description: title });
 	}
 	return { architecture: badges.length > 0 ? { badges } : null };
 }
@@ -267,22 +298,24 @@ function agentsToNavBadges(agentsState) {
 	].filter(Boolean);
 	const title = `${unsafeCount} ${unsafeCount === 1 ? "agent" : "agents"} unsafe to route (${split.join(", ")}): ${names}`;
 	const badgeTone = breaker.suspended_count > 0 ? "crit" : "warn";
-	const glyph = window.UI.TONE_GLYPH[badgeTone];
+	const glyph = TONE_GLYPH[badgeTone];
 	return { agents: { badge: String(unsafeCount), badgeTone, glyph, source: "breaker", title, description: title } };
 }
 
-// remote device page — the shared CSRF wrapper goes in before any screen sends a mutation; no UI (a sandbox reading NAV) → loopback
-window.UI?.installRemoteFetch(window);
-const IS_REMOTE_PAGE = window.UI?.isRemotePage(window.location) === true;
+// remote device page — the shared CSRF wrapper goes in before any screen sends a mutation
+installRemoteFetch(window);
+// the Mac's own page — a request refused for its page session renews it and is sent once more; the remote page has its device session instead
+installOwnerFetch(window);
+const IS_REMOTE_PAGE = isRemotePage(window.location);
 const NAV_ITEMS = IS_REMOTE_PAGE ? NAV.filter((item) => !item.isLoopbackOnly) : NAV;
-// index.html's declaration (1280) → every route but the Queue page on a phone, which lays out at the device width
+// index.html's declaration (1280) → tablets and phones in landscape; a phone screen under 640 lays every route out at the device width
 const VIEWPORT_TAG = document.querySelector('meta[name="viewport"]');
 const DESKTOP_VIEWPORT = VIEWPORT_TAG?.getAttribute("content");
 
-// rewritten in place on boot, route change and rotation (screens/queue.jsx → getPhoneViewport)
-function setViewport(screenId) {
+// rewritten in place on boot and rotation (ui.jsx → getPhoneViewport, the one phone declaration)
+function setViewport() {
 	if (!VIEWPORT_TAG) return;
-	const content = (screenId === "queue" && window.QueueNav?.getPhoneViewport(window.screen)) || DESKTOP_VIEWPORT;
+	const content = getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
 // red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
@@ -298,23 +331,22 @@ const REMOTE_ACT_COPY = {
  * @returns "closed" after off; rejects on a refused act, which never leaves the page
  */
 async function deleteRemoteAccess(act) {
-	const { LOGOUT_URL, OFF_URL } = window.UI.REMOTE_PAGE;
+	const { LOGOUT_URL, OFF_URL } = REMOTE_PAGE;
 	const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
 	if (!res.ok) throw new Error(`remote ${act} refused: HTTP ${res.status}`);
-	if (act === "logout") window.location.replace(window.UI.REMOTE_PAGE.SIGN_IN_URL);
+	if (act === "logout") window.location.replace(REMOTE_PAGE.SIGN_IN_URL);
 	return act === "logout" ? "signed-out" : "closed";
 }
 
 /** Remote page only: this device's label plus the two acts that reduce access from here; a revoked device goes to sign-in. */
 function RemoteBanner() {
-	const { Icon, TONE_GLYPH } = window.UI;
 	const [label, setLabel] = useS("");
 	const [act, setAct] = useS({ pending: null, failed: null, state: "open" });
 	useE(() => {
 		let isLive = true;
-		window.UI.readRemoteSession()
+		readRemoteSession()
 			.then((session) => isLive && session && setLabel(session.device.label))
-			.catch((error) => error?.status === 401 && window.location.replace(window.UI.REMOTE_PAGE.SIGN_IN_URL));
+			.catch((error) => error?.status === 401 && window.location.replace(REMOTE_PAGE.SIGN_IN_URL));
 		return () => {
 			isLive = false;
 		};
@@ -337,9 +369,7 @@ function RemoteBanner() {
 	return (
 		<aside aria-label="Remote access" className={barClass} style={META_TEXT_STYLE}>
 			<Icon name="smartphone" size={14} className="text-dim" />
-			<span className="text-dim remote-banner-device" title={label || undefined}>
-				<span className="remote-banner-kind">{label ? "Remote device · " : "Remote device"}</span>{label}
-			</span>
+			<RemoteDeviceLabel label={label} />
 			{act.failed !== null && (
 				<span role="alert" className="text-dim">
 					<span className="text-crit" aria-hidden="true">{TONE_GLYPH.crit}</span> {REMOTE_ACT_COPY[act.failed].failed}
@@ -356,6 +386,33 @@ function RemoteBanner() {
 	);
 }
 
+/**
+ * The banner's device label. Cut short by a narrow banner (base.css → .remote-banner-device on a phone), it becomes a button: a tap shows
+ * the whole label on lines of its own, a second tap folds it back. Whole on one line → plain text, no control.
+ */
+function RemoteDeviceLabel({ label }) {
+	const ref = useR(null);
+	const [isCut, setCut] = useS(false);
+	const [isOpen, setOpen] = useS(false);
+	// measured while folded only: an open label wraps, so it is never cut
+	useLE(() => {
+		const measure = () => {
+			const node = ref.current;
+			if (node && !isOpen) setCut(node.scrollWidth > node.clientWidth);
+		};
+		measure();
+		window.addEventListener("resize", measure);
+		return () => window.removeEventListener("resize", measure);
+	}, [label, isOpen]);
+	const kind = <span className="remote-banner-kind">{label ? "Remote device · " : "Remote device"}</span>;
+	if (!label || (!isCut && !isOpen)) return <span ref={ref} className="text-dim remote-banner-device" title={label || undefined}>{kind}{label}</span>;
+	return (
+		<button ref={ref} type="button" className="text-dim remote-banner-device" aria-expanded={isOpen} title={label} onClick={() => setOpen((open) => !open)}>
+			{kind}{label}
+		</button>
+	);
+}
+
 // a screen that throws while rendering → only the screen area falls back, in fixed words; the error never reaches the page
 class ScreenBoundary extends React.Component {
 	state = { hasFailed: false };
@@ -366,30 +423,32 @@ class ScreenBoundary extends React.Component {
 
 	render() {
 		if (!this.state.hasFailed) return this.props.children;
-		const { EmptyState } = window.UI;
 		const reload = <button type="button" className="btn sm" onClick={() => window.location.reload()}>Reload</button>;
-		return <EmptyState message="This screen could not be shown." action={reload} />;
+		return <EmptyState icon="crit" message="This screen could not be shown" hint="Reload the page to try again." action={reload} />;
 	}
 }
 
 function App() {
-	// tweaks → --accent / data-density 동기화
-	const [tweaks, setTweak] = window.useTweaks(TWEAK_DEFAULTS);
+	// tweaks → sync --accent / data-density
+	const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS);
 
 	const [active, setActive] = useS(parseHashScreen);
 	const [isMenuOpen, setMenuOpen] = useS(false);
 
-	// harness 원본 스토어 — 셸이 한 cadence 로 읽고 fold 가 단일 상태로 접는다.
-	// 화면은 이 fold 만 받는다: 스크린이 같은 payload 를 다시 해석하면 nav 숫자와 어긋난다.
+	// harness source stores — the shell reads them at one cadence and the fold folds them into one state.
+	// Screens receive only this fold: a screen re-interpreting the same payload would disagree with the nav number.
 	const [kpiState, setKpiState] = useS(HARNESS_STORE_INITIAL);
 	const [liveState, setLiveState] = useS(HARNESS_STORE_INITIAL);
 	const [healthState, setHealthState] = useS(HARNESS_STORE_INITIAL);
+	// Effective display tz; the page keys on it. Key change → remount → memoized time strings re-render in the
+	// arrived zone; unchanged zone → no remount. An absent or invalid zone on the health read keeps the default.
+	const [displayTimezone, setShellTimezone] = useS(() => getDisplayTimezone());
 	const [hookState, setHookState] = useS(HARNESS_STORE_INITIAL);
 	const [hookFailState, setHookFailState] = useS(HARNESS_STORE_INITIAL);
 	const [agentsState, setAgentsState] = useS(HARNESS_STORE_INITIAL);
 	const [queueCountState, setQueueCountState] = useS(HARNESS_STORE_INITIAL);
 
-	// density 는 attribute 만 노출, CSS 매핑은 차후
+	// density only exposes the attribute; the CSS mapping comes later
 	useE(() => {
 		document.documentElement.setAttribute("data-density", tweaks.density);
 		document.documentElement.style.setProperty(
@@ -398,14 +457,14 @@ function App() {
 		);
 	}, [tweaks.density, tweaks.accent]);
 
-	// hash → state (뒤로/앞으로, 수동 편집, 딥링크)
+	// hash → state (back/forward, manual edits, deep links)
 	useE(() => {
 		const onHashChange = () => setActive(parseHashScreen());
 		window.addEventListener("hashchange", onHashChange);
 		return () => window.removeEventListener("hashchange", onHashChange);
 	}, []);
 
-	// state → hash (per-screen query suffix 보존, replaceState 로 히스토리 누적 방지)
+	// state → hash (keeps the per-screen query suffix; replaceState avoids piling up history)
 	useE(() => {
 		const cur = window.location.hash.replace(/^#/, "");
 		const qIdx = cur.indexOf("?");
@@ -417,8 +476,8 @@ function App() {
 	}, [active]);
 
 	// harness wave — every harness source on one 60s cadence; a failed read keeps the held data.
-	// 레인/타일이 살아있는 판독을 받아야 하므로 마운트 1회로는 부족하다.
-	// 같은 폴이 Dashboard 하네스 타일의 Retry → 화면이 두 번째 요청 경로를 갖지 않는다.
+	// The lanes/tiles must receive a live reading, so a single mount-time poll is not enough.
+	// The same poll backs the Dashboard harness tile's Retry → the screen never gets a second request path.
 	// one read in flight at a time: the poll, the Dashboard's re-read and the shared Refresh/Retry all join it
 	const isHarnessMountedRef = useR(true);
 	const harnessReadRef = useR(null);
@@ -428,6 +487,12 @@ function App() {
 			.then(([harnessRead, agentsRead, queueCountRead]) => {
 				if (!isHarnessMountedRef.current) return;
 				const settled = harnessRead.value; // readHarnessSources settles every source → never rejects
+				// the zone is set in the batch that stores its read → the page re-keys in the commit that first shows
+				// that read, never one commit later, over a page that had already drawn
+				if (settled.healthState.status === "fulfilled") {
+					setDisplayTimezone(settled.healthState.value?.timezone);
+					setShellTimezone(getDisplayTimezone());
+				}
 				setKpiState((prev) => toStoreState(settled.kpiState, prev));
 				setHealthState((prev) => toStoreState(settled.healthState, prev));
 				setLiveState((prev) => toStoreState(settled.liveState, prev));
@@ -460,26 +525,24 @@ function App() {
 	);
 	// a background Queue tab shows what waits in its title (screens/queue.jsx → getQueueTitle)
 	useE(() => {
-		document.title = active === "queue" && window.QueueNav ? window.QueueNav.getQueueTitle(queueCountState, APP_TITLE) : APP_TITLE;
+		document.title = active === "queue" ? QueueNav.getQueueTitle(queueCountState, APP_TITLE) : APP_TITLE;
 	}, [active, queueCountState]);
 
 	// shared Refresh/Retry → the shell's coalesced harness read (ui.jsx → getHarnessRead)
 	useE(() => {
-		window.UI.setShellBridge({ readHarness: pollHarness });
-		return () => window.UI.setShellBridge();
+		setShellBridge({ readHarness: pollHarness });
+		return () => setShellBridge();
 	}, [pollHarness]);
 
-	const displayTimezone = useDisplayTimezone(healthState.data?.timezone);
 
 	useE(trackInputKind, []);
 
-	// layout phase → a route paints at its own width; a rotation across the breakpoint re-decides it
+	// layout phase → a rotation across the breakpoint re-decides the layout width before the next paint
 	useLE(() => {
-		setViewport(active);
-		const onResize = () => setViewport(active);
-		window.addEventListener("resize", onResize);
-		return () => window.removeEventListener("resize", onResize);
-	}, [active]);
+		setViewport();
+		window.addEventListener("resize", setViewport);
+		return () => window.removeEventListener("resize", setViewport);
+	}, []);
 
 	// route change → page heading focus (drill + sidebar + back/forward); first mount excluded
 	const focusedRoute = useR(active);
@@ -489,7 +552,7 @@ function App() {
 		focusRouteHeading(document.getElementById(MAIN_CONTENT_ID));
 	}, [active]);
 
-	// NAV 클릭 — state 변경 + screen 전환 시 stale query suffix 제거
+	// NAV click — state change + drop the stale query suffix on screen switch
 	const onNavClick = (id) => {
 		setActive(id);
 		const cur = window.location.hash.replace(/^#/, "");
@@ -505,7 +568,7 @@ function App() {
 		onNavClick(id);
 	};
 
-	// nav 숫자 · Dashboard 레인이 읽는 단일 harness 사실.
+	// The single harness fact read by the nav number · Dashboard lanes.
 	const harness = getHarness({
 		kpiState,
 		liveState,
@@ -516,11 +579,10 @@ function App() {
 
 	const Screen = Screens[active];
 	const activeNav = NAV_ITEMS.find((n) => n.id === active);
-	const queueBadges = window.QueueNav?.getQueueNavBadge(queueCountState) ?? {};
-	const { DetailSurface } = window.UI;
+	const queueBadges = QueueNav.getQueueNavBadge(queueCountState);
 
-	// min-h-[100dvh] — architecture (h-full) 가 부모 높이를 배로 끌어올리는 것 차단
-	// dvh — iOS Safari 주소창 가변 영역 안전 (vh 흔들림 회피)
+	// min-h-[100dvh] — stops architecture (h-full) from doubling the parent height
+	// dvh — safe with the iOS Safari address-bar variable area (avoids vh jitter)
 	return (
 		<div
 			lang="en"
@@ -533,6 +595,7 @@ function App() {
 			</a>
 			<Sidebar active={active} onNav={onNavClick} harness={harness} agentsState={agentsState} queueBadges={queueBadges} />
 			<div className="flex-1 min-w-0 flex flex-col">
+				<PhoneBar label={activeNav?.label ?? APP_TITLE} onOpenMenu={() => setMenuOpen(true)} />
 				{IS_REMOTE_PAGE && <RemoteBanner />}
 				<main id={MAIN_CONTENT_ID} tabIndex={-1} className="flex-1 min-w-0 p-page flex flex-col min-h-0">
 					{/* keyed by route → a route change starts the boundary fresh */}
@@ -541,7 +604,7 @@ function App() {
 							<Screen key={displayTimezone} onNav={onNavClick} harness={harness} onRetryHarness={pollHarness} onReadQueueCount={readQueueCount}
 								onOpenMenu={() => setMenuOpen(true)} />
 						) : (
-							<div className="placeholder">Coming soon — '{active}'</div>
+							<EmptyState message="Coming soon" hint={`The '${active}' screen is not available yet.`} />
 						)}
 					</ScreenBoundary>
 				</main>
@@ -554,24 +617,8 @@ function App() {
 	);
 }
 
-/**
- * Effective display tz, seeded from the shell's own /api/health read; the page keys on it.
- * Key change → remount → memoized time strings re-render in the arrived zone; unchanged zone → no remount.
- * @param healthTimezone - `timezone` of the latest health read; absent or invalid keeps the default
- */
-function useDisplayTimezone(healthTimezone) {
-	const [timezone, setTimezone] = useS(() => window.UI.getDisplayTimezone());
-	useE(() => {
-		window.UI.setDisplayTimezone(healthTimezone);
-		setTimezone(window.UI.getDisplayTimezone());
-	}, [healthTimezone]);
-	return timezone;
-}
-
-// 테마(강조색) + 레이아웃(밀도) 두 섹션. TweaksPanel 미로드 시 null
+// Two sections: theme (accent colour) + layout (density)
 function TweaksUI({ tweaks, setTweak }) {
-	const { TweaksPanel, TweakSection, TweakRadio, TweakColor } = window;
-	if (!TweaksPanel) return null;
 	return (
 		<TweaksPanel title="Tweaks">
 			<TweakSection label="Theme">
@@ -596,7 +643,7 @@ function TweaksUI({ tweaks, setTweak }) {
 	);
 }
 
-// #RRGGBB / #RGB → "r g b" CSS 변수 포맷
+// #RRGGBB / #RGB → "r g b" CSS variable format
 function hexToRgbTriplet(hex) {
 	const h = hex.replace("#", "");
 	const n =
@@ -612,6 +659,6 @@ function hexToRgbTriplet(hex) {
 	return `${r} ${g} ${b}`;
 }
 
-// 첫 페인트는 API 를 기다리지 않는다 — 표시 tz 는 App 이 셸 health 폴에서 시드 (useDisplayTimezone)
-setViewport(parseHashScreen());
+// First paint does not wait for the API — the display tz is seeded by App from the shell health poll (pollHarness)
+setViewport();
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);

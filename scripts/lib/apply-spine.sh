@@ -158,7 +158,7 @@ if v is not None and v is not False:
     print(v)
 PY
   )"
-  python3 -c "${py_src}" "${path}" "${manifest}"
+  python3 -I -S -c "${py_src}" "${path}" "${manifest}"
 }
 
 # Predicate: does a three-anchor merge path CLAIM this manifest path? Returns 0

@@ -1,23 +1,29 @@
 // Screen 01 — Dashboard: triage. The Needs you alarm list + one status card of four stats + the week panels;
 // answers only "does anything need me, is the harness healthy" and links every other question to its owning screen.
-// harness 사실은 셸 fold(prop) 단일 출처 — 화면이 harness 스토어를 다시 읽지 않는다.
+// Harness facts come from the shell fold (prop) as the single source — the screen does not re-read the harness stores.
+import {
+  AbsentValue, AlarmRow, AlertCard, Badge, Card, DayTokens, FreshnessStamp, HeadStatus, INITIAL_REGION_STATE, Icon,
+  LAST_KNOWN_TEXT, LOW_N_MIN, Link, LoadingPlaceholder, MachineString, NoWrap, OUTCOME_BREAKAGE_CRIT_SHARE,
+  OUTCOME_OPEN_CAVEAT_WARN_SHARE, PageErrorBanner, PageHeader, RESULT_META, RefreshButton, RetryButton, SplitRow, Stack,
+  StatNotes, StatRow, ToneGlyph, TypeScaleStyle, formatDayRange, formatDecimal, formatInt, formatKstDay, formatPct,
+  formatSpendMultiple, formatSpendSoFar, formatUsdCompact, getErrorCopy, getFetchError, getHeldCause,
+  getMoneyColumnFormat, getNoticePointer, getRegionSummary, getRegionView, getSharedFailure, getWriterCount,
+  getWriterTotal, putRegionData, putRegionFailure, putRegionRequest, resolveOutcomeRate, resolveResultMeta,
+} from "../ui.js";
+
 const { useState: useStateD, useEffect: useEffectD, useRef: useRefD, useCallback: useCallbackD } = React;
 
-// 숫자 포맷 — ui.jsx 공용 SoT 소비 (ui.js 가 dashboard.js 보다 먼저 로드 → window.UI 가용).
-const formatUsdCompact = window.UI.formatUsdCompact;
-const formatInt = window.UI.formatInt;
-
-// Update 컨트롤 상수 (P3-T4) — poll 간격 · stale 컷오프 · 엔드포인트.
-// UPDATE_STALE_MS 는 서버 routes/dashboard.ts DEFAULT_STALE_MS(30분) 미러 — 클라 stale 판정이
-//   서버 sweep 컷오프 이상이어야 retry(apply POST)가 서버 stale-sweep 을 태워 예약 row 를 회수함
-//   (컷오프 미만이면 서버가 아직 in-progress 로 보아 재-apply 가 single_active 로 막힘).
+// Update control constants — poll interval · stale cutoff · endpoints.
+// UPDATE_STALE_MS mirrors the server routes/dashboard.ts DEFAULT_STALE_MS (30 min) — the client stale verdict
+//   must be at or above the server sweep cutoff so a retry (apply POST) triggers the server stale-sweep and reclaims the reserved row
+//   (below the cutoff the server still sees it as in-progress and a re-apply is blocked by single_active).
 const UPDATE_POLL_MS = 5000;
 const UPDATE_STALE_MS = 30 * 60 * 1000;
 const UPDATE_ENDPOINT = '/api/dashboard/update';
 const UPDATE_JOB_ENDPOINT = '/api/dashboard/update-job';
 const UPDATE_STATUS_ENDPOINT = '/api/dashboard/update-status';
-// 라우트가 row 예약 시 넣는 자리표시자 미러 (routes/dashboard.ts PENDING_TARGET_VERSION) — 실제 릴리스 버전은
-//   decoupled job 이 나중에 덮어쓴다. 버전 라벨로 렌더하면 'pending' 이라는 버전이 있는 것처럼 읽힌다.
+// Mirrors the placeholder the route inserts when it reserves a row (routes/dashboard.ts PENDING_TARGET_VERSION) — the real release version
+//   is written later by the decoupled job. Rendering it as a version label would read as if a version called 'pending' existed.
 const UPDATE_PENDING_VERSION = 'pending';
 
 // one endpoint per region → a Retry reloads its own region; the wave reads each once, and UpdateBadge also polls updateJob
@@ -34,18 +40,15 @@ const DASH_WAVE_REGIONS = Object.keys(DASH_REGION_URLS);
 // shell-polled, not a DASH_REGION_URLS entry — its re-read is the shell's harness poll
 const HARNESS_REGION = 'harness';
 
-// 오늘 지출 경보 컷 — 7일 일평균(avg/day)의 1.25배. 규칙 소유는 Cost & usage 계획(clauded-docs/39582);
-// 대시보드는 같은 /api/cost/kpi 를 읽어 그 판정을 소비만 한다 — 두 화면이 같은 분에 다른 답을 내면 안 된다.
+// Today's spend alarm cut — 1.25x the 7-day daily average (avg/day).
+// The dashboard reads the same /api/cost/kpi as the Cost & usage screen — the two screens must not give different answers in the same minute.
 const SPEND_PACE_CUT = 1.25;
 const SPEND_BASELINE_DAYS = 7;
 
-// severity 우선순위 — 레인 정렬 기준. 높을수록 위험.
+// Severity priority — lane sort key. Higher is more severe.
 const SEVERITY_RANK = { crit: 3, warn: 2, info: 1, neutral: 0 };
 
 function ScreenDashboard({ onNav, harness, onRetryHarness }) {
-  const {
-    PageHeader, TypeScaleStyle, FreshnessStamp, RefreshButton, PageErrorBanner, MachineString, INITIAL_REGION_STATE, getRegionSummary,
-  } = window.UI;
 
   const [costState,      setCostState]      = useStateD(INITIAL_REGION_STATE);
   const [agentsState,    setAgentsState]    = useStateD(INITIAL_REGION_STATE);
@@ -96,7 +99,7 @@ function ScreenDashboard({ onNav, harness, onRetryHarness }) {
   const retryStat = useCallbackD((region) => getStatRetry(loadRegion, rereadHarness)(region), [loadRegion, rereadHarness]);
   const refetchUpdateJob = useCallbackD(() => loadRegion('updateJob'), [loadRegion]);
 
-  // harness 판독은 셸 fold 가 공급 — 여기서 재요청하지 않는다(nav 숫자와 어긋나는 원인).
+  // Harness readings are supplied by the shell fold — not re-requested here (that is what makes them disagree with the nav number).
   useEffectD(() => {
     let isCurrentWave = true;
     Promise.all(DASH_WAVE_REGIONS.map(loadRegion)).then((results) => {
@@ -108,7 +111,7 @@ function ScreenDashboard({ onNav, harness, onRetryHarness }) {
   useEffectD(() => () => Object.values(requestsRef.current).forEach((request) => request.abort()), []);
 
   const job = readUpdateJob(updateJobState);
-  // 레인 행 존재 판정은 외부 관측 가능한 view 만 사용 — 배지 내부 phase 는 클릭 후에도 행을 흔들지 않는다.
+  // Lane row presence uses only externally observable views — the badge's internal phase does not shake the row even after a click.
   const installKind = deriveUpdateView({
     availabilityStatus: updateState.status,
     availabilityData: updateState.data,
@@ -131,10 +134,10 @@ function ScreenDashboard({ onNav, harness, onRetryHarness }) {
 
   return (
     <div className="flex flex-col">
-      {/* 타입 스케일 토큰 (ui.jsx SoT) — 멱등 마운트. .fs-* 유틸 + --fs-* CSS var 공급. */}
+      {/* Type scale tokens (ui.jsx SoT) — idempotent mount. Supplies .fs-* utilities + --fs-* CSS vars. */}
       <TypeScaleStyle/>
       <style>{`
-        /* update 진행 스피너 — reduced-motion 은 회전 정지(정적 아이콘 + Badge/라벨이 상태 운반). */
+        /* Update progress spinner — reduced-motion stops the rotation (a static icon + Badge/label carry the state). */
         @keyframes ga-spin { to { transform: rotate(360deg); } }
         .ga-spin { animation: ga-spin 0.9s linear infinite; transform-origin: center; }
         @media (prefers-reduced-motion: reduce) { .ga-spin { animation: none; } }
@@ -152,7 +155,7 @@ function ScreenDashboard({ onNav, harness, onRetryHarness }) {
         /* tracks capped at the cell cap → capped cells keep even 2px gaps instead of floating in wider tracks */
         /* one fixed label track, sized to the widest label "Wed ×2" → a folded weekday never shifts the grid */
         .dash-hour-grid { display: grid; grid-template-columns: 3rem repeat(24, minmax(0, 1.25rem)); justify-content: start; align-items: center; }
-        /* neutral ink ramp (spec 44084 §4.1) → the lowest run hour clears 3:1 on the card; a zero hour is an outline, never a fill */
+        /* neutral ink ramp → the lowest run hour clears 3:1 on the card; a zero hour is an outline, never a fill */
         .dash-hour-cell, .dash-hour-swatch { border-radius: 2px; }
         .dash-hour-cell { aspect-ratio: 1; }
         .dash-hour-swatch { width: 12px; height: 12px; }
@@ -167,7 +170,6 @@ function ScreenDashboard({ onNav, harness, onRetryHarness }) {
       <div className="flex-shrink-0">
         <PageHeader
           title="Dashboard"
-          sub={<span className="fs-meta">Triage</span>}
           freshness={
             <>
               {version && <MachineString className="fs-meta text-dim">{version}</MachineString>}
@@ -211,12 +213,11 @@ const NO_SHARED_SOURCES = Object.freeze([]);
 // ≥2 sources failing on one cause (stats + week panels, unloaded or held) → one page banner carries the only Retry
 // panels on another cause keep their own Retry → the stats' banner still stands without them
 function getPageSharedFailure(stats, panels = []) {
-  const { getSharedFailure } = window.UI;
   const statEntries = stats.map((stat) => ({ source: stat.source, error: stat.error }));
   return getSharedFailure([...statEntries, ...panels]) ?? getSharedFailure(statEntries);
 }
 
-// "Needs you" (spec 44084 §3.3) — one list card of alarm rows, worst first; no alarm → no card, no text, no space
+// "Needs you" — one list card of alarm rows, worst first; no alarm → no card, no text, no space
 // the polite region stays mounted so a later row is announced, and it announces each row → no row carries a role
 function AlarmLane({ alarms, onNav, updateState, updateJobState, onRefetchJob }) {
   const isIdle = alarms.length === 0;
@@ -241,7 +242,6 @@ function AlarmLane({ alarms, onNav, updateState, updateJobState, onRefetchJob })
 
 // one alarm row — the amount-first title, an optional detail, then a Link to the owning page or the row's own control (children)
 function AlarmLaneRow({ alarm, onNav, children }) {
-  const { AlarmRow, Link } = window.UI;
   const actions = children || alarm.target ? (
     <>
       {children}
@@ -265,9 +265,8 @@ const DASH_STATUS_ID = 'dash-status';
 
 const RESULTS_STAT_POINTER = 'the Failed or blocked stat above';
 
-// spec 44084 §9 — one card, four stats (label, value, one context line); every counting rule and window behind one ⓘ
+// One card, four stats (label, value, one context line); every counting rule and window behind one ⓘ
 function StatusCard({ stats, onRetry, sharedSources = NO_SHARED_SOURCES }) {
-  const { Card, StatRow, StatNotes } = window.UI;
   const noted = stats.filter((stat) => stat.notes?.length > 0);
   const items = stats.map((stat) => buildStatItem(stat, { onRetry, isRetryShared: sharedSources.includes(stat.source) }));
   return (
@@ -289,17 +288,16 @@ function buildStatItem(stat, { onRetry, isRetryShared }) {
   };
 }
 
-// windows in labels read "7d" (spec 44084 §9); prose spells "7 days"
+// windows in labels read "7d"; prose spells "7 days"
 function getStatLabel(stat) {
   return stat.window ? `${stat.label}, ${stat.window}` : stat.label;
 }
 
 // the one visible line: the builder's context or a banner pointer; the stat's own Retry rides it
 function getStatContext(stat, { onRetry, isRetryShared }) {
-  const { DayTokens, HeadStatus, RetryButton } = window.UI;
   const isCovered = isRetryShared && stat.error != null;
   // a banner-carried outage is stated once, above → the value reads Not loaded, the line is the pointer alone
-  const text = isCovered && stat.status === 'error' ? window.UI.getNoticePointer() : stat.context;
+  const text = isCovered && stat.status === 'error' ? getNoticePointer() : stat.context;
   const hasRetry = Boolean(stat.canRetry) && !isRetryShared;
   if (!text && !hasRetry) return null;
   const line = <DayTokens>{text}</DayTokens>;
@@ -320,7 +318,6 @@ function getStatContext(stat, { onRetry, isRetryShared }) {
 const FIRING_TONES = new Set(['warn', 'crit']);
 
 function StatValue({ stat }) {
-  const { AbsentValue, ToneGlyph } = window.UI;
   if (stat.absent) return <AbsentValue kind={stat.absent}/>;
   const figure = <span className={`whitespace-nowrap${stat.isBusy ? ' opacity-70' : ''}`}>{stat.value}</span>;
   if (!FIRING_TONES.has(stat.tone) || stat.isContextTripped) return figure;
@@ -329,7 +326,6 @@ function StatValue({ stat }) {
 
 // the card's one ⓘ — each stat's notes led by its label
 function buildStatNote(stat) {
-  const { DayTokens } = window.UI;
   return { key: stat.id, label: getStatLabel(stat), info: <DayTokens>{stat.notes.join(' ')}</DayTokens> };
 }
 
@@ -338,14 +334,14 @@ function buildStatNote(stat) {
 function WeekRow({ spendState, outcomesState, heatmapState, onRetrySpend, onRetryHeatmap, sharedSources = NO_SHARED_SOURCES }) {
   return (
     <>
-      <window.UI.SplitRow ratio={hasHourGridSlot(heatmapState) ? 'rest:content' : '1:1'}>
+      <SplitRow ratio={hasHourGridSlot(heatmapState) ? 'rest:content' : '1:1'}>
         <WeekPanel id="dash-week-results" title="Task results" state={outcomesState} source="task results"
           note={`${OUTCOME.COUNTING_NOTE} ${RESULTS_PANEL_NOTE}`} isRetryShared={sharedSources.includes('task results')}
           render={(data) => <ResultPanel panel={buildResultPanel(data)}/>}/>
         <WeekPanel id="dash-week-hours" title="Runs by hour" state={heatmapState} source="runs by hour"
           note={(data) => <HourGridNote grid={data ? buildHourGrid(data) : null}/>} onRetry={onRetryHeatmap} isRetryShared={sharedSources.includes('runs by hour')}
           render={(data) => <HourGrid grid={buildHourGrid(data)}/>}/>
-      </window.UI.SplitRow>
+      </SplitRow>
       <WeekPanel id="dash-week-spend" title="Spend per day" state={spendState} source="daily spend" onRetry={onRetrySpend}
         isRetryShared={sharedSources.includes('daily spend')}
         render={(data) => <SpendStrip strip={buildSpendStrip(data.points)}/>}/>
@@ -364,14 +360,13 @@ function hasHourGridSlot(state) {
 // a panel without onRetry shares its source with a stat → the stat speaks for the failure, the panel only points to it
 // note: a sentence, or (data | null) → the drawer body, so a fact read from the payload joins the method it qualifies
 function WeekPanel({ id, title, state, source, onRetry, render, note = null, isRetryShared = false }) {
-  const { Card, LoadingPlaceholder, Stack } = window.UI;
   const view = getPanelView(state);
   const hasData = view === 'ready' || view === 'held';
   const info = note && (typeof note === 'function' ? note(hasData ? state.data : null) : <p className="fs-body">{note}</p>);
-  // a held reading says Last known in plain words beside the title, never a badge (spec 44084 §3)
+  // a held reading says Last known in plain words beside the title, never a badge
   return (
     <section id={id} aria-label={title} aria-busy={state.busy ? 'true' : undefined}>
-      <Card title={title} sub={view === 'held' ? window.UI.LAST_KNOWN_TEXT : null} info={info}>
+      <Card title={title} sub={view === 'held' ? LAST_KNOWN_TEXT : null} info={info}>
         <Stack gap="list">
           {view === 'loading' && <LoadingPlaceholder label={title.toLowerCase()}/>}
           <PanelFailure id={id} view={view} state={state} source={source} onRetry={onRetry} isRetryShared={isRetryShared}/>
@@ -384,18 +379,17 @@ function WeekPanel({ id, title, state, source, onRetry, render, note = null, isR
 
 // held data whose latest read failed → 'held', the same last-known rule markHeldStat applies to the stats
 function getPanelView(state) {
-  const view = window.UI.getRegionView(state);
+  const view = getRegionView(state);
   return view === 'ready' && state.error != null ? 'held' : view;
 }
 
 // a failure the page banner carries points up to it → one cause, one Retry
 // held → the head already says Last known and names the panel, so the body is one bare line
 function PanelFailure({ id, view, state, source, onRetry, isRetryShared }) {
-  const { AlertCard, RetryButton, getErrorCopy } = window.UI;
   if (view !== 'error' && view !== 'held') return null;
   if (!onRetry || isRetryShared) {
     const lead = view === 'held' ? "Couldn't refresh" : 'Not loaded';
-    return <p className="fs-meta text-dim">{window.UI.getNoticePointer(lead, isRetryShared ? undefined : RESULTS_STAT_POINTER)}</p>;
+    return <p className="fs-meta text-dim">{getNoticePointer(lead, isRetryShared ? undefined : RESULTS_STAT_POINTER)}</p>;
   }
   const retry = <RetryButton onRetry={onRetry} isBusy={state.busy} isInline focusTargetId={id}/>;
   if (view === 'held') return <AlertCard tone="neutral" surface="bare" title="Couldn't refresh." actions={retry}/>;
@@ -407,14 +401,14 @@ function PanelFailure({ id, view, state, source, onRetry, isRetryShared }) {
 // no span (a payload without window dates) → the count alone
 function SpanLine({ span, children }) {
   if (span == null) return <p className="fs-meta text-dim">{children}</p>;
-  return <p className="fs-meta text-dim"><window.UI.DayTokens>{span}</window.UI.DayTokens>{children != null && <> · {children}</>}</p>;
+  return <p className="fs-meta text-dim"><DayTokens>{span}</DayTokens>{children != null && <> · {children}</>}</p>;
 }
 
 // the server zero-fills each day → no points at all means no window to state
 function SpendStrip({ strip }) {
   if (strip.bars.length === 0) return <p className="fs-meta text-dim">No spend recorded</p>;
   const max = Math.max(...strip.bars.map((bar) => bar.cost)) || 1;
-  const formatCost = window.UI.getMoneyColumnFormat(strip.bars.map((bar) => bar.cost));
+  const formatCost = getMoneyColumnFormat(strip.bars.map((bar) => bar.cost));
   return (
     <>
       <SpanLine span={strip.span}/>
@@ -438,7 +432,6 @@ function SpendStrip({ strip }) {
 // a result's bar is a quantity → the data colour; the label word (ui.jsx RESULT_META) names the result
 // the breakage group under the result rows → a block gap marks the boundary
 function ResultPanel({ panel }) {
-  const { Stack } = window.UI;
   const subLine = <SpanLine span={panel.span}>{formatInt(panel.writerTotal)} task results</SpanLine>;
   if (panel.writerTotal <= 0) return subLine;
   return (
@@ -448,7 +441,7 @@ function ResultPanel({ panel }) {
         <ul className="flex flex-col gap-list">
           {panel.rows.map((row) => (
             <li key={row.result} className="dash-result-row gap-label-inline fs-body">
-              <span>{window.UI.resolveResultMeta(row.result).label}</span>
+              <span>{resolveResultMeta(row.result).label}</span>
               <div aria-hidden="true">
                 <div className="dash-result-fill text-data" style={{ width: `${(row.count / panel.writerTotal) * 100}%` }}/>
               </div>
@@ -463,12 +456,11 @@ function ResultPanel({ panel }) {
   );
 }
 
-// the whole row is one Link (spec 44084 §9.1) → name left, count and the Link's arrow right
+// the whole row is one Link → name left, count and the Link's arrow right
 function BreakageAgents({ agents }) {
-  const { Link } = window.UI;
   if (agents.length === 0) return <p className="fs-meta text-dim">No agent had a failed or blocked run.</p>;
   return (
-    <window.UI.Stack gap="list">
+    <Stack gap="list">
       <h3 className="fs-meta text-dim">Most failed or blocked</h3>
       <ul className="flex flex-col gap-list">
         {agents.map((row) => (
@@ -482,7 +474,7 @@ function BreakageAgents({ agents }) {
           </li>
         ))}
       </ul>
-    </window.UI.Stack>
+    </Stack>
   );
 }
 
@@ -533,7 +525,6 @@ function HourGrid({ grid }) {
 
 // the ⓘ drawer — the basis and the window's date count; the weekday fold once the payload names a doubled weekday
 function HourGridNote({ grid }) {
-  const { NoWrap } = window.UI;
   return (
     <>
       <p className="fs-body">{HOUR.GRID_BASIS}{grid?.dateCount ? ` Covers ${grid.dateCount} calendar dates.` : ''}</p>
@@ -582,16 +573,15 @@ function getDrillClick(target, onNav) {
   };
 }
 
-// 0. Update control — self-update 통지를 toolbar 컴팩트 3-state 배지로 렌더(구 full-width 카드 대체).
-//   단일 원자적 apply: yellow "Update available <target>"(클릭) → updating(spinner) → green "✓ <version>"(persistent
-//   resting). availability(/api/dashboard/update-status) + update-job(/api/dashboard/update-job) poll 로 구동 ·
-//   {mode:'apply'} POST 계약과 job poll 은 불변. 4상태가 모양(window.UI.Badge) 공유 — tone/선행 아이콘/텍스트/상호작용만
-//   상태별로 바뀐다(색 단독 신호 아님: 선행 Icon 이 shape+color dual-encode). heartbeat 초과 in-progress 는 stalled →
-//   failed(crit, 클릭=재시도)로 degrade(영구 spinner 금지). 非actionable verdict(unknown/source-dev) + 무 job → null(무신호).
+// 0. Update control — renders the self-update notice as a compact 3-state toolbar badge.
+//   Single atomic apply: yellow "Update available <target>" (click) → updating (spinner) → green "✓ <version>" (persistent
+//   resting). Driven by polling availability (/api/dashboard/update-status) + update-job (/api/dashboard/update-job) ·
+//   the {mode:'apply'} POST contract and job poll are unchanged. The 4 states share a shape (Badge) — only tone/leading icon/text/interaction
+//   change per state (not a colour-only signal: the leading Icon dual-encodes shape+color). An in-progress job past the heartbeat is stalled →
+//   degrades to failed (crit, click = retry) (no permanent spinner). A non-actionable verdict (unknown/source-dev) + no job → null (no signal).
 function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
-  const { Icon, Badge } = window.UI;
-  const [phase,       setPhase]       = useStateD('idle');  // idle | working (apply POST 전송 중, 낙관적 updating)
-  const [actionError, setActionError] = useStateD(null);    // { message, canRetry } | null (mutation 오류 → failed)
+  const [phase,       setPhase]       = useStateD('idle');  // idle | working (apply POST in flight, optimistic updating)
+  const [actionError, setActionError] = useStateD(null);    // { message, canRetry } | null (mutation error → failed)
 
   const job = readUpdateJob(jobState);
 
@@ -605,8 +595,8 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
     staleMs: UPDATE_STALE_MS,
   });
 
-  // updating 뷰에서만 poll — completed/failed/current 전이 시 interval 해제(무한 spinner + 무의미 poll 차단).
-  //   poll 은 부모 jobState 갱신 → 재렌더 → now 전진 → stale(→failed) 판정.
+  // Poll only in the updating view — clear the interval on completed/failed/current (blocks an endless spinner + pointless polling).
+  //   The poll updates the parent jobState → re-render → now advances → stale (→ failed) verdict.
   const isPolling = view.kind === 'updating';
   useEffectD(() => {
     if (!isPolling) return undefined;
@@ -614,18 +604,18 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
     return () => clearInterval(timer);
   }, [isPolling, onRefetchJob]);
 
-  // 단일 원자적 apply — 즉시 적용. 성공 응답은 status:'enqueued' 단일 결과라 job poll 로 일원화된다
-  //   (라우트가 사전 검사 없이 예약하므로 이미 최신인 설치도 job 을 받는다). single_active(409) 는
-  //   live job 노출로 인계, 그 외 오류는 crit failed 배지(클릭=재-apply).
+  // Single atomic apply — applies immediately. The success response is a single status:'enqueued' result, unified into the job poll
+  //   (the route reserves without a pre-check, so an install that is already current also gets a job). single_active (409) hands
+  //   over to showing the live job; any other error becomes a crit failed badge (click = re-apply).
   const startApply = useCallbackD(async () => {
     setActionError(null);
     setPhase('working');
 
     const res = await postUpdate({ mode: 'apply' });
-    setPhase('idle'); // 낙관적 working 종료 — 이후 분기가 failed/current/job-poll 로 인계.
+    setPhase('idle'); // end optimistic working — the following branches hand over to failed/current/job-poll.
 
     if (!res.ok) {
-      // 409 single_active — 이미 예약된 update 존재 → error 대신 live job 노출로 인계.
+      // 409 single_active — an update is already reserved → hand over to showing the live job instead of an error.
       if (res.status === 409 && res.data && res.data.error === 'single_active') {
         onRefetchJob();
         return;
@@ -633,7 +623,7 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
       setActionError({ message: mutationErrorMessage(res.status, res.data), canRetry: true });
       return;
     }
-    // status:'enqueued' — decoupled job 기동. poll 로 진행상태 인계.
+    // status:'enqueued' — decoupled job started. The poll takes over the progress state.
     onRefetchJob();
   }, [onRefetchJob]);
 
@@ -644,7 +634,7 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
 
   let cluster;
   switch (view.kind) {
-    // available — yellow(warn) 클릭 배지. 타깃 버전만 표기(e.g. "Update available 1.0.1", "1.0.0 → 1.0.1" 아님). 클릭=startApply.
+    // available — yellow (warn) clickable badge. Shows only the target version (e.g. "Update available 1.0.1", not "1.0.0 → 1.0.1"). Click = startApply.
     case 'available': {
       const latest = (availabilityData && availabilityData.latest_version) || 'latest';
       cluster = (
@@ -654,7 +644,7 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
       );
       break;
     }
-    // updating — spinner(모양+motion=tone carrier)를 pill 내부 leading glyph 로 배치. 다른 state 와 동일하게 심볼이 배지 안에 들어감. 非클릭(span → 내재적 비활성).
+    // updating — the spinner (shape + motion = tone carrier) sits as the leading glyph inside the pill. As in the other states, the symbol is inside the badge. Not clickable (span → inherently inactive).
     case 'updating': {
       const target = getJobVersion(job);
       cluster = (
@@ -664,8 +654,8 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
       );
       break;
     }
-    // current — green(ok) persistent resting 배지. 인접 "All clear" 와 동일 idiom(check icon + --dim 버전 라벨).
-    //   completed job → target_version, 그 외(availability current) → local_version. ✓ 는 icon=true 가 그림(리터럴 금지).
+    // current — green (ok) persistent resting badge. Same idiom as the adjacent "All clear" (check icon + --dim version label).
+    //   completed job → target_version, otherwise (availability current) → local_version. The ✓ is drawn by icon=true (no literal).
     case 'current': {
       const version = (job && job.status === 'completed' && getJobVersion(job))
         || (availabilityData && availabilityData.local_version)
@@ -673,7 +663,7 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
       cluster = <Badge role="status" tone="ok" icon>{version}</Badge>;
       break;
     }
-    // failed — crit 클릭 배지(재시도). actionError / job failed / stalled in-progress 를 하나로 접음. dead-end 아님.
+    // failed — crit clickable badge (retry). Folds actionError / job failed / stalled in-progress into one. Not a dead end.
     case 'failed':
       cluster = (
         <Badge role="status" tone="crit" icon interactive title="Retry update" onClick={startApply}>
@@ -685,8 +675,8 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
       return null;
   }
 
-  // 아이콘은 aria-hidden(Badge 기본) → 라벨 텍스트를 aria-live 래퍼가 안내(updating→current 전이 통지, Badge 자체 DOM role 없음).
-  //   failed = role=alert(assertive), 그 외 = role=status(polite). 래퍼 inline-flex 는 updating 의 spinner+배지 클러스터 정렬.
+  // The icon is aria-hidden (Badge default) → an aria-live wrapper announces the label text (updating→current transition notice; Badge itself has no DOM role).
+  //   failed = role=alert (assertive), otherwise = role=status (polite). The wrapper's inline-flex aligns the updating spinner+badge cluster.
   return (
     <span
       role={isAlert ? 'alert' : 'status'}
@@ -697,18 +687,18 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
   );
 }
 
-// UpdateBadge 상태 머신(순수) — 5 kind: hidden | available | updating | current | failed.
-//   우선순위: actionError → failed · working phase → updating(낙관적) · job poll(completed→current sticky /
-//   failed→failed / in-progress→ age>staleMs 면 failed[stalled] 아니면 updating) · availability
-//   (update-available→available / current→current[resting]) · else hidden. completed 는 age 게이트 없이
-//   sticky(green 유지) — job 이 availability 보다 우선이라 stale 한 update-available 로 되돌아가지 않는다.
+// UpdateBadge state machine (pure) — 5 kinds: hidden | available | updating | current | failed.
+//   Priority: actionError → failed · working phase → updating (optimistic) · job poll (completed→current sticky /
+//   failed→failed / in-progress→ failed[stalled] if age>staleMs, otherwise updating) · availability
+//   (update-available→available / current→current[resting]) · else hidden. completed is sticky with no age gate
+//   (stays green) — the job wins over availability, so it never falls back to a stale update-available.
 function deriveUpdateView(args) {
   const { availabilityStatus, availabilityData, job, phase, actionError, now, staleMs } = args;
 
   if (actionError) return { kind: 'failed' };
   if (phase === 'working') return { kind: 'updating' };
 
-  // job poll 소비 — completed 는 sticky(무 age 게이트), stalled in-progress 는 failed 로 degrade.
+  // Consume the job poll — completed is sticky (no age gate); a stalled in-progress degrades to failed.
   if (job) {
     if (job.status === 'completed') return { kind: 'current' };
     if (job.status === 'failed') return { kind: 'failed' };
@@ -726,15 +716,15 @@ function deriveUpdateView(args) {
   return { kind: 'hidden' };
 }
 
-// job row 의 표시 가능한 릴리스 버전 — 자리표시자와 빈 값은 null. 호출부는 null 일 때 버전 없는 라벨로 떨어진다.
+// The displayable release version of a job row — the placeholder and empty values are null. Callers fall back to a version-less label on null.
 function getJobVersion(job) {
   const version = job && job.target_version;
   if (!version || version === UPDATE_PENDING_VERSION) return null;
   return version;
 }
 
-// POST /api/dashboard/update — JSON body(mode: 'apply'). { ok, status, data } 정규화(네트워크
-//   실패도 typed shape 로 흡수).
+// POST /api/dashboard/update — JSON body (mode: 'apply'). Normalised to { ok, status, data } (network
+//   failures are absorbed into the typed shape too).
 async function postUpdate(body) {
   try {
     const res = await fetch(UPDATE_ENDPOINT, {
@@ -749,7 +739,7 @@ async function postUpdate(body) {
   }
 }
 
-// 서버 error taxonomy → 사용자 문구(types/dashboard.ts UpdateMutationErrorBody 미러).
+// Server error taxonomy → user wording (mirrors types/dashboard.ts UpdateMutationErrorBody).
 function mutationErrorMessage(status, data) {
   const code = data && data.error;
   const reason = data && data.reason;
@@ -764,7 +754,7 @@ function mutationErrorMessage(status, data) {
 // ── Pure builders (the lane union and the stat row) ──
 
 // the lane union — one row per firing Status-card source + the install state; a firing stat shows only its glyph,
-// so its sentence lives here (spec 44084 §9). Learning · Wiki · Models alarms ride their own nav counts
+// so its sentence lives here. Learning · Wiki · Models alarms ride their own nav counts
 /** @param sources - the region states by key (harness, outcomesState, agentsState, costState, updateState), plus `installKind` */
 function buildAlarms(sources) {
   const rows = ALARM_SOURCES.flatMap(({ alarmId, build }) => {
@@ -798,7 +788,7 @@ function describePartState(count, isDown) {
 // the Task results stat's rule, worded: the tripped line's share and its count — the thresholds stay behind the stat's ⓘ
 function buildOutcomeAlarm({ outcomesState }) {
   if (outcomesState?.data == null) return null;
-  const rate = window.UI.resolveOutcomeRate(outcomesState.data);
+  const rate = resolveOutcomeRate(outcomesState.data);
   if (!FIRING_TONES.has(rate.tone)) return null;
   const isCrit = rate.tone === 'crit';
   const count = isCrit ? rate.breakage : rate.openCaveats;
@@ -857,13 +847,13 @@ function hasHeldPartRead(harness) {
   return (harness.unreadSources ?? []).some((source) => source !== FAILURE_COUNT_SOURCE);
 }
 
-// 오늘 누계(so-far) 또는 일간 pace 가 7일 일평균의 컷을 넘는지 — Cost 화면과 같은 payload·같은 컷.
-// 기준 0 → 'no-basis'(가짜 +100% 금지) · 미수신 → 'unavailable'.
+// Whether today's running total (so-far) or the daily pace crosses the cut of the 7-day daily average — same payload and same cut as the Cost screen.
+// Basis 0 → 'no-basis' (no fake +100%) · not received → 'unavailable'.
 function resolveSpendPace(costState) {
   if (!costState || costState.status !== 'ready') return { status: 'unavailable', today: null, basis: null, pace: null };
   const k = costState.data || {};
   const today = Number(k.today_cost_usd) || 0;
-  // pace = 3h burn 의 일간 외삽 — so-far 만 보면 이른 시각의 과열은 하루가 끝나야 읽힌다.
+  // pace = daily extrapolation of the 3h burn — looking only at so-far, early-hour overheating would show only once the day ends.
   const pace = (Number(k.burn_rate_3h_usd_per_hour) || 0) * 24;
   const basis = (Number(k.window_7d_cost_usd) || 0) / SPEND_BASELINE_DAYS;
   if (basis <= 0) return { status: 'no-basis', today, basis, pace };
@@ -896,7 +886,6 @@ const UNREAD_LINE = Object.freeze({ tone: 'unknown', isContextTripped: true });
 // the failed refresh → the line's title and the card's ⓘ · shared freshness rule → a held warn/crit keeps its alarm, a held all-clear reads unknown
 function markHeldStat(stat, state) {
   if (stat.status === 'loading' || stat.status === 'error' || state?.error == null) return stat;
-  const { LAST_KNOWN_TEXT, getHeldCause } = window.UI;
   const isAlarm = FIRING_TONES.has(stat.tone);
   const cause = getHeldCause(stat.source);
   return {
@@ -956,7 +945,7 @@ function getHarnessVerdict(harness, isPartlyUnread, coverage) {
 // the held line's shape → the state alone on the line, every unread source in the title and the ⓘ note
 function describeUnread(harness, lostCount) {
   const sources = harness.unreadSources.join(' · ');
-  if (lostCount === 0) return { context: window.UI.LAST_KNOWN_TEXT, cause: window.UI.getHeldCause(sources) };
+  if (lostCount === 0) return { context: LAST_KNOWN_TEXT, cause: getHeldCause(sources) };
   const context = `${formatInt(lostCount)} not read`;
   return { context, cause: `${context} — couldn't read ${sources}` };
 }
@@ -978,7 +967,7 @@ function joinPartNames(names) {
 // before the first read → loading; a failure with no data → failed; anything else → null, the builder reads the data
 // a cold error stays 'error' through its Retry (getRegionView) → the focused Retry never becomes a loader
 function buildPendingStat(base, state) {
-  const view = state ? window.UI.getRegionView(state) : 'loading';
+  const view = state ? getRegionView(state) : 'loading';
   if (view === 'loading') return { ...base, status: 'loading', tone: 'neutral', value: null, context: null };
   if (view === 'error') return buildFailedStat(base, state.error);
   return null;
@@ -986,7 +975,7 @@ function buildPendingStat(base, state) {
 
 // the shared error copy on the stat's own line; what to do next and the raw answer ride the card's ⓘ
 function buildFailedStat(base, error) {
-  const copy = window.UI.getErrorCopy(error, base.source);
+  const copy = getErrorCopy(error, base.source);
   return {
     ...base, ...UNREAD_LINE, status: 'error', value: null, absent: 'not-loaded', context: copy.sentence,
     notes: [copy.next, copy.detail].filter(Boolean), error, canRetry: true,
@@ -1000,7 +989,7 @@ function buildOutcomeStat(outcomesState) {
   };
   const pending = buildPendingStat(base, outcomesState);
   if (pending) return pending;
-  const rate = window.UI.resolveOutcomeRate(outcomesState.data);
+  const rate = resolveOutcomeRate(outcomesState.data);
   const trend = describeOutcomeTrend(rate, outcomesState.data?.prior_window);
   return {
     ...base, status: OUTCOME.STAT_STATUS[rate.status], tone: rate.tone,
@@ -1046,7 +1035,6 @@ function describeOutcomeContext(rate) {
 
 // the alert lines and the caveat share → behind ⓘ, beside the counting rule
 function describeOutcomeLines(rate) {
-  const { LOW_N_MIN, OUTCOME_BREAKAGE_CRIT_SHARE, OUTCOME_OPEN_CAVEAT_WARN_SHARE } = window.UI;
   if (rate.status === 'low-n') return [`Needs ${LOW_N_MIN} task results to judge.`];
   if (!OUTCOME.JUDGED.has(rate.status)) return [];
   const caveats = `Open caveats ${getSharePct(rate.openCaveats, rate.writerTotal)} (${formatInt(rate.openCaveats)})`;
@@ -1059,27 +1047,27 @@ function describeOutcomeLines(rate) {
 // shares, never counts → a busier week at the same failure rate reads level
 function describeOutcomeTrend(rate, prior) {
   if (!prior || !OUTCOME.JUDGED.has(rate.status)) return null;
-  const priorRange = window.UI.formatDayRange(prior);
-  const priorRate = window.UI.resolveOutcomeRate(prior);
+  const priorRange = formatDayRange(prior);
+  const priorRate = resolveOutcomeRate(prior);
   if (!OUTCOME.JUDGED.has(priorRate.status)) return `No comparison — too few task results in ${priorRange}`;
   const points = (rate.breakage / rate.writerTotal - priorRate.breakage / priorRate.writerTotal) * 100;
-  const change = Math.abs(points) < 0.05 ? 'Level' : `${points > 0 ? 'Up' : 'Down'} ${window.UI.formatDecimal(Math.abs(points))} pts`;
+  const change = Math.abs(points) < 0.05 ? 'Level' : `${points > 0 ? 'Up' : 'Down'} ${formatDecimal(Math.abs(points))} pts`;
   return `${change} since ${formatDay(prior.period_end)} vs ${getSharePct(priorRate.breakage, priorRate.writerTotal)} in ${priorRange}`;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // server-anchored YYYY-MM-DD → MM-DD; never re-derived from the browser clock
-const formatDay = window.UI.formatKstDay;
+const formatDay = formatKstDay;
 
 function formatAlertLine(share) {
-  return window.UI.formatPct(share * 100);
+  return formatPct(share * 100);
 }
 
 // headline share without its counts → the value stays on one line; the counts ride the context line
 // callers pass a writer total past the low-n gate → the denominator is never 0
 function getSharePct(numerator, denominator) {
-  return window.UI.formatPct((numerator / denominator) * 100);
+  return formatPct((numerator / denominator) * 100);
 }
 
 // stat 3 — fleet. headline = suspended agents from the circuit-breaker summary; an unloaded breaker is unavailable, never 0
@@ -1155,15 +1143,14 @@ function describeSpendTrend(harness) {
   const change = (ratio - 1) * 100;
   const comparand = `${formatUsdCompact(prior)} yesterday by this time`;
   if (change === 0) return `Level with ${comparand}`;
-  // a rise of 100% or more is a multiple (spec 44084 §2.1) → no three-digit percentage
+  // a rise of 100% or more is a multiple → no three-digit percentage
   if (ratio >= 2) return `${ratio.toFixed(1)}\u00d7 yesterday by this time (${formatUsdCompact(prior)})`;
-  return `${change > 0 ? 'Up' : 'Down'} ${window.UI.formatPct(Math.abs(change))} on ${comparand}`;
+  return `${change > 0 ? 'Up' : 'Down'} ${formatPct(Math.abs(change))} on ${comparand}`;
 }
 
-// amount first (spec 44084 §3.4) — the verdict trips on the larger of so-far and pace → the title names that leg,
+// amount first — the verdict trips on the larger of so-far and pace → the title names that leg,
 // the detail its multiple of the 7-day average
 function describeSpendAlarm(spend) {
-  const { formatSpendSoFar, formatSpendMultiple } = window.UI;
   const soFar = formatSpendSoFar(spend.today);
   const isPaceLed = spend.pace >= spend.today;
   const judged = isPaceLed ? spend.pace : spend.today;
@@ -1173,7 +1160,7 @@ function describeSpendAlarm(spend) {
   };
 }
 
-// 헤더 우측 중립 텍스트 — 설치 버전. 조치 신호는 레인이 운반하므로 여기는 톤이 없다.
+// Neutral text on the header's right — installed version. The lanes carry action signals, so this has no tone.
 // a pending read names no version → the freshness stamp beside it already says loading
 function describeVersion(harness) {
   if (harness?.status === 'loading') return null;
@@ -1196,12 +1183,12 @@ function toHarnessRegion(harness) {
 // known results always get a row, zero included → an absent Failed reads as none, not as missing
 function buildResultPanel(data) {
   const byResult = new Map((data?.by_result ?? []).map((row) => [row.result, row]));
-  const order = Object.keys(window.UI.RESULT_META);
+  const order = Object.keys(RESULT_META);
   const results = [...order, ...[...byResult.keys()].filter((result) => !order.includes(result))];
-  const rows = results.map((result) => ({ result, count: window.UI.getWriterCount(byResult.get(result)) }));
+  const rows = results.map((result) => ({ result, count: getWriterCount(byResult.get(result)) }));
   const start = data?.prior_window?.period_end;
   return {
-    rows, writerTotal: window.UI.getWriterTotal(data), agents: getBreakageAgents(data?.by_agent_result),
+    rows, writerTotal: getWriterTotal(data), agents: getBreakageAgents(data?.by_agent_result),
     span: start ? `${formatDay(start)} – today` : null,
   };
 }
@@ -1213,7 +1200,7 @@ function getBreakageAgents(rows) {
   const counts = new Map();
   for (const row of rows ?? []) {
     if (!BREAKAGE.RESULTS.includes(row.result)) continue;
-    counts.set(row.agent, (counts.get(row.agent) ?? 0) + window.UI.getWriterCount(row));
+    counts.set(row.agent, (counts.get(row.agent) ?? 0) + getWriterCount(row));
   }
   return [...counts].filter(([, count]) => count > 0)
     .sort(([agentA, countA], [agentB, countB]) => countB - countA || agentA.localeCompare(agentB))
@@ -1225,7 +1212,7 @@ const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 /**
  * The server's Sun-first 7×24 grid, rotated so the bucket timezone's today is the last row.
- * meta.bucket_dates names the window's dates in that timezone (9 while it runs ahead of the UTC anchor) — never the browser clock.
+ * meta.bucket_dates names the window's dates in that timezone — never the browser clock.
  * The server buckets by weekday only → every weekday holding two of those dates sums both; its row carries `fold`.
  */
 function buildHourGrid(data) {
@@ -1269,7 +1256,7 @@ function buildSpendStrip(points) {
   return { bars, span: `${formatDay(bars[0].date)} – ${last.isPartial ? 'today' : formatDay(last.date)}` };
 }
 
-// update-job poll → 실제 row (none 은 무 job).
+// update-job poll → the actual row (none = no job).
 function readUpdateJob(jobState) {
   return (jobState.status === 'ready' && jobState.data && jobState.data.status !== 'none') ? jobState.data : null;
 }
@@ -1277,13 +1264,12 @@ function readUpdateJob(jobState) {
 // ── Pure helpers ──
 async function fetchJson(url, signal) {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) throw await window.UI.getFetchError(res);
+  if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
 // one region read → resolves true only when its answer arrived (an abort or failure is false)
 function runFetch(url, setter, request) {
-  const { putRegionRequest, putRegionData, putRegionFailure } = window.UI;
   setter((state) => putRegionRequest(state, url, request));
   return fetchJson(url, request.signal)
     .then((data) => {
@@ -1296,4 +1282,4 @@ function runFetch(url, setter, request) {
     });
 }
 
-window.ScreenDashboard = ScreenDashboard;
+export { ScreenDashboard };

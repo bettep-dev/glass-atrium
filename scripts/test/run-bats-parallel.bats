@@ -266,6 +266,11 @@ STUB
   # matched first: its argv also contains the word "pytest".
   write_stub python3 <<'STUB'
 #!/usr/bin/env bash
+# The preflight version probe is not a stage: answered before anything is recorded.
+if [[ "$*" == *'sys.version_info'* ]]; then
+  printf '%s\n' "${STUB_PYTHON_VERSION:-3.12}"
+  exit "${STUB_PYTHON_FLOOR_RC:-0}"
+fi
 printf '%s\n' "$*" >>"${STUB_LOG_DIR}/python3-args.log"
 # One TAB-separated row per call: the argv is what identifies the stage, and the rest are
 # what the python stages claim to control. The sentinel distinguishes "unset" from "set to
@@ -639,6 +644,18 @@ STUB
   grep -q -- '--no-parallelize-within-files' "${STUB_LOG_DIR}/bats-args.log" || {
     printf 'stage 1 did not run on a healthy toolchain; recorded bats calls:\n%s\n' \
       "$(cat "${STUB_LOG_DIR}/bats-args.log" 2>/dev/null)" >&2
+    return 1
+  }
+}
+
+@test "(11b) a python3 below the tests' floor exits the reserved toolchain rc before stage 1, and names the version" {
+  STUB_PYTHON_VERSION=3.9 STUB_PYTHON_FLOOR_RC=1 run_runner_expecting 17 || return 1
+  [[ "${stderr}" == *"toolchain precondition FAILED (rc 17)"*"need Python 3.11 or newer and python3 ("*") is 3.9"* ]] || {
+    printf 'no named version clause on stderr:\n%s\n' "${stderr}" >&2
+    return 1
+  }
+  [[ ! -e "${STUB_LOG_DIR}/bats-args.log" && ! -e "${STUB_LOG_DIR}/python3-args.log" ]] || {
+    printf 'a stage ran before the version probe refused\n' >&2
     return 1
   }
 }

@@ -134,6 +134,11 @@ def _extract_shell(*names: str) -> str:
 
 def _run_bash(script: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     full_env = dict(os.environ)
+    # verify_patched asks the guard file for the outside-region verdict; the real script sets this name.
+    full_env["LANDING_ZONE_GUARD_PY"] = str(_AUTOAGENT_DIR / "lib" / "landing_zone_guard.py")
+    # The script's top resolves the interpreter into this name (ga_autoagent_python_bin); the
+    # functions cut out below it read the name and have no other source for it.
+    full_env["PKG_PYTHON"] = sys.executable
     full_env.update(env or {})
     return subprocess.run(
         ["bash", "-c", script],

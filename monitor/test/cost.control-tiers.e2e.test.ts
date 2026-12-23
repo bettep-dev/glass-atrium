@@ -11,7 +11,7 @@ import vm from "node:vm";
 import type { Browser, CDPSession, Page } from "playwright";
 import { chromium } from "playwright";
 
-import { createReactStub, collectText, getHtml, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { createReactStub, collectText, getHtml, loadDataGlobals, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 import { getRoleKeyCss } from "./lib/role-keys.js";
 import { createControlProbe, QUARTER_TURN, isSameBox } from "./lib/control-probe.js";
 
@@ -24,8 +24,12 @@ const ui = await loadScreenModule(resolve(HERE, "../public/src/ui.jsx"));
 // one priced model and one the catalog does not know → the head carries the "est. rate" attribute
 const PRICED = "claude-opus-5-5";
 const getTokenRate = (model: string) => (model === PRICED ? { input: 5, output: 25, cache_read: 0.5, cache_creation: 6.25 } : null);
+// the category list is the shipped one, as the page's import of pricing.js gives it; only the lookup is this file's own
+const { TOKEN_CATEGORY_RATES } = await loadDataGlobals(resolve(HERE, "../public/src/data/pricing.js"));
 const getScreen = (react: Record<string, unknown>) =>
-  loadScreenModule(COST_SRC, { UI: ui.UI, React: react, Recharts: {}, getTokenRate, addEventListener: () => {}, removeEventListener: () => {} });
+  loadScreenModule(COST_SRC, {
+    UI: ui.UI, React: react, Recharts: {}, getTokenRate, TOKEN_CATEGORY_RATES, addEventListener: () => {}, removeEventListener: () => {},
+  });
 const closedScreen = await getScreen(createReactStub());
 // the stub never re-renders, so the expanded row renders from a module whose boolean state starts true
 const openScreen = await getScreen({ ...createReactStub(), useState: (initial: unknown) => [initial === false ? true : initial, () => undefined] });
@@ -34,7 +38,7 @@ const getMarkup = (screen: Record<string, unknown>, component: string, props: Re
 // the screen mounts the shared type scale (ui.jsx TypeScaleStyle) → the fs-* classes its markup carries
 const TYPE_SCALE_CSS = collectText(renderScreen(((ui.UI as Record<string, Component>).TypeScaleStyle)({})) as RenderedNode);
 
-// The app loads Tailwind preflight and utilities from its CDN; these are the non-role rules the measured geometry depends on, at their shipped values.
+// The app takes Tailwind preflight and utilities from its built stylesheet (styles/tailwind.css); these are the non-role rules the measured geometry depends on, at their shipped values.
 const PREFLIGHT = `*, ::before, ::after { box-sizing: border-box; border: 0 solid; }
   html { line-height: 1.5; font-family: ui-sans-serif, system-ui, sans-serif; }
   svg { display: block; vertical-align: middle; }

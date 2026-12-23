@@ -43,7 +43,8 @@ run_gate() {
       tool_input:{subagent_type:"glass-atrium-dev-shell", prompt:$p}}
      + (if $a == "" then {} else {agent_id:$a} end)
      + (if $e == "" then {} else {hook_event_name:$e} end)')"
-  run bash -c 'printf "%s" "$1" | HOOK_DATA_DIR="$2" VGATE_FIRED_LOG="$4" bash "$3" 2>&1' \
+  # stderr only: the same note also goes to stdout as additionalContext, which would count it twice.
+  run bash -c 'printf "%s" "$1" | HOOK_DATA_DIR="$2" VGATE_FIRED_LOG="$4" bash "$3" 2>&1 >/dev/null' \
     _ "${payload}" "${DATA_DIR}" "${HOOK_SH}" "${BATS_TEST_TMPDIR}/fired.log"
 }
 

@@ -2,19 +2,25 @@
 #
 # De-dups the "Set up Node (from monitor/.nvmrc)" step shared by test-monitor
 # and test-e2e. Bundles three concerns that always travel together:
-#   1. actions/setup-node pinned to monitor/.nvmrc (single Node-version SoT).
+#   1. actions/setup-node pinned to monitor/.nvmrc (single Node-version SoT);
+#      the optional `node-version` input replaces that version for one caller.
 #   2. npm cache keyed on monitor/package-lock.json (workspace lockfile).
 #   3. actions/cache for ~/.cache/ms-playwright — the chromium download that
 #      postinstall's `playwright install chromium` pulls; caching it on the
 #      lockfile hash avoids re-downloading the browser on unchanged deps.
-#
-# Behavior-identical to the inline steps it replaces; this is a pure de-dup.
 name: Set up monitor Node
 description: >-
-  Install the monitor's Node toolchain (version from monitor/.nvmrc) with npm
-  dependency caching plus a Playwright chromium browser-download cache.
+  Install the monitor's Node toolchain (version from monitor/.nvmrc unless the
+  node-version input names one) with npm dependency caching plus a Playwright
+  chromium browser-download cache.
 
 inputs:
+  node-version:
+    description: >-
+      Node version to install in place of the one in monitor/.nvmrc. Empty
+      (the default) reads monitor/.nvmrc.
+    required: false
+    default: ""
   playwright-cache-key-prefix:
     description: Cache-key prefix for the Playwright browser download cache.
     required: false
@@ -23,10 +29,13 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Set up Node (from monitor/.nvmrc)
+    # Exactly one of the two version keys is non-empty: setup-node reads an empty
+    # node-version as unset, and warns when both are set.
+    - name: Set up Node (monitor/.nvmrc, or the node-version input)
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
-        node-version-file: monitor/.nvmrc
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ inputs.node-version == '' && 'monitor/.nvmrc' || '' }}
         cache: npm
         cache-dependency-path: monitor/package-lock.json
 

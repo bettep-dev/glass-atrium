@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const AGENTS_SRC = resolve(__dirname, "../public/src/screens/agents.jsx");
@@ -37,18 +37,7 @@ interface OutcomesHelpers {
 }
 
 async function loadScreen(src: string, extraCtx: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    format: "esm",
-  });
-  const code = built.outputFiles[0].text;
+  const code = await transformClientScript(src);
   const reactStub = new Proxy(
     {
       createElement: () => ({}),
@@ -62,7 +51,8 @@ async function loadScreen(src: string, extraCtx: Record<string, unknown> = {}): 
     { get: (t: Record<string, unknown>, p: string) => (p in t ? t[p] : () => ({})) },
   );
   const ctx: Record<string, unknown> = {
-    window: { UI: {} },
+    // the ranking's sample floor; agent-a's 10 revision rows below sit at it
+    window: { UI: { LOW_N_MIN: 10 } },
     React: reactStub,
     document: { documentElement: {} },
     Intl,

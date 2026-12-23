@@ -42,6 +42,7 @@ import { createDevice, findActiveDevice, listActiveDevices, revokeAllDevices, re
 import type { RemoteAuditEvent } from "../src/server/remote/gate.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { createStandInTls } from "./lib/remote-tls.js";
+import { askForNoOwnerSession, getOwnerCookie } from "./lib/owner-session.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
@@ -160,6 +161,7 @@ before(async () => {
   ca = await createStandInTls({ isCa: true });
   app = await buildApp(PORT, { admin: buildAdminDeps() });
   await app.ready();
+  pageCookie = await getOwnerCookie(app, `127.0.0.1:${PORT}`);
 });
 
 // a fresh limiter window per case → no case inherits another's open budget
@@ -223,8 +225,12 @@ async function trackOpenSocket(deviceId: bigint): Promise<net.Socket> {
   return socket;
 }
 
+// set once the app is built: the page loaded the shell before it sent any request, so each one carries this start's page session
+let pageCookie = "";
+
 function callAdmin(request: { method: InjectOptions["method"]; url: string; headers?: Record<string, string>; payload?: string }) {
-  return app.inject({ method: request.method, url: request.url, headers: request.headers ?? MAC_PAGE, ...(request.payload === undefined ? {} : { payload: request.payload }) });
+  const headers = { ...(request.headers ?? MAC_PAGE), cookie: pageCookie };
+  return app.inject({ method: request.method, url: request.url, headers, ...(request.payload === undefined ? {} : { payload: request.payload }) });
 }
 
 const ROUTES: { name: string; method: InjectOptions["method"]; getUrl: (id: bigint) => string }[] = [
@@ -248,8 +254,8 @@ function getMacPageHeaders(name: string, value?: string): Record<string, string>
 
 // what a document's markup can send at a same-origin route: fetch metadata yes, a script-set header never
 const DOCUMENT_ORIGIN = { host: `127.0.0.1:${PORT}`, "sec-fetch-site": "same-origin", origin: `http://127.0.0.1:${PORT}` };
-// formStatus: the root request guard refuses a form content type before routing (request-guards.ts)
-const MARKUP_REQUESTS: { name: string; method: "GET" | "POST"; headers: Record<string, string>; payload?: string; formStatus?: 415 }[] = [
+// formStatus: a root request guard refuses before routing (request-guards.ts): a form content type (415), an API read a page can't fetch (403)
+const MARKUP_REQUESTS: { name: string; method: "GET" | "POST"; headers: Record<string, string>; payload?: string; formStatus?: 415 | 403 }[] = [
   {
     name: "an empty form post",
     method: "POST",
@@ -281,6 +287,7 @@ const MARKUP_REQUESTS: { name: string; method: "GET" | "POST"; headers: Record<s
     name: "an image request",
     method: "GET",
     headers: { host: `127.0.0.1:${PORT}`, "sec-fetch-site": "same-origin", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "image", accept: "image/avif,image/webp,*/*" },
+    formStatus: 403,
   },
 ];
 
@@ -309,13 +316,34 @@ describe("every admin route", () => {
     });
   });
 
+  test("refuses the page's own headers without this start's page session with 403 owner_session, and changes nothing", async () => {
+    const [name = "", value = ""] = pageCookie.split("=");
+    const sessions: { name: string; cookie?: string }[] = [
+      { name: "no cookie" },
+      { name: "another value under the cookie's name", cookie: `${name}=${"A".repeat(value.length)}` },
+      { name: "the value under another port's name", cookie: `ga_owner_16145=${value}` },
+      { name: "an empty value", cookie: `${name}=` },
+    ];
+    await runRolledBack(async () => {
+      const device = await addDevice("Owner iPhone");
+      for (const route of ROUTES) {
+        for (const session of sessions) {
+          const headers = session.cookie === undefined ? MAC_PAGE : { ...MAC_PAGE, cookie: session.cookie };
+          const response = await app.inject({ method: route.method, url: route.getUrl(device.id), headers });
+          assert.deepEqual([response.statusCode, JSON.parse(response.body)], [403, { error: "owner_session" }], `${route.name} / ${session.name}`);
+        }
+      }
+      assert.deepEqual([openedCodes, trail, (await listActiveDevices(db)).map((entry) => entry.id)], [[], [], [device.id]]);
+    });
+  });
+
   test("refuses what a document's markup can send — a form post, a link ping, an image request — and no act answers a GET", async () => {
     await runRolledBack(async () => {
       const device = await addDevice("Owner iPhone");
       for (const route of ROUTES) {
         for (const markup of MARKUP_REQUESTS) {
           const response = await callAdmin({ method: markup.method, url: route.getUrl(device.id), headers: markup.headers, payload: markup.payload });
-          // a form → the root guard's 415 at any path; else no route of the markup's method → the router's 404, one there → the page gate's 403
+          // a form → the root guard's 415, an image read → the read gate's 403, at any path; else no route of the markup's method → the router's 404, one there → the page gate's 403
           const expected = markup.formStatus ?? (markup.method === route.method ? 403 : 404);
           assert.equal(response.statusCode, expected, `${route.name} / ${markup.name}: ${response.statusCode} ${response.body}`);
         }
@@ -391,6 +419,7 @@ describe("opening a registration", () => {
     });
     const captured: FastifyBaseLogger = pino({ ...LOGGER_OPTIONS, level: "trace" }, sink);
     const logged = Fastify({ loggerInstance: captured });
+    askForNoOwnerSession(logged);
     await registerRemoteAdminRoutes(logged, buildAdminDeps());
     try {
       const response = await logged.inject({ method: "POST", url: REMOTE_ADMIN_PATH.REGISTRATION, headers: MAC_PAGE });
@@ -625,6 +654,7 @@ describe("turning access off from the Mac page", () => {
     async function buildStalledApp(isRevokeStalled: boolean): Promise<FastifyInstance> {
       const deps = buildAdminDeps();
       const stalled = Fastify();
+      askForNoOwnerSession(stalled);
       await registerRemoteAdminRoutes(stalled, {
         ...deps,
         devices: { ...deps.devices, revokeAll: () => (isRevokeStalled ? getStalled() : Promise.resolve([])) },
@@ -787,7 +817,7 @@ describe("the certificate download", () => {
 
   test("each device's file name, every Settings path but the installer's and every download line carry the CN the shell writes into the CA", async () => {
     const shell = await readFile(path.join(MONITOR_DIR, "..", "lib", "ga-remote.sh"), "utf8");
-    const screen = await loadScreenModule(path.join(MONITOR_DIR, "public", "src", "screens", "remote-access.jsx"));
+    const screen = await loadScreenModule(path.join(MONITOR_DIR, "public", "src", "screens", "remote-access.jsx"), { UI: {} });
     const devices = Object.values(vm.runInContext("DEVICE_RA", screen) as Record<string, DeviceWords>);
     const cn = CA_CN_LINE.exec(shell)?.[1] ?? "no CN line in the CA config";
 

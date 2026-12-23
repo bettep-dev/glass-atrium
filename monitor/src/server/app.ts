@@ -14,7 +14,9 @@ import { registerAuditLogHook } from "./middleware/audit-log.js";
 import { registerRequestGuards } from "./request-guards.js";
 import { FRAME_DENY_HEADERS } from "./response-headers.js";
 import { getMonitorPort } from "./monitor-port.js";
-import { type ListenerContext, buildHostAllowlistHook, setListenerContext } from "./queue/request-gate.js";
+import { setDisplayZone } from "./display-zone.js";
+import { createOwnerSession, setOwnerSession, setOwnerSessionGuardedElsewhere } from "./owner-session.js";
+import { type ListenerContext, buildHostAllowlistHook, getPageOrigins, setListenerContext } from "./queue/request-gate.js";
 import { type RemoteAdminDeps, registerRemoteAdminRoutes } from "./remote/admin-routes.js";
 import { registerRemoteCliRoutes } from "./remote/cli-routes.js";
 import { type RemoteGateDeps, registerRemoteGate } from "./remote/gate.js";
@@ -22,6 +24,7 @@ import { buildRefusalLog } from "./remote/limits.js";
 import { type RemoteTls, getRemoteServerOptions, setRemoteSocketLimits } from "./remote/listener.js";
 import { type RemoteDeviceDeps, type RemoteRegistrationDeps, registerRemoteDeviceRoutes } from "./remote/routes.js";
 import type { QueueRouteOptions } from "./routes/queue.js";
+import { DAY_BUCKET_TIMEZONE } from "./timezone.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "..", "public");
@@ -38,7 +41,11 @@ export async function buildApp(port: number = getMonitorPort(), options: Loopbac
   app.addHook("onRequest", buildHostAllowlistHook(port));
 
   // Before every route → the queue plugin copies the parsers the guards leave (text/plain removed) at its load
-  registerRequestGuards(app);
+  // an Origin-only browser request passes only from the page's own origins at this port
+  registerRequestGuards(app, getPageOrigins(port));
+
+  // before the routes → every owner route below asks for the session the shell document sets; new on each start
+  setOwnerSession(app, createOwnerSession(port), getPageOrigins(port));
 
   await registerSurface(app);
   if (options.admin !== undefined) {
@@ -46,10 +53,10 @@ export async function buildApp(port: number = getMonitorPort(), options: Loopbac
     await registerRemoteCliRoutes(app, options.admin);
   }
 
-  // audit-trail hook — mutating write 를 monitor.audit_log 에 fire-and-forget 기록(mutation 미차단)
+  // audit-trail hook — records mutating writes to monitor.audit_log fire-and-forget (never blocks the mutation)
   registerAuditLogHook(app);
 
-  // onClose 에서 chromium 종료 → SIGTERM 시 zombie chromium 미잔류
+  // close chromium in onClose → no zombie chromium left behind on SIGTERM
   registerBrowserShutdownHook(app);
 
   return app;
@@ -93,6 +100,8 @@ export async function buildRemoteApp(options: RemoteAppOptions): Promise<Fastify
   setRemoteSocketLimits(app, logRefusal);
   setListenerContext(app, options.listener);
   await registerRemoteGate(app, options.gate);
+  // the gate above admits no request without a device session → the owner routes below ask for no page session of their own
+  setOwnerSessionGuardedElsewhere(app);
   // same parser set as loopback → a cross-origin text/plain simple request gets 415
   app.removeContentTypeParser("text/plain");
   await registerSurface(app, options.queue);
@@ -110,6 +119,8 @@ export async function buildRemoteApp(options: RemoteAppOptions): Promise<Fastify
 
 /** The page and API surface (static shell + every route) → the remote route classes are checked against this set. */
 export async function registerSurface(app: FastifyInstance, queue?: QueueRouteOptions): Promise<void> {
+  // the zone /api/health reports, sent with the shell → the page's first render is already in it
+  setDisplayZone(app, DAY_BUCKET_TIMEZONE);
   await app.register(fastifyStatic, {
     root: PUBLIC_ROOT,
     prefix: "/",

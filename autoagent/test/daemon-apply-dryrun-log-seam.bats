@@ -38,6 +38,8 @@ PROPOSAL_ID=501
 BACKFILL_PY="${GA}/scripts/autoagent-status-backfill.py"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=graduation-expectation.bash
+source "${GA}/autoagent/test/graduation-expectation.bash"
 
 # build_psql_masked_stub — symlink every real command into $1 EXCEPT psql. The
 # whole-PATH mirror (vs a hand-maintained allowlist) keeps psql the ONLY masked
@@ -57,12 +59,17 @@ build_psql_masked_stub() {
   done
 }
 
-# install_psql_stub — the PG stand-in: the id lookup answers the per-test row file.
+# install_psql_stub — the PG stand-in: the id lookup answers the per-test row file, the live-trial
+# read the won trial that pre-registered the row's diff (STUB_TRIAL).
 install_psql_stub() {
   cat >"$1/psql" <<'STUB'
 #!/usr/bin/env bash
 sql="$(cat)"
 case "${sql}" in
+  # live-trial decision-state read: a won trial names the row — the machine actor applies no
+  # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
+  *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"id::text = :'pid'"*) cat -- "${STUB_SINGLE_ROW:?}" ;;
   *) : ;;
 esac
@@ -106,7 +113,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the realpath containment check passes.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-drs-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-drs-bats.XXXXXX)"
   AGENTS="${WORK}/agents" # PLAIN dir — the git-free daemon needs NO repo here.
   FAKE_HOME="${WORK}/home"
   mkdir -p -- "${AGENTS}" "${FAKE_HOME}"
@@ -147,9 +154,22 @@ run_dryrun() {
   local label="$1"
   shift
   write_proposal_row "${label}"
-  run env "$@" PATH="${STUB}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
+  set_graduation_expectation "$(cut -d'|' -f6 "${WORK}/proposal.row")"
+  # the daemon key that seals the won trial lives under the data root this call runs with
+  local arg root="" home="${HOME}"
+  for arg in "$@"; do
+    case "${arg}" in
+      GA_DATA_ROOT=*) root="${arg#*=}" ;;
+      HOME=*) home="${arg#*=}" ;;
+      *) ;;
+    esac
+  done
+  set_graduation_evidence_from_row "$(cat "${WORK}/proposal.row")" "${root:-${home}/.glass-atrium}"
+  run env "$@" PATH="${STUB}" AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_TRIAL="${GRADUATION_TRIAL}" \
+    STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
     STUB_SINGLE_ROW="${WORK}/proposal.row" AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" \
-    bash "${REAL_SCRIPT}" --dry-run --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}"
+    bash "${REAL_SCRIPT}" --dry-run --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
+    "${GRADUATION_ARGS[@]}"
 }
 
 # dryrun_log_path DIR — the dry-run JSONL inside the given reports directory.

@@ -4,7 +4,7 @@
 # body rows unconditionally, so between the often-skipped conditional panel steps (the pg resolve
 # cluster) the box body went blank instead of resting on the i/N bar.
 #
-# RENDER CONTRACT (RC-1): in WORK_STATE=run WITH a non-empty build_run_bar, the resting body is ALWAYS
+# RENDER CONTRACT: in WORK_STATE=run WITH a non-empty build_run_bar, the resting body is ALWAYS
 # the bar+count; a stopped animator MUST restore it, never leave it blank. The no-step-count windows
 # (Detecting/Freeing/Preparing) run under WORK_STATE=run too but have an EMPTY bar and correctly rest
 # blank — so the restore is gated on the COMPOUND (run AND non-empty bar), never on run-state alone.
@@ -164,16 +164,16 @@ _idle_child() {
   [[ "${body}" == *'WORK_STATE'* ]]   # gated on run-state
 }
 
-@test "static: each of the 3 pg-resolve idle sites rebuilds STEP_BAR_CUR + seeds STEP_INDEX before the fork" {
+@test "static: each of the 4 pg-resolve idle sites rebuilds STEP_BAR_CUR + seeds STEP_INDEX before the fork" {
   local body
   body="$(_fn_body _run_dependency_preflight_boxed)"
   [[ -n "${body}" ]]
   run grep -cF 'start_idle_spinner "Resolving PostgreSQL"' <<<"${body}"
-  [[ "${output}" -eq 3 ]]
+  [[ "${output}" -eq 4 ]]
   # each resolve site rebuilds the bar BEFORE the spinner fork (the subshell snapshots STEP_BAR_CUR).
   run grep -cF 'STEP_BAR_CUR="$(build_run_bar)"' <<<"${body}"
-  [[ "${output}" -eq 3 ]]
+  [[ "${output}" -eq 4 ]]
   # each seeds STEP_INDEX only when empty (single mechanism; never overwrites a real mid-cluster index).
   run grep -cF 'STEP_INDEX="${STEP_INDEX:-0}"' <<<"${body}"
-  [[ "${output}" -eq 3 ]]
+  [[ "${output}" -eq 4 ]]
 }

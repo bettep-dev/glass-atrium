@@ -1,5 +1,5 @@
 #!/usr/bin/env bats
-# render-launchd-plists.sh — T32 pin: rendering plists for a TARGET user must
+# render-launchd-plists.sh: rendering plists for a TARGET user must
 # produce ONLY target-user paths (zero authoring-user path hits), with valid
 # plist XML and config-driven schedules. The renderer is file-write only — it
 # must never invoke launchctl (the --repoint-launchd guard owns that).
@@ -61,7 +61,7 @@ run_render() {
   # one plist per active-roster job
   run find "${OUT}" -name 'com.glass-atrium.*.plist'
   [[ "${ACTIVE_COUNT}" -gt 0 && "${#lines[@]}" -eq "${ACTIVE_COUNT}" ]]
-  # T32 AC: zero authoring-user path hits (grep -F exits 1 = no match)
+  # zero authoring-user path hits (grep -F exits 1 = no match)
   run grep -RF "${HOME}" "${OUT}"
   [[ "${status}" -eq 1 ]]
   # every plist carries the fake target home (positive control)
@@ -125,11 +125,36 @@ run_render() {
 @test "shell redirection in wiki-compile command is XML-escaped" {
   run_render
   [[ "${status}" -eq 0 ]]
-  grep -qF '&gt;&gt; /tmp/wiki-daemon-loop.log 2&gt;&amp;1' \
+  grep -qF "&gt;&gt; '${FAKE_HOME}/.glass-atrium/logs/wiki-daemon-loop.log' 2&gt;&amp;1" \
     "${OUT}/com.glass-atrium.wiki-compile.plist"
   # raw unescaped redirect chars must NOT survive inside the <string> value
-  run grep -F '>> /tmp/wiki-daemon-loop.log' "${OUT}/com.glass-atrium.wiki-compile.plist"
+  run grep -F ">> '${FAKE_HOME}/.glass-atrium/logs/wiki-daemon-loop.log'" "${OUT}/com.glass-atrium.wiki-compile.plist"
   [[ "${status}" -eq 1 ]]
+}
+
+@test "the wiki daemon-cycle log goes to the owner-only data-root log dir, not /tmp" {
+  run_render
+  [[ "${status}" -eq 0 ]]
+  local plist="${OUT}/com.glass-atrium.wiki-compile.plist"
+  grep -qF "(umask 077 &amp;&amp; mkdir -p '${FAKE_HOME}/.glass-atrium/logs')" "${plist}"
+  run grep -F '/tmp/wiki-daemon-loop.log' "${plist}"
+  [[ "${status}" -eq 1 ]]
+}
+
+@test "every StandardOutPath and StandardErrorPath sits in the owner-only data-root log dir, none in /tmp" {
+  run_render
+  [[ "${status}" -eq 0 ]]
+  local plist path n=0
+  for plist in "${OUT}"/com.glass-atrium.*.plist; do
+    [[ "${plist}" == *com.glass-atrium.monitor.plist ]] && continue # the monitor logs to [paths].log_root
+    while IFS= read -r path; do
+      n=$((n + 1))
+      [[ "${path}" == "${FAKE_HOME}/.glass-atrium/logs/"* ]] || { echo "${plist##*/}: ${path}"; return 1; }
+    done < <(awk '/<key>Standard(Out|Error)Path<\/key>/ { getline; gsub(/^[[:space:]]*<string>|<\/string>[[:space:]]*$/, ""); print }' "${plist}")
+  done
+  [[ "${n}" -ge 8 ]] || { echo "read ${n} log paths"; return 1; }
+  run grep -l '<string>/tmp/' "${OUT}"/com.glass-atrium.*.plist
+  [[ "${status}" -eq 1 ]] || { echo "${output}"; return 1; }
 }
 
 @test "missing config -> named exit 3" {
@@ -224,7 +249,7 @@ run_render() {
   [[ "${output}" == *"WARN:"* || "${output}" == *"dependency probe:"* ]] || return 1
 }
 
-@test "foreign-user render never triggers the dependency probe (RENDER-ONLY T32 intact)" {
+@test "foreign-user render never triggers the dependency probe (the render-only path stays intact)" {
   # The default fake-user render is FOREIGN (FAKE_HOME != real $HOME); the probe must
   # self-skip there regardless of the kill-switch, so no probe output ever appears.
   run_render
@@ -264,4 +289,40 @@ run_render() {
   [[ "${status}" -eq 4 ]] || { echo "relative out: rc=${status} ${output}"; return 1; }
   run find "${cwd}/rel" -name '*.ga-render.*'
   [[ -z "${output}" ]] || { echo "relative out: the temp outlived the failed render: ${output}"; return 1; }
+}
+
+# The <string> after `-c` in a rendered plist, XML-unescaped.
+plist_c_command() {
+  awk '/<string>-c<\/string>/ { getline; print; exit }
+       /<string>-lc<\/string>/ { getline; print; exit }' "$1" \
+    | sed -e 's|^[[:space:]]*<string>||' -e 's|</string>[[:space:]]*$||' \
+      -e 's|&lt;|<|g' -e 's|&gt;|>|g' -e 's|&amp;|\&|g'
+}
+
+@test "bash -c command strings keep a root path with spaces as one word" {
+  local home="${SANDBOX}/home with space" root job cmd
+  root="${home}/.glass-atrium"
+  sed -e "s|\${HOME}|${home}|g" \
+    -e 's|^timezone = .*|timezone = "Asia/Seoul"|' \
+    "${TEMPLATE}" >"${FAKE_CONFIG}"
+  run_render
+  [[ "${status}" -eq 0 ]] || { printf '%s\n' "${output}"; return 1; }
+  # Stub every script the commands name; each records that it ran.
+  mkdir -p "${root}/scripts" "${root}/autoagent"
+  for job in scripts/pg-backup.sh autoagent/daemon-cycle.sh \
+    scripts/wiki-daily-compile.sh scripts/wiki-daemon-cycle.sh; do
+    printf '#!/bin/bash\nprintf "%%s\\n" "%s" >>"%s"\n' "${job}" "${SANDBOX}/ran.log" >"${root}/${job}"
+    chmod +x "${root}/${job}"
+  done
+  # The commands write their logs under the rendered home, which is inside the sandbox.
+  for job in pg-backup autoagent-cycle wiki-compile; do
+    [[ -f "${OUT}/com.glass-atrium.${job}.plist" ]] || { echo "${job}: no plist was rendered"; return 1; }
+    cmd="$(plist_c_command "${OUT}/com.glass-atrium.${job}.plist")"
+    [[ -n "${cmd}" ]] || { echo "no -c command in ${job}"; return 1; }
+    bash -c "${cmd}" || { echo "${job}: command failed: ${cmd}"; return 1; }
+  done
+  grep -qxF 'scripts/pg-backup.sh' "${SANDBOX}/ran.log" || return 1
+  grep -qxF 'autoagent/daemon-cycle.sh' "${SANDBOX}/ran.log" || return 1
+  grep -qxF 'scripts/wiki-daily-compile.sh' "${SANDBOX}/ran.log" || return 1
+  grep -qxF 'scripts/wiki-daemon-cycle.sh' "${SANDBOX}/ran.log" || return 1
 }

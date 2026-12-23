@@ -13,7 +13,7 @@ import vm from "node:vm";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const AGENTS_SRC = resolve(__dirname, "../public/src/screens/agents.jsx");
@@ -55,18 +55,7 @@ interface AgentsHelpers {
 
 // ui = the window.UI the screen reads (the real ui.jsx export where a helper calls into it)
 async function loadScreen(src: string, ui: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    format: "esm",
-  });
-  const code = built.outputFiles[0].text;
+  const code = await transformClientScript(src);
   const reactStub = new Proxy(
     {
       createElement: () => ({}),
@@ -99,9 +88,9 @@ interface PricingMirror {
   TOKEN_RATES: Record<string, Rates>;
 }
 
-// pricing.js is a plain script that assigns window.* — run it verbatim in a vm.
-function loadPricing(): PricingMirror {
-  const code = readFileSync(PRICING_SRC, "utf8");
+// pricing.js assigns window.* and exports the same names — run the shipped file in a vm, its exports dropped.
+async function loadPricing(): Promise<PricingMirror> {
+  const code = await transformClientScript(PRICING_SRC);
   const ctx: Record<string, unknown> = { window: {} };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -124,10 +113,11 @@ function loadModelCapMap(): Record<string, string> {
 }
 
 const REAL_UI = ((await loadScreen(UI_SRC)).window as { UI: Record<string, unknown> }).UI;
-// only the shipped crit step the failing-pairs rule reads → the rest of window.UI stays empty, as these helpers were written against
-const CRIT_STEP_UI = { outcomeShareTone: REAL_UI.outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE: REAL_UI.OUTCOME_BREAKAGE_CRIT_SHARE };
+const LOW_N_MIN = REAL_UI.LOW_N_MIN as number;
+// only the shipped crit step the failing-pairs rule reads and the shipped sample floor → the rest of window.UI stays empty, as these helpers were written against
+const CRIT_STEP_UI = { outcomeShareTone: REAL_UI.outcomeShareTone, OUTCOME_BREAKAGE_CRIT_SHARE: REAL_UI.OUTCOME_BREAKAGE_CRIT_SHARE, LOW_N_MIN };
 const agents = (await loadScreen(AGENTS_SRC, CRIT_STEP_UI)) as unknown as AgentsHelpers;
-const pricing = loadPricing();
+const pricing = await loadPricing();
 
 // --- DF-25: getTokenRate family-prefix ---
 
@@ -291,8 +281,8 @@ test("buildTopNFailing: reconstructed successes removed → pooled rate drops be
 
 test("buildQualityHealthRanking: agent below the low-N sample floor is excluded from ranking", () => {
   const revisionRows = [
-    { agent: "thin", revision_bucket: "0", occurrence_count: 2 },   // total 2 < 3 → excluded
-    { agent: "solid", revision_bucket: "0", occurrence_count: 10 }, // total 10 → kept
+    { agent: "thin", revision_bucket: "0", occurrence_count: LOW_N_MIN - 1 }, // one below the floor → excluded
+    { agent: "solid", revision_bucket: "0", occurrence_count: LOW_N_MIN },    // at the floor → kept
   ];
   const ranking = agents.buildQualityHealthRanking(revisionRows, [], 10);
   assert.ok(ranking.find((e) => e.agent === "solid"), "sufficient-sample agent ranked");

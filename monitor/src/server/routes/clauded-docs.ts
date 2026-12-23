@@ -24,14 +24,23 @@
 
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { Prisma } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { errnoCode } from "../errno.js";
 import { setAuditTarget } from "../middleware/audit-log.js";
+import { getCallerSignal } from "../page-reads.js";
 import { BODY_LIMIT_BYTES } from "../request-guards.js";
+import { getMonitorPort } from "../monitor-port.js";
+import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getAttachmentDisposition } from "../response-headers.js";
 import { parseIdParam, parseOffsetParam } from "../route-params.js";
+import {
+  ALLOWED_AUDIENCES,
+  computeResponseAudience,
+  exposureForFormat,
+  normalizeAudience,
+} from "../clauded-docs/audience.js";
+import { ALLOWED_FORMATS, formatFromPath, plainExtensionFor } from "../clauded-docs/format.js";
 import { extractIndexableText } from "../clauded-docs/indexable-text.js";
 import {
   type ExportFormatToken,
@@ -39,18 +48,61 @@ import {
   RenderLineError,
   renderSelfContainedHtml,
 } from "../clauded-docs/html-export.js";
+import type { ClaudedDocDbRow } from "../clauded-docs/row.js";
+import {
+  cascadeUpdateDocStatus,
+  deleteDocRow,
+  insertClaudedDocRow,
+  updateClaudedDocRow,
+  type CascadeRow,
+  type ConversionResult,
+} from "../clauded-docs/row-writes.js";
+import {
+  findChainLinks,
+  findDocId,
+  findDocIdByContentHash,
+  findDocRowById,
+  findDocRowsByIds,
+  findLatestSuccessorId,
+  findOtherDocIdByContentHash,
+} from "../clauded-docs/row-reads.js";
+import {
+  DOC_STATUS_READ_FILTERS,
+  INITIAL_DOC_STAGE,
+  isCascadeTransition,
+  isStatusAction,
+  normalizeStoredStage,
+  WRITE_DOC_STATUSES,
+} from "../clauded-docs/stages.js";
+import {
+  type FolderLinkRow,
+  type SingleMemberRow,
+  type UpdatedOrderRow,
+  assignDisplayOrder,
+  clearFolderForMembers,
+  findFolderLinks,
+  findGroupMemberIds,
+  findSingleMemberGroups,
+  setFolderForMembers,
+} from "../clauded-docs/group-statements.js";
 import { sanitizeHtmlBody } from "../clauded-docs/sanitize.js";
 import { stripIllegalControlChars } from "../clauded-docs/control-chars.js";
 import { validateHtmlStructure, type DiagramNotice } from "../clauded-docs/html-validator.js";
-import { BIGM_PROBE_SQL, buildSearchSql } from "../clauded-docs/search-sql.js";
+import {
+  findDocGroupsPage,
+  findDocListPage,
+  toDocGroups,
+  toDocSummaries,
+} from "../clauded-docs/list-reads.js";
+import { findSearchPage, isBigmInstalled, toSearchHits } from "../clauded-docs/search-reads.js";
 import {
   assertPathInsideRoot,
   computeHtmlPath,
   computePlainPath,
   getHtmlBodyRoot,
   getHtmlRoot,
+  isTargetExistsError,
   pathExists,
-  type PlainExtensionToken,
   readFileUtf8,
   removeFileIfExists,
   sha256Hex,
@@ -67,8 +119,6 @@ import * as archiverNs from "archiver";
 import type archiver from "archiver"; // type-only — ArchiverOptions/Archiver interface
 import type {
   AudienceLiteral,
-  ClaudedDocGroup,
-  ClaudedDocSummary,
   ClaudedDocsErrorBody,
   CreateClaudedDocBody,
   DeleteClaudedDocResponse,
@@ -85,11 +135,8 @@ import type {
   ListClaudedDocsGroupsResponse,
   ListClaudedDocsQuery,
   ListClaudedDocsResponse,
-  MoveGroupBody,
-  MoveGroupResponse,
   ReorderGroupBody,
   ReorderGroupResponse,
-  SearchClaudedDocHit,
   SearchClaudedDocsQuery,
   SearchClaudedDocsResponse,
   UngroupClaudedDocsBody,
@@ -97,178 +144,7 @@ import type {
   UpdateClaudedDocBody,
 } from "../types/clauded-docs.js";
 
-// format derives directly from which body field is provided; audience is a 2-value exposure bit.
-
-const ALLOWED_FORMATS: ReadonlySet<DocFormatToken> = new Set<DocFormatToken>([
-  "html", "md", "yaml", "json", "txt",
-]);
-
-// Work stages in screen order. The last one is terminal — the only transition that cascades.
-export const DOC_STAGES: readonly DocStageLiteral[] = [
-  "doc_review", "implementing", "impl_review", "impl_done", "done",
-];
-
-const INITIAL_DOC_STAGE: DocStageLiteral = "doc_review";
-const TERMINAL_DOC_STAGE: DocStageLiteral = "done";
-// Retired in-flight token — still accepted and read, always normalised to INITIAL_DOC_STAGE.
-const RETIRED_STAGE_ALIAS: DocStatusLiteral = "progress";
-
-// A row's 1-based rank in DOC_STAGES, the retired alias folded onto the first stage so an
-// un-backfilled row ranks as itself rather than as NULL. Window-aggregated per group, it is
-// what lets a group row state its least-advanced member stage instead of the representative's.
-const STAGE_RANK_SQL: Prisma.Sql = Prisma.sql`array_position(
-  ARRAY[${Prisma.join(DOC_STAGES.map((stage) => Prisma.sql`${stage}::text`))}],
-  CASE WHEN doc_status::text = 'progress' THEN ${INITIAL_DOC_STAGE}::text ELSE doc_status::text END
-)`;
-
-// Accepted on a WRITE. The retired in-flight alias stays accepted so a not-yet-updated writer
-// keeps working, but it normalises to the first stage — only stages are ever stored.
-export const WRITE_DOC_STATUSES: ReadonlySet<DocStatusLiteral> = new Set<DocStatusLiteral>([
-  ...DOC_STAGES, RETIRED_STAGE_ALIAS,
-]);
-
-// Accepted on a READ filter = the write set plus the 'open' pseudo-value. The read set is
-// deliberately the wider of the two: a read narrower than what rows hold drops them, and this
-// is what lets the widened read deploy ahead of the enum migration rather than after it.
-export const DOC_STATUS_READ_FILTERS: ReadonlySet<DocStatusFilterLiteral> =
-  new Set<DocStatusFilterLiteral>([...WRITE_DOC_STATUSES, "open"]);
-
 const LAST_STATUS_MODEL_MAX_LENGTH = 128;
-
-/**
- * Stored token → the stage it reads as; null = a token no stage covers (drift-defensive drop).
- * The retired alias resolves to the first stage rather than being dropped.
- */
-export function normalizeStoredStage(stored: string): DocStageLiteral | null {
-  if (stored === RETIRED_STAGE_ALIAS) return INITIAL_DOC_STAGE;
-  return (DOC_STAGES as readonly string[]).includes(stored) ? (stored as DocStageLiteral) : null;
-}
-
-/**
- * A group's member ranks → the stage its row renders and whether every member sits there.
- * The least-advanced member decides, since the representative is picked by display_order and
- * so says nothing about how far the group has moved; an out-of-range rank (a token no stage
- * covers) keeps the representative's own stage rather than emptying the cell.
- */
-export function getGroupStage(
-  minRank: number,
-  maxRank: number,
-  fallback: DocStageLiteral,
-): { stage: DocStageLiteral; uniform: boolean } {
-  return { stage: DOC_STAGES[minRank - 1] ?? fallback, uniform: minRank === maxRank };
-}
-
-/**
- * doc_status filter value → its WHERE fragment. 'open' is every stage but the terminal one;
- * the first stage also matches the stored alias, else those rows vanish from that chip.
- */
-export function getDocStatusFilterSql(filter: DocStatusFilterLiteral): Prisma.Sql {
-  if (filter === "open") return Prisma.sql`doc_status::text <> ${TERMINAL_DOC_STAGE}`;
-  if (filter === INITIAL_DOC_STAGE || filter === RETIRED_STAGE_ALIAS) {
-    return Prisma.sql`doc_status::text IN (${INITIAL_DOC_STAGE}, 'progress')`;
-  }
-  return Prisma.sql`doc_status::text = ${filter}`;
-}
-
-/**
- * doc_status filter value → its predicate on a group's `min_stage_rank`, the group-level twin of
- * getDocStatusFilterSql: a group sits at its least-advanced member, so it is open while any
- * member is and done only when every member is — the same meaning the chip counts use.
- */
-export function getGroupStageFilterSql(filter: DocStatusFilterLiteral): Prisma.Sql {
-  const terminalRank = DOC_STAGES.indexOf(TERMINAL_DOC_STAGE) + 1;
-  if (filter === "open") return Prisma.sql`min_stage_rank IS DISTINCT FROM ${terminalRank}`;
-  const stage = normalizeStoredStage(filter);
-  // rank 0 is never assigned → a filter no stage covers matches no group
-  return Prisma.sql`min_stage_rank = ${stage === null ? 0 : DOC_STAGES.indexOf(stage) + 1}`;
-}
-
-/**
- * Whether a status write cascades to the row's group. Only the terminal transition does:
- * closing a chain closes it whole, and every other move touches the one document.
- */
-export function isCascadeTransition<T extends { folder_id: bigint | null; doc_status: string }>(
-  newStatus: DocStatusLiteral | undefined,
-  existing: T,
-): existing is T & { folder_id: bigint } {
-  if (newStatus === undefined || existing.folder_id === null) return false;
-  if (newStatus !== TERMINAL_DOC_STAGE) return false;
-  return normalizeStoredStage(existing.doc_status) !== TERMINAL_DOC_STAGE;
-}
-
-/**
- * Whether this write MOVES the row's stage — the one predicate the cascade radius and the actor
- * attribution both key on. A PUT echoing the stored stage is a body re-emit, not a status action.
- */
-export function isStatusAction(
-  newStatus: DocStatusLiteral | undefined,
-  existing: { doc_status: string },
-): boolean {
-  return newStatus !== undefined && newStatus !== normalizeStoredStage(existing.doc_status);
-}
-
-/**
- * The actor stored for a write. The model is a property OF the status action — a move carrying
- * none has an unknown actor (null), never the previous action's model; every non-moving write,
- * a status-less body PUT and a status ECHO alike, keeps the stored one.
- */
-export function getLastStatusModel(
-  parsed: { doc_status?: DocStatusLiteral; last_status_model?: string | null },
-  existing: { doc_status: string; last_status_model: string | null },
-): string | null {
-  if (!isStatusAction(parsed.doc_status, existing)) return existing.last_status_model;
-  return parsed.last_status_model ?? null;
-}
-
-// SQL mirror of computeResponseAudience + formatFromPath — hidden/agent-only explicit, or a
-// plain-format body with no exposing value. One copy: a divergent second one miscounts silently.
-const HIDDEN_AUDIENCE_SQL: Prisma.Sql = Prisma.sql`(
-  audience IN ('hidden', 'agent-only')
-  OR (
-    (audience IS NULL OR audience NOT IN ('exposed', 'public', 'ops'))
-    AND (html_path LIKE '%.md' OR html_path LIKE '%.yaml' OR html_path LIKE '%.yml'
-         OR html_path LIKE '%.json' OR html_path LIKE '%.txt')
-  )
-)`;
-
-/**
- * Body-kind-based default for the exposure bit.
- *   - html → 'exposed' (shown in monitor UI)
- *   - plain (md/yaml/json/txt) → 'hidden' (agent-only record)
- * An explicit caller-provided audience wins; this only supplies the default.
- */
-function exposureForFormat(format: DocFormatToken): AudienceLiteral {
-  return format === "html" ? "exposed" : "hidden";
-}
-
-/**
- * file extension → DocFormatToken, the single SoT (no `format` DB column).
- * `.yml` also reads as yaml; new writes use `.yaml`. Unknown extension →
- * 'html' fallback (legacy-row defensive).
- */
-function formatFromPath(path: string): DocFormatToken {
-  if (path.endsWith(".html")) return "html";
-  if (path.endsWith(".md")) return "md";
-  if (path.endsWith(".yaml") || path.endsWith(".yml")) return "yaml";
-  if (path.endsWith(".json")) return "json";
-  if (path.endsWith(".txt")) return "txt";
-  return "html";
-}
-
-/**
- * DocFormatToken → file extension (no leading dot). html is excluded from the
- * input because computeHtmlPath handles it; callers branch before calling.
- */
-function plainExtensionFor(format: Exclude<DocFormatToken, "html">): PlainExtensionToken {
-  return format;
-}
-
-// Allowed exposure-bit values. Invalid value → 400 (no silent fallback). Legacy
-// DB values (ops/public/agent-only) are absorbed read-side by normalizeAudience.
-const ALLOWED_AUDIENCES: ReadonlySet<AudienceLiteral> = new Set<AudienceLiteral>([
-  "exposed",
-  "hidden",
-]);
 
 // Pagination caps.
 const LIST_LIMIT_MAX = 200;
@@ -290,108 +166,6 @@ const DEPRECATION_NOTICE_INCLUDE_ARCHIVED =
 // slug stem the entropy is exhausted; we surface 500 to ops.
 const SLUG_COLLISION_MAX_TRIES = 1000;
 
-// DB row shape
-
-interface ClaudedDocDbRow {
-  id: bigint;
-  title: string;
-  author: string;
-  created_at: Date;
-  content_hash: string;
-  html_path: string;
-  md_copy_path: string | null;
-  last_synced_at: Date | null;
-  // raw exposure bit — exposed/hidden (new) or legacy ops/public/agent-only.
-  // read-side computeResponseAudience normalizes by format (DB column keeps NULL/legacy).
-  audience: string | null;
-  inserted_at: Date;
-  // self-ref FK to predecessor. NULL = chain root · BigInt = predecessor id (ON DELETE SET NULL).
-  supersedes_id: bigint | null;
-  // work stage (NOT NULL DEFAULT 'doc_review'). Terminal-transition cascade target.
-  doc_status: string;
-  // model id behind the last status action · NULL = unknown.
-  last_status_model: string | null;
-  // group folder linkage. NULL = ungrouped · BigInt = root doc id (FK ON DELETE SET NULL).
-  // self-reference allowed (root row where folder_id == id).
-  folder_id: bigint | null;
-  // explicit 0-based position within group. NULL = unset (created_at fallback).
-  display_order: number | null;
-}
-
-interface CountRow {
-  total: bigint;
-}
-
-// Single SoT for the column list (SELECT + INSERT/UPDATE/DELETE RETURNING).
-// Updating only this constant keeps every site in sync (drift guard); 1:1 with
-// ClaudedDocDbRow. doc_status surfaces as string via ::text cast (the mapper narrows).
-const CLAUDED_DOC_SELECT_COLUMNS: Prisma.Sql = Prisma.sql`
-  id, title, author, created_at,
-  content_hash, html_path, md_copy_path,
-  last_synced_at, audience, inserted_at, supersedes_id,
-  doc_status::text AS doc_status, last_status_model, folder_id, display_order
-`;
-
-// Search hit + its revision lineage → the FE collapses revisions of one document into one row.
-// ponytail: route-local until SearchClaudedDocHit in types/clauded-docs.ts carries both fields.
-interface SearchClaudedDocChainHit extends SearchClaudedDocHit {
-  supersedes_id: number | null;
-  chain_root_id: number;
-}
-
-interface ChainLinkDbRow {
-  id: bigint;
-  supersedes_id: bigint | null;
-  root_id: bigint;
-}
-
-const CHAIN_DEPTH_MAX = 1000;
-
-/** Walks each id's supersedes chain to its root in one recursive query (depth-capped against a corrupt cycle). */
-async function getChainLinks(ids: bigint[]): Promise<Map<number, { supersedesId: number | null; rootId: number }>> {
-  const links = new Map<number, { supersedesId: number | null; rootId: number }>();
-  if (ids.length === 0) return links;
-
-  const rows = await getPrisma().$queryRaw<ChainLinkDbRow[]>`
-    WITH RECURSIVE lineage AS (
-      SELECT id AS hit_id, id, supersedes_id, supersedes_id AS hit_supersedes_id, 0 AS depth
-      FROM monitor.documents WHERE id = ANY(${ids}::bigint[])
-      UNION ALL
-      SELECT l.hit_id, d.id, d.supersedes_id, l.hit_supersedes_id, l.depth + 1
-      FROM lineage l JOIN monitor.documents d ON d.id = l.supersedes_id
-      WHERE l.depth < ${CHAIN_DEPTH_MAX}
-    )
-    SELECT hit_id AS id, hit_supersedes_id AS supersedes_id, id AS root_id
-    FROM lineage WHERE supersedes_id IS NULL
-  `;
-  for (const row of rows) {
-    links.set(bigintToNumber(row.id), {
-      supersedesId: row.supersedes_id === null ? null : bigintToNumber(row.supersedes_id),
-      rootId: bigintToNumber(row.root_id),
-    });
-  }
-  return links;
-}
-
-interface SearchHitDbRow {
-  id: bigint;
-  title: string;
-  author: string;
-  created_at: Date;
-  // list-row parity fields — same derivation as the handleList SELECT (drift guard):
-  //   - doc_status : ::text cast then DocStatusLiteral narrow
-  //   - audience   : raw nullable → computeResponseAudience(audience, formatFromPath(html_path))
-  //   - html_path  : extension → formatFromPath → DocFormatToken
-  doc_status: string;
-  audience: string | null;
-  html_path: string;
-  // ts_rank_cd weighted (title=A, author=B, body=D), normalization mode 32 (length-divided).
-  lexical_rank: number;
-  // pg_bigm bigm_similarity(indexable_text, q) — 0::float8 fallback when extension absent.
-  bigm_rank: number;
-  snippet: string;
-}
-
 // pg_bigm availability — detected once at startup, then immutable; detect before
 // route registration. null = not yet detected · true/false = detection result.
 // module-private; the public API is detectBigmExtensionOnce + isBigmEnabled.
@@ -402,17 +176,19 @@ export async function registerClaudedDocsRoutes(app: FastifyInstance): Promise<v
   // to tsvector alone; an explicit warn logs the absence (no silent fallback).
   await detectBigmExtensionOnce(app);
 
+  // page-only mutations (no agent call site) → the monitor page's origin signal, like the other owner routes
+  const pageOnly = { onRequest: buildPageOriginHook(getPageOrigins(getMonitorPort())) };
+
   // Literal-first registration order — every literal segment ("search", "groups",
   // "group", "ungroup", "html-export") MUST register before bare `/:id` so Fastify's
   // radix tree routes it to the dedicated handler instead of treating it as a numeric id.
   app.get("/api/clauded-docs/search", handleSearch);
   app.get("/api/clauded-docs/groups", handleListGroups);
-  app.post("/api/clauded-docs/group", handleGroupCreate);
-  app.post("/api/clauded-docs/ungroup", handleUngroup);
+  app.post("/api/clauded-docs/group", pageOnly, handleGroupCreate);
+  app.post("/api/clauded-docs/ungroup", pageOnly, handleUngroup);
   // /group prefix + literal "reorder" suffix distinguishes from /:id radix.
-  app.patch("/api/clauded-docs/group/:rootId/reorder", handleReorderGroup);
-  app.patch("/api/clauded-docs/:id/move-group", handleMoveGroup);
-  app.post("/api/clauded-docs/html-export", handleHtmlExportMulti);
+  app.patch<{ Params: { rootId: string }; Body: unknown }>("/api/clauded-docs/group/:rootId/reorder", pageOnly, handleReorderGroup);
+  app.post("/api/clauded-docs/html-export", pageOnly, handleHtmlExportMulti);
   app.get("/api/clauded-docs", handleList);
   app.post("/api/clauded-docs", handleCreate);
   app.get("/api/clauded-docs/:id/html-export", handleHtmlExportSingle);
@@ -435,8 +211,7 @@ async function detectBigmExtensionOnce(app: FastifyInstance): Promise<void> {
 
   const prisma = getPrisma();
   try {
-    const rows = await prisma.$queryRaw<Array<{ present: number }>>(BIGM_PROBE_SQL);
-    const present = rows.length > 0;
+    const present = await isBigmInstalled(prisma);
     bigmEnabledState = present;
     if (present) {
       app.log.info(
@@ -535,20 +310,14 @@ async function fetchAndValidatePredecessor(
 ): Promise<bigint | null> {
   const prisma = getPrisma();
   const targetId = BigInt(supersedesIdRaw);
-  let predecessor: { id: bigint } | undefined;
+  let predecessorId: bigint | undefined;
   try {
-    const rows = await prisma.$queryRaw<Array<{ id: bigint }>>`
-      SELECT id
-      FROM monitor.documents
-      WHERE id = ${targetId}
-      LIMIT 1
-    `;
-    predecessor = rows[0];
+    predecessorId = await findDocId(prisma, targetId);
   } catch (error) {
     failWithDb(request, reply, "/api/clauded-docs (POST supersedes_id probe)", error);
     return null;
   }
-  if (predecessor === undefined) {
+  if (predecessorId === undefined) {
     reply.code(400).send({
       error: "invalid_body",
       reason: `supersedes_id ${supersedesIdRaw} does not reference an existing document`,
@@ -562,7 +331,7 @@ async function fetchAndValidatePredecessor(
     },
     "predecessor validation passed — CTE auto-transition will fire on insert",
   );
-  return predecessor.id;
+  return predecessorId;
 }
 
 /**
@@ -637,15 +406,11 @@ async function handleCreateHtmlBody(
   const dupCheck = await checkDuplicateContent(request, reply, prisma, conversion.contentHash);
   if (dupCheck !== "ok") return dupCheck;
 
-  const slugResult = await pickAvailableSlug(request, reply, parsed.title, createdAt, "html");
+  const slugResult = await writeNewBodyFile(
+    request, reply, parsed.title, createdAt, "html", sanitized, "/api/clauded-docs (POST)",
+  );
   if (slugResult === null) return reply as never;
   const { bodyPath } = slugResult;
-
-  try {
-    await writeFileAtomic(bodyPath, sanitized, { overwrite: false });
-  } catch (error) {
-    return failWithFs(request, reply, "/api/clauded-docs (POST)", error);
-  }
 
   let inserted: ClaudedDocDbRow;
   try {
@@ -716,15 +481,11 @@ async function handleCreatePlainBody(
   const dupCheck = await checkDuplicateContent(request, reply, prisma, conversion.contentHash);
   if (dupCheck !== "ok") return dupCheck;
 
-  const slugResult = await pickAvailableSlug(request, reply, parsed.title, createdAt, format);
+  const slugResult = await writeNewBodyFile(
+    request, reply, parsed.title, createdAt, format, body, `/api/clauded-docs (POST ${format})`,
+  );
   if (slugResult === null) return reply as never;
   const { bodyPath } = slugResult;
-
-  try {
-    await writeFileAtomic(bodyPath, body, { overwrite: false });
-  } catch (error) {
-    return failWithFs(request, reply, `/api/clauded-docs (POST ${format})`, error);
-  }
 
   let inserted: ClaudedDocDbRow;
   try {
@@ -800,70 +561,14 @@ async function handleList(
     folderIdParam = parsedFolderId;
   }
 
-  const fragments: Prisma.Sql[] = [];
-  if (docStatusParam !== null) {
-    fragments.push(Prisma.join(docStatusParam.map(getDocStatusFilterSql), " OR ", "(", ")"));
-  }
-  if (author !== null) {
-    fragments.push(Prisma.sql`author = ${author}`);
-  }
-  if (folderIdParam !== null) {
-    fragments.push(Prisma.sql`folder_id = ${BigInt(folderIdParam)}`);
-  }
-  const where = fragments.length === 0 ? Prisma.empty : Prisma.join(fragments, " AND ", "WHERE ");
-
-  // ?folder_id=X (group member detail) → order by explicit display_order, NULL falls back to created_at.
-  // plain list (no folder_id) → created_at DESC, id DESC.
-  const orderBy = folderIdParam !== null
-    ? Prisma.sql`ORDER BY display_order ASC NULLS LAST, created_at ASC, id ASC`
-    : Prisma.sql`ORDER BY created_at DESC, id DESC`;
-
   const prisma = getPrisma();
   try {
-    const [rows, countRows] = await Promise.all([
-      prisma.$queryRaw<ClaudedDocDbRow[]>`
-        SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-        FROM monitor.documents
-        ${where}
-        ${orderBy}
-        LIMIT ${limit}
-        OFFSET ${offset}
-      `,
-      prisma.$queryRaw<CountRow[]>`
-        SELECT COUNT(*)::bigint AS total FROM monitor.documents ${where}
-      `,
-    ]);
-
-    const totalRow = countRows[0];
-    if (totalRow === undefined) {
-      throw new Error("count query returned no row");
-    }
-    const total = bigintToNumber(totalRow.total);
-
-    const summaries: ClaudedDocSummary[] = rows.flatMap((row) => {
-      const stage = normalizeStoredStage(row.doc_status);
-      // drift defensive — a token no stage covers cannot be rendered.
-      if (stage === null) return [];
-      return [
-        {
-          id: bigintToNumber(row.id),
-          title: row.title,
-          author: row.author,
-          created_at: row.created_at.toISOString(),
-          content_hash: row.content_hash,
-          html_path: row.html_path,
-          md_copy_path: row.md_copy_path,
-          last_synced_at: row.last_synced_at === null ? null : row.last_synced_at.toISOString(),
-          audience: computeResponseAudience(row.audience, formatFromPath(row.html_path)),
-          format: formatFromPath(row.html_path),
-          supersedes_id: row.supersedes_id === null ? null : bigintToNumber(row.supersedes_id),
-          doc_status: stage,
-          last_status_model: row.last_status_model,
-          folder_id: row.folder_id === null ? null : bigintToNumber(row.folder_id),
-          display_order: row.display_order,
-        },
-      ];
+    const page = await findDocListPage(prisma, {
+      docStatuses: docStatusParam, author, folderId: folderIdParam, limit, offset,
     });
+    const total = bigintToNumber(page.total);
+
+    const summaries = toDocSummaries(page.rows);
 
     request.log.info(
       {
@@ -940,101 +645,11 @@ async function handleListGroups(
   const includeArchived = parseBooleanParam(request.query.include_archived);
   const excludingArchived = !includeArchived;
 
-  // Doc-level scope = the author, the operator's standing scope. The stage filter is group-level
-  // (on the whole group's least-advanced rank), so a filtered group keeps its representative and
-  // its stage, and the listed groups match the chip counts.
-  const corpusClause = author === null ? Prisma.empty : Prisma.sql`WHERE author = ${author}`;
-  const stageClause = docStatusParam === null
-    ? Prisma.empty
-    : Prisma.sql`WHERE ${getGroupStageFilterSql(docStatusParam)}`;
-
   const prisma = getPrisma();
   try {
-    // split-path UNION ALL. grouped_reps surfaces 1 row per group via DISTINCT ON;
-    // member_count is a correlated subquery (uses the folder_id partial index).
-    // ungrouped synthesizes folder_id-NULL rows as group_key=-id (sort key only).
-    const [rows, countRows] = await Promise.all([
-      prisma.$queryRaw<GroupedRepRow[]>`
-        WITH grouped_reps AS (
-          SELECT DISTINCT ON (folder_id)
-                 id AS rep_id, title, author,
-                 doc_status::text AS doc_status, last_status_model,
-                 audience, html_path, created_at, supersedes_id,
-                 -- group_latest_at = the newest member's created_at across the whole
-                 -- group (DF-26), NOT the rep row's own created_at — the rep is picked
-                 -- by display_order, so its created_at is not necessarily the latest.
-                 -- Window MAX is computed over the partition before DISTINCT ON collapses.
-                 MAX(created_at) OVER (PARTITION BY folder_id) AS group_latest_at,
-                 folder_id AS group_key,
-                 (SELECT COUNT(*) FROM monitor.documents d2
-                  WHERE d2.folder_id = d.folder_id)::bigint AS member_count,
-                 -- least- and most-advanced member ranks over the WHOLE group, like member_count:
-                 -- the group row renders the first and says members differ when they disagree.
-                 (SELECT MIN(${STAGE_RANK_SQL}) FROM monitor.documents d2
-                  WHERE d2.folder_id = d.folder_id) AS min_stage_rank,
-                 (SELECT MAX(${STAGE_RANK_SQL}) FROM monitor.documents d2
-                  WHERE d2.folder_id = d.folder_id) AS max_stage_rank
-          FROM monitor.documents d
-          ${corpusClause === Prisma.empty
-            ? Prisma.sql`WHERE folder_id IS NOT NULL`
-            : Prisma.sql`${corpusClause} AND folder_id IS NOT NULL`}
-          -- rep pick: the drag-order-first member (lowest display_order) represents the group.
-          --   all-NULL display_order group → NULLS LAST ties → created_at DESC fallback (latest = rep).
-          ORDER BY folder_id, display_order ASC NULLS LAST, created_at DESC, id DESC
-        ),
-        ungrouped AS (
-          SELECT id AS rep_id, title, author,
-                 doc_status::text AS doc_status, last_status_model,
-                 audience, html_path, created_at, supersedes_id,
-                 created_at AS group_latest_at, -id AS group_key,
-                 1::bigint AS member_count,
-                 ${STAGE_RANK_SQL} AS min_stage_rank, ${STAGE_RANK_SQL} AS max_stage_rank
-          FROM monitor.documents
-          ${corpusClause === Prisma.empty
-            ? Prisma.sql`WHERE folder_id IS NULL`
-            : Prisma.sql`${corpusClause} AND folder_id IS NULL`}
-        ),
-        listed AS (
-          SELECT * FROM grouped_reps
-          UNION ALL
-          SELECT * FROM ungrouped
-        )
-        SELECT * FROM listed ${stageClause}
-        ORDER BY group_latest_at DESC, rep_id DESC
-        LIMIT ${limit} OFFSET ${offset}
-      `,
-      prisma.$queryRaw<GroupsCountRow[]>`
-        WITH ranked AS (
-          SELECT COALESCE(folder_id, -id) AS group_key, author,
-                 ${HIDDEN_AUDIENCE_SQL} AS is_hidden,
-                 MIN(${STAGE_RANK_SQL}) OVER (PARTITION BY COALESCE(folder_id, -id)) AS min_stage_rank
-          FROM monitor.documents
-        ),
-        corpus AS (SELECT * FROM ranked ${corpusClause}),
-        scoped AS (SELECT * FROM corpus ${stageClause}),
-        -- corpus rows collapsed to one row per group: open by the same predicate the chip
-        -- filter lists with · hidden only when EVERY member is.
-        per_group AS (
-          SELECT group_key,
-                 bool_or(${getGroupStageFilterSql("open")}) AS has_open,
-                 bool_and(is_hidden) AS all_hidden
-          FROM corpus
-          GROUP BY group_key
-        )
-        SELECT
-          (SELECT COUNT(DISTINCT group_key)::bigint FROM scoped) AS total,
-          (SELECT COUNT(*)::bigint FROM scoped) AS doc_total,
-          (SELECT COUNT(*) FILTER (WHERE is_hidden)::bigint FROM scoped) AS hidden_doc_total,
-          (SELECT COUNT(*)::bigint FROM per_group) AS corpus_group_total,
-          (SELECT COUNT(*) FILTER (WHERE has_open)::bigint FROM per_group) AS open_group_total,
-          (SELECT COUNT(*) FILTER (WHERE all_hidden)::bigint FROM per_group) AS hidden_group_total
-      `,
-    ]);
-
-    const totalRow = countRows[0];
-    if (totalRow === undefined) {
-      throw new Error("groups count query returned no row");
-    }
+    const { rows, counts: totalRow } = await findDocGroupsPage(prisma, {
+      docStatus: docStatusParam, author, limit, offset,
+    });
     const total = bigintToNumber(totalRow.total);
     const docTotal = bigintToNumber(totalRow.doc_total);
     const hiddenDocTotal = bigintToNumber(totalRow.hidden_doc_total);
@@ -1042,32 +657,7 @@ async function handleListGroups(
     const openGroupTotal = bigintToNumber(totalRow.open_group_total);
     const hiddenGroupTotal = bigintToNumber(totalRow.hidden_group_total);
 
-    const groups: ClaudedDocGroup[] = rows.flatMap((row) => {
-      const stage = normalizeStoredStage(row.doc_status);
-      // drift defensive — a token no stage covers cannot be rendered.
-      if (stage === null) return [];
-      const groupStage = getGroupStage(
-        Number(row.min_stage_rank), Number(row.max_stage_rank), stage,
-      );
-      return [{
-        // group_key is an internal sort key — not surfaced in the response.
-        folder_id: row.group_key > 0n ? bigintToNumber(row.group_key) : null,
-        representative_id: bigintToNumber(row.rep_id),
-        representative_title: row.title,
-        representative_author: row.author,
-        representative_doc_status: stage,
-        group_doc_status: groupStage.stage,
-        group_stage_uniform: groupStage.uniform,
-        representative_last_status_model: row.last_status_model,
-        representative_audience: computeResponseAudience(row.audience, formatFromPath(row.html_path)),
-        representative_format: formatFromPath(row.html_path),
-        representative_created_at: row.created_at.toISOString(),
-        representative_supersedes_id:
-          row.supersedes_id === null ? null : bigintToNumber(row.supersedes_id),
-        member_count: bigintToNumber(row.member_count),
-        group_latest_at: row.group_latest_at.toISOString(),
-      }];
-    });
+    const groups = toDocGroups(rows);
 
     request.log.info(
       {
@@ -1105,34 +695,6 @@ async function handleListGroups(
   }
 }
 
-// Row shape for the split-path UNION ALL query — internal to handleListGroups.
-// group_key BIGINT (positive=folder_id · negative=-id synthetic).
-interface GroupedRepRow {
-  rep_id: bigint;
-  title: string;
-  author: string;
-  doc_status: string;
-  last_status_model: string | null;
-  audience: string | null;
-  html_path: string;
-  created_at: Date;
-  supersedes_id: bigint | null;
-  group_latest_at: Date;
-  group_key: bigint;
-  member_count: bigint;
-  min_stage_rank: number;
-  max_stage_rank: number;
-}
-
-interface GroupsCountRow {
-  total: bigint;
-  doc_total: bigint;
-  hidden_doc_total: bigint;
-  corpus_group_total: bigint;
-  open_group_total: bigint;
-  hidden_group_total: bigint;
-}
-
 // GET /api/clauded-docs/:id
 
 async function handleGet(
@@ -1168,24 +730,12 @@ async function handleGet(
   try {
     // Successor probe runs alongside the row fetch — latest row pointing here wins
     // (multi-successor is contractually a same-topic revision chain; newest = current).
-    const [rows, successorRows] = await Promise.all([
-      prisma.$queryRaw<ClaudedDocDbRow[]>`
-        SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-        FROM monitor.documents
-        WHERE id = ${BigInt(id)}
-        LIMIT 1
-      `,
-      prisma.$queryRaw<Array<{ id: bigint }>>`
-        SELECT id
-        FROM monitor.documents
-        WHERE supersedes_id = ${BigInt(id)}
-        ORDER BY created_at DESC, id DESC
-        LIMIT 1
-      `,
+    const [fetched, successorId] = await Promise.all([
+      findDocRowById(prisma, id),
+      findLatestSuccessorId(prisma, id),
     ]);
-    row = rows[0];
-    const successor = successorRows[0];
-    supersededById = successor === undefined ? null : bigintToNumber(successor.id);
+    row = fetched;
+    supersededById = successorId === undefined ? null : bigintToNumber(successorId);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id (GET)", error);
   }
@@ -1278,13 +828,7 @@ async function getDocRowById(
   const prisma = getPrisma();
   let row: ClaudedDocDbRow | undefined;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      LIMIT 1
-    `;
-    row = rows[0];
+    row = await findDocRowById(prisma, id);
   } catch (error) {
     failWithDb(request, reply, "/api/clauded-docs/:id/html-export", error);
     return null;
@@ -1428,11 +972,7 @@ async function handleHtmlExportMulti(
   let rows: ClaudedDocDbRow[];
   try {
     const idBigints = ids.map((value) => BigInt(value));
-    rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ANY(${idBigints}::bigint[])
-    `;
+    rows = await findDocRowsByIds(prisma, idBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/html-export (POST)", error);
   }
@@ -1581,15 +1121,6 @@ function failWithHtmlExport(
   );
   reply.code(503);
   return { error: "filesystem_unavailable", reason: prefixedFsReason(`html_export_${stage}`, error, "export failed") };
-}
-
-/** Aborted when the caller's connection closes before its reply is written → a render still waiting is dropped. */
-function getCallerSignal(reply: FastifyReply): AbortSignal {
-  const caller = new AbortController();
-  reply.raw.once("close", () => {
-    if (!reply.raw.writableFinished) caller.abort();
-  });
-  return caller.signal;
 }
 
 /** full → 503 export_busy with a retry hint · caller_gone → nobody reads the reply, so a debug line only. */
@@ -1833,9 +1364,11 @@ async function handleUpdateHtmlBody(
   let oldPathToRemove: string | null = null;
   if (needsPathSwap) {
     // Existing `.md` row → issue a new `.html` path.
+    // The new path is reserved and written in one create-only step (a fresh
+    // file has no previous content to snapshot).
     const createdAt = existing.created_at;
-    const slugResult = await pickAvailableSlug(
-      request, reply, existing.title, createdAt, "html",
+    const slugResult = await writeNewBodyFile(
+      request, reply, existing.title, createdAt, "html", sanitized, "/api/clauded-docs/:id (PUT)",
     );
     if (slugResult === null) return reply as never;
     bodyPath = slugResult.bodyPath;
@@ -1850,12 +1383,14 @@ async function handleUpdateHtmlBody(
   }
 
   // Snapshot previous content for rollback BEFORE the new write.
-  const prevContent = await readFileUtf8(bodyPath).catch(() => null);
+  const prevContent = needsPathSwap ? null : await readFileUtf8(bodyPath).catch(() => null);
 
-  try {
-    await writeFileAtomic(bodyPath, sanitized, { overwrite: !needsPathSwap });
-  } catch (error) {
-    return failWithFs(request, reply, "/api/clauded-docs/:id (PUT)", error);
+  if (!needsPathSwap) {
+    try {
+      await writeFileAtomic(bodyPath, sanitized, { overwrite: true });
+    } catch (error) {
+      return failWithFs(request, reply, "/api/clauded-docs/:id (PUT)", error);
+    }
   }
 
   const restoreArgs: HtmlRestoreArgs = {
@@ -1963,8 +1498,9 @@ async function handleUpdatePlainBody(
   let bodyPath = existing.html_path;
   let oldPathToRemove: string | null = null;
   if (needsPathSwap) {
-    const slugResult = await pickAvailableSlug(
-      request, reply, existing.title, existing.created_at, format,
+    const slugResult = await writeNewBodyFile(
+      request, reply, existing.title, existing.created_at, format, body,
+      `/api/clauded-docs/:id (PUT ${format})`,
     );
     if (slugResult === null) return reply as never;
     bodyPath = slugResult.bodyPath;
@@ -1978,12 +1514,14 @@ async function handleUpdatePlainBody(
     }
   }
 
-  const prevContent = await readFileUtf8(bodyPath).catch(() => null);
+  const prevContent = needsPathSwap ? null : await readFileUtf8(bodyPath).catch(() => null);
 
-  try {
-    await writeFileAtomic(bodyPath, body, { overwrite: !needsPathSwap });
-  } catch (error) {
-    return failWithFs(request, reply, `/api/clauded-docs/:id (PUT ${format})`, error);
+  if (!needsPathSwap) {
+    try {
+      await writeFileAtomic(bodyPath, body, { overwrite: true });
+    } catch (error) {
+      return failWithFs(request, reply, `/api/clauded-docs/:id (PUT ${format})`, error);
+    }
   }
 
   const restoreArgs: HtmlRestoreArgs = {
@@ -2077,12 +1615,7 @@ async function handleDelete(
   // existence; orphan files are recoverable via a sweep).
   let row: ClaudedDocDbRow | undefined;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      DELETE FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      RETURNING ${CLAUDED_DOC_SELECT_COLUMNS}
-    `;
-    row = rows[0];
+    row = await deleteDocRow(prisma, id);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id (DELETE)", error);
   }
@@ -2153,56 +1686,22 @@ async function handleSearch(
   const includeArchived = parseBooleanParam(request.query.include_archived);
   const excludeArchived = !includeArchived;
 
-  // Assemble the SQL bundle — buildSearchSql encapsulates the weight expression + pg_bigm branch.
   // bigmEnabled is the startup one-time detection result — same value every request.
   const bigmEnabled = isBigmEnabled();
-  const { rowsSql, countSql } = buildSearchSql({
-    q,
-    limit,
-    offset,
-    bigmEnabled,
-    excludeArchived,
-  });
 
   const prisma = getPrisma();
   try {
-    const [hits, countRows] = await Promise.all([
-      prisma.$queryRaw<SearchHitDbRow[]>(rowsSql),
-      prisma.$queryRaw<CountRow[]>(countSql),
-    ]);
-
-    const totalRow = countRows[0];
-    if (totalRow === undefined) {
-      throw new Error("count query returned no row");
-    }
-    const total = bigintToNumber(totalRow.total);
-    const chainLinks = await getChainLinks(hits.map((hit) => hit.id));
-
-    const rows: SearchClaudedDocChainHit[] = hits.flatMap((hit) => {
-      const id = bigintToNumber(hit.id);
-      const link = chainLinks.get(id);
-      // Response `rank` = lexical + bigm sum — FE uses it as the sort key. Both
-      // components being 0 (no match) is unreachable (already filtered by WHERE).
-      const combinedRank = hit.lexical_rank + hit.bigm_rank;
-      return [
-        {
-          id,
-          title: hit.title,
-          author: hit.author,
-          created_at: hit.created_at.toISOString(),
-          rank: combinedRank,
-          // a hit whose lineage walk found no root (deleted mid-read) stands alone
-          supersedes_id: link?.supersedesId ?? null,
-          chain_root_id: link?.rootId ?? id,
-          snippet: hit.snippet,
-          // list-row parity fields — same derivation as the handleList SELECT, so
-          // status toggle · agent badge · audience filter all work in search mode too.
-          doc_status: normalizeStoredStage(hit.doc_status) ?? INITIAL_DOC_STAGE,
-          audience: computeResponseAudience(hit.audience, formatFromPath(hit.html_path)),
-          format: formatFromPath(hit.html_path),
-        },
-      ];
+    const page = await findSearchPage(prisma, {
+      q,
+      limit,
+      offset,
+      bigmEnabled,
+      excludeArchived,
     });
+    const total = bigintToNumber(page.total);
+    const chainLinks = await findChainLinks(prisma, page.hits.map((hit) => hit.id));
+
+    const rows = toSearchHits(page.hits, chainLinks);
 
     request.log.info(
       {
@@ -2237,11 +1736,6 @@ async function handleSearch(
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/search", error);
   }
-}
-
-interface ConversionResult {
-  contentHash: string;
-  indexableText: string;
 }
 
 // No MD companion: only SHA256 + indexable plaintext derived for DB integrity
@@ -2447,13 +1941,10 @@ async function checkDuplicateContent(
   contentHash: string,
 ): Promise<"ok" | ClaudedDocsErrorBody> {
   try {
-    const existing = await prisma.$queryRaw<Array<{ id: bigint }>>`
-      SELECT id FROM monitor.documents WHERE content_hash = ${contentHash} LIMIT 1
-    `;
-    const existingRow = existing[0];
-    if (existingRow !== undefined) {
+    const existingId = await findDocIdByContentHash(prisma, contentHash);
+    if (existingId !== undefined) {
       reply.code(409);
-      return { error: "duplicate_content", existing_id: bigintToNumber(existingRow.id) };
+      return { error: "duplicate_content", existing_id: bigintToNumber(existingId) };
     }
     return "ok";
   } catch (error) {
@@ -2515,111 +2006,43 @@ async function pickAvailableSlug(
   return null;
 }
 
-interface InsertClaudedDocArgs {
-  parsed: CreateClaudedDocBody;
-  createdAt: Date;
-  conversion: ConversionResult;
-  // Absolute body-file path (extension = body kind). DB column `html_path` is
-  // reused as the SoT for any kind (html / md / yaml / json / txt) — avoids a
-  // separate column.
-  bodyPath: string;
-  // Exposure bit decided by parseCreateBody; null = unspecified (read-side
-  // computeResponseAudience normalizes to the format default).
-  audience: AudienceLiteral | null;
-  // null = chain root · bigint = predecessor id (existence already verified).
-  // When set, the same INSERT statement (CTE) auto-transitions the predecessor
-  // doc_status → 'done'.
-  supersedesId: bigint | null;
-  // Work stage (POST default = the first stage); always passed explicitly to
-  // avoid relying on the silent DB default.
-  docStatus: DocStatusLiteral;
-  // Model id behind this row's opening status · null = unknown.
-  lastStatusModel: LastStatusModel;
-  // Group folder linkage. null = ungrouped (new row is its own root) · bigint =
-  // FK-validated root id.
-  folderId: bigint | null;
-}
+// A create-only write that loses a race for its slug picks again: the winner's
+// file now exists, so the next pick moves past it. Bounded so a pathological
+// loop can never spin.
+const SLUG_WRITE_RACE_MAX_TRIES = 8;
 
 /**
- * Single-statement INSERT … RETURNING. Throws on DB error so the caller can trigger the FS
- * rollback path (thin wrapper — rollback orchestration lives next to the handler).
- * md_copy_path / last_synced_at are always NULL for new rows (no MD companion).
- *
- * CTE branch: supersedesId === null → plain INSERT; !== null → single-statement CTE that also
- * UPDATEs the predecessor doc_status → 'done' (no transaction — one PG statement is one
- * snapshot; idempotent if already done; a missing predecessor is FK-blocked at INSERT).
+ * Picks a free slug and writes `body` there in ONE create-only step
+ * (writeFileAtomic overwrite:false fails with EEXIST instead of replacing).
+ * pickAvailableSlug's existence probe alone is a check-then-act: two
+ * concurrent requests with the same title both saw the path free and the
+ * second rename silently replaced the first file, leaving two rows on one
+ * body. Returns null with the reply populated on failure.
  */
-async function insertClaudedDocRow(
-  prisma: ReturnType<typeof getPrisma>,
-  args: InsertClaudedDocArgs,
-): Promise<ClaudedDocDbRow> {
-  const { parsed, createdAt, conversion, bodyPath, audience, supersedesId, docStatus, lastStatusModel, folderId } = args;
-  // supersedesId null → plain INSERT. Otherwise a single-statement CTE: `WITH ins AS (...
-  // RETURNING *)` feeds the follow-up `_upd AS (UPDATE ... RETURNING 1)` (side-effect only);
-  // the final SELECT returns ins columns. RETURNING set matches the SELECT/UPDATE/DELETE sites
-  // (drift guard).
-  const rows = supersedesId === null
-    ? await prisma.$queryRaw<ClaudedDocDbRow[]>`
-        INSERT INTO monitor.documents
-          (title, author, created_at, content_hash, html_path,
-           md_copy_path, indexable_text, last_synced_at, audience, supersedes_id,
-           doc_status, last_status_model, folder_id)
-        VALUES (
-          ${parsed.title},
-          ${parsed.author},
-          ${createdAt},
-          ${conversion.contentHash},
-          ${bodyPath},
-          ${null},
-          ${conversion.indexableText},
-          ${null},
-          ${audience},
-          ${null},
-          ${docStatus}::monitor."DocStatus",
-          ${lastStatusModel},
-          ${folderId}
-        )
-        RETURNING ${CLAUDED_DOC_SELECT_COLUMNS}
-      `
-    : await prisma.$queryRaw<ClaudedDocDbRow[]>`
-        WITH ins AS (
-          INSERT INTO monitor.documents
-            (title, author, created_at, content_hash, html_path,
-             md_copy_path, indexable_text, last_synced_at, audience, supersedes_id,
-             doc_status, last_status_model, folder_id)
-          VALUES (
-            ${parsed.title},
-            ${parsed.author},
-            ${createdAt},
-            ${conversion.contentHash},
-            ${bodyPath},
-            ${null},
-            ${conversion.indexableText},
-            ${null},
-            ${audience},
-            ${supersedesId},
-            ${docStatus}::monitor."DocStatus",
-            ${lastStatusModel},
-            ${folderId}
-          )
-          RETURNING ${CLAUDED_DOC_SELECT_COLUMNS}
-        ),
-        _upd AS (
-          UPDATE monitor.documents
-          SET doc_status = 'done'::monitor."DocStatus",
-              -- the close is the superseding caller's status action; an already-done row is not moved
-              last_status_model = CASE WHEN doc_status::text = 'done'
-                                       THEN last_status_model ELSE ${lastStatusModel} END
-          WHERE id = ${supersedesId}
-          RETURNING 1
-        )
-        SELECT * FROM ins
-      `;
-  const row = rows[0];
-  if (row === undefined) {
-    throw new Error("INSERT did not return a row");
+async function writeNewBodyFile(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  title: string,
+  createdAt: Date,
+  kind: DocFormatToken,
+  body: string,
+  route: string,
+): Promise<PickedSlugPaths | null> {
+  for (let attempt = 0; attempt < SLUG_WRITE_RACE_MAX_TRIES; attempt += 1) {
+    const picked = await pickAvailableSlug(request, reply, title, createdAt, kind);
+    if (picked === null) return null;
+    try {
+      await writeFileAtomic(picked.bodyPath, body, { overwrite: false });
+      return picked;
+    } catch (error) {
+      if (isTargetExistsError(error)) continue;
+      failWithFs(request, reply, route, error);
+      return null;
+    }
   }
-  return row;
+  request.log.error({ route, attempts: SLUG_WRITE_RACE_MAX_TRIES }, "slug write race retries exhausted");
+  reply.code(503).send({ error: "filesystem_unavailable", reason: "fs error (EEXIST)" });
+  return null;
 }
 
 /** PUT existing-row fetch. null = reply already populated (404 / 503). */
@@ -2631,13 +2054,7 @@ async function fetchExistingRow(
 ): Promise<ClaudedDocDbRow | null> {
   let existing: ClaudedDocDbRow | undefined;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      LIMIT 1
-    `;
-    existing = rows[0];
+    existing = await findDocRowById(prisma, id);
   } catch (error) {
     failWithDb(request, reply, "/api/clauded-docs/:id (PUT)", error);
     return null;
@@ -2727,13 +2144,7 @@ async function replyCascadeOnlyUpdate(
   // cascade RETURNs ids only, so a full-column fetch is needed).
   let refreshed: ClaudedDocDbRow;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      LIMIT 1
-    `;
-    const row = rows[0];
+    const row = await findDocRowById(prisma, id);
     if (row === undefined) {
       reply.code(404);
       return { error: "not_found", id };
@@ -2768,16 +2179,11 @@ export async function checkUpdateHashUniqueness(
   restoreArgs: HtmlRestoreArgs,
 ): Promise<"ok" | ClaudedDocsErrorBody> {
   try {
-    const dupes = await prisma.$queryRaw<Array<{ id: bigint }>>`
-      SELECT id FROM monitor.documents
-      WHERE content_hash = ${newContentHash} AND id <> ${BigInt(id)}
-      LIMIT 1
-    `;
-    const dupeRow = dupes[0];
-    if (dupeRow !== undefined) {
+    const dupeId = await findOtherDocIdByContentHash(prisma, id, newContentHash);
+    if (dupeId !== undefined) {
       await restoreHtmlBody(request.log, restoreArgs);
       reply.code(409);
-      return { error: "duplicate_content", existing_id: bigintToNumber(dupeRow.id) };
+      return { error: "duplicate_content", existing_id: bigintToNumber(dupeId) };
     }
     return "ok";
   } catch (error) {
@@ -2832,81 +2238,6 @@ export async function restoreHtmlBody(log: FastifyBaseLogger, args: HtmlRestoreA
   }
 }
 
-export interface UpdateClaudedDocArgs {
-  id: number;
-  parsed: UpdateClaudedDocBody;
-  existing: ClaudedDocDbRow;
-  conversion: ConversionResult;
-  // New absolute path when an audience change requires a body-extension swap.
-  // null = keep path (in-place update, same audience).
-  newBodyPath: string | null;
-  // New value on audience reclassification · null = keep (not mutated in UPDATE).
-  newAudience: AudienceLiteral | null;
-}
-
-// Typed outcome of the atomic compare-and-set UPDATE (red-team #20). `cas_conflict`
-// = the guarded WHERE matched no row (deleted or hash moved after the fast-path
-// check) → the caller restores the body file + re-SELECTs, never a generic 5xx.
-export type UpdateRowResult =
-  | { kind: "updated"; row: ClaudedDocDbRow }
-  | { kind: "cas_conflict" };
-
-/**
- * Single-statement UPDATE … RETURNING with an atomic compare-and-set guard on the
- * CLIENT-supplied expected_hash (red-team #20 — closes the TOCTOU window between
- * the fast-path check and this write). Throws on DB error so the caller triggers
- * the restoreHtmlBody rollback; a guarded-WHERE miss returns a typed cas_conflict
- * (not a throw) so the caller can restore + re-SELECT to resolve delete vs. race.
- *
- * last_synced_at is fixed NULL (it tracked MD companion sync, now meaningless);
- * md_copy_path is left untouched for legacy-row compatibility.
- *
- * newBodyPath / newAudience branches:
- *   - newBodyPath !== null → also update html_path (audience change → `.html`↔`.md` swap)
- *   - newAudience !== null → update audience column (reclassify)
- *   - both null → plain PUT (title / content_hash / indexable_text / doc_status)
- *
- * RETURNING must include audience — omitting it forces audience=null in the
- * response (MD-primary-row regression); column set matches SELECT/INSERT.
- */
-export async function updateClaudedDocRow(
-  prisma: ReturnType<typeof getPrisma>,
-  args: UpdateClaudedDocArgs,
-): Promise<UpdateRowResult> {
-  const { id, parsed, existing, conversion, newBodyPath, newAudience } = args;
-  const titleNew = parsed.title ?? existing.title;
-  // Resolve values in the route layer (no SQL-side branching) to keep Prisma
-  // binding safe — every branch SETs the same column set.
-  const htmlPathNew = newBodyPath ?? existing.html_path;
-  const audienceNew = newAudience ?? existing.audience;
-  // doc_status unspecified → keep existing. This function handles body+meta only;
-  // group cascade fires separately via cascadeUpdateDocStatus.
-  const docStatusNew = parsed.doc_status ?? (existing.doc_status as DocStatusLiteral);
-  const lastStatusModelNew = getLastStatusModel(parsed, existing);
-  const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-    UPDATE monitor.documents
-    SET
-      title = ${titleNew},
-      doc_status = ${docStatusNew}::monitor."DocStatus",
-      last_status_model = ${lastStatusModelNew},
-      content_hash = ${conversion.contentHash},
-      indexable_text = ${conversion.indexableText},
-      html_path = ${htmlPathNew},
-      audience = ${audienceNew},
-      last_synced_at = ${null}
-    WHERE id = ${BigInt(id)} AND content_hash = ${parsed.expected_hash}
-    RETURNING ${CLAUDED_DOC_SELECT_COLUMNS}
-  `;
-  const row = rows[0];
-  // Guarded-WHERE miss ⟺ the row was deleted OR its content_hash moved after the
-  // fast-path check (a lost optimistic-lock race). Signal a typed conflict — the
-  // caller restores the already-overwritten body then re-SELECTs to reply.
-  if (row === undefined) {
-    return { kind: "cas_conflict" };
-  }
-  return { kind: "updated", row };
-}
-
 /**
  * Resolves an atomic compare-and-set miss on the PUT UPDATE (red-team #20). The
  * body file was already overwritten before the guarded UPDATE, so restore it
@@ -2928,13 +2259,7 @@ export async function replyUpdateCasConflict(
   await restoreHtmlBody(request.log, restoreArgs);
   let fresh: ClaudedDocDbRow | undefined;
   try {
-    const rows = await prisma.$queryRaw<ClaudedDocDbRow[]>`
-      SELECT ${CLAUDED_DOC_SELECT_COLUMNS}
-      FROM monitor.documents
-      WHERE id = ${BigInt(id)}
-      LIMIT 1
-    `;
-    fresh = rows[0];
+    fresh = await findDocRowById(prisma, id);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id (PUT CAS re-select)", error);
   }
@@ -2944,68 +2269,6 @@ export async function replyUpdateCasConflict(
   }
   reply.code(409);
   return { error: "hash_conflict", expected: expectedHash, actual: fresh.content_hash };
-}
-
-/**
- * Status-write UPDATE CTE, in one of two radii per `cascadeToGroup` (isCascadeTransition):
- * the target row alone, or the target plus every same-folder_id row.
- *
- * Single-statement CTE:
- *   - target: id → folder_id (subquery-cached, race-safe)
- *   - cascade_targets: the target id, plus its folder_id peers when the radius is the group
- *   - UPDATE … WHERE id IN (cascade_targets) RETURNING id, doc_status, folder_id
- *
- * Caller derives cascade_count from the RETURNING row count. This writes the status columns
- * only — other mutations go through updateClaudedDocRow (SRP).
- */
-interface CascadeRow {
-  id: bigint;
-  doc_status: string;
-  folder_id: bigint | null;
-}
-
-export interface DocStatusWriteOptions {
-  /** Model id behind this status action · null = unknown. */
-  lastStatusModel: LastStatusModel;
-  /** true → the target's folder_id peers move too · false → the target row alone. */
-  cascadeToGroup: boolean;
-  /**
-   * Optional CAS guard on the TARGET row (cascade-only PUT path, DF-26). When set, an empty
-   * RETURNING signals the target's content_hash moved / row deleted since fetch → caller
-   * resolves 409/404. The body-changed path omits it (updateClaudedDocRow already advanced
-   * the hash, so its own WHERE carried the guard).
-   */
-  expectedHash?: string;
-}
-
-export async function cascadeUpdateDocStatus(
-  prisma: ReturnType<typeof getPrisma>,
-  id: number,
-  newStatus: DocStatusLiteral,
-  options: DocStatusWriteOptions,
-): Promise<CascadeRow[]> {
-  const { lastStatusModel, cascadeToGroup, expectedHash } = options;
-  const targetGuard =
-    expectedHash === undefined
-      ? Prisma.empty
-      : Prisma.sql`AND content_hash = ${expectedHash}`;
-  const peers = cascadeToGroup
-    ? Prisma.sql`OR folder_id = (SELECT folder_id FROM target WHERE folder_id IS NOT NULL)`
-    : Prisma.empty;
-  return prisma.$queryRaw<CascadeRow[]>`
-    WITH target AS (
-      SELECT id, folder_id FROM monitor.documents WHERE id = ${BigInt(id)} ${targetGuard}
-    ),
-    cascade_targets AS (
-      SELECT id FROM monitor.documents
-      WHERE id = (SELECT id FROM target) ${peers}
-    )
-    UPDATE monitor.documents
-    SET doc_status = ${newStatus}::monitor."DocStatus",
-        last_status_model = ${lastStatusModel}
-    WHERE id IN (SELECT id FROM cascade_targets)
-    RETURNING id, doc_status::text AS doc_status, folder_id
-  `;
 }
 
 /**
@@ -3289,39 +2552,6 @@ function extractMdIndexableText(mdBody: string): string {
     .replace(/`{1,3}/g, "")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-/**
- * Normalize a DB string | null to AudienceLiteral | null.
- * - null → null (HTML primary or legacy row)
- * - not in ALLOWED_AUDIENCES → null (defensive — absorbs future schema drift)
- * - valid value → AudienceLiteral
- */
-function normalizeAudience(raw: string | null): AudienceLiteral | null {
-  if (raw === null) return null;
-  if (!ALLOWED_AUDIENCES.has(raw as AudienceLiteral)) return null;
-  return raw as AudienceLiteral;
-}
-
-/**
- * Read-side exposure (audience) bit normalize. The DB column mixes new
- * (exposed/hidden), legacy (ops/public/agent-only), and NULL; the response
- * collapses everything to a 2-value bit:
- *   - 'exposed' | 'hidden'   → pass through
- *   - 'agent-only'           → 'hidden' (UI hidden)
- *   - 'public' | 'ops'       → 'exposed' (UI shown)
- *   - NULL / unknown         → exposureForFormat(format) (html→exposed · plain→hidden)
- *
- * Always non-null — every branch converges on exposed/hidden.
- */
-function computeResponseAudience(
-  rawAudience: string | null,
-  format: DocFormatToken,
-): AudienceLiteral {
-  if (rawAudience === "exposed" || rawAudience === "hidden") return rawAudience;
-  if (rawAudience === "agent-only") return "hidden";
-  if (rawAudience === "public" || rawAudience === "ops") return "exposed";
-  return exposureForFormat(format);
 }
 
 /**
@@ -3616,9 +2846,21 @@ function applyHtmlBodyCspHeader(reply: FastifyReply): void {
 // Every endpoint uses a single-statement CTE (no multi-row $transaction — a
 // PostgreSQL single statement is one snapshot; row-level atomicity suffices).
 //
-// 1-member auto-ungroup trigger: after ungroup / move-group, if the source
+// 1-member auto-ungroup trigger: after ungroup, if the source
 // group's member_count == 1, an application-layer follow-up UPDATE NULLs that
 // member's folder_id (keeps the CTE simple + surfaces an explicit audit log).
+
+/**
+ * Distinct groups the rows belong to now (ungrouped rows have none), the group of
+ * `excludedRootId` left out when one is given: grouping passes its new root so the root's own
+ * group is not a source.
+ */
+function getSourceFolderIds(rows: FolderLinkRow[], excludedRootId?: bigint): number[] {
+  const folderIds = rows
+    .map((r) => r.folder_id)
+    .filter((fid): fid is bigint => fid !== null && fid !== excludedRootId);
+  return Array.from(new Set(folderIds.map((fid) => bigintToNumber(fid))));
+}
 
 // POST /api/clauded-docs/group
 //
@@ -3639,9 +2881,9 @@ async function handleGroupCreate(
 
   const prisma = getPrisma();
   const memberIdBigints = memberIds.map((id) => BigInt(id));
-  let members: GroupMemberRow[];
+  let members: FolderLinkRow[];
   try {
-    members = await findGroupMembers(prisma, memberIdBigints);
+    members = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group (POST probe)", error);
   }
@@ -3656,12 +2898,7 @@ async function handleGroupCreate(
 
   let updatedRows: Array<{ id: bigint }>;
   try {
-    updatedRows = await prisma.$queryRaw<Array<{ id: bigint }>>`
-      UPDATE monitor.documents
-      SET folder_id = ${rootId}
-      WHERE id = ANY(${memberIdBigints}::bigint[])
-      RETURNING id
-    `;
+    updatedRows = await setFolderForMembers(prisma, rootId, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group (POST)", error);
   }
@@ -3686,26 +2923,6 @@ async function handleGroupCreate(
   };
 }
 
-interface GroupMemberRow {
-  id: bigint;
-  folder_id: bigint | null;
-}
-
-/** The named documents that exist, newest first (created_at DESC, id DESC). */
-async function findGroupMembers(prisma: ReturnType<typeof getPrisma>, memberIds: bigint[]): Promise<GroupMemberRow[]> {
-  return prisma.$queryRaw<GroupMemberRow[]>`
-    SELECT id, folder_id FROM monitor.documents
-    WHERE id = ANY(${memberIds}::bigint[])
-    ORDER BY created_at DESC, id DESC
-  `;
-}
-
-/** Distinct prior groups of the members, the new root's own group excluded. */
-function getSourceFolderIds(members: GroupMemberRow[], rootId: bigint): number[] {
-  const folderIds = members.map((r) => r.folder_id).filter((fid): fid is bigint => fid !== null && fid !== rootId);
-  return Array.from(new Set(folderIds.map((fid) => bigintToNumber(fid))));
-}
-
 // POST /api/clauded-docs/ungroup
 //
 // NULLs folder_id for member_ids (partial ungroup of a group allowed). 1-member
@@ -3726,17 +2943,10 @@ async function handleUngroup(
   const prisma = getPrisma();
   // Collect source folder_ids (the auto-ungroup trigger's check targets) and
   // verify existence in the same query (404 on any missing id).
-  interface SourceFolderRow {
-    id: bigint;
-    folder_id: bigint | null;
-  }
-  let sourceRows: SourceFolderRow[];
+  let sourceRows: FolderLinkRow[];
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    sourceRows = await prisma.$queryRaw<SourceFolderRow[]>`
-      SELECT id, folder_id FROM monitor.documents
-      WHERE id = ANY(${memberIdBigints}::bigint[])
-    `;
+    sourceRows = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST source-fetch)", error);
   }
@@ -3752,28 +2962,13 @@ async function handleUngroup(
 
   // Source folder_ids of the ungroup targets (NULLs excluded — already-ungrouped
   // rows are not trigger targets).
-  const sourceFolderIds = Array.from(
-    new Set(
-      sourceRows
-        .map((r) => r.folder_id)
-        .filter((fid): fid is bigint => fid !== null)
-        .map((fid) => bigintToNumber(fid)),
-    ),
-  );
+  const sourceFolderIds = getSourceFolderIds(sourceRows);
 
   // Main UPDATE — NULL the folder_id.
-  interface UpdatedRow {
-    id: bigint;
-  }
-  let updatedRows: UpdatedRow[];
+  let updatedRows: Array<{ id: bigint }>;
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    updatedRows = await prisma.$queryRaw<UpdatedRow[]>`
-      UPDATE monitor.documents
-      SET folder_id = NULL
-      WHERE id = ANY(${memberIdBigints}::bigint[])
-      RETURNING id
-    `;
+    updatedRows = await clearFolderForMembers(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST main-update)", error);
   }
@@ -3802,110 +2997,6 @@ async function handleUngroup(
     ungrouped_count: updatedRows.length,
     affected_member_ids: memberIds,
     auto_ungrouped_ids: autoUngroupedIds,
-  };
-}
-
-// PATCH /api/clauded-docs/:id/move-group
-//
-// Moves one doc's folder_id to target_group_root_id. 400 if it equals :id
-// (self-move) · 404 if the target is missing. If the source group then has
-// member_count == 1, that lone member is auto-ungrouped.
-async function handleMoveGroup(
-  request: FastifyRequest<{ Params: { id: string }; Body: unknown }>,
-  reply: FastifyReply,
-): Promise<MoveGroupResponse | ClaudedDocsErrorBody> {
-  const start = Date.now();
-  const id = parseIdParam(request.params.id);
-  if (id === null) {
-    return reply.code(400).send({ error: "invalid_param", param: "id" });
-  }
-  const parsed = parseMoveGroupBody(request.body);
-  if (typeof parsed === "string") {
-    return reply.code(400).send({ error: "invalid_body", reason: parsed });
-  }
-  const targetRootId = parsed.target_group_root_id;
-
-  if (targetRootId === id) {
-    return reply.code(400).send({
-      error: "invalid_body",
-      reason: "target_group_root_id must differ from :id (self-move forbidden)",
-    });
-  }
-
-  const prisma = getPrisma();
-
-  // Verify both rows (:id source + target destination) exist in one query.
-  interface ProbeRow {
-    id: bigint;
-    folder_id: bigint | null;
-  }
-  let probeRows: ProbeRow[];
-  try {
-    probeRows = await prisma.$queryRaw<ProbeRow[]>`
-      SELECT id, folder_id FROM monitor.documents
-      WHERE id IN (${BigInt(id)}, ${BigInt(targetRootId)})
-    `;
-  } catch (error) {
-    return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH probe)", error);
-  }
-
-  const probeIds = new Set(probeRows.map((r) => bigintToNumber(r.id)));
-  const missing: number[] = [];
-  if (!probeIds.has(id)) missing.push(id);
-  if (!probeIds.has(targetRootId)) missing.push(targetRootId);
-  if (missing.length > 0) {
-    return reply.code(404).send({
-      error: "members_not_found",
-      missing_ids: missing,
-    });
-  }
-
-  const sourceRow = probeRows.find((r) => bigintToNumber(r.id) === id);
-  // Unreachable (probeIds.has(id) already passed) — defensive guard only.
-  if (sourceRow === undefined) {
-    return reply.code(500).send({ error: "internal" });
-  }
-  const fromFolderId = sourceRow.folder_id === null
-    ? null
-    : bigintToNumber(sourceRow.folder_id);
-
-  // Main UPDATE — move the single row's folder_id.
-  try {
-    await prisma.$executeRaw`
-      UPDATE monitor.documents
-      SET folder_id = ${BigInt(targetRootId)}
-      WHERE id = ${BigInt(id)}
-    `;
-  } catch (error) {
-    return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH update)", error);
-  }
-
-  // 1-member auto-ungroup trigger — check only fromFolderId (the prior source
-  // group); a null fromFolderId (was already ungrouped) is not a target.
-  let autoUngroupedId: number | null = null;
-  if (fromFolderId !== null) {
-    const autoIds = await applyAutoUngroupForFolders(request, prisma, [fromFolderId]);
-    // Single-folder call → length ≤ 1.
-    autoUngroupedId = autoIds[0] ?? null;
-  }
-
-  request.log.info(
-    {
-      route: "/api/clauded-docs/:id/move-group", method: "PATCH",
-      moved_id: id,
-      from_folder_id: fromFolderId,
-      to_folder_id: targetRootId,
-      auto_ungrouped_id: autoUngroupedId,
-      durationMs: Date.now() - start,
-    },
-    "doc moved between groups",
-  );
-
-  return {
-    moved_id: id,
-    from_folder_id: fromFolderId,
-    to_folder_id: targetRootId,
-    auto_ungrouped_id: autoUngroupedId,
   };
 }
 
@@ -3940,15 +3031,9 @@ async function handleReorderGroup(
   const prisma = getPrisma();
 
   // 1) Fetch the group's actual members (folder_id == rootId).
-  interface MemberRow {
-    id: bigint;
-  }
-  let memberRows: MemberRow[];
+  let memberRows: Array<{ id: bigint }>;
   try {
-    memberRows = await prisma.$queryRaw<MemberRow[]>`
-      SELECT id FROM monitor.documents
-      WHERE folder_id = ${BigInt(rootId)}
-    `;
+    memberRows = await findGroupMemberIds(prisma, rootId);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group/:rootId/reorder (PATCH member-fetch)", error);
   }
@@ -3978,28 +3063,11 @@ async function handleReorderGroup(
     });
   }
 
-  // 3) Single-statement CTE — unnest (id, ordinal), bulk-assign display_order.
-  //    WITH ORDINALITY is 1-based → adjust to 0-based (ord - 1). The
-  //    folder_id = rootId re-check guards against a post-validation race.
+  // 3) Bulk-assign display_order = array index in one statement (assignDisplayOrder).
   const orderedBigints = orderedIds.map((id) => BigInt(id));
-  interface UpdatedOrderRow {
-    id: bigint;
-    display_order: number;
-  }
   let updatedRows: UpdatedOrderRow[];
   try {
-    updatedRows = await prisma.$queryRaw<UpdatedOrderRow[]>`
-      WITH desired AS (
-        SELECT t.id AS member_id, (t.ord - 1)::int AS new_order
-        FROM unnest(${orderedBigints}::bigint[]) WITH ORDINALITY AS t(id, ord)
-      )
-      UPDATE monitor.documents d
-      SET display_order = desired.new_order
-      FROM desired
-      WHERE d.id = desired.member_id
-        AND d.folder_id = ${BigInt(rootId)}
-      RETURNING d.id, d.display_order
-    `;
+    updatedRows = await assignDisplayOrder(prisma, rootId, orderedBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group/:rootId/reorder (PATCH update)", error);
   }
@@ -4026,8 +3094,8 @@ async function handleReorderGroup(
 }
 
 /**
- * 1-member auto-ungroup follow-up helper. Fired by handleUngroup /
- * handleMoveGroup after the main UPDATE succeeds, given the folder_ids to check.
+ * 1-member auto-ungroup follow-up helper. Fired by handleUngroup after the main
+ * UPDATE succeeds, given the folder_ids to check.
  *   - count == 1 group → NULL that lone member's folder_id + collect its id
  *   - count == 0 / ≥ 2 → no-op
  * Returns the auto-ungrouped member ids (for the response).
@@ -4043,21 +3111,9 @@ async function applyAutoUngroupForFolders(
 ): Promise<number[]> {
   if (folderIds.length === 0) return [];
   const folderIdBigints = folderIds.map((fid) => BigInt(fid));
-  // Identify 1-member groups (GROUP BY folder_id HAVING COUNT(*) = 1) and pull
-  // each group's sole member id.
-  interface SingleMemberRow {
-    folder_id: bigint;
-    sole_member_id: bigint;
-  }
   let singleMemberRows: SingleMemberRow[];
   try {
-    singleMemberRows = await prisma.$queryRaw<SingleMemberRow[]>`
-      SELECT folder_id, MIN(id) AS sole_member_id
-      FROM monitor.documents
-      WHERE folder_id = ANY(${folderIdBigints}::bigint[])
-      GROUP BY folder_id
-      HAVING COUNT(*) = 1
-    `;
+    singleMemberRows = await findSingleMemberGroups(prisma, folderIdBigints);
   } catch (error) {
     request.log.warn(
       { err: error, folder_ids: folderIds },
@@ -4072,11 +3128,7 @@ async function applyAutoUngroupForFolders(
   const soleMemberIds = singleMemberRows.map((r) => bigintToNumber(r.sole_member_id));
   const soleMemberBigints = singleMemberRows.map((r) => r.sole_member_id);
   try {
-    await prisma.$executeRaw`
-      UPDATE monitor.documents
-      SET folder_id = NULL
-      WHERE id = ANY(${soleMemberBigints}::bigint[])
-    `;
+    await clearFolderForMembers(prisma, soleMemberBigints);
   } catch (error) {
     request.log.warn(
       { err: error, candidate_ids: soleMemberIds },
@@ -4128,29 +3180,6 @@ function parseUngroupBody(raw: unknown): UngroupClaudedDocsBody | string {
     return "member_ids must contain at least 1 positive integer";
   }
   return { member_ids: normalized };
-}
-
-/**
- * Validate PATCH /api/clauded-docs/:id/move-group body.
- * Success → { target_group_root_id: number }.
- */
-function parseMoveGroupBody(raw: unknown): MoveGroupBody | string {
-  if (raw === null || typeof raw !== "object") {
-    return "body must be a JSON object";
-  }
-  const body = raw as Record<string, unknown>;
-  const targetRaw = body.target_group_root_id;
-  if (typeof targetRaw !== "number" && typeof targetRaw !== "bigint") {
-    return "target_group_root_id is required and must be a positive integer";
-  }
-  const numeric = typeof targetRaw === "bigint" ? Number(targetRaw) : targetRaw;
-  if (!Number.isInteger(numeric) || numeric <= 0) {
-    return "target_group_root_id must be a positive integer (got " + String(targetRaw) + ")";
-  }
-  if (numeric > Number.MAX_SAFE_INTEGER) {
-    return "target_group_root_id exceeds Number.MAX_SAFE_INTEGER";
-  }
-  return { target_group_root_id: numeric };
 }
 
 /**

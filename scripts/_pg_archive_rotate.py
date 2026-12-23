@@ -13,8 +13,24 @@
 # Connection: psycopg.connect("dbname=glass_atrium") Unix socket only.
 #   NEVER -h, -p, host=, 127.0.0.1, localhost.
 
+import os
 import sys
 import time
+
+# The socket-directory setting (GA_PG_SOCKET / the Linux default) reaches libpq as PGHOST when the
+# hook writers' _pg_connect is imported; it lives under hooks/, so pin that directory first. A
+# checkout without it keeps the driver default.
+# Repeated on purpose in _pg_dual_write_daemon.py (a stated exception to the no-duplication rule): these
+# lines are what makes a shared module importable from this file's own location, whether the file
+# is run, imported or loaded by path, so they cannot themselves move into a shared module.
+# scripts/test/test_pg_script_socket_bootstrap.py holds both copies to the same behaviour.
+_HOOKS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
+if _HOOKS_DIR not in sys.path:
+    sys.path.insert(0, _HOOKS_DIR)
+try:
+    import _pg_connect  # noqa: F401
+except ImportError:
+    pass
 
 try:
     import psycopg

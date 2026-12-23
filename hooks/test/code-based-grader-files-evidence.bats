@@ -46,7 +46,7 @@ source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_LIB}" ]] || skip "code-based-grader.sh not found: ${REAL_LIB}"
-  SANDBOX="$(cd -- "$(mktemp -d -t ga-files-evidence.XXXXXX)" && pwd -P)"
+  SANDBOX="$(ga_mktemp_dir_resolved -t ga-files-evidence.XXXXXX)"
   # An EXISTING test-shaped file and an EXISTING non-test file.
   EXIST_TEST="${SANDBOX}/exists.test.ts"
   EXIST_PLAIN="${SANDBOX}/plain.ts"

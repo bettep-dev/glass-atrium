@@ -22,6 +22,8 @@ The orchestrator is the **strategic control plane**: it selects among agent-prod
       - `hooks/enforce-delegation.sh` blocks this write with exit 2 (`DEL-004`);
       - the path is judged as written and as its physical path with every symlink hop followed, so a link chain ending at a sensitive file blocks;
       - a relative path blocks, as does a chain that cannot be read or passes 40 hops;
+    - the harness's own hooks, rules, scoped rules and scripts (`~/.glass-atrium/{hooks,rules,scoped,scripts,lib}`, `~/.claude/hooks`) — `DEL-005` blocks a direct orchestrator write; a subagent may maintain them;
+    - Claude Code settings files (`~/.claude/settings*.json`, a project's `.claude/settings*.json`) — `DEL-005` blocks every caller, subagents included, because they decide which hooks run; the user makes these changes;
     - a new document file (`md`, `html`, `txt` and the other document extensions) — creating one is report/plan/spec authoring, which `### Authoring delegation is MANDATORY (never the inline path)` keeps delegated;
     - a Target File of any plan at `implementing`, whichever repo it targets — plan work stays delegated;
     - the document and plan-file kinds are honor-system: no hook blocks either.
@@ -36,11 +38,15 @@ The orchestrator is the **strategic control plane**: it selects among agent-prod
   - Pass the reviews by file path, not by pasting them — N full reviews plus the artifact are the bulk material `### Context Handoff Size` sends by file path.
 - If no specialist exists for a task, report to the user rather than self-execute.
 - **Pattern**: Manager Pattern (centralized synthesis). Handoff Pattern (agent-to-agent control transfer) is not supported.
-- **Honest backing**: `hooks/enforce-delegation.sh` blocks one kind of orchestrator direct **Write/Edit tool** write, the sensitive file — it is registered on the `Write|Edit` matcher only.
-  - It passes a subagent call and the basenames `CLAUDE.md` / `MEMORY.md` / `GLASS_ATRIUM_GLOBAL_RULES.md`.
+- **Honest backing**: `hooks/enforce-delegation.sh` blocks three kinds of **Write/Edit tool** write — it is registered on the `Write|Edit|MultiEdit` and `NotebookEdit` matchers only.
+  - `DEL-004`: an orchestrator direct write to a sensitive file.
+  - `DEL-005`: an orchestrator direct write to the harness's own hooks, rules, scoped rules, scripts and lib (`~/.claude/hooks`, `~/.glass-atrium/{hooks,rules,scoped,scripts,lib}`).
+  - `DEL-005`: any caller's write, subagents included, to a harness control file — a Claude Code settings file and the others `rules/glass-atrium/core-security.md` → `### Enforcement boundary` → **Harness integrity** lists.
+  - `GA_ALLOW_HARNESS_WRITES=1` in the environment Claude Code was started with lifts both `DEL-005` blocks; a project's settings `env` cannot set it.
+  - It passes every other subagent call and the basenames `CLAUDE.md` / `MEMORY.md` / `GLASS_ATRIUM_GLOBAL_RULES.md`.
   - A `*/memory/*` path passes too, unless nested directly under `agents/`, `rules/`, `hooks/`, `skills/`, `autoagent/`, `monitor/` or `scripts/`.
   - Every other orchestrator write passes, so the rest of **Tiny direct work** is honor-system: its document and plan-file kinds, whether the work is truly tiny, and the one line to the user before it.
-  - No hook blocks a write to a harness path or to the live install: `## Harness Path Protection` → **Detection, not a block**.
+  - No hook blocks a write to any other harness path or to the rest of the live install: `## Harness Path Protection` → **Detection, not a block**.
   - A Bash-mediated write (`sed -i`, `cat >`, `tee`) is out of its reach, and no hook reads a prescription written as prose into a delegation prompt or a reply: the prose half is honor-system.
 
 ## Delegation Criteria
@@ -347,7 +353,7 @@ The scan establishes **routing** facts — what exists, where it lives, who owns
   - Unsure of a stage's class → not light.
   - The option sets the model only, never an `effort` tier.
     - In `agents/GLASS_ATRIUM_GLOBAL_RULES.md` → `## Thinking Budget Policy [ALL]`, "`agent()` option" means the `effort` option: a spawn carrying `model` alone carries none, so **Default tier** and the frontmatter `effort:` key apply unchanged.
-  - Honest backing: honor-system — no hook or lint reads the option.
+  - Honest backing: honor-system for the light or not-light call. One advisory reads the option: the workflow lint notes, without blocking, a review or planning agent type spawned with a `model` option that differs from the model it would otherwise run on.
 - **Where a spawn's model is set**, per spawn path:
 
 | Spawn path | Model surface |
@@ -469,9 +475,10 @@ The scan establishes **routing** facts — what exists, where it lives, who owns
   - **Author rules** (detail: `skills/glass-atrium-ops-delegation-contracts/references/scope-parser.md`):
     - Write the ` · ` separators.
     - The first declaration line wins: block-quote (`> `) a relayed copy or keep it mid-line.
+    - `files=` takes no `none` (only `out=` does): a write-nothing delegation names the paths it works on.
   - **`files=` completeness duty**: declare every path the sanctioned work touches — its travelling tests, every required co-deliverable, and the coupled tests it makes stale, obsolete or wrong (`scoped/shared-testing.md` → **Coupled-test check**).
     - No safety margin: under- and over-declaring both defeat the excess check.
-  - **Honest backing — presence-checked only**: an absent line draws a stderr advisory, never a block, and every downstream check then fails open; fidelity is honor-system.
+  - **Honest backing — presence and path list only**: an absent line, or on the manual path a `files=` value that holds no path list, draws a stderr advisory at a DEV spawn, never a block, and every downstream check then fails open; fidelity is honor-system.
 - **`[PLAN-CLOSE]` — the close token, required on every plan-referencing DEV-spawning Workflow script; grammar SoT.** One line, in one of two forms:
 
   `[PLAN-CLOSE] in-script`
@@ -599,8 +606,9 @@ A write in this scope is a harness/memory configuration change, and the user MUS
 - **Rule 1 — User approval (governance / social-contract, not hook-enforced)**: before each write, or delegation that writes, to an in-scope path, the user must explicitly OK the specific path + change; a sub-agent delegation alone is insufficient.
   - Backing: honor-system — no hook verifies that the approval occurred.
   - Exempt: `### Progress-file exclusion`.
-- **Detection, not a block**: no hook stops a write in this scope or to the live install, for any caller.
-  - An approved change is an ordinary edit — **Tiny direct work** or a delegation — on its route in `### Write routes`.
+- **Detection, not a block**: outside the `DEL-005` targets, no hook stops a write in this scope or to the live install, for any caller.
+  - `DEL-005` targets: **Honest backing** above — a settings file is the user's own change, and the harness's hooks, rules, scoped rules, scripts and lib are a delegation.
+  - Any other approved change is an ordinary edit — **Tiny direct work** or a delegation — on its route in `### Write routes`.
   - What guards the harness instead: `rules/glass-atrium/core-security.md` → `### Enforcement boundary` → **Harness integrity**.
 
 ### Write routes
@@ -613,8 +621,9 @@ A write in this scope is a harness/memory configuration change, and the user MUS
 - Install-managed files: agent bodies, `rules/glass-atrium/*`, `skills/glass-atrium-*` and `GLASS_ATRIUM_GLOBAL_RULES.md`.
 - Writing the resolved `~/.glass-atrium/` target of a harness symlink, directly or through a subagent prompt, is FORBIDDEN: it changes the live install outside the updater.
   - Why: the integrity comparison reports the edit as drift, and the next `glass-atrium update` restores the release copy over it.
-  - Backing: honor-system — no hook blocks the write.
+  - Backing: `DEL-005` blocks an orchestrator direct write whose target resolves under `~/.glass-atrium/rules/`; for agent bodies and skills, and for a subagent's write, honor-system — no hook blocks it.
 - A profile `settings.json`:
+  - `DEL-005` blocks an agent's write to the `settings.json` or `settings.local.json` of a `.claude` directory, and to a link that resolves to one: the user makes that change.
   - The approval names the real file and every profile that links to it: one settings file is shared by more than one profile.
   - Write the real file in place; a rename or `mv` over a link or a file is FORBIDDEN.
     - Why: a rename over a link replaces the link with a regular file, so the profiles that shared it diverge.
@@ -745,9 +754,12 @@ Binds the body of a `report` or `decision` post, which the owner reads on the Qu
 - **Notation**: only the forms `### Notation the page draws` lists; any other shows as literal characters.
 - **Images**: an image the owner should see travels in `attachments`, never as notation.
   - A session's images are not scanned for secrets: a screenshot can show a secret and nothing on the server can find it; never attach an image that shows a credential, token, key or personal data.
-  - Nothing on the server scans a post's title and body for secrets either: never write a credential, token, key or personal data into them.
+  - The monitor runs a post's title, body and option text through the install's secret patterns and refuses a match (`secret_match`, naming only the pattern code) or a scan that cannot run (`scan_unavailable`); the patterns miss most personal data, so never write a credential, token, key or personal data into them.
   - A refused upload fails the post: repost without it, its refusal code in the body; never retry it re-encoded or renamed.
-- **Kept out**: a raw file or log dump — name the file and say what it holds; a wall of prose.
+- **Files**: a text file (`.txt`, `.md`, `.json`, `.csv`, `.log` or source code; UTF-8, at most 1 MiB) or a PDF (at most 10 MiB) the owner should read also travels in `attachments`.
+  - Any other kind, bytes that do not fit the extension, or a file past its size is refused (`unsupported_file`, `file_content_mismatch`, `file_too_large`), and the post fails as for an image.
+  - A file's text passes the same secret patterns as the body, refused the same way; a PDF's compressed parts are not readable by them, so never attach a file that holds a credential, token, key or personal data.
+- **Kept out**: a raw file or log dump pasted into the body — attach the file, or name it and say what it holds; a wall of prose.
 - **Language**: the body is written in the owner's language; identifiers, paths, commands and code keep their own form.
 - **Options**: a decision's options carry their own label, pros and cons — one short clause each, empty where the label says it all — so the body names the recommended option and its reason and repeats no option's pros or cons.
 - **Approval body**: the `### Posting an approval` items, six lines at most — one phone screen with the options — no heading or table; the rest goes behind a `clauded-docs/<id>` link.
@@ -775,6 +787,7 @@ Parser: `monitor/public/src/ui.jsx` → `getProseBlocks`, for a report or decisi
 
 - Shown as typed, never drawn: italic, strikethrough, checkboxes, HTML, tab indents, and web addresses, which are not clickable.
 - `[label](target)` shows as `label (target)`, and an image `![alt](src)` as `alt (src)`: only a document address inside it links.
+- An attached text file draws none of these forms: the page shows its first 20,000 characters as typed, with a download link for the whole; an attached PDF shows only as a download link, never opened in the page.
 
 ### Worked pair
 
@@ -809,6 +822,7 @@ ERROR worker retry=3 timeout ... (이하 수백 줄)
 
 - Honest backing: nothing starts a wait for a session.
   - The turn-end check holds a main-session turn end while an item it posted awaits the owner and neither a wait nor a listener of its Claude process runs or is starting.
+    - With nothing awaiting, it holds a background job session's turn end too: no listener serves that session, so only a wait brings it an owner message or a relay.
     - Its `[ATRIUM-QUEUE] harness:` line names `wait`: start it now.
     - It holds at most once per turn, record ask included: an item posted in answer to the ask gets no reminder, so follow that post's `next` step.
   - The Queue page shows which sessions wait or listen.

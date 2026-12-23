@@ -32,8 +32,26 @@ fi
 log() { printf '[wiki-init-db] %s\n' "$*" >&2; }
 die() { printf '[wiki-init-db] ERROR: %s\n' "$*" >&2; exit 1; }
 
+# Path of the first sqlite3 on PATH that can hold the schema; dies naming each one found and what it
+# refused. The first on PATH may be another toolkit's build without the fts5 module.
+get_sqlite_bin() {
+  local found bin reason refusals=""
+  found="$(type -aP sqlite3)" || die "sqlite3 not in PATH"
+  while IFS= read -r bin; do
+    if reason="$("${bin}" -bail :memory: 2>&1 >/dev/null <"${SCHEMA_PATH}")"; then
+      printf '%s\n' "${bin}"
+      return 0
+    fi
+    refusals+=$'\n'"  ${bin}: ${reason}"
+  done <<<"${found}"
+  die "no sqlite3 on PATH can create the wiki index; put one built with FTS5 on PATH:${refusals}"
+}
+
 [[ -f "${SCHEMA_PATH}" ]] || die "schema not found: ${SCHEMA_PATH}"
-command -v sqlite3 >/dev/null 2>&1 || die "sqlite3 not in PATH"
+# Chosen before the database is touched: a half-applied schema leaves a file that wiki-sync.sh takes
+# for a finished index.
+SQLITE_BIN="$(get_sqlite_bin)"
+readonly SQLITE_BIN
 
 mkdir -p "${WIKI_BASE}/index"
 
@@ -50,10 +68,10 @@ else
   log "creating new DB at ${DB_PATH}"
 fi
 
-sqlite3 "${DB_PATH}" < "${SCHEMA_PATH}"
+"${SQLITE_BIN}" "${DB_PATH}" <"${SCHEMA_PATH}"
 
 # Sanity check: verify required objects exist.
-actual="$(sqlite3 "${DB_PATH}" "
+actual="$("${SQLITE_BIN}" "${DB_PATH}" "
   SELECT name FROM sqlite_master
   WHERE name IN ('notes','notes_fts','notes_tri','dirty_flag','notes_ai','notes_ad','notes_au')
   ORDER BY name;

@@ -6,6 +6,9 @@
 #       - write_wiki_note            -> wiki.notes UPSERT keyed by path
 #       - bump_wiki_dirty            -> wiki.dirty_flag id=1 UPDATE
 #       - write_daemon_run           -> core.daemon_runs UPSERT (run_date, daemon_name)
+#       - merge_daemon_run           -> that UPSERT, folding a later step into the row an
+#                                       earlier step of the same job wrote (worse status,
+#                                       first start time)
 #       - write_daemon_run_payload   -> core.daemon_run_payload UPSERT (FK 1:1)
 #       - write_autoagent_proposal   -> core.autoagent_proposals UPSERT
 #                                       key (cycle_date, pattern_label, target_file)
@@ -37,6 +40,7 @@
 #   4 = PG write failure after the retry (structured JSON + pg_write=fail stderr)
 #   5 = psycopg absent, CLI mode only (import mode re-raises ImportError instead)
 #   6 = caller contract violation — an unsupported apply_status token, a
+#       merge_daemon_run status outside DAEMON_STATUS_SEVERITY, a
 #       loop-event cause whose class disagrees with its subject (verdict cause
 #       without one, census cause with one), a loop-event subject wider than
 #       the column that keys the verdict arm, or a combined proposal push whose
@@ -50,6 +54,8 @@
 #   {"op": "write_wiki_note",            "args": {"path": "...", "title": "...", ...}}
 #   {"op": "bump_wiki_dirty",            "args": {}}
 #   {"op": "write_daemon_run",           "args": {"daemon_name": "wiki", "run_date": "...", ...}}
+#   {"op": "ensure_daemon_run",          "args": <write_daemon_run args>}  (insert only when the date has no row)
+#   {"op": "merge_daemon_run",           "args": <write_daemon_run args> + optional is_end_kept}  (fold a later step into the date's row)
 #   {"op": "compose_daemon_run_apply_status",
 #                                        "args": {"daemon_name": "autoagent", "run_date": "...", "apply_status": "ok|apply_failed|apply_unavailable"}}
 #   {"op": "write_daemon_run_payload",   "args": {"daemon_name": "wiki", "run_date": "...", "payload": {...}}}
@@ -69,10 +75,33 @@
 
 import hashlib
 import json
+import os
 import sys
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import Any, Optional, TypeVar, Union
+
+# Annotations here are evaluated when the module loads, so they keep to what the 3.9 floor and a
+# stand-in driver (scripts/test/_pg_stub_backend.py: no Connection, no Cursor) can evaluate:
+# Optional/Union, and the driver's types in quotes. `from __future__ import annotations` is not an
+# option: the tests load this file outside sys.modules, where a dataclass cannot resolve them.
+
+# The socket-directory setting (GA_PG_SOCKET / the Linux default) reaches libpq as PGHOST when the
+# hook writers' _pg_connect is imported; it lives under hooks/, so pin that directory first. A
+# checkout without it keeps the driver default.
+# Repeated on purpose in _pg_archive_rotate.py (a stated exception to the no-duplication rule): these
+# lines are what makes a shared module importable from this file's own location, whether the file
+# is run, imported or loaded by path, so they cannot themselves move into a shared module.
+# scripts/test/test_pg_script_socket_bootstrap.py holds both copies to the same behaviour.
+_HOOKS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks")
+if _HOOKS_DIR not in sys.path:
+    sys.path.insert(0, _HOOKS_DIR)
+try:
+    import _pg_connect  # noqa: F401
+except ImportError:
+    pass
 
 # psycopg-absent must surface to an IMPORTER as a CATCHABLE ImportError so its
 # `except Exception` degrades gracefully — a module-scope sys.exit() raises
@@ -96,7 +125,7 @@ except ImportError as exc:
 
 
 # Map psycopg exception class -> core."HookErrorKind" enum value
-def _classify_error(exc):
+def _classify_error(exc: Optional[Exception]) -> str:
     if isinstance(exc, pg_errors.IntegrityError):
         return "constraint_violation"
     if isinstance(exc, psycopg.OperationalError):
@@ -111,14 +140,32 @@ def _classify_error(exc):
     return "unknown"
 
 
-def _connect():
+def _connect() -> "psycopg.Connection[tuple[Any, ...]]":
     # Unix socket only — dbname=glass_atrium has no host/port.
     return psycopg.connect("dbname=glass_atrium", connect_timeout=1)
 
 
+def _fetch_first_column(cur: "psycopg.Cursor[Any]") -> Any:
+    """First column of the row the last statement returned. The statements read this way (a
+    count) always return one row; none at all is raised, not read as a value."""
+    row = cur.fetchone()
+    if row is None:
+        raise LookupError("the statement returned no row")
+    return row[0]
+
+
 # --- Operations ------------------------------------------------------------
 
-def write_wiki_note(path, title, tags, type_, source_url, content, mtime, indexed_at=None):
+def write_wiki_note(
+    path: str,
+    title: str,
+    tags: str,
+    type_: str,
+    source_url: str,
+    content: str,
+    mtime: int,
+    indexed_at: Optional[int] = None,
+) -> int:
     """UPSERT wiki.notes keyed by path. Returns elapsed_ms.
 
     The `ts` tsvector column is GENERATED ALWAYS — do not write it. The trigram
@@ -154,7 +201,7 @@ def write_wiki_note(path, title, tags, type_, source_url, content, mtime, indexe
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def bump_wiki_dirty():
+def bump_wiki_dirty() -> int:
     """UPDATE wiki.dirty_flag SET dirty=true, last_dirty=now() WHERE id=1.
 
     Mirrors SQLite's notes_ai/ad/au triggers (UPDATE dirty_flag SET dirty=1).
@@ -176,7 +223,7 @@ def bump_wiki_dirty():
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def clear_wiki_dirty():
+def clear_wiki_dirty() -> int:
     """UPDATE wiki.dirty_flag SET dirty=false (mirrors SQLite end-of-cycle clear)."""
     start_ns = time.monotonic_ns()
     sql = """
@@ -194,7 +241,13 @@ def clear_wiki_dirty():
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def write_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stats):
+# What a run-row write does when the date already has a row.
+_ON_CONFLICT = SimpleNamespace(REPLACE="replace", KEEP="keep", MERGE="merge")
+
+
+def write_daemon_run(
+    daemon_name: str, run_date: str, started_at: str, ended_at: str, status: str, **stats: Any
+) -> int:
     """UPSERT core.daemon_runs PK (run_date, daemon_name). Returns elapsed_ms.
 
     Optional stats kwargs map directly to per-daemon columns:
@@ -205,6 +258,126 @@ def write_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stat
     Unknown kwargs are silently dropped (forward-compatible). NULLable columns
     omitted from kwargs default to NULL.
     """
+    return _put_daemon_run(
+        daemon_name, run_date, started_at, ended_at, status, stats, on_conflict=_ON_CONFLICT.REPLACE
+    )
+
+
+def ensure_daemon_run(
+    daemon_name: str, run_date: str, started_at: str, ended_at: str, status: str, **stats: Any
+) -> int:
+    """INSERT the core.daemon_runs row for (run_date, daemon_name) only when the date has none;
+    an existing row is left exactly as it is (ON CONFLICT DO NOTHING). Returns elapsed_ms.
+
+    For a dispatch that generated no report of its own (an apply-only or aggregate-only run): it
+    still gets a run row for the apply-health compose to fold into, while a row an earlier writing
+    run left that day keeps its patch-generation verdict and counts — a wholesale upsert would
+    erase them. Same stats kwargs as write_daemon_run; never a payload or a proposal.
+    """
+    return _put_daemon_run(
+        daemon_name, run_date, started_at, ended_at, status, stats, on_conflict=_ON_CONFLICT.KEEP
+    )
+
+
+# A cycle's own verdicts, mildest first: the one place that says which status is worse. The merge
+# statement's CASE is generated from this tuple, so the SQL cannot rank differently. The order
+# follows what an operator has to do: nothing, look at a part that failed, wait for the usage
+# limit to lift (no work was done), repair a run that broke. Every member is a label of
+# core."DaemonStatus"; the labels left out are never a cycle's own verdict: 'missing' and 'stale'
+# are derived by the reader, and the two apply labels belong to the apply-health compose.
+DAEMON_STATUS_SEVERITY = ("ok", "partial", "quota_exceeded", "error")
+
+
+def merge_daemon_run(
+    daemon_name: str,
+    run_date: str,
+    started_at: str,
+    ended_at: str,
+    status: str,
+    *,
+    is_end_kept: bool = False,
+    **stats: Any,
+) -> int:
+    """UPSERT core.daemon_runs for a LATER step of a job whose earlier step already wrote the
+    day's row: the row keeps the worse of the two statuses and the earlier start time. Returns
+    elapsed_ms.
+
+    For a job that runs as two scripts sharing one (run_date, daemon_name) row — the wiki job's
+    compile step, then its cycle step. A wholesale upsert by the second step would replace the
+    first step's verdict with its own, so a failed compile read 'ok' a few seconds later.
+
+    Like the apply-health compose, the choice is a SQL CASE inside the one statement and never a
+    read-modify-write: the later step does not know the earlier verdict, so only the database
+    can decide without a race. "Worse" is DAEMON_STATUS_SEVERITY. A stored status outside that
+    order is no cycle verdict this op ranks, and is kept. An incoming status outside it is
+    REFUSED (UnsupportedMergeStatus, CLI exit 6) before connecting, for the reason the compose
+    refuses a token: the CASE would otherwise fall through and report a hit.
+
+    started_at keeps the earlier of the stored and the incoming value; ended_at and the stats a
+    caller names take the incoming value; a column the caller does not name keeps what the
+    earlier step stored. With no row for the date the incoming one is inserted as it is.
+
+    The row's length is the job's: its first start to the end of the last whole step. A run that
+    redoes only part of the step passes is_end_kept, and a stored row then keeps its ended_at; a
+    part redone by hand hours later would otherwise stretch a run of minutes into one of hours.
+
+    The worse status stays for the date until a wholesale write_daemon_run replaces the row, as
+    the job's first step does on every run: a second merge the same date cannot clear the
+    first one's verdict, because the row does not record which step a status came from.
+
+    Same stats kwargs as write_daemon_run.
+    """
+    if status not in DAEMON_STATUS_SEVERITY:
+        raise UnsupportedMergeStatus(
+            "op=merge_daemon_run refused status=%r (accepted: %s) — run row left unchanged"
+            % (status, " ".join(DAEMON_STATUS_SEVERITY))
+        )
+    return _put_daemon_run(
+        daemon_name,
+        run_date,
+        started_at,
+        ended_at,
+        status,
+        stats,
+        on_conflict=_ON_CONFLICT.MERGE,
+        kept_columns=("ended_at",) if is_end_kept else (),
+    )
+
+
+def _get_severity_rank_sql(status_expr: str) -> str:
+    """SQL integer for a status expression's place in DAEMON_STATUS_SEVERITY. A status outside
+    the order ranks above every member, so the merge never replaces it."""
+    arms = " ".join(
+        "WHEN '%s' THEN %d" % (status, rank) for rank, status in enumerate(DAEMON_STATUS_SEVERITY)
+    )
+    return "(CASE %s::text %s ELSE %d END)" % (status_expr, arms, len(DAEMON_STATUS_SEVERITY))
+
+
+def _get_merge_set_sql(column: str) -> str:
+    """One SET clause of the merge arm. Each CASE reads the stored row through the table name
+    and the incoming one through EXCLUDED."""
+    stored, incoming = "core.daemon_runs.%s" % column, "EXCLUDED.%s" % column
+    if column == "status":
+        condition = "%s > %s" % (_get_severity_rank_sql(incoming), _get_severity_rank_sql(stored))
+    elif column == "started_at":
+        condition = "%s < %s" % (incoming, stored)
+    else:
+        return "%s = %s" % (column, incoming)
+    return "%s = CASE WHEN %s THEN %s ELSE %s END" % (column, condition, incoming, stored)
+
+
+def _put_daemon_run(
+    daemon_name: str,
+    run_date: str,
+    started_at: str,
+    ended_at: str,
+    status: str,
+    stats: dict[str, Any],
+    *,
+    on_conflict: str,
+    kept_columns: tuple[str, ...] = (),
+) -> int:
+    """kept_columns: written on insert only; an existing row keeps its own value."""
     start_ns = time.monotonic_ns()
     cols = ["run_date", "daemon_name", "started_at", "ended_at", "status"]
     vals = [run_date, daemon_name, started_at, ended_at, status]
@@ -229,15 +402,17 @@ def write_daemon_run(daemon_name, run_date, started_at, ended_at, status, **stat
             vals.append(stats[k])
     placeholders = ", ".join(["%s"] * len(cols))
     col_list = ", ".join(cols)
-    update_set = ", ".join(
-        "%s = EXCLUDED.%s" % (c, c)
-        for c in cols
-        if c not in ("run_date", "daemon_name")
-    )
+    written = [c for c in cols if c not in ("run_date", "daemon_name", *kept_columns)]
+    if on_conflict == _ON_CONFLICT.REPLACE:
+        conflict_arm = "DO UPDATE SET %s" % ", ".join("%s = EXCLUDED.%s" % (c, c) for c in written)
+    elif on_conflict == _ON_CONFLICT.MERGE:
+        conflict_arm = "DO UPDATE SET %s" % ", ".join(_get_merge_set_sql(c) for c in written)
+    else:
+        conflict_arm = "DO NOTHING"
     sql = (
         "INSERT INTO core.daemon_runs (%s) VALUES (%s) "
-        "ON CONFLICT (run_date, daemon_name) DO UPDATE SET %s"
-    ) % (col_list, placeholders, update_set)
+        "ON CONFLICT (run_date, daemon_name) %s"
+    ) % (col_list, placeholders, conflict_arm)
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(sql, vals)
@@ -261,12 +436,23 @@ class UnsupportedApplyStatus(CallerContractViolation):
     """apply_status outside APPLY_STATUS_TOKENS."""
 
 
+class UnsupportedMergeStatus(CallerContractViolation):
+    """merge_daemon_run status outside DAEMON_STATUS_SEVERITY."""
+
+
 # Statuses the apply stage OWNS — the composable set of compose_daemon_run_apply_status
 # and, verbatim, its SQL CASE membership list. Every other core."DaemonStatus" value is
 # patch generation's own verdict and is never composed over. The declaration is pinned
 # against the SQL, the docstring and the CLI-contract header by the composition suite,
 # so a fourth token cannot land in one place only.
 APPLY_STATUS_TOKENS = ("ok", "apply_failed", "apply_unavailable")
+
+# A run row that records an apply-only or aggregate-only dispatch and no cycle: its notes open
+# with these words (scripts/_pg_push_autoagent_cycle.py writes them, under the same name), and its
+# clean reading is RUN_ROW_ONLY_STATUS, never ok. The compose statement spells both as literals,
+# pinned against these two names by the composition suite.
+RUN_ROW_ONLY_NOTE_PREFIX = "run row only:"
+RUN_ROW_ONLY_STATUS = "partial"
 
 # Provenance vocabulary — pinned verbatim against the SQL literals by the composition suite,
 # so a reader of one never learns a token the other does not write.
@@ -276,7 +462,7 @@ DECLINED_PREFIX = "declined:"
 # Provenance the compose statement reported this process, handed to main() for the stdout
 # trailer. Every op returns elapsed_ms and nothing else, so the CASE arm the database
 # actually took has no other way back to the driver.
-_COMPOSE_PROVENANCE = None
+_COMPOSE_PROVENANCE: Optional[str] = None
 
 # Migrations a DEGRADED notice names, so one stderr line tells an operator exactly what to
 # apply — the same shape the driver's enum probe uses when a core."DaemonStatus" label is missing.
@@ -291,7 +477,7 @@ MIGRATION = SimpleNamespace(
 )
 
 
-def compose_daemon_run_apply_status(daemon_name, run_date, apply_status):
+def compose_daemon_run_apply_status(daemon_name: str, run_date: str, apply_status: str) -> int:
     """Compose apply-stage health INTO an existing core.daemon_runs row's status.
 
     The run row is written before the apply stage runs and its status derives
@@ -310,6 +496,15 @@ def compose_daemon_run_apply_status(daemon_name, run_date, apply_status):
     so a failed generation can never be erased by a clean apply. An absent row
     (push skipped) updates nothing — this op never INSERTs, because the driver
     holds no patch stats and would fabricate a run record.
+
+    One row is no generation verdict at all: the record of an apply-only or
+    aggregate-only dispatch on a date with no cycle (its notes open with
+    RUN_ROW_ONLY_NOTE_PREFIX). No cycle ran, so it never reads 'ok': a clean
+    apply composes it to RUN_ROW_ONLY_STATUS, and a failed or unavailable apply
+    to that token, in either direction, like the composable set. A row written
+    as 'ok' by an install that predates this rule is brought under it by its
+    next compose. A full cycle later the same date replaces the row and its
+    notes, and the row composes as any cycle's does from then on.
 
     A token outside the set is REFUSED (UnsupportedApplyStatus, CLI exit 6)
     before connecting: the enum cannot store it, and the matched-row count cannot
@@ -347,11 +542,18 @@ def compose_daemon_run_apply_status(daemon_name, run_date, apply_status):
     sql = """
         UPDATE core.daemon_runs SET
             status = CASE
+                WHEN notes LIKE 'run row only:%%'
+                        AND status IN ('ok', 'partial', 'apply_failed', 'apply_unavailable')
+                    THEN (CASE WHEN %(apply_status)s::text = 'ok' THEN 'partial'
+                               ELSE %(apply_status)s::text END)::core."DaemonStatus"
                 WHEN status IN ('ok', 'apply_failed', 'apply_unavailable')
                     THEN %(apply_status)s::core."DaemonStatus"
                 ELSE status
             END,
             apply_status_provenance = CASE
+                WHEN notes LIKE 'run row only:%%'
+                        AND status IN ('ok', 'partial', 'apply_failed', 'apply_unavailable')
+                    THEN 'composed:' || %(apply_status)s
                 WHEN status IN ('ok', 'apply_failed', 'apply_unavailable')
                     THEN 'composed:' || %(apply_status)s
                 ELSE 'declined:' || status::text
@@ -366,6 +568,10 @@ def compose_daemon_run_apply_status(daemon_name, run_date, apply_status):
     degraded_sql = """
         UPDATE core.daemon_runs SET
             status = CASE
+                WHEN notes LIKE 'run row only:%%'
+                        AND status IN ('ok', 'partial', 'apply_failed', 'apply_unavailable')
+                    THEN (CASE WHEN %(apply_status)s::text = 'ok' THEN 'partial'
+                               ELSE %(apply_status)s::text END)::core."DaemonStatus"
                 WHEN status IN ('ok', 'apply_failed', 'apply_unavailable')
                     THEN %(apply_status)s::core."DaemonStatus"
                 ELSE status
@@ -443,7 +649,7 @@ def compose_daemon_run_apply_status(daemon_name, run_date, apply_status):
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def write_daemon_run_payload(run_date, daemon_name, payload):
+def write_daemon_run_payload(run_date: str, daemon_name: str, payload: dict[str, Any]) -> int:
     """UPSERT core.daemon_run_payload PK (run_date, daemon_name). FK 1:1 with daemon_runs.
 
     payload: dict (json-serializable). Parameter name matches the schema column
@@ -493,7 +699,7 @@ _APPROVAL_TIER_TO_ENUM = {
 }
 
 
-def _coerce_classification(raw):
+def _coerce_classification(raw: object) -> tuple[str, str]:
     """Return (classification_enum, approval_tier_enum) from daemon-emitted label.
 
     Unknown label -> ('reject', 'auto') (defensive — never raise; daemon must
@@ -571,7 +777,7 @@ _PROPOSAL_LINK = _LinkSql(
 )
 
 
-def _get_proposal_upsert_sql(has_link_columns):
+def _get_proposal_upsert_sql(has_link_columns: bool) -> str:
     """The proposal UPSERT, with or without the two pattern-evidence columns."""
     link = _PROPOSAL_LINK if has_link_columns else _LinkSql()
     return f"""
@@ -657,7 +863,7 @@ def _get_proposal_upsert_sql(has_link_columns):
     """
 
 
-def get_proposal_status_label_state(conn):
+def get_proposal_status_label_state(conn: "psycopg.Connection[Any]") -> str:
     """Whether core."ProposalStatus" carries the 'unadjudicated' label on `conn`.
 
     Returns "present" or "absent" when the catalog answers, "unknown" when the query
@@ -685,31 +891,31 @@ def get_proposal_status_label_state(conn):
 
 
 def write_autoagent_proposal(
-    cycle_date,
-    pattern_label,
-    target_file,
-    target_agent,
-    classification,
-    rationale,
-    haiku_status,
-    approval_tier,
-    status,
-    proposed_diff,
-    cost_guard_state,
-    source_file,
-    source_file_mtime,
-    indexed_at=None,
-    pre_verify_passed=None,
-    pre_verify_status="",
-    pre_verify_rationale="",
-    pre_verify_axes=None,
-    confidence_observed=None,
-    project_key="",
-    promotion_tier="",
-    reviewed_by="",
-    learning_pattern_id=None,
-    generator_input_version=None,
-):
+    cycle_date: str,
+    pattern_label: str,
+    target_file: str,
+    target_agent: Optional[str],
+    classification: Optional[str],
+    rationale: Optional[str],
+    haiku_status: Optional[str],
+    approval_tier: str,
+    status: str,
+    proposed_diff: Optional[str],
+    cost_guard_state: str,
+    source_file: str,
+    source_file_mtime: int,
+    indexed_at: Optional[str] = None,
+    pre_verify_passed: Optional[bool] = None,
+    pre_verify_status: str = "",
+    pre_verify_rationale: str = "",
+    pre_verify_axes: Optional[dict[str, Any]] = None,
+    confidence_observed: Optional[float] = None,
+    project_key: str = "",
+    promotion_tier: str = "",
+    reviewed_by: str = "",
+    learning_pattern_id: Optional[int] = None,
+    generator_input_version: Optional[str] = None,
+) -> int:
     """UPSERT core.autoagent_proposals on (cycle_date, pattern_label, target_file).
 
     Returns elapsed_ms. Parameter names mirror the SQL column names 1:1 and
@@ -752,31 +958,31 @@ def write_autoagent_proposal(
 
 
 def _get_proposal_params(
-    cycle_date,
-    pattern_label,
-    target_file,
-    target_agent,
-    classification,
-    rationale,
-    haiku_status,
-    approval_tier,
-    status,
-    proposed_diff,
-    cost_guard_state,
-    source_file,
-    source_file_mtime,
-    indexed_at=None,
-    pre_verify_passed=None,
-    pre_verify_status="",
-    pre_verify_rationale="",
-    pre_verify_axes=None,
-    confidence_observed=None,
-    project_key="",
-    promotion_tier="",
-    reviewed_by="",
-    learning_pattern_id=None,
-    generator_input_version=None,
-):
+    cycle_date: str,
+    pattern_label: str,
+    target_file: str,
+    target_agent: Optional[str],
+    classification: Optional[str],
+    rationale: Optional[str],
+    haiku_status: Optional[str],
+    approval_tier: str,
+    status: str,
+    proposed_diff: Optional[str],
+    cost_guard_state: str,
+    source_file: str,
+    source_file_mtime: int,
+    indexed_at: Optional[str] = None,
+    pre_verify_passed: Optional[bool] = None,
+    pre_verify_status: str = "",
+    pre_verify_rationale: str = "",
+    pre_verify_axes: Optional[dict[str, Any]] = None,
+    confidence_observed: Optional[float] = None,
+    project_key: str = "",
+    promotion_tier: str = "",
+    reviewed_by: str = "",
+    learning_pattern_id: Optional[int] = None,
+    generator_input_version: Optional[str] = None,
+) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
     """write_autoagent_proposal's arguments → (the UPSERT's base params, its link params).
 
     Mirrors that keyword list rather than taking one object: the combined op's
@@ -836,7 +1042,9 @@ def _get_proposal_params(
     return params, (learning_pattern_id or None, generator_input_version or None)
 
 
-def _upsert_proposal(conn, params, link_params):
+def _upsert_proposal(
+    conn: "psycopg.Connection[Any]", params: tuple[Any, ...], link_params: tuple[Any, ...]
+) -> tuple[Optional[tuple[Any, ...]], bool]:
     """The proposal UPSERT on `conn`, uncommitted → (RETURNING row, None for a frozen row; degraded)."""
     return _run_with_column_fallback(
         conn,
@@ -845,7 +1053,7 @@ def _upsert_proposal(conn, params, link_params):
     )
 
 
-def _warn_proposal_degraded(op, cycle_date, pattern_label):
+def _warn_proposal_degraded(op: str, cycle_date: str, pattern_label: str) -> None:
     sys.stderr.write(
         "[autoagent-daemon] op=%s DEGRADED "
         "columns=learning_pattern_id,generator_input_version absent "
@@ -855,7 +1063,12 @@ def _warn_proposal_degraded(op, cycle_date, pattern_label):
     )
 
 
-def _run_with_column_fallback(conn, run, *, fallback):
+_T = TypeVar("_T")
+
+
+def _run_with_column_fallback(
+    conn: "psycopg.Connection[Any]", run: Callable[[], _T], *, fallback: Callable[[], _T]
+) -> tuple[_T, bool]:
     """run() → (its result, False); on SQLSTATE 42703 (by class, as in
     compose_daemon_run_apply_status) roll back and run fallback() → (its result, True).
     A 42703 from fallback() propagates."""
@@ -866,7 +1079,9 @@ def _run_with_column_fallback(conn, run, *, fallback):
         return fallback(), True
 
 
-def _execute_upsert(conn, sql, params):
+def _execute_upsert(
+    conn: "psycopg.Connection[Any]", sql: str, params: tuple[Any, ...]
+) -> Optional[tuple[Any, ...]]:
     with conn.cursor() as cur:
         cur.execute(sql, params)
         return cur.fetchone()  # None when a conflict arm's WHERE skips the update
@@ -913,7 +1128,7 @@ _LOOP_EVENT = SimpleNamespace(
 )
 
 
-def _check_loop_event_class(eval_result, subject):
+def _check_loop_event_class(eval_result: str, subject: Optional[str]) -> None:
     """Refuse a row whose cause token and its subject disagree about the class.
 
     The token set NAMES the class, so the subject agrees with it in BOTH
@@ -939,7 +1154,7 @@ def _check_loop_event_class(eval_result, subject):
         )
 
 
-def _get_loop_event_upsert_sql(eval_result, has_counts):
+def _get_loop_event_upsert_sql(eval_result: str, has_counts: bool) -> str:
     """The INSERT … ON CONFLICT for one row class, with the count columns when the row has counts."""
     columns = (
         "event_ts",
@@ -957,12 +1172,13 @@ def _get_loop_event_upsert_sql(eval_result, has_counts):
     )
 
 
-def _get_loop_event_conflict_arm(eval_result, has_counts):
+def _get_loop_event_conflict_arm(eval_result: str, has_counts: bool) -> str:
     """The ON CONFLICT arm for one row class, named by the cause token.
 
     Each arm carries the predicate of the partial unique index it targets: both
     uniques are predicate-bearing, so a bare column-list target infers neither.
     """
+    updated: tuple[str, ...]
     if eval_result in LOOP_EVENT_VERDICT_CAUSES:
         key = ("event_ts", "agent", _LOOP_EVENT_SUBJECT_COLUMN)
         predicate = _LOOP_EVENT_VERDICT_PREDICATE
@@ -981,16 +1197,16 @@ def _get_loop_event_conflict_arm(eval_result, has_counts):
 
 
 def write_autoagent_loop_event(
-    event_ts,
-    agent,
-    eval_result,
-    changes_added,
-    changes_removed,
-    rice=None,
-    subject=None,
-    lines_read=None,
-    lines_without_row=None,
-):
+    event_ts: str,
+    agent: str,
+    eval_result: str,
+    changes_added: int,
+    changes_removed: int,
+    rice: Optional[float] = None,
+    subject: Optional[str] = None,
+    lines_read: Optional[int] = None,
+    lines_without_row: Optional[int] = None,
+) -> int:
     """UPSERT core.autoagent_loop_events under the identity class `subject` selects.
 
     Returns elapsed_ms. Two row classes share the table, so there is no one
@@ -1053,20 +1269,20 @@ def write_autoagent_loop_event(
 
 
 def write_autoagent_corpus_audit(
-    cycle_date,
-    word_count,
-    token_estimate,
-    file_count,
-    trend_alert,
-    trend_delta,
-    absolute_alert,
-    seeded_threshold,
-    compliance_rate,
-    override_rate,
-    gate_pass_count,
-    gate_trip_count,
-    gate_total_count,
-):
+    cycle_date: str,
+    word_count: int,
+    token_estimate: int,
+    file_count: int,
+    trend_alert: bool,
+    trend_delta: Optional[int],
+    absolute_alert: bool,
+    seeded_threshold: int,
+    compliance_rate: Optional[float],
+    override_rate: Optional[float],
+    gate_pass_count: int,
+    gate_trip_count: int,
+    gate_total_count: int,
+) -> int:
     """UPSERT core.autoagent_corpus_audits on cycle_date.
 
     Returns elapsed_ms. One corpus-size audit per cycle, so cycle_date is the
@@ -1152,7 +1368,7 @@ _SPAWN_MANIFEST_SQL = SimpleNamespace(
 )
 
 
-def write_spawn_manifest_rows(spool, rows):
+def write_spawn_manifest_rows(spool: str, rows: Sequence[Sequence[Any]]) -> int:
     """INSERT one spool's MANIFEST lines in one transaction → the rows the spool now has.
 
     rows: (line_offset, agent_id, agent_type, session_id, started_at, ctx_bytes,
@@ -1171,7 +1387,7 @@ def write_spawn_manifest_rows(spool, rows):
         )
         with conn.cursor() as cur:
             cur.execute(_SPAWN_MANIFEST_SQL.COUNT, (spool,))
-            rows_present = cur.fetchone()[0]
+            rows_present: int = _fetch_first_column(cur)
         conn.commit()
     if is_degraded:
         sys.stderr.write(
@@ -1183,7 +1399,9 @@ def write_spawn_manifest_rows(spool, rows):
     return rows_present
 
 
-def _insert_spawn_manifest_rows(conn, spool, rows, *, has_exposure):
+def _insert_spawn_manifest_rows(
+    conn: "psycopg.Connection[Any]", spool: str, rows: Sequence[Sequence[Any]], *, has_exposure: bool
+) -> None:
     if not rows:
         return
     if has_exposure:
@@ -1195,12 +1413,13 @@ def _insert_spawn_manifest_rows(conn, spool, rows, *, has_exposure):
         cur.executemany(sql, params)
 
 
-def get_spawn_manifest_row_count(spool):
+def get_spawn_manifest_row_count(spool: str) -> int:
     """Rows stored for one spool; raises on any PG fault, a schema without the table included."""
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(_SPAWN_MANIFEST_SQL.COUNT, (spool,))
-            return cur.fetchone()[0]
+            count: int = _fetch_first_column(cur)
+            return count
 
 
 class TrialLedgerValueUndeclared(CallerContractViolation):
@@ -1287,7 +1506,7 @@ TRIAL_LEDGER = SimpleNamespace(
 )
 
 
-def _check_trial_ledger_values(event, actor, payload):
+def _check_trial_ledger_values(event: str, actor: str, payload: object) -> None:
     """Refuse a row outside the declared sets, before any connection."""
     if event not in vars(TRIAL_LEDGER.EVENT).values():
         raise TrialLedgerValueUndeclared(
@@ -1318,15 +1537,15 @@ _TRIAL_LEDGER_INSERT_SQL = """
 
 
 def write_trial_ledger_row(
-    event,
-    actor,
-    payload,
+    event: str,
+    actor: str,
+    payload: object,
     *,
-    trial_key=None,
-    agent=None,
-    learning_pattern_id=None,
-    dedupe_key=None,
-):
+    trial_key: Optional[str] = None,
+    agent: Optional[str] = None,
+    learning_pattern_id: Optional[int] = None,
+    dedupe_key: Optional[str] = None,
+) -> int:
     """INSERT one append-only ledger row → 1 when it landed, 0 when it did not.
 
     dedupe_key: a once-only event's identity — a taken key adds no row and raises
@@ -1356,7 +1575,9 @@ def write_trial_ledger_row(
     return inserted
 
 
-def write_autoagent_proposal_preregistration(preregistration_payload, **proposal):
+def write_autoagent_proposal_preregistration(
+    preregistration_payload: dict[str, Any], **proposal: Any
+) -> int:
     """UPSERT a proposal and INSERT its live pre-registration in one transaction → elapsed_ms.
 
     proposal: write_autoagent_proposal's arguments. The ledger row's trial and dedupe key is
@@ -1381,7 +1602,7 @@ def write_autoagent_proposal_preregistration(preregistration_payload, **proposal
     return (time.monotonic_ns() - start_ns) // 1_000_000
 
 
-def _check_preregistration_payload(payload):
+def _check_preregistration_payload(payload: object) -> None:
     """Refuse a body that is no object or outside TRIAL_LEDGER, before any connection."""
     if not isinstance(payload, dict):
         raise PreregistrationPayloadNotObject(
@@ -1395,12 +1616,14 @@ def _check_preregistration_payload(payload):
     )
 
 
-def get_live_trial_key(proposal_id):
+def get_live_trial_key(proposal_id: int) -> str:
     """64-hex sha256 of the proposal id — the ledger's trial_key shape, apart from every shadow pair key."""
     return hashlib.sha256(f"live-trial\x1f{proposal_id}".encode()).hexdigest()
 
 
-def _get_live_preregistration_row(proposal_id, proposal, payload):
+def _get_live_preregistration_row(
+    proposal_id: int, proposal: dict[str, Any], payload: dict[str, Any]
+) -> tuple[Any, ...]:
     key = get_live_trial_key(proposal_id)
     return (
         key,
@@ -1413,7 +1636,7 @@ def _get_live_preregistration_row(proposal_id, proposal, payload):
     )
 
 
-def _insert_live_preregistration(conn, row):
+def _insert_live_preregistration(conn: "psycopg.Connection[Any]", row: tuple[Any, ...]) -> None:
     try:
         with conn.cursor() as cur:
             cur.execute(_TRIAL_LEDGER_INSERT_SQL, row)
@@ -1424,7 +1647,9 @@ def _insert_live_preregistration(conn, row):
         ) from exc
 
 
-def _report_preregistration_push(proposal, is_degraded, *, is_frozen):
+def _report_preregistration_push(
+    proposal: dict[str, Any], is_degraded: bool, *, is_frozen: bool
+) -> None:
     op = "write_autoagent_proposal_preregistration"
     if is_degraded:
         _warn_proposal_degraded(op, proposal["cycle_date"], proposal["pattern_label"])
@@ -1436,7 +1661,7 @@ def _report_preregistration_push(proposal, is_degraded, *, is_frozen):
         )
 
 
-def _warn_trial_ledger_absent(event, dedupe_key):
+def _warn_trial_ledger_absent(event: str, dedupe_key: Optional[str]) -> None:
     sys.stderr.write(
         "[autoagent-daemon] op=write_trial_ledger_row WARN table=core.autoagent_trial_ledger "
         f"absent (event={event}, dedupe_key={dedupe_key}) — nothing recorded; "
@@ -1446,7 +1671,9 @@ def _warn_trial_ledger_absent(event, dedupe_key):
 
 # --- Failure observability -------------------------------------------------
 
-def _record_hook_failure(hook_name, target_table, error_kind, payload_ref, retry_attempted):
+def _record_hook_failure(
+    hook_name: str, target_table: str, error_kind: str, payload_ref: str, retry_attempted: bool
+) -> None:
     # Best-effort INSERT into core.hook_failures. ANY exception swallowed.
     try:
         with _connect() as conn:
@@ -1464,11 +1691,13 @@ def _record_hook_failure(hook_name, target_table, error_kind, payload_ref, retry
 
 # --- CLI dispatcher --------------------------------------------------------
 
-OP_TABLE = {
+OP_TABLE: dict[str, tuple[Callable[..., int], str]] = {
     "write_wiki_note": (write_wiki_note, "wiki.notes"),
     "bump_wiki_dirty": (bump_wiki_dirty, "wiki.dirty_flag"),
     "clear_wiki_dirty": (clear_wiki_dirty, "wiki.dirty_flag"),
     "write_daemon_run": (write_daemon_run, "core.daemon_runs"),
+    "ensure_daemon_run": (ensure_daemon_run, "core.daemon_runs"),
+    "merge_daemon_run": (merge_daemon_run, "core.daemon_runs"),
     "compose_daemon_run_apply_status": (
         compose_daemon_run_apply_status,
         "core.daemon_runs",
@@ -1487,7 +1716,14 @@ OP_TABLE = {
 }
 
 
-def _retry(func, args_dict, hook_name, target_table, payload_ref):
+def _retry(
+    func: Callable[..., int],
+    args_dict: dict[str, Any],
+    hook_name: str,
+    target_table: str,
+    payload_ref: str,
+) -> Union[tuple[int, int, None], tuple[None, int, tuple[Optional[Exception], bool]]]:
+    """→ (elapsed_ms, attempt, None) on success, (None, attempt, (exception, retry_attempted)) else."""
     last_exc = None
     retry_attempted = False
     for attempt in (1, 2):
@@ -1504,7 +1740,7 @@ def _retry(func, args_dict, hook_name, target_table, payload_ref):
     return None, 2, (last_exc, retry_attempted)
 
 
-def main():
+def main() -> None:
     start_ns = time.monotonic_ns()
     raw = sys.stdin.read()
     try:
@@ -1538,9 +1774,11 @@ def main():
     else:
         hook_name = "autoagent-daemon"
 
-    elapsed_ms, attempt, fail = _retry(func, args, hook_name, target_table, payload_ref)
+    outcome = _retry(func, args, hook_name, target_table, payload_ref)
+    attempt = outcome[1]
 
-    if fail is None:
+    if outcome[2] is None:
+        elapsed_ms = outcome[0]
         sys.stdout.write("%d\n" % elapsed_ms)
         if _COMPOSE_PROVENANCE is not None:
             # Trailer, never line 1 — callers parse the elapsed_ms token positionally.
@@ -1551,7 +1789,7 @@ def main():
         )
         sys.exit(0)
 
-    last_exc, retry_attempted = fail
+    last_exc, retry_attempted = outcome[2]
     if isinstance(last_exc, CallerContractViolation):
         # Named exit 6, not the pg_write=fail path: nothing was written and nothing failed
         # in PG, so a hook_failures row would misattribute a caller bug to the database.

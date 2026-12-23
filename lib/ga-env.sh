@@ -10,6 +10,14 @@ source "${BASH_SOURCE[0]%/*}/../scripts/lib/path-guard.sh" || {
   return 1
 }
 
+# The interpreter resolver for the starts that import psycopg or PyYAML (ga_python_bin); the same one
+# copy the hooks, the daemons and lib/ga-deps.sh read.
+# shellcheck source=scripts/lib/ga-python.sh
+source "${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" || {
+  printf "%s\n" "FATAL: cannot source the interpreter resolver: ${BASH_SOURCE[0]%/*}/../scripts/lib/ga-python.sh" >&2
+  return 1
+}
+
 # [1] idempotency sentinel + ga_init_env
 # The ONLY function that runs `readonly`. Assigns ALL shared constants + run-mode flag DEFAULTS (flags stay
 # plain/non-readonly so the caller's parse_args can set them). Idempotent: a second call (re-source /
@@ -50,13 +58,12 @@ ga_init_env() {
   readonly CONFIG_TOML="${GA_CONFIG_TOML:-${GA_ROOT}/config.toml}"
 
   # DB bootstrap — fresh-machine path delegates to the monitor's own setup script (createdb + .env + npm ci
-  # + prisma generate/deploy, each idempotent). DB_NAME / PG_SOCKET mirror the script's constants (peer-auth
-  # Unix socket). GA_DB_NAME points the presence probe AND the delegated setup at a throwaway DB (sandbox/CI),
-  # flowing through to oss-db-setup.sh unchanged (GA_* override pattern).
+  # + prisma generate/deploy, each idempotent). DB_NAME mirrors the script's constant. GA_DB_NAME points the
+  # presence probe AND the delegated setup at a throwaway DB (sandbox/CI), flowing through to
+  # oss-db-setup.sh unchanged (GA_* override pattern).
   readonly DB_SETUP_SCRIPT="${GA_ROOT}/monitor/scripts/oss-db-setup.sh"
   readonly DB_NAME="${GA_DB_NAME:-glass_atrium}"
-  # GA_PG_SOCKET is a TEST SEAM (default /tmp): lets a test redirect the socket dir so clear_unmanaged_pg_orphan's rm can never target the live /tmp socket. Unset → /tmp, production byte-identical (mirrors the GA_* override pattern).
-  readonly PG_SOCKET="${GA_PG_SOCKET:-/tmp}"
+  # PG_SOCKET (the peer-auth socket directory) is resolved after the shared libs load, further down.
 
   # launchd plist render — file-write ONLY (never launchctl). Output dir is the
   # renderer's GA_PLIST_OUT default (<GA root>/rendered/launchd, git-ignored) or
@@ -67,6 +74,13 @@ ga_init_env() {
   # from here, copies them into ~/Library/LaunchAgents, then launchctl bootstraps.
   readonly RENDERED_PLIST_DIR="${GA_PLIST_OUT:-${GA_ROOT}/rendered/launchd}"
   readonly LAUNCHD_LABEL_PREFIX="com.glass-atrium"
+  # systemd user units — the Linux form of the same roster (lib/ga-systemd.sh). Render-only output dir is the
+  # renderer's GA_SYSTEMD_OUT default (<GA root>/rendered/systemd); loading copies the units into the user's
+  # systemd unit dir (${XDG_CONFIG_HOME:-~/.config}/systemd/user).
+  readonly SYSTEMD_RENDERER="${GA_ROOT}/scripts/render-systemd-units.sh"
+  readonly RENDERED_SYSTEMD_DIR="${GA_SYSTEMD_OUT:-${GA_ROOT}/rendered/systemd}"
+  readonly SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/systemd/user"
+  readonly SYSTEMD_UNIT_PREFIX="glass-atrium"
   # LAUNCHD_JOBS = the active roster; render-launchd-plists.sh JOBS mirrors it 1:1 (drift vs the renderer =
   # a load gap). bash 3.2 + set -u: an in-function `readonly -a ARR=(...)` is function-local for nounset, so
   # a cross-function `${ARR[@]}` aborts "unbound" — use the two-step idiom (plain global assign, then
@@ -79,6 +93,14 @@ ga_init_env() {
     wiki-compile
   )
   readonly LAUNCHD_JOBS
+  # LAUNCHD_TOGGLEABLE_JOBS — the subset of LAUNCHD_JOBS that calls Claude (spends tokens) on its schedule, and so
+  # the only jobs a user may switch off (`[daemon.<job>] enabled = false`, `glass-atrium daemons off <job>`). The
+  # monitor, its log rotation and the DB backup are the harness's core and always load. Same two-step idiom.
+  LAUNCHD_TOGGLEABLE_JOBS=(
+    autoagent-cycle
+    wiki-compile
+  )
+  readonly LAUNCHD_TOGGLEABLE_JOBS
   # LAUNCHD_RETIRED_JOBS — labels no longer rendered or loaded, disjoint from LAUNCHD_JOBS; teardown still
   # covers them, so an install that skipped the retiring update is cleaned up.
   LAUNCHD_RETIRED_JOBS=(
@@ -216,10 +238,13 @@ ga_init_env() {
   # manifest-membership rows, and adds one to test/install-acceptance.sh's derived EXPECTED_BINDING_COUNT, which
   # then exceeds the bindings actually wired. test/hook-matcher-shape-invariant.bats::binding_matchers is the
   # one parser that skips comments. Any note about a row belongs in THIS block, above the array.
-  # MATCHER CONVENTION — a Write/Edit-family row is "Write|Edit", NEVER "Write|Edit|MultiEdit". MultiEdit has
-  # ZERO registrations on the recorded host, so a row carrying it registers a token that guards nothing, and
-  # test/hook-matcher-shape-invariant.bats fails on any matcher alternative the recorded host does not emit.
-  # If a design doc or an older sibling row shows MultiEdit, prefer the invariant's evidence and leave it out.
+  # MATCHER CONVENTION — a Write/Edit-family row is "Write|Edit|MultiEdit" (PostToolUse: "Edit|Write|MultiEdit").
+  # The recorded host registers no MultiEdit, but Claude Code releases that do ship it write files with it, and a
+  # write gate whose matcher leaves it out is skipped whole for that tool. The token costs nothing where the tool
+  # is absent, so every write-judging row carries it. The gates read its file_path and edits[] (the syntax advisory skips it).
+  # NotebookEdit also writes files (tool_input.notebook_path + new_source), so the two security gates that judge a
+  # write (enforce-delegation.sh, validate-secret-scan.sh) carry a separate NotebookEdit row each; a separate row
+  # keeps their Write|Edit rows unchanged for the stale-matcher reconcile.
   EXPECTED_HOOK_BINDINGS=(
     "PreToolUse	advisory-context-budget.sh	Agent"
     "PreToolUse	advisory-egress-secret.sh	Bash"
@@ -227,26 +252,29 @@ ga_init_env() {
     "PreToolUse	advisory-spawn-budget.sh	Agent"
     "PreToolUse	advisory-spawn-cost.sh	Agent"
     "PreToolUse	advisory-subagent-budget.sh	"
-    "PreToolUse	advisory-worktree-writer-lock.sh	Write|Edit"
+    "PreToolUse	advisory-worktree-writer-lock.sh	Write|Edit|MultiEdit"
     "PreToolUse	block-dangerous-commands.sh	Bash"
+    "PreToolUse	block-owner-impersonation.sh	Bash"
     "PreToolUse	enforce-commit-guard.sh	Bash"
-    "PreToolUse	enforce-delegation.sh	Write|Edit"
+    "PreToolUse	enforce-delegation.sh	NotebookEdit"
+    "PreToolUse	enforce-delegation.sh	Write|Edit|MultiEdit"
     "PreToolUse	enforce-verification-gate.sh	Agent"
     "PreToolUse	enforce-workflow-verify-stage.sh	Workflow"
     "PreToolUse	lint-workflow-template-literal.sh	Workflow"
     "PreToolUse	telemetry-activation.sh	Agent"
-    "PreToolUse	validate-edit-syntax.sh	Write|Edit"
-    "PreToolUse	validate-pre-write-raw.sh	Write|Edit"
-    "PreToolUse	validate-prompt.sh	Write|Edit"
-    "PreToolUse	validate-scope-drift.sh	Write|Edit"
+    "PreToolUse	validate-edit-syntax.sh	Write|Edit|MultiEdit"
+    "PreToolUse	validate-pre-write-raw.sh	Write|Edit|MultiEdit"
+    "PreToolUse	validate-prompt.sh	Write|Edit|MultiEdit"
+    "PreToolUse	validate-scope-drift.sh	Write|Edit|MultiEdit"
     "PreToolUse	validate-secret-scan.sh	Bash"
-    "PreToolUse	validate-secret-scan.sh	Write|Edit"
+    "PreToolUse	validate-secret-scan.sh	NotebookEdit"
+    "PreToolUse	validate-secret-scan.sh	Write|Edit|MultiEdit"
     "PostToolUse	detect-secret-file-write.sh	Bash"
     "PostToolUse	enforce-verification-gate.sh	Agent"
-    "PostToolUse	post-edit-format.sh	Edit|Write"
+    "PostToolUse	post-edit-format.sh	Edit|Write|MultiEdit"
     "PostToolUse	post-edit-outcome-sync.sh	Write"
-    "PostToolUse	post-edit-typecheck.sh	Edit|Write"
-    "PostToolUse	validate-large-diff.sh	Edit|Write"
+    "PostToolUse	post-edit-typecheck.sh	Edit|Write|MultiEdit"
+    "PostToolUse	validate-large-diff.sh	Edit|Write|MultiEdit"
     "PostToolUse	validate-output.sh	"
     "PostToolUse	validate-tool-response.sh	WebFetch|WebSearch|mcp__.*(fetch|get|read|search).*"
     "SessionStart	inject-session-context.sh	"
@@ -298,6 +326,37 @@ ga_init_env() {
   )
   readonly EXPECTED_HOOK_BINDING_OPTIONS
 
+  # per-event hook dispatchers: "<event>\t<dispatcher basename>". With config.toml [hooks] dispatch = true,
+  # wire_hooks binds each dispatcher once (no matcher) in place of that event's EXPECTED_HOOK_BINDINGS rows,
+  # and the dispatcher runs those rows itself from one host process (hooks/lib/hook-dispatch.sh). Off (the
+  # default, or the key absent) → the rows are wired one by one and no dispatcher is bound.
+  # Read through get_hook_dispatcher (lib/ga-config-hooks.sh), never directly.
+  HOOK_DISPATCHERS=(
+    "PreToolUse	dispatch-pretooluse.sh"
+    "PostToolUse	dispatch-posttooluse.sh"
+  )
+  readonly HOOK_DISPATCHERS
+
+  # The PreToolUse gates a tool call must not go without, by basename. Each gives its verdict by exit
+  # status: 0 lets the call through, 2 blocks it. Under the dispatcher (hooks/lib/hook-dispatch.sh), one
+  # of these that ends any other way — stopped at the time limit, killed, unable to start, any other
+  # exit status — has given no verdict, and the call is blocked, the way the dispatcher already ends a
+  # call whose hooks it cannot pick. The host itself lets such a call through, and so does the
+  # dispatcher for every hook not listed here.
+  # Listed: the gates that keep a secret, the owner's voice, a protected file or history from the call.
+  # Not listed, though they can block: advisory-subagent-budget.sh (a stuck-loop brake) and
+  # lint-workflow-template-literal.sh (a lint) — a fault in one of those must not stop every call.
+  # hooks/test/hook-dispatch.bats fails for a bound PreToolUse hook that can block and is in neither set.
+  HOOK_FAIL_CLOSED_GATES=(
+    "block-dangerous-commands.sh"
+    "block-owner-impersonation.sh"
+    "enforce-commit-guard.sh"
+    "enforce-delegation.sh"
+    "validate-pre-write-raw.sh"
+    "validate-secret-scan.sh"
+  )
+  readonly HOOK_FAIL_CLOSED_GATES
+
   # prune named exit codes (loud-fail, distinct from die's generic 1): 2 = no
   # target dir, 3 = manifest absent/unparseable, 4 = an orphan survived its unlink.
   # Inside the sentinel-guarded block (not file-scope) so a re-source never re-runs
@@ -327,18 +386,31 @@ ga_init_env() {
   #   * atrium-config.sh    — atrium_toml_get (doctor §9 [release].repo read)
   #   * apply-spine.sh       — spine_set_baseline / spine_get_baseline / spine_* (T24 capture · §9 probe)
   #   * apply-lock.sh        — apply_lock_acquire / apply_lock_release (reload-launchd's writer serialization)
-  # Both are PURE (function-only, no side effects / strict-mode mutation), so sourcing here defines the
+  #   * claude-auth-env.sh   — claude_auth_secrets_file (the headless token file's one path: Token Setup,
+  #                            doctor advisory, uninstall)
+  # All are PURE (function-only, no side effects / strict-mode mutation), so sourcing here defines the
   # functions without any file-scope action. Resolved under GA_ROOT/scripts/lib (GA_LIB_DIR overrides for
   # sandbox/CI). Loud-fail (die) on an absent lib — a missing E5 lib is a broken install, never a silent
   # skip (shared-self-improve-hygiene Precondition Loud-Fail Principle).
   readonly LIB_DIR="${GA_LIB_DIR:-${GA_ROOT}/scripts/lib}"
   local _e5_lib
-  for _e5_lib in atrium-config.sh apply-spine.sh apply-lock.sh; do
+  for _e5_lib in atrium-config.sh apply-spine.sh apply-lock.sh claude-auth-env.sh; do
     [[ -f "${LIB_DIR}/${_e5_lib}" ]] \
       || die "E5 lib missing: ${LIB_DIR}/${_e5_lib} (broken install — scripts/lib is incomplete)"
     # shellcheck source=/dev/null
     source "${LIB_DIR}/${_e5_lib}"
   done
+
+  # PG_SOCKET — the PostgreSQL peer-auth socket directory, from the one resolver every shell consumer shares
+  # (atrium_pg_socket_dir): GA_PG_SOCKET when set, else /tmp on macOS and the detected directory (default
+  # /var/run/postgresql) on Linux. The DB setup this engine delegates to receives the same value. A suite
+  # sets GA_PG_SOCKET to a scratch directory so clear_unmanaged_pg_orphan can never reach a live socket.
+  # Resolved into a local first, then bound by the readonly builtin itself: a caller that already holds a
+  # readonly PG_SOCKET (the E2E bootstrap sources this engine in a subshell) gets a reported, non-fatal
+  # refusal from the builtin, where a plain assignment to that name would abort ga_init_env.
+  local _pg_socket_dir
+  _pg_socket_dir="$(atrium_pg_socket_dir)"
+  readonly PG_SOCKET="${_pg_socket_dir}"
 
   # fakechat port-cleanup lib — the shared, STRICTLY PORT-SCOPED fakechat_free_port
   # helper consumed by kill_daemon_tmux_sessions (retirement routine + uninstall teardown) to reap

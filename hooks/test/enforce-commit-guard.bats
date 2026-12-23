@@ -259,3 +259,129 @@ ${padding}"
   [[ "${status}" -eq 2 ]] || { echo "${GUARD_ERR}"; return 1; }
   [[ "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || { echo "${GUARD_ERR}"; return 1; }
 }
+
+# --- Fail closed on an unreadable envelope (RT-H4) ---
+
+@test "a lone surrogate escape does not disarm the force-push rule" {
+  run bash "${HOOK_SH}" <<<'{"tool_name":"Bash","tool_input":{"command":"git push --force origin main # \ud800"}}'
+  [[ "${status}" -eq 2 ]]
+}
+
+@test "a malformed hook envelope is refused (GIT-000)" {
+  run bash -c 'bash "$1" 2>&1' _ "${HOOK_SH}" <<<'{"tool_input":{"command":"git push -f"'
+  [[ "${status}" -eq 2 ]] || return 1
+  [[ "${output}" == *"GIT-000"* ]]
+}
+
+@test "without python3 on PATH a force push is refused, empty stdin still passes" {
+  source "${BATS_TEST_DIRNAME}/lib/no-python3.bash"
+  run_hook_with_no_python3 "${HOOK_SH}" '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}'
+  [[ "${status}" -eq 2 ]] || return 1
+  run_hook_with_no_python3 "${HOOK_SH}" ''
+  [[ "${status}" -eq 0 ]]
+}
+
+# --- S6: global options, +refspec and combined short flags --------------------
+
+@test "git global options before the subcommand no longer hide a blocked command" {
+  local row
+  for row in \
+    'GIT-002@@git -C ../other reset --hard' \
+    'GIT-002@@git --git-dir=/tmp/x/.git reset --hard HEAD' \
+    'GIT-002@@git -c core.pager=cat reset -q --hard' \
+    'GIT-001@@git --no-pager push --force origin main' \
+    'GIT-003@@git -C sub clean -fd'; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
+    [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "a global-option argument with a space in it hides no blocked command, however the space is quoted" {
+  local row
+  for row in \
+    'GIT-002@@git -C "a b" reset --hard' \
+    "GIT-003@@git -C 'a b/c d' clean -fd" \
+    'GIT-002@@git --git-dir="a b/.git" reset --hard HEAD' \
+    "GIT-002@@git --work-tree='a b' --git-dir=x reset --hard" \
+    'GIT-001@@git -c "user.name=a b" -C "c d" push --force origin main' \
+    'GIT-004@@git -C "a b" checkout .' \
+    'GIT-002@@git -c user.name="a b" reset --hard' \
+    'GIT-003@@git -C "$HOME"/"a b" clean -fd' \
+    'GIT-002@@git --git-dir="a b"/.git reset --hard' \
+    'GIT-002@@git -C a\ b reset --hard' \
+    'GIT-002@@git --git-dir=a\ b/.git reset --hard' \
+    'GIT-001@@git -c user.name="a \"b\" c" push --force origin main' \
+    'GIT-002@@git -C $(git rev-parse --show-toplevel) reset --hard' \
+    'GIT-002@@git -C `git rev-parse --show-toplevel` reset --hard' \
+    'GIT-002@@git -C "a b" reset --hard "c d" && ls' \
+    "GIT-002@@bash -c 'git -C a'\\''b reset --hard' && ls"; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
+    [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+# An alias defined in the command runs a subcommand no rule can read, so the definition is refused.
+@test "an alias defined in the command is blocked with code GIT-007, and the word alias elsewhere passes" {
+  local cmd
+  for cmd in \
+    "git -c alias.x='reset --hard' x" \
+    'git -c "alias.wipe=clean -fd" wipe' \
+    'git -C sub -c alias.p="push --force" p origin main' \
+    'git --no-pager -c alias.x=status x' \
+    'git --config-env=alias.x=WIPE x' \
+    'git -c Alias.x=status x' \
+    'git -c "ALIAS.x=status" x' \
+    'git --namespace n -c alias.x=status x' \
+    'git --work-tree ../tree -c alias.x=status x' \
+    'git -c user.name="a b" -c alias.x=status x' \
+    'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=status git x' \
+    'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="Alias.x" GIT_CONFIG_VALUE_0=status; git x' \
+    "GIT_CONFIG_PARAMETERS=\"'user.name=a' 'alias.x=status'\" git x"; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-007"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+  for cmd in \
+    'git config --get-regexp alias' \
+    'git config alias.st status' \
+    'git commit -m "document -c alias.x for the readme"' \
+    'git -C "sub" commit -m "document -c alias.x for the readme"' \
+    'git -c user.name=alias.x status' \
+    'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=alias.x git status' \
+    'git log --grep "alias." -c' \
+    'rg -c alias. docs/'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "+refspec force pushes, combined -f flags and forced clean spellings are blocked" {
+  local row
+  for row in \
+    'GIT-001@@git push origin +main' \
+    'GIT-001@@git push origin +HEAD:release' \
+    'GIT-001@@git push -uf origin main' \
+    'GIT-003@@git clean -xfd' \
+    'GIT-003@@git clean -f' \
+    'GIT-003@@git clean -d --force'; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
+    [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "ordinary pushes, dry-run cleans and soft resets still pass" {
+  local cmd
+  for cmd in 'git push -u origin feature-fix' 'git push --follow-tags origin main' 'git -C sub push origin main' \
+    'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"' \
+    'git -C "a b" status' 'git -C "a b" commit -m "say reset --hard is blocked"' "git --git-dir='a b/.git' log -1" \
+    'git -c user.name="a b" commit -m "say reset --hard is blocked"' 'git -C a\ b status' \
+    'git -C $(git rev-parse --show-toplevel) status'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
+  done
+}

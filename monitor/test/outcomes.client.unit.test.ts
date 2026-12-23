@@ -2,9 +2,8 @@
 // screen modules:
 //   - public/src/screens/outcomes.jsx — buildAgentFacetOptionsO (T13 registry-sourced
 //     facet), extractCanonicalAgentIdsO (T13 /summary → agent-id list),
-//     setIncludeAllParamO + buildSearchUrlO (T7/O2 include_all param), and
-//     isNonActionableAgentO (T14 double-filter guard).
-//   - public/src/screens/agents.jsx — isNonActionableAgentAg (T14 mirror guard).
+//     and setIncludeAllParamO + buildSearchUrlO (T7/O2 include_all param).
+//   - public/src/screens/agents.jsx — isNonActionableAgentAg (T14 double-filter guard).
 //
 // Runner: npx tsx --test test/outcomes.client.unit.test.ts
 //
@@ -21,7 +20,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import esbuild from "esbuild";
+import { transformClientScript } from "./lib/render-screen.js";
 import { buildScreenSandbox, buildUiSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,7 +52,6 @@ interface OutcomesHelpers {
     limit: number,
     includeAll?: boolean,
   ) => string;
-  isNonActionableAgentO: (agentId: string, visualSet?: Set<string>) => boolean;
   buildLiteralOmissionBreakdownO: (
     breakdown: unknown,
   ) => { budget: number; truncated: number; missing: number } | null;
@@ -77,19 +75,7 @@ interface AgentsHelpers {
 // augments the base stub (e.g. URLSearchParams for the outcomes URL builders, or a
 // non-empty window.UI for the agents module's top-level window.UI.STICKY_TH_STYLE read).
 async function loadScreen(src: string, extraCtx: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-  const built = await esbuild.build({
-    entryPoints: [src],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    // plain script (no import/export) → top-level fn decls become context globals.
-    format: "esm",
-  });
-  const code = built.outputFiles[0].text;
+  const code = await transformClientScript(src);
 
   // React stub — every accessed prop returns a benign default; only the (uninvoked)
   // component bodies touch React, so the stubs never actually drive a render.
@@ -260,25 +246,7 @@ test("buildSearchUrlO: carries the base pagination + sort params regardless of t
 
 // --- T14: double-filter guard — canonical agents never hidden; sentinels still flagged ---
 
-test("isNonActionableAgentO: every canonical agent → false (no residual client double-filter)", () => {
-  for (const canon of CANONICAL_KEYS) {
-    assert.strictEqual(outcomes.isNonActionableAgentO(canon), false, `canonical '${canon}' not hidden`);
-  }
-});
-
-test("isNonActionableAgentO: a legitimately-appearing sentinel is still flagged (forensic view)", () => {
-  assert.strictEqual(outcomes.isNonActionableAgentO("subagent_stop_missing"), true);
-  assert.strictEqual(outcomes.isNonActionableAgentO("unknown"), true);
-});
-
-test("isNonActionableAgentO: honors a caller-supplied visual set", () => {
-  const empty = new Set<string>();
-  assert.strictEqual(outcomes.isNonActionableAgentO("subagent_stop_missing", empty), false);
-  const custom = new Set(["cron:daily"]);
-  assert.strictEqual(outcomes.isNonActionableAgentO("cron:daily", custom), true);
-});
-
-test("isNonActionableAgentAg (agents.jsx mirror): same verdicts as the outcomes guard", () => {
+test("isNonActionableAgentAg: canonical agents are never hidden, sentinels are still flagged", () => {
   for (const canon of CANONICAL_KEYS) {
     assert.strictEqual(agents.isNonActionableAgentAg(canon), false, `canonical '${canon}' not hidden`);
   }
@@ -829,9 +797,11 @@ describe("a crosstab cell is its count alone, never a bar under it", () => {
     });
   }
 
-  test("a polar cell names the disagreement in plain words on hover, with no internal term", () => {
+  // design.md §5.3 / §12.8: what ⚠ means sits behind the block's ⓘ (CrosstabBlock info), never in a hover-only title
+  test("a polar cell names the disagreement in its read-aloud name, its hover the count alone, with no internal term", () => {
     const [cell] = flattenO(chart.CrosstabCell({ cell: { count: 20, isPolar: true }, rowLabel: "high", colLabel: "fail" }));
-    assert.match(String(cell.props.title), /confidence and check disagree/);
+    assert.equal(cell.props.title, "high × fail: 20");
+    assert.match(String(cell.props["aria-label"]), /confidence and check disagree/);
     assert.doesNotMatch(`${String(cell.props.title)} ${String(cell.props["aria-label"])}`, /polar/);
   });
 });

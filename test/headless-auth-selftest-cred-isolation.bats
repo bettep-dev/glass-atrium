@@ -43,7 +43,7 @@ setup() {
   # shellcheck source=../scripts/lib/atrium-config.sh
   source "${GA}/scripts/lib/atrium-config.sh"
   SANDBOX="$(mktemp -d -t ga-auth-isolation.XXXXXX)"
-  # the daemon_cycle.py auth-signature set, verbatim from the launcher (glass-atrium:249).
+  # the autoagent/daemon_cycle_parts auth-signature set, verbatim from the launcher (glass-atrium → AUTH_FAIL_RE).
   AUTH_FAIL_RE='API Error: *(401|403)|HTTP *(401|403)|Invalid authentication credentials|Failed to authenticate'
   # start from a known-clean credential axis so a real inherited value cannot skew the presence check.
   unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN

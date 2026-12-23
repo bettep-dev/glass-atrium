@@ -16,7 +16,7 @@
 # ANNOUNCED SKIP: while the manifest still lists the path in files[], the retired map is
 # legitimately empty of it and the assertion skips with that reason. The skip is SELF-
 # CLEARING — once a regeneration drops the files[] row the condition is false forever after.
-# The divergence window itself is covered by scripts/test/manifest-check-clean.bats.
+# The divergence window itself is covered by .github/workflows/ci.yml → gate-doctor → manifest-drift.
 #
 # BATS GATING NOTE: @test bodies run under errexit, but a bare non-final `[[ ]]` / `(( ))`
 # does not gate on macOS bash 3.2.57 — it DOES on Linux bash 5.3.9 in CI (measured, bats

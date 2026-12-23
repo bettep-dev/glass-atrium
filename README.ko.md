@@ -7,12 +7,18 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![CI](https://github.com/bettep-dev/glass-atrium/actions/workflows/ci.yml/badge.svg)](.github/workflows/ci.yml)
-![Platform: macOS](https://img.shields.io/badge/platform-macOS-black?logo=apple)
-![Node 24](https://img.shields.io/badge/node-24.x-339933?logo=nodedotjs&logoColor=white)
+![Platform: macOS | Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-black)
+![Node 24+](https://img.shields.io/badge/node-%E2%89%A524-339933?logo=nodedotjs&logoColor=white)
 ![PostgreSQL 14+](https://img.shields.io/badge/PostgreSQL-14%2B-4169E1?logo=postgresql&logoColor=white)
 ![Made with Claude Code](https://img.shields.io/badge/made%20with-Claude%20Code-D97757)
 
 [English](README.md) · **한국어** · [中文](README.zh.md) · [日本語](README.ja.md)
+
+> [!NOTE]
+> **한눈에 보기: 설치가 바꾸는 것과 되돌리는 법**
+> - **설치되는 것:** 없는 의존성(macOS 는 Homebrew, Debian/Ubuntu 는 apt, 하나하나 동의를 받음), `~/.glass-atrium` 의 하네스 파일, `~/.claude` 의 파일 단위 링크와 훅 연결(`settings.json` 은 먼저 백업), `http://127.0.0.1:16145` 의 로컬 모니터와 PostgreSQL 데이터베이스, 셸 rc 의 PATH 한 줄.
+> - **자동으로 실행되는 것:** 백그라운드 작업 다섯 개(macOS 는 launchd, Linux 는 systemd 사용자 유닛). 모니터, 로그 회전, DB 백업은 항상 실행되고, autoagent-cycle 과 wiki-compile 은 일정에 따라 Claude 를 호출하며 `glass-atrium daemons off <이름>` 으로 끌 수 있습니다.
+> - **되돌리는 법:** `glass-atrium uninstall`(또는 메뉴의 **Uninstall**)이 작업을 멈추고, 링크·훅 연결·PATH 줄을 지우고, 데이터베이스를 백업한 뒤 삭제합니다. `~/.glass-atrium` 과 사용자 파일은 남습니다. 자세한 내용은 [제거](#제거).
 
 - 하나의 오케스트레이터가 전문 에이전트 부대를 감시하고 통제합니다.
   - 에이전트끼리 작업을 주고받다 통제 불능에 빠지는 구조는 절대 허용하지 않습니다.
@@ -24,6 +30,7 @@
 > [!WARNING]
 > - 설치하면 백그라운드 데몬이 **자동으로 실행**됩니다.
 >   - 이 중 일부는 매일 자동으로 Claude를 호출하므로, 그대로 두어도 토큰(비용)이 소비됩니다.
+>   - 다섯 개 중 Claude를 호출하는 것은 autoagent-cycle 과 wiki-compile 두 개이며, `glass-atrium daemons off <이름>` 으로 끌 수 있습니다(`glass-atrium daemons list` 로 상태 확인). 모니터, 로그 회전, DB 백업은 항상 실행됩니다.
 > - 이 하니스는 **토큰을 많이 쓰는 시스템**입니다.
 >   - 오케스트레이터가 요청 하나를 전문 에이전트 팀으로 쪼개므로, 요청 하나가 여러 서브에이전트 호출로 번져 토큰 소비가 단일 에이전트의 몇 배에 이를 수 있습니다.
 > - 다만 이 토큰은 Anthropic API에 직접 연결해 사용량만큼 청구되는 방식이 아닙니다.
@@ -59,7 +66,7 @@
 - 여기에 더해, 기본 설치만으로 하나의 일관된 시스템으로 묶이는 다섯 가지를 보탭니다.
   - 범용 프롬프트 하나로 모든 걸 처리하는 대신, **역량을 기준으로 라우팅하는 전문 에이전트 부대** (개발자는 스택별로, 그 밖에 QA·기획·리서치·리포트·디자인·보안·위키·메타)
   - 어느 에이전트가 어떤 규칙을 불러올지 매트릭스로 정의하는 **계층화된 규칙 시스템**
-  - 모든 도구 경계에서 그 규칙(시크릿·위험 명령·예산·결과물)을 *기계적으로* 강제하는 **라이프사이클 훅 파이프라인**
+  - 모든 도구 경계에서 그 규칙(시크릿·위험 명령·예산·결과물)을 검사하는 **라이프사이클 훅 파이프라인**
   - 모든 비용과 결과, 에이전트 이벤트를 한곳에 모아 보여 주는 **실시간 모니터링 대시보드** (Atrium Monitor)
   - 반복되는 실패를 에이전트 지침 패치로 바꾸도록 설계된 **자기개선 루프**
     - 자동 지침 패치는 바뀌지 않은 지침과 겨룬 라이브 시험에서 이긴 뒤에만 적용되고, 위험한 변경은 사용자 승인을 거쳐 적용됩니다.
@@ -87,8 +94,10 @@
   - 사용자의 의도를 하위 작업으로 *분해*하고, 전문 에이전트에게 *위임*하고, 결과를 *종합*합니다.
   - 전체 맥락을 혼자 쥔 채, 모든 위임 경계에서 제어권을 유지합니다.
 - 직접 하는 일은 넘기는 비용이 일보다 큰 아주 작은 수정뿐이며, 먼저 사용자에게 한 줄로 이유를 알립니다.
-  - 훅이 막아 계속 위임되는 대상: 하니스 경로 · `.env`·자격 증명·키 같은 민감 파일 · 새 문서 파일 · 진행 중(`implementing`) 계획의 대상 파일
-  - 계획 목록을 읽지 못하면 수정을 막습니다(fail closed).
+  - 훅이 Write·Edit 도구에서 막아 계속 위임되는 대상: `.env`·자격 증명·키 같은 민감 파일, 그리고 하네스 자체의 훅·규칙·스크립트. 각각 적힌 경로와 실제 경로 양쪽으로 판단합니다.
+  - Claude Code 설정 파일은 어떤 훅이 실행될지를 정하므로 서브에이전트를 포함한 모든 에이전트에게 이 도구들에서 막혀 있습니다. 이 변경은 사용자가 직접 합니다.
+  - Bash로 하는 쓰기는 이 훅들이 막지 않습니다. 대상과 한계는 `rules/glass-atrium/core-security.md` → **Harness integrity**에 정리되어 있습니다.
+  - 훅이 대상 경로를 판단하지 못하면 수정을 막습니다(fail closed).
 - 반대편 모델인 **Handoff Pattern(에이전트끼리 제어권을 직접 주고받는 방식)** 은 **의도적으로 지원하지 않습니다** — 바로 그 점이 핵심입니다.
 - **위임과 복구**
   - 각 하위 작업은 키워드·별칭 매칭이 아니라 역량으로 라우팅되어, 누가 무엇을 하는지 정확히 파악됩니다.
@@ -98,7 +107,7 @@
 - **한도**
   - 에이전트별 턴 예산: 하니스가 스폰 시점에 하드 캡으로 적용합니다.
   - 동시성 상한: 워크플로 엔진 런타임이 겁니다.
-  - 스폰 깊이: 정책 숫자가 아니라 구조로 묶여 있습니다 — 어떤 에이전트 프론트매터도 재스폰 도구(Agent/Task/Workflow)를 받지 않고, 그 도구 목록은 스폰 시점에 동결됩니다.
+  - 스폰 깊이: 정책 숫자가 아니라 구조로 묶여 있습니다 — 어떤 에이전트 프론트매터도 재스폰 도구(Agent/Task/Workflow)를 받지 않고, 그 도구 목록은 스폰 시점에 동결됩니다. 셸에서 띄운 `claude` 프로세스는 이 구조 밖이며, 아래 `MAX_DEPTH=2` 정책이 다룹니다.
 - **기계적 층과 규율 층** — 저장소의 규칙 파일들도 스스로 이렇게 나눠 적어 둡니다.
   - 기계적 층(실제 코드): PreToolUse 훅 파이프라인 · 설치본을 릴리스 매니페스트와 대조하는 하니스 무결성 탐지(`glass-atrium doctor` — 차단이 아니라 탐지, 복원은 `glass-atrium update`) · 스폰 시점 도구 동결
   - 규율(honor-system) 층: 위임 재시도·폴백·에스컬레이션 · `MAX_DEPTH=2`라는 정책 숫자와 깊이 카운팅
@@ -113,7 +122,7 @@
 1. **사용자가 오케스트레이터(메인 세션)에게** 무언가를 요청합니다 — 버그 수정, 기능 기획, 보고서 작성.
 2. **오케스트레이터가 조사하고 분해한** 뒤, 역량 레지스트리를 참조해 전문 에이전트 팀과 실행 순서를 짭니다.
 3. **각 하위 작업을 위임합니다** — 모든 위임은 실제 실행 *전에* PreToolUse 훅(위험 명령 차단·시크릿 스캔·범위 이탈 표시·계획 검증 게이트)을 통과합니다.
-4. **전문 에이전트가 작업을 수행합니다** — SubagentStart 훅이 주입한 자기 범위 규칙 안에서.
+4. **전문 에이전트가 작업을 수행합니다** — SubagentStart 훅이 전달한 자기 범위 규칙 안에서. 기본값으로는 규칙 문서의 색인과 각 문서의 핵심 섹션이 전달되고, `[hooks] scope_rules = "inline"`으로 설정하면 전문이 전달됩니다.
    - 턴 예산은 스폰 시점에 걸리는 하드 캡이고, 도구 예산은 경고만 내보내는 권고 계측입니다.
    - 긴 작업이 한계에 닿기 전에 진행 상황을 남기고 재개 가능한 상태로 멈추는 것은 설계된 규율이지 기계적 보장이 아닙니다.
    - 지켜지지 않으면 하드 캡이 작업 도중에 끊습니다.
@@ -144,12 +153,11 @@
 - **전문 에이전트 부대** — 키워드가 아니라 역량 레지스트리(`agent-registry.json`)로 라우팅됩니다(스택별 개발자에 QA, 기획·리서치·리포트, 디자인, 보안, 위키, 메타까지).
 - **계층화된 규칙 시스템** — 전역 헌장(`agents/GLASS_ATRIUM_GLOBAL_RULES.md`), 핵심 횡단 규칙(`rules/`), 범위별 규칙(`scoped/`)을 명시적인 컴플라이언스 매트릭스로 묶습니다.
   - 매 세션 상시 로드되는 규칙에는 매 세션 필요한 문장만 두고, 세부는 필요할 때 읽는 참조 파일에 둡니다.
-    - 상시 로드 세트(전역 헌장 + `paths:` 없는 `rules/glass-atrium/*.md`, 8개 파일): 156,912 → 69,405 UTF-16 단위
-      - 가장 큰 몫은 상시 로드 규칙 `rules/glass-atrium/orchestrator-role.md`(66,061 → 775 단위)입니다 — 본문을 필요할 때 읽는 `skills/glass-atrium-ops-orchestrator-role.md` 로 옮기고 스텁만 남겼습니다.
-    - 메인 세션은 여기에 SessionStart 훅이 넣는 오케스트레이터 코어(`scoped/orchestrator-core.md`, 7,504 단위)를 더 받습니다.
-    - 필요할 때 읽는 오케스트레이터 스킬(`skills/glass-atrium-ops-orchestrator.md`): 142,358 → 99,449 바이트
-  - CI 테스트(`scripts/test/startup-budget.bats`)가 상시 로드 세트를 145,000 UTF-16 단위 아래로 지킵니다.
-- **라이프사이클 훅 파이프라인** — 모든 도구 경계에서 시크릿·위험 명령·예산·결과 기록을 기계적으로 강제하는 훅 스크립트 모음(`hooks/`).
+    - 상시 로드 세트: 전역 헌장 + `paths:` 없는 `rules/glass-atrium/*.md`.
+      - `rules/glass-atrium/orchestrator-role.md` 는 여기에 스텁만 있습니다 — 본문은 필요할 때 읽는 `skills/glass-atrium-ops-orchestrator-role.md` 에 있습니다.
+    - 메인 세션은 여기에 SessionStart 훅이 넣는 오케스트레이터 코어(`scoped/orchestrator-core.md`)를 더 받습니다.
+  - 상시 로드 세트는 모든 세션이 시작할 때 싣기 때문에 상한을 둡니다: CI 테스트(`scripts/test/startup-budget.bats`)가 이 세트를 145,000 UTF-16 단위 이내로 지킵니다. 시작 시 로드 전체의 목표는 150,000자 미만이고, 그 차이는 테스트가 볼 수 없는 텍스트(사용자 메모리 인덱스, 사용자 `CLAUDE.md`)를 위한 여유입니다.
+- **라이프사이클 훅 파이프라인** — 모든 도구 경계에서 시크릿·위험 명령·예산·결과 기록을 검사하는 훅 스크립트 모음(`hooks/`). 위험 명령 필터는 휴리스틱 안전망이며 보안 경계가 아닙니다.
 - **자기개선 루프** — autoagent 데몬(`autoagent/`)이 쌓인 결과 기록과 교정 신호를 에이전트 지침 패치로 바꾸도록 설계되었습니다.
   - 안전한 패치만 자동 적용하고, 적용 전 원본을 보관해 두었다가 검증에 실패하면 되돌립니다.
   - 위험한 변경(삭제·외부 호출·권한·에이전트 정체성 등)은 사용자 승인 대기열로 갑니다.
@@ -157,7 +165,7 @@
     - 통과한 A/A 결과가 없으면 검정력 확인을 통과할 수 없어, 패치는 하나도 생성되지 않습니다.
     - 새 설치의 첫 A/A는 첫 쓰기 사이클(`--dry-run`이 아닌 사이클)에서 자동으로 열립니다.
     - A/A가 닫힌 뒤에는 실패로 닫힌 경우를 포함해, `daemon_cycle.py --aa-start`를 직접 실행해야만 다음 A/A가 열립니다.
-      - 체크아웃이 아니라 설치본(`~/.glass-atrium/autoagent/daemon_cycle.py`)을, 예약 사이클이 쓰는 파이썬 인터프리터(`autoagent/daemon-cycle.sh`의 `AUTOAGENT_PYTHON_BIN`)로 한 번 실행합니다.
+      - 체크아웃이 아니라 설치본(`~/.glass-atrium/autoagent/daemon_cycle.py`)을, 예약 사이클이 쓰는 파이썬 인터프리터로 한 번 실행합니다. 설치가 파이썬 환경을 만들었다면 `~/.glass-atrium/venv/bin/python3`, 아니면 `python3` 입니다(`autoagent/daemon-cycle.sh`의 `AUTOAGENT_PYTHON_BIN` 이 둘 다 대체합니다).
       - 이 명령은 실행 위치가 설치본인지 확인하지 않습니다.
       - 거부되면 이유를 밝히고 아무것도 기록하지 않은 채 0이 아닌 코드로 끝납니다.
     - 열려 있는 A/A는 배포로 설치 지문이 바뀌면 다음 쓰기 사이클에서 측정 창을 스스로 다시 시작하므로, 따로 할 일이 없습니다.
@@ -185,6 +193,7 @@
   - 데몬 카드: 자기개선·위키 컴파일 호출의 모델 · 호출당 예산 캡 · 생성·사전 검증 단계별 effort와 출력 토큰 상한
     - 예산은 월 청구 한도가 아니라 호출 하나가 폭주하는 것을 멈추는 호출당 하드 캡입니다.
     - 데몬이 사이클마다 `daemon-config.json` 을 한 번 읽어 반영하고, 저장한 값과 실제 적용된 값이 다르면 drift 경고가 뜹니다.
+    - 자기개선 사이클 전체에 상한을 두려면 `daemon-config.json` 에 `"cycle_max_budget_usd": "40.00"` (소수점 둘째 자리 금액)을 추가합니다. 호출마다 1회 상한 금액으로 계산하고, 다음 에이전트가 들어가지 않으면 나머지는 다음 사이클로 미룹니다. 값이 없으면 사이클 상한이 없고, 값의 형식이 틀리거나 `daemon-config.json` 이 올바른 JSON 이 아니면 고칠 때까지 사이클을 실패시킵니다(exit 9). 확인은 각 에이전트를 시작하기 전에 하며, 이미 시작한 에이전트는 재시도를 끝까지 합니다. 워커 재시도(일시적 실패 뒤 최대 2회, 해석할 수 없는 응답 뒤 1회)도 매번 워커 상한 금액으로 계산하므로, 사이클은 상한을 워커 상한 금액 3회분까지 넘을 수 있습니다. 상한이 에이전트 하나의 몫(워커 상한 + 사전 검증 상한)보다 낮으면 에이전트를 하나도 시작하지 않고 로그에 그렇게 남깁니다. 상한은 자기개선 루프에만 적용되며, wiki 데몬의 호출은 계산에 넣지 않습니다.
 - **오너 큐** — 모니터의 **Queue** 화면에서 세션이 올린 결정·보고에 답하고, 세션들에 작업 명령을 보냅니다.
   - 화면은 PC 한 화면을 쓰는 책상(폰은 아래 원격 접속 참고)이고, 세 칸은 움직이지 않습니다: 왼쪽 세션 목록 · 가운데 항목 목록 · 오른쪽 **Orders**.
     - 목록에서 고른 결정·보고는 가운데 칸에서 목록 대신 한 장짜리 보고서로 열리고, 시트 아래 입력란에서 답합니다.
@@ -221,7 +230,7 @@
   - 새 조사·분석 전에 먼저 조회해 기존 지식을 재사용합니다.
 - **내부 에이전트 스킬** — 에이전트와 오케스트레이터가 자동으로 호출하는 점진적 공개 방식의 `SKILL.md` 패키지([스킬](#스킬-내부-품질-계층) 참고).
 - **파일 단위 심링크 팜 설치** — 사용자 소유 파일과 충돌 없이 공존하도록, 디렉터리가 아닌 파일 단위로 `~/.claude/<rel>` → `~/.glass-atrium/<rel>` 심링크를 멱등하게 생성합니다.
-- **5개 백그라운드 데몬** — `com.glass-atrium.*` launchd 작업, 모두 `config.toml` 에 선언되어 있습니다.
+- **5개 백그라운드 데몬** — `com.glass-atrium.*` launchd 작업(Linux 에서는 systemd 사용자 유닛), 모두 `config.toml` 에 선언되어 있습니다.
   - 상주(keepalive) 1개: monitor
   - 스케줄 4개: 모니터 로그 회전 · PG 백업 · autoagent cycle · wiki compile
   - 밤새 도는 난방·환기처럼, 누가 스위치를 쥔 게 아니라 애초에 멈추지 않게 설계된 건물의 설비실입니다.
@@ -233,7 +242,7 @@
   - 네 가지가 모두 통과해야 지웁니다: 브랜치가 main(또는 `--deployed` 커밋)에 포함됨 · 커밋 안 한 변경이나 추적 안 된 파일이 없음 · 쓰기 잠금이 없음 · 폴더 안에서 도는 프로세스가 없음
     - 주인 없는 프로세스는 종료 신호(TERM)로 정리하고, 다른 세션의 프로세스가 있으면 그 워크트리는 그대로 둡니다.
   - 강제 삭제는 쓰지 않고 브랜치는 지우지 않습니다. git 이 거부하면 그것이 결론입니다.
-- **저장소에 시크릿 자료 제로** — peer-auth 전용 PostgreSQL(비밀번호 없음), 시크릿 스캔 훅, 릴리스 게이트 PII 스캔.
+- **저장소에 시크릿 자료 제로** — Unix 소켓 peer-auth 전용 PostgreSQL(비밀번호 없음, TCP 꺼짐, 소유자 전용 소켓. 어긋나면 `glass-atrium doctor` 가 경고), 시크릿 스캔 훅, 릴리스 게이트 PII 스캔.
   - 시크릿 스캔 훅이 쓰기를 막으면 그대로 막힌 채 끝납니다.
     - 예외는 하나입니다. 일반 자격 증명 대입 규칙(`SEC-013`)에만 걸린 쓰기는 오너가 Queue 화면에서 바로 그 줄들에 한해 한 번 승인할 수 있습니다.
       - 훅이 막힌 줄을 모니터에 요청으로 등록하면, 세션이 줄 내용 없이 요청 번호만 승인 결정으로 올립니다.
@@ -252,19 +261,23 @@
 
 ## 빠른 시작
 
-- **사전 요구사항**: macOS(Apple Silicon·Intel 모두 지원) · **로그인된 Claude 구독 계정**
+- **사전 요구사항**: macOS(Apple Silicon·Intel 모두 지원) 또는 Debian/Ubuntu Linux · **로그인된 Claude 구독 계정**
   - Claude Code CLI를 포함한 나머지 의존성은 설치 TUI가 동의를 받아 탐지·설치합니다.
   - 두 단계는 사용자가 직접 밟아야 합니다.
-    - Xcode Command Line Tools 설치 대화상자 승인
+    - Xcode Command Line Tools 설치 대화상자 승인(macOS)
     - `claude` 로그인(통과하지 못하면 설치가 여기서 멈춥니다)
-- 동의 한 번으로 설치될 수 있는 것: `postgresql@18` · `node@24` · `bun` · FTS5 지원 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 파이썬 라이브러리(`psycopg`·`psycopg2-binary`·`PyYAML`)
+  - Linux 에서는 Node.js 24 이상과 bun 을 먼저 직접 설치해야 합니다. 기본 apt 저장소에 둘 다 없어서, 설치 프로그램이 이름을 알려 주고 멈춥니다. apt 가 없는 배포판에서는 직접 설치할 목록 전체를 보여 줍니다.
+- 동의 한 번으로 설치될 수 있는 것: `postgresql@18` · `node@24` · `bun` · FTS5 지원 `sqlite` · `tmux`/`jq`/`git`/`curl`/`lsof`/`rsync` · `claude` CLI · 버전이 고정된 파이썬 라이브러리(`psycopg`·`psycopg2-binary`·`PyYAML`)
   - 이미 있는 것은 건너뜁니다.
-  - 첫 설치 시간은 대부분 Homebrew 내려받기와 모니터 빌드에 좌우됩니다.
+  - 파이썬 라이브러리는 사용자·시스템 site-packages 가 아니라 하네스 전용 가상 환경(`~/.glass-atrium/venv`, `python3 -m venv` 로 생성)에 설치됩니다. `python3` 가 가상 환경을 만들 수 없는 곳에서는 설치 프로그램이 그 사실을 알리고 `pip install --user` 로 대신 설치합니다. 둘 중 무엇을 어떤 버전으로 쓰는지는 `glass-atrium doctor` 가 보여 주고, `glass-atrium update` 는 이미 있는 환경을 고정 버전에 맞춥니다.
+  - Debian/Ubuntu 에서는 같은 구성을 apt 로 설치합니다(`postgresql`, `sqlite3`, CLI 도구, `python3-venv`, `python3-pip`). Node.js 와 bun 은 제외됩니다.
+  - 첫 설치 시간은 대부분 패키지 내려받기와 모니터 빌드에 좌우됩니다.
 
 ```sh
-curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
+curl -fsSL https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh | bash
 ```
 
+- 이 한 줄은 최신 릴리스의 `install.sh` 를 내려받은 그대로 실행하며, 그 출처는 TLS 와 GitHub 만으로 믿습니다. 설치 스크립트의 출처를 먼저 확인하려면 [Verifying a release](SECURITY.md#verifying-a-release) 에 나온 대로 내려받아 검증한 뒤 실행하세요.
 - 대화형 메뉴가 열리면 **Install** 을 선택하세요.
   - 메뉴 항목은 Install · Token Setup(데몬이 쓸 헤드리스 OAuth 토큰만 발급) · Monitor(브라우저로 대시보드 열기) · Uninstall · Quit 입니다.
   - 설치가 끝나면 의존성과 데몬이 자동으로 설정·실행됩니다.
@@ -351,6 +364,11 @@ curl -fsSL https://github.com/bettep-dev/glass-atrium/raw/main/install.sh | bash
   - 원격 접속 키와 등록 기기 기록(각 기기에서 신뢰한 CA 는 직접 지워야 합니다)
 - 사용자 소유 파일은 그대로 둡니다.
   - 실제 파일이 있는 `~/.glass-atrium` 폴더도 남습니다.
+- 데몬이 쓰던 헤드리스 토큰 파일(`~/.glass-atrium/secrets/claude-auth.env`, Token Setup 이 만든 파일)은 삭제합니다.
+  - 파일을 지워도 토큰 자체가 철회되지는 않습니다. `claude setup-token` 이 1년짜리로 발급한 토큰이라 그 기간이 끝날 때까지 유효합니다.
+- 설치가 만든 파이썬 환경(`~/.glass-atrium/venv`)은 삭제하며, 재설치하면 다시 만들어집니다. 대체 설치로 사용자 site 에 들어간 파이썬 라이브러리는 남습니다.
+- PostgreSQL 자체와, 설치 때 동의를 받아 깐 패키지는 남습니다.
+  - 서버는 계속 돌아갑니다. 다른 소프트웨어가 쓰고 있을 수 있어 제거 과정에서 멈추지 않습니다. 쓰는 곳이 없다면 직접 멈추세요(macOS 는 `brew services stop postgresql@<버전>`, Linux 는 `sudo systemctl stop postgresql`).
 - `~/.claude` 가 완전히 비지는 **않습니다**.
   - 업데이트 기준선(`~/.claude/data/update/baseline-manifest.json`)과 base@install 에이전트 원본 보관소(`~/.claude/data/update/base-agents/`)는 기본적으로 남습니다.
   - 재설치했을 때 사용자가 손댄 에이전트 편집 내용을 3-앵커 병합으로 이어 가기 위한 기준점이기 때문입니다.

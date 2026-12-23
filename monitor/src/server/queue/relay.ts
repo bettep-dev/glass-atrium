@@ -118,7 +118,7 @@ export async function createRelay(body: RelayBody, scannerPath: string): Promise
   const capRefusal = await getCapRefusal(getPrisma(), sender.id, recipients.ids);
   if (capRefusal !== null) return refuse(capRefusal, recipients.ids);
   // each form on its own line → a match never depends on the scanner's case handling
-  const scan = await scanText(scannerPath, [body.text, getStrippedText(body.text), getComparableText(body.text)].join("\n"));
+  const scan = await scanText(scannerPath, [body.text, getStrippedText(body.text), getComparableText(body.text)].join("\n"), { route: "relay" });
   if (scan.verdict === "match") return { refusal: { reason: "secret", recipientIds: recipients.ids, pattern: scan.pattern } };
   if (scan.verdict === "unavailable") return refuse("scan_unavailable", recipients.ids);
   return getPrisma().$transaction((tx) => insertRelay(tx, body, recipients.ids));

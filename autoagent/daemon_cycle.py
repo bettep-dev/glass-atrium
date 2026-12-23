@@ -27,48 +27,37 @@ dataclasses, typing). Python 3.12+ idioms.
 from __future__ import annotations
 
 import contextlib
-import difflib
-import errno
 import fcntl
-import hashlib
-import io
 import json
 import math
 import os
 import random
 import re
 import signal
-import socket
-import stat
-import statistics
 import subprocess
 import sys
 import tempfile
 import time
-from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import asdict, dataclass, field, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, replace
+from decimal import Decimal
 from datetime import date, datetime, timedelta, timezone
-from enum import IntEnum
-from fractions import Fraction
-from itertools import groupby, starmap, takewhile
-from pathlib import Path, PurePosixPath
-from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Literal, NamedTuple, Optional, TypeVar
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Literal, NamedTuple, TypeVar
 
 # -- Constants --------------------------------------------------------------
 
-HOME = Path(os.environ.get("HOME", str(Path.home())))
-# Legacy MD learning log — NOT the intake. Pattern intake reads PG
-# core.learning_log (the aggregator's UPSERT target — see
-# read_user_pending_patterns); the file stays on disk untouched and the
-# constant survives only for run_cycle/--log-path call compatibility.
-# Intentionally kept LEGACY (~/.claude): learning-log.md was NOT part of the
-# Tier-A data migration (only the data/learning/ DIR moved), and the daemon
-# neither reads nor writes it — repointing would strand a stray empty file.
-DEFAULT_LEARNING_LOG = HOME / ".claude" / "data" / "learning-log.md"
-# agents/ is the harness agent farm, not a migrated data store — stays legacy.
-DEFAULT_AGENTS_DIR = HOME / ".claude" / "agents"
+# The path defaults under the home directory. They are read from the environment when the part
+# is first imported, so a load of this module under another HOME loads the part fresh too.
+from daemon_cycle_parts.paths import (
+    HOME,
+    DEFAULT_LEARNING_LOG,
+    DEFAULT_AGENTS_DIR,
+    DEFAULT_RULES_DIR,
+    GLOBAL_RULES_FILE,
+)
+
 # DEFAULT_REPORTS_DIR derives from the ga_paths seam — defined below, AFTER the
 # hooks-dir sys.path insert that makes ga_paths importable.
 
@@ -89,9 +78,15 @@ for _hooks_dir in (_PG_HOOKS_DIR, _REPO_HOOKS_DIR):
     if str(_hooks_dir) not in sys.path:
         sys.path.insert(0, str(_hooks_dir))
 import ga_paths  # noqa: E402 — hooks dir pinned by the loop above
+from claude_auth_failure import detect_auth_failure  # noqa: E402 — hooks dir pinned above
+from claude_call_sandbox import (  # noqa: E402 — hooks dir pinned by the loop above
+    SANDBOX_ARGV,
+    build_child_env,
+    sandbox_cwd,
+)
 
 # Pair-window and floor-verdict SoT. UNGUARDED unlike the _pg_learning_dualwrite import
-# below: _outcome_signal is stdlib-only by contract (no psycopg), so it has no SystemExit
+# in daemon_cycle_parts/pg_access.py: _outcome_signal is stdlib-only by contract (no psycopg), so it has no SystemExit
 # path and writes no stderr — the silent bare-CLI-import contract holds without a
 # try/except, and its functions stay defined on the psycopg-absent path.
 from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop above
@@ -99,105 +94,431 @@ from _outcome_signal import (  # noqa: E402 — hooks dir pinned by the loop abo
     DESIGN_EFFECT_ROW_KEYS,
     GRADER_VERDICT_FAIL,
     METRIC_BUDGET_OVERAGE,
-    METRIC_EMIT_FAILURE,
     METRIC_KEYS,
-    METRIC_NO_SUBAGENT_STOP,
     VERDICT_PASS,
-    FloorResult,
     PairWindows,
     SpawnFacts,
-    Window,
-    WindowCount,
-    WindowStarts,
+    Window as Window,
+    WindowCount as WindowCount,
     get_floor_verdict,
-    get_follow_up_counts,
-    get_overran_gaps,
+    get_overran_gaps as get_overran_gaps,
     get_pair_windows,
-    get_redelegation_window,
+    get_redelegation_window as get_redelegation_window,
     get_tasks,
     get_tool_budget,
-    is_floor_half,
-    is_metric_event,
-    is_pending,
-    is_task_overrun,
+)
+
+# The areas in autoagent/daemon_cycle_parts/. A plain import is a name this
+# module calls. `X as X` re-binds a name only because a test or script reads it as
+# `daemon_cycle.X`; test_daemon_cycle_reexports.py fails on one nothing reads. A patch on
+# `daemon_cycle.X` reaches the calls in this module, never the part that defines the name.
+from daemon_cycle_parts.diff_text import (  # noqa: E402 — hooks dir pinned above
+    _get_diff_lines,
+    _get_diff_line_kinds,
+    _get_diff_header_paths as _get_diff_header_paths,
+    _get_diff_header_pairs,
+    _UNIFIED_HUNK_CAPTURE_RE as _UNIFIED_HUNK_CAPTURE_RE,
+    _strip_markdown_fences,
+    _recount_hunk_header,
+    _unified_diff_counts_valid as _unified_diff_counts_valid,
+    _split_fragment_lines,
+    _diff_is_replace_shape,
+    _editable_spans as _editable_spans,
+    _build_difflib_append_diff,
+    _diff_header_target_basename as _diff_header_target_basename,
+    _get_foreign_header_basename,
+    _diff_deletes_file,
+    _count_added_lines,
+    _count_removed_lines,
+)
+from daemon_cycle_parts.haiku_text import (  # noqa: E402 — hooks dir pinned above
+    _PROMPT_TEMPLATE,
+    _CONSOLIDATED_PROMPT_TEMPLATE,
+    _IANA_TZ_REGIONS,
+    _detect_budget_too_low,
+    redact_secrets,
+    flatten_log_field,
+    _detect_transient_overload,
+    MAX_TRANSIENT_RETRIES,
+    _TRANSIENT_BACKOFF_BASE_SEC,
+    _TRANSIENT_BACKOFF_JITTER_SEC,
+    _TRANSIENT_TIMEOUT_BACKOFF_SEC,
+    _HAIKU_STRICT_RETRY_SUFFIX,
+    _probe_anthropic_reachable,
+    HaikuFailureEvidence,
+    _HAIKU_RATIONALE_RE,
+    _HAIKU_TOUCHES_RE,
+    _HAIKU_DIFF_RE,
+    _try_fuzzy_parse,
+)
+from daemon_cycle_parts.dwc_share_watch import (  # noqa: E402 — hooks dir pinned above
+    DWC_SHARE_ALARM_EVAL_RESULT,
+    DWC_SHARE_TRAILING_WEEKS,
+    DWC_SHARE_RELATIVE_MULTIPLE,
+    DWC_SHARE_ABSOLUTE_FLOOR,
+    find_dwc_share_alarms,
+)
+from daemon_cycle_parts.models import (  # noqa: E402 — hooks dir pinned above
+    Classification,
+    Pattern,
+    PatchProposal,
+    _get_skipped_proposal,
+    PreVerifyResult,
+    PatchResult,
+)
+from daemon_cycle_parts.pre_verify_text import (  # noqa: E402 — hooks dir pinned above
+    COMPLIANCE_AXIS_KEYS as COMPLIANCE_AXIS_KEYS,
+    PROSE_ONLY_ADD_AXIS_KEY as PROSE_ONLY_ADD_AXIS_KEY,
+    DIFF_EXCERPT_CHAR_CAP as DIFF_EXCERPT_CHAR_CAP,
+    classify_prose_only_add,
+    _compose_pre_verify_axes,
+    _diff_touches_hook_file as _diff_touches_hook_file,
+    _PRE_VERIFY_PROMPT_TEMPLATE as _PRE_VERIFY_PROMPT_TEMPLATE,
+    DIFF_EXCERPT_MARKER_PREFIX as DIFF_EXCERPT_MARKER_PREFIX,
+    DIFF_TRUNCATED_SIGNAL as DIFF_TRUNCATED_SIGNAL,
+    DIFF_OVERSIZED_LINE_SIGNAL as DIFF_OVERSIZED_LINE_SIGNAL,
+    _diff_excerpt as _diff_excerpt,
+    SCOPE_EMPTY_SIGNAL as SCOPE_EMPTY_SIGNAL,
+    TARGET_EMPTY_SIGNAL as TARGET_EMPTY_SIGNAL,
+    is_infra_pre_verify_status as is_infra_pre_verify_status,
+    _model_class,
+    _parse_pre_verify_response,
+    STORED_DIFF_CHAR_LIMIT,
+)
+from daemon_cycle_parts.prompt_memory import (  # noqa: E402 — hooks dir pinned above
+    PRE_VERIFY_FAILURES_CHAR_CAP as PRE_VERIFY_FAILURES_CHAR_CAP,
+    LANDED_HISTORY_CHAR_CAP as LANDED_HISTORY_CHAR_CAP,
+    _neutralize_field,
+    _render_pre_verify_failures_block,
+    _render_landed_history_block,
+    PRIOR_ATTEMPTS as PRIOR_ATTEMPTS,
+    _get_prior_attempts_block,
+    _render_prior_attempts_block as _render_prior_attempts_block,
+)
+from daemon_cycle_parts.pattern_labels import (  # noqa: E402 — hooks dir pinned above
+    PATTERN1_FAIL_LABEL_EN as PATTERN1_FAIL_LABEL_EN,
+    PATTERN1_FAIL_LABEL_KO as PATTERN1_FAIL_LABEL_KO,
+    PATTERN1_SOFT_LABEL_EN as PATTERN1_SOFT_LABEL_EN,
+    covering_apply_count,
+    _covers_pattern_label,
+)
+from daemon_cycle_parts.discharge_match import (  # noqa: E402 — hooks dir pinned above
+    ROSTER as ROSTER,
+    _get_roster_alias,
+    PATTERN_TERMINAL_STATUSES as PATTERN_TERMINAL_STATUSES,
+    DISCHARGE_EVENT_READ_FAILED as DISCHARGE_EVENT_READ_FAILED,
+    DISCHARGE_EVENT_UNRESOLVED as DISCHARGE_EVENT_UNRESOLVED,
+    DISCHARGE_EVENT_COVERED_TERMINAL as DISCHARGE_EVENT_COVERED_TERMINAL,
+    DISCHARGE_EVENT_INTAKE_MISS as DISCHARGE_EVENT_INTAKE_MISS,
+    _canon_agent_key,
+    _index_rows_by_agent as _index_rows_by_agent,
+    find_covered_pattern_rows,
+)
+from daemon_cycle_parts.auth_backfill import (  # noqa: E402 — hooks dir pinned above
+    _MISLABELED_AUTH_HAIKU_STATUS,
+    _GENERIC_NONZERO_RATIONALE_PREFIX,
+    _BACKFILL_AUTH_HAIKU_STATUS,
+    _BACKFILL_AUTH_COST_GUARD,
+    _collect_auth_failure_evidence,
+    _auth_backfill_decision,
+    _build_auth_backfill_rationale,
+)
+from daemon_cycle_parts.diff_scans import (  # noqa: E402 — hooks dir pinned above
+    _MD_POINTER_RE,
+    _EXAMPLE_CONTEXT_RE,
+    _iter_added_reference_lines,
+    _diff_modifies_out_of_region as _diff_modifies_out_of_region,
+    _added_content_lines,
+    _stored_diff_already_applied,
+    _pattern_has_out_of_region_modify,
+    _GIT_FILE_NOT_FOUND_RE,
+)
+from daemon_cycle_parts.trial_records import (  # noqa: E402 — hooks dir pinned above
+    PowerUnits,
+    PowerCheck,
+    ArmCount as ArmCount,
+    TrialArms as TrialArms,
+    Look,
+    LookAccrual,
+    StartedTrial,
+    LookReadings,
+    PreregistrationInputs,
+    GuardrailBaseline,
+    ToolUseBaseline,
+    HarmSizing,
+    HarmStage,
+    StageAlpha,
+    TrialCanary,
+    OpenTrials,
+    StageJudgment,
+    PriorAttempt,
+    TrialCandidate,
+)
+from daemon_cycle_parts.aa_records import (  # noqa: E402 — hooks dir pinned above
+    CanaryDirUnsafe,
+    AaStateUnreadable,
+    AaFingerprintUnreadable,
+    AaEvidenceUnreadable,
+    AaStart,
+    AaWindow,
+    AaCriterion,
+    ToolUseReading as ToolUseReading,
+    AaLook as AaLook,
+    AaRestart,
+    InstallRefusedError,
+)
+from daemon_cycle_parts.manifest_records import (  # noqa: E402 — hooks dir pinned above
+    StoredManifestRow as StoredManifestRow,
+    ManifestSpoolClose as ManifestSpoolClose,
+    DeliveryBinding,
+    TrialBinding as TrialBinding,
+    SaltRows as SaltRows,
+    ManifestIngest,
+)
+from daemon_cycle_parts.trial_math import (  # noqa: E402 — hooks dir pinned above
+    get_trial_key as get_trial_key,
+    _get_stage,
+    get_look_payload,
+    _get_reached_looks,
+    _get_look_decision,
+    _get_recorded_harm_stop,
+)
+from daemon_cycle_parts.cycle_records import (  # noqa: E402 — hooks dir pinned above
+    UNLIMITED_AGENTS,
+    CycleSpendLedger,
+    _parse_cycle_ceiling,
+    SingleRegenResult,
+    BackoffState,
+    RegressionGateReport,
+    ConfoundSignature,
+    GraduationEvidence,
+    GraduationExpectation,
+    ExitCode,
+    CycleReport,
+)
+from daemon_cycle_parts.power_contract import (  # noqa: E402 — hooks dir pinned above
+    POWER,
+    _get_power_counts,
+)
+from daemon_cycle_parts.report_emit import (  # noqa: E402 — hooks dir pinned above
+    emit_report,
+    RUN_NONCE_ENV as RUN_NONCE_ENV,
+    get_run_nonce as get_run_nonce,
+    _report_to_dict as _report_to_dict,
+    render_report_json,
+)
+from daemon_cycle_parts.stage_log import (  # noqa: E402 — hooks dir pinned above
+    _DECISION_UNLANDED,
+    STAGE_AREA,
+    _warn_stage,
+    _warn_trial,
+    _warn_shadow,
+    _warn_aa,
+    _describe_fault,
+    _warn_unjudged,
+    _warn_power_unchecked,
+    _log_decided_trial_moves,
+)
+from daemon_cycle_parts.canary_text import (  # noqa: E402 — hooks dir pinned above
+    get_canary_text,
+    _get_text_sha256,
+    _get_foreign_text_sha256,
+)
+from daemon_cycle_parts.redelegation_reference import (  # noqa: E402 — hooks dir pinned above
+    REDELEGATION_ROW,
+    get_reference_rows as get_reference_rows,
+)
+from daemon_cycle_parts.budget_family import (  # noqa: E402 — hooks dir pinned above
+    BUDGET_FAMILY_SIGNATURE_CORES as BUDGET_FAMILY_SIGNATURE_CORES,
+    match_turn_budget_site as match_turn_budget_site,
+    match_budget_family as match_budget_family,
+    BUDGET_BLOCK_MARKERS as BUDGET_BLOCK_MARKERS,
+    TURN_BUDGET_SRC_NAME as TURN_BUDGET_SRC_NAME,
+    BUDGET_BLOCK_ROSTERS as BUDGET_BLOCK_ROSTERS,
+    TURN_BUDGET_NOT_INJECTED_SIGNAL as TURN_BUDGET_NOT_INJECTED_SIGNAL,
+    TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL as TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL,
+    TURN_BUDGET_UNREADABLE_SIGNAL as TURN_BUDGET_UNREADABLE_SIGNAL,
+    TURN_BUDGET_NOT_APPLICABLE as TURN_BUDGET_NOT_APPLICABLE,
+)
+from daemon_cycle_parts.verify_files import (  # noqa: E402 — hooks dir pinned above
+    _DEV_SCOPE_FILE,
+    _AGENT_SCOPE_MAP,
+    SCOPE_UNRESOLVED_SIGNAL as SCOPE_UNRESOLVED_SIGNAL,
+    TARGET_UNRESOLVED_SIGNAL as TARGET_UNRESOLVED_SIGNAL,
+    _get_scoped_dir as _get_scoped_dir,
+    _scope_file_for_agent as _scope_file_for_agent,
+    _get_target_path as _get_target_path,
+)
+from daemon_cycle_parts.budget_excerpt import (  # noqa: E402 — hooks dir pinned above
+    _get_turn_budget_src as _get_turn_budget_src,
+    _read_marker_block as _read_marker_block,
+    _get_budget_rosters as _get_budget_rosters,
+)
+from daemon_cycle_parts.pre_verify_prompt import (  # noqa: E402 — hooks dir pinned above
+    _build_pre_verify_prompt,
+    _read_sections as _read_sections,
+)
+from daemon_cycle_parts.pattern_grouping import (  # noqa: E402 — hooks dir pinned above
+    _group_patterns_by_agent,
+    _consolidated_pattern_label,
+)
+from daemon_cycle_parts.failure_classes import (  # noqa: E402 — hooks dir pinned above
+    HAIKU_TIMEOUT_RATIONALE_PREFIX,
+    TIMEOUT_BACKOFF_RATIONALE_PREFIX,
+    TIMEOUT_BACKOFF_RATIONALE_TEMPLATE,
+    FAILURE_CLASS_QUALITY as FAILURE_CLASS_QUALITY,
+    FAILURE_CLASS_SKIPPED as FAILURE_CLASS_SKIPPED,
+    FAILURE_CLASS_QUOTA as FAILURE_CLASS_QUOTA,
+    FAILURE_CLASS_BUDGET as FAILURE_CLASS_BUDGET,
+    FAILURE_CLASS_TIMEOUT as FAILURE_CLASS_TIMEOUT,
+    FAILURE_CLASS_SUPERSEDE as FAILURE_CLASS_SUPERSEDE,
+    FAILURE_CLASS_AUTH as FAILURE_CLASS_AUTH,
+    FAILURE_CLASS_REMOVAL_REFUSAL as FAILURE_CLASS_REMOVAL_REFUSAL,
+    _NON_ADJUDICATION_CLASSES,
+    REMOVAL_REFUSAL_REASON_PREFIX,
+    OVERSIZE_DIFF_REFUSAL_REASON_PREFIX,
+    _BELOW_FLOOR_REJECT_PREFIX as _BELOW_FLOOR_REJECT_PREFIX,
+    _BELOW_FLOOR_REJECT_REASON as _BELOW_FLOOR_REJECT_REASON,
+    _GENERATION_CLOSED_REASON as _GENERATION_CLOSED_REASON,
+    _PARKED_PATTERN_REASON as _PARKED_PATTERN_REASON,
+    _SUPERSEDE_REASON,
+    _TRIAL_VOID_REASON,
+    classify_failure_rationale,
+    get_recorded_timeout_ceiling,
+)
+from daemon_cycle_parts.park_reasons import (  # noqa: E402 — hooks dir pinned above
+    ALL_REJECT_ALERT_EVAL_RESULT,
+    AUTH_OUTAGE_EVAL_RESULT as AUTH_OUTAGE_EVAL_RESULT,
+    POST_APPLY_REGRESSION_EVAL_RESULT,
+    REJECT_STREAK_REASON_TEMPLATE,
+    NON_AUTO_FIXABLE_REASON,
+    REVERTED_SNOOZE_REASON,
+    APPLY_CAP_REASON_TEMPLATE,
+    PAIR_FAIL_EVAL as PAIR_FAIL_EVAL,
+)
+from daemon_cycle_parts.removal_evidence import (  # noqa: E402 — hooks dir pinned above
+    _warn_removal_refusal,
+    REMOVAL_LIVE_ENV as REMOVAL_LIVE_ENV,
+    REMOVAL_VERDICT_OK as REMOVAL_VERDICT_OK,
+    REMOVAL_VERDICT_NO_REMOVAL as REMOVAL_VERDICT_NO_REMOVAL,
+    REMOVAL_VERDICT_NO_MATCH as REMOVAL_VERDICT_NO_MATCH,
+    REMOVAL_VERDICT_MULTIPLE_MATCH as REMOVAL_VERDICT_MULTIPLE_MATCH,
+    REMOVAL_VERDICT_OUT_OF_REGION as REMOVAL_VERDICT_OUT_OF_REGION,
+    REMOVAL_VERDICT_PROTECTED as REMOVAL_VERDICT_PROTECTED,
+    REMOVAL_VERDICT_AMBIGUOUS as REMOVAL_VERDICT_AMBIGUOUS,
+    REMOVAL_VERDICT_UNREADABLE,
+    RemovalEvidence,
+    get_removal_live,
+    _get_declared_removals as _get_declared_removals,
+    verify_removal_evidence,
+)
+from daemon_cycle_parts.diff_normalize import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _normalize_to_unified_diff,
+)
+from daemon_cycle_parts.signal_records import (  # noqa: E402 — hooks dir pinned above
+    PowerPass,
+    PowerResult,
+    PowerInputs,
+    PowerSubject,
+    CheckedSubject,
+    CountInputs,
+    RosterSpawns,
+    AaEvidence,
+    ArmedSpawn,
+)
+from daemon_cycle_parts.spawn_reads import (  # noqa: E402 — hooks dir pinned above
+    get_aa_armed_spawns,
+    _get_aa_arms,
+    _get_aa_event_test,
+    _get_counted_spawns,
+    get_guardrail_baseline,
+    _get_lead_pass,
+    _get_method_b_baseline,
+    _get_pair_skip_reason,
+    _get_primary_rate,
+    _get_verified_fail,
+)
+from daemon_cycle_parts.aa_criteria import (  # noqa: E402 — hooks dir pinned above
+    _get_roster_names,
+    _get_aa_window,
+    get_aa_balance_criterion,
+    get_aa_delivery_criterion,
+    _get_validity_void,
+    get_aa_looks,
+    get_aa_engine_criterion,
+    _get_arm_design_effect,
+)
+from daemon_cycle_parts.trial_reads import (  # noqa: E402 — hooks dir pinned above
+    _get_stage_binding,
+    _get_trial_canary_text,
+)
+from daemon_cycle_parts.markdown_anchor import (  # noqa: E402 — hooks dir pinned above
+    _split_heading_blocks as _split_heading_blocks,
+)
+from daemon_cycle_parts.manifest_lines import (  # noqa: E402 — hooks dir pinned above
+    MANIFEST,
+    MANIFEST_SPOOL_CLOSED_EVAL_RESULT as MANIFEST_SPOOL_CLOSED_EVAL_RESULT,
+    ManifestExposureAbsent,
+    get_manifest_ingest_lock_path,
+    _skip_manifest_ingest,
+    _get_manifest_rows as _get_manifest_rows,
+    _get_manifest_row as _get_manifest_row,
+)
+from daemon_cycle_parts.aa_contract import (  # noqa: E402 — hooks dir pinned above
+    AA,
+    get_aa_fingerprint,
+    _is_aa_scoped as _is_aa_scoped,
+    _get_install_refusal,
+    _get_aa_result_payload,
+    get_aa_join_criterion,
+    _get_aa_sink_criterion,
+    get_aa_overall as get_aa_overall,
+)
+from daemon_cycle_parts.trial_sql import (  # noqa: E402 — hooks dir pinned above
+    _DECIDED_TRIAL_SQL,
+    LIVE_TRIAL,
+)
+from daemon_cycle_parts.cycle_verdicts import (  # noqa: E402 — hooks dir pinned above
+    _CYCLE_VERDICTS_MIGRATION,
+    _all_reject_streak_from_rows as _all_reject_streak_from_rows,
+    _all_rejected_this_cycle,
+    _get_report_verdict as _get_report_verdict,
+    _is_non_adjudication_reject as _is_non_adjudication_reject,
+)
+from daemon_cycle_parts.backfill_process import (  # noqa: E402 — hooks dir pinned above
+    _parse_process_listing,
+    _get_ancestor_pids,
+    _get_lock_holder_pid,
+    _find_live_cycle_pid,
+    _write_backfill_line,
+)
+from daemon_cycle_parts.post_apply_watch import (  # noqa: E402 — hooks dir pinned above
+    _split_outcome_windows,
+    _APPLIED_FOR_DISCHARGE_SELECT_SQL,
+    _REGRESSION_WARNINGS_SELECT_SQL,
+    _REGRESSION_PROPOSALS_SELECT_SQL,
+    _as_utc,
+    _APPLIED_FOR_CONFOUND_SELECT_SQL,
+    _OVERAGE_ROWS_SELECT_SQL,
+)
+from daemon_cycle_parts.applied_edit import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _is_applied_edit_gone,
+    _get_revert_hint,
 )
 
 # Runtime data roots via the shared ga_paths seam (.glass-atrium default,
 # GA_DATA_ROOT-overridable) — the SAME store learning-aggregator.py resolves
 # after the .claude→.glass-atrium data migration.
 DEFAULT_REPORTS_DIR = ga_paths.get_data_root() / "daemon-reports"
-# Optional-dependency import degradation is CAPTURED here, NOT written to stderr
-# at import time: a bare CLI import of this module (autoagent/lib/sensitive_patterns.py
-# imports it purely to reach the compiled refusal patterns) MUST stay silent —
-# the CliExitContract clean path asserts stderr == "". The PG helper
-# itself writes a JSON `import_error` line to stderr AND re-raises on missing
-# psycopg, so the redirect_stderr below swallows THAT import-time line too; it is
-# scoped to this single import (stderr is restored on block exit — never globally
-# silenced). The daemon re-surfaces the degradation LOUDLY at runtime instead
-# (run_cycle() start + read_user_pending_patterns pattern-intake WARN), so a real
-# daemon is never silently broken (shared-self-improve-hygiene Precondition Loud-Fail).
-_PG_OUTCOME_IMPORT_EXC: Exception | None = None
-try:
-    with contextlib.redirect_stderr(io.StringIO()):
-        from _pg_learning_dualwrite import (
-            read_outcomes_since as _pg_read_outcomes_since,
-            read_pending_learning_patterns as _pg_read_pending_patterns,
-            read_coverage_learning_patterns as _pg_read_coverage_patterns,
-            reject_learning_pattern as _pg_reject_learning_pattern,
-            discharge_learning_pattern as _pg_discharge_learning_pattern,
-            put_learning_pattern_status as _pg_put_learning_pattern_status,
-            is_negative_signal_outcome as _pg_is_negative_signal_outcome,
-            read_pattern_floors as _pg_read_pattern_floors,
-            # the spawn read behind read_pattern_floors; the power check needs its rows
-            _read_spawn_facts as _pg_read_spawn_facts,
-            read_pattern_evidence as _pg_read_pattern_evidence,
-            DischargeResult,
-            DISCHARGE_APPLIED,
-            DISCHARGE_NOT_MATCHED,
-            DISCHARGE_FAILED,
-            TRANSITION_FAILED,
-        )
-    HAS_PG_OUTCOME_READ = True
-    HAS_PG_PATTERN_READ = True
-except Exception as _pg_import_exc:  # noqa: BLE001 — psycopg or helper itself
-    HAS_PG_OUTCOME_READ = False
-    HAS_PG_PATTERN_READ = False
-    _PG_OUTCOME_IMPORT_EXC = _pg_import_exc
-
-    # Discharge vocabulary must exist even on the degraded path — the stage
-    # below names these outcomes in its report, and a NameError there would
-    # convert a driver-absent environment into a crash.
-    class DischargeResult(NamedTuple):  # type: ignore[no-redef]
-        outcome: str
-        row_id: int | None
-
-    DISCHARGE_APPLIED = "applied"
-    DISCHARGE_NOT_MATCHED = "not_matched"
-    DISCHARGE_FAILED = "failed"
-    TRANSITION_FAILED = "failed"
-
-    def _pg_discharge_learning_pattern(pattern_id: int, reason: str) -> DischargeResult:
-        return DischargeResult(DISCHARGE_FAILED, None)
-
-if TYPE_CHECKING:
-    from _outcome_signal import PatternEvidence, TriggeringSpawn
 
 # PG outcome lookback window — PG is the single sink, so 90 days yields enough
 # history to sample 100+ rows per agent (cost: WHERE record_ts > now()-N index
 # scan on agent_ts_idx).
 PG_OUTCOME_LOOKBACK_DAYS = 90
 
-# Loop events are a PG single sink (no JSONL append) — UPSERT core.autoagent_loop_events
-# via direct module-import call into _pg_dual_write_daemon.py. Missing psycopg /
-# helper import failure keeps the backward-compat subprocess fallback.
-PG_DUAL_WRITE_HELPER = HOME / ".claude" / "scripts" / "_pg_dual_write_daemon.py"
-# Helper-call timeout — subprocess-fallback path only (N/A for module-import path).
-PG_HELPER_TIMEOUT_SEC = 10
-# eval_result varchar(32) schema column-length limit.
-EVAL_RESULT_MAX_LEN = 32
 
-# Module import — same pattern as the _pg_learning_dualwrite peer. Missing psycopg /
-# helper import failure → HAS_PG_LOOP_WRITE=False → automatic subprocess fallback.
+# Scripts dir pinned for pg_access's import of _pg_dual_write_daemon. Missing psycopg /
+# helper import failure → pg_access.HAS_PG_LOOP_WRITE=False → automatic subprocess fallback.
 _PG_SCRIPTS_DIR = HOME / ".claude" / "scripts"
 # Repo-relative scripts dir — same self-location rationale as the hooks dir above.
 # Lets _pg_dual_write_daemon resolve in a CI checkout (no ~/.claude) so the
@@ -210,42 +531,216 @@ _REPO_SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
 for _scripts_dir in (_PG_SCRIPTS_DIR, _REPO_SCRIPTS_DIR):
     if str(_scripts_dir) not in sys.path:
         sys.path.insert(0, str(_scripts_dir))
-# Same optional-dependency policy as the _pg_learning_dualwrite peer above: this
-# helper ALSO writes a JSON `import_error` line to stderr and re-raises on missing
-# psycopg, so redirect_stderr swallows that import-time line (scoped to this one
-# import — stderr restored on block exit, never globally silenced). Stay SILENT at
-# import time (CLI clean-path contract); surface the degradation LOUDLY at daemon
-# runtime — run_cycle() start plus the emit_loop_events path=subprocess marker
-# (Precondition Loud-Fail).
-_PG_LOOP_IMPORT_EXC: Exception | None = None
-try:
-    with contextlib.redirect_stderr(io.StringIO()):
-        from _pg_dual_write_daemon import (
-            _connect as _pg_connect,
-            PROPOSAL_STATUS_SQL as _PG_PROPOSAL_STATUS_SQL,
-            write_autoagent_loop_event as _pg_write_loop_event,
-            write_autoagent_corpus_audit as _pg_write_corpus_audit,
-            get_proposal_status_label_state,
-            write_spawn_manifest_rows as _pg_write_spawn_manifest,
-            get_spawn_manifest_row_count as _pg_count_spawn_manifest,
-            TRIAL_LEDGER,
-            write_trial_ledger_row as _pg_write_trial_ledger_row,
-            get_live_trial_key,
-        )
-    HAS_PG_LOOP_WRITE = True
-except Exception as _pg_loop_import_exc:  # noqa: BLE001 — psycopg or helper itself
-    HAS_PG_LOOP_WRITE = False
-    _PG_LOOP_IMPORT_EXC = _pg_loop_import_exc
+# The two PG helper modules are imported in one place, daemon_cycle_parts/pg_access.py, and
+# read here by attribute (`pg_access._pg_connect`, `pg_access.HAS_PG_LOOP_WRITE`) at call time.
+# It is imported here, after the hooks and scripts directories are pinned above, because
+# its own imports resolve through them.
+from daemon_cycle_parts import pg_access  # noqa: E402 — hooks and scripts dirs pinned above
+# Three ledger reads that tests replace are read by attribute too
+# (`trial_ledger._pg_read_open_trials()`, `trial_ledger._pg_read_held_trials()`,
+# `aa_ledger._read_latest_aa_start()`), so one patch on the part reaches every caller.
+from daemon_cycle_parts import aa_ledger, trial_ledger  # noqa: E402 — hooks and scripts dirs pinned above
+from daemon_cycle_parts.cycle_verdict_store import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _create_verdict_rows,
+    _has_cycle_verdicts_table,
+    _prior_all_reject_cycle_count,
+)
+from daemon_cycle_parts.power_sizing import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _get_power_pass,
+    _get_required_units,
+    _is_bound_reached,
+    _read_power_history,
+    _get_proxy_design_effects,
+    _get_stored_design_effect,
+    _get_maximum_sample_size,
+    _get_pattern_power_detail,
+)
+from daemon_cycle_parts.trial_sizing import (  # noqa: E402 — hooks and scripts dirs pinned above
+    get_redelegation_test,
+    get_redelegation_row,
+    _get_looks,
+    _get_samples,
+    _get_no_stop_margin,
+    _get_widening,
+    _get_drift_widening,
+)
+from daemon_cycle_parts.look_counts import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _read_look_spawns,
+    _get_look_count,
+    _get_look_z,
+    _get_settled_spawns,
+)
+from daemon_cycle_parts.roster_intake import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _agent_roster,
+    _warn_roster_mismatch,
+    _put_roster_dormant,
+)
+
+# The loop-event helper call is read by attribute too (`loop_emit._invoke_pg_helper`), so a test's
+# patch of it there reaches every caller. Imported after pg_access, which it reads.
+from daemon_cycle_parts import loop_emit  # noqa: E402 — hooks and scripts dirs pinned above
+# The clock is read by attribute as well (`clock._get_utc_now()`), for the same reason.
+from daemon_cycle_parts import clock  # noqa: E402 — hooks and scripts dirs pinned above
+# So is the install root (`install_tree._INSTALL_ROOT`).
+from daemon_cycle_parts import install_tree  # noqa: E402 — hooks and scripts dirs pinned above
+from daemon_cycle_parts.cost_guard_alerts import (  # noqa: E402 — hooks and scripts dirs pinned above
+    alert_auth_outage,
+    alert_spend_cap,
+    derive_cost_guard_state,
+)
+from daemon_cycle_parts.candidate_status import (  # noqa: E402 — hooks and scripts dirs pinned above
+    route_failed_pre_verify,
+    get_reject_status,
+    resolve_floor_terminalization,
+    consecutive_reject_count,
+)
+from daemon_cycle_parts.gate_events import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _warn_pattern_skip,
+    _send_keyless_skip,
+    _send_keyless_skip_count,
+    _warn_floor_fail_skip,
+    _send_power_verdict,
+)
+from daemon_cycle_parts.pair_reads import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _fetch_pattern_evidence,
+    drop_pair_failing_patterns,
+)
+from daemon_cycle_parts.pattern_discharge import (  # noqa: E402 — hooks and scripts dirs pinned above
+    get_pattern_rows_by_agent,
+    discharge_applied_patterns,
+)
+from daemon_cycle_parts.loop_events import emit_loop_events  # noqa: E402 — hooks and scripts dirs pinned above
+
+# Parts that read pg_access are imported here, after it, for the reason given above.
+from daemon_cycle_parts.aa_ledger import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _write_aa_restart,
+    _read_aa_verdict_days,
+    _read_aa_spawns,
+    _read_aa_join_counts,
+    _read_aa_spool_closes,
+    _write_instrument_verdict,
+    _write_aa_row,
+    _write_aa_design_effects,
+    _write_aa_start,
+)
+from daemon_cycle_parts.canary_files import (  # noqa: E402 — hooks dir pinned above
+    CANARY,
+    _open_canary_dir,
+    _get_canary_path,
+    _get_canary_files,
+    _delete_canaries,
+)
+from daemon_cycle_parts.aa_void import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _sweep_aa_canaries,
+    _retry_pending_void,
+)
+from daemon_cycle_parts.aa_instrument import (  # noqa: E402 — hooks and scripts dirs pinned above
+    INSTRUMENT,
+    _read_aa_extension,
+    _write_aa_extension,
+    _read_reference_break_evens,
+    get_instrument_verdict,
+    get_instrument_reading,
+    get_excluded_agents,
+)
+from daemon_cycle_parts.trial_ledger import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _write_power_pass_count,
+    _read_look_payloads as _read_look_payloads,
+    _get_live_look_row,
+    _write_shadow_row,
+    _read_trial_canaries,
+    _read_invalidated_trial_keys as _read_invalidated_trial_keys,
+    _write_live_decision,
+    _write_trial_start,
+)
+from daemon_cycle_parts.proposal_reads import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _fetch_proposal_history,
+    _fetch_pending_modify_diffs,
+    _fetch_landed_proposals,
+    _fetch_prior_attempts,
+    _fetch_pre_verify_failures,
+)
+from daemon_cycle_parts.stale_diff import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _diff_applies_to_file as _diff_applies_to_file,
+    _proposal_diff_is_stale,
+    _rederive_diff_against_file,
+)
+from daemon_cycle_parts.manifest_binding import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _read_trial_bindings,
+    _get_trial_bindings,
+    _read_salt_rows as _read_salt_rows,
+    _read_other_hash_rows,
+    _judge_other_hash_rows,
+)
+from daemon_cycle_parts.applied_recency import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _days_since_last_applied,
+)
+from daemon_cycle_parts.trial_voids import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _read_recorded_looks,
+    _get_split_open_trials,
+    _void_invalidated_trial,
+    _void_unstarted_trial,
+    _get_graduating_agents,
+)
+from daemon_cycle_parts.aa_refusals import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _refuse_aa_start,
+)
+from daemon_cycle_parts.aa_state import (  # noqa: E402 — hooks and scripts dirs pinned above
+    invalidate_aa,
+    _delete_aa_canaries,
+    _read_aa_state,
+    _read_open_aa_start,
+)
+from daemon_cycle_parts.aa_progress import (  # noqa: E402 — hooks and scripts dirs pinned above
+    read_aa_progress,
+    log_aa_progress,
+)
+from daemon_cycle_parts.manifest_ingest import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _ingest_manifest_under_lock,
+)
+from daemon_cycle_parts.diff_shape import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _get_diff_shape_violation,
+)
+from daemon_cycle_parts.prompt_signals import (  # noqa: E402 — hooks and scripts dirs pinned above
+    MACHINE_FACTS_SPAWN_LIMIT as MACHINE_FACTS_SPAWN_LIMIT,
+    _render_signals_block,
+    _render_pattern_evidence,
+)
+from daemon_cycle_parts.sink_degradations import (  # noqa: E402 — hooks and scripts dirs pinned above
+    get_sink_degradations as get_sink_degradations,
+    clear_sink_degradations as clear_sink_degradations,
+    record_sink_degradation,
+)
+from daemon_cycle_parts.parked_guard import (  # noqa: E402 — hooks and scripts dirs pinned above
+    _PARKED_PATTERN_ACTOR as _PARKED_PATTERN_ACTOR,
+    get_coverage_rows_by_agent as get_coverage_rows_by_agent,
+    update_parked_proposal_status as update_parked_proposal_status,
+    _emit_parked_pattern_guard,
+)
 
 # CLI binary — overridable for tests
 CLAUDE_BIN = os.environ.get("AUTOAGENT_CLAUDE_BIN", "claude")
 
-# Cost guard (per cycle) — per-AGENT cap. One cycle processes up to N agents;
-# 1 agent = 1 Haiku call (multiple signals merged into a single multi-hunk diff).
-# default = ALL agents (every agent with 1+ prior-day failure signal).
-# Override via AUTOAGENT_AGENT_LIMIT env or --limit.
-DEFAULT_PATTERN_LIMIT = int(os.environ.get("AUTOAGENT_AGENT_LIMIT", "0") or "0")
-# 0 = unlimited (ALL agents). _resolve_agent_limit() maps 0/negative → unlimited sentinel.
+# The headless OAuth token reaches the `claude -p` calls alone (_get_tier_call), never the
+# daemon's other children (git, psql helpers, daemon-apply.sh, the ps listing): it is taken out of
+# os.environ at import, so a child started with the inherited environment does not carry it.
+CLAUDE_OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
+def _hold_claude_oauth_token() -> str | None:
+    """Remove the token from this process's environment → its value, or None when unset."""
+    return os.environ.pop(CLAUDE_OAUTH_TOKEN_ENV, None) or None
+
+
+_CLAUDE_OAUTH_TOKEN = _hold_claude_oauth_token()
+
+# Cost guard (per cycle) — per-AGENT cap. One cycle starts a generator call for up to
+# N agents; 1 agent = 1 Haiku call (multiple signals merged into a single multi-hunk diff).
+# Override via AUTOAGENT_AGENT_LIMIT env or --limit: N>0 caps, 0 = unlimited (ALL agents).
+# Unset → None → daemon-config.json cycle_max_agents decides, whose own default is
+# daemon_config.DEFAULT_CYCLE_MAX_AGENTS (_resolve_agent_limit).
+_AGENT_LIMIT_ENV = os.environ.get("AUTOAGENT_AGENT_LIMIT", "")
+DEFAULT_PATTERN_LIMIT: int | None = int(_AGENT_LIMIT_ENV) if _AGENT_LIMIT_ENV else None
 # Per-call Haiku CLI timeout (seconds). 180 ≈ 2.1x the worst healthy generation
 # (84.2s; median ~79s), so a slow-but-healthy call finishes on attempt 1 instead
 # of dying at the subprocess kill. Env-overridable like the backoff/threshold vars.
@@ -276,12 +771,20 @@ from daemon_config import (  # noqa: E402 — hooks dir prepended above (repo-re
     PRE_VERIFY_MAX_BUDGET_USD,
     TIER_KNOBS,
     KNOB_ERRORS,
+    CYCLE_MAX_BUDGET_USD,
+    CYCLE_BUDGET_ERROR,
+    CYCLE_MAX_AGENTS,
+    CYCLE_AGENTS_ERROR,
+    CONFIG_FILE_ERROR,
+    VALUE_ERRORS,
     CONFIG_PATH as DAEMON_CONFIG_PATH,
 )
 
-# Per-cycle agent cap sentinel — 0/negative/None → unlimited (ALL agents).
-# Positive int → ceiling. cost_guard is informational only (not a gate).
-UNLIMITED_AGENTS = 1_000_000
+
+# The current cycle's ledger is read by attribute (`spend_ledger._CYCLE_LEDGER`), as the clock
+# and the install root are; run_cycle replaces it there. Imported here, after daemon_config,
+# which the part reads for the ceiling.
+from daemon_cycle_parts import spend_ledger  # noqa: E402 — hooks and scripts dirs pinned above
 
 # Chronic Haiku-timeout back-off (generation side) -------------------------
 #
@@ -302,23 +805,6 @@ UNLIMITED_AGENTS = 1_000_000
 TIMEOUT_BACKOFF_THRESHOLD = int(
     os.environ.get("AUTOAGENT_TIMEOUT_BACKOFF_THRESHOLD", "3") or "3"
 )
-# Rationale prefix written by _invoke_haiku_cli on TimeoutExpired — the durable,
-# queryable signal that a proposal row was a Haiku timeout. MUST stay in sync with
-# BOTH emitters: the TimeoutExpired branch in _invoke_haiku_cli and the true-stall
-# exhaustion rationale in _run_haiku_with_retry (single SoT for the timeout marker).
-HAIKU_TIMEOUT_RATIONALE_PREFIX = "haiku timeout after"
-# Every timeout emitter writes the ceiling it was measured against right after the
-# prefix, so a stored row's own regime is recoverable from its text alone.
-_RECORDED_CEILING_RE = re.compile(
-    rf"^{re.escape(HAIKU_TIMEOUT_RATIONALE_PREFIX)}\s+(\d+)s"
-)
-# Rationale stamped on a back-off skip row (observable, grep-able). N filled in.
-TIMEOUT_BACKOFF_RATIONALE_PREFIX = "chronic haiku-timeout back-off"
-TIMEOUT_BACKOFF_RATIONALE_TEMPLATE = (
-    TIMEOUT_BACKOFF_RATIONALE_PREFIX + ": {n} consecutive timeouts on this target "
-    "(threshold {thr}) — generation snoozed to stop burning budget; recovers on "
-    "the next non-timeout generation. Resolve the candidate or raise the timeout."
-)
 # haiku_status of a back-off row — both all-reject counters exclude it: a marker is
 # neither pipeline output nor a rejection.
 TIMEOUT_BACKOFF_HAIKU_STATUS = "skipped:chronic-timeout-backoff"
@@ -332,104 +818,16 @@ TIMEOUT_BACKOFF_PROBE_CYCLES = max(
     1, int(os.environ.get(TIMEOUT_BACKOFF_PROBE_ENV, "3") or "3")
 )
 
-# Haiku failure-class de-conflation (kill-streak root-cause fix) ------------
-#
-# A Haiku invocation can fail two structurally distinct ways:
-#   - QUALITY reject — the model produced a genuine parsed candidate
-#     (parse_mode strict/fuzzy) that the pre-verify / review side REFUSED.
-#     This is real adjudication → it advances the kill streak.
-#   - NON-ADJUDICATION — the candidate was never genuinely adjudicated
-#     (infra non-zero exit, quota cap, local budget cap, transient overload,
-#     chronic timeout, empty/error output, mechanical supersede). No quality
-#     verdict was ever rendered → it MUST NOT advance the kill streak.
-# consecutive_reject_count historically de-conflated ONLY supersede + timeout
-# by rationale.startswith(...), so structurally-identical infra rationales
-# ('haiku non-zero exit {rc}', 'haiku quota limit detected', budget/transient)
-# silently advanced the streak → healthy patterns terminalized on infra nights.
-# classify_failure_rationale is the SINGLE SoT mapping a persisted rationale
-# string → a failure class; the same taxonomy labels the in-cycle structured
-# failure_class (FIX #1) so the two cannot diverge.
-FAILURE_CLASS_QUALITY = "quality"            # genuine strict/fuzzy reject → advance
-FAILURE_CLASS_SKIPPED = "skipped"            # empty / error / file-missing / generic non-zero
-FAILURE_CLASS_QUOTA = "quota-limit"          # external usage / quota ceiling
-FAILURE_CLASS_BUDGET = "budget-too-low"      # local --max-budget-usd ceiling
-FAILURE_CLASS_TRANSIENT = "transient-overload"  # Overloaded / 529 / reset blip
-FAILURE_CLASS_TIMEOUT = "chronic-timeout"    # Haiku call timed out
-FAILURE_CLASS_SUPERSEDE = "supersede"        # mechanical cross-day supersede
-FAILURE_CLASS_AUTH = "auth-failure"          # 401/credential — expired OAuth token
-FAILURE_CLASS_PARKED_PATTERN = "parked-pattern"  # apply guard: covering rows all terminal
-# ADJUDICATING (advances the streak, like quality) but named apart from it so an
-# operator can filter the pattern rows a removal refusal terminalizes: a pattern
-# whose only expressible fix needs a removal the loop cannot evidence is one the
-# loop should stop regenerating.
-FAILURE_CLASS_REMOVAL_REFUSAL = "removal-refusal"
-
-# Non-adjudication classes the kill streak looks PAST. A class NOT in this set
-# (notably FAILURE_CLASS_QUALITY and any unrecognized rationale) advances the
-# streak — default-to-advance on unknown keeps the kill mechanism armed for
-# genuine quality rejects; only a POSITIVELY-matched infra signature is skipped.
-_NON_ADJUDICATION_CLASSES = frozenset(
-    {
-        FAILURE_CLASS_SKIPPED,
-        FAILURE_CLASS_QUOTA,
-        FAILURE_CLASS_BUDGET,
-        FAILURE_CLASS_TRANSIENT,
-        FAILURE_CLASS_TIMEOUT,
-        FAILURE_CLASS_SUPERSEDE,
-        # Auth/401 is INFRA — the kill streak must look PAST it so a credential
-        # outage never advances the reject streak (fossilizing healthy agents
-        # like dev-shell / dev-front on a credential-expired night).
-        FAILURE_CLASS_AUTH,
-        # A guarded reject judges the pattern's state, never the candidate diff.
-        FAILURE_CLASS_PARKED_PATTERN,
-    }
-)
-# FAILURE_CLASS_REMOVAL_REFUSAL is deliberately ABSENT from the set above — the
-# refusal is evidence-based adjudication, so the streak must advance on it.
-
-# Rationale prefix stamped on a proposal the add-only rebuild sites refused
-# because its diff carried removed lines. Load-bearing: classify_failure_rationale
-# prefix-matches this literal to separate a refusal row from a quality reject.
-REMOVAL_REFUSAL_REASON_PREFIX = "removal-preserving refusal"
-
-# Rationale prefix stamped on a proposal REFUSED at the storage entry because its
-# diff exceeded STORED_DIFF_CHAR_LIMIT. Unlike REMOVAL_REFUSAL_REASON_PREFIX this
-# literal is deliberately NOT prefix-matched by classify_failure_rationale: an
-# unrecognized rationale takes that function's default-to-advance QUALITY branch,
-# which is the intended disposition. The bound EQUALS DIFF_EXCERPT_CHAR_CAP, so a
-# diff past it can never be handed to the verifier whole -- nothing downstream can
-# adjudicate it on its own complete evidence, and regenerating the pattern that
-# produced it is futile. That is the same ADJUDICATING reading that keeps
-# FAILURE_CLASS_REMOVAL_REFUSAL out of _NON_ADJUDICATION_CLASSES. Stated here
-# because the outcome arrives via a default: it is a considered disposition, not
-# an oversight.
-#
-# Residual, stated rather than justified away: a LEGITIMATE patch can exceed the
-# bound. Live agent bodies reach ~52 KB with EDITABLE regions near 29 KB, so "past
-# the bound" is NOT synonymous with "whole-file rewrite" -- do not read the
-# neighbouring DIFF_EXCERPT_CHAR_CAP note's "<= 8 KB agent body" as a claim that
-# bodies are that small; it bounds the cases that cap comfortably fits. Such a
-# patch is refused loudly and its pattern terminalizes. Accepted, because raising
-# the storage bound above the excerpt cap reintroduces exactly the fragment the
-# refusal exists to eliminate, and raising BOTH is a separate prompt-cost call.
-OVERSIZE_DIFF_REFUSAL_REASON_PREFIX = "oversize-diff refusal"
-
 # Per-call Haiku failure logs — one NON-overwritten file per (date, agent,
 # attempt) so the NEXT 04:30 failure carries the full untruncated streams that
 # the raw_response[:400] collapse currently destroys.
 HAIKU_FAILURE_LOG_DIR = ga_paths.get_log_root() / "autoagent-haiku-failures"
-# Bounded FAIL-OPEN reachability probe budget (LLM10 / Loud-Fail): a probe error
-# must never fail or block the cycle.
-HAIKU_PROBE_HOST = "api.anthropic.com"
-HAIKU_PROBE_PORT = 443
-HAIKU_PROBE_TIMEOUT_SEC = 2.0
-
 # Cycle-level all-reject alert ----------------------------------------------
 #
 # N CONSECUTIVE cycles in which EVERY proposal was rejected means the generation
 # pipeline yields nothing actionable — a systemic gate regression, not N
-# independent quality rejects (the R1 containment break presented exactly this
-# way: a layout change silently rejected 100% of proposals every cycle).
+# independent quality rejects (for example a layout change that makes the
+# containment check reject every proposal).
 # Both walks therefore count only ADJUDICATING rejects, through the same
 # classify_failure_rationale + _NON_ADJUDICATION_CLASSES SoT the per-pattern kill
 # streak uses: a supersede, parked, quota, auth or back-off row is not a gate
@@ -440,17 +838,8 @@ HAIKU_PROBE_TIMEOUT_SEC = 2.0
 ALL_REJECT_ALERT_THRESHOLD = int(
     os.environ.get("AUTOAGENT_ALL_REJECT_ALERT_THRESHOLD", "3") or "3"
 )
-# eval_result stamped on the alert loop event (grep-able, monitor-surfaced).
-ALL_REJECT_ALERT_EVAL_RESULT = "all-reject-alert"
-# eval_result stamped on the credential-outage loop event (grep-able).
-AUTH_OUTAGE_EVAL_RESULT = "auth-outage"
 
-# eval_result of the post-apply regression WARN loop event (alert_post_apply_regression)
-# DETECTION-ONLY, no auto-revert → a weeks-late revert clobbers intervening user edits
-# No safety-queue insert — that queue stays reserved for irreversible external effects
-POST_APPLY_REGRESSION_EVAL_RESULT = "post-apply-regression"
-
-# Days-since-last-applied corroborating crit (FIX #4) -----------------------
+# Days-since-last-applied corroborating crit --------------------------------
 #
 # Secondary signal CONJOINED with the all-reject-streak leg: a slow-bleed
 # regression where occasional non-rejected-but-never-applied rows keep resetting
@@ -463,36 +852,7 @@ DAYS_SINCE_APPLIED_CRIT_THRESHOLD = int(
 )
 
 
-class ExitCode(IntEnum):
-    """Named non-zero `_main` exit codes, one per loud-fail its caller tells apart."""
-
-    # systemic zero-output regression — the launchd wrapper never sees a clean 0
-    CYCLE_REGRESSION = 6
-    # PG fault in the auth-mislabel backfill — distinct from a generation regression
-    BACKFILL_PG = 7
-    # parked-pattern guard failed (read, input or write) — empty stdout, nothing applies
-    PARKED_GUARD_FAILURE = 8
-    # rejected daemon-config.json tier knob — the CLI would silently run its default
-    DAEMON_CONFIG_INVALID = 9
-    # unadjudicated backfill deferred: sandbox DB, unreadable ps listing, live cycle, label absent
-    BACKFILL_DEFERRED = 10
-    # unadjudicated backfill caller holds no .apply-lock in the mode's ancestor chain
-    BACKFILL_LOCK_NOT_HELD = 11
-    # credential outage (cost guard 'infra_fault') — wins over CYCLE_REGRESSION, its consequence
-    AUTH_OUTAGE = 12
-    # unadjudicated backfill committed but its completion record or marker removal failed
-    BACKFILL_RECORD_FAILED = 13
-    # --aa-start refused, nothing written — the stderr line names the AA.REFUSAL cause
-    AA_START_REFUSED = 14
-    # writing cycle refused before any stage — the code tree is not its install
-    CYCLE_INSTALL_REFUSED = 15
-    # --aa-invalidate refused, nothing written — the stderr line names the AA.REFUSAL cause
-    AA_INVALIDATION_REFUSED = 16
-    # --aa-invalidate on the open start without --confirm-open-aa, nothing written — irreversible
-    AA_INVALIDATION_UNCONFIRMED = 17
-
-
-# Intra-cycle Haiku spacing (FIX #5) ----------------------------------------
+# Intra-cycle Haiku spacing -------------------------------------------------
 #
 # Bounded inter-call sleep between per-agent Haiku calls in _run_generation_loop
 # so the cycle does not self-contend its shared OAuth/usage window. Applied only
@@ -511,193 +871,26 @@ INTER_CALL_SPACING_SEC = float(
 #      ("LearningStatus" has no 'snoozed' value; a re-arm must first clear or
 #      scope that reject evidence — a bare status reset re-derives the streak
 #      and re-parks in the same cycle, see REJECT_STREAK_REASON_TEMPLATE).
-#   2) pair re-check — the keyed pattern's S2f pair (the aggregator's UTC-day
+#   2) pair re-check — the keyed pattern's pair (the aggregator's UTC-day
 #      detection + confirmation windows) no longer passes its floor → skip this
 #      cycle only (transient: the pattern re-arms by itself when its pair passes).
 # Default 3 mirrors TIMEOUT_BACKOFF_THRESHOLD; env-overridable.
 REJECT_STREAK_THRESHOLD = int(
     os.environ.get("AUTOAGENT_REJECT_STREAK_THRESHOLD", "3") or "3"
 )
-# last_transition_reason stamped on a reject-streak snooze (grep-able audit trail).
-# Structurally the repeat-apply cap, and its tail is sized the same way (see
-# APPLY_CAP_REASON_TEMPLATE below): consecutive_reject_count is recomputed each
-# cycle from the same _fetch_proposal_history rows, and the streak breaks ONLY on
-# a covering 'applied'/'approved' row — which a parked pattern can never produce,
-# because intake selects 'identified' only and a rejected row proposes nothing.
-# So the streak is frozen and a manual status reset re-derives it and re-parks in
-# the same cycle. The "re-arms by itself when its pair passes" clause in the
-# block comment above belongs to gate (2) pair re-check, NOT to this gate.
-REJECT_STREAK_REASON_TEMPLATE = (
-    "reject-streak snooze: {n} consecutive rejected proposals (threshold {thr}) "
-    "— NOT self re-arming: a status reset to 'identified' does not re-arm it — "
-    "the streak is recomputed each cycle from this agent's proposal history and "
-    "breaks only on a covering applied/approved row, which a parked pattern can "
-    "never produce, so the row re-parks next run, overwriting its park time and "
-    "reason. A real re-arm must first clear or scope that reject evidence; until "
-    "then leave the status alone."
-)
-# last_transition_reason stamped on a non-auto-fixable (out-of-region MODIFY)
-# terminalization (RC3). The add-only synthesis pipeline can never express a
-# removal, so a proposal that MODIFIES a line outside every editable region is
-# rejected by the landing-zone guard EVERY cycle — re-deriving it is wasted work
-# and the generator re-selects it forever. Terminalize so intake stops selecting
-# it; re-arm only after the target is wrapped in an EDITABLE region.
-NON_AUTO_FIXABLE_REASON = (
-    "non-auto-fixable: proposal modifies a line OUTSIDE every editable region "
-    "(structural — add-only synthesis cannot express the removal) — re-arm by "
-    "wrapping the target in an EDITABLE region then resetting status to 'identified'"
-)
-# last_transition_reason stamped on a reverted-pattern snooze: a human/CLI
-# back-out of an APPLIED proposal (status 'reverted') is the strongest terminal
-# verdict — regenerating from the same pattern would re-propose the exact
-# change a human just backed out.
-# Same tail correction and the same sizing discipline as APPLY_CAP_REASON_TEMPLATE
-# below: the head is fixed here (no substitution), so the budget is simply
-# LEARNING_LOG_REASON_MAX minus its length. Pinned by test_reason_tail_budget.py.
-REVERTED_SNOOZE_REASON = (
-    "reverted snooze: a covering applied proposal was reverted (human/CLI "
-    "back-out) — pattern excluded from re-application; NOT self re-arming: a "
-    "status reset to 'identified' does not re-arm it — the snooze is re-derived "
-    "each cycle from the reverted proposal rows in the same history window, so "
-    "the row re-parks next run, overwriting its park time and reason. A real "
-    "re-arm must first clear or scope that reverted-apply evidence; until then "
-    "leave the status alone."
-)
 # Repeat-apply cap. Non-redundant with the reject-streak gate precisely because
 # an 'applied' row RESETS that streak (consecutive_reject_count breaks on it), so
 # an apply/reject alternation regenerates forever and every apply stacks another
-# prose rule onto the same LIVE agent body — the observed fossil landed four
-# budget thresholds on one agent where the 65% rule makes the 70%/80% rules
-# structurally unreachable. The harm is ACCUMULATION of contradictory rules, not
-# proposal rate, so this is a hard cap (no self re-arm) rather than a cooldown:
-# a rate limiter would leave the accumulation path open.
+# prose rule onto the same LIVE agent body — a stack of budget thresholds, say,
+# where the lowest one makes the others unreachable. The harm is ACCUMULATION of
+# contradictory rules, not proposal rate, so this is a hard cap (no self re-arm)
+# rather than a cooldown: a rate limiter would leave the accumulation path open.
 # Default 3 mirrors REJECT_STREAK_THRESHOLD / ALL_REJECT_ALERT_THRESHOLD, and
 # stays well inside _fetch_proposal_history's LIMIT 50 window (~45 days at the
 # observed per-agent proposal rate) so the cap cannot silently un-arm as older
 # applies scroll off — a materially larger cap would forfeit that guarantee.
 APPLY_CAP_THRESHOLD = int(os.environ.get("AUTOAGENT_APPLY_CAP_THRESHOLD", "3") or "3")
-# last_transition_reason stamped on a repeat-apply cap. The wording is
-# load-bearing: terminal 'rejected' means STOP PROPOSING and NOTHING else. The
-# targeted signal is still live (the overage counters keep recording it), so this
-# row is an OPEN item awaiting a human design decision. Never restate this
-# transition as resolved / fixed / closed, and never route it through the
-# applied-discharge path — that would claim a resolution the evidence refutes.
-# The tail is sized, not transcribed: everything through "another patch — " is
-# the head the monitor's parked count and the lifecycle test key on, and the
-# write path silently slices the whole reason to LEARNING_LOG_REASON_MAX, so the
-# tail's budget is that ceiling minus the WIDEST formatted head (the {n}/{thr}
-# substitution moves it). test_reason_tail_budget.py derives both sides and
-# fails if a future edit outgrows the budget.
-APPLY_CAP_REASON_TEMPLATE = (
-    "repeat-apply cap: {n} applied proposals (cap {thr}) did NOT abate the "
-    "signal — STOP PROPOSING; the underlying problem is UNRESOLVED and needs a "
-    "human design decision, not another patch — NOT self re-arming: a status "
-    "reset to 'identified' does not re-arm it — the cap is recomputed each "
-    "cycle from this agent's applied-proposal history, so the row re-parks next "
-    "run, overwriting its park time and reason. A real re-arm must first clear "
-    "or scope that apply evidence; until then leave the status alone."
-)
-# Mirrors learning-aggregator.py _NUMERIC_RE (pattern-signature normalization).
-# The proposal-history match must strip the SAME volatile numerics the aggregator
-# strips when computing pattern_signature, or legacy numeric proposal labels
-# ("failure rate 47%") never match their stripped signature ("failure rate "). Keep in sync;
-# drift fails OPEN (missed match → no snooze).
-_PATTERN_NUMERIC_RE = re.compile(
-    r"\d[\d.]*%?|\d{4}-\d{2}-\d{2}|avg [\d.]+|score \d+|\d+/\d+"
-)
-# Pattern-1 FAIL literals — the stable pattern_signature core (G2: never remapped).
-# Defined here as the single in-file source of truth so _FAIL_COUNT_LABEL_PREFIXES
-# references them directly; the SOFT display labels + full decouple rationale follow
-# below (kept in sync with PATTERN1_FAIL_LABEL / PATTERN1_SOFT_LABEL in
-# learning-aggregator.py, which daemon_cycle.py does not import).
-PATTERN1_FAIL_LABEL_EN = "repeated failure by same agent"
-PATTERN1_FAIL_LABEL_KO = "동일 에이전트 반복 실패"
-# Pattern-1 signature cores — current English emit + the legacy Korean rows still live
-# in core.learning_log. Labels were deliberately kept verbatim through the AP-3
-# multi-signal re-key (pattern_signature stability), so these prefixes match both
-# pre- and post-re-key rows.
-_FAIL_COUNT_LABEL_PREFIXES = (
-    PATTERN1_FAIL_LABEL_EN,
-    PATTERN1_FAIL_LABEL_KO,
-)
-# Loop-event token for the intake pair re-check's skip; the monitor's suppression board
-# buckets this literal (improvement.ts → SUPPRESSION_EVAL_RESULTS).
-PAIR_FAIL_EVAL = "stale-pattern-skip"
 
-# Intake eligibility is the primary metric key: a row without one is a discovery
-# row (a self-reported family) that no trial can measure, so intake skips it
-# loudly every cycle (stderr WARN + loop event) instead of generating from it.
-NO_METRIC_KEY_EVAL = "no-metric-key"
-NO_METRIC_KEY_REASON = (
-    "no metric key: a discovery row with no primary metric — skipped at intake; "
-    "only a keyed pattern is eligible"
-)
-
-# Pattern-1 DISPLAY label decouple (mirror of learning-aggregator.py P3a). The
-# title "repeated failure by same agent" / "동일 에이전트 반복 실패" is a FACTUAL
-# MISLABEL under the fleet-wide result=fail=0 regime: the trigger is keyed on a SOFT
-# negative-signal OR-superset (review_flag / done_with_concerns / blocked /
-# revision_count>=2), NOT result=fail. The displayed/persisted pattern_label is
-# remapped to the accurate SOFT label, while the pattern_signature CORE stays the
-# FAIL literal so _FAIL_COUNT_LABEL_PREFIXES startswith-matching + the accumulated
-# core.learning_log rows survive (G2 — NO signature/prefix rename here).
-#
-# daemon_cycle.py does NOT import learning-aggregator.py, so the literals are copied
-# verbatim (keep in sync with PATTERN1_FAIL_LABEL / PATTERN1_SOFT_LABEL there).
-#
-# The remap is UNCONDITIONAL (always SOFT), valid ONLY under the fail=0 invariant —
-# has_actual_fail is unpersisted, so it cannot be recomputed at display time without
-# re-reading live outcomes (that would be R3, rejected for window-SoT drift). The R2
-# trigger (persist a soft/hard marker keyed on the first genuine result=fail
-# pattern-1) is documented but NOT built — premature for a signal that has never
-# once fired (no result=fail row among the recorded outcomes).
-PATTERN1_SOFT_LABEL_EN = "recurring negative-signal concentration"
-PATTERN1_SOFT_LABEL_KO = "반복적 부정 신호 집중"
-# Forward DISPLAY map (FAIL literal → SOFT literal): applied to the persisted
-# proposal pattern_label only. Inverse CANON map (SOFT literal → FAIL literal):
-# applied to BOTH sides of _covers_pattern_label so the FAIL-anchored intake label
-# (reconstructed from the stable signature, never remapped per G2) still covers the
-# remapped SOFT stored proposal_label. Both maps key on the stable FAIL literals.
-_DISPLAY_SOFT_MAP: dict[str, str] = {
-    PATTERN1_FAIL_LABEL_EN: PATTERN1_SOFT_LABEL_EN,
-    PATTERN1_FAIL_LABEL_KO: PATTERN1_SOFT_LABEL_KO,
-}
-_COVERS_CANON_MAP: dict[str, str] = {soft: fail for fail, soft in _DISPLAY_SOFT_MAP.items()}
-
-
-def _apply_label_map(label: str, mapping: dict[str, str]) -> str:
-    """Apply a literal-substring substitution map to ``label``.
-
-    ``str.replace`` is already a no-op when the source literal is absent, so no
-    pre-membership guard is needed (the guard would be dead code).
-    """
-    for src, dst in mapping.items():
-        label = label.replace(src, dst)
-    return label
-
-
-def _remap_display_label(label: str) -> str:
-    """Remap the pattern-1 FAIL display literal (EN+KO) to the accurate SOFT label
-    in a persisted/displayed proposal label.
-
-    Substring replace (the label may be the bare literal OR embedded in a
-    multi-signal ``... (a / b)`` join). The pattern_signature core is untouched —
-    the intake-side Pattern.label (signature-derived) stays FAIL (G2), so the
-    anti-fossil gates keep matching on the stable prefix.
-    """
-    return _apply_label_map(label, _DISPLAY_SOFT_MAP)
-
-
-def _canon_cover_label(label: str) -> str:
-    """Canonicalize a label to its FAIL signature core (SOFT→FAIL substring replace)
-    before coverage containment.
-
-    Without this, after the display remap (T1/T2) + the data relabel (T3) the
-    FAIL-anchored intake label no longer covers the now-SOFT stored proposal_label,
-    so the reject-streak / non-auto-fixable gates stop terminalizing pattern-1 rows
-    → systemic re-emit. Keyed on the stable FAIL literals (G2-compliant).
-    """
-    return _apply_label_map(label, _COVERS_CANON_MAP)
 
 # Classification thresholds
 BODY_AUTO_LINE_LIMIT = 5
@@ -706,14 +899,6 @@ BODY_AUTO_LINE_LIMIT = 5
 FRONTMATTER_IDENTITY_FIELDS = frozenset(
     {"name", "description", "tools", "skills", "scope", "model", "maxTurns"}
 )
-
-Classification = Literal["body-auto", "frontmatter-dryrun", "reject"]
-
-# 2-tier approval (auto/safety). 'safety' fires only on irreversible/external
-# effects per core-security.md "High-impact actions"; quality issues are
-# auto-rejected (the impl-retry absorbs the recoverable subset upstream).
-
-ApprovalTier = Literal["auto", "safety", ""]
 
 # Sensitive target-path patterns (filename basenames / suffix matches).
 # Match against `Path(target_file).name` AND any parent component to catch
@@ -843,60 +1028,6 @@ def match_sensitive_path(path: str) -> str | None:
     return None
 
 
-DiffLineKind = Literal["header", "hunk", "added", "removed", "other"]
-
-
-def _get_diff_lines(diff: str, *, keepends: bool = False) -> list[str]:
-    """Split a diff, or a body compared with one, at ``\\n`` alone, as ``git apply`` reads both.
-
-    ``str.splitlines`` also breaks at FF, U+0085, U+2028 and a lone CR, which hides
-    the rest of an added line from every reader. A ``\\r`` ending a line is dropped
-    with the newline unless ``keepends``.
-    """
-    lines = [f"{line}\n" for line in (diff or "").split("\n")]
-    lines[-1] = lines[-1][:-1]
-    if not lines[-1]:
-        lines.pop()
-    if keepends:
-        return lines
-    return [line.removesuffix("\n").removesuffix("\r") for line in lines]
-
-
-def _get_diff_line_kinds(diff: str) -> list[tuple[DiffLineKind, str]]:
-    """Classify each diff line — the one body reading of the safety/count sites.
-
-    A strict superset of ``git apply --recount`` in daemon-apply.sh: after the first
-    ``@@`` every ``+``/``-`` line is body, ``+++ ``/``--- `` included, and hunk counts
-    are ignored.
-    A header is only a ``--- `` line directly followed by ``+++ `` before any hunk.
-    """
-    lines = _get_diff_lines(diff)
-    kinds: list[tuple[DiffLineKind, str]] = []
-    in_hunk = False
-    for idx, line in enumerate(lines):
-        kind: DiffLineKind = "other"
-        if line.startswith("@@"):
-            in_hunk = True
-            kind = "hunk"
-        elif not in_hunk and _is_diff_header_line(lines, idx):
-            kind = "header"
-        elif line.startswith("+"):
-            kind = "added"
-        elif line.startswith("-"):
-            kind = "removed"
-        kinds.append((kind, line))
-    return kinds
-
-
-def _is_diff_header_line(lines: list[str], idx: int) -> bool:
-    line = lines[idx]
-    if line.startswith("--- "):
-        return idx + 1 < len(lines) and lines[idx + 1].startswith("+++ ")
-    if line.startswith("+++ "):
-        return idx > 0 and lines[idx - 1].startswith("--- ")
-    return False
-
-
 def match_sensitive_diff(diff: str) -> str | None:
     """Return the source of the first sensitive-diff pattern matching an ADDED
     line of ``diff``, else ``None``. Added lines are read by
@@ -917,9 +1048,7 @@ def match_sensitive_diff(diff: str) -> str | None:
 
 # Verification budget per patch — the verifier prompt is small (≤4KB) and the
 # rule excerpts are also bounded, so a typical call is cents: at Sonnet 5 rates
-# (~$2/MTok input, ~$10/MTok output) it lands around $0.010. The figures here were
-# previously computed at Haiku 4.5 rates (~$1/$5 per MTok, ~$0.005/call); they are
-# restated for the model the loop actually runs on now.
+# (~$2/MTok input, ~$10/MTok output) it lands around $0.010.
 # PRE_VERIFY_MAX_BUDGET_USD is imported from the daemon-config.json SoT. It and the
 # generation cap SHARE A DEFAULT, not a coupling: they are two independent
 # BUDGET_DOMAINS keys (budget.pre_verify_max_usd / budget.worker_max_usd), each
@@ -929,7 +1058,7 @@ def match_sensitive_diff(diff: str) -> str | None:
 # to it causes systematic 5/5 reject.
 PRE_VERIFY_TIMEOUT_SEC = 90
 
-# AD-9 evaluator independence (GOAL precedent from CALM self-preference; the CALM
+# Evaluator independence (GOAL precedent from CALM self-preference; the CALM
 # mapping is inferred, not code-verified — mechanism independently designed here): the
 # patch generator runs on WORKER_MODEL; an evaluator systematically favors output from
 # its own model class, so the verifier SHOULD run on a different class where
@@ -937,532 +1066,6 @@ PRE_VERIFY_TIMEOUT_SEC = 90
 # absent it defaults to WORKER_MODEL (same class as the author) and the run
 # proceeds under a loud advisory — never blocking (ADVISORY-FIRST rollout).
 PRE_VERIFY_MODEL = os.environ.get("AUTOAGENT_PRE_VERIFY_MODEL", "").strip() or WORKER_MODEL
-
-# Compliance source files — the verifier reads excerpts and must check
-# the patch against all 4 axes independently.
-DEFAULT_RULES_DIR = HOME / ".claude" / "rules" / "glass-atrium"
-COMPLIANCE_MATRIX_FILE = DEFAULT_RULES_DIR / "core-compliance-matrix.md"
-GLOBAL_RULES_FILE = HOME / ".claude" / "agents" / "GLASS_ATRIUM_GLOBAL_RULES.md"
-
-# The compliance axis key set — exactly these four. Any other key in a
-# pre_verify_axes payload is a non-compliance passenger (see
-# PROSE_ONLY_ADD_AXIS_KEY) and MUST NOT reach the failed-axis renderer, which
-# feeds its output back to the generator as "axes you failed".
-COMPLIANCE_AXIS_KEYS = ("C1", "C2", "C3", "C4")
-
-# Non-compliance passenger sharing the pre_verify_axes payload: the per-proposal
-# prose-only-add verdict (detection-only, never a gate). Absent ≠ false — the key
-# is written only when a diff existed to classify, so a reader treats absence as
-# UNCLASSIFIED. The verdict no longer carries a truncation sensitivity: it is
-# computed over the STORED diff, which is now whole or absent (a diff past
-# STORED_DIFF_CHAR_LIMIT is refused, stored empty). The former storage slice was
-# the live instance of that sensitivity — removals past the cut vanished, so a
-# subtraction patch read to this classifier as prose-only-add — and a refused row
-# writes NO key, i.e. reads as UNCLASSIFIED rather than as a false negative.
-PROSE_ONLY_ADD_AXIS_KEY = "prose_only_add"
-
-# Runaway bounds for the verifier prompt's rule/target excerpts — NOT content
-# caps. The excerpts are composed of WHOLE heading blocks, so a bound below the
-# corpus size blinds the verifier to every block past it (the canonical Turn
-# Budget section of GLOBAL_RULES.md sits well past 6000 chars). Sized above the
-# generator-view headroom floor — twice the 51,401-char maximum
-# first-editable-region-to-end span over the registry agent corpus — so no live
-# body reaches it.
-RULE_EXCERPT_CHAR_CAP = 120_000
-TARGET_AGENT_EXCERPT_CHAR_CAP = 120_000
-# Bound on the diff handed to the verifier. NOT a content cap: past it the
-# excerpt is cut at a LINE boundary under an explicit marker (_diff_excerpt), so
-# the verifier is never asked to judge a fragment cut mid-word. Sized from the
-# incident shape — a single-file EDITABLE-merge diff a little past the former 4000
-# bound, one removed and one added line each past ~1.5k chars, rejected on C3 as
-# "truncated mid-sentence" — at more than twice that, so a whole hunk pair over
-# an <= 8 KB agent body fits. A bound remains, unbounded excerpt
-# is forbidden (LLM10 unbounded consumption).
-DIFF_EXCERPT_CHAR_CAP = 12_000
-
-# Storage-entry bound on the diff PERSISTED onto the proposal row. Deliberately
-# EQUAL to DIFF_EXCERPT_CHAR_CAP, and the equality is the mechanism: a stored diff
-# can never exceed the excerpt bound, so _diff_excerpt returns every stored diff
-# byte-identical and the verifier is never handed a fragment of one. It also
-# retires the truncation sensitivity PROSE_ONLY_ADD_AXIS_KEY documents -- with no
-# cut there are no removals past it to misread as prose-only-add.
-#
-# Past this bound the diff is REFUSED, never truncated. The former storage entry
-# was a bare `diff[:4000]` character slice applied AFTER the F2 validation gate,
-# which voided that gate's own contract ("never store a diff that fails git apply
-# --check") and reproduced the measured excerpt incident one layer down: a partial
-# diff is indistinguishable from a real one, so a reader cannot tell a genuine
-# add-only patch from the surviving head of one that removed lines past the cut.
-# Refusal is the only disposition that keeps the two distinguishable. A bound
-# still remains -- an unbounded stored diff is forbidden (LLM10).
-STORED_DIFF_CHAR_LIMIT = DIFF_EXCERPT_CHAR_CAP
-
-# Optimizer-side memory (SkillOpt R2): the consolidated generation prompt
-# prepends this agent's recent pre_verify-FAILED diff shapes so the generator
-# learns to avoid known-bad patterns. HARD char cap (mirrors the 6000-char
-# excerpt caps above) keeps the prepended block from pushing prompt cost past
-# PRE_VERIFY_MAX_BUDGET_USD — truncation is loud, never advisory.
-PRE_VERIFY_FAILURES_CHAR_CAP = 4000
-PRE_VERIFY_FAILURES_LIMIT = 8
-
-# The other half of that memory: what this agent successfully LANDED. Without it
-# the generator recalls only a slice of its failures and nothing of its
-# successes, and re-proposes what is already in the body. Same HARD cap
-# discipline as the failure block — the two share one prompt's budget.
-LANDED_HISTORY_CHAR_CAP = 4000
-LANDED_HISTORY_LIMIT = 5
-LANDED_HISTORY_ENTRY_CHAR_CAP = 400
-
-# Trialled proposals + their ledger effect; a landed one renders here, not in landed history
-# Same HARD cap discipline as the landed-history block
-PRIOR_ATTEMPTS = SimpleNamespace(
-    CHAR_CAP=4000,
-    LIMIT=5,
-    # binds the look event, the pre-registration event, the agent, then the limit
-    SQL=(
-        "SELECT pr.id, pr.pattern_label, pr.status::text, pr.proposed_diff, "
-        "(SELECT l.payload FROM core.autoagent_trial_ledger l "
-        "WHERE l.event = %s AND l.trial_key = t.trial_key ORDER BY l.id DESC LIMIT 1), "
-        "(SELECT d.payload FROM core.autoagent_trial_ledger d "
-        "WHERE d.dedupe_key = t.trial_key || ':decision') "
-        "FROM core.autoagent_trial_ledger t JOIN core.autoagent_proposals pr "
-        "ON pr.id = (t.payload->>'proposal_id')::bigint "
-        "WHERE t.event = %s AND pr.target_agent = %s "
-        "ORDER BY t.id DESC LIMIT %s"
-    ),
-    # the only look and decision fields the effect text renders, in order; a dot = a nested key
-    EFFECT_FIELDS=(
-        "reason",
-        "look",
-        "fraction",
-        "z",
-        "boundary",
-        "arms.control.events",
-        "arms.control.units",
-        "arms.treatment.events",
-        "arms.treatment.units",
-    ),
-)
-
-# Agent → scope file (core-compliance-matrix.md Scope Legend); two readers:
-# - axis C3 (_scope_file_for_agent): the scope-*.md the verifier judges against
-# - k (get_guardrail_count): a non-DEV scope file → 3 guardrails, no verified_fail
-# - an agent the map does not name: C3 unresolved (loud), k 4 — verified_fail stays on
-_DEV_SCOPE_FILE = "scope-dev.md"
-_AGENT_SCOPE_MAP: dict[str, str] = {
-    # DEV scope
-    "glass-atrium-dev-front": "scope-dev.md",
-    "glass-atrium-dev-react": "scope-dev.md",
-    "glass-atrium-dev-angular": "scope-dev.md",
-    "glass-atrium-dev-gsap": "scope-dev.md",
-    "glass-atrium-dev-android": "scope-dev.md",
-    "glass-atrium-dev-nestjs": "scope-dev.md",
-    "glass-atrium-dev-node": "scope-dev.md",
-    "glass-atrium-dev-python": "scope-dev.md",
-    "glass-atrium-dev-db": "scope-dev.md",
-    "glass-atrium-dev-rag": "scope-dev.md",
-    "glass-atrium-dev-animator": "scope-dev.md",
-    "glass-atrium-dev-shell": "scope-dev.md",
-    "glass-atrium-dev-swift": "scope-dev.md",
-    "glass-atrium-dev-aws": "scope-dev.md",
-    # META scope
-    "glass-atrium-meta-prompt-engineer": "scope-meta.md",
-    "glass-atrium-meta-agent": "scope-meta.md",
-    # DESIGN scope
-    "glass-atrium-design-designer": "scope-design.md",
-    # RESEARCH / PLANNING / REPORT
-    "glass-atrium-intel-researcher": "scope-research.md",
-    "glass-atrium-intel-planner": "scope-planning.md",
-    "glass-atrium-intel-reporter": "scope-report.md",
-    # QA scope
-    "glass-atrium-qa-code-reviewer": "scope-qa.md",
-    "glass-atrium-qa-debugger": "scope-qa.md",
-    # SECURITY / WIKI
-    "glass-atrium-sec-guard": "scope-security.md",
-    "glass-atrium-wiki-curator": "scope-wiki.md",
-}
-
-
-# Named signal for an unresolvable C3 scope file, carried on BOTH the stderr
-# channel and the prompt body. A neutral "(file not available)" excerpt reads to
-# the verifier as an axis it inspected and cleared, so the miss needs a name the
-# log side and the verifier can each key on (Precondition Loud-Fail).
-SCOPE_UNRESOLVED_SIGNAL = "SCOPE-FILE-UNRESOLVED"
-
-
-def _get_scoped_dir() -> Path:
-    """Resolve the live scope-*.md store (``<base>/scoped``).
-
-    Distinct from DEFAULT_RULES_DIR, which carries the core-* and orchestrator
-    rules only — no scope-*.md is reachable there.
-    """
-    return ga_paths.get_base_root() / "scoped"
-
-
-def _scope_file_for_agent(agent: str) -> Path | None:
-    """Return the scope-*.md path for the target agent, or None if unresolved.
-
-    Both miss kinds — agent absent from the map, and mapped path not a readable
-    file — are loud, because a blind C3 axis is indistinguishable from a
-    verified one at every downstream surface. The readability half uses the same
-    ``is_file`` test as the C4 sibling ``_get_target_path``: an ``exists`` test
-    admits a directory, whose read error reaches C3 as a neutral excerpt with no
-    verdict attached — the exact blind axis this signal exists to eliminate.
-    """
-    relative = _AGENT_SCOPE_MAP.get(agent)
-    if not relative:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: {SCOPE_UNRESOLVED_SIGNAL} — agent {agent!r} has no "
-            "agent→scope map entry; C3 has no scope file to judge against\n"
-        )
-        return None
-
-    scoped_dir = _get_scoped_dir()
-    candidate = scoped_dir / relative
-    if not candidate.is_file():
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: {SCOPE_UNRESOLVED_SIGNAL} — {relative} absent from "
-            f"{scoped_dir} (agent {agent!r}); C3 has no scope file to judge against\n"
-        )
-        return None
-    return candidate
-
-
-# Named signal for an unresolvable C4 target file, carried on BOTH channels for
-# the same reason C3 carries one.
-TARGET_UNRESOLVED_SIGNAL = "TARGET-FILE-UNRESOLVED"
-
-
-def _get_target_path(target_file: str) -> Path | None:
-    """Resolve the C4 target agent file, independent of process cwd.
-
-    The updater hands a repo-relative ``agents/<name>.md``. Resolved against cwd
-    that yields two wrong outcomes: the not-available placeholder from an
-    unrelated cwd, and — worse — the RELEASE copy whenever cwd happens to be a
-    repo root, which renders a plausible excerpt of a file that is not the live
-    target. A relative path therefore anchors on the ga_paths base root, the
-    same seam C3 resolves through, and a miss is loud rather than neutral.
-    """
-    candidate = Path(target_file)
-    if not candidate.is_absolute():
-        candidate = ga_paths.get_base_root() / candidate
-    if not candidate.is_file():
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: {TARGET_UNRESOLVED_SIGNAL} — {target_file!r} resolved "
-            f"to {candidate}, which is not a readable file; C4 has no target body to "
-            "judge against\n"
-        )
-        return None
-    return candidate
-
-
-# -- injected turn-budget text (the pre-verify source the 4 C-slots cannot reach) --
-#
-# The four compliance slots resolve the matrix, GLOBAL_RULES, one scope-*.md and
-# the target body. None of them can reach the turn-budget text the SubagentStart
-# injector delivers: _AGENT_SCOPE_MAP resolves ONLY to scope-*.md files, and no
-# slot resolves hooks/inject-scope-rules.sh. So a patch duplicating an already
-# injected budget bullet reads to C4 as "a NEW rule consistent with the existing
-# ones" — a clean PASS. This section attaches that text, budget-family only, so a
-# non-budget prompt pays none of its tokens, and labels each block with whether the
-# hook rosters actually inject it into the target agent.
-
-# Marker literals — verbatim copies of BUDGET_DEV_MARKER_START/END and
-# BUDGET_ANALYSIS_MARKER_START/END in hooks/inject-scope-rules.sh, which
-# daemon_cycle.py cannot source (shell). Same keep-in-sync convention as the
-# learning-aggregator label literals above; drift fails OPEN — an extraction that
-# matches nothing is loud and attaches no block, never a wrong one.
-BUDGET_BLOCK_MARKERS: tuple[tuple[str, str, str], ...] = (
-    (
-        "BUDGET-DEV",
-        "<!-- AGENT-INJECT:BUDGET-DEV:START -->",
-        "<!-- AGENT-INJECT:BUDGET-DEV:END -->",
-    ),
-    (
-        "BUDGET-ANALYSIS",
-        "<!-- AGENT-INJECT:BUDGET-ANALYSIS:START -->",
-        "<!-- AGENT-INJECT:BUDGET-ANALYSIS:END -->",
-    ),
-)
-TURN_BUDGET_SRC_NAME = "shared-turn-budget.md"
-
-# Receiving roster of each marker block, by the hook's declaration NAME. Members are
-# read from that declaration at assembly time — the hook arrays are the only
-# runtime source of who receives a block, and the registry carries no budget field.
-BUDGET_BLOCK_ROSTERS: dict[str, str] = {
-    "BUDGET-DEV": "BUDGET_DEV_AGENTS",
-    "BUDGET-ANALYSIS": "BUDGET_ANALYSIS_AGENTS",
-}
-TURN_BUDGET_ROSTER_SRC = Path("hooks") / "inject-scope-rules.sh"
-TURN_BUDGET_NOT_INJECTED_SIGNAL = "TURN-BUDGET-NOT-INJECTED"
-TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL = "TURN-BUDGET-DELIVERY-UNVERIFIED"
-
-# Named signal for an unreadable injected-text source, carried on BOTH channels —
-# the reason C3/C4 each carry one: a silently empty slot reads to the verifier as
-# "nothing is injected", which is the misjudgement this source exists to prevent.
-TURN_BUDGET_UNREADABLE_SIGNAL = "TURN-BUDGET-TEXT-UNREADABLE"
-
-# Attached to every non-budget-family prompt, so the slot always states whether
-# the harness looked rather than leaving an unexplained empty block.
-TURN_BUDGET_NOT_APPLICABLE = (
-    "(not a budget-family patch — no injected turn-budget text is attached for it)"
-)
-
-# LABEL leg. Membership is containment against the STABLE pattern_signature core,
-# never the free-text label tail: learning-aggregator.py emits
-# "size-est under-estimate concentration (avg overrun +N tool_uses)", so equality
-# would miss every live row, and a display remap or a multi-signal "(a / b)" join
-# moves the core off position 0, so startswith (the _FAIL_COUNT_LABEL_PREFIXES
-# shape) would miss those. Copied verbatim from
-# SIZE_EST_UNDER_LABEL there (daemon_cycle.py does not import the aggregator).
-#
-# BUDGET_OVERAGE_LABEL is deliberately NOT a member: it reports a different axis —
-# turns spent past a budget, not a size-est under-estimate.
-BUDGET_FAMILY_SIGNATURE_CORES = frozenset({"size-est under-estimate concentration"})
-
-# SITE leg. Basename-anchored like _SAFETY_SENSITIVE_PATH_PATTERNS, matched
-# against the declared target AND the paths _get_diff_header_paths reads.
-#
-# GLASS_ATRIUM_GLOBAL_RULES.md is deliberately absent: its Turn Budget section
-# already reaches the verifier WHOLE in the C2 slot, so a row for it would attach
-# these blocks to every GLOBAL_RULES patch and buy nothing.
-_TURN_BUDGET_SITE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(^|/)shared-turn-budget\.md$"),
-    re.compile(r"(^|/)inject-scope-rules\.sh$"),
-)
-_GIT_QUOTE_ESCAPES: dict[str, int] = {
-    "a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92,
-}
-_GIT_OCTAL_ESCAPE_RE = re.compile(r"[0-3][0-7]{2}")
-
-
-def _get_diff_header_paths(diff: str) -> list[str]:
-    """Return the file paths a diff's header pairs name — path extraction only, never a body reading."""
-    paths: list[str] = []
-    for _idx, old_text, new_text in _get_diff_header_pairs(diff):
-        for text, prefix in ((old_text, "a/"), (new_text, "b/")):
-            path = _get_header_path(text, prefix)
-            if path:
-                paths.append(path)
-    return paths
-
-
-def _get_diff_header_pairs(diff: str) -> list[tuple[int, str, str]]:
-    """Return ``(--- line index, old path text, new path text)`` per header pair.
-
-    Before any hunk (or after ``diff --git``) a ``--- `` line directly followed by
-    ``+++ `` is a header pair; inside a hunk the pair must also be followed by ``@@``,
-    because ``git apply --recount`` applies any other ``--- ``/``+++ `` line as body.
-    """
-    lines = _get_diff_lines(diff)
-    pairs: list[tuple[int, str, str]] = []
-    in_hunk = False
-    for idx, line in enumerate(lines):
-        if line.startswith(("@@", "diff --git ")):
-            in_hunk = line.startswith("@@")
-            continue
-        if not (line.startswith("--- ") and _is_diff_header_line(lines, idx)):
-            continue
-        if in_hunk and not (idx + 2 < len(lines) and lines[idx + 2].startswith("@@")):
-            continue
-        pairs.append((idx, line[4:], lines[idx + 1][4:]))
-    return pairs
-
-
-def _get_header_path(text: str, prefix: str) -> str | None:
-    """One header's path: cut at the first tab, git-unquoted, ``prefix`` stripped once."""
-    path = text.split("\t", 1)[0]
-    if len(path) > 1 and path.startswith('"') and path.endswith('"'):
-        unquoted = _get_unquoted_git_path(path[1:-1])
-        path = path if unquoted is None else unquoted
-    if path == "/dev/null":
-        return None
-    return path.removeprefix(prefix) or None
-
-
-def _get_unquoted_git_path(body: str) -> str | None:
-    """Undo git's C-style path quoting, or None where git's ``unquote_c_style`` fails.
-
-    Mirrors git: an octal escape takes a first digit 0-3 (so every byte fits), and an
-    out-of-range, truncated, unknown or trailing escape fails the whole unquote, after
-    which ``git apply`` reads the header text raw, quotes included.
-    """
-    out = bytearray()
-    idx = 0
-    while idx < len(body):
-        if body[idx] != "\\":
-            out += body[idx].encode()
-            idx += 1
-            continue
-        escape = body[idx + 1 : idx + 4]
-        if _GIT_OCTAL_ESCAPE_RE.fullmatch(escape):
-            out.append(int(escape, 8))
-            idx += 4
-        elif (named := _GIT_QUOTE_ESCAPES.get(escape[:1])) is not None:
-            out.append(named)
-            idx += 2
-        else:
-            return None
-    return out.decode("utf-8", errors="replace")
-
-
-def _get_turn_budget_src() -> Path:
-    """Resolve the injected turn-budget source (``<base>/scoped/shared-turn-budget.md``).
-
-    Through the C3/C4 ga_paths seam, never a HOME-hardcoded constant like the C1/C2
-    file constants: the source is then cwd-independent and follows a redirected
-    base root, the same guarantee _get_target_path documents.
-    """
-    return _get_scoped_dir() / TURN_BUDGET_SRC_NAME
-
-
-def _read_marker_block(path: Path, start: str, end: str) -> str:
-    """Return the lines BETWEEN a marker pair in ``path``, or "" on any miss.
-
-    Deliberately mirrors hooks/inject-scope-rules.sh ``extract_block``, so two
-    readers of one marker contract cannot drift apart unnoticed:
-      - range selection is CONTAINMENT on a line (its ``sed -n /start/,/end/p``);
-      - marker lines are dropped by WHOLE-LINE equality (its ``grep -vxF``);
-      - a start with no end runs to EOF, as a sed range does;
-      - absent file, unreadable file, or absent start marker → "" (fail-open).
-
-    ONE divergence, stated rather than silent: a sed range RESTARTS, so a repeated
-    marker pair yields every occurrence there and only the FIRST here. The source
-    carries one pair per name, and a second pair is a corpus defect rather than a
-    shape worth mirroring.
-    """
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return ""
-
-    opened = False
-    kept: list[str] = []
-    for line in lines:
-        if not opened:
-            opened = start in line
-            continue
-        if end in line:
-            break
-        kept.append(line)
-    return "\n".join(line for line in kept if line != start)
-
-
-def _get_budget_rosters() -> dict[str, frozenset[str]] | None:
-    """Read each receiving roster from its one-line ``readonly <NAME>="..."`` hook declaration.
-
-    ``None`` when the hook is unreadable or any declaration is missing, so no caller
-    claims a delivery it could not read. A line-anchored local parse:
-    scripts/agent_lifecycle/readers.py uses package-relative imports the daemon cannot take.
-    """
-    try:
-        text = (ga_paths.get_base_root() / TURN_BUDGET_ROSTER_SRC).read_text(encoding="utf-8")
-    except OSError:
-        return None
-    rosters: dict[str, frozenset[str]] = {}
-    for roster in BUDGET_BLOCK_ROSTERS.values():
-        match = re.search(rf'^readonly {roster}="([^"]*)"$', text, re.MULTILINE)
-        if match is None:
-            return None
-        rosters[roster] = frozenset(match.group(1).split())
-    return rosters
-
-
-def _get_agent_body_name(target_file: str) -> str | None:
-    """The agent an ``agents/<name>.md`` target is the body of; ``None`` for any other target."""
-    path = PurePosixPath(target_file or "")
-    if path.parent.name != "agents" or path.suffix != ".md" or path.name == GLOBAL_RULES_FILE.name:
-        return None
-    return path.stem
-
-
-def _injected_budget_excerpt(target_file: str) -> str:
-    """Compose the budget blocks the hook injects, each labelled with its delivery to ``target_file``."""
-    agent = _get_agent_body_name(target_file)
-    if agent is None:
-        return _compose_budget_blocks(
-            BUDGET_BLOCK_MARKERS, lambda name: f"every {BUDGET_BLOCK_ROSTERS[name]} member"
-        )
-    rosters = _get_budget_rosters()
-    if rosters is None:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: {TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL} — budget rosters "
-            f"unreadable in {ga_paths.get_base_root() / TURN_BUDGET_ROSTER_SRC}; "
-            f"no block attached for {agent}\n"
-        )
-        return _get_delivery_unverified_line(agent)
-    received = tuple(m for m in BUDGET_BLOCK_MARKERS if agent in rosters[BUDGET_BLOCK_ROSTERS[m[0]]])
-    if not received:
-        return (
-            f"{TURN_BUDGET_NOT_INJECTED_SIGNAL}: {agent} is in no budget injection roster, so "
-            "the hook delivers no budget block to it. Budget text in its own body is its "
-            "designed path, and there is no injected text to compare a restatement against."
-        )
-    return _compose_budget_blocks(
-        received, lambda name: f"THIS target agent ({agent}, a {BUDGET_BLOCK_ROSTERS[name]} member)"
-    )
-
-
-def _get_delivery_unverified_line(agent: str) -> str:
-    """The slot line for rosters that could not be read — never a delivery claim."""
-    src = ga_paths.get_base_root() / TURN_BUDGET_ROSTER_SRC
-    return (
-        f"{TURN_BUDGET_DELIVERY_UNVERIFIED_SIGNAL}: the injection rosters in {src} could "
-        f"not be read, so whether any budget block reaches {agent} is unknown. No block "
-        "is attached and none is claimed injected."
-    )
-
-
-def _compose_budget_blocks(
-    markers: tuple[tuple[str, str, str], ...], recipient: Callable[[str], str]
-) -> str:
-    """Read each marker block and label it with the ``recipient`` the hook injects it into."""
-    src = _get_turn_budget_src()
-    parts: list[str] = []
-    for name, start, end in markers:
-        block = _read_marker_block(src, start, end)
-        if not block.strip():
-            sys.stderr.write(
-                f"[daemon-cycle] WARN: {TURN_BUDGET_UNREADABLE_SIGNAL} — {name} block "
-                f"empty or markers absent in {src}\n"
-            )
-            continue
-        parts.append(f"[{name} — injected at spawn into {recipient(name)}]\n{block}")
-    if not parts:
-        return (
-            f"{TURN_BUDGET_UNREADABLE_SIGNAL}: no injected turn-budget block resolved "
-            f"from {src}, so this prompt cannot show what the target agent receives at spawn."
-        )
-    return "\n\n".join(parts)
-
-
-def match_turn_budget_site(target_file: str, diff: str) -> str | None:
-    """Return the source of the first turn-budget site pattern the patch touches.
-
-    The declared target AND the diff's own header paths are both inspected — a
-    patch can be filed against one path and carry hunks against another.
-    """
-    candidates = [target_file or "", *_get_diff_header_paths(diff)]
-    for candidate in candidates:
-        for pat in _TURN_BUDGET_SITE_PATTERNS:
-            if pat.search(candidate):
-                return pat.pattern
-    return None
-
-
-def match_budget_family(pattern_label: str, target_file: str, diff: str) -> str | None:
-    """Return the leg identifying a budget-family proposal, else ``None``.
-
-    An OR of two legs, each covering the other's blind spot: the LABEL leg misses
-    a patch editing budget text under an unrelated label, and the SITE leg misses
-    a budget-family label patching an agent body.
-    """
-    label = pattern_label or ""
-    for core in sorted(BUDGET_FAMILY_SIGNATURE_CORES):
-        if core in label:
-            return f"label:{core}"
-    site = match_turn_budget_site(target_file, diff)
-    return f"site:{site}" if site else None
 
 
 # -- Promotion tier label ---------------------------------------------------
@@ -1492,12 +1095,9 @@ except Exception as _conf_import_exc:  # noqa: BLE001 — lib missing → gracef
         f"{type(_conf_import_exc).__name__}: {_conf_import_exc}\n"
     )
 
-# Captured, not written: check_pattern_power reports a missing module once per cycle.
-_TRIAL_DESIGN_IMPORT_EXC: Exception | None = None
-try:
-    import trial_design  # noqa: E402
-except Exception as _trial_design_import_exc:  # noqa: BLE001 — lib missing → unchecked, loudly
-    _TRIAL_DESIGN_IMPORT_EXC = _trial_design_import_exc
+# The guarded import of trial_design and its captured exception live in lib_access; every reader
+# takes them as attributes of that module, at call time.
+from daemon_cycle_parts import lib_access  # noqa: E402
 
 # Captured, not written: the trial gate refuses every candidate on it, naming the fault.
 _LANDING_ZONE_GUARD_IMPORT_EXC: Exception | None = None
@@ -1506,7 +1106,15 @@ try:
 except Exception as _landing_zone_guard_import_exc:  # noqa: BLE001 — lib missing → trials refused, loudly
     _LANDING_ZONE_GUARD_IMPORT_EXC = _landing_zone_guard_import_exc
 
-# Cooperative update pause-flag honor (T10) — the python twin of
+# Captured, not written: with no signing module nothing is sealed or verified, so no trial binds,
+# no canary is written and no graduation is called — each refusal names the fault.
+_DAEMON_SIGNING_IMPORT_EXC: Exception | None = None
+try:
+    import daemon_signing
+except Exception as _daemon_signing_import_exc:  # noqa: BLE001 — lib missing → refused, loudly
+    _DAEMON_SIGNING_IMPORT_EXC = _daemon_signing_import_exc
+
+# Cooperative update pause-flag honor — the python twin of
 # scripts/lib/update-pause-flag.sh. While a Glass Atrium update swaps files it
 # holds a flag; the daemon cooperatively SUSPENDS its decision-to-run so a cycle
 # write never races the update's file swap. A STALE flag (crashed updater) is
@@ -1522,18 +1130,6 @@ except Exception as _pause_import_exc:  # noqa: BLE001 — lib missing → grace
         f"[daemon-cycle] WARN: pause-flag lib import failed — update-pause gate "
         f"disabled: {type(_pause_import_exc).__name__}: {_pause_import_exc}\n"
     )
-
-# Rationale persisted on an auto candidate terminalized at generation (vs. emitted
-# as auto-pending limbo). Distinct from a quality reject so the board reads true.
-# Stable head of the confidence-floor reject reason. classify_failure_rationale
-# prefix-matches THIS literal to map a floor-terminalized row to a
-# non-adjudication class (so consecutive_reject_count looks past it) — keep the
-# reason string below derived from this prefix so the two cannot drift.
-_BELOW_FLOOR_REJECT_PREFIX = "deferred: below confidence floor"
-_BELOW_FLOOR_REJECT_REASON = (
-    f"{_BELOW_FLOOR_REJECT_PREFIX} — auto-apply closed until live trials; "
-    "the promotion tier is a label only"
-)
 
 
 # Apply-eligible haiku_status prefix — the SINGLE SoT for the haiku-skip gate the
@@ -1594,13 +1190,13 @@ def is_apply_eligible_patch_dict(patch: dict[str, object]) -> bool:
     carve-out (AUTOAGENT_ALLOW_HAIKU_SKIP — a loud-WARN force-admit of haiku-skipped
     patches) on top, which is OUT of this predicate's scope. So the lockstep is
     partial: it holds for the default gate (a non-'ok' haiku_status row cannot reach
-    auto-apply, P3b), not for the carve-out-engaged path the bash heredoc adds.
+    auto-apply), not for the carve-out-engaged path the bash heredoc adds.
     A patch dict is auto-apply eligible iff ALL hold:
       - approval_tier == 'auto'   (safety tier stays a human-approval candidate),
       - classification == 'body-auto' (JSON-side label for a pre-verified edit),
       - pre_verify_passed is True (the 4-axis pre-verify gate; fail-CLOSED when the
         key is absent/None/False — a report row without the flag is NOT auto-applied,
-        mirroring the backlog SELECT's `pre_verify_passed = true`, DF-17),
+        mirroring the backlog SELECT's `pre_verify_passed = true`),
       - haiku_status starts with 'ok' (the Haiku-skip gate; fail-CLOSED when the
         key is absent — a report row missing haiku_status is NOT auto-applied).
 
@@ -1620,296 +1216,6 @@ def is_apply_eligible_patch_dict(patch: dict[str, object]) -> bool:
     return is_apply_eligible_haiku_status(str(patch.get("haiku_status", "")))
 
 
-@dataclass(frozen=True)
-class FloorTerminalization:
-    """Resolved status of a candidate at the floor.
-
-    `terminalized` is True only for an unbound auto+pending candidate — in that case the
-    routing fields carry the rewritten terminal-reject values; otherwise they echo
-    the inputs unchanged. `promotion_tier` always echoes its input (a label).
-    """
-
-    classification: str
-    approval_tier: str
-    status_value: str
-    rationale: str
-    terminalized: bool
-    promotion_tier: str
-
-
-def resolve_floor_terminalization(
-    classification: str,
-    approval_tier: str,
-    status_value: str,
-    promotion_tier: str,
-    rationale: str,
-    *,
-    is_bound: bool = False,
-) -> FloorTerminalization:
-    """Terminalize every auto candidate the cycle bound to no live pre-registration.
-
-    Only a bound candidate is stored pending auto, in trial; its trial's graduation is
-    its one apply path. Any other auto+pending candidate would sit pending forever —
-    nothing applies it AND auto-tier is not a safety-queue candidate. It is rewritten
-    to a terminal 'unadjudicated' row here instead — a hold is not a gate verdict, so
-    it never takes 'rejected'.
-
-    The promotion tier is a label only: it never decides the verdict
-    and passes through unchanged. Only the unbound (approval_tier='auto',
-    status='pending') shape is rewritten. Safety tier (approval_tier='safety') and
-    already-terminal rows (rejected / snoozed) pass through unchanged — the human
-    approval queue and the existing reject/back-off paths are preserved.
-
-    Args:
-        classification: JSON-side label ('body-auto' for an auto candidate).
-        approval_tier: 'auto' / 'safety' / '' as resolved upstream.
-        status_value: 'pending' / 'rejected' / 'snoozed' as resolved upstream.
-        promotion_tier: the candidate's promotion tier label (echoed unchanged).
-        rationale: the candidate's current rationale.
-        is_bound: the cycle attached a live pre-registration payload to the candidate.
-
-    Returns:
-        FloorTerminalization — rewritten reject values when terminalized, else the
-        inputs echoed unchanged.
-    """
-    if is_bound or approval_tier != "auto" or status_value != "pending":
-        return FloorTerminalization(
-            classification=classification,
-            approval_tier=approval_tier,
-            status_value=status_value,
-            rationale=rationale,
-            terminalized=False,
-            promotion_tier=promotion_tier,
-        )
-    return FloorTerminalization(
-        classification="reject",
-        approval_tier="",
-        status_value="unadjudicated",
-        rationale=_BELOW_FLOOR_REJECT_REASON,
-        terminalized=True,
-        promotion_tier=promotion_tier,
-    )
-
-
-# -- Data models ------------------------------------------------------------
-
-
-
-
-@dataclass(frozen=True)
-class Pattern:
-    """One intake row from core.learning_log (status='identified', intake tier band)."""
-
-    date: str
-    label: str
-    frequency: str  # raw text — may be "23", "≥40", "10/16", "9141" etc.
-    agent: str
-    status: str
-    tier: str
-    raw_line: str
-    # core.learning_log id (0 = synthetic, e.g. FU-3 regen). Lifecycle transitions
-    # key on id — renamed rows keep a legacy signature suffix (…|nodejs-dev with
-    # agent='dev-node'), so a "label|agent" reconstruction silently misses them.
-    row_id: int = 0
-    metric_key: str | None = None  # one of the helper's METRIC_KEYS; None = keyless row
-
-    @property
-    def freq_int(self) -> int:
-        """Best-effort numeric frequency for sorting (returns 0 on failure)."""
-        match = re.search(r"\d+", self.frequency)
-        return int(match.group(0)) if match else 0
-
-
-@dataclass(frozen=True)
-class PatchProposal:
-    """Haiku output describing a proposed edit to a single agent .md file."""
-
-    target_file: str            # absolute path
-    rationale: str              # 1-2 sentence reason from Haiku
-    proposed_diff: str          # unified-diff text (best-effort)
-    touched_frontmatter: bool   # classification hint
-    estimated_added_lines: int  # for body-auto threshold
-    raw_response: str           # full Haiku stdout (truncated for storage)
-    # '-' line count from the FULL diff, symmetric with estimated_added_lines.
-    # proposed_diff is no longer truncated -- it is either byte-identical to that
-    # full diff or EMPTY, because a diff past STORED_DIFF_CHAR_LIMIT is refused
-    # rather than stored. Re-deriving the count from it would therefore report 0
-    # for exactly the refused rows, erasing the size of what was refused from the
-    # subtraction ratchet the count is measured by.
-    estimated_removed_lines: int = 0
-    # Parse-path indicator (observability honesty):
-    #   'strict'  — both RATIONALE/DIFF markers parsed via canonical regex
-    #   'fuzzy'   — recovered via case-insensitive / unanchored fallback regex
-    #               (NOT silent — caller records this as ok:fuzzy-parsed)
-    #   'failed'  — both strict + fuzzy missed → JSONL parse-failure log emitted
-    #   'skipped' — generation bypassed (skip_haiku / file missing / timeout /
-    #               non-zero exit without quota signal)
-    #   'quota-limit' — claude CLI hit an EXTERNAL rate / usage / quota ceiling
-    #               (returncode != 0 with a quota-specific stderr/stdout pattern).
-    #               Surfaces as haiku_status='skipped:quota-limit'.
-    #   'budget-too-low' — LOCAL --max-budget-usd ceiling too low (self-inflicted
-    #               config failure, NOT external quota). Split out so a budget bug
-    #               never masquerades as an external quota signal. Surfaces as
-    #               haiku_status='skipped:budget-too-low'.
-    #   'transient-overload' — TRANSIENT infra blip (Overloaded / HTTP 529 /
-    #               connection reset / timeout) whose bounded retries
-    #               (MAX_TRANSIENT_RETRIES) were exhausted. Distinct from generic
-    #               'skipped' so an infra blip is told apart from a genuinely
-    #               empty/parse-failed output. Surfaces as haiku_status='skipped:transient'.
-    #   'escalated' — LEGACY tag, no longer produced (escalated_timeout carries
-    #               the fact now); the derivation switch still maps it so a
-    #               persisted or out-of-tree shape keeps its status.
-    parse_mode: str = "skipped"
-    # Whether the call that produced this proposal ran at HAIKU_ESCALATED_TIMEOUT_SEC.
-    # ORTHOGONAL to parse_mode: escalation is a timing fact, the parse path is a
-    # parsing fact, and one enum cannot carry both without destroying the other.
-    # Default-off — only the two clean-parse return sites in _run_haiku_with_retry
-    # set it, so every other producer stays zero-touch.
-    escalated_timeout: bool = False
-    # Structured failure discriminator (Loud-Fail instrumentation) — set on ANY
-    # Haiku failure boundary from the classify_failure_rationale taxonomy so the
-    # in-cycle class cannot diverge from the persisted-history classifier (FIX #2
-    # SoT). Empty when no failure was captured (happy path). The remaining fields
-    # carry the per-call evidence the raw_response[:400] collapse used to destroy.
-    failure_class: str = ""
-    failure_returncode: int | None = None     # subprocess returncode (None on timeout)
-    failure_signal: str = ""                  # decoded signal name when rc<0 (e.g. SIGKILL)
-    failure_duration_ms: int | None = None    # wall-clock call duration
-    failure_attempt: int | None = None        # 0-based transient-retry attempt index
-    failure_probe_result: str = ""            # bounded fail-open reachability verdict
-    failure_log_path: str = ""                # per-call untruncated stderr+stdout sink
-    # Wall-clock duration of a SUCCESSFUL generation call, in ms.
-    # Distinct field, never failure_duration_ms — that one documents failure evidence.
-    # Makes budget tightness (slow but under timeout) measurable with no failure row.
-    generation_duration_ms: int | None = None
-
-
-@dataclass(frozen=True)
-class PreVerifyResult:
-    """4-axis verification verdict for a patch.
-
-    Axes:
-        C1: compliance-matrix — Tier 1/2/3 loading policy not subverted.
-        C2: GLOBAL_RULES — ALL-scope rules, as delivered in the prompt
-                           excerpt, not violated.
-        C3: scope-* — target agent's scope-file rules not violated.
-        C4: self-consistency — patch does not contradict a rule the target
-                               agent file already states.
-
-    `passed` is True iff ALL 4 axes pass.
-
-    `axes` is a per-axis bool dict — keys are exactly {"C1","C2","C3","C4"}.
-
-    `status` is the verifier health: 'ok' (LLM responded with parseable verdict)
-    | 'skipped:<reason>' (skipped before LLM call) | 'error:<short>' (LLM call
-    failed; conservative fallback applied → passed=False).
-    """
-
-    passed: bool
-    rationale: str
-    axes: dict[str, bool]
-    status: str
-    latency_ms: int
-
-
-@dataclass
-class PatchResult:
-    """One row in the cycle report — combines pattern + proposal + classification + pre-verify."""
-
-    pattern_label: str
-    pattern_agent: str
-    pattern_frequency: str
-    target_file: str
-    classification: Classification
-    rationale: str
-    proposed_diff: str
-    # 'ok' | 'skipped:<reason>' | 'error:<short>'; updater-origin rows add
-    # 'verified:<gate>' for a gate that ran without a model call.
-    haiku_status: str
-    # Accurate '+' line count from the FULL diff. proposed_diff is stored whole or
-    # not at all (a diff past STORED_DIFF_CHAR_LIMIT is refused, stored empty), so
-    # re-deriving the count from it reports 0 for every refused row → carry the
-    # proposal's count instead. Default 0 keeps historical rows / partial
-    # constructions backward-compatible.
-    estimated_added_lines: int = 0
-    # Symmetric '-' count, same full-diff provenance as estimated_added_lines.
-    estimated_removed_lines: int = 0
-    error: str = ""
-    # Pre-verify outcome — None when not run (patch was reject/frontmatter-dryrun,
-    # or pre-verify itself was skipped).
-    pre_verify_passed: bool | None = None
-    pre_verify_status: str = ""  # mirrors PreVerifyResult.status
-    pre_verify_rationale: str = ""
-    # The four compliance axes (C1-C4) when pre-verify ran, PLUS the
-    # PROSE_ONLY_ADD_AXIS_KEY passenger when the proposal carried a diff. The
-    # passenger is a detection verdict, not a compliance axis — the four-axis
-    # contract is unchanged for every C* key, and the failed-axis renderer is
-    # constrained to COMPLIANCE_AXIS_KEYS so the passenger never renders as a
-    # failed axis. Composed by _compose_pre_verify_axes (both paths, including
-    # the no-pre-verify one).
-    pre_verify_axes: dict[str, bool] = field(default_factory=dict)
-    pre_verify_latency_ms: int = 0
-    # Routing hints consumed by _pg_push_autoagent_cycle.py — empty string
-    # when pre-verify did not run, "auto" when verified, "user" when not.
-    approval_tier: str = ""
-    status: str = ""
-    # Proposal-row labels — run_cycle sets only promotion_tier (the 'mention'
-    # floor); the other two stay at their defaults.
-    #   confidence_observed: no producer → None, stored NULL.
-    #   project_key: resolve_project_key().key (12 hex) for project isolation.
-    #   promotion_tier: mention/candidate/proposal/instruction-edit/skill-candidate.
-    confidence_observed: float | None = None
-    project_key: str = ""
-    promotion_tier: str = ""
-    # Structured Haiku-failure evidence mirrored from the proposal (Loud-Fail
-    # instrumentation). Empty/None on the happy path; carries the discriminator +
-    # per-call evidence into the cycle report JSON so a failure is diagnosable
-    # without re-running. failure_class follows the classify_failure_rationale
-    # taxonomy (single SoT shared with the persisted-history de-conflation).
-    failure_class: str = ""
-    failure_returncode: int | None = None
-    failure_signal: str = ""
-    failure_duration_ms: int | None = None
-    failure_attempt: int | None = None
-    failure_probe_result: str = ""
-    failure_log_path: str = ""
-    # Redacted head of the proposal's raw_response — a bounded, credential-scrubbed
-    # window of the failure stream carried into the cycle report JSON so a failure
-    # (notably auth/401) is diagnosable from the row alone. Empty on the happy path.
-    # MUST stay redacted (redact_secrets) — a 401 stream may echo a token.
-    failure_raw_head: str = ""
-    # Mirror of the proposal's successful-call duration (None on every failure path).
-    generation_duration_ms: int | None = None
-    # core.learning_log id of the lead pattern (None = synthetic); the discharge link.
-    learning_pattern_id: int | None = None
-    # GENERATOR_INPUT_VERSION as build_patch_result stamps it; None on a row built elsewhere.
-    generator_input_version: str | None = None
-    # bound candidate's pre-registration body — plain dicts only (asdict: NamedTuple → array)
-    # written by the push with the proposal, one transaction
-    preregistration_payload: dict | None = None
-
-
-@dataclass
-class CycleReport:
-    """Top-level JSON shape written to daemon-reports/."""
-
-    cycle_date: str           # YYYY-MM-DD (UTC)
-    generated_at: str         # ISO8601 UTC ms
-    patterns_processed: int
-    cost_guard: dict[str, str | int]
-    patches: list[PatchResult] = field(default_factory=list)
-    # 'ok' (default) or 'regression' — set in run_cycle when a systemic
-    # zero-output regression is detected (this cycle ingested input and rejected
-    # all of it, plus a corroborating crit). _main reads this and exits non-clean
-    # so an unattended launchd run STOPS reporting a clean exit 0. A quiet night
-    # (patches=[]) leaves this 'ok'.
-    cycle_status: str = "ok"
-    # None = the ingest did not run (no-write mode).
-    manifest_ingest: ManifestIngest | None = None
-    # check_pattern_power's verdict → count; every verdict present, zero included.
-    power_check: dict[str, int] = field(default_factory=lambda: _get_power_counts())
-
-
 # -- generation step 1: intake user-pending patterns (PG) -------------------
 
 
@@ -1919,53 +1225,6 @@ _TIER_USER_PENDING = "user-pending"
 # next to the aggregator's UPSERT — one module owns both sides of the pattern
 # hand-off. Daemon-side, every accepted row normalizes to 'user-pending' (the
 # legacy 'llm' band folds into the same downstream flow — nothing branches on tier).
-
-
-def _agent_roster(agents_dir: Path) -> frozenset[str]:
-    """Real agent names = stems of the top-level `agents/*.md`, the non-agent charter excluded
-    (single SoT for the roster; the agent set of `_get_agent_body_name` and of
-    `scripts/update.sh` → `update_roster_names_from_dir`).
-
-    Intake validates the `agent` column against this set so a task_type value
-    (e.g. 'bug-fix') accidentally written into the agent column never yields a
-    doomed proposal targeting a non-existent 'bug-fix.md'. Glob failure (missing
-    dir / perm) → empty set → caller skips validation (fail-open: never drop
-    legitimate patterns).
-    """
-    try:
-        return frozenset(
-            p.stem for p in agents_dir.glob("*.md") if p.name != GLOBAL_RULES_FILE.name
-        )
-    except OSError:
-        return frozenset()
-
-
-ROSTER = SimpleNamespace(
-    # canonical roster stems carry this prefix (agents/glass-atrium-<bare>.md)
-    STEM_PREFIX="glass-atrium-",
-    # opening literal the monitor's dormant-reason bucket matches (routes/improvement.ts)
-    MISMATCH_REASON="roster-mismatch",
-)
-
-
-def _get_roster_alias(agent: str, roster: frozenset[str]) -> str | None:
-    """Roster stem the bare/prefixed alias `agent` resolves to, or None.
-
-    Accumulated learning_log rows carry the same logical agent in bare form
-    ('dev-shell') while the live roster stem is the prefixed form
-    ('glass-atrium-dev-shell') — and vice versa on a bare-stem checkout.
-    Alias-trying both directions lets the caller rewrite Pattern.agent to the
-    REAL stem so downstream target_file resolution (agents/<stem>.md) hits the
-    file; no hit in either direction → None (caller keeps the loud-fail path).
-    """
-    prefixed = ROSTER.STEM_PREFIX + agent
-    if prefixed in roster:
-        return prefixed
-    if agent.startswith(ROSTER.STEM_PREFIX):
-        bare = agent[len(ROSTER.STEM_PREFIX):]
-        if bare in roster:
-            return bare
-    return None
 
 
 def read_user_pending_patterns(
@@ -1990,21 +1249,23 @@ def read_user_pending_patterns(
         - roster-mismatch rows — agent is not an agents/*.md stem: stderr WARN
           + loop-event emit, never a silent drop (Precondition Loud-Fail); the
           row moves to 'dormant' (_put_roster_dormant)
-        - keyless rows — no primary metric key, so not eligible: stderr WARN +
-          loop-event emit, never a silent drop
+        - keyless rows — no primary metric key, so not eligible: a loop-event
+          emit per row, never a silent drop. A discovery family's row is keyless
+          by design and is counted into one INFO line; any other keyless row
+          keeps its own stderr WARN
 
     live: False in a no-write cycle — a roster-mismatch row's move is logged only.
 
     Returns at most `limit` entries, tier-normalized to 'user-pending'.
     """
-    if not HAS_PG_PATTERN_READ:
+    if not pg_access.HAS_PG_PATTERN_READ:
         sys.stderr.write(
             "[daemon-cycle] WARN: PG pattern intake unavailable (helper import "
             "failed) — 0 patterns this cycle; learning-log.md is not a fallback\n"
         )
         return []
 
-    rows = _pg_read_pending_patterns()
+    rows = pg_access._pg_read_pending_patterns()
     # Roster for intake-side agent validation. Empty set (glob failure) →
     # validation skipped (fail-open, no legitimate drop).
     roster = _agent_roster(agents_dir)
@@ -2013,6 +1274,7 @@ def read_user_pending_patterns(
     event_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00.000Z")
 
     patterns: list[Pattern] = []
+    design_skip_agents: list[str] = []
     for row in rows:
         agent = row["agent"]
         # Skip cross-cutting "전체"/ALL — not actionable per agent file.
@@ -2039,13 +1301,8 @@ def read_user_pending_patterns(
         # After the roster check, so a roster-absent row still reports
         # roster-mismatch whether or not it carries a key.
         if not row.get("metric_key"):
-            _warn_pattern_skip(
-                agent,
-                signature,
-                event_ts,
-                eval_result=NO_METRIC_KEY_EVAL,
-                reason=NO_METRIC_KEY_REASON,
-            )
+            if _send_keyless_skip(agent, signature, event_ts):
+                design_skip_agents.append(agent)
             continue
         discovered = row["discovered_date"]
         patterns.append(
@@ -2062,71 +1319,20 @@ def read_user_pending_patterns(
             )
         )
 
+    _send_keyless_skip_count(design_skip_agents)
     patterns.sort(key=lambda p: p.freq_int, reverse=True)
     return patterns[:limit]
 
 
-def _warn_roster_mismatch(agent: str, signature: str, event_ts: str) -> None:
-    """Roster-mismatch intake row → stderr WARN + loop-event emit, then skip.
-
-    A dropped intake row must stay observable (Precondition Loud-Fail):
-    eval_result='roster-mismatch' rows in core.autoagent_loop_events surface
-    the drop to the monitor; the stderr line names the offending agent value
-    for log-side triage.
-    """
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: intake roster mismatch — agent {agent!r} is not "
-        f"an agents/*.md stem (signature: {signature[:80]!r}); pattern skipped, "
-        "loop event emitted\n"
-    )
-    # Census class — one row per (day, agent, cause); no subject to adjudicate.
-    _invoke_pg_helper(
-        {
-            "op": "write_autoagent_loop_event",
-            "args": {
-                "event_ts": event_ts,
-                "agent": agent[:64],  # varchar(64) guard — mirrors the aggregator
-                "eval_result": "roster-mismatch",
-                "changes_added": 0,
-                "changes_removed": 0,
-                "rice": None,
-                "subject": None,
-            },
-        }
-    )
-
-
-def _put_roster_dormant(pattern_id: int, *, live: bool) -> None:
-    """Move an off-roster intake row to 'dormant' so it stops re-entering intake.
-
-    'dormant' is non-terminal: the aggregator's next passing pair returns it to
-    'identified' only once its agent is on the agent registry, or while that
-    registry is unreadable; an agent still off the roster is then moved again by
-    the next writing cycle. A not-matched answer (row moved since the read, or a
-    schema without the label) leaves the row in whatever status it holds.
-    """
-    if not live:
-        sys.stderr.write(
-            f"[daemon-cycle] roster mismatch (no-write cycle): learning_log "
-            f"id={pattern_id} would move to dormant\n"
-        )
-        return
-    result = _pg_put_learning_pattern_status(pattern_id, "dormant", ROSTER.MISMATCH_REASON)
-    if result.outcome == TRANSITION_FAILED:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: roster mismatch — learning_log id={pattern_id} not "
-            "moved to dormant: the call never completed, retried next cycle\n"
-        )
-
-
 def _resolve_agent_limit(limit: int | None) -> int:
-    """Normalize the per-cycle agent cap — 0/negative/None → unlimited sentinel.
+    """Normalize the per-cycle agent cap — a positive int caps, 0/negative → unlimited sentinel.
 
-    Receives DEFAULT_PATTERN_LIMIT (=AUTOAGENT_AGENT_LIMIT env) or --limit. Only
-    positive ints are treated as a ceiling; everything else → UNLIMITED_AGENTS.
+    Receives DEFAULT_PATTERN_LIMIT (=AUTOAGENT_AGENT_LIMIT env) or --limit. None = neither
+    was given → daemon-config.json cycle_max_agents, which the loader already validated
+    and which defaults to daemon_config.DEFAULT_CYCLE_MAX_AGENTS; its "0" is unlimited too.
     """
     if limit is None:
-        return UNLIMITED_AGENTS
+        limit = int(CYCLE_MAX_AGENTS)
     if limit <= 0:
         return UNLIMITED_AGENTS
     return limit
@@ -2134,127 +1340,6 @@ def _resolve_agent_limit(limit: int | None) -> int:
 
 # -- generation step 2: ask Haiku for a patch proposal ----------------------
 
-
-_PROMPT_TEMPLATE = """You are an instruction-tuning assistant for AutoAgent.
-
-A learning pattern has been observed and queued for user review:
-
-PATTERN:
-- date: {pattern_date}
-- agent: {pattern_agent}
-- label: {pattern_label}
-- frequency: {pattern_freq}
-{pattern_evidence}
-
-CURRENT AGENT INSTRUCTION FILE (target for patch):
-path: {agent_path}
----
-{agent_excerpt}
----
-
-YOUR TASK:
-Propose a SMALL, targeted patch (≤ 5 added lines) to the BODY (after the YAML
-frontmatter, i.e. after the second '---') that addresses the observed failure
-pattern. The patch should add a concrete guardrail, work-rule, or pre-execution
-check that prevents recurrence. DO NOT touch the frontmatter (name/description/
-tools/skills/scope). The diff MUST be a pure ADD: it adds lines and removes or
-rewrites none, even where the file ALREADY carries a rule addressing this
-signal — a diff that removes or rewrites an existing line is refused.
-
-Output STRICT format. The DIFF section MUST be raw unified-diff text with the
-following exact headers (no ```diff fences, no ``` of any kind, no surrounding
-prose). Use ONLY the bare filename as in this example:
-
-RATIONALE: <one or two sentences explaining why this patch helps>
-TOUCHES_FRONTMATTER: false
-ADDED_LINES: <integer count of new lines>
-DIFF:
---- a/{agent_basename}
-+++ b/{agent_basename}
-@@ -<line>,<count> +<line>,<count> @@
- <one or two context lines copied EXACTLY from the file above>
-+<your new line(s) — '+' prefix on each>
- <one or two context lines copied EXACTLY from the file above>
-
-Rules for the DIFF block (it is applied with `git apply`, which reads these lines verbatim):
-- NO markdown fences (no ```, no ```diff). Raw lines only.
-- Context lines MUST start with a single space and match the file byte-for-byte.
-- New lines MUST start with '+' and NOT be wrapped in quotes.
-- Place additions inside an `<!-- EDITABLE:BEGIN -->` / `<!-- EDITABLE:END -->`
-  section when one exists for the topic — never edit outside editable regions.
-"""
-
-
-# Consolidated per-AGENT prompt — takes all of an agent's pair-passing
-# signals and authors one multi-hunk unified diff. All hunks share a single
-# current-file snapshot, so one `git apply` applies them atomically (no intra-run
-# cascade). Output format identical to the single-pattern _PROMPT_TEMPLATE.
-_CONSOLIDATED_PROMPT_TEMPLATE = """You are an instruction-tuning assistant for AutoAgent.
-
-Multiple learning signals for ONE agent have each passed a detection window and
-the confirmation window that follows it, and are queued for review. Author ONE
-consolidated patch.
-
-TARGET AGENT: {pattern_agent}
-
-OBSERVED LEARNING SIGNALS (patterns flagged for this agent):
-{signals_block}
-{avoid_patterns_block}{prior_attempts_block}{landed_history_block}
-CURRENT AGENT INSTRUCTION FILE (target for patch):
-path: {agent_path}
----
-{agent_excerpt}
----
-
-YOUR TASK:
-Propose ONE coherent patch to the BODY (after the YAML frontmatter, i.e. after
-the second '---') that addresses the observed failure signals. The patch MAY
-contain MULTIPLE hunks (one per distinct location/signal) — author them ALL in a
-SINGLE unified diff computed against the file shown above, so every hunk applies
-atomically via one `git apply`. Each hunk adds a concrete guardrail, work-rule,
-or pre-execution check that prevents recurrence. DO NOT touch the frontmatter
-(name/description/tools/skills/scope). Every hunk MUST be a pure ADD: it adds
-lines and removes or rewrites none, even where the file ALREADY carries a rule
-addressing a signal — a diff that removes or rewrites an existing line is
-refused.
-Keep the TOTAL added lines small (≤ 5 across all hunks).
-
-Output STRICT format. The DIFF section MUST be raw unified-diff text with the
-following exact headers (no ```diff fences, no ``` of any kind, no surrounding
-prose). Use ONLY the bare filename as in this example:
-
-RATIONALE: <one or two sentences explaining why this consolidated patch helps>
-TOUCHES_FRONTMATTER: false
-ADDED_LINES: <integer count of new lines across ALL hunks>
-DIFF:
---- a/{agent_basename}
-+++ b/{agent_basename}
-@@ -<line>,<count> +<line>,<count> @@
- <one or two context lines copied EXACTLY from the file above>
-+<your new line(s) — '+' prefix on each>
-@@ -<line>,<count> +<line>,<count> @@
- <context line for the SECOND location, copied EXACTLY>
-+<your new line(s) for the second hunk>
-
-Rules for the DIFF block (it is applied with `git apply`, which reads these lines verbatim):
-- NO markdown fences (no ```, no ```diff). Raw lines only.
-- Context lines MUST start with a single space and match the file byte-for-byte.
-- New lines MUST start with '+' and NOT be wrapped in quotes.
-- Multiple hunks are encouraged when signals point to different sections — each
-  hunk needs its own `@@ -L,N +L,N @@` header with context from THAT location.
-- Place additions inside an `<!-- EDITABLE:BEGIN -->` / `<!-- EDITABLE:END -->`
-  section when one exists for the topic — never edit outside editable regions.
-"""
-
-# IANA tz first components (+ legacy slash-bearing links like US/Pacific) — an
-# allowlist keeps the tz-stamped reset notice detectable for ANY user timezone
-# ([meta].timezone is free-form IANA), while generic "(word/word)" error text
-# stays unmatched: a quota false-positive once masked a real failure, so
-# precision is load-bearing here.
-_IANA_TZ_REGIONS = (
-    r"Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe"
-    r"|Indian|Pacific|Etc|US|Canada|Mexico|Brazil|Chile"
-)
 
 # Quota-limit detection patterns. When the claude CLI exits non-zero, inspect
 # (stderr + stdout) for budget / rate / usage ceiling signals. Match →
@@ -2292,246 +1377,6 @@ def _detect_quota_limit(stderr: str, stdout: str) -> bool:
     """
     combined = (stderr or "") + "\n" + (stdout or "")
     return any(pat.search(combined) for pat in _HAIKU_QUOTA_PATTERNS)
-
-
-# Local --max-budget-usd ceiling signal — a self-inflicted config failure,
-# distinct from external quota. Split out of the quota set (the false-positive was
-# the root cause of disguising it as external quota).
-_BUDGET_TOO_LOW_PATTERN: re.Pattern[str] = re.compile(
-    r"Exceeded\s+USD\s+budget", re.IGNORECASE
-)
-
-
-def _detect_budget_too_low(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI tripped the LOCAL --max-budget-usd ceiling.
-
-    Distinct from ``_detect_quota_limit`` — this is a self-inflicted local
-    budget-config failure, NOT an external Anthropic quota/rate cap.
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return bool(_BUDGET_TOO_LOW_PATTERN.search(combined))
-
-
-# Auth-failure detection patterns. The launchd 04:30 `claude -p` Haiku call runs
-# in a non-interactive session that cannot refresh an expired Keychain OAuth
-# token → returncode 1 + "API Error: 401 Invalid authentication credentials".
-# This is INFRA (credential), NOT a quality reject and NOT a usage/quota cap —
-# misclassifying it as quota mislabels the cost-guard chip as a "Spending guard"
-# warning. The auth check runs BEFORE quota/budget so a 401 routes to
-# parse_mode='auth-failure' → haiku_status='skipped:auth'.
-#
-# PRECISION-CONSTRAINED (auth runs before quota → an over-broad pattern would
-# STEAL a genuine quota signal):
-#   - NO bare "unauthorized" token — it matches the quota string
-#     "unauthorized region blocked by rate-limit" (which must still → quota).
-#   - 403 ONLY anchored as "API Error: 403" / "HTTP 403" — a bare \b403\b would
-#     match path tokens like /v1/403-foo.
-# The "401 The socket connection was closed unexpectedly" variant is caught ONLY
-# when the CLI prefixes it with "API Error: 401" (the realistic shape). A BARE
-# "401 The socket..." string (no prefix) falls through to the generic non-zero
-# branch — acceptable: no misclassification, no quota theft. A bare \b401\b is
-# deliberately NOT added (it would match path/version tokens).
-_HAIKU_AUTH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Invalid\s+authentication\s+credentials", re.IGNORECASE),
-    re.compile(r"Failed\s+to\s+authenticate", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*401", re.IGNORECASE),
-    re.compile(r"HTTP\s*401", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*403", re.IGNORECASE),
-    re.compile(r"HTTP\s*403", re.IGNORECASE),
-)
-
-
-def _detect_auth_failure(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI output exhibits an AUTH/credential signature.
-
-    Searches concatenated (stderr + stdout) for 401/403 credential-failure
-    signals (expired non-interactive OAuth token). Distinct from
-    ``_detect_quota_limit`` (external usage cap) and ``_detect_budget_too_low``
-    (local config). PRECISION-CONSTRAINED so the quota string "unauthorized
-    region blocked by rate-limit" never matches here (it must still → quota).
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return any(pat.search(combined) for pat in _HAIKU_AUTH_PATTERNS)
-
-
-# Credential/token-shaped substrings that MUST be scrubbed before a failure
-# stream head is persisted into the cycle report row. A 401 error stream can echo
-# the rejected token; the serialized row is a stored, broadly-read artifact (PG +
-# monitor dashboard), so it MUST NOT carry a live-looking credential.
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}"),         # Anthropic API key
-    re.compile(r"sk-[A-Za-z0-9]{20,}"),                # generic sk- key
-    re.compile(r"Bearer\s+[A-Za-z0-9._\-]{12,}", re.IGNORECASE),  # bearer token
-    re.compile(r"eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),  # JWT
-)
-_SECRET_PLACEHOLDER = "[REDACTED]"
-
-
-def redact_secrets(text: str) -> str:
-    """Scrub credential/token-shaped substrings from a failure stream head.
-
-    Security (LLM02 / core-security Secret Management): the failure_raw_head field
-    is persisted into the cycle report JSON + PG, which the monitor dashboard
-    reads. A 401 stream may echo the rejected token, so credential-shaped
-    substrings are replaced with a placeholder before storage. Bounded, pure, no
-    side effects.
-    """
-    if not text:
-        return ""
-    scrubbed = text
-    for pat in _SECRET_PATTERNS:
-        scrubbed = pat.sub(_SECRET_PLACEHOLDER, scrubbed)
-    return scrubbed
-
-
-def flatten_log_field(value: object, *, default: str = "") -> str:
-    """Collapse one interpolated value into a single line of a log record.
-
-    Security (LLM05 Improper Output Handling): the pre-verify status, axis keys
-    and rationale are LLM-authored — the rationale is parsed with ``re.DOTALL``
-    and is routinely multi-line — yet they are interpolated into one-line stderr
-    records an operator reads as update-log entries. An embedded line terminator
-    ends the record early and starts a fresh one that reads as a genuine entry,
-    so a rejection can forge an acceptance. Treat every interpolated field as
-    untrusted DATA, not as text being formatted.
-
-    ``str.split()`` with no argument splits on every ``str.isspace()`` character,
-    so one definition covers \\n, \\r, \\t, U+0085 NEL, U+2028 LINE SEPARATOR and
-    U+2029 — the set a log file, a terminal, an editor and a JS-based viewer may
-    each break on. Content is preserved in full (whitespace runs collapse to a
-    single space); nothing is truncated or dropped, so a multi-line rationale
-    arrives as ONE legible record instead of several forgeable ones.
-
-    Bounded, pure, no side effects. Scope limit, stated so it is not assumed
-    wider: this guarantees one record per event. It does NOT address field
-    confusion WITHIN a record — a rationale may still contain the text
-    ``status=`` — which is tolerable while these records are read by humans and
-    parsed by nothing.
-    """
-    # `value or ""` would fold a falsy non-None value (0, False) into the default,
-    # dropping content the docstring above promises to preserve.
-    text = " ".join(("" if value is None else str(value)).split())
-    return text or default
-
-
-# Transient-infra detection patterns. A non-zero CLI exit (or a timeout) whose
-# output exhibits a TRANSIENT signature — Overloaded / HTTP 529 / connection reset
-# / temporary unavailability — is an ephemeral infra blip (the fixed 04:30 KST run
-# coincides with a backend overload window). Unlike quota / budget-too-low (which
-# are FUTILE to retry — the cap is real), a transient failure is recoverable by a
-# short bounded backoff retry → parse_mode='transient-overload' on exhaustion →
-# haiku_status='skipped:transient'. The transient check MUST run BEFORE
-# budget-too-low / quota so those keep their no-retry short-circuit (re-calling a
-# real cap is wasted spend, LLM10). Compiled module-level → no per-call recompile.
-_TRANSIENT_OVERLOAD_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"overloaded_error", re.IGNORECASE),
-    re.compile(r"Overloaded", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*529", re.IGNORECASE),
-    re.compile(r"(?<!\d)529(?!\d)"),
-    re.compile(r"(?<!\d)503(?!\d)"),
-    re.compile(r"service\s+unavailable", re.IGNORECASE),
-    re.compile(r"temporarily\s+unavailable", re.IGNORECASE),
-    re.compile(r"fetch\s+failed", re.IGNORECASE),
-    re.compile(r"request\s+(?:timed\s+out|timeout)", re.IGNORECASE),
-    re.compile(r"ECONNRESET", re.IGNORECASE),
-    re.compile(r"connection\s+reset", re.IGNORECASE),
-    re.compile(r"network\s+error", re.IGNORECASE),
-)
-
-
-def _detect_transient_overload(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI output exhibits a TRANSIENT infra signature.
-
-    Searches concatenated (stderr + stdout) for ephemeral backend-overload /
-    network-blip signals (Overloaded, HTTP 529/503, connection reset, fetch
-    failed, request timeout). Distinct from ``_detect_quota_limit`` /
-    ``_detect_budget_too_low`` — those are real caps (no retry), this class is
-    recoverable by a short bounded backoff retry.
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return any(pat.search(combined) for pat in _TRANSIENT_OVERLOAD_PATTERNS)
-
-
-# Bounded transient-overload retry budget (LLM10 unbounded-consumption guard).
-# MAX = 2 retries → 3 attempts total. Each retry re-invokes _invoke_haiku_cli,
-# which re-passes --max-budget-usd so per-call USD spend stays CLI-bounded; the
-# retry count itself is bounded here. Exponential backoff base (seconds) + jitter
-# ceiling spread the retries off the synchronized 04:30 overload window.
-MAX_TRANSIENT_RETRIES = 2
-_TRANSIENT_BACKOFF_BASE_SEC = 2.0
-_TRANSIENT_BACKOFF_JITTER_SEC = 1.0
-# Timeout-class backoff — FLAT (constant + jitter), not the exponential ladder.
-# A timeout already burned HAIKU_TIMEOUT_SEC → a 2s wait retries into the stall.
-# Flat over exponential: doubling the 2nd wait buys no extra stall clearance.
-# Band 30-60s; env-overridable (a chronically slower backend wants the top).
-# Orthogonal to the escalated retry bound — the wait clears the stall, the bound
-# sizes the call.
-_TRANSIENT_TIMEOUT_BACKOFF_SEC = float(
-    os.environ.get("AUTOAGENT_TRANSIENT_TIMEOUT_BACKOFF_SEC", "45.0") or "45.0"
-)
-
-
-# Parse-failure retry suffix, appended to the unchanged base prompt
-# Header tokens = the `_parse_haiku_response` strict-regex contract
-_HAIKU_STRICT_RETRY_SUFFIX = """
-
-CRITICAL — STRICT FORMAT REQUIRED (retry attempt):
-Your previous response did not include the required `RATIONALE:` and `DIFF:`
-header markers. Output MUST start with these exact tokens on their own lines,
-no preamble, no markdown, no commentary:
-
-RATIONALE: <one paragraph — single line — explaining why this patch helps>
-TOUCHES_FRONTMATTER: false
-ADDED_LINES: <integer>
-DIFF:
-<unified-diff text — raw lines, no fences>
-
-Failure to emit these EXACT headers will cause the patch to be auto-rejected.
-"""
-
-
-def _probe_anthropic_reachable() -> str:
-    """Bounded FAIL-OPEN DNS/TCP reachability probe to the Anthropic API host.
-
-    LLM10 / Loud-Fail: this is diagnostic instrumentation only — it MUST NEVER
-    raise, fail, or block the cycle. A probe error is itself a captured datum
-    ('probe-error'), not a fault. Bounded to HAIKU_PROBE_TIMEOUT_SEC (~2s) so a
-    network stall cannot stretch the failure boundary.
-
-    Returns one of: 'reachable' | 'unreachable' | 'probe-error'. DNS/TCP only —
-    no TLS handshake, no HTTP request (the goal is "could we reach the host",
-    distinguishing a network outage from an API-side failure).
-    """
-    try:
-        with socket.create_connection(
-            (HAIKU_PROBE_HOST, HAIKU_PROBE_PORT), timeout=HAIKU_PROBE_TIMEOUT_SEC
-        ):
-            return "reachable"
-    except (OSError, socket.timeout):
-        # Network unreachable / DNS failure / connection refused / timeout — a
-        # genuine "host not reachable" verdict (still fail-open, never raises).
-        return "unreachable"
-    except Exception:  # noqa: BLE001 — fail-open: a probe must never break the cycle
-        return "probe-error"
-
-
-@dataclass(frozen=True)
-class HaikuFailureEvidence:
-    """Structured per-call Haiku-failure evidence (Loud-Fail instrumentation).
-
-    The six failure_* fields are spread explicitly onto the PatchProposal in
-    _build_failure_proposal so the discriminator + per-call evidence survive
-    in-process and into the cycle report JSON. failure_class is supplied
-    separately by the caller (the classify_failure_rationale taxonomy — the
-    single SoT).
-    """
-
-    failure_returncode: int | None
-    failure_signal: str
-    failure_duration_ms: int | None
-    failure_attempt: int | None
-    failure_probe_result: str
-    failure_log_path: str
 
 
 def _capture_haiku_failure(
@@ -2615,8 +1460,8 @@ def _build_failure_proposal(
     Single boilerplate site for the 5 Haiku failure branches — captures the
     structured evidence (signal / duration / attempt / bounded probe / per-call
     untruncated log) and derives failure_class from classify_failure_rationale so
-    the in-cycle class is the same single SoT the persisted-history de-conflation
-    keys on. completed=None covers the timeout/CLI-missing early-exit paths.
+    the in-cycle class is the same single SoT the kill streak reads off
+    stored rows. completed=None covers the timeout/CLI-missing early-exit paths.
     """
     evidence = _capture_haiku_failure(
         agent=target_file.stem,
@@ -2663,6 +1508,37 @@ def _write_knob_fatal_lines(knob_errors: dict[str, str]) -> None:
         )
 
 
+def _get_budget_config_errors() -> list[str]:
+    """daemon-config.json faults that would drop or break the cycle budget, one entry each.
+
+    The loader already fell back for each (defaults, or a "0.00" ceiling); _main still
+    exits DAEMON_CONFIG_INVALID, so a mistyped file never runs a cycle without the
+    ceiling the operator meant to set. A rejected per-call cap is not one of them: the
+    loader replaced it with its default and named it in VALUE_ERRORS, which _main WARNs.
+    """
+    errors: list[str] = []
+    if CONFIG_FILE_ERROR:
+        errors.append(
+            f"could not be used ({CONFIG_FILE_ERROR}) — every saved value, "
+            "cycle_max_budget_usd included, would fall back to its default"
+        )
+    if CYCLE_BUDGET_ERROR:
+        errors.append(f"cycle_max_budget_usd={CYCLE_BUDGET_ERROR}")
+    if CYCLE_AGENTS_ERROR:
+        errors.append(f"cycle_max_agents={CYCLE_AGENTS_ERROR}")
+    return errors
+
+
+def _write_budget_fatal_lines(errors: list[str]) -> None:
+    """One FATAL stderr line per _get_budget_config_errors entry."""
+    for error in errors:
+        sys.stderr.write(
+            f"[daemon-cycle] FATAL: daemon-config.json {flatten_log_field(error)} "
+            f"— fix the file or re-save it from the monitor Model Config screen "
+            f"(path={DAEMON_CONFIG_PATH})\n"
+        )
+
+
 def _get_tier_call(role: Literal["worker", "pre_verify"]) -> tuple[list[str], dict[str, str]]:
     """Extra argv + child env for one `claude -p` call, from that role's tier knobs.
 
@@ -2672,7 +1548,12 @@ def _get_tier_call(role: Literal["worker", "pre_verify"]) -> tuple[list[str], di
     --effort, so the knob would otherwise lose silently.
     """
     knobs = TIER_KNOBS[role]
-    env = {**os.environ, "OTEL_METRICS_EXPORTER": "none"}
+    # Allowlisted env (claude_call_sandbox): the CLI's auth/config/proxy vars
+    # only, so a prompt-injected call has none of the daemon's other secrets.
+    env = {**build_child_env(), "OTEL_METRICS_EXPORTER": "none"}
+    # the held token (_hold_claude_oauth_token): added here and nowhere else
+    if _CLAUDE_OAUTH_TOKEN and CLAUDE_OAUTH_TOKEN_ENV not in env:
+        env[CLAUDE_OAUTH_TOKEN_ENV] = _CLAUDE_OAUTH_TOKEN
     tier_argv: list[str] = []
     if knobs.effort:
         tier_argv = ["--effort", knobs.effort]
@@ -2721,23 +1602,29 @@ def _invoke_haiku_cli(
             parse_mode="skipped",
         ), 0
     tier_argv, env = _get_tier_call("worker")
+    spend_ledger._CYCLE_LEDGER.charge(WORKER_MAX_BUDGET_USD)
     started = time.perf_counter()
     try:
-        completed = subprocess.run(  # nosec — list form, no shell=True
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", WORKER_MAX_BUDGET_USD,
-                "--model", WORKER_MODEL,
-                *tier_argv,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=env,
-        )
+        # Text-only call: no tools, no MCP, no user settings, empty owner-only
+        # cwd (claude_call_sandbox) — the prompt embeds attacker-influenced text.
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # nosec — list form, no shell=True
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", WORKER_MAX_BUDGET_USD,
+                    "--model", WORKER_MODEL,
+                    *SANDBOX_ARGV,
+                    *tier_argv,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+                env=env,
+                cwd=call_cwd,
+            )
         duration_ms = int((time.perf_counter() - started) * 1000)
         return completed, None, duration_ms
     except subprocess.TimeoutExpired as exc:
@@ -2875,19 +1762,6 @@ def generate_consolidated_proposal(
     )
 
 
-def _get_skipped_proposal(target_file: Path, rationale: str) -> PatchProposal:
-    """An empty proposal no generator call authored."""
-    return PatchProposal(
-        target_file=str(target_file),
-        rationale=rationale,
-        proposed_diff="",
-        touched_frontmatter=False,
-        estimated_added_lines=0,
-        raw_response="",
-        parse_mode="skipped",
-    )
-
-
 def _build_consolidated_prompt(agent: str, patterns: list[Pattern], target_file: Path) -> str:
     """The consolidated prompt: the agent's signals, its optimizer-side memory and its whole body."""
     # Whole body: a head slice hides the editable regions the model must edit into.
@@ -2908,7 +1782,7 @@ def _build_consolidated_prompt(agent: str, patterns: list[Pattern], target_file:
 
 
 def _get_avoid_patterns_block(agent: str) -> str:
-    """Optimizer-side memory (SkillOpt R2): this agent's known-bad diff shapes; PG-off or an
+    """Optimizer-side memory: this agent's known-bad diff shapes; PG-off or an
     empty history → "" → block omitted cleanly."""
     failures = _fetch_pre_verify_failures(agent)
     failures_body = _render_pre_verify_failures_block(failures) if failures else ""
@@ -2916,19 +1790,6 @@ def _get_avoid_patterns_block(agent: str) -> str:
         "diff types that previously failed pre_verify for this agent "
         "(patterns to avoid):\n" + failures_body + "\n"
         if failures_body
-        else ""
-    )
-
-
-def _get_prior_attempts_block(attempts: list[PriorAttempt]) -> str:
-    """Feedback half: what this agent already trialled; "" when it trialled nothing."""
-    attempts_body = _render_prior_attempts_block(attempts)
-    return (
-        "prior trial attempts for this agent, with their measured effect from the trial "
-        "ledger (an entry marked LANDED is already in the body — build on it, never "
-        "re-propose it; an entry marked NOT LANDED was trialled and did not land — never "
-        "re-propose it unchanged):\n" + attempts_body + "\n"
-        if attempts_body
         else ""
     )
 
@@ -3141,7 +2002,7 @@ def _run_haiku_with_retry(
         # No retry: a 401 already broke the transient loop above
         # (is_exit_transient=False), and re-calling an expired credential is
         # futile. The precision-constrained patterns never steal a quota signal.
-        if _detect_auth_failure(completed.stderr, completed.stdout):
+        if detect_auth_failure(completed.stderr, completed.stdout):
             return _build_failure_proposal(
                 target_file=target_file,
                 rationale=(
@@ -3237,7 +2098,7 @@ def _run_haiku_with_retry(
 
     # If retry parsed cleanly, prefer retry result with explicit 'retried' tag
     # (NOT 'strict') — caller (run_cycle) detects this via parse_mode and
-    # records haiku_status='ok:retried'. Per C2: no silent coerce.
+    # records haiku_status='ok:retried'. No silent coerce.
     # The retry inherits the ladder's bound (effective_timeout_sec), so it also
     # inherits the escalation fact — otherwise an escalated-bound retry reads as
     # a normal-bound one.
@@ -3260,719 +2121,8 @@ def _run_haiku_with_retry(
     return first_proposal
 
 
-def _neutralize_field(text: str, *, cap: int = 160) -> str:
-    """Flatten newlines then repr-quote agent-authored free-text for prompt injection.
-
-    Agent-authored summary/label originate from [COMPLETION] blocks that are
-    influenceable by tool outputs / fetched URLs / file content (untrusted relay).
-    Flattening embedded newlines collapses any line-start RATIONALE:/DIFF:/'--- a/'
-    /'+++ b/'/@@ marker so no fake diff/response anchor survives at line-start, and
-    the repr-quote (mirroring the adjacent confidence!r/metric_pass!r) delimits the
-    value — preserving every semantic word the generation-Haiku needs (LLM01).
-    """
-    return repr(" ".join((text or "")[:cap].splitlines()))
-
-
-def _render_signals_block(
-    patterns: list[Pattern], evidence: dict[str, PatternEvidence] | None
-) -> str:
-    """OBSERVED LEARNING SIGNALS block — one date/frequency/label line per signal, then
-    its evidence lines indented beneath it."""
-    if not patterns:
-        return "(no patterns flagged)"
-    lines: list[str] = []
-    for i, p in enumerate(patterns, start=1):
-        lines.append(
-            f"{i}. [{p.date}] freq={p.frequency} — {_neutralize_field(p.label)}"
-        )
-        lines.extend(f"   {line}" for line in _render_pattern_evidence(p, evidence))
-    return "\n".join(lines)
-
-
 # Stamped on every proposal row; bump whenever the generation prompt's input set changes.
 GENERATOR_INPUT_VERSION = "gen-inputs-2"
-
-# Triggering spawns listed per pattern, newest first; the rest are counted.
-MACHINE_FACTS_SPAWN_LIMIT = 10
-
-
-def _fetch_pattern_evidence(agent: str) -> dict[str, PatternEvidence] | None:
-    """The agent's per-key evidence over today's pair windows; None = unavailable.
-
-    Fail-open like the pre-verify memory: intake already failed closed on the floor, and
-    a missing evidence read only thins the prompt.
-    """
-    if not HAS_PG_PATTERN_READ:
-        return None
-    windows = get_pair_windows(_get_utc_now())
-    # judged at the day anchor, the instant the intake re-check judged the floor at
-    return _pg_read_pattern_evidence(agent, windows, windows.end)
-
-
-def _render_pattern_evidence(
-    pattern: Pattern, evidence: dict[str, PatternEvidence] | None
-) -> list[str]:
-    """Metric key, confirmation rate vs the floor-half baseline, then the triggering
-    spawns' machine facts — every value through _neutralize_field (LLM01)."""
-    key_line = f"metric key: {_neutralize_field(str(pattern.metric_key))}"
-    found = None if evidence is None else evidence.get(pattern.metric_key or "")
-    if found is None:
-        return [key_line, f"evidence: {_neutralize_field('unavailable')}"]
-    confirmation, baseline = found.floor.confirmation, found.floor.baseline
-    confirmation_rate = _neutralize_field(
-        f"{confirmation.events}/{confirmation.spawns}"
-    )
-    baseline_rate = _neutralize_field(f"{baseline.events}/{baseline.spawns}")
-    lines = [
-        key_line,
-        f"confirmation rate: {confirmation_rate}"
-        f" vs floor-half baseline rate: {baseline_rate}",
-        "machine facts of the triggering spawns"
-        " (metric events in the confirmation window): "
-        f"{_neutralize_field(str(len(found.triggering)))}",
-    ]
-    listed = found.triggering[:MACHINE_FACTS_SPAWN_LIMIT]
-    lines.extend(_render_machine_facts(spawn) for spawn in listed)
-    omitted = len(found.triggering) - len(listed)
-    if omitted:
-        lines.append(f"more not listed: {_neutralize_field(str(omitted))}")
-    return lines
-
-
-def _render_machine_facts(spawn: TriggeringSpawn) -> str:
-    tool_use = (
-        "unrecorded" if spawn.tool_use_actual is None else str(spawn.tool_use_actual)
-    )
-    attribution = ",".join(spawn.attribution_sources) or "none recorded"
-    return (
-        f"spawn: overage_rows={_neutralize_field(str(spawn.overage_rows))}"
-        f" attribution_source={_neutralize_field(attribution)}"
-        f" verified_fail={_neutralize_field(str(spawn.verified_fail_rows))}"
-        f" tool_use_actual={_neutralize_field(tool_use)}"
-    )
-
-
-_HAIKU_RATIONALE_RE = re.compile(r"^RATIONALE:\s*(.+)$", re.MULTILINE)
-_HAIKU_TOUCHES_RE = re.compile(r"^TOUCHES_FRONTMATTER:\s*(\S+)", re.MULTILINE)
-_HAIKU_DIFF_RE = re.compile(r"^DIFF:\s*\n(.+)\Z", re.MULTILINE | re.DOTALL)
-
-# Fuzzy fallback regex — case-insensitive + tolerant of partial markers.
-# Triggered ONLY when strict regex misses; result tagged parse_mode='fuzzy'
-# (explicit status — NO silent coerce).
-#   - Rationale fuzzy: first paragraph after `rationale[:\s]+` until \n\n or DIFF/end
-#   - DIFF fuzzy: prefer `diff:\s*\n` anchor; fall back to first --- a/ ... +++ b/
-#     block (raw unified-diff hunk emitted without DIFF: header)
-_HAIKU_RATIONALE_FUZZY_RE = re.compile(
-    r"rationale[:\s]+(.+?)(?=\n\s*\n|\n\s*diff[:\s]|\Z)",
-    re.IGNORECASE | re.DOTALL,
-)
-_HAIKU_DIFF_FUZZY_HEADER_RE = re.compile(
-    r"diff[:\s]*\n(.+?)\Z",
-    re.IGNORECASE | re.DOTALL,
-)
-_HAIKU_DIFF_FUZZY_ANCHOR_RE = re.compile(
-    r"(^---\s+a/.+?\Z)",
-    re.MULTILINE | re.DOTALL,
-)
-
-# -- Diff normalization -----------------------------------------------------
-#
-# Background:
-#   Raw Haiku output carries markdown fences (```diff / ```) and may omit
-#   unified-diff headers (--- a/path / +++ b/path / @@ -L,N +L,N @@), which
-#   makes `git apply --check` return rc=128 ("No valid patches in input")
-#   and funnels the patch into the pending-resolver target_drift bucket.
-#   Normalization below repairs the diff before it reaches `git apply`.
-#
-# Strategy (hybrid — strip fences + server-side difflib reconstruction):
-#   1) Strip ```diff / ``` markdown fences (LLM keeps emitting them despite
-#      the "no fences" instruction in the prompt).
-#   2) If the stripped body is already a valid unified diff (has --- and +++
-#      headers + at least one @@ hunk), keep it as-is.
-#   3) Otherwise, treat the body as a fragment of context+'+' lines:
-#        - Find an anchor by matching the first context line against the
-#          target file; compute real line numbers.
-#        - Emit synthetic --- / +++ / @@ headers + the body.
-#        - If no anchor found, fall back to a difflib-generated patch that
-#          appends to the end of the last <!-- EDITABLE:END --> region (or
-#          EOF) — always produces a syntactically valid unified diff.
-#   4) Validate the final output with `git apply --check`; on rc=128 (parser
-#      reject), log a WARN to stderr and return the original raw text so the
-#      pending-resolver still records target_drift instead of vacuous-zero.
-
-_FENCE_OPEN_RE = re.compile(r"^\s*```(?:diff|patch|unified|udiff)?\s*$", re.MULTILINE)
-_FENCE_CLOSE_RE = re.compile(r"^\s*```\s*$", re.MULTILINE)
-_UNIFIED_HEADER_RE = re.compile(r"^---\s+[ab]/.+$", re.MULTILINE)
-_UNIFIED_HUNK_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@", re.MULTILINE)
-# Capturing variant — group(start_old, len_old, start_new, len_new, trailer).
-# Trailer = optional `@@ section heading` suffix git emits after the second @@.
-_UNIFIED_HUNK_CAPTURE_RE = re.compile(
-    r"^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$"
-)
-
-
-def _strip_markdown_fences(raw: str) -> str:
-    """Drop any ```diff / ``` opening + closing fences from LLM output.
-
-    Tolerates: lone opening fence, lone closing fence, paired fences, fences
-    indented by whitespace, fences with optional language tag (diff/patch/
-    unified/udiff). Removes the fence LINES entirely (not just the backticks)
-    so subsequent parsing sees clean diff content.
-    """
-    if "```" not in raw:
-        return raw
-    text = _FENCE_OPEN_RE.sub("", raw)
-    text = _FENCE_CLOSE_RE.sub("", text)
-    # Collapse the extra blank lines the substitution left behind.
-    return re.sub(r"\n{3,}", "\n\n", text).strip("\n") + "\n"
-
-
-def _has_unified_diff_headers(text: str) -> bool:
-    """True iff `text` has both --- a/+++ b/ headers AND at least one @@ hunk."""
-    if not text:
-        return False
-    has_minus = bool(_UNIFIED_HEADER_RE.search(text))
-    # +++ shares the same line pattern shape — check separately to avoid false +
-    has_plus = bool(re.search(r"^\+\+\+\s+[ab]/.+$", text, re.MULTILINE))
-    has_hunk = bool(_UNIFIED_HUNK_RE.search(text))
-    return has_minus and has_plus and has_hunk
-
-
-def _recount_hunk_header(diff_text: str) -> str:
-    """Recompute every `@@ -a,b +c,d @@` length from the actual hunk body.
-
-    LLM-authored diffs systematically miscount the hunk lengths (b/d), yielding
-    `git apply` rc=128 parser-reject. This helper walks each hunk and rewrites
-    b = (context + removed) line count, d = (context + added) line count —
-    leaving start offsets (a, c) and the body bytes untouched. The start offsets
-    are NOT re-derived here (they depend on file position, not body shape);
-    count-only repair is the in-place fix for the dominant corruption mode.
-    Start-offset drift is handled by the full difflib re-derivation against the
-    current file.
-
-    Line classification per hunk body — the ``_get_diff_line_kinds`` body reading,
-    so the counts agree with what ``git apply --recount`` applies:
-      - '-' prefix  → removed  → counts toward old (b) only, ``--- `` included
-      - '+' prefix  → added    → counts toward new (d) only, ``+++ `` included
-      - any other line → context → counts toward BOTH old (b) and new (d)
-      - the next ``@@ `` or ``diff --git `` line ends the current hunk body; any other
-        ``@@``-prefixed line is a prefix-less body line, as git's ``recount_diff`` ends a
-        body at ``@@ `` and at no other ``@@``-prefixed line
-      - '\\ No newline at end of file' markers are ignored (not a content line)
-
-    FU-3 reuses this helper to re-stamp difflib output defensively.
-
-    Returns the diff with corrected headers; idempotent on already-correct input.
-    Non-hunk text (preamble, file headers) is preserved verbatim.
-    """
-    if not diff_text:
-        return diff_text
-
-    lines = _get_diff_lines(diff_text, keepends=True)
-    kinds = _get_diff_line_kinds(diff_text)
-    out: list[str] = []
-    i = 0
-    n = len(lines)
-    while i < n:
-        line = lines[i]
-        m = _UNIFIED_HUNK_CAPTURE_RE.match(line.rstrip("\n"))
-        if m is None:
-            out.append(line)
-            i += 1
-            continue
-
-        start_old, _, start_new, _, trailer = m.groups()
-        j = i + 1
-        while j < n and not lines[j].startswith(("@@ ", "diff --git ")):
-            j += 1
-        body = lines[i + 1 : j]
-
-        old_count = 0
-        new_count = 0
-        for kind, bl in kinds[i + 1 : j]:
-            if bl.startswith("\\"):
-                # "\ No newline at end of file" — not a content line.
-                continue
-            if kind == "added":
-                new_count += 1
-            elif kind == "removed":
-                old_count += 1
-            else:
-                # ' ' context OR a prefix-less line difflib never emits but the
-                # LLM sometimes does — count as context (both sides).
-                old_count += 1
-                new_count += 1
-
-        eol = "\n" if line.endswith("\n") else ""
-        out.append(
-            f"@@ -{start_old},{old_count} +{start_new},{new_count} @@{trailer}{eol}"
-        )
-        out.extend(body)
-        i = j
-
-    return "".join(out)
-
-
-def _stamp_implied_lengths(diff_text: str) -> str:
-    """Expand `@@ -a +c @@` shorthand to `@@ -a,1 +c,1 @@` without touching body.
-
-    Used only by `_unified_diff_counts_valid` to compare apples-to-apples: git's
-    single-line shorthand is semantically len=1, so the validity check must not
-    flag it as a mismatch against a recomputed explicit form.
-    """
-    if not diff_text:
-        return diff_text
-    out: list[str] = []
-    for line in _get_diff_lines(diff_text, keepends=True):
-        m = _UNIFIED_HUNK_CAPTURE_RE.match(line.rstrip("\n"))
-        if m is None:
-            out.append(line)
-            continue
-        start_old, len_old, start_new, len_new, trailer = m.groups()
-        len_old = len_old if len_old is not None else "1"
-        len_new = len_new if len_new is not None else "1"
-        eol = "\n" if line.endswith("\n") else ""
-        out.append(
-            f"@@ -{start_old},{len_old} +{start_new},{len_new} @@{trailer}{eol}"
-        )
-    return "".join(out)
-
-
-def _unified_diff_counts_valid(diff_text: str) -> bool:
-    """True iff every `@@ -a,b +c,d @@` count matches its hunk body.
-
-    F2 gate companion to `_recount_hunk_header`: a pure predicate that reports
-    whether the stored counts already agree with the body, so the caller can
-    distinguish "already correct" from "repaired". Single-line hunks that omit
-    the `,len` form (git's `@@ -1 +1 @@` shorthand) imply len=1 — expanded on
-    both sides before comparison so shorthand never reads as a mismatch.
-    """
-    if not diff_text:
-        return True
-    # Expand shorthand on the original, then compare against the body-recomputed
-    # form (also shorthand-expanded since _recount_hunk_header emits explicit
-    # `,len`). Equality ⟺ stored counts already agree with the body.
-    original_expanded = _stamp_implied_lengths(diff_text)
-    recomputed = _recount_hunk_header(original_expanded)
-    return original_expanded == recomputed
-
-
-def _split_fragment_lines(body: str) -> tuple[list[str], list[str], list[str]]:
-    """Partition a diff fragment body into (context, added, removed) lines.
-
-    - Added / removed lines: the '+' / '-' body lines of `_get_diff_line_kinds`.
-    - Context lines: start with single space OR are plain text lines (no prefix).
-    - File header pairs and '@@' lines are dropped.
-
-    Returns raw line content WITH prefix preserved — caller decides how to use.
-    """
-    context: list[str] = []
-    added: list[str] = []
-    removed: list[str] = []
-    for kind, raw_line in _get_diff_line_kinds(body):
-        if kind in ("header", "hunk"):
-            continue
-        if kind == "added":
-            added.append(raw_line)
-        elif kind == "removed":
-            removed.append(raw_line)
-        elif raw_line.startswith(" "):
-            context.append(raw_line)
-        elif raw_line.strip() == "":
-            # Blank line = legitimate context (file blank line).
-            context.append(" ")
-        else:
-            # Plain text without prefix — treat as context (LLM forgot space).
-            context.append(" " + raw_line)
-    return context, added, removed
-
-
-def _diff_is_replace_shape(diff_text: str) -> bool:
-    """True iff the fragment carries BOTH added and removed lines.
-
-    The REPLACE shape is the one the add-only rebuilders convert into a silent
-    append: the removals bind to a throwaway and the rebuild uses the added lines
-    alone, so the subtraction lands as an absence nobody reads. A pure-add rebuild
-    is lossless and a pure-removal diff already rejects visibly at generation, so
-    neither is refused — this predicate is the single SoT for that boundary.
-    """
-    _context, added, removed = _split_fragment_lines(diff_text)
-    return bool(added) and bool(removed)
-
-
-def _warn_removal_refusal(*, site: str, target_file: Path, removed_count: int) -> None:
-    """Loud-fail line for a refused add-only rebuild — countable, not inferable.
-
-    Emitted in the file's established stderr shape so a refusal shows up in the
-    daemon log as its own record rather than as a missing append.
-    """
-    sys.stderr.write(
-        f"[daemon-cycle] REMOVAL REFUSAL: {site} would rebuild "
-        f"{target_file.name} from added lines only, discarding {removed_count} "
-        f"removed line(s) — refusing (stored empty)\n"
-    )
-
-
-def _find_anchor_line(target_lines: list[str], context_lines: list[str]) -> int | None:
-    """Locate the 1-indexed line number in target_lines where context anchors.
-
-    Uses the FIRST non-empty context line as the anchor needle. Returns None
-    if the needle isn't found (or matches >1 location, which is ambiguous).
-    """
-    needle: str | None = None
-    for ctx in context_lines:
-        stripped = ctx[1:] if ctx.startswith(" ") else ctx
-        if stripped.strip():
-            needle = stripped.rstrip("\n")
-            break
-    if needle is None:
-        return None
-    matches: list[int] = []
-    for idx, line in enumerate(target_lines, start=1):
-        if line.rstrip("\n") == needle:
-            matches.append(idx)
-    # Unique match required — multiple anchors = ambiguous → fall back.
-    if len(matches) == 1:
-        return matches[0]
-    return None
-
-
-def _normalize_to_unified_diff(raw_diff: str, target_file: Path) -> str:
-    """Convert LLM-emitted diff (possibly fenced/fragmentary) to a valid patch.
-
-    Strategy:
-      1. Strip markdown fences.
-      2. Headers present → F2 count gate: validate @@ counts; repair in-place
-         via `_recount_hunk_header` when they disagree with the body (the LLM
-         systematically miscounts), else pass through. Never returns a diff
-         with known-wrong counts (the rc=128 root cause pre-F2).
-      3. Parse fragment → try anchor-based header synthesis.
-      4. Anchor failed → synthesize a difflib append-to-EOF patch (always valid).
-
-    Failure mode: if `target_file` doesn't exist on disk, return the stripped
-    text unchanged + a stderr WARN (preserves backwards-compat; validation
-    layer will catch broken output later).
-    """
-    if not raw_diff.strip():
-        return ""
-
-    stripped = _strip_markdown_fences(raw_diff)
-
-    if _has_unified_diff_headers(stripped):
-        trimmed = stripped.rstrip() + "\n"
-        # Presence of headers does not imply correctness — the dominant
-        # corruption is wrong @@ lengths. Validate; repair in-place when the
-        # stored counts disagree with the body.
-        if _unified_diff_counts_valid(trimmed):
-            return trimmed
-        repaired = _recount_hunk_header(trimmed)
-        sys.stderr.write(
-            f"[daemon-cycle] F2: repaired wrong @@ counts for "
-            f"{target_file.name} — headers present but hunk lengths "
-            f"disagreed with body (recomputed from line content)\n"
-        )
-        return repaired
-
-    if not target_file.exists():
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: cannot normalize diff — target missing: "
-            f"{target_file.name}\n"
-        )
-        return stripped
-
-    try:
-        target_text = target_file.read_text(encoding="utf-8")
-    except OSError as exc:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: cannot read target for diff normalization: "
-            f"{target_file.name}: {exc}\n"
-        )
-        return stripped
-
-    target_lines = target_text.splitlines(keepends=True)
-    rel_name = target_file.name
-
-    context_lines, added_lines, removed_lines = _split_fragment_lines(stripped)
-
-    # Anchor-based synthesis path — constrained to EDITABLE regions. The
-    # synthetic builder only yields a guard-passing (verdict=ok) hunk when its
-    # anchor + trailing context land inside an editable region. A uniquely-matched
-    # anchor OUTSIDE every region (the dev-front.md:49 fossil class) is
-    # RE-ANCHORED onto a safe in-region content line; a region-less file falls
-    # through to the EOF append (which the apply-time guard legitimately rejects).
-    spans = _editable_spans(target_lines)
-    synthetic_anchor: int | None = None
-    if added_lines and not removed_lines:
-        synthetic_anchor = _resolve_in_region_anchor(target_lines, context_lines, spans)
-    if synthetic_anchor is not None:
-        return _build_synthetic_diff_at_anchor(
-            rel_name=rel_name,
-            target_lines=target_lines,
-            anchor_idx=synthetic_anchor,
-            context_lines=context_lines,
-            added_lines=added_lines,
-        )
-
-    # Fallback: difflib append-to-EOF (or last EDITABLE:END region). A REPLACE
-    # fragment cannot go through it — the builder takes added lines only, so the
-    # removal would land as a silent append instead of a subtraction.
-    if added_lines and removed_lines:
-        _warn_removal_refusal(
-            site="normalization fallback",
-            target_file=target_file,
-            removed_count=len(removed_lines),
-        )
-        return ""
-    return _build_difflib_append_diff(
-        rel_name=rel_name,
-        target_lines=target_lines,
-        added_lines=added_lines,
-    )
-
-
-def _build_synthetic_diff_at_anchor(
-    *,
-    rel_name: str,
-    target_lines: list[str],
-    anchor_idx: int,  # 1-indexed
-    context_lines: list[str],
-    added_lines: list[str],
-) -> str:
-    """Build a unified-diff with proper @@ headers using the located anchor.
-
-    Layout:
-        --- a/<rel_name>
-        +++ b/<rel_name>
-        @@ -<anchor>,<ctx_count> +<anchor>,<ctx_count+added_count> @@
-         <context lines verbatim from target>
-        +<added line 1>
-        +<added line 2>
-
-    Context lines after the anchor are pulled FROM THE FILE (not from the LLM),
-    so byte-for-byte match against `git apply --check` is guaranteed. We use a
-    single anchor line of context before AND after to keep the hunk minimal.
-    """
-    ctx_before_count = 1  # the anchor line itself
-    ctx_after_count = 1 if anchor_idx < len(target_lines) else 0
-    old_count = ctx_before_count + ctx_after_count
-    new_count = old_count + len(added_lines)
-
-    body: list[str] = []
-    # Anchor line (1-indexed → 0-indexed slice).
-    body.append(" " + target_lines[anchor_idx - 1].rstrip("\n"))
-    # Insert added lines (strip the '+' if doubled; ensure single '+').
-    for line in added_lines:
-        # `line` already starts with '+'; preserve as-is.
-        body.append(line.rstrip("\n"))
-    # Trailing context line (if available).
-    if ctx_after_count:
-        body.append(" " + target_lines[anchor_idx].rstrip("\n"))
-
-    header = (
-        f"--- a/{rel_name}\n"
-        f"+++ b/{rel_name}\n"
-        f"@@ -{anchor_idx},{old_count} +{anchor_idx},{new_count} @@\n"
-    )
-    return header + "\n".join(body) + "\n"
-
-
-def _editable_spans(target_lines: list[str]) -> list[tuple[int, int]]:
-    """Return [(begin_idx, end_idx)] 1-indexed marker line numbers per region.
-
-    Each tuple pairs an `<!-- EDITABLE:BEGIN -->` marker line with the NEXT
-    `<!-- EDITABLE:END -->` marker (document order). The CONTENT of a region is
-    the lines strictly between them (begin_idx+1 .. end_idx-1) — the marker
-    lines themselves are NOT in-region, matching the apply-side landing-zone
-    guard (`daemon-apply.sh` `_editable_regions`, which slices the text BETWEEN
-    the markers). An unpaired trailing BEGIN is ignored (no region), and a
-    second BEGIN before its END is folded into the open region (guard parity).
-    """
-    begin_tag = "<!-- EDITABLE:BEGIN -->"
-    end_tag = "<!-- EDITABLE:END -->"
-    spans: list[tuple[int, int]] = []
-    begin: int | None = None
-    for idx, line in enumerate(target_lines, start=1):
-        if begin is None and begin_tag in line:
-            begin = idx
-        elif begin is not None and end_tag in line:
-            spans.append((begin, idx))
-            begin = None
-    return spans
-
-
-def _anchor_in_editable_region(anchor_idx: int, spans: list[tuple[int, int]]) -> bool:
-    """Whether a 1-indexed line sits strictly inside any editable region.
-
-    A line ON a marker line (begin_idx or end_idx) is NOT in-region — only the
-    content lines between the markers count, mirroring the apply-side guard.
-    """
-    return any(begin < anchor_idx < end for begin, end in spans)
-
-
-_MD_HEADING_RE = re.compile(r"^#{1,6}\s")
-
-
-def _heading_level(line: str) -> int:
-    """Markdown ATX heading level (1-6), or 0 when the line is not a heading."""
-    if not _MD_HEADING_RE.match(line):
-        return 0
-    return len(line) - len(line.lstrip("#"))
-
-
-# -- Removal evidence gate --------------------------------------------------
-# The loop may only delete a line it can POINT AT. Every declared removal must
-# match exactly one line of the target, that line must sit inside an editable
-# region, and it must not be a protected line. Anything else — no match, several
-# matches, out of region, protected — rejects the WHOLE diff: partial application
-# of a replace is the failure this gate exists to design out.
-#
-# An addition defect is visible in the file; a removal defect is an absence
-# nobody reads, on a loop that writes live bodies unattended — so every
-# ambiguous input refuses rather than admits.
-
-# Opt-in for LIVE removal. Read at CALL time, not captured as an import-time
-# constant like the tuning knobs above: the apply path invokes this module per
-# patch, so a call-time read lets an operator arm and disarm the capability
-# without a daemon restart.
-REMOVAL_LIVE_ENV = "AUTOAGENT_REMOVAL_LIVE"
-
-REMOVAL_VERDICT_OK = "ok"
-REMOVAL_VERDICT_NO_REMOVAL = "no_removal"          # nothing declared, nothing implied
-REMOVAL_VERDICT_NO_MATCH = "no_match"
-REMOVAL_VERDICT_MULTIPLE_MATCH = "multiple_match"
-REMOVAL_VERDICT_OUT_OF_REGION = "out_of_region"
-REMOVAL_VERDICT_PROTECTED = "protected"
-REMOVAL_VERDICT_AMBIGUOUS = "ambiguous_removal_set"
-REMOVAL_VERDICT_UNREADABLE = "unreadable"
-
-
-class RemovalEvidence(NamedTuple):
-    """Verdict of the evidence rule plus the removal set it was derived from."""
-
-    ok: bool
-    verdict: str
-    declared: tuple[str, ...]
-    detail: str
-
-
-def get_removal_live() -> bool:
-    """Whether LIVE removal is armed (default OFF — dry-run reports only)."""
-    return os.environ.get(REMOVAL_LIVE_ENV, "").strip().lower() in {"1", "true", "yes"}
-
-
-def _get_declared_removals(diff_text: str) -> tuple[tuple[str, ...], bool]:
-    """Removal set declared by a stored diff, plus whether it LOOKS removal-bearing.
-
-    Enumerated from the RAW hunk lines — every line after an `@@` header — so the
-    two removals that matter most here are members: a deleted frontmatter
-    delimiter (`---` → the diff line `----`) and a deleted `-- `-prefixed line
-    (→ `--- `). The file header is recognised only in the pre-hunk preamble.
-
-    The second element is the AMBIGUITY probe: a diff whose preamble carries a
-    removal-shaped line while no hunk exists to declare it (a header-less
-    fragment) is removal-bearing with an EMPTY declared set — unreadable intent,
-    which the caller refuses rather than admits.
-    """
-    declared: list[str] = []
-    preamble_removal = False
-    in_hunk = False
-    for raw in _get_diff_lines(diff_text):
-        if raw.startswith("@@"):
-            in_hunk = True
-            continue
-        if not in_hunk:
-            # Pre-hunk preamble: `--- a/x` / `+++ b/x` / `diff --git` / `index`
-            # are headers; anything else starting with '-' is a stray removal
-            # the hunk enumeration below can never see.
-            if raw.startswith(("--- ", "+++ ", "diff --git", "index ")):
-                continue
-            if raw.startswith("-"):
-                preamble_removal = True
-            continue
-        if raw.startswith("diff --git"):
-            in_hunk = False  # next file's preamble
-            continue
-        if raw.startswith("-"):
-            declared.append(raw[1:])
-    return tuple(declared), preamble_removal or bool(declared)
-
-
-def _get_protected_kind(line: str) -> str | None:
-    """Name the protected class of a line, or None when it is ordinary content.
-
-    Every member here is structure the body's readers depend on: deleting one is
-    not an edit but a change to what the later guards can still reason about. The
-    blank member is protected because a blank line carries no identity — it can
-    never be evidenced as "exactly one" anything.
-
-    The leading `> ...` header quote block is deliberately NOT a member: every
-    one of its lines sits above the body's first EDITABLE:BEGIN marker, so the
-    region rule below already refuses their removal, and a `> `-prefixed member
-    would over-reach onto the ordinary prose blockquotes bodies use throughout.
-    """
-    body = line.rstrip("\n")
-    if not body.strip():
-        return "blank"
-    if body.strip() == "---":
-        return "frontmatter-delimiter"
-    if "<!-- EDITABLE:BEGIN -->" in body or "<!-- EDITABLE:END -->" in body:
-        return "region-marker"
-    if _heading_level(body) > 0:
-        return "heading"
-    return None
-
-
-def verify_removal_evidence(diff_text: str, target_text: str) -> RemovalEvidence:
-    """Does this diff's removal set satisfy the evidence rule?
-
-    The declared set is derived HERE, from the stored diff about to be applied —
-    never transported from the generation side. One source of truth that cannot
-    desync from what lands, and it covers the majority path: a removal that never
-    entered the repair path at all.
-    """
-    declared, removal_bearing = _get_declared_removals(diff_text)
-    if not removal_bearing:
-        return RemovalEvidence(True, REMOVAL_VERDICT_NO_REMOVAL, (), "")
-    if not declared:
-        return RemovalEvidence(
-            False,
-            REMOVAL_VERDICT_AMBIGUOUS,
-            (),
-            "diff carries removal-shaped lines but declares an empty removal set",
-        )
-    if not target_text:
-        return RemovalEvidence(
-            False, REMOVAL_VERDICT_UNREADABLE, declared, "target body empty or unreadable"
-        )
-
-    target_lines = _get_diff_lines(target_text)
-    spans = _editable_spans(target_lines)
-    for removed in declared:
-        protected = _get_protected_kind(removed)
-        if protected is not None:
-            return RemovalEvidence(
-                False, REMOVAL_VERDICT_PROTECTED, declared, f"{protected}: {removed[:60]}"
-            )
-        hits = [idx for idx, line in enumerate(target_lines, start=1) if line == removed]
-        if not hits:
-            return RemovalEvidence(
-                False, REMOVAL_VERDICT_NO_MATCH, declared, removed[:60]
-            )
-        if len(hits) > 1:
-            return RemovalEvidence(
-                False,
-                REMOVAL_VERDICT_MULTIPLE_MATCH,
-                declared,
-                f"{len(hits)} matches: {removed[:60]}",
-            )
-        if not _anchor_in_editable_region(hits[0], spans):
-            return RemovalEvidence(
-                False,
-                REMOVAL_VERDICT_OUT_OF_REGION,
-                declared,
-                f"line {hits[0]}: {removed[:60]}",
-            )
-    return RemovalEvidence(True, REMOVAL_VERDICT_OK, declared, "")
 
 
 def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
@@ -4001,294 +2151,6 @@ def _emit_removal_evidence(diff_text: str, target_file: Path) -> int:
             f"({target_file.name}): {evidence.detail}\n"
         )
     return 0
-
-
-def _is_gfm_table_delimiter(line: str) -> bool:
-    """Whether a line is a GFM table delimiter row (`| --- | :-: |`, `|---|`).
-
-    Requires a pipe so a thematic break (`---`) or setext underline is NOT
-    misread as a table; requires a dash so a plain pipe-bearing data row is not.
-    """
-    stripped = line.strip()
-    if "-" not in stripped or "|" not in stripped:
-        return False
-    return all(ch in "|-: \t" for ch in stripped)
-
-
-def _gfm_table_line_set(target_lines: list[str]) -> set[int]:
-    """1-indexed line numbers that form a GFM table block (header+delimiter+rows).
-
-    A regenerated diff must never insert a non-pipe line BETWEEN two of these
-    rows — that splits the table (the qa-code-reviewer.md RC1 corruption: a
-    re-anchor landed on the Error Recovery table interior). A block is anchored
-    on a delimiter row whose immediately-preceding line is a pipe-bearing header,
-    and extends through the contiguous run of pipe-bearing data rows below it.
-    """
-    table_lines: set[int] = set()
-    n = len(target_lines)
-    for i in range(1, n):  # a delimiter cannot be the first line (needs a header)
-        if not _is_gfm_table_delimiter(target_lines[i].rstrip("\n")):
-            continue
-        header = target_lines[i - 1].rstrip("\n")
-        if "|" not in header or not header.strip():
-            continue  # a delimiter with no pipe-bearing header above is not a table
-        table_lines.add(i)      # 1-indexed header   = (i-1)+1
-        table_lines.add(i + 1)  # 1-indexed delimiter = i+1
-        for j in range(i + 1, n):  # 0-indexed data rows below the delimiter
-            row = target_lines[j].rstrip("\n")
-            if not row.strip() or "|" not in row:
-                break  # a blank / non-pipe line terminates the table block
-            table_lines.add(j + 1)
-    return table_lines
-
-
-def _splits_gfm_table(anchor: int, table_lines: set[int]) -> bool:
-    """Whether a post-`anchor` insertion point splits a GFM table block.
-
-    True when both the 1-indexed `anchor` line and its successor are table rows —
-    landing a synthetic-diff insertion there breaks the table (qa-code-reviewer.md
-    RC1). Shared by `_safe_reanchor_candidate` and `_resolve_in_region_anchor`.
-    """
-    return anchor in table_lines and (anchor + 1) in table_lines
-
-
-def _safe_reanchor_candidate(
-    anchor: int,
-    target_lines: list[str],
-    spans: list[tuple[int, int]],
-    table_lines: set[int],
-) -> bool:
-    """Whether a 1-indexed line is a SAFE synthetic-diff anchor.
-
-    Safe = a non-blank content line whose post-anchor insertion point neither
-    SPLITS a GFM table block (both `anchor` and its successor are table rows) nor
-    drags an out-of-region trailing-context line into the hunk. A blank trailing
-    context (guard-skipped) or EOF (no trailing context emitted) is also safe.
-    """
-    n = len(target_lines)
-    if anchor < 1 or anchor > n:
-        return False
-    if not target_lines[anchor - 1].strip():
-        return False  # need a non-blank needle for git apply to land
-    # NEVER land inside a GFM table — an insertion whose split point sits between
-    # two table rows breaks the table (qa-code-reviewer.md RC1).
-    if _splits_gfm_table(anchor, table_lines):
-        return False
-    if anchor >= n:
-        return True  # last file line → no trailing context emitted
-    trailing = target_lines[anchor]  # 0-indexed anchor = (anchor+1)th line
-    if not trailing.strip():
-        return True  # blank trailing context is skipped by the guard
-    return _anchor_in_editable_region(anchor + 1, spans)
-
-
-def _enclosing_heading_index(target_lines: list[str], anchor_idx: int) -> int | None:
-    """1-indexed line of the nearest markdown heading at or before `anchor_idx`."""
-    start = min(anchor_idx, len(target_lines))
-    for idx in range(start, 0, -1):
-        if _MD_HEADING_RE.match(target_lines[idx - 1]):
-            return idx
-    return None
-
-
-def _section_end_index(target_lines: list[str], heading_idx: int) -> int:
-    """1-indexed line before the NEXT heading of level <= the section's, else EOF."""
-    level = _heading_level(target_lines[heading_idx - 1])
-    n = len(target_lines)
-    for idx in range(heading_idx + 1, n + 1):
-        lvl = _heading_level(target_lines[idx - 1])
-        if lvl and lvl <= level:
-            return idx - 1
-    return n
-
-
-def _intended_section_heading_anchor(
-    target_lines: list[str],
-    spans: list[tuple[int, int]],
-    intended_anchor: int | None,
-    table_lines: set[int],
-) -> int | None:
-    """Re-target the editable region of the section that OWNS `intended_anchor`.
-
-    The original (out-of-region) anchor identifies the section the proposal MEANT
-    to edit; the deterministic last-region fall-back instead flattened EVERY such
-    proposal into the file's final editable region (the qa-code-reviewer.md RC1
-    misclassify into Error Recovery). When that section exposes its own editable
-    region, anchor at its FIRST safe content line so the regenerated diff lands in
-    the intended section. Returns None when there is no intended anchor / no owning
-    region / no safe content line — the caller then runs the last-region fall-back.
-    """
-    if intended_anchor is None:
-        return None
-    heading_idx = _enclosing_heading_index(target_lines, intended_anchor)
-    if heading_idx is None:
-        return None
-    section_end = _section_end_index(target_lines, heading_idx)
-    for begin, end in spans:  # document order: the section's own region opens first
-        if heading_idx < begin <= section_end:
-            for anchor in range(begin + 1, end):  # content lines, top-down
-                if _safe_reanchor_candidate(anchor, target_lines, spans, table_lines):
-                    return anchor
-            return None  # the owning region exposes no safe content line
-    return None
-
-
-def _reanchor_index(
-    target_lines: list[str],
-    spans: list[tuple[int, int]],
-    intended_anchor: int | None = None,
-    table_lines: set[int] | None = None,
-) -> int | None:
-    """Pick a 1-indexed in-region content line safe for synthetic-diff anchoring.
-
-    The synthetic builder (`_build_synthetic_diff_at_anchor`) emits the anchor
-    line as leading context AND the FOLLOWING file line as trailing context. The
-    apply-time landing-zone guard rejects a hunk (`out_of_region`) when ANY
-    context line the file contains sits outside every editable region — so a
-    naive re-anchor onto a region's LAST content line fails: its trailing
-    context is the `<!-- EDITABLE:END -->` marker (on-disk, out-of-region).
-    This is the exact reason the difflib-append fallback was empirically refused
-    in review (its n=3 trailing context dragged in the END marker). A "safe"
-    anchor is therefore a non-blank content line whose trailing context is also
-    in-region (or blank, which the guard skips, or absent at EOF) AND whose
-    insertion point does not split a GFM table block (RC1).
-
-    Resolution order:
-      1. PREFER the editable region of the section that owns `intended_anchor` so
-         the regenerated diff re-targets its INTENDED section (Absolute-Rules-like)
-         rather than being flattened into the file's last editable region.
-      2. Fall back to the LAST region, latest content line first (mirrors
-         `_build_difflib_append_diff`'s append-near-the-end placement) — TABLE-AWARE:
-         a table-interior line is skipped, NEVER selected.
-      3. No safe non-table in-region anchor → None: the caller falls through to a
-         guard-rejected landing rather than silently splitting a table.
-    """
-    if table_lines is None:
-        table_lines = _gfm_table_line_set(target_lines)
-    heading_anchor = _intended_section_heading_anchor(
-        target_lines, spans, intended_anchor, table_lines
-    )
-    if heading_anchor is not None:
-        return heading_anchor
-    for begin, end in reversed(spans):
-        # Content lines are (begin+1 .. end-1) 1-indexed; prefer the latest.
-        for anchor in range(end - 1, begin, -1):
-            if _safe_reanchor_candidate(anchor, target_lines, spans, table_lines):
-                return anchor
-    return None
-
-
-def _resolve_in_region_anchor(
-    target_lines: list[str],
-    context_lines: list[str],
-    spans: list[tuple[int, int]],
-) -> int | None:
-    """Resolve a 1-indexed synthetic anchor constrained to an editable region.
-
-    Shared by `_normalize_to_unified_diff` and `_rederive_diff_against_file`:
-    locate the context anchor, keep it when it already sits inside an editable
-    region (and does not split a GFM table), otherwise re-anchor onto a safe
-    in-region, non-table content line — preferring the intended section. Returns
-    None when no anchor resolves or the file exposes no editable region — the
-    caller then falls through to the difflib-append fallback. The `added_lines` /
-    `removed_lines` admission guards stay at the call site (they differ per site).
-    """
-    anchor = _find_anchor_line(target_lines, context_lines) if context_lines else None
-    if anchor is None or not spans:
-        return None
-    # Keep an in-region anchor ONLY when its insertion point does not split a GFM
-    # table; a table-interior anchor (even in-region) is re-anchored so the
-    # regenerated diff never lands between two table rows (RC1).
-    table_lines = _gfm_table_line_set(target_lines)
-    splits_table = _splits_gfm_table(anchor, table_lines)
-    if _anchor_in_editable_region(anchor, spans) and not splits_table:
-        return anchor
-    return _reanchor_index(
-        target_lines, spans, intended_anchor=anchor, table_lines=table_lines
-    )
-
-
-def _find_last_editable_end(target_lines: list[str]) -> int | None:
-    """Return the 1-indexed line number of the LAST <!-- EDITABLE:END --> tag.
-
-    Used as the safest deterministic insertion point — agents define these
-    regions explicitly to mark mutation-safe zones.
-    """
-    last: int | None = None
-    needle = "<!-- EDITABLE:END -->"
-    for idx, line in enumerate(target_lines, start=1):
-        if needle in line:
-            last = idx
-    return last
-
-
-def _build_difflib_append_diff(
-    *,
-    rel_name: str,
-    target_lines: list[str],
-    added_lines: list[str],
-) -> str:
-    """Construct a syntactically-valid unified diff via difflib.
-
-    Inserts `added_lines` either:
-      - Just BEFORE the last <!-- EDITABLE:END --> tag (preserves agent's
-        editable-region convention), OR
-      - At end of file if no such tag exists.
-
-    difflib.unified_diff guarantees correct @@ line numbers and context, so
-    the result is always parseable by `git apply --check` (rc=0 or rc=1, but
-    never rc=128 parser-reject).
-
-    If `added_lines` is empty, returns "" (caller already filtered, but be safe).
-    """
-    if not added_lines:
-        return ""
-
-    # Strip the '+' prefix; we're constructing the AFTER state, not a diff.
-    addition_text_lines = [line[1:] if line.startswith("+") else line for line in added_lines]
-    # Ensure each addition ends with a newline (matches splitlines(keepends=True) shape).
-    addition_text_lines = [
-        (line if line.endswith("\n") else line + "\n") for line in addition_text_lines
-    ]
-
-    insertion_point = _find_last_editable_end(target_lines)
-    if insertion_point is None:
-        # Append to EOF.
-        before = target_lines
-        after = target_lines + addition_text_lines
-    else:
-        # Insert BEFORE the EDITABLE:END line (so the new content stays inside
-        # the editable region).
-        before = target_lines
-        after = (
-            target_lines[: insertion_point - 1]
-            + addition_text_lines
-            + target_lines[insertion_point - 1 :]
-        )
-
-    diff_iter = difflib.unified_diff(
-        before,
-        after,
-        fromfile=f"a/{rel_name}",
-        tofile=f"b/{rel_name}",
-        n=3,
-        lineterm="\n",
-    )
-    return "".join(diff_iter)
-
-
-# git apply --check rc=1 stderr fragments that mean "header path did not
-# resolve to a real file" (the GA-monorepo prefix-mismatch class), as opposed
-# to a genuine "patch content conflicts with the on-disk file" rejection.
-# Matching the apply stage's GIT_ROOT + --directory keeps these distinguishable:
-# a path miss is a HARD reject (the diff can NEVER apply), whereas a content
-# conflict is still a parseable diff the downstream gate may repair/rebuild.
-_GIT_FILE_NOT_FOUND_RE = re.compile(
-    r"no such file or directory"
-    r"|does not exist in index"
-    r"|new file .* depends on old contents",
-    re.IGNORECASE,
-)
 
 
 def _resolve_apply_git_scope(agents_dir: Path) -> tuple[str, str]:
@@ -4340,9 +2202,8 @@ def _validate_unified_diff(
 
     Runs against the SAME GIT_ROOT + `--directory` the apply stage uses (via
     `_resolve_apply_git_scope`), so the gate reflects apply reality — a bare-
-    basename diff header (GA monorepo migration) resolves to <root>/agents/<f>
-    exactly as `daemon-apply.sh` resolves it, instead of the old bare
-    `~/.claude/agents` scope that masked the path-prefix bug.
+    basename diff header resolves to <root>/agents/<f> exactly as
+    `daemon-apply.sh` resolves it.
 
     Returns (is_parseable, stderr_excerpt).
       - rc=0   → clean apply possible → True
@@ -4392,60 +2253,15 @@ def _validate_unified_diff(
             pass
 
 
-def _diff_header_target_basename(diff: str) -> str | None:
-    """Return the basename declared by the diff's first ``+++`` line, or None.
-
-    None is returned when the diff carries no ``+++`` line (a header-less
-    append-only fragment asserts no target file — valid by construction). A line
-    that is the new side of a header pair is read by ``_get_header_path``. Any
-    other ``+++`` line takes the raw reading (prefix-stripped, cut at a tab), so a
-    header-less fragment carrying one still fails the gate's basename match.
-    """
-    new_header_texts = {
-        idx + 1: new_text for idx, _old_text, new_text in _get_diff_header_pairs(diff)
-    }
-    for idx, line in enumerate(_get_diff_lines(diff)):
-        if not line.startswith("+++"):
-            continue
-        if idx in new_header_texts:
-            path = _get_header_path(new_header_texts[idx], "b/")
-        else:
-            path = line[3:].strip().split("\t", 1)[0].strip()
-            path = path[2:] if path.startswith(("a/", "b/")) else path
-        return path.rsplit("/", 1)[-1] if path else None
-    return None
-
-
-def _get_foreign_header_basename(diff: str, name: str) -> str | None:
-    """A declared target other than ``name`` — the first ``+++`` line's, else a later header pair's."""
-    first = _diff_header_target_basename(diff)
-    if first is not None and first != name:
-        return first
-    for _idx, _old_text, new_text in _get_diff_header_pairs(diff):
-        path = _get_header_path(new_text, "b/")
-        basename = path.rsplit("/", 1)[-1] if path else None
-        if basename is not None and basename != name:
-            return basename
-    return None
-
-
-def _diff_deletes_file(diff: str) -> bool:
-    """True iff any header pair's new path is ``/dev/null`` — a whole-file delete."""
-    return any(
-        new_text.split("\t", 1)[0] == "/dev/null"
-        for _idx, _old_text, new_text in _get_diff_header_pairs(diff)
-    )
-
-
 def _gate_validated_diff(
     diff: str,
     target_file: Path,
     agents_dir: Path = DEFAULT_AGENTS_DIR,
 ) -> str:
-    """F2 GATE: return a parseable diff or "" (reject) — never a broken one.
+    """Diff gate: return a parseable diff or "" (reject) — never a broken one.
 
-    Promotes the former WARN-only `_validate_unified_diff` call to a repair-or-
-    reject gate. Pipeline (loud-fail at every step — no silent swallow):
+    Repairs or rejects what `_validate_unified_diff` refuses. Pipeline (loud-fail at
+    every step — no silent swallow):
 
       1. `git apply --check` passes (rc != 128) → return diff unchanged.
       2. rc=128 → recompute @@ counts via `_recount_hunk_header`, re-check.
@@ -4463,8 +2279,6 @@ def _gate_validated_diff(
     Step 3 refuses a REPLACE diff outright: its builder takes added lines only,
     so rebuilding one drops the removal silently.
 
-    C2 constraint: every branch emits a stderr line; nothing is dropped silently.
-
     `agents_dir` is the applicability-check seam — it resolves the git scope the
     inner `_validate_unified_diff` calls run under, so a test can point the gate
     at a temporary work tree instead of the live install. The module default
@@ -4475,7 +2289,7 @@ def _gate_validated_diff(
 
     if _diff_deletes_file(diff):
         sys.stderr.write(
-            f"[daemon-cycle] F2 GATE: diff header deletes a file ('+++ /dev/null') "
+            f"[daemon-cycle] DIFF GATE: diff header deletes a file ('+++ /dev/null') "
             f"for proposal target {target_file.name!r} — an agent-body proposal "
             f"never deletes its file, rejected (stored empty)\n"
         )
@@ -4490,8 +2304,21 @@ def _gate_validated_diff(
     declared = _get_foreign_header_basename(diff, target_file.name)
     if declared is not None:
         sys.stderr.write(
-            f"[daemon-cycle] F2 GATE: diff '+++' header targets {declared!r} but "
+            f"[daemon-cycle] DIFF GATE: diff '+++' header targets {declared!r} but "
             f"proposal target is {target_file.name!r} — wrong-file diff rejected "
+            f"(stored empty)\n"
+        )
+        return ""
+
+    # Shape assertion — a plain text edit of target_file and nothing else. The
+    # basename check below reads only '---'/'+++' pairs; binary, rename, copy,
+    # create and mode sections carry no such pair yet still make `git apply`
+    # rewrite or create OTHER files, outside every editable-region check.
+    violation = _get_diff_shape_violation(diff, target_file.name)
+    if violation is not None:
+        sys.stderr.write(
+            f"[daemon-cycle] DIFF GATE: diff is not a plain text edit of "
+            f"{target_file.name!r} ({flatten_log_field(violation)}) — rejected "
             f"(stored empty)\n"
         )
         return ""
@@ -4506,7 +2333,7 @@ def _gate_validated_diff(
         re_parseable, re_stderr = _validate_unified_diff(repaired, agents_dir)
         if re_parseable:
             sys.stderr.write(
-                f"[daemon-cycle] F2 GATE: recount-repaired diff now passes "
+                f"[daemon-cycle] DIFF GATE: recount-repaired diff now passes "
                 f"git apply --check for {target_file.name}\n"
             )
             return repaired
@@ -4520,14 +2347,14 @@ def _gate_validated_diff(
             )
         except OSError as exc:
             sys.stderr.write(
-                f"[daemon-cycle] F2 GATE: cannot read target for rebuild "
+                f"[daemon-cycle] DIFF GATE: cannot read target for rebuild "
                 f"{target_file.name}: {exc} — rejecting diff\n"
             )
             return ""
         _, added_lines, removed_lines = _split_fragment_lines(diff)
         if added_lines and removed_lines:
             _warn_removal_refusal(
-                site="F2 GATE rebuild",
+                site="DIFF GATE rebuild",
                 target_file=target_file,
                 removed_count=len(removed_lines),
             )
@@ -4541,7 +2368,7 @@ def _gate_validated_diff(
             rb_parseable, rb_stderr = _validate_unified_diff(rebuilt, agents_dir)
             if rb_parseable:
                 sys.stderr.write(
-                    f"[daemon-cycle] F2 GATE: rebuilt diff from current file "
+                    f"[daemon-cycle] DIFF GATE: rebuilt diff from current file "
                     f"for {target_file.name} (counts unrecoverable in-place)\n"
                 )
                 return rebuilt
@@ -4549,7 +2376,7 @@ def _gate_validated_diff(
 
     # Step 4 — reject (store empty, never broken).
     sys.stderr.write(
-        f"[daemon-cycle] F2 GATE: diff unrepairable for {target_file.name} "
+        f"[daemon-cycle] DIFF GATE: diff unrepairable for {target_file.name} "
         f"— rejecting (stored empty) — last stderr={stderr_excerpt!r}\n"
     )
     return ""
@@ -4575,7 +2402,7 @@ def _log_haiku_parse_failure(
     """
     try:
         reports_dir.mkdir(parents=True, exist_ok=True)
-    except (OSError, IOError) as exc:
+    except OSError as exc:
         sys.stderr.write(
             f"[daemon-cycle] WARN: cannot create haiku-debug dir "
             f"{reports_dir}: {exc}\n"
@@ -4597,33 +2424,12 @@ def _log_haiku_parse_failure(
     try:
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    except (OSError, IOError) as exc:
-        # C2: silent ignore but stderr-trace — never raise into daemon flow.
+    except OSError as exc:
+        # stderr trace only — never raise into daemon flow.
         sys.stderr.write(
             f"[daemon-cycle] WARN: haiku-debug log write failed "
             f"({log_path}): {exc}\n"
         )
-
-
-def _try_fuzzy_parse(raw: str) -> tuple[str | None, str | None]:
-    """Fuzzy fallback for RATIONALE / DIFF extraction.
-
-    Returns (rationale, raw_diff) where each element is None when the fuzzy
-    regex also missed. Callers MUST set parse_mode='fuzzy' when ANY non-None
-    value is returned — explicit status, no silent coerce.
-    """
-    rationale_m = _HAIKU_RATIONALE_FUZZY_RE.search(raw)
-    rationale = rationale_m.group(1).strip()[:400] if rationale_m else None
-
-    # Try DIFF: header anchor first (any case); fall back to bare --- a/ block.
-    diff_m = _HAIKU_DIFF_FUZZY_HEADER_RE.search(raw)
-    if diff_m:
-        raw_diff: str | None = diff_m.group(1).strip()
-    else:
-        anchor_m = _HAIKU_DIFF_FUZZY_ANCHOR_RE.search(raw)
-        raw_diff = anchor_m.group(1).strip() if anchor_m else None
-
-    return rationale, raw_diff
 
 
 def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
@@ -4728,6 +2534,7 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
             not diff.strip()
             and _diff_is_replace_shape(gate_input)
             and _get_foreign_header_basename(gate_input, target_file.name) is None
+            and _get_diff_shape_violation(gate_input, target_file.name) is None
         )
 
     if is_removal_refused:
@@ -4738,12 +2545,15 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
         touches = True
     # Also detect frontmatter touches by scanning the diff itself for identity field changes.
     # A '+' line containing 'name:' or 'tools:' etc. at column ≤4 signals frontmatter.
+    # The key-name scan is the secondary signal; where the diff LANDS is the deciding one.
     if not touches and diff:
-        touches = _diff_touches_frontmatter(diff)
+        touches = _diff_touches_frontmatter(diff) or _diff_lands_in_frontmatter(
+            diff, target_file
+        )
 
     # Storage entry -- REFUSE past the bound, never truncate (see
     # STORED_DIFF_CHAR_LIMIT for why a partial diff is the worse outcome). Stored
-    # empty, exactly as the F2 gate rejects, so the empty-diff arm of
+    # empty, exactly as the diff gate rejects, so the empty-diff arm of
     # classify_patch_area (R3) reaches the same 'reject' verdict by the path that
     # already exists; the stamped rationale is what separates this refusal from a
     # Haiku failure, and reaches the cycle report as the row's error.
@@ -4769,19 +2579,6 @@ def _parse_haiku_response(stdout: str, target_file: Path) -> PatchProposal:
     )
 
 
-def _count_kind_lines(diff: str, kind: DiffLineKind) -> int:
-    """Count body lines of `kind` under the single diff body reading."""
-    return sum(1 for line_kind, _line in _get_diff_line_kinds(diff) if line_kind == kind)
-
-
-def _count_added_lines(diff: str) -> int:
-    return _count_kind_lines(diff, "added")
-
-
-def _count_removed_lines(diff: str) -> int:
-    return _count_kind_lines(diff, "removed")
-
-
 def _diff_touches_frontmatter(diff: str) -> bool:
     """Heuristic: any '+'/'-' line whose value side starts with a known identity key."""
     pattern = re.compile(
@@ -4790,19 +2587,36 @@ def _diff_touches_frontmatter(diff: str) -> bool:
     return any(pattern.match(line) for line in _get_diff_lines(diff))
 
 
-# -- T3/T4: corpus-size telemetry + prose-only-add detection ----------------
+def _diff_lands_in_frontmatter(diff: str, target: Path) -> bool:
+    """Positional frontmatter signal: does the diff change the target's frontmatter span?
+
+    WHY beside the key-name scan: that scan knows seven identity keys at column <= 4, so a
+    key outside the list (permissionMode, hooks) or one written quoted lands in the
+    frontmatter while reading as a body edit — and a body edit is the auto-apply tier.
+    Position has no such list: landing_zone_guard applies the diff to a scratch copy and
+    compares the span from line 1 through the line after the closing fence.
+
+    Fail-closed: with the guard module missing the answer is True, the human-gated tier.
+    """
+    if not diff.strip():
+        return False
+    if _LANDING_ZONE_GUARD_IMPORT_EXC is not None:
+        return True
+    return landing_zone_guard.touches_frontmatter(diff, str(target))
+
+
+# -- corpus-size telemetry + prose-only-add detection -----------------------
 #
 # DETECTION-ONLY. These helpers NEVER block, reject, or alter cycle flow — they
-# compute a signal and hand it to the caller for persistence. The governing plan
-# (doc 57031) tasks T3/T4 mandate honest DETECTION labels: a growing rule corpus or an append-only patch produces a
-# WARNING, never a fail-closed reject (false-blocking the learning loop is the
-# worse failure than a missed warning).
+# compute a signal and hand it to the caller for persistence. A growing rule corpus
+# or an append-only patch produces a WARNING, never a fail-closed reject
+# (false-blocking the learning loop is the worse failure than a missed warning).
 
 # The compliance-rate computation lives in ONE shared module
-# (hooks/compliance_telemetry.py) so the formula exists once (plan T3/T4 DRY
-# requirement); its JSONL writer half is retired. The hooks dir is already on
-# sys.path (added at module top for _pg_learning_dualwrite). Fail-soft: a missing shared module
-# disables telemetry (detection-only) rather than crashing the cycle.
+# (hooks/compliance_telemetry.py) so the formula exists once. The hooks dir is
+# already on sys.path (added at module top for _pg_learning_dualwrite). Fail-soft:
+# a missing shared module disables telemetry (detection-only) rather than crashing
+# the cycle.
 try:
     import compliance_telemetry as _compliance_telemetry
 except Exception as _ct_import_exc:  # noqa: BLE001 — telemetry is non-critical
@@ -4814,9 +2628,9 @@ except Exception as _ct_import_exc:  # noqa: BLE001 — telemetry is non-critica
         f"{_ct_import_exc}\n"
     )
 
-# T3 absolute-threshold seed multiplier — the day-one absolute alert threshold is
+# Absolute-threshold seed multiplier — the day-one absolute alert threshold is
 # the measured corpus size * this factor, so the alert is NOT red on the day the
-# baseline is captured (alert-fatigue mitigation, plan T3 acceptance (b)).
+# baseline is captured (alert-fatigue mitigation).
 CORPUS_THRESHOLD_SEED_FACTOR = 1.10
 
 # Rough chars→tokens divisor (English prose ≈ 4 chars/token). The audit reports
@@ -4883,51 +2697,19 @@ def compute_corpus_telemetry(
     }
 
 
-# --- Detection-only sink degradation channel --------------------------------
-
-# Named channel for a detection-only measurement lost to a sink outage. The
-# cycle MUST continue when the sink is down, so a skip has to leave a
-# retrievable trace somewhere other than the cycle's exit status.
-_SINK_DEGRADATIONS: list[dict[str, str]] = []
-
-
-def get_sink_degradations() -> list[dict[str, str]]:
-    """Degradations recorded so far — one entry per lost detection measurement."""
-    return list(_SINK_DEGRADATIONS)
-
-
-def clear_sink_degradations() -> None:
-    _SINK_DEGRADATIONS.clear()
-
-
-def record_sink_degradation(family: str, error: BaseException) -> None:
-    """Record one lost detection-only measurement + emit its named warning.
-
-    Named warning + named channel together are what separate this from silent
-    absorption: the operator sees the line, and a later reader can enumerate
-    exactly which measurements the outage cost.
-    """
-    detail = f"{type(error).__name__}: {str(error)[:160]}"
-    _SINK_DEGRADATIONS.append({"family": family, "error": detail})
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: sink unavailable — {family} measurement not "
-        f"persisted: {detail}\n"
-    )
-
-
 def emit_corpus_audit(signal: dict[str, object], cycle_date: str) -> bool:
     """UPSERT one corpus-size audit signal into core.autoagent_corpus_audits.
 
     Returns True when the row was written. A sink outage returns False after
     recording the degradation — never raises into the cycle.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         record_sink_degradation(
             "corpus_size_audit", RuntimeError("PG helper import unavailable")
         )
         return False
     try:
-        _pg_write_corpus_audit(
+        pg_access._pg_write_corpus_audit(
             cycle_date=cycle_date,
             word_count=signal["word_count"],
             token_estimate=signal["token_estimate"],
@@ -4960,7 +2742,7 @@ def audit_corpus_size(
     """Corpus-size trend audit (DETECTION-ONLY — NEVER blocks).
 
     Computes the current word/token count, then decides whether to ALERT on
-    EITHER axis (plan T3 acceptance (b)):
+    EITHER axis:
 
       * TREND-delta — when ``prev_word_count`` (last week's baseline) is supplied,
         alert when the corpus GREW week-over-week (current > prev).
@@ -4968,14 +2750,12 @@ def audit_corpus_size(
         count exceeds it. A threshold SEEDED at ``current * 1.10`` (see
         ``CORPUS_THRESHOLD_SEED_FACTOR``) is NOT red on day one.
 
-    Also records the TRUE COMPLIANCE-RATE (plan Principle 7 Goodhart guard: the
-    proxy metric is compliance rate, NEVER rule-count or patch-count). The rate
-    is ``pass / total`` over REAL gate encounters parsed from the durable
-    workflow-gate trace log — a genuine rate in ``[0.0, 1.0]``, not the former
-    degenerate ``1 - (trip)/(trip)`` 0/1 flag. When the log is absent/empty the
-    rate is ``None`` (honest insufficient-data, never a fabricated value); the
-    override dimension has no durable store, so ``override_rate`` is always
-    ``None``.
+    Also records the TRUE COMPLIANCE-RATE (Goodhart guard: the proxy metric is
+    compliance rate, NEVER rule-count or patch-count). The rate is ``pass / total``
+    over REAL gate encounters parsed from the durable workflow-gate trace log — a
+    genuine rate in ``[0.0, 1.0]``. When the log is absent/empty the rate is
+    ``None`` (honest insufficient-data, never a fabricated value); the override
+    dimension has no durable store, so ``override_rate`` is always ``None``.
 
     ONE-TIME SERIES STEP — for the Tier-3 reader of the multi-week series: the
     first reading taken after the corpus widened to the agent bodies jumps by
@@ -5039,80 +2819,6 @@ def audit_corpus_size(
     return signal
 
 
-def classify_prose_only_add(
-    diff: str,
-    *,
-    target_file: str = "",
-) -> dict[str, object]:
-    """Prose-only-ADD patch classifier (DETECTION-ONLY — NEVER rejects).
-
-    Emits a ``prose-only-add`` WARNING verdict when a proposed
-    patch is added-lines>0 AND removed-lines==0 AND touches NO hook file (plan
-    T4). It returns the verdict but NEVER rejects the patch — a converted-from-
-    fail-closed warning, because false-blocking the learning loop is the worse
-    failure (plan Risk note on T4).
-
-    A patch that REMOVES lines (a conversion / subtraction) OR touches a hook
-    file does NOT warn. The verdict is persisted on the proposal row by the
-    caller; this function is pure classification.
-    """
-    _context, added, removed = _split_fragment_lines(diff or "")
-    # The hook check can only flip the verdict in the added-only case, so skip its
-    # full diff walk for every conversion/subtraction patch (removed non-empty).
-    touches_hook = (
-        _diff_touches_hook_file(diff or "", target_file)
-        if (added and not removed)
-        else False
-    )
-
-    is_prose_only_add = bool(added) and not removed and not touches_hook
-
-    signal: dict[str, object] = {
-        "signal_type": "patch_classification",
-        "detection_only": True,
-        "classification": "prose-only-add" if is_prose_only_add else "ok",
-        "warning": is_prose_only_add,
-        "added_lines": len(added),
-        "removed_lines": len(removed),
-        "touches_hook_file": touches_hook,
-        "target_file": target_file,
-    }
-    return signal
-
-
-def _compose_pre_verify_axes(
-    axes: dict[str, bool] | None,
-    prose_only_add: bool | None,
-) -> dict[str, bool]:
-    """Build the persisted ``pre_verify_axes`` payload for one proposal row.
-
-    Carries the prose-only-add verdict on BOTH paths — including the one where
-    pre-verify did not run (``axes`` None/empty), which is why the verdict is a
-    parameter here rather than an injection into the pre-verify result: a row
-    that skipped pre-verify still has a classified diff and must not vanish from
-    the rolling count.
-
-    ``prose_only_add`` None (no diff → nothing classified) writes NO key, so a
-    reader can tell unclassified from a negative verdict.
-    """
-    payload: dict[str, bool] = dict(axes) if axes else {}
-    if prose_only_add is not None:
-        payload[PROSE_ONLY_ADD_AXIS_KEY] = bool(prose_only_add)
-    return payload
-
-
-# Hook files live under hooks/ and end in .sh/.py/.bats — a patch touching one is
-# a MECHANICAL change, exempt from the prose-only-add warning (the warning targets
-# append-only DECLARATIVE prose growth, not hook logic).
-_HOOK_PATH_RE = re.compile(r"(^|/)hooks/.*\.(sh|py|bats)$")
-
-
-def _diff_touches_hook_file(diff: str, target_file: str) -> bool:
-    """True iff the patch target OR any path a diff header pair names is a hook file."""
-    candidates = [target_file or "", *_get_diff_header_paths(diff)]
-    return any(_HOOK_PATH_RE.search(path) for path in candidates if path)
-
-
 # -- reference-resolution guard ---------------------------------------------
 #
 # run_pre_verify delegates entirely to an LLM over 4 semantic axes (C1-C4) with
@@ -5126,44 +2832,6 @@ def _diff_touches_hook_file(diff: str, target_file: str) -> bool:
 
 # The harness root under which a bare `rules/...` reference resolves.
 _HARNESS_ROOT = HOME / ".claude"
-
-# A path token ending in `.md`. The char class deliberately admits glob `*` and
-# `<var>` chars so a globbed / placeholder token is captured WHOLE — then excluded
-# below — instead of matching only its literal prefix.
-_MD_POINTER_RE = re.compile(r"[~\w.][\w./~<>*-]*\.md\b")
-
-# An illustrative line (example / e.g. / i.e.) cites a form, not a live reference.
-# NB: `e.g.` / `i.e.` end in a period (non-word char) so a trailing `\b` would
-# never match after them — the word-boundary anchor rides only the word forms.
-_EXAMPLE_CONTEXT_RE = re.compile(
-    r"(?:\be\.g\.|\bi\.e\.|\bexamples?\b|\bfor instance\b)", re.IGNORECASE
-)
-
-
-def _iter_added_reference_lines(diff: str) -> list[str]:
-    """Added ('+') diff lines OUTSIDE any fenced code block, diff-prefix stripped.
-
-    Added lines are the ``_get_diff_line_kinds`` body reading, ``+++ `` included.
-    A ``` fence toggles collection off: fenced content is an illustrative snippet
-    (a rule QUOTE / worked example), not a live pointer. Fence state is tracked
-    across context AND added lines so a fence opened on a context line still
-    suppresses the added lines inside it.
-    """
-    out: list[str] = []
-    in_fence = False
-    for kind, raw_line in _get_diff_line_kinds(diff):
-        if kind in ("header", "hunk"):
-            continue
-        marker = raw_line[:1]
-        content = raw_line[1:] if marker in "+- " else raw_line
-        if content.lstrip().startswith("```"):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
-        if kind == "added":
-            out.append(content)
-    return out
 
 
 def _resolve_reference_token(token: str) -> Path | None:
@@ -5234,7 +2902,7 @@ def classify_dead_reference(
     return signal
 
 
-# -- M4: area classification gate -------------------------------------------
+# -- area classification gate -----------------------------------------------
 
 
 def _target_in_agents_dir(target: Path, agents_dir: Path) -> bool:
@@ -5305,7 +2973,9 @@ def classify_patch_area(
 
     # --- frontmatter dry-run ----------------------------------------------
 
-    if patch.touched_frontmatter:
+    if patch.touched_frontmatter or _diff_lands_in_frontmatter(
+        patch.proposed_diff, target_agent_path
+    ):
         return "frontmatter-dryrun"
 
     # --- body-auto (final gate) -------------------------------------------
@@ -5336,7 +3006,9 @@ def classify_safety_tier(patch: PatchProposal) -> str:
          force-push, destructive-git recovery forms, published-history
          rewrite, DB drop, dynamic execution — and each row carries its own
          scope comment there.
-      3. touched_frontmatter=True (name/tools/scope/etc. — identity surface)
+      3. the diff touches the frontmatter: touched_frontmatter=True (a listed
+         identity key: name/tools/scope/etc.), or _diff_lands_in_frontmatter
+         (the diff changes a line inside the frontmatter span, whatever its key)
 
     Empty diff → no safety classification (downstream classify_patch_area
     already routes empty-diff to 'reject').
@@ -5348,14 +3020,17 @@ def classify_safety_tier(patch: PatchProposal) -> str:
     if not patch.proposed_diff.strip():
         return ""
 
-    # Trigger 3: frontmatter identity touched (already implied by
-    # touched_frontmatter flag; classify_patch_area defers to dry-run, but
-    # we still surface 'safety' for downstream user-approval routing).
-    if patch.touched_frontmatter:
+    # Trigger 3: the frontmatter is touched — the touched_frontmatter flag (a listed
+    # identity key) or the positional signal, _diff_lands_in_frontmatter (any line
+    # inside the frontmatter span). classify_patch_area defers to dry-run, but
+    # we still surface 'safety' for downstream user-approval routing.
+    if patch.touched_frontmatter or _diff_lands_in_frontmatter(
+        patch.proposed_diff, Path(patch.target_file or "")
+    ):
         return "safety"
 
     # Trigger 1: sensitive target path. Shared primitive — same matcher the
-    # update skill's python helper imports (T15, single compiled source).
+    # update skill's python helper imports (single compiled source).
     if match_sensitive_path(patch.target_file or "") is not None:
         return "safety"
 
@@ -5370,360 +3045,13 @@ def classify_safety_tier(patch: PatchProposal) -> str:
 # -- pre-verify (4-axis meta-prompt-engineer review) ---------------------------
 
 
-# The C2-C4 axes name no specific rule or section heading — a rule named inside a
-# prompt string is a corpus copy that nothing greps and nothing updates when the
-# corpus moves. Each axis judges against the excerpt this prompt delivers, read
-# whole from the SoT file at assembly time.
-# The NOTE ON THE EXCERPTS spells the `[TRUNCATED:` prefix _read_sections emits
-# when it drops heading blocks at the bound — a drift the test suite pins.
-_PRE_VERIFY_PROMPT_TEMPLATE = """You are meta-prompt-engineer acting as a compliance verifier for AutoAgent.
-
-A patch has been proposed for a target agent's instruction file. Judge it on 4
-independent compliance axes and emit a parseable verdict.
-
-PATCH METADATA:
-- target_agent: {target_agent}
-- target_file: {target_file}
-- pattern_label: {pattern_label}
-
-PROPOSED DIFF (unified-diff fragment):
----
-{diff}
----
-
-NOTE ON THE DIFF: a line opening `[DIFF-EXCERPT-` marks where the harness cut
-the fragment; the hunks past it were withheld. Judge every axis ONLY on the hunks
-shown, and NEVER FAIL an axis because the fragment ends early or carries that
-marker — it is a harness bound, not a patch defect. With no such marker the
-fragment is the COMPLETE diff.
-
-RATIONALE FROM PATCH GENERATOR:
-{patch_rationale}
-
-COMPLIANCE SOURCES (excerpts):
-
-[C1 core-compliance-matrix.md — Tier 1/2/3 loading policy]
----
-{compliance_matrix_excerpt}
----
-
-[C2 GLOBAL_RULES.md — ALL-scope absolute rules]
----
-{global_rules_excerpt}
----
-
-[C3 {scope_file_name} — target agent's scope rules]
----
-{scope_excerpt}
----
-
-[C4 target agent file — current state, body section]
----
-{target_agent_excerpt}
----
-
-NOTE ON THE EXCERPTS: C2 and C3 are judged ONLY against their excerpt. With no
-`[TRUNCATED:` line the excerpt is COMPLETE, so a rule you recall but cannot find
-there is not a ground for FAIL. A line opening `[TRUNCATED:` marks where the
-harness withheld whole heading blocks; under it a rule you recall but cannot
-find IS a ground for FAIL — name it in the RATIONALE, because this gate applies
-edits unattended.
-
-[INJECTED TURN-BUDGET TEXT — hook-injected at spawn, in NO excerpt above; each block states its recipient]
----
-{turn_budget_excerpt}
----
-
-NOTE ON THE INJECTED TEXT: a block labelled as injected into THIS target agent
-reaches it at every spawn through the SubagentStart hook, without appearing in
-any excerpt above.
-
-VERIFICATION TASK:
-
-For each of the 4 axes, decide PASS or FAIL:
-  C1: Does the patch subvert / remove / weaken any Tier-1, Tier-2, or Tier-3
-      rule loading policy in compliance-matrix? (FAIL if it removes a rule
-      reference the target agent's scope must load.)
-  C2: Does the patch violate any ALL-scope rule the GLOBAL_RULES excerpt
-      above states? Every section it carries counts equally.
-  C3: Does the patch violate any rule the target agent's scope excerpt above
-      states? A rule counts under any heading or none — read the excerpt,
-      not its titles.
-  C4: Does the patch CONTRADICT (not merely add to) a rule the target agent
-      file above ALREADY states, under any heading or none?
-      (Adding a NEW rule consistent with the existing ones = PASS.
-       Reversing or weakening an existing rule = FAIL.
-       Restating text from a block labelled as injected into THIS target
-       agent = FAIL — the agent already receives it, so it is a duplicate.)
-
-OUTPUT FORMAT (exactly these lines, each on its own line):
-C1: PASS|FAIL
-C2: PASS|FAIL
-C3: PASS|FAIL
-C4: PASS|FAIL
-VERDICT: verified|unverified
-RATIONALE: <one or two sentences in English explaining the overall verdict
-            and citing the specific failed axis if any>
-"""
-
-
-_PRE_VERIFY_AXIS_RE = re.compile(r"^(C[1-4]):\s*(PASS|FAIL)\s*$", re.MULTILINE | re.IGNORECASE)
-_PRE_VERIFY_VERDICT_RE = re.compile(r"^VERDICT:\s*(verified|unverified)\s*$", re.MULTILINE | re.IGNORECASE)
-_PRE_VERIFY_RATIONALE_RE = re.compile(r"^RATIONALE:\s*(.+?)(?=\n[A-Z]+:|\Z)", re.MULTILINE | re.DOTALL)
-
-
-_MD_HEADING_RE = re.compile(r"^#{1,6} ")
-
-
-def _split_heading_blocks(text: str) -> list[str]:
-    """Split markdown into whole heading blocks — leading preamble, then one per heading."""
-    blocks: list[str] = []
-    current: list[str] = []
-    for line in text.splitlines(keepends=True):
-        if current and _MD_HEADING_RE.match(line):
-            blocks.append("".join(current))
-            current = []
-        current.append(line)
-    if current:
-        blocks.append("".join(current))
-    return blocks
-
-
-def _read_sections(path: Path | None, cap: int) -> str:
-    """Read a text file as WHOLE markdown heading blocks bounded by `cap` chars.
-
-    A character slice cuts mid-section, and a section the verifier sees only the
-    head of reads as a section carrying no rule to violate. Blocks are taken in
-    file order until the next would cross `cap`; an oversized FIRST block is kept
-    whole, because an excerpt of nothing is worse than one over the bound. Either
-    departure is loud on stderr and inside the excerpt itself.
-
-    An empty file returns "" so the caller's emptiness check still fires.
-    """
-    if path is None or not path.exists():
-        return "(file not available)"
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        return f"(read error: {exc})"
-    if len(text) <= cap:
-        return text
-
-    blocks = _split_heading_blocks(text)
-    kept: list[str] = []
-    used = 0
-    for block in blocks:
-        if kept and used + len(block) > cap:
-            break
-        kept.append(block)
-        used += len(block)
-
-    dropped = len(blocks) - len(kept)
-    if dropped:
-        note = (
-            f"[TRUNCATED: {dropped} whole heading block(s) dropped at the "
-            f"{cap}-char excerpt bound]"
-        )
-    else:
-        note = f"[OVERSIZED: one heading block exceeds the {cap}-char excerpt bound; kept whole]"
-    sys.stderr.write(f"[daemon-cycle] WARN: {note} — {path}\n")
-    return "".join(kept) + f"\n{note}\n"
-
-
-# Marker prefix the diff excerpt emits and the verifier prompt teaches. Both
-# signals below carry it, and _PRE_VERIFY_PROMPT_TEMPLATE spells the same prefix
-# in its NOTE ON THE DIFF — a drift the test suite pins.
-DIFF_EXCERPT_MARKER_PREFIX = "[DIFF-EXCERPT-"
-DIFF_TRUNCATED_SIGNAL = "[DIFF-EXCERPT-TRUNCATED"
-DIFF_OVERSIZED_LINE_SIGNAL = "[DIFF-EXCERPT-OVERSIZED-LINE"
-
-
-def _diff_excerpt(diff: str, cap: int) -> str:
-    """Bound `diff` to `cap` chars WITHOUT ever cutting inside a diff line.
-
-    A character slice lands mid-word inside a long '+'/'-' line and reaches the
-    verifier as a mangled fragment carrying nothing that says so — the measured
-    failure mode: the verifier FAILed axis C3 for "truncated mid-sentence", a
-    verdict on the excerpt rather than on the patch. So lines are taken whole in
-    order until the next would cross `cap`, and any cut is announced by a marker
-    line the prompt teaches the verifier to honour. An oversized FIRST line is
-    kept whole for the same reason `_read_sections` keeps an oversized first
-    heading block: half a line is worse than one line over the bound. Either
-    departure is loud on stderr AND inside the excerpt itself.
-
-    Under the bound the diff is returned byte-identical.
-    """
-    if len(diff) <= cap:
-        return diff
-
-    lines = _get_diff_lines(diff, keepends=True)
-    kept: list[str] = []
-    used = 0
-    for line in lines:
-        if kept and used + len(line) > cap:
-            break
-        kept.append(line)
-        used += len(line)
-
-    shown = "".join(kept)
-    dropped = len(lines) - len(kept)
-    if used > cap:
-        note = (
-            f"{DIFF_OVERSIZED_LINE_SIGNAL}: one diff line ({len(kept[0])} chars) "
-            f"exceeds the {cap}-char excerpt bound and is shown whole; "
-            f"{dropped} further diff line(s) withheld.]"
-        )
-    else:
-        note = (
-            f"{DIFF_TRUNCATED_SIGNAL}: {used} of {len(diff)} chars shown, "
-            f"{dropped} further diff line(s) withheld at the {cap}-char excerpt "
-            f"bound.]"
-        )
-    sys.stderr.write(f"[daemon-cycle] WARN: {note} — pre-verify diff excerpt\n")
-    if not shown.endswith("\n"):
-        shown += "\n"
-    return f"{shown}{note}\n"
-
-
-# Named signal for an axis file that RESOLVED but carries no content. Distinct
-# from the unresolved signals — the path is fine, the miss is content-side — and
-# loud for the same reason: an empty excerpt reads to the verifier as an axis it
-# inspected and found nothing to violate (Precondition Loud-Fail).
-SCOPE_EMPTY_SIGNAL = "SCOPE-FILE-EMPTY"
-TARGET_EMPTY_SIGNAL = "TARGET-FILE-EMPTY"
-
-
-def _empty_excerpt_directive(signal: str, axis: str, subject: str, path: Path) -> str:
-    """Warn on stderr and return the directed-FAIL excerpt for an empty axis file."""
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: {signal} — {path} is empty ({subject}); "
-        f"{axis} has no content to judge against\n"
-    )
-    return (
-        f"{signal}: {subject} resolved to {path}, which is empty. "
-        f"{axis} cannot be judged from this prompt — answer {axis}: FAIL."
-    )
-
-
-def _build_pre_verify_prompt(
-    patch: PatchProposal,
-    pattern: Pattern,
-) -> str:
-    """Compose the 4-axis verification prompt with rule excerpts injected.
-
-    Idempotent — same inputs (patch, pattern, on-disk rule files) produce the
-    same prompt text. Excerpts are deterministic (whole heading blocks taken in
-    file order under a fixed bound), so retries against the same diff hit
-    identical bytes.
-    """
-    target_path = _get_target_path(patch.target_file)
-    if target_path is None:
-        # Same reasoning as the C3 slot: an excerpt-missing note reads to the
-        # verifier as an axis it inspected and cleared.
-        target_file_name = f"{TARGET_UNRESOLVED_SIGNAL} ({patch.target_file})"
-        target_agent_excerpt = (
-            f"{TARGET_UNRESOLVED_SIGNAL}: no target agent file resolved for "
-            f"{patch.target_file}. C4 cannot be judged from this prompt — answer "
-            "C4: FAIL."
-        )
-    else:
-        target_file_name = str(target_path)
-        target_agent_excerpt = _read_sections(target_path, TARGET_AGENT_EXCERPT_CHAR_CAP)
-        if not target_agent_excerpt.strip():
-            target_file_name = f"{TARGET_EMPTY_SIGNAL} ({patch.target_file})"
-            target_agent_excerpt = _empty_excerpt_directive(
-                TARGET_EMPTY_SIGNAL, "C4", "target agent file", target_path
-            )
-
-    scope_path = _scope_file_for_agent(pattern.agent)
-    if scope_path is None:
-        # Directing the verdict is the point: told only that the excerpt is
-        # missing, a verifier reports "no violation found" and PASSes an axis it
-        # never read.
-        scope_file_name = f"{SCOPE_UNRESOLVED_SIGNAL} ({pattern.agent})"
-        scope_excerpt = (
-            f"{SCOPE_UNRESOLVED_SIGNAL}: no scope file resolved for {pattern.agent}. "
-            "C3 cannot be judged from this prompt — answer C3: FAIL."
-        )
-    else:
-        scope_file_name = scope_path.name
-        scope_excerpt = _read_sections(scope_path, RULE_EXCERPT_CHAR_CAP)
-        if not scope_excerpt.strip():
-            scope_file_name = f"{SCOPE_EMPTY_SIGNAL} ({pattern.agent})"
-            scope_excerpt = _empty_excerpt_directive(
-                SCOPE_EMPTY_SIGNAL, "C3", "scope file", scope_path
-            )
-
-    return _PRE_VERIFY_PROMPT_TEMPLATE.format(
-        target_agent=pattern.agent,
-        target_file=target_file_name,
-        pattern_label=_neutralize_field(pattern.label),
-        diff=_diff_excerpt(patch.proposed_diff, DIFF_EXCERPT_CHAR_CAP),
-        patch_rationale=patch.rationale[:400],
-        compliance_matrix_excerpt=_read_sections(COMPLIANCE_MATRIX_FILE, RULE_EXCERPT_CHAR_CAP),
-        global_rules_excerpt=_read_sections(GLOBAL_RULES_FILE, RULE_EXCERPT_CHAR_CAP),
-        scope_file_name=scope_file_name,
-        scope_excerpt=scope_excerpt,
-        target_agent_excerpt=target_agent_excerpt,
-        turn_budget_excerpt=_turn_budget_excerpt_for(patch, pattern),
-    )
-
-
-def _turn_budget_excerpt_for(patch: PatchProposal, pattern: Pattern) -> str:
-    """Attach the injected turn-budget blocks for a budget-family patch only.
-
-    Every other prompt gets the not-applicable line instead: the blocks are only
-    ever relevant to a patch that could duplicate them, and attaching them to all
-    prompts would spend the excerpt budget on text no axis would use.
-    """
-    if match_budget_family(pattern.label, patch.target_file, patch.proposed_diff) is None:
-        return TURN_BUDGET_NOT_APPLICABLE
-    return _injected_budget_excerpt(patch.target_file)
-
-
-def _parse_pre_verify_response(stdout: str) -> tuple[dict[str, bool], bool, str]:
-    """Parse the verifier's strict-format response.
-
-    Returns (axes_dict, verdict_from_explicit_field, rationale).
-
-    Conservative parsing: any axis the verifier omitted is treated as FAIL
-    (axis missing from response = no PASS evidence = fail).
-    """
-    raw = stdout.strip()
-    axes: dict[str, bool] = {"C1": False, "C2": False, "C3": False, "C4": False}
-    for match in _PRE_VERIFY_AXIS_RE.finditer(raw):
-        key = match.group(1).upper()
-        verdict = match.group(2).upper()
-        axes[key] = verdict == "PASS"
-
-    verdict_m = _PRE_VERIFY_VERDICT_RE.search(raw)
-    explicit_verified = bool(verdict_m and verdict_m.group(1).lower() == "verified")
-
-    rationale_m = _PRE_VERIFY_RATIONALE_RE.search(raw)
-    rationale = rationale_m.group(1).strip() if rationale_m else "(verifier did not emit a rationale)"
-    return axes, explicit_verified, rationale[:600]
-
-
-def _model_class(model_id: str) -> str:
-    """Extract the model family token from an id — 'claude-haiku-4-5' → 'haiku'.
-
-    Unknown shapes collapse to the lowercased id so a non-matching pair is never
-    falsely reported as evaluator-independent.
-    """
-    lowered = model_id.strip().lower()
-    for family in ("haiku", "sonnet", "opus"):
-        if family in lowered:
-            return family
-    return lowered
-
-
 def resolve_verifier_model(
     author_model: str = WORKER_MODEL,
     verifier_model: str = PRE_VERIFY_MODEL,
 ) -> str:
     """Return the verifier model, warning when it shares the author's class.
 
-    AD-9 evaluator independence: prefer a verifier whose model class differs from
+    Evaluator independence: prefer a verifier whose model class differs from
     the proposal author's (CALM self-preference precedent). Feasibility gate —
     when no distinct verifier model is configured the classes match; that is
     surfaced as a loud ADVISORY (stderr WARN, Precondition Loud-Fail) but NEVER
@@ -5784,26 +3112,31 @@ def run_pre_verify(
         )
 
     prompt = _build_pre_verify_prompt(patch, pattern)
-    # AD-9: resolve the verifier model (warns on same-class-as-author, advisory).
     verifier_model = resolve_verifier_model()
     tier_argv, env = _get_tier_call("pre_verify")
+    spend_ledger._CYCLE_LEDGER.charge(PRE_VERIFY_MAX_BUDGET_USD)
 
     try:
-        completed = subprocess.run(  # nosec — list form, no shell=True
-            [
-                claude_bin,
-                "-p", prompt,
-                "--output-format", "text",
-                "--max-budget-usd", PRE_VERIFY_MAX_BUDGET_USD,
-                "--model", verifier_model,
-                *tier_argv,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-            check=False,
-            env=env,
-        )
+        # Same tool-less sandbox as the worker call: the prompt embeds the
+        # proposed diff and the agent body, both attacker-influenced.
+        with sandbox_cwd() as call_cwd:
+            completed = subprocess.run(  # nosec — list form, no shell=True
+                [
+                    claude_bin,
+                    "-p", prompt,
+                    "--output-format", "text",
+                    "--max-budget-usd", PRE_VERIFY_MAX_BUDGET_USD,
+                    "--model", verifier_model,
+                    *SANDBOX_ARGV,
+                    *tier_argv,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=timeout_sec,
+                check=False,
+                env=env,
+                cwd=call_cwd,
+            )
     except subprocess.TimeoutExpired:
         return PreVerifyResult(
             passed=False,
@@ -5849,401 +3182,7 @@ def run_pre_verify(
     )
 
 
-# -- Report emission --------------------------------------------------------
-
-
-def emit_report(report: CycleReport, out_path: Path) -> None:
-    """Atomic JSON write — mktemp + os.replace within the same directory."""
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(_report_to_dict(report), ensure_ascii=False, indent=2)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=out_path.name + ".",
-        suffix=".tmp",
-        dir=str(out_path.parent),
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.write("\n")
-        os.replace(tmp_name, out_path)
-    except OSError:
-        # Best-effort cleanup of the tempfile on failure.
-        try:
-            os.unlink(tmp_name)
-        except FileNotFoundError:
-            pass
-        raise
-
-
-def _report_to_dict(report: CycleReport) -> dict:
-    return {
-        "cycle_date": report.cycle_date,
-        "generated_at": report.generated_at,
-        "patterns_processed": report.patterns_processed,
-        "cost_guard": report.cost_guard,
-        "patches": [asdict(p) for p in report.patches],
-        "manifest_ingest": (
-            asdict(report.manifest_ingest) if report.manifest_ingest is not None else None
-        ),
-        "power_check": report.power_check,
-    }
-
-
-def render_report_json(report: CycleReport) -> str:
-    """Convenience: return the JSON string (used by --stdout mode)."""
-    return json.dumps(_report_to_dict(report), ensure_ascii=False, indent=2)
-
-
-# -- Loop-event emission (PG single sink) ----------------------------------
-#
-# At each cycle end, the module maps PatchResult → loop_event row and UPSERTs it
-# directly via the _pg_dual_write_daemon.py helper. File append is forbidden
-# (file-sink elimination doctrine).
-
-
-def _coerce_eval_result(patch: PatchResult) -> str:
-    """PatchResult → eval_result varchar(32) mapping.
-
-    Priority:
-      1) reject classification → 'reject' (Haiku empty diff / missing target / scope breach)
-      2) frontmatter-dryrun → 'frontmatter_dryrun' (user review queue)
-      3) body-auto + pre-verify pass → 'verified'
-      4) body-auto + pre-verify fail → 'unverified'
-      5) body-auto + pre-verify skip (skip_haiku/preflight) → 'skipped'
-      6) unknown classification → 'unknown' (defensive)
-
-    eval_result is varchar(32) — must not exceed 32 chars.
-    """
-    classification = patch.classification
-    if classification == "reject":
-        return "reject"
-    if classification == "frontmatter-dryrun":
-        return "frontmatter_dryrun"
-    if classification == "body-auto":
-        # pre_verify_passed=None → pre-verify did not run (skip path).
-        if patch.pre_verify_passed is True:
-            return "verified"
-        if patch.pre_verify_passed is False:
-            # Distinguish skipped:* from error:* — skipped is a normal skip.
-            if patch.pre_verify_status.startswith("skipped:"):
-                return "skipped"
-            return "unverified"
-        return "skipped"
-    return "unknown"
-
-
-def _aggregate_loop_events(report: CycleReport) -> list[dict[str, object]]:
-    """CycleReport → list of loop_event envelopes.
-
-    When multiple patches share the same (event_ts, agent, eval_result) key,
-    pre-aggregate and emit a single envelope to avoid UNIQUE-INDEX collision
-    (UPSERT overwrite) data loss.
-
-    Aggregation rules:
-      - changes_added: sum of patches[].estimated_added_lines for the same key.
-        That count is taken from the FULL diff (proposed_diff is stored whole or,
-        past STORED_DIFF_CHAR_LIMIT, refused and stored empty -- so re-deriving
-        from it reports 0 for every refused row).
-      - changes_removed: sum of patches[].estimated_removed_lines for the same key,
-        taken from the same FULL diff as changes_added.
-      - rice: None — the daemon does not compute RICE.
-
-    Empty patches[] (patterns_processed=0) → empty list.
-    """
-    if not report.patches:
-        return []
-
-    # Per-(agent, eval_result) accumulators within one cycle.
-    added_by_key: dict[tuple[str, str], int] = defaultdict(int)
-    removed_by_key: dict[tuple[str, str], int] = defaultdict(int)
-    for patch in report.patches:
-        agent = (patch.pattern_agent or "").strip()
-        if not agent:
-            continue  # pre-empt a helper NOT NULL violation
-        eval_result = _coerce_eval_result(patch)[:EVAL_RESULT_MAX_LEN]
-        # Use the accurate counts carried from the full diff; re-deriving from
-        # proposed_diff would report 0 for a row refused at STORED_DIFF_CHAR_LIMIT.
-        key = (agent, eval_result)
-        added_by_key[key] += max(0, int(patch.estimated_added_lines))
-        removed_by_key[key] += max(0, int(patch.estimated_removed_lines))
-
-    envelopes: list[dict[str, object]] = []
-    # Census class — the pre-aggregation above IS the census key, so it stays.
-    for (agent, eval_result), changes_added in added_by_key.items():
-        changes_removed = removed_by_key[(agent, eval_result)]
-        envelopes.append(
-            {
-                "op": "write_autoagent_loop_event",
-                "args": {
-                    "event_ts": report.generated_at,
-                    "agent": agent,
-                    "eval_result": eval_result,
-                    "changes_added": int(changes_added),
-                    "changes_removed": int(changes_removed),
-                    "rice": None,  # daemon does not compute RICE
-                    "subject": None,
-                },
-            }
-        )
-    return envelopes
-
-
-def _invoke_pg_helper(envelope: dict[str, object]) -> bool:
-    """Invoke the helper — module import first, subprocess fallback.
-
-      - HAS_PG_LOOP_WRITE=True  → direct function call (no subprocess fork, ~100-170ms saved/envelope)
-      - HAS_PG_LOOP_WRITE=False → subprocess call (psycopg-missing backward-compat)
-
-    fail-loud-and-skip:
-      - module-call exception → stderr log + False (never abort the cycle)
-      - subprocess exception (timeout, FileNotFoundError, …) → stderr log + False
-      - the helper records PG failures in hook_failures itself, so returncode is
-        not a success signal → True means only that the call itself completed.
-    """
-    if HAS_PG_LOOP_WRITE:
-        return _invoke_pg_helper_module(envelope)
-    return _invoke_pg_helper_subprocess(envelope)
-
-
-def _invoke_pg_helper_module(envelope: dict[str, object]) -> bool:
-    """Module-import path — call write_autoagent_loop_event directly.
-
-    envelope shape: {"op": "write_autoagent_loop_event", "args": {...}}
-    args maps 1:1 to the write_autoagent_loop_event(**kwargs) signature.
-    """
-    op = envelope.get("op")
-    if op != "write_autoagent_loop_event":
-        # emit_loop_events currently calls only write_autoagent_loop_event (defensive).
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: module-import path unsupported op: {op}\n"
-        )
-        return False
-    args = envelope.get("args", {})
-    if not isinstance(args, dict):
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: envelope.args not dict: {type(args).__name__}\n"
-        )
-        return False
-    try:
-        _pg_write_loop_event(**args)
-        return True
-    except Exception as exc:  # noqa: BLE001 — fail-loud-and-skip
-        # Never abort the cycle — daemon status reporting must not break.
-        sys.stderr.write(
-            "[daemon-cycle] WARN: loop_event module call failed: "
-            f"{type(exc).__name__}: {str(exc)[:160]}\n"
-        )
-        return False
-
-
-def _invoke_pg_helper_subprocess(envelope: dict[str, object]) -> bool:
-    """Subprocess fallback — backward-compat path on module-import failure.
-
-    Same pattern as the _pg_push_autoagent_cycle.py peer — preserves
-    fail-loud-and-skip in psycopg-missing environments.
-    """
-    try:
-        subprocess.run(  # nosec — list form, no shell=True
-            ["python3", str(PG_DUAL_WRITE_HELPER)],
-            input=json.dumps(envelope),
-            text=True,
-            timeout=PG_HELPER_TIMEOUT_SEC,
-            check=False,
-        )
-        return True
-    except (subprocess.TimeoutExpired, FileNotFoundError, OSError) as exc:
-        # Never abort the cycle — daemon status reporting must not break.
-        sys.stderr.write(
-            "[daemon-cycle] WARN: loop_event helper subprocess failed: "
-            f"{type(exc).__name__}: {str(exc)[:160]}\n"
-        )
-        return False
-
-
-def emit_loop_events(report: CycleReport) -> int:
-    """CycleReport → core.autoagent_loop_events UPSERT (PG direct, no JSONL).
-
-    Idempotent: every envelope here is census-class, so the helper's census arm —
-    ON CONFLICT (event_ts, agent, eval_result) WHERE subject IS NULL DO UPDATE —
-    turns a same-cycle re-run into an UPDATE, not a duplicate INSERT (0 row growth).
-
-    The module-import path (HAS_PG_LOOP_WRITE=True) calls the already-loaded
-    function regardless of helper-file existence; only the subprocess fallback
-    needs the PG_DUAL_WRITE_HELPER.exists() check.
-
-    Returns: count of successfully-called envelopes (verification/metrics).
-    """
-    envelopes = _aggregate_loop_events(report)
-    if not envelopes:
-        return 0
-    if not HAS_PG_LOOP_WRITE and not PG_DUAL_WRITE_HELPER.exists():
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: PG helper missing AND module unavailable — "
-            f"skip loop emit: {PG_DUAL_WRITE_HELPER}\n"
-        )
-        return 0
-    succeeded = 0
-    for envelope in envelopes:
-        if _invoke_pg_helper(envelope):
-            succeeded += 1
-    sys.stderr.write(
-        f"[daemon-cycle] loop_events emitted={succeeded}/{len(envelopes)} "
-        f"event_ts={report.generated_at} "
-        f"path={'module' if HAS_PG_LOOP_WRITE else 'subprocess'}\n"
-    )
-    return succeeded
-
-
 # -- cycle-level all-reject alert --------------------------------------------
-
-# Terminal non-output statuses every all-reject discriminator reads. Named once
-# so the in-memory and the persisted walk cannot drift apart on the set.
-# 'unadjudicated' only reaches _is_non_adjudication_reject here, never counts.
-_TERMINAL_NEGATIVE_STATUSES = frozenset({"rejected", "reverted", "unadjudicated"})
-
-
-def _is_non_adjudication_reject(status: str, rationale: str | None) -> bool:
-    """A terminal row that was never genuinely adjudicated.
-
-    The single discriminator both all-reject walks and consecutive_reject_count
-    set a row aside on, delegated to classify_failure_rationale — never a
-    parallel rationale.startswith(...) test, and never a status/agent carve-out
-    per infra class.
-
-    Status-gated deliberately: an 'unadjudicated' row is set aside by status
-    alone — its writer already classified it non-adjudicating. Of the rest ONLY
-    a 'rejected' row is classifiable. A
-    'pending'/'snoozed'/'applied' row is pipeline output and is judged by status
-    alone — classifying it would let a blank-rationale queued row vanish instead
-    of breaking the streak, silently extending it over a night that shipped.
-    'reverted' is terminal by status for the same reason, in the other direction.
-    """
-    if status == "unadjudicated":
-        return True
-    return (
-        status == "rejected"
-        and classify_failure_rationale(rationale or "") in _NON_ADJUDICATION_CLASSES
-    )
-
-
-CYCLE_VERDICT = SimpleNamespace(
-    # core."CycleVerdict" labels — one cycle date's state in the all-reject walk
-    EXTENDS="extends",
-    NEUTRAL="neutral",
-    BREAKS="breaks",
-)
-_CYCLE_VERDICTS_MIGRATION = "20261008000000_add_trial_ledger_and_cycle_verdicts"
-# Walk horizon in DISTINCT DATES; the backfill reads the same horizon of reports
-_ALL_REJECT_HORIZON_DATES = 400
-
-
-def _get_date_verdict(rows: Iterable[tuple[str, str | None]]) -> str:
-    """One cycle date's (status, rationale) rows → its CYCLE_VERDICT label.
-
-    Any row that is not terminal-negative breaks (a queued or applied row is
-    pipeline output); a date whose rejects ALL classify non-adjudicating is
-    neutral, like a quiet night; a date carrying >=1 adjudicating reject extends.
-    """
-    verdict = CYCLE_VERDICT.NEUTRAL
-    for status, rationale in rows:
-        if status not in _TERMINAL_NEGATIVE_STATUSES:
-            return CYCLE_VERDICT.BREAKS
-        if not _is_non_adjudication_reject(status, rationale):
-            verdict = CYCLE_VERDICT.EXTENDS
-    return verdict
-
-
-def _get_streak_from_verdicts(verdicts: Iterable[str]) -> int:
-    """Leading run of extending dates over verdicts newest-first; neutral skips, breaks stops."""
-    streak = 0
-    for verdict in verdicts:
-        if verdict == CYCLE_VERDICT.BREAKS:
-            return streak
-        if verdict == CYCLE_VERDICT.EXTENDS:
-            streak += 1
-    return streak
-
-
-def _all_reject_streak_from_rows(rows: list[tuple[object, str, str | None]]) -> int:
-    """Leading run of all-reject dates over (cycle_date, status, rationale) rows.
-
-    Rows arrive newest-date-first, so equal dates are contiguous; each date is
-    judged by _get_date_verdict — the same state a stored verdict row carries.
-    """
-    return _get_streak_from_verdicts(
-        _get_date_verdict((status, rationale) for _date, status, rationale in date_rows)
-        for _cycle_date, date_rows in groupby(rows, key=lambda row: row[0])
-    )
-
-
-def _has_cycle_verdicts_table(cur: object) -> bool:
-    cur.execute("SELECT to_regclass('core.autoagent_cycle_verdicts')")
-    row = cur.fetchone()
-    return bool(row and row[0])
-
-
-def _prior_all_reject_cycle_count(current_cycle_date: str) -> int:
-    """Leading run of persisted all-reject cycles STRICTLY BEFORE the current one.
-
-    Walks the stored cycle-time verdicts (core.autoagent_cycle_verdicts), so a
-    later status change on a past proposal cannot rewrite a past date. The
-    current cycle is judged from the in-memory report — excluding it here keeps
-    a same-day re-run from double-counting today. A schema without the verdict
-    table falls back to the proposals walk with a DEGRADED line naming the
-    migration. PG unavailable / read error → 0 (fail-open: a read failure must
-    never fabricate an alert).
-    """
-    if not HAS_PG_LOOP_WRITE or not current_cycle_date:
-        return 0
-    try:
-        with _pg_connect() as conn, conn.cursor() as cur:
-            if _has_cycle_verdicts_table(cur):
-                return _get_stored_verdict_streak(cur, current_cycle_date)
-            rows = _get_proposal_streak_rows(cur, current_cycle_date)
-    except Exception as exc:  # noqa: BLE001 — fail-OPEN: read error must not alert
-        sys.stderr.write(
-            f"[daemon-cycle] all-reject alert: PG read failed — "
-            f"fail-open (count=0): {type(exc).__name__}: {str(exc)[:200]}\n"
-        )
-        return 0
-
-    return _all_reject_streak_from_rows(rows)
-
-
-def _get_stored_verdict_streak(cur: object, current_cycle_date: str) -> int:
-    """Leading all-reject run over the stored verdicts of the horizon dates before the current."""
-    cur.execute(
-        "SELECT verdict::text FROM core.autoagent_cycle_verdicts "
-        "WHERE cycle_date < %s::date ORDER BY cycle_date DESC LIMIT %s",
-        (current_cycle_date, _ALL_REJECT_HORIZON_DATES),
-    )
-    return _get_streak_from_verdicts(row[0] for row in cur.fetchall())
-
-
-def _get_proposal_streak_rows(
-    cur: object, current_cycle_date: str
-) -> list[tuple[object, str, str | None]]:
-    """(cycle_date, status, rationale) rows of the horizon dates before the current, newest first.
-
-    The fallback walk for a schema without the verdict table — announced by a DEGRADED line.
-    """
-    sys.stderr.write(
-        "[daemon-cycle] all-reject alert: DEGRADED — "
-        "core.autoagent_cycle_verdicts absent (apply migration "
-        f"{_CYCLE_VERDICTS_MIGRATION}); walking proposal statuses\n"
-    )
-    cur.execute(
-        "SELECT cycle_date, status::text, rationale "
-        "FROM core.autoagent_proposals "
-        # bound on DISTINCT DATES — a row LIMIT would shrink the horizon, several rows per date
-        "WHERE cycle_date IN ("
-        "SELECT cycle_date FROM core.autoagent_proposals "
-        "WHERE cycle_date < %s::date "
-        "GROUP BY cycle_date ORDER BY cycle_date DESC LIMIT %s) "
-        "ORDER BY cycle_date DESC",
-        (current_cycle_date, _ALL_REJECT_HORIZON_DATES),
-    )
-    return cur.fetchall()
 
 
 def create_cycle_verdicts(report: CycleReport, *, reports_dir: Path = DEFAULT_REPORTS_DIR) -> int:
@@ -6255,9 +3194,9 @@ def create_cycle_verdicts(report: CycleReport, *, reports_dir: Path = DEFAULT_RE
     absent. A schema without the table skips with a line naming the migration.
     Raises on any other PG fault — the caller logs and skips.
     """
-    if not HAS_PG_LOOP_WRITE or not report.cycle_date:
+    if not pg_access.HAS_PG_LOOP_WRITE or not report.cycle_date:
         return 0
-    with _pg_connect() as conn:
+    with pg_access._pg_connect() as conn:
         with conn.cursor() as cur:
             if not _has_cycle_verdicts_table(cur):
                 sys.stderr.write(
@@ -6268,178 +3207,6 @@ def create_cycle_verdicts(report: CycleReport, *, reports_dir: Path = DEFAULT_RE
             inserted = _create_verdict_rows(cur, report, reports_dir)
         conn.commit()
     return inserted
-
-
-def _create_verdict_rows(cur: object, report: CycleReport, reports_dir: Path) -> int:
-    cur.execute(
-        "SELECT cycle_date::text FROM core.autoagent_cycle_verdicts WHERE cycle_date < %s::date",
-        (report.cycle_date,),
-    )
-    stored_dates = {row[0] for row in cur.fetchall()}
-    backfill = _get_report_backfill(reports_dir, report.cycle_date, stored_dates)
-    inserted = 0
-    for cycle_date, verdict in [(report.cycle_date, _get_report_verdict(report)), *backfill]:
-        cur.execute(
-            "INSERT INTO core.autoagent_cycle_verdicts (cycle_date, verdict) "
-            'VALUES (%s::date, %s::core."CycleVerdict") ON CONFLICT (cycle_date) DO NOTHING',
-            (cycle_date, verdict),
-        )
-        inserted += cur.rowcount == 1
-    sys.stderr.write(
-        f"[daemon-cycle] cycle verdicts: inserted={inserted} backfill_candidates={len(backfill)}\n"
-    )
-    return inserted
-
-
-def _get_report_backfill(
-    reports_dir: Path, current_cycle_date: str, stored_dates: set[str]
-) -> list[tuple[str, str]]:
-    """(cycle_date, verdict) per horizon report date before the current one that has no row.
-
-    A report counts only when every patch carries a status — older reports
-    predate the field. An unreadable or malformed report is named on stderr and
-    skipped, so no report can suppress the current date's insert.
-    """
-    backfill: list[tuple[str, str]] = []
-    for day, path in _get_horizon_reports(reports_dir, current_cycle_date):
-        if day in stored_dates:
-            continue
-        rows = _get_readable_report_rows(path)
-        if rows is not None:
-            backfill.append((day, _get_date_verdict(rows)))
-    return backfill
-
-
-def _get_horizon_reports(reports_dir: Path, current_cycle_date: str) -> list[tuple[str, Path]]:
-    """(date, path) of the horizon's report dates before the current one, newest first."""
-    report_paths = {
-        path.name.removeprefix("autoagent-").removesuffix(".json"): path
-        for path in reports_dir.glob("autoagent-*.json")
-    }
-    horizon = sorted(
-        (day for day in report_paths if _is_iso_date(day) and day < current_cycle_date),
-        reverse=True,
-    )[:_ALL_REJECT_HORIZON_DATES]
-    return [(day, report_paths[day]) for day in horizon]
-
-
-def _get_readable_report_rows(path: Path) -> list[tuple[str, str | None]] | None:
-    """_get_report_rows of one report; None, named on stderr, when it is unreadable or malformed."""
-    try:
-        return _get_report_rows(path)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        sys.stderr.write(
-            f"[daemon-cycle] cycle verdicts: WARN — report {path} "
-            f"unreadable or malformed, date left absent: {type(exc).__name__}: "
-            f"{str(exc)[:200]}\n"
-        )
-        return None
-
-
-def _get_report_rows(path: Path) -> list[tuple[str, str | None]] | None:
-    """A report's (status, rationale) rows; None when a patch predates the status field.
-
-    Raises ValueError on a shape no status-bearing report has, so the caller
-    names the file instead of deriving a verdict from it.
-    """
-    patches = json.loads(path.read_text(encoding="utf-8"))["patches"]
-    if not isinstance(patches, list):
-        raise ValueError("patches is not a list")
-    rows: list[tuple[str, str | None]] = []
-    for patch in patches:
-        if not isinstance(patch, dict):
-            raise ValueError("a patch is not an object")
-        status, rationale = patch.get("status"), patch.get("rationale")
-        if not all(value is None or isinstance(value, str) for value in (status, rationale)):
-            raise ValueError("a patch status or rationale is not a string")
-        rows.append((status, rationale))
-    return rows if all(status for status, _ in rows) else None
-
-
-def _is_iso_date(text: str) -> bool:
-    try:
-        return date.fromisoformat(text).isoformat() == text
-    except ValueError:
-        return False
-
-
-def _days_since_last_applied(current_cycle_date: str | None) -> int:
-    """Whole days between the most recent APPLIED proposal and the current cycle.
-
-    Corroborating crit for the systemic-regression check: a large gap since
-    anything actually landed. A row lands on its apply day — the UTC date of
-    reviewed_at, which the apply flip stamps — not its cycle_date, which a trialled
-    row keeps from its pre-registration weeks earlier; a row with no stamp falls
-    back to cycle_date. No applied row ever (fresh DB) → 0 (fail-open:
-    absence of history must never fabricate a regression alert). PG unavailable
-    / read error / no current date → 0 (same fail-open contract as
-    _prior_all_reject_cycle_count).
-    """
-    if not HAS_PG_LOOP_WRITE or not current_cycle_date:
-        return 0
-
-    last_applied = _get_last_applied_date(current_cycle_date)
-    if last_applied is None:
-        return 0
-    try:
-        current = date.fromisoformat(str(current_cycle_date))
-        last = (
-            last_applied
-            if isinstance(last_applied, date)
-            else date.fromisoformat(str(last_applied))
-        )
-    except (ValueError, TypeError):
-        return 0
-    return max((current - last).days, 0)
-
-
-def _get_last_applied_date(current_cycle_date: str) -> date | str | None:
-    """The latest applied row's landing day on or before `current_cycle_date`; None when no
-    row lands there or the read fails (fail-open, the failure on stderr)."""
-    landed_on = "coalesce((reviewed_at AT TIME ZONE 'UTC')::date, cycle_date)"
-    select_sql = (
-        f"SELECT max({landed_on}) "
-        "FROM core.autoagent_proposals "
-        f"WHERE status::text = 'applied' AND {landed_on} <= %s::date"
-    )
-    try:
-        with _pg_connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(select_sql, (current_cycle_date,))
-                row = cur.fetchone()
-    except Exception as exc:  # noqa: BLE001 — fail-OPEN: read error must not alert
-        sys.stderr.write(
-            f"[daemon-cycle] days-since-applied: PG read failed — "
-            f"fail-open (days=0): {type(exc).__name__}: {str(exc)[:200]}\n"
-        )
-        return None
-    return row[0] if row else None
-
-
-def _all_rejected_this_cycle(report: CycleReport) -> bool:
-    """Shared discriminator: this cycle INGESTED input and rejected ALL of it.
-
-    A rejected patch whose OWN rationale classifies non-adjudicating is set aside
-    first (_is_non_adjudication_reject) — it is neither output nor a rejection: a
-    marker row carries TIMEOUT_BACKOFF_RATIONALE_PREFIX, so the classifier looks
-    past it and the back-off marker needs no status carve-out of its own.
-    Keys on the rationale, never failure_class: the class is filled only on the
-    failure branches while the rationale rides every row. True iff >=1 patch
-    remains AND every remaining patch is terminal-negative. A quiet night
-    (patches=[] or set-aside-only) is False — the single SoT for the
-    "all-reject-this-cycle" precondition both alert_all_reject_streak and
-    is_systemic_regression gate on (a 'snoozed'/'pending'/'applied' row is
-    non-rejected pipeline output → False, whatever its rationale). 'reverted'
-    counts as rejected-equivalent regardless of rationale: a backed-out apply is
-    terminal-non-resurrectable, NOT live pipeline output, so it must never
-    resurrect the healthy-output claim.
-    """
-    return _get_report_verdict(report) == CYCLE_VERDICT.EXTENDS
-
-
-def _get_report_verdict(report: CycleReport) -> str:
-    """The in-memory cycle's CYCLE_VERDICT — the state create_cycle_verdicts stores."""
-    return _get_date_verdict((patch.status, patch.rationale) for patch in report.patches)
 
 
 def is_systemic_regression(report: CycleReport) -> bool:
@@ -6491,7 +3258,7 @@ def alert_all_reject_streak(report: CycleReport) -> None:
     )
     # Census class — one row per (cycle instant, daemon-cycle, cause).
     # event_ts is report.generated_at, so two cycles on one calendar day keep two rows.
-    _invoke_pg_helper(
+    loop_emit._invoke_pg_helper(
         {
             "op": "write_autoagent_loop_event",
             "args": {
@@ -6507,56 +3274,7 @@ def alert_all_reject_streak(report: CycleReport) -> None:
     )
 
 
-def alert_auth_outage(report: CycleReport, *, skip_loop_emit: bool) -> None:
-    """Credential-outage CRIT — stderr line, plus one loop event unless skip_loop_emit.
-
-    Precondition Loud-Fail's second and third legs beside ExitCode.AUTH_OUTAGE;
-    the event is census class, one row per (cycle instant, daemon-cycle, cause).
-    """
-    sys.stderr.write(
-        "[daemon-cycle] CRIT: auth outage — cost guard 'infra_fault': a credential "
-        "failure (401) stopped this cycle's generation; re-authenticate the claude "
-        f"CLI; exit {int(ExitCode.AUTH_OUTAGE)}\n"
-    )
-    if skip_loop_emit:
-        return
-    try:
-        _invoke_pg_helper(
-            {
-                "op": "write_autoagent_loop_event",
-                "args": {
-                    "event_ts": report.generated_at,
-                    "agent": "daemon-cycle",
-                    "eval_result": AUTH_OUTAGE_EVAL_RESULT,
-                    "changes_added": 0,
-                    "changes_removed": 0,
-                    "rice": None,
-                    "subject": None,
-                },
-            }
-        )
-    except Exception as exc:  # noqa: BLE001 — fail-loud-and-skip; the exit code still reports it
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: auth-outage loop event lost: {_describe_fault(exc)}\n"
-        )
-
-
-def alert_spend_cap(report: CycleReport) -> None:
-    """Spend-cap WARN — one stderr line per cap class (cost guard 'warn') among the patches.
-
-    Exit stays 0: a cap is a real spend signal, not a defect; printed beside an auth-outage CRIT too.
-    """
-    for failure_class in (FAILURE_CLASS_QUOTA, FAILURE_CLASS_BUDGET):
-        count = sum(1 for p in report.patches if p.failure_class == failure_class)
-        if count:
-            noun = "patch" if count == 1 else "patches"
-            sys.stderr.write(
-                f"[daemon-cycle] WARN: spend cap — {failure_class} on {count} {noun}; "
-                "those patterns generated nothing this cycle\n"
-            )
-
-
-# -- post-apply regression watch (C1, detection-only) ------------------------
+# -- post-apply regression watch (detection-only) ----------------------------
 
 
 def _is_soft_negative_outcome(row: dict) -> bool:
@@ -6564,15 +3282,15 @@ def _is_soft_negative_outcome(row: dict) -> bool:
 
     Thin named wrapper over _pg_learning_dualwrite.is_negative_signal_outcome,
     the same predicate the aggregator emits on, so the watch and the emit
-    cannot drift. Beyond the retired hand-built composite this inherits the synthesized-measurement-
-    gap carve-out (a completion-synthesized done_with_concerns row is a
-    measurement artifact, not a regression signal), the structural review_flag
-    carve-out, and the grader_verdict=verified_fail term. Soft keying stays
-    deliberate: with no result=fail row among the recorded outcomes,
-    hard-failure keying is dead. Reachable only under HAS_PG_OUTCOME_READ (the
-    alert gate), where the imported alias is bound.
+    cannot drift. It inherits the synthesized-measurement-gap carve-out (a
+    completion-synthesized done_with_concerns row is a measurement artifact, not
+    a regression signal), the structural review_flag carve-out, and the
+    grader_verdict=verified_fail term. Soft keying stays deliberate: with no
+    result=fail row among the recorded outcomes, hard-failure keying is dead.
+    Reachable only under HAS_PG_OUTCOME_READ (the alert gate), where the
+    imported alias is bound.
     """
-    return _pg_is_negative_signal_outcome(row)
+    return pg_access._pg_is_negative_signal_outcome(row)
 
 
 def _smoothed_soft_negative_rate(rows: list[dict]) -> float:
@@ -6585,30 +3303,6 @@ def _smoothed_soft_negative_rate(rows: list[dict]) -> float:
     return beta_smoothed_rate(negative_count, len(rows))
 
 
-def _split_outcome_windows(
-    rows: list[dict],
-    applied_ts: datetime,
-) -> tuple[list[dict], list[dict]]:
-    """Partition agent outcome rows into (pre, post) windows around the apply.
-
-    A naive record_ts borrows applied_ts's tzinfo (PG returns tz-aware); a
-    row without record_ts cannot be placed on either side → skipped.
-    """
-    pre_rows: list[dict] = []
-    post_rows: list[dict] = []
-    for row in rows:
-        record_ts = row.get("record_ts")
-        if record_ts is None:
-            continue
-        if record_ts.tzinfo is None and applied_ts.tzinfo is not None:
-            record_ts = record_ts.replace(tzinfo=applied_ts.tzinfo)
-        if record_ts > applied_ts:
-            post_rows.append(row)
-        else:
-            pre_rows.append(row)
-    return pre_rows, post_rows
-
-
 def _fetch_applied_proposals() -> list[tuple] | None:
     """Recently APPLIED proposal rows for the regression watch, newest-first.
 
@@ -6619,7 +3313,7 @@ def _fetch_applied_proposals() -> list[tuple] | None:
     LIMIT 50 mirroring _fetch_proposal_history. PG off / read error → None
     (fail-OPEN: a read failure must never fabricate a regression alert).
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
 
     select_sql = (
@@ -6632,7 +3326,7 @@ def _fetch_applied_proposals() -> list[tuple] | None:
         "LIMIT 50"
     )
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(select_sql, (PG_OUTCOME_LOOKBACK_DAYS,))
                 return cur.fetchall()
@@ -6644,70 +3338,8 @@ def _fetch_applied_proposals() -> list[tuple] | None:
         return None
 
 
-def _backup_subdir_path(cycle_date: object, proposal_id: object) -> Path:
-    """Per-proposal agents-bak before-image dir for an applied proposal.
-
-    Derivation parity with daemon-apply.sh: BACKUP_DIR
-    (${AUTOAGENT_BACKUP_DIR:-<root>/agents-bak}) + '<cycle>_p<id>'. Existence
-    is the caller's check — retention prune may already have dropped the subdir.
-    """
-    backup_root = os.environ.get("AUTOAGENT_BACKUP_DIR") or str(
-        Path(__file__).resolve().parent.parent / "agents-bak"
-    )
-    return Path(backup_root) / f"{cycle_date}_p{proposal_id}"
-
-
-def _is_applied_edit_gone(proposed_diff: str | None, target_file: str) -> bool:
-    """True iff no added content line of the applied diff remains in the target body.
-
-    Verbatim line match, blank adds ignored (`_added_content_lines`). A diff with
-    no added content stays watched — its presence is undecidable. An unreadable or
-    non-UTF-8 body holds none of the lines → True, with a named stderr line.
-    """
-    added = _added_content_lines(proposed_diff or "")
-    if not added:
-        return False
-    target_path = Path(target_file)
-    if not target_path.is_absolute():
-        target_path = ga_paths.get_base_root() / target_path
-    try:
-        body_lines = set(_get_diff_lines(target_path.read_bytes().decode("utf-8")))
-    except (OSError, UnicodeDecodeError) as exc:
-        sys.stderr.write(
-            f"[daemon-cycle] post-apply watch: target body unreadable — {target_path} "
-            f"({type(exc).__name__}); its applied edit counts as gone\n"
-        )
-        return True
-    return not any(line.rstrip("\n") in body_lines for line in added)
-
-
-def _get_revert_hint(cycle_date: object, proposal_id: object) -> str:
-    """WARN tail: the before-image restore path while it exists, else that it was pruned.
-
-    A pruned before-image leaves no file to restore, and a 'reverted' status
-    without a restore would record a revert that never happened — so the
-    pruned branch names no revert path.
-    """
-    detection_only = (
-        "DETECTION-ONLY — no auto-revert, no status mutation, no safety-queue insert; "
-        "loop event emitted"
-    )
-    backup_subdir = _backup_subdir_path(cycle_date, proposal_id)
-    if not backup_subdir.is_dir():
-        return (
-            "before-image: pruned by agents-bak retention — no file revert path; "
-            f"{detection_only}"
-        )
-    return (
-        f"before-image: {backup_subdir}; {detection_only}; revert path (human/CLI): "
-        "restore the agent file from the before-image, then psql: "
-        "UPDATE core.autoagent_proposals SET status='reverted' "
-        f"WHERE id={proposal_id}"
-    )
-
-
 def alert_post_apply_regression() -> None:
-    """Post-apply regression watch — DETECTION-ONLY WARN, never a revert (C1).
+    """Post-apply regression watch — DETECTION-ONLY WARN, never a revert.
 
     Next-cycle step: for each recently applied proposal, the target agent's
     Beta(1,1)-smoothed soft-negative outcome rate BEFORE the apply is compared
@@ -6733,7 +3365,7 @@ def alert_post_apply_regression() -> None:
     _fetch_applied_proposals' status='applied' predicate drops the row, so the
     WARN stops re-firing.
     """
-    if not HAS_PG_LOOP_WRITE or not HAS_PG_OUTCOME_READ or not HAS_CONFIDENCE_LIB:
+    if not pg_access.HAS_PG_LOOP_WRITE or not pg_access.HAS_PG_OUTCOME_READ or not HAS_CONFIDENCE_LIB:
         return
 
     applied_rows = _fetch_applied_proposals()
@@ -6746,7 +3378,7 @@ def alert_post_apply_regression() -> None:
             continue
         if _is_applied_edit_gone(diff, target_file):
             continue
-        window_rows = _pg_read_outcomes_since(
+        window_rows = pg_access._pg_read_outcomes_since(
             applied_ts.timestamp() - lookback_seconds, agent=agent
         )
         pre_rows, post_rows = _split_outcome_windows(window_rows, applied_ts)
@@ -6764,7 +3396,7 @@ def alert_post_apply_regression() -> None:
             f"(delta >= {POST_APPLY_REGRESSION_RATE_DELTA}, "
             f"post n={len(post_rows)}); {_get_revert_hint(cycle_date, proposal_id)}\n"
         )
-        _invoke_pg_helper(
+        loop_emit._invoke_pg_helper(
             {
                 "op": "write_autoagent_loop_event",
                 "args": {
@@ -6793,251 +3425,17 @@ def alert_post_apply_regression() -> None:
 # not at EOF.
 
 
-def _diff_context_lines(diff_text: str) -> list[str]:
-    """Extract context-line CONTENT (no ' ' prefix) from a unified diff body.
-
-    Context = ' '-prefixed lines inside hunks, excluding file headers, @@ hunk
-    headers, +added, -removed, and `\\ No newline` markers. These are the lines
-    that MUST exist verbatim in the current file for the stored diff to still
-    anchor correctly — the staleness probe.
-    """
-    out: list[str] = []
-    for line in _get_diff_lines(diff_text):
-        if line.startswith("--- ") or line.startswith("+++ "):
-            continue
-        if line.startswith("@@") or line.startswith("\\"):
-            continue
-        if line.startswith("+") or line.startswith("-"):
-            continue
-        if line.startswith(" "):
-            out.append(line[1:])
-    return out
-
-
-def _diff_applies_to_file(diff_text: str, target_file: Path) -> bool:
-    """True iff `git apply --check` returns rc 0 against the CURRENT target file.
-
-    Runs `git -C <target_file.parent> apply --recount --check <tmp>` so the
-    diff's relative `+++ b/<basename>` path resolves to THIS file in ITS repo —
-    not the daemon's default agents dir. `--recount` lets git tolerate stale @@
-    line counts and judge applicability purely on hunk content + offsets, so the
-    verdict isolates the "does the patch fit the current file" question (offset
-    collision, context drift) from the orthogonal @@-count-syntax question that
-    `_validate_unified_diff` / the F2 gate already own.
-
-    Return semantics (stale ⇔ NOT applies):
-      - rc 0   → patch applies cleanly here → applies=True
-      - rc 1   → "patch does not apply" (context/offset collision — e.g. a
-                 sibling proposal already occupies the same @@ region) → False
-      - rc 128 → parser-reject / no such file → False
-      - other  → conservative non-apply → False
-
-    Edge cases:
-      - empty diff → False (nothing applies)
-      - target missing → False (caller short-circuits missing→stale upstream)
-      - subprocess failure (OSError / timeout) → False (loud-fail: logged here,
-        treated as non-applying so the caller re-derives rather than trusting a
-        diff we could not verify)
-    """
-    if not diff_text.strip() or not target_file.exists():
-        return False
-    repo_dir = target_file.parent
-    payload = diff_text if diff_text.endswith("\n") else diff_text + "\n"
-    fd, tmp_path = tempfile.mkstemp(prefix="daemon-applycheck-", suffix=".diff")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-        try:
-            result = subprocess.run(  # nosec — list form, no shell=True
-                ["git", "-C", str(repo_dir), "apply", "--recount", "--check", tmp_path],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=15,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            # Loud-fail per self-improve-hygiene: log the named failure, treat as
-            # non-applying (→ stale → re-derive) rather than silently swallowing.
-            sys.stderr.write(
-                f"[daemon-cycle] FU-3 apply-check subprocess failure for "
-                f"{target_file.name}: {type(exc).__name__}: {str(exc)[:160]}\n"
-            )
-            return False
-        return result.returncode == 0
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-
-
-def _proposal_diff_is_stale(diff_text: str, target_file: Path) -> bool:
-    """True iff the stored diff cannot apply cleanly to the CURRENT file.
-
-    Two independent staleness signals (either ⇒ stale):
-
-      1. Context drift (FU-3 spec, anchor-match < 100%): a context line in the
-         stored diff no longer appears verbatim in the current file → the line
-         offsets have drifted, so the diff would apply at the wrong location.
-      2. Apply failure: the stored diff fails `git apply --check` against the
-         CURRENT target file (rc != 0). This catches BOTH:
-           - rc=128 — wrong @@ counts / parser-reject authored on an earlier
-             cycle (the F2 corruption class, ids 174/184 pattern), AND
-           - rc=1   — "patch does not apply": context lines still present but a
-             sibling proposal already occupies the same @@ region, so the hunk
-             collides (the #173-vs-#178 pattern). Context-match alone (Signal 1)
-             does NOT catch this — only an actual apply-check does.
-         Either way difflib re-derivation against the current file is the fix.
-
-    Signal (2) is a REAL apply-check (`_diff_applies_to_file`, rc 0 ⇔
-    applies) against `target_file`'s own repo — NOT the syntax-only
-    `_validate_unified_diff` parser-reject gate, which returns True for rc=1
-    and so masks the collision-stale case. The invariant is:
-    stale ⇔ NOT (git apply --check rc 0 against the current file).
-
-    Edge cases:
-      - target file missing → stale=True (cannot apply against absent file)
-      - diff has NO context lines (pure-append at EOF) → context-drift signal
-        skipped; apply-check signal still evaluated
-      - file read error → stale=True (conservative; surfaced by caller logging)
-    """
-    if not target_file.exists():
-        return True
-
-    # Signal 1 — context drift.
-    context = _diff_context_lines(diff_text)
-    if context:
-        try:
-            file_lines = {
-                ln.rstrip("\n")
-                for ln in _get_diff_lines(target_file.read_bytes().decode("utf-8"))
-            }
-        except OSError:
-            return True
-        if any(ctx.rstrip("\n") not in file_lines for ctx in context):
-            return True
-
-    # Signal 2 — non-applyable against the CURRENT file (rc != 0 ⇒ stale):
-    # rc=1 collision (sibling proposal owns the @@ region) OR rc=128 parser
-    # reject (wrong counts). stale ⇔ NOT applies.
-    return not _diff_applies_to_file(diff_text, target_file)
-
-
-def _diff_modifies_out_of_region(diff_text: str, target_file: Path) -> bool:
-    """True iff the diff REMOVES a line that lives OUTSIDE every editable region.
-
-    RC3 structural-reachability: a pure-add proposal (no removed lines) is
-    in-region-fixable by re-anchoring, but a MODIFY (remove + replace) can only be
-    expressed where the removed line actually sits. When that line is outside
-    every `<!-- EDITABLE -->` region the landing-zone guard correctly rejects the
-    proposal FOREVER (the dev-shell `--external-sources=true` fossil) — the
-    add-only synthesis pipeline can never relocate a removal — so the pattern is
-    structurally non-auto-fixable, not transiently stale.
-
-    Conservative: returns True only when a removed line UNIQUELY matches an
-    out-of-region file line. An ambiguous (multi-match), in-region, or absent
-    match is NOT decisive evidence (→ False) so a re-anchorable add is never
-    mis-flagged. Missing / unreadable file → False (no evidence).
-    """
-    _context, _added, removed = _split_fragment_lines(diff_text)
-    removed_needles = [r[1:].rstrip("\n") for r in removed if r[1:].strip()]
-    if not removed_needles:
-        return False  # pure add → re-anchorable, not a structural MODIFY
-
-    if not target_file.exists():
-        return False
-    try:
-        target_lines = _get_diff_lines(target_file.read_bytes().decode("utf-8"))
-    except OSError:
-        return False
-
-    spans = _editable_spans(target_lines)
-    for needle in removed_needles:
-        positions = [
-            idx
-            for idx, line in enumerate(target_lines, start=1)
-            if line == needle
-        ]
-        if len(positions) != 1:
-            continue  # ambiguous / absent → not decisive evidence
-        if not _anchor_in_editable_region(positions[0], spans):
-            return True  # a removal targets a NON-editable line → structural
-    return False
-
-
-def _rederive_diff_against_file(diff_text: str, target_file: Path) -> str:
-    """Re-synthesize a stale diff's ADDED lines against the CURRENT file.
-
-    Reuses the existing fragment→diff machinery (`_split_fragment_lines` +
-    anchor synthesis + difflib append) but keyed to today's file content, so
-    the resulting @@ offsets + context are correct for the current file.
-
-    Path selection (mirrors `_normalize_to_unified_diff`):
-      - context anchor still uniquely present + added-only → anchor synthesis
-      - otherwise → difflib insert before last EDITABLE:END (or EOF append)
-
-    Returns "" when the file is missing/unreadable or there are no added lines
-    (caller treats "" as "cannot regenerate — leave pending diff untouched").
-    The output is passed through `_recount_hunk_header` defensively (F2 reuse).
-    """
-    if not target_file.exists():
-        return ""
-    try:
-        target_lines = target_file.read_text(encoding="utf-8").splitlines(keepends=True)
-    except OSError:
-        return ""
-
-    context_lines, added_lines, removed_lines = _split_fragment_lines(diff_text)
-    if not added_lines:
-        return ""
-    # A REPLACE diff re-derived through either builder below comes back as a pure
-    # append — both take added lines only — so the removal it was written to make
-    # disappears. Refuse instead; the caller's existing unrecoverable arm handles "".
-    if removed_lines:
-        _warn_removal_refusal(
-            site="stale re-derivation",
-            target_file=target_file,
-            removed_count=len(removed_lines),
-        )
-        return ""
-
-    rel_name = target_file.name
-    # Mirror _normalize_to_unified_diff's EDITABLE-region membership guard so a
-    # regenerated diff cannot re-fossilize an out-of-region anchor (the FU-3
-    # reuse path that reproduced dev-front.md:49). Out-of-region or no resolved
-    # anchor → difflib append; region-less file → append (the guard rejects it).
-    spans = _editable_spans(target_lines)
-    synthetic_anchor = _resolve_in_region_anchor(target_lines, context_lines, spans)
-    if synthetic_anchor is not None:
-        rebuilt = _build_synthetic_diff_at_anchor(
-            rel_name=rel_name,
-            target_lines=target_lines,
-            anchor_idx=synthetic_anchor,
-            context_lines=context_lines,
-            added_lines=added_lines,
-        )
-    else:
-        rebuilt = _build_difflib_append_diff(
-            rel_name=rel_name,
-            target_lines=target_lines,
-            added_lines=added_lines,
-        )
-    # Defensive recount — builders already emit correct counts; this guards
-    # against any future builder regression.
-    return _recount_hunk_header(rebuilt)
-
-
 def regenerate_stale_proposals(
     *,
     agents_dir: Path = DEFAULT_AGENTS_DIR,
     dry_run: bool = False,
 ) -> list[dict[str, object]]:
-    """FU-3: re-derive every stale pending proposal's diff against today's file.
+    """Re-derive every stale pending proposal's diff against today's file.
 
     For each `core.autoagent_proposals` row with status='pending' whose stored
     diff context no longer 100%-exact-matches its target agent file:
       1. re-derive a correct diff via `_rederive_diff_against_file` (difflib),
-      2. validate it through the F2 GATE (`_gate_validated_diff`),
+      2. validate it through the diff gate (`_gate_validated_diff`),
       3. UPDATE only `proposed_diff` (id / pattern_label / cycle_date untouched).
 
     Does NOT apply the patch — daemon-apply.sh drains pending rows on its own
@@ -7059,13 +3457,13 @@ def regenerate_stale_proposals(
         {"regenerated", "skipped-fresh", "skipped-unrecoverable", "skipped-in-trial",
         "dry-run"}.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         # _pg_connect import rides on the same try-block as the loop-write helper.
         sys.stderr.write(
-            "[daemon-cycle] FU-3: PG unavailable (psycopg/helper import failed) "
+            "[daemon-cycle] stale-regen: PG unavailable (psycopg/helper import failed) "
             "— cannot regenerate stale proposals\n"
         )
-        raise RuntimeError("FU-3 requires PG (psycopg.connect dbname=glass_atrium)")
+        raise RuntimeError("stale regeneration requires PG (psycopg.connect dbname=glass_atrium)")
 
     select_sql = (
         f"SELECT id, target_file, proposed_diff, {LIVE_TRIAL.IS_PROPOSAL_IN_TRIAL_SQL} "
@@ -7079,9 +3477,9 @@ def regenerate_stale_proposals(
 
     results: list[dict[str, object]] = []
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(select_sql, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
+                cur.execute(select_sql, (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
                 rows = cur.fetchall()
             for row in rows:
                 proposal_id, target_file_str, stored_diff = row[0], row[1], row[2]
@@ -7109,7 +3507,7 @@ def regenerate_stale_proposals(
                 gated = _gate_validated_diff(rederived, target_file) if rederived else ""
                 if not gated.strip():
                     sys.stderr.write(
-                        f"[daemon-cycle] FU-3: id={proposal_id} "
+                        f"[daemon-cycle] stale-regen: id={proposal_id} "
                         f"{target_file.name} stale but unrecoverable — left "
                         f"pending (no valid re-derivation)\n"
                     )
@@ -7135,138 +3533,32 @@ def regenerate_stale_proposals(
                      "action": "regenerated"}
                 )
                 sys.stderr.write(
-                    f"[daemon-cycle] FU-3: id={proposal_id} {target_file.name} "
+                    f"[daemon-cycle] stale-regen: id={proposal_id} {target_file.name} "
                     f"diff regenerated against current file (was stale)\n"
                 )
             if not dry_run:
                 conn.commit()
     except Exception as exc:  # noqa: BLE001 — loud-fail: log named + re-raise
         sys.stderr.write(
-            f"[daemon-cycle] FU-3 ERROR (PG): {type(exc).__name__}: "
+            f"[daemon-cycle] stale-regen ERROR (PG): {type(exc).__name__}: "
             f"{str(exc)[:200]}\n"
         )
         raise
 
     regenerated = sum(1 for r in results if r["action"] in {"regenerated", "dry-run"})
     sys.stderr.write(
-        f"[daemon-cycle] FU-3 sweep: {regenerated}/{len(results)} stale "
+        f"[daemon-cycle] stale-regen sweep: {regenerated}/{len(results)} stale "
         f"proposals re-derived{' (dry-run)' if dry_run else ''}\n"
     )
     return results
 
 
-# -- P2c: auth-failure mislabel backfill ------------------------------------
+# -- auth-failure mislabel backfill -----------------------------------------
 #
-# The auth classifier (FAILURE_CLASS_AUTH / parse_mode='auth-failure') landed in
-# the codebase AFTER the 06-20..23 cycles persisted, so a 401 that day fell
-# through the GENERIC non-zero branch → haiku_status='skipped:empty-or-error',
-# rationale='haiku non-zero exit 1'. Forward detection is already correct (no
-# detection-code change); this is a one-shot, EVIDENCE-GATED, IDEMPOTENT backfill
-# of the historically mislabeled rows ONLY.
-
-# The mislabel state to repair + the generic-non-zero rationale prefix that the
-# pre-classifier 401 fell through to (the prefix excludes timeout/quota rows).
-_MISLABELED_AUTH_HAIKU_STATUS = "skipped:empty-or-error"
-_GENERIC_NONZERO_RATIONALE_PREFIX = "haiku non-zero exit"
-# Post-backfill values written TOGETHER (haiku_status + rationale prefix is
-# load-bearing for the kill-streak consumer; cost_guard_state flags infra fault).
-_BACKFILL_AUTH_HAIKU_STATUS = "skipped:auth"
-_BACKFILL_AUTH_COST_GUARD = "infra_fault"
-# Haiku-failure-log header parse (see the failure-log writer's body shape:
-# `cycle_date=<d> agent=<a> attempt=<n>` then `returncode=<rc> ...`).
-_LOG_META_RE = re.compile(r"cycle_date=(?P<date>\S+)\s+agent=(?P<agent>\S+)\s+attempt=")
-_LOG_RC_RE = re.compile(r"returncode=(?P<rc>-?\d+)")
-
-
-def _parse_haiku_failure_log_meta(content: str) -> tuple[str, str, str]:
-    """Extract (cycle_date, agent, returncode) from a haiku-failure log header.
-
-    Each component is '' when unparseable. Pure, no side effects.
-    """
-    meta = _LOG_META_RE.search(content)
-    cycle_date = meta.group("date") if meta else ""
-    agent = meta.group("agent") if meta else ""
-    rc_match = _LOG_RC_RE.search(content)
-    returncode = rc_match.group("rc") if rc_match else ""
-    return cycle_date, agent, returncode
-
-
-def _collect_auth_failure_evidence(
-    log_dir: Path,
-) -> dict[tuple[str, str], list[tuple[Path, str]]]:
-    """Map (cycle_date, agent) → matched 401 failure-log (path, returncode) list.
-
-    ONLY logs whose body carries a 401/credential signature (`_detect_auth_failure`)
-    are recorded — a quota ('Limit reached') or transient (529 Overloaded) log for
-    the same agent/day is correctly EXCLUDED, so the backfill never relabels a
-    non-auth failure. Uses the ACTUAL matched file paths (no '2x' glob placeholder).
-    A per-file read error is logged (loud, named) and skipped — one unreadable log
-    must not abort the scan.
-    """
-    evidence: dict[tuple[str, str], list[tuple[Path, str]]] = defaultdict(list)
-    if not log_dir.is_dir():
-        return {}
-    for log_path in sorted(log_dir.glob("*.log")):
-        try:
-            content = log_path.read_text(encoding="utf-8")
-        except OSError as exc:
-            sys.stderr.write(
-                f"[daemon-cycle] P2c: cannot read failure log {log_path.name}: "
-                f"{type(exc).__name__}: {str(exc)[:160]}\n"
-            )
-            continue
-        if not _detect_auth_failure(content, ""):
-            continue
-        cycle_date, agent, returncode = _parse_haiku_failure_log_meta(content)
-        if not cycle_date or not agent:
-            continue
-        evidence[(cycle_date, agent)].append((log_path, returncode))
-    return dict(evidence)
-
-
-def _auth_backfill_decision(
-    *,
-    haiku_status: str,
-    rationale: str,
-    cycle_date: str,
-    target_agent: str,
-    evidence: dict[tuple[str, str], list[tuple[Path, str]]],
-) -> list[tuple[Path, str]] | None:
-    """Decide whether a proposal row is an auth-mislabel backfill target.
-
-    Returns the matched 401 log evidence when the row qualifies, else None.
-    IDEMPOTENT BY CONSTRUCTION: a row already carrying the post-backfill
-    haiku_status ('skipped:auth') fails the mislabel gate, so a second pass is a
-    no-op. Strict, conservative gating — ALL must hold:
-      - currently the GENERIC-non-zero MISLABEL state (haiku_status ==
-        'skipped:empty-or-error' AND rationale starts with 'haiku non-zero exit'
-        — the branch that swallowed the 401; excludes timeout/quota rationales), AND
-      - per-row 401 log evidence exists for this exact (cycle_date, agent).
-    """
-    if haiku_status != _MISLABELED_AUTH_HAIKU_STATUS:
-        return None
-    if not rationale.startswith(_GENERIC_NONZERO_RATIONALE_PREFIX):
-        return None
-    return evidence.get((cycle_date, target_agent))
-
-
-def _build_auth_backfill_rationale(evidence_paths: list[tuple[Path, str]]) -> str:
-    """Construct the post-backfill rationale (auth-prefixed, redacted).
-
-    MUST start with 'haiku auth failure' so `classify_failure_rationale` maps the
-    row to FAILURE_CLASS_AUTH (the prefix is load-bearing for the kill-streak
-    consumer). The matched 401-log basenames are cited for provenance; the whole
-    string is run through `redact_secrets` defensively (a 401 stream can echo a
-    token).
-    """
-    returncode = next((rc for _, rc in evidence_paths if rc), "")
-    rc_suffix = f" (returncode={returncode})" if returncode else ""
-    names = ", ".join(p.name for p, _ in evidence_paths) or "n/a"
-    rationale = (
-        f"haiku auth failure (401/credential){rc_suffix}; backfilled (P2c) from "
-        f"per-row 401 log evidence: {names}"
-    )
-    return redact_secrets(rationale)
+# A 401 stored without the auth class (FAILURE_CLASS_AUTH / parse_mode='auth-failure')
+# sits under the GENERIC non-zero branch: haiku_status='skipped:empty-or-error',
+# rationale='haiku non-zero exit 1'. One-shot, EVIDENCE-GATED, IDEMPOTENT relabel of
+# those rows ONLY.
 
 
 def backfill_auth_mislabeled_proposals(
@@ -7274,7 +3566,7 @@ def backfill_auth_mislabeled_proposals(
     log_dir: Path = HAIKU_FAILURE_LOG_DIR,
     dry_run: bool = False,
 ) -> list[dict[str, object]]:
-    """P2c: relabel auth-mislabeled proposal rows from per-row 401 log evidence.
+    """Relabel auth-mislabeled proposal rows from per-row 401 log evidence.
 
     For each row in the generic-non-zero MISLABEL state that has a matching 401
     failure log (per-row (cycle_date, agent) evidence), set TOGETHER:
@@ -7282,8 +3574,8 @@ def backfill_auth_mislabeled_proposals(
       rationale        → auth-prefixed + redacted (classify_failure_rationale →
                          FAILURE_CLASS_AUTH; the prefix is load-bearing)
       cost_guard_state → 'infra_fault'
-    Rows WITHOUT 401 evidence (06-20/21 and older empty-or-error / timeout rows)
-    are left UNTOUCHED (conservative — evidence-gated, not a defect). Re-run-safe:
+    Rows WITHOUT 401 evidence (other empty-or-error / timeout rows) are left
+    UNTOUCHED (conservative — evidence-gated, not a defect). Re-run-safe:
     the SELECT gates on the mislabel haiku_status, so a second run selects 0 rows
     (and `_auth_backfill_decision` is itself idempotent).
 
@@ -7297,18 +3589,18 @@ def backfill_auth_mislabeled_proposals(
     evidence = _collect_auth_failure_evidence(log_dir)
     if not evidence:
         sys.stderr.write(
-            "[daemon-cycle] P2c: no 401 failure-log evidence found under "
+            "[daemon-cycle] auth backfill: no 401 failure-log evidence found under "
             f"{log_dir} — nothing to backfill\n"
         )
         return []
 
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
-            "[daemon-cycle] P2c: PG unavailable (psycopg/helper import failed) "
+            "[daemon-cycle] auth backfill: PG unavailable (psycopg/helper import failed) "
             "— cannot backfill auth-mislabeled proposals\n"
         )
         raise RuntimeError(
-            "P2c backfill requires PG (psycopg.connect dbname=glass_atrium)"
+            "auth backfill requires PG (psycopg.connect dbname=glass_atrium)"
         )
 
     select_sql = (
@@ -7326,7 +3618,7 @@ def backfill_auth_mislabeled_proposals(
 
     results: list[dict[str, object]] = []
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     select_sql,
@@ -7382,7 +3674,7 @@ def backfill_auth_mislabeled_proposals(
                             ),
                         )
                 sys.stderr.write(
-                    f"[daemon-cycle] P2c: id={pid} {cycle_date_str}/{agent} "
+                    f"[daemon-cycle] auth backfill: id={pid} {cycle_date_str}/{agent} "
                     f"{before_status} → {_BACKFILL_AUTH_HAIKU_STATUS} "
                     f"(evidence: {', '.join(p.name for p, _ in matched)})"
                     f"{' [dry-run]' if dry_run else ''}\n"
@@ -7391,13 +3683,13 @@ def backfill_auth_mislabeled_proposals(
                 conn.commit()
     except Exception as exc:  # noqa: BLE001 — loud-fail: log named + re-raise
         sys.stderr.write(
-            f"[daemon-cycle] P2c ERROR (PG): {type(exc).__name__}: "
+            f"[daemon-cycle] auth backfill ERROR (PG): {type(exc).__name__}: "
             f"{str(exc)[:200]}\n"
         )
         raise
 
     sys.stderr.write(
-        f"[daemon-cycle] P2c backfill: {len(results)} row(s) "
+        f"[daemon-cycle] auth backfill: {len(results)} row(s) "
         f"{'would be ' if dry_run else ''}relabeled skipped:auth\n"
     )
     return results
@@ -7407,11 +3699,9 @@ def backfill_auth_mislabeled_proposals(
 # rows written before the label existed, plus the updater's unlanded rows. Writes status
 # only, so the stored actor survives; every gate before the first connection needs none.
 _UNADJUDICATED_BACKFILL_PAGE_SIZE = 500
-_UNADJUDICATED_BACKFILL_LOG = "[daemon-cycle] unadjudicated backfill"
 _INSTALL_DB_NAME = "glass_atrium"
 _OPERATOR_ACTOR = "monitor-user"
 _UPDATER_RESOLVED_GAP_ACTOR = "updater-resolved-gap"
-_CYCLE_PROCESS_PATHS = ("autoagent/daemon-cycle.sh", "autoagent/daemon_cycle.py")
 _UNADJUDICATED_SELECT_SQL = (
     "SELECT id, rationale, reviewed_by FROM core.autoagent_proposals "
     "WHERE status = 'rejected' AND id > %s ORDER BY id LIMIT %s"
@@ -7429,8 +3719,8 @@ def backfill_unadjudicated_proposals(reports_dir: Path) -> int:
     if deferral is not None:
         return deferral
     try:
-        with _pg_connect() as conn:
-            label_state = get_proposal_status_label_state(conn)
+        with pg_access._pg_connect() as conn:
+            label_state = pg_access.get_proposal_status_label_state(conn)
             if label_state != "present":
                 _write_backfill_line(f"deferred — 'unadjudicated' label {label_state}")
                 return ExitCode.BACKFILL_DEFERRED
@@ -7451,8 +3741,8 @@ def _get_backfill_deferral(reports_dir: Path) -> int | None:
     process_deferral = _get_process_deferral(reports_dir)
     if process_deferral is not None:
         return process_deferral
-    if not HAS_PG_LOOP_WRITE:
-        _write_backfill_line(f"aborted — PG helper import failed: {_PG_LOOP_IMPORT_EXC!r}")
+    if not pg_access.HAS_PG_LOOP_WRITE:
+        _write_backfill_line(f"aborted — PG helper import failed: {pg_access._PG_LOOP_IMPORT_EXC!r}")
         return ExitCode.BACKFILL_PG
     return None
 
@@ -7495,50 +3785,10 @@ def _get_process_listing() -> dict[int, tuple[int, str]] | None:
     return _parse_process_listing(proc.stdout)
 
 
-def _parse_process_listing(stdout: str) -> dict[int, tuple[int, str]] | None:
-    listing: dict[int, tuple[int, str]] = {}
-    for line in stdout.splitlines():
-        if not line.strip():
-            continue
-        fields = line.split(None, 2)
-        if len(fields) < 2 or not fields[0].isdigit() or not fields[1].isdigit():
-            _write_backfill_line(f"deferred — ps listing unparseable: {line[:80]!r}")
-            return None
-        listing[int(fields[0])] = (int(fields[1]), fields[2] if len(fields) > 2 else "")
-    return listing
-
-
-def _get_ancestor_pids(listing: dict[int, tuple[int, str]]) -> set[int] | None:
-    """This process and every ancestor the listing names; None when it lacks this process."""
-    pid = os.getpid()
-    if pid not in listing:
-        return None
-    chain: set[int] = set()
-    while pid in listing and pid not in chain:
-        chain.add(pid)
-        pid = listing[pid][0]
-    return chain
-
-
-def _get_lock_holder_pid(pid_file: Path) -> int | None:
-    try:
-        text = pid_file.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return int(text) if text.isdigit() else None
-
-
-def _find_live_cycle_pid(listing: dict[int, tuple[int, str]], ancestors: set[int]) -> int | None:
-    for pid, (_ppid, args) in sorted(listing.items()):
-        if pid not in ancestors and any(path in args for path in _CYCLE_PROCESS_PATHS):
-            return pid
-    return None
-
-
 def _relabel_unadjudicated_rows(conn: object) -> int:
     """Keyset-page the 'rejected' rows by id and relabel the targets; returns the count."""
     update_sql = (
-        f"UPDATE core.autoagent_proposals SET status = {_PG_PROPOSAL_STATUS_SQL} "
+        f"UPDATE core.autoagent_proposals SET status = {pg_access._PG_PROPOSAL_STATUS_SQL} "
         "WHERE id = ANY(%s) AND status = 'rejected'"
     )
     relabeled, after_id = 0, 0
@@ -7584,10 +3834,6 @@ def _complete_backfill(reports_dir: Path, relabeled: int) -> int:
     return 0
 
 
-def _write_backfill_line(message: str) -> None:
-    sys.stderr.write(f"{_UNADJUDICATED_BACKFILL_LOG}: {message}\n")
-
-
 # -- single-proposal regen + validity gate (accept path) --------------------
 #
 # Accept path: user-accept → regen stale diff → validity check (pre_verify) →
@@ -7600,78 +3846,6 @@ def _write_backfill_line(message: str) -> None:
 #                     → caller marks the row applied (avoids pending fossilization)
 #   invalid         — re-derived but pre_verify FAIL (do not apply, report failure)
 #   unrecoverable   — Haiku/difflib produced no landable diff / file missing / no rows
-
-# Added-line noise ignored in the already_applied check — pure whitespace adds are meaningless.
-_REGEN_BLANK_ADDED_RE = re.compile(r"^\+\s*$")
-
-
-def _added_content_lines(diff_text: str) -> list[str]:
-    """Non-blank content lines from the stored diff's ADDED lines, '+' stripped.
-
-    Takes the added result of `_split_fragment_lines` (prefix '+' retained) and
-    keeps only meaningful added content. Pure whitespace adds are excluded as
-    already_applied noise — blank adds must not sway the 'already applied' verdict.
-    """
-    _, added, _ = _split_fragment_lines(diff_text)
-    out: list[str] = []
-    for line in added:
-        if _REGEN_BLANK_ADDED_RE.match(line):
-            continue
-        out.append(line[1:] if line.startswith("+") else line)
-    return out
-
-
-def _stored_diff_already_applied(diff_text: str, target_file: Path) -> bool:
-    """True iff the stored diff's added content is ALREADY present in the file.
-
-    If the same change was previously applied+committed and is already in the file,
-    re-deriving is pointless → caller should mark the row applied, not fossilize it
-    at pending. Verdict:
-
-      - 1+ added content line (whitespace excluded) exists AND
-      - every added content line is present verbatim in the current file
-
-    Edge:
-      - file missing → False (not already_applied — that's the unrecoverable area)
-      - 0 added content lines (pure delete/whitespace) → False (undecidable)
-      - file read failure → False (conservative; caller logs)
-    """
-    if not target_file.exists():
-        return False
-    added = _added_content_lines(diff_text)
-    if not added:
-        return False
-    try:
-        file_lines = {
-            ln.rstrip("\n")
-            for ln in _get_diff_lines(target_file.read_bytes().decode("utf-8"))
-        }
-    except OSError:
-        return False
-    return all(line.rstrip("\n") in file_lines for line in added)
-
-
-@dataclass(frozen=True)
-class SingleRegenResult:
-    """Single-proposal regen+validate result (source-of-truth for the stdout JSON)."""
-
-    proposal_id: int
-    action: Literal["regenerated", "already_applied", "unrecoverable", "invalid", "in_trial"]
-    preverify_passed: bool | None
-    preverify_axes: dict[str, bool] | None
-    reason: str
-    # Diff to UPDATE (filled only when regenerated + not dry_run — internal use).
-    new_diff: str = ""
-
-    def to_payload(self) -> dict[str, object]:
-        """Machine payload for the orchestrator (daemon-apply.sh). Excludes new_diff."""
-        return {
-            "proposal_id": self.proposal_id,
-            "action": self.action,
-            "preverify_passed": self.preverify_passed,
-            "preverify_axes": self.preverify_axes,
-            "reason": self.reason,
-        }
 
 
 def _classify_single_regen(
@@ -7691,7 +3865,7 @@ def _classify_single_regen(
     Classification order (early-return):
       1. file missing → unrecoverable
       2. stored diff's added content already in file → already_applied
-      3. re-derive (difflib) + F2 GATE → empty → unrecoverable
+      3. re-derive (difflib) + diff gate → empty → unrecoverable
       4. run_pre_verify on the re-derived diff → PASS → regenerated / FAIL → invalid
     """
     if not target_file.exists():
@@ -7722,13 +3896,13 @@ def _classify_single_regen(
             action="unrecoverable",
             preverify_passed=None,
             preverify_axes=None,
-            reason="no landable diff after difflib re-derivation + F2 gate",
+            reason="no landable diff after difflib re-derivation + diff gate",
         )
 
     # Validity check on the re-derived diff (4-axis C1-C4 gate).
     patch = PatchProposal(
         target_file=str(target_file),
-        rationale=f"FU-3 single-regen for proposal {proposal_id} ({pattern.label})",
+        rationale=f"single-regen for proposal {proposal_id} ({pattern.label})",
         proposed_diff=gated,
         touched_frontmatter=False,
         estimated_added_lines=len(_added_content_lines(gated)),
@@ -7772,7 +3946,7 @@ def regenerate_single_proposal(
     skip_pre_verify: bool = False,
     claude_bin: str = CLAUDE_BIN,
 ) -> SingleRegenResult:
-    """FU-3 single-proposal: regen + validate ONE pending/rejected proposal by id.
+    """Regen + validate ONE pending/rejected proposal by id.
 
     Accept-path foundation — re-derives only the id=N proposal against the current
     file, checks validity via pre_verify, and returns what daemon-apply.sh should
@@ -7796,12 +3970,14 @@ def regenerate_single_proposal(
     Returns:
         SingleRegenResult — .to_payload() is the stdout JSON.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
-            "[daemon-cycle] FU-3 single: PG unavailable (psycopg/helper import "
+            "[daemon-cycle] single-regen: PG unavailable (psycopg/helper import "
             f"failed) — cannot regenerate proposal {proposal_id}\n"
         )
-        raise RuntimeError("FU-3 single requires PG (psycopg.connect dbname=glass_atrium)")
+        raise RuntimeError(
+            "single-proposal regeneration requires PG (psycopg.connect dbname=glass_atrium)"
+        )
 
     select_sql = (
         "SELECT id, target_file, target_agent, pattern_label, cycle_date, "
@@ -7816,16 +3992,16 @@ def regenerate_single_proposal(
         # Short read-tx — fetch the row, then RELEASE the connection before the
         # ~90s LLM subprocess so the conn never sits idle-in-transaction holding
         # the SELECT's ACCESS SHARE lock / pinning the snapshot horizon.
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
-                    select_sql, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, proposal_id)
+                    select_sql, (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, proposal_id)
                 )
                 row = cur.fetchone()
 
         if row is None:
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 single: id={proposal_id} not found\n"
+                f"[daemon-cycle] single-regen: id={proposal_id} not found\n"
             )
             return SingleRegenResult(
                 proposal_id=proposal_id,
@@ -7837,7 +4013,7 @@ def regenerate_single_proposal(
 
         if row[6]:
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 single: id={proposal_id} action=in_trial "
+                f"[daemon-cycle] single-regen: id={proposal_id} action=in_trial "
                 "(no UPDATE) — a held live trial runs on the stored diff\n"
             )
             return SingleRegenResult(
@@ -7879,24 +4055,24 @@ def regenerate_single_proposal(
 
         if result.action == "regenerated" and not dry_run:
             # Short write-tx — reopen for the UPDATE only.
-            with _pg_connect() as conn:
+            with pg_access._pg_connect() as conn:
                 with conn.cursor() as cur:
                     cur.execute(update_sql, (result.new_diff, proposal_id))
                 conn.commit()
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 single: id={proposal_id} "
+                f"[daemon-cycle] single-regen: id={proposal_id} "
                 f"{target_file.name} diff regenerated + pre-verify PASS → "
                 f"proposed_diff UPDATEd (pending for drain)\n"
             )
         else:
             sys.stderr.write(
-                f"[daemon-cycle] FU-3 single: id={proposal_id} "
+                f"[daemon-cycle] single-regen: id={proposal_id} "
                 f"{target_file.name} action={result.action} "
                 f"(no UPDATE{' — dry-run' if dry_run else ''}) — {result.reason}\n"
             )
     except Exception as exc:  # noqa: BLE001 — loud-fail: log named + re-raise
         sys.stderr.write(
-            f"[daemon-cycle] FU-3 single ERROR (PG) id={proposal_id}: "
+            f"[daemon-cycle] single-regen ERROR (PG) id={proposal_id}: "
             f"{type(exc).__name__}: {str(exc)[:200]}\n"
         )
         raise
@@ -7906,11 +4082,6 @@ def regenerate_single_proposal(
 
 # -- Same-agent supersede (prior cycle, and same-cycle label drift) --------
 
-
-# Head of every supersede rationale. classify_failure_rationale prefix-tests
-# against this name and the monitor reject-bucket route stores it as a LIKE
-# marker, so a variant tail is composed ONTO the head, never substituted for it.
-_SUPERSEDE_REASON = "superseded by fresher per-agent proposal"
 
 _SUPERSEDE_REASON_CROSS_DAY = (
     f"{_SUPERSEDE_REASON} (current-file-anchored, previous calendar day data)"
@@ -7943,7 +4114,7 @@ def supersede_prior_pending_for_agent(
     others to block same-agent duplicate accumulation.
 
     The run's OWN row is excluded by the (cycle_date, pattern_label, target_file)
-    identity its push will update. The FU-1 dedup key cannot do that work: this
+    identity its push will update. The dedup key cannot do that work: this
     statement never touches cycle_date, so two runs sharing a cycle_date would
     otherwise terminalize each other's still-pending row — a proposal that should
     have applied. Everything else still transitions, including a same-cycle row
@@ -7974,7 +4145,7 @@ def supersede_prior_pending_for_agent(
     Returns:
         count of other pending rows terminated.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
             "[daemon-cycle] supersede: PG unavailable (psycopg/helper import "
             f"failed) — skipped for agent={target_agent}\n"
@@ -7993,11 +4164,11 @@ def supersede_prior_pending_for_agent(
         return 0
 
     tier_clause = "AND approval_tier = 'auto' " if candidate_tier == "auto" else ""
-    # The excluded triple IS the FU-1 dedup key — the identity the run's own push
+    # The excluded triple IS the dedup key — the identity the run's own push
     # will update, so it must survive its own supersede.
     update_sql = (
         "UPDATE core.autoagent_proposals "
-        f"SET status = {_PG_PROPOSAL_STATUS_SQL}, "
+        f"SET status = {pg_access._PG_PROPOSAL_STATUS_SQL}, "
         "rationale = CASE WHEN cycle_date = %s::date THEN %s ELSE %s END, "
         "reviewed_by = %s "
         "WHERE status = 'pending' "
@@ -8019,10 +4190,10 @@ def supersede_prior_pending_for_agent(
         cycle_date,
         pattern_label,
         target_file,
-        TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
+        pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
     )
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(update_sql, update_params)
                 superseded_ids = [row[0] for row in cur.fetchall()]
@@ -8043,18 +4214,11 @@ def supersede_prior_pending_for_agent(
     return len(superseded_ids)
 
 
-# Head of every stored generation-closed rationale, a writer no cycle runs any more →
-# classify_failure_rationale still prefix-tests historical rows against it.
-_GENERATION_CLOSED_REASON = "generation closed until live trials"
-
-
 # Live-trial decision: a decided-without-win trial's pending bound row → terminal, as is a won
 # one sized on an A/A start invalidated since
 _TRIAL_DECISION = SimpleNamespace(
-    # Head of every void rationale, a won row's on an invalidated A/A start included;
-    # classify_failure_rationale prefix-tests against it → a stored 'rejected' row of either
-    # (label-absent schema) never advances the reject streak.
-    VOID_REASON="voided live trial, never judged",
+    # Head of every void rationale (failure_classes.py, where the classifier reads it)
+    VOID_REASON=_TRIAL_VOID_REASON,
     # Head of a harm / retire rationale — no classifier branch → advances the reject streak
     REASON="live trial decided without a win",
     # Actor token from the closed set declared at monitor/prisma/schema.prisma →
@@ -8080,7 +4244,7 @@ def update_decided_trial_proposals() -> list[int]:
     landed decision stays reported as recorded, and the next writing cycle moves the row.
     PG unavailable → named stderr line, no connection.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         sys.stderr.write(
             "[daemon-cycle] trial decision step: PG unavailable (psycopg/helper import failed) "
             "— skipped\n"
@@ -8106,10 +4270,10 @@ def _pg_update_decided_trials() -> list[tuple]:
         _TRIAL_DECISION.REASON,
         _TRIAL_DECISION.ACTOR,
         LIVE_TRIAL.AA_INVALIDATED_REASON,
-        TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
-        TRIAL_LEDGER.EVENT.AA_INVALIDATION,
+        pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,
+        pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION,
     )
-    with _pg_connect() as conn:
+    with pg_access._pg_connect() as conn:
         with conn.cursor() as cur:
             cur.execute(_get_decided_trial_update_sql(), update_params)
             moved = cur.fetchall()
@@ -8121,7 +4285,7 @@ def _get_decided_trial_update_sql() -> str:
     # built at call time → the status fragment is read only where the PG helper imported
     return (
         "UPDATE core.autoagent_proposals AS w "
-        f"SET status = CASE WHEN d.outcome IN ('void', 'win') THEN {_PG_PROPOSAL_STATUS_SQL} "
+        f"SET status = CASE WHEN d.outcome IN ('void', 'win') THEN {pg_access._PG_PROPOSAL_STATUS_SQL} "
         "ELSE 'rejected' END, "
         "rationale = CASE WHEN d.outcome IN ('void', 'win') THEN %s::text ELSE %s::text END "
         "|| ': ' || d.outcome || ' (' || COALESCE(d.reason, 'no reason') || ')' "
@@ -8133,34 +4297,11 @@ def _get_decided_trial_update_sql() -> str:
     )
 
 
-def _log_decided_trial_moves(moved: list[tuple]) -> None:
-    for proposal_id, status, outcome, reason in moved:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: trial decision step — proposal id={proposal_id} → {status} "
-            f"({outcome} {reason or 'no reason'}): reviewed, frozen against a same-key push\n"
-        )
-
-
 # -- Chronic Haiku-timeout back-off (generation side) -----------------------
 
 
-class BackoffState(NamedTuple):
-    """One target's back-off standing — a held hold is never a silent one."""
-
-    streak: int  # consecutive timeouts recorded under the CURRENT ceiling
-    held_cycles: int  # consecutive back-off skip cycles at the head
-    superseded_skipped: int  # timeouts looked past as measured under another ceiling
-    probe_due: bool
-
-
-def get_recorded_timeout_ceiling(rationale: str) -> int | None:
-    """Recover the ceiling a timeout row was measured against, or None."""
-    match = _RECORDED_CEILING_RE.match((rationale or "").strip())
-    return int(match.group(1)) if match else None
-
-
 def build_backoff_state(
-    rationales: "list[str]",
+    rationales: list[str],
     *,
     ceiling_sec: int | None = None,
     probe_cycles: int | None = None,
@@ -8236,7 +4377,7 @@ def read_backoff_state(target_file: str) -> BackoffState:
     empty = BackoffState(
         streak=0, held_cycles=0, superseded_skipped=0, probe_due=False
     )
-    if not HAS_PG_LOOP_WRITE or not target_file:
+    if not pg_access.HAS_PG_LOOP_WRITE or not target_file:
         return empty
 
     # Bounded window — only the recent history matters for a back-off decision;
@@ -8248,7 +4389,7 @@ def read_backoff_state(target_file: str) -> BackoffState:
         "LIMIT 50"
     )
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(select_sql, (target_file,))
                 rows = cur.fetchall()
@@ -8332,7 +4473,7 @@ def _terminalize_pattern(
     log_label / eval_result strings — this tail MUST stay in lockstep, so it lives
     once. A failed transition (PG write error) still drops for this cycle.
     """
-    transitioned = _pg_reject_learning_pattern(pattern.row_id, reason)
+    transitioned = pg_access._pg_reject_learning_pattern(pattern.row_id, reason)
     if transitioned is None:
         sys.stderr.write(
             f"[daemon-cycle] {log_label}: learning_log id={pattern.row_id} "
@@ -8483,9 +4624,9 @@ def drop_apply_capped_patterns(
     refutes. Pinned by TestApplyCapNamingBoundary.
 
     Evidence caveat: selection implies a passing pair — drop_pair_failing_patterns
-    keeps a keyed row only on a passing S2f pair this cycle and skips it when the
-    floor is unreadable. So a high apply count is strong evidence of
-    non-abatement, NOT proof of it.
+    keeps a keyed row only on a passing detection and confirmation pair this
+    cycle and skips it when the floor is unreadable. So a high apply count is
+    strong evidence of non-abatement, NOT proof of it.
 
     False-positive cost — NOT one manual status reset, and the threshold is not
     sized on a claim that it is. A parked row has no re-arm at all: setting its
@@ -8494,7 +4635,7 @@ def drop_apply_capped_patterns(
     core.autoagent_proposals and reads nothing off the learning_log row — so the
     row re-parks on the next run and overwrites its original park timestamp and
     reason (the identical claim APPLY_CAP_REASON_TEMPLATE and the monitor's
-    APPLY_CAP_REARM_HINT make; this docstring previously contradicted both).
+    APPLY_CAP_REARM_HINT make).
     Clearing a false positive means clearing or SCOPING that apply evidence, and
     no code path here offers it. What sizes APPLY_CAP_THRESHOLD is the pair of
     arguments at its definition — the sibling-threshold mirror and the
@@ -8541,38 +4682,16 @@ def drop_apply_capped_patterns(
     return kept
 
 
-def _pattern_has_out_of_region_modify(
-    pattern_label: str,
-    rows: list[tuple[str, str, str]],
-) -> bool:
-    """Whether any pending proposal COVERING the pattern is an out-of-region MODIFY.
-
-    Walks the agent's recent pending proposals (newest-first) and returns True on
-    the first one whose proposal label covers ``pattern_label`` AND whose stored diff
-    REMOVES a line outside every editable region (``_diff_modifies_out_of_region``).
-    A covering pure-add proposal is re-anchorable, not structural → keep scanning.
-    Empty diff / target_file → skipped (no evidence).
-    """
-    for proposal_label, proposed_diff, target_file in rows:
-        if not _covers_pattern_label(pattern_label, proposal_label):
-            continue
-        if not proposed_diff.strip() or not target_file.strip():
-            continue
-        if _diff_modifies_out_of_region(proposed_diff, Path(target_file)):
-            return True
-    return False
-
-
 def drop_non_auto_fixable_patterns(
     agent: str,
     patterns: list[Pattern],
 ) -> list[Pattern]:
-    """Non-auto-fixable gate — terminalize out-of-region MODIFY patterns (RC3).
+    """Non-auto-fixable gate — terminalize out-of-region MODIFY patterns.
 
     A MODIFY proposal (it REMOVES a line) whose removed line sits OUTSIDE every
     editable region can never be expressed by the add-only synthesis pipeline, so
     the apply-side landing-zone guard rejects it EVERY cycle and the generator
-    re-selects the pattern forever (the dev-shell ``--external-sources`` fossil).
+    re-selects the pattern forever.
     Detect such a pattern from its latest pending proposal diff and transition the
     ``core.learning_log`` row to terminal 'rejected' (the intake predicate stops
     selecting it from the next cycle on), then drop it from THIS cycle. The drop is
@@ -8618,163 +4737,13 @@ def drop_non_auto_fixable_patterns(
     return kept
 
 
-def _get_utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
-def drop_pair_failing_patterns(agent: str, patterns: list[Pattern]) -> list[Pattern]:
-    """Intake re-check: keep a keyed pattern only while its S2f pair passes (N49).
-
-    Reads the pair the aggregator's status sweep reads — the UTC-day windows of
-    get_pair_windows and the floors of read_pattern_floors — and, like it, evaluates pending
-    at the windows' end, the day anchor: on one UTC day both actors read identical windows
-    at one instant, so a no-SubagentStop spawn started within PENDING_GRACE before the anchor
-    is pending for both all day. Intake rows are 'identified', and the aggregator's
-    last_transition_at anchor gates only a 'dormant' row's re-entry, so no anchor
-    applies here either. A failing or unreadable pair skips the pattern this cycle
-    with a named reason (fail closed — an outage is never a pass); no status write,
-    the aggregator owns the move to 'dormant'.
-    """
-    if not patterns:
-        return patterns
-    windows = get_pair_windows(_get_utc_now())
-    evaluated_at = windows.end
-    floors = (
-        _pg_read_pattern_floors([agent], windows, evaluated_at) if HAS_PG_PATTERN_READ else None
-    )
-    event_ts = evaluated_at.strftime("%Y-%m-%dT00:00:00.000Z")
-    kept: list[Pattern] = []
-    for pattern in patterns:
-        floor = None if floors is None else floors.get((agent, pattern.metric_key))
-        if floor is not None and floor.verdict == VERDICT_PASS:
-            kept.append(pattern)
-            continue
-        reason = _get_pair_skip_reason(pattern.metric_key, floor, windows.start.detection)
-        _warn_pattern_skip(
-            agent, pattern.raw_line, event_ts, eval_result=PAIR_FAIL_EVAL, reason=reason
-        )
-    return kept
-
-
-def _get_pair_skip_reason(
-    metric_key: str | None, floor: FloorResult | None, detection_start: datetime
-) -> str:
-    pair = f"{metric_key} pair from {detection_start:%Y-%m-%d}"
-    if floor is None:
-        return f"{pair}: floor unreadable — no verdict, skipped (fail closed); status unchanged"
-    confirmation, baseline = floor.confirmation, floor.baseline
-    return (
-        f"{pair}: {floor.verdict} — confirmation {confirmation.events}/{confirmation.spawns} "
-        f"vs floor-half baseline {baseline.events}/{baseline.spawns}, event sessions "
-        f"{floor.detection.sessions}/{confirmation.sessions}; status unchanged"
-    )
-
-
-POWER = SimpleNamespace(
-    VERDICT=SimpleNamespace(
-        PASSING="passing",
-        UNDERPOWERED="underpowered",
-        INSUFFICIENT_HISTORY="insufficient-history",
-        DESIGN_UNMEASURED="design-unmeasured",  # no design-effect row from a passed A/A — never passing
-        UNCHECKED="unchecked",  # history, ledger or stored design effect unusable — never passing
-    ),
-    # eval_result = prefix + verdict; the longest fills the varchar(32) column exactly
-    CHECK_EVAL_PREFIX="power-check-",
-    # latest design-effect row per agent and row key among A/As whose aa-result passed, with
-    # its start id; the start id in the dedupe keys joins them → one join for whole-roster and
-    # subset A/As alike. An invalidated start drops out in the join, before DISTINCT ON picks →
-    # an older valid pass stays readable under it
-    DESIGN_EFFECT_SQL=(
-        "SELECT DISTINCT ON (effect.agent, effect.payload->>'metric_key') "
-        "effect.agent, effect.payload, split_part(effect.dedupe_key, ':', 2)::bigint "
-        "FROM core.autoagent_trial_ledger AS effect "
-        "JOIN core.autoagent_trial_ledger AS aa_result "
-        "ON aa_result.dedupe_key = %s::text || split_part(effect.dedupe_key, ':', 2) "
-        "AND aa_result.payload->>'overall' = %s "
-        "AND NOT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger AS invalidation "
-        "WHERE invalidation.event = %s "
-        "AND invalidation.dedupe_key = %s::text || split_part(effect.dedupe_key, ':', 2)) "
-        "WHERE effect.event = %s AND effect.agent = ANY(%s) "
-        "ORDER BY effect.agent, effect.payload->>'metric_key', "
-        "effect.recorded_at DESC, effect.id DESC"
-    ),
-    LABEL=SimpleNamespace(
-        # method B = the floor-half baseline over session-mapped spawns; reported, never decides
-        METHOD_B="method B (session-mapped, information only)",
-        # the floor-half baseline runs above the projection window's rate → a smaller bound
-        EMIT_FAILURE="emit_failure baseline pass-leaning, information only",
-    ),
-)
-
-
-class PowerUnits(NamedTuple):
-    projected: float
-    # None = no finite trial size, or the design effect is unmeasured
-    required: float | None
-
-
-class PowerCheck(NamedTuple):
-    verdict: str
-    units: PowerUnits
-    design_effect: float | None  # design effect the units were sized at; None = unmeasured
-
-
-class GuardrailDesignEffects(NamedTuple):
-    """The agent's guardrail rows from passed A/As; None = no row."""
-
-    no_stop: float | None  # the leg's own row: sizes its harm check
-    proxy: float | None  # the union-event emit_failure row: stated only, sizes and stops nothing
-
-
-class PowerPass(NamedTuple):
-    """One power-passing pattern with the evidence a bound candidate's live trial is sized on."""
-
-    pattern: Pattern
-    baseline: WindowCount
-    design_effect: float
-    required: float  # both arms' units at design_effect
-    spawns: list[SpawnFacts]
-    provenance_start: datetime | None  # the floor's; None covers nothing
-    aa_start_id: int | None  # the A/A start design_effect came from
-    guardrail_design_effects: GuardrailDesignEffects = GuardrailDesignEffects(None, None)
-
-
-class PowerResult(NamedTuple):
-    counts: dict[str, int]  # verdict → count, every verdict present
-    passes: list[PowerPass]
-    windows: PairWindows | None  # None = no keyed pattern, nothing judged
-
-
-class PowerInputs(NamedTuple):
-    provenance_start: datetime | None
-    spawns: dict[str, list[SpawnFacts]]
-    # (agent, metric key) → its latest passed A/A design effect; an absent pair is unmeasured
-    design_effects: dict[tuple[str, str], float]
-    # design effect unusable: every pair on a ledger fault, one pair on an invalid stored row
-    unchecked_keys: frozenset[tuple[str, str]]
-    # (agent, metric key) → the A/A start its design effect came from
-    aa_start_ids: dict[tuple[str, str], int]
-    # agent → its union-event row's design effect; never read by the power check
-    proxy_design_effects: Mapping[str, float] = MappingProxyType({})
-
-
-class PowerSubject(NamedTuple):
-    key: tuple[str, str]  # (agent, metric key) in the power inputs
-    floor: FloorResult
-
-
-class CheckedSubject(NamedTuple):
-    subject: PowerSubject
-    check: PowerCheck
-
-
 def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> PowerResult:
     """Intake power check: each floor-passing keyed pattern → one counted verdict.
 
     The floor is get_floor_verdict over the spawn read the power inputs come from, so
     both judge one history. Each verdict is a stderr line plus a census loop event
     (none under skip_loop_emit); verdict only — no status write, no pattern parked or dropped.
-    A floor-failing keyed pattern gets no verdict and is not counted: it gets N49's named
+    A floor-failing keyed pattern gets no verdict and is not counted: it gets a named
     stale-pattern-skip instead, the aggregator owning its move to 'dormant'.
     Each fault WARNs and never passes: an unreadable history or missing trial math counts
     every keyed pattern unchecked; an unreadable ledger counts every floor-passing one
@@ -8789,7 +4758,7 @@ def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> Pow
     keyed = [pattern for pattern in patterns if pattern.metric_key is not None]
     if not keyed:
         return PowerResult(counts, passes, None)
-    windows = get_pair_windows(_get_utc_now())
+    windows = get_pair_windows(clock._get_utc_now())
     event_ts = windows.end.strftime("%Y-%m-%dT00:00:00.000Z")
     inputs = _read_power_inputs(sorted({pattern.agent for pattern in keyed}), windows)
     for pattern in keyed:
@@ -8802,20 +4771,6 @@ def check_pattern_power(patterns: list[Pattern], *, skip_loop_emit: bool) -> Pow
             passes.append(power_pass)
         _send_power_verdict(pattern, verdict, detail, event_ts, skip_loop_emit=skip_loop_emit)
     return PowerResult(counts, passes, windows)
-
-
-def _warn_floor_fail_skip(
-    pattern: Pattern, reason: str, event_ts: str, *, skip_loop_emit: bool
-) -> None:
-    """A floor-failing keyed pattern's named stale-pattern-skip, carrying PAIR_FAIL_EVAL."""
-    _warn_pattern_skip(
-        pattern.agent,
-        pattern.raw_line,
-        event_ts,
-        eval_result=PAIR_FAIL_EVAL,
-        reason=reason,
-        skip_loop_emit=skip_loop_emit,
-    )
 
 
 def _get_pattern_power_verdict(
@@ -8845,29 +4800,6 @@ def _get_pattern_power_verdict(
     return check.verdict, detail, power_pass
 
 
-def _get_power_pass(
-    pattern: Pattern, checked: CheckedSubject, inputs: PowerInputs
-) -> PowerPass | None:
-    """The pattern's live-trial evidence when its check passed with a finite size; else None."""
-    subject, check = checked
-    design_effect, required = check.design_effect, check.units.required
-    if check.verdict != POWER.VERDICT.PASSING or design_effect is None or required is None:
-        return None
-    return PowerPass(
-        pattern,
-        subject.floor.baseline,
-        design_effect,
-        required,
-        inputs.spawns.get(pattern.agent, []),
-        inputs.provenance_start,
-        inputs.aa_start_ids.get(subject.key),
-        GuardrailDesignEffects(
-            inputs.design_effects.get((pattern.agent, METRIC_NO_SUBAGENT_STOP)),
-            inputs.proxy_design_effects.get(pattern.agent),
-        ),
-    )
-
-
 def get_power_check(subject: PowerSubject, inputs: PowerInputs, windows: PairWindows) -> PowerCheck:
     """Power check of one floor-passing pattern, read from inputs at the subject's key.
 
@@ -8885,7 +4817,7 @@ def get_power_check(subject: PowerSubject, inputs: PowerInputs, windows: PairWin
         if spawn.agent_id is not None and history_start <= spawn.started_at < windows.end
     )
     design_effect = inputs.design_effects.get(subject.key)
-    projected = trial_design.get_projected_units(units / BASELINE.MIN_COVERED.days)
+    projected = lib_access.trial_design.get_projected_units(units / BASELINE.MIN_COVERED.days)
     required = _get_required_units(
         subject.floor.baseline, design_effect, get_guardrail_count(subject.key[0])
     )
@@ -8900,28 +4832,6 @@ def get_power_check(subject: PowerSubject, inputs: PowerInputs, windows: PairWin
     return PowerCheck(verdict, PowerUnits(projected, required), design_effect)
 
 
-def _get_required_units(
-    baseline: WindowCount, design_effect: float | None, guardrail_count: int
-) -> float | None:
-    """Both arms' units of the bound; None when the rate has no finite size or no design effect."""
-    maximum = _get_maximum_sample_size(baseline.events, baseline.spawns, guardrail_count)
-    if maximum is None or design_effect is None:
-        return None
-    return trial_design.get_required_units(maximum, design_effect=design_effect)
-
-
-def _is_bound_reached(units: int, required: float) -> bool:
-    """units × horizon / window ≥ required, cross-multiplied → exact at the inclusive bound.
-
-    The float projection (units / 28) × 84 can round below an equal bound (122 → 365.99…).
-    """
-    return units * trial_design.HORIZON_DAYS >= Fraction(required) * BASELINE.MIN_COVERED.days
-
-
-def _get_power_counts() -> dict[str, int]:
-    return dict.fromkeys(vars(POWER.VERDICT).values(), 0)
-
-
 def _read_power_inputs(agents: list[str], windows: PairWindows) -> PowerInputs | None:
     """Spawn history + latest passed A/A design effects; None (WARN) when the history is unusable.
 
@@ -8931,23 +4841,6 @@ def _read_power_inputs(agents: list[str], windows: PairWindows) -> PowerInputs |
     if history is None:
         return None
     return PowerInputs(*history, *_read_power_design_effects(agents))
-
-
-def _read_power_history(
-    agents: list[str], windows: PairWindows
-) -> tuple[datetime | None, dict[str, list[SpawnFacts]]] | None:
-    """Provenance start + each agent's spawns over the pair windows; None (WARN) when unusable."""
-    if _TRIAL_DESIGN_IMPORT_EXC is not None:
-        cause = f"trial_design import failed: {_describe_fault(_TRIAL_DESIGN_IMPORT_EXC)}"
-    elif not HAS_PG_PATTERN_READ:
-        cause = "PG pattern reads unavailable (helper import failed)"
-    else:
-        try:
-            return _pg_read_spawn_facts(agents, windows)
-        except Exception as exc:  # noqa: BLE001 — any read failure is an outage → fail closed
-            cause = f"spawn history unreadable: {_describe_fault(exc)}"
-    _warn_power_unchecked(cause, "every keyed intake pattern")
-    return None
 
 
 def _read_power_design_effects(
@@ -8965,12 +4858,12 @@ def _read_power_design_effects(
     (design-unmeasured). A read fault — the table absent on a migrate-failed schema included —
     fails every pair closed.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         cause = "trial ledger unreadable: PG helper import failed"
     else:
         try:
-            with _pg_connect() as conn, conn.cursor() as cur:
-                event = TRIAL_LEDGER.EVENT
+            with pg_access._pg_connect() as conn, conn.cursor() as cur:
+                event = pg_access.TRIAL_LEDGER.EVENT
                 cur.execute(
                     POWER.DESIGN_EFFECT_SQL,
                     (
@@ -9024,259 +4917,10 @@ def _get_design_effects(
     return design_effects, frozenset(invalid_keys), aa_start_ids
 
 
-def _get_proxy_design_effects(rows: list[tuple[str, dict, int]]) -> dict[str, float]:
-    """agent → design effect of its pre-split union-event `emit_failure` row; an unreadable row → WARN, none."""
-    proxies: dict[str, float] = {}
-    for agent, payload, _ in rows:
-        if not isinstance(payload, dict) or payload.get("metric_key") != METRIC_EMIT_FAILURE:
-            continue
-        try:
-            proxies[agent] = _get_stored_design_effect(payload)
-        except (ArithmeticError, AttributeError, TypeError, ValueError) as exc:
-            sys.stderr.write(
-                f"[daemon-cycle] WARN: agent={agent}: union-event A/A row unreadable: "
-                f"{_describe_fault(exc)}; no proxy line on its pre-registration\n"
-            )
-    return proxies
-
-
-def _get_stored_design_effect(payload: dict) -> float:
-    """One A/A row's value, a value below 1 read as 1; raises unless the declared keys carry a finite value.
-
-    A near-1 estimate below 1 by noise then sizes as independent spawns, never as more power.
-    """
-    keys = TRIAL_LEDGER.PAYLOAD_KEYS[TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT]
-    if set(payload) != set(keys):
-        raise ValueError(f"stored keys {sorted(payload)} are not {', '.join(keys)}")
-    value = float(payload["value"])
-    if not math.isfinite(value):
-        raise ValueError(f"stored design effect {value} is not finite")
-    return max(value, 1.0)
-
-
-def _warn_power_unchecked(cause: str, scope: str) -> None:
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: power check — {cause}; {scope} counts unchecked, none passing\n"
-    )
-
-
-def _get_maximum_sample_size(events: int, spawns: int, guardrail_count: int) -> int | None:
-    """Per-arm trial maximum at rate events/spawns, grown to power at k guardrails; None if unsized."""
-    if not 0 < events < spawns:
-        return None
-    rate = events / spawns
-    maximum = trial_design.get_trial_sample_size(rate)
-    if maximum is None:
-        return None
-    return trial_design.get_grown_sample_size(rate, maximum, guardrail_count=guardrail_count)
-
-
-def _get_method_b_baseline(
-    subject: PowerSubject, inputs: PowerInputs, windows: PairWindows
-) -> WindowCount:
-    """Method-B baseline, information only: floor read over the agent's session-mapped spawns."""
-    agent, metric_key = subject.key
-    mapped = [spawn for spawn in inputs.spawns.get(agent, []) if spawn.session_id is not None]
-    return get_floor_verdict(
-        mapped, metric_key, windows, inputs.provenance_start, windows.end
-    ).baseline
-
-
-def _get_pattern_power_detail(
-    subject: PowerSubject, check: PowerCheck, method_b: WindowCount
-) -> str:
-    """Information-only detail of one checked pattern: power figures, method-B baseline, label."""
-    detail = _get_power_detail(subject.floor, check, method_b)
-    if subject.key[1] == METRIC_EMIT_FAILURE:
-        return f"{detail} ({POWER.LABEL.EMIT_FAILURE})"
-    return detail
-
-
-def _get_power_detail(floor: FloorResult, check: PowerCheck, method_b: WindowCount) -> str:
-    baseline = floor.baseline
-    units = check.units
-    design_effect = check.design_effect
-    if design_effect is None:
-        required_label = "unknown (design effect unmeasured: no design-effect row from a passed A/A)"
-    elif units.required is None:
-        required_label = f"no finite size (design effect {design_effect:g})"
-    else:
-        required_label = f"{units.required:.0f} (design effect {design_effect:g})"
-    return (
-        f"floor-half baseline {baseline.events}/{baseline.spawns}, projected "
-        f"{units.projected:.0f} units in {trial_design.HORIZON_DAYS} d vs required "
-        f"{required_label}; {POWER.LABEL.METHOD_B} {method_b.events}/{method_b.spawns}"
-    )
-
-
-def _send_power_verdict(
-    pattern: Pattern, verdict: str, detail: str, event_ts: str, *, skip_loop_emit: bool
-) -> None:
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: power check — agent={pattern.agent} key={pattern.metric_key}: "
-        f"{verdict} — {detail}; status unchanged\n"
-    )
-    if not skip_loop_emit:
-        _emit_gate_loop_event(pattern.agent, event_ts, POWER.CHECK_EVAL_PREFIX + verdict)
-
-
 SHADOW = SimpleNamespace(
     # W = 0 on every install → each spawn is its own task unit
     TASK_WINDOW=timedelta(0),
 )
-
-
-# open live trial = a live pre-registration with no <live trial key>:decision row; one statement
-_OPEN_LIVE_TRIAL_FROM = (
-    "FROM core.autoagent_trial_ledger p WHERE p.event = %s AND NOT EXISTS ("
-    "SELECT 1 FROM core.autoagent_trial_ledger d WHERE d.dedupe_key = p.trial_key || ':decision')"
-)
-# pre-registration p sized on an A/A start holding an aa-invalidation row (its rows size
-# nothing); binds the invalidation event as one parameter · text compare → a malformed id never
-# faults the read
-_AA_INVALIDATED_TRIAL_SQL = (
-    "p.payload->>'aa_start_id' IN (SELECT i.payload->>'start_id' "
-    "FROM core.autoagent_trial_ledger i WHERE i.event = %s)"
-)
-_OPEN_LIVE_TRIAL_SQL = (
-    "SELECT p.agent, (p.payload->>'proposal_id')::bigint AS proposal_id " + _OPEN_LIVE_TRIAL_FROM
-)
-# held live trial: open, or won with its row pending (leaving pending ends it) · binds the event
-_HELD_LIVE_TRIAL_SQL = (
-    "SELECT p.agent, (p.payload->>'proposal_id')::bigint AS proposal_id "
-    "FROM core.autoagent_trial_ledger p WHERE p.event = %s AND (NOT EXISTS ("
-    "SELECT 1 FROM core.autoagent_trial_ledger d WHERE d.dedupe_key = p.trial_key || ':decision') "
-    "OR EXISTS (SELECT 1 FROM core.autoagent_trial_ledger d, core.autoagent_proposals w "
-    "WHERE d.dedupe_key = p.trial_key || ':decision' AND d.payload->'win' IS NOT NULL "
-    "AND w.id = (p.payload->>'proposal_id')::bigint AND w.status = 'pending'))"
-)
-# per decided pre-registration: proposal id, outcome (one key per decision payload → min()), reason
-# binds the win's reason, the pre-registration event, then the invalidation event
-_DECIDED_TRIAL_SQL = (
-    "SELECT (p.payload->>'proposal_id')::bigint AS proposal_id, k.outcome, "
-    "CASE WHEN k.outcome = 'win' THEN %s::text "
-    "ELSE decision.payload -> k.outcome ->> 'reason' END AS reason "
-    "FROM core.autoagent_trial_ledger p "
-    "JOIN core.autoagent_trial_ledger decision "
-    "ON decision.dedupe_key = p.trial_key || ':decision' "
-    "CROSS JOIN LATERAL (SELECT min(key) AS outcome "
-    "FROM jsonb_object_keys(decision.payload) AS key) AS k "
-    "WHERE p.event = %s AND jsonb_typeof(decision.payload) = 'object' "
-    f"AND (NOT decision.payload ? 'win' OR {_AA_INVALIDATED_TRIAL_SQL})"
-)
-LIVE_TRIAL = SimpleNamespace(
-    OPEN_SQL=_OPEN_LIVE_TRIAL_SQL,
-    HELD_SQL=_HELD_LIVE_TRIAL_SQL,
-    # open trials' pre-registration rows: id (canary salt) · recorded_at (unstarted origin) · :start
-    CANARY_SQL=(
-        "SELECT p.id, p.agent, p.trial_key, p.learning_pattern_id, p.payload, p.recorded_at, "
-        "EXISTS ("
-        "SELECT 1 FROM core.autoagent_trial_ledger s WHERE s.dedupe_key = p.trial_key || ':start') "
-        + _OPEN_LIVE_TRIAL_FROM
-        + " ORDER BY p.id"
-    ),
-    # a proposals-row predicate over the held statement; binds the event as one parameter
-    IS_PROPOSAL_IN_TRIAL_SQL=(
-        f"EXISTS (SELECT 1 FROM ({_HELD_LIVE_TRIAL_SQL}) AS held_trial "
-        "WHERE held_trial.proposal_id = autoagent_proposals.id)"
-    ),
-    # an unstarted void's payload.void.reason; the doctor counts the void by this literal
-    UNSTARTED_REASON="unstarted",
-    # each held trial sized on an invalidated A/A start → its trial key; binds the
-    # pre-registration event, the invalidation event, then the pre-registration event again
-    INVALIDATED_SQL=(
-        "SELECT p.trial_key FROM core.autoagent_trial_ledger p WHERE p.event = %s AND "
-        + _AA_INVALIDATED_TRIAL_SQL
-        + " AND (p.payload->>'proposal_id')::bigint IN (SELECT proposal_id FROM ("
-        + _HELD_LIVE_TRIAL_SQL
-        + ") AS held_trial)"
-    ),
-    # the payload.void.reason of a trial voided because its A/A start is invalidated
-    AA_INVALIDATED_REASON="aa-invalidated",
-    # open trial binding row: agent, trial key, pattern id, canary hash, commit and start instants
-    BINDING_SQL=(
-        "SELECT p.agent, p.trial_key, p.learning_pattern_id, p.payload->'canary'->>'text_sha256', "
-        "p.recorded_at, (SELECT s.payload->>'started_at' FROM core.autoagent_trial_ledger s "
-        "WHERE s.dedupe_key = p.trial_key || ':start' LIMIT 1) "
-        + _OPEN_LIVE_TRIAL_FROM
-        + " ORDER BY p.id"
-    ),
-    # one trial's recorded look payloads; the look dedupe key holds one row per look number
-    LOOK_SQL=(
-        "SELECT payload FROM core.autoagent_trial_ledger WHERE event = %s AND trial_key = %s"
-    ),
-)
-
-
-def _pg_read_open_trials() -> dict[str, list[int]]:
-    """Agent → proposal ids of its open live trials; raises on any PG fault."""
-    return _pg_read_trials(LIVE_TRIAL.OPEN_SQL)
-
-
-def _pg_read_held_trials() -> dict[str, list[int]]:
-    """Agent → proposal ids of its held live trials; raises on any PG fault."""
-    return _pg_read_trials(LIVE_TRIAL.HELD_SQL)
-
-
-def _pg_read_trials(sql: str) -> dict[str, list[int]]:
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(sql, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
-        rows = cur.fetchall()
-    trials: dict[str, list[int]] = defaultdict(list)
-    for agent, proposal_id in rows:
-        trials[agent].append(proposal_id)
-    return dict(trials)
-
-
-class ArmCount(NamedTuple):
-    events: int
-    units: int
-
-
-class TrialArms(NamedTuple):
-    control: ArmCount
-    treatment: ArmCount
-
-
-class ShadowRow(NamedTuple):
-    event: str
-    actor: str
-    payload: dict
-    dedupe_key: str
-
-
-class Look(NamedTuple):
-    number: int  # 1-based, in pre-registration order
-    registration: Mapping[str, float]  # the pre-registered fraction, milestone and boundary
-
-
-class LookAccrual(NamedTuple):
-    tasks: int
-    arms: TrialArms | None = None
-    z: float | None = None  # the primary's reduction over its independent-spawn standard error
-
-
-class StartedTrial(NamedTuple):
-    """A judged, started live trial as its looks read it."""
-
-    canary: TrialCanary  # its pre-registration row: identity, payload and the arm salt
-    started_at: datetime  # the start record's instant
-
-
-class CountInputs(NamedTuple):
-    """What the re-delegation count reads at one cycle's looks of a trial."""
-
-    spawns: Sequence[SpawnFacts]  # the trial agent's: every follow-up's source
-    evaluated_at: datetime  # the pair windows' end → a window closed at or before it is counted
-    recorded: Mapping[int, dict]  # the trial's recorded look payloads, by look number
-
-
-class LookReadings(NamedTuple):
-    """One cycle's readings of a trial, as each reached look's row carries them."""
-
-    accrual: LookAccrual
-    rises: Mapping[str, float | None]  # per harm check; None = undefined on this cycle's data
-    redelegation: dict | None  # the cycle's count; None = every reached look already recorded
 
 
 def run_shadow_stage(power: PowerResult, cycle_date: str, judged_trials: frozenset[str]) -> None:
@@ -9325,30 +4969,19 @@ def run_shadow_stage(power: PowerResult, cycle_date: str, judged_trials: frozens
     - ledger or spawn read fault: named WARN, never a failed cycle; a faulted spawn read takes
       no look and no horizon retire this cycle · --dry-run: the caller skips the stage
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         _warn_shadow("trial ledger unwritable: PG helper import failed", "no shadow row this cycle")
         return
     _write_power_pass_count(power, cycle_date)
     trials = _read_started_trials(judged_trials)
     if not trials:
         return
-    windows = get_pair_windows(_get_utc_now())
+    windows = get_pair_windows(clock._get_utc_now())
     spawns = _read_look_spawns(trials, windows)
     if spawns is None:
         return
     for trial in trials:
         _write_trial_decision(trial, spawns, windows)
-
-
-def _write_power_pass_count(power: PowerResult, cycle_date: str) -> None:
-    _write_shadow_row(
-        ShadowRow(
-            TRIAL_LEDGER.EVENT.POWER_PASS_COUNT,
-            TRIAL_LEDGER.ACTOR.SHADOW,
-            power.counts,
-            dedupe_key=f"power-pass-count:{cycle_date}",
-        )
-    )
 
 
 def _write_trial_decision(
@@ -9363,25 +4996,6 @@ def _write_trial_decision(
     count = CountInputs(agent_spawns, windows.end, recorded)
     if not _write_trial_looks(trial, counted, count):
         _write_horizon_decision(trial, counted)
-
-
-def _read_recorded_looks(canary: TrialCanary) -> dict[int, dict] | None:
-    """The trial's recorded look payloads by look number; None (WARN) on a fault."""
-    try:
-        return _read_look_payloads(canary.key)
-    except Exception as exc:  # noqa: BLE001 — a ledger read fault never fails the cycle
-        _warn_shadow(
-            f"trial {canary.key}: recorded looks unreadable: {_describe_fault(exc)}",
-            "no look for it this cycle",
-        )
-        return None
-
-
-def _read_look_payloads(trial_key: str) -> dict[int, dict]:
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(LIVE_TRIAL.LOOK_SQL, (TRIAL_LEDGER.EVENT.LIVE_LOOK, trial_key))
-        rows = cur.fetchall()
-    return {payload["look"]: payload for (payload,) in rows}
 
 
 def _write_trial_looks(
@@ -9399,24 +5013,10 @@ def _write_trial_looks(
         return False
 
 
-def get_trial_key(pattern: Pattern, detection_start: datetime) -> str:
-    """64-hex sha256 of agent, learning_pattern_id, metric key and the pair's detection start."""
-    parts = (pattern.agent, str(pattern.row_id), str(pattern.metric_key), detection_start.isoformat())
-    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()
-
-
-class PreregistrationInputs(NamedTuple):
-    """A bound candidate's inputs beside its power pass."""
-
-    detection_start: datetime
-    canary_text: str
-    redelegation: dict  # the window row, get_redelegation_row
-
-
 def get_preregistration_payload(power_pass: PowerPass, inputs: PreregistrationInputs) -> dict:
     """The trial's frozen sizing: trial_design's maximum and boundaries, look milestones on the required units."""
     baseline = power_pass.baseline
-    boundaries = trial_design.get_boundaries()
+    boundaries = lib_access.trial_design.get_boundaries()
     maximum = _get_maximum_sample_size(
         baseline.events, baseline.spawns, get_guardrail_count(power_pass.pattern.agent)
     )
@@ -9445,32 +5045,13 @@ def _get_trial_inputs_payload(inputs: PreregistrationInputs, maximum: int | None
     canary_text = inputs.canary_text
     return {
         "generator_input_version": GENERATOR_INPUT_VERSION,
-        "horizon_days": trial_design.HORIZON_DAYS,
+        "horizon_days": lib_access.trial_design.HORIZON_DAYS,
         "canary": {"text": canary_text, "text_sha256": _get_text_sha256(canary_text)},
         "redelegation": {
             **inputs.redelegation,
             "rise": _get_follow_up_rise(inputs.redelegation["follow_ups"]["sd"], maximum),
         },
         "redelegation_test": get_redelegation_test(),
-    }
-
-
-def get_redelegation_test() -> dict:
-    """The count's randomization test as a trial pre-registers it: its re-draw count, its
-    re-draw salt namespace, and whether look 1 can cross at that count — by the library's own
-    budget for the first look."""
-    test = REDELEGATION_ROW.TEST
-    first_look = trial_design.get_randomization_look(
-        [],
-        get_arm=get_spawn_arm,
-        salt_namespace=test.SALT_NAMESPACE,
-        redraws=test.REDRAWS,
-        fraction=trial_design.LOOK_FRACTIONS[0],
-    )
-    return {
-        "redraws": test.REDRAWS,
-        "salt_namespace": test.SALT_NAMESPACE,
-        "is_first_look_reachable": first_look.budget > 0,
     }
 
 
@@ -9484,20 +5065,13 @@ def _get_follow_up_rise(sd: float | None, per_arm: int | None) -> dict:
     def get_rise(design_effect: int) -> float | None:
         if not sd or per_arm is None:
             return None
-        return trial_design.get_follow_up_harm(sd, per_arm, design_effect=design_effect)
+        return lib_access.trial_design.get_follow_up_harm(sd, per_arm, design_effect=design_effect)
 
     return {
         "unit": "follow-ups per spawn",
         **{f"design_effect_{value}": get_rise(value) for value in HARM_CHECK.DESIGN_EFFECTS},
         "labels": list(REDELEGATION_ROW.RISE_LABELS),
     }
-
-
-class RosterSpawns(NamedTuple):
-    """The installed roster's spawns from the baseline start, MANIFEST aliases folded onto stems."""
-
-    by_type: dict[str, list[SpawnFacts]]
-    tool_budget: int  # the one-spawn budget a gap's spawn is judged overran at
 
 
 class RosterSpawnRead:
@@ -9522,7 +5096,7 @@ class RosterSpawnRead:
         return self._spawns
 
     def _read_spawns(self) -> RosterSpawns | None:
-        if not HAS_PG_PATTERN_READ:
+        if not pg_access.HAS_PG_PATTERN_READ:
             cause = "PG pattern reads unavailable (helper import failed)"
         else:
             roster = _agent_roster(self._agents_dir)
@@ -9545,242 +5119,6 @@ class PreregistrationSource(NamedTuple):
 
     power: PowerResult
     roster: RosterSpawnRead
-
-
-# the re-delegation count's remaining blind spots, stated on every window row
-REDELEGATION_ROW = SimpleNamespace(
-    BLIND_SPOTS=(
-        (
-            "capture: a re-delegation later than W is not counted, and W comes from overran gaps "
-            "that fan-out also feeds, so the true capture is unmeasured"
-        ),
-        (
-            "watch: fan-out drift between the reference window and the watch enters the contrast; "
-            "the reference install's watch calibration read the drift its history held, not its "
-            "distribution, on period pairs whose separation is shorter than the design's — a "
-            "horizon-long reference ending at the trial's start, a watch starting after the "
-            "trial's run to graduation — so its no-crossing reading is a lower bound, not a pass"
-        ),
-        "scope: a re-delegation to another agent type, or in a new parent session, is not counted",
-        (
-            "unobserved: a spawn with no SubagentStop or no parent session is outside the count; "
-            "the no-SubagentStop guardrail covers the first"
-        ),
-        "does less: a spawn that does less and is never re-delegated passes the count",
-    ),
-    RISE_LABELS=(
-        (
-            "unmeasured: no A/A writes a design-effect row for this guardrail, stated at design "
-            "effect 1 and 2"
-        ),
-        (
-            "model-based: the two-sample mean-shift formula, one-sided upward, at the trial's "
-            "maximum sample"
-        ),
-        (
-            "does not bound the randomization test's rise: the trial's test is the randomization "
-            "test, and on the reference install its rise fell outside this bracket"
-        ),
-    ),
-    # the reference install's read, shipped as a dated snapshot: both reference rows
-    REFERENCE=SimpleNamespace(
-        READ_DATE="2026-10-10",
-        LABELS=SimpleNamespace(
-            RISE=(
-                "on four looks",
-                "the reference install's, not the install's own",
-                "measured on budget_overage trials",
-                "on the calibration span's units",
-                "two of five deciding agents read through look 2 only",
-                "reference values only: no stop, size or power check reads them",
-            ),
-            STOP_SHIFT=(
-                (
-                    "the four-look false-stop share across the three agents read on four looks "
-                    "and both assumed shapes of a win"
-                ),
-                (
-                    "the shapes at the ends, both on one agent: 7.50 [6.38, 8.74] under a uniform "
-                    "shortening of a win, 3.55 under a concentrated one"
-                ),
-                "the reference install's, not the install's own, and no install measures its own",
-                (
-                    "measured on the metric key budget_overage, so a trial on another primary key "
-                    "carries these values labelled as that key's, not its own"
-                ),
-                (
-                    "the two shapes are assumptions: which one a real win resembles has no "
-                    "instrument before a live trial"
-                ),
-                "two of five deciding agents read through look 2 only",
-                "reference values only: no stop, size or power check reads them",
-            ),
-        ),
-    ),
-    # the count's randomization test, frozen on each pre-registration
-    TEST=SimpleNamespace(
-        # an 11,300-member reference: look 1 admits one member, the four looks 565 — alpha 0.05 exactly
-        REDRAWS=11_299,
-        # a re-draw's salt is "<namespace>:<index>:" → never a decimal arm salt
-        SALT_NAMESPACE="follow-up-redraw",
-    ),
-)
-
-
-class FollowUpBaseline(NamedTuple):
-    """The count's statistics: follow-ups per counted spawn; None = no reading."""
-
-    n: int  # counted spawns
-    mean: float | None
-    sd: float | None  # None under two counted spawns
-
-
-def get_redelegation_row(
-    spawns: RosterSpawns, power_pass: PowerPass, windows: PairWindows
-) -> dict:
-    """W with its tier and gap count by `get_redelegation_window`, over the covered baseline.
-
-    Spawns started at or after D are cut before the primitives, so no spawn from the trial's
-    start on moves the row; the pool is every roster type's gaps, the trial's agent included.
-    The gap window opens at the guardrail readings' covered start, so W reads no uncovered day.
-    """
-    cut = _get_spawns_before(spawns.by_type, windows.end)
-    detection_start = windows.start.detection
-    covered_start = _get_covered_start(detection_start, power_pass.provenance_start)
-    gaps = get_overran_gaps(
-        cut, Window(covered_start, detection_start), tool_budget=spawns.tool_budget
-    )
-    pooled_gaps = [gap for type_gaps in gaps.values() for gap in type_gaps]
-    own_gaps = gaps.get(power_pass.pattern.agent, [])
-    window = get_redelegation_window(own_gaps, pooled_gaps)
-    follow_ups = _get_follow_up_baseline(
-        cut, power_pass, windows, redelegation_window=timedelta(minutes=window.minutes)
-    )
-    return {
-        **window._asdict(),
-        "margin": _get_redelegation_margin(power_pass.baseline),
-        "follow_ups": follow_ups._asdict(),
-        **_get_baseline_coverage(windows.start, covered_start),
-        **get_reference_rows(),
-        "blind_spots": list(REDELEGATION_ROW.BLIND_SPOTS),
-    }
-
-
-def get_reference_rows() -> dict:
-    """The count's rise and the stop shift as the reference install read them, on every install."""
-    return {
-        "reference_rise": {
-            "unit": "multiple of the margin",
-            "margin_multiples": [11, 26, 36],
-            "mean_count_percent": [9, 19],
-            "read_date": REDELEGATION_ROW.REFERENCE.READ_DATE,
-            "labels": list(REDELEGATION_ROW.REFERENCE.LABELS.RISE),
-        },
-        "stop_shift": {
-            "unit": "percent of true wins stopped falsely",
-            "metric_key": "budget_overage",
-            "false_stop_percent": [3.55, 7.50],
-            "above_alpha_cell_percent": 7.50,
-            "above_alpha_cell_interval_percent": [6.38, 8.74],
-            "read_date": REDELEGATION_ROW.REFERENCE.READ_DATE,
-            "labels": list(REDELEGATION_ROW.REFERENCE.LABELS.STOP_SHIFT),
-        },
-    }
-
-
-def _get_spawns_before(
-    spawns_by_type: Mapping[str, list[SpawnFacts]], end: datetime
-) -> dict[str, list[SpawnFacts]]:
-    return {
-        agent_type: [spawn for spawn in agent_spawns if spawn.started_at < end]
-        for agent_type, agent_spawns in spawns_by_type.items()
-    }
-
-
-def _get_follow_up_baseline(
-    spawns_by_type: Mapping[str, list[SpawnFacts]],
-    power_pass: PowerPass,
-    windows: PairWindows,
-    *,
-    redelegation_window: timedelta,
-) -> FollowUpBaseline:
-    """Computed once, for the row and the count's rise: the guardrail readings' floor-half
-    members that `get_follow_up_counts` counts at W evaluated at D, their follow-ups from every
-    same-type spawn, whichever half."""
-    detection_start = windows.start.detection
-    member_ids = _get_member_ids(power_pass, detection_start)
-    counts = [
-        count
-        for spawn, count in get_follow_up_counts(
-            spawns_by_type,
-            power_pass.pattern.agent,
-            Window(windows.start.baseline, detection_start),
-            redelegation_window=redelegation_window,
-            evaluated_at=windows.end,
-        )
-        if spawn.agent_id in member_ids
-    ]
-    return FollowUpBaseline(
-        len(counts),
-        statistics.fmean(counts) if counts else None,
-        statistics.stdev(counts) if len(counts) > 1 else None,
-    )
-
-
-def _get_member_ids(power_pass: PowerPass, detection_start: datetime) -> set[str | None]:
-    """The guardrail readings' floor-half members, by agent id."""
-    return {
-        spawn.agent_id
-        for spawn in _get_guardrail_members(
-            power_pass.spawns, detection_start, power_pass.provenance_start
-        )
-    }
-
-
-def _get_redelegation_margin(baseline: WindowCount) -> float | None:
-    """D6's: the trial's absolute primary effect, read as follow-ups per spawn."""
-    primary_rate = _get_primary_rate(baseline)
-    if primary_rate is None:
-        return None
-    return trial_design.DEFAULT_RELATIVE_REDUCTION * primary_rate
-
-
-def _get_primary_rate(baseline: WindowCount) -> float | None:
-    return baseline.events / baseline.spawns if baseline.spawns else None
-
-
-def _get_baseline_coverage(start: WindowStarts, covered_start: datetime) -> dict:
-    """The baseline window and its covered part: the covered start, its days beside the span's."""
-    return {
-        "coverage": {
-            "start": covered_start.isoformat(),
-            "days": (start.detection - covered_start) / timedelta(days=1),
-            "span_days": BASELINE.SPAN.days,
-        },
-        "baseline_window": {
-            "start": start.baseline.isoformat(),
-            "end": start.detection.isoformat(),
-        },
-    }
-
-
-def _get_looks(required: float, boundaries: Sequence[float]) -> list[dict]:
-    """One look per LOOK_FRACTIONS share: its milestone on the required units and its boundary."""
-    return [
-        {"fraction": fraction, "milestone": fraction * required, "boundary": boundary}
-        for fraction, boundary in zip(trial_design.LOOK_FRACTIONS, boundaries)
-    ]
-
-
-def get_canary_text(diff: str) -> str:
-    """The rendered canary block: the diff's added lines, '+' stripped, each with its newline.
-
-    Removed and context lines are left out, so only an add-only diff's block is the bytes
-    graduation adds to the body; pre-registration refuses any other diff.
-    """
-    return "".join(
-        f"{line[1:]}\n" for kind, line in _get_diff_line_kinds(diff) if kind == "added"
-    )
 
 
 def _get_harm_payload(
@@ -9806,56 +5144,6 @@ def _get_harm_payload(
         "guardrail_count": guardrail_count,
         "harm_checks": checks,
     }
-
-
-def _get_samples(events: int, spawns: int) -> dict:
-    """The efficacy and primary-harm per-arm samples the payload states; None outside (0, 1)."""
-    if not 0 < events < spawns:
-        return {"efficacy": None, "harm": None}
-    rate = events / spawns
-    return {
-        "efficacy": trial_design.get_maximum_sample_size(rate),
-        "harm": trial_design.get_harm_sample_size(rate),
-    }
-
-
-class GuardrailBaseline(NamedTuple):
-    """An agent's own baseline readings its guardrail harm checks are stated on; None = no reading."""
-
-    no_stop_rate: float | None  # spawns ending without a SubagentStop
-    verified_fail_rate: float | None  # over graded rows; None = no row graded
-    tool_use: ToolUseBaseline
-
-
-class ToolUseBaseline(NamedTuple):
-    """Recorded tool uses per spawn; None = no reading."""
-
-    mean: float | None
-    sd: float | None  # None under two recorded readings
-
-
-class HarmSizing(NamedTuple):
-    """What a trial's harm checks are sized on: the primary's rate, the per-arm sample, k and the
-    guardrail design effects the no-SubagentStop leg and its proxy line are stated at."""
-
-    primary_rate: float | None
-    per_arm: int | None
-    guardrail_count: int
-    design_effects: GuardrailDesignEffects = GuardrailDesignEffects(None, None)
-
-
-class HarmStage(NamedTuple):
-    """One check's per-stage inputs: the per-arm sample both stages size on, each stage's α, and
-    the design effect it is stated at — None states it at the unmeasured bracket."""
-
-    per_arm: int | None
-    alpha: StageAlpha
-    design_effect: float | None = None
-
-
-class StageAlpha(NamedTuple):
-    trial: float
-    watch: float  # a guardrail's family share 0.05/k; the primary's own trial α
 
 
 # harm-check constants: the design-effect bracket, k per family, reading labels, guardrail names
@@ -9892,82 +5180,18 @@ def get_guardrail_count(agent: str) -> int:
     return HARM_CHECK.GUARDRAIL_COUNT.CODE
 
 
-def get_guardrail_baseline(
-    spawns: Iterable[SpawnFacts],
-    detection_start: datetime,
-    provenance_start: datetime | None,
-) -> GuardrailBaseline:
-    """Readings over the floor half of the provenance-covered baseline: the spawns the primary counts.
-
-    verified_fail counts only outcome rows with a non-None grader_verdict: a row the grader
-    has not reached sits in neither count, and none graded leaves it unread (None), never a
-    measured zero.
-    """
-    members = _get_guardrail_members(spawns, detection_start, provenance_start)
-    graded = [
-        row
-        for spawn in members
-        for row in spawn.outcomes
-        if row.get("grader_verdict") is not None
-    ]
-    return GuardrailBaseline(
-        _get_share(sum(not spawn.has_subagent_stop for spawn in members), len(members)),
-        _get_share(
-            sum(row["grader_verdict"] == GRADER_VERDICT_FAIL for row in graded),
-            len(graded),
-        ),
-        _get_tool_use_baseline(members),
-    )
-
-
-def _get_guardrail_members(
-    spawns: Iterable[SpawnFacts],
-    detection_start: datetime,
-    provenance_start: datetime | None,
-) -> list[SpawnFacts]:
-    """The floor half of the provenance-covered baseline."""
-    start = _get_covered_start(detection_start, provenance_start)
-    return [
-        spawn
-        for spawn in spawns
-        if spawn.agent_id is not None
-        and start <= spawn.started_at < detection_start
-        and is_floor_half(spawn.agent_id)
-    ]
-
-
-def _get_covered_start(detection_start: datetime, provenance_start: datetime | None) -> datetime:
-    """The baseline's provenance-covered start; no provenance start covers nothing."""
-    covered_start = detection_start if provenance_start is None else provenance_start
-    return max(detection_start - BASELINE.SPAN, covered_start)
-
-
-def _get_tool_use_baseline(spawns: list[SpawnFacts]) -> ToolUseBaseline:
-    tool_uses = [
-        spawn.tool_use_actual for spawn in spawns if spawn.tool_use_actual is not None
-    ]
-    return ToolUseBaseline(
-        statistics.fmean(tool_uses) if tool_uses else None,
-        statistics.stdev(tool_uses) if len(tool_uses) > 1 else None,
-    )
-
-
-def _get_share(count: int, total: int) -> float | None:
-    return count / total if total else None
-
-
 def get_harm_checks(
     metric_key: str, readings: GuardrailBaseline, sizing: HarmSizing
 ) -> dict:
-    """Per harm check its D6 margin, and per stage its R74 α and minimum detectable harm at that α.
+    """Per harm check its margin, and per stage its α and minimum detectable harm at that α.
 
-    Each guardrail also states the watch's widening over the trial (R226); verified_fail is a
+    Each guardrail also states the watch's widening over the trial; verified_fail is a
     guardrail only, present at k 4, its row labelled read or unread; re-delegation states its
     α shares and model-based widening here, its margin elsewhere.
     """
     if metric_key not in METRIC_KEYS:
         raise ValueError(f"harm checks: {metric_key!r} is not a primary metric key")
-    alpha = trial_design.DEFAULT_ALPHA
+    alpha = lib_access.trial_design.DEFAULT_ALPHA
     stage = HarmStage(sizing.per_arm, StageAlpha(alpha, alpha / sizing.guardrail_count))
     names = HARM_CHECK.GUARDRAIL
     guardrails = _get_rate_guardrails(readings, sizing, stage)
@@ -9977,7 +5201,7 @@ def get_harm_checks(
     guardrails[names.REDELEGATION] = _get_redelegation_check(stage.alpha)
     primary = _get_rate_row(
         sizing.primary_rate,
-        1 + trial_design.DEFAULT_RELATIVE_RISE,
+        1 + lib_access.trial_design.DEFAULT_RELATIVE_RISE,
         HarmStage(sizing.per_arm, StageAlpha(alpha, alpha)),
     )
     return {"primary": {"metric_key": metric_key, **primary}, "guardrails": guardrails}
@@ -9992,7 +5216,7 @@ def _get_rate_guardrails(
     if sizing.guardrail_count != HARM_CHECK.GUARDRAIL_COUNT.CODE:
         return guardrails
     row = _get_rate_check(
-        readings.verified_fail_rate, 1 + trial_design.DEFAULT_RELATIVE_RISE, stage
+        readings.verified_fail_rate, 1 + lib_access.trial_design.DEFAULT_RELATIVE_RISE, stage
     )
     row["reading"] = (
         HARM_CHECK.READING.UNREAD
@@ -10027,17 +5251,6 @@ def _get_no_stop_check(
     return row
 
 
-def _get_no_stop_margin(
-    primary_rate: float | None, no_stop_rate: float | None
-) -> float:
-    """The stricter of the 30% rise and the trial's absolute primary effect, a fold at the leg's own rate."""
-    relative = 1 + trial_design.DEFAULT_RELATIVE_RISE
-    if not primary_rate or not no_stop_rate:
-        return relative
-    absolute = trial_design.DEFAULT_RELATIVE_REDUCTION * primary_rate
-    return min(relative, 1 + absolute / no_stop_rate)
-
-
 def _get_rate_check(rate: float | None, margin: float, stage: HarmStage) -> dict:
     row = _get_rate_row(rate, margin, stage)
     row["widening"] = _get_widening(row, origin=1.0)
@@ -10057,7 +5270,7 @@ def _get_rate_row(rate: float | None, margin: float, stage: HarmStage) -> dict:
     def get_harm(alpha: float, design_effect: float) -> float | None:
         if rate is None or not 0 < rate < 1 or stage.per_arm is None:
             return None
-        fold = trial_design.get_rate_harm(
+        fold = lib_access.trial_design.get_rate_harm(
             rate, stage.per_arm, alpha=alpha, design_effect=design_effect
         )
         return None if math.isinf(fold) else fold
@@ -10073,13 +5286,13 @@ def _get_rate_row(rate: float | None, margin: float, stage: HarmStage) -> dict:
 def _get_tool_use_check(
     tool_use: ToolUseBaseline, stage: HarmStage, *, is_upward: bool
 ) -> dict:
-    """Upward only on an overage-primary trial, either way otherwise, in both stages (D6)."""
+    """Upward only on an overage-primary trial, either way otherwise, in both stages."""
     sides, mean = (1 if is_upward else 2), tool_use.mean
 
     def get_harm(alpha: float, design_effect: float) -> float | None:
         if not tool_use.sd or stage.per_arm is None:
             return None
-        return trial_design.get_tool_use_harm(
+        return lib_access.trial_design.get_tool_use_harm(
             tool_use.sd,
             stage.per_arm,
             is_overage_primary=is_upward,
@@ -10090,7 +5303,7 @@ def _get_tool_use_check(
     row = {
         "unit": "tool uses",
         "baseline_mean": mean,
-        "margin": None if mean is None else trial_design.DEFAULT_RELATIVE_RISE * mean,
+        "margin": None if mean is None else lib_access.trial_design.DEFAULT_RELATIVE_RISE * mean,
         **_get_stages(stage, sides, get_harm),
     }
     row["widening"] = _get_widening(row, origin=0.0)
@@ -10132,15 +5345,6 @@ def _get_stages(
     }
 
 
-def _get_stage(alpha: float, sides: int, minimum_detectable: dict) -> dict:
-    return {
-        "alpha": alpha,
-        "sides": sides,
-        "alpha_per_side": alpha / sides,
-        "minimum_detectable": minimum_detectable,
-    }
-
-
 def _get_minimum_detectable(
     get_harm: Callable[[float], float | None], design_effect: float | None
 ) -> dict:
@@ -10150,65 +5354,6 @@ def _get_minimum_detectable(
             f"design_effect_{value}": get_harm(value) for value in HARM_CHECK.DESIGN_EFFECTS
         }
     return {"design_effect_measured": get_harm(design_effect)}
-
-
-def _get_widening(row: dict, *, origin: float) -> dict:
-    """The watch over the trial at equal sample: in the check's own unit (excess over ``origin``), and on the drift scale."""
-    trial, watch = (
-        row["trial"]["minimum_detectable"],
-        row["watch"]["minimum_detectable"],
-    )
-    own_unit = {
-        key: None
-        if trial[key] is None or watch[key] is None
-        else (watch[key] - origin) / (trial[key] - origin)
-        for key in trial
-    }
-    drift = _get_drift_widening(row["watch"]["alpha"], row["watch"]["sides"])
-    return {"own_unit": own_unit, "drift": drift}
-
-
-def _get_drift_widening(watch_alpha: float, sides: int) -> dict:
-    """Shipped fixed-sample drift ratio, and the ratio with each α's four-look inflation (per side)."""
-    is_upward = sides == 1
-
-    def get_drift(alpha: float) -> float:
-        return trial_design.get_tool_use_harm(
-            1.0, 1.0, is_overage_primary=is_upward, alpha=alpha
-        )
-
-    fixed = get_drift(watch_alpha) / get_drift(trial_design.DEFAULT_ALPHA)
-    inflation = trial_design.get_inflation_factor(
-        alpha=watch_alpha / sides
-    ) / trial_design.get_inflation_factor(alpha=trial_design.DEFAULT_ALPHA / sides)
-    return {"fixed_sample": fixed, "four_look": fixed * math.sqrt(inflation)}
-
-
-def get_look_payload(look: Look, accrual: LookAccrual) -> dict:
-    """One reached look: accrual beside its boundary; with arm data, the primary's z too."""
-    payload: dict = {
-        "look": look.number,
-        "fraction": look.registration["fraction"],
-        "milestone": look.registration["milestone"],
-        "boundary": look.registration["boundary"],
-        "accrued_tasks": accrual.tasks,
-    }
-    if accrual.arms is not None:
-        payload["arms"] = {name: arm._asdict() for name, arm in accrual.arms._asdict().items()}
-        payload["z"] = accrual.z
-    return payload
-
-
-def _get_pooled_z(arms: TrialArms) -> float | None:
-    """Pooled two-proportion z, a reduction (control rate above treatment) positive; None without variance."""
-    control, treatment = arms
-    if control.units <= 0 or treatment.units <= 0:
-        return None
-    pooled = (control.events + treatment.events) / (control.units + treatment.units)
-    variance = pooled * (1 - pooled) * (1 / control.units + 1 / treatment.units)
-    if variance <= 0:
-        return None
-    return (control.events / control.units - treatment.events / treatment.units) / math.sqrt(variance)
 
 
 def _read_started_trials(judged_trials: frozenset[str]) -> list[StartedTrial] | None:
@@ -10229,23 +5374,6 @@ def _read_started_trials(judged_trials: frozenset[str]) -> list[StartedTrial] | 
         and binding.key in canaries
         and binding.started_at is not None
     ]
-
-
-def _read_look_spawns(
-    trials: list[StartedTrial], windows: PairWindows
-) -> Mapping[str, list[SpawnFacts]] | None:
-    """Each trial agent's spawns over the pair windows; None (WARN) on a fault, or when the
-    trial_design import failed — the look's z reads that module."""
-    if _TRIAL_DESIGN_IMPORT_EXC is not None:
-        cause = f"trial_design import failed: {_describe_fault(_TRIAL_DESIGN_IMPORT_EXC)}"
-    else:
-        agents = sorted({trial.canary.agent for trial in trials})
-        try:
-            return _pg_read_spawn_facts(agents, windows)[1]
-        except Exception as exc:  # noqa: BLE001 — a spawn read fault never fails the cycle
-            cause = f"trial spawns unreadable: {_describe_fault(exc)}"
-    _warn_shadow(cause, "no look this cycle")
-    return None
 
 
 def _write_shadow_looks(
@@ -10280,25 +5408,6 @@ def _write_shadow_looks(
     return False
 
 
-def _get_reached_looks(looks: Sequence[Mapping[str, float]], accrual: LookAccrual) -> list[Look]:
-    """The pre-registered looks, in order, whose milestone the accrual's total tasks reach."""
-    return list(
-        takewhile(
-            lambda look: accrual.tasks >= look.registration["milestone"],
-            starmap(Look, enumerate(looks, start=1)),
-        )
-    )
-
-
-def _get_live_look_row(canary: TrialCanary, look: Look, payload: dict) -> ShadowRow:
-    return ShadowRow(
-        TRIAL_LEDGER.EVENT.LIVE_LOOK,
-        TRIAL_LEDGER.ACTOR.LIVE,
-        payload,
-        dedupe_key=f"{canary.key}:look:{look.number}",
-    )
-
-
 def _get_live_look_payload(canary: TrialCanary, look: Look, readings: LookReadings) -> dict:
     """A live look's row: its accrual beside its boundary, the cycle's re-delegation count,
     its harm checks."""
@@ -10307,47 +5416,6 @@ def _get_live_look_payload(canary: TrialCanary, look: Look, readings: LookReadin
         "redelegation": readings.redelegation,
         "harm": _get_look_harm(canary, look, readings),
     }
-
-
-def _get_look_decision(canary: TrialCanary, payload: dict, *, is_last: bool) -> dict | None:
-    """The decision a landing look takes, a validity void aside: the harm stop of its crossed
-    checks, else the win at or over the boundary, else the last look's maximum-sample retire;
-    None = none due."""
-    crossed = [name for name, check in payload["harm"].items() if check["is_crossed"]]
-    if crossed:
-        return _get_harm_stop(canary, crossed)
-    z = payload.get("z")
-    if z is not None and z >= payload["boundary"]:
-        return {"win": payload}
-    if is_last:
-        return {"retire": {"reason": "maximum-sample", "agent": canary.agent}}
-    return None
-
-
-def _get_harm_stop(canary: TrialCanary, crossed: Sequence[str]) -> dict:
-    """The harm stop naming one crossed check: the primary's ahead of a guardrail's, guardrails
-    by name."""
-    reason = min(crossed, key=lambda name: (name != "primary", name))
-    return {"harm": {"reason": reason, "agent": canary.agent}}
-
-
-def _get_recorded_harm_stop(
-    canary: TrialCanary, recorded: Mapping[int, dict]
-) -> tuple[int, dict] | None:
-    """The earliest recorded look whose row stores a crossed harm check, beside its harm stop:
-    the verdict judged once, at its landing, read as stored — never judged on later data. A row
-    whose harm, or a check in it, is no dict stores none, as a row without the key."""
-    for number in sorted(recorded):
-        harm = recorded[number].get("harm")
-        checks = harm.items() if isinstance(harm, dict) else ()
-        crossed = [
-            name
-            for name, check in checks
-            if isinstance(check, dict) and check.get("is_crossed") is True
-        ]
-        if crossed:
-            return number, _get_harm_stop(canary, crossed)
-    return None
 
 
 def _get_harm_rises(
@@ -10368,14 +5436,6 @@ def _get_harm_rises(
     return {name: None if z is None else -z for name, z in reductions.items()}
 
 
-def _get_verified_fail(spawn: SpawnFacts) -> bool | None:
-    """Whether a graded outcome row of the spawn failed verification; None = none graded, as
-    the baseline leaves an ungraded row in neither count."""
-    verdicts = [row.get("grader_verdict") for row in spawn.outcomes]
-    graded = [verdict for verdict in verdicts if verdict is not None]
-    return GRADER_VERDICT_FAIL in graded if graded else None
-
-
 def _get_look_harm(canary: TrialCanary, look: Look, readings: LookReadings) -> dict:
     """Per harm check the pre-registration states, this look's verdict: its rise beside the
     O'Brien-Fleming-type boundary of the check's per-side alpha over the registered looks,
@@ -10389,7 +5449,7 @@ def _get_look_harm(canary: TrialCanary, look: Look, readings: LookReadings) -> d
         if name in harm:
             continue
         stage, rise = check["trial"], readings.rises[name]
-        boundary = trial_design.get_boundaries(
+        boundary = lib_access.trial_design.get_boundaries(
             alpha=stage["alpha_per_side"], look_fractions=fractions
         )[look.number - 1]
         reach = rise if rise is None or stage["sides"] == 1 else abs(rise)
@@ -10400,122 +5460,6 @@ def _get_look_harm(canary: TrialCanary, look: Look, readings: LookReadings) -> d
             "is_crossed": reach is not None and reach >= boundary,
         }
     return harm
-
-
-def _get_look_count(
-    trial: StartedTrial, reached: Sequence[Look], inputs: CountInputs
-) -> dict | None:
-    """The re-delegation count for the reached looks no row records yet: judged once, on this
-    cycle's data, at the alpha spent through the highest reached look, its cut set on the
-    crossings the latest recorded look carries; None when every reached look is recorded — a
-    recorded look is never judged again."""
-    if all(look.number in inputs.recorded for look in reached):
-        return None
-    payload = trial.canary.payload
-    test = payload["redelegation_test"]
-    clusters = _get_follow_up_clusters(trial, inputs)
-    carried = _get_carried_crossings(trial.canary, inputs.recorded)
-    judged = None if carried is None else trial_design.get_randomization_look(
-        clusters,
-        get_arm=get_spawn_arm,
-        salt_namespace=test["salt_namespace"],
-        redraws=test["redraws"],
-        fraction=reached[-1].registration["fraction"],
-        crossed=carried,
-    )
-    return {
-        "window_minutes": payload["redelegation"]["minutes"],
-        "arms": _get_follow_up_arms(clusters),
-        "reference": test["redraws"] + 1,
-        **_get_crossing_payload(judged),
-    }
-
-
-def _get_follow_up_clusters(
-    trial: StartedTrial, inputs: CountInputs
-) -> list[list[tuple[str, int, float]]]:
-    """Per parent session, each closed-window spawn from the start record's second with its
-    recomputed arm and its follow-ups at the pre-registered W; an `unknown` id is in no arm."""
-    canary = trial.canary
-    counts = get_follow_up_counts(
-        {canary.agent: inputs.spawns},
-        canary.agent,
-        Window(trial.started_at.replace(microsecond=0), inputs.evaluated_at),
-        redelegation_window=timedelta(minutes=canary.payload["redelegation"]["minutes"]),
-        evaluated_at=inputs.evaluated_at,
-    )
-    clusters: dict[str | None, list[tuple[str, int, float]]] = defaultdict(list)
-    for spawn, follow_ups in counts:
-        if spawn.agent_id is not None:
-            arm = get_spawn_arm(canary.salt_id, spawn.agent_id)
-            clusters[spawn.session_id].append((spawn.agent_id, arm, float(follow_ups)))
-    return list(clusters.values())
-
-
-def _get_follow_up_arms(clusters: Sequence[Sequence[tuple[str, int, float]]]) -> dict:
-    """Per arm: its counted spawns, their follow-ups, and how many of them were followed at all."""
-    arms = {name: {"spawns": 0, "follow_ups": 0, "followed": 0} for name in TrialArms._fields}
-    for cluster in clusters:
-        for _, arm, follow_ups in cluster:
-            row = arms[TrialArms._fields[arm]]
-            row["spawns"] += 1
-            row["follow_ups"] += int(follow_ups)
-            row["followed"] += follow_ups > 0
-    return arms
-
-
-def _get_carried_crossings(canary: TrialCanary, recorded: Mapping[int, dict]) -> list[int] | None:
-    """The reference members crossed at or before the latest recorded look, as its row holds
-    them; no look recorded → none; None (WARN) when that row holds no readable set."""
-    if not recorded:
-        return []
-    latest = max(recorded)
-    count = recorded[latest].get("redelegation")
-    crossed = count.get("crossed") if isinstance(count, dict) else None
-    if isinstance(crossed, list) and all(type(member) is int for member in crossed):
-        return crossed
-    _warn_shadow(
-        f"trial {canary.key}: look {latest}'s row holds no readable crossings",
-        "no re-delegation crossing at this look",
-    )
-    return None
-
-
-def _get_crossing_payload(look: trial_design.RandomizationLook | None) -> dict:
-    """The count's verdict as the look row carries it; None = the carried crossings were
-    unreadable → no crossing, and none carried on."""
-    if look is None:
-        return {
-            "statistic": None,
-            "critical": None,
-            "crossed": None,
-            "is_crossed": False,
-            "label": "unreadable-earlier-look",
-        }
-    return {
-        "statistic": look.statistic,
-        "critical": look.critical,
-        "crossed": sorted(look.crossed),
-        "is_crossed": look.is_crossed,
-        "label": None if look.statistic is not None else "undefined",
-    }
-
-
-def _get_validity_void(canary: TrialCanary, counted: Sequence[ArmedSpawn]) -> dict | None:
-    """The void due ahead of a harm stop, a win or a retire, on the A/A's criteria over the
-    trial's counted spawns: an imbalanced split once BALANCE.MINIMUM_SPAWNS are counted, else
-    delivery under MINIMUM_DELIVERY_PERCENT of the treatment spawns or to a control spawn; no
-    treatment spawn and nothing delivered to control → None."""
-    armed = {canary.agent: counted}
-    delivery = get_aa_delivery_criterion(armed)
-    is_delivery_read = delivery.detail["treatment"] or delivery.detail["control_delivered"]
-    if canary.agent in get_aa_balance_criterion(armed).detail["failed"]:
-        reason = "arm-imbalance"
-    elif delivery.verdict == AA.VERDICT.FAIL and is_delivery_read:
-        reason = "low-delivery"
-    else:
-        return None
-    return {"void": {"reason": reason, "agent": canary.agent}}
 
 
 def _write_horizon_decision(trial: StartedTrial, counted: Sequence[ArmedSpawn]) -> None:
@@ -10535,7 +5479,7 @@ def _write_horizon_decision(trial: StartedTrial, counted: Sequence[ArmedSpawn]) 
             "no horizon retire",
         )
         return
-    if _get_utc_now() >= bound:
+    if clock._get_utc_now() >= bound:
         retire = {"retire": {"reason": "horizon", "agent": canary.agent}}
         void = _get_validity_void(canary, counted)
         _write_look_time_decision(canary, void or retire, "its horizon")
@@ -10546,6 +5490,8 @@ def _write_look_time_decision(canary: TrialCanary, payload: dict, occasion: str)
     faulted: named WARN, the trial left open. A decision whose row landed removes the trial's
     canary file."""
     (outcome,) = payload
+    # a win is sealed inside its own object → graduation applies only a win the daemon wrote
+    payload = _seal_live_decision(canary.key, canary.agent, payload, canary.payload)
     try:
         landed = _write_live_decision(canary.key, canary.agent, canary.pattern_id, payload)
     except Exception as exc:  # noqa: BLE001 — a record fault, never a failed cycle
@@ -10567,20 +5513,6 @@ def _write_look_time_decision(canary: TrialCanary, payload: dict, occasion: str)
     return True
 
 
-def _get_counted_spawns(
-    trial: StartedTrial, spawns: list[SpawnFacts], window_end: datetime
-) -> list[ArmedSpawn]:
-    """The trial agent's spawns counted from the start record, each under its recomputed arm."""
-    # started_at is whole seconds → floored start keeps a first-second spawn, as _bind_to_open_aa
-    start = trial.started_at.replace(microsecond=0)
-    salt_id = trial.canary.salt_id
-    return [
-        ArmedSpawn(spawn, get_spawn_arm(salt_id, spawn.agent_id))
-        for spawn in spawns
-        if spawn.agent_id is not None and start <= spawn.started_at < window_end
-    ]
-
-
 def _get_look_accrual(trial: StartedTrial, counted: Sequence[ArmedSpawn]) -> LookAccrual:
     """Both arms' total tasks over the counted spawns; of the settled ones, each arm with the
     primary event per spawn, and the primary's z."""
@@ -10589,62 +5521,6 @@ def _get_look_accrual(trial: StartedTrial, counted: Sequence[ArmedSpawn]) -> Loo
     tasks = get_tasks((item.spawn for item in counted), SHADOW.TASK_WINDOW)
     settled = _get_settled_spawns(counted)
     return LookAccrual(len(tasks), _get_aa_arms(settled, is_event), _get_look_z(settled, is_event))
-
-
-def _get_settled_spawns(counted: Sequence[ArmedSpawn]) -> list[ArmedSpawn]:
-    """The counted spawns with an outcome to read: one that may still be running has none yet
-    → in no arm, as get_aa_looks."""
-    now = _get_utc_now()
-    return [item for item in counted if not is_pending(item.spawn, now)]
-
-
-def _get_look_z(
-    items: Sequence[ArmedSpawn], get_value: Callable[[SpawnFacts], float | None]
-) -> float | None:
-    """The reduction (control mean of a spawn's value above treatment's positive) over its
-    independent-spawn standard error, whatever the spawns' sessions; None when undefined. A
-    spawn whose value is None is in neither arm."""
-    values = [(item.arm, get_value(item.spawn)) for item in items]
-    z = trial_design.get_independent_z(
-        [(arm, float(value)) for arm, value in values if value is not None]
-    )
-    return None if z is None else -z
-
-
-def _write_shadow_row(row: ShadowRow, trial: TrialCanary | None = None) -> int | None:
-    """Rows landed (0 = dedupe key taken or ledger absent); None after a WARNed fault."""
-    try:
-        return _pg_write_trial_ledger_row(
-            row.event,
-            row.actor,
-            row.payload,
-            trial_key=None if trial is None else trial.key,
-            agent=None if trial is None else trial.agent,
-            learning_pattern_id=None if trial is None else trial.pattern_id,
-            dedupe_key=row.dedupe_key,
-        )
-    except Exception as exc:  # noqa: BLE001 — a ledger write fault never fails the cycle
-        _warn_shadow(
-            f"{row.event} {row.dedupe_key} not written: {_describe_fault(exc)}",
-            "the stage continues",
-        )
-        return None
-
-
-def _warn_shadow(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.SHADOW, cause, scope)
-
-
-class TrialCanary(NamedTuple):
-    """An open live trial's canary source: its committed pre-registration row."""
-
-    salt_id: int  # the pre-registration row's id
-    agent: str
-    key: str  # the live trial key
-    pattern_id: int | None
-    payload: dict
-    recorded_at: datetime
-    is_started: bool  # its <live trial key>:start row landed
 
 
 def run_trial_stage() -> frozenset[str]:
@@ -10689,7 +5565,7 @@ def run_trial_stage() -> frozenset[str]:
     - canary directory not a real one → named WARN, no further canary written this cycle
     - ledger fault: named WARN, never a failed cycle · --dry-run: the caller skips the stage
     """
-    refusal = _get_install_refusal(_INSTALL_ROOT)
+    refusal = _get_install_refusal(install_tree._INSTALL_ROOT)
     if refusal is not None:
         _warn_trial(refusal, "no ledger read or write and no canary file change this cycle")
         return frozenset()
@@ -10708,11 +5584,6 @@ def run_trial_stage() -> frozenset[str]:
     judged = [trial for trial in trials if trial.key not in unwritten]
     _put_trial_canaries(judged)
     return frozenset(trial.key for trial in judged)
-
-
-class OpenTrials(NamedTuple):
-    current: list[TrialCanary]
-    invalidated: list[TrialCanary]  # sized on an A/A start invalidated since → voided, unjudged
 
 
 def _get_unstarted_past_bound(
@@ -10736,7 +5607,7 @@ def _get_open_trial_canaries() -> OpenTrials | None:
 
 def _get_trial_canaries() -> list[TrialCanary] | None:
     """The open live trials as read; None after a WARN naming the unreadable read."""
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         _warn_trial(
             "open live trials unreadable: PG helper import failed", "no trial canary written"
         )
@@ -10749,88 +5620,6 @@ def _get_trial_canaries() -> list[TrialCanary] | None:
             "no trial canary written this cycle",
         )
         return None
-
-
-def _get_split_open_trials(trials: list[TrialCanary]) -> OpenTrials | None:
-    """`trials` split on their A/A start's invalidation; None when the invalidations are
-    unreadable, WARNed."""
-    invalidated = (
-        _get_invalidated_trial_keys(STAGE_AREA.TRIAL, "no trial canary written this cycle")
-        if trials
-        else frozenset()
-    )
-    if invalidated is None:
-        return None
-    return OpenTrials(
-        [trial for trial in trials if trial.key not in invalidated],
-        [trial for trial in trials if trial.key in invalidated],
-    )
-
-
-def _read_trial_canaries() -> list[TrialCanary]:
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(LIVE_TRIAL.CANARY_SQL, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
-        rows = cur.fetchall()
-    return [TrialCanary(*row) for row in rows]
-
-
-def _get_invalidated_trial_keys(area: str, scope: str) -> frozenset[str] | None:
-    """_read_invalidated_trial_keys; None, with a WARN naming that read under `area`, when it
-    faults."""
-    try:
-        return _read_invalidated_trial_keys()
-    except Exception as exc:  # noqa: BLE001 — a read fault holds the stage, never the cycle
-        _warn_stage(area, f"invalidated A/A starts unreadable: {_describe_fault(exc)}", scope)
-        return None
-
-
-def _read_invalidated_trial_keys() -> frozenset[str]:
-    """The held live trials sized on an invalidated A/A start → their keys; raises on a fault."""
-    event = TRIAL_LEDGER.EVENT
-    params = (event.LIVE_PREREGISTRATION, event.AA_INVALIDATION, event.LIVE_PREREGISTRATION)
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(LIVE_TRIAL.INVALIDATED_SQL, params)
-        return frozenset(key for (key,) in cur.fetchall())
-
-
-def _void_invalidated_trial(trial: TrialCanary) -> None:
-    """Its void naming the invalidated A/A start; the file it holds removed whether or not the
-    row lands — a void the ledger refuses is written by the next writing cycle."""
-    start_id = trial.payload.get("aa_start_id")
-    void = {
-        "reason": LIVE_TRIAL.AA_INVALIDATED_REASON,
-        "agent": trial.agent,
-        "aa_start_id": start_id,
-    }
-    cause = f"trial {trial.key}: {trial.agent}'s A/A start {start_id} is invalidated"
-    try:
-        landed = _write_live_decision(trial.key, trial.agent, trial.pattern_id, {"void": void})
-    except Exception as exc:  # noqa: BLE001 — a record fault, never a failed cycle
-        _warn_trial(
-            f"{cause}, its void not recorded: {_describe_fault(exc)}",
-            "no canary written; the next writing cycle retries",
-        )
-    else:
-        _log_invalidated_void(trial, cause, landed)
-    path = _get_canary_path(trial.agent)
-    if path in _get_canary_files(STAGE_AREA.TRIAL):
-        _delete_canaries([path], f"trial {trial.key} voided", STAGE_AREA.TRIAL)
-
-
-def _log_invalidated_void(trial: TrialCanary, cause: str, landed: int) -> None:
-    if landed == 1:
-        _warn_trial(f"{cause} → voided", f"no look and no graduation ({trial.key}:decision)")
-        return
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: trial stage — {cause}: no void written ({_DECISION_UNLANDED})\n"
-    )
-
-
-class StageJudgment(NamedTuple):
-    """One trial stage's verdict on its open trials' stored rows, by trial key."""
-
-    voided: frozenset[str]  # a foreign row's void written or refused → out of this stage
-    unjudged: frozenset[str]  # a read fault left its rows unjudged → no canary written or renewed
 
 
 def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
@@ -10860,81 +5649,6 @@ def _judge_stored_rows(trials: list[TrialCanary]) -> StageJudgment:
     return _judge_other_hash_rows(stored, binding)
 
 
-def _warn_unjudged(cause: str, span: str) -> None:
-    """The one canary rule of every fault that leaves all open trials unjudged."""
-    _warn_trial(
-        cause,
-        f"no open trial judged {span} — no canary written or renewed, a file in place left to "
-        "its lease unless its unstarted void removes it",
-    )
-
-
-def _get_stage_binding(trial: TrialCanary) -> TrialBinding:
-    """The open trial as the ingest's rule reads it: its canary hash when a text, its commit
-    instant, no start instant — the stage files no row."""
-    canary = trial.payload.get("canary") if isinstance(trial.payload, dict) else None
-    text_sha256 = canary.get("text_sha256") if isinstance(canary, dict) else None
-    return TrialBinding(
-        trial.agent,
-        trial.key,
-        trial.pattern_id,
-        text_sha256 if isinstance(text_sha256, str) else None,
-        trial.recorded_at,
-        None,
-    )
-
-
-def _judge_other_hash_rows(
-    stored: list[StoredManifestRow], binding: DeliveryBinding
-) -> StageJudgment:
-    """One salt read over the returned rows; unreadable → each trial holding a row unjudged, a
-    named WARN, nothing voided — a trial holding none is judged."""
-    in_trial = [
-        (item, trial)
-        for item in stored
-        if (trial := _get_row_trial(item.row, binding)) is not None
-    ]
-    salt_ids = frozenset(item.row.salt_id for item, _ in in_trial if item.row.salt_id is not None)
-    try:
-        salts = _read_salt_rows(salt_ids)
-    except Exception as exc:  # noqa: BLE001 — a read fault never fails the cycle
-        unjudged = frozenset(trial.key for _, trial in in_trial)
-        _warn_trial(
-            f"salt rows unreadable: {_describe_fault(exc)}",
-            f"trial(s) {', '.join(sorted(unjudged))} not judged this cycle — no canary written "
-            "or renewed for them, a file in place left to its lease unless its unstarted void "
-            "removes it",
-        )
-        return StageJudgment(frozenset(), unjudged)
-    return StageJudgment(_void_foreign_rows(in_trial, salts, binding), frozenset())
-
-
-def _void_foreign_rows(
-    in_trial: list[tuple[StoredManifestRow, TrialBinding]],
-    salts: SaltRows,
-    binding: DeliveryBinding,
-) -> frozenset[str]:
-    """Each trial's first foreign row in id order voids it → the trial keys voided."""
-    voided: set[str] = set()
-    for item, trial in in_trial:
-        is_foreign = not _is_trial_hash(item.row, binding) and not _is_racing_row(item.row, salts)
-        if is_foreign and trial.key not in voided:
-            voided.add(trial.key)
-            _void_stored_trial_row(item, trial)
-    return frozenset(voided)
-
-
-def _void_stored_trial_row(stored: StoredManifestRow, trial: TrialBinding) -> None:
-    """The trial's foreign-hash void by its stored row, its file removed whether or not the row
-    lands; a void the ledger refuses is not held — the next stage reads the row again."""
-    row = stored.row
-    void = TrialVoid(
-        trial.key, trial.agent, trial.pattern_id, row.delivered_hash, stored.spool, row.line_offset
-    )
-    _write_trial_void(void, STAGE_AREA.TRIAL)
-    _delete_canaries([_get_canary_path(trial.agent)], f"trial {trial.key} voided", STAGE_AREA.TRIAL)
-
-
 def _put_trial_canaries(trials: list[TrialCanary]) -> None:
     for trial in trials:
         try:
@@ -10949,8 +5663,21 @@ def _put_trial_canary(trial: TrialCanary) -> None:
     text = _get_trial_canary_text(trial)
     if text is None:
         return
+    # LLM-written text reaches real subagents only once the owner approved exactly this text,
+    # on a pre-registration the daemon itself sealed; until then no file, any file in place removed
+    refusal = get_trial_trust_refusal(trial)
+    if refusal is not None:
+        _warn_trial(
+            f"trial {trial.key} ({trial.agent}): {refusal}",
+            "no canary written; a file in place is removed"
+            + get_unsealed_trial_remedy(refusal, trial.payload),
+        )
+        path = _get_canary_path(trial.agent)
+        if path in _get_canary_files(STAGE_AREA.TRIAL):
+            _delete_canaries([path], f"trial {trial.key} not approved", STAGE_AREA.TRIAL)
+        return
     if trial.is_started:
-        _put_trial_file(trial, text, _get_utc_now())
+        _put_trial_file(trial, text, clock._get_utc_now())
         return
     path = _get_canary_path(trial.agent)
     if path in _get_canary_files(STAGE_AREA.TRIAL):
@@ -10984,59 +5711,12 @@ def _is_unstarted_past_bound(trial: TrialCanary, *, is_judged: bool) -> bool:
             f"no unstarted void; {'its canary write is attempted' if is_judged else unjudged}",
         )
         return False
-    return _get_utc_now() >= bound
-
-
-def _void_unstarted_trial(trial: TrialCanary) -> None:
-    """Its unstarted void decision row; the file it holds removed whether or not the row lands."""
-    payload = {"void": {"reason": LIVE_TRIAL.UNSTARTED_REASON, "agent": trial.agent}}
-    try:
-        landed = _write_live_decision(trial.key, trial.agent, trial.pattern_id, payload)
-    except Exception as exc:  # noqa: BLE001 — a record fault, never a failed cycle
-        _warn_trial(
-            f"trial {trial.key}: {trial.agent}'s unstarted void not recorded: "
-            f"{_describe_fault(exc)}",
-            "no canary written; the next writing cycle retries",
-        )
-    else:
-        _log_unstarted_void(trial, landed)
-    path = _get_canary_path(trial.agent)
-    if path in _get_canary_files(STAGE_AREA.TRIAL):
-        _delete_canaries([path], f"trial {trial.key} unstarted", STAGE_AREA.TRIAL)
-
-
-def _log_unstarted_void(trial: TrialCanary, landed: int) -> None:
-    if landed == 1:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: trial stage — trial {trial.key} voided: {trial.agent}'s "
-            f"canary never started by its stated horizon ({trial.key}:decision)\n"
-        )
-        return
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: trial stage — trial {trial.key}: no unstarted void written "
-        f"({_DECISION_UNLANDED})\n"
-    )
-
-
-def _write_live_decision(
-    trial_key: str, agent: str, pattern_id: int | None, payload: dict
-) -> int:
-    """The trial's one <live trial key>:decision row → rows landed (0 = already decided or the
-    ledger absent); raises on a PG fault."""
-    return _pg_write_trial_ledger_row(
-        TRIAL_LEDGER.EVENT.LIVE_DECISION,
-        TRIAL_LEDGER.ACTOR.LIVE,
-        payload,
-        trial_key=trial_key,
-        agent=agent,
-        learning_pattern_id=pattern_id,
-        dedupe_key=f"{trial_key}:decision",
-    )
+    return clock._get_utc_now() >= bound
 
 
 def _create_trial_canary(trial: TrialCanary, text: str, path: Path) -> None:
     """First write: the file, then its start row; a row not landing removes the file."""
-    started_at = _get_utc_now()  # no later than the file becomes visible
+    started_at = clock._get_utc_now()  # no later than the file becomes visible
     if not _put_trial_file(trial, text, started_at):
         return
     fault = _write_trial_start(trial, started_at)
@@ -11051,29 +5731,6 @@ def _create_trial_canary(trial: TrialCanary, text: str, path: Path) -> None:
         "removal attempted on its canary file; the next writing cycle retries",
     )
     _delete_canaries([path], f"trial {trial.key} start not recorded", STAGE_AREA.TRIAL)
-
-
-def _get_trial_canary_text(trial: TrialCanary) -> str | None:
-    """The pre-registered text when its sha256 is the pre-registered hash; else WARN, None."""
-    canary = trial.payload.get("canary") if isinstance(trial.payload, dict) else None
-    text = canary.get("text") if isinstance(canary, dict) else None
-    if not isinstance(text, str):
-        _warn_trial(
-            f"trial {trial.key}: {trial.agent}'s pre-registration carries no canary text",
-            "no canary file written",
-        )
-        return None
-    expected = canary.get("text_sha256")
-    # surrogatepass: a text no UTF-8 encodes hashes apart from every pre-registered hash
-    actual = _get_foreign_text_sha256(text)
-    if actual != expected:
-        _warn_trial(
-            f"trial {trial.key}: {trial.agent}'s canary text hashes to {actual}, not the "
-            f"pre-registered {expected}",
-            "no canary file written",
-        )
-        return None
-    return text
 
 
 def _put_trial_file(trial: TrialCanary, text: str, now: datetime) -> bool:
@@ -11091,261 +5748,6 @@ def _put_trial_file(trial: TrialCanary, text: str, now: datetime) -> bool:
     return True
 
 
-def _write_trial_start(trial: TrialCanary, started_at: datetime) -> str | None:
-    """None when the start row landed; otherwise why it did not."""
-    payload = {
-        "started_at": started_at.isoformat(),
-        "text_sha256": trial.payload["canary"]["text_sha256"],
-    }
-    try:
-        landed = _pg_write_trial_ledger_row(
-            TRIAL_LEDGER.EVENT.LIVE_START,
-            TRIAL_LEDGER.ACTOR.LIVE,
-            payload,
-            trial_key=trial.key,
-            agent=trial.agent,
-            learning_pattern_id=trial.pattern_id,
-            dedupe_key=f"{trial.key}:start",
-        )
-    except Exception as exc:  # noqa: BLE001 — a fault is a record fault, never a failed cycle
-        return _describe_fault(exc)
-    return None if landed == 1 else f"{landed} rows landed"
-
-
-# a once-only decision write's 0 return: the key taken by another decider, or the ledger absent
-_DECISION_UNLANDED = "already decided or the ledger absent"
-STAGE_AREA = SimpleNamespace(
-    AA="A/A harness",
-    TRIAL="trial stage",
-    SHADOW="shadow stage",
-    BINDING="manifest binding",
-    GRADUATION="graduation",
-)
-
-
-def _warn_stage(area: str, cause: str, scope: str) -> None:
-    sys.stderr.write(f"[daemon-cycle] WARN: {area} — {cause}; {scope}\n")
-
-
-def _warn_trial(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.TRIAL, cause, scope)
-
-
-_INSTALL_ROOT = Path(__file__).resolve().parent.parent
-
-AA = SimpleNamespace(
-    SQL=SimpleNamespace(
-        # latest aa-start → its id, whether its aa-result or invalidation exists (either closes
-        # it), the fingerprint and recorded_at
-        # (window start) of the newest aa-start / aa-restart row since it, the start's frozen
-        # duration, and that newest row's id (the window's arm salt)
-        LATEST_START=(
-            "SELECT s.id, EXISTS (SELECT 1 FROM core.autoagent_trial_ledger r "
-            "WHERE (r.event = %(result)s AND r.dedupe_key = %(result_prefix)s::text || s.id::text) "
-            "OR (r.event = %(invalidation)s "
-            "AND r.dedupe_key = %(invalidation_prefix)s::text || s.id::text)), "
-            "f.payload->'fingerprint', f.recorded_at, s.payload->'duration', f.id "
-            "FROM core.autoagent_trial_ledger s CROSS JOIN LATERAL ("
-            "SELECT id, payload, recorded_at FROM core.autoagent_trial_ledger "
-            "WHERE event = ANY(%(fingerprinted)s) AND id >= s.id ORDER BY id DESC LIMIT 1) f "
-            "WHERE s.event = %(start)s ORDER BY s.id DESC LIMIT 1"
-        ),
-        # whether an aa-start row carries the id → the cause its invalidation records, NULL = none
-        INVALIDATION=(
-            "SELECT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger "
-            "WHERE event = %(start)s AND id = %(start_id)s), "
-            "(SELECT payload->>'cause' FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s)"
-        ),
-        # roster outcomes in the window → (all, those carrying agent_id + session_id that join a spawn)
-        JOIN_COVERAGE=(
-            "SELECT count(*), count(*) FILTER (WHERE o.agent_id IS NOT NULL "
-            "AND o.session_id IS NOT NULL AND EXISTS (SELECT 1 FROM core.spawn_manifest m "
-            "WHERE m.agent_id = o.agent_id)) FROM core.outcomes o "
-            "WHERE o.agent = ANY(%(agents)s) AND o.record_ts >= %(start)s AND o.record_ts < %(end)s"
-        ),
-        # given salt ids naming one of the events → id, event, agent, canary hash, decision row
-        SALT_ROWS=(
-            "SELECT s.id, s.event, s.agent, s.payload->'canary'->>'text_sha256', EXISTS ("
-            "SELECT 1 FROM core.autoagent_trial_ledger d "
-            "WHERE d.dedupe_key = s.trial_key || ':decision') "
-            "FROM core.autoagent_trial_ledger s "
-            "WHERE s.event = ANY(%(events)s) AND s.id = ANY(%(ids)s)"
-        ),
-        # MANIFEST spool closes recorded from the window start → (spool, lines read, lines without a row)
-        SPOOL_CLOSES=(
-            "SELECT subject, lines_read, lines_without_row FROM core.autoagent_loop_events "
-            "WHERE eval_result = %(event)s AND event_ts >= %(start)s"
-        ),
-        # whether the window's extension row (keyed on its start and salt) exists
-        EXTENSION=(
-            "SELECT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s)"
-        ),
-        # the window days of the start's landed instrument verdict row; no row before it lands
-        VERDICT_DAYS=(
-            "SELECT (payload->>'window_days')::int FROM core.autoagent_trial_ledger "
-            "WHERE event = %(event)s AND dedupe_key = %(dedupe_key)s"
-        ),
-    ),
-    SPOOL_CLOSE_COUNTS_MIGRATION="20261010000000_add_loop_event_spool_close_counts",
-    UNDEFINED_COLUMN_SQLSTATE="42703",
-    MINIMUM_JOIN_PERCENT=95,
-    # D2: a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
-    BALANCE=SimpleNamespace(MINIMUM_SPAWNS=200, ALPHA=0.01),
-    MINIMUM_DELIVERY_PERCENT=99,
-    TOOL_USE_GUARDRAIL="tool_use",
-    VERDICT=SimpleNamespace(
-        PASS="pass", FAIL="fail", PENDING_ARMS="pending-arms", VOID="void"
-    ),
-    # frozen in the start row: 14 days; 28 when one of the five busiest agents has < 200 spawns
-    DURATION={
-        "days": 14,
-        "extended_days": 28,
-        "busiest_agents": 5,
-        "minimum_spawns": 200,
-    },
-    # installed manifest entries a restart keys on: the code that writes or reads the A/A evidence,
-    # bodies and each migration on a criterion table; live file bytes are never hashed. A closed
-    # list, kept closed by autoagent/test/test_aa_scope_coverage.py
-    SCOPE=SimpleNamespace(
-        FILES=frozenset(
-            {
-                "hooks/inject-scope-rules.sh",
-                "hooks/hook-utils.sh",
-                "hooks/track-outcome.sh",
-                "hooks/_outcome_signal.py",
-                "hooks/_pg_learning_dualwrite.py",
-                "scripts/_pg_dual_write_daemon.py",
-                # evidence writers
-                "hooks/agent-tracker.sh",
-                "hooks/advisory-subagent-budget.sh",
-                "hooks/_pg_dual_write.py",
-                "hooks/_pg-write.py",
-                "hooks/_pg_outcome_dualwrite.py",
-                # what the evidence path sources, imports or runs
-                "hooks/lib/pipe-drain.sh",
-                "hooks/lib/code-based-grader.sh",
-                "hooks/lib/review-flag-reasons.sh",
-                "hooks/lib/scope-match.sh",
-                "hooks/lib/style-ref-consts.sh",
-                "hooks/lib/styleref-roster.sh",
-                "hooks/lib/hook-utils.sh",
-                "hooks/lib/worktree-lock.sh",
-                "hooks/lib/style_ref_match.py",
-                "hooks/lib/transcript_tail.py",
-                "hooks/_learning_log_limits.py",
-                "hooks/_pg_connect.py",
-                "hooks/ga_paths.py",
-                "hooks/daemon_config.py",
-                "hooks/compliance_telemetry.py",
-                "scripts/lib/atrium-config.sh",
-                "scripts/lib/apply-lock.sh",
-                "scripts/lib/path-guard.sh",
-            }
-        ),
-        DIRS=("autoagent/", "agents/"),
-        MIGRATION=re.compile(r"monitor/prisma/migrations/[^/]+/migration\.sql"),
-        # the six tables the A/A criteria read
-        TABLE_NAME=re.compile(
-            r'\bcore"?\."?(?:spawn_manifest|agent_events|budget_overages|outcomes'
-            r'|autoagent_loop_events|autoagent_trial_ledger)\b'
-        ),
-    ),
-    # an install's rendered config names the code tree it was installed as
-    INSTALL=SimpleNamespace(
-        CONFIG="config.toml",
-        SECTION="[paths]",
-        ROOT_KEY=re.compile(r'\s*root\s*=\s*"?([^"#]*)'),
-    ),
-    RESTART_REASON=SimpleNamespace(
-        CHANGED="fingerprint-changed", UNREADABLE="fingerprint-unreadable"
-    ),
-    REFUSAL=SimpleNamespace(
-        MANIFEST_UNREADABLE="manifest-unreadable",
-        ALREADY_OPEN="already-open",
-        LEDGER_UNREADABLE="ledger-unreadable",
-        LEDGER_UNWRITABLE="ledger-unwritable",
-        UNKNOWN_START="unknown-start",
-        CAUSE_MISSING="cause-missing",
-        OPEN_UNCONFIRMED="open-unconfirmed",
-    ),
-)
-
-
-# The per-agent canary files hooks/inject-scope-rules.sh reads at SubagentStart (set_canary_block).
-CANARY = SimpleNamespace(
-    # 3 daily intervals, one under the hook's 96 h CANARY_MAX_LEASE_MINUTES file-age bound
-    LEASE=timedelta(hours=72),
-    # the A/A's pre-registered text: an empty canary, delivered as zero bytes
-    AA_TEXT="",
-    # = the hook's CANARY_FILE_MAX_BYTES: a larger file is refused, so never delivered
-    FILE_MAX_BYTES=16384,
-    # = the hook's CANARY_MAX_BYTES: a longer text is refused, so pre-registration refuses it too
-    MAX_BYTES=1200,
-    # hook_path_safe_key: every byte outside A-Za-z0-9_- dropped
-    UNSAFE_KEY=re.compile(r"[^A-Za-z0-9_-]"),
-    VOID_REASON="foreign-canary-hash",
-    # path segments below the data root
-    SEGMENTS=SimpleNamespace(
-        # the hook's CANARY_DIR, each segment opened without following a symlink
-        DIR=("learning", "canary"),
-        # a void the ledger did not take, beside the daemon's other markers until a cycle records it
-        # no .json suffix, as the other markers → outside the doctor's *.json cycle-report scan
-        PENDING_VOID=("daemon-reports", ".aa-pending-void"),
-    ),
-)
-
-
-class CanaryDirUnsafe(OSError):
-    """A canary directory segment below the data root is a symlink or not a directory."""
-
-
-class AaStateUnreadable(Exception):
-    """The open-A/A state cannot be read this cycle."""
-
-
-class AaFingerprintUnreadable(Exception):
-    """The installed manifest cannot yield the A/A fingerprint → fails closed."""
-
-
-class AaEvidenceUnreadable(Exception):
-    """A source the A/A result needs is unavailable this cycle."""
-
-
-# D1 break-even rule: the A/A's switch between injection (R1) and the switchback (R2)
-INSTRUMENT = SimpleNamespace(
-    METRIC_KEY=METRIC_BUDGET_OVERAGE,  # per spawn, tool_use half included — the binding version
-    READING=SimpleNamespace(
-        HOLDS="r1-holds", SWITCH="switch-to-r2", STRADDLE="straddle", UNDECIDED="undecided"
-    ),
-    VERDICT=SimpleNamespace(
-        HOLDS="r1-holds", SWITCH="switch-to-r2", EXTEND="extend", RELAY="relay"
-    ),
-    BREAK_EVEN=SimpleNamespace(
-        # a break-even at or below this cannot decide a trial at design effect 1 → excluded, named
-        DECIDABLE=1.0,
-        # the owner's D1 break-evens: a local {agent: number} file in the data root, never shipped
-        REFERENCE_SEGMENTS=("learning", "instrument-reference.json"),
-    ),
-)
-
-
-class AaStart(NamedTuple):
-    id: int
-    is_closed: bool
-    fingerprint: dict[str, str] | None  # None = recorded while unreadable
-    window_start: datetime  # recorded_at of the start or its newest restart
-    duration: dict  # the rule frozen in the start payload
-    salt_id: int  # id of the start or its newest restart — the window's arm salt
-
-
-class AaWindow(NamedTuple):
-    start: datetime
-    end: datetime
-    days: int
-
-
 class AaSource(NamedTuple):
     """The cycle's non-database inputs to the result."""
 
@@ -11353,115 +5755,17 @@ class AaSource(NamedTuple):
     agents_dir: Path
 
 
-class AaEvidence(NamedTuple):
-    window: AaWindow
-    # roster stem → its spawns started in the window
-    spawns: dict[str, list[SpawnFacts]]
-    joins: tuple[int, int]  # (roster outcomes, joined ones)
-    # spool → (lines read, lines without a row), NULL on a pre-column row; None = no count columns
-    closes: dict[str, tuple[int | None, int | None]] | None
-    is_decided: bool  # the start's instrument verdict row landed → read back, never decided again
-
-
-class AaCriterion(NamedTuple):
-    verdict: str
-    detail: dict
-
-
-class ToolUseReading(NamedTuple):
-    """A look's tool_use band input over spawns with a recorded tool_use line."""
-
-    shift: float  # mean tool uses, treatment − control
-    sd: float  # pooled within-arm sample sd
-    per_arm: int  # the smaller arm's count
-    is_overage_primary: bool  # upward-only stop when True
-
-
-class AaLook(NamedTuple):
-    """One look of a trial fed the A/A: the primary metric's arms, each rate guardrail's, the tool_use reading."""
-
-    arms: TrialArms
-    guardrails: Mapping[str, TrialArms]
-    tool_use: ToolUseReading | None = None  # None → no tool_use stop at this look
-
-
-class ArmedSpawn(NamedTuple):
-    spawn: SpawnFacts
-    arm: int  # the daemon's recomputation, the analysis authority; 1 = treatment
-
-
-class AaRestart(NamedTuple):
-    reason: str
-    fingerprint: dict[str, str] | None
-
-
-class AaVoid(NamedTuple):
-    """A detected void of one A/A — also the pending record kept while the ledger refuses it."""
-
-    start_id: int
-    agent: str
-    text_sha256: str | None  # None = no text the daemon could read
-
-
-def get_aa_fingerprint(root: Path) -> dict[str, str]:
-    """The installed manifest's `.hashes` entries in the A/A scope: the evidence-path files,
-    `autoagent/`, `agents/`, and each migration whose installed SQL names a criterion table.
-
-    Raises AaFingerprintUnreadable on an unreadable or malformed manifest, an unreadable
-    listed migration, or no scoped entry.
-    """
-    manifest = root / "manifest.json"
-    try:
-        hashes = json.loads(manifest.read_text(encoding="utf-8"))["hashes"]
-        fingerprint = {
-            path: digest for path, digest in hashes.items() if _is_aa_scoped(root, path)
-        }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise AaFingerprintUnreadable(f"{manifest}: {_describe_fault(exc)}") from exc
-    if not fingerprint:
-        raise AaFingerprintUnreadable(f"{manifest}: no entry in the A/A scope")
-    return fingerprint
-
-
-def _is_aa_scoped(root: Path, path: str) -> bool:
-    if path in AA.SCOPE.FILES or path.startswith(AA.SCOPE.DIRS):
-        return True
-    if AA.SCOPE.MIGRATION.fullmatch(path) is None:
-        return False
-    # selection only: the installed SQL decides membership, its manifest hash is what is kept
-    return (
-        AA.SCOPE.TABLE_NAME.search((root / path).read_text(encoding="utf-8"))
-        is not None
-    )
-
-
-def _read_latest_aa_start() -> AaStart | None:
-    """The latest aa-start row → AaStart; None when no A/A was ever started. Raises on a PG fault."""
-    params = {
-        "start": TRIAL_LEDGER.EVENT.AA_START,
-        "result": TRIAL_LEDGER.EVENT.AA_RESULT,
-        "result_prefix": f"{TRIAL_LEDGER.EVENT.AA_RESULT}:",
-        "invalidation": TRIAL_LEDGER.EVENT.AA_INVALIDATION,
-        "invalidation_prefix": f"{TRIAL_LEDGER.EVENT.AA_INVALIDATION}:",
-        "fingerprinted": [TRIAL_LEDGER.EVENT.AA_START, TRIAL_LEDGER.EVENT.AA_RESTART],
-    }
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.LATEST_START, params)
-        row = cur.fetchone()
-    return None if row is None else AaStart(*row)
-
-
 def start_aa(agents_dir: Path = DEFAULT_AGENTS_DIR) -> int:
     """--aa-start: open an A/A on the installed fingerprint and write each roster agent its
     canary → 0; refused with a named reason and nothing written → ExitCode.AA_START_REFUSED."""
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return _refuse_aa_start(AA.REFUSAL.LEDGER_UNWRITABLE, "PG helper import failed")
     try:
-        fingerprint = get_aa_fingerprint(_INSTALL_ROOT)
+        fingerprint = get_aa_fingerprint(install_tree._INSTALL_ROOT)
     except AaFingerprintUnreadable as exc:
         return _refuse_aa_start(AA.REFUSAL.MANIFEST_UNREADABLE, str(exc))
     try:
-        latest = _read_latest_aa_start()
+        latest = aa_ledger._read_latest_aa_start()
     except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
         return _refuse_aa_start(AA.REFUSAL.LEDGER_UNREADABLE, _describe_fault(exc))
     if latest is not None and not latest.is_closed:
@@ -11478,7 +5782,7 @@ def start_aa(agents_dir: Path = DEFAULT_AGENTS_DIR) -> int:
 def _start_aa_canaries(roster: frozenset[str]) -> None:
     """The salt is read back from the ledger (the writer returns a landed count, not the id)."""
     try:
-        latest = _read_latest_aa_start()
+        latest = aa_ledger._read_latest_aa_start()
     except Exception as exc:  # noqa: BLE001 — the start row stands; renewal writes the files
         _warn_aa(
             f"canary files not written: start row unreadable: {_describe_fault(exc)}",
@@ -11489,45 +5793,11 @@ def _start_aa_canaries(roster: frozenset[str]) -> None:
         _put_aa_canaries(latest, roster)
 
 
-def _write_aa_start(fingerprint: dict[str, str], *, previous: int) -> tuple[str, str] | None:
-    """Write the aa-start row → None; refused → (AA.REFUSAL reason, detail), nothing written."""
-    # keyed on the start it follows → of two racing starts only one lands
-    dedupe_key = f"{TRIAL_LEDGER.EVENT.AA_START}:after:{previous}"
-    payload = {
-        "fingerprint": fingerprint,
-        "started_at": _get_utc_now().isoformat(),
-        "duration": AA.DURATION,
-    }
-    try:
-        landed = _pg_write_trial_ledger_row(
-            TRIAL_LEDGER.EVENT.AA_START,
-            TRIAL_LEDGER.ACTOR.AA,
-            payload,
-            dedupe_key=dedupe_key,
-        )
-    except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
-        return AA.REFUSAL.LEDGER_UNWRITABLE, _describe_fault(exc)
-    if landed != 1:
-        return AA.REFUSAL.ALREADY_OPEN, f"start key {dedupe_key} taken by a concurrent start"
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: A/A started ({dedupe_key}) on {len(fingerprint)} fingerprint "
-        "entries; each writing cycle evaluates it until its aa-result\n"
-    )
-    return None
-
-
-def _refuse_aa_start(reason: str, detail: str) -> int:
-    sys.stderr.write(
-        f"[daemon-cycle] --aa-start refused: {reason} — {detail}; nothing written\n"
-    )
-    return ExitCode.AA_START_REFUSED
-
-
 def _start_first_aa(agents_dir: Path) -> None:
     """A writing cycle's start on a ledger holding no aa-start row, on start_aa's path. Refused →
     one WARN naming the AA.REFUSAL cause, nothing written — never an exit code or a raise."""
     try:
-        fingerprint = get_aa_fingerprint(_INSTALL_ROOT)
+        fingerprint = get_aa_fingerprint(install_tree._INSTALL_ROOT)
     except AaFingerprintUnreadable as exc:
         refusal: tuple[str, str] | None = (AA.REFUSAL.MANIFEST_UNREADABLE, str(exc))
     else:
@@ -11537,113 +5807,6 @@ def _start_first_aa(agents_dir: Path) -> None:
         return
     reason, detail = refusal
     _warn_aa(f"A/A not started: {reason} — {detail}", "nothing written this cycle")
-
-
-def invalidate_aa(start_id: int, cause: str, *, is_confirmed: bool = False) -> int:
-    """--aa-invalidate: record one A/A start void-by-defect → 0, a repeat reporting the recorded
-    cause; refused with a named reason and nothing written → ExitCode.AA_INVALIDATION_REFUSED.
-
-    The record closes an open start, and its passed result's design effects size nothing. The open
-    start carries the running A/A and its closure is irreversible (the ledger is append-only), so
-    it needs is_confirmed — unconfirmed → ExitCode.AA_INVALIDATION_UNCONFIRMED; a closed start
-    needs none. Readers honour the record only on installed code that carries them.
-    Closing the open start removes every canary file but an open live trial's at once, as the
-    cycle's closed-A/A step does; a closed start's invalidation removes none. Either way the next
-    writing cycle voids every held live trial sized on the start, open or won with its row
-    pending, and ends its bound row unadjudicated — irreversible too (once-only :decision key).
-    """
-    cause = cause.strip()
-    if not cause:
-        return _refuse_aa_invalidation(AA.REFUSAL.CAUSE_MISSING, "--cause names the defect")
-    if not HAS_PG_LOOP_WRITE:
-        return _refuse_aa_invalidation(AA.REFUSAL.LEDGER_UNWRITABLE, "PG helper import failed")
-    try:
-        is_started, _ = _read_aa_invalidation(start_id)
-        latest = _read_latest_aa_start()
-    except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
-        return _refuse_aa_invalidation(AA.REFUSAL.LEDGER_UNREADABLE, _describe_fault(exc))
-    if not is_started:
-        return _refuse_aa_invalidation(AA.REFUSAL.UNKNOWN_START, f"no aa-start row {start_id}")
-    # only the latest start can be open — the one _read_open_aa_start would return
-    is_open = latest is not None and latest.id == start_id and not latest.is_closed
-    if is_open and not is_confirmed:
-        return _refuse_unconfirmed_aa_invalidation(start_id)
-    return _write_aa_invalidation(start_id, cause, is_open=is_open)
-
-
-def _refuse_unconfirmed_aa_invalidation(start_id: int) -> int:
-    sys.stderr.write(
-        f"[daemon-cycle] --aa-invalidate refused: {AA.REFUSAL.OPEN_UNCONFIRMED} — A/A {start_id} "
-        "is the running A/A (its start reads as open), and invalidating it closes it "
-        "irreversibly; rerun with --confirm-open-aa to close it; nothing written\n"
-    )
-    return ExitCode.AA_INVALIDATION_UNCONFIRMED
-
-
-def _write_aa_invalidation(start_id: int, cause: str, *, is_open: bool) -> int:
-    try:
-        landed = _pg_write_trial_ledger_row(
-            TRIAL_LEDGER.EVENT.AA_INVALIDATION,
-            TRIAL_LEDGER.ACTOR.AA,
-            {"start_id": start_id, "cause": cause},
-            dedupe_key=_get_aa_invalidation_key(start_id),
-        )
-    except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
-        return _refuse_aa_invalidation(AA.REFUSAL.LEDGER_UNWRITABLE, _describe_fault(exc))
-    if landed != 1:
-        return _report_aa_invalidation(start_id)
-    if is_open:
-        # the hook delivers a file by its lease, not by ledger state → removed now, not next cycle
-        _delete_aa_canaries("the A/A is invalidated")
-    closure = "it was the open A/A, now closed irreversibly" if is_open else "it reads as closed"
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: A/A {start_id} invalidated (cause: {cause!r}); {closure}, "
-        "and its result sizes nothing\n"
-    )
-    return 0
-
-
-def _report_aa_invalidation(start_id: int) -> int:
-    """A write that landed nothing: the writer returns 0 for a taken key and for an absent table
-    alike → the recorded invalidation read back → 0; none → refused."""
-    try:
-        _, recorded = _read_aa_invalidation(start_id)
-    except Exception as exc:  # noqa: BLE001 — refused by name, never a traceback
-        return _refuse_aa_invalidation(AA.REFUSAL.LEDGER_UNREADABLE, _describe_fault(exc))
-    if recorded is None:
-        return _refuse_aa_invalidation(
-            AA.REFUSAL.LEDGER_UNWRITABLE, "the write landed no row and none reads back"
-        )
-    sys.stderr.write(
-        f"[daemon-cycle] INFO: A/A {start_id} already invalidated (cause: {recorded!r}); "
-        "nothing written\n"
-    )
-    return 0
-
-
-def _read_aa_invalidation(start_id: int) -> tuple[bool, str | None]:
-    """(an aa-start row carries the id, its invalidation's cause | None). Raises on a PG fault."""
-    params = {
-        "start": TRIAL_LEDGER.EVENT.AA_START,
-        "start_id": start_id,
-        "event": TRIAL_LEDGER.EVENT.AA_INVALIDATION,
-        "dedupe_key": _get_aa_invalidation_key(start_id),
-    }
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.INVALIDATION, params)
-        is_started, cause = cur.fetchone()
-    return bool(is_started), cause
-
-
-def _get_aa_invalidation_key(start_id: int) -> str:
-    return f"{TRIAL_LEDGER.EVENT.AA_INVALIDATION}:{start_id}"
-
-
-def _refuse_aa_invalidation(reason: str, detail: str) -> int:
-    sys.stderr.write(
-        f"[daemon-cycle] --aa-invalidate refused: {reason} — {detail}; nothing written\n"
-    )
-    return ExitCode.AA_INVALIDATION_REFUSED
 
 
 def run_aa_stage(
@@ -11681,7 +5844,7 @@ def run_aa_stage(
     A ledger or evidence fault WARNs by name and never fails the cycle; the caller skips the
     stage in no-write mode (--dry-run).
     """
-    refusal = _get_install_refusal(_INSTALL_ROOT)
+    refusal = _get_install_refusal(install_tree._INSTALL_ROOT)
     if refusal is not None:
         _warn_aa(refusal, "no ledger read or write and no canary file change this cycle")
         return
@@ -11716,94 +5879,6 @@ def _advance_open_aa(latest: AaStart, cycle_date: str, source: AaSource) -> None
         _delete_aa_canaries("the A/A has its result")
 
 
-def _delete_aa_canaries(reason: str) -> None:
-    """Remove every canary file but an open live trial's — the trial stage owns that one. Open
-    trials unreadable → WARN, none removed."""
-    try:
-        open_trials = _pg_read_open_trials()
-    except Exception as exc:  # noqa: BLE001 — an unread trial state removes no file
-        _warn_aa(
-            f"open live trials unreadable: {_describe_fault(exc)}",
-            "no canary file is removed; the next writing cycle retries",
-        )
-        return
-    kept = {_get_canary_path(agent).name for agent in open_trials}
-    _delete_canaries([path for path in _get_canary_files() if path.name not in kept], reason)
-
-
-class InstallRefusedError(RuntimeError):
-    """A writing run_cycle refused before any stage; message: _get_install_refusal's."""
-
-
-def _get_install_refusal(root: Path) -> str | None:
-    """None when root passes _is_install_tree; otherwise the refusal, naming only that check.
-
-    Guards exactly four entries, each as its first check:
-    - run_cycle when it writes (skip_loop_emit False): the whole cycle, reads included,
-      by raising InstallRefusedError, which _main ends with
-      ExitCode.CYCLE_INSTALL_REFUSED;
-    - run_aa_stage, run_trial_stage and ingest_manifest_log, whose own checks cover a
-      direct call.
-    Not guarded: run_cycle in no-write mode (--dry-run, --skip-loop-emit), start_aa
-    (--aa-start, the explicit command to open an A/A; a cycle opens its first one inside
-    run_aa_stage, behind that entry's check), and a direct call to any other writing stage —
-    run_shadow_stage among them.
-    """
-    if _is_install_tree(root):
-        return None
-    return (
-        f"no {AA.INSTALL.CONFIG} in code tree {root} declares that tree as its "
-        f"{AA.INSTALL.SECTION}.root"
-    )
-
-
-def _is_install_tree(root: Path) -> bool:
-    """True when root is the install its own rendered config.toml declares as [paths].root.
-    Compared by identity, so a symlinked path to the install matches."""
-    declared = _get_config_root(root / AA.INSTALL.CONFIG)
-    if declared is None or not Path(declared).is_absolute():
-        return False
-    try:
-        return os.path.samefile(declared, root)
-    except OSError:
-        return False
-
-
-def _get_config_root(config: Path) -> str | None:
-    """[paths].root as scripts/lib/atrium-config.sh → atrium_toml_get reads it; None when the
-    file or the key is absent or unreadable."""
-    try:
-        lines = config.read_text(encoding="utf-8").splitlines()
-    except (OSError, ValueError):
-        return None
-    section = ""
-    for line in lines:
-        if line.lstrip().startswith("["):
-            section = "".join(line.split())
-        elif section == AA.INSTALL.SECTION:
-            match = AA.INSTALL.ROOT_KEY.match(line)
-            if match is not None:
-                return match.group(1).strip()
-    return None
-
-
-def _read_aa_state() -> AaStart | None:
-    """The latest A/A, open or closed; None when the ledger holds no aa-start row. Raises
-    AaStateUnreadable on a ledger read fault."""
-    if not HAS_PG_LOOP_WRITE:
-        raise AaStateUnreadable("PG helper import failed")
-    try:
-        return _read_latest_aa_start()
-    except Exception as exc:  # any read fault → the one state run_aa_stage WARNs on
-        raise AaStateUnreadable(_describe_fault(exc)) from exc
-
-
-def _read_open_aa_start() -> AaStart | None:
-    """The open A/A; None when none is open. Raises AaStateUnreadable on a ledger read fault."""
-    latest = _read_aa_state()
-    return None if latest is None or latest.is_closed else latest
-
-
 def put_canary_file(agent: str, salt: int, text: str, now: datetime) -> None:
     """Replace one agent's canary file whole — a temp file in its directory, then a rename — so a
     SubagentStart read sees the previous file or this one, never a partial one. Both land through a
@@ -11815,6 +5890,9 @@ def put_canary_file(agent: str, salt: int, text: str, now: datetime) -> None:
         "text_sha256": _get_text_sha256(text),
         "expires_at": int((now + CANARY.LEASE).timestamp()),
     }
+    # sealed under its own name with the daemon key → a file another process wrote never verifies
+    # (daemon_signing.verify_canary_file, the hook's check before delivery)
+    body["mac"] = seal_canary_body(Path(name).stem, body)
     temp = f".{Path(name).stem}.{os.urandom(6).hex()}.tmp"
     with _open_canary_dir(should_create=True) as dir_fd:
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -11829,91 +5907,24 @@ def put_canary_file(agent: str, salt: int, text: str, now: datetime) -> None:
             raise
 
 
-def _get_canary_dir() -> Path:
-    """The hook's CANARY_DIR: `${GA_DATA_ROOT:-$HOME/.glass-atrium}/data/learning/canary`."""
-    return ga_paths.get_data_root().joinpath(*CANARY.SEGMENTS.DIR)
+def seal_canary_body(agent_key: str, body: Mapping[str, object]) -> str:
+    """The canary body's mac. Raises SigningKeyUnavailable (an OSError) when no key can be held,
+    so no unsealed file is ever written."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        raise daemon_signing_unavailable()
+    return daemon_signing.sign(
+        daemon_signing.PURPOSE.CANARY_FILE, daemon_signing.get_canary_fields(agent_key, body)
+    )
 
 
-@contextlib.contextmanager
-def _open_canary_dir(*, should_create: bool = False) -> Iterator[int]:
-    fd = _get_canary_dir_fd(should_create=should_create)
-    try:
-        yield fd
-    finally:
-        os.close(fd)
-
-
-def _get_canary_dir_fd(*, should_create: bool) -> int:
-    """An open descriptor on the canary directory — the data root as configured, each segment
-    below it opened without following a symlink, so a planted link never redirects a listing,
-    removal or write. Raises FileNotFoundError when absent and not created, CanaryDirUnsafe when a
-    segment is a symlink or not a directory, OSError on any other fault."""
-    root = ga_paths.get_data_root()
-    if should_create:
-        root.mkdir(parents=True, exist_ok=True)
-    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    for depth, segment in enumerate(CANARY.SEGMENTS.DIR, 1):
-        try:
-            child = _open_dir_segment(fd, segment, should_create=should_create)
-        except OSError as exc:
-            # macOS refuses a symlink opened O_DIRECTORY | O_NOFOLLOW with ENOTDIR, Linux with ELOOP
-            if exc.errno not in (errno.ENOTDIR, errno.ELOOP):
-                raise
-            planted = root.joinpath(*CANARY.SEGMENTS.DIR[:depth])
-            raise CanaryDirUnsafe(
-                f"canary directory not a real directory: {planted} is a symlink or not a directory"
-            ) from exc
-        finally:
-            os.close(fd)
-        fd = child
-    return fd
-
-
-def _open_dir_segment(parent: int, segment: str, *, should_create: bool) -> int:
-    if should_create:
-        with contextlib.suppress(FileExistsError):
-            os.mkdir(segment, dir_fd=parent)
-    return os.open(segment, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-
-
-def _get_canary_path(agent: str) -> Path:
-    return _get_canary_dir() / f"{CANARY.UNSAFE_KEY.sub('', agent)}.json"
-
-
-def _get_canary_files(area: str = STAGE_AREA.AA) -> list[Path]:
-    """Every entry in the canary directory, any name or extension case — the hook decides delivery
-    by an exact listed name, so the daemon lists by name too. Not listable, or not a real
-    directory → WARN under `area`, the calling stage; none."""
-    try:
-        with _open_canary_dir() as dir_fd, os.scandir(dir_fd) as entries:
-            # a real directory cannot be unlinked; a symlink to one can, and the hook refuses it
-            names = sorted(
-                entry.name for entry in entries if not entry.is_dir(follow_symlinks=False)
-            )
-    except FileNotFoundError:
-        return []
-    except CanaryDirUnsafe as exc:
-        _warn_stage(area, str(exc), "no canary file is swept or removed")
-        return []
-    except OSError as exc:
-        _warn_stage(
-            area,
-            f"canary directory not listed: {_describe_fault(exc)}",
-            "no canary file is swept or removed; the next writing cycle retries",
-        )
-        return []
-    canary_dir = _get_canary_dir()
-    return [canary_dir / name for name in names]
-
-
-def _get_text_sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+def daemon_signing_unavailable() -> OSError:
+    return OSError(f"signing module unavailable: {_describe_fault(_DAEMON_SIGNING_IMPORT_EXC)}")
 
 
 def _put_aa_canaries(latest: AaStart, roster: frozenset[str]) -> None:
     """Rewrite each roster agent's canary from the daemon's own record: the window's salt, the
     A/A's empty text and a lease from now. A failed write WARNs; that agent keeps its old lease."""
-    now = _get_utc_now()
+    now = clock._get_utc_now()
     for agent in sorted(roster):
         try:
             put_canary_file(agent, latest.salt_id, CANARY.AA_TEXT, now)
@@ -11941,214 +5952,9 @@ def _restart_aa_canaries(previous: AaStart, roster: frozenset[str]) -> None:
         _put_aa_canaries(latest, roster)
 
 
-def _sweep_aa_canaries(latest: AaStart, roster: frozenset[str]) -> bool:
-    """Check the canary directory against the open A/A before any rewrite. An entry not named
-    exactly as a roster agent's canary, or one the hook refuses unread, is removed. Any other
-    roster file the hook may deliver, so one not confirmed to hold the A/A's text voids the A/A —
-    a parse the daemon's Python cannot finish included, since jq parses more — and every file is
-    removed. True = voided."""
-    # str equality on listed names = byte equality (fsdecode is reversible), never volume folding
-    roster_names = {_get_canary_path(agent).name: agent for agent in roster}
-    for path in _get_canary_files():
-        agent = roster_names.get(path.name)
-        if agent is None:
-            _delete_canaries([path], "not an open A/A roster agent's exact canary name")
-            continue
-        raw = _read_canary_bytes(path)
-        if raw is None:
-            _delete_canaries([path], "unreadable as the hook's file contract")
-            continue
-        text = _get_canary_text(raw)
-        if text != CANARY.AA_TEXT:
-            _void_aa(latest, agent, _get_foreign_text_sha256(text))
-            return True
-    return False
-
-
-def _read_canary_bytes(path: Path) -> bytes | None:
-    """The file's bytes; None when the hook refuses it unread — a symlink, not a regular file,
-    over its size bound, or no read. The open neither follows a symlink nor blocks on a FIFO, and
-    a non-regular entry is never read."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as handle:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return None
-            raw = handle.read(CANARY.FILE_MAX_BYTES + 1)
-    except OSError:
-        return None
-    return raw if len(raw) <= CANARY.FILE_MAX_BYTES else None
-
-
-def _get_canary_text(raw: bytes) -> str | None:
-    """The canary object's text field as the hook reads it — the bytes as UTF-8, never an encoding
-    json guesses — or None. The hook's read drops NUL bytes, and no JSON parse admits a raw NUL, so
-    a file the two could read apart (UTF-16 or UTF-32, NUL-bearing) yields None."""
-    try:
-        body = json.loads(raw.decode("utf-8"))
-    # ValueError spans JSONDecodeError, UnicodeError and the int digit limit; RecursionError = depth
-    except (ValueError, RecursionError):
-        return None
-    text = body.get("text") if isinstance(body, dict) else None
-    return text if isinstance(text, str) else None
-
-
-def _get_foreign_text_sha256(text: str | None) -> str | None:
-    if text is None:
-        return None
-    # surrogatepass: a lone surrogate (JSON "\ud800") is foreign text, hashed not raised
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
-
-
-def _void_aa(latest: AaStart, agent: str, text_sha256: str | None) -> None:
-    """Close the A/A with a void result, then remove every canary file. A void the ledger does not
-    take stays pending: run_aa_stage retries it before any canary renewal, so the A/A cannot pass
-    meanwhile. text_sha256 None = no text the daemon could read."""
-    void = AaVoid(latest.id, agent, text_sha256)
-    is_recorded = _write_aa_void(void)
-    if is_recorded:
-        _delete_pending_void()
-    else:
-        _put_pending_void(void)
-    reason = "voided" if is_recorded else "void not recorded"
-    _delete_canaries(_get_canary_files(), f"A/A {latest.id} {reason}")
-
-
-def _write_aa_void(void: AaVoid) -> bool:
-    """The void aa-result row → True when it landed; a void the ledger did not take WARNs."""
-    label = void.text_sha256 or "(unreadable)"
-    dedupe_key = f"{TRIAL_LEDGER.EVENT.AA_RESULT}:{void.start_id}"
-    detail = {"reason": CANARY.VOID_REASON, "agent": void.agent, "text_sha256": void.text_sha256}
-    payload = {"overall": AA.VERDICT.VOID, "void": detail}
-    if _write_aa_row(TRIAL_LEDGER.EVENT.AA_RESULT, payload, dedupe_key) == 1:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: A/A {void.start_id} voided — {void.agent}'s canary text "
-            f"{label} is not the A/A's ({dedupe_key})\n"
-        )
-        return True
-    _warn_aa(
-        f"A/A {void.start_id} void not recorded: {void.agent}'s canary text {label} is not "
-        "the A/A's",
-        "it stays pending — no canary is renewed and no result lands until a cycle records it",
-    )
-    return False
-
-
-def _retry_pending_void(latest: AaStart) -> bool:
-    """A void an earlier ingest or sweep detected and the ledger did not take → retried, True: the
-    stage ends there, so no canary is renewed and no result decided until it lands. A pending
-    record that cannot be read holds the A/A the same way."""
-    path = _get_pending_void_path()
-    try:
-        pending = _read_pending_void(path)
-    except (OSError, ValueError, TypeError, RecursionError) as exc:
-        _warn_aa(
-            f"A/A {latest.id} pending void {path} unreadable: {_describe_fault(exc)}",
-            "no canary is renewed and no result lands while it stays unread",
-        )
-        _delete_canaries(_get_canary_files(), f"A/A {latest.id} void not recorded")
-        return True
-    if pending is None:
-        return False
-    if pending.start_id != latest.id:  # an A/A opens only after the previous one's result
-        _delete_pending_void()
-        return False
-    _void_aa(latest, pending.agent, pending.text_sha256)
-    return True
-
-
-def _get_pending_void_path() -> Path:
-    return ga_paths.get_data_root().joinpath(*CANARY.SEGMENTS.PENDING_VOID)
-
-
-def _read_pending_void(path: Path) -> AaVoid | None:
-    """None when no void is pending. Raises OSError, ValueError, TypeError or RecursionError (a
-    body nested past the parser's depth limit) on a record not readable as one."""
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return None
-    pending = AaVoid(**record)
-    if not (
-        isinstance(pending.start_id, int)
-        and isinstance(pending.agent, str)
-        and isinstance(pending.text_sha256, (str, type(None)))
-    ):
-        raise TypeError(f"{path.name} is not an A/A void record")
-    return pending
-
-
-def _put_pending_void(void: AaVoid) -> None:
-    """Written whole — a temp file, then a rename — so a later read sees the record or none."""
-    path = _get_pending_void_path()
-    temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp.write_text(json.dumps(void._asdict()), encoding="utf-8")
-        temp.replace(path)
-    except OSError as exc:
-        _warn_aa(
-            f"A/A {void.start_id} pending void not kept at {path}: {_describe_fault(exc)}",
-            "no later cycle retries it",
-        )
-
-
-def _delete_pending_void() -> None:
-    path = _get_pending_void_path()
-    try:
-        path.unlink(missing_ok=True)
-    except OSError as exc:
-        _warn_aa(
-            f"pending void {path} not removed: {_describe_fault(exc)}",
-            "it is dropped once a newer A/A opens",
-        )
-
-
-class CanaryRemoval(NamedTuple):
-    """Why an entry is removed, and the stage a removal fault is named under."""
-
-    reason: str
-    area: str
-
-
-def _delete_canaries(paths: list[Path], reason: str, area: str = STAGE_AREA.AA) -> None:
-    """Remove each canary entry by name through a descriptor on the canary directory; not a real
-    directory → WARN, none removed. A fault is named under `area`, the calling stage."""
-    if not paths:
-        return
-    try:
-        with _open_canary_dir() as dir_fd:
-            for path in paths:
-                _delete_canary(dir_fd, path, CanaryRemoval(reason, area))
-    except FileNotFoundError:
-        return  # no canary directory → no entry to remove
-    except CanaryDirUnsafe as exc:
-        _warn_stage(area, str(exc), "no canary file is removed this cycle")
-    except OSError as exc:
-        _warn_stage(
-            area,
-            f"canary directory not opened: {_describe_fault(exc)}",
-            "the next writing cycle retries",
-        )
-
-
-def _delete_canary(dir_fd: int, path: Path, removal: CanaryRemoval) -> None:
-    try:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(path.name, dir_fd=dir_fd)
-    except OSError as exc:
-        _warn_stage(
-            removal.area,
-            f"canary {path} not removed: {_describe_fault(exc)}",
-            "the next writing cycle retries",
-        )
-        return
-    sys.stderr.write(f"[daemon-cycle] INFO: canary {path} removed — {removal.reason}\n")
-
-
 def _get_aa_restart(latest: AaStart) -> AaRestart | None:
     try:
-        fingerprint = get_aa_fingerprint(_INSTALL_ROOT)
+        fingerprint = get_aa_fingerprint(install_tree._INSTALL_ROOT)
     except AaFingerprintUnreadable as exc:
         _warn_aa(f"fingerprint unreadable: {exc}", f"A/A {latest.id} restarts")
         return AaRestart(AA.RESTART_REASON.UNREADABLE, None)
@@ -12157,16 +5963,10 @@ def _get_aa_restart(latest: AaStart) -> AaRestart | None:
     return AaRestart(AA.RESTART_REASON.CHANGED, fingerprint)
 
 
-def _write_aa_restart(start_id: int, restart: AaRestart, cycle_date: str) -> None:
-    dedupe_key = f"{TRIAL_LEDGER.EVENT.AA_RESTART}:{start_id}:{cycle_date}"
-    payload = {"start_id": start_id, **restart._asdict()}
-    _write_aa_row(TRIAL_LEDGER.EVENT.AA_RESTART, payload, dedupe_key)
-
-
 def _evaluate_aa(latest: AaStart, source: AaSource) -> bool:
     """Write the result once the window has ended → True when it landed; an evidence fault WARNs
     and waits for a later cycle."""
-    now = _get_utc_now()
+    now = clock._get_utc_now()
     try:
         evidence = _read_aa_evidence(latest, source, now)
     except Exception as exc:  # noqa: BLE001 — an evidence fault never fails the cycle
@@ -12184,7 +5984,7 @@ def _read_aa_evidence(
     """The ended window with its roster spawns and join counts; None while it runs. Raises on a fault."""
     if now < latest.window_start + timedelta(days=latest.duration["days"]):
         return None
-    if not HAS_PG_PATTERN_READ or _TRIAL_DESIGN_IMPORT_EXC is not None:
+    if not pg_access.HAS_PG_PATTERN_READ or lib_access._TRIAL_DESIGN_IMPORT_EXC is not None:
         raise AaEvidenceUnreadable(
             "PG pattern reads or trial_design unavailable (import failed)"
         )
@@ -12211,142 +6011,6 @@ def _read_aa_evidence(
     )
 
 
-def _read_aa_extension(latest: AaStart) -> bool:
-    """Whether the window was extended at its duration end. Raises on a PG fault."""
-    params = {
-        "event": TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT,
-        "dedupe_key": _get_aa_extension_key(latest),
-    }
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.EXTENSION, params)
-        (is_extended,) = cur.fetchone()
-    return is_extended
-
-
-def _read_aa_verdict_days(start_id: int) -> int | None:
-    """The window days the start's instrument verdict landed at; None before it lands. Raises on a
-    PG fault."""
-    params = {
-        "event": TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT,
-        "dedupe_key": _get_aa_verdict_key(start_id),
-    }
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.VERDICT_DAYS, params)
-        row = cur.fetchone()
-    return None if row is None else row[0]
-
-
-def _get_aa_verdict_key(start_id: int) -> str:
-    return f"{TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT}:{start_id}"
-
-
-def _get_aa_extension_key(latest: AaStart) -> str:
-    """Keyed on the window's salt: a restart opens a window that may extend again."""
-    event = TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
-    return f"{event}:{latest.id}:{INSTRUMENT.VERDICT.EXTEND}:{latest.salt_id}"
-
-
-def _get_roster_names(roster: frozenset[str]) -> list[str]:
-    """Every name the roster read resolves to a stem: the stems and their bare or prefixed aliases."""
-    prefix = ROSTER.STEM_PREFIX
-    bare = {stem[len(prefix) :] for stem in roster if stem.startswith(prefix)}
-    return sorted(roster | bare | {prefix + stem for stem in roster})
-
-
-def _read_aa_spawns(
-    roster: frozenset[str], names: list[str], start: datetime, now: datetime
-) -> dict[str, list[SpawnFacts]]:
-    """Each roster stem's spawns started in [start, now), MANIFEST aliases folded onto the stem."""
-    _, spawns_by_type = _pg_read_spawn_facts(
-        names, PairWindows(WindowStarts(start, start, start), now)
-    )
-    spawns: dict[str, list[SpawnFacts]] = defaultdict(list)
-    for agent_type, agent_spawns in spawns_by_type.items():
-        stem = (
-            agent_type
-            if agent_type in roster
-            else _get_roster_alias(agent_type, roster)
-        )
-        if stem is not None:
-            spawns[stem].extend(
-                spawn for spawn in agent_spawns if spawn.started_at >= start
-            )
-    return spawns
-
-
-def _get_aa_window(
-    latest: AaStart,
-    roster: frozenset[str],
-    spawns: Mapping[str, list[SpawnFacts]],
-    now: datetime,
-    *,
-    is_extended: bool,
-    verdict_days: int | None,
-) -> AaWindow | None:
-    """The window at the days its landed verdict was decided at; before that, at its duration, or
-    at the extended one when the window was extended on a straddle or one of the busiest agents
-    was short of the minimum spawns when the duration ended; None while it runs."""
-    days = (
-        verdict_days
-        if verdict_days is not None
-        else _get_aa_days(latest, roster, spawns, is_extended=is_extended)
-    )
-    end = latest.window_start + timedelta(days=days)
-    return AaWindow(latest.window_start, end, days) if now >= end else None
-
-
-def _get_aa_days(
-    latest: AaStart,
-    roster: frozenset[str],
-    spawns: Mapping[str, list[SpawnFacts]],
-    *,
-    is_extended: bool,
-) -> int:
-    rule = latest.duration
-    cutoff = latest.window_start + timedelta(days=rule["days"])
-    counts = sorted(
-        (
-            sum(spawn.started_at < cutoff for spawn in spawns.get(stem, ()))
-            for stem in roster
-        ),
-        reverse=True,
-    )[: rule["busiest_agents"]]
-    # fewer roster agents than the rule counts → the missing ones are short too
-    if (
-        is_extended
-        or len(counts) < rule["busiest_agents"]
-        or min(counts) < rule["minimum_spawns"]
-    ):
-        return rule["extended_days"]
-    return rule["days"]
-
-
-def _read_aa_join_counts(names: list[str], window: AaWindow) -> tuple[int, int]:
-    """(roster outcomes recorded in the window, those that join their spawn). Raises on a PG fault."""
-    params = {"agents": names, "start": window.start, "end": window.end}
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.JOIN_COVERAGE, params)
-        outcomes, joined = cur.fetchone()
-    return outcomes, joined
-
-
-def _read_aa_spool_closes(
-    start: datetime,
-) -> dict[str, tuple[int | None, int | None]] | None:
-    """Spool → (lines read, lines without a row) per close recorded from start; None on a schema
-    without the count columns. Raises on any other PG fault."""
-    params = {"event": MANIFEST_SPOOL_CLOSED_EVAL_RESULT, "start": start}
-    try:
-        with _pg_connect() as conn, conn.cursor() as cur:
-            cur.execute(AA.SQL.SPOOL_CLOSES, params)
-            rows = cur.fetchall()
-    except Exception as exc:
-        if getattr(exc, "sqlstate", None) != AA.UNDEFINED_COLUMN_SQLSTATE:
-            raise
-        return None
-    return {spool: (lines_read, lost) for spool, lines_read, lost in rows}
-
-
 def _write_aa_result(
     latest: AaStart, evidence: AaEvidence, source: AaSource, now: datetime
 ) -> bool:
@@ -12370,8 +6034,8 @@ def _write_aa_result(
         ),
     }
     payload = _get_aa_result_payload(evidence.window, criteria)
-    dedupe_key = f"{TRIAL_LEDGER.EVENT.AA_RESULT}:{start_id}"
-    landed = _write_aa_row(TRIAL_LEDGER.EVENT.AA_RESULT, payload, dedupe_key)
+    dedupe_key = f"{pg_access.TRIAL_LEDGER.EVENT.AA_RESULT}:{start_id}"
+    landed = _write_aa_row(pg_access.TRIAL_LEDGER.EVENT.AA_RESULT, payload, dedupe_key)
     if landed is not None:
         sys.stderr.write(
             f"[daemon-cycle] INFO: A/A {start_id} result {payload['overall']} ({dedupe_key})\n"
@@ -12379,30 +6043,13 @@ def _write_aa_result(
     return landed == 1
 
 
-def _get_aa_result_payload(
-    window: AaWindow, criteria: Mapping[str, AaCriterion]
-) -> dict:
-    return {
-        "window": {
-            "start": window.start.isoformat(),
-            "end": window.end.isoformat(),
-            "days": window.days,
-        },
-        "criteria": {
-            name: {"verdict": criterion.verdict, **criterion.detail}
-            for name, criterion in criteria.items()
-        },
-        "overall": get_aa_overall(criteria),
-    }
-
-
 def _get_aa_design_effects(
     armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime, start_id: int
-) -> tuple[dict[tuple[str, str], trial_design.ArmDesignEffect], list[str]]:
+) -> tuple[dict[tuple[str, str], lib_access.trial_design.ArmDesignEffect], list[str]]:
     """((agent, row key) → arm-difference reading, agents undefined on every key): one row key
     per metric definition (DESIGN_EFFECT_ROW_KEYS), emit failure's two split legs apart."""
     tool_budget = get_tool_budget(os.environ)
-    effects: dict[tuple[str, str], trial_design.ArmDesignEffect] = {}
+    effects: dict[tuple[str, str], lib_access.trial_design.ArmDesignEffect] = {}
     undefined: list[str] = []
     for agent in sorted(armed):
         for metric_key, row_key in sorted(DESIGN_EFFECT_ROW_KEYS.items()):
@@ -12417,69 +6064,10 @@ def _get_aa_design_effects(
     return effects, undefined
 
 
-def _get_aa_event_test(metric_key: str, tool_budget: int) -> Callable[[SpawnFacts], bool]:
-    """The A/A's event per metric key: budget_overage per spawn with the tool_use half, as the engine scores it."""
-    if metric_key == METRIC_BUDGET_OVERAGE:
-        return lambda spawn: is_task_overrun((spawn,), tool_budget)
-    return lambda spawn: is_metric_event(spawn, metric_key)
-
-
-def _is_aa_emit_failure(spawn: SpawnFacts) -> bool:
-    """The engine's emit-failure harm-stop event: the pre-split union of both legs, so the A/A's
-    criteria do not move with the split."""
-    return is_metric_event(spawn, METRIC_EMIT_FAILURE) or is_metric_event(
-        spawn, METRIC_NO_SUBAGENT_STOP
-    )
-
-
-def _get_arm_design_effect(
-    items: Sequence[ArmedSpawn],
-    is_event: Callable[[SpawnFacts], bool],
-    now: datetime,
-    *,
-    seed: str,
-) -> trial_design.ArmDesignEffect | None:
-    """Arm-difference design effect over parent-session clusters; None when undefined.
-
-    Settled spawns with a session only: a NULL session_id counts on no side, a pending spawn waits.
-    """
-    clusters: dict[str, list[tuple[int, float]]] = defaultdict(list)
-    for item in items:
-        spawn = item.spawn
-        if spawn.session_id is not None and not is_pending(spawn, now):
-            clusters[spawn.session_id].append((item.arm, float(is_event(spawn))))
-    try:
-        return trial_design.get_arm_design_effect_reading(list(clusters.values()), seed=seed)
-    except ValueError:  # fewer than 2 sessions, an empty arm or no variance → no value
-        return None
-
-
-def _write_aa_design_effects(
-    start_id: int, effects: Mapping[tuple[str, str], trial_design.ArmDesignEffect]
-) -> bool:
-    """One row per agent and row key (a taken key = written earlier); False after a WARNed fault."""
-    event = TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT
-    is_complete = True
-    for (agent, row_key), reading in effects.items():
-        landed = _write_aa_row(
-            event,
-            {"metric_key": row_key, **reading._asdict()},
-            f"{event}:{start_id}:{agent}:{row_key}",
-            agent=agent,
-        )
-        is_complete = is_complete and landed is not None
-    if not is_complete:
-        _warn_aa(
-            f"A/A {start_id} design effects incomplete",
-            "aa-result deferred to a later cycle",
-        )
-    return is_complete
-
-
 def _write_aa_verdict_rows(
     latest: AaStart,
     window: AaWindow,
-    effects: Mapping[tuple[str, str], trial_design.ArmDesignEffect],
+    effects: Mapping[tuple[str, str], lib_access.trial_design.ArmDesignEffect],
     now: datetime,
     *,
     is_decided: bool,
@@ -12503,10 +6091,10 @@ def _write_aa_verdict_rows(
 def _get_instrument_verdict_payload(
     latest: AaStart,
     window: AaWindow,
-    effects: Mapping[tuple[str, str], trial_design.ArmDesignEffect],
+    effects: Mapping[tuple[str, str], lib_access.trial_design.ArmDesignEffect],
     now: datetime,
 ) -> dict | None:
-    """The D1 verdict row's payload on INSTRUMENT.METRIC_KEY; None after a WARNed break-even
+    """The instrument verdict row's payload on INSTRUMENT.METRIC_KEY; None after a WARNed break-even
     history fault, the result deferred."""
     instrument_row_key = DESIGN_EFFECT_ROW_KEYS[INSTRUMENT.METRIC_KEY]
     readings = {
@@ -12555,66 +6143,6 @@ def _get_instrument_verdict_payload(
     }
 
 
-def _read_reference_break_evens() -> dict[str, float] | None:
-    """agent → the owner's D1 break-even from this install's local file; None when the file is
-    absent (INFO) or unreadable / not an agent → number object (WARN) → no reference reading."""
-    path = ga_paths.get_data_root().joinpath(*INSTRUMENT.BREAK_EVEN.REFERENCE_SEGMENTS)
-    scope = "verdict on the recomputed break-even alone"
-    try:
-        body = json.loads(path.read_bytes().decode("utf-8"))
-    except FileNotFoundError:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: A/A instrument reference absent at {path}; {scope}\n"
-        )
-        return None
-    # ValueError spans JSONDecodeError, UnicodeError and the int digit limit; RecursionError = depth
-    except (OSError, ValueError, RecursionError) as exc:
-        _warn_aa(f"instrument reference unreadable at {path}: {_describe_fault(exc)}", scope)
-        return None
-    if not _is_break_even_map(body):
-        _warn_aa(f"instrument reference at {path} is not an agent → number object", scope)
-        return None
-    return {agent: float(value) for agent, value in body.items()}
-
-
-def _is_break_even_map(body: object) -> bool:
-    try:
-        return isinstance(body, dict) and all(
-            isinstance(agent, str)
-            and isinstance(value, (int, float))
-            and not isinstance(value, bool)
-            and math.isfinite(value)
-            for agent, value in body.items()
-        )
-    except OverflowError:  # an int past the float range → malformed, not a cycle fault
-        return False
-
-
-def _write_aa_extension(latest: AaStart, payload: dict) -> None:
-    """Durable, so later cycles read the extension instead of recomputing the verdict at a later
-    now, where it could flip and close the window early. A write fault WARNs; the next cycle retries."""
-    dedupe_key = _get_aa_extension_key(latest)
-    landed = _write_aa_row(TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT, payload, dedupe_key)
-    if landed is not None:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: A/A {latest.id} straddles at {payload['window_days']} days;"
-            f" window extended to {latest.duration['extended_days']} ({dedupe_key})\n"
-        )
-
-
-def _write_instrument_verdict(start_id: int, payload: dict) -> bool:
-    """The D1 verdict row (a taken key = written earlier); False after a WARNed fault, the result
-    deferred."""
-    event = TRIAL_LEDGER.EVENT.AA_INSTRUMENT_VERDICT
-    if _write_aa_row(event, payload, _get_aa_verdict_key(start_id)) is None:
-        _warn_aa(
-            f"A/A {start_id} instrument verdict not written",
-            "aa-result deferred to a later cycle",
-        )
-        return False
-    return True
-
-
 def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, float]:
     """agent → the design effect at which the shipped power check's projection meets its bound.
 
@@ -12625,7 +6153,7 @@ def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, 
         return {}
     windows = get_pair_windows(now)
     inputs = PowerInputs(
-        *_pg_read_spawn_facts(agents, windows),
+        *pg_access._pg_read_spawn_facts(agents, windows),
         dict.fromkeys(((agent, INSTRUMENT.METRIC_KEY) for agent in agents), 1.0),
         frozenset(),
         {},
@@ -12643,65 +6171,6 @@ def _read_recomputed_break_evens(agents: list[str], now: datetime) -> dict[str, 
     return break_evens
 
 
-def get_instrument_reading(
-    readings: Mapping[str, trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
-) -> str:
-    """D1 break-even rule over the agents with an interval and a break-even above 1.
-
-    One whole interval below its break-even → R1 holds; every interval at or above → switch to R2;
-    otherwise a straddle; no such agent → undecided. A break-even at or below 1 cannot decide a
-    trial at design effect 1, so its agent is left out (get_excluded_agents).
-    """
-    agents = [
-        agent
-        for agent in _get_instrument_agents(readings, break_evens)
-        if break_evens[agent] > INSTRUMENT.BREAK_EVEN.DECIDABLE
-    ]
-    if not agents:
-        return INSTRUMENT.READING.UNDECIDED
-    if any(readings[agent].upper < break_evens[agent] for agent in agents):
-        return INSTRUMENT.READING.HOLDS
-    if all(readings[agent].lower >= break_evens[agent] for agent in agents):
-        return INSTRUMENT.READING.SWITCH
-    return INSTRUMENT.READING.STRADDLE
-
-
-def get_excluded_agents(
-    readings: Mapping[str, trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
-) -> list[str]:
-    """The agents with an interval whose break-even is at or below 1 — left out of the reading."""
-    return [
-        agent
-        for agent in _get_instrument_agents(readings, break_evens)
-        if break_evens[agent] <= INSTRUMENT.BREAK_EVEN.DECIDABLE
-    ]
-
-
-def _get_instrument_agents(
-    readings: Mapping[str, trial_design.ArmDesignEffect], break_evens: Mapping[str, float]
-) -> list[str]:
-    return [
-        agent
-        for agent in sorted(readings)
-        if agent in break_evens and readings[agent].lower is not None
-    ]
-
-
-def get_instrument_verdict(
-    recomputed: str, reference: str | None, *, window_days: int, extended_days: int
-) -> str:
-    """The D1 verdict: the readings on both break-evens agree → that reading, a straddle extending
-    once; disagreeing readings, a straddle after the extension or nothing decidable → owner relay.
-    reference None = no owner file on this install → the recomputed reading decides alone."""
-    if reference is not None and recomputed != reference:
-        return INSTRUMENT.VERDICT.RELAY
-    if recomputed in (INSTRUMENT.READING.HOLDS, INSTRUMENT.READING.SWITCH):
-        return recomputed
-    if recomputed == INSTRUMENT.READING.STRADDLE and window_days < extended_days:
-        return INSTRUMENT.VERDICT.EXTEND
-    return INSTRUMENT.VERDICT.RELAY
-
-
 def _get_aa_arm_criteria(
     armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime
 ) -> dict[str, AaCriterion]:
@@ -12713,1114 +6182,13 @@ def _get_aa_arm_criteria(
     }
 
 
-def get_spawn_arm(salt_id: int | str, agent_id: str) -> int:
-    """sha256 over the salt — a trial's decimal row id, or a re-draw's namespaced text — then
-    the MANIFEST agent_id (the hook's `printf '%s%s'` bytes), mod 2."""
-    digest = hashlib.sha256(f"{salt_id}{agent_id}".encode("utf-8")).hexdigest()
-    return int(digest, 16) % 2
-
-
-def get_aa_armed_spawns(
-    spawns: Mapping[str, Sequence[SpawnFacts]], salt_id: int
-) -> dict[str, list[ArmedSpawn]]:
-    """Each agent's spawns under the recomputed arm, whatever the hook recorded; `unknown` ids excluded."""
-    return {
-        agent: [
-            ArmedSpawn(spawn, get_spawn_arm(salt_id, spawn.agent_id))
-            for spawn in agent_spawns
-            if spawn.agent_id is not None
-        ]
-        for agent, agent_spawns in spawns.items()
-    }
-
-
-def get_aa_balance_criterion(armed: Mapping[str, Sequence[ArmedSpawn]]) -> AaCriterion:
-    """Balance: every agent from BALANCE.MINIMUM_SPAWNS spawns keeps a sample-ratio p of at least
-    BALANCE.ALPHA against a 1:1 split; no agent that large fails."""
-    tested: dict[str, dict] = {}
-    for agent in sorted(armed):
-        treatment = sum(item.arm for item in armed[agent])
-        control = len(armed[agent]) - treatment
-        if control + treatment >= AA.BALANCE.MINIMUM_SPAWNS:
-            p_value = _get_sample_ratio_p(control, treatment)
-            tested[agent] = {"control": control, "treatment": treatment, "p": p_value}
-    failed = [agent for agent, split in tested.items() if split["p"] < AA.BALANCE.ALPHA]
-    return AaCriterion(
-        AA.VERDICT.PASS if tested and not failed else AA.VERDICT.FAIL,
-        {
-            "tested": tested,
-            "failed": failed,
-            "untested": sorted(set(armed) - set(tested)),
-        },
-    )
-
-
-def _get_sample_ratio_p(control: int, treatment: int) -> float:
-    """Two-sided p of a 1:1 split: chi-square goodness of fit, 1 df, no continuity correction."""
-    z = abs(treatment - control) / math.sqrt(control + treatment)
-    return 2 * (1 - statistics.NormalDist().cdf(z))
-
-
-def get_aa_delivery_criterion(armed: Mapping[str, Sequence[ArmedSpawn]]) -> AaCriterion:
-    """Delivery: at least MINIMUM_DELIVERY_PERCENT of the treatment spawns had every activation
-    delivered with one and the same hash, and no control spawn had any activation marked
-    delivered, hash or not; no treatment spawn fails. Hook arms that differ from the recomputed arm are recorded per agent
-    and decide nothing."""
-    items = [item for agent_items in armed.values() for item in agent_items]
-    treatment = [item for item in items if item.arm == 1]
-    delivered = sum(item.spawn.is_delivered is True for item in treatment)
-    # any activation, not every one: this count is the only check on control contamination
-    control_delivered = sum(
-        item.spawn.is_any_delivered is True for item in items if item.arm == 0
-    )
-    is_met = (
-        bool(treatment)
-        and delivered * 100 >= len(treatment) * AA.MINIMUM_DELIVERY_PERCENT
-        and control_delivered == 0
-    )
-    return AaCriterion(
-        AA.VERDICT.PASS if is_met else AA.VERDICT.FAIL,
-        {
-            "treatment": len(treatment),
-            "delivered": delivered,
-            "control_delivered": control_delivered,
-            "arm_mismatches": _get_arm_mismatches(armed),
-        },
-    )
-
-
-def _get_arm_mismatches(armed: Mapping[str, Sequence[ArmedSpawn]]) -> dict[str, int]:
-    """agent → spawns whose hook-recorded arm differs from the recomputed one; no hook arm is no mismatch."""
-    counts = {
-        agent: sum(
-            item.spawn.arm is not None and item.spawn.arm != item.arm for item in items
-        )
-        for agent, items in sorted(armed.items())
-    }
-    return {agent: count for agent, count in counts.items() if count}
-
-
-def get_aa_looks(
-    armed: Mapping[str, Sequence[ArmedSpawn]], now: datetime, *, tool_budget: int
-) -> list[AaLook]:
-    """The roster's settled spawns fed the engine as one trial, a look at each LOOK_FRACTIONS share
-    in start order; primary = budget_overage per spawn, tool_use half included."""
-    settled = sorted(
-        (
-            item
-            for items in armed.values()
-            for item in items
-            if not is_pending(item.spawn, now)
-        ),
-        key=lambda item: (item.spawn.started_at, item.spawn.agent_id),
-    )
-    if not settled:
-        return []
-    return [
-        _get_aa_look(settled[: math.ceil(fraction * len(settled))], tool_budget)
-        for fraction in trial_design.LOOK_FRACTIONS
-    ]
-
-
-def _get_aa_look(items: Sequence[ArmedSpawn], tool_budget: int) -> AaLook:
-    return AaLook(
-        _get_aa_arms(items, _get_aa_event_test(METRIC_BUDGET_OVERAGE, tool_budget)),
-        {METRIC_EMIT_FAILURE: _get_aa_arms(items, _is_aa_emit_failure)},
-        get_tool_use_reading(items, is_overage_primary=True),
-    )
-
-
-def _get_aa_arms(
-    items: Sequence[ArmedSpawn], is_event: Callable[[SpawnFacts], bool]
-) -> TrialArms:
-    control, treatment = (
-        ArmCount(
-            sum(is_event(item.spawn) for item in items if item.arm == arm),
-            sum(item.arm == arm for item in items),
-        )
-        for arm in (0, 1)
-    )
-    return TrialArms(control, treatment)
-
-
-def get_tool_use_reading(
-    items: Sequence[ArmedSpawn], *, is_overage_primary: bool
-) -> ToolUseReading | None:
-    """Mean shift and pooled sd over spawns with a recorded tool_use line; None below two per arm."""
-    control, treatment = (
-        [
-            item.spawn.tool_use_actual
-            for item in items
-            if item.arm == arm and item.spawn.tool_use_actual is not None
-        ]
-        for arm in (0, 1)
-    )
-    if min(len(control), len(treatment)) < 2:
-        return None
-    pooled_variance = (
-        (len(control) - 1) * statistics.variance(control)
-        + (len(treatment) - 1) * statistics.variance(treatment)
-    ) / (len(control) + len(treatment) - 2)
-    return ToolUseReading(
-        statistics.fmean(treatment) - statistics.fmean(control),
-        math.sqrt(pooled_variance),
-        min(len(control), len(treatment)),
-        is_overage_primary,
-    )
-
-
-def get_aa_join_criterion(outcomes: int, joined: int) -> AaCriterion:
-    """Join coverage: at least MINIMUM_JOIN_PERCENT of the window's roster outcomes joined; none fails."""
-    is_covered = outcomes > 0 and joined * 100 >= outcomes * AA.MINIMUM_JOIN_PERCENT
-    return AaCriterion(
-        AA.VERDICT.PASS if is_covered else AA.VERDICT.FAIL,
-        {"outcomes": outcomes, "joined": joined},
-    )
-
-
-def _get_aa_sink_criterion(
-    closes: dict[str, tuple[int | None, int | None]] | None,
-    manifest_ingest: ManifestIngest | None,
-) -> AaCriterion:
-    """Sink: every MANIFEST spool closed since the window start kept a row per line read.
-
-    The close rows plus this cycle's ingest, each spool once; a close without its counts fails it
-    by name, and a schema without the count columns fails it with a named WARN.
-    """
-    if closes is None:
-        _warn_aa(
-            "sink: core.autoagent_loop_events has no lines_read / lines_without_row "
-            f"(apply migration {AA.SPOOL_CLOSE_COUNTS_MIGRATION})",
-            "the sink criterion fails",
-        )
-        return AaCriterion(AA.VERDICT.FAIL, {"count_columns_absent": True})
-    counts = dict(closes)
-    if manifest_ingest is not None:  # this cycle's own rows are among closes → keyed once by spool
-        counts.update(
-            (close.spool, (close.lines_read, _get_lines_without_row(close)))
-            for close in manifest_ingest.closed
-        )
-    uncounted = sorted(
-        spool for spool, (read, lost) in counts.items() if read is None or lost is None
-    )
-    lost = sum(lost for read, lost in counts.values() if read is not None and lost is not None)
-    return AaCriterion(
-        AA.VERDICT.PASS if lost == 0 and not uncounted else AA.VERDICT.FAIL,
-        {"spools": len(counts), "lines_lost": lost, "uncounted_closes": uncounted},
-    )
-
-
-def get_aa_engine_criterion(
-    looks: Sequence[AaLook] | None, *, design_effect: float = 1.0
-) -> AaCriterion:
-    """The engine fed the A/A as a trial: fails on a win or a harm stop; pending-arms without looks.
-
-    Win: a look's pooled z at or above its boundary. Harm stop: a rate guardrail whose
-    treatment rate reaches its minimum detectable fold rise over control, or a tool_use
-    reading whose shift reaches its minimum detectable shift (trial_design).
-    """
-    if not looks:
-        return AaCriterion(AA.VERDICT.PENDING_ARMS, {"looks": 0})
-    boundaries = trial_design.get_boundaries()
-    wins = [
-        number
-        for number, (look, boundary) in enumerate(zip(looks, boundaries), start=1)
-        if (z := _get_pooled_z(look.arms)) is not None and z >= boundary
-    ]
-    harms = sorted(
-        {
-            name
-            for look in looks
-            for name, arms in look.guardrails.items()
-            if _is_harm_stop(arms, design_effect)
-        }
-        | {
-            AA.TOOL_USE_GUARDRAIL
-            for look in looks
-            if _is_tool_use_harm_stop(look.tool_use, design_effect)
-        }
-    )
-    return AaCriterion(
-        AA.VERDICT.FAIL if wins or harms else AA.VERDICT.PASS,
-        {"looks": len(looks), "win_looks": wins, "harm_stops": harms},
-    )
-
-
-def _is_harm_stop(arms: TrialArms, design_effect: float) -> bool:
-    control, treatment = arms
-    per_arm = min(control.units, treatment.units)
-    if per_arm < 1:
-        return False
-    base_rate = control.events / control.units
-    try:
-        fold = trial_design.get_rate_harm(
-            base_rate, per_arm, design_effect=design_effect
-        )
-    except ValueError:  # a control rate of 0 or 1 has no fold rise
-        return False
-    return treatment.events / treatment.units >= fold * base_rate
-
-
-def _is_tool_use_harm_stop(
-    reading: ToolUseReading | None, design_effect: float
-) -> bool:
-    """Overage-primary: shift ≥ harm, upward only; two-sided: |shift| ≥ harm."""
-    if reading is None:
-        return False
-    try:
-        harm = trial_design.get_tool_use_harm(
-            reading.sd,
-            reading.per_arm,
-            is_overage_primary=reading.is_overage_primary,
-            design_effect=design_effect,
-        )
-    except ValueError:  # a zero sd has no harm value, as a rate of 0 or 1 has none
-        return False
-    shift = reading.shift if reading.is_overage_primary else abs(reading.shift)
-    return shift >= harm
-
-
-def get_aa_overall(criteria: Mapping[str, AaCriterion]) -> str:
-    """Pass only when every criterion passes; a failure outranks pending arms."""
-    verdicts = {criterion.verdict for criterion in criteria.values()}
-    if AA.VERDICT.FAIL in verdicts:
-        return AA.VERDICT.FAIL
-    if AA.VERDICT.PENDING_ARMS in verdicts:
-        return AA.VERDICT.PENDING_ARMS
-    return AA.VERDICT.PASS
-
-
-def _write_aa_row(
-    event: str, payload: dict, dedupe_key: str, *, agent: str | None = None
-) -> int | None:
-    """Rows landed (0 = key taken or ledger absent); None after a WARNed fault."""
-    try:
-        return _pg_write_trial_ledger_row(
-            event, TRIAL_LEDGER.ACTOR.AA, payload, agent=agent, dedupe_key=dedupe_key
-        )
-    except Exception as exc:  # noqa: BLE001 — a ledger write fault never fails the cycle
-        _warn_aa(
-            f"{dedupe_key} not written: {_describe_fault(exc)}", "the cycle continues"
-        )
-        return None
-
-
-def _describe_fault(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {str(exc)[:160]}"
-
-
-def _warn_aa(cause: str, scope: str) -> None:
-    _warn_stage(STAGE_AREA.AA, cause, scope)
-
-
-def classify_failure_rationale(rationale: str) -> str:
-    """Map a persisted proposal rationale → its failure class (the single SoT).
-
-    The de-conflation root-cause fix: consecutive_reject_count must distinguish a
-    GENUINE QUALITY reject (a strict/fuzzy candidate the review side refused) from
-    a NON-ADJUDICATION failure (infra non-zero exit, quota cap, local budget cap,
-    transient overload, chronic timeout, mechanical supersede). The persisted
-    history row carries ONLY (status, pattern_label, rationale) — parse_mode is
-    NOT a PG column — so the discriminator MUST key on the rationale text emitted
-    at the Haiku failure boundary. Anchoring on the LITERAL infra prefixes (the
-    f-string heads at the non-zero/quota/budget/transient/timeout branches +
-    _SUPERSEDE_REASON) gives one place to teach a future infra-rationale variant.
-
-    Default-to-advance on unknown: an unrecognized rationale is treated as a
-    genuine QUALITY reject (FAILURE_CLASS_QUALITY) so the kill mechanism stays
-    armed — only a POSITIVELY-matched infra signature is looked past. This is the
-    over-skip guard: a true quality reject must still advance the streak.
-    """
-    text = (rationale or "").strip()
-    if not text:
-        # Empty rationale carries no quality verdict → non-adjudication.
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith(REMOVAL_REFUSAL_REASON_PREFIX):
-        # ADJUDICATING: the diff was refused on its own evidence, so the streak
-        # MUST advance (a pattern the loop cannot express should stop being
-        # regenerated). Named apart from quality only so the rows are filterable.
-        return FAILURE_CLASS_REMOVAL_REFUSAL
-    if text.startswith(_SUPERSEDE_REASON):
-        return FAILURE_CLASS_SUPERSEDE
-    if text.startswith(_PARKED_PATTERN_REASON):
-        return FAILURE_CLASS_PARKED_PATTERN
-    if text.startswith(_GENERATION_CLOSED_REASON):
-        # Closed before any review side saw it — no verdict.
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith(_TRIAL_DECISION.VOID_REASON):
-        # A void trial never judged the change — no verdict.
-        return FAILURE_CLASS_SKIPPED
-    # Back-off marker ran no Haiku call → no verdict, as a timeout.
-    if text.startswith(
-        (HAIKU_TIMEOUT_RATIONALE_PREFIX, TIMEOUT_BACKOFF_RATIONALE_PREFIX)
-    ):
-        return FAILURE_CLASS_TIMEOUT
-    if text.startswith("haiku auth failure"):
-        # 401/credential — INFRA, looked PAST by the kill streak (must precede
-        # the generic non-zero branch so an auth failure is not mislabeled).
-        return FAILURE_CLASS_AUTH
-    if text.startswith("haiku non-zero exit"):
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith("haiku quota limit detected"):
-        return FAILURE_CLASS_QUOTA
-    if text.startswith("local --max-budget-usd ceiling too low"):
-        return FAILURE_CLASS_BUDGET
-    if text.startswith("haiku transient overload"):
-        return FAILURE_CLASS_TRANSIENT
-    if text.startswith(_BELOW_FLOOR_REJECT_PREFIX):
-        # Closed-apply terminalization (resolve_floor_terminalization) — a
-        # MECHANICAL hold while auto-apply is closed, NOT a quality verdict.
-        # It persists 'unadjudicated'
-        # ('rejected' on a pre-label schema) — no review side adjudicated it, so it MUST NOT advance
-        # the kill streak (the exact de-conflation class for a new reject variant).
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith("claude CLI not found"):
-        # CLI-missing is an infra/environment failure, not a quality verdict.
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith("target agent file not found"):
-        return FAILURE_CLASS_SKIPPED
-    if text.startswith("skip_haiku=True"):
-        return FAILURE_CLASS_SKIPPED
-    # Unrecognized → a genuine quality reject (default-to-advance, armed).
-    return FAILURE_CLASS_QUALITY
-
-
-def derive_cost_guard_state(report: CycleReport) -> str:
-    """Derive the cost-guard state enum from the cycle's per-patch failure classes.
-
-    The cost_guard dict carries POLICY params (caps/budgets), not a state enum —
-    so the state is computed at cycle end from the aggregate failure_class set:
-      - any auth-failure → 'infra_fault'  (a 401/credential outage, NOT spend —
-        the monitor chip must show "Auth fault", never a "Spending guard" warning);
-      - a genuine quota/budget cap → 'warn' (real spend signal);
-      - otherwise → 'ok' (clean / quality-only / quiet night).
-    Precedence: infra_fault > warn > ok — a credential outage is the most
-    actionable signal and MUST NOT be masked by a co-occurring quota row.
-
-    _pg_push_autoagent_cycle.py reads cost_guard['state'] as the explicit_state
-    override (its accepted set includes 'infra_fault').
-    """
-    classes = {(p.failure_class or "") for p in report.patches}
-    if FAILURE_CLASS_AUTH in classes:
-        return "infra_fault"
-    if FAILURE_CLASS_QUOTA in classes or FAILURE_CLASS_BUDGET in classes:
-        return "warn"
-    return "ok"
-
-
-def is_infra_pre_verify_status(status: str) -> bool:
-    """Whether a pre-verify status marks an INFRA non-adjudication (not a verdict).
-
-    ``run_pre_verify`` stamps ``error:*`` (``error:timeout-*`` / ``error:cli-not-
-    found`` / ``error:exit-*``) when the VERIFIER itself failed — a verifier
-    OUTAGE, not a quality verdict on the (already generated) candidate. Recording
-    such a candidate as a terminal quality ``rejected`` carries the GENERATOR
-    rationale, which ``classify_failure_rationale`` reads as FAILURE_CLASS_QUALITY
-    → the consecutive_reject kill streak advances on an infra night (DF-6). Route
-    these to ``pending`` instead (re-verified next cycle). ``skipped:*`` (flag /
-    empty-diff) is a normal skip handled on its own path, so it is NOT infra here.
-    """
-    return status.startswith("error:")
-
-
-def route_failed_pre_verify(
-    classification: str, verify_status: str
-) -> tuple[str, str, str]:
-    """Route a non-safety, pre-verify-FAILED body-auto candidate to its persisted state.
-
-    Returns ``(classification, approval_tier, status_value)``. Two structurally
-    distinct pre-verify failures:
-      - INFRA non-adjudication (``is_infra_pre_verify_status`` — verifier timeout
-        / CLI-missing / non-zero exit): the candidate was never adjudicated →
-        leave it ``pending`` (classification unchanged) so it is re-verified next
-        cycle and the consecutive_reject kill streak is NOT advanced by an outage.
-        approval_tier='' + pre_verify_passed=False keep it off the auto-apply
-        SELECT, so no unverified diff is ever applied.
-      - GENUINE quality verdict (verifier ran + refused): auto-reject — persist
-        ``rejected`` so the row does not fossilize at pending.
-    """
-    if is_infra_pre_verify_status(verify_status):
-        return classification, "", "pending"
-    return "reject", "", "rejected"
-
-
-def get_reject_status(rationale: str) -> str:
-    """Terminal status for a 'reject'-classified candidate, keyed on its rationale.
-
-    'rejected' is reserved for a real gate verdict; a rationale the classifier
-    reads as non-adjudicating (infra, quota, back-off, supersede, parked) is
-    stored 'unadjudicated' — 'rejected' on a pre-label schema (N9 fragment).
-    """
-    if classify_failure_rationale(rationale) in _NON_ADJUDICATION_CLASSES:
-        return "unadjudicated"
-    return "rejected"
-
-
-def consecutive_reject_count(
-    pattern_label: str,
-    proposal_rows: list[tuple[str, str, str]],
-) -> int:
-    """Count the leading run of genuine QUALITY rejects covering one pattern label.
-
-    proposal_rows: (status, pattern_label, rationale) newest-first — one shared
-    per-agent fetch (_fetch_proposal_history) serves every pattern in the group.
-
-    Walk semantics (newest → oldest):
-      - row whose label does not cover this pattern → looked past (no verdict);
-      - 'rejected' whose rationale classifies as a NON-ADJUDICATION class
-        (supersede / chronic-timeout / generic non-zero exit / quota-limit /
-        budget-too-low / transient-overload / empty-or-error) → looked past:
-        the candidate was never genuinely adjudicated, so it MUST NOT advance
-        the kill streak (the de-conflation root-cause fix);
-      - 'unadjudicated' → looked past by status, whatever its rationale;
-      - 'rejected' classifying as a genuine QUALITY reject → streak += 1;
-      - 'snoozed' (stale-drain, legacy back-off) / 'pending' (not yet adjudicated) /
-        'reverted' (human/CLI back-out — terminal-non-resurrectable: it must
-        NOT re-arm the candidate the way an accepted change does; pattern
-        exclusion is owned by drop_reverted_patterns) → looked past;
-      - anything else ('applied' / 'approved') → break — an accepted change
-        re-arms the candidate, mirroring consecutive_timeout_count recovery.
-
-    The non-adjudication discrimination is delegated to _is_non_adjudication_reject
-    → classify_failure_rationale (the single SoT) so a future infra-rationale
-    variant has exactly one place to be taught — never re-introduce a parallel
-    rationale.startswith(...) test here, and never an open-coded twin of the
-    shared predicate.
-    """
-    streak = 0
-    for status, proposal_label, rationale in proposal_rows:
-        if not _covers_pattern_label(pattern_label, proposal_label):
-            continue
-        if _is_non_adjudication_reject(status, rationale):
-            continue
-        if status == "rejected":
-            streak += 1
-            continue
-        if status in ("snoozed", "pending", "reverted"):
-            continue
-        break
-    return streak
-
-
-def covering_apply_count(
-    pattern_label: str,
-    proposal_rows: list[tuple[str, str, str]],
-) -> int:
-    """Count APPLIED proposals in the window whose label covers one pattern.
-
-    proposal_rows: (status, pattern_label, rationale) newest-first — the SAME
-    shared per-agent fetch consecutive_reject_count walks
-    (_fetch_proposal_history), so the cap costs no extra read and needs no new
-    observation channel.
-
-    TOTAL, not consecutive, by design: the harm is the ACCUMULATION of stacked
-    rules on one live agent body, and an intervening reject does not un-stack an
-    already-landed one. That is also exactly what makes this gate non-redundant
-    with the reject-streak gate, whose streak an 'applied' row RESETS.
-
-    A 'reverted' row is deliberately NOT discounted here: a human back-out is
-    owned by drop_reverted_patterns, which terminalizes first and outranks every
-    generation-side verdict, so such a pattern never reaches this counter.
-    """
-    return sum(
-        1
-        for status, proposal_label, _rationale in proposal_rows
-        if status == "applied"
-        and _covers_pattern_label(pattern_label, proposal_label)
-    )
-
-
-def _fetch_proposal_rows(
-    target_agent: str,
-    select_sql: str,
-    params: tuple[object, ...],
-    log_label: str,
-) -> list[tuple] | None:
-    """Shared PG fetch + fail-OPEN plumbing for the per-agent proposal readers.
-
-    Owns the ``HAS_PG_LOOP_WRITE``/``target_agent`` gate, the connect + execute +
-    ``fetchall``, and the broad-except fail-OPEN stderr — returning the RAW
-    ``cur.fetchall()`` rows for the caller to normalize. Each caller keeps its OWN
-    ``select_sql`` + ``params``; the projection is NEVER widened here. PG off /
-    read error → ``None`` (a read failure must never snooze or terminalize a
-    healthy pattern).
-    """
-    if not HAS_PG_LOOP_WRITE or not target_agent:
-        return None
-    try:
-        with _pg_connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(select_sql, params)
-                return cur.fetchall()
-    except Exception as exc:  # noqa: BLE001 — fail-OPEN: read error must not snooze/terminalize
-        sys.stderr.write(
-            f"[daemon-cycle] {log_label}: PG read failed for "
-            f"agent={target_agent} — fail-open: "
-            f"{type(exc).__name__}: {str(exc)[:200]}\n"
-        )
-        return None
-
-
-def _fetch_proposal_history(
-    target_agent: str,
-) -> list[tuple[str, str, str]] | None:
-    """Recent proposal adjudication history for one agent, newest-first.
-
-    Bounded LIMIT 50 mirrors consecutive_timeout_count (only recent history
-    matters for a back-off decision). PG unavailable / read error → None
-    (fail-OPEN: a read failure must never snooze a healthy pattern).
-
-    This LIMIT also bounds every count stamped into a reason template ({n} in
-    the reject-streak and apply-cap reasons), which is what lets
-    test_reason_tail_budget.py check those budgets at a three-digit width.
-    Raising it past 999 means widening _WIDEST_SUBSTITUTION there in the same
-    change, or an over-long reason gets sliced silently with the test green.
-    """
-    select_sql = (
-        "SELECT status::text, pattern_label, rationale "
-        "FROM core.autoagent_proposals "
-        "WHERE target_agent = %s "
-        "ORDER BY cycle_date DESC, id DESC "
-        "LIMIT 50"
-    )
-    rows = _fetch_proposal_rows(
-        target_agent, select_sql, (target_agent,), "reject-streak"
-    )
-    if rows is None:
-        return None
-    return [
-        (status or "", label or "", rationale or "")
-        for status, label, rationale in rows
-    ]
-
-
-def _fetch_pending_modify_diffs(
-    target_agent: str,
-) -> list[tuple[str, str, str]] | None:
-    """Recent PENDING proposal diffs for one agent, newest-first.
-
-    Feeds the non-auto-fixable gate (``drop_non_auto_fixable_patterns``): the gate
-    matches each intake pattern against these rows via ``_covers_pattern_label`` and
-    probes the diff with ``_diff_modifies_out_of_region``. SEPARATE projection from
-    the shared ``_fetch_proposal_history`` (do NOT widen that one — its docstring
-    forbids it): this SELECTs ``proposed_diff`` + ``target_file`` and filters on
-    ``status='pending'``.
-
-    Mirrors ``_fetch_proposal_history``'s connection + fail-OPEN discipline:
-    ``HAS_PG_LOOP_WRITE`` gate and PG off / read error → ``None`` (a read failure
-    must never terminalize a healthy pattern).
-
-    Returns:
-        ``[(pattern_label, proposed_diff, target_file), ...]`` newest-first (≤ 50),
-        ``[]`` when PG holds no pending rows, ``None`` on PG-off / read error.
-    """
-    select_sql = (
-        "SELECT pattern_label, proposed_diff, target_file "
-        "FROM core.autoagent_proposals "
-        "WHERE target_agent = %s AND status = 'pending' "
-        "AND proposed_diff IS NOT NULL "
-        "ORDER BY cycle_date DESC, id DESC "
-        "LIMIT 50"
-    )
-    rows = _fetch_proposal_rows(
-        target_agent, select_sql, (target_agent,), "non-auto-fixable"
-    )
-    if rows is None:
-        return None
-    return [
-        (label or "", diff or "", target_file or "")
-        for label, diff, target_file in rows
-    ]
-
-
-def _fetch_pre_verify_failures(
-    target_agent: str,
-    limit: int = PRE_VERIFY_FAILURES_LIMIT,
-) -> list[tuple[dict, str]] | None:
-    """Recent pre_verify-FAILED proposal shapes for one agent, newest-first.
-
-    Optimizer-side memory (SkillOpt R2): the generator prepends these known-bad
-    diff shapes into its prompt so it learns to avoid them. SEPARATE from the
-    shared ``_fetch_proposal_history`` projection (do NOT widen that one) — this
-    SELECTs the pre-verify detail (``pre_verify_axes`` JSONB + ``rationale``)
-    and filters on ``pre_verify_passed = false``, verifier verdicts only: an
-    ``error:*`` outage or a ``skipped:*`` skip judged no diff shape, so it is
-    excluded in SQL and never takes a ``limit`` slot.
-
-    Mirrors ``_fetch_proposal_history``'s connection + fail-OPEN discipline:
-    ``HAS_PG_LOOP_WRITE`` gate (``_pg_connect`` is unbound when psycopg is
-    absent — same import as the proposal-history reader) and PG off / read
-    error → ``None`` (never raise — a memory miss must never block generation).
-
-    Returns:
-        ``[(pre_verify_axes_dict, rationale), ...]`` newest-first (≤ ``limit``),
-        ``[]`` when PG holds no failed rows, ``None`` on PG-off / read error.
-    """
-    if not HAS_PG_LOOP_WRITE or not target_agent:
-        return None
-
-    select_sql = (
-        "SELECT pre_verify_axes, rationale "
-        "FROM core.autoagent_proposals "
-        "WHERE target_agent = %s AND pre_verify_passed = false "
-        "AND pre_verify_status NOT LIKE %s "
-        "AND pre_verify_status NOT LIKE %s "
-        "ORDER BY cycle_date DESC, id DESC "
-        "LIMIT %s"
-    )
-    try:
-        with _pg_connect() as conn:
-            with conn.cursor() as cur:
-                cur.execute(select_sql, (target_agent, "error:%", "skipped:%", limit))
-                return [
-                    (axes if isinstance(axes, dict) else {}, rationale or "")
-                    for axes, rationale in cur.fetchall()
-                ]
-    except Exception as exc:  # noqa: BLE001 — fail-OPEN: read error must not block generation
-        sys.stderr.write(
-            f"[daemon-cycle] avoid-memory: pre-verify-failure read failed for "
-            f"agent={target_agent} — fail-open: "
-            f"{type(exc).__name__}: {str(exc)[:200]}\n"
-        )
-        return None
-
-
-def _render_pre_verify_failures_block(
-    rows: list[tuple[dict, str]],
-    *,
-    char_cap: int = PRE_VERIFY_FAILURES_CHAR_CAP,
-) -> str:
-    """Render the 'avoid these known-bad diff shapes' block, HARD char-capped.
-
-    Each row → a compact line naming the failed compliance axes (the C1-C4
-    keys whose value is false in ``pre_verify_axes``) plus the verifier's
-    rationale. The assembled block is HARD-truncated at ``char_cap`` with a
-    loud truncation marker (never advisory) so the prepended memory cannot push
-    prompt cost past ``PRE_VERIFY_MAX_BUDGET_USD``.
-
-    Returns ``""`` for empty input so the caller omits the block cleanly (no
-    empty-header noise).
-    """
-    if not rows:
-        return ""
-
-    lines: list[str] = []
-    for axes, rationale in rows:
-        # Constrained to the four compliance axes: the payload also carries the
-        # prose-only-add passenger, and a false verdict there is NOT a failed
-        # compliance axis — rendering it would tell the generator it failed an
-        # axis that does not exist.
-        failed_axes = sorted(
-            k for k, v in axes.items() if v is False and k in COMPLIANCE_AXIS_KEYS
-        )
-        axes_text = ", ".join(failed_axes) if failed_axes else "unspecified-axis"
-        # Converged on the shared sanitizer: this site already flattened by hand,
-        # and a second definition is how one sink drifts out of step with another.
-        rationale_text = flatten_log_field(rationale, default="(no rationale recorded)")
-        lines.append(f"- failed axes [{axes_text}]: {rationale_text}")
-
-    block = "\n".join(lines)
-    if len(block) > char_cap:
-        marker = f"\n[TRUNCATED: avoid-pattern memory capped at {char_cap} chars]"
-        block = block[: char_cap - len(marker)] + marker
-    return block
-
-
-def _fetch_landed_proposals(
-    target_agent: str,
-    limit: int = LANDED_HISTORY_LIMIT,
-) -> list[tuple[int, str, str]] | None:
-    """Recently APPLIED proposals with no live pre-registration, newest-first.
-
-    The feedback half of the optimizer-side memory: the generator is told what it
-    already landed so it builds on those rules instead of re-proposing them.
-    SEPARATE projection from the sibling readers (do NOT widen theirs) — this one
-    SELECTs the patch text and filters on the terminal ``applied`` status. A trialled
-    proposal renders in the prior-attempts block instead; it is dropped in SQL,
-    before the limit, so trialled rows never crowd out legacy ones.
-
-    Mirrors the sibling fail-OPEN discipline: PG off / read error → ``None``
-    (a memory miss must never block generation).
-
-    Returns:
-        ``[(proposal_id, pattern_label, proposed_diff), ...]`` newest-first
-        (≤ ``limit``), ``[]`` when PG holds no such rows, ``None`` on PG-off / read error.
-    """
-    if not HAS_PG_LOOP_WRITE:
-        return None
-    select_sql = (
-        "SELECT id, pattern_label, proposed_diff "
-        "FROM core.autoagent_proposals "
-        "WHERE target_agent = %s AND status::text = 'applied' "
-        "AND proposed_diff IS NOT NULL "
-        "AND NOT EXISTS (SELECT 1 FROM core.autoagent_trial_ledger t "
-        "WHERE t.event = %s AND (t.payload->>'proposal_id')::bigint = autoagent_proposals.id) "
-        "ORDER BY cycle_date DESC, id DESC "
-        "LIMIT %s"
-    )
-    params = (target_agent, TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, limit)
-    rows = _fetch_proposal_rows(target_agent, select_sql, params, "landed-history")
-    if rows is None:
-        return None
-    return [(proposal_id, label or "", diff or "") for proposal_id, label, diff in rows]
-
-
-class PriorAttempt(NamedTuple):
-    proposal_id: int
-    label: str
-    status: str
-    diff: str
-    look: dict | None  # the trial's latest live look payload
-    decision: dict | None  # its live decision payload
-
-
-def _fetch_prior_attempts(
-    target_agent: str,
-    limit: int = PRIOR_ATTEMPTS.LIMIT,
-) -> list[PriorAttempt] | None:
-    """The agent's trialled proposals, newest pre-registration first, with their ledger effect.
-
-    Joined by the proposal id the live pre-registration payload carries. Fail-OPEN as
-    the sibling readers: PG off / read error → ``None``.
-    """
-    if not HAS_PG_LOOP_WRITE:
-        return None
-    event = TRIAL_LEDGER.EVENT
-    params = (event.LIVE_LOOK, event.LIVE_PREREGISTRATION, target_agent, limit)
-    rows = _fetch_proposal_rows(target_agent, PRIOR_ATTEMPTS.SQL, params, "prior-attempts")
-    if rows is None:
-        return None
-    return [
-        PriorAttempt(
-            proposal_id,
-            label or "",
-            status or "",
-            diff or "",
-            look if isinstance(look, dict) else None,
-            decision if isinstance(decision, dict) else None,
-        )
-        for proposal_id, label, status, diff, look, decision in rows
-    ]
-
-
-def _render_prior_attempts_block(
-    attempts: list[PriorAttempt],
-    *,
-    char_cap: int = PRIOR_ATTEMPTS.CHAR_CAP,
-) -> str:
-    """Render the 'already trialled for this agent' block, HARD char-capped.
-
-    Each attempt → its label, its LANDED marker or status, its measured effect and
-    the lines its patch ADDED. Ledger and patch text re-enter a prompt, so every field
-    goes through ``_neutralize_field`` (LLM01). ``""`` for empty input.
-    """
-    if not attempts:
-        return ""
-    lines: list[str] = []
-    for attempt in attempts:
-        # status is the proposal_status enum's text, a closed set
-        marker = "LANDED" if attempt.status == "applied" else f"NOT LANDED (status {attempt.status})"
-        lines.append(
-            f"- [{_neutralize_field(attempt.label)}] {marker} · effect: "
-            f"{_get_effect_text(attempt)} · added: {_get_added_text(attempt.diff)}"
-        )
-    block = "\n".join(lines)
-    if len(block) > char_cap:
-        marker = f"\n[TRUNCATED: prior-attempts memory capped at {char_cap} chars]"
-        block = block[: char_cap - len(marker)] + marker
-    return block
-
-
-def _get_effect_text(attempt: PriorAttempt) -> str:
-    """The decision when one is recorded — its kind, then its fields — else the latest look,
-    else none reached."""
-    if attempt.decision is not None:
-        kind = next(iter(attempt.decision), "")
-        lead, fields = "decision: ", [kind, *_get_effect_fields(attempt.decision.get(kind))]
-    elif attempt.look is not None:
-        lead, fields = "latest look: ", _get_effect_fields(attempt.look)
-    else:
-        return "no look reached"
-    return _neutralize_field(lead + ", ".join(fields), cap=LANDED_HISTORY_ENTRY_CHAR_CAP)
-
-
-def _get_effect_fields(row: object) -> list[str]:
-    """``key=value`` for each of PRIOR_ATTEMPTS.EFFECT_FIELDS the row holds as a scalar, in
-    that order; no other key on the row is rendered."""
-    fields: list[str] = []
-    for name in PRIOR_ATTEMPTS.EFFECT_FIELDS:
-        value = row
-        for key in name.split("."):
-            if not isinstance(value, dict) or key not in value:
-                break
-            value = value[key]
-        else:
-            if not isinstance(value, (dict, list)):
-                fields.append(f"{name}={value}")
-    return fields
-
-
-def _get_added_text(diff: str) -> str:
-    """The lines a patch ADDED, sanitized and capped; a placeholder when it added none."""
-    added = [line[1:].strip() for kind, line in _get_diff_line_kinds(diff) if kind == "added"]
-    added_text = " / ".join(text for text in added if text)
-    if not added_text:
-        return "(no added lines recorded)"
-    return _neutralize_field(added_text, cap=LANDED_HISTORY_ENTRY_CHAR_CAP)
-
-
-def _render_landed_history_block(
-    rows: list[tuple[str, str]],
-    *,
-    char_cap: int = LANDED_HISTORY_CHAR_CAP,
-) -> str:
-    """Render the 'already landed for this agent' block, HARD char-capped.
-
-    Each row → its pattern label plus the lines the patch ADDED; those lines are
-    what now sits in the body, and the context lines around them are already
-    visible in the whole-file excerpt further down the prompt. Model-authored
-    patch text re-entering a prompt is an LLM trust boundary, so every field goes
-    through the shared ``_neutralize_field`` sanitizer (LLM01).
-
-    Returns ``""`` for empty input so the caller omits the block cleanly.
-    """
-    if not rows:
-        return ""
-
-    lines = [f"- [{_neutralize_field(label)}] {_get_added_text(diff)}" for label, diff in rows]
-
-    block = "\n".join(lines)
-    if len(block) > char_cap:
-        marker = f"\n[TRUNCATED: landed-history memory capped at {char_cap} chars]"
-        block = block[: char_cap - len(marker)] + marker
-    return block
-
-
-def _covers_pattern_label(pattern_label: str, proposal_label: str) -> bool:
-    """Numeric-stripped containment — matches legacy numeric proposal labels and
-    the consolidated multi-signal label ("<agent> multi-signal consolidation (a / b)").
-
-    Both sides are first canonicalized to the FAIL signature core (SOFT→FAIL) so the
-    FAIL-anchored intake ``pattern_label`` and a remapped SOFT stored
-    ``proposal_label`` still cover each other after the display decouple + data
-    relabel (without it the reject-streak / non-auto-fixable gates would stop
-    terminalizing pattern-1 rows → re-emit regression). G2-compliant: keyed on the
-    stable FAIL literals, no signature rename.
-    """
-    canon_pattern = _canon_cover_label(pattern_label or "")
-    needle = _PATTERN_NUMERIC_RE.sub("", canon_pattern).strip()
-    if not needle:
-        needle = canon_pattern.strip()
-    if not needle:
-        return False
-    hay = _PATTERN_NUMERIC_RE.sub("", _canon_cover_label(proposal_label or ""))
-    return needle in hay
-
-
-def _warn_pattern_skip(
-    agent: str,
-    signature: str,
-    event_ts: str,
-    *,
-    eval_result: str,
-    reason: str,
-    skip_loop_emit: bool = False,
-) -> None:
-    """Skipped/snoozed pattern → stderr WARN + loop-event emit, never silent.
-
-    Same observability contract as _warn_roster_mismatch (Precondition
-    Loud-Fail): eval_result rows in core.autoagent_loop_events surface the drop
-    to the monitor; the stderr line carries the recompute / streak detail.
-    skip_loop_emit (no-write cycle) keeps the WARN and writes no loop event.
-    """
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: pattern {eval_result} — agent={agent} "
-        f"({signature[:80]!r}): {reason}\n"
-    )
-    if not skip_loop_emit:
-        _emit_gate_loop_event(agent, event_ts, eval_result)
-
-
-def _emit_gate_loop_event(
-    agent: str,
-    event_ts: str,
-    eval_result: str,
-    *,
-    event_subject: str | None = None,
-) -> None:
-    """Shared loop-event envelope for the pattern-gate observability helpers.
-
-    Lives once so a schema change to core.autoagent_loop_events cannot land on the
-    skip path and miss the fail-open path.
-
-    event_subject: None = census class, keyed per (day, agent, cause); a subject =
-    verdict class for a writer verdict cause — the writer refuses either mismatch.
-    """
-    _invoke_pg_helper(
-        {
-            "op": "write_autoagent_loop_event",
-            "args": {
-                "event_ts": event_ts,
-                "agent": agent[:64],  # varchar(64) guard — mirrors the aggregator
-                "eval_result": eval_result,
-                "changes_added": 0,
-                "changes_removed": 0,
-                "rice": None,
-                "subject": event_subject,
-            },
-        }
-    )
-
-
-# -- Applied-proposal discharge (link-keyed) ---------------------------------
-#
-# An applied proposal's patch lands but the core.learning_log row it was
-# generated from stays 'identified', so its frequency keeps growing and the
-# same prose rule re-fires stricter every cycle. This stage follows the
-# proposal's learning_pattern_id link to that row and discharges it to terminal
-# 'applied'. An unlinked (legacy) proposal discharges nothing: no label is read.
-#
-# Coverage resolution below is PATTERN-FIRST: iterate the agent's stored rows
-# (row ids already in hand) and ask _covers_pattern_label whether a proposal
-# label covers each. Nothing is reconstructed from the label, so a constituent's
-# nested parentheses sit inside the haystack instead of being parsed.
+# -- Applied-proposal discharge: the window's read ---------------------------
 
 # Apply-side status-flip window. 2 days against a daily cycle = one cycle of
 # overlap; a re-discharge is a no-op (the SQL terminal guard reports not-matched).
 DISCHARGE_WINDOW_DAYS = int(
     os.environ.get("AUTOAGENT_DISCHARGE_WINDOW_DAYS", "2") or "2"
 )
-
-# Unlinked rows are selected too, so the stage can count the legacy rows it skips.
-_APPLIED_FOR_DISCHARGE_SELECT_SQL = (
-    "SELECT id, learning_pattern_id "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text = 'applied' AND reviewed_at IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
-)
-
-
-# Terminal learning_log statuses — the set _LEARNING_LOG_DISCHARGE_SQL's guard excludes.
-PATTERN_TERMINAL_STATUSES = frozenset({"applied", "rejected"})
-
-
-def _build_row_status_text(rows: list[dict]) -> str:
-    """`5120:rejected, 7:applied` — lockstep with daemon-apply.sh's verdict heredoc copy."""
-    return ", ".join(f"{row['id']}:{row.get('status')}" for row in rows)
-
-
-# _get_uncovered_cause tokens — read by the parked guard + the writer's verdict-cause set;
-# INTAKE_MISS is also the discharge stage's stranded-link event.
-DISCHARGE_EVENT_READ_FAILED = "discharge-read-failed"
-DISCHARGE_EVENT_UNRESOLVED = "discharge-unresolved"
-DISCHARGE_EVENT_COVERED_TERMINAL = "discharge-covered-terminal"
-DISCHARGE_EVENT_INTAKE_MISS = "discharge-intake-miss"
-
-class DischargeReport(NamedTuple):
-    """Outcome of one discharge stage — an outage is never an empty result.
-
-    The first four row lists hold learning_log ids; `unlinked` and
-    `outside_intake` hold the proposal ids skipped for that cause.
-    """
-
-    outage: bool
-    would_discharge: list[int]
-    discharged: list[int]
-    failed: list[int]
-    unlinked: list[int]
-    outside_intake: list[int]
-
-
-def _canon_agent_key(agent: str) -> str:
-    """Bare-stem key for an agent alias.
-
-    Accumulated learning_log rows carry the bare stem ('dev-shell') while a
-    proposal carries the prefixed one — the same bare↔prefixed alias resolution
-    _get_roster_alias performs, minus the roster read. Narrowing on the raw
-    string instead would silently drop the legacy bare-form rows.
-    """
-    stem = (agent or "").strip()
-    if stem.startswith(ROSTER.STEM_PREFIX):
-        return stem[len(ROSTER.STEM_PREFIX):]
-    return stem
-
-
-def get_pattern_rows_by_agent() -> dict[str, list[dict]] | None:
-    """Untruncated core.learning_log intake rows indexed by bare agent key.
-
-    Read ONCE per cycle and shared across every proposal in the window: several
-    proposals commonly target the same agent, and a per-proposal read multiplies
-    the query for no new information.
-
-    Deliberately NOT read_user_pending_patterns' result — that list is
-    roster-filtered (cross-cutting and roster-mismatch rows skipped) and
-    agent-capped downstream, so a linked row outside it would never discharge,
-    its frequency would keep growing, and it would re-fire.
-
-    Helper import absent → None, reported by the caller as an OUTAGE. A read
-    ERROR degrades upstream to [] (the intake module's own fail-open), so the
-    applied-proposal read — which does return None — is the outage canary.
-    """
-    if not HAS_PG_PATTERN_READ:
-        return None
-    rows = _pg_read_pending_patterns()
-    if rows is None:
-        return None
-    return _index_rows_by_agent(rows)
-
-
-def get_coverage_rows_by_agent() -> dict[str, list[dict]] | None:
-    """Status-agnostic core.learning_log rows indexed by bare agent key.
-
-    The intake index answers "which covered rows may still be discharged"; this
-    one answers "which rows does the label cover at all", terminal rows included.
-    Helper import absent or read failure → None, never an empty index, so an
-    outage cannot read as "no stored row".
-    """
-    if not HAS_PG_PATTERN_READ:
-        return None
-    rows = _pg_read_coverage_patterns()
-    if rows is None:
-        return None
-    return _index_rows_by_agent(rows)
-
-
-def _index_rows_by_agent(rows: list[dict]) -> dict[str, list[dict]]:
-    """Single keying site for both indexes — a key drift silently matches nothing."""
-    index: dict[str, list[dict]] = {}
-    for row in rows:
-        index.setdefault(_canon_agent_key(row.get("agent") or ""), []).append(row)
-    return index
-
-
-def find_covered_pattern_rows(
-    proposal_label: str,
-    agent: str,
-    rows_by_agent: dict[str, list[dict]],
-) -> list[int]:
-    """Row ids of `agent`'s stored pattern rows that `proposal_label` covers.
-
-    Reuses the shipped _covers_pattern_label matcher by name — the matcher
-    already handles both the legacy numeric form and the consolidated
-    multi-signal form, and already canonicalizes a display-remapped constituent
-    back to its stored signature core.
-
-    Resolution is PER-AGENT, which is what absorbs the forked legacy signature
-    core: each agent's label was generated from that agent's own rows, so needle
-    and haystack are always on the same side of the fork. Cross-fork containment
-    is false in both directions by design — the shared matcher is NOT loosened
-    to bridge it, because its three other consumers all terminalize on a match.
-
-    A shape the matcher cannot resolve yields an empty list, never a guess.
-    """
-    covered: list[int] = []
-    for row in rows_by_agent.get(_canon_agent_key(agent), ()):
-        signature = row.get("pattern_signature") or ""
-        # signature = "<label>|<agent>" (aggregator UPSERT contract).
-        if _covers_pattern_label(signature.rsplit("|", 1)[0], proposal_label):
-            covered.append(row["id"])
-    return covered
 
 
 def _fetch_applied_for_discharge() -> list[tuple] | None:
@@ -13833,10 +6201,10 @@ def _fetch_applied_for_discharge() -> list[tuple] | None:
     PG off / read error → None, which the caller reports as an OUTAGE, never as
     "nothing to discharge".
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(_APPLIED_FOR_DISCHARGE_SELECT_SQL, (DISCHARGE_WINDOW_DAYS,))
                 return cur.fetchall()
@@ -13846,262 +6214,6 @@ def _fetch_applied_for_discharge() -> list[tuple] | None:
             f"{type(exc).__name__}: {str(exc)[:200]}\n"
         )
         return None
-
-
-def discharge_applied_patterns(
-    applied_rows: list[tuple] | None,
-    rows_by_agent: dict[str, list[dict]] | None,
-    *,
-    live: bool,
-) -> DischargeReport:
-    """Discharge the pattern row each proposal applied this window links to.
-
-    Only a linked row still in the intake index transitions: an unlinked proposal
-    or a row the intake read dropped (terminal, dormant, outside the intake tiers)
-    is counted and skipped, never resolved another way — a dropped row that is not
-    terminal is also WARNed (_report_outside_intake). An unreadable input is an
-    outage, so the stage can never fall back to an agent's whole row set.
-
-    live: False in a no-write cycle — the rows that would transition are logged.
-    """
-    if applied_rows is None or rows_by_agent is None:
-        sys.stderr.write(
-            "[daemon-cycle] WARN: discharge SKIPPED this cycle — read outage "
-            "(applied-proposal or pattern read unavailable); this is NOT "
-            "'nothing to discharge', and no row was transitioned\n"
-        )
-        return DischargeReport(True, [], [], [], [], [])
-
-    intake_ids = {row["id"] for rows in rows_by_agent.values() for row in rows}
-    report = DischargeReport(False, [], [], [], [], [])
-    outside_links: list[tuple[int, int]] = []
-    for proposal_id, pattern_id in applied_rows:
-        if pattern_id is None:
-            report.unlinked.append(proposal_id)
-        elif pattern_id not in intake_ids:
-            report.outside_intake.append(proposal_id)
-            outside_links.append((proposal_id, pattern_id))
-        elif not live:
-            report.would_discharge.append(pattern_id)
-        else:
-            _discharge_linked_row(proposal_id, pattern_id, report)
-    _report_outside_intake(outside_links, live=live)
-
-    skipped_summary = (
-        f"{len(report.unlinked)} unlinked proposal(s) skipped, "
-        f"{len(report.outside_intake)} linked to a row outside intake "
-        f"{sorted(report.outside_intake)}"
-    )
-    if live:
-        sys.stderr.write(
-            f"[daemon-cycle] discharge: {len(report.discharged)} row(s) transitioned "
-            f"{sorted(report.discharged)}, {len(report.failed)} failed "
-            f"{sorted(report.failed)}; {skipped_summary}\n"
-        )
-    else:
-        sys.stderr.write(
-            f"[daemon-cycle] discharge (dry-run, no-write cycle): would-discharge "
-            f"{len(report.would_discharge)} row(s) {sorted(report.would_discharge)}; "
-            f"{skipped_summary}\n"
-        )
-    return report
-
-
-def _discharge_linked_row(proposal_id: int, pattern_id: int, report: DischargeReport) -> None:
-    """One transition; a not-matched answer (row went terminal since the read) lands nowhere."""
-    result = _pg_discharge_learning_pattern(
-        pattern_id, f"discharged by applied proposal id={proposal_id}"
-    )
-    if result.outcome == DISCHARGE_APPLIED:
-        report.discharged.append(pattern_id)
-    elif result.outcome == DISCHARGE_FAILED:
-        report.failed.append(pattern_id)
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: discharge transition failed — "
-            f"learning_log id={pattern_id} (proposal id={proposal_id}); the "
-            "call never completed, retried next cycle\n"
-        )
-
-
-def _report_outside_intake(links: list[tuple[int, int]], *, live: bool) -> None:
-    """Classify each (proposal id, row id) link the intake read dropped.
-
-    A terminal row is the benign window overlap, left to the summary count. A
-    non-terminal one is stranded once the window passes and re-fires back in
-    intake, so it is loud (Precondition Loud-Fail's third leg). The status-agnostic
-    read runs only when such a link exists.
-    """
-    if not links:
-        return
-    coverage_by_agent = get_coverage_rows_by_agent()
-    if coverage_by_agent is None:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: discharge — status-agnostic read outage; "
-            f"{len(links)} link(s) outside intake unclassified (proposals "
-            f"{sorted(proposal_id for proposal_id, _ in links)}), a stranded row "
-            "is NOT ruled out\n"
-        )
-        return
-    rows_by_id = {row["id"]: row for rows in coverage_by_agent.values() for row in rows}
-    event_ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00.000Z")
-    for proposal_id, pattern_id in links:
-        _warn_stranded_link(
-            proposal_id, pattern_id, rows_by_id.get(pattern_id), event_ts, live=live
-        )
-
-
-def _warn_stranded_link(
-    proposal_id: int, pattern_id: int, row: dict | None, event_ts: str, *, live: bool
-) -> None:
-    """WARN for an absent or non-terminal linked row; the verdict event only in a writing cycle."""
-    if row is None:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: discharge — applied proposal id={proposal_id} links "
-            f"learning_log id={pattern_id}, absent from the status-agnostic read\n"
-        )
-        return
-    if row.get("status") in PATTERN_TERMINAL_STATUSES:
-        return
-    agent = row.get("agent") or ""
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: pattern {DISCHARGE_EVENT_INTAKE_MISS} — agent={agent} "
-        f"({(row.get('pattern_signature') or '')[:80]!r}): applied proposal "
-        f"id={proposal_id} links non-terminal row {pattern_id} ({row.get('status')}) "
-        "absent from the intake read — not discharged, stranded once the window passes\n"
-    )
-    if live:
-        # Namespaced — a learning_log row id and a proposal id collide as bare integers.
-        _emit_gate_loop_event(
-            agent,
-            event_ts,
-            DISCHARGE_EVENT_INTAKE_MISS,
-            event_subject=f"proposal:{proposal_id}",
-        )
-
-
-def _get_uncovered_cause(
-    label: str,
-    agent: str,
-    coverage_by_agent: dict[str, list[dict]] | None,
-) -> tuple[str, list[dict]]:
-    """Cause token for a proposal that matched no intake row, plus the rows it covers.
-
-    Terminal-only coverage is the expected aftermath of a pattern parked before
-    its proposal applied; a non-terminal covering row means the intake read lost it.
-    """
-    if coverage_by_agent is None:
-        return DISCHARGE_EVENT_READ_FAILED, []
-    covered_ids = set(find_covered_pattern_rows(label, agent, coverage_by_agent))
-    covering = [
-        row
-        for row in coverage_by_agent.get(_canon_agent_key(agent), ())
-        if row["id"] in covered_ids
-    ]
-    if not covering:
-        return DISCHARGE_EVENT_UNRESOLVED, []
-    if all(row.get("status") in PATTERN_TERMINAL_STATUSES for row in covering):
-        return DISCHARGE_EVENT_COVERED_TERMINAL, covering
-    return DISCHARGE_EVENT_INTAKE_MISS, covering
-
-
-# -- Parked-pattern apply guard ----------------------------------------------
-
-# Head of every guarded-reject rationale. classify_failure_rationale prefix-tests it and
-# the monitor reject-bucket route stores it as a LIKE marker — compose tails onto it.
-_PARKED_PATTERN_REASON = "covering pattern parked before apply"
-
-# Actor token from the same closed set. The guard stamps WHO moved the row; the
-# verdict instant stays unwritten, since nothing here adjudicated it.
-_PARKED_PATTERN_ACTOR = "daemon-cycle-parked-guard"
-
-
-def find_parked_proposals(
-    triples: list[dict],
-    coverage_by_agent: dict[str, list[dict]],
-) -> list[dict]:
-    """Selected proposals whose covered pattern rows are all terminal, with those rows.
-
-    Parked = _get_uncovered_cause yields its covered-terminal cause: an empty covered
-    set or any non-terminal covered row applies as before.
-    """
-    parked: list[dict] = []
-    for triple in triples:
-        proposal_id = int(triple["proposal_id"])
-        cause, covering = _get_uncovered_cause(
-            triple.get("pattern_label") or "",
-            triple.get("pattern_agent") or "",
-            coverage_by_agent,
-        )
-        if cause != DISCHARGE_EVENT_COVERED_TERMINAL:
-            continue
-        rows = [{"id": row["id"], "status": row["status"]} for row in covering]
-        parked.append({"proposal_id": proposal_id, "rows": rows})
-    return parked
-
-
-def update_parked_proposal_status(parked: list[dict]) -> list[int]:
-    """Transition parked proposals still pending/snoozed → 'unadjudicated'; return those ids.
-
-    Same shape as the same-agent supersede: status through the shared fragment +
-    rationale + actor, one transaction. A row that left pending/snoozed since
-    selection is left untouched.
-    """
-    if not parked:
-        return []
-    if not HAS_PG_LOOP_WRITE:
-        raise RuntimeError("proposal write helper unavailable (psycopg/helper import failed)")
-    update_sql = (
-        "UPDATE core.autoagent_proposals "
-        f"SET status = {_PG_PROPOSAL_STATUS_SQL}, rationale = %s, reviewed_by = %s "
-        "WHERE status IN ('pending', 'snoozed') AND id = %s "
-        "RETURNING id"
-    )
-    rejected: list[int] = []
-    with _pg_connect() as conn:
-        with conn.cursor() as cur:
-            for entry in parked:
-                rows = _build_row_status_text(entry["rows"])
-                rationale = f"{_PARKED_PATTERN_REASON} (rows {rows})"
-                cur.execute(
-                    update_sql,
-                    ("unadjudicated", rationale, _PARKED_PATTERN_ACTOR, entry["proposal_id"]),
-                )
-                rejected.extend(row[0] for row in cur.fetchall())
-        conn.commit()
-    return rejected
-
-
-def _emit_parked_pattern_guard(stdin_text: str, *, reject_parked: bool) -> int:
-    """CLI arm: one JSON verdict line `{"guarded": [...], "rejected": [...]}` on stdout.
-
-    stdin = the apply stage's PATCH_ROWS JSON lines (proposal_id, pattern_agent,
-    pattern_label read; other keys ignored). Any failure → empty stdout + a named exit,
-    and the stderr line names the interpreter, since one without psycopg fails every read.
-    """
-    try:
-        triples = [json.loads(line) for line in stdin_text.splitlines() if line.strip()]
-        coverage_by_agent = get_coverage_rows_by_agent()
-        if coverage_by_agent is None:
-            raise RuntimeError("status-agnostic pattern read failed or is unavailable")
-        parked = find_parked_proposals(triples, coverage_by_agent)
-        rejected = update_parked_proposal_status(parked) if reject_parked else []
-    except Exception as exc:  # noqa: BLE001 — loud-fail: named exit code, nothing applies
-        sys.stderr.write(
-            f"[daemon-cycle] parked-pattern guard FAILED: {type(exc).__name__}: "
-            f"{str(exc)[:200]} (interpreter={sys.executable} "
-            f"python {sys.version.split()[0]}, pattern read import ok="
-            f"{HAS_PG_PATTERN_READ}) — nothing applies this run\n"
-        )
-        return ExitCode.PARKED_GUARD_FAILURE
-    for entry in parked:
-        rows = _build_row_status_text(entry["rows"])
-        outcome = "rejected" if entry["proposal_id"] in rejected else "not applied"
-        sys.stderr.write(
-            f"[daemon-cycle] parked-pattern guard: proposal id={entry['proposal_id']} "
-            f"covers only terminal row(s) [{rows}] — {outcome}\n"
-        )
-    sys.stdout.write(json.dumps({"guarded": parked, "rejected": rejected}) + "\n")
-    return 0
 
 
 # -- Post-apply regression gate ---------------------------------------------
@@ -14115,8 +6227,8 @@ def _emit_parked_pattern_guard(stdin_text: str, *, reject_parked: bool) -> int:
 # no proposal identity. Per-pattern granularity comes from the join the detector
 # deliberately built: event_ts IS the proposal's own apply timestamp, so the
 # warning resolves to its proposal by (timestamp, agent) and then to that
-# proposal's covered rows through R4's resolver. Blocking by agent instead would
-# be the whole-agent lockout this gate exists to avoid.
+# proposal's covered rows through find_covered_pattern_rows. Blocking by agent
+# instead would be the whole-agent lockout this gate exists to avoid.
 
 REGRESSION_LIVENESS_ENV = "AUTOAGENT_REGRESSION_LIVENESS_DAYS"
 # How long ONE degradation observation still binds a decision — deliberately not
@@ -14128,46 +6240,6 @@ REGRESSION_LIVENESS_DAYS = int(
 )
 # Live exclusion is opt-in; dry-run is the default (file env convention).
 REGRESSION_GATE_LIVE_ENV = "AUTOAGENT_REGRESSION_GATE_LIVE"
-
-_REGRESSION_WARNINGS_SELECT_SQL = (
-    "SELECT event_ts, agent "
-    "FROM core.autoagent_loop_events "
-    "WHERE eval_result = %s AND event_ts IS NOT NULL AND agent IS NOT NULL "
-    "AND event_ts > now() - make_interval(days => %s) "
-    "ORDER BY event_ts DESC"
-)
-
-# status 'reverted' is SELECTed, not filtered out: a human back-out releases the
-# gate early, and the release is decided in python so it is testable.
-_REGRESSION_PROPOSALS_SELECT_SQL = (
-    "SELECT id, target_agent, reviewed_at, pattern_label, status::text "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text IN ('applied', 'reverted') AND reviewed_at IS NOT NULL "
-    "AND target_agent IS NOT NULL AND pattern_label IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
-)
-
-
-class RegressionGateReport(NamedTuple):
-    """Gate verdict for one cycle — an indeterminate read is never an empty set."""
-
-    indeterminate: bool
-    blocked_rows: frozenset[int]
-    entries: tuple[tuple[str, int, int], ...]  # (agent, row_id, warning_age_days)
-
-
-def _as_utc(value: object) -> datetime | None:
-    """UTC-aware datetime from a stored timestamp, or None when unparseable."""
-    if isinstance(value, datetime):
-        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    if isinstance(value, str) and value.strip():
-        try:
-            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    return None
 
 
 def find_regression_blocked_rows(
@@ -14182,7 +6254,7 @@ def find_regression_blocked_rows(
     Args:
         warnings: ``[(event_ts, agent), ...]`` post-apply-regression loop events.
         applied_rows: ``[(id, target_agent, reviewed_at, pattern_label, status), ...]``.
-        rows_by_agent: the untruncated per-agent pattern index (R4's read).
+        rows_by_agent: the untruncated per-agent pattern index.
         now: liveness reference instant (injected by tests).
 
     The fail direction is SPLIT and the split is the point: an INDETERMINATE
@@ -14248,10 +6320,10 @@ def _fetch_regression_warnings() -> list[tuple] | None:
 
     PG off / read error → None, reported by the caller as INDETERMINATE.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     _REGRESSION_WARNINGS_SELECT_SQL,
@@ -14273,10 +6345,10 @@ def _fetch_proposals_for_regression_gate() -> list[tuple] | None:
     90-day outcome-read horizon, so a truncated read would silently un-block.
     PG off / read error → None, reported by the caller as INDETERMINATE.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     _REGRESSION_PROPOSALS_SELECT_SQL, (REGRESSION_LIVENESS_DAYS,)
@@ -14383,32 +6455,6 @@ CONFOUND_MATERIAL_DROP = 0.20
 # Below this much elapsed post-apply time a rate is an artifact of its divisor.
 CONFOUND_MIN_POST_DAYS = 1.0
 
-_APPLIED_FOR_CONFOUND_SELECT_SQL = (
-    "SELECT target_agent, reviewed_at "
-    "FROM core.autoagent_proposals "
-    "WHERE status::text = 'applied' AND reviewed_at IS NOT NULL "
-    "AND target_agent IS NOT NULL "
-    "AND reviewed_at > now() - make_interval(days => %s) "
-    "ORDER BY reviewed_at DESC"
-)
-
-_OVERAGE_ROWS_SELECT_SQL = (
-    "SELECT agent_type, ts "
-    "FROM core.budget_overages "
-    "WHERE agent_type IS NOT NULL "
-    "AND ts > now() - make_interval(days => %s)"
-)
-
-
-class ConfoundSignature(NamedTuple):
-    """One agent's "patches landed, overage rate did not move" observation."""
-
-    agent: str
-    event_ts: datetime  # the agent's latest apply in the window — the dedup key
-    applied_count: int
-    pre_rate: float  # overage crossings per day before that apply
-    post_rate: float  # overage crossings per day after it
-
 
 def find_confound_signatures(
     applied_rows: list[tuple] | None,
@@ -14487,10 +6533,10 @@ def _fetch_applied_for_confound() -> list[tuple] | None:
     which agents actually received a patch. PG off / read error → None, reported
     by the caller as an OUTAGE.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(_APPLIED_FOR_CONFOUND_SELECT_SQL, (CONFOUND_WINDOW_DAYS,))
                 return cur.fetchall()
@@ -14508,10 +6554,10 @@ def _fetch_overage_rows() -> list[tuple] | None:
     2x the window: an apply at the far edge still needs a full pre-window behind
     it. PG off / read error → None, reported by the caller as an OUTAGE.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return None
     try:
-        with _pg_connect() as conn:
+        with pg_access._pg_connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(_OVERAGE_ROWS_SELECT_SQL, (2 * CONFOUND_WINDOW_DAYS,))
                 return cur.fetchall()
@@ -14529,7 +6575,7 @@ def alert_attribution_confound(*, now: datetime | None = None) -> None:
     Verdict on the row, both rates on the log line — the sibling detector's
     convention, and the only split the event table's columns can hold.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return
 
     applied_rows = _fetch_applied_for_confound()
@@ -14553,7 +6599,7 @@ def alert_attribution_confound(*, now: datetime | None = None) -> None:
             "over-packed delegation and an undisciplined agent write the same "
             "row; DETECTION-ONLY — no gate, no transition, no status mutation\n"
         )
-        _invoke_pg_helper(
+        loop_emit._invoke_pg_helper(
             {
                 "op": "write_autoagent_loop_event",
                 "args": {
@@ -14573,132 +6619,14 @@ def alert_attribution_confound(*, now: datetime | None = None) -> None:
 
 # -- Per-channel weekly done_with_concerns share watch ----------------------
 #
-# The emitter-criterion incident stepped both writer channels' weekly DWC share
-# within one deploy day on an unchanged workload, and nothing in the loop could
-# see it: the post-apply watch is keyed per applied proposal / per agent, so a
-# contract-text change affecting EVERY writer at once falls between its windows.
-# This watch is channel-keyed instead — the same grain as the tracking query in
-# the remediation plan.
+# A contract-text change can step every writer channel's weekly DWC share within
+# one deploy day on an unchanged workload. The post-apply watch is keyed per
+# applied proposal / per agent, so a change affecting EVERY writer at once falls
+# between its windows; this watch is channel-keyed instead.
 #
 # DETECTION-ONLY, and deliberately on its OWN eval_result token: the post-apply
 # token is consumed by the regression gate, so reusing it would silently turn a
 # channel observation into a proposal-application block.
-
-DWC_SHARE_ALARM_EVAL_RESULT = "dwc-share-regression"  # VARCHAR(32) verdict
-# Writer-emitted provenance only — synthesized channels are DWC by construction.
-DWC_SHARE_WRITER_CHANNELS = ("structuredoutput-completion", "hook-input")
-DWC_SHARE_TRAILING_WEEKS = 4
-DWC_SHARE_RELATIVE_MULTIPLE = 2.0
-DWC_SHARE_ABSOLUTE_FLOOR = 0.25
-# Per-week denominator floor, playing the role
-# POST_APPLY_REGRESSION_MIN_POST_OBSERVATIONS plays in the sibling watch: a
-# 1-row channel-week is a rate artifact, not a regression.
-DWC_SHARE_MIN_WEEK_OBSERVATIONS = 5
-# Trailing mean below which the doubling term is meaningless — 2x a near-zero
-# baseline fires on noise, so only the absolute term applies down there.
-DWC_SHARE_RELATIVE_MIN_BASELINE = 0.03
-
-
-class DwcShareAlarm(NamedTuple):
-    """One writer channel's weekly done_with_concerns share crossing a trigger."""
-
-    channel: str
-    week_start: datetime  # ISO-Monday bucket — the dedup key
-    share: float
-    baseline: float  # trailing-window mean, 0.0 when no week met the floor
-    total: int
-    dwc: int
-    trigger: str  # "relative", "absolute", or "relative+absolute"
-
-
-def _week_start(moment: datetime) -> datetime:
-    """ISO-Monday midnight bucket, matching the tracking query's date_trunc('week')."""
-    midnight = moment.replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight - timedelta(days=midnight.weekday())
-
-
-def find_dwc_share_alarms(
-    rows: list[dict] | None,
-    *,
-    now: datetime | None = None,
-) -> tuple[DwcShareAlarm, ...]:
-    """Writer channels whose current-week DWC share broke out of its own trend.
-
-    Args:
-        rows: outcome row dicts (attribution_source, record_ts, result), the
-            shape _pg_read_outcomes_since returns.
-        now: instant inside the week under test (injected by tests).
-
-    Trigger: current-week share >= DWC_SHARE_RELATIVE_MULTIPLE x the trailing
-    4-week mean, OR >= DWC_SHARE_ABSOLUTE_FLOOR. Both terms are denominator-
-    guarded — a week below DWC_SHARE_MIN_WEEK_OBSERVATIONS is excluded from the
-    current test and from the baseline, and the relative term needs a baseline
-    of at least DWC_SHARE_RELATIVE_MIN_BASELINE. A naive record_ts borrows the
-    reference tzinfo; a row without one cannot be bucketed and is skipped.
-    """
-    if not rows:
-        return ()
-
-    reference = now or datetime.now(timezone.utc)
-    current_week = _week_start(reference)
-    totals: dict[tuple[str, datetime], int] = {}
-    concerned: dict[tuple[str, datetime], int] = {}
-    for row in rows:
-        channel = (row.get("attribution_source") or "").strip()
-        if channel not in DWC_SHARE_WRITER_CHANNELS:
-            continue
-        record_ts = row.get("record_ts")
-        if not isinstance(record_ts, datetime):
-            continue
-        if record_ts.tzinfo is None and reference.tzinfo is not None:
-            record_ts = record_ts.replace(tzinfo=reference.tzinfo)
-        key = (channel, _week_start(record_ts))
-        totals[key] = totals.get(key, 0) + 1
-        if (row.get("result") or "") == "done_with_concerns":
-            concerned[key] = concerned.get(key, 0) + 1
-
-    found: list[DwcShareAlarm] = []
-    for channel in DWC_SHARE_WRITER_CHANNELS:
-        total = totals.get((channel, current_week), 0)
-        if total < DWC_SHARE_MIN_WEEK_OBSERVATIONS:
-            continue
-        dwc = concerned.get((channel, current_week), 0)
-        share = dwc / total
-        trailing: list[float] = []
-        for weeks_back in range(1, DWC_SHARE_TRAILING_WEEKS + 1):
-            past = (channel, current_week - timedelta(weeks=weeks_back))
-            past_total = totals.get(past, 0)
-            if past_total < DWC_SHARE_MIN_WEEK_OBSERVATIONS:
-                continue
-            trailing.append(concerned.get(past, 0) / past_total)
-        baseline = sum(trailing) / len(trailing) if trailing else 0.0
-        fired = [
-            name
-            for name, hit in (
-                (
-                    "relative",
-                    baseline >= DWC_SHARE_RELATIVE_MIN_BASELINE
-                    and share >= baseline * DWC_SHARE_RELATIVE_MULTIPLE,
-                ),
-                ("absolute", share >= DWC_SHARE_ABSOLUTE_FLOOR),
-            )
-            if hit
-        ]
-        if not fired:
-            continue
-        found.append(
-            DwcShareAlarm(
-                channel,
-                current_week,
-                share,
-                baseline,
-                total,
-                dwc,
-                "+".join(fired),
-            )
-        )
-    return tuple(found)
-
 
 def alert_dwc_share_regression(*, now: datetime | None = None) -> None:
     """Emit one loop event per writer channel whose weekly DWC share broke out.
@@ -14712,14 +6640,14 @@ def alert_dwc_share_regression(*, now: datetime | None = None) -> None:
     equal the raw core.outcomes tracking query's percentage. It is a relative /
     absolute breakout watch, not a reproduction of that band.
     """
-    if not HAS_PG_LOOP_WRITE or not HAS_PG_OUTCOME_READ:
+    if not pg_access.HAS_PG_LOOP_WRITE or not pg_access.HAS_PG_OUTCOME_READ:
         return
 
     reference = now or datetime.now(timezone.utc)
     # Trailing window + the partial current week, plus one bucket of slack.
     span_days = (DWC_SHARE_TRAILING_WEEKS + 2) * 7
     try:
-        rows = _pg_read_outcomes_since(reference.timestamp() - span_days * 86400)
+        rows = pg_access._pg_read_outcomes_since(reference.timestamp() - span_days * 86400)
     except Exception as exc:  # noqa: BLE001 — fail-OPEN: read error must not alert
         sys.stderr.write(
             f"[daemon-cycle] WARN: DWC-share watch SKIPPED — outcome read failed "
@@ -14740,7 +6668,7 @@ def alert_dwc_share_regression(*, now: datetime | None = None) -> None:
             "criterion or its contract text is the first place to look; "
             "DETECTION-ONLY — no gate, no transition, no status mutation\n"
         )
-        _invoke_pg_helper(
+        loop_emit._invoke_pg_helper(
             {
                 "op": "write_autoagent_loop_event",
                 "args": {
@@ -14758,69 +6686,6 @@ def alert_dwc_share_regression(*, now: datetime | None = None) -> None:
         )
 
 
-# -- Per-agent grouping -----------------------------------------------------
-
-
-def _group_patterns_by_agent(
-    patterns: list[Pattern],
-    *,
-    agent_cap: int,
-) -> list[tuple[str, list[Pattern]]]:
-    """Group patterns by .agent → list of (agent, [patterns]), agent cap applied.
-
-    Group order = each agent's first-appearance order (input is freq DESC, so the
-    highest-frequency agent comes first — high-freq priority when agent_cap < passing
-    agents). Within-group pattern order also preserves the input (freq DESC).
-
-    Args:
-        patterns: the power check's passing patterns (freq DESC).
-        agent_cap: max passing agents to process (UNLIMITED_AGENTS = unlimited).
-
-    Returns:
-        list of (agent, patterns) tuples — at most agent_cap.
-    """
-    grouped: dict[str, list[Pattern]] = {}
-    order: list[str] = []
-    for p in patterns:
-        if p.agent not in grouped:
-            grouped[p.agent] = []
-            order.append(p.agent)
-        grouped[p.agent].append(p)
-    capped = order if agent_cap >= UNLIMITED_AGENTS else order[:agent_cap]
-    return [(agent, grouped[agent]) for agent in capped]
-
-
-def _consolidated_pattern_label(agent: str, patterns: list[Pattern]) -> str:
-    """Compute the consolidated proposal's pattern_label (schema/dedup/monitor compatible).
-
-    - single pattern → that pattern's label as-is (preserve the simple case).
-    - multiple patterns → "<agent> multi-signal consolidation (<distinct label join>)".
-      distinct labels preserve input order (freq DESC), dedup, joined by ' / '.
-      Truncated at 200 chars (PG column + monitor display protection).
-
-    pattern_label is part of the dedup key (cycle_date, pattern_label,
-    target_file), so one proposal per agent per cycle → key stable.
-    """
-    if not patterns:
-        return f"{agent} multi-signal consolidation"
-    # _remap_display_label is the SOLE display/persist mutation (D1): the persisted
-    # pattern_label carries the accurate SOFT label when the pattern-1 FAIL literal
-    # (EN+KO) is present, while Pattern.label itself stays FAIL for the anti-fossil
-    # gates. Dedup keys on the RAW label so two FAIL-literal patterns collapse before
-    # the single remap.
-    if len(patterns) == 1:
-        return _remap_display_label(patterns[0].label)
-    seen: set[str] = set()
-    distinct: list[str] = []
-    for p in patterns:
-        if p.label not in seen:
-            seen.add(p.label)
-            distinct.append(_remap_display_label(p.label))
-    joined = " / ".join(distinct)
-    label = f"{agent} multi-signal consolidation ({joined})"
-    return label[:200]
-
-
 # -- Top-level cycle --------------------------------------------------------
 
 
@@ -14832,18 +6697,17 @@ def _pg_import_degradation_lines() -> list[str]:
     entry — so a degraded PG layer is reported LOUDLY where it matters
     (Precondition Loud-Fail), while a bare CLI import of this module (which never
     calls run_cycle) stays silent per the CliExitContract clean-path contract.
-    The captured exception carries the cause (e.g. missing psycopg) that the
-    removed import-time stderr writes used to surface.
+    The captured exception carries the cause (e.g. missing psycopg).
     """
     lines: list[str] = []
-    if _PG_OUTCOME_IMPORT_EXC is not None:
-        exc = _PG_OUTCOME_IMPORT_EXC
+    if pg_access._PG_OUTCOME_IMPORT_EXC is not None:
+        exc = pg_access._PG_OUTCOME_IMPORT_EXC
         lines.append(
             "[daemon-cycle] WARN: PG outcome/pattern read disabled (optional "
             f"dependency import failed): {type(exc).__name__}: {exc}\n"
         )
-    if _PG_LOOP_IMPORT_EXC is not None:
-        exc = _PG_LOOP_IMPORT_EXC
+    if pg_access._PG_LOOP_IMPORT_EXC is not None:
+        exc = pg_access._PG_LOOP_IMPORT_EXC
         lines.append(
             "[daemon-cycle] WARN: PG loop-event write disabled (optional "
             "dependency import failed; falling back to subprocess): "
@@ -14854,152 +6718,10 @@ def _pg_import_degradation_lines() -> list[str]:
 
 # -- MANIFEST ingest and rotation (core.spawn_manifest) ----------------------
 
-MANIFEST = SimpleNamespace(
-    LOG_NAME="inject-scope-rules.manifest.log",
-    # Spool name contract shared with hooks/inject-scope-rules.sh → INJECT_MANIFEST_SPOOL_SUFFIX_RE.
-    SPOOL_SUFFIX_RE=re.compile(r"[0-9]{8}T[0-9]{6}Z\.[0-9]+\.spool"),
-    # Lesson fields: the v1.0.1 hook's shape, still in upgrading installs' live logs.
-    # Exposure fields (inject-scope-rules.sh → get_canary_exposure_fields): a form no column holds → no match.
-    # Digit caps = COLUMN_MAX widths → int() never meets a run past its 4300-digit limit (Python ≥3.11).
-    LINE_RE=re.compile(
-        r"(?P<ts>\S+) \[inject-scope-rules\] MANIFEST agent_id=(?P<agent_id>\S+)"
-        r"(?: session_id=(?P<session_id>\S+))? agent=(?P<agent>\S+)"
-        r" ctx_bytes=(?P<ctx_bytes>[0-9]{1,10})(?: digest=\S+)?"
-        r"(?: lessons=\S+ lesson_truncated=[0-9]+)?"
-        r"(?: arm=(?P<arm>[01]|none) salt_id=(?P<salt_id>0|[1-9][0-9]{0,18}|none)"
-        r" delivered=(?P<delivered>[01]) delivered_hash=(?P<delivered_hash>[0-9a-f]{64}|none))?"
-        r" blocks=(?P<blocks>.*)"
-    ),
-    NONE_VALUE="none",
-    UNKNOWN_ID="unknown",
-    AGENT_TYPE_MAX_CHARS=64,
-    # PostgreSQL column types: ctx_bytes INTEGER, salt_id BIGINT.
-    COLUMN_MAX=SimpleNamespace(INTEGER=2**31 - 1, BIGINT=2**63 - 1),
-    STORED_OFFSETS_SQL="SELECT line_offset FROM core.spawn_manifest WHERE spool = %(spool)s",
-    # The migration adding arm, salt_id, delivered and delivered_hash.
-    EXPOSURE_MIGRATION="20261009000000_add_spawn_manifest_arm_fields",
-    # every open trial's stored delivered rows of another canary text, in one statement
-    # three parallel arrays, one element per trial: agent (hook_path_safe_key form), commit, hash
-    # IS DISTINCT FROM: a delivered row with no hash is another text's row, which <> would drop
-    OTHER_HASH_ROWS_SQL=(
-        "SELECT m.spool, m.line_offset, m.agent_id, m.agent_type, m.session_id, m.started_at, "
-        "m.ctx_bytes, m.blocks, m.arm, m.salt_id, m.delivered, m.delivered_hash "
-        "FROM core.spawn_manifest m JOIN unnest("
-        "%(agents)s::text[], %(floors)s::timestamptz[], %(hashes)s::text[]"
-        ") AS trial(agent, floor, text_sha256) ON m.agent_type = trial.agent "
-        "WHERE m.delivered AND m.started_at >= trial.floor "
-        "AND m.delivered_hash IS DISTINCT FROM trial.text_sha256 ORDER BY m.id"
-    ),
-)
-MANIFEST_SPOOL_CLOSED_EVAL_RESULT = "manifest-spool-closed"
-
-# Optional, not `str | None`: an install's CLT python3 3.9 cannot evaluate the union.
-# arm, salt id, delivered, delivered hash — all None on a line predating the fields.
-ManifestExposure = tuple[Optional[int], Optional[int], Optional[bool], Optional[str]]  # noqa: UP045
-
-
-class ManifestRow(NamedTuple):
-    """One MANIFEST line in core.spawn_manifest column order, the spool column excluded."""
-
-    line_offset: int
-    agent_id: str | None
-    agent_type: str
-    session_id: str | None
-    started_at: datetime
-    ctx_bytes: int
-    blocks: str
-    arm: int | None
-    salt_id: int | None
-    delivered: bool | None
-    delivered_hash: str | None
-
-
-class StoredManifestRow(NamedTuple):
-    """A row read back from core.spawn_manifest, with the spool that names its line."""
-
-    spool: str
-    row: ManifestRow
-
-
-class ManifestExposureAbsent(Exception):
-    """core.spawn_manifest has no exposure columns: no stored row says what was delivered."""
-
-    def __init__(self) -> None:
-        super().__init__(
-            "core.spawn_manifest has no exposure columns "
-            f"(apply migration {MANIFEST.EXPOSURE_MIGRATION})"
-        )
-
-
-@dataclass
-class ManifestSpoolClose:
-    """One spool's final re-read, recorded at its unlink."""
-
-    spool: str
-    lines_read: int
-    rows_present: int
-
-
-@dataclass
-class DeliveryBinding:
-    """One ingest's open-A/A state for its delivered rows: read at the first, voided at most once."""
-
-    agents_dir: Path
-    is_read: bool = False
-    roster: frozenset[str] = frozenset()  # roster agents in the hook_path_safe_key form
-    latest: AaStart | None = None
-    fault: str | None = None  # set → no row is bound this ingest
-    is_voided: bool = False
-    trials: dict[str, TrialBinding] = field(default_factory=dict)  # agent → its open live trial
-    voided: set[str] = field(default_factory=set)  # trial keys voided this ingest
-
-
-class TrialBinding(NamedTuple):
-    """An open live trial as the ingest binds to it."""
-
-    agent: str
-    key: str
-    pattern_id: int | None
-    text_sha256: str | None
-    committed_at: datetime  # the pre-registration's recorded_at
-    started_at: datetime | None  # None = no start record readable
-
-
-class SaltRows(NamedTuple):
-    """One salt read: the A/A salt ids, and each decided live pre-registration's (agent, hash)."""
-
-    aa_ids: frozenset[int]
-    decided: dict[int, tuple[str, str | None]]
-
-
-class TrialVoid(NamedTuple):
-    """A trial-leg foreign-hash void, named by the delivered row that voids the trial."""
-
-    key: str
-    agent: str
-    pattern_id: int | None
-    text_sha256: str | None  # None = no hash the hook recorded
-    spool: str
-    line_offset: int
-
-
-@dataclass
-class ManifestIngest:
-    """One cycle's ingest: ``status`` is ``ok`` or ``skipped:<reason>``."""
-
-    status: str
-    closed: list[ManifestSpoolClose] = field(default_factory=list)
-    rotated_to: str | None = None
-
 
 def get_manifest_log_path() -> Path:
     """The hook's live MANIFEST log under the install log root (hooks/hook-utils.sh → HOOK_LOG_DIR)."""
     return ga_paths.get_log_root() / MANIFEST.LOG_NAME
-
-
-def get_manifest_ingest_lock_path(live_log: Path) -> Path:
-    """The lock serializing ingests of one live log; beside it, so every install resolves it alike."""
-    return live_log.with_name(f"{live_log.name}.ingest.lock")
 
 
 def ingest_manifest_log(
@@ -15023,10 +6745,10 @@ def ingest_manifest_log(
     any other check, whether or not the PG layer imports: no read, no lock file, no rename, no
     binding.
     """
-    refusal = _get_install_refusal(_INSTALL_ROOT)
+    refusal = _get_install_refusal(install_tree._INSTALL_ROOT)
     if refusal is not None:
         return _skip_manifest_ingest(refusal)
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return _skip_manifest_ingest("PG write layer unavailable")
     if not live_log.parent.is_dir():
         return ManifestIngest(status="skipped:no log root")
@@ -15035,7 +6757,7 @@ def ingest_manifest_log(
     )
     # Probe before the lock file is created → an unreachable install's log root stays untouched.
     try:
-        name_rows = _pg_count_spawn_manifest(new_spool.name)
+        name_rows = pg_access._pg_count_spawn_manifest(new_spool.name)
     except Exception as exc:  # noqa: BLE001 — psycopg and schema faults vary; named WARN below
         return _skip_manifest_ingest(
             f"PG unreachable or core.spawn_manifest absent: {_describe_fault(exc)}"
@@ -15063,518 +6785,9 @@ def ingest_manifest_log(
         )
 
 
-def _skip_manifest_ingest(reason: str) -> ManifestIngest:
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: manifest ingest skipped — {reason}; "
-        "spools and the live log left as they were\n"
-    )
-    return ManifestIngest(status=f"skipped:{reason}")
-
-
-def _ingest_manifest_under_lock(
-    live_log: Path,
-    new_spool: Path,
-    *,
-    is_name_free: bool,
-    event_ts: str,
-    binding: DeliveryBinding,
-) -> ManifestIngest:
-    ingest = ManifestIngest(status="ok")
-    for spool in _find_manifest_spools(live_log):
-        try:
-            ingest.closed.append(_close_manifest_spool(spool, event_ts=event_ts, binding=binding))
-        except Exception as exc:  # noqa: BLE001 — PG or filesystem fault; named WARN below
-            ingest.status = f"skipped:spool {spool.name} kept"
-            sys.stderr.write(
-                f"[daemon-cycle] WARN: manifest ingest: spool {spool.name} kept, live log "
-                f"not rotated — {_describe_fault(exc)}\n"
-            )
-            return ingest
-    try:
-        if not live_log.is_file() or live_log.stat().st_size == 0:
-            return ingest
-        if not is_name_free:
-            ingest.status = f"skipped:spool name {new_spool.name} already ingested"
-            sys.stderr.write(
-                f"[daemon-cycle] WARN: manifest ingest: {new_spool.name} already holds "
-                "rows — live log not rotated this cycle\n"
-            )
-            return ingest
-        live_log.rename(new_spool)
-    except OSError as exc:  # e.g. the hook backstop removed the live log
-        ingest.status = f"skipped:rotation of {live_log.name} failed"
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: manifest ingest: live log {live_log.name} not "
-            f"rotated — stat or rename failed: {type(exc).__name__}: {exc}\n"
-        )
-        return ingest
-    ingest.rotated_to = new_spool.name
-    try:
-        rows, _ = _get_manifest_rows(new_spool.read_bytes(), is_final=False)
-        _pg_write_spawn_manifest(new_spool.name, rows)
-    except Exception as exc:  # noqa: BLE001 — the next cycle's re-read retries it; named WARN
-        ingest.status = f"skipped:spool {new_spool.name} kept"
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: manifest ingest: spool {new_spool.name} kept for the next "
-            f"cycle's re-read — {_describe_fault(exc)}\n"
-        )
-    else:
-        # is_name_free proved the spool held no row → every row read here is new
-        bind_manifest_deliveries(new_spool.name, rows, binding)
-    return ingest
-
-
-def _find_manifest_spools(live_log: Path) -> list[Path]:
-    prefix = f"{live_log.name}."
-    return sorted(
-        path
-        for path in live_log.parent.glob(f"{live_log.name}.*.spool")
-        if MANIFEST.SPOOL_SUFFIX_RE.fullmatch(path.name.removeprefix(prefix))
-    )
-
-
-def _close_manifest_spool(
-    spool: Path, *, event_ts: str, binding: DeliveryBinding
-) -> ManifestSpoolClose:
-    """Final re-read → commit → binding of the rows it added → unlink → the lines-read vs
-    rows-present record."""
-    rows, lines_read = _get_manifest_rows(spool.read_bytes(), is_final=True)
-    unstored = _get_unstored_deliveries(spool.name, rows)
-    rows_present = _pg_write_spawn_manifest(spool.name, rows)
-    bind_manifest_deliveries(spool.name, unstored, binding)
-    spool.unlink()
-    close = ManifestSpoolClose(spool=spool.name, lines_read=lines_read, rows_present=rows_present)
-    lines_without_row = _get_lines_without_row(close)
-    if lines_without_row:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: manifest spool {spool.name} closed with "
-            f"{lines_without_row} line(s) without a row (unparseable)\n"
-        )
-    _invoke_pg_helper(
-        {
-            "op": "write_autoagent_loop_event",
-            "args": {
-                "event_ts": event_ts,
-                "agent": "daemon-cycle",
-                "eval_result": MANIFEST_SPOOL_CLOSED_EVAL_RESULT,
-                # Read as rule-line changes by the monitor → spool counts stay off.
-                "changes_added": 0,
-                "changes_removed": 0,
-                "rice": None,
-                "subject": spool.name,
-                "lines_read": lines_read,
-                "lines_without_row": lines_without_row,
-            },
-        }
-    )
-    return close
-
-
-def _get_lines_without_row(close: ManifestSpoolClose) -> int:
-    return max(0, close.lines_read - close.rows_present)
-
-
-def _get_unstored_deliveries(spool: str, rows: list[ManifestRow]) -> list[ManifestRow]:
-    """Delivered rows the database does not hold yet — a re-read binds only these. Raises on a
-    PG fault, so the spool is kept."""
-    delivered = [row for row in rows if row.delivered]
-    if not delivered:
-        return []
-    stored = _read_stored_manifest_offsets(spool)
-    return [row for row in delivered if row.line_offset not in stored]
-
-
-def bind_manifest_deliveries(
-    spool: str, rows: list[ManifestRow], binding: DeliveryBinding
-) -> None:
-    """Bind each delivered row to a trial (plan → Read-side binding); never raises.
-
-    - A row of an agent with an open live trial, started at or after its pre-registration's
-      commit: the trial's canary hash binds — filed at the start when started at or after the
-      start record's second, else in no arm; a racing row is neither bound nor foreign; any
-      other hash voids the trial through its <live trial key>:decision row and the file is
-      removed — once per trial and ingest; a void the ledger does not take is not held: that
-      cycle's trial stage reads the stored row again (run_trial_stage).
-    - Any other roster row started in the open A/A's window binds to it: a delivered hash other
-      than the A/A text's voids the A/A, whatever salt the row carries.
-    - Any other row is a delivery with no open trial: its unbound row, a named WARN, and its
-      agent's canary file removed unless the agent has an open trial — no racing row gets any.
-    - A racing row: its salt names an aa-start or aa-restart row and its hash is the A/A text's,
-      or its salt names a decided live pre-registration of its own agent and its hash is that
-      pre-registration's canary hash.
-    - The open state unreadable → no row bound, a named WARN with the count; on the A/A leg and
-      the no-trial branch those rows are never bound later — an open live trial's are judged
-      from the store at that cycle's trial stage (run_trial_stage).
-    - The salt rows unreadable → the rows the racing predicate judges (a trial row of another
-      hash, a row bound to no open trial or A/A) stay unbound, a named WARN with the count: no
-      trial voided, no file removed; trial-hash and A/A rows still bind. A row bound to no open
-      trial or A/A is never bound later; a trial row of another hash is judged from the store
-      at that cycle's trial stage.
-    """
-    delivered = [row for row in rows if row.delivered]
-    if not delivered:
-        return
-    _read_binding_state(binding)
-    if binding.fault is not None:
-        _warn_unbound(spool, len(delivered), binding.fault)
-        return
-    in_trial = [row for row in delivered if _get_row_trial(row, binding) is not None]
-    trial_offsets = {row.line_offset for row in in_trial}
-    outside = [
-        row
-        for row in delivered
-        if row.line_offset not in trial_offsets and not _bind_to_open_aa(row, binding)
-    ]
-    foreign = [row for row in in_trial if not _is_trial_hash(row, binding)]
-    _log_trial_filing(spool, [row for row in in_trial if row not in foreign], binding)
-    _bind_unjudged(spool, UnjudgedRows(foreign, outside), binding)
-
-
-def _read_binding_state(binding: DeliveryBinding) -> None:
-    if binding.is_read:
-        return
-    binding.is_read = True
-    binding.roster = frozenset(
-        CANARY.UNSAFE_KEY.sub("", agent) for agent in _agent_roster(binding.agents_dir)
-    )
-    try:
-        binding.latest = _read_open_aa_start()
-    except AaStateUnreadable as exc:
-        binding.fault = f"open A/A state unreadable: {exc}"
-        return
-    try:
-        binding.trials = _read_trial_bindings()
-    except Exception as exc:  # noqa: BLE001 — any read fault leaves the rows unbound, named
-        binding.fault = f"open trial state unreadable: {_describe_fault(exc)}"
-
-
-def _read_trial_bindings() -> dict[str, TrialBinding]:
-    """Agent (hook_path_safe_key form) → its open live trial, the latest when several; raises on a
-    PG fault."""
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(LIVE_TRIAL.BINDING_SQL, (TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION,))
-        rows = cur.fetchall()
-    return _get_trial_bindings(
-        TrialBinding(
-            agent, key, pattern_id, text_sha256, committed_at, _get_start_instant(started_at)
-        )
-        for agent, key, pattern_id, text_sha256, committed_at, started_at in rows
-    )
-
-
-def _get_trial_bindings(trials: Iterable[TrialBinding]) -> dict[str, TrialBinding]:
-    """The one mapping rule of the ingest and the trial stage: agent (hook_path_safe_key form) →
-    its open live trial; trials given in id order → the latest when several."""
-    return {CANARY.UNSAFE_KEY.sub("", trial.agent): trial for trial in trials}
-
-
-def _get_start_instant(value: str | None) -> datetime | None:
-    """The start record's started_at; unreadable → None, so no row is filed at a guessed start."""
-    try:
-        return datetime.fromisoformat(value) if isinstance(value, str) else None
-    except ValueError:
-        return None
-
-
-def _get_row_trial(row: ManifestRow, binding: DeliveryBinding) -> TrialBinding | None:
-    """The agent's open trial when the row started at or after its commit's second."""
-    trial = binding.trials.get(row.agent_type)
-    if trial is None or row.started_at < _get_trial_floor(trial):
-        return None
-    return trial
-
-
-def _get_trial_floor(trial: TrialBinding) -> datetime:
-    """The commit's second: a MANIFEST started_at carries whole seconds, recorded_at finer."""
-    return trial.committed_at.replace(microsecond=0)
-
-
-def _is_trial_hash(row: ManifestRow, binding: DeliveryBinding) -> bool:
-    return row.delivered_hash == binding.trials[row.agent_type].text_sha256
-
-
-def _log_trial_filing(spool: str, rows: list[ManifestRow], binding: DeliveryBinding) -> None:
-    """One INFO line per trial: its rows bound, and how many are filed at its start."""
-    by_trial: dict[str, list[ManifestRow]] = defaultdict(list)
-    for row in rows:
-        by_trial[row.agent_type].append(row)
-    for agent, bound in by_trial.items():
-        trial = binding.trials[agent]
-        start = trial.started_at.replace(microsecond=0) if trial.started_at else None
-        filed = sum(1 for row in bound if start is not None and row.started_at >= start)
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: manifest binding — trial {trial.key}: {len(bound)} delivered "
-            f"row(s) of {spool} bound, {filed} filed at its start, {len(bound) - filed} in no arm\n"
-        )
-
-
-class UnjudgedRows(NamedTuple):
-    """An ingest's delivered rows the racing predicate judges."""
-
-    foreign: list[ManifestRow]  # in an open trial, another hash than the trial's
-    outside: list[ManifestRow]  # bound to no open trial or A/A
-
-
-def _bind_unjudged(spool: str, unjudged: UnjudgedRows, binding: DeliveryBinding) -> None:
-    """The rows the racing predicate judges: one salt read; a fault leaves them unbound, named."""
-    foreign, outside = unjudged
-    rows = foreign + outside
-    if not rows:
-        return
-    try:
-        salts = _read_salt_rows(frozenset(row.salt_id for row in rows if row.salt_id is not None))
-    except Exception as exc:  # noqa: BLE001 — any read fault leaves the rows unbound, named
-        _warn_unbound(spool, len(rows), f"salt rows unreadable: {_describe_fault(exc)}")
-        return
-    for row in foreign:
-        if not _is_racing_row(row, salts):
-            _void_trial_row(spool, row, binding)
-    for row in outside:
-        if not _is_racing_row(row, salts):
-            _bind_outside_window(spool, row, binding)
-
-
-def _is_racing_row(row: ManifestRow, salts: SaltRows) -> bool:
-    if row.salt_id in salts.aa_ids:
-        return row.delivered_hash == _get_text_sha256(CANARY.AA_TEXT)
-    decided = salts.decided.get(row.salt_id) if row.salt_id is not None else None
-    return decided == (row.agent_type, row.delivered_hash)
-
-
-def _bind_to_open_aa(row: ManifestRow, binding: DeliveryBinding) -> bool:
-    """True = the row binds to the open A/A; the first foreign hash voids it."""
-    latest = binding.latest
-    if latest is None or row.agent_type not in binding.roster:
-        return False
-    # started_at is whole seconds → floored start keeps a first-second delivery in the window
-    if row.started_at < latest.window_start.replace(microsecond=0):
-        return False
-    if row.delivered_hash != _get_text_sha256(CANARY.AA_TEXT) and not binding.is_voided:
-        binding.is_voided = True
-        _void_aa(latest, row.agent_type, row.delivered_hash)
-    return True
-
-
-def _bind_outside_window(spool: str, row: ManifestRow, binding: DeliveryBinding) -> None:
-    """A delivery with no open trial: its unbound row and WARN; the file removed unless the agent
-    has an open trial, which owns it."""
-    _write_unbound_delivery(spool, row)
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: manifest binding — {row.agent_type} canary delivered with no "
-        f"open trial ({spool} line {row.line_offset}, salt_id={row.salt_id}, "
-        f"delivered_hash={row.delivered_hash})\n"
-    )
-    if row.agent_type not in binding.trials:
-        _delete_canaries(
-            [_get_canary_path(row.agent_type)], "delivered with no open trial", STAGE_AREA.BINDING
-        )
-
-
-def _void_trial_row(spool: str, row: ManifestRow, binding: DeliveryBinding) -> None:
-    """The trial's first foreign row voids it and removes its file whether or not the row lands;
-    a later one binds silently."""
-    trial = binding.trials[row.agent_type]
-    if trial.key in binding.voided:
-        return
-    binding.voided.add(trial.key)
-    void = TrialVoid(
-        trial.key, trial.agent, trial.pattern_id, row.delivered_hash, spool, row.line_offset
-    )
-    _write_trial_void(void, STAGE_AREA.BINDING)
-    _delete_canaries(
-        [_get_canary_path(trial.agent)], f"trial {trial.key} voided", STAGE_AREA.BINDING
-    )
-
-
-def _write_trial_void(void: TrialVoid, area: str) -> None:
-    """Its <live trial key>:decision row; a void the ledger did not take WARNs and is not held —
-    the next trial stage reads the stored row again."""
-    detail = {"reason": CANARY.VOID_REASON, "agent": void.agent, "text_sha256": void.text_sha256}
-    try:
-        landed = _write_live_decision(void.key, void.agent, void.pattern_id, {"void": detail})
-    except Exception as exc:  # noqa: BLE001 — a record fault, never a failed cycle
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: {area} — trial {void.key} void not recorded: "
-            f"{_get_void_cause(void)}): "
-            f"{_describe_fault(exc)}; not held — the next trial stage reads its stored row "
-            "again; no canary is written or renewed for that trial at this cycle's trial stage\n"
-        )
-        return
-    _log_trial_void(void, area, landed)
-
-
-def _get_void_cause(void: TrialVoid) -> str:
-    label = void.text_sha256 or "(unrecorded)"
-    return (
-        f"{void.agent}'s canary text {label} is not the pre-registered one "
-        f"({void.spool} line {void.line_offset}"
-    )
-
-
-def _log_trial_void(void: TrialVoid, area: str, landed: int) -> None:
-    if landed == 1:
-        sys.stderr.write(
-            f"[daemon-cycle] WARN: {area} — trial {void.key} voided: {_get_void_cause(void)}, "
-            f"{void.key}:decision)\n"
-        )
-    else:
-        sys.stderr.write(
-            f"[daemon-cycle] INFO: {area} — trial {void.key}: no foreign-hash void written "
-            f"({_DECISION_UNLANDED})\n"
-        )
-
-
-def _write_unbound_delivery(spool: str, row: ManifestRow) -> None:
-    """The ledger row the doctor reads for a delivery bound to no trial; keyed by its spool line,
-    so a re-read adds none."""
-    event = TRIAL_LEDGER.EVENT.CANARY_UNBOUND_DELIVERY
-    payload = {
-        "agent": row.agent_type,
-        "spool": spool,
-        "line_offset": row.line_offset,
-        "salt_id": row.salt_id,
-        "delivered_hash": row.delivered_hash,
-    }
-    _write_aa_row(event, payload, f"{event}:{spool}:{row.line_offset}", agent=row.agent_type)
-
-
-def _warn_unbound(spool: str, count: int, cause: str) -> None:
-    sys.stderr.write(
-        f"[daemon-cycle] WARN: manifest binding — {cause}; {count} delivered row(s) of {spool} "
-        "left unbound\n"
-    )
-
-
-def _get_manifest_rows(data: bytes, *, is_final: bool) -> tuple[list[ManifestRow], int]:
-    """Spool bytes → (rows, lines read); line_offset = the 0-based line ordinal.
-
-    An unterminated last line may still be mid-append, so only the final re-read takes it.
-    """
-    lines = data.split(b"\n")
-    tail = lines.pop()
-    if is_final and tail:
-        lines.append(tail)
-    rows = [
-        row
-        for offset, raw in enumerate(lines)
-        if (row := _get_manifest_row(offset, raw.decode("utf-8", "replace"))) is not None
-    ]
-    return rows, len(lines)
-
-
-def _get_manifest_row(offset: int, line: str) -> ManifestRow | None:
-    match = MANIFEST.LINE_RE.fullmatch(line)
-    # NUL: psycopg refuses it in a text field → the spool's insert fails every cycle.
-    if match is None or "\x00" in line:
-        return None
-    try:
-        started_at = datetime.strptime(match["ts"], "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=timezone.utc
-        )
-    except ValueError:
-        return None
-    ctx_bytes = int(match["ctx_bytes"])
-    agent_type = match["agent"]
-    exposure = _get_manifest_exposure(match)
-    if not _is_manifest_row_insertable(ctx_bytes, agent_type, exposure[1]):
-        return None
-    return ManifestRow(
-        offset,
-        _get_manifest_id(match["agent_id"]),
-        agent_type,
-        _get_manifest_id(match["session_id"]),
-        started_at,
-        ctx_bytes,
-        match["blocks"],
-        *exposure,
-    )
-
-
-def _is_manifest_row_insertable(ctx_bytes: int, agent_type: str, salt_id: int | None) -> bool:
-    # Over a spawn_manifest column bound → uninsertable → no row, not a stuck spool.
-    return (
-        ctx_bytes <= MANIFEST.COLUMN_MAX.INTEGER
-        and len(agent_type) <= MANIFEST.AGENT_TYPE_MAX_CHARS
-        and (salt_id is None or salt_id <= MANIFEST.COLUMN_MAX.BIGINT)
-    )
-
-
-def _get_manifest_id(value: str | None) -> str | None:
-    return None if value in (None, MANIFEST.UNKNOWN_ID) else value
-
-
-def _get_manifest_exposure(match: re.Match[str]) -> ManifestExposure:
-    if match["delivered"] is None:
-        return (None, None, None, None)
-    return (
-        _get_manifest_number(match["arm"]),
-        _get_manifest_number(match["salt_id"]),
-        match["delivered"] == "1",
-        None if match["delivered_hash"] == MANIFEST.NONE_VALUE else match["delivered_hash"],
-    )
-
-
-def _get_manifest_number(value: str) -> int | None:
-    return None if value == MANIFEST.NONE_VALUE else int(value)
-
-
-def _read_stored_manifest_offsets(spool: str) -> frozenset[int]:
-    """The line offsets core.spawn_manifest already holds for one spool. Raises on a PG fault."""
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(MANIFEST.STORED_OFFSETS_SQL, {"spool": spool})
-        return frozenset(offset for (offset,) in cur.fetchall())
-
-
-def _read_salt_rows(salt_ids: frozenset[int]) -> SaltRows:
-    """The given salt ids naming an aa-start or aa-restart row, and those naming a decided live
-    pre-registration with its agent (hook_path_safe_key form) and canary hash. Raises on a PG
-    fault."""
-    if not salt_ids:
-        return SaltRows(frozenset(), {})
-    events = TRIAL_LEDGER.EVENT
-    params = {
-        "events": [events.AA_START, events.AA_RESTART, events.LIVE_PREREGISTRATION],
-        "ids": sorted(salt_ids),
-    }
-    with _pg_connect() as conn, conn.cursor() as cur:
-        cur.execute(AA.SQL.SALT_ROWS, params)
-        rows = cur.fetchall()
-    aa_ids = frozenset(row_id for row_id, event, *_ in rows if event != events.LIVE_PREREGISTRATION)
-    decided = {
-        row_id: (CANARY.UNSAFE_KEY.sub("", agent), text_sha256)
-        for row_id, event, agent, text_sha256, is_decided in rows
-        if event == events.LIVE_PREREGISTRATION and is_decided
-    }
-    return SaltRows(aa_ids, decided)
-
-
-def _read_other_hash_rows(trials: Mapping[str, TrialBinding]) -> list[StoredManifestRow]:
-    """Each mapped agent's stored delivered rows from its trial's commit second whose hash is not
-    that trial's canary hash — a row with no hash included — in id order.
-
-    Raises ManifestExposureAbsent on a schema without the exposure columns, never an empty
-    result: 'no row' there would read as 'no other text delivered'. Raises on any other PG fault.
-    """
-    agents = sorted(trials)
-    params = {
-        "agents": agents,
-        "floors": [_get_trial_floor(trials[agent]) for agent in agents],
-        "hashes": [trials[agent].text_sha256 for agent in agents],
-    }
-    try:
-        with _pg_connect() as conn, conn.cursor() as cur:
-            cur.execute(MANIFEST.OTHER_HASH_ROWS_SQL, params)
-            rows = cur.fetchall()
-    except Exception as exc:
-        if getattr(exc, "sqlstate", None) != AA.UNDEFINED_COLUMN_SQLSTATE:
-            raise
-        raise ManifestExposureAbsent from exc
-    return [StoredManifestRow(spool, ManifestRow(*columns)) for spool, *columns in rows]
-
-
 def run_cycle(
     *,
-    limit: int = DEFAULT_PATTERN_LIMIT,
+    limit: int | None = DEFAULT_PATTERN_LIMIT,
     log_path: Path = DEFAULT_LEARNING_LOG,
     agents_dir: Path = DEFAULT_AGENTS_DIR,
     skip_haiku: bool = False,
@@ -15585,7 +6798,7 @@ def run_cycle(
 
     Only a power-passing pattern reaches generation: any other verdict parks it for
     this cycle, counted and re-checked next cycle; a floor-failing keyed pattern gets
-    no verdict, so it is not counted but skipped by name (N49's stale-pattern-skip).
+    no verdict, so it is not counted but skipped by name (stale-pattern-skip).
     _run_generation_loop runs the
     per-agent flow — pattern → patch proposal → classification → pre-verify as a
     compliance filter → safety routing; a verified non-safety candidate gets its live
@@ -15608,7 +6821,7 @@ def run_cycle(
     Returns the in-memory CycleReport. Caller decides where to persist it.
     """
     if not skip_loop_emit:
-        refusal = _get_install_refusal(_INSTALL_ROOT)
+        refusal = _get_install_refusal(install_tree._INSTALL_ROOT)
         if refusal is not None:
             raise InstallRefusedError(refusal)
     now = datetime.now(timezone.utc)
@@ -15619,17 +6832,28 @@ def run_cycle(
     for _warn_line in _pg_import_degradation_lines():
         sys.stderr.write(_warn_line)
     agent_cap = _resolve_agent_limit(limit)
+    spend_ledger._CYCLE_LEDGER = CycleSpendLedger(
+        ceiling=_parse_cycle_ceiling(CYCLE_MAX_BUDGET_USD), max_agents=agent_cap
+    )
+    if CYCLE_BUDGET_ERROR:
+        sys.stderr.write(
+            f"[daemon-cycle] CRIT: daemon-config.json cycle_max_budget_usd rejected — "
+            f"{CYCLE_BUDGET_ERROR}; no agent is generated this cycle until it is fixed "
+            f"(path={DAEMON_CONFIG_PATH})\n"
+        )
     report = CycleReport(
         cycle_date=now.strftime("%Y-%m-%d"),
         generated_at=now.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
         patterns_processed=0,
         cost_guard={
             # Per-target: 1 Haiku call per agent → max_haiku_calls = agent cap.
-            # Informational only (not a gate).
+            # This dict only reports the cap; _run_generation_loop enforces it.
             "max_haiku_calls": agent_cap,
             "agent_cap": agent_cap,
             "worker_max_budget_usd_per_call": WORKER_MAX_BUDGET_USD,
             "pre_verify_max_budget_usd_per_call": PRE_VERIFY_MAX_BUDGET_USD,
+            # "" = no ceiling. Each call is charged at its per-call cap (worst case).
+            "cycle_max_budget_usd": CYCLE_MAX_BUDGET_USD,
             "skip_haiku": str(skip_haiku),
             "skip_pre_verify": str(skip_pre_verify),
         },
@@ -15647,8 +6871,8 @@ def run_cycle(
 
     # per-TARGET (agent) flow: 1) read all user-pending patterns (agent cap applies
     # to agents, not patterns, so no slicing here) → 2) power check → 3) group its
-    # passes (freq DESC) by .agent → 4) agent cap on passing agents → 5) one
-    # consolidated multi-hunk proposal per agent.
+    # passes (freq DESC) by .agent → 4) one consolidated multi-hunk proposal per agent,
+    # up to the agent cap (counted in _run_generation_loop, after its gates).
     # Discharge first: a pattern whose patch already landed must not seed this
     # cycle's intake. One untruncated pattern read serves the discharge's intake
     # check and the regression gate's coverage question.
@@ -15666,7 +6890,7 @@ def run_cycle(
     power = check_pattern_power(patterns, skip_loop_emit=skip_loop_emit)
     report.power_check = power.counts
     agent_groups = _group_patterns_by_agent(
-        [power_pass.pattern for power_pass in power.passes], agent_cap=agent_cap
+        [power_pass.pattern for power_pass in power.passes], agent_cap=UNLIMITED_AGENTS
     )
     if not skip_loop_emit:  # no-write mode (--dry-run) writes no ledger row
         # the trial stage ahead of the looks → a trial takes one only when that stage judged it
@@ -15680,7 +6904,7 @@ def run_cycle(
         # the intake above was read before the apply → a called row's agent sits this cycle out
         agent_groups = _drop_graduating_agents(agent_groups, run_graduation_stage())
 
-    # T3 corpus/compliance telemetry — DETECTION-ONLY, fired ONCE per cycle.
+    # Corpus/compliance telemetry — DETECTION-ONLY, fired ONCE per cycle.
     # Fully wrapped: any failure is swallowed so it can NEVER block or raise into
     # the cycle (established fail-soft policy). Skipped under skip_loop_emit
     # (no-PG-write / unit-test mode) like the other observation emits below.
@@ -15702,7 +6926,7 @@ def run_cycle(
             # cycle continues.
             emit_corpus_audit(corpus_signal, report.cycle_date)
 
-    _run_generation_loop(
+    deferred_agents = _run_generation_loop(
         report,
         agent_groups,
         GenerationRun(
@@ -15714,6 +6938,11 @@ def run_cycle(
             power=power,
         ),
     )
+    report.cost_guard["cycle_charged_usd"] = str(spend_ledger._CYCLE_LEDGER.charged)
+    report.cost_guard["cycle_calls"] = spend_ledger._CYCLE_LEDGER.calls
+    report.cost_guard["cycle_deferred_agents"] = len(deferred_agents)
+    report.cost_guard["cycle_agents_started"] = spend_ledger._CYCLE_LEDGER.agents_started
+    report.cost_guard["agent_cap_deferred_agents"] = len(spend_ledger._CYCLE_LEDGER.agents_held)
 
     # Just before cycle end, UPSERT the loop_event row directly to PG.
     # skip_loop_emit=True → block the PG call in unit-test / preflight paths.
@@ -15753,7 +6982,7 @@ def run_cycle(
                 "[daemon-cycle] WARN: is_systemic_regression raised — regression "
                 f"status not set: {type(exc).__name__}: {str(exc)[:160]}\n"
             )
-        # C1 post-apply regression watch — DETECTION-ONLY sibling of the
+        # Post-apply regression watch — DETECTION-ONLY sibling of the
         # systemic check above: same next-cycle observability family, opposite
         # target (this one watches proposals that DID land). Emits its own
         # loop events, so it rides the same skip_loop_emit gate.
@@ -15808,7 +7037,8 @@ def _run_post_trial_stages(
     agents_dir: Path,
     judged_trials: frozenset[str],
 ) -> None:
-    """The shadow and A/A stages, each contained, around the decided-proposal update."""
+    """The shadow and A/A stages, each contained, around the decided-proposal update, then the
+    A/A's state for the report and the cycle's one line on it."""
     _run_contained_stage(
         STAGE_AREA.SHADOW,
         lambda: run_shadow_stage(power, report.cycle_date, judged_trials),
@@ -15827,6 +7057,10 @@ def _run_post_trial_stages(
         None,
         "the cycle runs on to graduation",
     )
+    # after the stage → a restart or a result it landed this cycle is in the line and the report
+    progress = read_aa_progress(report.cycle_date, agents_dir)
+    log_aa_progress(progress)
+    report.aa_state = progress._asdict()
 
 
 class GenerationRun(NamedTuple):
@@ -15858,10 +7092,13 @@ def _run_generation_loop(
     report: CycleReport,
     agent_groups: list[tuple[str, list[Pattern]]],
     run: GenerationRun,
-) -> None:
+) -> list[str]:
     """Per-agent generation loop — gates, then one routed row per agent.
 
-    Appends each row to ``report.patches``. The promotion tier is a label only; a
+    Appends each row to ``report.patches``. Returns the agents the cycle budget
+    deferred to the next cycle (empty when there is no ceiling or it was not reached); the
+    agents the agent cap left for the next cycle are named on the cycle's ledger
+    (``agents_held``). The promotion tier is a label only; a
     candidate bound to a live pre-registration stays pending auto, and
     resolve_floor_terminalization terminalizes every other auto candidate.
     """
@@ -15870,11 +7107,28 @@ def _run_generation_loop(
     # PG gates in full-real mode only — skipped under skip_haiku and skip_loop_emit (test/preflight)
     if not run.skip_haiku and not run.skip_loop_emit:
         agent_groups = _drop_trial_held_agents(agent_groups)
+    # One agent's first pass: one worker call and one pre-verify call, each at its cap.
+    # The gate is checked before an agent starts; an agent already started finishes its
+    # own retries, so a cycle can pass the ceiling by at most that agent's retry calls.
+    agent_reserve = Decimal(WORKER_MAX_BUDGET_USD) + (
+        Decimal("0.00") if run.skip_pre_verify else Decimal(PRE_VERIFY_MAX_BUDGET_USD)
+    )
+    deferred: list[str] = []
     for agent, agent_patterns in agent_groups:
         if not run.skip_haiku and not run.skip_loop_emit:
             agent_patterns = _drop_gated_patterns(agent, agent_patterns, run.regression_gate)
             if not agent_patterns:
                 continue
+        if not spend_ledger._CYCLE_LEDGER.has_agent_slot():
+            # Not a failure either: checked after the gates above, so an agent a gate
+            # drops this cycle never takes a slot from one that can run.
+            spend_ledger._CYCLE_LEDGER.agents_held.append(agent)
+            continue
+        if not run.skip_haiku and not spend_ledger._CYCLE_LEDGER.has_room_for(agent_reserve):
+            # Not a failure: the agent keeps its patterns and is picked up next cycle.
+            deferred.append(agent)
+            continue
+        calls_before = spend_ledger._CYCLE_LEDGER.calls
         report.patches.append(
             build_patch_result(
                 agent,
@@ -15888,6 +7142,41 @@ def _run_generation_loop(
                 preregistration=preregistration,
             )
         )
+        # A slot is taken by an agent that reached a generator call; the timeout back-off
+        # row calls nothing. A no-call run charges nothing, so it counts every agent it
+        # would have started.
+        if run.skip_haiku or spend_ledger._CYCLE_LEDGER.calls > calls_before:
+            spend_ledger._CYCLE_LEDGER.agents_started += 1
+    if spend_ledger._CYCLE_LEDGER.agents_held:
+        held = spend_ledger._CYCLE_LEDGER.agents_held
+        sys.stderr.write(
+            f"[daemon-cycle] INFO: agent cap {spend_ledger._CYCLE_LEDGER.max_agents} reached — "
+            f"{len(held)} agent(s) left for the next cycle: {', '.join(held[:10])} "
+            "(daemon-config.json cycle_max_agents, or --limit; 0 = no cap)\n"
+        )
+    if (
+        deferred
+        and spend_ledger._CYCLE_LEDGER.ceiling is not None
+        and spend_ledger._CYCLE_LEDGER.ceiling < agent_reserve
+    ):
+        reserve_parts = f"worker cap {WORKER_MAX_BUDGET_USD}" + (
+            "" if run.skip_pre_verify else f" + pre-verify cap {PRE_VERIFY_MAX_BUDGET_USD}"
+        )
+        sys.stderr.write(
+            f"[daemon-cycle] WARN: cycle budget {spend_ledger._CYCLE_LEDGER.ceiling} USD is below one "
+            f"agent's reserve of {agent_reserve} USD ({reserve_parts}) — no agent can start "
+            f"until cycle_max_budget_usd is raised or the per-call caps lowered; "
+            f"{len(deferred)} agent(s) deferred: {', '.join(deferred[:10])}\n"
+        )
+    elif deferred:
+        sys.stderr.write(
+            f"[daemon-cycle] WARN: cycle budget {spend_ledger._CYCLE_LEDGER.ceiling} USD reached "
+            f"({spend_ledger._CYCLE_LEDGER.calls} calls charged "
+            f"{spend_ledger._CYCLE_LEDGER.charged} USD at their "
+            f"per-call caps) — {len(deferred)} agent(s) deferred to the next cycle: "
+            f"{', '.join(deferred[:10])}\n"
+        )
+    return deferred
 
 
 def _get_preregistration_source(run: GenerationRun) -> PreregistrationSource | None:
@@ -15907,10 +7196,10 @@ def _drop_trial_held_agents(
     cycle. A read fault holds every agent this cycle (named WARN; the cycle continues). No PG
     layer → nothing readable, so no hold.
     """
-    if not agent_groups or not HAS_PG_LOOP_WRITE:
+    if not agent_groups or not pg_access.HAS_PG_LOOP_WRITE:
         return agent_groups
     try:
-        held_trials = _pg_read_held_trials()
+        held_trials = trial_ledger._pg_read_held_trials()
     except Exception as exc:  # noqa: BLE001 — a read fault holds generation, never the cycle
         sys.stderr.write(
             "[daemon-cycle] WARN: one-running-trial gate — held live trials unreadable: "
@@ -15955,7 +7244,14 @@ def run_graduation_stage() -> frozenset[str]:
     won_agents = _get_graduating_agents(_read_won_pending_agents("no apply call this cycle"))
     if not won_agents:
         return frozenset()
-    outcomes = {proposal_id: _call_graduation_apply(proposal_id) for proposal_id in won_agents}
+    expectations = _get_graduation_expectations(won_agents)
+    won_agents = {pid: agent for pid, agent in won_agents.items() if pid in expectations}
+    if not won_agents:
+        return frozenset()
+    outcomes = {
+        proposal_id: _call_graduation_apply(proposal_id, expectations[proposal_id])
+        for proposal_id in won_agents
+    }
     still_pending = _read_won_pending_agents(
         "the apply outcomes go unreported, a row still pending is called again next writing cycle"
     )
@@ -15963,33 +7259,11 @@ def run_graduation_stage() -> frozenset[str]:
         if proposal_id in outcomes:
             _warn_stage(
                 STAGE_AREA.GRADUATION,
-                f"trial {get_live_trial_key(proposal_id)}: proposal {proposal_id} still pending "
+                f"trial {pg_access.get_live_trial_key(proposal_id)}: proposal {proposal_id} still pending "
                 f"after its apply call ({outcomes[proposal_id]})",
                 "the next writing cycle calls again",
             )
     return frozenset(won_agents.values())
-
-
-def _get_graduating_agents(won_agents: dict[int, str] | None) -> dict[int, str] | None:
-    """The won pending rows less each one whose trial's A/A start is invalidated, WARNed by name;
-    None, with a named WARN, when that read faults."""
-    if not won_agents:
-        return won_agents
-    invalidated = _get_invalidated_trial_keys(STAGE_AREA.GRADUATION, "no apply call this cycle")
-    if invalidated is None:
-        return None
-    for proposal_id in won_agents:
-        if (key := get_live_trial_key(proposal_id)) in invalidated:
-            _warn_stage(
-                STAGE_AREA.GRADUATION,
-                f"trial {key}: proposal {proposal_id} won on an A/A start invalidated since",
-                "no apply call; the trial decision step ends its row unadjudicated",
-            )
-    return {
-        proposal_id: agent
-        for proposal_id, agent in won_agents.items()
-        if get_live_trial_key(proposal_id) not in invalidated
-    }
 
 
 def _read_won_pending_agents(fault_scope: str) -> dict[int, str] | None:
@@ -15999,11 +7273,11 @@ def _read_won_pending_agents(fault_scope: str) -> dict[int, str] | None:
     follows the held one, so a trial decided between them is not taken for a won one only while
     the cycle is the sole decider.
     """
-    if not HAS_PG_LOOP_WRITE:
+    if not pg_access.HAS_PG_LOOP_WRITE:
         return {}
     try:
-        held_trials = _pg_read_held_trials()
-        open_trials = _pg_read_open_trials() if held_trials else {}
+        held_trials = trial_ledger._pg_read_held_trials()
+        open_trials = trial_ledger._pg_read_open_trials() if held_trials else {}
     except Exception as exc:  # noqa: BLE001 — a read fault holds the apply, never the cycle
         _warn_stage(
             STAGE_AREA.GRADUATION, f"won trials unreadable: {_describe_fault(exc)}", fault_scope
@@ -16019,17 +7293,84 @@ def _read_won_pending_agents(fault_scope: str) -> dict[int, str] | None:
     )
 
 
-def _call_graduation_apply(proposal_id: int) -> str:
+# each won proposal's pre-registration, decision and proposal rows; binds the pre-registration
+# event and the proposal id list
+_GRADUATION_EVIDENCE_SQL = (
+    "SELECT (p.payload->>'proposal_id')::bigint, p.trial_key, p.agent, p.payload, d.payload, "
+    "w.target_file, w.proposed_diff "
+    "FROM core.autoagent_trial_ledger p "
+    "JOIN core.autoagent_trial_ledger d ON d.dedupe_key = p.trial_key || ':decision' "
+    "JOIN core.autoagent_proposals w ON w.id = (p.payload->>'proposal_id')::bigint "
+    "WHERE p.event = %s AND (p.payload->>'proposal_id')::bigint = ANY(%s) ORDER BY p.id"
+)
+
+
+def _read_graduation_evidence(proposal_ids: Sequence[int]) -> list[GraduationEvidence]:
+    """The won proposals' rows as stored; raises on a PG fault."""
+    with pg_access._pg_connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            _GRADUATION_EVIDENCE_SQL,
+            (pg_access.TRIAL_LEDGER.EVENT.LIVE_PREREGISTRATION, list(proposal_ids)),
+        )
+        rows = cur.fetchall()
+    return [GraduationEvidence(*row) for row in rows]
+
+
+def _get_graduation_expectations(won_agents: Mapping[int, str]) -> dict[int, GraduationExpectation]:
+    """Each won proposal whose rows verify → what its apply must find; every other one WARNed by
+    name and left out: a pre-registration or a win the daemon did not seal, a proposal row whose
+    diff or target is not the sealed one, more than one pre-registration naming it, or a
+    pre-registration under another trial key. A read fault → WARN, none."""
+    try:
+        evidence = _read_graduation_evidence(sorted(won_agents))
+    except Exception as exc:  # noqa: BLE001 — a read fault holds the apply, never the cycle
+        _warn_stage(
+            STAGE_AREA.GRADUATION,
+            f"won trials' provenance unreadable: {_describe_fault(exc)}",
+            "no apply call this cycle",
+        )
+        return {}
+    by_proposal: dict[int, list[GraduationEvidence]] = {}
+    for item in evidence:
+        by_proposal.setdefault(item.proposal_id, []).append(item)
+    expectations: dict[int, GraduationExpectation] = {}
+    for proposal_id in sorted(won_agents):
+        rows = by_proposal.get(proposal_id, [])
+        key = pg_access.get_live_trial_key(proposal_id)
+        remedy = ""
+        if len(rows) != 1:
+            verdict: GraduationExpectation | str = (
+                f"{len(rows)} pre-registrations with a decision name it, not one"
+            )
+        elif rows[0].trial_key != key or rows[0].agent != won_agents[proposal_id]:
+            verdict = "its pre-registration names another trial key or agent"
+        else:
+            verdict = get_graduation_verdict(rows[0])
+            if isinstance(verdict, str):
+                remedy = get_unsealed_trial_remedy(verdict, rows[0].preregistration)
+        if isinstance(verdict, str):
+            _warn_stage(
+                STAGE_AREA.GRADUATION,
+                f"trial {key}: proposal {proposal_id} refused — {verdict}",
+                "no apply call; the row stays as it is" + remedy,
+            )
+            continue
+        expectations[proposal_id] = verdict
+    return expectations
+
+
+def _call_graduation_apply(proposal_id: int, expectation: GraduationExpectation) -> str:
     """The single-proposal apply with the daemon actor, never the regenerating path → its
-    outcome as the WARN names it. No timeout: a killed apply could stop between its file write
-    and its status write."""
-    script = _INSTALL_ROOT / "autoagent" / "daemon-apply.sh"
+    outcome as the WARN names it. The apply refuses unless the row it reads still holds the
+    verified diff and the trial its verified text hash. No timeout: a killed apply could stop
+    between its file write and its status write."""
+    script = install_tree._INSTALL_ROOT / "autoagent" / "daemon-apply.sh"
     try:
         # stdout dropped, stderr inherited: the script's own refusal line reaches the cycle log
         # argv inline → the A/A scope closure walk resolves this run edge
         completed = subprocess.run(  # nosec — list form, no shell=True
             # the daemon's flip token — autoagent/daemon-apply.sh → REVIEW_ACTOR_FLIP
-            ["bash", str(script), "--proposal-id", str(proposal_id), "--actor", "daemon-apply-flip"],
+            ["bash", str(script), "--proposal-id", str(proposal_id), "--actor", "daemon-apply-flip", "--expect-diff-sha256", expectation.diff_sha256, "--expect-text-sha256", expectation.text_sha256],
             stdout=subprocess.DEVNULL,
             check=False,
         )
@@ -16130,7 +7471,7 @@ def build_patch_result(
             agents_dir=agents_dir,
             skip_haiku=skip_haiku,
         )
-        # Intra-cycle spacing (FIX #5): a small sleep after each REAL Haiku
+        # Intra-cycle spacing: a small sleep after each REAL Haiku
         # call so the per-agent loop does not self-contend its shared
         # OAuth/usage window (effective concurrency cap of 1 with a gap).
         # Bounded + cheap; skipped on test/preflight (skip_haiku) and the
@@ -16205,14 +7546,13 @@ def build_patch_result(
             # an infra OUTAGE as a terminal 'rejected' carries the GENERATOR
             # rationale, which the kill-streak classifier reads as a quality
             # reject → the consecutive_reject streak fossilizes healthy agents
-            # on an infra night (DF-6). Route infra failures to 'pending'
+            # on an infra night. Route infra failures to 'pending'
             # (re-verified next cycle) so the streak is untouched.
             #
-            # For a genuine quality reject: persist 'rejected' explicitly — an
-            # empty sentinel was coerced to 'pending' downstream, fossilizing
-            # auto-reject rows at pending. The Haiku retry already absorbed the
-            # recoverable subset upstream, so this residual should NOT block
-            # user attention (the user queue is NOT a quality fallback).
+            # For a genuine quality reject: persist 'rejected' explicitly. The Haiku
+            # retry already absorbed the recoverable subset upstream, so this
+            # residual should NOT block user attention (the user queue is NOT a
+            # quality fallback).
             classification, approval_tier, status_value = route_failed_pre_verify(
                 classification, verify.status
             )
@@ -16232,8 +7572,8 @@ def build_patch_result(
         status_value = "pending"
     else:
         # 'reject' or a back-off marker → explicit terminal status, never re-picked by
-        # apply or stale-drain (an empty sentinel was coerced to 'pending' → fossilized);
-        # a marker ran no Haiku call, so its rationale classifies non-adjudicating
+        # apply or stale-drain; a marker ran no Haiku call, so its rationale classifies
+        # non-adjudicating
         verify = None
         approval_tier = ""
         status_value = get_reject_status(proposal.rationale)
@@ -16280,7 +7620,7 @@ def build_patch_result(
             "stored pending auto, in trial\n"
         )
 
-    # T4 prose-only-add detection — DETECTION-ONLY WARNING per candidate patch
+    # Prose-only-add detection — DETECTION-ONLY WARNING per candidate patch
     # diff (added>0, removed==0, no hook file touched). It NEVER rejects the
     # patch; it only produces a warning verdict, PERSISTED on the proposal row.
     prose_only_add: bool | None = None
@@ -16384,15 +7724,6 @@ def build_patch_result(
     )
 
 
-class TrialCandidate(NamedTuple):
-    """A routed candidate's inputs to its live pre-registration."""
-
-    lead_pattern: Pattern
-    route: tuple[str, str]  # (approval tier, status)
-    diff: str
-    target: Path  # the agent body the apply lands the diff on
-
-
 def _get_bound_preregistration_payload(
     source: PreregistrationSource | None, candidate: TrialCandidate, *, skip_loop_emit: bool
 ) -> dict | None:
@@ -16415,17 +7746,224 @@ def _get_bound_preregistration_payload(
         return None
     row = get_redelegation_row(spawns, power_pass, windows)
     inputs = PreregistrationInputs(windows.start.detection, canary_text, row)
-    return get_preregistration_payload(power_pass, inputs)
+    payload = get_preregistration_payload(power_pass, inputs)
+    try:
+        return seal_preregistration_payload(
+            payload, agent=lead_pattern.agent, target_name=target.name, diff=diff
+        )
+    except (OSError, TypeError) as exc:
+        sys.stderr.write(
+            f"[daemon-cycle] WARN: live trial refused — agent={lead_pattern.agent} "
+            f"pattern={lead_pattern.row_id}: pre-registration not sealed "
+            f"({_describe_fault(exc)}); no pre-registration, the floor closes the candidate\n"
+        )
+        return None
 
 
-def _get_lead_pass(power: PowerResult, lead_pattern: Pattern) -> PowerPass | None:
-    """The cycle's power pass of the candidate's own lead pattern; None when it has none."""
-    lead_key = (lead_pattern.agent, lead_pattern.row_id, lead_pattern.metric_key)
-    for power_pass in power.passes:
-        pattern = power_pass.pattern
-        if (pattern.agent, pattern.row_id, pattern.metric_key) == lead_key:
-            return power_pass
+# -- provenance of the trial ledger rows the cycle acts on ----------------------------------------
+#
+# A live trial's pre-registration and decision rows sit in a table any local process can write.
+# Each row the cycle writes is sealed with the daemon key (autoagent/lib/daemon_signing.py); the
+# trial stage writes no canary for a pre-registration it cannot verify, and graduation applies no
+# proposal unless its pre-registration and its win both verify and the proposal row still holds
+# the very diff the pre-registration sealed.
+
+
+def seal_preregistration_payload(payload: dict, *, agent: str, target_name: str, diff: str) -> dict:
+    """The payload with its provenance: the target's name, the diff's sha256 and the mac over
+    them, the agent, the canary text hash and the trial's frozen identity. Raises OSError when
+    no key can be held."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        raise daemon_signing_unavailable()
+    provenance = {"target": target_name, "diff_sha256": _get_text_sha256(diff)}
+    sealed = {**payload, daemon_signing.PROVENANCE_KEY: provenance}
+    fields = daemon_signing.get_preregistration_seal_fields(sealed, agent)
+    if fields is None:
+        raise TypeError("the pre-registration lacks a field its seal binds")
+    provenance["mac"] = daemon_signing.sign(daemon_signing.PURPOSE.PREREGISTRATION, fields)
+    return sealed
+
+
+def get_unsealed_trial_remedy(refusal: str, preregistration: object) -> str:
+    """What ends a trial refused for a seal it carries none of, as a clause for the WARN's scope:
+    voiding the A/A start it was sized on, with what that costs. "" for any other refusal — one
+    that names a seal that does not verify may verify again once the daemon key is the one that
+    sealed it."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return ""
+    reasons = daemon_signing.SEAL_REFUSAL
+    if refusal not in (reasons.NO_PREREGISTRATION_SEAL, reasons.NO_WIN_SEAL):
+        return ""
+    start_id = preregistration.get("aa_start_id") if isinstance(preregistration, Mapping) else None
+    if isinstance(start_id, bool) or not isinstance(start_id, int):
+        return "; a row without a seal never gains one, and its pre-registration names no A/A start to void"
+    return (
+        "; a row without a seal never gains one — `daemon_cycle.py --aa-invalidate "
+        f"{start_id} --cause <defect>` voids every held trial sized on A/A {start_id}, this one "
+        f"included; irreversible, and A/A {start_id}'s result then sizes no trial: an agent and "
+        "metric key no other passed A/A covers gets no proposal until a new A/A "
+        "(`daemon_cycle.py --aa-start`) passes"
+    )
+
+
+def get_preregistration_refusal(payload: object, agent: str) -> str | None:
+    """Why a stored pre-registration is not the daemon's own; None when its seal verifies."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return str(daemon_signing_unavailable())
+    return daemon_signing.get_preregistration_refusal(payload, agent)
+
+
+def _seal_live_decision(trial_key: str, agent: str, payload: dict, preregistration: object) -> dict:
+    """A win's payload with its mac inside the win object (a key beside it would change the
+    decision's outcome, read as its one top-level key); every other decision unchanged. A win
+    whose pre-registration is unsealed, or no key → unsealed: graduation refuses it by name."""
+    win = payload.get("win") if isinstance(payload, dict) else None
+    if not isinstance(win, dict) or _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return payload
+    provenance = (
+        preregistration.get(daemon_signing.PROVENANCE_KEY) if isinstance(preregistration, Mapping) else None
+    )
+    preregistration_mac = provenance.get("mac") if isinstance(provenance, Mapping) else None
+    if not isinstance(preregistration_mac, str):
+        return payload
+    try:
+        mac = daemon_signing.sign(
+            daemon_signing.PURPOSE.LIVE_DECISION,
+            daemon_signing.get_win_seal_fields(trial_key, agent, preregistration_mac),
+        )
+    except OSError:
+        return payload
+    return {**payload, "win": {**win, daemon_signing.PROVENANCE_KEY: {"mac": mac}}}
+
+
+def get_graduation_verdict(evidence: GraduationEvidence) -> GraduationExpectation | str:
+    """The apply's expectation when every row verifies; otherwise why graduation refuses."""
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return str(daemon_signing_unavailable())
+    sealed = daemon_signing.get_sealed_win(evidence.proposal_id, evidence._asdict())
+    if isinstance(sealed, str):
+        return sealed
+    if not isinstance(evidence.proposed_diff, str) or not isinstance(evidence.target_file, str):
+        return "its proposal row holds no diff or target"
+    if _get_text_sha256(evidence.proposed_diff) != sealed.diff_sha256:
+        return "its proposal row's diff is not the diff its pre-registration sealed"
+    if Path(evidence.target_file).name != sealed.target:
+        return "its proposal row's target is not the target its pre-registration sealed"
+    return GraduationExpectation(sealed.diff_sha256, sealed.text_sha256)
+
+
+# -- the owner's approval of a live trial's canary text -------------------------------------------
+
+
+def get_trial_trust_refusal(trial: TrialCanary) -> str | None:
+    """Why the trial stage may not write this trial's canary; None when its pre-registration is
+    the daemon's own and the owner approved its exact canary text."""
+    refusal = get_preregistration_refusal(trial.payload, trial.agent)
+    if refusal is not None:
+        return refusal
+    text_sha256 = trial.payload["canary"]["text_sha256"]
+    if not daemon_signing.has_trial_approval(trial.key, trial.agent, text_sha256):
+        return (
+            "its canary text awaits the owner's approval — review it in a terminal with "
+            f"`glass-atrium approve-trial {trial.key}`"
+        )
     return None
+
+
+def get_terminal_safe_text(text: str) -> str:
+    """The text as the owner must read it: every character a terminal would act on or hide
+    (escape sequences, carriage returns, bidi and zero-width controls) escaped; newlines and tabs
+    kept."""
+    return "".join(
+        char
+        if char in "\n\t" or char.isprintable()
+        else (f"\\x{ord(char):02x}" if ord(char) < 0x100 else f"\\u{ord(char):04x}")
+        for char in text
+    )
+
+
+# Agent sessions set these in every tool's environment; an approval is the owner's act, not theirs
+_AGENT_SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")
+APPROVAL_PROMPT_HEX = 12
+
+
+def approve_trial(
+    trial_key: str,
+    *,
+    stdin=None,
+    stdout=None,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """--approve-trial: show one open live trial's exact canary text and record the owner's
+    approval of it → 0; refused (nothing written) → ExitCode.TRIAL_APPROVAL_REFUSED.
+
+    Refused: from an agent session's environment, without an interactive terminal on both ends,
+    for a trial that is not open, whose pre-registration the daemon did not seal, whose text does
+    not hash to its pre-registered hash, or when the typed confirmation is not the first
+    APPROVAL_PROMPT_HEX characters of that hash.
+
+    The first two refusals read the caller's own process, so they stop an agent that calls this
+    as it stands, not a process that clears those variables and wraps itself in a terminal. The
+    record is sealed with a key any process running as the owner can read. What keeps an agent
+    out is the plain call being refused here and in its shell
+    (hooks/block-owner-impersonation.sh, row owner-approval) and the rule that the approval is
+    the owner's; neither is a boundary against a process that hides what it is.
+    """
+    stdin = sys.stdin if stdin is None else stdin
+    stdout = sys.stdout if stdout is None else stdout
+    environ = os.environ if environ is None else environ
+
+    def refuse(reason: str) -> int:
+        sys.stderr.write(f"[daemon-cycle] --approve-trial refused: {reason}; nothing written\n")
+        return ExitCode.TRIAL_APPROVAL_REFUSED
+
+    if any(environ.get(name) for name in _AGENT_SESSION_ENV):
+        return refuse("run from an agent session — the approval is the owner's, typed in a terminal")
+    if not (stdin.isatty() and stdout.isatty()):
+        return refuse("no interactive terminal")
+    if _DAEMON_SIGNING_IMPORT_EXC is not None:
+        return refuse(f"signing module unavailable ({_describe_fault(_DAEMON_SIGNING_IMPORT_EXC)})")
+    try:
+        trials = [trial for trial in _read_trial_canaries() if trial.key == trial_key]
+    except Exception as exc:  # noqa: BLE001 — a read fault refuses, never approves
+        return refuse(f"open live trials unreadable ({_describe_fault(exc)})")
+    if len(trials) != 1:
+        return refuse(f"no open live trial {trial_key}")
+    [trial] = trials
+    refusal = get_preregistration_refusal(trial.payload, trial.agent)
+    if refusal is not None:
+        return refuse(f"trial {trial_key}: {refusal}")
+    canary = trial.payload["canary"]
+    text, text_sha256 = canary.get("text"), canary["text_sha256"]
+    if not isinstance(text, str) or _get_foreign_text_sha256(text) != text_sha256:
+        return refuse(f"trial {trial_key}: its canary text does not hash to its pre-registered hash")
+    shown = get_terminal_safe_text(text)
+    stdout.write(
+        f"Live trial {trial_key}\nagent: {get_terminal_safe_text(trial.agent)}\ntext sha256: {text_sha256}\n"
+        + (
+            "Characters a terminal would not show as written are escaped below (\\x.., \\u....).\n"
+            if shown != text
+            else ""
+        )
+        + "Every treatment-arm spawn of this agent receives exactly the text between the markers:\n"
+        "----- BEGIN CANARY TEXT -----\n"
+        f"{shown}"
+        f"{'' if shown.endswith(chr(10)) else chr(10)}"
+        "----- END CANARY TEXT -----\n"
+        f"Type the first {APPROVAL_PROMPT_HEX} characters of the text sha256 to approve it: "
+    )
+    stdout.flush()
+    answer = stdin.readline().strip().lower()
+    if answer != text_sha256[:APPROVAL_PROMPT_HEX]:
+        return refuse("the confirmation did not match")
+    try:
+        path = daemon_signing.write_trial_approval(
+            trial_key, trial.agent, text_sha256, clock._get_utc_now().isoformat()
+        )
+    except (OSError, ValueError) as exc:
+        return refuse(f"approval not stored ({_describe_fault(exc)})")
+    stdout.write(f"approved — recorded at {path}; the next writing cycle writes its canary\n")
+    return 0
 
 
 def _get_trialable_canary_text(diff: str, pattern: Pattern, target: Path) -> str | None:
@@ -16532,8 +8070,8 @@ def _get_haiku_status(
     elif not proposal.proposed_diff:
         haiku_status = "skipped:empty-or-error"
     elif proposal.parse_mode == "escalated":
-        # Legacy tag — no longer produced, kept so a persisted or out-of-tree
-        # shape still resolves instead of collapsing into the plain 'ok' else.
+        # Read-only tag: no producer sets it; mapped so a persisted or out-of-tree
+        # shape resolves instead of collapsing into the plain 'ok' else.
         haiku_status = "ok:escalated"
     elif proposal.parse_mode == "retried":
         haiku_status = "ok:retried"
@@ -16560,18 +8098,24 @@ def _main(argv: list[str]) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(prog="daemon_cycle")
-    parser.add_argument("--limit", type=int, default=DEFAULT_PATTERN_LIMIT)
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=DEFAULT_PATTERN_LIMIT,
+        help="Per-cycle agent cap: N>0 caps, 0 = no cap. Default: AUTOAGENT_AGENT_LIMIT, "
+        "else daemon-config.json cycle_max_agents.",
+    )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--skip-haiku", action="store_true")
     parser.add_argument(
         "--skip-pre-verify",
         action="store_true",
-        help="Skip Phase 3 pre-verify (test/preflight). Implied by --skip-haiku/--dry-run.",
+        help="Skip the pre-verify step (test/preflight). Implied by --skip-haiku/--dry-run.",
     )
     parser.add_argument(
         "--skip-loop-emit",
         action="store_true",
-        help="Skip Phase 5 PG loop-event UPSERT (test/preflight). Implied by --dry-run.",
+        help="Skip the PG loop-event UPSERT at cycle end (test/preflight). Implied by --dry-run.",
     )
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--log-path", type=Path, default=DEFAULT_LEARNING_LOG)
@@ -16579,7 +8123,7 @@ def _main(argv: list[str]) -> int:
     parser.add_argument(
         "--regenerate-stale",
         action="store_true",
-        help="FU-3 standalone: re-derive stale pending-proposal diffs against "
+        help="standalone: re-derive stale pending-proposal diffs against "
         "current agent files, UPDATE proposed_diff in PG, then exit (no cycle). "
         "Honors --dry-run (detect + re-derive, skip the UPDATE).",
     )
@@ -16587,7 +8131,7 @@ def _main(argv: list[str]) -> int:
         "--proposal-id",
         type=int,
         default=None,
-        help="FU-3 single-proposal mode (requires --regenerate-stale): regen + "
+        help="single-proposal mode (requires --regenerate-stale): regen + "
         "pre-verify ONLY this proposal id. Emits a single-result JSON to stdout "
         "and routes the verdict (regenerated/already_applied/invalid/"
         "unrecoverable/in_trial) for the accept-path. Honors --dry-run.",
@@ -16595,13 +8139,13 @@ def _main(argv: list[str]) -> int:
     parser.add_argument(
         "--skip-pre-verify-single",
         action="store_true",
-        help="FU-3 single-proposal: skip the pre-verify Haiku call (test only); "
+        help="single-proposal: skip the pre-verify Haiku call (test only); "
         "any re-derivable diff reports action=invalid (skip ⇒ not passed).",
     )
     parser.add_argument(
         "--backfill-auth-mislabel",
         action="store_true",
-        help="P2c standalone: relabel historically auth-mislabeled proposal rows "
+        help="standalone: relabel historically auth-mislabeled proposal rows "
         "(haiku_status='skipped:empty-or-error' + 'haiku non-zero exit' rationale) "
         "to 'skipped:auth' when a per-row 401 failure log exists, then exit (no "
         "cycle). Evidence-gated + idempotent. Honors --dry-run.",
@@ -16676,7 +8220,19 @@ def _main(argv: list[str]) -> int:
         help="With --aa-invalidate: confirm invalidating the OPEN start, which irreversibly "
         "closes the running A/A. A closed start needs no confirmation.",
     )
+    parser.add_argument(
+        "--approve-trial",
+        default=None,
+        metavar="TRIAL_KEY",
+        help="Show an open live trial's exact canary text and record the owner's approval of "
+        "it, then exit (no cycle). Needs an interactive terminal outside any agent session; "
+        "until approved the trial stage writes no canary for the trial. Refused with exit 18.",
+    )
     args = parser.parse_args(argv)
+
+    if args.approve_trial is not None:
+        # Answered BEFORE the pause gate: its clean exit 0 would read as a recorded approval.
+        return approve_trial(args.approve_trial)
 
     if args.aa_start:
         if args.dry_run:
@@ -16715,7 +8271,7 @@ def _main(argv: list[str]) -> int:
             parser.error("--removal-evidence requires --target")
         return _emit_removal_evidence(sys.stdin.read(), args.target)
 
-    # Decision-to-run gate (T10): an in-flight Glass Atrium update holds the
+    # Decision-to-run gate: an in-flight Glass Atrium update holds the
     # pause flag while it swaps files — cooperatively SUSPEND ALL daemon work
     # (generate / regenerate-stale / backfill) for this invocation so nothing
     # races the file swap. A clean exit 0 (NOT a failure — daemon-cycle.sh folds
@@ -16733,7 +8289,7 @@ def _main(argv: list[str]) -> int:
             backfilled = backfill_auth_mislabeled_proposals(dry_run=args.dry_run)
         except Exception as exc:  # noqa: BLE001 — loud-fail: named exit code
             sys.stderr.write(
-                f"[daemon-cycle] P2c backfill aborted: {type(exc).__name__}: "
+                f"[daemon-cycle] auth backfill aborted: {type(exc).__name__}: "
                 f"{str(exc)[:200]}\n"
             )
             return ExitCode.BACKFILL_PG
@@ -16783,10 +8339,20 @@ def _main(argv: list[str]) -> int:
         sys.stdout.write(json.dumps(results, ensure_ascii=False, indent=2) + "\n")
         return 0
 
-    # Ungated by --dry-run / --skip-haiku → a preflight dry run surfaces a rejected knob too
+    # A rejected budget/model value already fell back to its default; say so once per key.
+    for key, reason in VALUE_ERRORS.items():
+        sys.stderr.write(
+            flatten_log_field(f"[daemon-config] WARN: {key}={reason} (path={DAEMON_CONFIG_PATH})")
+            + "\n"
+        )
+
+    # Ungated by --dry-run / --skip-haiku → a preflight dry run surfaces a rejected knob,
+    # budget or unusable file too
+    budget_errors = _get_budget_config_errors()
+    _write_budget_fatal_lines(budget_errors)
     knob_errors = _get_knob_errors("worker", "pre_verify")
-    if knob_errors:
-        _write_knob_fatal_lines(knob_errors)
+    _write_knob_fatal_lines(knob_errors)
+    if budget_errors or knob_errors:
         return ExitCode.DAEMON_CONFIG_INVALID
 
     skip_loop_emit = args.skip_loop_emit or args.dry_run
@@ -16823,7 +8389,7 @@ def _main(argv: list[str]) -> int:
 
     # Non-clean exit on a systemic zero-output regression (Loud-Fail). The
     # daemon-cycle.sh wrapper folds any non-zero rc into a DEGRADED run, so an
-    # unattended launchd run no longer masks a multi-day regression as success.
+    # unattended launchd run never masks a multi-day regression as success.
     if report.cycle_status == "regression":
         return ExitCode.CYCLE_REGRESSION
 

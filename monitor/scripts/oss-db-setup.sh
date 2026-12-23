@@ -11,8 +11,12 @@
 # Idempotent (createdb skips existing DB · .env preserved · only pending migrations) +
 # loud-fail (set -euo pipefail + named exit code + stderr message per precondition).
 #
-# Run from the monitor/ project root (DATABASE_URL socket assumes host=/tmp):
+# Run from the monitor/ project root:
 #   $ bash scripts/oss-db-setup.sh
+#
+# Socket directory: GA_PG_SOCKET when set, else /tmp on macOS and the detected directory
+# (default /var/run/postgresql) on Linux — the shared resolver in scripts/lib/atrium-config.sh.
+# Every psql/createdb call here and the DATABASE_URL `host=` rendered into .env use that one value.
 set -euo pipefail
 
 # Self-locating root for the shared library resolve below (the script is invoked from the monitor
@@ -23,7 +27,8 @@ readonly SCRIPT_DIR
 # Exit-code semantics (for wrapper-script branching + dashboard alerting):
 #   3 = wrong cwd (not monitor root)      4 = required CLI missing (psql/createdb/npm)
 #   5 = createdb failure (perm/socket)    6 = prisma step failure (generate/deploy)
-#   7 = GA_DB_NAME override mismatch (bad name, or disagrees with existing .env)
+#   7 = GA_DB_NAME override mismatch (bad name, or disagrees with existing .env), or a
+#       GA_PG_SOCKET that is not a plain absolute path or disagrees with the existing .env
 #   8 = recreate safety-guard violation (live 'glass_atrium' target, or backup/drop fail)
 #   9 = retry after P3009 baseline resolve still failed (manual intervention needed)
 #  10 = post-deploy value-domain CHECK constraint verification failed (a CHECK is absent)
@@ -58,7 +63,23 @@ SHADOW_DB_NAME="${DB_NAME}_shadow"
 # engine (migrate deploy) connects as its built-in default user, not the OS peer user,
 # and fails P1010 (.env.example's documented form also includes the user).
 DB_USER="$(id -un)"
-PG_SOCKET="/tmp"
+
+# resolve_pg_socket — the peer-auth socket directory, through the ONE resolver the installer also
+# uses (atrium_pg_socket_dir), so the probes there and the createdb/migrate here address one server.
+# LIBRARY-ABSENT FALLBACK (same shape as resolve_backup_dir below): GA_PG_SOCKET, else /tmp, after
+# one WARN on stderr — this function's stdout IS the resolved directory.
+resolve_pg_socket() {
+  local lib="${ATRIUM_CONFIG_LIB:-${SCRIPT_DIR}/../../scripts/lib/atrium-config.sh}"
+  # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/atrium-config.sh
+  if [[ -r "${lib}" ]] && . "${lib}" && declare -F atrium_pg_socket_dir >/dev/null; then
+    atrium_pg_socket_dir
+    return 0
+  fi
+  printf '[oss-db-setup] WARN: socket-dir resolver unavailable (%s) — using GA_PG_SOCKET or /tmp\n' \
+    "${lib}" >&2
+  printf '%s\n' "${GA_PG_SOCKET:-/tmp}"
+}
+PG_SOCKET="$(resolve_pg_socket)"
 
 log() { printf '[oss-db-setup] %s\n' "$*"; }
 fail() {
@@ -67,7 +88,7 @@ fail() {
 }
 
 # createdb only when the DB is absent (idempotent — avoids createdb's "already exists"
-# non-zero exit). The peer-auth Unix socket (-h /tmp) matches DATABASE_URL's host=/tmp.
+# non-zero exit). The peer-auth Unix socket (-h ${PG_SOCKET}) matches DATABASE_URL's host=.
 # A down server yields an empty probe → loud-fail in the createdb path. Args: $1 = DB name.
 create_db_if_absent() {
   local name="$1"
@@ -84,7 +105,7 @@ create_db_if_absent() {
 # PG15 dropped PUBLIC's automatic CREATE on schema public, so the GA DB role (peer OS
 # user) needs an explicit GRANT to create tables (a prerequisite for migrate deploy's
 # CREATE TABLE). Privilege is DB-scoped → run separate psql per main/shadow. Idempotent:
-# a no-op when already held (or for a superuser/owner). peer-auth /tmp socket only.
+# a no-op when already held (or for a superuser/owner). peer-auth Unix socket only.
 # SECURITY: DB_USER = id -un passes the charset guard (^[A-Za-z0-9._-]+$ — no quotes)
 #   then is double-quoted as a SQL identifier → injection-safe (same as recreate_database).
 # Args: $1 = target DB name.
@@ -284,6 +305,21 @@ fi
 [[ "${DB_USER}" =~ ^[A-Za-z0-9._-]+$ ]] \
   || fail "${EXIT_DB_OVERRIDE}" "OS username '${DB_USER}' invalid — only alphanumerics / dot / hyphen / underscore allowed"
 
+# Socket-directory guard — the value lands in a URL query parameter and a sed replacement, so only
+# a plain absolute path is accepted.
+[[ "${PG_SOCKET}" =~ ^/[A-Za-z0-9._/-]*$ ]] \
+  || fail "${EXIT_DB_OVERRIDE}" "GA_PG_SOCKET='${PG_SOCKET}' invalid — must be an absolute directory path of alphanumerics / dot / hyphen / underscore / slash"
+
+# If GA_PG_SOCKET is set but the preserved .env connects through a different socket directory,
+# createdb would run on one server and migrate deploy on another — block before any DB op begins.
+if [[ -n "${GA_PG_SOCKET:-}" && -f .env ]]; then
+  env_socket="$(sed -n '/^DATABASE_URL=/{s|^DATABASE_URL=.*[?&]host=\([^&]*\).*|\1|p;q;}' .env)"
+  if [[ -n "${env_socket}" && "${env_socket}" != "${PG_SOCKET}" ]]; then
+    fail "${EXIT_DB_OVERRIDE}" \
+      "GA_PG_SOCKET=${PG_SOCKET} but the existing .env DATABASE_URL uses host=${env_socket} — fix .env or unset GA_PG_SOCKET"
+  fi
+fi
+
 # If the override is on but the preserved .env points at a different DB (e.g. the real
 # glass_atrium), migrate deploy would apply there — block before any DB op begins. The
 # authority segment ([^/]*) accepts both an empty value (legacy userless render) and user@localhost.
@@ -321,11 +357,14 @@ else
   # created targets (missing user → migrate deploy P1010); the ${HOME} literal is expanded
   # once here (dotenv does not expand it) — the same sed convention as the engine's render_config.
   # the file holds the database URLs → created owner-only; the subshell keeps the caller's mask for later steps
+  # host= carries the socket directory this run resolved (the template spells the macOS default, /tmp).
   (umask 077 && sed -e "s|^DATABASE_URL=postgresql:///[^?]*?|DATABASE_URL=postgresql://${DB_USER}@localhost/${DB_NAME}?|" \
     -e "s|^SHADOW_DATABASE_URL=postgresql:///[^?]*?|SHADOW_DATABASE_URL=postgresql://${DB_USER}@localhost/${SHADOW_DB_NAME}?|" \
+    -e "s|^\(DATABASE_URL=[^?]*?host=\)/tmp\$|\1${PG_SOCKET}|" \
+    -e "s|^\(SHADOW_DATABASE_URL=[^?]*?host=\)/tmp\$|\1${PG_SOCKET}|" \
     -e "s|\${HOME}|${HOME}|g" \
     .env.example >.env)
-  log ".env.example → .env render complete (DB=${DB_NAME}, user=${DB_USER}) · review/edit the DATABASE_URL value before proceeding"
+  log ".env.example → .env render complete (DB=${DB_NAME}, user=${DB_USER}, socket=${PG_SOCKET}) · review/edit the DATABASE_URL value before proceeding"
 fi
 
 # step 3: dependency install (clean, lockfile-pinned)

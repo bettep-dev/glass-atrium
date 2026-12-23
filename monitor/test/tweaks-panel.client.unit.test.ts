@@ -14,7 +14,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const TWEAKS_SRC = resolve(__dirname, "../public/src/tweaks-panel.jsx");
 
 // top-level consts live in the sandbox's script scope, not on its global object → read them by name
-const ctx = await loadScreenModule(TWEAKS_SRC);
+// the panel imports Icon from ui.js; the stylesheet read needs none of it, so an empty object answers the import
+const ctx = await loadScreenModule(TWEAKS_SRC, { UI: {} });
 const TWEAKS_CSS = String(vm.runInContext("__TWEAKS_STYLE", ctx)).replace(/\/\*[\s\S]*?\*\//g, "");
 
 function getRules(css: string): { selectors: string[]; body: string }[] {

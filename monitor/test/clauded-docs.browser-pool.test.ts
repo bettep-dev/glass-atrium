@@ -1,5 +1,5 @@
-// 공유 chromium browser pool 회귀 테스트 — PDF + HTML export 가 단일 chromium 공유, reset 시 relaunch.
-// real chromium (Playwright, 경계라 모킹 없음) → `npx playwright install chromium` 선행 필요.
+// Shared chromium browser pool regression test — PDF + HTML export share a single chromium, relaunch on reset.
+// real chromium (Playwright, a boundary, so no mocking) → requires `npx playwright install chromium` first.
 
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
@@ -57,27 +57,27 @@ test("disconnected browser → next acquire relaunches instead of returning a de
   assert.ok(relaunched.isConnected(), "relaunched after disconnect is connected");
 });
 
-test("probeBrowserLaunch: unprobed → 성공 probe 가 launchHealth 를 ok + checked_at 로 갱신", async () => {
+test("probeBrowserLaunch: unprobed → a successful probe updates launchHealth to ok + checked_at", async () => {
   await resetBrowserForTests();
-  assert.strictEqual(getBrowserLaunchHealth().status, "unprobed", "reset 직후는 unprobed");
+  assert.strictEqual(getBrowserLaunchHealth().status, "unprobed", "unprobed right after reset");
   const health = await probeBrowserLaunch();
-  assert.strictEqual(health.status, "ok", `probe 성공이어야 함: ${JSON.stringify(health)}`);
+  assert.strictEqual(health.status, "ok", `the probe must succeed: ${JSON.stringify(health)}`);
   assert.ok(
     typeof health.checked_at === "string" && health.checked_at.length > 0,
-    "checked_at ISO timestamp 기록",
+    "checked_at ISO timestamp recorded",
   );
-  assert.strictEqual(getBrowserLaunchHealth().status, "ok", "모듈 health 상태에도 반영");
+  assert.strictEqual(getBrowserLaunchHealth().status, "ok", "reflected in the module health state too");
 });
 
-test("probeBrowserLaunch: 연결된 공유 인스턴스가 있으면 재사용 — probe 가 공유 browser 를 닫지 않음", async () => {
+test("probeBrowserLaunch: reuses a connected shared instance — the probe doesn't close the shared browser", async () => {
   await resetBrowserForTests();
   const shared = await acquireBrowser();
   const health = await probeBrowserLaunch();
   assert.strictEqual(health.status, "ok");
-  assert.ok(shared.isConnected(), "probe 후에도 공유 인스턴스 연결 유지");
+  assert.ok(shared.isConnected(), "the shared instance stays connected after the probe");
 });
 
-test("acquireBrowser: 실제 launch 도 launchHealth 를 ok 로 갱신 (boot probe 이후 상태 추적)", async () => {
+test("acquireBrowser: a real launch also updates launchHealth to ok (state tracking after the boot probe)", async () => {
   await resetBrowserForTests();
   assert.strictEqual(getBrowserLaunchHealth().status, "unprobed");
   await acquireBrowser();

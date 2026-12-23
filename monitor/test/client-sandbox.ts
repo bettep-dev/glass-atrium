@@ -10,44 +10,37 @@
 import vm from "node:vm";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import esbuild from "esbuild";
+import { runNeighbours, transformClientScript } from "./lib/render-screen.js";
 
 const UI_SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src/ui.jsx");
 
 async function transformScript(srcPath: string): Promise<string> {
-  const built = await esbuild.build({
-    entryPoints: [srcPath],
-    bundle: false,
-    write: false,
-    loader: { ".jsx": "jsx" },
-    jsx: "transform",
-    jsxFactory: "React.createElement",
-    jsxFragment: "React.Fragment",
-    target: "es2022",
-    // No import/export → top-level fn decls become vm-context-global properties.
-    format: "esm",
-  });
-  const output = built.outputFiles[0];
-  if (output === undefined) {
-    throw new Error(`esbuild produced no output for ${srcPath}`);
-  }
-  return output.text;
+  return transformClientScript(srcPath);
 }
 
-export async function buildUiSandbox<T>(): Promise<T> {
-  const ctx = await runSandbox([]);
+/** @param cookie - what `document.cookie` reads while ui.jsx loads; omitted = a document with none */
+export async function buildUiSandbox<T>(cookie?: string): Promise<T> {
+  const ctx = await runSandbox([], cookie);
   return (ctx.window as { UI: T }).UI;
 }
 
-export async function buildScreenSandbox<T>(srcPath: string): Promise<T> {
-  return (await runSandbox([await transformScript(srcPath)])) as unknown as T;
+/**
+ * @param neighbours - files beside the screen that it imports and the test wants real (not ui.js or a data file):
+ *   each runs first, and its exported names go on window, where the screen's import of it is answered
+ */
+export async function buildScreenSandbox<T>(srcPath: string, neighbours: string[] = []): Promise<T> {
+  const ctx = await runSandbox([]);
+  await runNeighbours(ctx, ctx.window as Record<string, unknown>, neighbours);
+  vm.runInContext(await transformScript(srcPath), ctx);
+
+  return ctx as unknown as T;
 }
 
 // ui.jsx is evaluated FIRST and wrapped in an IIFE: it exports only `window.UI`, so its
 // top-level consts must stay out of the shared vm global — a screen redeclaring `formatUsd`
 // at top level would otherwise be a SyntaxError rather than a test.
 // The screen scripts stay unwrapped, because their top-level fn decls ARE the test surface.
-async function runSandbox(screenCodes: string[]): Promise<Record<string, unknown>> {
+async function runSandbox(screenCodes: string[], cookie?: string): Promise<Record<string, unknown>> {
   const uiCode = `(function(){\n${await transformScript(UI_SRC)}\n})();`;
 
   // Every hook returns a benign default — only the (uninvoked) component bodies touch
@@ -70,7 +63,7 @@ async function runSandbox(screenCodes: string[]): Promise<Record<string, unknown
   const ctx: Record<string, unknown> = {
     window: {},
     React: reactStub,
-    document: { documentElement: {} },
+    document: { documentElement: {}, ...(cookie === undefined ? {} : { cookie }) },
     Intl,
     console,
     fetch: () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) }),

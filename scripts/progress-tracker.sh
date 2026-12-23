@@ -16,6 +16,8 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# An inherited _PROGRESS_TRACKER_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _PROGRESS_TRACKER_LOADED 2>/dev/null || true
 # Guard double-sourcing — safe even when invoked as a CLI.
 if [[ -n "${_PROGRESS_TRACKER_LOADED:-}" ]]; then
   # `return` works only when sourced; `|| true` keeps `set -e` happy when
@@ -37,12 +39,14 @@ _PROGRESS_SCRIPT_DIR="$(cd -- "$(dirname -- "${_progress_self}")" && pwd)"
 source "${_PROGRESS_SCRIPT_DIR}/../hooks/hook-utils.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 source "${_PROGRESS_SCRIPT_DIR}/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/claude-memory-dir.sh
+source "${_PROGRESS_SCRIPT_DIR}/lib/claude-memory-dir.sh"
 
-# Progress files live alongside MEMORY.md; path fixed by GLOBAL_RULES Cross-Session
-# Continuity. Claude-Code project-dir cwd encoding: $HOME '/' -> '-' (leading '-').
-_proj_dir="-${HOME#/}"
-_proj_dir="${_proj_dir//\//-}"
-readonly PROGRESS_DIR="${HOME}/.claude-personal/projects/${_proj_dir}/memory"
+# Progress files live alongside MEMORY.md in Claude Code's project memory dir, unless
+# GA_PROGRESS_DIR names another; path fixed by GLOBAL_RULES Cross-Session Continuity.
+# shellcheck disable=SC2119  # no arguments: the real paths, no placeholders
+PROGRESS_DIR="$(ga_get_progress_dir)"
+readonly PROGRESS_DIR
 readonly PROGRESS_TEMPLATE="${HOME}/.claude/agents/templates/progress.md"
 
 # Slug derivation — free-form task name → [a-z0-9-]+ (spec: progress-{slug}.md):

@@ -12,10 +12,10 @@ sys.modules surface, and a subprocess consumer — which cannot be handed
 sys.modules — takes an on-disk package that re-exports this module. Neither
 restates the other, so they cannot drift.
 
-Columns are read, never declared: both tables take theirs from the Prisma model.
+Columns are read, never declared: every table takes its own from the Prisma model.
 The loop-events indexes are read too — replayed from the migration SQL, so a key
 that leaves the model for a raw-SQL predicate is still the key a pin conflicts on.
-The proposals key is the one identity declared by hand here (_PROPOSALS_KEY).
+The proposals and run-row keys are declared by hand here (_PROPOSALS_KEY, _DAEMON_RUNS_KEY).
 
 The helper's SQL text is never re-implemented here: two mechanical rewrites
 (PG cast suffixes, pyformat placeholders) hand the REAL statement to a real SQL
@@ -58,6 +58,8 @@ SQLITE_PATH_ENV = "GA_PIN_SQLITE"
 _PROPOSALS_TABLE = "autoagent_proposals"
 _PROPOSALS_KEY = ("cycle_date", "pattern_label", "target_file")
 _LOOP_EVENTS_TABLE = "autoagent_loop_events"
+_DAEMON_RUNS_TABLE = "daemon_runs"
+_DAEMON_RUNS_KEY = ("run_date", "daemon_name")
 
 _BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _LINE_COMMENT = re.compile(r"--[^\n]*")
@@ -100,7 +102,7 @@ class _Cursor:
         self._inner = inner
         self.rowcount = -1
 
-    def __enter__(self) -> "_Cursor":
+    def __enter__(self) -> _Cursor:
         return self
 
     def __exit__(self, *exc_info: object) -> bool:
@@ -132,7 +134,7 @@ class _Connection:
         self._db.execute("ATTACH DATABASE ':memory:' AS pg_catalog")
         _create_enum_catalog(self._db)
 
-    def __enter__(self) -> "_Connection":
+    def __enter__(self) -> _Connection:
         return self
 
     def __exit__(self, *exc_info: object) -> bool:
@@ -266,6 +268,18 @@ def create_psycopg_package(root: Path) -> Path:
     (pkg / "types" / "__init__.py").write_text("", encoding="utf-8")
     (pkg / "types" / "json.py").write_text(_JSON_MODULE, encoding="utf-8")
     return pkg
+
+
+def create_subprocess_env(root: Path, db_path: Path) -> dict[str, str]:
+    """This process's environment with the psycopg stand-in, written under root, first on
+    PYTHONPATH and db_path as the file it opens."""
+    create_psycopg_package(root)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(root), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(root)]
+    )
+    env[SQLITE_PATH_ENV] = str(db_path)
+    return env
 
 
 def _build_stub_modules(db_path: Path) -> dict[str, object]:
@@ -411,6 +425,32 @@ def create_loop_events_table(db_path: Path, omitted_columns: tuple[str, ...] = (
         db.commit()
 
 
+def create_daemon_runs_table(db_path: Path, omitted_columns: tuple[str, ...] = ()) -> None:
+    """Create core.daemon_runs with the key its upserts name.
+
+    omitted_columns: as in create_loop_events_table.
+    """
+    declared = ", ".join(
+        "%s TEXT" % column
+        for column in _get_model_columns("DaemonRun")
+        if column not in omitted_columns
+    )
+    with closing(sqlite3.connect(db_path)) as db:
+        db.execute(
+            "CREATE TABLE %s (%s, UNIQUE(%s))"
+            % (_DAEMON_RUNS_TABLE, declared, ", ".join(_DAEMON_RUNS_KEY))
+        )
+        db.commit()
+
+
+def read_daemon_runs(db_path: str | Path) -> list[dict[str, str | None]]:
+    """Every stored run row, insertion order, with every column the table has."""
+    with closing(sqlite3.connect(db_path)) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT * FROM %s ORDER BY rowid" % _DAEMON_RUNS_TABLE).fetchall()
+    return [dict(row) for row in rows]
+
+
 def read_loop_events(
     db_path: Path,
     columns: tuple[str, ...] = ("event_ts", "agent", "eval_result"),
@@ -420,7 +460,7 @@ def read_loop_events(
         rows = db.execute(
             "SELECT %s FROM %s ORDER BY id" % (", ".join(columns), _LOOP_EVENTS_TABLE)
         ).fetchall()
-    return [dict(zip(columns, row)) for row in rows]
+    return [dict(zip(columns, row, strict=True)) for row in rows]
 
 
 def read_proposal(
@@ -443,7 +483,7 @@ def read_proposal(
             ),
             key,
         ).fetchone()
-    return None if row is None else dict(zip(columns, row))
+    return None if row is None else dict(zip(columns, row, strict=True))
 
 
 @contextmanager

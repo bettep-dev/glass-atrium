@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import sys
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -44,10 +44,12 @@ if str(_AUTOAGENT_DIR) not in sys.path:
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import loop_events
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — import failure → skip, not error
     dc = None  # type: ignore[assignment]
+    loop_events = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
 
@@ -57,7 +59,7 @@ except Exception as exc:  # noqa: BLE001 — import failure → skip, not error
 
 _CHANNEL = "structuredoutput-completion"
 # Thursday — mid-week, so the current bucket is partial exactly as it is live.
-_NOW = datetime(2026, 8, 6, 12, 0, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 8, 6, 12, 0, 0, tzinfo=UTC)
 _WEEK_TOTAL = 20
 
 
@@ -121,7 +123,7 @@ class DwcShareAlarmTest(unittest.TestCase):
         self.assertNotEqual(
             dc.DWC_SHARE_ALARM_EVAL_RESULT, dc.POST_APPLY_REGRESSION_EVAL_RESULT
         )
-        self.assertLessEqual(len(dc.DWC_SHARE_ALARM_EVAL_RESULT), dc.EVAL_RESULT_MAX_LEN)
+        self.assertLessEqual(len(dc.DWC_SHARE_ALARM_EVAL_RESULT), loop_events.EVAL_RESULT_MAX_LEN)
 
 
 if __name__ == "__main__":

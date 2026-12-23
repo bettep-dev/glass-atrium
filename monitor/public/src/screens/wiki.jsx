@@ -1,4 +1,14 @@
-// 위키 화면 — wiki.* + core.daemon_runs PG 소스 (파일시스템 비결합). 알람 레인 + 타일 밴드 + 열린 상태 행 + 상세 디스클로저.
+// Wiki screen — wiki.* + core.daemon_runs PG sources (decoupled from the filesystem). Alarm lane + tile band + open-state rows + detail disclosure.
+import {
+  AbsentValue, AlarmRow, Card, CardInfo, Cluster, DisclosureChevron, EmptyState, FreshnessStamp, INITIAL_REGION_STATE,
+  Icon, LoadingPlaceholder, MachineString, PageErrorBanner, PageHeader, RefreshButton, RegionFailure, Segmented,
+  SkeletonRows, SplitRow, Stack, StatNotes, StatRow, TONE_GLYPH, TONE_ICON, Table, TableCell, TableRow, TrendChart,
+  TypeScaleStyle, daemonStatusLabel, daemonStatusTone, formatDuration, formatInt, formatKstDay, formatKstFull,
+  formatKstTime, formatRelativeTime, getDisclosureOpen, getFetchError, getFreshnessVerdict, getReadFailureCause,
+  getRegionSummary, getRegionView, getSharedFailure, getViewState, getWorstTone, putRegionData, putRegionFailure,
+  putRegionRequest, setViewState, watchViewState,
+} from "../ui.js";
+
 const {
 	useState: useStateW,
 	useEffect: useEffectW,
@@ -6,38 +16,36 @@ const {
 	useMemo: useMemoW,
 } = React;
 
-// 사이클 기간 allowlist — server ALLOWED_WIKI_DAYS 와 정합 (routes/wiki.ts).
+// Cycle period allowlist — matches server ALLOWED_WIKI_DAYS (routes/wiki.ts).
 const WIKI_CYCLE_DAYS = 30;
 
-// 실행 표 기간 allowlist — server allowlist 와 정합 (routes/health.ts).
+// Run table period allowlist — matches the server allowlist (routes/health.ts).
 const WIKI_REPORT_DAYS_CHOICES = [
 	{ key: 7, label: "7d" },
 	{ key: 30, label: "30d" },
 	{ key: 90, label: "90d" },
 ];
 
-// 희소 데이터 공용 임계 — 비0 포인트가 이 값 미만이면 넓은 빈 차트 대신 compact stat 으로 대체 (A4 통일).
-// 종전 KPI spark(≥2) · SparseTrendW(<3) · throughput(<3) 불일치를 단일 기준으로 정합.
+// View state in the address (design.md §12.13): #wiki?days=7 — the run table's range, the screen's one picked value
+const VIEW_STATE_W = {
+	screen: "wiki",
+	keys: { days: { kind: "choice", values: WIKI_REPORT_DAYS_CHOICES.map((choice) => choice.key), fallback: 30 } },
+};
+
+// Shared sparse-data threshold — below this many non-zero points, a compact stat replaces a wide empty chart.
 const SPARSE_MIN_NONZERO = 4;
 
 function ScreenWiki() {
-	const {
-		PageHeader,
-		TypeScaleStyle,
-		FreshnessStamp,
-		RefreshButton,
-		PageErrorBanner,
-		INITIAL_REGION_STATE,
-		getRegionSummary,
-	} = window.UI;
 
 	const [summaryState, setSummaryState] = useStateW(INITIAL_REGION_STATE);
 	const [cyclesState, setCyclesState] = useStateW(INITIAL_REGION_STATE);
 	const [indexState, setIndexState] = useStateW(INITIAL_REGION_STATE);
 	const [backlogState, setBacklogState] = useStateW(INITIAL_REGION_STATE);
-	// 일일 보고 — /api/health/wiki-reports (라우트 불변, 호출 화면만 이동). 기간 선택 state 동반.
+	// Daily reports — /api/health/wiki-reports, with the period-selection state.
 	const [reportState, setReportState] = useStateW(INITIAL_REGION_STATE);
-	const [reportDays, setReportDays] = useStateW(30);
+	const [reportDays, setReportDays] = useStateW(() => getViewState(VIEW_STATE_W).days);
+	useEffectW(() => { setViewState(VIEW_STATE_W, { days: reportDays }); }, [reportDays]);
+	useEffectW(() => watchViewState(VIEW_STATE_W, (view) => setReportDays(view.days)), []);
 
 	const [refreshTick, setRefreshTick] = useStateW(0);
 	const [settledAt, setSettledAt] = useStateW(null);
@@ -69,7 +77,7 @@ function ScreenWiki() {
 		];
 
 		const reads = fetches.map(([url, setState]) => {
-			setState((st) => window.UI.putRegionRequest(st, url, request));
+			setState((st) => putRegionRequest(st, url, request));
 			return runFetchW(url, request, setState);
 		});
 		Promise.all(reads).then((results) => {
@@ -81,10 +89,10 @@ function ScreenWiki() {
 
 	return (
 		<div className="flex flex-col">
-			{/* 공유 타입스케일(.fs-* / --fs-*) 마운트 — wiki 화면 폰트 토큰 소비처. */}
+			{/* Mounts the shared type scale (.fs-* / --fs-*) — where the wiki screen consumes font tokens. */}
 			<TypeScaleStyle />
 			<style>{`
-        /* 상태 막대 셀 — status mix 비율 바 (0폭 셀도 보더 유지하지 않도록 min-w 0). */
+        /* Status bar cell — status mix ratio bar (min-w 0 so even a zero-width cell keeps no border). */
         .w-mix-cell { min-width: 0; }
         /* fold summary = one full-width disclosure row (label left, count at the far end) → block flex over the atom's inline-flex */
         .w-disclosure > summary { display: flex; }
@@ -183,7 +191,7 @@ function describeWikiWaveW(sections) {
 
 // Non-null when ≥2 sections failed for one cause → one page banner carries the only Retry.
 function readWikiOutageW(sections) {
-	return window.UI.getSharedFailure(
+	return getSharedFailure(
 		sections.map(([state, source]) => ({ source, error: state.error ?? null })),
 	);
 }
@@ -194,7 +202,7 @@ function WikiRegionFailureW({ feeders, source, error, isBusy, shared, focusTarge
 	const regionShared = isCovered ? { ...shared, sources: [source] } : null;
 
 	return (
-		<window.UI.RegionFailure
+		<RegionFailure
 			source={source}
 			error={error}
 			isBusy={isBusy}
@@ -208,8 +216,10 @@ function WikiRegionFailureW({ feeders, source, error, isBusy, shared, focusTarge
 // Daily cycle plus a grace window — past this the cycle counts as missed.
 const CYCLE_OVERDUE_HOURS = 36;
 
-function isCycleOverdueW(hours) {
-	return typeof hours === "number" && hours > CYCLE_OVERDUE_HOURS;
+// A switched-off wiki-compile is not expected to run, so its silence is never a missed cycle.
+function isCycleOverdueW(summary) {
+	const hours = summary?.hours_since_last_cycle;
+	return summary?.switched_off !== true && typeof hours === "number" && hours > CYCLE_OVERDUE_HOURS;
 }
 
 // Runs an unchanged proposal count must survive before the pair reads as parked.
@@ -243,7 +253,6 @@ const WIKI_REGION_IDS = Object.freeze({
 // renders its banner at the group it feeds, never a lane row.
 
 function WikiAlarmLane({ summaryState, indexState, backlogState, cyclesState }) {
-	const { AlarmRow } = window.UI;
 
 	const model = useMemoW(
 		() =>
@@ -308,13 +317,12 @@ function buildAlarmLaneModel(
 	}
 
 	const summary = summaryState.status === "ready" ? summaryState.data : null;
-	const hours = summary?.hours_since_last_cycle;
-	if (isCycleOverdueW(hours)) {
+	if (isCycleOverdueW(summary)) {
 		alarms.push({
 			key: "cycle-overdue",
 			tone: "crit",
 			label: "The daily cycle has not run",
-			detail: `Last run ${describeRunDayW(summary.last_run_date)} · ${window.UI.formatRelativeTime(summary.last_cycle_started_at)} — inspect launchd.`,
+			detail: `Last run ${describeRunDayW(summary.last_run_date)} · ${formatRelativeTime(summary.last_cycle_started_at)} — inspect launchd.`,
 		});
 	}
 
@@ -333,9 +341,9 @@ function buildAlarmLaneModel(
 	}
 
 	const pending =
-		window.UI.getRegionView(summaryState) === "loading" ||
-		window.UI.getRegionView(indexState) === "loading" ||
-		window.UI.getRegionView(backlogState) === "loading";
+		getRegionView(summaryState) === "loading" ||
+		getRegionView(indexState) === "loading" ||
+		getRegionView(backlogState) === "loading";
 
 	// An errored feeder answers none of its checks, so the lane says so rather than reading clear.
 	const unchecked = [
@@ -343,7 +351,7 @@ function buildAlarmLaneModel(
 		[summaryState, "daily cycle"],
 		[backlogState, "merge proposals"],
 	]
-		.filter(([state]) => window.UI.getRegionView(state) === "error")
+		.filter(([state]) => getRegionView(state) === "error")
 		.map(([, label]) => label);
 
 	return { alarms, pending, unchecked };
@@ -355,7 +363,7 @@ function buildProposalAlarmsW(backlog, proposals, cyclesState) {
 	// Undated rows share the run streak, read once for the whole lane.
 	const runs = countUnchangedDedupRunsW(cyclesState);
 	// Cycles still in flight → the streak is unknown, not absent.
-	const checking = window.UI.getRegionView(cyclesState) === "loading";
+	const checking = getRegionView(cyclesState) === "loading";
 
 	const rows = proposals.map((proposal, i) => {
 		// No acknowledge path exists, so a parked pair is de-emphasised rather than hidden.
@@ -463,7 +471,6 @@ function describeSnapshotAgeW(runDate) {
 // Steady state carries no tint (the last-run context still names the outcome); only an actionable state marks its value.
 
 function WikiTileBand({ summaryState, indexState, backlogState, at, shared, onRetry }) {
-	const { Card, StatRow, StatNotes } = window.UI;
 	const tiles = useMemoW(
 		() => buildTileBandModel(summaryState, indexState, backlogState, at),
 		[summaryState, indexState, backlogState, at],
@@ -477,7 +484,7 @@ function WikiTileBand({ summaryState, indexState, backlogState, at, shared, onRe
 	return (
 		<div id={WIKI_REGION_IDS.tiles}>
 			<Card title="Health" info={<StatNotes stats={details} />} infoLabel="How these figures are read">
-				<window.UI.Stack gap="block">
+				<Stack gap="block">
 					{shown.length > 0 && (
 						<WikiRegionFailureW
 							feeders={shown.map((f) => f.feeder)}
@@ -492,7 +499,7 @@ function WikiTileBand({ summaryState, indexState, backlogState, at, shared, onRe
 					<div aria-busy={tiles.some((tile) => tile.state === "loading") ? "true" : undefined}>
 						<StatRow stats={tiles.map(buildStatW)} />
 					</div>
-				</window.UI.Stack>
+				</Stack>
 			</Card>
 		</div>
 	);
@@ -503,7 +510,7 @@ function readTileBandFailuresW(summaryState, indexState) {
 	return [
 		{ state: summaryState, feeder: WIKI_FEEDERS.summary, label: "daily cycle summary" },
 		{ state: indexState, feeder: WIKI_FEEDERS.notesByType, label: "search index" },
-	].filter((f) => window.UI.getRegionView(f.state) === "error");
+	].filter((f) => getRegionView(f.state) === "error");
 }
 
 // tile model → one StatRow stat; an empty read leaves the slot to the row's None, a Not loaded stat states its cause, the long form in its title
@@ -512,8 +519,8 @@ function buildStatW(tile) {
 	if (tile.state === "loading") return { key, label, isLoading: true };
 	if (tile.state === "empty") return { key, label, value: null };
 	if (tile.state !== "ready") {
-		const context = tile.state === "error" ? window.UI.getReadFailureCause(tile.error) : tile.sub ?? null;
-		return { key, label, value: <window.UI.AbsentValue kind="not-loaded" title={tile.cause} />, context };
+		const context = tile.state === "error" ? getReadFailureCause(tile.error) : tile.sub ?? null;
+		return { key, label, value: <AbsentValue kind="not-loaded" title={tile.cause} />, context };
 	}
 	const context = tile.sub ? <span title={tile.hint || tile.sub}>{tile.sub}</span> : null;
 	return { key, label, value: <WikiStatValueW tile={tile} />, context };
@@ -522,7 +529,6 @@ function buildStatW(tile) {
 // Report surface → neutral chrome; a warn/crit stat carries its tone on a glyph beside the
 // figure, leaving tinted containers to the alarm lane.
 function WikiStatValueW({ tile }) {
-	const { TONE_GLYPH } = window.UI;
 	if (tile.tone !== "warn" && tile.tone !== "crit") return tile.value;
 	return (
 		<>
@@ -555,8 +561,8 @@ function unreportedTileW(key, label, source) {
 }
 
 function tileFetchStateW(state) {
-	if (window.UI.getRegionView(state) === "loading") return "loading";
-	if (window.UI.getRegionView(state) === "error") return "error";
+	if (getRegionView(state) === "loading") return "loading";
+	if (getRegionView(state) === "error") return "error";
 	return null;
 }
 
@@ -570,16 +576,14 @@ function buildLastRunTileW(state, at) {
 		return tilePlaceholderW("last-run", label, "empty");
 	}
 
-	const hours = d.hours_since_last_cycle;
-	const overdue = isCycleOverdueW(hours);
-	const outcome = getLastRunOutcomeW(state, at, overdue);
+	const outcome = getLastRunOutcomeW(state, at, isCycleOverdueW(d));
 	const tone = outcome.tone === "ok" ? "neutral" : outcome.tone;
 
 	return {
 		key: "last-run",
 		label,
 		state: "ready",
-		value: window.UI.formatRelativeTime(d.last_cycle_started_at),
+		value: formatRelativeTime(d.last_cycle_started_at),
 		sub: outcome.label,
 		hint: d.last_run_date ? `Cycle ${d.last_run_date}` : undefined,
 		tone,
@@ -589,20 +593,20 @@ function buildLastRunTileW(state, at) {
 // A held summary under a failed or aged read takes the shared verdict: Last known, ok → neutral, warn/crit kept.
 function getLastRunOutcomeW(state, at, overdue) {
 	const status = state.data?.last_status;
-	const outcome = overdue
-		? { tone: "crit", label: "Overdue" }
-		: { tone: wikiStatusToneW(status), label: wikiStatusLabelW(status) };
+	let outcome = { tone: wikiStatusToneW(status), label: wikiStatusLabelW(status) };
+	if (state.data?.switched_off === true) outcome = { tone: daemonStatusTone("disabled"), label: daemonStatusLabel("disabled") };
+	else if (overdue) outcome = { tone: "crit", label: "Overdue" };
 	if (!at) return outcome;
 
-	return window.UI.getFreshnessVerdict({ ...outcome, at, regions: [state] });
+	return getFreshnessVerdict({ ...outcome, at, regions: [state] });
 }
 
 function describeP95W(ms) {
-	return typeof ms === "number" ? ` · p95 ${window.UI.formatDuration(ms, "ms")}` : "";
+	return typeof ms === "number" ? ` · p95 ${formatDuration(ms, "ms")}` : "";
 }
-// Day form MM-DD (spec §2.1); an unrecorded date reads unknown, never "undefined"
+// Day form MM-DD; an unrecorded date reads unknown, never "undefined"
 function describeRunDayW(date) {
-	return date ? window.UI.formatKstDay(date) : "unknown";
+	return date ? formatKstDay(date) : "unknown";
 }
 
 // A zero names its cause: idle (nothing waiting) stays quiet, stalled (originals waiting) tints; the waiting count is Library notes' fact.
@@ -667,7 +671,7 @@ function buildIndexTileW(state) {
 			value: "Dirty",
 			sub:
 				typeof d.last_dirty_ms === "number"
-					? `Since ${window.UI.formatRelativeTime(new Date(d.last_dirty_ms).toISOString())}`
+					? `Since ${formatRelativeTime(new Date(d.last_dirty_ms).toISOString())}`
 					: "Compile pending",
 			tone: "warn",
 		};
@@ -716,7 +720,7 @@ function buildLibraryFiguresTileW(indexState, summaryState, backlogState) {
 	// a stale snapshot's context names the warn glyph's cause; the figures ride the tooltip
 	return {
 		...tile,
-		sub: payload.run_date ? `Stale snapshot ${window.UI.formatKstDay(payload.run_date)}` : figures,
+		sub: payload.run_date ? `Stale snapshot ${formatKstDay(payload.run_date)}` : figures,
 		hint: `${figures} · ${age}`,
 		info: `${age}.`,
 		tone: "warn",
@@ -741,7 +745,6 @@ function describeBrokenLinksW(deadLinks) {
 // make the proposal count a floor rather than a total.
 
 function WikiMaintenanceSection({ backlogState, cyclesState, shared, onRetry }) {
-	const { LoadingPlaceholder } = window.UI;
 	const model = useMemoW(
 		() => buildMaintenanceModel(backlogState, cyclesState),
 		[backlogState, cyclesState],
@@ -778,17 +781,18 @@ function WikiMaintenanceSection({ backlogState, cyclesState, shared, onRetry }) 
 				) : !model.proposals || model.proposals.length === 0 ? (
 					// flush body → the empty line's host takes the card column, as the loading line's does
 					<div className="px-card-pad">
-						<window.UI.EmptyState
-							message={
+						<EmptyState
+							message={model.proposals ? "No merge proposals waiting" : "No merge proposals reported"}
+							hint={
 								model.proposals
-									? "No merge proposals waiting."
+									? "The next wiki cycle lists any it finds here."
 									: "The last cycle did not report merge proposals."
 							}
 						/>
 					</div>
 				) : (
-					<window.UI.Stack gap="label">
-						<window.UI.Stack gap="label" className="px-card-pad">
+					<Stack gap="label">
+						<Stack gap="label" className="px-card-pad">
 							{model.isDryRun && (
 								<div className="fs-meta text-dim leading-tight">
 									Dry run — nothing merges until you approve it.
@@ -798,14 +802,14 @@ function WikiMaintenanceSection({ backlogState, cyclesState, shared, onRetry }) 
 								{/* suggested_action is this same instruction on every row (scripts/wiki_dedup.py) → stated once here */}
 								Each proposal merges the absorbed notes into the kept note, then deletes them; links to them need updating.
 							</div>
-						</window.UI.Stack>
+						</Stack>
 						<WikiProposalsTable proposals={model.proposals} />
 						{model.residueLine && (
 							<div className="px-card-pad pb-card-pad fs-meta text-faint leading-tight">
 								{model.residueLine}
 							</div>
 						)}
-					</window.UI.Stack>
+					</Stack>
 				)}
 			</WikiDisclosureW>
 
@@ -841,10 +845,10 @@ function describeProposalCountW(model) {
 const UNKNOWN_REGION_W = { status: "idle", data: null, error: null };
 
 function buildMaintenanceModel(backlogState, cyclesState = UNKNOWN_REGION_W) {
-	if (window.UI.getRegionView(backlogState) === "loading") {
+	if (getRegionView(backlogState) === "loading") {
 		return { state: "loading" };
 	}
-	if (window.UI.getRegionView(backlogState) === "error") return { state: "error" };
+	if (getRegionView(backlogState) === "error") return { state: "error" };
 
 	const backlog = backlogState.data?.backlog;
 	if (!backlog) {
@@ -868,7 +872,7 @@ function buildMaintenanceModel(backlogState, cyclesState = UNKNOWN_REGION_W) {
 		proposalRows,
 		isDryRun: Boolean(proposals?.some(isDryRunProposalW)),
 		// A waiting pair → warn, so the fold holding it opens itself; parked pairs stay neutral.
-		proposalTone: proposalRows && window.UI.getWorstTone(proposalRows.map((row) => row.tone)),
+		proposalTone: proposalRows && getWorstTone(proposalRows.map((row) => row.tone)),
 		deadLinks,
 		linkFixes,
 		residueLine:
@@ -886,7 +890,6 @@ function readProposalRowsW(backlog, proposals, cyclesState) {
 
 // Status row — the compile trend and the library's composition, open side by side.
 function WikiStatusRow({ cyclesState, summaryState, indexState, shared, onRetry }) {
-	const { SplitRow } = window.UI;
 
 	return (
 		<SplitRow ratio="2:1" layout="content">
@@ -903,7 +906,6 @@ function WikiStatusRow({ cyclesState, summaryState, indexState, shared, onRetry 
 
 // Run history — the notes-per-day trend as an open status strip on the fixed cycles window.
 function WikiRunHistorySection({ cyclesState, summaryState, shared, onRetry }) {
-	const { LoadingPlaceholder } = window.UI;
 	const model = useMemoW(
 		() => buildThroughputModel(cyclesState),
 		[cyclesState],
@@ -911,14 +913,14 @@ function WikiRunHistorySection({ cyclesState, summaryState, shared, onRetry }) {
 
 	return (
 		<div id={WIKI_REGION_IDS.runHistory} className="min-w-0">
-			<window.UI.Card
+			<Card
 				size={STATUS_CARD_SIZE_W}
 				title="Run history"
 				sub={describeRunHistoryW(cyclesState, model, summaryState)}
 			>
-				{window.UI.getRegionView(cyclesState) === "loading" ? (
+				{getRegionView(cyclesState) === "loading" ? (
 					<LoadingPlaceholder label="run history" minHeight={120} />
-				) : window.UI.getRegionView(cyclesState) === "error" ? (
+				) : getRegionView(cyclesState) === "error" ? (
 					<WikiRegionFailureW
 						feeders={[WIKI_FEEDERS.runHistory]}
 						source="run history"
@@ -929,9 +931,9 @@ function WikiRunHistorySection({ cyclesState, summaryState, shared, onRetry }) {
 						onRetry={onRetry}
 					/>
 				) : model.rows.length === 0 ? (
-					<window.UI.EmptyState {...describeRunHistoryEmptyW(summaryState)} />
+					<EmptyState {...describeRunHistoryEmptyW(summaryState)} />
 				) : (
-					<window.UI.Stack gap="block">
+					<Stack gap="block">
 						<SparseTrendW
 							label="Notes per day"
 							series={model.compiledSeries}
@@ -940,9 +942,9 @@ function WikiRunHistorySection({ cyclesState, summaryState, shared, onRetry }) {
 						/>
 						{/* A near-uniform mix carries no information — only a mixed run set earns the bar. */}
 						{!model.isMixUniform && <WikiStatusMixW mix={model.mix} />}
-					</window.UI.Stack>
+					</Stack>
 				)}
-			</window.UI.Card>
+			</Card>
 		</div>
 	);
 }
@@ -957,17 +959,16 @@ function describeNotesStatW(model) {
 function describeRunHistoryEmptyW(summaryState) {
 	const summary = summaryState.status === "ready" ? summaryState.data : null;
 	if (summary && !summary.last_cycle_started_at) {
-		return { message: "No runs yet", hint: "History fills after the first daily wiki cycle." };
+		return { message: "No runs yet", hint: "The first wiki cycle has not started." };
 	}
 	return {
 		message: `No runs in the last ${WIKI_CYCLE_DAYS} days`,
-		hint: summary?.last_run_date ? `Last run ${describeRunDayW(summary.last_run_date)}` : null,
+		hint: summary?.last_run_date ? `Last run ${describeRunDayW(summary.last_run_date)}` : "No run was recorded in this window.",
 	};
 }
 
 // Per-run record — a detail fold whose summary line states the run streak without a click.
 function WikiRunTableSection({ reportState, days, onChangeDays, shared, onRetry }) {
-	const { CardInfo } = window.UI;
 
 	return (
 		<WikiDisclosureW
@@ -976,20 +977,19 @@ function WikiRunTableSection({ reportState, days, onChangeDays, shared, onRetry 
 			count={describeRunTableW(reportState, days)}
 			bodyClassName="flex flex-col"
 		>
-			{/* flush body → the table's edge cells carry the card-pad column once (spec §1 O4); controls ride the card bar */}
-			<window.UI.Cluster gap="control" className="card-bar">
-				<span className="fs-meta text-faint leading-tight">{`Sets this table only; the trend keeps ${WIKI_CYCLE_DAYS}d.`}</span>
+			{/* flush body → the table's edge cells carry the card-pad column once; controls ride the card bar */}
+			<Cluster gap="control" className="card-bar">
 				<CardInfo label="How a change is counted" describedBy={`${WIKI_REGION_IDS.runTable}-title`}>
 					A change is a run whose status or backlog differs from the run before.
 				</CardInfo>
-				<window.UI.Segmented
+				<Segmented
 					label="Run table time range"
 					options={WIKI_REPORT_DAYS_CHOICES}
 					value={days}
 					onChange={onChangeDays}
 					className="ml-auto"
 				/>
-			</window.UI.Cluster>
+			</Cluster>
 			<WikiReportsBody state={reportState} shared={shared} onRetry={onRetry} />
 		</WikiDisclosureW>
 	);
@@ -997,8 +997,8 @@ function WikiRunTableSection({ reportState, days, onChangeDays, shared, onRetry 
 
 // header meta ≤ 32 chars → "30 · all healthy" or "30 · 12 changes"; the body ⓘ defines a change.
 function describeRunTableW(state, days) {
-	if (window.UI.getRegionView(state) === "loading") return "Loading…";
-	if (window.UI.getRegionView(state) === "error") return "Not loaded";
+	if (getRegionView(state) === "loading") return "Loading…";
+	if (getRegionView(state) === "error") return "Not loaded";
 
 	const reports = state.data?.reports || [];
 	if (reports.length === 0) return `No runs in ${days}d`;
@@ -1024,7 +1024,7 @@ function sortRunsNewestFirstW(reports) {
 // The server's p95 shares the cycles window, so it rides the same summary line.
 // No runs or a failed read → the body states it, so the head stays silent.
 function describeRunHistoryW(cyclesState, model, summaryState) {
-	if (window.UI.getRegionView(cyclesState) !== "ready" || model.rows.length === 0) return null;
+	if (getRegionView(cyclesState) !== "ready" || model.rows.length === 0) return null;
 
 	const p95 =
 		summaryState.status === "ready" ? summaryState.data?.cycle_p95_ms : null;
@@ -1045,7 +1045,7 @@ function WikiDisclosureW({
 	bodyClassName = "px-card-pad pb-card-pad",
 	children,
 }) {
-	const isAlerting = window.UI.getDisclosureOpen("detail", tone);
+	const isAlerting = getDisclosureOpen("detail", tone);
 	// Latched → the `open` prop never flips back to false, so React never closes a fold the reader left open.
 	const [hasAlerted, setAlerted] = useStateW(isAlerting);
 
@@ -1053,7 +1053,7 @@ function WikiDisclosureW({
 		if (isAlerting) setAlerted(true);
 	}, [isAlerting]);
 
-	// The fold is itself the card (spec §6) → its body holds content directly, never a second box.
+	// The fold is itself the card → its body holds content directly, never a second box.
 	// Hand-built shell: UI.Disclosure has no id anchor or count slot, which Retry focus and the h2 describedBy need.
 	return (
 		<div className="card">
@@ -1064,7 +1064,7 @@ function WikiDisclosureW({
 				className="w-disclosure"
 			>
 				<summary className="group disclosure select-none px-card-pad flex-wrap">
-					<window.UI.DisclosureChevron />
+					<DisclosureChevron />
 					<h2 id={id ? `${id}-title` : undefined} className="fs-body text-ink font-medium">{label}</h2>
 					<span className="ml-auto fs-meta text-dim">{count}</span>
 				</summary>
@@ -1084,8 +1084,7 @@ const STATUS_CARD_SIZE_W = "S";
 
 // Notes by type — the library's composition as a caption-only table; the card ends at its rows.
 function WikiNotesByTypeSection({ state, shared, onRetry }) {
-	const { LoadingPlaceholder } = window.UI;
-	const view = window.UI.getRegionView(state);
+	const view = getRegionView(state);
 	const rows =
 		state.status === "ready" && Array.isArray(state.data?.by_type)
 			? buildNoteTypeRowsW(state.data.by_type)
@@ -1094,7 +1093,7 @@ function WikiNotesByTypeSection({ state, shared, onRetry }) {
 
 	return (
 		<div id={WIKI_REGION_IDS.notesByType} className="min-w-0">
-			<window.UI.Card size={STATUS_CARD_SIZE_W} title="Notes by type" isFlush={hasTable}>
+			<Card size={STATUS_CARD_SIZE_W} title="Notes by type" isFlush={hasTable}>
 				{view === "loading" ? (
 					<LoadingPlaceholder label="note types" />
 				) : view === "error" ? (
@@ -1110,16 +1109,15 @@ function WikiNotesByTypeSection({ state, shared, onRetry }) {
 				) : hasTable ? (
 					<WikiNoteTypesTable rows={rows} />
 				) : (
-					<window.UI.EmptyState message="No notes indexed yet." />
+					<EmptyState message="No notes indexed yet" hint="Note types appear here once the wiki indexes a note." />
 				)}
-			</window.UI.Card>
+			</Card>
 		</div>
 	);
 }
 
 // flush card body → the table's edge cells hold the card-pad column once
 function WikiNoteTypesTable({ rows }) {
-	const { Table, TableRow, TableCell } = window.UI;
 
 	return (
 		<Table caption="Notes by type, one row per type">
@@ -1144,14 +1142,14 @@ function buildNoteTypeRowsW(rows) {
 	}));
 }
 
-// 백로그 stale 임계(일) — wiki 데몬 사이클이 일일 → run_date 가 1일 초과 경과면 stale.
-// CYCLE_FRESH_OK_HOURS(24h)와 정합하되 run_date 는 날짜 단위라 일 카운트로 비교.
+// Backlog stale threshold (days) — the wiki daemon cycle is daily → stale once run_date is more than 1 day old.
+// Matches CYCLE_FRESH_OK_HOURS (24h), but run_date is date-granular so it compares by day count.
 const BACKLOG_STALE_DAYS = 1;
 const LIBRARY_COUNTING_NOTE_W =
 	"Waiting: originals not yet compiled. Broken links: last dry run.";
 
-// 'YYYY-MM-DD'(UTC) run_date → 오늘(UTC) 대비 경과일. 비정상/null → null (stale 분기 보류).
-// 데몬 run_date 가 UTC date 기준이므로 today 도 UTC 로 맞춰 비교 (outcomes.isoDayKeyO 패턴 미러).
+// 'YYYY-MM-DD' (UTC) run_date → days elapsed vs today (UTC). Invalid/null → null (stale branch withheld).
+// The daemon run_date is a UTC date, so today is also taken in UTC for the comparison (mirrors the outcomes.isoDayKeyO pattern).
 function ageInUtcDaysW(runDate) {
 	if (typeof runDate !== "string" || runDate.length < 10) return null;
 	const runMs = Date.parse(`${runDate.slice(0, 10)}T00:00:00Z`);
@@ -1168,7 +1166,6 @@ function ageInUtcDaysW(runDate) {
 
 // Status mix bar + legend — colour-blind-safe 4-cell proportion with a text legend.
 function WikiStatusMixW({ mix }) {
-	const { Icon, TONE_ICON } = window.UI;
 
 	return (
 		<>
@@ -1194,7 +1191,7 @@ function WikiStatusMixW({ mix }) {
 					style={{ width: `${mix.quota}%`, background: "rgb(var(--faint))" }}
 				/>
 			</div>
-			<window.UI.Cluster gap="control" className="fs-meta text-faint mt-label">
+			<Cluster gap="control" className="fs-meta text-faint mt-label">
 				{["ok", "partial", "error", "quota"].map((k) => (
 					<span key={k} className="inline-flex items-center gap-label-inline">
 						{/* tone shape per status (faint usage limit has none → neutral dot) — the key reads without colour */}
@@ -1206,7 +1203,7 @@ function WikiStatusMixW({ mix }) {
 						{STATUS_CHIP_META[k].label} {mix[k]}%
 					</span>
 				))}
-			</window.UI.Cluster>
+			</Cluster>
 		</>
 	);
 }
@@ -1233,12 +1230,12 @@ function buildThroughputModel(state) {
 		};
 	}
 
-	// 서버 내림차순(최신 우선) → 미니바는 오래된→최신 순서로 ascending 재배열.
+	// Server order is descending (newest first) → the mini bars are rearranged ascending, oldest→newest.
 	const ascending = [...rows].sort((a, b) =>
 		(a.run_date || "").localeCompare(b.run_date || ""),
 	);
 	const { dates: compiledDates, series: compiledSeries } = fillRunDaysW(ascending);
-	// 비0 포인트 수 — 캡션의 active days 수치 · 희소 판정은 SparseTrendW 가 자체 계산.
+	// Non-zero point count — the caption's active-days figure · SparseTrendW computes the sparse verdict itself.
 	const nonZeroCount = compiledSeries.filter((v) => v > 0).length;
 
 	const mix = computeStatusMix(rows);
@@ -1301,7 +1298,7 @@ const STATUS_CHIP_META = {
 	quota: { tone: "faint", label: "Usage limit" },
 };
 
-// status 분포 → 백분율. ok/partial/error/quota_exceeded 외 status 는 error 로 합산(보수적).
+// status distribution → percentages. Statuses other than ok/partial/error/quota_exceeded are summed into error (conservative).
 function computeStatusMix(rows) {
 	const total = rows.length;
 	if (total === 0) return EMPTY_MIX;
@@ -1326,12 +1323,12 @@ function computeStatusMix(rows) {
 	};
 }
 
-// payload JSON dump(<pre>) 원형 표시 — link-fix 목록 전용.
+// Shows the payload JSON dump (<pre>) as-is — link-fix list only.
 function BacklogExplorer({ label, count, payload }) {
 	return (
 		<WikiDisclosureW label={label} count={count}>
 			<pre className="fs-meta text-dim whitespace-pre-wrap max-h-64 overflow-y-auto">
-				<window.UI.MachineString>{stringifyPayloadW(payload)}</window.UI.MachineString>
+				<MachineString>{stringifyPayloadW(payload)}</MachineString>
 			</pre>
 		</WikiDisclosureW>
 	);
@@ -1346,7 +1343,6 @@ const WIKI_PROPOSAL_COLUMNS = [
 
 // One row per proposal on the fold's flush body; the column heads say which note absorbs which.
 function WikiProposalsTable({ proposals }) {
-	const { Table } = window.UI;
 
 	return (
 		<Table caption="Merge proposals, one row per kept note" columns={WIKI_PROPOSAL_COLUMNS}>
@@ -1358,7 +1354,6 @@ function WikiProposalsTable({ proposals }) {
 }
 
 function MergeSuggestionItem({ proposal, view }) {
-	const { TableRow, TableCell } = window.UI;
 	const sources = Array.isArray(proposal.source_slugs) ? proposal.source_slugs.join(", ") : "";
 	const similarity =
 		typeof proposal.similarity_score === "number" ? `${Math.round(proposal.similarity_score * 100)}%` : null;
@@ -1372,10 +1367,10 @@ function MergeSuggestionItem({ proposal, view }) {
 				<WikiMachineCellW value={sources} />
 			</TableCell>
 			<TableCell view={view} textRole="meta" label="Similarity" isNumeric>
-				{similarity ?? <window.UI.AbsentValue kind="none" />}
+				{similarity ?? <AbsentValue kind="none" />}
 			</TableCell>
 			<TableCell view={view} textRole="meta" label="Reason" className="break-words whitespace-pre-wrap">
-				{proposal.llm_rationale?.trim() || <window.UI.AbsentValue kind="none" />}
+				{proposal.llm_rationale?.trim() || <AbsentValue kind="none" />}
 			</TableCell>
 		</TableRow>
 	);
@@ -1388,7 +1383,6 @@ const WIKI_BROKEN_LINK_COLUMNS = [
 
 // records from scripts/wiki_deadlinks.py → DeadlinkRecord: the note holding the link, and the slug it points at
 function WikiBrokenLinksTable({ links }) {
-	const { Table, TableRow, TableCell } = window.UI;
 
 	return (
 		<Table caption="Broken links, one row per link" columns={WIKI_BROKEN_LINK_COLUMNS}>
@@ -1408,7 +1402,6 @@ function WikiBrokenLinksTable({ links }) {
 
 // a slug or path cell: a non-empty string reads in machine type, anything else as the shared None
 function WikiMachineCellW({ value }) {
-	const { AbsentValue, MachineString } = window.UI;
 	return typeof value === "string" && value ? <MachineString>{value}</MachineString> : <AbsentValue kind="none" />;
 }
 
@@ -1420,10 +1413,10 @@ function isDryRunProposalW(proposal) {
 }
 
 function WikiReportsBody({ state, shared, onRetry }) {
-	if (window.UI.getRegionView(state) === "loading") {
+	if (getRegionView(state) === "loading") {
 		return <WikiReportsTable reports={[]} isLoading />;
 	}
-	if (window.UI.getRegionView(state) === "error") {
+	if (getRegionView(state) === "error") {
 		// the fold body is flush for the table → the failure block takes the card inset itself
 		return (
 			<div className="px-card-pad pb-card-pad">
@@ -1445,25 +1438,11 @@ function WikiReportsBody({ state, shared, onRetry }) {
 
 	const sortedDesc = sortRunsNewestFirstW(reports);
 
-	// deadlinks/dedup = 미해결 백로그 스냅샷 (매 실행 동일값 재스탬프, per-cycle delta 아님) → 기간 합산 중복 과산정 방지 위해 최신 1건만 표시.
-	const latestReport = sortedDesc[0];
-	const latestDeadlinks = latestReport?.deadlinks_count ?? 0;
-	const latestDedup = latestReport?.dedup_count ?? 0;
-
-	// 사이클별 백로그 추세 시리즈 — run_date asc (오래된→최신, 최신이 우측) · 미기록 행은 0 (MiniBars 듀얼인코딩 보조).
-	const ascReports = [...sortedDesc].reverse();
-	const deadSeries = ascReports.map((r) =>
-		typeof r.deadlinks_count === "number" ? r.deadlinks_count : 0,
-	);
-	const dedupSeries = ascReports.map((r) =>
-		typeof r.dedup_count === "number" ? r.dedup_count : 0,
-	);
-
-	// deadlinks/dedup = 누적 백로그 스냅샷 → info 톤 고정 (정적값 영구 warn = 신호 희석).
+	// deadlinks/dedup = cumulative backlog snapshot → fixed info tone (a static value as a permanent warn = diluted signal).
 	return (
 		<div>
-			{/* per-run 보고는 동질 카드 N개 → 슬롭 card-grid 가 아니라 RECORD 표(.tbl)로 노출 (S1/S6).
-          최신 우선 · 수치 셀 .num · 시작 HH:mm · 상태 DAEMON_STATUS_TONE · 상태 톤은 날짜 뒤 톤 글리프 + 상태어가 담당. */}
+			{/* Per-run reports are N homogeneous cards → shown as a RECORD table (.tbl), not a card-grid.
+          Newest first · numeric cells .num · start HH:mm · status DAEMON_STATUS_TONE · the status tone is carried by the tone glyph after the date plus the status word. */}
 			<WikiReportsTable reports={sortedDesc} />
 		</div>
 	);
@@ -1481,7 +1460,6 @@ const WIKI_REPORT_TABLE_CLASS_W = "table-fixed";
 
 // Rows flow in page scroll; the Table wrapper clips, so a narrow pane never scrolls the run table sideways.
 function WikiReportsTable({ reports, isLoading = false }) {
-	const { Table, SkeletonRows } = window.UI;
 
 	return (
 		<Table
@@ -1499,7 +1477,6 @@ function WikiReportsTable({ reports, isLoading = false }) {
 
 // a healthy run shows its date alone (the fold count says all healthy); any other states its glyph + word after the date
 function WikiReportRow({ report, view }) {
-	const { AbsentValue, TableRow, TableCell, TONE_GLYPH } = window.UI;
 	const tone = wikiStatusToneW(report.status);
 
 	return (
@@ -1514,8 +1491,8 @@ function WikiReportRow({ report, view }) {
 					</>
 				)}
 			</TableCell>
-			<TableCell view={view} textRole="meta" label="Started" className="tabular-nums" title={report.started_at ? window.UI.formatKstFull(report.started_at) : undefined}>
-				{report.started_at ? window.UI.formatKstTime(report.started_at) : <AbsentValue kind="none" />}
+			<TableCell view={view} textRole="meta" label="Started" className="tabular-nums" title={report.started_at ? formatKstFull(report.started_at) : undefined}>
+				{report.started_at ? formatKstTime(report.started_at) : <AbsentValue kind="none" />}
 			</TableCell>
 			<TableCell view={view} textRole="meta" label="Broken links" isNumeric>
 				{report.deadlinks_count ?? <AbsentValue kind="none" />}
@@ -1550,23 +1527,22 @@ function isSameRunW(a, b) {
 	);
 }
 
-// 희소 추세(비0 포인트 < SPARSE_MIN_NONZERO) 공용 렌더 — 넓은 트랙 외톨이 막대가 "차트 깨짐"으로 읽히는 문제 회피.
-//   sparse → TrendChart 대신 한 줄 안내 · 헤드라인 수치(합계·활성일·피크)는 항상 차트 위.
-//   충분히 채워진 시리즈(비0 ≥ SPARSE_MIN_NONZERO) → 패널 폭 TrendChart(막대별 날짜·값 readout).
+// Shared render for sparse trends (non-zero points < SPARSE_MIN_NONZERO) — avoids a lone bar on a wide track reading as a "broken chart".
+//   sparse → one-line notice instead of TrendChart · headline figures (total · active days · peak) always above the chart.
+//   Well-filled series (non-zero ≥ SPARSE_MIN_NONZERO) → panel-width TrendChart (per-bar date·value readout).
 function SparseTrendW({ label, series, dates, stat }) {
-	const { TrendChart, formatKstDay } = window.UI;
 	const sparse = series.filter((v) => v > 0).length < SPARSE_MIN_NONZERO;
 	const days = dates.map((date) => (date ? formatKstDay(date) : ""));
 	const headline = [stat, describePeakW(series, days)].filter(Boolean).join(" · ");
 
 	return (
-		<window.UI.Stack gap="label">
-			<window.UI.Stack gap="stack">
+		<Stack gap="label">
+			<Stack gap="stack">
 				<div className="fs-body text-ink">{headline}</div>
 				<div className="card-sub">{label}</div>
-			</window.UI.Stack>
+			</Stack>
 			{sparse ? (
-				<window.UI.EmptyState message="Too few active days to draw a trend." />
+				<EmptyState icon="chart-line" message="Too few active days" />
 			) : (
 				<TrendChart
 					label={label}
@@ -1578,7 +1554,7 @@ function SparseTrendW({ label, series, dates, stat }) {
 					h={112}
 				/>
 			)}
-		</window.UI.Stack>
+		</Stack>
 	);
 }
 
@@ -1590,20 +1566,19 @@ function describePeakW(series, dates) {
 	return `peak ${formatCountW(series[peakIndex])} on ${dates[peakIndex] || "an unknown day"}`;
 }
 
-// Pure helpers (wiki-scoped — health.jsx 미러).
+// Pure helpers (wiki-scoped — mirrors health.jsx).
 
 async function fetchJsonW(url, signal) {
 	const res = await fetch(url, {
 		signal,
 		headers: { Accept: "application/json" },
 	});
-	if (!res.ok) throw await window.UI.getFetchError(res);
+	if (!res.ok) throw await getFetchError(res);
 	return res.json();
 }
 
 // resolves true only on a successful read → only those advance the header stamp
 function runFetchW(url, request, setState) {
-	const { putRegionData, putRegionFailure } = window.UI;
 	return fetchJsonW(url, request.signal)
 		.then((data) => {
 			setState((st) => putRegionData(st, request, data));
@@ -1615,10 +1590,9 @@ function runFetchW(url, request, setState) {
 		});
 }
 
-// 공용 포매터 위임 (ui.jsx SoT) — 로컬 재구현 폐기. formatInt 가 wiki 가드(음수/NaN → '—') 승격 보유.
-const formatCountW = window.UI.formatInt;
+const formatCountW = formatInt;
 
-// JSONB payload 직렬화 — 순환참조/직렬화 불가 시 안전 폴백.
+// JSONB payload serialisation — safe fallback on circular references / unserialisable values.
 function stringifyPayloadW(payload) {
 	try {
 		return JSON.stringify(payload, null, 2);
@@ -1627,18 +1601,18 @@ function stringifyPayloadW(payload) {
 	}
 }
 
-// wiki last_status → tone. 캐논 DAEMON_STATUS_TONE(enum SoT, S4) 경유 — 로컬 status→color 맵 금지.
-// fail 은 서버 enum 밖이라 DAEMON_STATUS_TONE 미보유 → crit 로 보강(데몬 실패와 동일 응급도).
+// wiki last_status → tone. Goes through the canonical DAEMON_STATUS_TONE (enum SoT) — no local status→color map.
+// fail is outside the server enum so DAEMON_STATUS_TONE lacks it → filled in as crit (same urgency as a daemon failure).
 function wikiStatusToneW(status) {
 	if (status === "fail") return "crit";
-	return window.UI.daemonStatusTone(status);
+	return daemonStatusTone(status);
 }
 
-// wiki last_status → 표시 라벨. DAEMON_STATUS_TONE(Healthy/Warning/Down/Usage limit) 미러 — 화면 간 동일 어휘.
+// wiki last_status → display label. Mirrors DAEMON_STATUS_TONE (Healthy/Warning/Down/Usage limit) — same vocabulary across screens.
 function wikiStatusLabelW(status) {
 	if (status === "fail") return "Failed";
 	if (!status) return "No data";
-	return window.UI.daemonStatusLabel(status);
+	return daemonStatusLabel(status);
 }
 
-window.ScreenWiki = ScreenWiki;
+export { ScreenWiki };

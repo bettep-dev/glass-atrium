@@ -27,7 +27,7 @@ import sys
 import tempfile
 import unittest
 import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, UTC
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -49,15 +49,16 @@ import _pg_stub_backend as stub
 import daemon_cycle as dc
 import trial_design
 from _outcome_signal import (
+    FLOOR_CAUSE_PASSED,
     FloorResult,
     SpawnFacts,
     WindowCount,
     get_pair_windows,
     is_floor_half,
 )
-from _pg_seal import get_connection, get_ephemeral_connection, seal_pg_reach
+from _pg_seal import get_connection, get_ephemeral_connection, get_seam_owner, seal_pg_reach
 
-_NOW = datetime(2026, 10, 5, 6, 0, tzinfo=timezone.utc)
+_NOW = datetime(2026, 10, 5, 6, 0, tzinfo=UTC)
 _WINDOWS = get_pair_windows(_NOW)
 _DAY = _WINDOWS.end  # D, the most recent UTC midnight
 # EMIT_ROW = the A/A row of emit_failure's attribution-leg definition; EMIT = the union event's
@@ -133,7 +134,7 @@ def _build_design_effect_payload(
 
 def _floor(verdict: str = "pass", baseline: WindowCount = _BASELINE) -> FloorResult:
     window = WindowCount(spawns=6, events=6, sessions=6)
-    return FloorResult(verdict, window, window, baseline, 0, 0)
+    return FloorResult(verdict, window, window, baseline, 0, 0, FLOOR_CAUSE_PASSED)
 
 
 def _get_power_inputs(
@@ -474,15 +475,15 @@ class _StageFixture(unittest.TestCase):
             ("_invoke_pg_helper", self._record_event),
             ("_get_utc_now", lambda: _NOW),
         ):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         # a psycopg-free leg binds no helper names; the reader needs the declared event
         patcher = mock.patch.object(
-            dc,
+            dc.pg_access,
             "TRIAL_LEDGER",
             stub.get_trial_ledger(),
-            create=not hasattr(dc, "TRIAL_LEDGER"),
+            create=not hasattr(dc.pg_access, "TRIAL_LEDGER"),
         )
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -765,7 +766,7 @@ class CheckPatternPowerTest(_StageFixture):
         for name, instant in rows:
             with (
                 self.subTest(name),
-                mock.patch.object(dc, "_get_utc_now", lambda at=instant: at),
+                mock.patch.object(dc.clock, "_get_utc_now", lambda at=instant: at),
             ):
                 counts, _ = self._check([_pattern(_AGENT.PASSING, 1)])
                 self.assertEqual(sum(counts.values()), 0)
@@ -816,7 +817,7 @@ class CheckPatternPowerTest(_StageFixture):
             ("history read raises", {"_pg_read_spawn_facts": _fail_pg_read}),
             ("history reads unavailable", {"HAS_PG_PATTERN_READ": False}),
         ):
-            with self.subTest(name), mock.patch.multiple(dc, **patches):
+            with self.subTest(name), mock.patch.multiple(dc.pg_access, **patches):
                 counts, stderr_text = self._check(self.patterns)
                 self.assertEqual(counts["unchecked"], 3)
                 self.assertEqual(counts["passing"], 0)
@@ -829,7 +830,7 @@ class CheckPatternPowerTest(_StageFixture):
             ("ledger read raises", {"_pg_connect": _fail_pg_read}),
             ("ledger helper unavailable", {"HAS_PG_LOOP_WRITE": False}),
         ):
-            with self.subTest(name), mock.patch.multiple(dc, **patches):
+            with self.subTest(name), mock.patch.multiple(dc.pg_access, **patches):
                 counts, stderr_text = self._check(self.patterns)
                 self.assertEqual((counts["unchecked"], sum(counts.values())), (2, 2))
                 self.assertNotIn(f"agent={_AGENT.FLOOR_FAILING} key=", stderr_text)
@@ -850,7 +851,7 @@ class TrialDesignImportFailureTest(unittest.TestCase):
             "sys.path[:0] = sys.argv[1:]",
             "sys.modules['trial_design'] = None",
             "import daemon_cycle as dc",
-            "print(isinstance(dc._TRIAL_DESIGN_IMPORT_EXC, ImportError))",
+            "print(isinstance(dc.lib_access._TRIAL_DESIGN_IMPORT_EXC, ImportError))",
         )
     )
 
@@ -899,7 +900,7 @@ class DesignEffectReadLivePgTest(_StageFixture):
         self.dbname = f"de_{os.getpid()}_{uuid.uuid4().hex[:8]}"
         self._run_admin(f'CREATE DATABASE "{self.dbname}" TEMPLATE "{template}"')
         self.addCleanup(self._run_admin, f'DROP DATABASE "{self.dbname}" WITH (FORCE)')
-        patcher = mock.patch.object(dc, "_pg_connect", self._connect)
+        patcher = mock.patch.object(dc.pg_access, "_pg_connect", self._connect)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -922,7 +923,7 @@ class DesignEffectReadLivePgTest(_StageFixture):
                     recorded_at,
                     _AGENT.PASSING,
                     event,
-                    dc.TRIAL_LEDGER.ACTOR.AA,
+                    dc.pg_access.TRIAL_LEDGER.ACTOR.AA,
                     json.dumps(payload),
                     dedupe_key,
                 ),
@@ -930,12 +931,12 @@ class DesignEffectReadLivePgTest(_StageFixture):
 
     def _insert_design_effect(self, recorded_at: datetime, start_id: int, payload: dict) -> None:
         """One A/A design-effect row, keyed as the writer keys it: event, start id, agent, key."""
-        event = dc.TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT
+        event = dc.pg_access.TRIAL_LEDGER.EVENT.AA_ARM_DESIGN_EFFECT
         dedupe_key = f"{event}:{start_id}:{_AGENT.PASSING}:{payload['metric_key']}"
         self._insert(recorded_at, event, payload, dedupe_key)
 
     def _insert_result(self, recorded_at: datetime, start_id: int, overall: str) -> None:
-        event = dc.TRIAL_LEDGER.EVENT.AA_RESULT
+        event = dc.pg_access.TRIAL_LEDGER.EVENT.AA_RESULT
         self._insert(recorded_at, event, {"overall": overall}, f"{event}:{start_id}")
 
     def _check(
@@ -951,7 +952,7 @@ class DesignEffectReadLivePgTest(_StageFixture):
 
     def test_the_latest_aa_row_of_the_agent_and_key_sets_the_bound(self) -> None:
         self._use_database(self._TEMPLATE.FULL)
-        event = dc.TRIAL_LEDGER.EVENT
+        event = dc.pg_access.TRIAL_LEDGER.EVENT
         raised = _build_design_effect_payload(_DESIGN_EFFECT * 1.2)
         latest = _DAY - timedelta(days=1)
         # A/As 1-4: older and higher · latest-instant tie, insertion order · other key higher · other event
@@ -995,7 +996,7 @@ class DesignEffectReadLivePgTest(_StageFixture):
                 self.assertEqual(counts[expected], 1)
 
     def _insert_invalidation(self, recorded_at: datetime, start_id: int) -> None:
-        event = dc.TRIAL_LEDGER.EVENT.AA_INVALIDATION
+        event = dc.pg_access.TRIAL_LEDGER.EVENT.AA_INVALIDATION
         payload = {"start_id": start_id, "cause": "duplicate exposure"}
         self._insert(recorded_at, event, payload, f"{event}:{start_id}")
 
@@ -1094,7 +1095,7 @@ class PowerCheckCycleReportTest(_StageFixture):
             }
             for row_id, agent in ((1, _AGENT.PASSING), (2, _AGENT.UNDERPOWERED))
         ]
-        patcher = mock.patch.object(dc, "_pg_read_pending_patterns", lambda: list(rows))
+        patcher = mock.patch.object(dc.pg_access, "_pg_read_pending_patterns", lambda: list(rows))
         patcher.start()
         self.addCleanup(patcher.stop)
         # the armed loop-write flag also opens the regression-gate and discharge reads

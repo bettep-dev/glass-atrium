@@ -80,13 +80,13 @@ _SCHEMA = _REPO_ROOT / "monitor" / "prisma" / "schema.prisma"
 # never a wrong one, so a literal drifting out of the set passes it unseen.
 _ACTOR_DECLARATIONS = {
     "monitor-user": (
-        _REPO_ROOT / "monitor" / "src" / "server" / "routes" / "improvement.ts",
+        _REPO_ROOT / "monitor" / "src" / "server" / "improvement" / "reject.ts",
         "reviewed_by = 'monitor-user'",
     ),
     "daemon-apply-flip": (_DAEMON_APPLY, "REVIEW_ACTOR_FLIP='daemon-apply-flip'"),
     "daemon-apply-drain": (_DAEMON_APPLY, "REVIEW_ACTOR_DRAIN='daemon-apply-drain'"),
     "daemon-cycle-parked-guard": (
-        _DAEMON_CYCLE,
+        _DAEMON_CYCLE.parent / "daemon_cycle_parts" / "parked_guard.py",
         '_PARKED_PATTERN_ACTOR = "daemon-cycle-parked-guard"',
     ),
     "daemon-cycle-supersede": (
@@ -590,7 +590,7 @@ def test_the_exempted_marker_is_the_outcome_the_daemon_writes():
     assert f'"{_MARKER}"' in _DAEMON_CYCLE.read_text(encoding="utf-8")
 
 
-# DB tiers the monitor folds into its safety column (improvement.ts → foldTierCounts).
+# DB tiers the monitor folds into its safety column (improvement/tier-distribution.ts → foldTierCounts).
 _MONITOR_SAFETY_TIERS = ("user", "user-pending", "llm")
 
 

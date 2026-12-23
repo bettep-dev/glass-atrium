@@ -23,7 +23,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { APPLY_CAP_REARM_HINT } from "../src/server/routes/improvement.js";
+import { APPLY_CAP_REARM_HINT } from "../src/server/improvement/suppression-causes.js";
 
 test("the banner denies that resetting status re-arms the cap", () => {
   assert.match(

@@ -82,7 +82,7 @@ const SETUP_OFF_BY_DEVICE = {
   fingerprint: FINGERPRINT,
 };
 const DEVICES = [
-  { id: "3", label: "Minji's iPhone 15 Pro Max", createdAt: "2026-11-17T08:41:40.123Z", lastSeenAt: "2026-11-17T14:02:11.456Z" },
+  { id: "3", label: "Owner's test phone, large model", createdAt: "2026-11-17T08:41:40.123Z", lastSeenAt: "2026-11-17T14:02:11.456Z" },
   { id: "7", label: "<b>iPad</b>", createdAt: "2026-11-02T21:15:02.001Z", lastSeenAt: "2026-11-16T23:48:59.999Z" },
   { id: "9", label: "Living-room tablet (kitchen)", createdAt: "2026-10-28T07:03:12.500Z", lastSeenAt: null },
 ];
@@ -118,8 +118,18 @@ function renderPage(mod: Mod, read: Record<string, unknown>): { tree: RenderedNo
   return { tree, text: collectText(tree).replace(/\s+/g, " ") };
 }
 
+// a button's name: its words, or its aria-label when it draws a glyph alone
+function getButtonName(node: RenderedNode): string {
+  return collectText(node).trim() || String(node.props["aria-label"] ?? "");
+}
+
 function getButtonNames(tree: RenderedNode): string[] {
   return findNodes(tree, (node) => node.type === "button").map((node) => collectText(node).trim());
+}
+
+// the pane foot's Back: a glyph alone, named twice
+function getBackButtons(tree: RenderedNode): RenderedNode[] {
+  return findNodes(tree, (node) => node.type === "button" && node.props["aria-label"] === "Back");
 }
 
 const ready = (setup: Record<string, unknown>, devices: unknown[] = []) => ({ status: "ready", data: { setup, devices }, error: null, at: "2026-11-17T05:02:00.000Z" });
@@ -159,13 +169,13 @@ describe("each state shows its own words, and the on/off act sits on the title l
     {
       name: "off with a device row left still lists it",
       read: ready({ ...SETUP_OFF, trustedCount: 1, isNetworkTrusted: true }, DEVICES.slice(0, 1)),
-      present: ["Turn on", "Registered devices", "1 of 10", "Minji's iPhone 15 Pro Max", "Trusted networks: 1 · this Mac's network is one of them"],
+      present: ["Turn on", "Registered devices", "1 of 10", "Owner's test phone, large model", "Trusted networks: 1 · this Mac's network is one of them"],
       absent: ["Turn off", "Connect a device"],
     },
     {
       name: "on with no device opens the connect card on the device choice and an empty device list",
       read: ready(SETUP_ON),
-      present: ["On", "Turn off", "Connect a device", "Which device are you connecting?", "iPhone or iPad", "Galaxy phone", "No device registered", "A device appears here once it registers.", "0 of 10", "Trusted networks: 1 · this Mac's network is one of them"],
+      present: ["On", "Turn off", "Connect a device", "Which device are you connecting?", "iPhone or iPad", "Galaxy phone", "No device registered", "0 of 10", "Trusted networks: 1 · this Mac's network is one of them"],
       absent: ["Remove all", "Closed on this network", "https://", "Step 1 of 5", IPHONE_TITLES[0]],
     },
     {
@@ -244,7 +254,7 @@ async function driveConnect(over: Record<string, unknown> = {}, device: string |
   });
   const getButtons = () => findNodes(view(), (node) => node.type === "button");
   const press = (name: string) => {
-    const button = getButtons().find((node) => collectText(node).replace(DONE_MARK, "").trim() === name);
+    const button = getButtons().find((node) => getButtonName(node).replace(DONE_MARK, "").trim() === name);
     assert.ok(button, `a button named "${name}"`);
     (button.props.onClick as () => void)();
   };
@@ -271,7 +281,7 @@ describe("the connect card is a procedure: one device, one open step, done steps
     for (const word of ["Step 1 of 5 · iPhone or iPad", "Change device", "In Downloads, AirDrop “Glass Atrium Local CA” to your iPhone.", "Download certificate", "Next", ...IPHONE_TITLES]) {
       assert.ok(text.includes(word), `shows "${word}"`);
     }
-    assert.ok(!getButtonNames(tree).includes("Back"), "no Back on step 1");
+    assert.equal(getBackButtons(tree).length, 0, "no Back on step 1");
     assert.equal(findNodes(tree, (node) => node.type === "ol").length, 1);
     assert.equal(findNodes(tree, (node) => node.type === "li").length, 5);
     assert.deepEqual(findNodes(tree, (node) => node.props["aria-current"] === "step").map((node) => ({ type: node.type, text: collectText(node).replace(/\s+/g, " ").trim() })), [{ type: "li", text: `1 ${IPHONE_TITLES[0]}` }]);
@@ -314,9 +324,9 @@ describe("the connect card is a procedure: one device, one open step, done steps
       card.press("Trouble?");
       card.press("Go to step 5");
 
-      connectDevice(card, "Minji's iPhone");
+      connectDevice(card, "Owner's test phone");
 
-      assert.deepEqual({ heading: card.heading(), primaries: card.primaries() }, { heading: ["✓ “Minji's iPhone” is connected."], primaries: [] });
+      assert.deepEqual({ heading: card.heading(), primaries: card.primaries() }, { heading: ["✓ “Owner's test phone” is connected."], primaries: [] });
     });
   });
 
@@ -370,9 +380,13 @@ describe("the connect card is a procedure: one device, one open step, done steps
     card.press("Go to step 5");
 
     const text = card.text();
-    for (const word of ["Step 5 of 5", "Close any page that says “This Connection Is Not Private”.", "Show QR code", "Back"]) {
+    for (const word of ["Step 5 of 5", "Close any page that says “This Connection Is Not Private”.", "Show QR code"]) {
       assert.ok(text.includes(word), `shows "${word}"`);
     }
+    assert.deepEqual(
+      getBackButtons(card.view()).map((node) => ({ words: collectText(node).trim(), title: node.props.title, className: node.props.className })),
+      [{ words: "", title: "Back", className: "btn ghost icon" }],
+    );
     assert.deepEqual(card.doneTitles(), IPHONE_TITLES.slice(0, 4));
     assert.ok(!getButtonNames(card.view()).includes("Next"));
   });
@@ -438,18 +452,18 @@ describe("the connect card is a procedure: one device, one open step, done steps
     card.press("Trouble?");
     card.press("Go to step 5");
 
-    connectDevice(card, "Minji's iPhone");
+    connectDevice(card, "Owner's test phone");
 
     const text = card.text();
-    assert.ok(text.includes("All 5 steps done · iPhone or iPad") && text.includes("“Minji's iPhone” is connected."));
+    assert.ok(text.includes("All 5 steps done · iPhone or iPad") && text.includes("“Owner's test phone” is connected."));
     assert.ok(!text.includes("Change device"), text);
     assert.deepEqual(card.doneTitles(), IPHONE_TITLES);
   });
 
-  test("at the device limit the card holds the limit line alone", async () => {
+  test("at the device limit the card holds the limit as its one empty state, with no button", async () => {
     const card = await driveConnect({ devices: Array.from({ length: 10 }, (_, i) => ({ ...DEVICES[0], id: String(i) })) }, null);
 
-    assert.equal(card.text().trim(), "10 of 10 devices registered; remove one to connect another.");
+    assert.equal(card.text().trim().replace(/\s+/g, " "), "Device limit reached 10 of 10 devices registered; remove one to connect another.");
     assert.deepEqual(getButtonNames(card.view()), []);
   });
 });
@@ -489,7 +503,7 @@ describe("the device choice comes before any step, and every way back starts the
     },
     {
       name: "Connect another device after finishing",
-      reach: (card: Awaited<ReturnType<typeof driveConnect>>) => { card.press("Trouble?"); card.press("Go to step 5"); connectDevice(card, "Minji's iPhone"); },
+      reach: (card: Awaited<ReturnType<typeof driveConnect>>) => { card.press("Trouble?"); card.press("Go to step 5"); connectDevice(card, "Owner's test phone"); },
       back: "Connect another device",
     },
   ];
@@ -610,7 +624,7 @@ describe("the Galaxy procedure installs, then compares, and only then shows the 
     const compareButtons = card.getButtons().map((node) => collectText(node).replace(DONE_MARK, "").trim());
     card.press("Lines match");
 
-    connectDevice(card, "Minji's Galaxy S24");
+    connectDevice(card, "Owner's second test phone");
 
     assert.ok(!compareButtons.includes("Next") && !compareButtons.includes(GALAXY_TITLES[4]), compareButtons.join(" | "));
     assert.ok(card.text().includes("All 5 steps done · Galaxy phone"), card.text());
@@ -1368,7 +1382,7 @@ test("each device row shows its label as text and a remove button named for it",
   const tree = render(mod as Mod, "DeviceTableRA", { devices: DEVICES.slice(0, 2), onRemove: () => undefined, pendingId: null });
 
   const names = findNodes(tree, (node) => node.type === "button").map((node) => node.props["aria-label"]);
-  assert.deepEqual(names, ["Remove Minji's iPhone 15 Pro Max", "Remove <b>iPad</b>"]);
+  assert.deepEqual(names, ["Remove Owner's test phone, large model", "Remove <b>iPad</b>"]);
   assert.ok(collectText(tree).includes("<b>iPad</b>"), "label rendered as literal text");
   assert.equal(findNodes(tree, (node) => node.type === "b").length, 0, "label never parsed as markup");
 });
@@ -1382,6 +1396,8 @@ describe("the nav offers remote access only on the Mac's loopback page", () => {
     test(row.name, async () => {
       const app = await loadScreenModule(resolve(SRC, "app.jsx"), {
         UI: { ...ui, installRemoteFetch: () => undefined },
+        // the shell imports the health model; the nav list read here needs none of its names
+        HealthModel: {},
         ReactDOM: { createRoot: () => ({ render: () => undefined }) },
         location: { protocol: row.protocol, hash: "" },
         document: { getElementById: () => null, querySelector: () => null },

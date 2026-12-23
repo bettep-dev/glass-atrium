@@ -15,7 +15,7 @@ Maintainer-facing material for that rule file. Nothing here binds an agent; the 
 
 ## Compressed core — edit rules
 
-- **Delivery**: the whole rule file reaches every member through the part slots; it carries no `AGENT-INJECT` marker (`rules/glass-atrium/core-compliance-matrix.md` → **Slot 1 MUST carry no scope-file text**).
+- **Delivery**: the rule file reaches every member through the part slots — by default `## Agent Injection Core` in print plus an index line for the rest, the whole file under `[hooks] scope_rules = "inline"`; it carries no `AGENT-INJECT` marker (`rules/glass-atrium/core-compliance-matrix.md` → **Slot 1 MUST carry no scope-file text**).
   - Precondition: `rules/glass-atrium/core-compliance-matrix.md` → **Overflow audit** passing for every member of the rule file.
 - **The core is folded**: `## Agent Injection Core` holds only the two rules that bind every comment, whatever its kind — the essence / no-history rule and `Mirror = code form only`.
   - Every other rule lives once, in its own section.

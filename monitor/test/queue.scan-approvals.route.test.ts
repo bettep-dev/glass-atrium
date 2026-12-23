@@ -26,6 +26,8 @@ import { REVIEWED_ROUTES, getRouteClass } from "../src/server/remote/route-class
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -53,9 +55,10 @@ before(async () => {
   });
   const loggerInstance: FastifyBaseLogger = pino({ level: "trace" }, sink);
   app = Fastify({ loggerInstance });
+  askForNoOwnerSession(app);
   registerAuditLogHook(app);
   const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh" };
-  await registerQueueRoutes(app, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath: "/opt/atrium-test/scripts/lib/secret-scan.sh" });
+  await registerQueueRoutes(app, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
   await app.ready();
 });
 
@@ -260,7 +263,7 @@ describe("owner read of a request's lines", () => {
     const sessionId = await seedSession();
     const line = createLine();
     const { itemId } = await postApproval(sessionId, line);
-    const response = await send("GET", `/api/queue/owner/items/${itemId}/scan-approval`);
+    const response = await send("GET", `/api/queue/owner/items/${itemId}/scan-approval`, undefined, SAME_ORIGIN);
     assert.equal(response.statusCode, 200, response.body);
     assert.deepEqual([response.headers["cache-control"], response.json()], [
       "private, no-store",
@@ -289,7 +292,7 @@ describe("owner read of a request's lines", () => {
       { name: "a query key, refused before the work", itemId: declined.itemId, query: "?view=raw", reply: [400, "invalid_input"] },
     ];
     for (const row of rows) {
-      const response = await send("GET", `/api/queue/owner/items/${row.itemId}/scan-approval${row.query ?? ""}`);
+      const response = await send("GET", `/api/queue/owner/items/${row.itemId}/scan-approval${row.query ?? ""}`, undefined, SAME_ORIGIN);
       assert.deepEqual([response.statusCode, response.json().error, response.headers["cache-control"]], [...row.reply, "private, no-store"], row.name);
     }
   });
@@ -328,14 +331,14 @@ describe("the line never leaves the store but by the owner read", () => {
     const { pid } = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId }, select: { pid: true } });
     const line = createLine();
     const { itemId, requestId } = await postApproval(sessionId, line);
-    const listed = await send("GET", `/api/queue/owner/items?sessionId=${sessionId}`);
+    const listed = await send("GET", `/api/queue/owner/items?sessionId=${sessionId}`, undefined, SAME_ORIGIN);
     const pendingFacts = listed.json().items.find((item: { id: number }) => item.id === itemId)?.scanApproval;
     assert.deepEqual({ ...pendingFacts, expiresAt: typeof pendingFacts?.expiresAt }, { state: "pending", lineCount: 1, expiresAt: "string", path: WRITE_PATH, rule: "SEC-013", agentType: AGENT.type, requestId });
     await send("POST", `/api/queue/owner/items/${itemId}/answer`, { code: SECRET_APPROVAL_CODE.APPROVE }, SAME_ORIGIN);
     const payloads = [
       listed,
-      await send("GET", `/api/queue/owner/items/${itemId}`),
-      await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`),
+      await send("GET", `/api/queue/owner/items/${itemId}`, undefined, SAME_ORIGIN),
+      await send("GET", `/api/queue/owner/orders?kind=item&sessionIds=${sessionId}`, undefined, SAME_ORIGIN),
       await send("GET", "/api/queue/count"),
       await send("POST", "/api/queue/pending/count", { sessionId, pid }),
       await send("POST", "/api/queue/pending", { sessionId }),
@@ -351,7 +354,10 @@ describe("the line never leaves the store but by the owner read", () => {
     const sessionId = await seedSession();
     const line = createLine();
     const { requestId } = await postApproval(sessionId, line, true);
+    // each audit row is written after its reply, unawaited → wait for it before the next request, so the rows land in request order
+    await findAuditPayloads(sessionId, 1);
     const consumed = await send("POST", CONSUME, getConsumeBody(sessionId, line));
+    await findAuditPayloads(sessionId, 2);
     const spent = await send("POST", CONSUME, getConsumeBody(sessionId, line));
     const rejected = createLine();
     const refused = await send("POST", REGISTER, { ...getRegisterBody(sessionId, rejected), rule: "SEC-015" });

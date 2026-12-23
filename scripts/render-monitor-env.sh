@@ -64,17 +64,27 @@ upsert_env() {
     # which processes `\b`-style escapes — also unsafe for paths). The key is a fixed
     # internal constant → safe via -v; exact-key match (split at first `=`) cannot
     # misfire on a key prefix.
+    #
+    # The rewrite lands by an atomic rename: the temp file sits NEXT TO .env (same
+    # filesystem, so `mv` is a rename, never a copy) and is created under the
+    # script's umask 077. A full disk or a kill mid-write leaves the old .env whole
+    # instead of an emptied or cut-off one, and no copy of .env is left in $TMPDIR.
     local tmp
-    tmp="$(mktemp)"
-    UPSERT_VAL="${env_val}" awk -v key="${env_key}" '
+    tmp="$(mktemp "${ENV_FILE}.XXXXXX")"
+    if UPSERT_VAL="${env_val}" awk -v key="${env_key}" '
       index($0, key "=") == 1 { print key "=" ENVIRON["UPSERT_VAL"]; next }
       { print }
-    ' "${ENV_FILE}" >"${tmp}" && cat "${tmp}" >"${ENV_FILE}"
-    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-    if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
+    ' "${ENV_FILE}" >"${tmp}" && mv -f -- "${tmp}" "${ENV_FILE}"; then
+      :
+    else
+      # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+      if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
+      echo "render-monitor-env: failed to rewrite ${env_key} in ${ENV_FILE} (left unchanged)" >&2
+      exit 19
+    fi
   else
-    # 마지막 줄이 개행 없이 끝나면 append 가 그 줄에 이어붙어 기존 키와 새 키가
-    # 한 줄로 합쳐진다 (dotenv 양쪽 모두 유실) → 줄 경계 보장 후 추가.
+    # If the last line ends without a newline, append glues onto that line and the existing key and the
+    # new key merge into one line (both dotenv entries lost) → guarantee a line boundary before appending.
     local last_byte
     last_byte="$(tail -c 1 "${ENV_FILE}")"
     if [[ -n "${last_byte}" ]]; then
@@ -198,3 +208,17 @@ upsert_env "ATRIUM_SCHEDULE_WIKI" "${SCHED_WIKI}"
 upsert_env "ATRIUM_REMOTE_ACCESS" "${REMOTE_ACCESS}"
 upsert_env "ATRIUM_REMOTE_PORT" "${REMOTE_PORT}"
 upsert_env "ATRIUM_REMOTE_TRUSTED_NETWORKS" "${REMOTE_TRUSTED}"
+
+# Pin the monitor port for the secret-scan approval lookup (hooks/hook-utils.sh -> hook_approval_port).
+# That lookup asks the monitor whether the owner approved a held write, so it must not take its port from
+# a file an agent session edits as data (monitor/.env, config.toml) or from the environment: a fake
+# listener on another port would answer "pass". The pin sits in the data dir, the delegation gate refuses
+# every agent write to it, and the hook reads it only when it is a regular file this user owns that no
+# one else can write. Written at render time (install, update, remote-access changes), 0600, atomic.
+PORT_PIN="${GA_DATA_ROOT:-${GA_ROOT}}/data/monitor-port.pin"
+if [[ -L "${PORT_PIN}" ]]; then
+  echo "render-monitor-env: ${PORT_PIN} is a symlink — not pinned; the approval lookup falls back to the default port" >&2
+else
+  (umask 077 && mkdir -p -- "${PORT_PIN%/*}" && printf '%s\n' "${PORT}" >"${PORT_PIN}.tmp.$$" && mv -f -- "${PORT_PIN}.tmp.$$" "${PORT_PIN}") \
+    || echo "render-monitor-env: could not write ${PORT_PIN}; the approval lookup falls back to the default port" >&2
+fi

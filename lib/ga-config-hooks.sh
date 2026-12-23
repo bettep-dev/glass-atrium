@@ -2,12 +2,98 @@
 # shellcheck disable=SC2154  # shared globals (SETTINGS_JSON/CONFIG_TOML/CONFIG_TOML_EXAMPLE/EXPECTED_HOOK_BINDINGS/DRY_RUN/RE_RENDER) set by ga_init_env in ga-env.sh — unresolvable when linted standalone
 # Glass Atrium — config.toml render + settings.json hook wiring domain. Sourced in-process by lib/ga-core.sh; no file-scope strict mode / traps (owned by the entry point).
 
+# Stored hook command forms. Claude Code runs a hook's `command` through a shell, so the string must be one shell
+# word. wire_hooks writes the bare absolute path when every ASCII character of it is in the plain set below (the
+# form every existing install holds, kept byte-for-byte) and the same path in single quotes otherwise, so a path
+# with a space runs as one word. Readers accept four spellings of one path: bare absolute, '~/'-prefixed, and the
+# whole command in single or in double quotes.
+# shellcheck disable=SC2016  # a jq program, not a shell expansion
+GA_HOOK_COMMAND_JQ_DEFS='
+  # the whole command as one quoted word → the word, read literally (nothing inside double quotes is expanded);
+  # any other value is returned as it is
+  def hook_command_unquote:
+    if type != "string" or length < 2 then .
+    elif (.[0:1] == "\u0027") and (.[-1:] == "\u0027") and ((.[1:-1] | index("\u0027")) == null) then .[1:-1]
+    elif (.[0:1] == "\"") and (.[-1:] == "\"") and ((.[1:-1] | index("\"")) == null) then .[1:-1]
+    else . end;
+  # the path a stored command runs: quotes dropped, else a leading ~ replaced by $home (the caller binds $home)
+  def hook_command_path:
+    (. // "") as $c
+    | ($c | hook_command_unquote) as $u
+    | if $u != $c then $u
+      elif ($c | type) == "string" and ($c | startswith("~/")) then $home + $c[1:]
+      else $c end;'
+
+# "yes" when the shell reads path $1 as one word without quotes, else "no": every ASCII character is a letter,
+# a digit or one of _ . / @ % + = : , - (the set Python's shlex.quote leaves bare). A non-ASCII byte is no shell
+# syntax and counts as plain, so an install whose bare commands already run is never rewritten. Byte-wise in the
+# C locale → the same verdict under any LANG. Always exits 0 (stdout verdict).
+is_hook_path_plain() {
+  local rest
+  rest="$(printf '%s' "$1" | LC_ALL=C tr -d 'A-Za-z0-9_./@%+=:,\200-\377-')"
+  if [[ -z "${rest}" && -n "$1" ]]; then
+    printf 'yes\n'
+  else
+    printf 'no\n'
+  fi
+}
+
+# "yes" when hook path $1 can be stored as a command, else "no". Single quotes carry every character except a
+# single quote itself; a control character (newline, tab, ...) is refused with it — the readers are line-based.
+# Always exits 0 (stdout verdict).
+is_hook_path_storable() {
+  local squote="'"
+  if [[ -z "$1" || "$1" == *"${squote}"* || "$1" == *[[:cntrl:]]* ]]; then
+    printf 'no\n'
+  else
+    printf 'yes\n'
+  fi
+}
+
+# The command wire_hooks stores for absolute hook path $1: the path itself when plain, else the path in single
+# quotes. The caller has checked is_hook_path_storable.
+get_hook_command() {
+  # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdict, always exits 0
+  if [[ "$(is_hook_path_plain "$1")" == "yes" ]]; then
+    printf '%s\n' "$1"
+  else
+    printf "'%s'\n" "$1"
+  fi
+}
+
 # settings.json hook-binding query (read-only, D-5) — echo "yes"/"no" for <hook-basename> under <event> (optionally <matcher>); basename compare tolerates the ~/.claude/hooks/ vs absolute prefix.
 # Read-ONLY: NEVER writes settings.json (mutation-free doctor contract).
 # Matcher-scoped (command-WITHIN-matcher): a non-empty 3rd arg counts only hook-groups whose matcher EQUALS it, tracking each (event, matcher, basename) tuple independently — REQUIRED so one hook binds under two matchers (validate-secret-scan.sh on Write|Edit AND Bash). Absent matcher key ≡ empty-string matcher.
 # DF-28 truth-up: the empty-3rd-arg branch is NOT "matcher ignored" — it matches the basename ONLY within the empty/absent-matcher hook-group (a matcher-less registration: SessionStart/SubagentStop groups, advisory-subagent-budget.sh, validate-output.sh — each stored with no matcher key). A hook bound under a NON-empty matcher is deliberately NOT matched by an empty-arg query, mirroring the exact (event, matcher, basename) tuple scoping of the non-empty branch.
 # Always exits 0 (stdout verdict, like is_never_touch) so the ERR trap is inert.
+# Dispatched events: a row of an event whose dispatcher (HOOK_DISPATCHERS) is bound counts as bound,
+# because the dispatcher runs every row of its event whatever config.toml says; the row's own command
+# is then deliberately absent (sync_hook_dispatchers). The verdict follows the wiring that is live, not
+# the [hooks] dispatch switch, so a switch `wire-hooks` has not applied yet never reads as an unbound
+# hook (the doctor reports that state on its own line).
 is_hook_bound() {
+  # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdicts, always exit 0
+  if [[ "$(is_event_dispatched "$1")" == "yes" ]]; then
+    printf 'yes\n'
+    return 0
+  fi
+  is_command_bound "$@"
+}
+
+# "yes" when event $1 has a dispatcher (HOOK_DISPATCHERS) and SETTINGS_JSON binds it with no matcher,
+# else "no". Read-only, always exits 0.
+is_event_dispatched() {
+  local dispatcher
+  dispatcher="$(get_hook_dispatcher "$1")"
+  if [[ -z "${dispatcher}" ]]; then
+    printf 'no\n'
+    return 0
+  fi
+  is_command_bound "$1" "${dispatcher}" ""
+}
+
+# The (event, basename, matcher) lookup behind is_hook_bound, without the dispatch-mode substitution.
+is_command_bound() {
   local event="$1" hook="$2" matcher="${3:-}"
   # absent settings.json or jq → "no" (caller surfaces the gap loudly)
   command -v jq >/dev/null 2>&1 || {
@@ -20,13 +106,14 @@ is_hook_bound() {
   }
   local found
   # collect command basenames under the event (matcher-scoped), then match the requested one; jq failure (malformed json) → empty → "no" (loud-fail).
+  # hook_command_unquote first: a quoted command ends in a quote, which the basename cut would otherwise keep.
   # --arg everywhere → matcher/event never interpolated into the jq program (injection-safe).
   if [[ -n "${matcher}" ]]; then
     found="$(
       jq -r --arg ev "${event}" --arg m "${matcher}" \
-        '(.hooks[$ev] // [])[]
+        "${GA_HOOK_COMMAND_JQ_DEFS}"'(.hooks[$ev] // [])[]
            | select((.matcher // "") == $m)
-           | (.hooks // [])[]? | .command' \
+           | (.hooks // [])[]? | .command | hook_command_unquote' \
         -- "${SETTINGS_JSON}" 2>/dev/null \
         | sed 's#.*/##' \
         | grep -Fxq -- "${hook}" && printf 'yes' || printf 'no'
@@ -36,15 +123,176 @@ is_hook_bound() {
       # empty-matcher branch: matcher-less registration only ((.matcher // "") == "" matches both an
       # absent matcher key AND an explicit "" — NOT a wildcard over non-empty matcher groups).
       jq -r --arg ev "${event}" \
-        '(.hooks[$ev] // [])[]
+        "${GA_HOOK_COMMAND_JQ_DEFS}"'(.hooks[$ev] // [])[]
            | select((.matcher // "") == "")
-           | (.hooks // [])[]? | .command' \
+           | (.hooks // [])[]? | .command | hook_command_unquote' \
         -- "${SETTINGS_JSON}" 2>/dev/null \
         | sed 's#.*/##' \
         | grep -Fxq -- "${hook}" && printf 'yes' || printf 'no'
     )"
   fi
   printf '%s\n' "${found}"
+}
+
+# Dispatcher basename for event $1 from HOOK_DISPATCHERS (lib/ga-env.sh); nothing when the event has none.
+get_hook_dispatcher() {
+  local row ev base
+  for row in ${HOOK_DISPATCHERS[@]+"${HOOK_DISPATCHERS[@]}"}; do
+    IFS=$'\t' read -r ev base <<<"${row}"
+    if [[ "${ev}" == "$1" ]]; then
+      printf '%s\n' "${base}"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# "on" when config.toml sets [hooks] dispatch = true, else "off" (absent file, table or key included).
+# Read once per process: wire_hooks and the doctor ask it for every binding row.
+get_hook_dispatch_mode() {
+  if [[ -z "${GA_HOOK_DISPATCH_MODE:-}" ]]; then
+    local value=""
+    if declare -F atrium_toml_get >/dev/null 2>&1; then
+      value="$(ATRIUM_CONFIG_TOML="${CONFIG_TOML}" atrium_toml_get '[hooks]' dispatch 2>/dev/null || true)"
+    fi
+    if [[ "${value}" == "true" ]]; then
+      GA_HOOK_DISPATCH_MODE="on"
+    else
+      GA_HOOK_DISPATCH_MODE="off"
+    fi
+  fi
+  printf '%s\n' "${GA_HOOK_DISPATCH_MODE}"
+}
+
+# Drop every Atrium command of event $1 whose basename is one of $2 (newline-separated), under any
+# matcher, at COMMAND granularity — a sibling command (user-owned or another Atrium hook) and every
+# group key survive; a group the drop emptied goes, and an event key it emptied is pruned (a
+# pre-existing empty [] stays). Same contract as reconcile_stale_hook_matchers: atomic (temp + jq
+# re-validate + mv, RENDER_TMP trap-swept), lazily backed up (put_dispatch_backup), values passed via
+# --arg only, a no-op writes nothing.
+# Dropped command count → GA_DROPPED_COMMANDS (a stdout return would put each die in a subshell).
+drop_event_hook_commands() {
+  local ev="$1" bases_json before after group_before group_after
+  GA_DROPPED_COMMANDS=0
+  [[ -f "${SETTINGS_JSON}" && -n "$2" ]] || return 0
+  bases_json="$(printf '%s\n' "$2" | jq -R . | jq -sc 'map(select(length > 0))')"
+  RENDER_TMP="${SETTINGS_JSON}.ga-dispatch.$$"
+  jq --arg ev "${ev}" --argjson bases "${bases_json}" --arg home "${HOME}" \
+    --arg d1 "${HOME}/.claude/hooks/" --arg d2 "${HOME}/.glass-atrium/hooks/" "${GA_HOOK_COMMAND_JQ_DEFS}"'
+    def is_target:
+      hook_command_path as $c
+      | any($bases[]; ($c == ($d1 + .)) or ($c == ($d2 + .)));
+    if (.hooks[$ev] | type) == "array" then
+      .hooks[$ev] |= [
+        .[]
+        | if (type == "object") and ([ (.hooks // [])[]? | .command | is_target ] | any)
+          then (
+            .hooks = [ (.hooks // [])[]? | select((.command | is_target) | not) ]
+            | select((.hooks | length) > 0)
+          )
+          else . end
+      ]
+    else . end
+  ' -- "${SETTINGS_JSON}" >"${RENDER_TMP}"
+  if ! jq -e . -- "${RENDER_TMP}" >/dev/null 2>&1; then
+    delete_temp_file "${RENDER_TMP}"
+    RENDER_TMP=""
+    die "drop_event_hook_commands: edit produced invalid JSON for ${ev} — no mutation occurred"
+  fi
+  before="$(get_event_command_count "${SETTINGS_JSON}" "${ev}")"
+  after="$(get_event_command_count "${RENDER_TMP}" "${ev}")"
+  if [[ "${before}" -eq "${after}" ]]; then
+    delete_temp_file "${RENDER_TMP}"
+    RENDER_TMP=""
+    return 0
+  fi
+  group_before="$(jq --arg ev "${ev}" '(.hooks[$ev] // []) | length' -- "${SETTINGS_JSON}")"
+  group_after="$(jq --arg ev "${ev}" '(.hooks[$ev] // []) | length' -- "${RENDER_TMP}")"
+  if [[ "${group_after}" -eq 0 && "${group_before}" -gt 0 ]]; then
+    local pruned="${SETTINGS_JSON}.ga-dispatch-prune.$$"
+    jq --arg ev "${ev}" 'del(.hooks[$ev])' -- "${RENDER_TMP}" >"${pruned}"
+    if ! jq -e . -- "${pruned}" >/dev/null 2>&1; then
+      delete_temp_file "${pruned}"
+      delete_temp_file "${RENDER_TMP}"
+      RENDER_TMP=""
+      die "drop_event_hook_commands: prune produced invalid JSON for event ${ev} — no mutation occurred"
+    fi
+    mv -f -- "${pruned}" "${RENDER_TMP}"
+  fi
+  put_dispatch_backup
+  mv -f -- "${RENDER_TMP}" "${SETTINGS_JSON}"
+  RENDER_TMP=""
+  GA_DROPPED_COMMANDS=$((before - after))
+}
+
+# Copy settings.json aside before the dispatch switch's first write of a run; later writes of the same
+# run reuse that copy, so one run leaves one image of the file as it was before the switch touched it.
+# Distinct suffix from wire_hooks' own backup, like the other reconcile passes. sync_hook_dispatchers
+# clears GA_DISPATCH_BACKUP at its start.
+put_dispatch_backup() {
+  [[ -z "${GA_DISPATCH_BACKUP:-}" ]] || return 0
+  GA_DISPATCH_BACKUP="${SETTINGS_JSON}.ga-dispatch-backup.$(date +%Y%m%d-%H%M%S)"
+  # a copy an earlier run took within the same second is the older image: kept, never overwritten
+  if [[ ! -e "${GA_DISPATCH_BACKUP}" ]]; then
+    cp -p -- "${SETTINGS_JSON}" "${GA_DISPATCH_BACKUP}"
+    log "sync_hook_dispatchers: backed up settings.json -> ${GA_DISPATCH_BACKUP}"
+  fi
+}
+
+# Bring the PreToolUse/PostToolUse wiring in line with the dispatch switch (get_hook_dispatch_mode).
+#   on  → bind each HOOK_DISPATCHERS dispatcher once, with no matcher, then drop that event's per-hook
+#         Atrium commands (every basename its EXPECTED_HOOK_BINDINGS rows name), so no hook runs twice;
+#   off → drop the dispatcher commands; the wire loop then binds the rows one by one.
+# The dispatcher is bound BEFORE the per-hook commands are dropped, so the gates never go unbound.
+# One backup per run, taken before the first write (put_dispatch_backup); a run that changes nothing
+# takes none. Counts → GA_DISPATCH_ADDED / GA_DISPATCH_REMOVED (for note_hook_rewire).
+sync_hook_dispatchers() {
+  GA_DISPATCH_ADDED=0
+  GA_DISPATCH_REMOVED=0
+  GA_DISPATCH_BACKUP=""
+  local mode row ev base binding b_event b_hook names cmd
+  mode="$(get_hook_dispatch_mode)"
+  for row in ${HOOK_DISPATCHERS[@]+"${HOOK_DISPATCHERS[@]}"}; do
+    IFS=$'\t' read -r ev base <<<"${row}"
+    if [[ "${mode}" != "on" ]]; then
+      drop_event_hook_commands "${ev}" "${base}"
+      if [[ "${GA_DROPPED_COMMANDS}" -gt 0 ]]; then
+        log "  unwired dispatcher (dispatch off): ${ev} -> ${base}"
+        GA_DISPATCH_REMOVED=$((GA_DISPATCH_REMOVED + GA_DROPPED_COMMANDS))
+      fi
+      continue
+    fi
+    # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdict, always exits 0
+    if [[ "$(is_command_bound "${ev}" "${base}" "")" != "yes" ]]; then
+      cmd="$(get_hook_command "${HOME}/.glass-atrium/hooks/${base}")"
+      RENDER_TMP="${SETTINGS_JSON}.ga-dispatch-add.$$"
+      jq --arg ev "${ev}" --arg c "${cmd}" '
+        .hooks //= {}
+        | .hooks[$ev] //= []
+        | .hooks[$ev] += [ { "hooks": [ { "type": "command", "command": $c } ] } ]
+      ' -- "${SETTINGS_JSON}" >"${RENDER_TMP}"
+      if ! jq -e . -- "${RENDER_TMP}" >/dev/null 2>&1; then
+        delete_temp_file "${RENDER_TMP}"
+        RENDER_TMP=""
+        die "sync_hook_dispatchers: merge produced invalid JSON for ${ev} -> ${base} — no mutation occurred"
+      fi
+      put_dispatch_backup
+      mv -f -- "${RENDER_TMP}" "${SETTINGS_JSON}"
+      RENDER_TMP=""
+      log "  wired dispatcher (dispatch on): ${ev} -> ${base}"
+      GA_DISPATCH_ADDED=$((GA_DISPATCH_ADDED + 1))
+    fi
+    names=""
+    for binding in "${EXPECTED_HOOK_BINDINGS[@]}"; do
+      IFS=$'\t' read -r b_event b_hook _ <<<"${binding}"
+      [[ "${b_event}" == "${ev}" ]] && names+="${b_hook}"$'\n'
+    done
+    drop_event_hook_commands "${ev}" "${names}"
+    if [[ "${GA_DROPPED_COMMANDS}" -gt 0 ]]; then
+      log "  dropped ${GA_DROPPED_COMMANDS} per-hook ${ev} command(s): ${base} runs them (dispatch on)"
+      GA_DISPATCH_REMOVED=$((GA_DISPATCH_REMOVED + GA_DROPPED_COMMANDS))
+    fi
+  done
 }
 
 # config.toml render — expand ONLY the ${HOME} placeholder in config.toml.example (tracked template) into config.toml (git-ignored); every other literal stays verbatim.
@@ -263,22 +511,44 @@ render_monitor_env() {
   log "monitor/.env rendered from ${CONFIG_TOML}"
 }
 
-# wire repoint primitive: migrate old-dir hook commands to the new dir.
+# wire repoint primitive: migrate old-dir hook commands to the new dir, and quote a bare command the shell would split.
 # WHY: an established install wired hooks under ${HOME}/.claude/hooks/<hook>; after the command-template repoint (wire_hooks now emits ${HOME}/.glass-atrium/hooks) is_hook_bound() still matches those stale bindings BY BASENAME, so the add-loop would treat them as already-wired and SKIP → silent no-op. This pass REWRITES every command under the OLD Atrium dir to the NEW one (basename + suffix preserved) before the idempotency check runs.
-# DATA-SAFETY (same "only Atrium commands" property as unwire_hooks): only a command whose tilde-normalized path startswith ${HOME}/.claude/hooks/ is rewritten — a foreign user hook at any other path is preserved byte-for-byte. MERGE (every other key flows through `.`), ATOMIC (temp + jq-revalidate + mv, RENDER_TMP trap-swept), BACKED-UP (lazy, distinct suffix so it never clobbers wire_hooks' own backup), injection-safe (--arg everywhere → no path value reaches the jq program text).
+# QUOTING (same reason, same pass): a bare command under a hooks path that is not plain (is_hook_path_plain) is split or expanded by the shell — under a path with a space it never ran — yet is_hook_bound matches it by basename and the add-loop would skip it. Such a command is rewritten to the quoted form get_hook_command writes. Only a bare absolute `<new dir><plain basename>` is touched: a '~/' or already quoted command runs as it is, and a command carrying arguments is not this pass's to re-quote. Under a plain hooks path this rule never fires, so an existing install's new-dir commands stay byte-for-byte.
+# DATA-SAFETY (same "only Atrium commands" property as unwire_hooks): only a command whose path (hook_command_path) startswith ${HOME}/.claude/hooks/, or is exactly the bare new-dir command above, is rewritten — a foreign user hook at any other path is preserved byte-for-byte. MERGE (every other key flows through `.`), ATOMIC (temp + jq-revalidate + mv, RENDER_TMP trap-swept), BACKED-UP (lazy, distinct suffix so it never clobbers wire_hooks' own backup), injection-safe (--arg everywhere → no path value reaches the jq program text). The count and the rewrite share one jq def, so a run with nothing to change writes nothing.
 rewrite_hook_paths() {
   local old_dir="${HOME}/.claude/hooks/"
   local new_dir="${HOME}/.glass-atrium/hooks/"
+  local quote="false"
+  # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdict, always exits 0
+  [[ "$(is_hook_path_plain "${new_dir}")" == "yes" ]] || quote="true"
 
-  # count commands resolving under the old dir (tilde-aware); jq failure (malformed json already ruled out by the caller) → 0 → clean no-op.
+  # repoint: the command this pass stores for a command value; unchanged when it is not this pass's to touch.
+  # A rewritten command takes the form get_hook_command writes — quoted when $quote and the part after the
+  # dir is a plain basename; a suffix that is more than a basename keeps the bare form it had.
+  # shellcheck disable=SC2016  # a jq program, not a shell expansion
+  local repoint_defs="${GA_HOOK_COMMAND_JQ_DEFS}"'
+    # a non-empty run of the plain set of is_hook_path_plain, less "/" (codepoints, no regex: a jq built without one still runs this)
+    def is_plain_basename:
+      ("_.@%+=:,-" | explode) as $marks
+      | length > 0
+        and (explode | all(.[]; . as $ch
+          | ($ch >= 48 and $ch <= 57) or ($ch >= 65 and $ch <= 90) or ($ch >= 97 and $ch <= 122) or any($marks[]; . == $ch)));
+    def stored($rest):
+      if $quote and ($rest | is_plain_basename) then "\u0027" + $new + $rest + "\u0027" else $new + $rest end;
+    def repoint:
+      . as $c
+      | ($c | hook_command_path) as $abs
+      | if ($abs | startswith($old)) then stored($abs[($old | length):])
+        elif $quote and ($c == $abs) and ($abs | startswith($new)) and ($abs[($new | length):] | is_plain_basename)
+        then stored($abs[($new | length):])
+        else $c end;'
+
+  # count commands this pass would change; jq failure (malformed json already ruled out by the caller) → 0 → clean no-op.
   local pending
   pending="$(
-    jq -r --arg old "${old_dir}" --arg home "${HOME}" '
-      def norm:
-        (. // "")
-        | (if startswith("~/") then $home + .[1:] else . end);
-      [ (.hooks // {}) | to_entries[] | .value[]? | (.hooks // [])[]? | .command | norm
-        | select(startswith($old)) ] | length
+    jq -r --arg old "${old_dir}" --arg new "${new_dir}" --arg home "${HOME}" --argjson quote "${quote}" "${repoint_defs}"'
+      [ (.hooks // {}) | to_entries[] | .value[]? | (.hooks // [])[]? | .command
+        | select(type == "string") | select(repoint != .) ] | length
     ' -- "${SETTINGS_JSON}" 2>/dev/null || printf '0'
   )"
   [[ -z "${pending}" ]] && pending=0
@@ -293,11 +563,7 @@ rewrite_hook_paths() {
   log "rewrite_hook_paths: backed up settings.json -> ${backup}"
 
   RENDER_TMP="${SETTINGS_JSON}.ga-repoint.$$"
-  jq --arg old "${old_dir}" --arg new "${new_dir}" --arg home "${HOME}" '
-    def repoint:
-      (. // "") as $c
-      | (if ($c | startswith("~/")) then $home + $c[1:] else $c end) as $abs
-      | (if ($abs | startswith($old)) then $new + $abs[($old | length):] else $c end);
+  jq --arg old "${old_dir}" --arg new "${new_dir}" --arg home "${HOME}" --argjson quote "${quote}" "${repoint_defs}"'
     if (.hooks | type) == "object" then
       .hooks |= map_values(
         if type == "array" then
@@ -320,18 +586,21 @@ rewrite_hook_paths() {
   fi
   mv -f -- "${RENDER_TMP}" "${SETTINGS_JSON}"
   RENDER_TMP=""
-  log "rewrite_hook_paths: repointed ${pending} hook command(s) ${old_dir} -> ${new_dir} (backup: ${backup})"
+  if [[ "${quote}" == "true" ]]; then
+    log "rewrite_hook_paths: rewrote ${pending} hook command(s) to the quoted '${new_dir}<hook>' form — the shell splits a bare command under this path; start a NEW session to activate them (backup: ${backup})"
+  else
+    log "rewrite_hook_paths: repointed ${pending} hook command(s) ${old_dir} -> ${new_dir} (backup: ${backup})"
+  fi
 }
 
 # Live Atrium-owned settings.json bindings as event<US>basename<US>matcher keys, sorted unique — a command under
 # either Atrium hooks dir; a foreign user hook is never listed. Basename via split("/")|last (never a regex — a $HOME
-# with metachars stays byte-safe); a leading '~' normalized by string slicing, mirroring retire_hook_binding.
+# with metachars stays byte-safe); quotes and a leading '~' normalized by hook_command_path, mirroring retire_hook_binding.
 # Empty on a malformed settings.json or a jq failure (callers treat empty as "nothing bound"). Read-only.
 get_live_hook_bindings() {
   # shellcheck disable=SC2312  # a jq failure yields empty output by design (see above)
   jq -r --arg home "${HOME}" \
-    --arg d1 "${HOME}/.claude/hooks/" --arg d2 "${HOME}/.glass-atrium/hooks/" '
-    def norm: (. // "") | (if startswith("~/") then $home + .[1:] else . end);
+    --arg d1 "${HOME}/.claude/hooks/" --arg d2 "${HOME}/.glass-atrium/hooks/" "${GA_HOOK_COMMAND_JQ_DEFS}"'
     (.hooks // {}) | to_entries[]
     | select((.value | type) == "array")
     | .key as $ev
@@ -339,7 +608,7 @@ get_live_hook_bindings() {
     | ((.matcher // "") | tostring) as $m
     | (.hooks // [])[]?
     | select((.command | type) == "string")
-    | (.command | norm)
+    | (.command | hook_command_path)
     | select(startswith($d1) or startswith($d2))
     | [ $ev, (split("/") | last), $m ] | join("\u001f")
   ' -- "${SETTINGS_JSON}" 2>/dev/null | sort -u || printf ''
@@ -367,11 +636,11 @@ get_binding_options() {
 }
 
 # jq defs the binding-option drift reader and its repairer share → both pick the same Atrium commands of $base, the
-# tilde-normalised command path under either Atrium hooks dir; the caller binds $home, $d1, $d2 and $base
+# command path (hook_command_path) under either Atrium hooks dir; the caller binds $home, $d1, $d2 and $base
 # shellcheck disable=SC2016  # a jq program, not a shell expansion
-GA_BINDING_OPTION_JQ_DEFS='
+GA_BINDING_OPTION_JQ_DEFS="${GA_HOOK_COMMAND_JQ_DEFS}"'
   def is_target:
-    (if startswith("~/") then $home + .[1:] else . end)
+    hook_command_path
     | (. == ($d1 + $base)) or (. == ($d2 + $base));
   def is_target_command: type == "object" and (.command | type) == "string" and (.command | is_target);'
 
@@ -395,7 +664,7 @@ get_binding_option_drift() {
 # WHY: the wire loop is ADD-ONLY — is_hook_bound is (event, matcher, basename)-scoped, so when a hook's EXPECTED_HOOK_BINDINGS matcher CHANGES (validate-pre-write-raw.sh Write -> Write|Edit) the new row is ADDED while the OLD-matcher row survives → the hook DOUBLE-FIRES on every matching tool call. This pass removes every Atrium binding whose (event, basename) IS expected but whose matcher is NOT.
 # NARROW predicate (deliberate): an (event, basename) pair with NO expected row at all is a RETIRED or hand-wired hook and is LEFT ALONE — that surface belongs to retire_hook_binding, and unwire_hooks documents that surplus Atrium bindings legitimately exist. A sibling row whose matcher IS expected survives untouched (validate-secret-scan.sh legitimately holds TWO matcher rows under PreToolUse).
 # COMMAND granularity (matches is_hook_bound's (event, matcher, basename) scope): the drop unit is the COMMAND, never the hook-group OBJECT. A CONSOLIDATED group — several commands under ONE matcher, the idiomatic Claude Code shape — would otherwise lose every sibling command, so the filter assigns INTO the group's command list (matcher and every other group key survive) and removes the group only when its own drop emptied it.
-# DATA-SAFETY (same "only Atrium commands" property as retire_hook_binding): a command is Atrium-owned only when its tilde-normalized path resolves under ${HOME}/.claude/hooks/ or ${HOME}/.glass-atrium/hooks/ — a foreign user hook at any other path is neither a match TARGET nor collateral, because a non-target command inside a matched group is preserved too. MERGE (every other key flows through `.`), ATOMIC (temp + jq-revalidate + mv, RENDER_TMP trap-swept), BACKED-UP (lazy, distinct suffix so it never clobbers wire_hooks' own backup), KEY-PRUNE symmetry, injection-safe (--arg everywhere), IDEMPOTENT (a re-run drops nothing).
+# DATA-SAFETY (same "only Atrium commands" property as retire_hook_binding): a command is Atrium-owned only when its path (hook_command_path: quotes dropped, a leading '~' normalized) resolves under ${HOME}/.claude/hooks/ or ${HOME}/.glass-atrium/hooks/ — a foreign user hook at any other path is neither a match TARGET nor collateral, because a non-target command inside a matched group is preserved too. MERGE (every other key flows through `.`), ATOMIC (temp + jq-revalidate + mv, RENDER_TMP trap-swept), BACKED-UP (lazy, distinct suffix so it never clobbers wire_hooks' own backup), KEY-PRUNE symmetry, injection-safe (--arg everywhere), IDEMPOTENT (a re-run drops nothing).
 reconcile_stale_hook_matchers() {
   # Caller transfer of the drop count, by NAMESPACE GLOBAL rather than a stdout return. The two
   # candidates are not equivalent here: a stdout return forces the sole caller to invoke this in a
@@ -437,10 +706,9 @@ reconcile_stale_hook_matchers() {
     # DROP the stale COMMAND from every hook-group under this event that BOTH carries the stale matcher AND holds the exact wire command for this basename in either Atrium dir. A sibling matcher row, a foreign path, a different basename — and every SIBLING COMMAND inside the matched group — all fail the command predicate and are preserved. The group object is removed only when this drop left its command list empty.
     RENDER_TMP="${SETTINGS_JSON}.ga-stale.$$"
     jq --arg ev "${ev}" --arg m "${m}" --arg base "${base}" --arg home "${HOME}" \
-      --arg d1 "${HOME}/.claude/hooks/" --arg d2 "${HOME}/.glass-atrium/hooks/" '
+      --arg d1 "${HOME}/.claude/hooks/" --arg d2 "${HOME}/.glass-atrium/hooks/" "${GA_HOOK_COMMAND_JQ_DEFS}"'
       def is_target:
-        (. // "")
-        | (if startswith("~/") then $home + .[1:] else . end)
+        hook_command_path
         | (. == ($d1 + $base)) or (. == ($d2 + $base));
       if (.hooks[$ev] | type) == "array" then
         .hooks[$ev] |= [
@@ -598,7 +866,7 @@ get_event_command_count() {
 }
 
 # settings.json hook-binding MERGE (idempotent upsert — owns ONLY the Atrium hook commands, never any other key).
-# Upserts each EXPECTED_HOOK_BINDINGS entry under its event with the declared matcher + the "$HOME/.glass-atrium/hooks/<basename>" command.
+# Upserts each EXPECTED_HOOK_BINDINGS entry under its event with the declared matcher + the "$HOME/.glass-atrium/hooks/<basename>" command (get_hook_command: bare when the path is plain, single-quoted otherwise).
 # SAFETY CONTRACT (why this cannot clobber user config):
 #   * MERGE not overwrite — the jq transform reads the FULL existing object and only APPENDS a hook-group to one .hooks.<event>; every other key (permissions, env, model, statusLine, user hook entries) flows through `.` unchanged — no key ever deleted, replaced, or reordered.
 #   * IDEMPOTENT — is_hook_bound() (basename compare within the event) checked first; an already-present command is a no-op (the 8 pre-wired hooks skip).
@@ -608,6 +876,15 @@ get_event_command_count() {
 #   * LOUD-FAIL — absent settings.json → create a minimal {} skeleton (clean install still wires); a malformed (unparseable) settings.json ABORTS rather than risk corrupting user config.
 wire_hooks() {
   command -v jq >/dev/null 2>&1 || die "jq required to wire hooks into ${SETTINGS_JSON}"
+
+  # Claude Code runs the stored command through a shell. get_hook_command quotes a path the shell would split, so a
+  # hooks path with a space wires and runs; the one path it cannot carry is refused here, before any write, rather
+  # than stored as a command that never runs (fail closed).
+  local hooks_dir="${HOME}/.glass-atrium/hooks"
+  # shellcheck disable=SC2310,SC2311,SC2312  # stdout verdict, always exits 0
+  if [[ "$(is_hook_path_storable "${hooks_dir}")" != "yes" ]]; then
+    die "wire_hooks: the hooks path '${hooks_dir}' holds a single quote or a control character (newline, tab), which a stored hook command cannot carry, so no hook would run; install under a HOME without one"
+  fi
 
   if "${DRY_RUN}"; then
     log "dry-run: skipping settings.json hook merge (no mutation in staging)"
@@ -629,20 +906,29 @@ wire_hooks() {
   # REPOINT existing bindings BEFORE the idempotency loop: is_hook_bound compares by BASENAME, so an established install still pointing at the OLD ${HOME}/.claude/hooks dir would look "already wired" and be SKIPPED → silent no-op. rewrite_hook_paths migrates old-dir commands to the new dir first so the repoint lands.
   rewrite_hook_paths
 
+  # DISPATCH SWITCH before the add loop: with dispatch on, the dispatcher is bound and is_hook_bound then
+  # reports that event's rows as bound (the dispatcher runs them), so the loop adds none of them; with it
+  # off, any dispatcher left from an earlier run is dropped first and the loop binds the rows themselves.
+  sync_hook_dispatchers
+
   # back up ONCE before the FIRST mutation — timestamped, user-recoverable; taken lazily (only when a binding is about to be written) so a fully-wired re-run stays a true no-op (zero writes), not an accumulating backup.
   local backup=""
 
   local binding event hook matcher cmd options added=0 already=0
   for binding in "${EXPECTED_HOOK_BINDINGS[@]}"; do
     IFS=$'\t' read -r event hook matcher <<<"${binding}"
-    # command template → in-place ~/.glass-atrium/hooks consumer (the ~/.claude/hooks farm is dropped; hooks fire from the install root).
-    cmd="${HOME}/.glass-atrium/hooks/${hook}"
+    # command template → in-place ~/.glass-atrium/hooks consumer (the ~/.claude/hooks farm is dropped; hooks fire from the install root); quoted when the path is not plain (get_hook_command).
+    cmd="$(get_hook_command "${hooks_dir}/${hook}")"
 
     # idempotency: already bound under this event+matcher (command-within-matcher compare) → no-op; matcher-scoped so the same hook wires under two matchers (validate-secret-scan.sh on Write|Edit AND Bash) without the first masking the second.
     # is_hook_bound returns 0 by contract (stdout verdict) → masking intentional (SC2311 = the sourced-lib analog of SC2310; no file-scope set -e here).
     # shellcheck disable=SC2310,SC2311,SC2312
     if [[ "$(is_hook_bound "${event}" "${hook}" "${matcher}")" == "yes" ]]; then
-      log "  skip (already wired): ${event} -> ${hook} (matcher=${matcher:-<none>})"
+      if [[ "$(is_event_dispatched "${event}")" == "yes" ]]; then
+        log "  skip (run by $(get_hook_dispatcher "${event}")): ${event} -> ${hook} (matcher=${matcher:-<none>})"
+      else
+        log "  skip (already wired): ${event} -> ${hook} (matcher=${matcher:-<none>})"
+      fi
       already=$((already + 1))
       continue
     fi
@@ -690,12 +976,12 @@ wire_hooks() {
   reconcile_hook_binding_options
 
   log "wire_hooks: ${added} binding(s) added, ${already} already wired (backup: ${backup:-none — no mutation})"
-  note_hook_rewire "${added}" "${GA_REWIRE_REMOVED:-0}" 0 "${GA_REWIRE_REPAIRED:-0}"
+  note_hook_rewire "$((added + ${GA_DISPATCH_ADDED:-0}))" "$((${GA_REWIRE_REMOVED:-0} + ${GA_DISPATCH_REMOVED:-0}))" 0 "${GA_REWIRE_REPAIRED:-0}"
 }
 
 # settings.json un-wire (remove ALL Atrium hook bindings).
 # Removes EVERY hook-group whose command resolves into EITHER Atrium hooks dir — the legacy farm (~/.claude/hooks) or the in-place consumer (~/.glass-atrium/hooks) — across ALL events. DELIBERATELY independent of EXPECTED_HOOK_BINDINGS: that array lists the install-wired set, but the deployed farm can carry bindings outside it (a user may hand-wire an Atrium hook, or the array may drift), and iterating the array would leave the surplus bound (dead links after uninstall). Both dirs are Atrium-owned (legacy farm removed on uninstall; ~/.glass-atrium/hooks is the release tree the repointed wire template binds), so ANY binding into either is dead and must go; foreign user hooks survive.
-# PATH-TOLERANT match (mirrors the doctor check's tilde-vs-absolute tolerance): after normalizing a leading '~' to $HOME, a command matches on the "$HOME/.claude/hooks/" OR "$HOME/.glass-atrium/hooks/" prefix — the tilde form (what real settings.json stores), the ${HOME}-expanded absolute, and the literal absolute ALL match, while a user hook elsewhere (~/my-hooks/x.sh) is preserved. Basename-independent — keys on the hooks DIR, not the (stale/partial) expected-basename list.
+# PATH-TOLERANT match (mirrors the doctor check's tilde-vs-absolute tolerance): after hook_command_path drops whole-command quotes or normalizes a leading '~' to $HOME, a command matches on the "$HOME/.claude/hooks/" OR "$HOME/.glass-atrium/hooks/" prefix — the tilde form (what real settings.json stores), the ${HOME}-expanded absolute, and the literal absolute ALL match, while a user hook elsewhere (~/my-hooks/x.sh) is preserved. Basename-independent — keys on the hooks DIR, not the (stale/partial) expected-basename list.
 # SAFETY CONTRACT (why this cannot remove user config):
 #   * SCOPED removal — a hook-group is deleted ONLY when it holds a command resolving into an Atrium hooks dir; a user's own hook (ANY other path, e.g. ~/my-hooks/x.sh) is never matched, so it survives.
 #   * BACKED UP — settings.json copied to a timestamped backup before the FIRST mutation; the backup path is printed for rollback.
@@ -740,11 +1026,10 @@ unwire_hooks() {
 
     local tmp
     tmp="${SETTINGS_JSON}.ga-unwire.$$"
-    # DROP every hook-group under this event holding a command that resolves into EITHER Atrium dir. into_hooksdir normalizes a leading '~' to $HOME via string slicing — NEVER regex, so a $HOME with regex/replacement metachars is byte-safe — then tests the "$HOME/.claude/hooks/" AND "$HOME/.glass-atrium/hooks/" prefixes; a user hook at any other path fails both and is preserved. --arg everywhere → injection-safe; editing over an absent/non-array .hooks[event] is a safe no-op (`else .` returns input).
-    jq --arg ev "${event}" --arg dir "${hooks_dir}" --arg dir2 "${hooks_dir_new}" --arg home "${HOME}" '
+    # DROP every hook-group under this event holding a command that resolves into EITHER Atrium dir. into_hooksdir reads the command's path via hook_command_path (whole-command quotes dropped, else a leading '~' normalized to $HOME by string slicing — NEVER regex, so a $HOME with regex/replacement metachars is byte-safe), then tests the "$HOME/.claude/hooks/" AND "$HOME/.glass-atrium/hooks/" prefixes; a user hook at any other path fails both and is preserved. --arg everywhere → injection-safe; editing over an absent/non-array .hooks[event] is a safe no-op (`else .` returns input).
+    jq --arg ev "${event}" --arg dir "${hooks_dir}" --arg dir2 "${hooks_dir_new}" --arg home "${HOME}" "${GA_HOOK_COMMAND_JQ_DEFS}"'
       def into_hooksdir:
-        (. // "")
-        | (if startswith("~/") then $home + .[1:] else . end)
+        hook_command_path
         | (startswith($dir) or startswith($dir2));
       if (.hooks[$ev] | type) == "array" then
         .hooks[$ev] |= map(
@@ -798,7 +1083,7 @@ unwire_hooks() {
 # automated flow reaches that subcommand, so the operator drives it. Arg: $1 = hook basename
 # (e.g. "foo-hook.sh").
 # SCOPE (surgical — narrower than unwire_hooks' remove-ALL): a hook-GROUP is dropped ONLY
-# when it holds a command that, tilde-normalized, EQUALS "$HOME/.claude/hooks/<basename>"
+# when it holds a command whose path (hook_command_path) EQUALS "$HOME/.claude/hooks/<basename>"
 # OR "$HOME/.glass-atrium/hooks/<basename>" — the exact command wire_hooks emitted for
 # that basename in EITHER Atrium dir. A same-basename hook at a FOREIGN path, and every
 # OTHER Atrium binding, is preserved byte-for-byte.
@@ -841,17 +1126,16 @@ retire_hook_binding() {
 
     local tmp
     tmp="${SETTINGS_JSON}.ga-retire.$$"
-    # DROP every hook-group under this event whose command, tilde-normalized, EQUALS the
-    # exact wire_hooks command for this basename in EITHER Atrium dir. is_target normalizes
-    # a leading '~' to $HOME via string slicing (NEVER regex — a $HOME with metachars stays
+    # DROP every hook-group under this event whose command path (hook_command_path) EQUALS the
+    # exact wire_hooks command for this basename in EITHER Atrium dir. is_target drops whole-command
+    # quotes or normalizes a leading '~' to $HOME via string slicing (NEVER regex — a $HOME with metachars stays
     # byte-safe), then exact-matches $dir+$base OR $dir2+$base; a foreign-path or
     # different-basename command fails both and is preserved. --arg only → injection-safe;
     # an absent/non-array .hooks[event] is a safe no-op (`else .` returns input).
     jq --arg ev "${event}" --arg dir "${hooks_dir}" --arg dir2 "${hooks_dir_new}" \
-      --arg home "${HOME}" --arg base "${hook}" '
+      --arg home "${HOME}" --arg base "${hook}" "${GA_HOOK_COMMAND_JQ_DEFS}"'
       def is_target:
-        (. // "")
-        | (if startswith("~/") then $home + .[1:] else . end)
+        hook_command_path
         | (. == ($dir + $base)) or (. == ($dir2 + $base));
       if (.hooks[$ev] | type) == "array" then
         .hooks[$ev] |= map(

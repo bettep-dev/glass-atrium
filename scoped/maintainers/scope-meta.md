@@ -12,10 +12,10 @@ Maintainer-facing material for that rule file and for `agents/glass-atrium-meta-
 
 ## Delivery — what actually reads this file
 
-- Both META agents receive the file whole at spawn: each row's `rules.scope` in `agent-registry.json` names it, and the part slots deliver it (`rules/glass-atrium/core-compliance-matrix.md` → `### Membership declaration and SubagentStart channels`).
+- Both META agents receive the file at spawn — by default an index line plus its `## Absolute Rules` section in print, the whole file under `[hooks] scope_rules = "inline"`: each row's `rules.scope` in `agent-registry.json` names it, and the part slots deliver it (`rules/glass-atrium/core-compliance-matrix.md` → `### Membership declaration and SubagentStart channels`).
   - `python3 hooks/lib/inject_chunk.py --audit` reports the parts per agent.
 - **Consequence for authors**: a duty stated in the rule file binds both META agents; no conditional-load line in a body is needed.
-- **Consequence for editors**: a passage in either META body that mirrors the rule file is a duplicate of delivered text. The rule file is the site that survives; the body keeps only its agent-specific delta.
+- **Consequence for editors**: a passage in either META body that mirrors the rule file is a duplicate of text the agent is given, in print or listed for it to read. The rule file is the site that survives; the body keeps only its agent-specific delta.
 - What breaks each reader, the delivery channel included: `## Readers, coupled tests, and operational constraints`.
 
 ## Authoring hygiene — where the rules live
@@ -75,7 +75,7 @@ Do not restore any item below.
   - The checklist itself stays: `scope-planning.md` resolves its pointer into it and `scope-design.md` mirrors it, so a checklist edit changes both.
 - The Outcome-Driven Rewrite Policy redirect paragraph — the rule file's one line names the body sections, and the body stays the operative site.
 - The DEV Rule Inheritance explanation of the matrix footnote and of the `agent-registry.json` declaration — the rule file states the rationale and both declaration sites.
-- In the meta-prompt-engineer body, the top-of-body inheritance blockquote and the `**Prompts = Code**` Absolute Rules bullet — both restated this rule file, which reaches that agent whole.
+- In the meta-prompt-engineer body, the top-of-body inheritance blockquote and the `**Prompts = Code**` Absolute Rules bullet — both restated this rule file, which reaches that agent at spawn (`## Delivery — what actually reads this file`).
 
 ## Prompt Deliverable Team Rule — the delivery gap that was NOT moved
 
@@ -87,9 +87,9 @@ Do not restore any item below.
 
 | Reader | Reads | Breaks on |
 |---|---|---|
-| both META agents, at spawn | the whole file — `rules.scope`, resolved by `hooks/lib/inject_chunk.py` | a rename or a move out of `scoped/` |
-| `autoagent/daemon_cycle.py` → `_AGENT_SCOPE_MAP` | the path, as each META agent's axis-C3 scope file | a rename or a move out of `scoped/` |
-| `autoagent/daemon_cycle.py` → `_read_sections` | whole heading blocks, the C3 excerpt in a META-agent patch's verify prompt | an empty file: `SCOPE-FILE-EMPTY`, and C3 is directed to `FAIL` |
+| both META agents, at spawn | an index line plus `## Absolute Rules` by default, the whole file under inline delivery — `rules.scope`, resolved by `hooks/lib/inject_chunk.py` | a rename or a move out of `scoped/` |
+| `autoagent/daemon_cycle_parts/verify_files.py` → `_AGENT_SCOPE_MAP` | the path, as each META agent's axis-C3 scope file | a rename or a move out of `scoped/` |
+| `autoagent/daemon_cycle_parts/pre_verify_prompt.py` → `_read_sections` | whole heading blocks, the C3 excerpt in a META-agent patch's verify prompt | an empty file: `SCOPE-FILE-EMPTY`, and C3 is directed to `FAIL` |
 | `scripts/agent_lifecycle/registry_ops.py` | the path, as the META scope file | a rename or a move |
 | `manifest.json` | the path and its hash | a rename or a move |
 | heading pointers in `scoped/`, `skills/` and `rules/` | a heading by name | a rename — `## Heading-citation register` |

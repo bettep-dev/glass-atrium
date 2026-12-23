@@ -12,13 +12,16 @@ import {
   getPageOrigins,
   setListenerContext,
 } from "../src/server/queue/request-gate.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const MONITOR_PORT = 16145;
-const REMOTE = { HOST: "bettepui-macmini.local:16146", ADDRESS: "192.168.45.94:16146" } as const;
+const REMOTE = { HOST: "owner-mac.local:16146", ADDRESS: "203.0.113.7:16146" } as const;
 
 /** A queue-shaped child plugin wired exactly as routes/queue.ts and routes/queue-owner.ts wire the gate. */
 async function buildApp(kind: "loopback" | "remote"): Promise<FastifyInstance> {
   const app = Fastify({ logger: false });
+  // these rows measure the host and page-origin answers, not the page session
+  askForNoOwnerSession(app);
   if (kind === "remote") {
     setListenerContext(app, {
       kind: "remote",
@@ -68,7 +71,7 @@ test("the remote instance admits only its own hosts, never a loopback Host heade
       { name: "remote .local name", host: REMOTE.HOST, expected: { status: 200 } },
       { name: "remote address", host: REMOTE.ADDRESS, expected: { status: 200 } },
       { name: "loopback Host sent to the remote instance", host: `127.0.0.1:${MONITOR_PORT}`, expected: { status: 403, error: "host_not_allowed" } },
-      { name: "remote name at the monitor port", host: `bettepui-macmini.local:${MONITOR_PORT}`, expected: { status: 403, error: "host_not_allowed" } },
+      { name: "remote name at the monitor port", host: `owner-mac.local:${MONITOR_PORT}`, expected: { status: 403, error: "host_not_allowed" } },
     ];
     for (const row of rows) {
       assert.deepEqual(await postAnswer(app, { host: row.host, "sec-fetch-site": "same-origin" }), row.expected, row.name);

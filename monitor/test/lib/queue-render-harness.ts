@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { Browser, Locator, Page, Route } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 
 import { RELAY_REDACTION_MARKER } from "../../src/server/queue/owner-items.js";
 import type { OwnerItemView } from "../../src/server/queue/owner-views.js";
@@ -40,7 +40,7 @@ export const VIEWPORTS = [
   { width: 1728, height: 1117 },
   { width: 1920, height: 1080 },
 ] as const;
-/** @property isMobile - a phone with touch: the Queue route lays out at the device width under 640, every other width and route at 1280, scaled */
+/** @property isMobile - a phone with touch: every route lays out at the device width under 640, every other width at 1280, scaled */
 export interface Viewport {
   width: number;
   height: number;
@@ -124,7 +124,7 @@ const DESK_STATES: QueueState[] = [
   { nn: "27e", name: "stress-long-order", getFixture: getEdgeFixture, setUp: (page) => showThreadText(page, "Show all 31 lines") },
   // the 100-character session ticked: its name cut inside the send button beside a box that keeps its 220
   { nn: "27f", name: "stress-long-send", viewports: [VIEWPORTS[1]], getFixture: getEdgeFixture, setUp: (page) => tickOrdersTo(page, [EDGE_LONG_SESSION_NAME]) },
-  // an ended session among two ticked (portfolio sits in the folded Ended band): the resume tail has no room beside the 220 box,
+  // an ended session among two ticked (pebble sits in the folded Ended band): the resume tail has no room beside the 220 box,
   // so it drops whole and the button hugs `Send to 2 sessions`, the box taking the rest
   { nn: "27g", name: "stress-ended-send", viewports: [VIEWPORTS[1]], getFixture: getEdgeFixture, setUp: (page) => tickEndedOrdersTo(page) },
   // the same two ticked on the wider pane: the button's room holds the resume tail, shown whole
@@ -269,7 +269,7 @@ const LOOK_STATES: QueueState[] = [
     nn: "25b", name: "focus-row",
     setUp: async (page) => {
       await focusByKeyboard(page, page.locator(".queue-row").first());
-      await page.keyboard.press("j");
+      await page.keyboard.press("ArrowDown");
       await page.locator(".queue-row:focus-visible").waitFor();
     },
   },
@@ -280,8 +280,6 @@ const LOOK_STATES: QueueState[] = [
       await page.keyboard.press("Enter");
     },
   },
-  { nn: "25d", name: "focus-quiet", setUp: (page) => page.getByRole("button", { name: /^Automatic resumes/ }).focus() },
-  { nn: "25f", name: "key-list", setUp: (page) => page.getByRole("button", { name: /Keyboard shortcuts/ }).click() },
 ];
 
 // spec §12.5 close-ups: on an open decision the head holds icon buttons (back, Previous disabled, Next); the foot the primary and the quiet later
@@ -398,7 +396,7 @@ const RELAY_STATES: QueueState[] = [
     setUp: async (page) => {
       await askRedaction(page);
       await confirmRedaction(page);
-      await page.locator(".queue-sheet .card-foot", { hasText: "Text redacted." }).waitFor();
+      await waitForRedactionDone(page);
     },
   },
   {
@@ -549,20 +547,12 @@ export interface Harness {
   uploads: number;
   /** The item ids the owner read of captured lines was asked for, in order. */
   scanReadIds: number[];
-  /** Each CDN response (index.html's scripts, the web fonts) as first fetched, replayed to every later page. */
-  responseByUrl: Map<string, Promise<CachedResponse>>;
-}
-
-interface CachedResponse {
-  status: number;
-  headers: Record<string, string>;
-  body: Buffer;
 }
 
 export async function openHarness(): Promise<Harness> {
   const app = Fastify({ logger: false });
   const harness: Harness = {
-    app, url: "", browser: await createBrowser(), fixture: getRestFixture(), missedReads: [], refusals: new Map(), heldRead: null, heldDesk: null, heldAct: null, isListDown: false, moreCursor: null, uploads: 0, scanReadIds: [], responseByUrl: new Map(),
+    app, url: "", browser: await createBrowser(), fixture: getRestFixture(), missedReads: [], refusals: new Map(), heldRead: null, heldDesk: null, heldAct: null, isListDown: false, moreCursor: null, uploads: 0, scanReadIds: [],
   };
   await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
   registerFixtureRoutes(app, harness);
@@ -767,33 +757,29 @@ export async function openShellPage(harness: Harness, viewport: Viewport, hash: 
   return page;
 }
 
-/**
- * A fresh page whose CDN reads replay the harness's first fetch of each URL.
- * Each page is its own browser context with an empty HTTP cache → unreplayed, every one of the file's pages re-downloads
- * index.html's scripts and the web fonts, and the file outgrows the CI job's time.
- */
+/** The zone the fixtures' clock times are written in (FIXTURE_NOW is 15:00 there). */
+const FIXTURE_TIMEZONE = "Asia/Seoul";
+
+// The harness answers no health read with a zone, so the page would keep its UTC default. ui.js assigns window.UI once →
+// the zone is seeded at that assignment, before the shell's first render reads it: no later re-key, no second read.
+const DISPLAY_ZONE_SEED = `{
+  let ui;
+  Object.defineProperty(window, "UI", {
+    configurable: true,
+    enumerable: true,
+    get: () => ui,
+    set: (value) => {
+      ui = value;
+      value.setDisplayTimezone(${JSON.stringify(FIXTURE_TIMEZONE)});
+    },
+  });
+}`;
+
+// every asset index.html names is a repository copy served by the harness's own app → a fresh page reads nothing but loopback
 async function createPage(harness: Harness, options: Parameters<Browser["newPage"]>[0]): Promise<Page> {
   const page = await harness.browser.newPage(options);
-  await page.route(/^https:\/\//, async (route) => {
-    const url = route.request().url();
-    const response = harness.responseByUrl.get(url) ?? getResponse(route, harness.responseByUrl);
-    try {
-      await route.fulfill(await response);
-    } catch (error) {
-      // a page closed while its read is in flight → nothing left to answer
-      if (!page.isClosed()) throw error;
-    }
-  });
+  await page.addInitScript(DISPLAY_ZONE_SEED);
   return page;
-}
-
-// a failed fetch leaves no entry → the next page fetches the URL again
-function getResponse(route: Route, responseByUrl: Map<string, Promise<CachedResponse>>): Promise<CachedResponse> {
-  const url = route.request().url();
-  const response = route.fetch().then(async (fetched) => ({ status: fetched.status(), headers: fetched.headers(), body: await fetched.body() }));
-  responseByUrl.set(url, response);
-  response.catch(() => responseByUrl.delete(url));
-  return response;
 }
 
 export const PARTLY_REDACTED_LINE = "✕ 1 of 2 copies was not redacted. Redact text again.";
@@ -807,6 +793,12 @@ export async function askRedaction(page: Page): Promise<void> {
 
 export function confirmRedaction(page: Page): Promise<void> {
   return page.getByRole("dialog", { name: "Redact this relay's text?" }).getByRole("button", { name: "Redact text" }).click();
+}
+
+// the foot's line shows at the server's answer; the text's place and the focus follow the lists' re-read → the state is whole once both have
+export async function waitForRedactionDone(page: Page): Promise<void> {
+  await page.locator(".queue-sheet .card-foot", { hasText: "Text redacted." }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.id === "queue-sheet-title" && document.querySelector(".queue-sheet .prose-text--as-sent") === null);
 }
 
 // every copy refused → the dialog keeps the error slot's line: the given words, or (null) whatever outage step the page draws
@@ -903,10 +895,10 @@ export async function tickOrdersTo(page: Page, names: string[]): Promise<void> {
   await waitForImages(page);
 }
 
-// harbor and the edge fixture's ended portfolio, ticked once the Ended band is open
+// harbor and the edge fixture's ended pebble, ticked once the Ended band is open
 async function tickEndedOrdersTo(page: Page): Promise<void> {
   await openEndedBand(page);
-  await tickOrdersTo(page, ["harbor", "portfolio"]);
+  await tickOrdersTo(page, ["harbor", "pebble"]);
 }
 
 // the Ended band opened → its rows on the rail

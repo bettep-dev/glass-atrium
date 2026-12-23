@@ -11,10 +11,11 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
-import { collectText, createReactStub, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createReactStub, findNodes, loadDataGlobals, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const COST_SRC = resolve(__dirname, "../public/src/screens/cost.jsx");
+const PRICING_SRC = resolve(__dirname, "../public/src/data/pricing.js");
 
 type PanelStatus = "loading" | "error" | "empty" | "unavailable" | "ready";
 
@@ -196,6 +197,14 @@ const cost = await buildScreenSandbox<CostHelpers>(COST_SRC);
 // loads from its own script and the sandbox does not. Flat rates keep the split a pure
 // token-share computation, so the cache-share relationship stays the thing under test.
 cost.window.getTokenRate = () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 });
+
+// The renders that price rows keep that flat lookup and take the shipped category list beside it, as the page's
+// import of pricing.js does — the By token type split reads the list, not the lookup.
+const { TOKEN_CATEGORY_RATES } = await loadDataGlobals(PRICING_SRC);
+const FLAT_PRICING = {
+  getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+  TOKEN_CATEGORY_RATES,
+};
 
 // vm-realm arrays carry the sandbox's own Array.prototype, so a host-side deep compare
 // fails on the prototype alone — copy into a host array before comparing.
@@ -1204,7 +1213,20 @@ test("log integrity with no unreadable entry says so in plain words, never the r
   const tree = renderIn(mod, "ParseErrorBody", { state, days: 30, onRetry: () => {} });
   // the message prop rides down the EmptyState atom's own nodes → one distinct message per empty state
   const messages = new Set(findNodes(tree, (n) => typeof n.props.message === "string").map((n) => n.props.message));
-  assert.deepEqual([...messages], ["No unreadable entries in 30 days."]);
+  assert.deepEqual([...messages], ["No unreadable entries"]);
+  const hints = new Set(findNodes(tree, (n) => typeof n.props.message === "string").map((n) => n.props.hint));
+  assert.deepEqual([...hints], ["1 day analyzed in the last 30 days · 1,187 events total"]);
+});
+
+test("the log-integrity hint counts two analyzed days in the plural", async () => {
+  const mod = await loadCostRender();
+  const state = ready({ rows: [
+    { event_date: "2026-01-08", error_count: 0, total_count: 400 },
+    { event_date: "2026-01-09", error_count: 0, total_count: 787 },
+  ] });
+  const tree = renderIn(mod, "ParseErrorBody", { state, days: 30, onRetry: () => {} });
+  const hints = new Set(findNodes(tree, (n) => typeof n.props.message === "string").map((n) => n.props.hint));
+  assert.deepEqual([...hints], ["2 days analyzed in the last 30 days · 1,187 events total"]);
 });
 
 test("an average turn count drops a trailing .0", () => {
@@ -1509,7 +1531,7 @@ test("the window stat's ⓘ states the cut its change line compares at, and only
 test("every stat hint fits the 40-character one-line cap at the widest realistic figures", async () => {
   const mod = (await loadScreenModule(COST_SRC, {
     UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB,
-    getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+    ...FLAT_PRICING,
   })) as RenderModule;
   const kpi = {
     // a calm day (under the cut, no pace) → the Today stat keeps its hint; a firing stat leaves it to the row
@@ -1533,7 +1555,7 @@ test("every stat hint fits the 40-character one-line cap at the widest realistic
 test("the cache stat's list-price note keeps its window (\"30 days\") whole as one DateRange token", async () => {
   const mod = (await loadScreenModule(COST_SRC, {
     UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB,
-    getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+    ...FLAT_PRICING,
   })) as RenderModule;
   const kpi = getKpiAtRatio(1, 1);
   const modelRows = [{
@@ -1789,7 +1811,7 @@ describe("the decision lists keep to their slot's row budget and roll the rest i
   const getCard = async (name: string, data: unknown): Promise<RenderedNode> => {
     const mod = (await loadScreenModule(COST_SRC, {
       UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB,
-      getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+      ...FLAT_PRICING,
     })) as RenderModule;
     const tree = renderIn(mod, name, { state: ready(data), days: 30, onRetry: () => {} });
     const [card] = findNodes(tree, (n) => n.props.atom === "Card");
@@ -2161,7 +2183,7 @@ describe("a money set with any amount under $100 keeps cents on every amount of 
 test("the ledger Total row's count cell reads Not summed and keeps the reason on its title", async () => {
   const mod = (await loadScreenModule(COST_SRC, {
     UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB,
-    getTokenRate: () => ({ input: 1, output: 1, cache_read: 1, cache_creation: 1 }),
+    ...FLAT_PRICING,
   })) as RenderModule;
   const rows = [{ model: "claude-opus-4", cost_usd: 120, session_count: 3, input_tokens: 1e6, output_tokens: 1e6, cache_read_tokens: 1e7, cache_creation_tokens: 1e6 }];
   const tree = renderIn(mod, "ModelCostBody", { state: ready({ rows }), days: 30, onRetry: () => {} });
@@ -2200,4 +2222,24 @@ test("the Normal range toggle is the quiet toggle and reports its pressed state"
   assert.ok(toggle, "the toggle is a button");
   assert.match(String(toggle.props.className), /^btn ghost sm$/);
   assert.equal(toggle.props["aria-pressed"], false);
+});
+
+// design.md §5.3 / §12.8: what a column counts opens from the card head's focusable ⓘ, never from the table's caption or a hover
+describe("the stop-reason table is named for what it lists, and its Sessions column is defined in the Turn statistics ⓘ", () => {
+  test("the table's caption reads Stop reasons", async () => {
+    const mod = await loadCostRender();
+    const rows = [{ stop_reason: "end_turn", event_count: 8, session_count: 4 }];
+    const tree = renderIn(mod, "TurnStopReasonTable", { rows, totalEvents: 8, sessionPopulation: 4 });
+    assert.deepEqual(findNodes(tree, (n) => n.type === "caption").map((n) => collectText(n)), ["Stop reasons"]);
+  });
+
+  test("the Sessions column is defined once, as not a total", async () => {
+    const mod = await loadCostRender();
+    const [fold] = findNodes(renderIn(mod, "ScreenCost", {}), (n) => n.props.title === "Turn statistics" && n.props.info !== undefined);
+    assert.ok(fold, "the Turn statistics fold carries an info slot");
+    const [notes] = findNodes(renderScreen(fold.props.info) as RenderedNode, (n) => Array.isArray(n.props.stats));
+    assert.deepEqual(JSON.parse(JSON.stringify(notes?.props.stats)), [
+      { label: "Sessions", info: "a session counts once under each stop reason it logged, so the column is not a total." },
+    ]);
+  });
 });

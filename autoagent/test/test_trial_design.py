@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import itertools
 import math
 import random
 import sys
@@ -63,7 +64,7 @@ class SpendingBoundaries(unittest.TestCase):
         published = (4.3326, 2.9631, 2.3590, 2.0141)
         boundaries = td.get_boundaries(alpha=0.025, look_fractions=(0.25, 0.5, 0.75, 1.0))
         self.assertEqual(len(boundaries), len(published))
-        for look, (actual, expected) in enumerate(zip(boundaries, published), start=1):
+        for look, (actual, expected) in enumerate(zip(boundaries, published, strict=True), start=1):
             # 4-decimal table → half-unit rounding + quadrature error
             self.assertAlmostEqual(actual, expected, delta=1e-4, msg=f"look {look}")
 
@@ -77,7 +78,7 @@ class SpendingBoundaries(unittest.TestCase):
             with self.subTest(name):
                 boundaries = td.get_boundaries(alpha=0.05, look_fractions=fractions)
                 self.assertTrue(all(math.isfinite(boundary) for boundary in boundaries))
-                self.assertTrue(all(later < earlier for earlier, later in zip(boundaries, boundaries[1:])))
+                self.assertTrue(all(later < earlier for earlier, later in itertools.pairwise(boundaries)))
                 self.assertGreater(boundaries[-1], fixed_critical)
 
 
@@ -576,7 +577,7 @@ def _get_sessions(rise: int = 0) -> list[list[tuple[str, int, float]]]:
         agent_ids = [f"a{session:02d}{position:02d}" for position in range(len(follow_ups))]
         arms = [_get_hash_arm(_TRIAL_SALT, agent_id) for agent_id in agent_ids]
         sessions.append(
-            [(agent_id, arm, float(count + rise * arm)) for agent_id, arm, count in zip(agent_ids, arms, follow_ups)]
+            [(agent_id, arm, float(count + rise * arm)) for agent_id, arm, count in zip(agent_ids, arms, follow_ups, strict=True)]
         )
     return sessions
 
@@ -633,7 +634,7 @@ def _get_fan_out_looks(generator: random.Random, salt: str) -> list[list[list[tu
             ]
         )
     return [
-        [spawns[: sizes[look]] for spawns, sizes in zip(sessions, _CALIBRATION.SESSIONS) if sizes[look]]
+        [spawns[: sizes[look]] for spawns, sizes in zip(sessions, _CALIBRATION.SESSIONS, strict=True) if sizes[look]]
         for look in range(len(td.LOOK_FRACTIONS))
     ]
 
@@ -712,11 +713,11 @@ class FollowUpRandomizationTest(unittest.TestCase):
         looks = [sessions[:end] for end in _LOOK_SESSIONS]
         results = td.get_randomization_looks(looks, get_arm=arm, salt_namespace="redraw", redraws=399)
         paths = [[_get_reference_z(look, salt) for look in looks] for salt in sorted(arm.salts | {_TRIAL_SALT})]
-        for index, (result, level) in enumerate(zip(results, spent)):
+        for index, (result, level) in enumerate(zip(results, spent, strict=True)):
             crossed = sum(
                 any(
                     z is not None and earlier.critical is not None and z > earlier.critical
-                    for z, earlier in zip(path, results[: index + 1])
+                    for z, earlier in zip(path, results[: index + 1], strict=False)
                 )
                 for path in paths
             )

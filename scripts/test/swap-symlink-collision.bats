@@ -60,7 +60,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 setup() {
   [[ -f "${CORE}" ]] || skip "ga-core.sh not found: ${CORE}"
   command -v script >/dev/null 2>&1 || skip "script(1) required for the pty harness"
-  WORK="$(cd -- "$(mktemp -d -t ga-swap-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-swap-bats.XXXXXX)"
   GAROOT="${WORK}/garoot"       # synthetic GA root (source files live here)
   FACADE="${WORK}/facade"       # sandbox TARGET_HOME (every swap dst lives here)
   mkdir -p "${GAROOT}" "${FACADE}"

@@ -1,14 +1,13 @@
-// Telemetry API — 에이전트 activation 분포 (orchestrator selected vs unselected, SoT = core.skill_activations).
-// selected=false 행이 false-positive activation baseline.
-// POST 바디는 라우트 레이어 allowlist/length/type 검증 (Zod 미사용) · trigger_phrase 500자 cap (PII bound).
+// Telemetry API — agent activation distribution (orchestrator selected vs unselected, SoT = core.skill_activations).
+// selected=false rows are the false-positive activation baseline.
+// POST body is validated in the route layer for allowlist/length/type (no Zod) · trigger_phrase capped at 500 chars (PII bound).
 
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { Prisma } from "../../generated/prisma/client.js";
-import { buildAgentMembershipFilter, loadCanonicalAgentKeys } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
+import { insertActivation, type ActivationInsertValues } from "../telemetry/activation-insert.js";
+import { buildActivationListScope, loadActivationList } from "../telemetry/activation-list.js";
+import { bigintToNumber } from "../telemetry/values.js";
 import type {
-  ActivationFalsePositiveRow,
-  ActivationRow,
   ActivationSource,
   CreateActivationResponse,
   ListActivationsQuery,
@@ -41,89 +40,13 @@ const AGENT_NAME_MAX_LENGTH = 64;
 const TRIGGER_PHRASE_MAX_LENGTH = 500;
 const CID_MAX_LENGTH = 96;
 
-// False-positive distribution — top N rows (agent dimension only).
-const FP_DIMENSION_LIMIT = 50;
-
 // match_score precision — Decimal(4,3) mapping.
 const MATCH_SCORE_MIN = 0;
 const MATCH_SCORE_MAX = 1;
 
-// DB row shapes
-
-interface ActivationDbRow {
-  id: bigint;
-  occurred_at: Date;
-  source: string;
-  agent_name: string | null;
-  trigger_phrase: string | null;
-  selected: boolean;
-  // PG Decimal → Prisma runtime.Decimal | null (extracted as string, then to number).
-  match_score: Prisma.Decimal | null;
-  cid: string | null;
-  metadata: unknown;
-}
-
-interface SummaryRow {
-  total: bigint;
-  selected_count: bigint;
-  unselected_count: bigint;
-}
-
-interface FalsePositiveDbRow {
-  dimension: string;
-  name: string;
-  total: bigint;
-  selected: bigint;
-  unselected: bigint;
-}
-
-interface InsertedRow {
-  id: bigint;
-  occurred_at: Date;
-}
-
 // helpers
 
-/** BigInt id → JSON-safe number · 100+ rows/hour ingest 기준 MAX_SAFE_INTEGER 초과 운영상 도달 불가. */
-function bigintToNumber(value: bigint): number {
-  return Number(value);
-}
-
-/** Prisma.Decimal → number | null. */
-function decimalToNumber(value: Prisma.Decimal | null): number | null {
-  if (value === null) {
-    return null;
-  }
-  return Number(value.toString());
-}
-
-/** JSONB(unknown) → Record<string, unknown> | null · null/undefined/object 외엔 방어적으로 null. */
-function normalizeMetadata(value: unknown): Record<string, unknown> | null {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  return null;
-}
-
-function toActivationRow(row: ActivationDbRow): ActivationRow {
-  return {
-    id: bigintToNumber(row.id),
-    occurred_at: row.occurred_at.toISOString(),
-    // Schema is free-form, but the route INSERT only admits allowlisted values, so the cast is safe.
-    source: row.source as ActivationSource,
-    agent_name: row.agent_name,
-    trigger_phrase: row.trigger_phrase,
-    selected: row.selected,
-    match_score: decimalToNumber(row.match_score),
-    cid: row.cid,
-    metadata: normalizeMetadata(row.metadata),
-  };
-}
-
-/** 입력 문자열 trim + length guard · 빈 문자열 → null (optional-field 의미) · `'error' in result` 로 narrow. */
+/** trims the input string + length guard · empty string → null (optional-field meaning) · narrow with `'error' in result`. */
 type NormalizeStringResult =
   | { value: string | null }
   | { error: "too_long" | "wrong_type" };
@@ -145,22 +68,14 @@ function normalizeOptionalString(value: unknown, maxLength: number): NormalizeSt
   return { value: trimmed };
 }
 
-interface ParsedBody {
-  source: ActivationSource;
-  agent_name: string;
-  trigger_phrase: string | null;
-  selected: boolean;
-  match_score: number | null;
-  cid: string | null;
-  metadata: Record<string, unknown> | null;
-}
+type ParsedBody = ActivationInsertValues;
 
 /**
- * POST 바디 파싱 + 검증 · 실패 시 첫 위반 필드명 반환.
+ * Parses + validates the POST body · on failure returns the first violating field name.
  * - source: 4-token allowlist
- * - agent_name: 필수 (빈 문자열 거부)
+ * - agent_name: required (empty string rejected)
  * - match_score: 0.0 ~ 1.0 (Decimal(4,3))
- * - selected: 명시적 boolean — false 도 유효 (false-positive 측정)
+ * - selected: explicit boolean — false is valid too (false-positive measurement)
  */
 function parseBody(body: unknown): ParsedBody | { error: string; field: string } {
   if (body === null || typeof body !== "object") {
@@ -240,7 +155,7 @@ interface ParsedListQuery {
   offset: number;
 }
 
-/** 정수 범위 검증 헬퍼 · undefined → default, 범위 밖 → error. */
+/** integer range validation helper · undefined → default, out of range → error. */
 type IntRangeResult = { value: number } | { error: "invalid_param"; field: string };
 
 function parseIntInRange(
@@ -335,28 +250,7 @@ async function handleCreate(
 
   const prisma = getPrisma();
   try {
-    // metadata is JSONB — explicit cast via Prisma.sql (JSON.stringify + ::jsonb).
-    const metadataLiteral =
-      parsed.metadata === null
-        ? Prisma.sql`NULL`
-        : Prisma.sql`${JSON.stringify(parsed.metadata)}::jsonb`;
-    const matchScoreLiteral =
-      parsed.match_score === null ? Prisma.sql`NULL` : Prisma.sql`${parsed.match_score}::numeric(4,3)`;
-    const rows = await prisma.$queryRaw<InsertedRow[]>`
-      INSERT INTO core.skill_activations
-        (source, agent_name, trigger_phrase, selected, match_score, cid, metadata)
-      VALUES (
-        ${parsed.source},
-        ${parsed.agent_name},
-        ${parsed.trigger_phrase},
-        ${parsed.selected},
-        ${matchScoreLiteral},
-        ${parsed.cid},
-        ${metadataLiteral}
-      )
-      RETURNING id, occurred_at
-    `;
-    const row = rows[0];
+    const row = await insertActivation(prisma, parsed);
     if (row === undefined) {
       // Empty RETURNING means a PG/Prisma-level anomaly — surface as 5xx.
       request.log.error(
@@ -410,104 +304,18 @@ async function handleList(
     } satisfies TelemetryErrorBody);
   }
 
-  // Build condition SQL — Prisma.sql + Prisma.join block injection.
-  const conditions: Prisma.Sql[] = [
-    Prisma.sql`occurred_at >= NOW() - ${`${parsed.days} days`}::interval`,
-  ];
-  if (parsed.agent !== null) {
-    conditions.push(Prisma.sql`agent_name = ${parsed.agent}`);
-  }
-  if (parsed.selected !== null) {
-    conditions.push(Prisma.sql`selected = ${parsed.selected}`);
-  }
-  const whereClause = Prisma.sql`WHERE ${Prisma.join(conditions, " AND ")}`;
-
-  // Canonical-membership gate (registry SoT — only Atrium-system agents) for the
-  // two RENDERED agent-dimensioned surfaces: the raw activations LIST (rows) and
-  // the FP-distribution sub-query (its own WHERE + top-N FP_DIMENSION_LIMIT).
-  // Deliberately NOT applied to the shared summary whereClause — the list/summary
-  // TOTALS + overall_false_positive_rate MUST stay all-agent (documented
-  // invariant). Fail-soft: an empty registry skips the predicate (fail-open) —
-  // Prisma.join([]) would be invalid SQL.
-  const canonicalAgents = await loadCanonicalAgentKeys();
-  const agentNameMembershipFilter = buildAgentMembershipFilter(
-    canonicalAgents,
-    Prisma.sql`agent_name`,
-  );
+  const scope = await buildActivationListScope(parsed);
 
   const prisma = getPrisma();
   try {
-    // 3-way parallel: rows / summary (with COUNT) / false-positive distribution.
-    // summaryRows.total is reused as the list total (saves one PG scan).
-    const [rowsRaw, summaryRows, fpRows] = await Promise.all([
-      prisma.$queryRaw<ActivationDbRow[]>`
-        SELECT
-          id,
-          occurred_at,
-          source,
-          agent_name,
-          trigger_phrase,
-          selected,
-          match_score,
-          cid,
-          metadata
-        FROM core.skill_activations
-        ${whereClause}
-        ${agentNameMembershipFilter}
-        ORDER BY occurred_at DESC
-        LIMIT ${parsed.limit}
-        OFFSET ${parsed.offset}
-      `,
-      prisma.$queryRaw<SummaryRow[]>`
-        SELECT
-          COUNT(*)::bigint                                              AS total,
-          SUM(CASE WHEN selected THEN 1 ELSE 0 END)::bigint             AS selected_count,
-          SUM(CASE WHEN NOT selected THEN 1 ELSE 0 END)::bigint         AS unselected_count
-        FROM core.skill_activations
-        ${whereClause}
-      `,
-      // False-positive distribution: single agent dimension.
-      // agent_name NULL rows excluded (meaningless aggregation).
-      prisma.$queryRaw<FalsePositiveDbRow[]>`
-        SELECT dimension, name, total, selected, unselected FROM (
-          SELECT
-            'agent'::text                                                AS dimension,
-            agent_name                                                   AS name,
-            COUNT(*)::bigint                                             AS total,
-            SUM(CASE WHEN selected THEN 1 ELSE 0 END)::bigint            AS selected,
-            SUM(CASE WHEN NOT selected THEN 1 ELSE 0 END)::bigint        AS unselected
-          FROM core.skill_activations
-          ${whereClause}
-          AND agent_name IS NOT NULL
-          ${agentNameMembershipFilter}
-          GROUP BY agent_name
-        ) AS combined
-        WHERE total > 0
-        ORDER BY unselected::float / total::float DESC, total DESC
-        LIMIT ${FP_DIMENSION_LIMIT}
-      `,
-    ]);
-
-    const summaryRow = summaryRows[0];
-    const summaryTotal = summaryRow === undefined ? 0 : bigintToNumber(summaryRow.total);
-    const summarySelected = summaryRow === undefined ? 0 : bigintToNumber(summaryRow.selected_count);
-    const summaryUnselected = summaryRow === undefined ? 0 : bigintToNumber(summaryRow.unselected_count);
-    // total == summaryTotal (COUNT(*) over the same WHERE).
-    const total = summaryTotal;
-    const overallFpRate = summaryTotal === 0 ? 0 : summaryUnselected / summaryTotal;
-
-    const falsePositiveRows: ActivationFalsePositiveRow[] = fpRows.map((r) => {
-      const rowTotal = bigintToNumber(r.total);
-      const rowUnselected = bigintToNumber(r.unselected);
-      return {
-        dimension: r.dimension,
-        name: r.name,
-        total: rowTotal,
-        selected: bigintToNumber(r.selected),
-        unselected: rowUnselected,
-        false_positive_rate: rowTotal === 0 ? 0 : rowUnselected / rowTotal,
-      };
-    });
+    const {
+      rows,
+      summary,
+      overallFalsePositiveRate,
+      falsePositiveRows,
+    } = await loadActivationList(prisma, scope, parsed.limit, parsed.offset);
+    // total == summary.total (COUNT(*) over the same WHERE).
+    const total = summary.total;
 
     request.log.info(
       {
@@ -515,19 +323,19 @@ async function handleList(
         durationMs: Date.now() - start,
         days: parsed.days,
         total,
-        returned: rowsRaw.length,
+        returned: rows.length,
       },
       "skill activations list complete",
     );
 
     return {
       total,
-      rows: rowsRaw.map(toActivationRow),
+      rows,
       summary: {
-        total_activations: summaryTotal,
-        selected_count: summarySelected,
-        unselected_count: summaryUnselected,
-        overall_false_positive_rate: overallFpRate,
+        total_activations: summary.total,
+        selected_count: summary.selected,
+        unselected_count: summary.unselected,
+        overall_false_positive_rate: overallFalsePositiveRate,
         false_positive_by_dimension: falsePositiveRows,
       },
       filter: {

@@ -41,10 +41,12 @@ source "${GA}/scripts/lib/path-guard.sh"
 # mutation runs, so an edit that moves it reddens this suite by name instead of
 # turning the probe into a no-op that reads as a passing negative.
 LIFT_ANCHOR='    local marker before_markers after_markers'
+# The count loop is the one check in verify_patched that reads the markers itself: the
+# outside-region comparison asks lib/landing_zone_guard.py and names no marker in the body.
 
 setup() {
   [[ -r "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not readable: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-removal-precondition.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-removal-precondition.XXXXXX)"
 
   # Extract the gate and the function it introspects — each header line through
   # its own first column-0 close brace. daemon-apply.sh runs top-level code and
@@ -54,9 +56,15 @@ setup() {
        f { print }
        f && /^\}/ { f = 0 }' "${REAL_SCRIPT}" >"${SNIPPET}"
   grep -q '^assert_removal_evidence() {' "${SNIPPET}" \
-    || skip "could not extract assert_removal_evidence from daemon-apply.sh"
+    || {
+      echo "could not extract assert_removal_evidence from daemon-apply.sh" >&2
+      return 1
+    }
   grep -q '^verify_patched() {' "${SNIPPET}" \
-    || skip "could not extract verify_patched from daemon-apply.sh"
+    || {
+      echo "could not extract verify_patched from daemon-apply.sh" >&2
+      return 1
+    }
 
   # The driver: stub the gate's collaborators, source the extraction, and call
   # the gate. The python stub returns an `ok` verdict with the live flag OFF, so
@@ -66,6 +74,8 @@ setup() {
   cat >"${DRIVER}" <<'DRIVE'
 set -uo pipefail
 DAEMON_CYCLE_PY="/nonexistent/daemon_cycle.py"
+# the script's top sets PKG_PYTHON (ga_autoagent_python_bin); here it names the stub function below
+PKG_PYTHON=python3
 ts_now_json() { printf '0'; }
 json_escape() { printf '"stub"'; }
 emit_log() { :; }
@@ -148,9 +158,10 @@ FATAL_LINE='FATAL removal_gate_precondition'
     return 1
   }
 
-  # Move the marker loop verbatim into a helper verify_patched calls. Behaviour
-  # is preserved and only the loop's home changes — which is the whole point:
-  # the check still runs, and the gate can no longer see it.
+  # Move the marker-reading check (the count loop) verbatim into a helper
+  # verify_patched calls. Behaviour is preserved and only its home changes —
+  # which is the whole point: the check still runs, and the gate can no longer
+  # see it.
   local lifted="${WORK}/lifted.sh" helper="${WORK}/helper.sh"
   awk -v helper="${helper}" -v anchor="${LIFT_ANCHOR}" '
     $0 == anchor {
@@ -175,7 +186,14 @@ FATAL_LINE='FATAL removal_gate_precondition'
     return 1
   }
   grep -q 'EDITABLE:BEGIN' "${helper}" || {
-    echo "the lift did not carry the marker loop into the helper" >&2
+    echo "the lift did not carry the marker check into ${helper##*/}" >&2
+    return 1
+  }
+  # Captured, not piped into an early-exit grep (the gate reads the body the same way).
+  local lifted_body
+  lifted_body="$(awk '/^verify_patched\(\)[[:space:]]*\{/ { f = 1 } f { print } f && /^\}/ { exit }' "${lifted}")"
+  [[ "${lifted_body}" != *'EDITABLE:BEGIN'* ]] || {
+    echo "the lifted verify_patched still names a marker, so the probe would assert the wrong thing" >&2
     return 1
   }
 

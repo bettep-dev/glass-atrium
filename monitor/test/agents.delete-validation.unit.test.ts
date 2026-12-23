@@ -1,6 +1,6 @@
-// DELETE /api/agents/:name 이름 검증 회귀 — 선행 하이픈 CLI-플래그 주입 차단 (DF-14).
-// validateDeleteRequest 는 자식 프로세스 spawn 이전에 동작하는 순수 함수이므로 DB 무의존.
-// route-level probe 도 검증이 CLI spawn 을 선행하므로 Postgres 없이 400 을 확인한다.
+// DELETE /api/agents/:name name validation regression — names with a leading hyphen are rejected so they can't be read as CLI flags.
+// validateDeleteRequest is a pure function that runs before the child process spawn, so it has no DB dependency.
+// The route-level probe also confirms the 400 without Postgres, since validation precedes the CLI spawn.
 // Runner: npx tsx --test test/agents.delete-validation.unit.test.ts
 
 import test from "node:test";
@@ -8,13 +8,14 @@ import assert from "node:assert/strict";
 
 import Fastify, { type FastifyInstance } from "fastify";
 
-import {
-  buildDeleteCommitArgv,
-  registerAgentsRoutes,
-  validateDeleteRequest,
-} from "../src/server/routes/agents.js";
+import { buildDeleteCommitArgv, validateDeleteRequest } from "../src/server/agents/delete-request.js";
+import { registerAgentsRoutes } from "../src/server/routes/agents.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
-test("validateDeleteRequest: 선행 하이픈 이름은 error (CLI-플래그 주입 차단)", () => {
+// The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
+const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
+
+test("validateDeleteRequest: a name with a leading hyphen is an error (can't be read as a CLI flag)", () => {
   const v = validateDeleteRequest("--dry-run", { mode: "commit", confirm: "--dry-run" });
   assert.strictEqual(v.kind, "error");
   if (v.kind === "error") {
@@ -22,19 +23,19 @@ test("validateDeleteRequest: 선행 하이픈 이름은 error (CLI-플래그 주
   }
 });
 
-test("validateDeleteRequest: 단독 하이픈/선행 하이픈 변형 모두 거부", () => {
+test("validateDeleteRequest: a lone hyphen and leading-hyphen variants are all rejected", () => {
   for (const bad of ["-x", "--confirm", "-", "-abc"]) {
     const v = validateDeleteRequest(bad, { mode: "preview" });
     assert.strictEqual(v.kind, "error", `${bad} → error`);
   }
 });
 
-test("validateDeleteRequest: 정상 슬러그 preview 통과", () => {
+test("validateDeleteRequest: a normal slug preview passes", () => {
   const v = validateDeleteRequest("glass-atrium-dev-react", { mode: "preview" });
   assert.strictEqual(v.kind, "preview");
 });
 
-test("validateDeleteRequest: 정상 슬러그 commit 통과 + confirm 반영", () => {
+test("validateDeleteRequest: a normal slug commit passes + confirm reflected", () => {
   const v = validateDeleteRequest("glass-atrium-dev-react", {
     mode: "commit",
     confirm: "glass-atrium-dev-react",
@@ -45,7 +46,7 @@ test("validateDeleteRequest: 정상 슬러그 commit 통과 + confirm 반영", (
   }
 });
 
-test("validateDeleteRequest: 선행 하이픈 confirm 은 error", () => {
+test("validateDeleteRequest: a confirm with a leading hyphen is an error", () => {
   const v = validateDeleteRequest("glass-atrium-dev-react", {
     mode: "commit",
     confirm: "--confirm",
@@ -56,7 +57,7 @@ test("validateDeleteRequest: 선행 하이픈 confirm 은 error", () => {
   }
 });
 
-test("buildDeleteCommitArgv: name 은 positional 3번째, --confirm 은 별개 argv 원소", () => {
+test("buildDeleteCommitArgv: name is the 3rd positional, --confirm a separate argv element", () => {
   const argv = buildDeleteCommitArgv("glass-atrium-dev-react", "glass-atrium-dev-react");
   assert.deepStrictEqual(argv, [
     "-m",
@@ -68,14 +69,15 @@ test("buildDeleteCommitArgv: name 은 positional 3번째, --confirm 은 별개 a
   ]);
 });
 
-test("route DELETE /api/agents/:name: 선행 하이픈 이름 → 400 (DB/CLI 미접촉)", async () => {
+test("route DELETE /api/agents/:name: a name with a leading hyphen → 400 (no DB/CLI contact)", async () => {
   const app: FastifyInstance = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await registerAgentsRoutes(app);
   await app.ready();
   try {
     const res = await app.inject({
       method: "DELETE",
-      url: "/api/agents/--dry-run",
+      url: "/api/agents/--dry-run", headers: PAGE_HEADERS,
       payload: { mode: "commit", confirm: "--dry-run" },
     });
     assert.strictEqual(res.statusCode, 400);

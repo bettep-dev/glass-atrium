@@ -24,3 +24,15 @@ ga_guard_path() {
   fi
   return 0
 }
+
+# A fresh temp dir with its symlinks resolved, on stdout; the arguments go to `mktemp -d`. A failed
+# mktemp returns non-zero and prints nothing. Resolving an unchecked result is the trap this closes:
+# `cd -- ""` succeeds, so `pwd -P` hands back the caller's working directory as a later delete target.
+ga_mktemp_dir_resolved() {
+  local dir=""
+  dir="$(mktemp -d "$@")" || return 1
+  if [[ -z "${dir}" ]]; then
+    return 1
+  fi
+  (cd -- "${dir}" && pwd -P)
+}

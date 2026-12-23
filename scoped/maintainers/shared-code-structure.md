@@ -16,7 +16,10 @@ Maintainer-facing material for that rule file. Nothing here binds an agent; the 
 
 ## Delivery — how the rule reaches its agents
 
-- The rule file is the only delivered copy of the core: no agent preloads `glass-atrium-dev-patterns` in frontmatter `skills:`, so a rule moved out to the skill reaches no member at spawn.
+- The part slots deliver the rule file: by default `## Agent Injection Core` in print plus an index line for the rest, the whole file under `[hooks] scope_rules = "inline"`.
+- **Admission test**: the core holds only what an agent gets wrong without it — a figure, a direction or a ban it cannot guess (the function cap, CQS, one owner per derived fact, import direction, barrels, DI and type extraction).
+  - The ordering and design principles stay in `## Core Principles`: the index line sends the reader there before it adds or restructures a class, function, module or type.
+- The rule file is the only delivered copy of these rules: no agent preloads `glass-atrium-dev-patterns` in frontmatter `skills:`, so a rule moved out to the skill reaches no member at spawn.
 
 ## Readers and coupled tests
 

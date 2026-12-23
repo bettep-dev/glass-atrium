@@ -72,7 +72,8 @@
 # and a `git rm --cached` behind a new .gitignore entry leaves it on disk. Neither
 # arm reads git history, so generation and --check work on a depth-1 checkout.
 # Barred families (spine_is_retired_excluded_path) never enter the map at all.
-# The expected map is carried forward from the working manifest's own map, so a
+# The expected map is carried forward from the working manifest's own map (and,
+# on a --carry-forward regeneration, from FILE's map and hashes too), so a
 # dropped key is caught only against a reference: every --check reads HEAD's
 # committed map (an uncommitted drop), and --check --reference FILE adds a manifest
 # the caller supplies (the PR target tip, the last release) — still no git history.
@@ -81,14 +82,26 @@
 #
 # Usage:
 #   generate-manifest.sh           regenerate manifest.json in place
-#   generate-manifest.sh --check   verify-only: exit 1 + both-direction delta on
+#   generate-manifest.sh --carry-forward FILE
+#                                  regenerate, also carrying FILE's retired map
+#                                  forward and retiring each path FILE ships that
+#                                  git no longer knows at FILE's hash — the release
+#                                  job passes the last published manifest, so a
+#                                  committed manifest that lags behind the release
+#                                  never loses a hash consumers received
+#   generate-manifest.sh --check   verify-only. Exit 1 (drift: a regeneration makes
+#                                  the manifest current) + both-direction delta on
 #                                  orphan/missing paths, VERSION mismatch, per-file
 #                                  HASH mismatch (content changed, path unchanged),
 #                                  an escaping files[] entry, a modes or hashes key
-#                                  set unequal to files, an ABSENT retired key, a
-#                                  retired key or value of invalid shape, a
-#                                  retired-map delta, OR a retired key of HEAD's
-#                                  committed map the current map dropped
+#                                  set unequal to files, OR a retired-map delta.
+#                                  Exit 9 (the retired record is damaged, which a
+#                                  regeneration does not put right) on an ABSENT
+#                                  retired key, a retired key or value of invalid
+#                                  shape, a retired key of HEAD's committed map the
+#                                  current map dropped, OR a HEAD manifest that
+#                                  cannot be read to hold the map to. 9 wins when
+#                                  both kinds are found.
 #   generate-manifest.sh --check --reference FILE
 #                                  --check, with FILE's retired keys held to the
 #                                  same drop rule (reference_dropped_keys)
@@ -97,12 +110,15 @@
 #                                  against the same invariants the regeneration
 #                                  asserts on its temp before the swap
 #
-# Named exit codes: 1=--check divergence or an unreadable HEAD manifest · 2=usage, or a --reference FILE that is
+# Named exit codes: 1=--check drift · 2=usage, or a --reference or
+# --carry-forward FILE that is
 # not a readable manifest with an object retired map · 3=git absent/not a work tree ·
 # 4=jq or sha256 tool absent · 5=manifest missing · 6=empty generation or a
 # manifest that fails structural validation · 7=apply-spine.sh or
 # tracked-paths.sh missing or failed to load · 8=a tracked manifest path carries
-# a backslash, a control byte (0x01-0x1f, DEL) or a non-UTF-8 byte.
+# a backslash, a control byte (0x01-0x1f, DEL) or a non-UTF-8 byte · 9=--check
+# found the retired record damaged (absent or malformed map, a key dropped) or
+# could not read HEAD's manifest to compare it.
 set -euo pipefail
 
 # Single Atrium system version-of-record. Stamped into manifest.version on
@@ -321,11 +337,12 @@ read_manifest_files() {
   jq -r '.files[]' -- "${MANIFEST}" | LC_ALL=C sort
 }
 
-# Emit the tracked manifest's `<path>\t<sha256>` hash lines, sorted by path.
-# `.hashes // {}` tolerates a pre-v1.0.0 manifest with no hashes key (the
-# version gate flags that divergence separately) instead of a jq null error.
+# Emit a manifest's `<path>\t<sha256>` hash lines, sorted by path. Arg $1 = the
+# manifest to read (default: the tracked one). `.hashes // {}` tolerates a
+# pre-v1.0.0 manifest with no hashes key (the version gate flags that divergence
+# separately) instead of a jq null error.
 read_manifest_hash_lines() {
-  jq -r '(.hashes // {}) | to_entries[] | "\(.key)\t\(.value)"' -- "${MANIFEST}" \
+  jq -r '(.hashes // {}) | to_entries[] | "\(.key)\t\(.value)"' -- "${1:-${MANIFEST}}" \
     | LC_ALL=C sort
 }
 
@@ -342,19 +359,22 @@ read_manifest_retired() {
   jq -c '.retired // {}' -- "${MANIFEST}"
 }
 
-# Emit the tracked manifest's retired map as `<path>\t<sha256>` lines, one per
-# recorded hash, sorted — the flat shape the carry-forward filters row by row.
+# Emit a manifest's retired map as `<path>\t<sha256>` lines, one per recorded
+# hash, sorted — the flat shape the carry-forward filters row by row. Arg $1 = the
+# manifest to read (default: the tracked one).
 read_manifest_retired_lines() {
   jq -r '(.retired // {}) | to_entries[] | .key as $k | .value[] | "\($k)\t\(.)"' \
-    -- "${MANIFEST}" | LC_ALL=C sort
+    -- "${1:-${MANIFEST}}" | LC_ALL=C sort
 }
 
 # Emit `<path>\t<sha256>` for each committed files[] path the vendor has dropped —
 # the newly retired set. Each line is also announced on stderr, once, on the single
 # regeneration that performs the transition: the path leaves files[] in that same
-# write, so the next run's committed files[] no longer offers it.
+# write, so the next run's committed files[] no longer offers it. Arg $1 = the
+# manifest whose hashes are read (default: the tracked one; a --carry-forward
+# regeneration also passes the last release's manifest).
 retired_dropped_lines() {
-  local raw path hash
+  local source="${1:-${MANIFEST}}" raw path hash
   # the "vendor still ships this" oracle: unscoped, not EXCLUDE_RE-filtered (header retired-map note)
   raw=$'\n'"$(ga_get_tracked_paths "${GA_ROOT}")"$'\n'
   while IFS=$'\t' read -r path hash; do
@@ -363,35 +383,59 @@ retired_dropped_lines() {
     if [[ -e "${GA_ROOT}/${path}" ]]; then continue; fi
     if spine_is_retired_excluded_path "${path}"; then continue; fi
     printf '%s\t%s\n' "${path}" "${hash}"
-  done < <(read_manifest_hash_lines)
+  done < <(read_manifest_hash_lines "${source}")
+}
+
+# The manifests whose maps a regeneration carries forward, one path per line: the
+# tracked manifest, then the --carry-forward FILE when one was given.
+carry_sources() {
+  printf '%s\n' "${MANIFEST}"
+  if [[ -n "${CARRY_FORWARD}" ]]; then printf '%s\n' "${CARRY_FORWARD}"; fi
+}
+
+# Every newly retired `<path>\t<sha256>` row across carry_sources, deduped.
+all_retired_dropped_lines() {
+  local source
+  while IFS= read -r source; do
+    retired_dropped_lines "${source}"
+  done < <(carry_sources) | LC_ALL=C sort -u
 }
 
 # Emit the retired map the current tree calls for, as compact JSON. Arg $1 = the
-# generated files[] list, newline-separated. Carried-forward entries lose their row
-# when the path returns to files[] (the disjointness invariant) or when it belongs
-# to a barred family; dropped paths are appended, hashes deduped and sorted.
+# generated files[] list, newline-separated. Carried-forward entries (from every
+# carry_sources manifest) lose their row when the path returns to files[] (the
+# disjointness invariant) or when it belongs to a barred family; dropped paths are
+# appended, hashes deduped and sorted.
 build_retired_json() {
-  local shipped="$1" shipped_set path hash
+  local shipped="$1" shipped_set path hash source
   shipped_set=$'\n'"${shipped}"$'\n'
   {
-    while IFS=$'\t' read -r path hash; do
-      [[ -n "${path}" ]] || continue
-      if [[ "${shipped_set}" == *$'\n'"${path}"$'\n'* ]]; then continue; fi
-      if spine_is_retired_excluded_path "${path}"; then continue; fi
-      printf '%s\t%s\n' "${path}" "${hash}"
-    done < <(read_manifest_retired_lines)
-    retired_dropped_lines
+    while IFS= read -r source; do
+      while IFS=$'\t' read -r path hash; do
+        [[ -n "${path}" ]] || continue
+        if [[ "${shipped_set}" == *$'\n'"${path}"$'\n'* ]]; then continue; fi
+        if spine_is_retired_excluded_path "${path}"; then continue; fi
+        printf '%s\t%s\n' "${path}" "${hash}"
+      done < <(read_manifest_retired_lines "${source}")
+    done < <(carry_sources)
+    all_retired_dropped_lines
   } | LC_ALL=C sort -u | spine_build_retired_map
 }
 
+# --check's second verdict, apart from drift (1): the retired record is absent, malformed or has
+# lost a key, or HEAD's manifest could not be read to hold it to. A regeneration does not put that
+# right (the map it writes carries forward only what the working manifest still holds), so a
+# caller must not report this as drift.
+readonly EXIT_RETIRED_DAMAGED=9
+
 # Emit the manifest committed at HEAD — the reference every --check holds the current
 # retired map to; nothing on an unborn HEAD or one that does not track a manifest.
-# A tracked one git cannot read returns 1 with a named reason.
+# A tracked one git cannot read returns EXIT_RETIRED_DAMAGED with a named reason.
 read_head_manifest() {
   git -C "${GA_ROOT}" cat-file -e HEAD:./manifest.json 2>/dev/null || return 0
   git -C "${GA_ROOT}" show HEAD:./manifest.json || {
     echo "generate-manifest --check: HEAD manifest unreadable (git show HEAD:./manifest.json failed)" >&2
-    return 1
+    return "${EXIT_RETIRED_DAMAGED}"
   }
 }
 
@@ -482,14 +526,16 @@ require_manifest() {
   }
 }
 
-# A --reference manifest the check cannot read is a caller error, never a pass.
+# A --reference (or --carry-forward) manifest that cannot be read is a caller
+# error, never a pass. $2 = the flag named in the message (default --check).
 require_reference_manifest() {
+  local mode="${2:---check}"
   [[ -f "$1" && -r "$1" ]] || {
-    echo "generate-manifest --check: reference manifest not found: $1" >&2
+    echo "generate-manifest ${mode}: reference manifest not found: $1" >&2
     exit 2
   }
   jq -e '(.retired // {}) | type == "object"' -- "$1" >/dev/null 2>&1 || {
-    echo "generate-manifest --check: reference manifest is not JSON with an object retired map: $1" >&2
+    echo "generate-manifest ${mode}: reference manifest is not JSON with an object retired map: $1" >&2
     exit 2
   }
 }
@@ -497,7 +543,7 @@ require_reference_manifest() {
 # $1 = optional reference manifest path; empty runs the bare check.
 run_check() {
   local reference="${1:-}"
-  local orphans missing mismatches manifest_version gen_count rc=0
+  local orphans missing mismatches manifest_version gen_count rc=0 is_retired_damaged=0
   local modes_count mode_mismatches files files_invalid modes_key_delta hashes_key_delta
   local committed_retired generated_retired dropped dropped_count retired_invalid
   local reference_dropped reference_dropped_count
@@ -605,7 +651,7 @@ run_check() {
   committed_retired="$(jq -c '.retired // empty' -- "${MANIFEST}")"
   if [[ -z "${committed_retired}" ]]; then
     echo "generate-manifest --check: RETIRED key ABSENT — the manifest must always carry a retired map" >&2
-    rc=1
+    is_retired_damaged=1
     committed_retired='{}'
   fi
   retired_invalid="$(jq -r "${MANIFEST_SHAPE_JQ_DEF}"'retired_shape_violations[] | tojson' \
@@ -613,7 +659,7 @@ run_check() {
   if [[ -n "${retired_invalid}" ]]; then
     echo "generate-manifest --check: RETIRED shape INVALID:" >&2
     printf '%s\n' "${retired_invalid}" | sed 's/^/  ! /' >&2
-    rc=1
+    is_retired_damaged=1
   fi
   dropped="$(retired_dropped_lines | cut -f1 | LC_ALL=C sort -u)"
   if [[ -n "${dropped}" ]]; then
@@ -627,9 +673,9 @@ run_check() {
     echo "generate-manifest --check: RETIRED delta (committed=$(jq -r 'length' <<<"${committed_retired}") keys, generated=$(jq -r 'length' <<<"${generated_retired}") keys)" >&2
     rc=1
   fi
-  # an unreadable HEAD manifest ends the check at exit 1 (pipefail + errexit), never a quietly skipped reference
+  # an unreadable HEAD manifest ends the check at EXIT_RETIRED_DAMAGED (pipefail + errexit), never a quietly skipped reference
   reference_dropped="$({
-    # shellcheck disable=SC2310  # the || exit is the failure path: it ends the group with the status 1 of the function
+    # shellcheck disable=SC2310  # the || exit is the failure path: it ends the group with the status of the function
     read_head_manifest || exit
     [[ -z "${reference}" ]] || cat -- "${reference}"
   } | reference_dropped_keys "${files}" "${committed_retired}")"
@@ -637,9 +683,13 @@ run_check() {
     reference_dropped_count="$(printf '%s\n' "${reference_dropped}" | wc -l | tr -d ' ')"
     echo "generate-manifest --check: RETIRED-DROPPED (${reference_dropped_count}): reference retired keys absent from the current map:" >&2
     printf '%s\n' "${reference_dropped}" | sed 's/^/  - /' >&2
-    rc=1
+    is_retired_damaged=1
   fi
 
+  if [[ "${is_retired_damaged}" -eq 1 ]]; then
+    echo "generate-manifest --check: RETIRED RECORD DAMAGED — a plain regeneration does not restore it; take the retired map from the last good manifest (--carry-forward FILE brings back dropped keys)" >&2
+    return "${EXIT_RETIRED_DAMAGED}"
+  fi
   if [[ "${rc}" -eq 0 ]]; then
     echo "generate-manifest --check: manifest matches generated set (${gen_count} files, version ${ATRIUM_VERSION}, hashes + both directions clean)"
   else
@@ -656,13 +706,14 @@ announce_retired_additions() {
   while IFS=$'\t' read -r path hash; do
     [[ -n "${path}" ]] || continue
     echo "generate-manifest: RETIRED + ${path} (${hash})" >&2
-  done < <(retired_dropped_lines)
+  done < <(all_retired_dropped_lines)
 }
 
 run_generate() {
   local count tmp files files_json hashes_json modes_json retired_json retired_count
   require_tree_tools
   require_manifest
+  [[ -z "${CARRY_FORWARD}" ]] || require_reference_manifest "${CARRY_FORWARD}" --carry-forward
   # Single git ls-files pass — the sorted list feeds count, files_json, and BOTH
   # emitters (one pass instead of four independent re-runs).
   files="$(generate_files)"
@@ -688,14 +739,14 @@ run_generate() {
   retired_json="$(build_retired_json "${files}")"
   retired_count="$(jq -r 'length' <<<"${retired_json}")"
   tmp="${MANIFEST}.ga-gen.$$"
-  jq -n \
-    --arg ver "${ATRIUM_VERSION}" \
-    --argjson files "${files_json}" \
-    --argjson hashes "${hashes_json}" \
-    --argjson modes "${modes_json}" \
-    --argjson retired "${retired_json}" \
-    '{version: $ver, files: $files, hashes: $hashes, modes: $modes, retired: $retired}' \
-    >"${tmp}"
+  # the four maps go in on stdin, not as --argjson: Linux caps one argv string at 128 KiB
+  # (MAX_ARG_STRLEN), and the hashes map alone outgrows that as the tracked set grows
+  printf '%s\n' "${files_json}" "${hashes_json}" "${modes_json}" "${retired_json}" \
+    | jq -n \
+      --arg ver "${ATRIUM_VERSION}" \
+      'input as $files | input as $hashes | input as $modes | input as $retired
+        | {version: $ver, files: $files, hashes: $hashes, modes: $modes, retired: $retired}' \
+      >"${tmp}"
 
   # re-validate before the swap — a malformed temp must never replace the live
   # manifest (the wire_hooks atomic-write contract: temp + validate + mv).
@@ -744,6 +795,10 @@ refresh_deployed_farm() {
   return 0
 }
 
+# Regeneration's optional second manifest whose retired map and dropped-path hashes
+# are carried forward beside the tracked one's (set only by --carry-forward FILE).
+CARRY_FORWARD=""
+
 case "${1:-}" in
   --check)
     if [[ "$#" -eq 1 ]]; then
@@ -767,9 +822,17 @@ case "${1:-}" in
     }
     echo "generate-manifest --validate: ${2} valid"
     ;;
+  --carry-forward)
+    [[ "$#" -eq 2 && -n "$2" ]] || {
+      echo "usage: ${0##*/} --carry-forward <manifest.json>" >&2
+      exit 2
+    }
+    CARRY_FORWARD="$2"
+    run_generate
+    ;;
   "") run_generate ;;
   *)
-    echo "usage: ${0##*/} [--check [--reference <manifest.json>] | --validate <manifest.json>]" >&2
+    echo "usage: ${0##*/} [--carry-forward <manifest.json> | --check [--reference <manifest.json>] | --validate <manifest.json>]" >&2
     exit 2
     ;;
 esac

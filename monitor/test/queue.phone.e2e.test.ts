@@ -1,8 +1,9 @@
-// E2E chromium check of the Queue page's phone frame (screens/queue.jsx, app.jsx): the Queue route alone lays out at the device width
-// under 640, every other route and every wider device keeps index.html's 1280; there the shell's nav moves into a menu and the desk shows one view at a time.
+// E2E chromium check of the Queue page's phone frame (screens/queue.jsx, app.jsx): every route lays out at the device width under 640,
+// every wider device keeps index.html's 1280; there the shell's nav moves into a menu and the desk shows one view at a time.
+// The other routes' phone line and menu → test/app-shell.phone.e2e.test.ts
 //
 // Runner: npx tsx --test test/queue.phone.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network (React and the fonts).
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // Harness: test/lib/queue-render-harness.ts.
 
 import test, { after, before, beforeEach, describe } from "node:test";
@@ -181,7 +182,7 @@ describe("the Queue page on a phone", () => {
     return page;
   };
 
-  describe("lays out at the device width while every other screen keeps 1280", () => {
+  describe("lays out at the device width, as every other screen does", () => {
     for (const viewport of PHONES) {
       test(`#queue on a ${viewport.width}-wide phone lays out at that width, unscaled`, async () => {
         const page = await openQueuePage(harness, viewport, getRestReadyText());
@@ -191,19 +192,19 @@ describe("the Queue page on a phone", () => {
         assert.deepEqual({ layout: widths.layout, scale: widths.scale }, { layout: viewport.width, scale: 1 }, JSON.stringify(widths));
       });
 
-      test(`every other route on a ${viewport.width}-wide phone still lays out at 1280`, async () => {
+      test(`every other route on a ${viewport.width}-wide phone lays out at that width too, unscaled`, async () => {
         const page = await openRoute(harness, viewport, "dashboard", "Dashboard");
         const labels = (await page.locator(`${SIDEBAR} .nav-item`).evaluateAll((items) => items.map((item) => item.getAttribute("title") ?? ""))).filter((label) => label !== "Queue");
-        const layoutByRoute: Record<string, { layout: number; isShown: boolean }> = {};
+        const layoutByRoute: Record<string, { layout: number; scale: number; isShown: boolean }> = {};
         for (const label of labels) {
-          await page.locator(`${SIDEBAR} .nav-item[title="${label}"]`).tap();
+          await pickFromMenu(page, label);
           await waitForRouteRead(page, label);
-          const { layout } = await getWidths(page);
-          layoutByRoute[label] = { layout, isShown: (await getRouteMark(page, label).count()) === 1 };
+          const { layout, scale } = await getWidths(page);
+          layoutByRoute[label] = { layout, scale, isShown: (await getRouteMark(page, label).count()) === 1 };
         }
         await page.close();
 
-        assert.deepEqual(layoutByRoute, Object.fromEntries(labels.map((label) => [label, { layout: DESKTOP_LAYOUT_WIDTH, isShown: true }])));
+        assert.deepEqual(layoutByRoute, Object.fromEntries(labels.map((label) => [label, { layout: viewport.width, scale: 1, isShown: true }])));
       });
     }
 
@@ -230,9 +231,9 @@ describe("the Queue page on a phone", () => {
       assert.ok(content?.includes("width=device-width") && !/maximum-scale|user-scalable/.test(content), String(content));
     });
 
-    test("entering Queue from the 1280 sidebar lays the page out at the phone's width, unscaled, at its left edge", async () => {
+    test("entering Queue from another route's menu keeps the phone's width, unscaled, at its left edge", async () => {
       const page = await openRoute(harness, PHONE, "dashboard", "Dashboard");
-      await page.locator(`${SIDEBAR} .nav-item[title="Queue"]`).tap();
+      await pickFromMenu(page, "Queue");
       await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
       const widths = await getWidths(page);
       await page.close();
@@ -246,20 +247,20 @@ describe("the Queue page on a phone", () => {
         name: "entered from another route",
         open: async (harness: Harness) => {
           const page = await openRoute(harness, PHONE, "dashboard", "Dashboard");
-          await page.locator(`${SIDEBAR} .nav-item[title="Queue"]`).tap();
+          await pickFromMenu(page, "Queue");
           await page.getByText(getRestReadyText()).first().waitFor({ timeout: READY_TIMEOUT_MS });
           return page;
         },
       },
     ];
     for (const start of LEAVE_STARTS) {
-      test(`leaving Queue through the menu, ${start.name}, shows the whole 1280 page as a fresh load would`, async () => {
+      test(`leaving Queue through the menu, ${start.name}, keeps the phone's width, unscaled, as a fresh load would`, async () => {
         const page = await start.open(harness);
         await pickFromMenu(page, "Dashboard");
         const widths = await getWidths(page);
         await page.close();
 
-        assert.deepEqual({ layout: widths.layout, isWholeWidthInView: widths.visual >= DESKTOP_LAYOUT_WIDTH - 1 }, { layout: DESKTOP_LAYOUT_WIDTH, isWholeWidthInView: true }, JSON.stringify(widths));
+        assert.deepEqual({ layout: widths.layout, scale: widths.scale, scrollX: widths.scrollX }, { layout: PHONE.width, scale: 1, scrollX: 0 }, JSON.stringify(widths));
       });
     }
 
@@ -356,13 +357,14 @@ describe("the Queue page on a phone", () => {
     const STATUS = ".queue-screen .page-head [role=status]";
 
     for (const viewport of PHONES) {
-      // each act drawn 32 with 6 of air above and below; its tap still reaches the banner's top and bottom
+      // each act drawn 32 with 6 of air above and below; its tap still reaches the banner's top and bottom. A label the banner cuts is a
+      // button of its own (app.jsx → RemoteDeviceLabel), not an act
       test(`at ${viewport.width} the remote banner is one 45 line: the device label in it, both acts drawn 32 at 6 from its top and taking a tap at its top and bottom, nothing past the screen`, async () => {
         const page = await openRemoteQueuePage(viewport);
         const banner = page.getByRole("complementary", { name: "Remote access" });
         const facts = await banner.evaluate((node) => {
           const bar = node.getBoundingClientRect();
-          const acts = [...node.querySelectorAll("button")].map((button) => {
+          const acts = [...node.querySelectorAll("button.btn")].map((button) => {
             const box = button.getBoundingClientRect();
             const isHit = (y: number) => document.elementFromPoint(box.left + box.width / 2, y)?.closest("button") === button;
             return { height: Math.round(box.height), air: Math.round(box.top - bar.top), isTapped: [isHit(bar.top + 1), isHit(bar.bottom - 2)] };
@@ -494,11 +496,11 @@ describe("the Queue page on a phone", () => {
       const facts = {
         triggerHeight: (await trigger.boundingBox())?.height,
         ordersHeight: (await orders.boundingBox())?.height,
-        isKeysShown: await head.getByRole("button", { name: "Keyboard shortcuts" }).isVisible(),
+        keysButtons: await head.getByRole("button", { name: "Keyboard shortcuts" }).count(),
       };
       await page.close();
 
-      assert.deepEqual(facts, { triggerHeight: 44, ordersHeight: 44, isKeysShown: false });
+      assert.deepEqual(facts, { triggerHeight: 44, ordersHeight: 44, keysButtons: 0 });
     });
 
     // a quiet filter trigger as wide as its words; Orders a glyph button, edgeless as every glyph
@@ -751,6 +753,139 @@ describe("the Queue page on a phone", () => {
 
   // design note → phone: eight of a session's images wrap inside the sheet; the viewer runs the picture edge to edge and never cuts its place
   describe("draws a session's images on a report's sheet and in the viewer inside the screen", () => {
+    // touches as the phone's own: points held, their times given → no gesture depends on how fast this machine runs
+    const openTouch = async (page: Page) => {
+      const cdp = await page.context().newCDPSession(page);
+      const start = Date.now() / 1000;
+      return (type: "touchStart" | "touchMove" | "touchEnd", points: Array<{ x: number; y: number }>, atMs: number) =>
+        cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((point, id) => ({ ...point, id })), timestamp: start + atMs / 1000 });
+    };
+    const getPicture = (page: Page) => page.evaluate(async () => {
+      const picture = document.querySelector<HTMLImageElement>(".queue-viewer-figure > img")!;
+      await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+      await Promise.all(picture.getAnimations().map((animation) => animation.finished));
+      const box = picture.getBoundingClientRect();
+      return { left: box.left, top: box.top, width: box.width, natural: picture.naturalWidth, pageScale: window.visualViewport!.scale, viewport: document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!.content };
+    });
+    const openZoomViewer = async (viewport: Viewport) => {
+      harness.fixture = getSessionImagesFixture(SESSION_IMAGES);
+      const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+      await openReportViewer(page);
+      await page.locator('.queue-viewer-bar .btn[aria-label="Enlarge image"]:not([aria-disabled])').waitFor();
+      return page;
+    };
+
+    for (const viewport of PHONES) {
+      const middle = { x: viewport.width / 2, y: 300 };
+
+      test(`at ${viewport.width} a pinch zooms the picture and not the page, then one finger pans it; the page's own zoom stays allowed`, async () => {
+        const page = await openZoomViewer(viewport);
+        const touch = await openTouch(page);
+        const fitted = await getPicture(page);
+        const spread = (half: number) => [{ x: middle.x - half, y: middle.y }, { x: middle.x + half, y: middle.y }];
+        await touch("touchStart", spread(40), 0);
+        await touch("touchMove", spread(80), 50);
+        await touch("touchMove", spread(120), 100);
+        await touch("touchEnd", [], 150);
+        const pinched = await getPicture(page);
+        await touch("touchStart", [middle], 2000);
+        await touch("touchMove", [{ x: middle.x - 30, y: middle.y }], 2100);
+        await touch("touchMove", [{ x: middle.x - 60, y: middle.y }], 2200);
+        await touch("touchEnd", [], 2300);
+        const panned = await getPicture(page);
+        await page.close();
+
+        assert.ok(Math.abs(pinched.width / fitted.width - 3) < 0.05, `${fitted.width} → ${pinched.width}`);
+        assert.ok(Math.abs(panned.left - pinched.left + 60) <= 1 && panned.width === pinched.width, `${pinched.left} → ${panned.left}`);
+        assert.equal(panned.pageScale, 1);
+        assert.doesNotMatch(panned.viewport, /user-scalable|maximum-scale/);
+      });
+
+      test(`at ${viewport.width} a double tap and the bar's one zoom button both go between fitted and enlarged`, async () => {
+        const page = await openZoomViewer(viewport);
+        const touch = await openTouch(page);
+        const doubleTap = async (atMs: number) => {
+          for (const at of [atMs, atMs + 120]) {
+            await touch("touchStart", [middle], at);
+            await touch("touchEnd", [], at + 40);
+          }
+          return getPicture(page);
+        };
+        const fitted = await getPicture(page);
+        const enlarged = await doubleTap(0);
+        const refitted = await doubleTap(3000);
+        const bar = page.locator(".queue-viewer-bar");
+        await bar.getByRole("button", { name: "Enlarge image" }).tap();
+        const pressed = await getPicture(page);
+        await bar.getByRole("button", { name: "Fit to window" }).tap();
+        const pressedBack = await getPicture(page);
+        await page.close();
+
+        const expected = Math.max(fitted.natural, fitted.width * 2);
+        assert.ok([enlarged, pressed].every(({ width }) => Math.abs(width - expected) <= 1), `${enlarged.width}, ${pressed.width}, expected ${expected}`);
+        assert.deepEqual([refitted, pressedBack], [fitted, fitted]);
+      });
+
+      test(`at ${viewport.width} the bar is one line of five 44 controls with the place whole beside them, fitted and enlarged`, async () => {
+        const page = await openZoomViewer(viewport);
+        const getBar = () => page.evaluate(() => {
+          const buttons = [...document.querySelectorAll<HTMLElement>(".queue-viewer-bar .btn")];
+          const [place, first] = [document.querySelector(".queue-viewer-place")!.getBoundingClientRect(), buttons[0]!.getBoundingClientRect()];
+          const boxes = buttons.map((node) => node.getBoundingClientRect());
+          return {
+            names: buttons.map((node) => node.getAttribute("aria-label")), sizes: [...new Set(boxes.map((box) => `${Math.round(box.width)}x${Math.round(box.height)}`))], lines: new Set(boxes.map((box) => Math.round(box.top))).size,
+            isPlaceWhole: place.width > 0 && place.left >= 0 && place.right <= first.left, isInside: boxes.at(-1)!.right <= window.innerWidth,
+          };
+        });
+        const fitted = await getBar();
+        await page.getByRole("button", { name: "Enlarge image" }).tap();
+        const enlarged = await getBar();
+        await page.close();
+
+        const expected = (zoom: string) => ({ names: [zoom, "Previous image", "Next image", "Download image", "Close"], sizes: ["44x44"], lines: 1, isPlaceWhole: true, isInside: true });
+        assert.deepEqual([fitted, enlarged], [expected("Enlarge image"), expected("Fit to window")]);
+      });
+    }
+
+    test("two quick swipes that end on one spot pan twice and are no double tap", async () => {
+      const page = await openZoomViewer(PHONE);
+      await page.getByRole("button", { name: "Enlarge image" }).tap();
+      const enlarged = await getPicture(page);
+      const touch = await openTouch(page);
+      const [from, to] = [{ x: PHONE.width / 2 + 40, y: 300 }, { x: PHONE.width / 2, y: 300 }];
+      for (const at of [0, 120]) {
+        await touch("touchStart", [from], at);
+        await touch("touchMove", [to], at + 40);
+        await touch("touchEnd", [], at + 60);
+      }
+      const swiped = await getPicture(page);
+      await page.close();
+
+      assert.equal(swiped.width, enlarged.width);
+      assert.ok(Math.abs(swiped.left - enlarged.left + 80) <= 1, `${enlarged.left} → ${swiped.left}`);
+    });
+
+    const TURNED = { width: PHONE.height, height: PHONE.width };
+    for (const row of [
+      { name: "a phone turned on its side", from: PHONE, focused: "Enlarge image", to: TURNED, drawn: "Zoom in" },
+      { name: "a phone turned upright", from: TURNED, focused: "Zoom in", to: PHONE, drawn: "Enlarge image" },
+    ]) {
+      test(`${row.name} keeps the focus in the viewer when the zoom controls change`, async () => {
+        const page = await openZoomViewer(PHONE);
+        await page.setViewportSize(row.from);
+        await page.getByRole("button", { name: row.focused }).focus();
+        await page.setViewportSize(row.to);
+        await page.getByRole("button", { name: row.drawn }).waitFor();
+        const isInside = await page.evaluate(async () => {
+          await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+          return Boolean(document.activeElement?.closest(".queue-viewer"));
+        });
+        await page.close();
+
+        assert.equal(isInside, true);
+      });
+    }
+
     for (const viewport of PHONES) {
       test(`at ${viewport.width} with eight images neither the page nor the sheet's body scrolls sideways, and the viewer's picture spans the screen with its place whole`, async () => {
         harness.fixture = getSessionImagesFixture(SESSION_IMAGES);
@@ -1216,7 +1351,7 @@ describe("the Queue page on a phone", () => {
           await page.close();
 
           assert.deepEqual({ ...foot, isSlackKept: slack >= FOOT_SLACK.RULED - FOOT_SLACK.TOLERANCE }, {
-            boxWidth: row.hasBox ? viewport.width - 32 : undefined, isNoteUnderBox: true, labels: row.labels, later: { words: "", title: `${row.labels[0]} (L)`, hasGlyph: true },
+            boxWidth: row.hasBox ? viewport.width - 32 : undefined, isNoteUnderBox: true, labels: row.labels, later: { words: "", title: row.labels[0], hasGlyph: true },
             isGlyphCentred: true, heights: row.labels.map(() => 44), isOneRowUnderNote: true, endGap: 16, isSlackKept: true,
           }, `slack ${slack}`);
         });

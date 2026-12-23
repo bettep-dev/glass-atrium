@@ -51,6 +51,10 @@ import type {
   SurfaceResult,
   TierDomainStatus,
 } from "../src/server/types/model-config.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteDirectory, deleteTempDirectory } from "./lib/remove-dir.js";
+
+const MODEL_CONFIG_TEST_DIR_PREFIX = "model-config-test-";
 
 // Suite baseline — every test starts from (or restores toward) this state; mirrors the migration seed's shipped defaults.
 const BASELINE: ReadonlyArray<[string, string]> = [
@@ -212,7 +216,7 @@ function surfaceOf(body: ModelConfigPutResponse, name: SurfaceResult["surface"])
 }
 
 before(async () => {
-  fixtureDir = mkdtempSync(path.join(tmpdir(), "model-config-test-"));
+  fixtureDir = mkdtempSync(path.join(tmpdir(), MODEL_CONFIG_TEST_DIR_PREFIX));
   daemonConfigPath = path.join(fixtureDir, "daemon-config.json");
   agentsDir = path.join(fixtureDir, "agents");
   realAgentsDir = path.join(fixtureDir, "agents-real");
@@ -246,6 +250,7 @@ before(async () => {
   await resetDbBaseline();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   registerAuditLogHook(app);
   await registerModelConfigRoutes(app);
   await app.ready();
@@ -281,7 +286,7 @@ after(async () => {
   } catch (error) {
     console.error("[model-config-test cleanup] DB restore failed:", error);
   }
-  rmSync(fixtureDir, { recursive: true, force: true });
+  deleteTempDirectory(fixtureDir, MODEL_CONFIG_TEST_DIR_PREFIX);
   await disconnectPrisma();
 });
 
@@ -345,7 +350,7 @@ test("GET: agents carries every agent file by name with its role line, pin cut t
     registered: false,
   });
   assert.deepStrictEqual(body.unreadable, [
-    { file: "glass-atrium-dev-alpha.md", reason: "File is outside the agents folder" },
+    { file: "glass-atrium-dev-alpha.md", reason: "File is outside the agents folder", code: "outside_folder" },
     { file: "glass-atrium-dev-broken.md", reason: "No frontmatter block" },
     { file: "glass-atrium-zz-odd-pin.md", reason: "Model line is not a model id" },
   ]);
@@ -420,7 +425,7 @@ test("a model value outside the id pattern → 400 field-level error + zero writ
   ] as const;
   const daemonConfigBefore = readFileSync(daemonConfigPath, "utf8");
   for (const row of rows) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: { models: { "model.daemon_cycle_worker": row.value } } });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { models: { "model.daemon_cycle_worker": row.value } } });
     assert.strictEqual(res.statusCode, 400, row.name);
     assert.strictEqual((res.json() as { field: string }).field, "models.model.daemon_cycle_worker", row.name);
   }
@@ -431,7 +436,7 @@ test("a model value outside the id pattern → 400 field-level error + zero writ
 test("a bare alias PUT → 400 with remediation message", async () => {
   // The words still match FREE_TEXT_MODEL_PATTERN — only the explicit reject-list stands between a bare alias and a silent 200.
   for (const value of ["sonnet", "opus", "haiku"]) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: { models: { "model.daemon_cycle_worker": value } } });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { models: { "model.daemon_cycle_worker": value } } });
     assert.strictEqual(res.statusCode, 400, `${value} must 400`);
     const body = res.json() as { error: string; field: string; reason: string };
     assert.strictEqual(body.field, "models.model.daemon_cycle_worker");
@@ -462,7 +467,7 @@ test("PUT: a key only another group knows → 400 naming the group-qualified fie
     },
   ];
   for (const row of rows) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: row.payload });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: row.payload });
     assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
     assert.deepStrictEqual(
       res.json(),
@@ -504,7 +509,7 @@ test("PUT: a group that is not an object, or a body with no group → 400 naming
   const rowsBefore = await getConfigRows();
   const fileBefore = readFileSync(daemonConfigPath, "utf8");
   for (const row of rows) {
-    const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: row.payload });
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: row.payload });
     assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
     assert.deepStrictEqual(
       res.json(),
@@ -528,7 +533,7 @@ test("AC-3: per-call budget format → 400 atomic (no cross-field invariant)", a
   ] as const) {
     const res = await app.inject({
       method: "PUT",
-      url: "/api/model-config",
+      url: "/api/model-config", headers: PAGE_HEADERS,
       payload: { budgets: { "budget.worker_max_usd": value } },
     });
     assert.strictEqual(res.statusCode, 400, `budget.worker_max_usd=${value} (${label}) must 400`);
@@ -542,7 +547,7 @@ test("AC-3: per-call budget format → 400 atomic (no cross-field invariant)", a
 test("AC-4: daemon-key change rewrites daemon-config.json — unknown keys + budget string survive", async () => {
   const res = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: {
       models: { "model.daemon_cycle_worker": "claude-sonnet-4-6" },
       budgets: { "budget.worker_max_usd": "1.50" },
@@ -577,14 +582,14 @@ test("PUT: caps, knobs and the daemon model write daemon-config.json and their r
   const prior = { worker: await getDbValue("model.daemon_cycle_worker"), cap: await getDbValue("budget.worker_max_usd") };
   const res = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: { models: { "model.daemon_cycle_worker": "claude-sonnet-5" }, budgets: { "budget.worker_max_usd": "2.00" }, tiers: { "tier.worker_effort": "high" } },
   });
   assert.strictEqual(res.statusCode, 200, res.body);
   assert.deepStrictEqual((res.json() as ModelConfigPutResponse).surfaces.map((surface) => surface.surface), ["daemon-config.json"]);
   assert.deepStrictEqual(readAgentFolder(), before);
 
-  await app.inject({ method: "PUT", url: "/api/model-config", payload: { models: { "model.daemon_cycle_worker": prior.worker }, budgets: { "budget.worker_max_usd": prior.cap }, tiers: { "tier.worker_effort": "inherit" } } });
+  await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { models: { "model.daemon_cycle_worker": prior.worker }, budgets: { "budget.worker_max_usd": prior.cap }, tiers: { "tier.worker_effort": "inherit" } } });
 });
 
 // ----- audit single-writer (AC-9) ----------------------------------------------------
@@ -593,7 +598,7 @@ test("AC-9: successful PUT → exactly 1 audit row (middleware-written) with old
   // The mutation targets a concrete id other than the baseline's (an equal-value PUT writes no row → poll timeout).
   const res = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: { models: { "model.daemon_cycle_worker": "claude-opus-4-8" } },
   });
   assert.strictEqual(res.statusCode, 200);
@@ -629,7 +634,7 @@ test("AC-9: successful PUT → exactly 1 audit row (middleware-written) with old
 
   const restore = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: { models: { "model.daemon_cycle_worker": "claude-sonnet-4-6" } },
   });
   assert.strictEqual(restore.statusCode, 200);
@@ -654,7 +659,7 @@ test("daemon_config_sync: rendered-view mismatch → 'drift', missing file → '
   // Re-save heals: a PUT touching a daemon key re-renders the full desired state.
   const res3 = await app.inject({
     method: "PUT",
-    url: "/api/model-config",
+    url: "/api/model-config", headers: PAGE_HEADERS,
     payload: { models: { "model.daemon_cycle_worker": "claude-haiku-4-5" } },
   });
   assert.strictEqual(res3.statusCode, 200);
@@ -669,6 +674,7 @@ const TIER_FILE_KEY: Readonly<Record<string, string>> = {
   "tier.pre_verify_effort": "pre_verify_effort",
   "tier.worker_max_output_tokens": "worker_max_output_tokens",
   "tier.pre_verify_max_output_tokens": "pre_verify_max_output_tokens",
+  "tier.cycle_max_budget_usd": "cycle_max_budget_usd",
 };
 
 function tierOf(body: ModelConfigGetResponse, key: string): TierDomainStatus {
@@ -685,7 +691,7 @@ async function resetTierState(): Promise<void> {
 }
 
 async function putTiers(tiers: Record<string, unknown>): Promise<ModelConfigPutResponse> {
-  const res = await app.inject({ method: "PUT", url: "/api/model-config", payload: { tiers } });
+  const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { tiers } });
   assert.strictEqual(res.statusCode, 200, res.body);
   return res.json() as ModelConfigPutResponse;
 }
@@ -764,7 +770,7 @@ test("PUT tiers: a value outside the accepted set → 400 naming the field, and 
     // A valid budget rides along — validate-all-first means the bad tier blocks it too.
     const res = await app.inject({
       method: "PUT",
-      url: "/api/model-config",
+      url: "/api/model-config", headers: PAGE_HEADERS,
       payload: { budgets: { "budget.worker_max_usd": "2.00" }, tiers: { [row.key]: row.value } },
     });
     assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
@@ -774,6 +780,72 @@ test("PUT tiers: a value outside the accepted set → 400 naming the field, and 
   assert.strictEqual(tierRows, 0, "no tier row written");
   assert.strictEqual(await getDbValue("budget.worker_max_usd"), "10.00", "the valid budget was not written either");
   assert.strictEqual(readFileSync(daemonConfigPath, "utf8"), fileBefore, "daemon-config.json untouched");
+});
+
+test("PUT tiers: the per-cycle ceiling renders as a 2-decimal string, and 'inherit' removes it (no ceiling)", async () => {
+  await resetTierState();
+  const saved = await putTiers({ "tier.cycle_max_budget_usd": "25.00" });
+  const rendered = JSON.parse(readFileSync(daemonConfigPath, "utf8")) as Record<string, unknown>;
+  assert.strictEqual(rendered.cycle_max_budget_usd, "25.00", "the ceiling stays a JSON string");
+  assert.deepStrictEqual(
+    { desired: tierOf(saved, "tier.cycle_max_budget_usd").desired, actual: tierOf(saved, "tier.cycle_max_budget_usd").actual },
+    { desired: "25.00", actual: "25.00" },
+  );
+
+  const cleared = await putTiers({ "tier.cycle_max_budget_usd": "inherit" });
+  const after = JSON.parse(readFileSync(daemonConfigPath, "utf8")) as Record<string, unknown>;
+  assert.ok(!("cycle_max_budget_usd" in after), "inherit removes the key, so the loop runs with no ceiling");
+  assert.strictEqual(tierOf(cleared, "tier.cycle_max_budget_usd").actual, null);
+  assert.strictEqual(cleared.daemon_config_sync, "ok");
+  await resetTierState();
+});
+
+test("PUT tiers: a per-cycle ceiling outside the accepted form → 400 naming the field", async () => {
+  await resetTierState();
+  const fileBefore = readFileSync(daemonConfigPath, "utf8");
+  const rows: ReadonlyArray<{ name: string; value: unknown }> = [
+    { name: "one decimal", value: "25.0" },
+    { name: "no decimals", value: "25" },
+    { name: "below the floor", value: "0.01" },
+    { name: "a zero ceiling", value: "0.00" },
+    { name: "five integer digits", value: "10000.00" },
+    { name: "an empty string", value: "" },
+    { name: "a JSON number", value: 25 },
+  ];
+  for (const row of rows) {
+    const res = await app.inject({ method: "PUT", url: "/api/model-config", headers: PAGE_HEADERS, payload: { tiers: { "tier.cycle_max_budget_usd": row.value } } });
+    assert.strictEqual(res.statusCode, 400, `${row.name} must 400: ${res.body}`);
+    assert.strictEqual((res.json() as { field: string }).field, "tiers.tier.cycle_max_budget_usd", row.name);
+  }
+  assert.strictEqual(readFileSync(daemonConfigPath, "utf8"), fileBefore, "daemon-config.json untouched");
+});
+
+// the loader checks only the 2-decimal shape; a malformed value fails closed to 0.00 → no agent runs that cycle
+test("tier read-back: the per-cycle ceiling follows the loader's own acceptance rule", async () => {
+  await resetTierState();
+  const write = (value: unknown): void =>
+    writeFileSync(daemonConfigPath, `${JSON.stringify({ ...DAEMON_CONFIG_FIXTURE, cycle_max_budget_usd: value }, null, 2)}\n`, "utf8");
+  const read = async (): Promise<ModelConfigGetResponse> =>
+    (await app.inject({ method: "GET", url: "/api/model-config" })).json() as ModelConfigGetResponse;
+
+  write("0.01");
+  const small = await read();
+  assert.deepStrictEqual(
+    { actual: tierOf(small, "tier.cycle_max_budget_usd").actual, file_error: tierOf(small, "tier.cycle_max_budget_usd").file_error },
+    { actual: "0.01", file_error: null },
+    "a value below the write floor is still in effect for the daemon",
+  );
+
+  write("");
+  assert.strictEqual(tierOf(await read(), "tier.cycle_max_budget_usd").actual, null, "an empty string is no ceiling");
+
+  write("40");
+  const bad = await read();
+  const tier = tierOf(bad, "tier.cycle_max_budget_usd");
+  assert.ok(tier.file_error?.includes('"40" is not a valid cycle budget'), tier.file_error ?? "no file_error");
+  assert.strictEqual(tier.actual, null);
+  assert.strictEqual(bad.daemon_config_sync, "file-invalid");
+  await resetTierState();
 });
 
 test("tier drift: a file that disagrees with the saved knob drifts that row and the file state", async () => {
@@ -916,7 +988,7 @@ test("un-migrated DB: a models-only Save preserves the cap and ends that domain'
     // The reported sequence: the operator changes only the model, so the PUT carries no budget.
     const res = await app.inject({
       method: "PUT",
-      url: "/api/model-config",
+      url: "/api/model-config", headers: PAGE_HEADERS,
       payload: { models: { "model.daemon_cycle_worker": "claude-opus-5" } },
     });
     assert.strictEqual(res.statusCode, 200);
@@ -999,7 +1071,7 @@ test("PUT agents: a rewritten file keeps its file mode", async () => {
 
 test("PUT agents: a name the server's own list does not hold as a readable agent in the folder is never written", async () => {
   const rows = [
-    { name: "a link to a file outside the folder", agent: "glass-atrium-dev-alpha", expected: { status: "refused", reason: "File is outside the agents folder" } },
+    { name: "a link to a file outside the folder", agent: "glass-atrium-dev-alpha", expected: { status: "refused", reason: "File is outside the agents folder", code: "outside_folder" } },
     { name: "a file with no frontmatter", agent: "glass-atrium-dev-broken", expected: { status: "refused", reason: "No frontmatter block" } },
     { name: "a path in the name", agent: "../agents-real/glass-atrium-dev-alpha", expected: { status: "gone" } },
     { name: "a name with no file", agent: "glass-atrium-zz-removed", expected: { status: "gone" } },
@@ -1073,7 +1145,7 @@ test("PUT agents: a write that would not read back, through the list's own reade
     const before = readAgentFolder();
     const res = await putAgents({ model: row.model, agents: [{ name, expected_pin: row.expectedPin }] });
     assert.strictEqual(res.statusCode, 200, `${row.name}: ${res.body}`);
-    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name, status: "refused", reason: row.reason }], row.name);
+    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name, status: "refused", reason: row.reason, code: "read_back" }], row.name);
     assert.deepStrictEqual(readAgentFolder(), before, `${row.name}: no file written`);
   }
 });
@@ -1102,7 +1174,7 @@ test("PUT agents: refused with nothing written when the roster, the folder list 
     } finally {
       process.env.PRICING_SOT_PATH = pricingSotPath;
       process.env.MODEL_CONFIG_AGENTS_DIR = agentsDir;
-      rmSync(applyLockPath, { recursive: true, force: true });
+      deleteDirectory(applyLockPath);
     }
     assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT, `${row.name}: no write`);
   }
@@ -1208,6 +1280,7 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
 /** A second server instance the route registers on, as the remote listener does beside the loopback one. */
 async function buildOtherListener(): Promise<FastifyInstance> {
   const other = Fastify({ logger: false });
+  askForNoOwnerSession(other);
   await registerModelConfigRoutes(other);
   await other.ready();
   return other;

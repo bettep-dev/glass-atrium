@@ -8,6 +8,8 @@
 # `nocasematch` is deliberately never touched here: every predicate uses [[ ]], so each consumer's
 # AMBIENT setting governs.
 
+# An inherited _CLAUDE_CONFIG_DIRS_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _CLAUDE_CONFIG_DIRS_LOADED 2>/dev/null || true
 # Double-source guard.
 # shellcheck disable=SC2317
 #   SC2317-unreachable is a source-context-unaware false-positive on this return-after-||-true guard.

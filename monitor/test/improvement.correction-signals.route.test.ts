@@ -85,17 +85,18 @@ after(async () => {
 // Seed the four bucket rows; future-offset event_ts keeps them at the DESC head so
 // they surface within any list limit. All values parameter-bound (never
 // concatenated). outcome_id left NULL — the FK is optional and the dedup index
-// treats NULLs as distinct.
-async function seedSignals(): Promise<number[]> {
+// treats NULLs as distinct. A later call passes its own rows and an offset past
+// the earlier ones.
+async function seedSignals(seeds: ReadonlyArray<SignalSeed> = SEEDS, offset = 0): Promise<number[]> {
   const prisma = getPrisma();
   const ids: number[] = [];
-  for (let i = 0; i < SEEDS.length; i++) {
-    const s = SEEDS[i]!;
+  for (let i = 0; i < seeds.length; i++) {
+    const s = seeds[i]!;
     const rows = await prisma.$queryRaw<Array<{ id: bigint }>>`
       INSERT INTO core.correction_signals
         (event_ts, task_type, stage1_matched, stage2_matched, final_detected, revision_count_delta)
       VALUES
-        (NOW() + (${i + 1}::int * INTERVAL '1 second'),
+        (NOW() + (${offset + i + 1}::int * INTERVAL '1 second'),
          'feature', ${s.stage1}, ${s.stage2}, ${s.finalDetected}, ${s.delta})
       RETURNING id
     `;
@@ -125,11 +126,11 @@ test("seed-delta — four agreement buckets each gain exactly one signal", async
   assert.ok(after.agreement.stage1_only >= 1, "stage1_only bucket seeded");
   assert.ok(after.agreement.stage2_only >= 1, "stage2_only bucket seeded");
   assert.ok(after.agreement.neither_matched >= 1, "neither_matched bucket seeded");
-  // agreement_count = both + neither; our seed contributes exactly 2 (1 both, 1 neither).
+  // compared_count = the signals at least one stage matched; our seed contributes exactly 3.
   assert.strictEqual(
-    after.agreement.agreement_count,
-    after.agreement.both_matched + after.agreement.neither_matched,
-    "agreement_count = both + neither invariant",
+    after.agreement.compared_count,
+    after.agreement.both_matched + after.agreement.stage1_only + after.agreement.stage2_only,
+    "compared_count = both + stage1_only + stage2_only invariant",
   );
   // Sum of the four disjoint buckets equals the reported total.
   const bucketSum =
@@ -138,6 +139,27 @@ test("seed-delta — four agreement buckets each gain exactly one signal", async
     after.agreement.stage2_only +
     after.agreement.neither_matched;
   assert.strictEqual(bucketSum, after.agreement.total, "buckets partition the total");
+});
+
+// The agreement share is both_matched over compared_count, so each stored pair of stage flags
+// moves it the way a comparison of two detectors does: a signal neither stage matched compares
+// nothing and stays out of both terms.
+test("each stored stage pair moves the comparison by its own bucket, and neither-matched by none", async (t) => {
+  if (!dbReady) return t.skip("DB unavailable");
+  const steps: ReadonlyArray<{ name: string; seed: SignalSeed; compared: number; both: number }> = [
+    { name: "neither stage matched", seed: { stage1: false, stage2: false, finalDetected: true, delta: 0 }, compared: 0, both: 0 },
+    { name: "second stage only", seed: { stage1: false, stage2: true, finalDetected: true, delta: 0 }, compared: 1, both: 0 },
+    { name: "first stage only", seed: { stage1: true, stage2: false, finalDetected: true, delta: 0 }, compared: 1, both: 0 },
+    { name: "both stages matched", seed: { stage1: true, stage2: true, finalDetected: true, delta: 0 }, compared: 1, both: 1 },
+  ];
+  for (const [index, step] of steps.entries()) {
+    const before = (await fetchSignals()).agreement;
+    seededIds.push(...(await seedSignals([step.seed], SEEDS.length + index)));
+    const after = (await fetchSignals()).agreement;
+    assert.strictEqual(after.total - before.total, 1, `${step.name}: one more signal`);
+    assert.strictEqual(after.compared_count - before.compared_count, step.compared, `${step.name}: compared signals`);
+    assert.strictEqual(after.both_matched - before.both_matched, step.both, `${step.name}: signals both stages matched`);
+  }
 });
 
 test("seed-delta — revision_delta sum/max reflect the seeded rows", async (t) => {

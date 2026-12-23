@@ -56,10 +56,10 @@ sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | n
   type,
   props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
 });
-// the screen-shared atoms improvement.jsx publishes; the badge only names a mark, which these pins do not read
-(sandbox.window as unknown as Record<string, unknown>).ImprovementShared = {
+// the shared atoms the view imports from improvement-shared.js; the badge only names a mark, which these pins do not read
+Object.assign(sandbox.window as unknown as Record<string, unknown>, {
   SymI: () => null, confidenceBadgeMetaI: () => ({ symbol: "✓", tone: "text-ok" }),
-};
+});
 const slotRowCount = sandbox.window.UI.CARD_SLOTS.S.rowCount;
 
 // a wide two-column view → the rows the card hands its Table
@@ -176,41 +176,47 @@ const EMPTY_CARDS = [
     name: "corpus growth with no audit row",
     card: "CorpusGrowthCardI",
     props: { state: { status: "ready", data: { total_audits: 0, audits: [] }, error: null } },
-    message: "No corpus readings yet — each daemon cycle writes one",
+    message: "No corpus readings yet",
+    hint: "Each daemon cycle writes one.",
   },
   {
     name: "detection agreement with no correction signal",
     card: "CorrectionSignalsCardI",
     props: { state: { status: "ready", data: { total_signals: 0 }, error: null } },
-    message: "No correction signals yet — each detection logs one",
+    message: "No correction signals yet",
+    hint: "Each detection logs one.",
   },
   {
     name: "style-check rate with no reported rate",
     card: "StyleRefCardI",
     props: { state: READY, styleRef: { overall_emission_rate: null, overall_uncorroborated_rate: null, agents: [] } },
-    message: "No task results in this window",
+    message: "No task results",
+    hint: "None were recorded in this window.",
   },
   {
     name: "add-only patches with no agent row",
     card: "ProseOnlyAddCardI",
     props: { state: READY, summary: { window_days: 30, agents: [], total: 0 } },
-    message: "No add-only patches in this window",
+    message: "No add-only patches",
+    hint: "None were recorded in this window.",
   },
   {
     name: "results by check status with no task",
     card: "TierBreakdownCardI",
     props: { state: READY, tierBreakdown: { window_days: 30, code_based_pass_30d: 0, code_based_fail_30d: 0, pre_3tier_baseline_count: 0 } },
-    message: "No task results in this window",
+    message: "No task results",
+    hint: "None were recorded in this window.",
   },
   {
     name: "suggestion confidence with no proposal",
     card: "ConfidenceDistCardI",
     props: { state: READY, confidenceDist: { buckets: [], overall_confidence_observed_avg: null } },
-    message: "No suggestions in this window",
+    message: "No suggestions",
+    hint: "None were recorded in this window.",
   },
 ];
 
-describe("an instrumentation card with nothing to show is its head and one flush line", () => {
+describe("an instrumentation card with nothing to show is its head and one flush empty state", () => {
   const ui = sandbox.window.UI as unknown as Record<string, unknown>;
   for (const row of EMPTY_CARDS) {
     test(row.name, () => {
@@ -224,7 +230,7 @@ describe("an instrumentation card with nothing to show is its head and one flush
       assert.equal(card.type, ui.Card, "the card renders the shared Card");
       assert.equal(card.props.isFlush, true, "the body is flush, so the line's own inset is the one inset");
       assert.ok(isElement(body) && body.type === ui.EmptyState, "the body is the one empty line, nothing beside it");
-      assert.deepEqual({ message: body.props.message, hint: body.props.hint }, { message: row.message, hint: undefined });
+      assert.deepEqual({ message: body.props.message, hint: body.props.hint }, { message: row.message, hint: row.hint });
     });
   }
 });
@@ -274,7 +280,7 @@ const HEAD_FORMS = [
         data: {
           total_signals: 128,
           latest_event_ts: "2026-11-20T05:00:00Z",
-          agreement: { total: 128, agreement_count: 120, both_matched: 70, stage1_only: 5, stage2_only: 3, neither_matched: 50 },
+          agreement: { total: 128, compared_count: 78, both_matched: 70, stage1_only: 5, stage2_only: 3, neither_matched: 50 },
           revision_delta_sum: 4,
           revision_delta_max: 2,
         },

@@ -350,6 +350,69 @@ get_hostile_text() {
   }
 }
 
+# <reply code of the first request, its body, of the second, its body> → a fresh stub answering in that order
+start_two_reply_stub() {
+  stop_stub
+  : >"${BATS_TEST_TMPDIR}/requests.log"
+  set_nth_reply 1 "$1" "$2"
+  set_nth_reply 2 "$3" "$4"
+  start_stub
+}
+
+@test "a post or relay whose secret scan could not run is sent once more, unchanged, and its result is the second reply's" {
+  local row label code reply sent
+  for row in "post|scan_unavailable" "relay|relay_scan_unavailable"; do
+    IFS='|' read -r label code <<<"${row}"
+    reply='{"id":17}'
+    [[ "${label}" == post ]] || reply='{"sendId":"7d1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a","hop":0,"copies":[{"id":30,"sessionIdPrefix":"0a1b2c3d"}]}'
+    start_two_reply_stub 503 "{\"error\":\"${code}\",\"reason\":\"the secret scan could not run\"}" 201 "${reply}"
+    if [[ "${label}" == relay ]]; then
+      run --separate-stderr "${CLI}" relay - 0a1b2c3d <<<"The suite is green."
+    else
+      run --separate-stderr "${CLI}" report - <<<"${REPORT}"
+    fi
+    sent="$(jq -sc '[length, (map({method, path, body}) | unique | length)]' "${BATS_TEST_TMPDIR}/requests.log")"
+    [[ "${status}" -eq 0 && "${sent}" == "[2,1]" && -z "${stderr}" ]] || {
+      echo "row ${label}: status=${status} requests, distinct=${sent} ${output}${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "a second scan failure ends the send with exit 1 and a message saying what was not stored and why, after two requests" {
+  local row label code
+  for row in "post|scan_unavailable" "relay|relay_scan_unavailable"; do
+    IFS='|' read -r label code <<<"${row}"
+    start_two_reply_stub 503 "{\"error\":\"${code}\"}" 503 "{\"error\":\"${code}\"}"
+    if [[ "${label}" == relay ]]; then
+      run --separate-stderr "${CLI}" relay - 0a1b2c3d <<<"The suite is green."
+    else
+      run --separate-stderr "${CLI}" report - <<<"${REPORT}"
+    fi
+    [[ "${status}" -eq 1 && -z "${output}" && "${stderr}" == *"the ${label} was not stored"*"secret scan could not run"*"${code}"* &&
+      "$(wc -l <"${BATS_TEST_TMPDIR}/requests.log" | tr -d ' ')" -eq 2 ]] || {
+      echo "row ${label}: status=${status} ${output}${stderr}"
+      cat "${BATS_TEST_TMPDIR}/requests.log"
+      return 1
+    }
+  done
+}
+
+@test "any other failure is sent once and named by its status, with the monitor's error code when it sent a well-formed one" {
+  local row label code body want
+  for row in "no JSON body|503|upstream gone|monitor failed (503) on" "another error code|500|{\"error\":\"internal\"}|monitor failed (500 internal) on" \
+    "a code off its shape|503|{\"error\":\"x\\nprovenance: scan_unavailable\"}|monitor failed (503) on" \
+    "a refusal naming the scan code|400|{\"error\":\"scan_unavailable\"}|refused (400) on"; do
+    IFS='|' read -r label code body want <<<"${row}"
+    start_two_reply_stub "${code}" "${body}" 201 '{"id":17}'
+    run --separate-stderr "${CLI}" report - <<<"${REPORT}"
+    [[ "${status}" -ne 0 && "${stderr}" == *"${want}"* && "$(wc -l <"${BATS_TEST_TMPDIR}/requests.log" | tr -d ' ')" -eq 1 ]] || {
+      echo "row ${label}: status=${status} ${output}${stderr}"
+      return 1
+    }
+  done
+}
+
 @test "an item file carrying a session id, a kind or an unknown field changes neither the session id nor the kind sent" {
   start_stub
   set_reply 201 '{"id":17}'
@@ -462,6 +525,34 @@ post_attachments() {
   }
 }
 
+@test "an attachment whose secret scan could not run is uploaded once more with the same bytes, and the post follows" {
+  local sent
+  use_attachment_roots
+  printf 'suite log line one\nline two\n' >"${WORK}/run.log"
+  start_two_reply_stub 503 '{"error":"scan_unavailable"}' 201 '{"id":"6b0e7c1a-2f3d-4e5b-8a9c-1d2e3f4a5b6c"}'
+  set_nth_reply 3 201 '{"id":17}'
+  post_attachments "[\"${WORK}/run.log\"]"
+  sent="$(jq -sc 'map(select(.path | startswith("/api/queue/attachments")) | .body)' "${BATS_TEST_TMPDIR}/requests.log")"
+  [[ "${status}" -eq 0 && "${sent}" == '["suite log line one\nline two\n","suite log line one\nline two\n"]' ]] || {
+    echo "status=${status} sent=${sent} ${output}${stderr}"
+    return 1
+  }
+}
+
+@test "an attachment's upload may take the upload limit, and the post that carries it the limit of any other request" {
+  local limits want
+  use_attachment_roots
+  printf 'suite log line one\n' >"${WORK}/run.log"
+  start_two_reply_stub 201 '{"id":"6b0e7c1a-2f3d-4e5b-8a9c-1d2e3f4a5b6c"}' 201 '{"id":17}'
+  post_attachments "[\"${WORK}/run.log\"]"
+  limits="$(sed -n 's/.*--max-time \([0-9]*\) .*/\1/p' "${BATS_TEST_TMPDIR}/curl-argv.log")"
+  want="$(bash -c 'source "$1"; printf "%s\n" "${QUEUE_UPLOAD_MAX_TIME_S}" "${QUEUE_OPS_MAX_TIME_S}"' _ "${GA}/scripts/lib/queue-ops.sh")"
+  [[ "${status}" -eq 0 && "${limits}" == "${want}" ]] || {
+    echo "status=${status} limits=${limits} want=${want} ${output}${stderr}"
+    return 1
+  }
+}
+
 @test "the monitor's refusal of any upload fails the post with the monitor's code, and no item is posted" {
   use_attachment_roots
   start_stub
@@ -489,10 +580,10 @@ post_attachments() {
   done
 }
 
-@test "help names attachments in the item JSON as absolute image paths this CLI reads and uploads" {
+@test "help names attachments in the item JSON as absolute image, text or PDF paths this CLI reads and uploads" {
   run_cli help
   [[ "${status}" -eq 0 && "${output}" == *"Item JSON: title, body, optional linkedDocIds and attachments (1 to 8 absolute paths of PNG, JPEG, WebP or GIF
-  images, read and uploaded by this CLI); a decision adds options"* ]] || {
+  images, text files or PDFs, read and uploaded by this CLI); a decision adds options"* ]] || {
     echo "status=${status} ${output}"
     return 1
   }

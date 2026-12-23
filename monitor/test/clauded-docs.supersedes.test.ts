@@ -6,9 +6,9 @@
 // Coverage:
 //   - POST with supersedes_id → predecessor doc_status auto-transitions to 'done'
 //     via single-statement CTE (transactional, atomic)
-//   - GET /api/clauded-docs default response 의 X-Deprecation-Notice 헤더 invariant
-//     (include_archived 미명시 → 부착 · =true → 부재) — 헤더는 ?include_archived
-//     별칭 자체의 obsolescence 안내로 보존
+//   - the X-Deprecation-Notice header invariant on the GET /api/clauded-docs default response
+//     (include_archived unspecified → attached · =true → absent) — the header is kept as the obsolescence
+//     notice for the ?include_archived alias itself
 //   - PUT body containing supersedes_id is rejected 400 (immutable after POST)
 //   - POST supersedes_id type validation (negative / non-existent id → 400)
 //
@@ -35,7 +35,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +47,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_SUPERSE_HTML_DIR_PREFIX = "clauded-docs-superse-html-";
 
 // ----- shared fixtures ------------------------------------------------------
 
@@ -100,7 +103,7 @@ async function deleteDoc(appInst: FastifyInstance, id: number): Promise<void> {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-superse-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_SUPERSE_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
@@ -124,7 +127,7 @@ after(async () => {
     console.error("[supersedes-test cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_SUPERSE_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });
@@ -132,8 +135,8 @@ after(async () => {
 // ----- POST supersedes_id → predecessor auto-transition ----------------
 
 test("POST supersedes_id → predecessor doc_status auto-transitions to 'done' (CTE atomic)", async () => {
-  // Seed predecessor — POST 의 은퇴 별칭 'progress' 는 첫 stage 'doc_review' 로 정규화돼 저장된다.
-  // doc_status='doc_review' → 'done' transition 이 CTE 단일 statement 로 적용됨을 검증.
+  // Seed predecessor — POST's retired alias 'progress' is normalized to the first stage 'doc_review' when stored.
+  // Verifies the doc_status='doc_review' → 'done' transition is applied as a single CTE statement.
   const predTitle = makeTitle("ac1-pred");
   const predHtml = makeHtmlBody(`${predTitle}-progress-body`);
   const predRes = await postCreate(app, {
@@ -224,12 +227,12 @@ test("POST supersedes_id → the predecessor's close is credited to the supersed
 
 // ----- X-Deprecation-Notice header invariant -----
 
-test("GET /api/clauded-docs default response 의 X-Deprecation-Notice 헤더 invariant", async () => {
-  // 행 분류 부재 (archived/superseded 컬럼 없음) → seed-level 제외 의미 없음.
-  // include_archived 토글 = backward-compat plumbing 만 (handleList 응답 영향 0).
-  // X-Deprecation-Notice 헤더 = 별칭 자체의 obsolescence 안내로 보존
-  //   (미명시 호출 시 부착 → ?include_archived=true 호출 시 부재).
-  // header invariant 만 검증.
+test("X-Deprecation-Notice header invariant on the GET /api/clauded-docs default response", async () => {
+  // No row classification (no archived/superseded column) → seed-level exclusion is meaningless.
+  // The include_archived toggle = backward-compat plumbing only (0 effect on the handleList response).
+  // X-Deprecation-Notice header = kept as the obsolescence notice for the alias itself
+  //   (attached on unspecified calls → absent on ?include_archived=true calls).
+  // Verifies only the header invariant.
   const ac2Marker = `ac2-${randomUUID().slice(0, 8)}`;
   const seedTitle = makeTitle(`${ac2Marker}-seed`);
 
@@ -244,7 +247,7 @@ test("GET /api/clauded-docs default response 의 X-Deprecation-Notice 헤더 inv
 
   try {
     // (a) Default call — no include_archived param. MUST attach X-Deprecation-Notice
-    // header (별칭 obsolescence 안내) + seed 가 response 에 포함.
+    // header (alias obsolescence notice) + the seed is included in the response.
     // High limit so the LIMIT cap does not truncate the suite seed in a busy DB.
     const defaultRes = await app.inject({
       method: "GET",
@@ -255,7 +258,7 @@ test("GET /api/clauded-docs default response 의 X-Deprecation-Notice 헤더 inv
     assert.strictEqual(
       typeof defaultHeader,
       "string",
-      "include_archived 미명시 응답에 X-Deprecation-Notice 헤더 부착",
+      "X-Deprecation-Notice header attached on a response without include_archived",
     );
     assert.ok(
       typeof defaultHeader === "string" && defaultHeader.includes("include_archived=true"),
@@ -265,10 +268,10 @@ test("GET /api/clauded-docs default response 의 X-Deprecation-Notice 헤더 inv
     const defaultIds = new Set(defaultBody.rows.map((r) => r.id));
     assert.ok(
       defaultIds.has(seedId),
-      "default response 가 seed 포함 (행 분류 제외 의미 없음)",
+      "the default response includes the seed (row classification exclusion is meaningless)",
     );
 
-    // (b) Opt-in include_archived=true — NO deprecation header + seed 도 포함.
+    // (b) Opt-in include_archived=true — NO deprecation header + the seed is included too.
     const inclRes = await app.inject({
       method: "GET",
       url: `/api/clauded-docs?limit=${200}&include_archived=true`,
@@ -277,11 +280,11 @@ test("GET /api/clauded-docs default response 의 X-Deprecation-Notice 헤더 inv
     assert.strictEqual(
       inclRes.headers["x-deprecation-notice"],
       undefined,
-      "include_archived=true 명시 시 X-Deprecation-Notice 헤더 부재",
+      "no X-Deprecation-Notice header when include_archived=true is explicit",
     );
     const inclBody = inclRes.json() as { rows: Array<{ id: number; doc_status: string }> };
     const inclIds = new Set(inclBody.rows.map((r) => r.id));
-    assert.ok(inclIds.has(seedId), "include_archived=true response 가 seed 포함");
+    assert.ok(inclIds.has(seedId), "the include_archived=true response includes the seed");
   } finally {
     await deleteDoc(app, seedId);
   }
@@ -405,7 +408,7 @@ test("GET /:id superseded_by_id + groups representative_supersedes_id/doc-totals
   });
   assert.strictEqual(predRes.status, 201, "predecessor POST 201");
   const pred = predRes.body as { id: number; superseded_by_id: number | null };
-  // POST response 는 구조적으로 successor 부재 → null 고정.
+  // A POST response structurally has no successor → pinned to null.
   assert.strictEqual(pred.superseded_by_id, null, "POST response superseded_by_id=null");
 
   let succId: number | null = null;
@@ -447,7 +450,7 @@ test("GET /:id superseded_by_id + groups representative_supersedes_id/doc-totals
       hidden_doc_total: number;
       groups: Array<{ representative_id: number; representative_supersedes_id: number | null }>;
     };
-    // doc_total = 문서 단위 count → group 단위 total 이상이어야 함 (group 당 ≥1 문서).
+    // doc_total = per-document count → must be at least the per-group total (≥1 document per group).
     assert.ok(
       Number.isInteger(groupsBody.doc_total) && groupsBody.doc_total >= groupsBody.total,
       `doc_total (${groupsBody.doc_total}) is an integer >= group total (${groupsBody.total})`,
@@ -458,7 +461,7 @@ test("GET /:id superseded_by_id + groups representative_supersedes_id/doc-totals
         groupsBody.hidden_doc_total <= groupsBody.doc_total,
       `hidden_doc_total (${groupsBody.hidden_doc_total}) within [0, doc_total]`,
     );
-    // ungrouped 행은 자기 자신이 1-member group representative — 체인 glyph 소스 검증.
+    // An ungrouped row is its own 1-member group representative — checks the chain glyph source.
     const succGroup = groupsBody.groups.find((g) => g.representative_id === succ.id);
     assert.ok(succGroup !== undefined, "successor appears as its own group representative");
     assert.strictEqual(

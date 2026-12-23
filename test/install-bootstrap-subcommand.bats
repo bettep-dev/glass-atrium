@@ -26,7 +26,7 @@ REAL_LIB="${GA}/lib/ga-core.sh"
 # shellcheck source-path=SCRIPTDIR source=../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
 
-# The engine lib tree (ga-core.sh + its 8 domain siblings + the whole scripts/lib) is READ-ONLY
+# The engine lib tree (ga-core.sh + its 9 domain siblings + the whole scripts/lib) is READ-ONLY
 # across every test — the tests only SOURCE it — so build it ONCE here. Per-test setup() symlinks
 # it into a fresh sandbox GA_ROOT; each test still writes its OWN monitor/.env (config-port
 # isolation the env-port tests depend on is preserved). BATS_FILE_TMPDIR is auto-reaped by bats.
@@ -35,13 +35,14 @@ setup_file() {
   ENGINE_SRC="${BATS_FILE_TMPDIR}/engine"
   export ENGINE_SRC
   mkdir -p "${ENGINE_SRC}/lib" "${ENGINE_SRC}/scripts/lib"
-  # ga-core.sh is a THIN LOADER that sources its 8 domain siblings; copy them alongside so a
+  # ga-core.sh is a THIN LOADER that sources its 9 domain siblings; copy them alongside so a
   # sandbox source resolves the full engine (absent -> loud-fail).
   cp "${REAL_LIB}" \
     "${GA}/lib/ga-env.sh" \
     "${GA}/lib/ga-symlink.sh" \
     "${GA}/lib/ga-config-hooks.sh" \
     "${GA}/lib/ga-launchd.sh" \
+    "${GA}/lib/ga-systemd.sh" \
     "${GA}/lib/ga-db.sh" \
     "${GA}/lib/ga-daemons.sh" \
     "${GA}/lib/ga-doctor.sh" \
@@ -280,7 +281,7 @@ t6_require_install_sh() {
 # manifest {version, files, hashes} (plain heredoc — no jq needed), and the
 # tar.gz bundle. Exports FIXTURE_MANIFEST / FIXTURE_BUNDLE.
 t6_build_release_fixture() {
-  local version="$1" fix="${SANDBOX}/fixture" tree h_launcher h_spine
+  local version="$1" fix="${SANDBOX}/fixture" tree h_launcher h_spine h_guard
   tree="${fix}/tree"
   mkdir -p "${tree}/scripts/lib"
   printf '#!/usr/bin/env bash\necho fixture-launcher\n' >"${tree}/glass-atrium"
@@ -289,10 +290,13 @@ t6_build_release_fixture() {
   cp "${GA}/scripts/lib/path-guard.sh" "${tree}/scripts/lib/path-guard.sh"
   h_launcher="$(shasum -a 256 "${tree}/glass-atrium" | awk '{print $1}')"
   h_spine="$(shasum -a 256 "${tree}/scripts/lib/apply-spine.sh" | awk '{print $1}')"
+  h_guard="$(shasum -a 256 "${tree}/scripts/lib/path-guard.sh" | awk '{print $1}')"
+  # The spine and the path guard it sources are both listed and hashed: install.sh
+  # checks both against the manifest before it sources either.
   cat >"${fix}/manifest.json" <<MANIFEST
 {"version":"${version}",
- "files":["glass-atrium","scripts/lib/apply-spine.sh"],
- "hashes":{"glass-atrium":"${h_launcher}","scripts/lib/apply-spine.sh":"${h_spine}"}}
+ "files":["glass-atrium","scripts/lib/apply-spine.sh","scripts/lib/path-guard.sh"],
+ "hashes":{"glass-atrium":"${h_launcher}","scripts/lib/apply-spine.sh":"${h_spine}","scripts/lib/path-guard.sh":"${h_guard}"}}
 MANIFEST
   tar -czf "${fix}/bundle.tar.gz" -C "${tree}" glass-atrium scripts
   export FIXTURE_MANIFEST="${fix}/manifest.json" FIXTURE_BUNDLE="${fix}/bundle.tar.gz"

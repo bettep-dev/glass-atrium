@@ -48,16 +48,19 @@ import _pg_stub_backend as stub  # noqa: E402 — stdlib-only, anchored above
 from _pg_seal import (  # noqa: E402 — test dir anchored above
     get_connection,
     get_ephemeral_connection,
+    get_seam_owner,
     seal_pg_reach,
     set_install_tree,
 )
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import cycle_verdict_store
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]  # sentinel consumed by skipIf only
+    cycle_verdict_store = None  # type: ignore[assignment]  # read by skipped classes only
     _IMPORT_ERROR = exc
 
 _CYCLE_DATE = "2026-06-10"
@@ -93,7 +96,7 @@ def _patch_result(
     status: str,
     haiku_status: str = "ok",
     rationale: str = _QUALITY_RATIONALE,
-) -> "dc.PatchResult":
+) -> dc.PatchResult:
     return dc.PatchResult(
         pattern_label="probe pattern",
         pattern_agent="probe-agent",
@@ -107,7 +110,7 @@ def _patch_result(
     )
 
 
-def _cycle_report(patches: list["dc.PatchResult"]) -> "dc.CycleReport":
+def _cycle_report(patches: list[dc.PatchResult]) -> dc.CycleReport:
     return dc.CycleReport(
         cycle_date=_CYCLE_DATE,
         generated_at="2026-06-10T00:00:00.000Z",
@@ -119,7 +122,7 @@ def _cycle_report(patches: list["dc.PatchResult"]) -> "dc.CycleReport":
 
 def _report(
     statuses: list[str], markers: int = 0, rationale: str = _QUALITY_RATIONALE
-) -> "dc.CycleReport":
+) -> dc.CycleReport:
     patches = [_patch_result(s, rationale=rationale) for s in statuses]
     # Markers take the status the back-off arm stores: _is_non_adjudication_reject
     # sets an 'unadjudicated' row aside by status alone, whatever its rationale.
@@ -132,7 +135,7 @@ def _report(
     return _cycle_report(patches)
 
 
-def _dated_report(cycle_date: str, statuses: list[str]) -> "dc.CycleReport":
+def _dated_report(cycle_date: str, statuses: list[str]) -> dc.CycleReport:
     return dataclasses.replace(_report(statuses), cycle_date=cycle_date)
 
 
@@ -157,7 +160,7 @@ class _AlertFixture(unittest.TestCase):
     def setUp(self) -> None:
         self.emitted: list[dict[str, object]] = []
         patcher = mock.patch.object(
-            dc,
+            dc.loop_emit,
             "_invoke_pg_helper",
             side_effect=lambda env: self.emitted.append(env) or True,
         )
@@ -167,7 +170,7 @@ class _AlertFixture(unittest.TestCase):
         threshold.start()
         self.addCleanup(threshold.stop)
 
-    def _run(self, report: "dc.CycleReport", prior: int) -> str:
+    def _run(self, report: dc.CycleReport, prior: int) -> str:
         stderr = io.StringIO()
         with mock.patch.object(
             dc, "_prior_all_reject_cycle_count", return_value=prior
@@ -277,13 +280,13 @@ class TestAllRejectedThisCycleClassification(unittest.TestCase):
                 self.assertFalse(dc._all_rejected_this_cycle(_cycle_report([unadjudicated])))
 
 
-# daemon_cycle imports cleanly without psycopg (HAS_PG_LOOP_WRITE=False) but then
-# leaves _pg_connect unbound — patch.object on it would ERROR, so skip instead.
+# daemon_cycle imports cleanly without psycopg (pg_access.HAS_PG_LOOP_WRITE=False) but then
+# pg_access leaves _pg_connect unbound — patch.object on it would ERROR, so skip instead.
 @unittest.skipIf(
-    dc is None or not dc.HAS_PG_LOOP_WRITE,
+    dc is None or not dc.pg_access.HAS_PG_LOOP_WRITE,
     f"import failed: {_IMPORT_ERROR}"
     if dc is None
-    else "psycopg absent: _pg_connect unbound in daemon_cycle",
+    else "psycopg absent: _pg_connect unbound in daemon_cycle.pg_access",
 )
 class TestPriorAllRejectCycleCount(unittest.TestCase):
     """Wiring + fail-open contract of the persisted read.
@@ -302,8 +305,8 @@ class TestPriorAllRejectCycleCount(unittest.TestCase):
         self, rows: list[tuple[str, ...]], *, has_verdicts_table: bool = False
     ) -> int:
         connect = _mock_pg_connect(rows, has_verdicts_table=has_verdicts_table)
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
-            dc, "_pg_connect", connect
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+            dc.pg_access, "_pg_connect", connect
         ):
             return dc._prior_all_reject_cycle_count(_CYCLE_DATE)
 
@@ -344,8 +347,8 @@ class TestPriorAllRejectCycleCount(unittest.TestCase):
     def test_when_read_raises_then_fail_open_zero(self) -> None:
         connect = mock.MagicMock(side_effect=RuntimeError("boom"))
         stderr = io.StringIO()
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
-            dc, "_pg_connect", connect
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+            dc.pg_access, "_pg_connect", connect
         ), contextlib.redirect_stderr(stderr):
             self.assertEqual(dc._prior_all_reject_cycle_count(_CYCLE_DATE), 0)
         self.assertIn("fail-open", stderr.getvalue())
@@ -468,10 +471,10 @@ class TestPriorAllRejectCycleCountOnEngine(unittest.TestCase):
                 [(day, f"label {i}", s, r) for i, (day, s, r) in enumerate(rows)],
             )
             db.commit()
-        with mock.patch.object(dc, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
-            dc, "_pg_connect", lambda: stub.create_connection(self.db), create=True
+        with mock.patch.object(dc.pg_access, "HAS_PG_LOOP_WRITE", True), mock.patch.object(
+            dc.pg_access, "_pg_connect", lambda: stub.create_connection(self.db), create=True
         ), mock.patch.object(
-            dc, "_has_cycle_verdicts_table", return_value=False
+            cycle_verdict_store, "_has_cycle_verdicts_table", return_value=False
         ), contextlib.redirect_stderr(io.StringIO()):
             return dc._prior_all_reject_cycle_count(_CYCLE_DATE)
 
@@ -531,7 +534,7 @@ class TestCycleVerdictWiring(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _run(self, *, skip_loop_emit: bool) -> "dc.CycleReport":
+    def _run(self, *, skip_loop_emit: bool) -> dc.CycleReport:
         with contextlib.redirect_stderr(io.StringIO()):
             report = dc.run_cycle(
                 log_path=self.root / "learning-log.md",
@@ -576,7 +579,7 @@ class TestCycleVerdictsLivePg(unittest.TestCase):
         self._run_admin(f'CREATE DATABASE "{self.dbname}" TEMPLATE "{template}"')
         self.addCleanup(self._run_admin, f'DROP DATABASE "{self.dbname}" WITH (FORCE)')
         for name, value in (("HAS_PG_LOOP_WRITE", True), ("_pg_connect", self._connect)):
-            patcher = mock.patch.object(dc, name, value)
+            patcher = mock.patch.object(get_seam_owner(name), name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -598,13 +601,13 @@ class TestCycleVerdictsLivePg(unittest.TestCase):
             "FROM core.autoagent_cycle_verdicts ORDER BY cycle_date"
         )
 
-    def _create_verdicts(self, report: "dc.CycleReport") -> tuple[int, str]:
+    def _create_verdicts(self, report: dc.CycleReport) -> tuple[int, str]:
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             inserted = dc.create_cycle_verdicts(report, reports_dir=self.reports_dir)
         return inserted, stderr.getvalue()
 
-    def _write_report(self, report: "dc.CycleReport") -> None:
+    def _write_report(self, report: dc.CycleReport) -> None:
         dc.emit_report(report, self.reports_dir / f"autoagent-{report.cycle_date}.json")
 
     def _insert_proposal(self, cycle_date: str, status: str, reviewed_at: str | None = None) -> None:

@@ -37,6 +37,9 @@ LAUNCHER="${GA_DIR_ROOT}/glass-atrium"
 # `lsof -ti tcp:5432` fallback in ga-daemons.sh.
 GA_PG_SOCK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ga-pgsafe-sock.XXXXXX")"
 export GA_PG_SOCKET="${GA_PG_SOCK_DIR}"
+# Package-manager backend pinned to Homebrew: every scenario here scripts the brew-shaped flow, and a
+# Debian/Ubuntu runner (apt-get on PATH) would otherwise select the apt backend.
+export GA_PKG_MANAGER=brew
 
 # shellcheck source=/dev/null
 source "${LAUNCHER}"
@@ -117,6 +120,7 @@ ga_cmd_pg_create_role() { printf 'rec_ok\n'; }
 ga_cmd_claude_cli_install() { printf 'rec_ok\n'; }
 ga_cmd_fakechat_install() { printf 'rec_ok\n'; }
 ga_cmd_marketplace_add() { printf 'rec_ok\n'; }
+ga_cmd_python_env() { printf 'rec_ok\n'; }
 ga_cmd_python_libs_user() { printf 'rec_ok\n'; }
 ga_cmd_python_libs_break_system() { printf 'rec_ok\n'; }
 rec_ok() { return 0; }

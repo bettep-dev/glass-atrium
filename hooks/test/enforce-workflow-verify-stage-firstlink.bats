@@ -52,6 +52,7 @@ setup() {
   cat >"${SHIMBIN}/curl" <<'SH'
 #!/usr/bin/env bash
 printf 'x' >>"${CURL_COUNT_FILE}"
+[[ -z "${CURL_ARGS_FILE:-}" ]] || printf '%s\n' "$*" >>"${CURL_ARGS_FILE}"
 url=""
 for a in "$@"; do
   case "${a}" in
@@ -250,4 +251,71 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'});"
     echo "session/workflow directory reference introduced" >&2
     return 1
   }
+}
+
+# --- THE DOCUMENT READ ITSELF ----------------------------------------------------
+
+@test "read: curl is called with no config file, no proxy, two schemes, and the address after --" {
+  run_hook "$(dev_script 103 'judge it')" CURL_ARGS_FILE="${WORK}/curl.args"
+  [[ "${status}" -eq 0 ]] || return 1
+  [[ "${output}" == *"${NUDGE_PHRASE}"* ]] || { echo "no nudge -- ${output}" >&2; return 1; }
+  local first
+  IFS= read -r first <"${WORK}/curl.args" || return 1
+  [[ "${first}" == "-q --noproxy * --proto =http,file -sf --max-time 1 -- http://127.0.0.1:16145/api/clauded-docs/103" ]] || {
+    echo "unexpected curl call: ${first}" >&2
+    return 1
+  }
+}
+
+@test "read: the other loopback spellings of the monitor's address are read too" {
+  local url
+  for url in "http://localhost:16145/api/clauded-docs" "http://[::1]:16145/api/clauded-docs" \
+    "http://127.0.0.1/api/clauded-docs"; do
+    : >"${COUNT_FILE}"
+    run_hook "$(dev_script 103 'judge it')" WORKFLOW_GATE_MONITOR_URL="${url}"
+    [[ "${status}" -eq 0 ]] || return 1
+    [[ "${output}" == *"chain depth 2"* ]] || { echo "no walk for ${url} -- ${output}" >&2; return 1; }
+  done
+}
+
+@test "read: an address that is neither a loopback http one nor a file directory is never read" {
+  # The positive control is the first test of this file: the same script, the accepted address, a nudge.
+  local url
+  for url in "-K${WORK}/cfg" "--config=${WORK}/cfg" "-o${WORK}/out" \
+    "http://example.com/api/clauded-docs" "https://127.0.0.1:16145/api/clauded-docs" \
+    "http://127.0.0.1.example.com/api/clauded-docs" "http://127.0.0.1@example.com/api/clauded-docs" \
+    "http://127.0.0.1:16145/api/clauded-docs?next=" "http://127.0.0.1:16145/api clauded-docs" \
+    "HTTP://127.0.0.1:16145/api/clauded-docs" "ftp://127.0.0.1/api/clauded-docs" \
+    "file://example.com/tmp/docs" "file:///tmp/docs?x" "127.0.0.1:16145/api/clauded-docs"; do
+    : >"${COUNT_FILE}"
+    run_hook "$(dev_script 103 'judge it')" WORKFLOW_GATE_MONITOR_URL="${url}"
+    [[ "${status}" -eq 0 ]] || { echo "status ${status} for ${url}" >&2; return 1; }
+    [[ "${output}" != *"${NUDGE_PHRASE}"* ]] || { echo "nudged from ${url}" >&2; return 1; }
+    [[ "$(curl_count)" == "0" ]] || { echo "curl ran $(curl_count) time(s) for ${url}" >&2; return 1; }
+    [[ ! -e "${WORK}/out" && ! -e "${WORK}/out/103" ]] || { echo "a file was written for ${url}" >&2; return 1; }
+  done
+}
+
+@test "read: a real curl takes nothing from a curl config file or a proxy variable" {
+  # The one row with the real curl: a file directory stands for the monitor. The config file would
+  # send every body to a file of its own and the proxy variables name a closed port, so the walk
+  # reaches its depth only when curl takes neither.
+  local real_path="${PATH}" home="${WORK}/home" docs="${WORK}/real-docs"
+  PATH="${real_path}" command -v curl >/dev/null 2>&1 || skip "curl not on PATH"
+  mkdir -p "${home}" "${docs}"
+  printf '%s\n' '{"id":101,"supersedes_id":null}' >"${docs}/101"
+  printf '%s\n' '{"id":102,"supersedes_id":101}' >"${docs}/102"
+  printf '%s\n' '{"id":103,"supersedes_id":102}' >"${docs}/103"
+  printf 'output = "%s"\n' "${home}/taken" >"${home}/.curlrc"
+  run env -u CURL_HOME -u XDG_CONFIG_HOME "${GATE_ENV[@]}" PATH="${real_path}" HOME="${home}" \
+    GA_DATA_ROOT="${WORK}/.glass-atrium" \
+    http_proxy="http://127.0.0.1:9" all_proxy="http://127.0.0.1:9" ALL_PROXY="http://127.0.0.1:9" \
+    WORKFLOW_GATE_MONITOR_URL="file://${docs}" \
+    bash -c '
+      payload="$(jq -n --arg s "$1" '\''{tool_name:"Workflow",tool_input:{script:$s}}'\'')"
+      printf "%s" "${payload}" | bash "$2" 2>&1
+    ' _ "$(dev_script 103 'judge it')" "${HOOK_SH}"
+  [[ "${status}" -eq 0 ]] || { echo "status ${status} -- ${output}" >&2; return 1; }
+  [[ "${output}" == *"chain depth 2"* ]] || { echo "the walk did not reach its depth -- ${output}" >&2; return 1; }
+  [[ ! -e "${home}/taken" ]] || { echo "the config file was read: ${home}/taken exists" >&2; return 1; }
 }

@@ -6,8 +6,8 @@
 #     deadline exported at the top of each detect/wait function (local -x → reaches the $(...)
 #     psql child, auto-unsets on return). Covers all SIX known connect sites via the four
 #     function-level exports: ga_detect_postgres (SELECT 1), ga_detect_postgres_role (rolname
-#     query + SELECT-1 re-probe), ga_detect_postgres_utc (SELECT 1 + SET timezone), and
-#     ga_pg_wait_ready (SELECT-1 fallback). An UNTIMED libpq connect on a starting/half-dead
+#     query + `SELECT 1` re-probe), ga_detect_postgres_utc (SELECT 1 + SET timezone), and
+#     ga_pg_wait_ready (`SELECT 1` fallback). An UNTIMED libpq connect on a starting/half-dead
 #     cluster blocks unbounded → the render-loop hang. The behavioral tests model libpq
 #     FAITHFULLY: a psql stub blocks for PGCONNECT_TIMEOUT seconds on a connect (unset ⇒
 #     effectively unbounded), so the fix's export is exactly what turns an unbounded block into
@@ -46,6 +46,9 @@ setup() {
   # under the sandbox if the shadow is ever lost. The socket-blind `lsof -ti tcp:5432` fallback in
   # ga-daemons.sh stays uncovered, so the shadow remains the primary belt.
   export GA_PG_SOCKET="${SANDBOX}"
+  # Package-manager backend pinned to Homebrew: the driven rows script the brew-shaped boxed flow, and
+  # a Debian/Ubuntu runner (apt-get on PATH) would otherwise select the apt backend and its own step.
+  export GA_PKG_MANAGER=brew
 }
 
 teardown() {
@@ -144,18 +147,18 @@ PSQL
   [[ "${output}" == "present" ]]
 }
 
-@test "connect-deadline(static): all FOUR pg detect/wait fns export PGCONNECT_TIMEOUT=2 (the 6 connect sites, bounded)" {
+@test "connect-deadline(static): all FIVE pg detect/wait fns export PGCONNECT_TIMEOUT=2 (every connect site, bounded)" {
   local fn body
   # the four function-level exports cover all six known connect sites at once (each fn's connects
   # inherit the local -x); value is exactly 2 — libpq's effective floor (it silently bumps <2 to 2).
-  for fn in ga_detect_postgres ga_detect_postgres_role ga_detect_postgres_utc ga_pg_wait_ready; do
+  for fn in ga_detect_postgres ga_detect_postgres_role ga_detect_postgres_utc ga_pg_wait_ready ga_detect_pg_exposure; do
     body="$(declare -f "${fn}")"
     [[ -n "${body}" ]]
     [[ "${body}" == *'local -x PGCONNECT_TIMEOUT=2'* ]]
   done
-  # exactly four export lines in the lib — no stray global leak, no over-broad injection.
+  # exactly five export lines in the lib — no stray global leak, no over-broad injection.
   run grep -cE '^[[:space:]]*local -x PGCONNECT_TIMEOUT=2$' "${DEPS_SH}"
-  [[ "${output}" -eq 4 ]]
+  [[ "${output}" -eq 5 ]]
 }
 
 # === Per-detect idle brackets across the boxed detect cluster (static) =========

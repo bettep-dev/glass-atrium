@@ -441,7 +441,7 @@ build_monitor() {
   # EVERY failure path (npm-absent + build-failure) — one uniform build code so the FAIL
   # panel reads identically regardless of which precondition failed.
   if ! command -v npm >/dev/null 2>&1; then
-    printf 'FATAL: npm not found — monitor build needs Node.js (install Node 24, then re-run bootstrap)\n' >&2
+    printf 'FATAL: npm not found — monitor build needs Node.js (install Node 24 or newer, then re-run bootstrap)\n' >&2
     return "${BOOTSTRAP_EXIT_BUILD}"
   fi
   # npm-ci self-heal of a partial install (DB present + node_modules absent perpetuates a tree
@@ -463,7 +463,8 @@ build_monitor() {
 # --load-launchd flag sets, then runs the engine load_launchd_jobs — last in the plan, after
 # bootstrap_health_gate, so a loaded job always tracks a verified build.
 # COST/CONSENT: registers the active LAUNCHD_JOBS roster; 2 of them call Claude daily (autoagent-cycle,
-# wiki-compile). Opt out with GA_NO_LOAD_LAUNCHD=1 or --no-load-launchd → render-only (log + no-op).
+# wiki-compile). Opt out with GA_NO_LOAD_LAUNCHD=1 or --no-load-launchd → render-only (log + no-op);
+# switch one of those two off for good with `glass-atrium daemons off <name>` ([daemon.<name>] enabled = false).
 menu_load_launchd_jobs() {
   if [[ "${GA_NO_LOAD_LAUNCHD:-}" == "1" || "${NO_LOAD_LAUNCHD:-false}" == "true" ]]; then
     log "== install: launchd auto-load opted out (GA_NO_LOAD_LAUNCHD / --no-load-launchd) — load manually later: re-run with --load-launchd =="
@@ -475,6 +476,7 @@ menu_load_launchd_jobs() {
   log "== install: registering the ${#LAUNCHD_JOBS[@]} com.glass-atrium.* launchd jobs (2 call Claude daily: autoagent-cycle, wiki-compile) =="
   LOAD_LAUNCHD=true
   load_launchd_jobs
+  log "  cost: autoagent-cycle and wiki-compile each run Claude once a day and use your plan's tokens; switch either off with 'glass-atrium daemons off <name>' (back on: 'glass-atrium daemons on <name>')"
 }
 
 build_step_plan() {
@@ -552,7 +554,7 @@ build_step_plan() {
     uninstall)
       # run_uninstall body: manifest containment gate → launchd teardown → detached-daemon stop →
       # remote access keys + device rows → DB drop →
-      # node_modules removal → manifest-link removal → orphan sweep → empty-dir
+      # node_modules removal → python environment removal → manifest-link removal → orphan sweep → empty-dir
       # cleanup → update-state teardown → hook un-wire → shell-rc PATH-line removal. The engine's queue MCP
       # unregistration asks at a terminal, so the menu asks it after this plan (tui_queue_mcp_gate).
       # launchd teardown runs FIRST, then the detached-daemon stop reaches the tmux
@@ -570,9 +572,11 @@ build_step_plan() {
         "Check manifest containment"
         "Tear down launchd jobs"
         "Stop detached daemons"
+        "Remove headless auth token"
         "Remove remote access keys"
         "Drop databases"
         "Remove node_modules"
+        "Remove Python environment"
         "Remove manifest symlinks"
         "Sweep orphan symlinks"
         "Remove empty directories"
@@ -584,9 +588,11 @@ build_step_plan() {
         "Checking manifest containment…"
         "Tearing down launchd jobs…"
         "Stopping detached daemons…"
+        "Removing headless auth token…"
         "Removing remote access keys…"
         "Dropping databases…"
         "Removing node_modules…"
+        "Removing Python environment…"
         "Removing manifest symlinks…"
         "Sweeping orphan symlinks…"
         "Removing empty directories…"
@@ -598,9 +604,11 @@ build_step_plan() {
         "require_contained_manifest_keys"
         "unload_launchd_jobs"
         "stop_detached_daemons"
+        "remove_headless_token"
         "ga_remote_uninstall"
         "drop_databases"
         "remove_node_modules"
+        "remove_python_venv"
         "remove_manifest_links"
         "sweep_orphans"
         "remove_empty_dirs"

@@ -1,16 +1,23 @@
 # Glass Atrium — declarative configuration SoT (TEMPLATE).
 #
-# This is the tracked TEMPLATE. At install time it is rendered to `config.toml`
-# (git-ignored) by expanding the ${HOME}-based placeholders below — e.g.
-#   envsubst < config.toml.example > config.toml
-# or an equivalent sed substitution of ${HOME}. Install-time render is finalized
-# in Phase 5. Do NOT edit the rendered config.toml by hand for path values —
+# This is the tracked TEMPLATE. The installer renders it to `config.toml`
+# (git-ignored): `render_config` in lib/ga-config-hooks.sh replaces each literal
+# ${HOME} placeholder below with the installing user's home directory, leaves
+# every other character as written, and then sets [paths].node_bin and
+# [paths].claude_bin to the binaries found on this host. An already rendered
+# config.toml is kept (backed up first when a re-render replaces it).
+# Do NOT edit the rendered config.toml by hand for path values —
 # change them here and re-render, or set the documented override env vars.
 #
 # Single upper SoT. Downstream artifacts (.env / launchd plists) are RENDER
 # OUTPUTS of this file — edit here, re-render downstream. Daemon budgets and the
 # Haiku model id are NOT rendered from here: daemon-config.json holds them and the
 # Atrium Monitor dashboard writes that file at runtime — edit them there.
+# The self-improvement cycle's own limits are keys of that same file:
+# `cycle_max_agents` (agents one cycle starts a generator call for; default 5,
+# "0" = no cap), set by hand and kept by the dashboard's Save, and
+# `cycle_max_budget_usd` (spend ceiling; unset = none), set on the dashboard or by
+# hand. See scripts/daemon-README.md → AutoAgent Cycle Limits.
 #
 # Dead-key removal: keys with zero consumers are NOT exposed. `budget.max_turns`
 # is dropped — it is not wired to any `claude -p` call site. Do NOT re-add it.
@@ -20,15 +27,19 @@
 # unconfigured), so the doctor key-drift check skips it instead of reporting it.
 #
 # NOT externalized here: the PostgreSQL socket DATABASE_URL. It is a Unix-socket
-# peer-auth connection (host=/tmp, owner=$USER <your-user>, no password) bound to
-# the local PG data dir — an environment fact, not a tunable knob. Leave it in
-# monitor/.env.
+# peer-auth connection (host=<socket directory>, owner=$USER <your-user>, no
+# password) bound to the local PG data dir — an environment fact, not a tunable
+# knob. Leave it in monitor/.env. The socket directory is /tmp on macOS and
+# /var/run/postgresql on Debian/Ubuntu; GA_PG_SOCKET overrides it at install time.
 
 [meta]
-# IANA tz — all daemon schedules + log timestamps resolve against this.
+# IANA tz — the monitor's day buckets, the next-run times it shows for the
+# daily jobs, and the TZ the self-improvement cycle runs under resolve against
+# this. launchd and systemd start the daily jobs in the system clock's own
+# zone, whatever this says.
 # 'auto' (the default) detects the host zone at render time from the TZ-immune
 # /etc/localtime symlink (macOS /var/db/timezone/zoneinfo/, Linux
-# /usr/share/zoneinfo/), falling back to node Intl then Asia/Seoul. An explicit
+# /usr/share/zoneinfo/), falling back to node Intl then UTC. An explicit
 # IANA name (e.g. "America/New_York") is used verbatim and round-trips, with a
 # render-time warning when it differs from the detected host zone.
 timezone = "auto"
@@ -87,6 +98,10 @@ repo = "<owner>/<repo>"
 # `time = "HH:MM"`  → StartCalendarInterval (fires once daily at that wall time)
 # `mode = "keepalive"` → resident job (RunAtLoad + KeepAlive, no fixed wall time)
 # All wall times resolve against [meta].timezone.
+# `enabled = false` → the job is not loaded (only autoagent-cycle and wiki-compile, the
+#   two jobs that call Claude and spend tokens; the others are the harness core). Absent
+#   or `true` → on; any other value warns and stays on. Change it with
+#   `glass-atrium daemons off|on <name>`, which also reloads the jobs.
 
 [daemon.monitor]
 mode = "keepalive"
@@ -99,9 +114,13 @@ time = "02:30"
 
 [daemon.autoagent-cycle]
 time = "04:30"
+# ga:optional
+enabled = true
 
 [daemon.wiki-compile]
 time = "04:50"
+# ga:optional
+enabled = true
 
 [remote_access]
 # Monitor access from other devices on a trusted Wi-Fi: HTTPS, registered devices only, opt-in.
@@ -113,3 +132,27 @@ enabled = false
 # ga:optional
 port = 16146
 # trusted_networks = "<gateway IPv4>@<gateway hardware address>,…" — written only by `glass-atrium remote trust`
+
+[hooks]
+# One host process per PreToolUse / PostToolUse call instead of one per hook: true binds
+# hooks/dispatch-pretooluse.sh and hooks/dispatch-posttooluse.sh in place of the per-hook rows, and each
+# runs the rows it replaces and returns their combined result. It parses the call's payload once and
+# its hooks read their fields from that parse. Absent key or false → per-hook rows.
+# Applied by `glass-atrium wire-hooks` (install and update run it too), which rewires
+# ~/.claude/settings.json; start a new Claude Code session afterwards. Each mode leaves the host's
+# decision and the model-facing notes the same (hooks/test/hook-dispatch.bats);
+# scripts/bench-hook-dispatch.sh measures both on this machine.
+# ga:optional
+dispatch = false
+
+# How a spawned agent receives its scope rules. "reference" prints an index (each document's path,
+# what it governs, and the action it must be read before) and keeps in print only each document's
+# core sections and the documents too short to be worth listing; the agent opens a listed document
+# when its entry applies. "inline" prints every rule document its registry row names into the spawn,
+# several times the text for an implementation agent.
+# Absent key → reference. Any other value → inline, reported by `glass-atrium doctor` and on
+# logs/inject-scope-chunk.diag.log. Read at every spawn: no re-wire and no new session needed.
+# `python3 ~/.glass-atrium/hooks/lib/inject_chunk.py --audit --mode inline` (or `--mode reference`)
+# prints per-agent sizes for a mode without changing this setting.
+# ga:optional
+scope_rules = "reference"

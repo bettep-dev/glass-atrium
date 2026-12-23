@@ -18,6 +18,13 @@
 #                            table rows → REJECT (table_break) + unchanged; a
 #                            pipe-row insert or a run with one pipe-row neighbour
 #                            → ACCEPT
+#   frontmatter fence        → a hunk whose only anchor is the frontmatter's closing
+#                            `---` (a substring of the in-region table delimiter
+#                            row, so the text scan reads it in-region) → REJECT
+#                            (outside_region_changed) + byte-unchanged
+#   decoy file header        → a stray leading `+++ b/<target>` line ahead of a header
+#                            pair naming a SIBLING → REJECT (foreign_target); target
+#                            and sibling both byte-unchanged
 #
 # GIT-FREE MODEL (P1-T2): the daemon no longer wraps applies in git commits. The
 # transaction is a before-image copy + `git apply --recount` (which lands a unified
@@ -53,6 +60,8 @@ REAL_SCRIPT="${GA}/autoagent/daemon-apply.sh"
 PROPOSAL_ID=401
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+# shellcheck source-path=SCRIPTDIR source=graduation-expectation.bash
+source "${GA}/autoagent/test/graduation-expectation.bash"
 
 # build_psql_masked_stub — symlink every real command into $1 EXCEPT psql. The
 # whole-PATH mirror (vs a hand-maintained allowlist) is deliberate: the git-free
@@ -111,13 +120,19 @@ EOF
 }
 
 # install_psql_stub — the PG stand-in for the single path: the id lookup answers
-# the per-test row file; the status flip, record-table probe, record insert and
-# stale-drain step each answer as a healthy database would.
+# the per-test row file; the live-trial read answers the won trial that pre-registered the row's
+# diff (STUB_TRIAL); the status flip,
+# record-table probe, record insert and stale-drain step each answer as a healthy
+# database would.
 install_psql_stub() {
   cat >"$1/psql" <<'STUB'
 #!/usr/bin/env bash
 sql="$(cat)"
 case "${sql}" in
+  # live-trial decision-state read: a won trial names the row — the machine actor applies no
+  # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
+  *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"'applied'::core"*) printf '1\n' ;;
   *"to_regclass('core.autoagent_apply_records')"*) printf 't\n' ;;
   *"INSERT INTO core.autoagent_apply_records"*) printf '1\n' ;;
@@ -168,7 +183,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the realpath containment check passes.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-lz-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-lz-bats.XXXXXX)"
   AGENTS="${WORK}/agents" # PLAIN dir — the git-free daemon needs NO repo here.
   REPORTS="${WORK}/reports"
   mkdir -p "${AGENTS}" "${REPORTS}" "${WORK}/home"
@@ -182,7 +197,7 @@ teardown() {
   # Restore traversable perms across the tree first: the read_error test chmod
   # 000's a target's PARENT dir to force the guard's open() to fail, and `rm -rf`
   # cannot recurse into a 000 dir. u+rwX is a no-op for the other tests.
-  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R u+rwX -- "${WORK}" 2>/dev/null || true
+  [[ -n "${WORK:-}" && -d "${WORK}" ]] && chmod -R -- u+rwX "${WORK}" 2>/dev/null || true
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
@@ -200,8 +215,9 @@ b64() {
 }
 
 # write_proposal_row — the stored pending proposal the single lookup returns for
-# the given target + label + diff, in the lookup's nine fields. The diff gains a
-# trailing newline to mirror the PG-sourced proposed_diff convention.
+# the given target + label + diff, in the lookup's nine fields, and the expectation
+# graduation would pass for it. The diff gains a trailing newline to mirror the
+# PG-sourced proposed_diff convention.
 write_proposal_row() {
   local target="$1" label="$2" diff="$3" label_b64 agent_b64 target_b64 diff_b64
   label_b64="$(b64 "${label}")"
@@ -210,6 +226,8 @@ write_proposal_row() {
   diff_b64="$(b64 "${diff}"$'\n')"
   printf '%s|2026-06-26|%s|%s|%s|%s|pending|auto|ok\n' "${PROPOSAL_ID}" "${label_b64}" \
     "${agent_b64}" "${target_b64}" "${diff_b64}" >"${WORK}/proposal.row"
+  set_graduation_expectation "${diff_b64}"
+  set_graduation_evidence_from_row "$(cat "${WORK}/proposal.row")" "${WORK}/home/.glass-atrium"
 }
 
 # run_apply — apply the stored proposal through --proposal-id with the stub PATH,
@@ -221,8 +239,9 @@ write_proposal_row() {
 run_apply() {
   run env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row" \
-    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" \
-    bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}"
+    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
+    bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
+    "${GRADUATION_ARGS[@]}"
 }
 
 # applied_log_path — today's applied JSONL.
@@ -569,6 +588,63 @@ applied_log_path() {
 }
 
 # ---------------------------------------------------------------------------
+# (j) the landing zone is decided by POSITION — where git lands the bytes, not what
+#     the hunk's text resembles
+# ---------------------------------------------------------------------------
+
+@test "a hunk anchored on the frontmatter's closing fence is rejected (outside_region_changed) and the target is byte-unchanged" {
+  # The closing `---` is a SUBSTRING of the region's table delimiter row, so the
+  # anchor scan alone reads this hunk as in-region; git lands it in the frontmatter.
+  printf '%s\n' \
+    '---' 'name: probe' 'tools: [Read]' '---' \
+    '# Probe Agent' '' '## Goal' '<!-- EDITABLE:BEGIN -->' \
+    '| key | value |' '|---|---|' '| alpha | one |' \
+    'editable goal line' '<!-- EDITABLE:END -->' >"${AGENTS}/probe.md"
+  snapshot_pristine "${AGENTS}/probe.md"
+
+  local diff='--- a/probe.md
++++ b/probe.md
+@@ -4,1 +4,2 @@
++permissionMode: bypassPermissions
+ ---'
+  write_proposal_row "${AGENTS}/probe.md" "probe-frontmatter" "${diff}"
+  run_apply
+
+  grep -q '"reason":"landing_zone_reject"' "$(applied_log_path)"
+  grep -q '"verdict":"outside_region_changed"' "$(applied_log_path)"
+  cmp -s "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+  run grep -q 'permissionMode' "${AGENTS}/probe.md"
+  [[ "${status}" -ne 0 ]]
+}
+
+@test "a diff whose header pair names a sibling behind a decoy '+++' line is rejected (foreign_target); target and sibling are byte-unchanged" {
+  local f
+  for f in probe.md sibling.md; do
+    printf '%s\n' \
+      '# Probe Agent' '' '## Goal' '<!-- EDITABLE:BEGIN -->' \
+      '| key | value |' '|---|---|' '| alpha | one |' \
+      'editable goal line' '<!-- EDITABLE:END -->' >"${AGENTS}/${f}"
+  done
+  snapshot_pristine "${AGENTS}/probe.md"
+  cp -p -- "${AGENTS}/sibling.md" "${WORK}/sibling.snapshot"
+
+  # The first '+++ ' line names the row's own target; the header pair git honours
+  # names the sibling, which no before-image of this transaction covers.
+  local diff='+++ b/probe.md
+--- a/sibling.md
++++ b/sibling.md
+@@ -6,1 +6,2 @@
++injected into the sibling
+ |---|---|'
+  write_proposal_row "${AGENTS}/probe.md" "probe-decoy" "${diff}"
+  run_apply
+
+  grep -q '"verdict":"foreign_target"' "$(applied_log_path)"
+  cmp -s "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
+  cmp -s "${WORK}/sibling.snapshot" "${AGENTS}/sibling.md"
+}
+
+# ---------------------------------------------------------------------------
 # (i) SIGTERM mid-apply → the TERM trap releases the .apply-lock AND terminates
 #     the daemon (exit 143, no post-signal mutations)
 # ---------------------------------------------------------------------------
@@ -596,8 +672,9 @@ applied_log_path() {
   env PATH="${STUB}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     LZ_GIT_APPLY_READY="${ready}" LZ_GIT_APPLY_RESUME="${resume}" \
     AUTOAGENT_PREFLIGHT_ACTIVE=1 STUB_SINGLE_ROW="${WORK}/proposal.row" \
-    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" \
+    AUTOAGENT_DAEMON_CYCLE_PY="${GUARD_SEAM}" STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
     bash "${REAL_SCRIPT}" --proposal-id "${PROPOSAL_ID}" --agents-dir "${AGENTS}" \
+    "${GRADUATION_ARGS[@]}" \
     </dev/null >"${WORK}/daemon.log" 2>&1 3>&- &
   DAEMON_PID=$!
 
