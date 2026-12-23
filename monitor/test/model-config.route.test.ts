@@ -98,7 +98,6 @@ let app: FastifyInstance;
 let dir: { fixture: string; agents: string; realAgents: string; releaseCopy: string };
 let daemonConfigPath: string;
 let applyLockPath: string;
-let researcherPath: string;
 let registryPath: string;
 let pricingSotPath: string;
 let manifestPath: string;
@@ -147,6 +146,13 @@ const RELEASED_RESEARCHER_TEXT = [
   "",
 ].join("\n");
 
+const RESEARCHER = "glass-atrium-intel-researcher";
+const SHIPS_NO_LEVEL = "glass-atrium-dev-beta";
+const STALE_COPY = "glass-atrium-design-designer";
+const USER_OWN = "glass-atrium-zz-hand-added";
+
+const getAgentPath = (name: string): string => path.join(dir.agents, `${name}.md`);
+
 interface SavedConfigRow {
   config_key: string;
   config_value: string;
@@ -161,7 +167,6 @@ function agentMarkdown(name: string, extraFrontmatterLines: string[] = []): stri
 
 /** Every agent fixture rewritten to its starting bytes and mode → each write test starts from the same folder. */
 function writeAgentFixtures(): void {
-  researcherPath = path.join(dir.agents, "glass-atrium-intel-researcher.md");
   for (const entry of readdirSync(dir.agents)) {
     rmSync(path.join(dir.agents, entry), { force: true });
   }
@@ -170,8 +175,8 @@ function writeAgentFixtures(): void {
   symlinkSync(path.join(dir.realAgents, "glass-atrium-dev-alpha.md"), path.join(dir.agents, "glass-atrium-dev-alpha.md"));
   writeFileSync(path.join(dir.agents, "glass-atrium-dev-beta.md"), agentMarkdown("glass-atrium-dev-beta"), "utf8");
   writeFileSync(path.join(dir.agents, "glass-atrium-dev-broken.md"), "no frontmatter here\njust text\n", "utf8");
-  writeFileSync(researcherPath, RESEARCHER_TEXT, { encoding: "utf8", mode: 0o644 });
-  chmodSync(researcherPath, 0o644);
+  writeFileSync(getAgentPath(RESEARCHER), RESEARCHER_TEXT, { encoding: "utf8", mode: 0o644 });
+  chmodSync(getAgentPath(RESEARCHER), 0o644);
   // The owner's hand pin, quoted with a trailing note → shown cut, never rewritten unless written to.
   writeFileSync(
     path.join(dir.agents, "glass-atrium-design-designer.md"),
@@ -191,18 +196,18 @@ function writeAgentFixtures(): void {
 
 /** Installed manifest and stored release copies: one agent shipped with a level, one without, one whose stored copy is of another release. */
 function writeReleaseFixtures(): void {
-  const released: Record<string, string> = {
-    "glass-atrium-intel-researcher.md": RELEASED_RESEARCHER_TEXT,
-    "glass-atrium-dev-beta.md": agentMarkdown("glass-atrium-dev-beta"),
-    "glass-atrium-design-designer.md": agentMarkdown("glass-atrium-design-designer", ["effort: medium"]),
+  const shipped: Record<string, string> = {
+    [RESEARCHER]: RELEASED_RESEARCHER_TEXT,
+    [SHIPS_NO_LEVEL]: agentMarkdown(SHIPS_NO_LEVEL),
+    [STALE_COPY]: agentMarkdown(STALE_COPY, ["effort: medium"]),
   };
-  const getRow = ([file, text]: [string, string]) => [`agents/${file}`, createHash("sha256").update(text).digest("hex")];
-  writeFileSync(manifestPath, JSON.stringify({ version: "9.9.9", hashes: Object.fromEntries(Object.entries(released).map(getRow)) }), "utf8");
+  const getHashRow = ([name, text]: [string, string]) => [`agents/${name}.md`, createHash("sha256").update(text).digest("hex")];
+  writeFileSync(manifestPath, JSON.stringify({ version: "9.9.9", hashes: Object.fromEntries(Object.entries(shipped).map(getHashRow)) }), "utf8");
   mkdirSync(dir.releaseCopy, { recursive: true });
-  for (const [file, text] of Object.entries(released)) {
-    writeFileSync(path.join(dir.releaseCopy, file), text, "utf8");
+  const stored = { ...shipped, [STALE_COPY]: agentMarkdown(STALE_COPY, ["effort: low"]) };
+  for (const [name, text] of Object.entries(stored)) {
+    writeFileSync(path.join(dir.releaseCopy, `${name}.md`), text, "utf8");
   }
-  writeFileSync(path.join(dir.releaseCopy, "glass-atrium-design-designer.md"), agentMarkdown("glass-atrium-design-designer", ["effort: low"]), "utf8");
 }
 
 /** Every agents-folder entry's bytes by name, the symlink target included. */
@@ -1107,19 +1112,19 @@ test("PUT agents: the no-pin value removes the model line and nothing else; a pi
   writeAgentFixtures();
   const unchanged = await putAgents({ model: "claude-sonnet-5", agents: [{ name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" }] });
   assert.deepStrictEqual((unchanged.json() as AgentPinPutResponse).results, [{ name: "glass-atrium-intel-researcher", status: "unchanged" }]);
-  assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT);
+  assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), RESEARCHER_TEXT);
 
   const res = await putAgents({ model: "inherit", agents: [{ name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" }] });
   assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: "glass-atrium-intel-researcher", status: "applied" }]);
-  assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT.replace("model: claude-sonnet-5\n", ""));
+  assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), RESEARCHER_TEXT.replace("model: claude-sonnet-5\n", ""));
 });
 
 test("PUT agents: a rewritten file keeps its file mode", async () => {
   writeAgentFixtures();
-  chmodSync(researcherPath, 0o600);
+  chmodSync(getAgentPath(RESEARCHER), 0o600);
   const res = await putAgents({ model: "claude-opus-4-8", agents: [{ name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" }] });
   assert.strictEqual(res.statusCode, 200, res.body);
-  assert.strictEqual(statSync(researcherPath).mode & 0o777, 0o600);
+  assert.strictEqual(statSync(getAgentPath(RESEARCHER)).mode & 0o777, 0o600);
 });
 
 test("PUT agents: a name the server's own list does not hold as a readable agent in the folder is never written", async () => {
@@ -1170,41 +1175,40 @@ test("PUT agents: a body other than an agent-name list with a model, an effort o
 
 test("PUT agents: a file holding two model lines is refused, never rewritten", async () => {
   writeAgentFixtures();
-  const twoLines = RESEARCHER_TEXT.replace("scope: INTEL\n", "scope: INTEL\nmodel: claude-haiku-4-5\n");
-  writeFileSync(researcherPath, twoLines, "utf8");
+  const twoLines = getTextWithLine(RESEARCHER_TEXT, "model: claude-haiku-4-5");
+  writeFileSync(getAgentPath(RESEARCHER), twoLines, "utf8");
   const res = await putAgents({ model: "claude-opus-4-8", agents: [{ name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" }] });
-  assert.deepStrictEqual((res.json() as AgentPinPutResponse).results.map((result) => result.status), ["refused"]);
-  assert.strictEqual(readFileSync(researcherPath, "utf8"), twoLines);
+  assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: RESEARCHER, status: "refused", reason: "Frontmatter could not be parsed" }]);
+  assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), twoLines);
 });
 
-test("PUT agents: a write that would not read back, through the list's own reader, as only the frontmatter model changed is refused and never written", async () => {
-  const name = "glass-atrium-zz-hand-added";
-  const foldedPin = ["---", `name: ${name}`, "model: >-", "  claude-sonnet-5", "tools: [Read]", "---", "", "Body.", ""].join("\n");
+test("PUT agents: a write that would not read back, through the list's own reader, as only the chosen field changed is refused and never written", async () => {
+  const foldedPin = ["---", `name: ${USER_OWN}`, "model: >-", "  claude-sonnet-5", "tools: [Read]", "---", "", "Body.", ""].join("\n");
   const rows = [
     {
       name: "a closing fence with trailing space and a rule later in the body",
-      text: ["---", `name: ${name}`, "tools: [Read]", "--- ", "", "Body.", "", "---", "", "More body.", ""].join("\n"),
-      expectedPin: null,
-      model: "claude-opus-4-8",
+      text: ["---", `name: ${USER_OWN}`, "tools: [Read]", "--- ", "", "Body.", "", "---", "", "More body.", ""].join("\n"),
+      write: { model: "claude-opus-4-8" },
+      shown: { expected_pin: null },
       reason: "The write would change the body",
     },
-    { name: "a folded model value set", text: foldedPin, expectedPin: "claude-sonnet-5", model: "claude-opus-4-8", reason: "The written model would not read back as the chosen model" },
-    { name: "a folded model value removed", text: foldedPin, expectedPin: "claude-sonnet-5", model: "inherit", reason: "The write would change another frontmatter key" },
+    { name: "a folded model value set", text: foldedPin, write: { model: "claude-opus-4-8" }, shown: { expected_pin: "claude-sonnet-5" }, reason: "The written model would not read back as the chosen model" },
+    { name: "a folded model value removed", text: foldedPin, write: { model: "inherit" }, shown: { expected_pin: "claude-sonnet-5" }, reason: "The write would change another frontmatter key" },
     {
       name: "a model key the line pattern misses",
-      text: ["---", `name: ${name}`, "model : claude-sonnet-5", "tools: [Read]", "---", "", "Body.", ""].join("\n"),
-      expectedPin: "claude-sonnet-5",
-      model: "claude-opus-4-8",
+      text: ["---", `name: ${USER_OWN}`, "model : claude-sonnet-5", "tools: [Read]", "---", "", "Body.", ""].join("\n"),
+      write: { model: "claude-opus-4-8" },
+      shown: { expected_pin: "claude-sonnet-5" },
       reason: "The written file would not read back as an agent file",
     },
+    { name: "a folded effort value set", text: agentMarkdown(USER_OWN, ["effort: >-", "  high"]), write: { effort: "low" }, shown: { expected_effort: "high" }, reason: "The written effort would not read back as the chosen effort" },
   ] as const;
   for (const row of rows) {
-    writeAgentFixtures();
-    writeFileSync(path.join(dir.agents, `${name}.md`), row.text, "utf8");
+    writeAgentTexts({ [USER_OWN]: row.text });
     const before = readAgentFolder();
-    const res = await putAgents({ model: row.model, agents: [{ name, expected_pin: row.expectedPin }] });
+    const res = await putAgents({ ...row.write, agents: [{ name: USER_OWN, ...row.shown }] });
     assert.strictEqual(res.statusCode, 200, `${row.name}: ${res.body}`);
-    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name, status: "refused", reason: row.reason, code: "read_back" }], row.name);
+    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: USER_OWN, status: "refused", reason: row.reason, code: "read_back" }], row.name);
     assert.deepStrictEqual(readAgentFolder(), before, `${row.name}: no file written`);
   }
 });
@@ -1213,7 +1217,7 @@ test("PUT agents: a pin that moved since the page loaded answers changed_since_l
   writeAgentFixtures();
   const res = await putAgents({ model: "claude-opus-4-8", agents: [{ name: "glass-atrium-intel-researcher", expected_pin: null }] });
   assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: "glass-atrium-intel-researcher", status: "changed_since_load" }]);
-  assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT);
+  assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), RESEARCHER_TEXT);
 });
 
 test("PUT agents: refused with nothing written when the roster, the folder list or the daemon apply cannot vouch for the write", async () => {
@@ -1235,7 +1239,7 @@ test("PUT agents: refused with nothing written when the roster, the folder list 
       process.env.MODEL_CONFIG_AGENTS_DIR = dir.agents;
       deleteDirectory(applyLockPath);
     }
-    assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT, `${row.name}: no write`);
+    assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), RESEARCHER_TEXT, `${row.name}: no write`);
   }
 });
 
@@ -1256,54 +1260,19 @@ test("PUT agents: a request with no monitor-page origin signal is refused before
     assert.strictEqual(res.statusCode, 403, row.name);
     assert.deepStrictEqual(res.json(), { error: "not_page_origin" }, row.name);
   }
-  assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT);
-});
-
-test("PUT agents: one row per apply names each agent with its old and new pin, the result and the page signal — never the body", async () => {
-  writeAgentFixtures();
-  const res = await putAgents({
-    model: "claude-opus-4-8",
-    agents: [
-      { name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" },
-      { name: "glass-atrium-zz-removed", expected_pin: null },
-    ],
-  });
-  assert.strictEqual(res.statusCode, 200);
-  type Row = { action_kind: string; result_code: string; payload: Record<string, unknown> };
-  let rows: Row[] = [];
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    rows = await getPrisma().$queryRaw<Row[]>`
-      SELECT action_kind, result_code::text AS result_code, payload FROM monitor.audit_log
-      WHERE payload->>'route' = ${AGENTS_URL} AND payload->'change'->'agents' @> '[{"name": "glass-atrium-zz-removed"}, {"name": "glass-atrium-intel-researcher", "status": "applied"}]'::jsonb
-        AND event_ts >= NOW() - INTERVAL '2 minutes'
-    `;
-    if (rows[0]?.result_code === "success") break;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.strictEqual(rows.length, 1);
-  assert.strictEqual(rows[0].action_kind, "model-config.agents");
-  assert.strictEqual(rows[0].result_code, "success");
-  assert.deepStrictEqual(rows[0].payload.change, {
-    signal: "fetch_metadata",
-    agents: [
-      { name: "glass-atrium-intel-researcher", old: "claude-sonnet-5", new: "claude-opus-4-8", status: "applied" },
-      { name: "glass-atrium-zz-removed", old: null, new: "claude-opus-4-8", status: "gone" },
-    ],
-  });
+  assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), RESEARCHER_TEXT);
 });
 
 // agent effort lines: GET /api/model-config + PUT /api/model-config/agents
 
-const RESEARCHER = "glass-atrium-intel-researcher";
-const SHIPS_NO_LEVEL = "glass-atrium-dev-beta";
-const STALE_COPY = "glass-atrium-design-designer";
-const USER_OWN = "glass-atrium-zz-hand-added";
-
-const getAgentPath = (name: string): string => path.join(dir.agents, `${name}.md`);
-
 /** The released researcher with its effort line replaced; null → the line removed. */
 function getResearcherText(effortLine: string | null): string {
   return RELEASED_RESEARCHER_TEXT.replace(`${RELEASE_EFFORT_LINE}\n`, effortLine === null ? "" : `${effortLine}\n`);
+}
+
+/** A researcher text with one more line at the end of its frontmatter. */
+function getTextWithLine(text: string, line: string): string {
+  return text.replace("scope: INTEL\n", `scope: INTEL\n${line}\n`);
 }
 
 /** Every fixture at its starting bytes, then the named agent files at the given text. */
@@ -1336,7 +1305,7 @@ test("GET: each agent carries its own effort level, the release's, and whose lin
 });
 
 test("PUT agents: one effort for several agents rewrites only each file's effort line — every other byte and every other file stays", async () => {
-  const pinned = RELEASED_RESEARCHER_TEXT.replace("scope: INTEL\n", "scope: INTEL\nmodel: claude-sonnet-5\n");
+  const pinned = getTextWithLine(RELEASED_RESEARCHER_TEXT, "model: claude-sonnet-5");
   writeAgentTexts({ [RESEARCHER]: pinned });
   const before = readAgentFolder();
   const res = await putAgents({
@@ -1414,7 +1383,7 @@ test("PUT agents: with no release copy at the installed release's hash a clear i
 test("PUT agents: a model and an effort in one request land in one write, and a moved value of either leaves the file", async () => {
   const text = getResearcherText("effort: low");
   const rows = [
-    { name: "both as the page showed them", shown: { expected_pin: null, expected_effort: "low" }, status: "applied", written: text.replace("effort: low\n", "effort: max\n").replace("scope: INTEL\n", "scope: INTEL\nmodel: claude-opus-4-8\n") },
+    { name: "both as the page showed them", shown: { expected_pin: null, expected_effort: "low" }, status: "applied", written: getTextWithLine(getResearcherText("effort: max"), "model: claude-opus-4-8") },
     { name: "the pin moved", shown: { expected_pin: "claude-sonnet-5", expected_effort: "low" }, status: "changed_since_load", written: text },
     { name: "the level moved", shown: { expected_pin: null, expected_effort: "high" }, status: "changed_since_load", written: text },
   ] as const;
@@ -1430,7 +1399,7 @@ test("PUT agents: a model and an effort in one request land in one write, and a 
 test("PUT agents: a hand-written value outside the levels keeps its agent writable — a model leaves it, a level replaces it", async () => {
   const text = getResearcherText("effort: High");
   const rows = [
-    { name: "a model", payload: { model: "claude-opus-4-8", agents: [{ name: RESEARCHER, expected_pin: null }] }, written: text.replace("scope: INTEL\n", "scope: INTEL\nmodel: claude-opus-4-8\n") },
+    { name: "a model", payload: { model: "claude-opus-4-8", agents: [{ name: RESEARCHER, expected_pin: null }] }, written: getTextWithLine(text, "model: claude-opus-4-8") },
     { name: "a level", payload: { effort: "low", agents: [{ name: RESEARCHER, expected_effort: "unknown" }] }, written: getResearcherText("effort: low") },
   ] as const;
   for (const row of rows) {
@@ -1441,29 +1410,14 @@ test("PUT agents: a hand-written value outside the levels keeps its agent writab
   }
 });
 
-test("PUT agents: an effort write that would touch more than one effort line is refused and never written", async () => {
-  const rows = [
-    { name: "two effort lines", text: getResearcherText("effort: high\neffort: low"), refusal: { reason: "Frontmatter could not be parsed" } },
-    { name: "a folded effort value", text: getResearcherText("effort: >-\n  high"), refusal: { reason: "The written effort would not read back as the chosen effort", code: "read_back" } },
-  ] as const;
-  for (const row of rows) {
-    writeAgentTexts({ [RESEARCHER]: row.text });
-    const res = await putAgents({ effort: "low", agents: [{ name: RESEARCHER, expected_effort: "high" }] });
-    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: RESEARCHER, status: "refused", ...row.refusal }], `${row.name}: ${res.body}`);
-    assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), row.text, `${row.name}: no write`);
-  }
-});
-
 test("PUT agents: more than one line of a field stops only a request that writes that field", async () => {
   const twoEffortLines = RELEASED_RESEARCHER_TEXT.replace("cited sources. Use", "cited sources.\neffort: is spent on reading. Use");
   const twoModelLines = RESEARCHER_TEXT.replace("cited sources. Use", "cited sources.\nmodel: is one word of this prose. Use");
-  const model = { write: { model: "claude-opus-4-8" }, line: "model: claude-opus-4-8\n" };
-  const effort = { write: { effort: "low" }, line: "effort: low\n" };
   const rows = [
-    { name: "a model beside two effort lines", text: twoEffortLines, write: model.write, shown: { expected_pin: null }, result: { status: "applied" }, written: twoEffortLines.replace("scope: INTEL\n", `scope: INTEL\n${model.line}`) },
-    { name: "an effort beside two model lines", text: twoModelLines, write: effort.write, shown: { expected_effort: null }, result: { status: "applied" }, written: twoModelLines.replace("scope: INTEL\n", `scope: INTEL\n${effort.line}`) },
-    { name: "an effort over two effort lines", text: twoEffortLines, write: effort.write, shown: { expected_effort: "high" }, result: { status: "refused", reason: "More than one effort line" }, written: twoEffortLines },
-    { name: "a model over two model lines", text: twoModelLines, write: model.write, shown: { expected_pin: "claude-sonnet-5" }, result: { status: "refused", reason: "More than one model line" }, written: twoModelLines },
+    { name: "a model beside two effort lines", text: twoEffortLines, write: { model: "claude-opus-4-8" }, shown: { expected_pin: null }, result: { status: "applied" }, written: getTextWithLine(twoEffortLines, "model: claude-opus-4-8") },
+    { name: "an effort beside two model lines", text: twoModelLines, write: { effort: "low" }, shown: { expected_effort: null }, result: { status: "applied" }, written: getTextWithLine(twoModelLines, "effort: low") },
+    { name: "an effort over two effort lines", text: twoEffortLines, write: { effort: "low" }, shown: { expected_effort: "high" }, result: { status: "refused", reason: "More than one effort line" }, written: twoEffortLines },
+    { name: "a model over two model lines", text: twoModelLines, write: { model: "claude-opus-4-8" }, shown: { expected_pin: "claude-sonnet-5" }, result: { status: "refused", reason: "More than one model line" }, written: twoModelLines },
   ] as const;
   for (const row of rows) {
     writeAgentTexts({ [RESEARCHER]: row.text });
@@ -1507,25 +1461,36 @@ test("PUT agents: with the pricing roster unreadable an effort alone still appli
   }
 });
 
-/** The `change` of the closed audit row of the apply that named `goneName`. */
-async function getAuditedChange(goneName: string): Promise<unknown> {
-  type Row = { result_code: string; payload: { change?: unknown } };
-  let rows: Row[] = [];
+interface ApplyAuditRow {
+  action_kind: string;
+  result_code: string;
+  payload: { change?: unknown };
+}
+
+/** The closed audit row of the apply that named `goneName`. */
+async function getAuditRow(goneName: string): Promise<ApplyAuditRow> {
+  let rows: ApplyAuditRow[] = [];
   for (let attempt = 0; attempt < 20; attempt += 1) {
-    rows = await getPrisma().$queryRaw<Row[]>`
-      SELECT result_code::text AS result_code, payload FROM monitor.audit_log
+    rows = await getPrisma().$queryRaw<ApplyAuditRow[]>`
+      SELECT action_kind, result_code::text AS result_code, payload FROM monitor.audit_log
       WHERE payload->>'route' = ${AGENTS_URL} AND payload->'change'->'agents' @> ${JSON.stringify([{ name: goneName }])}::jsonb
         AND event_ts >= NOW() - INTERVAL '2 minutes'
     `;
     if (rows[0]?.result_code === "success") break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  assert.strictEqual(rows.length, 1, "one row per apply");
-  return rows[0].payload.change;
+  assert.strictEqual(rows.length, 1, `${goneName}: one row per apply`);
+  return rows[0];
 }
 
-test("PUT agents: the apply's audit row carries each agent's old and new effort, beside the pin only when a model was written", async () => {
+test("PUT agents: one audit row per apply names each agent with its result, the page signal and the old and new value of each field written — never the body", async () => {
   const rows = [
+    {
+      gone: "glass-atrium-zz-removed-pin",
+      write: { model: "claude-opus-4-8" },
+      shown: { expected_pin: "claude-sonnet-5" },
+      audited: { applied: { old: "claude-sonnet-5", new: "claude-opus-4-8" }, gone: { old: null, new: "claude-opus-4-8" } },
+    },
     {
       gone: "glass-atrium-zz-removed-level",
       write: { effort: "release" },
@@ -1535,24 +1500,26 @@ test("PUT agents: the apply's audit row carries each agent's old and new effort,
     {
       gone: "glass-atrium-zz-removed-both",
       write: { model: "claude-opus-4-8", effort: "max" },
-      shown: { expected_pin: null, expected_effort: "low" },
+      shown: { expected_pin: "claude-sonnet-5", expected_effort: "low" },
       audited: {
-        applied: { old: null, new: "claude-opus-4-8", effort: { old: "low", new: "max" } },
+        applied: { old: "claude-sonnet-5", new: "claude-opus-4-8", effort: { old: "low", new: "max" } },
         gone: { old: null, new: "claude-opus-4-8", effort: { old: null, new: "max" } },
       },
     },
   ] as const;
   for (const row of rows) {
-    writeAgentTexts({ [RESEARCHER]: getResearcherText("effort: low") });
+    writeAgentTexts({ [RESEARCHER]: getTextWithLine(getResearcherText("effort: low"), "model: claude-sonnet-5") });
     const res = await putAgents({ ...row.write, agents: [RESEARCHER, row.gone].map((name) => ({ name, ...row.shown })) });
     assert.strictEqual(res.statusCode, 200, res.body);
-    assert.deepStrictEqual(await getAuditedChange(row.gone), {
+    const { action_kind, result_code, payload } = await getAuditRow(row.gone);
+    assert.deepStrictEqual([action_kind, result_code], ["model-config.agents", "success"], row.gone);
+    assert.deepStrictEqual(payload.change, {
       signal: "fetch_metadata",
       agents: [
         { name: RESEARCHER, ...row.audited.applied, status: "applied" },
         { name: row.gone, ...row.audited.gone, status: "gone" },
       ],
-    });
+    }, row.gone);
   }
 });
 
@@ -1566,8 +1533,6 @@ async function loadScreenReason(): Promise<(result: AgentPinResult) => string> {
 
 test("PUT agents: each refusal the route gives reads as the screen's own words, never its lowercased server text", async () => {
   const getScreenReason = await loadScreenReason();
-  const handAdded = "glass-atrium-zz-hand-added";
-  const writeHandAdded = (lines: string[]) => writeFileSync(path.join(dir.agents, `${handAdded}.md`), lines.join("\n"), "utf8");
   const researcher = { name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" };
   type Row = { name: string; arrange: () => void; agent: { name: string; expected_pin: string | null }; code: AgentPinRefusalCode };
   const rows: Row[] = [
@@ -1575,14 +1540,8 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
     { name: "a folder that refuses the write", arrange: () => chmodSync(dir.agents, 0o500), agent: researcher, code: "write_failed" },
     {
       name: "a write that would change the body",
-      arrange: () => writeHandAdded(["---", `name: ${handAdded}`, "tools: [Read]", "--- ", "", "Body.", "", "---", "", "More body.", ""]),
-      agent: { name: handAdded, expected_pin: null },
-      code: "read_back",
-    },
-    {
-      name: "a written model that would not read back",
-      arrange: () => writeHandAdded(["---", `name: ${handAdded}`, "model: >-", "  claude-sonnet-5", "tools: [Read]", "---", "", "Body.", ""]),
-      agent: { name: handAdded, expected_pin: "claude-sonnet-5" },
+      arrange: () => writeFileSync(getAgentPath(USER_OWN), ["---", `name: ${USER_OWN}`, "tools: [Read]", "--- ", "", "Body.", "", "---", "", "More body.", ""].join("\n"), "utf8"),
+      agent: { name: USER_OWN, expected_pin: null },
       code: "read_back",
     },
   ];
@@ -1651,7 +1610,6 @@ test("PUT agents: a second apply while one is in flight, on either listener, ans
 
 test("PUT agents: past the per-route window every request on either listener answers 429 until the window ends", async () => {
   const [first, second] = [await buildOtherListener(), await buildOtherListener()];
-  resetAgentPinWriteState();
   try {
     const statuses: number[] = [];
     for (let hit = 0; hit < AGENT_PIN_WRITE_LIMIT.limit; hit += 1) {
@@ -1660,7 +1618,6 @@ test("PUT agents: past the per-route window every request on either listener ans
     assert.deepStrictEqual(statuses, Array(AGENT_PIN_WRITE_LIMIT.limit).fill(400));
     assert.deepStrictEqual([(await putAgents({}, second)).statusCode, (await putAgents({}, first)).statusCode], [429, 429]);
   } finally {
-    resetAgentPinWriteState();
     await Promise.all([first.close(), second.close()]);
   }
 });
