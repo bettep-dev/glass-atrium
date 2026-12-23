@@ -140,6 +140,9 @@ write_full_settings() {
     ],
     "SessionEnd": [
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/queue-session-deregister.sh" } ] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] }
     ]
   }
 }
@@ -230,7 +233,7 @@ drop_group() {
   run_doctor_ga_sandbox
   summary="$(grep '^.*== doctor: ' <<<"${output}" | tail -n 1)"
   [[ -n "${summary}" && "${output}" == *"ok   : permission hooks: "* ]] || { echo "${output}"; return 1; }
-  jq '.hooks.PermissionRequest = [{hooks: [{type: "command", command: "/tmp/answer.sh"}]}]' "${SETTINGS}" >"${SETTINGS}.new"
+  jq '.hooks.PermissionRequest += [{hooks: [{type: "command", command: "/tmp/answer.sh"}]}]' "${SETTINGS}" >"${SETTINGS}.new"
   mv -f "${SETTINGS}.new" "${SETTINGS}"
   run_doctor_ga_sandbox
   [[ "${output}" == *"note : permission hooks: ${SETTINGS} binds 1 hook(s) to PermissionRequest"* && "$(grep '^.*== doctor: ' <<<"${output}" | tail -n 1)" == "${summary}" ]] || {

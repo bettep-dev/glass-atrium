@@ -76,6 +76,21 @@ set_permission_answer_settings() {
   set_answer_settings_from 0 "${uid}" "${home}/${ANSWER_SETTINGS_HALVES}" "${ANSWER_SETTINGS_FILE}" "${ANSWER_SETTINGS_FOLDERS[@]}"
 }
 
+# set_permission_report_port — sets ANSWER_SETTINGS_PORT, and nothing else, to the port the settings file states: a
+# report of a waiting prompt carries no answer, so neither the level nor a half is asked. Empty when the file cannot be
+# vouched for. Always status 0; the precondition above holds here too.
+set_permission_report_port() {
+  local port="" switch_digest="" check_digest=""
+  delete_answer_settings
+  [[ "${ANSWER_SETTINGS_SYSTEM}" == Darwin ]] || return 0
+  # shellcheck disable=SC2310  # the status is the verdict
+  if set_answer_settings_stored 0 "${ANSWER_SETTINGS_FILE}" "${ANSWER_SETTINGS_FOLDERS[@]}"; then
+    port="${ANSWER_SETTINGS_PORT}"
+  fi
+  delete_answer_settings
+  ANSWER_SETTINGS_PORT="${port}"
+}
+
 # get_answer_settings_home — the account's home folder from the account database, never from HOME, which a project
 # can set. Nothing where that database cannot be asked this way.
 get_answer_settings_home() {

@@ -97,6 +97,20 @@ array_rows() {
   }
 }
 
+@test "the permission hook is bound once, for every tool, with a timeout its own deadline ends inside" {
+  local deadline options
+  [[ "$(array_rows | grep -F queue-permission-prompt.sh)" == $'PermissionRequest\tqueue-permission-prompt.sh\t' ]] || {
+    echo "binding rows: $(array_rows | grep -F queue-permission-prompt.sh)"
+    return 1
+  }
+  deadline="$(sed -n 's/^readonly REPORT_DEADLINE_S=\([0-9]*\)$/\1/p' "${GA}/hooks/queue-permission-prompt.sh")"
+  options="$(drive_engine get_expected_binding_option_rows | awk -F '\t' '$2 == "queue-permission-prompt.sh" { print $3 }')"
+  jq -e --argjson deadline "${deadline:-null}" '$deadline != null and keys == ["timeout"] and .timeout > $deadline' <<<"${options}" >/dev/null 2>&1 || {
+    echo "deadline=${deadline} options=${options:-none}"
+    return 1
+  }
+}
+
 # Run one engine function inside the initialized engine; stdout = its output.
 drive_engine() {
   env GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
