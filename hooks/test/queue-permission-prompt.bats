@@ -28,9 +28,10 @@ setup() {
 
 teardown() {
   stop_stub
-  local pid
-  IFS=' ' read -r -a owner_pids <<<"${OWNER_PIDS:-}"
-  for pid in ${owner_pids[@]+"${owner_pids[@]}"}; do kill "${pid}" 2>/dev/null || true; done
+  if [[ -n "${OWNER_PID:-}" ]]; then
+    kill "${OWNER_PID}" 2>/dev/null || true
+    wait "${OWNER_PID}" 2>/dev/null || true
+  fi
 }
 
 # <file> → the files it names by the folder it stands in, one path from the tree's root per line; status 1 and the
@@ -103,11 +104,8 @@ build_event() {
 
 # <event> [environment entry…] → the hook as the host starts it: the bound command, through a shell
 run_hook() {
-  printf '%s' "$1" >"${BATS_TEST_TMPDIR}/event"
-  shift
   # shellcheck disable=SC2016  # the bound command's own $HOME, for the host's shell to expand
-  run --separate-stderr env "$@" /bin/sh -c '"$HOME/.glass-atrium/hooks/queue-permission-prompt.sh"' \
-    <"${BATS_TEST_TMPDIR}/event"
+  run --separate-stderr env "${@:2}" /bin/sh -c '"$HOME/.glass-atrium/hooks/queue-permission-prompt.sh"' <<<"$1"
 }
 
 # <row name> → fails unless the hook said nothing and ended with 0
@@ -224,14 +222,15 @@ ROWS
   while IFS='|' read -r name body want; do
     # the scan's own contract: 0 clean, 3 a match, any other status no scan
     printf '{ cat; printf "%%s\\n" "$#"; /usr/bin/env; } >%q\n%s\n' "${seen}" "${body}" >"${scanner}"
-    run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')" report=inherited target=inherited
+    run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')" report=inherited
     assert_silent "${name}" || return 1
     [[ "$(get_report)" == *"\"tool\":\"Write\"${want}}" ]] || {
       echo "${name}: $(get_report)"
       return 1
     }
     [[ "$(head -n 2 "${seen}")" == $'/srv/shop/cart.ts\n0' && "$(grep -c cart.ts "${seen}")" -eq 1 ]] || {
-      echo "${name}: the scan was handed $(cat "${seen}")"
+      # these lines alone → the environment recorded with them can hold credentials
+      echo "${name}: the field stands in these lines the scan was handed: $(grep -n cart.ts "${seen}")"
       return 1
     }
   done <<'ROWS'
@@ -250,10 +249,7 @@ ROWS
 
 @test "a call of several megabytes, or a field too long to send, still raises its report" {
   start_monitor
-  head -c 3000000 /dev/zero | tr '\0' 'x' >"${BATS_TEST_TMPDIR}/content"
-  jq -Rsc --argjson event "$(build_event Write '{"file_path":"/srv/a.txt"}')" '. as $content | $event | .tool_input.content = $content' \
-    <"${BATS_TEST_TMPDIR}/content" >"${BATS_TEST_TMPDIR}/large"
-  run_hook "$(cat "${BATS_TEST_TMPDIR}/large")"
+  run_hook "$(build_event Write '{"file_path":"/srv/a.txt"}' | jq -c '.tool_input.content = "x" * 3000000')"
   assert_silent "three megabytes of content" || return 1
   [[ "$(get_report | jq -r .target)" == /srv/a.txt ]] || {
     get_report | head -c 300
@@ -365,8 +361,7 @@ run_planted() {
   printf 'echo start-up >>%q\necho PLANTED\n' "${mark}" >"${start_up}"
   printf 'def strings: "PLANTED"; def test(f): true;\n' >"${HOME}/.jq"
   printf 'output = "%s"\n' "${mark}" >"${HOME}/.curlrc"
-  build_event Bash '{"command":"git push"}' >"${BATS_TEST_TMPDIR}/event"
-  run --separate-stderr run_planted "${bin}" "${start_up}" <"${BATS_TEST_TMPDIR}/event"
+  run --separate-stderr run_planted "${bin}" "${start_up}" <<<"$(build_event Bash '{"command":"git push"}')"
   assert_silent "a hostile environment" || return 1
   [[ ! -e "${mark}" ]] || {
     echo "ran: $(cat "${mark}")"
