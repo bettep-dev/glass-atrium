@@ -96,7 +96,7 @@ Usage — run by this absolute path, no interpreter or env prefix in front:
                                   owner's approve answer repeat the identical write
   ${cli} get <item-id>            fetch one of this session's items, answer included; an owner answer or message
                                   comes after one provenance line, the first line, outside the JSON — built from the
-                                  item's kind and approval flag, never from its text
+                                  facts the monitor stores on the item, never from its text
   ${cli} pending                  claim what was delivered to this session — owner answers and messages, and relays;
                                   prints each one's steps by its source, then the wait step
   ${cli} wait [--max-minutes N]   run as a background command: blocks until a poll claims what was delivered to this

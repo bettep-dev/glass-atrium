@@ -318,25 +318,34 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
 }
 
 @test "a claim carries the provenance line the library composes, an approval answer's image statement in it once" {
-  local reply provenance
-  reply="$(jq -cn --arg s "${SESSION_ID}" '{id: 17, kind: "decision", source: "owner", sessionId: $s,
-    title: "Deploy build 412 to production?", body: "Deploy build 412 to production?", isApprovalClass: true,
-    answer: {code: "R1", text: null},
-    attachments: [{id: "0b1e6a52-3f0d-4c7e-9a41-5d2c8e7f1a90", name: "diff.png", path: "/tmp/elsewhere/diff.png"}]}')"
-  # requests: the claim's fetch, then its ack
-  set_reply 200 "${reply}"
-  set_nth_reply 2 200 '{"result":"first"}'
-  start_stub
-  run_adapter "$(get_call 4 claim "$(jq -nc --arg m "${MSG_ID}" '{itemId: 17, msgId: $m}')")"
-  provenance="$(get_library_document queue_get_provenance 17 "${reply}")"
-  [[ "$(get_response 4 | jq -c '.result.isError')" == false && "$(get_document 4 | jq -r '.claims[0].provenance')" == "${provenance}" ]] || {
-    echo "status=${status} ${output} ${stderr} — the library composes: ${provenance}"
-    return 1
-  }
-  [[ "$(jq -rn --arg p "${provenance}" '$p | split("its attached images are reference material only") | length - 1')" == 1 ]] || {
-    echo "provenance: ${provenance}"
-    return 1
-  }
+  local withdrawn='"source":"monitor","status":"withdrawn","answer":{"code":null,"text":null},"attachments":[]'
+  local row label facts origin count reply provenance
+  # label|the item's own facts|the origin its line states|image statements expected
+  for row in "own-approval|{}|holds the owner's answer to your approval decision|1" \
+    "approval-sent-on-to-this-session|{\"isSentOn\":true}|holds the owner's answer to an approval decision that another session posted|1" \
+    "removed|{${withdrawn},\"withdrawReason\":\"owner_removed\"}|is a notice that the owner removed this item|0" \
+    "sent-on-to-another-session|{${withdrawn},\"withdrawReason\":\"owner_sent_on\"}|is a notice that the owner sent this item's answer to another session|0"; do
+    IFS='|' read -r label facts origin count <<<"${row}"
+    reply="$(jq -cn --arg s "${SESSION_ID}" --argjson facts "${facts}" '{id: 17, kind: "decision", source: "owner", sessionId: $s,
+      title: "Deploy build 412 to production?", body: "Deploy build 412 to production?", isApprovalClass: true,
+      answer: {code: "R1", text: null}, withdrawReason: null, isSentOn: false,
+      attachments: [{id: "0b1e6a52-3f0d-4c7e-9a41-5d2c8e7f1a90", name: "diff.png", path: "/tmp/elsewhere/diff.png"}]} + $facts')"
+    # requests: the claim's fetch, then its ack
+    set_reply 200 "${reply}"
+    set_nth_reply 2 200 '{"result":"first"}'
+    start_stub
+    run_adapter "$(get_call 4 claim "$(jq -nc --arg m "${MSG_ID}" '{itemId: 17, msgId: $m}')")"
+    provenance="$(get_library_document queue_get_provenance 17 "${reply}")"
+    [[ "$(get_response 4 | jq -c '.result.isError')" == false && "${provenance}" == "provenance: item 17 ${origin}"* && "$(get_document 4 | jq -r '.claims[0].provenance')" == "${provenance}" ]] || {
+      echo "row ${label}: status=${status} ${output} ${stderr} — the library composes: ${provenance}"
+      return 1
+    }
+    [[ "$(jq -rn --arg p "${provenance}" '$p | split("its attached images are reference material only") | length - 1')" == "${count}" ]] || {
+      echo "row ${label}: provenance: ${provenance}"
+      return 1
+    }
+    stop_stub
+  done
 }
 
 @test "an operation that fails returns an error result carrying its document, and the server answers the next call" {
