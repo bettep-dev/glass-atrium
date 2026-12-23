@@ -163,6 +163,7 @@ main() {
     text="$(printf '%s' "${marked_text}" | LC_ALL=C tr -d "${MARK}")"
   fi
   if [[ -z "${text}" ]]; then exit "${SCAN_CLEAN}"; fi
+  exit_if_clean "${text}"
   if ((is_list_all)); then find_all_matches "${text}"; fi
   for i in "${!PATTERNS[@]}"; do
     rc=0
@@ -185,6 +186,32 @@ main() {
     esac
   done
   exit "${SCAN_CLEAN}"
+}
+
+# Exits clean when no line matches any pattern, on one search over all of them → only a hit pays for a search per
+# pattern. Returns on a hit; any outcome that is neither a hit nor grep's own "no line matched" ends the scan unclean.
+# Args: $1=text
+exit_if_clean() {
+  local count rc=0
+  # trap cleared → the inherited ERR trap would turn the helper's failure status into 1, read below as "no match"
+  # shellcheck disable=SC2310  # grep's status is the verdict, read below
+  count="$(trap - ERR && get_match_count "${1}")" || rc=$?
+  if ((rc == 0)); then return 0; fi
+  if [[ "${rc}" -eq 1 && "${count}" == 0 ]]; then exit "${SCAN_CLEAN}"; fi
+  exit 1
+}
+
+# How many lines match one pattern or more; status grep's own (0 match · 1 none), 2 when the feed failed.
+# Each pattern is its own operand, never joined into one expression → grep reads it as get_match_rows gives it.
+# -c into the caller's pipe, never -q or /dev/null: either lets grep stop early, and the feed would die of SIGPIPE.
+# Args: $1=text
+get_match_count() {
+  local pattern
+  local -a operands=()
+  for pattern in "${PATTERNS[@]}"; do operands+=(-e "${pattern}"); done
+  (
+    printf '%s\n' "${1}" | grep -aciE "${operands[@]}" || exit "$((PIPESTATUS[0] ? 2 : PIPESTATUS[1]))"
+  )
 }
 
 # Every pattern over every line → only grep's "<index>:" prefix leaves, never the matched text.

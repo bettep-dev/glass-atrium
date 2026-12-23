@@ -314,6 +314,20 @@ get_leaking_children() {
   done
 }
 
+# A search per pattern on every clean text costs enough process starts for a loaded machine to end the scan at its caller's limit.
+@test "scanner starts one search process for a clean text, whichever flags it is given" {
+  local log="${BATS_TEST_TMPDIR}/env.log" bin flags children
+  bin="$(make_env_recorders "${log}" grep awk python3)"
+  for flags in "" "${SCAN_LIST_FLAG}" "--kept-marked" "${SCAN_LIST_FLAG} --kept-marked"; do
+    : >"${log}"
+    # shellcheck disable=SC2086  # each row is zero or more flags
+    PATH="${bin}:${PATH}" run "${SCANNER}" ${flags} <<<$'export const answer = 42\nexport const other = 43'
+    children="$(sed -n 's/^child: //p' "${log}")"
+    [[ "${status}" -eq "${SCAN_CLEAN}" && "${children}" == grep ]] \
+      || { echo "${flags:-no flag}: status ${status}: ${output}; children: ${children}"; return 1; }
+  done
+}
+
 @test "scanner refuses every argument but the list-all flag alone, so text is taken from stdin only" {
   local names=() rows=() args=() i
   names=("the text as an argument" "the list-all flag beside the text" "an unknown flag")
