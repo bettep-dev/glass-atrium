@@ -55,14 +55,18 @@ teardown() {
   stop_stub
 }
 
-# One row per pattern class: row name · expected code · expected pattern name · synthetic text.
+# One row per pattern and per top-level alternative of one, each a text no other matches: row name · expected code · expected pattern name · synthetic text.
 set_pattern_rows() {
   local upper="PASS""WORD"
   upper="${upper}: hunter2hunter2"
   ROW_NAMES=() ROW_CODES=() ROW_LABELS=() ROW_TEXTS=()
   add_row "AWS access key" SEC-001 "AWS Access Key" "const k = ${AWS_FIXTURE}"
   add_row "GitHub token" SEC-002 "GitHub Token" "const t = ${GHP_FIXTURE}"
+  add_row "GitHub fine-grained token" SEC-002 "GitHub Token" "const t = github_""pat_0123456789abcdefghijkl"
+  add_row "GitLab token" SEC-002 "GitHub Token" "const t = glp""at-0123456789abcdefghij"
   add_row "sk- API key" SEC-003 "API Key (sk-)" "key sk-""abcdefghijklmnopqrstu"
+  add_row "sk- API key with a vendor part" SEC-003 "API Key (sk-)" "key sk-""ant-0123456789-abcdefghi"
+  add_row "live payment key" SEC-003 "API Key (sk-)" "key rk_""live_0123456789abcdefghij"
   add_row "JWT" SEC-004 "JWT Token" "Bearer eyJhbGciOiJIUzI1NiJ9"".""eyJzdWIiOiIxIn0"
   add_row "postgres URL with user" SEC-005 "DB connection string" "url postgres:""//app:pw@db.internal/app"
   add_row "mongodb+srv URL with user" SEC-006 "MongoDB connection string" "url mongodb+srv:""//app:pw@cluster.example"
@@ -71,6 +75,7 @@ set_pattern_rows() {
   add_row "lower-case credential assignment" SEC-013 "Generic credential assignment" "${CRED_FIXTURE}"
   add_row "upper-case credential assignment" SEC-013 "Generic credential assignment" "${upper}"
   add_row "PEM private key header" SEC-014 "PEM private key" "-----BEGIN RSA PRIVATE"" KEY-----"
+  add_row "mixed-case PEM private key header" SEC-014 "PEM private key" "-----Begin Rsa Private"" Key-----"
   add_row "service-account private key field" SEC-015 "Service-account private key" '{"private_key": "-----''BEGIN'
   add_row "service-account type marker" SEC-015 "Service-account JSON marker" '{"type": "service''_account"}'
 }
@@ -200,13 +205,18 @@ print(json.dumps(get_value(json.load(sys.stdin))))'
   done
 }
 
-@test "scanner stdin entry: every pattern class replies its code and name, never the text" {
-  local i
-  for i in "${!ROW_NAMES[@]}"; do
-    run "${SCANNER}" <<<"${ROW_TEXTS[${i}]}"
-    [[ "${status}" -eq "${SCAN_MATCH}" ]] || { echo "${ROW_NAMES[${i}]}: status ${status}: ${output}"; return 1; }
-    [[ "${output}" == "${ROW_CODES[${i}]}"$'\t'"${ROW_LABELS[${i}]}" ]] \
-      || { echo "${ROW_NAMES[${i}]}: ${output}"; return 1; }
+# Every clean verdict rests on the one search over all patterns, under the grep and the locale the caller has → each
+# alternative is found alone in both. The monitor scans in the C locale, the hook in the user's.
+@test "scanner stdin entry: every pattern alternative alone replies its code and name, never the text, in the C and a UTF-8 locale" {
+  local i locale utf8_locale
+  utf8_locale="$(locale -a | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found }')"
+  [[ -n "${utf8_locale}" ]] || { echo "no UTF-8 locale on this machine"; return 1; }
+  for locale in C "${utf8_locale}"; do
+    for i in "${!ROW_NAMES[@]}"; do
+      LC_ALL="${locale}" run "${SCANNER}" <<<"${ROW_TEXTS[${i}]}"
+      [[ "${status}" -eq "${SCAN_MATCH}" && "${output}" == "${ROW_CODES[${i}]}"$'\t'"${ROW_LABELS[${i}]}" ]] \
+        || { echo "${locale} · ${ROW_NAMES[${i}]}: status ${status}: ${output}"; return 1; }
+    done
   done
 }
 

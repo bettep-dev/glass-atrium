@@ -7,7 +7,7 @@ import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync,mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,7 +23,7 @@ import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
-import { SCAN } from "../src/server/queue/relay-scan.js";
+import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -866,6 +866,34 @@ describe("post secret scan", () => {
     const response = await postWithScanner(sessionId, "three-seconds", "cat > /dev/null\nsleep 3\nexit 0");
     assert.equal(response.statusCode, 201, response.body);
     assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 1);
+  });
+
+  test("scans asked for at the same moment run at most SCAN.PROCESSES_MAX scanners at once, and each still gets its verdict", async () => {
+    const scanner = path.join(fixtureRoot, "counts-itself.sh");
+    const log = `${scanner}.log`;
+    writeFileSync(scanner, `#!/bin/bash\ncat > /dev/null\necho 1 >> "$0.log"\nsleep 0.3\necho -1 >> "$0.log"\n`, { mode: 0o755 });
+
+    const outcomes = await Promise.all(Array.from({ length: SCAN.PROCESSES_MAX * 3 }, () => scanText(scanner, "Every probe passed.", { route: "post", timeoutMs: 60_000 })));
+
+    let running = 0;
+    const counts = readFileSync(log, "utf8").trim().split("\n").map((step) => (running += Number(step)));
+    assert.deepEqual(new Set(outcomes.map((outcome) => outcome.verdict)), new Set(["clean"]));
+    assert.ok(Math.max(...counts) <= SCAN.PROCESSES_MAX, `${Math.max(...counts)} scanners at once`);
+  });
+
+  test("a scan still waiting for its turn at its limit gives no verdict and starts no scanner", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const held = path.join(fixtureRoot, "never-ends-held.sh");
+    const waiting = path.join(fixtureRoot, "marks-its-start.sh");
+    writeFileSync(held, "#!/bin/bash\nexec sleep 60\n", { mode: 0o755 });
+    writeFileSync(waiting, `#!/bin/bash\ntouch "$0.started"\n`, { mode: 0o755 });
+
+    const holders = Array.from({ length: SCAN.PROCESSES_MAX }, () => scanText(held, "held", { route: "post", timeoutMs: 6_000 }));
+    const outcome = await scanText(waiting, "waiting", { route: "post", timeoutMs: 3_000 });
+    await Promise.all(holders);
+
+    assert.equal(outcome.verdict, "unavailable");
+    assert.equal(existsSync(`${waiting}.started`), false);
   });
 
   test("the scan limit leaves the queue client at least two seconds of its request limit to get the refusal", () => {

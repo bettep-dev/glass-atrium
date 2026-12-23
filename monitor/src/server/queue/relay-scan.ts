@@ -5,10 +5,13 @@ import { type ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 
 import { logger } from "../logger.js";
+import { TurnLine } from "../turn-line.js";
 
 export const SCAN = {
   // under the queue client's own limit per request (scripts/lib/queue-ops.sh → QUEUE_OPS_MAX_TIME_S, test-bound) → the sender gets the refusal, not its own timeout
   TIMEOUT_MS: 6_000,
+  // scanners at once across every route → a burst of posts cannot fork without bound on the machine that is already slow
+  PROCESSES_MAX: 4,
   STDOUT_CAP_CHARS: 256,
   EXIT_CLEAN: 0,
   EXIT_MATCH: 3,
@@ -40,13 +43,16 @@ interface ScannerRun {
   error?: Error;
 }
 
+const scanLine = new TurnLine(SCAN.PROCESSES_MAX);
+
 /**
  * Scans the text in one scanner run; a scanner past its timeout is killed with its whole process group.
+ * The timeout covers the wait for a turn too → the sender's own limit holds however long the line is.
  * @param text - every form the checks read, one per line (raw, normalized with case kept, normalized and case-folded)
  */
 export async function scanText(scannerPath: string, text: string, { route, timeoutMs = SCAN.TIMEOUT_MS }: ScanSource): Promise<ScanOutcome> {
   const startedAt = performance.now();
-  const run = await runScanner(scannerPath, text, timeoutMs);
+  const run = await runScannerInTurn(scannerPath, text, timeoutMs);
   if (run.error === undefined && run.code === SCAN.EXIT_CLEAN) return { verdict: "clean" };
   if (run.error === undefined && run.code === SCAN.EXIT_MATCH) {
     const pattern = run.stdout.split("\t")[0] ?? "";
@@ -54,6 +60,22 @@ export async function scanText(scannerPath: string, text: string, { route, timeo
   }
   logFailure(route, run, { elapsedMs: Math.round(performance.now() - startedAt), timeoutMs });
   return { verdict: "unavailable" };
+}
+
+async function runScannerInTurn(scannerPath: string, text: string, timeoutMs: number): Promise<ScannerRun> {
+  const endsAt = performance.now() + timeoutMs;
+  let giveBack: () => void;
+  try {
+    giveBack = await scanLine.take(AbortSignal.timeout(timeoutMs));
+  } catch {
+    // the timeout is the one thing that ends the wait → reported as the timeout it is
+    return { code: null, signal: null, stdout: "", isTimedOut: true };
+  }
+  try {
+    return await runScanner(scannerPath, text, endsAt - performance.now());
+  } finally {
+    giveBack();
+  }
 }
 
 function runScanner(scannerPath: string, text: string, timeoutMs: number): Promise<ScannerRun> {
