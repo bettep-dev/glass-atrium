@@ -1817,20 +1817,36 @@ describe("owner withdrawal notice", () => {
     assert.deepEqual([await getStatus(BigInt(itemId)), await pull(sessionId)], ["withdrawn", []]);
   });
 
+  test("a session back inside the ack window of the pull that carried the answer is told of the removal at its next pull, and that claim alone then holds the notice", async () => {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+    const getWaiting = async (): Promise<number[]> => (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json().answeredItemIds;
+    await pull(sessionId);
+    await endSession(sessionId);
+    await removal.withdraw(itemId);
+    await setLive(sessionId);
+
+    const [waiting, claims] = [await getWaiting(), await pull(sessionId)];
+    const [waitingBesideClaim, repeat] = [await getWaiting(), await pull(sessionId)];
+
+    assert.deepEqual([waiting, claims.map((claim) => [claim.id.item, claim.source])], [[itemId], [[itemId, "monitor"]]]);
+    assert.deepEqual([waitingBesideClaim, repeat], [[], []]);
+  });
+
   /** Each hands the answer to its session, which ends with it unacked, and returns that delivery's msg id. */
   const deliveries = [
     {
       route: "pull",
-      deliver: async (itemId: number, sessionId: string) => {
+      deliver: async (sessionId: string) => {
         const [claim] = await pull(sessionId);
         await endSession(sessionId);
-        await lapsePullRows(itemId);
         return claim?.id.msg;
       },
     },
     {
       route: "resume",
-      deliver: async (_itemId: number, sessionId: string) => {
+      deliver: async (sessionId: string) => {
         await endSession(sessionId);
         const claim = await claimResume(sessionId, new Date());
         assert.ok(claim !== null, "the resume claimed the answer");
@@ -1844,7 +1860,7 @@ describe("owner withdrawal notice", () => {
     test(`an ack of the ${route} that carried the answer before the owner ${withdrawal.act} the item is already handled, and the notice still waits for its own claim`, async () => {
       const sessionId = await seedSession();
       const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
-      const answerMsgId = await deliver(itemId, sessionId);
+      const answerMsgId = await deliver(sessionId);
       await withdrawal.withdraw(itemId);
       await setLive(sessionId);
 

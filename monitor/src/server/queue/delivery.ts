@@ -1,5 +1,5 @@
-// Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls) of answers and of the monitor's
-// withdrawal notices, ack (first valid ack wins),
+// Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls) of answers and of withdrawal
+// notices (the monitor's or the owner's), ack (first valid ack wins),
 // withdraw (never an owner message, a relay or an answer the owner sent on), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
 // Each transaction locks the caller's registry row before touching item rows (registry.ts lock order).
 
@@ -9,7 +9,7 @@ import type { Prisma, QueueItem, QueueItemStatus } from "../../generated/prisma/
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import { QueueRequestError } from "./errors.js";
-import { type LockedSession, type WaitingCount, getClaimableWhere, getWaitingCount, lockSession } from "./registry.js";
+import { type LockedSession, type WaitingCount, getClaimableWhere, getWaitingCount, isNoticeDelivery, lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 
 export const PULL = {
@@ -56,7 +56,7 @@ export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Pro
     if (wait !== undefined) assertLiveFor(session, wait.pid);
     const sentAt = new Date();
     const items = await tx.queueItem.findMany({
-      where: getClaimableWhere(sessionId, sentAt),
+      where: await getClaimableWhere(tx, sessionId, sentAt),
       orderBy: { queuePosition: "asc" },
       take: PULL.BATCH_LIMIT,
       select: { id: true, nextAttempt: true, status: true },
@@ -87,7 +87,7 @@ export async function getPendingCount(sessionId: string, poll: WaitPoll): Promis
     assertLiveFor(await lockOwnSession(tx, sessionId), poll.pid);
     const now = new Date();
     const count = await getWaitingCount(tx, sessionId, now);
-    const rows = await tx.queueItem.findMany({ where: getClaimableWhere(sessionId, now), orderBy: { id: "asc" }, take: ANSWERED_IDS_LIMIT, select: { id: true } });
+    const rows = await tx.queueItem.findMany({ where: await getClaimableWhere(tx, sessionId, now), orderBy: { id: "asc" }, take: ANSWERED_IDS_LIMIT, select: { id: true } });
     return { ...count, answeredItemIds: rows.map((row) => Number(row.id)) };
   });
   putWaitPoll(sessionId, Date.now());
@@ -108,14 +108,17 @@ export async function ackItem(itemId: number, sessionId: string, msgId: string):
   return getPrisma().$transaction(async (tx) => {
     await lockOwnSession(tx, sessionId);
     await assertOwnItem(tx, itemId, sessionId);
-    const delivery = await tx.queueDelivery.findFirst({ where: { msgId, itemId: BigInt(itemId) }, select: { id: true, attempt: true, result: true } });
+    const delivery = await tx.queueDelivery.findFirst({
+      where: { msgId, itemId: BigInt(itemId) },
+      select: { id: true, attempt: true, result: true, item: { select: { nextAttempt: true } } },
+    });
     if (delivery === null) throw new QueueRequestError(404, "unknown_msg_id", "msg id belongs to no delivery of this item");
     const now = new Date();
     const moved = await tx.queueItem.updateMany({
       where: { id: BigInt(itemId), status: { in: ACKABLE } },
       data: { status: "delivered", deliveredAt: now },
     });
-    if (moved.count === 0) return ackNotice(tx, itemId, delivery, now);
+    if (moved.count === 0) return isNoticeDelivery(delivery) ? ackNotice(tx, itemId, delivery.id, now) : "already_handled";
     // an aborted resume row keeps its result → the abort-reason CHECK pairs reason with aborted
     if (delivery.result !== "aborted") {
       await tx.queueDelivery.update({ where: { id: delivery.id }, data: { result: "acked", receiptAt: now } });
@@ -156,15 +159,14 @@ function putWaitPoll(sessionId: string, nowMs: number): void {
   lastWaitPollAt.set(sessionId, nowMs);
 }
 
-// A notice stays withdrawn → its first ack stamps it delivered (never claimable again) and settles that pull row.
-// Only a delivery of the item's current attempt carried the notice; an earlier one carried the answer the owner then withdrew (owner-items.ts → putRemoval)
-async function ackNotice(tx: Prisma.TransactionClient, itemId: number, delivery: { id: bigint; attempt: number }, now: Date): Promise<AckResult> {
+// A notice stays withdrawn → its first ack stamps it delivered (never claimable again) and settles that pull row
+async function ackNotice(tx: Prisma.TransactionClient, itemId: number, deliveryId: bigint, now: Date): Promise<AckResult> {
   const stamped = await tx.queueItem.updateMany({
-    where: { id: BigInt(itemId), withdrawReason: { not: null }, deliveredAt: null, nextAttempt: delivery.attempt },
+    where: { id: BigInt(itemId), withdrawReason: { not: null }, deliveredAt: null },
     data: { deliveredAt: now },
   });
   if (stamped.count === 0) return "already_handled";
-  await tx.queueDelivery.update({ where: { id: delivery.id }, data: { result: "acked", receiptAt: now } });
+  await tx.queueDelivery.update({ where: { id: deliveryId }, data: { result: "acked", receiptAt: now } });
   return "first";
 }
 

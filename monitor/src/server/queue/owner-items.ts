@@ -230,7 +230,7 @@ async function getRemovableItemOrThrow(tx: Prisma.TransactionClient, id: number)
 async function putOwnerWithdrawal(tx: Prisma.TransactionClient, id: number, formerStatus: QueueItemStatus, withdrawReason: Exclude<QueueItemWithdrawReason, "monitor_request_gone">): Promise<boolean> {
   const moved = await tx.queueItem.updateMany({
     where: { id: BigInt(id), status: formerStatus },
-    // the next attempt is the notice's own → no earlier delivery's ack counts as the notice's (delivery.ts → ackNotice)
+    // the next attempt is the notice's own → no earlier delivery counts as the notice's (registry.ts → isNoticeDelivery)
     data: { status: "withdrawn", withdrawReason, ownerWithdrawnAt: new Date(), nextAttempt: { increment: 1 } },
   });
   return moved.count === 1;
