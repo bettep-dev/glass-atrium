@@ -112,29 +112,33 @@ get_sandbox_state() {
     printf '{}\n' >"${SANDBOX}/many/p${i}/tsconfig.json"
   done
   local -a rows=("edits alone|" "a Stop after every fourth edit| 4 8 12 ")
-  local row name stops_after out checked left
+  local row round name stops_after out checked left
+  # unlocked events that happen not to overlap also pass → one round proves little, so each condition runs five
   for row in "${rows[@]}"; do
-    IFS='|' read -r name stops_after <<<"${row}"
-    out="${SANDBOX}/stops of ${name}"
-    mkdir -p "${out}"
-    for ((i = 1; i <= projects; i++)); do
-      run_event "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"${sid}\",\"tool_input\":{\"file_path\":\"${SANDBOX}/many/p${i}/a.ts\"}}" &
-      if [[ "${stops_after}" == *" ${i} "* ]]; then
-        run_event "${stop}" 1 >"${out}/${i}" &
-      fi
+    for ((round = 1; round <= 5; round++)); do
+      IFS='|' read -r name stops_after <<<"${row}"
+      name+=", round ${round}"
+      out="${SANDBOX}/stops of ${name}"
+      mkdir -p "${out}"
+      for ((i = 1; i <= projects; i++)); do
+        run_event "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"${sid}\",\"tool_input\":{\"file_path\":\"${SANDBOX}/many/p${i}/a.ts\"}}" &
+        if [[ "${stops_after}" == *" ${i} "* ]]; then
+          run_event "${stop}" 1 >"${out}/${i}" &
+        fi
+      done
+      wait
+      run_event "${stop}" 1 >"${out}/last"
+      checked="$(sed -n 's/.*(root=\(.*\))$/\1/p' "${out}"/* | sort -u | wc -l | tr -d ' ')"
+      [[ "${checked}" -eq "${projects}" ]] || {
+        echo "${name}: ${checked} of ${projects} projects checked"
+        return 1
+      }
+      left="$(ls -A "${SANDBOX}/markers")"
+      [[ -z "${left}" ]] || {
+        echo "${name}: left in the marker directory: ${left}"
+        return 1
+      }
     done
-    wait
-    run_event "${stop}" 1 >"${out}/last"
-    checked="$(sed -n 's/.*(root=\(.*\))$/\1/p' "${out}"/* | sort -u | wc -l | tr -d ' ')"
-    [[ "${checked}" -eq "${projects}" ]] || {
-      echo "${name}: ${checked} of ${projects} projects checked"
-      return 1
-    }
-    left="$(ls -A "${SANDBOX}/markers")"
-    [[ -z "${left}" ]] || {
-      echo "${name}: left in the marker directory: ${left}"
-      return 1
-    }
   done
 }
 
