@@ -1,5 +1,5 @@
 // Unit tests for the external-surface path resolvers in routes/model-config.ts
-// (getDaemonConfigPath / getApplyLockPath). These are pure string builders — no DB, no
+// (getDaemonConfigPath / getApplyLockPath / getUpdateStateDir). These are pure string builders — no DB, no
 // filesystem read — so they carry no before()/DB setup, unlike model-config.route.test.ts.
 // Guards the data-separation seam: the daemon-config + apply-lock stores default under
 // ~/.glass-atrium/data, NOT the legacy ~/.claude/data the migration emptied.
@@ -8,10 +8,14 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { getApplyLockPath, getDaemonConfigPath } from "../src/server/routes/model-config.js";
+import { getApplyLockPath, getDaemonConfigPath, getUpdateStateDir } from "../src/server/routes/model-config.js";
+
+const UPDATER_LIB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../scripts/lib/apply-spine.sh");
 
 // undefined restores the "unset" state so a saved-absent seam is cleared, not blanked to "".
 function restoreEnv(key: string, value: string | undefined): void {
@@ -94,5 +98,23 @@ test("a per-path override wins over both the default and GA_DATA_ROOT", () => {
     restoreEnv("MODEL_CONFIG_DAEMON_CONFIG_PATH", saved.daemon);
     restoreEnv("MODEL_CONFIG_APPLY_LOCK_PATH", saved.lock);
     restoreEnv("GA_DATA_ROOT", saved.root);
+  }
+});
+
+test("the release copies are read from the folder the updater itself writes its state to", () => {
+  const rows = [
+    { name: "no override", override: undefined },
+    { name: "an override", override: "/tmp/ga-update-state-sentinel" },
+    { name: "an empty override", override: "" },
+  ];
+  const saved = process.env.ATRIUM_UPDATE_STATE_DIR;
+  try {
+    for (const row of rows) {
+      restoreEnv("ATRIUM_UPDATE_STATE_DIR", row.override);
+      const printed = execFileSync("/bin/bash", ["-c", 'source "$1" && spine_baseline_dir', "_", UPDATER_LIB], { encoding: "utf8" });
+      assert.strictEqual(getUpdateStateDir(), printed.trimEnd(), row.name);
+    }
+  } finally {
+    restoreEnv("ATRIUM_UPDATE_STATE_DIR", saved);
   }
 });

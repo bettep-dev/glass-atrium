@@ -22,6 +22,7 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  promises,
   readdirSync,
   readFileSync,
   rmSync,
@@ -90,16 +91,13 @@ const PRICING_SOT_FIXTURE = {
 };
 
 let app: FastifyInstance;
-let fixtureDir: string;
+let dir: { fixture: string; agents: string; realAgents: string; releaseCopy: string };
 let daemonConfigPath: string;
-let agentsDir: string;
-let realAgentsDir: string;
 let applyLockPath: string;
 let researcherPath: string;
 let registryPath: string;
 let pricingSotPath: string;
 let manifestPath: string;
-let releaseCopyDir: string;
 
 // Registry fixture — glass-atrium-zz-hand-added.md is on disk only, an agent file added by hand.
 const REGISTRY_FIXTURE = {
@@ -159,29 +157,29 @@ function agentMarkdown(name: string, extraFrontmatterLines: string[] = []): stri
 
 /** Every agent fixture rewritten to its starting bytes and mode → each write test starts from the same folder. */
 function writeAgentFixtures(): void {
-  researcherPath = path.join(agentsDir, "glass-atrium-intel-researcher.md");
-  for (const entry of readdirSync(agentsDir)) {
-    rmSync(path.join(agentsDir, entry), { force: true });
+  researcherPath = path.join(dir.agents, "glass-atrium-intel-researcher.md");
+  for (const entry of readdirSync(dir.agents)) {
+    rmSync(path.join(dir.agents, entry), { force: true });
   }
   // glass-atrium-dev-alpha is reached through a symlink to a file outside the folder.
-  writeFileSync(path.join(realAgentsDir, "glass-atrium-dev-alpha.md"), agentMarkdown("glass-atrium-dev-alpha"), "utf8");
-  symlinkSync(path.join(realAgentsDir, "glass-atrium-dev-alpha.md"), path.join(agentsDir, "glass-atrium-dev-alpha.md"));
-  writeFileSync(path.join(agentsDir, "glass-atrium-dev-beta.md"), agentMarkdown("glass-atrium-dev-beta"), "utf8");
-  writeFileSync(path.join(agentsDir, "glass-atrium-dev-broken.md"), "no frontmatter here\njust text\n", "utf8");
+  writeFileSync(path.join(dir.realAgents, "glass-atrium-dev-alpha.md"), agentMarkdown("glass-atrium-dev-alpha"), "utf8");
+  symlinkSync(path.join(dir.realAgents, "glass-atrium-dev-alpha.md"), path.join(dir.agents, "glass-atrium-dev-alpha.md"));
+  writeFileSync(path.join(dir.agents, "glass-atrium-dev-beta.md"), agentMarkdown("glass-atrium-dev-beta"), "utf8");
+  writeFileSync(path.join(dir.agents, "glass-atrium-dev-broken.md"), "no frontmatter here\njust text\n", "utf8");
   writeFileSync(researcherPath, RESEARCHER_TEXT, { encoding: "utf8", mode: 0o644 });
   chmodSync(researcherPath, 0o644);
   // The owner's hand pin, quoted with a trailing note → shown cut, never rewritten unless written to.
   writeFileSync(
-    path.join(agentsDir, "glass-atrium-design-designer.md"),
+    path.join(dir.agents, "glass-atrium-design-designer.md"),
     agentMarkdown("glass-atrium-design-designer", [
       "description: Visual design and theme work. Use when styling a screen.",
       'model: "claude-opus-5-5 <b>hand note</b>"',
     ]),
     "utf8",
   );
-  writeFileSync(path.join(agentsDir, "glass-atrium-zz-hand-added.md"), agentMarkdown("glass-atrium-zz-hand-added"), "utf8");
+  writeFileSync(path.join(dir.agents, "glass-atrium-zz-hand-added.md"), agentMarkdown("glass-atrium-zz-hand-added"), "utf8");
   writeFileSync(
-    path.join(agentsDir, "glass-atrium-zz-odd-pin.md"),
+    path.join(dir.agents, "glass-atrium-zz-odd-pin.md"),
     agentMarkdown("glass-atrium-zz-odd-pin", ['model: "<b>opus</b>"']),
     "utf8",
   );
@@ -196,18 +194,18 @@ function writeReleaseFixtures(): void {
   };
   const getRow = ([file, text]: [string, string]) => [`agents/${file}`, createHash("sha256").update(text).digest("hex")];
   writeFileSync(manifestPath, JSON.stringify({ version: "9.9.9", hashes: Object.fromEntries(Object.entries(released).map(getRow)) }), "utf8");
-  mkdirSync(releaseCopyDir, { recursive: true });
+  mkdirSync(dir.releaseCopy, { recursive: true });
   for (const [file, text] of Object.entries(released)) {
-    writeFileSync(path.join(releaseCopyDir, file), text, "utf8");
+    writeFileSync(path.join(dir.releaseCopy, file), text, "utf8");
   }
-  writeFileSync(path.join(releaseCopyDir, "glass-atrium-design-designer.md"), agentMarkdown("glass-atrium-design-designer", ["effort: low"]), "utf8");
+  writeFileSync(path.join(dir.releaseCopy, "glass-atrium-design-designer.md"), agentMarkdown("glass-atrium-design-designer", ["effort: low"]), "utf8");
 }
 
 /** Every agents-folder entry's bytes by name, the symlink target included. */
 function readAgentFolder(): Record<string, string> {
-  const files: Record<string, string> = { "real:glass-atrium-dev-alpha.md": readFileSync(path.join(realAgentsDir, "glass-atrium-dev-alpha.md"), "utf8") };
-  for (const entry of readdirSync(agentsDir).sort()) {
-    files[entry] = readFileSync(path.join(agentsDir, entry), "utf8");
+  const files: Record<string, string> = { "real:glass-atrium-dev-alpha.md": readFileSync(path.join(dir.realAgents, "glass-atrium-dev-alpha.md"), "utf8") };
+  for (const entry of readdirSync(dir.agents).sort()) {
+    files[entry] = readFileSync(path.join(dir.agents, entry), "utf8");
   }
   return files;
 }
@@ -252,17 +250,20 @@ function surfaceOf(body: ModelConfigPutResponse, name: SurfaceResult["surface"])
 }
 
 before(async () => {
-  fixtureDir = mkdtempSync(path.join(tmpdir(), MODEL_CONFIG_TEST_DIR_PREFIX));
-  daemonConfigPath = path.join(fixtureDir, "daemon-config.json");
-  agentsDir = path.join(fixtureDir, "agents");
-  realAgentsDir = path.join(fixtureDir, "agents-real");
-  applyLockPath = path.join(fixtureDir, ".apply-lock");
-  registryPath = path.join(fixtureDir, "agent-registry.json");
-  pricingSotPath = path.join(fixtureDir, "pricing.json");
-  manifestPath = path.join(fixtureDir, "manifest.json");
-  releaseCopyDir = path.join(fixtureDir, "update", "base-agents");
-  mkdirSync(agentsDir);
-  mkdirSync(realAgentsDir);
+  const fixture = mkdtempSync(path.join(tmpdir(), MODEL_CONFIG_TEST_DIR_PREFIX));
+  dir = {
+    fixture,
+    agents: path.join(fixture, "agents"),
+    realAgents: path.join(fixture, "agents-real"),
+    releaseCopy: path.join(fixture, "update", "base-agents"),
+  };
+  daemonConfigPath = path.join(dir.fixture, "daemon-config.json");
+  applyLockPath = path.join(dir.fixture, ".apply-lock");
+  registryPath = path.join(dir.fixture, "agent-registry.json");
+  pricingSotPath = path.join(dir.fixture, "pricing.json");
+  manifestPath = path.join(dir.fixture, "manifest.json");
+  mkdirSync(dir.agents);
+  mkdirSync(dir.realAgents);
 
   // SoT roster seam: the fixture pricing.json feeds known_models + pricing_known.
   writeFileSync(pricingSotPath, `${JSON.stringify(PRICING_SOT_FIXTURE, null, 2)}\n`, "utf8");
@@ -279,9 +280,9 @@ before(async () => {
   resetAgentRegistryCache();
 
   process.env.MODEL_CONFIG_DAEMON_CONFIG_PATH = daemonConfigPath;
-  process.env.MODEL_CONFIG_AGENTS_DIR = agentsDir;
+  process.env.MODEL_CONFIG_AGENTS_DIR = dir.agents;
   process.env.MODEL_CONFIG_APPLY_LOCK_PATH = applyLockPath;
-  process.env.ATRIUM_UPDATE_STATE_DIR = path.dirname(releaseCopyDir);
+  process.env.ATRIUM_UPDATE_STATE_DIR = path.dirname(dir.releaseCopy);
 
   const prisma = getPrisma();
   savedRows = await prisma.$queryRaw<SavedConfigRow[]>`
@@ -330,7 +331,7 @@ after(async () => {
   } catch (error) {
     console.error("[model-config-test cleanup] DB restore failed:", error);
   }
-  deleteTempDirectory(fixtureDir, MODEL_CONFIG_TEST_DIR_PREFIX);
+  deleteTempDirectory(dir.fixture, MODEL_CONFIG_TEST_DIR_PREFIX);
   await disconnectPrisma();
 });
 
@@ -400,7 +401,7 @@ test("GET: agents carries every agent file by name with its role line, pin cut t
     { file: "glass-atrium-dev-broken.md", reason: "No frontmatter block" },
     { file: "glass-atrium-zz-odd-pin.md", reason: "Model line is not a model id" },
   ]);
-  assert.ok(!res.body.includes(fixtureDir), "no filesystem path in the response");
+  assert.ok(!res.body.includes(dir.fixture), "no filesystem path in the response");
 });
 
 test("drift compare is variant-suffix-normalized ('claude-haiku-4-5[1m]' == 'claude-haiku-4-5')", async () => {
@@ -438,7 +439,7 @@ test("GET tolerates a legacy alias on the DB and file surfaces — display only,
 test("D3 fail-open: missing pricing SoT → GET 200 with known_models [] — next GET recovers", async () => {
   // The roster is read per request — pointing the seam at a nonexistent file breaks
   // the very next GET, and restoring it heals the one after (no cache to reset).
-  process.env.PRICING_SOT_PATH = path.join(fixtureDir, "missing-pricing.json");
+  process.env.PRICING_SOT_PATH = path.join(dir.fixture, "missing-pricing.json");
   try {
     const res = await app.inject({ method: "GET", url: "/api/model-config" });
     assert.strictEqual(res.statusCode, 200, "unreadable SoT must degrade, never 500");
@@ -1193,7 +1194,7 @@ test("PUT agents: a write that would not read back, through the list's own reade
   ] as const;
   for (const row of rows) {
     writeAgentFixtures();
-    writeFileSync(path.join(agentsDir, `${name}.md`), row.text, "utf8");
+    writeFileSync(path.join(dir.agents, `${name}.md`), row.text, "utf8");
     const before = readAgentFolder();
     const res = await putAgents({ model: row.model, agents: [{ name, expected_pin: row.expectedPin }] });
     assert.strictEqual(res.statusCode, 200, `${row.name}: ${res.body}`);
@@ -1212,7 +1213,7 @@ test("PUT agents: a pin that moved since the page loaded answers changed_since_l
 test("PUT agents: refused with nothing written when the roster, the folder list or the daemon apply cannot vouch for the write", async () => {
   const researcher = { name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" };
   const rows = [
-    { name: "an empty model roster", status: 503, error: "model_roster_unavailable", set: () => { process.env.PRICING_SOT_PATH = path.join(fixtureDir, "missing-pricing.json"); } },
+    { name: "an empty model roster", status: 503, error: "model_roster_unavailable", set: () => { process.env.PRICING_SOT_PATH = path.join(dir.fixture, "missing-pricing.json"); } },
     { name: "an agents folder that cannot be listed", status: 503, error: "agent_list_unavailable", set: () => { process.env.MODEL_CONFIG_AGENTS_DIR = daemonConfigPath; } },
     { name: "a daemon apply in progress", status: 409, error: "daemon_apply_in_progress", set: () => { mkdirSync(applyLockPath, { recursive: true }); } },
   ] as const;
@@ -1225,7 +1226,7 @@ test("PUT agents: refused with nothing written when the roster, the folder list 
       assert.strictEqual((res.json() as { error: string }).error, row.error, row.name);
     } finally {
       process.env.PRICING_SOT_PATH = pricingSotPath;
-      process.env.MODEL_CONFIG_AGENTS_DIR = agentsDir;
+      process.env.MODEL_CONFIG_AGENTS_DIR = dir.agents;
       deleteDirectory(applyLockPath);
     }
     assert.strictEqual(readFileSync(researcherPath, "utf8"), RESEARCHER_TEXT, `${row.name}: no write`);
@@ -1285,14 +1286,14 @@ test("PUT agents: one row per apply names each agent with its old and new pin, t
   });
 });
 
-// ----- agent effort lines: GET /api/model-config + PUT /api/model-config/agents ----------
+// agent effort lines: GET /api/model-config + PUT /api/model-config/agents
 
 const RESEARCHER = "glass-atrium-intel-researcher";
 const SHIPS_NO_LEVEL = "glass-atrium-dev-beta";
 const STALE_COPY = "glass-atrium-design-designer";
 const USER_OWN = "glass-atrium-zz-hand-added";
 
-const getAgentPath = (name: string): string => path.join(agentsDir, `${name}.md`);
+const getAgentPath = (name: string): string => path.join(dir.agents, `${name}.md`);
 
 /** The released researcher with its effort line replaced; null → the line removed. */
 function getResearcherText(effortLine: string | null): string {
@@ -1378,7 +1379,7 @@ test("PUT agents: a cleared effort, or the shipped level chosen, leaves the file
 test("PUT agents: with no release copy at the installed release's hash a clear is refused, never guessed, and a chosen level still applies", async () => {
   const rows = [
     { name: "a stored copy of another release", agent: STALE_COPY, arrange: () => undefined },
-    { name: "no stored copy", agent: RESEARCHER, arrange: () => rmSync(path.join(releaseCopyDir, `${RESEARCHER}.md`)) },
+    { name: "no stored copy", agent: RESEARCHER, arrange: () => rmSync(path.join(dir.releaseCopy, `${RESEARCHER}.md`)) },
     { name: "no manifest", agent: USER_OWN, arrange: () => rmSync(manifestPath) },
     { name: "a manifest with no hash table", agent: USER_OWN, arrange: () => writeFileSync(manifestPath, JSON.stringify({ version: "9.9.9" }), "utf8") },
   ];
@@ -1445,13 +1446,47 @@ test("PUT agents: an effort write that would touch more than one effort line is 
   }
 });
 
+test("PUT agents: more than one line of a field stops only a request that writes that field", async () => {
+  const twoEffortLines = RELEASED_RESEARCHER_TEXT.replace("cited sources. Use", "cited sources.\neffort: is spent on reading. Use");
+  const twoModelLines = RESEARCHER_TEXT.replace("cited sources. Use", "cited sources.\nmodel: is one word of this prose. Use");
+  const model = { write: { model: "claude-opus-4-8" }, line: "model: claude-opus-4-8\n" };
+  const effort = { write: { effort: "low" }, line: "effort: low\n" };
+  const rows = [
+    { name: "a model beside two effort lines", text: twoEffortLines, write: model.write, shown: { expected_pin: null }, result: { status: "applied" }, written: twoEffortLines.replace("scope: INTEL\n", `scope: INTEL\n${model.line}`) },
+    { name: "an effort beside two model lines", text: twoModelLines, write: effort.write, shown: { expected_effort: null }, result: { status: "applied" }, written: twoModelLines.replace("scope: INTEL\n", `scope: INTEL\n${effort.line}`) },
+    { name: "an effort over two effort lines", text: twoEffortLines, write: effort.write, shown: { expected_effort: "high" }, result: { status: "refused", reason: "More than one effort line" }, written: twoEffortLines },
+    { name: "a model over two model lines", text: twoModelLines, write: model.write, shown: { expected_pin: "claude-sonnet-5" }, result: { status: "refused", reason: "More than one model line" }, written: twoModelLines },
+  ] as const;
+  for (const row of rows) {
+    writeAgentTexts({ [RESEARCHER]: row.text });
+    const res = await putAgents({ ...row.write, agents: [{ name: RESEARCHER, ...row.shown }] });
+    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: RESEARCHER, ...row.result }], `${row.name}: ${res.body}`);
+    assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), row.written, row.name);
+  }
+});
+
+test("PUT agents: a file another writer changes after the route read it answers changed_since_load and keeps that writer's bytes", async (t) => {
+  writeAgentTexts({ [RESEARCHER]: getResearcherText("effort: low") });
+  const before = readAgentFolder();
+  const otherText = getResearcherText("effort: medium");
+  const openFile = promises.open;
+  // the route's one open is its temp file's → the other writer lands between the read and the rename
+  t.mock.method(promises, "open", (...args: Parameters<typeof promises.open>) => {
+    writeFileSync(getAgentPath(RESEARCHER), otherText, "utf8");
+    return openFile(...args);
+  });
+  const res = await putAgents({ effort: "max", agents: [{ name: RESEARCHER, expected_effort: "low" }] });
+  assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: RESEARCHER, status: "changed_since_load" }], res.body);
+  assert.deepStrictEqual(readAgentFolder(), { ...before, [`${RESEARCHER}.md`]: otherText }, "no temp file left, no other file touched");
+});
+
 test("PUT agents: with the pricing roster unreadable an effort alone still applies, and a request that names a model is refused whole", async () => {
   const text = getResearcherText("effort: low");
   const rows = [
     { name: "effort alone", payload: { effort: "max", agents: [{ name: RESEARCHER, expected_effort: "low" }] }, status: 200, written: getResearcherText("effort: max") },
     { name: "model and effort", payload: { model: "claude-opus-4-8", effort: "max", agents: [{ name: RESEARCHER, expected_pin: null, expected_effort: "low" }] }, status: 503, written: text },
   ] as const;
-  process.env.PRICING_SOT_PATH = path.join(fixtureDir, "missing-pricing.json");
+  process.env.PRICING_SOT_PATH = path.join(dir.fixture, "missing-pricing.json");
   try {
     for (const row of rows) {
       writeAgentTexts({ [RESEARCHER]: text });
@@ -1524,11 +1559,11 @@ async function loadScreenReason(): Promise<(result: AgentPinResult) => string> {
 test("PUT agents: each refusal the route gives reads as the screen's own words, never its lowercased server text", async () => {
   const getScreenReason = await loadScreenReason();
   const handAdded = "glass-atrium-zz-hand-added";
-  const writeHandAdded = (lines: string[]) => writeFileSync(path.join(agentsDir, `${handAdded}.md`), lines.join("\n"), "utf8");
+  const writeHandAdded = (lines: string[]) => writeFileSync(path.join(dir.agents, `${handAdded}.md`), lines.join("\n"), "utf8");
   const researcher = { name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" };
   const rows = [
     { name: "a link to a file outside the folder", arrange: () => undefined, agent: { name: "glass-atrium-dev-alpha", expected_pin: null }, words: "Not changed — the file is outside the agents folder" },
-    { name: "a folder that refuses the write", arrange: () => chmodSync(agentsDir, 0o500), agent: researcher, words: "Not changed — the file could not be written" },
+    { name: "a folder that refuses the write", arrange: () => chmodSync(dir.agents, 0o500), agent: researcher, words: "Not changed — the file could not be written" },
     {
       name: "a write that would change the body",
       arrange: () => writeHandAdded(["---", `name: ${handAdded}`, "tools: [Read]", "--- ", "", "Body.", "", "---", "", "More body.", ""]),
@@ -1542,7 +1577,7 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
       words: "Not changed — only the model line may change, and more would have",
     },
   ];
-  const folderMode = statSync(agentsDir).mode & 0o777;
+  const folderMode = statSync(dir.agents).mode & 0o777;
   for (const row of rows) {
     writeAgentFixtures();
     row.arrange();
@@ -1552,7 +1587,7 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
       assert.strictEqual(result?.status, "refused", `${row.name}: ${res.body}`);
       assert.strictEqual(getScreenReason(result), row.words, row.name);
     } finally {
-      chmodSync(agentsDir, folderMode);
+      chmodSync(dir.agents, folderMode);
     }
   }
 });
@@ -1572,7 +1607,7 @@ const ROSTER_HOLD_BOUND_MS = 10_000;
 test("PUT agents: a second apply while one is in flight, on either listener, answers 409 and writes nothing", async () => {
   const other = await buildOtherListener();
   // roster read from a FIFO → the first apply stays in flight until the test writes the roster
-  const heldRosterPath = path.join(fixtureDir, "held-pricing.json");
+  const heldRosterPath = path.join(dir.fixture, "held-pricing.json");
   execFileSync("/usr/bin/mkfifo", [heldRosterPath]);
   process.env.PRICING_SOT_PATH = heldRosterPath;
   try {

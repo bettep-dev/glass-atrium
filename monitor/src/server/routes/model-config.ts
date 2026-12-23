@@ -120,8 +120,8 @@ function getAgentsDir(): string {
   return process.env.MODEL_CONFIG_AGENTS_DIR ?? path.join(os.homedir(), ".glass-atrium", "agents");
 }
 
-// The updater's own state folder, override included (scripts/lib/apply-spine.sh → spine_baseline_dir)
-function getUpdateStateDir(): string {
+// The updater's own state folder; the path-resolution unit test compares it with scripts/lib/apply-spine.sh → spine_baseline_dir
+export function getUpdateStateDir(): string {
   return process.env.ATRIUM_UPDATE_STATE_DIR || path.join(os.homedir(), ".claude", "data", "update");
 }
 
@@ -693,7 +693,7 @@ function getUnlistedWrite(list: AgentFileList, name: string): AgentPinWrite {
 
 /**
  * Set or remove ONLY the `model:` and `effort:` lines the edits name, in one write of one agent file.
- * - The realpath must sit directly in the agents folder; the file must hold at most one line per key and the values the page showed.
+ * - The realpath must sit directly in the agents folder; the file must hold at most one line per edited key and the values the page showed.
  * - The new text must read back through the list's own reader with only the named keys changed, and the file is re-read just before the rename.
  * - A file already holding the values is never rewritten.
  */
@@ -768,7 +768,7 @@ function getReadBackRefusal(old: AgentFileParts, newText: string, edits: readonl
   return isDeepStrictEqual(new Map(getOtherFields(read.fields)), new Map(getOtherFields(old.fields))) ? null : "The write would change another frontmatter key";
 }
 
-async function readAgentPinSource(linkPath: string, { realDir, shown }: AgentPinTarget): Promise<AgentPinSource | AgentPinWrite> {
+async function readAgentPinSource(linkPath: string, { realDir, shown, edits }: AgentPinTarget): Promise<AgentPinSource | AgentPinWrite> {
   const read = await readContainedFile(linkPath, realDir);
   if (read === "gone") {
     return { result: { name: shown.name, status: "gone" }, old: NOTHING_READ };
@@ -776,16 +776,16 @@ async function readAgentPinSource(linkPath: string, { realDir, shown }: AgentPin
   if (read === "outside") {
     return { result: getRefusedResult(shown.name, AGENT_OUTSIDE_FOLDER_REASON, AGENT_OUTSIDE_FOLDER_CODE), old: NOTHING_READ };
   }
-  const source = getAgentPinSource(read.resolved, read.text);
+  const source = getAgentPinSource(read.resolved, read.text, edits);
   return "reason" in source ? { result: getRefusedResult(shown.name, source.reason, undefined), old: NOTHING_READ } : source;
 }
 
-function getAgentPinSource(resolved: string, text: string): AgentPinSource | { reason: string } {
+function getAgentPinSource(resolved: string, text: string, edits: AgentLineEdits): AgentPinSource | { reason: string } {
   const lines = getFrontmatterLines(text);
   if (lines === null) {
     return { reason: "No frontmatter block" };
   }
-  const doubled = (["model", "effort"] as const).find((key) => getLineIndexes(lines, key).length > 1);
+  const doubled = (["model", "effort"] as const).find((key) => edits[key] !== undefined && getLineIndexes(lines, key).length > 1);
   if (doubled !== undefined) {
     return { reason: `More than one ${doubled} line` };
   }
