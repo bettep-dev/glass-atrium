@@ -16,7 +16,7 @@ import {
   closeHarness, getImageFile, getRestReadyText, getSelfNamedFixture, type Harness, MIN_WINDOW, openHarness, openQueuePage, openShellPage, READY_TIMEOUT_MS, setFiles, tickSessions, type Viewport, waitForDoneBands,
 } from "./lib/queue-render-harness.js";
 import {
-  EDGE_IDS, EDGE_SESSION_IDS, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
+  EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_SESSION_IDS, NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
 } from "./lib/queue-render-fixtures.js";
 import { openPage } from "./lib/page-open.js";
 
@@ -1407,6 +1407,88 @@ describe("the Queue page on a phone", () => {
           assert.deepEqual(wrapped, { isWrapped: true, lineEndGaps: [16], heights: [44, 44, 44], isEachInside: true, isEachWhole: true });
         });
       }
+    }
+
+    // an answer and an order copy nobody took, every act allowed; the answer's text ends in one unbroken 200-character run
+    const STUCK_ID = 108;
+    const getStuckFixture = (): QueueFixture => {
+      const rest = getRestFixture();
+      const acts = { status: "unacked" as const, deviation: "unacked" as const, canResend: true, canRemove: true };
+      return {
+        ...rest,
+        items: rest.items.map((item) => (item.id === STUCK_ID
+          ? { ...item, ...acts, canSendOn: true, answer: { code: "R1", text: `Keep it short. ${"x".repeat(200)}` }, session: { ...item.session, state: "exited" as const, exitReason: "ended" as const, isWaiting: false } }
+          : item)),
+        orders: NOT_RECEIVED_ORDER.map((copy) => ({ ...copy, ...acts })),
+      };
+    };
+    const openStuckSheet = async (viewport: Viewport) => {
+      harness.fixture = getStuckFixture();
+      const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+      await openSheet(page, STUCK_ID, "Resend answer");
+      return page;
+    };
+    for (const viewport of PHONES) {
+      test(`at ${viewport.width} Remove, Send to another session and Resend answer stand whole in the foot, each 44 tall, each line ending 16 from the edge`, async () => {
+        const page = await openStuckSheet(viewport);
+        const { isWrapped: _isWrapped, ...foot } = await getWrappedRow(page);
+        const labels = await page.locator(".queue-sheet .queue-compose-buttons > button").allInnerTexts();
+        await page.close();
+
+        assert.deepEqual({ ...foot, labels }, { lineEndGaps: [16], heights: [44, 44, 44], isEachInside: true, isEachWhole: true, labels: ["Remove", "Send to another session", "Resend answer"] });
+      });
+
+      test(`at ${viewport.width} the send dialog opens on Cancel inside the screen, each receiver a row of 44 or more, and a refusal of the session picked stays in it`, async () => {
+        const page = await openStuckSheet(viewport);
+        const posts: unknown[] = [];
+        await page.route("**/api/queue/owner/items/*/send-on", (route) => {
+          posts.push(route.request().postDataJSON());
+          return route.fulfill({ status: 409, json: { error: "send_on_receiver", reason: "the receiver must be another live, listed session" } });
+        });
+        await page.getByRole("button", { name: "Send to another session" }).tap();
+        const dialog = page.getByRole("dialog", { name: "Send your answer to another session?" });
+        await dialog.waitFor();
+        const facts = await dialog.evaluate(async (surface) => {
+          // the panel opens scaled → its boxes are read once it stands
+          await Promise.all(surface.getAnimations({ subtree: true }).map((animation) => animation.finished));
+          const box = surface.getBoundingClientRect();
+          const rows = [...surface.querySelectorAll(".queue-option")];
+          return {
+            focused: document.activeElement?.textContent,
+            isInside: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight,
+            cut: [surface, ...surface.querySelectorAll<HTMLElement>(".detail-body, .scan-facts, .queue-option")].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.className),
+            picked: surface.querySelectorAll("input:checked").length,
+            isEachTall: rows.length === 3 && rows.every((row) => row.getBoundingClientRect().height >= 44),
+          };
+        });
+        await dialog.getByText("meadow", { exact: true }).tap();
+        await dialog.getByRole("button", { name: "Send", exact: true }).tap();
+        const refusal = dialog.getByText("Refused: the receiver must be another live, listed session.");
+        await refusal.waitFor();
+        const shown = await refusal.evaluate((line) => {
+          const [box, body] = [line.getBoundingClientRect(), line.closest(".detail-body")!.getBoundingClientRect()];
+          return box.top >= body.top - 0.5 && box.bottom <= body.bottom + 0.5;
+        });
+        await page.close();
+
+        assert.deepEqual({ ...facts, posts, shown }, { focused: "Cancel", isInside: true, cut: [], picked: 0, isEachTall: true, posts: [{ sessionId: FIXTURE_SESSION_IDS.meadow }], shown: true });
+      });
+
+      test(`at ${viewport.width} an order copy's Remove stands under its row in the thread, whole and 44 tall, ending where the row ends`, async () => {
+        harness.fixture = getStuckFixture();
+        const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+        await page.getByRole("button", ORDERS_BUTTON).tap();
+        const remove = page.locator(".queue-recipient-acts").getByRole("button", { name: "Remove" });
+        await remove.waitFor({ timeout: READY_TIMEOUT_MS });
+        const facts = await remove.evaluate((button) => {
+          const line = button.closest("li")!;
+          const [box, row] = [button.getBoundingClientRect(), line.previousElementSibling!.getBoundingClientRect()];
+          return { isUnder: box.top >= row.bottom, height: box.height, endGap: Math.round(row.right - box.right), isInside: box.left >= 0 && box.right <= window.innerWidth };
+        });
+        await page.close();
+
+        assert.deepEqual(facts, { isUnder: true, height: 44, endGap: 0, isInside: true });
+      });
     }
 
     test("Tab goes from the box to Answer later to Send answer, and the sheet's tree holds one Answer later", async () => {

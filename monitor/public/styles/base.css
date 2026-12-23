@@ -1987,9 +1987,11 @@ button.remote-banner-device {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* the redact confirm (layout §2 → Redaction): the sheet's own act → the dialog centres on the sheet's column, the scrim the viewport's */
+/* a confirmation (layout §2 → Redaction): the sheet's own act → the dialog centres on the sheet's column, the scrim the viewport's;
+   its option rows run to the dialog body's edges, not by the sheet's inset */
 .queue-confirm-place {
 	display: contents;
+	--card-pad: var(--space-6);
 }
 .queue-confirm-place > .detail-confirm {
 	padding-inline: var(--queue-sheet-start, 0px) var(--queue-sheet-end, 0px);

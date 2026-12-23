@@ -4605,10 +4605,13 @@ function RedactConfirmQ({ redaction }) {
 /** The confirmation of an act on an item: no outside close, focus on Cancel, the commit last; the error slot holds its line. */
 function ConfirmQ({ title, commit, isBusy, error, onCancel, children }) {
 	const cancelRef = useRefQ(null);
+	const alertRef = useRefQ(null);
 	const placeRef = useRefQ(null);
 	const place = useSheetColumnQ(placeRef);
 	// the surface opens on its panel → focus moved on after its mount effect, so the dialog is entered on Cancel (spec §9.9)
 	useEffectQ(() => cancelRef.current?.focus(), []);
+	// a long dialog's body scrolls → its line may arrive below what is drawn
+	useEffectQ(() => { if (error !== null) alertRef.current?.scrollIntoView({ block: "nearest" }); }, [error]);
 	const footer = (
 		<>
 			<button ref={cancelRef} type="button" className="btn secondary ml-auto" aria-disabled={isBusy} onClick={isBusy ? undefined : onCancel}>Cancel</button>
@@ -4619,7 +4622,7 @@ function ConfirmQ({ title, commit, isBusy, error, onCancel, children }) {
 		<div ref={placeRef} className="queue-confirm-place" style={place}>
 			<DetailSurface open variant="confirm" suppressOutsideClose onClose={isBusy ? () => undefined : onCancel} title={title} footer={footer}>
 				{children}
-				<p role="alert" className="fs-meta queue-relay-error">
+				<p ref={alertRef} role="alert" className="fs-meta queue-relay-error">
 					{error !== null && <><span aria-hidden="true" className="text-crit">{`${TONE_GLYPH.crit} `}</span>{error}</>}
 				</p>
 			</DetailSurface>
