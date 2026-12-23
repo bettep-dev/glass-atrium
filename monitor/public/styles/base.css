@@ -4062,8 +4062,8 @@ a.prose-link:hover {
 	container: agent-bar / inline-size;
 }
 /* one line in the card's bar slot, which pads 8 → 48; groups 12 apart. Each form's areas hold its lines in every state, each line 32
-   → no text, face or tick moves a row. Text too wide for its form takes width from the two choices first, then wraps the count
-   inside its row; Apply and Clear keep theirs */
+   → no text, face or tick moves a row. Text too wide for its form takes width from the two choices first, never from Apply or Clear,
+   then wraps the count cell's words: two lines spill 2 past the row at each end, into the 8 pad and gap; three pass the bar's edge */
 .agent-bar-line {
 	display: grid;
 	grid-template-areas: "count controls clear";
