@@ -309,14 +309,14 @@ for (const width of [1024, 1280, 1440, 1920]) {
   });
 }
 
-// a listed agent folder: a long name, a missing role, an unregistered file and an unreadable one
+// a listed agent folder: a long name, a missing role, an unregistered file and an unreadable one; its efforts hold the longest one-line reading and an unknown level
 const AGENTS_CONFIG = {
   ...CONFIG,
   agents: [
-    { name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: MODEL, registered: true },
-    { name: "glass-atrium-intel-researcher", file: "glass-atrium-intel-researcher.md", role: "Web and codebase research with cited sources", pin: null, registered: true },
-    { name: "glass-atrium-sec-guard", file: "glass-atrium-sec-guard.md", role: null, pin: "claude-3-retired-alias", registered: true },
-    { name: "my-new-agent-with-a-forty-character-name", file: "my-new-agent-with-a-forty-character-name.md", role: "Drafts release notes", pin: null, registered: false },
+    { name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: MODEL, effort: { level: "high", release_level: "high", source: "release" }, registered: true },
+    { name: "glass-atrium-intel-researcher", file: "glass-atrium-intel-researcher.md", role: "Web and codebase research with cited sources", pin: null, effort: { level: "medium", release_level: "xhigh", source: "own" }, registered: true },
+    { name: "glass-atrium-sec-guard", file: "glass-atrium-sec-guard.md", role: null, pin: "claude-3-retired-alias", effort: { level: "unknown", release_level: "low", source: "own" }, registered: true },
+    { name: "my-new-agent-with-a-forty-character-name", file: "my-new-agent-with-a-forty-character-name.md", role: "Drafts release notes", pin: null, effort: { level: null, release_level: null, source: "unset" }, registered: false },
   ],
   unreadable: [{ file: "glass-atrium-broken.md", reason: "No frontmatter block" }],
 };
@@ -479,10 +479,85 @@ const LONG_AGENTS_CONFIG = {
     file: `glass-atrium-roster-agent-${String(index + 1).padStart(2, "0")}.md`,
     role: "Drafts release notes",
     pin: index % 3 === 0 ? MODEL : null,
+    effort: { level: null, release_level: null, source: "unset" },
     registered: true,
   })),
   unreadable: [],
 };
+
+// every effort reading at the set widths: wide it has a column of its own after the model, stacked a labelled line of its own under the role
+for (const width of [1280, 1440, 1920, 768, 390]) {
+  test(`${width}px: every agent's effort reads whole inside its row, and nothing on the page runs past the viewport`, async () => {
+    const app = Fastify({ logger: false });
+    await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
+    app.get("/api/model-config", async () => AGENTS_CONFIG);
+    app.get("/api/*", async () => ({ rows: [] }));
+    const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+    const browser = await chromium.launch({ headless: true });
+
+    try {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 });
+      // anonymous callbacks only: tsx wraps a named const in a __name() helper the page lacks
+      const read = await page.evaluate(() => {
+        const table = document.querySelector("#mc-models table")!;
+        const isStacked = table.classList.contains("tbl--stacked");
+        const rows = [...table.querySelectorAll("tbody [data-roving-row]:has(input)")].map((row) => {
+          const cells = [...row.children];
+          const [name, model, role] = isStacked ? [cells[1], cells[2], cells[3]] : [cells[1], cells[3], cells[2]];
+          const effort = cells[cells.length - 1];
+          const text = document.createRange();
+          text.selectNodeContents(effort);
+          const [reading, ...parts] = [effort.querySelector(".tbl-first-line")!, ...effort.querySelectorAll(".tbl-first-line .whitespace-nowrap")].map((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+          });
+          return {
+            text: effort.textContent ?? "",
+            lines: reading,
+            partLines: parts,
+            textLeft: text.getBoundingClientRect().left,
+            textTop: text.getBoundingClientRect().top,
+            textRight: text.getBoundingClientRect().right,
+            nameLeft: name.getBoundingClientRect().left,
+            roleBottom: role.getBoundingClientRect().bottom,
+            modelRight: model.getBoundingClientRect().right,
+            rowRight: row.getBoundingClientRect().right,
+          };
+        });
+        const head = [...table.querySelectorAll("thead th")].find((th) => th.textContent?.trim() === "Effort")!;
+        const range = document.createRange();
+        range.selectNodeContents(head);
+        return { isStacked, rows, headLeft: range.getBoundingClientRect().left, isHeadShown: head.getBoundingClientRect().width > 0, pageWidth: document.documentElement.scrollWidth, viewport: window.innerWidth };
+      });
+
+      assert.strictEqual(read.isStacked, width < 1280, `${width}px: the table form`);
+      assert.ok(read.pageWidth <= read.viewport, `${width}px: the page is ${read.pageWidth} wide in ${read.viewport}`);
+      assert.strictEqual(read.isHeadShown, !read.isStacked, `${width}px: Effort heads its column only where it has one`);
+      assert.deepStrictEqual(read.rows.map((row) => row.text.replace(/^Effort/, "").split("⚠")[0]), [
+        "high — from the release", "medium — own, release: xhigh", "Unknown level — own, release: low", "No setting — session level",
+      ]);
+      for (const row of read.rows) {
+        // only a release level beside an own one may take a second line, and only in the wide form's column
+        assert.ok(row.lines === 1 || (!read.isStacked && row.lines === 2 && row.partLines.length === 2), `${width}px '${row.text}': the reading takes ${row.lines} lines`);
+        assert.deepStrictEqual(row.partLines, row.partLines.map(() => 1), `${width}px '${row.text}': no part breaks inside itself`);
+        assert.ok(row.textRight <= row.rowRight, `${width}px '${row.text}': ends at ${row.textRight}, its row at ${row.rowRight}`);
+        if (read.isStacked) {
+          assert.ok(Math.abs(row.textLeft - row.nameLeft) <= 1, `${width}px '${row.text}': starts at ${row.textLeft}, the name at ${row.nameLeft}`);
+          assert.ok(row.textTop >= row.roleBottom - 0.5, `${width}px '${row.text}': top ${row.textTop} under the role's ${row.roleBottom}`);
+        } else {
+          assert.ok(row.textLeft >= row.modelRight, `${width}px '${row.text}': starts at ${row.textLeft}, after the model's ${row.modelRight}`);
+          assert.ok(Math.abs(row.textLeft - read.headLeft) <= 1, `${width}px '${row.text}': starts at ${row.textLeft}, its head at ${read.headLeft}`);
+        }
+      }
+    } finally {
+      await browser.close();
+      await app.close();
+    }
+  });
+}
 
 for (const width of [1280, 1920, 768]) {
   test(`${width}px: a long agent roster scrolls with the page to its last row, inside no scroller of its own, under a head that stays in view`, async () => {

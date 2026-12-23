@@ -27,11 +27,11 @@ const SONNET = "claude-sonnet-5-5";
 const KNOWN = [OPUS, SONNET];
 
 const AGENTS = [
-  { name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: OPUS, registered: true },
-  { name: "glass-atrium-dev-shell", file: "glass-atrium-dev-shell.md", role: "Shell scripts and bats suites", pin: "claude-opus-4-1", registered: true },
-  { name: "glass-atrium-intel-researcher", file: "glass-atrium-intel-researcher.md", role: "Web and codebase research with cited sources", pin: null, registered: true },
-  { name: "glass-atrium-sec-guard", file: "glass-atrium-sec-guard.md", role: null, pin: SONNET, registered: true },
-  { name: "my-new-agent", file: "my-new-agent.md", role: "Drafts release notes", pin: null, registered: false },
+  { name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: OPUS, effort: { level: "xhigh", release_level: "high", source: "own" }, registered: true },
+  { name: "glass-atrium-dev-shell", file: "glass-atrium-dev-shell.md", role: "Shell scripts and bats suites", pin: "claude-opus-4-1", effort: { level: "low", release_level: null, source: "own" }, registered: true },
+  { name: "glass-atrium-intel-researcher", file: "glass-atrium-intel-researcher.md", role: "Web and codebase research with cited sources", pin: null, effort: { level: "high", release_level: "high", source: "release" }, registered: true },
+  { name: "glass-atrium-sec-guard", file: "glass-atrium-sec-guard.md", role: null, pin: SONNET, effort: { level: "unknown", release_level: "low", source: "own" }, registered: true },
+  { name: "my-new-agent", file: "my-new-agent.md", role: "Drafts release notes", pin: null, effort: { level: null, release_level: null, source: "unset" }, registered: false },
 ];
 const UNREADABLE = [{ file: "glass-atrium-broken.md", reason: "No frontmatter block" }];
 
@@ -135,7 +135,7 @@ test("agents and unreadable files share one list ordered by file name", () => {
 });
 
 function rowHtml(item: unknown, extra: Record<string, unknown> = {}): string {
-  const view = { isStacked: false, columnCount: 4 };
+  const view = { isStacked: false, columnCount: 5 };
   return getHtml(render("AgentRowMC", { view, item, isTicked: false, knownModels: KNOWN, focusProps: {}, onToggle: () => {}, ...extra }));
 }
 const agentItem = (name: string) => ({ file: `${name}.md`, agent: AGENTS.find((a) => a.name === name) });
@@ -177,7 +177,36 @@ describe("each row's cells read as the spec words", () => {
   test("a failure reason is a detail line under its row, after the tick and agent columns", () => {
     const html = rowHtml(agentItem("glass-atrium-dev-shell"), { reason: "Not changed — the file changed after this page loaded" });
     assert.match(html, /<tr class="[^"]*\bis-grouped\b[^"]*"/);
-    assert.match(html, /<td colSpan="2"[^>]*>.*Not changed — the file changed after this page loaded/);
+    assert.match(html, /<td colSpan="3"[^>]*>.*Not changed — the file changed after this page loaded/);
+  });
+});
+
+describe("the Effort cell reads the level in use and whose it is", () => {
+  const rows = [
+    { name: "an own level beside the release's", effort: { level: "xhigh", release_level: "high", source: "own" }, words: "xhigh — own, release: high" },
+    { name: "an own level of an agent the release ships none for", effort: { level: "low", release_level: null, source: "own" }, words: "low — own" },
+    { name: "the release's level", effort: { level: "high", release_level: "high", source: "release" }, words: "high — from the release" },
+    { name: "no effort line", effort: { level: null, release_level: null, source: "unset" }, words: "No setting — session level" },
+    { name: "no effort line where the release ships one", effort: { level: null, release_level: "high", source: "unset" }, words: "No setting — session level, release: high" },
+    { name: "a level whose release copy cannot be verified", effort: { level: "max", release_level: null, source: "unverified" }, words: "max — release not verified" },
+    { name: "a value outside the five levels is marked and says what repairs it", effort: { level: "unknown", release_level: "low", source: "own" }, words: "Unknown level — own, release: low⚠ Not one of the five levels — choose a level to replace it" },
+  ];
+  // a reading spans several inline tags → its text as drawn, no space added at a tag
+  const drawnText = (html: string) => html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+  for (const row of rows) {
+    test(row.name, () => assert.strictEqual(drawnText(getHtml(render("AgentEffortCellMC", { effort: row.effort }))), row.words));
+  }
+
+  test("an agent whose level is unknown keeps its box and its model", () => {
+    const html = rowHtml(agentItem("glass-atrium-sec-guard"));
+    assert.match(html, /<input[^>]*type="checkbox"/);
+    assert.match(textOf(html), /Sonnet 5\.5 Unknown level/);
+  });
+
+  test("stacked, the effort is a labelled line after the role", () => {
+    const view = { isStacked: true, columnCount: 5 };
+    const text = drawnText(getHtml(render("AgentRowMC", { view, item: agentItem("glass-atrium-dev-android"), knownModels: KNOWN, focusProps: {}, onToggle: () => {} })));
+    assert.match(text, /Android apps in Kotlin and Compose ?Effort ?xhigh — own, release: high$/);
   });
 });
 
@@ -260,6 +289,14 @@ describe("the card states", () => {
     assert.ok(heads.includes("Model"), `the table still heads the column Model: ${heads.join(" | ")}`);
     assert.strictEqual(findNodes(card, (n) => String(n.props.title ?? "").includes("model line")).length, 0, "no hover title holds the definition");
     assert.ok(!getHtml(card).includes(sentence), "the sentence sits behind the ⓘ, not on the card face");
+  });
+  test("the table heads Effort right after Model, and the card's ⓘ defines the column and each word a row can show", () => {
+    const heads = findNodes(section({}), (n) => n.type === "th").map((n) => collectText(n).trim());
+    assert.deepStrictEqual(heads, ["", "Agent", "Role", "Model", "Effort"]);
+    const info = render("AgentInfoMC", {});
+    const terms = findNodes(info, (n) => n.type === "dt").map((n) => collectText(n).trim());
+    for (const term of ["Effort", "Own", "From the release", "Release not verified", "Unknown level"]) assert.ok(terms.includes(term), `the ⓘ defines ${term}: ${terms.join(" | ")}`);
+    assert.match(getHtml(info), /<dt[^>]*>From the release<\/dt>\s*<dd[^>]*>[^<]*follows later releases[^<]*choosing that same level[^<]*<\/dd>/i, "the shipped level follows later releases, chosen or not");
   });
   test("loading holds twelve skeleton rows under the header", () => {
     const tree = section({ state: "loading", agents: undefined });

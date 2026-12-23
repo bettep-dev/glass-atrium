@@ -463,7 +463,7 @@ function ScreenModelConfig() {
 				</div>
 			)}
 
-			{/* full width → the role column holds a whole role line from 1280 up */}
+			{/* full width → the role column keeps the rest beside a one-line name, model and effort from 1280 up */}
 			<div className="mb-section">
 				<AgentModelsSectionMC
 					state={sectionState}
@@ -659,10 +659,26 @@ const AGENT_PIN_HOME_MC = [
 	{ label: "Model line", desc: "The model line of each file in ~/.glass-atrium/agents. Updates keep it." },
 	{ label: "Not registered", desc: NOT_REGISTERED_TITLE_MC },
 ];
-// tick 52 (16 edge + 24 target + 12) · agent · role takes the rest · model
-const AGENT_COL_WIDTHS_MC = ["52px", "24%", "auto", "22%"];
-// narrowest wrapper that still holds a 52-character role line in its column
-const AGENT_STACK_BELOW_PX_MC = 900;
+const AGENT_EFFORT_COLUMN_MC = { label: "Effort", desc: "Read from each agent file's effort line" };
+const AGENT_EFFORT_UNKNOWN_MC = "Unknown level";
+// what a row's Effort cell can say, defined behind the card's ⓘ
+const AGENT_EFFORT_HOME_MC = [
+	AGENT_EFFORT_COLUMN_MC,
+	{ label: "Own", desc: "A level set here or by hand. Updates keep it." },
+	{ label: "From the release", desc: "The level the agent ships with. It follows later releases, and so does choosing that same level here." },
+	{
+		label: "Release not verified",
+		desc: "No stored copy of the agent file matches the installed release, so the level it ships with cannot be told. Run glass-atrium update.",
+		machine: "glass-atrium update",
+	},
+	{ label: AGENT_EFFORT_UNKNOWN_MC, desc: "The file holds a value outside the five levels. Choosing a level replaces it." },
+];
+// whose level a row runs at, keyed on the server's source; unverified names no owner
+const AGENT_EFFORT_OWNER_MC = { release: "from the release", own: "own", unset: "session level" };
+// tick 52 (16 edge + 24 target + 12) · agent · role takes the rest · model · effort
+const AGENT_COL_WIDTHS_MC = ["52px", "18%", "auto", "18.5%", "20.8%"];
+// narrowest wrapper whose model and effort columns still hold `No pin — session model` and `No setting — session level` on one line
+const AGENT_STACK_BELOW_PX_MC = 1000;
 const AGENT_ROW_HEIGHT_MC = 40;
 const AGENT_SKELETON_ROWS_MC = 12;
 // one selection state (design.md §12.4) → the sunken fill, held under hover by the inline style
@@ -849,9 +865,10 @@ function getAgentColumnsMC(master) {
 	return [
 		{ key: "tick", label: master },
 		{ key: "agent", label: "Agent" },
-		{ key: "role", label: <span className="agent-head-role">Role</span> },
+		{ key: "role", label: <span className="agent-head-wide">Role</span> },
 		// the span stays → the stacked head ends on its text, over the model cell
 		{ key: "model", label: <span>{AGENT_MODEL_COLUMN_MC.label}</span> },
+		{ key: "effort", label: <span className="agent-head-wide">{AGENT_EFFORT_COLUMN_MC.label}</span> },
 	];
 }
 
@@ -921,6 +938,9 @@ function AgentCellsMC({ view, agent, isTicked, isApplying, knownModels, onToggle
 				<AgentModelCellMC pin={agent.pin} knownModels={knownModels} />
 			</TableCell>
 			{view?.isStacked && role}
+			<TableCell view={view} textRole="meta" label={AGENT_EFFORT_COLUMN_MC.label} className={view?.isStacked ? "agent-row-sub" : undefined}>
+				<AgentEffortCellMC effort={agent.effort} size={view?.isStacked ? "fs-meta" : "fs-body"} />
+			</TableCell>
 		</>
 	);
 }
@@ -961,6 +981,34 @@ function AgentModelCellMC({ pin, knownModels }) {
 	);
 }
 
+// whose level it is is told by words; a value outside the five levels is marked, its text never sent by the server
+function AgentEffortCellMC({ effort, size = "fs-body" }) {
+	const { level } = effort;
+	const isUnknown = level !== null && !EFFORT_LEVELS_MC.includes(level);
+	return (
+		<>
+			<span className={`${size} tbl-first-line ${level === null ? "text-dim" : "text-ink"}`}>
+				{level === null ? "No setting" : isUnknown ? AGENT_EFFORT_UNKNOWN_MC : level}
+				{/* a narrow column breaks before the release's level, never inside a part */}
+				{getAgentEffortBasisMC(effort).map((part, index) => (
+					<span key={part} className="text-dim">
+						{index === 0 ? " — " : ", "}
+						<span className="whitespace-nowrap">{part}</span>
+					</span>
+				))}
+			</span>
+			{isUnknown && <WarnNoteMC>Not one of the five levels — choose a level to replace it</WarnNoteMC>}
+		</>
+	);
+}
+
+// the owner of the level, then the release's level beside any that is not the release's own
+function getAgentEffortBasisMC({ level, release_level: releaseLevel, source }) {
+	const owner = AGENT_EFFORT_OWNER_MC[level === null ? "unset" : source];
+	const release = source !== "release" && releaseLevel !== null ? `release: ${releaseLevel}` : null;
+	return [owner, source === "unverified" ? "release not verified" : release].filter(Boolean);
+}
+
 // a .md the list could not read: shown, never hidden — no box, the reason in the role column
 function UnreadableCellsMC({ view, file }) {
 	const reason = (
@@ -980,7 +1028,11 @@ function UnreadableCellsMC({ view, file }) {
 			<TableCell view={view} textRole="label">
 				<span className="fs-body text-faint tbl-first-line">{NOT_LOADED_TEXT}</span>
 			</TableCell>
-			{view?.isStacked && reason}
+			{view?.isStacked ? reason : (
+				<TableCell view={view} textRole="label">
+					<span className="fs-body text-faint tbl-first-line">{NOT_LOADED_TEXT}</span>
+				</TableCell>
+			)}
 		</>
 	);
 }
@@ -1058,6 +1110,7 @@ function AgentInfoMC() {
 			<p>{AGENT_FOOT_MC}</p>
 			<TierNotesMC title="How a spawn picks its model" rows={AGENT_SPAWN_ORDER_MC} />
 			<TierNotesMC title="Where a pin lives" rows={AGENT_PIN_HOME_MC} />
+			<TierNotesMC title="Whose effort level a row shows" rows={AGENT_EFFORT_HOME_MC} />
 		</Stack>
 	);
 }
@@ -1502,12 +1555,17 @@ function getModelOptionTitleMC(model) {
 function PricingNoteMC({ pricingKnown }) {
 	if (pricingKnown !== false) return null;
 
+	return <WarnNoteMC>No price listed — billed at the conservative fallback rate</WarnNoteMC>;
+}
+
+// a value's second line: what is off about it, behind the warn glyph
+function WarnNoteMC({ children }) {
 	return (
 		<div className="fs-meta mt-stack text-dim">
 			<span className="text-warn" aria-hidden="true">
 				{TONE_GLYPH.warn}
 			</span>{" "}
-			No price listed — billed at the conservative fallback rate
+			{children}
 		</div>
 	);
 }

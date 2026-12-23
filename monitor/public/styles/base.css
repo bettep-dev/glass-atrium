@@ -4112,7 +4112,7 @@ a.prose-link:hover {
 }
 
 /* agent table, stacked — each row its own grid. The box column is the box's width in every row (an unreadable row has no box),
-   so the name and each second line (role, file reason, failure reason) share one x. The model column is only as wide as this
+   so the name and each line under it (role, effort, file reason, failure reason) share one x. The model column is only as wide as this
    row's model, capped at half → the name takes the rest and is cut only where the two meet */
 .tbl.tbl--stacked.agent-table > tbody > tr.agent-row {
 	display: grid;
@@ -4144,15 +4144,15 @@ a.prose-link:hover {
 .tbl.tbl--stacked.agent-table > tbody > tr.agent-row:has(> td:nth-child(3) > :nth-child(2)) > td:nth-child(4) {
 	grid-column: 2;
 }
-/* head: master box · Agent over the name · Model over the model; the role has no column when it is line two */
+/* head: master box · Agent over the name · Model over the model; the role and the effort have no column when each is a line of its own */
 .tbl.tbl--stacked.agent-table > thead > tr {
 	display: grid;
 	grid-template-columns: var(--ctl-checkbox-size) minmax(0, 1fr) auto;
 }
-.tbl.tbl--stacked.agent-table > thead th:has(> .agent-head-role) {
+.tbl.tbl--stacked.agent-table > thead th:has(> .agent-head-wide) {
 	display: none;
 }
-.tbl.tbl--stacked.agent-table > thead th:last-child {
+.tbl.tbl--stacked.agent-table > thead th:nth-child(4) {
 	justify-self: end;
 }
 

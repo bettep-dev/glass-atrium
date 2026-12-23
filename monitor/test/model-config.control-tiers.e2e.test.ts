@@ -87,7 +87,7 @@ const CAPS = getMarkup("BudgetsSectionMC", {
 
 const AGENTS = getMarkup("AgentModelsSectionMC", {
   state: "ready",
-  agents: [{ name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: MODEL, registered: true }],
+  agents: [{ name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: MODEL, effort: { level: "high", release_level: "high", source: "release" }, registered: true }],
   unreadable: [],
   knownModels: [MODEL],
   onAgentsRead: noop,
