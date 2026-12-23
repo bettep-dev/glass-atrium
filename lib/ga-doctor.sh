@@ -291,9 +291,8 @@ run_doctor() {
   #    WARNING either way (doctor PASSes on §1-7); a skip (missing tool/generator) stays loud. The one
   #    FAIL is --check's damaged retired record (generate-manifest.sh EXIT_RETIRED_DAMAGED).
   #    A merge-claimed row whose whole-file hash moved is compared on its vendor-owned part only, so
-  #    designed local evolution — daemon-learned EDITABLE-region bullets, an operator `model:` pin, a
-  #    roster file's live rows — stays clean while an identity-key or vendor-text edit reads as drift.
-  #    See manifest_hash_drift. The source-dev --check branch stays STRICT on purpose: there the
+  #    designed local evolution (_get_vendor_part_drift lists it) stays clean while an identity-key or
+  #    vendor-text edit reads as drift. The source-dev --check branch stays STRICT on purpose: there the
   #    whole-file hash IS the regeneration trigger.
   local drift=0
   if [[ -e "${GA_ROOT}/.git" ]]; then
@@ -351,10 +350,10 @@ run_doctor() {
       else
         # Remedy names an action that CLEARS the reported condition: a missing/unreadable file, changed
         # content in an unclaimed row and a changed vendor-owned part of a claimed row are all re-laid
-        # from the release by the updater, which preserves the EDITABLE regions and the live-only
-        # `model:` pins. "Regenerate on the source tree" could not clear it — the source tree has no drift.
+        # from the release by the updater. "Regenerate on the source tree" could not clear it — the source
+        # tree has no drift.
         log "  ---- ${drift} manifest hash drift(s) on this consumer install ----"
-        log "         remedy: run 'glass-atrium update' to restore the listed file(s) from the release (EDITABLE regions + model: pins are preserved)"
+        log "         remedy: run 'glass-atrium update' to restore the listed file(s) from the release (EDITABLE regions + an operator's model: and effort: lines are preserved)"
       fi
     fi
   fi
@@ -2733,9 +2732,9 @@ _get_batched_hex() {
 }
 
 # Vendor-owned-part comparison for merge-claimed rows whose whole-file hash moved. A whole-file hash
-# cannot tell sanctioned local evolution (EDITABLE-region bullets, a live `model:` pin, a roster's
-# live-added members) from tamper, so each row is compared with those parts removed against its
-# base@install anchor (the release body the updater stores under spine_baseline_dir):
+# cannot tell sanctioned local evolution (EDITABLE-region bullets, the frontmatter lines an update keeps
+# as the operator's, a roster's live-added members) from tamper, so each row is compared with those parts
+# removed against its base@install anchor (the release body the updater stores under spine_baseline_dir):
 #   agent body  → the text outside the EDITABLE regions, frontmatter identity keys included
 #   roster file → the skeleton outside the member slots + every vendor member's value
 # The anchor counts only at the release hash, so a stale or hand-edited anchor reads as unverified,

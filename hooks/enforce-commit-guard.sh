@@ -154,10 +154,10 @@ done
 # HONEST BACKING: this is honor-system guidance made visible, NOT enforcement of the
 # worktree-isolation rule or of the completion-signal rule. Two limitations, stated
 # here because they are the whole shape of the signal: (1) the marker carries NO
-# worktree — SubagentStart's observe surface is agent_type/agent_id only — so a
+# worktree — whether SubagentStart's cwd is the child's own is unmeasured — so a
 # genuinely worktree-isolated concurrent agent raises this note even though it is the
 # CORRECT configuration; (2) it observes the commit half only, and the ultracode
-# spawn path fires no PreToolUse(Agent) at all, so coverage there is zero.
+# spawn path fires no PreToolUse(Agent) at all, so its spawn half is uncovered.
 
 # A truncated/killed subagent never fires SubagentStop, so its marker is never
 # removed. Sweep anything older than the TTL before counting — best-effort, and a

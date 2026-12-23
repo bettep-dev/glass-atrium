@@ -37,7 +37,7 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/improvement/:id/approve", "improvement"],
   ["/api/improvement/:id/reject", "improvement"],
   ["/api/model-config", "model-config"],
-  // Agent model pins: the row names each agent and its old → new pin, never the request body
+  // Agent model and effort lines: the row names each agent and its old → new pin and level, never the request body
   ["/api/model-config/agents", "model-config"],
   // Registry mutation — the agent roster is the exact class the audit log exists for.
   // target_id stays null (:name is not numeric); the handler attaches the name via AuditChangeCarrier.

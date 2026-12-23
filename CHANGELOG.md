@@ -98,6 +98,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Queue page's image viewer zooms and pans: buttons, `+` `-` `0`, the wheel,
   a double-click and a drag on a computer; pinch, double tap and one finger on
   a phone.
+- The Models page shows each agent's effort level beside its model, says whether
+  the level is your own, the release's or not set, and sets it for the selected
+  agents. An update keeps a level you set; `Release level`, or the level the
+  release ships, follows later releases. A change applies after a session
+  restart.
 
 ### Changed
 
