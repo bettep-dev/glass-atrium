@@ -9,7 +9,8 @@ FORCED_HARNESS_PY="$(
   cat <<'PY'
 import fcntl, os, subprocess, sys, time
 
-hook, stdin_path, other_path, channel, child_secs = sys.argv[1:6]
+hook, stdin_path, other_path, channel = sys.argv[1:5]
+child_secs = sys.argv[5] if len(sys.argv) > 5 else "0.6"
 read_fd, write_fd = os.pipe()
 flags = fcntl.fcntl(write_fd, fcntl.F_GETFL)
 fcntl.fcntl(write_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
@@ -54,7 +55,7 @@ run_forced_hook() {
   mkdir -p "${FORCED_DIR}/home"
   run --separate-stderr env "HOME=${FORCED_DIR}/home" \
     "GA_DATA_ROOT=${FORCED_DIR}/home/.glass-atrium" "$@" \
-    "${python_bin}" -c "${FORCED_HARNESS_PY}" "${hook}" "${stdin_file}" "${FORCED_DIR}/other" "${channel}" "${FORCED_CHILD_SECS:-0.6}"
+    "${python_bin}" -c "${FORCED_HARNESS_PY}" "${hook}" "${stdin_file}" "${FORCED_DIR}/other" "${channel}" ${FORCED_CHILD_SECS:+"${FORCED_CHILD_SECS}"}
 }
 
 # Fixed block state after run_forced_hook: exit 2 · needle once on the block channel · no file written
