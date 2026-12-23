@@ -11,6 +11,7 @@ import { QueueRequestError } from "../src/server/queue/errors.js";
 import { getMarkedCall } from "../src/server/queue/call-marks.js";
 import { type CloseReason, HELD_CALL_LIMIT, type HeldCallAnswer, HeldCallRepository, type OpenedCall } from "../src/server/queue/held-calls.js";
 import type { NameRepeat } from "../src/server/queue/event-values.js";
+import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, RELEASE_MS, COUNTED_AGENTS, CLOSED_CALLS } = HELD_CALL_LIMIT;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";
@@ -122,6 +123,7 @@ describe("unchangeable record", () => {
     sent.fill(0);
     read.bytes.fill(0);
     read.openedAt.setTime(0);
+    for (const card of [read.card, store.findPressable({ sessionId: SESSION_ID, agentId: "a7c3e9f1d2b4c6e8" })?.card]) Object.assign(card ?? {}, { tool: "changed" });
     Object.assign(read, { digest: "0".repeat(64), agentId: null, sessionId: randomUUID(), answers: [] });
 
     const reread = store.find(id);
@@ -137,6 +139,7 @@ describe("unchangeable record", () => {
         openedAt: clock.at,
         answers: ["deny", "allow"],
         sessionKind: null,
+        card: { tool: "Bash", program: null, since: clock.at.toISOString() },
       },
     );
   });
@@ -167,7 +170,7 @@ describe("one-time value", () => {
     const { store } = createStore();
     const { id } = open(store, buildEvent());
 
-    assert.deepEqual(Object.keys(store.find(id) ?? {}).sort(), ["agentId", "answers", "bytes", "digest", "id", "openedAt", "sessionId", "sessionKind"]);
+    assert.deepEqual(Object.keys(store.find(id) ?? {}).sort(), ["agentId", "answers", "bytes", "card", "digest", "id", "openedAt", "sessionId", "sessionKind"]);
   });
 });
 
@@ -551,6 +554,54 @@ describe("answers of a call that is not whole", () => {
   }
 });
 
+describe("what a card says of a held call", () => {
+  const MAIN = { sessionId: SESSION_ID, agentId: null };
+  const DEPS = { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: "/Users/dev" };
+  const credential = `${["gh", "p_"].join("")}${"a1".repeat(18)}`;
+  const rows: Array<{ name: string; bytes: Buffer; tool: string | null; program: string | null }> = [
+    { name: "a shell command", bytes: buildEvent({ tool_input: { command: "  npm run deploy --prod" } }), tool: "Bash", program: "npm" },
+    { name: "a command that starts a second program", bytes: buildEvent({ tool_input: { command: "npm test && rm -r build" } }), tool: "Bash", program: null },
+    { name: "a command that runs another inside it", bytes: buildEvent({ tool_input: { command: "echo $(whoami)" } }), tool: "Bash", program: null },
+    { name: "a setting before the program", bytes: buildEvent({ tool_input: { command: "STAGE=live npm test" } }), tool: "Bash", program: null },
+    { name: "a program given by its path", bytes: buildEvent({ tool_input: { command: "/srv/shop/run.sh" } }), tool: "Bash", program: null },
+    { name: "a first word with a credential's shape", bytes: buildEvent({ tool_input: { command: `${credential} test` } }), tool: "Bash", program: null },
+    { name: "a command given twice", bytes: buildRepeatingEvent("command", '"rm -r build"', '"npm test"', { isInToolInput: true }), tool: "Bash", program: null },
+    { name: "a command that is no string", bytes: buildEvent({ tool_input: { command: 7 } }), tool: "Bash", program: null },
+    { name: "a write", bytes: buildEvent({ tool_name: "Write", tool_input: { file_path: "/srv/shop/a.txt", command: "npm" } }), tool: "Write", program: null },
+    { name: "a tool name with a hidden character", bytes: buildEvent({ tool_name: "Ba\u200bsh" }), tool: "Ba\uFFFDsh", program: null },
+    { name: "a tool name that is no string", bytes: buildEvent({ tool_name: null }), tool: null, program: null },
+  ];
+  for (const { name, bytes, tool, program } of rows) {
+    test(`${name}: the tool${program === null ? " alone" : " and the program"}, read from the held bytes, with the time it was held`, async () => {
+      const { store, clock } = createStore();
+      const { id } = open(store, bytes);
+      const since = clock.at.toISOString();
+      const atOnce = store.findPressable(MAIN);
+
+      await store.putProgram(id, DEPS);
+
+      assert.deepEqual(atOnce, { id, digest: sha256(bytes), card: { tool, program: null, since } });
+      assert.deepEqual(store.findPressable(MAIN)?.card, { tool, program, since });
+      assert.deepEqual(store.createRelease({ id, digest: sha256(bytes), answer: "deny" }).card, { tool, program, since });
+    });
+  }
+
+  test("a call that closed or was asked for while its program was searched: nothing comes back, and no ask is lost", async () => {
+    const { store, advance } = createStore();
+    const closed = open(store, buildEvent());
+    const asked = open(store, buildEvent({ agent_id: "a7c3e9f1d2b4c6e8" }));
+
+    const searches = [closed, asked].map(({ id }) => store.putProgram(id, DEPS));
+    store.close(closed.id, "listing");
+    advance(LAPSE_MS - 1);
+    store.ask(asked.id, asked.nonce);
+    await Promise.all(searches);
+    advance(LAPSE_MS - 1);
+
+    assert.deepEqual([store.find(closed.id), store.find(asked.id)?.card.program], [null, "npm"]);
+  });
+});
+
 describe("a pressed deny", () => {
   const MAIN = { sessionId: SESSION_ID, agentId: null };
   const SUBAGENT_ID = "a7c3e9f1d2b4c6e8";
@@ -565,7 +616,8 @@ describe("a pressed deny", () => {
     const pressed = press(store, held);
     store.setReleased(held.id);
 
-    assert.deepEqual({ ...pressed, nonceHash: Buffer.from(pressed.nonceHash).toString("hex") }, { ...MAIN, nonceHash: sha256(Buffer.from(held.nonce)) });
+    const { card: _card, ...record } = pressed;
+    assert.deepEqual({ ...record, nonceHash: Buffer.from(record.nonceHash).toString("hex") }, { ...MAIN, nonceHash: sha256(Buffer.from(held.nonce)) });
     assert.deepEqual([store.ask(held.id, held.nonce), store.hasAnswer(held.id, held.nonce)], [true, true]);
     assert.deepEqual([store.hasAnswer(held.id, other.nonce), store.collect(held.id, other.nonce), store.collect(other.id, other.nonce)], [false, null, null]);
     assert.deepEqual([collect(store, held), collect(store, held)], [{ id: held.id, digest: sha256(buildEvent()), answer: "deny" }, null]);
@@ -596,7 +648,7 @@ describe("a pressed deny", () => {
     store.deleteRelease(held.id);
 
     assert.deepEqual(meanwhile, [true, false, null, null, "held_call_pressed"]);
-    assert.deepEqual([store.findPressable(MAIN), collect(store, held)], [{ id: held.id, digest: sha256(buildEvent()) }, null]);
+    assert.deepEqual([store.findPressable(MAIN)?.id, store.findPressable(MAIN)?.digest, collect(store, held)], [held.id, sha256(buildEvent()), null]);
     assert.equal(press(store, held).sessionId, SESSION_ID);
   });
 

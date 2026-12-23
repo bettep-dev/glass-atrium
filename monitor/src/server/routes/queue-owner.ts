@@ -7,7 +7,7 @@ import { type AuditChangeCarrier, insertAudit, setAuditTarget } from "../middlew
 import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
-import { putAnswer, putLater, putPress, putRedaction,putReply, putResend, putSeen } from "../queue/owner-items.js";
+import { putAnswer, putLater, putPress, putRedaction, putReply, putResend, putSeen } from "../queue/owner-items.js";
 import { getCallViewOrThrow, getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -123,8 +123,7 @@ function registerPressRoute(app: FastifyInstance, getSettings: () => Promise<Ans
         const source = device === null ? ({ door: "local", deviceId: null } as const) : ({ door: "device", deviceId: device.id } as const);
         setAuditTarget(request, { callId: id, door: source.door, ...(device === null ? {} : { deviceId: String(device.id) }) });
         if ((await getSettings()).level === "off") throw new QueueRequestError(409, "answering_off", "answering from this page is off; answer in the session's terminal");
-        await putPress({ id, ...body }, source);
-        return { ok: true };
+        return { ok: true, state: await putPress({ id, ...body }, source) };
       },
     });
   });

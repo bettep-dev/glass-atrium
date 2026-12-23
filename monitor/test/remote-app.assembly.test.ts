@@ -5,7 +5,7 @@ import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 import "dotenv/config";
@@ -234,6 +234,7 @@ describe("a held call's deny from a registered device", () => {
     const bytes = Buffer.from(JSON.stringify(event));
     const digest = createHash("sha256").update(bytes).digest("hex");
     const held = heldCalls.open(bytes, digest);
+    await heldCalls.putProgram(held.id, { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: homedir() });
     const at = new Date();
     const item = await putPromptItem({ id: randomUUID(), sessionId, agent: null, openedAt: at, calls: [{ tool: "Bash", target: null, isWithheld: false, reportedAt: at }] }, at);
     assert.ok(item);
@@ -260,10 +261,11 @@ describe("a held call's deny from a registered device", () => {
     const list = await app.inject({ method: "GET", url: `/api/queue/owner/items?sessionId=${held.sessionId}`, remoteAddress: PHONE, headers: { host: HOST, "sec-fetch-site": "same-origin", cookie: `${DEVICE_COOKIE.NAME}=${presented}` } });
     const response = await send(presented, held.id, { digest: held.digest, answer: "deny" });
 
-    const items: Array<{ id: number; prompt: { heldCall: unknown } | null }> = list.json().items;
-    assert.deepEqual(items.find(({ id }) => id === held.itemId)?.prompt?.heldCall, { id: held.id, digest: held.digest });
+    const items: Array<{ id: number; prompt: { heldCall: { card: { since: string } } } | null }> = list.json().items;
+    const heldCall = items.find(({ id }) => id === held.itemId)?.prompt?.heldCall;
+    assert.deepEqual(heldCall, { id: held.id, digest: held.digest, card: { tool: "Bash", program: "npm", since: heldCall?.card.since } });
     assert.ok(!list.body.includes("deploy-7731"));
-    assert.deepEqual([response.statusCode, response.json()], [200, { ok: true }]);
+    assert.deepEqual([response.statusCode, response.json()], [200, { ok: true, state: "sent" }]);
     assert.deepEqual(await findPresses(held.nonce), [{ pressed: "deny", door: "device", deviceId: devices.get(presented)?.id }]);
     assert.deepEqual([takeDeny(held.id, held.nonce)?.answer, takeDeny(held.id, held.nonce)], ["deny", null]);
   });

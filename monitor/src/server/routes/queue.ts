@@ -333,6 +333,8 @@ function registerHeldCallOpenRoute(app: FastifyInstance, options: QueueRouteOpti
       work: async ({ [CALL_DIGEST_HEADER]: digest }) => {
         const opened = await openHeldCall(request, digest, readSettings);
         watcher.watch(opened.id);
+        // not awaited → the hook's hold waits for no scan; its card shows no program until then
+        void heldCalls.putProgram(opened.id, options).catch((error: unknown) => request.log.warn({ err: error, callId: opened.id }, "held call's program not searched — its card shows the tool alone"));
         reply.code(201);
         return opened;
       },

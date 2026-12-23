@@ -158,12 +158,12 @@ export async function putPromptItemSeen(promptReportId: string): Promise<boolean
 }
 
 /**
- * A deny on the agent's held call is on record → its open item says "sent", with the newest call it shows.
+ * A deny on the agent's held call is on record → its open item says "sent" of that call, kept beside the newest one it shows.
  * The report in memory is told first → a sweep pass writes the same again should this write fail.
  */
-export async function putPressSent({ sessionId, agentId }: CallAgent, callId: string): Promise<void> {
-  permissionPrompts.putPressSent(sessionId, agentId, callId);
-  const press: PromptPress = { callId, state: "sent" };
+export async function putPressSent({ sessionId, agentId }: CallAgent, call: Omit<PromptPress, "state">): Promise<void> {
+  permissionPrompts.putPressSent({ sessionId, agentId }, call);
+  const press: PromptPress = { ...call, state: "sent" };
   await getPrisma().$executeRaw`
     UPDATE "monitor"."queue_items"
     SET "prompt_calls" = jsonb_set("prompt_calls", '{-1,press}', ${JSON.stringify(press)}::jsonb), "updated_at" = now()
@@ -194,13 +194,13 @@ async function putPressTaken(callId: string): Promise<void> {
     WHERE "prompt_report_id" IS NOT NULL AND "prompt_calls" @> ${JSON.stringify([{ press: { callId } }])}::jsonb`;
 }
 
-/** Closes the open items and drops their calls' targets in one write → no closed item keeps what a call asked for. */
+/** Closes the open items and drops their calls' targets, a pressed call's program included, in one write → no closed item keeps what a call asked for. */
 async function closePromptItems(target: PromptItemTarget, closing: Prisma.Sql, client: Prisma.TransactionClient): Promise<number> {
   return client.$executeRaw`
     UPDATE "monitor"."queue_items"
     SET ${closing}, "updated_at" = now(),
         "prompt_calls" = (
-          SELECT coalesce(jsonb_agg(c.call || '{"target": null}'::jsonb ORDER BY c.place), '[]'::jsonb)
+          SELECT coalesce(jsonb_agg(jsonb_set(c.call || '{"target": null}'::jsonb, '{press,card,program}', 'null'::jsonb, false) ORDER BY c.place), '[]'::jsonb)
           FROM jsonb_array_elements("prompt_calls") WITH ORDINALITY AS c(call, place)
         )
     WHERE ${getPromptTargetWhere(target)} AND "status" = 'open'`;

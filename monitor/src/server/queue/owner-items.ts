@@ -10,7 +10,7 @@ import { QueueRequestError } from "./errors.js";
 import { type CallPress, heldCalls } from "./held-calls.js";
 import { putItemImages } from "./images.js";
 import { SECRET_APPROVAL_CODE, putPressSent, putPromptItemSeen } from "./items.js";
-import { canResend } from "./owner-views.js";
+import { type PromptPressView, canResend } from "./owner-views.js";
 import { type Press, createPress } from "./presses.js";
 import { lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
@@ -116,10 +116,11 @@ export async function putRedaction(id: number, record: (tx: Prisma.TransactionCl
  * - no record → no release, and a call still held takes a press again
  * - an item that could not be marked keeps no deny from its hook
  * @param source - the door the press came through, with the device behind it
+ * @returns as the item says it: `not_taken` → the hook stopped asking while the record was written, so the deny reaches nobody
  * @throws QueueRequestError as HeldCallRepository.createRelease and createPress do; an allow is refused by the first, before anything is written
  */
-export async function putPress(press: CallPress, source: Pick<Press, "door" | "deviceId">): Promise<void> {
-  const { nonceHash, ...agent } = heldCalls.createRelease(press);
+export async function putPress(press: CallPress, source: Pick<Press, "door" | "deviceId">): Promise<Exclude<PromptPressView["state"], "denied">> {
+  const { nonceHash, card, ...agent } = heldCalls.createRelease(press);
   try {
     await createPress({ nonceHash, pressed: "deny", ...source });
   } catch (error) {
@@ -127,9 +128,13 @@ export async function putPress(press: CallPress, source: Pick<Press, "door" | "d
     throw error;
   }
   const ids = { callId: press.id, door: source.door };
-  await putPressSent(agent, press.id).catch((error: unknown) => logger.warn({ err: error, ...ids }, "deny recorded but not marked on its item — the hook still gets it"));
-  heldCalls.setReleased(press.id);
+  await putPressSent(agent, { callId: press.id, card }).catch((error: unknown) => logger.warn({ err: error, ...ids }, "deny recorded but not marked on its item — its release goes on"));
+  if (!heldCalls.setReleased(press.id)) {
+    logger.warn(ids, "deny recorded but its hook stopped asking meanwhile — nothing waits to be collected");
+    return "not_taken";
+  }
   logger.info(ids, "held permission call denied by the owner — its hook may collect the deny once");
+  return "sent";
 }
 
 async function putAnswerRow(id: number, body: AnswerBody, signal: PageOriginSignal, answeredAt: Date = new Date()): Promise<void> {

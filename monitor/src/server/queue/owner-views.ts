@@ -22,7 +22,7 @@ import { type CallEntry, type MarkedCall, getMarkedCall, getSegmentsText } from 
 import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
-import { type CallAgent, type CloseCounts, type CloseReason, type HeldCall, type HeldCallAnswer, heldCalls, isInBackgroundSession } from "./held-calls.js";
+import { type CallAgent, type CallCard, type CloseCounts, type CloseReason, type HeldCall, type HeldCallAnswer, type PressableCall, heldCalls, isInBackgroundSession } from "./held-calls.js";
 import { DIALOG_BY_TOOL } from "./host-state.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
@@ -255,7 +255,13 @@ export const storedCallsSchema = z.array(
     target: z.string().nullable(),
     isWithheld: z.boolean(),
     reportedAt: z.string(),
-    press: z.object({ callId: z.string(), state: z.enum(["sent", "taken"]) }).optional(),
+    press: z
+      .object({
+        callId: z.string(),
+        state: z.enum(["sent", "taken"]),
+        card: z.object({ tool: z.string().nullable(), program: z.string().nullable(), since: z.string() }),
+      })
+      .optional(),
   }),
 );
 
@@ -274,7 +280,7 @@ export interface PromptCallView {
 }
 
 /**
- * What became of the owner's deny on the newest call.
+ * What became of the owner's latest deny on a call of this agent.
  * - sent: on record, not collected yet · denied: the hook collected it, which proves nothing of what the host did then
  * - not_taken: not collected in time, or lost in a monitor restart → the call takes no other press
  */
@@ -282,6 +288,8 @@ export interface PromptPressView {
   state: "sent" | "denied" | "not_taken";
   /** The monitor's fixed words for it. */
   notice: string;
+  /** The pressed call, which may be none of the item's `calls`; its program is dropped once the item closed. */
+  card: CallCard;
 }
 
 /** A permission prompt as a local hook reported it: an unauthenticated claim; its wait began at the item's `askedAt`. */
@@ -292,9 +300,12 @@ export interface PromptFacts {
   /** The host still shows the wait; false → "not confirmed", since `confirmedAt` where it ever was, and on every closed item. */
   isConfirmed: boolean;
   confirmedAt: string | null;
-  /** What a deny of the agent's held call must name, and nothing else of the call; null → no call of it takes one now, as on every closed item. */
-  heldCall: Pick<HeldCall, "id" | "digest"> | null;
-  /** null → the newest call was not pressed, or a call newer than the pressed one is held. */
+  /**
+   * The agent's held call: what a deny of it must name, with the card that says which call that is, as it may be none of
+   * `calls`; null → no call of it takes one now, as on every closed item.
+   */
+  heldCall: PressableCall | null;
+  /** null → no call was pressed, or a call newer than the pressed one is held. */
   press: PromptPressView | null;
 }
 
@@ -758,7 +769,7 @@ function getPromptFacts(item: QueueItem, now: Date): PromptFacts | null {
     isConfirmed: item.status === "open" && confirmedAt !== null && now.getTime() - confirmedAt.getTime() < PROMPT_CONFIRMED_MS,
     confirmedAt: confirmedAt?.toISOString() ?? null,
     heldCall,
-    press: heldCall === null ? getPressView(calls.at(-1)?.press) : null,
+    press: heldCall === null ? getPressView(calls.flatMap(({ press }) => press ?? []).at(-1)) : null,
   };
 }
 
@@ -772,7 +783,7 @@ const PRESS_NOTICE: Record<PromptPressView["state"], string> = {
 function getPressView(press: StoredPromptCall["press"]): PromptPressView | null {
   if (press === undefined) return null;
   const state = press.state === "taken" ? "denied" : heldCalls.hasRelease(press.callId) ? "sent" : "not_taken";
-  return { state, notice: PRESS_NOTICE[state] };
+  return { state, notice: PRESS_NOTICE[state], card: press.card };
 }
 
 function getPromptAsker(item: Pick<QueueItem, "promptAgentId" | "promptAgentType">, hasCall: boolean): PromptAsker {

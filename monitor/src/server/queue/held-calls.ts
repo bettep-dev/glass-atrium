@@ -13,6 +13,8 @@ import { insertHeldCallEnd } from "../middleware/audit-log.js";
 import { QueueRequestError } from "./errors.js";
 import { type EventReading, getEventReading, getNameRepeat } from "./event-values.js";
 import type { HeldWait } from "./host-state.js";
+import { PROMPT_LIMIT } from "./permission-prompts.js";
+import { type TargetDeps, getDisplayText, getShownProgram } from "./prompt-target.js";
 import { heldCallEventSchema, permissionRequestEventSchema } from "./schemas.js";
 
 /**
@@ -40,6 +42,16 @@ const INTERACTIVE_KIND = "interactive";
 
 export type HeldCallAnswer = "deny" | "allow";
 
+/** All a card says of a held call, on a registered device too; from the held bytes alone, never from a display report. */
+export interface CallCard {
+  /** null → its name is no string. */
+  readonly tool: string | null;
+  /** A shell call's one program; null → every other tool, not searched yet, or withheld (prompt-target.ts → getShownProgram). */
+  readonly program: string | null;
+  /** When the hold began, ISO 8601. */
+  readonly since: string;
+}
+
 export interface HeldCall {
   readonly id: string;
   /** Inside an agent this is the parent session's id. */
@@ -59,6 +71,7 @@ export interface HeldCall {
   readonly answers: readonly HeldCallAnswer[];
   /** The host's own word for the session, `interactive` or `background` so far; null → no complete listing named the session yet. */
   readonly sessionKind: string | null;
+  readonly card: CallCard;
 }
 
 /** For the hook alone: `nonce` is the call's one-time value, handed out here once and never readable again. */
@@ -72,8 +85,11 @@ export interface CallPress extends Pick<HeldCall, "id" | "digest"> {
   readonly answer: HeldCallAnswer;
 }
 
-/** Whose call was pressed; `nonceHash` names the call in the press record and belongs in no reply, log line or audit row. */
-export interface PressedCall extends CallAgent {
+/** What the owner's page needs to draw a call with its press. */
+export type PressableCall = Pick<HeldCall, "id" | "digest" | "card">;
+
+/** Which call was pressed; `nonceHash` names it in the press record and belongs in no reply, log line or audit row. */
+export interface PressedCall extends CallAgent, Pick<HeldCall, "card"> {
   readonly nonceHash: Uint8Array<ArrayBuffer>;
 }
 
@@ -159,10 +175,23 @@ export class HeldCallRepository {
     const id = randomUUID();
     const nonce = randomBytes(NONCE_BYTES).toString("base64url");
     // new Uint8Array copies, where Buffer's own slice would share the sender's memory
-    const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt: this.now(), answers, sessionKind: null };
+    const openedAt = this.now();
+    const card = { tool: getToolName(reading), program: null, since: openedAt.toISOString() };
+    const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt, answers, sessionKind: null, card };
     const openedMs = this.elapsedMs();
     this.stored.set(id, { call, nonceHash: getHash(nonce), openedMs, askedMs: openedMs, seenMs: null });
     return { id, nonce };
+  }
+
+  /** Puts a shell call's program on its card once the secret scan has passed the name; a call already gone stays gone. */
+  async putProgram(id: string, targetDeps: TargetDeps): Promise<void> {
+    const call = this.stored.get(id)?.call;
+    // a name given twice in the input leaves the deny alone → which command would run is not known
+    if (call === undefined || call.card.tool === null || !call.answers.includes("allow")) return;
+    const event = heldCallEventSchema.parse(getEventReading(call.bytes)?.value);
+    const program = await getShownProgram(call.card.tool, event.tool_input, targetDeps);
+    const stored = this.stored.get(id);
+    if (stored !== undefined) this.stored.set(id, { ...stored, call: { ...stored.call, card: { ...stored.call.card, program } } });
   }
 
   /** The hook asks on → true and the call, or its deny on the way, lives on; false once both are gone, and alike for a value that is not its own. */
@@ -205,15 +234,19 @@ export class HeldCallRepository {
     assertDeniable(stored.call, digest);
     const { call, nonceHash, askedMs } = stored;
     this.releases.set(id, { digest, nonceHash, askedMs, releasedMs: null });
-    return { sessionId: call.sessionId, agentId: call.agentId, nonceHash: Uint8Array.from(nonceHash) };
+    return { sessionId: call.sessionId, agentId: call.agentId, card: call.card, nonceHash: Uint8Array.from(nonceHash) };
   }
 
-  /** The press is on record → its hook may collect the deny, and the call ends, its text with it; a deny whose hook lapsed meanwhile stays gone. */
-  setReleased(id: string): void {
+  /**
+   * The press is on record → its hook may collect the deny, and the call ends, its text with it.
+   * @returns whether a deny waits now; false → its hook lapsed meanwhile, so it stays gone
+   */
+  setReleased(id: string): boolean {
     this.deleteLapsed();
     const release = this.releases.get(id);
     if (release !== undefined) this.releases.set(id, { ...release, releasedMs: this.elapsedMs() });
     this.deleteCall(id, "press");
+    return release !== undefined;
   }
 
   /** The press could not be recorded → a call still held is open to a press again. */
@@ -227,12 +260,12 @@ export class HeldCallRepository {
     return this.releases.has(id);
   }
 
-  /** What a press on exactly this agent's held call must name; null → no call of it is held and open to a deny. */
-  findPressable({ sessionId, agentId }: CallAgent): Pick<HeldCall, "id" | "digest"> | null {
+  /** What a press on exactly this agent's held call must name, with its card; null → no call of it is held and open to a deny. */
+  findPressable({ sessionId, agentId }: CallAgent): PressableCall | null {
     this.deleteLapsed();
     const held = [...this.stored.values()].find(({ call }) => call.sessionId === sessionId && call.agentId === agentId)?.call;
     if (held === undefined || !held.answers.includes("deny") || this.releases.has(held.id)) return null;
-    return { id: held.id, digest: held.digest };
+    return { id: held.id, digest: held.digest, card: { ...held.card } };
   }
 
   /** A copy, its bytes included; null once the call closed. */
@@ -403,6 +436,11 @@ function getGoneRefusal(reason: CloseReason | null): QueueRequestError {
   if (reason === null) return new QueueRequestError(404, "unknown_held_call", "no call with this id is held or closed lately; answer in the session's terminal");
   const code = reason === "press" ? "held_call_pressed" : reason === "lapse" ? "held_call_not_asking" : "held_call_closed";
   return new QueueRequestError(409, code, `${CLOSED_TEXT[reason]}; nothing was sent now, so a question still open is answered in the session's terminal`, { closeReason: reason });
+}
+
+function getToolName(reading: EventReading | null): string | null {
+  const event = heldCallEventSchema.safeParse(reading?.value);
+  return event.success && typeof event.data.tool_name === "string" ? getDisplayText(event.data.tool_name, PROMPT_LIMIT.NAME_LENGTH) : null;
 }
 
 function getAnswersOrThrow(reading: EventReading | null): readonly HeldCallAnswer[] {

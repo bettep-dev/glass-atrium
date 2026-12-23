@@ -27,6 +27,9 @@ const TARGET_FORM: ReadonlyMap<string, "program" | "path" | "text"> = new Map([
 // no space, quote, slash, "=" or operator → an argument, a setting or a path sent along is withheld, not cut
 const PROGRAM_NAME = /^\w[\w.+-]{0,63}$/;
 
+// a line end, an operator or a substitution → another program may run beside the first word's
+const SECOND_PROGRAM = /[\n\r;&|`]|[$<>]\(/;
+
 const MARK = "\uFFFD";
 // controls but LF and tab, and lone surrogates: Postgres JSON refuses NUL and a lone surrogate
 const UNSHOWABLE = /[^\n\t\P{Cc}]|\p{Cs}/gu;
@@ -89,6 +92,16 @@ export async function getShownTarget(tool: string, target: string | undefined, d
   if ((await getTextFinding([target], deps.scannerPath)) !== "clean") return null;
   const cut = form === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
   return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH);
+}
+
+/**
+ * The one program a shell call's own input starts, never its arguments; null for every other tool, and when it is withheld:
+ * no single program certain from the text alone, or as getShownTarget withholds.
+ */
+export async function getShownProgram(tool: string, { command }: Readonly<Record<string, unknown>>, deps: TargetDeps): Promise<string | null> {
+  if (TARGET_FORM.get(tool) !== "program" || typeof command !== "string") return null;
+  const text = command.trim();
+  return SECOND_PROGRAM.test(text) ? null : getShownTarget(tool, text.split(/\s/, 1)[0], deps);
 }
 
 /**

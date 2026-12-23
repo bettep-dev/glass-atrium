@@ -26,7 +26,7 @@ import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { type AnswerSettingsSource, getAnswerSettings, getAnswerSettingsFrom } from "../src/server/queue/answer-settings.js";
 import { getMarkedCall } from "../src/server/queue/call-marks.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
-import { HELD_CALL_LIMIT, type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
+import { type CallCard, HELD_CALL_LIMIT, type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
 import { putPromptItem } from "../src/server/queue/items.js";
 import { putPress } from "../src/server/queue/owner-items.js";
 import { permissionPrompts } from "../src/server/queue/permission-prompts.js";
@@ -197,18 +197,47 @@ function press(id: string, payload: object, headers: Record<string, string> = { 
   return app.inject({ method: "POST", url: `${getViewUrl(id)}/press`, headers: { host: HOST, ...headers }, payload });
 }
 
-async function getPrompt(itemId: number): Promise<{ heldCall: unknown; press: { state: string; notice: string } | null }> {
+interface PromptBody {
+  calls: Array<{ tool: string; summary: string | null }>;
+  heldCall: { id: string; digest: string; card: CallCard } | null;
+  press: { state: string; notice: string; card: CallCard } | null;
+}
+
+async function getPrompt(itemId: number): Promise<PromptBody> {
   return (await read(`/api/queue/owner/items/${itemId}`)).json().prompt;
 }
 
-/** The store's elapsed clock runs on, and further where a test says so. */
+/** The item once `isReady` holds: a program's name and a collect reach it a moment after the reply. */
+async function getPromptOnce(itemId: number, isReady: (prompt: PromptBody) => boolean): Promise<PromptBody> {
+  let prompt = await getPrompt(itemId);
+  for (let attempt = 0; attempt < 80 && !isReady(prompt); attempt += 1) {
+    await delay(25);
+    prompt = await getPrompt(itemId);
+  }
+  return prompt;
+}
+
+/** The hook's display report of a call of the session's main agent. */
+async function reportCall(sessionId: string, promptId: string, target: string): Promise<void> {
+  assert.equal((await post("/api/queue/permission-prompts", { sessionId, promptId, agent: null, tool: "Bash", target })).statusCode, 200);
+}
+
+/** What a sweep pass writes: the session's one report as its item. */
+async function writeReportItem(sessionId: string): Promise<number> {
+  const report = permissionPrompts.findAll().find((each) => each.sessionId === sessionId);
+  const item = report === undefined ? null : await putPromptItem(report, new Date());
+  assert.ok(item);
+  return item.id;
+}
+
+/** The store's elapsed clock stands still, and moves on only as a test says. */
 function mockElapsed(t: TestContext): { advance: (ms: number) => void } {
-  const now = performance.now.bind(performance);
-  let addedMs = 0;
-  t.mock.method(performance, "now", () => now() + addedMs);
+  // whole milliseconds → no rounding error at a limit's last one
+  let elapsedMs = Math.ceil(performance.now());
+  t.mock.method(performance, "now", () => elapsedMs);
   return {
     advance: (ms) => {
-      addedMs += ms;
+      elapsedMs += ms;
     },
   };
 }
@@ -614,13 +643,11 @@ describe("a press on the page of this Mac", () => {
     return { sessionId, held, itemId: await seedPromptItem(sessionId), deny: { digest: getDigest(bytes), answer: "deny" } };
   }
 
-  async function getPromptOnce(itemId: number, state: string): Promise<{ press: { state: string; notice: string } | null }> {
-    let prompt = await getPrompt(itemId);
-    for (let attempt = 0; attempt < 80 && prompt.press?.state !== state; attempt += 1) {
-      await delay(25);
-      prompt = await getPrompt(itemId);
-    }
-    return prompt;
+  const isDenied = ({ press: mark }: PromptBody): boolean => mark?.state === "denied";
+
+  function heldSince({ heldCall }: PromptBody): string {
+    assert.ok(heldCall !== null && !Number.isNaN(Date.parse(heldCall.card.since)), "the item says since when the call is held");
+    return heldCall.card.since;
   }
 
   test("names what the item hands out, is on record before the hook can take it, and is taken once: the item says sent, then denied", async () => {
@@ -633,9 +660,10 @@ describe("a press on the page of this Mac", () => {
     const asked = await ask(held);
     const taken = [await collect(held), await collect(held)];
     const askedAfter = await ask(held);
-    const denied = await getPromptOnce(itemId, "denied");
-    assert.deepEqual([before.heldCall, before.press], [{ id: held.id, digest: deny.digest }, null]);
-    assert.deepEqual([response.statusCode, response.json(), response.headers["cache-control"]], [200, { ok: true }, "private, no-store"]);
+    const denied = await getPromptOnce(itemId, isDenied);
+    const { card, ...named } = before.heldCall ?? {};
+    assert.deepEqual([named, card?.tool, before.press], [{ id: held.id, digest: deny.digest }, "Bash", null]);
+    assert.deepEqual([response.statusCode, response.json(), response.headers["cache-control"]], [200, { ok: true, state: "sent" }, "private, no-store"]);
     assert.deepEqual([await findPresses(held), asked, askedAfter], [[LOCAL_DENY], ANSWERED, GONE]);
     assert.deepEqual([sent.heldCall, sent.press?.state], [null, "sent"]);
     assert.match(sent.press?.notice ?? "", /^Deny sent, not yet taken/);
@@ -673,7 +701,7 @@ describe("a press on the page of this Mac", () => {
     const forged = await openCall(buildEvent(sessionId, { command: "npm publish" }));
 
     const prompt = await getPrompt(itemId);
-    assert.deepEqual([prompt.heldCall, prompt.press], [{ id: forged.id, digest: heldCalls.find(forged.id)?.digest }, null]);
+    assert.deepEqual([prompt.heldCall?.id, prompt.heldCall?.digest, prompt.press], [forged.id, heldCalls.find(forged.id)?.digest, null]);
     const forgedClaims = [{ id: held.id, nonce: forged.nonce }, forged];
     for (const claim of forgedClaims) assert.deepEqual([(await ask(claim) as typeof HELD).hasAnswer, await collect(claim)], [false, NOTHING_TO_COLLECT]);
     assert.deepEqual([await ask(held), (await collect(held)).answer, await collect(held)], [ANSWERED, "deny", NOTHING_TO_COLLECT]);
@@ -700,22 +728,79 @@ describe("a press on the page of this Mac", () => {
     const sessionId = await seedSession();
     const bytes = buildEvent(sessionId);
     const held = await openCall(bytes);
-    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: null, tool: "Bash", target: "npm" });
-    const writeItem = async (): Promise<number> => {
-      const report = permissionPrompts.findAll().find((each) => each.sessionId === sessionId);
-      const item = report === undefined ? null : await putPromptItem(report, new Date());
-      assert.ok(item);
-      return item.id;
-    };
-    const itemId = await writeItem();
+    await reportCall(sessionId, randomUUID(), "npm");
+    const itemId = await writeReportItem(sessionId);
     await press(held.id, { digest: getDigest(bytes), answer: "deny" });
 
-    await writeItem();
+    await writeReportItem(sessionId);
     const sent = await getPrompt(itemId);
     await collect(held);
-    await writeItem();
+    await writeReportItem(sessionId);
 
-    assert.deepEqual([sent.press?.state, (await getPromptOnce(itemId, "denied")).press?.state], ["sent", "denied"]);
+    assert.deepEqual([sent.press?.state, (await getPromptOnce(itemId, isDenied)).press?.state], ["sent", "denied"]);
+  });
+
+  test("on a call no report shows yet: the item says what that call is, and the deny stays with it once its own report arrives", async () => {
+    const sessionId = await seedSession();
+    const promptId = randomUUID();
+    await reportCall(sessionId, promptId, "npm");
+    const itemId = await writeReportItem(sessionId);
+    const bytes = buildEvent(sessionId, { command: "git push" });
+    const held = await openCall(bytes);
+
+    const offered = await getPromptOnce(itemId, ({ heldCall }) => heldCall?.card.program !== null);
+    await press(held.id, { digest: getDigest(bytes), answer: "deny" });
+    await reportCall(sessionId, promptId, "git");
+    await writeReportItem(sessionId);
+    const sent = await getPrompt(itemId);
+    await collect(held);
+    const denied = await getPromptOnce(itemId, isDenied);
+
+    const card = { tool: "Bash", program: "git", since: heldSince(offered) };
+    assert.deepEqual([offered.calls.map(({ summary }) => summary), offered.heldCall], [["npm"], { id: held.id, digest: getDigest(bytes), card }]);
+    assert.deepEqual([sent, denied].map(({ calls, press: mark }) => [calls.at(-1)?.summary, mark?.state, mark?.card]), [["git", "sent", card], ["git", "denied", card]]);
+  });
+
+  test("whose record is still being written as a newer call is reported: the item says denied of the pressed call, not of the newer one", async () => {
+    const sessionId = await seedSession();
+    const promptId = randomUUID();
+    await reportCall(sessionId, promptId, "npm");
+    const itemId = await writeReportItem(sessionId);
+    const bytes = buildEvent(sessionId);
+    const held = await openCall(bytes);
+    const offered = await getPromptOnce(itemId, ({ heldCall }) => heldCall?.card.program !== null);
+
+    const pressed = putPress({ id: held.id, digest: getDigest(bytes), answer: "deny" }, { door: "local", deviceId: null });
+    await Promise.all([permissionPrompts.open({ sessionId, promptId, agent: null, tool: "Bash", target: "make" }, { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: homedir() }), pressed]);
+    await collect(held);
+    await writeReportItem(sessionId);
+    const denied = await getPromptOnce(itemId, isDenied);
+
+    assert.deepEqual(denied.calls.map(({ summary }) => summary), ["npm", "make"]);
+    assert.deepEqual([denied.press?.state, denied.press?.card], ["denied", { tool: "Bash", program: "npm", since: heldSince(offered) }]);
+  });
+
+  test("whose hook stopped asking while the record was written: the caller learns that nothing waits, and the item says not taken", async (t) => {
+    const { held, itemId, deny } = await holdWithItem();
+    const elapsed = mockElapsed(t);
+
+    const pressed = putPress({ id: held.id, digest: deny.digest, answer: "deny" }, { door: "local", deviceId: null });
+    elapsed.advance(HELD_CALL_LIMIT.LAPSE_MS);
+
+    assert.equal(await pressed, "not_taken");
+    assert.deepEqual([await findPresses(held), (await getPrompt(itemId)).press?.state, await collect(held)], [[LOCAL_DENY], "not_taken", NOTHING_TO_COLLECT]);
+  });
+
+  test("leaves no program's name on an item that closed", async () => {
+    const { held, itemId, deny } = await holdWithItem();
+    await getPromptOnce(itemId, ({ heldCall }) => heldCall?.card.program !== null);
+    await press(held.id, deny);
+    const open = await getPrompt(itemId);
+
+    await app.inject({ method: "POST", url: `/api/queue/owner/items/${itemId}/seen`, headers: { host: HOST, "sec-fetch-site": "same-origin" }, payload: {} });
+
+    const closed = await getPrompt(itemId);
+    assert.deepEqual([open, closed].map(({ calls, press: mark }) => [calls[0]?.summary, mark?.card.tool, mark?.card.program]), [["npm", "Bash", "npm"], [null, "Bash", null]]);
   });
 
   test("leaves the item of another agent, whose own call it does not reach, as it was", async () => {
@@ -726,7 +811,7 @@ describe("a press on the page of this Mac", () => {
     await press(other.id, { digest: getDigest(bytes), answer: "deny" });
 
     const prompt = await getPrompt(itemId);
-    assert.deepEqual([(prompt.heldCall as { id: string } | null)?.id, prompt.press], [held.id, null]);
+    assert.deepEqual([prompt.heldCall?.id, prompt.press], [held.id, null]);
     assert.deepEqual([await collect(held), (await collect(other)).id], [NOTHING_TO_COLLECT, other.id]);
   });
 
@@ -752,7 +837,7 @@ describe("a press on the page of this Mac", () => {
       assert.deepEqual(getOutcome(response), row.outcome, response.body);
       assert.deepEqual([await findPresses(held), await ask(held), await collect(held)], [[], HELD, NOTHING_TO_COLLECT]);
       const prompt = await getPrompt(itemId);
-      assert.deepEqual([(prompt.heldCall as { id: string } | null)?.id, prompt.press], [held.id, null]);
+      assert.deepEqual([prompt.heldCall?.id, prompt.press], [held.id, null]);
     });
   }
 

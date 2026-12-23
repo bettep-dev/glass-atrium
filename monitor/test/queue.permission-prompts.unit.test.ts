@@ -86,19 +86,20 @@ describe("one report per waiting agent", () => {
   });
 });
 
-test("the owner's deny is kept with the agent's newest call alone, and its collect only where that call carries it", async () => {
+test("the owner's deny is kept in the pressed agent's report alone, with what its own call was, and so is its collect", async () => {
   const { store } = createStore();
   for (const agent of [null, SUBAGENT]) for (const target of ["npm", "make"]) await store.open(buildInput({ agent, target }), DEPS);
+  const card = { tool: "Bash", program: "git", since: "2026-12-22T04:49:15.000Z" };
   const getPresses = () => store.findAll().map((report) => report.calls.map(({ press }) => press ?? null));
 
-  store.putPressSent(SESSION.first, null, "call-1");
-  store.putPressSent(SESSION.second, null, "call-2");
+  store.putPressSent({ sessionId: SESSION.first, agentId: null }, { callId: "call-1", card });
+  store.putPressSent({ sessionId: SESSION.second, agentId: null }, { callId: "call-2", card });
   store.putPressTaken("call-2");
   const sent = getPresses();
   store.putPressTaken("call-1");
 
-  assert.deepEqual(sent, [[null, { callId: "call-1", state: "sent" }], [null, null]]);
-  assert.deepEqual(getPresses(), [[null, { callId: "call-1", state: "taken" }], [null, null]]);
+  assert.deepEqual(sent, [[null, { callId: "call-1", card, state: "sent" }], [null, null]]);
+  assert.deepEqual(getPresses(), [[null, { callId: "call-1", card, state: "taken" }], [null, null]]);
 });
 
 describe("a prompt the host only gave notice of", () => {
