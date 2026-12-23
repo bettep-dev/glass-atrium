@@ -60,6 +60,9 @@ import { deleteDirectory, deleteTempDirectory } from "./lib/remove-dir.js";
 
 const MODEL_CONFIG_TEST_DIR_PREFIX = "model-config-test-";
 
+// Install root whose updater library names the release-copy folder → this checkout's, never the live install's
+const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
+
 // Suite baseline — every test starts from (or restores toward) this state; mirrors the migration seed's shipped defaults.
 const BASELINE: ReadonlyArray<[string, string]> = [
   ["model.daemon_cycle_worker", "claude-haiku-4-5"],
@@ -283,6 +286,7 @@ before(async () => {
   process.env.MODEL_CONFIG_DAEMON_CONFIG_PATH = daemonConfigPath;
   process.env.MODEL_CONFIG_AGENTS_DIR = dir.agents;
   process.env.MODEL_CONFIG_APPLY_LOCK_PATH = applyLockPath;
+  process.env.ATRIUM_ROOT = REPO_ROOT;
   process.env.ATRIUM_UPDATE_STATE_DIR = path.dirname(dir.releaseCopy);
 
   const prisma = getPrisma();
@@ -305,6 +309,7 @@ after(async () => {
   delete process.env.MODEL_CONFIG_DAEMON_CONFIG_PATH;
   delete process.env.MODEL_CONFIG_AGENTS_DIR;
   delete process.env.MODEL_CONFIG_APPLY_LOCK_PATH;
+  delete process.env.ATRIUM_ROOT;
   delete process.env.ATRIUM_UPDATE_STATE_DIR;
   delete process.env.AGENT_REGISTRY_PATH;
   delete process.env.PRICING_SOT_PATH;
@@ -1381,6 +1386,7 @@ test("PUT agents: with no release copy at the installed release's hash a clear i
   const rows = [
     { name: "a stored copy of another release", agent: STALE_COPY, arrange: () => undefined },
     { name: "no stored copy", agent: RESEARCHER, arrange: () => rmSync(path.join(dir.releaseCopy, `${RESEARCHER}.md`)) },
+    { name: "an install whose updater names no folder", agent: RESEARCHER, arrange: () => { process.env.ATRIUM_ROOT = dir.fixture; } },
     { name: "no manifest", agent: USER_OWN, arrange: () => rmSync(manifestPath) },
     { name: "a manifest with no hash table", agent: USER_OWN, arrange: () => writeFileSync(manifestPath, JSON.stringify({ version: "9.9.9" }), "utf8") },
   ];
@@ -1399,6 +1405,7 @@ test("PUT agents: with no release copy at the installed release's hash a clear i
       assert.deepStrictEqual((chosen.json() as AgentPinPutResponse).results, [{ name: row.agent, status: "applied" }], row.name);
       assert.strictEqual(readFileSync(getAgentPath(row.agent), "utf8"), text.replace("effort: low\n", "effort: max\n"), row.name);
     } finally {
+      process.env.ATRIUM_ROOT = REPO_ROOT;
       writeReleaseFixtures();
     }
   }

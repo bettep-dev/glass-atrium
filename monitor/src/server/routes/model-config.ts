@@ -14,6 +14,7 @@ import { z } from "zod";
 import { AGENT_OUTSIDE_FOLDER_CODE, AGENT_OUTSIDE_FOLDER_REASON, type AgentFile, type AgentFileList, type AgentFileParts, getAgentFileParts, listAgentFiles, loadAgentRegistry } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
+import { getUpdateStateDir } from "../install-root.js";
 import { type AuditChangeCarrier, setAuditTarget } from "../middleware/audit-log.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -120,11 +121,6 @@ function getAgentsDir(): string {
   return process.env.MODEL_CONFIG_AGENTS_DIR ?? path.join(os.homedir(), ".glass-atrium", "agents");
 }
 
-// The updater's own state folder; the path-resolution unit test compares it with scripts/lib/apply-spine.sh → spine_baseline_dir
-export function getUpdateStateDir(): string {
-  return process.env.ATRIUM_UPDATE_STATE_DIR || path.join(os.homedir(), ".claude", "data", "update");
-}
-
 export function getApplyLockPath(): string {
   return (
     process.env.MODEL_CONFIG_APPLY_LOCK_PATH ??
@@ -209,9 +205,9 @@ async function buildGetResponse(): Promise<ModelConfigGetResponse> {
  * A model value with no id-shaped lead moves its file to `unreadable`.
  */
 async function readAgentModels(): Promise<Pick<ModelConfigGetResponse, "agents" | "unreadable">> {
-  const [list, registry, hashes] = await Promise.all([listAgentFiles(getAgentsDir()), loadAgentRegistry(), readReleaseHashes()]);
+  const [list, registry, store] = await Promise.all([listAgentFiles(getAgentsDir()), loadAgentRegistry(), readReleaseStore()]);
   const read: Pick<ModelConfigGetResponse, "agents" | "unreadable"> = { agents: [], unreadable: [...list.unreadable] };
-  const rows = await Promise.all(list.agents.map(async (agent) => ({ agent, effort: await readAgentEffort(agent, hashes) })));
+  const rows = await Promise.all(list.agents.map(async (agent) => ({ agent, effort: await readAgentEffort(agent, store) })));
   for (const { agent, effort } of rows) {
     const pin = getAgentPin(agent.frontmatter);
     if (pin === undefined) {
@@ -233,8 +229,8 @@ function getAgentPin(frontmatter: Record<string, unknown>): string | null | unde
   return typeof model === "string" ? (getModelIdPrefix(model) ?? undefined) : undefined;
 }
 
-async function readAgentEffort(agent: AgentFile, hashes: ReleaseHashes | null): Promise<AgentEffort> {
-  const release = await readReleaseEffort(agent.file, hashes);
+async function readAgentEffort(agent: AgentFile, store: ReleaseStore | null): Promise<AgentEffort> {
+  const release = await readReleaseEffort(agent.file, store);
   const level = getEffortLevel(agent.frontmatter.effort);
   if (release === null) {
     return { level, release_level: null, source: "unverified" };
@@ -572,13 +568,13 @@ async function getModelRefusal(model: string): Promise<ModelConfigErrorBody | nu
 
 async function putAgentPins(request: FastifyRequest, body: AgentPinPutBody, list: AgentFileList): Promise<AgentPinPutResponse> {
   const realDir = await fs.realpath(getAgentsDir());
-  const hashes = body.effort === undefined ? null : await readReleaseHashes();
+  const store = body.effort === undefined ? null : await readReleaseStore();
   const results: AgentPinResult[] = [];
   const audited: AgentPinAudit[] = [];
   for (const shown of body.agents) {
     // The request name selects a listed entry; only the listed base name reaches a path
     const file = list.agents.find((listed) => listed.name === shown.name)?.file;
-    const edits = getLineEdits(body, file === undefined ? null : await readReleaseEffort(file, hashes));
+    const edits = getLineEdits(body, file === undefined ? null : await readReleaseEffort(file, store));
     const write = file === undefined ? getUnlistedWrite(list, shown.name) : await writeFrontmatterLines(path.join(getAgentsDir(), file), { realDir, shown, edits });
     results.push(write.result);
     audited.push(getAuditEntry(body, edits, write));
@@ -871,7 +867,19 @@ const NO_RELEASE_EFFORT: ReleaseEffort = { line: null, value: undefined, lead: n
 const releaseManifestSchema = z.object({ hashes: z.record(z.string(), z.string()) });
 type ReleaseHashes = z.infer<typeof releaseManifestSchema>["hashes"];
 
-/** File hashes of the manifest installed beside the agents folder; null → no release copy can be vouched for. */
+/** What vouches for a release copy, and the folder the copies sit in; a null folder → no copy can be read. */
+interface ReleaseStore {
+  hashes: ReleaseHashes;
+  copyDir: string | null;
+}
+
+/** null → no release copy can be vouched for. */
+async function readReleaseStore(): Promise<ReleaseStore | null> {
+  const [hashes, stateDir] = await Promise.all([readReleaseHashes(), getUpdateStateDir()]);
+  return hashes === null ? null : { hashes, copyDir: stateDir === null ? null : path.join(stateDir, "base-agents") };
+}
+
+/** File hashes of the manifest installed beside the agents folder; null when it is missing or holds no hash table. */
 async function readReleaseHashes(): Promise<ReleaseHashes | null> {
   const manifestPath = path.join(path.dirname(getAgentsDir()), "manifest.json");
   try {
@@ -887,22 +895,22 @@ async function readReleaseHashes(): Promise<ReleaseHashes | null> {
 }
 
 /** null → no trusted release copy, so the shipped line is unknown and never guessed. */
-async function readReleaseEffort(file: string, hashes: ReleaseHashes | null): Promise<ReleaseEffort | null> {
-  if (hashes === null) {
+async function readReleaseEffort(file: string, store: ReleaseStore | null): Promise<ReleaseEffort | null> {
+  if (store === null) {
     return null;
   }
-  const hash: string | undefined = hashes[`agents/${file}`];
+  const hash: string | undefined = store.hashes[`agents/${file}`];
   if (hash === undefined) {
     return NO_RELEASE_EFFORT;
   }
-  const text = await readReleaseCopy(file, hash);
+  const text = store.copyDir === null ? null : await readReleaseCopy(path.join(store.copyDir, file), hash);
   const parts = text === null ? null : getAgentFileParts(text);
   return text === null || parts === null ? null : { ...getEffortLine(text), value: parts.fields.effort };
 }
 
 // The updater's stored copy counts only at the installed manifest's hash, as lib/ga-doctor.sh → _get_vendor_part_py trusts it
-async function readReleaseCopy(file: string, hash: string): Promise<string | null> {
-  const bytes = await fs.readFile(path.join(getUpdateStateDir(), "base-agents", file)).catch(() => null);
+async function readReleaseCopy(copyPath: string, hash: string): Promise<string | null> {
+  const bytes = await fs.readFile(copyPath).catch(() => null);
   return bytes !== null && createHash("sha256").update(bytes).digest("hex") === hash ? bytes.toString("utf8") : null;
 }
 
