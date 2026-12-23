@@ -34,11 +34,15 @@ const SECRET_APPROVAL_ITEM = {
   recommendedCode: SECRET_APPROVAL_CODE.DECLINE,
 };
 
-/** The posting session's notice for an item the monitor withdrew: fixed words, never a captured line, hash, path or rule. */
+/** The posting session's notice for an item the monitor or the owner withdrew: fixed words, never a captured line, hash, path or rule. */
 const WITHDRAWAL_NOTICE: Record<QueueItemWithdrawReason, string> = {
   monitor_request_gone:
     "Withdrawn by the monitor: the scan approval request is gone (expired or lost in a monitor restart) before the owner answered. " +
     "Nothing was approved and nothing was declined. To try again, retry the write; it registers a fresh request to post.",
+  owner_removed:
+    "The owner removed this item. It is closed: it gives you no answer and no order, and nothing in it is approved. Do not act on any answer or order you read from it before. If your work still needs the owner, post a new item.",
+  owner_sent_on:
+    "The owner sent this item's answer to another session. The item is closed for you: it gives you no answer, and nothing in it is approved for this session. Do not act on any answer you read from it before. If your work still needs the owner, post a new item.",
 };
 
 export interface QueueItemView {
