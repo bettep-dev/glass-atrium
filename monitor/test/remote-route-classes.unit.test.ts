@@ -130,12 +130,14 @@ const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
 const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
 // the model-config GET and agents PUT reasons re-signed in place for an agent's effort level: route, class and order kept, so the 121-row digest stays
 const AGENT_EFFORT_CID = "2026-12-23T1835_effort-s4s5_e2b8";
+// the three model-config reasons re-signed in place for the child process that names the updater's state folder: route, class and order kept, so the 121-row digest stays
+const AGENT_EFFORT_CHILD_CID = "2026-12-23T2340_effort-child-sec_8b27";
 // each removed row as the session-images sign-off covered it, at its 0-based place in that 123-row table
 const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: ReviewedRoute }[] = [
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11 and agent-effort sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort and state-folder sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -293,6 +295,24 @@ const RESIGNED_CLAUSES = [
     replaced: "audit intent row awaited before the handler, each agent's old and new pin recorded on the close (best-effort)",
     signed: "audit intent row awaited before the handler, each agent's old and new value of each field sent (pin, effort level) recorded on the close (best-effort)",
   },
+  {
+    route: "GET /api/model-config",
+    replaced: "a file not readable as an agent listed by file name with a reason — no path, no body text, no credential read",
+    signed:
+      "a file not readable as an agent listed by file name with a reason — no path, no body text, no credential read; one child process per read, a fixed program and command with no caller input, sources the updater's library under the install root the server's environment names and prints the folder of the stored copies, 5 s limit, and without its answer a shipped agent's release level reads as unverified; no window limit of its own, on the remote listener the gate's per-device request limit ahead of it",
+  },
+  {
+    route: "PUT /api/model-config",
+    replaced: "one DB transaction, then daemon-config.json re-rendered; no agent file written",
+    signed:
+      "one DB transaction, then daemon-config.json re-rendered; no agent file written; the answer carries the whole read of GET /api/model-config, made after the write, its one child process included, and no request value reaches that process",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "page-origin stamp required and recorded",
+    signed:
+      "page-origin stamp required and recorded; the folder of the stored copies asked of the updater's library by the same fixed child process as GET /api/model-config, no request value in it, 5 s limit each: once for the list in the answer and once more before the writes when an effort is sent, and without its answer 'release' is refused for a shipped agent while a chosen level is written as a plain line",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
@@ -387,9 +407,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the agent-effort texts it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the state-folder child process it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [AGENT_EFFORT_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [AGENT_EFFORT_CHILD_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -449,6 +469,7 @@ describe("reviewer sign-offs", () => {
         [[INPUT_ALWAYS_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, SESSION_IMAGES_RULING],
         [[SESSION_IMAGES_RULING], SESSION_IMAGES_TABLE.rowCount, SESSION_IMAGES_TABLE.sha256, UNCALLED_REMOVAL_CID],
         [[UNCALLED_REMOVAL_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, AGENT_EFFORT_CID],
+        [[AGENT_EFFORT_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, AGENT_EFFORT_CHILD_CID],
       ],
     );
   });
