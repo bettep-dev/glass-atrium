@@ -15,7 +15,7 @@ import { getQueueCliPath } from "../queue/envelope.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { HELD_CALL_LIMIT, type OpenedCall, getCallAgentOrThrow, heldCalls } from "../queue/held-calls.js";
 import { createSessionUpload, getQueueImageDir } from "../queue/images.js";
-import { createItem, getClaimViews, getCount, getItemOrThrow, withdrawPromptItems } from "../queue/items.js";
+import { createItem, getClaimViews, getCount, getItemOrThrow, takeDeny, withdrawPromptItems } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
 import { permissionPrompts } from "../queue/permission-prompts.js";
 import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
@@ -312,7 +312,7 @@ function getPromptReply(request: FastifyRequest, sessionId: string, reportId: st
   return { reportId };
 }
 
-// The permission hook's three calls for the one it waits on: hand it in, keep asking, take the answer; nothing here makes an answer.
+// The permission hook's three calls for the one it waits on: hand it in, keep asking, take the owner's deny; nothing here makes one.
 // Its own encapsulated plugin → the raw-bytes parser and the no-store mark reach these three alone
 async function heldCallPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
   app.addContentTypeParser("application/octet-stream", { parseAs: "buffer" }, (_request, body, done) => done(null, body));
@@ -347,16 +347,16 @@ function registerHeldCallClaimRoutes(app: FastifyInstance): void {
       route: "/api/queue/held-calls/ask",
       schema: heldCallClaimSchema,
       input: request.body,
-      work: async ({ id, nonce }) => ({ isHeld: heldCalls.ask(id, nonce), hasAnswer: false }),
+      work: async ({ id, nonce }) => ({ isHeld: heldCalls.ask(id, nonce), hasAnswer: heldCalls.hasAnswer(id, nonce) }),
     }),
   );
-  // No answer exists → every well-formed claim gets the same reply, its value right or wrong
+  // Nothing to collect reads alike for an unknown call, a wrong value, a deny already taken and a call never pressed
   app.post("/api/queue/held-calls/collect", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
     handleParsed(request, reply, {
       route: "/api/queue/held-calls/collect",
       schema: heldCallClaimSchema,
       input: request.body,
-      work: async () => ({ answer: null }),
+      work: async ({ id, nonce }) => takeDeny(id, nonce) ?? { answer: null },
     }),
   );
 }

@@ -2,7 +2,7 @@
 // These tests hold what each may refuse, keep and reveal; the store's own rules: queue.held-calls.unit.test.ts.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.held-calls.route.test.ts
 
-import test, { after, afterEach, before, describe } from "node:test";
+import test, { type TestContext, after, afterEach, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -27,7 +27,7 @@ import { type AnswerSettingsSource, getAnswerSettings, getAnswerSettingsFrom } f
 import { getMarkedCall } from "../src/server/queue/call-marks.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { HELD_CALL_LIMIT, type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
-import { putPromptItem, takeDeny } from "../src/server/queue/items.js";
+import { putPromptItem } from "../src/server/queue/items.js";
 import { putPress } from "../src/server/queue/owner-items.js";
 import { permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
@@ -49,6 +49,7 @@ const SUBAGENT = { id: "a0bb1d717c379c9b5", type: "general-purpose" };
 const SETTINGS_EXAMPLES = fileURLToPath(new URL("./fixtures/answer-settings", import.meta.url));
 const TEMP_PREFIX = "held-call-routes-";
 const HELD = { isHeld: true, hasAnswer: false };
+const ANSWERED = { isHeld: true, hasAnswer: true };
 const GONE = { isHeld: false, hasAnswer: false };
 const NOTHING_TO_COLLECT = { answer: null };
 
@@ -200,6 +201,18 @@ async function getPrompt(itemId: number): Promise<{ heldCall: unknown; press: { 
   return (await read(`/api/queue/owner/items/${itemId}`)).json().prompt;
 }
 
+/** The store's elapsed clock runs on, and further where a test says so. */
+function mockElapsed(t: TestContext): { advance: (ms: number) => void } {
+  const now = performance.now.bind(performance);
+  let addedMs = 0;
+  t.mock.method(performance, "now", () => now() + addedMs);
+  return {
+    advance: (ms) => {
+      addedMs += ms;
+    },
+  };
+}
+
 /** The press record of one held call. */
 function findPresses({ nonce }: OpenedCall) {
   return getPrisma().queuePress.findMany({ where: { nonceHash: Uint8Array.from(createHash("sha256").update(nonce).digest()) }, select: { pressed: true, door: true, deviceId: true } });
@@ -239,6 +252,12 @@ function post(url: string, payload: object, headers: Record<string, string> = {}
 
 async function ask(claim: OpenedCall): Promise<unknown> {
   const response = await post(ROUTE.ask, claim);
+  return response.json();
+}
+
+async function collect({ id, nonce }: OpenedCall): Promise<{ answer: string | null; id?: string; digest?: string }> {
+  const response = await post(ROUTE.collect, { id, nonce });
+  assert.equal(response.statusCode, 200, response.body);
   return response.json();
 }
 
@@ -439,15 +458,16 @@ describe("the one-time value", () => {
       await read(getViewUrl(second.id)),
       await read(`/api/queue/owner/items/${itemId}`),
     ];
-    const deny = takeDeny(second.id, second.nonce);
-    presses.push(await read(`/api/queue/owner/items/${itemId}`));
+    const collected = await post(ROUTE.collect, second);
+    assert.equal(collected.json().answer, "deny");
+    presses.push(collected, await read(`/api/queue/owner/items/${itemId}`));
     await findCallRows(second.id, 7);
     const rows = await findCallRows(id, 2);
 
-    assert.deepEqual(presses.map((response) => response.statusCode), [403, 409, 400, 400, 200, 409, 200, 200, 200]);
+    assert.deepEqual(presses.map((response) => response.statusCode), [403, 409, 400, 400, 200, 409, 200, 200, 200, 200]);
     // the value in its other spelling and the hash the record names the call by
     const secondForms = [second.nonce, Buffer.from(second.nonce, "base64url").toString("hex"), getDigest(Buffer.from(second.nonce))];
-    const pressPlaces = [...presses.flatMap((response) => [response.body, JSON.stringify(response.headers)]), JSON.stringify(deny), logged];
+    const pressPlaces = [...presses.flatMap((response) => [response.body, JSON.stringify(response.headers)]), logged];
     assert.deepEqual(secondForms.map((form) => pressPlaces.filter((text) => text.includes(form)).length), [0, 0, 0]);
     assert.deepEqual(await Promise.all(secondForms.map(findTablesWith)), [[], [], ["queue_presses"]]);
 
@@ -611,26 +631,28 @@ describe("a press on the page of this Mac", () => {
 
     const sent = await getPrompt(itemId);
     const asked = await ask(held);
-    const taken = [takeDeny(held.id, held.nonce), takeDeny(held.id, held.nonce)];
+    const taken = [await collect(held), await collect(held)];
+    const askedAfter = await ask(held);
     const denied = await getPromptOnce(itemId, "denied");
     assert.deepEqual([before.heldCall, before.press], [{ id: held.id, digest: deny.digest }, null]);
     assert.deepEqual([response.statusCode, response.json(), response.headers["cache-control"]], [200, { ok: true }, "private, no-store"]);
-    assert.deepEqual([await findPresses(held), asked], [[LOCAL_DENY], HELD]);
+    assert.deepEqual([await findPresses(held), asked, askedAfter], [[LOCAL_DENY], ANSWERED, GONE]);
     assert.deepEqual([sent.heldCall, sent.press?.state], [null, "sent"]);
     assert.match(sent.press?.notice ?? "", /^Deny sent, not yet taken/);
-    assert.deepEqual(taken, [{ id: held.id, digest: deny.digest, answer: "deny" }, null]);
+    assert.deepEqual(taken, [{ id: held.id, digest: deny.digest, answer: "deny" }, NOTHING_TO_COLLECT]);
     assert.equal(denied.press?.state, "denied");
     assert.match(denied.press?.notice ?? "", /this one call/);
     assert.deepEqual(getOutcome(await press(held.id, deny)), [409, "held_call_pressed"]);
   });
 
-  test("sent twice at once is taken once: one record, one deny", async () => {
+  test("sent twice at once and collected twice at once is taken once: one record, one deny", async () => {
     const { held, deny } = await holdWithItem();
 
     const replies = await Promise.all([press(held.id, deny), press(held.id, deny)]);
+    const collected = await Promise.all([collect(held), collect(held)]);
 
     assert.deepEqual(replies.map((response) => response.statusCode).sort(), [200, 409]);
-    assert.deepEqual([await findPresses(held), takeDeny(held.id, held.nonce)?.answer, takeDeny(held.id, held.nonce)], [[LOCAL_DENY], "deny", null]);
+    assert.deepEqual([await findPresses(held), collected.map(({ answer }) => answer).sort()], [[LOCAL_DENY], ["deny", null]]);
   });
 
   test("whose record the database refuses releases nothing, and the call takes the next press", async () => {
@@ -639,9 +661,9 @@ describe("a press on the page of this Mac", () => {
     // a device's press without its device breaks the table's own check → the commit fails
     await assert.rejects(putPress({ id: held.id, digest: deny.digest, answer: "deny" }, { door: "device", deviceId: null }), (error) => !(error instanceof QueueRequestError));
 
-    assert.deepEqual([await ask(held), takeDeny(held.id, held.nonce), (await getPrompt(itemId)).press], [HELD, null, null]);
+    assert.deepEqual([await ask(held), await collect(held), (await getPrompt(itemId)).press], [HELD, NOTHING_TO_COLLECT, null]);
     assert.equal((await press(held.id, deny)).statusCode, 200);
-    assert.equal(takeDeny(held.id, held.nonce)?.answer, "deny");
+    assert.equal((await collect(held)).answer, "deny");
   });
 
   test("survives a forged newer call of the same agent: its own hook takes it once, and the item offers the newer call", async () => {
@@ -652,18 +674,22 @@ describe("a press on the page of this Mac", () => {
 
     const prompt = await getPrompt(itemId);
     assert.deepEqual([prompt.heldCall, prompt.press], [{ id: forged.id, digest: heldCalls.find(forged.id)?.digest }, null]);
-    assert.deepEqual([takeDeny(held.id, forged.nonce), takeDeny(forged.id, forged.nonce)], [null, null]);
-    assert.deepEqual([takeDeny(held.id, held.nonce)?.answer, takeDeny(held.id, held.nonce)], ["deny", null]);
+    const forgedClaims = [{ id: held.id, nonce: forged.nonce }, forged];
+    for (const claim of forgedClaims) assert.deepEqual([(await ask(claim) as typeof HELD).hasAnswer, await collect(claim)], [false, NOTHING_TO_COLLECT]);
+    assert.deepEqual([await ask(held), (await collect(held)).answer, await collect(held)], [ANSWERED, "deny", NOTHING_TO_COLLECT]);
     assert.deepEqual(await ask(forged), HELD);
   });
 
-  test("not collected in time: the item says not taken and points to the terminal, and the call takes no other press", async () => {
+  test("not collected in time: the item says not taken and points to the terminal, and the call takes no other press", async (t) => {
     const { held, itemId, deny } = await holdWithItem();
+    const elapsed = mockElapsed(t);
     await press(held.id, deny);
 
-    // what the store does once the release ran out: queue.held-calls.unit.test.ts
-    heldCalls.deleteRelease(held.id);
+    elapsed.advance(HELD_CALL_LIMIT.RELEASE_MS - 1);
+    const askedInTime = await ask(held);
+    elapsed.advance(1);
 
+    assert.deepEqual([askedInTime, await ask(held), await collect(held)], [ANSWERED, GONE, NOTHING_TO_COLLECT]);
     const prompt = await getPrompt(itemId);
     assert.deepEqual([prompt.heldCall, prompt.press?.state], [null, "not_taken"]);
     assert.match(prompt.press?.notice ?? "", /^Deny not taken.*session's terminal.*cannot be denied here again/);
@@ -686,7 +712,7 @@ describe("a press on the page of this Mac", () => {
 
     await writeItem();
     const sent = await getPrompt(itemId);
-    takeDeny(held.id, held.nonce);
+    await collect(held);
     await writeItem();
 
     assert.deepEqual([sent.press?.state, (await getPromptOnce(itemId, "denied")).press?.state], ["sent", "denied"]);
@@ -701,7 +727,7 @@ describe("a press on the page of this Mac", () => {
 
     const prompt = await getPrompt(itemId);
     assert.deepEqual([(prompt.heldCall as { id: string } | null)?.id, prompt.press], [held.id, null]);
-    assert.deepEqual([takeDeny(held.id, held.nonce), takeDeny(other.id, other.nonce)?.id], [null, other.id]);
+    assert.deepEqual([await collect(held), (await collect(other)).id], [NOTHING_TO_COLLECT, other.id]);
   });
 
   type Setup = Awaited<ReturnType<typeof holdWithItem>>;
@@ -724,7 +750,7 @@ describe("a press on the page of this Mac", () => {
 
       const { held, itemId } = setup;
       assert.deepEqual(getOutcome(response), row.outcome, response.body);
-      assert.deepEqual([await findPresses(held), await ask(held), takeDeny(held.id, held.nonce)], [[], HELD, null]);
+      assert.deepEqual([await findPresses(held), await ask(held), await collect(held)], [[], HELD, NOTHING_TO_COLLECT]);
       const prompt = await getPrompt(itemId);
       assert.deepEqual([(prompt.heldCall as { id: string } | null)?.id, prompt.press], [held.id, null]);
     });
@@ -737,7 +763,7 @@ describe("a press on the page of this Mac", () => {
     const replies = [await press(held.id, deny), await press(held.id, { ...deny, answer: "allow" })];
 
     assert.deepEqual(replies.map(getOutcome), [[409, "answering_off"], [409, "answering_off"]]);
-    assert.deepEqual([await findPresses(held), takeDeny(held.id, held.nonce)], [[], null]);
+    assert.deepEqual([await findPresses(held), await collect(held)], [[], NOTHING_TO_COLLECT]);
   });
 
   test("on a call whose hook's wait was let go says why", async () => {

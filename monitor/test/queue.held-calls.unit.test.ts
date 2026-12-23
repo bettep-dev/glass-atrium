@@ -726,21 +726,32 @@ describe("a press that is refused", () => {
     assert.deepEqual([store.findPressable(MAIN)?.id, store.hasRelease(drawn.id), store.hasRelease(newer.id)], [newer.id, false, false]);
   });
 
-  const allows: Array<{ name: string; kind: string | null; code: string }> = [
+  const allows: Array<{ name: string; bytes?: Buffer; answers?: HeldCallAnswer[]; kind: string | null; code: string }> = [
     { name: "a call of an interactive session", kind: "interactive", code: "held_call_allow_refused" },
     { name: "a call whose session no listing named", kind: null, code: "held_call_allow_refused" },
     { name: "a call in a background session, with that as the reason", kind: "background", code: "held_call_background_session" },
+    {
+      name: "a call that gives a name twice inside its tool input",
+      bytes: buildRepeatingEvent("command", '"npm publish"', '"npm test"', { isInToolInput: true }),
+      answers: ["deny"],
+      kind: "interactive",
+      code: "held_call_allow_refused",
+    },
   ];
-  for (const { name, kind, code } of allows) {
-    test(`as it asks for an allow: ${name}; the call stays open to a deny`, () => {
+  for (const { name, bytes = buildEvent(), answers = ["deny", "allow"], kind, code } of allows) {
+    test(`as it asks for an allow: ${name}; the call still takes a deny`, () => {
       const { store } = createStore();
-      const held = open(store, buildEvent());
+      const held = open(store, bytes);
       if (kind !== null) store.setSessionKind(held.id, kind);
+      assert.deepEqual(store.find(held.id)?.answers, answers);
 
-      const refusal = getRefusal(() => store.createRelease({ id: held.id, digest: DIGEST, answer: "allow" }));
+      const refusal = getRefusal(() => store.createRelease({ id: held.id, digest: sha256(bytes), answer: "allow" }));
 
       assert.deepEqual([refusal.statusCode, refusal.code], [403, code]);
-      assert.deepEqual([store.hasRelease(held.id), store.collect(held.id, held.nonce), store.findPressable(MAIN)?.id], [false, null, held.id]);
+      assert.deepEqual([store.hasRelease(held.id), store.collect(held.id, held.nonce)], [false, null]);
+      store.createRelease({ id: held.id, digest: sha256(bytes), answer: "deny" });
+      store.setReleased(held.id);
+      assert.equal(store.collect(held.id, held.nonce)?.answer, "deny");
     });
   }
 });
