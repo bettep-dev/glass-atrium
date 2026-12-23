@@ -1054,7 +1054,7 @@ main() {
 
   # Interactive mode requires a controlling terminal. Without one (piped/CI),
   # there is no menu to drive — point the user at the passthrough form.
-  if [[ ! -t 1 || ! -t 0 ]] || [[ ! -r /dev/tty ]]; then
+  if ! ga_remote_is_terminal || [[ ! -r /dev/tty ]]; then
     printf 'glass-atrium: no interactive terminal available.\n' >&2
     printf 'use the passthrough form, e.g. %s.\n' "'glass-atrium doctor'" >&2
     exit 2
