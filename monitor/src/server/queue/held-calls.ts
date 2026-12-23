@@ -230,7 +230,8 @@ export class HeldCallRepository {
     this.deleteLapsed();
     const stored = this.stored.get(id);
     if (answer !== "deny") throw getAllowRefusal(stored?.call ?? null);
-    if (stored === undefined || this.releases.has(id)) throw getGoneRefusal(this.releases.has(id) ? "press" : (this.closed.get(id)?.reason ?? null));
+    if (this.releases.has(id)) throw getGoneRefusal("press");
+    if (stored === undefined) throw getGoneRefusal(this.closed.get(id)?.reason ?? null);
     assertDeniable(stored.call, digest);
     const { call, nonceHash, askedMs } = stored;
     this.releases.set(id, { digest, nonceHash, askedMs, releasedMs: null });
@@ -261,10 +262,10 @@ export class HeldCallRepository {
   }
 
   /** What a press on exactly this agent's held call must name, with its card; null → no call of it is held and open to a deny. */
-  findPressable({ sessionId, agentId }: CallAgent): PressableCall | null {
+  findPressable(agent: CallAgent): PressableCall | null {
     this.deleteLapsed();
-    const held = [...this.stored.values()].find(({ call }) => call.sessionId === sessionId && call.agentId === agentId)?.call;
-    if (held === undefined || !held.answers.includes("deny") || this.releases.has(held.id)) return null;
+    const held = this.findByAgent(agent);
+    if (held === null || !held.answers.includes("deny") || this.releases.has(held.id)) return null;
     return { id: held.id, digest: held.digest, card: { ...held.card } };
   }
 
@@ -325,10 +326,13 @@ export class HeldCallRepository {
     return removed;
   }
 
-  private deleteAgentCall({ sessionId, agentId }: CallAgent): void {
-    for (const [id, { call }] of this.stored) {
-      if (call.sessionId === sessionId && call.agentId === agentId) this.deleteCall(id, "newer_call");
-    }
+  private findByAgent({ sessionId, agentId }: CallAgent): HeldCall | null {
+    return [...this.stored.values()].find(({ call }) => call.sessionId === sessionId && call.agentId === agentId)?.call ?? null;
+  }
+
+  private deleteAgentCall(agent: CallAgent): void {
+    const held = this.findByAgent(agent);
+    if (held !== null) this.deleteCall(held.id, "newer_call");
   }
 
   /** The one way a call leaves the store: it removes, counts and reports, and creates, moves or releases nothing. */

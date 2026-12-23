@@ -15,6 +15,7 @@ import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, RELEASE_MS, COUNTED_AGENTS, CLOSED_CALLS } = HELD_CALL_LIMIT;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";
+const MAIN = { sessionId: SESSION_ID, agentId: null };
 const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string; repeat: NameRepeat }> } = JSON.parse(
   readFileSync(new URL("./fixtures/held-call-digests.json", import.meta.url), "utf8"),
 );
@@ -412,8 +413,6 @@ describe("what the store keeps of a call's wait", () => {
 });
 
 describe("closes", () => {
-  const MAIN = { sessionId: SESSION_ID, agentId: null };
-
   type Context = ReturnType<typeof createStore> & Record<"closing" | "other", OpenedCall>;
   const closers: Array<{ reason: CloseReason; close: (context: Context) => void }> = [
     { reason: "newer_call", close: ({ store }) => open(store, buildEvent()) },
@@ -549,13 +548,12 @@ describe("answers of a call that is not whole", () => {
 
       assert.deepEqual([getMarkedCall(new Uint8Array(bytes)) !== null, store.find(id)?.answers.includes("deny")], [isWhole, isWhole]);
       if (!isWhole) assert.equal(getRefusal(() => store.createRelease({ id, digest: sha256(bytes), answer: "deny" })).code, "held_call_no_deny");
-      assert.equal(store.findPressable({ sessionId: SESSION_ID, agentId: null })?.id, isWhole ? id : undefined);
+      assert.equal(store.findPressable(MAIN)?.id, isWhole ? id : undefined);
     });
   }
 });
 
 describe("what a card says of a held call", () => {
-  const MAIN = { sessionId: SESSION_ID, agentId: null };
   const DEPS = { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: "/Users/dev" };
   const credential = `${["gh", "p_"].join("")}${"a1".repeat(18)}`;
   const rows: Array<{ name: string; bytes: Buffer; tool: string | null; program: string | null }> = [
@@ -603,9 +601,8 @@ describe("what a card says of a held call", () => {
 });
 
 describe("a pressed deny", () => {
-  const MAIN = { sessionId: SESSION_ID, agentId: null };
   const SUBAGENT_ID = "a7c3e9f1d2b4c6e8";
-  const press = (store: HeldCallRepository, { id }: OpenedCall, bytes: Uint8Array = buildEvent(), answer: HeldCallAnswer = "deny") => store.createRelease({ id, digest: sha256(bytes), answer });
+  const press = (store: HeldCallRepository, { id }: OpenedCall, bytes: Uint8Array = buildEvent()) => store.createRelease({ id, digest: sha256(bytes), answer: "deny" });
   const collect = (store: HeldCallRepository, { id, nonce }: OpenedCall) => store.collect(id, nonce);
 
   test("is collected once by the call's own value and never again, with the call's id and digest in it", () => {
@@ -743,7 +740,6 @@ describe("a pressed deny", () => {
 });
 
 describe("a press that is refused", () => {
-  const MAIN = { sessionId: SESSION_ID, agentId: null };
   const DIGEST = sha256(buildEvent());
 
   const closed: Array<{ reason: CloseReason; code: string }> = [
