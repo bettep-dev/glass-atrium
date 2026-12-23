@@ -23,8 +23,8 @@
 #   - External-name skip: a token that is the name of something outside this repository — a
 #     standard, an algorithm, a vulnerability, a tool's rule code, a common short form — is no ID, in
 #     a title or a header. RE_EXTERNAL_NAME lists the accepted shapes whole (`UTF-8`, `SHA-256`,
-#     `ISO-8601`, `PEP-668`, `FTS5`, `CVE-2021-44228`, `SC2154`, `A11y`, `I18n`, `L10n`, `K8s`,
-#     `E2e`); a plan or ticket tag never belongs in it.
+#     `ISO-8601`, `PEP-668`, `FTS5`, `CVE-2021-44228`, `SC2154`, `A11y`); a plan or ticket tag never
+#     belongs in it.
 #   - id_title: a Bats `@test` title, or the first string-literal argument of a single-line `test(`
 #     or `it(` call in a `.ts` file, that carries an ID.
 #   - Product-code skip: a title token is no ID when its whole hyphen-joined code (`VGATE-SIZE-001`,

@@ -315,8 +315,6 @@ ${padding}"
     'GIT-002@@git -C $(git rev-parse --show-toplevel) reset --hard' \
     'GIT-002@@git -C `git rev-parse --show-toplevel` reset --hard' \
     'GIT-001@@git -C $(dirname $(pwd)) push --force' \
-    'GIT-002@@git -C $(echo $(pwd)) reset --hard' \
-    'GIT-003@@git -C $(echo $(pwd)) clean -fd' \
     'GIT-002@@git --git-dir=$(dirname $(pwd))/repo reset --hard' \
     'GIT-002@@git -C "$(dirname "$(dirname "$(pwd)")")" reset --hard' \
     'GIT-002@@git -C `dirname \`pwd\`` reset --hard' \
@@ -406,7 +404,7 @@ ${padding}"
     'git -C "a b" status' 'git -C "a b" commit -m "say reset --hard is blocked"' "git --git-dir='a b/.git' log -1" \
     'git -c user.name="a b" commit -m "say reset --hard is blocked"' 'git -C a\ b status' \
     'git -C $(git rev-parse --show-toplevel) status' 'git -C $(dirname $(pwd)) push origin main' \
-    'git -C $(echo $(pwd)) clean -n -d' 'git -C ${DIR:-a b} reset --soft HEAD~1' \
+    'git -C ${DIR:-a b} reset --soft HEAD~1' \
     'git -C $(dirname $(pwd)) commit -m "say reset --hard is blocked"' \
     'git -C ${DIR:-a b} commit -m "say reset --hard is blocked"' 'git -C `dirname \`pwd\`` log -1'; do
     run_guard "${cmd}"

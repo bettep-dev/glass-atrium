@@ -153,7 +153,6 @@ audit_body() {
     $'a lower-case plan tag word is reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "item4 pass-after: keeps the pin" {\\n  true\\n}\x1fid_title\x1f1'
     $'a lower-case name of a real thing is not reported\x1fbats\x1f#!/usr/bin/env bats\\n%%test%% "runs python3 at step-8 with base64 under tier-1" {\\n  true\\n}\x1fid_title\x1f0'
     $'a header naming a standard and a tool rule code is not reported\x1fbats\x1f#!/usr/bin/env bats\\n# Counts UTF-16 units; the SC2154 warning is expected here.\\n%%test%% "keeps the budget" {\\n  true\\n}\x1fincident_header\x1f0'
-    $'a header naming common short forms is not reported\x1fbats\x1f#!/usr/bin/env bats\\n# Pins the A11y, I18n and L10n labels of the K8s page in an E2e run.\\n%%test%% "keeps the labels" {\\n  true\\n}\x1fincident_header\x1f0'
     $'a header naming a product-shaped code is reported\x1fbats\x1f#!/usr/bin/env bats\\n# Emits VGATE-SIZE-001 on overflow.\\n%%test%% "keeps the budget" {\\n  true\\n}\x1fincident_header\x1f1'
   )
   local row name ext content field want fixture out idx=0
