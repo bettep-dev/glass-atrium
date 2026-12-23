@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# post-edit-typecheck.sh — with no local tsc in the project, the hook runs `npx --no-install tsc`
-# with split arguments.
+# post-edit-typecheck.sh — the projects an edit records are the ones a Stop checks, and the tsc that
+# check starts: the project's own, else `npx --no-install tsc` with split arguments.
 #
 # Run via: bats hooks/test/post-edit-typecheck-fallback.bats
 
@@ -10,7 +10,7 @@ source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${HOOK_SH}" ]] || skip "hook not found: ${HOOK_SH}"
-  SANDBOX="$(mktemp -d -t ga-typecheck-bats.XXXXXX)"
+  SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/ga-typecheck-bats.XXXXXX")"
   # the hook prints git's physical project root, and macOS reaches its temp directory through a symlink
   SANDBOX="$(cd -- "${SANDBOX}" && pwd -P)"
   PROJ="${SANDBOX}/proj"
@@ -31,7 +31,7 @@ teardown() {
 
 run_event() {
   # GA_HOOK_PROJECT_TOOLS=1: these cases exercise how the checker is started, so the project is a trusted one
-  printf '%s' "$1" | env PATH="${STUB_BIN}:${PATH}" TYPECHECK_MARKER_DIR="${SANDBOX}/markers" \
+  printf '%s' "$1" | env HOME="${SANDBOX}" PATH="${STUB_BIN}:${PATH}" TYPECHECK_MARKER_DIR="${SANDBOX}/markers" \
     GA_HOOK_PROJECT_TOOLS=1 TYPECHECK_DRY_RUN="${2:-}" bash "${HOOK_SH}"
 }
 
@@ -65,4 +65,103 @@ record_edit() {
   record_edit
   run run_event '{"hook_event_name":"Stop","session_id":"s1"}' 1
   [[ "${output}" == *"DRY-RUN: npx --no-install tsc --noEmit -p tsconfig.json"* ]]
+}
+
+# Every path of the sandbox and the victim's text: an event that touched nothing leaves it unchanged.
+get_sandbox_state() {
+  (cd -- "${SANDBOX}" && find . -print | LC_ALL=C sort && cat victim/settings.json)
+}
+
+@test "a session id that is not path-safe records nothing and removes nothing" {
+  # the directory a first crafted edit would create, so the crafted Stop resolves on its own
+  mkdir -p "${SANDBOX}/victim" "${SANDBOX}/markers/typecheck-pending_x"
+  printf 'keep me\n' >"${SANDBOX}/victim/settings.json"
+  # session s1 has an edit waiting: an id cleaned down to s1 must not reach it
+  record_edit
+  local -a rows=(
+    "parent-directory parts|x/../../victim/settings"
+    "an absolute path|${SANDBOX}/victim/settings"
+    "another session's id with a separator in it|s/1"
+  )
+  local row name id event before after
+  before="$(get_sandbox_state)"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name id <<<"${row}"
+    for event in PostToolUse Stop; do
+      run run_event "{\"hook_event_name\":\"${event}\",\"session_id\":\"${id}\",\"tool_input\":{\"file_path\":\"${PROJ}/src/a.ts\"}}" 1
+      [[ "${status}" -eq 0 && -z "${output}" ]] || {
+        echo "${name}, ${event}: status ${status}, output: ${output}"
+        return 1
+      }
+      after="$(get_sandbox_state)"
+      [[ "${after}" == "${before}" ]] || {
+        echo "${name}, ${event} changed the sandbox:"
+        diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") || true
+        return 1
+      }
+    done
+  done
+}
+
+@test "every project edited at the same time is checked by some Stop of the session" {
+  local sid='3f2a9c1e-7b40-4d8e-9a11-5c6d7e8f9012' projects=12 i
+  local stop="{\"hook_event_name\":\"Stop\",\"session_id\":\"${sid}\"}"
+  for ((i = 1; i <= projects; i++)); do
+    mkdir -p "${SANDBOX}/many/p${i}"
+    git -C "${SANDBOX}/many/p${i}" init -q
+    printf '{}\n' >"${SANDBOX}/many/p${i}/tsconfig.json"
+  done
+  local -a rows=("edits alone|" "a Stop after every fourth edit| 4 8 12 ")
+  local row name stops_after out checked left
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name stops_after <<<"${row}"
+    out="${SANDBOX}/stops of ${name}"
+    mkdir -p "${out}"
+    for ((i = 1; i <= projects; i++)); do
+      run_event "{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"${sid}\",\"tool_input\":{\"file_path\":\"${SANDBOX}/many/p${i}/a.ts\"}}" &
+      if [[ "${stops_after}" == *" ${i} "* ]]; then
+        run_event "${stop}" 1 >"${out}/${i}" &
+      fi
+    done
+    wait
+    run_event "${stop}" 1 >"${out}/last"
+    checked="$(sed -n 's/.*(root=\(.*\))$/\1/p' "${out}"/* | sort -u | wc -l | tr -d ' ')"
+    [[ "${checked}" -eq "${projects}" ]] || {
+      echo "${name}: ${checked} of ${projects} projects checked"
+      return 1
+    }
+    left="$(ls -A "${SANDBOX}/markers")"
+    [[ -z "${left}" ]] || {
+      echo "${name}: left in the marker directory: ${left}"
+      return 1
+    }
+  done
+}
+
+@test "an edit is recorded while another process keeps the marker directory locked" {
+  local holder i held=0
+  python3 -c '
+import fcntl, os, sys, time
+
+fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(30)
+' "${SANDBOX}/markers" "${SANDBOX}/locked" 3>&- &
+  holder=$!
+  for ((i = 0; i < 200; i++)); do
+    [[ ! -e "${SANDBOX}/locked" ]] || break
+    sleep 0.1
+  done
+  [[ -e "${SANDBOX}/locked" ]] || return 1
+  record_edit
+  # the holder still runs → the edit event ended with the lock never given up
+  if kill -0 "${holder}" 2>/dev/null; then held=1; fi
+  kill "${holder}" 2>/dev/null || true
+  wait "${holder}" 2>/dev/null || true
+  [[ "${held}" -eq 1 ]] || {
+    echo "the edit event waited until the lock was free"
+    return 1
+  }
+  run run_event '{"hook_event_name":"Stop","session_id":"s1"}' 1
+  [[ "${output}" == *"(root=${PROJ})"* ]]
 }
