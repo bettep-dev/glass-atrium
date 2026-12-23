@@ -153,6 +153,12 @@ describe("an answer that wrote nothing is one crit alarm whose detail names the 
     },
     { name: "an unreadable agents folder", answer: { status: 503, data: { error: "agent_list_unavailable", reason: "x" } }, detail: "The agents folder could not be read. Refresh, then apply again." },
     { name: "too many applies", answer: { status: 429, data: { error: "too_many_requests" } }, detail: "Too many applies in a short time. Wait a minute, then apply again." },
+    { name: "a page whose session could not be renewed", answer: { status: 403, data: { error: "owner_session" } }, detail: "This page's session with the monitor has ended. Reload the page, then apply again." },
+    {
+      name: "a device removed while its page was open",
+      answer: { status: 401, data: { error: "not_registered" } },
+      detail: "This device is no longer registered. Register it again from Remote access on the Mac.",
+    },
     { name: "a page the monitor does not trust", answer: { status: 403, data: { error: "not_page_origin" } }, detail: "The monitor takes this change only from its own page. Reload the page, then apply again." },
     { name: "a refusal the screen has no words for keeps the server's reason", answer: { status: 503, data: { error: "toString", reason: "some new refusal" } }, detail: "some new refusal" },
     { name: "an answer with neither code nor reason", answer: { status: 500, data: null }, detail: "The monitor answered HTTP 500. Apply again." },
@@ -204,9 +210,9 @@ describe("each row's cells read as the spec words", () => {
   test("a missing role reads None, never a dash", () => {
     assert.match(textOf(rowHtml(agentItem("glass-atrium-sec-guard"))), /None/);
   });
-  test("an unreadable file shows its name, the reason and Not loaded, with no checkbox", () => {
+  test("an unreadable file shows its name, the reason and Not loaded for its model and its effort, with no checkbox", () => {
     const html = rowHtml({ file: UNREADABLE[0].file, unreadable: UNREADABLE[0] });
-    assert.match(textOf(html), /glass-atrium-broken\.md No frontmatter block Not loaded/);
+    assert.match(textOf(html), /glass-atrium-broken\.md No frontmatter block Not loaded Not loaded$/);
     assert.doesNotMatch(html, /type="checkbox"/);
   });
   test("a ticked row takes the sunken fill and a checked box; while applying the box is disabled", () => {
@@ -243,10 +249,10 @@ describe("the Effort cell reads the level in use and whose it is", () => {
     assert.match(textOf(html), /Sonnet 5\.5 Unknown level/);
   });
 
-  test("stacked, the effort is a labelled line after the role", () => {
-    const view = { isStacked: true, columnCount: 5 };
-    const text = drawnText(getHtml(render("AgentRowMC", { view, item: agentItem("glass-atrium-dev-android"), knownModels: KNOWN, focusProps: {}, onToggle: () => {} })));
-    assert.match(text, /Android apps in Kotlin and Compose ?Effort ?xhigh — own, release: high$/);
+  test("stacked, a screen reader hears the effort named after the role, once", () => {
+    const html = rowHtml(agentItem("glass-atrium-dev-android"), { view: { isStacked: true, columnCount: 5 } });
+    const heard = drawnText(html.replace(/<span[^>]*aria-hidden="true"[^>]*>[^<]*<\/span>/g, ""));
+    assert.match(heard, /Android apps in Kotlin and Compose ?Effort: xhigh — own, release: high$/);
   });
 });
 
@@ -347,11 +353,14 @@ describe("the card states", () => {
     const info = render("AgentInfoMC", {});
     const terms = findNodes(info, (n) => n.type === "dt").map((n) => collectText(n).trim());
     for (const term of ["Effort", "Own", "From the release", "Release not verified", "Unknown level"]) assert.ok(terms.includes(term), `the ⓘ defines ${term}: ${terms.join(" | ")}`);
+    assert.match(getHtml(info), /<dt[^>]*>Own<\/dt>\s*<dd[^>]*>[^<]*Updates keep it\.[^<]*<\/dd>/, "an update keeps an own level");
     assert.match(getHtml(info), /<dt[^>]*>From the release<\/dt>\s*<dd[^>]*>[^<]*follows later releases[^<]*choosing that same level[^<]*<\/dd>/i, "the shipped level follows later releases, chosen or not");
   });
-  test("loading holds twelve skeleton rows under the header", () => {
+  test("loading holds twelve skeleton rows, each as wide as the header", () => {
     const tree = section({ state: "loading", agents: undefined });
     const skeleton = findNodes(tree, (node) => node.type === "tr" && node.props["aria-hidden"] === "true");
     assert.strictEqual(skeleton.length, 12);
+    const headCount = findNodes(tree, (node) => node.type === "th").length;
+    for (const row of skeleton) assert.strictEqual(findNodes(row, (node) => node.type === "td").length, headCount);
   });
 });

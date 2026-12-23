@@ -39,6 +39,7 @@ const BUDGET_SEED_DEFAULT_MC = "10.00";
 // Tier-knob mirrors of the server SoT (model-config-consts EFFORT_LEVELS / OUTPUT_CAP_PATTERN) — keep in sync.
 const EFFORT_LEVELS_MC = ["low", "medium", "high", "xhigh", "max"];
 const OUTPUT_CAP_RE_MC = /^[1-9][0-9]{0,5}$/;
+const EFFORT_LEVEL_OPTIONS_MC = EFFORT_LEVELS_MC.map((level) => ({ key: level, label: level }));
 // Per-cycle ceiling — the client's copy of the server rule (model-config-consts → validateCycleBudgetValue): the BUDGET_RE_MC shape,
 // at most 4 integer digits once leading zeros are dropped, at least the minimum. The server is the authority;
 // test/model-config.client.unit.test.ts holds the two to the same verdict.
@@ -637,9 +638,8 @@ const AGENT_PIN_URL_MC = "/api/model-config/agents";
 // the PUT's no-pin value (server INHERIT_VALUE) → the model line is removed
 const AGENT_NO_PIN_VALUE_MC = "inherit";
 const AGENT_NO_PIN_LABEL_MC = "No pin — session model";
-// the PUT's way back to the release's own effort line (server RELEASE_EFFORT_VALUE), never the no-pin word
-const AGENT_RELEASE_EFFORT_MC = "release";
-const AGENT_RELEASE_EFFORT_LABEL_MC = "Release level";
+// key = the PUT's way back to the release's own effort line (server RELEASE_EFFORT_VALUE), never the no-pin word
+const AGENT_RELEASE_EFFORT_MC = { key: "release", label: "Release level" };
 const AGENT_SELECT_ID_MC = { model: "mc-agent-model", effort: "mc-agent-effort" };
 // "" = leave as is → the apply neither names nor writes that field
 const AGENT_NO_CHOICE_MC = { model: "", effort: "" };
@@ -657,16 +657,6 @@ const AGENT_SPAWN_ORDER_MC = [
 	{ label: "2 · The agent's pin", desc: "The model line of the agent's file" },
 	{ label: "3 · No pin", desc: "The model of the conversation that starts it, unless CLAUDE_CODE_SUBAGENT_MODEL is set" },
 ];
-const AGENT_EFFORT_ORDER_MC = [
-	{
-		label: "1 · The environment",
-		desc: "CLAUDE_CODE_EFFORT_LEVEL, where it is set, comes before the rest, as Claude Code documents it",
-		machine: "CLAUDE_CODE_EFFORT_LEVEL",
-	},
-	{ label: "2 · The spawn's own effort", desc: "An effort a workflow script or an agent call names for the spawn wins over the agent's level" },
-	{ label: "3 · The agent's level", desc: "The effort line of the agent's file" },
-	{ label: "4 · The session's level", desc: "The effort of the conversation that starts it" },
-];
 // the Model column's own definition opens from the card's ⓘ, never a hover-only title on its head (design.md §5.3 · §12.8)
 const AGENT_MODEL_COLUMN_MC = { label: "Model", desc: "Read from each agent file's model line" };
 const AGENT_PIN_HOME_MC = [
@@ -674,23 +664,35 @@ const AGENT_PIN_HOME_MC = [
 	{ label: "Model line", desc: "The model line of each file in ~/.glass-atrium/agents. Updates keep it." },
 	{ label: "Not registered", desc: NOT_REGISTERED_TITLE_MC },
 ];
-const AGENT_EFFORT_COLUMN_MC = { label: "Effort", desc: "Read from each agent file's effort line" };
-const AGENT_EFFORT_UNKNOWN_MC = "Unknown level";
-// what a row's Effort cell can say, defined behind the card's ⓘ
-const AGENT_EFFORT_HOME_MC = [
-	AGENT_EFFORT_COLUMN_MC,
-	{ label: "Own", desc: "A level set here or by hand. Updates keep it." },
-	{ label: "From the release", desc: "The level the agent ships with. It follows later releases, and so does choosing that same level here." },
-	{ label: AGENT_RELEASE_EFFORT_LABEL_MC, desc: "The choice that puts back the line the agent ships with, or removes the line when it ships with none" },
-	{
-		label: "Release not verified",
-		desc: "No stored copy of the agent file matches the installed release, so the level it ships with cannot be told. Run glass-atrium update.",
-		machine: "glass-atrium update",
+const AGENT_EFFORT_MC = {
+	// what decides a spawn's effort, the first that is set
+	order: [
+		{
+			label: "1 · The environment",
+			desc: "CLAUDE_CODE_EFFORT_LEVEL, where it is set, comes before the rest, as Claude Code documents it",
+			machine: "CLAUDE_CODE_EFFORT_LEVEL",
+		},
+		{ label: "2 · The spawn's own effort", desc: "An effort a workflow script or an agent call names for the spawn wins over the agent's level" },
+		{ label: "3 · The agent's level", desc: "The effort line of the agent's file" },
+		{ label: "4 · The session's level", desc: "The effort of the conversation that starts it" },
+	],
+	// the column and each word it or its choice uses, defined behind the card's ⓘ in this order
+	terms: {
+		column: { label: "Effort", desc: "Read from each agent file's effort line" },
+		own: { label: "Own", desc: "A level set here or by hand. Updates keep it." },
+		shipped: { label: "From the release", desc: "The level the agent ships with. It follows later releases, and so does choosing that same level here." },
+		restore: { label: AGENT_RELEASE_EFFORT_MC.label, desc: "The choice that puts back the line the agent ships with, or removes the line when it ships with none" },
+		unverified: {
+			label: "Release not verified",
+			desc: "No stored copy of the agent file matches the installed release, so the level it ships with cannot be told. Run glass-atrium update.",
+			machine: "glass-atrium update",
+		},
+		unknown: { label: "Unknown level", desc: "The file holds a value outside the five levels. Choosing a level replaces it." },
 	},
-	{ label: AGENT_EFFORT_UNKNOWN_MC, desc: "The file holds a value outside the five levels. Choosing a level replaces it." },
-];
-// whose level a row runs at, keyed on the server's source; unverified names no owner
-const AGENT_EFFORT_OWNER_MC = { release: "from the release", own: "own", unset: "session level" };
+	// whose level a row runs at, keyed on the server's source; unverified names no owner
+	owner: { release: "from the release", own: "own", unset: "session level" },
+	options: [{ key: "", label: "Effort as is" }, ...EFFORT_LEVEL_OPTIONS_MC, AGENT_RELEASE_EFFORT_MC],
+};
 // tick 52 (16 edge + 24 target + 12) · agent · role takes the rest · model · effort
 const AGENT_COL_WIDTHS_MC = ["52px", "18%", "auto", "18.5%", "20.8%"];
 // narrowest wrapper whose model and effort columns still hold `No pin — session model` and `No setting — session level` on one line
@@ -718,6 +720,8 @@ const AGENT_REFUSAL_WORDS_MC = {
 	agent_list_unavailable: "The agents folder could not be read. Refresh, then apply again.",
 	too_many_requests: "Too many applies in a short time. Wait a minute, then apply again.",
 	not_page_origin: "The monitor takes this change only from its own page. Reload the page, then apply again.",
+	owner_session: "This page's session with the monitor has ended. Reload the page, then apply again.",
+	not_registered: "This device is no longer registered. Register it again from Remote access on the Mac.",
 };
 
 /**
@@ -895,7 +899,7 @@ function getAgentColumnsMC(master) {
 		{ key: "role", label: <span className="agent-head-wide">Role</span> },
 		// the span stays → the stacked head ends on its text, over the model cell
 		{ key: "model", label: <span>{AGENT_MODEL_COLUMN_MC.label}</span> },
-		{ key: "effort", label: <span className="agent-head-wide">{AGENT_EFFORT_COLUMN_MC.label}</span> },
+		{ key: "effort", label: <span className="agent-head-wide">{AGENT_EFFORT_MC.terms.column.label}</span> },
 	];
 }
 
@@ -965,7 +969,9 @@ function AgentCellsMC({ view, agent, isTicked, isApplying, knownModels, onToggle
 				<AgentModelCellMC pin={agent.pin} knownModels={knownModels} />
 			</TableCell>
 			{view?.isStacked && role}
-			<TableCell view={view} textRole="meta" label={AGENT_EFFORT_COLUMN_MC.label} className={view?.isStacked ? "agent-row-sub" : undefined}>
+			<TableCell view={view} textRole="meta" label={AGENT_EFFORT_MC.terms.column.label} className={view?.isStacked ? "agent-row-sub" : undefined}>
+				{/* stacked: no Effort head and the drawn label is aria-hidden → a screen reader gets the word here */}
+				{view?.isStacked && <span className="sr-only">{`${AGENT_EFFORT_MC.terms.column.label}: `}</span>}
 				<AgentEffortCellMC effort={agent.effort} size={view?.isStacked ? "fs-meta" : "fs-body"} />
 			</TableCell>
 		</>
@@ -1015,12 +1021,12 @@ function AgentEffortCellMC({ effort, size = "fs-body" }) {
 	return (
 		<>
 			<span className={`${size} tbl-first-line ${level === null ? "text-dim" : "text-ink"}`}>
-				{level === null ? "No setting" : isUnknown ? AGENT_EFFORT_UNKNOWN_MC : level}
-				{/* a narrow column breaks before the release's level, never inside a part */}
+				{level === null ? "No setting" : isUnknown ? AGENT_EFFORT_MC.terms.unknown.label : level}
+				{/* a narrow column breaks before a part, the dash going with it, never inside one */}
 				{getAgentEffortBasisMC(effort).map((part, index) => (
 					<span key={part} className="text-dim">
-						{index === 0 ? " — " : ", "}
-						<span className="whitespace-nowrap">{part}</span>
+						{index === 0 ? " " : ", "}
+						<span className="whitespace-nowrap">{index === 0 ? `— ${part}` : part}</span>
 					</span>
 				))}
 			</span>
@@ -1031,7 +1037,7 @@ function AgentEffortCellMC({ effort, size = "fs-body" }) {
 
 // the owner of the level, then the release's level beside any that is not the release's own
 function getAgentEffortBasisMC({ level, release_level: releaseLevel, source }) {
-	const owner = AGENT_EFFORT_OWNER_MC[level === null ? "unset" : source];
+	const owner = AGENT_EFFORT_MC.owner[level === null ? "unset" : source];
 	const release = source !== "release" && releaseLevel !== null ? `release: ${releaseLevel}` : null;
 	return [owner, source === "unverified" ? "release not verified" : release].filter(Boolean);
 }
@@ -1098,7 +1104,7 @@ function AgentBarMC({ count, choice, knownModels, isChoiceMissing, isApplying, o
 						isLabelHidden
 						isError={isChoiceMissing}
 						value={choice.effort}
-						options={AGENT_EFFORT_OPTIONS_MC}
+						options={AGENT_EFFORT_MC.options}
 						onChange={(value) => onChoose("effort", value)}
 						disabled={isApplying}
 					/>
@@ -1139,13 +1145,6 @@ function getAgentModelOptionsMC(knownModels) {
 	];
 }
 
-const EFFORT_LEVEL_OPTIONS_MC = EFFORT_LEVELS_MC.map((level) => ({ key: level, label: level }));
-const AGENT_EFFORT_OPTIONS_MC = [
-	{ key: "", label: "Effort as is" },
-	...EFFORT_LEVEL_OPTIONS_MC,
-	{ key: AGENT_RELEASE_EFFORT_MC, label: AGENT_RELEASE_EFFORT_LABEL_MC },
-];
-
 function AgentInfoMC() {
 	return (
 		<Stack gap="block" className="fs-body">
@@ -1154,8 +1153,8 @@ function AgentInfoMC() {
 			<p>{AGENT_FOOT_MC}</p>
 			<TierNotesMC title="How a spawn picks its model" rows={AGENT_SPAWN_ORDER_MC} />
 			<TierNotesMC title="Where a pin lives" rows={AGENT_PIN_HOME_MC} />
-			<TierNotesMC title="How a spawn picks its effort" rows={AGENT_EFFORT_ORDER_MC} />
-			<TierNotesMC title="Whose effort level a row shows" rows={AGENT_EFFORT_HOME_MC} />
+			<TierNotesMC title="How a spawn picks its effort" rows={AGENT_EFFORT_MC.order} />
+			<TierNotesMC title="Whose effort level a row shows" rows={Object.values(AGENT_EFFORT_MC.terms)} />
 		</Stack>
 	);
 }
@@ -1227,7 +1226,7 @@ function getAgentToastMC(results, { model, effort }) {
 
 	const line = getAgentModelToastMC(model, { agents, already, isUnchanged });
 	if (effort === "") return line;
-	return `${line} · effort ${effort === AGENT_RELEASE_EFFORT_MC ? "follows the release" : effort}`;
+	return `${line} · effort ${effort === AGENT_RELEASE_EFFORT_MC.key ? "follows the release" : effort}`;
 }
 
 function getAgentModelToastMC(model, { agents, already, isUnchanged }) {
@@ -1237,7 +1236,7 @@ function getAgentModelToastMC(model, { agents, already, isUnchanged }) {
 }
 
 function getAgentEffortToastMC(effort, { agents, already, isUnchanged }) {
-	if (effort === AGENT_RELEASE_EFFORT_MC) return isUnchanged ? `${agents} already followed the release's effort` : `Effort follows the release on ${agents}`;
+	if (effort === AGENT_RELEASE_EFFORT_MC.key) return isUnchanged ? `${agents} already followed the release's effort` : `Effort follows the release on ${agents}`;
 	return isUnchanged ? `${already} at effort ${effort}` : `Effort ${effort} set on ${agents}`;
 }
 

@@ -309,12 +309,13 @@ for (const width of [1024, 1280, 1440, 1920]) {
   });
 }
 
-// a listed agent folder: a long name, a missing role, an unregistered file and an unreadable one; its efforts hold the longest one-line reading and an unknown level
+// a listed agent folder: a long name, a missing role, an unregistered file and an unreadable one; its efforts hold every source, the longest reading of each and an unknown level
 const AGENTS_CONFIG = {
   ...CONFIG,
   agents: [
     { name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: MODEL, effort: { level: "high", release_level: "high", source: "release" }, registered: true },
     { name: "glass-atrium-intel-researcher", file: "glass-atrium-intel-researcher.md", role: "Web and codebase research with cited sources", pin: null, effort: { level: "medium", release_level: "xhigh", source: "own" }, registered: true },
+    { name: "glass-atrium-qa-debugger", file: "glass-atrium-qa-debugger.md", role: "Root causes from logs and traces", pin: null, effort: { level: "medium", release_level: null, source: "unverified" }, registered: true },
     { name: "glass-atrium-sec-guard", file: "glass-atrium-sec-guard.md", role: null, pin: "claude-3-retired-alias", effort: { level: "unknown", release_level: "low", source: "own" }, registered: true },
     { name: "my-new-agent-with-a-forty-character-name", file: "my-new-agent-with-a-forty-character-name.md", role: "Drafts release notes", pin: null, effort: { level: null, release_level: null, source: "unset" }, registered: false },
   ],
@@ -386,7 +387,7 @@ for (const width of [1280, 1568]) {
 }
 
 // stacked: one line per row for box, name and model, then the role (or None, Not registered, the file's reason) at the name's x
-const AGENT_LINE_TWO = ["Android apps in Kotlin and Compose", "Web and codebase research with cited sources", "None", "Not registered", "Drafts release notes", "No frontmatter block"];
+const AGENT_LINE_TWO = ["Android apps in Kotlin and Compose", "Web and codebase research with cited sources", "Root causes from logs and traces", "None", "Not registered", "Drafts release notes", "No frontmatter block"];
 
 for (const width of [960, 768, 640]) {
   test(`${width}px stacked: every second line starts at the name's x under the name, line one shares its top, names show whole, models end on one edge, and the head names Agent and Model`, async () => {
@@ -485,9 +486,10 @@ const LONG_AGENTS_CONFIG = {
   unreadable: [],
 };
 
-// every effort reading at the set widths: wide it has a column of its own after the model, stacked a labelled line of its own under the role
-for (const width of [1280, 1440, 1920, 768, 360]) {
-  test(`${width}px: every agent's effort reads whole inside its row, and nothing on the page runs past the viewport`, async () => {
+// every effort reading at the set widths: wide it has a column of its own after the model, stacked a labelled line of its own under the role;
+// 1240 leaves the card a little under the width its two columns need, 1280 a little over
+for (const width of [1280, 1440, 1920, 1240, 768, 360]) {
+  test(`${width}px: every agent's effort reads whole inside its row, named Effort to a screen reader, and nothing on the page runs past the viewport`, async () => {
     const app = Fastify({ logger: false });
     await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
     app.get("/api/model-config", async () => AGENTS_CONFIG);
@@ -507,20 +509,32 @@ for (const width of [1280, 1440, 1920, 768, 360]) {
           const cells = [...row.children];
           const [name, model, role] = isStacked ? [cells[1], cells[2], cells[3]] : [cells[1], cells[3], cells[2]];
           const effort = cells[cells.length - 1];
-          const text = document.createRange();
-          text.selectNodeContents(effort);
-          const [reading, ...parts] = [effort.querySelector(".tbl-first-line")!, ...effort.querySelectorAll(".tbl-first-line .whitespace-nowrap")].map((el) => {
+          const reading = effort.querySelector(".tbl-first-line")!;
+          // the drawn text alone: a screen-reader word is a 1px box a step above its line
+          const boxes = [...effort.children].filter((el) => !el.classList.contains("sr-only")).map((el) => {
             const range = document.createRange();
             range.selectNodeContents(el);
-            return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+            return range.getBoundingClientRect();
           });
+          // the reading as drawn, its characters gathered by the line they land on
+          const lines = new Map<number, string>();
+          const walker = document.createTreeWalker(reading, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const node = walker.currentNode as Text;
+            for (let at = 0; at < node.data.length; at += 1) {
+              const char = document.createRange();
+              char.setStart(node, at);
+              char.setEnd(node, at + 1);
+              const top = Math.round(char.getBoundingClientRect().top);
+              lines.set(top, (lines.get(top) ?? "") + node.data[at]);
+            }
+          }
           return {
-            text: effort.textContent ?? "",
-            lines: reading,
-            partLines: parts,
-            textLeft: text.getBoundingClientRect().left,
-            textTop: text.getBoundingClientRect().top,
-            textRight: text.getBoundingClientRect().right,
+            text: reading.textContent ?? "",
+            lines: [...lines.values()].map((line) => line.trim()).filter((line) => line !== ""),
+            textLeft: Math.min(...boxes.map((box) => box.left)),
+            textTop: Math.min(...boxes.map((box) => box.top)),
+            textRight: Math.max(...boxes.map((box) => box.right)),
             nameLeft: name.getBoundingClientRect().left,
             roleBottom: role.getBoundingClientRect().bottom,
             modelRight: model.getBoundingClientRect().right,
@@ -533,16 +547,20 @@ for (const width of [1280, 1440, 1920, 768, 360]) {
         return { isStacked, rows, headLeft: range.getBoundingClientRect().left, isHeadShown: head.getBoundingClientRect().width > 0, pageWidth: document.documentElement.scrollWidth, viewport: window.innerWidth };
       });
 
+      const card = page.locator("#mc-models");
+      const heard = { heads: await card.getByRole("columnheader", { name: "Effort", exact: true }).count(), cells: await card.getByRole("cell", { name: /^Effort: / }).count() };
+
       assert.strictEqual(read.isStacked, width < 1280, `${width}px: the table form`);
+      assert.deepStrictEqual(heard, read.isStacked ? { heads: 0, cells: AGENTS_CONFIG.agents.length } : { heads: 1, cells: 0 }, `${width}px: the column head names the effort, or each cell does where there is no head`);
       assert.ok(read.pageWidth <= read.viewport, `${width}px: the page is ${read.pageWidth} wide in ${read.viewport}`);
       assert.strictEqual(read.isHeadShown, !read.isStacked, `${width}px: Effort heads its column only where it has one`);
-      assert.deepStrictEqual(read.rows.map((row) => row.text.replace(/^Effort/, "").split("⚠")[0]), [
-        "high — from the release", "medium — own, release: xhigh", "Unknown level — own, release: low", "No setting — session level",
+      assert.deepStrictEqual(read.rows.map((row) => row.text), [
+        "high — from the release", "medium — own, release: xhigh", "medium — release not verified", "Unknown level — own, release: low", "No setting — session level",
       ]);
       for (const row of read.rows) {
-        // only a release level beside an own one may take a second line, and only in the wide form's column
-        assert.ok(row.lines === 1 || (!read.isStacked && row.lines === 2 && row.partLines.length === 2), `${width}px '${row.text}': the reading takes ${row.lines} lines`);
-        assert.deepStrictEqual(row.partLines, row.partLines.map(() => 1), `${width}px '${row.text}': no part breaks inside itself`);
+        // one line, or in the wide form's column a second one that holds all the row says of the release
+        const [, second = ""] = row.lines;
+        assert.ok(row.lines.length === 1 || (!read.isStacked && row.lines.length === 2 && /^(release: \w+|— release not verified)$/.test(second)), `${width}px '${row.text}': drawn as ${row.lines.join(" | ")}`);
         assert.ok(row.textRight <= row.rowRight, `${width}px '${row.text}': ends at ${row.textRight}, its row at ${row.rowRight}`);
         if (read.isStacked) {
           assert.ok(Math.abs(row.textLeft - row.nameLeft) <= 1, `${width}px '${row.text}': starts at ${row.textLeft}, the name at ${row.nameLeft}`);
@@ -691,7 +709,7 @@ for (const apply of APPLIES) {
       await page.click(".card-bar .btn.primary");
       await page.waitForSelector(`text=${apply.toast}`, { timeout: 10_000 });
       const after = await page.evaluate((agent) => ({
-        effort: document.querySelector(`label[for='mc-agent-${agent}']`)!.closest("tr")!.lastElementChild!.textContent?.replace(/^Effort/, ""),
+        effort: document.querySelector(`label[for='mc-agent-${agent}']`)!.closest("tr")!.lastElementChild!.querySelector(".tbl-first-line")!.textContent,
         bar: document.querySelector(".agent-bar")!.textContent,
       }), apply.agent);
 
