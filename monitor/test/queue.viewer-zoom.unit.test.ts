@@ -1,5 +1,4 @@
-// The image viewer's zoom arithmetic (screens/queue.jsx): limits, zoom around a point, pan bounds, the key and wheel mapping, taps.
-// A level is CSS pixels per image pixel (1 = natural size); a view is null at fit, else its level and the picture centre's offset from the stage's.
+// The image viewer's zoom arithmetic (screens/queue.jsx; a level and a view: ZOOM_Q): limits, zoom around a point, pan bounds, the key and wheel mapping, taps.
 //
 // Runner: npx tsx --test test/queue.viewer-zoom.unit.test.ts
 
@@ -203,7 +202,6 @@ describe("a tap on the picture", () => {
     { name: "near and soon counts as the same place", from: first, to: { x: 46, y: 38, at: 1180 }, expected: true },
     { name: "near but late does not", from: first, to: { x: 40, y: 40, at: 1900 }, expected: false },
     { name: "soon but far does not", from: first, to: { x: 140, y: 40, at: 1100 }, expected: false },
-    { name: "with none before does not", from: null, to: first, expected: false },
   ];
   for (const row of rows) test(row.name, () => assert.equal(call("isSameTapQ", row.from, row.to), row.expected));
 

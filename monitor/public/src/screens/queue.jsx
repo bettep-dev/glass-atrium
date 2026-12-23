@@ -3807,9 +3807,10 @@ function ImageViewerQ({ images, index, onStep, onClose }) {
  */
 function useViewerZoomQ(imageId) {
 	const figureRef = useRefQ(null);
-	const [state, setState] = useStateQ({ imageId, frame: null, view: null, isEased: false });
+	const unread = { imageId, frame: null, view: null, isEased: false };
+	const [state, setState] = useStateQ(unread);
 	// set while rendering → another image never paints with the last one's zoom, and coming back to an image starts at fit
-	if (state.imageId !== imageId) setState({ imageId, frame: null, view: null, isEased: false });
+	if (state.imageId !== imageId) setState(unread);
 	const apply = useCallbackQ((getNext, isEased = false) => setState((prev) => (prev.frame === null ? prev : { ...prev, view: getNext(getBoundViewQ(prev.view, prev.frame), prev.frame), isEased })), []);
 	const act = useCallbackQ((step) => apply((view, frame) => getActedViewQ(view, frame, step), step.kind !== "pan"), [apply]);
 	const measure = useCallbackQ(() => {
@@ -3866,7 +3867,7 @@ function useViewerWheelQ({ figureRef, apply }) {
 			if (event.ctrlKey || event.metaKey) return;
 			event.preventDefault();
 			const point = getStagePointQ(event);
-			apply((view, frame) => getZoomedViewQ(view, frame, (view?.level ?? frame.fit) * getWheelFactorQ(event, frame.stage.height), point));
+			apply((view, frame) => getScaledViewQ(view, frame, getWheelFactorQ(event, frame.stage.height), point));
 		};
 		figure.addEventListener("wheel", onWheel, { passive: false });
 		return () => figure.removeEventListener("wheel", onWheel);
@@ -4028,6 +4029,10 @@ function getZoomedViewQ(view, frame, level, point = STAGE_CENTRE_Q) {
 	return getBoundViewQ({ level: target, x: point.x - (point.x - from.x) * ratio, y: point.y - (point.y - from.y) * ratio }, frame);
 }
 
+function getScaledViewQ(view, frame, factor, point) {
+	return getZoomedViewQ(view, frame, (view?.level ?? frame.fit) * factor, point);
+}
+
 /** Fitted ↔ enlarged: natural size, or twice the fitted size where that is larger. */
 function getToggledViewQ(view, frame, point) {
 	return view === null ? getZoomedViewQ(null, frame, Math.max(1, frame.fit * ZOOM_Q.FITS.ENLARGED), point) : null;
@@ -4036,7 +4041,7 @@ function getToggledViewQ(view, frame, point) {
 /** The view after one of the bar's or the keys' acts (ZOOM_KEYS_Q, PAN_KEYS_Q). */
 function getActedViewQ(view, frame, act) {
 	if (act.kind === "pan") return getPannedViewQ(view, frame, act.by);
-	return act.kind === "fit" ? null : getZoomedViewQ(view, frame, (view?.level ?? frame.fit) * act.factor);
+	return act.kind === "fit" ? null : getScaledViewQ(view, frame, act.factor);
 }
 
 function getPannedViewQ(view, frame, by) {
@@ -4050,7 +4055,7 @@ function getPannedViewQ(view, frame, by) {
  */
 function getDraggedViewQ(view, frame, from, to) {
 	const [start, end] = [getSpanQ(from), getSpanQ(to)];
-	const zoomed = from.length < 2 ? view : getZoomedViewQ(view, frame, ((view?.level ?? frame.fit) * end.distance) / start.distance, start);
+	const zoomed = from.length < 2 ? view : getScaledViewQ(view, frame, end.distance / start.distance, start);
 	return getPannedViewQ(zoomed, frame, { x: end.x - start.x, y: end.y - start.y });
 }
 

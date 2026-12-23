@@ -1245,20 +1245,18 @@ button.remote-banner-device {
 .queue-viewer-bar > .btn {
 	flex: none;
 }
-/* the zoom group stands a group gap off the image's own controls: the bar's 8 + 8 */
+/* the zoom group stands a group gap off the image's own controls, the bar's gap counted in */
 .queue-viewer-zoom {
 	flex: none;
 	display: flex;
 	align-items: center;
 	gap: var(--gap-control);
-	margin-inline-end: var(--space-2);
+	margin-inline-end: calc(var(--gap-control-group) - var(--space-2));
 }
-/* wide enough for the widest level, 500% → a changing level moves no control */
+/* wide enough for any level up to the maximum (queue.jsx → ZOOM_Q), three digits and the sign → a changing level moves no control */
 .queue-viewer-level {
-	flex: none;
 	width: 5ch;
 	text-align: center;
-	white-space: nowrap;
 	font-size: var(--fs-meta);
 	font-variant-numeric: tabular-nums;
 	color: rgb(var(--dim));
