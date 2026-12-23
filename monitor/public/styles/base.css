@@ -4061,41 +4061,42 @@ a.prose-link:hover {
 .agent-bar {
 	container: agent-bar / inline-size;
 }
-/* one 32 line in the card's bar slot, which pads 8 → 48 idle or ticked; groups 12 apart */
+/* one 32 line in the card's bar slot, which pads 8 → 48 idle or ticked; groups 12 apart.
+   Every form's rows are fixed at 32 → no text, face or tick moves a row. Text too wide for its form takes width from the two choices first,
+   then wraps the count inside its row; Apply and Clear keep theirs */
 .agent-bar-line {
-	display: flex;
+	display: grid;
+	grid-template: "count controls clear" var(--ctl-min-h) / auto minmax(min-content, 1fr) auto;
 	align-items: center;
 	gap: var(--space-2) var(--space-3);
-	min-height: var(--ctl-min-h);
 }
-/* break = the widest one-line content on the system fallback face, wider than the web font: count cell 183 + 12 + model 192 + 8 + effort 122 + 8 +
-   `Apply to 99 agents` 135 + 12 + the Clear selection glyph button 32 = 704.
-   Under it: line 1 count (or the idle line) + Clear end-aligned, line 2 model + effort + Apply; both lines held in every state → no row moves */
+/* each choice as wide as its longest option while the line holds it, the wider one giving way first, never under three control heights */
+.agent-bar-line > :nth-child(2) {
+	grid-area: controls;
+	grid-template-columns: repeat(2, minmax(calc(3 * var(--ctl-min-h)), max-content)) max-content;
+}
+.agent-bar-line > :nth-child(3) {
+	grid-area: clear;
+}
+.agent-bar-line .field-select {
+	text-overflow: ellipsis;
+}
+/* break = the widest one-line content, choices whole, on a Mac's system face (wider than the web font): count cell 183 + 12 + model 192 + 8 +
+   effort 122 + 8 + `Apply to 99 agents` 135 + 12 + the Clear selection glyph button 32 = 704. A wider face → the choices give way above.
+   Under it: line 1 count (or the idle line) + Clear, line 2 model + effort + Apply; both lines held in every state */
 @container agent-bar (width < 704px) {
 	.agent-bar-line {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		grid-template-rows: repeat(2, minmax(var(--ctl-min-h), auto));
-		grid-template-areas: "count clear" "controls controls";
-	}
-	.agent-bar-line > :nth-child(2) {
-		grid-area: controls;
-	}
-	.agent-bar-line > :nth-child(3) {
-		grid-area: clear;
-		justify-self: end;
+		grid-template: "count clear" var(--ctl-min-h) "controls controls" var(--ctl-min-h) / minmax(0, 1fr) auto;
 	}
 }
-/* break = line 2 at a phone's 16 type: model 211 + 8 + effort 132 + 8 + Apply 135 = 494. Under it the model takes line 2 whole,
-   effort + Apply line 3; three lines held in every state */
+/* break = line 2 on the same face at a phone's 16 type: model 211 + 8 + effort 132 + 8 + Apply 135 = 494. Under it the model takes
+   line 2 whole, effort + Apply line 3, the effort giving way to Apply; three lines held in every state */
 @container agent-bar (width < 494px) {
 	.agent-bar-line {
-		grid-template-rows: repeat(3, minmax(var(--ctl-min-h), auto));
-		grid-template-areas: "count clear" "controls controls" "controls controls";
+		grid-template: "count clear" var(--ctl-min-h) "controls controls" var(--ctl-min-h) "controls controls" var(--ctl-min-h) / minmax(0, 1fr) auto;
 	}
 	.agent-bar-line > :nth-child(2) {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
+		grid-template-columns: minmax(0, 1fr) max-content;
 	}
 	.agent-bar-line > :nth-child(2) > :first-child {
 		grid-column: 1 / -1;

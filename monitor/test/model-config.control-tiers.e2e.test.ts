@@ -1,7 +1,8 @@
 // Models & budgets controls on their DESIGN.md §7.15 tiers, measured in a real browser on the shipped tokens.css, base.css and type
 // scale, rendered from the shipped components: the save-results fold on the disclosure
-// atom — each keeps one box closed, open and in every pointer/keyboard state (§7.16) — the Cost & usage links as 24 targets, the agent selection bar at one height in every tick state, and a
-// field's inline Reset as a 24 target in a saved line that keeps its height whether the field is overridden or not.
+// atom — each keeps one box closed, open and in every pointer/keyboard state (§7.16) — the Cost & usage links as 24 targets, the agent
+// selection bar at one height in every tick state with its controls whole in any face, and a field's inline Reset as a 24 target in a
+// saved line that keeps its height whether the field is overridden or not.
 // Runner: npx tsx --test test/model-config.control-tiers.e2e.test.ts — needs an installed chromium; no network, no app server.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -187,86 +188,129 @@ describe("the selection bar never moves a row as ticks come and go", () => {
   });
 });
 
-// the bar's break widths, widest first, read from the shipped @container rules → the hosts are sized against one of them, card padding added
-async function setNarrowHosts(breakIndex: number, offsetPx: number): Promise<void> {
-  const breakPx = await page.evaluate(({ index, offset }) => {
-    const breaks = [...document.styleSheets]
+// em values → every platform's own face widens alike: first the choices give way, then the count's alert wraps too
+const FACES = [
+  { name: "this machine's face", css: "" },
+  { name: "the text spacing WCAG 1.4.12 lets a reader set", css: "letter-spacing: 0.12em; word-spacing: 0.16em;" },
+  { name: "a face half again as wide", css: "letter-spacing: 0.25em;" },
+] as const;
+// the bar on a 320 screen: 320 - 2 x 16 page - 2 x 16 card - 2 card border
+const NARROWEST_BAR_PX = 254;
+// a choice gives way down to three control heights while it shares its line with the other one
+const CHOICE_FLOOR_PX = 3 * 32;
+
+// the bar's break widths, widest first, read from the shipped @container rules
+async function getBreaks(): Promise<number[]> {
+  const breaks = await page.evaluate(() =>
+    [...document.styleSheets]
       .flatMap((sheet) => [...sheet.cssRules])
       .filter((r) => r instanceof CSSContainerRule && r.containerName === "agent-bar")
       .map((r) => Number(/(\d+(?:\.\d+)?)px/.exec((r as CSSContainerRule).containerQuery)?.[1]))
-      .sort((a, b) => b - a);
-    const breakPx = breaks[index];
+      .sort((a, b) => b - a));
+  assert.equal(breaks.length, 2, `the bar ships two breaks: ${breaks}`);
+  return breaks;
+}
+
+// every narrow host → a bar of this width, card padding added, its text set in the face
+async function setNarrowBars(barPx: number, faceCss: string): Promise<void> {
+  await page.evaluate(({ width, css }) => {
     const pad = parseFloat(getComputedStyle(document.querySelector("#bar-narrow-fit .card-bar")!).paddingLeft);
-    for (const host of document.querySelectorAll<HTMLElement>("[id^=bar-narrow-]")) host.style.width = `${breakPx + offset + 2 * pad}px`;
-    return breakPx;
-  }, { index: breakIndex, offset: offsetPx });
-  assert.ok(breakPx > 0, `the bar's @container break ${breakIndex + 1} is shipped`);
+    for (const host of document.querySelectorAll<HTMLElement>("[id^=bar-narrow-]")) {
+      host.style.width = `${width + 2 * pad}px`;
+      for (const el of host.querySelectorAll<HTMLElement>("span, select, button")) {
+        for (const property of ["letter-spacing", "word-spacing"]) el.style.removeProperty(property);
+        el.style.cssText += css;
+      }
+    }
+  }, { width: barPx, css: faceCss });
 }
 
 async function readBarParts(host: string) {
   return page.evaluate((id) => {
     const root = document.getElementById(id)!;
     const box = root.querySelector(".agent-bar")!.getBoundingClientRect();
+    const button = root.querySelector(".btn.primary")!;
+    const words = document.createRange();
+    words.selectNodeContents(root.querySelector(".agent-bar-line > :first-child > :first-child")!);
+    const line = words.getBoundingClientRect();
     const parts = ["#mc-agent-model", "#mc-agent-effort", ".btn.primary", ".agent-bar-line > :last-child", ".agent-bar-line > :first-child"].map((sel) => root.querySelector(sel)!.getBoundingClientRect());
     const [model, effort, apply, clear, count] = parts.map((r) => ({ top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, mid: (r.top + r.bottom) / 2 }));
-    return { model, effort, apply, clear, count, right: box.right, left: box.left };
+    return { model, effort, apply, clear, count, countTextMid: (line.top + line.bottom) / 2, isLabelCut: button.scrollWidth > button.clientWidth, right: box.right, left: box.left };
   }, host);
 }
 
 type BarParts = Awaited<ReturnType<typeof readBarParts>>;
 
-// every form: line 1 holds the count and, at the bar's end, Clear; no control is squeezed off its 32 height or past the bar's end
+// every form: line 1 holds the count at the bar's start and Clear at its end; no control is squeezed off its 32 height, past the bar's end or over another part
 function assertBarHead(bar: BarParts): void {
-  assert.ok(Math.abs(bar.clear.mid - bar.count.mid) <= 1, `line 1 holds count and Clear: ${bar.clear.mid} vs ${bar.count.mid}`);
-  assert.ok(Math.abs(bar.clear.right - bar.right) <= 1, `Clear ends at the bar's end: ${bar.clear.right} vs ${bar.right}`);
-  for (const [name, part] of Object.entries({ model: bar.model, effort: bar.effort, apply: bar.apply })) {
+  const { model, effort, apply, clear, count } = bar;
+  for (const [name, part] of Object.entries({ model, effort, apply, clear })) {
     assert.equal(part.height, 32, `${name} is squeezed off its 32 height: ${JSON.stringify(bar)}`);
     assert.ok(part.right <= bar.right + 0.5, `${name} ends at ${part.right}, inside the bar's ${bar.right}`);
+  }
+  assert.ok(Math.abs(bar.clear.mid - bar.countTextMid) <= 1, `the count's words and Clear share line 1: ${bar.countTextMid} vs ${bar.clear.mid}`);
+  assert.ok(Math.abs(bar.count.left - bar.left) <= 1, `the count starts at the bar's start: ${bar.count.left} vs ${bar.left}`);
+  assert.ok(Math.abs(bar.clear.right - bar.right) <= 1, `Clear ends at the bar's end: ${bar.clear.right} vs ${bar.right}`);
+  assert.ok(!bar.isLabelCut, `Apply holds its whole label: ${JSON.stringify(bar.apply)}`);
+  for (const [a, b] of [[count, model], [count, clear], [model, effort], [effort, apply], [apply, clear]]) {
+    assert.ok(a.right <= b.left + 0.5 || a.bottom <= b.top + 0.5 || b.bottom <= a.top + 0.5, `two parts overlap: ${JSON.stringify(bar)}`);
   }
 }
 
 const assertOneLine = (a: BarParts["model"], b: BarParts["model"], what: string) => assert.ok(Math.abs(a.mid - b.mid) <= 1, `${what}: ${a.mid} vs ${b.mid}`);
 
-describe("the selection bar keeps one line while its content fits, then two arranged lines, then three on a phone", () => {
-  test("at the first break width the widest ticked bar is one line inside the card", async () => {
-    await setNarrowHosts(0, 0);
-    const bar = await readBarParts("bar-narrow-fit");
+function assertChoicesAboveFloor({ model, effort }: BarParts): void {
+  for (const [name, part] of Object.entries({ model, effort })) assert.ok(part.right - part.left >= CHOICE_FLOOR_PX - 0.5, `${name} is ${part.right - part.left} wide, under its ${CHOICE_FLOOR_PX} floor`);
+}
 
-    assertBarHead(bar);
-    for (const part of [bar.model, bar.effort, bar.apply]) assertOneLine(part, bar.count, "one line");
-  });
-
-  for (const [name, breakIndex, offset] of [["one px under the first break", 0, -1], ["at the second break width", 1, 0]] as const) {
-    test(`${name}, the count and Clear lead and both choices and Apply share a second line`, async () => {
-      await setNarrowHosts(breakIndex, offset);
-      const bar = await readBarParts("bar-narrow-ticked");
+for (const face of FACES) {
+  describe(`in ${face.name}, the selection bar is one line, then two arranged lines, then three on a phone, by its own width alone`, () => {
+    test("at the first break width the widest ticked bar is one line inside the card", async () => {
+      const [first] = await getBreaks();
+      await setNarrowBars(first, face.css);
+      const bar = await readBarParts("bar-narrow-fit");
 
       assertBarHead(bar);
-      assert.ok(bar.model.top >= Math.max(bar.count.bottom, bar.clear.bottom), "the model choice sits under line 1");
-      assertOneLine(bar.effort, bar.model, "the effort choice shares the model's line");
-      assertOneLine(bar.apply, bar.model, "Apply shares the choices' line");
-      assert.ok(Math.abs(bar.model.left - bar.left) <= 1, `line 2 starts at the bar's start: ${bar.model.left} vs ${bar.left}`);
+      assertChoicesAboveFloor(bar);
+      for (const part of [bar.model, bar.effort, bar.apply]) assertOneLine(part, bar.count, "one line");
     });
-  }
 
-  test("one px under the second break, the model takes a line and the effort shares the last one with Apply", async () => {
-    await setNarrowHosts(1, -1);
-    const bar = await readBarParts("bar-narrow-ticked");
+    for (const [name, breakIndex, offset] of [["one px under the first break", 0, -1], ["at the second break width", 1, 0]] as const) {
+      test(`${name}, the count and Clear lead and both choices and Apply share a second line`, async () => {
+        await setNarrowBars((await getBreaks())[breakIndex] + offset, face.css);
+        const bar = await readBarParts("bar-narrow-ticked");
 
-    assertBarHead(bar);
-    assert.ok(bar.model.top >= Math.max(bar.count.bottom, bar.clear.bottom), "the model choice sits under line 1");
-    assert.ok(Math.abs(bar.model.left - bar.left) <= 1 && Math.abs(bar.model.right - bar.right) <= 1, `the model choice fills line 2: ${bar.model.left}–${bar.model.right}`);
-    assert.ok(bar.effort.top >= bar.model.bottom, "the effort choice sits under the model's");
-    assertOneLine(bar.apply, bar.effort, "Apply shares the effort's line");
-    assert.ok(Math.abs(bar.effort.left - bar.left) <= 1 && Math.abs(bar.apply.right - bar.right) <= 1, `line 3 fills the bar: ${bar.effort.left}–${bar.apply.right}`);
+        assertBarHead(bar);
+        assertChoicesAboveFloor(bar);
+        assert.ok(bar.model.top >= Math.max(bar.count.bottom, bar.clear.bottom), "the model choice sits under line 1");
+        assertOneLine(bar.effort, bar.model, "the effort choice shares the model's line");
+        assertOneLine(bar.apply, bar.model, "Apply shares the choices' line");
+        assert.ok(Math.abs(bar.model.left - bar.left) <= 1, `line 2 starts at the bar's start: ${bar.model.left} vs ${bar.left}`);
+      });
+    }
+
+    for (const [name, getBarPx] of [["one px under the second break", async () => (await getBreaks())[1] - 1], ["on the narrowest phone", async () => NARROWEST_BAR_PX]] as const) {
+      test(`${name}, the model takes a line and the effort shares the last one with Apply`, async () => {
+        await setNarrowBars(await getBarPx(), face.css);
+        const bar = await readBarParts("bar-narrow-ticked");
+
+        assertBarHead(bar);
+        assert.ok(bar.model.top >= Math.max(bar.count.bottom, bar.clear.bottom), "the model choice sits under line 1");
+        assert.ok(Math.abs(bar.model.left - bar.left) <= 1 && Math.abs(bar.model.right - bar.right) <= 1, `the model choice fills line 2: ${bar.model.left}–${bar.model.right}`);
+        assert.ok(bar.effort.top >= bar.model.bottom, "the effort choice sits under the model's");
+        assertOneLine(bar.apply, bar.effort, "Apply shares the effort's line");
+        assert.ok(Math.abs(bar.effort.left - bar.left) <= 1 && Math.abs(bar.apply.right - bar.right) <= 1, `line 3 fills the bar: ${bar.effort.left}–${bar.apply.right}`);
+      });
+    }
+
+    test("idle, ticked and the missing-choice alert hold one bar height in every form", async () => {
+      const [first, second] = await getBreaks();
+      for (const [barPx, lines] of [[first, 1], [first - 1, 2], [second - 1, 3], [NARROWEST_BAR_PX, 3]]) {
+        await setNarrowBars(barPx, face.css);
+        const heights = await Promise.all(["idle", "ticked", "missing"].map(async (state) => (await readBox(`#bar-narrow-${state} .card-bar`)).height));
+
+        assert.deepEqual(heights, Array(3).fill(8 + lines * 32 + (lines - 1) * 8 + 8), `a ${barPx} bar, idle / ticked / missing: ${heights}`);
+      }
+    });
   });
-
-  for (const [breakIndex, lines] of [[0, 2], [1, 3]] as const) {
-    test(`idle, ticked and the missing-choice alert hold one bar height in the ${lines}-line form`, async () => {
-      await setNarrowHosts(breakIndex, -1);
-      const heights = await Promise.all(["idle", "ticked", "missing"].map(async (state) => (await readBox(`#bar-narrow-${state} .card-bar`)).height));
-
-      assert.deepEqual(heights, Array(3).fill(8 + lines * 32 + (lines - 1) * 8 + 8), `idle / ticked / missing: ${heights}`);
-    });
-  }
-});
+}

@@ -1086,7 +1086,7 @@ function AgentBarMC({ count, choice, knownModels, isChoiceMissing, isApplying, o
 		<div className="agent-bar">
 			<div className="agent-bar-line">
 				<AgentCountCellMC count={count} isChoiceMissing={isChoiceMissing} />
-				<div className="flex items-center gap-control">
+				<div className="grid items-center gap-control">
 					<Select
 						id={AGENT_SELECT_ID_MC.model}
 						label="Model for the selected agents"
@@ -1124,7 +1124,7 @@ function AgentBarMC({ count, choice, knownModels, isChoiceMissing, isApplying, o
 // hidden twin: the count and the missing-choice alert share one cell sized to the wider → the bar never shifts
 function AgentCountCellMC({ count, isChoiceMissing }) {
 	return (
-		<span className="grid">
+		<span className="grid items-center">
 			<span className="fs-body font-medium text-ink tabular-nums" style={isChoiceMissing ? TWIN_HIDDEN_STYLE_MC : TWIN_CELL_STYLE_MC} aria-hidden={isChoiceMissing ? "true" : undefined}>
 				{`${count} selected`}
 			</span>
