@@ -441,6 +441,24 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   }
 }
 
+@test "a post whose secret scan could not run is sent once more by the adapter too, and a second failure is an error result naming it" {
+  start_stub
+  set_nth_reply 1 503 '{"error":"scan_unavailable"}'
+  set_nth_reply 2 201 '{"id":21}'
+  set_nth_reply 3 503 '{"error":"scan_unavailable"}'
+  set_nth_reply 4 503 '{"error":"scan_unavailable"}'
+  run_adapter "$(get_call 1 post "${REPORT_ARGS}")" "$(get_call 2 post "${REPORT_ARGS}")"
+  [[ "$(get_response 1 | jq -c '.result.isError')" == false && "$(get_document 1 | jq -c '.id')" == 21 ]] || {
+    echo "retried post: ${output} ${stderr}"
+    return 1
+  }
+  [[ "$(get_response 2 | jq -c '.result.isError')" == true && "$(get_document 2 | jq -r '.code')" == scan_unavailable &&
+    "$(get_document 2 | jq -r '.message')" == *"the post was not stored"* && "$(wc -l <"${BATS_TEST_TMPDIR}/requests.log" | tr -d ' ')" -eq 4 ]] || {
+    echo "failed post: ${output} ${stderr}"
+    return 1
+  }
+}
+
 @test "a monitor that never replies ends the call inside the per-call limit as an error result, with no child left behind" {
   start_stub
   set_reply hang ''
