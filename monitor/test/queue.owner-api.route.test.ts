@@ -133,16 +133,26 @@ async function countDeliveries(itemId: bigint): Promise<number> {
   return getPrisma().queueDelivery.count({ where: { itemId } });
 }
 
-/** One owner act on an audited app, its transaction rolled back after every write in it, the audit row included. */
-async function sendRolledBack(url: string, body: object = {}): Promise<LightMyRequestResponse> {
+/** Fire-and-forget rows → polled until `count` land; none within the bound → [], which fails the caller's own assertion. */
+async function getLandedAuditRows(where: Prisma.AuditLogWhereInput, count: number) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const rows = await getPrisma().auditLog.findMany({ where });
+    if (rows.length >= count) return rows;
+    await delay(25);
+  }
+  return [];
+}
+
+/** One owner act on an audited app, its transaction rolled back after every write in it, the audit row included; resolves once the response's own error row has landed. */
+async function sendRolledBack(itemId: bigint, action: string, body: object = {}): Promise<LightMyRequestResponse> {
   const prisma = getPrisma();
   const originalTransaction = prisma.$transaction.bind(prisma);
   (prisma as { $transaction: unknown }).$transaction = ((work: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
     originalTransaction(async (tx) => { await work(tx); throw new Error("forced rollback after the audit row"); })) as unknown as typeof prisma.$transaction;
   const audited = await buildApp(true);
   try {
-    const response = await audited.inject({ method: "POST", url, headers: { host: HOST, ...SAME_ORIGIN }, payload: body });
-    await delay(150);
+    const response = await audited.inject({ method: "POST", url: `/api/queue/owner/items/${itemId}/${action}`, headers: { host: HOST, ...SAME_ORIGIN }, payload: body });
+    await getLandedAuditRows({ targetId: itemId, resultCode: "error" }, 1);
     return response;
   } finally {
     (prisma as { $transaction: unknown }).$transaction = originalTransaction;
@@ -527,30 +537,12 @@ describe("scan-approval answer and withdraw", () => {
       const { processStartTime } = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId }, select: { processStartTime: true } });
       await runSweepPass({ readStartTime: async () => processStartTime, now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds: [sessionId] } });
     };
-    /** Both writes queue on the held item row in `order`; the row is released once both wait → the first in line commits first. */
-    const raceOnHeldRow = async (itemId: number, sessionId: string, order: "sweep first" | "owner first"): Promise<LightMyRequestResponse> => {
-      const blocker = new Client({ connectionString: process.env.DATABASE_URL });
-      await blocker.connect();
-      try {
-        await blocker.query("BEGIN");
-        await blocker.query(`SELECT 1 FROM "monitor"."queue_items" WHERE "id" = $1 FOR UPDATE`, [itemId]);
-        const first = order === "sweep first" ? sweepSession(sessionId) : answer(itemId, SECRET_APPROVAL_CODE.DECLINE);
-        await waitForBlockedBackend(blocker, 1);
-        const second = order === "sweep first" ? answer(itemId, SECRET_APPROVAL_CODE.DECLINE) : sweepSession(sessionId);
-        await waitForBlockedBackend(blocker, 2);
-        await blocker.query("COMMIT");
-        const [firstResult, secondResult] = await Promise.all([first, second]);
-        return (order === "sweep first" ? secondResult : firstResult) as LightMyRequestResponse;
-      } finally {
-        await blocker.end();
-      }
-    };
 
     test("the sweep first: the item is withdrawn by the monitor and the owner's answer is refused 409 not_open, no answer recorded", async () => {
       const { sessionId, requestId, itemId } = await postApproval();
       secretRequests.delete(requestId);
 
-      const response = await raceOnHeldRow(itemId, sessionId, "sweep first");
+      const [, response] = await raceOnHeldRow(itemId, () => sweepSession(sessionId), () => answer(itemId, SECRET_APPROVAL_CODE.DECLINE));
 
       const item = await getItemRow(BigInt(itemId));
       assert.deepEqual([response.statusCode, response.json().error, response.json().withdrawReason], [409, "not_open", "monitor_request_gone"], response.body);
@@ -561,7 +553,7 @@ describe("scan-approval answer and withdraw", () => {
       const { sessionId, requestId, itemId } = await postApproval();
       secretRequests.delete(requestId);
 
-      const response = await raceOnHeldRow(itemId, sessionId, "owner first");
+      const [response] = await raceOnHeldRow(itemId, () => answer(itemId, SECRET_APPROVAL_CODE.DECLINE), () => sweepSession(sessionId));
 
       const item = await getItemRow(BigInt(itemId));
       const pulled = await send("POST", "/api/queue/pending", { sessionId }, { headers: {} });
@@ -661,6 +653,8 @@ describe("scan-approval answer and withdraw", () => {
 /** Resolves once `count` other backends wait behind `blocker`, directly or behind an earlier waiter; bounded, so a request that never blocks fails the test. */
 async function waitForBlockedBackend(blocker: Client, count = 1): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
+    // the blocker's open transaction keeps its first pg_stat_activity reading → a waiter on a newer connection would never show
+    await blocker.query("SELECT pg_stat_clear_snapshot()");
     const { rows } = await blocker.query(
       `WITH RECURSIVE chain(pid) AS (SELECT pg_backend_pid() UNION SELECT a.pid FROM pg_stat_activity a JOIN chain c ON c.pid = ANY(pg_blocking_pids(a.pid)))
        SELECT (count(*) - 1)::int AS n FROM chain`,
@@ -668,7 +662,25 @@ async function waitForBlockedBackend(blocker: Client, count = 1): Promise<void> 
     if (rows[0].n >= count) return;
     await delay(25);
   }
-  throw new Error("the answer never waited on the held item row");
+  throw new Error("the act never waited on the held item row");
+}
+
+/** Both writes queue on the held item row, `first` ahead; the row is released once both wait → the first in line commits first. */
+async function raceOnHeldRow<First, Second>(itemId: bigint | number, first: () => Promise<First>, second: () => Promise<Second>): Promise<[First, Second]> {
+  const blocker = new Client({ connectionString: process.env.DATABASE_URL });
+  await blocker.connect();
+  try {
+    await blocker.query("BEGIN");
+    await blocker.query(`SELECT 1 FROM "monitor"."queue_items" WHERE "id" = $1 FOR UPDATE`, [itemId]);
+    const firstInLine = first();
+    await waitForBlockedBackend(blocker, 1);
+    const secondInLine = second();
+    await waitForBlockedBackend(blocker, 2);
+    await blocker.query("COMMIT");
+    return await Promise.all([firstInLine, secondInLine]);
+  } finally {
+    await blocker.end();
+  }
 }
 
 describe("close time", () => {
@@ -866,6 +878,17 @@ describe("remove", () => {
     assert.equal((await findAuditRows(itemId)).length, 1);
   });
 
+  test("an answer that commits between the removal's read and its write stands: the removal is refused and records nothing", async () => {
+    const itemId = await seedDecision(await seedSession({ state: "exited", exitReason: "ended" }));
+
+    const [answered, removed] = await raceOnHeldRow(itemId, () => send("POST", `/api/queue/owner/items/${itemId}/answer`, { code: "R1" }), () => remove(itemId));
+
+    assert.deepEqual([answered.statusCode, removed.statusCode, removed.json().error], [200, 409, "not_removable"], removed.body);
+    const { status, answerCode, withdrawReason, ownerWithdrawnAt } = await getItemRow(itemId);
+    assert.deepEqual([status, answerCode, withdrawReason, ownerWithdrawnAt], ["answered", "R1", null, null]);
+    assert.deepEqual(await findAuditRows(itemId), []);
+  });
+
   test("takes no input: a reason, a text, an answer or further ids are refused and end nothing", async () => {
     const [itemId, otherId] = [await seedStranded(), await seedStranded()];
     const before = [await getItemRow(itemId), await getItemRow(otherId)];
@@ -897,7 +920,7 @@ describe("remove", () => {
     const itemId = await seedStranded();
     const before = await getItemRow(itemId);
 
-    const response = await sendRolledBack(`/api/queue/owner/items/${itemId}/remove`);
+    const response = await sendRolledBack(itemId, "remove");
 
     assert.equal(response.statusCode, 503, response.body);
     assert.deepEqual(await getItemRow(itemId), before);
@@ -1086,7 +1109,7 @@ describe("send to another session", () => {
     const [itemId, sessionId] = [await seedStranded(), await seedSession()];
     const before = await getItemRow(itemId);
 
-    const response = await sendRolledBack(`/api/queue/owner/items/${itemId}/send-on`, { sessionId });
+    const response = await sendRolledBack(itemId, "send-on", { sessionId });
 
     assert.equal(response.statusCode, 503, response.body);
     assert.deepEqual([await getItemRow(itemId), await findSentOn(itemId)], [before, []]);
@@ -1551,14 +1574,9 @@ describe("owner message send", () => {
       return ids;
     }
 
-    // Fire-and-forget rows → polled until the expected count lands
     async function getSendAuditChanges(itemIds: number[], count: number): Promise<unknown[]> {
-      for (let attempt = 0; attempt < 20; attempt += 1) {
-        const rows = await getPrisma().auditLog.findMany({ where: { actionKind: "queue-message.send", payload: { path: ["change", "itemIds"], equals: itemIds } } });
-        if (rows.length >= count) return rows.map((row) => (row.payload as { change: unknown }).change);
-        await delay(50);
-      }
-      return [];
+      const rows = await getLandedAuditRows({ actionKind: "queue-message.send", payload: { path: ["change", "itemIds"], equals: itemIds } }, count);
+      return rows.map((row) => (row.payload as { change: unknown }).change);
     }
 
     test("a repeat with the same key, text, recipients and images answers with the first order and creates nothing", async () => {
@@ -2148,7 +2166,7 @@ describe("relay redaction", () => {
     const itemId = await seedRelay();
     const before = await getItemRow(itemId);
 
-    const response = await sendRolledBack(`/api/queue/owner/items/${itemId}/redact`);
+    const response = await sendRolledBack(itemId, "redact");
 
     assert.equal(response.statusCode, 503, response.body);
     assert.deepEqual(await getItemRow(itemId), before);
