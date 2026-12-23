@@ -49,6 +49,36 @@ const LIST_GROUPS_Q = {
 	inDelivery: { key: "inDelivery", label: "In delivery" },
 };
 
+// the image viewer's zoom: a level is CSS pixels per image pixel (1 = natural size); a view is null at fit, else { level, x, y }, the picture's centre off the stage's
+const ZOOM_Q = {
+	STEP: 1.25,
+	// the maximum and the enlarged level in fitted sizes; natural size where that is larger
+	MAX_FITS: 5,
+	ENLARGED_FITS: 2,
+	// steps in and out leave a rounding rest → a level this close to fit is fit
+	FIT_SLACK: 1.001,
+	PAN_PX: 80,
+	WHEEL_NOTCH_PX: 100,
+	WHEEL_LINE_PX: 33,
+	TAP_MS: 300,
+	TAP_PX: 24,
+	// the level is spoken once it has held this long → a turn of the wheel is one message
+	SPEAK_MS: 500,
+};
+const STAGE_CENTRE_Q = { x: 0, y: 0 };
+const ZOOM_IN_Q = { kind: "zoom", factor: ZOOM_Q.STEP };
+const ZOOM_OUT_Q = { kind: "zoom", factor: 1 / ZOOM_Q.STEP };
+const ZOOM_FIT_Q = { kind: "fit" };
+// `=` is the `+` key with no Shift
+const ZOOM_KEYS_Q = { "+": ZOOM_IN_Q, "=": ZOOM_IN_Q, "-": ZOOM_OUT_Q, 0: ZOOM_FIT_Q };
+// an arrow moves the window over the picture → the picture goes the other way
+const PAN_KEYS_Q = {
+	ArrowLeft: { kind: "pan", by: { x: ZOOM_Q.PAN_PX, y: 0 } },
+	ArrowRight: { kind: "pan", by: { x: -ZOOM_Q.PAN_PX, y: 0 } },
+	ArrowUp: { kind: "pan", by: { x: 0, y: ZOOM_Q.PAN_PX } },
+	ArrowDown: { kind: "pan", by: { x: 0, y: -ZOOM_Q.PAN_PX } },
+};
+
 // one vocabulary on every surface (spec §9.4): whether a recipient has the order, never why it waits
 const RECEIPT_Q = { received: "Received", notYet: "Not yet", nextTurn: "Next turn", notReachable: "Not reachable", notReceived: "Not received" };
 // the receipts a roll-up keeps listed under its line
@@ -3810,6 +3840,79 @@ function DownloadImageQ({ id, isBroken }) {
 function getSteppedIndexQ(index, count, key) {
 	const next = key === "ArrowRight" ? index + 1 : key === "ArrowLeft" ? index - 1 : index;
 	return next === index || next < 0 || next >= count ? null : next;
+}
+
+/** Any view brought inside the limits: at fit → null, past the maximum → the maximum; a side larger than the stage never shows past its edge, a smaller one stays centred. */
+function getBoundViewQ(view, frame) {
+	if (view === null || view.level <= frame.fit * ZOOM_Q.FIT_SLACK) return null;
+	const level = Math.min(view.level, getLevelMaxQ(frame));
+	const getBound = (offset, side) => {
+		const reach = Math.max(0, (frame.natural[side] * level - frame.stage[side]) / 2);
+		return Math.min(reach, Math.max(-reach, offset));
+	};
+	return { level, x: getBound(view.x, "width"), y: getBound(view.y, "height") };
+}
+
+function getLevelMaxQ({ fit }) {
+	return Math.max(1, fit * ZOOM_Q.MAX_FITS);
+}
+
+/** The view at a level, the image pixel under the point held there. */
+function getZoomedViewQ(view, frame, level, point = STAGE_CENTRE_Q) {
+	const from = view ?? { level: frame.fit, ...STAGE_CENTRE_Q };
+	// held to the limits before the offset is worked out → at the maximum a further zoom moves nothing
+	const target = Math.min(getLevelMaxQ(frame), Math.max(frame.fit, level));
+	const ratio = target / from.level;
+	return getBoundViewQ({ level: target, x: point.x - (point.x - from.x) * ratio, y: point.y - (point.y - from.y) * ratio }, frame);
+}
+
+/** Fitted ↔ enlarged: natural size, or twice the fitted size where that is larger. */
+function getToggledViewQ(view, frame, point) {
+	return view === null ? getZoomedViewQ(null, frame, Math.max(1, frame.fit * ZOOM_Q.ENLARGED_FITS), point) : null;
+}
+
+function getPannedViewQ(view, frame, by) {
+	return view === null ? null : getBoundViewQ({ ...view, x: view.x + by.x, y: view.y + by.y }, frame);
+}
+
+/**
+ * One pointer pans, two zoom by their distance around the point between them and pan with it.
+ * @param from - the held pointers' places before the move, in the order they came down
+ * @param to - the same pointers after it
+ */
+function getDraggedViewQ(view, frame, from, to) {
+	const [start, end] = [getSpanQ(from), getSpanQ(to)];
+	const zoomed = from.length < 2 ? view : getZoomedViewQ(view, frame, ((view?.level ?? frame.fit) * end.distance) / start.distance, start);
+	return getPannedViewQ(zoomed, frame, { x: end.x - start.x, y: end.y - start.y });
+}
+
+// the first two pointers' middle and distance (one pointer: its own place); 1 px at least → two on one spot never divide by 0
+function getSpanQ([first, second = first]) {
+	return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2, distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)) };
+}
+
+/** A key's act on the viewer; with Ctrl, Cmd or Alt it is the browser's own → null. The arrows step at fit and pan while zoomed. */
+function getViewerKeyActQ({ key, ctrlKey, metaKey, altKey }, { isZoomed, index, count }) {
+	if (ctrlKey || metaKey || altKey) return null;
+	if (Object.hasOwn(ZOOM_KEYS_Q, key)) return ZOOM_KEYS_Q[key];
+	if (isZoomed) return Object.hasOwn(PAN_KEYS_Q, key) ? PAN_KEYS_Q[key] : null;
+	const next = getSteppedIndexQ(index, count, key);
+	return next === null ? null : { kind: "step", index: next };
+}
+
+// a wheel tells its turn in pixels, lines or pages (WheelEvent.deltaMode); equal turns up and down undo each other
+function getWheelFactorQ({ deltaY, deltaMode }, stageHeight) {
+	const px = deltaY * [1, ZOOM_Q.WHEEL_LINE_PX, stageHeight][deltaMode];
+	return ZOOM_Q.STEP ** (-px / ZOOM_Q.WHEEL_NOTCH_PX);
+}
+
+// down → up of one tap, and the tap before it → this one
+function isSameTapQ(from, to) {
+	return from !== null && to.at - from.at <= ZOOM_Q.TAP_MS && Math.hypot(to.x - from.x, to.y - from.y) <= ZOOM_Q.TAP_PX;
+}
+
+function getLevelTextQ(level) {
+	return `${Math.round(level * 100)}%`;
 }
 
 /** A row per recipient; from five on, one roll-up line opens the received and waiting ones while the not received, not reachable and next turn ones stay listed under it. */
