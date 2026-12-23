@@ -46,6 +46,7 @@ import { loadScreenModule } from "./lib/render-screen.js";
 import { AGENT_PIN_WRITE_LIMIT, registerModelConfigRoutes, resetAgentPinWriteState } from "../src/server/routes/model-config.js";
 import type {
   AgentPinPutResponse,
+  AgentPinRefusalCode,
   AgentPinResult,
   BudgetDomainStatus,
   DomainStatus,
@@ -1550,7 +1551,7 @@ test("PUT agents: the apply's audit row carries each agent's old and new effort,
 
 const SCREEN_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public/src");
 
-/** The Models screen's own reading of a per-file result → a reworded server reason fails here, never silently on the page. */
+/** The Models screen's own reading of a per-file result → a refusal code the screen has no words for fails here, never silently on the page. */
 async function loadScreenReason(): Promise<(result: AgentPinResult) => string> {
   const ui = (await loadScreenModule(path.join(SCREEN_SRC, "ui.jsx"))).UI;
   return (await loadScreenModule(path.join(SCREEN_SRC, "screens/model-config.jsx"), { window: { UI: ui } })).getAgentReasonMC as (result: AgentPinResult) => string;
@@ -1561,20 +1562,21 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
   const handAdded = "glass-atrium-zz-hand-added";
   const writeHandAdded = (lines: string[]) => writeFileSync(path.join(dir.agents, `${handAdded}.md`), lines.join("\n"), "utf8");
   const researcher = { name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" };
-  const rows = [
-    { name: "a link to a file outside the folder", arrange: () => undefined, agent: { name: "glass-atrium-dev-alpha", expected_pin: null }, words: "Not changed — the file is outside the agents folder" },
-    { name: "a folder that refuses the write", arrange: () => chmodSync(dir.agents, 0o500), agent: researcher, words: "Not changed — the file could not be written" },
+  type Row = { name: string; arrange: () => void; agent: { name: string; expected_pin: string | null }; code: AgentPinRefusalCode };
+  const rows: Row[] = [
+    { name: "a link to a file outside the folder", arrange: () => undefined, agent: { name: "glass-atrium-dev-alpha", expected_pin: null }, code: "outside_folder" },
+    { name: "a folder that refuses the write", arrange: () => chmodSync(dir.agents, 0o500), agent: researcher, code: "write_failed" },
     {
       name: "a write that would change the body",
       arrange: () => writeHandAdded(["---", `name: ${handAdded}`, "tools: [Read]", "--- ", "", "Body.", "", "---", "", "More body.", ""]),
       agent: { name: handAdded, expected_pin: null },
-      words: "Not changed — only the lines you chose may change, and more would have",
+      code: "read_back",
     },
     {
       name: "a written model that would not read back",
       arrange: () => writeHandAdded(["---", `name: ${handAdded}`, "model: >-", "  claude-sonnet-5", "tools: [Read]", "---", "", "Body.", ""]),
       agent: { name: handAdded, expected_pin: "claude-sonnet-5" },
-      words: "Not changed — only the lines you chose may change, and more would have",
+      code: "read_back",
     },
   ];
   const folderMode = statSync(dir.agents).mode & 0o777;
@@ -1584,8 +1586,8 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
     try {
       const res = await putAgents({ model: "claude-opus-4-8", agents: [row.agent] });
       const [result] = (res.json() as AgentPinPutResponse).results;
-      assert.strictEqual(result?.status, "refused", `${row.name}: ${res.body}`);
-      assert.strictEqual(getScreenReason(result), row.words, row.name);
+      assert.deepStrictEqual([result?.status, result?.code], ["refused", row.code], `${row.name}: ${res.body}`);
+      assert.strictEqual(getScreenReason(result), getScreenReason({ name: row.agent.name, status: "refused", code: row.code }), row.name);
     } finally {
       chmodSync(dir.agents, folderMode);
     }
