@@ -1,6 +1,6 @@
 // Held-call store: the tool calls whose permission hook still waits for the owner, held in this process's memory only —
-// never on disk, in the database, in a log or in an error. A call is a claim of a local process, and nothing here
-// allows, denies or answers one.
+// never on disk, in the database, in a log or in an error. A call is a claim of a local process. The one answer the store
+// ever hands out is a deny, once, for a press of the owner: a release has no field for another answer.
 //
 // Digest rule — one rule for this store, the permission hook and the approval page; examples: test/fixtures/held-call-digests.json
 // - input: every byte the host wrote to the hook's standard input, first to last, a trailing newline included
@@ -13,7 +13,7 @@ import { insertHeldCallEnd } from "../middleware/audit-log.js";
 import { QueueRequestError } from "./errors.js";
 import { type EventReading, getEventReading, getNameRepeat } from "./event-values.js";
 import type { HeldWait } from "./host-state.js";
-import { permissionRequestEventSchema } from "./schemas.js";
+import { heldCallEventSchema, permissionRequestEventSchema } from "./schemas.js";
 
 /**
  * Past a cap the new call is not held; no cap removes, shortens or lapses another agent's call.
@@ -21,6 +21,7 @@ import { permissionRequestEventSchema } from "./schemas.js";
  * - COUNTED_AGENTS: agents whose closes are counted; above MACHINE.CALLS → there is always one without a held call to forget
  * - CLOSED_CALLS: closed calls whose reason is still told; past it the one that closed first is forgotten
  * - LAPSE_MS runs from the hook's last ask, the opening included → several of its short asks may fail before the call goes
+ * - RELEASE_MS runs from the release of a pressed deny: how long it waits for its hook, and never past that hook's lapse
  * - CONFIRM_MS runs from the opening: how long a call inside an agent stays held without a listing that shows its session at a prompt
  */
 export const HELD_CALL_LIMIT = {
@@ -30,10 +31,12 @@ export const HELD_CALL_LIMIT = {
   COUNTED_AGENTS: 256,
   CLOSED_CALLS: 256,
   LAPSE_MS: 15_000,
+  RELEASE_MS: 10_000,
   CONFIRM_MS: 3_000,
 } as const;
 
 const NONCE_BYTES = 32;
+const INTERACTIVE_KIND = "interactive";
 
 export type HeldCallAnswer = "deny" | "allow";
 
@@ -50,15 +53,33 @@ export interface HeldCall {
   readonly openedAt: Date;
   /**
    * The answers the call's own text leaves possible, the one place every route asks. A route may narrow them, never widen them.
-   * A name given twice inside the tool input → the deny alone, as the value shown may not be the value that runs.
+   * - a name given twice inside the tool input → the deny alone, as the value shown may not be the value that runs
+   * - no whole call → none, as nothing of it can be shown
    */
   readonly answers: readonly HeldCallAnswer[];
+  /** The host's own word for the session, `interactive` or `background` so far; null → no complete listing named the session yet. */
+  readonly sessionKind: string | null;
 }
 
 /** For the hook alone: `nonce` is the call's one-time value, handed out here once and never readable again. */
 export interface OpenedCall {
   readonly id: string;
   readonly nonce: string;
+}
+
+/** What a press names: the call, the digest that was shown, and the answer it asks for. */
+export interface CallPress extends Pick<HeldCall, "id" | "digest"> {
+  readonly answer: HeldCallAnswer;
+}
+
+/** Whose call was pressed; `nonceHash` names the call in the press record and belongs in no reply, log line or audit row. */
+export interface PressedCall extends CallAgent {
+  readonly nonceHash: Uint8Array<ArrayBuffer>;
+}
+
+/** What a hook takes, once: `digest` is the call's own → the hook compares it with the one it computed. */
+export interface CollectedDeny extends Pick<HeldCall, "id" | "digest"> {
+  readonly answer: "deny";
 }
 
 /**
@@ -91,6 +112,16 @@ interface StoredCall {
   readonly seenMs: number | null;
 }
 
+/** A pressed deny; it stands apart from its call → whatever closes the call leaves it to the hook that asked. */
+interface StoredRelease {
+  readonly digest: string;
+  readonly nonceHash: Buffer;
+  // both times are on the store's elapsed clock
+  readonly askedMs: number;
+  /** null → its press is not on record yet, so there is nothing to collect. */
+  readonly releasedMs: number | null;
+}
+
 /** In-memory store, at most one call per agent: its newest. Every access first removes the calls whose hook stopped asking. */
 export class HeldCallRepository {
   private readonly stored = new Map<string, StoredCall>();
@@ -98,6 +129,8 @@ export class HeldCallRepository {
   private readonly closeCounts = new Map<string, CloseCounts>();
   /** By call id, the latest close last. */
   private readonly closed = new Map<string, ClosedCall>();
+  /** By call id. */
+  private readonly releases = new Map<string, StoredRelease>();
 
   /** @param elapsedMs - measures the lapse; unlike the wall clock nobody can set it → a time change neither drops nor keeps a call */
   constructor(
@@ -108,7 +141,7 @@ export class HeldCallRepository {
 
   /**
    * Holds one call, its session and agent read from the bytes themselves.
-   * The agent's older call closes even when the new one is past a cap → an owner's answer never meets a call the agent has left.
+   * The agent's older call closes even when the new one is past a cap → no press meets a call the agent has left; a deny pressed before stays for the older call's hook.
    * @param digest - the hook's own, by the digest rule
    * @throws QueueRequestError — 400 `held_call_digest_mismatch` or `held_call_malformed` · 422 `held_call_repeated_name`; these three
    * leave every call held, as nothing certain says whose call this is · 422 `held_call_size` · 429 `held_call_cap`; none carries call text
@@ -126,20 +159,80 @@ export class HeldCallRepository {
     const id = randomUUID();
     const nonce = randomBytes(NONCE_BYTES).toString("base64url");
     // new Uint8Array copies, where Buffer's own slice would share the sender's memory
-    const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt: this.now(), answers };
+    const call = { id, ...agent, digest, bytes: new Uint8Array(bytes), openedAt: this.now(), answers, sessionKind: null };
     const openedMs = this.elapsedMs();
     this.stored.set(id, { call, nonceHash: getHash(nonce), openedMs, askedMs: openedMs, seenMs: null });
     return { id, nonce };
   }
 
-  /** The hook asks on → true and the call lives on; false once the call is gone, and alike for a value that is not its own. */
+  /** The hook asks on → true and the call, or its deny on the way, lives on; false once both are gone, and alike for a value that is not its own. */
   ask(id: string, nonce: string): boolean {
     this.deleteLapsed();
     const stored = this.stored.get(id);
-    // equal-length hashes → timingSafeEqual never throws
-    if (stored === undefined || !timingSafeEqual(getHash(nonce), stored.nonceHash)) return false;
-    this.stored.set(id, { ...stored, askedMs: this.elapsedMs() });
+    const release = this.releases.get(id);
+    if (!isOwnNonce(stored ?? release, nonce)) return false;
+    const askedMs = this.elapsedMs();
+    if (stored !== undefined) this.stored.set(id, { ...stored, askedMs });
+    if (release !== undefined) this.releases.set(id, { ...release, askedMs });
     return true;
+  }
+
+  /** Whether `collect` would hand this hook its deny now. */
+  hasAnswer(id: string, nonce: string): boolean {
+    this.deleteLapsed();
+    const release = this.releases.get(id);
+    return release !== undefined && release.releasedMs !== null && isOwnNonce(release, nonce);
+  }
+
+  /** The deny leaves the store in the step that finds it → of two collects one gets it; null, and nothing used up, for a value that is not the call's own. */
+  collect(id: string, nonce: string): CollectedDeny | null {
+    const release = this.hasAnswer(id, nonce) ? this.releases.get(id) : undefined;
+    if (release === undefined) return null;
+    this.releases.delete(id);
+    return { id, digest: release.digest, answer: "deny" };
+  }
+
+  /**
+   * Takes a press: the call takes no other, and its hook gets nothing before `setReleased`. From here a newer call or the listing closes the call but not the deny.
+   * @throws QueueRequestError — 403 `held_call_allow_refused` or `held_call_background_session`, always for an allow · 409 `held_call_pressed`, `held_call_not_asking`,
+   * `held_call_closed`, `held_call_digest_mismatch`, `held_call_no_deny` · 404 `unknown_held_call`; each leaves the store as it was
+   */
+  createRelease({ id, digest, answer }: CallPress): PressedCall {
+    this.deleteLapsed();
+    const stored = this.stored.get(id);
+    if (answer !== "deny") throw getAllowRefusal(stored?.call ?? null);
+    if (stored === undefined || this.releases.has(id)) throw getGoneRefusal(this.releases.has(id) ? "press" : (this.closed.get(id)?.reason ?? null));
+    assertDeniable(stored.call, digest);
+    const { call, nonceHash, askedMs } = stored;
+    this.releases.set(id, { digest, nonceHash, askedMs, releasedMs: null });
+    return { sessionId: call.sessionId, agentId: call.agentId, nonceHash: Uint8Array.from(nonceHash) };
+  }
+
+  /** The press is on record → its hook may collect the deny, and the call ends, its text with it; a deny whose hook lapsed meanwhile stays gone. */
+  setReleased(id: string): void {
+    this.deleteLapsed();
+    const release = this.releases.get(id);
+    if (release !== undefined) this.releases.set(id, { ...release, releasedMs: this.elapsedMs() });
+    this.deleteCall(id, "press");
+  }
+
+  /** The press could not be recorded → a call still held is open to a press again. */
+  deleteRelease(id: string): void {
+    this.releases.delete(id);
+  }
+
+  /** Whether a pressed deny of this call still waits for its record or its hook. */
+  hasRelease(id: string): boolean {
+    this.deleteLapsed();
+    return this.releases.has(id);
+  }
+
+  /** What a press on exactly this agent's held call must name; null → no call of it is held and open to a deny. */
+  findPressable({ sessionId, agentId }: CallAgent): Pick<HeldCall, "id" | "digest"> | null {
+    this.deleteLapsed();
+    const held = [...this.stored.values()].find(({ call }) => call.sessionId === sessionId && call.agentId === agentId)?.call;
+    if (held === undefined || !held.answers.includes("deny") || this.releases.has(held.id)) return null;
+    return { id: held.id, digest: held.digest };
   }
 
   /** A copy, its bytes included; null once the call closed. */
@@ -166,6 +259,12 @@ export class HeldCallRepository {
     if (stored !== undefined) this.stored.set(id, { ...stored, seenMs: Math.max(seenMs, stored.seenMs ?? seenMs) });
   }
 
+  /** The latest complete listing's word for the call's session; a call already gone stays gone. */
+  setSessionKind(id: string, sessionKind: string): void {
+    const stored = this.stored.get(id);
+    if (stored !== undefined) this.stored.set(id, { ...stored, call: { ...stored.call, sessionKind } });
+  }
+
   /** Ends one hold; a call already gone stays as it closed. */
   close(id: string, reason: CloseReason): void {
     this.deleteLapsed();
@@ -178,7 +277,7 @@ export class HeldCallRepository {
     return { ...this.closeCounts.get(getAgentKey(agent)) };
   }
 
-  /** Removes every call whose hook has not asked for LAPSE_MS → how many. */
+  /** Removes every call whose hook has not asked for LAPSE_MS → how many; a pressed deny goes then too, or once RELEASE_MS ran out. */
   deleteLapsed(): number {
     const nowMs = this.elapsedMs();
     let removed = 0;
@@ -186,6 +285,9 @@ export class HeldCallRepository {
       if (nowMs - askedMs < HELD_CALL_LIMIT.LAPSE_MS) continue;
       this.deleteCall(id, "lapse");
       removed += 1;
+    }
+    for (const [id, { askedMs, releasedMs }] of this.releases) {
+      if (nowMs - askedMs >= HELD_CALL_LIMIT.LAPSE_MS || (releasedMs !== null && nowMs - releasedMs >= HELD_CALL_LIMIT.RELEASE_MS)) this.releases.delete(id);
     }
     return removed;
   }
@@ -241,6 +343,11 @@ function getAgentKey({ sessionId, agentId }: CallAgent): string {
   return JSON.stringify([sessionId, agentId]);
 }
 
+// equal-length hashes → timingSafeEqual never throws
+function isOwnNonce(entry: Pick<StoredCall, "nonceHash"> | undefined, nonce: string): boolean {
+  return entry !== undefined && timingSafeEqual(getHash(nonce), entry.nonceHash);
+}
+
 function getHash(input: Uint8Array | string): Buffer {
   return createHash("sha256").update(input).digest();
 }
@@ -261,10 +368,48 @@ function getEventAgentOrThrow(reading: EventReading | null): CallAgent {
   return { sessionId: event.data.session_id, agentId: event.data.agent_id ?? null };
 }
 
+/** The host lists the call's session as something other than interactive → the call takes a deny alone. */
+export function isInBackgroundSession({ sessionKind }: Pick<HeldCall, "sessionKind">): boolean {
+  return sessionKind !== null && sessionKind !== INTERACTIVE_KIND;
+}
+
+function assertDeniable(call: HeldCall, digest: string): void {
+  if (call.digest !== digest) {
+    throw new QueueRequestError(409, "held_call_digest_mismatch", "the held call is not the one that was shown; nothing was sent, so open the item again");
+  }
+  if (!call.answers.includes("deny")) {
+    throw new QueueRequestError(409, "held_call_no_deny", "this call cannot be shown whole, so it takes no answer here; answer in the session's terminal");
+  }
+}
+
+function getAllowRefusal(call: HeldCall | null): QueueRequestError {
+  if (call !== null && isInBackgroundSession(call)) {
+    return new QueueRequestError(403, "held_call_background_session", "a call in a background session takes a deny alone; allow it in the session's terminal");
+  }
+  return new QueueRequestError(403, "held_call_allow_refused", "a press here can only deny; allow the call in the session's terminal");
+}
+
+const CLOSED_TEXT: Record<CloseReason, string> = {
+  newer_call: "the agent asked for a newer call, so this one is closed",
+  listing: "the host no longer shows this call waiting, so it is closed",
+  unconfirmed: "the call was let go to the terminal, as the host did not show it waiting",
+  lapse: "the permission hook no longer asks about this call",
+  press: "this call already had its one press",
+  session_end: "the session ended, and the call with it",
+};
+
+/** @param reason - null → no call had this id, or it closed too long ago or before a restart */
+function getGoneRefusal(reason: CloseReason | null): QueueRequestError {
+  if (reason === null) return new QueueRequestError(404, "unknown_held_call", "no call with this id is held or closed lately; answer in the session's terminal");
+  const code = reason === "press" ? "held_call_pressed" : reason === "lapse" ? "held_call_not_asking" : "held_call_closed";
+  return new QueueRequestError(409, code, `${CLOSED_TEXT[reason]}; nothing was sent now, so a question still open is answered in the session's terminal`, { closeReason: reason });
+}
+
 function getAnswersOrThrow(reading: EventReading | null): readonly HeldCallAnswer[] {
   const repeat = getNameRepeat(reading);
   if (repeat === "message") {
     throw new QueueRequestError(422, "held_call_repeated_name", "the received call gives a name twice outside its tool input, or cannot be searched for one");
   }
+  if (!heldCallEventSchema.safeParse(reading?.value).success) return [];
   return repeat === "none" ? ["deny", "allow"] : ["deny"];
 }

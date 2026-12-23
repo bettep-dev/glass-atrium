@@ -22,7 +22,7 @@ import { type CallEntry, type MarkedCall, getMarkedCall, getSegmentsText } from 
 import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
-import { type CallAgent, type CloseCounts, type CloseReason, type HeldCall, type HeldCallAnswer, heldCalls } from "./held-calls.js";
+import { type CallAgent, type CloseCounts, type CloseReason, type HeldCall, type HeldCallAnswer, heldCalls, isInBackgroundSession } from "./held-calls.js";
 import { DIALOG_BY_TOOL } from "./host-state.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
@@ -196,9 +196,10 @@ export interface ScanApprovalLines {
  * - repeated_name: the tool input gives a name twice, every value of it flagged where the call is shown
  * - too_long · secret_shape · scan_unavailable: prompt-target.ts → TextFinding
  * - too_large: past CALL_VIEW_LIMIT, so its text is neither shown nor scanned
+ * - background_session: the host lists the main agent's session as no interactive one
  * - other_tool: neither the shell, write or edit tool nor a notebook edit, a tool name that is no string included
  */
-export type DenyOnlyReason = "repeated_name" | Exclude<TextFinding, "clean"> | "too_large" | "agent" | "notebook_edit" | "other_tool";
+export type DenyOnlyReason = "repeated_name" | Exclude<TextFinding, "clean"> | "too_large" | "agent" | "background_session" | "notebook_edit" | "other_tool";
 
 interface CallViewFacts {
   id: string;
@@ -217,7 +218,7 @@ interface OpenCallFacts extends CallViewFacts {
   openedAt: string;
   /**
    * What the call's own bytes leave possible, never more than the store's record; `allow` here is no permission yet.
-   * Not judged here, each of them deny only: a call in a background session · a host version without a fitting mark · a recorded change to the harness files.
+   * Not judged here, each of them deny only: a call whose session no listing named yet (held-calls.ts → HeldCall.sessionKind) · a host version without a fitting mark · a recorded change to the harness files.
    * The owner's settings are not asked either.
    */
   answers: HeldCallAnswer[];
@@ -505,6 +506,7 @@ function getDenyOnlyReasons(call: HeldCall, { host, input }: MarkedCall, finding
     input.some((entry) => entry.isRepeated) ? "repeated_name" : null,
     finding === "clean" ? null : finding,
     call.agentId === null ? null : "agent",
+    call.agentId === null && isInBackgroundSession(call) ? "background_session" : null,
     getToolReason(tool?.value.kind === "text" ? getValueText(tool) : null),
   ];
   return reasons.filter((reason) => reason !== null);

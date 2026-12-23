@@ -550,6 +550,25 @@ describe("a held call", () => {
     assert.deepEqual(heldCalls.findCloseCounts({ sessionId, agentId: SUBAGENT.id }), { listing: 1 });
   });
 
+  describe("keeps the kind of session the host names", () => {
+    const rows: Array<{ name: string; getRows: (sessionId: string) => HostRow[]; kind: string | null }> = [
+      { name: "a background session at a prompt", getRows: (sessionId) => [{ ...waiting(sessionId), kind: "background" }], kind: "background" },
+      { name: "an interactive session at work", getRows: (sessionId) => [busy(sessionId, "interactive")], kind: "interactive" },
+      { name: "none for a session the listing misses", getRows: () => [busy(randomUUID(), "background")], kind: null },
+      { name: "none from a listing with a row in another shape", getRows: (sessionId) => [busy(sessionId, "background"), { sessionId: randomUUID(), status: 7 } as unknown as HostRow], kind: null },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const sessionId = await seedSession();
+        const held = hold(sessionId);
+
+        await runPass([sessionId], { rows: row.getRows(sessionId) });
+
+        assert.equal(heldCalls.find(held.id)?.sessionKind, row.kind);
+      });
+    }
+  });
+
   describe("of the main agent, once seen at a prompt, is not closed by", () => {
     const rows: Array<{ name: string; getRows?: (sessionId: string) => HostRow[]; prelude?: string; timeoutMs?: number }> = [
       { name: "a failed listing", prelude: "exit 1" },

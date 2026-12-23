@@ -1,5 +1,5 @@
 // Held-call store: the digest rule against the shared examples, the unchangeable record, the one-time value, a name given
-// twice, the caps, the lapse, the one call held per agent and the closes with their counts.
+// twice, the caps, the lapse, the one call held per agent, the closes with their counts, and the one release of a pressed deny.
 // Runner: npx tsx --test test/queue.held-calls.unit.test.ts (no database)
 
 import test, { describe } from "node:test";
@@ -8,10 +8,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { QueueRequestError } from "../src/server/queue/errors.js";
-import { type CloseReason, HELD_CALL_LIMIT, HeldCallRepository, type OpenedCall } from "../src/server/queue/held-calls.js";
+import { getMarkedCall } from "../src/server/queue/call-marks.js";
+import { type CloseReason, HELD_CALL_LIMIT, type HeldCallAnswer, HeldCallRepository, type OpenedCall } from "../src/server/queue/held-calls.js";
 import type { NameRepeat } from "../src/server/queue/event-values.js";
 
-const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, COUNTED_AGENTS, CLOSED_CALLS } = HELD_CALL_LIMIT;
+const { CALL_BYTES, SESSION_CALLS, MACHINE, LAPSE_MS, RELEASE_MS, COUNTED_AGENTS, CLOSED_CALLS } = HELD_CALL_LIMIT;
 const SESSION_ID = "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13";
 const EXAMPLES: { calls: Array<{ name: string; base64: string; sha256: string; repeat: NameRepeat }> } = JSON.parse(
   readFileSync(new URL("./fixtures/held-call-digests.json", import.meta.url), "utf8"),
@@ -135,6 +136,7 @@ describe("unchangeable record", () => {
         bytes: original,
         openedAt: clock.at,
         answers: ["deny", "allow"],
+        sessionKind: null,
       },
     );
   });
@@ -165,7 +167,7 @@ describe("one-time value", () => {
     const { store } = createStore();
     const { id } = open(store, buildEvent());
 
-    assert.deepEqual(Object.keys(store.find(id) ?? {}).sort(), ["agentId", "answers", "bytes", "digest", "id", "openedAt", "sessionId"]);
+    assert.deepEqual(Object.keys(store.find(id) ?? {}).sort(), ["agentId", "answers", "bytes", "digest", "id", "openedAt", "sessionId", "sessionKind"]);
   });
 });
 
@@ -525,4 +527,220 @@ describe("closes", () => {
 
     assert.deepEqual(store.findCloseCounts(MAIN), { press: 1 });
   });
+});
+
+describe("answers of a call that is not whole", () => {
+  const rows: Array<{ name: string; fields: Record<string, unknown>; isWhole: boolean }> = [
+    { name: "a whole call", fields: {}, isWhole: true },
+    { name: "a tool name that is no string", fields: { tool_name: null }, isWhole: true },
+    { name: "no tool name", fields: { tool_name: undefined }, isWhole: false },
+    { name: "no tool input", fields: { tool_input: undefined }, isWhole: false },
+    { name: "a tool input that is a list", fields: { tool_input: ["npm test"] }, isWhole: false },
+    { name: "a tool input that is null", fields: { tool_input: null }, isWhole: false },
+  ];
+  for (const { name, fields, isWhole } of rows) {
+    test(`${name}: ${isWhole ? "has a view and takes a deny" : "has neither a view nor an answer, and a press on it is refused"}`, () => {
+      const { store } = createStore();
+      const bytes = buildEvent(fields);
+      const { id } = open(store, bytes);
+
+      assert.deepEqual([getMarkedCall(new Uint8Array(bytes)) !== null, store.find(id)?.answers.includes("deny")], [isWhole, isWhole]);
+      if (!isWhole) assert.equal(getRefusal(() => store.createRelease({ id, digest: sha256(bytes), answer: "deny" })).code, "held_call_no_deny");
+      assert.equal(store.findPressable({ sessionId: SESSION_ID, agentId: null })?.id, isWhole ? id : undefined);
+    });
+  }
+});
+
+describe("a pressed deny", () => {
+  const MAIN = { sessionId: SESSION_ID, agentId: null };
+  const SUBAGENT_ID = "a7c3e9f1d2b4c6e8";
+  const press = (store: HeldCallRepository, { id }: OpenedCall, bytes: Uint8Array = buildEvent(), answer: HeldCallAnswer = "deny") => store.createRelease({ id, digest: sha256(bytes), answer });
+  const collect = (store: HeldCallRepository, { id, nonce }: OpenedCall) => store.collect(id, nonce);
+
+  test("is collected once by the call's own value and never again, with the call's id and digest in it", () => {
+    const { store, ends } = createStore();
+    const held = open(store, buildEvent());
+    const other = open(store, buildEvent({ agent_id: SUBAGENT_ID }));
+
+    const pressed = press(store, held);
+    store.setReleased(held.id);
+
+    assert.deepEqual({ ...pressed, nonceHash: Buffer.from(pressed.nonceHash).toString("hex") }, { ...MAIN, nonceHash: sha256(Buffer.from(held.nonce)) });
+    assert.deepEqual([store.ask(held.id, held.nonce), store.hasAnswer(held.id, held.nonce)], [true, true]);
+    assert.deepEqual([store.hasAnswer(held.id, other.nonce), store.collect(held.id, other.nonce), store.collect(other.id, other.nonce)], [false, null, null]);
+    assert.deepEqual([collect(store, held), collect(store, held)], [{ id: held.id, digest: sha256(buildEvent()), answer: "deny" }, null]);
+    assert.deepEqual([store.ask(held.id, held.nonce), store.hasAnswer(held.id, held.nonce), store.hasRelease(held.id)], [false, false, false]);
+    assert.deepEqual(ends, [{ id: held.id, sessionId: SESSION_ID, reason: "press" }]);
+  });
+
+  test("of two identical calls of two agents reaches the pressed one alone", () => {
+    const { store } = createStore();
+    const events = [buildEvent({ agent_id: SUBAGENT_ID }), buildEvent({ agent_id: "b8d4fa02e3c5d7f9" })];
+    const [pressed, other] = events.map((event) => open(store, event));
+    assert.ok(pressed && other);
+
+    press(store, pressed, events[0]);
+    store.setReleased(pressed.id);
+
+    assert.equal(collect(store, other), null);
+    assert.equal(store.ask(other.id, other.nonce), true);
+    assert.equal(collect(store, pressed)?.id, pressed.id);
+  });
+
+  test("whose press is not recorded gives its hook nothing, and one whose record failed leaves the call held and open to a press", () => {
+    const { store } = createStore();
+    const held = open(store, buildEvent());
+
+    press(store, held);
+    const meanwhile = [store.ask(held.id, held.nonce), store.hasAnswer(held.id, held.nonce), collect(store, held), store.findPressable(MAIN), getRefusal(() => press(store, held)).code];
+    store.deleteRelease(held.id);
+
+    assert.deepEqual(meanwhile, [true, false, null, null, "held_call_pressed"]);
+    assert.deepEqual([store.findPressable(MAIN), collect(store, held)], [{ id: held.id, digest: sha256(buildEvent()) }, null]);
+    assert.equal(press(store, held).sessionId, SESSION_ID);
+  });
+
+  const closers: Array<{ name: string; close: (store: HeldCallRepository, held: OpenedCall) => unknown }> = [
+    { name: "a forged newer call of the same agent", close: (store) => open(store, buildEvent()) },
+    { name: "the host's listing", close: (store, held) => store.close(held.id, "listing") },
+    { name: "the end of the three seconds", close: (store, held) => store.close(held.id, "unconfirmed") },
+  ];
+  for (const { name, close } of closers) {
+    for (const isRecordedFirst of [true, false]) {
+      test(`survives ${name} ${isRecordedFirst ? "after" : "before"} its record is written, and is collected exactly once`, () => {
+        const { store, advance } = createStore();
+        const held = open(store, buildEvent());
+        press(store, held);
+
+        if (isRecordedFirst) store.setReleased(held.id);
+        close(store, held);
+        if (!isRecordedFirst) store.setReleased(held.id);
+        advance(1);
+
+        assert.equal(store.ask(held.id, held.nonce), true);
+        assert.deepEqual([collect(store, held)?.answer, collect(store, held)], ["deny", null]);
+      });
+    }
+  }
+
+  test("closes nothing of the newer call it met", () => {
+    const { store } = createStore();
+    const held = open(store, buildEvent());
+    press(store, held);
+    const newer = open(store, buildEvent());
+
+    store.setReleased(held.id);
+
+    assert.deepEqual([store.findPressable(MAIN)?.id, collect(store, newer), store.ask(newer.id, newer.nonce)], [newer.id, null, true]);
+  });
+
+  const waits: Array<{ name: string; quietMs: number; isAsking: boolean; livesMs: number }> = [
+    { name: "a hook that asks on but does not collect", quietMs: 0, isAsking: true, livesMs: RELEASE_MS },
+    { name: "a hook silent since the press", quietMs: 0, isAsking: false, livesMs: RELEASE_MS },
+    { name: "a hook silent since long before the press", quietMs: LAPSE_MS - 1_000, isAsking: false, livesMs: 1_000 },
+  ];
+  for (const { name, quietMs, isAsking, livesMs } of waits) {
+    test(`waits ${livesMs} ms for ${name}, then is gone for good and the call takes no second press`, () => {
+      const { store, advance } = createStore();
+      const held = open(store, buildEvent());
+      advance(quietMs);
+      press(store, held);
+      store.setReleased(held.id);
+
+      advance(livesMs - 1);
+      if (isAsking) store.ask(held.id, held.nonce);
+      const isWaiting = store.hasRelease(held.id);
+      advance(1);
+
+      assert.deepEqual([isWaiting, store.hasRelease(held.id), store.ask(held.id, held.nonce), collect(store, held)], [true, false, false, null]);
+      assert.equal(getRefusal(() => press(store, held)).code, "held_call_pressed");
+    });
+  }
+
+  test("is still taken from the owner up to the lapse after the hook's last ask, and then waits for that hook only until the lapse", () => {
+    const outcomes = [0, 5_000, LAPSE_MS - 1, LAPSE_MS].map((lateMs) => {
+      const { store, advance } = createStore();
+      const held = open(store, buildEvent());
+      advance(lateMs);
+      try {
+        press(store, held);
+      } catch (error) {
+        assert.ok(error instanceof QueueRequestError);
+        return [lateMs, error.code];
+      }
+      store.setReleased(held.id);
+      let waitedMs = 0;
+      for (; store.hasRelease(held.id); waitedMs += 1) advance(1);
+      return [lateMs, waitedMs];
+    });
+
+    assert.deepEqual(outcomes, [[0, RELEASE_MS], [5_000, RELEASE_MS], [LAPSE_MS - 1, 1], [LAPSE_MS, "held_call_not_asking"]]);
+  });
+
+  test("is lost with the store, as in a restart: the new one knows neither the call nor its value", () => {
+    const { store } = createStore();
+    const held = open(store, buildEvent());
+    press(store, held);
+    store.setReleased(held.id);
+
+    const { store: restarted } = createStore();
+
+    assert.deepEqual([collect(restarted, held), restarted.ask(held.id, held.nonce), restarted.hasRelease(held.id)], [null, false, false]);
+    assert.deepEqual([getRefusal(() => press(restarted, held))].map(({ statusCode, code }) => [statusCode, code]), [[404, "unknown_held_call"]]);
+  });
+});
+
+describe("a press that is refused", () => {
+  const MAIN = { sessionId: SESSION_ID, agentId: null };
+  const DIGEST = sha256(buildEvent());
+
+  const closed: Array<{ reason: CloseReason; code: string }> = [
+    { reason: "newer_call", code: "held_call_closed" },
+    { reason: "listing", code: "held_call_closed" },
+    { reason: "unconfirmed", code: "held_call_closed" },
+    { reason: "session_end", code: "held_call_closed" },
+    { reason: "lapse", code: "held_call_not_asking" },
+    { reason: "press", code: "held_call_pressed" },
+  ];
+  for (const { reason, code } of closed) {
+    test(`on a call closed by ${reason} says so`, () => {
+      const { store } = createStore();
+      const { id } = open(store, buildEvent());
+      store.close(id, reason);
+
+      const refusal = getRefusal(() => store.createRelease({ id, digest: DIGEST, answer: "deny" }));
+
+      assert.deepEqual([refusal.statusCode, refusal.code, refusal.facts], [409, code, { closeReason: reason }]);
+      assert.match(refusal.message, /terminal/);
+    });
+  }
+
+  test("under the digest of the call drawn before, after the agent's newer one took its place, touches neither", () => {
+    const { store } = createStore();
+    const drawn = open(store, buildEvent());
+    const newer = open(store, buildEvent({ tool_input: { command: "npm publish" } }));
+
+    const refusals = [drawn.id, newer.id].map((id) => getRefusal(() => store.createRelease({ id, digest: DIGEST, answer: "deny" })).code);
+
+    assert.deepEqual(refusals, ["held_call_closed", "held_call_digest_mismatch"]);
+    assert.deepEqual([store.findPressable(MAIN)?.id, store.hasRelease(drawn.id), store.hasRelease(newer.id)], [newer.id, false, false]);
+  });
+
+  const allows: Array<{ name: string; kind: string | null; code: string }> = [
+    { name: "a call of an interactive session", kind: "interactive", code: "held_call_allow_refused" },
+    { name: "a call whose session no listing named", kind: null, code: "held_call_allow_refused" },
+    { name: "a call in a background session, with that as the reason", kind: "background", code: "held_call_background_session" },
+  ];
+  for (const { name, kind, code } of allows) {
+    test(`as it asks for an allow: ${name}; the call stays open to a deny`, () => {
+      const { store } = createStore();
+      const held = open(store, buildEvent());
+      if (kind !== null) store.setSessionKind(held.id, kind);
+
+      const refusal = getRefusal(() => store.createRelease({ id: held.id, digest: DIGEST, answer: "allow" }));
+
+      assert.deepEqual([refusal.statusCode, refusal.code], [403, code]);
+      assert.deepEqual([store.hasRelease(held.id), store.collect(held.id, held.nonce), store.findPressable(MAIN)?.id], [false, null, held.id]);
+    });
+  }
 });

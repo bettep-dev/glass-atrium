@@ -83,6 +83,15 @@ describe("a call that is whole", () => {
     });
   }
 
+  for (const { kind, denyOnly } of [{ kind: "interactive", denyOnly: [] }, { kind: "background", denyOnly: ["background_session"] }]) {
+    test(`a main-agent call in a session the host lists as ${kind}: ${denyOnly.length === 0 ? "keeps both answers" : "leaves the deny alone and says why"}`, async () => {
+      const view = await getView({ ...holdCall(buildEvent()), sessionKind: kind });
+
+      assert.ok(view.state === "held");
+      assert.deepEqual([view.answers, view.denyOnly], [denyOnly.length === 0 ? ["deny", "allow"] : ["deny"], denyOnly]);
+    });
+  }
+
   test("a call in as many pieces as the view shows is shown; one piece more leaves the deny alone and no text, unscanned", async () => {
     // the pieces around the digits: the host's four fields and their names, the list and its name
     const around = 4 * 3 + 2;

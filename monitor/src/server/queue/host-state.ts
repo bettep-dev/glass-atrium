@@ -209,6 +209,11 @@ export function getHeldWaitVerdict(listing: HostListing, wait: HeldWait): WaitVe
   return wait.agentId !== null || (status !== null && OVER_STATUSES.has(status)) ? "over" : "unconfirmed";
 }
 
+/** The host's word for the session; null → an unreadable or incomplete listing, or one without the session. */
+export function getSessionKind(listing: HostListing, sessionId: string): string | null {
+  return listing.verdict === "read" && listing.isComplete ? (listing.sessions.get(sessionId)?.kind ?? null) : null;
+}
+
 /** The listing itself names a prompt open in the session, whichever agent opened it. */
 export function isAtPrompt(listing: HostListing, sessionId: string): boolean {
   const session = listing.verdict === "read" ? listing.sessions.get(sessionId) : undefined;

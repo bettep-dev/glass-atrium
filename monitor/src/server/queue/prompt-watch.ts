@@ -6,7 +6,7 @@ import type { Prisma, QueueItem } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import { HELD_CALL_LIMIT, heldCalls } from "./held-calls.js";
-import { type HeldWait, type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, getHeldWaitVerdict, getWaitVerdict, isAtPrompt } from "./host-state.js";
+import { type HeldWait, type HostListing, type HostListings, HostStateProvider, LISTING_LIMIT, getHeldWaitVerdict, getSessionKind, getWaitVerdict, isAtPrompt } from "./host-state.js";
 import { type PromptItemReport, putPromptItem, withdrawPromptItems } from "./items.js";
 import { storedCallsSchema } from "./owner-views.js";
 import { getNewestAt, permissionPrompts } from "./permission-prompts.js";
@@ -182,6 +182,8 @@ function putHeldVerdicts(sessions: readonly WatchedSession[], configDir: string 
   const sessionIds = new Set(sessions.filter((session) => session.configDir === configDir).map((session) => session.sessionId));
   for (const wait of heldCalls.findWaits()) {
     if (!sessionIds.has(wait.sessionId)) continue;
+    const sessionKind = getSessionKind(listing, wait.sessionId);
+    if (sessionKind !== null) heldCalls.setSessionKind(wait.id, sessionKind);
     const verdict = getHeldWaitVerdict(listing, wait);
     if (verdict === "waiting") heldCalls.setSeen(wait.id, listing.startedMs);
     if (verdict === "over") heldCalls.close(wait.id, "listing");

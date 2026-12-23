@@ -185,6 +185,9 @@ export const permissionRequestEventSchema = z.object({
   agent_id: hostId.optional(),
 });
 
+/** What a whole call holds beside whose it is: any tool name, and an object as the tool's input (call-marks.ts → getMarkedCall shows no other). */
+export const heldCallEventSchema = z.object({ tool_name: z.json(), tool_input: z.record(z.string(), z.unknown()) });
+
 /** Names the SHA-256 the hook took over the call it sends; a header, as the body is the call itself. */
 export const CALL_DIGEST_HEADER = "x-glass-atrium-call-digest";
 
