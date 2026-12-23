@@ -26,7 +26,7 @@ PY
   # shellcheck source=../lib/ga-daemons.sh
   source "${GA}/lib/ga-daemons.sh"
   IS_TERMINAL=true
-  ga_approve_trial_is_terminal() { "${IS_TERMINAL}"; }
+  ga_remote_is_terminal() { "${IS_TERMINAL}"; }
 }
 
 teardown() {

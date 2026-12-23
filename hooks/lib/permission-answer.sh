@@ -37,6 +37,7 @@ readonly _PERMISSION_ANSWER_LOADED=1
 readonly ANSWER_SETTINGS_FILE=/private/etc/glass-atrium/answer-settings
 readonly ANSWER_SETTINGS_FOLDERS=(/ /private /private/etc /private/etc/glass-atrium)
 readonly ANSWER_SETTINGS_MAX_BYTES=8192
+readonly ANSWER_SETTINGS_HALVES=.glass-atrium/data/queue-answer # under the account's home folder
 readonly ANSWER_SETTINGS_HALF_BYTES=65
 
 # One listed line's mode field; an access list entry's own line, and the + that marks one, fit none of these.
@@ -72,7 +73,7 @@ set_permission_answer_settings() {
   home="$(get_answer_settings_home)"
   [[ "${home}" == /* ]] || return 0
   uid="$(/usr/bin/env -i /usr/bin/id -u 2>/dev/null)" || return 0
-  set_answer_settings_from 0 "${uid}" "${home}/.glass-atrium/data/queue-answer" "${ANSWER_SETTINGS_FILE}" "${ANSWER_SETTINGS_FOLDERS[@]}"
+  set_answer_settings_from 0 "${uid}" "${home}/${ANSWER_SETTINGS_HALVES}" "${ANSWER_SETTINGS_FILE}" "${ANSWER_SETTINGS_FOLDERS[@]}"
 }
 
 # get_answer_settings_home — the account's home folder from the account database, never from HOME, which a project
@@ -98,7 +99,7 @@ delete_answer_settings_check() {
 
 # set_answer_settings_from <system uid> <account uid> <folder of the halves> <settings file> <folder>... —
 # the judgment on the paths it is given, with letter case counting whatever the caller's nocasematch says.
-# For set_permission_answer_settings and the suite alone.
+# For set_permission_answer_settings, the owner's command and the suites alone.
 set_answer_settings_from() {
   if shopt -q nocasematch; then
     shopt -u nocasematch
@@ -111,15 +112,11 @@ set_answer_settings_from() {
 
 # set_answer_settings_judgment — the judgment itself, on the arguments of set_answer_settings_from
 set_answer_settings_judgment() {
-  local system_uid="$1" account_uid="$2" halves="$3" file="$4"
-  local text="" bytes=0 rest value switch_digest="" check_digest=""
-  local LC_ALL=C
+  local system_uid="$1" account_uid="$2" halves="$3" file="$4" switch_digest="" check_digest=""
   shift 4
-  delete_answer_settings
   # shellcheck disable=SC2310  # each status is a verdict
-  if ! is_answer_settings_path_safe "${system_uid}" "${ANSWER_SETTINGS_FOLDER_MODE}" "$@" \
-    || ! set_answer_settings_text "${system_uid}" "${ANSWER_SETTINGS_FILE_MODE}" "${ANSWER_SETTINGS_MAX_BYTES}" "${file}" \
-    || ! set_answer_settings_fields \
+  if ! set_answer_settings_stored "${system_uid}" "${file}" "$@" \
+    || [[ "${ANSWER_SETTINGS_LEVEL}" == off ]] \
     || ! is_answer_settings_half "${account_uid}" "${halves}/switch" "${switch_digest}"; then
     delete_answer_settings
     return 0
@@ -129,6 +126,23 @@ set_answer_settings_judgment() {
     delete_answer_settings_check
   fi
   return 0
+}
+
+# set_answer_settings_stored <system uid> <settings file> <folder>... — sets the answer to what the file states, whatever
+# the halves say, and the caller's `switch_digest` and `check_digest`; status 1, and off, when it cannot be vouched for.
+# A statement, not an answer: only the judgment above turns it into one.
+set_answer_settings_stored() {
+  local system_uid="$1" file="$2" text="" bytes=0 rest value
+  local LC_ALL=C
+  shift 2
+  delete_answer_settings
+  # shellcheck disable=SC2310  # each status is a verdict
+  if ! is_answer_settings_path_safe "${system_uid}" "${ANSWER_SETTINGS_FOLDER_MODE}" "$@" \
+    || ! set_answer_settings_text "${system_uid}" "${ANSWER_SETTINGS_FILE_MODE}" "${ANSWER_SETTINGS_MAX_BYTES}" "${file}" \
+    || ! set_answer_settings_fields; then
+    delete_answer_settings
+    return 1
+  fi
 }
 
 # is_answer_settings_path_safe <uid> <mode pattern> <path>... — every path belongs to <uid>, fits the pattern and
@@ -168,10 +182,12 @@ set_answer_settings_fields() {
     set_answer_settings_value version && [[ "${value}" == 1 ]] || return 1
     set_answer_settings_value port && [[ "${value}" =~ ^[1-9][0-9]{0,4}$ ]] && ((value <= 65535)) || return 1
     ANSWER_SETTINGS_PORT="${value}"
-    set_answer_settings_value level && [[ "${value}" == deny || "${value}" == deny-and-allow ]] || return 1
+    set_answer_settings_value level && [[ "${value}" == off || "${value}" == deny || "${value}" == deny-and-allow ]] || return 1
     ANSWER_SETTINGS_LEVEL="${value}"
-    set_answer_settings_value switch && [[ "${value}" =~ ${ANSWER_SETTINGS_DIGEST} ]] || return 1
-    switch_digest="${value}"
+    if [[ "${value}" != off ]]; then
+      set_answer_settings_value switch && [[ "${value}" =~ ${ANSWER_SETTINGS_DIGEST} ]] || return 1
+      switch_digest="${value}"
+    fi
     if [[ "${rest}" == host-check-* ]]; then set_answer_settings_check || return 1; fi
     while set_answer_settings_value key; do
       is_answer_settings_key "${value}" || return 1
@@ -229,11 +245,19 @@ is_answer_settings_key() {
 
 # is_answer_settings_half <uid> <file> <digest> — the half is safe and well-formed, and its value has that digest
 is_answer_settings_half() {
-  local found hash=(/usr/bin/sha256sum)
+  local text="" bytes=0 found
+  local LC_ALL=C
   # shellcheck disable=SC2310  # the status is the verdict
   set_answer_settings_text "$1" "${ANSWER_SETTINGS_HALF_MODE}" "${ANSWER_SETTINGS_HALF_BYTES}" "$2" || return 1
   [[ "${text}" == *$'\n' && "${text%$'\n'}" =~ ${ANSWER_SETTINGS_DIGEST} ]] || return 1
+  found="$(printf '%s' "${text%$'\n'}" | get_answer_settings_digest)" || return 1
+  [[ "${found}" == "$3" ]]
+}
+
+# get_answer_settings_digest — the form's digest of standard input
+get_answer_settings_digest() {
+  local found hash=(/usr/bin/sha256sum)
   [[ -x "${hash[0]}" ]] || hash=(/usr/bin/shasum -a 256)
-  found="$(printf '%s' "${text%$'\n'}" | /usr/bin/env -i LC_ALL=C "${hash[@]}" 2>/dev/null)" || return 1
-  [[ "${found%% *}" == "$3" ]]
+  found="$(/usr/bin/env -i LC_ALL=C "${hash[@]}" 2>/dev/null)" || return 1
+  printf '%s\n' "${found%% *}"
 }

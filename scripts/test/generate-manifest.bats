@@ -429,9 +429,10 @@ SHIM
 }
 
 # T1b — the four executable-suite roots must bundle so the daemon-apply preflight
-# can run the suite from the installed tree; monitor/test must stay out. Seeds one
-# .bats per root (+ a test_*.py under autoagent) and a monitor/test .test.ts decoy —
-# the .test.ts is the trap a blanket (^|/)test/ drop would leak (no pattern catches .ts).
+# can run the suite from the installed tree; of monitor/test only the answer-settings examples
+# ship (SHIPPED_EXAMPLE_ROWS). Seeds one .bats per root (+ a test_*.py under autoagent) and a
+# monitor/test .test.ts decoy —
+# the .test.ts is the trap a blanket (^|/)test/ drop would leak.
 seed_test_roots() {
   mkdir -p "${WORK}/test" "${WORK}/hooks/test" "${WORK}/scripts/test" \
     "${WORK}/autoagent/test" "${WORK}/monitor/test"
@@ -476,6 +477,34 @@ seed_test_roots() {
   [[ "${status}" -ne 0 ]]
 }
 
+# <row>... → tracks one file per "<name>|<path>|<want>" row, generates, and fails naming the row whose path is not
+# as wanted (present or absent) in files[]
+assert_rows_in_files() {
+  local row name path want files got
+  for row in "$@"; do
+    IFS='|' read -r name path want <<<"${row}"
+    mkdir -p "${WORK}/${path%/*}"
+    printf '# %s\n' "${name}" >"${WORK}/${path}"
+    git -C "${WORK}" add -- "${path}"
+  done
+  git -C "${WORK}" commit -qm 'seed rows'
+  run "${SCRIPT}"
+  [[ "${status}" -eq 0 ]] || {
+    echo "${output}"
+    return 1
+  }
+  files="$(jq -r '.files[]' "${MANIFEST}")"
+  for row in "$@"; do
+    IFS='|' read -r name path want <<<"${row}"
+    got=absent
+    if [[ $'\n'"${files}"$'\n' == *$'\n'"${path}"$'\n'* ]]; then got=present; fi
+    [[ "${got}" == "${want}" ]] || {
+      echo "${name}: ${path} is ${got} in files[], want ${want}"
+      return 1
+    }
+  done
+}
+
 # Row = "<name>|<path>|<want>": the reviewer catch-rate answer key never ships; the runner
 # sharing its name prefix and the suite beside it do.
 CATCH_RATE_ROWS=(
@@ -486,29 +515,24 @@ CATCH_RATE_ROWS=(
 )
 
 @test "generate: the reviewer catch-rate corpus stays out of files[] while its runner and suite ship" {
-  local row name path want files got
-  for row in "${CATCH_RATE_ROWS[@]}"; do
-    IFS='|' read -r name path want <<<"${row}"
-    mkdir -p "${WORK}/${path%/*}"
-    printf '# %s\n' "${name}" >"${WORK}/${path}"
-    git -C "${WORK}" add -- "${path}"
-  done
-  git -C "${WORK}" commit -qm 'seed catch-rate lane'
-  run "${SCRIPT}"
-  [[ "${status}" -eq 0 ]] || {
-    echo "${output}"
-    return 1
-  }
-  files="$(jq -r '.files[]' "${MANIFEST}")"
-  for row in "${CATCH_RATE_ROWS[@]}"; do
-    IFS='|' read -r name path want <<<"${row}"
-    got=absent
-    if [[ $'\n'"${files}"$'\n' == *$'\n'"${path}"$'\n'* ]]; then got=present; fi
-    [[ "${got}" == "${want}" ]] || {
-      echo "${name}: ${path} is ${got} in files[], want ${want}"
-      return 1
-    }
-  done
+  assert_rows_in_files "${CATCH_RATE_ROWS[@]}"
+}
+
+# Row = "<name>|<path>|<want>": of monitor/test only the answer-settings examples ship, at any depth,
+# and every other exclusion holds among them.
+SHIPPED_EXAMPLE_ROWS=(
+  "example|monitor/test/fixtures/answer-settings/deny.txt|present"
+  "example in a subfolder|monitor/test/fixtures/answer-settings/halves/own/switch|present"
+  "folder sharing the examples' name prefix|monitor/test/fixtures/answer-settings-other/deny.txt|absent"
+  "another fixture|monitor/test/fixtures/payloads.json|absent"
+  "dashboard suite|monitor/test/dash.test.ts|absent"
+  "archive among the examples|monitor/test/fixtures/answer-settings/archive/deny.txt|absent"
+  "script suite among the examples|monitor/test/fixtures/answer-settings/reader.test.js|absent"
+  "dashboard suite among the examples|monitor/test/fixtures/answer-settings/reader.test.ts|absent"
+)
+
+@test "generate: of monitor/test only the answer-settings examples enter files[]" {
+  assert_rows_in_files "${SHIPPED_EXAMPLE_ROWS[@]}"
 }
 
 @test "generate: every tracked .bats under the four roots is bundled (count parity)" {

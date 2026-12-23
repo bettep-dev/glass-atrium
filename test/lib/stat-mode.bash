@@ -15,7 +15,7 @@
 #
 # GNU `%a` prepends the setuid/setgid/sticky nibble only when it is non-zero, so a 0700
 # directory reads "700" on both platforms; a sticky one reads "1777" on GNU and "777"
-# under BSD `%Lp`. Every caller asserts owner-only modes, where the two agree.
+# under BSD `%Lp`. Every caller asserts modes without those bits, where the two agree.
 
 mode_of() {
   if stat --version >/dev/null 2>&1; then

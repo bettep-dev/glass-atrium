@@ -410,6 +410,26 @@ EOF
   }
 }
 
+@test "a monitor/test that holds no test file, as in an install, adds nothing and the scope run still prints its summary" {
+  local dir
+  for dir in hooks/test scripts/test autoagent/test test; do
+    write_fixture "${TS_TMP}/${dir}/sample.bats" <<'EOF'
+#!/usr/bin/env bats
+%%test%% "sample" {
+  true
+}
+EOF
+  done
+  mkdir -p "${TS_TMP}/monitor/test/fixtures"
+  printf 'data\n' >"${TS_TMP}/monitor/test/fixtures/example.txt"
+  # the system bash: 3.2 on macOS reads an empty array as unset under set -u
+  run /bin/bash "${AUDIT_SH}" --root "${TS_TMP}"
+  [[ "${status}" -eq 0 && "${output}" == *"tests_scanned=4 "* && "${output}" != *"NOTICE:"* ]] || {
+    echo "exit ${status}: ${output}"
+    return 1
+  }
+}
+
 @test "a missing bundled scope root still exits 3 with the ERROR line" {
   local absent root dir
   for absent in hooks/test scripts/test autoagent/test test; do

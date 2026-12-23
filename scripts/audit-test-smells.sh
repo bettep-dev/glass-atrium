@@ -140,8 +140,9 @@ SCOPE_DIRS=(
   monitor/test
 )
 readonly SCOPE_DIRS
-# The release bundle drops monitor/test (scripts/generate-manifest.sh → EXCLUDE_RE), so an install
-# root lacks it; only its absence is skipped — present but unreadable still exits 3.
+# The release bundle drops every suite of monitor/test (scripts/generate-manifest.sh → EXCLUDE_RE), so an
+# install root holds only its SHIPPED_EXAMPLES there, or lacks the folder; only its absence is skipped —
+# present but unreadable still exits 3.
 readonly OPTIONAL_SCOPE_DIR='monitor/test'
 
 readonly RE_TEST_OPEN='^@test[[:space:]]+(.*[^[:space:]])[[:space:]]*\{[[:space:]]*$'
@@ -722,7 +723,8 @@ main() {
       while IFS= read -r target; do
         found+=("${target}")
       done < <(find "${abs}" -type f \( -name '*.bats' -o -name '*.ts' \) | LC_ALL=C sort)
-      for target in "${found[@]}"; do
+      # guarded: bash 3.2 reads an empty array as unset under set -u
+      for target in ${found[@]+"${found[@]}"}; do
         rel="${dir}/${target##*/}"
         audit_file "${rel}" "${target}"
       done
