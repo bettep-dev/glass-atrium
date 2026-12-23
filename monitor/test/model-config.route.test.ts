@@ -1568,13 +1568,13 @@ test("PUT agents: each refusal the route gives reads as the screen's own words, 
       name: "a write that would change the body",
       arrange: () => writeHandAdded(["---", `name: ${handAdded}`, "tools: [Read]", "--- ", "", "Body.", "", "---", "", "More body.", ""]),
       agent: { name: handAdded, expected_pin: null },
-      words: "Not changed — only the model line may change, and more would have",
+      words: "Not changed — only the lines you chose may change, and more would have",
     },
     {
       name: "a written model that would not read back",
       arrange: () => writeHandAdded(["---", `name: ${handAdded}`, "model: >-", "  claude-sonnet-5", "tools: [Read]", "---", "", "Body.", ""]),
       agent: { name: handAdded, expected_pin: "claude-sonnet-5" },
-      words: "Not changed — only the model line may change, and more would have",
+      words: "Not changed — only the lines you chose may change, and more would have",
     },
   ];
   const folderMode = statSync(dir.agents).mode & 0o777;
