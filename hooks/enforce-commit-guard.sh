@@ -146,7 +146,7 @@ done
 # worktree — whether SubagentStart's cwd is the child's own is unmeasured — so a
 # genuinely worktree-isolated concurrent agent raises this note even though it is the
 # CORRECT configuration; (2) it observes the commit half only, and the ultracode
-# spawn path fires no PreToolUse(Agent) at all, so coverage there is zero.
+# spawn path fires no PreToolUse(Agent) at all, so its spawn half is uncovered.
 
 # A truncated/killed subagent never fires SubagentStop, so its marker is never
 # removed. Sweep anything older than the TTL before counting — best-effort, and a
