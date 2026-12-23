@@ -20,7 +20,7 @@ import { buildResumePayload } from "../src/server/queue/envelope.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { createImage } from "../src/server/queue/images.js";
 import { createItem } from "../src/server/queue/items.js";
-import { putRemoval, putReply, putResend } from "../src/server/queue/owner-items.js";
+import { putRemoval, putReply, putResend, putSendOn } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { getOwnerItemOrThrow } from "../src/server/queue/owner-views.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
@@ -191,6 +191,8 @@ async function seedItem(sessionId: string, status: QueueItemStatus, options: { i
       answerCode: "R2",
       nextAttempt: options.nextAttempt ?? 1,
       answeredAt: new Date(),
+      answerRoute: "answer",
+      answerSignal: "fetch_metadata",
     },
   });
   return item.id;
@@ -676,20 +678,85 @@ async function waitFor(check: () => Promise<boolean>): Promise<void> {
   throw new Error("condition not reached within 2 s");
 }
 
-/** A transaction of this database waiting for a registry row another one holds (registry.ts → lockSession). */
+/** A transaction of this database waiting for a registry row another one holds (registry.ts → lockSession, lockSessions). */
 async function waitForSessionLockWaiter(): Promise<void> {
   await waitFor(async () => {
     const rows = await getPrisma().$queryRaw<Array<{ n: bigint }>>`
       SELECT count(*) AS n FROM pg_stat_activity
-      WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"queue_sessions" WHERE "session_id"%FOR UPDATE%'`;
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"queue_sessions"%FOR UPDATE%'`;
     return (rows[0]?.n ?? 0n) > 0n;
   });
 }
 
+const isRefused = (code: string) => (error: unknown) => error instanceof QueueRequestError && error.statusCode === 409 && error.code === code;
+const getMarker = async (sessionId: string) => (await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } })).resumeAwaitingRegisterAt;
+
+describe("owner send to another session", () => {
+  const sendOn = (itemId: bigint, receiver: string) => putSendOn(Number(itemId), receiver, async () => undefined);
+  const findSentOn = (itemId: bigint) => getPrisma().queueItem.findUnique({ where: { sentOnFromId: itemId }, select: { sessionId: true, status: true, _count: { select: { deliveries: true } } } });
+
+  test("hands an answer whose one resume never registered to the session that continues in the same worktree; the waiting mark and the deliveries stay, no delivery row is written and no later pass starts anything", async () => {
+    const repo = makeRepo(newFixtureDir("handed-on"));
+    const sessionId = await seedSession({ cwd: repo });
+    const itemId = await seedItem(sessionId, "resume_pending");
+    const harness = buildHarness([sessionId]);
+    await runPasses(harness, 1);
+    harness.clock.ms += 31 * MINUTE_MS;
+    await runPasses(harness, 3);
+    const before = { status: await getStatus(itemId), marker: await getMarker(sessionId), rows: await getResumeRows(itemId) };
+    await assert.rejects(putResend(Number(itemId)), isRefused("session_marker_set"));
+    const receiver = await seedLiveSession(repo, repo);
+
+    await sendOn(itemId, receiver);
+    const after = { marker: await getMarker(sessionId), rows: await getResumeRows(itemId) };
+    harness.clock.ms += 31 * MINUTE_MS;
+    await runPasses(harness, 3);
+
+    assert.deepEqual([before.status, before.marker !== null, after], ["resume_pending", true, { marker: before.marker, rows: before.rows }]);
+    assert.deepEqual([await getStatus(itemId), await findSentOn(itemId)], ["withdrawn", { sessionId: receiver, status: "answered", _count: { deliveries: 0 } }]);
+    assert.deepEqual([harness.fake.calls.length, await getMarker(receiver)], [1, null]);
+  });
+
+  test("a send that meets a resume's claim waits for it and is refused: the resume carries the answer", async () => {
+    const sessionId = await seedSession({ cwd: newFixtureDir("claimed-first") });
+    const [itemId, receiver] = [await seedItem(sessionId, "resume_pending"), await seedLiveSession(newFixtureDir("receiver"))];
+    let sending: Promise<unknown> = Promise.resolve();
+    const afterClaimRead = async (): Promise<void> => {
+      sending = sendOn(itemId, receiver).then(() => "sent", (error: unknown) => error);
+      await waitForSessionLockWaiter();
+    };
+    const harness = buildHarness([sessionId], undefined, { hooks: { afterClaimRead } });
+
+    await runPasses(harness, 1);
+
+    assert.ok(isRefused("send_on_delivering")(await sending), String(await sending));
+    assert.deepEqual([await getStatus(itemId), await findSentOn(itemId), harness.fake.calls.length], ["delivering", null, 1]);
+  });
+
+  const lateReceivers = [
+    { name: "ends", data: { state: "exited", exitReason: "ended" } },
+    { name: "registers again as a probe", data: { isProbe: true } },
+  ] as const;
+  for (const { name, data } of lateReceivers) {
+    test(`a receiver that ${name} while the send waits for its row is refused, and the answer stays where it was`, async () => {
+      const sessionId = await seedSession({ cwd: newFixtureDir("waiting") });
+      const [itemId, receiver] = [await seedItem(sessionId, "resume_pending"), await seedLiveSession(newFixtureDir("late"))];
+      let sending: Promise<unknown> = Promise.resolve();
+
+      await getPrisma().$transaction(async (tx) => {
+        await tx.queueSession.update({ where: { sessionId: receiver }, data });
+        sending = sendOn(itemId, receiver).then(() => "sent", (error: unknown) => error);
+        await waitForSessionLockWaiter();
+      });
+
+      assert.ok(isRefused("send_on_receiver")(await sending), String(await sending));
+      assert.deepEqual([await getStatus(itemId), await findSentOn(itemId)], ["resume_pending", null]);
+    });
+  }
+});
+
 describe("owner removal", () => {
   const remove = (itemId: bigint, record: () => Promise<void> = async () => undefined) => putRemoval(Number(itemId), record);
-  const isRefused = (code: string) => (error: unknown) => error instanceof QueueRequestError && error.statusCode === 409 && error.code === code;
-  const getMarker = async (sessionId: string) => (await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } })).resumeAwaitingRegisterAt;
 
   test("ends an answer whose one resume never registered, where Resend is refused; the waiting mark and the deliveries stay, and no later pass starts anything", async () => {
     const sessionId = await seedSession({ cwd: newFixtureDir("gone") });

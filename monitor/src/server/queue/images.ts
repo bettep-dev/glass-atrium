@@ -294,6 +294,18 @@ export async function putItemImages(tx: Prisma.TransactionClient, itemIds: bigin
   });
 }
 
+/**
+ * Links the owner's images of an item to the one its answer is sent on as, in the same order. They are used uploads, which
+ * putItemImages refuses, so the stored links alone name them; the former session's uploads stay behind.
+ */
+export async function putSentOnImages(tx: Prisma.TransactionClient, itemId: { from: bigint; to: bigint }): Promise<void> {
+  await tx.$executeRaw`
+    INSERT INTO "monitor"."queue_item_images" ("item_id", "position", "image_id")
+    SELECT ${itemId.to}::bigint, l."position", l."image_id"
+    FROM "monitor"."queue_item_images" l JOIN "monitor"."queue_images" i ON i."id" = l."image_id"
+    WHERE l."item_id" = ${itemId.from}::bigint AND i."uploader_session_id" IS NULL`;
+}
+
 export function getUnusedCutoff(now: Date): Date {
   return new Date(now.getTime() - UNUSED_IMAGE_TTL_MS);
 }

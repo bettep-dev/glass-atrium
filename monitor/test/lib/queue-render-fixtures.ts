@@ -119,7 +119,7 @@ function buildItem(id: number, key: SessionKey, fields: Partial<OwnerItemView>):
     isApprovalClass: false, status: "open", queuePosition: id, deferCount: 0, nextAttempt: 1,
     answer: { code: null, text: null }, askedAt: getAt(9), answeredAt: null, deliveredAt: null, closedAt: null, withdrawReason: null, ownerWithdrawnAt: null, sendId: null,
     attachments: [], answerRecord: null, isAnsweredOutside: false, session: buildSessionView(key), resumes: [],
-    deviation: null, skipReason: null, canResend: false, canRemove: false, relay: null, scanApproval: null,
+    deviation: null, skipReason: null, canResend: false, canRemove: false, canSendOn: false, sentOn: { fromId: null, toId: null }, relay: null, scanApproval: null,
     ...fields,
   };
 }

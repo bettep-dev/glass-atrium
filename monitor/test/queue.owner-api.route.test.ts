@@ -1,4 +1,4 @@
-// Owner queue API (/api/queue/owner/*): page-origin leg, list and item detail, answer, later, seen, reply, resend, remove.
+// Owner queue API (/api/queue/owner/*): page-origin leg, list and item detail, answer, later, seen, reply, resend, remove, send to another session.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.owner-api.route.test.ts
 
 import test, { after, before, describe } from "node:test";
@@ -52,7 +52,7 @@ after(async () => {
   await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await prisma.queueImage.deleteMany({ where: { id: { in: trackedImageIds } } });
   await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
-  await prisma.auditLog.deleteMany({ where: { actionKind: { in: ["queue-relay.relay", "queue-relay.redact", "queue-message.send", "queue-item.remove"] }, eventTs: { gte: suiteStart } } });
+  await prisma.auditLog.deleteMany({ where: { actionKind: { in: ["queue-relay.relay", "queue-relay.redact", "queue-message.send", "queue-item.remove", "queue-item.send-on"] }, eventTs: { gte: suiteStart } } });
   await unlockQueueRows();
   await disconnectPrisma();
   deleteDirectory(fixtureRoot);
@@ -134,14 +134,14 @@ async function countDeliveries(itemId: bigint): Promise<number> {
 }
 
 /** One owner act on an audited app, its transaction rolled back after every write in it, the audit row included. */
-async function sendRolledBack(url: string): Promise<LightMyRequestResponse> {
+async function sendRolledBack(url: string, body: object = {}): Promise<LightMyRequestResponse> {
   const prisma = getPrisma();
   const originalTransaction = prisma.$transaction.bind(prisma);
   (prisma as { $transaction: unknown }).$transaction = ((work: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
     originalTransaction(async (tx) => { await work(tx); throw new Error("forced rollback after the audit row"); })) as unknown as typeof prisma.$transaction;
   const audited = await buildApp(true);
   try {
-    const response = await audited.inject({ method: "POST", url, headers: { host: HOST, ...SAME_ORIGIN } });
+    const response = await audited.inject({ method: "POST", url, headers: { host: HOST, ...SAME_ORIGIN }, payload: body });
     await delay(150);
     return response;
   } finally {
@@ -184,6 +184,7 @@ describe("page origin", () => {
       { action: "later", itemId: await seedItem(sessionId), body: undefined },
       { action: "resend", itemId: await seedDecision(sessionId, { status: "unacked", answerCode: "R1", answeredAt: new Date() }), body: undefined },
       { action: "remove", itemId: await seedDecision(sessionId, { status: "unacked", answerCode: "R1", answeredAt: new Date() }), body: undefined },
+      { action: "send-on", itemId: await seedItem(sessionId, { ...DECISION_ANSWER, status: "unacked" }), body: { sessionId: await seedSession() } },
     ];
     for (const row of rows) {
       const before = await getItemRow(row.itemId);
@@ -262,6 +263,7 @@ describe("request validation", () => {
       { route: `POST /api/queue/owner/items/${itemId}/seen`, body: {} },
       { route: `POST /api/queue/owner/items/${itemId}/resend`, body: {} },
       { route: `POST /api/queue/owner/items/${itemId}/remove`, body: {} },
+      { route: `POST /api/queue/owner/items/${itemId}/send-on`, body: { sessionId: randomUUID() } },
       { route: "POST /api/queue/owner/messages/send", body: { sessionIds: [randomUUID()], text: "Rebase onto main." } },
       { route: `POST /api/queue/owner/images?name=shot.png&${key}=1`, body: {} },
       { route: `GET /api/queue/owner/images/${randomUUID()}?${key}=1`, body: undefined },
@@ -762,21 +764,27 @@ describe("resend", () => {
   });
 });
 
-describe("remove", () => {
-  type SessionSeed = Partial<Prisma.QueueSessionUncheckedCreateInput>;
-  type ItemSeed = Partial<Prisma.QueueItemUncheckedCreateInput>;
-  type RuleRow = { name: string; sessions: SessionSeed[]; items: ItemSeed[] };
-  type Outcome = { label: string; canRemove: boolean; response: LightMyRequestResponse; before: QueueItem; after: QueueItem };
+// The owner's two acts on a stuck item share these seeds: how a session stands, and one item of each kind
+type SessionSeed = Partial<Prisma.QueueSessionUncheckedCreateInput>;
+type ItemSeed = Partial<Prisma.QueueItemUncheckedCreateInput>;
+type RuleRow = { name: string; sessions: SessionSeed[]; items: ItemSeed[] };
 
-  const ENDED: SessionSeed[] = (["ended", "dead", "replaced"] as const).map((exitReason) => ({ state: "exited", exitReason }));
-  const RUNNING: SessionSeed[] = [{ state: "live" }, { state: "stale" }];
-  const answeredAt = new Date("2026-11-19T05:41:07.318Z");
-  const DECISION: ItemSeed = { kind: "decision", options: DECISION_OPTIONS, recommendedCode: "R1" };
-  const DECISION_ANSWER: ItemSeed = { ...DECISION, answerCode: "R1", answeredAt, answerRoute: "answer", answerSignal: "fetch_metadata" };
-  const REPLY: ItemSeed = { kind: "report", answerText: "Ship it after the rebase.", answeredAt, answerRoute: "reply", answerSignal: "fetch_metadata" };
-  const ORDER: ItemSeed = { kind: "message", title: "Rebase onto main.", body: "Rebase onto main.", answeredAt, answerRoute: "message", answerSignal: "fetch_metadata" };
-  const RELAY: ItemSeed = { kind: "relay", relayHop: 0, title: "The relay suite is green", body: "The relay suite is green." };
-  const inStates = (seeds: ItemSeed[], ...statuses: QueueItemStatus[]): ItemSeed[] => statuses.flatMap((status) => seeds.map((seed) => ({ ...seed, status })));
+const ENDED: SessionSeed[] = (["ended", "dead", "replaced"] as const).map((exitReason) => ({ state: "exited", exitReason }));
+const RUNNING: SessionSeed[] = [{ state: "live" }, { state: "stale" }];
+const ANSWERED_AT = new Date("2026-11-19T05:41:07.318Z");
+const DECISION: ItemSeed = { kind: "decision", options: DECISION_OPTIONS, recommendedCode: "R1" };
+const DECISION_ANSWER: ItemSeed = { ...DECISION, answerCode: "R1", answeredAt: ANSWERED_AT, answerRoute: "answer", answerSignal: "fetch_metadata" };
+const REPLY: ItemSeed = { kind: "report", answerText: "Ship it after the rebase.", answeredAt: ANSWERED_AT, answerRoute: "reply", answerSignal: "fetch_metadata" };
+const ORDER: ItemSeed = { kind: "message", title: "Rebase onto main.", body: "Rebase onto main.", answeredAt: ANSWERED_AT, answerRoute: "message", answerSignal: "fetch_metadata" };
+const RELAY: ItemSeed = { kind: "relay", relayHop: 0, title: "The relay suite is green", body: "The relay suite is green." };
+
+const inStates = (seeds: ItemSeed[], ...statuses: QueueItemStatus[]): ItemSeed[] => statuses.flatMap((status) => seeds.map((seed) => ({ ...seed, status })));
+const getView = async (itemId: bigint) => (await send("GET", `/api/queue/owner/items/${itemId}`)).json();
+/** An answer or order whose ended session never took it. */
+const seedStranded = async (seed: ItemSeed = DECISION_ANSWER) => seedItem(await seedSession({ state: "exited", exitReason: "ended" }), { ...seed, status: "resume_pending" });
+
+describe("remove", () => {
+  type Outcome = { label: string; canRemove: boolean; response: LightMyRequestResponse; before: QueueItem; after: QueueItem };
 
   const removable: RuleRow[] = [
     { name: "an unanswered decision of an ended or replaced session", sessions: ENDED, items: [{ ...DECISION, status: "open" }] },
@@ -786,7 +794,7 @@ describe("remove", () => {
       items: inStates([DECISION_ANSWER, REPLY, ORDER], "answered", "unacked", "held", "expired", "resume_pending"),
     },
     { name: "an unacked or expired answer or order of a running session", sessions: RUNNING, items: inStates([DECISION_ANSWER, REPLY, ORDER], "unacked", "expired") },
-    { name: "an answer with no record of how the owner gave it", sessions: ENDED, items: [{ ...DECISION, answerCode: "R1", answeredAt, status: "resume_pending" }] },
+    { name: "an answer with no record of how the owner gave it", sessions: ENDED, items: [{ ...DECISION, answerCode: "R1", answeredAt: ANSWERED_AT, status: "resume_pending" }] },
   ];
   const refused: RuleRow[] = [
     { name: "a delivery in progress, in any session state", sessions: [...ENDED, ...RUNNING], items: inStates([DECISION_ANSWER, REPLY, ORDER], "delivering") },
@@ -796,7 +804,7 @@ describe("remove", () => {
     {
       name: "a relay in any state",
       sessions: [...ENDED, ...RUNNING],
-      items: [...inStates([RELAY], "answered", "delivering", "unacked", "held", "expired", "delivered"), { ...RELAY, status: "withdrawn", relayClosedAt: answeredAt }],
+      items: [...inStates([RELAY], "answered", "delivering", "unacked", "held", "expired", "delivered"), { ...RELAY, status: "withdrawn", relayClosedAt: ANSWERED_AT }],
     },
     {
       name: "an item already delivered, seen or withdrawn",
@@ -806,10 +814,7 @@ describe("remove", () => {
   ];
 
   const remove = (itemId: bigint, body?: object, options: SendOptions = {}) => send("POST", `/api/queue/owner/items/${itemId}/remove`, body, options);
-  const getView = async (itemId: bigint) => (await send("GET", `/api/queue/owner/items/${itemId}`)).json();
   const findAuditRows = (itemId: bigint) => getPrisma().auditLog.findMany({ where: { actionKind: "queue-item.remove", targetId: itemId } });
-  /** An answer or order whose ended session never took it. */
-  const seedStranded = async (seed: ItemSeed = DECISION_ANSWER) => seedItem(await seedSession({ state: "exited", exitReason: "ended" }), { ...seed, status: "resume_pending" });
 
   /** Removes each item of the row on each of its sessions: what the owner's view allowed before, the reply, and the row before and after. */
   async function removeEach(row: RuleRow, check: (outcome: Outcome) => void): Promise<void> {
@@ -926,6 +931,189 @@ describe("remove", () => {
     for (const session of [...ENDED, ...RUNNING]) {
       const view = await getView(await seedDecision(await seedSession(session)));
       assert.deepEqual([view.session.state, view.session.exitReason], [session.state, session.exitReason ?? null]);
+    }
+  });
+});
+
+describe("send to another session", () => {
+  const sendOn = (itemId: bigint, body: object, options: SendOptions = {}) => send("POST", `/api/queue/owner/items/${itemId}/send-on`, body, options);
+  const findSentOn = (itemId: bigint) => getPrisma().queueItem.findMany({ where: { sentOnFromId: itemId } });
+  const findAuditRows = (itemId: bigint) => getPrisma().auditLog.findMany({ where: { actionKind: "queue-item.send-on", targetId: itemId } });
+  // the question, the owner's answer and its record: the same on the item sent on and on the new one
+  const getCarried = ({ kind, title, body, linkedDocIds, options, recommendedCode, isApprovalClass, askedAt, answerCode, answerText, answeredAt, answerRoute, answerSignal }: QueueItem) =>
+    ({ kind, title, body, linkedDocIds, options, recommendedCode, isApprovalClass, askedAt, answerCode, answerText, answeredAt, answerRoute, answerSignal });
+
+  const APPROVAL: ItemSeed = { ...DECISION_ANSWER, isApprovalClass: true, linkedDocIds: [4101n, 4102n], answerText: "Once, after the backup.", askedAt: new Date("2026-11-19T05:12:44.092Z") };
+  const STRANDED_STATES = ["answered", "unacked", "held", "expired", "resume_pending"] as const satisfies readonly QueueItemStatus[];
+
+  const refused: Array<RuleRow & { code: string }> = [
+    { name: "a delivery in progress", code: "send_on_delivering", sessions: [...ENDED, ...RUNNING], items: inStates([DECISION_ANSWER, REPLY], "delivering") },
+    { name: "an answer whose session still runs", code: "send_on_session_running", sessions: RUNNING, items: inStates([DECISION_ANSWER, REPLY], "answered", "unacked", "held", "expired") },
+    { name: "an item the owner has not answered", code: "send_on_unanswered", sessions: ENDED, items: [{ ...DECISION, status: "open" }, { kind: "report", status: "open" }] },
+    { name: "an owner order", code: "send_on_order", sessions: ENDED, items: inStates([ORDER], ...STRANDED_STATES) },
+    { name: "a relay", code: "send_on_relay", sessions: ENDED, items: inStates([RELAY], "answered", "unacked") },
+    { name: "a secret approval", code: "send_on_secret_approval", sessions: ENDED.slice(0, 1), items: [{ ...APPROVAL, secretRequestId: randomUUID(), status: "resume_pending" }] },
+    { name: "an answer with no record of how the owner gave it", code: "send_on_unrecorded", sessions: ENDED, items: [{ ...DECISION, answerCode: "R1", answeredAt: ANSWERED_AT, status: "resume_pending" }] },
+    { name: "an item already delivered, seen or withdrawn", code: "send_on_closed", sessions: ENDED, items: [...inStates([DECISION_ANSWER, REPLY], "delivered", "withdrawn"), { kind: "report", status: "seen" }] },
+  ];
+
+  test("hands every answer an ended or replaced session never took to the other session as stored, ends the original at the time of the act, and the view allowed it", async () => {
+    const receiver = await seedSession();
+    for (const session of ENDED) {
+      const sessionId = await seedSession(session);
+      for (const seed of inStates([APPROVAL, REPLY], ...STRANDED_STATES)) {
+        const itemId = await seedItem(sessionId, seed);
+        const label = `${seed.kind} ${seed.status}, session ${session.exitReason}`;
+        const [start, before, { canSendOn }] = [new Date(), await getItemRow(itemId), await getView(itemId)];
+
+        const response = await sendOn(itemId, { sessionId: receiver });
+
+        const [original, sent] = [await getItemRow(itemId), await findSentOn(itemId)];
+        assert.deepEqual([canSendOn, response.statusCode, original.status, original.withdrawReason], [true, 200, "withdrawn", "owner_sent_on"], `${label}: ${response.body}`);
+        assert.ok(original.ownerWithdrawnAt !== null && original.ownerWithdrawnAt >= start, label);
+        assert.deepEqual(sent.map((item) => [item.sessionId, item.status, item.nextAttempt, item.sendId]), [[receiver, "answered", 1, null]], label);
+        assert.deepEqual([original, ...sent].map(getCarried), [getCarried(before), getCarried(before)], label);
+      }
+    }
+  });
+
+  for (const row of refused) {
+    test(`refuses ${row.name} under its own code, creates nothing, and the view did not allow it`, async () => {
+      const [sender, receiver] = [await seedSession(), await seedSession()];
+      for (const session of row.sessions) {
+        const sessionId = await seedSession(session);
+        for (const seed of row.items) {
+          const itemId = await seedItem(sessionId, seed.kind === "relay" ? { ...seed, fromSessionId: sender } : seed);
+          const [before, { canSendOn }] = [await getItemRow(itemId), await getView(itemId)];
+          const response = await sendOn(itemId, { sessionId: receiver });
+          const label = `${seed.kind} ${seed.status}, session ${session.exitReason ?? session.state}: ${response.body}`;
+          assert.deepEqual([canSendOn, response.statusCode, response.json().error], [false, 409, row.code], label);
+          assert.deepEqual([await getItemRow(itemId), await findSentOn(itemId)], [before, []], label);
+        }
+      }
+      assert.equal(await getPrisma().queueItem.count({ where: { sessionId: receiver } }), 0);
+    });
+  }
+
+  test("two sends to two sessions at the same moment make one new item, and a later send says the item was sent on already", async () => {
+    const itemId = await seedStranded();
+    const receivers = [await seedSession(), await seedSession()];
+
+    const responses = await Promise.all(receivers.map((sessionId) => sendOn(itemId, { sessionId })));
+    const [first, sent] = [await getItemRow(itemId), await findSentOn(itemId)];
+    const later = await sendOn(itemId, { sessionId: receivers[1] });
+
+    assert.deepEqual(responses.map((response) => response.statusCode).sort(), [200, 409]);
+    const refusals = [...responses.filter((response) => response.statusCode === 409), later];
+    assert.deepEqual(refusals.map((response) => response.json().error), ["send_on_repeated", "send_on_repeated"]);
+    assert.deepEqual([sent.length, await getItemRow(itemId), await findSentOn(itemId)], [1, first, sent]);
+    assert.equal((await findAuditRows(itemId)).length, 1);
+  });
+
+  test("a sent-on answer whose receiver ended too can be sent on from there", async () => {
+    const [itemId, first, second] = [await seedStranded(REPLY), await seedSession(), await seedSession()];
+    await sendOn(itemId, { sessionId: first });
+    const [copy] = await findSentOn(itemId);
+    assert.ok(copy !== undefined, "the first send made its item");
+    await getPrisma().queueSession.update({ where: { sessionId: first }, data: { state: "exited", exitReason: "dead" } });
+
+    const response = await sendOn(copy.id, { sessionId: second });
+
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual((await findSentOn(copy.id)).map((item) => [item.sessionId, item.answerText]), [[second, REPLY.answerText]]);
+  });
+
+  test("the receiver must be another live, listed session that is no probe; the same item then goes to one, its id in any letter case", async () => {
+    const itemId = await seedStranded();
+    const before = await getItemRow(itemId);
+    const receivers = [
+      { name: "the item's own session", sessionId: before.sessionId },
+      { name: "an ended session", sessionId: await seedSession({ state: "exited", exitReason: "ended" }) },
+      { name: "a replaced session", sessionId: await seedSession({ state: "exited", exitReason: "replaced" }) },
+      { name: "a stale session", sessionId: await seedSession({ state: "stale" }) },
+      { name: "a probe", sessionId: await seedSession({ isProbe: true }) },
+      { name: "a session the list hides as unused", sessionId: await seedSession({ transcriptPath: path.join(fixtureRoot, "projects", "no-such-transcript.jsonl") }) },
+      { name: "an id that names no session", sessionId: randomUUID() },
+    ];
+    for (const { name, sessionId } of receivers) {
+      const response = await sendOn(itemId, { sessionId });
+      assert.deepEqual([response.statusCode, response.json().error], [409, "send_on_receiver"], name);
+      assert.deepEqual([await getItemRow(itemId), await findSentOn(itemId)], [before, []], name);
+    }
+
+    const live = await seedSession();
+    const response = await sendOn(itemId, { sessionId: live.toUpperCase() });
+    assert.deepEqual([response.statusCode, (await findSentOn(itemId)).map((item) => item.sessionId)], [200, [live]], response.body);
+  });
+
+  test("takes exactly one receiving session id: a text, a reason, an answer, an image, further ids or no id are refused and send nothing", async () => {
+    const [itemId, sessionId, other] = [await seedStranded(), await seedSession(), await seedSession()];
+    const before = await getItemRow(itemId);
+    const bodies = [
+      {}, [sessionId], { sessionId: null }, { sessionId: "orchard-sync" }, { sessionId: [sessionId] }, { sessionId: [sessionId, other] }, { sessionIds: [sessionId] },
+      { sessionId, sessionIds: [other] }, { sessionId, text: "Ship it." }, { sessionId, reason: "owner_removed" }, { sessionId, code: "R2" }, { sessionId, attachmentIds: [] },
+      { sessionId, ids: [Number(itemId)] },
+    ];
+    for (const body of bodies) {
+      const response = await sendOn(itemId, body);
+      assert.deepEqual([response.statusCode, response.json().error], [400, "invalid_input"], JSON.stringify(body));
+    }
+    assert.deepEqual([await getItemRow(itemId), await findSentOn(itemId)], [before, []]);
+  });
+
+  test("an id that names no item is unknown", async () => {
+    const response = await sendOn(9_000_000_000_000n, { sessionId: await seedSession() });
+    assert.deepEqual([response.statusCode, response.json().error], [404, "unknown_item"]);
+  });
+
+  test("writes its audit row before it answers: both items, both sessions, the former state and the page-origin signal, never a text, an answer or a session name", async () => {
+    const sessionId = await seedSession({ state: "exited", exitReason: "dead", name: "orchard-sync" });
+    const [itemId, receiver] = [await seedItem(sessionId, { ...REPLY, status: "held" }), await seedSession({ name: "orchard-next" })];
+
+    const response = await sendOn(itemId, { sessionId: receiver }, { headers: { origin: `http://127.0.0.1:${PORT}` } });
+
+    assert.equal(response.statusCode, 200, response.body);
+    const [copy] = await findSentOn(itemId);
+    const change = { itemId: Number(itemId), sessionId, formerStatus: "held", sentOn: { itemId: Number(copy?.id), sessionId: receiver }, signal: "origin" };
+    // the body names the receiver → the act is still the owner's, never a session's
+    assert.deepEqual(
+      (await findAuditRows(itemId)).map((row) => [row.actor.startsWith("session:"), row.resultCode, row.targetTable, row.payload]),
+      [[false, "success", "queue-item", { method: "POST", route: "/api/queue/owner/items/:id/send-on", status_code: 200, change }]],
+    );
+  });
+
+  test("a send whose transaction rolls back after its audit row is written leaves no new item, the original as it was, and an error row naming no new item", async () => {
+    const [itemId, sessionId] = [await seedStranded(), await seedSession()];
+    const before = await getItemRow(itemId);
+
+    const response = await sendRolledBack(`/api/queue/owner/items/${itemId}/send-on`, { sessionId });
+
+    assert.equal(response.statusCode, 503, response.body);
+    assert.deepEqual([await getItemRow(itemId), await findSentOn(itemId)], [before, []]);
+    const payload = { method: "POST", route: "/api/queue/owner/items/:id/send-on", status_code: 503, change: { signal: "fetch_metadata" } };
+    assert.deepEqual((await findAuditRows(itemId)).map((row) => [row.resultCode, row.payload]), [["error", payload]]);
+  });
+
+  test("the owner reads where a sent-on answer went and where it came from; the original leaves the list and keeps its answer in its history thread", async () => {
+    const receiver = await seedSession();
+    for (const { kind, seed } of [{ kind: "item", seed: DECISION_ANSWER }, { kind: "order", seed: REPLY }]) {
+      const itemId = await seedStranded(seed);
+      const { sessionId } = await getItemRow(itemId);
+      await sendOn(itemId, { sessionId: receiver });
+      const [copy] = await findSentOn(itemId);
+      const copyId = Number(copy?.id);
+
+      const listed = (await send("GET", `/api/queue/owner/items?sessionId=${sessionId}`)).json().items;
+      const received = (await send("GET", `/api/queue/owner/items?sessionId=${receiver}`)).json().items.find((item: { id: number }) => item.id === copyId);
+      const [entry] = (await send("GET", `/api/queue/owner/orders?kind=${kind}&sessionIds=${sessionId}`)).json().items;
+
+      const { ownerWithdrawnAt } = await getItemRow(itemId);
+      assert.deepEqual([listed, received?.sentOn], [[], { fromId: Number(itemId), toId: null }], kind);
+      assert.deepEqual(
+        [entry.id, entry.withdrawReason, entry.ownerWithdrawnAt, entry.sentOn, entry.answer],
+        [Number(itemId), "owner_sent_on", ownerWithdrawnAt?.toISOString(), { fromId: null, toId: copyId }, { code: seed.answerCode ?? null, text: seed.answerText ?? null }],
+        kind,
+      );
     }
   });
 });

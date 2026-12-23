@@ -3,10 +3,11 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
-import { type AuditChangeCarrier, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
+import type { Prisma } from "../../generated/prisma/client.js";
+import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
-import { putAnswer, putLater, putRedaction, putRemoval, putReply, putResend, putSeen } from "../queue/owner-items.js";
+import { putAnswer, putLater, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
 import { getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -21,6 +22,7 @@ import {
   ownerSessionsQuerySchema,
   recentResumesQuerySchema,
   replyBodySchema,
+  sendOnBodySchema,
 } from "../queue/schemas.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition } from "../response-headers.js";
@@ -55,7 +57,8 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   registerTransitionRoute(app, "later", putLater);
   registerTransitionRoute(app, "seen", putSeen);
   registerTransitionRoute(app, "resend", putResend);
-  registerTransitionRoute(app, "remove", removeItem);
+  registerTransitionRoute(app, "remove", (id, request) => putAuditedWithdrawal(request, (record) => putRemoval(id, record)));
+  registerSendOnRoute(app);
 }
 
 function registerReadRoutes(app: FastifyInstance, cliPath: string): void {
@@ -214,15 +217,33 @@ function registerTransitionRoute(app: FastifyInstance, action: "later" | "seen" 
   );
 }
 
-// The row names the item, its state before the act and the page-origin signal; a refused removal's row names the signal alone
-async function removeItem(id: number, request: FastifyRequest): Promise<void> {
+// One receiving session is the only input → its own route beside the empty-body transitions
+function registerSendOnRoute(app: FastifyInstance): void {
+  app.post<{ Params: IdParams }>("/api/queue/owner/items/:id/send-on", OWNER_ROUTE_OPTIONS, async (request, reply) =>
+    handleItemRequest(request, reply, {
+      route: "/api/queue/owner/items/:id/send-on",
+      schema: sendOnBodySchema,
+      input: request.body,
+      work: (id, body) => putAuditedWithdrawal(request, (record) => putSendOn(id, body.sessionId, record)).then(() => ({ ok: true })),
+    }),
+  );
+}
+
+/** Runs an owner withdrawal whose audit row names its facts and the page-origin signal; a refused or rolled-back one's row names the signal alone. */
+async function putAuditedWithdrawal<Facts extends AuditTarget>(
+  request: FastifyRequest,
+  act: (record: (tx: Prisma.TransactionClient, facts: Facts) => Promise<void>) => Promise<void>,
+): Promise<void> {
   const signal = getPageOriginSignalOrThrow(request);
   setAuditTarget(request, { signal });
-  const removal = putRemoval(id, (tx, facts) => {
+  const withdrawal = act((tx, facts) => {
     setAuditTarget(request, { ...facts, signal });
     return insertAudit(request, { statusCode: 200 }, tx);
   });
-  await withResponseAuditOnRollback(request, removal);
+  await withResponseAuditOnRollback(request, withdrawal).catch((error: unknown) => {
+    setAuditTarget(request, { signal });
+    throw error;
+  });
 }
 
 /** For an act whose audit row is written in its own transaction: that row rolls back with a failed act → the response's own row stands in. */

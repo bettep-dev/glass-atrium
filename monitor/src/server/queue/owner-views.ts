@@ -1,5 +1,5 @@
 // Owner-side reads: the queue list and item detail, each item carrying its session, resume record, deviation,
-// sweep skip reason (Item states → Card precedence) and whether Resend and Remove are allowed.
+// sweep skip reason (Item states → Card precedence) and whether Resend, Remove and Send to another session are allowed.
 // The skip reason is derived from stored rows at read time, by the same rules the sweep in sweep.ts / resume-claim.ts applies.
 
 import {
@@ -216,6 +216,9 @@ export interface OwnerItemView {
   skipReason: SkipReason | null;
   canResend: boolean;
   canRemove: boolean;
+  canSendOn: boolean;
+  /** The item this one's answer came from, and the new item the owner sent this one's answer on as; null where none. */
+  sentOn: { fromId: number | null; toId: number | null };
   /** null on every kind but a relay. */
   relay: RelayFacts | null;
   /** null on every item but a secret-approval decision. */
@@ -245,6 +248,15 @@ export interface RemoveFacts {
   status: QueueItemStatus;
   sessionState: QueueSessionState;
 }
+
+/** What the Send rule reads of an item: the views and the send pass the row they hold, so page and server agree. */
+export type SendOnFacts = Pick<QueueItem, "kind" | "status" | "secretRequestId" | "answerRoute"> & {
+  session: Pick<QueueSession, "state">;
+  sentOnTo: Pick<QueueItem, "id"> | null;
+};
+
+/** Why an item's answer cannot go to another session now. */
+export type SendOnRefusal = "order" | "relay" | "secret_approval" | "repeated" | "closed" | "delivering" | "session_running" | "unanswered" | "unrecorded";
 
 type ItemWithRelations = Prisma.QueueItemGetPayload<{ include: typeof ITEM_RELATIONS }>;
 
@@ -289,6 +301,23 @@ export function canRemove({ kind, status, sessionState }: RemoveFacts): boolean 
   if (kind === "relay" || status === "delivering") return false;
   if (sessionState !== "exited") return status === "unacked" || status === "expired";
   return ACKABLE.includes(status) || (status === "open" && kind === "decision");
+}
+
+/**
+ * Send to another session: a recorded answer its ended session never took; null → allowed.
+ * An order never goes on (the owner sends a new one), and a secret approval's request belongs to its session.
+ */
+export function getSendOnRefusal({ kind, status, secretRequestId, answerRoute, session, sentOnTo }: SendOnFacts): SendOnRefusal | null {
+  if (kind === "message") return "order";
+  if (kind === "relay") return "relay";
+  if (secretRequestId !== null) return "secret_approval";
+  if (sentOnTo !== null) return "repeated";
+  if (TERMINAL.includes(status)) return "closed";
+  if (status === "delivering") return "delivering";
+  if (session.state !== "exited") return "session_running";
+  if (status === "open") return "unanswered";
+  // a fresh record would turn an answer written outside the monitor into a recorded one
+  return answerRoute === null ? "unrecorded" : null;
 }
 
 export async function getOwnerItems(query: OwnerListQuery): Promise<{ items: OwnerItemView[]; nextCursor: number | null }> {
@@ -481,6 +510,7 @@ const ITEM_RELATIONS = {
   images: ITEM_IMAGES_ARGS,
   fromSession: SENDER_ARGS,
   relayParent: { select: { id: true, askedAt: true, fromSession: SENDER_ARGS } },
+  sentOnTo: { select: { id: true } },
 } as const satisfies Prisma.QueueItemInclude;
 
 async function buildViews(items: ItemWithRelations[]): Promise<OwnerItemView[]> {
@@ -545,9 +575,15 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     skipReason: item.status === "resume_pending" ? getSkipReason(item, factsById) : null,
     canResend: canResend({ kind: item.kind, status: item.status, nextAttempt: item.nextAttempt, isSessionMarked, resumeAttempts: resumes.map((resume) => resume.attempt) }),
     canRemove: canRemove({ kind: item.kind, status: item.status, sessionState: item.session.state }),
+    canSendOn: getSendOnRefusal(item) === null,
+    sentOn: { fromId: toNumberOrNull(item.sentOnFromId), toId: toNumberOrNull(item.sentOnTo?.id) },
     relay: getRelayFacts(item),
     scanApproval: getScanApprovalFacts(item),
   };
+}
+
+function toNumberOrNull(id: bigint | null | undefined): number | null {
+  return id == null ? null : Number(id);
 }
 
 const GONE_FACTS: ScanApprovalFacts = { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null };

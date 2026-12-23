@@ -157,6 +157,9 @@ export const answerBodySchema = z
 
 export const replyBodySchema = z.strictObject({ text: requiredText(MAX_TEXT), attachmentIds });
 
+// The one receiving session and nothing else → no request supplies a text, a reason, an answer or a second receiver
+export const sendOnBodySchema = z.strictObject({ sessionId });
+
 // Query strings arrive as text → numbers coerced, then bounded
 export const ownerListQuerySchema = z.strictObject({
   profile: profileLabel.optional(),
