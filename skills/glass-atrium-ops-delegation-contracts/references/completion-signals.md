@@ -35,3 +35,28 @@
 - File-mtime quiet: a reading or reasoning agent writes nothing for many minutes.
 - An `idle` listing entry: it does not separate finished from waiting, and may list peer sessions.
 - A commit appearing: an agent may finish without committing, and a commit may belong to another track.
+
+## Idle teammates — open stops
+
+- A named teammate that ends its turn goes idle and stays idle until a message reaches it: the end of a background command of its own does not wake it.
+- **Open stop** — a teammate stop where either holds:
+  - no `[COMPLETION]` block was ever delivered in its transcript;
+  - a background command it started has not reported its end — a block delivered earlier does not close this case.
+    - One command is named once: after its mark, the same command still unreported does not open a later stop.
+- **Not an open stop**: a stop without a block that follows a delivered block, with no unreported command of its own — a finished teammate waiting for its next task.
+- **Send-back**: at an open stop whose own final message carries no valid block, `hooks/track-outcome.sh` sends the teammate back to work once — to finish, to wait for its command in the foreground, or to report `needs_context` in its block.
+  - The stop that ends that continuation is not sent back again.
+  - A stop that ends on a StructuredOutput call is never sent back.
+  - A sent-back teammate gets no open-stop mark.
+- **Mark**: an open stop that is let stand gets the open-stop mark (`hooks/lib/open-stop.sh`), written by `hooks/track-outcome.sh`.
+  - `hooks/advisory-subagent-budget.sh` → `list_open_stops` prints it once, on the owning main session's next tool call, as `[subagent-open-stop-advisory]` with its reason: `no-block` or `command-unreported`.
+  - A stop whose own final message carries a valid block while its command is unreported is marked, not sent back.
+- **What the hook cannot see**:
+  - a command the teammate detached itself (a trailing `&`, `nohup`) carries no host id and no end notice, so it never makes an open stop;
+  - a transcript it cannot read whole (missing, cut by the read cap, or its last line still being written) gives no verdict, so no open stop.
+
+## Backing
+
+- The three signals, the proxy ban and the reversible-action escape are honor-system — no hook consults the ledger at commit or spawn time.
+- The idle-teammate line has two hook-backed parts: the send-back holds a teammate's stop once, and the advisory names a teammate once and blocks nothing.
+- Reading each idle notice stays the orchestrator's duty.
