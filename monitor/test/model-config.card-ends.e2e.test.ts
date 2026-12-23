@@ -554,7 +554,7 @@ for (const width of [1280, 1440, 1920, 1240, 768, 360]) {
       assert.deepStrictEqual(heard, read.isStacked ? { heads: 0, cells: AGENTS_CONFIG.agents.length } : { heads: 1, cells: 0 }, `${width}px: the column head names the effort, or each cell does where there is no head`);
       assert.ok(read.pageWidth <= read.viewport, `${width}px: the page is ${read.pageWidth} wide in ${read.viewport}`);
       assert.deepStrictEqual(read.rows.map((row) => row.text), [
-        "high — from the release", "medium — own, release: xhigh", "medium — release not verified", "Unknown level — own, release: low", "No setting — session level",
+        "high — from the release", "medium — own, release: xhigh", "medium — release not verified", "Unknown level — own, release: low", "No setting — by model",
       ]);
       for (const row of read.rows) {
         // one line, or in the wide form's column a second one that holds all the row says of the release

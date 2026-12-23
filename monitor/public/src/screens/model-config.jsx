@@ -674,7 +674,7 @@ const AGENT_EFFORT_MC = {
 		},
 		{ label: "2 · The spawn's own effort", desc: "An effort a workflow script or an agent call names for the spawn wins over the agent's level" },
 		{ label: "3 · The agent's level", desc: "The effort line of the agent's file" },
-		{ label: "4 · The session's level", desc: "The effort of the conversation that starts it" },
+		{ label: "4 · No setting", desc: "The session's level on the session's own model; on another model, that model's saved level or its default" },
 	],
 	// the column and each word it or its choice uses, defined behind the card's ⓘ in this order
 	// own, release, unverified = the server's source values → a row says whose level it is in the label defined here
@@ -694,7 +694,7 @@ const AGENT_EFFORT_MC = {
 };
 // tick 52 (16 edge + 24 target + 12) · agent · role takes the rest · model · effort
 const AGENT_COL_WIDTHS_MC = ["52px", "18%", "auto", "18.5%", "20.8%"];
-// narrowest wrapper whose model and effort columns still hold `No pin — session model` and `No setting — session level` on one line
+// narrowest wrapper whose model column still holds `No pin — session model` on one line
 const AGENT_STACK_BELOW_PX_MC = 1000;
 const AGENT_ROW_HEIGHT_MC = 40;
 const AGENT_SKELETON_ROWS_MC = 12;
@@ -1037,7 +1037,8 @@ function AgentEffortCellMC({ view, effort }) {
 // whose level it is, then the release's level beside any that is not the release's own
 function getAgentEffortBasisMC({ level, release_level: releaseLevel, source }) {
 	return [
-		level === null && "session level",
+		// the session's model is unknown here → true of a pinned and an unpinned agent alike
+		level === null && "by model",
 		AGENT_EFFORT_MC.terms[source]?.label.toLowerCase(),
 		source !== "release" && releaseLevel !== null && `release: ${releaseLevel}`,
 	].filter(Boolean);

@@ -231,10 +231,10 @@ describe("the Effort cell reads the level in use and whose it is", () => {
     { name: "an own level beside the release's", effort: { level: "xhigh", release_level: "high", source: "own" }, words: "xhigh — own, release: high" },
     { name: "an own level of an agent the release ships none for", effort: { level: "low", release_level: null, source: "own" }, words: "low — own" },
     { name: "the release's level", effort: { level: "high", release_level: "high", source: "release" }, words: "high — from the release" },
-    { name: "no effort line", effort: { level: null, release_level: null, source: "unset" }, words: "No setting — session level" },
-    { name: "no effort line where the release ships one", effort: { level: null, release_level: "high", source: "unset" }, words: "No setting — session level, release: high" },
+    { name: "no effort line", effort: { level: null, release_level: null, source: "unset" }, words: "No setting — by model" },
+    { name: "no effort line where the release ships one", effort: { level: null, release_level: "high", source: "unset" }, words: "No setting — by model, release: high" },
     { name: "a level whose release copy cannot be verified", effort: { level: "max", release_level: null, source: "unverified" }, words: "max — release not verified" },
-    { name: "no effort line and no release copy to verify it by", effort: { level: null, release_level: null, source: "unverified" }, words: "No setting — session level, release not verified" },
+    { name: "no effort line and no release copy to verify it by", effort: { level: null, release_level: null, source: "unverified" }, words: "No setting — by model, release not verified" },
     { name: "a value outside the five levels is marked and says what repairs it", effort: { level: "unknown", release_level: "low", source: "own" }, words: "Unknown level — own, release: low⚠ Not one of the five levels — choose a level to replace it" },
   ];
   // a reading spans several inline tags → its text as drawn, no space added at a tag
@@ -324,12 +324,12 @@ describe("the card states", () => {
     assert.match(text, /How a spawn picks its model/);
     assert.match(text, /Where a pin lives/);
   });
-  test("the card's ⓘ orders what decides a spawn's effort: the host's variable, the spawn's own, the agent's level, the session's", () => {
+  test("the card's ⓘ orders what decides a spawn's effort: the host's variable, the spawn's own, the agent's level, then its model — the session's level on the session's own model alone", () => {
     const info = render("AgentInfoMC", {});
     const section = findNodes(info, (n) => n.type === "section" && n.props["aria-label"] === "How a spawn picks its effort");
     assert.strictEqual(section.length, 1, "the effort order has a section of its own");
     const [text] = section.map((n) => collectText(n).replace(/\s+/g, " "));
-    const order = [/CLAUDE_CODE_EFFORT_LEVEL/, /The spawn's own effort/, /script/, /The agent's level/, /The session's level/].map((word) => text.search(word));
+    const order = [/CLAUDE_CODE_EFFORT_LEVEL/, /The spawn's own effort/, /script/, /The agent's level/, /No setting .*session's own model.*another model.*saved level.*default/].map((word) => text.search(word));
     assert.ok(order.every((at) => at >= 0), `each rank is named: ${text}`);
     assert.deepStrictEqual(order, [...order].sort((a, b) => a - b), `ranks in order: ${text}`);
   });

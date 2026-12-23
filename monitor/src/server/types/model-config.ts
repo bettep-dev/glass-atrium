@@ -104,7 +104,7 @@ export interface AgentEffort {
  * Whose effort line the file holds, judged on the whole line as an update's merge judges it.
  * - release: the shipped line → later releases move it
  * - own: the operator's line → updates keep it
- * - unset: no line → a spawn runs at the session's level
+ * - unset: no line → the session's level on the session's own model, else the saved level or default of the model it runs on
  * - unverified: no release copy at the installed release's hash → neither can be told, and a clear is refused
  */
 export type AgentEffortSource = "release" | "own" | "unset" | "unverified";
