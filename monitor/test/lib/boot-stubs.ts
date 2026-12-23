@@ -5,23 +5,25 @@ import { registerHooks } from "node:module";
 import { Server } from "node:net";
 
 /** Names the address the child finds missing on its host. */
-export const ABSENT_ADDRESS_ENV = "BOOT_STUB_ABSENT_ADDRESS";
+const ABSENT_ADDRESS_ENV = "BOOT_STUB_ABSENT_ADDRESS";
 
-const MAIN_URL = new URL("../../src/server/main.ts", import.meta.url).href;
 const DATABASE_IMPORT = /^\.{1,2}\/(?:.*\/)?db\.js$/;
-const MAIN_IMPORTS = new Set([
-  "./clauded-docs/browser-pool.js",
-  "./maintenance/html-root-audit.js",
-  "./queue/registry.js",
-  "./queue/scheduler.js",
-  "./remote/start.js",
-]);
+const MAIN = {
+  URL: new URL("../../src/server/main.ts", import.meta.url).href,
+  IMPORTS: new Set([
+    "./clauded-docs/browser-pool.js",
+    "./maintenance/html-root-audit.js",
+    "./queue/registry.js",
+    "./queue/scheduler.js",
+    "./remote/start.js",
+  ]),
+};
 // loopback space no host configures → the system's own bind error, not an invented one
 const UNASSIGNED_ADDRESS = "::2";
 
 registerHooks({
   resolve: (specifier, context, nextResolve) => {
-    const isStubbed = DATABASE_IMPORT.test(specifier) || (context.parentURL === MAIN_URL && MAIN_IMPORTS.has(specifier));
+    const isStubbed = DATABASE_IMPORT.test(specifier) || (context.parentURL === MAIN.URL && MAIN.IMPORTS.has(specifier));
     return isStubbed ? { url: import.meta.url, shortCircuit: true } : nextResolve(specifier, context);
   },
 });

@@ -46,7 +46,9 @@ if (!isLoopbackHost(HOST)) {
   process.exit(1);
 }
 // every name below localhost leads to both → one left free lets another program answer at it in the monitor's place
-const LOCALHOST_ADDRESSES = ["127.0.0.1", "::1"] as const;
+const LOCALHOST_ADDRESS = { V4: "127.0.0.1", V6: "::1" } as const;
+// a socket bound to an IPv4 address in its IPv6 form holds the IPv4 address
+const IPV4_MAPPED_PREFIX = /^::ffff:(?=\d+\.)/;
 let queueScheduler: QueueScheduler | null = null;
 // one owner → the remote gate tracks device sockets here and a cut-off closes them
 const deviceConnections = new DeviceConnections();
@@ -150,8 +152,8 @@ function buildLocalhostListeners(app: FastifyInstance): { readonly open: () => P
   });
   return {
     open: async () => {
-      const held = new Set(app.addresses().map((bound) => (typeof bound === "string" ? bound : bound.address)));
-      for (const address of LOCALHOST_ADDRESSES.filter((candidate) => !held.has(candidate))) {
+      const held = new Set(app.addresses().map((bound) => (typeof bound === "string" ? bound : bound.address.replace(IPV4_MAPPED_PREFIX, ""))));
+      for (const address of Object.values(LOCALHOST_ADDRESS).filter((candidate) => !held.has(candidate))) {
         const server = await openListener(app, address);
         if (server !== null) servers.push(server);
       }
@@ -160,9 +162,9 @@ function buildLocalhostListeners(app: FastifyInstance): { readonly open: () => P
 }
 
 /**
- * Binds one further address. A failed bind (another holder, a host without the address) is logged and never fatal, unlike HOST's:
- * the hooks and scripts ask the default HOST, and an exit there lets the service manager start the monitor again.
- * @returns null when the address is not held
+ * Binds one further address. 127.0.0.1 not held → fatal, as HOST's own failed bind: the hooks and scripts ask it whatever HOST is,
+ * and an exit lets the service manager start the monitor again. ::1 not held (another holder, a host without it) → logged only.
+ * @returns null when ::1 is not held
  */
 async function openListener(app: FastifyInstance, address: string): Promise<Server | null> {
   // the two options are the ones node:http gives its own listening socket
@@ -173,7 +175,8 @@ async function openListener(app: FastifyInstance, address: string): Promise<Serv
   try {
     await once(server, "listening");
   } catch (error) {
-    app.log.error({ err: error, address, port: PORT }, "localhost address not held — another program can answer at it in the monitor's place");
+    if (address === LOCALHOST_ADDRESS.V4) throw error;
+    app.log.error({ err: error, address, port: PORT }, "localhost address not held");
     return null;
   }
   app.log.info(`listening on the further localhost address ${address}, port ${PORT}`);

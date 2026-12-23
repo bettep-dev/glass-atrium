@@ -35,21 +35,36 @@ interface Monitor {
 }
 
 /** Holds a port on one address as another program would. */
-async function holdPort(t: TestContext, address: string): Promise<number> {
-  const holder = net.createServer((socket) => socket.end("another program"));
-  holder.listen({ host: address, port: 0 });
+async function holdPort(address: string, port: number): Promise<net.Server> {
+  const holder = net.createServer((socket) => socket.end("another program")).listen({ host: address, port });
   await once(holder, "listening");
-  t.after(() => new Promise((resolve) => holder.close(resolve)));
-  // a TCP listener's address is always the object form
-  return (holder.address() as net.AddressInfo).port;
+  return holder;
 }
 
-async function getFreePort(): Promise<number> {
-  const probe = net.createServer().listen({ host: V4, port: 0 });
-  await once(probe, "listening");
+function closeHolder(holder: net.Server): Promise<unknown> {
+  return new Promise((resolve) => holder.close(resolve));
+}
+
+/**
+ * A port that was free on both localhost addresses. main.ts refuses port 0 → it is released here and bound again by the child.
+ * @param heldAddress - stays held, as by another program, until the case ends
+ */
+async function getPort(t: TestContext, heldAddress?: string, attempts = 10): Promise<number> {
+  const v4 = await holdPort(V4, 0);
   // a TCP listener's address is always the object form
-  const { port } = probe.address() as net.AddressInfo;
-  await new Promise((resolve) => probe.close(resolve));
+  const { port } = v4.address() as net.AddressInfo;
+  let v6: net.Server;
+  try {
+    v6 = await holdPort(V6, port);
+  } catch (error) {
+    await closeHolder(v4);
+    if (attempts > 1) return getPort(t, heldAddress, attempts - 1);
+    throw error;
+  }
+  for (const [address, holder] of [[V4, v4], [V6, v6]] as const) {
+    if (address === heldAddress) t.after(() => closeHolder(holder));
+    else await closeHolder(holder);
+  }
   return port;
 }
 
@@ -114,10 +129,11 @@ describe("the monitor's listeners", () => {
     { name: "no configured host", env: {} },
     { name: "the IPv6 loopback configured", env: { ATRIUM_MONITOR_HOST: V6 } },
     { name: "the localhost name configured", env: { ATRIUM_MONITOR_HOST: "localhost" } },
+    { name: "the IPv4 loopback configured in its IPv6 form", env: { ATRIUM_MONITOR_HOST: `::ffff:${V4}` } },
   ];
   for (const { name, env } of hosts) {
     test(`${name}: both localhost addresses serve the page, no other address of the host answers`, CASE_TIMEOUT, async (t) => {
-      const monitor = startMonitor(t, await getFreePort(), env);
+      const monitor = startMonitor(t, await getPort(t), env);
       await waitForBoot(monitor);
       const [v4Page, v6Page] = await Promise.all(
         [V4, V6].map(async (address) => {
@@ -139,9 +155,13 @@ describe("an address the monitor cannot hold", () => {
     { name: "another program holds it", code: "EADDRINUSE", isHeld: true },
     { name: "the host does not have it", code: "EADDRNOTAVAIL", isHeld: false },
   ];
+  const required: { name: string; env: Record<string, string> }[] = [
+    { name: "the configured address", env: {} },
+    { name: "127.0.0.1 beside another configured address", env: { ATRIUM_MONITOR_HOST: V6 } },
+  ];
   for (const { name, code, isHeld } of causes) {
     const getSetup = async (t: TestContext, address: string): Promise<{ port: number; env: Record<string, string> }> =>
-      isHeld ? { port: await holdPort(t, address), env: {} } : { port: await getFreePort(), env: { [ABSENT_ADDRESS_ENV]: address } };
+      isHeld ? { port: await getPort(t, address), env: {} } : { port: await getPort(t), env: { [ABSENT_ADDRESS_ENV]: address } };
 
     test(`${name}, the second address: the monitor serves the configured one and reports the other as an error`, CASE_TIMEOUT, async (t) => {
       const { port, env } = await getSetup(t, V6);
@@ -155,15 +175,17 @@ describe("an address the monitor cannot hold", () => {
       );
     });
 
-    test(`${name}, the configured address: the monitor names it and ends with status 1`, CASE_TIMEOUT, async (t) => {
-      const { port, env } = await getSetup(t, V4);
-      const monitor = startMonitor(t, port, env);
-      assert.deepEqual(await monitor.exited, [1, null]);
-      assert.deepEqual(
-        monitor.lines.filter((line) => line.msg === "server bootstrap failed").map((line) => line.err?.code),
-        [code],
-      );
-    });
+    for (const address of required) {
+      test(`${name}, ${address.name}: the monitor names the cause and ends with status 1`, CASE_TIMEOUT, async (t) => {
+        const { port, env } = await getSetup(t, V4);
+        const monitor = startMonitor(t, port, { ...env, ...address.env });
+        assert.deepEqual(await monitor.exited, [1, null]);
+        assert.deepEqual(
+          monitor.lines.filter((line) => line.msg === "server bootstrap failed").map((line) => line.err?.code),
+          [code],
+        );
+      });
+    }
   }
 });
 
@@ -174,7 +196,7 @@ describe("a stop with a connection on the second address", () => {
   ];
   for (const { name, request, timedOutSteps } of rows) {
     test(name, CASE_TIMEOUT, async (t) => {
-      const monitor = startMonitor(t, await getFreePort());
+      const monitor = startMonitor(t, await getPort(t));
       await waitForBoot(monitor);
       await (await fetch(getUrl(V6, monitor.port))).text();
       if (request !== null) {
