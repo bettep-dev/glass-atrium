@@ -1197,6 +1197,7 @@ button.remote-banner-device {
 	min-height: 0;
 	padding: var(--space-6);
 	overflow: hidden;
+	-webkit-user-select: none;
 	user-select: none;
 }
 .queue-viewer-figure > .queue-bubble-broken {
@@ -1212,7 +1213,7 @@ button.remote-banner-device {
 	height: auto;
 	object-fit: contain;
 }
-/* over the picture two fingers zoom the picture, never the page; the bar and a broken tile keep the browser's own pinch */
+/* on the whole stage, its empty area included, two fingers zoom the picture, never the page; off the stage (the bar) the browser keeps its own pinch, and so it does over a broken tile's stage */
 .queue-viewer-figure:has(> img) {
 	touch-action: none;
 }
