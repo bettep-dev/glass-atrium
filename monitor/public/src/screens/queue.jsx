@@ -188,6 +188,13 @@ const SCAN_Q = {
 	MONITOR_WITHDRAWN: "Withdrawn by the monitor: its request was gone before any answer. Nothing was approved or declined.",
 	MONITOR_REFUSAL: "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.",
 };
+// a permission-prompt card's page words
+const PROMPT_Q = {
+	CLAIM: "Reported by a program on this computer, not verified.",
+	TERMINAL: "Answer it in the session's terminal.",
+	SEVERAL: "Some may already be answered.",
+	READ: "Mark as read closes this item. It answers nothing in the terminal.",
+};
 const EMPTY_SCAN_READ_Q = Object.freeze({ status: "loading", data: null });
 const COMPOSER_ERROR_Q = {
 	noAnswer: "Pick an option or write an answer, then send.",
@@ -2474,6 +2481,7 @@ function getDateTimeQ(iso) {
 
 // a done item's delivery lines (receipt, pull, not received) belong to In delivery → its sheet keeps the answer record alone
 // a secret approval draws its card in the text's place: the item body's facts are the card's rows, so the body stays in the answered fold
+// a permission prompt draws its card in the text's place too: its body is the server's fixed words, and the card has its own
 function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath, isDone = false, scanRead = EMPTY_SCAN_READ_Q }) {
 	const isAnsweredDecision = item.kind === "decision" && Boolean(item.answeredAt);
 	return (
@@ -2486,7 +2494,8 @@ function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath
 				<>
 					<h3 className="queue-sheet-title">{item.title}</h3>
 					{item.scanApproval && <ScanCardQ item={item} read={scanRead} />}
-					{isAnsweredDecision ? <YourAnswerQ item={item} isDone={isDone} /> : !item.scanApproval && <ItemTextQ item={item} />}
+					{item.prompt && <PromptCardQ item={item} isDone={isDone} />}
+					{isAnsweredDecision ? <YourAnswerQ item={item} isDone={isDone} /> : !item.scanApproval && !item.prompt && <ItemTextQ item={item} />}
 					{item.kind === "decision" && item.status === "open" && <OptionsQ item={item} draft={draft} onDraft={onDraft} isOnlySafe={isScanClosedQ(item, scanRead)} />}
 					{isDone ? <AnswerLineQ item={item} /> : <CardStateQ item={item} cliPath={cliPath} />}
 					{isAnsweredDecision && <OriginalQuestionQ item={item} />}
@@ -2669,13 +2678,74 @@ function ScanFactsQ({ item, read, isPending = false }) {
 	const rows = [
 		isHeld && ["File", <MachineString>{request.path}</MachineString>],
 		isHeld && ["Rule", <><MachineString>{request.rule}</MachineString>{SCAN_Q.RULE[request.rule] && <span className="text-dim">{` ${SCAN_Q.RULE[request.rule]}`}</span>}</>],
-		["Session", <><MachineString>{item.session.id}</MachineString>{" "}<span className="font-semibold">{item.session.name}</span></>],
+		getSessionFactQ(item.session),
 		isHeld && ["Agent", request.agentType ? <MachineString>{request.agentType}</MachineString> : "Main session"],
 		facts.requestId && ["Request", <MachineString>{facts.requestId}</MachineString>],
 		["Approval", isPending ? getApprovalWindowQ(item.body) : `Once, until ${formatKstTime(facts.expiresAt)}`],
 		isPending && ["Waits", `Until ${getEndTimeQ(facts.expiresAt)}`],
-	].filter((row) => row && row[1]);
-	return <dl className="scan-facts">{rows.map(([label, value]) => <React.Fragment key={label}><dt>{label}</dt><dd>{value}</dd></React.Fragment>)}</dl>;
+	];
+	return <CardFactsQ rows={rows} />;
+}
+
+/** A card's facts, one `[label, value]` per row; a falsy row or one without a value is left out. */
+function CardFactsQ({ rows }) {
+	return <dl className="scan-facts">{rows.filter((row) => row && row[1]).map(([label, value]) => <React.Fragment key={label}><dt>{label}</dt><dd>{value}</dd></React.Fragment>)}</dl>;
+}
+
+function getSessionFactQ(session) {
+	return ["Session", <><MachineString>{session.id}</MachineString>{" "}<span className="font-semibold">{session.name}</span></>];
+}
+
+/**
+ * A permission prompt as a local program reported it (`item.prompt`, owner-views.ts → PromptFacts): what waits, since when and whose claim it is.
+ * It offers no answer: the prompt is answered in the session's terminal.
+ * @param isDone - the item is closed → the claim stays, the wait and the way to answer go
+ */
+function PromptCardQ({ item, isDone = false }) {
+	const { asker, calls } = item.prompt;
+	const rows = [
+		getSessionFactQ(item.session),
+		["Agent", getPromptAskerQ(asker)],
+		["Call", calls.length === 0 ? "Not reported" : <PromptCallsQ calls={calls} />],
+		!isDone && ["Waits", `Since ${getEndTimeQ(item.askedAt)}`],
+		!isDone && ["State", getPromptStateQ(item.prompt)],
+	];
+	return (
+		<Stack gap="label">
+			<ToneLineQ tone="info">{isDone ? PROMPT_Q.CLAIM : `${PROMPT_Q.CLAIM} ${PROMPT_Q.TERMINAL}`}</ToneLineQ>
+			<CardFactsQ rows={rows} />
+		</Stack>
+	);
+}
+
+function getPromptAskerQ(asker) {
+	if (asker.kind === "main") return "Main session";
+	if (asker.kind === "unknown") return "Not reported";
+	return <>{asker.type === null ? "Agent" : <MachineString>{asker.type}</MachineString>}<span className="text-dim">{` …${asker.idTail}`}</span></>;
+}
+
+// one call per line, oldest first; its time only where there are several to tell apart
+function PromptCallsQ({ calls }) {
+	const isSeveral = calls.length > 1;
+	return (
+		<>
+			{calls.map((call, index) => (
+				<div key={index}>
+					<span className="font-semibold">{call.tool}</span>
+					{call.summary !== null && <>{" "}<MachineString>{call.summary}</MachineString></>}
+					{call.isWithheld && <span className="text-dim">{" withheld"}</span>}
+					{isSeveral && <span className="text-dim tabular-nums">{` ${formatKstTime(call.reportedAt)}`}</span>}
+				</div>
+			))}
+			{isSeveral && <div className="text-dim">{PROMPT_Q.SEVERAL}</div>}
+		</>
+	);
+}
+
+// whether the host itself still shows the wait; a prompt it never showed is as open as one it did
+function getPromptStateQ({ isConfirmed, confirmedAt }) {
+	if (isConfirmed) return "Confirmed";
+	return confirmedAt === null ? "Not confirmed" : `Not confirmed, last seen ${getEndTimeQ(confirmedAt)}`;
 }
 
 // the server's item body states the approval window → its figure, never a page constant; none found → no row
@@ -3072,6 +3142,7 @@ function LeftQueueLineQ({ error }) {
 /** The sheet's foot: the composer in its decision or report use; an item already answered or sent → its buttons alone. */
 function SheetFootQ({ item, draft, queue, isBusy, error }) {
 	if (item.status === "open" && item.kind === "decision") return <DecisionComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
+	if (item.status === "open" && item.prompt) return <PromptFootQ item={item} queue={queue} isBusy={isBusy} error={error} />;
 	if (item.status === "open" && item.kind === "report") return <ReportComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
 	const label = item.kind === "decision" ? "Resend answer" : "Resend";
 	const buttons = item.canResend ? [{ label, onPress: () => queue.send(item.id, "resend") }] : [];
@@ -3149,6 +3220,14 @@ function ReportComposerQ({ item, draft, queue, isBusy, error }) {
 			buttons={[{ label: "Mark as read", isInk: !hasContent, onPress: markRead }, { label: "Send order", isInk: hasContent, onPress: sendOrder }]}
 			note={<ComposerNoteQ error={error ?? draft.error} tray={tray} fieldId={fieldId} rest={rest} />}
 			later={{ label: "Read later", onPress: () => queue.later(item.id) }} isInSheet />
+	);
+}
+
+// no box: a permission prompt takes no reply, and neither button reaches the dialog
+function PromptFootQ({ item, queue, isBusy, error }) {
+	return (
+		<ComposerQ buttons={[{ label: "Mark as read", isInk: true, onPress: () => queue.settle(item.id, "seen") }]} isBusy={isBusy} isInSheet
+			note={<ComposerNoteQ error={error} rest={PROMPT_Q.READ} />} later={{ label: "Read later", onPress: () => queue.later(item.id) }} />
 	);
 }
 
