@@ -847,6 +847,45 @@ describe("the Queue page on a phone", () => {
       });
     }
 
+    test("two quick swipes that end on one spot pan twice and are no double tap", async () => {
+      const page = await openZoomViewer(PHONE);
+      await page.getByRole("button", { name: "Enlarge image" }).tap();
+      const enlarged = await getPicture(page);
+      const touch = await openTouch(page);
+      const [from, to] = [{ x: PHONE.width / 2 + 40, y: 300 }, { x: PHONE.width / 2, y: 300 }];
+      for (const at of [0, 120]) {
+        await touch("touchStart", [from], at);
+        await touch("touchMove", [to], at + 40);
+        await touch("touchEnd", [], at + 60);
+      }
+      const swiped = await getPicture(page);
+      await page.close();
+
+      assert.equal(swiped.width, enlarged.width);
+      assert.ok(Math.abs(swiped.left - enlarged.left + 80) <= 1, `${enlarged.left} → ${swiped.left}`);
+    });
+
+    const TURNED = { width: PHONE.height, height: PHONE.width };
+    for (const row of [
+      { name: "a phone turned on its side", from: PHONE, focused: "Enlarge image", to: TURNED, drawn: "Zoom in" },
+      { name: "a phone turned upright", from: TURNED, focused: "Zoom in", to: PHONE, drawn: "Enlarge image" },
+    ]) {
+      test(`${row.name} keeps the focus in the viewer when the zoom controls change`, async () => {
+        const page = await openZoomViewer(PHONE);
+        await page.setViewportSize(row.from);
+        await page.getByRole("button", { name: row.focused }).focus();
+        await page.setViewportSize(row.to);
+        await page.getByRole("button", { name: row.drawn }).waitFor();
+        const isInside = await page.evaluate(async () => {
+          await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+          return Boolean(document.activeElement?.closest(".queue-viewer"));
+        });
+        await page.close();
+
+        assert.equal(isInside, true);
+      });
+    }
+
     for (const viewport of PHONES) {
       test(`at ${viewport.width} with eight images neither the page nor the sheet's body scrolls sideways, and the viewer's picture spans the screen with its place whole`, async () => {
         harness.fixture = getSessionImagesFixture(SESSION_IMAGES);

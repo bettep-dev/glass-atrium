@@ -52,16 +52,13 @@ const LIST_GROUPS_Q = {
 // the image viewer's zoom: a level is CSS pixels per image pixel (1 = natural size); a view is null at fit, else { level, x, y }, the picture's centre off the stage's
 const ZOOM_Q = {
 	STEP: 1.25,
-	// the maximum and the enlarged level in fitted sizes; natural size where that is larger
-	MAX_FITS: 5,
-	ENLARGED_FITS: 2,
+	// levels in fitted sizes; natural size where that is larger
+	FITS: { MAX: 5, ENLARGED: 2 },
 	// steps in and out leave a rounding rest → a level this close to fit is fit
 	FIT_SLACK: 1.001,
 	PAN_PX: 80,
-	WHEEL_NOTCH_PX: 100,
-	WHEEL_LINE_PX: 33,
-	TAP_MS: 300,
-	TAP_PX: 24,
+	WHEEL: { NOTCH_PX: 100, LINE_PX: 33 },
+	TAP: { MS: 300, PX: 24 },
 	// the level is spoken once it has held this long → a turn of the wheel is one message
 	SPEAK_MS: 500,
 };
@@ -3884,38 +3881,43 @@ function usePictureHandQ(apply) {
 	const hand = useRefQ({ points: new Map(), down: null, tap: null, isTouch: false });
 	const toggle = (point) => apply((view, frame) => getToggledViewQ(view, frame, point), true);
 	const onPointerDown = (event) => {
-		if (event.button !== 0) return;
-		event.currentTarget.setPointerCapture(event.pointerId);
-		const [{ points }, point] = [hand.current, getStagePointQ(event)];
-		points.set(event.pointerId, point);
-		hand.current.isTouch = event.pointerType === "touch";
-		hand.current.down = points.size === 1 ? { ...point, at: event.timeStamp } : null;
+		// Ctrl with the main button is a Mac's right-click
+		if (event.button === 0 && !event.ctrlKey) setPressQ(hand.current, event);
+	};
+	const onPointerCancel = (event) => {
+		hand.current.points.delete(event.pointerId);
+		hand.current.tap = null;
 	};
 	const onPointerMove = (event) => {
 		const { points } = hand.current;
 		if (!points.has(event.pointerId)) return;
+		// no button held → the release never reached the page (a menu, another window)
+		if (event.buttons === 0) return onPointerCancel(event);
 		const from = [...points.values()];
 		points.set(event.pointerId, getStagePointQ(event));
 		const to = [...points.values()];
 		apply((view, frame) => getDraggedViewQ(view, frame, from, to));
 	};
 	const onPointerUp = (event) => {
-		const { points, down, tap, isTouch } = hand.current;
-		points.delete(event.pointerId);
+		if (!hand.current.points.delete(event.pointerId)) return;
 		const up = { ...getStagePointQ(event), at: event.timeStamp };
-		const isTap = isTouch && isSameTapQ(down, up);
-		const isDouble = isTap && isSameTapQ(tap, up);
-		hand.current.tap = isTap && !isDouble ? up : null;
+		const { tap, isDouble } = getLiftQ(hand.current, up);
+		hand.current.tap = tap;
 		if (isDouble) toggle(up);
-	};
-	const onPointerCancel = (event) => {
-		hand.current.points.delete(event.pointerId);
-		hand.current.tap = null;
 	};
 	const onDoubleClick = (event) => {
 		if (!hand.current.isTouch) toggle(getStagePointQ(event));
 	};
 	return { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onDoubleClick };
+}
+
+// one pointer more in the hand; only a lone one can be a tap
+function setPressQ(hand, event) {
+	event.currentTarget.setPointerCapture(event.pointerId);
+	const point = getStagePointQ(event);
+	hand.points.set(event.pointerId, point);
+	hand.isTouch = event.pointerType === "touch";
+	hand.down = hand.points.size === 1 ? { ...point, at: event.timeStamp } : null;
 }
 
 // a pointer's place on the figure, from its centre
@@ -3948,10 +3950,11 @@ function ZoomControlsQ({ zoom: { frame, view, apply, act } }) {
 	const isPhone = usePhoneQ();
 	const level = view?.level ?? frame?.fit;
 	const spoken = useSpokenZoomQ(view?.level ?? null);
+	const groupRef = useKeptFocusQ(isPhone);
 	const fit = <ZoomButtonQ label="Fit to window" title="Fit to window (0)" glyph="maximize" isOff={!view} onPress={() => act(ZOOM_FIT_Q)} />;
 	const enlarge = <ZoomButtonQ label="Enlarge image" title="Enlarge image" glyph="plus" isOff={!frame} onPress={() => apply(getToggledViewQ, true)} />;
 	return (
-		<div role="group" aria-label="Zoom" className="queue-viewer-zoom">
+		<div ref={groupRef} role="group" aria-label="Zoom" className="queue-viewer-zoom">
 			{isPhone ? (view ? fit : enlarge) : (
 				<>
 					<ZoomButtonQ label="Zoom out" title="Zoom out (-)" glyph="minus" isOff={!view} onPress={() => act(ZOOM_OUT_Q)} />
@@ -3963,6 +3966,15 @@ function ZoomControlsQ({ zoom: { frame, view, apply, act } }) {
 			<span role="status" className="sr-only">{spoken}</span>
 		</div>
 	);
+}
+
+// a focused control that leaves with its layout drops the focus on the page → the viewer's panel takes it
+function useKeptFocusQ(isPhone) {
+	const groupRef = useRefQ(null);
+	useEffectQ(() => {
+		if (document.activeElement === document.body) groupRef.current?.closest('[role="dialog"]')?.focus();
+	}, [isPhone]);
+	return groupRef;
 }
 
 // aria-disabled, never disabled → a control that reaches its limit under the finger or the keyboard keeps the focus in the viewer
@@ -4004,7 +4016,7 @@ function getBoundViewQ(view, frame) {
 }
 
 function getLevelMaxQ({ fit }) {
-	return Math.max(1, fit * ZOOM_Q.MAX_FITS);
+	return Math.max(1, fit * ZOOM_Q.FITS.MAX);
 }
 
 /** The view at a level, the image pixel under the point held there. */
@@ -4018,7 +4030,7 @@ function getZoomedViewQ(view, frame, level, point = STAGE_CENTRE_Q) {
 
 /** Fitted ↔ enlarged: natural size, or twice the fitted size where that is larger. */
 function getToggledViewQ(view, frame, point) {
-	return view === null ? getZoomedViewQ(null, frame, Math.max(1, frame.fit * ZOOM_Q.ENLARGED_FITS), point) : null;
+	return view === null ? getZoomedViewQ(null, frame, Math.max(1, frame.fit * ZOOM_Q.FITS.ENLARGED), point) : null;
 }
 
 /** The view after one of the bar's or the keys' acts (ZOOM_KEYS_Q, PAN_KEYS_Q). */
@@ -4058,13 +4070,20 @@ function getViewerKeyActQ({ key, ctrlKey, metaKey, altKey }, { isZoomed, index, 
 
 // a wheel tells its turn in pixels, lines or pages (WheelEvent.deltaMode); equal turns up and down undo each other
 function getWheelFactorQ({ deltaY, deltaMode }, stageHeight) {
-	const px = deltaY * [1, ZOOM_Q.WHEEL_LINE_PX, stageHeight][deltaMode];
-	return ZOOM_Q.STEP ** (-px / ZOOM_Q.WHEEL_NOTCH_PX);
+	const px = deltaY * [1, ZOOM_Q.WHEEL.LINE_PX, stageHeight][deltaMode];
+	return ZOOM_Q.STEP ** (-px / ZOOM_Q.WHEEL.NOTCH_PX);
+}
+
+/** What a pointer's lift makes: the tap kept for the next one, and whether it closes a double tap. A swipe is no tap, wherever it ends. */
+function getLiftQ({ isTouch, down, tap }, up) {
+	const isTap = isTouch && isSameTapQ(down, up);
+	const isDouble = isTap && isSameTapQ(tap, up);
+	return { tap: isTap && !isDouble ? up : null, isDouble };
 }
 
 // down → up of one tap, and the tap before it → this one
 function isSameTapQ(from, to) {
-	return from !== null && to.at - from.at <= ZOOM_Q.TAP_MS && Math.hypot(to.x - from.x, to.y - from.y) <= ZOOM_Q.TAP_PX;
+	return from !== null && to.at - from.at <= ZOOM_Q.TAP.MS && Math.hypot(to.x - from.x, to.y - from.y) <= ZOOM_Q.TAP.PX;
 }
 
 function getLevelTextQ(level) {

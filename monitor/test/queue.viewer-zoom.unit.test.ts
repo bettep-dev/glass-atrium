@@ -206,6 +206,24 @@ describe("a tap on the picture", () => {
     { name: "with none before does not", from: null, to: first, expected: false },
   ];
   for (const row of rows) test(row.name, () => assert.equal(call("isSameTapQ", row.from, row.to), row.expected));
+
+  const [spot, away] = [{ x: 40, y: 40 }, { x: 90, y: 40 }];
+  const presses = [
+    { name: "two quick taps on one spot are one double tap, and a third starts anew", isTouch: true, from: spot, expected: [false, true, false] },
+    { name: "quick swipes that end on one spot are none", isTouch: true, from: away, expected: [false, false, false] },
+    { name: "a mouse's quick clicks are none: the browser tells its double-click", isTouch: false, from: spot, expected: [false, false, false] },
+  ];
+  for (const row of presses) {
+    test(row.name, () => {
+      let tap: unknown = null;
+      const doubles = [1000, 1120, 1240].map((at) => {
+        const lift = call<{ tap: unknown; isDouble: boolean }>("getLiftQ", { isTouch: row.isTouch, down: { ...row.from, at }, tap }, { ...spot, at: at + 40 });
+        tap = lift.tap;
+        return lift.isDouble;
+      });
+      assert.deepEqual(doubles, row.expected);
+    });
+  }
 });
 
 test("the level reads in whole percent of natural size", () => {

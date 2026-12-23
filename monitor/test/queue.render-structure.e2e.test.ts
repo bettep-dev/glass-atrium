@@ -605,6 +605,26 @@ describe("queue page on the mockup fixtures", () => {
       assert.ok(isClose(from[0], to[0], 0.002) && isClose(from[1], to[1], 0.002), `${from} → ${to}`);
     });
 
+    for (const row of [
+      { name: "the wheel zooms the picture and never reaches the page", modifier: {}, isTaken: true },
+      { name: "with Ctrl held the wheel is left to the browser", modifier: { ctrlKey: true }, isTaken: false },
+      { name: "with Cmd held the wheel is left to the browser", modifier: { metaKey: true }, isTaken: false },
+    ]) {
+      test(row.name, async () => {
+        const page = await openZoomViewer();
+        const before = await getZoomFacts(page);
+        const isKept = await page.locator(".queue-viewer-figure").evaluate((figure, modifier) => {
+          const event = new WheelEvent("wheel", { deltaY: -200, bubbles: true, cancelable: true, ...modifier });
+          figure.dispatchEvent(event);
+          return event.defaultPrevented;
+        }, row.modifier);
+        const after = await getZoomFacts(page);
+        await page.close();
+
+        assert.deepEqual({ isKept, isZoomed: after.level !== before.level }, { isKept: row.isTaken, isZoomed: row.isTaken });
+      });
+    }
+
     // the page's clock stands still between the steps → the pauses are the test's own, never the machine's
     test("a run of wheel steps is announced once, politely, at the level it came to rest at", async () => {
       const page = await openZoomViewer(SESSION_IMAGES.slice(0, 3), true);
@@ -655,6 +675,26 @@ describe("queue page on the mockup fixtures", () => {
       assert.ok(isClose(pushed.box.left, pushed.stage.left) && isClose(pushed.box.top, pushed.stage.top), "the picture's edge stops at the stage's");
       assert.equal(isOpen, true);
     });
+
+    // CDP, not page.mouse → the buttons a move reports are the test's own; a modifier of 2 is Ctrl
+    for (const row of [
+      { name: "a drag with Ctrl held, a Mac's right-click, does not pan", modifiers: 2, buttons: 1 },
+      { name: "a press whose release never reached the page lets go at the next move with no button held", modifiers: 0, buttons: 0 },
+    ]) {
+      test(row.name, async () => {
+        const page = await openZoomViewer();
+        for (const key of ["+", "+", "+", "+"]) await page.keyboard.press(key);
+        const zoomed = await getZoomFacts(page);
+        const { x, y } = getCentre(zoomed);
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1, modifiers: row.modifiers });
+        for (const share of [0.5, 1]) await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x + 100 * share, y: y + 60 * share, buttons: row.buttons, modifiers: row.modifiers });
+        const moved = await getZoomFacts(page);
+        await page.close();
+
+        assert.deepEqual(moved.box, zoomed.box);
+      });
+    }
 
     test("while zoomed the arrows pan and the steps' titles name no key; 0 fits and the arrows step again", async () => {
       const page = await openZoomViewer();
@@ -714,15 +754,21 @@ describe("queue page on the mockup fixtures", () => {
       assert.ok(fitted.box.left >= fitted.stage.left && fitted.box.right <= fitted.stage.right);
     });
 
-    test("Escape closes the zoomed viewer and the focus goes back to its thumbnail", async () => {
-      const page = await openZoomViewer();
-      await page.keyboard.press("+");
-      await page.keyboard.press("Escape");
-      const after = await page.evaluate(() => ({ isOpen: document.querySelector(".queue-viewer") !== null, focus: document.activeElement?.getAttribute("aria-label") }));
-      await page.close();
+    for (const row of [
+      { name: "Escape", close: (page: Page) => page.keyboard.press("Escape") },
+      { name: "the Close button", close: (page: Page) => press(page, "Close") },
+    ]) {
+      test(`${row.name} closes the zoomed viewer and the focus goes back to its thumbnail`, async () => {
+        const page = await openZoomViewer();
+        await page.keyboard.press("+");
+        await page.locator(".queue-viewer-figure.is-zoomed").waitFor();
+        await row.close(page);
+        const after = await page.evaluate(() => ({ isOpen: document.querySelector(".queue-viewer") !== null, focus: document.activeElement?.getAttribute("aria-label") }));
+        await page.close();
 
-      assert.deepEqual(after, { isOpen: false, focus: "Open image 1 of 3: harbor-shot-01.webp" });
-    });
+        assert.deepEqual(after, { isOpen: false, focus: "Open image 1 of 3: harbor-shot-01.webp" });
+      });
+    }
 
     for (const [motion, duration] of [["no-preference", "0.12s"], ["reduce", "0s"]] as const) {
       test(`with prefers-reduced-motion: ${motion} a button's zoom takes ${duration}`, async () => {
