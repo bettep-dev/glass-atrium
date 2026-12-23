@@ -4,8 +4,8 @@
 // non-loopback bind (0.0.0.0 / a LAN or public IP) would expose the whole API. This pins:
 //   1. isLoopbackHost() behaviour — 127.0.0.0/8 + ::1 + localhost pass; 0.0.0.0 / :: / LAN reject.
 //   2. main.ts wires the guard as a FATAL pre-listen gate (process.exit(1) before app.listen()),
-//      mirroring the boot-db-gate structural check — a source-text assertion, since a behavioural
-//      bind test would need a live port + DB.
+//      mirroring the boot-db-gate structural check; which addresses a boot then holds is run in
+//      host-loopback-bind.runtime.test.ts.
 //
 // DB-free / dependency-free: imports the pure predicate + reads main.ts SOURCE TEXT — it never
 // imports main.ts (which self-executes main()). Runner: npx tsx --test test/host-loopback-bind.unit.test.ts

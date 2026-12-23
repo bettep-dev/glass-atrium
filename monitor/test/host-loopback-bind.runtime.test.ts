@@ -1,0 +1,194 @@
+// The addresses the monitor listens on: the two that every name below localhost leads to, and no other.
+// Each case runs the real main.ts in a child process on a port the system handed out; test/lib/boot-stubs.ts stands in for the database, the browser and the remote listener.
+// Runner: npx tsx --test test/host-loopback-bind.runtime.test.ts
+
+import { type ChildProcess, spawn } from "node:child_process";
+import { once } from "node:events";
+import net from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+import test, { type TestContext, describe } from "node:test";
+import assert from "node:assert/strict";
+
+const MAIN = fileURLToPath(new URL("../src/server/main.ts", import.meta.url));
+const STUBS = new URL("./lib/boot-stubs.ts", import.meta.url).href;
+// boot-stubs.ts → ABSENT_ADDRESS_ENV; not imported, because loading that module patches the process it runs in
+const ABSENT_ADDRESS_ENV = "BOOT_STUB_ABSENT_ADDRESS";
+const V4 = "127.0.0.1";
+const V6 = "::1";
+const ERROR_LEVEL = 50;
+const CASE_TIMEOUT = { timeout: 60_000 } as const;
+
+interface LogLine {
+  readonly level: number;
+  readonly msg?: string;
+  readonly address?: string;
+  readonly step?: string;
+  readonly err?: { readonly code?: string };
+}
+
+interface Monitor {
+  readonly child: ChildProcess;
+  readonly port: number;
+  readonly lines: LogLine[];
+  readonly exited: Promise<[number | null, NodeJS.Signals | null]>;
+}
+
+/** Holds a port on one address as another program would. */
+async function holdPort(t: TestContext, address: string): Promise<number> {
+  const holder = net.createServer((socket) => socket.end("another program"));
+  holder.listen({ host: address, port: 0 });
+  await once(holder, "listening");
+  t.after(() => new Promise((resolve) => holder.close(resolve)));
+  // a TCP listener's address is always the object form
+  return (holder.address() as net.AddressInfo).port;
+}
+
+async function getFreePort(): Promise<number> {
+  const probe = net.createServer().listen({ host: V4, port: 0 });
+  await once(probe, "listening");
+  // a TCP listener's address is always the object form
+  const { port } = probe.address() as net.AddressInfo;
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+function startMonitor(t: TestContext, port: number, env: Record<string, string> = {}): Monitor {
+  const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), "--import", STUBS, MAIN], {
+    // no .env in the working directory → nothing configured on this machine reaches the child
+    cwd: tmpdir(),
+    env: { PATH: process.env.PATH ?? "", TMPDIR: tmpdir(), LOG_LEVEL: "info", ATRIUM_MONITOR_PORT: String(port), ...env },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const lines: LogLine[] = [];
+  let pending = "";
+  child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+    const parts = (pending + chunk).split("\n");
+    pending = parts.pop() ?? "";
+    // the logger writes one JSON object per line
+    for (const part of parts) if (part.trim() !== "") lines.push(JSON.parse(part) as LogLine);
+  });
+  // the "exit" event carries exactly this pair
+  const exited = once(child, "exit") as Monitor["exited"];
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await exited;
+  });
+  return { child, port, lines, exited };
+}
+
+/** Resolves once the boot is past every listener; a child that ends before that fails the case. */
+async function waitForBoot(monitor: Monitor): Promise<void> {
+  while (!monitor.lines.some((line) => line.msg === "chromium launch probe passed")) {
+    assert.equal(monitor.child.exitCode, null, "the monitor ended during its boot");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+function getUrl(address: string, port: number): string {
+  return `http://${net.isIPv6(address) ? `[${address}]` : address}:${port}/`;
+}
+
+async function isAnswered(address: string, port: number): Promise<boolean> {
+  const socket = net.connect({ host: address, port });
+  try {
+    await once(socket, "connect", { signal: AbortSignal.timeout(2_000) });
+    return true;
+  } catch {
+    return false;
+  } finally {
+    socket.destroy();
+  }
+}
+
+/** Every address of this host, a link-local one with the interface it belongs to. */
+function getHostAddresses(): string[] {
+  const listed = Object.entries(networkInterfaces()).flatMap(([name, entries = []]) =>
+    entries.map((entry) => (entry.family === "IPv6" && entry.scopeid !== 0 ? `${entry.address}%${name}` : entry.address)),
+  );
+  return [...new Set([V4, V6, ...listed])];
+}
+
+describe("the monitor's listeners", () => {
+  const hosts: { name: string; env: Record<string, string> }[] = [
+    { name: "no configured host", env: {} },
+    { name: "the IPv6 loopback configured", env: { ATRIUM_MONITOR_HOST: V6 } },
+    { name: "the localhost name configured", env: { ATRIUM_MONITOR_HOST: "localhost" } },
+  ];
+  for (const { name, env } of hosts) {
+    test(`${name}: both localhost addresses serve the page, no other address of the host answers`, CASE_TIMEOUT, async (t) => {
+      const monitor = startMonitor(t, await getFreePort(), env);
+      await waitForBoot(monitor);
+      const [v4Page, v6Page] = await Promise.all(
+        [V4, V6].map(async (address) => {
+          const response = await fetch(getUrl(address, monitor.port));
+          return { status: response.status, body: await response.text() };
+        }),
+      );
+      assert.equal(v4Page?.status, 200);
+      assert.deepEqual(v6Page, v4Page);
+      const answered = await Promise.all(getHostAddresses().map(async (address) => ((await isAnswered(address, monitor.port)) ? [address] : [])));
+      assert.deepEqual(answered.flat(), [V4, V6]);
+      assert.deepEqual(monitor.lines.filter((line) => line.address !== undefined), [], "no address reported as not held");
+    });
+  }
+});
+
+describe("an address the monitor cannot hold", () => {
+  const causes = [
+    { name: "another program holds it", code: "EADDRINUSE", isHeld: true },
+    { name: "the host does not have it", code: "EADDRNOTAVAIL", isHeld: false },
+  ];
+  for (const { name, code, isHeld } of causes) {
+    const getSetup = async (t: TestContext, address: string): Promise<{ port: number; env: Record<string, string> }> =>
+      isHeld ? { port: await holdPort(t, address), env: {} } : { port: await getFreePort(), env: { [ABSENT_ADDRESS_ENV]: address } };
+
+    test(`${name}, the second address: the monitor serves the configured one and reports the other as an error`, CASE_TIMEOUT, async (t) => {
+      const { port, env } = await getSetup(t, V6);
+      const monitor = startMonitor(t, port, env);
+      await waitForBoot(monitor);
+      assert.equal((await fetch(getUrl(V4, port))).status, 200);
+      const reports = monitor.lines.filter((line) => line.address !== undefined);
+      assert.deepEqual(
+        reports.map((line) => ({ level: line.level, address: line.address, code: line.err?.code })),
+        [{ level: ERROR_LEVEL, address: V6, code }],
+      );
+    });
+
+    test(`${name}, the configured address: the monitor names it and ends with status 1`, CASE_TIMEOUT, async (t) => {
+      const { port, env } = await getSetup(t, V4);
+      const monitor = startMonitor(t, port, env);
+      assert.deepEqual(await monitor.exited, [1, null]);
+      assert.deepEqual(
+        monitor.lines.filter((line) => line.msg === "server bootstrap failed").map((line) => line.err?.code),
+        [code],
+      );
+    });
+  }
+});
+
+describe("a stop with a connection on the second address", () => {
+  const rows = [
+    { name: "an idle connection holds nothing up", request: null, timedOutSteps: [] },
+    { name: "an open request is waited for, up to the step's bound", request: "GET / HTTP/1.1\r\n", timedOutSteps: ["loopback app close"] },
+  ];
+  for (const { name, request, timedOutSteps } of rows) {
+    test(name, CASE_TIMEOUT, async (t) => {
+      const monitor = startMonitor(t, await getFreePort());
+      await waitForBoot(monitor);
+      await (await fetch(getUrl(V6, monitor.port))).text();
+      if (request !== null) {
+        const held = net.connect({ host: V6, port: monitor.port });
+        t.after(() => held.destroy());
+        // the child's exit may end it as a reset
+        held.on("error", () => undefined);
+        // the full request answered → the partial one sent with it is read too
+        held.write(`GET /nowhere HTTP/1.1\r\nHost: [${V6}]:${monitor.port}\r\n\r\n${request}`);
+        await once(held, "data");
+      }
+      monitor.child.kill("SIGTERM");
+      assert.deepEqual(await monitor.exited, [0, null]);
+      assert.deepEqual(monitor.lines.filter((line) => line.step !== undefined).map((line) => line.step), timedOutSteps);
+    });
+  }
+});
