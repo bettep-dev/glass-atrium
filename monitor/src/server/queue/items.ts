@@ -115,7 +115,7 @@ export async function getItemOrThrow(id: number, sessionId: string, imageDir: st
   }
   const isWithheld = item.ownerWithdrawnAt !== null;
   return {
-    ...toItemView(isWithheld ? withholdOwnerText(item) : item),
+    ...toItemView(isWithheld ? getWithheldItem(item) : item),
     attachments: isWithheld ? [] : getSessionImageViews(imageDir, item.images),
     uploads: getSessionUploadViews(item.images, item.sessionId),
     ...getSourceFacts(item),
@@ -221,7 +221,7 @@ function getSource(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdra
 }
 
 /** An item the owner withdrew, as its session still reads it: its own question stays; the owner's answer goes, and an owner message's title and body, the owner's words. */
-function withholdOwnerText(item: QueueItem): QueueItem {
+function getWithheldItem(item: QueueItem): QueueItem {
   const withheld = { ...item, answerCode: null, answerText: null };
   return item.kind === "message" ? { ...withheld, title: "", body: "" } : withheld;
 }
