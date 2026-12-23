@@ -23,6 +23,7 @@ import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
+import { SCAN } from "../src/server/queue/relay-scan.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -821,18 +822,55 @@ describe("post secret scan", () => {
     assert.equal(response.statusCode, 201, response.body);
   });
 
-  test("a post is refused with 503 and stores nothing when the scanner cannot run", async () => {
-    const sessionId = await seedSession();
+  /** Posts one report through an app whose scanner is the given stand-in; an absent body names no file. */
+  async function postWithScanner(sessionId: string, name: string, script?: string): Promise<LightMyRequestResponse> {
+    const scannerPath = path.join(fixtureRoot, `${name}.sh`);
+    if (script !== undefined) writeFileSync(scannerPath, `#!/bin/bash\n${script}\n`, { mode: 0o755 });
     const instance = Fastify({ logger: false });
-    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: path.join(fixtureRoot, "no-such-scanner.sh") });
+    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath });
     await instance.ready();
     try {
-      const response = await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
-      assert.deepEqual([response.statusCode, response.json().error], [503, "scan_unavailable"]);
+      return await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
     } finally {
       await instance.close();
     }
-    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  }
+
+  test("a post is refused with 503 and stores nothing when its scan gives no verdict, and the log names the post route and whether the scan timed out", async (t) => {
+    const rows = [
+      { name: "no-such-scanner", isTimedOut: false },
+      { name: "exits-2", script: "cat > /dev/null\nexit 2", isTimedOut: false },
+      { name: "never-ends", script: "exec sleep 60", isTimedOut: true },
+    ];
+    const warn = t.mock.method(logger, "warn", () => undefined);
+    for (const row of rows) {
+      const sessionId = await seedSession();
+      warn.mock.resetCalls();
+
+      const response = await postWithScanner(sessionId, row.name, row.script);
+
+      assert.deepEqual([response.statusCode, response.json().error], [503, "scan_unavailable"], row.name);
+      assert.equal(response.json().reason, "the secret scan could not run — the post's text was not stored", row.name);
+      assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0, row.name);
+      assert.equal(warn.mock.callCount(), 1, row.name);
+      const [facts, message] = warn.mock.calls[0]?.arguments as unknown as [{ route: string; isTimedOut?: boolean; elapsedMs?: number }, string];
+      assert.deepEqual([facts.route, facts.isTimedOut ?? false], ["post", row.isTimedOut], row.name);
+      // a timer may fire a fraction of a millisecond early → the floor sits just under the limit
+      if (row.isTimedOut) assert.ok((facts.elapsedMs ?? 0) > SCAN.TIMEOUT_MS - 50, `${row.name}: elapsed ${facts.elapsedMs} ms`);
+      assert.ok(!`${JSON.stringify(facts)}${message}`.includes("Every probe passed."), `${row.name}: no scanned text in the log`);
+    }
+  });
+
+  test("a post whose scan takes three seconds is stored", async () => {
+    const sessionId = await seedSession();
+    const response = await postWithScanner(sessionId, "three-seconds", "cat > /dev/null\nsleep 3\nexit 0");
+    assert.equal(response.statusCode, 201, response.body);
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 1);
+  });
+
+  test("the scan limit leaves the queue client at least two seconds of its request limit to get the refusal", () => {
+    const clientMaxS = Number(/^readonly QUEUE_OPS_MAX_TIME_S=(\d+)$/m.exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+    assert.ok(SCAN.TIMEOUT_MS + 2_000 <= clientMaxS * 1_000, `scan ${SCAN.TIMEOUT_MS} ms, client ${clientMaxS} s`);
   });
 });
 
