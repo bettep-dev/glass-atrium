@@ -80,7 +80,7 @@ export async function findWorktreeRoot(cwd: string): Promise<string | null> {
   }
 }
 
-/** Items one session's pull would claim (getClaimableWhere): every kind and monitor notice, and the peers' relays and the notices among them. */
+/** Items one session's pull would claim (getClaimableWhere): every kind and withdrawal notice, and the peers' relays and the notices among them. */
 export interface WaitingCount {
   answeredWaiting: number;
   relayWaiting: number;
@@ -110,7 +110,7 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
 }
 
 /**
- * The register pointer line and the listener poll read this one count → both name relays and monitor notices apart from owner items.
+ * The register pointer line and the listener poll read this one count → both name relays and withdrawal notices apart from owner items.
  * A withdraw reason marks a notice: the CHECK keeps it off answered rows.
  */
 export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<WaitingCount> {
@@ -124,7 +124,7 @@ export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: s
 }
 
 /**
- * What one session's pull claims: an answered item, or a monitor withdrawal notice not yet acked and held by no claim inside
+ * What one session's pull claims: an answered item, or a withdrawal notice (the monitor's or the owner's) not yet acked and held by no claim inside
  * its ack window — a notice stays withdrawn, so its open pull row, not a status move, holds the claim; a lapsed claim re-offers it.
  */
 export function getClaimableWhere(sessionId: string, now: Date): Prisma.QueueItemWhereInput {

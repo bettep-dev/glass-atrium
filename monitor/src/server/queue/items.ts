@@ -62,15 +62,15 @@ export interface QueueItemView {
   askedAt: string;
   answeredAt: string | null;
   deliveredAt: string | null;
-  /** Set only on an item the monitor withdrew; null on a session's own withdraw and every other item. */
+  /** Set only on an item the monitor or the owner withdrew; null on a session's own withdraw and every other item. */
   withdrawReason: QueueItemWithdrawReason | null;
-  /** The monitor's fixed words for that withdrawal; null on every other item. */
+  /** The server's fixed words for that withdrawal; null on every other item. */
   notice: string | null;
   /** The owner's images on this order, reply or answer, each a local file the session reads. */
   attachments: SessionImageView[];
   /** The session's own images it posted the item with. */
   uploads: SessionUploadView[];
-  /** From the stored facts: a relay is a peer session's text, a monitor withdrawal the monitor's notice, every other item the owner's answer or message. */
+  /** From the stored facts: a relay is a peer session's text, a withdrawal notice the monitor's own words even when the owner withdrew, every other item the owner's answer or message. */
   source: "owner" | "peer" | "monitor";
   /** A relay's sender: provenance facts plus the sender-controlled name kept apart from them; null on every other kind. */
   sender: RelaySender | null;
@@ -111,9 +111,10 @@ export async function getItemOrThrow(id: number, sessionId: string, imageDir: st
   if (item.kind === "relay" && item.relayFetchedAt === null) {
     await getPrisma().queueItem.updateMany({ where: { id: item.id, relayFetchedAt: null }, data: { relayFetchedAt: new Date() } });
   }
+  const isWithheld = item.ownerWithdrawnAt !== null;
   return {
-    ...toItemView(item),
-    attachments: getSessionImageViews(imageDir, item.images),
+    ...toItemView(isWithheld ? withholdOwnerText(item) : item),
+    attachments: isWithheld ? [] : getSessionImageViews(imageDir, item.images),
     uploads: getSessionUploadViews(item.images, item.sessionId),
     ...getSourceFacts(item),
   };
@@ -215,6 +216,12 @@ function getSourceFacts(item: { kind: QueueItemKind; withdrawReason: QueueItemWi
 function getSource(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdrawReason | null }): QueueItemView["source"] {
   if (item.kind === "relay") return "peer";
   return item.withdrawReason === null ? "owner" : "monitor";
+}
+
+/** An item the owner withdrew, as its session still reads it: its own question stays; the owner's answer goes, and an owner message's title and body, the owner's words. */
+function withholdOwnerText<T extends QueueItem>(item: T): T {
+  const withheld = { ...item, answerCode: null, answerText: null };
+  return item.kind === "message" ? { ...withheld, title: "", body: "" } : withheld;
 }
 
 function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | "source" | "sender"> {

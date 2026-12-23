@@ -1468,7 +1468,7 @@ model QueueItem {
   deferCount        Int             @default(0) @map("defer_count")
   answerCode        String?         @map("answer_code") @db.VarChar(2)
   answerText        String?         @map("answer_text")
-  // Owner Resend adds 1; the claim copies it into the Delivery row
+  // Owner Resend and an owner withdrawal add 1; the claim copies it into the Delivery row
   nextAttempt       Int             @default(1) @map("next_attempt")
   askedAt           DateTime        @default(now()) @map("asked_at") @db.Timestamptz(6)
   answeredAt        DateTime?       @map("answered_at") @db.Timestamptz(6)

@@ -17,9 +17,10 @@ import type { QueueDelivery, QueueItemStatus, QueueSessionState } from "../src/g
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { ackItem } from "../src/server/queue/delivery.js";
 import { buildResumePayload } from "../src/server/queue/envelope.js";
+import { QueueRequestError } from "../src/server/queue/errors.js";
 import { createImage } from "../src/server/queue/images.js";
 import { createItem } from "../src/server/queue/items.js";
-import { putReply, putResend } from "../src/server/queue/owner-items.js";
+import { putRemoval, putReply, putResend } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { getOwnerItemOrThrow } from "../src/server/queue/owner-views.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
@@ -674,6 +675,91 @@ async function waitFor(check: () => Promise<boolean>): Promise<void> {
   }
   throw new Error("condition not reached within 2 s");
 }
+
+/** A transaction of this database waiting for a registry row another one holds (registry.ts → lockSession). */
+async function waitForSessionLockWaiter(): Promise<void> {
+  await waitFor(async () => {
+    const rows = await getPrisma().$queryRaw<Array<{ n: bigint }>>`
+      SELECT count(*) AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"queue_sessions" WHERE "session_id"%FOR UPDATE%'`;
+    return (rows[0]?.n ?? 0n) > 0n;
+  });
+}
+
+describe("owner removal", () => {
+  const remove = (itemId: bigint, record: () => Promise<void> = async () => undefined) => putRemoval(Number(itemId), record);
+  const isRefused = (code: string) => (error: unknown) => error instanceof QueueRequestError && error.statusCode === 409 && error.code === code;
+  const getMarker = async (sessionId: string) => (await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } })).resumeAwaitingRegisterAt;
+
+  test("ends an answer whose one resume never registered, where Resend is refused; the waiting mark and the deliveries stay, and no later pass starts anything", async () => {
+    const sessionId = await seedSession({ cwd: newFixtureDir("gone") });
+    const itemId = await seedItem(sessionId, "resume_pending");
+    const harness = buildHarness([sessionId]);
+    await runPasses(harness, 1);
+    harness.clock.ms += 31 * MINUTE_MS;
+    await runPasses(harness, 3);
+    const before = { status: await getStatus(itemId), marker: await getMarker(sessionId), rows: await getResumeRows(itemId) };
+    await assert.rejects(putResend(Number(itemId)), isRefused("session_marker_set"));
+
+    await remove(itemId);
+    const after = { marker: await getMarker(sessionId), rows: await getResumeRows(itemId) };
+    harness.clock.ms += 31 * MINUTE_MS;
+    await runPasses(harness, 3);
+
+    assert.deepEqual([before.status, before.marker !== null, after], ["resume_pending", true, { marker: before.marker, rows: before.rows }]);
+    assert.deepEqual([await getStatus(itemId), harness.fake.calls.length], ["withdrawn", 1]);
+  });
+
+  test("ends an answer no resume can start for because the continuing session runs in the same worktree", async () => {
+    const repo = makeRepo(newFixtureDir("continued"));
+    const sessionId = await seedSession({ cwd: repo });
+    await seedLiveSession(repo, repo);
+    const itemId = await seedItem(sessionId, "resume_pending");
+    const harness = buildHarness([sessionId]);
+    await runPasses(harness, 3);
+    await assert.rejects(putResend(Number(itemId)), isRefused("not_resendable"));
+
+    await remove(itemId);
+    await runPasses(harness, 1);
+
+    assert.deepEqual([await getStatus(itemId), harness.fake.calls.length, await getResumeRows(itemId)], ["withdrawn", 0, []]);
+  });
+
+  test("a removal that meets a resume's claim waits for it and is refused: the resume carries the answer", async () => {
+    const sessionId = await seedSession({ cwd: newFixtureDir("claimed") });
+    const itemId = await seedItem(sessionId, "resume_pending");
+    let removal: Promise<unknown> = Promise.resolve();
+    const afterClaimRead = async (): Promise<void> => {
+      removal = remove(itemId).then(() => "removed", (error: unknown) => error);
+      await waitForSessionLockWaiter();
+    };
+    const harness = buildHarness([sessionId], undefined, { hooks: { afterClaimRead } });
+
+    await runPasses(harness, 1);
+
+    assert.ok(isRefused("not_removable")(await removal), String(await removal));
+    assert.deepEqual([await getStatus(itemId), harness.fake.calls.length], ["delivering", 1]);
+  });
+
+  test("a resume's claim that meets a removal waits for it and starts nothing", async () => {
+    const sessionId = await seedSession({ cwd: newFixtureDir("removed") });
+    const itemId = await seedItem(sessionId, "resume_pending");
+    const harness = buildHarness([sessionId]);
+    let pass: Promise<void> = Promise.resolve();
+
+    try {
+      await remove(itemId, async () => {
+        pass = runPasses(harness, 1);
+        await waitForSessionLockWaiter();
+      });
+    } finally {
+      // a pass still running at the suite's clean-up would write rows under it
+      await pass;
+    }
+
+    assert.deepEqual([await getStatus(itemId), harness.fake.calls.length, await getResumeRows(itemId)], ["withdrawn", 0, []]);
+  });
+});
 
 describe("session marker", () => {
   async function seedAckedResume(): Promise<{ sessionId: string; secondItemId: bigint; harness: ResumeHarness; identity: { pid: number; startTime: string } }> {

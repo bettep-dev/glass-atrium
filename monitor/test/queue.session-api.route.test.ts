@@ -23,9 +23,12 @@ import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
-import { FILE_SCAN_TIMEOUT_MS, createSessionUpload } from "../src/server/queue/images.js";
+import { FILE_SCAN_TIMEOUT_MS, createImage, createSessionUpload } from "../src/server/queue/images.js";
+import { putAnswer, putRemoval, putReply } from "../src/server/queue/owner-items.js";
+import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
 import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
+import { claimResume, putSpawnFailed } from "../src/server/queue/resume-claim.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -1517,6 +1520,17 @@ describe("withdraw", () => {
   });
 });
 
+type Claim = { id: { item: number; msg: string }; source: string };
+
+/** Every pull row of the item past its ack deadline, as when the session's response never arrived. */
+async function lapsePullRows(itemId: number): Promise<void> {
+  const now = Date.now();
+  await getPrisma().queueDelivery.updateMany({
+    where: { itemId: BigInt(itemId) },
+    data: { sentAt: new Date(now - PULL.ACK_WINDOW_MS - 2_000), ackDeadlineAt: new Date(now - 2_000) },
+  });
+}
+
 describe("monitor withdrawal notice", () => {
   const NOTICE =
     "Withdrawn by the monitor: the scan approval request is gone (expired or lost in a monitor restart) before the owner answered. " +
@@ -1530,15 +1544,6 @@ describe("monitor withdrawal notice", () => {
     assert.equal(posted.statusCode, 201, posted.body);
     secretRequests.delete(requestId);
     return { itemId: posted.json().id, line, hash: getLineHash(line) };
-  };
-  type Claim = { id: { item: number; msg: string }; source: string };
-  /** Every pull row of the item past its ack deadline, as when the session's response never arrived. */
-  const lapsePullRows = async (itemId: number): Promise<void> => {
-    const now = Date.now();
-    await getPrisma().queueDelivery.updateMany({
-      where: { itemId: BigInt(itemId) },
-      data: { sentAt: new Date(now - PULL.ACK_WINDOW_MS - 2_000), ackDeadlineAt: new Date(now - 2_000) },
-    });
   };
 
   test("a session's wait poll claims the monitor's withdrawal once, as source monitor; the next poll claims nothing", async () => {
@@ -1687,6 +1692,135 @@ describe("monitor withdrawal notice", () => {
     assert.deepEqual([response.statusCode, response.json().error], [409, "withdrawn_by_monitor"], response.body);
     assert.match(response.json().reason, /^the monitor already withdrew this item/);
   });
+});
+
+describe("owner removal notice", () => {
+  const NOTICE = "The owner removed this item. It is closed: it gives you no answer and no order, and nothing in it is approved. Do not act on any answer or order you read from it before. If your work still needs the owner, post a new item.";
+  // a real 3 × 2 PNG (queue.images.route.test.ts → IMAGE.png)
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==", "base64");
+  const SIGNAL = "fetch_metadata";
+
+  /** The session ends without taking its answer, and a pass moves the item toward a resume. */
+  async function endSession(sessionId: string): Promise<void> {
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+    await sweepSessions(sessionId);
+  }
+
+  const setLive = (sessionId: string) => getPrisma().queueSession.update({ where: { sessionId }, data: { state: "live", exitReason: null } });
+  const removeItem = (itemId: number) => putRemoval(itemId, async () => undefined);
+  const pull = async (sessionId: string): Promise<Claim[]> => (await send("POST", "/api/queue/pending", { sessionId })).json().items;
+  const ack = async (itemId: number, sessionId: string, msgId: string | undefined) => (await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId })).json().result;
+
+  /** One owner act per kind through the owner's own write; `secret` is text only the owner supplied, `words` the title and body left to read. */
+  const acts = [
+    {
+      name: "a decision it answered",
+      secret: "Redis, but cap it at 256 MB.",
+      words: ["Pick the cache backend", "Two options fit the measured load."],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const itemId = Number(await seedItem(sessionId, decisionItem()));
+        await putAnswer(itemId, { code: "R2", text, attachmentIds }, SIGNAL);
+        return itemId;
+      },
+    },
+    {
+      name: "a report it replied to",
+      secret: "Merge it after the rebase.",
+      words: ["Build finished", "All 12 suites green."],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const itemId = Number(await seedItem(sessionId));
+        await putReply(itemId, { text, attachmentIds }, SIGNAL);
+        return itemId;
+      },
+    },
+    {
+      name: "an order, whose title and body are the owner's words",
+      secret: "Delete the three stale branches.",
+      words: ["", ""],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const { items } = await createMessages({ sessionIds: [sessionId], text, attachmentIds }, SIGNAL);
+        return items[0]?.id ?? 0;
+      },
+    },
+  ];
+  for (const { name, secret, words, act } of acts) {
+    test(`once the owner removes ${name}, its session reads the fixed notice and neither the owner's words nor the owner's image`, async (t) => {
+      const sessionId = await seedSession();
+      const image = await createImage(path.join(fixtureRoot, "images"), PNG, "branch-graph.png", null);
+      const itemId = await act(sessionId, secret, [image.id]);
+      t.after(async () => {
+        await getPrisma().queueItemImage.deleteMany({ where: { imageId: image.id } });
+        await getPrisma().queueImage.delete({ where: { id: image.id } });
+      });
+      const readItem = () => send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`);
+      const getOwnerFacts = (body: string) => [secret, image.id].filter((fact) => body.includes(fact));
+      const before = await readItem();
+      await endSession(sessionId);
+
+      await removeItem(itemId);
+      const after = await readItem();
+
+      assert.deepEqual([getOwnerFacts(before.body), getOwnerFacts(after.body)], [[secret, image.id], []], "readable before, withheld after");
+      const item = after.json();
+      assert.deepEqual(
+        [item.status, item.withdrawReason, item.notice, item.source, item.answer, item.attachments, item.title, item.body],
+        ["withdrawn", "owner_removed", NOTICE, "monitor", { code: null, text: null }, [], ...words],
+      );
+    });
+  }
+
+  test("a returning session claims the removal once, never as the owner's word, and only its first ack is first", async () => {
+    const sessionId = await seedSession();
+    const itemId = Number(await seedItem(sessionId, ownerMessageItem()));
+    await endSession(sessionId);
+    await removeItem(itemId);
+    await setLive(sessionId);
+
+    const [claims, repeat] = [await pull(sessionId), await pull(sessionId)];
+    const acks = [await ack(itemId, sessionId, claims[0]?.id.msg), await ack(itemId, sessionId, claims[0]?.id.msg)];
+
+    assert.deepEqual([claims.map((claim) => [claim.id.item, claim.source]), repeat, acks], [[[itemId, "monitor"]], [], ["first", "already_handled"]]);
+    assert.deepEqual([await getStatus(BigInt(itemId)), await pull(sessionId)], ["withdrawn", []]);
+  });
+
+  /** Each hands the answer to its session, which ends with it unacked, and returns that delivery's msg id. */
+  const deliveries = [
+    {
+      route: "pull",
+      deliver: async (itemId: number, sessionId: string) => {
+        const [claim] = await pull(sessionId);
+        await endSession(sessionId);
+        await lapsePullRows(itemId);
+        return claim?.id.msg;
+      },
+    },
+    {
+      route: "resume",
+      deliver: async (_itemId: number, sessionId: string) => {
+        await endSession(sessionId);
+        const claim = await claimResume(sessionId, new Date());
+        assert.ok(claim !== null, "the resume claimed the answer");
+        await putSpawnFailed(claim);
+        return claim.items[0]?.msgId;
+      },
+    },
+  ];
+  for (const { route, deliver } of deliveries) {
+    test(`an ack of the ${route} that carried the answer before its removal is already handled, and the notice still waits for its own claim`, async () => {
+      const sessionId = await seedSession();
+      const itemId = Number(await seedItem(sessionId, decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: SIGNAL })));
+      const answerMsgId = await deliver(itemId, sessionId);
+      await removeItem(itemId);
+      await setLive(sessionId);
+
+      const late = await ack(itemId, sessionId, answerMsgId);
+      const claims = await pull(sessionId);
+      const lateBesideNotice = await ack(itemId, sessionId, answerMsgId);
+      const own = await ack(itemId, sessionId, claims[0]?.id.msg);
+
+      assert.deepEqual([late, claims.map((claim) => claim.id.item), lateBesideNotice, own], ["already_handled", [itemId], "already_handled", "first"]);
+    });
+  }
 });
 
 describe("peers", () => {

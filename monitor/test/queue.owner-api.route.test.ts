@@ -764,6 +764,7 @@ describe("list and item detail", () => {
       cwdTail: "glass-atrium/monitor",
       configDir: `/Users/owner/${profileLabel}`,
       state: "live",
+      exitReason: null,
       isWaiting: false,
       permissionHint: null,
       marker: null,
