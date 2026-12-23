@@ -1,7 +1,7 @@
 // Models & budgets controls on their DESIGN.md §7.15 tiers, measured in a real browser on the shipped tokens.css, base.css and type
 // scale, rendered from the shipped components: the save-results fold on the disclosure
 // atom — each keeps one box closed, open and in every pointer/keyboard state (§7.16) — the Cost & usage links as 24 targets, the agent
-// selection bar at one height in every tick state with its controls whole in any face, and a field's inline Reset as a 24 target in a
+// selection bar at one height in every tick state with its controls at 32 in any face, and a field's inline Reset as a 24 target in a
 // saved line that keeps its height whether the field is overridden or not.
 // Runner: npx tsx --test test/model-config.control-tiers.e2e.test.ts — needs an installed chromium; no network, no app server.
 import test, { after, before, describe } from "node:test";
@@ -95,12 +95,11 @@ const AGENTS = getMarkup("AgentModelsSectionMC", {
   showToast: noop,
 });
 
-// the selection bar in its card slot: nothing ticked, three ticked, and Apply pressed with neither a model nor an effort chosen
+// the selection bar in its card slot
 const getBar = (count: number, isChoiceMissing: boolean) =>
   `<div class="card-bar">${getMarkup("AgentBarMC", { count, choice: { model: "", effort: "" }, knownModels: [MODEL], isChoiceMissing, isApplying: false, onChoose: noop, onApply: noop, onClear: noop })}</div>`;
-const BAR_STATES = { idle: getBar(0, false), ticked: getBar(3, false), missing: getBar(3, true) } as const;
-// the widest one-line content (99 ticked → `Apply to 99 agents`), and the three states again for the narrow form; widths set per test
-const NARROW_BARS = { fit: getBar(99, false), idle: getBar(0, false), ticked: getBar(99, false), missing: getBar(99, true) } as const;
+// nothing ticked, the widest content (99 ticked → `Apply to 99 agents`), and Apply pressed with neither a model nor an effort chosen; widths set per test
+const BARS = { idle: getBar(0, false), ticked: getBar(99, false), missing: getBar(99, true) } as const;
 
 // a field's line slot: overridden (Saved value + Reset) and back at the saved value (the empty slot)
 const getSavedLine = (overridden: boolean) =>
@@ -109,8 +108,7 @@ const getSavedLine = (overridden: boolean) =>
 const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body style="margin: 0;">
   <div id="models" style="width: 760px; padding: 24px;">${MODELS}</div>
   <div id="agents" style="width: 1100px; padding: 24px;">${AGENTS}</div>
-${Object.entries(BAR_STATES).map(([state, bar]) => `  <div id="bar-${state}" style="width: 1100px; padding: 24px;">${bar}</div>`).join("\n")}
-${Object.entries(NARROW_BARS).map(([state, bar]) => `  <div id="bar-narrow-${state}">${bar}</div>`).join("\n")}
+${Object.entries(BARS).map(([state, bar]) => `  <div id="bar-${state}">${bar}</div>`).join("\n")}
   <div id="caps" style="width: 560px; padding: 24px;">${CAPS}</div>
   <div id="saved-overridden" style="width: 280px; padding: 24px;">${getSavedLine(true)}</div>
   <div id="saved-empty" style="width: 280px; padding: 24px;">${getSavedLine(false)}</div>
@@ -175,24 +173,11 @@ describe("a field's inline Reset is a 24 target in a slot that holds its height"
   });
 });
 
-describe("the selection bar never moves a row as ticks come and go", () => {
-  test("idle, three ticked and the missing-choice alert lay the bar out at one 48 height", async () => {
-    const heights = await Promise.all(Object.keys(BAR_STATES).map(async (state) => [state, (await readBox(`#bar-${state} .card-bar`)).height] as const));
-    assert.deepEqual(Object.fromEntries(heights), { idle: 48, ticked: 48, missing: 48 });
-  });
-
-  test("the count cell keeps its width when the missing-choice alert takes its place", async () => {
-    const cell = (state: string) => readBox(`#bar-${state} .agent-bar-line > :first-child`);
-    const [count, alert] = await Promise.all([cell("ticked"), cell("missing")]);
-    assert.equal(alert.width, count.width, `count ${count.width} vs alert ${alert.width}`);
-  });
-});
-
 // em values → every platform's own face widens alike: first the choices give way, then the count's alert wraps too
 const FACES = [
-  { name: "this machine's face", css: "" },
-  { name: "the text spacing WCAG 1.4.12 lets a reader set", css: "letter-spacing: 0.12em; word-spacing: 0.16em;" },
-  { name: "a face half again as wide", css: "letter-spacing: 0.25em;" },
+  { name: "this machine's face", spacing: { letterSpacing: "", wordSpacing: "" } },
+  { name: "the text spacing WCAG 1.4.12 lets a reader set", spacing: { letterSpacing: "0.12em", wordSpacing: "0.16em" } },
+  { name: "a face half again as wide", spacing: { letterSpacing: "0.25em", wordSpacing: "" } },
 ] as const;
 // the bar on a 320 screen: 320 - 2 x 16 page - 2 x 16 card - 2 card border
 const NARROWEST_BAR_PX = 254;
@@ -211,23 +196,20 @@ async function getBreaks(): Promise<number[]> {
   return breaks;
 }
 
-// every narrow host → a bar of this width, card padding added, its text set in the face
-async function setNarrowBars(barPx: number, faceCss: string): Promise<void> {
-  await page.evaluate(({ width, css }) => {
-    const pad = parseFloat(getComputedStyle(document.querySelector("#bar-narrow-fit .card-bar")!).paddingLeft);
-    for (const host of document.querySelectorAll<HTMLElement>("[id^=bar-narrow-]")) {
+// every host → a bar of this width, card padding added, its text set in the face
+async function setBars(barPx: number, faceSpacing: (typeof FACES)[number]["spacing"]): Promise<void> {
+  await page.evaluate(({ width, spacing }) => {
+    const pad = parseFloat(getComputedStyle(document.querySelector("#bar-ticked .card-bar")!).paddingLeft);
+    for (const host of document.querySelectorAll<HTMLElement>("[id^=bar-]")) {
       host.style.width = `${width + 2 * pad}px`;
-      for (const el of host.querySelectorAll<HTMLElement>("span, select, button")) {
-        for (const property of ["letter-spacing", "word-spacing"]) el.style.removeProperty(property);
-        el.style.cssText += css;
-      }
+      for (const el of host.querySelectorAll<HTMLElement>("span, select, button")) Object.assign(el.style, spacing);
     }
-  }, { width: barPx, css: faceCss });
+  }, { width: barPx, spacing: faceSpacing });
 }
 
-async function readBarParts(host: string) {
-  return page.evaluate((id) => {
-    const root = document.getElementById(id)!;
+async function readTickedBar() {
+  return page.evaluate(() => {
+    const root = document.getElementById("bar-ticked")!;
     const box = root.querySelector(".agent-bar")!.getBoundingClientRect();
     const button = root.querySelector(".btn.primary")!;
     const words = document.createRange();
@@ -236,10 +218,10 @@ async function readBarParts(host: string) {
     const parts = ["#mc-agent-model", "#mc-agent-effort", ".btn.primary", ".agent-bar-line > :last-child", ".agent-bar-line > :first-child"].map((sel) => root.querySelector(sel)!.getBoundingClientRect());
     const [model, effort, apply, clear, count] = parts.map((r) => ({ top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height, mid: (r.top + r.bottom) / 2 }));
     return { model, effort, apply, clear, count, countTextMid: (line.top + line.bottom) / 2, isLabelCut: button.scrollWidth > button.clientWidth, right: box.right, left: box.left };
-  }, host);
+  });
 }
 
-type BarParts = Awaited<ReturnType<typeof readBarParts>>;
+type BarParts = Awaited<ReturnType<typeof readTickedBar>>;
 
 // every form: line 1 holds the count at the bar's start and Clear at its end; no control is squeezed off its 32 height, past the bar's end or over another part
 function assertBarHead(bar: BarParts): void {
@@ -267,8 +249,8 @@ for (const face of FACES) {
   describe(`in ${face.name}, the selection bar is one line, then two arranged lines, then three on a phone, by its own width alone`, () => {
     test("at the first break width the widest ticked bar is one line inside the card", async () => {
       const [first] = await getBreaks();
-      await setNarrowBars(first, face.css);
-      const bar = await readBarParts("bar-narrow-fit");
+      await setBars(first, face.spacing);
+      const bar = await readTickedBar();
 
       assertBarHead(bar);
       assertChoicesAboveFloor(bar);
@@ -277,8 +259,8 @@ for (const face of FACES) {
 
     for (const [name, breakIndex, offset] of [["one px under the first break", 0, -1], ["at the second break width", 1, 0]] as const) {
       test(`${name}, the count and Clear lead and both choices and Apply share a second line`, async () => {
-        await setNarrowBars((await getBreaks())[breakIndex] + offset, face.css);
-        const bar = await readBarParts("bar-narrow-ticked");
+        await setBars((await getBreaks())[breakIndex] + offset, face.spacing);
+        const bar = await readTickedBar();
 
         assertBarHead(bar);
         assertChoicesAboveFloor(bar);
@@ -291,8 +273,8 @@ for (const face of FACES) {
 
     for (const [name, getBarPx] of [["one px under the second break", async () => (await getBreaks())[1] - 1], ["on the narrowest phone", async () => NARROWEST_BAR_PX]] as const) {
       test(`${name}, the model takes a line and the effort shares the last one with Apply`, async () => {
-        await setNarrowBars(await getBarPx(), face.css);
-        const bar = await readBarParts("bar-narrow-ticked");
+        await setBars(await getBarPx(), face.spacing);
+        const bar = await readTickedBar();
 
         assertBarHead(bar);
         assert.ok(bar.model.top >= Math.max(bar.count.bottom, bar.clear.bottom), "the model choice sits under line 1");
@@ -306,11 +288,18 @@ for (const face of FACES) {
     test("idle, ticked and the missing-choice alert hold one bar height in every form", async () => {
       const [first, second] = await getBreaks();
       for (const [barPx, lines] of [[first, 1], [first - 1, 2], [second - 1, 3], [NARROWEST_BAR_PX, 3]]) {
-        await setNarrowBars(barPx, face.css);
-        const heights = await Promise.all(["idle", "ticked", "missing"].map(async (state) => (await readBox(`#bar-narrow-${state} .card-bar`)).height));
+        await setBars(barPx, face.spacing);
+        const heights = await Promise.all(Object.keys(BARS).map(async (state) => (await readBox(`#bar-${state} .card-bar`)).height));
 
         assert.deepEqual(heights, Array(3).fill(8 + lines * 32 + (lines - 1) * 8 + 8), `a ${barPx} bar, idle / ticked / missing: ${heights}`);
       }
+    });
+
+    test("the count cell keeps its width when the missing-choice alert takes its place", async () => {
+      await setBars((await getBreaks())[0], face.spacing);
+      const [count, alert] = await Promise.all(["ticked", "missing"].map((state) => readBox(`#bar-${state} .agent-bar-line > :first-child`)));
+
+      assert.equal(alert.width, count.width, `count ${count.width} vs alert ${alert.width}`);
     });
   });
 }

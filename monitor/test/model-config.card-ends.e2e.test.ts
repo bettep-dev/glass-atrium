@@ -462,7 +462,7 @@ for (const width of [960, 768, 640]) {
           assert.ok(fit.need <= fit.has || row.nameRoom <= 1, `${width}px: '${fit.text}' needs ${fit.need}, has ${fit.has} with ${row.nameRoom} left before the model — a name is cut only where it meets the model`);
         }
       }
-      assert.deepStrictEqual(read.heads.map((head) => head.text), ["", "Agent", "Model"], "the stacked head drops Role");
+      assert.deepStrictEqual(read.heads.map((head) => head.text), ["", "Agent", "Model"], "the stacked head drops Role and Effort");
       assert.ok(Math.abs(read.heads[1].left - read.rows[0].nameLeft) <= 1, `${width}px: Agent heads the name x`);
       assert.ok(Math.abs(read.heads[2].right - read.modelRight) <= 1, `${width}px: Model ends over the model cell`);
     } finally {
@@ -544,7 +544,7 @@ for (const width of [1280, 1440, 1920, 1240, 768, 360]) {
         const head = [...table.querySelectorAll("thead th")].find((th) => th.textContent?.trim() === "Effort")!;
         const range = document.createRange();
         range.selectNodeContents(head);
-        return { isStacked, rows, headLeft: range.getBoundingClientRect().left, isHeadShown: head.getBoundingClientRect().width > 0, pageWidth: document.documentElement.scrollWidth, viewport: window.innerWidth };
+        return { isStacked, rows, headLeft: range.getBoundingClientRect().left, pageWidth: document.documentElement.scrollWidth, viewport: window.innerWidth };
       });
 
       const card = page.locator("#mc-models");
@@ -553,7 +553,6 @@ for (const width of [1280, 1440, 1920, 1240, 768, 360]) {
       assert.strictEqual(read.isStacked, width < 1280, `${width}px: the table form`);
       assert.deepStrictEqual(heard, read.isStacked ? { heads: 0, cells: AGENTS_CONFIG.agents.length } : { heads: 1, cells: 0 }, `${width}px: the column head names the effort, or each cell does where there is no head`);
       assert.ok(read.pageWidth <= read.viewport, `${width}px: the page is ${read.pageWidth} wide in ${read.viewport}`);
-      assert.strictEqual(read.isHeadShown, !read.isStacked, `${width}px: Effort heads its column only where it has one`);
       assert.deepStrictEqual(read.rows.map((row) => row.text), [
         "high — from the release", "medium — own, release: xhigh", "medium — release not verified", "Unknown level — own, release: low", "No setting — session level",
       ]);
