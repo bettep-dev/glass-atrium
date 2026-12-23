@@ -464,7 +464,7 @@ function ScreenModelConfig() {
 				</div>
 			)}
 
-			{/* full width → the role column keeps the rest beside a one-line name, model and effort from 1280 up */}
+			{/* full width → the role column keeps the rest beside a one-line name and model and an effort of two lines at most, from 1280 up */}
 			<div className="mb-section">
 				<AgentModelsSectionMC
 					state={sectionState}
@@ -677,10 +677,11 @@ const AGENT_EFFORT_MC = {
 		{ label: "4 · The session's level", desc: "The effort of the conversation that starts it" },
 	],
 	// the column and each word it or its choice uses, defined behind the card's ⓘ in this order
+	// own, release, unverified = the server's source values → a row says whose level it is in the label defined here
 	terms: {
 		column: { label: "Effort", desc: "Read from each agent file's effort line" },
 		own: { label: "Own", desc: "A level set here or by hand. Updates keep it." },
-		shipped: { label: "From the release", desc: "The level the agent ships with. It follows later releases, and so does choosing that same level here." },
+		release: { label: "From the release", desc: "The level the agent ships with. It follows later releases, and so does choosing that same level here." },
 		restore: { label: AGENT_RELEASE_EFFORT_MC.label, desc: "The choice that puts back the line the agent ships with, or removes the line when it ships with none" },
 		unverified: {
 			label: "Release not verified",
@@ -689,8 +690,6 @@ const AGENT_EFFORT_MC = {
 		},
 		unknown: { label: "Unknown level", desc: "The file holds a value outside the five levels. Choosing a level replaces it." },
 	},
-	// whose level a row runs at, keyed on the server's source; unverified names no owner
-	owner: { release: "from the release", own: "own", unset: "session level" },
 	options: [{ key: "", label: "Effort as is" }, ...EFFORT_LEVEL_OPTIONS_MC, AGENT_RELEASE_EFFORT_MC],
 };
 // tick 52 (16 edge + 24 target + 12) · agent · role takes the rest · model · effort
@@ -972,7 +971,7 @@ function AgentCellsMC({ view, agent, isTicked, isApplying, knownModels, onToggle
 			<TableCell view={view} textRole="meta" label={AGENT_EFFORT_MC.terms.column.label} className={view?.isStacked ? "agent-row-sub" : undefined}>
 				{/* stacked: no Effort head and the drawn label is aria-hidden → a screen reader gets the word here */}
 				{view?.isStacked && <span className="sr-only">{`${AGENT_EFFORT_MC.terms.column.label}: `}</span>}
-				<AgentEffortCellMC effort={agent.effort} size={view?.isStacked ? "fs-meta" : "fs-body"} />
+				<AgentEffortCellMC view={view} effort={agent.effort} />
 			</TableCell>
 		</>
 	);
@@ -1015,12 +1014,12 @@ function AgentModelCellMC({ pin, knownModels }) {
 }
 
 // whose level it is is told by words; a value outside the five levels is marked, its text never sent by the server
-function AgentEffortCellMC({ effort, size = "fs-body" }) {
+function AgentEffortCellMC({ view, effort }) {
 	const { level } = effort;
 	const isUnknown = level !== null && !EFFORT_LEVELS_MC.includes(level);
 	return (
 		<>
-			<span className={`${size} tbl-first-line ${level === null ? "text-dim" : "text-ink"}`}>
+			<span className={`${view?.isStacked ? "fs-meta" : "fs-body"} tbl-first-line ${level === null ? "text-dim" : "text-ink"}`}>
 				{level === null ? "No setting" : isUnknown ? AGENT_EFFORT_MC.terms.unknown.label : level}
 				{/* a narrow column breaks before a part, the dash going with it, never inside one */}
 				{getAgentEffortBasisMC(effort).map((part, index) => (
@@ -1035,11 +1034,13 @@ function AgentEffortCellMC({ effort, size = "fs-body" }) {
 	);
 }
 
-// the owner of the level, then the release's level beside any that is not the release's own
+// whose level it is, then the release's level beside any that is not the release's own
 function getAgentEffortBasisMC({ level, release_level: releaseLevel, source }) {
-	const owner = AGENT_EFFORT_MC.owner[level === null ? "unset" : source];
-	const release = source !== "release" && releaseLevel !== null ? `release: ${releaseLevel}` : null;
-	return [owner, source === "unverified" ? "release not verified" : release].filter(Boolean);
+	return [
+		level === null && "session level",
+		AGENT_EFFORT_MC.terms[source]?.label.toLowerCase(),
+		source !== "release" && releaseLevel !== null && `release: ${releaseLevel}`,
+	].filter(Boolean);
 }
 
 // a .md the list could not read: shown, never hidden — no box, the reason in the role column
@@ -1047,6 +1048,11 @@ function UnreadableCellsMC({ view, file }) {
 	const reason = (
 		<TableCell view={view} textRole="label" className={view?.isStacked ? "agent-row-sub" : undefined}>
 			<span className={`text-dim ${view?.isStacked ? "fs-meta" : "fs-body tbl-first-line"}`}>{file.reason}</span>
+		</TableCell>
+	);
+	const notLoaded = (
+		<TableCell view={view} textRole="label">
+			<span className="fs-body text-faint tbl-first-line">{NOT_LOADED_TEXT}</span>
 		</TableCell>
 	);
 	return (
@@ -1058,14 +1064,8 @@ function UnreadableCellsMC({ view, file }) {
 				</span>
 			</TableCell>
 			{!view?.isStacked && reason}
-			<TableCell view={view} textRole="label">
-				<span className="fs-body text-faint tbl-first-line">{NOT_LOADED_TEXT}</span>
-			</TableCell>
-			{view?.isStacked ? reason : (
-				<TableCell view={view} textRole="label">
-					<span className="fs-body text-faint tbl-first-line">{NOT_LOADED_TEXT}</span>
-				</TableCell>
-			)}
+			{notLoaded}
+			{view?.isStacked ? reason : notLoaded}
 		</>
 	);
 }
@@ -1257,7 +1257,7 @@ function getCodeWordsMC(words, code) {
 	return Object.hasOwn(words, code ?? "") ? words[code] : null;
 }
 
-/** An answer that wrote nothing (400 / 409 / 403 / 429 / 503 / no answer) → one crit alarm naming the next step. */
+/** An answer that wrote nothing, or no answer → one crit alarm naming the next step. */
 function getAgentApplyFailureMC({ status, data }) {
 	const detail =
 		status === null

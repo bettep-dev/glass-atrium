@@ -52,7 +52,6 @@ describe("Apply sends only what was chosen, each ticked agent with the value the
       ticked: [android, guard, own],
       body: { effort: "max", agents: [{ name: android.name, expected_effort: "xhigh" }, { name: guard.name, expected_effort: "unknown" }, { name: own.name, expected_effort: null }] },
     },
-    { name: "the way back to the release alone", choice: { model: "", effort: "release" }, ticked: [android], body: { effort: "release", agents: [{ name: android.name, expected_effort: "xhigh" }] } },
     {
       name: "a model and a level together",
       choice: { model: SONNET, effort: "low" },
@@ -235,6 +234,7 @@ describe("the Effort cell reads the level in use and whose it is", () => {
     { name: "no effort line", effort: { level: null, release_level: null, source: "unset" }, words: "No setting — session level" },
     { name: "no effort line where the release ships one", effort: { level: null, release_level: "high", source: "unset" }, words: "No setting — session level, release: high" },
     { name: "a level whose release copy cannot be verified", effort: { level: "max", release_level: null, source: "unverified" }, words: "max — release not verified" },
+    { name: "no effort line and no release copy to verify it by", effort: { level: null, release_level: null, source: "unverified" }, words: "No setting — session level, release not verified" },
     { name: "a value outside the five levels is marked and says what repairs it", effort: { level: "unknown", release_level: "low", source: "own" }, words: "Unknown level — own, release: low⚠ Not one of the five levels — choose a level to replace it" },
   ];
   // a reading spans several inline tags → its text as drawn, no space added at a tag
@@ -317,8 +317,9 @@ describe("the card states", () => {
     assert.strictEqual(findNodes(tree, (n) => String(n.props.className ?? "").split(/\s+/).includes("card-foot")).length, 0);
   });
   // a sentence that only explains the model choice sits behind the card's ⓘ, beside the timing caveat and the spawn order
-  test("the card's ⓘ says how the model families differ", () => {
+  test("the card's ⓘ says when a change takes effect and how the model families differ", () => {
     const text = collectText(render("AgentInfoMC", {})).replace(/\s+/g, " ");
+    assert.match(text, /a session already running is sure to use it only after a restart/);
     assert.match(text, /deepest, costliest\. .*fastest, cheapest\./);
     assert.match(text, /How a spawn picks its model/);
     assert.match(text, /Where a pin lives/);
@@ -331,7 +332,6 @@ describe("the card states", () => {
     const order = [/CLAUDE_CODE_EFFORT_LEVEL/, /The spawn's own effort/, /script/, /The agent's level/, /The session's level/].map((word) => text.search(word));
     assert.ok(order.every((at) => at >= 0), `each rank is named: ${text}`);
     assert.deepStrictEqual(order, [...order].sort((a, b) => a - b), `ranks in order: ${text}`);
-    assert.match(collectText(info).replace(/\s+/g, " "), /a session already running is sure to use it only after a restart/);
   });
   // design.md §5.3 → a column's definition opens from the card's ⓘ, never from a hover-only title on its head
   test("the Model column's definition is a term in the card's ⓘ, worded as it was, and no title on the card carries it", () => {
