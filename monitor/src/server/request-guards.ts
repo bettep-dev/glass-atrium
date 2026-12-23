@@ -38,8 +38,8 @@ export const BODY_LIMIT_BYTES = 1024 * 1024;
 
 // API reads: a page on another site (or another port of this host) never reads or triggers one; the monitor page's own
 // fetches send dest "empty", a typed address or a download "document", and only the queue image route is an <img> target.
-const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
-const API_PREFIX = "/api/";
+export const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+export const API_PREFIX = "/api/";
 const ALLOWED_READ_DESTS: ReadonlySet<string> = new Set(["empty", "document"]);
 const IMAGE_READ_PREFIXES: readonly string[] = ["/api/queue/owner/images/"];
 
