@@ -1437,6 +1437,59 @@ old vendor rules'
   [[ "$(cat "${INSTALL}/agents/dev-a.md")" == "${PIN_LOCAL}" ]] # byte-identical
 }
 
+# An agent body: $1 = the frontmatter lines after tools (%b form, may be empty) · $2 = goal · $3 = vendor rule.
+build_agent_body() {
+  printf -- '---\nname: dev-a\ntools: Read, Write\n%b---\n\n# dev-a\n## Goal\n<!-- EDITABLE:BEGIN -->\n%s\n<!-- EDITABLE:END -->\n## Rules\n%s' \
+    "$1" "$2" "$3"
+}
+
+@test "an update keeps an operator's effort line, and an agent file without one takes the release's" {
+  local row name base live release want body got
+  # frontmatter lines per column: base@install | live | new release | live after the update
+  local -a rows=(
+    "operator line, the release ships none||effort: xhigh\n||effort: xhigh\n"
+    "operator line, the release starts shipping one||effort: xhigh\n|effort: high\n|effort: xhigh\n"
+    "operator line, the release moves its own|effort: high\n|effort: xhigh\n|effort: max\n|effort: xhigh\n"
+    "operator model and effort lines together|effort: high\n|model: opus\neffort: xhigh\n|effort: max\n|model: opus\neffort: xhigh\n"
+    "no operator line, the release moves its own|effort: high\n|effort: high\n|effort: max\n|effort: max\n"
+    "no line at all, the release starts shipping one|||effort: high\n|effort: high\n"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name base live release want <<<"${row}"
+    seed_file "${INSTALL}" "agents/dev-a.md" "$(build_agent_body "${live}" "local learned goal" "old vendor rules")"
+    seed_base_store "dev-a.md" "$(build_agent_body "${base}" "base goal" "old vendor rules")"
+    seed_file "${NEWSRC}" "agents/dev-a.md" "$(build_agent_body "${release}" "base goal" "NEW vendor rules")"
+    write_manifest "${WORK}/manifest.json" "agents/dev-a.md"
+
+    run_update
+
+    body="$(cat "${INSTALL}/agents/dev-a.md")"
+    got="$(grep -E '^(model|effort):' <<<"${body}" | sort)"
+    want="$(printf '%b' "${want}" | sort)"
+    [[ "${status}" -eq 0 && "${got}" == "${want}" && "${body}" == *"local learned goal"*"NEW vendor rules"* ]] || {
+      printf '%s: status %s, body after the update:\n%s\n%s\n' "${name}" "${status}" "${body}" "${output}"
+      return 1
+    }
+  done
+}
+
+@test "a release that moves only its effort line writes nothing to an agent file with an operator's line" {
+  local live body
+  live="$(build_agent_body 'effort: xhigh\n' "local learned goal" "old vendor rules")"
+  seed_file "${INSTALL}" "agents/dev-a.md" "${live}"
+  seed_base_store "dev-a.md" "$(build_agent_body 'effort: high\n' "base goal" "old vendor rules")"
+  seed_file "${NEWSRC}" "agents/dev-a.md" "$(build_agent_body 'effort: max\n' "base goal" "old vendor rules")"
+  write_manifest "${WORK}/manifest.json" "agents/dev-a.md"
+
+  run_update
+
+  body="$(cat "${INSTALL}/agents/dev-a.md")"
+  [[ "${status}" -eq 0 && "${body}" == "${live}" && "${output}" == *"agents/dev-a.md resolves with no net change"* ]] || {
+    printf 'status %s, body after the update:\n%s\n%s\n' "${status}" "${body}" "${output}"
+    return 1
+  }
+}
+
 @test "T19: STRUCTURAL region-count mismatch routes to the agent_lifecycle ceremony (not applied)" {
   # local has TWO EDITABLE regions, the release ONE → region-count mismatch. The
   # resolver returns structural-change; the skill must NOT auto-apply it.
