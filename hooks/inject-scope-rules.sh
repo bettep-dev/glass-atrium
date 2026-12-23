@@ -417,20 +417,25 @@ read_max_turns() {
 }
 
 # The longest directory text the meter carries: with it, and a maxTurns of three digits, the emit and
-# meter pair stays under the 2048B preview.
+# meter pair stays under the 2048B preview. METER_DIR_IN_WORDS keeps to it too.
 readonly METER_DIR_MAX_CHARS=74
+readonly METER_DIR_IN_WORDS="the session's own progress directory, the one progress-tracker.sh reads"
 
 # The checkpoint directory as the meter names it: the progress tracker's own (scripts/lib/
 # claude-memory-dir.sh → ga_get_progress_dir), with placeholders for the home path. The block reaches a
 # subagent as harness text and is never shed, while a project's settings can set CLAUDE_CONFIG_DIR: only
 # an absolute path of ASCII letters, digits and / . _ -, within METER_DIR_MAX_CHARS, is printed — no
-# value can add a sentence. Any other value, or no library to ask, leaves the default the charter names.
-# stdout: the directory text, ending in a slash.
+# value can add a sentence. A configured directory that is not printed, or that no library is there to
+# derive, gives METER_DIR_IN_WORDS: the charter's default path would name a place the tracker does not read.
+# stdout: the directory text, a path ending in a slash or the words.
 get_meter_checkpoint_dir() {
   # byte order, so the letter ranges hold ASCII letters alone
   local LC_ALL=C project='<home-encoded>' dir="" lib="${_HOOK_UTILS_SCRIPTS_LIB}/claude-memory-dir.sh"
   # shellcheck disable=SC2088  # the tilde is literal path text
   local text="~/.claude/projects/${project}/memory/"
+  if [[ -n "${GA_PROGRESS_DIR:-}${CLAUDE_CONFIG_DIR:-}" ]]; then
+    text="${METER_DIR_IN_WORDS}"
+  fi
   if [[ -r "${lib}" ]]; then
     # shellcheck source-path=SCRIPTDIR source=../scripts/lib/claude-memory-dir.sh
     source "${lib}"
