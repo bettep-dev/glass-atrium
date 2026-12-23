@@ -5,14 +5,15 @@
 # live-child marker, so nothing else names it afterwards. Three files per agent id, all in OPEN_STOP_DIR:
 #   <id>            the mark: the teammate's name as one token, then the reason word when it is
 #                   OPEN_STOP_COMMAND; one line alone means OPEN_STOP_NO_BLOCK
-#     written       track-outcome.sh, at the SubagentStop, from the verdict of its own transcript read
+#     written       track-outcome.sh, at an open SubagentStop it does not send back
 #     listed        advisory-subagent-budget.sh, once, on the owning main session's next tool call
 #     removed       by that listing · by agent-tracker.sh when the agent starts again · by track-outcome.sh
 #                   at a later stop that is not open
 #   <id>.sent       the send-back: track-outcome.sh returned the teammate to work at an open stop, and does
 #                   it no second time while the file exists; removed at the agent's next start and at a stop
 #                   that is not open. The host sends no SubagentStart for the continuation itself.
-#   <id>.commands   the command ids an open stop already named, so one command opens one stop
+#   <id>.commands   the command ids an open stop already named, so one command opens one stop until the sweep
+#                   removes the file; a command that never reports its end can then open one more
 # enforce-commit-guard.sh sweeps all three past LIVE_CHILD_TTL_MIN. A mark's name has no dot, so the listing
 # never takes the other two for one. An id or a name comes from hook input: it is matched or rewritten here,
 # and never evaluated.
@@ -51,20 +52,20 @@ set_open_stop_token() {
   open_stop_token="${text:0:OPEN_STOP_NAME_MAX}"
 }
 
-# set_open_stop_mark <verdict> <agent id> <name> <stop reference> <command ids> — one teammate stop. It is
-# open when a command among <command ids> (space-separated, unreported at this stop) calls for it, else as
-# <verdict> says: OPEN_STOP_OPEN writes the agent's mark, OPEN_STOP_DELIVERED removes it and the send-back
-# state, any other verdict changes nothing. No mark is written when the agent's live-child marker is newer
-# than <stop reference>, a file written when this stop's hook began: the agent started again while the stop
-# was being read. Sets open_stop_reason to the reason of a stop it marked, else empty. Always status 0.
+# set_open_stop_reason <verdict> <agent id> <stop reference> <command ids> — judges one teammate stop: sets
+# open_stop_reason to why it is open, empty when it is not. A command among <command ids> (space-separated,
+# unreported at this stop) can call for it, else <verdict> does: OPEN_STOP_OPEN is open, OPEN_STOP_DELIVERED
+# is not and removes the agent's mark and send-back state, any other verdict changes nothing. Not open either
+# when the agent's live-child marker is newer than <stop reference>, a file written when this stop's hook
+# began: the agent started again while the stop was being read. Always status 0.
 open_stop_reason=""
-set_open_stop_mark() {
+set_open_stop_reason() {
   local verdict="${1:-}" key="${2:-}" reason="${OPEN_STOP_NO_BLOCK}"
   open_stop_reason=""
   # shellcheck disable=SC2310  # a predicate — its status 1 is the do-nothing branch
   if [[ -z "${OPEN_STOP_DIR:-}" ]] || ! is_open_stop_key "${key}"; then return 0; fi
   # shellcheck disable=SC2310  # a predicate — its status 1 leaves the verdict as it is
-  if has_open_command "${key}" "${5:-}"; then
+  if has_open_command "${key}" "${4:-}"; then
     verdict="${OPEN_STOP_OPEN}"
     reason="${OPEN_STOP_COMMAND}"
   fi
@@ -74,25 +75,31 @@ set_open_stop_mark() {
       delete_send_back "${key}"
       ;;
     "${OPEN_STOP_OPEN}")
-      if [[ -n "${4:-}" && "${LIVE_CHILD_DIR:-}/${key}" -nt "${4}" ]]; then return 0; fi
+      if [[ -n "${3:-}" && "${LIVE_CHILD_DIR:-}/${key}" -nt "${3}" ]]; then return 0; fi
       open_stop_reason="${reason}"
-      create_open_stop_mark "${key}" "${3:-}" "${5:-}"
       ;;
     *) ;;
   esac
   return 0
 }
 
-# create_open_stop_mark <agent id> <name> <command ids> — the mark for open_stop_reason, and the ids it names
+# create_open_stop_mark <agent id> <name> <command ids> — the mark for open_stop_reason, and the ids it names.
+# Always status 0.
 create_open_stop_mark() {
-  local lines known=""
+  local lines
   set_open_stop_token "${2}"
   lines="${open_stop_token}"
   [[ "${open_stop_reason}" != "${OPEN_STOP_COMMAND}" ]] || lines+=$'\n'"${open_stop_reason}"
   { mkdir -p "${OPEN_STOP_DIR}" && printf '%s\n' "${lines}" >"${OPEN_STOP_DIR}/${1}"; } 2>/dev/null || return 0
-  [[ -n "${3}" ]] || return 0
+  put_open_stop_commands "${1}" "${3}"
+}
+
+# put_open_stop_commands <agent id> <command ids> — adds the ids to those an open stop named. Always status 0.
+put_open_stop_commands() {
+  local known=""
+  [[ -n "${2}" ]] || return 0
   IFS= read -r known 2>/dev/null <"${OPEN_STOP_DIR}/${1}.commands" || true
-  printf '%s\n' "${known:+${known} }${3}" 2>/dev/null >"${OPEN_STOP_DIR}/${1}.commands" || true
+  printf '%s\n' "${known:+${known} }${2}" 2>/dev/null >"${OPEN_STOP_DIR}/${1}.commands" || true
 }
 
 # has_open_command <agent id> <command ids> — an unreported command makes this stop open: one no earlier open
@@ -116,11 +123,14 @@ is_sent_back() {
   [[ -n "${OPEN_STOP_DIR:-}" ]] && is_open_stop_key "${1:-}" && [[ -e "${OPEN_STOP_DIR}/${1}.sent" ]]
 }
 
-# create_send_back <agent id> — takes the one send-back this agent has: status 0 when it was free, 1 when it
-# is used or cannot be kept. The agent goes on working with no new SubagentStart, so its live-child marker,
-# which the stop's other hook may have removed, is written again.
+# create_send_back <agent id> <command ids> — takes the one send-back this agent has, for an open stop that
+# names those ids: status 0 when it was free, 1 when it is used or cannot be kept. The agent goes on working
+# with no new SubagentStart, so no mark may name it, and its live-child marker, which the stop's other hook
+# may have removed, is written again.
 create_send_back() {
-  (set -o noclobber && : >"${OPEN_STOP_DIR}/${1}.sent") 2>/dev/null || return 1
+  (mkdir -p "${OPEN_STOP_DIR}" && set -o noclobber && : >"${OPEN_STOP_DIR}/${1}.sent") 2>/dev/null || return 1
+  delete_open_stop_mark "${1}"
+  put_open_stop_commands "${1}" "${2}"
   set_live_child_marker "${1}"
 }
 

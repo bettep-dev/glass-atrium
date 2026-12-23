@@ -107,6 +107,13 @@ stop_agent() {
       bash "${OPEN_STOP_HOOKS}/track-outcome.sh" >"${SANDBOX}/stop.out" 2>/dev/null
 }
 
+# <agent id> <name> <session> [last_assistant_message] → the agent's turn to its real end: that stop and, when
+# it was sent back, the stop of its continuation
+end_turn() {
+  stop_agent "$1" "$2" "$3" "${4:-}"
+  [[ -z "$(get_send_back)" ]] || stop_agent "$1" "$2" "$3" "${4:-}" true
+}
+
 # → the reason the last stop sent its agent back with; nothing when it let the stop stand
 get_send_back() {
   [[ ! -s "${SANDBOX}/stop.out" ]] || jq -r 'select(.decision == "block") | .reason' "${SANDBOX}/stop.out"

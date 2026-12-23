@@ -37,7 +37,7 @@ if [[ -r "${BASH_SOURCE%/*}/lib/open-stop.sh" ]]; then
 else
   # Library missing or unreadable → no mark and no send-back; the row is recorded as ever.
   open_stop_reason=""
-  set_open_stop_mark() { return 0; }
+  set_open_stop_reason() { return 0; }
   is_sent_back() { return 1; }
 fi
 
@@ -1444,6 +1444,7 @@ out('real_agent', real_agent)
 # - the background commands the teammate started that have not reported their end. A window cut by the read
 #   cap can only miss one, since the end always follows the start; a last line still being written may be
 #   that end, so it names none.
+# A block sent only inside a SendMessage input does not count: the recorder makes no row from it.
 def _has_valid_block(text):
     return '[COMPLETION]' in text and any(
         parse_completion_body(_m.group(1)).get('result', '').strip() in _VALID_RESULTS
@@ -1560,11 +1561,6 @@ ENVELOPE_AGENT_ID=$(extract_field envelope_agent_id)
 ENVELOPE_SESSION_ID=$(extract_field envelope_session_id)
 # HOOK_EVENT: gates the T2 loud-fail marker (SubagentStop 0-record case) vs a quiet skip.
 HOOK_EVENT=$(extract_field hook_event)
-# Open-stop mark (lib/open-stop.sh): a teammate at an open stop is named on the next main-session tool call.
-# Set here, ahead of every skip below, which such a stop can also take; the parser temp file was written when
-# this stop's hook began.
-set_open_stop_mark "$(extract_field open_stop)" "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" \
-  "${PY_SCRIPT_FILE}" "$(extract_field open_stop_commands)"
 S_RESULT=$(extract_field c_result)
 # '' and literal 'unknown' both treated as "agent_type absent". case avoids the ||/&& precedence trap.
 case "${AGENT_TYPE:-}" in
@@ -1749,14 +1745,22 @@ if [ -n "${S_RESULT:-}" ]; then
   esac
 fi
 
-# Send-back: the teammate works on, and the stop that ends its continuation is the one recorded. A block in
-# this stop's own message is a delivered report: it is recorded below and the mark alone names the command.
-# shellcheck disable=SC2310  # status 1: the one send-back is used, or cannot be kept
-if [[ -n "${open_stop_reason}" && "${HAS_STRUCTURED}" != "true" && "${TERMINAL_SO}" != "1" ]] \
-  && create_send_back "${ENVELOPE_AGENT_ID}"; then
-  # external writer: a builtin write can fail on an interrupt, and the row is already given up here
-  /usr/bin/printf '{"decision":"block","reason":"%s"}\n' "${OPEN_STOP_SEND_BACK_TEXT}" || true
-  exit 0
+# Open stop (lib/open-stop.sh), ahead of every skip below, which such a stop can also take. Sent back, the
+# teammate works on: no mark is written, and the stop that ends its continuation is the one recorded. Else the
+# mark names it on the next main-session tool call. A block in this stop's own message is a delivered report:
+# it is recorded below and the mark alone names the command. The parser temp file was written when this stop's
+# hook began.
+OPEN_STOP_COMMANDS=$(extract_field open_stop_commands)
+set_open_stop_reason "$(extract_field open_stop)" "${ENVELOPE_AGENT_ID}" "${PY_SCRIPT_FILE}" "${OPEN_STOP_COMMANDS}"
+if [[ -n "${open_stop_reason}" ]]; then
+  # shellcheck disable=SC2310  # status 1: the one send-back is used, or cannot be kept
+  if [[ "${HAS_STRUCTURED}" != "true" && "${TERMINAL_SO}" != "1" ]] \
+    && create_send_back "${ENVELOPE_AGENT_ID}" "${OPEN_STOP_COMMANDS}"; then
+    # external writer: a builtin write can fail on an interrupt, and the row is already given up here
+    /usr/bin/printf '{"decision":"block","reason":"%s"}\n' "${OPEN_STOP_SEND_BACK_TEXT}" || true
+    exit 0
+  fi
+  create_open_stop_mark "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" "${OPEN_STOP_COMMANDS}"
 fi
 
 # attribution_source classification (agent_type/agent_id/[COMPLETION]/cron-parent → 5 sources):

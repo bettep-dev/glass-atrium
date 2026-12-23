@@ -4,7 +4,7 @@
 # A named teammate that ends its turn goes idle and stays idle; the recorder is the hook that reads its
 # transcript at that moment. It marks the stop only when the agent is a teammate (its sidecar's task kind)
 # and either no [COMPLETION] block was ever delivered in its transcript or a background command it started
-# has not reported its end. An open stop also sends the teammate back to work, once.
+# has not reported its end. The first open stop sends the teammate back to work instead, and leaves no mark.
 # The listing of the mark is advisory-subagent-budget-open-stop.bats.
 # shellcheck disable=SC2154  # bats assigns BATS_TEST_DIRNAME; lib/open-stop.bash assigns the sandbox paths
 
@@ -24,7 +24,7 @@ setup() {
   open_stop_sandbox one
 }
 
-@test "a stop leaves a mark only for a teammate that never delivered a completion block" {
+@test "a stop leaves a mark only for a teammate that never delivered a completion block, once its send-back is used" {
   local row name kind tokens message cap expect marked entries
   local rows=(
     "teammate, work done, no block ever|${TEAMMATE_KIND}|work text|||yes"
@@ -44,7 +44,7 @@ setup() {
     IFS=' ' read -r -a entries <<<"${tokens}"
     open_stop_sandbox "${name//[^a-z]/-}"
     write_agent "${AID}" "${kind}" S1 "${entries[@]}"
-    OUTCOME_TRANSCRIPT_READ_CAP_BYTES="${cap}" stop_agent "${AID}" mate-one S1 "${message}"
+    OUTCOME_TRANSCRIPT_READ_CAP_BYTES="${cap}" end_turn "${AID}" mate-one S1 "${message}"
     marked=no
     [[ ! -f "${OS_MARKS}/${AID}" ]] || marked=yes
     [[ "${marked}" == "${expect}" ]] || {
@@ -58,7 +58,7 @@ setup() {
   local long
   printf -v long '%200s' ''
   write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
-  stop_agent "${AID}" $'mate one\ttwo\nthree\x1b[0m $(id) '"${long// /n}" S1
+  end_turn "${AID}" $'mate one\ttwo\nthree\x1b[0m $(id) '"${long// /n}" S1
   run cat "${OS_MARKS}/${AID}"
   [[ "${status}" -eq 0 && "${output}" =~ ^mate_one_two_three__0m___id__n+$ && "${#output}" -eq 64 ]] || {
     echo "mark: ${output}"
@@ -68,7 +68,7 @@ setup() {
 
 @test "a later stop with a completion block removes the mark of an earlier open stop" {
   write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
-  stop_agent "${AID}" mate-one S1
+  end_turn "${AID}" mate-one S1
   [[ -f "${OS_MARKS}/${AID}" ]] || {
     echo "open stop left no mark"
     return 1
@@ -86,14 +86,14 @@ setup() {
   track_agent SubagentStart "${AID}"
   # a live-child marker dated after the recorder began: the resume's SubagentStart overtook this stop's recorder
   age "${OS_LIVE}/${AID}" -5
-  stop_agent "${AID}" mate-one S1
+  end_turn "${AID}" mate-one S1
   [[ ! -e "${OS_MARKS}/${AID}" ]] || {
     echo "marked an agent that runs again"
     return 1
   }
   # the marker of the start this stop ends, which the tracker has not removed yet, holds no mark back
   age "${OS_LIVE}/${AID}" 5
-  stop_agent "${AID}" mate-one S1
+  end_turn "${AID}" mate-one S1
   [[ -f "${OS_MARKS}/${AID}" ]] || {
     echo "a marker older than the stop held the mark back"
     return 1
@@ -102,7 +102,7 @@ setup() {
 
 @test "an agent id that is no plain token leaves no mark" {
   write_agent "mate one" "${TEAMMATE_KIND}" S1 work text
-  stop_agent "mate one" mate-one S1
+  end_turn "mate one" mate-one S1
   [[ ! -d "${OS_MARKS}" || -z "$(ls -A "${OS_MARKS}")" ]] || {
     echo "mark written: $(ls -A "${OS_MARKS}")"
     return 1
@@ -124,21 +124,21 @@ get_stop_state() {
   local row name kind tokens message cap expect state entries
   local block=$'[COMPLETION]\nresult: needs_context\ntask_type: cleanup\nmetric_pass: false\nconfidence: low\nsummary: waiting\n[/COMPLETION]'
   local rows=(
-    "earlier block, own command unreported|${TEAMMATE_KIND}|block command:b1 text|||command-unreported,sent"
-    "no block, own command unreported|${TEAMMATE_KIND}|command:b1 text|||command-unreported,sent"
-    "no block, no command|${TEAMMATE_KIND}|work text|||no-block,sent"
-    "command the host moved to the background|${TEAMMATE_KIND}|block moved:b1 text|||command-unreported,sent"
+    "earlier block, own command unreported|${TEAMMATE_KIND}|block command:b1 text|||none,sent"
+    "no block, own command unreported|${TEAMMATE_KIND}|command:b1 text|||none,sent"
+    "no block, no command|${TEAMMATE_KIND}|work text|||none,sent"
+    "command the host moved to the background|${TEAMMATE_KIND}|block moved:b1 text|||none,sent"
     "command reported|${TEAMMATE_KIND}|block command:b1 work notice:b1 text|||none,kept"
     "command reported as failed|${TEAMMATE_KIND}|block command:b1 work failed:b1 text|||none,kept"
     "command the teammate stopped itself|${TEAMMATE_KIND}|block command:b1 stopped:b1 text|||none,kept"
-    "one of two commands reported|${TEAMMATE_KIND}|block command:b1 command:b2 notice:b1 text|||command-unreported,sent"
-    "a notice that reports no end|${TEAMMATE_KIND}|block command:b1 progress:b1 text|||command-unreported,sent"
-    "only the host's second copy of the notice|${TEAMMATE_KIND}|block command:b1 blob:b1 text|||command-unreported,sent"
-    "the notice text only inside a tool result|${TEAMMATE_KIND}|block command:b1 quoted:b1 text|||command-unreported,sent"
+    "one of two commands reported|${TEAMMATE_KIND}|block command:b1 command:b2 notice:b1 text|||none,sent"
+    "a notice that reports no end|${TEAMMATE_KIND}|block command:b1 progress:b1 text|||none,sent"
+    "only the host's second copy of the notice|${TEAMMATE_KIND}|block command:b1 blob:b1 text|||none,sent"
+    "the notice text only inside a tool result|${TEAMMATE_KIND}|block command:b1 quoted:b1 text|||none,sent"
     "earlier block, no command|${TEAMMATE_KIND}|work block work text|||none,kept"
     "block in the stop's own message, command unreported|${TEAMMATE_KIND}|command:b1|${block}||command-unreported,kept"
-    "transcript cut before its start, command inside the window|${TEAMMATE_KIND}|pad command:b1 text||2500|command-unreported,sent"
-    "entries of no known shape around the command|${TEAMMATE_KIND}|block odd command:b1 odd text|||command-unreported,sent"
+    "transcript cut before its start, command inside the window|${TEAMMATE_KIND}|pad command:b1 text||2500|none,sent"
+    "entries of no known shape around the command|${TEAMMATE_KIND}|block odd command:b1 odd text|||none,sent"
     "last line still being written|${TEAMMATE_KIND}|block command:b1 torn|||none,kept"
     "one-shot subagent|subagent|command:b1 text|||none,kept"
     "agent with no sidecar|none|command:b1 text|||none,kept"
@@ -180,8 +180,20 @@ get_stop_state() {
   }
   track_agent SubagentStart "${AID}"
   stop_agent "${AID}" mate-one S1
-  [[ "$(get_stop_state)" == "no-block,sent" ]] || {
+  [[ "$(get_stop_state)" == "none,sent" ]] || {
     echo "stop after a new start: $(get_stop_state)"
+    return 1
+  }
+}
+
+@test "a sent-back stop writes no mark, not even for a moment" {
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
+  # any write to the mark lands in the link's target, and stays there when the mark itself is removed
+  mkdir -p "${OS_MARKS}"
+  ln -s "${SANDBOX}/written-mark" "${OS_MARKS}/${AID}"
+  stop_agent "${AID}" mate-one S1
+  [[ -n "$(get_send_back)" && ! -e "${SANDBOX}/written-mark" ]] || {
+    echo "sent back: $(get_send_back) / mark written: $(cat "${SANDBOX}/written-mark")"
     return 1
   }
 }
@@ -203,7 +215,7 @@ get_stop_state() {
   track_agent SubagentStart "${AID}"
   write_agent "${AID}" "${TEAMMATE_KIND}" S1 block command:b1 text command:b2 text
   stop_agent "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}"
-  [[ "$(get_stop_state)" == "command-unreported,sent" ]] || {
+  [[ "$(get_stop_state)" == "none,sent" ]] || {
     echo "further command: $(get_stop_state)"
     return 1
   }
