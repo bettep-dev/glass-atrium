@@ -4068,9 +4068,10 @@ a.prose-link:hover {
 	gap: var(--space-2) var(--space-3);
 	min-height: var(--ctl-min-h);
 }
-/* break = the widest one-line content: count cell 134 + 12 + select 189 + 8 + `Apply to 99 agents` 131 + 12 + the Clear selection glyph button 32 = 518.
-   Under it: line 1 count (or the idle line) + Clear end-aligned, line 2 select + Apply; both lines held in every state → no row moves */
-@container agent-bar (width < 518px) {
+/* break = the widest one-line content on the system fallback face, wider than the web font: count cell 183 + 12 + model 192 + 8 + effort 122 + 8 +
+   `Apply to 99 agents` 135 + 12 + the Clear selection glyph button 32 = 704.
+   Under it: line 1 count (or the idle line) + Clear end-aligned, line 2 model + effort + Apply; both lines held in every state → no row moves */
+@container agent-bar (width < 704px) {
 	.agent-bar-line {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
@@ -4083,6 +4084,21 @@ a.prose-link:hover {
 	.agent-bar-line > :nth-child(3) {
 		grid-area: clear;
 		justify-self: end;
+	}
+}
+/* break = line 2 at a phone's 16 type: model 211 + 8 + effort 132 + 8 + Apply 135 = 494. Under it the model takes line 2 whole,
+   effort + Apply line 3; three lines held in every state */
+@container agent-bar (width < 494px) {
+	.agent-bar-line {
+		grid-template-rows: repeat(3, minmax(var(--ctl-min-h), auto));
+		grid-template-areas: "count clear" "controls controls" "controls controls";
+	}
+	.agent-bar-line > :nth-child(2) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+	.agent-bar-line > :nth-child(2) > :first-child {
+		grid-column: 1 / -1;
 	}
 }
 

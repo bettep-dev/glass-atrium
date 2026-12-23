@@ -486,7 +486,7 @@ const LONG_AGENTS_CONFIG = {
 };
 
 // every effort reading at the set widths: wide it has a column of its own after the model, stacked a labelled line of its own under the role
-for (const width of [1280, 1440, 1920, 768, 390]) {
+for (const width of [1280, 1440, 1920, 768, 360]) {
   test(`${width}px: every agent's effort reads whole inside its row, and nothing on the page runs past the viewport`, async () => {
     const app = Fastify({ logger: false });
     await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
@@ -609,6 +609,138 @@ for (const width of [1280, 1920, 768]) {
     }
   });
 }
+
+// the round trip at the set widths: each choice alone and both together, the request the page sends, then the row and the bar after the answer
+const APPLIES = [
+  {
+    name: "a level alone repairs an unknown one",
+    width: 1280,
+    agent: "glass-atrium-sec-guard",
+    choice: { effort: "high" },
+    body: { effort: "high", agents: [{ name: "glass-atrium-sec-guard", expected_effort: "unknown" }] },
+    after: { level: "high", release_level: "low", source: "own" },
+    reads: "high — own, release: low",
+    toast: "Effort high set on 1 agent",
+  },
+  {
+    name: "a model alone",
+    width: 768,
+    agent: "glass-atrium-intel-researcher",
+    choice: { model: MODEL },
+    body: { model: MODEL, agents: [{ name: "glass-atrium-intel-researcher", expected_pin: null }] },
+    after: { level: "medium", release_level: "xhigh", source: "own" },
+    reads: "medium — own, release: xhigh",
+    toast: "Opus 5.5 set on 1 agent",
+  },
+  {
+    name: "both, the effort back to the release",
+    width: 360,
+    agent: "glass-atrium-intel-researcher",
+    choice: { model: MODEL, effort: "release" },
+    body: { model: MODEL, effort: "release", agents: [{ name: "glass-atrium-intel-researcher", expected_pin: null, expected_effort: "medium" }] },
+    after: { level: "xhigh", release_level: "xhigh", source: "release" },
+    reads: "xhigh — from the release",
+    toast: "Opus 5.5 set on 1 agent · effort follows the release",
+  },
+] as const;
+
+for (const apply of APPLIES) {
+  test(`${apply.width}px: ${apply.name} sends exactly that, and the row and the bar read the answer`, async () => {
+    const app = Fastify({ logger: false });
+    await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
+    const sent: unknown[] = [];
+    app.get("/api/model-config", async () => AGENTS_CONFIG);
+    app.put("/api/model-config/agents", async (request) => {
+      sent.push(request.body);
+      return {
+        results: [{ name: apply.agent, status: "applied" }],
+        agents: AGENTS_CONFIG.agents.map((agent) => (agent.name === apply.agent ? { ...agent, effort: apply.after } : agent)),
+        unreadable: AGENTS_CONFIG.unreadable,
+      };
+    });
+    app.get("/api/*", async () => ({ rows: [] }));
+    const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+    const browser = await chromium.launch({ headless: true });
+
+    try {
+      const page = await browser.newPage({ viewport: { width: apply.width, height: 900 } });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 });
+      const idleHeight = await page.evaluate(() => document.querySelector("#mc-models .card-bar")!.getBoundingClientRect().height);
+      await page.click(`label[for='mc-agent-${apply.agent}']`);
+      for (const [field, value] of Object.entries(apply.choice)) await page.selectOption(`#mc-agent-${field}`, value);
+      // anonymous callbacks only: tsx wraps a named const in a __name() helper the page lacks
+      const bar = await page.evaluate(() => {
+        const box = document.querySelector(".agent-bar")!.getBoundingClientRect();
+        const canvas = document.createElement("canvas").getContext("2d")!;
+        return {
+          height: document.querySelector("#mc-models .card-bar")!.getBoundingClientRect().height,
+          pageWidth: document.documentElement.scrollWidth,
+          parts: [...document.querySelectorAll(".agent-bar-line select, .agent-bar-line .btn.primary")].map((el) => {
+            const rect = el.getBoundingClientRect();
+            return { left: rect.left - box.left, past: rect.right - box.right, height: rect.height };
+          }),
+          selects: [...document.querySelectorAll<HTMLSelectElement>(".agent-bar-line select")].map((select) => {
+            const style = getComputedStyle(select);
+            canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+            const longest = Math.max(...[...select.options].map((option) => canvas.measureText(option.textContent ?? "").width));
+            return { id: select.id, longest, room: select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
+          }),
+        };
+      });
+      await page.click(".card-bar .btn.primary");
+      await page.waitForSelector(`text=${apply.toast}`, { timeout: 10_000 });
+      const after = await page.evaluate((agent) => ({
+        effort: document.querySelector(`label[for='mc-agent-${agent}']`)!.closest("tr")!.lastElementChild!.textContent?.replace(/^Effort/, ""),
+        bar: document.querySelector(".agent-bar")!.textContent,
+      }), apply.agent);
+
+      assert.deepStrictEqual(sent, [apply.body], "one request, holding the choices made and the values the row showed");
+      assert.strictEqual(after.effort, apply.reads, "the row reads the answer");
+      assert.strictEqual(after.bar, "Select agents to set their model or effort", "the bar is back at rest");
+      assert.ok(bar.pageWidth <= apply.width, `the page is ${bar.pageWidth} wide in ${apply.width}`);
+      assert.strictEqual(bar.height, idleHeight, "ticking keeps the bar's height");
+      for (const part of bar.parts) assert.ok(part.left >= -0.5 && part.past <= 0.5 && part.height === 32, `a bar control sits inside the bar at 32: ${JSON.stringify(part)}`);
+      for (const { id, longest, room } of bar.selects) assert.ok(longest <= room, `${id}: its longest choice needs ${longest} in ${room}`);
+    } finally {
+      await browser.close();
+      await app.close();
+    }
+  });
+}
+
+test("1280px: Apply with neither chosen sends nothing, says so and puts the focus on the model choice", async () => {
+  const app = Fastify({ logger: false });
+  await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
+  let putCount = 0;
+  app.get("/api/model-config", async () => AGENTS_CONFIG);
+  app.put("/api/model-config/agents", async () => {
+    putCount += 1;
+    return { results: [], agents: [], unreadable: [] };
+  });
+  app.get("/api/*", async () => ({ rows: [] }));
+  const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+  const browser = await chromium.launch({ headless: true });
+
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await openPage(page, `${serverUrl}/#model-config`);
+    await page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 });
+    await page.click("label[for='mc-agent-glass-atrium-dev-android']");
+    await page.click(".card-bar .btn.primary");
+    await page.waitForFunction(() => document.activeElement?.id === "mc-agent-model", undefined, { timeout: 10_000 });
+    const isErrorShown = () => page.evaluate(() => [...document.querySelectorAll(".agent-bar-line select")].map((select) => select.getAttribute("aria-invalid") === "true"));
+    const shown = await isErrorShown();
+    await page.selectOption("#mc-agent-effort", "low");
+
+    assert.deepStrictEqual(shown, [true, true], "both choices are marked");
+    assert.deepStrictEqual(await isErrorShown(), [false, false], "either choice clears the mark");
+    assert.strictEqual(putCount, 0, "nothing was sent");
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
 
 test("1280px: a refused agent's reason line sits under its main line on the row's own fill", async () => {
   const app = Fastify({ logger: false });

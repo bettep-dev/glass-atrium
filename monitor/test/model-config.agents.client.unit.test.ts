@@ -1,4 +1,4 @@
-// Agent models card on the Models screen (screens/model-config.jsx): the selection, the one-model apply body,
+// Agent models card on the Models screen (screens/model-config.jsx): the selection, the model and effort apply body,
 // each per-file result and refusal, and the words every row and bar state reads. Real ui.jsx atoms render the markup.
 //
 // Runner: npx tsx --test test/model-config.agents.client.unit.test.ts
@@ -7,6 +7,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { EFFORT_LEVELS, RELEASE_EFFORT_VALUE } from "../src/server/model-config-consts.js";
 import { collectText, findNodes, getHtml, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -35,32 +36,54 @@ const AGENTS = [
 ];
 const UNREADABLE = [{ file: "glass-atrium-broken.md", reason: "No frontmatter block" }];
 
-describe("Apply sends one model for every ticked agent, each with the pin the page last showed", () => {
+describe("Apply sends only what was chosen, each ticked agent with the value the page last showed for exactly that", () => {
+  const [android, , researcher, guard, own] = AGENTS;
   const rows = [
-    { name: "a roster model over pinned and unpinned agents", model: SONNET, ticked: ["glass-atrium-intel-researcher", "glass-atrium-dev-android"] },
-    { name: "the no-pin choice", model: "inherit", ticked: ["glass-atrium-sec-guard"] },
+    {
+      name: "a model alone, over pinned and unpinned agents",
+      choice: { model: SONNET, effort: "" },
+      ticked: [researcher, android],
+      body: { model: SONNET, agents: [{ name: android.name, expected_pin: OPUS }, { name: researcher.name, expected_pin: null }] },
+    },
+    { name: "the no-pin choice alone", choice: { model: "inherit", effort: "" }, ticked: [guard], body: { model: "inherit", agents: [{ name: guard.name, expected_pin: SONNET }] } },
+    {
+      name: "a level alone, over an own, an unknown and an unset level",
+      choice: { model: "", effort: "max" },
+      ticked: [android, guard, own],
+      body: { effort: "max", agents: [{ name: android.name, expected_effort: "xhigh" }, { name: guard.name, expected_effort: "unknown" }, { name: own.name, expected_effort: null }] },
+    },
+    { name: "the way back to the release alone", choice: { model: "", effort: "release" }, ticked: [android], body: { effort: "release", agents: [{ name: android.name, expected_effort: "xhigh" }] } },
+    {
+      name: "a model and a level together",
+      choice: { model: SONNET, effort: "low" },
+      ticked: [researcher],
+      body: { model: SONNET, effort: "low", agents: [{ name: researcher.name, expected_pin: null, expected_effort: "high" }] },
+    },
   ];
   for (const row of rows) {
-    test(row.name, () => {
-      const body = sameRealm(fn("getAgentApplyBodyMC")(row.model, AGENTS, new Set(row.ticked))) as { model: string; agents: Array<{ name: string; expected_pin: string | null }> };
-      const expected = AGENTS.filter((agent) => row.ticked.includes(agent.name)).map((agent) => ({ name: agent.name, expected_pin: agent.pin }));
-      assert.deepStrictEqual(body, { model: row.model, agents: expected });
-    });
+    test(row.name, () => assert.deepStrictEqual(sameRealm(fn("getAgentApplyBodyMC")(row.choice, AGENTS, new Set(row.ticked.map((agent) => agent.name)))), row.body));
   }
 });
 
-describe("a 200 answer becomes a toast when every ticked file took the model, else one warn alarm with the failed rows kept ticked", () => {
+describe("a 200 answer becomes a toast when every ticked file took what was chosen, else one warn alarm with the failed rows kept ticked", () => {
   const ok = (name: string, status = "applied") => ({ name, status });
+  const same = (...names: string[]) => names.map((name) => ok(name, "unchanged"));
   const rows = [
     { name: "all applied", model: SONNET, results: [ok("a"), ok("b"), ok("c", "unchanged")], toast: "Sonnet 5.5 set on 3 agents" },
     { name: "one agent applied", model: SONNET, results: [ok("a")], toast: "Sonnet 5.5 set on 1 agent" },
     { name: "the pin removed", model: "inherit", results: [ok("a"), ok("b", "unchanged")], toast: "Pin removed from 2 agents" },
-    { name: "nothing to write", model: SONNET, results: [ok("a", "unchanged"), ok("b", "unchanged"), ok("c", "unchanged")], toast: "3 agents were already on Sonnet 5.5" },
+    { name: "nothing to write", model: SONNET, results: same("a", "b", "c"), toast: "3 agents were already on Sonnet 5.5" },
+    { name: "a level applied", effort: "high", results: [ok("a"), ok("b")], toast: "Effort high set on 2 agents" },
+    { name: "a level every file already held", effort: "high", results: same("a"), toast: "1 agent was already at effort high" },
+    { name: "back to the release", effort: "release", results: [ok("a"), ok("b")], toast: "Effort follows the release on 2 agents" },
+    { name: "already the release's", effort: "release", results: same("a", "b"), toast: "2 agents already followed the release's effort" },
+    { name: "a model and a level", model: SONNET, effort: "low", results: [ok("a")], toast: "Sonnet 5.5 set on 1 agent · effort low" },
+    { name: "the pin removed and back to the release", model: "inherit", effort: "release", results: [ok("a")], toast: "Pin removed from 1 agent · effort follows the release" },
   ];
-  for (const row of rows) {
-    test(row.name, () => {
-      const outcome = sameRealm(fn("getAgentApplyOutcomeMC")(row.results, row.model)) as Record<string, unknown>;
-      assert.deepStrictEqual(outcome, { toast: row.toast, alarm: null, retry: [], reasons: {} });
+  for (const { name, results, toast, model = "", effort = "" } of rows) {
+    test(name, () => {
+      const outcome = sameRealm(fn("getAgentApplyOutcomeMC")(results, { model, effort })) as Record<string, unknown>;
+      assert.deepStrictEqual(outcome, { toast, alarm: null, retry: [], reasons: {} });
     });
   }
 
@@ -87,7 +110,7 @@ describe("a 200 answer becomes a toast when every ticked file took the model, el
   ];
   for (const row of failures) {
     test(`a partial failure is one warn line and keeps only the files that can be retried: ${row.name}`, () => {
-      const outcome = sameRealm(fn("getAgentApplyOutcomeMC")(row.results, SONNET)) as { toast: unknown; alarm: unknown; retry: unknown; reasons: Record<string, string> };
+      const outcome = sameRealm(fn("getAgentApplyOutcomeMC")(row.results, { model: SONNET, effort: "" })) as { toast: unknown; alarm: unknown; retry: unknown; reasons: Record<string, string> };
       assert.strictEqual(outcome.toast, null);
       assert.deepStrictEqual(outcome.alarm, { tone: "warn", title: row.title });
       assert.deepStrictEqual(outcome.retry, row.retry);
@@ -99,7 +122,14 @@ describe("a 200 answer becomes a toast when every ticked file took the model, el
 
 describe("each per-file failure reads as the spec's words on its row", () => {
   const rows = [
-    { name: "a pin moved since the page loaded", result: { status: "changed_since_load" }, words: "Not changed — the file changed after this page loaded" },
+    { name: "a file that could not be written", result: { status: "refused", reason: "x", code: "write_failed" }, words: "Not changed — the file could not be written" },
+    { name: "a write that would touch another line", result: { status: "refused", reason: "x", code: "read_back" }, words: "Not changed — only the lines you chose may change, and more would have" },
+    {
+      name: "a way back to a release whose copy cannot be verified",
+      result: { status: "refused", reason: "x", code: "release_unverified" },
+      words: "Not changed — the level it ships with could not be verified. Run glass-atrium update, then apply again",
+    },
+    { name: "a value moved since the page loaded", result: { status: "changed_since_load" }, words: "Not changed — the file changed after this page loaded" },
     { name: "a refusal the screen has no words for keeps the server's reason", result: { status: "refused", reason: "More than one model line" }, words: "Not changed — more than one model line" },
     { name: "the screen's own words follow the code, whatever the reason text", result: { status: "refused", reason: "Reworded by the server", code: "outside_folder" }, words: "Not changed — the file is outside the agents folder" },
     { name: "a reason text with no code is never matched to the screen's words", result: { status: "refused", reason: "File is outside the agents folder" }, words: "Not changed — file is outside the agents folder" },
@@ -113,9 +143,19 @@ describe("each per-file failure reads as the spec's words on its row", () => {
 describe("an answer that wrote nothing is one crit alarm whose detail names the next step", () => {
   const rows = [
     { name: "400 → the server's validation message", answer: { status: 400, data: { error: "invalid_body", field: "model", reason: "must be a known model id" } }, detail: "must be a known model id" },
-    { name: "409 → another writer", answer: { status: 409, data: { error: "apply_in_progress", reason: "x" } }, detail: "Another process is writing agent files. Apply again when it finishes." },
+    { name: "409 → another apply", answer: { status: 409, data: { error: "apply_in_progress", reason: "x" } }, detail: "Another process is writing agent files. Apply again when it finishes." },
+    { name: "409 → the daemon's own apply", answer: { status: 409, data: { error: "daemon_apply_in_progress", reason: "x" } }, detail: "Another process is writing agent files. Apply again when it finishes." },
     { name: "no answer → the monitor did not answer", answer: { status: null, data: null }, detail: "The monitor did not answer. Apply again." },
-    { name: "another refusal keeps the server's reason", answer: { status: 503, data: { error: "model_roster_unavailable", reason: "the pricing roster is unreadable" } }, detail: "the pricing roster is unreadable" },
+    {
+      name: "an unreadable model list → effort alone still goes through",
+      answer: { status: 503, data: { error: "model_roster_unavailable", reason: "x" } },
+      detail: "The model list could not be read, so no model can be set. An effort can still be applied on its own.",
+    },
+    { name: "an unreadable agents folder", answer: { status: 503, data: { error: "agent_list_unavailable", reason: "x" } }, detail: "The agents folder could not be read. Refresh, then apply again." },
+    { name: "too many applies", answer: { status: 429, data: { error: "too_many_requests" } }, detail: "Too many applies in a short time. Wait a minute, then apply again." },
+    { name: "a page the monitor does not trust", answer: { status: 403, data: { error: "not_page_origin" } }, detail: "The monitor takes this change only from its own page. Reload the page, then apply again." },
+    { name: "a refusal the screen has no words for keeps the server's reason", answer: { status: 503, data: { error: "toString", reason: "some new refusal" } }, detail: "some new refusal" },
+    { name: "an answer with neither code nor reason", answer: { status: 500, data: null }, detail: "The monitor answered HTTP 500. Apply again." },
   ];
   for (const row of rows) {
     test(row.name, () => {
@@ -211,38 +251,39 @@ describe("the Effort cell reads the level in use and whose it is", () => {
 });
 
 function barText(props: Record<string, unknown>): { html: string; text: string } {
-  const html = getHtml(render("AgentBarMC", { count: 0, model: "", knownModels: KNOWN, isModelMissing: false, isApplying: false, onModel: () => {}, onApply: () => {}, onClear: () => {}, ...props }));
+  const html = getHtml(render("AgentBarMC", { count: 0, choice: { model: "", effort: "" }, knownModels: KNOWN, isChoiceMissing: false, isApplying: false, onChoose: () => {}, onApply: () => {}, onClear: () => {}, ...props }));
   return { html, text: textOf(html) };
 }
 
 describe("the selection bar reads its state in words", () => {
   test("nothing ticked → the invitation only, no controls", () => {
     const { html, text } = barText({});
-    assert.strictEqual(text, "Select agents to set one model for all of them");
+    assert.strictEqual(text, "Select agents to set their model or effort");
     assert.doesNotMatch(html, /<select|<button/);
   });
-  test("ticked → the count, the model choice in order, Apply naming the count and the Clear selection glyph button", () => {
+  test("ticked → the count, both choices starting at leave as is, Apply naming the count and the Clear selection glyph button", () => {
     const { html, text } = barText({ count: 3 });
     assert.match(text, /^3 selected .*Apply to 3 agents$/);
     const [clear] = [...html.matchAll(/<button[^>]*aria-label="Clear selection"[^>]*>/g)].map((m) => m[0]);
     assert.match(clear ?? "", /class="btn ghost icon ms-auto"/);
     assert.match(clear ?? "", /title="Clear selection"/);
-    const options = [...html.matchAll(/<option[^>]*value="([^"]*)"/g)].map((m) => m[1]);
-    assert.deepStrictEqual(options, ["", OPUS, SONNET, "inherit"]);
-    assert.match(html, /<option[^>]*value="inherit"[^>]*>No pin — session model</);
-    assert.match(html, /<option[^>]*value=""[^>]*>Choose a model</);
+    const selects = [...html.matchAll(/<select[^>]*>.*?<\/select>/gs)].map(([select]) => [...select.matchAll(/<option[^>]*value="([^"]*)"[^>]*>([^<]*)</g)].map((m) => [m[1], m[2]]));
+    assert.deepStrictEqual(selects, [
+      [["", "Model as is"], [OPUS, "Opus 5.5"], [SONNET, "Sonnet 5.5"], ["inherit", "No pin — session model"]],
+      [["", "Effort as is"], ...EFFORT_LEVELS.map((level) => [level, level]), [RELEASE_EFFORT_VALUE, "Release level"]],
+    ]);
   });
   test("one ticked → the singular", () => assert.match(barText({ count: 1 }).text, /Apply to 1 agent$/));
-  test("Apply with no model → the alert and the select's crit edge", () => {
-    const { html } = barText({ count: 3, isModelMissing: true });
+  test("Apply with neither chosen → the alert and the crit edge on both choices", () => {
+    const { html } = barText({ count: 3, isChoiceMissing: true });
     assert.match(html, /role="alert"[^>]*>(?:<[^>]+>)*✕/);
-    assert.match(textOf(html), /Choose a model first/);
-    assert.match(html, /<select[^>]*class="field field-select is-error"/);
+    assert.match(textOf(html), /Choose a model or an effort/);
+    assert.strictEqual((html.match(/<select[^>]*class="field field-select is-error"/g) ?? []).length, 2);
   });
   test("applying → Applying… and every bar control disabled", () => {
-    const { html, text } = barText({ count: 3, model: SONNET, isApplying: true });
+    const { html, text } = barText({ count: 3, choice: { model: SONNET, effort: "" }, isApplying: true });
     assert.match(text, /Applying…/);
-    assert.strictEqual((html.match(/disabled="true"/g) ?? []).length, 3);
+    assert.strictEqual((html.match(/disabled="true"/g) ?? []).length, 4);
   });
 });
 
@@ -275,6 +316,16 @@ describe("the card states", () => {
     assert.match(text, /deepest, costliest\. .*fastest, cheapest\./);
     assert.match(text, /How a spawn picks its model/);
     assert.match(text, /Where a pin lives/);
+  });
+  test("the card's ⓘ orders what decides a spawn's effort: the host's variable, the spawn's own, the agent's level, the session's", () => {
+    const info = render("AgentInfoMC", {});
+    const section = findNodes(info, (n) => n.type === "section" && n.props["aria-label"] === "How a spawn picks its effort");
+    assert.strictEqual(section.length, 1, "the effort order has a section of its own");
+    const [text] = section.map((n) => collectText(n).replace(/\s+/g, " "));
+    const order = [/CLAUDE_CODE_EFFORT_LEVEL/, /The spawn's own effort/, /script/, /The agent's level/, /The session's level/].map((word) => text.search(word));
+    assert.ok(order.every((at) => at >= 0), `each rank is named: ${text}`);
+    assert.deepStrictEqual(order, [...order].sort((a, b) => a - b), `ranks in order: ${text}`);
+    assert.match(collectText(info).replace(/\s+/g, " "), /a session already running is sure to use it only after a restart/);
   });
   // design.md §5.3 → a column's definition opens from the card's ⓘ, never from a hover-only title on its head
   test("the Model column's definition is a term in the card's ⓘ, worded as it was, and no title on the card carries it", () => {
