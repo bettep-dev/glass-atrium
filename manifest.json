@@ -1907,7 +1907,7 @@
     "hooks/test/injector-roster-docs-closed-set.bats": "0141a54474cf9e2b5e5b8f81c47b80217059d2ee96f1393610ea25e91e0a4778",
     "hooks/test/learning-pattern-label-fallback.bats": "f4443604cdc4ae754008966d659adfd77f61915da440a4593cb8fe2456d6c68f",
     "hooks/test/lib/ephemeral-pg.bash": "dc76eb1ce82d5390177e6b4f1290e149c8b68010a76a3216bf0b7873feb6c8e2",
-    "hooks/test/lib/forced-write.bash": "762bc0b0538152fcf3c5246536aec2d2a9b54258c07209f4607baf98e7102bfe",
+    "hooks/test/lib/forced-write.bash": "830798f87b89f4b9c6c6d53bdfd7dc75d184b123892b2db4c7e26f10806ad7fd",
     "hooks/test/lib/no-python3.bash": "f83a81e6d9654c1fe392351717a883d788bd88558a196740e8ca861797564269",
     "hooks/test/lib/open-stop.bash": "31dd5786f0409c19d12788e971550916fef4f04f4c367eea242b1235f397ac1f",
     "hooks/test/lib/pg-sandbox-recorder/usercustomize.py": "3b95b1187645b8a2abb403d32737a7de9a16b48b740ceb9bff38185e69130b4c",
