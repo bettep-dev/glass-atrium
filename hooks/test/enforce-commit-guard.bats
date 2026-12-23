@@ -346,6 +346,19 @@ ${padding}"
   done
 }
 
+@test "a blocked command that follows a quoted argument inside a global option's quoted substitution is blocked, with a space in its own argument" {
+  local cmd
+  for cmd in \
+    'git -C "$(cd "y z"; git -C ${D:-a b} reset --hard)" status' \
+    'git -C "$(cd "y z"; git -C `dirname \`pwd\`` reset --hard)" status'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+}
+
 # An alias defined in the command runs a subcommand no rule can read, so the definition is refused.
 @test "an alias defined in the command is blocked with code GIT-007, and the word alias elsewhere passes" {
   local cmd
