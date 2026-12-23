@@ -14,6 +14,7 @@ interface Database {
   /**
    * Two clients, not one over a pool that asks who is calling: a Prisma client sends the lookups of one tick together, in the
    * context of the first → a queue lookup could wait in the page reads' line, or be dropped with a page's caller.
+   * Two page reads can still share such a send → when the first one's caller leaves, the other is refused with it.
    */
   client: { pageRead: PrismaClient; other: PrismaClient };
 }

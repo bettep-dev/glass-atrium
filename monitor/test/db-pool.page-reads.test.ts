@@ -2,7 +2,7 @@
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/db-pool.page-reads.test.ts
 // A page read is held by a lock this file takes on its own connection, never by a sleep → no assertion depends on how fast the machine is.
 
-import test, { after, before } from "node:test";
+import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
@@ -56,9 +56,7 @@ before(async () => {
   registerAuditLogHook(app);
   // a page read that starts several queries at once, as the dashboard does, each held until releaseReads
   app.get("/api/probe/held", async (request, reply) => {
-    const prisma = getPrisma();
-    const hold = () => prisma.$queryRaw`SELECT pg_advisory_xact_lock_shared(${HOLD_KEY}::bigint)::text`;
-    return Promise.all(Array.from({ length: QUERIES_PER_READ }, hold)).catch((error: unknown) => respondDbFailure(request, reply, "/api/probe/held", error, "held read failed"));
+    return Promise.all(startHeldQueries(QUERIES_PER_READ)).catch((error: unknown) => respondDbFailure(request, reply, "/api/probe/held", error, "held read failed"));
   });
   app.get<{ Querystring: { caller: string } }>("/api/probe/quick", async (request, reply) => {
     const { caller } = request.query;
@@ -115,22 +113,43 @@ async function waitUntil(isDone: () => boolean | Promise<boolean>, what: string)
   }
 }
 
-/** Connections a held page read keeps busy right now, as the server sees them. */
+/** Queries on the caller's client, each keeping its connection until the hold is released. */
+function startHeldQueries(count: number): Promise<unknown>[] {
+  const prisma = getPrisma();
+  return Array.from({ length: count }, () => prisma.$queryRaw`SELECT pg_advisory_xact_lock_shared(${HOLD_KEY}::bigint)::text`);
+}
+
+/** Connections held queries keep busy right now, as the server sees them; pg_locks lists every database's locks → this one's alone. */
 async function getHeldCount(): Promise<number> {
-  const { rows } = await lockHolder.query<{ held: number }>("SELECT count(*)::int AS held FROM pg_locks WHERE locktype = 'advisory' AND objid = $1 AND NOT granted", [HOLD_KEY]);
+  const { rows } = await lockHolder.query<{ held: number }>(
+    `SELECT count(*)::int AS held FROM pg_locks
+     WHERE locktype = 'advisory' AND objid = $1 AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+    [HOLD_KEY],
+  );
   return rows[0]?.held ?? 0;
 }
 
 /** Sends `reads` held page reads and runs `work` once they hold every connection they can get; releases them after it. */
-async function withHeldReads<T>(reads: number, work: () => Promise<T>): Promise<T> {
+function withHeldReads<T>(reads: number, work: () => Promise<T>): Promise<T> {
+  const start = () => Array.from({ length: reads }, () => app.inject({ method: "GET", url: "/api/probe/held", headers: HEADERS }));
+  return withHeld(start, PAGE_READ_CONNECTIONS_MAX, work);
+}
+
+/** Runs `work` while work that is no page read holds every connection of the pool. */
+function withHeldPool<T>(work: () => Promise<T>): Promise<T> {
+  return withHeld(() => startHeldQueries(POOL_MAX_CONNECTIONS), POOL_MAX_CONNECTIONS, work);
+}
+
+async function withHeld<T>(start: () => Promise<unknown>[], connections: number, work: () => Promise<T>): Promise<T> {
   await lockHolder.query("SELECT pg_advisory_lock($1)", [HOLD_KEY]);
-  const held = Array.from({ length: reads }, () => app.inject({ method: "GET", url: "/api/probe/held", headers: HEADERS }));
+  // Prisma sends a query only once it is awaited → Promise.all starts them
+  const held = Promise.all(start());
   try {
-    await waitUntil(async () => (await getHeldCount()) >= PAGE_READ_CONNECTIONS_MAX, "page reads holding their whole share");
+    await waitUntil(async () => (await getHeldCount()) >= connections, `${connections} connections to be held`);
     return await work();
   } finally {
     await lockHolder.query("SELECT pg_advisory_unlock($1)", [HOLD_KEY]);
-    await Promise.all(held);
+    await held;
   }
 }
 
@@ -163,26 +182,37 @@ test("while page reads hold every connection they may take, a session polls, pos
   });
 });
 
-test("a page read whose caller left while it waited for a connection leaves the line at once and never runs its query", async () => {
-  const { port } = app.server.address() as AddressInfo;
-  const read = (caller: string, signal?: AbortSignal) => fetch(`http://127.0.0.1:${port}/api/probe/quick?caller=${caller}`, { signal });
-  const gone = new AbortController();
+describe("a page read whose caller left while it waited never runs its query, and one whose caller stayed does", () => {
+  // connects: how many connections the shared pool is asked for once the read is in the wait the row names
+  const rows = [
+    { name: "waiting for a place in the page reads' share", hold: (work: () => Promise<void>) => withHeldReads(POOL_MAX_CONNECTIONS, work), connects: 0 },
+    { name: "holding a place, waiting for a connection other work keeps", hold: withHeldPool<void>, connects: 1 },
+  ];
+  for (const [index, row] of rows.entries()) {
+    test(row.name, async (t) => {
+      const { port } = app.server.address() as AddressInfo;
+      const read = (caller: string, signal?: AbortSignal) => fetch(`http://127.0.0.1:${port}/api/probe/quick?caller=${caller}`, { signal });
+      const caller = { left: `left-${index}`, stayed: `stayed-${index}` };
+      const gone = new AbortController();
 
-  const { queries } = await recordQueries(async () => {
-    let kept: Promise<Response> | undefined;
-    await withHeldReads(POOL_MAX_CONNECTIONS, async () => {
-      const left = read("left", gone.signal).catch(() => null);
-      await waitUntil(() => arrivedCallers.has("left"), "the read to reach the server");
-      gone.abort();
-      await left;
-      await waitUntil(() => closedCallers.has("left"), "the server to see its caller leave");
-      kept = read("stayed");
-      await waitUntil(() => arrivedCallers.has("stayed"), "the second read to reach the server");
+      const { queries } = await recordQueries(async () => {
+        let kept: Promise<Response> | undefined;
+        await row.hold(async () => {
+          const connect = t.mock.method(pg.Pool.prototype, "connect");
+          const left = read(caller.left, gone.signal).catch(() => null);
+          await waitUntil(() => arrivedCallers.has(caller.left) && connect.mock.callCount() >= row.connects, "the read to reach its wait");
+          gone.abort();
+          await left;
+          await waitUntil(() => closedCallers.has(caller.left), "the server to see its caller leave");
+          kept = read(caller.stayed);
+          await waitUntil(() => arrivedCallers.has(caller.stayed), "the second read to reach the server");
+        });
+        assert.equal((await kept)?.status, 200, "a caller that stayed gets its turn");
+        await waitUntil(() => settledReads.has(caller.left) && settledReads.has(caller.stayed), "both reads to settle");
+      });
+
+      assert.deepEqual([settledReads.get(caller.left), settledReads.get(caller.stayed)], ["refused", "answered"]);
+      assert.equal(queries.filter((query) => query === QUICK_QUERY).length, 1, "only the caller that stayed ran the query");
     });
-    assert.equal((await kept)?.status, 200, "a caller that stayed gets its turn");
-    await waitUntil(() => settledReads.size === 2, "both reads to settle");
-  });
-
-  assert.deepEqual(Object.fromEntries(settledReads), { left: "refused", stayed: "answered" });
-  assert.equal(queries.filter((query) => query === QUICK_QUERY).length, 1, "only the caller that stayed ran the query");
+  }
 });
