@@ -138,6 +138,7 @@ get_stop_state() {
     "earlier block, no command|${TEAMMATE_KIND}|work block work text|||none,kept"
     "block in the stop's own message, command unreported|${TEAMMATE_KIND}|command:b1|${block}||command-unreported,kept"
     "transcript cut before its start, command inside the window|${TEAMMATE_KIND}|pad command:b1 text||2500|command-unreported,sent"
+    "entries of no known shape around the command|${TEAMMATE_KIND}|block odd command:b1 odd text|||command-unreported,sent"
     "last line still being written|${TEAMMATE_KIND}|block command:b1 torn|||none,kept"
     "one-shot subagent|subagent|command:b1 text|||none,kept"
     "agent with no sidecar|none|command:b1 text|||none,kept"

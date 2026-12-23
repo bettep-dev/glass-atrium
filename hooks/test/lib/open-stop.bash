@@ -26,7 +26,7 @@ open_stop_sandbox() {
 # transcript, oldest entry first: work (a tool call and its result) · text (a closing message with no
 # block) · block (a message holding a complete [COMPLETION] block) · mention (prose that names the block
 # without holding one) · pad (about 4 KB of plain text) · structured (a consumed StructuredOutput call) ·
-# torn (a last line cut mid-write) · and, for the background command <id>: command:<id> (started with the
+# torn (a last line cut mid-write) · odd (JSON entries of no known shape) · and, for the background command <id>: command:<id> (started with the
 # call flag) · moved:<id> (a foreground call the host moved to the background) · notice:<id>, failed:<id>
 # (its end notice) · progress:<id> (a notice that reports no end) · blob:<id> (the host's second copy of the
 # end notice) · quoted:<id> (the notice text inside a tool result) · stopped:<id> (the agent's own TaskStop);
@@ -51,6 +51,9 @@ write_agent() {
       pad) write_agent_text "${pad// /x}" ;;
       structured) write_agent_call toolu_so StructuredOutput '{"summary": "ok"}' '{}' ;;
       torn) printf '{"type": "assis' ;;
+      odd) printf '%s\n' '[1]' '"x"' '{"type": "user", "toolUseResult": 3}' '{"type": "attachment"}' \
+        '{"type": "user", "toolUseResult": {"backgroundTaskId": 7, "task_id": [], "task_type": 1}}' \
+        '{"type": "attachment", "attachment": {"commandMode": "task-notification", "prompt": 5}}' ;;
       command:*) write_agent_call "toolu_${token#*:}" Bash '{"command": "make long", "run_in_background": true}' \
         "$(jq -nc --arg i "${token#*:}" '{stdout: "", backgroundTaskId: $i, backgroundOutputPath: "/tmp/\($i).output"}')" ;;
       moved:*) write_agent_call "toolu_${token#*:}" Bash '{"command": "make long"}' \
