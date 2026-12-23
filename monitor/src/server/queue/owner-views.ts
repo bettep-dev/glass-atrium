@@ -249,7 +249,15 @@ export interface ClosedCallView extends CallViewFacts {
 }
 
 /** Reads `prompt_calls` back. */
-export const storedCallsSchema = z.array(z.object({ tool: z.string(), target: z.string().nullable(), isWithheld: z.boolean(), reportedAt: z.string() }));
+export const storedCallsSchema = z.array(
+  z.object({
+    tool: z.string(),
+    target: z.string().nullable(),
+    isWithheld: z.boolean(),
+    reportedAt: z.string(),
+    press: z.object({ callId: z.string(), state: z.enum(["sent", "taken"]) }).optional(),
+  }),
+);
 
 /** One call as `prompt_calls` stores it: the report's own display form, without the call id the report store keeps to itself. */
 export type StoredPromptCall = z.infer<typeof storedCallsSchema>[number];
@@ -265,7 +273,18 @@ export interface PromptCallView {
   reportedAt: string;
 }
 
-/** A permission prompt as a local hook reported it: an unauthenticated claim, for display only; its wait began at the item's `askedAt`. */
+/**
+ * What became of the owner's deny on the newest call.
+ * - sent: on record, not collected yet · denied: the hook collected it, which proves nothing of what the host did then
+ * - not_taken: not collected in time, or lost in a monitor restart → the call takes no other press
+ */
+export interface PromptPressView {
+  state: "sent" | "denied" | "not_taken";
+  /** The monitor's fixed words for it. */
+  notice: string;
+}
+
+/** A permission prompt as a local hook reported it: an unauthenticated claim; its wait began at the item's `askedAt`. */
 export interface PromptFacts {
   asker: PromptAsker;
   /** Oldest first; past one, some may already be answered. Empty → no tool was reported. */
@@ -273,6 +292,10 @@ export interface PromptFacts {
   /** The host still shows the wait; false → "not confirmed", since `confirmedAt` where it ever was, and on every closed item. */
   isConfirmed: boolean;
   confirmedAt: string | null;
+  /** What a deny of the agent's held call must name, and nothing else of the call; null → no call of it takes one now, as on every closed item. */
+  heldCall: Pick<HeldCall, "id" | "digest"> | null;
+  /** null → the newest call was not pressed, or a call newer than the pressed one is held. */
+  press: PromptPressView | null;
 }
 
 /** How the owner's answer was made; its time is the item's `answeredAt`. */
@@ -727,12 +750,29 @@ function getPromptFacts(item: QueueItem, now: Date): PromptFacts | null {
   if (item.promptReportId === null) return null;
   const calls = storedCallsSchema.parse(item.promptCalls);
   const confirmedAt = item.promptConfirmedAt;
+  // without a call nobody knows which agent waits → no agent's held call is offered
+  const heldCall = item.status === "open" && calls.length > 0 ? heldCalls.findPressable({ sessionId: item.sessionId, agentId: item.promptAgentId }) : null;
   return {
     asker: getPromptAsker(item, calls.length > 0),
     calls: calls.map(toPromptCallView),
     isConfirmed: item.status === "open" && confirmedAt !== null && now.getTime() - confirmedAt.getTime() < PROMPT_CONFIRMED_MS,
     confirmedAt: confirmedAt?.toISOString() ?? null,
+    heldCall,
+    press: heldCall === null ? getPressView(calls.at(-1)?.press) : null,
   };
+}
+
+const PRESS_NOTICE: Record<PromptPressView["state"], string> = {
+  sent: "Deny sent, not yet taken: the waiting permission hook has not collected it.",
+  denied: "Denied: the permission hook collected the deny, for this one call.",
+  not_taken: "Deny not taken: the permission hook did not collect it in time. Answer in the session's terminal; this call cannot be denied here again.",
+};
+
+// `sent` is all a row can say of a deny that was never collected → the store alone knows whether it still waits
+function getPressView(press: StoredPromptCall["press"]): PromptPressView | null {
+  if (press === undefined) return null;
+  const state = press.state === "taken" ? "denied" : heldCalls.hasRelease(press.callId) ? "sent" : "not_taken";
+  return { state, notice: PRESS_NOTICE[state] };
 }
 
 function getPromptAsker(item: Pick<QueueItem, "promptAgentId" | "promptAgentType">, hasCall: boolean): PromptAsker {
@@ -744,7 +784,7 @@ function getAgentIdTail(agentId: string): string {
   return getDisplayText(agentId.slice(-AGENT_ID_TAIL_LENGTH), AGENT_ID_TAIL_LENGTH);
 }
 
-function toPromptCallView({ target, ...call }: StoredPromptCall): PromptCallView {
+function toPromptCallView({ target, press: _press, ...call }: StoredPromptCall): PromptCallView {
   return { ...call, summary: DIALOG_BY_TOOL.get(call.tool) === "plan" ? PLAN_SUMMARY : target };
 }
 

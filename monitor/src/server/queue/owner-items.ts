@@ -1,14 +1,17 @@
-// Owner-side item transitions: answer (decision), reply and Seen (report), Later (any open item), Resend, relay redaction.
-// Each one is a status-guarded update, so a concurrent transition loses with a conflict instead of overwriting.
+// Owner-side item transitions: answer (decision), reply and Seen (report), Later (any open item), Resend, relay redaction,
+// and the press that denies a held permission call.
+// Each item transition is a status-guarded update, so a concurrent transition loses with a conflict instead of overwriting.
 
 import type { Prisma, QueueItem, QueueItemStatus, QueueItemWithdrawReason } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { QueueRequestError } from "./errors.js";
+import { type CallPress, heldCalls } from "./held-calls.js";
 import { putItemImages } from "./images.js";
-import { SECRET_APPROVAL_CODE, putPromptItemSeen } from "./items.js";
+import { SECRET_APPROVAL_CODE, putPressSent, putPromptItemSeen } from "./items.js";
 import { canResend } from "./owner-views.js";
+import { type Press, createPress } from "./presses.js";
 import { lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 import type { AnswerBody, ReplyBody } from "./schemas.js";
@@ -20,7 +23,7 @@ export const RELAY_REDACTION_MARKER = "[relay text redacted by the owner]";
 /** What an owner act on an item the monitor withdrew is answered with. */
 const MONITOR_WITHDRAWAL: Record<QueueItemWithdrawReason, string> = {
   monitor_request_gone: "the monitor withdrew this item because its request is gone; nothing was approved",
-  prompt_closed: "the monitor withdrew this item because its permission prompt is closed; the queue allowed and denied nothing",
+  prompt_closed: "the monitor withdrew this item because its permission prompt is closed; the withdrawal allowed and denied nothing",
 };
 
 /** Answer + its record (route, page-origin signal) in one guarded write; a secret-approval item's answer also decides its request. */
@@ -41,7 +44,7 @@ export async function putAnswer(id: number, body: AnswerBody, signal: PageOrigin
 export async function putReply(id: number, body: ReplyBody, signal: PageOriginSignal): Promise<void> {
   const item = await getOpenItemOrThrow(id, "report");
   if (item.promptReportId !== null) {
-    throw new QueueRequestError(409, "not_replyable", "a permission prompt is answered in the session's terminal; this page cannot answer it");
+    throw new QueueRequestError(409, "not_replyable", "a permission prompt takes no reply; answer it in the session's terminal");
   }
   // one transaction → a reply that loses the open race claims no image
   await getPrisma().$transaction(async (tx) => {
@@ -106,6 +109,27 @@ export async function putRedaction(id: number, record: (tx: Prisma.TransactionCl
     if (moved === 0) await throwNotRedactable(tx, id);
     await record(tx);
   });
+}
+
+/**
+ * The owner's deny of one held call, in this order: the store takes it, the record commits, the item says "sent", the hook may collect it.
+ * - no record → no release, and a call still held takes a press again
+ * - an item that could not be marked keeps no deny from its hook
+ * @param source - the door the press came through, with the device behind it
+ * @throws QueueRequestError as HeldCallRepository.createRelease and createPress do; an allow is refused by the first, before anything is written
+ */
+export async function putPress(press: CallPress, source: Pick<Press, "door" | "deviceId">): Promise<void> {
+  const { nonceHash, ...agent } = heldCalls.createRelease(press);
+  try {
+    await createPress({ nonceHash, pressed: "deny", ...source });
+  } catch (error) {
+    heldCalls.deleteRelease(press.id);
+    throw error;
+  }
+  const ids = { callId: press.id, door: source.door };
+  await putPressSent(agent, press.id).catch((error: unknown) => logger.warn({ err: error, ...ids }, "deny recorded but not marked on its item — the hook still gets it"));
+  heldCalls.setReleased(press.id);
+  logger.info(ids, "held permission call denied by the owner — its hook may collect the deny once");
 }
 
 async function putAnswerRow(id: number, body: AnswerBody, signal: PageOriginSignal, answeredAt: Date = new Date()): Promise<void> {

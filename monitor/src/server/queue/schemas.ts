@@ -200,6 +200,12 @@ export const heldCallClaimSchema = z.strictObject({ id: z.uuid(), nonce: z.strin
 /** The owner page's read of one held call: its id and nothing else. */
 export const heldCallViewSchema = z.strictObject({ params: z.strictObject({ id: z.uuid() }), query: z.strictObject({}) });
 
+/** The owner's press on one held call; an allow is read so that its refusal can say why (held-calls.ts → createRelease). */
+export const heldCallPressSchema = z.strictObject({
+  params: z.strictObject({ id: z.uuid() }),
+  body: z.strictObject({ digest: sha256Hex, answer: z.enum(["deny", "allow"]) }),
+});
+
 export const emptyBodySchema = z.strictObject({});
 
 export const answerBodySchema = z

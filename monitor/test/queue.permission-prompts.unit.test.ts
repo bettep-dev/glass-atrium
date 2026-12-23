@@ -86,6 +86,21 @@ describe("one report per waiting agent", () => {
   });
 });
 
+test("the owner's deny is kept with the agent's newest call alone, and its collect only where that call carries it", async () => {
+  const { store } = createStore();
+  for (const agent of [null, SUBAGENT]) for (const target of ["npm", "make"]) await store.open(buildInput({ agent, target }), DEPS);
+  const getPresses = () => store.findAll().map((report) => report.calls.map(({ press }) => press ?? null));
+
+  store.putPressSent(SESSION.first, null, "call-1");
+  store.putPressSent(SESSION.second, null, "call-2");
+  store.putPressTaken("call-2");
+  const sent = getPresses();
+  store.putPressTaken("call-1");
+
+  assert.deepEqual(sent, [[null, { callId: "call-1", state: "sent" }], [null, null]]);
+  assert.deepEqual(getPresses(), [[null, { callId: "call-1", state: "taken" }], [null, null]]);
+});
+
 describe("a prompt the host only gave notice of", () => {
   const notice = { sessionId: SESSION.first, promptId: TURN.first };
 

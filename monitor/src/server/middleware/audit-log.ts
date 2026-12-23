@@ -70,6 +70,8 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   // A held permission call, session-only: this row is the start of the hold and insertHeldCallEnd writes its end → the hook's polls
   // between them (ask, collect) are not covered, as each would add a row every few seconds
   ["/api/queue/held-calls/open", HELD_CALL_RESOURCE],
+  // The owner's press on one: the row names the call, the door and a device's id, never the one-time value or its hash
+  ["/api/queue/owner/held-calls/:id/press", HELD_CALL_RESOURCE],
   // Session image upload: the row's change names the uploading session and the stored image id, never the bytes or the name
   ["/api/queue/attachments", "queue-image"],
   // Session lifecycle (SessionStart / SessionEnd and a name update): one row per call, naming the session, never its paths or name

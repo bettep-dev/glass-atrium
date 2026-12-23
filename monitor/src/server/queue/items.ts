@@ -8,9 +8,10 @@ import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import type { PullClaim } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
+import { type CallAgent, type CollectedDeny, heldCalls } from "./held-calls.js";
 import { ITEM_IMAGES_ARGS, type SessionImageView, type SessionUploadView, getSessionImageViews, getSessionUploadViews, putItemImages } from "./images.js";
 import { DEVIATION_STATUSES, NOT_PROBE_ITEM_FILTER, type RelaySender, type RelaySenderRow, SENDER_ARGS, type StoredPromptCall, toRelaySender } from "./owner-views.js";
-import type { PromptCall, PromptReport } from "./permission-prompts.js";
+import { type PromptCall, type PromptPress, type PromptReport, permissionPrompts } from "./permission-prompts.js";
 import { lockSession } from "./registry.js";
 import { SECRET_REQUEST_LIMIT, secretRequests } from "./scan-approvals.js";
 import type { PostItemBody, SecretApprovalBody } from "./schemas.js";
@@ -39,7 +40,7 @@ const SECRET_APPROVAL_ITEM = {
 /** A permission-prompt item's fixed text → a call's text stays in its own column, where the page shows it as data. */
 const PROMPT_ITEM = {
   title: "Waiting at a permission prompt",
-  body: "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page cannot.",
+  body: "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page can at most deny it.",
 } as const;
 
 /** The session's notice for an item the monitor withdrew: fixed words, never a captured line, hash, path or rule, nor a prompt's target. */
@@ -47,7 +48,7 @@ const WITHDRAWAL_NOTICE: Record<QueueItemWithdrawReason, string> = {
   monitor_request_gone:
     "Withdrawn by the monitor: the scan approval request is gone (expired or lost in a monitor restart) before the owner answered. " +
     "Nothing was approved and nothing was declined. To try again, retry the write; it registers a fresh request to post.",
-  prompt_closed: "Withdrawn by the monitor: the permission prompt this item showed is closed. The queue neither allowed nor denied anything.",
+  prompt_closed: "Withdrawn by the monitor: the permission prompt this item showed is closed. The withdrawal itself allowed and denied nothing.",
 };
 
 export interface QueueItemView {
@@ -140,7 +141,7 @@ export async function putPromptItem(report: PromptItemReport, confirmedAt: Date 
 }
 
 /**
- * The prompts are over → their items leave the owner's list; nothing is allowed or denied.
+ * The prompts are over → their items leave the owner's list; the withdrawal allows and denies nothing.
  * An item the owner marked as read stays as it is.
  * @returns how many items it closed
  */
@@ -154,6 +155,43 @@ export async function withdrawPromptItems(target: PromptItemTarget, client: Pris
  */
 export async function putPromptItemSeen(promptReportId: string): Promise<boolean> {
   return (await closePromptItems({ promptReportId }, Prisma.sql`"status" = 'seen'`, getPrisma())) === 1;
+}
+
+/**
+ * A deny on the agent's held call is on record → its open item says "sent", with the newest call it shows.
+ * The report in memory is told first → a sweep pass writes the same again should this write fail.
+ */
+export async function putPressSent({ sessionId, agentId }: CallAgent, callId: string): Promise<void> {
+  permissionPrompts.putPressSent(sessionId, agentId, callId);
+  const press: PromptPress = { callId, state: "sent" };
+  await getPrisma().$executeRaw`
+    UPDATE "monitor"."queue_items"
+    SET "prompt_calls" = jsonb_set("prompt_calls", '{-1,press}', ${JSON.stringify(press)}::jsonb), "updated_at" = now()
+    WHERE ${getPromptTargetWhere({ sessionId, promptAgentId: agentId, hasCall: true })} AND "status" = 'open'`;
+}
+
+/**
+ * Hands the hook its deny, once (held-calls.ts → collect), and lets the item say so.
+ * The item's write is not awaited → no database trouble keeps a deny from its hook.
+ */
+export function takeDeny(callId: string, nonce: string): CollectedDeny | null {
+  const deny = heldCalls.collect(callId, nonce);
+  if (deny === null) return null;
+  permissionPrompts.putPressTaken(callId);
+  void putPressTaken(callId).catch((error: unknown) => logger.warn({ err: error, callId }, "deny collected by its hook but not marked on its item — the item reads as not taken after a restart"));
+  return deny;
+}
+
+/** In any status: the item may have closed between the press and the collect. */
+async function putPressTaken(callId: string): Promise<void> {
+  await getPrisma().$executeRaw`
+    UPDATE "monitor"."queue_items"
+    SET "updated_at" = now(),
+        "prompt_calls" = (
+          SELECT jsonb_agg(CASE WHEN c.call #>> '{press,callId}' = ${callId} THEN jsonb_set(c.call, '{press,state}', '"taken"') ELSE c.call END ORDER BY c.place)
+          FROM jsonb_array_elements("prompt_calls") WITH ORDINALITY AS c(call, place)
+        )
+    WHERE "prompt_report_id" IS NOT NULL AND "prompt_calls" @> ${JSON.stringify([{ press: { callId } }])}::jsonb`;
 }
 
 /** Closes the open items and drops their calls' targets in one write → no closed item keeps what a call asked for. */
@@ -295,8 +333,8 @@ function buildPromptRow(report: PromptItemReport) {
   } satisfies Prisma.QueueItemUncheckedCreateInput;
 }
 
-function toStoredCall({ tool, target, isWithheld, reportedAt }: Omit<PromptCall, "id">): StoredPromptCall {
-  return { tool, target, isWithheld, reportedAt: reportedAt.toISOString() };
+function toStoredCall({ tool, target, isWithheld, reportedAt, press }: Omit<PromptCall, "id">): StoredPromptCall {
+  return { tool, target, isWithheld, reportedAt: reportedAt.toISOString(), ...(press === undefined ? {} : { press }) };
 }
 
 function getSourceFacts(item: SourceRow & { fromSession: RelaySenderRow | null }): SourceFacts {

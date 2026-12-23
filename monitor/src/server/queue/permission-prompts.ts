@@ -44,6 +44,12 @@ export interface PromptReportInput extends PromptNotice {
 
 type PromptIdentity = Pick<PromptReport, "sessionId" | "promptId" | "agent">;
 
+/** The owner's one deny on the held call `callId`: `sent` once its press is on record, `taken` once the hook collected it. */
+export interface PromptPress {
+  readonly callId: string;
+  readonly state: "sent" | "taken";
+}
+
 /** One call the prompt asks about; `target` null with `isWithheld` false → the tool shows its name alone. */
 export interface PromptCall {
   readonly id: string;
@@ -51,6 +57,8 @@ export interface PromptCall {
   readonly target: string | null;
   readonly isWithheld: boolean;
   readonly reportedAt: Date;
+  /** Absent → never pressed. */
+  readonly press?: PromptPress | undefined;
 }
 
 export interface PromptReport {
@@ -116,6 +124,22 @@ export class PermissionPromptRepository {
    */
   openListed(sessionId: string, listedAt: Date): void {
     this.putReport({ sessionId, promptId: null, agent: null }, [], listedAt, null);
+  }
+
+  /** A deny was sent for the agent's held call: its newest call keeps that, as an agent's held call is its newest one. */
+  putPressSent(sessionId: string, agentId: string | null, callId: string): void {
+    const report = this.findByAgent(sessionId, agentId);
+    const newest = report?.calls.at(-1);
+    if (report === null || newest === undefined) return;
+    this.reports.set(report.id, { ...report, calls: [...report.calls.slice(0, -1), { ...newest, press: { callId, state: "sent" } }] });
+  }
+
+  /** The hook collected that deny; no call carries it → nothing changes. */
+  putPressTaken(callId: string): void {
+    for (const [id, report] of this.reports) {
+      if (!report.calls.some((call) => call.press?.callId === callId)) continue;
+      this.reports.set(id, { ...report, calls: report.calls.map((call) => (call.press?.callId === callId ? { ...call, press: { callId, state: "taken" } } : call)) });
+    }
   }
 
   /** Copies, in the order the agents began to wait. */

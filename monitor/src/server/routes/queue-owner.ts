@@ -4,15 +4,17 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
 import { type AuditChangeCarrier, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
+import { type AnswerSettings, getAnswerSettings } from "../queue/answer-settings.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
-import { putAnswer, putLater, putRedaction, putReply, putResend, putSeen } from "../queue/owner-items.js";
+import { putAnswer, putLater, putPress, putRedaction,putReply, putResend, putSeen } from "../queue/owner-items.js";
 import { getCallViewOrThrow, getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import {
   answerBodySchema,
   emptyBodySchema,
+  heldCallPressSchema,
   heldCallViewSchema,
   imageServeSchema,
   imageUploadQuerySchema,
@@ -23,6 +25,7 @@ import {
   recentResumesQuerySchema,
   replyBodySchema,
 } from "../queue/schemas.js";
+import { getAdmittedDevice } from "../remote/gate.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition } from "../response-headers.js";
 import type { QueueRouteOptions } from "./queue.js";
@@ -47,6 +50,7 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   registerReadRoutes(app, options.cliPath);
   registerScanApprovalReadRoute(app);
   registerCallViewRoute(app, options.scannerPath);
+  registerPressRoute(app, options.getAnswerSettings ?? getAnswerSettings);
   registerRecentResumesRoute(app);
   registerOrderHistoryRoute(app);
   registerRelayRoutes(app);
@@ -101,6 +105,27 @@ function registerCallViewRoute(app: FastifyInstance, scannerPath: string): void 
       schema: heldCallViewSchema,
       input: { params: request.params, query: request.query },
       work: ({ params }) => getCallViewOrThrow(params.id, scannerPath),
+    });
+  });
+}
+
+// The page on this Mac and a registered device send it alike; the device the gate admitted, never the body, says which one pressed
+function registerPressRoute(app: FastifyInstance, getSettings: () => Promise<AnswerSettings>): void {
+  app.post("/api/queue/owner/held-calls/:id/press", async (request, reply) => {
+    // set before the id and body checks → their 400s carry it too
+    reply.headers(NO_COPY_HEADERS);
+    return handleParsed(request, reply, {
+      route: "/api/queue/owner/held-calls/:id/press",
+      schema: heldCallPressSchema,
+      input: { params: request.params, body: request.body },
+      work: async ({ params: { id }, body }) => {
+        const device = getAdmittedDevice(request);
+        const source = device === null ? ({ door: "local", deviceId: null } as const) : ({ door: "device", deviceId: device.id } as const);
+        setAuditTarget(request, { callId: id, door: source.door, ...(device === null ? {} : { deviceId: String(device.id) }) });
+        if ((await getSettings()).level === "off") throw new QueueRequestError(409, "answering_off", "answering from this page is off; answer in the session's terminal");
+        await putPress({ id, ...body }, source);
+        return { ok: true };
+      },
     });
   });
 }
