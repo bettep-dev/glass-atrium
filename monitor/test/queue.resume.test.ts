@@ -733,6 +733,29 @@ describe("owner send to another session", () => {
     assert.deepEqual([await getStatus(itemId), await findSentOn(itemId), harness.fake.calls.length], ["delivering", null, 1]);
   });
 
+  test("a receiver that ended is resumed with each sent-on answer named as another session's item, and its own decision still named as its own", async () => {
+    const [sessionId, receiver] = [await seedSession({ cwd: newFixtureDir("former") }), await seedLiveSession(newFixtureDir("ended-receiver"))];
+    const report = await createItem({ kind: "report", sessionId, title: "Nightly sweep report", body: "Sweep finished with 3 stale branches.", linkedDocIds: [], attachmentIds: [] });
+    await putReply(report.id, { text: "Delete the stale branches.", attachmentIds: [] }, "fetch_metadata");
+    const originalIds = [await seedItem(sessionId, "unacked"), BigInt(report.id)];
+    for (const itemId of originalIds) await sendOn(itemId, receiver);
+    const sentOnItems = await getPrisma().queueItem.findMany({ where: { sentOnFromId: { in: originalIds } }, select: { id: true } });
+    const ownItemId = await seedItem(receiver, "answered");
+    await setExited(receiver);
+    const harness = buildHarness([receiver]);
+
+    await runPasses(harness, 2);
+
+    const envelopes = harness.fake.calls[0]?.args[3]?.split("\n\n") ?? [];
+    const getSubject = (itemId: bigint) => envelopes.find((envelope) => envelope.includes(` item ${itemId} · msg `))?.split("\n")[1] ?? "";
+    assert.deepEqual([harness.fake.calls.length, sentOnItems.length], [1, 2]);
+    for (const { id } of sentOnItems) {
+      assert.match(getSubject(id), /another session posted/, `item ${id} is named another session's`);
+      assert.doesNotMatch(getSubject(id), /\byour\b/i, `item ${id} is not named the receiver's own`);
+    }
+    assert.equal(getSubject(ownItemId), "The owner answered your Atrium queue decision.");
+  });
+
   const lateReceivers = [
     { name: "ends", data: { state: "exited", exitReason: "ended" } },
     { name: "registers again as a probe", data: { isProbe: true } },
@@ -909,8 +932,8 @@ describe("session marker", () => {
 describe("resume payload and argv", () => {
   test("the payload carries every envelope, the owner-authority clause and the register-then-wait instruction with the CLI literal", () => {
     const items = [
-      { id: 41, kind: "decision" as const, msgId: randomUUID() },
-      { id: 42, kind: "report" as const, msgId: randomUUID() },
+      { id: 41, kind: "decision" as const, msgId: randomUUID(), isSentOn: false },
+      { id: 42, kind: "report" as const, msgId: randomUUID(), isSentOn: false },
     ];
 
     const payload = buildResumePayload(items, CLI_PATH);
@@ -930,7 +953,7 @@ describe("resume payload and argv", () => {
   });
 
   test("an owner message goes out under its own header and subject, and the preamble names messages beside answers", () => {
-    const message = { id: 43, kind: "message" as const, msgId: randomUUID() };
+    const message = { id: 43, kind: "message" as const, msgId: randomUUID(), isSentOn: false };
 
     const payload = buildResumePayload([message], CLI_PATH);
 
