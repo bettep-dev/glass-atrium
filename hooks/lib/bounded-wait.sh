@@ -2,7 +2,7 @@
 # bounded-wait.sh — run_with_deadline, a hook's bounded wait where no timeout binary exists (stock macOS ships none).
 # The command may be a shell function, so a hook bounds a whole step of its own, not only one executable.
 # A process that leaves the command's group is out of its reach; a nested run_with_deadline ends by its own deadline.
-# Bash 3.2+ (macOS stock), no other tool.
+# Bash 3.2+ (macOS stock), sh and sleep.
 
 # An inherited _BOUNDED_WAIT_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
 unset -v _BOUNDED_WAIT_LOADED 2>/dev/null || true
@@ -17,7 +17,7 @@ readonly DEADLINE_STATUS=124
 
 # Runs "$@" on the caller's stdin; a command still running after <seconds> is killed with its process group.
 # A TERM, INT or HUP to the caller goes on to that group, and to the caller itself once the command has ended.
-# Returns: the command's own status, or DEADLINE_STATUS when the deadline came first — never with a child left running.
+# Returns, once the command and the watchdog have ended: the command's own status, or DEADLINE_STATUS past the deadline.
 run_with_deadline() {
   local monitor=+m caller_traps caught="" command_pid="" watchdog_pid="" status=0 watchdog_status=0
   [[ $- != *m* ]] || monitor=-m
