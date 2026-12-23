@@ -8,14 +8,16 @@
 //     monitor.model_config rows: snapshotted in before(), restored byte-for-byte in after() (updated_at included).
 //   - External surfaces (daemon-config.json / agents dir / apply-lock)
 //     are tmpdir fixtures injected via the MODEL_CONFIG_* env seams — the live harness
-//     files are never touched. The pricing SoT roster is a tmpdir fixture too
+//     files are never touched. The release copies come from an ATRIUM_UPDATE_STATE_DIR
+//     fixture and the manifest beside the agents dir fixture. The pricing SoT roster is a tmpdir fixture too
 //     (PRICING_SOT_PATH seam; the roster is read per request, no server-side cache).
 //   - Audit single-writer (AC-9): the real audit-log middleware is registered on the
 //     test app; rows are scrubbed by target_table in after().
 
-import test, { after, before } from "node:test";
+import test, { after, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   mkdirSync,
@@ -96,6 +98,8 @@ let applyLockPath: string;
 let researcherPath: string;
 let registryPath: string;
 let pricingSotPath: string;
+let manifestPath: string;
+let releaseCopyDir: string;
 
 // Registry fixture — glass-atrium-zz-hand-added.md is on disk only, an agent file added by hand.
 const REGISTRY_FIXTURE = {
@@ -121,6 +125,22 @@ const RESEARCHER_TEXT = [
   "---",
   "",
   "model: this body line is prose, never the pin",
+  "Research body.",
+  "",
+].join("\n");
+
+// The release ships this agent with an effort line; the trailing note tells the shipped line from a plain `effort: high`.
+const RELEASE_EFFORT_LINE = "effort: high # reads many sources";
+const RELEASED_RESEARCHER_TEXT = [
+  "---",
+  "name: glass-atrium-intel-researcher",
+  'description: "Web research with cited sources. Use for evidence gathering."',
+  RELEASE_EFFORT_LINE,
+  "tools: [Read, WebSearch]",
+  "scope: INTEL",
+  "---",
+  "",
+  "effort: this body line is prose, never the level",
   "Research body.",
   "",
 ].join("\n");
@@ -165,6 +185,22 @@ function writeAgentFixtures(): void {
     agentMarkdown("glass-atrium-zz-odd-pin", ['model: "<b>opus</b>"']),
     "utf8",
   );
+}
+
+/** Installed manifest and stored release copies: one agent shipped with a level, one without, one whose stored copy is of another release. */
+function writeReleaseFixtures(): void {
+  const released: Record<string, string> = {
+    "glass-atrium-intel-researcher.md": RELEASED_RESEARCHER_TEXT,
+    "glass-atrium-dev-beta.md": agentMarkdown("glass-atrium-dev-beta"),
+    "glass-atrium-design-designer.md": agentMarkdown("glass-atrium-design-designer", ["effort: medium"]),
+  };
+  const getRow = ([file, text]: [string, string]) => [`agents/${file}`, createHash("sha256").update(text).digest("hex")];
+  writeFileSync(manifestPath, JSON.stringify({ version: "9.9.9", hashes: Object.fromEntries(Object.entries(released).map(getRow)) }), "utf8");
+  mkdirSync(releaseCopyDir, { recursive: true });
+  for (const [file, text] of Object.entries(released)) {
+    writeFileSync(path.join(releaseCopyDir, file), text, "utf8");
+  }
+  writeFileSync(path.join(releaseCopyDir, "glass-atrium-design-designer.md"), agentMarkdown("glass-atrium-design-designer", ["effort: low"]), "utf8");
 }
 
 /** Every agents-folder entry's bytes by name, the symlink target included. */
@@ -223,6 +259,8 @@ before(async () => {
   applyLockPath = path.join(fixtureDir, ".apply-lock");
   registryPath = path.join(fixtureDir, "agent-registry.json");
   pricingSotPath = path.join(fixtureDir, "pricing.json");
+  manifestPath = path.join(fixtureDir, "manifest.json");
+  releaseCopyDir = path.join(fixtureDir, "update", "base-agents");
   mkdirSync(agentsDir);
   mkdirSync(realAgentsDir);
 
@@ -233,6 +271,7 @@ before(async () => {
   writeDaemonConfigFixture();
 
   writeAgentFixtures();
+  writeReleaseFixtures();
 
   // Registry fixture co-located with the agents dir (loadAgentRegistry derives the .md dir from dirname(AGENT_REGISTRY_PATH)/agents).
   writeFileSync(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
@@ -242,6 +281,7 @@ before(async () => {
   process.env.MODEL_CONFIG_DAEMON_CONFIG_PATH = daemonConfigPath;
   process.env.MODEL_CONFIG_AGENTS_DIR = agentsDir;
   process.env.MODEL_CONFIG_APPLY_LOCK_PATH = applyLockPath;
+  process.env.ATRIUM_UPDATE_STATE_DIR = path.dirname(releaseCopyDir);
 
   const prisma = getPrisma();
   savedRows = await prisma.$queryRaw<SavedConfigRow[]>`
@@ -256,10 +296,14 @@ before(async () => {
   await app.ready();
 });
 
+// The suite sends more agent writes than one rate window admits → each test starts with its own
+beforeEach(() => resetAgentPinWriteState());
+
 after(async () => {
   delete process.env.MODEL_CONFIG_DAEMON_CONFIG_PATH;
   delete process.env.MODEL_CONFIG_AGENTS_DIR;
   delete process.env.MODEL_CONFIG_APPLY_LOCK_PATH;
+  delete process.env.ATRIUM_UPDATE_STATE_DIR;
   delete process.env.AGENT_REGISTRY_PATH;
   delete process.env.PRICING_SOT_PATH;
   resetAgentRegistryCache();
@@ -340,6 +384,7 @@ test("GET: agents carries every agent file by name with its role line, pin cut t
     file: "glass-atrium-design-designer.md",
     role: "Visual design and theme work",
     pin: "claude-opus-5-5",
+    effort: { level: null, release_level: null, source: "unverified" },
     registered: true,
   });
   assert.deepStrictEqual(body.agents.find((a) => a.name === "glass-atrium-zz-hand-added"), {
@@ -347,6 +392,7 @@ test("GET: agents carries every agent file by name with its role line, pin cut t
     file: "glass-atrium-zz-hand-added.md",
     role: null,
     pin: null,
+    effort: { level: null, release_level: null, source: "unset" },
     registered: false,
   });
   assert.deepStrictEqual(body.unreadable, [
@@ -1086,7 +1132,7 @@ test("PUT agents: a name the server's own list does not hold as a readable agent
   }
 });
 
-test("PUT agents: a body other than an agent-name list with the page's pins and one model → 400, nothing written", async () => {
+test("PUT agents: a body other than an agent-name list with a model, an effort or both and the page's value of each → 400, nothing written", async () => {
   const researcher = { name: "glass-atrium-intel-researcher", expected_pin: "claude-sonnet-5" };
   const rows = [
     { name: "an unknown top-level key", payload: { model: "claude-opus-4-8", agents: [researcher], scope: "all" } },
@@ -1098,6 +1144,12 @@ test("PUT agents: a body other than an agent-name list with the page's pins and 
     { name: "more names than the folder holds", payload: { model: "claude-opus-4-8", agents: Array.from({ length: 8 }, (_, index) => ({ name: `glass-atrium-zz-${index}`, expected_pin: null })) } },
     { name: "a model outside the roster", payload: { model: "claude-unknown-9", agents: [researcher] } },
     { name: "a bare alias", payload: { model: "opus", agents: [researcher] } },
+    { name: "neither a model nor an effort", payload: { agents: [{ name: researcher.name }] } },
+    { name: "an unknown level", payload: { effort: "ultra", agents: [{ name: researcher.name, expected_effort: null }] } },
+    { name: "the model's no-pin word as a level", payload: { effort: "inherit", agents: [{ name: researcher.name, expected_effort: null }] } },
+    { name: "an effort with no page level", payload: { effort: "low", agents: [{ name: researcher.name }] } },
+    { name: "a page pin beside an effort alone", payload: { effort: "low", agents: [{ ...researcher, expected_effort: null }] } },
+    { name: "a page level beside a model alone", payload: { model: "claude-opus-4-8", agents: [{ ...researcher, expected_effort: null }] } },
   ] as const;
   writeAgentFixtures();
   const before = readAgentFolder();
@@ -1231,6 +1283,234 @@ test("PUT agents: one row per apply names each agent with its old and new pin, t
       { name: "glass-atrium-zz-removed", old: null, new: "claude-opus-4-8", status: "gone" },
     ],
   });
+});
+
+// ----- agent effort lines: GET /api/model-config + PUT /api/model-config/agents ----------
+
+const RESEARCHER = "glass-atrium-intel-researcher";
+const SHIPS_NO_LEVEL = "glass-atrium-dev-beta";
+const STALE_COPY = "glass-atrium-design-designer";
+const USER_OWN = "glass-atrium-zz-hand-added";
+
+const getAgentPath = (name: string): string => path.join(agentsDir, `${name}.md`);
+
+/** The released researcher with its effort line replaced; null → the line removed. */
+function getResearcherText(effortLine: string | null): string {
+  return RELEASED_RESEARCHER_TEXT.replace(`${RELEASE_EFFORT_LINE}\n`, effortLine === null ? "" : `${effortLine}\n`);
+}
+
+/** Every fixture at its starting bytes, then the named agent files at the given text. */
+function writeAgentTexts(texts: Readonly<Record<string, string>>): void {
+  writeAgentFixtures();
+  for (const [name, text] of Object.entries(texts)) {
+    writeFileSync(getAgentPath(name), text, "utf8");
+  }
+}
+
+test("GET: each agent carries its own effort level, the release's, and whose line the file holds", async () => {
+  const rows = [
+    { name: "the shipped line", agent: RESEARCHER, text: RELEASED_RESEARCHER_TEXT, effort: { level: "high", release_level: "high", source: "release" } },
+    { name: "another level", agent: RESEARCHER, text: getResearcherText("effort: low"), effort: { level: "low", release_level: "high", source: "own" } },
+    { name: "the shipped level on a line an update keeps", agent: RESEARCHER, text: getResearcherText("effort: high"), effort: { level: "high", release_level: "high", source: "own" } },
+    { name: "a value outside the levels", agent: RESEARCHER, text: getResearcherText('effort: "<b>high</b>"'), effort: { level: "unknown", release_level: "high", source: "own" } },
+    { name: "the shipped line removed", agent: RESEARCHER, text: getResearcherText(null), effort: { level: null, release_level: "high", source: "unset" } },
+    { name: "no line, none shipped", agent: SHIPS_NO_LEVEL, text: agentMarkdown(SHIPS_NO_LEVEL), effort: { level: null, release_level: null, source: "unset" } },
+    { name: "a level where the release ships none", agent: SHIPS_NO_LEVEL, text: agentMarkdown(SHIPS_NO_LEVEL, ["effort: max"]), effort: { level: "max", release_level: null, source: "own" } },
+    { name: "a user's own agent", agent: USER_OWN, text: agentMarkdown(USER_OWN, ["effort: medium"]), effort: { level: "medium", release_level: null, source: "own" } },
+    { name: "a stored copy of another release", agent: STALE_COPY, text: agentMarkdown(STALE_COPY, ["effort: low"]), effort: { level: "low", release_level: null, source: "unverified" } },
+  ] as const;
+  for (const row of rows) {
+    writeAgentTexts({ [row.agent]: row.text });
+    const res = await app.inject({ method: "GET", url: "/api/model-config" });
+    const agent = (res.json() as ModelConfigGetResponse).agents.find((listed) => listed.name === row.agent);
+    assert.deepStrictEqual(agent?.effort, row.effort, row.name);
+    assert.ok(!res.body.includes("<b>"), `${row.name}: no file text in the response`);
+  }
+});
+
+test("PUT agents: one effort for several agents rewrites only each file's effort line — every other byte and every other file stays", async () => {
+  const pinned = RELEASED_RESEARCHER_TEXT.replace("scope: INTEL\n", "scope: INTEL\nmodel: claude-sonnet-5\n");
+  writeAgentTexts({ [RESEARCHER]: pinned });
+  const before = readAgentFolder();
+  const res = await putAgents({
+    effort: "xhigh",
+    agents: [
+      { name: RESEARCHER, expected_effort: "high" },
+      { name: USER_OWN, expected_effort: null },
+    ],
+  });
+  assert.strictEqual(res.statusCode, 200, res.body);
+  const body = res.json() as AgentPinPutResponse;
+  assert.deepStrictEqual(body.results, [
+    { name: RESEARCHER, status: "applied" },
+    { name: USER_OWN, status: "applied" },
+  ]);
+  assert.deepStrictEqual(readAgentFolder(), {
+    ...before,
+    [`${RESEARCHER}.md`]: pinned.replace(`${RELEASE_EFFORT_LINE}\n`, "effort: xhigh\n"),
+    [`${USER_OWN}.md`]: before[`${USER_OWN}.md`].replace("tools: [Read]\n---", "tools: [Read]\neffort: xhigh\n---"),
+  });
+  assert.deepStrictEqual(
+    body.agents.find((agent) => agent.name === RESEARCHER)?.effort,
+    { level: "xhigh", release_level: "high", source: "own" },
+    "the fresh list carries the new level",
+  );
+});
+
+test("PUT agents: a cleared effort, or the shipped level chosen, leaves the file as the release ships it", async () => {
+  const rows = [
+    { name: "own level cleared", agent: RESEARCHER, text: getResearcherText("effort: low"), shown: "low", effort: "release", released: RELEASED_RESEARCHER_TEXT, status: "applied" },
+    { name: "removed line cleared → back in the release's place", agent: RESEARCHER, text: getResearcherText(null), shown: null, effort: "release", released: RELEASED_RESEARCHER_TEXT, status: "applied" },
+    { name: "the shipped level chosen", agent: RESEARCHER, text: getResearcherText("effort: low"), shown: "low", effort: "high", released: RELEASED_RESEARCHER_TEXT, status: "applied" },
+    { name: "already at the release's line", agent: RESEARCHER, text: RELEASED_RESEARCHER_TEXT, shown: "high", effort: "release", released: RELEASED_RESEARCHER_TEXT, status: "unchanged" },
+    { name: "the release ships no level", agent: SHIPS_NO_LEVEL, text: agentMarkdown(SHIPS_NO_LEVEL, ["effort: max"]), shown: "max", effort: "release", released: agentMarkdown(SHIPS_NO_LEVEL), status: "applied" },
+    { name: "a user's own agent", agent: USER_OWN, text: agentMarkdown(USER_OWN, ["effort: max"]), shown: "max", effort: "release", released: agentMarkdown(USER_OWN), status: "applied" },
+  ] as const;
+  for (const row of rows) {
+    writeAgentTexts({ [row.agent]: row.text });
+    const res = await putAgents({ effort: row.effort, agents: [{ name: row.agent, expected_effort: row.shown }] });
+    assert.strictEqual(res.statusCode, 200, `${row.name}: ${res.body}`);
+    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: row.agent, status: row.status }], row.name);
+    assert.strictEqual(readFileSync(getAgentPath(row.agent), "utf8"), row.released, row.name);
+  }
+});
+
+test("PUT agents: with no release copy at the installed release's hash a clear is refused, never guessed, and a chosen level still applies", async () => {
+  const rows = [
+    { name: "a stored copy of another release", agent: STALE_COPY, arrange: () => undefined },
+    { name: "no stored copy", agent: RESEARCHER, arrange: () => rmSync(path.join(releaseCopyDir, `${RESEARCHER}.md`)) },
+    { name: "no manifest", agent: USER_OWN, arrange: () => rmSync(manifestPath) },
+    { name: "a manifest with no hash table", agent: USER_OWN, arrange: () => writeFileSync(manifestPath, JSON.stringify({ version: "9.9.9" }), "utf8") },
+  ];
+  for (const row of rows) {
+    const text = agentMarkdown(row.agent, ["effort: low"]);
+    writeAgentTexts({ [row.agent]: text });
+    row.arrange();
+    try {
+      const cleared = await putAgents({ effort: "release", agents: [{ name: row.agent, expected_effort: "low" }] });
+      const [result] = (cleared.json() as AgentPinPutResponse).results;
+      assert.deepStrictEqual([result?.status, result?.code], ["refused", "release_unverified"], `${row.name}: ${cleared.body}`);
+      assert.match(result?.reason ?? "", /glass-atrium update/, row.name);
+      assert.strictEqual(readFileSync(getAgentPath(row.agent), "utf8"), text, `${row.name}: no write`);
+
+      const chosen = await putAgents({ effort: "max", agents: [{ name: row.agent, expected_effort: "low" }] });
+      assert.deepStrictEqual((chosen.json() as AgentPinPutResponse).results, [{ name: row.agent, status: "applied" }], row.name);
+      assert.strictEqual(readFileSync(getAgentPath(row.agent), "utf8"), text.replace("effort: low\n", "effort: max\n"), row.name);
+    } finally {
+      writeReleaseFixtures();
+    }
+  }
+});
+
+test("PUT agents: a model and an effort in one request land in one write, and a moved value of either leaves the file", async () => {
+  const text = getResearcherText("effort: low");
+  const rows = [
+    { name: "both as the page showed them", shown: { expected_pin: null, expected_effort: "low" }, status: "applied", written: text.replace("effort: low\n", "effort: max\n").replace("scope: INTEL\n", "scope: INTEL\nmodel: claude-opus-4-8\n") },
+    { name: "the pin moved", shown: { expected_pin: "claude-sonnet-5", expected_effort: "low" }, status: "changed_since_load", written: text },
+    { name: "the level moved", shown: { expected_pin: null, expected_effort: "high" }, status: "changed_since_load", written: text },
+  ] as const;
+  for (const row of rows) {
+    writeAgentTexts({ [RESEARCHER]: text });
+    const res = await putAgents({ model: "claude-opus-4-8", effort: "max", agents: [{ name: RESEARCHER, ...row.shown }] });
+    assert.strictEqual(res.statusCode, 200, `${row.name}: ${res.body}`);
+    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: RESEARCHER, status: row.status }], row.name);
+    assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), row.written, row.name);
+  }
+});
+
+test("PUT agents: a hand-written value outside the levels keeps its agent writable — a model leaves it, a level replaces it", async () => {
+  const text = getResearcherText("effort: High");
+  const rows = [
+    { name: "a model", payload: { model: "claude-opus-4-8", agents: [{ name: RESEARCHER, expected_pin: null }] }, written: text.replace("scope: INTEL\n", "scope: INTEL\nmodel: claude-opus-4-8\n") },
+    { name: "a level", payload: { effort: "low", agents: [{ name: RESEARCHER, expected_effort: "unknown" }] }, written: getResearcherText("effort: low") },
+  ] as const;
+  for (const row of rows) {
+    writeAgentTexts({ [RESEARCHER]: text });
+    const res = await putAgents(row.payload);
+    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: RESEARCHER, status: "applied" }], `${row.name}: ${res.body}`);
+    assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), row.written, row.name);
+  }
+});
+
+test("PUT agents: an effort write that would touch more than one effort line is refused and never written", async () => {
+  const rows = [
+    { name: "two effort lines", text: getResearcherText("effort: high\neffort: low"), refusal: { reason: "Frontmatter could not be parsed" } },
+    { name: "a folded effort value", text: getResearcherText("effort: >-\n  high"), refusal: { reason: "The written effort would not read back as the chosen effort", code: "read_back" } },
+  ] as const;
+  for (const row of rows) {
+    writeAgentTexts({ [RESEARCHER]: row.text });
+    const res = await putAgents({ effort: "low", agents: [{ name: RESEARCHER, expected_effort: "high" }] });
+    assert.deepStrictEqual((res.json() as AgentPinPutResponse).results, [{ name: RESEARCHER, status: "refused", ...row.refusal }], `${row.name}: ${res.body}`);
+    assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), row.text, `${row.name}: no write`);
+  }
+});
+
+test("PUT agents: with the pricing roster unreadable an effort alone still applies, and a request that names a model is refused whole", async () => {
+  const text = getResearcherText("effort: low");
+  const rows = [
+    { name: "effort alone", payload: { effort: "max", agents: [{ name: RESEARCHER, expected_effort: "low" }] }, status: 200, written: getResearcherText("effort: max") },
+    { name: "model and effort", payload: { model: "claude-opus-4-8", effort: "max", agents: [{ name: RESEARCHER, expected_pin: null, expected_effort: "low" }] }, status: 503, written: text },
+  ] as const;
+  process.env.PRICING_SOT_PATH = path.join(fixtureDir, "missing-pricing.json");
+  try {
+    for (const row of rows) {
+      writeAgentTexts({ [RESEARCHER]: text });
+      const res = await putAgents(row.payload);
+      assert.strictEqual(res.statusCode, row.status, `${row.name}: ${res.body}`);
+      assert.strictEqual(readFileSync(getAgentPath(RESEARCHER), "utf8"), row.written, row.name);
+    }
+  } finally {
+    process.env.PRICING_SOT_PATH = pricingSotPath;
+  }
+});
+
+/** The `change` of the closed audit row of the apply that named `goneName`. */
+async function getAuditedChange(goneName: string): Promise<unknown> {
+  type Row = { result_code: string; payload: { change?: unknown } };
+  let rows: Row[] = [];
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    rows = await getPrisma().$queryRaw<Row[]>`
+      SELECT result_code::text AS result_code, payload FROM monitor.audit_log
+      WHERE payload->>'route' = ${AGENTS_URL} AND payload->'change'->'agents' @> ${JSON.stringify([{ name: goneName }])}::jsonb
+        AND event_ts >= NOW() - INTERVAL '2 minutes'
+    `;
+    if (rows[0]?.result_code === "success") break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.strictEqual(rows.length, 1, "one row per apply");
+  return rows[0].payload.change;
+}
+
+test("PUT agents: the apply's audit row carries each agent's old and new effort, beside the pin only when a model was written", async () => {
+  const rows = [
+    {
+      gone: "glass-atrium-zz-removed-level",
+      write: { effort: "release" },
+      shown: { expected_effort: "low" },
+      audited: { applied: { effort: { old: "low", new: "high" } }, gone: { effort: { old: null, new: "release" } } },
+    },
+    {
+      gone: "glass-atrium-zz-removed-both",
+      write: { model: "claude-opus-4-8", effort: "max" },
+      shown: { expected_pin: null, expected_effort: "low" },
+      audited: {
+        applied: { old: null, new: "claude-opus-4-8", effort: { old: "low", new: "max" } },
+        gone: { old: null, new: "claude-opus-4-8", effort: { old: null, new: "max" } },
+      },
+    },
+  ] as const;
+  for (const row of rows) {
+    writeAgentTexts({ [RESEARCHER]: getResearcherText("effort: low") });
+    const res = await putAgents({ ...row.write, agents: [RESEARCHER, row.gone].map((name) => ({ name, ...row.shown })) });
+    assert.strictEqual(res.statusCode, 200, res.body);
+    assert.deepStrictEqual(await getAuditedChange(row.gone), {
+      signal: "fetch_metadata",
+      agents: [
+        { name: RESEARCHER, ...row.audited.applied, status: "applied" },
+        { name: row.gone, ...row.audited.gone, status: "gone" },
+      ],
+    });
+  }
 });
 
 const SCREEN_SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../public/src");
