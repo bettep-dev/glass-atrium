@@ -271,7 +271,7 @@ describe("the selection bar reads its state in words", () => {
     const { html, text } = barText({ count: 3 });
     assert.match(text, /^3 selected .*Apply to 3 agents$/);
     const [clear] = [...html.matchAll(/<button[^>]*aria-label="Clear selection"[^>]*>/g)].map((m) => m[0]);
-    assert.match(clear ?? "", /class="btn ghost icon ms-auto"/);
+    assert.match(clear ?? "", /class="btn ghost icon"/);
     assert.match(clear ?? "", /title="Clear selection"/);
     const selects = [...html.matchAll(/<select[^>]*>.*?<\/select>/gs)].map(([select]) => [...select.matchAll(/<option[^>]*value="([^"]*)"[^>]*>([^<]*)</g)].map((m) => [m[1], m[2]]));
     assert.deepStrictEqual(selects, [

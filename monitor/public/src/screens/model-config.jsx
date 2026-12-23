@@ -638,13 +638,15 @@ const AGENT_PIN_URL_MC = "/api/model-config/agents";
 // the PUT's no-pin value (server INHERIT_VALUE) → the model line is removed
 const AGENT_NO_PIN_VALUE_MC = "inherit";
 const AGENT_NO_PIN_LABEL_MC = "No pin — session model";
-// key = the PUT's way back to the release's own effort line (server RELEASE_EFFORT_VALUE), never the no-pin word
-const AGENT_RELEASE_EFFORT_MC = { key: "release", label: "Release level" };
 const AGENT_SELECT_ID_MC = { model: "mc-agent-model", effort: "mc-agent-effort" };
-// "" = leave as is → the apply neither names nor writes that field
-const AGENT_NO_CHOICE_MC = { model: "", effort: "" };
+const AGENT_CHOICE_MC = {
+	// "" = leave as is → the apply neither names nor writes that field
+	none: { model: "", effort: "" },
+	missing: "Choose a model or an effort",
+	// key = the PUT's way back to the release's own effort line (server RELEASE_EFFORT_VALUE), never the no-pin word
+	release: { key: "release", label: "Release level" },
+};
 const AGENT_BAR_IDLE_MC = "Select agents to set their model or effort";
-const AGENT_MISSING_CHOICE_MC = "Choose a model or an effort";
 const AGENT_FOOT_MC = "Fable and Opus: deepest, costliest. Haiku: fastest, cheapest.";
 const NOT_REGISTERED_TITLE_MC = "No entry in agent-registry.json — the lifecycle CLI does not track this file";
 // unverified whether the agent-file watcher sees a write through the agents-folder link → the restart wording, never "next spawn"
@@ -682,7 +684,7 @@ const AGENT_EFFORT_MC = {
 		column: { label: "Effort", desc: "Read from each agent file's effort line" },
 		own: { label: "Own", desc: "A level set here or by hand. Updates keep it." },
 		release: { label: "From the release", desc: "The level the agent ships with. It follows later releases, and so does choosing that same level here." },
-		restore: { label: AGENT_RELEASE_EFFORT_MC.label, desc: "The choice that puts back the line the agent ships with, or removes the line when it ships with none" },
+		restore: { label: AGENT_CHOICE_MC.release.label, desc: "The choice that puts back the line the agent ships with, or removes the line when it ships with none" },
 		unverified: {
 			label: "Release not verified",
 			desc: "No stored copy of the agent file matches the installed release, so the level it ships with cannot be told. Run glass-atrium update.",
@@ -690,7 +692,7 @@ const AGENT_EFFORT_MC = {
 		},
 		unknown: { label: "Unknown level", desc: "The file holds a value outside the five levels. Choosing a level replaces it." },
 	},
-	options: [{ key: "", label: "Effort as is" }, ...EFFORT_LEVEL_OPTIONS_MC, AGENT_RELEASE_EFFORT_MC],
+	options: [{ key: "", label: "Effort as is" }, ...EFFORT_LEVEL_OPTIONS_MC, AGENT_CHOICE_MC.release],
 };
 // tick 52 (16 edge + 24 target + 12) · agent · role takes the rest · model · effort
 const AGENT_COL_WIDTHS_MC = ["52px", "18%", "auto", "18.5%", "20.8%"];
@@ -703,24 +705,26 @@ const TICKED_ROW_STYLE_MC = { background: "rgb(var(--sunken))" };
 const TWIN_CELL_STYLE_MC = { gridArea: "1 / 1" };
 const TWIN_HIDDEN_STYLE_MC = { ...TWIN_CELL_STYLE_MC, visibility: "hidden" };
 const AGENT_DONE_STATUSES_MC = ["applied", "unchanged"];
-// keyed on the refusal code the server sends beside its reason; read_back = the write would change more than the lines it names, or would not read back as written
-const AGENT_REASON_WORDS_MC = {
-	outside_folder: "the file is outside the agents folder",
-	write_failed: "the file could not be written",
-	read_back: "only the lines you chose may change, and more would have",
-	release_unverified: "the level it ships with could not be verified. Run glass-atrium update, then apply again",
-};
-const AGENT_WRITER_BUSY_MC = "Another process is writing agent files. Apply again when it finishes.";
-// an apply refused whole, keyed on the answer's error code
-const AGENT_REFUSAL_WORDS_MC = {
-	apply_in_progress: AGENT_WRITER_BUSY_MC,
-	daemon_apply_in_progress: AGENT_WRITER_BUSY_MC,
-	model_roster_unavailable: "The model list could not be read, so no model can be set. An effort can still be applied on its own.",
-	agent_list_unavailable: "The agents folder could not be read. Refresh, then apply again.",
-	too_many_requests: "Too many applies in a short time. Wait a minute, then apply again.",
-	not_page_origin: "The monitor takes this change only from its own page. Reload the page, then apply again.",
-	owner_session: "This page's session with the monitor has ended. Reload the page, then apply again.",
-	not_registered: "This device is no longer registered. Register it again from Remote access on the Mac.",
+const AGENT_WORDS_MC = {
+	// keyed on the refusal code the server sends beside its reason; read_back = the write would change more than the lines it names, or would not read back as written
+	reason: {
+		outside_folder: "the file is outside the agents folder",
+		write_failed: "the file could not be written",
+		read_back: "only the lines you chose may change, and more would have",
+		release_unverified: "the level it ships with could not be verified. Run glass-atrium update, then apply again",
+	},
+	// an apply refused whole, keyed on the answer's error code
+	refusal: {
+		...Object.fromEntries(
+			["apply_in_progress", "daemon_apply_in_progress"].map((code) => [code, "Another process is writing agent files. Apply again when it finishes."]),
+		),
+		model_roster_unavailable: "The model list could not be read, so no model can be set. An effort can still be applied on its own.",
+		agent_list_unavailable: "The agents folder could not be read. Refresh, then apply again.",
+		too_many_requests: "Too many applies in a short time. Wait a minute, then apply again.",
+		not_page_origin: "The monitor takes this change only from its own page. Reload the page, then apply again.",
+		owner_session: "This page's session with the monitor has ended. Reload the page, then apply again.",
+		not_registered: "This device is no longer registered. Register it again from Remote access on the Mac.",
+	},
 };
 
 /**
@@ -760,7 +764,7 @@ function AgentModelsSectionMC({ state, agents, unreadable, knownModels, onAgents
 /** Selection, model and effort choice and the apply round trip of the agent card; `bar` = AgentBarMC props. */
 function useAgentApplyMC({ agents, onAgentsRead, showToast, cardRef }) {
 	const [ticked, setTicked] = useStateMC(() => new Set());
-	const [choice, setChoice] = useStateMC(AGENT_NO_CHOICE_MC);
+	const [choice, setChoice] = useStateMC(AGENT_CHOICE_MC.none);
 	const [isChoiceMissing, setIsChoiceMissing] = useStateMC(false);
 	const [isApplying, setIsApplying] = useStateMC(false);
 	const [outcome, setOutcome] = useStateMC(null);
@@ -780,7 +784,7 @@ function useAgentApplyMC({ agents, onAgentsRead, showToast, cardRef }) {
 	};
 	const clear = () => {
 		setTicks(new Set());
-		setChoice(AGENT_NO_CHOICE_MC);
+		setChoice(AGENT_CHOICE_MC.none);
 		setIsChoiceMissing(false);
 		setOutcome(null);
 		focusRovingRowMC(cardRef.current);
@@ -1114,7 +1118,7 @@ function AgentBarMC({ count, choice, knownModels, isChoiceMissing, isApplying, o
 					</button>
 				</div>
 				{/* a glyph button (design §7.4), the Documents bulk bar's own: an x named and titled with its words */}
-				<button type="button" className="btn ghost icon ms-auto" aria-label="Clear selection" title="Clear selection" onClick={onClear} disabled={isApplying}>
+				<button type="button" className="btn ghost icon" aria-label="Clear selection" title="Clear selection" onClick={onClear} disabled={isApplying}>
 					<Icon name="x" size={16} />
 				</button>
 			</div>
@@ -1132,7 +1136,7 @@ function AgentCountCellMC({ count, isChoiceMissing }) {
 			{/* one text split in both states → the alert sets one width shown or hidden; only the word's aria-hidden changes */}
 			<span role="alert" className="fs-meta text-crit" style={isChoiceMissing ? TWIN_CELL_STYLE_MC : TWIN_HIDDEN_STYLE_MC}>
 				<span aria-hidden="true">✕ </span>
-				<span aria-hidden={isChoiceMissing ? undefined : "true"}>{AGENT_MISSING_CHOICE_MC}</span>
+				<span aria-hidden={isChoiceMissing ? undefined : "true"}>{AGENT_CHOICE_MC.missing}</span>
 			</span>
 		</span>
 	);
@@ -1227,7 +1231,7 @@ function getAgentToastMC(results, { model, effort }) {
 
 	const line = getAgentModelToastMC(model, { agents, already, isUnchanged });
 	if (effort === "") return line;
-	return `${line} · effort ${effort === AGENT_RELEASE_EFFORT_MC.key ? "follows the release" : effort}`;
+	return `${line} · effort ${effort === AGENT_CHOICE_MC.release.key ? "follows the release" : effort}`;
 }
 
 function getAgentModelToastMC(model, { agents, already, isUnchanged }) {
@@ -1237,7 +1241,7 @@ function getAgentModelToastMC(model, { agents, already, isUnchanged }) {
 }
 
 function getAgentEffortToastMC(effort, { agents, already, isUnchanged }) {
-	if (effort === AGENT_RELEASE_EFFORT_MC.key) return isUnchanged ? `${agents} already followed the release's effort` : `Effort follows the release on ${agents}`;
+	if (effort === AGENT_CHOICE_MC.release.key) return isUnchanged ? `${agents} already followed the release's effort` : `Effort follows the release on ${agents}`;
 	return isUnchanged ? `${already} at effort ${effort}` : `Effort ${effort} set on ${agents}`;
 }
 
@@ -1248,7 +1252,7 @@ function getAgentCountTextMC(count) {
 // A failed file's row line; a refusal with no code the screen words keeps the server's reason.
 function getAgentReasonMC({ status, reason, code }) {
 	if (status === "changed_since_load") return "Not changed — the file changed after this page loaded";
-	const text = getCodeWordsMC(AGENT_REASON_WORDS_MC, code);
+	const text = getCodeWordsMC(AGENT_WORDS_MC.reason, code);
 	if (text) return `Not changed — ${text}`;
 	return reason ? `Not changed — ${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : "Not changed";
 }
@@ -1263,7 +1267,7 @@ function getAgentApplyFailureMC({ status, data }) {
 	const detail =
 		status === null
 			? "The monitor did not answer. Apply again."
-			: getCodeWordsMC(AGENT_REFUSAL_WORDS_MC, data?.error) ?? data?.reason ?? `The monitor answered HTTP ${status}. Apply again.`;
+			: getCodeWordsMC(AGENT_WORDS_MC.refusal, data?.error) ?? data?.reason ?? `The monitor answered HTTP ${status}. Apply again.`;
 	return { tone: "crit", title: "No agent was changed", detail };
 }
 
