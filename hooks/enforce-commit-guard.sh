@@ -151,7 +151,7 @@ done
 # A truncated/killed subagent never fires SubagentStop, so its marker is never
 # removed. Sweep anything older than the TTL before counting — best-effort, and a
 # sweep failure only makes the note noisier, never wrong in the blocking direction.
-# The open-stop marks (lib/open-stop.sh) go with them: past the same TTL none is listed any more.
+# The files of lib/open-stop.sh go with them: past the same TTL no open stop is listed any more.
 sweep_stale_markers() {
   local marker
   while IFS= read -r -d '' marker; do

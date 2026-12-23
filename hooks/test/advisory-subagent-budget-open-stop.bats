@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # advisory-subagent-budget-open-stop.bats — the main-session listing of open stops in
-# advisory-subagent-budget.sh: a teammate of this session that went idle with no [COMPLETION] block ever
-# delivered (the open-stop mark, hooks/lib/open-stop.sh) is named once on the main session's next tool
+# advisory-subagent-budget.sh: a teammate of this session that went idle at an open stop (the open-stop
+# mark, hooks/lib/open-stop.sh) is named once on the main session's next tool
 # call, in the field the model reads, and not again; an agent that started again is not named.
 #
 # The marks are written by the recorder (track-outcome.sh) at the agent's SubagentStop; which stop leaves
@@ -22,10 +22,16 @@ setup() {
   open_stop_sandbox one
 }
 
-# <agent id> <name> [session] → a teammate that did some work and ended its turn with no block
+# <agent id> <name> [session] [token]... → a teammate that ended its turn on those entries, by default some
+# work with no block, was sent back once and ended its turn again the same way: it is idle now
 idle_teammate() {
-  write_agent "$1" "${TEAMMATE_KIND}" "${3:-S1}" work text
-  stop_agent "$1" "$2" "${3:-S1}"
+  local aid="$1" name="$2" session="${3:-S1}"
+  shift "$(($# < 3 ? $# : 3))"
+  (($# > 0)) || set -- work text
+  write_agent "${aid}" "${TEAMMATE_KIND}" "${session}" "$@"
+  stop_agent "${aid}" "${name}" "${session}" "${NO_BLOCK_MESSAGE}"
+  track_agent SubagentStop "${aid}" true
+  stop_agent "${aid}" "${name}" "${session}" "${NO_BLOCK_MESSAGE}" true
 }
 
 @test "a teammate idle with no completion block delivered is named on the next main-session call, in the model-visible field" {
@@ -33,12 +39,42 @@ idle_teammate() {
   idle_teammate "${AID}" mate-one
   main_call
   context="$(get_context)"
-  [[ "${status}" -eq 0 && "${context}" == "${OPEN_STOP_TAG} agent ${AID} (teammate mate-one) "*"no [COMPLETION] block"*"Check its output, message it, or stop it. Non-blocking." ]] || {
+  [[ "${status}" -eq 0 && "${context}" == "${OPEN_STOP_TAG} agent ${AID} (teammate mate-one) "*"no [COMPLETION] block"*"(reason: no-block)"*"Check its output, message it, or stop it. Non-blocking." ]] || {
     echo "status ${status}, context: ${context}"
     return 1
   }
   [[ "${context}" != *$'\n'* && "${stderr}" == *"${OPEN_STOP_TAG} agent ${AID} (teammate mate-one) "* ]] || {
     echo "context: ${context} / stderr: ${stderr}"
+    return 1
+  }
+}
+
+@test "a teammate idle on its own unreported command is named with that reason, whatever block came earlier" {
+  local context
+  idle_teammate "${AID}" mate-one S1 work block command:b1 text
+  main_call
+  context="$(get_context)"
+  [[ "${status}" -eq 0 && "${context}" == "${OPEN_STOP_TAG} agent ${AID} (teammate mate-one) "*"(reason: command-unreported)"*"Non-blocking." ]] || {
+    echo "status ${status}, context: ${context}"
+    return 1
+  }
+  [[ "${context}" != *$'\n'* && "${context}" != *"make long"* && "${context}" != *"no [COMPLETION] block"* ]] || {
+    echo "context: ${context}"
+    return 1
+  }
+}
+
+@test "a teammate sent back to work is not named while it works on" {
+  write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
+  track_agent SubagentStop "${AID}"
+  stop_agent "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}"
+  [[ -n "$(get_send_back)" ]] || {
+    echo "not sent back"
+    return 1
+  }
+  main_call
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "named: ${output}"
     return 1
   }
 }

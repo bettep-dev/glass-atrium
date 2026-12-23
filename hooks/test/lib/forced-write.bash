@@ -10,6 +10,7 @@ FORCED_HARNESS_PY="$(
 import fcntl, os, subprocess, sys, time
 
 hook, stdin_path, other_path, channel = sys.argv[1:5]
+child_secs = sys.argv[5] if len(sys.argv) > 5 else "0.6"
 read_fd, write_fd = os.pipe()
 flags = fcntl.fcntl(write_fd, fcntl.F_GETFL)
 fcntl.fcntl(write_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
@@ -25,10 +26,10 @@ with open(stdin_path, "rb") as stdin, open(other_path, "wb") as other:
     streams = {"stdout": other, "stderr": other}
     streams[channel] = write_fd
     proc = subprocess.Popen(
-        ["/bin/bash", "-c", '( sleep 0.6 ) & exec /bin/bash "$0"', hook],
+        ["/bin/bash", "-c", '( sleep "$1" ) & exec /bin/bash "$0"', hook, child_secs],
         stdin=stdin, stdout=streams["stdout"], stderr=streams["stderr"])
 os.close(write_fd)
-time.sleep(1.5)
+time.sleep(float(child_secs) + 0.9)
 drained = b""
 while True:
     chunk = os.read(read_fd, 65536)
@@ -42,7 +43,8 @@ PY
 
 # Run a hook under the forced harness, HOME and GA_DATA_ROOT inside a fresh FORCED_DIR.
 # Args: $1=hook path · $2=stdin file · $3..=extra env assignments. FORCED_CHANNEL=stdout fills the
-# hook's stdout instead of its stderr (default), for a hook that blocks on stdout.
+# hook's stdout instead of its stderr (default), for a hook that blocks on stdout. FORCED_CHILD_SECS sets
+# the late child's life (default 0.6): it must outlast the hook's way to its write, else no interrupt hits it.
 # Sets status · output = the hook's block channel · FORCED_DIR/other = its other channel.
 run_forced_hook() {
   local hook="${1}" stdin_file="${2}" channel="${FORCED_CHANNEL:-stderr}" python_bin
@@ -53,7 +55,7 @@ run_forced_hook() {
   mkdir -p "${FORCED_DIR}/home"
   run --separate-stderr env "HOME=${FORCED_DIR}/home" \
     "GA_DATA_ROOT=${FORCED_DIR}/home/.glass-atrium" "$@" \
-    "${python_bin}" -c "${FORCED_HARNESS_PY}" "${hook}" "${stdin_file}" "${FORCED_DIR}/other" "${channel}"
+    "${python_bin}" -c "${FORCED_HARNESS_PY}" "${hook}" "${stdin_file}" "${FORCED_DIR}/other" "${channel}" ${FORCED_CHILD_SECS:+"${FORCED_CHILD_SECS}"}
 }
 
 # Fixed block state after run_forced_hook: exit 2 · needle once on the block channel · no file written

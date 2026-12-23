@@ -73,16 +73,17 @@ run_guard() {
   [[ ! -e "${stale}" ]] || { echo "stale marker not swept" >&2; return 1; }
 }
 
-@test "the sweep of stale markers also removes an open-stop mark past the TTL and keeps a fresh one" {
+@test "the sweep of stale markers also removes every open-stop file past the TTL and keeps a fresh one" {
   local marks="${GA_DATA}/data/open-stops"
   mkdir -p "${marks}"
   : >"${marks}/mate-stale"
+  : >"${marks}/mate-stale.sent"
+  : >"${marks}/mate-stale.commands"
   : >"${marks}/mate-fresh"
-  touch -t "$(date -v-7H +%Y%m%d%H%M 2>/dev/null || date -d '7 hours ago' +%Y%m%d%H%M)" "${marks}/mate-stale"
+  touch -t "$(date -v-7H +%Y%m%d%H%M 2>/dev/null || date -d '7 hours ago' +%Y%m%d%H%M)" "${marks}"/mate-stale*
   run_guard 'git commit -m "wip"'
   [[ "${status}" -eq 0 ]] || return 1
-  [[ ! -e "${marks}/mate-stale" ]] || { echo "stale open-stop mark survived the sweep" >&2; return 1; }
-  [[ -f "${marks}/mate-fresh" ]] || { echo "fresh open-stop mark was swept" >&2; return 1; }
+  [[ "$(ls "${marks}")" == "mate-fresh" ]] || { echo "after the sweep: $(ls "${marks}")" >&2; return 1; }
 }
 
 @test "git commit on line 1 of a command larger than the pipe buffer still raises the live-child advisory" {

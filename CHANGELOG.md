@@ -421,6 +421,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   until now the missing block was noted only in its outcome record. A stop
   with a block, a stop that follows an earlier block, and a one-shot subagent
   are not named.
+- A named teammate that ends its turn while a background command it started has
+  not reported its end is named to the orchestrator too, even after an earlier
+  block, and the line now gives the reason (`no-block` or
+  `command-unreported`). At either kind of stop the teammate is first sent back
+  to work, once, to finish, to wait for its command in the foreground, or to
+  report `needs_context`. Workflow and schema-mode agents, one-shot subagents
+  and the main session are never sent back.
 - The remote-access setup's step heading shows the focus ring when a keyboard
   press moves focus to it, as every other heading the monitor focuses does.
   Its ring had been switched off.
