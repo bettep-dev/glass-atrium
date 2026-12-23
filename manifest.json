@@ -2771,7 +2771,7 @@
     "scripts/test/doctrine-budget-parity.bats": "4a86553dbe89f6d0634e68dec5b7c4c91b5a4d582d6e6b215cfadf3870fc082f",
     "scripts/test/ga-trash-purge.bats": "fbc82b824d4d7e71c25df4e1308956bfaf549e36dcabadd1306d7325d4dcf0df",
     "scripts/test/generate-manifest.bats": "481c662ac588a60f43c4b27def0fd62cc200f420605a264962024f2b4d3d0dfe",
-    "scripts/test/glass-atrium-dispatch.bats": "8474338b5564364efca2df6e1bc1d147398467170095da0c403db8853e390d9d",
+    "scripts/test/glass-atrium-dispatch.bats": "f55d28d620caf3f4faa0c14f25b05d0ad1ec54fdec27701467f8bd3f85cf2061",
     "scripts/test/glass-atrium-install.bats": "3cf484ffbd87be95178d2929e7d7aa4fd75b4fc91f2b1a9f87c9483bd4b1bc8d",
     "scripts/test/glass-atrium-update-e2e.bats": "7dee5f116d863153a077eccc93e1c3c04f5a42f9ff24e17e91110eccc5f3e97f",
     "scripts/test/glass-atrium-update-idempotency.bats": "bd62020f08431f5d1487dcf29959d49d7b4360b2ba4b07ca038de9e507fce86a",
