@@ -324,12 +324,12 @@ describe("the card states", () => {
     assert.match(text, /How a spawn picks its model/);
     assert.match(text, /Where a pin lives/);
   });
-  test("the card's ⓘ orders what decides a spawn's effort: the host's variable, the spawn's own, the agent's level, then its model — the session's level on the session's own model alone", () => {
+  test("the card's ⓘ orders what decides a spawn's effort: the host's variable, the spawn's own, the agent's level, the subagent or skill that starts it, the subagents' variable, then its model — the session's level on the session's own model alone", () => {
     const info = render("AgentInfoMC", {});
     const section = findNodes(info, (n) => n.type === "section" && n.props["aria-label"] === "How a spawn picks its effort");
     assert.strictEqual(section.length, 1, "the effort order has a section of its own");
     const [text] = section.map((n) => collectText(n).replace(/\s+/g, " "));
-    const order = [/CLAUDE_CODE_EFFORT_LEVEL/, /The spawn's own effort/, /script/, /The agent's level/, /No setting .*session's own model.*another model.*saved level.*default/].map((word) => text.search(word));
+    const order = [/CLAUDE_CODE_EFFORT_LEVEL/, /The spawn's own effort/, /script/, /The agent's level/, /subagent or skill that starts it/, /CLAUDE_CODE_SUBAGENT_EFFORT/, /No setting .*session's own model.*another model.*saved level.*default/].map((word) => text.search(word));
     assert.ok(order.every((at) => at >= 0), `each rank is named: ${text}`);
     assert.deepStrictEqual(order, [...order].sort((a, b) => a - b), `ranks in order: ${text}`);
   });

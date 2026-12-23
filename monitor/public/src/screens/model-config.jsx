@@ -676,7 +676,13 @@ const AGENT_EFFORT_MC = {
 		},
 		{ label: "2 · The spawn's own effort", desc: "An effort a workflow script or an agent call names for the spawn wins over the agent's level" },
 		{ label: "3 · The agent's level", desc: "The effort line of the agent's file" },
-		{ label: "4 · No setting", desc: "The session's level on the session's own model; on another model, that model's saved level or its default" },
+		{ label: "4 · What starts the spawn", desc: "The effort of the subagent or skill that starts it" },
+		{
+			label: "5 · The subagents' environment",
+			desc: "CLAUDE_CODE_SUBAGENT_EFFORT, where it is set, counts for subagents alone",
+			machine: "CLAUDE_CODE_SUBAGENT_EFFORT",
+		},
+		{ label: "6 · No setting", desc: "The session's level on the session's own model; on another model, that model's saved level or its default" },
 	],
 	// the column and each word it or its choice uses, defined behind the card's ⓘ in this order
 	// own, release, unverified = the server's source values → a row says whose level it is in the label defined here
