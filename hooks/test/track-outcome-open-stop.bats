@@ -16,7 +16,6 @@ source "${BATS_TEST_DIRNAME}/lib/open-stop.bash"
 source "${BATS_TEST_DIRNAME}/lib/forced-write.bash"
 
 AID="amate-one-1f2e3d4c5b6a7980"
-NO_BLOCK_MESSAGE="The run is going; I will report when it ends."
 
 setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"

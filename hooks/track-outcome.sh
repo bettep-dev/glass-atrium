@@ -1452,7 +1452,7 @@ def _has_valid_block(text):
 
 
 _COMMAND_ID_RE = re.compile(r'[A-Za-z0-9_-]{1,64}')
-_NOTICE_ID_RE = re.compile(r'<task-id>([A-Za-z0-9_-]{1,64})</task-id>')
+_NOTICE_ID_RE = re.compile(rf'<task-id>({_COMMAND_ID_RE.pattern})</task-id>')
 _COMMAND_IDS_MAX = 20
 
 

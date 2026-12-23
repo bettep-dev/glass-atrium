@@ -794,6 +794,11 @@ hook_project_tools_trusted() {
   return 1
 }
 
+# Writes the live-child marker of one agent; a non-zero status means no marker. Args: $1=marker key.
+hook_set_live_child_marker() {
+  mkdir -p "${LIVE_CHILD_DIR}" 2>/dev/null && : >"${LIVE_CHILD_DIR}/${1}"
+}
+
 # Live agents = markers younger than LIVE_CHILD_TTL_MIN; 0 with no store; rc 1 = the store cannot be read.
 hook_get_live_child_count() {
   local listing line count=0

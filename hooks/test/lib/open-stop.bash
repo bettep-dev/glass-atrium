@@ -10,6 +10,7 @@
 OPEN_STOP_HOOKS="${BATS_TEST_DIRNAME}/.."
 OPEN_STOP_TAG="[subagent-open-stop-advisory]"
 TEAMMATE_KIND="in_process_teammate"
+NO_BLOCK_MESSAGE="The run is going; I will report when it ends."
 
 # <name> → a fresh tree, one per name
 open_stop_sandbox() {
@@ -26,11 +27,11 @@ open_stop_sandbox() {
 # transcript, oldest entry first: work (a tool call and its result) · text (a closing message with no
 # block) · block (a message holding a complete [COMPLETION] block) · mention (prose that names the block
 # without holding one) · pad (about 4 KB of plain text) · structured (a consumed StructuredOutput call) ·
-# torn (a last line cut mid-write) · odd (JSON entries of no known shape) · and, for the background command <id>: command:<id> (started with the
-# call flag) · moved:<id> (a foreground call the host moved to the background) · notice:<id>, failed:<id>
-# (its end notice) · progress:<id> (a notice that reports no end) · blob:<id> (the host's second copy of the
-# end notice) · quoted:<id> (the notice text inside a tool result) · stopped:<id> (the agent's own TaskStop);
-# non-zero on an unknown token
+# torn (a last line cut mid-write) · odd (JSON entries of no known shape) · and, for the background command
+# <id>: command:<id> (started with the call flag) · moved:<id> (a foreground call the host moved to the
+# background) · notice:<id>, failed:<id> (its end notice) · progress:<id> (a notice that reports no end) ·
+# blob:<id> (the host's second copy of the end notice) · quoted:<id> (the notice text inside a tool result) ·
+# stopped:<id> (the agent's own TaskStop); non-zero on an unknown token
 write_agent() {
   local aid="$1" kind="$2" dir="${OS_PROJECT}/$3/subagents" token pad
   shift 3
@@ -45,7 +46,7 @@ write_agent() {
           content: [{type: "tool_use", id: "toolu_1", name: "Bash", input: {command: "make test"}}]}},
         {type: "user", message: {role: "user",
           content: [{type: "tool_result", tool_use_id: "toolu_1", content: "ok"}]}}' ;;
-      text) write_agent_text "The run is going; I will report when it ends." ;;
+      text) write_agent_text "${NO_BLOCK_MESSAGE}" ;;
       block) write_agent_text $'Finished.\n\n[COMPLETION]\nresult: done\ntask_type: cleanup\nmetric_pass: true\nconfidence: high\nsummary: tidied the imports\n[/COMPLETION]' ;;
       mention) write_agent_text "I will send the [COMPLETION] block once the run ends." ;;
       pad) write_agent_text "${pad// /x}" ;;
@@ -54,10 +55,8 @@ write_agent() {
       odd) printf '%s\n' '[1]' '"x"' '{"type": "user", "toolUseResult": 3}' '{"type": "attachment"}' \
         '{"type": "user", "toolUseResult": {"backgroundTaskId": 7, "task_id": [], "task_type": 1}}' \
         '{"type": "attachment", "attachment": {"commandMode": "task-notification", "prompt": 5}}' ;;
-      command:*) write_agent_call "toolu_${token#*:}" Bash '{"command": "make long", "run_in_background": true}' \
-        "$(jq -nc --arg i "${token#*:}" '{stdout: "", backgroundTaskId: $i, backgroundOutputPath: "/tmp/\($i).output"}')" ;;
-      moved:*) write_agent_call "toolu_${token#*:}" Bash '{"command": "make long"}' \
-        "$(jq -nc --arg i "${token#*:}" '{stdout: "", backgroundTaskId: $i, backgroundOutputPath: "/tmp/\($i).output"}')" ;;
+      command:*) write_agent_command "${token#*:}" '{"command": "make long", "run_in_background": true}' ;;
+      moved:*) write_agent_command "${token#*:}" '{"command": "make long"}' ;;
       notice:*) write_agent_notice "${token#*:}" '<status>completed</status>' ;;
       failed:*) write_agent_notice "${token#*:}" '<status>failed</status>' ;;
       progress:*) write_agent_notice "${token#*:}" '<event>one line</event>' ;;
@@ -81,6 +80,12 @@ write_agent_call() {
     '{type: "assistant", message: {role: "assistant", content: [{type: "tool_use", id: $i, name: $n, input: $in}]}},
      {type: "user", message: {role: "user", content: [{type: "tool_result", tool_use_id: $i, content: ($r.stdout // "ok")}]},
       toolUseResult: $r}'
+}
+
+# <command id> <input JSON> → a Bash call that went to the background as that command
+write_agent_command() {
+  write_agent_call "toolu_$1" Bash "$2" \
+    "$(jq -nc --arg i "$1" '{stdout: "", backgroundTaskId: $i, backgroundOutputPath: "/tmp/\($i).output"}')"
 }
 
 # <command id> <status or event tag> → the host's notice about a background command

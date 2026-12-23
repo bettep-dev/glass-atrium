@@ -15,7 +15,6 @@ source "${BATS_TEST_DIRNAME}/lib/open-stop.bash"
 
 AID="amate-one-1f2e3d4c5b6a7980"
 LIST_MAX=5
-IDLE_MESSAGE="The run is going; I will report when it ends."
 
 setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
@@ -30,9 +29,9 @@ idle_teammate() {
   shift "$(($# < 3 ? $# : 3))"
   (($# > 0)) || set -- work text
   write_agent "${aid}" "${TEAMMATE_KIND}" "${session}" "$@"
-  stop_agent "${aid}" "${name}" "${session}" "${IDLE_MESSAGE}"
+  stop_agent "${aid}" "${name}" "${session}" "${NO_BLOCK_MESSAGE}"
   track_agent SubagentStop "${aid}" true
-  stop_agent "${aid}" "${name}" "${session}" "${IDLE_MESSAGE}" true
+  stop_agent "${aid}" "${name}" "${session}" "${NO_BLOCK_MESSAGE}" true
 }
 
 @test "a teammate idle with no completion block delivered is named on the next main-session call, in the model-visible field" {
@@ -68,7 +67,7 @@ idle_teammate() {
 @test "a teammate sent back to work is not named while it works on" {
   write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
   track_agent SubagentStop "${AID}"
-  stop_agent "${AID}" mate-one S1 "${IDLE_MESSAGE}"
+  stop_agent "${AID}" mate-one S1 "${NO_BLOCK_MESSAGE}"
   [[ -n "$(get_send_back)" ]] || {
     echo "not sent back"
     return 1

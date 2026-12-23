@@ -17,8 +17,8 @@
 # enforce-commit-guard.sh sweeps all three past LIVE_CHILD_TTL_MIN. A mark's name has no dot, so the listing
 # never takes the other two for one. An id or a name comes from hook input: it is matched or rewritten here,
 # and never evaluated.
-# Declaration-only. The sourcing hook loads hook-utils.sh first (OPEN_STOP_DIR, LIVE_CHILD_DIR, ga_guard_path);
-# without it every function here does nothing.
+# Declaration-only. The sourcing hook loads hook-utils.sh first (the store paths, the live-child writer,
+# ga_guard_path); without it every function here does nothing.
 # Bash 3.2+ (macOS stock).
 
 # The two verdict words track-outcome.sh's parser prints for a teammate stop (its open_stop field).
@@ -131,12 +131,8 @@ create_send_back() {
   (mkdir -p "${OPEN_STOP_DIR}" && set -o noclobber && : >"${OPEN_STOP_DIR}/${1}.sent") 2>/dev/null || return 1
   delete_open_stop_mark "${1}"
   put_open_stop_commands "${1}" "${2}"
-  set_live_child_marker "${1}"
-}
-
-# set_live_child_marker <agent id> — the marker agent-tracker.sh writes at a start. Always status 0.
-set_live_child_marker() {
-  { mkdir -p "${LIVE_CHILD_DIR}" && : >"${LIVE_CHILD_DIR}/${1}"; } 2>/dev/null || true
+  # shellcheck disable=SC2310  # no marker → the agent only goes uncounted while it works on
+  hook_set_live_child_marker "${1}" 2>/dev/null || true
 }
 
 # delete_open_stop_mark <agent id> — removes the agent's mark when there is one. Always status 0.
@@ -171,9 +167,5 @@ claim_open_stop_mark() {
   set_open_stop_token "${name}"
   open_stop_reason="${OPEN_STOP_NO_BLOCK}"
   [[ "${reason}" != "${OPEN_STOP_COMMAND}" ]] || open_stop_reason="${reason}"
-  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-  if ga_guard_path "${claim}"; then
-    rm -f -- "${claim:?}"
-  fi || true
-  return 0
+  delete_open_stop_file "${1}" ".$$"
 }
