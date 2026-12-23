@@ -128,12 +128,14 @@ const SESSION_IMAGES_RULING = "SR-11";
 const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
 const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
+// the model-config GET and agents PUT reasons re-signed in place for an agent's effort level: route, class and order kept, so the 121-row digest stays
+const AGENT_EFFORT_CID = "2026-12-23T1835_effort-s4s5_e2b8";
 // each removed row as the session-images sign-off covered it, at its 0-based place in that 123-row table
 const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: ReviewedRoute }[] = [
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9 and SR-11 sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11 and agent-effort sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -243,6 +245,54 @@ const RESIGNED_CLAUSES = [
     signed:
       "a strip is required before any route sends them further. A session's text or PDF file is served only with the attachment disposition, whatever the download flag, text as text/plain; charset=utf-8 and a PDF as application/pdf; a text download keeps its label's allowed extension.",
   },
+  {
+    route: "GET /api/model-config",
+    replaced:
+      "the daemon model, budget caps and tier values from the DB and daemon-config.json (a rejected tier value returned as stored), the pricing roster's model ids, and each top-level agent file's name, file name, one description line cut to 52 characters, model pin cut to the id pattern and registry mark",
+    signed:
+      "the daemon model, budget caps and tier values from the DB and daemon-config.json (a rejected tier value returned as stored), the pricing roster's model ids, and each top-level agent file's name, file name, one description line cut to 52 characters, model pin cut to the id pattern, effort level and the release's effort level (each one of the five levels, 'unknown' for any other value, or null), whose line it is (release, own, unset or unverified) and registry mark, the release's level read from the updater's stored copy of that file only when the copy's SHA-256 equals the installed manifest's hash",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced:
+      "page function (Models screen, Apply to the ticked agents, sent on that press only), high-impact (writes the model line of agent files in the live install) kept page by owner decision",
+    signed:
+      "page function (Models screen, Apply to the ticked agents, sent on that press only), high-impact (writes the model and effort lines of agent files in the live install) kept page by owner decision",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "page call site read: one PUT whose body is the ticked agents' names, the pin the list showed for each, and one model from the roster or 'inherit'",
+    signed:
+      "page call site read: one PUT whose body is the ticked agents' names, the chosen model (from the roster or 'inherit'), the chosen effort (one of five levels or 'release') or both, and for each name the pin the list showed beside a model and the effort level it showed beside an effort",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "file names, role lines, pins and refusal reasons rendered as text",
+    signed: "file names, role lines, pins, effort levels and refusal reasons rendered as text",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "handler read: strict body of agent names, the pin the page showed for each, and one model",
+    signed: "handler read: strict body of agent names, a model, an effort or both, and for each name the value the page showed of each field sent and of no other",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "model is 'inherit' or a pricing-roster id, an empty roster refused",
+    signed:
+      "a model is 'inherit' or a pricing-roster id, an empty roster refused, and an effort is one of the five levels or 'release', an effort-only request passing without the roster",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced:
+      "only the frontmatter model line set or removed, never another key or the body, checked on the re-read text and the file re-read before the rename, two model lines refused, a moved pin left as it stands",
+    signed:
+      "only the frontmatter model and effort lines the request names set or removed, never another key or the body, checked on the re-read text and the file re-read before the rename, two lines of a named key refused, a moved pin or level left as it stands, the updater's stored release copy used only when its SHA-256 equals the installed manifest's hash, 'release' or a level equal to that copy's putting back the copy's own line, any other level written as a plain effort line, 'release' removing the line where the release ships none or the manifest does not list the file, and 'release' refused otherwise",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "audit intent row awaited before the handler, each agent's old and new pin recorded on the close (best-effort)",
+    signed: "audit intent row awaited before the handler, each agent's old and new value of each field sent (pin, effort level) recorded on the close (best-effort)",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
@@ -337,9 +387,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the uncalled-routes removal it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the agent-effort texts it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [UNCALLED_REMOVAL_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [AGENT_EFFORT_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -398,6 +448,7 @@ describe("reviewer sign-offs", () => {
         [[ORDER_SEND_KEY_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, INPUT_ALWAYS_RULING],
         [[INPUT_ALWAYS_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, SESSION_IMAGES_RULING],
         [[SESSION_IMAGES_RULING], SESSION_IMAGES_TABLE.rowCount, SESSION_IMAGES_TABLE.sha256, UNCALLED_REMOVAL_CID],
+        [[UNCALLED_REMOVAL_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, AGENT_EFFORT_CID],
       ],
     );
   });
