@@ -753,6 +753,100 @@ describe("the Queue page on a phone", () => {
 
   // design note → phone: eight of a session's images wrap inside the sheet; the viewer runs the picture edge to edge and never cuts its place
   describe("draws a session's images on a report's sheet and in the viewer inside the screen", () => {
+    // touches as the phone's own: points held, their times given → no gesture depends on how fast this machine runs
+    const openTouch = async (page: Page) => {
+      const cdp = await page.context().newCDPSession(page);
+      const start = Date.now() / 1000;
+      return (type: "touchStart" | "touchMove" | "touchEnd", points: Array<{ x: number; y: number }>, atMs: number) =>
+        cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((point, id) => ({ ...point, id })), timestamp: start + atMs / 1000 });
+    };
+    const getPicture = (page: Page) => page.evaluate(async () => {
+      const picture = document.querySelector<HTMLImageElement>(".queue-viewer-figure > img")!;
+      await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+      await Promise.all(picture.getAnimations().map((animation) => animation.finished));
+      const box = picture.getBoundingClientRect();
+      return { left: box.left, top: box.top, width: box.width, natural: picture.naturalWidth, pageScale: window.visualViewport!.scale, viewport: document.querySelector<HTMLMetaElement>('meta[name="viewport"]')!.content };
+    });
+    const openZoomViewer = async (viewport: Viewport) => {
+      harness.fixture = getSessionImagesFixture(SESSION_IMAGES);
+      const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+      await openReportViewer(page);
+      await page.locator('.queue-viewer-bar .btn[aria-label="Enlarge image"]:not([aria-disabled])').waitFor();
+      return page;
+    };
+
+    for (const viewport of PHONES) {
+      const middle = { x: viewport.width / 2, y: 300 };
+
+      test(`at ${viewport.width} a pinch zooms the picture and not the page, then one finger pans it; the page's own zoom stays allowed`, async () => {
+        const page = await openZoomViewer(viewport);
+        const touch = await openTouch(page);
+        const fitted = await getPicture(page);
+        const spread = (half: number) => [{ x: middle.x - half, y: middle.y }, { x: middle.x + half, y: middle.y }];
+        await touch("touchStart", spread(40), 0);
+        await touch("touchMove", spread(80), 50);
+        await touch("touchMove", spread(120), 100);
+        await touch("touchEnd", [], 150);
+        const pinched = await getPicture(page);
+        await touch("touchStart", [middle], 2000);
+        await touch("touchMove", [{ x: middle.x - 30, y: middle.y }], 2100);
+        await touch("touchMove", [{ x: middle.x - 60, y: middle.y }], 2200);
+        await touch("touchEnd", [], 2300);
+        const panned = await getPicture(page);
+        await page.close();
+
+        assert.ok(Math.abs(pinched.width / fitted.width - 3) < 0.05, `${fitted.width} → ${pinched.width}`);
+        assert.ok(Math.abs(panned.left - pinched.left + 60) <= 1 && panned.width === pinched.width, `${pinched.left} → ${panned.left}`);
+        assert.equal(panned.pageScale, 1);
+        assert.doesNotMatch(panned.viewport, /user-scalable|maximum-scale/);
+      });
+
+      test(`at ${viewport.width} a double tap and the bar's one zoom button both go between fitted and enlarged`, async () => {
+        const page = await openZoomViewer(viewport);
+        const touch = await openTouch(page);
+        const doubleTap = async (atMs: number) => {
+          for (const at of [atMs, atMs + 120]) {
+            await touch("touchStart", [middle], at);
+            await touch("touchEnd", [], at + 40);
+          }
+          return getPicture(page);
+        };
+        const fitted = await getPicture(page);
+        const enlarged = await doubleTap(0);
+        const refitted = await doubleTap(3000);
+        const bar = page.locator(".queue-viewer-bar");
+        await bar.getByRole("button", { name: "Enlarge image" }).tap();
+        const pressed = await getPicture(page);
+        await bar.getByRole("button", { name: "Fit to window" }).tap();
+        const pressedBack = await getPicture(page);
+        await page.close();
+
+        const expected = Math.max(fitted.natural, fitted.width * 2);
+        assert.ok([enlarged, pressed].every(({ width }) => Math.abs(width - expected) <= 1), `${enlarged.width}, ${pressed.width}, expected ${expected}`);
+        assert.deepEqual([refitted, pressedBack], [fitted, fitted]);
+      });
+
+      test(`at ${viewport.width} the bar is one line of five 44 controls with the place whole beside them, fitted and enlarged`, async () => {
+        const page = await openZoomViewer(viewport);
+        const getBar = () => page.evaluate(() => {
+          const buttons = [...document.querySelectorAll<HTMLElement>(".queue-viewer-bar .btn")];
+          const [place, first] = [document.querySelector(".queue-viewer-place")!.getBoundingClientRect(), buttons[0]!.getBoundingClientRect()];
+          const boxes = buttons.map((node) => node.getBoundingClientRect());
+          return {
+            names: buttons.map((node) => node.getAttribute("aria-label")), sizes: [...new Set(boxes.map((box) => `${Math.round(box.width)}x${Math.round(box.height)}`))], lines: new Set(boxes.map((box) => Math.round(box.top))).size,
+            isPlaceWhole: place.width > 0 && place.left >= 0 && place.right <= first.left, isInside: boxes.at(-1)!.right <= window.innerWidth,
+          };
+        });
+        const fitted = await getBar();
+        await page.getByRole("button", { name: "Enlarge image" }).tap();
+        const enlarged = await getBar();
+        await page.close();
+
+        const expected = (zoom: string) => ({ names: [zoom, "Previous image", "Next image", "Download image", "Close"], sizes: ["44x44"], lines: 1, isPlaceWhole: true, isInside: true });
+        assert.deepEqual([fitted, enlarged], [expected("Enlarge image"), expected("Fit to window")]);
+      });
+    }
+
     for (const viewport of PHONES) {
       test(`at ${viewport.width} with eight images neither the page nor the sheet's body scrolls sideways, and the viewer's picture spans the screen with its place whole`, async () => {
         harness.fixture = getSessionImagesFixture(SESSION_IMAGES);

@@ -14,7 +14,7 @@ import type { Page } from "playwright";
 
 import {
   DONE_IDS, EDGE_IDS, EDGE_LONG_SESSION_NAME, EDGE_LONG_TITLE, EDGE_SESSION_IDS, FIXTURE_IMAGES,
-  FIXTURE_ORDER_TEXT, FIXTURE_SESSION_IDS, getArrivalFixture, getConfusableNameFixture, CONFUSABLE_SESSION_ID, getDoneFixture, getDoneOnlyFixture, getDoneRelaysFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
+  FIXTURE_NOW, FIXTURE_ORDER_TEXT, FIXTURE_SESSION_IDS, getArrivalFixture, getConfusableNameFixture, CONFUSABLE_SESSION_ID, getDoneFixture, getDoneOnlyFixture, getDoneRelaysFixture, getEdgeFixture, getManyDoneFixture, getEmptyFixture, getNameColumnFixture, getOffViewFixture,
   getNotListeningEdgeFixture, getNotListeningFixture, getNotReceivedFixture, getOrderFirstFixture, getProseFixture, getRailFixture, getRelayListFixture, getRelayRecordFixture, getRelayRowFixture, getRestFixture, getStoppedFixture,
   FORWARDED_RELAY, NOT_LISTENING_IDS, RELAY_ROW_IDS, NOT_LISTENING_SESSION_IDS,
   getScanApprovalFixture, SCAN_GONE_FACTS, SCAN_IDS, SCAN_MARK_POINTS, withKey, getSessionImagesFixture, MISSING_SESSION_IMAGE, SESSION_IMAGE_IDS, SESSION_IMAGES,
@@ -502,7 +502,7 @@ describe("queue page on the mockup fixtures", () => {
       assert.equal(gaps.below, gaps.rowTop);
     });
 
-    test("the viewer over a session's images steps among them alone; its bar reads prev, next, a 32 Download link carrying the download flag, close", async () => {
+    test("the viewer over a session's images steps among them alone; its bar reads zoom out, zoom in, fit, prev, next, a 32 Download link carrying the download flag, close", async () => {
       harness.fixture = getSessionImagesFixture(SESSION_IMAGES.slice(0, 2));
       const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
       await selectRow(page, SESSION_IMAGE_IDS.report);
@@ -517,11 +517,239 @@ describe("queue page on the mockup fixtures", () => {
 
       const button = (name: string, title: string) => ({ tag: "button", name, title, href: null, isDownload: false, size: [32, 32] });
       assert.deepEqual(bar, [
+        button("Zoom out", "Zoom out (-)"), button("Zoom in", "Zoom in (+)"), button("Fit to window", "Fit to window (0)"),
         button("Previous image", "Previous image (←)"), button("Next image", "Next image (→)"),
         { tag: "a", name: "Download image", title: "Download image", href: `/api/queue/owner/images/${SESSION_IMAGES[1]!.id}?download=1`, isDownload: true, size: [32, 32] },
         button("Close", "Close (Esc)"),
       ]);
       assert.match(text, /harbor-shot-02\.webp · .* · 2 of 2/);
+    });
+
+    // the picture and the bar as drawn, the eased zoom settled first
+    const getZoomFacts = (page: Page) => page.evaluate(async () => {
+      const picture = document.querySelector<HTMLImageElement>(".queue-viewer-figure > img")!;
+      await new Promise((resolve) => { requestAnimationFrame(() => requestAnimationFrame(resolve)); });
+      await Promise.all(picture.getAnimations().map((animation) => animation.finished));
+      const [box, stage] = [picture, picture.parentElement!].map((node) => node.getBoundingClientRect()) as [DOMRect, DOMRect];
+      const buttons = [...document.querySelectorAll<HTMLElement>(".queue-viewer-bar .btn")];
+      return {
+        box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width }, stage: { left: stage.left, top: stage.top, right: stage.right, bottom: stage.bottom },
+        natural: picture.naturalWidth, level: document.querySelector<HTMLElement>(".queue-viewer-level")!.innerText.replace(/^Zoom\s*/, ""),
+        off: buttons.filter((node) => node.ariaDisabled === "true").map((node) => node.ariaLabel), focus: document.activeElement?.getAttribute("aria-label"),
+        lefts: buttons.map((node) => node.getBoundingClientRect().left), steps: buttons.filter((node) => /image$/.test(node.ariaLabel ?? "")).map((node) => node.title),
+        place: document.querySelector<HTMLElement>(".queue-viewer-place")!.innerText, download: document.querySelector(".queue-viewer-bar a")?.getAttribute("href"),
+      };
+    });
+    const openZoomViewer = async (images = SESSION_IMAGES.slice(0, 3), isClockDriven = false) => {
+      harness.fixture = getSessionImagesFixture(images);
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture), isClockDriven);
+      await selectRow(page, SESSION_IMAGE_IDS.report);
+      await page.locator(".queue-sheet .queue-bubble-image").first().click();
+      await waitForPicture(page);
+      return page;
+    };
+    // Zoom in answers only once the shown picture has loaded and been measured
+    const waitForPicture = (page: Page) => page.locator('.queue-viewer-bar .btn[aria-label="Zoom in"]:not([aria-disabled])').waitFor();
+    const press = (page: Page, name: string) => page.locator(".queue-viewer-bar").getByRole("button", { name, exact: true }).click();
+    const isClose = (actual: number, expected: number, slack = 1) => Math.abs(actual - expected) <= slack;
+    const getCentre = ({ stage }: { stage: { left: number; right: number; top: number; bottom: number } }) => ({ x: (stage.left + stage.right) / 2, y: (stage.top + stage.bottom) / 2 });
+    const getPercent = (facts: { box: { width: number }; natural: number }) => `${Math.round((facts.box.width / facts.natural) * 100)}%`;
+
+    test("Zoom in, Zoom out and Fit act on the picture, the level reads its share of natural size, and no control moves", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      const once = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      await press(page, "Zoom out");
+      const back = await getZoomFacts(page);
+      await press(page, "Fit to window");
+      const refitted = await getZoomFacts(page);
+      await page.close();
+
+      assert.ok(isClose(once.box.width, fitted.box.width * 1.25) && isClose(back.box.width, once.box.width), `${fitted.box.width} → ${once.box.width} → ${back.box.width}`);
+      assert.deepEqual(refitted.box, fitted.box);
+      assert.deepEqual([fitted.level, once.level], [getPercent(fitted), getPercent(once)]);
+      assert.deepEqual([fitted.off, once.off], [["Zoom out", "Fit to window"], []]);
+      assert.deepEqual([once.lefts, refitted.lefts], [fitted.lefts, fitted.lefts]);
+      assert.equal(refitted.focus, "Fit to window", "a control that reached its limit keeps the focus");
+    });
+
+    test("Zoom in stops at the larger of natural size and five times the fit, unavailable and still focused", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      for (let count = 0; count < 12; count += 1) await page.keyboard.press("Enter");
+      const atMax = await getZoomFacts(page);
+      await page.close();
+
+      assert.ok(isClose(atMax.box.width, Math.max(fitted.natural, fitted.box.width * 5), 2), `${atMax.box.width}`);
+      assert.deepEqual([atMax.off, atMax.focus, atMax.lefts], [["Zoom in"], "Zoom in", fitted.lefts]);
+    });
+
+    test("the wheel zooms around the pointer: the image point under it stays under it", async () => {
+      const page = await openZoomViewer();
+      await press(page, "Zoom in");
+      const before = await getZoomFacts(page);
+      const centre = getCentre(before);
+      const point = { x: centre.x + 60, y: centre.y - 40 };
+      await page.mouse.move(point.x, point.y);
+      await page.mouse.wheel(0, -200);
+      await page.waitForFunction((level) => document.querySelector<HTMLElement>(".queue-viewer-level")!.innerText.replace(/^Zoom\s*/, "") !== level, before.level);
+      const after = await getZoomFacts(page);
+      await page.close();
+
+      const getShare = ({ box }: typeof before) => [(point.x - box.left) / box.width, (point.y - box.top) / box.width] as const;
+      const [from, to] = [getShare(before), getShare(after)];
+      assert.ok(after.box.width > before.box.width);
+      assert.ok(isClose(from[0], to[0], 0.002) && isClose(from[1], to[1], 0.002), `${from} → ${to}`);
+    });
+
+    // the page's clock stands still between the steps → the pauses are the test's own, never the machine's
+    test("a run of wheel steps is announced once, politely, at the level it came to rest at", async () => {
+      const page = await openZoomViewer(SESSION_IMAGES.slice(0, 3), true);
+      await page.clock.pauseAt(FIXTURE_NOW + 3_600_000);
+      const status = page.locator('.queue-viewer-zoom [role="status"]');
+      const level = page.locator(".queue-viewer-level");
+      const during: Array<string | null> = [];
+      for (let step = 0; step < 6; step += 1) {
+        const before = await level.textContent();
+        await page.locator(".queue-viewer-figure").dispatchEvent("wheel", { deltaY: -50 });
+        await page.waitForFunction((text) => document.querySelector(".queue-viewer-level")!.textContent !== text, before);
+        await page.clock.runFor(100);
+        during.push(await status.textContent());
+      }
+      await page.clock.runFor(1000);
+      const rested = await level.textContent();
+      await status.getByText(rested!, { exact: true }).waitFor({ timeout: 5000 });
+      await page.close();
+
+      assert.deepEqual(during, ["", "", "", "", "", ""]);
+    });
+
+    test("a double-click goes between fitted and enlarged, a drag pans the zoomed picture inside its bounds, and none of them closes the viewer", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      const { x, y } = getCentre(fitted);
+      const drag = async (dx: number, dy: number) => {
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y + dy, { steps: 4 });
+        await page.mouse.up();
+        return getZoomFacts(page);
+      };
+      const draggedAtFit = await drag(90, 60);
+      await page.mouse.dblclick(x, y);
+      const enlarged = await getZoomFacts(page);
+      const dragged = await drag(90, 60);
+      const pushed = await drag(5000, 5000);
+      await page.mouse.dblclick(x, y);
+      const refitted = await getZoomFacts(page);
+      await page.mouse.click(fitted.stage.left + 4, fitted.stage.top + 4);
+      const isOpen = await page.locator(".queue-viewer").isVisible();
+      await page.close();
+
+      assert.deepEqual([draggedAtFit.box, refitted.box], [fitted.box, fitted.box], "at fit there is nothing to pan");
+      assert.ok(enlarged.box.width >= fitted.box.width * 2 - 1 && enlarged.box.width >= fitted.natural - 1, `${enlarged.box.width}`);
+      assert.ok(isClose(dragged.box.left - enlarged.box.left, 90) && isClose(dragged.box.top - enlarged.box.top, 60), JSON.stringify([enlarged.box, dragged.box]));
+      assert.ok(isClose(pushed.box.left, pushed.stage.left) && isClose(pushed.box.top, pushed.stage.top), "the picture's edge stops at the stage's");
+      assert.equal(isOpen, true);
+    });
+
+    test("while zoomed the arrows pan and the steps' titles name no key; 0 fits and the arrows step again", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      for (const key of ["+", "+", "+", "+"]) await page.keyboard.press(key);
+      const zoomed = await getZoomFacts(page);
+      await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ArrowDown");
+      const panned = await getZoomFacts(page);
+      await page.keyboard.press("-");
+      const out = await getZoomFacts(page);
+      await page.keyboard.press("0");
+      const refitted = await getZoomFacts(page);
+      await page.keyboard.press("ArrowRight");
+      const stepped = await getZoomFacts(page);
+      await page.close();
+
+      assert.ok(isClose(zoomed.box.width, fitted.box.width * 1.25 ** 4, 2) && out.box.width < zoomed.box.width);
+      assert.ok(panned.box.left < zoomed.box.left && panned.box.top < zoomed.box.top, "Right and Down show what lies right and below");
+      assert.deepEqual([zoomed.steps, refitted.steps], [["Previous image", "Next image", "Download image"], ["Previous image (←)", "Next image (→)", "Download image"]]);
+      assert.deepEqual([panned.place, refitted.box, stepped.place].map((value) => (typeof value === "string" ? value.trim() : value)), ["· 1 of 3", fitted.box, "· 2 of 3"]);
+    });
+
+    test("Previous, Next and Download work while zoomed, and an image stepped to or back to starts at fit", async () => {
+      const page = await openZoomViewer();
+      const fitted = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      const zoomed = await getZoomFacts(page);
+      await press(page, "Next image");
+      await waitForPicture(page);
+      const next = await getZoomFacts(page);
+      await press(page, "Zoom in");
+      await press(page, "Previous image");
+      await waitForPicture(page);
+      const back = await getZoomFacts(page);
+      await page.close();
+
+      assert.equal(zoomed.download, `/api/queue/owner/images/${SESSION_IMAGES[0]!.id}?download=1`);
+      assert.deepEqual([next.place.trim(), next.off], ["· 2 of 3", ["Zoom out", "Fit to window"]]);
+      assert.deepEqual([back.off, back.box], [["Zoom out", "Fit to window"], fitted.box]);
+    });
+
+    test("a window made smaller keeps the zoom at or above fit and the picture inside its pan bounds", async () => {
+      const page = await openZoomViewer();
+      for (const key of ["+", "+", "+", "+", "+"]) await page.keyboard.press(key);
+      for (let count = 0; count < 20; count += 1) await page.keyboard.press("ArrowRight");
+      const before = await getZoomFacts(page);
+      await page.setViewportSize({ width: 1100, height: 600 });
+      await page.waitForFunction((right) => document.querySelector(".queue-viewer-figure")!.getBoundingClientRect().right < right, before.stage.right);
+      const after = await getZoomFacts(page);
+      await page.keyboard.press("0");
+      const fitted = await getZoomFacts(page);
+      await page.close();
+
+      assert.ok(after.box.width >= fitted.box.width);
+      assert.ok(after.box.left <= after.stage.left + 1 && after.box.right >= after.stage.right - 1, JSON.stringify(after));
+      assert.ok(fitted.box.left >= fitted.stage.left && fitted.box.right <= fitted.stage.right);
+    });
+
+    test("Escape closes the zoomed viewer and the focus goes back to its thumbnail", async () => {
+      const page = await openZoomViewer();
+      await page.keyboard.press("+");
+      await page.keyboard.press("Escape");
+      const after = await page.evaluate(() => ({ isOpen: document.querySelector(".queue-viewer") !== null, focus: document.activeElement?.getAttribute("aria-label") }));
+      await page.close();
+
+      assert.deepEqual(after, { isOpen: false, focus: "Open image 1 of 3: harbor-shot-01.webp" });
+    });
+
+    for (const [motion, duration] of [["no-preference", "0.12s"], ["reduce", "0s"]] as const) {
+      test(`with prefers-reduced-motion: ${motion} a button's zoom takes ${duration}`, async () => {
+        const page = await openZoomViewer();
+        await page.emulateMedia({ reducedMotion: motion });
+        await press(page, "Zoom in");
+        const found = await page.locator(".queue-viewer-figure > img").evaluate((picture) => ({ duration: getComputedStyle(picture).transitionDuration, isZoomed: getComputedStyle(picture).transform !== "none" || picture.getAnimations().length > 0 }));
+        await page.close();
+
+        assert.deepEqual(found, { duration, isZoomed: true });
+      });
+    }
+
+    test("an image that failed to load offers no active zoom control, by button, key or double-click", async () => {
+      harness.fixture = getSessionImagesFixture([MISSING_SESSION_IMAGE]);
+      const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(harness.fixture));
+      await selectRow(page, SESSION_IMAGE_IDS.report);
+      await page.locator(".queue-sheet .queue-bubble-image").first().click();
+      await page.locator(".queue-viewer .queue-bubble-broken").waitFor();
+      await page.keyboard.press("+");
+      await page.locator(".queue-viewer-figure").dblclick();
+      const found = await page.evaluate(() => ({
+        off: [...document.querySelectorAll('.queue-viewer-zoom .btn[aria-disabled="true"]')].map((node) => node.ariaLabel), level: document.querySelector(".queue-viewer-level")!.textContent, isZoomed: document.querySelector(".is-zoomed") !== null,
+      }));
+      await page.close();
+
+      assert.deepEqual(found, { off: ["Zoom out", "Zoom in", "Fit to window"], level: "", isZoomed: false });
     });
 
     test("a missing image draws ✕ and its name in the row and in the viewer, whose Download is then a disabled button", async () => {
@@ -1325,7 +1553,10 @@ describe("queue page on the mockup fixtures", () => {
       await page.locator(".queue-bubble-image img").first().waitFor();
       await page.locator(".queue-bubble-image").first().click();
       await page.locator(".queue-viewer img").waitFor();
+      await page.locator('.queue-viewer-bar .btn[aria-label="Zoom in"]:not([aria-disabled])').waitFor();
       const inViewer = await page.evaluate(getIconLooks);
+      // a zoom control at its limit stays focusable → aria-disabled, drawn as a disabled one
+      const atLimit = await page.locator('.queue-viewer-bar .btn[aria-disabled="true"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label")));
       await page.keyboard.press("Escape");
       await selectRow(page, 103);
       const onSheet = await page.evaluate(getIconLooks);
@@ -1335,10 +1566,10 @@ describe("queue page on the mockup fixtures", () => {
       const hasListText = await page.evaluate(() => [...document.querySelectorAll("button")].some((button) => /\bList\b/.test(button.textContent ?? "")));
 
       const byName = new Map([...atRest, ...onSheet, ...onFailure, ...inViewer].map((look) => [look.name, look]));
-      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Next image", "Next item", "Previous image", "Previous item"]);
+      assert.deepEqual([...byName.keys()].sort(), ["Add images", "Back to the list", "Close", "Download image", "Fit to window", "Next image", "Next item", "Previous image", "Previous item", "Zoom in", "Zoom out"]);
       const looks = [...byName.values()];
       const expected = looks.map((look) => ({
-        ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled ? tokens.faint : tokens.dim, isDrawn: true,
+        ...look, size: [32, 32], text: "", isEdgeless: true, fill: "rgba(0, 0, 0, 0)", glyph: look.isDisabled || atLimit.includes(look.name) ? tokens.faint : tokens.dim, isDrawn: true,
         title: look.title.startsWith(look.name) ? look.title : `${look.name} …`,
       }));
       assert.deepEqual(looks, expected);

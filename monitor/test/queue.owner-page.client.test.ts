@@ -4166,11 +4166,14 @@ describe("images in an order's bubble", () => {
     assert.equal(getLineText(byClass(tree, "queue-viewer-name")[0] as RenderedNode), "shot-2.png · 1.2 MB · 2 of 3");
   });
 
-  // the bar's controls in drawn order: step back, step on, download through the serve route's flag, close
-  test("the viewer's bar holds Previous, Next, a Download link to the image's serve route with the download flag, and Close", () => {
+  // the bar's controls in drawn order: the zoom, step back, step on, download through the serve route's flag, close
+  test("the viewer's bar holds Zoom out, Zoom in, Fit, Previous, Next, a Download link to the image's serve route with the download flag, and Close", () => {
     const tree = render("ImageViewerQ", { images, index: 1, onStep: () => undefined, onClose: () => undefined });
     const controls = byClass(tree, "btn").map((node) => [node.type, node.props["aria-label"], node.props.title, node.props.href ?? null, node.props.download ?? null]);
     assert.deepEqual(controls, [
+      ["button", "Zoom out", "Zoom out (-)", null, null],
+      ["button", "Zoom in", "Zoom in (+)", null, null],
+      ["button", "Fit to window", "Fit to window (0)", null, null],
       ["button", "Previous image", "Previous image (←)", null, null],
       ["button", "Next image", "Next image (→)", null, null],
       ["a", "Download image", "Download image", `/api/queue/owner/images/${IMAGE_ID[1]}?download=1`, true],
@@ -4477,6 +4480,9 @@ describe("the sheet's letterhead and record", () => {
     { name: "the way back", tree: () => renderSheet({ item: buildItem(), queue: buildQueue().queue }), label: "Back to the list", glyph: "arrow-left", title: "Back to the list (Esc)" },
     { name: "the previous item", tree: () => renderSheet({ item: buildItem(), queue: buildQueue({ steps: { index: 1, count: 3, prevId: 5, nextId: 7 } }).queue }), label: "Previous item", glyph: "chevron-up", title: "Previous item" },
     { name: "the next item", tree: () => renderSheet({ item: buildItem(), queue: buildQueue({ steps: { index: 1, count: 3, prevId: 5, nextId: 7 } }).queue }), label: "Next item", glyph: "chevron-down", title: "Next item" },
+    { name: "the viewer's zoom out", tree: () => renderViewer(), label: "Zoom out", glyph: "minus", title: "Zoom out (-)" },
+    { name: "the viewer's zoom in", tree: () => renderViewer(), label: "Zoom in", glyph: "plus", title: "Zoom in (+)" },
+    { name: "the viewer's fit", tree: () => renderViewer(), label: "Fit to window", glyph: "maximize", title: "Fit to window (0)" },
     { name: "the viewer's previous image", tree: () => renderViewer(), label: "Previous image", glyph: "chevron-left", title: "Previous image (←)" },
     { name: "the viewer's next image", tree: () => renderViewer(), label: "Next image", glyph: "chevron-right", title: "Next image (→)" },
     { name: "the viewer's close", tree: () => renderViewer(), label: "Close", glyph: "x", title: "Close (Esc)" },
@@ -4678,7 +4684,7 @@ describe("Orders after a send", () => {
     assert.deepEqual([call("getImageCountLineQ", shots), call("getImageCountLineQ", [shots[1]])], ["1 image · 2 KB", ""]);
   });
 
-  test("the viewer is one picture over one foot bar: name · size · place, previous / next and Close", () => {
+  test("the viewer is one picture over one foot bar: name · size · place, the zoom, previous / next and Close", () => {
     const steps: unknown[] = [];
     const tree = renderViewer((next: unknown) => steps.push(next));
     const [surface] = findNodes(tree, (node) => node.props?.atom === "DetailSurface");

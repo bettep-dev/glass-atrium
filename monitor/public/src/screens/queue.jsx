@@ -3782,39 +3782,151 @@ function getImageUrlQ(id) {
 }
 
 /**
- * One row's images, one at a time, fitted to the window on the page ground; one foot bar: name · size · place, previous / next, Download, Close.
- * Left / Right step, Esc or Close closes and focus goes back to the thumbnail (DetailSurface).
+ * One row's images, one at a time, fitted to the window on the page ground; one foot bar: name · size · place, the zoom, previous / next, Download, Close.
+ * Zoom by the bar, the keys, the wheel, a double-click or a pinch; an image opens and steps in at fit. Left / Right step at fit and pan while zoomed.
+ * Esc or Close closes at any zoom and focus goes back to the thumbnail (DetailSurface).
  */
 function ImageViewerQ({ images, index, onStep, onClose }) {
 	const image = images[index];
 	const [brokenId, setBrokenId] = useStateQ(null);
 	const isBroken = brokenId === image.id;
+	const zoom = useViewerZoomQ(image.id);
+	const hand = usePictureHandQ(zoom.apply);
+	useViewerKeysQ({ zoom, index, count: images.length, onStep });
+	useViewerWheelQ(zoom);
+	return (
+		<DetailSurface open bare variant="fullscreen" title={image.name} onClose={onClose} panelClassName="queue-viewer" bodyClassName="queue-viewer-body">
+			<figure ref={zoom.figureRef} className={`queue-viewer-figure${zoom.view ? " is-zoomed" : ""}`} {...hand}>
+				{isBroken ? <BrokenImageQ name={image.name} /> : <img src={getImageUrlQ(image.id)} alt={image.name} width={image.width} height={image.height} draggable={false} className={zoom.isEased ? "is-eased" : undefined} style={getPictureStyleQ(zoom)} onLoad={zoom.measure} onError={() => setBrokenId(image.id)} />}
+			</figure>
+			<ViewerBarQ image={image} index={index} count={images.length} isBroken={isBroken} zoom={zoom} onStep={onStep} onClose={onClose} />
+		</DetailSurface>
+	);
+}
+
+/**
+ * The shown image's zoom: its frame, read once its picture has loaded and again when the stage changes size, and its view.
+ * @returns `apply(getNext, isEased)` moves the view, a no-op before the picture has loaded; `act` runs one of the bar's or the keys' acts
+ */
+function useViewerZoomQ(imageId) {
+	const figureRef = useRefQ(null);
+	const [state, setState] = useStateQ({ imageId, frame: null, view: null, isEased: false });
+	// set while rendering → another image never paints with the last one's zoom, and coming back to an image starts at fit
+	if (state.imageId !== imageId) setState({ imageId, frame: null, view: null, isEased: false });
+	const apply = useCallbackQ((getNext, isEased = false) => setState((prev) => (prev.frame === null ? prev : { ...prev, view: getNext(getBoundViewQ(prev.view, prev.frame), prev.frame), isEased })), []);
+	const act = useCallbackQ((step) => apply((view, frame) => getActedViewQ(view, frame, step), step.kind !== "pan"), [apply]);
+	const measure = useCallbackQ(() => {
+		const frame = getPictureFrameQ(figureRef.current);
+		setState((prev) => ({ ...prev, frame, isEased: false }));
+	}, []);
+	const hasFrame = state.frame !== null;
+	useEffectQ(() => {
+		if (!hasFrame || typeof ResizeObserver === "undefined") return undefined;
+		const observer = new ResizeObserver(measure);
+		observer.observe(figureRef.current);
+		return () => observer.disconnect();
+	}, [hasFrame, measure]);
+	return { figureRef, frame: state.frame, view: state.frame && getBoundViewQ(state.view, state.frame), isEased: state.isEased, apply, act, measure };
+}
+
+/** The stage, the picture's natural size and its fitted level, read off the drawn picture; a transform changes none of them. */
+function getPictureFrameQ(figure) {
+	const picture = figure?.querySelector("img");
+	if (!picture?.naturalWidth) return null;
+	const [natural, drawn] = [{ width: picture.naturalWidth, height: picture.naturalHeight }, getComputedStyle(picture)];
+	return { stage: { width: figure.clientWidth, height: figure.clientHeight }, natural, fit: Math.min(parseFloat(drawn.width) / natural.width, parseFloat(drawn.height) / natural.height) };
+}
+
+function getPictureStyleQ({ view, frame }) {
+	return view ? { transform: `translate(${view.x}px, ${view.y}px) scale(${view.level / frame.fit})` } : undefined;
+}
+
+function useViewerKeysQ({ zoom: { view, act }, index, count, onStep }) {
+	const isZoomed = view !== null;
 	useEffectQ(() => {
 		const onKey = (event) => {
-			const next = getSteppedIndexQ(index, images.length, event.key);
+			const next = getViewerKeyActQ(event, { isZoomed, index, count });
 			if (next === null) return;
 			event.preventDefault();
-			onStep(next);
+			if (next.kind === "step") onStep(next.index);
+			else act(next);
 		};
 		document.addEventListener("keydown", onKey);
 		return () => document.removeEventListener("keydown", onKey);
-	}, [index, images.length, onStep]);
-	return (
-		<DetailSurface open bare variant="fullscreen" title={image.name} onClose={onClose} panelClassName="queue-viewer" bodyClassName="queue-viewer-body">
-			<figure className="queue-viewer-figure">
-				{isBroken ? <BrokenImageQ name={image.name} /> : <img src={getImageUrlQ(image.id)} alt={image.name} width={image.width} height={image.height} onError={() => setBrokenId(image.id)} />}
-			</figure>
-			<ViewerBarQ image={image} index={index} count={images.length} isBroken={isBroken} onStep={onStep} onClose={onClose} />
-		</DetailSurface>
-	);
+	}, [isZoomed, index, count, onStep, act]);
 }
 
 function ShowEarlierQ({ isBusy, onShow, busyLabel = "Loading…" }) {
 	return <BusyButtonQ className="btn ghost sm queue-earlier" label="Show earlier" busyLabel={busyLabel} isBusy={isBusy} onPress={onShow} />;
 }
 
-// the name gives way first; the place is never cut (base.css → .queue-viewer-name)
-function ViewerBarQ({ image, index, count, isBroken, onStep, onClose }) {
+// a native listener → React's own wheel listener is passive and cannot keep the page still; with Ctrl or Cmd the wheel is the browser's zoom
+function useViewerWheelQ({ figureRef, apply }) {
+	useEffectQ(() => {
+		const figure = figureRef.current;
+		if (!figure) return undefined;
+		const onWheel = (event) => {
+			if (event.ctrlKey || event.metaKey) return;
+			event.preventDefault();
+			const point = getStagePointQ(event);
+			apply((view, frame) => getZoomedViewQ(view, frame, (view?.level ?? frame.fit) * getWheelFactorQ(event, frame.stage.height), point));
+		};
+		figure.addEventListener("wheel", onWheel, { passive: false });
+		return () => figure.removeEventListener("wheel", onWheel);
+	}, [figureRef, apply]);
+}
+
+/**
+ * The figure's pointer handlers: a drag pans, two fingers zoom, a double tap or a double-click goes between fitted and enlarged.
+ * A touch double tap is read here, a mouse's from the browser (its speed is the reader's own setting) → a tap that sends both counts once.
+ */
+function usePictureHandQ(apply) {
+	const hand = useRefQ({ points: new Map(), down: null, tap: null, isTouch: false });
+	const toggle = (point) => apply((view, frame) => getToggledViewQ(view, frame, point), true);
+	const onPointerDown = (event) => {
+		if (event.button !== 0) return;
+		event.currentTarget.setPointerCapture(event.pointerId);
+		const [{ points }, point] = [hand.current, getStagePointQ(event)];
+		points.set(event.pointerId, point);
+		hand.current.isTouch = event.pointerType === "touch";
+		hand.current.down = points.size === 1 ? { ...point, at: event.timeStamp } : null;
+	};
+	const onPointerMove = (event) => {
+		const { points } = hand.current;
+		if (!points.has(event.pointerId)) return;
+		const from = [...points.values()];
+		points.set(event.pointerId, getStagePointQ(event));
+		const to = [...points.values()];
+		apply((view, frame) => getDraggedViewQ(view, frame, from, to));
+	};
+	const onPointerUp = (event) => {
+		const { points, down, tap, isTouch } = hand.current;
+		points.delete(event.pointerId);
+		const up = { ...getStagePointQ(event), at: event.timeStamp };
+		const isTap = isTouch && isSameTapQ(down, up);
+		const isDouble = isTap && isSameTapQ(tap, up);
+		hand.current.tap = isTap && !isDouble ? up : null;
+		if (isDouble) toggle(up);
+	};
+	const onPointerCancel = (event) => {
+		hand.current.points.delete(event.pointerId);
+		hand.current.tap = null;
+	};
+	const onDoubleClick = (event) => {
+		if (!hand.current.isTouch) toggle(getStagePointQ(event));
+	};
+	return { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onDoubleClick };
+}
+
+// a pointer's place on the figure, from its centre
+function getStagePointQ({ currentTarget, clientX, clientY }) {
+	const box = currentTarget.getBoundingClientRect();
+	return { x: clientX - box.left - box.width / 2, y: clientY - box.top - box.height / 2 };
+}
+
+// the name gives way first; the place is never cut (base.css → .queue-viewer-name); a step's title names its arrow only where the arrow steps
+function ViewerBarQ({ image, index, count, isBroken, zoom, onStep, onClose }) {
+	const isZoomed = zoom.view !== null;
 	return (
 		<div className="queue-viewer-bar">
 			<span className="queue-viewer-name">
@@ -3822,12 +3934,50 @@ function ViewerBarQ({ image, index, count, isBroken, onStep, onClose }) {
 				<span className="queue-viewer-size">{` · ${getSizeTextQ(image.bytes)}`}</span>
 				<span className="queue-viewer-place">{` · ${index + 1} of ${count}`}</span>
 			</span>
-			<button type="button" className="btn ghost sm icon" aria-label="Previous image" title="Previous image (←)" disabled={index === 0} onClick={() => onStep(index - 1)}><Icon name="chevron-left" size={16} /></button>
-			<button type="button" className="btn ghost sm icon" aria-label="Next image" title="Next image (→)" disabled={index === count - 1} onClick={() => onStep(index + 1)}><Icon name="chevron-right" size={16} /></button>
+			<ZoomControlsQ zoom={zoom} />
+			<button type="button" className="btn ghost sm icon" aria-label="Previous image" title={isZoomed ? "Previous image" : "Previous image (←)"} disabled={index === 0} onClick={() => onStep(index - 1)}><Icon name="chevron-left" size={16} /></button>
+			<button type="button" className="btn ghost sm icon" aria-label="Next image" title={isZoomed ? "Next image" : "Next image (→)"} disabled={index === count - 1} onClick={() => onStep(index + 1)}><Icon name="chevron-right" size={16} /></button>
 			<DownloadImageQ id={image.id} isBroken={isBroken} />
 			<button type="button" className="btn ghost sm icon" aria-label="Close" title="Close (Esc)" onClick={onClose}><Icon name="x" size={16} /></button>
 		</div>
 	);
+}
+
+/** Zoom out, the level, Zoom in, Fit; on a phone one button that goes between fitted and enlarged. None works before the picture has loaded, or when it cannot be. */
+function ZoomControlsQ({ zoom: { frame, view, apply, act } }) {
+	const isPhone = usePhoneQ();
+	const level = view?.level ?? frame?.fit;
+	const spoken = useSpokenZoomQ(view?.level ?? null);
+	const fit = <ZoomButtonQ label="Fit to window" title="Fit to window (0)" glyph="maximize" isOff={!view} onPress={() => act(ZOOM_FIT_Q)} />;
+	const enlarge = <ZoomButtonQ label="Enlarge image" title="Enlarge image" glyph="plus" isOff={!frame} onPress={() => apply(getToggledViewQ, true)} />;
+	return (
+		<div role="group" aria-label="Zoom" className="queue-viewer-zoom">
+			{isPhone ? (view ? fit : enlarge) : (
+				<>
+					<ZoomButtonQ label="Zoom out" title="Zoom out (-)" glyph="minus" isOff={!view} onPress={() => act(ZOOM_OUT_Q)} />
+					<span className="queue-viewer-level">{frame && <><span className="sr-only">Zoom </span>{getLevelTextQ(level)}</>}</span>
+					<ZoomButtonQ label="Zoom in" title="Zoom in (+)" glyph="plus" isOff={!frame || level >= getLevelMaxQ(frame)} onPress={() => act(ZOOM_IN_Q)} />
+					{fit}
+				</>
+			)}
+			<span role="status" className="sr-only">{spoken}</span>
+		</div>
+	);
+}
+
+// aria-disabled, never disabled → a control that reaches its limit under the finger or the keyboard keeps the focus in the viewer
+function ZoomButtonQ({ label, title, glyph, isOff, onPress }) {
+	return <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-disabled={isOff || undefined} onClick={isOff ? undefined : onPress}><Icon name={glyph} size={16} /></button>;
+}
+
+// the level the reader's own zoom came to rest at; nothing is said while the viewer opens at fit
+function useSpokenZoomQ(level) {
+	const [text, setText] = useStateQ("");
+	useEffectQ(() => {
+		const timer = setTimeout(() => setText((prev) => (level === null ? prev && "Fitted to the window" : `Zoom ${getLevelTextQ(level)}`)), ZOOM_Q.SPEAK_MS);
+		return () => clearTimeout(timer);
+	}, [level]);
+	return text;
 }
 
 // the serve route's download flag → the server names the file; an image that did not load has nothing to save
@@ -3869,6 +4019,12 @@ function getZoomedViewQ(view, frame, level, point = STAGE_CENTRE_Q) {
 /** Fitted ↔ enlarged: natural size, or twice the fitted size where that is larger. */
 function getToggledViewQ(view, frame, point) {
 	return view === null ? getZoomedViewQ(null, frame, Math.max(1, frame.fit * ZOOM_Q.ENLARGED_FITS), point) : null;
+}
+
+/** The view after one of the bar's or the keys' acts (ZOOM_KEYS_Q, PAN_KEYS_Q). */
+function getActedViewQ(view, frame, act) {
+	if (act.kind === "pan") return getPannedViewQ(view, frame, act.by);
+	return act.kind === "fit" ? null : getZoomedViewQ(view, frame, (view?.level ?? frame.fit) * act.factor);
 }
 
 function getPannedViewQ(view, frame, by) {

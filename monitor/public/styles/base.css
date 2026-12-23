@@ -1177,7 +1177,7 @@ button.remote-banner-device {
 	font-size: var(--fs-meta);
 	color: rgb(var(--dim));
 }
-/* the image viewer: one picture at its natural size, fitted to the window on the page ground over one foot bar; no zoom */
+/* the image viewer: one picture at its natural size, fitted to the window on the page ground over one foot bar; a zoom is a transform on the fitted picture, clipped by the figure */
 /* `.detail-panel` in the selector → outranks the `max-width` of `.detail-fullscreen .detail-panel`, which comes later on the same element */
 .detail-fullscreen .detail-panel.queue-viewer {
 	max-width: none;
@@ -1196,6 +1196,8 @@ button.remote-banner-device {
 	margin: 0;
 	min-height: 0;
 	padding: var(--space-6);
+	overflow: hidden;
+	user-select: none;
 }
 .queue-viewer-figure > .queue-bubble-broken {
 	flex: none;
@@ -1210,6 +1212,25 @@ button.remote-banner-device {
 	height: auto;
 	object-fit: contain;
 }
+/* over the picture two fingers zoom the picture, never the page; the bar and a broken tile keep the browser's own pinch */
+.queue-viewer-figure:has(> img) {
+	touch-action: none;
+}
+.queue-viewer-figure.is-zoomed {
+	cursor: grab;
+}
+.queue-viewer-figure.is-zoomed:active {
+	cursor: grabbing;
+}
+/* a button's, a key's or a double-click's zoom eases at the hover standard; the wheel, a drag and a pinch follow the hand at once */
+.queue-viewer-figure > img.is-eased {
+	transition: transform 0.12s;
+}
+@media (prefers-reduced-motion: reduce) {
+	.queue-viewer-figure > img.is-eased {
+		transition: none;
+	}
+}
 .queue-viewer-bar {
 	flex: none;
 	display: flex;
@@ -1222,6 +1243,24 @@ button.remote-banner-device {
 }
 .queue-viewer-bar > .btn {
 	flex: none;
+}
+/* the zoom group stands a group gap off the image's own controls: the bar's 8 + 8 */
+.queue-viewer-zoom {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: var(--gap-control);
+	margin-inline-end: var(--space-2);
+}
+/* wide enough for the widest level, 500% → a changing level moves no control */
+.queue-viewer-level {
+	flex: none;
+	width: 5ch;
+	text-align: center;
+	white-space: nowrap;
+	font-size: var(--fs-meta);
+	font-variant-numeric: tabular-nums;
+	color: rgb(var(--dim));
 }
 /* the name gives way first; the size and the place keep their leading ` · ` (pre) and are never cut */
 .queue-viewer-name {
@@ -1242,7 +1281,7 @@ button.remote-banner-device {
 	flex: none;
 	white-space: pre;
 }
-/* the viewer on a phone: the picture full-bleed, the four 44 targets abutting after the text's 8, the size left to the thumbnail's title */
+/* the viewer on a phone: the picture full-bleed, the five 44 targets abutting after the text's 8, the size left to the thumbnail's title */
 @media (max-width: 640px) {
 	.queue-viewer-figure {
 		padding: 0;
@@ -1253,6 +1292,9 @@ button.remote-banner-device {
 	}
 	.queue-viewer-name {
 		margin-inline-end: var(--space-2);
+	}
+	.queue-viewer-zoom {
+		margin-inline-end: 0;
 	}
 	.queue-viewer-size {
 		display: none;
