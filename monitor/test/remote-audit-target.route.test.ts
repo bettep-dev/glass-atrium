@@ -224,28 +224,72 @@ describe("a remote mutation's audit row", () => {
   });
 });
 
+async function seedSession(state: "live" | "exited" = "live"): Promise<string> {
+  const sessionId = randomUUID();
+  trackedSessionIds.push(sessionId);
+  await getPrisma().queueSession.create({
+    data: {
+      sessionId,
+      isConfigDirSet: false,
+      profileLabel: "default",
+      cwd: "/Users/owner/Desktop/git/glass-atrium/monitor",
+      worktreeRoot: `/Users/owner/Desktop/git/wt-${sessionId.slice(0, 8)}`,
+      processStartTime: "Mon Nov  9 08:01:12 2026",
+      socketPath: null,
+      state,
+      exitReason: state === "exited" ? "ended" : null,
+      lastSeenAt: new Date(),
+      pid: 700_000 + Math.floor(Math.random() * 100_000),
+    },
+  });
+  return sessionId;
+}
+
+describe("an owner removal from a registered device", () => {
+  const getItem = (id: bigint) => getPrisma().queueItem.findUniqueOrThrow({ where: { id } });
+  const seedHeldReply = async (state: "live" | "exited") => {
+    const reply = { answerText: "Ship it after the rebase.", answeredAt: new Date(), answerRoute: "reply", answerSignal: "fetch_metadata" } as const;
+    const item = await getPrisma().queueItem.create({ data: { kind: "report", sessionId: await seedSession(state), title: "Build finished", body: "All 12 suites green.", status: "held", ...reply } });
+    return item.id;
+  };
+
+  test("ends an ended session's answer, and the gate's row names the item, its former state and the signal", async () => {
+    const itemId = await seedHeldReply("exited");
+
+    const { status, body, row } = await sendRemote({ method: "POST", url: `/api/queue/owner/items/${itemId}/remove` });
+
+    assert.deepEqual([status, (await getItem(itemId)).withdrawReason], [200, "owner_removed"], body);
+    assert.deepEqual([row.entry.targetId, row.result, row.target], [itemId, "success", { itemId: Number(itemId), formerStatus: "held", signal: "fetch_metadata" }]);
+  });
+
+  test("is refused on an answer a running session holds, which stays as it was", async () => {
+    const itemId = await seedHeldReply("live");
+    const before = await getItem(itemId);
+
+    const { status, body, row } = await sendRemote({ method: "POST", url: `/api/queue/owner/items/${itemId}/remove` });
+
+    assert.deepEqual([status, JSON.parse(body).error, row.result], [409, "not_removable", "blocked"]);
+    assert.deepEqual(await getItem(itemId), before);
+  });
+
+  test("is refused by the gate without the device's CSRF value, before any intent row, and ends nothing", async () => {
+    const itemId = await seedHeldReply("exited");
+    const [before, auditId] = [await getItem(itemId), nextAuditId];
+
+    const response = await remote.inject({
+      method: "POST",
+      url: `/api/queue/owner/items/${itemId}/remove`,
+      remoteAddress: PHONE,
+      headers: { host: HOST, origin: ORIGIN, "sec-fetch-site": "same-origin", cookie: `${DEVICE_COOKIE.NAME}=${presented}` },
+    });
+
+    assert.deepEqual([response.statusCode, response.json().error, nextAuditId], [403, "not_page_origin", auditId], response.body);
+    assert.deepEqual(await getItem(itemId), before);
+  });
+});
+
 // a device resending an order the Mac page sent, under the page's key → the page's order stands alone
 describe("an owner order repeated from a registered device under the key the Mac page sent it with", () => {
-  async function seedSession(): Promise<string> {
-    const sessionId = randomUUID();
-    trackedSessionIds.push(sessionId);
-    await getPrisma().queueSession.create({
-      data: {
-        sessionId,
-        isConfigDirSet: false,
-        profileLabel: "default",
-        cwd: "/Users/owner/Desktop/git/glass-atrium/monitor",
-        worktreeRoot: `/Users/owner/Desktop/git/wt-${sessionId.slice(0, 8)}`,
-        processStartTime: "Mon Nov  9 08:01:12 2026",
-        socketPath: null,
-        state: "live",
-        lastSeenAt: new Date(),
-        pid: 700_000 + Math.floor(Math.random() * 100_000),
-      },
-    });
-    return sessionId;
-  }
-
   async function sendFromPage(order: object): Promise<{ sendId: string; items: Array<{ id: number; sessionId: string }> }> {
     const response = await local.inject({ method: "POST", url: SEND_URL, headers: { host: LOOPBACK_HOST, "sec-fetch-site": "same-origin" }, payload: order });
     assert.equal(response.statusCode, 201, response.body);

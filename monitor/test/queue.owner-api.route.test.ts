@@ -1,4 +1,4 @@
-// Owner queue API (/api/queue/owner/*): page-origin leg, list and item detail, answer, later, seen, reply, resend.
+// Owner queue API (/api/queue/owner/*): page-origin leg, list and item detail, answer, later, seen, reply, resend, remove.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.owner-api.route.test.ts
 
 import test, { after, before, describe } from "node:test";
@@ -14,7 +14,7 @@ import "dotenv/config";
 import Fastify, { type FastifyInstance, type LightMyRequestResponse } from "fastify";
 import { Client } from "pg";
 
-import type { Prisma } from "../src/generated/prisma/client.js";
+import type { Prisma, QueueItem, QueueItemStatus } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { SECRET_APPROVAL_CODE } from "../src/server/queue/items.js";
@@ -52,7 +52,7 @@ after(async () => {
   await prisma.queueItem.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
   await prisma.queueImage.deleteMany({ where: { id: { in: trackedImageIds } } });
   await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
-  await prisma.auditLog.deleteMany({ where: { actionKind: { in: ["queue-relay.relay", "queue-relay.redact", "queue-message.send"] }, eventTs: { gte: suiteStart } } });
+  await prisma.auditLog.deleteMany({ where: { actionKind: { in: ["queue-relay.relay", "queue-relay.redact", "queue-message.send", "queue-item.remove"] }, eventTs: { gte: suiteStart } } });
   await unlockQueueRows();
   await disconnectPrisma();
   deleteDirectory(fixtureRoot);
@@ -133,6 +133,23 @@ async function countDeliveries(itemId: bigint): Promise<number> {
   return getPrisma().queueDelivery.count({ where: { itemId } });
 }
 
+/** One owner act on an audited app, its transaction rolled back after every write in it, the audit row included. */
+async function sendRolledBack(url: string): Promise<LightMyRequestResponse> {
+  const prisma = getPrisma();
+  const originalTransaction = prisma.$transaction.bind(prisma);
+  (prisma as { $transaction: unknown }).$transaction = ((work: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
+    originalTransaction(async (tx) => { await work(tx); throw new Error("forced rollback after the audit row"); })) as unknown as typeof prisma.$transaction;
+  const audited = await buildApp(true);
+  try {
+    const response = await audited.inject({ method: "POST", url, headers: { host: HOST, ...SAME_ORIGIN } });
+    await delay(150);
+    return response;
+  } finally {
+    (prisma as { $transaction: unknown }).$transaction = originalTransaction;
+    await audited.close();
+  }
+}
+
 describe("page origin", () => {
   test("an owner mutation is accepted only from the monitor's own page", async () => {
     const sessionId = await seedSession();
@@ -166,6 +183,7 @@ describe("page origin", () => {
       { action: "seen", itemId: await seedItem(sessionId), body: undefined },
       { action: "later", itemId: await seedItem(sessionId), body: undefined },
       { action: "resend", itemId: await seedDecision(sessionId, { status: "unacked", answerCode: "R1", answeredAt: new Date() }), body: undefined },
+      { action: "remove", itemId: await seedDecision(sessionId, { status: "unacked", answerCode: "R1", answeredAt: new Date() }), body: undefined },
     ];
     for (const row of rows) {
       const before = await getItemRow(row.itemId);
@@ -243,6 +261,7 @@ describe("request validation", () => {
       { route: `POST /api/queue/owner/items/${itemId}/later`, body: {} },
       { route: `POST /api/queue/owner/items/${itemId}/seen`, body: {} },
       { route: `POST /api/queue/owner/items/${itemId}/resend`, body: {} },
+      { route: `POST /api/queue/owner/items/${itemId}/remove`, body: {} },
       { route: "POST /api/queue/owner/messages/send", body: { sessionIds: [randomUUID()], text: "Rebase onto main." } },
       { route: `POST /api/queue/owner/images?name=shot.png&${key}=1`, body: {} },
       { route: `GET /api/queue/owner/images/${randomUUID()}?${key}=1`, body: undefined },
@@ -739,6 +758,174 @@ describe("resend", () => {
       const item = await getItemRow(itemId);
       assert.deepEqual([item.status, item.nextAttempt], [before.item.status, before.item.nextAttempt], row.name);
       assert.equal(await countDeliveries(itemId), before.deliveries, row.name);
+    }
+  });
+});
+
+describe("remove", () => {
+  type SessionSeed = Partial<Prisma.QueueSessionUncheckedCreateInput>;
+  type ItemSeed = Partial<Prisma.QueueItemUncheckedCreateInput>;
+  type RuleRow = { name: string; sessions: SessionSeed[]; items: ItemSeed[] };
+  type Outcome = { label: string; canRemove: boolean; response: LightMyRequestResponse; before: QueueItem; after: QueueItem };
+
+  const ENDED: SessionSeed[] = (["ended", "dead", "replaced"] as const).map((exitReason) => ({ state: "exited", exitReason }));
+  const RUNNING: SessionSeed[] = [{ state: "live" }, { state: "stale" }];
+  const answeredAt = new Date("2026-11-19T05:41:07.318Z");
+  const DECISION: ItemSeed = { kind: "decision", options: DECISION_OPTIONS, recommendedCode: "R1" };
+  const DECISION_ANSWER: ItemSeed = { ...DECISION, answerCode: "R1", answeredAt, answerRoute: "answer", answerSignal: "fetch_metadata" };
+  const REPLY: ItemSeed = { kind: "report", answerText: "Ship it after the rebase.", answeredAt, answerRoute: "reply", answerSignal: "fetch_metadata" };
+  const ORDER: ItemSeed = { kind: "message", title: "Rebase onto main.", body: "Rebase onto main.", answeredAt, answerRoute: "message", answerSignal: "fetch_metadata" };
+  const RELAY: ItemSeed = { kind: "relay", relayHop: 0, title: "The relay suite is green", body: "The relay suite is green." };
+  const inStates = (seeds: ItemSeed[], ...statuses: QueueItemStatus[]): ItemSeed[] => statuses.flatMap((status) => seeds.map((seed) => ({ ...seed, status })));
+
+  const removable: RuleRow[] = [
+    { name: "an unanswered decision of an ended or replaced session", sessions: ENDED, items: [{ ...DECISION, status: "open" }] },
+    {
+      name: "an answer or order an ended or replaced session never took",
+      sessions: ENDED,
+      items: inStates([DECISION_ANSWER, REPLY, ORDER], "answered", "unacked", "held", "expired", "resume_pending"),
+    },
+    { name: "an unacked or expired answer or order of a running session", sessions: RUNNING, items: inStates([DECISION_ANSWER, REPLY, ORDER], "unacked", "expired") },
+    { name: "an answer with no record of how the owner gave it", sessions: ENDED, items: [{ ...DECISION, answerCode: "R1", answeredAt, status: "resume_pending" }] },
+  ];
+  const refused: RuleRow[] = [
+    { name: "a delivery in progress, in any session state", sessions: [...ENDED, ...RUNNING], items: inStates([DECISION_ANSWER, REPLY, ORDER], "delivering") },
+    { name: "an unanswered item a running session waits on", sessions: RUNNING, items: [{ ...DECISION, status: "open" }, { kind: "report", status: "open" }] },
+    { name: "an answer or order a running session takes at its next turn, or holds", sessions: RUNNING, items: inStates([DECISION_ANSWER, REPLY, ORDER], "answered", "held") },
+    { name: "an unanswered report, which Mark as read ends", sessions: ENDED, items: [{ kind: "report", status: "open" }] },
+    {
+      name: "a relay in any state",
+      sessions: [...ENDED, ...RUNNING],
+      items: [...inStates([RELAY], "answered", "delivering", "unacked", "held", "expired", "delivered"), { ...RELAY, status: "withdrawn", relayClosedAt: answeredAt }],
+    },
+    {
+      name: "an item already delivered, seen or withdrawn",
+      sessions: [...ENDED, ...RUNNING],
+      items: [...inStates([DECISION_ANSWER, REPLY, ORDER], "delivered"), { kind: "report", status: "seen" }, ...inStates([DECISION, REPLY], "withdrawn")],
+    },
+  ];
+
+  const remove = (itemId: bigint, body?: object, options: SendOptions = {}) => send("POST", `/api/queue/owner/items/${itemId}/remove`, body, options);
+  const getView = async (itemId: bigint) => (await send("GET", `/api/queue/owner/items/${itemId}`)).json();
+  const findAuditRows = (itemId: bigint) => getPrisma().auditLog.findMany({ where: { actionKind: "queue-item.remove", targetId: itemId } });
+  /** An answer or order whose ended session never took it. */
+  const seedStranded = async (seed: ItemSeed = DECISION_ANSWER) => seedItem(await seedSession({ state: "exited", exitReason: "ended" }), { ...seed, status: "resume_pending" });
+
+  /** Removes each item of the row on each of its sessions: what the owner's view allowed before, the reply, and the row before and after. */
+  async function removeEach(row: RuleRow, check: (outcome: Outcome) => void): Promise<void> {
+    const sender = await seedSession();
+    for (const session of row.sessions) {
+      const sessionId = await seedSession(session);
+      for (const seed of row.items) {
+        const itemId = await seedItem(sessionId, seed.kind === "relay" ? { ...seed, fromSessionId: sender } : seed);
+        const [before, { canRemove }] = [await getItemRow(itemId), await getView(itemId)];
+        const response = await remove(itemId);
+        check({ label: `${seed.kind} ${seed.status}, session ${session.exitReason ?? session.state}: ${response.body}`, canRemove, response, before, after: await getItemRow(itemId) });
+      }
+    }
+  }
+
+  // what the act writes, taken out → the rest of the row, the owner's answer and its time included, must stand
+  const getKept = ({ status, withdrawReason, ownerWithdrawnAt, nextAttempt, closedAt, updatedAt, ...kept }: QueueItem) => kept;
+
+  for (const row of removable) {
+    test(`ends ${row.name} as withdrawn by the owner at the time of the act, and the view allowed it`, async () => {
+      const start = new Date();
+      await removeEach(row, ({ label, canRemove, response, before, after }) => {
+        assert.deepEqual([canRemove, response.statusCode, after.status, after.withdrawReason], [true, 200, "withdrawn", "owner_removed"], label);
+        assert.ok(after.ownerWithdrawnAt !== null && after.ownerWithdrawnAt >= start, label);
+        assert.deepEqual(getKept(after), getKept(before), label);
+      });
+    });
+  }
+
+  for (const row of refused) {
+    test(`refuses ${row.name}, and the view did not allow it`, async () => {
+      await removeEach(row, ({ label, canRemove, response, before, after }) => {
+        assert.deepEqual([canRemove, response.statusCode, response.json().error], [false, 409, "not_removable"], label);
+        assert.deepEqual(after, before, label);
+      });
+    });
+  }
+
+  test("two presses at the same moment remove the item once, and a later press keeps that removal as it was", async () => {
+    const itemId = await seedStranded();
+
+    const responses = await Promise.all([remove(itemId), remove(itemId)]);
+    const first = await getItemRow(itemId);
+    const later = await remove(itemId);
+
+    assert.deepEqual(responses.map((response) => response.statusCode).sort(), [200, 409]);
+    assert.deepEqual([later.statusCode, later.json().error], [409, "not_removable"]);
+    assert.deepEqual(await getItemRow(itemId), first);
+    assert.equal((await findAuditRows(itemId)).length, 1);
+  });
+
+  test("takes no input: a reason, a text, an answer or further ids are refused and end nothing", async () => {
+    const [itemId, otherId] = [await seedStranded(), await seedStranded()];
+    const before = [await getItemRow(itemId), await getItemRow(otherId)];
+    for (const body of [{ reason: "owner_sent_on" }, { text: "Drop it." }, { code: "R1" }, { ids: [Number(itemId), Number(otherId)] }, [Number(otherId)]]) {
+      const response = await remove(itemId, body);
+      assert.deepEqual([response.statusCode, response.json().error], [400, "invalid_input"], JSON.stringify(body));
+    }
+    assert.deepEqual([await getItemRow(itemId), await getItemRow(otherId)], before);
+  });
+
+  test("an id that names no item is unknown", async () => {
+    const response = await remove(9_000_000_000_000n);
+    assert.deepEqual([response.statusCode, response.json().error], [404, "unknown_item"]);
+  });
+
+  test("writes its audit row before it answers: the item, its former state and the page-origin signal, never a text, an answer or a session name", async () => {
+    const itemId = await seedItem(await seedSession({ state: "exited", exitReason: "dead", name: "orchard-sync" }), { ...REPLY, status: "held" });
+
+    const response = await remove(itemId, undefined, { headers: { origin: `http://127.0.0.1:${PORT}` } });
+
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(
+      (await findAuditRows(itemId)).map((row) => [row.resultCode, row.targetTable, row.payload]),
+      [["success", "queue-item", { method: "POST", route: "/api/queue/owner/items/:id/remove", status_code: 200, change: { itemId: Number(itemId), formerStatus: "held", signal: "origin" } }]],
+    );
+  });
+
+  test("a removal whose transaction rolls back after its audit row is written changes nothing and leaves the response's own error row", async () => {
+    const itemId = await seedStranded();
+    const before = await getItemRow(itemId);
+
+    const response = await sendRolledBack(`/api/queue/owner/items/${itemId}/remove`);
+
+    assert.equal(response.statusCode, 503, response.body);
+    assert.deepEqual(await getItemRow(itemId), before);
+    assert.deepEqual((await findAuditRows(itemId)).map((row) => row.resultCode), ["error"]);
+  });
+
+  test("a removed item leaves the owner list and stays in its history thread with the act, its time and, for the owner, its text and answer", async () => {
+    const threads = [
+      { kind: "item", seed: DECISION_ANSWER, answer: { code: "R1", text: null } },
+      { kind: "order", seed: { ...ORDER, sendId: randomUUID() }, answer: { code: null, text: null } },
+    ];
+    for (const { kind, seed, answer } of threads) {
+      const itemId = await seedStranded(seed);
+      const { sessionId, title } = await getItemRow(itemId);
+      await remove(itemId);
+
+      const listed = (await send("GET", `/api/queue/owner/items?sessionId=${sessionId}`)).json().items;
+      const [entry] = (await send("GET", `/api/queue/owner/orders?kind=${kind}&sessionIds=${sessionId}`)).json().items;
+
+      const { ownerWithdrawnAt } = await getItemRow(itemId);
+      assert.deepEqual(listed, [], kind);
+      assert.deepEqual(
+        [entry.id, entry.status, entry.withdrawReason, entry.ownerWithdrawnAt, entry.title, entry.answer],
+        [Number(itemId), "withdrawn", "owner_removed", ownerWithdrawnAt?.toISOString(), title, answer],
+        kind,
+      );
+    }
+  });
+
+  test("an item's session says how it ended, and nothing while it runs", async () => {
+    for (const session of [...ENDED, ...RUNNING]) {
+      const view = await getView(await seedDecision(await seedSession(session)));
+      assert.deepEqual([view.session.state, view.session.exitReason], [session.state, session.exitReason ?? null]);
     }
   });
 });
@@ -1772,23 +1959,12 @@ describe("relay redaction", () => {
   test("a redaction whose transaction rolls back after its audit row is written changes nothing and leaves the response's own error row", async () => {
     const itemId = await seedRelay();
     const before = await getItemRow(itemId);
-    const prisma = getPrisma();
-    const originalTransaction = prisma.$transaction.bind(prisma);
-    (prisma as { $transaction: unknown }).$transaction = ((work: (tx: Prisma.TransactionClient) => Promise<unknown>) =>
-      originalTransaction(async (tx) => { await work(tx); throw new Error("forced rollback after the audit row"); })) as unknown as typeof prisma.$transaction;
-    const audited = await buildApp(true);
-    let response: LightMyRequestResponse;
-    try {
-      response = await audited.inject({ method: "POST", url: `/api/queue/owner/items/${itemId}/redact`, headers: { host: HOST, ...SAME_ORIGIN } });
-      await delay(150);
-    } finally {
-      (prisma as { $transaction: unknown }).$transaction = originalTransaction;
-      await audited.close();
-    }
+
+    const response = await sendRolledBack(`/api/queue/owner/items/${itemId}/redact`);
 
     assert.equal(response.statusCode, 503, response.body);
     assert.deepEqual(await getItemRow(itemId), before);
-    const rows = await prisma.auditLog.findMany({ where: { actionKind: "queue-relay.redact", targetId: itemId } });
+    const rows = await getPrisma().auditLog.findMany({ where: { actionKind: "queue-relay.redact", targetId: itemId } });
     assert.deepEqual(rows.map((row) => row.resultCode), ["error"]);
   });
 
