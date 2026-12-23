@@ -1,11 +1,11 @@
 // Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls) of answers and of the monitor's
 // withdrawal notices, ack (first valid ack wins),
-// withdraw (never an owner message or a relay), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
+// withdraw (never an owner message, a relay or an answer the owner sent on), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
 // Each transaction locks the caller's registry row before touching item rows (registry.ts lock order).
 
 import { randomUUID } from "node:crypto";
 
-import type { Prisma, QueueItemKind, QueueItemStatus } from "../../generated/prisma/client.js";
+import type { Prisma, QueueItem, QueueItemStatus } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import { QueueRequestError } from "./errors.js";
@@ -128,18 +128,26 @@ export async function ackItem(itemId: number, sessionId: string, msgId: string):
 export async function withdrawItem(itemId: number, sessionId: string): Promise<void> {
   const requestId = await getPrisma().$transaction(async (tx) => {
     await lockOwnSession(tx, sessionId);
-    const { status, kind, secretRequestId } = await assertOwnItem(tx, itemId, sessionId);
-    if (kind === "message" || kind === "relay") throw new QueueRequestError(409, "not_withdrawable", `a ${kind === "message" ? "owner message" : "relay"} cannot be withdrawn by its session`);
+    const item = await assertOwnItem(tx, itemId, sessionId);
+    const receivedAs = getReceivedName(item);
+    if (receivedAs !== null) throw new QueueRequestError(409, "not_withdrawable", `${receivedAs} cannot be withdrawn by its session`);
     const moved = await tx.queueItem.updateMany({
       where: { id: BigInt(itemId), status: { in: WITHDRAWABLE } },
       data: { status: "withdrawn" },
     });
-    if (moved.count === 0) await throwNotWithdrawable(tx, itemId, status);
-    return secretRequestId;
+    if (moved.count === 0) await throwNotWithdrawable(tx, itemId, item.status);
+    return item.secretRequestId;
   });
   if (requestId !== null && secretRequests.delete(requestId)) {
     logger.info({ itemId, requestId }, "scan approval request withdrawn by its session — removed from the store");
   }
+}
+
+/** What the session received and never asked for, so it has nothing to withdraw; null for its own decision or report. */
+function getReceivedName({ kind, sentOnFromId }: Pick<QueueItem, "kind" | "sentOnFromId">): string | null {
+  if (kind === "message") return "an owner message";
+  if (kind === "relay") return "a relay";
+  return sentOnFromId === null ? null : "an answer the owner sent on";
 }
 
 // Lapsed entries dropped on each write → the map holds only sessions polled within the window
@@ -199,8 +207,8 @@ async function assertOwnItem(
   tx: Prisma.TransactionClient,
   itemId: number,
   sessionId: string,
-): Promise<{ status: QueueItemStatus; kind: QueueItemKind; secretRequestId: string | null }> {
-  const item = await tx.queueItem.findFirst({ where: { id: BigInt(itemId), sessionId }, select: { status: true, kind: true, secretRequestId: true } });
+): Promise<Pick<QueueItem, "status" | "kind" | "secretRequestId" | "sentOnFromId">> {
+  const item = await tx.queueItem.findFirst({ where: { id: BigInt(itemId), sessionId }, select: { status: true, kind: true, secretRequestId: true, sentOnFromId: true } });
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found for this session");
   return item;
 }

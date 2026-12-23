@@ -72,11 +72,13 @@ export interface QueueItemView {
   uploads: SessionUploadView[];
   /** From the stored facts: a relay is a peer session's text, a withdrawal notice the monitor's own words even when the owner withdrew, every other item the owner's answer or message. */
   source: "owner" | "peer" | "monitor";
+  /** The owner sent this answer on from another session's item → its title, body and options are that session's words. From the stored link alone. */
+  isSentOn: boolean;
   /** A relay's sender: provenance facts plus the sender-controlled name kept apart from them; null on every other kind. */
   sender: RelaySender | null;
 }
 
-type SourceFacts = Pick<QueueItemView, "source" | "sender">;
+type SourceFacts = Pick<QueueItemView, "source" | "isSentOn" | "sender">;
 
 /** Badge numbers only: awaiting-owner items, deviations, and the oldest awaiting item's age. */
 export interface QueueCount {
@@ -120,13 +122,13 @@ export async function getItemOrThrow(id: number, sessionId: string, imageDir: st
   };
 }
 
-/** A pull claim with the facts that tell a peer's relay from an owner item before the session fetches it. */
+/** A pull claim with the facts that tell a peer's relay, and an answer sent on, from the owner's answer to this session before it fetches the item. */
 export type ClaimView = PullClaim & SourceFacts;
 
 export async function getClaimViews(claims: PullClaim[]): Promise<ClaimView[]> {
   const items = await getPrisma().queueItem.findMany({
     where: { id: { in: claims.map((claim) => BigInt(claim.id.item)) } },
-    select: { id: true, kind: true, withdrawReason: true, fromSession: SENDER_ARGS },
+    select: { id: true, kind: true, withdrawReason: true, sentOnFromId: true, fromSession: SENDER_ARGS },
   });
   const byId = new Map(items.map((item) => [Number(item.id), item]));
   return claims.map((claim) => {
@@ -209,8 +211,8 @@ function buildItemRow(body: PostItemBody): Prisma.QueueItemUncheckedCreateInput 
   return { ...shared, options: body.options, recommendedCode: body.recommendedCode, isApprovalClass: body.isApprovalClass };
 }
 
-function getSourceFacts(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdrawReason | null; fromSession: RelaySenderRow | null }): SourceFacts {
-  return { source: getSource(item), sender: item.fromSession === null ? null : toRelaySender(item.fromSession) };
+function getSourceFacts(item: Pick<QueueItem, "kind" | "withdrawReason" | "sentOnFromId"> & { fromSession: RelaySenderRow | null }): SourceFacts {
+  return { source: getSource(item), isSentOn: item.sentOnFromId !== null, sender: item.fromSession === null ? null : toRelaySender(item.fromSession) };
 }
 
 function getSource(item: { kind: QueueItemKind; withdrawReason: QueueItemWithdrawReason | null }): QueueItemView["source"] {
@@ -224,7 +226,7 @@ function withholdOwnerText<T extends QueueItem>(item: T): T {
   return item.kind === "message" ? { ...withheld, title: "", body: "" } : withheld;
 }
 
-function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | "source" | "sender"> {
+function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | keyof SourceFacts> {
   return {
     id: Number(item.id),
     kind: item.kind,
