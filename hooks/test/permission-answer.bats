@@ -5,7 +5,6 @@
 # The settings and the halves are the examples the monitor's reader is held to as well (examples.tsv lists each).
 # Hermetic: every row reads a scratch folder, with the test account standing in for the system account. What the
 # production entry hands to the judgment is recorded, not judged; nothing is written outside BATS_TEST_TMPDIR.
-# Repo checkout only: an install never ships the examples, so every row is skipped there.
 
 bats_require_minimum_version 1.5.0
 
@@ -13,15 +12,9 @@ bats_require_minimum_version 1.5.0
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 
 LIB="${BATS_TEST_DIRNAME}/../lib/permission-answer.sh"
-GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
-EXAMPLES="${GA}/monitor/test/fixtures/answer-settings"
+EXAMPLES="${BATS_TEST_DIRNAME}/../../monitor/test/fixtures/answer-settings"
 
 setup() {
-  local top=""
-  # GA's own toplevel, never BATS_TEST_DIRNAME's → an install's hooks/test/ is its own repo
-  top="$(git -C "${GA}" rev-parse --show-toplevel 2>/dev/null || true)"
-  [[ "${top}" -ef "${GA}" ]] \
-    || skip "not a repo checkout root: ${GA} — generate-manifest.sh EXCLUDE_RE keeps monitor/test/ out of every install"
   # shellcheck source=hooks/lib/permission-answer.sh
   source "${LIB}"
   ACCOUNT="$(/usr/bin/id -u)"

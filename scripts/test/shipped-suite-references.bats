@@ -37,8 +37,7 @@ mypy.ini
 .github/actions/install-playwright-chromium/action.yml
 .github/actions/retry-apt-install/action.yml
 .github/actions/setup-postgres-peer-auth/action.yml
-autoagent/reviewer-catch-rate
-monitor/test/fixtures/answer-settings'
+autoagent/reviewer-catch-rate'
 
 setup() {
   command -v python3 >/dev/null 2>&1 || skip "python3 absent — the source scan has no runner"
