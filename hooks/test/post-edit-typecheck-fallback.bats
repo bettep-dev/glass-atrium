@@ -142,8 +142,9 @@ get_sandbox_state() {
   done
 }
 
-@test "an edit is recorded while another process keeps the marker directory locked" {
-  local holder i held=0
+# Another process takes the lock on the marker directory and keeps it until the test ends that process.
+lock_markers() {
+  local i
   python3 -c '
 import fcntl, os, sys, time
 
@@ -151,21 +152,54 @@ fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX)
 open(sys.argv[2], "w").close()
 time.sleep(30)
 ' "${SANDBOX}/markers" "${SANDBOX}/locked" 3>&- &
-  holder=$!
+  LOCK_HOLDER=$!
   for ((i = 0; i < 200; i++)); do
-    [[ ! -e "${SANDBOX}/locked" ]] || break
+    [[ ! -e "${SANDBOX}/locked" ]] || return 0
     sleep 0.1
   done
-  [[ -e "${SANDBOX}/locked" ]] || return 1
+  return 1
+}
+
+unlock_markers() {
+  kill "${LOCK_HOLDER}" 2>/dev/null || true
+  wait "${LOCK_HOLDER}" 2>/dev/null || true
+}
+
+@test "an edit is recorded while another process keeps the marker directory locked" {
+  local held=0
+  lock_markers
   record_edit
   # the holder still runs → the edit event ended with the lock never given up
-  if kill -0 "${holder}" 2>/dev/null; then held=1; fi
-  kill "${holder}" 2>/dev/null || true
-  wait "${holder}" 2>/dev/null || true
+  if kill -0 "${LOCK_HOLDER}" 2>/dev/null; then held=1; fi
+  unlock_markers
   [[ "${held}" -eq 1 ]] || {
     echo "the edit event waited until the lock was free"
     return 1
   }
   run run_event '{"hook_event_name":"Stop","session_id":"s1"}' 1
   [[ "${output}" == *"(root=${PROJ})"* ]]
+}
+
+@test "a Stop takes the recorded edits only once another process has unlocked the marker directory" {
+  local stop_pid deadline kept
+  record_edit
+  lock_markers
+  run_event '{"hook_event_name":"Stop","session_id":"s1"}' 1 >"${SANDBOX}/stop-out" 3>&- &
+  stop_pid=$!
+  # shorter than the hook waits for the lock, longer than a Stop that ignores the lock runs
+  deadline=$((SECONDS + 3))
+  while ((SECONDS < deadline)) && [[ -n "$(ls -A "${SANDBOX}/markers")" ]]; do
+    sleep 0.1
+  done
+  kept="$(ls -A "${SANDBOX}/markers")"
+  unlock_markers
+  wait "${stop_pid}"
+  [[ -n "${kept}" ]] || {
+    echo "the Stop took the marker while the lock was held"
+    return 1
+  }
+  [[ -z "$(ls -A "${SANDBOX}/markers")" && "$(cat "${SANDBOX}/stop-out")" == *"(root=${PROJ})"* ]] || {
+    echo "left: $(ls -A "${SANDBOX}/markers"); Stop printed: $(cat "${SANDBOX}/stop-out")"
+    return 1
+  }
 }
