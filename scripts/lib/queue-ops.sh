@@ -18,7 +18,13 @@ readonly _QUEUE_OPS_LOADED=1
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=queue-session.sh
 source "${BASH_SOURCE[0]%/*}/queue-session.sh"
 
+# also the bound the monitor's own scan limit stays under (relay-scan.ts → SCAN.TIMEOUT_MS, test-bound)
 readonly QUEUE_OPS_MAX_TIME_S=10
+# an upload's own limit: the monitor scans the whole file, then stores it (images.ts → FILE_SCAN_TIMEOUT_MS, test-bound)
+readonly QUEUE_UPLOAD_MAX_TIME_S=25
+# the codes of a send refused because the monitor's secret scan gave no verdict: nothing was stored, so a repeat is safe
+readonly QUEUE_SCAN_FAILURE_SHAPE='^(relay_)?scan_unavailable$'
+readonly QUEUE_SCAN_RETRY_PAUSE_S=1
 # the monitor's route bodyLimit
 # shellcheck disable=SC2034  # read by both front ends
 readonly QUEUE_ITEM_MAX_BYTES=196608
@@ -63,9 +69,10 @@ queue_escape_json() {
   perl -CS -pe 's/([\x{80}-\x{9f}\x{2028}\x{2029}<>])/sprintf("\\u%04x", ord $1)/ge'
 }
 
-# <status> <error word> <message> → the error document; returns the status
+# <status> <error word> <message> [the monitor's error code] → the error document; returns the status
 queue_put_error() {
-  jq -nc --arg error "$2" --arg message "$3" '{$error, $message}' | queue_print_json
+  jq -nc --arg error "$2" --arg message "$3" --arg code "${4:-}" \
+    '{$error, $message} + if $code == "" then {} else {$code} end' | queue_print_json
   return "$1"
 }
 
@@ -95,13 +102,34 @@ queue_check_item_id() {
   [[ "${1:-}" =~ ${QUEUE_ITEM_ID_SHAPE} ]] || queue_put_error 64 invalid "item id must be a positive integer, got '${1:-}'"
 }
 
-# <method> <route> [json body | -] [content type] [query name=value…] → the 2xx reply body; else the error document
-# (queue_get_reply_result)
+# <method> <route> [json body | @file] [max seconds] [content type] [query name=value…] → the 2xx reply body; else the
+# error document (queue_get_reply_result). A send the monitor's secret scan gave no verdict on is made once more after a
+# pause; the body is never stdin, which the first send would leave read to its end.
 queue_call_monitor() {
-  local method="$1" route="$2" body="${3:-}" reply
-  shift "$(($# < 3 ? $# : 3))"
+  local result status=0
+  # shellcheck disable=SC2310  # the status is branched on below and returned
+  result="$(queue_send_call "$@")" || status=$?
+  # shellcheck disable=SC2310  # any other failure → passed on as it is
+  if ((status == 1)) && queue_is_scan_failure "${result}"; then
+    sleep "${QUEUE_SCAN_RETRY_PAUSE_S}"
+    status=0
+    # shellcheck disable=SC2310  # the status is returned
+    result="$(queue_send_call "$@")" || status=$?
+  fi
+  queue_put_back "${status}" "${result}"
+}
+
+# <error document> → 0 when it carries a scan failure's code
+queue_is_scan_failure() {
+  jq -e --arg shape "${QUEUE_SCAN_FAILURE_SHAPE}" '.code | strings | test($shape)' <<<"$1" >/dev/null 2>&1
+}
+
+# queue_call_monitor's arguments and result, for one request
+queue_send_call() {
+  local method="$1" route="$2" body="${3:-}" max_time="${4:-${QUEUE_OPS_MAX_TIME_S}}" reply
+  shift "$(($# < 4 ? $# : 4))"
   # shellcheck disable=SC2310  # no reply → the error document below
-  if ! reply="$(queue_send "${method}" "${route}" "${body}" "${QUEUE_OPS_MAX_TIME_S}" "$@")"; then
+  if ! reply="$(queue_send "${method}" "${route}" "${body}" "${max_time}" "$@")"; then
     queue_put_error 1 unreachable "no reply from the monitor on ${route} (down or slow)"
     return
   fi
@@ -109,7 +137,8 @@ queue_call_monitor() {
 }
 
 # <route> <queue_send reply> → its body on a 2xx; else the error document and 2 for a 4xx refusal (an ambiguous relay
-# recipient's candidates kept as prefix and name), 1 for any other status
+# recipient's candidates kept as prefix and name), 1 for any other status with the monitor's error code
+# (queue_put_failure)
 queue_get_reply_result() {
   local code body reason
   code="$(queue_get_reply_code "$2")"
@@ -124,8 +153,23 @@ queue_get_reply_result() {
         | queue_print_json || queue_put_error 2 refused "refused (${code}) on $1: ${reason}"
       return 2
       ;;
-    *) queue_put_error 1 failed "monitor failed (${code}) on $1" ;;
+    *) queue_put_failure "$1" "${code}" "${body}" ;;
   esac
+}
+
+# <route> <HTTP status> <reply body> → the error document of a failing monitor and 1; a scan failure's message says what
+# was not stored and why. The monitor's code passes only on the shape it writes codes in
+queue_put_failure() {
+  local word subject=post
+  # GA-ABSORB[handled@queue_put_failure]: a body with no such code is named by its status alone
+  word="$(jq -r '.error | strings | select(test("\\A[a-z][a-z0-9_]{0,63}\\z"))' <<<"$3" 2>/dev/null)" || word=""
+  if [[ "${word}" =~ ${QUEUE_SCAN_FAILURE_SHAPE} ]]; then
+    [[ "${word}" != relay_* ]] || subject=relay
+    queue_put_error 1 failed \
+      "the ${subject} was not stored: the monitor's secret scan could not run ($2 ${word} on $1) — send it again later" "${word}"
+    return
+  fi
+  queue_put_error 1 failed "monitor failed ($2${word:+ ${word}}) on $1" "${word}"
 }
 
 # The monitor's {error, reason} and the first five of its validation issues (queue-request.ts → handleParsed), each
@@ -331,7 +375,8 @@ queue_create_attachment_ids() {
 queue_create_attachment() {
   local reply id
   local -a query=("sessionId=$1" "name=$4")
-  reply="$(queue_call_monitor POST /api/queue/attachments - application/octet-stream "${query[@]}" <"$3")" || {
+  reply="$(queue_call_monitor POST /api/queue/attachments "@$3" "${QUEUE_UPLOAD_MAX_TIME_S}" application/octet-stream \
+    "${query[@]}")" || {
     queue_put_back "$?" "$(jq -c --arg index "$2" '.message = "attachment \($index): \(.message)"' <<<"${reply}" \
       | queue_print_json)"
     return

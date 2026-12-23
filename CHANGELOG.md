@@ -95,6 +95,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
   page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
   million tokens.
+- The Queue page's image viewer zooms and pans: buttons, `+` `-` `0`, the wheel,
+  a double-click and a drag on a computer; pinch, double tap and one finger on
+  a phone.
 
 ### Changed
 
@@ -154,6 +157,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
+- A queue post, attachment or relay is no longer lost to a slow secret scan on
+  a loaded machine: a clean text costs one search instead of one per pattern,
+  the scan of a post or relay may take six seconds instead of two, an upload
+  waits for its file's longer scan, and the queue CLI and MCP tools send once
+  more when a scan could not run, then say what was not stored and why.
+- Many monitor pages opened at once no longer leave a session's queue calls
+  without a database connection: page reads run on a bounded share of the pool,
+  and one whose page was closed while it waited runs no query.
 - The monitor no longer serves two routes that nothing called: the restore
   route for an applied proposal (`POST /api/improvement/:id/restore`) and the
   document move between groups (`PATCH /api/clauded-docs/:id/move-group`). From
@@ -418,6 +429,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   until now the missing block was noted only in its outcome record. A stop
   with a block, a stop that follows an earlier block, and a one-shot subagent
   are not named.
+- A named teammate that ends its turn while a background command it started has
+  not reported its end is named to the orchestrator too, even after an earlier
+  block, and the line now gives the reason (`no-block` or
+  `command-unreported`). At either kind of stop the teammate is first sent back
+  to work, once, to finish, to wait for its command in the foreground, or to
+  report `needs_context`. Workflow and schema-mode agents, one-shot subagents
+  and the main session are never sent back.
 - The remote-access setup's step heading shows the focus ring when a keyboard
   press moves focus to it, as every other heading the monitor focuses does.
   Its ring had been switched off.

@@ -127,6 +127,8 @@ Emit on the terminal turn only: an every-turn emit is noise, and a skipped emit 
 - **Closing-turn discipline (prevention layer)**: emit the `[COMPLETION]` block as the run's terminal act — never end the run on a tool-result turn assuming the work is done.
   - MANUAL / TEXT mode → a dedicated final assistant text turn carrying the block, after the last tool action.
   - SCHEMA / WORKFLOW mode → the StructuredOutput call carrying `completion_block` stays the last action.
+  - Subagent or teammate ending its turn while its own background command still runs (including one the host moved to the background) → wait for it in the foreground, or report `needs_context` in the block.
+    - Why: once its turn ends, the end of that command does not wake it.
   - The SubagentStop transcript-synthesis net is the deterministic backstop; this discipline is its prevention complement.
 - **Channel asymmetry (subagent vs. main/orchestrator) — the block is a machine-facing record artifact, not user-facing prose**:
   - Subagent: its final message returns to the orchestrator as a user-invisible tool result — emit the raw block there unchanged. `track-outcome.sh` records it on SubagentStop, or synthesizes on omission, so this MUST is mechanically backed.

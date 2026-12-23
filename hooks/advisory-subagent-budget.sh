@@ -273,14 +273,14 @@ get_idle_files() {
   find "${1}" -maxdepth 1 -type f -mmin "+${STALL_IDLE_MIN}" -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true
 }
 
-# list_open_stops — main-session branch: one stderr line per teammate of this session that went idle with
-# no completion block ever delivered (its open-stop mark, lib/open-stop.sh, inside LIVE_CHILD_TTL_MIN), by
-# name, at most OPEN_STOP_LIST_MAX per call and then one line with the count left for the next call.
+# list_open_stops — main-session branch: one stderr line per teammate of this session that went idle at an
+# open stop (its open-stop mark, lib/open-stop.sh, inside LIVE_CHILD_TTL_MIN), by name and reason, at most
+# OPEN_STOP_LIST_MAX per call and then one line with the count left for the next call.
 # Once per stop: a listed mark is taken out of the store. A mark that is not newer than the agent's
-# live-child marker belongs to a stop before its last start, and is dropped without a line.
+# live-child marker belongs to a stop before its last start or send-back, and is dropped without a line.
 # Args: $1=transcript_path of the main session.
 list_open_stops() {
-  local subagents_dir="${1%.jsonl}/subagents" fresh mark key listed=0 left=0 who note
+  local subagents_dir="${1%.jsonl}/subagents" fresh mark key listed=0 left=0 who what note
   [[ -n "${1}" && -d "${subagents_dir}" ]] || return 0
   fresh="$(find "${OPEN_STOP_DIR}" -maxdepth 1 -type f -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true)"
   [[ -n "${fresh}" ]] || return 0
@@ -302,7 +302,10 @@ list_open_stops() {
     listed=$((listed + 1))
     who="agent ${key}"
     [[ -z "${open_stop_token}" ]] || who+=" (teammate ${open_stop_token})"
-    note="${who} ended its turn and has delivered no [COMPLETION] block in its transcript — it is idle, and it may be waiting on a background command of its own that will not wake it. Check its output, message it, or stop it. Non-blocking."
+    what="and has delivered no [COMPLETION] block in its transcript — it is idle, and it may be waiting on a background command of its own that will not wake it"
+    [[ "${open_stop_reason}" != "${OPEN_STOP_COMMAND}" ]] \
+      || what="while a background command it started has not reported its end — it is idle, and the end of that command will not wake it"
+    note="${who} ended its turn ${what} (reason: ${open_stop_reason}). Check its output, message it, or stop it. Non-blocking."
     printf '[subagent-open-stop-advisory] %s\n' "${note}" >&2
     hook_add_advisory "[subagent-open-stop-advisory] ${note}"
   done

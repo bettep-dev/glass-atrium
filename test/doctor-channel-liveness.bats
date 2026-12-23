@@ -113,7 +113,7 @@ term_of_output() {
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   # a loopback server answering the route with "nothing alerting"
   python3 -c '
-import http.server, sys
+import http.server, socketserver, sys
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -127,7 +127,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+# not HTTPServer: its bind looks up the name of 127.0.0.1, and a host with no answer for it blocks there for seconds
+server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
 with open(sys.argv[1], "w") as fh:
     fh.write(str(server.server_address[1]))
 server.serve_forever()

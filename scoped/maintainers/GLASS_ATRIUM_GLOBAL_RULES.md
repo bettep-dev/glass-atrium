@@ -81,11 +81,30 @@ Heading-position suite detail:
 
 ## Thinking Budget Policy — measured precedence
 
-- The charter's **Default tier** claim was measured for a parent tier at or above settings `effortLevel`.
-- Measured beyond the table's wording:
-  - workflow spawn with no `agent()` option: a frontmatter key beats a higher parent tier;
-  - manual, unnamed `Agent` call: the key beats the parent tier in both directions.
-- Unmeasured: whether a key alone raises a spawn above a lower parent tier — on a workflow spawn with no `agent()` option, or on a named call.
+- Every figure in this section is the tier the host recorded on the spawn's own assistant records, the field `hooks/track-outcome.sh` → `_compute_effort` reads.
+  - On the controlled run it equals the tier in the host's own request record on every arm.
+  - Whether the server applies the tier the host sends was not observable.
+- Spawn with neither a call's effort nor a frontmatter key — one orchestrating session, hosts 2.1.356 to 2.1.357, no effort environment variable set:
+  - agents pinned to one other model than the session's, a model with a saved level: each ran at that saved level, under a session at `high` and at `max`;
+  - workflow spawns on the session's own model, session at `max`: two lanes ran at `max` and one probe arm at `xhigh`, that model's saved level; the difference is not explained.
+- The host's documentation, not measured here: such a spawn runs at the session's tier on the session's own model; on another model that tier does not apply, and the model's saved level or default does.
+  - Its order for a non-fork subagent, highest first: `CLAUDE_CODE_EFFORT_LEVEL` · the call's effort · the frontmatter key · the effort of the spawning subagent or skill turn · a subagent-only environment variable · the session's or the model's level, as above.
+- Recorded spawns, hosts 2.1.322 to 2.1.356 (named calls to 2.1.354), parent tier `high` at the spawn — each ran at its agent's frontmatter key, below and above the parent tier:
+
+| Spawn path | Key `low` | Key `xhigh` |
+|---|---|---|
+| workflow spawn, its script naming no effort | 12 of 12 ran at `low` | 50 of 50 ran at `xhigh` |
+| manual, named `Agent` call | 45 of 45 ran at `low` | 55 of 55 ran at `xhigh` |
+| manual, unnamed `Agent` call | 1 of 1 ran at `low` (an arm of the controlled run) | 7 of 7 ran at `xhigh` |
+
+- All 57 workflow spawns recorded at a tier other than their file's belong to scripts that name an effort somewhere; the host documents no per-spawn effort for a script.
+- Controlled run on host 2.1.356, parent tier `high`:
+  - no effort input: the key applied on the unnamed and on the named call, at `low` and at `xhigh`;
+  - effort input against the key: the input won on the unnamed and on the named call, `max` over `low` and `low` under `xhigh`.
+- Agent without a key: one named call with the input `max` ran at `max` under parent tier `high`.
+- Unmeasured:
+  - an effort input on an agent without a key — on an unnamed call, and below the parent tier on either call;
+  - the rest of the host's documented order: either environment variable set, and a spawn made by a subagent or a skill turn.
 
 ## Coupled tests and other readers
 

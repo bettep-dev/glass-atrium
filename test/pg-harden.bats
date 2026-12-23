@@ -7,7 +7,11 @@
 setup_file() {
   local bin
   for bin in "$(command -v initdb 2>/dev/null)" /usr/lib/postgresql/*/bin/initdb /opt/homebrew/opt/postgresql@*/bin/initdb /usr/local/opt/postgresql@*/bin/initdb; do
-    [[ -x "${bin}" ]] && { export PG_BIN_DIR="${bin%/initdb}"; break; }
+    # if, not &&: with no initdb the loop would end on a failed test and fail the whole file
+    if [[ -x "${bin}" ]]; then
+      export PG_BIN_DIR="${bin%/initdb}"
+      break
+    fi
   done
 }
 

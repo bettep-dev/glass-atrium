@@ -20,15 +20,18 @@ set_nth_reply() {
 # never read back, and requests.log keeps every earlier request
 start_stub() {
   STUB_COUNT=$((${STUB_COUNT:-0} + 1))
-  local port_file="${BATS_TEST_TMPDIR}/port.${STUB_COUNT}"
+  local port_file="${BATS_TEST_TMPDIR}/port.${STUB_COUNT}" stderr_file="${BATS_TEST_TMPDIR}/stub-stderr.${STUB_COUNT}"
+  local state="still running"
   : >>"${BATS_TEST_TMPDIR}/requests.log"
   python3 -I "${QUEUE_STUB_PY}" "${port_file}" \
-    "${BATS_TEST_TMPDIR}/requests.log" "${BATS_TEST_TMPDIR}/reply" >/dev/null 2>&1 3>&- &
+    "${BATS_TEST_TMPDIR}/requests.log" "${BATS_TEST_TMPDIR}/reply" >/dev/null 2>"${stderr_file}" 3>&- &
   STUB_PID=$!
   poll_until 100 test -s "${port_file}"
   # an empty port reads as unset → the config reader would hand out the default port, a live monitor's
   if [[ ! -s "${port_file}" ]]; then
-    printf 'start_stub: the stand-in monitor gave no port in time\n' >&2
+    if is_ended "${STUB_PID}"; then state=ended; fi
+    printf 'start_stub: the stand-in monitor gave no port in time (%s); its stderr: %s\n' \
+      "${state}" "$(cat "${stderr_file}")" >&2
     return 1
   fi
   ATRIUM_MONITOR_PORT="$(cat "${port_file}")"

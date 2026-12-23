@@ -368,6 +368,8 @@ The scan establishes **routing** facts — what exists, where it lives, who owns
   - In agent frontmatter every pin is LIVE-ONLY, and the updater preserves it across updates.
   - A delegation never authors a `model:` pin.
     - The per-spawn option is no pin: a family alias, never a version string, for one spawn.
+  - A live-environment operator MAY also set an agent's frontmatter `effort:` line — the operator's own choice, not a violation.
+    - The line is no pin: the updater replaces a live line only when it equals the installed release's.
 
 ## Spawn Sizing and Team Composition
 
@@ -506,10 +508,11 @@ On `fail`, or `blocked` via **Blocker class**:
 **Retry effort escalation**: a Retry after `result: fail` runs one `effort` tier above the failed attempt, topping out at `xhigh` and never below the failed attempt's tier (a fail at `xhigh` or `max` retries at that tier).
 
 - Why: the failure has surfaced the hidden edge cases extra effort helps most on.
-- Workflow path only: raise the tier through the `agent()` tier option.
+- Workflow path: raise the tier through the `agent()` tier option.
   - Lead the escalated spawn's label with a `retry` segment: `retry:<label of the failed attempt>`.
     - Why: no outcome field marks a retry, so a tier comparison finds and excludes escalated spawns by this label.
-- Manual path: a Retry is not escalated — that path has no per-spawn tier input (`agents/GLASS_ATRIUM_GLOBAL_RULES.md` → `## Thinking Budget Policy [ALL]`).
+- Manual path: raise the tier through the `Agent` call's effort input.
+  - Lead the escalated call's `description` with the same `retry` segment.
 - Scope: the Retry after `fail` only — never a Retry after `blocked`, and never the `robustAgent` retry-once-on-null (`skills/glass-atrium-ops-orchestrator.md` → `robustAgent`).
   - Why: `blocked` is a technical impediment and a null is a budget or emit failure; a higher tier buys neither and spends more of the budget.
 

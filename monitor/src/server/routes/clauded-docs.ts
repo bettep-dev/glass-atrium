@@ -28,6 +28,7 @@ import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { errnoCode } from "../errno.js";
 import { setAuditTarget } from "../middleware/audit-log.js";
+import { getCallerSignal } from "../page-reads.js";
 import { BODY_LIMIT_BYTES } from "../request-guards.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -1120,15 +1121,6 @@ function failWithHtmlExport(
   );
   reply.code(503);
   return { error: "filesystem_unavailable", reason: prefixedFsReason(`html_export_${stage}`, error, "export failed") };
-}
-
-/** Aborted when the caller's connection closes before its reply is written → a render still waiting is dropped. */
-function getCallerSignal(reply: FastifyReply): AbortSignal {
-  const caller = new AbortController();
-  reply.raw.once("close", () => {
-    if (!reply.raw.writableFinished) caller.abort();
-  });
-  return caller.signal;
 }
 
 /** full → 503 export_busy with a retry hint · caller_gone → nobody reads the reply, so a debug line only. */
