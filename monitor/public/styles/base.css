@@ -4061,28 +4061,47 @@ a.prose-link:hover {
 .agent-bar {
 	container: agent-bar / inline-size;
 }
-/* one 32 line in the card's bar slot, which pads 8 → 48 idle or ticked; groups 12 apart */
+/* one line in the card's bar slot, which pads 8 → 48; groups 12 apart. Each form's areas hold its lines in every state, each line 32
+   → no text, face or tick moves a row. Text too wide for its form takes width from the two choices first, never from Apply or Clear,
+   then wraps the count cell's words: two lines spill 2 past the row at each end, into the 8 pad and gap; three pass the bar's edge */
 .agent-bar-line {
-	display: flex;
+	display: grid;
+	grid-template-areas: "count controls clear";
+	grid-template-columns: auto minmax(min-content, 1fr) auto;
+	grid-auto-rows: var(--ctl-min-h);
 	align-items: center;
 	gap: var(--space-2) var(--space-3);
-	min-height: var(--ctl-min-h);
 }
-/* break = the widest one-line content: count cell 134 + 12 + select 189 + 8 + `Apply to 99 agents` 131 + 12 + the Clear selection glyph button 32 = 518.
-   Under it: line 1 count (or the idle line) + Clear end-aligned, line 2 select + Apply; both lines held in every state → no row moves */
-@container agent-bar (width < 518px) {
+/* each choice as wide as its longest option while the line holds it, the wider one giving way first, never under three control heights */
+.agent-bar-line > :nth-child(2) {
+	grid-area: controls;
+	grid-template-columns: repeat(2, minmax(calc(3 * var(--ctl-min-h)), max-content)) max-content;
+}
+.agent-bar-line > :nth-child(3) {
+	grid-area: clear;
+}
+.agent-bar-line .field-select {
+	text-overflow: ellipsis;
+}
+/* break = the widest one-line content, choices whole, on a Mac's system face (wider than the web font): count cell 183 + 12 + model 192 + 8 +
+   effort 122 + 8 + `Apply to 99 agents` 135 + 12 + the Clear selection glyph button 32 = 704. Under it the controls take line 2 */
+@container agent-bar (width < 704px) {
 	.agent-bar-line {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		grid-template-rows: repeat(2, minmax(var(--ctl-min-h), auto));
 		grid-template-areas: "count clear" "controls controls";
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+}
+/* break = line 2 on the same face at a phone's 16 type: model 211 + 8 + effort 132 + 8 + Apply 135 = 494. Under it the model takes
+   line 2 whole, effort + Apply line 3, the effort giving way to Apply */
+@container agent-bar (width < 494px) {
+	.agent-bar-line {
+		grid-template-areas: "count clear" "controls controls" "controls controls";
 	}
 	.agent-bar-line > :nth-child(2) {
-		grid-area: controls;
+		grid-template-columns: minmax(0, 1fr) max-content;
 	}
-	.agent-bar-line > :nth-child(3) {
-		grid-area: clear;
-		justify-self: end;
+	.agent-bar-line > :nth-child(2) > :first-child {
+		grid-column: 1 / -1;
 	}
 }
 
@@ -4112,7 +4131,7 @@ a.prose-link:hover {
 }
 
 /* agent table, stacked — each row its own grid. The box column is the box's width in every row (an unreadable row has no box),
-   so the name and each second line (role, file reason, failure reason) share one x. The model column is only as wide as this
+   so the name and each line under it (role, effort, file reason, failure reason) share one x. The model column is only as wide as this
    row's model, capped at half → the name takes the rest and is cut only where the two meet */
 .tbl.tbl--stacked.agent-table > tbody > tr.agent-row {
 	display: grid;
@@ -4126,8 +4145,7 @@ a.prose-link:hover {
 	align-items: center;
 	height: var(--lh-row);
 }
-/* third cell = the model (or Not loaded), end-aligned; line two (the role, None, the file's reason, a failure reason) runs from
-   the name's x to the row end */
+/* third cell = the model (or Not loaded), end-aligned; each line under the name runs from the name's x to the row end */
 .tbl.tbl--stacked.agent-table > tbody > tr.agent-row > td:nth-child(3) {
 	grid-area: 1 / 3;
 	justify-self: end;
@@ -4144,15 +4162,15 @@ a.prose-link:hover {
 .tbl.tbl--stacked.agent-table > tbody > tr.agent-row:has(> td:nth-child(3) > :nth-child(2)) > td:nth-child(4) {
 	grid-column: 2;
 }
-/* head: master box · Agent over the name · Model over the model; the role has no column when it is line two */
+/* head: master box · Agent over the name · Model over the model; the role and the effort have no column when each is a line of its own */
 .tbl.tbl--stacked.agent-table > thead > tr {
 	display: grid;
 	grid-template-columns: var(--ctl-checkbox-size) minmax(0, 1fr) auto;
 }
-.tbl.tbl--stacked.agent-table > thead th:has(> .agent-head-role) {
+.tbl.tbl--stacked.agent-table > thead th:has(> .agent-head-wide) {
 	display: none;
 }
-.tbl.tbl--stacked.agent-table > thead th:last-child {
+.tbl.tbl--stacked.agent-table > thead th:nth-child(4) {
 	justify-self: end;
 }
 

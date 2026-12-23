@@ -39,6 +39,7 @@ const BUDGET_SEED_DEFAULT_MC = "10.00";
 // Tier-knob mirrors of the server SoT (model-config-consts EFFORT_LEVELS / OUTPUT_CAP_PATTERN) — keep in sync.
 const EFFORT_LEVELS_MC = ["low", "medium", "high", "xhigh", "max"];
 const OUTPUT_CAP_RE_MC = /^[1-9][0-9]{0,5}$/;
+const EFFORT_LEVEL_OPTIONS_MC = EFFORT_LEVELS_MC.map((level) => ({ key: level, label: level }));
 // Per-cycle ceiling — the client's copy of the server rule (model-config-consts → validateCycleBudgetValue): the BUDGET_RE_MC shape,
 // at most 4 integer digits once leading zeros are dropped, at least the minimum. The server is the authority;
 // test/model-config.client.unit.test.ts holds the two to the same verdict.
@@ -463,7 +464,7 @@ function ScreenModelConfig() {
 				</div>
 			)}
 
-			{/* full width → the role column holds a whole role line from 1280 up */}
+			{/* full width → the role column keeps the rest beside a one-line name and model and an effort of two lines at most, from 1280 up */}
 			<div className="mb-section">
 				<AgentModelsSectionMC
 					state={sectionState}
@@ -637,9 +638,15 @@ const AGENT_PIN_URL_MC = "/api/model-config/agents";
 // the PUT's no-pin value (server INHERIT_VALUE) → the model line is removed
 const AGENT_NO_PIN_VALUE_MC = "inherit";
 const AGENT_NO_PIN_LABEL_MC = "No pin — session model";
-const AGENT_SELECT_ID_MC = "mc-agent-model";
-const AGENT_BAR_IDLE_MC = "Select agents to set one model for all of them";
-const AGENT_MISSING_MODEL_MC = "Choose a model first";
+const AGENT_SELECT_ID_MC = { model: "mc-agent-model", effort: "mc-agent-effort" };
+const AGENT_CHOICE_MC = {
+	// "" = leave as is → the apply neither names nor writes that field
+	none: { model: "", effort: "" },
+	missing: "Choose a model or an effort",
+	// key = the PUT's way back to the release's own effort line (server RELEASE_EFFORT_VALUE), never the no-pin word
+	release: { key: "release", label: "Release level" },
+};
+const AGENT_BAR_IDLE_MC = "Select agents to set their model or effort";
 const AGENT_FOOT_MC = "Fable and Opus: deepest, costliest. Haiku: fastest, cheapest.";
 const NOT_REGISTERED_TITLE_MC = "No entry in agent-registry.json — the lifecycle CLI does not track this file";
 // unverified whether the agent-file watcher sees a write through the agents-folder link → the restart wording, never "next spawn"
@@ -659,10 +666,44 @@ const AGENT_PIN_HOME_MC = [
 	{ label: "Model line", desc: "The model line of each file in ~/.glass-atrium/agents. Updates keep it." },
 	{ label: "Not registered", desc: NOT_REGISTERED_TITLE_MC },
 ];
-// tick 52 (16 edge + 24 target + 12) · agent · role takes the rest · model
-const AGENT_COL_WIDTHS_MC = ["52px", "24%", "auto", "22%"];
-// narrowest wrapper that still holds a 52-character role line in its column
-const AGENT_STACK_BELOW_PX_MC = 900;
+const AGENT_EFFORT_MC = {
+	// what decides a spawn's effort, the first that is set
+	order: [
+		{
+			label: "1 · The environment",
+			desc: "CLAUDE_CODE_EFFORT_LEVEL, where it is set, comes before the rest, as Claude Code documents it",
+			machine: "CLAUDE_CODE_EFFORT_LEVEL",
+		},
+		{ label: "2 · The spawn's own effort", desc: "An effort a workflow script or an agent call names for the spawn wins over the agent's level" },
+		{ label: "3 · The agent's level", desc: "The effort line of the agent's file" },
+		{ label: "4 · What starts the spawn", desc: "The effort of the subagent or skill that starts it" },
+		{
+			label: "5 · The subagents' environment",
+			desc: "CLAUDE_CODE_SUBAGENT_EFFORT, where it is set, counts for subagents alone",
+			machine: "CLAUDE_CODE_SUBAGENT_EFFORT",
+		},
+		{ label: "6 · No setting", desc: "The session's level on the session's own model; on another model, that model's saved level or its default" },
+	],
+	// the column and each word it or its choice uses, defined behind the card's ⓘ in this order
+	// own, release, unverified = the server's source values → a row says whose level it is in the label defined here
+	terms: {
+		column: { label: "Effort", desc: "Read from each agent file's effort line" },
+		own: { label: "Own", desc: "A level set here or by hand. Updates keep it." },
+		release: { label: "From the release", desc: "The level the agent ships with. It follows later releases, and so does choosing that same level here." },
+		restore: { label: AGENT_CHOICE_MC.release.label, desc: "The choice that puts back the line the agent ships with, or removes the line when it ships with none" },
+		unverified: {
+			label: "Release not verified",
+			desc: "No stored copy of the agent file matches the installed release, so the level it ships with cannot be told. Run glass-atrium update.",
+			machine: "glass-atrium update",
+		},
+		unknown: { label: "Unknown level", desc: "The file holds a value outside the five levels. Choosing a level replaces it." },
+	},
+	options: [{ key: "", label: "Effort as is" }, ...EFFORT_LEVEL_OPTIONS_MC, AGENT_CHOICE_MC.release],
+};
+// tick 52 (16 edge + 24 target + 12) · agent · role takes the rest · model · effort
+const AGENT_COL_WIDTHS_MC = ["52px", "18%", "auto", "18.5%", "20.8%"];
+// narrowest wrapper whose model column still holds `No pin — session model` on one line
+const AGENT_STACK_BELOW_PX_MC = 1000;
 const AGENT_ROW_HEIGHT_MC = 40;
 const AGENT_SKELETON_ROWS_MC = 12;
 // one selection state (design.md §12.4) → the sunken fill, held under hover by the inline style
@@ -670,15 +711,30 @@ const TICKED_ROW_STYLE_MC = { background: "rgb(var(--sunken))" };
 const TWIN_CELL_STYLE_MC = { gridArea: "1 / 1" };
 const TWIN_HIDDEN_STYLE_MC = { ...TWIN_CELL_STYLE_MC, visibility: "hidden" };
 const AGENT_DONE_STATUSES_MC = ["applied", "unchanged"];
-// keyed on the refusal code the server sends beside its reason; read_back = the write would change more than the model line, or would not read back as written
-const AGENT_REASON_WORDS_MC = {
-	outside_folder: "the file is outside the agents folder",
-	write_failed: "the file could not be written",
-	read_back: "only the model line may change, and more would have",
+const AGENT_WORDS_MC = {
+	// keyed on the refusal code the server sends beside its reason; read_back = the write would change more than the lines it names, or would not read back as written
+	reason: {
+		outside_folder: "the file is outside the agents folder",
+		write_failed: "the file could not be written",
+		read_back: "only the lines you chose may change, and more would have",
+		release_unverified: "the level it ships with could not be verified. Run glass-atrium update, then apply again",
+	},
+	// an apply refused whole, keyed on the answer's error code
+	refusal: {
+		...Object.fromEntries(
+			["apply_in_progress", "daemon_apply_in_progress"].map((code) => [code, "Another process is writing agent files. Apply again when it finishes."]),
+		),
+		model_roster_unavailable: "The model list could not be read, so no model can be set. An effort can still be applied on its own.",
+		agent_list_unavailable: "The agents folder could not be read. Refresh, then apply again.",
+		too_many_requests: "Too many applies in a short time. Wait a minute, then apply again.",
+		not_page_origin: "The monitor takes this change only from its own page. Reload the page, then apply again.",
+		owner_session: "This page's session with the monitor has ended. Reload the page, then apply again.",
+		not_registered: "This device is no longer registered. Register it again from Remote access on the Mac.",
+	},
 };
 
 /**
- * Agent models card — one model line per agent file, set for every ticked agent at once.
+ * Agent models card — each agent file's model and effort line, either or both set for every ticked agent at once.
  * Apply is its own immediate PUT, apart from the buffered daemon Save; nothing on it is optimistic.
  */
 function AgentModelsSectionMC({ state, agents, unreadable, knownModels, onAgentsRead, showToast }) {
@@ -711,11 +767,11 @@ function AgentModelsSectionMC({ state, agents, unreadable, knownModels, onAgents
 	);
 }
 
-/** Selection, model choice and the apply round trip of the agent card; `bar` = AgentBarMC props. */
+/** Selection, model and effort choice and the apply round trip of the agent card; `bar` = AgentBarMC props. */
 function useAgentApplyMC({ agents, onAgentsRead, showToast, cardRef }) {
 	const [ticked, setTicked] = useStateMC(() => new Set());
-	const [model, setModel] = useStateMC("");
-	const [isModelMissing, setIsModelMissing] = useStateMC(false);
+	const [choice, setChoice] = useStateMC(AGENT_CHOICE_MC.none);
+	const [isChoiceMissing, setIsChoiceMissing] = useStateMC(false);
 	const [isApplying, setIsApplying] = useStateMC(false);
 	const [outcome, setOutcome] = useStateMC(null);
 
@@ -734,21 +790,21 @@ function useAgentApplyMC({ agents, onAgentsRead, showToast, cardRef }) {
 	};
 	const clear = () => {
 		setTicks(new Set());
-		setModel("");
-		setIsModelMissing(false);
+		setChoice(AGENT_CHOICE_MC.none);
+		setIsChoiceMissing(false);
 		setOutcome(null);
 		focusRovingRowMC(cardRef.current);
 	};
-	const send = () => putAgentApplyMC({ model, agents, ticked, setIsApplying, setOutcome, setTicked, onAgentsRead, showToast, clear });
+	const send = () => putAgentApplyMC({ choice, agents, ticked, setIsApplying, setOutcome, setTicked, onAgentsRead, showToast, clear });
 	const submit = () => {
 		if (isApplying || ticked.size === 0) return;
-		if (model !== "") return send();
-		setIsModelMissing(true);
-		document.getElementById(AGENT_SELECT_ID_MC)?.focus();
+		if (choice.model !== "" || choice.effort !== "") return send();
+		setIsChoiceMissing(true);
+		document.getElementById(AGENT_SELECT_ID_MC.model)?.focus();
 	};
-	const choose = (value) => {
-		setModel(value);
-		setIsModelMissing(false);
+	const choose = (field, value) => {
+		setChoice((c) => ({ ...c, [field]: value }));
+		setIsChoiceMissing(false);
 	};
 
 	return {
@@ -757,21 +813,21 @@ function useAgentApplyMC({ agents, onAgentsRead, showToast, cardRef }) {
 		outcome,
 		toggle,
 		setTicks,
-		bar: { count: ticked.size, model, isModelMissing, isApplying, onModel: choose, onApply: submit, onClear: clear },
+		bar: { count: ticked.size, choice, isChoiceMissing, isApplying, onChoose: choose, onApply: submit, onClear: clear },
 	};
 }
 
 // One PUT for every ticked agent; a clean answer ends in the toast, a failure keeps what can be retried ticked.
-async function putAgentApplyMC({ model, agents, ticked, setIsApplying, setOutcome, setTicked, onAgentsRead, showToast, clear }) {
+async function putAgentApplyMC({ choice, agents, ticked, setIsApplying, setOutcome, setTicked, onAgentsRead, showToast, clear }) {
 	setIsApplying(true);
-	const answer = await putAgentPinsMC(getAgentApplyBodyMC(model, agents, ticked));
+	const answer = await putAgentPinsMC(getAgentApplyBodyMC(choice, agents, ticked));
 	setIsApplying(false);
 	if (answer.status !== 200) {
 		setOutcome({ alarm: getAgentApplyFailureMC(answer), retry: [], reasons: {} });
 		return;
 	}
 	onAgentsRead(answer.data);
-	const result = getAgentApplyOutcomeMC(answer.data.results, model);
+	const result = getAgentApplyOutcomeMC(answer.data.results, choice);
 	if (result.toast) {
 		showToast("ok", result.toast);
 		clear();
@@ -820,7 +876,7 @@ function AgentTableMC({ state, items, knownModels, apply }) {
 
 	return (
 		<Table
-			caption="Agent models. Up and Down move between rows, Right reaches a row's checkbox, Enter ticks the focused row."
+			caption="Agent models and effort levels. Up and Down move between rows, Right reaches a row's checkbox, Enter ticks the focused row."
 			isHeadSticky
 			columns={getAgentColumnsMC(master)}
 			widths={AGENT_COL_WIDTHS_MC}
@@ -849,9 +905,10 @@ function getAgentColumnsMC(master) {
 	return [
 		{ key: "tick", label: master },
 		{ key: "agent", label: "Agent" },
-		{ key: "role", label: <span className="agent-head-role">Role</span> },
+		{ key: "role", label: <span className="agent-head-wide">Role</span> },
 		// the span stays → the stacked head ends on its text, over the model cell
 		{ key: "model", label: <span>{AGENT_MODEL_COLUMN_MC.label}</span> },
+		{ key: "effort", label: <span className="agent-head-wide">{AGENT_EFFORT_MC.terms.column.label}</span> },
 	];
 }
 
@@ -921,6 +978,11 @@ function AgentCellsMC({ view, agent, isTicked, isApplying, knownModels, onToggle
 				<AgentModelCellMC pin={agent.pin} knownModels={knownModels} />
 			</TableCell>
 			{view?.isStacked && role}
+			<TableCell view={view} textRole="meta" label={AGENT_EFFORT_MC.terms.column.label} className={view?.isStacked ? "agent-row-sub" : undefined}>
+				{/* stacked: no Effort head and the drawn label is aria-hidden → a screen reader gets the word here */}
+				{view?.isStacked && <span className="sr-only">{`${AGENT_EFFORT_MC.terms.column.label}: `}</span>}
+				<AgentEffortCellMC view={view} effort={agent.effort} />
+			</TableCell>
 		</>
 	);
 }
@@ -961,11 +1023,47 @@ function AgentModelCellMC({ pin, knownModels }) {
 	);
 }
 
+// whose level it is is told by words; a value outside the five levels is marked, its text never sent by the server
+function AgentEffortCellMC({ view, effort }) {
+	const { level } = effort;
+	const isUnknown = level !== null && !EFFORT_LEVELS_MC.includes(level);
+	return (
+		<>
+			<span className={`${view?.isStacked ? "fs-meta" : "fs-body"} tbl-first-line ${level === null ? "text-dim" : "text-ink"}`}>
+				{level === null ? "No setting" : isUnknown ? AGENT_EFFORT_MC.terms.unknown.label : level}
+				{/* a narrow column breaks before a part, the dash going with it, never inside one */}
+				{getAgentEffortBasisMC(effort).map((part, index) => (
+					<span key={part} className="text-dim">
+						{index === 0 ? " " : ", "}
+						<span className="whitespace-nowrap">{index === 0 ? `— ${part}` : part}</span>
+					</span>
+				))}
+			</span>
+			{isUnknown && <WarnNoteMC>Not one of the five levels — choose a level to replace it</WarnNoteMC>}
+		</>
+	);
+}
+
+// whose level it is, then the release's level beside any that is not the release's own
+function getAgentEffortBasisMC({ level, release_level: releaseLevel, source }) {
+	return [
+		// the session's model is unknown here → true of a pinned and an unpinned agent alike
+		level === null && "by model",
+		AGENT_EFFORT_MC.terms[source]?.label.toLowerCase(),
+		source !== "release" && releaseLevel !== null && `release: ${releaseLevel}`,
+	].filter(Boolean);
+}
+
 // a .md the list could not read: shown, never hidden — no box, the reason in the role column
 function UnreadableCellsMC({ view, file }) {
 	const reason = (
 		<TableCell view={view} textRole="label" className={view?.isStacked ? "agent-row-sub" : undefined}>
 			<span className={`text-dim ${view?.isStacked ? "fs-meta" : "fs-body tbl-first-line"}`}>{file.reason}</span>
+		</TableCell>
+	);
+	const notLoaded = (
+		<TableCell view={view} textRole="label">
+			<span className="fs-body text-faint tbl-first-line">{NOT_LOADED_TEXT}</span>
 		</TableCell>
 	);
 	return (
@@ -977,16 +1075,14 @@ function UnreadableCellsMC({ view, file }) {
 				</span>
 			</TableCell>
 			{!view?.isStacked && reason}
-			<TableCell view={view} textRole="label">
-				<span className="fs-body text-faint tbl-first-line">{NOT_LOADED_TEXT}</span>
-			</TableCell>
-			{view?.isStacked && reason}
+			{notLoaded}
+			{view?.isStacked ? reason : notLoaded}
 		</>
 	);
 }
 
 /** The card's selection bar: always laid out; its controls appear only while a row is ticked. */
-function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onModel, onApply, onClear }) {
+function AgentBarMC({ count, choice, knownModels, isChoiceMissing, isApplying, onChoose, onApply, onClear }) {
 	if (count === 0) {
 		return (
 			<div className="agent-bar">
@@ -1000,25 +1096,35 @@ function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onM
 	return (
 		<div className="agent-bar">
 			<div className="agent-bar-line">
-				<AgentCountCellMC count={count} isModelMissing={isModelMissing} />
-				<div className="flex items-center gap-control">
+				<AgentCountCellMC count={count} isChoiceMissing={isChoiceMissing} />
+				<div className="grid items-center gap-control">
 					<Select
-						id={AGENT_SELECT_ID_MC}
+						id={AGENT_SELECT_ID_MC.model}
 						label="Model for the selected agents"
 						isLabelHidden
-						isError={isModelMissing}
-						value={model}
+						isError={isChoiceMissing}
+						value={choice.model}
 						options={getAgentModelOptionsMC(knownModels)}
-						onChange={onModel}
+						onChange={(value) => onChoose("model", value)}
 						disabled={isApplying}
-						title={knownModels.includes(model) ? model : undefined}
+						title={knownModels.includes(choice.model) ? choice.model : undefined}
+					/>
+					<Select
+						id={AGENT_SELECT_ID_MC.effort}
+						label="Effort for the selected agents"
+						isLabelHidden
+						isError={isChoiceMissing}
+						value={choice.effort}
+						options={AGENT_EFFORT_MC.options}
+						onChange={(value) => onChoose("effort", value)}
+						disabled={isApplying}
 					/>
 					<button type="button" className="btn primary sm" onClick={onApply} disabled={isApplying}>
 						{isApplying ? "Applying…" : `Apply to ${getAgentCountTextMC(count)}`}
 					</button>
 				</div>
 				{/* a glyph button (design §7.4), the Documents bulk bar's own: an x named and titled with its words */}
-				<button type="button" className="btn ghost icon ms-auto" aria-label="Clear selection" title="Clear selection" onClick={onClear} disabled={isApplying}>
+				<button type="button" className="btn ghost icon" aria-label="Clear selection" title="Clear selection" onClick={onClear} disabled={isApplying}>
 					<Icon name="x" size={16} />
 				</button>
 			</div>
@@ -1026,17 +1132,17 @@ function AgentBarMC({ count, model, knownModels, isModelMissing, isApplying, onM
 	);
 }
 
-// hidden twin: the count and the missing-model alert share one cell sized to the wider → the bar never shifts
-function AgentCountCellMC({ count, isModelMissing }) {
+// hidden twin: the count and the missing-choice alert share one cell sized to the wider → the bar never shifts
+function AgentCountCellMC({ count, isChoiceMissing }) {
 	return (
-		<span className="grid">
-			<span className="fs-body font-medium text-ink tabular-nums" style={isModelMissing ? TWIN_HIDDEN_STYLE_MC : TWIN_CELL_STYLE_MC} aria-hidden={isModelMissing ? "true" : undefined}>
+		<span className="grid items-center">
+			<span className="fs-body font-medium text-ink tabular-nums" style={isChoiceMissing ? TWIN_HIDDEN_STYLE_MC : TWIN_CELL_STYLE_MC} aria-hidden={isChoiceMissing ? "true" : undefined}>
 				{`${count} selected`}
 			</span>
 			{/* one text split in both states → the alert sets one width shown or hidden; only the word's aria-hidden changes */}
-			<span role="alert" className="fs-meta text-crit" style={isModelMissing ? TWIN_CELL_STYLE_MC : TWIN_HIDDEN_STYLE_MC}>
+			<span role="alert" className="fs-meta text-crit" style={isChoiceMissing ? TWIN_CELL_STYLE_MC : TWIN_HIDDEN_STYLE_MC}>
 				<span aria-hidden="true">✕ </span>
-				<span aria-hidden={isModelMissing ? undefined : "true"}>{AGENT_MISSING_MODEL_MC}</span>
+				<span aria-hidden={isChoiceMissing ? undefined : "true"}>{AGENT_CHOICE_MC.missing}</span>
 			</span>
 		</span>
 	);
@@ -1044,7 +1150,7 @@ function AgentCountCellMC({ count, isModelMissing }) {
 
 function getAgentModelOptionsMC(knownModels) {
 	return [
-		{ key: "", label: "Choose a model" },
+		{ key: "", label: "Model as is" },
 		...knownModels.map((id) => ({ key: id, label: getModelOptionLabelMC(id), title: getModelOptionTitleMC(id) })),
 		{ key: AGENT_NO_PIN_VALUE_MC, label: AGENT_NO_PIN_LABEL_MC },
 	];
@@ -1058,6 +1164,8 @@ function AgentInfoMC() {
 			<p>{AGENT_FOOT_MC}</p>
 			<TierNotesMC title="How a spawn picks its model" rows={AGENT_SPAWN_ORDER_MC} />
 			<TierNotesMC title="Where a pin lives" rows={AGENT_PIN_HOME_MC} />
+			<TierNotesMC title="How a spawn picks its effort" rows={AGENT_EFFORT_MC.order} />
+			<TierNotesMC title="Whose effort level a row shows" rows={Object.values(AGENT_EFFORT_MC.terms)} />
 		</Stack>
 	);
 }
@@ -1075,11 +1183,16 @@ function getAgentListMC(agents, unreadable) {
 	].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-// One model for every ticked agent, each carrying the pin this page last showed for it.
-function getAgentApplyBodyMC(model, agents, ticked) {
+// Only what was chosen, for every ticked agent, each carrying the value this page last showed for that and nothing else (the server refuses more).
+function getAgentApplyBodyMC({ model, effort }, agents, ticked) {
 	return {
-		model,
-		agents: agents.filter((agent) => ticked.has(agent.name)).map((agent) => ({ name: agent.name, expected_pin: agent.pin })),
+		...(model !== "" && { model }),
+		...(effort !== "" && { effort }),
+		agents: agents.filter((agent) => ticked.has(agent.name)).map((agent) => ({
+			name: agent.name,
+			...(model !== "" && { expected_pin: agent.pin }),
+			...(effort !== "" && { expected_effort: agent.effort.level }),
+		})),
 	};
 }
 
@@ -1089,9 +1202,9 @@ function getTicksAfterReadMC(ticked, agents) {
 }
 
 /** A 200 answer: every file applied or unchanged → the toast; else the warn alarm, the files to retry and their row reasons. */
-function getAgentApplyOutcomeMC(results, model) {
+function getAgentApplyOutcomeMC(results, choice) {
 	const failed = results.filter((result) => !AGENT_DONE_STATUSES_MC.includes(result.status));
-	if (failed.length === 0) return { toast: getAgentToastMC(results, model), alarm: null, retry: [], reasons: {} };
+	if (failed.length === 0) return { toast: getAgentToastMC(results, choice), alarm: null, retry: [], reasons: {} };
 
 	const retry = failed.filter((result) => result.status !== "gone");
 	const gone = failed.filter((result) => result.status === "gone");
@@ -1115,13 +1228,27 @@ function getAgentFailedLineMC(failedCount, total, retry, gone) {
 	return `${failedCount} of ${total} ${total === 1 ? "agent" : "agents"} not changed — ${causes}`;
 }
 
-function getAgentToastMC(results, model) {
+// the model's line leads; an effort applied with it follows as a short tail
+function getAgentToastMC(results, { model, effort }) {
 	const agents = getAgentCountTextMC(results.length);
-	const isNoPin = model === AGENT_NO_PIN_VALUE_MC;
-	if (results.every((result) => result.status === "unchanged")) {
-		return isNoPin ? `${agents} had no pin already` : `${agents} ${results.length === 1 ? "was" : "were"} already on ${getModelOptionLabelMC(model)}`;
-	}
-	return isNoPin ? `Pin removed from ${agents}` : `${getModelOptionLabelMC(model)} set on ${agents}`;
+	const isUnchanged = results.every((result) => result.status === "unchanged");
+	const already = `${agents} ${results.length === 1 ? "was" : "were"} already`;
+	if (model === "") return getAgentEffortToastMC(effort, { agents, already, isUnchanged });
+
+	const line = getAgentModelToastMC(model, { agents, already, isUnchanged });
+	if (effort === "") return line;
+	return `${line} · effort ${effort === AGENT_CHOICE_MC.release.key ? "follows the release" : effort}`;
+}
+
+function getAgentModelToastMC(model, { agents, already, isUnchanged }) {
+	if (model === AGENT_NO_PIN_VALUE_MC) return isUnchanged ? `${agents} had no pin already` : `Pin removed from ${agents}`;
+	const label = getModelOptionLabelMC(model);
+	return isUnchanged ? `${already} on ${label}` : `${label} set on ${agents}`;
+}
+
+function getAgentEffortToastMC(effort, { agents, already, isUnchanged }) {
+	if (effort === AGENT_CHOICE_MC.release.key) return isUnchanged ? `${agents} already followed the release's effort` : `Effort follows the release on ${agents}`;
+	return isUnchanged ? `${already} at effort ${effort}` : `Effort ${effort} set on ${agents}`;
 }
 
 function getAgentCountTextMC(count) {
@@ -1131,19 +1258,22 @@ function getAgentCountTextMC(count) {
 // A failed file's row line; a refusal with no code the screen words keeps the server's reason.
 function getAgentReasonMC({ status, reason, code }) {
 	if (status === "changed_since_load") return "Not changed — the file changed after this page loaded";
-	const text = Object.hasOwn(AGENT_REASON_WORDS_MC, code ?? "") ? AGENT_REASON_WORDS_MC[code] : null;
+	const text = getCodeWordsMC(AGENT_WORDS_MC.reason, code);
 	if (text) return `Not changed — ${text}`;
 	return reason ? `Not changed — ${reason.charAt(0).toLowerCase()}${reason.slice(1)}` : "Not changed";
 }
 
-/** An answer that wrote nothing (400 / 409 / 403 / 429 / 503 / no answer) → one crit alarm naming the next step. */
+// null when the screen has no words of its own for the code
+function getCodeWordsMC(words, code) {
+	return Object.hasOwn(words, code ?? "") ? words[code] : null;
+}
+
+/** An answer that wrote nothing, or no answer → one crit alarm naming the next step. */
 function getAgentApplyFailureMC({ status, data }) {
 	const detail =
 		status === null
 			? "The monitor did not answer. Apply again."
-			: status === 409
-				? "Another process is writing agent files. Apply again when it finishes."
-				: data?.reason ?? `The monitor answered HTTP ${status}. Apply again.`;
+			: getCodeWordsMC(AGENT_WORDS_MC.refusal, data?.error) ?? data?.reason ?? `The monitor answered HTTP ${status}. Apply again.`;
 	return { tone: "crit", title: "No agent was changed", detail };
 }
 
@@ -1502,12 +1632,17 @@ function getModelOptionTitleMC(model) {
 function PricingNoteMC({ pricingKnown }) {
 	if (pricingKnown !== false) return null;
 
+	return <WarnNoteMC>No price listed — billed at the conservative fallback rate</WarnNoteMC>;
+}
+
+// a value's second line: what is off about it, behind the warn glyph
+function WarnNoteMC({ children }) {
 	return (
 		<div className="fs-meta mt-stack text-dim">
 			<span className="text-warn" aria-hidden="true">
 				{TONE_GLYPH.warn}
 			</span>{" "}
-			No price listed — billed at the conservative fallback rate
+			{children}
 		</div>
 	);
 }
@@ -1736,9 +1871,7 @@ function TiersSectionMC({
 
 // The unset effort level: a short option label that fits the select, the whole meaning in its title.
 const EFFORT_INHERIT_TITLE_MC = `${CLI_DEFAULT_LABEL_MC} — no ${EFFORT_FLAG_MC} flag`;
-const EFFORT_OPTIONS_MC = ["inherit", ...EFFORT_LEVELS_MC].map((level) =>
-	level === "inherit" ? { key: level, label: CLI_DEFAULT_LABEL_MC, title: EFFORT_INHERIT_TITLE_MC } : { key: level, label: level },
-);
+const EFFORT_OPTIONS_MC = [{ key: "inherit", label: CLI_DEFAULT_LABEL_MC, title: EFFORT_INHERIT_TITLE_MC }, ...EFFORT_LEVEL_OPTIONS_MC];
 
 /**
  * One knob row — an effort select (CLI default + the five levels) or a token-count field where
