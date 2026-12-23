@@ -12,6 +12,8 @@ export const SCAN = {
   TIMEOUT_MS: 6_000,
   // scanners at once across every route → a burst of posts cannot fork without bound on the machine that is already slow
   PROCESSES_MAX: 4,
+  // of those, the most file scans hold → slow uploads never leave a post or a relay without a place
+  FILE_PROCESSES_MAX: 3,
   STDOUT_CAP_CHARS: 256,
   EXIT_CLEAN: 0,
   EXIT_MATCH: 3,
@@ -27,6 +29,8 @@ export type ScanOutcome = { verdict: "clean" } | { verdict: "match"; pattern: st
 export interface ScanSource {
   route: "post" | "relay";
   timeoutMs?: number;
+  /** An attached file's text → held to SCAN.FILE_PROCESSES_MAX. */
+  isFile?: boolean;
 }
 
 /** The scanner under a GA root, fixed once at route registration. */
@@ -44,15 +48,16 @@ interface ScannerRun {
 }
 
 const scanLine = new TurnLine(SCAN.PROCESSES_MAX);
+const fileScanLine = new TurnLine(SCAN.FILE_PROCESSES_MAX);
 
 /**
  * Scans the text in one scanner run; a scanner past its timeout is killed with its whole process group.
  * The timeout covers the wait for a turn too → the sender's own limit holds however long the line is.
  * @param text - every form the checks read, one per line (raw, normalized with case kept, normalized and case-folded)
  */
-export async function scanText(scannerPath: string, text: string, { route, timeoutMs = SCAN.TIMEOUT_MS }: ScanSource): Promise<ScanOutcome> {
+export async function scanText(scannerPath: string, text: string, { route, timeoutMs = SCAN.TIMEOUT_MS, isFile = false }: ScanSource): Promise<ScanOutcome> {
   const startedAt = performance.now();
-  const run = await runScannerInTurn(scannerPath, text, timeoutMs);
+  const run = await runScannerInTurn(scannerPath, text, timeoutMs, isFile);
   if (run.error === undefined && run.code === SCAN.EXIT_CLEAN) return { verdict: "clean" };
   if (run.error === undefined && run.code === SCAN.EXIT_MATCH) {
     const pattern = run.stdout.split("\t")[0] ?? "";
@@ -62,11 +67,12 @@ export async function scanText(scannerPath: string, text: string, { route, timeo
   return { verdict: "unavailable" };
 }
 
-async function runScannerInTurn(scannerPath: string, text: string, timeoutMs: number): Promise<ScannerRun> {
+async function runScannerInTurn(scannerPath: string, text: string, timeoutMs: number, isFile: boolean): Promise<ScannerRun> {
   const endsAt = performance.now() + timeoutMs;
   let giveBack: () => void;
   try {
-    giveBack = await scanLine.take(AbortSignal.timeout(timeoutMs));
+    const limit = AbortSignal.timeout(timeoutMs);
+    giveBack = await (isFile ? takeFileTurn(limit) : scanLine.take(limit));
   } catch {
     // the timeout is the one thing that ends the wait → reported as the timeout it is
     return { code: null, signal: null, stdout: "", isTimedOut: true };
@@ -75,6 +81,21 @@ async function runScannerInTurn(scannerPath: string, text: string, timeoutMs: nu
     return await runScanner(scannerPath, text, endsAt - performance.now());
   } finally {
     giveBack();
+  }
+}
+
+// The files' own line first → a file waiting for it stands in no post's or relay's way
+async function takeFileTurn(limit: AbortSignal): Promise<() => void> {
+  const giveBackFileTurn = await fileScanLine.take(limit);
+  try {
+    const giveBack = await scanLine.take(limit);
+    return () => {
+      giveBack();
+      giveBackFileTurn();
+    };
+  } catch (error) {
+    giveBackFileTurn();
+    throw error;
   }
 }
 

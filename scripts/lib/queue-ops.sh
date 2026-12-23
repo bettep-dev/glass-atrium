@@ -20,6 +20,8 @@ source "${BASH_SOURCE[0]%/*}/queue-session.sh"
 
 # also the bound the monitor's own scan limit stays under (relay-scan.ts → SCAN.TIMEOUT_MS, test-bound)
 readonly QUEUE_OPS_MAX_TIME_S=10
+# an upload's own limit: the monitor scans the whole file, then stores it (images.ts → FILE_SCAN_TIMEOUT_MS, test-bound)
+readonly QUEUE_UPLOAD_MAX_TIME_S=25
 # the codes of a send refused because the monitor's secret scan gave no verdict: nothing was stored, so a repeat is safe
 readonly QUEUE_SCAN_FAILURE_SHAPE='^(relay_)?scan_unavailable$'
 readonly QUEUE_SCAN_RETRY_PAUSE_S=1
@@ -100,9 +102,9 @@ queue_check_item_id() {
   [[ "${1:-}" =~ ${QUEUE_ITEM_ID_SHAPE} ]] || queue_put_error 64 invalid "item id must be a positive integer, got '${1:-}'"
 }
 
-# <method> <route> [json body | @file] [content type] [query name=value…] → the 2xx reply body; else the error document
-# (queue_get_reply_result). A send the monitor's secret scan gave no verdict on is made once more after a pause; the
-# body is never stdin, which the first send would leave read to its end.
+# <method> <route> [json body | @file] [max seconds] [content type] [query name=value…] → the 2xx reply body; else the
+# error document (queue_get_reply_result). A send the monitor's secret scan gave no verdict on is made once more after a
+# pause; the body is never stdin, which the first send would leave read to its end.
 queue_call_monitor() {
   local result status=0
   # shellcheck disable=SC2310  # the status is branched on below and returned
@@ -124,10 +126,10 @@ queue_is_scan_failure() {
 
 # queue_call_monitor's arguments and result, for one request
 queue_send_call() {
-  local method="$1" route="$2" body="${3:-}" reply
-  shift "$(($# < 3 ? $# : 3))"
+  local method="$1" route="$2" body="${3:-}" max_time="${4:-${QUEUE_OPS_MAX_TIME_S}}" reply
+  shift "$(($# < 4 ? $# : 4))"
   # shellcheck disable=SC2310  # no reply → the error document below
-  if ! reply="$(queue_send "${method}" "${route}" "${body}" "${QUEUE_OPS_MAX_TIME_S}" "$@")"; then
+  if ! reply="$(queue_send "${method}" "${route}" "${body}" "${max_time}" "$@")"; then
     queue_put_error 1 unreachable "no reply from the monitor on ${route} (down or slow)"
     return
   fi
@@ -373,7 +375,8 @@ queue_create_attachment_ids() {
 queue_create_attachment() {
   local reply id
   local -a query=("sessionId=$1" "name=$4")
-  reply="$(queue_call_monitor POST /api/queue/attachments "@$3" application/octet-stream "${query[@]}")" || {
+  reply="$(queue_call_monitor POST /api/queue/attachments "@$3" "${QUEUE_UPLOAD_MAX_TIME_S}" application/octet-stream \
+    "${query[@]}")" || {
     queue_put_back "$?" "$(jq -c --arg index "$2" '.message = "attachment \($index): \(.message)"' <<<"${reply}" \
       | queue_print_json)"
     return

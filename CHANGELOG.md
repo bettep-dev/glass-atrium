@@ -156,8 +156,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   (`scan_unavailable`) refuses the post.
 - A queue post, attachment or relay is no longer lost to a slow secret scan on
   a loaded machine: a clean text costs one search instead of one per pattern,
-  the scan may take six seconds instead of two, and the queue CLI and MCP tools
-  send once more when it could not run, then say what was not stored and why.
+  the scan of a post or relay may take six seconds instead of two, an upload
+  waits for its file's longer scan, and the queue CLI and MCP tools send once
+  more when a scan could not run, then say what was not stored and why.
 - Many monitor pages opened at once no longer leave a session's queue calls
   without a database connection: page reads run on a bounded share of the pool,
   and one whose page was closed while it waited runs no query.

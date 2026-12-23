@@ -7,9 +7,10 @@ import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync,mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
@@ -22,6 +23,7 @@ import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
+import { FILE_SCAN_TIMEOUT_MS, createSessionUpload } from "../src/server/queue/images.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
 import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
@@ -861,9 +863,9 @@ describe("post secret scan", () => {
     }
   });
 
-  test("a post whose scan takes three seconds is stored", async () => {
+  test("a post whose scan takes a little over two seconds is stored", async () => {
     const sessionId = await seedSession();
-    const response = await postWithScanner(sessionId, "three-seconds", "cat > /dev/null\nsleep 3\nexit 0");
+    const response = await postWithScanner(sessionId, "over-two-seconds", "cat > /dev/null\nsleep 2.2\nexit 0");
     assert.equal(response.statusCode, 201, response.body);
     assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 1);
   });
@@ -896,9 +898,39 @@ describe("post secret scan", () => {
     assert.equal(existsSync(`${waiting}.started`), false);
   });
 
-  test("the scan limit leaves the queue client at least two seconds of its request limit to get the refusal", () => {
-    const clientMaxS = Number(/^readonly QUEUE_OPS_MAX_TIME_S=(\d+)$/m.exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
-    assert.ok(SCAN.TIMEOUT_MS + 2_000 <= clientMaxS * 1_000, `scan ${SCAN.TIMEOUT_MS} ms, client ${clientMaxS} s`);
+  test("uploads whose file scans never end leave a place in which a post's scan still gets its verdict", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const sessionId = await seedSession();
+    const held = path.join(fixtureRoot, "held-file-scan.sh");
+    const clean = path.join(fixtureRoot, "clean.sh");
+    writeFileSync(held, `#!/bin/bash\necho started >> "$0.log"\nwhile [ ! -e "$0.release" ]; do sleep 0.1; done\nexit 2\n`, { mode: 0o755 });
+    writeFileSync(clean, "#!/bin/bash\ncat > /dev/null\n", { mode: 0o755 });
+    const getStartedCount = () => (existsSync(`${held}.log`) ? readFileSync(`${held}.log`, "utf8").trim().split("\n").length : 0);
+
+    const uploads = Array.from({ length: SCAN.PROCESSES_MAX }, () =>
+      createSessionUpload(path.join(fixtureRoot, "images"), Buffer.from("suite log line one\n"), "run.log", sessionId, held).catch((error: unknown) => error),
+    );
+    const deadline = Date.now() + FILE_SCAN_TIMEOUT_MS;
+    while (getStartedCount() < SCAN.FILE_PROCESSES_MAX && Date.now() < deadline) await delay(20);
+    const outcome = await scanText(clean, "Every probe passed.", { route: "post" });
+    const startedCount = getStartedCount();
+    writeFileSync(`${held}.release`, "");
+    await Promise.all(uploads);
+
+    assert.deepEqual([outcome.verdict, startedCount], ["clean", SCAN.FILE_PROCESSES_MAX]);
+  });
+
+  describe("a scan limit leaves the queue client at least two seconds of its request limit to get the refusal", () => {
+    const rows = [
+      { name: "a post or a relay", scanMs: SCAN.TIMEOUT_MS, clientLimit: "QUEUE_OPS_MAX_TIME_S" },
+      { name: "an attachment", scanMs: FILE_SCAN_TIMEOUT_MS, clientLimit: "QUEUE_UPLOAD_MAX_TIME_S" },
+    ];
+    for (const row of rows) {
+      test(row.name, () => {
+        const clientMaxS = Number(new RegExp(`^readonly ${row.clientLimit}=(\\d+)$`, "m").exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+        assert.ok(row.scanMs + 2_000 <= clientMaxS * 1_000, `scan ${row.scanMs} ms, client ${clientMaxS} s`);
+      });
+    }
   });
 });
 

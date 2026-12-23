@@ -539,6 +539,20 @@ post_attachments() {
   }
 }
 
+@test "an attachment's upload may take the upload limit, and the post that carries it the limit of any other request" {
+  local limits want
+  use_attachment_roots
+  printf 'suite log line one\n' >"${WORK}/run.log"
+  start_two_reply_stub 201 '{"id":"6b0e7c1a-2f3d-4e5b-8a9c-1d2e3f4a5b6c"}' 201 '{"id":17}'
+  post_attachments "[\"${WORK}/run.log\"]"
+  limits="$(sed -n 's/.*--max-time \([0-9]*\) .*/\1/p' "${BATS_TEST_TMPDIR}/curl-argv.log")"
+  want="$(bash -c 'source "$1"; printf "%s\n" "${QUEUE_UPLOAD_MAX_TIME_S}" "${QUEUE_OPS_MAX_TIME_S}"' _ "${GA}/scripts/lib/queue-ops.sh")"
+  [[ "${status}" -eq 0 && "${limits}" == "${want}" ]] || {
+    echo "status=${status} limits=${limits} want=${want} ${output}${stderr}"
+    return 1
+  }
+}
+
 @test "the monitor's refusal of any upload fails the post with the monitor's code, and no item is posted" {
   use_attachment_roots
   start_stub
