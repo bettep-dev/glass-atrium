@@ -432,7 +432,7 @@ SHIM
 # can run the suite from the installed tree; of monitor/test only the answer-settings examples
 # ship (SHIPPED_EXAMPLE_ROWS). Seeds one .bats per root (+ a test_*.py under autoagent) and a
 # monitor/test .test.ts decoy —
-# the .test.ts is the trap a blanket (^|/)test/ drop would leak (no pattern catches .ts).
+# the .test.ts is the trap a blanket (^|/)test/ drop would leak.
 seed_test_roots() {
   mkdir -p "${WORK}/test" "${WORK}/hooks/test" "${WORK}/scripts/test" \
     "${WORK}/autoagent/test" "${WORK}/monitor/test"
@@ -518,13 +518,17 @@ CATCH_RATE_ROWS=(
   assert_rows_in_files "${CATCH_RATE_ROWS[@]}"
 }
 
-# Row = "<name>|<path>|<want>": of monitor/test only the answer-settings examples ship, at any depth.
+# Row = "<name>|<path>|<want>": of monitor/test only the answer-settings examples ship, at any depth,
+# and every other exclusion holds among them.
 SHIPPED_EXAMPLE_ROWS=(
   "example|monitor/test/fixtures/answer-settings/deny.txt|present"
   "example in a subfolder|monitor/test/fixtures/answer-settings/halves/own/switch|present"
   "folder sharing the examples' name prefix|monitor/test/fixtures/answer-settings-other/deny.txt|absent"
   "another fixture|monitor/test/fixtures/payloads.json|absent"
   "dashboard suite|monitor/test/dash.test.ts|absent"
+  "archive among the examples|monitor/test/fixtures/answer-settings/archive/deny.txt|absent"
+  "script suite among the examples|monitor/test/fixtures/answer-settings/reader.test.js|absent"
+  "dashboard suite among the examples|monitor/test/fixtures/answer-settings/reader.test.ts|absent"
 )
 
 @test "generate: of monitor/test only the answer-settings examples enter files[]" {
