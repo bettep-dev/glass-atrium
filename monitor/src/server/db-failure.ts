@@ -4,6 +4,8 @@
 
 import type { FastifyReply, FastifyRequest } from "fastify";
 
+import { CallerGoneError } from "./page-reads.js";
+
 export type DbFailureKind = "input" | "outage" | "unknown";
 
 export interface DbFailureClassification {
@@ -143,6 +145,12 @@ export function respondDbFailure(
   error: unknown,
   logMessage: string,
 ): DbFailureBody {
+  if (error instanceof CallerGoneError) {
+    // nobody reads the reply, and the database did not fail
+    request.log.debug({ route }, "database read dropped: caller gone while it waited for a connection");
+    reply.code(503);
+    return { error: "database_unavailable" };
+  }
   const classification = classifyDbFailure(error);
   const logFields = {
     err: error,

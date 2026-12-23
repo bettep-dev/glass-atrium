@@ -158,6 +158,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   a loaded machine: a clean text costs one search instead of one per pattern,
   the scan may take six seconds instead of two, and the queue CLI and MCP tools
   send once more when it could not run, then say what was not stored and why.
+- Many monitor pages opened at once no longer leave a session's queue calls
+  without a database connection: page reads run on a bounded share of the pool,
+  and one whose page was closed while it waited runs no query.
 - The monitor no longer serves two routes that nothing called: the restore
   route for an applied proposal (`POST /api/improvement/:id/restore`) and the
   document move between groups (`PATCH /api/clauded-docs/:id/move-group`). From
