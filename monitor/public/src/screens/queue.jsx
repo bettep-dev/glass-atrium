@@ -1516,6 +1516,11 @@ function useSendQ({ setDrafts, reload, onRetryHarness }) {
 	return { busy, send };
 }
 
+// the page's one busy state as one item reads it: its own act running, its own last refusal
+function getItemBusyQ(busy, id) {
+	return { isBusy: busy?.id === id, error: busy?.error?.id === id ? busy.error.message : null };
+}
+
 /**
  * One owner action: a refusal shows on the card and keeps its draft. Taken or refused, the page re-reads at once (spec §4.4).
  * @returns true once the server took the action
@@ -2300,8 +2305,7 @@ function QueueSheetQ({ queue }) {
 function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, isDone = false }) {
 	const scanRead = useScanReadQ(item, queue.reload);
 	const draft = getShownDraftQ(queue.drafts[item.id] ?? {}, item, scanRead);
-	const isBusy = queue.busy.id === item.id;
-	const error = queue.busy.error?.id === item.id ? queue.busy.error.message : null;
+	const { isBusy, error } = getItemBusyQ(queue.busy, item.id);
 	const kind = isDone ? DONE_KIND_Q[item.kind] : getKindWordQ(item);
 	const names = getPageNamesQ(queue);
 	const foot = getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isDone });
@@ -2327,7 +2331,7 @@ function getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isD
 }
 
 // `Read · Nov 19 14:30` — one line, nothing to act on; the day in a Done band's form · `error` → an act refused because the item had ended
-function EndLineQ({ item, error = null }) {
+function EndLineQ({ item, error }) {
 	const end = getEndQ(item);
 	return (
 		<div className="queue-composer">
@@ -2999,18 +3003,24 @@ function OptionRowQ({ itemId, option, isRecommended, isChecked, isClosed = false
 // the images are the item's own links → what the session received, never the draft (spec §7)
 function YourAnswerQ({ item, isDone = false }) {
 	const [viewer, setViewer] = useStateQ(null);
-	const option = (item.options ?? []).find((candidate) => candidate.code === item.answer?.code);
+	const picked = getPickedOptionTextQ(item);
 	const images = getUploaderImagesQ(item, "owner");
 	return (
 		<div>
 			<p className="queue-label">Your answer</p>
-			{option && <p className="queue-answer">{`${option.code} · ${option.label}`}</p>}
+			{picked !== null && <p className="queue-answer">{picked}</p>}
 			{item.answer?.text && <ItemProseQ item={item} text={item.answer.text} isOwnText isInDelivery={!isDone} />}
 			{images.length > 0 && <ImageRowQ images={images} onOpenImage={(_, index) => setViewer({ index })} />}
 			{item.isApprovalClass && images.length > 0 && <p className="fs-meta text-dim queue-answer-reference">{REFERENCE_LINE_Q}</p>}
 			{viewer && <ImageViewerQ images={images} index={viewer.index} onStep={(index) => setViewer({ index })} onClose={() => setViewer(null)} />}
 		</div>
 	);
+}
+
+// the answer's option as `R1 · Schema first`; none picked, or a code the item does not list → null
+function getPickedOptionTextQ(item) {
+	const option = (item.options ?? []).find((candidate) => candidate.code === item.answer?.code);
+	return option ? `${option.code} · ${option.label}` : null;
 }
 
 // the decision as it was asked, as text and not as controls
@@ -3148,7 +3158,7 @@ function SheetComposerQ({ item, draft, queue, isBusy, error, acts }) {
 }
 
 // the report's tray on the box, its lines on a tray line of their own → the note line keeps the answer's words (spec §6 → Foot lines)
-function DecisionComposerQ({ item, draft, queue, isBusy, error, acts = [] }) {
+function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	const fieldId = `queue-text-${item.id}`;
 	const box = getDraftBoxQ(queue, item.id, draft, "imageError");
 	const { zone, tray } = useTrayZoneQ(fieldId, box, "answer");
@@ -4227,8 +4237,7 @@ function getRecipientFactsQ(copy) {
  */
 function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 	const idPrefix = getPageIdQ(copy.session.sessionIdPrefix, pageNames);
-	const isBusy = busy?.id === copy.id;
-	const refusal = busy?.error?.id === copy.id ? busy.error.message : null;
+	const { isBusy, error } = getItemBusyQ(busy, copy.id);
 	return (
 		<>
 			<li className="queue-recipient">
@@ -4242,7 +4251,7 @@ function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 					{acts.map((act) => <button key={act.label} type="button" className="btn sm" aria-disabled={isBusy || undefined} onClick={isBusy ? undefined : act.onPress}>{act.label}</button>)}
 				</li>
 			)}
-			{refusal && <li className="queue-recipient-refusal"><ToneLineQ tone="crit" role="alert" isTextToned>{refusal}</ToneLineQ></li>}
+			{error && <li className="queue-recipient-refusal"><ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ></li>}
 		</>
 	);
 }
@@ -4659,9 +4668,9 @@ function useItemActsQ({ items, queue, onAct, focusAt }) {
 	const getButtons = (one) => ITEM_ACTS_Q.filter((act) => one[act.flag] === true)
 		.map((act) => ({ label: act.label, onPress: () => setAsked({ id: one.id, act, hasSent: false }) }));
 	if (!isAllowed) return { getButtons, dialog: null };
-	// the page's one refusal state may still hold an earlier act's line → shown here only once this dialog has sent
-	const error = asked.hasSent && queue.busy.error?.id === item.id ? queue.busy.error.message : null;
-	return { getButtons, dialog: <asked.act.Confirm item={item} queue={queue} confirm={{ isBusy: queue.busy.id === item.id, error, cancel: () => setAsked(null), send }} /> };
+	const { isBusy, error } = getItemBusyQ(queue.busy, item.id);
+	// that refusal may still be an earlier act's → shown here only once this dialog has sent
+	return { getButtons, dialog: <asked.act.Confirm item={item} queue={queue} confirm={{ isBusy, error: asked.hasSent ? error : null, cancel: () => setAsked(null), send }} /> };
 }
 
 // what the owner's word on an item is called, in both dialogs
@@ -4720,8 +4729,7 @@ function SendOnConfirmQ({ item, queue, confirm }) {
 
 // the question and the answer were written elsewhere → each one text node, never the page's elements
 function SendOnFactsQ({ item }) {
-	const option = (item.options ?? []).find((candidate) => candidate.code === item.answer?.code);
-	const answer = [option ? `${option.code} · ${option.label}` : item.answer?.code, item.answer?.text].filter(Boolean).join("\n");
+	const answer = [getPickedOptionTextQ(item) ?? item.answer?.code, item.answer?.text].filter(Boolean).join("\n");
 	const isReport = item.kind === "report";
 	const rows = [
 		[isReport ? "Report" : "Question", item.title],

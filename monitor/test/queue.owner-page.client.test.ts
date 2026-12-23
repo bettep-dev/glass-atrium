@@ -157,6 +157,7 @@ const renderSheet = (props: unknown): RenderedNode => render("ItemSheetQ", props
 const byClass = (tree: RenderedNode, name: string) => findNodes(tree, (node) => String(node.props?.className ?? "").split(" ").includes(name));
 // one line's text as the page shows it: inline parts joined as they sit, where collectText spaces every element apart
 const getLineText = (node: RenderedNode | string): string => (typeof node === "string" ? node : node.children.map(getLineText).join(""));
+const flat = (node: RenderedNode | string) => collectText(node).replace(/\s+/g, " ").trim();
 
 // the page's own mark has one look wherever a sheet's head or From and To rows draw it: its own element, never words joined into a name's text
 const SELF_MARK_CLASS = "queue-letter-self font-normal text-dim";
@@ -602,7 +603,6 @@ const LIMIT_FIGURE = /\d|\b(?:once|twice|thrice|one|two|three|four|five|six|seve
 
 describe("relay refusals and redaction", () => {
   const fixture = getRelayThreadFixture();
-  const flat = (node: RenderedNode | string) => collectText(node).replace(/\s+/g, " ").trim();
 
   test("every reason the page knows has a name and a sentence with no limit figure, in digits or in words; an unknown one names its code", () => {
     const codes = ["hop", "pair_cap", "sender_cap", "machine_cap", "token", "secret", "scan_unavailable", "sender_probe", "sender_not_live", "self", "recipient"];
@@ -1478,13 +1478,6 @@ describe("done items in the one list", () => {
     { name: "every act the server allows stands in the foot, the resend last", item: { status: "unacked", canResend: true, canRemove: true, canSendOn: true }, error: null, foot: ["Remove Send to another session Resend answer"] },
     { name: "a failed send draws the foot with its error", item: { status: "answered" }, error: "The answer was not sent.", foot: ["The answer was not sent."] },
   ];
-  test("the sheet of an item that ended as the owner's act was refused keeps the refusal under its end", () => {
-    const message = "Refused: this item is already delivered, seen or withdrawn.";
-    const item = doneDecision();
-    const tree = renderSheet({ item, queue: { ...buildQueue().queue, busy: { id: null, error: { id: item.id, message } } }, cliPath: CLI_PATH, isDone: true });
-    const alerts = findNodes(byClass(tree, "card-foot")[0] as RenderedNode, (node) => node.type === "p" && node.props.role === "alert");
-    assert.deepEqual(alerts.map((alert) => collectText(alert).endsWith(message)), [true]);
-  });
   for (const row of answeredFeet) {
     test(`the sheet of an answered decision: ${row.name}`, () => {
       const { queue } = buildQueue();
@@ -1493,6 +1486,14 @@ describe("done items in the one list", () => {
       assert.deepEqual(byClass(tree, "card-foot").map((foot) => collectText(foot).replace(/^\W+/, "").trim()), row.foot);
     });
   }
+
+  test("the sheet of an item that ended as the owner's act was refused keeps the refusal under its end", () => {
+    const message = "Refused: this item is already delivered, seen or withdrawn.";
+    const item = doneDecision();
+    const tree = renderSheet({ item, queue: { ...buildQueue().queue, busy: { id: null, error: { id: item.id, message } } }, cliPath: CLI_PATH, isDone: true });
+    const alerts = findNodes(byClass(tree, "card-foot")[0] as RenderedNode, (node) => node.type === "p" && node.props.role === "alert");
+    assert.deepEqual(alerts.map((alert) => collectText(alert).endsWith(message)), [true]);
+  });
 });
 
 // layout §1, §6 → Order, Ticks: the Done part merges the item thread and the relay thread, each paged by its own cursor
@@ -4784,7 +4785,7 @@ describe("the secret-approval card", () => {
     scanApproval: { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null },
   });
   const ownerRemoved = () => ({ ...monitorWithdrawn(), withdrawReason: "owner_removed", ownerWithdrawnAt: "2026-11-19T05:30:00.000Z" });
-  const renderCard =(item: unknown, scanRead: unknown = READY([getLine("hello")])) => render("SheetBodyQ", { item, draft: {}, onDraft: () => undefined, cliPath: CLI_PATH, scanRead });
+  const renderCard = (item: unknown, scanRead: unknown = READY([getLine("hello")])) => render("SheetBodyQ", { item, draft: {}, onDraft: () => undefined, cliPath: CLI_PATH, scanRead });
   const plates = (tree: RenderedNode) => byClass(tree, "scan-plate");
   const childrenOf = (node: RenderedNode) => (node.children ?? []).flat(Infinity as 1) as Array<RenderedNode | string>;
   // the host elements as the browser lays them out: component and fragment wrappers unwrapped
@@ -5174,7 +5175,6 @@ describe("removing an item and sending its answer on", () => {
     buildSessionRow({ id: NEAR_ID, name: "quartz" }),
   ];
   const getRegion = (sessions: unknown[] | null) => ({ status: sessions === null ? "loading" : "ready", data: sessions === null ? null : { sessions, hasMore: false }, error: null, busy: false });
-  const flat = (node: RenderedNode | string) => collectText(node).replace(/\s+/g, " ").trim();
   const settled = () => new Promise((done) => setImmediate(done));
 
   // the acts as a foot wires them, over a recorded transport: `show()` renders the dialog as it stands, null once closed
