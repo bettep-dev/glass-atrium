@@ -5,7 +5,8 @@
 # Trust: a formatter run executes code the repository controls (its node_modules/.bin
 # binary, and a JS formatter config such as prettier.config.js). The hook formats only a
 # project the user trusts (hook_project_tools_trusted: GA_HOOK_PROJECT_TOOLS=1, or the
-# project root listed in the trust file); any other project is left unformatted.
+# project root listed in the trust file); any other project is left unformatted. One root,
+# the edited file's repository wherever the hook runs, serves trust, config and binary alike.
 #
 # Binary resolution: prefer the project-local node_modules/.bin binary (a direct
 # exec) over `npx <pkg>`, which re-resolves the package and spawns an extra wrapper
@@ -13,8 +14,8 @@
 # binary is absent, with --no-install so an edit never downloads a package.
 #
 # emit_error EXEMPT: this hook is a pure side-effect (formatter) and absorbs all
-# tool stderr to /dev/null by design so it never blocks the workflow (non-blocking policy).
-# No error signal exists, so emit_error adoption does not apply.
+# tool stderr to /dev/null, and the tool's exit status, by design so it never blocks the workflow
+# (non-blocking policy). No error signal exists, so emit_error adoption does not apply.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -32,7 +33,15 @@ case "${FILE_PATH}" in
   *) exit 0 ;;
 esac
 
-PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+PROJECT_ROOT="$(hook_get_project_root "${FILE_PATH}")"
+CWD_ROOT="$(hook_get_project_root "${PWD}/.")"
+if [[ -z "${PROJECT_ROOT}" ]]; then
+  # No repository on either side → the working directory is the project of a file below it.
+  [[ -z "${CWD_ROOT}" ]] || exit 0
+  FILE_DIR="$(cd -P -- "$(dirname -- "${FILE_PATH}")" 2>/dev/null && pwd -P)" || exit 0
+  PROJECT_ROOT="$(pwd -P)"
+  [[ "${FILE_DIR}/" == "${PROJECT_ROOT%/}/"* ]] || exit 0
+fi
 
 # An unlisted project is the usual case and skips without a word; a list that is there but not
 # read is a setup fault the user cannot see otherwise, so that skip says why.
@@ -44,16 +53,24 @@ if ((TRUST_STATUS == 2)); then
 fi
 ((TRUST_STATUS == 0)) || exit 0
 
+# npx takes its binary and npm config, and Biome its config, from the working directory
+# → the formatter runs inside the edited file's project.
+if [[ "${CWD_ROOT}" != "${PROJECT_ROOT}" ]]; then
+  [[ "${FILE_PATH}" == /* ]] || FILE_PATH="${PWD}/${FILE_PATH}"
+  cd -- "${PROJECT_ROOT}" || exit 0
+fi
+
 # Run the project-local formatter binary directly when present, else npx.
 # $1 = node_modules/.bin path · $2 = npx package spec · rest = formatter args.
-# stderr → /dev/null preserves the non-blocking policy (same as the prior npx run).
+# stderr and exit status are dropped: a file the formatter cannot parse is a normal state mid-edit,
+# and an exit 2 passed on would reach the model as a block with no text.
 run_formatter() {
   local local_bin="${1}" npx_pkg="${2}"
   shift 2
   if [[ -x "${local_bin}" ]]; then
-    "${local_bin}" "$@" 2>/dev/null
+    "${local_bin}" "$@" 2>/dev/null || true
   else
-    npx --no-install "${npx_pkg}" "$@" 2>/dev/null
+    npx --no-install "${npx_pkg}" "$@" 2>/dev/null || true
   fi
 }
 
