@@ -589,7 +589,6 @@ function getDrillClick(target, onNav) {
 //   the {mode:'apply'} POST contract and job poll are unchanged. The 4 states share a shape (Badge) — only tone/leading icon/text/interaction
 //   change per state (not a colour-only signal: the leading Icon dual-encodes shape+color). An in-progress job past the heartbeat is stalled →
 //   degrades to failed (crit, click = retry) (no permanent spinner). A non-actionable verdict (unknown/source-dev) + no job → null (no signal).
-/** @param actionError - why the last attempt did not start, null once the next one begins; its row holds and words it */
 function UpdateBadge({ availabilityState, jobState, onRefetchJob, actionError, onActionError }) {
   const [phase, setPhase] = useStateD('idle');  // idle | working (apply POST in flight, optimistic updating)
 
@@ -731,22 +730,20 @@ function getJobKind(job, now, staleMs) {
 function isJobOutdated(jobKind, job, availability) {
   if (!availability || jobKind === 'updating') return false;
   const target = getJobVersion(job);
-  if (jobKind === 'current') return availability.status === 'update-available' && compareReleases(availability.latest_version, target) > 0;
+  if (jobKind === 'current') return compareReleases(availability.latest_version, target) > 0;
   if (target === null) return availability.status === 'current';
   return compareReleases(target, availability.local_version) <= 0;
 }
 
-const RELEASE_VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/;
+const RELEASE_VERSION = /^v?(\d+\.\d+\.\d+)$/;
 
 /**
  * Release order as a sign: < 0 when `a` is older. NaN when either is no plain release version ('unknown', a
  * pre-release) → every comparison on it is false, so an unreadable version never outdates a job.
  */
 function compareReleases(a, b) {
-  const [left, right] = [a, b].map((version) => RELEASE_VERSION.exec(version ?? '')?.slice(1).map(Number));
-  if (!left || !right) return NaN;
-  const at = left.findIndex((part, index) => part !== right[index]);
-  return at === -1 ? 0 : left[at] - right[at];
+  const [left, right] = [a, b].map((version) => RELEASE_VERSION.exec(version)?.[1]);
+  return left && right ? left.localeCompare(right, 'en', { numeric: true }) : NaN;
 }
 
 // The displayable release version of a job row — the placeholder and empty values are null. Callers fall back to a version-less label on null.

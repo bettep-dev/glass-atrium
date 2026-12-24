@@ -16,14 +16,7 @@ interface Root {
   render: (node: unknown) => void;
   unmount: () => void;
 }
-interface Answer {
-  ok: boolean;
-  status: number;
-  statusText: string;
-  json: () => Promise<unknown>;
-  text: () => Promise<string>;
-}
-type Server = (path: string, method: string) => Answer | Promise<Answer>;
+type Server = (path: string, method: string) => Response | Promise<Response>;
 
 // jsdom ships no types → the one constructor used here, typed by hand
 const require = createRequire(import.meta.url);
@@ -59,9 +52,7 @@ after(() => {
   for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) delete host[name];
 });
 
-function answer(body: unknown, status = 200): Answer {
-  return { ok: status < 400, status, statusText: "", json: async () => body, text: async () => JSON.stringify(body) };
-}
+const answer = (body: unknown, status = 200) => Response.json(body, { status });
 
 // every stubbed answer settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
 const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 0)); });
@@ -75,9 +66,8 @@ async function openPage(server: Server): Promise<void> {
 
 const getNeedsYou = () => document.querySelector<HTMLElement>('[aria-label="Needs you"]');
 const getNeedsYouText = () => getNeedsYou()?.textContent ?? "";
-const getButtonName = (button: Element) => button.getAttribute("aria-label") ?? button.textContent ?? "";
-const findButtons = (name: RegExp, within: ParentNode | null = document) => Array.from(within?.querySelectorAll<HTMLButtonElement>("button") ?? [])
-  .filter((button) => name.test(getButtonName(button).trim()));
+const findButton = (name: RegExp, within: ParentNode | null = document) => Array.from(within?.querySelectorAll("button") ?? [])
+  .find((button) => name.test((button.getAttribute("aria-label") ?? button.textContent ?? "").trim()));
 
 async function press(button: HTMLElement | undefined, what: string): Promise<void> {
   assert.ok(button, `no ${what} control on the page`);
@@ -147,12 +137,12 @@ describe("an update the owner started and the server did not take on", () => {
   const WAITING = buildAvailability("update-available", "1.4.0", "1.5.0");
   const REASON = "the updater binary is missing on this host";
   const refuse = () => answer({ error: "update_refused", reason: REASON }, 500);
-  const neverAnswer = () => new Promise<Answer>(() => undefined);
-  const findUpdateButton = () => findButtons(/update/i, getNeedsYou())[0];
-  const pressRefresh = () => press(findButtons(/^refresh dashboard/i)[0], "Refresh");
+  const neverAnswer = () => new Promise<Response>(() => undefined);
+  const findUpdateButton = () => findButton(/update/i, getNeedsYou());
+  const pressRefresh = () => press(findButton(/^refresh dashboard/i), "Refresh");
 
   // attempts: one answer per POST, in order · state: what the reads answer, changeable between two refreshes
-  const buildServer = (attempts: Array<() => Answer | Promise<Answer>>, state = { availability: WAITING }): Server => (path, method) => {
+  const buildServer = (attempts: Array<() => Response | Promise<Response>>, state = { availability: WAITING }): Server => (path, method) => {
     if (method === "POST") return attempts.shift()?.() ?? answer({});
     return buildUpdateServer(state.availability, { status: "none" })(path, method);
   };
