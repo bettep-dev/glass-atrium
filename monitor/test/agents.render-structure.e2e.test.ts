@@ -6,7 +6,7 @@
 // Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the row payloads below; every other /api read answers empty.
 
-import test, { after, before, describe } from "node:test";
+import test, { after, afterEach, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -261,6 +261,56 @@ describe("agents screen at 1024px, charts and Retry", () => {
 
     assert.ok((await getRingHits(ctx.page, box)).some(Boolean), `no ring painted beside ${name}`);
   });
+});
+
+// The summary route's own cap: it answers the agents with the most runs and counts all of them.
+const SUMMARY_ROW_LIMIT = 50;
+
+// Agents the owner made, busiest first, as the summary route orders them.
+function getCrew(count: number) {
+  return Array.from({ length: count }, (_, index) => {
+    const name = `crew-${String(index + 1).padStart(3, "0")}`;
+    return { agent_id: name, agent_name: name, origin: "user", status: "active", success_pct: 92, runs: 200 - index, needs_context_count: 0 };
+  });
+}
+
+describe("what the owner reads and can do on the agents screen", () => {
+  let ctx: RenderContext;
+
+  before(async () => {
+    ctx = await openRenderContext();
+  });
+
+  afterEach(() => ctx.page.unrouteAll({ behavior: "ignoreErrors" }));
+
+  after(() => closeRenderContext(ctx));
+
+  async function openCrew(count: number): Promise<void> {
+    const crew = getCrew(count);
+    await ctx.page.route("**/api/agents/summary?*", (route) => {
+      const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
+      return route.fulfill({ json: { agents: crew.slice(0, Math.min(limit, SUMMARY_ROW_LIMIT)), meta: { total_agents: count } } });
+    });
+    await ctx.page.reload({ waitUntil: "load" });
+    await ctx.page.getByText("crew-001").first().waitFor({ timeout: 30_000 });
+  }
+
+  const crewSizes = [
+    { name: "more agents than one read answers", count: 73, inList: /\b50 of 73 agents by runs\b/, inDrawer: /\b1 of 50 listed agents\b/ },
+    { name: "exactly as many agents as one read answers", count: 50, inList: /(?<!of )\b50 agents\b/, inDrawer: /\b1 of 50 agents\b/ },
+  ];
+  for (const row of crewSizes) {
+    test(`${row.name}: the list and the drawer say how many of them are listed`, async () => {
+      await openCrew(row.count);
+      const pageText = await ctx.page.locator("body").innerText();
+
+      assert.equal(new Set(pageText.match(/crew-\d{3}/g)).size, SUMMARY_ROW_LIMIT, "agents on the page");
+      assert.match(pageText, row.inList);
+
+      await ctx.page.getByText("crew-001").first().click();
+      assert.match(await ctx.page.getByRole("dialog").innerText(), row.inDrawer);
+    });
+  }
 });
 
 // Each paired card: its bottom edge, and the empty body under its last table row.

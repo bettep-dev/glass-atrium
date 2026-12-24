@@ -562,6 +562,17 @@ function formatAgentCountAg(count) {
   return `${count} ${count === 1 ? 'agent' : 'agents'}`;
 }
 
+// the summary route caps its rows, busiest agents first, and counts every agent → the list can hold fewer than the count
+function isAgentListCutAg(summary) {
+  const listed = summary?.agents?.length ?? 0;
+  return listed > 0 && (summary.meta?.total_agents ?? 0) > listed;
+}
+
+function getAgentListTextAg(summary) {
+  const total = summary.meta?.total_agents ?? 0;
+  return isAgentListCutAg(summary) ? `Top ${summary.agents.length} of ${total} agents by runs` : formatAgentCountAg(total);
+}
+
 // Status fold — open by default; the head carries both shares, the body the chart alone.
 function InstrumentationFold({ failures, reviewState, activationState, onRetry }) {
   return (
@@ -880,9 +891,8 @@ const MINIBAR_HEIGHT = 20;
 
 function AgentSummaryCard({ failures, state, revisionState, reviewByAgentState, days, sortBy, onSortChange, selectedAgent, onSelect, onRetry, trendByAgent, failureByAgent, overageByAgent, failureStatus, trendStatus }) {
   const data = readyData(state);
-  const totalAgents = data?.meta?.total_agents ?? 0;
   const subText = data
-    ? formatAgentCountAg(totalAgents)
+    ? getAgentListTextAg(data)
     : (getRegionView(state) === 'loading' ? 'Loading…' : "Couldn't load");
 
   // the sort lives on the column heads → the head's right cluster keeps only the fallback-order note, while there are rows to order
@@ -1384,7 +1394,7 @@ function AgentDetailDrawer({
         <button className="btn sm" style={DELETE_OUTLINE_STYLE} onClick={startConfirm} aria-label={`Delete ${agentName}`}>Delete</button>
       )}
       <div className="fs-meta text-dim tnum mr-auto">
-        {idx >= 0 ? `${idx + 1} of ${sortedAgents.length} agents` : 'not in the current list'}
+        {idx >= 0 ? `${idx + 1} of ${sortedAgents.length} ${isAgentListCutAg(readyData(summaryState)) ? 'listed agents' : 'agents'}` : 'not in the current list'}
       </div>
       <button className="btn sm primary" onClick={onClose} aria-label="Close">Close</button>
     </>

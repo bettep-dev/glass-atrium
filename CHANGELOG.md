@@ -407,6 +407,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   words.
 - The "Needs you" count on Task results follows a caveat closed on the page,
   where it kept counting the record until the next refresh.
+- The Agents page says when its list leaves agents out: with more than 50 agents
+  in the time window the list reads "Top 50 of 73 agents by runs", where it gave
+  the count of all of them over the 50 it holds.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
