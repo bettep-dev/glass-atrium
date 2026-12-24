@@ -281,10 +281,14 @@ async function getSessionFactsOrThrow(body: RegisterBody, homeDir: string): Prom
   return { cwd, worktreeRoot, configDir, processStartTime, transcriptPath: await getTranscriptPath(body.transcriptPath, body.sessionId, profileDir) };
 }
 
-/** Kept only as `<config dir>/projects/<one folder>/<session id>.jsonl`, symlinks resolved; anything else → null, never a refusal. */
+/**
+ * Kept only as `<config dir>/projects/<one folder>/<session id>.jsonl`, the id in any letter case, symlinks resolved;
+ * anything else → null, never a refusal. The kept name is the file's own spelling → a case-sensitive disk still finds it.
+ */
 async function getTranscriptPath(transcriptPath: string, sessionId: string, profileDir: string): Promise<string | null> {
   const candidate = path.resolve(transcriptPath);
-  if (path.basename(candidate) !== `${sessionId}.jsonl`) return null;
+  const file = path.parse(candidate);
+  if (file.ext !== ".jsonl" || file.name.toLowerCase() !== sessionId) return null;
   const [projectsDir, expectedDir] = await Promise.all([
     getRealPathOrNull(path.dirname(path.dirname(candidate))),
     getRealPathOrNull(path.join(profileDir, "projects")),

@@ -162,8 +162,8 @@ export async function assertLinkedDocsExist(tx: Prisma.TransactionClient, linked
 /** Pending, this session's, under the linked ceiling, no item yet; the caller's session lock serializes its posts → no racing link between read and insert. */
 async function assertSecretRequestLinkable(tx: Prisma.TransactionClient, body: SecretApprovalBody): Promise<void> {
   const request = secretRequests.find(body.requestId);
-  // another session's request answers the same as a missing one → no existence leak; Postgres uuid ignores letter case
-  if (request === null || request.sessionId.toLowerCase() !== body.sessionId.toLowerCase()) {
+  // another session's request answers the same as a missing one → no existence leak
+  if (request === null || request.sessionId !== body.sessionId) {
     throw new QueueRequestError(404, "unknown_secret_request", "scan approval request not found for this session");
   }
   secretRequests.assertLinkable(body.requestId);

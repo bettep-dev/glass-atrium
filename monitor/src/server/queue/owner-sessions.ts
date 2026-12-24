@@ -237,7 +237,8 @@ async function getKeyedSend(sendKey: string): Promise<KeyedSend | null> {
 
 // one key is one composed order, as the page keys it → another text, recipient set or image list under it is refused, never echoed
 function assertSameSend(keyed: KeyedSend, body: MessageBody): void {
-  const getIdSet = (ids: string[]) => ids.map((id) => id.toLowerCase()).sort().join(",");
+  const getIdSet = (ids: string[]) => [...ids].sort().join(",");
+  // image ids arrive in the letter case they were sent in, unlike session ids (schemas.ts)
   const getIdList = (ids: string[]) => ids.map((id) => id.toLowerCase()).join(",");
   const isSame =
     keyed.text === body.text &&
