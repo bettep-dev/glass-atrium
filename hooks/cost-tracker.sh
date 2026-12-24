@@ -437,10 +437,9 @@ else:
 # unreadable file must NOT zero the rest. A missing subagents/ dir is a no-op.
 #
 # PERFORMANCE: a session accumulates hundreds of subagent files; re-reading all
-# of them every Stop is the dominant cost. A per-session mtime cache skips files
-# whose mtime is unchanged since their row was stored. The UPSERT makes any
-# re-scan idempotent, so a missing/corrupt cache only triggers a harmless full
-# re-scan. This parser only reads the cache: it runs before the database write.
+# of them every Stop is the dominant cost. The per-session mtime cache
+# (MTIME_CACHE_FILE above) skips the unchanged ones. This parser only reads it:
+# it runs before the database write.
 session_dir = xpath[:-len(".jsonl")] if xpath.endswith(".jsonl") else xpath
 sub_root = os.path.join(session_dir, "subagents")
 
@@ -607,12 +606,10 @@ fi
 
 # Feed the whole multi-line parser output to one python writer-driver on stdin:
 # after an outage every subagent row of the session is sent again, more than an
-# environment string may hold. The driver builds every row, then fires the helper
-# ONCE with the whole batch so the psycopg import + connect is paid a single time
-# per Stop, not once per subagent row. PG_HELPER = sibling of the
-# CANONICALIZED script path (realpath discipline like PRICING_LIB_DIR — a
-# symlinked invocation's unresolved dirname would point at a dir without the
-# helper). Passed via env: __file__ absent under -c. PG_PYTHON = the interpreter the helper starts
+# environment string may hold. PG_HELPER = sibling of the CANONICALIZED script
+# path (realpath discipline like PRICING_LIB_DIR — a symlinked invocation's
+# unresolved dirname would point at a dir without the helper). Passed via env:
+# __file__ absent under -c. PG_PYTHON = the interpreter the helper starts
 # under (hook_python_bin): the driver itself needs no package and keeps -I -S, which would hide the
 # pinned environment's packages from the helper if it ran in the driver's interpreter.
 # shellcheck disable=SC2016

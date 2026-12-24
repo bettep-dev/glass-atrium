@@ -86,6 +86,7 @@ CMD=$(hook_get_tool_input "${INPUT}" "command")
 [[ -n "${CMD}" ]] || exit 0
 
 readonly LOOPBACK='(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\]|::1|0\.0\.0\.0)'
+readonly CHANGED_ROUTE='/api/(model-config|agents)'
 OWNER_ROWS=(
   'page-header=sec-fetch-site'
   "page-header=(origin|referer)[\"']?[[:space:]]*[:=,][[:space:]]*[\"']?https?://${LOOPBACK}"
@@ -94,8 +95,8 @@ OWNER_ROWS=(
   'owner-route=/api/dashboard/update'
   'owner-route=/api/outcomes/[^/[:space:]]+/close'
   'owner-route=/api/clauded-docs/(group([^s]|$)|ungroup|html-export([^/]|$))'
-  'page-mutation=(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)([^a-z].*)?/api/(model-config|agents)'
-  'page-mutation=/api/(model-config|agents)([^[:space:]]*)[[:space:]].*(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)'
+  "page-mutation=(-X|--request|method)[[:space:]=:\"']*(put|delete)([^a-z].*)?${CHANGED_ROUTE}"
+  "page-mutation=${CHANGED_ROUTE}([^[:space:]]*)[[:space:]].*(-X|--request|method)[[:space:]=:\"']*(put|delete)"
   'owner-trust=monitor-port\.pin'
   'owner-trust=(data/integrity|last-verdict)'
   'owner-trust=trusted-project-tools'
@@ -120,7 +121,6 @@ readonly LOOPBACK_IPV4='((127|0+177|0x0*7f)(\.(0x[0-9a-f]*|[0-9]+)){1,3}|2130706
 readonly LOOPBACK_IPV6='\[[0:]*:(0\.0\.0\.)?0*1\]'
 readonly ENCODED_HOST="${HOST_CHAR}*%(2e|3[0-9]|[46][0-9a-f]|[57][0-9a])"
 readonly LOOPBACK_URL="(blob:)?https?:[/\\\\]*(${HOST_CHAR}*@)?(${LOOPBACK}|${LOOPBACK_IPV4}|${LOOPBACK_IPV6}|${ENCODED_HOST})"
-readonly CHANGED_ROUTE='/api/(model-config|agents)'
 readonly METHOD_NAME='(-X|--request|method|request[[:space:]]*\()'
 SENDER_ROWS=(
   "page-header=((origin|referr?er)${GAP}[:=,]|--referer)${GAP}([bfru]+[\"'])?${LOOPBACK_URL}"

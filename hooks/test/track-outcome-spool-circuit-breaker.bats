@@ -8,10 +8,10 @@
 # drain it. T9: a per-agent consecutive-fail counter records a spawn-readable suspension signal at the
 # threshold and resets on any non-fail — the Failure Recovery Loop's circuit-breaker had no backing code.
 #
-# The DB helper is stubbed by a PATH python3 shim whose exit code is driven by STUB_PG_EXIT, so a write
-# outage is simulated deterministically without a live Postgres. The hook is invoked DIRECTLY as a
-# command (via its shebang), never interpreter-prefixed. TRACK_OUTCOME_SH lets a fail-at-HEAD run point
-# the same suite at the pre-fix hook copy.
+# The DB helper is stubbed by a PATH python3 shim that exits as the test asks (setup), so a write outage
+# or a refused envelope is simulated deterministically without a live Postgres. The hook is invoked
+# DIRECTLY as a command (via its shebang), never interpreter-prefixed. TRACK_OUTCOME_SH lets a
+# fail-at-HEAD run point the same suite at the pre-fix hook copy.
 
 HOOK_SH="${TRACK_OUTCOME_SH:-${BATS_TEST_DIRNAME}/../track-outcome.sh}"
 PG_HELPER_SRC="${BATS_TEST_DIRNAME}/../_pg_outcome_dualwrite.py"
