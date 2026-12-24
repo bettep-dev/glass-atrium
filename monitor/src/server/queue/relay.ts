@@ -109,7 +109,7 @@ interface SenderRow {
 /** Where a relay stands in its chain. */
 interface ChainPlace {
   hop: number;
-  /** The relay it answers by name, else the one whose hop it continues; null → no received relay counts. */
+  /** The relay it answers by name, at hop 0 too, else the one whose hop it continues; null → neither. */
   parentId: bigint | null;
 }
 

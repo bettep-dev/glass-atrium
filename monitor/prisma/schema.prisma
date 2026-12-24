@@ -1481,7 +1481,7 @@ model QueueItem {
   // The page's key for one composed order, on its send's first copy only → a repeated send cannot insert a second order
   sendKey           String?         @unique(map: "queue_items_send_key_key") @map("send_key") @db.Uuid
   fromSessionId     String?         @map("from_session_id") @db.Uuid
-  // Set in relay.ts → getChainPlace; relayParentId → the relay it answers by name, else the one whose hop it continues → hop 0 may have a parent
+  // Hop and parent: decided together in relay.ts → getChainPlace
   relayHop          Int?            @map("relay_hop") @db.SmallInt
   relayParentId     BigInt?         @map("relay_parent_id")
   // First fetch by the recipient → counts toward its hop before any ack

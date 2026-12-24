@@ -121,7 +121,7 @@ export type RelaySenderRow = Pick<QueueSession, "sessionId" | "profileLabel" | "
 
 export const SENDER_ARGS = { select: { sessionId: true, profileLabel: true, name: true, cwd: true } } as const satisfies Prisma.QueueSessionDefaultArgs;
 
-/** The relay a relay answers by name, else the one whose hop it continues; a relay at hop 0 may have one. */
+/** The relay a relay's stored parent id names; which one that is → relay.ts (ChainPlace). */
 export interface RelayParent {
   id: number;
   sender: OwnerRelaySender;

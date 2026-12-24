@@ -126,6 +126,18 @@ async function seedClaim(itemId: bigint, sentAt: Date): Promise<void> {
   });
 }
 
+/** A relay as its recipient holds it: sent at the hop, then claimed. */
+async function seedReceived(from: string, to: string, hop: number, claimedAt: Date): Promise<number> {
+  const id = await seedRelay(from, to, { relayHop: hop });
+  await seedClaim(id, claimedAt);
+  return Number(id);
+}
+
+async function giveMessage(sessionId: string): Promise<number> {
+  const { items } = await createMessages({ sessionIds: [sessionId], text: "Rebase onto main before the review.", attachmentIds: [] }, "fetch_metadata");
+  return items[0]?.id ?? 0;
+}
+
 async function seedOwnerMessageAckedFirst(sessionId: string, deliveredAt: Date): Promise<void> {
   await getPrisma().queueItem.create({
     data: {
@@ -334,13 +346,6 @@ describe("relay hop", () => {
 });
 
 describe("relay that answers a received relay", () => {
-  /** A relay as a named answer sees it: sent at the hop, then claimed by the receiver. */
-  async function seedReceived(from: string, to: string, hop: number, claimedAt: Date): Promise<number> {
-    const id = await seedRelay(from, to, { relayHop: hop });
-    await seedClaim(id, claimedAt);
-    return Number(id);
-  }
-
   /** Sends one relay through the route, claims it for its recipient and returns the reply. */
   async function sendClaimed(from: string, to: string, answersItemId?: number): Promise<{ id: number; hop: number; isLastHop: boolean }> {
     const response = await relay({ sessionId: from, recipients: [prefixOf(to)], text: "Lint is green.", answersItemId });
@@ -533,11 +538,6 @@ describe("relay hop restart", () => {
     return itemId;
   }
 
-  async function giveMessage(sessionId: string): Promise<number> {
-    const { items } = await createMessages({ sessionIds: [sessionId], text: "Rebase onto main before the review.", attachmentIds: [] }, SIGNAL);
-    return items[0]?.id ?? 0;
-  }
-
   async function sendOn(itemId: number, receiver: string): Promise<number> {
     let newId = 0;
     await putSendOn(itemId, receiver, async (_tx, target) => { newId = target.sentOn.itemId; });
@@ -594,7 +594,7 @@ describe("relay hop restart", () => {
   for (const row of rows) {
     test(row.name, async () => {
       const [peer, sender, recipient] = [await seedSession(), await seedSession(), await seedSession()];
-      await seedClaim(await seedRelay(peer, sender, { relayHop: 2 }), ago(5 * 60_000));
+      await seedReceived(peer, sender, 2, ago(5 * 60_000));
       const itemId = await row.give(sender);
       const msgId = await claimItem(sender, itemId);
       if (row.isUnacked !== true) assert.equal(await ackClaim(sender, itemId, msgId), "first");
@@ -611,7 +611,7 @@ describe("relay hop restart", () => {
     const itemId = await giveAnswer(sender);
     const msgId = await claimItem(sender, itemId);
     const first = await ackClaim(sender, itemId, msgId);
-    await seedClaim(await seedRelay(peer, sender, { relayHop: 2 }), new Date());
+    await seedReceived(peer, sender, 2, new Date());
 
     const repeat = await ackClaim(sender, itemId, msgId);
     const response = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
@@ -940,36 +940,23 @@ describe("relay refusal records", () => {
   test("every naming a session may not make draws one body and one record shape, at the last hop too, and names no item", async () => {
     const rows: Array<{ name: string; arrange: (sender: string, peer: string) => Promise<{ itemId: number; to?: string[] }> }> = [
       { name: "an id no item has", arrange: async () => ({ itemId: Number.MAX_SAFE_INTEGER }) },
-      {
-        name: "a relay another session received",
-        arrange: async (_sender: string, peer: string) => {
-          const id = await seedRelay(peer, await seedSession());
-          await seedClaim(id, ago(60_000));
-          return { itemId: Number(id) };
-        },
-      },
-      {
-        name: "an owner item of its own",
-        arrange: async (sender: string) => {
-          const { items } = await createMessages({ sessionIds: [sender], text: "Rebase onto main before the review.", attachmentIds: [] }, "fetch_metadata");
-          return { itemId: items[0]?.id ?? 0 };
-        },
-      },
-      { name: "a relay neither claimed nor fetched", arrange: async (sender: string, peer: string) => ({ itemId: Number(await seedRelay(peer, sender)) }) },
+      { name: "a relay another session received", arrange: async (_sender, peer) => ({ itemId: await seedReceived(peer, await seedSession(), 0, ago(60_000)) }) },
+      { name: "an owner item of its own", arrange: async (sender) => ({ itemId: await giveMessage(sender) }) },
+      { name: "a relay neither claimed nor fetched", arrange: async (sender, peer) => ({ itemId: Number(await seedRelay(peer, sender)) }) },
       {
         name: "a received relay, sent on to a session that is not its sender",
-        arrange: async (sender: string, peer: string) => ({ itemId: Number(await seedRelay(peer, sender, { relayFetchedAt: ago(60_000) })), to: [await seedSession()] }),
+        arrange: async (sender, peer) => ({ itemId: Number(await seedRelay(peer, sender, { relayFetchedAt: ago(60_000) })), to: [await seedSession()] }),
       },
       {
         name: "a received relay, its sender one of two recipients",
-        arrange: async (sender: string, peer: string) => ({ itemId: Number(await seedRelay(peer, sender, { relayFetchedAt: ago(60_000) })), to: [peer, await seedSession()] }),
+        arrange: async (sender, peer) => ({ itemId: Number(await seedRelay(peer, sender, { relayFetchedAt: ago(60_000) })), to: [peer, await seedSession()] }),
       },
     ];
     const body = { error: "relay_answers", reason: "answersItemId must name a relay this session received, with that relay's sender as the one recipient" };
     for (const row of rows) {
       for (const isAtLastHop of [false, true]) {
         const [sender, peer] = [await seedSession(), await seedSession()];
-        if (isAtLastHop) await seedClaim(await seedRelay(peer, sender, { relayHop: 2 }), ago(60_000));
+        if (isAtLastHop) await seedReceived(peer, sender, 2, ago(60_000));
         const { itemId, to = [peer] } = await row.arrange(sender, peer);
 
         const response = await relay({ sessionId: sender, recipients: to.map(prefixOf), text: "Lint is green.", answersItemId: itemId });
