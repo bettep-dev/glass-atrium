@@ -444,3 +444,25 @@ describe("an opened document is read, never run", () => {
     assert.ok(link.target !== "_blank" || (link.relList.contains("noopener") && link.relList.contains("noreferrer")), link.outerHTML);
   });
 });
+
+test("a drawing written into a Markdown document reaches the page with every SVG name as written", async () => {
+  const chart = `<svg width="200" height="100" viewBox="0 0 400 200" preserveAspectRatio="xMidYMid meet">
+  <defs>
+    <linearGradient id="rise" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#22c55e"/><stop offset="1" stop-color="#3b82f6"/></linearGradient>
+    <clipPath id="frame" clipPathUnits="userSpaceOnUse"><rect width="400" height="200"/></clipPath>
+    <path id="curve" d="M0 100 Q200 0 400 100"/>
+  </defs>
+  <rect width="400" height="200" fill="url(#rise)" clip-path="url(#frame)"/>
+  <text><textPath href="#curve" startOffset="10">Throughput by week</textPath></text>
+</svg>`;
+  // SVG tells names apart by their case: "viewbox" and "lineargradient" mean nothing to it
+  const getNames = (drawing: Element | null | undefined) =>
+    drawing && [drawing, ...drawing.querySelectorAll("*")].map((node) => [node.localName, ...Array.from(node.attributes, (attr) => attr.name).sort()].join(" "));
+
+  await openBody("md", `Opening words.\n\n${chart}\n\nClosing words.\n`);
+  await waitForBody();
+
+  const drawn = Array.from(document.querySelectorAll("svg")).find((node) => node.textContent?.includes("Throughput by week"));
+  const written = new window.DOMParser().parseFromString(chart, "text/html").querySelector("svg");
+  assert.deepEqual(getNames(drawn), getNames(written));
+});

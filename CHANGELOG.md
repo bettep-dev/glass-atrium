@@ -389,6 +389,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A drawing written as SVG into a Markdown document keeps its scale, gradients
+  and clip paths on the Documents page. It used to be cut off or drawn at the
+  wrong scale, with shapes filled from a gradient left out.
 - Links inside a document work on the Documents page. "Back to top" (`#`) goes
   to the document's start; it used to leave the page. An entry of a Markdown
   contents list goes to the heading it names, with the anchors GitHub gives

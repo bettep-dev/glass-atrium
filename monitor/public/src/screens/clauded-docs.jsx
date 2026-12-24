@@ -3600,8 +3600,8 @@ function convertNodeCD(node, scopeClass, keyPath) {
 	}
 	if (node.nodeType !== ELEMENT) return null;
 
-	const tag = (node.tagName || "").toLowerCase();
-	if (!tag) return null;
+	// the parser's own names: lower case in HTML, camel case where SVG tells names apart by it (viewBox, linearGradient)
+	const tag = node.localName;
 	if (tag === "script") return null;
 
 	// <style> — returned as a React element after selector scoping. CSS string passed as children (not innerHTML).
@@ -3618,7 +3618,7 @@ function convertNodeCD(node, scopeClass, keyPath) {
 	if (node.attributes) {
 		for (let i = 0; i < node.attributes.length; i++) {
 			const attr = node.attributes[i];
-			const name = (attr.name || "").toLowerCase();
+			const name = attr.name;
 			const value = attr.value;
 
 			// Defensive drop of inline event handlers — double guard on top of the DOMPurify FORBID_ATTR whitelist.
