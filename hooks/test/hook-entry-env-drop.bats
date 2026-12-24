@@ -29,6 +29,7 @@ setup() {
   SANDBOX="$(cd -P -- "${SANDBOX}" && pwd -P)"
   PROJ="${SANDBOX}/proj"
   mkdir -p "${PROJ}/.claude" "${SANDBOX}/home" "${SANDBOX}/counters"
+  export GA_DATA_ROOT="${SANDBOX}/data-root"
 }
 
 teardown() {
@@ -64,7 +65,7 @@ first_statement() {
 # $1=hook $2=input JSON, $3..=env assignments. Runs in the project directory, named as the session's.
 run_hook_in_project() {
   printf '%s' "$2" >"${SANDBOX}/input.json"
-  run --separate-stderr env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data-root" \
+  run --separate-stderr env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" \
     CLAUDE_PROJECT_DIR="${PROJ}" "${@:3}" bash -c 'cd -- "$1" && "$2" <"$3"' _ "${PROJ}" "$1" "${SANDBOX}/input.json"
 }
 
@@ -115,7 +116,7 @@ run_hook_in_project() {
 
 @test "rule: sourcing the drop file unsets a variable the project names and keeps one it does not" {
   name_in_project_settings GA_ENTRY_PROBE
-  run env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data-root" \
+  run env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" \
     CLAUDE_PROJECT_DIR="${PROJ}" GA_ENTRY_PROBE=1 GA_ENTRY_OTHER=1 bash -c '
       set -Eeuo pipefail
       cd -- "$1"
@@ -130,7 +131,7 @@ run_hook_in_project() {
   mkdir -p "${SANDBOX}/copy/lib"
   cp "${HOOKS}/lib/project-env-drop.sh" "${SANDBOX}/copy/lib/"
   name_in_project_settings GA_ENTRY_PROBE
-  run env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data-root" \
+  run env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" \
     CLAUDE_PROJECT_DIR="${PROJ}" GA_ENTRY_PROBE=1 bash -c '
       set -Eeuo pipefail
       trap "echo ERR-trap-ran; exit 3" ERR

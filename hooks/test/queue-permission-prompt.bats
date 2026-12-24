@@ -26,6 +26,8 @@ setup() {
   TOP="${BATS_TEST_TMPDIR}/system"
   SETTINGS="${TOP}/glass-atrium/answer-settings"
   export HOME CLAUDE_CODE_ENTRYPOINT=cli
+  # never ROOT: a mark the hook kept here, not in its own install, fails the planted-root row
+  export GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data-root"
   unset CLAUDE_JOB_DIR CLAUDE_PROJECT_DIR ATRIUM_MONITOR_PORT
   mkdir -p "${ROOT}"
   mkdir -m 755 "${TOP}" "${TOP}/glass-atrium"
