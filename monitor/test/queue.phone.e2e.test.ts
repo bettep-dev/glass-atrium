@@ -16,7 +16,7 @@ import {
   closeHarness, getImageFile, getRestReadyText, getSelfNamedFixture, type Harness, MIN_WINDOW, openHarness, openQueuePage, openShellPage, READY_TIMEOUT_MS, setFiles, tickSessions, type Viewport, waitForDoneBands,
 } from "./lib/queue-render-harness.js";
 import {
-  EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_NOW, FIXTURE_SESSION_IDS,NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
+  EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_NOW, FIXTURE_SESSION_IDS,NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getEmptyFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
 } from "./lib/queue-render-fixtures.js";
 import { openPage } from "./lib/page-open.js";
 
@@ -1916,6 +1916,25 @@ describe("the Queue page on a phone", () => {
         });
       }
     }
+
+    // the ⓘ is no taller than its title's line → its 44 target is the area around it, read by the point's own hit test
+    test("at 360 the empty queue's ⓘ adds no height to its title's line and takes a tap across 44 by 44", async () => {
+      harness.fixture = getEmptyFixture();
+      const page = await openQueuePage(harness, PHONE, getRestReadyText(harness.fixture));
+      const facts = await page.locator(".queue-list .placeholder-title").evaluate((title) => {
+        const info = title.querySelector("button")!;
+        const box = info.getBoundingClientRect();
+        const [x, y, reach] = [box.left + box.width / 2, box.top + box.height / 2, 44 / 2 - 1];
+        const points = { top: [x, y - reach], bottom: [x, y + reach], left: [x - reach, y], right: [x + reach, y] };
+        return {
+          lineCount: Math.round(title.getBoundingClientRect().height / parseFloat(getComputedStyle(title).lineHeight)),
+          misses: Object.entries(points).filter(([, [px, py]]) => document.elementFromPoint(px!, py!)?.closest("button") !== info).map(([name]) => name),
+        };
+      });
+      await page.close();
+
+      assert.deepEqual(facts, { lineCount: 1, misses: [] });
+    });
 
     // the shell's fallback takes the Queue screen's place when it throws → its Reload is a Queue control on the phone too
     test("at 360 a Queue screen that throws on its data leaves a Reload at least 44 by 44", async () => {

@@ -827,12 +827,13 @@ button.remote-banner-device {
 	justify-content: center;
 	width: 24px;
 }
-/* a phone's targets (layout §6): every control of the Queue's screen area (its error fallback too) and menu 44 = --ctl-min-h + its two 6 pads; after .btn.sm / .lg / .icon and the rail band's 32 */
+/* a phone's targets (layout §6): every control of the Queue's screen area (its error fallback too) and menu 44 = --ctl-min-h + its two 6 pads; after .btn.sm / .lg / .icon and the rail band's 32.
+   An empty state's ⓘ keeps its title's line height, its hit area reaching the 44 (:where → the rule's weight stays) */
 @media (max-width: 640px) {
 	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) :is(.btn, .nav-item, .disclosure) {
 		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
-	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) .btn.icon {
+	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) .btn.icon:not(:where(.placeholder-title > .btn.icon)) {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
@@ -3527,8 +3528,8 @@ a.prose-link:hover {
 }
 /* the phone's tap targets beyond the Queue: a segmented choice (Wiki's run-table range and its kin) and every glyph button on every route
    (the page header's Refresh, a card's ⓘ, a row's menu, a System map part row's open glyph) reach 44 = --ctl-min-h + its two 6 pads,
-   as the Queue's controls and the menu's rows do. A stat label's ⓘ stays its label line's height: its own hit area reaches the same 44
-   past the line, on both axes. A menu's items are 44 rows too */
+   as the Queue's controls and the menu's rows do. The ⓘ of a stat label or an empty state's title stays its line's height: its own hit
+   area reaches the same 44 past the line, on both axes. A menu's items are 44 rows too */
 @media (max-width: 640px) {
 	.seg button,
 	.menu-item {
