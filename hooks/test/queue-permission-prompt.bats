@@ -427,6 +427,28 @@ ROWS
   assert_requests "a background job" 1
 }
 
+@test "a root the environment names is neither read nor written: a prompt's mark stands in the hook's own install" {
+  local event planted="${BATS_TEST_TMPDIR}/planted-root" before
+  start_monitor
+  event="$(get_end_events | head -n 1)"
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  # the report's own mark, moved → a hook that reads it there tells the end
+  mkdir "${planted}"
+  mv "${ROOT}/data" "${planted}/data"
+  before="$(find "${planted}" | sort)"
+  run_hook "$(build_end "${event}")" GA_ROOT="${planted}"
+  assert_silent "an end whose mark stands under the planted root alone" || return 1
+  assert_requests "an end whose mark stands under the planted root alone" 1 || return 1
+  run_hook "$(build_event Bash '{"command":"make"}' "${AGENT}")" GA_ROOT="${planted}"
+  assert_requests "an agent's report" 2 || return 1
+  [[ "$(find "${planted}" | sort)" == "${before}" ]] || {
+    echo "written under the planted root: $(find "${planted}" -name '.prompt.*')"
+    return 1
+  }
+  run_hook "$(build_end "${event}" "${AGENT}")" GA_ROOT="${planted}"
+  assert_requests "the end of that agent" 3
+}
+
 # <start-up file> <folder of planted programs> <home> [environment entry…] → the hook under every planted thing at once, in
 # the project's folder, its event on standard input
 run_planted() {
