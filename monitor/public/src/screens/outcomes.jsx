@@ -167,21 +167,24 @@ function resultColorVarO(result, closedAt) {
 
 // Optimistic state of the DWC close toggle (mirrors the clauded-docs doc-status-toggle precedent — pending Set + override Map).
 // Split into pure transition functions so the pending lifecycle stays unit-testable.
-//   begin  → enter pending (duplicate clicks are blocked by the caller's guard)
-//   settle → release pending on both success and failure · records an override only when closedAt is present (stays amber on failure)
-const CLOSURE_STATE_EMPTY = { pendingIds: new Set(), closedOverrides: new Map() };
+//   begin  → enter pending (duplicate clicks are blocked by the caller's guard) · drops the last attempt's failure
+//   settle → release pending on both success and failure · closedAt → an override · failure → kept until the row's next attempt
+const CLOSURE_STATE_EMPTY = { pendingIds: new Set(), closedOverrides: new Map(), failures: new Map() };
 
 function buildClosureState(state, action) {
   const pendingIds = new Set(state.pendingIds);
   const closedOverrides = new Map(state.closedOverrides);
+  const failures = new Map(state.failures);
   if (action.type === 'begin') {
     pendingIds.add(action.id);
-    return { pendingIds, closedOverrides };
+    failures.delete(action.id);
+    return { pendingIds, closedOverrides, failures };
   }
   if (action.type === 'settle') {
     pendingIds.delete(action.id);
     if (action.closedAt) closedOverrides.set(action.id, action.closedAt);
-    return { pendingIds, closedOverrides };
+    if (action.failure) failures.set(action.id, action.failure);
+    return { pendingIds, closedOverrides, failures };
   }
   return state;
 }
@@ -439,16 +442,17 @@ function ScreenOutcomes() {
     if (closureState.pendingIds.has(id)) return;
     setClosureState((prev) => buildClosureState(prev, { type: 'begin', id }));
     let closedAt = null;
+    let failure = null;
     try {
       const res = await fetch(`/api/outcomes/${id}/close`, { method: 'PATCH', headers: { Accept: 'application/json' } });
-      if (res.ok) {
-        const body = await res.json();
-        closedAt = body && body.closed_at ? body.closed_at : null;
-      }
-    } catch (_e) {
-      // Network failure → no override recorded = the row stays amber (blocks a false closed display).
+      if (!res.ok) throw await getFetchError(res);
+      closedAt = (await res.json())?.closed_at;
+      if (!closedAt) failure = 'The answer named no closing time.';
+    } catch (err) {
+      failure = errorMessage(err);
     }
-    setClosureState((prev) => buildClosureState(prev, { type: 'settle', id, closedAt }));
+    // no closedAt → no override: the row stays open rather than reading closed on a guess
+    setClosureState((prev) => buildClosureState(prev, { type: 'settle', id, closedAt, failure }));
   }, [closureState.pendingIds]);
 
   const filterAbortRef = useRefO(null);
@@ -713,7 +717,7 @@ function ScreenOutcomes() {
           needsYou={ledgerNeedsYou}
           needsYouCap={needsYouCap}
           onToggleNeedsYou={() => setNeedsYouExpanded((isExpanded) => !isExpanded)}
-          closure={{ pendingIds: closureState.pendingIds, closedOverrides: closureState.closedOverrides, onMarkClosed: markClosedO }}
+          closure={{ ...closureState, onMarkClosed: markClosedO }}
         />
       </div>
 
@@ -2376,8 +2380,12 @@ function ResultTable({ rows, sort, onSortChange, onRowClick, closure, needsYou, 
   });
   const getRows = (view) => sections.flatMap((section, sectionIndex) => (section.rows.length === 0 ? [] : [
     <LedgerGroupRowO key={`group-${section.key}`} section={section} view={view}/>,
-    ...section.rows.map((row, i) => <ResultTableRow key={row.id} row={row} view={view} onRowClick={onRowClick} closure={closure}
-      isRoutine={section.key === 'routine'} focusProps={getFocusProps(row, rowStarts[sectionIndex] + i)}/>),
+    ...section.rows.flatMap((row, i) => [
+      <ResultTableRow key={row.id} row={row} view={view} onRowClick={onRowClick} closure={closure}
+        isRoutine={section.key === 'routine'} focusProps={getFocusProps(row, rowStarts[sectionIndex] + i)}/>,
+      !row.closed_at && closure?.failures?.has(row.id)
+        && <CloseFailureRowO key={`close-failure-${row.id}`} failure={closure.failures.get(row.id)} view={view}/>,
+    ]),
     section.key === 'needs-you' && <NeedsYouToggleRowO key={`toggle-${section.key}`} section={section} view={view}
       isCapped={needsYouCap != null} onToggle={onToggleNeedsYou}/>,
   ]));
@@ -2584,6 +2592,18 @@ function CloseCaveatActionO({ rowId, isClosing, onClose }) {
       {isClosing ? 'Closing…' : 'Close caveat'}
     </QuietButton>
   }/>;
+}
+
+// The line under a record whose close failed: what happened, the next step, the raw answer behind Details.
+function CloseFailureRowO({ failure, view }) {
+  const { next, detail } = getErrorCopy(failure, 'the close');
+  return (
+    <TableRow view={view}>
+      <TableCell view={view} kind="span">
+        <AlertCard surface="bare" title="Couldn't close this caveat." body={next} details={detail}/>
+      </TableCell>
+    </TableRow>
+  );
 }
 
 const SUMMARY_WIDE_STYLE_O = Object.freeze({ width: '100%', maxWidth: 0 });

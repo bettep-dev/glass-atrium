@@ -389,6 +389,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- On Task results, a "Close caveat" that does not go through says so under its
+  record, with the next step and the server's answer, until the next attempt.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
