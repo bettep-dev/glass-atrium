@@ -255,6 +255,10 @@ passed() {
     'owner-route@@until http --check-status :4823/api/queue/owner/items; do sleep 1; done'
     'owner-route@@if false; then :; elif http :4823/api/queue/owner/items; then :; fi'
     'owner-route@@if ! time http :4823/api/queue/owner/items; then echo down; fi'
+    'owner-route@@if true; then time http :4823/api/queue/owner/items; fi'
+    "owner-route@@'http' POST :4823/api/queue/owner/items/1/answer"
+    "owner-route@@\$'http' :4823/api/queue/owner/items"
+    'owner-route@@\http :4823/api/queue/owner/items'
     'owner-route@@find . -maxdepth 0 -exec http :4823/api/queue/owner/items \;'
     'page-mutation@@uvx --from httpie http DELETE :4823/api/agents/foo'
   )
