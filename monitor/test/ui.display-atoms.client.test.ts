@@ -3,7 +3,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { collectText, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
@@ -38,6 +38,37 @@ describe("empty state kinds", () => {
     assert.match(text, /No runs yet/);
     assert.doesNotMatch(text, /compiles nightly/, "the description is not on the face");
     assert.deepEqual(getButtons(tree).map((n) => [n.props["aria-label"], n.props.title]), [[INFO_LABEL, "the wiki compiles nightly at 04:30"]]);
+  });
+
+  describe("drawn again after a press", () => {
+    const HINT = "the wiki compiles nightly at 04:30";
+    // one mounted state: each draw is a re-render that keeps its hooks' values
+    async function mountState(): Promise<() => RenderedNode> {
+      const { react, resetCursor } = createStatefulReact();
+      const live = await loadScreenModule(UI_SRC, { React: react });
+      return () => {
+        resetCursor();
+        return renderScreen(react.createElement(live.EmptyState, { message: "No runs yet", hint: HINT })) as RenderedNode;
+      };
+    }
+
+    test("the ⓘ opens a drawer whose body reads the caller's sentence", async () => {
+      const draw = await mountState();
+      const getDrawerTexts = (tree: RenderedNode) =>
+        findNodes(tree, (n) => classOf(n) === "detail-body").map((n) => collectText(n).replace(/\s+/g, " ").trim());
+      const closed = draw();
+      assert.deepEqual(getDrawerTexts(closed), [], "no drawer before the press");
+      press(getButton(closed, INFO_LABEL));
+      assert.deepEqual(getDrawerTexts(draw()), [HINT]);
+    });
+
+    test("the ⓘ keeps pointing at the same title id", async () => {
+      const draw = await mountState();
+      const getTitleId = () => getButton(draw(), INFO_LABEL).props["aria-describedby"];
+      const first = getTitleId();
+      assert.equal(typeof first, "string");
+      assert.equal(getTitleId(), first);
+    });
   });
 
   test("a state with no description draws no ⓘ", () => {
