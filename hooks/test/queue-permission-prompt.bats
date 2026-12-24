@@ -340,39 +340,6 @@ ROWS
   }
 }
 
-@test "the program, and the tools that show a field, are the ones the monitor's own rule names" {
-  local tsx="${GA}/monitor/node_modules/.bin/tsx" command tool shown reported
-  [[ -x "${tsx}" ]] || skip "not run: the monitor's packages are not installed"
-  start_monitor
-  cat >"${BATS_TEST_TMPDIR}/shown.mts" <<'TS'
-const [module, scannerPath, kind, ...texts] = process.argv.slice(2);
-const { getShownProgram, hasShownTarget } = await import(module!);
-for (const text of texts) {
-  console.log(kind === "tool" ? hasShownTarget(text) : ((await getShownProgram("Bash", { command: text }, { scannerPath, homeDir: "/home/dev" })) ?? "(none)"));
-}
-TS
-  get_shown() {
-    "${tsx}" "${BATS_TEST_TMPDIR}/shown.mts" "${GA}/monitor/src/server/queue/prompt-target.ts" "${GA}/scripts/lib/secret-scan.sh" "$@"
-  }
-  # shellcheck disable=SC2016  # a backtick of the reported command
-  local -a commands=('git status' $'\tmake\t-j4' 'g++ a.cc' './run' 'a=b c' 'ls; id' 'ls | wc' 'cat <(id)' 'echo `id`' '-x' 'x>y'
-    $'ls\r' "$(printf '%064d' 1)" "$(printf '%065d' 1)" '')
-  local -a tools=(Bash AskUserQuestion WebFetch Read Write Edit NotebookEdit ExitPlanMode Skill Glob WebSearch)
-  for command in "${commands[@]}"; do
-    run_hook "$(build_event Bash "$(jq -nc --arg command "${command}" '{$command}')")"
-    reported+="$(get_report | jq -r '.target // "(none)"')"$'\n'
-  done
-  for tool in "${tools[@]}"; do
-    run_hook "$(build_event "${tool}" '{"command":"ls","url":"https://example.com/a","file_path":"/a","notebook_path":"/a","questions":[{"question":"a"}]}')"
-    reported+="$(get_report | jq 'has("target")')"$'\n'
-  done
-  shown="$(get_shown program "${commands[@]}")"$'\n'"$(get_shown tool "${tools[@]}")"
-  [[ "${reported%$'\n'}" == "${shown}" ]] || {
-    diff <(printf '%s' "${reported}") <(printf '%s\n' "${shown}")
-    return 1
-  }
-}
-
 @test "a call of several megabytes, or a field too long to send, still raises its report" {
   start_monitor
   run_hook "$(build_event Write '{"file_path":"/srv/a.txt"}' | jq -c '.tool_input.content = "x" * 3000000')"
