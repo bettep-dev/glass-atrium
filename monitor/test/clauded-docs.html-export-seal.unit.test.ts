@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
-import { EXPORT_CSP, renderSelfContainedHtml, sealExportHtml, stripCdnScriptsAndFonts } from "../src/server/clauded-docs/html-export.js";
+import { CDN_IMPORT_SCAN_MAX, EXPORT_CSP, renderSelfContainedHtml, sealExportHtml, stripCdnScriptsAndFonts } from "../src/server/clauded-docs/html-export.js";
 
 // jsdom (the DOM isomorphic-dompurify runs on) ships no types → the calls used here, typed by hand
 interface OpenedElement {
@@ -117,21 +117,13 @@ test("a plain export (no browser) carries the policy and still starts as a stand
   }
 });
 
-// The @import strip reads one statement at a time. Before, the scan from each "@import" ran
-// to the end of the sheet, so a body made of many of them cost quadratic time on the server.
-test("the @import strip stays linear on a sheet made of @import statements", () => {
-  const strip = (count: number): number => {
-    const css = `${"@import x ".repeat(count)}fonts.googleapis.com`;
-    const started = performance.now();
-    stripCdnScriptsAndFonts(
-      `<!doctype html><html><head><style>${css}</style></head><body>x</body></html>`,
-    );
-    return performance.now() - started;
-  };
-  strip(1_000);
-  // 300,000 statements (3 MB): about 0.1 s bounded, about a minute unbounded (0.27 s at 20,000, x4 per doubling).
-  // The limit leaves a slow CI host room.
-  assert.ok(strip(300_000) < 5_000);
+// The @import strip reads a bounded stretch after each "@import", so its work grows with the sheet, not with the
+// sheet squared (an open-ended scan re-reads the rest of the sheet from every "@import").
+test("the @import strip reads no further than its bound from an @import to the host", () => {
+  const strip = (padding: number): string =>
+    stripCdnScriptsAndFonts(`<!doctype html><html><head><style>@import ${"x".repeat(padding)}fonts.googleapis.com;</style></head><body>x</body></html>`);
+  assert.doesNotMatch(strip(CDN_IMPORT_SCAN_MAX), /fonts\.googleapis\.com/, "a host at the bound is this statement's own");
+  assert.match(strip(CDN_IMPORT_SCAN_MAX + 1), /fonts\.googleapis\.com/, "a host past the bound is not reached");
 });
 
 test("the @import strip removes only the CDN statements and keeps the rules around them", () => {

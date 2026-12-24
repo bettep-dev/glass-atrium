@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# publish-release-remote-consistency.bats — red-team #17 residual items 3 & 4.
+# publish-release-remote-consistency.bats — the remote consistency gates of publish-release.
 #
-# ITEM 3 — remote-tag consistency gate (verify_publish_consistency, gate 3): if the
+# Remote-tag consistency gate (verify_publish_consistency, gate 3): if the
 # release tag ALREADY exists on the remote, its peeled commit MUST equal the verified
 # local HEAD (== the clean-tree, tarred bytes). A re-publish must never point a moved
 # remote tag at a DIFFERENT commit than the assets it ships. Tag absent (first publish)
@@ -11,7 +11,7 @@
 #   disengaging the gate (no remote configured) → the SAME mismatch passes; engaging it
 #   (remote present) → exit 7. The gate is the discriminator.
 #
-# ITEM 4 — --replace-assets re-publish safety (replace_release_assets): the silent
+# --replace-assets re-publish safety (replace_release_assets): the silent
 # rollback closed = a delete-then-upload whose delete succeeds + upload fails leaves the
 # release asset-less. The hardened path (a) requires the release to already exist, (b)
 # uploads-then-swaps (stages the new bundle under a temp .swap name FIRST so a failed
@@ -52,12 +52,12 @@ setup() {
   SANDBOX="$(mktemp -d -t ga-pub-consistency.XXXXXX)"
   OUT="${SANDBOX}/out"
   mkdir -p "${OUT}"
-  # canonical staged assets the replace path copies + uploads (item 4)
+  # canonical staged assets the replace path copies + uploads
   : >"${OUT}/manifest.json"
   : >"${OUT}/glass-atrium-bundle-1.0.1.tar.gz"
   : >"${OUT}/install.sh"
 
-  # --- item 3 driver: source PUB, stub git, drive verify_publish_consistency ---
+  # --- remote-tag gate driver: source PUB, stub git, drive verify_publish_consistency ---
   CDRIVER="${SANDBOX}/consistency-driver.sh"
   cat >"${CDRIVER}" <<'DRV'
 #!/usr/bin/env bash
@@ -87,7 +87,7 @@ verify_publish_consistency "$2" "$3"
 echo "GATE_OK"
 DRV
 
-  # --- item 4 driver: source PUB, stub gh, drive replace_release_assets ---
+  # --- --replace-assets driver: source PUB, stub gh, drive replace_release_assets ---
   RDRIVER="${SANDBOX}/replace-driver.sh"
   cat >"${RDRIVER}" <<'DRV'
 #!/usr/bin/env bash
@@ -131,50 +131,50 @@ drive_replace() {
 }
 
 # ==========================================================================================
-# ITEM 3 — remote-tag consistency gate
+# remote-tag consistency gate
 # ==========================================================================================
 
-@test "item3 pass-after: a remote tag pointing at a DIFFERENT commit than HEAD → exit 7" {
+@test "remote tag gate: a remote tag pointing at a DIFFERENT commit than HEAD → exit 7" {
   drive_consistency GIT_HEAD=abc123 GIT_REMOTES=origin GIT_LSREMOTE='def456	refs/tags/v1.0.1'
   [[ "${status}" -eq 7 ]] || return 1
   [[ "${output}" == *"remote tag v1.0.1 points at def456"* ]] || return 1
   [[ "${output}" != *"GATE_OK"* ]] || return 1
 }
 
-@test "item3 fail-before: the SAME mismatch with the gate disengaged (no remote) PASSES" {
+@test "remote tag gate: the SAME mismatch with the gate disengaged (no remote) PASSES" {
   # GIT_REMOTES='' (set-but-empty) → no remote → gate 3 no-op == pre-fix behavior (gates 1+2).
   drive_consistency GIT_HEAD=abc123 GIT_REMOTES= GIT_LSREMOTE='def456	refs/tags/v1.0.1'
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"GATE_OK"* ]] || return 1
 }
 
-@test "item3: a remote tag matching HEAD (lightweight) PASSES" {
+@test "remote tag gate: a remote tag matching HEAD (lightweight) PASSES" {
   drive_consistency GIT_HEAD=abc123 GIT_REMOTES=origin GIT_LSREMOTE='abc123	refs/tags/v1.0.1'
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"GATE_OK"* ]] || return 1
 }
 
-@test "item3: an ABSENT remote tag (first publish) PASSES" {
+@test "remote tag gate: an ABSENT remote tag (first publish) PASSES" {
   drive_consistency GIT_HEAD=abc123 GIT_REMOTES=origin GIT_LSREMOTE=
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"GATE_OK"* ]] || return 1
 }
 
-@test "item3: an ANNOTATED tag whose PEELED commit matches HEAD PASSES" {
+@test "remote tag gate: an ANNOTATED tag whose PEELED commit matches HEAD PASSES" {
   drive_consistency GIT_HEAD=abc123 GIT_REMOTES=origin \
     GIT_LSREMOTE='tagobj00	refs/tags/v1.0.1\nabc123	refs/tags/v1.0.1^{}'
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"GATE_OK"* ]] || return 1
 }
 
-@test "item3: an ANNOTATED tag whose PEELED commit MISMATCHES HEAD → exit 7" {
+@test "remote tag gate: an ANNOTATED tag whose PEELED commit MISMATCHES HEAD → exit 7" {
   drive_consistency GIT_HEAD=abc123 GIT_REMOTES=origin \
     GIT_LSREMOTE='tagobj00	refs/tags/v1.0.1\ndef456	refs/tags/v1.0.1^{}'
   [[ "${status}" -eq 7 ]] || return 1
   [[ "${output}" == *"points at def456"* ]] || return 1
 }
 
-@test "item3: an UNREACHABLE remote (ls-remote fails) warns + proceeds (not a mismatch)" {
+@test "remote tag gate: an UNREACHABLE remote (ls-remote fails) warns + proceeds (not a mismatch)" {
   drive_consistency GIT_HEAD=abc123 GIT_REMOTES=origin GIT_LSREMOTE_RC=2
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"remote-tag consistency check SKIPPED"* ]] || return 1
@@ -193,62 +193,62 @@ drive_replace() {
   [[ "${output}" == *"cannot fetch origin/main"* ]] || { echo "${output}"; return 1; }
 }
 
-@test "item3 regression: gate 1 (dirty tree) still fails BEFORE the remote gate → exit 7" {
+@test "remote tag gate: gate 1 (dirty tree) still fails BEFORE the remote gate → exit 7" {
   drive_consistency GIT_DIRTY=1 GIT_REMOTES=origin
   [[ "${status}" -eq 7 ]] || return 1
   [[ "${output}" == *"working tree dirty"* ]] || return 1
 }
 
-@test "item3 regression: gate 2 (tag != v<version>) still fails → exit 7" {
+@test "remote tag gate: gate 2 (tag != v<version>) still fails → exit 7" {
   TAG=vWRONG drive_consistency GIT_HEAD=abc123 GIT_REMOTES=origin
   [[ "${status}" -eq 7 ]] || return 1
   [[ "${output}" == *"vWRONG != v1.0.1"* ]] || return 1
 }
 
 # ==========================================================================================
-# ITEM 4 — --replace-assets re-publish safety
+# --replace-assets re-publish safety
 # ==========================================================================================
 
-@test "item4 pass-after: happy path (release exists, both uploads ok, every asset verified) → exit 0" {
+@test "replace assets: happy path (release exists, both uploads ok, every asset verified) → exit 0" {
   drive_replace GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz\ninstall.sh'
   [[ "${status}" -eq 0 ]] || return 1
   [[ "${output}" == *"replaced assets on v1.0.1"* ]] || return 1
   [[ "${output}" == *"REPLACE_OK"* ]] || return 1
 }
 
-@test "item4 pass-after: release does NOT exist → LOUD exit 8 (can't replace a non-existent release)" {
+@test "replace assets: release does NOT exist → LOUD exit 8 (can't replace a non-existent release)" {
   drive_replace GH_VIEW_RC=1
   [[ "${status}" -eq 8 ]] || return 1
   [[ "${output}" == *"not found"* ]] || return 1
   [[ "${output}" != *"REPLACE_OK"* ]] || return 1
 }
 
-@test "item4 pass-after: a failed STAGING upload → exit 8, live bundle untouched (no asset-less window)" {
+@test "replace assets: a failed STAGING upload → exit 8, live bundle untouched (no asset-less window)" {
   drive_replace GH_STAGE_RC=1
   [[ "${status}" -eq 8 ]] || return 1
   [[ "${output}" == *"LIVE bundle is untouched"* ]] || return 1
 }
 
-@test "item4 pass-after: a failed CANONICAL upload after staging → exit 8, new bytes preserved in .swap" {
+@test "replace assets: a failed CANONICAL upload after staging → exit 8, new bytes preserved in .swap" {
   drive_replace GH_CANON_RC=1
   [[ "${status}" -eq 8 ]] || return 1
   [[ "${output}" == *"preserved as"* ]] || return 1
 }
 
-@test "item4 pass-after: POST-VERIFY catches a silent asset-less outcome (bundle missing) → exit 8" {
+@test "replace assets: POST-VERIFY catches a silent asset-less outcome (bundle missing) → exit 8" {
   # both uploads 'succeed' but the release ends up WITHOUT its bundle — the exact silent rollback.
   drive_replace GH_ASSETS='manifest.json'
   [[ "${status}" -eq 8 ]] || return 1
   [[ "${output}" == *"MISSING its bundle"* ]] || return 1
 }
 
-@test "item4 pass-after: POST-VERIFY catches a missing manifest.json → exit 8" {
+@test "replace assets: POST-VERIFY catches a missing manifest.json → exit 8" {
   drive_replace GH_ASSETS='glass-atrium-bundle-1.0.1.tar.gz'
   [[ "${status}" -eq 8 ]] || return 1
   [[ "${output}" == *"MISSING manifest.json"* ]] || return 1
 }
 
-@test "item4 pass-after: POST-VERIFY catches a missing install.sh → exit 8" {
+@test "replace assets: POST-VERIFY catches a missing install.sh → exit 8" {
   drive_replace GH_ASSETS='manifest.json\nglass-atrium-bundle-1.0.1.tar.gz'
   [[ "${status}" -eq 8 ]] || return 1
   [[ "${output}" == *"MISSING install.sh"* ]] || return 1

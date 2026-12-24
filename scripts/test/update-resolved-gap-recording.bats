@@ -102,7 +102,7 @@ setup() {
   unset PGHOSTADDR PGSERVICE PGDATABASE PGPASSFILE
   # The dual-write CLI's dbname-only conninfo resolves its server through these.
   [[ -n "${EPH_SKIP:-}" ]] || export PGHOST="${EPH_SOCKDIR}" PGPORT="${EPH_PORT}"
-  WORK="$(cd -- "$(mktemp -d -t ga-resolved-rec.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-resolved-rec.XXXXXX)"
   ROOT="${WORK}/install"
   mkdir -p "${ROOT}/scripts"
 

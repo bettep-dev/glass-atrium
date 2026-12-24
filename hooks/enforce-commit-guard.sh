@@ -53,12 +53,51 @@ readonly US=$'\x1f'
 readonly IDX_VERB="[[:space:]](checkout([[:space:]]|\$)|restore[[:space:]]([^;&|]*[[:space:]])?(--staged|-[A-Za-z]*S[A-Za-z]*)([[:space:]=]|\$))"
 readonly IDX_VALUE="[\"']?[^[:space:];&|'\"]"
 readonly IDX_EXEMPT="(^|[[:space:];&|(])(GIT_INDEX_FILE=${IDX_VALUE}[^;&|]*|export[[:space:]]+([^;&|]*[[:space:]])?GIT_INDEX_FILE=${IDX_VALUE}.*)${IDX_VERB}"
+# GIT_OPTS pieces: git's global options ahead of the subcommand (-C <dir>, -c <k=v>, --git-dir=<dir>,
+# --no-pager and the like), their arguments read in four ways.
+#   - GIT_OPTS_WORD: as shell words — quoted in part or whole, a backslash before a space, or a $(…) or
+#     `…` with no parenthesis or backtick inside.
+#   - GIT_OPTS_NEST: the same, plus a $(…) or ${…} with one more level of its kind inside, and a `…` with
+#     escaped backticks inside; the $ is not part of the piece, as it is escaped in another command's quotes.
+#   - GIT_OPTS_QUOTED: as NEST, plus a "…" whose $(…) holds double quotes of its own, "$(a "b c")".
+#   - GIT_OPTS_RUN: as runs of non-space characters, for a command nested in another one's quotes, whose
+#     own quotes do not pair up in this text.
+# A wider reading never replaces a narrower one: its cut of a whole $(…) takes a blocked command inside it too.
+# Spellings that pass:
+#   - an argument with a space in it that nests one level deeper, $(a $(b $(c))), that holds an unpaired
+#     parenthesis or brace, $(a ")"), or that has double quotes inside a quoted ${…} or `…`, "${A:-"b c"}";
+#   - a `…` with double quotes around escaped backticks, `a "\`b\`"`, when quoted text follows the subcommand;
+#   - most blocked commands inside the argument whose own option argument has a space in it, quoted or not:
+#     git -C $(git -C "a b" <blocked subcommand>) status, git -C "$(git -C ${A:-b c} <blocked subcommand>)" status;
+#   - inside another command's double quotes, an argument whose space is in escaped quotes, after a backslash
+#     or in backticks, bash -c "git -C \"a b\" <blocked subcommand>";
+#   - a quoted command or option name, "git" -C a or git "-C" a.
+# get_git_opts PIECE — the option list; PIECE matches one piece of an argument.
+get_git_opts() {
+  printf '%s' "([[:space:]]+((-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+${1}+|-[^[:space:]-][^[:space:]]*|--[A-Za-z]${1}*))+"
+}
+readonly WORD_PIECE="(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\$\\([^()]*\\)|\`[^\`]*\`|\\\\.|[^[:space:]\"'\`\\\\])"
+readonly NEST_PIECE="(${WORD_PIECE}|\\(([^()]|\\([^()]*\\))*\\)|\\{([^{}]|\\{[^{}]*\\})*\\}|\`([^\`\\\\]|\\\\.)*\`)"
+GIT_OPTS_WORD="$(get_git_opts "${WORD_PIECE}")"
+GIT_OPTS_NEST="$(get_git_opts "${NEST_PIECE}")"
+GIT_OPTS_QUOTED="$(get_git_opts "(${NEST_PIECE}|\"([^\"\\\\]|\\\\.|\\\$\\(([^()]|\\([^()]*\\))*\\))*\")")"
+GIT_OPTS_RUN="$(get_git_opts '[^[:space:]]')"
+readonly GIT_OPTS_WORD GIT_OPTS_NEST GIT_OPTS_QUOTED GIT_OPTS_RUN
+readonly GIT_OPTS="(${GIT_OPTS_QUOTED}|${GIT_OPTS_RUN})"
+# GIT-007 pieces: a config key that defines an alias, given by an option or by git's environment
+# variables. git reads the section name in any case.
+# Spellings that pass and still run an alias: one kept in a config file, git's own (git config alias.<name>)
+# or another the command points git at (GIT_CONFIG_GLOBAL=<file>, -c include.path=<file>).
+readonly ALIAS_KEY="[Aa][Ll][Ii][Aa][Ss]\."
+readonly ALIAS_OPTION="git${GIT_OPTS}?[[:space:]]+(-c[[:space:]]+|--config-env[=[:space:]][[:space:]]*)[\"']?${ALIAS_KEY}"
+readonly ALIAS_ENV="GIT_CONFIG_(KEY_[0-9]+=[\"']?|PARAMETERS=[^;&|]*)${ALIAS_KEY}"
 RULES=(
   "git\s+push\s+.*--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+reset\s+--hard|git\s+reset\s+([^;&|]*\s)?--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+clean\s+-fd|git\s+clean\s+([^;&|]*\s)?(-[a-zA-Z]*f|--force)${US}GIT-003${US}Clean force-delete blocked${US}This hook blocks a forced git clean (-f, -fd, -xfd) whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+checkout\s+\.\s*\$${US}GIT-004${US}Discard-all blocked${US}This hook blocks git checkout . whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+restore\s+\.\s*\$${US}GIT-005${US}Restore-all blocked${US}This hook blocks git restore . whatever the approval; if the user confirms it, ask them to run it themselves"
+  "${ALIAS_OPTION}|${ALIAS_ENV}${US}GIT-007${US}Inline git alias blocked${US}An alias defined in the command (-c alias.<name>=..., GIT_CONFIG_KEY_<n>=alias.<name>) hides the subcommand it runs from this guard; run the git subcommand itself, spelled out"
   "(--work-tree|GIT_WORK_TREE)[=[:space:]][^;&|]*${IDX_VERB}|export[[:space:]]+([^;&|]*[[:space:]])?GIT_WORK_TREE=[^;&|]*[;&|].*${IDX_VERB}${US}GIT-006${US}Checkout into another work tree blocked${US}A checkout, or a restore --staged, under --work-tree or GIT_WORK_TREE (an exported one included) writes this repository's index (a --git-dir naming it included), so the other tree gets staged here; read a tree read-only with git archive <ref> | tar -x -C <dir>, or git worktree add <dir> <ref>, or give the command its own index with GIT_INDEX_FILE=<scratch file>${US}${IDX_EXEMPT}"
 )
 
@@ -74,13 +113,14 @@ pattern_compiles() {
   [[ "${rc}" -ne 2 ]]
 }
 
-# The same command with git's global options (-C <dir>, -c <k=v>, --git-dir=<dir>, --no-pager and the like)
-# cut, so `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the command as
-# typed and on this copy, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
-readonly GIT_GLOBAL_OPTS='(([[:space:]]+(-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+[^[:space:]]+)|([[:space:]]+-[^[:space:]-][^[:space:]]*)|([[:space:]]+--[A-Za-z][^[:space:]]*))+'
-GIT_NORM=$(printf '%s' "${COMMAND}" | sed -E "s/(^|[^A-Za-z0-9_-])git${GIT_GLOBAL_OPTS}([[:space:]])/\\1git\\7/g" 2>/dev/null) || GIT_NORM="${COMMAND}"
+# The same command with git's global options cut, once per reading of their arguments, so
+# `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the command as typed
+# and on these copies, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
 SUBJECTS=("${COMMAND}")
-[[ "${GIT_NORM}" == "${COMMAND}" ]] || SUBJECTS+=("${GIT_NORM}")
+for git_opts in "${GIT_OPTS_WORD}" "${GIT_OPTS_NEST}" "${GIT_OPTS_QUOTED}" "${GIT_OPTS_RUN}"; do
+  GIT_NORM=$(printf '%s' "${COMMAND}" | sed -E "s/(^|[^A-Za-z0-9_-])git${git_opts}[[:space:]]/\\1git /g" 2>/dev/null) || continue
+  [[ "${GIT_NORM}" == "${SUBJECTS[${#SUBJECTS[@]} - 1]}" ]] || SUBJECTS+=("${GIT_NORM}")
+done
 
 for rule in "${RULES[@]}"; do
   IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"
@@ -120,14 +160,15 @@ done
 # HONEST BACKING: this is honor-system guidance made visible, NOT enforcement of the
 # worktree-isolation rule or of the completion-signal rule. Two limitations, stated
 # here because they are the whole shape of the signal: (1) the marker carries NO
-# worktree — SubagentStart's observe surface is agent_type/agent_id only — so a
+# worktree — whether SubagentStart's cwd is the child's own is unmeasured — so a
 # genuinely worktree-isolated concurrent agent raises this note even though it is the
 # CORRECT configuration; (2) it observes the commit half only, and the ultracode
-# spawn path fires no PreToolUse(Agent) at all, so coverage there is zero.
+# spawn path fires no PreToolUse(Agent) at all, so its spawn half is uncovered.
 
 # A truncated/killed subagent never fires SubagentStop, so its marker is never
 # removed. Sweep anything older than the TTL before counting — best-effort, and a
 # sweep failure only makes the note noisier, never wrong in the blocking direction.
+# The files of lib/open-stop.sh go with them: past the same TTL no open stop is listed any more.
 sweep_stale_markers() {
   local marker
   while IFS= read -r -d '' marker; do
@@ -135,13 +176,13 @@ sweep_stale_markers() {
     if ga_guard_path "${marker}"; then
       rm -f -- "${marker:?}"
     fi || true
-  done < <(find "${LIVE_CHILD_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" -print0 2>/dev/null || true)
+  done < <(find "${LIVE_CHILD_DIR}" "${OPEN_STOP_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" -print0 2>/dev/null || true)
 }
 
 # SC2310: hook_is_subagent and the drain_after reader yield verdicts — set -e disable under `if` intended.
 # shellcheck disable=SC2310
 if [[ -d "${LIVE_CHILD_DIR}" ]] \
-  && printf '%s' "${COMMAND}" | drain_after grep -qE '(^|[^A-Za-z0-9_-])git([[:space:]]+-[^[:space:]]+)*[[:space:]]+commit([^A-Za-z0-9_-]|$)' \
+  && printf '%s' "${COMMAND}" | drain_after grep -qE "(^|[^A-Za-z0-9_-])git${GIT_OPTS}?[[:space:]]+commit([^A-Za-z0-9_-]|\$)" \
   && ! hook_is_subagent "${INPUT}"; then
   sweep_stale_markers
   live_count="$(hook_get_live_child_count)" || live_count=0

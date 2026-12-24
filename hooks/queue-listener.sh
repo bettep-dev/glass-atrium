@@ -12,8 +12,12 @@ IFS=$'\n\t'
 # inside a $( ) the trap fails the substitution, so its caller still sees the failure
 trap 'if ((BASH_SUBSHELL > 0)); then exit 1; fi; exit 0' ERR
 
-# a background job's session process runs under this host process (`claude --bg`); interactive ones under a terminal
-readonly BG_PTY_HOST_FLAG=--bg-pty-host
+# bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
+trap 'exit 0' EXIT
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
 self="${BASH_SOURCE[0]}"
 if [[ -L "${self}" ]]; then
@@ -26,6 +30,8 @@ cli="${self%/*}/../scripts/atrium-queue.sh"
 source "${lib}" 2>/dev/null || exit 0
 # shellcheck source=lib/session-entrypoint.sh
 source "${self%/*}/lib/session-entrypoint.sh" 2>/dev/null || exit 0
+# shellcheck source-path=SCRIPTDIR source=lib/session-kind.sh
+source "${self%/*}/lib/session-kind.sh" 2>/dev/null || exit 0
 
 main() {
   local payload="" fields session_id
@@ -43,37 +49,9 @@ main() {
 }
 
 # 0 for an interactive main session's process: cli entrypoint, no job dir, no print flag in its arguments, and a parent
-# that is no background-job host — arguments or a parent it cannot read fail closed
+# that is no background-job host — arguments or a parent it cannot read fail closed (lib/session-kind.sh decides)
 is_listenable_session() {
-  local pid parent_pid parent
-  # shellcheck disable=SC2310  # a single [[ ]] test
-  is_owner_facing_session || return 1
-  [[ -z "${CLAUDE_JOB_DIR:-}" ]] || return 1
-  pid="$(queue_get_pid)"
-  [[ -n "${pid}" ]] || return 1
-  # shellcheck disable=SC2310  # a single ps read → non-zero fails closed
-  is_print_mode_process "${pid}" && return 1
-  parent_pid="$(ps -o ppid= -p "${pid}" 2>/dev/null)" || return 1
-  parent_pid="${parent_pid//[[:space:]]/}"
-  [[ "${parent_pid}" =~ ${QUEUE_PID_SHAPE} ]] || return 1
-  parent="$(ps -o command= -p "${parent_pid}" 2>/dev/null)" || return 1
-  [[ -n "${parent}" && "${parent}" != *"${BG_PTY_HOST_FLAG}"* ]]
-}
-
-# <pid> → 0 when that process's argv carries a print flag, or when its argv cannot be read (fails closed); a second
-# headless signal beside the entrypoint, which a `claude -p` child of an interactive session inherits as `cli`
-is_print_mode_process() {
-  local command word words
-  command="$(ps -ww -o command= -p "$1" 2>/dev/null)" || return 0
-  [[ -n "${command}" ]] || return 0
-  IFS=' ' read -r -a words <<<"${command}"
-  for word in "${words[@]}"; do
-    case "${word}" in
-      -p | --print | --print=*) return 0 ;;
-      *) ;;
-    esac
-  done
-  return 1
+  [[ "$(get_session_kind)" == "${SESSION_KIND_INTERACTIVE}" ]]
 }
 
 main

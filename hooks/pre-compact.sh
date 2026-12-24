@@ -7,6 +7,10 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # OS-portable bulk stat args — BSD `-f '%m %N'` vs GNU `-c '%Y %n'` (both emit `<epoch> <path>`).
 # GNU `-f` = --file-system → bare BSD `-f '%m %N'` is misparsed as a path, giving garbage sort keys on Linux.
 # Detect ONCE at load: a plain var is inherited by the `$(...)`/xargs subshells, keeping the O(1)-fork scan.
@@ -37,6 +41,12 @@ fi
 # 1. Read hook input.
 INPUT="$(cat 2>/dev/null)" || exit 0
 SESSION_ID="$(printf '%s' "${INPUT}" | jq -r '.session_id // "unknown"' 2>/dev/null || printf '%s' "unknown")"
+# SECURITY: session_id is external payload and names both files written below → only an id the path-safe
+# transform leaves as it is. A cleaned-up one could name another session's backup.
+safe_session_id="$(hook_path_safe_key "${SESSION_ID}")"
+if [[ "${safe_session_id}" != "${SESSION_ID}" ]]; then
+  exit 0
+fi
 TRIGGER="$(printf '%s' "${INPUT}" | jq -r '.trigger // "unknown"' 2>/dev/null || printf '%s' "unknown")"
 TRANSCRIPT="$(printf '%s' "${INPUT}" | jq -r '.transcript_path // ""' 2>/dev/null || printf '%s' "")"
 TIMESTAMP="$(date +"%Y-%m-%d_%H-%M-%S")"

@@ -1,12 +1,13 @@
 // Queue screen — the desk: the Sessions pane, the list of decisions, reports and items in delivery under their bands,
 // and the sheet showing the selected item as a one-page report with its composer (answer / order / Mark as read / later / Resend).
 // Every server field renders as React text, never as HTML.
-// "spec §N" in this file = the Queue desk design spec, clauded-docs 44063 (Atrium Monitor documents, outside the repo).
+// "spec §N" in this file = the Queue desk design spec, kept outside the repo.
 import {
   AlertCard, Badge, Card, Checkbox, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState,
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
-  NoWrap, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle, formatKstDate,
-  formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getErrorCopy, getProseBlocks, getRegionView,
+  NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
+  formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getErrorCopy, getProseBlocks,
+  getRegionView,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
 
@@ -46,6 +47,33 @@ const LIST_GROUPS_Q = {
 	decisions: { key: "decisions", label: "Decisions" },
 	reports: { key: "reports", label: "Reports" },
 	inDelivery: { key: "inDelivery", label: "In delivery" },
+};
+
+// the image viewer's zoom: a level is CSS pixels per image pixel (1 = natural size); a view is null at fit, else { level, x, y }, the picture's centre off the stage's
+const ZOOM_Q = {
+	STEP: 1.25,
+	// levels in fitted sizes; natural size where that is larger
+	FITS: { MAX: 5, ENLARGED: 2 },
+	// steps in and out leave a rounding rest → a level this close to fit is fit
+	FIT_SLACK: 1.001,
+	PAN_PX: 80,
+	WHEEL: { NOTCH_PX: 100, LINE_PX: 33 },
+	TAP: { MS: 300, PX: 24 },
+	// the level is spoken once it has held this long → a turn of the wheel is one message
+	SPEAK_MS: 500,
+};
+const STAGE_CENTRE_Q = { x: 0, y: 0 };
+const ZOOM_IN_Q = { kind: "zoom", factor: ZOOM_Q.STEP };
+const ZOOM_OUT_Q = { kind: "zoom", factor: 1 / ZOOM_Q.STEP };
+const ZOOM_FIT_Q = { kind: "fit" };
+// `=` is the `+` key with no Shift
+const ZOOM_KEYS_Q = { "+": ZOOM_IN_Q, "=": ZOOM_IN_Q, "-": ZOOM_OUT_Q, 0: ZOOM_FIT_Q };
+// an arrow moves the window over the picture → the picture goes the other way
+const PAN_KEYS_Q = {
+	ArrowLeft: { kind: "pan", by: { x: ZOOM_Q.PAN_PX, y: 0 } },
+	ArrowRight: { kind: "pan", by: { x: -ZOOM_Q.PAN_PX, y: 0 } },
+	ArrowUp: { kind: "pan", by: { x: 0, y: ZOOM_Q.PAN_PX } },
+	ArrowDown: { kind: "pan", by: { x: 0, y: -ZOOM_Q.PAN_PX } },
 };
 
 // one vocabulary on every surface (spec §9.4): whether a recipient has the order, never why it waits
@@ -128,11 +156,6 @@ const SESSIONS_Q = {
 		SHORT: "Names are self-written and unverified. Only the id identifies a session.",
 	},
 };
-// a screen narrower than this (a phone in portrait) → the page lays out at the device width; pinch zoom stays (WCAG 1.4.4), the keyboard shrinks the page
-const PHONE_Q = {
-	BELOW_PX: 640,
-	VIEWPORT: "width=device-width, initial-scale=1, interactive-widget=resizes-content",
-};
 // one description every box of the rail shares (spec §9.1 → What says so before the first press)
 const RAIL_HINT_Q = {
 	ID: "queue-rail-hint",
@@ -165,6 +188,8 @@ const SCAN_Q = {
 	MONITOR_WITHDRAWN: "Withdrawn by the monitor: its request was gone before any answer. Nothing was approved or declined.",
 	MONITOR_REFUSAL: "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.",
 };
+// the stored withdraw reason → who ended the request; none stored → the session itself
+const SCAN_WITHDRAWAL_Q = { monitor_request_gone: "withdrawn_by_monitor", owner_removed: "removed" };
 const EMPTY_SCAN_READ_Q = Object.freeze({ status: "loading", data: null });
 const COMPOSER_ERROR_Q = {
 	noAnswer: "Pick an option or write an answer, then send.",
@@ -202,14 +227,6 @@ const UPLOADS_Q = new Map();
 function getQueueNavBadge(countState) {
 	const badges = getCountBadgesQ(countState);
 	return badges?.length ? { queue: { badges } } : {};
-}
-
-/**
- * The phone viewport declaration on this screen, for every route (app.jsx → setViewport); null keeps the shell's own (index.html).
- * @param screen - `window.screen`: the device width in the current orientation, never the layout width (always 1280 under the shell's tag)
- */
-function getPhoneViewport(screen) {
-	return screen?.width < PHONE_Q.BELOW_PX ? PHONE_Q.VIEWPORT : null;
 }
 
 /**
@@ -508,7 +525,8 @@ function getFrontierQ(thread) {
 // a Done row's last act: a refusal's time, a relay's send, a decision's or report's end
 function getDoneAtQ(row) {
 	if (row.refusal) return row.refusal.at;
-	return row.item.kind === "relay" ? row.item.askedAt : row.item.closedAt;
+	// an answered item closes at its answer → the owner's own act has a time apart
+	return row.item.kind === "relay" ? row.item.askedAt : (row.item.ownerWithdrawnAt ?? row.item.closedAt);
 }
 
 /** The Done bands: a band per day of each row's last act, rows in the merge's order (newest first). */
@@ -1051,7 +1069,7 @@ function useSheetQ(groups, ids) {
 	const shown = getHeldRowQ(sheet, groups);
 	const shownCopyIds = shown?.copies.map((copy) => copy.id).join(",");
 	useEffectQ(() => { if (shown !== null) setHeld(shown); }, [shown?.item, shownCopyIds]);
-	const setMove = useSheetMovesQ(currentId);
+	const setMove = useSheetMovesQ(currentId, groups.find((group) => group.rows.some((row) => row.id === currentId))?.key);
 	const putOpenId = useCallbackQ((value) => { setOpenId(value); setHashStateQ({ item: value }); setHeld(null); }, []);
 	const openItem = useCallbackQ((id) => { setMove("sheet"); putOpenId(String(id)); setCurrentId(id); }, [setMove, putOpenId]);
 	const closeSheet = useCallbackQ(() => { setMove("list"); putOpenId(""); }, [setMove, putOpenId]);
@@ -1064,18 +1082,26 @@ function useSheetQ(groups, ids) {
 /**
  * Focus and the list's scroll across the pane's two states (spec §3.3, §11): an opened sheet → its body ·
  * the list again → the scroll it had when the first sheet opened, the focus on the current row (`scroll`: the focus stays where it is).
+ * @param bandKey - the band holding the current row, undefined while no read lists it: in another band the row is a new node, so the focus follows it there
  * @returns setMove(to) — "sheet", "list" or "scroll", called before the state change it follows
  */
-function useSheetMovesQ(currentId) {
+function useSheetMovesQ(currentId, bandKey) {
 	const [move, setMoveState] = useStateQ(null);
 	const listTop = useRefQ(0);
+	const focused = useRefQ(null);
 	useLayoutEffectQ(() => {
 		if (move === null) return;
 		if (move.to === "sheet") return void document.querySelector(PANE_Q.SHEET_BODY)?.focus();
 		const body = document.querySelector(PANE_Q.LIST_BODY);
 		if (body) body.scrollTop = listTop.current;
-		if (move.to === "list") getPaneFocusQ(document, currentId)?.focus({ preventScroll: true });
 	}, [move]);
+	// passive → a dialog that closed with the sheet has let go of the list by now (ui.jsx → DetailSurfacePanel)
+	useEffectQ(() => {
+		// focus the owner has moved elsewhere is never pulled back
+		if (move?.to !== "list" || ![document.body, focused.current].includes(document.activeElement)) return;
+		focused.current = getPaneFocusQ(document, currentId);
+		focused.current?.focus({ preventScroll: true });
+	}, [move, bandKey]);
 	return useCallbackQ((to) => {
 		// the list's own box keeps no scroll while hidden in every browser → read while it is still on screen
 		if (to === "sheet" && document.querySelector(".queue-sheet") === null) listTop.current = document.querySelector(PANE_Q.LIST_BODY)?.scrollTop ?? 0;
@@ -1273,11 +1299,17 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	// a send cut off may still have landed → a refusal re-reads the thread too, so a landed order shows before a second send
 	const send = useCallbackQ((body, names, shots) => sendMessageQ({ body, names, shots, sendKey, setComposer, setStatus, onSent, onRefused: onSent }), [setStatus, onSent]);
 	const resend = useCallbackQ((ids) => putResendsQ(ids, sendAction, read), [sendAction, read]);
+	// taken or refused, the loaded orders read again → the copy's row says where it is now, an earlier page's too
+	const act = useCallbackQ(async (id, action, body) => {
+		const isTaken = await sendAction(id, action, body);
+		await reread();
+		return isTaken;
+	}, [sendAction, reread]);
 	const focus = useCallbackQ(() => document.getElementById(ORDERS_Q.BOX_ID)?.focus(), []);
 	// a fresh object per press → the same order shown twice is aimed at twice
 	const aimAt = useCallbackQ((id) => setAim({ id }), []);
 	const clearAim = useCallbackQ(() => setAim(null), []);
-	return { aim, aimAt, clearAim, focus, thread, read, reread, showEarlier, composer, setText, putError, setImages, send, resend };
+	return { aim, aimAt, clearAim, focus, thread, read, reread, showEarlier, composer, setText, putError, setImages, send, resend, act };
 }
 
 // one after another → one busy state and one refusal line at a time; the thread re-reads once
@@ -1477,6 +1509,9 @@ function getActionStatusQ(item, action) {
 	if (action === "reply") return { text: `${TONE_GLYPH.ok} Order sent to ${name}`, orderId: item?.id ?? null };
 	if (action === "answer") return `${TONE_GLYPH.ok} Answer sent to ${name}`;
 	if (action === "later") return `Moved to the end of ${item?.kind === "report" ? "Reports" : "Decisions"}`;
+	const number = item ? getItemNumberQ(item) : "Item";
+	if (action === "remove") return `${TONE_GLYPH.ok} Removed ${number}`;
+	if (action === "send-on") return `${TONE_GLYPH.ok} ${number} sent to another session`;
 	return "";
 }
 
@@ -1487,6 +1522,11 @@ function useSendQ({ setDrafts, reload, onRetryHarness }) {
 		[setDrafts, reload, onRetryHarness],
 	);
 	return { busy, send };
+}
+
+// the page's one busy state as one item reads it: its own act running, its own last refusal
+function getItemBusyQ(busy, id) {
+	return { isBusy: busy?.id === id, error: busy?.error?.id === id ? busy.error.message : null };
 }
 
 /**
@@ -1505,13 +1545,16 @@ async function sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRet
 	return true;
 }
 
+// Remove's and Send to another session's own refusal codes, each with its own worded cause
+const ACT_REFUSAL_Q = /^(not_removable$|send_on_)/;
+
 // the server's refusal body is `{ error, reason }`: `reason` is its worded cause, `error` a machine code never shown
 function getActionErrorQ(answer) {
 	const outage = getOutageStepQ(answer);
 	if (outage !== null) return outage;
 	if (answer.data?.error === "secret_request_gone") return SCAN_Q.GONE_ANSWER;
 	if (answer.data?.withdrawReason === "monitor_request_gone") return SCAN_Q.MONITOR_REFUSAL;
-	if (answer.status === 409) return "Refused: the item changed state. The list shows where it is now.";
+	if (answer.status === 409 && !ACT_REFUSAL_Q.test(answer.data?.error)) return "Refused: the item changed state. The list shows where it is now.";
 	return getRefusalReasonQ(answer) ?? "The monitor refused this action. Try again.";
 }
 
@@ -2071,10 +2114,12 @@ function getRowCellsQ(row, isAccountShown) {
 }
 
 /**
- * How a done item ended (spec §4.6) as `{ text, title? }`: an answer outside the page, then one on it — whatever status
- * followed — then a withdraw; any other end is a report marked read.
+ * How a done item ended (spec §4.6) as `{ text, word?, title? }`: the owner's removal or send, then an answer outside the page, then one on it —
+ * whatever status followed — then a withdraw; any other end is a report marked read.
  */
 function getEndQ(item) {
+	const ownerEnd = getOwnerEndQ(item);
+	if (ownerEnd !== null) return ownerEnd;
 	if (item.scanApproval) return getScanEndTagQ(getScanStateQ(item));
 	if (item.isAnsweredOutside) return { text: "Answered", title: "Answered outside the Queue page." };
 	if (item.answeredAt && item.kind === "report") return { text: "Replied" };
@@ -2088,6 +2133,14 @@ const WITHDRAWN_END_Q = Object.freeze({
 	session: Object.freeze({ text: "Withdrawn", word: "Withdrawn by the session" }),
 	monitor: Object.freeze({ text: "Withdrawn", word: "Withdrawn by the monitor" }),
 });
+
+// the owner's own end of an item, `text` and `word` as WITHDRAWN_END_Q's; not ended by the owner → null
+function getOwnerEndQ(item) {
+	if (item.withdrawReason === "owner_removed") return { text: "Removed", word: "Removed by you" };
+	if (item.withdrawReason !== "owner_sent_on") return null;
+	const toId = item.sentOn?.toId ?? null;
+	return { text: "Sent on", word: `Sent to another session${toId === null ? "" : ` as #${toId}`}` };
+}
 
 // how a Done relay ended (layout §1), said in lower case in its accessible name (`word`)
 function getRelayEndTagQ(copies) {
@@ -2136,9 +2189,11 @@ function getReceiptFactQ(receipt) {
  * The receipt of one copy: `received` once its session acknowledged it; `notReceived` once the queue recorded it did not get there
  * (unacked, expired, or the set canResend names) — never a relay's: short of a lapse, which leaves the list, no relay copy failed (spec §9.9);
  * `notReachable` while an answered or held copy's session is not reachable, `nextTurn` while it is live and does not listen;
+ * `ended` once the owner removed it or sent it on: its words are getOwnerEndQ's;
  * every other state → `notYet` (delivering → being taken now; an ended session's copy → a resume starts it).
  */
 function getReceiptQ(item) {
+	if (getOwnerEndQ(item) !== null) return "ended";
 	if (item.status === "delivered") return "received";
 	if (item.canResend || (item.kind !== "relay" && (item.status === "unacked" || item.status === "expired"))) return "notReceived";
 	if ((item.status === "answered" || item.status === "held") && isNotListeningQ(item.session)) return item.session.state === "stale" ? "notReachable" : "nextTurn";
@@ -2258,8 +2313,7 @@ function QueueSheetQ({ queue }) {
 function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, isDone = false }) {
 	const scanRead = useScanReadQ(item, queue.reload);
 	const draft = getShownDraftQ(queue.drafts[item.id] ?? {}, item, scanRead);
-	const isBusy = queue.busy.id === item.id;
-	const error = queue.busy.error?.id === item.id ? queue.busy.error.message : null;
+	const { isBusy, error } = getItemBusyQ(queue.busy, item.id);
 	const kind = isDone ? DONE_KIND_Q[item.kind] : getKindWordQ(item);
 	const names = getPageNamesQ(queue);
 	const foot = getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isDone });
@@ -2277,17 +2331,22 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 
 function getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isDone }) {
 	if (item.kind === "relay") return <RelayFootQ copies={copies} onReread={queue.rereadLists} hasLeft={hasLeft} isDone={isDone} />;
-	if (isDone) return <EndLineQ item={item} />;
+	if (isDone) return <EndLineQ item={item} error={error} />;
 	if (hasLeft) return <LeftQueueLineQ error={error} />;
-	// on its way with nothing to resend and no error → no foot; the body's state lines say where it stands
-	if (item.status !== "open" && !item.canResend && !error) return null;
+	// on its way with no act allowed and no error → no foot; the body's state lines say where it stands
+	if (item.status !== "open" && !item.canResend && !item.canRemove && !item.canSendOn && !error) return null;
 	return <SheetFootQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
 }
 
-// `Read · Nov 19 14:30` — one line, nothing to act on; the day in a Done band's form
-function EndLineQ({ item }) {
+// `Read · Nov 19 14:30` — one line, nothing to act on; the day in a Done band's form · `error` → an act refused because the item had ended
+function EndLineQ({ item, error }) {
 	const end = getEndQ(item);
-	return <div className="queue-composer"><p className="fs-meta text-dim" title={end.title}>{`${end.word ?? end.text} · ${getEndTimeQ(item.closedAt)}`}</p></div>;
+	return (
+		<div className="queue-composer">
+			<p className="fs-meta text-dim" title={end.title}>{`${end.word ?? end.text} · ${getEndTimeQ(getDoneAtQ({ item }))}`}</p>
+			{error && <ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ>}
+		</div>
+	);
 }
 
 // a Done band's day form → `Nov 19 14:30`
@@ -2470,6 +2529,7 @@ function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath
 			{item.kind === "relay" ? <RelayBlockQ item={item} copies={copies} rails={rails} isDone={isDone} /> : (
 				<>
 					<h3 className="queue-sheet-title">{item.title}</h3>
+					<SentOnFromLineQ item={item} />
 					{item.scanApproval && <ScanCardQ item={item} read={scanRead} />}
 					{isAnsweredDecision ? <YourAnswerQ item={item} isDone={isDone} /> : !item.scanApproval && <ItemTextQ item={item} />}
 					{item.kind === "decision" && item.status === "open" && <OptionsQ item={item} draft={draft} onDraft={onDraft} isOnlySafe={isScanClosedQ(item, scanRead)} />}
@@ -2485,12 +2545,12 @@ function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath
 /**
  * A secret approval's request on the page: the list read's state, its expiry judged against now on each read and on open.
  * The recommended option is the server's Decline → an answer with it declined, any other approved; no copy of the server's codes.
- * @returns "pending" | "expired" | "gone" | "approved" | "ended" | "declined" | "withdrawn" | "withdrawn_by_monitor"; null on any other item
+ * @returns "pending" | "expired" | "gone" | "approved" | "ended" | "declined" | "withdrawn" | "withdrawn_by_monitor" | "removed"; null on any other item
  */
 function getScanStateQ(item, now = Date.now()) {
 	const facts = item.scanApproval;
 	if (!facts) return null;
-	if (item.status === "withdrawn") return item.withdrawReason ? "withdrawn_by_monitor" : "withdrawn";
+	if (item.status === "withdrawn") return SCAN_WITHDRAWAL_Q[item.withdrawReason] ?? "withdrawn";
 	if (item.answeredAt) return item.answer?.code === item.recommendedCode ? "declined" : getApprovedStateQ(facts, now);
 	if (facts.state !== "pending") return "gone";
 	return Date.parse(facts.expiresAt) <= now ? "expired" : "pending";
@@ -2687,6 +2747,7 @@ function getScanEndLineQ(state, at) {
 	if (state === "declined") return `Declined ${at} · line dropped, nothing written`;
 	if (state === "withdrawn") return "Withdrawn by the session · line dropped";
 	if (state === "withdrawn_by_monitor") return SCAN_Q.MONITOR_WITHDRAWN;
+	if (state === "removed") return "Removed by you · request dropped";
 	if (state === "expired") return "Expired: no answer in 24 h · line dropped";
 	return "Gone: monitor restarted · session must ask again";
 }
@@ -2774,8 +2835,10 @@ function getRecipientMarkQ(copy, rails) {
 	return getSessionMarkQ(row ?? { state: copy.session.state, isWaiting: copy.session.isWaiting, exitReason: null });
 }
 
-// a lapse closes a copy the list no longer shows → its own word beside the list's receipts
+// a lapse, or the owner's own end, closes a copy the list no longer shows → its own word beside the list's receipts
 function getCopyReceiptFactQ(copy) {
+	const ownerEnd = getOwnerEndQ(copy);
+	if (ownerEnd !== null) return { text: ownerEnd.word };
 	return copy.relay?.lapsedAt ? { text: RELAY_LAPSED_Q, mark: "warn" } : getReceiptFactQ(getReceiptQ(copy));
 }
 
@@ -2948,18 +3011,24 @@ function OptionRowQ({ itemId, option, isRecommended, isChecked, isClosed = false
 // the images are the item's own links → what the session received, never the draft (spec §7)
 function YourAnswerQ({ item, isDone = false }) {
 	const [viewer, setViewer] = useStateQ(null);
-	const option = (item.options ?? []).find((candidate) => candidate.code === item.answer?.code);
+	const picked = getPickedOptionTextQ(item);
 	const images = getUploaderImagesQ(item, "owner");
 	return (
 		<div>
 			<p className="queue-label">Your answer</p>
-			{option && <p className="queue-answer">{`${option.code} · ${option.label}`}</p>}
+			{picked !== null && <p className="queue-answer">{picked}</p>}
 			{item.answer?.text && <ItemProseQ item={item} text={item.answer.text} isOwnText isInDelivery={!isDone} />}
 			{images.length > 0 && <ImageRowQ images={images} onOpenImage={(_, index) => setViewer({ index })} />}
 			{item.isApprovalClass && images.length > 0 && <p className="fs-meta text-dim queue-answer-reference">{REFERENCE_LINE_Q}</p>}
 			{viewer && <ImageViewerQ images={images} index={viewer.index} onStep={(index) => setViewer({ index })} onClose={() => setViewer(null)} />}
 		</div>
 	);
+}
+
+// the answer's option as `R1 · Schema first`; none picked, or a code the item does not list → null
+function getPickedOptionTextQ(item) {
+	const option = (item.options ?? []).find((candidate) => candidate.code === item.answer?.code);
+	return option ? `${option.code} · ${option.label}` : null;
 }
 
 // the decision as it was asked, as text and not as controls
@@ -2976,20 +3045,47 @@ function OriginalQuestionQ({ item }) {
 }
 
 /**
- * Answer record, deviation word, how a live session takes its answer, and precedence notes.
+ * Answer record, deviation word, why the item is stuck, how a live session takes its answer, and precedence notes.
  * @param cliPath - the installed queue CLI the server resolved (GA_ROOT-aware)
  */
 function CardStateQ({ item, cliPath }) {
 	const notes = getCardNotesQ(item);
+	const stuck = getStuckNoteQ(item);
 	return (
 		<Stack gap="label">
 			<AnswerLineQ item={item} />
+			{stuck !== null && <p className="fs-meta text-dim">{stuck}</p>}
 			{getSessionLineQ(item) === "nextTurn" && <p className="fs-meta text-dim">{getNextTurnSentenceQ([item.session.name], "this answer")}</p>}
 			<PullLineQ item={item} cliPath={cliPath} />
 			{notes.length === 0 && <NotReceivedLineQ item={item} cliPath={cliPath} />}
 			{notes.map((note) => <p key={getNoteKeyQ(note)} className="fs-meta text-dim"><NotePartsQ parts={note} /></p>)}
 		</Stack>
 	);
+}
+
+const SESSION_END_Q = { ended: "ended", dead: "ended: its process is gone", replaced: "was replaced by another session" };
+const OPEN_STUCK_Q = { decision: "Answering would start it again.", report: "An order would start it again. Mark as read would not." };
+
+/**
+ * Why an item waits with nobody to take it: how its session ended and, while unanswered, what an answer would do; a delivery still running → when
+ * Remove opens, its window the server's and so unnamed. Any other item → null.
+ */
+function getStuckNoteQ(item) {
+	const { name, state, exitReason, marker } = item.session;
+	const isEnded = state === "exited";
+	const parts = [
+		isEnded && `${name} ${SESSION_END_Q[exitReason] ?? SESSION_END_Q.ended}.`,
+		// a marked session already has a resume waiting → getMarkerNoteQ says what that one needs
+		isEnded && item.status === "open" && !marker && OPEN_STUCK_Q[item.kind],
+		item.status === "delivering" && "It is being delivered now. If that fails, you can remove it.",
+	].filter(Boolean);
+	return parts.length > 0 ? parts.join(" ") : null;
+}
+
+// an answer the owner sent on: the item it came from, whose question this session never asked
+function SentOnFromLineQ({ item }) {
+	const fromId = item.sentOn?.fromId ?? null;
+	return fromId === null ? null : <p className="fs-meta text-dim">{`Sent on from #${fromId}, which another session posted.`}</p>;
 }
 
 // the state line that names the item's session: its next turn (nextTurn, notReachable), its missing acknowledgement (NotReceivedLineQ); null when none
@@ -3054,17 +3150,23 @@ function LeftQueueLineQ({ error }) {
 	);
 }
 
-/** The sheet's foot: the composer in its decision or report use; an item already answered or sent → its buttons alone. */
-function SheetFootQ({ item, draft, queue, isBusy, error }) {
-	if (item.status === "open" && item.kind === "decision") return <DecisionComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
+/** The sheet's foot: the composer in its decision or report use; an item already answered or sent → its buttons alone · Remove and Send to another session lead its buttons where the server allows them. */
+function SheetFootQ(props) {
+	const { item, queue } = props;
+	const acts = useItemActsQ({ items: [item], queue, onAct: queue.settle, focusAt: PANE_Q.SHEET_BODY });
+	return <><SheetComposerQ {...props} acts={acts.getButtons(item)} />{acts.dialog}</>;
+}
+
+function SheetComposerQ({ item, draft, queue, isBusy, error, acts }) {
+	if (item.status === "open" && item.kind === "decision") return <DecisionComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} acts={acts} />;
 	if (item.status === "open" && item.kind === "report") return <ReportComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
 	const label = item.kind === "decision" ? "Resend answer" : "Resend";
-	const buttons = item.canResend ? [{ label, onPress: () => queue.send(item.id, "resend") }] : [];
-	return <ComposerQ buttons={buttons} isBusy={isBusy} isInSheet note={error ? <ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ> : null} />;
+	const resend = item.canResend ? [{ label, onPress: () => queue.send(item.id, "resend") }] : [];
+	return <ComposerQ buttons={[...acts, ...resend]} isBusy={isBusy} isInSheet note={error ? <ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ> : null} />;
 }
 
 // the report's tray on the box, its lines on a tray line of their own → the note line keeps the answer's words (spec §6 → Foot lines)
-function DecisionComposerQ({ item, draft, queue, isBusy, error }) {
+function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	const fieldId = `queue-text-${item.id}`;
 	const box = getDraftBoxQ(queue, item.id, draft, "imageError");
 	const { zone, tray } = useTrayZoneQ(fieldId, box, "answer");
@@ -3077,7 +3179,7 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error }) {
 	return (
 		<ComposerQ field={hasBox ? { id: fieldId, label: "Your own answer or a note on this decision (optional)" } : null} tray={lines.tray} zone={zone.handlers}
 			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
-			buttons={[...resend, { label: "Send answer", isInk: getAnswerBodyQ(draft) !== null, keyName: "send", describedBy: lines.approvalId, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
+			buttons={[...acts, ...resend, { label: "Send answer", isInk: getAnswerBodyQ(draft) !== null, keyName: "send", describedBy: lines.approvalId, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
 			note={<ComposerNoteQ error={error ?? draft.error} rest={rest} />}
 			later={{ label: "Answer later", onPress: () => queue.later(item.id) }} isInSheet />
 	);
@@ -3212,7 +3314,7 @@ function usePhoneQ() {
 }
 
 function getPhoneMediaQ() {
-	return typeof window.matchMedia === "function" ? window.matchMedia(`(max-width: ${PHONE_Q.BELOW_PX}px)`) : null;
+	return typeof window.matchMedia === "function" ? window.matchMedia(`(max-width: ${PHONE_LAYOUT.BELOW_PX}px)`) : null;
 }
 
 function ComposeButtonsQ({ buttons, isBusy, later }) {
@@ -3581,7 +3683,7 @@ function StateMarkQ({ tag, word, title }) {
 
 /** Orders (spec §9.2), always open: head Orders + whose orders the thread holds, the thread of the owner's orders, the composer in its order use. */
 function OrdersViewQ({ queue }) {
-	const { orders, sessions } = queue;
+	const { sessions } = queue;
 	const rows = sessions.region.data?.sessions ?? [];
 	const box = getOrderBoxQ(queue);
 	// a file dropped anywhere on the card joins the order box
@@ -3593,14 +3695,15 @@ function OrdersViewQ({ queue }) {
 		<section className="queue-orders" aria-label="Orders" {...zone.handlers}>
 			<Card className="queue-orders-card" title={<><ViewBackQ queue={queue} />Orders</>} sub={<span className="queue-orders-scope" title={scope}>{scope}</span>} bar={<NamesNoteQ />}
 				foot={<OrderComposerQ queue={queue} targets={targets} rows={rows} box={box} tray={tray} isReady={sessions.region.data !== null} />} isFlush>
-				<ThreadQ orders={orders} names={names} pageNames={getPageNamesQ(queue)} busy={queue.busy} />
+				<ThreadQ queue={queue} names={names} pageNames={getPageNamesQ(queue)} />
 			</Card>
 		</section>
 	);
 }
 
 /** The owner's orders oldest first under day labels, `Show earlier` at the top; it opens at its end (useThreadScrollQ). */
-function ThreadQ({ orders, names, pageNames, busy }) {
+function ThreadQ({ queue, names, pageNames }) {
+	const { orders } = queue;
 	const { thread } = orders;
 	const [viewer, setViewer] = useStateQ(null);
 	const entries = getThreadEntriesQ(thread.items);
@@ -3615,7 +3718,7 @@ function ThreadQ({ orders, names, pageNames, busy }) {
 			{getDayGroupsQ(entries).map((group) => (
 				<div key={group.day} className="queue-day-group">
 					<p className="queue-day">{group.label}</p>
-					{group.entries.map((entry) => <OrderEntryQ key={entry.id} entry={entry} pageNames={pageNames} busy={busy} onResend={orders.resend} onOpenImage={(images, index) => setViewer({ images, index })} />)}
+					{group.entries.map((entry) => <OrderEntryQ key={entry.id} entry={entry} pageNames={pageNames} queue={queue} onResend={orders.resend} onOpenImage={(images, index) => setViewer({ images, index })} />)}
 				</div>
 			))}
 			{viewer && <ImageViewerQ images={viewer.images} index={viewer.index} onStep={(index) => setViewer((prev) => ({ ...prev, index }))} onClose={() => setViewer(null)} />}
@@ -3700,7 +3803,7 @@ function getMonthDayQ(day) {
 }
 
 /** One order: the time line (`Re:` + the report's title for a reply), the bubble, a row per recipient with its receipt. */
-function OrderEntryQ({ entry, pageNames, busy, onResend, onOpenImage }) {
+function OrderEntryQ({ entry, pageNames, queue, onResend, onOpenImage }) {
 	const { item, copies } = entry;
 	return (
 		<article id={`${ORDER_ID_PREFIX_Q}${entry.id}`} tabIndex={-1} className="queue-order">
@@ -3709,7 +3812,7 @@ function OrderEntryQ({ entry, pageNames, busy, onResend, onOpenImage }) {
 				<time dateTime={item.answeredAt}>{formatKstTime(item.answeredAt)}</time>
 			</p>
 			<OrderBubbleQ item={item} text={getOrderTextQ(item)} images={getUploaderImagesQ(item, "owner")} onOpenImage={onOpenImage} />
-			<RecipientsQ copies={copies} pageNames={pageNames} busy={busy} onResend={onResend} />
+			<RecipientsQ entryId={entry.id} copies={copies} pageNames={pageNames} queue={queue} onResend={onResend} />
 		</article>
 	);
 }
@@ -3764,39 +3867,157 @@ function getImageUrlQ(id) {
 }
 
 /**
- * One row's images, one at a time, fitted to the window on the page ground; one foot bar: name · size · place, previous / next, Download, Close.
- * Left / Right step, Esc or Close closes and focus goes back to the thumbnail (DetailSurface).
+ * One row's images, one at a time, fitted to the window on the page ground; one foot bar: name · size · place, the zoom, previous / next, Download, Close.
+ * Zoom by the bar, the keys, the wheel, a double-click or a pinch; an image opens and steps in at fit. Left / Right step at fit and pan while zoomed.
+ * Esc or Close closes at any zoom and focus goes back to the thumbnail (DetailSurface).
  */
 function ImageViewerQ({ images, index, onStep, onClose }) {
 	const image = images[index];
 	const [brokenId, setBrokenId] = useStateQ(null);
 	const isBroken = brokenId === image.id;
+	const zoom = useViewerZoomQ(image.id);
+	const hand = usePictureHandQ(zoom.apply);
+	useViewerKeysQ({ zoom, index, count: images.length, onStep });
+	useViewerWheelQ(zoom);
+	return (
+		<DetailSurface open bare variant="fullscreen" title={image.name} onClose={onClose} panelClassName="queue-viewer" bodyClassName="queue-viewer-body">
+			<figure ref={zoom.figureRef} className={`queue-viewer-figure${zoom.view ? " is-zoomed" : ""}`} {...hand}>
+				{isBroken ? <BrokenImageQ name={image.name} /> : <img src={getImageUrlQ(image.id)} alt={image.name} width={image.width} height={image.height} draggable={false} className={zoom.isEased ? "is-eased" : undefined} style={getPictureStyleQ(zoom)} onLoad={zoom.measure} onError={() => setBrokenId(image.id)} />}
+			</figure>
+			<ViewerBarQ image={image} index={index} count={images.length} isBroken={isBroken} zoom={zoom} onStep={onStep} onClose={onClose} />
+		</DetailSurface>
+	);
+}
+
+/**
+ * The shown image's zoom: its frame, read once its picture has loaded and again when the stage changes size, and its view.
+ * @returns `apply(getNext, isEased)` moves the view, a no-op before the picture has loaded; `act` runs one of the bar's or the keys' acts
+ */
+function useViewerZoomQ(imageId) {
+	const figureRef = useRefQ(null);
+	const unread = { imageId, frame: null, view: null, isEased: false };
+	const [state, setState] = useStateQ(unread);
+	// set while rendering → another image never paints with the last one's zoom, and coming back to an image starts at fit
+	if (state.imageId !== imageId) setState(unread);
+	const apply = useCallbackQ((getNext, isEased = false) => setState((prev) => (prev.frame === null ? prev : { ...prev, view: getNext(getBoundViewQ(prev.view, prev.frame), prev.frame), isEased })), []);
+	const act = useCallbackQ((step) => apply((view, frame) => getActedViewQ(view, frame, step), step.kind !== "pan"), [apply]);
+	const measure = useCallbackQ(() => {
+		const frame = getPictureFrameQ(figureRef.current);
+		setState((prev) => ({ ...prev, frame, isEased: false }));
+	}, []);
+	const hasFrame = state.frame !== null;
+	useEffectQ(() => {
+		if (!hasFrame || typeof ResizeObserver === "undefined") return undefined;
+		const observer = new ResizeObserver(measure);
+		observer.observe(figureRef.current);
+		return () => observer.disconnect();
+	}, [hasFrame, measure]);
+	return { figureRef, frame: state.frame, view: state.frame && getBoundViewQ(state.view, state.frame), isEased: state.isEased, apply, act, measure };
+}
+
+/** The stage, the picture's natural size and its fitted level, read off the drawn picture; a transform changes none of them. */
+function getPictureFrameQ(figure) {
+	const picture = figure?.querySelector("img");
+	if (!picture?.naturalWidth) return null;
+	const [natural, drawn] = [{ width: picture.naturalWidth, height: picture.naturalHeight }, getComputedStyle(picture)];
+	return { stage: { width: figure.clientWidth, height: figure.clientHeight }, natural, fit: Math.min(parseFloat(drawn.width) / natural.width, parseFloat(drawn.height) / natural.height) };
+}
+
+function getPictureStyleQ({ view, frame }) {
+	return view ? { transform: `translate(${view.x}px, ${view.y}px) scale(${view.level / frame.fit})` } : undefined;
+}
+
+function useViewerKeysQ({ zoom: { view, act }, index, count, onStep }) {
+	const isZoomed = view !== null;
 	useEffectQ(() => {
 		const onKey = (event) => {
-			const next = getSteppedIndexQ(index, images.length, event.key);
+			const next = getViewerKeyActQ(event, { isZoomed, index, count });
 			if (next === null) return;
 			event.preventDefault();
-			onStep(next);
+			if (next.kind === "step") onStep(next.index);
+			else act(next);
 		};
 		document.addEventListener("keydown", onKey);
 		return () => document.removeEventListener("keydown", onKey);
-	}, [index, images.length, onStep]);
-	return (
-		<DetailSurface open bare variant="fullscreen" title={image.name} onClose={onClose} panelClassName="queue-viewer" bodyClassName="queue-viewer-body">
-			<figure className="queue-viewer-figure">
-				{isBroken ? <BrokenImageQ name={image.name} /> : <img src={getImageUrlQ(image.id)} alt={image.name} width={image.width} height={image.height} onError={() => setBrokenId(image.id)} />}
-			</figure>
-			<ViewerBarQ image={image} index={index} count={images.length} isBroken={isBroken} onStep={onStep} onClose={onClose} />
-		</DetailSurface>
-	);
+	}, [isZoomed, index, count, onStep, act]);
 }
 
 function ShowEarlierQ({ isBusy, onShow, busyLabel = "Loading…" }) {
 	return <BusyButtonQ className="btn ghost sm queue-earlier" label="Show earlier" busyLabel={busyLabel} isBusy={isBusy} onPress={onShow} />;
 }
 
-// the name gives way first; the place is never cut (base.css → .queue-viewer-name)
-function ViewerBarQ({ image, index, count, isBroken, onStep, onClose }) {
+// a native listener → React's own wheel listener is passive and cannot keep the page still; with Ctrl or Cmd the wheel is the browser's zoom
+function useViewerWheelQ({ figureRef, apply }) {
+	useEffectQ(() => {
+		const figure = figureRef.current;
+		if (!figure) return undefined;
+		const onWheel = (event) => {
+			if (event.ctrlKey || event.metaKey) return;
+			event.preventDefault();
+			const point = getStagePointQ(event);
+			apply((view, frame) => getScaledViewQ(view, frame, getWheelFactorQ(event, frame.stage.height), point));
+		};
+		figure.addEventListener("wheel", onWheel, { passive: false });
+		return () => figure.removeEventListener("wheel", onWheel);
+	}, [figureRef, apply]);
+}
+
+/**
+ * The figure's pointer handlers: a drag pans, two fingers zoom, a double tap or a double-click goes between fitted and enlarged.
+ * A touch double tap is read here, a mouse's from the browser (its speed is the reader's own setting) → a tap that sends both counts once.
+ */
+function usePictureHandQ(apply) {
+	const hand = useRefQ({ points: new Map(), down: null, tap: null, isTouch: false });
+	const toggle = (point) => apply((view, frame) => getToggledViewQ(view, frame, point), true);
+	const onPointerDown = (event) => {
+		// Ctrl with the main button is a Mac's right-click
+		if (event.button === 0 && !event.ctrlKey) setPressQ(hand.current, event);
+	};
+	const onPointerCancel = (event) => {
+		hand.current.points.delete(event.pointerId);
+		hand.current.tap = null;
+	};
+	const onPointerMove = (event) => {
+		const { points } = hand.current;
+		if (!points.has(event.pointerId)) return;
+		// no button held → the release never reached the page (a menu, another window)
+		if (event.buttons === 0) return onPointerCancel(event);
+		const from = [...points.values()];
+		points.set(event.pointerId, getStagePointQ(event));
+		const to = [...points.values()];
+		apply((view, frame) => getDraggedViewQ(view, frame, from, to));
+	};
+	const onPointerUp = (event) => {
+		if (!hand.current.points.delete(event.pointerId)) return;
+		const up = { ...getStagePointQ(event), at: event.timeStamp };
+		const { tap, isDouble } = getLiftQ(hand.current, up);
+		hand.current.tap = tap;
+		if (isDouble) toggle(up);
+	};
+	const onDoubleClick = (event) => {
+		if (!hand.current.isTouch) toggle(getStagePointQ(event));
+	};
+	return { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onDoubleClick };
+}
+
+// one pointer more in the hand; only a lone one can be a tap
+function setPressQ(hand, event) {
+	event.currentTarget.setPointerCapture(event.pointerId);
+	const point = getStagePointQ(event);
+	hand.points.set(event.pointerId, point);
+	hand.isTouch = event.pointerType === "touch";
+	hand.down = hand.points.size === 1 ? { ...point, at: event.timeStamp } : null;
+}
+
+// a pointer's place on the figure, from its centre
+function getStagePointQ({ currentTarget, clientX, clientY }) {
+	const box = currentTarget.getBoundingClientRect();
+	return { x: clientX - box.left - box.width / 2, y: clientY - box.top - box.height / 2 };
+}
+
+// the name gives way first; the place is never cut (base.css → .queue-viewer-name); a step's title names its arrow only where the arrow steps
+function ViewerBarQ({ image, index, count, isBroken, zoom, onStep, onClose }) {
+	const isZoomed = zoom.view !== null;
 	return (
 		<div className="queue-viewer-bar">
 			<span className="queue-viewer-name">
@@ -3804,12 +4025,60 @@ function ViewerBarQ({ image, index, count, isBroken, onStep, onClose }) {
 				<span className="queue-viewer-size">{` · ${getSizeTextQ(image.bytes)}`}</span>
 				<span className="queue-viewer-place">{` · ${index + 1} of ${count}`}</span>
 			</span>
-			<button type="button" className="btn ghost sm icon" aria-label="Previous image" title="Previous image (←)" disabled={index === 0} onClick={() => onStep(index - 1)}><Icon name="chevron-left" size={16} /></button>
-			<button type="button" className="btn ghost sm icon" aria-label="Next image" title="Next image (→)" disabled={index === count - 1} onClick={() => onStep(index + 1)}><Icon name="chevron-right" size={16} /></button>
+			<ZoomControlsQ zoom={zoom} />
+			<button type="button" className="btn ghost sm icon" aria-label="Previous image" title={isZoomed ? "Previous image" : "Previous image (←)"} disabled={index === 0} onClick={() => onStep(index - 1)}><Icon name="chevron-left" size={16} /></button>
+			<button type="button" className="btn ghost sm icon" aria-label="Next image" title={isZoomed ? "Next image" : "Next image (→)"} disabled={index === count - 1} onClick={() => onStep(index + 1)}><Icon name="chevron-right" size={16} /></button>
 			<DownloadImageQ id={image.id} isBroken={isBroken} />
 			<button type="button" className="btn ghost sm icon" aria-label="Close" title="Close (Esc)" onClick={onClose}><Icon name="x" size={16} /></button>
 		</div>
 	);
+}
+
+/** Zoom out, the level, Zoom in, Fit; on a phone one button that goes between fitted and enlarged. None works before the picture has loaded, or when it cannot be. */
+function ZoomControlsQ({ zoom: { frame, view, apply, act } }) {
+	const isPhone = usePhoneQ();
+	const level = view?.level ?? frame?.fit;
+	const spoken = useSpokenZoomQ(view?.level ?? null);
+	const groupRef = useKeptFocusQ(isPhone);
+	const fit = <ZoomButtonQ label="Fit to window" title="Fit to window (0)" glyph="maximize" isOff={!view} onPress={() => act(ZOOM_FIT_Q)} />;
+	const enlarge = <ZoomButtonQ label="Enlarge image" title="Enlarge image" glyph="plus" isOff={!frame} onPress={() => apply(getToggledViewQ, true)} />;
+	return (
+		<div ref={groupRef} role="group" aria-label="Zoom" className="queue-viewer-zoom">
+			{isPhone ? (view ? fit : enlarge) : (
+				<>
+					<ZoomButtonQ label="Zoom out" title="Zoom out (-)" glyph="minus" isOff={!view} onPress={() => act(ZOOM_OUT_Q)} />
+					<span className="queue-viewer-level">{frame && <><span className="sr-only">Zoom </span>{getLevelTextQ(level)}</>}</span>
+					<ZoomButtonQ label="Zoom in" title="Zoom in (+)" glyph="plus" isOff={!frame || level >= getLevelMaxQ(frame)} onPress={() => act(ZOOM_IN_Q)} />
+					{fit}
+				</>
+			)}
+			<span role="status" className="sr-only">{spoken}</span>
+		</div>
+	);
+}
+
+// a focused control that leaves with its layout drops the focus on the page → the viewer's panel takes it
+function useKeptFocusQ(isPhone) {
+	const groupRef = useRefQ(null);
+	useEffectQ(() => {
+		if (document.activeElement === document.body) groupRef.current?.closest('[role="dialog"]')?.focus();
+	}, [isPhone]);
+	return groupRef;
+}
+
+// aria-disabled, never disabled → a control that reaches its limit under the finger or the keyboard keeps the focus in the viewer
+function ZoomButtonQ({ label, title, glyph, isOff, onPress }) {
+	return <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-disabled={isOff || undefined} onClick={isOff ? undefined : onPress}><Icon name={glyph} size={16} /></button>;
+}
+
+// the level the reader's own zoom came to rest at; nothing is said while the viewer opens at fit
+function useSpokenZoomQ(level) {
+	const [text, setText] = useStateQ("");
+	useEffectQ(() => {
+		const timer = setTimeout(() => setText((prev) => (level === null ? prev && "Fitted to the window" : `Zoom ${getLevelTextQ(level)}`)), ZOOM_Q.SPEAK_MS);
+		return () => clearTimeout(timer);
+	}, [level]);
+	return text;
 }
 
 // the serve route's download flag → the server names the file; an image that did not load has nothing to save
@@ -3824,12 +4093,104 @@ function getSteppedIndexQ(index, count, key) {
 	return next === index || next < 0 || next >= count ? null : next;
 }
 
+/** Any view brought inside the limits: at fit → null, past the maximum → the maximum; a side larger than the stage never shows past its edge, a smaller one stays centred. */
+function getBoundViewQ(view, frame) {
+	if (view === null || view.level <= frame.fit * ZOOM_Q.FIT_SLACK) return null;
+	const level = Math.min(view.level, getLevelMaxQ(frame));
+	const getBound = (offset, side) => {
+		const reach = Math.max(0, (frame.natural[side] * level - frame.stage[side]) / 2);
+		return Math.min(reach, Math.max(-reach, offset));
+	};
+	return { level, x: getBound(view.x, "width"), y: getBound(view.y, "height") };
+}
+
+function getLevelMaxQ({ fit }) {
+	return Math.max(1, fit * ZOOM_Q.FITS.MAX);
+}
+
+/** The view at a level, the image pixel under the point held there. */
+function getZoomedViewQ(view, frame, level, point = STAGE_CENTRE_Q) {
+	const from = view ?? { level: frame.fit, ...STAGE_CENTRE_Q };
+	// held to the limits before the offset is worked out → at the maximum a further zoom moves nothing
+	const target = Math.min(getLevelMaxQ(frame), Math.max(frame.fit, level));
+	const ratio = target / from.level;
+	return getBoundViewQ({ level: target, x: point.x - (point.x - from.x) * ratio, y: point.y - (point.y - from.y) * ratio }, frame);
+}
+
+function getScaledViewQ(view, frame, factor, point) {
+	return getZoomedViewQ(view, frame, (view?.level ?? frame.fit) * factor, point);
+}
+
+/** Fitted ↔ enlarged: natural size, or twice the fitted size where that is larger. */
+function getToggledViewQ(view, frame, point) {
+	return view === null ? getZoomedViewQ(null, frame, Math.max(1, frame.fit * ZOOM_Q.FITS.ENLARGED), point) : null;
+}
+
+/** The view after one of the bar's or the keys' acts (ZOOM_KEYS_Q, PAN_KEYS_Q). */
+function getActedViewQ(view, frame, act) {
+	if (act.kind === "pan") return getPannedViewQ(view, frame, act.by);
+	return act.kind === "fit" ? null : getScaledViewQ(view, frame, act.factor);
+}
+
+function getPannedViewQ(view, frame, by) {
+	return view === null ? null : getBoundViewQ({ ...view, x: view.x + by.x, y: view.y + by.y }, frame);
+}
+
+/**
+ * One pointer pans, two zoom by their distance around the point between them and pan with it.
+ * @param from - the held pointers' places before the move, in the order they came down
+ * @param to - the same pointers after it
+ */
+function getDraggedViewQ(view, frame, from, to) {
+	const [start, end] = [getSpanQ(from), getSpanQ(to)];
+	const zoomed = from.length < 2 ? view : getScaledViewQ(view, frame, end.distance / start.distance, start);
+	return getPannedViewQ(zoomed, frame, { x: end.x - start.x, y: end.y - start.y });
+}
+
+// the first two pointers' middle and distance (one pointer: its own place); 1 px at least → two on one spot never divide by 0
+function getSpanQ([first, second = first]) {
+	return { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2, distance: Math.max(1, Math.hypot(first.x - second.x, first.y - second.y)) };
+}
+
+/** A key's act on the viewer; with Ctrl, Cmd or Alt it is the browser's own → null. The arrows step at fit and pan while zoomed. */
+function getViewerKeyActQ({ key, ctrlKey, metaKey, altKey }, { isZoomed, index, count }) {
+	if (ctrlKey || metaKey || altKey) return null;
+	if (Object.hasOwn(ZOOM_KEYS_Q, key)) return ZOOM_KEYS_Q[key];
+	if (isZoomed) return Object.hasOwn(PAN_KEYS_Q, key) ? PAN_KEYS_Q[key] : null;
+	const next = getSteppedIndexQ(index, count, key);
+	return next === null ? null : { kind: "step", index: next };
+}
+
+// a wheel tells its turn in pixels, lines or pages (WheelEvent.deltaMode); equal turns up and down undo each other
+function getWheelFactorQ({ deltaY, deltaMode }, stageHeight) {
+	const px = deltaY * [1, ZOOM_Q.WHEEL.LINE_PX, stageHeight][deltaMode];
+	return ZOOM_Q.STEP ** (-px / ZOOM_Q.WHEEL.NOTCH_PX);
+}
+
+/** What a pointer's lift makes: the tap kept for the next one, and whether it closes a double tap. A swipe is no tap, wherever it ends. */
+function getLiftQ({ isTouch, down, tap }, up) {
+	const isTap = isTouch && isSameTapQ(down, up);
+	const isDouble = isTap && isSameTapQ(tap, up);
+	return { tap: isTap && !isDouble ? up : null, isDouble };
+}
+
+// down → up of one tap, and the tap before it → this one
+function isSameTapQ(from, to) {
+	return from !== null && to.at - from.at <= ZOOM_Q.TAP.MS && Math.hypot(to.x - from.x, to.y - from.y) <= ZOOM_Q.TAP.PX;
+}
+
+function getLevelTextQ(level) {
+	return `${Math.round(level * 100)}%`;
+}
+
 /** A row per recipient; from five on, one roll-up line opens the received and waiting ones while the not received, not reachable and next turn ones stay listed under it. */
-function RecipientsQ({ copies, pageNames, busy, onResend }) {
+function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
+	const busy = queue?.busy;
+	const acts = useItemActsQ({ items: copies, queue, onAct: queue?.orders.act, focusAt: `#${ORDER_ID_PREFIX_Q}${entryId}` });
 	const resendable = copies.filter((copy) => copy.canResend).map((copy) => copy.id);
 	const isRolledUp = copies.length >= ORDERS_Q.ROLL_UP_FROM;
 	const isOutside = (copy) => !isRolledUp || SHOWN_RECEIPTS_Q.includes(getReceiptQ(copy));
-	const list = (shown) => <ul className="queue-recipients" aria-label="Recipients">{shown.map((copy) => <RecipientRowQ key={copy.id} copy={copy} pageNames={pageNames} busy={busy} onResend={onResend} />)}</ul>;
+	const list = (shown) => <ul className="queue-recipients" aria-label="Recipients">{shown.map((copy) => <RecipientRowQ key={copy.id} copy={copy} pageNames={pageNames} busy={busy} acts={acts.getButtons(copy)} onResend={onResend} />)}</ul>;
 	const [counts, ...badges] = getRollUpFactsQ(copies);
 	return (
 		<>
@@ -3841,6 +4202,7 @@ function RecipientsQ({ copies, pageNames, busy, onResend }) {
 			)}
 			{copies.some(isOutside) && list(copies.filter(isOutside))}
 			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.includes(busy?.id)} onPress={() => onResend(resendable)} />}
+			{acts.dialog}
 		</>
 	);
 }
@@ -3856,11 +4218,11 @@ function RollUpCountsQ({ parts }) {
 	);
 }
 
-// `7 sessions · 5 received · 1 not yet · 1 next turn · 1 not reachable` + the amber `1 not received`; a zero count is left out
+// `7 sessions · 4 received · 1 not yet · 1 next turn · 1 not reachable · 1 removed` + the amber `1 not received`; a zero count is left out, and an order's only owner end is a removal
 function getRollUpFactsQ(copies) {
 	const receipts = copies.map(getReceiptQ);
 	const counted = (receipt) => getReceiptCountQ(receipts, receipt);
-	const parts = [`${copies.length} sessions`, `${counted("received")} received`, `${counted("notYet")} not yet`, `${counted("nextTurn")} next turn`, `${counted("notReachable")} not reachable`].filter((part, index) => index === 0 || !part.startsWith("0 "));
+	const parts = [`${copies.length} sessions`, `${counted("received")} received`, `${counted("notYet")} not yet`, `${counted("nextTurn")} next turn`, `${counted("notReachable")} not reachable`, `${counted("ended")} removed`].filter((part, index) => index === 0 || !part.startsWith("0 "));
 	const failed = counted("notReceived");
 	return [{ parts }, ...(failed > 0 ? [getNotReceivedFactQ(failed)] : [])];
 }
@@ -3870,21 +4232,34 @@ function getOrderTextQ(item) {
 	return item.kind === "report" ? (item.answer?.text ?? "") : item.body;
 }
 
-// the session name and its receipt, and nothing else; Resend only where the queue names it (canResend); a refused resend says why under the row
-function RecipientRowQ({ copy, pageNames = null, busy, onResend }) {
+// a receipt's time, then the item a sent-on reply came from: `Received · 14:52 · sent on from #41`
+function getRecipientFactsQ(copy) {
+	const time = getReceiptQ(copy) === "received" && copy.deliveredAt ? formatKstTime(copy.deliveredAt) : copy.ownerWithdrawnAt && getTimeOnDayQ(copy.ownerWithdrawnAt, copy.answeredAt, getEndTimeQ);
+	const from = copy.sentOn?.fromId && `sent on from #${copy.sentOn.fromId}`;
+	return [getCopyReceiptFactQ(copy), ...[time, from].filter(Boolean).map((text) => ({ text }))];
+}
+
+/**
+ * The session name and its receipt; Resend only where the queue names it (canResend); a refused act says why under the row.
+ * @param acts - Remove and Send to another session where the server allows them (useItemActsQ), on a line of their own: the row's one line has no room
+ */
+function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 	const idPrefix = getPageIdQ(copy.session.sessionIdPrefix, pageNames);
-	const receipt = getReceiptQ(copy);
-	const time = receipt === "received" && copy.deliveredAt ? [{ text: formatKstTime(copy.deliveredAt) }] : [];
-	const refusal = busy?.error?.id === copy.id ? busy.error.message : null;
+	const { isBusy, error } = getItemBusyQ(busy, copy.id);
 	return (
 		<>
 			<li className="queue-recipient">
 				<span className="queue-recipient-name" title={copy.session.name}><ItemSessionNameQ session={copy.session} /></span>
 				{idPrefix !== undefined && <MachineString>{idPrefix}</MachineString>}
-				<RowFactsQ facts={[getReceiptFactQ(receipt), ...time]} />
-				{copy.canResend && <BusyButtonQ className="btn sm" label="Resend" busyLabel="Resending…" isBusy={busy?.id === copy.id} onPress={() => onResend([copy.id])} />}
+				<RowFactsQ facts={getRecipientFactsQ(copy)} />
+				{copy.canResend && <BusyButtonQ className="btn sm" label="Resend" busyLabel="Resending…" isBusy={isBusy} onPress={() => onResend([copy.id])} />}
 			</li>
-			{refusal && <li className="queue-recipient-refusal"><ToneLineQ tone="crit" role="alert" isTextToned>{refusal}</ToneLineQ></li>}
+			{acts.length > 0 && (
+				<li className="queue-recipient-acts">
+					{acts.map((act) => <button key={act.label} type="button" className="btn sm" aria-disabled={isBusy || undefined} onClick={isBusy ? undefined : act.onPress}>{act.label}</button>)}
+				</li>
+			)}
+			{error && <li className="queue-recipient-refusal"><ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ></li>}
 		</>
 	);
 }
@@ -4234,30 +4609,171 @@ function getRedactionOutcomeQ(answers) {
 	return { error: getOutageStepQ(failed[0]) ?? `Refused: ${getAnswerDetailQ(failed[0])}.` };
 }
 
-/** The confirmation over the sheet: no outside close, focus on Cancel, the commit last; the error slot holds its line. */
 function RedactConfirmQ({ redaction }) {
-	const { target, isBusy } = redaction;
+	const { target, isBusy, error, cancel, confirm } = redaction;
+	const names = getNameListQ(target.copies.map((copy) => copy.session.name));
+	return (
+		<ConfirmQ title="Redact this relay's text?" commit={{ label: "Redact text", busyLabel: "Redacting…", onPress: confirm }} isBusy={isBusy} error={error} onCancel={cancel}>
+			<p className="fs-body text-dim">{`${getSenderLabelQ(target.item.relay.sender)} sent it to ${names}. The text becomes a fixed marker, for good. Who sent it, who received it and when all stay. A session that already received it keeps what it read.`}</p>
+		</ConfirmQ>
+	);
+}
+
+/** The confirmation of an act on an item: no outside close, focus on Cancel, the commit last; the error slot holds its line. */
+function ConfirmQ({ title, commit, isBusy, error, onCancel, children }) {
 	const cancelRef = useRefQ(null);
+	const alertRef = useRefQ(null);
 	const placeRef = useRefQ(null);
 	const place = useSheetColumnQ(placeRef);
 	// the surface opens on its panel → focus moved on after its mount effect, so the dialog is entered on Cancel (spec §9.9)
 	useEffectQ(() => cancelRef.current?.focus(), []);
-	const names = getNameListQ(target.copies.map((copy) => copy.session.name));
+	// a long dialog's body scrolls → its line may arrive below what is drawn
+	useEffectQ(() => { if (error !== null) alertRef.current?.scrollIntoView({ block: "nearest" }); }, [error]);
 	const footer = (
 		<>
-			<button ref={cancelRef} type="button" className="btn secondary ml-auto" aria-disabled={isBusy} onClick={isBusy ? undefined : redaction.cancel}>Cancel</button>
-			<BusyButtonQ className="btn primary" label="Redact text" busyLabel="Redacting…" isBusy={isBusy} onPress={redaction.confirm} />
+			<button ref={cancelRef} type="button" className="btn secondary ml-auto" aria-disabled={isBusy} onClick={isBusy ? undefined : onCancel}>Cancel</button>
+			<BusyButtonQ className="btn primary" label={commit.label} busyLabel={commit.busyLabel} isBusy={isBusy} onPress={commit.onPress} />
 		</>
 	);
 	return (
 		<div ref={placeRef} className="queue-confirm-place" style={place}>
-			<DetailSurface open variant="confirm" suppressOutsideClose onClose={isBusy ? () => undefined : redaction.cancel} title="Redact this relay's text?" footer={footer}>
-				<p className="fs-body text-dim">{`${getSenderLabelQ(target.item.relay.sender)} sent it to ${names}. The text becomes a fixed marker, for good. Who sent it, who received it and when all stay. A session that already received it keeps what it read.`}</p>
-				<p role="alert" className="fs-meta queue-relay-error">
-					{redaction.error !== null && <><span aria-hidden="true" className="text-crit">{`${TONE_GLYPH.crit} `}</span>{redaction.error}</>}
+			<DetailSurface open variant="confirm" suppressOutsideClose onClose={isBusy ? () => undefined : onCancel} title={title} footer={footer}>
+				{children}
+				<p ref={alertRef} role="alert" className="fs-meta queue-relay-error">
+					{error !== null && <><span aria-hidden="true" className="text-crit">{`${TONE_GLYPH.crit} `}</span>{error}</>}
 				</p>
 			</DetailSurface>
 		</div>
+	);
+}
+
+// the owner's two ends of a stuck item: the route's name, the server's flag that allows it, its button and its dialog
+const ITEM_ACTS_Q = [
+	{ action: "remove", flag: "canRemove", label: "Remove", Confirm: RemoveConfirmQ },
+	{ action: "send-on", flag: "canSendOn", label: "Send to another session", Confirm: SendOnConfirmQ },
+];
+
+/**
+ * Remove and Send to another session over `items`: a button only where the server's flag allows the act, asked in its dialog first.
+ * A refusal keeps the dialog open; a taken act closes it, and so does a re-read that no longer allows the act.
+ * @param onAct - sends `(id, action, body)`, true once the server took it
+ * @param focusAt - selector of what takes the focus once the button that asked is gone
+ * @returns `{ getButtons(item), dialog }`
+ */
+function useItemActsQ({ items, queue, onAct, focusAt }) {
+	const [asked, setAsked] = useStateQ(null);
+	const item = items.find((one) => one.id === asked?.id);
+	const isAllowed = asked !== null && item?.[asked.act.flag] === true;
+	const leave = () => {
+		setAsked(null);
+		window.document?.querySelector(focusAt)?.focus({ preventScroll: true });
+	};
+	useEffectQ(() => { if (asked !== null && !isAllowed) leave(); }, [asked, isAllowed]);
+	const send = async (body) => {
+		setAsked({ ...asked, hasSent: true });
+		if (await onAct(item.id, asked.act.action, body)) leave();
+	};
+	const getButtons = (one) => ITEM_ACTS_Q.filter((act) => one[act.flag] === true)
+		.map((act) => ({ label: act.label, onPress: () => setAsked({ id: one.id, act, hasSent: false }) }));
+	if (!isAllowed) return { getButtons, dialog: null };
+	const { isBusy, error } = getItemBusyQ(queue.busy, item.id);
+	// that refusal may still be an earlier act's → shown here only once this dialog has sent
+	return { getButtons, dialog: <asked.act.Confirm item={item} queue={queue} confirm={{ isBusy, error: asked.hasSent ? error : null, cancel: () => setAsked(null), send }} /> };
+}
+
+// what the owner's word on an item is called, in both dialogs
+const OWNER_WORD_Q = { decision: "your answer", report: "your reply", message: "this order" };
+
+// an unconfirmed delivery may have been read → no dialog promises that the session never saw the words
+function getReadBeforeQ(item) {
+	return item.status === "open" ? "" : `If it read ${OWNER_WORD_Q[item.kind]} before, that notice says not to act. `;
+}
+
+function RemoveConfirmQ({ item, confirm }) {
+	const loss = item.status === "open" ? "will get no answer to it" : `will not get ${OWNER_WORD_Q[item.kind]}`;
+	return (
+		<ConfirmQ title={item.kind === "message" ? "Remove this order?" : "Remove this item?"} commit={{ label: "Remove", busyLabel: "Removing…", onPress: () => confirm.send({}) }}
+			isBusy={confirm.isBusy} error={confirm.error} onCancel={confirm.cancel}>
+			<p className="fs-body text-dim">
+				<FootNameQ session={item.session} />
+				{` ${loss}. It gets a notice of the removal, which approves nothing. ${getReadBeforeQ(item)}${item.scanApproval ? "Its approval request is dropped. " : ""}This cannot be undone.`}
+			</p>
+		</ConfirmQ>
+	);
+}
+
+/** Where a recorded answer goes: what is sent, as plain text, then one receiver out of the live sessions, none picked for the owner. The request carries exactly the row picked. */
+function SendOnConfirmQ({ item, queue, confirm }) {
+	const [receiverId, setReceiverId] = useStateQ(null);
+	const [isMissing, setMissing] = useStateQ(false);
+	const receivers = getReceiversQ(item, queue.sessions.region.data?.sessions ?? []);
+	const receiver = receivers.find((row) => row.id === receiverId) ?? null;
+	const send = () => {
+		if (receiver !== null) return confirm.send({ sessionId: receiver.id });
+		setMissing(true);
+		window.document?.getElementById(`queue-receiver-${receivers[0]?.id}`)?.focus();
+	};
+	const error = confirm.error ?? (isMissing && receiver === null ? "Pick the session that gets it." : null);
+	return (
+		<ConfirmQ title={`Send ${OWNER_WORD_Q[item.kind]} to another session?`} commit={{ label: "Send", busyLabel: "Sending…", onPress: send }} isBusy={confirm.isBusy} error={error} onCancel={confirm.cancel}>
+			<Stack gap="list">
+				<SendOnFactsQ item={item} />
+				<fieldset className="queue-options">
+					<legend>Send it to</legend>
+					{receivers.map((row) => <ReceiverRowQ key={row.id} row={row} isChecked={row.id === receiverId} onPick={() => setReceiverId(row.id)} />)}
+					{getReceiverNotesQ(receivers, queue).map((note) => <p key={note} className="fs-meta text-dim">{note}</p>)}
+				</fieldset>
+				<p className="fs-meta text-dim">{SESSIONS_Q.STATEMENT.SHORT}</p>
+				<p className="fs-body text-dim">
+					<FootNameQ session={item.session} />
+					{` gets a notice, not ${OWNER_WORD_Q[item.kind]}. ${getReadBeforeQ(item)}If the receiving session ends first, the monitor may start it again. `}
+					{item.isApprovalClass && "An approval can then be carried out with nobody at its terminal. "}
+					{"This cannot be undone."}
+				</p>
+			</Stack>
+		</ConfirmQ>
+	);
+}
+
+// the question and the answer were written elsewhere → each one text node, never the page's elements
+function SendOnFactsQ({ item }) {
+	const answer = [getPickedOptionTextQ(item) ?? item.answer?.code, item.answer?.text].filter(Boolean).join("\n");
+	const isReport = item.kind === "report";
+	const rows = [
+		[isReport ? "Report" : "Question", item.title],
+		[isReport ? "Reply" : "Answer", answer],
+		["Time", getDatedTimeQ(item.answeredAt)],
+		["Approval", item.isApprovalClass ? "An approval decision. Your answer counts there, once." : "Not an approval decision."],
+	];
+	return <dl className="scan-facts">{rows.map(([label, value]) => <React.Fragment key={label}><dt>{label}</dt><dd dir="auto" className="whitespace-pre-wrap">{value}</dd></React.Fragment>)}</dl>;
+}
+
+// the sessions the server takes as a receiver: live, listed, not the item's own · the item's folder first, where its work most likely goes on
+function getReceiversQ(item, rows) {
+	const others = rows.filter((row) => row.state === "live" && row.isSelectable && row.id !== item.session.id);
+	const isNear = (row) => row.cwd === item.session.cwd;
+	return [...others.filter(isNear), ...others.filter((row) => !isNear(row))];
+}
+
+// why the choice is short: the list not read, nobody else live, or the Account filter hiding the rest
+function getReceiverNotesQ(receivers, queue) {
+	if (queue.sessions.region.data === null) return ["The session list is not loaded yet."];
+	const profile = queue.filter?.profile;
+	return [
+		receivers.length === 0 && "No other live session is listed.",
+		profile && `Only ${profile} sessions are listed: the Account filter is on.`,
+	].filter(Boolean);
+}
+
+function ReceiverRowQ({ row, isChecked, onPick }) {
+	return (
+		<label className="queue-option">
+			<input id={`queue-receiver-${row.id}`} type="radio" className="ctl-radio" name="queue-receiver" value={row.id} checked={isChecked} onChange={onPick} />
+			<span className="min-w-0">
+				<span className="queue-option-head"><span><WhoNameQ who={getSessionWhoQ(row)} /></span></span>
+				<span className="queue-option-reason text-dim"><MachineString>{row.sessionIdPrefix}</MachineString>{` · ${getSessionPlaceQ(row)} · `}<RecipientStateQ mark={getSessionMarkQ(row)} /></span>
+			</span>
+		</label>
 	);
 }
 
@@ -4439,5 +4955,5 @@ function getRelayOutcomeQ(copy) {
 
 export { ScreenQueue };
 // shell reads the nav slot
-const QueueNav = { getQueueNavBadge, getQueueTitle, getPhoneViewport };
+const QueueNav = { getQueueNavBadge, getQueueTitle };
 export { QueueNav };

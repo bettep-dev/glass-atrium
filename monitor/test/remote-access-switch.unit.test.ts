@@ -39,6 +39,7 @@ import {
 } from "../src/server/remote/start.js";
 import type { WaitBound } from "../src/server/wait.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 // the write step's library → its exit-code constants
 const SHELL_LIB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "lib", "ga-remote.sh");
@@ -463,6 +464,7 @@ describe("the Mac page's off overtaking a pending close or open", () => {
   async function buildOffRoute(built: BuiltSwitch, bound: WaitBound = { waitTimeoutMs: WAIT_TIMEOUT_MS }): Promise<OffRoute> {
     const lines: Record<string, unknown>[] = [];
     const app = Fastify({ logger: { level: "info", stream: { write: (line: string) => lines.push(JSON.parse(line)) } } });
+    askForNoOwnerSession(app);
     let registered = [7n];
     await registerRemoteAdminRoutes(app, {
       codes: { open: () => "" },

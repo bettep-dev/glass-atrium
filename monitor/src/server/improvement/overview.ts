@@ -77,11 +77,8 @@ export function buildImprovementOverviewScope(
   // buildOutcomeWhere takes canonicalKeys directly (in-builder gate, mirrors
   // buildProposalWhere/buildActionableProposalWhere).
   const outcomeWhere = buildOutcomeWhere(windowDays, agent, canonicalKeys);
-  // style_ref telemetry window fixed at 7 days, independent of `windowDays`. Agent filter
-  // still applies (drill-down matches the canonical prefixed key). DEV-subset gate appended
-  // to THIS where var alone, over its OWN buildOutcomeWhere call (not outcomeWhere above).
-  // DEV keys derived at runtime from the 'glass-atrium-dev-' prefix. Fail-soft: an empty DEV
-  // set skips the predicate (Prisma.join([]) is invalid SQL).
+  // style_ref telemetry scope: its own fixed window and DEV subset, not outcomeWhere above
+  // (style-ref.ts → buildStyleRefWhere).
   const styleRefWhere = buildStyleRefWhere(agent, canonicalKeys);
   const styleRefEligible = buildStyleRefEligibleFilter();
   return {

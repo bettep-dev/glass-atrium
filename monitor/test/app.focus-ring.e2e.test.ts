@@ -1,7 +1,7 @@
 // The one focus rule read in the running app: a ring shows exactly where :focus-visible matches, so a mouse move draws none
 // and a keyboard move draws the shared ring — route headings, popovers, drawers, in-row controls, disclosures and the agent table alike.
 // Runner: npx tsx --test test/app.focus-ring.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the model config below; every other /api read answers empty.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -29,7 +29,7 @@ const CONFIG = {
   known_models: [MODEL],
   daemon_config_sync: "ok",
   // two agent files → the agent card draws its master box and roving rows
-  agents: ["glass-atrium-dev-android", "glass-atrium-intel-researcher"].map((name) => ({ name, file: `${name}.md`, role: null, pin: MODEL, registered: true })),
+  agents: ["glass-atrium-dev-android", "glass-atrium-intel-researcher"].map((name) => ({ name, file: `${name}.md`, role: null, pin: MODEL, effort: { level: null, release_level: null, source: "unset" }, registered: true })),
   unreadable: [],
 };
 

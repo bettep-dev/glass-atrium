@@ -4,7 +4,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -16,6 +16,9 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { registerTelemetryRoutes } from "../src/server/routes/telemetry.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const TELEMETRY_REGISTRY_DIR_PREFIX = "telemetry-registry-";
 
 // SUITE_MARKER — stamped into each row's cid column and used as the cleanup basis.
 const SUITE_MARKER = `telemetry-test-${randomUUID()}`;
@@ -49,7 +52,7 @@ function makeCid(label: string): string {
 }
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "telemetry-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), TELEMETRY_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -79,7 +82,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, TELEMETRY_REGISTRY_DIR_PREFIX);
 });
 
 test("POST /api/telemetry/activation: happy path — 201 + id + occurred_at", async () => {

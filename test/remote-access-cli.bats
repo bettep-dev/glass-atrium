@@ -19,7 +19,7 @@ setup() {
   : >"${CALLS}" && : >"${ROUTES}" && : >"${REQUESTS}"
   printf '[ports]\nmonitor = 16145\n\n[meta]\ntimezone = "auto"\n' >"${SANDBOX}/config.toml"
   ROUTE_OUT=$'   route to: default\ndestination: default\n    gateway: 192.168.0.1\n  interface: en1\n'
-  ARP_OUT='? (192.168.0.1) at 0:1b:2c:d:4e:5f on en1 ifscope [ethernet]'
+  ARP_OUT='? (192.168.0.1) at 2:1b:2c:d:4e:5f on en1 ifscope [ethernet]'
   WIFI_ADDRESS="192.168.0.10"
   CONFIGD_GLOBAL=""
   CONFIGD_SERVICE=""
@@ -62,7 +62,7 @@ teardown() {
 # Refuses as the monitor's remote-cli gate does (cli-routes.ts → refuseUnlessCli) before any route answers.
 start_monitor_stub() {
   cat >"${SANDBOX}/stub.py" <<'PY'
-import http.server, json, re, sys
+import http.server, json, re, socketserver, sys
 log, routes, portfile = sys.argv[1:4]
 BROWSER = ("sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "origin", "referer", "cookie")
 def route_answer(method, path):
@@ -93,8 +93,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = answer
     def log_message(self, *args):
         pass
-server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-open(portfile, "w").write(str(server.server_port))
+# not HTTPServer: its bind looks up the name of 127.0.0.1, and a host with no answer for it blocks there for seconds
+server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+open(portfile, "w").write(str(server.server_address[1]))
 server.serve_forever()
 PY
   python3 -I "${SANDBOX}/stub.py" "${REQUESTS}" "${ROUTES}" "${SANDBOX}/port" 3>&- &
@@ -185,11 +186,11 @@ configd_service_for() {
 @test "network identity is the gateway and its ARP entry on the route's interface, else unreadable" {
   local good_arp="${ARP_OUT}"
   local rows=(
-    "matching entry|${good_arp}|192.168.0.1|en1 192.168.0.1 00:1b:2c:0d:4e:5f"
+    "matching entry|${good_arp}|192.168.0.1|en1 192.168.0.1 02:1b:2c:0d:4e:5f"
     "no ARP entry, no configd record||192.168.0.1|"
-    "entry on another interface|? (192.168.0.1) at 0:1b:2c:d:4e:5f on en0 ifscope [ethernet]|192.168.0.1|"
+    "entry on another interface|? (192.168.0.1) at 2:1b:2c:d:4e:5f on en0 ifscope [ethernet]|192.168.0.1|"
     "incomplete entry|? (192.168.0.1) at (incomplete) on en1 ifscope [ethernet]|192.168.0.1|"
-    "public gateway|? (8.8.8.8) at 0:1b:2c:d:4e:5f on en1 ifscope [ethernet]|8.8.8.8|"
+    "public gateway|? (8.8.8.8) at 2:1b:2c:d:4e:5f on en1 ifscope [ethernet]|8.8.8.8|"
   )
   local row name gateway expected actual
   for row in "${rows[@]}"; do
@@ -201,13 +202,13 @@ configd_service_for() {
 }
 
 @test "with no ARP entry, network identity is configd's record of the same router on the route's interface" {
-  ARP_OUT='192.168.45.1 (192.168.45.1) -- no entry'
-  ROUTE_OUT=$'    gateway: 192.168.45.1\n  interface: en1\n'
+  ARP_OUT='192.168.0.1 (192.168.0.1) -- no entry'
+  ROUTE_OUT=$'    gateway: 192.168.0.1\n  interface: en1\n'
   CONFIGD_GLOBAL="$(<"${CONFIGD_FIXTURES}/global-ipv4.txt")"
   local name network_interface signature address expected actual count=0
   while IFS='|' read -r name network_interface signature address; do
     CONFIGD_SERVICE="$(configd_service_for "${network_interface}" "${signature}")"
-    expected="en1 192.168.45.1 ${address}"
+    expected="en1 192.168.0.1 ${address}"
     [[ "${address}" != "-" ]] || expected=""
     actual="$(ga_remote_get_network_identity)" || actual=""
     [[ "${actual}" == "${expected}" ]] || { echo "${name}: '${actual}'"; return 1; }
@@ -302,8 +303,8 @@ configd_service_for() {
   IS_TERMINAL=true
   run ga_remote_main trust <<<"trust"
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  [[ "${output}" == *"gateway hardware address: 00:1b:2c:0d:4e:5f"* && "${output}" == *"not authentication"* ]] || return 1
-  [[ "$(atrium_toml_get "[remote_access]" "trusted_networks")" == "192.168.0.1@00:1b:2c:0d:4e:5f" ]] || return 1
+  [[ "${output}" == *"gateway hardware address: 02:1b:2c:0d:4e:5f"* && "${output}" == *"not authentication"* ]] || return 1
+  [[ "$(atrium_toml_get "[remote_access]" "trusted_networks")" == "192.168.0.1@02:1b:2c:0d:4e:5f" ]] || return 1
   run ga_remote_main trust <<<"trust"
   [[ "${status}" -eq 0 && "${output}" == *"already trusted"* ]] || { echo "${output}"; return 1; }
   [[ "$(grep -c apply "${CALLS}")" -eq 1 ]] || return 1
@@ -403,7 +404,7 @@ configd_service_for() {
   # the step's own argv through the public entry reaches the terminal acts, which refuse without a terminal
   local config_before argv
   config_before="$(file_sum "${SANDBOX}/config.toml")"
-  for argv in 'on' 'trust en1 192.168.0.1 00:1b:2c:0d:4e:5f'; do
+  for argv in 'on' 'trust en1 192.168.0.1 02:1b:2c:0d:4e:5f'; do
     # shellcheck disable=SC2086  # a row's argv is split into its words
     run bash "${GA}/glass-atrium" remote ${argv} </dev/null
     [[ "${status}" -eq 4 ]] || { echo "remote ${argv}: ${status} ${output}"; return 1; }
@@ -472,12 +473,12 @@ rendered_access() { grep -E '^ATRIUM_REMOTE_ACCESS=' "${SANDBOX}/monitor/.env"; 
 }
 
 # The network the stubs read, as the monitor hands the confirm's identity to the step: interface, gateway, address.
-SHOWN=(en1 192.168.0.1 00:1b:2c:0d:4e:5f)
+SHOWN=(en1 192.168.0.1 02:1b:2c:0d:4e:5f)
 
 @test "the page's trust writes the network it reads itself when it is the one shown, needs no terminal, and writes it once" {
   write_render_config
   printf '\n[remote_access]\nenabled = true\nport = 16146\n' >>"${SANDBOX}/config.toml"
-  local rows=('new network|0|192.168.0.1@00:1b:2c:0d:4e:5f' 'already trusted|9|192.168.0.1@00:1b:2c:0d:4e:5f')
+  local rows=('new network|0|192.168.0.1@02:1b:2c:0d:4e:5f' 'already trusted|9|192.168.0.1@02:1b:2c:0d:4e:5f')
   local row name want_status want_list others_before
   others_before="$(grep -v '^trusted_networks' "${SANDBOX}/config.toml")"
   for row in "${rows[@]}"; do
@@ -486,7 +487,7 @@ SHOWN=(en1 192.168.0.1 00:1b:2c:0d:4e:5f)
     [[ "${status}" -eq "${want_status}" ]] || { echo "${name}: ${status} ${output}"; return 1; }
     [[ "$(atrium_toml_get "[remote_access]" "trusted_networks")" == "${want_list}" ]] || { echo "${name}: list"; return 1; }
   done
-  grep -q '^ATRIUM_REMOTE_TRUSTED_NETWORKS=192.168.0.1@00:1b:2c:0d:4e:5f$' "${SANDBOX}/monitor/.env" || return 1
+  grep -q '^ATRIUM_REMOTE_TRUSTED_NETWORKS=192.168.0.1@02:1b:2c:0d:4e:5f$' "${SANDBOX}/monitor/.env" || return 1
   [[ "$(grep -v '^trusted_networks' "${SANDBOX}/config.toml")" == "${others_before}" ]] \
     || { echo "a line other than the trusted list changed"; return 1; }
   [[ ! -e "${KEY_DIR}" ]] || { echo "trust touched the key dir"; return 1; }
@@ -496,8 +497,8 @@ SHOWN=(en1 192.168.0.1 00:1b:2c:0d:4e:5f)
 @test "the page's trust exits 10 and writes nothing when the network it reads is not the one shown" {
   write_render_config
   printf '\n[remote_access]\nenabled = true\nport = 16146\n' >>"${SANDBOX}/config.toml"
-  local rows=('another router|en1 192.168.0.254 00:1b:2c:0d:4e:5f' 'another router hardware address|en1 192.168.0.1 00:1b:2c:0d:4e:60'
-    'another link to the same router|en0 192.168.0.1 00:1b:2c:0d:4e:5f')
+  local rows=('another router|en1 192.168.0.254 02:1b:2c:0d:4e:5f' 'another router hardware address|en1 192.168.0.1 02:1b:2c:0d:4e:60'
+    'another link to the same router|en0 192.168.0.1 02:1b:2c:0d:4e:5f')
   local row name shown config_before
   config_before="$(file_sum "${SANDBOX}/config.toml")"
   for row in "${rows[@]}"; do
@@ -511,14 +512,14 @@ SHOWN=(en1 192.168.0.1 00:1b:2c:0d:4e:5f)
 
 @test "the page's trust writes nothing and exits apart for an unreadable network and a malformed trusted list" {
   local rows=("unreadable network||${GA_REMOTE_NETWORK_UNREADABLE}|network identity unreadable"
-    "malformed trusted list|8.8.8.8@00:1b:2c:0d:4e:5f|${GA_REMOTE_CONFIG_MALFORMED}|trusted_networks is malformed")
+    "malformed trusted list|8.8.8.8@02:1b:2c:0d:4e:5f|${GA_REMOTE_CONFIG_MALFORMED}|trusted_networks is malformed")
   local row name trusted want_status want_text config_before
   for row in "${rows[@]}"; do
     IFS='|' read -r name trusted want_status want_text <<<"${row}"
     write_render_config
     if [[ -n "${trusted}" ]]; then
       printf '\n[remote_access]\ntrusted_networks = "%s"\n' "${trusted}" >>"${SANDBOX}/config.toml"
-      ARP_OUT='? (192.168.0.1) at 0:1b:2c:d:4e:5f on en1 ifscope [ethernet]'
+      ARP_OUT='? (192.168.0.1) at 2:1b:2c:d:4e:5f on en1 ifscope [ethernet]'
     else
       ARP_OUT=""
     fi
@@ -552,9 +553,9 @@ SHOWN=(en1 192.168.0.1 00:1b:2c:0d:4e:5f)
 
 @test "the page's write step, run by absolute path, takes on or off alone or trust with a well-formed network, and writes nothing otherwise" {
   local rows=('no act|' 'an unknown act|reissue' 'a second word|on extra' 'a flag|--yes' 'trust with no network|trust'
-    'on with a network|on en1 192.168.0.1 00:1b:2c:0d:4e:5f' 'trust with a public gateway|trust en1 8.8.8.8 00:1b:2c:0d:4e:5f'
-    'trust with an unpadded hardware address|trust en1 192.168.0.1 0:1b:2c:d:4e:5f' 'trust with an interface that is no name|trust en/1 192.168.0.1 00:1b:2c:0d:4e:5f'
-    'trust with a fourth network word|trust en1 192.168.0.1 00:1b:2c:0d:4e:5f extra')
+    'on with a network|on en1 192.168.0.1 02:1b:2c:0d:4e:5f' 'trust with a public gateway|trust en1 8.8.8.8 02:1b:2c:0d:4e:5f'
+    'trust with an unpadded hardware address|trust en1 192.168.0.1 2:1b:2c:d:4e:5f' 'trust with an interface that is no name|trust en/1 192.168.0.1 02:1b:2c:0d:4e:5f'
+    'trust with a fourth network word|trust en1 192.168.0.1 02:1b:2c:0d:4e:5f extra')
   local row name argv config_before
   config_before="$(file_sum "${SANDBOX}/config.toml")"
   for row in "${rows[@]}"; do

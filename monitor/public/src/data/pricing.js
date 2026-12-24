@@ -4,7 +4,7 @@
 // Sources https://www.anthropic.com/pricing · https://docs.anthropic.com/en/docs/about-claude/models/all-models
 
 const TOKEN_RATES = {
-  // claude-fable-5 family — matches the verified DB cost vector (F28)
+  // claude-fable-5 family — matches the verified DB cost vector
   // 5-2: vendor-quoted on all four fields
   // 5-1 is the value the litellm overlay brought in · not a vendor quote — cache_read is the only field that differs from the fable-5 family price (1.00)
   'claude-fable-5-2':   { input:  8.00, output: 40.00, cache_read: 0.20,  cache_creation: 10.00 },
@@ -12,7 +12,8 @@ const TOKEN_RATES = {
   'claude-fable-5':     { input: 10.00, output: 50.00, cache_read: 1.00,  cache_creation: 12.50 },
 
   // claude-opus-5 — priced separately from the opus-4-x generation, so it keeps its own row rather than relying on family-prefix matching
-  // 5-5 is cheaper than opus-5 on every field — without its own row it would resolve to the opus-5 prefix and be billed on every field (cache_read 2.5x)
+  // 5-6 and 5-5 are cheaper than opus-5 on every field — without their own rows they would resolve to the opus-5 prefix and be billed on every field (cache_read 2.5x)
+  'claude-opus-5-6':    { input:  4.00, output: 20.00, cache_read: 0.20,  cache_creation:  5.00 },
   'claude-opus-5-5':    { input:  4.00, output: 20.00, cache_read: 0.20,  cache_creation:  5.00 },
   'claude-opus-5':      { input:  5.00, output: 25.00, cache_read: 0.50,  cache_creation:  6.25 },
 
@@ -28,8 +29,9 @@ const TOKEN_RATES = {
   'claude-opus-4':      { input: 15.00, output: 75.00, cache_read: 1.50,  cache_creation: 18.75 },
 
   // claude-sonnet-5 — 1:1 with the SoT row (a single row with no tier → same price for every date) · the monitor/test/model-config.route.test.ts fixture uses the same notation
-  // 5-5 matches sonnet-5 on every field — its own row exists to keep SoT 1:1 parity (pinned by the OWN_ROW_IDS test)
-  'claude-sonnet-5-5':  { input:  2.00, output: 10.00, cache_read: 0.20,  cache_creation:  2.50 },
+  // 5-6 and 5-5 are cheaper than sonnet-5 on cache_read only — without their own rows they would resolve to the sonnet-5 prefix and be billed 2x on cache_read
+  'claude-sonnet-5-6':  { input:  2.00, output: 10.00, cache_read: 0.10,  cache_creation:  2.50 },
+  'claude-sonnet-5-5':  { input:  2.00, output: 10.00, cache_read: 0.10,  cache_creation:  2.50 },
   'claude-sonnet-5':    { input:  2.00, output: 10.00, cache_read: 0.20,  cache_creation:  2.50 },
 
   // claude-sonnet-4-x family
@@ -70,9 +72,6 @@ function getTokenRate(model) {
   return best === null ? null : rates[best];
 }
 
-// Reference mid-tier model — kept for future per-model rate consumers (cost calculation uses the API cost_usd)
-const TOKEN_RATES_DEFAULT_MODEL = 'claude-sonnet-4-5';
-
 // Token category meta — 1:1 with cost.jsx TOKEN_CATEGORIES + the ModelCostChart mapping · rendered in row order
 // a single --cat-1~4 set so the TokenCategory / TokenStacked / ModelCost cards use the same colour for the same category
 const TOKEN_CATEGORY_RATES = [
@@ -84,12 +83,10 @@ const TOKEN_CATEGORY_RATES = [
 
 window.TOKEN_RATES = TOKEN_RATES;
 window.getTokenRate = getTokenRate;
-window.TOKEN_RATES_DEFAULT_MODEL = TOKEN_RATES_DEFAULT_MODEL;
 window.TOKEN_CATEGORY_RATES = TOKEN_CATEGORY_RATES;
 
 export {
   TOKEN_RATES,
   getTokenRate,
-  TOKEN_RATES_DEFAULT_MODEL,
   TOKEN_CATEGORY_RATES,
 };

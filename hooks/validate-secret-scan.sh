@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# PreToolUse(Write|Edit|Bash) — block on secret-pattern detection.
+# PreToolUse(Bash, NotebookEdit, Write|Edit|MultiEdit) — block on secret-pattern detection. The bindings are the
+# rows lib/ga-env.sh lists for this hook.
 #   Write|Edit channel: scan tool_input.content + tool_input.new_string through scripts/lib/secret-scan.sh, plus a
 #   NotebookEdit's new_source and a MultiEdit-shaped edits[].new_string, each on a line of its own; an Edit of
 #     a readable file is scanned as the whole lines it leaves on disk (SCANNED_FIELD_PY).
@@ -7,7 +8,7 @@
 #     redirected/heredoc'd into a dotenv/secrets file (a secret can otherwise be
 #     written via `echo KEY=... > .env`, fully bypassing the Write|Edit channel).
 # One coherent secret-scan surface — branches on tool_name. Both invocations
-# block with exit 2 on match. Bind this hook to BOTH Write|Edit and Bash.
+# block with exit 2 on match. Bind this hook to the write matchers AND Bash.
 # A Write|Edit whose every match is SEC-013 passes once on the owner's queue approval of exactly those lines
 # (the monitor's consume); otherwise it is refused, plus one line: the request id, or why none was checked.
 set -Eeuo pipefail
@@ -34,7 +35,7 @@ hook_require_python3 "SEC-017" \
   "Secret scan unavailable: python3 is required to parse hook input"
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD CONTENT input blob cmd
+export -n INPUT CMD CONTENT MARKED input blob marked cmd bodies
 INPUT=$(hook_read_input)
 
 # The content patterns and their scan live in the shared scanner, found through this file's real path — a symlinked
@@ -45,6 +46,7 @@ readonly SCANNER="${self%/*}/../scripts/lib/secret-scan.sh"
 readonly SCAN_CLEAN=0
 readonly SCAN_MATCH=3
 readonly SCAN_LIST_FLAG=--list-all
+readonly SCAN_MARKED_FLAG=--kept-marked
 readonly HOOK_LIB_DIR="${self%/*}/lib"
 readonly SCRIPTS_LIB_DIR="${self%/*}/../scripts/lib"
 # the one rule an owner may approve and the monitor routes that bind the approval
@@ -61,10 +63,16 @@ readonly REPLY_CODE_SHAPE='^[a-z_]{1,64}$'
 # An Edit is scanned as it will sit on disk: every line of the rebuilt file that holds a replacement, whole → a secret
 # put together from the edit and the text already on that line (a key finished by a second edit, a value given a
 # credential name) is seen. The file is read once here; when it cannot be rebuilt (no such file, not a regular file,
-# over the cap, not UTF-8, old_string absent or empty) the scan is of new_string alone, as before. Every pattern is an
+# over the cap, not UTF-8, old_string absent or empty) the scan is of new_string alone. Every pattern is an
 # unanchored per-line match and each new_string line lies inside a rebuilt line → the rebuilt lines match whatever
 # new_string alone matches. A line is followed at most EDIT_LINE_REACH_CHARS to each side of a replacement → one edit
 # of a minified file never puts megabytes through the scanner.
+# The same lines are also given marked (get_edited_lines, second value): which characters the edit writes and which
+# it leaves as they are on disk. What old_string and new_string share at their start and at their end is left as it
+# is, so only the part between counts as written. The scanner reports a match only when a character of it is
+# written, or when it runs across a point where text was taken out (scripts/lib/secret-scan.sh, the kept-marked
+# flag) → a key-shaped string the edit writes no part of does not refuse it. A text that holds the mark character
+# itself has no marked form; its lines are scanned whole.
 readonly EDIT_READ_CAP_BYTES=33554432
 readonly EDIT_LINE_REACH_CHARS=65536
 readonly SCANNED_FIELD_PY='import os, re, stat
@@ -86,7 +94,13 @@ def get_edited_lines(ti, new):
     except (OSError, ValueError):
         return None
     left = -1 if ti.get("replace_all") is True else 1
-    parts, spans, pos, size = [], [], 0, 0
+    head = 0
+    while head < min(len(old), len(new)) and old[head] == new[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(old), len(new)) - head and old[len(old) - 1 - tail] == new[len(new) - 1 - tail]:
+        tail += 1
+    parts, spans, written, pos, size = [], [], [], 0, 0
     while left != 0:
         at = current.find(old, pos)
         if at < 0:
@@ -94,6 +108,7 @@ def get_edited_lines(ti, new):
         parts.append(current[pos:at])
         size += at - pos
         spans.append((size, size + len(new)))
+        written.append((size + head, size + len(new) - tail))
         parts.append(new)
         size += len(new)
         pos = at + len(old)
@@ -104,7 +119,8 @@ def get_edited_lines(ti, new):
     rebuilt = "".join(parts)
     ranges = []
     for start, end in spans:
-        first = max(rebuilt.rfind("\n", 0, start) + 1, start - '"${EDIT_LINE_REACH_CHARS}"')
+        first = max(0, start - '"${EDIT_LINE_REACH_CHARS}"')
+        first = max(rebuilt.rfind("\n", first, start) + 1, first)
         last = rebuilt.find("\n", end, end + '"${EDIT_LINE_REACH_CHARS}"')
         if last < 0:
             last = min(len(rebuilt), end + '"${EDIT_LINE_REACH_CHARS}"')
@@ -112,15 +128,47 @@ def get_edited_lines(ti, new):
             ranges[-1][1] = max(ranges[-1][1], last)
         else:
             ranges.append([first, last])
-    return "\n".join(rebuilt[first:last] for first, last in ranges)
-def get_scanned_field(d):
+    plain = "\n".join(rebuilt[first:last] for first, last in ranges)
+    return plain, get_marked_lines(rebuilt, ranges, written)
+def get_marked_lines(rebuilt, ranges, written):
+    # lines and written stretches both run in file order → at_line: the first stretch that does not end before the line
+    marked, at_line = [], 0
+    for first, last in ranges:
+        line_start = first
+        while True:
+            line_end = rebuilt.find("\n", line_start, last)
+            if line_end < 0:
+                line_end = last
+            pieces, at = [], line_start
+            while at_line < len(written) and written[at_line][1] < line_start:
+                at_line += 1
+            place = at_line
+            while place < len(written) and written[place][0] <= line_end:
+                start, end = written[place]
+                place += 1
+                # the part of a written stretch on this line; a point where text was only taken out counts when
+                # it lies on the line
+                if start < end and (end <= at or start >= line_end):
+                    continue
+                start, end = max(start, at), min(end, line_end)
+                pieces += [rebuilt[at:start], rebuilt[start:end]]
+                at = end
+            pieces.append(rebuilt[at:line_end])
+            # written, kept, written, …: a line opens on an empty written piece
+            marked.append("\x1f".join([""] + pieces))
+            if line_end >= last:
+                break
+            line_start = line_end + 1
+    return "\n".join(marked)
+def get_scanned_fields(d):
     ti = d.get("tool_input", {})
     content, new = ti.get("content", ""), ti.get("new_string", "")
     edited = get_edited_lines(ti, new) if d.get("tool_name") == "Edit" else None
     if edited is None:
-        text = content + new
+        text, marked = content + new, None
     else:
-        text = content + "\n" + edited if content else edited
+        text = content + "\n" + edited[0] if content else edited[0]
+        marked = content + "\n" + edited[1] if content else edited[1]
     extras = [ti.get("new_source", "")]
     edits = ti.get("edits", [])
     if not isinstance(edits, list):
@@ -129,15 +177,24 @@ def get_scanned_field(d):
     for extra in extras:
         if extra:
             text += "\n" + extra
-    return get_written_text(text)'
-# payload on stdin, tool_name · command · scanned as the argument → that value's UTF-8 bytes; exit 1 for a payload it
-# cannot read (not JSON, not an object, the value not text)
+            marked = None if marked is None else marked + "\n" + extra
+    # the mark character in the text itself would read as a mark → no marked form, the text is scanned whole
+    if marked is not None and "\x1f" in text:
+        marked = None
+    return get_written_text(text), None if marked is None else get_written_text(marked)
+def get_scanned_field(d):
+    return get_scanned_fields(d)[0]'
+# payload on stdin, tool_name · command · scanned · marked as the argument → that value's UTF-8 bytes; exit 1 for a
+# payload it cannot read (not JSON, not an object, the value not text). marked → the scanned text in the scanner's
+# kept-marked form, nothing when there is none (no Edit of a readable file, or the mark character in the text).
 readonly PAYLOAD_TEXT_PY='import json, sys
 d = json.load(sys.stdin)
 if sys.argv[1] == "tool_name":
     text = get_written_text(d.get("tool_name", ""))
 elif sys.argv[1] == "command":
     text = get_written_text(d.get("tool_input", {}).get("command", ""))
+elif sys.argv[1] == "marked":
+    text = get_scanned_fields(d)[1] or ""
 else:
     text = get_scanned_field(d)
 sys.stdout.buffer.write(text.encode("utf-8"))'
@@ -180,13 +237,15 @@ if not isinstance(value, str) or "\n" in value:
 print(value)'
 
 # Scan a blob through the shared scanner; exit 2 on a match and on any outcome but clean (fail-closed).
-# Args: $1=blob to scan
+# With the blob's kept-marked form the scanner reads that form: a match wholly in text the edit leaves as it is on
+# disk is not one. The approval step binds lines of the blob itself; both forms hold the same lines in the same order.
+# Args: $1=blob to scan · $2=its kept-marked form, empty when there is none
 scan_content() {
-  local blob="${1}" reply="" rc=0
+  local blob="${1}" marked="${2:-}" reply="" rc=0
   [[ -z "${blob}" ]] && return 0
   [[ -f "${SCANNER}" ]] || block_scan_unavailable
   # shellcheck disable=SC2310  # the scanner's status is the verdict, read below
-  reply="$(get_scan_reply "${blob}")" || rc=$?
+  reply="$(get_marked_scan_reply "${blob}" "${marked}")" || rc=$?
   [[ "${rc}" -eq "${SCAN_CLEAN}" ]] && return 0
   if [[ "${rc}" -ne "${SCAN_MATCH}" || ! "${reply}" =~ ^(SEC-[0-9]{3})$'\t'(.+)$ ]]; then
     block_scan_unavailable
@@ -194,7 +253,7 @@ scan_content() {
   local code="${BASH_REMATCH[1]}" name="${BASH_REMATCH[2]}"
   APPROVAL_NOTE=""
   # shellcheck disable=SC2310  # the approval's verdict is its status; every failure inside refuses
-  if [[ "${code}" == "${APPROVABLE_RULE}" ]] && is_approved_write "${blob}"; then return 0; fi
+  if [[ "${code}" == "${APPROVABLE_RULE}" ]] && is_approved_write "${blob}" "${marked}"; then return 0; fi
   emit_error "${code}" "block" \
     "Secret pattern detected: ${name}" \
     "Replace the hardcoded secret with an environment-variable reference (core-security.md -> Secret Management)" \
@@ -205,21 +264,34 @@ scan_content() {
 
 # The scanner's reply over the text, fed by a pipe: a here-string spills to a temp file (bash 3.2 always, newer bash
 # past the pipe buffer); the scanner reads to EOF before it exits → the feed never dies of SIGPIPE.
-# Args: $1=text · $2=scanner flag, optional
+# Args: $1=blob · $2…=scanner flags, optional
 get_scan_reply() {
-  printf '%s\n' "${1}" | "${BASH}" "${SCANNER}" ${2:+"${2}"}
+  local blob="${1}"
+  # shifted, not "${@:2}": with no space in IFS bash 3.2 joins that slice into one argument
+  shift
+  printf '%s\n' "${blob}" | "${BASH}" "${SCANNER}" "$@"
+}
+
+# The scanner's reply over a blob: over its kept-marked form under that flag when there is one, else over the blob.
+# Args: $1=blob · $2=its kept-marked form or empty · $3=one more scanner flag, optional
+get_marked_scan_reply() {
+  if [[ -n "${2}" ]]; then
+    get_scan_reply "${2}" "${SCAN_MARKED_FLAG}" ${3:+"${3}"}
+  else
+    get_scan_reply "${1}" ${3:+"${3}"}
+  fi
 }
 
 # Asks the monitor to consume the owner's approval of this write's SEC-013 lines, within APPROVAL_DEADLINE_S.
 # Returns 0 only on the monitor's pass, with a hash-free log line; else 1 with APPROVAL_NOTE the refusal's added line.
-# Args: $1=scanned blob
+# Args: $1=scanned blob · $2=its kept-marked form or empty
 is_approved_write() {
   local outcome status=0
   APPROVAL_NOTE="${APPROVAL_PREFIX} the approval check could not run; this write stays refused"
   # shellcheck disable=SC2310  # a library that cannot load is a refusal, never an errexit
   set_approval_libs || return 1
   # shellcheck disable=SC2310  # the step's own status is read below; a missed deadline is DEADLINE_STATUS
-  outcome="$(run_with_deadline "${APPROVAL_DEADLINE_S}" get_approval_outcome "${1}" </dev/null)" || status=$?
+  outcome="$(run_with_deadline "${APPROVAL_DEADLINE_S}" get_approval_outcome "${1}" "${2:-}" </dev/null)" || status=$?
   if ((status == DEADLINE_STATUS)); then
     APPROVAL_NOTE="${APPROVAL_PREFIX} the approval check passed its ${APPROVAL_DEADLINE_S} s deadline; this write stays refused"
     return 1
@@ -289,13 +361,13 @@ put_pass_log() {
 
 # The bounded step: list every match, then consume, then register on a refusal. Prints one outcome line —
 # "pass<TAB><request id><TAB><hashes>", "request<TAB><request id>" or "cause<TAB><why no approval was checked>".
-# Args: $1=scanned blob
+# Args: $1=scanned blob · $2=its kept-marked form or empty (the listed lines are then those holding a written match)
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 get_approval_outcome() {
   local rows index code bodies rc=0 reply
   local -a indexes=()
   # shellcheck disable=SC2310  # the scanner's status is the verdict, read below
-  rows="$(get_scan_reply "${1}" "${SCAN_LIST_FLAG}")" || rc=$?
+  rows="$(get_marked_scan_reply "${1}" "${2:-}" "${SCAN_LIST_FLAG}")" || rc=$?
   if ((rc != SCAN_MATCH)) || [[ -z "${rows}" ]]; then
     printf 'cause\tthe scanner could not list the matching lines\n'
     return 0
@@ -312,7 +384,8 @@ get_approval_outcome() {
     return 0
   fi
   rc=0
-  # a raw LF or U+001E is valid nowhere in a JSON payload → the first separator line is this one
+  # a raw U+001E is valid nowhere in a JSON payload (a raw LF is: it is whitespace between tokens) → the first
+  # LF U+001E LF run is this separator
   bodies="$(printf '%s\n\036\n%s\n' "${INPUT}" "${1}" | python3 -I -S -c "${SCAN_APPROVAL_HASH_PY}"$'\n'"${APPROVAL_BODIES_PY}" \
     "${APPROVABLE_RULE}" "${indexes[@]}" 2>/dev/null)" || rc=$?
   case "${rc}" in
@@ -477,6 +550,8 @@ fi
 # Default (Write|Edit): scan combined content + new_string.
 # shellcheck disable=SC2310  # an unreadable payload is a refusal, never an errexit
 CONTENT="$(get_payload_text scanned)" || block_payload_unreadable
+# shellcheck disable=SC2310  # an unreadable payload is a refusal, never an errexit
+MARKED="$(get_payload_text marked)" || block_payload_unreadable
 
-scan_content "${CONTENT}"
+scan_content "${CONTENT}" "${MARKED}"
 exit 0

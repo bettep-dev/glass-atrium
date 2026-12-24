@@ -41,7 +41,7 @@ setup() {
 
   # pwd -P resolves /var -> /private/var so GA_ROOT (pwd -P inside the script)
   # matches the paths the test computes.
-  WORK="$(cd -- "$(mktemp -d -t pubrel-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t pubrel-bats.XXXXXX)"
   SCRIPT="${WORK}/scripts/publish-release.sh"
   MANIFEST="${WORK}/manifest.json"
   OUT="${WORK}/relout"
@@ -174,7 +174,16 @@ teardown() {
 
   run "${SCRIPT}" publish --out "${OUT}"
   [[ "${status}" -eq 4 ]] || return 1
-  [[ "${output}" == *"manifest --check FAILED"* ]] || return 1
+  [[ "${output}" == *"manifest --check FAILED — regenerate with scripts/generate-manifest.sh"* ]] || return 1
+}
+
+@test "publish: a manifest check that cannot answer is refused (exit 4) without the regenerate advice" {
+  printf '#!/usr/bin/env bash\nexit 6\n' >"${WORK}/scripts/generate-manifest.sh"
+
+  run "${SCRIPT}" publish --out "${OUT}"
+  [[ "${status}" -eq 4 ]] || return 1
+  [[ "${output}" == *"manifest --check could not answer (exit 6)"* ]] || return 1
+  [[ "${output}" != *"regenerate with"* ]] || return 1
 }
 
 @test "publish: a manifest without the retired key fails verify_manifest (exit 4)" {
@@ -189,6 +198,7 @@ teardown() {
   run "${SCRIPT}" publish --out "${OUT}"
   [[ "${status}" -eq 4 ]] || return 1
   [[ "${output}" == *"RETIRED key ABSENT"* ]] || return 1
-  [[ "${output}" == *"manifest --check FAILED"* ]] || return 1
+  [[ "${output}" == *"manifest --check FAILED — the retired record is damaged"*"--carry-forward FILE"* ]] || return 1
+  [[ "${output}" != *"regenerate with"* ]] || return 1
   [[ ! -e "${OUT}/glass-atrium-bundle-${MANIFEST_VERSION}.tar.gz" ]] || return 1
 }

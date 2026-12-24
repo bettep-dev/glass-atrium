@@ -40,6 +40,8 @@
 # NotebookEdit carries notebook_path rather than file_path, and the TTL window bounds — never
 # excludes — a crashed holder. This is a protection floor, never total containment.
 
+# An inherited _WORKTREE_LOCK_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _WORKTREE_LOCK_LOADED 2>/dev/null || true
 if [[ -n "${_WORKTREE_LOCK_LOADED:-}" ]]; then
   return 0
 fi
@@ -211,7 +213,7 @@ _worktree_lock_stamp() {
 
 # Load the apply-lock primitive on demand. Lazy because the RELEASE arm (agent-tracker.sh, whose
 # 2-python3-per-fire budget is pinned by agent-tracker.bats) needs none of it.
-# rc 1 = primitive unavailable (partial install) -> reclaim is simply skipped, never a hard failure.
+# rc 1 = primitive unavailable (missing or damaged) -> no lock can be dated, never a hard failure.
 _worktree_lock_load_applylock() {
   if [[ -n "${_WORKTREE_LOCK_APPLYLOCK:-}" ]]; then
     return 0
@@ -259,6 +261,7 @@ _worktree_lock_reclaim() {
 # Acquire the per-worktree write lock for one holder.
 # Args: $1=lock dir $2=holder id.
 # Result: worktree_lock_state ∈ acquired | reentrant | reclaimed | contended | error
+#         error = store unwritable, or another holder's lock that cannot be dated: held or stale is unknown
 #         worktree_lock_other = the other holder's id on contention ("" = record unreadable)
 # Always rc 0 — the caller decides what to do with the state (this arm never blocks).
 worktree_lock_acquire() {
@@ -295,6 +298,9 @@ worktree_lock_acquire() {
     worktree_lock_state="reentrant"
     return 0
   fi
+
+  # GA-ABSORB[handled@worktree_lock_acquire-error-state]: no age → no contention claim, the caller stays silent
+  _worktree_lock_load_applylock || return 0
 
   # GA-ABSORB[handled@contended-fallthrough]: any failed step in this chain falls through to the contended verdict below
   if _worktree_lock_reclaim "${lock_dir}" \

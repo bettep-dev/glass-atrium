@@ -50,7 +50,7 @@ Heading-position suite detail:
 - **A renamed, deleted, demoted or indented heading fails the suite.** The test filters `_split_heading_blocks` on `startswith` the needle and asserts exactly one block, so any of these goes red.
 - **The `[ALL]` suffix is free, the rest of the heading is not**: the test's needle is the prefix `### Turn Budget & Graceful Exit`, used by `find` for the offset and by `startswith` for the block, so the suffix may change while no word before it may.
 - **Never write that heading literal anywhere above its own position**: the test resolves the offset with a first-occurrence find, so a second copy higher up reports the wrong offset.
-- **The test reads the tracked repo copy** (`_TRACKED_GLOBAL_RULES` → `agents/GLASS_ATRIUM_GLOBAL_RULES.md`, patched in as `daemon_cycle.GLOBAL_RULES_FILE`), so a branch run measures the branch.
+- **The test reads the tracked repo copy** (`_TRACKED_GLOBAL_RULES` → `agents/GLASS_ATRIUM_GLOBAL_RULES.md`, patched in as `GLOBAL_RULES_FILE` on `daemon_cycle_parts.pre_verify_prompt`), so a branch run measures the branch.
   - CI runs it only on the Python leg, which a markdown-only change skips: run `python3 -m unittest autoagent.test.test_pre_verify_section_excerpt` locally after a charter edit.
 - **Headroom is ample**: the heading opens far past the 6,000-character floor, and only deletion above it moves it toward that floor — added text moves it away.
   - Never record a measured offset here — it drifts on the next edit above the heading; measure the file yourself when a cut above the heading is planned.
@@ -81,11 +81,30 @@ Heading-position suite detail:
 
 ## Thinking Budget Policy — measured precedence
 
-- The charter's **Default tier** claim was measured for a parent tier at or above settings `effortLevel`.
-- Measured beyond the table's wording:
-  - workflow spawn with no `agent()` option: a frontmatter key beats a higher parent tier;
-  - manual, unnamed `Agent` call: the key beats the parent tier in both directions.
-- Unmeasured: whether a key alone raises a spawn above a lower parent tier — on a workflow spawn with no `agent()` option, or on a named call.
+- Every figure in this section is the tier the host recorded on the spawn's own assistant records, the field `hooks/track-outcome.sh` → `_compute_effort` reads.
+  - On the controlled run it equals the tier in the host's own request record on every arm.
+  - Whether the server applies the tier the host sends was not observable.
+- Spawn with neither a call's effort nor a frontmatter key — one orchestrating session, hosts 2.1.356 to 2.1.357, no effort environment variable set:
+  - agents pinned to one other model than the session's, a model with a saved level: each ran at that saved level, under a session at `high` and at `max`;
+  - workflow spawns on the session's own model, session at `max`: two lanes ran at `max` and one probe arm at `xhigh`, that model's saved level; the difference is not explained.
+- The host's documentation, not measured here: such a spawn runs at the session's tier on the session's own model; on another model that tier does not apply, and the model's saved level or default does.
+  - Its order for a non-fork subagent, highest first: `CLAUDE_CODE_EFFORT_LEVEL` · the call's effort · the frontmatter key · the effort of the spawning subagent or skill turn · a subagent-only environment variable · the session's or the model's level, as above.
+- Recorded spawns, hosts 2.1.322 to 2.1.356 (named calls to 2.1.354), parent tier `high` at the spawn — each ran at its agent's frontmatter key, below and above the parent tier:
+
+| Spawn path | Key `low` | Key `xhigh` |
+|---|---|---|
+| workflow spawn, its script naming no effort | 12 of 12 ran at `low` | 50 of 50 ran at `xhigh` |
+| manual, named `Agent` call | 45 of 45 ran at `low` | 55 of 55 ran at `xhigh` |
+| manual, unnamed `Agent` call | 1 of 1 ran at `low` (an arm of the controlled run) | 7 of 7 ran at `xhigh` |
+
+- All 57 workflow spawns recorded at a tier other than their file's belong to scripts that name an effort somewhere; the host documents no per-spawn effort for a script.
+- Controlled run on host 2.1.356, parent tier `high`:
+  - no effort input: the key applied on the unnamed and on the named call, at `low` and at `xhigh`;
+  - effort input against the key: the input won on the unnamed and on the named call, `max` over `low` and `low` under `xhigh`.
+- Agent without a key: one named call with the input `max` ran at `max` under parent tier `high`.
+- Unmeasured:
+  - an effort input on an agent without a key — on an unnamed call, and below the parent tier on either call;
+  - the rest of the host's documented order: either environment variable set, and a spawn made by a subagent or a skill turn.
 
 ## Coupled tests and other readers
 
@@ -95,7 +114,8 @@ Beyond the suites in `## Machine-read shapes (moved out of the charter body)`:
 |---|---|---|
 | `scripts/test/deploy-coverage-partition.bats` | deploy partition | pins that the EDITABLE merge loop skips this basename |
 | `hooks/enforce-delegation.sh` | basename allowlist | pass once the physical target also carries the name and is not sensitive (DEL-004 otherwise); a rename changes no verdict, but keep the literal in step with the file name |
-| `autoagent/daemon_cycle.py` | `GLOBAL_RULES_FILE`, sensitive-path regex, C2 prompt slot | path-keyed: a move breaks the Tier-2 safety trigger and the C2 excerpt |
+| `autoagent/daemon_cycle.py` | `_SAFETY_SENSITIVE_PATH_PATTERNS` by path; the whole file, at `GLOBAL_RULES_FILE` (defined in `autoagent/daemon_cycle_parts/paths.py`), for the corpus-size count | a move breaks the Tier-2 safety trigger and drops the charter from the count |
+| `autoagent/daemon_cycle_parts/pre_verify_prompt.py` | the whole file, at the same `GLOBAL_RULES_FILE`, for the C2 prompt slot | a move breaks the C2 excerpt |
 | `scripts/lib/apply-spine.sh` | basename literal | classifies the charter as a non-agent file |
 | `scripts/lib/path-guard.sh` → `ga_guard_path` | nothing — one-way: `File Deletion Policy` restates its refusal set | a guard-only change splits the two sets, and no test compares them — change both in one edit |
 | `scripts/audit-rm.sh` | `File Deletion Policy`, over the repo's in-scope shell files only | other code, other repos and agent-run commands are honor-system |
@@ -113,7 +133,7 @@ Prose citations into charter anchors — grep each before renaming its target:
   - `agents/glass-atrium-intel-researcher.md` → `#### raw/ constraints` → **Blocked-write triage**;
   - `rules/glass-atrium/core-outcome-record.md` → `### result values`;
   - `scoped/scope-report.md` → `### Emission contract`;
-  - `scoped/shared-investigation-discipline.md` → `## Investigation Discipline [DEV+QA]`;
+  - `scoped/shared-investigation-discipline.md` → `## Agent Injection Core`;
   - `skills/glass-atrium-ops-orchestrator-role.md` → `#### Decision-phase probes` · `#### Monitoring-phase notes` → **Blocker class**;
   - `skills/glass-atrium-ops-verify-gate/SKILL.md` → `### Verification Order (halt on failure)`;
   - maintainer notes: `scoped/maintainers/core-outcome-record.md` · `scoped/maintainers/orchestrator-role.md` · `scoped/maintainers/scope-report.md` · `scoped/maintainers/shared-investigation-discipline.md`.

@@ -4,6 +4,8 @@
 # both sides are pinned by hooks/test/fixtures/scan-approval-vectors.json.
 # Bash 3.2+ (macOS stock); python3, which the secret-scan hook already requires.
 
+# An inherited _SCAN_APPROVAL_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _SCAN_APPROVAL_LOADED 2>/dev/null || true
 # shellcheck disable=SC2317  # source-context-unaware false positive on this double-source guard
 if [[ -n "${_SCAN_APPROVAL_LOADED:-}" ]]; then
   return 0 2>/dev/null || true

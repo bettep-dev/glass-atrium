@@ -1,12 +1,9 @@
-// P0-1 — vendored ELK bundle supply-chain pin, browserless.
+// Vendored ELK bundle supply-chain pin, browserless.
 // Runner: npx tsx --test test/mermaid-elk.vendor-pin.unit.test.ts
 //
-// Split out of mermaid-elk.loader.test.ts on the security verdict: every claim in
-// that file sits under a before() that launches chromium and pulls mermaid from a
-// CDN, so a leg without a browser or without outbound network never executes the
-// pins at all — a swapped bundle would ship green. Nothing here opens a socket or a
-// browser: fs + crypto plus a node:vm evaluation of one repo-owned script, so the
-// pins run in every leg. Whether `layout: elk` actually reaches ELK stays in the
+// The pins need no browser and no socket (fs + crypto plus a node:vm evaluation of one
+// repo-owned script), so they run in every leg and a swapped bundle cannot ship green
+// from one without chromium. Whether `layout: elk` actually reaches ELK stays in the
 // browser suites, which are the only place it can be measured.
 //
 // Seven claims: the bundle on disk is the byte sequence its sidecar pins; the loader

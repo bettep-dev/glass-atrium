@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
-# DISPOSABLE verification test for the P3b JSON-fallback haiku gate added to
-# extract_body_auto_patches in daemon-apply.sh. Proves the degraded-mode
-# (psql-absent) JSON-report fallback path now mirrors assert_generation_outcome:
+# Pins the JSON-fallback haiku gate of extract_body_auto_patches in
+# daemon-apply.sh: the degraded-mode (psql-absent) JSON-report fallback path
+# mirrors assert_generation_outcome:
 #   (a) EXCLUDES a haiku-skipped (and a missing-haiku) body-auto patch by default
 #       (fail-CLOSED), and
 #   (b) ADMITS a haiku-skipped patch with AUTOAGENT_ALLOW_HAIKU_SKIP=1 plus a loud
@@ -14,8 +14,6 @@
 # dispatch is unreachable while batch mode is closed, so no suite drives it). A symlink to a valid
 # report stays readable.
 #
-# Originated as a disposable verification artifact (agent-test-files-disposable);
-# now retained in-repo under autoagent/test/.
 # Run via: bats autoagent/test/daemon-apply-json-fallback-haiku-guard.bats
 #
 # Strategy: extract ONLY the function under test (and its override helper) into a sourceable file and call
@@ -31,7 +29,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-jf-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-jf-bats.XXXXXX)"
   FN_FILE="${WORK}/fn.sh"
   REPORT="${WORK}/report.json"
   # Extract ONLY extract_body_auto_patches and its override helper into a sourceable file.
@@ -177,7 +175,7 @@ JSON
 }
 
 # ---------------------------------------------------------------------------
-# (e) DF-17 pre-verify gate — a body-auto/auto/ok patch that skipped or failed
+# (e) pre-verify gate — a body-auto/auto/ok patch that skipped or failed
 #     pre-verify is EXCLUDED in psql-absent mode (matches the backlog SELECT's
 #     `pre_verify_passed = true`).
 # ---------------------------------------------------------------------------

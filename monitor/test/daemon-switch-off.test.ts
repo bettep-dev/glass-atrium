@@ -6,7 +6,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,6 +20,9 @@ import { buildDaemonStatusCards, type DaemonRow } from "../src/server/routes/hea
 import { buildDaemonStatusItems } from "../src/server/routes/dashboard.js";
 import { STALE_MULTIPLIER } from "../src/server/schedule-next-fire.js";
 import { buildUiSandbox } from "./client-sandbox.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const DAEMON_SWITCH_DIR_PREFIX = "daemon-switch-";
 
 const NOW = new Date("2026-07-12T12:00:00Z");
 const CADENCE_MIN = 1440;
@@ -77,14 +80,14 @@ enabled = false
 test("the config file is found the way the shell finds it, and a missing file reads as all on", async () => {
   assert.strictEqual(resolveDaemonConfigPath({ ATRIUM_CONFIG_TOML: "/x/c.toml", GA_ROOT: "/g" }), "/x/c.toml");
   assert.strictEqual(resolveDaemonConfigPath({ GA_ROOT: "/g" }), "/g/config.toml");
-  const dir = mkdtempSync(join(tmpdir(), "daemon-switch-"));
+  const dir = mkdtempSync(join(tmpdir(), DAEMON_SWITCH_DIR_PREFIX));
   try {
     const path = join(dir, "config.toml");
     writeFileSync(path, STOCK_CONFIG.replace('time = "04:30"', 'time = "04:30"\nenabled = false'));
     assert.deepStrictEqual([...(await readSwitchedOffDaemons(path))], ["autoagent"]);
     assert.deepStrictEqual([...(await readSwitchedOffDaemons(join(dir, "absent.toml")))], []);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    deleteTempDirectory(dir, DAEMON_SWITCH_DIR_PREFIX);
   }
 });
 

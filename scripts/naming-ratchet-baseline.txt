@@ -88,7 +88,6 @@ ID_TITLE @test AC1 present: non-empty field → state=present, value returned un
 ID_TITLE @test AC1 registered-but-unlisted agent is named and exits 2
 ID_TITLE @test AC1 spot-checks: type coercion + trailing-newline strip + embedded-newline keep
 ID_TITLE @test AC1 the invocation confines MCP discovery with --strict-mcp-config
-ID_TITLE @test AC1 the model invocation carries a Write-less tool set
 ID_TITLE @test AC10'(fires): the same spawn WITHOUT the bare token still records analysis-size
 ID_TITLE @test AC10'(silent): a non-DEV schema spawn WITH the bare token records no analysis-size tag
 ID_TITLE @test AC10: an absent apply script composes the same value as a non-executable one
@@ -156,7 +155,6 @@ ID_TITLE @test AC3 unrecognized: tool_input is null → state=unrecognized
 ID_TITLE @test AC3 unrecognized: tool_input key absent → state=unrecognized
 ID_TITLE @test AC3: a MARKERLOST row records the omitted marker without inflating the DROP numerator
 ID_TITLE @test AC3: a failing doctor leaves the apply stage's composed outcome unchanged
-ID_TITLE @test AC3: a preflight-aborting cycle writes the abort row and NO post-gate row
 ID_TITLE @test AC3: a truncating hasher persists nothing, never the partial digest
 ID_TITLE @test AC3: an absent sink and counter yield rate 0, not missing data
 ID_TITLE @test AC3: the compose write is the LAST daemon_runs write of the dispatch
@@ -169,7 +167,6 @@ ID_TITLE @test AC4 an absent Scope Legend section fails open with an advisory no
 ID_TITLE @test AC4 an absent matrix in --roster-check is named absent, not merely unreadable
 ID_TITLE @test AC4 an unreadable registry path fails open with an advisory note
 ID_TITLE @test AC4 fail-open: python3 absent → state=empty (today's silent allow), NOT unrecognized
-ID_TITLE @test AC4: a --proposal-id run with one eligible row writes the per-patch row only, no heartbeat
 ID_TITLE @test AC4: a clean doctor verdict is recorded and raises no failure
 ID_TITLE @test AC4: a mode that never ran the apply stage writes no apply health
 ID_TITLE @test AC4: an unreadable target → empty digest, loud stderr, apply-safe status 0
@@ -182,7 +179,6 @@ ID_TITLE @test AC5: a helper/DB failure degrades the cycle instead of crashing i
 ID_TITLE @test AC5: a non-zero doctor degrades the cycle's aggregate without aborting the run
 ID_TITLE @test AC5: a present digest tool records a digest field
 ID_TITLE @test AC5: an absent digest tool writes the manifest line without a digest field
-ID_TITLE @test AC5: the heartbeat row's status literal is inside the set §14's producer pin fixes
 ID_TITLE @test AC5: the model id resolves through the shared helper; a missing lib is empty and loud
 ID_TITLE @test AC6 a Layer B fault survives a clean Layer C at the Layer-A-OK exit point
 ID_TITLE @test AC6 a Layer B fault survives a clean Layer C at the drift-report exit point
@@ -196,7 +192,6 @@ ID_TITLE @test AC6'(iv): upstream form, 2 impl spawns vs 1 sizing entry — slot
 ID_TITLE @test AC6'(v-fires): the same script with 1 sizing entry — slots=2, size-map fires, verdict unchanged
 ID_TITLE @test AC6'(v-silent): 1 computed type + 1 literal impl spawn, 2 sizing entries — slots=2, silent
 ID_TITLE @test AC6: a DB lacking the composed enum label skips the write and names the migration
-ID_TITLE @test AC6: a cycle that CLEARED the gate writes gate=cleared on the heartbeat row
 ID_TITLE @test AC6: an absent or non-executable doctor entry point skips loudly and keeps the cycle clean
 ID_TITLE @test AC6: both values arrive as psql -v bindings on a heredoc that stays quoted
 ID_TITLE @test AC7 Layer A still reports declared-missing and undeclared-present
@@ -209,7 +204,6 @@ ID_TITLE @test AC7 the prompt the model receives carries the untrusted-data clau
 ID_TITLE @test AC7(negative): simple-task alongside 3 implementation slots records no such tag
 ID_TITLE @test AC7(positive): simple-task alongside 4 implementation slots records entry-cardinality
 ID_TITLE @test AC7: a DB carrying the enum label still composes the apply health
-ID_TITLE @test AC7: a cycle that SKIPPED the gate via the operator override writes gate=skipped
 ID_TITLE @test AC7: an absent or empty report keeps a clean cycle clean and names the miss
 ID_TITLE @test AC7: coverage distinguishes a spawn that kept a block from one that shed it
 ID_TITLE @test AC7: the reader reads an absent sink as zero records, not missing data
@@ -222,7 +216,6 @@ ID_TITLE @test AC8: a failing doctor still degrades the cycle when the verdict c
 ID_TITLE @test AC8: a script satisfying the entry-cardinality condition still exits 0
 ID_TITLE @test AC8: a sentinel WITHOUT the run nonce survives as body bytes
 ID_TITLE @test AC8: manifest_block_kept case arms equal the MANIFEST_BLOCK_LABELS roster
-ID_TITLE @test AC8: the gate field is additive — the pinned status-literal set is untouched
 ID_TITLE @test AC9: an apply script with its executable bit cleared composes apply_unavailable
 ID_TITLE @test C0 setup_suite discovery sentinel is exported
 ID_TITLE @test C1 same (record_ts,agent,task_type) collides → 1 survivor (last writer), sequence gapped
@@ -290,7 +283,6 @@ ID_TITLE @test L6 a request id that was already consumed exits 16 before anythin
 ID_TITLE @test L7 a request left behind after a landing resolves already-at-release and the body keeps updating
 ID_TITLE @test L8 a base entry that moved since the request was reviewed WARNs and flags base_drift
 ID_TITLE @test L9 a stale body absent from the release is refused and retained while the rest land
-ID_TITLE @test LLM07 embedded-NUL: NUL-split leak phrase still fires SEC-072 (NUL stripped, not truncated)
 ID_TITLE @test M1 the META body no longer prescribes output-shape constraints of its own
 ID_TITLE @test M1: a forced shed emits exactly one fixed-width marker naming the shed block (>=1 named)
 ID_TITLE @test M2 the META body states no schema constraint (no additionalProperties/maxLength/maxItems)
@@ -330,7 +322,6 @@ ID_TITLE @test P3 headless: update_job transitions in-progress INSERT → heartb
 ID_TITLE @test P3 headless: update_job_fail records status='failed' + failure_reason (WHERE-guarded)
 ID_TITLE @test P3: --restore-agents loud-fails (exit 10) on a missing snapshot dir
 ID_TITLE @test P3: --restore-agents rejects a cycle-id with path separators / traversal (exit 10)
-ID_TITLE @test P3: --restore-agents restores agent bodies from the agents-bak before-image (git-revert replacement)
 ID_TITLE @test P3: ATRIUM_UPDATE_DB=off (and interactive mode) performs ZERO psql calls
 ID_TITLE @test P3: agents-bak retention prune drops before-image dirs past the 14-day window, keeps fresh ones
 ID_TITLE @test P3: install-parity post-step is idempotent (loaded→kickstart -k, unloaded→bootstrap; mock npm/launchctl)
@@ -500,20 +491,13 @@ ID_TITLE @test advisory-trace(rules): the items-scoped and risk-band caps record
 ID_TITLE @test consistency(a-count #27): honest dev-first-parallel dual-role, 2 spawns → PASS
 ID_TITLE @test consistency(a-count #27): same-type dual-role SINGLE spawn, impl-first → BLOCK_DECLSPAWN
 ID_TITLE @test consistency(b' config-array): undeclared config-array dev literal → BLOCK_UNDECL (R3 hole closed)
-ID_TITLE @test cwd is the owned agents dir and never /tmp (pin E1)
-ID_TITLE @test drop record format: ISO8601 UTC timestamp, script basename, site slug, exit status
-ID_TITLE @test entry(#28): 'workplan-2026' does NOT satisfy plan-ref → BLOCK_ENTRY
-ID_TITLE @test entry(#28): real 'plan-6569' slug satisfies plan-ref → PASS
 ID_TITLE @test exempt(F7 accepted-FN): computed agentType + ZERO dev literals anywhere → PASS (Tier-A blind spot)
 ID_TITLE @test feature: existing NON-test files only → unverified (W1 — existence of unrelated files promotes nothing)
 ID_TITLE @test generate: modes map records a symlink's TARGET mode, not its lstat bits (FB-2)
 ID_TITLE @test header: cross-references UD-1
-ID_TITLE @test leak parity: all 8 LLM07 patterns each trigger SEC-072 advisory + exit 0
 ID_TITLE @test norev(#26): upstream form + reviewer PROSE-MENTION only (no real spawn) → BLOCK_NOREV
 ID_TITLE @test permit path: Write over an existing raw file → exit 0, silent (no SCOPE-009, no SCOPE-008)
 ID_TITLE @test plumbing: ADR-2 addendum allowlist includes block-grammar, excludes block-entry/block-sizeest
-ID_TITLE @test regex(#29 i): /\\/\\//g before the reviewer spawn on the same line → PASS (was block-norev)
-ID_TITLE @test regex(#29 ii): backtick char-class regex + multi-line template before the declaration → PASS (was block-nodecl)
 ID_TITLE @test regex(#29 iii): char-class regex /[/]/ on a spawn-bearing line → PASS
 ID_TITLE @test regex(#29 iv): genuinely //-commented reviewer, no live reviewer → BLOCK_NOREV
 ID_TITLE @test resilience(#45 full-catch): every schema site .catch-chained → PASS, NO advisory
@@ -522,21 +506,17 @@ ID_TITLE @test resilience(#45 robust): schema work routed through robustAgent wr
 ID_TITLE @test resolver default 16145 is the sole shell terminal literal (AC-S1.3a)
 ID_TITLE @test retired checks: Korean heading + bibliography, no envelope → still blocked (SCOPE-006, no SCOPE-003/004)
 ID_TITLE @test roster gate PASSES a content update on a CUSTOMIZED install (T20 fix: user-local agent does NOT block)
-ID_TITLE @test same-version-different-bytes: per-file SHA-256 verify rejects loudly (exit 15), zero writes
 ID_TITLE @test schema-cap(R1): maxLength on a completion_block property → PASS + schema-cap advisory fires
 ID_TITLE @test schema-cap(R2): maxLength inside an items object → PASS + schema-cap advisory fires
 ID_TITLE @test schema-cap(R3): maxLength value strictly between 64 and 300 → PASS + schema-cap advisory fires
 ID_TITLE @test self-consistency(T11): each skill skeleton declaration fence → PASS
 ID_TITLE @test self-consistency(T5): BLOCK_NODECL stderr scaffold pasted into a DEV script → PASS
 ID_TITLE @test structural row high+false still records review_flag=false (D1 gate untouched)
-ID_TITLE @test the --tools value carries no Write token (pin E1)
 ID_TITLE @test the advisory surfaces the checker's stderr diagnostic with a line number (R6)
 ID_TITLE @test the header carries the why-this-arg-combo rationale anchor (AC10)
 ID_TITLE @test the header records that nested spawns remain ungated [FAIL-AT-HEAD until T6 header edit]
 ID_TITLE @test update-in-place with '&' in docs path renders the exact path (S-1)
 ID_TITLE @test update-in-place with backslash in docs path renders the exact path (S-1)
-ID_TITLE @test ~/.claude-personal/ path → silent short-circuit (AC5)
-ID_TITLE @test ~/.claude-work-dev/ path → silent short-circuit (AC5)
 ID_TITLE test #20 replyUpdateCasConflict: concurrent delete (row gone) → 404 not_found + body restored
 ID_TITLE test #20 replyUpdateCasConflict: concurrent hash race → 409 + loser's body restored on disk (no DB/FS divergence)
 ID_TITLE test #20 replyUpdateCasConflict: re-SELECT DB failure → 503 database_unavailable (restore still ran first)
@@ -753,9 +733,7 @@ INCIDENT_HEADER #   T1 envelope  — one envelope per resolved file carrying the
 INCIDENT_HEADER #   T1 fires    — take-release + net-negative delta → loud per-file WARN naming the drop count
 INCIDENT_HEADER #   T1 gate       — result=done + non-empty cid → ONE `PATCH /api/outcomes/close-by-cid?cid=…`
 INCIDENT_HEADER #   T1 the DB dual-write helper IS invoked with a well-formed envelope for the run
-INCIDENT_HEADER #   T1-T2b the three documented no-ops (the GA_SKIP_DB_SETUP opt-out, an absent migrations dir, a
 INCIDENT_HEADER #   closed block, clean tag line       ->  T1=hit  T2=hit  INLINE=miss  GUARD=n/a     tier=1
-INCIDENT_HEADER #   verified_fail — the SINGLE narrow LLM09 zero-evidence path ONLY
 INCIDENT_HEADER #  #25 — validity-aware LAST-preference over ALL tier-1 matches. A subagent that quotes the
 INCIDENT_HEADER # (doc#4 T9). track-outcome.sh formerly open()+json.loads'd the SUBAGENT's OWN transcript up to
 INCIDENT_HEADER # (incident #58325 systemic fix): the install / update / manifest-regeneration
@@ -764,7 +742,6 @@ INCIDENT_HEADER # C1/C4 (charter) and M1/M3/M4 (META body) pin the prescriptive-
 INCIDENT_HEADER # CLASS (2026-07-02 incident): launchd invokes the daemon scripts THROUGH the
 INCIDENT_HEADER # Contract pinned (R3 "print-block-then-emit"): a schema-mode agent terminates its run on a
 INCIDENT_HEADER # FROZEN HEAD OBSERVATION (produced by RUNNING the hook at f5c4883 against the R1 fixture below, not
-INCIDENT_HEADER # LC_ALL=ko_KR.UTF-8 succeeds interactively). So instead of reproducing the
 INCIDENT_HEADER # Pins the CURRENT safe collision behavior of the H-3 atomic per-file symlink
 INCIDENT_HEADER # Pins the T3 contract: the value-only hook_get_tool_input returns empty for BOTH a legitimately
 INCIDENT_HEADER # Raw-ingestion gate: V7 Edit immutability, V8 destination state and the V1-V6 blocking floor.
@@ -777,7 +754,6 @@ INCIDENT_HEADER # advisory-subagent-budget-split-limit.bats — T1c fail-at-HEAD
 INCIDENT_HEADER # agent-tracker-live-child-marker.bats — pins the C1-H/C2-H live-child marker written by
 INCIDENT_HEADER # apply-lock.sh suite (P1-T7) — pins the shared stale-reclaim guard for the
 INCIDENT_HEADER # apply-spine.sh suite — pins the E3 safe-apply spine library contract:
-INCIDENT_HEADER # autoagents-eval.sh headless arg-combo proxy suite (F1 plan pins E1/E2, AC10/AC12).
 INCIDENT_HEADER # block-dangerous-commands.sh — envelope-driven smoke (plan clauded-docs/284 T5).
 INCIDENT_HEADER # cluster (hooks/test/lib/ephemeral-pg.bash) with the N36 names unset; HOME, GA_DATA_ROOT, TMPDIR
 INCIDENT_HEADER # code-based-grader-crosscheck.bats — acceptance spec for the T2 Step 4-5 transcript
@@ -785,7 +761,6 @@ INCIDENT_HEADER # code-based-grader-files-evidence.bats — T1c fail-at-HEAD cov
 INCIDENT_HEADER # daemon-apply test-suite PREFLIGHT suite (T1a root presence + T22 green-suite
 INCIDENT_HEADER # daemon-apply-marker-preservation.bats — S2 acceptance spec for clauded-docs/762.
 INCIDENT_HEADER # daemon-apply-preservation-verify.bats — T1c fail-at-HEAD coverage for T20
-INCIDENT_HEADER # daemon-apply.sh ZERO-ELIGIBLE post-gate row suite (T3-1) — pins the heartbeat row a cycle with
 INCIDENT_HEADER # daemon-apply.sh apply-time LANDING-ZONE guard suite (git-FREE, P1-T4) — pins
 INCIDENT_HEADER # daemon-apply.sh apply-time provenance suite (T130) — pins the two record-only values the status
 INCIDENT_HEADER # daemon-cycle-apply-status.bats — pins the composed apply-health write (T-B4) in the CYCLE DRIVER.
@@ -802,7 +777,6 @@ INCIDENT_HEADER # glass-atrium-update suite — pins the E3 T09 update-skill ada
 INCIDENT_HEADER # h2-untrusted-ingest.bats — break the untrusted-ingest → shell-capable-reader chain (plan H2 · LLM01).
 INCIDENT_HEADER # hook's binary-resolution change (doc#4 T5): prefer the project-local
 INCIDENT_HEADER # hooks/hook-utils.sh — hook_normalize_path unit suite (P0-2 tilde-bypass fix).
-INCIDENT_HEADER # inject-scope-chunker.bats — the membership selector, the UTF-16 chunker and the shared
 INCIDENT_HEADER # inject-scope-rules-dropsink.bats — T7: the injection drop sink is a measured FILE, plus a named
 INCIDENT_HEADER # inject-scope-rules-manifest.bats — C03: the bounded per-spawn injection manifest and its reader.
 INCIDENT_HEADER # inject-scope-rules-marker.bats — T16 (in-context drop marker) + AM-T16 (per-block source path).
@@ -819,7 +793,6 @@ INCIDENT_HEADER # replaces the model's Write tool on the nightly compile path (p
 INCIDENT_HEADER # run stays advisory unless `--strict` is passed. Every `--path` case below (F1-F16 and the advisory
 INCIDENT_HEADER # skill-registry-retired.bats — pins the retired-map row for skills/skill-registry.json (G-12).
 INCIDENT_HEADER # t12-silent-fail-triage.bats — pins two of T12's three frozen-manifest silent-fail sites, each of
-INCIDENT_HEADER # tail-read of the PARENT transcript on the regex correction-fallback path (T9 block,
 INCIDENT_HEADER # the manifest: the E4 agent three-anchor merge (update.sh) and the deterministic
 INCIDENT_HEADER # track-outcome-agent-identity.bats — W1-B of clauded-docs/1461: the recorder must resolve the
 INCIDENT_HEADER # track-outcome-correction-crosscheck.bats — DSH-C08: the transcript correction detector runs as an
@@ -846,7 +819,6 @@ INCIDENT_HEADER // AC-4.10 — the review-flag reason carrier is projected by BO
 INCIDENT_HEADER // AC-B0-2 clause 1 — proves the suite's RESOLVED connection target is not the live store.
 INCIDENT_HEADER // AD-11 composite utility (SICA precedent) — pins the advisory composite that folds
 INCIDENT_HEADER // ATRIUM_TIMEZONE resolution — T20 config externalization, T11 host-resolution).
-INCIDENT_HEADER // Both bind exactly the registry keys (LLM05 — parameter binding, never inlined)
 INCIDENT_HEADER // Content-budget tests (AC-1~AC-5, AC-8, AC-9) — the counting gate for the ONE drawn diagram.
 INCIDENT_HEADER // DF-7 regression: GET /api/dashboard/cost-timeseries bounded its generate_series on
 INCIDENT_HEADER // E2E chromium harness — document diagrams under the shared ELK config (plan D5-2 P1-3).
@@ -864,7 +836,6 @@ INCIDENT_HEADER // P0-1 — vendored ELK layout loader proof.
 INCIDENT_HEADER // P1-1 — the shared mermaid runtime config (public/mermaid-config.js), read as the
 INCIDENT_HEADER // P1-2 — the HTML export initializes from the SAME mermaid config file the viewer loads.
 INCIDENT_HEADER // P1-2 — what the HTML export actually draws, measured on its own output.
-INCIDENT_HEADER // P3-T5 — POST /api/improvement/:id/restore: the git-free recovery net wired to
 INCIDENT_HEADER // Regression test for FIX-RB1 — the confidence=null filter on /cross-analysis.
 INCIDENT_HEADER // Shared focus + colour-free state pins (plan 39859 S2): one focus token, no per-component rings, glyph+word dots.
 INCIDENT_HEADER // Shared heading + landmark pins (plan 39859 S1): page h1 = nav label, card titles = h2, named shell regions.

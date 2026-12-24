@@ -9,7 +9,6 @@
 import { execFile } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -29,6 +28,9 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { getUpdateStatus } from "../update-status.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
 import { getMonitorPort } from "../monitor-port.js";
+import { FAILURE_RESULTS_SQL } from "../outcomes/literals.js";
+import { readExecFileFailure } from "../exec-failure.js";
+import { buildUpdateScriptEnv, resolveAtriumRoot, resolveUpdateScript } from "../install-root.js";
 import type {
   CostTimeseriesPoint,
   CostTimeseriesPriorWindow,
@@ -156,7 +158,7 @@ async function handleKpi(
           COUNT(*) FILTER (WHERE result = 'fail') AS fail_count_24h,
           COUNT(*) FILTER (WHERE result = 'blocked') AS blocked_count_24h
         FROM core.outcomes
-        WHERE result IN ('blocked', 'fail')
+        WHERE result IN (${FAILURE_RESULTS_SQL})
           AND record_ts > NOW() - INTERVAL '24 hours'
           ${agentMembership}
       `,
@@ -604,7 +606,7 @@ async function runUpdateApply(
   try {
     await enqueueDecoupledJob(bigintToNumber(rowId));
   } catch (error) {
-    const parsed = parseExecErr(error);
+    const parsed = readExecFileFailure(error);
     request.log.error(
       { route: "/api/dashboard/update", jobId: rowId.toString(), stderr: parsed.stderr },
       "decoupled update job enqueue failed",
@@ -676,25 +678,7 @@ function mapJobStatus(status: "in_progress" | "failed" | "completed"): UpdateJob
 
 // update.sh + launchctl invocation (fixed home-dir paths, env-seamed)
 
-// Live install root — ATRIUM_ROOT env override (mirrors update-status.ts) → ~/.glass-atrium, never request-derived.
-function resolveAtriumRoot(): string {
-  const override = process.env.ATRIUM_ROOT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return path.join(homedir(), ".glass-atrium");
-}
-
-// scripts/update.sh — the P3-T2 headless entry point. ATRIUM_UPDATE_SCRIPT is a
-// server-startup test seam (process-env, never request-derived), mirroring
-// improvement/restore-script.ts resolveRestoreScript.
-function resolveUpdateScript(): string {
-  const override = process.env.ATRIUM_UPDATE_SCRIPT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return path.join(resolveAtriumRoot(), "scripts", "update.sh");
-}
+// The install root and its scripts/update.sh come from install-root.ts.
 
 function resolveLaunchctlBin(): string {
   const override = process.env.ATRIUM_UPDATE_LAUNCHCTL;
@@ -727,10 +711,11 @@ function resolveOneshotPlistPath(): string {
  */
 async function enqueueDecoupledJob(jobId: number): Promise<void> {
   const render = await execFileAsync(resolveUpdateScript(), ["--render-oneshot"], {
+    env: buildUpdateScriptEnv(),
     timeout: ENQUEUE_TIMEOUT_MS,
     maxBuffer: ENQUEUE_MAX_BUFFER,
   });
-  const rendered = asString(render.stdout).trim();
+  const rendered = render.stdout.trim();
   const plistPath = rendered.length > 0 ? rendered : resolveOneshotPlistPath();
   await setPlistJobId(plistPath, jobId);
 
@@ -817,35 +802,6 @@ async function isExecutable(candidate: string): Promise<boolean> {
   } catch {
     return false;
   }
-}
-
-// execFile output normalization (stdout/stderr — like improvement/restore-script.ts / agents/lifecycle-cli.ts,
-// minus the exit-code field this update path never branches on)
-
-function parseExecErr(error: unknown): { stdout: string; stderr: string } {
-  if (typeof error !== "object" || error === null) {
-    return { stdout: "", stderr: String(error) };
-  }
-  const record = error as Record<string, unknown>;
-  const stdout = asString(record.stdout);
-  let stderr = asString(record.stderr);
-  if (stderr.length === 0 && typeof record.message === "string") {
-    stderr = record.message;
-  }
-  if (typeof record.code === "string" && stderr.length === 0) {
-    stderr = record.code; // spawn error string code (ENOENT)
-  }
-  return { stdout, stderr };
-}
-
-function asString(raw: unknown): string {
-  if (typeof raw === "string") {
-    return raw;
-  }
-  if (raw instanceof Buffer) {
-    return raw.toString("utf8");
-  }
-  return "";
 }
 
 // Single-line, length-clamped text for user-facing error bodies + logs.

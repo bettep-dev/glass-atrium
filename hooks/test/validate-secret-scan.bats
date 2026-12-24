@@ -23,8 +23,6 @@
 # an adjacent-string split alone would not defuse it.
 
 HOOK_SH="${BATS_TEST_DIRNAME}/../validate-secret-scan.sh"
-# shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
-source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 SCANNER="${BATS_TEST_DIRNAME}/../../scripts/lib/secret-scan.sh"
 # the scanner's exit contract: clean · match (stdout "<code>\t<name>", or "<line index>\t<code>" rows under the
 # list-all flag); every other status is a refusal
@@ -57,14 +55,18 @@ teardown() {
   stop_stub
 }
 
-# One row per pattern class: row name · expected code · expected pattern name · synthetic text.
+# One row per pattern and per top-level alternative of one, each a text no other matches: row name · expected code · expected pattern name · synthetic text.
 set_pattern_rows() {
   local upper="PASS""WORD"
   upper="${upper}: hunter2hunter2"
   ROW_NAMES=() ROW_CODES=() ROW_LABELS=() ROW_TEXTS=()
   add_row "AWS access key" SEC-001 "AWS Access Key" "const k = ${AWS_FIXTURE}"
   add_row "GitHub token" SEC-002 "GitHub Token" "const t = ${GHP_FIXTURE}"
+  add_row "GitHub fine-grained token" SEC-002 "GitHub Token" "const t = github_""pat_0123456789abcdefghijkl"
+  add_row "GitLab token" SEC-002 "GitHub Token" "const t = glp""at-0123456789abcdefghij"
   add_row "sk- API key" SEC-003 "API Key (sk-)" "key sk-""abcdefghijklmnopqrstu"
+  add_row "sk- API key with a vendor part" SEC-003 "API Key (sk-)" "key sk-""ant-0123456789-abcdefghi"
+  add_row "live payment key" SEC-003 "API Key (sk-)" "key rk_""live_0123456789abcdefghij"
   add_row "JWT" SEC-004 "JWT Token" "Bearer eyJhbGciOiJIUzI1NiJ9"".""eyJzdWIiOiIxIn0"
   add_row "postgres URL with user" SEC-005 "DB connection string" "url postgres:""//app:pw@db.internal/app"
   add_row "mongodb+srv URL with user" SEC-006 "MongoDB connection string" "url mongodb+srv:""//app:pw@cluster.example"
@@ -73,6 +75,7 @@ set_pattern_rows() {
   add_row "lower-case credential assignment" SEC-013 "Generic credential assignment" "${CRED_FIXTURE}"
   add_row "upper-case credential assignment" SEC-013 "Generic credential assignment" "${upper}"
   add_row "PEM private key header" SEC-014 "PEM private key" "-----BEGIN RSA PRIVATE"" KEY-----"
+  add_row "mixed-case PEM private key header" SEC-014 "PEM private key" "-----Begin Rsa Private"" Key-----"
   add_row "service-account private key field" SEC-015 "Service-account private key" '{"private_key": "-----''BEGIN'
   add_row "service-account type marker" SEC-015 "Service-account JSON marker" '{"type": "service''_account"}'
 }
@@ -202,13 +205,18 @@ print(json.dumps(get_value(json.load(sys.stdin))))'
   done
 }
 
-@test "scanner stdin entry: every pattern class replies its code and name, never the text" {
-  local i
-  for i in "${!ROW_NAMES[@]}"; do
-    run "${SCANNER}" <<<"${ROW_TEXTS[${i}]}"
-    [[ "${status}" -eq "${SCAN_MATCH}" ]] || { echo "${ROW_NAMES[${i}]}: status ${status}: ${output}"; return 1; }
-    [[ "${output}" == "${ROW_CODES[${i}]}"$'\t'"${ROW_LABELS[${i}]}" ]] \
-      || { echo "${ROW_NAMES[${i}]}: ${output}"; return 1; }
+# Every clean verdict rests on the one search over all patterns, under the grep and the locale the caller has → each
+# alternative is found alone in both. The monitor scans in the C locale, the hook in the user's.
+@test "scanner stdin entry: every pattern alternative alone replies its code and name, never the text, in the C and a UTF-8 locale" {
+  local i locale utf8_locale
+  utf8_locale="$(locale -a | awk 'tolower($0) ~ /^(c|en_us)\.utf-?8$/ && !found { found = $0 } END { print found }')"
+  [[ -n "${utf8_locale}" ]] || { echo "no UTF-8 locale on this machine"; return 1; }
+  for locale in C "${utf8_locale}"; do
+    for i in "${!ROW_NAMES[@]}"; do
+      LC_ALL="${locale}" run "${SCANNER}" <<<"${ROW_TEXTS[${i}]}"
+      [[ "${status}" -eq "${SCAN_MATCH}" && "${output}" == "${ROW_CODES[${i}]}"$'\t'"${ROW_LABELS[${i}]}" ]] \
+        || { echo "${locale} · ${ROW_NAMES[${i}]}: status ${status}: ${output}"; return 1; }
+    done
   done
 }
 
@@ -249,6 +257,42 @@ set_list_fixture() {
   done
 }
 
+# Every name the hook or the scanner holds the scanned text in, exported by the caller: a bash local inherits the flag.
+EXPORTED_TEXT_NAMES=(INPUT=x CMD=x CONTENT=x MARKED=x input=x blob=x marked=x cmd=x bodies=x text=x marked_text=x)
+
+# PATH dir whose commands append their name and environment to a file, then run. Args: $1=that file · $2…=commands.
+make_env_recorders() {
+  local bin="${BATS_TEST_TMPDIR}/env-bin" log="${1}" tool
+  shift
+  mkdir -p "${bin}"
+  for tool in "$@"; do
+    printf '#!/bin/sh\n{ echo "child: %s"; /usr/bin/env; } >>"%s"\nexec "%s" "$@"\n' \
+      "${tool}" "${log}" "$(command -v "${tool}")" >"${bin}/${tool}"
+    chmod +x "${bin}/${tool}"
+  done
+  printf '%s\n' "${bin}"
+}
+
+# The children in record $1 whose environment holds the text $2, one name per line.
+get_leaking_children() {
+  awk -v text="${2}" '/^child: / { child = $2 } index($0, text) { print child }' "${1}" | sort -u
+}
+
+@test "scanner hands no child the text in its environment, whatever names its caller exported" {
+  local log="${BATS_TEST_TMPDIR}/env.log" bin names flags texts leaks i
+  names=("no flag" "list-all" "kept-marked")
+  flags=("" "${SCAN_LIST_FLAG}" "--kept-marked")
+  texts=("${CRED_FIXTURE}" "${CRED_FIXTURE}" $'\x1f'"kept "$'\x1f'"${CRED_FIXTURE}")
+  bin="$(make_env_recorders "${log}" cat tr grep awk python3)"
+  for i in "${!names[@]}"; do
+    : >"${log}"
+    PATH="${bin}:${PATH}" run env "${EXPORTED_TEXT_NAMES[@]}" bash "${SCANNER}" ${flags[${i}]:+"${flags[${i}]}"} <<<"${texts[${i}]}"
+    leaks="$(get_leaking_children "${log}" "${CRED_FIXTURE}")"
+    [[ "${status}" -eq "${SCAN_MATCH}" && -z "${leaks}" ]] && grep -q '^child: grep$' "${log}" \
+      || { echo "${names[${i}]}: status ${status}: ${output}; text in the environment of: ${leaks}"; return 1; }
+  done
+}
+
 @test "scanner no-argument entry replies only the first pattern in table order, wherever it sits in the text" {
   local text="" i
   for ((i = ${#ROW_TEXTS[@]} - 1; i >= 0; i--)); do text+="${ROW_TEXTS[${i}]}"$'\n'; done
@@ -277,6 +321,20 @@ set_list_fixture() {
       [[ "${status}" -eq "${SCAN_CLEAN}" && -z "${output}" ]] \
         || { echo "${flag:-no flag} · ${names[${i}]}: status ${status}: ${output}"; return 1; }
     done
+  done
+}
+
+# A search per pattern on every clean text costs enough process starts for a loaded machine to end the scan at its caller's limit.
+@test "scanner starts one search process for a clean text, whichever flags it is given" {
+  local log="${BATS_TEST_TMPDIR}/env.log" bin flags children
+  bin="$(make_env_recorders "${log}" grep awk python3)"
+  for flags in "" "${SCAN_LIST_FLAG}" "--kept-marked" "${SCAN_LIST_FLAG} --kept-marked"; do
+    : >"${log}"
+    # shellcheck disable=SC2086  # each row is zero or more flags
+    PATH="${bin}:${PATH}" run "${SCANNER}" ${flags} <<<$'export const answer = 42\nexport const other = 43'
+    children="$(sed -n 's/^child: //p' "${log}")"
+    [[ "${status}" -eq "${SCAN_CLEAN}" && "${children}" == grep ]] \
+      || { echo "${flags:-no flag}: status ${status}: ${output}; children: ${children}"; return 1; }
   done
 }
 
@@ -636,14 +694,15 @@ exit ${SCAN_MATCH}")"
 
 # The bounded wait stands in as a step that wrote a well-formed pass line before its deadline came.
 @test "a step that ends at the deadline refuses the write even when its output already holds a pass line" {
+  local hook
   use_monitor_stub
-  eval "run_with_deadline() {
-    printf 'pass\t%s\t%s\n' '${REQUEST_ID}' '$(get_hash "${CRED_FIXTURE}")'
-    return 124
-  }"
-  export -f run_with_deadline
-  export _BOUNDED_WAIT_LOADED=1 DEADLINE_STATUS=124
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  # the stand-in is the layout's own library file: a mark or a function from the environment replaces nothing
+  hook="$(make_hook_layout "${BATS_TEST_TMPDIR}/install-deadline" "")"
+  cp "${SCANNER}" "${hook%/hooks/*}/scripts/lib/"
+  printf '%s\n' 'DEADLINE_STATUS=124' 'run_with_deadline() {' \
+    "  printf 'pass\\t%s\\t%s\\n' '${REQUEST_ID}' '$(get_hash "${CRED_FIXTURE}")'" \
+    '  return 124' '}' >"${hook%/*}/lib/bounded-wait.sh"
+  run bash "${hook}" <<<"$(get_session_envelope "${CRED_FIXTURE}")"
   check_cause_refusal "a pass line printed before the deadline" "deadline" || return 1
 }
 
@@ -725,6 +784,23 @@ exit ${SCAN_MATCH}")"
   # status 1 alone → searched and not found; 2 (an unreadable root) is no evidence
   run grep -rl -- "${sentinel}" "${ps_log}" "${HOME}" "${TMPDIR}" "${GA_ROOT}"
   [[ "${status}" -eq 1 ]] || { echo "status ${status}: ${output}"; return 1; }
+}
+
+@test "the hook hands no child the write's text in its environment, whatever names its caller exported" {
+  local log="${BATS_TEST_TMPDIR}/env.log" bin hook leaks
+  use_monitor_stub
+  # the stand-in records the scanner's own environment, then runs the scanner
+  hook="$(make_hook_layout "${BATS_TEST_TMPDIR}/install" \
+    "{ echo 'child: scanner'; /usr/bin/env; } >>\"${log}\"; exec bash \"${SCANNER}\" \"\$@\"")"
+  bin="$(make_env_recorders "${log}" python3 curl)"
+  set_nth_reply 1 409 '{"error":"scan_approval_refused","decision":"refuse"}'
+  set_nth_reply 2 200 "{\"requestId\":\"${REQUEST_ID}\"}"
+  PATH="${bin}:${PATH}" run env "${EXPORTED_TEXT_NAMES[@]}" bash "${hook}" <<<"$(get_session_envelope "${CRED_FIXTURE}")"
+  leaks="$(get_leaking_children "${log}" "${CRED_FIXTURE}")"
+  # the registered request id → the scan, the consume and the register all ran
+  [[ "${status}" -eq 2 && "${output}" == *"${REQUEST_ID}"* && -z "${leaks}" ]] \
+    || { echo "status ${status}: ${output}; text in the environment of: ${leaks}"; return 1; }
+  grep -q '^child: scanner$' "${log}" && grep -q '^child: curl$' "${log}"
 }
 
 @test "NotebookEdit channel: an AWS key in new_source blocks (SEC-001)" {
@@ -810,6 +886,127 @@ get_edit_envelope() {
   done
 }
 
+# The scanner's kept-marked form: each line is segments joined by U+001F, in turn written by the edit, kept as on
+# disk, written, kept, …. Row: name · marked line · expected status.
+@test "under the kept-marked flag a match counts only when the edit writes part of it or takes text out inside it" {
+  local mark=$'\x1f' key="${AWS_FIXTURE}" i
+  # a key that holds the opening of a second key: its last ten characters and ten more make another one
+  local nested="AKIA""ABCDEF""AKIA""GHIJKL" name="pass""word" value="=supersecret123"
+  local names=() marked=() wants=()
+  names+=("a line with no mark is written whole") marked+=("k = ${key}") wants+=("${SCAN_MATCH}")
+  names+=("a key wholly in kept text") marked+=("${mark}k = ${key}") wants+=("${SCAN_CLEAN}")
+  names+=("text written before and after a kept key") marked+=("x = 1; ${mark}k = ${key}; ${mark}y = 2") wants+=("${SCAN_CLEAN}")
+  names+=("a key finished by written text") marked+=("${mark}k = ${key:0:10}${mark}${key:10}") wants+=("${SCAN_MATCH}")
+  names+=("a key begun by written text") marked+=("${key:0:4}${mark}${key:4}") wants+=("${SCAN_MATCH}")
+  names+=("one written character inside a kept key") marked+=("${mark}${key:0:8}${mark}${key:8:1}${mark}${key:9}") wants+=("${SCAN_MATCH}")
+  names+=("text taken out inside what is now a key") marked+=("${mark}${key:0:12}${mark}${mark}${key:12}") wants+=("${SCAN_MATCH}")
+  names+=("text taken out right after a kept key") marked+=("${mark}${key}${mark}${mark} tail") wants+=("${SCAN_CLEAN}")
+  names+=("text taken out right before a kept key") marked+=("${mark}lead ${mark}${mark}${key}") wants+=("${SCAN_CLEAN}")
+  names+=("a second key that starts inside a kept one and ends in written text") marked+=("${mark}${nested}${mark}MNOPQRSTUV") wants+=("${SCAN_MATCH}")
+  names+=("the same kept key, written text after it that finishes nothing") marked+=("${mark}${nested}${mark} + 1") wants+=("${SCAN_CLEAN}")
+  names+=("a credential name written in front of a kept value") marked+=("${mark}  ${mark}${name}${mark}${value};") wants+=("${SCAN_MATCH}")
+  names+=("a kept credential value made longer") marked+=("${mark}${name}${value}${mark}45${mark};") wants+=("${SCAN_MATCH}")
+  names+=("a comment written after a kept credential assignment") marked+=("${mark}${name}${value};${mark} // note") wants+=("${SCAN_CLEAN}")
+  names+=("a kept connection string with a carriage return in it") marked+=("${mark}mongo""db://u"$'\r'"x@h${mark} // note") wants+=("${SCAN_CLEAN}")
+  names+=("a connection string with a carriage return finished by written text") marked+=("${mark}mongo""db://u"$'\r'"x${mark}@h") wants+=("${SCAN_MATCH}")
+  for i in "${!names[@]}"; do
+    run "${SCANNER}" --kept-marked <<<"${marked[${i}]}"
+    [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status}"; return 1; }
+    [[ "${output}" != *"${key}"* && "${output}" != *"${nested}"* ]] || { echo "${names[${i}]}: the reply repeats the key"; return 1; }
+  done
+}
+
+@test "the kept-marked list names only the lines that hold a written match, by their place in the text" {
+  local mark=$'\x1f' text
+  text="${mark}kept = ${AWS_FIXTURE}"$'\n'"plain line"$'\n'"${mark}k = ${mark}${GHP_FIXTURE}"$'\n'"${mark}also kept ${GHP_FIXTURE}"
+  run "${SCANNER}" --list-all --kept-marked <<<"${text}"
+  [[ "${status}" -eq "${SCAN_MATCH}" && "${output}" == "3"$'\t'"SEC-002" ]] || { echo "status ${status}: ${output}"; return 1; }
+  run "${SCANNER}" --kept-marked --list-all <<<"${mark}kept = ${AWS_FIXTURE}"
+  [[ "${status}" -eq "${SCAN_CLEAN}" && -z "${output}" ]] || { echo "kept alone: status ${status}: ${output}"; return 1; }
+  # without the flag the mark is one more character of the text
+  run "${SCANNER}" --list-all <<<"${mark}kept = ${AWS_FIXTURE}"
+  [[ "${status}" -eq "${SCAN_MATCH}" && "${output}" == "1"$'\t'"SEC-001" ]] || { echo "unflagged: status ${status}: ${output}"; return 1; }
+}
+
+@test "a marked line with more key shapes than the scanner follows is refused, and a flag given twice is a usage error" {
+  local mark=$'\x1f' many few
+  many="$(printf "${AWS_FIXTURE} %.0s" {1..300})"
+  few="$(printf "${AWS_FIXTURE} %.0s" {1..40})"
+  run "${SCANNER}" --kept-marked <<<"${mark}${few}${mark}x"
+  [[ "${status}" -eq "${SCAN_CLEAN}" ]] || { echo "40 kept keys: status ${status}: ${output}"; return 1; }
+  run "${SCANNER}" --kept-marked <<<"${mark}${many}${mark}x"
+  [[ "${status}" -eq "${SCAN_MATCH}" ]] || { echo "300 kept keys: status ${status}: ${output}"; return 1; }
+  run "${SCANNER}" --kept-marked --kept-marked <<<"x"
+  [[ "${status}" -eq 64 ]] || { echo "flag twice: status ${status}"; return 1; }
+  run "${SCANNER}" --list-all --kept-marked --list-all <<<"x"
+  [[ "${status}" -eq 64 ]] || { echo "list flag twice: status ${status}"; return 1; }
+}
+
+# The file holds a key-shaped string before the edit in every row; what differs is whether the edit writes any of it.
+@test "an Edit of a line that already holds a key passes when it writes none of the key, and is refused when it does" {
+  local file="${BATS_TEST_TMPDIR}/fixture.ts" key="${AWS_FIXTURE}" other i pad
+  local names=() bodies=() olds=() news=() wants=()
+  other="${key:0:19}Q"
+  pad="$(printf '%*s' 3000 '' | tr ' ' 'a')"
+  names+=("another value on the key's line") bodies+=("k = ${key}; x = @@"$'\n') olds+=("@@") news+=("1") wants+=(0)
+  names+=("the whole line given again with a new ending") bodies+=("const k = \"${key}\"; // old"$'\n') olds+=("const k = \"${key}\"; // old") news+=("const k = \"${key}\"; // new") wants+=(0)
+  names+=("the whole line given again with a new opening") bodies+=("let k = \"${key}\";"$'\n') olds+=("let k = \"${key}\";") news+=("const k = \"${key}\";") wants+=(0)
+  names+=("one edit far from the key in a one-line file") bodies+=("var a=1;k=\"${key}\";${pad};x=@@;${pad}") olds+=("@@") news+=("2") wants+=(0)
+  names+=("several lines given again, the key's line among the unchanged ones") bodies+=("a = 1"$'\n'"k = ${key}"$'\n'"b = @@"$'\n') olds+=("a = 1"$'\n'"k = ${key}"$'\n'"b = @@") news+=("a = 1"$'\n'"k = ${key}"$'\n'"b = 2") wants+=(0)
+  names+=("the key given again between two changed parts") bodies+=("foo(\"${key}\", 1)"$'\n') olds+=("foo(\"${key}\", 1)") news+=("bar(\"${key}\", 2)") wants+=(2)
+  names+=("the key's last character changed") bodies+=("k = ${key}"$'\n') olds+=("${key}") news+=("${other}") wants+=(2)
+  names+=("a second key written beside the first") bodies+=("k = ${key}; x = @@"$'\n') olds+=("@@") news+=("${other}") wants+=(2)
+  names+=("the mark character in the file: the lines are scanned whole") bodies+=("k = ${key}; x = @@ "$'\x1f\n') olds+=("@@") news+=("1") wants+=(2)
+  for i in "${!names[@]}"; do
+    printf '%s' "${bodies[${i}]}" >"${file}"
+    run_hook "$(get_edit_envelope "${file}" "${olds[${i}]}" "${news[${i}]}" false)"
+    [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status}: ${output}"; return 1; }
+    [[ "${status}" -eq 0 || "${output}" == *'"SEC-001"'* ]] || { echo "${names[${i}]}: ${output}"; return 1; }
+    [[ "${output}" != *"${key}"* && "${output}" != *"${other}"* ]] || { echo "${names[${i}]}: the refusal repeats the key"; return 1; }
+  done
+}
+
+# The host ends a hook at its time limit and lets the call through unscanned, so the gate's time must grow
+# with the text. The deadline is far above what the rows take and far below what a walk that starts from the
+# front of the text at every step takes on macOS bash 3.2.
+@test "an Edit at the sizes the gate allows gets its verdict well inside the host's time limit" {
+  local file="${BATS_TEST_TMPDIR}/large.ts" deadline_s=40 i reach keys="" lines="" many="" envelope
+  local names=() bodies=() news=() alls=() wants=()
+  # shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+  source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
+  reach="$(printf '%*s' 65500 '' | tr ' ' 'a')"
+  for ((i = 0; i < 200; i++)); do keys+="k=\"${AWS_FIXTURE}\";"; done
+  for ((i = 0; i < 1000; i++)); do lines+="const value${i} = compute(${i}, other);"$'\n'; done
+  for ((i = 0; i < 1000; i++)); do many+="k = \"${AWS_FIXTURE}\"; x = @@;"$'\n'; done
+  names+=("a thousand plain lines written") bodies+=("a = 1"$'\n'"@@") news+=("${lines}") alls+=(false) wants+=(0)
+  names+=("a thousand lines written, a key on the last") bodies+=("a = 1"$'\n'"@@") news+=("${lines}k = ${AWS_FIXTURE}") alls+=(false) wants+=(2)
+  names+=("a kept key in a one-line file, the full reach on both sides") bodies+=("k=\"${AWS_FIXTURE}\";${reach:40}@@${reach}${reach}") news+=("2") alls+=(false) wants+=(0)
+  names+=("many kept keys on one line") bodies+=("${keys}${reach:9000}@@${reach}") news+=("2") alls+=(false) wants+=(0)
+  names+=("one replacement on each of a thousand lines that hold a kept key") bodies+=("${many}") news+=("2") alls+=(true) wants+=(0)
+  for i in "${!names[@]}"; do
+    printf '%s' "${bodies[${i}]}" >"${file}"
+    envelope="$(get_edit_envelope "${file}" "@@" "${news[${i}]}" "${alls[${i}]}")"
+    run run_with_deadline "${deadline_s}" bash "${HOOK_SH}" <<<"${envelope}"
+    [[ "${status}" -eq "${wants[${i}]}" ]] || { echo "${names[${i}]}: status ${status} (${DEADLINE_STATUS} is the ${deadline_s} s deadline): ${output:0:300}"; return 1; }
+  done
+}
+
+# The lines given again unchanged hold a credential assignment of their own; only the written line is the owner's to approve.
+@test "an approval is asked only for the line the edit writes, not for an assignment the file already held beside it" {
+  local name="pass""word" kept written expected
+  use_monitor_stub
+  kept="  ${name}=alreadyhere12345;"
+  written="  ${CRED_FIXTURE};"
+  printf 'const a = 1\n%s\n  @@;\n' "${kept}" >"${TARGET}"
+  set_nth_reply 1 409 '{"error":"scan_approval_refused","decision":"refuse"}'
+  set_nth_reply 2 200 "{\"requestId\":\"${REQUEST_ID}\"}"
+  run_hook "$(get_edit_envelope "${TARGET}" "${kept}"$'\n'"  @@;" "${kept}"$'\n'"${written}")"
+  check_cause_refusal "kept beside written" "${REQUEST_ID}" || return 1
+  expected="$(jq -cnS --arg s "${SESSION_ID}" --arg p "${TARGET}" --arg t "${written}" --arg h "$(get_hash "${written}")" \
+    '{sessionId:$s,path:$p,rule:"SEC-013",agent:{id:"",type:""},lines:[{text:$t,hash:$h}]}')"
+  [[ "$(get_request_body "${REGISTER_ROUTE}")" == "${expected}" ]] || { cat "${BATS_TEST_TMPDIR}/requests.log"; return 1; }
+}
+
 @test "an Edit whose file cannot be rebuilt is judged by its new text alone: a secret there is refused, plain text passes" {
   local dir="${BATS_TEST_TMPDIR}/rebuild" i text want
   local names=() paths=()
@@ -872,15 +1069,45 @@ get_edit_envelope() {
   [[ "$(request_count)" -eq 0 ]] || { echo "the fake monitor was asked: $(cat "${BATS_TEST_TMPDIR}/requests.log")"; return 1; }
 }
 
+# A stand-in curl first on PATH: logs the URL each request names, sends nothing, and answers with the monitor's
+# refusal → the hook goes on to its register request. An untrusted pin sends the hook to the default port, where a real
+# monitor may listen.
+use_recording_curl() {
+  local bin="${BATS_TEST_TMPDIR}/bin"
+  CURL_LOG="${BATS_TEST_TMPDIR}/curl-urls.log"
+  mkdir -p "${bin}"
+  # reads the body to its end → the hook's writer never meets a closed pipe
+  cat >"${bin}/curl" <<SHIM
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\n' "\${@: -1}" >>"${CURL_LOG}"
+printf '%s\n409' '{"error":"scan_approval_refused","decision":"refuse"}'
+SHIM
+  chmod +x "${bin}/curl"
+  export PATH="${bin}:${PATH}"
+}
+
+# Runs the hook on a credential write → 0 only when it was refused and both requests named the default port.
+# Args: $1=row name
+check_default_port_asked() {
+  local default="http://127.0.0.1:16145" asked
+  : >"${CURL_LOG}"
+  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
+  asked="$(cat "${CURL_LOG}")"
+  [[ "${status}" -eq 2 && "${asked}" == "${default}${CONSUME_ROUTE}"$'\n'"${default}${REGISTER_ROUTE}" ]] \
+    || { echo "${1}: status ${status}, asked: ${asked}; ${output}"; return 1; }
+}
+
 @test "a group-writable or symlinked port pin is not trusted" {
+  local pin
   use_monitor_stub
-  set_reply 200 "{\"decision\":\"pass\",\"requestId\":\"${REQUEST_ID}\"}"
-  chmod 664 "${GA_DATA_ROOT}/data/monitor-port.pin"
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
-  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "group-writable pin trusted: ${status} ${output}"; return 1; }
-  printf '%s\n' "${ATRIUM_MONITOR_PORT}" >"${BATS_TEST_TMPDIR}/elsewhere.pin"
-  if ga_guard_path "${GA_DATA_ROOT}"; then rm -f -- "${GA_DATA_ROOT:?}/data/monitor-port.pin"; fi
-  ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${GA_DATA_ROOT}/data/monitor-port.pin"
-  run_hook "$(get_session_envelope "${CRED_FIXTURE}")"
-  [[ "${status}" -eq 2 && "$(request_count)" -eq 0 ]] || { echo "symlinked pin trusted: ${status} ${output}"; return 1; }
+  use_recording_curl
+  pin="${GA_DATA_ROOT}/data/monitor-port.pin"
+  chmod 664 "${pin}"
+  check_default_port_asked "group-writable pin" || return 1
+  # the link's target alone would be trusted → only the link is at fault
+  chmod 600 "${pin}"
+  mv -- "${pin}" "${BATS_TEST_TMPDIR}/elsewhere.pin"
+  ln -s "${BATS_TEST_TMPDIR}/elsewhere.pin" "${pin}"
+  check_default_port_asked "symlinked pin"
 }

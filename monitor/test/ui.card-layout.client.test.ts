@@ -130,6 +130,18 @@ describe("card header", () => {
     assert.equal(typeof button.props.onClick, "function", "opens on click and keyboard, not on hover");
   });
 
+  // design.md §7.4: a glyph button names its act twice, and the pointer's copy is the rendered title
+  test("the info trigger's tooltip is its name, in a card head and where a screen places it alone", () => {
+    const [inHead] = findNodes(headOf({ title: "Spend by model", info: "Counted once per model." }), (n) => n.type === "button");
+    const [named] = findNodes(headOf({ title: "Spend", info: "x", infoLabel: "How spend is counted" }), (n) => n.type === "button");
+    const [alone] = findNodes(render("CardInfo", { label: "How a change is counted" }, "body"), (n) => n.type === "button");
+
+    assert.ok(String(inHead.props.title ?? "").length > 0, "the default label is the tooltip");
+    assert.equal(inHead.props.title, inHead.props["aria-label"]);
+    assert.equal(named.props.title, "How spend is counted");
+    assert.equal(alone.props.title, "How a change is counted");
+  });
+
   const compactRows = [
     { name: "a compact header carries the compact modifier", isCompact: true, hasModifier: true },
     { name: "a default header carries none", isCompact: undefined, hasModifier: false },

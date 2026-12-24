@@ -24,12 +24,12 @@ teardown() {
   if ga_guard_path "${WORK:-}"; then rm -rf -- "${WORK:?}"; fi
 }
 
-# Creates a root carrying the named auditor scope dirs (all four by default), and prints its path.
+# Creates a root carrying the named auditor scope dirs (all five by default), and prints its path.
 # Each dir holds a clean suite: the auditor exits 1 on an empty scope dir under bash 3.2.
 make_root() {
   local root="${WORK}/${1}" dir
   shift
-  (($# > 0)) || set -- hooks/test scripts/test autoagent/test monitor/test
+  (($# > 0)) || set -- hooks/test scripts/test autoagent/test test monitor/test
   for dir in "$@"; do
     mkdir -p "${root}/${dir}"
     write_titles "${root}/${dir}/clean.bats" 'keeps the budget'
@@ -236,7 +236,7 @@ EOF
 @test "a failed or unreadable auditor run fails loudly with exit 3" {
   local partial stub_dir="${WORK}/stub" root
   # The auditor's own scope error: a bundled scope dir is absent.
-  partial="$(make_root partial hooks/test scripts/test monitor/test)"
+  partial="$(make_root partial hooks/test scripts/test test monitor/test)"
   write_baseline "${partial}" ''
   run bash "${RATCHET_SH}" --root "${partial}"
   [[ "${status}" -eq 3 && "${output}" == *'scope directory missing'*'exited 3'* ]] || {

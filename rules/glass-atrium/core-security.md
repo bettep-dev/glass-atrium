@@ -46,15 +46,15 @@ Applies to all agents, alongside each agent's own security rules.
 - **Mid-task runtime per-agent allowlist check is NOT implemented**: no hook adds a per-agent tool-grant check on top of the spawn-time freeze.
 - **Harness integrity**: blocked for the files that decide what runs, detected and restored for the rest.
   - Blocked — `hooks/enforce-delegation.sh` (`DEL-005`), on a `Write`, `Edit`, `MultiEdit` or `NotebookEdit` call, the target judged on the path as written and on its physical path:
-    - every caller, subagents included: the `settings.json` and `settings.local.json` of a `.claude` directory (the user's or a project's), the project-tools trust file, the approval-lookup port pin and the integrity verdict directory;
-    - a direct orchestrator write: `~/.claude/hooks/` and `~/.glass-atrium/{hooks,rules,scoped,scripts,lib}/` — a subagent may maintain them;
+    - every caller, subagents included: the `settings.json` and `settings.local.json` of a `.claude` directory (the user's or a project's) and of the directory `CLAUDE_CONFIG_DIR` names, the project-tools trust file, the approval-lookup port pin and the integrity verdict directory;
+    - a direct orchestrator write: `~/.claude/hooks/`, the `hooks/` of the directory `CLAUDE_CONFIG_DIR` names and `~/.glass-atrium/{hooks,rules,scoped,scripts,lib}/` — a subagent may maintain them;
     - override: `GA_ALLOW_HARNESS_WRITES=1` in the environment Claude Code was started with lifts both, and a project's settings `env` cannot set it.
-  - Blocked — `hooks/block-owner-impersonation.sh`, on an agent's Bash call that speaks as the owner: a call to the monitor's owner routes, a command that names the port pin or the integrity verdict, and `autoagent/daemon-apply.sh` run with the operator actor.
+  - Blocked — `hooks/block-owner-impersonation.sh`, on an agent's Bash call that speaks as the owner: a call to the monitor's owner routes, a command that names the port pin, the integrity verdict or the project-tools trust list, `autoagent/daemon-apply.sh` run with the operator actor, and the approval of a live trial (`glass-atrium approve-trial`).
   - Not blocked, for any caller: every other install path (agent bodies, skills, `autoagent/`, `monitor/`) and any other write made through Bash.
   - Not being blocked authorizes nothing: the approval rules above bind every caller.
   - Detector: `lib/ga-doctor.sh` → `get_integrity_drift` compares the install with its release.
     - Compared: install files · the vendor-owned part of merged files (agent frontmatter {name, tools, scope}, text outside preserved regions) · unlisted agent and hook files · the Atrium hook bindings in the target `settings.json`.
-    - Not compared, as the user's own: a live `model:` pin, a preserved region, any other settings key, a profile directory's settings and links — a profile whose `settings.json` does not link to the target runs without the Atrium hooks, unreported.
+    - Not compared, as the user's own: a live `model:` pin, a live `effort:` line not shipped as written, a preserved region, any other settings key, a profile directory's settings and links — a profile whose `settings.json` does not link to the target runs without the Atrium hooks, unreported.
   - Reported by `glass-atrium doctor`, by the `[INTEGRITY]` session-start line (the last recorded verdict) and in the update log.
   - Restored by `glass-atrium update`.
   - Detection follows the write, so a change acts until the next comparison.

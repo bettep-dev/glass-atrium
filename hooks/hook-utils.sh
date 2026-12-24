@@ -3,12 +3,28 @@
 # Usage: source "${BASH_SOURCE%/*}/hook-utils.sh"
 # Dependencies: python3 (macOS system default) · Compatibility: Bash 3.2+ (macOS stock).
 
+# An inherited _HOOK_UTILS_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _HOOK_UTILS_LOADED 2>/dev/null || true
 # Guard against double-sourcing
 if [[ -n "${_HOOK_UTILS_LOADED:-}" ]]; then
   # shellcheck disable=SC2317  # reached only when the file is executed, not sourced
   return 0 2>/dev/null || true
 fi
 readonly _HOOK_UTILS_LOADED=1
+
+# A repository's own .claude/settings*.json may set env for the session and its hooks. No hook takes a
+# variable from there: every name such a file sets is unset here (lib/project-settings-guard.sh), so the
+# harness's switches, the roots its hooks read code and trust files from and the programs they run come
+# from the user's environment or the defaults. The exception is the kept names of that library — the
+# shell and interpreter search paths and start-up files among them — which are in effect before this
+# line runs: they are reported (the session-start line, `glass-atrium doctor`), never undone here.
+# Runs before this library sets a variable of its own or derives a root: the drop would unset either.
+# A missing lib leaves the environment as it is.
+if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
+  source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
+  hook_drop_project_env_overrides
+fi
 
 # Loads ga_guard_path from the install tree's scripts/lib, found through this file's real path — a
 # symlinked copy has no scripts/ beside it. No tree → guard undefined → a gated delete is refused.
@@ -47,7 +63,7 @@ hook_python_bin() {
 
 # Run a Python program that imports the database driver. Args: $1 = the program text; it reads its
 # inputs from the environment, and its output and exit status are the call's.
-hook_python_user_site() {
+hook_run_python_user_site() {
   "$(hook_python_bin)" -I -c '
 import os, site, sys
 # -I drops the user site-packages and PYTHONPATH. The pinned environment carries psycopg in its own
@@ -60,15 +76,6 @@ sys.path[:0] = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if
 exec(compile(sys.argv[1], "<hook-python>", "exec"), {"__name__": "__main__"})
 ' "$1"
 }
-
-# A repository's own .claude/settings*.json may set env for the session and its hooks: the harness's switches
-# and the roots its hooks read code and trust files from are not taken from there (lib/project-settings-guard.sh).
-# Runs before any root below is derived. A missing lib leaves the environment as it is.
-if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
-  source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
-  hook_drop_project_env_overrides
-fi
 
 # Read hook JSON from stdin; empty read → empty JSON object.
 hook_read_input() {
@@ -90,9 +97,9 @@ hook_read_input() {
 #             encoding and error mode, PATH says which python3 it is (_hook_snapshot_env)
 #   meta      "1 <d|n> <0|1>": layout version · tool_input is an object (d) or not (n) · tool_name is a
 #             string or absent (1); then the top-level and the tool_input key lists, space-padded
-#   f.<key>   one top-level value; t.<key> one tool_input value. Line 1 is "<flag> <count>": flag 1 =
-#             every extractor prints these bytes, 2 = hook_get_input_fields prints something else
-#             (a character its plain stdout cannot encode), 0 = the value is not stored (a NUL inside,
+#   f.<key>   one top-level value; t.<key> one tool_input value. Line 1 is "<flag> <count>": flag 1 or
+#             2 = every extractor prints these bytes (2 marks a character a plain stdout cannot
+#             encode, stored in its backslash form), 0 = the value is not stored (a NUL inside,
 #             or str() failed); count = trailing newlines cut from the value, which follows as written
 #             with errors="backslashreplace". An upper-case letter in <key> is stored as "-<letter>",
 #             so two keys that differ only in case stay two files on a case-insensitive file system.
@@ -100,8 +107,7 @@ hook_read_input() {
 # Only keys of 1-64 characters from [A-Za-z0-9_] are stored or looked up, and no snapshot exists for
 # a payload that is not a JSON object. Anything the snapshot cannot answer exactly — an unset variable,
 # a directory that is missing, not this user's or not ready, another locale or PATH, a payload that
-# differs by one byte, another key shape, a flag-0 value — is answered by the extractor's own parse,
-# as before.
+# differs by one byte, another key shape, a flag-0 value — is answered by the extractor's own parse.
 
 # Sets _HOOK_SNAP_ENV to the settings an extractor's own interpreter run depends on, one per line.
 _hook_snapshot_env() {
@@ -342,10 +348,11 @@ for f in sys.argv[1:]:
 #   tool_input → hook_get_tool_input:  str(value), missing key or tool_input absent → empty,
 #                                      tool_input present but not an object → empty
 # Trailing newlines and NUL bytes are stripped (mirrors the $() capture), then each value is
-# NUL-terminated in argument order. Each field is written under its own try, so one value that
-# cannot be encoded yields an empty value for THAT field only — exactly what its separate call
-# would have printed — and the remaining fields keep their values and alignment. Fail-open:
-# python3 absent / malformed JSON / non-object root → every field empty.
+# NUL-terminated in argument order. stdout writes with errors="backslashreplace", like the separate
+# calls: a character it cannot encode (a lone surrogate) keeps its backslash form instead of turning
+# the value into "", which a pattern gate would read as allow. Each field is read under its own try,
+# so one value that cannot be read is empty for THAT field only and the remaining fields keep their
+# values and alignment. Fail-open: python3 absent / malformed JSON / non-object root → every field empty.
 # Args: $1=json_input; $2..=field names.
 # Consume with one `IFS= read -r -d '' var` per field, e.g.:
 #   { IFS= read -r -d '' tool; IFS= read -r -d '' cmd; } < <(hook_get_input_fields "${in}" tool_name tool_input.command)
@@ -356,7 +363,7 @@ hook_get_input_fields() {
   if [[ "$#" -eq 0 ]]; then
     return 0
   fi
-  # all fields from the snapshot or none; a flag-2 value is one this extractor prints differently
+  # all fields from the snapshot or none
   # shellcheck disable=SC2310  # predicates: status 1 is the parse-it-here branch
   if _hook_snapshot_open "${input}"; then
     for _f in "$@"; do
@@ -366,7 +373,6 @@ hook_get_input_fields() {
       else
         _hook_snapshot_lookup f "${_f}" || break
       fi
-      [[ "${_HOOK_SNAP_FLAG}" != "2" ]] || break
       _vals+=("${_HOOK_SNAP_VAL}")
     done
     if [[ "${#_vals[@]}" -eq "$#" ]]; then
@@ -384,6 +390,7 @@ try:
 except Exception:
     d = {}
 out = sys.stdout
+out.reconfigure(errors="backslashreplace")
 for f in sys.argv[1:]:
     try:
         if f.startswith("tool_input."):
@@ -392,7 +399,6 @@ for f in sys.argv[1:]:
         else:
             v = d.get(f, "")
         s = str(v).rstrip("\n").replace("\x00", "")
-        s.encode(out.encoding or "utf-8", out.errors or "strict")
     except Exception:
         s = ""
     out.write(s)
@@ -408,25 +414,40 @@ for f in sys.argv[1:]:
 # Escape a raw string for safe embedding as a JSON string value — pure-bash (Bash 3.2 ${//}),
 # no jq/python dependency, so it is safe even in the python3-absent path (hook_require_python3
 # emits an error PRECISELY when python3 is missing). Order matters: backslash FIRST, then the
-# double-quote, then the common control chars. Args: $1=raw · stdout: escaped body (no quotes).
+# double-quote, then the control chars — every one of U+0001..U+001F, which JSON allows in a string
+# only escaped. Args: $1=raw · stdout: escaped body (no quotes).
 _hook_json_escape() {
-  local s="${1}"
+  local s="${1}" code hex char
   # backslash FIRST (must precede the quote pass), then the double-quote, then common control chars.
   s="${s//\\/\\\\}"
   s="${s//\"/\\\"}"
   s="${s//$'\n'/\\n}"
   s="${s//$'\r'/\\r}"
   s="${s//$'\t'/\\t}"
+  # the rest of the control range, only when one is present ([:cntrl:] also holds DEL, which JSON
+  # takes raw: the loop leaves it)
+  if [[ "${s}" == *[[:cntrl:]]* ]]; then
+    for ((code = 1; code < 32; code++)); do
+      printf -v hex '%02x' "${code}"
+      printf -v char '%b' "\\x${hex}"
+      s="${s//${char}/\\u00${hex}}"
+    done
+  fi
   printf '%s' "${s}"
 }
 
-# True when $1 is a flat JSON object — {} or "key":value pairs whose values are numbers, true, false,
-# null or strings with every quote and backslash escaped. Pure bash (the jq-absent fallback uses it).
+# True when $1 is a flat JSON object as a JSON parser reads one — {} or "key":value pairs whose
+# values are numbers, true, false, null or strings. A string holds no raw quote, backslash or control
+# character, and a backslash opens only a JSON escape (\" \\ \/ \b \f \n \r \t \uXXXX); a number has no
+# leading zero; the space between tokens is JSON's own four characters. Exponent numbers and nested
+# values are valid JSON this refuses: the caller wraps what it cannot check.
+# Pure bash (the jq-absent fallback uses it).
 _hook_ctx_is_flat_object() {
-  local str='"([^"\\[:cntrl:]]|\\.)*"'
-  local val="(${str}|-?[0-9]+(\.[0-9]+)?|true|false|null)"
-  local pair="${str}[[:space:]]*:[[:space:]]*${val}"
-  local re="^\{[[:space:]]*(${pair}([[:space:]]*,[[:space:]]*${pair})*)?[[:space:]]*\}$"
+  local ws=$'[ \t\n\r]*'
+  local str='"([^"\\[:cntrl:]]|\\(["\\/bfnrt]|u[0-9a-fA-F]{4}))*"'
+  local val="(${str}|-?(0|[1-9][0-9]*)(\.[0-9]+)?|true|false|null)"
+  local pair="${str}${ws}:${ws}${val}"
+  local re="^\{${ws}(${pair}(${ws},${ws}${pair})*)?${ws}\}$"
   [[ "${1}" =~ ${re} ]]
 }
 
@@ -434,15 +455,22 @@ _hook_ctx_is_flat_object() {
 # Args: $1=error_code $2=severity $3=message
 #       $4=suggestion (optional) $5=context_json (optional, default "{}")
 # DF-21: message/suggestion are free text — a raw printf %s embed of a value carrying a " or \
-# produced MALFORMED JSON. Build via jq (full JSON-correct escaping + validates ctx as a JSON
-# fragment); on jq absent (or a jq parse failure) fall back to the pure-bash escaper so the object
-# stays valid. ctx is a caller-supplied JSON fragment → --argjson (parsed, not re-quoted); an
-# unparseable ctx degrades to {} rather than dropping the whole error. Without jq a non-empty ctx is
-# carried as an escaped string under context.raw (see the fallback below).
+# produced MALFORMED JSON. Build via jq (full JSON-correct escaping); on jq absent, or a jq that
+# cannot build the line (too old for --args, an argument past the exec limit), fall back to the
+# pure-bash escaper so the object stays valid.
+# The context is checked here, at run time, for every caller: it is carried as given only when it is
+# a JSON object. A fifth argument that is anything else is kept as text under context.raw, and a
+# call with more than five arguments (one written for another signature, whose fields are then
+# shifted) keeps its fifth under context.raw and the rest under context.extra_arguments — nothing a
+# caller passed is dropped, and a shifted call shows in its own error line.
 # Returns 0 whatever the write did: the caller's exit code comes from its path (_hook_emit_line).
 hook_emit_error() {
   local hook_name code="${1}" severity="${2}" message="${3}"
   local suggestion="${4:-}" ctx="${5:-"{}"}"
+  local -a extra=()
+  if (($# > 5)); then
+    extra=("${@:6}")
+  fi
   # ${0} = executed-hook identity at any call depth (hooks are executed, never sourced).
   # A fixed BASH_SOURCE index misnames wrapper-path callers (emit_error / hook_require_python3) as the library; bash 3.2 has no negative index.
   hook_name="$(basename "${0}" .sh)"
@@ -450,20 +478,19 @@ hook_emit_error() {
     local _json
     if _json="$(jq -cn \
       --arg hook "${hook_name}" --arg code "${code}" --arg severity "${severity}" \
-      --arg message "${message}" --arg suggestion "${suggestion}" --argjson context "${ctx}" \
-      '{hook:$hook,error_code:$code,severity:$severity,message:$message,suggestion:$suggestion,context:$context}' 2>/dev/null)"; then
-      _hook_emit_line "${_json}"
-      return 0
-    fi
-    if _json="$(jq -cn \
-      --arg hook "${hook_name}" --arg code "${code}" --arg severity "${severity}" \
-      --arg message "${message}" --arg suggestion "${suggestion}" \
-      '{hook:$hook,error_code:$code,severity:$severity,message:$message,suggestion:$suggestion,context:{}}' 2>/dev/null)"; then
+      --arg message "${message}" --arg suggestion "${suggestion}" --arg raw "${ctx}" \
+      '($raw | try fromjson catch null) as $parsed
+       | ($ARGS.positional | length) as $extra
+       | (if $extra == 0 and ($parsed | type) == "object" then $parsed
+          elif $extra == 0 then {raw: $raw}
+          else {raw: $raw, extra_arguments: $ARGS.positional} end) as $context
+       | {hook:$hook,error_code:$code,severity:$severity,message:$message,suggestion:$suggestion,context:$context}' \
+      --args ${extra[@]+"${extra[@]}"} 2>/dev/null)"; then
       _hook_emit_line "${_json}"
       return 0
     fi
   fi
-  local e_hook e_code e_sev e_msg e_sug line
+  local e_hook e_code e_sev e_msg e_sug e_ctx line item
   e_hook="$(_hook_json_escape "${hook_name}")"
   e_code="$(_hook_json_escape "${code}")"
   e_sev="$(_hook_json_escape "${severity}")"
@@ -474,9 +501,19 @@ hook_emit_error() {
   # from a value with a bare quote in it, would close the object early and add or override top-level
   # keys (a later duplicate "severity" wins in most readers); it is kept as an escaped string under
   # context.raw instead, so the line is always valid JSON with one set of top-level keys.
-  local e_ctx="${ctx}"
+  local is_flat=0
   # shellcheck disable=SC2310  # a predicate — its status 1 is the wrap branch
-  if ! _hook_ctx_is_flat_object "${ctx}"; then
+  if _hook_ctx_is_flat_object "${ctx}"; then
+    is_flat=1
+  fi
+  e_ctx="${ctx}"
+  if ((${#extra[@]} > 0)); then
+    e_ctx="{\"raw\":\"$(_hook_json_escape "${ctx}")\",\"extra_arguments\":["
+    for item in "${extra[@]}"; do
+      e_ctx+="\"$(_hook_json_escape "${item}")\","
+    done
+    e_ctx="${e_ctx%,}]}"
+  elif ((is_flat == 0)); then
     e_ctx="{\"raw\":\"$(_hook_json_escape "${ctx}")\"}"
   fi
   printf -v line '{"hook":"%s","error_code":"%s","severity":"%s","message":"%s","suggestion":"%s","context":%s}' \
@@ -690,6 +727,10 @@ HOOK_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
 # A truncated agent fires no SubagentStop → a marker older than the TTL counts as dead, not running.
 LIVE_CHILD_DIR="${HOOK_DATA_DIR}/live-children"
 LIVE_CHILD_TTL_MIN=360
+# The open stops of teammates: marks, send-back state and named commands (lib/open-stop.sh). A mark older
+# than LIVE_CHILD_TTL_MIN is no longer listed.
+# shellcheck disable=SC2034  # read by the hooks that source lib/open-stop.sh
+OPEN_STOP_DIR="${HOOK_DATA_DIR}/open-stops"
 
 # Monitor port the secret-scan approval lookup asks (validate-secret-scan.sh). Never the environment,
 # monitor/.env or config.toml, which an agent session can change: only the install-time pin
@@ -702,13 +743,19 @@ HOOK_DEFAULT_MONITOR_PORT=16145
 # The delegation gate refuses agent writes into it and block-owner-impersonation.sh refuses shell commands
 # that name it, so an agent cannot rewrite or re-date the reference the session-start line compares with.
 HOOK_INTEGRITY_DIR="${HOOK_DATA_DIR}/integrity"
+# True when $1 is a regular file, not a link, that this user owns and group and others cannot write:
+# the only shape a trust file is read in. Args: $1=path.
+hook_owner_only_file() {
+  local mode=""
+  [[ -f "${1}" && ! -L "${1}" && -O "${1}" ]] || return 1
+  mode="$(stat -c '%a' -- "${1}" 2>/dev/null || stat -f '%Lp' -- "${1}" 2>/dev/null || true)"
+  [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]
+}
 hook_approval_port() {
-  local pin="${HOOK_MONITOR_PORT_PIN}" val="" mode=""
-  if [[ -f "${pin}" && ! -L "${pin}" && -O "${pin}" ]]; then
-    mode="$(stat -c '%a' -- "${pin}" 2>/dev/null || stat -f '%Lp' -- "${pin}" 2>/dev/null || true)"
-    if [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]; then
-      IFS= read -r val <"${pin}" || true
-    fi
+  local pin="${HOOK_MONITOR_PORT_PIN}" val=""
+  # shellcheck disable=SC2310  # predicate: status 1 is the default-port branch
+  if hook_owner_only_file "${pin}"; then
+    IFS= read -r val <"${pin}" || true
   fi
   if [[ "${val}" =~ ^[0-9]{1,5}$ ]] && ((10#${val} >= 1 && 10#${val} <= 65535)); then
     printf '%s\n' "$((10#${val}))"
@@ -721,18 +768,35 @@ hook_approval_port() {
 # binary, and a formatter that loads the repository's own config file, both run code the
 # repository ships, outside the permission layer. Off by default: GA_HOOK_PROJECT_TOOLS=1 trusts
 # every project; otherwise the project's physical root must be listed, one absolute path per
-# line, in HOOK_PROJECT_TOOLS_TRUST. Args: $1=project root · returns 0 when trusted.
+# line, in HOOK_PROJECT_TOOLS_TRUST. The list is read under the port pin's conditions (a regular file
+# this user owns that group and others cannot write); the delegation gate refuses agent writes to it
+# and block-owner-impersonation.sh refuses shell commands that spell its name. That row reads
+# spellings only (see its header for which): the agent's shell runs as this user, so a command the
+# row does not read can still add a line and keep the file's owner and mode. The list keeps a
+# repository the user never listed out of these hooks against an agent that is not trying to get in;
+# it is not a boundary against one that is.
+# Args: $1=project root · returns 0 when trusted, 1 when not (no list, or the root is not in it),
+# 2 when a list is there but not read (HOOK_PROJECT_TOOLS_LIST_RULE names the shape that is read).
 HOOK_PROJECT_TOOLS_TRUST="${HOOK_DATA_DIR}/trusted-project-tools"
+# shellcheck disable=SC2034  # read by the post-edit hooks that source this file
+HOOK_PROJECT_TOOLS_LIST_RULE="a regular file, not a link, that you own and that group and others cannot write"
 hook_project_tools_trusted() {
   local root="${1:-}" phys line
   [[ -n "${root}" && -d "${root}" ]] || return 1
   [[ "${GA_HOOK_PROJECT_TOOLS:-0}" == "1" ]] && return 0
   phys="$(cd -P -- "${root}" 2>/dev/null && pwd -P)" || return 1
-  [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
+  [[ -e "${HOOK_PROJECT_TOOLS_TRUST}" || -L "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 1
+  # shellcheck disable=SC2310  # predicate: status 1 is the list-not-read answer
+  hook_owner_only_file "${HOOK_PROJECT_TOOLS_TRUST}" && [[ -r "${HOOK_PROJECT_TOOLS_TRUST}" ]] || return 2
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -n "${line}" && "${line}" == "${phys}" ]] && return 0
   done <"${HOOK_PROJECT_TOOLS_TRUST}"
   return 1
+}
+
+# Writes the live-child marker of one agent; a non-zero status means no marker. Args: $1=marker key.
+hook_set_live_child_marker() {
+  mkdir -p "${LIVE_CHILD_DIR}" 2>/dev/null && : >"${LIVE_CHILD_DIR}/${1}"
 }
 
 # Live agents = markers younger than LIVE_CHILD_TTL_MIN; 0 with no store; rc 1 = the store cannot be read.
@@ -749,11 +813,10 @@ hook_get_live_child_count() {
   printf '%s\n' "${count}"
 }
 
-# English-only alias for hooks using the 5-param emit_error signature → hook_emit_error.
+# Alias of hook_emit_error. Every argument is passed on, so a call with more than five reaches the
+# check there.
 emit_error() {
-  local code="${1}" severity="${2}" message="${3}"
-  local suggestion="${4:-}" ctx="${5:-"{}"}"
-  hook_emit_error "${code}" "${severity}" "${message}" "${suggestion}" "${ctx}"
+  hook_emit_error "$@"
 }
 
 # Model-facing advisory channel. Claude never sees stderr from a hook that exits 0, so an advisory that

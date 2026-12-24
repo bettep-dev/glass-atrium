@@ -36,15 +36,12 @@ test("extractBacklog: absent payload keys degrade to null (no fabricated zeros)"
   assert.strictEqual(backlog.dedup_proposals, null);
   assert.strictEqual(backlog.deadlink_dryrun, null);
   assert.strictEqual(backlog.deadlink_fixes, null);
-  assert.strictEqual(backlog.raw_processed, null);
   assert.strictEqual(backlog.true_backlog, null);
 });
 
 test("extractBacklog: negative true_backlog degrades to null (contractually meaningless)", () => {
   const backlog = extractBacklog(new Date("2026-06-11T00:00:00Z"), {
-    raw_processed: 3,
     true_backlog: -2,
   });
-  assert.strictEqual(backlog.raw_processed, 3);
   assert.strictEqual(backlog.true_backlog, null);
 });

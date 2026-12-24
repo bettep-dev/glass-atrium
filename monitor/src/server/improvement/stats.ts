@@ -42,12 +42,9 @@ export interface ImprovementStatsResult {
   appliedAllTime: number;
   rejectedAllTime: number;
   reviewFlagLast7d: number;
-  haikuSkippedRate: number;
-  zeroApplyCycleRate: number;
+  rate: { haikuSkipped: number; zeroApplyCycle: number };
   cycleTotal7d: number;
-  cyclesGeneratedApplied7d: number;
-  cyclesGeneratedNotApplied7d: number;
-  cyclesNothingGenerated7d: number;
+  cycles: { generatedApplied7d: number; generatedNotApplied7d: number; nothingGenerated7d: number };
   latestCycleStartedAt: string | null;
 }
 
@@ -56,12 +53,11 @@ export async function loadImprovementStats(
   canonicalKeys: ReadonlyArray<string>,
 ): Promise<ImprovementStatsResult> {
   // Registry allowlist for THIS card's own tier_distribution query — separate
-  // from the main /api/improvement handler's windowed tierRows query (which T9
-  // already gates via buildProposalWhere). Bare fragment because this query
-  // carries NO WHERE at all today (unlike buildProposalWhere/
-  // buildActionableProposalWhere, which always have >=1 predicate to join
-  // against); wrap manually and omit entirely on an empty registry (fail-open —
-  // never emit a bare `WHERE`).
+  // from the main /api/improvement handler's windowed tierRows query (which
+  // buildProposalWhere gates). Bare fragment because this query has no other
+  // predicate (unlike buildProposalWhere/buildActionableProposalWhere, which
+  // always have >=1 predicate to join against): toBareWhere wraps it, and omits
+  // it entirely on an empty registry (fail-open — never emit a bare `WHERE`).
   const tierDistMembership = buildAgentMembershipFragment(canonicalKeys, Prisma.sql`target_agent`);
   const tierDistWhere = toBareWhere(tierDistMembership);
   const last7dWhere = Prisma.sql`WHERE cycle_date >= CURRENT_DATE - INTERVAL '7 days'`;
@@ -108,8 +104,8 @@ export async function loadImprovementStats(
       ${last7dOutcomeWhere}
         AND review_flag = TRUE
     `,
-    // zero-apply rate = cycles with zero APPLIED patches / total (the old
-    // "generation failure" framing was wrong — generation may have succeeded).
+    // zero-apply rate = cycles with zero APPLIED patches / total (a cycle that
+    // applied nothing may still have generated).
     // 3-way decomposition: generated⇔patches_count>0, applied⇔patches_apply_count>0;
     // the three buckets partition total_cycles exactly.
     prisma.$queryRaw<CycleCountRow[]>`
@@ -170,15 +166,17 @@ export async function loadImprovementStats(
     rejectedAllTime:
       lifetimeRow === undefined ? 0 : bigintToNumber(lifetimeRow.rejected_all_time),
     reviewFlagLast7d: reviewFlagRow === undefined ? 0 : bigintToNumber(reviewFlagRow.total),
-    haikuSkippedRate: Number(haikuSkippedRate.toFixed(4)),
-    zeroApplyCycleRate: Number(haikuSkippedRate.toFixed(4)),
+    rate: {
+      haikuSkipped: Number(haikuSkippedRate.toFixed(4)),
+      zeroApplyCycle: Number(haikuSkippedRate.toFixed(4)),
+    },
     cycleTotal7d: totalCycles,
-    cyclesGeneratedApplied7d:
-      cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_applied),
-    cyclesGeneratedNotApplied7d:
-      cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_not_applied),
-    cyclesNothingGenerated7d:
-      cycleRow === undefined ? 0 : bigintToNumber(cycleRow.nothing_generated),
+    cycles: {
+      generatedApplied7d: cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_applied),
+      generatedNotApplied7d:
+        cycleRow === undefined ? 0 : bigintToNumber(cycleRow.generated_not_applied),
+      nothingGenerated7d: cycleRow === undefined ? 0 : bigintToNumber(cycleRow.nothing_generated),
+    },
     latestCycleStartedAt:
       latestCycleStartedAt === null ? null : latestCycleStartedAt.toISOString(),
   };

@@ -1,12 +1,12 @@
 """The texts the intake gates and the cycle's alerts stamp: the last_transition_reason of a
 reject-streak, non-auto-fixable, reverted or repeat-apply park, the no-metric-key skip, and the
 eval_result tokens of the all-reject, credential-outage, post-apply regression and pair re-check
-loop events. Literals only: the gates that fill and write them, and the env-read thresholds the
-comments here call the block above, stay in daemon_cycle.py.
+loop events. Literals only: no gate that fills or writes one lives here, and the env-read
+thresholds the comments here call the block above are in daemon_cycle.py.
 
-Split out of daemon_cycle.py, which re-exports every name here. No imports, so it loads on an
-install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
-of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
+No imports, so it loads on an install's python3 3.9. Nothing here reads a daemon_cycle global or the
+environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
+that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ REJECT_STREAK_REASON_TEMPLATE = (
     "then leave the status alone."
 )
 # last_transition_reason stamped on a non-auto-fixable (out-of-region MODIFY)
-# terminalization (RC3). The add-only synthesis pipeline can never express a
+# terminalization. The add-only synthesis pipeline can never express a
 # removal, so a proposal that MODIFIES a line outside every editable region is
 # rejected by the landing-zone guard EVERY cycle — re-deriving it is wasted work
 # and the generator re-selects it forever. Terminalize so intake stops selecting
@@ -79,6 +79,9 @@ REVERTED_SNOOZE_REASON = (
 # tail's budget is that ceiling minus the WIDEST formatted head (the {n}/{thr}
 # substitution moves it). test_reason_tail_budget.py derives both sides and
 # fails if a future edit outgrows the budget.
+# The monitor reads {n} and {thr} back out of the head through "(cap {thr})", also
+# from a row another reason was stamped over (suppression-causes.ts
+# APPLY_CAP_RECORD_PATTERN); test_apply_cap_record_pin.py holds the two together.
 APPLY_CAP_REASON_TEMPLATE = (
     "repeat-apply cap: {n} applied proposals (cap {thr}) did NOT abate the "
     "signal — STOP PROPOSING; the underlying problem is UNRESOLVED and needs a "
@@ -94,9 +97,17 @@ PAIR_FAIL_EVAL = "stale-pattern-skip"
 
 # Intake eligibility is the primary metric key: a row without one is a discovery
 # row (a self-reported family) that no trial can measure, so intake skips it
-# loudly every cycle (stderr WARN + loop event) instead of generating from it.
+# every cycle with a loop event instead of generating from it. That skip is by
+# design, so the cycle prints one INFO line counting those rows, carrying
+# NO_METRIC_KEY_REASON (gate_events.py → _send_keyless_skip_count).
 NO_METRIC_KEY_EVAL = "no-metric-key"
 NO_METRIC_KEY_REASON = (
     "no metric key: a discovery row with no primary metric — skipped at intake; "
     "only a keyed pattern is eligible"
+)
+# A keyless row of any other family is not by design and keeps its own WARN:
+# pattern_labels.py → is_discovery_family_label decides which a row is.
+NO_METRIC_KEY_UNEXPECTED_REASON = (
+    "no metric key on a row outside the discovery families: a keyed family's row "
+    "without its key, or a family intake does not know — skipped at intake, not by design"
 )

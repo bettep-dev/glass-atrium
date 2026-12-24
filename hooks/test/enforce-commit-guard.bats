@@ -269,14 +269,14 @@ ${padding}"
 
 @test "a malformed hook envelope is refused (GIT-000)" {
   run bash -c 'bash "$1" 2>&1' _ "${HOOK_SH}" <<<'{"tool_input":{"command":"git push -f"'
-  [[ "${status}" -eq 2 ]]
+  [[ "${status}" -eq 2 ]] || return 1
   [[ "${output}" == *"GIT-000"* ]]
 }
 
 @test "without python3 on PATH a force push is refused, empty stdin still passes" {
   source "${BATS_TEST_DIRNAME}/lib/no-python3.bash"
   run_hook_with_no_python3 "${HOOK_SH}" '{"tool_name":"Bash","tool_input":{"command":"git push --force"}}'
-  [[ "${status}" -eq 2 ]]
+  [[ "${status}" -eq 2 ]] || return 1
   run_hook_with_no_python3 "${HOOK_SH}" ''
   [[ "${status}" -eq 0 ]]
 }
@@ -294,6 +294,106 @@ ${padding}"
     run_guard "${row#*@@}"
     [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
     [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "a global-option argument with a space in it hides no blocked command, however the space is quoted" {
+  local row
+  for row in \
+    'GIT-002@@git -C "a b" reset --hard' \
+    "GIT-003@@git -C 'a b/c d' clean -fd" \
+    'GIT-002@@git --git-dir="a b/.git" reset --hard HEAD' \
+    "GIT-002@@git --work-tree='a b' --git-dir=x reset --hard" \
+    'GIT-001@@git -c "user.name=a b" -C "c d" push --force origin main' \
+    'GIT-004@@git -C "a b" checkout .' \
+    'GIT-002@@git -c user.name="a b" reset --hard' \
+    'GIT-003@@git -C "$HOME"/"a b" clean -fd' \
+    'GIT-002@@git --git-dir="a b"/.git reset --hard' \
+    'GIT-002@@git -C a\ b reset --hard' \
+    'GIT-002@@git --git-dir=a\ b/.git reset --hard' \
+    'GIT-001@@git -c user.name="a \"b\" c" push --force origin main' \
+    'GIT-002@@git -C $(git rev-parse --show-toplevel) reset --hard' \
+    'GIT-002@@git -C `git rev-parse --show-toplevel` reset --hard' \
+    'GIT-001@@git -C $(dirname $(pwd)) push --force' \
+    'GIT-002@@git --git-dir=$(dirname $(pwd))/repo reset --hard' \
+    'GIT-002@@git -C "$(dirname "$(dirname "$(pwd)")")" reset --hard' \
+    'GIT-002@@git -C "$(dirname "/u/My Project/app")" reset --hard' \
+    'GIT-001@@git -C "$(dirname "/u/My Project/$(id -un)")" push --force' \
+    'GIT-002@@git -C `dirname \`pwd\`` reset --hard' \
+    'GIT-002@@git -C ${DIR:-a b} reset --hard' \
+    'GIT-002@@git -C ${DIR:-${HOME} b} reset --hard' \
+    'GIT-001@@bash -c "git -C \"\$(dirname \$(pwd))\" push --force"' \
+    'GIT-002@@git -C "a b" reset --hard "c d" && ls' \
+    "GIT-002@@bash -c 'git -C a'\\''b reset --hard' && ls"; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
+    [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "a blocked command inside a global option's unquoted argument is blocked: one level deep with no spaced argument of its own, two levels deep with one" {
+  local cmd
+  for cmd in \
+    'git -C $(git -C x reset --hard) status' \
+    'git -C $(dirname $(git -C "a b" reset --hard)) status' \
+    'git -C ${DIR:-x $(git -C "a b" reset --hard)} status' \
+    'git -C `dirname \`git -C "a b" reset --hard\`` status'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+}
+
+@test "a blocked command that follows a quoted argument inside a global option's quoted substitution is blocked, with a space in its own argument" {
+  local cmd
+  for cmd in \
+    'git -C "$(cd "y z"; git -C ${D:-a b} reset --hard)" status' \
+    'git -C "$(cd "y z"; git -C `dirname \`pwd\`` reset --hard)" status'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+}
+
+# An alias defined in the command runs a subcommand no rule can read, so the definition is refused.
+@test "an alias defined in the command is blocked with code GIT-007, and the word alias elsewhere passes" {
+  local cmd
+  for cmd in \
+    "git -c alias.x='reset --hard' x" \
+    'git -c "alias.wipe=clean -fd" wipe' \
+    'git -C sub -c alias.p="push --force" p origin main' \
+    'git --no-pager -c alias.x=status x' \
+    'git --config-env=alias.x=WIPE x' \
+    'git -c Alias.x=status x' \
+    'git -c "ALIAS.x=status" x' \
+    'git --namespace n -c alias.x=status x' \
+    'git --work-tree ../tree -c alias.x=status x' \
+    'git -c user.name="a b" -c alias.x=status x' \
+    'git -C $(dirname $(pwd)) -c alias.x=status x' \
+    'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=status git x' \
+    'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="Alias.x" GIT_CONFIG_VALUE_0=status; git x' \
+    "GIT_CONFIG_PARAMETERS=\"'user.name=a' 'alias.x=status'\" git x"; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-007"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+  for cmd in \
+    'git config --get-regexp alias' \
+    'git config alias.st status' \
+    'git commit -m "document -c alias.x for the readme"' \
+    'git -C "sub" commit -m "document -c alias.x for the readme"' \
+    'git -c user.name=alias.x status' \
+    'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=alias.x git status' \
+    'git log --grep "alias." -c' \
+    'rg -c alias. docs/'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
   done
 }
 
@@ -315,7 +415,14 @@ ${padding}"
 @test "ordinary pushes, dry-run cleans and soft resets still pass" {
   local cmd
   for cmd in 'git push -u origin feature-fix' 'git push --follow-tags origin main' 'git -C sub push origin main' \
-    'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"'; do
+    'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"' \
+    'git -C "a b" status' 'git -C "a b" commit -m "say reset --hard is blocked"' "git --git-dir='a b/.git' log -1" \
+    'git -c user.name="a b" commit -m "say reset --hard is blocked"' 'git -C a\ b status' \
+    'git -C $(git rev-parse --show-toplevel) status' 'git -C $(dirname $(pwd)) push origin main' \
+    'git -C ${DIR:-a b} reset --soft HEAD~1' \
+    'git -C $(dirname $(pwd)) commit -m "say reset --hard is blocked"' \
+    'git -C "$(dirname "/u/My Project/app")" commit -m "say reset --hard is blocked"' \
+    'git -C ${DIR:-a b} commit -m "say reset --hard is blocked"' 'git -C `dirname \`pwd\`` log -1'; do
     run_guard "${cmd}"
     [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
   done

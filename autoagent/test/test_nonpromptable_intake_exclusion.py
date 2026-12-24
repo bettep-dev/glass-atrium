@@ -1,18 +1,24 @@
 """Contract tests for intake eligibility by metric key.
 
 ``read_user_pending_patterns`` in ``autoagent/daemon_cycle.py`` admits only
-intake rows that carry a primary metric key. A keyless row — a self-reported
-discovery family, whatever its label — is skipped before the intake re-check
-and generation, and the skip stays loud (stderr WARN + one
-``eval_result='no-metric-key'`` loop event). A keyed row is admitted whatever
-its label, the budget-overage family included.
+intake rows that carry a primary metric key. A keyless row is skipped before
+the intake re-check and generation, and every skip writes one
+``eval_result='no-metric-key'`` loop event. A keyless row of a discovery
+family (a self-reported family the aggregator never keys) is ineligible by
+design: it gets no stderr line of its own, and one INFO line counts all of
+them. Any other keyless row — a keyed family's row without its key, or a
+family intake does not know — keeps its own WARN. A keyed row is admitted
+whatever its label, the budget-overage family included.
 
 Protected invariants:
 (1) every keyless row is skipped and produces exactly one named row;
 (2) every keyed row is admitted with its label and key unchanged;
 (3) the skip path emits no write beyond the loop event, so terminal
     ``core.learning_log`` rows keep their status and last_transition_reason;
-(4) a keyless row never reaches the generation loop, which holds the re-check.
+(4) a keyless row never reaches the generation loop, which holds the re-check;
+(5) by design is decided by the row's family, never by a list of rows: a
+    keyless row outside the discovery families is never folded into the count;
+(6) the discovery families intake knows are the aggregator's keyless families.
 
 Stub reader + recorded loop events — no PG is touched; the cycle row runs
 under ``seal_pg_reach``. Run with either runner:
@@ -23,6 +29,7 @@ under ``seal_pg_reach``. Run with either runner:
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import os
 import sys
@@ -43,17 +50,56 @@ for _anchor in (_HOOKS_DIR, _AUTOAGENT_DIR, _TEST_DIR):
 
 try:
     import daemon_cycle as dc
+    from daemon_cycle_parts import loop_events, park_reasons, pattern_labels
 
     _IMPORT_ERROR: Exception | None = None
 except Exception as exc:  # noqa: BLE001 — psycopg absent → skip, not error
     dc = None  # type: ignore[assignment]
+    loop_events = None  # type: ignore[assignment]
+    park_reasons = None  # type: ignore[assignment]
+    pattern_labels = None  # type: ignore[assignment]
     _IMPORT_ERROR = exc
 
 from _pg_seal import get_seam_owner, seal_pg_reach
 
 _AGENT = "glass-atrium-dev-python"
+_OTHER_AGENT = "glass-atrium-dev-node"
 _BUDGET_LABEL = "budget-overage concentration"
 _SKIP_EVAL = "no-metric-key"
+_OWN_LINE = f"WARN: pattern {_SKIP_EVAL}"
+_COUNT_LINE = f"INFO: pattern {_SKIP_EVAL}"
+# signature cores as core.learning_log stores them: the numerics already stripped
+_PATTERN5_CORE = "agent instruction-improvement candidate (failure rate)"
+_PATTERN5_OLD_CORE = "agent instruction-improvement candidate (failure rate )"
+_DISCOVERY_CORES = (
+    ("pattern-1 fail label", "repeated failure by same agent"),
+    ("pattern-1 legacy Korean label", "동일 에이전트 반복 실패"),
+    ("pattern-2 rework label", "high rework-request frequency (feature)"),
+    ("pattern-3 metric_pass label", "metric_pass auto-judgment needs improvement"),
+    ("pattern-5 rate label", _PATTERN5_CORE),
+    ("pattern-5 rate label, old form", _PATTERN5_OLD_CORE),
+    ("pattern-5 legacy Korean label", "에이전트 지침 개선 후보 (실패율 )"),
+    ("pattern-6 task-type label", "bug-fix type low success rate"),
+    ("size-est label", "size-est under-estimate concentration (avg overrun + tool_uses)"),
+)
+_OTHER_KEYLESS_CORES = (
+    ("budget-overage family without its key", _BUDGET_LABEL),
+    ("emit-failure family without its key", "emit-failure concentration"),
+    ("pattern-1 display label, never a stored core", "recurring negative-signal concentration"),
+    ("a family intake does not know", "probe family nobody registered"),
+)
+
+
+def _load_aggregator():
+    """learning-aggregator.py under its dashed name; main() is guarded, so nothing runs."""
+    spec = importlib.util.spec_from_file_location(
+        "learning_aggregator_intake_probe", _HOOKS_DIR / "learning-aggregator.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    with contextlib.redirect_stderr(io.StringIO()):
+        spec.loader.exec_module(module)
+    return module
 
 
 def _intake_row(
@@ -90,14 +136,15 @@ class TestMetricKeyIntakeEligibility(unittest.TestCase):
         pg_reach = seal_pg_reach(self)
         with tempfile.TemporaryDirectory() as d:
             agents_dir = Path(d)
-            (agents_dir / f"{_AGENT}.md").write_text("probe", encoding="utf-8")
+            for agent in (_AGENT, _OTHER_AGENT):
+                (agents_dir / f"{agent}.md").write_text("probe", encoding="utf-8")
             patchers = (
                 mock.patch.object(dc.pg_access, "HAS_PG_PATTERN_READ", True),
                 mock.patch.object(
                     dc.pg_access, "_pg_read_pending_patterns", lambda: rows, create=True
                 ),
                 mock.patch.object(
-                    dc,
+                    dc.loop_emit,
                     "_invoke_pg_helper",
                     lambda envelope: events.append(envelope) or True,
                 ),
@@ -113,35 +160,67 @@ class TestMetricKeyIntakeEligibility(unittest.TestCase):
         self.assertEqual(pg_reach, [])
         return patterns, events, stderr.getvalue()
 
-    def test_a_keyless_row_is_skipped_with_one_named_row_whatever_its_label(
+    def _assert_one_skip_row(self, events: list[dict]) -> None:
+        skips = _get_skips(events)
+        self.assertEqual(len(skips), 1, f"expected one named row, got {events}")
+        self.assertEqual(skips[0]["agent"], _AGENT)
+        self.assertEqual(skips[0]["changes_added"], 0)
+        self.assertEqual(skips[0]["changes_removed"], 0)
+
+    def test_a_keyless_discovery_row_is_skipped_with_its_loop_event_and_no_line_of_its_own(
         self,
     ) -> None:
-        labels = (
-            ("budget-overage family", _BUDGET_LABEL),
-            ("pattern-1 fail label", dc.PATTERN1_FAIL_LABEL_EN),
-            ("pattern-1 legacy Korean label", dc.PATTERN1_FAIL_LABEL_KO),
-            ("pattern-1 soft label", dc.PATTERN1_SOFT_LABEL_EN),
-            (
-                "pattern-5 rate label",
-                "agent instruction-improvement candidate (failure rate 75%)",
-            ),
-            (
-                "size-est label",
-                "size-est under-estimate concentration (avg overrun +6 tool_uses)",
-            ),
-        )
-        for name, label in labels:
+        for name, core in _DISCOVERY_CORES:
             with self.subTest(name):
-                patterns, events, stderr_text = self._intake([_intake_row(label)])
+                patterns, events, stderr_text = self._intake([_intake_row(core)])
                 self.assertEqual(patterns, [], f"{name} passed intake")
-                self.assertIn(f"WARN: pattern {_SKIP_EVAL}", stderr_text)
-                self.assertIn(_AGENT, stderr_text)
-                self.assertIn(dc.NO_METRIC_KEY_REASON, stderr_text)
-                skips = _get_skips(events)
-                self.assertEqual(len(skips), 1, f"expected one named row, got {events}")
-                self.assertEqual(skips[0]["agent"], _AGENT)
-                self.assertEqual(skips[0]["changes_added"], 0)
-                self.assertEqual(skips[0]["changes_removed"], 0)
+                self.assertNotIn("WARN", stderr_text)
+                self.assertIn(f"{_COUNT_LINE} — 1 row(s) of 1 agent(s), by design", stderr_text)
+                self.assertIn(park_reasons.NO_METRIC_KEY_REASON, stderr_text)
+                self._assert_one_skip_row(events)
+
+    def test_a_keyless_row_outside_the_discovery_families_keeps_its_own_warning(
+        self,
+    ) -> None:
+        for name, core in _OTHER_KEYLESS_CORES:
+            with self.subTest(name):
+                patterns, events, stderr_text = self._intake([_intake_row(core)])
+                self.assertEqual(patterns, [], f"{name} passed intake")
+                self.assertIn(f"{_OWN_LINE} — agent={_AGENT}", stderr_text)
+                self.assertIn(repr(f"{core}|{_AGENT}"), stderr_text)
+                self.assertIn(park_reasons.NO_METRIC_KEY_UNEXPECTED_REASON, stderr_text)
+                self.assertNotIn(_COUNT_LINE, stderr_text)
+                self._assert_one_skip_row(events)
+
+    def test_the_discovery_skips_of_one_intake_print_one_count_line(self) -> None:
+        rows = [
+            # the two stored forms of one family for one agent, a space apart
+            _intake_row(_PATTERN5_CORE, row_id=920001),
+            _intake_row(_PATTERN5_OLD_CORE, row_id=920002),
+            _intake_row(dc.PATTERN1_FAIL_LABEL_EN, row_id=920003, agent=_OTHER_AGENT),
+            _intake_row(_BUDGET_LABEL, row_id=920004, agent=_OTHER_AGENT),
+            _intake_row(_BUDGET_LABEL, row_id=920005, metric_key="budget_overage"),
+        ]
+
+        patterns, events, stderr_text = self._intake(rows)
+
+        self.assertEqual([p.row_id for p in patterns], [920005])
+        lines = stderr_text.splitlines()
+        self.assertEqual(
+            [line for line in lines if _COUNT_LINE in line],
+            [
+                f"[daemon-cycle] {_COUNT_LINE} — 3 row(s) of 2 agent(s), by design: "
+                f"{park_reasons.NO_METRIC_KEY_REASON}; the loop events name the agents"
+            ],
+        )
+        own_lines = [line for line in lines if _OWN_LINE in line]
+        self.assertEqual(len(own_lines), 1, own_lines)
+        self.assertIn(f"agent={_OTHER_AGENT}", own_lines[0])
+        self.assertIn(_BUDGET_LABEL, own_lines[0])
+        self.assertEqual(
+            sorted(skip["agent"] for skip in _get_skips(events)),
+            sorted([_AGENT, _AGENT, _OTHER_AGENT, _OTHER_AGENT]),
+        )
 
     def test_a_keyed_budget_overage_row_passes_intake_with_its_key(self) -> None:
         patterns, events, stderr_text = self._intake(
@@ -153,6 +232,21 @@ class TestMetricKeyIntakeEligibility(unittest.TestCase):
         )
         self.assertNotIn(_SKIP_EVAL, stderr_text)
         self.assertEqual(events, [])
+
+    def test_the_discovery_families_are_the_aggregators_keyless_families(self) -> None:
+        aggregator = _load_aggregator()
+        self.assertEqual(
+            pattern_labels._DISCOVERY_FAMILY_PREFIXES, aggregator._KEYLESS_FAMILY_PREFIXES
+        )
+        self.assertEqual(pattern_labels._DISCOVERY_FAMILY_SUFFIX, aggregator._PATTERN6_SUFFIX)
+        cores = [core for _name, core in (*_DISCOVERY_CORES, *_OTHER_KEYLESS_CORES)]
+        cores += sorted(aggregator._KEYED_LABELS)
+        for core in cores:
+            with self.subTest(core):
+                self.assertEqual(
+                    pattern_labels.is_discovery_family_label(core),
+                    aggregator._is_keyless_family(core),
+                )
 
     def test_a_mixed_batch_drops_only_the_keyless_rows(self) -> None:
         rows = [
@@ -191,7 +285,7 @@ class TestMetricKeyIntakeEligibility(unittest.TestCase):
     def test_the_skip_token_fits_the_eval_result_column(self) -> None:
         _, events, _ = self._intake([_intake_row(_BUDGET_LABEL)])
         self.assertLessEqual(
-            len(events[0]["args"]["eval_result"]), dc.EVAL_RESULT_MAX_LEN
+            len(events[0]["args"]["eval_result"]), loop_events.EVAL_RESULT_MAX_LEN
         )
 
     # The cap machinery this skip sits beside is untouched.

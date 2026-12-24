@@ -1,10 +1,9 @@
-"""Haiku prompt templates and the text checks on a Haiku call's output: budget, auth and
+"""Haiku prompt templates and the text checks on a Haiku call's output: budget and
 transient-overload detection, secret redaction, log-field flattening, retry constants, the
 response regexes and the fuzzy reading of a response the strict ones missed.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on
-an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
-`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a
+test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -150,8 +149,8 @@ _IANA_TZ_REGIONS = (
 
 
 # Local --max-budget-usd ceiling signal — a self-inflicted config failure,
-# distinct from external quota. Split out of the quota set (the false-positive was
-# the root cause of disguising it as external quota).
+# distinct from external quota: inside the quota set it would read as an external
+# limit.
 _BUDGET_TOO_LOW_PATTERN: re.Pattern[str] = re.compile(
     r"Exceeded\s+USD\s+budget", re.IGNORECASE
 )
@@ -165,48 +164,6 @@ def _detect_budget_too_low(stderr: str, stdout: str) -> bool:
     """
     combined = (stderr or "") + "\n" + (stdout or "")
     return bool(_BUDGET_TOO_LOW_PATTERN.search(combined))
-
-
-# Auth-failure detection patterns. The launchd 04:30 `claude -p` Haiku call runs
-# in a non-interactive session that cannot refresh an expired Keychain OAuth
-# token → returncode 1 + "API Error: 401 Invalid authentication credentials".
-# This is INFRA (credential), NOT a quality reject and NOT a usage/quota cap —
-# misclassifying it as quota mislabels the cost-guard chip as a "Spending guard"
-# warning. The auth check runs BEFORE quota/budget so a 401 routes to
-# parse_mode='auth-failure' → haiku_status='skipped:auth'.
-#
-# PRECISION-CONSTRAINED (auth runs before quota → an over-broad pattern would
-# STEAL a genuine quota signal):
-#   - NO bare "unauthorized" token — it matches the quota string
-#     "unauthorized region blocked by rate-limit" (which must still → quota).
-#   - 403 ONLY anchored as "API Error: 403" / "HTTP 403" — a bare \b403\b would
-#     match path tokens like /v1/403-foo.
-# The "401 The socket connection was closed unexpectedly" variant is caught ONLY
-# when the CLI prefixes it with "API Error: 401" (the realistic shape). A BARE
-# "401 The socket..." string (no prefix) falls through to the generic non-zero
-# branch — acceptable: no misclassification, no quota theft. A bare \b401\b is
-# deliberately NOT added (it would match path/version tokens).
-_HAIKU_AUTH_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Invalid\s+authentication\s+credentials", re.IGNORECASE),
-    re.compile(r"Failed\s+to\s+authenticate", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*401", re.IGNORECASE),
-    re.compile(r"HTTP\s*401", re.IGNORECASE),
-    re.compile(r"API\s+Error:\s*403", re.IGNORECASE),
-    re.compile(r"HTTP\s*403", re.IGNORECASE),
-)
-
-
-def _detect_auth_failure(stderr: str, stdout: str) -> bool:
-    """Return True iff the CLI output exhibits an AUTH/credential signature.
-
-    Searches concatenated (stderr + stdout) for 401/403 credential-failure
-    signals (expired non-interactive OAuth token). Distinct from
-    ``_detect_quota_limit`` (external usage cap) and ``_detect_budget_too_low``
-    (local config). PRECISION-CONSTRAINED so the quota string "unauthorized
-    region blocked by rate-limit" never matches here (it must still → quota).
-    """
-    combined = (stderr or "") + "\n" + (stdout or "")
-    return any(pat.search(combined) for pat in _HAIKU_AUTH_PATTERNS)
 
 
 # Credential/token-shaped substrings that MUST be scrubbed before a failure
@@ -241,6 +198,10 @@ def redact_secrets(text: str) -> str:
     return scrubbed
 
 
+# C0, DEL and C1
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
 def flatten_log_field(value: object, *, default: str = "") -> str:
     """Collapse one interpolated value into a single line of a log record.
 
@@ -255,9 +216,11 @@ def flatten_log_field(value: object, *, default: str = "") -> str:
     ``str.split()`` with no argument splits on every ``str.isspace()`` character,
     so one definition covers \\n, \\r, \\t, U+0085 NEL, U+2028 LINE SEPARATOR and
     U+2029 — the set a log file, a terminal, an editor and a JS-based viewer may
-    each break on. Content is preserved in full (whitespace runs collapse to a
-    single space); nothing is truncated or dropped, so a multi-line rationale
-    arrives as ONE legible record instead of several forgeable ones.
+    each break on. Every other control character (ESC, NUL, DEL, C1) becomes a
+    space first, so an escape sequence cannot redraw the record. Printable content
+    is preserved in full (whitespace runs collapse to a single space) and nothing
+    is truncated, so a multi-line rationale arrives as ONE legible record instead
+    of several forgeable ones.
 
     Bounded, pure, no side effects. Scope limit, stated so it is not assumed
     wider: this guarantees one record per event. It does NOT address field
@@ -267,7 +230,8 @@ def flatten_log_field(value: object, *, default: str = "") -> str:
     """
     # `value or ""` would fold a falsy non-None value (0, False) into the default,
     # dropping content the docstring above promises to preserve.
-    text = " ".join(("" if value is None else str(value)).split())
+    raw = "" if value is None else str(value)
+    text = " ".join(_CONTROL_CHAR_RE.sub(" ", raw).split())
     return text or default
 
 

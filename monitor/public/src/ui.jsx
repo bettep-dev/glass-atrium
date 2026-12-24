@@ -1,12 +1,11 @@
-// Shared UI atoms — exported as window.UI, destructure-imported by screens/*.jsx
+// Shared UI atoms — screens/*.jsx import them by name from this module
 const { useEffect, useLayoutEffect, useRef, useState } = React;
 
 // Focusable-element selector SoT — shared by focus-trap entry/cycling (DetailSurface) · :disabled → also excludes controls under a disabled fieldset.
 const FOCUSABLE_SELECTOR = 'a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), summary, iframe, [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 
-// Short aliases (legacy call-site names) → Lucide UMD PascalCase keys. Maps every call name of the
-//   36 hand-maintained glyphs to its official Lucide name → no regression for existing <Icon name>/SymI/TONE_ICON calls +
-//   opens the whole catalogue by name alone. warn→TriangleAlert · crit→CircleAlert reflect Lucide's
+// Short aliases (the names call sites use) → Lucide UMD PascalCase keys; every other catalogue name works as it is.
+//   warn→TriangleAlert · crit→CircleAlert reflect Lucide's
 //   alert-triangle→triangle-alert / alert-circle→circle-alert renames.
 //   arrow-right resolves as a kebab call site (getLucideKey separator capitalisation) → no separate alias needed.
 const LUCIDE_ALIAS = {
@@ -65,7 +64,7 @@ function Icon({ name, size=16, className='', stroke=1.6, ariaHidden=true }) {
   const displayStyle = ICON_DISPLAY_CLASS.test(className) ? undefined : { display: 'inline-block' };
   const style = alignStyle || displayStyle ? { ...displayStyle, ...alignStyle } : undefined;
   const props = { width:size, height:size, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', strokeWidth:stroke, strokeLinecap:'round', strokeLinejoin:'round', className, style, 'aria-hidden': ariaHidden || undefined };
-  // falsy name (e.g. HOOK_ERROR_KIND_MODEL's icon:null) → empty svg (keeps the old paths[null] behaviour, no throw).
+  // falsy name (e.g. HOOK_ERROR_KIND_MODEL's icon:null) → empty svg, no throw.
   if (!name) return <svg {...props} />;
   // First: look up in the Lucide UMD global (whole catalogue). icons[key] first, top-level key fallback. IconNode = [tag, attrs, children].
   const lucide = typeof window !== 'undefined' ? window.lucide : undefined;
@@ -74,11 +73,11 @@ function Icon({ name, size=16, className='', stroke=1.6, ariaHidden=true }) {
   if (Array.isArray(node) && Array.isArray(node[2])) {
     return <svg {...props}>{getIconChildren(key, node)}</svg>;
   }
-  // Lucide unresolved/not loaded → null-safe empty svg (no throw). Hand-copied path fallback removed — the Lucide UMD is the only source.
+  // Lucide unresolved/not loaded → null-safe empty svg (no throw). The Lucide UMD is the only path source.
   return <svg {...props} />;
 }
 
-// Single badge SoT (canonical) — every screen renders badges only through window.UI.Badge (no screen-local badge JSX/CSS).
+// Single badge SoT (canonical) — every screen renders badges only through Badge (no screen-local badge JSX/CSS).
 //   .pill CSS family = styling layer (neutral shell SoT). 3 roles separate the meaning:
 //   status   = lifecycle/health state the user must react to → a leading tone symbol (Icon/glyph) carries the tone.
 //   metadata = descriptive non-state attribute (agent-only, md, model-id) → neutral, no glyph.
@@ -162,7 +161,7 @@ function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, 
 // Content-level type scale consumption layer — step values live in the single tokens.css SoT; only the .fs-* classes are here
 // .hero-stat = 30px for the single dominant figure per panel (one step above display 24) — decisively above the 20px name so they do not pair.
 //   tabular-nums = fixed digit width (aligns drawer hero figures). negative tracking = legibility of large figures under 56px.
-// SPA single-screen mount — each screen's <style> renders unconditionally → guarding it caused classes to vanish on re-entry (regression)
+// SPA single-screen mount — each screen's <style> renders unconditionally → a guard would make its classes vanish on re-entry
 function TypeScaleStyle() {
   return <style>{`
     .fs-display { font-size: var(--fs-display); }
@@ -613,7 +612,7 @@ function getAbsentText(kind) {
 }
 
 /**
- * The look of "nothing" in a value slot — never a dash, a dot or a blank (spec 44084 §2.2).
+ * The look of "nothing" in a value slot — never a dash, a dot or a blank.
  * @param kind - 'none' = known and empty · 'not-loaded' = never read; required → a missing kind reads Not loaded, never claims empty
  * @param title - the cause, on hover
  */
@@ -982,8 +981,7 @@ function getTopSurface() {
   return openSurfaces.length > 0 ? openSurfaces[openSurfaces.length - 1].entry : null;
 }
 
-// Backward-compatible alias — keeps the old Modal API (title/onClose/children/footer), delegating to the confirm variant.
-// Current callers such as cost.jsx SessionBinModal work unmodified (open is always true while mounted).
+// Modal = the confirm variant, open while mounted.
 function Modal({ title, onClose, children, footer }) {
   return <DetailSurface open={true} onClose={onClose} variant="confirm"
     title={title} footer={footer}>{children}</DetailSurface>;
@@ -996,11 +994,10 @@ let cardTitleSeq = 0;
  * One-line card header: title + meta, then the ⓘ trigger and actions on the right.
  * @param info - long explanation moved off the card; opens in the detail drawer
  * @param infoLabel - trigger name and drawer title
- * @param infoTitle - the trigger's tooltip; unset → no tooltip
  * @param isCompact - a viewer's thin header: the title at the control size
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
-function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, infoTitle, right, isCompact = false }) {
+function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, right, isCompact = false }) {
   const titleIdRef = useRef(null);
   if (titleIdRef.current === null) titleIdRef.current = `card-title-${++cardTitleSeq}`;
 
@@ -1011,14 +1008,15 @@ function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, info
     </div>
     {(mark || info || right) && <div className="ml-auto flex items-center gap-2 shrink-0">
       {mark}
-      {info && <CardInfo label={infoLabel} title={infoTitle} describedBy={titleIdRef.current}>{info}</CardInfo>}
+      {info && <CardInfo label={infoLabel} describedBy={titleIdRef.current}>{info}</CardInfo>}
       {right}
     </div>}
   </div>;
 }
 
-// ⓘ trigger: a real button (click + keyboard), named by `label`, described by the title of the card or surface it sits in → opens the detail drawer.
-function CardInfo({ label, title, describedBy, children }) {
+// ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
+//   `title` = a tooltip other than the name: the sentence itself, where the drawer holds no more than that.
+function CardInfo({ label, title = label, describedBy, children }) {
   const [isOpen, setOpen] = useState(false);
 
   return <>
@@ -1049,11 +1047,11 @@ function getSlotRows(items, size = 'M') {
  * @param bar - filter bar or toolbar between the head and the body
  * @param foot - "Show all N" / "Other" / one footnote
  */
-function Card({ size, title, sub, mark, info, infoLabel, infoTitle, right, bar, foot, isFlush = false, children, className = '' }) {
+function Card({ size, title, sub, mark, info, infoLabel, right, bar, foot, isFlush = false, children, className = '' }) {
   const sizeClass = CARD_SLOTS[size] ? `card--${size.toLowerCase()}` : '';
 
   return <div className={`card ${sizeClass} ${className}`.replace(/\s+/g, ' ').trim()}>
-    {title && <CardHead title={title} sub={sub} mark={mark} info={info} infoLabel={infoLabel} infoTitle={infoTitle} right={right} />}
+    {title && <CardHead title={title} sub={sub} mark={mark} info={info} infoLabel={infoLabel} right={right} />}
     {bar && <div className="card-bar">{bar}</div>}
     <div className={`card-body ${isFlush ? 'flush' : ''}`.trim()}>{children}</div>
     {foot && <div className="card-foot">{foot}</div>}
@@ -1147,7 +1145,7 @@ function TableCell({ view, kind = 'data', textRole = 'primary', label, start = 0
 }
 
 /**
- * A row's actions, two at most: the visible action, then the S2a overflow menu only when items exist.
+ * A row's actions, two at most: the visible action, then the overflow menu only when items exist.
  * The trigger's menu-button keys and every key inside the open menu stop here → a row or body key handler never acts on them.
  * @param label - accessible name of the overflow trigger, naming its row
  * @param items - MenuPanel action items
@@ -1718,7 +1716,7 @@ const PROSE_PARSED = new Map();
 
 /**
  * Body-text parser: text → blocks, plus the declared ids the text itself turned into links.
- * Parsed once per text and id list (spec §5 → A long body): an equal pair returns the same result, which no caller mutates.
+ * Parsed once per text and id list: an equal pair returns the same result, which no caller mutates.
  * @param linkedDocIds - declared ids; only these link as a bare digit run, and only these are returned
  * @returns `linkedIds` — the declared ids linked in either form, in `linkedDocIds` order → the caller lists the rest separately
  */
@@ -2278,7 +2276,7 @@ function formatRelativeTime(iso, now = Date.now()) {
 // first render is already in it, and as /api/health timezone, which seeds it again on every read.
 // Default UTC = what every time reads when the shell brought no valid zone and until a health read brings one (the same
 // last resort as the server's timezone.ts). A page that starts on the default mounts again when the zone arrives.
-// The Kst in formatKst* names is historical — the actual conversion tz is DISPLAY_TIMEZONE.
+// formatKst* convert to DISPLAY_TIMEZONE, whatever their names say.
 function readShellZone() {
   try {
     const sent = /(?:^|;\s*)ga_zone=([^;]*)/.exec(document.cookie ?? '');
@@ -2309,8 +2307,7 @@ function setDisplayTimezone(tz) {
 
 function getDisplayTimezone() { return DISPLAY_TIMEZONE; }
 
-// tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9', which would regress the old
-// notation); otherwise the Intl short name (EDT/GMT+N etc.). No argument → display tz.
+// tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9'); otherwise the Intl short name (EDT/GMT+N etc.). No argument → display tz.
 function tzShortLabel(tz) {
   const zone = tz || DISPLAY_TIMEZONE;
   if (zone === 'Asia/Seoul') return 'KST';
@@ -2608,6 +2605,22 @@ function getHarnessRead() {
   return Promise.resolve(shellBridge.readHarness?.());
 }
 
+// A screen narrower than BELOW_PX (a phone in portrait) lays every route out at the device width; pinch zoom stays
+// (WCAG 1.4.4) and the keyboard shrinks the page. The shell writes the declaration (app.jsx → setViewport), and a
+// screen that draws differently on a phone reads the same width.
+const PHONE_LAYOUT = {
+  BELOW_PX: 640,
+  VIEWPORT: "width=device-width, initial-scale=1, interactive-widget=resizes-content",
+};
+
+/**
+ * The phone viewport declaration on this screen, for every route; null keeps the shell's own (index.html).
+ * @param screen - `window.screen`: the device width in the current orientation, never the layout width (always 1280 under the shell's tag)
+ */
+function getPhoneViewport(screen) {
+  return screen?.width < PHONE_LAYOUT.BELOW_PX ? PHONE_LAYOUT.VIEWPORT : null;
+}
+
 // remote device page (remote listener only) — the device routes and the header its gate checks on every mutation
 const REMOTE_PAGE = {
   SESSION_URL: "/api/remote/session",
@@ -2898,7 +2911,7 @@ const FETCH_ERROR_NEXT_STEP = {
   unknown: 'Retry in a moment, or open Details for more.',
 };
 
-// a failed stat's context line (spec 44084 §2.2) → its own cause, never a pointer; the next step stays with the notice
+// a failed stat's context line → its own cause, never a pointer; the next step stays with the notice
 const READ_FAILURE_CAUSE = {
   server: 'Server error, not read.',
   network: 'No answer, not read.',
@@ -3226,10 +3239,9 @@ function SkeletonRows({ rows = 5, columns, rowHeight }) {
   );
 }
 
-// Badge 5-tier canonical taxonomy SoT (T1) — the single source of per-tone pill tokens + default labels.
-//   Ends drift: unifies the health card's inline "WARN"↔"Warning" casing divergence + duplicate "Healthy" here.
+// Badge 5-tier canonical taxonomy SoT — the single source of per-tone pill tokens + default labels.
 //   Only status tones (ok/warn/crit/info) have pill tokens · neutral = non-status descriptor → no pill token (glyphless neutral shell).
-//   Rule 2 — status labels are full-word title case ("Warning" canonical · abbreviation "WARN" retired).
+//   Status labels are full-word title case ("Warning", never "WARN").
 const BADGE_TONE_META = {
   ok:      { pill: 'OK',      label: 'Healthy'    },
   warn:    { pill: 'Warning', label: 'Warning'    },
@@ -3267,13 +3279,13 @@ function resolveBadge(key) {
   return { tone: 'info', pill: BADGE_TONE_META.info.pill, label: String(key) };
 }
 
-// Daemon status enum → tone/label SoT (A2) — the single table shared by dashboard · health · architecture.
+// Daemon status enum → tone/label SoT — the single table shared by dashboard · health · architecture.
 // Holds only enums the server can emit (ok/partial/error/quota_exceeded/apply_failed/apply_unavailable + synthetic missing/stale) — no unemitted keys.
 // apply_failed = the patch was generated but the apply stage aborted → crit 'Apply failed'. Unregistered, it would fall to the info fallback
 // and expose the raw enum token, so adding the enum and this entry always go in the same change.
 // apply_unavailable = the apply script is missing / lost its execute permission, so the stage cannot run at all → warn 'Apply unavailable'
 // (unavailable, not a failure · warn rather than crit so an install that runs fine without the script does not stay crit forever).
-// quota_exceeded = external limit reached → warn 'Usage limit' (consistent attention tone across health/map/sidebar · replaces the former neutral).
+// quota_exceeded = external limit reached → warn 'Usage limit' (consistent attention tone across health/map/sidebar).
 // missing = 0 run rows → info (safe default for a new install). 'Installed but never ran' is
 // promoted to stale (crit) by the server (resolveDaemonStatuses) once the system has been up longer than 1 cadence
 // since the install anchor (min(started_at)) — only a genuinely new install (under one cadence) stays info.
@@ -3316,14 +3328,14 @@ function formatUsdCompact(value) {
 }
 
 /**
- * The one formatter for a set of amounts (a column, a range's bounds, a strip's labels) — spec 44084 §2.1.
+ * The one formatter for a set of amounts (a column, a range's bounds, a strip's labels).
  * Any amount under $100 → cents on every amount, so the set reads in one precision and a total checks against its rows.
  */
 function getMoneyColumnFormat(values) {
   return values.some((v) => Math.abs(v) < 100) ? formatUsd : formatUsdCompact;
 }
 
-// the spend alarm's two shared clauses (spec 44084 §3.4) — the pace clause that may follow the amount stays per screen
+// the spend alarm's two shared clauses — the pace clause that may follow the amount stays per screen
 function formatSpendSoFar(amount) {
   return `${formatUsdCompact(amount)} so far today`;
 }
@@ -3352,7 +3364,7 @@ function formatDecimal(value, fixedDigits) {
   return n.toLocaleString('en-US', { minimumFractionDigits: fixedDigits ?? 0, maximumFractionDigits: fixedDigits ?? 1 });
 }
 
-// Comma integer (1,234,567) — non-numeric/NaN/negative → '—' (no fake 0, promoted wiki guard)
+// Comma integer (1,234,567) — non-numeric/NaN/negative → '—' (no fake 0)
 function formatInt(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return '—';
@@ -3387,9 +3399,9 @@ function formatTokenCompact(value) {
   return String(n);
 }
 
-// outcome result enum → tone/glyph SoT (A2) — forces the same mapping on every screen (blocked is not a failure · info).
+// outcome result enum → tone/glyph SoT — forces the same mapping on every screen (blocked is not a failure · info).
 // needs_context is excluded from the success-rate denominator + shown as a separate count (neutral).
-// glyph = string SoT (deferred consumers kept) · icon = Icon name (new, centralised — avoids editing individual sites, FIX-D).
+// glyph = string SoT (deferred consumers kept) · icon = Icon name (centralised here, so no site spells its own).
 // icon matches the per-tone severity standard: done→check · caveats→warn · fail→x (DESIGN.md §4.2 crit=✕) · blocked/needs_context→info.
 const RESULT_META = {
   done:               { tone: 'ok',      glyph: '✓', icon: 'check', label: 'Done'              },
@@ -3401,7 +3413,7 @@ const RESULT_META = {
 
 // Closed display meta — RESULT_META keys are the 5-value result enum SoT, so no 6th key is added.
 // closed is a separate dimension orthogonal to result (closed_at present or not), so it is a sibling constant.
-// tone=neutral (de-emphasised) + canonical set (A7) glyph ✓ + text label → avoids colour-only encoding.
+// tone=neutral (de-emphasised) + canonical set glyph ✓ + text label → avoids colour-only encoding.
 const CLOSED_META = { tone: 'neutral', glyph: '✓', icon: 'check', label: 'Closed' };
 
 // result + closed_at → display meta (single entry point for RESULT_META consumers).
@@ -3413,7 +3425,7 @@ function resolveResultMeta(result, closedAt) {
   return { ...base, closed: false };
 }
 
-// Ratio sample threshold (A5) — n < 30 gets muted/italic + an '(n=N)' note.
+// Ratio sample threshold — n < 30 gets muted/italic + an '(n=N)' note.
 const LOW_N_MIN = 30;
 
 // Outcome quality thresholds — the share a fact must reach before it carries a tone.
@@ -3445,7 +3457,7 @@ function getOutcomeOpenCount(row) {
 }
 
 // Quality-signal population — synthetic rows excluded. A synthetic row's result is a value the recorder picked, so it carries no quality information.
-// Missing reconstructed_total (old response) → keep the former total (backward compatible).
+// Missing reconstructed_total (old response) → the plain total.
 //
 // Dual-population contract (this is the seam) — this value is only for the threshold hint · severity rollup, while the distribution
 // bars/legend use total (all rows). The mismatch is a contract, not a bug, so do not unify on either side:
@@ -3457,7 +3469,7 @@ function getWriterTotal(data) {
   return Math.max(0, total - reconstructed);
 }
 
-// row → writer-sent open count (quality numerator). Missing writer_open_count (old response) → the former open count.
+// row → writer-sent open count (quality numerator). Missing writer_open_count (old response) → the plain open count.
 function getWriterOpenCount(row) {
   const writerOpen = Number(row?.writer_open_count);
   return Number.isFinite(writerOpen) ? Math.max(0, writerOpen) : getOutcomeOpenCount(row);
@@ -3469,7 +3481,7 @@ function getWriterCount(row) {
   return Math.max(0, getOutcomeCount(row) - reconstructed);
 }
 
-// Ratio headline SoT (A5) — 'N.N% (x/y)'. Denominator 0/negative → '—' (blocks a fabricated 0%).
+// Ratio headline SoT — 'N.N% (x/y)'. Denominator 0/negative → '—' (blocks a fabricated 0%).
 function formatPctWithDenominator(numerator, denominator) {
   const den = Number(denominator);
   if (!Number.isFinite(den) || den <= 0) return '—';
@@ -3477,10 +3489,9 @@ function formatPctWithDenominator(numerator, denominator) {
   return `${((num / den) * 100).toFixed(1)}% (${formatInt(num)}/${formatInt(den)})`;
 }
 
-// tone → standard glyph (A2 dual encoding — no colour-only encoding) · limited to the canonical set ✓/⚠/✕/ℹ (A7).
-// ⚠ Immutable SoT: the Badge default (icon=false) path consumes this string as-is (e.g. health.jsx status Badge),
+// tone → standard glyph (dual encoding — no colour-only encoding) · limited to the canonical set ✓/⚠/✕/ℹ.
+// ⚠ Immutable SoT: the Badge default (icon=false) path consumes this string as-is,
 // so never change it to an icon/object — that would render "[object Object]" at runtime (not caught by the transpile-only build:jsx).
-// (model-config.jsx · clauded-docs.jsx moved to <Icon name={TONE_ICON[tone]}/> — no longer direct string consumers.)
 const TONE_GLYPH = { ok: '✓', warn: '⚠', crit: '✕', info: 'ℹ', neutral: 'ℹ' };
 
 /**
@@ -3508,8 +3519,8 @@ function getWorstTone(tones) {
   return worst;
 }
 
-// tone → Icon name lookup (new) — only for the Badge/board Icon render path. Coexists with TONE_GLYPH (string SoT):
-// direct string consumers keep using TONE_GLYPH; only the Icon render path gets icon names here (FIX-A split).
+// tone → Icon name lookup — only for the Badge/board Icon render path. Coexists with TONE_GLYPH (string SoT):
+// direct string consumers keep using TONE_GLYPH; only the Icon render path gets icon names here.
 // crit is 'x' per the DESIGN.md §4.2 severity standard (✕) — not ⛔ (ban), which is a separate semantic.
 const TONE_ICON = { ok: 'check', warn: 'warn', crit: 'x', info: 'info', neutral: 'info', unknown: 'minus' };
 // a tone with no colour of its own → its ink class
@@ -3538,11 +3549,11 @@ function LowSampleMark({ n }) {
   return <span className="low-sample" title={`Low sample: fewer than ${LOW_N_MIN}, read as a hint`}>(n={formatInt(n)})</span>;
 }
 
-// Opaque sticky thead style SoT (S1) — many screens (.tbl) mirror it, so it has a single source.
+// Opaque sticky thead style SoT — many screens (.tbl) mirror it, so it has a single source.
 // Keeps the opaque --elev fill (§7.5 no row blur) — while scrolling, the header floats above the body without being obscured.
 const STICKY_TH_STYLE = { position: 'sticky', top: 0, background: 'rgb(var(--elev))', zIndex: 1 };
 
-// review_flag reason label SoT (F12) — a superset of the vocabulary the recorder writes on rows (hooks/lib/review-flag-reasons.sh
+// review_flag reason label SoT — a superset of the vocabulary the recorder writes on rows (hooks/lib/review-flag-reasons.sh
 // REVIEW_FLAG_REASON_TOKENS). No re-derivation at read time — signals outside the row, such as registry absence or attribution channel,
 // cannot be judged by the browser and would collapse into the catch-all without exception.
 const REVIEW_FLAG_REASON_META = {
@@ -3626,7 +3637,7 @@ window.UI = {
   TypeScaleStyle, toneVarColor,
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
-  setShellBridge, getHarnessRead,
+  setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
@@ -3643,7 +3654,7 @@ window.UI = {
   getViewState, getViewHash, setViewState, watchViewState,
 };
 
-// The same names as imports — a screen written as a module reads them here; window.UI stays until every screen is one.
+// The same names as imports — every screen reads them here. window.UI above stays for the readers that are not handed an import: data/health-model.js, CardHead in this file, and the tests that stub it.
 export {
   Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, Modal, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
   SectionLabel, Table, TableHead, TableRow, TableCell, RowActions, getTableMode, DisclosureChevron, DisclosureButton, getSeverityTone, getWorstTone, SEVERITY_RANK,
@@ -3656,7 +3667,7 @@ export {
   TypeScaleStyle, toneVarColor,
   titleOf, stripHtmlTags, formatRelativeTime,
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
-  setShellBridge, getHarnessRead,
+  setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,

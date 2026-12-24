@@ -102,8 +102,8 @@ const LEDGER_TOKENS: LedgerToken[] = [
 
   // The table row builder that remained after the table was removed — it should have died with the table, but only tests
   // called it and kept it alive. A pin that confirms itself measures nothing: the gauge proves its own survival.
-  // The fact that function measured (the screen does not re-judge the verdict) moved to the ring tone table — the screen path
-  // reading /live's effective_status is now that (live-badge AC-T2 · daemon-binding AC-T4).
+  // That the screen does not re-judge the verdict is measured on the ring tone table, the screen path reading /live's
+  // effective_status (live-badge "verdicts come only from the server field" · daemon-binding AC-T4).
   { name: "getLiveDaemonRows", kind: "identifier", ac: "ADR-20" },
 
   // The description shortener and hard-coded purpose map that AC-12 deleted — the map stood as a constant and two accessor names that read it.
@@ -179,7 +179,7 @@ const SURVIVING_TOKENS: LedgerToken[] = [
   { name: "arch-part-drill", kind: "attribute", ac: "ADR-20" },
 
   // Where the banner trio moved to (39731-S1) — the lane carrying the four facts, its rows, and the function that
-  // assembles rows. If the names vanished, the facts AC-T5 · AC-T18(c) · AC-B2-6a measured would have nowhere to go.
+  // assembles rows. If the names vanished, the facts the ring, alert and unreadable-surface tests measure would have nowhere to go.
   { name: "AlarmLaneAR", kind: "identifier", ac: "39731-S1" },
   { name: "AlarmRowAR", kind: "identifier", ac: "39731-S1" },
   { name: "getAlarmRows", kind: "identifier", ac: "39731-S1" },

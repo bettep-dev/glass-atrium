@@ -89,7 +89,7 @@ const ATTRIBUTION_SOURCE_OPTIONS = [
 // grader_verdict (measurement signal) — deterministic grader output (separate from the writer self-report metric_pass, colour-blind-safe dual encoding).
 //   verified_pass = measured pass · unverified = not measured (neutral, not a failure) · verified_fail = measured fail · NULL = legacy (before the grader).
 //   unverified/NULL must never be crit (red) — "not measured" is neutral muted.
-// icon = ui.jsx's Icon name (render path only, FIX-D centralisation) · symbol = string fallback (legacy/non-Icon contexts).
+// icon = ui.jsx's Icon name (render path only) · symbol = string fallback (legacy/non-Icon contexts).
 //   ✓→check · ○→circle (not-measured neutral) · ✕→x · –→minus (legacy dash). colorVar carries the tone that blocks a crit regression.
 const GRADER_VERDICT_META = {
   verified_pass: { label: 'Check passed', symbol: '✓', icon: 'check',  colorVar: '--ok'   },
@@ -125,7 +125,7 @@ function graderVerdictMetaO(verdict) {
   return GRADER_VERDICT_META[verdict] || GRADER_VERDICT_NULL_META;
 }
 
-// Render symbol SoT (FIX-D centralisation) — renders the screen-local meta.icon (Icon name) via ui.jsx's Icon.
+// Render symbol SoT — renders the screen-local meta.icon (Icon name) via ui.jsx's Icon.
 //   aria-hidden decorative by default + stroke=currentColor → inherits the wrapping span's tone colour (keeps the colour+symbol+text triple encoding).
 //   Not rendered when name is absent (drift guard). Colour is supplied by the caller's wrapping style={{color}}.
 function GlyphO({ name, size = 12, className = '' }) {
@@ -153,7 +153,7 @@ const KEYWORD_DEBOUNCE_MS = 300;
 // Distinct agents come from the current page's rows — avoids a discovery request.
 // Agents outside the page do not appear in the dropdown → reselect after paginating.
 
-// result enum → CSS token var name. The tone is decided by the RESULT_META (ui.jsx) SoT — no local result→color map (T-OUT-1).
+// result enum → CSS token var name. The tone is decided by the RESULT_META (ui.jsx) SoT — no local result→color map.
 //   ok/warn/crit/info use same-named tokens; only needs_context (neutral tone) gets accent emphasis by screen convention (a segment outside the 4 KPIs).
 const RESULT_COLOR_VAR = { ok: '--ok', warn: '--warn', crit: '--crit', info: '--info', neutral: '--accent' };
 
@@ -192,7 +192,7 @@ function toneFromColorVarO(colorVar) {
   return (t === 'ok' || t === 'warn' || t === 'crit' || t === 'info') ? t : 'neutral';
 }
 
-// The 4 KPI buckets — labels/colours/symbols derived from the RESULT_META SoT (local duplicate map removed, T-OUT-1).
+// The 4 KPI buckets — labels/colours/symbols derived from the RESULT_META SoT.
 const ANALYTICS_KPI_ORDER = ['done', 'done_with_concerns', 'blocked', 'fail'];
 
 // Attribution Health constants — the 4-category breakdown of /api/outcomes/attribution-daily (sum-complete, colour-blind-safe dual encoding).
@@ -326,7 +326,7 @@ async function fetchAttentionO(days, signal) {
   };
 }
 
-// Raw event log of the self-improvement daemon cycle — moved here from the Learning screen (operational data, not an aggregate signal).
+// Raw event log of the self-improvement daemon cycle (operational data, not an aggregate signal).
 //   Owning endpoint: /api/improvement/loop-events (core.autoagent_loop_events per-cycle stage stream).
 const LOOP_EVENTS_URL = '/api/improvement/loop-events?limit=50';
 
@@ -412,7 +412,7 @@ function ScreenOutcomes() {
   // Needs-you population — reads the server attention predicate (needs_attention) as-is. limit=1 → only total is consumed.
   const [attentionState, setAttentionState] = useStateO(INITIAL_REGION_STATE);
 
-  // Loop-events raw log — moved from Learning (operational data). All-time, independent of the period → depends only on refreshTick.
+  // Loop-events raw log (operational data). All-time, independent of the period → depends only on refreshTick.
   const [loopEventsState, setLoopEventsState] = useStateO(INITIAL_REGION_STATE);
 
   // Detail modal — active row + body_md (optional).
@@ -426,10 +426,10 @@ function ScreenOutcomes() {
   const [asOfAt, setAsOfAt] = useStateO(null);
   const markFreshO = useCallbackO(() => setAsOfAt(new Date().toISOString()), []);
 
-  // T13 (O2) — canonical agent facet source (registry-gated /api/agents/summary).
+  // Canonical agent facet source (registry-gated /api/agents/summary).
   const [canonicalAgentsState, setCanonicalAgentsState] = useStateO(INITIAL_REGION_STATE);
 
-  // T7 (O2) — forensic 'show all' toggle: lifts the server registry gate via the include_all parameter.
+  // Forensic 'show all' toggle: lifts the server registry gate via the include_all parameter.
   const [includeAll, setIncludeAll] = useStateO(() => readViewFromHashO().includeAll);
 
   // DWC close toggle state — reflected immediately before the server responds (optimistic) + blocks duplicate in-flight PATCHes.
@@ -557,8 +557,8 @@ function ScreenOutcomes() {
     return runRegionFetchO(setLoopEventsState, LOOP_EVENTS_URL, { onData: markFreshO });
   }, [refreshTick]);
 
-  // T13 (O2) — canonical agent facet source fetch. The server registry-gates the record log
-  // (T7), so the agent facet lists the registry set (not the page rows). The source is
+  // Canonical agent facet source fetch. The server registry-gates the record log,
+  // so the agent facet lists the registry set (not the page rows). The source is
   // /api/agents/summary (registry-gated · activity-scoped) — a wide 90d window + the maximum limit
   // cover the active registry. Failure → empty facet (graceful · the 'All' option always stays).
   // Independent of the explorer filters → stable across pagination and period changes.
@@ -615,7 +615,7 @@ function ScreenOutcomes() {
   // drawer Prev/Next + counter walk the grouped order the ledger draws, not the search order
   const displayRows = getLedgerDisplayRowsO(buildLedgerSectionsO(rows, closureState, ledgerNeedsYou, needsYouCap));
 
-  // T13 (O2) — facet options built from the canonical registry set instead of the current page rows
+  // Facet options built from the canonical registry set, not the current page rows
   // (stable across pagination). The registry source is the agent_ids of the /api/agents/summary response.
   const canonicalAgentKeys = useMemoO(
     () => extractCanonicalAgentIdsO(canonicalAgentsState.status === 'ready' ? canonicalAgentsState.data : null),
@@ -623,8 +623,8 @@ function ScreenOutcomes() {
   );
   const distinctAgents = useMemoO(() => buildAgentFacetOptionsO(canonicalAgentKeys), [canonicalAgentKeys]);
 
-  // Modal navigation — supports prev/next within the current page only. Cross-page (TODO MON-OUTCOMES-NAV-PERSIST):
-  // reaching an edge would need a page hop + index restore, so v1 loads more via pagination and reselects.
+  // Modal navigation — prev/next within the current page only: reaching an edge would need a page hop and an
+  // index restore, so the reader pages the table and selects again.
   const handleNavDetail = useCallbackO((direction) => {
     if (!detailRow || displayRows.length === 0) return;
     const idx = displayRows.findIndex((r) => r.id === detailRow.id);
@@ -748,7 +748,7 @@ function ScreenOutcomes() {
         </Stack>
       </Disclosure>
 
-      {/* Raw daemon cycle event log moved from Learning — operational data (not an aggregate signal · W3-T3/T7). */}
+      {/* Raw daemon cycle event log — operational data, not an aggregate signal. */}
       <Disclosure kind="detail" title="Learning-run events" sub={loopEventsSummaryO(loopEventsState)} isFlush className="mt-section">
         <LoopEventsRegion state={loopEventsState} {...regionRetry}/>
       </Disclosure>
@@ -862,7 +862,7 @@ const REGION_CARD_IDS = {
   ledger: 'outcomes-ledger',
 };
 
-// Status band — 4 tiles. Values are welded to their population and window, and tone rides only on the glyph (39578 §D-§E).
+// Status band — 4 tiles. Values are welded to their population and window, and tone rides only on the glyph.
 
 // Tile tone/value computation — the threshold verdict comes only from the shared SoT (ui.jsx's outcomeShareTone); no second rule here.
 // If the population is low-N, the tone claim is dropped (neutral) — one case in a small sample must not look crit.
@@ -1613,7 +1613,7 @@ function AttributionLegend() {
         const meta = ATTRIBUTION_CATEGORY_META[key];
         return (
           <span key={key} className="flex items-center gap-label-inline">
-            {/* Unified legend dot size — w-2 h-2 (shared across screens, W3-T7). */}
+            {/* Unified legend dot size — w-2 h-2 (shared across screens). */}
             <span
               className="w-2 h-2 rounded-sm inline-flex items-center justify-center"
               style={{ background: `rgb(var(${meta.colorVar}))` }}
@@ -1638,9 +1638,8 @@ function AttributionLegend() {
 
 // ----- Channel liveness (recording channel watch) --------------------------------------
 // /api/outcomes/channel-liveness — points out a recording channel going quiet before a person notices.
-// A channel that carried most outcomes dropped to 0 and was left that way for over a day, and the gap
-// read as a quality drop on the dashboard. The verdict (eligible/alerting) and thresholds all come from the server response,
-// and the card recomputes no figure — so it shares the one definition used by doctor §16.
+// Unwatched, a quiet channel reads as a quality drop on the dashboard. The verdict (eligible/alerting) and thresholds all
+// come from the server response, and the card recomputes no figure — so it shares the one definition doctor uses.
 
 function ChannelLivenessBlock({ state, onRetry, shared }) {
   const badge = getChannelLivenessBadgeO(state);
@@ -1853,10 +1852,10 @@ function isTaskTypeFailingO(row) {
     && outcomeShareTone(row.verified_fail, total, OUTCOME_BREAKAGE_CRIT_SHARE, 'crit') === 'crit';
 }
 
-// ----- 9-type × grader_verdict cross (F16) ------------------------------------
+// ----- 9-type × grader_verdict cross ------------------------------------
 // cross-analysis task_type_grader_breakdown — 9 fixed server rows (task_type enum order).
 // by_design_unverified (review/diagnosis/doc/cleanup) group split off — mixing the types the grader skips as unverified
-// by design with measured types would be misread as a quality signal (R07).
+// by design with measured types would be misread as a quality signal.
 // Bar width ∝ row sum/max (volume) · inner split = grader bucket composition (colour = bucket card SoT).
 function TaskTypeGraderCrosstabO({ rows }) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
@@ -2517,7 +2516,7 @@ function QaScoreDotsO({ qaScore }) {
 function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, focusProps }) {
   const ts      = formatTimestampO(row.record_ts);
   const summary  = row.summary || '';
-  // result tone/icon/label = RESULT_META SoT (T-OUT-1 — local result→color map removed, colour-blind-safe dual encoding).
+  // result tone/icon/label = RESULT_META SoT (colour-blind-safe dual encoding).
   // closedAt = optimistic override first → shows closed immediately even before the server response arrives.
   const closedAt    = closure?.closedOverrides.get(row.id) ?? row.closed_at ?? null;
   const resultMeta  = resolveResultMeta(row.result, closedAt);
@@ -2691,7 +2690,7 @@ function DetailMetadata({ row, detail, recordFields = [] }) {
 }
 
 /**
- * Drawer facts in reading order, an absent fact left out (spec §6: a detail list, not a table cell).
+ * Drawer facts in reading order, an absent fact left out (a detail list, not a table cell).
  * evaluative_signal / metric_type exist only on the /api/outcomes/:id detail response → absent until it loads.
  */
 function getDetailFactsO(row, detail, recordFields) {
@@ -2757,7 +2756,7 @@ function QaScoreFactO({ qaScore }) {
   );
 }
 
-// Narrative area (S2 narrative) — lesson (the author's distilled pattern) + body_md (full text). After identity/figures, before references.
+// Narrative area — lesson (the author's distilled pattern) + body_md (full text). After identity/figures, before references.
 function DetailNarrative({ row, detailState, markdown }) {
   const { lesson, body } = splitLessonO(dropAbsentSectionsO(markdown));
   const lessonText = lesson || row?.lesson;
@@ -2785,7 +2784,7 @@ function splitLessonO(markdown) {
 // Fields the drawer already shows — title (agent/type/result) and references (cid).
 const RECORD_FIELDS_SHOWN_ELSEWHERE = new Set(['Agent', 'Task type', 'Result', 'Correlation ID']);
 
-// body_md '## Heading' section holding only a recorder placeholder → left out (spec §6: an absent fact is omitted)
+// body_md '## Heading' section holding only a recorder placeholder → left out
 function dropAbsentSectionsO(markdown) {
   return markdown.replace(/^##[ \t]+[^\n]*\n([\s\S]*?)(?=^#{1,2}\s|(?![\s\S]))/gm, (section, body) => (isAbsentRecordValueO(body) ? '' : section)).trim();
 }
@@ -2808,7 +2807,7 @@ function isAbsentRecordValueO(value) {
   return RECORDER_PLACEHOLDERS_O.has(value.trim().toLowerCase()) || !hasFieldValue(value);
 }
 
-// path-valued record fields → machine strings (spec §2 family rule); Files one path per line (spec §6)
+// path-valued record fields → machine strings; Files one path per line
 function getRecordFactO(label, value) {
   if (label === 'Tool use') return { label, value: formatToolUseO(value) };
   if (label === 'Style Ref') return { label, value, isMachine: true };
@@ -3020,7 +3019,7 @@ function setOptionalAxesO(params, filter) {
   }
 }
 
-// T7 (O2) forensic 'show all' — include_all=1 lifts the server registry gate and returns the whole
+// Forensic 'show all' — include_all=1 lifts the server registry gate and returns the whole
 // all-records view (de-registered / sentinels included). Pure param setter
 // (mirrors setOptionalAxesO): set only when the toggle is on, idempotent, no side-channel state.
 // off → param omitted → the server applies the default registry gate.
@@ -3045,9 +3044,8 @@ function buildNeedsYouUrlO(filter, sort, limit, includeAll) {
   return `${buildSearchUrlO(filter, sort, 0, limit, includeAll)}&needs_attention=true`;
 }
 
-// T13 (O2) — builds agent facet options from the canonical registry set (not derived from
-// the current page rows · the old collectDistinctAgentsO was page-scoped, so the dropdown
-// wobbled on every pagination). Pure: canonical keys in → sorted, de-duplicated non-empty option values out.
+// Builds agent facet options from the canonical registry set, not the current page rows, so the dropdown
+// holds still across pagination. Pure: canonical keys in → sorted, de-duplicated non-empty option values out.
 // Empty/absent input → [] (the facet shows only 'All').
 function buildAgentFacetOptionsO(canonicalKeys) {
   if (!Array.isArray(canonicalKeys)) return [];
@@ -3115,7 +3113,6 @@ function handleErrorO(err, setter) {
 }
 
 
-// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation dropped. Inherits the promoted negative/NaN → '—' guard.
 const formatIntO = formatInt;
 const formatPctO = formatPct;
 const formatDecimalO = formatDecimal;
@@ -3226,8 +3223,7 @@ function buildAnalyticsDataO(overall) {
 }
 
 // cross-analysis by_agent_result (a single GROUP BY (agent, result)) → stacked rows per agent.
-// Replaces the old per-result top-10 4-list stitch (which silently dropped agents #11↓ = an approximation) —
-// the server returns every result for all canonical agents in one query, so per-agent totals match exactly.
+// The server returns every result for all canonical agents in one query, so per-agent totals match exactly.
 // Results outside resultOrder (4 KPIs), such as needs_context, are not stacked → excluded from total/byResult (bar sums to 100%).
 // reconstructed = accumulated reconstructed_count (synthetic recovery rows) — splits the headline to writer-emitted (total-reconstructed).
 // Returns: total desc top-N (all when topN is omitted).
@@ -3250,7 +3246,7 @@ function buildAgentStackO(byAgentResult, resultOrder, topN) {
     .slice(0, topN);
 }
 
-// cross-analysis cells[] (12 cells) → confidence×metric_pass lookup map + totals (P2 polar-mismatch cross-tab).
+// cross-analysis cells[] (12 cells) → confidence×metric_pass lookup map + totals (polar-mismatch cross-tab).
 // Returns: { byCell:{ 'high|true': {count,isPolar}, ... }, total, polarTotal } — null/missing cells are filled with 0.
 function buildCrosstabO(cells) {
   const byCell = {};

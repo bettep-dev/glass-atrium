@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -13,6 +13,9 @@ import {
   isPathAbsent,
   NEEDS_AUTH_REMEDIATION,
 } from "../src/server/routes/health-detail.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const NEEDS_AUTH_DIR_PREFIX = "needs-auth-";
 
 const RAN = new Date();
 
@@ -83,7 +86,7 @@ test("needs_auth: firing + healthy (ok) + secrets absent → false (regression g
 });
 
 test("isPathAbsent: absent path → true; present file → false (existence only, no read)", async () => {
-  const dir = await mkdtemp(path.join(tmpdir(), "needs-auth-"));
+  const dir = await mkdtemp(path.join(tmpdir(), NEEDS_AUTH_DIR_PREFIX));
   try {
     const missing = path.join(dir, "claude-auth.env");
     assert.strictEqual(await isPathAbsent(missing), true);
@@ -91,7 +94,7 @@ test("isPathAbsent: absent path → true; present file → false (existence only
     await writeFile(missing, "IGNORED_CONTENT", "utf8");
     assert.strictEqual(await isPathAbsent(missing), false);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    deleteTempDirectory(dir, NEEDS_AUTH_DIR_PREFIX);
   }
 });
 

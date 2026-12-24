@@ -28,6 +28,7 @@ import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { errnoCode } from "../errno.js";
 import { setAuditTarget } from "../middleware/audit-log.js";
+import { getCallerSignal } from "../page-reads.js";
 import { BODY_LIMIT_BYTES } from "../request-guards.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -48,22 +49,22 @@ import {
   renderSelfContainedHtml,
 } from "../clauded-docs/html-export.js";
 import type { ClaudedDocDbRow } from "../clauded-docs/row.js";
-import { deleteDocRow } from "../clauded-docs/row-delete.js";
 import {
   cascadeUpdateDocStatus,
+  deleteDocRow,
   insertClaudedDocRow,
   updateClaudedDocRow,
   type CascadeRow,
   type ConversionResult,
 } from "../clauded-docs/row-writes.js";
 import {
+  findChainLinks,
   findDocId,
   findDocIdByContentHash,
+  findDocRowById,
+  findDocRowsByIds,
+  findLatestSuccessorId,
   findOtherDocIdByContentHash,
-  getChainLinks,
-  loadDocRowById,
-  loadDocRowsByIds,
-  loadLatestSuccessorId,
 } from "../clauded-docs/row-reads.js";
 import {
   DOC_STATUS_READ_FILTERS,
@@ -75,31 +76,25 @@ import {
 } from "../clauded-docs/stages.js";
 import {
   type FolderLinkRow,
-  type GroupMemberRow,
   type SingleMemberRow,
   type UpdatedOrderRow,
   assignDisplayOrder,
-  clearFolder,
   clearFolderForMembers,
-  findGroupMembers,
+  findFolderLinks,
+  findGroupMemberIds,
   findSingleMemberGroups,
-  getSourceFolderIds,
-  loadFolderLinks,
-  loadFolderLinksOfPair,
-  loadGroupMemberIds,
-  moveToFolder,
   setFolderForMembers,
-} from "../clauded-docs/group-writes.js";
+} from "../clauded-docs/group-statements.js";
 import { sanitizeHtmlBody } from "../clauded-docs/sanitize.js";
 import { stripIllegalControlChars } from "../clauded-docs/control-chars.js";
 import { validateHtmlStructure, type DiagramNotice } from "../clauded-docs/html-validator.js";
 import {
-  loadDocGroupsPage,
-  loadDocListPage,
+  findDocGroupsPage,
+  findDocListPage,
   toDocGroups,
   toDocSummaries,
 } from "../clauded-docs/list-reads.js";
-import { isBigmInstalled, loadSearchPage, toSearchHits } from "../clauded-docs/search-reads.js";
+import { findSearchPage, isBigmInstalled, toSearchHits } from "../clauded-docs/search-reads.js";
 import {
   assertPathInsideRoot,
   computeHtmlPath,
@@ -140,8 +135,6 @@ import type {
   ListClaudedDocsGroupsResponse,
   ListClaudedDocsQuery,
   ListClaudedDocsResponse,
-  MoveGroupBody,
-  MoveGroupResponse,
   ReorderGroupBody,
   ReorderGroupResponse,
   SearchClaudedDocsQuery,
@@ -195,7 +188,6 @@ export async function registerClaudedDocsRoutes(app: FastifyInstance): Promise<v
   app.post("/api/clauded-docs/ungroup", pageOnly, handleUngroup);
   // /group prefix + literal "reorder" suffix distinguishes from /:id radix.
   app.patch<{ Params: { rootId: string }; Body: unknown }>("/api/clauded-docs/group/:rootId/reorder", pageOnly, handleReorderGroup);
-  app.patch("/api/clauded-docs/:id/move-group", handleMoveGroup);
   app.post("/api/clauded-docs/html-export", pageOnly, handleHtmlExportMulti);
   app.get("/api/clauded-docs", handleList);
   app.post("/api/clauded-docs", handleCreate);
@@ -571,7 +563,7 @@ async function handleList(
 
   const prisma = getPrisma();
   try {
-    const page = await loadDocListPage(prisma, {
+    const page = await findDocListPage(prisma, {
       docStatuses: docStatusParam, author, folderId: folderIdParam, limit, offset,
     });
     const total = bigintToNumber(page.total);
@@ -655,7 +647,7 @@ async function handleListGroups(
 
   const prisma = getPrisma();
   try {
-    const { rows, counts: totalRow } = await loadDocGroupsPage(prisma, {
+    const { rows, counts: totalRow } = await findDocGroupsPage(prisma, {
       docStatus: docStatusParam, author, limit, offset,
     });
     const total = bigintToNumber(totalRow.total);
@@ -739,8 +731,8 @@ async function handleGet(
     // Successor probe runs alongside the row fetch — latest row pointing here wins
     // (multi-successor is contractually a same-topic revision chain; newest = current).
     const [fetched, successorId] = await Promise.all([
-      loadDocRowById(prisma, id),
-      loadLatestSuccessorId(prisma, id),
+      findDocRowById(prisma, id),
+      findLatestSuccessorId(prisma, id),
     ]);
     row = fetched;
     supersededById = successorId === undefined ? null : bigintToNumber(successorId);
@@ -836,7 +828,7 @@ async function getDocRowById(
   const prisma = getPrisma();
   let row: ClaudedDocDbRow | undefined;
   try {
-    row = await loadDocRowById(prisma, id);
+    row = await findDocRowById(prisma, id);
   } catch (error) {
     failWithDb(request, reply, "/api/clauded-docs/:id/html-export", error);
     return null;
@@ -980,7 +972,7 @@ async function handleHtmlExportMulti(
   let rows: ClaudedDocDbRow[];
   try {
     const idBigints = ids.map((value) => BigInt(value));
-    rows = await loadDocRowsByIds(prisma, idBigints);
+    rows = await findDocRowsByIds(prisma, idBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/html-export (POST)", error);
   }
@@ -1129,15 +1121,6 @@ function failWithHtmlExport(
   );
   reply.code(503);
   return { error: "filesystem_unavailable", reason: prefixedFsReason(`html_export_${stage}`, error, "export failed") };
-}
-
-/** Aborted when the caller's connection closes before its reply is written → a render still waiting is dropped. */
-function getCallerSignal(reply: FastifyReply): AbortSignal {
-  const caller = new AbortController();
-  reply.raw.once("close", () => {
-    if (!reply.raw.writableFinished) caller.abort();
-  });
-  return caller.signal;
 }
 
 /** full → 503 export_busy with a retry hint · caller_gone → nobody reads the reply, so a debug line only. */
@@ -1708,7 +1691,7 @@ async function handleSearch(
 
   const prisma = getPrisma();
   try {
-    const page = await loadSearchPage(prisma, {
+    const page = await findSearchPage(prisma, {
       q,
       limit,
       offset,
@@ -1716,7 +1699,7 @@ async function handleSearch(
       excludeArchived,
     });
     const total = bigintToNumber(page.total);
-    const chainLinks = await getChainLinks(prisma, page.hits.map((hit) => hit.id));
+    const chainLinks = await findChainLinks(prisma, page.hits.map((hit) => hit.id));
 
     const rows = toSearchHits(page.hits, chainLinks);
 
@@ -2071,7 +2054,7 @@ async function fetchExistingRow(
 ): Promise<ClaudedDocDbRow | null> {
   let existing: ClaudedDocDbRow | undefined;
   try {
-    existing = await loadDocRowById(prisma, id);
+    existing = await findDocRowById(prisma, id);
   } catch (error) {
     failWithDb(request, reply, "/api/clauded-docs/:id (PUT)", error);
     return null;
@@ -2161,7 +2144,7 @@ async function replyCascadeOnlyUpdate(
   // cascade RETURNs ids only, so a full-column fetch is needed).
   let refreshed: ClaudedDocDbRow;
   try {
-    const row = await loadDocRowById(prisma, id);
+    const row = await findDocRowById(prisma, id);
     if (row === undefined) {
       reply.code(404);
       return { error: "not_found", id };
@@ -2276,7 +2259,7 @@ export async function replyUpdateCasConflict(
   await restoreHtmlBody(request.log, restoreArgs);
   let fresh: ClaudedDocDbRow | undefined;
   try {
-    fresh = await loadDocRowById(prisma, id);
+    fresh = await findDocRowById(prisma, id);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/:id (PUT CAS re-select)", error);
   }
@@ -2863,9 +2846,21 @@ function applyHtmlBodyCspHeader(reply: FastifyReply): void {
 // Every endpoint uses a single-statement CTE (no multi-row $transaction — a
 // PostgreSQL single statement is one snapshot; row-level atomicity suffices).
 //
-// 1-member auto-ungroup trigger: after ungroup / move-group, if the source
+// 1-member auto-ungroup trigger: after ungroup, if the source
 // group's member_count == 1, an application-layer follow-up UPDATE NULLs that
 // member's folder_id (keeps the CTE simple + surfaces an explicit audit log).
+
+/**
+ * Distinct groups the rows belong to now (ungrouped rows have none), the group of
+ * `excludedRootId` left out when one is given: grouping passes its new root so the root's own
+ * group is not a source.
+ */
+function getSourceFolderIds(rows: FolderLinkRow[], excludedRootId?: bigint): number[] {
+  const folderIds = rows
+    .map((r) => r.folder_id)
+    .filter((fid): fid is bigint => fid !== null && fid !== excludedRootId);
+  return Array.from(new Set(folderIds.map((fid) => bigintToNumber(fid))));
+}
 
 // POST /api/clauded-docs/group
 //
@@ -2886,9 +2881,9 @@ async function handleGroupCreate(
 
   const prisma = getPrisma();
   const memberIdBigints = memberIds.map((id) => BigInt(id));
-  let members: GroupMemberRow[];
+  let members: FolderLinkRow[];
   try {
-    members = await findGroupMembers(prisma, memberIdBigints);
+    members = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group (POST probe)", error);
   }
@@ -2951,7 +2946,7 @@ async function handleUngroup(
   let sourceRows: FolderLinkRow[];
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    sourceRows = await loadFolderLinks(prisma, memberIdBigints);
+    sourceRows = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST source-fetch)", error);
   }
@@ -2967,14 +2962,7 @@ async function handleUngroup(
 
   // Source folder_ids of the ungroup targets (NULLs excluded — already-ungrouped
   // rows are not trigger targets).
-  const sourceFolderIds = Array.from(
-    new Set(
-      sourceRows
-        .map((r) => r.folder_id)
-        .filter((fid): fid is bigint => fid !== null)
-        .map((fid) => bigintToNumber(fid)),
-    ),
-  );
+  const sourceFolderIds = getSourceFolderIds(sourceRows);
 
   // Main UPDATE — NULL the folder_id.
   let updatedRows: Array<{ id: bigint }>;
@@ -3012,99 +3000,6 @@ async function handleUngroup(
   };
 }
 
-// PATCH /api/clauded-docs/:id/move-group
-//
-// Moves one doc's folder_id to target_group_root_id. 400 if it equals :id
-// (self-move) · 404 if the target is missing. If the source group then has
-// member_count == 1, that lone member is auto-ungrouped.
-async function handleMoveGroup(
-  request: FastifyRequest<{ Params: { id: string }; Body: unknown }>,
-  reply: FastifyReply,
-): Promise<MoveGroupResponse | ClaudedDocsErrorBody> {
-  const start = Date.now();
-  const id = parseIdParam(request.params.id);
-  if (id === null) {
-    return reply.code(400).send({ error: "invalid_param", param: "id" });
-  }
-  const parsed = parseMoveGroupBody(request.body);
-  if (typeof parsed === "string") {
-    return reply.code(400).send({ error: "invalid_body", reason: parsed });
-  }
-  const targetRootId = parsed.target_group_root_id;
-
-  if (targetRootId === id) {
-    return reply.code(400).send({
-      error: "invalid_body",
-      reason: "target_group_root_id must differ from :id (self-move forbidden)",
-    });
-  }
-
-  const prisma = getPrisma();
-
-  // Verify both rows (:id source + target destination) exist in one query.
-  let probeRows: FolderLinkRow[];
-  try {
-    probeRows = await loadFolderLinksOfPair(prisma, id, targetRootId);
-  } catch (error) {
-    return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH probe)", error);
-  }
-
-  const probeIds = new Set(probeRows.map((r) => bigintToNumber(r.id)));
-  const missing: number[] = [];
-  if (!probeIds.has(id)) missing.push(id);
-  if (!probeIds.has(targetRootId)) missing.push(targetRootId);
-  if (missing.length > 0) {
-    return reply.code(404).send({
-      error: "members_not_found",
-      missing_ids: missing,
-    });
-  }
-
-  const sourceRow = probeRows.find((r) => bigintToNumber(r.id) === id);
-  // Unreachable (probeIds.has(id) already passed) — defensive guard only.
-  if (sourceRow === undefined) {
-    return reply.code(500).send({ error: "internal" });
-  }
-  const fromFolderId = sourceRow.folder_id === null
-    ? null
-    : bigintToNumber(sourceRow.folder_id);
-
-  // Main UPDATE — move the single row's folder_id.
-  try {
-    await moveToFolder(prisma, id, targetRootId);
-  } catch (error) {
-    return failWithDb(request, reply, "/api/clauded-docs/:id/move-group (PATCH update)", error);
-  }
-
-  // 1-member auto-ungroup trigger — check only fromFolderId (the prior source
-  // group); a null fromFolderId (was already ungrouped) is not a target.
-  let autoUngroupedId: number | null = null;
-  if (fromFolderId !== null) {
-    const autoIds = await applyAutoUngroupForFolders(request, prisma, [fromFolderId]);
-    // Single-folder call → length ≤ 1.
-    autoUngroupedId = autoIds[0] ?? null;
-  }
-
-  request.log.info(
-    {
-      route: "/api/clauded-docs/:id/move-group", method: "PATCH",
-      moved_id: id,
-      from_folder_id: fromFolderId,
-      to_folder_id: targetRootId,
-      auto_ungrouped_id: autoUngroupedId,
-      durationMs: Date.now() - start,
-    },
-    "doc moved between groups",
-  );
-
-  return {
-    moved_id: id,
-    from_folder_id: fromFolderId,
-    to_folder_id: targetRootId,
-    auto_ungrouped_id: autoUngroupedId,
-  };
-}
-
 // PATCH /api/clauded-docs/group/:rootId/reorder
 //
 // Persists drag-and-drop member order. body.ordered_ids = all member ids of the
@@ -3138,7 +3033,7 @@ async function handleReorderGroup(
   // 1) Fetch the group's actual members (folder_id == rootId).
   let memberRows: Array<{ id: bigint }>;
   try {
-    memberRows = await loadGroupMemberIds(prisma, rootId);
+    memberRows = await findGroupMemberIds(prisma, rootId);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group/:rootId/reorder (PATCH member-fetch)", error);
   }
@@ -3199,8 +3094,8 @@ async function handleReorderGroup(
 }
 
 /**
- * 1-member auto-ungroup follow-up helper. Fired by handleUngroup /
- * handleMoveGroup after the main UPDATE succeeds, given the folder_ids to check.
+ * 1-member auto-ungroup follow-up helper. Fired by handleUngroup after the main
+ * UPDATE succeeds, given the folder_ids to check.
  *   - count == 1 group → NULL that lone member's folder_id + collect its id
  *   - count == 0 / ≥ 2 → no-op
  * Returns the auto-ungrouped member ids (for the response).
@@ -3233,7 +3128,7 @@ async function applyAutoUngroupForFolders(
   const soleMemberIds = singleMemberRows.map((r) => bigintToNumber(r.sole_member_id));
   const soleMemberBigints = singleMemberRows.map((r) => r.sole_member_id);
   try {
-    await clearFolder(prisma, soleMemberBigints);
+    await clearFolderForMembers(prisma, soleMemberBigints);
   } catch (error) {
     request.log.warn(
       { err: error, candidate_ids: soleMemberIds },
@@ -3285,29 +3180,6 @@ function parseUngroupBody(raw: unknown): UngroupClaudedDocsBody | string {
     return "member_ids must contain at least 1 positive integer";
   }
   return { member_ids: normalized };
-}
-
-/**
- * Validate PATCH /api/clauded-docs/:id/move-group body.
- * Success → { target_group_root_id: number }.
- */
-function parseMoveGroupBody(raw: unknown): MoveGroupBody | string {
-  if (raw === null || typeof raw !== "object") {
-    return "body must be a JSON object";
-  }
-  const body = raw as Record<string, unknown>;
-  const targetRaw = body.target_group_root_id;
-  if (typeof targetRaw !== "number" && typeof targetRaw !== "bigint") {
-    return "target_group_root_id is required and must be a positive integer";
-  }
-  const numeric = typeof targetRaw === "bigint" ? Number(targetRaw) : targetRaw;
-  if (!Number.isInteger(numeric) || numeric <= 0) {
-    return "target_group_root_id must be a positive integer (got " + String(targetRaw) + ")";
-  }
-  if (numeric > Number.MAX_SAFE_INTEGER) {
-    return "target_group_root_id exceeds Number.MAX_SAFE_INTEGER";
-  }
-  return { target_group_root_id: numeric };
 }
 
 /**

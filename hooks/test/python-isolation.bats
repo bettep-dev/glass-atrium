@@ -13,6 +13,11 @@
 # `-I -S` closes all three. The lint below keeps a new start from reopening them; the behavioural
 # rows prove each seam is closed on the hooks that carried it.
 #
+# The installer, the doctor, the updater and the audits a user starts by hand run in whatever
+# directory the user stands in, so their inline programs close the first seam: `-I`, or, for a
+# package that may live in the user site, a start from `/` (ga_python_run_from_root). An audit whose
+# path arguments may be relative starts with GA_PYTHON_CWD_OFF_PATH; test/python-env.bats runs those.
+#
 # Run via: bats hooks/test/python-isolation.bats
 # Requires: bats, bash 3.2+, python3.
 
@@ -23,7 +28,7 @@ REPO_ROOT="${BATS_TEST_DIRNAME}/../.."
 # the install's pinned environment (its site-packages load through site) or, on an install without
 # one, in the user site. Each starts under the shared resolver (hook_python_bin → scripts/lib/
 # ga-python.sh). One `<file>|<fixed substring of the line>` per start; each needs a reason here.
-#   - hook-utils.sh → hook_python_user_site: the start behind the inline psycopg reads of
+#   - hook-utils.sh → hook_run_python_user_site: the start behind the inline psycopg reads of
 #     advisory-context-budget.sh and advisory-spawn-cost.sh; -I keeps the cwd off sys.path
 #     (asserted by its own row below).
 #   - agent-tracker.sh, cost-tracker.sh, pre-compact.sh, track-outcome.sh, advisory-subagent-
@@ -63,6 +68,16 @@ list_hook_shell_files() {
   )
 }
 
+# stdout: the shell files a user starts by hand whose inline programs never take a relative path
+# together with a package from the user site, repo-relative.
+list_hand_run_shell_files() {
+  (
+    cd "${REPO_ROOT}" || exit 1
+    ls install.sh lib/*.sh scripts/update.sh scripts/llm-preflight.sh autoagent/daemon-apply.sh \
+      autoagent/reviewer-catch-rate.sh skills/glass-atrium-design-md-lint/lint.sh
+  )
+}
+
 # 0 when the start on this line is a listed user-site exception. Args: $1=file $2=line text.
 is_user_site_start() {
   local entry
@@ -94,6 +109,25 @@ is_user_site_start() {
   done < <(list_hook_shell_files)
   if [[ -n "${offenders}" ]]; then
     printf 'Python starts without -I -S:\n%s' "${offenders}" >&2
+    return 1
+  fi
+}
+
+@test "lint: every inline Python start of the installer, doctor, updater and hand-run tools is off the current directory" {
+  local file line_no line offenders=""
+  # `-c` and `-m` alone: a program file puts its own directory first
+  local start_re='(python3|"\$\{?py\}?"|"\$\(ga_python_bin\)")([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[cm][[:space:]]'
+  while IFS= read -r file; do
+    while IFS=: read -r line_no line; do
+      [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+      # words the installer prints, not a start; a printf that feeds a pipe can start one
+      [[ "${line}" =~ ^[[:space:]]*printf[^|]*$ ]] && continue
+      [[ "${line}" == *' -I '* || "${line}" == *'ga_python_run_from_root '* ]] && continue
+      offenders="${offenders}${file}:${line_no}: ${line}"$'\n'
+    done < <(grep -nE -- "${start_re}" "${REPO_ROOT}/${file}" || true)
+  done < <(list_hand_run_shell_files)
+  if [[ -n "${offenders}" ]]; then
+    printf 'Python starts that import from the current directory:\n%s' "${offenders}" >&2
     return 1
   fi
 }
@@ -251,8 +285,11 @@ plant_env_python() {
   PGHOST="${BATS_TEST_TMPDIR}/no-pg-socket" \
     run bash -c 'cd "$1" && bash "$2"' _ "${WORK}" "${HOOKS_DIR}/agent-tracker.sh" \
     <<<'{"hook_event_name":"SubagentStart","agent_id":"iso-agent","agent_type":"glass-atrium-dev-shell"}'
-  [[ "${status}" -eq 0 ]] || return 1
-  [[ ! -e "${MARKER}" ]] || return 1
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ ! -e "${MARKER}" ]] || {
+    printf 'planted json.py ran under agent-tracker.sh\n' >&2
+    return 1
+  }
 }
 
 @test "TMPDIR: a json.py planted beside the recorder's temp script never runs (file form)" {

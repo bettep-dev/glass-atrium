@@ -1,12 +1,13 @@
 """The records the cycle's own steps hand around: the spend ledger of one cycle with its
 unlimited-agents sentinel and ceiling parse, and the result records of the floor
 terminalization, the single-proposal regen, the timeout back-off, the regression gate, the
-confound watch and graduation, and the exit codes `_main` returns. Shapes and the ledger's own
-arithmetic only: the steps that fill them stay in daemon_cycle.py.
+confound watch and graduation, the cycle report written to daemon-reports/, and the exit codes
+`_main` returns. Shapes and the ledger's own arithmetic only: no step that fills one lives
+here.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on
-an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
-`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -16,6 +17,10 @@ from datetime import datetime
 from decimal import Decimal
 from enum import IntEnum
 from typing import Literal, NamedTuple
+
+from daemon_cycle_parts.manifest_records import ManifestIngest
+from daemon_cycle_parts.models import PatchResult
+from daemon_cycle_parts.power_contract import _get_power_counts
 
 
 # Per-cycle agent cap sentinel — an explicit 0/negative limit, or a configured "0",
@@ -182,3 +187,27 @@ class ExitCode(IntEnum):
     AA_INVALIDATION_UNCONFIRMED = 17
     # --approve-trial refused, nothing written — the stderr line names why
     TRIAL_APPROVAL_REFUSED = 18
+
+
+@dataclass
+class CycleReport:
+    """Top-level JSON shape written to daemon-reports/."""
+
+    cycle_date: str           # YYYY-MM-DD (UTC)
+    generated_at: str         # ISO8601 UTC ms
+    patterns_processed: int
+    cost_guard: dict[str, str | int]
+    patches: list[PatchResult] = field(default_factory=list)
+    # 'ok' (default) or 'regression' — set in run_cycle when a systemic
+    # zero-output regression is detected (this cycle ingested input and rejected
+    # all of it, plus a corroborating crit). _main reads this and exits non-clean
+    # so an unattended launchd run STOPS reporting a clean exit 0. A quiet night
+    # (patches=[]) leaves this 'ok'.
+    cycle_status: str = "ok"
+    # None = the ingest did not run (no-write mode).
+    manifest_ingest: ManifestIngest | None = None
+    # check_pattern_power's verdict → count; every verdict present, zero included.
+    power_check: dict[str, int] = field(default_factory=lambda: _get_power_counts())
+    # aa_progress.py → AaProgress as a dict, read after the A/A stage; None = not read (no-write
+    # mode). An all-zero report under an open, closed or failed A/A is told apart here.
+    aa_state: dict[str, object] | None = None

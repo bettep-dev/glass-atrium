@@ -88,7 +88,7 @@ test("the banner names the device and offers sign out and turn off as buttons", 
 
 // a long device label cut by the banner's width → the label becomes a button that opens it in full; a label that fits stays plain text
 describe("the banner's device label", () => {
-  const LONG = "Minji's iPhone 15 Pro Max (work, second account)";
+  const LONG = "Owner's test phone, large model (work, second account)";
   type Element = { type: unknown; props: Record<string, unknown> };
   async function mountLabel(label: string, size: { scrollWidth: number; clientWidth: number }) {
     const stateful = createStatefulReact();

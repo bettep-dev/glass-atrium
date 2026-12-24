@@ -6,8 +6,9 @@
 # turn's last act, the turn's one post that the server did not refuse and alone in its message, unless the session's
 # start found that server shadowed (queue_set_shadow_mark), whose ask names the CLI alone; (2) while an item this
 # session posted awaits the owner and nothing polls the monitor for this Claude process (queue_get_poller), the wait
-# command — a fallback for processes no listener serves. Each turn end also sends the transcript's title as the
-# session's name once it changed (queue_put_session_name).
+# command — a fallback for processes no listener serves; a background job session, which no listener serves
+# (lib/session-kind.sh), gets it with nothing awaiting too, so an owner message or a relay finds a wait running. Each
+# turn end also sends the transcript's title as the session's name once it changed (queue_put_session_name).
 # The record check confirms only that a record was made, never the judgment; the record operation checks its ids.
 # With no CLAUDE_PID in the hook env, the wait lock's own record decides whether a wait runs (queue_get_poller).
 # Disposition reask: stdout {"decision":"block","reason":…} at exit 0 (Stop channel b,
@@ -18,6 +19,13 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 # inside a $( ) the trap fails the substitution, so its caller still sees the failure
 trap 'if ((BASH_SUBSHELL > 0)); then exit 1; fi; exit 0' ERR
+
+# bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
+trap 'exit 0' EXIT
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
 # no new item fetch starts after this long → the pass stays bounded however many ids and marks it asks about
 #   · ATRIUM_QUEUE_CHECK_BUDGET_S sets it in whole seconds, 1 to 30, for a host whose load stretches the pass;
@@ -44,6 +52,8 @@ CLI alone, last — a project or local MCP server named %s shadows the Atrium qu
 call its tools: \`%s record nothing\`, or \`%s record posted <id>...\` with every item id the turn posted."
 readonly WAIT_REASON_LEAD="[ATRIUM-QUEUE] harness: an item of this session awaits the owner and no wait runs — start it \
 now as a background command:"
+readonly UNLISTENED_WAIT_REASON_LEAD="[ATRIUM-QUEUE] harness: no listener serves this session and no wait runs — start \
+it now as a background command:"
 
 self="${BASH_SOURCE[0]}"
 if [[ -L "${self}" ]]; then
@@ -55,6 +65,8 @@ lib="${self%/*}/../scripts/lib/queue-session.sh"
 source "${lib}" 2>/dev/null || exit 0
 # shellcheck source=lib/session-entrypoint.sh
 source "${self%/*}/lib/session-entrypoint.sh" 2>/dev/null || exit 0
+# shellcheck source-path=SCRIPTDIR source=lib/session-kind.sh
+source "${self%/*}/lib/session-kind.sh" 2>/dev/null || exit 0
 readonly TURN_READER="${self%/*}/lib/reply_language.py"
 
 # set by the checks main runs, read by print_block
@@ -164,39 +176,49 @@ set_tool_turn() {
   fi
 }
 
-# <session id> → wait_reason: the wait command while an item of this session awaits the owner, nothing polls the
-# monitor for this Claude process (queue_get_poller), and this process was not told about these items within
-# QUEUE_NUDGE_INTERVAL_MIN
+# <session id> → wait_reason: the wait command while nothing polls the monitor for this Claude process
+# (queue_get_poller) and no stamp of this process younger than QUEUE_NUDGE_INTERVAL_MIN stands, in two cases:
+# - an item of this session awaits the owner and a wait would carry it — any session; a newer item is named at once
+# - the session is a background job, which no listener serves (get_session_kind) — whatever it posted, with no
+#   monitor call of its own
 set_wait_reason() {
-  local items nudge_key stamp newest item
+  local items nudge_key stamp newest="" item="" lead="${WAIT_REASON_LEAD}"
   items="$(queue_get_awaiting_items "$1")"
-  [[ -n "${items}" ]] || return 0
-  nudge_key="$(queue_get_pid)"
-  nudge_key="${nudge_key:-${NUDGE_NO_PID_KEY}}"
   # a listener announces the same answered items a wait would claim → a nudged wait beside it only costs turns
   [[ "${poller}" == none ]] || return 0
-  stamp="$(queue_get_awaiting_dir "$1")/.nudged"
-  newest="${items%%$'\n'*}"
-  # shellcheck disable=SC2310  # not due and a failed check both end the turn normally
-  is_nudge_due "${stamp}" "${nudge_key}" "${newest}" || return 0
-  # shellcheck disable=SC2310  # an unusable monitor reply already printed its warning
-  item="$(get_wait_resolved_item "$1" "${items}")" || return 0
-  [[ -n "${item}" ]] || return 0
+  nudge_key="$(queue_get_pid)"
+  nudge_key="${nudge_key:-${NUDGE_NO_PID_KEY}}"
+  stamp="$(queue_get_nudge_stamp_path "$1")"
+  if [[ -n "${items}" ]]; then
+    newest="${items%%$'\n'*}"
+    # shellcheck disable=SC2310  # not due leaves the item unset; an unusable monitor reply already printed its warning
+    if is_nudge_due "${stamp}" "${nudge_key}" "${newest}"; then
+      item="$(get_wait_resolved_item "$1" "${items}")" || return 0
+    fi
+  fi
+  if [[ -z "${item}" ]]; then
+    [[ "$(get_session_kind)" == "${SESSION_KIND_BACKGROUND}" ]] || return 0
+    # shellcheck disable=SC2310  # not due and a failed check both end the turn normally
+    is_nudge_due "${stamp}" "${nudge_key}" || return 0
+    lead="${UNLISTENED_WAIT_REASON_LEAD}"
+  fi
   # the stamp lands before the continuation → no write failure can turn into a repeated one
-  if ! (printf '%s %s\n' "${nudge_key}" "${newest}" >"${stamp}") 2>/dev/null; then
+  if ! (mkdir -p -- "${stamp%/*}" && printf '%s %s\n' "${nudge_key}" "${newest}" >"${stamp}") 2>/dev/null; then
     warn "no nudge stamp could be written at ${stamp}"
     return 0
   fi
-  wait_reason="${WAIT_REASON_LEAD} $(queue_get_cli_path) wait"
+  wait_reason="${lead} $(queue_get_cli_path) wait"
 }
 
-# <stamp> <nudge key> <newest item id> → 0 unless this Claude process was told about these items within
-# QUEUE_NUDGE_INTERVAL_MIN
+# <stamp: "<nudge key> <newest awaiting item id, or nothing>"> <nudge key> [newest item id] → 0 unless this Claude
+# process was told to start a wait within QUEUE_NUDGE_INTERVAL_MIN; with an id, 0 also when it was told about no item
+# or only about older ones
 is_nudge_due() {
   local told_key="" told_newest=""
   [[ -f "$1" ]] || return 0
   IFS=' ' read -r told_key told_newest <"$1" || return 0
-  if [[ "${told_key}" != "$2" || ! "${told_newest}" =~ ${QUEUE_ITEM_ID_SHAPE} ]] || (($3 > told_newest)); then
+  [[ "${told_key}" == "$2" ]] || return 0
+  if [[ -n "${3:-}" ]] && { [[ ! "${told_newest}" =~ ${QUEUE_ITEM_ID_SHAPE} ]] || (($3 > told_newest)); }; then
     return 0
   fi
   # shellcheck disable=SC2310  # a stamp it cannot read counts as old → the nudge, the fallback

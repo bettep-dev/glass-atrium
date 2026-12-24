@@ -17,10 +17,11 @@
 # Run-row-only mode (`--run-row-only`, RUN_ROW_STAGE=apply|aggregate): for a dispatch whose
 # cycle stage wrote no report of its own (--apply-only / --aggregate-only). It reads NO report —
 # OUT_PATH is ignored — and sends exactly one ensure_daemon_run op: the day's core.daemon_runs row
-# is inserted with zero patch counts, status ok and a notes line naming the stage, only when the
-# date has no row yet; a row an earlier writing run left is kept as it is. Never a payload, a
-# proposal or a pre-registration. It exists so the apply-health compose that follows an
-# apply-only run has a row to fold into.
+# is inserted with zero patch counts, status partial (never ok: no cycle ran) and a notes line
+# that opens with RUN_ROW_ONLY_NOTE_PREFIX and names the stage, only when the date has no row
+# yet; a row an earlier writing run left is kept as it is. Never a payload, a proposal or a
+# pre-registration. It exists so the apply-health compose that follows an apply-only run has a
+# row to fold into; the compose keeps such a row from reading ok whatever the apply verdict.
 #
 # All writes go through the sibling _pg_dual_write_daemon.py
 # (subprocess) so retry / hook_failures / fail-loud-and-skip semantics
@@ -29,10 +30,10 @@
 # Exit code: 0 when every attempted PG write committed (or the cycle had
 # nothing to push — missing/empty/unparseable report); 1 when one or more
 # writes FAILED (DB down / connection refused, a rolled-back combined write) or a
-# patch was refused. The daemon still never BLOCKS —
-# every write is attempted and each failure is recorded to core.hook_failures +
-# stderr — but a failed cycle now surfaces non-zero so daemon-cycle.sh folds it
-# into PIPELINE_RC and the log aggregator sees a degraded run (DF-16).
+# patch was refused. A failed write never stops the others — every write is
+# attempted and each failure is recorded to core.hook_failures + stderr — and the
+# non-zero exit lets daemon-cycle.sh fold it into PIPELINE_RC, so the log
+# aggregator sees a degraded run.
 
 import json
 import os
@@ -87,17 +88,16 @@ def _aggregate(payload):
         isinstance(p, dict) and (p.get("error") or "").strip() for p in patches
     )
     cost_guard_state = "warn" if saw_error else "ok"
-    # If the policy dict explicitly has a state field, prefer it (the daemon now
-    # emits it). 'infra_fault' is the auth/401 (credential outage) state — it MUST
-    # be in the accepted set, else the new value is silently dropped and saw_error
-    # forces 'warn', mislabeling a credential outage as a spending warning.
+    # 'infra_fault' is the auth/401 (credential outage) state — it MUST be in the
+    # accepted set, else it is silently dropped and saw_error forces 'warn',
+    # mislabeling a credential outage as a spending warning.
     explicit_state = cg.get("state") if isinstance(cg, dict) else None
     if explicit_state in ("ok", "warn", "block", "infra_fault"):
         cost_guard_state = explicit_state
 
-    # Status accuracy: subdivide the former blanket 'partial' by the failure_class
-    # of the error-bearing patches (same set that drives saw_error, so the ok vs
-    # non-ok boundary is unchanged). A cycle whose failures are ALL quota-limit is
+    # Status accuracy: a non-ok status is split by the failure_class of the
+    # error-bearing patches (the same set that drives saw_error, so both agree on
+    # the ok vs non-ok boundary). A cycle whose failures are ALL quota-limit is
     # an external usage ceiling, not a code fault → 'quota_exceeded' (monitor
     # renders "Usage limit"). Mixed / other / malformed-or-absent failure_class
     # stays 'partial' — never a silent 'ok'.
@@ -156,11 +156,18 @@ def _invoke_helper(envelope):
 RUN_ROW_ONLY_FLAG = "--run-row-only"
 # The dispatch modes that write no report of their own → the stages a run-row-only record names.
 RUN_ROW_STAGES = ("apply", "aggregate")
+# What a run-row-only record's notes open with. The apply-health compose reads the same words
+# (scripts/_pg_dual_write_daemon.py → RUN_ROW_ONLY_NOTE_PREFIX) to know the row holds no cycle.
+RUN_ROW_ONLY_NOTE_PREFIX = "run row only:"
+# The status of such a record: part of a cycle ran and no patch generation did, so the day never
+# reads as a clean cycle. A full cycle that runs later the same date replaces the row with its own.
+RUN_ROW_ONLY_STATUS = "partial"
 
 
 def push_run_row_only(stage):
     """Insert this dispatch's daemon_runs row when the date has none (ensure_daemon_run); 0 on a
-    committed write, 1 on a failed one or an unknown stage. Reads no report."""
+    committed write, 1 on a failed one or an unknown stage. Reads no report. The row's status is
+    RUN_ROW_ONLY_STATUS, never ok: a day whose full cycle did not run must not read as clean."""
     if not CYCLE_DATE:
         sys.stderr.write("[autoagent-cycle-pg] run-row-only: missing CYCLE_DATE; skipping\n")
         return 0
@@ -178,12 +185,12 @@ def push_run_row_only(stage):
             "run_date": CYCLE_DATE,
             "started_at": CYCLE_STARTED_AT or ended_at,
             "ended_at": ended_at,
-            "status": "ok",
+            "status": RUN_ROW_ONLY_STATUS,
             "cost_guard_state": "ok",
             "patches_count": 0,
             "patches_apply_count": 0,
             "patches_reject_count": 0,
-            "notes": "run row only: %s-only dispatch, no patch generation" % stage,
+            "notes": "%s %s-only dispatch, no patch generation" % (RUN_ROW_ONLY_NOTE_PREFIX, stage),
         },
     }
     if _invoke_helper(envelope):
@@ -248,6 +255,11 @@ def main(argv=()):
             "patches_count": stats["patches_count"],
             "patches_apply_count": stats["patches_apply_count"],
             "patches_reject_count": stats["patches_reject_count"],
+            # A cycle's row is no run-row-only record. The upsert keeps a column this write
+            # does not send, so the notes are sent, empty: an earlier apply-only or
+            # aggregate-only dispatch's mark on the same date must not outlive the cycle
+            # that replaces its row (the compose would read the cycle as that dispatch).
+            "notes": "",
         },
     }
     payload_env = {

@@ -28,6 +28,7 @@ export const AWAITING_IDS_LIMIT = 200;
 export const TERMINAL: QueueItemStatus[] = ["delivered", "seen", "withdrawn"];
 /** An item awaits its session's answer: a decision, never a report; atrium-queue.bats binds the CLI's post-time marks to it */
 export const AWAITING_WHERE = { kind: "decision" } satisfies Prisma.QueueItemWhereInput;
+const UNACKED_NOTICE_WHERE = { status: "withdrawn", withdrawReason: { not: null }, deliveredAt: null } satisfies Prisma.QueueItemWhereInput;
 
 const PERMISSION_HINT_COLUMN: Record<(typeof PERMISSION_HINTS)[number], QueuePermissionHint> = {
   default: "default",
@@ -80,7 +81,7 @@ export async function findWorktreeRoot(cwd: string): Promise<string | null> {
   }
 }
 
-/** Items one session's pull would claim (getClaimableWhere): every kind and monitor notice, and the peers' relays and the notices among them. */
+/** Items one session's pull would claim (getClaimableWhere): every kind and withdrawal notice, and the peers' relays and the notices among them. */
 export interface WaitingCount {
   answeredWaiting: number;
   relayWaiting: number;
@@ -110,11 +111,11 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
 }
 
 /**
- * The register pointer line and the listener poll read this one count → both name relays and monitor notices apart from owner items.
+ * The register pointer line and the listener poll read this one count → both name relays and withdrawal notices apart from owner items.
  * A withdraw reason marks a notice: the CHECK keeps it off answered rows.
  */
 export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<WaitingCount> {
-  const where = getClaimableWhere(sessionId, now);
+  const where = await getClaimableWhere(tx, sessionId, now);
   const [answeredWaiting, relayWaiting, noticeWaiting] = await Promise.all([
     tx.queueItem.count({ where }),
     tx.queueItem.count({ where: { ...where, kind: "relay" } }),
@@ -123,18 +124,26 @@ export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: s
   return { answeredWaiting, relayWaiting, noticeWaiting };
 }
 
+/** What one session's pull claims: an answered item, or a withdrawal notice (the monitor's or the owner's) not yet acked and held by no claim of its own. */
+export async function getClaimableWhere(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<Prisma.QueueItemWhereInput> {
+  return { sessionId, OR: [{ status: "answered" }, { ...UNACKED_NOTICE_WHERE, id: { notIn: await findHeldNoticeIds(tx, sessionId, now) } }] };
+}
+
+/** A notice stays withdrawn → its own pull row inside the ack window, not a status move, holds the claim; a lapsed claim re-offers it. */
+async function findHeldNoticeIds(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<bigint[]> {
+  const inFlight = await tx.queueDelivery.findMany({
+    where: { result: "sent", ackDeadlineAt: { gt: now }, item: { sessionId, ...UNACKED_NOTICE_WHERE } },
+    select: { itemId: true, attempt: true, item: { select: { nextAttempt: true } } },
+  });
+  return inFlight.filter(isNoticeDelivery).map((delivery) => delivery.itemId);
+}
+
 /**
- * What one session's pull claims: an answered item, or a monitor withdrawal notice not yet acked and held by no claim inside
- * its ack window — a notice stays withdrawn, so its open pull row, not a status move, holds the claim; a lapsed claim re-offers it.
+ * True when a delivery of a withdrawn item carried its notice: the owner's withdrawal moves the item to a new attempt,
+ * so a delivery of an earlier one carried the answer or order the owner then withdrew.
  */
-export function getClaimableWhere(sessionId: string, now: Date): Prisma.QueueItemWhereInput {
-  const notice = {
-    status: "withdrawn",
-    withdrawReason: { not: null },
-    deliveredAt: null,
-    deliveries: { none: { result: "sent", ackDeadlineAt: { gt: now } } },
-  } satisfies Prisma.QueueItemWhereInput;
-  return { sessionId, OR: [{ status: "answered" }, notice] };
+export function isNoticeDelivery({ attempt, item }: { attempt: number; item: { nextAttempt: number } }): boolean {
+  return attempt === item.nextAttempt;
 }
 
 /**

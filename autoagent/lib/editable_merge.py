@@ -163,12 +163,13 @@ APPLY_MALFORMED = 2
 # case, so it lives there rather than here.
 # NARROW by design — NOT "preserve all live-only keys": the identity keys
 # {name, tools, scope} stay vendor-owned (the doctor's vendor-part comparison
-# reports a live edit to them and excludes model). A live-only key outside BOTH
-# tuples is still dropped ON PURPOSE — inverting the default would retain a key
-# the vendor removed deliberately — so dropped_local_frontmatter_keys() reports
-# it on the plan line, which the updater's update_warn_dropped_frontmatter turns
-# into a run-log advisory rather than letting the drop vanish unannounced. Tuple,
-# not set → the append order below is deterministic across runs.
+# reports a live edit to them and leaves out an operator's `model:` or `effort:`
+# line). A live-only key outside BOTH tuples is still dropped ON PURPOSE —
+# inverting the default would retain a key the vendor removed deliberately — so
+# dropped_local_frontmatter_keys() reports it on the plan line, which the
+# updater's update_warn_dropped_frontmatter turns into a run-log advisory rather
+# than letting the drop vanish unannounced. Tuple, not set → the append order
+# below is deterministic across runs.
 _LOCAL_ONLY_FRONTMATTER_KEYS = ("model",)
 
 # A top-level frontmatter key line, anchored at column 0 so an indented list item

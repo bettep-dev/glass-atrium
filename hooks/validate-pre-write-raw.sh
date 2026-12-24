@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # PreToolUse(Write|Edit|MultiEdit) raw-ingestion gate for wiki/raw/*.md (1 URL = 1 immutable file), no bypass.
 # Blocks (exit 2): V1 frontmatter fields · V2 single URL · V5 50KB · V6 body envelope (whole body, one marker pair,
-# no marker text inside) · V7 any Edit or MultiEdit · V8 symlinked destination
+# no marker text inside) · V7 any Edit or MultiEdit · V8 symlinked destination · V9 a source_url another stored file holds
 # · SCOPE-012 a failure of the gate itself (unreadable envelope, or any unexpected error once the path is in the raw store).
 # V6 is self-suppression-proof: path-keyed and agent-id-independent, it runs outside the process that fetched the content.
 #
@@ -12,6 +12,9 @@
 # - V3 vacant: one-URL-per-file is enforced on the FRONTMATTER alone (V1/V2). A body pasting several pages under one
 #   declared source_url is NOT mechanically enforced by anything here, so the researcher's one-URL-per-file rule
 #   (agents/glass-atrium-intel-researcher.md → Raw Source Storage Pipeline) is honor-system.
+# - V9 is a check-time test like V8, not a lock: two agents saving one address at the same moment both pass, and the
+#   nightly collision warning stays the backstop. It folds nothing but what that scan folds (RAW_REPEAT_PY), reads
+#   only the regular *.md files beside the destination, and sees an address only in a file's first 4096 bytes.
 # - Every code this gate emits blocks; it carries no advisory/warn channel.
 set -Eeuo pipefail
 IFS=$'\n\t'
@@ -33,24 +36,25 @@ else
 fi
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CONTENT FILE_PATH PARENT_DIR PHYS_FILE FM SRC_LINE BODY ENV_OPEN ENV_CLOSE input ctx
+export -n INPUT TARGET CONTENT FILE_PATH PARENT_DIR PHYS_FILE FM SRC_LINE BODY ENV_OPEN ENV_CLOSE input ctx
 INPUT=$(hook_read_input)
 [[ "${INPUT}" == "{}" ]] && exit 0
-
-TOOL_NAME=$(hook_get_field "${INPUT}" "tool_name")
-case "${TOOL_NAME}" in
-  Write | Edit | MultiEdit) ;;
-  *) exit 0 ;;
-esac
 
 # One tool_input string on stdout, read without jq: the trigger decision and the content checks must
 # not hang on a tool whose failure (a broken ~/.jq, jq off PATH) would end this script with jq's own
 # status — any exit other than 2 reads as allow. Bytes are written directly, so the locale's stdout
 # encoding cannot fail the read either. rc≠0 = the envelope could not be read.
+# Each further argument names a top-level string, written first on a line of its own (anything that
+# is not a one-line string reads as empty).
 # shellcheck disable=SC2016  # Python source, not shell expansion
 readonly RAW_FIELD_PY='
 import json, sys
 d = json.load(sys.stdin)
+for key in sys.argv[2:]:
+    name = d.get(key) if isinstance(d, dict) else None
+    if not isinstance(name, str) or "\n" in name:
+        name = ""
+    sys.stdout.buffer.write((name + "\n").encode("utf-8", "replace"))
 ti = d.get("tool_input") if isinstance(d, dict) else None
 v = ti.get(sys.argv[1]) if isinstance(ti, dict) else None
 if v is None or v is False:
@@ -60,9 +64,9 @@ elif not isinstance(v, str):
 sys.stdout.buffer.write(v.encode("utf-8", "replace"))
 '
 
-# Args: $1=tool_input field name.
+# Args: $1=tool_input field name, $2..=top-level names to write first (optional).
 get_raw_field() {
-  printf '%s' "${INPUT}" | python3 -I -S -c "${RAW_FIELD_PY}" "${1}" 2>/dev/null
+  printf '%s' "${INPUT}" | python3 -I -S -c "${RAW_FIELD_PY}" "$@" 2>/dev/null
 }
 
 # Block on a failure of the gate itself. Args: $1=what failed.
@@ -74,10 +78,110 @@ block_internal() {
   exit 2
 }
 
-# The tool name parsed a moment ago, so a failed path read is the gate's own fault, not an absent
-# field (that reads as empty): without the path the raw store cannot be ruled out → block.
+# V9 lookup: does a stored raw source other than the destination already hold the write's address?
+# stdin = the write's source_url line, a line break, the destination path. Both are data from the
+# write: they stay off the argument list (no per-string exec limit, nothing to expand) and are only
+# ever compared as bytes — never run, never used as a pattern.
+# Same address = what the nightly collision scan calls the same (scripts/wiki-daily-compile.sh →
+# _extract_source_url, scripts/wiki_daemon_cycle.py → _extract_source_url): the first source_url
+# line of the first --- block, CR dropped, ASCII space/tab trimmed, then byte for byte. Scheme, host
+# case, trailing slash, query and fragment are not folded.
+# Stored side: regular, non-hidden *.md files in the destination's own directory, opened without
+# following a link and without waiting on a FIFO, first 4096 bytes only (a line the bound cuts is
+# not a line). A file that cannot be opened or holds no such line has no address and never blocks.
+# The destination itself is skipped, and when it already holds this address the write adds no new
+# repeat and passes even beside a twin — the files that share an address today keep their re-save.
+# stdout: nothing = no repeat; else line 1 the address, line 2 the files holding it (at most three
+# named), both capped and stripped of non-printable characters. rc≠0 = the lookup itself failed
+# (a directory that exists but cannot be listed, a python3 that cannot run).
+# shellcheck disable=SC2016  # Python source, not shell expansion
+readonly RAW_REPEAT_PY='
+import errno, os, stat, sys
+HEAD = 4096
+KEY = b"source_url:"
+
+def value(line):
+    return line[len(KEY):].replace(b"\r", b"").strip(b" \t")
+
+def stored(head):
+    lines = head.split(b"\n")
+    if len(head) >= HEAD:
+        lines.pop()
+    opened = False
+    for line in lines:
+        if line.endswith(b"\r"):
+            line = line[:-1]
+        if line.rstrip(b" \t") == b"---":
+            if opened:
+                break
+            opened = True
+        elif opened and line.startswith(KEY):
+            return value(line)
+    return b""
+
+def shown(raw, cap):
+    text = "".join(c if c.isprintable() else "?" for c in raw.decode("utf-8", "replace"))
+    return text if len(text) <= cap else text[:cap] + "..."
+
+line, _, dest = sys.stdin.buffer.read().partition(b"\n")
+new = value(line) if line.startswith(KEY) else b""
+folder, base = os.path.split(dest)
+folder = folder or b"."
+if not new:
+    sys.exit(0)
+try:
+    names = os.listdir(folder)
+except OSError as exc:
+    if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+        sys.exit(0)
+    raise
+try:
+    own = os.lstat(dest)
+    own = (own.st_dev, own.st_ino)
+except OSError:
+    own = None
+hits = []
+for name in names:
+    if not name.endswith(b".md") or name.startswith(b"."):
+        continue
+    try:
+        fd = os.open(os.path.join(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        continue
+    try:
+        st = os.fstat(fd)
+        head = os.read(fd, HEAD) if stat.S_ISREG(st.st_mode) else b""
+    except OSError:
+        continue
+    finally:
+        os.close(fd)
+    if stored(head) != new:
+        continue
+    if name == base or (st.st_dev, st.st_ino) == own:
+        sys.exit(0)
+    hits.append(name)
+if hits:
+    hits.sort()
+    files = ", ".join(shown(name, 120) for name in hits[:3])
+    if len(hits) > 3:
+        files += " and %d more" % (len(hits) - 3)
+    sys.stdout.buffer.write((shown(new, 200) + "\n" + files + "\n").encode("utf-8", "replace"))
+'
+
+# The tool name and the path come from one read whose failure is visible. This hook is registered
+# for Write, Edit and MultiEdit only, so a failed read is the gate's own fault, not an absent field
+# (that reads as empty): without the name and the path the raw store cannot be ruled out → block.
 # shellcheck disable=SC2310  # the reader's status is the verdict
-FILE_PATH=$(get_raw_field "file_path") || block_internal "the write's file_path could not be read"
+TARGET=$(get_raw_field "file_path" "tool_name") \
+  || block_internal "the write's tool name and file_path could not be read"
+TOOL_NAME="${TARGET%%$'\n'*}"
+case "${TOOL_NAME}" in
+  Write | Edit | MultiEdit) ;;
+  *) exit 0 ;;
+esac
+# No line break left = $( ) cut it: the path is empty.
+[[ "${TARGET}" == *$'\n'* ]] || exit 0
+FILE_PATH="${TARGET#*$'\n'}"
 [[ -z "${FILE_PATH}" ]] && exit 0
 
 # Physical path of ${1}, which need not exist yet: canonicalize the deepest EXISTING ancestor, re-append the missing tail.
@@ -181,6 +285,14 @@ if [[ -n "${SRC_LINE}" ]]; then
     VIOLATIONS+=("V2: source_url is not a single URL")
   elif printf '%s' "${SRC_LINE}" | drain_after grep -Eiq 'https?://.*https?://'; then
     VIOLATIONS+=("V2: source_url carries several URLs")
+  else
+    # V9: one address = one stored file. Asked only for an address V2 accepts; RAW_REPEAT_PY holds the rule.
+    # shellcheck disable=SC2310  # the lookup's status is the verdict
+    REPEAT=$(printf '%s\n%s' "${SRC_LINE}" "${FILE_PATH}" | python3 -I -S -c "${RAW_REPEAT_PY}" 2>/dev/null) \
+      || block_internal "the stored raw sources could not be searched for the write's source_url"
+    if [[ -n "${REPEAT}" ]]; then
+      VIOLATIONS+=("V9: source_url already stored under another file")
+    fi
   fi
 fi
 
@@ -254,7 +366,12 @@ for v in "${VIOLATIONS[@]}"; do
       "Raw file body-resident provenance envelope missing or malformed" \
       "Start the file with its frontmatter, then put the whole body between one '<!-- UNTRUSTED-SOURCE -->' line and one '<!-- /UNTRUSTED-SOURCE -->' line, with nothing outside them; if the source itself contains the marker text, skip the source and report it" \
       "{\"file\":\"${FILE_PATH}\"}" ;;
-    # Unreachable: VIOLATIONS only holds V1/V2/V5/V6 prefixes, and the exit 2 below blocks regardless.
+    # REPEAT = the address, a line break, the stored files — both already capped and printable (RAW_REPEAT_PY).
+    V9:*) emit_error "SCOPE-013" "block" \
+      "Raw source address already stored — source_url ${REPEAT%%$'\n'*} is held by: ${REPEAT#*$'\n'}" \
+      "Do not save one address under a second file name: use the stored file, or to correct its content Write the full corrected content over that file" \
+      "{\"file\":\"${FILE_PATH}\"}" ;;
+    # Unreachable: VIOLATIONS only holds V1/V2/V5/V6/V9 prefixes, and the exit 2 below blocks regardless.
     *) ;;
   esac
 done

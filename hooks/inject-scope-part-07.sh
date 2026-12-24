@@ -15,13 +15,25 @@ IFS=$'\n\t'
 # Installed BEFORE the source: a spawn that loses its scope rules is survivable, a spawn its own
 # hook kills is not.
 trap 'exit 0' ERR
+# Off while files load: a sourced file that does not parse ends an errexit shell non-zero before the
+# trap runs, under bash 3.2 even as an `if` condition. The trap still stops where errexit would.
+set +e
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
 _ga_chunk_lib="${BASH_SOURCE[0]%/*}/lib/inject-chunk.sh"
 _ga_chunk_fault="library unreadable"
 if [[ -r "${_ga_chunk_lib}" ]]; then
   _ga_chunk_fault="library source failed"
+  # bash 3.2 runs the trap on a failure inside a file sourced as an `if` condition: armed, it would
+  # end the slot with no row.
+  trap - ERR
   # shellcheck source-path=SCRIPTDIR source=lib/inject-chunk.sh
   if source "${_ga_chunk_lib}"; then
+    trap 'exit 0' ERR
+    set -e
     ga_chunk_inject
     exit 0
   fi

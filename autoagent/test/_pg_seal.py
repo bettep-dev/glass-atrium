@@ -35,8 +35,13 @@ if TYPE_CHECKING:
 
     import psycopg
 
+# The two live-trial reads, which daemon_cycle.py and its parts read on
+# ``daemon_cycle.trial_ledger``, and the latest A/A start, read on ``daemon_cycle.aa_ledger``.
+_TRIAL_LEDGER_SEAMS = ("_pg_read_open_trials", "_pg_read_held_trials")
+_AA_LEDGER_SEAMS = ("_read_latest_aa_start",)
+
 # Seam names keyed by the ``daemon_cycle.pg_access`` import-exception attribute that binds them
-# there; ``None`` = defined by ``daemon_cycle`` itself on every leg.
+# there; ``None`` = the reads on ``daemon_cycle.trial_ledger``, which exist on every leg.
 _SEAMS: dict[str | None, tuple[str, ...]] = {
     "_PG_OUTCOME_IMPORT_EXC": (  # ``_pg_learning_dualwrite`` import
         "_pg_read_pending_patterns",
@@ -58,8 +63,20 @@ _SEAMS: dict[str | None, tuple[str, ...]] = {
         "_pg_count_spawn_manifest",
         "_pg_write_trial_ledger_row",
     ),
-    None: ("_invoke_pg_helper_subprocess", "_pg_read_open_trials", "_pg_read_held_trials"),
+    None: _TRIAL_LEDGER_SEAMS,
 }
+
+# The loop-event helper call and its subprocess leg live on ``daemon_cycle.loop_emit``.
+_LOOP_EMIT_SEAMS = ("_invoke_pg_helper", "_invoke_pg_helper_subprocess")
+# The status-agnostic coverage read, which the discharge part and the parked guard's CLI arm
+# both read on ``daemon_cycle_parts.parked_guard``.
+_PARKED_GUARD_SEAMS = ("get_coverage_rows_by_agent",)
+# The clock, which daemon_cycle.py and its parts read on ``daemon_cycle.clock``.
+_CLOCK_SEAMS = ("_get_utc_now",)
+# The install root, read on ``daemon_cycle.install_tree``.
+_INSTALL_TREE_SEAMS = ("_INSTALL_ROOT",)
+# The current cycle's spend ledger, read and replaced on ``daemon_cycle.spend_ledger``.
+_SPEND_LEDGER_SEAMS = ("_CYCLE_LEDGER",)
 
 _AVAILABILITY_FLAGS = ("HAS_PG_LOOP_WRITE", "HAS_PG_PATTERN_READ", "HAS_PG_OUTCOME_READ")
 
@@ -69,12 +86,41 @@ CONNECT = SimpleNamespace(ATTEMPTS=3, TIMEOUT_S=10)
 
 def get_seam_owner(name: str) -> ModuleType:
     """The module a test patches ``name`` on: ``daemon_cycle.pg_access`` for a name the guarded
-    PG imports bind there (on either leg), else ``daemon_cycle`` itself.
+    PG imports bind there (on either leg), ``daemon_cycle.lib_access`` for the trial engine and
+    its import exception, ``daemon_cycle.loop_emit`` for the loop-event helper call,
+    ``daemon_cycle_parts.parked_guard`` for the coverage read, ``daemon_cycle.clock`` for the
+    clock, ``daemon_cycle.install_tree`` for the install root, ``daemon_cycle.spend_ledger`` for
+    the cycle's spend ledger, ``daemon_cycle.trial_ledger`` and ``daemon_cycle.aa_ledger`` for the
+    three ledger reads daemon_cycle reads there, else ``daemon_cycle`` itself.
 
     A by-name patch helper routes through this, so a PG seam is never patched as a dead
     attribute of ``daemon_cycle`` while the one ``daemon_cycle`` reads stays live.
     """
     dc = sys.modules["daemon_cycle"]
+    if name in _LOOP_EMIT_SEAMS:
+        loop_emit: ModuleType = dc.loop_emit
+        return loop_emit
+    if name in _CLOCK_SEAMS:
+        clock: ModuleType = dc.clock
+        return clock
+    if name in _INSTALL_TREE_SEAMS:
+        install_tree: ModuleType = dc.install_tree
+        return install_tree
+    if name in _SPEND_LEDGER_SEAMS:
+        spend_ledger: ModuleType = dc.spend_ledger
+        return spend_ledger
+    if name in _TRIAL_LEDGER_SEAMS:
+        trial_ledger: ModuleType = dc.trial_ledger
+        return trial_ledger
+    if name in _AA_LEDGER_SEAMS:
+        aa_ledger: ModuleType = dc.aa_ledger
+        return aa_ledger
+    if name in _PARKED_GUARD_SEAMS:
+        parked_guard: ModuleType = sys.modules["daemon_cycle_parts.parked_guard"]
+        return parked_guard
+    if name in dc.lib_access.__all__:
+        lib_access: ModuleType = dc.lib_access
+        return lib_access
     owner: ModuleType = dc.pg_access if name in dc.pg_access.__all__ else dc
     return owner
 
@@ -90,18 +136,25 @@ def seal_pg_reach(testcase: unittest.TestCase) -> list[str]:
     A seam of an import that succeeded must exist — a renamed seam fails here
     instead of being patched as a dead attribute while the real one stays live.
     The flags and the import seams are patched on ``daemon_cycle.pg_access``, the
-    module ``daemon_cycle`` reads them from; the rest on ``daemon_cycle`` itself.
+    module ``daemon_cycle`` reads them from; the helper path and its subprocess leg on
+    ``daemon_cycle.loop_emit``; the live-trial reads on ``daemon_cycle.trial_ledger``.
     """
     dc = sys.modules["daemon_cycle"]
     pg = dc.pg_access
     reach: list[str] = []
     absent_dir = tempfile.TemporaryDirectory()
     testcase.addCleanup(absent_dir.cleanup)
-    _patch(testcase, dc, "PG_DUAL_WRITE_HELPER", Path(absent_dir.name) / "absent-helper.py")
+    _patch(testcase, dc.loop_emit, "PG_DUAL_WRITE_HELPER", Path(absent_dir.name) / "absent-helper.py")
+    _patch(
+        testcase,
+        dc.loop_emit,
+        "_invoke_pg_helper_subprocess",
+        _get_refusal(reach, "_invoke_pg_helper_subprocess"),
+    )
     for flag in _AVAILABILITY_FLAGS:
         _patch(testcase, pg, flag, False)
     for import_exc_name, names in _SEAMS.items():
-        owner = dc if import_exc_name is None else pg
+        owner = dc.trial_ledger if import_exc_name is None else pg
         is_unbound = import_exc_name is not None and getattr(pg, import_exc_name) is not None
         for name in names:
             if not is_unbound and not hasattr(owner, name):
@@ -114,7 +167,7 @@ def seal_pg_reach(testcase: unittest.TestCase) -> list[str]:
 
 
 def set_install_tree(testcase: unittest.TestCase) -> None:
-    """Point ``daemon_cycle._INSTALL_ROOT`` at a fresh temp code tree for one test.
+    """Point ``daemon_cycle.install_tree._INSTALL_ROOT`` at a fresh temp code tree for one test.
 
     The tree's rendered ``config.toml`` declares the tree itself as ``[paths].root``,
     so the install-identity check passes as at an install; the data root stays
@@ -124,7 +177,7 @@ def set_install_tree(testcase: unittest.TestCase) -> None:
     testcase.addCleanup(tree.cleanup)
     root = Path(tree.name)
     put_install_config(root, root)
-    _patch(testcase, sys.modules["daemon_cycle"], "_INSTALL_ROOT", root)
+    _patch(testcase, sys.modules["daemon_cycle"].install_tree, "_INSTALL_ROOT", root)
 
 
 def create_trial_ledger_table(db_path: Path) -> None:

@@ -203,7 +203,7 @@ Finalize in CRISP **P**olish (this agent's own output — distinct from Filler B
     - Classify the pair per `## Structure Self-Check` → the `Single site` pair class table.
   - 의미 상충 — can an agent satisfy both rules at once? Contradictions rarely share vocabulary, so text similarity will not find them.
   - 미사용 — does this change any agent's behaviour? Unused: it obliges nothing, obliges the unreachable, or restates what the harness already enforces.
-    - An honest-backing note is never 미사용 → `scoped/shared-authoring-hygiene.md` → `## Authoring Hygiene` → `No history-type content` → its carve-out.
+    - An honest-backing note is never 미사용 → `scoped/shared-authoring-hygiene.md` → `## Agent Injection Core` → `No history-type content` → its carve-out.
   - 의미 부족 — does this say anything at all? 미사용 tests behaviour change; 의미 부족 tests content.
   - 모델 시대 화석 — text written against an earlier model's behaviour rather than as a statement of what we want; cues and fixes: the `/claude-api` skill's prompt-audit guide, its anti-pattern groups.
     - Only a guide's removal half enters through this component; nothing a guide recommends adding enters here.
@@ -261,7 +261,7 @@ Finalize in CRISP **P**olish (this agent's own output — distinct from Filler B
     - Removals belong to the diet leg.
   - Diet leg: run every named diet component; the list is open.
     - `## Agent Verification Checklist` → `Diet` group.
-    - `scoped/shared-authoring-hygiene.md` → `## Authoring Hygiene`.
+    - `scoped/shared-authoring-hygiene.md` → `## Agent Injection Core`.
     - `## Absolute Rules` → **Compress-by-default**.
     - `agents/GLASS_ATRIUM_GLOBAL_RULES.md` → `### Verified References` (symbol anchors).
   - Coupled-test leg: review every coupled test of the file.

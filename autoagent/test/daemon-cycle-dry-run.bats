@@ -25,6 +25,9 @@ setup() {
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/hooks" "${WORK}/real/autoagent/archive" "${WORK}/bin" "${REPORTS}"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"
   cp -p -- "${REAL_DRIVER}" "${DRIVER}"
+  # the driver sources the interpreter resolver and the login helper from scripts/lib beside its own directory
+  mkdir -p -- "${WORK}/real/scripts/lib"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${WORK}/real/scripts/lib/"
   # existence only: the driver checks these files, the python stub never reads them
   : >"${WORK}/real/autoagent/daemon_cycle.py"
   : >"${FAKE_HOME}/.glass-atrium/hooks/learning-aggregator.py"
@@ -72,6 +75,29 @@ run_driver() {
 # cycle_calls — every cycle module call the last run made, one per line.
 cycle_calls() {
   grep '^cycle ' "${CALL_LOG}" || true
+}
+
+@test "a driver without a shipped library in its tree exits 3, names the file and starts no stage" {
+  local row lib
+  # row: the library's name in the message | its file
+  for row in "interpreter resolver|ga-python.sh" "login helper|claude-auth-env.sh"; do
+    lib="${WORK}/real/scripts/lib/${row#*|}"
+    mv -- "${lib}" "${WORK}/lib-aside"
+    run_driver
+    mv -- "${WORK}/lib-aside" "${lib}"
+    [[ "${status}" -eq 3 ]] || {
+      echo "${row}: expected exit 3, got ${status}: ${output}"
+      return 1
+    }
+    [[ "${output}" == *"[daemon-cycle] FATAL: cannot source the ${row%%|*} "*"scripts/lib/${row#*|}"* ]] || {
+      echo "${row}: ${output}"
+      return 1
+    }
+    [[ ! -s "${CALL_LOG}" ]] || {
+      echo "${row}: a stage ran: $(cat "${CALL_LOG}")"
+      return 1
+    }
+  done
 }
 
 @test "a dry run adds only the module's own --dry-run to the cycle call a bare run makes" {

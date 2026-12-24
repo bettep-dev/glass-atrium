@@ -8,6 +8,13 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
+trap 'exit 0' EXIT
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # No $(cat): with fd 0 closed, the capture pipe takes fd 0 and cat deadlocks on it; read just fails.
 _envelope=""
 if [[ ! -t 0 ]]; then
@@ -64,32 +71,21 @@ readonly OPEN_PLANS_JQ='
       (if ($plans | length) > $max then "- +\(($plans | length) - $max) more → GET /api/clauded-docs?\($query)" else empty end)
     end'
 
-# Collection URL of the monitor clauded-docs API, rc 1 when unresolvable; a full override wins so a suite never reaches the live monitor.
-get_monitor_docs_url() {
-  if [[ -n "${SESSION_CONTEXT_MONITOR_URL:-}" ]]; then
-    printf '%s' "${SESSION_CONTEXT_MONITOR_URL}"
-    return 0
-  fi
-  local lib port
-  lib="$(dirname -- "${BASH_SOURCE[0]}")/lib/hook-utils.sh"
+# The open-plan block (header + one row per plan), rc 1 on any failure.
+get_open_plans() {
+  local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh" url body
+  command -v curl >/dev/null 2>&1 || return 1
+  command -v jq >/dev/null 2>&1 || return 1
   [[ -r "${lib}" ]] || return 1
   # shellcheck source-path=SCRIPTDIR source=lib/hook-utils.sh
   source "${lib}" || return 1
-  # shellcheck disable=SC2310  # a resolver miss degrades to an empty port, which the integer test rejects
-  port="$(hook_monitor_port 2>/dev/null || true)"
-  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
-  printf 'http://127.0.0.1:%s/api/clauded-docs' "${port}"
-}
-
-# The open-plan block (header + one row per plan), rc 1 on any failure.
-get_open_plans() {
-  local url body
-  command -v curl >/dev/null 2>&1 || return 1
-  command -v jq >/dev/null 2>&1 || return 1
   # shellcheck disable=SC2310  # an unresolvable URL is the leg's fail-open answer
-  url="$(get_monitor_docs_url)" || return 1
-  # -q first and --noproxy '*': the list is read from this machine only, with no curlrc and no proxy in between
-  body="$(curl -q --noproxy '*' -sf --max-time 0.5 "${url}?${OPEN_PLANS_QUERY}")" || return 1
+  url="$(hook_monitor_docs_url "${SESSION_CONTEXT_MONITOR_URL:-}")" || url=""
+  [[ -n "${url}" ]] || return 1
+  # hook_monitor_curl: the list is read from this machine only, with no curlrc, no proxy and no other scheme;
+  # -- so the address is read as an address whatever it starts with
+  # shellcheck disable=SC2310  # a failed read is the leg's fail-open answer
+  body="$(hook_monitor_curl -sf --max-time 0.5 -- "${url}?${OPEN_PLANS_QUERY}")" || return 1
   jq -r --argjson max "${OPEN_PLANS_MAX_ROWS}" --arg query "${OPEN_PLANS_QUERY}" "${OPEN_PLANS_JQ}" <<<"${body}"
 }
 
@@ -105,9 +101,9 @@ _open_plans="$(get_open_plans 2>/dev/null)" || _open_plans=""
 _PROGRESS_TRACKER="${HOME}/.glass-atrium/scripts/progress-tracker.sh"
 _continuity=""
 if [[ -r "${_PROGRESS_TRACKER}" ]]; then
+  # loaded inside the $( ): under bash 3.2 a tracker that does not parse ends the shell that sources it
   # shellcheck source=/dev/null
-  source "${_PROGRESS_TRACKER}"
-  _open_list="$(progress_list_open)" || _open_list=""
+  _open_list="$(source "${_PROGRESS_TRACKER}" && progress_list_open)" || _open_list=""
   _open_count=0
   while IFS= read -r _line; do
     [[ -n "${_line}" ]] || continue
@@ -124,11 +120,14 @@ fi
 #   · never a hash walk here (~0.2 s+ over ~1000 files): a jq + one find, so the leg stays inside the ~1 s budget
 #   · a manifest-listed file, the agents/ or hooks/ dir or settings.json whose inode CHANGE time (ctime) is newer than the
 #     verdict → named as changed since. ctime, not mtime: `touch -t` back-dates an mtime but always sets ctime to now,
-#     so re-dating an edited file no longer hides it (H2-7)
-#   · the verdict itself sits outside the agent's reach (enforce-delegation DEL-005 refuses writes into the integrity
-#     dir; block-owner-impersonation SEC-020 refuses shell commands naming it). A verdict whose mtime runs ahead of
-#     its own recorded stamp was re-dated to hide changes → the tampered line, never a clean one
-#   · detection only — the doctor is the authoritative surface; any failure prints the unread line
+#     so re-dating an edited file does not hide it
+#   · the verdict itself is kept from an agent on a best-effort basis: enforce-delegation DEL-005 refuses writes
+#     into the integrity dir and block-owner-impersonation SEC-020 refuses shell commands that spell its path.
+#     Both read spellings, so a command that reaches the file another way is not refused, and a verdict
+#     rewritten with a fresh stamp reads as clean here. A verdict whose mtime runs ahead of its own recorded
+#     stamp was re-dated to hide changes → the tampered line, never a clean one
+#   · detection only — the doctor recomputes the verdict from the files and is the authoritative check; a clean
+#     line here is not one. Any failure prints the unread line
 readonly INTEGRITY_VERDICT="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/integrity/last-verdict"
 
 # The [INTEGRITY] line, rc 1 on an unreadable verdict.
@@ -188,11 +187,52 @@ get_changed_count() {
 _integrity="$(get_integrity_line 2>/dev/null)" || _integrity=""
 [[ -n "${_integrity}" ]] || _integrity="[INTEGRITY] unread — ${INTEGRITY_VERDICT} could not be read; run 'glass-atrium doctor'"
 
+# Cut teammates — on a resume start, this session's teammates whose transcript ends on an open tool call
+#   · in-process teammates end with the session process and the host sends no idle or failure notice for them
+#   · lib/cut_teammates.py owns the lookup (resume gate, this session's subagents directory, teammate sidecar,
+#     bounded tail read) and returns counts plus names already cut to bounded tokens; nothing is evaluated,
+#     and the grammar is checked again here before a name is printed
+#   · stateless: every resume start names the transcripts that end open at that moment, so one whose work
+#     a successor already took over stays named — a transcript cannot say that
+#   · any failure prints nothing, so a resume start without this line is not proof that no teammate was cut
+#   · size: the library bounds the names, so the full line stays within 640 UTF-16 units (pinned by this
+#     hook's bats); over the hook cap the open-plan list yields first, then the names yield to CUT_TEAMMATES_SHORT
+readonly CUT_TEAMMATES_LIB="${BASH_SOURCE[0]%/*}/lib/cut_teammates.py"
+readonly CUT_TEAMMATES_NAMES_RE='^[A-Za-z0-9._@-]+(, [A-Za-z0-9._@-]+)*$'
+readonly CUT_TEAMMATES_HEAD='[CUT TEAMMATES] '
+# Model-facing wording; the %s are a count, the checked names and the count of names left out.
+readonly CUT_TEAMMATES_FULL="${CUT_TEAMMATES_HEAD}%s teammate transcript(s) of this session end on an open tool call — teammates end with the session, without notice: %s%s. Before you message or respawn one, look for a successor under another name, a completion block earlier in its transcript, and work left in its worktree or progress file: this hook cannot tell. No block: GLASS_ATRIUM_GLOBAL_RULES.md → Turn Budget & Graceful Exit → Truncation recovery."
+readonly CUT_TEAMMATES_SHORT="${CUT_TEAMMATES_HEAD}%s teammate transcript(s) of this session end on an open tool call; names omitted to fit the hook cap — find them in this session's subagents directory (Completion signals, signal ii), then message or respawn each."
+
+# The [CUT TEAMMATES] line; nothing on a start that is no resume, with no cut teammate, or on any failure.
+get_cut_teammates_line() {
+  local found count unchecked names shown rest=""
+  # A cheap pre-filter only: the library reads the source field itself.
+  [[ "${_envelope}" == *resume* && -r "${CUT_TEAMMATES_LIB}" ]] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  found="$(python3 -I -S "${CUT_TEAMMATES_LIB}" <<<"${_envelope}")" || return 0
+  IFS=$'\t' read -r count unchecked names <<<"${found}" || return 0
+  [[ "${count}" =~ ^[1-9][0-9]{0,5}$ && "${unchecked}" =~ ^[0-9]{1,6}$ ]] || return 0
+  [[ "${names}" =~ ${CUT_TEAMMATES_NAMES_RE} ]] || return 0
+  # Names shown: one more than the commas between them.
+  shown="${names//[!,]/}"
+  shown=$((${#shown} + 1))
+  ((count <= shown)) || rest=", +$((count - shown)) more"
+  ((unchecked == 0)) || rest="${rest} (${unchecked} older transcript(s) unread)"
+  # shellcheck disable=SC2059  # the format is the constant above, never input
+  printf "${CUT_TEAMMATES_FULL}" "${count}" "${names}" "${rest}"
+}
+_cut="$(get_cut_teammates_line 2>/dev/null)" || _cut=""
+
 # Project settings guard — a repository's own .claude/settings*.json that can switch the harness off
 #   · disableAllHooks, or env naming a harness switch, a hook root, the monitor port or a search path
 #     (hooks/lib/project-settings-guard.sh → project_guard_findings); names only, never a value
 #   · loud: one context line the session must relay, and the same line on stderr
 #   · the gates already ignore the harness switches and roots such a file sets (hook-utils.sh)
+#   · best effort: the line is printed by a hook, so it is absent exactly when the file switches every
+#     hook off, and a search path or shell start-up file the project sets is in effect before this
+#     hook's first line. `glass-atrium doctor`, run in the directory, reads the same findings with no
+#     session and no hook (lib/ga-doctor.sh → _doctor_report_project_settings)
 get_project_guard_line() {
   local lib findings line kinds=""
   lib="$(dirname -- "${BASH_SOURCE[0]}")/lib/project-settings-guard.sh"
@@ -229,10 +269,17 @@ get_utf16_units() {
 }
 
 readonly WIKI_LINE='[WIKI] wiki search available: ~/.glass-atrium/scripts/wiki-query.sh "keywords"'
-_context="${_project_guard:+${_project_guard}$'\n'}${_core}"$'\n'"${_banner%$'\n'}${_pointer:+$'\n'${_pointer}}"$'\n'"${WIKI_LINE}"$'\n'"${_integrity}"
+_context="${_project_guard:+${_project_guard}$'\n'}${_core}"$'\n'"${_banner%$'\n'}${_pointer:+$'\n'${_pointer}}"$'\n'"${WIKI_LINE}"$'\n'"${_integrity}${_cut:+$'\n'${_cut}}"
 _units="$(get_utf16_units "${_context}"$'\n'"${_open_plans}${_continuity:+$'\n'${_continuity}}")"
 if ((_units > CONTEXT_CAP_UNITS)); then
   _open_plans="[OPEN PLANS] omitted — the session context would be ${_units} UTF-16 units, $((_units - CONTEXT_CAP_UNITS)) over the ${CONTEXT_CAP_UNITS}-unit hook cap; read the list with GET /api/clauded-docs?${OPEN_PLANS_QUERY}"
+  # Still over the cap with the list gone → the teammate names yield to their count.
+  if [[ -n "${_cut}" ]] && (($(get_utf16_units "${_context}"$'\n'"${_open_plans}${_continuity:+$'\n'${_continuity}}") > CONTEXT_CAP_UNITS)); then
+    _cut_count="${_cut#"${CUT_TEAMMATES_HEAD}"}"
+    # shellcheck disable=SC2059  # the format is the constant above, never input
+    printf -v _cut_short "${CUT_TEAMMATES_SHORT}" "${_cut_count%% *}"
+    _context="${_context%"${_cut}"}${_cut_short}"
+  fi
 fi
 printf '%s\n' "${_context}" "${_open_plans}"
 [[ -z "${_continuity}" ]] || printf '%s\n' "${_continuity}"

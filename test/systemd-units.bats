@@ -148,6 +148,26 @@ calls() { grep -c -- "^systemctl --user $1\$" "${REC}" || true; }
     "${GA_SYSTEMD_OUT}/glass-atrium-monitor-log-rotate.service" || { cat "${GA_SYSTEMD_OUT}/glass-atrium-monitor-log-rotate.service"; return 1; }
 }
 
+@test "a control character in a configured value fails the render with exit 4 and names the value" {
+  # name | the config.toml line (a tab, then an escape character) | what the refusal names
+  local tab=$'\t' esc=$'\033' row name line named
+  local rows=(
+    "a path the renderer requires|root = \"/opt/ga${tab}x\"|[paths].root"
+    "a value that reaches a unit only through PATH|claude_bin = \"/opt/cl${esc}aude/bin/claude\"|the Environment value PATH"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name line named <<<"${row}"
+    write_config "${HOME}"
+    sed -i.bak -e "s|^${line%% = *} = .*|${line}|" "${GA_CONFIG_TOML}"
+    grep -qF -- "${line}" "${GA_CONFIG_TOML}" || { echo "${name}: the fixture line did not land"; return 1; }
+    run bash "${RENDERER}"
+    [[ "${status}" -eq 4 && "${output}" == *"FATAL: ${named} holds a control character"* ]] || {
+      echo "${name}: exit ${status}: ${output}"
+      return 1
+    }
+  done
+}
+
 # The `bash -c` command string of unit $1 as bash receives it: the last ExecStart= word with systemd's quoting undone.
 shell_string_of() {
   local line

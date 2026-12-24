@@ -105,6 +105,13 @@ scripts/build.sh' \
   assert_entries '[SCOPE] files=<comma-separated allowed paths> · deliverable=<type> · out=none' ''
 }
 
+@test "without separators, an angle bracket refuses the list only from inside the files= value" {
+  assert_entries '[SCOPE] files=hooks/a.sh deliverable=fix out=rename of a -> b' 'hooks/a.sh' \
+    && assert_entries '[SCOPE] files=hooks/a.sh deliverable=<deliverable type> out=none' 'hooks/a.sh' \
+    && assert_entries '[SCOPE] files=rename of hooks/a.sh -> hooks/b.sh deliverable=fix out=none' '' \
+    && assert_entries '[SCOPE] files=hooks/a.sh, <more paths> deliverable=fix out=none' ''
+}
+
 @test "a pipe inside a later field cannot truncate the file list" {
   assert_entries '[SCOPE] files=hooks/a.sh deliverable=fix out=<exclusions|none>' 'hooks/a.sh'
 }
@@ -167,6 +174,145 @@ hooks/x.sh' \
 
 @test "every field name drops in either case" {
   assert_entries '[SCOPE] Files=hooks/a.sh DELIVERABLE=bug-fix Out=none' 'hooks/a.sh'
+}
+
+# --- a value with no path list -----------------------------------------------------------------
+# A value with no path-shaped entry is no list: comparing against its words would accuse authored
+# files that are in scope.
+
+@test "a prose or shorthand files= value yields NO entries (callers skip, never compare against words)" {
+  assert_entries '[SCOPE] files=the file list of the plan · deliverable=fix · out=none' '' \
+    && assert_entries '[SCOPE] files=as agreed, see plan 12 (section 3.2). · out=none' '' \
+    && assert_entries '[SCOPE] files=none' ''
+}
+
+@test "without separators, a path in another field does not turn a prose files= value into a list" {
+  assert_entries '[SCOPE] files=the file list of the plan deliverable=fix out=none, not docs/x.md' '' \
+    && assert_entries '[SCOPE] files=the file list of the plan OUT=docs/x.md, lib/y.sh' '' \
+    && assert_declared 'hooks/a.sh' '[SCOPE] files=hooks/a.sh deliverable=fix out=none, not docs/x.md'
+}
+
+@test "a value mixing prose words and real paths stays a list, and the paths are compared" {
+  local lit='[SCOPE] files=the parser hooks/a.sh and its README.md · deliverable=fix · out=none'
+  assert_declared 'hooks/a.sh' "${lit}" \
+    && assert_declared 'README.md' "${lit}" \
+    && refute_declared 'monitor/src/x.ts' "${lit}"
+}
+
+@test "one entry of any path shape makes the value a list: directory, glob, extension, dotfile" {
+  assert_entries '[SCOPE] files=hooks/' 'hooks/' \
+    && assert_entries '[SCOPE] files=*.bats' '*.bats' \
+    && assert_entries '[SCOPE] files=install.sh' 'install.sh' \
+    && assert_entries '[SCOPE] files=.gitignore' '.gitignore' \
+    && assert_entries '[SCOPE] files=Makefile .gitignore' 'Makefile
+.gitignore'
+}
+
+# --- hand-off files ----------------------------------------------------------------------------
+# A closed location set: a progress checkpoint in a profile's project memory dir, or a file under a
+# system temp root. Everything a write could do harm in stays outside it, wherever HOME sits.
+
+# $1=want (exempt|flagged), $2=path, $3=home, $4=data root and $5=install root the path is judged under
+# (default: a fixture home outside every temp root that holds the other two).
+assert_handoff() {
+  local got='flagged' home="${3:-/home/fixture}"
+  # shellcheck disable=SC2310  # the predicate's status is the answer
+  if HOME="${home}" GA_DATA_ROOT="${4:-${home}/.glass-atrium}" GA_ROOT="${5:-${home}/.glass-atrium}" \
+    scope_path_is_handoff_file "${2}"; then
+    got='exempt'
+  fi
+  [[ "${got}" == "${1}" ]] || {
+    echo "path [${2}]: expected ${1}, got ${got}" >&2
+    return 1
+  }
+}
+
+@test "hand-off files: a progress checkpoint and a temp-root file are exempt, by location alone" {
+  local path
+  # shellcheck disable=SC2088  # the literal ~/ form is the fixture: the predicate expands it by hand
+  for path in '/tmp/job-7/pr-body.md' '/private/tmp/job-7/notes.txt' '/var/folders/ab/cd/T/notes.md' \
+    '/home/fixture/.claude/projects/-home-fixture/memory/progress-task.md' \
+    '/home/fixture/.claude-work/projects/-home-fixture/memory/progress-task.md' \
+    '~/.claude/projects/-home-fixture/memory/progress-task.md'; do
+    assert_handoff exempt "${path}" || return 1
+  done
+}
+
+@test "hand-off files: the checkpoint shape opens with the shared config-root grammar" {
+  local root_re
+  # shellcheck disable=SC2016  # $1 expands in the child bash.
+  root_re="$(bash -c 'source "$1" && printf "%s" "${CLAUDE_CONFIG_ROOT_RE}"' _ \
+    "${BATS_TEST_DIRNAME}/../lib/claude-config-dirs.sh")"
+  [[ -n "${root_re}" && "${_SCOPE_HANDOFF_CHECKPOINT_RE}" == "/${root_re}projects/"* ]] || {
+    echo "checkpoint shape [${_SCOPE_HANDOFF_CHECKPOINT_RE}] left the config-root grammar [${root_re}]" >&2
+    return 1
+  }
+}
+
+@test "hand-off files: settings, hooks, install and data roots, other trees and home files stay flagged" {
+  local path
+  for path in 'hooks/a.sh' 'notes/pr-body.md' \
+    '/home/fixture/.claude/settings.json' '/home/fixture/.claude/hooks/x.sh' \
+    '/home/fixture/.claude/projects/-home-fixture/memory/MEMORY.md' \
+    '/home/fixture/.claude/projects/-home-fixture/memory/sub/progress-a.md' \
+    '/home/fixture/.claude/projects/-home-fixture/progress-a.md' \
+    '/home/fixture/.glass-atrium/hooks/x.sh' '/home/fixture/.glass-atrium/data/x.json' \
+    '/home/fixture/.bashrc' '/home/fixture/notes/pr-body.md' '/srv/other-repo/src/a.ts' '/etc/hosts' \
+    '/tmp/job-7/../../home/fixture/.claude/settings.json' '/tmp/proj/.claude/settings.json' \
+    '/tmp/proj/.git/hooks/pre-commit' '/tmp/.profile' '/tmp' '/tmp/'; do
+    assert_handoff flagged "${path}" || return 1
+  done
+  # A sandbox whose home or data root sits under a temp root keeps both protected.
+  assert_handoff flagged '/tmp/sandbox/home/notes.md' '/tmp/sandbox/home' '/tmp/sandbox/data' \
+    && assert_handoff flagged '/tmp/sandbox/data/logs/x.log' '/tmp/sandbox/home' '/tmp/sandbox/data' \
+    && assert_handoff exempt '/tmp/sandbox/notes.md' '/tmp/sandbox/home' '/tmp/sandbox/data'
+}
+
+@test "hand-off files: a sandbox root protects its files in either spelling of a macOS temp root" {
+  local row name want path home data install
+  for row in \
+    'home short, path long|flagged|/private/tmp/sb/home/notes.md|/tmp/sb/home||' \
+    'home long, path short|flagged|/tmp/sb/home/notes.md|/private/tmp/sb/home||' \
+    'data root short, path long|flagged|/private/var/folders/ab/sb/data/x.log||/var/folders/ab/sb/data|' \
+    'data root long, path short|flagged|/var/folders/ab/sb/data/x.log||/private/var/folders/ab/sb/data|' \
+    'install root short, path long|flagged|/private/var/tmp/sb/install/x.sh|||/var/tmp/sb/install' \
+    'install root long, path short|flagged|/var/tmp/sb/install/x.sh|||/private/var/tmp/sb/install' \
+    'beside the roots, path long|exempt|/private/tmp/sb/notes.md|/tmp/sb/home|/tmp/sb/data|/tmp/sb/install' \
+    'beside the roots, path short|exempt|/tmp/sb/notes.md|/private/tmp/sb/home|/private/tmp/sb/data|/private/tmp/sb/install' \
+    'checkpoint, home short|exempt|/private/tmp/sb/home/.claude/projects/-p/memory/progress-a.md|/tmp/sb/home||' \
+    'checkpoint, home long|exempt|/tmp/sb/home/.claude/projects/-p/memory/progress-a.md|/private/tmp/sb/home||'; do
+    IFS='|' read -r name want path home data install <<<"${row}"
+    assert_handoff "${want}" "${path}" "${home}" "${data}" "${install}" || {
+      echo "${name}" >&2
+      return 1
+    }
+  done
+}
+
+@test "hand-off files: a temp-root path is exempt only as deep as the walk judges its folders" {
+  local deepest='/tmp' i
+  for ((i = 1; i <= 32; i++)); do
+    deepest="${deepest}/d${i}"
+  done
+  assert_handoff exempt "${deepest}/notes.md" \
+    && assert_handoff flagged "${deepest}/d33/notes.md"
+}
+
+@test "hand-off files: a file inside a git working tree or behind a link under a temp root stays flagged" {
+  local base="${BATS_TEST_TMPDIR}/handoff"
+  case "${base}" in
+    /tmp/* | /private/tmp/* | /var/tmp/* | /private/var/tmp/* | /var/folders/* | /private/var/folders/*) ;;
+    *) skip "the bats temp dir is not under a system temp root: ${base}" ;;
+  esac
+  mkdir -p "${base}/plain" "${base}/tree/.git" "${base}/tree/src" "${base}/elsewhere"
+  ln -s "${base}/elsewhere" "${base}/linked"
+  : >"${base}/elsewhere/real.md"
+  ln -s "${base}/elsewhere/real.md" "${base}/plain/link.md"
+  assert_handoff exempt "${base}/plain/notes.md" \
+    && assert_handoff flagged "${base}/tree/src/a.ts" \
+    && assert_handoff flagged "${base}/tree/notes.md" \
+    && assert_handoff flagged "${base}/linked/notes.md" \
+    && assert_handoff flagged "${base}/plain/link.md"
 }
 
 # --- declaration-line selection from record 0 ------------------------------------------------

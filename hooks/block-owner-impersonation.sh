@@ -1,28 +1,45 @@
 #!/usr/bin/env bash
 # PreToolUse(Bash) — refuse an agent shell call that speaks as the owner.
 #
-# The owner acts through two doors an agent must not open for itself:
+# The owner acts through three doors an agent must not open for itself:
 #   1. the monitor's owner routes (queue owner reads and answers, improvement approve/reject, model-config
 #      writes, agent delete, dashboard update, outcome close, doc grouping and multi-export), which the
 #      monitor's own page calls for the owner;
 #   2. autoagent/daemon-apply.sh run with the operator actor (`--actor monitor-user`), which bypasses the
-#      auto-tier gate because it is meant to be the owner's click.
+#      auto-tier gate because it is meant to be the owner's click;
+#   3. the approval of a live trial's canary text (`glass-atrium approve-trial <key>`), which the owner
+#      types into a terminal after reading the text.
 # The human owner path never passes through this hook: the browser page calls the monitor itself and the
-# monitor server starts daemon-apply.sh as its own child. An agent session has no owner business on either
-# door, so its Bash call is refused before it runs.
+# monitor server starts daemon-apply.sh as its own child, and the owner's own terminal is no agent
+# session. An agent session has no owner business on any of the three, so its Bash call is refused
+# before it runs.
 #
 # Rows (each a case-insensitive ERE over the command text; the row name is the only datum the block echoes):
 #   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host:
 #                   headers the monitor's page sends, written by a command
 #   owner-route   — a path that only the monitor page calls
 #   page-mutation — PUT/DELETE on /api/model-config or /api/agents (their reads stay open)
-#   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, and the
-#                   integrity verdict the session-start [INTEGRITY] line compares with
+#   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
+#                   integrity verdict the session-start [INTEGRITY] line compares with, and the
+#                   project-tools trust list the formatter and typecheck hooks read; a command that
+#                   only reads (is_plain_read below) may name them
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
+#   owner-approval — the trial approval as a command runs it: the CLI verb after the CLI's name or
+#                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
+#                   a call of the two Python functions that take and record it. A command that only
+#                   reads may name them, and so may a test file's name (test/approve-trial-cli.bats)
 # The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
 #
 # Heuristic, like block-dangerous-commands.sh: a script written to a file and run, or a value built in a
 # variable, is not read here. It keeps the plain spellings out of an agent's reach.
+# The owner-trust and owner-approval rows also read a name written with quotes or backslashes inside it (the text is
+# matched a second time with those characters removed) and a name whose end or start is a glob. That
+# is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
+# carries such a file inside a directory are not read, and nothing here makes the three files
+# unwritable. Where they are used, the port pin and the trust list count only as a regular file of the
+# user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
+# reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
+# authoritative check.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -40,6 +57,16 @@ else
     return "${rc}"
   }
 fi
+
+# Any unexpected failure from here on blocks: an exit 1 would read as allow.
+# The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
+# failure is answered by the caller. The record is best effort (|| true): the exit 2 is what blocks.
+block_on_internal_error() {
+  emit_error "SEC-020" "block" "Owner-route gate internal error — blocking (fail closed)" \
+    "Retry the command; if it blocks again, ask the user to check the hook environment" "{}" || true
+  exit 2
+}
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_on_internal_error; fi' ERR
 
 export -n INPUT CMD
 INPUT=$(hook_read_input)
@@ -69,8 +96,17 @@ OWNER_ROWS=(
   'page-mutation=/api/(model-config|agents)([^[:space:]]*)[[:space:]].*(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)'
   'owner-trust=monitor-port\.pin'
   'owner-trust=(data/integrity|last-verdict)'
+  'owner-trust=trusted-project-tools'
+  # the same three names with a glob for their end or their start
+  'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*)[*?[]'
+  'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict)([^a-z0-9_-]|$)'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
+  'owner-approval=glass-atrium[^[:space:]]*[[:space:]]+approve-trial([[:space:]]|$)'
+  'owner-approval=(^|[^a-z0-9_./-])approve-trial[[:space:]]+[^[:space:]]*[0-9a-f]{8}'
+  'owner-approval=(^|[^a-z0-9_])ga_approve_trial([[:space:]]|$)'
+  'owner-approval=--approve-trial([^a-z0-9_-]|$)'
+  'owner-approval=(^|[^a-z0-9_])(approve_trial|write_trial_approval)[[:space:]]*\('
 )
 
 # The route and header rows count only in a command that can speak HTTP (a client, a URL, a socket), so
@@ -80,13 +116,77 @@ readonly HTTP_CLIENT='(^|[^a-z0-9_-])(curl|wget|https?:|xh|httpie|nc|ncat|socat|
 # The text is matched as one line: a payload split across lines (a heredoc, a backslash continuation)
 # keeps its parts on the same match line.
 FLAT="$(printf '%s' "${CMD}" | tr '\n\r' '  ')"
+# The same line without quotes and backslashes, as the shell joins a name written in quoted pieces.
+FLAT_BARE="$(printf '%s' "${FLAT}" | tr -d "\"'\\\\")"
+
+# Match one pattern against the flattened command. rc 0 = match, 1 = no match. Any other status is a
+# check that did not run (a grep that cannot start, a pattern it refuses): it blocks, because reading
+# it as "no match" would let the call through.
+# Args: $1 = pattern, $2 = the text (default: the flattened command).
+matches_flat() {
+  local rc=0
+  printf '%s\n' "${2-${FLAT}}" | drain_after grep -qiE -- "${1}" || rc=$?
+  if [[ "${rc}" -gt 1 ]]; then block_on_internal_error; fi
+  return "${rc}"
+}
+
+# A command made only of tools that read, with no output redirection and no substitution, can name a
+# trust file without being able to change it: the owner-trust rows leave it open, so a cat, grep or
+# ls of the pin, the verdict or the trust list is not refused (a refused read teaches an agent to
+# respell its commands). Anything this cannot see to be such a command counts as one that can write.
+#   · read on the command as written, lines kept, with quotes and backslashes removed, split at a
+#     line end and at ; | & — a second line is its own part, never the tail of the first
+#   · a < stands as a word of its own, because the shell ends the tool name or option before it there
+#   · each part must start with a tool of READ_ONLY_TOOLS, by its bare name or a path to it
+#   · `2>/dev/null`, `2>&1` and `>/dev/null` are no file write; any other `>` is one
+#   · find passes without an action that writes or runs, rg without an option that names a program;
+#     neither passes with an option the shell could still build: a variable, or a brace list that
+#     opens a word or sits in an option (one after other text, `*.{sh,ts}`, cannot become an option)
+readonly READ_ONLY_TOOLS=' cat grep egrep fgrep rg ls head tail wc nl stat file diff cmp cut tr od strings jq sha256sum shasum md5sum md5 readlink realpath basename dirname test [ cd pwd true echo printf find '
+is_plain_read() {
+  local text part word built_option='[$]|[[:space:]]([{]|-[^[:space:]]*[{])'
+  text="$(printf '%s' "${CMD}" | tr -d "\"'\\\\" | tr '\r' '\n')"
+  text="${text//&>\/dev\/null/}"
+  text="${text//2>\/dev\/null/}"
+  text="${text//>\/dev\/null/}"
+  text="${text//2>&1/}"
+  # shellcheck disable=SC2016  # the literal characters of a substitution, matched as text
+  [[ "${text}" != *'>'* && "${text}" != *'$('* && "${text}" != *'`'* && "${text}" != *'<('* && "${text}" != *'${'* ]] || return 1
+  text="${text//[;|&]/$'\n'}"
+  text="${text//</ < }"
+  while IFS= read -r part; do
+    part="${part#"${part%%[![:space:]]*}"}"
+    [[ -n "${part}" ]] || continue
+    word="${part%%[[:space:]]*}"
+    word="${word##*/}"
+    [[ "${READ_ONLY_TOOLS}" == *" ${word} "* ]] || return 1
+    if [[ ("${word}" == find || "${word}" == rg) && "${part}" =~ ${built_option} ]]; then return 1; fi
+    if [[ "${word}" == find && "${part}" =~ [[:space:]]-(delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls)([[:space:]]|$) ]]; then return 1; fi
+    if [[ "${word}" == rg && ("${part}" == *--pre* || "${part}" == *--hostname-bin*) ]]; then return 1; fi
+  done <<<"${text}"
+  return 0
+}
+
+IS_PLAIN_READ=0
+# shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
+if is_plain_read; then IS_PLAIN_READ=1; fi
 SPEAKS_HTTP=0
-if printf '%s\n' "${FLAT}" | drain_after grep -qiE -- "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
+# shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+if matches_flat "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
 for row in "${OWNER_ROWS[@]}"; do
-  case "${row%%=*}" in owner-actor | owner-trust) ;; *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;; esac
-  if printf '%s\n' "${FLAT}" | drain_after grep -qiE -- "${row#*=}"; then
+  case "${row%%=*}" in
+    owner-actor) ;;
+    owner-trust | owner-approval) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
+    *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;;
+  esac
+  is_match=0
+  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+  if matches_flat "${row#*=}"; then is_match=1; fi
+  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+  if [[ "${is_match}" -eq 0 && "${row%%=*}" != owner-actor && "${row%%=*}" == owner-* ]] && matches_flat "${row#*=}" "${FLAT_BARE}"; then is_match=1; fi
+  if [[ "${is_match}" -eq 1 ]]; then
     emit_error "SEC-020" "block" \
-      "Owner-only action blocked: an agent may not call the monitor's owner routes or apply as the owner" \
+      "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \
       "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \
       "{\"row\":\"${row%%=*}\"}"
     exit 2

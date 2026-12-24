@@ -1,10 +1,7 @@
 #!/usr/bin/env bats
-# Repo manifest gate. The committed manifest.json no longer has to be current on every
-# change (the release job regenerates it from the tagged tree, and CI regenerates it in
-# each job that reads it), so this suite pins what still holds on every commit: the
-# committed copy passes `generate-manifest.sh --validate`. Hermetic negative controls
-# prove --check still reports a stale copy (exit 1) — the release job and doctor rely
-# on that verdict.
+# Repo manifest gate: the committed manifest.json passes `generate-manifest.sh --validate`,
+# and hermetic negative controls prove --check reports a stale copy (exit 1) — the
+# gate-doctor CI job, the release job and doctor rely on that verdict.
 
 bats_require_minimum_version 1.5.0
 
@@ -34,7 +31,7 @@ teardown() {
 # Sandbox repo with a COPY of the generator, so its BASH_SOURCE-derived GA_ROOT
 # resolves inside the sandbox and never touches the live tree.
 make_sandbox() {
-  WORK="$(cd -- "$(mktemp -d -t manifest-check-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t manifest-check-bats.XXXXXX)"
   mkdir -p "${WORK}/scripts/lib" "${WORK}/agents"
   cp "${REAL_SCRIPT}" "${WORK}/scripts/generate-manifest.sh"
   cp "${REAL_SPINE}" "${WORK}/scripts/lib/apply-spine.sh"

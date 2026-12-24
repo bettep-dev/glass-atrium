@@ -54,18 +54,18 @@ const ROUTE_OUTPUT = [
   "   route to: default",
   "destination: default",
   "       mask: default",
-  "    gateway: 192.168.45.1",
+  "    gateway: 192.168.0.1",
   "  interface: en1",
   "      flags: <UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL>",
   " recvpipe  sendpipe  ssthresh  rtt,msec    rttvar  hopcount      mtu     expire",
   "       0         0         0         0         0         0      1500         0 ",
 ].join("\n");
 
-const ARP_OUTPUT = "? (192.168.45.1) at 50:e:a5:7:1c:f2 on en1 ifscope [ethernet]\n";
+const ARP_OUTPUT = "? (192.168.0.1) at 2:1b:2c:d:4e:5f on en1 ifscope [ethernet]\n";
 
-const HOME: NetworkIdentity = { gateway: "192.168.45.1", hardwareAddress: "50:0e:a5:07:1c:f2", interface: "en1" };
+const HOME: NetworkIdentity = { gateway: "192.168.0.1", hardwareAddress: "02:1b:2c:0d:4e:5f", interface: "en1" };
 
-const NO_ARP_ENTRY = new Error("Command failed: /usr/sbin/arp -n 192.168.45.1\n192.168.45.1 (192.168.45.1) -- no entry");
+const NO_ARP_ENTRY = new Error("Command failed: /usr/sbin/arp -n 192.168.0.1\n192.168.0.1 (192.168.0.1) -- no entry");
 
 // configd's records as macOS prints them, shared with test/remote-access-cli.bats → one capture, one row set
 const CONFIGD_FIXTURES = new URL("../../test/fixtures/configd/", import.meta.url);
@@ -118,20 +118,20 @@ test("the identity is the default gateway plus its zero-padded hardware address,
   assert.deepEqual(await getNetworkIdentity(run), HOME);
   assert.deepEqual(calls, [
     ["/sbin/route", "-n", "get", "default"],
-    ["/usr/sbin/arp", "-n", "192.168.45.1"],
+    ["/usr/sbin/arp", "-n", "192.168.0.1"],
   ]);
 });
 
 test("an unreadable identity is null", async () => {
   const rows = [
     { name: "no default route", outputs: { route: "route: writing to routing socket: not in table\n", arp: ARP_OUTPUT } },
-    { name: "missing ARP entry", outputs: { route: ROUTE_OUTPUT, arp: "192.168.45.1 (192.168.45.1) -- no entry\n" } },
-    { name: "incomplete ARP entry", outputs: { route: ROUTE_OUTPUT, arp: "? (192.168.45.1) at (incomplete) on en1 ifscope [ethernet]\n" } },
-    { name: "ARP entry for another address", outputs: { route: ROUTE_OUTPUT, arp: "? (192.168.45.7) at 50:e:a5:7:1c:f2 on en1 ifscope [ethernet]\n" } },
-    { name: "ARP entry on another interface", outputs: { route: ROUTE_OUTPUT, arp: "? (192.168.45.1) at 50:e:a5:7:1c:f2 on en0 ifscope [ethernet]\n" } },
+    { name: "missing ARP entry", outputs: { route: ROUTE_OUTPUT, arp: "192.168.0.1 (192.168.0.1) -- no entry\n" } },
+    { name: "incomplete ARP entry", outputs: { route: ROUTE_OUTPUT, arp: "? (192.168.0.1) at (incomplete) on en1 ifscope [ethernet]\n" } },
+    { name: "ARP entry for another address", outputs: { route: ROUTE_OUTPUT, arp: "? (192.168.0.7) at 2:1b:2c:d:4e:5f on en1 ifscope [ethernet]\n" } },
+    { name: "ARP entry on another interface", outputs: { route: ROUTE_OUTPUT, arp: "? (192.168.0.1) at 2:1b:2c:d:4e:5f on en0 ifscope [ethernet]\n" } },
     { name: "arp command fails", outputs: { route: ROUTE_OUTPUT, arp: new Error("timeout") } },
     ...[
-      { name: "configd has no primary service", configd: { global: "<dictionary> {\n  Router : 192.168.45.1\n}\n", service: CONFIGD_SERVICE } },
+      { name: "configd has no primary service", configd: { global: "<dictionary> {\n  Router : 192.168.0.1\n}\n", service: CONFIGD_SERVICE } },
       { name: "configd service id that is not an id", configd: { global: "  PrimaryService : x\nshow Setup:/\n", service: CONFIGD_SERVICE } },
     ].map((row) => ({ name: `no ARP entry and ${row.name}`, outputs: { route: ROUTE_OUTPUT, arp: NO_ARP_ENTRY, configd: row.configd } })),
   ];
@@ -171,7 +171,7 @@ test("the link kind is Wi-Fi or wired only when configd's primary service port i
     { name: "an Ethernet port", global: CONFIGD_GLOBAL, port: getConfigdPort({ device: "en1", hardware: "Ethernet" }), expected: "wired" },
     { name: "a port of another kind", global: CONFIGD_GLOBAL, port: getConfigdPort({ device: "en1", hardware: "Modem" }), expected: "unknown" },
     { name: "a Wi-Fi port on another interface", global: CONFIGD_GLOBAL, port: getConfigdPort({ device: "en0", hardware: "AirPort" }), expected: "unknown" },
-    { name: "no primary service", global: "<dictionary> {\n  Router : 192.168.45.1\n}\n", port: getConfigdPort({ device: "en1", hardware: "AirPort" }), expected: "unknown" },
+    { name: "no primary service", global: "<dictionary> {\n  Router : 192.168.0.1\n}\n", port: getConfigdPort({ device: "en1", hardware: "AirPort" }), expected: "unknown" },
     { name: "a failed read", global: CONFIGD_GLOBAL, port: new Error("timeout"), expected: "unknown" },
   ];
   for (const row of rows) assert.equal(await getNetworkLink("en1", createLinkRunner(row).run), row.expected, row.name);
@@ -208,14 +208,14 @@ test("only the three private IPv4 ranges count as private", () => {
 });
 
 test("the listener opens only when on, trusted, readable and private", () => {
-  const trusted = [{ gateway: "192.168.45.1", hardwareAddress: "50:0E:A5:07:1C:F2" }];
+  const trusted = [{ gateway: "192.168.0.1", hardwareAddress: "02:1B:2C:0D:4E:5F" }];
   const open = { enabled: true, identity: HOME, trusted, address: "192.168.0.12" };
   const rows = [
     { name: "all four hold", input: open, expected: { open: true, reason: "trusted" } },
     { name: "feature off", input: { ...open, enabled: false }, expected: { open: false, reason: "disabled" } },
     { name: "identity unreadable", input: { ...open, identity: null }, expected: { open: false, reason: "identity_unreadable" } },
-    { name: "same gateway IP, other router", input: { ...open, identity: { ...HOME, hardwareAddress: "50:0e:a5:07:1c:f3" } }, expected: { open: false, reason: "untrusted" } },
-    { name: "same router, other gateway IP", input: { ...open, identity: { ...HOME, gateway: "192.168.45.2" } }, expected: { open: false, reason: "untrusted" } },
+    { name: "same gateway IP, other router", input: { ...open, identity: { ...HOME, hardwareAddress: "02:1b:2c:0d:4e:60" } }, expected: { open: false, reason: "untrusted" } },
+    { name: "same router, other gateway IP", input: { ...open, identity: { ...HOME, gateway: "192.168.0.2" } }, expected: { open: false, reason: "untrusted" } },
     { name: "no trusted networks", input: { ...open, trusted: [] }, expected: { open: false, reason: "untrusted" } },
     { name: "public address", input: { ...open, address: "8.8.8.8" }, expected: { open: false, reason: "address_not_private" } },
     { name: "no address", input: { ...open, address: null }, expected: { open: false, reason: "address_not_private" } },
@@ -305,7 +305,7 @@ describe("the real command runner's failure facts", () => {
   });
 
   test("a command that exits non-zero fails with its exit code and signal, and carries none of what it printed", async () => {
-    const printed = "IPv4.RouterHardwareAddress=50:0e:a5:07:1c:f2 SSID_STR home";
+    const printed = "IPv4.RouterHardwareAddress=02:1b:2c:0d:4e:5f SSID_STR home";
     const error: unknown = await runCommand("/bin/sh", ["-c", `echo "${printed}"; echo "${printed}" >&2; exit 3`]).then(() => null, (rejection: unknown) => rejection);
     assert.ok(error instanceof CommandError, "resolved or rejected with another error");
     assert.deepEqual(error.failure, { kind: "exit", exitCode: 3, signal: null });

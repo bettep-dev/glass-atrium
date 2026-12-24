@@ -15,7 +15,8 @@ Maintainer-facing material for that rule file. Nothing here binds an agent; the 
 
 ## Delivery — how the rules reach their agents
 
-- The part slots deliver the file at spawn to every `rules.shared` member — one index line by default, the whole file under `[hooks] scope_rules = "inline"` (`rules/glass-atrium/core-compliance-matrix.md` → `### Membership declaration and SubagentStart channels`).
+- The part slots deliver the file at spawn to every `rules.shared` member — by default `## Agent Injection Core` in print plus an index line for the rest, the whole file under `[hooks] scope_rules = "inline"` (`rules/glass-atrium/core-compliance-matrix.md` → `### Membership declaration and SubagentStart channels`).
+- **Admission test**: the core holds the four authoring rules, which bind every document a member writes and which a model breaks by default (provenance notes, dates, derived counts). `## Prompt-Audit Overrides` stays listed: it binds one pass, and that pass's delegation names it.
 - **Consequence for editors**: do not copy the bullets into an agent body — a body copy duplicates text the member is given, in print or listed for it to read.
 
 ## Decisions taken, with their reasoning
@@ -36,7 +37,7 @@ Maintainer-facing material for that rule file. Nothing here binds an agent; the 
 
 | Reader | Reads |
 |---|---|
-| each member agent, at spawn | one index line by default, the whole file under inline delivery — `rules.shared`, resolved by `hooks/lib/inject_chunk.py` |
+| each member agent, at spawn | `## Agent Injection Core` plus an index line by default, the whole file under inline delivery — `rules.shared`, resolved by `hooks/lib/inject_chunk.py` |
 | `scripts/agent_lifecycle/registry_ops.py` → `SCOPE_SHARED_RULE_FILES`, `RULE_FILES` | the path |
 | `manifest.json` | the path and its hash |
 | `monitor/src/server/architecture/governance-membership.ts` → `getMembershipAt` | the matrix's inline-code paths, on the install tree — on a break, the matrix path reports absent |

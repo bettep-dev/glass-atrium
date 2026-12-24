@@ -6,9 +6,9 @@
 #           judged on the path as written AND on its physical path, every symlink hop followed (a link
 #           chain cannot launder it) — both with its `..` segments collapsed and as the kernel reads
 #           them; a relative path is judged joined to the payload cwd, and one outside memory/ and
-#           the allowed names, one with no payload cwd to anchor it, a chain that cannot be resolved
-#           or passes 40 hops, or an internal error past the subagent check cannot be judged and
-#           blocks under DEL-004 too
+#           the allowed names, one with no payload cwd to anchor it, or a chain that cannot be
+#           resolved or passes 40 hops cannot be judged and blocks under DEL-004 too; so does an
+#           internal error from step 2 on, for every caller
 #   DEL-005 harness control — Claude Code settings files and the project-tools trust file (blocked for
 #           every caller), and the harness's own hooks/rules/scoped/scripts trees (blocked for a direct
 #           orchestrator write; a subagent may maintain them). GA_ALLOW_HARNESS_WRITES=1 lifts both
@@ -82,10 +82,25 @@ case "${STATE}" in
   *) exit 0 ;; # empty (legit-empty field OR python3-absent fail-open) — today's silent allow
 esac
 
+# Any unexpected failure from here on blocks, whoever the caller is: an exit 1 would read as allow,
+# and steps 3a and 3b decide the harness-settings block that holds for a subagent too.
+# The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
+# guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
+# caller's real one. A subshell failure still exits that subshell, and its caller answers it.
+# The record is best effort (|| true): the exit 2 is what blocks. Its suggestion is read when the
+# trap fires, so step 5 can name delegation once the caller is known.
+INTERNAL_ERROR_SUGGESTION="Retry the edit; if it blocks again, ask the user to check the hook environment"
+block_on_internal_error() {
+  emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" \
+    "${INTERNAL_ERROR_SUGGESTION}" "{}" || true
+  exit 2
+}
+trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then block_on_internal_error; fi' ERR
+
 # 2. Exact basenames (memory-index + root-rule files) are allowed, but only recorded here: the
 #    allowance is honoured in step 5a, once the physical path is known, and only when that physical
 #    target carries an allowed name too and is not sensitive. A CLAUDE.md that is a symlink to
-#    ~/.ssh/authorized_keys (git checks symlinks out) therefore no longer passes on its name alone.
+#    ~/.ssh/authorized_keys (git checks symlinks out) therefore does not pass on its name alone.
 is_allowed_basename() {
   case "$(basename -- "${1}")" in
     CLAUDE.md | MEMORY.md | GLASS_ATRIUM_GLOBAL_RULES.md) return 0 ;;
@@ -238,6 +253,12 @@ is_sensitive_target() {
 #     .claude/settings*.json, the project-tools trust file, the approval-lookup port pin and the integrity verdict dir. The harness's own code and rule trees
 #     (~/.claude/hooks, ~/.glass-atrium/{hooks,rules,scoped,scripts,lib}) stay editable by a subagent
 #     (glass-atrium-dev-shell maintains them) but not by a direct orchestrator write (DEL-005 below).
+#     The directory CLAUDE_CONFIG_DIR names is the active profile's config root, whatever it is
+#     called: its settings.json and settings.local.json count as settings files and its hooks/ as
+#     harness code. A relative CLAUDE_CONFIG_DIR is anchored to the directory the host was started
+#     in, which the hook cannot know (its own working directory and the payload cwd may both differ),
+#     so every directory whose path ends with the value counts as the config root; a value with
+#     nothing left after its leading `.` and `..` parts makes that every directory.
 #     Judged on the path as written and on both physical readings (step 3a), lowercased. GA_ALLOW_HARNESS_WRITES=1 in
 #     the environment Claude Code was started with lifts both blocks for a session the user means it.
 is_harness_settings() {
@@ -245,6 +266,18 @@ is_harness_settings() {
     */.claude/settings.json | */.claude/settings.local.json) return 0 ;;
     *) : ;;
   esac
+  local config_dir
+  for config_dir in ${HARNESS_CONFIG_DIRS[@]+"${HARNESS_CONFIG_DIRS[@]}"}; do
+    if [[ "${1}" == "${config_dir}/settings.json" || "${1}" == "${config_dir}/settings.local.json" ]]; then
+      return 0
+    fi
+  done
+  if [[ "${HARNESS_CONFIG_RELATIVE}" -eq 1 ]]; then
+    case "/${1#/}" in
+      *"${HARNESS_CONFIG_TAIL}/settings.json" | *"${HARNESS_CONFIG_TAIL}/settings.local.json") return 0 ;;
+      *) : ;;
+    esac
+  fi
   [[ "${1}" == "$(lowercase "${HOOK_PROJECT_TOOLS_TRUST}")" ]] && return 0
   [[ "${1}" == "$(lowercase "${HOOK_INTEGRITY_DIR}")"/* ]] && return 0
   [[ "${1}" == "$(lowercase "${HOOK_MONITOR_PORT_PIN}")" ]]
@@ -264,6 +297,30 @@ HARNESS_HOMES=("$(lowercase "${HOME%/}")")
 if HARNESS_HOME_PHYSICAL="$(cd -P -- "${HOME}" 2>/dev/null && pwd -P)"; then
   HARNESS_HOMES+=("$(lowercase "${HARNESS_HOME_PHYSICAL%/}")")
 fi
+# Both readings of the profile's config root: as written (absolute only) and physical (when it exists).
+# A relative value: HARNESS_CONFIG_TAIL is "/<value>" without its leading `..` parts, or "" when
+# nothing is left, and is matched at the end of any directory path.
+HARNESS_CONFIG_DIRS=()
+HARNESS_CONFIG_RELATIVE=0
+HARNESS_CONFIG_TAIL=""
+if [[ -n "${CLAUDE_CONFIG_DIR:-}" ]]; then
+  HARNESS_CONFIG_DIR="$(hook_normalize_path "${CLAUDE_CONFIG_DIR}")"
+  if [[ "${HARNESS_CONFIG_DIR}" == /* ]]; then
+    HARNESS_CONFIG_DIRS+=("$(lowercase "${HARNESS_CONFIG_DIR%/}")")
+  else
+    HARNESS_CONFIG_RELATIVE=1
+    while [[ "${HARNESS_CONFIG_DIR}" == ".." || "${HARNESS_CONFIG_DIR}" == "../"* ]]; do
+      HARNESS_CONFIG_DIR="${HARNESS_CONFIG_DIR#..}"
+      HARNESS_CONFIG_DIR="${HARNESS_CONFIG_DIR#/}"
+    done
+    if [[ -n "${HARNESS_CONFIG_DIR}" ]]; then
+      HARNESS_CONFIG_TAIL="/$(lowercase "${HARNESS_CONFIG_DIR}")"
+    fi
+  fi
+  if HARNESS_CONFIG_DIR="$(cd -P -- "${CLAUDE_CONFIG_DIR}" 2>/dev/null && pwd -P)"; then
+    HARNESS_CONFIG_DIRS+=("$(lowercase "${HARNESS_CONFIG_DIR%/}")")
+  fi
+fi
 HARNESS_CODE=0
 if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
   for harness_path in "${HARNESS_PATHS[@]}"; do
@@ -277,6 +334,12 @@ if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
       # shellcheck disable=SC2310
       if is_harness_code "${harness_path}" "${harness_home}"; then HARNESS_CODE=1; fi
     done
+    for harness_config_dir in ${HARNESS_CONFIG_DIRS[@]+"${HARNESS_CONFIG_DIRS[@]}"}; do
+      if [[ "${harness_path}" == "${harness_config_dir}"/hooks/* ]]; then HARNESS_CODE=1; fi
+    done
+    if [[ "${HARNESS_CONFIG_RELATIVE}" -eq 1 && "/${harness_path#/}" == *"${HARNESS_CONFIG_TAIL}"/hooks/* ]]; then
+      HARNESS_CODE=1
+    fi
   done
 fi
 
@@ -288,11 +351,9 @@ if hook_is_subagent "${INPUT}"; then
 fi
 
 # 5. Orchestrator write → block a sensitive target; anything else is direct work.
-#    Any unexpected failure past this point blocks: an exit 1 would read as allow.
-#    The trap acts in the hook's own shell only: set -E carries it into every $( ) subshell, where a
-#    guarded failure (an unreadable symlink hop) would emit a false internal-error record before the
-#    caller's real one. A subshell failure still exits that subshell, and its caller answers it.
-trap 'if [[ "${BASH_SUBSHELL}" -eq 0 ]]; then emit_error "DEL-004" "block" "Delegation gate internal error — blocking (fail closed)" "Delegate the edit to a sub-agent" "{}"; exit 2; fi' ERR
+#    The fail-closed trap set before step 2 keeps acting; the caller is known to be the orchestrator
+#    from here, so the record's suggestion names delegation.
+INTERNAL_ERROR_SUGGESTION="Delegate the edit to a sub-agent"
 
 # 5. (cont.) Harness code and rule trees (step 3b): a subagent may maintain them, the orchestrator
 #    may not write them directly.

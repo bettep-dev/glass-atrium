@@ -1,9 +1,8 @@
 """Unified-diff text helpers for the daemon cycle: line kinds, fence stripping, hunk-header
 recounts, fragment splits, synthetic and append diffs, editable spans and GFM table checks.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on
-an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
-`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a
+test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -213,7 +212,7 @@ def _recount_hunk_header(diff_text: str) -> str:
         body at ``@@ `` and at no other ``@@``-prefixed line
       - '\\ No newline at end of file' markers are ignored (not a content line)
 
-    FU-3 reuses this helper to re-stamp difflib output defensively.
+    The stale re-derivation reuses this helper to re-stamp difflib output defensively.
 
     Returns the diff with corrected headers; idempotent on already-correct input.
     Non-hunk text (preamble, file headers) is preserved verbatim.
@@ -294,7 +293,7 @@ def _stamp_implied_lengths(diff_text: str) -> str:
 def _unified_diff_counts_valid(diff_text: str) -> bool:
     """True iff every `@@ -a,b +c,d @@` count matches its hunk body.
 
-    F2 gate companion to `_recount_hunk_header`: a pure predicate that reports
+    Companion to `_recount_hunk_header`: a pure predicate that reports
     whether the stored counts already agree with the body, so the caller can
     distinguish "already correct" from "repaired". Single-line hunks that omit
     the `,len` form (git's `@@ -1 +1 @@` shorthand) imply len=1 — expanded on
@@ -472,8 +471,7 @@ def _gfm_table_line_set(target_lines: list[str]) -> set[int]:
     """1-indexed line numbers that form a GFM table block (header+delimiter+rows).
 
     A regenerated diff must never insert a non-pipe line BETWEEN two of these
-    rows — that splits the table (the qa-code-reviewer.md RC1 corruption: a
-    re-anchor landed on the Error Recovery table interior). A block is anchored
+    rows — that splits the table. A block is anchored
     on a delimiter row whose immediately-preceding line is a pipe-bearing header,
     and extends through the contiguous run of pipe-bearing data rows below it.
     """
@@ -499,8 +497,8 @@ def _splits_gfm_table(anchor: int, table_lines: set[int]) -> bool:
     """Whether a post-`anchor` insertion point splits a GFM table block.
 
     True when both the 1-indexed `anchor` line and its successor are table rows —
-    landing a synthetic-diff insertion there breaks the table (qa-code-reviewer.md
-    RC1). Shared by `_safe_reanchor_candidate` and `_resolve_in_region_anchor`.
+    landing a synthetic-diff insertion there breaks the table. Shared by
+    `_safe_reanchor_candidate` and `_resolve_in_region_anchor`.
     """
     return anchor in table_lines and (anchor + 1) in table_lines
 
@@ -524,7 +522,7 @@ def _safe_reanchor_candidate(
     if not target_lines[anchor - 1].strip():
         return False  # need a non-blank needle for git apply to land
     # NEVER land inside a GFM table — an insertion whose split point sits between
-    # two table rows breaks the table (qa-code-reviewer.md RC1).
+    # two table rows breaks the table.
     if _splits_gfm_table(anchor, table_lines):
         return False
     if anchor >= n:

@@ -34,12 +34,10 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/clauded-docs/group", "clauded-docs-group"],
   ["/api/clauded-docs/ungroup", "clauded-docs-group"],
   ["/api/clauded-docs/group/:rootId/reorder", "clauded-docs-group"],
-  ["/api/clauded-docs/:id/move-group", "clauded-docs-group"],
   ["/api/improvement/:id/approve", "improvement"],
   ["/api/improvement/:id/reject", "improvement"],
-  ["/api/improvement/:id/restore", "improvement"],
   ["/api/model-config", "model-config"],
-  // Agent model pins: the row names each agent and its old → new pin, never the request body
+  // Agent model and effort lines: the row names each agent and its old → new pin and level, never the request body
   ["/api/model-config/agents", "model-config"],
   // Registry mutation — the agent roster is the exact class the audit log exists for.
   // target_id stays null (:name is not numeric); the handler attaches the name via AuditChangeCarrier.
@@ -52,6 +50,8 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/queue/owner/items/:id/seen", "queue-item"],
   ["/api/queue/owner/items/:id/reply", "queue-item"],
   ["/api/queue/owner/items/:id/resend", "queue-item"],
+  ["/api/queue/owner/items/:id/remove", "queue-item"],
+  ["/api/queue/owner/items/:id/send-on", "queue-item"],
   // Owner message send: one row per send; the handler attaches the send's item ids and whether this request created them, never the text.
   ["/api/queue/owner/messages/send", "queue-message"],
   ["/api/queue/relay", "queue-relay"],
@@ -110,7 +110,7 @@ export function getSessionActor(sessionId: string | undefined): string {
   return `session:${sessionId ?? UNKNOWN_SESSION}`.slice(0, ACTOR_MAX_LENGTH);
 }
 
-// HTTP method → coarse verb. The route's literal suffix (e.g. 'approve', 'move-group') is a
+// HTTP method → coarse verb. The route's literal suffix (e.g. 'approve', 'reorder') is a
 // more specific verb when present and takes precedence (see deriveActionKind).
 const METHOD_VERB: Readonly<Record<string, string>> = {
   POST: "create",
@@ -163,7 +163,7 @@ export function deriveResultCode(statusCode: number): AuditResultCode {
 
 /**
  * Derive action_kind as '<resource>.<verb>'.
- * The route's trailing literal segment (approve / reject / ungroup / move-group / reorder)
+ * The route's trailing literal segment (approve / reject / ungroup / reorder)
  * is a more meaningful verb than the bare HTTP method, so it wins when the last path segment
  * is a non-parameter literal; otherwise the method verb (create/update/delete) is used.
  */
@@ -263,7 +263,7 @@ export function registerAuditLogHook(app: FastifyInstance): void {
 }
 
 /**
- * Awaited row for a response its handler records itself (a relay refusal, a redaction), in place of the hook's.
+ * Awaited row for a response its handler records itself (a relay refusal, an owner's redaction, removal or send to another session), in place of the hook's.
  * @param outcome - the status the handler is about to answer with
  * @param db - a transaction client → the row commits or rolls back with the handler's own write
  * @throws on an uncovered route or a failed INSERT → no row stands, so the hook writes the response's own row

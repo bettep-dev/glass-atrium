@@ -123,12 +123,16 @@ build), and the minified scripts keep their upstream license headers.
 | `recharts` | 2.15.4 | MIT | https://github.com/recharts/recharts |
 | `@highlightjs/cdn-assets` | 11.9.0 | BSD-3-Clause | https://github.com/highlightjs/highlight.js |
 | `marked` | 13.0.0 | MIT | https://github.com/markedjs/marked |
-| `dompurify` | 3.1.6 | (MPL-2.0 OR Apache-2.0) | https://github.com/cure53/DOMPurify |
+| `dompurify` | 3.4.2 | (MPL-2.0 OR Apache-2.0) | https://github.com/cure53/DOMPurify |
 | `lucide` | 0.469.0 | ISC | https://github.com/lucide-icons/lucide |
 | `svg-pan-zoom` | 3.6.2 | BSD-2-Clause | https://github.com/bumbu/svg-pan-zoom |
 | `mermaid` | 11.15.0 | MIT | https://github.com/mermaid-js/mermaid |
 | `pretendard` | 1.3.9 | OFL-1.1 | https://github.com/orioncactus/pretendard |
-| `@fontsource-variable/jetbrains-mono` | 5.3.1 | OFL-1.1 | https://github.com/JetBrains/JetBrainsMono |
+| `@fontsource-variable/jetbrains-mono` | 5.3.1 | OFL-1.1 | https://github.com/fontsource/font-files |
+
+The Upstream column names the repository of the package the files were copied from.
+JetBrains Mono itself is by JetBrains (https://github.com/JetBrains/JetBrainsMono); the
+package distributes its font files.
 
 The two fonts are licensed under the SIL Open Font License 1.1, whose full text is the
 `LICENSE.txt` / `LICENSE` file beside each font. `public/styles/fonts.css` declares them

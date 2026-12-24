@@ -20,11 +20,13 @@ import pino from "pino";
 import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
+import { logger } from "../src/server/logger.js";
 import { RELAY } from "../src/server/queue/relay.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { recordQueries } from "./lib/query-recorder.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -63,6 +65,7 @@ after(async () => {
 
 async function buildApp(scannerPath: string, loggerInstance?: FastifyBaseLogger): Promise<FastifyInstance> {
   const instance = loggerInstance === undefined ? Fastify({ logger: false }) : Fastify({ loggerInstance });
+  askForNoOwnerSession(instance);
   registerAuditLogHook(instance);
   const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh" };
   await registerQueueRoutes(instance, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath });
@@ -563,7 +566,7 @@ describe("relay text checks", () => {
     assert.equal(readFileSync(path.join(captureDir, "stdin"), "utf8"), `${text}\nRebased and pushed.\nrebased and pushed.`);
   });
 
-  test("fails closed: a scanner that exits 1, hangs, is killed, is missing or echoes its input lets no relay through", async () => {
+  test("fails closed: a scanner that exits 1, hangs, is killed, is missing or echoes its input lets no relay through, and the log names the relay route, never the text", async (t) => {
     const sender = await seedSession();
     const recipient = await seedSession();
     const pidFile = path.join(fixtureRoot, `hang-${randomUUID().slice(0, 8)}.pid`);
@@ -576,10 +579,15 @@ describe("relay text checks", () => {
       { name: "a match that echoes its input", scanner: writeScanner("echo", "cat; exit 3"), status: 422, error: "relay_secret" },
     ];
     const text = "Lint is green on feature/queue-mcp.";
+    const warn = t.mock.method(logger, "warn", () => undefined);
     for (const row of rows) {
+      warn.mock.resetCalls();
       const response = await withScanner(row.scanner, (instance) => relay({ sessionId: sender, recipients: [prefixOf(recipient)], text }, { on: instance }));
       assert.deepEqual([response.statusCode, response.json().error], [row.status, row.error], row.name);
       assert.ok(!response.body.includes("feature/queue-mcp"), `${row.name}: no text in the reply`);
+      const logged = warn.mock.calls.map((call) => call.arguments as unknown as [{ route: string }, string]);
+      assert.deepEqual(logged.map(([facts]) => facts.route), row.status === 503 ? ["relay"] : [], row.name);
+      assert.ok(!JSON.stringify(logged).includes("feature/queue-mcp"), `${row.name}: no text in the log`);
     }
     assert.equal((await findRelaysFrom(sender)).length, 0);
     const hungPid = Number(readFileSync(pidFile, "utf8"));

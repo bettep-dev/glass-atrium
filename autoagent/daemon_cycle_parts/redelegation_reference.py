@@ -1,11 +1,10 @@
 """The re-delegation count's fixed wording and numbers: its stated blind spots, the labels of
 its rise, the reference install's dated read with its labels, the randomization test's
-constants, and the reference rows every install's window row carries. Literals only: the row
-itself is built from the spawn reads in daemon_cycle.py.
+constants, and the reference rows every install's window row carries. Literals only: no
+window row is built here.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on
-an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's patch of
-`daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a
+test's patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations

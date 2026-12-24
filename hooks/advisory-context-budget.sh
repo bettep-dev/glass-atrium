@@ -52,7 +52,7 @@ read_latest_context_tokens() {
     printf '0\n'
     return 0
   }
-  SESSION_ID="${sid}" hook_python_user_site '
+  SESSION_ID="${sid}" hook_run_python_user_site '
 import os, sys
 try:
     import psycopg

@@ -103,7 +103,7 @@ dispatch_action() {
 # checks file presence + an auth verdict.
 token_already_provisioned() {
   local secrets_file
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   [[ -f "${secrets_file}" ]] && headless_auth_ok 2>/dev/null
 }
 

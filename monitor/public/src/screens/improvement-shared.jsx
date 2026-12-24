@@ -3,9 +3,9 @@
 // reads the other through window and the two do not import each other.
 import { Icon, TONE_GLYPH, TONE_ICON, formatPct } from "../ui.js";
 
-// Render-context symbol character → Icon name (FIX-D/E centralisation) — status glyph SoT.
+// Render-context symbol character → Icon name — status glyph SoT.
 // Not covered (deliberately excluded): comment arrows (→) · outcomes pagination dash · diff-line (+/−) vocabulary
-//   · drawer text fields that DetailBodyI forces through String() (inserting an Icon regresses to "[object Object]", FIX-A).
+//   · drawer text fields that DetailBodyI forces through String() (inserting an Icon renders "[object Object]").
 const SYMBOL_ICON_I = {
 	"✓": "check",
 	"⚠": "warn",
@@ -42,7 +42,7 @@ function SymI({ s, size = 13, className = "" }) {
 // confidence_observed → canonical 4-badge dual-encoded mapping.
 // NULL/undefined → ℹ "n/a" — the instrumentation view's uncomputed average (the proposal card omits the chip entirely). `tone` = text class.
 function confidenceBadgeMetaI(value) {
-	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON) — local tone/symbol map removed.
+	// tone → symbol/icon has a single source in the registry (TONE_GLYPH/TONE_ICON).
 	const build = (tone, label, titleHint) => ({
 		tone: `text-${tone}`,
 		symbol: TONE_GLYPH[tone],

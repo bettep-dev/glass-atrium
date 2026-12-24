@@ -226,6 +226,16 @@ tui_counts() { tui_plan_dump "$1" | sed -n 's/^CNT|//p'; }
   fi
 }
 
+# The row above holds the menu's plan equal to the engine's order, so a step's place is stated
+# once, of the engine's order, and holds for both.
+@test "uninstall: the Python environment goes after node_modules and before the links, and the token step is there" {
+  local engine order
+  engine="$(derive_engine_order uninstall)"
+  order="$(grep -xE 'remove_node_modules|remove_python_venv|remove_manifest_links' <<<"${engine}" | tr '\n' ' ')"
+  [ "${order}" = "remove_node_modules remove_python_venv remove_manifest_links " ]
+  grep -qxF "remove_headless_token" <<<"${engine}"
+}
+
 @test "uninstall: STEP_LABEL / STEP_LABEL_ACTIVE / STEP_FN are equal-length" {
   local n_label n_active n_fn
   read -r n_label n_active n_fn <<<"$(tui_counts uninstall)"

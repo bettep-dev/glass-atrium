@@ -100,7 +100,7 @@ write_case2() {
 JSON
 }
 
-@test "C2-a consolidated group: only the stale command drops, both siblings survive" {
+@test "a consolidated group: only the stale command drops, both siblings survive" {
   write_case2
   run_reconcile
   [[ "${status}" -eq 0 ]] || return 1
@@ -120,7 +120,7 @@ JSON
   [[ "$(jq -r '.model' "${SETTINGS}")" == "user-pinned-model" ]] || return 1
 }
 
-@test "C2-b consolidated group: the reported count equals the COMMANDS actually dropped" {
+@test "a consolidated group: the reported count equals the COMMANDS actually dropped" {
   write_case2
   local before after actual reported
   before="$(count_all_cmd)"
@@ -138,7 +138,7 @@ JSON
   [[ "${output}" == *"dropped stale matcher: PreToolUse -> block-dangerous-commands.sh (matcher=Write|Edit|MultiEdit) — 1 command(s)"* ]] || return 1
 }
 
-@test "C2-b2 two stale commands in ONE group: both drop cumulatively, the count sums" {
+@test "two stale commands in ONE group: both drop cumulatively, the count sums" {
   cat >"${SETTINGS}" <<'JSON'
 {
   "hooks": {
@@ -167,7 +167,7 @@ JSON
   [[ "$(find "${TARGET}" -name 'settings.json.ga-stale-backup.*' | wc -l | tr -d ' ')" -eq 1 ]] || return 1
 }
 
-@test "C2-c a group emptied by the drop is removed and the event key pruned; user [] kept" {
+@test "a group emptied by the drop is removed and the event key pruned; user [] kept" {
   cat >"${SETTINGS}" <<'JSON'
 {
   "hooks": {
@@ -189,7 +189,7 @@ JSON
   [[ "$(jq -c '.hooks.UserEmpty' "${SETTINGS}")" == "[]" ]] || return 1
 }
 
-@test "C2-d a non-matching group is untouched: matcher, siblings and other group keys kept" {
+@test "a non-matching group is untouched: matcher, siblings and other group keys kept" {
   cat >"${SETTINGS}" <<'JSON'
 {
   "hooks": {
@@ -240,7 +240,7 @@ write_case1() {
 JSON
 }
 
-@test "C1 Atrium shape: the stale group drops, the expected sibling group and user keys stay" {
+@test "Atrium shape: the stale group drops, the expected sibling group and user keys stay" {
   write_case1
   run_reconcile
   [[ "${status}" -eq 0 ]] || return 1
@@ -251,7 +251,7 @@ JSON
   [[ "${output}" == *"backed up settings.json -> ${SETTINGS}.ga-stale-backup."* ]] || return 1
 }
 
-@test "C1 idempotent: a second reconcile drops nothing and takes no further backup" {
+@test "idempotent: a second reconcile drops nothing and takes no further backup" {
   write_case1
   run_reconcile
   [[ "${status}" -eq 0 ]] || return 1
@@ -269,7 +269,7 @@ JSON
   [[ -z "$(find "${TARGET}" -name 'settings.json.ga-stale-backup.*' 2>/dev/null | head -1)" ]] || return 1
 }
 
-@test "C0 no-op: nothing stale -> zero writes, zero backups" {
+@test "no-op: nothing stale -> zero writes, zero backups" {
   cat >"${SETTINGS}" <<'JSON'
 {
   "hooks": {

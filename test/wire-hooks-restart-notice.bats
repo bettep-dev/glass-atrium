@@ -10,12 +10,12 @@
 # WHAT THIS SUITE DOES NOT CLAIM: that a restart HAPPENED. Activation is not observable — the
 # binding snapshot is taken inside a process this tree cannot see. So a fired-log artifact newer
 # than the marker proves only that SOME hook fired (possibly the OLD binding, inside a session
-# that started before the rewire), never that the new binding is live. AC6 pins that refutation as
+# that started before the rewire), never that the new binding is live. The newer-artifact row pins that refutation as
 # a regression test: the marker survives an observation and clears ONLY by window expiry.
 #
 # The notice condition is `added > 0 OR removed > 0`, not `added > 0`: a changed matcher takes the
 # remove+add path, so a matcher-only change wires nothing new yet still needs the same restart.
-# AC3 is that row.
+# The stale-matcher row is that row.
 #
 # BATS GATING NOTE (measured on bash 3.2.57 / 4.4.23 / 5.0.18 / 5.3.15 — bash is the variable, not
 # bats): @test bodies run under errexit, but a bare non-final `[[ ]]` / `(( ))` does NOT gate on macOS
@@ -27,7 +27,7 @@
 #
 # Nothing outside the sandbox is written: GA_TARGET_HOME redirects settings.json and GA_DATA_ROOT
 # redirects the marker + artifact roots, so neither ~/.claude nor ~/.glass-atrium is touched.
-# AC9 is the one case that leaves GA_DATA_ROOT UNSET — that is its subject — and redirects HOME
+# The unredirected-root row is the one case that leaves GA_DATA_ROOT UNSET — that is its subject — and redirects HOME
 # into the sandbox instead, so the HOME-anchored fallback still cannot reach the live install.
 #
 # Run via: bats test/wire-hooks-restart-notice.bats
@@ -41,6 +41,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   command -v jq >/dev/null 2>&1 || skip "jq required"
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
@@ -53,7 +54,7 @@ setup() {
   MANIFEST="${SANDBOX}/manifest.json"
   SETTINGS="${TARGET}/settings.json"
   MARKER="${DATA}/data/hook-rewire-pending"
-  # Where an unguarded note_hook_rewire would land with GA_DATA_ROOT unset — the leak path AC9 refutes.
+  # Where an unguarded note_hook_rewire would land with GA_DATA_ROOT unset — the leak path the unredirected-root row refutes.
   LEAK_MARKER="${FAKE_HOME}/.glass-atrium/data/hook-rewire-pending"
   mkdir -p "${TARGET}" "${DATA}/data" "${DATA}/logs" "${GA_SANDBOX}/agents" "${FAKE_HOME}"
   printf '{"version":"1.0.1","files":[],"hashes":{}}\n' >"${MANIFEST}"
@@ -161,12 +162,7 @@ set_mtime() {
   touch -t "${stamp}" -- "$1"
 }
 
-# Warning count off the doctor PASS breakdown; empty when the run did not reach a PASS line.
-summary_warns() {
-  printf '%s\n' "${output}" | sed -n 's/.*doctor: PASS (with \([0-9][0-9]*\) warning.*/\1/p' | head -n 1
-}
-
-@test "AC1: a run that adds bindings announces the restart and writes the marker" {
+@test "a run that adds bindings announces the restart and writes the marker" {
   run_wire
   [[ "${status}" -eq 0 ]] || return 1
   assert_has "${NOTICE}" || return 1
@@ -175,7 +171,7 @@ summary_warns() {
   grep -q 'added=[1-9]' "${MARKER}" || return 1
 }
 
-@test "AC2: a zero-mutation re-run announces nothing and writes no marker" {
+@test "a zero-mutation re-run announces nothing and writes no marker" {
   run_wire
   [[ "${status}" -eq 0 ]] || return 1
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
@@ -187,7 +183,7 @@ summary_warns() {
   [[ ! -e "${MARKER}" ]] || return 1
 }
 
-@test "AC3: added=0 with a stale matcher dropped still announces and marks" {
+@test "added=0 with a stale matcher dropped still announces and marks" {
   run_wire
   [[ "${status}" -eq 0 ]] || return 1
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
@@ -233,7 +229,7 @@ run_wire_with_options() {
   }
 }
 
-@test "AC4: retire_hook_binding announces and marks at its own summary" {
+@test "retire_hook_binding announces and marks at its own summary" {
   run_wire
   [[ "${status}" -eq 0 ]] || return 1
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
@@ -248,11 +244,11 @@ run_wire_with_options() {
   grep -q 'retired=[1-9]' "${MARKER}" || return 1
 }
 
-# Make-it-red recipe for AC5: INVERT the activity comparison in _doctor_report_rewire_marker
-# (`-gt` -> `-le`), which reddens AC5 and AC6 together because they are the two sides of that one
-# comparison. Reverting the artifact glob to a fixed filename reddens AC6 ALONE — an unseen
-# artifact is exactly what AC5 already expects, so that recipe never falsifies this test.
-@test "AC5: an artifact OLDER than the marker reports no activity and keeps the marker" {
+# Make-it-red recipe for the older-artifact row: INVERT the activity comparison in _doctor_report_rewire_marker
+# (`-gt` -> `-le`), which reddens the older-artifact and newer-artifact rows together because they are the two sides of that one
+# comparison. Reverting the artifact glob to a fixed filename reddens the newer-artifact row ALONE — an unseen
+# artifact is exactly what the older-artifact row already expects, so that recipe never falsifies this test.
+@test "an artifact OLDER than the marker reports no activity and keeps the marker" {
   local now
   now="$(date +%s)"
   write_marker "${now}"
@@ -264,7 +260,7 @@ run_wire_with_options() {
   [[ -f "${MARKER}" ]] || return 1
 }
 
-@test "AC6: an artifact NEWER than the marker reports activity yet the marker is RETAINED" {
+@test "an artifact NEWER than the marker reports activity yet the marker is RETAINED" {
   local now
   now="$(date +%s)"
   write_marker "${now}"
@@ -279,7 +275,7 @@ run_wire_with_options() {
   [[ -f "${MARKER}" ]] || return 1
 }
 
-@test "AC7: a marker past the window is cleaned up with no report row" {
+@test "a marker past the window is cleaned up with no report row" {
   local now
   now="$(date +%s)"
   write_marker "$((now - 8 * 86400))"
@@ -290,13 +286,13 @@ run_wire_with_options() {
   [[ ! -e "${MARKER}" ]] || return 1
 }
 
-@test "AC8: the marker changes neither the warning count nor the exit code" {
+@test "the marker changes neither the warning count nor the exit code" {
   run_doctor_sandbox
-  local base_status="${status}" base_warns
-  base_warns="$(summary_warns)"
+  local base_status="${status}" base_warns marked_warns
+  base_warns="$(doctor_warning_total "${output}")" || return 1
 
   # No artifact seeding: neither report branch touches a counter, and the asserted substring is
-  # common to both wordings — the branch AC8 does not distinguish is fixture it does not need.
+  # common to both wordings — the branch the count-and-exit row does not distinguish is fixture it does not need.
   local now
   now="$(date +%s)"
   write_marker "${now}"
@@ -304,13 +300,14 @@ run_wire_with_options() {
   run_doctor_sandbox
   assert_has "hook activity observed since the rewire" || return 1
   [[ "${status}" -eq "${base_status}" ]] || return 1
-  [[ "$(summary_warns)" == "${base_warns}" ]] || return 1
+  marked_warns="$(doctor_warning_total "${output}")" || return 1
+  [[ "${marked_warns}" -eq "${base_warns}" ]] || return 1
 }
 
-# Make-it-red recipe for AC9: drop the TEST-HARNESS SANDBOX GUARD block from note_hook_rewire — the
+# Make-it-red recipe for the unredirected-root row: drop the TEST-HARNESS SANDBOX GUARD block from note_hook_rewire — the
 # marker then lands under ${HOME}/.glass-atrium/data, which for every suite inheriting the operator's
 # $HOME is the LIVE data root doctor reads.
-@test "AC9: an unredirected GA_DATA_ROOT under bats sends the marker to the bats sandbox" {
+@test "an unredirected GA_DATA_ROOT under bats sends the marker to the bats sandbox" {
   run_rewire_unredirected
   [[ "${status}" -eq 0 ]] || return 1
   local redirected="${BATS_TEST_TMPDIR}/ga-rewire-marker/hook-rewire-pending"

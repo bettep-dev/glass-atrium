@@ -33,7 +33,7 @@ write_as_orchestrator() {
 # PASS: legitimate session-state memory roots stay allowed
 
 @test "personal-dir memory/MEMORY.md → PASS (session-state root)" {
-  write_as_orchestrator "/Users/x/.claude-personal/projects/-Users-x/memory/MEMORY.md"
+  write_as_orchestrator "/Users/x/.claude-alt/projects/-Users-x/memory/MEMORY.md"
   [[ "${status}" -eq 0 ]]
 }
 
@@ -403,6 +403,31 @@ write_as_subagent_capturing() {
   done
 }
 
+@test "an internal failure while the target is judged blocks every caller (fail closed)" {
+  # A tr that cannot run fails the lowercasing in the harness-settings step. Any exit other than 2
+  # there reads as allow, so the settings block would be lost for the orchestrator and a subagent.
+  # bash 5 fails the array assignment and the trap answers (DEL-004). A shell that lets that
+  # assignment pass compares two empty strings and reaches the settings block (DEL-005). Both block.
+  local shim="${BATS_TEST_TMPDIR}/broken-tr"
+  mkdir -p "${shim}"
+  printf '#!/bin/sh\nexit 3\n' >"${shim}/tr"
+  chmod +x "${shim}/tr"
+  local rows=(
+    'orchestrator|{"tool_name":"Write","tool_input":{"file_path":"/Users/x/.claude/settings.json"}}'
+    'subagent|{"tool_name":"Write","agent_id":"a1","tool_input":{"file_path":"/Users/x/.claude/settings.json"}}'
+  )
+  local row name payload
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name payload <<<"${row}"
+    # SC2016: inner $1/$2 are the child bash's own positionals.
+    # shellcheck disable=SC2016
+    run env PATH="${shim}:${PATH}" bash -c 'printf "%s" "$1" | bash "$2" 2>&1' _ "${payload}" "${HOOK_SH}"
+    [[ "${status}" -eq 2 ]] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+    [[ "${output}" == *"DEL-004"*"internal error"* || "${output}" == *"DEL-005"* ]] \
+      || { echo "${name}: no block record: ${output}"; return 1; }
+  done
+}
+
 @test "a symlink into the settings file is blocked by its physical path" {
   setup_work
   mkdir -p "${WORK}/home/.claude"
@@ -429,6 +454,75 @@ write_as_subagent_capturing() {
     [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${path}: exit ${status}: ${output}"; return 1; }
     write_as_subagent_capturing "${path}"
     [[ "${status}" -eq 0 ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "the settings files and hooks/ of the directory CLAUDE_CONFIG_DIR names are harness controls" {
+  setup_work
+  # A profile's config root need not be named .claude; the host reads its settings and hooks all the same.
+  local profile="${WORK}/profiles/Work"
+  mkdir -p "${profile}/hooks"
+  ln -s "${profile}" "${WORK}/profile-link"
+  local path
+  # Not the active profile: nothing marks the directory as a config root.
+  write_as_subagent_capturing "${profile}/settings.json"
+  [[ "${status}" -eq 0 ]] || { echo "no CLAUDE_CONFIG_DIR: exit ${status}: ${output}"; return 1; }
+  # Named through a link, so the directory is known as written and by its physical path.
+  export CLAUDE_CONFIG_DIR="${WORK}/profile-link"
+  for path in "${profile}/settings.json" "${profile}/settings.local.json" \
+    "${WORK}/profile-link/settings.json" "${WORK}/profile-link/Settings.Local.JSON"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${path}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
+  done
+  for path in "${profile}/hooks/enforce-delegation.sh" "${WORK}/profile-link/hooks/new-hook.sh"; do
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "orchestrator ${path}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 0 ]] || { echo "subagent ${path}: exit ${status}: ${output}"; return 1; }
+  done
+  # Other files of the profile stay writable.
+  write_capturing "${profile}/notes.md"
+  [[ "${status}" -eq 0 ]] || { echo "profile notes: exit ${status}: ${output}"; return 1; }
+}
+
+@test "a relative CLAUDE_CONFIG_DIR marks its settings files and hooks/ under any directory" {
+  setup_work
+  # The host anchors a relative value to the directory it was started in. The hook cannot know that
+  # directory (it runs here from the test's own, where the value names nothing), so a directory whose
+  # path ends with the value is taken as the config root wherever it is.
+  local profile="${WORK}/profiles/Work"
+  mkdir -p "${profile}/hooks" "${WORK}/other"
+  local value path
+  for value in "profiles/Work" "./profiles/Work/" "../../profiles/Work"; do
+    export CLAUDE_CONFIG_DIR="${value}"
+    for path in "${profile}/settings.json" "${WORK}/profiles/work/Settings.Local.JSON"; do
+      write_capturing "${path}"
+      [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: orchestrator ${path}: exit ${status}: ${output}"; return 1; }
+      write_as_subagent_capturing "${path}"
+      [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: subagent ${path}: exit ${status}: ${output}"; return 1; }
+    done
+    write_capturing "${profile}/hooks/new-hook.sh"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: orchestrator hooks/: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${profile}/hooks/new-hook.sh"
+    [[ "${status}" -eq 0 ]] || { echo "${value}: subagent hooks/: exit ${status}: ${output}"; return 1; }
+    # Other files of the profile, and the same names under a directory the value does not end, stay writable.
+    for path in "${profile}/notes.md" "${WORK}/other/settings.json" "${WORK}/other/hooks/use-thing.ts" \
+      "${WORK}/my-profiles/Work-old/settings.json"; do
+      write_capturing "${path}"
+      [[ "${status}" -eq 0 ]] || { echo "${value}: ${path}: exit ${status}: ${output}"; return 1; }
+    done
+  done
+  # Nothing left to match a directory by: every settings.json and every hooks/ counts.
+  for value in "." ".." "../.."; do
+    export CLAUDE_CONFIG_DIR="${value}"
+    write_as_subagent_capturing "${WORK}/other/settings.json"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: subagent settings.json: exit ${status}: ${output}"; return 1; }
+    write_capturing "${WORK}/other/hooks/use-thing.ts"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "${value}: orchestrator hooks/: exit ${status}: ${output}"; return 1; }
+    write_capturing "${WORK}/notes.md"
+    [[ "${status}" -eq 0 ]] || { echo "${value}: notes.md: exit ${status}: ${output}"; return 1; }
   done
 }
 

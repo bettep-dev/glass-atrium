@@ -86,7 +86,7 @@ _ACTOR_DECLARATIONS = {
     "daemon-apply-flip": (_DAEMON_APPLY, "REVIEW_ACTOR_FLIP='daemon-apply-flip'"),
     "daemon-apply-drain": (_DAEMON_APPLY, "REVIEW_ACTOR_DRAIN='daemon-apply-drain'"),
     "daemon-cycle-parked-guard": (
-        _DAEMON_CYCLE,
+        _DAEMON_CYCLE.parent / "daemon_cycle_parts" / "parked_guard.py",
         '_PARKED_PATTERN_ACTOR = "daemon-cycle-parked-guard"',
     ),
     "daemon-cycle-supersede": (

@@ -19,11 +19,14 @@ MARKER=".unadjudicated-backfill-pending"
 
 setup() {
   [[ -f "${REAL_DRIVER}" ]] || skip "daemon-cycle.sh not found: ${REAL_DRIVER}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-cycle-backfill-stage.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-cycle-backfill-stage.XXXXXX)"
   FAKE_HOME="${WORK}/home"
   mkdir -p -- "${FAKE_HOME}/.glass-atrium/hooks" "${WORK}/real/autoagent/archive" "${WORK}/bin"
   DRIVER="${WORK}/real/autoagent/daemon-cycle.sh"
   cp -p -- "${REAL_DRIVER}" "${DRIVER}"
+  # the driver sources the interpreter resolver and the login helper from scripts/lib beside its own directory
+  mkdir -p -- "${WORK}/real/scripts/lib"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${WORK}/real/scripts/lib/"
   # existence only: the driver checks the module file, the python stub never reads it
   : >"${WORK}/real/autoagent/daemon_cycle.py"
   : >"${FAKE_HOME}/.glass-atrium/hooks/learning-aggregator.py"

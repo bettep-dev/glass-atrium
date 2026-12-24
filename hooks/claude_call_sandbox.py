@@ -1,11 +1,11 @@
 """Tool-less sandbox for the daemons' unattended text-only `claude -p` calls.
 
-The autoagent worker / pre-verify calls and the wiki daemon worker only need a
+The autoagent worker / pre-verify calls and the wiki duplicate check only need a
 TEXT answer back: every write is done by the daemon itself from that text. Yet a
 bare `claude -p` inherits the user's settings (hooks, permissions such as
 `Bash(*)`), MCP servers found by an upward walk from the cwd, the built-in tool
 set, and the daemon's whole environment. Prompt text the daemon embeds is
-attacker-influenced (pattern labels, agent bodies, proposed diffs, raw wiki
+attacker-influenced (pattern labels, agent bodies, proposed diffs, wiki note
 excerpts), so an injected instruction could otherwise run a shell or read files
 anywhere under $HOME during the unattended run.
 
@@ -94,6 +94,11 @@ def _get_sandbox_root() -> Path:
     return root
 
 
+def _is_delete_target(path: str) -> bool:
+    """The recursive delete's path guard: False for an empty, relative or filesystem-root path."""
+    return bool(path) and os.path.isabs(path) and os.path.normpath(path).strip(os.sep) != ""
+
+
 @contextlib.contextmanager
 def sandbox_cwd() -> Iterator[str]:
     """Yield a fresh empty mode-700 directory to run one call in, then remove it."""
@@ -102,4 +107,5 @@ def sandbox_cwd() -> Iterator[str]:
         os.chmod(path, 0o700)
         yield path
     finally:
-        shutil.rmtree(path, ignore_errors=True)
+        if _is_delete_target(path):
+            shutil.rmtree(path, ignore_errors=True)

@@ -20,10 +20,12 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 
 readonly SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# Claude-Code project-dir cwd encoding: $HOME with '/' -> '-' (leading '-').
-proj_dir="-${HOME#/}"
-proj_dir="${proj_dir//\//-}"
-readonly TRACE_DIR="${HOME}/.claude-work/projects/${proj_dir}/memory/traces"
+# The trace logs wiki-daily-compile.sh writes: traces/ under Claude Code's project memory dir,
+# named by the same helper the writer calls.
+# shellcheck source-path=SCRIPTDIR source=lib/claude-memory-dir.sh
+source "${SCRIPT_DIR}/lib/claude-memory-dir.sh"
+TRACE_DIR="$(ga_get_claude_memory_dir)/traces"
+readonly TRACE_DIR
 # WIKI_ROOT: single source of truth for the wiki data root. Default = the
 # glass-atrium store; WIKI_ROOT env overrides for tests / alternate roots.
 WIKI_ROOT="${WIKI_ROOT:-${HOME}/.glass-atrium/wiki}"
@@ -33,10 +35,12 @@ readonly RAW_DIR="${WIKI_ROOT}/raw"
 readonly INDEX_FILE="${WIKI_ROOT}/index/master-index.md"
 readonly QUERY_SH="${SCRIPT_DIR}/wiki-query.sh"
 readonly SYNC_SH="${SCRIPT_DIR}/wiki-sync.sh"
+# The sync's exit status for "local index current, nothing mirrored to the database" (its header).
+readonly SYNC_MIRROR_SKIPPED=5
 readonly INIT_SH="${SCRIPT_DIR}/wiki-init-db.sh"
 readonly LOCK_SH="${SCRIPT_DIR}/wiki-lock.sh"
 # Store-root form (same convention as WIKI_ROOT): hooks are consumed in place
-# from the store — ~/.claude/hooks is no longer farmed.
+# from the store.
 readonly VALIDATOR_SH="${HOME}/.glass-atrium/hooks/validate-pre-write-raw.sh"
 
 # KPI target values.
@@ -89,8 +93,8 @@ select_logs() {
   if (( LAST > 0 )) && (( ${#all[@]} > LAST )); then
     local start=$(( ${#all[@]} - LAST ))
     printf '%s\n' "${all[@]:${start}}"
-  else
-    (( ${#all[@]} > 0 )) && printf '%s\n' "${all[@]}"
+  elif (( ${#all[@]} > 0 )); then
+    printf '%s\n' "${all[@]}"
   fi
 }
 
@@ -194,7 +198,7 @@ verdict() {
 # integration healthcheck
 run_health() {
   local -a results=()
-  local status
+  local status sync_rc
 
   # 1) wiki-init-db idempotency
   if [[ -x "${INIT_SH}" ]] && "${INIT_SH}" >/dev/null 2>&1; then
@@ -206,11 +210,19 @@ run_health() {
 
   # 2) wiki-sync idempotency (two consecutive runs)
   if [[ -x "${SYNC_SH}" ]]; then
-    if "${SYNC_SH}" >/dev/null 2>&1 && "${SYNC_SH}" >/dev/null 2>&1; then
-      status="OK"
-    else
-      status="FAIL"
-    fi
+    status="OK"
+    for _ in 1 2; do
+      sync_rc=0
+      "${SYNC_SH}" >/dev/null 2>&1 || sync_rc=$?
+      case "${sync_rc}" in
+        0) ;;
+        "${SYNC_MIRROR_SKIPPED}") status="MIRROR SKIPPED (local index current)" ;;
+        *)
+          status="FAIL"
+          break
+          ;;
+      esac
+    done
   else
     status="SKIP (missing)"
   fi
@@ -326,7 +338,7 @@ main() {
   logs="$(select_logs)"
 
   if [[ -z "${logs}" ]]; then
-    log "No trace logs found — run wiki-daily-compile first."
+    log "No trace logs found in ${TRACE_DIR} — run wiki-daily-compile first (it writes under the same CLAUDE_CONFIG_DIR)."
     printf 'No data (trace logs missing). Run wiki-daily-compile then retry.\n'
     parsed="0 0 0 0"
   else

@@ -14,6 +14,7 @@ import {
   shiftIsoDay,
 } from "../timezone.js";
 import type { OutcomeHeatmapBucketDates, OutcomeHeatmapResultFilter } from "../types/outcomes.js";
+import { FAILURE_RESULTS_SQL, SUCCESS_RESULTS_SQL } from "./literals.js";
 
 const HEATMAP_ROWS = 7; // DOW: 0=Sun … 6=Sat — bucket tz (PG EXTRACT(DOW AT TIME ZONE <config>)).
 const HEATMAP_COLS = 24; // Hours: 0..23 — bucket tz (PG EXTRACT(HOUR AT TIME ZONE <config>)).
@@ -125,11 +126,11 @@ function buildHeatmapResultClause(filter: OutcomeHeatmapResultFilter): Prisma.Sq
       // Empty-signal cohort: writer-side metric_pass omitted.
       return Prisma.sql`AND metric_pass IS NULL`;
     case "failed":
-      // Mirrors the failure_count semantics in agents/outcome-stats.ts — needs_context excluded
+      // The failure cohort (literals.ts → FAILURE_RESULTS) — needs_context excluded
       // (it's a user-fault context-shortage signal, not an agent breakage).
-      return Prisma.sql`AND result::text IN ('blocked', 'fail')`;
+      return Prisma.sql`AND result::text IN (${FAILURE_RESULTS_SQL})`;
     case "done":
-      // Mirrors the success_count semantics in agents/outcome-stats.ts.
-      return Prisma.sql`AND result::text IN ('done', 'done_with_concerns')`;
+      // The success cohort (literals.ts → SUCCESS_RESULTS).
+      return Prisma.sql`AND result::text IN (${SUCCESS_RESULTS_SQL})`;
   }
 }

@@ -4,7 +4,7 @@
 # so such a token is otherwise invisible; the exact-set-membership rows also pin
 # the matcher semantics so the unanchored-substring assumption cannot recur.
 #
-# S1 SoT — the matcher column of EXPECTED_HOOK_BINDINGS (lib/ga-env.sh), the
+# Single source of truth — the matcher column of EXPECTED_HOOK_BINDINGS (lib/ga-env.sh), the
 # enumeration `wire_hooks` UPSERTS into the user-owned settings.json. That is what
 # the host actually dispatches on; settings.template.json is a seed the host never
 # reads, so a dead token there is inert in a way a dead token here is not.
@@ -138,7 +138,7 @@ seed_binding_matcher() {
   ' "${src}" >"${dest}"
 }
 
-@test "S1 anti-vacuity: wired-matcher extraction covers every recorded tool and keeps regex shapes whole" {
+@test "anti-vacuity: wired-matcher extraction covers every recorded tool and keeps regex shapes whole" {
   local extracted tool
   extracted=()
   while read -r tool; do
@@ -160,7 +160,7 @@ seed_binding_matcher() {
   }
 }
 
-@test "S1: every wired matcher alternative is a recorded token or a well-formed MCP-family regex" {
+@test "every wired matcher alternative is a recorded token or a well-formed MCP-family regex" {
   run validate_matcher_alternatives "${GA_ENV}"
   if [[ "${status}" -ne 0 ]]; then
     echo "${output}"
@@ -168,7 +168,7 @@ seed_binding_matcher() {
   fi
 }
 
-@test "S2: a matcher alternative in neither literal fails the invariant" {
+@test "a matcher alternative in neither literal fails the invariant" {
   local seeded="${FIXTURE}/seeded-new-dead-token.sh"
   seed_binding_matcher "${GA_ENV}" "${seeded}" 'Write|PatchEdit'
   run validate_matcher_alternatives "${seeded}"
@@ -182,7 +182,7 @@ seed_binding_matcher() {
   }
 }
 
-@test "S2: substring-shaped and non-MCP regex alternatives fail the invariant" {
+@test "substring-shaped and non-MCP regex alternatives fail the invariant" {
   # Edi / EditFile catch a substring-matching membership test in either direction;
   # Web.* catches a regex shape admitted outside the declared MCP family.
   local seeded tok

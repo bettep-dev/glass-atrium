@@ -14,6 +14,7 @@ import type { FastifyReply, FastifyRequest } from "fastify";
 
 import { classifyDbFailure, respondDbFailure } from "../src/server/db-failure.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { CallerGoneError } from "../src/server/page-reads.js";
 
 after(async () => {
   await disconnectPrisma();
@@ -132,6 +133,17 @@ test("respondDbFailure: input → 400 invalid_input + WARN · unknown → 503 + 
   assert.deepStrictEqual(outageCase.codes, [503]);
   assert.deepStrictEqual(outageBody, { error: "database_unavailable" });
   assert.strictEqual(counters.errors, 1);
+});
+
+test("respondDbFailure: a read dropped because its caller left is a debug line, never a database error", () => {
+  const levels: string[] = [];
+  const log = Object.fromEntries(["debug", "warn", "error"].map((level) => [level, () => levels.push(level)]));
+  const { reply, codes } = makeReplyStub();
+
+  respondDbFailure({ log } as unknown as FastifyRequest, reply, "/test", new CallerGoneError(), "test query failed");
+
+  assert.deepStrictEqual(levels, ["debug"]);
+  assert.deepStrictEqual(codes, [503]);
 });
 
 test("classifyDbFailure: measured on the live adapter — bigint overflow classified as input", async () => {

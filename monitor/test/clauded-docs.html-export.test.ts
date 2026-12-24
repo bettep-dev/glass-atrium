@@ -30,7 +30,7 @@
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import http from "node:http";
@@ -55,6 +55,10 @@ import {
 } from "../src/server/clauded-docs/html-export.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { getMermaidThemeValue } from "./lib/mermaid-config-source.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX = "clauded-docs-htmlexp-html-";
 
 const SUITE_MARKER = `html-export-test-${randomUUID()}`;
 
@@ -156,11 +160,12 @@ async function fetchStoredPath(id: number): Promise<string> {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-htmlexp-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   registerBrowserShutdownHook(app);
   await registerClaudedDocsRoutes(app);
   await app.ready();
@@ -198,7 +203,7 @@ after(async () => {
     logCleanupFailure("DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_HTMLEXP_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });
@@ -695,10 +700,9 @@ test("GET /:id/html-export: render-time SSRF interceptor — Tailwind allowed (n
 });
 
 test("GET /:id/html-export: OWN-BUNDLE — own mermaid CDN script does not pollute export (doc 6768 corpus class)", async () => {
-  // This test was RED before the fix: its own bundle converted <pre> to SVG via startOnLoad →
-  // driveMermaidRender passed the live textContent (SVG labels) to mermaid.render() →
-  // "No diagram type detected" exception → 503 returned.
-  // GREEN after the fix: source extracted from the raw storedBody string → entity decode → render succeeds.
+  // A document's own bundle converts <pre> to SVG via startOnLoad, so the live textContent holds SVG labels, and
+  // handing that to mermaid.render() ends in "No diagram type detected" and a 503. The export reads the source
+  // from the raw storedBody string (entity-decoded) instead, so the render succeeds.
   const { id } = await seedHtmlDoc(
     "own-bundle",
     makeOwnBundleMermaidBody("own-bundle", OWN_BUNDLE_SEQUENCE_SRC),

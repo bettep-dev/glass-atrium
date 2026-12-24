@@ -246,6 +246,8 @@ make_wiki_sandbox() {
   cp "${WIKI_SCRIPT}" "${SANDBOX}/wiki-daily-compile.sh"
   cp "${CONFIG_LIB}" "${SANDBOX}/lib/atrium-config.sh"
   cp "${GA}/scripts/lib/path-guard.sh" "${SANDBOX}/lib/path-guard.sh"
+  cp "${GA}/scripts/lib/claude-memory-dir.sh" "${SANDBOX}/lib/claude-memory-dir.sh"
+  cp "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/"
   cp "${SINK_LIB}" "${SANDBOX}/lib/pg-report-drop.sh"
   # The compile script sources the envelope parser unconditionally at load time, so the sandbox
   # needs it even for fixtures that abort long before the model call (pin F2).
@@ -264,7 +266,8 @@ make_wiki_sandbox() {
   # Claude-Code project-dir cwd encoding, mirrored so the trace dir is locatable.
   local proj="-${HOME#/}"
   proj="${proj//\//-}"
-  WIKI_LOG_DIR="${HOME}/.claude-work/projects/${proj}/memory/traces"
+  unset CLAUDE_CONFIG_DIR
+  WIKI_LOG_DIR="${HOME}/.claude/projects/${proj}/memory/traces"
   if [[ "${log_dir_posture}" != "absent" ]]; then
     mkdir -p "${WIKI_LOG_DIR}"
   fi
@@ -288,7 +291,20 @@ make_wiki_sandbox() {
   [[ "$output" == *"WARN: PG daemon-run report failed (site=no-unprocessed-skip"* ]]
   grep -q 'PG_REPORT_DROP site=no-unprocessed-skip exit=' "${DROP_LOG}"
   # Primary work still completed: the clean-zero-work trace line was written.
-  grep -qr '0 unprocessed raw sources' "${HOME}/.claude-work/projects"
+  grep -q '0 unprocessed raw sources' "${WIKI_LOG_DIR}"/wiki-compile-*.log
+}
+
+@test "wiki-daily-compile writes its trace log under CLAUDE_CONFIG_DIR when it is set" {
+  make_wiki_sandbox healthy absent
+  export WIKI_ROOT="${WORK}/wiki"
+  mkdir -p "${WIKI_ROOT}/raw" "${WIKI_ROOT}/notes"
+  local proj="-${HOME#/}"
+  proj="${proj//\//-}"
+  CLAUDE_CONFIG_DIR="${HOME}/.claude-alt" run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || { printf '%s\n' "$output"; return 1; }
+  grep -q '0 unprocessed raw sources' "${HOME}/.claude-alt/projects/${proj}/memory/traces"/wiki-compile-*.log
+  [ ! -d "${WIKI_LOG_DIR}" ]
+  [ ! -e "${HOME}/.claude-work" ]
 }
 
 @test "T1 AC-1 wiki-daily-compile: an absent LOG_DIR never fakes a PG drop on the abort branch" {

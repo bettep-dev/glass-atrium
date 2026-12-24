@@ -43,6 +43,7 @@ except Exception as exc:  # noqa: BLE001 — import failure -> skip, not error
     _IMPORT_ERROR = exc
 
 import _pg_stub_backend as stub  # noqa: E402 — stub dir anchored above
+from _claude_stub import keep_stub_env, write_stub  # noqa: E402 — test dir anchored above
 from _pg_seal import (  # noqa: E402 — test dir anchored above
     create_live_trial,
     create_trial_ledger_table,
@@ -63,27 +64,19 @@ _REJECTED_TIER = '"ultra" is not a valid tier (allowed: low, medium, high, xhigh
 
 # The daemon's `claude -p` child env is allowlisted (hooks/claude_call_sandbox.py);
 # keep this suite's CLI-stub control vars on it.
-_ENV_KEEP_PATCH = None
+_ENV_KEEP_PATCH = keep_stub_env("KNOB_STUB_")
 
 
 def setUpModule() -> None:  # noqa: N802 — unittest hook name
-    global _ENV_KEEP_PATCH
-    from unittest import mock as _mock
-    _ENV_KEEP_PATCH = _mock.patch.dict(os.environ, {"GA_CLAUDE_CALL_ENV_KEEP": "KNOB_STUB_"})
     _ENV_KEEP_PATCH.start()
 
 
 def tearDownModule() -> None:  # noqa: N802 — unittest hook name
-    if _ENV_KEEP_PATCH is not None:
-        _ENV_KEEP_PATCH.stop()
-
+    _ENV_KEEP_PATCH.stop()
 
 
 def _write_stub(dirpath: Path) -> str:
-    stub = dirpath / "claude-stub"
-    stub.write_text(_STUB, encoding="utf-8")
-    stub.chmod(0o755)
-    return str(stub)
+    return write_stub(dirpath, _STUB)
 
 
 def _patch_proposal() -> dc.PatchProposal:
@@ -339,7 +332,7 @@ class MainAuthOutageExitTest(unittest.TestCase):
         self.pg_reach = seal_pg_reach(self)
         # The loop-event sink is faked on purpose, after the seal.
         self.envelopes: list[dict[str, object]] = []
-        patcher = mock.patch.object(dc, "_invoke_pg_helper", self._record)
+        patcher = mock.patch.object(dc.loop_emit, "_invoke_pg_helper", self._record)
         patcher.start()
         self.addCleanup(patcher.stop)
 

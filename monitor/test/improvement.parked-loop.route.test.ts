@@ -1,4 +1,4 @@
-// T9 — parked-loop state on GET /api/improvement/learning-log.
+// Parked-loop state on GET /api/improvement/learning-log.
 //
 // The repeat-apply cap terminalizes a learning_log pattern and never self re-arms, and
 // a status reset does not re-arm it either — the cap is recomputed each cycle from the
@@ -19,7 +19,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -32,19 +32,25 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { registerImprovementRoutes } from "../src/server/routes/improvement.js";
 import { lockTableWrites, unlockTableWrites } from "./lib/table-write-lock.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const IMPR_PARKED_REGISTRY_DIR_PREFIX = "impr-parked-registry-";
 
 const SUITE_MARKER = `impr-parked-${randomUUID().slice(0, 8)}`;
 const AGENT_A = `${SUITE_MARKER}-a`;
 const AGENT_B = `${SUITE_MARKER}-b`;
 
-// Verbatim opening literal of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE. Hardcoded
-// here on purpose: if the daemon's stamp changes, this suite must go red rather than
-// silently track the route's own copy of the prefix.
+// Opening literal of daemon_cycle_parts/park_reasons.py APPLY_CAP_REASON_TEMPLATE, typed out for the
+// reason improvement.cap-record.unit.test.ts gives.
 const CAP_REASON =
   "repeat-apply cap: 3 applied proposals (cap 3) did NOT abate the signal";
+// The cap's record under a later reason — still a capped row.
+const OVERWRITTEN_CAP_REASON = `held by an operator; was: ${CAP_REASON}`;
 // A terminal 'rejected' transition that is NOT a cap — the control that stops a
 // status-only implementation from passing.
 const NON_CAP_REASON = "superseded by a later pattern";
+
+const CAP_CAUSES = new Set(["repeat-apply-cap", "repeat-apply-cap-overwritten"]);
 
 const REGISTRY_FIXTURE = {
   $schema: "agent-registry",
@@ -78,7 +84,7 @@ let tmpRoot: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "impr-parked-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), IMPR_PARKED_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -117,7 +123,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, IMPR_PARKED_REGISTRY_DIR_PREFIX);
 });
 
 // 6 patterns, none capped at seed time: 4 'identified' plus 2 terminal 'rejected'
@@ -152,12 +158,12 @@ async function seedLearningLog(): Promise<void> {
   }
 }
 
-// Terminalize one seeded pattern with the daemon's own cap stamp.
-async function capPattern(index: number): Promise<void> {
+// Terminalize one seeded pattern, by default with the daemon's own cap stamp.
+async function capPattern(index: number, reason: string = CAP_REASON): Promise<void> {
   await getPrisma().$executeRaw`
     UPDATE core.learning_log
     SET status = 'rejected'::core."LearningStatus",
-        last_transition_reason = ${CAP_REASON},
+        last_transition_reason = ${reason},
         last_transition_at = NOW()
     WHERE pattern_signature = ${`${SUITE_MARKER}-sig-${index}`}
   `;
@@ -218,20 +224,25 @@ test("K=3: a second cap on one agent moves the pattern count, not the agent coun
 });
 
 // The cap COUNTS and the parked ROWS are computed by separate queries over separate
-// predicates — the counts off the cap stamp, the rows off any terminal transition.
-// Nothing else pins that they describe the same caps: the row/bucket agreement pinned
-// in improvement.loop-suppression.route.test.ts covers the per-cycle buckets, not
-// apply_cap_state. Both directions are asserted here, because each fails differently —
-// rows narrowed to the cap predicate lose the non-cap parks, and counts widened to the
-// row predicate over-report the cap.
+// predicates — the counts off the cap's record, the rows off any terminal transition.
+// The relation: the counter equals the rows of both cap causes, the plain and the
+// overwritten one. Both directions are asserted, because each fails differently — rows
+// narrowed to the cap predicate lose the non-cap parks, and counts widened to the row
+// predicate over-report the cap.
 test("the parked rows carry every capped pattern, over a population wider than the cap", async (t) => {
   if (!dbReady) return t.skip("DB unavailable");
+  await capPattern(3, OVERWRITTEN_CAP_REASON); // AGENT_B again
   const body = await fetchState();
   const mine = body.loop_suppression_state.parked_patterns.filter((row) =>
     row.pattern_signature.startsWith(SUITE_MARKER),
   );
-  const capped = mine.filter((row) => row.cause === "repeat-apply-cap");
+  const capped = mine.filter((row) => CAP_CAUSES.has(row.cause));
 
+  assert.deepStrictEqual(
+    new Set(capped.map((row) => row.cause)),
+    CAP_CAUSES,
+    "the population holds a row of each cap cause",
+  );
   assert.strictEqual(
     capped.length,
     body.apply_cap_state.capped_patterns,

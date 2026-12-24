@@ -4,7 +4,7 @@
 # body rows unconditionally, so between the often-skipped conditional panel steps (the pg resolve
 # cluster) the box body went blank instead of resting on the i/N bar.
 #
-# RENDER CONTRACT (RC-1): in WORK_STATE=run WITH a non-empty build_run_bar, the resting body is ALWAYS
+# RENDER CONTRACT: in WORK_STATE=run WITH a non-empty build_run_bar, the resting body is ALWAYS
 # the bar+count; a stopped animator MUST restore it, never leave it blank. The no-step-count windows
 # (Detecting/Freeing/Preparing) run under WORK_STATE=run too but have an EMPTY bar and correctly rest
 # blank — so the restore is gated on the COMPOUND (run AND non-empty bar), never on run-state alone.

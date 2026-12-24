@@ -1,7 +1,7 @@
 """The daemon's text-only `claude -p` calls run tool-less, env-allowlisted, in an empty cwd.
 
 Covers hooks/claude_call_sandbox.py and its three daemon call sites: the
-autoagent worker call, the autoagent pre-verify call and the wiki daemon worker
+autoagent worker call, the autoagent pre-verify call and the wiki duplicate-check
 call. A recording stub stands in for the CLI and dumps its argv, cwd, the cwd's
 contents and selected env vars.
 
@@ -134,19 +134,13 @@ class SandboxCallTest(unittest.TestCase):
             dc.run_pre_verify(patch, pattern, claude_bin=self.stub)
         self._assert_sandboxed()
 
-    def test_the_wiki_daemon_worker_call_is_sandboxed(self) -> None:
-        import wiki_daemon_cycle as wd
+    def test_the_wiki_duplicate_check_call_is_sandboxed(self) -> None:
+        import wiki_dedup as wd
 
-        raw_file = self.tmp / "raw.md"
-        raw_file.write_text("raw body\n", encoding="utf-8")
-        raw = mock.MagicMock()
-        raw.abs_path = raw_file
-        raw.rel_path = "raw.md"
-        raw.slug = "raw"
-        raw.size_bytes = 9
-        raw.mtime = "2026-12-12T00:00:00Z"
         with redirect_stderr(io.StringIO()):
-            wd.propose_compilation(raw, claude_bin=self.stub, timeout_sec=30)
+            wd._call_haiku_dedup(
+                "note-a", "body a\n", "note-b", "body b\n", claude_bin=self.stub
+            )
         self._assert_sandboxed()
 
 
@@ -163,6 +157,32 @@ class ChildEnvTest(unittest.TestCase):
         self.assertEqual(
             set(env), {"PATH", "HOME", "LC_ALL", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL"}
         )
+
+
+@unittest.skipIf(_IMPORT_ERROR is not None, f"module import failed: {_IMPORT_ERROR}")
+class SandboxCwdDeleteGuardTest(unittest.TestCase):
+    def test_the_guard_refuses_an_empty_relative_or_root_path(self) -> None:
+        for path in ("", "call.x", "./call.x", "/", "//", "/.", "/.."):
+            self.assertFalse(sb._is_delete_target(path), path)
+        self.assertTrue(sb._is_delete_target("/tmp/call.x"))
+
+    def test_a_relative_sandbox_dir_is_never_deleted_recursively(self) -> None:
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(
+            sb, "_get_sandbox_root", return_value=Path(root)
+        ), mock.patch.object(sb.tempfile, "mkdtemp", return_value="call.relative"), mock.patch.object(
+            sb.os, "chmod"
+        ), mock.patch.object(sb.shutil, "rmtree") as rmtree:
+            with sb.sandbox_cwd() as path:
+                self.assertEqual(path, "call.relative")
+        rmtree.assert_not_called()
+
+    def test_a_fresh_sandbox_dir_is_still_removed(self) -> None:
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(
+            sb, "_get_sandbox_root", return_value=Path(root)
+        ):
+            with sb.sandbox_cwd() as path:
+                self.assertTrue(os.path.isdir(path))
+            self.assertFalse(os.path.exists(path))
 
 
 if __name__ == "__main__":

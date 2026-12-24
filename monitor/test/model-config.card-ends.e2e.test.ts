@@ -2,7 +2,7 @@
 // daemon split row, a long roster scrolls with the page, ticking an agent never moves a row, and the split row's two columns end together — none of which a node render can measure.
 //
 // Runner: npx tsx --test test/model-config.card-ends.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network.
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the config below; every other /api read answers empty.
 
 import test from "node:test";
@@ -309,14 +309,15 @@ for (const width of [1024, 1280, 1440, 1920]) {
   });
 }
 
-// a listed agent folder: a long name, a missing role, an unregistered file and an unreadable one
+// a listed agent folder: a long name, a missing role, an unregistered file and an unreadable one; its efforts hold every source, the longest reading of each and an unknown level
 const AGENTS_CONFIG = {
   ...CONFIG,
   agents: [
-    { name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: MODEL, registered: true },
-    { name: "glass-atrium-intel-researcher", file: "glass-atrium-intel-researcher.md", role: "Web and codebase research with cited sources", pin: null, registered: true },
-    { name: "glass-atrium-sec-guard", file: "glass-atrium-sec-guard.md", role: null, pin: "claude-3-retired-alias", registered: true },
-    { name: "my-new-agent-with-a-forty-character-name", file: "my-new-agent-with-a-forty-character-name.md", role: "Drafts release notes", pin: null, registered: false },
+    { name: "glass-atrium-dev-android", file: "glass-atrium-dev-android.md", role: "Android apps in Kotlin and Compose", pin: MODEL, effort: { level: "high", release_level: "high", source: "release" }, registered: true },
+    { name: "glass-atrium-intel-researcher", file: "glass-atrium-intel-researcher.md", role: "Web and codebase research with cited sources", pin: null, effort: { level: "medium", release_level: "xhigh", source: "own" }, registered: true },
+    { name: "glass-atrium-qa-debugger", file: "glass-atrium-qa-debugger.md", role: "Root causes from logs and traces", pin: null, effort: { level: "medium", release_level: null, source: "unverified" }, registered: true },
+    { name: "glass-atrium-sec-guard", file: "glass-atrium-sec-guard.md", role: null, pin: "claude-3-retired-alias", effort: { level: "unknown", release_level: "low", source: "own" }, registered: true },
+    { name: "my-new-agent-with-a-forty-character-name", file: "my-new-agent-with-a-forty-character-name.md", role: "Drafts release notes", pin: null, effort: { level: null, release_level: null, source: "unset" }, registered: false },
   ],
   unreadable: [{ file: "glass-atrium-broken.md", reason: "No frontmatter block" }],
 };
@@ -386,7 +387,7 @@ for (const width of [1280, 1568]) {
 }
 
 // stacked: one line per row for box, name and model, then the role (or None, Not registered, the file's reason) at the name's x
-const AGENT_LINE_TWO = ["Android apps in Kotlin and Compose", "Web and codebase research with cited sources", "None", "Not registered", "Drafts release notes", "No frontmatter block"];
+const AGENT_LINE_TWO = ["Android apps in Kotlin and Compose", "Web and codebase research with cited sources", "Root causes from logs and traces", "None", "Not registered", "Drafts release notes", "No frontmatter block"];
 
 for (const width of [960, 768, 640]) {
   test(`${width}px stacked: every second line starts at the name's x under the name, line one shares its top, names show whole, models end on one edge, and the head names Agent and Model`, async () => {
@@ -461,7 +462,7 @@ for (const width of [960, 768, 640]) {
           assert.ok(fit.need <= fit.has || row.nameRoom <= 1, `${width}px: '${fit.text}' needs ${fit.need}, has ${fit.has} with ${row.nameRoom} left before the model — a name is cut only where it meets the model`);
         }
       }
-      assert.deepStrictEqual(read.heads.map((head) => head.text), ["", "Agent", "Model"], "the stacked head drops Role");
+      assert.deepStrictEqual(read.heads.map((head) => head.text), ["", "Agent", "Model"], "the stacked head drops Role and Effort");
       assert.ok(Math.abs(read.heads[1].left - read.rows[0].nameLeft) <= 1, `${width}px: Agent heads the name x`);
       assert.ok(Math.abs(read.heads[2].right - read.modelRight) <= 1, `${width}px: Model ends over the model cell`);
     } finally {
@@ -479,10 +480,101 @@ const LONG_AGENTS_CONFIG = {
     file: `glass-atrium-roster-agent-${String(index + 1).padStart(2, "0")}.md`,
     role: "Drafts release notes",
     pin: index % 3 === 0 ? MODEL : null,
+    effort: { level: null, release_level: null, source: "unset" },
     registered: true,
   })),
   unreadable: [],
 };
+
+// every effort reading at the set widths: wide it has a column of its own after the model, stacked a labelled line of its own under the role;
+// 1240 leaves the card a little under the width its two columns need, 1280 a little over
+for (const width of [1280, 1440, 1920, 1240, 768, 360]) {
+  test(`${width}px: every agent's effort reads whole inside its row, named Effort to a screen reader, and nothing on the page runs past the viewport`, async () => {
+    const app = Fastify({ logger: false });
+    await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
+    app.get("/api/model-config", async () => AGENTS_CONFIG);
+    app.get("/api/*", async () => ({ rows: [] }));
+    const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+    const browser = await chromium.launch({ headless: true });
+
+    try {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 });
+      // anonymous callbacks only: tsx wraps a named const in a __name() helper the page lacks
+      const read = await page.evaluate(() => {
+        const table = document.querySelector("#mc-models table")!;
+        const isStacked = table.classList.contains("tbl--stacked");
+        const rows = [...table.querySelectorAll("tbody [data-roving-row]:has(input)")].map((row) => {
+          const cells = [...row.children];
+          const [name, model, role] = isStacked ? [cells[1], cells[2], cells[3]] : [cells[1], cells[3], cells[2]];
+          const effort = cells[cells.length - 1];
+          const reading = effort.querySelector(".tbl-first-line")!;
+          // the drawn text alone: a screen-reader word is a 1px box a step above its line
+          const boxes = [...effort.children].filter((el) => !el.classList.contains("sr-only")).map((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getBoundingClientRect();
+          });
+          // the reading as drawn, its characters gathered by the line they land on
+          const lines = new Map<number, string>();
+          const walker = document.createTreeWalker(reading, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) {
+            const node = walker.currentNode as Text;
+            for (let at = 0; at < node.data.length; at += 1) {
+              const char = document.createRange();
+              char.setStart(node, at);
+              char.setEnd(node, at + 1);
+              const top = Math.round(char.getBoundingClientRect().top);
+              lines.set(top, (lines.get(top) ?? "") + node.data[at]);
+            }
+          }
+          return {
+            text: reading.textContent ?? "",
+            lines: [...lines.values()].map((line) => line.trim()).filter((line) => line !== ""),
+            textLeft: Math.min(...boxes.map((box) => box.left)),
+            textTop: Math.min(...boxes.map((box) => box.top)),
+            textRight: Math.max(...boxes.map((box) => box.right)),
+            nameLeft: name.getBoundingClientRect().left,
+            roleBottom: role.getBoundingClientRect().bottom,
+            modelRight: model.getBoundingClientRect().right,
+            rowRight: row.getBoundingClientRect().right,
+          };
+        });
+        const head = [...table.querySelectorAll("thead th")].find((th) => th.textContent?.trim() === "Effort")!;
+        const range = document.createRange();
+        range.selectNodeContents(head);
+        return { isStacked, rows, headLeft: range.getBoundingClientRect().left, pageWidth: document.documentElement.scrollWidth, viewport: window.innerWidth };
+      });
+
+      const card = page.locator("#mc-models");
+      const heard = { heads: await card.getByRole("columnheader", { name: "Effort", exact: true }).count(), cells: await card.getByRole("cell", { name: /^Effort: / }).count() };
+
+      assert.strictEqual(read.isStacked, width < 1280, `${width}px: the table form`);
+      assert.deepStrictEqual(heard, read.isStacked ? { heads: 0, cells: AGENTS_CONFIG.agents.length } : { heads: 1, cells: 0 }, `${width}px: the column head names the effort, or each cell does where there is no head`);
+      assert.ok(read.pageWidth <= read.viewport, `${width}px: the page is ${read.pageWidth} wide in ${read.viewport}`);
+      assert.deepStrictEqual(read.rows.map((row) => row.text), [
+        "high — from the release", "medium — own, release: xhigh", "medium — release not verified", "Unknown level — own, release: low", "No setting — by model",
+      ]);
+      for (const row of read.rows) {
+        // one line, or in the wide form's column a second one that holds all the row says of the release
+        const [, second = ""] = row.lines;
+        assert.ok(row.lines.length === 1 || (!read.isStacked && row.lines.length === 2 && /^(release: \w+|— release not verified)$/.test(second)), `${width}px '${row.text}': drawn as ${row.lines.join(" | ")}`);
+        assert.ok(row.textRight <= row.rowRight, `${width}px '${row.text}': ends at ${row.textRight}, its row at ${row.rowRight}`);
+        if (read.isStacked) {
+          assert.ok(Math.abs(row.textLeft - row.nameLeft) <= 1, `${width}px '${row.text}': starts at ${row.textLeft}, the name at ${row.nameLeft}`);
+          assert.ok(row.textTop >= row.roleBottom - 0.5, `${width}px '${row.text}': top ${row.textTop} under the role's ${row.roleBottom}`);
+        } else {
+          assert.ok(row.textLeft >= row.modelRight, `${width}px '${row.text}': starts at ${row.textLeft}, after the model's ${row.modelRight}`);
+          assert.ok(Math.abs(row.textLeft - read.headLeft) <= 1, `${width}px '${row.text}': starts at ${row.textLeft}, its head at ${read.headLeft}`);
+        }
+      }
+    } finally {
+      await browser.close();
+      await app.close();
+    }
+  });
+}
 
 for (const width of [1280, 1920, 768]) {
   test(`${width}px: a long agent roster scrolls with the page to its last row, inside no scroller of its own, under a head that stays in view`, async () => {
@@ -534,6 +626,138 @@ for (const width of [1280, 1920, 768]) {
     }
   });
 }
+
+// the round trip at the set widths: each choice alone and both together, the request the page sends, then the row and the bar after the answer
+const APPLIES = [
+  {
+    name: "a level alone repairs an unknown one",
+    width: 1280,
+    agent: "glass-atrium-sec-guard",
+    choice: { effort: "high" },
+    body: { effort: "high", agents: [{ name: "glass-atrium-sec-guard", expected_effort: "unknown" }] },
+    after: { level: "high", release_level: "low", source: "own" },
+    reads: "high — own, release: low",
+    toast: "Effort high set on 1 agent",
+  },
+  {
+    name: "a model alone",
+    width: 768,
+    agent: "glass-atrium-intel-researcher",
+    choice: { model: MODEL },
+    body: { model: MODEL, agents: [{ name: "glass-atrium-intel-researcher", expected_pin: null }] },
+    after: { level: "medium", release_level: "xhigh", source: "own" },
+    reads: "medium — own, release: xhigh",
+    toast: "Opus 5.5 set on 1 agent",
+  },
+  {
+    name: "both, the effort back to the release",
+    width: 360,
+    agent: "glass-atrium-intel-researcher",
+    choice: { model: MODEL, effort: "release" },
+    body: { model: MODEL, effort: "release", agents: [{ name: "glass-atrium-intel-researcher", expected_pin: null, expected_effort: "medium" }] },
+    after: { level: "xhigh", release_level: "xhigh", source: "release" },
+    reads: "xhigh — from the release",
+    toast: "Opus 5.5 set on 1 agent · effort follows the release",
+  },
+] as const;
+
+for (const apply of APPLIES) {
+  test(`${apply.width}px: ${apply.name} sends exactly that, and the row and the bar read the answer`, async () => {
+    const app = Fastify({ logger: false });
+    await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
+    const sent: unknown[] = [];
+    app.get("/api/model-config", async () => AGENTS_CONFIG);
+    app.put("/api/model-config/agents", async (request) => {
+      sent.push(request.body);
+      return {
+        results: [{ name: apply.agent, status: "applied" }],
+        agents: AGENTS_CONFIG.agents.map((agent) => (agent.name === apply.agent ? { ...agent, effort: apply.after } : agent)),
+        unreadable: AGENTS_CONFIG.unreadable,
+      };
+    });
+    app.get("/api/*", async () => ({ rows: [] }));
+    const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+    const browser = await chromium.launch({ headless: true });
+
+    try {
+      const page = await browser.newPage({ viewport: { width: apply.width, height: 900 } });
+      await openPage(page, `${serverUrl}/#model-config`);
+      await page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 });
+      const idleHeight = await page.evaluate(() => document.querySelector("#mc-models .card-bar")!.getBoundingClientRect().height);
+      await page.click(`label[for='mc-agent-${apply.agent}']`);
+      for (const [field, value] of Object.entries(apply.choice)) await page.selectOption(`#mc-agent-${field}`, value);
+      // anonymous callbacks only: tsx wraps a named const in a __name() helper the page lacks
+      const bar = await page.evaluate(() => {
+        const box = document.querySelector(".agent-bar")!.getBoundingClientRect();
+        const canvas = document.createElement("canvas").getContext("2d")!;
+        return {
+          height: document.querySelector("#mc-models .card-bar")!.getBoundingClientRect().height,
+          pageWidth: document.documentElement.scrollWidth,
+          parts: [...document.querySelectorAll(".agent-bar-line select, .agent-bar-line .btn.primary")].map((el) => {
+            const rect = el.getBoundingClientRect();
+            return { left: rect.left - box.left, past: rect.right - box.right, height: rect.height };
+          }),
+          selects: [...document.querySelectorAll<HTMLSelectElement>(".agent-bar-line select")].map((select) => {
+            const style = getComputedStyle(select);
+            canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+            const longest = Math.max(...[...select.options].map((option) => canvas.measureText(option.textContent ?? "").width));
+            return { id: select.id, longest, room: select.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
+          }),
+        };
+      });
+      await page.click(".card-bar .btn.primary");
+      await page.waitForSelector(`text=${apply.toast}`, { timeout: 10_000 });
+      const after = await page.evaluate((agent) => ({
+        effort: document.querySelector(`label[for='mc-agent-${agent}']`)!.closest("tr")!.lastElementChild!.querySelector(".tbl-first-line")!.textContent,
+        bar: document.querySelector(".agent-bar")!.textContent,
+      }), apply.agent);
+
+      assert.deepStrictEqual(sent, [apply.body], "one request, holding the choices made and the values the row showed");
+      assert.strictEqual(after.effort, apply.reads, "the row reads the answer");
+      assert.strictEqual(after.bar, "Select agents to set their model or effort", "the bar is back at rest");
+      assert.ok(bar.pageWidth <= apply.width, `the page is ${bar.pageWidth} wide in ${apply.width}`);
+      assert.strictEqual(bar.height, idleHeight, "ticking keeps the bar's height");
+      for (const part of bar.parts) assert.ok(part.left >= -0.5 && part.past <= 0.5 && part.height === 32, `a bar control sits inside the bar at 32: ${JSON.stringify(part)}`);
+      for (const { id, longest, room } of bar.selects) assert.ok(longest <= room, `${id}: its longest choice needs ${longest} in ${room}`);
+    } finally {
+      await browser.close();
+      await app.close();
+    }
+  });
+}
+
+test("1280px: Apply with neither chosen sends nothing, says so and puts the focus on the model choice", async () => {
+  const app = Fastify({ logger: false });
+  await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
+  let putCount = 0;
+  app.get("/api/model-config", async () => AGENTS_CONFIG);
+  app.put("/api/model-config/agents", async () => {
+    putCount += 1;
+    return { results: [], agents: [], unreadable: [] };
+  });
+  app.get("/api/*", async () => ({ rows: [] }));
+  const serverUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+  const browser = await chromium.launch({ headless: true });
+
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await openPage(page, `${serverUrl}/#model-config`);
+    await page.waitForSelector("#mc-models [data-roving-row] input[type=checkbox]", { timeout: 30_000 });
+    await page.click("label[for='mc-agent-glass-atrium-dev-android']");
+    await page.click(".card-bar .btn.primary");
+    await page.waitForFunction(() => document.activeElement?.id === "mc-agent-model", undefined, { timeout: 10_000 });
+    const isErrorShown = () => page.evaluate(() => [...document.querySelectorAll(".agent-bar-line select")].map((select) => select.getAttribute("aria-invalid") === "true"));
+    const shown = await isErrorShown();
+    await page.selectOption("#mc-agent-effort", "low");
+
+    assert.deepStrictEqual(shown, [true, true], "both choices are marked");
+    assert.deepStrictEqual(await isErrorShown(), [false, false], "either choice clears the mark");
+    assert.strictEqual(putCount, 0, "nothing was sent");
+  } finally {
+    await browser.close();
+    await app.close();
+  }
+});
 
 test("1280px: a refused agent's reason line sits under its main line on the row's own fill", async () => {
   const app = Fastify({ logger: false });

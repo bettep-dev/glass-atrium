@@ -12,9 +12,10 @@ setup() {
   export HOME="${BATS_TEST_TMPDIR}/home"
   export GA_DATA_ROOT="${HOME}/.glass-atrium"
   export WIKI_ROOT="${BATS_TEST_TMPDIR}/wiki"
-  local proj_dir="-${HOME#/}"
-  proj_dir="${proj_dir//\//-}"
-  TRACE_DIR="${HOME}/.claude-work/projects/${proj_dir}/memory/traces"
+  unset CLAUDE_CONFIG_DIR
+  PROJ_DIR="-${HOME#/}"
+  PROJ_DIR="${PROJ_DIR//\//-}"
+  TRACE_DIR="${HOME}/.claude/projects/${PROJ_DIR}/memory/traces"
   mkdir -p -- "${TRACE_DIR}" "${WIKI_ROOT}"
 }
 
@@ -49,4 +50,28 @@ LOG
   PATH="${shim}:${PATH}" run bash "${SCRIPT}"
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"compile time/file"*"45.0s"* ]] || { printf '%s\n' "${output}"; return 1; }
+}
+
+@test "the trace logs are read under CLAUDE_CONFIG_DIR when it is set, and ~/.claude is not read then" {
+  local row config other
+  # row: the config directory the reader runs with | the directory that holds the log
+  for row in "|${HOME}/.claude" "${HOME}/.claude-alt|${HOME}/.claude-alt" "${HOME}/.claude-alt|${HOME}/.claude"; do
+    config="${row%%|*}" other="${row#*|}"
+    find "${HOME}" -name 'wiki-compile-*.log' -delete
+    TRACE_DIR="${other}/projects/${PROJ_DIR}/memory/traces"
+    mkdir -p -- "${TRACE_DIR}"
+    seed_trace
+    if [[ -n "${config}" ]]; then
+      CLAUDE_CONFIG_DIR="${config}" run bash "${SCRIPT}"
+    else
+      run bash "${SCRIPT}"
+    fi
+    [ "${status}" -eq 0 ] || { printf '%s: %s\n' "${row}" "${output}"; return 1; }
+    if [[ "${config:-${HOME}/.claude}" == "${other}" ]]; then
+      [[ "${output}" == *"samples: 2 files"* ]] || { printf '%s: %s\n' "${row}" "${output}"; return 1; }
+    else
+      [[ "${output}" == *"No trace logs found in ${config}/projects/${PROJ_DIR}/memory/traces"* ]] \
+        || { printf '%s: %s\n' "${row}" "${output}"; return 1; }
+    fi
+  done
 }

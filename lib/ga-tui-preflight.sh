@@ -511,7 +511,7 @@ headless_auth_selftest() {
 
   # SELF-TEST FAILURE = a non-zero probe exit (a non-zero `claude -p` OR a run_with_timeout expiry,
   # exit 124) OR a rc-0-masking 401/credential signature in the body (the CLI can exit 0 while
-  # reporting an API error in-band; matches the autoagent/daemon_cycle_parts _HAIKU_AUTH_PATTERNS set). Consolidated
+  # reporting an API error in-band; matches the hooks/claude_auth_failure.py _AUTH_FAILURE_PATTERNS set). Consolidated
   # so the diagnostic disambiguation below runs for BOTH failure modes before the single return 1.
   local failed=0
   if [[ "${probe_rc}" -ne 0 ]]; then
@@ -741,7 +741,7 @@ _read_pasted_token() {
 #   4 — render-claude-auth.sh rejected the value (its own exit 6/7/8 propagated)
 preflight_provision_headless_token() {
   local secrets_file render_script env_val sanitized captured_value pasted tty_mode setup_bin st_rc=0 pv_rc=0
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   render_script="$(ga_render_auth_script)"
 
   preflight_line ""
@@ -926,7 +926,7 @@ preflight_provision_headless_token() {
 # CLAUDE bin is stubbable via GA_AUTH_CLAUDE_BIN (shared with headless_auth_selftest).
 doctor_headless_auth_advisory() {
   local secrets_file reports_dir advise=0
-  secrets_file="${GA_ROOT:-${HOME}/.glass-atrium}/secrets/claude-auth.env"
+  secrets_file="$(claude_auth_secrets_file)"
   reports_dir="${DOCTOR_AUTH_REPORTS_DIR:-${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/daemon-reports}"
 
   log "  ---- headless launchd auth advisory (non-fatal) ----"

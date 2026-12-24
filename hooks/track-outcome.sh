@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 # SubagentStop — parse [COMPLETION] block + synthesize/persist an Outcome Record
+# Disposition reask, for a named teammate only: at an open stop (lib/open-stop.sh) it prints stdout
+# {"decision":"block","reason":…} at exit 0, once, and the teammate works on. Every other stop leaves stdout empty.
 
 set -Eeuo pipefail
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
 # Source hook-utils for hook_path_safe_key: the agent_id → path-safe counter-key transform
 # advisory-subagent-budget.sh uses to locate its per-agent tool_use counter — reused NOT reinvented
@@ -23,6 +29,16 @@ else
     cat >/dev/null || true
     return "${rc}"
   }
+fi
+
+if [[ -r "${BASH_SOURCE%/*}/lib/open-stop.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
+  source "${BASH_SOURCE%/*}/lib/open-stop.sh"
+else
+  # Library missing or unreadable → no mark and no send-back; the row is recorded as ever.
+  open_stop_reason=""
+  set_open_stop_reason() { return 0; }
+  is_sent_back() { return 1; }
 fi
 
 # DF-21: the 7-param override's free-text fields (message/suggestion, EN+KO) carried the same raw
@@ -103,9 +119,13 @@ readonly CONCERNS_MAX=800
 # No directive_hint truncation cap: the correction fallback writes an empty
 # directive_hint (raw user text must never reach it). See the correction-capture block.
 
-# stop_hook_active check (infinite-loop prevention)
+# stop_hook_active: the turn goes on after a stop hook's block. Only the end of a continuation this hook
+# itself asked for is recorded, its first stop having left no row; it is never sent back a second time.
 STOP_ACTIVE=$(printf '%s' "$INPUT" | python3 -I -S -c "import sys,json; d=json.load(sys.stdin); print(d.get('stop_hook_active',False))" 2>/dev/null || echo "False")
-[ "$STOP_ACTIVE" = "True" ] && exit 0
+if [ "$STOP_ACTIVE" = "True" ]; then
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the exit branch
+  is_sent_back "$(hook_get_field "${INPUT}" agent_id)" || exit 0
+fi
 
 # Field extraction + [COMPLETION] parsing + body-signal extraction (single python3 call)
 PY_SCRIPT_FILE=$(mktemp -t outcome-record-XXXXXX.py)
@@ -120,7 +140,7 @@ delete_py_scripts() {
 }
 trap 'delete_py_scripts' EXIT INT TERM
 cat >"$PY_SCRIPT_FILE" <<'PYEOF'
-import sys, json, re
+import sys, json, re, os
 
 # template ⊆ KNOWN_FIELDS — drift test in track-outcome-completion-block-select.bats
 # unlisted `key:` line → folds into the current field's value
@@ -152,22 +172,19 @@ def diag(msg):
     _append_diag_log(line)
 
 
-def _load_transcript_tail():
-    # By file path (TRANSCRIPT_TAIL_LIB) → an empty or missing path never resolves against
-    # sys.path or the cwd. None + a diag line when it cannot load: the own-transcript
-    # collectors then see no transcript rather than a wrong one.
+def _load_library(module_name, module_path, label, cost):
+    # By file path → an empty or missing path never resolves against sys.path or the cwd.
+    # None + a diag line naming the cost when it cannot load.
     import importlib.util
-    import os
-    tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
     try:
-        if not os.path.isfile(tail_lib_path):
-            raise ImportError(f'no file at {tail_lib_path!r}')
-        spec = importlib.util.spec_from_file_location('transcript_tail', tail_lib_path)
+        if not os.path.isfile(module_path):
+            raise ImportError(f'no file at {module_path!r}')
+        spec = importlib.util.spec_from_file_location(module_name, module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
     except Exception as exc:  # any load fault is reported, never raised into the hook
-        diag(f'transcript reader unavailable ({type(exc).__name__}: {exc}); own transcript unread')
+        diag(f'{label} unavailable ({type(exc).__name__}: {exc}); {cost}')
         return None
 
 
@@ -200,7 +217,11 @@ def _append_diag_log(line):
         pass
 
 
-transcript_tail = _load_transcript_tail()
+# None → the own-transcript collectors see no transcript rather than a wrong one
+tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
+transcript_tail = _load_library(
+    'transcript_tail', tail_lib_path, 'transcript reader', 'own transcript unread')
+owner_lib_path = os.environ.get('SPAWN_TYPE_LIB', '')
 
 def clamp(s, n):
     s = (s or '').strip()
@@ -333,9 +354,9 @@ def _resolve_subagent_transcript(payload_d):
     # collector reads. Never the payload transcript_path: this hook is bound to
     # SubagentStop only, where that path is the PARENT with or without an agent_id,
     # so reading it would attribute the parent's tool_use / summary to this row and
-    # scale with the parent's size. Mirrors the session_id+agent_id
-    # bounded glob in recover_agent_type_from_sidecar (two layouts: the flat
-    # subagents/ dir + the workflow-nested subagents/workflows/wf_*/ location).
+    # scale with the parent's size. Bounded glob on session_id+agent_id over two
+    # layouts: the flat subagents/ dir + the workflow-nested
+    # subagents/workflows/wf_*/ location.
     # Returns the first matching per-agent transcript, or '' when none is found.
     # glob + isfile do not raise.
     import os as _os
@@ -438,6 +459,29 @@ def _read_subagent_transcript_once(tpath):
     return parsed
 
 
+def _assistant_text(entry):
+    # The text of one transcript entry when an assistant wrote it, else ''.
+    if not isinstance(entry, dict):
+        return ''
+    msg_obj = entry.get('message')
+    if isinstance(msg_obj, dict):
+        role = msg_obj.get('role') or entry.get('type') or ''
+        content = msg_obj.get('content')
+    else:
+        role = entry.get('role') or entry.get('type') or ''
+        content = entry.get('content')
+    if role != 'assistant':
+        return ''
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(
+            str(c.get('text', '')) for c in content
+            if isinstance(c, dict) and c.get('type') == 'text'
+        )
+    return ''
+
+
 def _last_assistant_text_from_transcript(transcript_path):
     # Reconstruct the terminal assistant message text from a transcript jsonl.
     # Each assistant text/tool_use lands in its own entry, so the terminal
@@ -450,27 +494,6 @@ def _last_assistant_text_from_transcript(transcript_path):
         return ''
     _parsed, _ = _read_subagent_transcript_once(transcript_path)
     if _parsed is None:  # OS error → fail-open, caller keeps its input
-        return ''
-
-    def _assistant_text(entry):
-        if not isinstance(entry, dict):
-            return ''
-        msg_obj = entry.get('message')
-        if isinstance(msg_obj, dict):
-            role = msg_obj.get('role') or entry.get('type') or ''
-            content = msg_obj.get('content')
-        else:
-            role = entry.get('role') or entry.get('type') or ''
-            content = entry.get('content')
-        if role != 'assistant':
-            return ''
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return '\n'.join(
-                str(c.get('text', '')) for c in content
-                if isinstance(c, dict) and c.get('type') == 'text'
-            )
         return ''
 
     for _entry in reversed(_parsed):
@@ -496,120 +519,57 @@ else:
     # explicit labels (subagent_stop_missing / agent_id_missing) for the attribution matrix.
     # Before labelling subagent_stop_missing, try agentType recovery from the .meta.json
     # sidecar co-located with transcript_path (CC keys it off session-root, not cwd).
-    def _read_agent_type(sidecar_path):
-        # On success → agentType str; on failure → (None, reason) so the caller can diag it.
+    def _resolve_spawn_type(raw_type_val, agent_id_val):
+        # The registered type of this spawn, from lib/spawn_type.py — the one derivation the start
+        # hooks and the budget hook share. A teammate-class spawn carries its EPHEMERAL instance
+        # name in the envelope and the REGISTERED type in its sidecar's customAgentType; a sidecar
+        # value is used only when the registry lists it, so one unregistered name is never
+        # rewritten into another. An absent/unreadable/malformed registry checks nothing
+        # (fail-OPEN): the envelope type stands, and a registry outage never drops a row.
+        owner = _load_library(
+            'spawn_type', owner_lib_path, 'spawn type owner', 'envelope type kept')
+        if owner is None:
+            return raw_type_val
         try:
-            with open(sidecar_path, 'r', encoding='utf-8') as _f:
-                meta = json.load(_f)
-        except FileNotFoundError:
-            return (None, 'enoent')
-        except (OSError, IOError):
-            return (None, 'io_error')
-        except (ValueError, json.JSONDecodeError):
-            return (None, 'parse_error')
-        # Teammate-class spawns carry the EPHEMERAL instance name in agentType and the REGISTERED
-        # type in customAgentType → prefer the registered key. A normal subagent sidecar carries
-        # customAgentType with a null VALUE (the key is present), so the guard is the
-        # isinstance/non-empty test, never a key-presence test.
-        recovered = meta.get('customAgentType', '')
-        if not isinstance(recovered, str) or not recovered:
-            recovered = meta.get('agentType', '')
-        if not isinstance(recovered, str) or not recovered:
-            return (None, 'missing_field')
-        return (recovered, '')
-
-    _registry_cache = {}
-
-    def _registry_resolvable(name):
-        # Membership is a key lookup under the registry's agents object, never its root.
-        # Fail-OPEN: an absent/unreadable/malformed registry resolves True (validation skipped),
-        # so a registry outage never re-attributes, drops or degrades a row.
-        if 'agents' not in _registry_cache:
-            import os as _os
-            _path = _os.environ.get('CLAUDE_AGENT_REGISTRY_FILE') or _os.path.expanduser(
-                '~/.glass-atrium/agent-registry.json')
-            try:
-                with open(_path, 'r', encoding='utf-8') as _rf:
-                    _agents = json.load(_rf).get('agents')
-            except (OSError, IOError, ValueError):
-                _agents = None
-            _registry_cache['agents'] = _agents if isinstance(_agents, dict) else None
-        agents = _registry_cache['agents']
-        if agents is None:
-            return True
-        return bool(name) and name in agents
-
-    def recover_agent_type_from_sidecar(transcript_val, session_val, agent_id_val):
-        import os as _os
-        import glob as _glob
-        if not agent_id_val or (not transcript_val and not session_val):
-            diag('subagent_stop_missing fallback engaged (reason: hook_field_missing)')
-            return None
-        filename = f'agent-{agent_id_val}.meta.json'
-        last_reason = 'enoent'
-        # (1) sidecar co-located with transcript_path
-        if transcript_val:
-            sidecar = _os.path.join(_os.path.dirname(transcript_val), filename)
-            recovered, reason = _read_agent_type(sidecar)
-            if recovered:
-                return recovered
-            last_reason = reason
-        # (2) bounded glob keyed by session_id+agent_id (cwd-independent).
-        # Two layouts: the flat subagents/ dir, plus the 4b workflow-nested
-        # location (subagents/workflows/wf_*/...) used by Dynamic-Workflow agents.
-        # The nested glob is currently latent (workflow SubagentStop carries
-        # agent_type), but hardens against a future workflow event that omits it.
-        if session_val:
-            patterns = (
-                _os.path.expanduser(
-                    f'~/.claude/projects/*/{session_val}/subagents/{filename}'
-                ),
-                _os.path.expanduser(
-                    f'~/.claude/projects/*/{session_val}/subagents/workflows/wf_*/{filename}'
-                ),
+            found = owner.resolve(
+                raw_type_val, agent_id_val, d.get('session_id', ''), d.get('transcript_path', ''),
+                os.environ.get('CLAUDE_AGENT_REGISTRY_FILE') or None,
             )
-            for pattern in patterns:
-                for match in _glob.glob(pattern):
-                    recovered, reason = _read_agent_type(match)
-                    if recovered:
-                        return recovered
-                    last_reason = reason
-        diag(f'subagent_stop_missing fallback engaged (reason: {last_reason})')
-        return None
+        except Exception as exc:  # a fault in the owner never costs the row
+            diag(f'spawn type owner failed ({type(exc).__name__}: {exc}); envelope type kept')
+            return raw_type_val
+        if found.source == 'envelope':
+            return found.agent_type
+        if found.reason == 'unregistered':
+            diag(f'sidecar recovery discarded (not registry-resolvable): {found.discarded}')
+        elif not found.agent_type:
+            diag(f'subagent_stop_missing fallback engaged (reason: {found.reason})')
+        if found.agent_type:
+            diag(f'agent_type recovered from sidecar: {found.agent_type}')
+        return found.agent_type
 
     raw_type = d.get('agent_type', '')
     raw_id = d.get('agent_id', '')
-    # Recovery trigger covers BOTH gaps: an absent envelope type AND a present-but-unregistered one
-    # (the teammate-class ephemeral instance name). Gated on the absent case alone, a teammate
-    # envelope never reached recovery and recorded its ephemeral name verbatim.
-    if raw_id and (not raw_type or not _registry_resolvable(raw_type)):
-        _recovered = recover_agent_type_from_sidecar(
-            d.get('transcript_path', ''),
-            d.get('session_id', ''),
-            raw_id,
-        )
-        if _recovered and not _registry_resolvable(_recovered):
-            # One unregistered name is never rewritten into another.
-            diag(f'sidecar recovery discarded (not registry-resolvable): {_recovered}')
-            _recovered = ''
-        if _recovered:
-            agent_type = _recovered
-            agent_id = raw_id
-            diag(f'agent_type recovered from sidecar: {_recovered}')
+    # The owner is asked for BOTH gaps: an absent envelope type AND a present-but-unregistered one
+    # (the teammate-class ephemeral instance name). A registry-listed envelope type comes back as
+    # it is, with no sidecar read.
+    if raw_id:
+        _resolved = _resolve_spawn_type(raw_type, raw_id)
+        if _resolved:
+            agent_type = _resolved
         elif raw_type:
-            # Failed recovery on a real, if unregistered, identity → keep the envelope value.
+            # No registered type for a real, if unregistered, identity → keep the envelope value.
             # The degraded-attribution label belongs to an ABSENT type only.
             agent_type = raw_type
-            agent_id = raw_id
         else:
             agent_type = 'subagent_stop_missing'
-            agent_id = raw_id
-    elif not raw_type and not raw_id:
+        agent_id = raw_id
+    elif not raw_type:
         agent_type = 'agent_id_missing'
         agent_id = 'agent_id_missing'
     else:
-        agent_type = raw_type or 'unknown'
-        agent_id = raw_id or 'unknown'
+        agent_type = raw_type
+        agent_id = 'unknown'
 session_id = d.get('session_id', 'unknown')
 cwd = d.get('cwd', '')
 msg = d.get('last_assistant_message', '') or ''
@@ -1474,6 +1434,99 @@ out('synth_files', ', '.join(synth_files))
 out('terminal_so', terminal_so)
 out('real_agent', real_agent)
 
+
+# The two facts lib/open-stop.sh judges a named teammate's stop by (lib/spawn_type.py reads its sidecar's
+# task kind), both over the memoized read of the own transcript, never a second open:
+# - the block verdict. Delivered = a block with a valid result at this stop, the verdict the shell side
+#   takes as structured, or a complete block with one in an earlier assistant text. 'open', 'delivered', or
+#   '' for any other stop and for a read that cannot say "never" (no own transcript, a last line still being
+#   written, a window cut by the read cap).
+# - the background commands the teammate started that have not reported their end. A window cut by the read
+#   cap can only miss one, since the end always follows the start; a last line still being written may be
+#   that end, so it names none.
+# A block sent only inside a SendMessage input does not count: the recorder makes no row from it.
+def _has_valid_block(text):
+    return '[COMPLETION]' in text and any(
+        parse_completion_body(_m.group(1)).get('result', '').strip() in _VALID_RESULTS
+        for _m in re.finditer(_T1, text, re.DOTALL | re.MULTILINE))
+
+
+_COMMAND_ID_RE = re.compile(r'[A-Za-z0-9_-]{1,64}')
+_NOTICE_ID_RE = re.compile(rf'<task-id>({_COMMAND_ID_RE.pattern})</task-id>')
+_COMMAND_IDS_MAX = 20
+
+
+def _get_reported_command(entry):
+    # The command id whose end this entry reports: the host's end notice, or the agent's own TaskStop.
+    # A notice with no <status> reports something else than an end.
+    if entry.get('type') == 'user':
+        result = entry.get('toolUseResult')
+        return result.get('task_id') if isinstance(result, dict) and result.get('task_type') else None
+    note = entry.get('attachment') if entry.get('type') == 'attachment' else None
+    if not isinstance(note, dict) or note.get('commandMode') != 'task-notification':
+        return None
+    prompt = str(note.get('prompt') or '')
+    found = _NOTICE_ID_RE.search(prompt)
+    return found.group(1) if found and '<status>' in prompt else None
+
+
+def _get_unreported_commands(items):
+    # The start is read from the tool result: the host also moves a call to the background by itself, with no
+    # flag on the call. Both ends are matched by record type: other types hold second copies of the messages.
+    started = {}
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        result = entry.get('toolUseResult') if entry.get('type') == 'user' else None
+        command_id = result.get('backgroundTaskId') if isinstance(result, dict) else None
+        if isinstance(command_id, str) and _COMMAND_ID_RE.fullmatch(command_id):
+            started[command_id] = True
+        reported = _get_reported_command(entry)
+        if isinstance(reported, str):
+            started.pop(reported, None)
+    return list(started)[-_COMMAND_IDS_MAX:]
+
+
+def _is_teammate_stop():
+    if hook_event != 'SubagentStop' or not _envelope_text('agent_id'):
+        return False
+    owner = _load_library(
+        'spawn_type', owner_lib_path, 'spawn type owner', 'no open-stop verdict')
+    try:
+        return owner is not None and owner.is_teammate(
+            _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id'))
+    except Exception as exc:  # a fault in the owner never costs the row
+        diag(f'spawn type owner failed ({type(exc).__name__}: {exc}); no open-stop verdict')
+        return False
+
+
+def _get_block_verdict(tpath, items, tail_partial):
+    import os as _os
+    if completion.get('result', '').strip() in _VALID_RESULTS:
+        return 'delivered'
+    if items is None:
+        return ''
+    if any(_has_valid_block(_assistant_text(_entry)) for _entry in items):
+        return 'delivered'
+    try:
+        capped = _os.path.getsize(tpath) > transcript_tail.get_env_bytes('OUTCOME_TRANSCRIPT_READ_CAP_BYTES')
+    except OSError:
+        return ''
+    return '' if tail_partial or capped else 'open'
+
+
+open_stop, open_stop_commands = '', []
+if _is_teammate_stop():
+    own_tpath = _resolve_subagent_transcript(d)
+    own_items, own_tail_partial = _read_subagent_transcript_once(own_tpath) if own_tpath else (None, False)
+    open_stop = _get_block_verdict(own_tpath, own_items, own_tail_partial)
+    if own_items and not own_tail_partial:
+        open_stop_commands = _get_unreported_commands(own_items)
+out('open_stop', open_stop)
+out('open_stop_commands', ' '.join(open_stop_commands))
+# The envelope type of a teammate is its name; the shell side prints it as one bounded token.
+out('open_stop_name', _envelope_text('agent_type') if open_stop == 'open' or open_stop_commands else '')
+
 # revision_count: integer parse, 0 on non-integer/missing
 _rev_raw = completion.get('revision_count', '')
 try:
@@ -1490,8 +1543,10 @@ PYEOF
 STYLE_REF_MATCH_LIB="${BASH_SOURCE%/*}/lib/style_ref_match.py"
 # TRANSCRIPT_TAIL_LIB: the bounded newest-first transcript reader both python blocks load by path
 TRANSCRIPT_TAIL_LIB="${BASH_SOURCE%/*}/lib/transcript_tail.py"
+# SPAWN_TYPE_LIB: the one derivation of a spawn's registered agent type, loaded by path
+SPAWN_TYPE_LIB="${BASH_SOURCE%/*}/lib/spawn_type.py"
 # No 2>/dev/null: let diag() reach stderr; errors absorbed by || true (hook stays exit 0)
-PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" TRANSCRIPT_TAIL_LIB="${TRANSCRIPT_TAIL_LIB}" python3 -I -S "$PY_SCRIPT_FILE" || true)
+PARSED=$(printf '%s' "$INPUT" | STYLE_REF_MATCH_LIB="${STYLE_REF_MATCH_LIB}" TRANSCRIPT_TAIL_LIB="${TRANSCRIPT_TAIL_LIB}" SPAWN_TYPE_LIB="${SPAWN_TYPE_LIB}" python3 -I -S "$PY_SCRIPT_FILE" || true)
 
 # Extraction helper
 extract_field() {
@@ -1688,6 +1743,24 @@ if [ -n "${S_RESULT:-}" ]; then
     done | done_with_concerns | blocked | needs_context | fail) HAS_STRUCTURED="true" ;;
     *) ;;
   esac
+fi
+
+# Open stop (lib/open-stop.sh), ahead of every skip below, which such a stop can also take. Sent back, the
+# teammate works on: no mark is written, and the stop that ends its continuation is the one recorded. Else the
+# mark names it on the next main-session tool call. A block in this stop's own message is a delivered report:
+# it is recorded below and the mark alone names the command. The parser temp file was written when this stop's
+# hook began.
+OPEN_STOP_COMMANDS=$(extract_field open_stop_commands)
+set_open_stop_reason "$(extract_field open_stop)" "${ENVELOPE_AGENT_ID}" "${PY_SCRIPT_FILE}" "${OPEN_STOP_COMMANDS}"
+if [[ -n "${open_stop_reason}" ]]; then
+  # shellcheck disable=SC2310  # status 1: the one send-back is used, or cannot be kept
+  if [[ "${HAS_STRUCTURED}" != "true" && "${TERMINAL_SO}" != "1" ]] \
+    && create_send_back "${ENVELOPE_AGENT_ID}" "${OPEN_STOP_COMMANDS}"; then
+    # subshell write → no interrupt from an un-waited child reaches it; the row is already given up here
+    (printf '{"decision":"block","reason":"%s"}\n' "${OPEN_STOP_SEND_BACK_TEXT}") || true
+    exit 0
+  fi
+  create_open_stop_mark "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" "${OPEN_STOP_COMMANDS}"
 fi
 
 # attribution_source classification (agent_type/agent_id/[COMPLETION]/cron-parent → 5 sources):
@@ -2043,8 +2116,8 @@ fi
 # them for the always-run scan would let the detector's prior+1 count override the agent-emitted
 # revision_count in the correction-signal sink, the one overwrite this cross-check must never do.
 # The agent's emitted fields stay authoritative; the always-run verdict feeds only the disagreement
-# review-flag reason and its own user_correction_detected column. T9_CORRECTION_DETECTION=false
-# disables the whole pipeline.
+# review-flag reason, its own user_correction_detected column and the correction-signal row's
+# stage1_matched flag. T9_CORRECTION_DETECTION=false disables the whole pipeline.
 #
 # Cost: the newest-first transcript scan, bounded by T9_TAIL_WINDOW_BYTES (default: CAP_BYTES in
 # lib/transcript_tail.py), runs on every recorded stop. This hook writes no block decision and has no
@@ -2310,7 +2383,7 @@ PYEOF
     # Fallback CAPTURE arm — the agent's own correction fields always win, so the capture runs only
     # when the agent emitted none. T9_STAGE1 / T9_NEW_COUNT stay UNSET off this arm (their consumers
     # read `${T9_STAGE1:-0}` / `${T9_NEW_COUNT:-…}`), which is what keeps the always-run scan out of
-    # the correction-signal write path.
+    # the correction-signal gate and its numeric delta.
     if [ "${AGENT_PROVIDED_CORRECTION}" -eq 0 ]; then
       T9_STAGE1=$(t9_extract stage1_matched)
 
@@ -2628,6 +2701,8 @@ fi
 # files: field, metric_pass=true and result done|done_with_concerns — an excess row outside that
 # shape is compared on files: alone.
 # A delegation with no declaration skips the comparison entirely (fail-open, older delegations).
+# So does a declaration whose files= value holds no path list (prose, shorthand): its words are not
+# paths. That skip leaves a scope-decl-unusable line on stderr and no flag — the wording is the parent's.
 # The emit row carries record 0's `[SCOPE]`-bearing lines `\x1f`-joined; the declaration among them
 # is chosen by the same shared selector the drift advisory and the verification gate use.
 # A selector status 2 (lines present, declaration unread) flags the row as scope-decl-unread and skips
@@ -2647,6 +2722,10 @@ if [[ -n "${SCOPE_DECL_LINES}" ]]; then
     || SCOPE_DECL_STATUS=$?
   SCOPE_ALLOWED=""
   [[ "${SCOPE_DECL_STATUS}" -eq 0 ]] && SCOPE_ALLOWED="$(scope_decl_files "${SCOPE_DECL}")"
+  if [[ -n "${SCOPE_DECL}" && -z "${SCOPE_ALLOWED}" ]]; then
+    (printf '[outcome-record] scope-decl-unusable: [SCOPE] files= holds no path list, scope-excess comparison skipped, agent=%s\n' \
+      "${AGENT_TYPE}") >&2 || true
+  fi
 
   # The files: leg runs on code task_types only: a review/plan/doc row routinely lists the paths it
   # READ, which are not authored excess. Non-code rows are compared on the write history alone.
@@ -2663,11 +2742,12 @@ $(printf '%s' "${FILES}" | tr ',' '\n')"
       _scope_path="$(printf '%s' "${_scope_path}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
       [[ -n "${_scope_path}" ]] || continue
       # shellcheck disable=SC2310
-      #   Four exemption predicates, each called for its exit status.
+      #   Five exemption predicates, each called for its exit status.
       match_file_against_allowed "${_scope_path}" "${SCOPE_ALLOWED}" && continue
       _cbg_path_is_tool_artifact "${_scope_path}" && continue
       scope_path_is_test_sibling "${_scope_path}" "${SCOPE_ALLOWED}" && continue
       scope_concerns_exempts_path "${_scope_path}" "${CONCERNS}" && continue
+      scope_path_is_handoff_file "${_scope_path}" && continue
       SCOPE_EXCESS_FOUND=1
       break
     done <<<"${SCOPE_CANDIDATES}"
@@ -3092,10 +3172,14 @@ if [ -x "${PG_HELPER}" ]; then
   # empty-string → null via jq if-then-else (explicit NULL, not relying on the helper's text_or_null normalizer).
   #
   # SIG_EMIT — correction-signal gate: the signals[] envelope fires on ANY correction signal, not only
-  # the regex (sig_stage1). Fires when (regex matched) OR (revision_count>0) OR (evaluative_signal==-1)
-  # OR (directive_hint non-empty), letting an agent-emitted correction populate core.correction_signals.
+  # the regex, so an agent-emitted correction populates core.correction_signals too. T9_STAGE1 = the
+  # fallback capture applied, not the row's stage1_matched below.
   # SIG_DELTA = the numeric delta: prior+1 from the hook on the regex path (authoritative cross-outcome
   # accumulation), else the agent-reported REVISION_COUNT.
+  # The row's two stage flags hold one result per detector: stage1_matched = the transcript detector
+  # matched on this stop (the always-run verdict; no verdict is stored as no match), stage2_matched =
+  # the agent emitted a correction field (AGENT_PROVIDED_CORRECTION). Both false = the row came from
+  # the payload directive scrape alone.
   SIG_EMIT=0
   if [ "${T9_STAGE1:-0}" = "1" ] \
     || { [ -n "${REVISION_COUNT}" ] && [ "${REVISION_COUNT}" -gt 0 ]; } \
@@ -3143,7 +3227,7 @@ if [ -x "${PG_HELPER}" ]; then
     --arg sig_event_ts "${TIMESTAMP}" \
     --arg sig_task_type "${TASK_TYPE}" \
     --arg sig_emit "${SIG_EMIT}" \
-    --arg sig_stage1 "${T9_STAGE1:-0}" \
+    --arg sig_stage2 "${AGENT_PROVIDED_CORRECTION}" \
     --arg sig_final "${T9_FINAL_DETECTED:-0}" \
     --arg sig_delta "${SIG_DELTA}" \
     '{
@@ -3172,8 +3256,8 @@ if [ -x "${PG_HELPER}" ]; then
       signals: (
         if $sig_emit == "1" then [{
           event_ts: $sig_event_ts, task_type: $sig_task_type,
-          stage1_matched: ($sig_stage1 == "1"),
-          stage2_matched: false,
+          stage1_matched: ($correction_verdict == "1"),
+          stage2_matched: ($sig_stage2 == "1"),
           final_detected: ($sig_final == "1" or $sig_emit == "1"),
           revision_count_delta: ($sig_delta | tonumber? // 0)
         }] else [] end
@@ -3242,9 +3326,9 @@ close_same_cid_dwc() {
   # per-id loop and a fan-out cap all become unreachable states. A repeat matches zero
   # rows (empty list), never a re-stamp.
   rc=0
-  body="$(curl -sS -f -X PATCH -G --connect-timeout 1 --max-time 3 \
+  body="$(hook_monitor_curl -sS -f -X PATCH -G --connect-timeout 1 --max-time 3 \
     --data-urlencode "cid=${cid}" \
-    "${base}/api/outcomes/close-by-cid" 2>/dev/null)" || rc=$? # GA-ABSORB[handled@stage=close]: curl's stderr is redundant with the loud miss line; rc is captured and branched on.
+    -- "${base}/api/outcomes/close-by-cid" 2>/dev/null)" || rc=$? # GA-ABSORB[handled@stage=close]: curl's stderr is redundant with the loud miss line; rc is captured and branched on.
   if [ "${rc}" -ne 0 ]; then
     _close_miss "${cid}" "${rc}" "close"
     return 0

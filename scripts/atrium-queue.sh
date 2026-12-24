@@ -96,7 +96,7 @@ Usage — run by this absolute path, no interpreter or env prefix in front:
                                   owner's approve answer repeat the identical write
   ${cli} get <item-id>            fetch one of this session's items, answer included; an owner answer or message
                                   comes after one provenance line, the first line, outside the JSON — built from the
-                                  item's kind and approval flag, never from its text
+                                  facts the monitor stores on the item, never from its text
   ${cli} pending                  claim what was delivered to this session — owner answers and messages, and relays;
                                   prints each one's steps by its source, then the wait step
   ${cli} wait [--max-minutes N]   run as a background command: blocks until a poll claims what was delivered to this
@@ -467,6 +467,8 @@ poll_wait() {
   print_claims "${claims}"
   session_id="$(queue_get_session_id)"
   queue_delete_announce_record "${session_id}"
+  # shellcheck disable=SC2310  # a stamp left behind delays one ask; its status must not read as no reply
+  queue_delete_nudge_stamp "${session_id}" || true
 }
 
 # <last poll outcome> → exits 1 on no reply, else 4 with the step by what polls once this wait ends (queue_get_poller):

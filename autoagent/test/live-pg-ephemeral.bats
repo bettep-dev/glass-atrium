@@ -275,7 +275,7 @@ PY
 
 @test "the live trial ledger reads and the decision step's statement run against the migrated cluster, none skipped" {
   _assert_live_module test_shadow_engine PreRegistrationReadLivePgTest \
-    TrialDecisionTerminalizationLivePgTest
+    GraduationEvidenceLivePgTest TrialDecisionTerminalizationLivePgTest
 }
 
 @test "a won row still pending stays held through every reader of the held predicate, and the open reads return the open trial alone" {
@@ -383,7 +383,7 @@ for name, _agent, _status, held, ids in seeded:
         if (stale.get(proposal_id) == "skipped-in-trial") != held:
             fail(name, "the stale diff writer", stale.get(proposal_id))
 
-held_trials = daemon._pg_read_held_trials()
+held_trials = daemon.trial_ledger._pg_read_held_trials()
 for name, agent, _status, held, ids in seeded:
     if held_trials.get(agent, []) != (ids if held else []):
         fail(name, "the gate", held_trials.get(agent))

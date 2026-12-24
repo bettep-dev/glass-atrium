@@ -1,7 +1,7 @@
 // E2E chromium check of the Queue page's own copy (screens/queue.jsx): every sentence in each named state the mockup captures.
 //
 // Runner: npx tsx --test test/queue.render-sentences.e2e.test.ts
-// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium, CDN network (React and the fonts).
+// Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // Harness: test/lib/queue-render-harness.ts; a queue read with no fixture route answers 404 and is recorded.
 
 import test, { after, before, describe } from "node:test";

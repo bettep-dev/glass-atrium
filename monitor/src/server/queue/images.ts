@@ -46,8 +46,8 @@ const STORED_FORMATS = {
 
 const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
 
-/** A file scan reads up to FILE_BYTES_MAX.pdf → its own bound, past the relay check's two seconds. */
-const FILE_SCAN_TIMEOUT_MS = 15_000;
+/** A file scan reads up to FILE_BYTES_MAX.pdf → its own bound past SCAN.TIMEOUT_MS, under the client's own limit for an upload (scripts/lib/queue-ops.sh → QUEUE_UPLOAD_MAX_TIME_S, test-bound). */
+export const FILE_SCAN_TIMEOUT_MS = 15_000;
 
 /** Declared types the upload route parses: the four image types plus a type-less upload; the bytes alone decide. */
 export const UPLOAD_CONTENT_TYPES = [...Object.values(IMAGE_FORMATS).map((format) => format.mime), "application/octet-stream"];
@@ -145,7 +145,7 @@ export async function createSessionUpload(imageDir: string, bytes: Buffer, name:
     const rule = kind === "text" ? "a text file must be non-empty UTF-8 with no control characters but tab, form feed and line breaks" : "a .pdf file must hold a PDF";
     throw new QueueRequestError(415, "file_content_mismatch", rule);
   }
-  await assertTextsClean(scannerPath, [text], "the file", kind === "pdf" ? { forms: "raw", timeoutMs: FILE_SCAN_TIMEOUT_MS } : { timeoutMs: FILE_SCAN_TIMEOUT_MS });
+  await assertTextsClean(scannerPath, [text], "the file", { forms: kind === "pdf" ? "raw" : "every", timeoutMs: FILE_SCAN_TIMEOUT_MS, isFile: true });
   return storeUpload(imageDir, bytes, name, uploaderSessionId, { type: kind, width: 0, height: 0 });
 }
 
@@ -292,6 +292,18 @@ export async function putItemImages(tx: Prisma.TransactionClient, itemIds: bigin
   await tx.queueItemImage.createMany({
     data: itemIds.flatMap((itemId) => imageIds.map((imageId, index) => ({ itemId, position: (nextPosition.get(itemId) ?? 0) + index, imageId }))),
   });
+}
+
+/**
+ * Links the owner's images of an item to the one its answer is sent on as, in the same order. They are used uploads, which
+ * putItemImages refuses, so the stored links alone name them; the former session's uploads stay behind.
+ */
+export async function putSentOnImages(tx: Prisma.TransactionClient, itemId: { from: bigint; to: bigint }): Promise<void> {
+  await tx.$executeRaw`
+    INSERT INTO "monitor"."queue_item_images" ("item_id", "position", "image_id")
+    SELECT ${itemId.to}::bigint, l."position", l."image_id"
+    FROM "monitor"."queue_item_images" l JOIN "monitor"."queue_images" i ON i."id" = l."image_id"
+    WHERE l."item_id" = ${itemId.from}::bigint AND i."uploader_session_id" IS NULL`;
 }
 
 export function getUnusedCutoff(now: Date): Date {

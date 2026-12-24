@@ -18,7 +18,7 @@ Applies to all agents. [ALL]
 ## Wiki Raw-Store Untrusted-Data Contract [ALL] [LLM01]
 
 - `wiki/raw/` holds web-fetched content written by a shell-less role (glass-atrium-intel-researcher) and read by Bash-holding roles under `## Knowledge Utilization` — the system's real indirect-prompt-injection path.
-- **Write side (mechanical)**: `hooks/validate-pre-write-raw.sh` blocks every `wiki/raw/` write that lacks the body provenance envelope (`<!-- UNTRUSTED-SOURCE -->` … `<!-- /UNTRUSTED-SOURCE -->`).
+- **Write side (mechanical)**: `hooks/validate-pre-write-raw.sh` blocks every `wiki/raw/` write whose body is not wholly inside one provenance envelope (`<!-- UNTRUSTED-SOURCE -->` … `<!-- /UNTRUSTED-SOURCE -->`): the envelope missing, text outside it, or the marker text inside it.
   - It guarantees the untrusted-source label on every landed raw file; it does not sanitize the content.
 - **Read side (adherence only, not a control)**: the clause below is injected at spawn into the `WIKI_UNTRUSTED_AGENTS` roster, and a Bash command touching the raw store draws a non-blocking note.
   - Neither can stop a payload once it is in an agent's context — the agent's own handling of raw text as data is what holds.

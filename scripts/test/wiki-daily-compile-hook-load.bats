@@ -34,6 +34,7 @@ ENVELOPE_LIB="${GA}/scripts/lib/wiki-envelope.sh"
 
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+load '../../test/lib/bsd-chmod-stub'
 
 setup() {
   [[ -f "${WIKI_SCRIPT}" ]] || skip "wiki-daily-compile.sh not found: ${WIKI_SCRIPT}"
@@ -63,6 +64,8 @@ make_sandbox() {
   cp "${WIKI_SCRIPT}" "${SANDBOX}/wiki-daily-compile.sh"
   cp "${CONFIG_LIB}" "${SANDBOX}/lib/atrium-config.sh"
   cp "${GA}/scripts/lib/path-guard.sh" "${SANDBOX}/lib/path-guard.sh"
+  cp "${GA}/scripts/lib/claude-memory-dir.sh" "${SANDBOX}/lib/claude-memory-dir.sh"
+  cp "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/"
   cp "${SINK_LIB}" "${SANDBOX}/lib/pg-report-drop.sh"
   cp "${ENVELOPE_LIB}" "${SANDBOX}/lib/wiki-envelope.sh"
   cp "${GA}/scripts/lib/secret-scan.sh" "${SANDBOX}/lib/secret-scan.sh"
@@ -134,7 +137,8 @@ SH
   printf '# wiki curator (sandbox fixture)\n' >"${HOME}/.claude/agents/glass-atrium-wiki-curator.md"
   local proj="-${HOME#/}"
   proj="${proj//\//-}"
-  WIKI_LOG_DIR="${HOME}/.claude-work/projects/${proj}/memory/traces"
+  unset CLAUDE_CONFIG_DIR
+  WIKI_LOG_DIR="${HOME}/.claude/projects/${proj}/memory/traces"
 
   export WIKI_ROOT="${WORK}/wiki"
   RAW_DIR="${WIKI_ROOT}/raw"
@@ -568,6 +572,7 @@ load_ancestor_walk() {
   grep -qE '^envelope-nonce: [0-9a-f]{32}$' "${STUB_PROMPT_DUMP}"
   grep -qE -- '^-----GA-WIKI-NOTE-BEGIN nonce=[0-9a-f]{32} idx=<K>-----$' "${STUB_PROMPT_DUMP}"
   grep -qE -- '^-----GA-WIKI-NOTE-END nonce=[0-9a-f]{32} idx=<K>-----$' "${STUB_PROMPT_DUMP}"
+  grep -qE -- '^-----GA-WIKI-NOTE-SKIP nonce=[0-9a-f]{32} idx=<K>-----$' "${STUB_PROMPT_DUMP}"
   grep -qE -- '^-----GA-WIKI-ENVELOPE-DONE nonce=[0-9a-f]{32} count=<M>-----$' "${STUB_PROMPT_DUMP}"
   grep -q 'never print a note path' "${STUB_PROMPT_DUMP}"
 }
@@ -610,7 +615,7 @@ load_ancestor_walk() {
   seed_raw alpha.md
   write_template \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
-    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@-----' \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
 
@@ -636,7 +641,7 @@ load_ancestor_walk() {
     '---' \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=2-----' \
-    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@-----' \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=2-----' \
     'Declined: not a source page.' \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=2-----' \
     '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=2-----'
@@ -654,6 +659,116 @@ load_ancestor_walk() {
   [ ! -e "${WIKI_ROOT}/index/compile-skips.tsv" ]
   log_body | grep -q "WARN: garbled skip returned for idx=2 basename=${garbled}"
   grep -q '"status":"partial"' "${PG_RECORD}"
+}
+
+@test "a skip line with no pair beside a closed note writes the note, records the skip and ends ok" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_raw beta.md
+  write_template \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=2-----' \
+    '---' \
+    'title: compiled' \
+    '---' \
+    'THE KEPT NOTE' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=2-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=2-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+
+  local declined kept
+  declined="$(idx_basename 1)"
+  kept="$(idx_basename 2)"
+  [ "$(notes_file_count)" -eq 1 ]
+  grep -q 'THE KEPT NOTE' "${NOTES_DIR}/${kept}"
+  [ ! -e "${NOTES_DIR}/${declined}" ]
+  [ "$(cut -f1 "${WIKI_ROOT}/index/compile-skips.tsv")" = "${declined}" ]
+  log_body | grep -q "skip recorded for idx=1 basename=${declined}"
+  grep -q '"status":"ok"' "${PG_RECORD}"
+  grep -q '"compiled_count":1' "${PG_RECORD}"
+
+  # The declined raw has left the backlog: the next run finds nothing to compile and calls no model.
+  : >"${STUB_ARGV_DUMP}"
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+  [ ! -s "${STUB_ARGV_DUMP}" ]
+  log_body | grep -q '0 unprocessed raw sources — nothing to compile'
+}
+
+@test "a pair whose skip line names another input declines neither and leaves its own raw for the next run" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_raw beta.md
+  write_template \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=2-----' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=2-----' \
+    '---' \
+    'title: compiled' \
+    '---' \
+    'THE KEPT NOTE' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=2-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=2-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+
+  local garbled kept
+  garbled="$(idx_basename 1)"
+  kept="$(idx_basename 2)"
+  [ "$(notes_file_count)" -eq 1 ]
+  grep -q 'THE KEPT NOTE' "${NOTES_DIR}/${kept}"
+  [ ! -e "${NOTES_DIR}/${garbled}" ]
+  [ ! -e "${WIKI_ROOT}/index/compile-skips.tsv" ]
+  log_body | grep -q "WARN: garbled skip returned for idx=1 basename=${garbled}"
+  grep -q '"status":"partial"' "${PG_RECORD}"
+}
+
+@test "a skip line and a note for one input abort with exit 5, zero notes and no skip record" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_raw beta.md
+  write_template \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
+    'a note for the input already declined' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=2-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 5 ]
+  [ "$(notes_file_count)" -eq 0 ]
+  [ ! -e "${WIKI_ROOT}/index/compile-skips.tsv" ]
+  [[ "$output" == *"envelope structural violation (duplicate-idx)"* ]] || return 1
+  grep -q '"status":"error"' "${PG_RECORD}"
+}
+
+@test "a skip line the stated count does not cover aborts with exit 5, zero notes and no skip record" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_raw beta.md
+  write_template \
+    '-----GA-WIKI-NOTE-SKIP nonce=@NONCE@ idx=1-----' \
+    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=2-----' \
+    'a closed note' \
+    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=2-----' \
+    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 5 ]
+  [ "$(notes_file_count)" -eq 0 ]
+  [ ! -e "${WIKI_ROOT}/index/compile-skips.tsv" ]
+  [[ "$output" == *"envelope structural violation (done-count-mismatch)"* ]] || return 1
+  grep -q '"status":"error"' "${PG_RECORD}"
 }
 
 # ---------------------------------------------------------------------------
@@ -735,6 +850,75 @@ load_ancestor_walk() {
   grep -qE -- '^-----GA-WIKI-RAW-END nonce=[0-9a-f]{32} idx=1-----$' "${STUB_PROMPT_DUMP}"
 }
 
+@test "a raw over the inline bound is cut at a line end, says so in its fence, and is listed in the cut record" {
+  make_sandbox
+  seed_raw big.md
+  # about 84 KB of three-byte characters in 31-byte lines: the 60000-byte bound falls inside a line
+  local line
+  line="$(printf '가%.0s' 1 2 3 4 5 6 7 8 9 10)"
+  # shellcheck disable=SC2046  # one printf argument per number
+  printf "${line}"'\n%.0s' $(seq 1 2700) >>"${RAW_DIR}/big.md"
+  local size
+  size="$(wc -c <"${RAW_DIR}/big.md" | tr -d ' ')"
+  [ "${size}" -gt 60000 ]
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+
+  # the raw's block in the prompt: what stands between its fences is what the fence line counts
+  local begin inlined
+  begin="$(grep -E -- '^-----GA-WIKI-RAW-BEGIN nonce=[0-9a-f]{32} idx=1-----' "${STUB_PROMPT_DUMP}")"
+  awk '/^-----GA-WIKI-RAW-BEGIN nonce=[0-9a-f]+ idx=1-----/ { on = 1; next }
+       /^-----GA-WIKI-RAW-END nonce=[0-9a-f]+ idx=1-----$/ { on = 0 }
+       on { print }' "${STUB_PROMPT_DUMP}" >"${SANDBOX}/inlined-block"
+  inlined="$(wc -c <"${SANDBOX}/inlined-block" | tr -d ' ')"
+  [ "${inlined}" -le 60000 ] && [ "${inlined}" -gt 59000 ] || { echo "inlined ${inlined} bytes"; return 1; }
+  [[ "${begin}" == *" (cut at ${inlined} of ${size} bytes)" ]] || { echo "fence line: ${begin}"; return 1; }
+  # whole lines of the raw, and so whole characters
+  head -c "${inlined}" "${RAW_DIR}/big.md" | cmp -s - "${SANDBOX}/inlined-block" || { echo "not a prefix of the raw"; return 1; }
+  [ "$(tail -c 1 "${SANDBOX}/inlined-block" | od -An -tx1 | tr -d ' ')" = "0a" ] || { echo "not cut at a line end"; return 1; }
+
+  # the note makes the raw count as processed, so the cut is listed where it lasts
+  [ -f "${NOTES_DIR}/big.md" ]
+  [ "$(cut -f1-3 "${WIKI_ROOT}/index/compile-cuts.tsv")" = "$(printf 'big.md\t%s\t%s' "${inlined}" "${size}")" ] || {
+    cat "${WIKI_ROOT}/index/compile-cuts.tsv"
+    return 1
+  }
+  log_body | grep -q "cut recorded for idx=1 basename=big.md"
+}
+
+@test "a raw under the inline bound leaves no cut record" {
+  make_sandbox
+  seed_raw alpha.md
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+  [ -f "${NOTES_DIR}/alpha.md" ]
+  [ ! -e "${WIKI_ROOT}/index/compile-cuts.tsv" ]
+}
+
+@test "the spending ceiling follows the raws in the call, not the ones left for the next run" {
+  make_sandbox
+  local n
+  # twelve raws of about 59 KB: the prompt bound takes ten of them, two wait for the next run
+  for n in 01 02 03 04 05 06 07 08 09 10 11 12; do
+    seed_raw "raw-${n}.md"
+    # shellcheck disable=SC2046  # one printf argument per number
+    printf 'raw line of filler text %04d\n' $(seq 1 2100) >>"${RAW_DIR}/raw-${n}.md"
+  done
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || { printf '%s\n' "${output}"; return 1; }
+
+  local in_call
+  in_call="$(grep -cE -- '^-----GA-WIKI-RAW-END nonce=[0-9a-f]{32} idx=[0-9]+-----$' "${STUB_PROMPT_DUMP}")"
+  [ "${in_call}" -gt 5 ] && [ "${in_call}" -lt 12 ] || { echo "raws in the call: ${in_call}"; return 1; }
+  # $0.10 a raw in the call
+  [ "$(argv_value_after '--max-budget-usd')" = "$(awk -v n="${in_call}" 'BEGIN { printf "%.2f", n * 0.10 }')" ] || {
+    echo "ceiling $(argv_value_after '--max-budget-usd') for ${in_call} raws in the call"
+    return 1
+  }
+}
+
 @test "a batch too large for one argument reaches the model whole, on stdin" {
   make_sandbox
   local base
@@ -755,14 +939,19 @@ load_ancestor_walk() {
   [ "$(notes_file_count)" -eq 3 ]
 }
 
-@test "a returned note carrying a secret is withheld, skip-recorded, and never promoted" {
-  make_sandbox
-  seed_raw alpha.md
+# The model's answer for one raw: a note whose body matches the secret pattern SEC-001.
+write_secret_note_template() {
   write_template \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
     '---' 'title: alpha' '---' "leaked AKIA""ABCDEFGHIJKLMNOP here" \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+}
+
+@test "a returned note carrying a secret is withheld, skip-recorded, and never promoted" {
+  make_sandbox
+  seed_raw alpha.md
+  write_secret_note_template
 
   run bash "${SANDBOX}/wiki-daily-compile.sh"
   [ "$status" -eq 0 ]
@@ -773,13 +962,134 @@ load_ancestor_walk() {
 }
 
 # ---------------------------------------------------------------------------
+# Withheld notes: the body is kept for the owner, who releases it in the skip record
+# ---------------------------------------------------------------------------
+
+# One skip-record line: basename, date, then the state and pattern code of a withheld note.
+seed_skip_line() {
+  mkdir -p "${WIKI_ROOT}/index"
+  printf '%s\t2026-01-01\t%s\tSEC-009\n' "$1" "$2" >>"${WIKI_ROOT}/index/compile-skips.tsv"
+}
+
+seed_kept_body() {
+  mkdir -p "${WIKI_ROOT}/index/withheld"
+  printf -- '---\ntitle: %s\n---\nkept body of %s\n' "$1" "$1" >"${WIKI_ROOT}/index/withheld/$1"
+}
+
+skip_state() {
+  awk -F '\t' -v base="$1" '$1 == base { print $3 }' "${WIKI_ROOT}/index/compile-skips.tsv"
+}
+
+@test "a withheld note's body is kept for the owner alone and its line names the state and the pattern" {
+  make_sandbox
+  # chmod reads its words the BSD way on every platform, so a misplaced `--` loses the body here too
+  make_bsd_chmod "${SANDBOX}/bin"
+  export BSD_CHMOD="${SANDBOX}/bin/chmod"
+  chmod() { "${BSD_CHMOD}" "$@"; }
+  export -f chmod
+  seed_raw alpha.md
+  write_secret_note_template
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+  # the directory went through the stand-in, and no other word was read as a file
+  grep -qxF -- "${WIKI_ROOT}/index/withheld" "${BSD_CHMOD_OPERANDS}"
+  ! grep -qxF -- '--' "${BSD_CHMOD_OPERANDS}" || return 1
+
+  grep -q "leaked AKIA""ABCDEFGHIJKLMNOP here" "${WIKI_ROOT}/index/withheld/alpha.md"
+  [ "$(path_mode "${WIKI_ROOT}/index/withheld")" = "700" ]
+  [ "$(path_mode "${WIKI_ROOT}/index/withheld/alpha.md")" = "600" ]
+  [ "$(cut -f1,3,4 "${WIKI_ROOT}/index/compile-skips.tsv")" = "$(printf 'alpha.md\twithheld\tSEC-001')" ]
+  log_body | grep -q "change 'withheld' to 'release'"
+
+  # The next run leaves a withheld note where it is: no note, body and line unchanged.
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  unset -f chmod
+  [ "$status" -eq 0 ]
+  [ "$(notes_file_count)" -eq 0 ]
+  [ -f "${WIKI_ROOT}/index/withheld/alpha.md" ]
+  [ "$(skip_state alpha.md)" = "withheld" ]
+}
+
+@test "a note the owner released is promoted as it was kept, with no model call, and its line reads released" {
+  make_sandbox
+  seed_raw alpha.md
+  seed_skip_line alpha.md release
+  seed_kept_body alpha.md
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+
+  [ ! -e "${STUB_ARGV_DUMP}" ]
+  grep -q '^kept body of alpha.md$' "${NOTES_DIR}/alpha.md"
+  grep -q '^source_raw: alpha.md$' "${NOTES_DIR}/alpha.md"
+  grep -q '^source_url: https://example.test/alpha.md$' "${NOTES_DIR}/alpha.md"
+  [ "$(skip_state alpha.md)" = "released" ]
+  [ ! -e "${WIKI_ROOT}/index/withheld/alpha.md" ]
+  [ -f "${SYNC_MARKER}" ]
+  log_body | grep -q 'released withheld note alpha.md'
+}
+
+@test "a release line that cannot be promoted is refused by name and left as it is" {
+  make_sandbox
+  seed_skip_line ../outside.md release
+  seed_skip_line beta.md release
+  seed_skip_line gamma.md release
+  seed_kept_body beta.md
+  printf 'the note already there\n' >"${NOTES_DIR}/beta.md"
+  printf 'reached from a hand-edited line\n' >"${WIKI_ROOT}/index/outside.md"
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  [[ "${output}" == *"release of ../outside.md refused (its name is not a plain .md basename)"* ]]
+  [[ "${output}" == *"release of beta.md refused (a note of that name already exists)"* ]]
+  [[ "${output}" == *"release of gamma.md refused (its kept body is missing or is not a regular file)"* ]]
+  [ "$(notes_file_count)" -eq 1 ]
+  [ "$(cat "${NOTES_DIR}/beta.md")" = "the note already there" ]
+  [ "$(cut -f3 "${WIKI_ROOT}/index/compile-skips.tsv" | sort -u)" = "release" ]
+  [ -f "${WIKI_ROOT}/index/withheld/beta.md" ]
+  [ ! -e "${SYNC_MARKER}" ]
+}
+
+@test "a kept body whose line the owner deleted is dropped, and one still waiting stays" {
+  make_sandbox
+  seed_kept_body alpha.md
+  seed_kept_body beta.md
+  seed_skip_line beta.md withheld
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  [ ! -e "${WIKI_ROOT}/index/withheld/alpha.md" ]
+  [ -f "${WIKI_ROOT}/index/withheld/beta.md" ]
+  [ "$(notes_file_count)" -eq 0 ]
+}
+
+@test "a scanner that cannot run keeps no body and records a plain skip" {
+  make_sandbox
+  seed_raw alpha.md
+  printf '#!/usr/bin/env bash\nexit 9\n' >"${SANDBOX}/lib/secret-scan.sh"
+
+  run bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 0 ]
+
+  [ "$(notes_file_count)" -eq 0 ]
+  log_body | grep -q 'withheld: secret scan unavailable (rc=9)'
+  [ ! -e "${WIKI_ROOT}/index/withheld" ]
+  [ "$(awk -F '\t' '{ print NF }' "${WIKI_ROOT}/index/compile-skips.tsv")" = "2" ]
+}
+
+# ---------------------------------------------------------------------------
 # Headless auth: the held token reaches the claude call and no other child
 # ---------------------------------------------------------------------------
 
 @test "the headless token reaches the claude call alone: the lock, sync and PG helpers run without it" {
   make_sandbox
   seed_raw alpha.md
-  cp "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/claude-auth-env.sh"
   mkdir -p "${HOME}/.glass-atrium/secrets"
   # the fake token is put together at run time, so the tracked file holds no token-shaped text
   printf 'CLAUDE_CODE_OAUTH_TOKEN=%s-ant-oat01-bats-sandbox-value\n' sk >"${HOME}/.glass-atrium/secrets/claude-auth.env"
@@ -805,4 +1115,18 @@ PY
   grep -qx 'wiki-sync.sh=' "${TOKEN_TRACE}" || { echo "sync trace: $(cat "${TOKEN_TRACE}")"; return 1; }
   grep -qx 'pg-helper=' "${TOKEN_TRACE}" || { echo "PG helper trace: $(cat "${TOKEN_TRACE}")"; return 1; }
   ! grep -Eq '^(wiki-lock\.sh|wiki-sync\.sh|pg-helper)=set$' "${TOKEN_TRACE}" || { echo "a non-claude child saw the token: $(cat "${TOKEN_TRACE}")"; return 1; }
+}
+
+@test "without the login helper beside it the compile stops before the lock, the model call and the report" {
+  make_sandbox
+  seed_raw alpha.md
+  mv -- "${SANDBOX}/lib/claude-auth-env.sh" "${SANDBOX}/lib-aside"
+
+  run env -u GA_ROOT CLAUDE_CODE_OAUTH_TOKEN=fixture-env-token bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 1 ] || { echo "status ${status}: ${output}"; return 1; }
+  [[ "${output}" == *"[wiki-daily-compile] FATAL: cannot source the login helper ${SANDBOX}/lib/claude-auth-env.sh"* ]] || { echo "${output}"; return 1; }
+  local left
+  for left in "${LOCK_TRACE}" "${STUB_ARGV_DUMP}" "${SYNC_MARKER}" "${PG_RECORD}"; do
+    [ ! -e "${left}" ] || { echo "a child ran and left ${left}"; return 1; }
+  done
 }

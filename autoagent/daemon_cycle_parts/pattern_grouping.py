@@ -1,11 +1,10 @@
 """How a cycle's patterns fold into one proposal per agent: the per-agent groups in first-appearance
 order under the agent cap, and the pattern label a consolidated proposal is stored under. Patterns
-in, groups or a label out: the gates that drop patterns and the loop that spends a group stay in
-daemon_cycle.py.
+in, groups or a label out: no gate that drops a pattern and no loop that spends a group lives here.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
-so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -57,7 +56,7 @@ def _consolidated_pattern_label(agent: str, patterns: list[Pattern]) -> str:
     """
     if not patterns:
         return f"{agent} multi-signal consolidation"
-    # _remap_display_label is the SOLE display/persist mutation (D1): the persisted
+    # _remap_display_label is the SOLE display/persist mutation: the persisted
     # pattern_label carries the accurate SOFT label when the pattern-1 FAIL literal
     # (EN+KO) is present, while Pattern.label itself stays FAIL for the anti-fossil
     # gates. Dedup keys on the RAW label so two FAIL-literal patterns collapse before

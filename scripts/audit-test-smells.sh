@@ -15,10 +15,16 @@
 #   7. Emit per-finding lines plus a summary carrying the five counts and the bodies scanned
 #
 # Method of the two advisory counts — neither ever changes the exit status, `--strict` included:
-#   - An ID is `[A-Z]+-?[0-9]+(-[0-9]+)?` or `#[0-9]+`, bounded by a non-word character or line edge
-#     on both sides — the shapes scoped/shared-testing.md → ID ban names (`AC-…`, `T19`, `P0-2`,
-#     `#14`). The optional hyphen admits `AC-4`; a `SHA-256`-style name matches too, and whether it
-#     is an ID stays the reviewer's.
+#   - An ID is a RE_ID_TAG token, bounded by a non-word character or line edge on both sides — the
+#     shapes scoped/shared-testing.md → ID ban names (`AC-…`, `T19`, `P0-2`, `#14`). The optional
+#     hyphen admits `AC-4`, the optional last letter a sub-item (`AC4b`). In lower case only
+#     the tag words of LOWER_TAG_WORDS count (`item4`): a general lower-case pattern matches mostly
+#     names of real things (`python3`, `sha256`, `base64`, `h1`).
+#   - External-name skip: a token that is the name of something outside this repository — a
+#     standard, an algorithm, a vulnerability, a tool's rule code, a common short form — is no ID, in
+#     a title or a header. RE_EXTERNAL_NAME lists the accepted shapes whole (`UTF-8`, `SHA-256`,
+#     `ISO-8601`, `PEP-668`, `FTS5`, `CVE-2021-44228`, `SC2154`, `A11y`); a plan or ticket tag never
+#     belongs in it.
 #   - id_title: a Bats `@test` title, or the first string-literal argument of a single-line `test(`
 #     or `it(` call in a `.ts` file, that carries an ID.
 #   - Product-code skip: a title token is no ID when its whole hyphen-joined code (`VGATE-SIZE-001`,
@@ -34,7 +40,8 @@
 #   - incident_header: a file whose leading comment block — `#`, `//` or `/* */` lines after an
 #     optional shebang and leading blank lines, ending at the first blank or code line — carries an
 #     ID or a `YYYY-MM-DD` date. A `# shellcheck` directive line is tooling and is skipped. The
-#     finding names the first such line, at its own line number.
+#     finding names the first such line, at its own line number. The product-code skip is a title
+#     rule only: a header that names a product code is still a finding.
 #   - Scope: every `.bats` and `.ts` file under SCOPE_DIRS; monitor/test is the only TS root, and
 #     the only optional one.
 #
@@ -130,6 +137,7 @@ SCOPE_DIRS=(
   hooks/test
   scripts/test
   autoagent/test
+  test
   monitor/test
 )
 readonly SCOPE_DIRS
@@ -163,7 +171,13 @@ readonly RE_PIN_LHS='(^|[[:space:]])["'"'"']?([0-9]+)["'"'"']?[[:space:]]+(-eq|-
 readonly RE_PIN_HELPER='assert_equal[[:space:]].*[[:space:]]["'"'"']?([0-9]+)["'"'"']?[[:space:]]*$'
 readonly RE_ASSERTION_HEAD='^(\[|assert_)'
 
-readonly RE_ID_TAG='(^|[^[:alnum:]_])([A-Z]+-?[0-9]+(-[0-9]+)?|#[0-9]+)([^[:alnum:]_]|$)'
+# Lower-case words that are a plan's own numbering and never the name of a real thing; `step`,
+# `plan`, `phase` and `tier` are left out because the product numbers its own steps, plans and tiers.
+readonly LOWER_TAG_WORDS='item|finding|wave'
+# group 2 = the token, group 5 = the character after it (group 4 is the lower-case tag word)
+readonly RE_ID_TAG="(^|[^[:alnum:]_])([A-Z]+-?[0-9]+(-[0-9]+)?[a-z]?|#[0-9]+|(${LOWER_TAG_WORDS})-?[0-9]+)([^[:alnum:]_]|\$)"
+# Whole tokens that name something outside this repository and only look like an ID.
+readonly RE_EXTERNAL_NAME='^(SC[0-9]{4}|UTF-?(8|16|32)|SHA-?(1|224|256|384|512)|MD5|ISO-?[0-9]+|RFC-?[0-9]+|PEP-?[0-9]+|FTS[345]|LLM(0[1-9]|10)|CVE-[0-9]{4}-[0-9]{4,}|A11y|I18n|L10n|K8s|E2e)$'
 readonly RE_DATE_STAMP='(^|[^0-9])[0-9]{4}-[0-9]{2}-[0-9]{2}([^0-9]|$)'
 # shellcheck disable=SC2016  # the backticks match a literal TS template quote, never a substitution
 readonly RE_TS_TITLE='(^|[^[:alnum:]_.$])(test|it)\([[:space:]]*("[^"]*"|'"'"'[^'"'"']*'"'"'|`[^`]*`)'
@@ -326,7 +340,8 @@ header_is_incident() {
     if [[ "${trimmed}" =~ ${RE_SHELLCHECK_DIRECTIVE} ]]; then
       continue
     fi
-    if [[ "${trimmed}" =~ ${RE_ID_TAG} || "${trimmed}" =~ ${RE_DATE_STAMP} ]]; then
+    # shellcheck disable=SC2310  # a line with no tag is the common outcome, not an error
+    if [[ "${trimmed}" =~ ${RE_DATE_STAMP} ]] || text_has_tag "${trimmed}" 0; then
       HEADER_HIT_LINE=$((idx + 1))
       HEADER_HIT_TEXT="${trimmed}"
       return 0
@@ -337,11 +352,18 @@ header_is_incident() {
 
 # True when the title carries an ID: a match whose whole hyphen-joined code no product file defines.
 title_has_id() {
-  local rest="${1}" seen="" left="" code="" after=""
+  text_has_tag "${1}" 1
+}
+
+# True when the text carries an ID. Each match is widened to its whole hyphen-joined code first; a
+# code that names something outside the repository is no ID, and with `skip_product` 1 neither is a
+# code a product file defines.
+text_has_tag() {
+  local rest="${1}" skip_product="${2}" seen="" left="" code="" after=""
   while [[ "${rest}" =~ ${RE_ID_TAG} ]]; do
     code="${BASH_REMATCH[2]}"
     left="${seen}${rest%%"${BASH_REMATCH[0]}"*}${BASH_REMATCH[1]}"
-    after="${BASH_REMATCH[4]}${rest#*"${BASH_REMATCH[0]}"}"
+    after="${BASH_REMATCH[5]}${rest#*"${BASH_REMATCH[0]}"}"
     if [[ "${left}" =~ ${RE_CODE_HEAD} ]]; then
       code="${BASH_REMATCH[2]}${code}"
       left="${left%"${BASH_REMATCH[2]}"}"
@@ -350,8 +372,11 @@ title_has_id() {
       code+="${BASH_REMATCH[1]}"
       after="${after#"${BASH_REMATCH[1]}"}"
     fi
-    # shellcheck disable=SC2310  # an undefined code is the reportable outcome, not an error
-    code_is_defined "${code}" || return 0
+    if [[ ! "${code}" =~ ${RE_EXTERNAL_NAME} ]]; then
+      ((skip_product == 1)) || return 0
+      # shellcheck disable=SC2310  # an undefined code is the reportable outcome, not an error
+      code_is_defined "${code}" || return 0
+    fi
     seen="${left}${code}"
     rest="${after}"
   done

@@ -10,6 +10,8 @@ import type { FastifyBaseLogger } from "fastify";
 
 import { Prisma, type PrismaClient } from "../../generated/prisma/client.js";
 import { buildReconstructedRowFilter } from "../attribution-sources.js";
+import { bigintToNumber, decimalToNumber, formatDateOnly } from "../db-values.js";
+import { DECIDED_RESULTS_SQL, FAILURE_RESULTS_SQL, SUCCESS_RESULTS_SQL } from "../outcomes/literals.js";
 import { TASK_TYPES } from "../task-types.js";
 import { buildWindowFilter, DAY_BUCKET_TIMEZONE, type DayWindow } from "../timezone.js";
 import type {
@@ -21,7 +23,6 @@ import type {
   AgentSuccessRateRow,
   AgentTaskType,
 } from "../types/agents.js";
-import { bigintToNumber, decimalToNumber, formatDateOnly } from "../db-values.js";
 import { buildAgentMembershipFilter, loadCanonicalAgentKeys } from "./registry.js";
 
 // Defensive cap: 9 task_types × 90 days × ~12 agents = 9720 → 10000 absorbs a +1 agent burst.
@@ -172,10 +173,10 @@ export async function loadSuccessRate(
       task_type::text                                                AS task_type,
       (record_ts AT TIME ZONE ${DAY_BUCKET_TIMEZONE}::text)::date     AS event_date,
       COUNT(*) FILTER (
-        WHERE result::text IN ('done', 'done_with_concerns')
+        WHERE result::text IN (${SUCCESS_RESULTS_SQL})
       )::bigint                                                      AS success_count,
       COUNT(*) FILTER (
-        WHERE result::text IN ('blocked', 'fail')
+        WHERE result::text IN (${FAILURE_RESULTS_SQL})
       )::bigint                                                      AS failure_count,
       COUNT(*)::bigint                                               AS total_count,
       COUNT(*) FILTER (
@@ -183,12 +184,12 @@ export async function loadSuccessRate(
       )::bigint                                                      AS reconstructed_count,
       CASE
         WHEN COUNT(*) FILTER (
-          WHERE result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
+          WHERE result::text IN (${DECIDED_RESULTS_SQL})
         ) = 0 THEN NULL
         ELSE (
-          COUNT(*) FILTER (WHERE result::text IN ('done', 'done_with_concerns'))::numeric
+          COUNT(*) FILTER (WHERE result::text IN (${SUCCESS_RESULTS_SQL}))::numeric
           / NULLIF(
-              COUNT(*) FILTER (WHERE result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')),
+              COUNT(*) FILTER (WHERE result::text IN (${DECIDED_RESULTS_SQL})),
               0
             )
         )::numeric(8,6)
@@ -444,29 +445,29 @@ export async function loadReviewFlagByAgent(
     SELECT
       agent,
       COUNT(*) FILTER (
-        WHERE result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
+        WHERE result::text IN (${DECIDED_RESULTS_SQL})
       )::bigint                                                    AS total_count,
       COUNT(*) FILTER (
         WHERE review_flag = true
-          AND result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
+          AND result::text IN (${DECIDED_RESULTS_SQL})
       )::bigint                                                    AS review_flagged_count,
       COUNT(*) FILTER (
         WHERE review_flag = true
-          AND result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
+          AND result::text IN (${DECIDED_RESULTS_SQL})
           AND ${buildReconstructedRowFilter()}
       )::bigint                                                    AS reconstructed_count,
       CASE
         WHEN COUNT(*) FILTER (
-          WHERE result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
+          WHERE result::text IN (${DECIDED_RESULTS_SQL})
         ) = 0 THEN NULL
         ELSE (
           COUNT(*) FILTER (
             WHERE review_flag = true
-              AND result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
+              AND result::text IN (${DECIDED_RESULTS_SQL})
           )::numeric
           / NULLIF(
               COUNT(*) FILTER (
-                WHERE result::text IN ('done', 'done_with_concerns', 'blocked', 'fail')
+                WHERE result::text IN (${DECIDED_RESULTS_SQL})
               ),
               0
             )
@@ -544,7 +545,7 @@ export async function loadFailurePatterns(
         MAX(record_ts)                                            AS last_breakage_at
       FROM core.outcomes
       WHERE ${buildWindowFilter(Prisma.sql`record_ts`, dayWindow)}
-        AND result::text IN ('fail', 'blocked')
+        AND result::text IN (${FAILURE_RESULTS_SQL})
         ${agentMembershipFilter}
       GROUP BY agent
     ),
@@ -572,7 +573,7 @@ export async function loadFailurePatterns(
           COUNT(*)           AS occurrences
         FROM core.outcomes o
         WHERE ${buildWindowFilter(Prisma.sql`o.record_ts`, dayWindow)}
-          AND o.result::text IN ('fail', 'blocked')
+          AND o.result::text IN (${FAILURE_RESULTS_SQL})
           AND o.concerns IS NOT NULL
           AND array_length(o.concerns, 1) > 0
           ${agentMembershipFilterO}

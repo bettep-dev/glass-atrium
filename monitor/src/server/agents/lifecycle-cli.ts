@@ -8,6 +8,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 
 import { putChildStdin } from "../child-stdin.js";
+import { readExecFileFailure } from "../exec-failure.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -61,7 +62,8 @@ export interface CliInvocation {
 // Run the CLI / preview snippet. cwd is pinned at server startup; env (PATH +
 // PYTHONUNBUFFERED) is inherited. stdin carries the preview JSON (commit passes
 // no stdin). Resolves with {code:0,...} on success; a non-zero exit rejects and
-// is normalized by parseCliError into the same shape.
+// is normalized by readExecFileFailure into the same shape (code -1 = spawn error, e.g. python
+// missing or a wrong cwd, treated as infra 500).
 export async function runCli(
   args: string[],
   opts: { timeoutMs: number; stdin?: string },
@@ -80,42 +82,8 @@ export async function runCli(
     const { stdout, stderr } = await child;
     return { code: CLI_EXIT_OK, stdout, stderr };
   } catch (error) {
-    return parseCliError(error);
+    return readExecFileFailure(error);
   }
-}
-
-// Type-safe extraction of exit code + stdout + stderr from a rejected
-// promisified execFile (mirrors improvement/restore-script.ts parseExecFileError). -1 sentinel
-// = spawn error (ENOENT — python missing / cwd wrong), treated as infra 500.
-function parseCliError(error: unknown): CliInvocation {
-  if (typeof error !== "object" || error === null) {
-    return { code: -1, stdout: "", stderr: String(error) };
-  }
-  const record = error as Record<string, unknown>;
-
-  let code = -1;
-  if (typeof record.code === "number") {
-    code = record.code;
-  }
-  const stdout = readStream(record.stdout);
-  let stderr = readStream(record.stderr);
-  if (stderr.length === 0 && typeof record.message === "string") {
-    stderr = record.message;
-  }
-  if (typeof record.code === "string" && stderr.length === 0) {
-    stderr = record.code; // spawn error string code (ENOENT)
-  }
-  return { code, stdout, stderr };
-}
-
-function readStream(raw: unknown): string {
-  if (typeof raw === "string") {
-    return raw;
-  }
-  if (raw instanceof Buffer) {
-    return raw.toString("utf8");
-  }
-  return "";
 }
 
 // CLI HALT stderr carries one or more "HALT: ..." lines (gate reasons joined by

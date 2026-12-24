@@ -7,9 +7,10 @@ import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
@@ -22,7 +23,12 @@ import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
+import { FILE_SCAN_TIMEOUT_MS, createImage, createSessionUpload } from "../src/server/queue/images.js";
+import { putAnswer, putRemoval, putReply, putSendOn } from "../src/server/queue/owner-items.js";
+import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
+import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
+import { claimResume, putSpawnFailed } from "../src/server/queue/resume-claim.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -63,6 +69,11 @@ after(async () => {
   await disconnectPrisma();
   deleteDirectory(fixtureRoot);
 });
+
+/** A whole-number constant of the queue client's library, as its source declares it; NaN when it declares none. */
+function getQueueOpsNumber(name: string): number {
+  return Number(new RegExp(`^readonly ${name}=(\\d+)$`, "m").exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+}
 
 async function buildApp(logger: FastifyServerOptions["logger"] = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger });
@@ -123,6 +134,11 @@ function decisionItem(overrides: Partial<Prisma.QueueItemUncheckedCreateInput> =
     recommendedCode: "R1",
     ...overrides,
   };
+}
+
+/** A decision as the owner's answer leaves it, its record included. */
+function answeredDecisionItem(overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Partial<Prisma.QueueItemUncheckedCreateInput> {
+  return decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata", ...overrides });
 }
 
 function ownerMessageItem(): Partial<Prisma.QueueItemUncheckedCreateInput> {
@@ -500,7 +516,7 @@ describe("register", () => {
     const otherSessionId = await seedSession();
     const id = {
       openDecision: await seedItem(sessionId, decisionItem({ status: "open" })),
-      answeredDecision: await seedItem(sessionId, decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata" })),
+      answeredDecision: await seedItem(sessionId, answeredDecisionItem()),
       answeredReport: await seedItem(sessionId, { status: "answered", answerText: "Rerun the sweep.", answeredAt: new Date(), answerRoute: "reply", answerSignal: "fetch_metadata" }),
       openReport: await seedItem(sessionId, { status: "open" }),
       deliveredDecision: await seedItem(sessionId, decisionItem({ status: "delivered" })),
@@ -821,18 +837,113 @@ describe("post secret scan", () => {
     assert.equal(response.statusCode, 201, response.body);
   });
 
-  test("a post is refused with 503 and stores nothing when the scanner cannot run", async () => {
-    const sessionId = await seedSession();
+  /** Posts one report through an app whose scanner is the given stand-in; an absent body names no file. */
+  async function postWithScanner(sessionId: string, name: string, script?: string): Promise<LightMyRequestResponse> {
+    const scannerPath = path.join(fixtureRoot, `${name}.sh`);
+    if (script !== undefined) writeFileSync(scannerPath, `#!/bin/bash\n${script}\n`, { mode: 0o755 });
     const instance = Fastify({ logger: false });
-    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: path.join(fixtureRoot, "no-such-scanner.sh") });
+    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath });
     await instance.ready();
     try {
-      const response = await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
-      assert.deepEqual([response.statusCode, response.json().error], [503, "scan_unavailable"]);
+      return await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
     } finally {
       await instance.close();
     }
-    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  }
+
+  test("a post is refused with 503 and stores nothing when its scan gives no verdict, and the log names the post route and whether the scan timed out", async (t) => {
+    const rows = [
+      { name: "no-such-scanner", isTimedOut: false },
+      { name: "exits-2", script: "cat > /dev/null\nexit 2", isTimedOut: false },
+      { name: "never-ends", script: "exec sleep 60", isTimedOut: true },
+    ];
+    const warn = t.mock.method(logger, "warn", () => undefined);
+    for (const row of rows) {
+      const sessionId = await seedSession();
+      warn.mock.resetCalls();
+
+      const response = await postWithScanner(sessionId, row.name, row.script);
+
+      assert.deepEqual([response.statusCode, response.json().error], [503, "scan_unavailable"], row.name);
+      assert.equal(response.json().reason, "the secret scan could not run — the post's text was not stored", row.name);
+      assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0, row.name);
+      assert.equal(warn.mock.callCount(), 1, row.name);
+      const [facts, message] = warn.mock.calls[0]?.arguments as unknown as [{ route: string; isTimedOut?: boolean; elapsedMs?: number }, string];
+      assert.deepEqual([facts.route, facts.isTimedOut ?? false], ["post", row.isTimedOut], row.name);
+      // a timer may fire a fraction of a millisecond early → the floor sits just under the limit
+      if (row.isTimedOut) assert.ok((facts.elapsedMs ?? 0) > SCAN.TIMEOUT_MS - 50, `${row.name}: elapsed ${facts.elapsedMs} ms`);
+      assert.ok(!`${JSON.stringify(facts)}${message}`.includes("Every probe passed."), `${row.name}: no scanned text in the log`);
+    }
+  });
+
+  test("a post whose scan takes a little over two seconds is stored", async () => {
+    const sessionId = await seedSession();
+    const response = await postWithScanner(sessionId, "over-two-seconds", "cat > /dev/null\nsleep 2.2\nexit 0");
+    assert.equal(response.statusCode, 201, response.body);
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 1);
+  });
+
+  test("scans asked for at the same moment run at most SCAN.PROCESSES_MAX scanners at once, and each still gets its verdict", async () => {
+    const scanner = path.join(fixtureRoot, "counts-itself.sh");
+    const log = `${scanner}.log`;
+    writeFileSync(scanner, `#!/bin/bash\ncat > /dev/null\necho 1 >> "$0.log"\nsleep 0.3\necho -1 >> "$0.log"\n`, { mode: 0o755 });
+
+    const outcomes = await Promise.all(Array.from({ length: SCAN.PROCESSES_MAX * 3 }, () => scanText(scanner, "Every probe passed.", { route: "post", timeoutMs: 60_000 })));
+
+    let running = 0;
+    const counts = readFileSync(log, "utf8").trim().split("\n").map((step) => (running += Number(step)));
+    assert.deepEqual(new Set(outcomes.map((outcome) => outcome.verdict)), new Set(["clean"]));
+    assert.ok(Math.max(...counts) <= SCAN.PROCESSES_MAX, `${Math.max(...counts)} scanners at once`);
+  });
+
+  test("a scan still waiting for its turn at its limit gives no verdict and starts no scanner", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const held = path.join(fixtureRoot, "never-ends-held.sh");
+    const waiting = path.join(fixtureRoot, "marks-its-start.sh");
+    writeFileSync(held, "#!/bin/bash\nexec sleep 60\n", { mode: 0o755 });
+    writeFileSync(waiting, `#!/bin/bash\ntouch "$0.started"\n`, { mode: 0o755 });
+
+    const holders = Array.from({ length: SCAN.PROCESSES_MAX }, () => scanText(held, "held", { route: "post", timeoutMs: 6_000 }));
+    const outcome = await scanText(waiting, "waiting", { route: "post", timeoutMs: 3_000 });
+    await Promise.all(holders);
+
+    assert.equal(outcome.verdict, "unavailable");
+    assert.equal(existsSync(`${waiting}.started`), false);
+  });
+
+  test("uploads whose file scans never end leave a place in which a post's scan still gets its verdict", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const sessionId = await seedSession();
+    const held = path.join(fixtureRoot, "held-file-scan.sh");
+    const clean = path.join(fixtureRoot, "clean.sh");
+    writeFileSync(held, `#!/bin/bash\necho started >> "$0.log"\nwhile [ ! -e "$0.release" ]; do sleep 0.1; done\nexit 2\n`, { mode: 0o755 });
+    writeFileSync(clean, "#!/bin/bash\ncat > /dev/null\n", { mode: 0o755 });
+    const getStartedCount = () => (existsSync(`${held}.log`) ? readFileSync(`${held}.log`, "utf8").trim().split("\n").length : 0);
+
+    const uploads = Array.from({ length: SCAN.PROCESSES_MAX }, () =>
+      createSessionUpload(path.join(fixtureRoot, "images"), Buffer.from("suite log line one\n"), "run.log", sessionId, held).catch((error: unknown) => error),
+    );
+    const deadline = Date.now() + FILE_SCAN_TIMEOUT_MS;
+    while (getStartedCount() < SCAN.FILE_PROCESSES_MAX && Date.now() < deadline) await delay(20);
+    const outcome = await scanText(clean, "Every probe passed.", { route: "post" });
+    const startedCount = getStartedCount();
+    writeFileSync(`${held}.release`, "");
+    await Promise.all(uploads);
+
+    assert.deepEqual([outcome.verdict, startedCount], ["clean", SCAN.FILE_PROCESSES_MAX]);
+  });
+
+  describe("a scan limit leaves the queue client at least two seconds of its request limit to get the refusal", () => {
+    const rows = [
+      { name: "a post or a relay", scanMs: SCAN.TIMEOUT_MS, clientLimit: "QUEUE_OPS_MAX_TIME_S" },
+      { name: "an attachment", scanMs: FILE_SCAN_TIMEOUT_MS, clientLimit: "QUEUE_UPLOAD_MAX_TIME_S" },
+    ];
+    for (const row of rows) {
+      test(row.name, () => {
+        const clientMaxS = getQueueOpsNumber(row.clientLimit);
+        assert.ok(row.scanMs + 2_000 <= clientMaxS * 1_000, `scan ${row.scanMs} ms, client ${clientMaxS} s`);
+      });
+    }
   });
 });
 
@@ -1277,7 +1388,7 @@ describe("pending count (listener read)", () => {
   });
 
   test("the answered-ids bound is what one queue CLI pull drains: its pull rounds times the claim batch", () => {
-    const rounds = Number(/^readonly QUEUE_PULL_ROUNDS_MAX=(\d+)$/m.exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+    const rounds = getQueueOpsNumber("QUEUE_PULL_ROUNDS_MAX");
 
     assert.equal(ANSWERED_IDS_LIMIT, rounds * PULL.BATCH_LIMIT);
   });
@@ -1396,16 +1507,17 @@ describe("withdraw", () => {
     }
   });
 
-  test("refuses an owner message or a peer's relay in every withdrawable state and leaves it in place", async () => {
+  test("refuses an owner message, a peer's relay or an answer the owner sent on to the session in every withdrawable state and leaves it in place", async () => {
     const sessionId = await seedSession();
     const peer = await seedSession();
     const kinds = [
-      { name: "owner message", fields: ownerMessageItem() },
-      { name: "relay", fields: { kind: "relay" as const, fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green." } },
+      { name: "owner message", getFields: async () => ownerMessageItem() },
+      { name: "relay", getFields: async () => ({ kind: "relay" as const, fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green." }) },
+      { name: "sent-on answer", getFields: async () => answeredDecisionItem({ sentOnFromId: await seedItem(peer, answeredDecisionItem()) }) },
     ];
     for (const kind of kinds) {
       for (const status of ["answered", "unacked", "held", "expired", "resume_pending"] as const) {
-        const itemId = await seedItem(sessionId, { ...kind.fields, status });
+        const itemId = await seedItem(sessionId, { ...(await kind.getFields()), status });
         const response = await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
         assert.deepEqual([response.statusCode, response.json().error], [409, "not_withdrawable"], `${kind.name} ${status}`);
         assert.equal(await getStatus(itemId), status, `${kind.name} ${status}`);
@@ -1413,6 +1525,17 @@ describe("withdraw", () => {
     }
   });
 });
+
+type Claim = { id: { item: number; msg: string }; source: string; isSentOn: boolean };
+
+/** Every pull row of the item past its ack deadline, as when the session's response never arrived. */
+async function lapsePullRows(itemId: number): Promise<void> {
+  const now = Date.now();
+  await getPrisma().queueDelivery.updateMany({
+    where: { itemId: BigInt(itemId) },
+    data: { sentAt: new Date(now - PULL.ACK_WINDOW_MS - 2_000), ackDeadlineAt: new Date(now - 2_000) },
+  });
+}
 
 describe("monitor withdrawal notice", () => {
   const NOTICE =
@@ -1427,15 +1550,6 @@ describe("monitor withdrawal notice", () => {
     assert.equal(posted.statusCode, 201, posted.body);
     secretRequests.delete(requestId);
     return { itemId: posted.json().id, line, hash: getLineHash(line) };
-  };
-  type Claim = { id: { item: number; msg: string }; source: string };
-  /** Every pull row of the item past its ack deadline, as when the session's response never arrived. */
-  const lapsePullRows = async (itemId: number): Promise<void> => {
-    const now = Date.now();
-    await getPrisma().queueDelivery.updateMany({
-      where: { itemId: BigInt(itemId) },
-      data: { sentAt: new Date(now - PULL.ACK_WINDOW_MS - 2_000), ackDeadlineAt: new Date(now - 2_000) },
-    });
   };
 
   test("a session's wait poll claims the monitor's withdrawal once, as source monitor; the next poll claims nothing", async () => {
@@ -1583,6 +1697,229 @@ describe("monitor withdrawal notice", () => {
 
     assert.deepEqual([response.statusCode, response.json().error], [409, "withdrawn_by_monitor"], response.body);
     assert.match(response.json().reason, /^the monitor already withdrew this item/);
+  });
+});
+
+// a real 3 × 2 PNG (queue.images.route.test.ts → IMAGE.png)
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==", "base64");
+const SIGNAL = "fetch_metadata";
+
+const pull = async (sessionId: string): Promise<Claim[]> => (await send("POST", "/api/queue/pending", { sessionId })).json().items;
+const ack = async (itemId: number, sessionId: string, msgId: string | undefined) => (await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId })).json().result;
+const setLive = (sessionId: string) => getPrisma().queueSession.update({ where: { sessionId }, data: { state: "live", exitReason: null } });
+
+/** The session ends without taking its answer, and a pass moves the item toward a resume. */
+async function endSession(sessionId: string): Promise<void> {
+  await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+  await sweepSessions(sessionId);
+}
+
+/** Sends the item's answer on to the receiver through the owner's own write; returns the new item's id. */
+async function sendItemOn(itemId: number, receiver: string): Promise<number> {
+  let newId = 0;
+  await putSendOn(itemId, receiver, async (_tx, facts) => { newId = facts.sentOn.itemId; });
+  return newId;
+}
+
+/** An image uploaded for the owner, or for a session, its links and row removed after the test. */
+async function seedImage(t: TestContext, name: string, uploaderSessionId: string | null): Promise<{ id: string }> {
+  const image = await createImage(path.join(fixtureRoot, "images"), PNG, name, uploaderSessionId);
+  t.after(async () => {
+    await getPrisma().queueItemImage.deleteMany({ where: { imageId: image.id } });
+    await getPrisma().queueImage.delete({ where: { id: image.id } });
+  });
+  return image;
+}
+
+describe("owner withdrawal notice", () => {
+  const removal = {
+    act: "removes",
+    reason: "owner_removed",
+    notice: "The owner removed this item. It is closed: it gives you no answer and no order, and nothing in it is approved. Do not act on any answer or order you read from it before. If your work still needs the owner, post a new item.",
+    withdraw: (itemId: number): Promise<unknown> => putRemoval(itemId, async () => undefined),
+  };
+  const sending = {
+    act: "sends on",
+    reason: "owner_sent_on",
+    notice: "The owner sent this item's answer to another session. The item is closed for you: it gives you no answer, and nothing in it is approved for this session. Do not act on any answer you read from it before. If your work still needs the owner, post a new item.",
+    withdraw: async (itemId: number): Promise<unknown> => sendItemOn(itemId, await seedSession()),
+  };
+
+  /** One owner act per kind through the owner's own write; `secret` is text only the owner supplied, `words` the title and body left to read. */
+  const acts = [
+    {
+      name: "a decision it answered",
+      secret: "Redis, but cap it at 256 MB.",
+      words: ["Pick the cache backend", "Two options fit the measured load."],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const itemId = Number(await seedItem(sessionId, decisionItem()));
+        await putAnswer(itemId, { code: "R2", text, attachmentIds }, SIGNAL);
+        return itemId;
+      },
+      withdrawals: [removal, sending],
+    },
+    {
+      name: "a report it replied to",
+      secret: "Merge it after the rebase.",
+      words: ["Build finished", "All 12 suites green."],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const itemId = Number(await seedItem(sessionId));
+        await putReply(itemId, { text, attachmentIds }, SIGNAL);
+        return itemId;
+      },
+      withdrawals: [removal, sending],
+    },
+    {
+      name: "an order, whose title and body are the owner's words",
+      secret: "Delete the three stale branches.",
+      words: ["", ""],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const { items } = await createMessages({ sessionIds: [sessionId], text, attachmentIds }, SIGNAL);
+        return items[0]?.id ?? 0;
+      },
+      withdrawals: [removal],
+    },
+  ];
+  const reads = acts.flatMap(({ withdrawals, ...given }) => withdrawals.map((withdrawal) => ({ ...given, withdrawal })));
+  for (const { name, secret, words, act, withdrawal } of reads) {
+    test(`once the owner ${withdrawal.act} ${name}, its session reads the fixed notice and neither the owner's words nor the owner's image`, async (t) => {
+      const sessionId = await seedSession();
+      const image = await seedImage(t, "branch-graph.png", null);
+      const itemId = await act(sessionId, secret, [image.id]);
+      const readItem = () => send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`);
+      const getOwnerFacts = (body: string) => [secret, image.id].filter((fact) => body.includes(fact));
+      const before = await readItem();
+      await endSession(sessionId);
+
+      await withdrawal.withdraw(itemId);
+      const after = await readItem();
+
+      assert.deepEqual([getOwnerFacts(before.body), getOwnerFacts(after.body)], [[secret, image.id], []], "readable before, withheld after");
+      const item = after.json();
+      assert.deepEqual(
+        [item.status, item.withdrawReason, item.notice, item.source, item.answer, item.attachments, item.title, item.body],
+        ["withdrawn", withdrawal.reason, withdrawal.notice, "monitor", { code: null, text: null }, [], ...words],
+      );
+    });
+  }
+
+  test("a returning session claims the removal once, never as the owner's word, and only its first ack is first", async () => {
+    const sessionId = await seedSession();
+    const itemId = Number(await seedItem(sessionId, ownerMessageItem()));
+    await endSession(sessionId);
+    await removal.withdraw(itemId);
+    await setLive(sessionId);
+
+    const [claims, repeat] = [await pull(sessionId), await pull(sessionId)];
+    const acks = [await ack(itemId, sessionId, claims[0]?.id.msg), await ack(itemId, sessionId, claims[0]?.id.msg)];
+
+    assert.deepEqual([claims.map((claim) => [claim.id.item, claim.source]), repeat, acks], [[[itemId, "monitor"]], [], ["first", "already_handled"]]);
+    assert.deepEqual([await getStatus(BigInt(itemId)), await pull(sessionId)], ["withdrawn", []]);
+  });
+
+  test("a session back inside the ack window of the pull that carried the answer is told of the removal at its next pull, and that claim alone then holds the notice", async () => {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+    const getWaiting = async (): Promise<number[]> => (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json().answeredItemIds;
+    await pull(sessionId);
+    await endSession(sessionId);
+    await removal.withdraw(itemId);
+    await setLive(sessionId);
+
+    const [waiting, claims] = [await getWaiting(), await pull(sessionId)];
+    const [waitingBesideClaim, repeat] = [await getWaiting(), await pull(sessionId)];
+
+    assert.deepEqual([waiting, claims.map((claim) => [claim.id.item, claim.source])], [[itemId], [[itemId, "monitor"]]]);
+    assert.deepEqual([waitingBesideClaim, repeat], [[], []]);
+  });
+
+  /** Each hands the answer to its session, which ends with it unacked, and returns that delivery's msg id. */
+  const deliveries = [
+    {
+      route: "pull",
+      deliver: async (sessionId: string) => {
+        const [claim] = await pull(sessionId);
+        await endSession(sessionId);
+        return claim?.id.msg;
+      },
+    },
+    {
+      route: "resume",
+      deliver: async (sessionId: string) => {
+        await endSession(sessionId);
+        const claim = await claimResume(sessionId, new Date());
+        assert.ok(claim !== null, "the resume claimed the answer");
+        await putSpawnFailed(claim);
+        return claim.items[0]?.msgId;
+      },
+    },
+  ];
+  const lateAcks = deliveries.flatMap((delivery) => [removal, sending].map((withdrawal) => ({ ...delivery, withdrawal })));
+  for (const { route, deliver, withdrawal } of lateAcks) {
+    test(`an ack of the ${route} that carried the answer before the owner ${withdrawal.act} the item is already handled, and the notice still waits for its own claim`, async () => {
+      const sessionId = await seedSession();
+      const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+      const answerMsgId = await deliver(sessionId);
+      await withdrawal.withdraw(itemId);
+      await setLive(sessionId);
+
+      const late = await ack(itemId, sessionId, answerMsgId);
+      const claims = await pull(sessionId);
+      const lateBesideNotice = await ack(itemId, sessionId, answerMsgId);
+      const own = await ack(itemId, sessionId, claims[0]?.id.msg);
+
+      assert.deepEqual([late, claims.map((claim) => claim.id.item), lateBesideNotice, own], ["already_handled", [itemId], "already_handled", "first"]);
+    });
+  }
+});
+
+describe("an answer the owner sent on to this session", () => {
+  const readItem = (itemId: number, sessionId: string) => send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`);
+
+  test("reads as the owner's answer to another session's question, with the owner's image and nothing of the other session's", async (t) => {
+    const [asker, receiver] = [await seedSession(), await seedSession()];
+    const [upload, image] = [await seedImage(t, "failing-run.png", asker), await seedImage(t, "branch-graph.png", null)];
+    const report = { kind: "report", sessionId: asker, title: "Build finished", body: "All 12 suites green.", attachmentIds: [upload.id] };
+    const itemId: number = (await send("POST", "/api/queue/items", report)).json().id;
+    await putReply(itemId, { text: "Merge it after the rebase.", attachmentIds: [image.id] }, SIGNAL);
+    await endSession(asker);
+
+    const newId = await sendItemOn(itemId, receiver);
+    const claims = await pull(receiver);
+    const read = await readItem(newId, receiver);
+
+    assert.deepEqual(claims.map((claim) => [claim.id.item, claim.source, claim.isSentOn]), [[newId, "owner", true]]);
+    const item = read.json();
+    assert.deepEqual(
+      [item.isSentOn, item.source, item.notice, item.title, item.body, item.answer.text, item.attachments.map((view: { id: string }) => view.id), item.uploads],
+      [true, "owner", null, report.title, report.body, "Merge it after the rebase.", [image.id], []],
+    );
+    assert.deepEqual([asker, upload.id].filter((fact) => read.body.includes(fact)), [], "neither the other session nor its upload is named");
+    const links = await getPrisma().queueItemImage.findMany({ where: { itemId: BigInt(newId) }, select: { imageId: true } });
+    assert.deepEqual(links, [{ imageId: image.id }], "the other session's upload is not linked");
+  });
+
+  test("an approval counts once, on the first ack of its first delivery, and stays an approval", async () => {
+    const [asker, receiver] = [await seedSession({ state: "exited", exitReason: "ended" }), await seedSession()];
+    const approval = answeredDecisionItem({ isApprovalClass: true, status: "unacked" });
+    const newId = await sendItemOn(Number(await seedItem(asker, approval)), receiver);
+
+    const [claim] = await pull(receiver);
+    const { isApprovalClass, answer } = (await readItem(newId, receiver)).json();
+    const acks = [await ack(newId, receiver, claim?.id.msg), await ack(newId, receiver, claim?.id.msg)];
+
+    assert.deepEqual([isApprovalClass, answer, acks], [true, { code: "R2", text: null }, ["first", "already_handled"]]);
+    assert.deepEqual([await getStatus(BigInt(newId)), await pull(receiver)], ["delivered", []]);
+  });
+
+  test("an answer to the session's own question is not marked as sent on", async () => {
+    const sessionId = await seedSession();
+    const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+
+    const claims = await pull(sessionId);
+
+    assert.deepEqual([claims.map((claim) => claim.isSentOn), (await readItem(itemId, sessionId)).json().isSentOn], [[false], false]);
   });
 });
 

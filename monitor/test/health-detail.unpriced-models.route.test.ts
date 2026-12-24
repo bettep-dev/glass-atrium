@@ -7,7 +7,7 @@ import test, { after, before, describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -22,6 +22,9 @@ import type {
   HealthUnpricedModelsResponse,
   UnpricedModelEntry,
 } from "../src/server/types/health-detail.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const UNPRICED_MODELS_DIR_PREFIX = "unpriced-models-";
 
 // The model-id facts every pricing copy derives on its own (skip list, loader fold) — the same
 // table the hook, loader and roster-check suites read.
@@ -45,7 +48,7 @@ let pricingPath: string;
 const previousPricingPath = process.env.PRICING_SOT_PATH;
 
 before(async () => {
-  pricingDir = await mkdtemp(path.join(tmpdir(), "unpriced-models-"));
+  pricingDir = await mkdtemp(path.join(tmpdir(), UNPRICED_MODELS_DIR_PREFIX));
   pricingPath = path.join(pricingDir, "pricing.json");
   const row = { input: 3.0, output: 15.0, cache_read: 0.3, cache_creation: 3.75 };
   await writeFile(pricingPath, JSON.stringify({ models: { [PRICED_MODEL]: row } }), "utf8");
@@ -59,7 +62,7 @@ after(async () => {
   if (previousPricingPath === undefined) delete process.env.PRICING_SOT_PATH;
   else process.env.PRICING_SOT_PATH = previousPricingPath;
   await app.close();
-  await rm(pricingDir, { recursive: true, force: true });
+  deleteTempDirectory(pricingDir, UNPRICED_MODELS_DIR_PREFIX);
   await disconnectPrisma();
 });
 

@@ -10,13 +10,12 @@
 #   4 = claude binary not found · 5 = git status failed on the default-mode scan
 #   6 = shared path guard (scripts/lib/path-guard.sh) missing — nothing is scanned
 #
-# why this arg combo (the headless `claude -p` eval invocation further below) — plan pin E1:
+# why this arg combo (the headless `claude -p` eval invocation further below):
 #   --tools "Read,Glob,Grep" → Write-less by design: a read-only eval needs no write tool
 #   cwd "$AGENTS_DIR" → an OWNED dir, never /tmp: --setting-sources project,local resolves against cwd
 #   a world-writable cwd would let any local user plant .claude settings into the run — vector absent here
 #   --permission-mode dontAsk + --allowedTools Read,Glob,Grep → the three read tools are
-#   pre-approved (no prompt-stall on a headless cron) and anything else is DENIED, never granted:
-#   the former bypassPermissions also auto-granted every MCP tool the run could see
+#   pre-approved (no prompt-stall on a headless cron) and anything else is DENIED, never granted
 #   --strict-mcp-config → no MCP surface at all: MCP servers are found by an upward walk from the
 #   cwd, and the --tools allowlist bounds built-in tools only
 #   residual: the read tools still reach files outside the agents dir; the eval answer is only

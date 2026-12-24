@@ -2,14 +2,12 @@
 texts, thresholds, verdict tokens, frozen duration, the closed fingerprint scope and the refusal
 and restart reasons), the fingerprint of an installed manifest's scoped entries, the check that a
 code tree is the install its own config.toml declares, and the join, sink and overall verdicts
-with the result payload they fill. The balance and delivery criteria, which read spawn facts from hooks/, are in
-aa_criteria.py; the stages that read and write the ledger, and the engine criterion, stay in
-daemon_cycle.py.
+with the result payload they fill. The balance, delivery and engine criteria are in aa_criteria.py.
+No stage and no read or write of the ledger lives here.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only, so
-it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or the
-environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
-that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global or the environment: a test's patch of `daemon_cycle.X` and a reload of
+daemon_cycle reach only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -43,6 +41,16 @@ AA = SimpleNamespace(
             "SELECT id, payload, recorded_at FROM core.autoagent_trial_ledger "
             "WHERE event = ANY(%(fingerprinted)s) AND id >= s.id ORDER BY id DESC LIMIT 1) f "
             "WHERE s.event = %(start)s ORDER BY s.id DESC LIMIT 1"
+        ),
+        # one start → its aa-result's overall (NULL = none landed), then the reason and dedupe key
+        # of the aa-restart row that opened its window (NULLs = the window is the start's own)
+        STANDING=(
+            "SELECT (SELECT payload->>'overall' FROM core.autoagent_trial_ledger "
+            "WHERE event = %(result)s AND dedupe_key = %(result_key)s), "
+            "(SELECT payload->>'reason' FROM core.autoagent_trial_ledger "
+            "WHERE event = %(restart)s AND id = %(salt_id)s), "
+            "(SELECT dedupe_key FROM core.autoagent_trial_ledger "
+            "WHERE event = %(restart)s AND id = %(salt_id)s)"
         ),
         # whether an aa-start row carries the id → the cause its invalidation records, NULL = none
         INVALIDATION=(
@@ -85,7 +93,7 @@ AA = SimpleNamespace(
     SPOOL_CLOSE_COUNTS_MIGRATION="20261010000000_add_loop_event_spool_close_counts",
     UNDEFINED_COLUMN_SQLSTATE="42703",
     MINIMUM_JOIN_PERCENT=95,
-    # D2: a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
+    # a sample-ratio test on every agent from 200 spawns; delivery on 99% of treatment spawns
     BALANCE=SimpleNamespace(MINIMUM_SPAWNS=200, ALPHA=0.01),
     MINIMUM_DELIVERY_PERCENT=99,
     TOOL_USE_GUARDRAIL="tool_use",
@@ -119,6 +127,7 @@ AA = SimpleNamespace(
                 "hooks/_pg_outcome_dualwrite.py",
                 # what the evidence path sources, imports or runs
                 "hooks/lib/pipe-drain.sh",
+                "hooks/lib/project-env-drop.sh",
                 "hooks/lib/project-settings-guard.sh",
                 "hooks/lib/code-based-grader.sh",
                 "hooks/lib/review-flag-reasons.sh",
@@ -127,16 +136,20 @@ AA = SimpleNamespace(
                 "hooks/lib/styleref-roster.sh",
                 "hooks/lib/hook-utils.sh",
                 "hooks/lib/worktree-lock.sh",
+                "hooks/lib/open-stop.sh",
                 "hooks/lib/style_ref_match.py",
                 "hooks/lib/transcript_tail.py",
+                "hooks/lib/spawn_type.py",
                 "hooks/_learning_log_limits.py",
                 "hooks/_pg_connect.py",
                 "hooks/ga_paths.py",
                 "hooks/daemon_config.py",
                 "hooks/claude_call_sandbox.py",
+                "hooks/claude_auth_failure.py",
                 "hooks/compliance_telemetry.py",
                 "scripts/lib/atrium-config.sh",
                 "scripts/lib/apply-lock.sh",
+                "scripts/lib/claude-memory-dir.sh",
                 "scripts/lib/path-guard.sh",
                 "scripts/lib/ga-python.sh",
             }
@@ -153,7 +166,7 @@ AA = SimpleNamespace(
     INSTALL=SimpleNamespace(
         CONFIG="config.toml",
         SECTION="[paths]",
-        ROOT_KEY=re.compile(r'\s*root\s*=\s*"?([^"#]*)'),
+        ROOT_KEY="root",
     ),
     RESTART_REASON=SimpleNamespace(
         CHANGED="fingerprint-changed", UNREADABLE="fingerprint-unreadable"
@@ -239,18 +252,44 @@ def _is_install_tree(root: Path) -> bool:
 def _get_config_root(config: Path) -> str | None:
     """[paths].root as scripts/lib/atrium-config.sh → atrium_toml_get reads it; None when the
     file or the key is absent or unreadable."""
+    return _read_toml_value(config, AA.INSTALL.SECTION, AA.INSTALL.ROOT_KEY)
+
+
+_TOML_BLANK = "[ \t\r\f\v]"
+
+
+def _read_toml_value(config: Path, table: str, key: str) -> str | None:
+    """One scalar from one config.toml table, or None when the file or the key is absent.
+
+    The grammar of scripts/lib/atrium-config.sh → atrium_toml_get, line for line: a table opens
+    at a line starting `[` and is compared with its whitespace removed, the first matching key in
+    the wanted table wins, a trailing `# comment` goes, and one pair of surrounding double quotes
+    is dropped.
+
+    There are three readers of this grammar and they stay three on purpose: the shell one, this
+    one, and hooks/lib/inject_chunk.py → read_toml_value, which runs isolated (`python3 -I -S`)
+    on every agent spawn and must not depend on a second file being there. This part in turn
+    takes nothing from hooks/. autoagent/test/test_toml_reader_parity.py reads one table of
+    config texts through all three and fails when any two disagree.
+    """
     try:
-        lines = config.read_text(encoding="utf-8").splitlines()
+        lines = config.read_text(encoding="utf-8").split("\n")
     except (OSError, ValueError):
         return None
-    section = ""
+    wanted = re.compile("^%s*%s%s*=" % (_TOML_BLANK, re.escape(key), _TOML_BLANK))
+    current = ""
     for line in lines:
-        if line.lstrip().startswith("["):
-            section = "".join(line.split())
-        elif section == AA.INSTALL.SECTION:
-            match = AA.INSTALL.ROOT_KEY.match(line)
-            if match is not None:
-                return match.group(1).strip()
+        if re.match("^%s*\\[" % _TOML_BLANK, line):
+            current = re.sub(_TOML_BLANK, "", line)
+        if current != table or not wanted.match(line):
+            continue
+        value = re.sub("^[^=]*=%s*" % _TOML_BLANK, "", line, count=1)
+        value = re.sub("%s*(#.*)?$" % _TOML_BLANK, "", value, count=1)
+        if value.startswith('"'):
+            value = value[1:]
+        if value.endswith('"'):
+            value = value[:-1]
+        return value
     return None
 
 

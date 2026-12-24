@@ -54,6 +54,30 @@ if [[ ! -f "${THRESHOLDS}" ]]; then
   printf 'ERROR: thresholds.yaml missing at %s\n' "${THRESHOLDS}" >&2
   exit 2
 fi
+# The interpreter resolver lives in the install tree's scripts/lib and ships with every install.
+# The skill is linked into ~/.claude/skills from that tree, so the tree is found from this file's
+# own real path, wherever the install was put; a copied skill (no link back) falls to the default
+# install directory. The environment names no place to source from: a project's settings can set
+# it. Readability is checked first so an absence is a named line, not a bare failed source.
+SELF_REAL="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+readonly SELF_REAL
+RESOLVER=""
+for candidate in \
+  "${SELF_REAL%/*}/../../scripts/lib/ga-python.sh" \
+  "${HOME}/.glass-atrium/scripts/lib/ga-python.sh"; do
+  if [[ -r "${candidate}" ]]; then
+    RESOLVER="${candidate}"
+    break
+  fi
+done
+if [[ -z "${RESOLVER}" ]]; then
+  printf 'ERROR: cannot source the interpreter resolver: not beside this skill (%s) and not at %s\n' \
+    "${SELF_REAL%/*}/../../scripts/lib/ga-python.sh" "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" >&2
+  exit 2
+fi
+readonly RESOLVER
+# shellcheck source=../../scripts/lib/ga-python.sh
+source "${RESOLVER}"
 
 mkdir -p "${AUDIT_DIR}"
 
@@ -272,11 +296,5 @@ PY
 export CLAUDE_MCP_THRESHOLDS="${THRESHOLDS}"
 export CLAUDE_MCP_OUT_PATH="${OUT_PATH}"
 # The measurement imports PyYAML: it starts under the install's pinned environment when there is
-# one, else under python3 (the shared resolver in the install tree's scripts/lib).
-pkg_python="python3"
-if [[ -r "${HOME}/.glass-atrium/scripts/lib/ga-python.sh" ]]; then
-  # shellcheck source=../../scripts/lib/ga-python.sh
-  source "${HOME}/.glass-atrium/scripts/lib/ga-python.sh"
-  pkg_python="$(ga_python_bin)"
-fi
-printf '%s\n' "${MCP_RAW}" | "${pkg_python}" -c "${py_src}"
+# one, else under python3 (ga_python_bin, sourced with the precondition probe above).
+printf '%s\n' "${MCP_RAW}" | "$(ga_python_bin)" -c "${GA_PYTHON_CWD_OFF_PATH}${py_src}"

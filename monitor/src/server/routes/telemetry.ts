@@ -310,14 +310,12 @@ async function handleList(
   try {
     const {
       rows,
-      summaryTotal,
-      summarySelected,
-      summaryUnselected,
-      overallFpRate,
+      summary,
+      overallFalsePositiveRate,
       falsePositiveRows,
     } = await loadActivationList(prisma, scope, parsed.limit, parsed.offset);
-    // total == summaryTotal (COUNT(*) over the same WHERE).
-    const total = summaryTotal;
+    // total == summary.total (COUNT(*) over the same WHERE).
+    const total = summary.total;
 
     request.log.info(
       {
@@ -334,10 +332,10 @@ async function handleList(
       total,
       rows,
       summary: {
-        total_activations: summaryTotal,
-        selected_count: summarySelected,
-        unselected_count: summaryUnselected,
-        overall_false_positive_rate: overallFpRate,
+        total_activations: summary.total,
+        selected_count: summary.selected,
+        unselected_count: summary.unselected,
+        overall_false_positive_rate: overallFalsePositiveRate,
         false_positive_by_dimension: falsePositiveRows,
       },
       filter: {

@@ -49,6 +49,7 @@ import _pg_stub_backend as stub
 import daemon_cycle as dc
 import trial_design
 from _outcome_signal import (
+    FLOOR_CAUSE_PASSED,
     FloorResult,
     SpawnFacts,
     WindowCount,
@@ -133,7 +134,7 @@ def _build_design_effect_payload(
 
 def _floor(verdict: str = "pass", baseline: WindowCount = _BASELINE) -> FloorResult:
     window = WindowCount(spawns=6, events=6, sessions=6)
-    return FloorResult(verdict, window, window, baseline, 0, 0)
+    return FloorResult(verdict, window, window, baseline, 0, 0, FLOOR_CAUSE_PASSED)
 
 
 def _get_power_inputs(
@@ -765,7 +766,7 @@ class CheckPatternPowerTest(_StageFixture):
         for name, instant in rows:
             with (
                 self.subTest(name),
-                mock.patch.object(dc, "_get_utc_now", lambda at=instant: at),
+                mock.patch.object(dc.clock, "_get_utc_now", lambda at=instant: at),
             ):
                 counts, _ = self._check([_pattern(_AGENT.PASSING, 1)])
                 self.assertEqual(sum(counts.values()), 0)
@@ -850,7 +851,7 @@ class TrialDesignImportFailureTest(unittest.TestCase):
             "sys.path[:0] = sys.argv[1:]",
             "sys.modules['trial_design'] = None",
             "import daemon_cycle as dc",
-            "print(isinstance(dc._TRIAL_DESIGN_IMPORT_EXC, ImportError))",
+            "print(isinstance(dc.lib_access._TRIAL_DESIGN_IMPORT_EXC, ImportError))",
         )
     )
 

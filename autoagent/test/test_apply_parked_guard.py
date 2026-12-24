@@ -38,6 +38,7 @@ for _anchor in (_HOOKS_DIR, _AUTOAGENT_DIR, _STUB_DIR):
 
 import _pg_stub_backend as stub  # noqa: E402
 import daemon_cycle as dc  # noqa: E402
+from daemon_cycle_parts import parked_guard  # noqa: E402
 
 _SEALS: list = []
 
@@ -50,7 +51,7 @@ def setUpModule() -> None:
     """A missed per-test patch fails loudly instead of reading or writing live PG."""
     _SEALS.extend(
         [
-            mock.patch.object(dc, "_invoke_pg_helper", _refuse),
+            mock.patch.object(dc.loop_emit, "_invoke_pg_helper", _refuse),
             mock.patch.object(dc.pg_access, "_pg_connect", _refuse, create=True),
             mock.patch.object(dc.pg_access, "_pg_read_coverage_patterns", _refuse, create=True),
         ]
@@ -111,8 +112,8 @@ def _run_guard(
     write = mock.Mock(side_effect=write_error, return_value=rejected_ids or [])
     stdout, stderr = io.StringIO(), io.StringIO()
     with (
-        mock.patch.object(dc, "get_coverage_rows_by_agent", return_value=coverage),
-        mock.patch.object(dc, "update_parked_proposal_status", write),
+        mock.patch.object(parked_guard, "get_coverage_rows_by_agent", return_value=coverage),
+        mock.patch.object(parked_guard, "update_parked_proposal_status", write),
         mock.patch.object(sys, "stdin", io.StringIO(stdin_text)),
         contextlib.redirect_stdout(stdout),
         contextlib.redirect_stderr(stderr),

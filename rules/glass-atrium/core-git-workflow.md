@@ -85,10 +85,7 @@ Applies to all agents.
 | `rebase -i` / `add -i` | Not used — the agent shell cannot drive interactive mode |
 
 - Honest backing: the guard matches fixed spellings; a spelling outside them passes it, and the rule still binds that spelling. Examples that pass:
-  - a git global option before the subcommand — `git -C <path> …`, `git -c <k=v> …`
-  - a bare `clean -f` or `clean -df`
   - `checkout -- .` and `restore -- .`
-  - a `+<refspec>` push
 
 ## Rationalization Rejection (Git)
 

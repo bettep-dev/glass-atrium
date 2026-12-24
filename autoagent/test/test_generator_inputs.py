@@ -433,6 +433,7 @@ def _get_evidence(*, spawn_count: int = 1, attribution: str = "hook-input") -> d
         baseline=sig.WindowCount(spawns=120, events=3, sessions=3),
         unjoinable=0,
         pending=0,
+        cause=sig.FLOOR_CAUSE_PASSED,
     )
     spawn = sig.TriggeringSpawn(
         agent_id="agent-1",

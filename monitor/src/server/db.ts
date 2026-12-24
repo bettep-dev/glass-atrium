@@ -1,12 +1,25 @@
-// Prisma 7 client singleton via @prisma/adapter-pg driver-adapter pattern.
+// The process's one database pool and the two Prisma 7 clients on it (@prisma/adapter-pg): page reads get a bounded share, all other work the whole pool.
 // connectionString = Unix-socket URL (host=/tmp), set in .env; generated client at src/generated/prisma/.
 
 import { PrismaPg } from "@prisma/adapter-pg";
+import pg from "pg";
+
 import { PrismaClient } from "../generated/prisma/client.js";
 import { logger } from "./logger.js";
+import { PageReadPool, isPageRead } from "./page-reads.js";
 import { assertTestDatabaseSelected } from "./test-db-guard.js";
 
-let prismaSingleton: PrismaClient | null = null;
+interface Database {
+  pool: pg.Pool;
+  /**
+   * Two clients, not one over a pool that asks who is calling: a Prisma client sends the lookups of one tick together, in the
+   * context of the first → a queue lookup could wait in the page reads' line, or be dropped with a page's caller.
+   * Two page reads can still share such a send → when the first one's caller leaves, the other is refused with it.
+   */
+  client: { pageRead: PrismaClient; other: PrismaClient };
+}
+
+let database: Database | null = null;
 
 /** Longest a single statement may run before the server cancels it (ms). */
 export const STATEMENT_TIMEOUT_MS = 30_000;
@@ -14,6 +27,8 @@ export const STATEMENT_TIMEOUT_MS = 30_000;
 export const IDLE_IN_TRANSACTION_TIMEOUT_MS = 60_000;
 /** Pool size, stated rather than left to the pg default so a reader sees the ceiling. */
 export const POOL_MAX_CONNECTIONS = 10;
+/** The pool's share page reads may hold at once; the rest stays free for a queue poll, a post and an audit write. */
+export const PAGE_READ_CONNECTIONS_MAX = POOL_MAX_CONNECTIONS - 3;
 
 // Block the adapter-pg ^7.8.0 timestamptz 9h drift → force UTC on every connection via a pg Pool startup param
 // (wire-protocol startup message → consistent across pool reuse). Rejected alternatives: pool.on('connect') SET TIME ZONE (node-postgres #3265 race) · $executeRaw SET TIME ZONE (not applied to reused connections)
@@ -35,8 +50,8 @@ const POOL_WARM_CONFIG = {
   min: 1,
   // socket-level liveness — harmless on a Unix socket, kept in case of a switch to TCP
   keepAlive: true,
-  // connect timeout 5s — unset(0) = pg default = unbounded connect. The boot-time assert/prewarm attaching to a still-booting cluster
-  // hung indefinitely (the step-12 cause) → bounded, it throws within 5s → fatal exit → respawn
+  // connect timeout 5s — unset(0) = pg default = unbounded connect, and the boot-time assert/prewarm attaching to a still-booting
+  // cluster would hang indefinitely → bounded, it throws within 5s → fatal exit → respawn
   connectionTimeoutMillis: 5000,
   // the pg default, written down: the most connections this process opens
   max: POOL_MAX_CONNECTIONS,
@@ -51,11 +66,13 @@ export function logPoolError(err: Error): void {
   logger.error({ err }, "monitor DB pool: idle connection error; it is dropped and replaced on next use");
 }
 
-/** Returns the lazily-initialized Prisma client (one per process). */
+/** Returns the caller's Prisma client, opening the database lazily: inside a page read the one bounded to its share, anywhere else the unbounded one. */
 export function getPrisma(): PrismaClient {
-  if (prismaSingleton !== null) {
-    return prismaSingleton;
-  }
+  database ??= createDatabase();
+  return isPageRead() ? database.client.pageRead : database.client.other;
+}
+
+function createDatabase(): Database {
   assertTestDatabaseSelected();
   const connectionString = process.env.DATABASE_URL;
   if (typeof connectionString !== "string" || connectionString.length === 0) {
@@ -63,18 +80,17 @@ export function getPrisma(): PrismaClient {
       "DATABASE_URL is not set; expected Unix-socket URL (postgresql://user@localhost/db?host=/tmp).",
     );
   }
-  // a single PoolConfig object → adapter-pg passes it as is to new pg.Pool(): options (UTC drift fix) and warm-pool fields coexist
-  // onPoolError is attached as a listener for the pool's "error" event.
-  const adapter = new PrismaPg(
-    {
-      connectionString,
-      options: POOL_STARTUP_OPTIONS,
-      ...POOL_WARM_CONFIG,
+  const pool = new pg.Pool({ connectionString, options: POOL_STARTUP_OPTIONS, ...POOL_WARM_CONFIG });
+  // on the pool itself, not through an adapter → it stands whichever client connects first
+  pool.on("error", logPoolError);
+  const pageReadPool = new PageReadPool(pool, { connectionsMax: PAGE_READ_CONNECTIONS_MAX, waitMs: POOL_WARM_CONFIG.connectionTimeoutMillis });
+  return {
+    pool,
+    client: {
+      pageRead: new PrismaClient({ adapter: new PrismaPg(pageReadPool) }),
+      other: new PrismaClient({ adapter: new PrismaPg(pool) }),
     },
-    { onPoolError: logPoolError },
-  );
-  prismaSingleton = new PrismaClient({ adapter });
-  return prismaSingleton;
+  };
 }
 
 /**
@@ -94,12 +110,14 @@ export async function assertSessionTimezoneIsUtc(): Promise<void> {
   }
 }
 
-/** Closes the singleton's pg pool. Idempotent. */
+/** Closes both clients and the pool under them. Idempotent. */
 export async function disconnectPrisma(): Promise<void> {
-  if (prismaSingleton === null) {
+  if (database === null) {
     return;
   }
-  const client = prismaSingleton;
-  prismaSingleton = null;
-  await client.$disconnect();
+  const { pool, client } = database;
+  database = null;
+  await Promise.all([client.pageRead.$disconnect(), client.other.$disconnect()]);
+  // a pool the adapters did not create is not theirs to end
+  await pool.end();
 }

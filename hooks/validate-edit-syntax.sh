@@ -15,6 +15,15 @@
 # applied, so a fragment is never checked in isolation (a partial fragment is not a complete program).
 # Un-reconstructable Edit (file absent / old_string not found) → allow (fail-open, no false positive).
 #
+# An Edit's file is read only when it is a regular file no larger than MAX_SOURCE_BYTES, opened without
+# waiting: a pipe, a device or a larger file is left unchecked (allow), so the check cannot hang on
+# one or grow without bound.
+#
+# What reaches the model: the note carries the file's name and the checker's first line. Both can hold
+# text the file's author chose (a name, the word a shell syntax error quotes), so both are cut to a
+# fixed length with control characters taken out, and the checker's line is given in quotes as the
+# checker's own output.
+#
 # Fail-open on EVERYTHING (absent python3/node, unreadable file, parse/internal error) → exit 0. A gate
 # that walls off every edit on its own bug has system-wide blast radius; the worst default case is a
 # missing or spurious advisory line.
@@ -30,6 +39,21 @@ trap 'printf "[edit-syntax] internal error at line %d: %s — fail-open (exit 0)
 
 # Instant kill switch.
 [[ -n "${SYNTAX_GATE_OFF:-}" ]] && exit 0
+
+# The largest file an Edit is rebuilt from, and the lengths the note's two quoted parts are cut to.
+readonly MAX_SOURCE_BYTES=2097152
+readonly MAX_NAME_CHARS=120
+readonly MAX_CHECKER_LINE_CHARS=200
+
+# print_excerpt TEXT MAX — TEXT on one line for the note: every byte outside printable ASCII becomes
+# `?`, and what is longer than MAX is cut there with a mark that says so. The cut comes first: in bash 3.2
+# a replacement takes time that grows with the square of the text's length.
+print_excerpt() {
+  local LC_ALL=C text="${1}" max="${2}" cut_mark=""
+  ((${#text} <= max)) || cut_mark="...(cut)"
+  text="${text:0:max}"
+  printf '%s' "${text//[^ -~]/?}${cut_mark}"
+}
 
 INPUT="$(hook_read_input)"
 TOOL_NAME="$(hook_get_field "${INPUT}" "tool_name")"
@@ -95,9 +119,37 @@ src_file="${work_dir}/src.${ext}"
 # hook envelope from stdin; the PY source is captured first so the heredoc never collides with that stdin.
 EFFECTIVE_PY="$(
   cat <<'PY'
-import sys, json
+import io, json, os, stat, sys
 
 OUT = sys.argv[1]
+MAX_SOURCE_BYTES = int(sys.argv[2])
+
+
+def read_source(path):
+    """The text of a regular file no larger than MAX_SOURCE_BYTES, else None.
+
+    Opened without waiting, so a pipe with no writer returns at once, and judged on the open
+    descriptor, so the file that is read is the file that was checked.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_SOURCE_BYTES:
+            return None
+        chunks = []
+        left = MAX_SOURCE_BYTES + 1
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+        if left <= 0:
+            return None  # grew past the bound while it was read
+    finally:
+        os.close(fd)
+    # the same decoding and line-end handling as open(path, encoding="utf-8").read()
+    return io.TextIOWrapper(io.BytesIO(b"".join(chunks)), encoding="utf-8").read()
 
 
 def main():
@@ -123,10 +175,11 @@ def main():
         if not isinstance(path, str) or not isinstance(old, str) or not isinstance(new, str):
             return 3
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                current = f.read()
+            current = read_source(path)
         except Exception:
             return 3  # file absent / unreadable → cannot reconstruct
+        if current is None:
+            return 3  # not a regular file, or larger than the bound → left unchecked
         if old == "" or old not in current:
             return 3  # nothing to anchor the substitution → skip
         rebuilt = current.replace(old, new) if replace_all else current.replace(old, new, 1)
@@ -147,7 +200,7 @@ PY
 )"
 
 rc=0
-printf '%s' "${INPUT}" | python3 -I -S -c "${EFFECTIVE_PY}" "${src_file}" || rc=$?
+printf '%s' "${INPUT}" | python3 -I -S -c "${EFFECTIVE_PY}" "${src_file}" "${MAX_SOURCE_BYTES}" || rc=$?
 # Skip (3) or any internal failure → allow.
 [[ "${rc}" -eq 0 ]] || exit 0
 [[ -f "${src_file}" ]] || exit 0
@@ -162,11 +215,23 @@ fi
 
 # First non-blank stderr line = the checker's diagnostic. The path in it is the sandbox src_file
 # (transient temp), not the user's file — acceptable context for a syntax advisory, no secret leak.
+# A shell syntax error quotes the word it stopped at, which is the file's own text, so the line is
+# cut, cleaned and quoted (print_excerpt); the file's name is treated the same way.
 first_err=""
 [[ -s "${err_file}" ]] && first_err="$(grep -m1 -v '^[[:space:]]*$' "${err_file}" 2>/dev/null || true)"
+[[ -z "${first_err}" ]] || first_err="$(print_excerpt "${first_err}" "${MAX_CHECKER_LINE_CHARS}")"
+name_shown="${basename_only}"
+if [[ "${name_shown}" == *[[:cntrl:]]* ]] || ((${#name_shown} > MAX_NAME_CHARS)); then
+  name_shown="$(print_excerpt "${name_shown}" "${MAX_NAME_CHARS}")"
+fi
 
 # Invalid syntax → a non-blocking advisory.
-syntax_note="SYNTAX advisory: the ${ext} write to ${basename_only} has a syntax error (${checker[*]} failed)${first_err:+ — ${first_err}}. Non-blocking."
+# joined with a space: under this file's IFS, ${checker[*]} would put a line end between the words
+checker_shown="${checker[0]}"
+for word in "${checker[@]:1}"; do checker_shown+=" ${word}"; done
+checker_said=""
+[[ -z "${first_err}" ]] || checker_said=" — the checker's first line: \"${first_err}\""
+syntax_note="SYNTAX advisory: the ${ext} write to ${name_shown} has a syntax error (${checker_shown} failed)${checker_said}. Non-blocking."
 printf '[edit-syntax] %s\n' "${syntax_note}" >&2
 # stderr at exit 0 never reaches the model; the same note also goes back as additionalContext.
 hook_add_advisory "[edit-syntax] ${syntax_note}"

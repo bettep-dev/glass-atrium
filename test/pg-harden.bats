@@ -7,7 +7,11 @@
 setup_file() {
   local bin
   for bin in "$(command -v initdb 2>/dev/null)" /usr/lib/postgresql/*/bin/initdb /opt/homebrew/opt/postgresql@*/bin/initdb /usr/local/opt/postgresql@*/bin/initdb; do
-    [[ -x "${bin}" ]] && { export PG_BIN_DIR="${bin%/initdb}"; break; }
+    # if, not &&: with no initdb the loop would end on a failed test and fail the whole file
+    if [[ -x "${bin}" ]]; then
+      export PG_BIN_DIR="${bin%/initdb}"
+      break
+    fi
   done
 }
 
@@ -45,15 +49,15 @@ q() { psql -h "${PG_SOCKET}" -d postgres -tAq -c "$1"; }
 
 @test "a trust cluster listening on TCP is exposed, and harden restricts it to the owner's socket" {
   start_trust_cluster
-  [[ "$(ga_detect_pg_exposure)" == "exposed:tcp-trust,socket-trust" ]]
+  [[ "$(ga_detect_pg_exposure)" == "exposed:tcp-trust,socket-trust" ]] || return 1
   q 'CREATE DATABASE glass_atrium'
   run ga_pg_harden
   [[ "${status}" -eq 0 && "${output}" == *"PostgreSQL restricted to this user"* ]] || { echo "${output}"; return 1; }
-  [[ "$(ga_detect_pg_exposure)" == "ok" ]]
-  [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]]
+  [[ "$(ga_detect_pg_exposure)" == "ok" ]] || return 1
+  [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]] || return 1
   ls "${DATA}"/pg_hba.conf.ga-backup-* >/dev/null
   run env PGCONNECT_TIMEOUT=2 psql -h 127.0.0.1 -d postgres -tAc 'SELECT 1'
-  [[ "${status}" -ne 0 ]]
+  [[ "${status}" -ne 0 ]] || return 1
   # idempotent: a second run over a restricted cluster changes nothing
   run ga_pg_harden
   [[ "${status}" -eq 0 && -z "${output}" ]]
@@ -69,7 +73,7 @@ q() { psql -h "${PG_SOCKET}" -d postgres -tAq -c "$1"; }
   run ga_pg_harden
   [[ "${status}" -eq 0 && "${output}" == *"PostgreSQL restricted to this user"* ]] || { echo "${output}"; return 1; }
   backup="$(ls "${DATA}"/pg_hba.conf.ga-backup-*)"
-  [[ "$(mode_of "${backup}")" == "600" ]]
+  [[ "$(mode_of "${backup}")" == "600" ]] || { echo "backup mode: $(mode_of "${backup}")"; return 1; }
   [[ "$(cat "${BSD_CHMOD_OPERANDS}")" == "${backup}" ]]
 }
 
@@ -105,13 +109,13 @@ q() { psql -h "${PG_SOCKET}" -d postgres -tAq -c "$1"; }
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   printf "unix_socket_directories = '%s'\nport = %s\n" "${PG_SOCKET}" "${PGPORT}" >>"${DATA}/postgresql.conf"
   pg_ctl -D "${DATA}" -l "${T}/log" -w -s start
-  [[ "$(ga_detect_pg_exposure)" == "ok" ]]
-  [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]]
+  [[ "$(ga_detect_pg_exposure)" == "ok" ]] || return 1
+  [[ "$(q 'SHOW listen_addresses')" == "" && "$(q 'SHOW unix_socket_permissions')" == "0700" ]] || return 1
   [[ "$(q "SELECT count(*) FROM pg_hba_file_rules WHERE auth_method = 'trust'")" == "0" ]]
 }
 
 @test "no server on the socket reads as down and harden is a no-op" {
-  [[ "$(ga_detect_pg_exposure)" == "down" ]]
+  [[ "$(ga_detect_pg_exposure)" == "down" ]] || return 1
   run ga_pg_harden
   [[ "${status}" -eq 0 && -z "${output}" ]]
 }

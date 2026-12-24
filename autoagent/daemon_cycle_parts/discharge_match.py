@@ -1,9 +1,9 @@
 """Pure matching behind the applied-proposal discharge and the parked-pattern apply guard: the
 agent-alias keys, which stored pattern rows a proposal's label covers, the cause tokens for a
-proposal that matched no intake row, and the stage's report record. The PG reads and status
-writes stay in daemon_cycle.py.
+proposal that matched no intake row, and the stage's report record. No PG read and no
+status write lives here.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
+daemon_cycle.py re-exports the names it or a test reads there. Stdlib and sibling parts only,
 so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
 patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
 """
@@ -115,7 +115,9 @@ def find_covered_pattern_rows(
     is false in both directions by design — the shared matcher is NOT loosened
     to bridge it, because its three other consumers all terminalize on a match.
 
-    A shape the matcher cannot resolve yields an empty list, never a guess.
+    Each stored row is asked whether the label covers it; the label itself is never
+    parsed, so a constituent's nested parentheses need no reading. A shape the matcher
+    cannot resolve yields an empty list, never a guess.
     """
     covered: list[int] = []
     for row in rows_by_agent.get(_canon_agent_key(agent), ()):

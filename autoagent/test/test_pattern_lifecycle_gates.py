@@ -36,6 +36,7 @@ CID: 2026-06-10T0810_atrium-normalize_b3f1
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import sys
 import unittest
@@ -487,6 +488,16 @@ class TestDropPairFailingPatterns(_GateFixture):
                 self.assertEqual(self._event_results(), [dc.PAIR_FAIL_EVAL])
                 self.assertIn(f"budget_overage pair from {_DETECTION}: {reason}", stderr_text)
                 self.assertEqual(self.transitions, [])
+
+    def test_a_keyless_row_is_skipped_as_unreadable_whatever_the_floors_hold(self) -> None:
+        keyless = dataclasses.replace(_keyed_pattern(_BUDGET_KEY), metric_key=None)
+
+        kept, stderr_text = self._drop({_floor_key(_BUDGET_KEY): _floor("pass")}, [keyless])
+
+        self.assertEqual(kept, [])
+        self.assertEqual(self._event_results(), [dc.PAIR_FAIL_EVAL])
+        self.assertIn(f"None pair from {_DETECTION}: floor unreadable", stderr_text)
+        self.assertEqual(self.transitions, [])
 
     def test_a_row_passing_its_pair_goes_on_to_the_next_gate(self) -> None:
         pattern = _keyed_pattern(_BUDGET_KEY)

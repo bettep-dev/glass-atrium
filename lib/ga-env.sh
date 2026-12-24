@@ -337,6 +337,26 @@ ga_init_env() {
   )
   readonly HOOK_DISPATCHERS
 
+  # The PreToolUse gates a tool call must not go without, by basename. Each gives its verdict by exit
+  # status: 0 lets the call through, 2 blocks it. Under the dispatcher (hooks/lib/hook-dispatch.sh), one
+  # of these that ends any other way — stopped at the time limit, killed, unable to start, any other
+  # exit status — has given no verdict, and the call is blocked, the way the dispatcher already ends a
+  # call whose hooks it cannot pick. The host itself lets such a call through, and so does the
+  # dispatcher for every hook not listed here.
+  # Listed: the gates that keep a secret, the owner's voice, a protected file or history from the call.
+  # Not listed, though they can block: advisory-subagent-budget.sh (a stuck-loop brake) and
+  # lint-workflow-template-literal.sh (a lint) — a fault in one of those must not stop every call.
+  # hooks/test/hook-dispatch.bats fails for a bound PreToolUse hook that can block and is in neither set.
+  HOOK_FAIL_CLOSED_GATES=(
+    "block-dangerous-commands.sh"
+    "block-owner-impersonation.sh"
+    "enforce-commit-guard.sh"
+    "enforce-delegation.sh"
+    "validate-pre-write-raw.sh"
+    "validate-secret-scan.sh"
+  )
+  readonly HOOK_FAIL_CLOSED_GATES
+
   # prune named exit codes (loud-fail, distinct from die's generic 1): 2 = no
   # target dir, 3 = manifest absent/unparseable, 4 = an orphan survived its unlink.
   # Inside the sentinel-guarded block (not file-scope) so a re-source never re-runs
@@ -366,13 +386,15 @@ ga_init_env() {
   #   * atrium-config.sh    — atrium_toml_get (doctor §9 [release].repo read)
   #   * apply-spine.sh       — spine_set_baseline / spine_get_baseline / spine_* (T24 capture · §9 probe)
   #   * apply-lock.sh        — apply_lock_acquire / apply_lock_release (reload-launchd's writer serialization)
-  # Both are PURE (function-only, no side effects / strict-mode mutation), so sourcing here defines the
+  #   * claude-auth-env.sh   — claude_auth_secrets_file (the headless token file's one path: Token Setup,
+  #                            doctor advisory, uninstall)
+  # All are PURE (function-only, no side effects / strict-mode mutation), so sourcing here defines the
   # functions without any file-scope action. Resolved under GA_ROOT/scripts/lib (GA_LIB_DIR overrides for
   # sandbox/CI). Loud-fail (die) on an absent lib — a missing E5 lib is a broken install, never a silent
   # skip (shared-self-improve-hygiene Precondition Loud-Fail Principle).
   readonly LIB_DIR="${GA_LIB_DIR:-${GA_ROOT}/scripts/lib}"
   local _e5_lib
-  for _e5_lib in atrium-config.sh apply-spine.sh apply-lock.sh; do
+  for _e5_lib in atrium-config.sh apply-spine.sh apply-lock.sh claude-auth-env.sh; do
     [[ -f "${LIB_DIR}/${_e5_lib}" ]] \
       || die "E5 lib missing: ${LIB_DIR}/${_e5_lib} (broken install — scripts/lib is incomplete)"
     # shellcheck source=/dev/null

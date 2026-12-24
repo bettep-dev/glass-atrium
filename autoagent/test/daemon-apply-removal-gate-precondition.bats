@@ -46,7 +46,7 @@ LIFT_ANCHOR='    local marker before_markers after_markers'
 
 setup() {
   [[ -r "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not readable: ${REAL_SCRIPT}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-removal-precondition.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-removal-precondition.XXXXXX)"
 
   # Extract the gate and the function it introspects — each header line through
   # its own first column-0 close brace. daemon-apply.sh runs top-level code and
@@ -56,9 +56,15 @@ setup() {
        f { print }
        f && /^\}/ { f = 0 }' "${REAL_SCRIPT}" >"${SNIPPET}"
   grep -q '^assert_removal_evidence() {' "${SNIPPET}" \
-    || skip "could not extract assert_removal_evidence from daemon-apply.sh"
+    || {
+      echo "could not extract assert_removal_evidence from daemon-apply.sh" >&2
+      return 1
+    }
   grep -q '^verify_patched() {' "${SNIPPET}" \
-    || skip "could not extract verify_patched from daemon-apply.sh"
+    || {
+      echo "could not extract verify_patched from daemon-apply.sh" >&2
+      return 1
+    }
 
   # The driver: stub the gate's collaborators, source the extraction, and call
   # the gate. The python stub returns an `ok` verdict with the live flag OFF, so
@@ -68,6 +74,8 @@ setup() {
   cat >"${DRIVER}" <<'DRIVE'
 set -uo pipefail
 DAEMON_CYCLE_PY="/nonexistent/daemon_cycle.py"
+# the script's top sets PKG_PYTHON (ga_autoagent_python_bin); here it names the stub function below
+PKG_PYTHON=python3
 ts_now_json() { printf '0'; }
 json_escape() { printf '"stub"'; }
 emit_log() { :; }

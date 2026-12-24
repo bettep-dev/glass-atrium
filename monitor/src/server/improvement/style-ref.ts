@@ -11,7 +11,7 @@ import { buildOutcomeWhere } from "./filters.js";
 // param (which controls the generic outcome/proposal aggregation) so the
 // graduation-evaluation telemetry signal stays stable when users toggle the
 // broader window filter.
-export const STYLE_REF_WINDOW_DAYS = 7;
+const STYLE_REF_WINDOW_DAYS = 7;
 
 // Cross-layer SoT for the greenfield sentinel string, mirrored verbatim in:
 //   - bash:    ~/.glass-atrium/hooks/lib/style-ref-consts.sh   STYLE_REF_GREENFIELD
@@ -99,6 +99,13 @@ export function buildStyleRefEligibleFilter(): Prisma.Sql {
   return Prisma.sql`style_ref IS NOT NULL AND style_ref <> ${STYLE_REF_GREENFIELD}`;
 }
 
+// WHERE of the style_ref telemetry queries. The window is STYLE_REF_WINDOW_DAYS, not the
+// caller's window; the agent filter still applies (a drill-down matches the canonical
+// prefixed key). The DEV-subset gate is built here, over this function's own
+// buildOutcomeWhere call and no WHERE of the caller: the DEV keys are the registry keys
+// that carry DEV_AGENT_PREFIX, read at call time. Fail-soft: with no DEV key the IN-list is
+// left out (Prisma.join([]) is invalid SQL) and buildOutcomeWhere's registry gate scopes
+// the rows.
 export function buildStyleRefWhere(
   agent: string | null,
   canonicalKeys: ReadonlyArray<string>,
@@ -106,18 +113,14 @@ export function buildStyleRefWhere(
   const devAgents = canonicalKeys.filter((name) =>
     name.startsWith(DEV_AGENT_PREFIX),
   );
-  // H6 rename-transition dual-match — pre-rename core.outcomes rows carry the
-  // bare 'dev-*' agent form; the graduation signal keeps that history by
-  // matching each registry DEV key alongside its bare sibling. The in-builder
-  // canonicalKeys gate stays omitted on the DEV branch: the dual-form IN-list
-  // below is derived from registry DEV keys alone, so the T8
-  // registry-as-display-SoT intent holds without it (since the registry.ts H6
-  // dual-match, canonicalKeys itself carries the bare aliases too — the gate
-  // would now be redundant rather than alias-dropping, but omission stays the
-  // simpler contract). GROUP BY agent keeps the two forms as separate rows;
-  // buildStyleRefSummary sums both into the overall rates.
+  // Dual-match of the agent rename: some core.outcomes rows carry the bare 'dev-*'
+  // agent form, and the graduation signal counts them by matching each registry DEV
+  // key alongside its bare sibling. The DEV branch passes no canonicalKeys to
+  // buildOutcomeWhere: the IN-list below is derived from registry DEV keys alone, so
+  // the registry gate would be redundant. GROUP BY agent keeps the two forms as
+  // separate rows; buildStyleRefSummary sums both into the overall rates.
   // Transition-window cleanup (reciprocal): remove this block TOGETHER with
-  // the loadCanonicalAgentKeys H6 dual-match in ../agents/registry.ts — that
+  // the loadCanonicalAgentKeys dual-match in ../agents/registry.ts — that
   // block points back here.
   const devTelemetryAgents = devAgents.flatMap((name) => [
     name,

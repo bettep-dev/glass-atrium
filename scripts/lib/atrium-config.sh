@@ -13,6 +13,24 @@
 # atrium_monitor_port (ADR-1 precedence, loud on a configured invalid) and
 # atrium_backup_dir (ADR-6 existence/population adoption, loud fallback).
 
+# The owner-only directory the daemons' log files live in: the launchd and systemd jobs' output,
+# the logs the daemons append themselves, and what the log rotation walks. It is `logs` under a
+# runtime root, and it has two readers:
+#   atrium_daemon_log_dir                  — under this process's runtime root (GA_DATA_ROOT honoured).
+#   atrium_daemon_log_dir_of_home HOME_DIR — under that home's default runtime root, which is what a
+#     rendered job sees at run time (the jobs set no GA_DATA_ROOT).
+_atrium_log_dir_under() {
+  printf '%s\n' "${1}/logs"
+}
+
+atrium_daemon_log_dir() {
+  _atrium_log_dir_under "${GA_DATA_ROOT:-${HOME}/.glass-atrium}"
+}
+
+atrium_daemon_log_dir_of_home() {
+  _atrium_log_dir_under "${1}/.glass-atrium"
+}
+
 # Resolved config.toml path (may not exist — accessors degrade to defaults).
 atrium_config_file() {
   printf '%s\n' "${ATRIUM_CONFIG_TOML:-${GA_ROOT:-${HOME}/.glass-atrium}/config.toml}"
@@ -755,6 +773,12 @@ atrium_backup_dir() {
   printf '%s\n' "${default_dir}"
 }
 
+# The Linux candidate directories, colon-separated, in probe order. hooks/_pg_connect.py →
+# LINUX_SOCKET_CANDIDATES holds the same list; scripts/test/atrium-config.bats compares the two.
+atrium_pg_socket_default_candidates() {
+  printf '/var/run/postgresql:/tmp\n'
+}
+
 # PostgreSQL Unix-socket directory — the ONE setting every shell consumer resolves
 # (installer probes, monitor DB setup, the DATABASE_URL `host=` it renders).
 # Precedence:
@@ -764,7 +788,10 @@ atrium_backup_dir() {
 #      (/var/run/postgresql, then /tmp); with no server up yet, /var/run/postgresql,
 #      where the PostgreSQL packaged by Debian and Ubuntu listens.
 # Always echoes a directory and returns 0. hooks/_pg_connect.py applies the same rule
-# for the python writers.
+# for the python writers, with one difference of form: where this function echoes the
+# platform default (/tmp off Linux, the first candidate with no server up), the python
+# side leaves libpq's own default in force. scripts/test/atrium-config.bats runs both
+# over the same states and compares them.
 #
 # SEAM: ATRIUM_PG_SOCKET_CANDIDATES is a TEST-ONLY override of the Linux candidate
 # list (colon-separated), so a suite never probes the host's real socket directories.
@@ -773,7 +800,8 @@ atrium_pg_socket_dir() {
     printf '%s\n' "${GA_PG_SOCKET}"
     return 0
   fi
-  local os dir candidates="${ATRIUM_PG_SOCKET_CANDIDATES:-/var/run/postgresql:/tmp}"
+  local os dir candidates
+  candidates="${ATRIUM_PG_SOCKET_CANDIDATES:-$(atrium_pg_socket_default_candidates)}"
   os="$(uname -s 2>/dev/null || printf 'unknown')"
   if [[ "${os}" != "Linux" ]]; then
     printf '/tmp\n'

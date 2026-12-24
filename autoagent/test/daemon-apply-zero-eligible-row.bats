@@ -1,25 +1,24 @@
 #!/usr/bin/env bats
-# daemon-apply.sh ZERO-ELIGIBLE post-gate row suite (T3-1) — pins the heartbeat row a cycle with
+# daemon-apply.sh ZERO-ELIGIBLE post-gate row suite — pins the heartbeat row a cycle with
 # nothing to apply writes.
 #
-# WHY THIS ROW EXISTS. doctor §14 reports an apply-preflight abort as a live condition until a LATER
-# post-gate row proves the gate re-opened. A cycle that clears the gate and finds zero eligible
-# patches used to print to stderr and exit 0 having written NOTHING, so a recovered-but-idle daemon
-# never superseded its own earlier abort: on the launchd path that stderr survives only in the
-# rotating /tmp/autoagent-daemon-loop.log, and the applied log — the only durable trace — stayed
-# silent. The row is the missing evidence, not a cosmetic log line.
+# WHY THIS ROW EXISTS. It is the only durable trace that an idle cycle ran, and its `gate` field
+# records what that cycle did with the preflight gate: on the launchd path stderr survives only in a
+# rotated log. doctor §14 reads the field — a row marked `skipped` verified nothing and supersedes no
+# earlier abort, and closed batch mode writes only such rows; a `cleared` row, which a batch run
+# writes once batch mode reopens, does supersede one.
 #
 # LITERAL CHOICE. The row carries the EXISTING `skip` literal with a new `reason`, never a dedicated
-# one. The producer's status-literal set is pinned by string equality in test/doctor-apply-abort-rows
-# .bats (AC7) under a preflight test root, so a new literal would redden that suite, trip the fatal
-# green-suite preflight, abort the live apply and write the very abort row this row exists to
-# supersede. AC5 below pins that the literal actually used stays inside that already-pinned set.
+# one. The producer's status-literal set is pinned by string equality in the status-literal-set row of
+# test/doctor-apply-abort-rows.bats under a preflight test root, so a new literal would redden that
+# suite and trip the fatal green-suite preflight of the next gated run. The heartbeat-literal row below
+# pins that the literal used stays inside that already-pinned set.
 #
 #   closed  batch mode, whatever either source holds → exit 0 and exactly ONE row: status skip, reason
 #           zero_eligible, patch_source closed; no backlog SELECT, no report read, nothing applied
-#   AC3  preflight abort               → the abort row and NO post-gate row (never self-supersede)
-#   AC4  one eligible --proposal-id row → per-patch rows only, no extra heartbeat (no double count)
-#   AC5  the row's status literal is inside the set §14's producer pin already fixes
+#   preflight abort                    → the abort row and NO post-gate row (never self-supersede)
+#   one eligible --proposal-id row     → per-patch rows only, no extra heartbeat (no double count)
+#   the row's status literal is inside the set §14's producer pin already fixes
 #
 # Batch-source cases (backlog/report selection, abort rows 21/22/23) are unreachable while batch mode
 # is closed; restore point for the reopening: git show 896d318d:autoagent/test/daemon-apply-zero-eligible-row.bats
@@ -146,6 +145,7 @@ row() {
 case "${sql}" in
   # live-trial decision-state read: a won trial names the row — the machine actor applies no
   # other auto row
+  *"json_agg"*) printf '%s\n' "${STUB_EVIDENCE:-[]}" ;;
   *"core.autoagent_trial_ledger"*) printf '%s\n' "${STUB_TRIAL:?}" ;;
   *"id::text = :'pid'"*) printf '%s|pending|auto|ok\n' "$(row 401)" ;;
   *"ORDER BY cycle_date ASC, id ASC"*)
@@ -221,7 +221,7 @@ setup_file() {
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
   # pwd -P resolves /var -> /private/var so the daemon's realpath containment check passes.
-  WORK="$(cd -- "$(mktemp -d -t daemon-apply-zeroelig-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-apply-zeroelig-bats.XXXXXX)"
   AGENTS="${WORK}/agents" # PLAIN dir — the git-free daemon needs NO repo here.
   REPORTS="${WORK}/reports"
   PSQL_BIN="${WORK}/bin-psql"
@@ -298,18 +298,18 @@ print(json.dumps({"patches": rows}))
   esac
 }
 
-@test "batch mode is closed: every pre-closure source class lands one closed row, selects nothing and applies nothing" {
+@test "batch mode is closed: every source class lands one closed row, selects nothing and applies nothing" {
   # name | psql (stub = recording psql on PATH, masked = absent) | backlog answer | report | extra flag
   local rows=(
-    "empty backlog (was: heartbeat, backlog)|stub|empty|empty|"
-    "backlog holding eligible pending auto rows (was: apply)|stub|1|empty|"
-    "backlog above the anomaly threshold (was: exit-7 abort)|stub|3|empty|"
-    "backlog query fails (was: exit-21 abort)|stub|fail|empty|"
-    "empty report (was: heartbeat, report)|masked|empty|empty|"
-    "report carrying body-auto patches, haiku-skipped included (was: apply)|masked|empty|patches|"
-    "unreadable report (was: exit-22 abort)|masked|empty|truncated|"
-    "absent report (was: exit 0, no row)|masked|empty|absent|"
-    "dry-run batch (was: dryrun rows)|stub|1|patches|--dry-run"
+    "empty backlog|stub|empty|empty|"
+    "backlog holding eligible pending auto rows|stub|1|empty|"
+    "backlog above the anomaly threshold|stub|3|empty|"
+    "backlog query fails|stub|fail|empty|"
+    "empty report|masked|empty|empty|"
+    "report carrying body-auto patches, haiku-skipped included|masked|empty|patches|"
+    "unreadable report|masked|empty|truncated|"
+    "absent report|masked|empty|absent|"
+    "dry-run batch|stub|1|patches|--dry-run"
   )
   local row name psql backlog report flag path log other
   for row in "${rows[@]}"; do
@@ -357,9 +357,9 @@ print(json.dumps({"patches": rows}))
   done
 }
 
-# ── AC3 — an aborting cycle never supersedes its own abort ─────────────────────────────────────
+# ── an aborting cycle never supersedes its own abort ─────────────────────────────────────
 
-@test "AC3: a preflight-aborting cycle writes the abort row and NO post-gate row" {
+@test "a preflight-aborting cycle writes the abort row and NO post-gate row" {
   # A sandbox copy WITHOUT the four test roots drives the real preflight into its abort (precedent:
   # test/doctor-apply-abort-rows.bats emit_abort_row) — the sentinel is dropped so the gate runs.
   local sandbox="${WORK}/real"
@@ -370,6 +370,7 @@ print(json.dumps({"patches": rows}))
   cp -Rp -- "${GA}/autoagent/daemon_cycle_parts" "${sandbox}/autoagent/daemon_cycle_parts"
   cp -p -- "${GA}/scripts/lib/apply-lock.sh" "${sandbox}/scripts/lib/apply-lock.sh"
   cp -p -- "${GA}/scripts/lib/path-guard.sh" "${sandbox}/scripts/lib/path-guard.sh"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${sandbox}/scripts/lib/ga-python.sh"
   run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
     PATH="${MIRROR}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     bash "${sandbox}/autoagent/daemon-apply.sh" \
@@ -390,13 +391,15 @@ print(json.dumps({"patches": rows}))
   }
 }
 
-# ── AC4 — the normal path is untouched (no double counting) ────────────────────────────────────
+# ── the normal path is untouched (no double counting) ────────────────────────────────────
 
-@test "AC4: a --proposal-id run with one eligible row writes the per-patch row only, no heartbeat" {
+@test "a --proposal-id run with one eligible row writes the per-patch row only, no heartbeat" {
   write_probe
   # the machine actor's single apply is graduation's call: it names the stored diff and its trial
   set_graduation_expectation "$(probe_diff | base64 | tr -d '\n')"
-  STUB_TRIAL="${GRADUATION_TRIAL}" run_apply "${PSQL_BIN}:${MIRROR}" --proposal-id 401 "${GRADUATION_ARGS[@]}"
+  set_graduation_evidence 401 probe "${AGENTS}/probe.md" "${WORK}/home/.glass-atrium"
+  STUB_TRIAL="${GRADUATION_TRIAL}" STUB_EVIDENCE="${GRADUATION_EVIDENCE}" \
+    run_apply "${PSQL_BIN}:${MIRROR}" --proposal-id 401 "${GRADUATION_ARGS[@]}"
   [[ "${status}" -eq 0 ]] || {
     dump_log
     return 1
@@ -414,9 +417,9 @@ print(json.dumps({"patches": rows}))
   }
 }
 
-# ── AC5 — the literal stays inside the already-pinned producer set ─────────────────────────────
+# ── the literal stays inside the already-pinned producer set ─────────────────────────────
 
-@test "AC5: the heartbeat row's status literal is inside the set §14's producer pin fixes" {
+@test "the heartbeat row's status literal is inside the set §14's producer pin fixes" {
   [[ -f "${ABORT_PIN_SUITE}" ]] || skip "abort-rows pin suite not found: ${ABORT_PIN_SUITE}"
   # Read the EXPECTED set out of the pin suite rather than restating it here: a second hand-copied
   # copy of that string is exactly the drift the pin exists to prevent.
@@ -441,17 +444,16 @@ print(json.dumps({"patches": rows}))
   }
 }
 
-# ── AC6/AC7 — the row states WHICH of the two things the preflight gate did ────────────────────
+# ── the gate field — the row states WHICH of the two things the preflight gate did ─────────────
 #
-# The row's own comment used to claim it was proof the cycle CLEARED the gate. That is false on the
-# operator-override hatch: the gate was skipped, nothing was verified, and doctor §14 read the row as
-# a recovery and silently cleared a real abort. A FIELD rather than a new status literal, because a
-# new literal reddens the AC5 pin under the preflight test root — tripping a fatal preflight and
-# writing the very abort row this row exists to supersede.
+# A run that skipped the gate verified nothing, so its row must say so: doctor §14 would read an
+# unmarked row as a recovery and silently clear a real abort.
+# A FIELD rather than a new status literal: LITERAL CHOICE in the header.
 
-# run_apply_gate — the same fixture cycle WITHOUT the re-entry sentinel, so the gate genuinely runs.
-# A stub runner exits 0 in place of the full suite (this suite exercises the emit, not the suite), and
-# the four test roots the gate requires are the repo's own — the real script runs in place.
+# run_apply_gate — the same fixture cycle WITHOUT the re-entry sentinel, so no escape hatch is taken.
+# A stub runner stands where the full suite would run and records that it fired (this suite exercises
+# the emit, not the suite), and the four test roots the gate requires are the repo's own — the real
+# script runs in place.
 run_apply_gate() {
   local runner="${WORK}/bats-runner-ok"
   # a fresh file, never a redirect onto an inherited symlink
@@ -460,7 +462,7 @@ run_apply_gate() {
   else
     return 1
   fi
-  printf '#!/bin/bash\nexit 0\n' >"${runner}"
+  printf '#!/bin/bash\n: >"%s"\nexit 0\n' "${runner}.fired" >"${runner}"
   chmod +x "${runner}"
   run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
     PATH="${MIRROR}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
@@ -468,19 +470,28 @@ run_apply_gate() {
     bash "${REAL_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
 }
 
-@test "AC6: a cycle that CLEARED the gate writes gate=cleared on the heartbeat row" {
+# Closed batch mode selects nothing, so it leaves before the suite run: the row may not say
+# `cleared` for a suite that never ran, or doctor §14 would read every closed night as a recovery. The
+# `cleared` leg is pinned where a batch run can still reach it — the reopened copy in
+# daemon-apply-preflight.bats.
+@test "a closed batch cycle never runs the suite and writes gate=skipped on the heartbeat row" {
   run_apply_gate
   [[ "${status}" -eq 0 ]] || {
     dump_log
     return 1
   }
-  [[ "$(row_count '"gate":"cleared"')" -eq 1 ]] || {
+  [[ ! -e "${WORK}/bats-runner-ok.fired" ]] || {
+    echo "the suite runner was shelled on a run that selects nothing" >&2
+    dump_log
+    return 1
+  }
+  [[ "$(row_count '"patch_source":"closed","gate":"skipped"')" -eq 1 && "$(row_count '"gate":"cleared"')" -eq 0 ]] || {
     dump_log
     return 1
   }
 }
 
-@test "AC7: a cycle that SKIPPED the gate via the operator override writes gate=skipped" {
+@test "a cycle that SKIPPED the gate via the operator override writes gate=skipped" {
   run env PATH="${MIRROR}" HOME="${WORK}/home" GA_DATA_ROOT="${WORK}/home/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     AUTOAGENT_ALLOW_UNVERIFIED=1 \
     bash "${REAL_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
@@ -494,9 +505,24 @@ run_apply_gate() {
   }
 }
 
-@test "AC8: the gate field is additive — the pinned status-literal set is untouched" {
-  # The guard that keeps AC6/AC7 cheap: doctor-apply-abort-rows.bats AC7 derives its expected set by
-  # extracting `"status":"<lit>"` occurrences from this producer, so a new FIELD leaves it intact.
+@test "a closed batch cycle whose heartbeat row cannot be written ends exit 0 with a WARN that claims no lost supersession" {
+  mkdir -- "${APPLIED_LOG}" # a directory at the log path refuses the append under any uid
+  run_apply_gate
+  [[ "${status}" -eq 0 && "${output}" == *"zero-eligible post-gate row NOT persisted (${APPLIED_LOG})"* ]] || {
+    echo "expected exit 0 and the named WARN, got rc=${status}: ${output}" >&2
+    return 1
+  }
+  # a row marked `skipped` supersedes nothing, so its loss costs no supersession
+  [[ "${output}" != *supersede* ]] || {
+    echo "the WARN claims a supersession the row could not have made: ${output}" >&2
+    return 1
+  }
+}
+
+@test "the gate field is additive — the pinned status-literal set is untouched" {
+  # Why the gate outcome is a field, not a status literal: the status-literal-set row of
+  # doctor-apply-abort-rows.bats extracts `"status":"<lit>"` occurrences from this producer, and a
+  # FIELD leaves that set intact.
   # Asserted here against the producer source, so a later drift toward a dedicated literal fails on
   # the row that introduces it rather than three suites away.
   [[ "$(grep -c '"gate":"' "${REAL_SCRIPT}")" -ge 1 ]] || {

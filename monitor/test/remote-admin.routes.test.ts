@@ -42,7 +42,7 @@ import { createDevice, findActiveDevice, listActiveDevices, revokeAllDevices, re
 import type { RemoteAuditEvent } from "../src/server/remote/gate.js";
 import { RegistrationCodes } from "../src/server/remote/registration-code.js";
 import { createStandInTls } from "./lib/remote-tls.js";
-import { getOwnerCookie } from "./lib/owner-session.js";
+import { askForNoOwnerSession, getOwnerCookie } from "./lib/owner-session.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
@@ -419,6 +419,7 @@ describe("opening a registration", () => {
     });
     const captured: FastifyBaseLogger = pino({ ...LOGGER_OPTIONS, level: "trace" }, sink);
     const logged = Fastify({ loggerInstance: captured });
+    askForNoOwnerSession(logged);
     await registerRemoteAdminRoutes(logged, buildAdminDeps());
     try {
       const response = await logged.inject({ method: "POST", url: REMOTE_ADMIN_PATH.REGISTRATION, headers: MAC_PAGE });
@@ -653,6 +654,7 @@ describe("turning access off from the Mac page", () => {
     async function buildStalledApp(isRevokeStalled: boolean): Promise<FastifyInstance> {
       const deps = buildAdminDeps();
       const stalled = Fastify();
+      askForNoOwnerSession(stalled);
       await registerRemoteAdminRoutes(stalled, {
         ...deps,
         devices: { ...deps.devices, revokeAll: () => (isRevokeStalled ? getStalled() : Promise.resolve([])) },

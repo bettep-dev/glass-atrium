@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { Browser, Locator, Page, Route } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 
 import { RELAY_REDACTION_MARKER } from "../../src/server/queue/owner-items.js";
 import type { OwnerItemView } from "../../src/server/queue/owner-views.js";
@@ -547,20 +547,12 @@ export interface Harness {
   uploads: number;
   /** The item ids the owner read of captured lines was asked for, in order. */
   scanReadIds: number[];
-  /** Each CDN response (index.html's scripts, the web fonts) as first fetched, replayed to every later page. */
-  responseByUrl: Map<string, Promise<CachedResponse>>;
-}
-
-interface CachedResponse {
-  status: number;
-  headers: Record<string, string>;
-  body: Buffer;
 }
 
 export async function openHarness(): Promise<Harness> {
   const app = Fastify({ logger: false });
   const harness: Harness = {
-    app, url: "", browser: await createBrowser(), fixture: getRestFixture(), missedReads: [], refusals: new Map(), heldRead: null, heldDesk: null, heldAct: null, isListDown: false, moreCursor: null, uploads: 0, scanReadIds: [], responseByUrl: new Map(),
+    app, url: "", browser: await createBrowser(), fixture: getRestFixture(), missedReads: [], refusals: new Map(), heldRead: null, heldDesk: null, heldAct: null, isListDown: false, moreCursor: null, uploads: 0, scanReadIds: [],
   };
   await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
   registerFixtureRoutes(app, harness);
@@ -783,34 +775,11 @@ const DISPLAY_ZONE_SEED = `{
   });
 }`;
 
-/**
- * A fresh page whose CDN reads replay the harness's first fetch of each URL.
- * Each page is its own browser context with an empty HTTP cache → unreplayed, every one of the file's pages re-downloads
- * index.html's scripts and the web fonts, and the file outgrows the CI job's time.
- */
+// every asset index.html names is a repository copy served by the harness's own app → a fresh page reads nothing but loopback
 async function createPage(harness: Harness, options: Parameters<Browser["newPage"]>[0]): Promise<Page> {
   const page = await harness.browser.newPage(options);
   await page.addInitScript(DISPLAY_ZONE_SEED);
-  await page.route(/^https:\/\//, async (route) => {
-    const url = route.request().url();
-    const response = harness.responseByUrl.get(url) ?? getResponse(route, harness.responseByUrl);
-    try {
-      await route.fulfill(await response);
-    } catch (error) {
-      // a page closed while its read is in flight → nothing left to answer
-      if (!page.isClosed()) throw error;
-    }
-  });
   return page;
-}
-
-// a failed fetch leaves no entry → the next page fetches the URL again
-function getResponse(route: Route, responseByUrl: Map<string, Promise<CachedResponse>>): Promise<CachedResponse> {
-  const url = route.request().url();
-  const response = route.fetch().then(async (fetched) => ({ status: fetched.status(), headers: fetched.headers(), body: await fetched.body() }));
-  responseByUrl.set(url, response);
-  response.catch(() => responseByUrl.delete(url));
-  return response;
 }
 
 export const PARTLY_REDACTED_LINE = "✕ 1 of 2 copies was not redacted. Redact text again.";

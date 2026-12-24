@@ -25,7 +25,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType, SimpleNamespace
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 # ---------------------------------------------------------------------------
 # Role → Allowed task_types allowlist
@@ -54,7 +54,7 @@ _AGENT_ROLE_ALLOWED_TASK_TYPES = {
 }
 
 
-def _role_task_type_allowed(agent, task_type):
+def _role_task_type_allowed(agent: str | None, task_type: str) -> bool:
     """Is `task_type` within `agent`'s Role → Allowed allowlist? An agent role absent
     from _AGENT_ROLE_ALLOWED_TASK_TYPES (dev-* / unknown / unidentifiable) has no
     constraining allowlist → returns True (any 9-set value accepted). Matches the
@@ -146,7 +146,7 @@ def _is_structural_row(row: dict) -> bool:
     return no_test_bar or off_role
 
 
-def _flag_literal(value) -> str:
+def _flag_literal(value: object) -> str:
     """A tri-state flag value as its emit-side literal: "true" / "false" / "" when ABSENT.
 
     The absent case must stay distinct from "false" — track-outcome.sh routes the two
@@ -320,6 +320,20 @@ _MINUTE = timedelta(minutes=1)
 VERDICT_PASS = "pass"
 VERDICT_FAIL = "fail"
 VERDICT_INSUFFICIENT_BASELINE = "insufficient-baseline"
+# FloorResult.cause → the `_get_verdict` rule that set the verdict, the first that applied
+FLOOR_CAUSE_BASELINE_COVERAGE = "baseline-coverage"  # covered baseline under BASELINE.MIN_COVERED
+FLOOR_CAUSE_BASELINE_EMPTY = "baseline-empty"  # no floor-half spawn in the covered baseline
+FLOOR_CAUSE_DETECTION = "detection-sessions"  # that week under FLOOR_MIN_SESSIONS event sessions
+FLOOR_CAUSE_CONFIRMATION = "confirmation-sessions"
+FLOOR_CAUSE_BOTH_WEEKS = "detection-and-confirmation-sessions"
+FLOOR_CAUSE_RATE = "confirmation-rate"  # confirmation rate not above the floor-half baseline rate
+FLOOR_CAUSE_PASSED = "passed"
+# (detection short, confirmation short) → cause
+_SHORT_WEEK_CAUSES = MappingProxyType({
+    (True, False): FLOOR_CAUSE_DETECTION,
+    (False, True): FLOOR_CAUSE_CONFIRMATION,
+    (True, True): FLOOR_CAUSE_BOTH_WEEKS,
+})
 
 
 class WindowStarts(NamedTuple):
@@ -386,6 +400,7 @@ class FloorResult(NamedTuple):
     baseline: WindowCount  # floor half of the provenance-covered baseline
     unjoinable: int
     pending: int  # spawns that may still be running at evaluation
+    cause: str  # FLOOR_CAUSE_*
 
 
 class OutcomeFacts(NamedTuple):
@@ -482,7 +497,8 @@ def get_tasks(
         candidates = open_tasks.get(spawn.session_id or "", ())
         continued = [t for t in candidates if _is_continuation(t[-1], spawn, redelegation_window)]
         if continued:
-            max(continued, key=lambda t: t[-1].stopped_at).append(spawn)
+            # _is_continuation holds only for a last member that has stopped → stopped_at is set
+            max(continued, key=lambda t: cast(datetime, t[-1].stopped_at)).append(spawn)
             continue
         task = [spawn]
         tasks.append(task)
@@ -652,7 +668,9 @@ def get_floor_verdict(
     its first spawn's window and half; a task open at `evaluated_at` counts on no side, its
     spawns in `pending`. `emit_failure` counts spawns. A spawn outside
     [windows.start.baseline, windows.end) is a task member only. `tool_budget` None → the
-    budget this process's environment resolves (`get_tool_budget`)."""
+    budget this process's environment resolves (`get_tool_budget`). `cause` names the rule
+    that set the verdict: an insufficient baseline ahead of a short week, a short week ahead
+    of the rate."""
     if metric_key not in METRIC_KEYS:
         raise ValueError(f"get_floor_verdict: unknown metric key {metric_key!r}")
     units = _get_counted_units(
@@ -661,16 +679,17 @@ def get_floor_verdict(
     )
     start = windows.end if provenance_start is None else provenance_start
     covered_start = max(windows.start.baseline, start)
-    floor_half = [u for u in units.counted if is_floor_half(u.first.agent_id)]
+    # counted units are built from joinable spawns only (_get_counted_units) → agent_id is set
+    floor_half = [u for u in units.counted if is_floor_half(cast(str, u.first.agent_id))]
     baseline = _get_window_count(floor_half, covered_start, windows.start.detection)
     detection = _get_window_count(
         units.counted, windows.start.detection, windows.start.confirmation
     )
     confirmation = _get_window_count(units.counted, windows.start.confirmation, windows.end)
     is_covered = windows.start.detection - covered_start >= BASELINE.MIN_COVERED
-    verdict = _get_verdict(detection, confirmation, baseline, is_covered=is_covered)
+    verdict, cause = _get_verdict(detection, confirmation, baseline, is_covered=is_covered)
     return FloorResult(
-        verdict, detection, confirmation, baseline, units.unjoinable, units.pending
+        verdict, detection, confirmation, baseline, units.unjoinable, units.pending, cause
     )
 
 
@@ -774,12 +793,19 @@ def _get_window_count(units: list[_Unit], start: datetime, end: datetime) -> Win
 
 def _get_verdict(
     detection: WindowCount, confirmation: WindowCount, baseline: WindowCount, *, is_covered: bool
-) -> str:
-    if not is_covered or baseline.spawns == 0:
-        return VERDICT_INSUFFICIENT_BASELINE
-    if min(detection.sessions, confirmation.sessions) < FLOOR_MIN_SESSIONS:
-        return VERDICT_FAIL
+) -> tuple[str, str]:
+    """(verdict, FLOOR_CAUSE_* of the rule that set it)."""
+    if not is_covered:
+        return VERDICT_INSUFFICIENT_BASELINE, FLOOR_CAUSE_BASELINE_COVERAGE
+    if baseline.spawns == 0:
+        return VERDICT_INSUFFICIENT_BASELINE, FLOOR_CAUSE_BASELINE_EMPTY
+    short = (
+        detection.sessions < FLOOR_MIN_SESSIONS,
+        confirmation.sessions < FLOOR_MIN_SESSIONS,
+    )
+    if any(short):
+        return VERDICT_FAIL, _SHORT_WEEK_CAUSES[short]
     # rates compared by cross-multiplication → exact on integer counts
     if confirmation.events * baseline.spawns > baseline.events * confirmation.spawns:
-        return VERDICT_PASS
-    return VERDICT_FAIL
+        return VERDICT_PASS, FLOOR_CAUSE_PASSED
+    return VERDICT_FAIL, FLOOR_CAUSE_RATE

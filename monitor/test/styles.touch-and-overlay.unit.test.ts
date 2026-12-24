@@ -177,7 +177,7 @@ describe("a glyph button's states are one rule on every screen", () => {
     });
   }
 
-  test("no Queue-scoped copy of the hover and held fills is left beside the shared rule", () => {
+  test("the hover and held fills have no Queue-scoped rule of their own beside the shared one", () => {
     assert.doesNotMatch(BASE_CSS, /\.queue-screen \.btn\.ghost\.icon[^{]*:(?:hover|active)\s*\{/);
   });
 });

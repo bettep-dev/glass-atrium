@@ -20,7 +20,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${BIN}" ]] || skip "glass-atrium binary not found: ${BIN}"
-  WORK="$(cd -- "$(mktemp -d -t ga-dispatch-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-dispatch-bats.XXXXXX)"
 }
 
 teardown() {
@@ -79,9 +79,9 @@ EOF
 
 @test "the retired skill-dir update.sh path stays out of the shipped manifest maps" {
   command -v jq >/dev/null 2>&1 || skip "jq required"
-  # P1-T0 moved update.sh from skills/glass-atrium-update/ to scripts/. That the NEW
-  # path is listed is covered by manifest-check-clean.bats AC-17 (--check's MISSING
-  # direction); this pins the other half, which --check structurally CANNOT decide.
+  # The updater ships as scripts/update.sh. That this path is listed is covered by
+  # ci.yml's gate-doctor → manifest-drift (--check's MISSING direction); this pins the
+  # other half, which --check structurally CANNOT decide.
   # Re-add the retired path as a git-tracked file and it becomes legitimately
   # tracked: a regeneration puts it back into files[] and, by the generator's
   # files[]/retired[] disjointness rule, DROPS its retired[] removal row — so the

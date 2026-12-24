@@ -82,7 +82,7 @@ const SETUP_OFF_BY_DEVICE = {
   fingerprint: FINGERPRINT,
 };
 const DEVICES = [
-  { id: "3", label: "Minji's iPhone 15 Pro Max", createdAt: "2026-11-17T08:41:40.123Z", lastSeenAt: "2026-11-17T14:02:11.456Z" },
+  { id: "3", label: "Owner's test phone, large model", createdAt: "2026-11-17T08:41:40.123Z", lastSeenAt: "2026-11-17T14:02:11.456Z" },
   { id: "7", label: "<b>iPad</b>", createdAt: "2026-11-02T21:15:02.001Z", lastSeenAt: "2026-11-16T23:48:59.999Z" },
   { id: "9", label: "Living-room tablet (kitchen)", createdAt: "2026-10-28T07:03:12.500Z", lastSeenAt: null },
 ];
@@ -177,7 +177,7 @@ describe("each state shows its own words, and the on/off act sits on the title l
     {
       name: "off with a device row left still lists it",
       read: ready({ ...SETUP_OFF, trustedCount: 1, isNetworkTrusted: true }, DEVICES.slice(0, 1)),
-      present: ["Turn on", "Registered devices", "1 of 10", "Minji's iPhone 15 Pro Max", "Trusted networks: 1 · this Mac's network is one of them"],
+      present: ["Turn on", "Registered devices", "1 of 10", "Owner's test phone, large model", "Trusted networks: 1 · this Mac's network is one of them"],
       absent: ["Turn off", "Connect a device"],
     },
     {
@@ -338,9 +338,9 @@ describe("the connect card is a procedure: one device, one open step, done steps
       card.press("Trouble?");
       card.press("Go to step 5");
 
-      connectDevice(card, "Minji's iPhone");
+      connectDevice(card, "Owner's test phone");
 
-      assert.deepEqual({ heading: card.heading(), primaries: card.primaries() }, { heading: ["✓ “Minji's iPhone” is connected."], primaries: [] });
+      assert.deepEqual({ heading: card.heading(), primaries: card.primaries() }, { heading: ["✓ “Owner's test phone” is connected."], primaries: [] });
     });
   });
 
@@ -466,10 +466,10 @@ describe("the connect card is a procedure: one device, one open step, done steps
     card.press("Trouble?");
     card.press("Go to step 5");
 
-    connectDevice(card, "Minji's iPhone");
+    connectDevice(card, "Owner's test phone");
 
     const text = card.text();
-    assert.ok(text.includes("All 5 steps done · iPhone or iPad") && text.includes("“Minji's iPhone” is connected."));
+    assert.ok(text.includes("All 5 steps done · iPhone or iPad") && text.includes("“Owner's test phone” is connected."));
     assert.ok(!text.includes("Change device"), text);
     assert.deepEqual(card.doneTitles(), IPHONE_TITLES);
   });
@@ -518,7 +518,7 @@ describe("the device choice comes before any step, and every way back starts the
     },
     {
       name: "Connect another device after finishing",
-      reach: (card: Awaited<ReturnType<typeof driveConnect>>) => { card.press("Trouble?"); card.press("Go to step 5"); connectDevice(card, "Minji's iPhone"); },
+      reach: (card: Awaited<ReturnType<typeof driveConnect>>) => { card.press("Trouble?"); card.press("Go to step 5"); connectDevice(card, "Owner's test phone"); },
       back: "Connect another device",
     },
   ];
@@ -639,7 +639,7 @@ describe("the Galaxy procedure installs, then compares, and only then shows the 
     const compareButtons = card.getButtons().map((node) => collectText(node).replace(DONE_MARK, "").trim());
     card.press("Lines match");
 
-    connectDevice(card, "Minji's Galaxy S24");
+    connectDevice(card, "Owner's second test phone");
 
     assert.ok(!compareButtons.includes("Next") && !compareButtons.includes(GALAXY_TITLES[4]), compareButtons.join(" | "));
     assert.ok(card.text().includes("All 5 steps done · Galaxy phone"), card.text());
@@ -1397,7 +1397,7 @@ test("each device row shows its label as text and a remove button named for it",
   const tree = render(mod as Mod, "DeviceTableRA", { devices: DEVICES.slice(0, 2), onRemove: () => undefined, pendingId: null });
 
   const names = findNodes(tree, (node) => node.type === "button").map((node) => node.props["aria-label"]);
-  assert.deepEqual(names, ["Remove Minji's iPhone 15 Pro Max", "Remove <b>iPad</b>"]);
+  assert.deepEqual(names, ["Remove Owner's test phone, large model", "Remove <b>iPad</b>"]);
   assert.ok(collectText(tree).includes("<b>iPad</b>"), "label rendered as literal text");
   assert.equal(findNodes(tree, (node) => node.type === "b").length, 0, "label never parsed as markup");
 });

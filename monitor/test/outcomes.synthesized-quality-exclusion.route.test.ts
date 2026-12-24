@@ -20,7 +20,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -33,6 +33,9 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { resetAgentRegistryCache } from "../src/server/agents/registry.js";
 import { registerOutcomesRoutes } from "../src/server/routes/outcomes.js";
 import type { OutcomeCrossAnalysisResponse } from "../src/server/types/outcomes.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const SYNTHESIZED_QUALITY_REGISTRY_DIR_PREFIX = "synthesized-quality-registry-";
 
 const SUITE_MARKER = `synthesized-quality-test-${randomUUID()}`;
 const SYNTHESIZED_ORIGIN = "synthesized";
@@ -100,7 +103,7 @@ function buildRegistryFixture(): unknown {
 let registryRoot: string;
 
 async function setRegistryFixture(): Promise<void> {
-  registryRoot = await mkdtemp(join(tmpdir(), "synthesized-quality-registry-"));
+  registryRoot = await mkdtemp(join(tmpdir(), SYNTHESIZED_QUALITY_REGISTRY_DIR_PREFIX));
   const registryPath = join(registryRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(buildRegistryFixture()), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -110,7 +113,7 @@ async function setRegistryFixture(): Promise<void> {
 async function clearRegistryFixture(): Promise<void> {
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(registryRoot, { recursive: true, force: true });
+  deleteTempDirectory(registryRoot, SYNTHESIZED_QUALITY_REGISTRY_DIR_PREFIX);
 }
 
 before(async () => {

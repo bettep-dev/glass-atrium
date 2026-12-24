@@ -101,8 +101,7 @@ export interface WikiIndexMetrics {
 // GET /api/wiki/backlog
 
 // The latest wiki payload's management-backlog slice. JSONB shapes: dedup_proposals =
-// object { errors:[], proposals:[], ... }; deadlink_dryrun/deadlink_fixes = array;
-// raw_processed = number.
+// object { errors:[], proposals:[], ... }; deadlink_dryrun/deadlink_fixes = array.
 export interface WikiBacklog {
   // run_date of the latest payload row (date-only slice). null when no payload.
   run_date: string | null;
@@ -113,8 +112,6 @@ export interface WikiBacklog {
   deadlink_dryrun: unknown;
   // Verbatim pass-through of the deadlink_fixes array.
   deadlink_fixes: unknown;
-  // raw_processed scalar (number when present, null otherwise).
-  raw_processed: number | null;
   // Daemon-published TRUE hybrid unprocessed-raw count (detect_unprocessed_raw).
   // Authoritative SoT — the FE must read this, not recompute rawCount − summaryCount.
   // null when the payload lacks the key (e.g. before the daemon pushes it). 0 is valid.

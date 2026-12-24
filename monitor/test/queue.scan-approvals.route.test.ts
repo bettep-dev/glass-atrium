@@ -21,12 +21,14 @@ import pino from "pino";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { SECRET_APPROVAL_CODE } from "../src/server/queue/items.js";
+import { putRemoval } from "../src/server/queue/owner-items.js";
 import { getLineDisplay, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { REVIEWED_ROUTES, getRouteClass } from "../src/server/remote/route-classes.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { lockQueueRows, unlockQueueRows } from "./lib/queue-rows-lock.js";
 import { deleteDirectory } from "./lib/remove-dir.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
@@ -54,6 +56,7 @@ before(async () => {
   });
   const loggerInstance: FastifyBaseLogger = pino({ level: "trace" }, sink);
   app = Fastify({ loggerInstance });
+  askForNoOwnerSession(app);
   registerAuditLogHook(app);
   const options = { port: PORT, homeDir: path.join(fixtureRoot, "home"), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh" };
   await registerQueueRoutes(app, { ...options, imageDir: path.join(fixtureRoot, "images"), scannerPath: REPO_SECRET_SCANNER_PATH });
@@ -293,6 +296,47 @@ describe("owner read of a request's lines", () => {
       const response = await send("GET", `/api/queue/owner/items/${row.itemId}/scan-approval${row.query ?? ""}`, undefined, SAME_ORIGIN);
       assert.deepEqual([response.statusCode, response.json().error, response.headers["cache-control"]], [...row.reply, "private, no-store"], row.name);
     }
+  });
+});
+
+describe("an owner removal of a scan approval", () => {
+  const remove = (itemId: number) => send("POST", `/api/queue/owner/items/${itemId}/remove`, undefined, SAME_ORIGIN);
+  const setEnded = (sessionId: string) => getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "dead" } });
+
+  for (const state of ["pending", "approved"] as const) {
+    test(`drops the ${state} request, so a later consume of its line is refused and the owner reads the request as gone`, async () => {
+      const sessionId = await seedSession();
+      const line = createLine();
+      const { itemId, requestId } = await postApproval(sessionId, line, state === "approved");
+      await setEnded(sessionId);
+      const held = secretRequests.find(requestId)?.state;
+
+      const removed = await remove(itemId);
+      const consumed = await send("POST", CONSUME, getConsumeBody(sessionId, line));
+      const view = await send("GET", `/api/queue/owner/items/${itemId}`, undefined, SAME_ORIGIN);
+
+      assert.deepEqual([held, removed.statusCode, secretRequests.find(requestId)], [state, 200, null], removed.body);
+      assert.deepEqual([consumed.statusCode, consumed.json().decision, view.json().scanApproval.state], [409, "refuse", "gone"]);
+    });
+  }
+
+  test("a removal whose record fails keeps the item and its held request", async () => {
+    const sessionId = await seedSession();
+    const { itemId, requestId } = await postApproval(sessionId, createLine());
+    await setEnded(sessionId);
+
+    await assert.rejects(putRemoval(itemId, async () => { throw new Error("no record"); }), /no record/);
+
+    const { status } = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: BigInt(itemId) } });
+    assert.deepEqual([status, secretRequests.find(requestId)?.state], ["open", "pending"]);
+  });
+
+  test("a refused removal leaves the request of an item a running session waits on held", async () => {
+    const { itemId, requestId } = await postApproval(await seedSession(), createLine());
+
+    const removed = await remove(itemId);
+
+    assert.deepEqual([removed.statusCode, removed.json().error, secretRequests.find(requestId)?.state], [409, "not_removable", "pending"]);
   });
 });
 

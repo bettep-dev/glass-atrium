@@ -7,7 +7,7 @@
 
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
@@ -24,8 +24,12 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerClaudedDocsRoutes } from "../src/server/routes/clauded-docs.js";
 import { resetDocsRootCache } from "../src/server/clauded-docs/storage.js";
 import { createBrowser } from "./lib/house-face.js";
+import { askForNoOwnerSession } from "./lib/owner-session.js";
 import { getBelowFloorText } from "./lib/painted-text.js";
 import { openPage } from "./lib/page-open.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const CLAUDED_DOCS_LOAD_MORE_HTML_DIR_PREFIX = "clauded-docs-load-more-html-";
 
 // shared fixtures.
 
@@ -80,11 +84,12 @@ async function deleteDoc(id: number): Promise<void> {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), "clauded-docs-load-more-html-"));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_LOAD_MORE_HTML_DIR_PREFIX));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
 
   app = Fastify({ logger: false });
+  askForNoOwnerSession(app);
   await app.register(fastifyStatic, {
     root: PUBLIC_ROOT,
     prefix: "/",
@@ -125,7 +130,7 @@ after(async () => {
     console.error("[load-more-test cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
-  rmSync(htmlSuiteRoot, { recursive: true, force: true });
+  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_LOAD_MORE_HTML_DIR_PREFIX);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });
@@ -548,7 +553,7 @@ test("cascade-doc-status: folder group cascade — PUT doc_status=done on B → 
   }
 });
 
-// Group lifecycle e2e — POST /group · POST /ungroup · PATCH /:id/move-group + auto-ungroup trigger + UI cascade/toast regressions.
+// Group lifecycle e2e — POST /group · POST /ungroup + auto-ungroup trigger + UI cascade/toast regressions.
 // Isolated seed + try/finally cleanup — 0 production mutations · the SUITE_MARKER UUID is the spine of the after() scrub LIKE match.
 
 // helper — toggle a row checkbox (adds to multi-select). Matched by row title.
@@ -776,83 +781,6 @@ test("ungroup: 2-doc grouped pre-seed → multi-select → click 'Ungroup' → P
   } finally {
     await deleteDoc(bRes.id);
     await deleteDoc(aRes.id);
-  }
-});
-
-// move-group: 2 groups → PATCH /:id/move-group → folder_id moved + auto-ungroup.
-//   · Server-only surface (no screen entry point) → verified directly via app.inject — same approach as the auto-ungroup scenario.
-
-test("move-group: 2 groups (2 docs each) → PATCH /move-group → member moved + auto-ungroup source trigger + self-move 400", async () => {
-  // group A: a1 + a2 (a2 is latest = root) · group B: b1 + b2 (b2 is latest = root).
-  const a1Title = makeTitle("acg-mv-A1", 0);
-  const a2Title = makeTitle("acg-mv-A2", 0);
-  const b1Title = makeTitle("acg-mv-B1", 0);
-  const b2Title = makeTitle("acg-mv-B2", 0);
-  const a1Res = await postCreate({
-    title: a1Title,    author: "move-tester", html_body: makeHtmlBody(a1Title),
-  });
-  const a2Res = await postCreate({
-    title: a2Title,    author: "move-tester", html_body: makeHtmlBody(a2Title),
-  });
-  const b1Res = await postCreate({
-    title: b1Title,    author: "move-tester", html_body: makeHtmlBody(b1Title),
-  });
-  const b2Res = await postCreate({
-    title: b2Title,    author: "move-tester", html_body: makeHtmlBody(b2Title),
-  });
-  await postGroup([a1Res.id, a2Res.id]);
-  await postGroup([b1Res.id, b2Res.id]);
-  try {
-    // sanity — A's root = a2.id, B's root = b2.id (most recent created_at).
-    const a1Folder = await getDocFolderId(a1Res.id);
-    assert.strictEqual(a1Folder, a2Res.id, `a1.folder_id = a2.id (a2 is the root)`);
-
-    // PATCH a1 → group B (target root = b2.id).
-    const moveRes = await app.inject({
-      method: "PATCH",
-      url: `/api/clauded-docs/${a1Res.id}/move-group`,
-      payload: { target_group_root_id: b2Res.id },
-    });
-    assert.strictEqual(moveRes.statusCode, 200,
-      `PATCH /move-group succeeded (got ${moveRes.statusCode}: ${moveRes.payload})`);
-    const moveBody = moveRes.json() as {
-      moved_id: number;
-      from_folder_id: number | null;
-      to_folder_id: number;
-      auto_ungrouped_id: number | null;
-    };
-    assert.strictEqual(moveBody.moved_id, a1Res.id, `moved_id = a1`);
-    assert.strictEqual(moveBody.from_folder_id, a2Res.id, `from_folder_id = source root (a2)`);
-    assert.strictEqual(moveBody.to_folder_id, b2Res.id, `to_folder_id = target root (b2)`);
-    // Source group A has 1 remaining member (a2) — the 1-member auto-ungroup trigger fires.
-    assert.strictEqual(moveBody.auto_ungrouped_id, a2Res.id,
-      `auto_ungrouped_id = the source's remaining 1 member (a2)`);
-
-    // Server-side check — a1.folder_id = b2.id (moved), a2.folder_id = NULL (auto-ungroup).
-    const a1After = await getDocFolderId(a1Res.id);
-    const a2After = await getDocFolderId(a2Res.id);
-    assert.strictEqual(a1After, b2Res.id, `a1's folder_id moved = b2.id`);
-    assert.strictEqual(a2After, null, `a2 (the source's 1 remaining) auto-ungrouped → NULL`);
-
-    // Group B kept + a1 joins — b1, b2 folder_ids unchanged.
-    const b1After = await getDocFolderId(b1Res.id);
-    const b2After = await getDocFolderId(b2Res.id);
-    assert.strictEqual(b1After, b2Res.id, `b1's folder_id unchanged = b2.id`);
-    assert.strictEqual(b2After, b2Res.id, `b2 is still the root (itself)`);
-
-    // self-move rejected — target_group_root_id == :id → 400 invalid_body.
-    const selfRes = await app.inject({
-      method: "PATCH",
-      url: `/api/clauded-docs/${b2Res.id}/move-group`,
-      payload: { target_group_root_id: b2Res.id },
-    });
-    assert.strictEqual(selfRes.statusCode, 400,
-      `self-move 400 invalid_body (got ${selfRes.statusCode})`);
-  } finally {
-    await deleteDoc(a1Res.id);
-    await deleteDoc(a2Res.id);
-    await deleteDoc(b1Res.id);
-    await deleteDoc(b2Res.id);
   }
 });
 

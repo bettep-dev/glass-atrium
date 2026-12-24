@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises";
 import type { BrowserContext, Page } from "playwright";
 import { parse as parseHtml } from "node-html-parser";
 
+import { TurnLine } from "../turn-line.js";
 import { acquireBrowser, BrowserPoolError } from "./browser-pool.js";
 import { normalizeMermaidSource } from "./mermaid-normalize.js";
 import {
@@ -336,19 +337,11 @@ export class RenderLineError extends Error {
   }
 }
 
-interface RenderTurn {
-  /** runs the render and settles the caller's promise; never rejects */
-  readonly run: () => Promise<void>;
-  /** rejects the caller's promise without running the render */
-  readonly drop: () => void;
-}
-
-const waitingTurns: Array<{ readonly start: () => void }> = [];
-let isRendering = false;
+const renderLine = new TurnLine(1);
 
 /** Places taken in the render line, the running render included. */
 export function getRenderLineLength(): number {
-  return waitingTurns.length + (isRendering ? 1 : 0);
+  return renderLine.length;
 }
 
 /**
@@ -357,37 +350,16 @@ export function getRenderLineLength(): number {
  * @param signal - aborted while the render still waits → dropped from the line, rejected with caller_gone
  * @throws RenderLineError full when the line already holds RENDER_LINE.MAX_LENGTH places
  */
-export function runExclusiveRender<T>(render: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (getRenderLineLength() >= RENDER_LINE.MAX_LENGTH) return Promise.reject(new RenderLineError("full"));
-  if (signal?.aborted === true) return Promise.reject(new RenderLineError("caller_gone"));
-  return new Promise<T>((resolve, reject) => {
-    const run = (): Promise<void> => Promise.resolve().then(render).then(resolve, reject);
-    putRenderTurn({ run, drop: () => reject(new RenderLineError("caller_gone")) }, signal);
+export async function runExclusiveRender<T>(render: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (renderLine.length >= RENDER_LINE.MAX_LENGTH) throw new RenderLineError("full");
+  const giveBack = await renderLine.take(signal).catch(() => {
+    throw new RenderLineError("caller_gone");
   });
-}
-
-function putRenderTurn(turn: RenderTurn, signal: AbortSignal | undefined): void {
-  const onAbort = (): void => {
-    const index = waitingTurns.indexOf(entry);
-    if (index === -1) return;
-    waitingTurns.splice(index, 1);
-    turn.drop();
-  };
-  const entry = {
-    start: (): void => {
-      signal?.removeEventListener("abort", onAbort);
-      void turn.run().finally(startNextRender);
-    },
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-  waitingTurns.push(entry);
-  if (!isRendering) startNextRender();
-}
-
-function startNextRender(): void {
-  const next = waitingTurns.shift();
-  isRendering = next !== undefined;
-  next?.start();
+  try {
+    return await render();
+  } finally {
+    giveBack();
+  }
 }
 
 async function renderHtmlThroughBrowser(storedBody: string): Promise<string> {
@@ -690,9 +662,11 @@ async function waitForTailwindStylesheet(page: Page): Promise<void> {
 // CDN host substrings whose <link href> + <style>@import refs are stripped for
 // zero network on open. Font-family fallback stack stays intact (only the remote
 // @import is removed → system/local Pretendard resolves on the user's machine).
-// Longest run the @import strip reads between "@import" and a CDN host: room for
-// url( + quote + scheme + padding, nothing more.
-const CDN_IMPORT_SCAN_MAX = 256;
+/**
+ * Longest run the @import strip reads between "@import" and a CDN host: room for
+ * url( + quote + scheme + padding, nothing more.
+ */
+export const CDN_IMPORT_SCAN_MAX = 256;
 
 const WEBFONT_HOST_HINTS: readonly string[] = [
   "fonts.googleapis.com",

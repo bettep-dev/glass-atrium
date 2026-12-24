@@ -15,12 +15,12 @@
 # when the loop breaks early. Ordering (newest-first), the newest-5 limit, the grep signature, the
 # hit/advise outcome, and the empty/absent-dir paths are all unchanged.
 #
-# Falsifiability: T1 runs the PRE-FIX process-sub structure verbatim over the same large fixture and
-# asserts the ERR trap DID fire (proves the fixture genuinely triggers the SIGPIPE). T2 runs the real
+# Falsifiability: the first row runs the PRE-FIX process-sub structure verbatim over the same large fixture and
+# asserts the ERR trap DID fire (proves the fixture genuinely triggers the SIGPIPE). The second row runs the real
 # FIXED function over that identical fixture and asserts stderr is clean.
 # The ERR line is written by the unwaited process-substitution subshell,
 # so stderr is captured to EOF (_run_strict) before any assertion reads it —
-# otherwise T1 races that late write and T2's negative check passes vacuously.
+# otherwise the first row races that late write and the second row's negative check passes vacuously.
 #
 # Hermetic: the three real functions (__ga_detect_stat_os, stat_mtime, doctor_headless_auth_advisory)
 # are eval'd into the test shell (extract_fn); log / stat_perms / headless_auth_selftest are sandbox
@@ -134,7 +134,7 @@ _scan_procsub() {
     done | sort -rn | cut -f2-)
 }
 
-# === T1 — FAIL-BEFORE: the pre-fix process-sub form fires the ERR trap on the break path ===========
+# === FAIL-BEFORE: the pre-fix process-sub form fires the ERR trap on the break path ===
 
 @test "scan(pre-fix): the process-sub + cut form SIGPIPEs on early break → spurious 'cut -f2-' ERR" {
   _make_reports "${SANDBOX}" "${REPORT_FANOUT}" match || return 1
@@ -143,7 +143,7 @@ _scan_procsub() {
   grep -qE 'cut -f2-|ERROR: line' "${ERRF}" || return 1
 }
 
-# === T2 — PASS-AFTER + match behavior: identical fixture, real fixed fn → clean stderr + warn =======
+# === PASS-AFTER + match behavior: identical fixture, real fixed fn → clean stderr + warn ===
 
 @test "scan(fixed): the here-string form emits NO 'cut -f2-'/ERROR on the same break fixture" {
   _make_reports "${SANDBOX}" "${REPORT_FANOUT}" match || return 1
@@ -154,7 +154,7 @@ _scan_procsub() {
   grep -qF 'a recent daemon report shows an auth-failure' "${OUT}" || return 1
 }
 
-# === T3 — behavior: a clean dir (reports present, none matching) → ok, no error ====================
+# === behavior: a clean dir (reports present, none matching) → ok, no error ============
 
 @test "scan(fixed): a clean report dir reports the ok/no-history line and no error" {
   local i=0
@@ -167,7 +167,7 @@ _scan_procsub() {
   grep -qF 'recent daemon reports show no auth-failure' "${OUT}" || return 1
 }
 
-# === T4 — behavior: an empty (present but 0-json) dir → ok, no error ================================
+# === behavior: an empty (present but 0-json) dir → ok, no error =======================
 
 @test "scan(fixed): an empty report dir reports the ok/no-history line and no error" {
   DOCTOR_AUTH_REPORTS_DIR="${SANDBOX}" _run_strict doctor_headless_auth_advisory || return 1

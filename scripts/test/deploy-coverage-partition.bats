@@ -45,7 +45,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 setup() {
   [[ -f "${MANIFEST}" ]] || skip "manifest.json not found: ${MANIFEST}"
   command -v jq >/dev/null 2>&1 || skip "jq required"
-  WORK="$(cd -- "$(mktemp -d -t deploy-coverage-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t deploy-coverage-bats.XXXXXX)"
   # Baseline/merge state is pinned into the sandbox so the live ~/.claude tree is
   # never read or written by the merge-loop oracle below.
   export ATRIUM_UPDATE_STATE_DIR="${WORK}/state"

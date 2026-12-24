@@ -160,7 +160,8 @@ readonly PATH_VALUE="${PATH_LEAD}/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 readonly WIKI_ROOT="${ROOT_PATH}/wiki"
 # Data-root log dir (ga_paths.get_log_root twin): the launchd env sets no GA_DATA_ROOT,
 # so at run time the data root is the target HOME's .glass-atrium.
-readonly DATA_LOG_DIR="${RENDER_HOME}/.glass-atrium/logs"
+DATA_LOG_DIR="$(atrium_daemon_log_dir_of_home "${RENDER_HOME}")"
+readonly DATA_LOG_DIR
 
 # XML escaping
 xml_escape() {

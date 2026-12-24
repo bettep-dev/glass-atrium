@@ -3,9 +3,9 @@ looks a trial has reached and what a look decides, the harm stop, the follow-up 
 sample-ratio check, and the arm and key a spawn or a trial hashes to. Arguments in, values out:
 no PG access, no clock, no file.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
-so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py.
 """
 
 from __future__ import annotations

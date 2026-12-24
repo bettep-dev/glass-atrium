@@ -26,7 +26,7 @@
   /* chart data colour — a series mark that carries a quantity, never a severity; the --faint value held as its own token (≥3:1 on elev/surface/sunken) */
   --data:    160 154 150;
 
-  /* ── Tier 2 — Elevation (new · additive, §3.2) ─────────────────── */
+  /* ── Tier 2 — Elevation (§3.2) ─────────────────── */
   --elev-2: 36 32 30;             /* kind A primitive: raised-2 fill — one luminance step ↑ above elev(28 25 23) */
   --overlay-surface: 28 25 23;    /* kind A primitive: opaque modal/popover surface (= elev, separate meaning) */
 

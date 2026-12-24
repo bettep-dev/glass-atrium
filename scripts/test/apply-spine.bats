@@ -24,7 +24,7 @@ setup() {
   [[ -f "${REAL_LIB}" ]] || skip "apply-spine.sh not found: ${REAL_LIB}"
   command -v jq >/dev/null 2>&1 || skip "jq required"
   # pwd -P resolves /var -> /private/var so all sandbox paths are canonical.
-  WORK="$(cd -- "$(mktemp -d -t apply-spine-bats.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t apply-spine-bats.XXXXXX)"
   NEW="${WORK}/new"     # staged new-release tree
   LIVE="${WORK}/live"   # live install root
   STATE="${WORK}/state" # pinned baseline state dir
@@ -959,14 +959,12 @@ t6_build_jqless_toolbin() {
   [[ "${output}" == *"no JSON parser (jq or runnable python3)"* ]]
 }
 
-# === T4b — Tier-C negative guard ============================================
-# The domain-data-separation seam moved the Tier-A daemon reports to
-# ${GA_DATA_ROOT:-~/.glass-atrium}/data, but spine_baseline_dir (Tier C) must
-# STILL default under ~/.claude — the updater consumes its own baseline during
-# the very update that would relocate it, so it is deliberately left behind. This
-# is a regression guard: it PASSES both before and after the seam conversion.
+# === Tier-C negative guard ====================================================
+# spine_baseline_dir (Tier C) defaults under ~/.claude, outside the GA_DATA_ROOT
+# seam that places the Tier-A daemon reports — the updater consumes its own
+# baseline during the very update that would relocate it.
 
-@test "T4b Tier-C guard: spine_baseline_dir with no override STILL resolves ~/.claude/data/update" {
+@test "Tier-C guard: spine_baseline_dir with no override STILL resolves ~/.claude/data/update" {
   # setup() exports ATRIUM_UPDATE_STATE_DIR; strip it AND GA_DATA_ROOT so the bare
   # default surfaces — proving the seam did NOT drag Tier C to ~/.glass-atrium.
   run env -u ATRIUM_UPDATE_STATE_DIR -u GA_DATA_ROOT bash -c '
@@ -979,7 +977,7 @@ t6_build_jqless_toolbin() {
   [[ "${output}" != *".glass-atrium"* ]]
 }
 
-@test "T4b Tier-C guard: ATRIUM_UPDATE_STATE_DIR override still wins unchanged" {
+@test "Tier-C guard: ATRIUM_UPDATE_STATE_DIR override still wins unchanged" {
   run env -u GA_DATA_ROOT ATRIUM_UPDATE_STATE_DIR="/tmp/custom-update-state" bash -c '
     set -Eeuo pipefail
     source "$1"

@@ -28,7 +28,7 @@ Maintainer-facing material for that source file, and the record of text cut from
   - The tool-authorization gate — nothing; it is stated nowhere else, and is the only BLOCK condition that keys on the definition's tool declaration alone.
 - `agents/glass-atrium-sec-guard.md` carries no pointer to the source file:
   - A pointer would add no duty: the delivered file opens `Verdict thresholds for glass-atrium-sec-guard.`
-  - No Read instruction either: `maxTurns: 3` at `effort: low` leaves no turn to locate or re-read a file already delivered.
+  - No Read instruction either: `maxTurns: 5` at `effort: low` budgets no turn to locate or re-read a file already delivered.
 
 ## What the cut removed, and why
 

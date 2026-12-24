@@ -43,7 +43,7 @@ export async function loadLoopEvents(
   limit: number,
   canonicalKeys: ReadonlyArray<string>,
 ): Promise<LoopEventsResult> {
-  // T10 — registry-membership gate (columnRef default `agent`). All three
+  // Registry-membership gate (columnRef default `agent`). All three
   // loop-events queries are no-WHERE, so the bare fragment is prefixed with its
   // own WHERE (omitted on an empty registry — fail-open). Gated consistently
   // (agg + result-distribution + event-list) so the KPI totals agree with the

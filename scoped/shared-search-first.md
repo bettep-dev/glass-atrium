@@ -1,6 +1,6 @@
 # Search-First Rules (Cross-Cutting Concern)
 
-## Principles
+## Agent Injection Core
 
 Searching for an existing solution is REQUIRED before implementing new functionality — a feature, a utility, an external API integration — and, whatever the task, before changing a derived domain fact (**Fact-ownership search**).
 
@@ -15,6 +15,9 @@ Searching for an existing solution is REQUIRED before implementing new functiona
   - A copy outside your file set → return `needs_context` listing the copies; a change that leaves copies disagreeing is incomplete (`scoped/scope-dev.md` → `## Modification Scope Constraint (Surface Area Constraint) [DEV]`).
   - Why a caller grep misses it: `scoped/scope-dev.md` → **Bug fix = root cause, not symptom** greps the callers of one function, and parallel derivations are separate functions that call nothing in common.
 - **During a bug fix, for root-cause analysis** — search for similar patterns, prior fix history, and the related tests.
+
+## Principles
+
 - **Pattern recognition**:
   - **Step 1 — Search**: Glob the siblings of the planned `Write`/`Edit` target — same directory, same extension.
   - **Step 2 — Read**: read the most-recently-modified sibling before any new write.

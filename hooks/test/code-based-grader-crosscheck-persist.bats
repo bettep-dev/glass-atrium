@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # code-based-grader-crosscheck-persist.bats — acceptance spec for persisting the Step 4-5
-# cross-check state (plan clauded-docs/1466 T131a). Sibling of code-based-grader-crosscheck.bats,
+# cross-check state. Sibling of code-based-grader-crosscheck.bats,
 # which pins the collapsed VERDICT; this one pins the four-value STATE the collapse discards.
 #
 # PINNED:
@@ -25,7 +25,7 @@ source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_LIB}" ]] || skip "code-based-grader.sh not found: ${REAL_LIB}"
-  SANDBOX="$(cd -- "$(mktemp -d -t ga-grader-ccp.XXXXXX)" && pwd -P)"
+  SANDBOX="$(ga_mktemp_dir_resolved -t ga-grader-ccp.XXXXXX)"
   EXIST_TEST="${SANDBOX}/auth.test.ts"
   printf '%s\n' 'describe("x", () => {})' >"${EXIST_TEST}"
   STATE_FILE="${SANDBOX}/crosscheck.state"

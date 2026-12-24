@@ -220,6 +220,12 @@ def read_toml_value(path, table, key):
     opens at a line starting `[` and is compared with its whitespace removed, the first matching
     key in the wanted table wins, a trailing `# comment` goes, and one pair of surrounding double
     quotes is dropped.
+
+    autoagent/daemon_cycle_parts/aa_contract.py → _read_toml_value is the same reader for the
+    daemon. The two are not one module on purpose: this file runs isolated (`python3 -I -S`) on
+    every agent spawn and must not depend on a second file being there.
+    autoagent/test/test_toml_reader_parity.py reads one table of config texts through both and
+    through the shell reader, and fails when any two disagree.
     """
     try:
         with open(path, encoding="utf-8") as handle:
@@ -324,6 +330,32 @@ def can_read_files(cfg, agent):
 # --- selection ---------------------------------------------------------------
 
 
+NO_ENTRY_FAULT = "no registry entry for agent"
+
+
+def get_spawn_agent(cfg, agent, envelope_text):
+    """(agent to plan for, why its registered type is unknown) for a start envelope.
+
+    A registered agent started as a named teammate carries the teammate's name as its agent type.
+    spawn_type.py is the one derivation of the registered type; it names one only when the
+    registry lists it, and every start hook of a spawn gets the same answer. An unresolved spawn
+    is planned under its envelope name, and the reason joins its NOMEMBERSHIP row.
+    """
+    try:
+        # -I drops the script dir from sys.path → the owner is loaded from it explicitly
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import spawn_type
+    except ImportError as exc:
+        return agent, "spawn_type.py did not load: %s" % exc
+    _, agent_id, session_id, transcript_path = spawn_type.get_envelope_values(envelope_text)
+    found = spawn_type.bind_at_start(agent, agent_id, session_id, transcript_path, cfg.registry)
+    if found.source == "envelope":
+        return agent, ""
+    if found.agent_type:
+        return found.agent_type, ""
+    return agent, found.reason
+
+
 def get_membership(cfg, agent):
     """Ordered scoped/ member paths plus conditional pointers, from the registry.
 
@@ -338,7 +370,7 @@ def get_membership(cfg, agent):
 
     entry = (data.get("agents") or {}).get(agent)
     if not isinstance(entry, dict):
-        return [], [], "no registry entry for agent"
+        return [], [], NO_ENTRY_FAULT
     rules = entry.get("rules")
     if not isinstance(rules, dict) or not rules:
         return [], [], "registry entry carries no rules block"
@@ -514,6 +546,28 @@ def build_missing_marker(cfg, members):
     return "\n".join(lines)
 
 
+def describe_read_fault(exc):
+    """Why a member that is on disk could not be read, in words that carry no path."""
+    if isinstance(exc, UnicodeDecodeError):
+        return "not valid UTF-8 (first bad byte at offset %d)" % exc.start
+    if isinstance(exc, OSError) and exc.strerror:
+        return "could not be opened (%s)" % exc.strerror
+    return "could not be read (%s)" % type(exc).__name__
+
+
+def build_unreadable_marker(cfg, unreadable):
+    """Names every member that is on disk and could not be read as text, with the reason."""
+    if not unreadable:
+        return ""
+    lines = [
+        "**Scope rules NOT delivered — member file present but unreadable; "
+        "Read the path if the task needs its rules:**"
+    ]
+    for member, reason in unreadable:
+        lines.append("- `%s` — %s." % (os.path.join(cfg.root, member), reason))
+    return "\n".join(lines)
+
+
 def build_overflow_marker(cfg, undelivered):
     """Names every section past the last slot, so an overflow is recoverable, never silent."""
     if not undelivered:
@@ -595,8 +649,39 @@ def render(cfg, agent, chunk, part, total, width, prelude, tail, listed=False):
 # --- sink --------------------------------------------------------------------
 
 
+# Longest agent type taken.
+AGENT_MAX_CHARS = 200
+SINK_AGENT_CHARS = 120
+SINK_DETAIL_CHARS = 600
+
+# The limits the shell seam (inject-chunk.sh) also applies, as GA_CHUNK_<name>. inject-scope-chunker.bats
+# compares its copies with `--print-limits`.
+SEAM_LIMITS = (
+    ("AGENT_MAX_CHARS", AGENT_MAX_CHARS),
+    ("SINK_AGENT_CHARS", SINK_AGENT_CHARS),
+    ("SINK_DETAIL_CHARS", SINK_DETAIL_CHARS),
+    ("SINK_MAX_BYTES", SINK_MAX_BYTES),
+)
+
+
+def get_one_line(text, limit):
+    """`text` as one printable line of at most `limit` characters (a row is one event)."""
+    cleaned = "".join(ch if ch.isprintable() else "?" for ch in str(text))
+    return cleaned if len(cleaned) <= limit else cleaned[:limit] + "[cut]"
+
+
+def is_agent_name(text):
+    """True when `text` can be an agent type: one printable line, at most AGENT_MAX_CHARS long.
+
+    The name goes into the part's header, the registry lookup and the sink row, so anything
+    else is not looked up and not printed back."""
+    return bool(text) and len(text) <= AGENT_MAX_CHARS and text.isprintable()
+
+
 def append_sink(cfg, event, agent, detail):
     """Bounded append to the chunker's own sink; every failure is swallowed (fail-open)."""
+    agent = get_one_line(agent, SINK_AGENT_CHARS)
+    detail = get_one_line(detail, SINK_DETAIL_CHARS)
     try:
         directory = os.path.dirname(cfg.sink)
         if directory:
@@ -613,7 +698,10 @@ def append_sink(cfg, event, agent, detail):
 
 
 def warn(cfg, event, agent, detail):
-    sys.stderr.write("[inject-scope-chunk] %s agent=%s %s\n" % (event, agent, detail))
+    sys.stderr.write(
+        "[inject-scope-chunk] %s agent=%s %s\n"
+        % (event, get_one_line(agent, SINK_AGENT_CHARS), get_one_line(detail, SINK_DETAIL_CHARS))
+    )
     append_sink(cfg, event, agent, detail)
 
 
@@ -628,7 +716,7 @@ def get_allowance(cfg, agent, members, width):
 def get_band_allowance(cfg, agent, bands, width, listed=False):
     """Largest atom that can still open a part, i.e. the H3 re-split threshold.
 
-    Two terms are charged here that used to fall to CHUNK_RESERVE. pack() opens a part
+    Two terms are charged here, never left to CHUNK_RESERVE. pack() opens a part
     with the header and then charges TWO "\n\n" joins before that first atom — one ahead
     of the band lead, one ahead of the atom — so the allowance subtracts four units of
     join, not two. And the header is rendered at the width the parts will actually carry:
@@ -641,9 +729,10 @@ def get_band_allowance(cfg, agent, bands, width, listed=False):
     return cfg.budget - header_units - band_units - 4
 
 
-def build_prelude(cfg, agent, fault, missing, oversize, conditionals):
+def build_prelude(cfg, agent, fault, missing, unreadable, oversize, conditionals):
     parts = [
         build_missing_marker(cfg, missing),
+        build_unreadable_marker(cfg, unreadable),
         build_oversize_marker(cfg, oversize),
         build_conditional_stanza(cfg, conditionals),
     ]
@@ -737,14 +826,21 @@ def get_plan(cfg, agent):
     # Read once, then re-pack: the allowance depends on the index width, the width depends
     # on the part count, and the part count depends on the allowance. Re-reading the sources
     # inside that fixed point would make the plan depend on the files not changing mid-run.
+    # A member that cannot be read is left out and named, and the rest is delivered. That holds
+    # for a file that is not valid UTF-8 too (a ValueError, not an OSError): one bad byte in one
+    # member must not cost the spawn every other rule.
     sources = []
+    unreadable = []
     for member, path in present:
         try:
             with open(path, encoding="utf-8") as handle:
                 sources.append((member, handle.read()))
-        except OSError as exc:
-            missing.append(member)
-            warnings.append((EVENT_MISSINGSOURCE, "member=%s unreadable (%s)" % (member, exc)))
+        except (OSError, ValueError) as exc:
+            reason = describe_read_fault(exc)
+            unreadable.append((member, reason))
+            warnings.append(
+                (EVENT_MISSINGSOURCE, "member=%s unreadable: %s path=%s" % (member, reason, path))
+            )
 
     listing, listing_warnings = get_listing(cfg, agent, sources)
     warnings.extend(listing_warnings)
@@ -799,7 +895,7 @@ def get_plan(cfg, agent):
         # and the lines are the last thing an overflow would displace.
         if entries:
             groups.insert(0, (INDEX_BAND, entries))
-        prelude = build_prelude(cfg, agent, fault, missing, oversize, conditionals)
+        prelude = build_prelude(cfg, agent, fault, missing, unreadable, oversize, conditionals)
         chunks = pack(cfg, agent, groups, prelude, width, listed)
         settled = max(2, len(str(len(chunks))))
         if settled == width:
@@ -901,8 +997,8 @@ def get_demand(cfg, agent):
         try:
             with open(path, encoding="utf-8") as handle:
                 units += u16(handle.read())
-        except OSError:
-            continue
+        except (OSError, ValueError):
+            continue  # absent, or not readable as text: get_plan names it; it asks for nothing here
     return units
 
 
@@ -952,14 +1048,21 @@ def main(argv):
     parser.add_argument("--part", type=int, default=0)
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--print-events", action="store_true")
+    parser.add_argument("--print-limits", action="store_true")
     parser.add_argument("--audit", action="store_true")
     parser.add_argument("--mode", default="")
     parser.add_argument("--print-mode", action="store_true")
+    parser.add_argument("--spawn-envelope", action="store_true")
     args = parser.parse_args(argv)
 
     if args.print_events:
         for event in CHUNK_EVENTS:
             print(event)
+        return 0
+
+    if args.print_limits:
+        for name, limit in SEAM_LIMITS:
+            print("%s=%d" % (name, limit))
         return 0
 
     cfg = Config()
@@ -985,8 +1088,24 @@ def main(argv):
 
     if not args.agent:
         return 0
+    if not is_agent_name(args.agent):
+        # Not a name: nothing is looked up under it and nothing is delivered. Part 1 writes the
+        # row, as for every other warning.
+        if args.part <= 1:
+            warn(cfg, EVENT_SEAMFAULT, args.agent, "agent type is not a one-line name; nothing delivered")
+        return 0
+
+    type_fault = ""
+    if args.spawn_envelope:
+        args.agent, type_fault = get_spawn_agent(cfg, args.agent, sys.stdin.read())
 
     parts, warnings, total = get_plan(cfg, args.agent)
+    if type_fault:
+        unresolved = "%s; registered type unresolved (%s)" % (NO_ENTRY_FAULT, type_fault)
+        warnings = [
+            (event, detail.replace(NO_ENTRY_FAULT, unresolved, 1) if event == EVENT_NOMEMBERSHIP else detail)
+            for event, detail in warnings
+        ]
     if cfg.mode_fault:
         warnings.insert(0, (EVENT_BADMODE, cfg.mode_fault))
 

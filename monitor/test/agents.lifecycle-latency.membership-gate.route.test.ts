@@ -19,7 +19,7 @@
 
 import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -35,6 +35,9 @@ import type {
   AgentLatencyResponse,
   AgentLifecycleStatsResponse,
 } from "../src/server/types/agents.js";
+import { deleteTempDirectory } from "./lib/remove-dir.js";
+
+const LC_LAT_REGISTRY_DIR_PREFIX = "lc-lat-registry-";
 
 const SUITE_MARKER = `lc-lat-gate-${randomUUID().slice(0, 8)}`;
 const CANONICAL_AGENT = `${SUITE_MARKER}-canon`;
@@ -66,7 +69,7 @@ let tmpRoot: string;
 let dbReady = false;
 
 before(async () => {
-  tmpRoot = await mkdtemp(join(tmpdir(), "lc-lat-registry-"));
+  tmpRoot = await mkdtemp(join(tmpdir(), LC_LAT_REGISTRY_DIR_PREFIX));
   const registryPath = join(tmpRoot, "agent-registry.json");
   await writeFile(registryPath, JSON.stringify(REGISTRY_FIXTURE), "utf8");
   process.env.AGENT_REGISTRY_PATH = registryPath;
@@ -104,7 +107,7 @@ after(async () => {
   await disconnectPrisma();
   delete process.env.AGENT_REGISTRY_PATH;
   resetAgentRegistryCache();
-  await rm(tmpRoot, { recursive: true, force: true });
+  deleteTempDirectory(tmpRoot, LC_LAT_REGISTRY_DIR_PREFIX);
 });
 
 // Seed 2 paired invocations per agent_type (canonical + every noise token). Each

@@ -17,19 +17,19 @@ Companion to `scoped/scope-dev.md`, which carries DEV-agent-facing duties only. 
 |---|---|---|
 | the loading stanza's DEV roster | `scripts/agent_lifecycle/readers.py` → `parse_scope_dev_roster`, re-parsed by `stanza.py` | an `agent_scope`-anchored brace list |
 | the same brace list | `autoagent/lib/roster_merge.py` → `_get_markdown_slots` | exactly one brace-delimited list file-wide |
-| the whole file: one index line of its section names by default, DEV rule text in print under `[hooks] scope_rules = "inline"` | `hooks/lib/inject_chunk.py`, via each DEV row's `rules.scope` | heading boundaries |
+| the whole file: `## Absolute Rules [DEV]` in print plus one index line of the other section names by default, DEV rule text in print under `[hooks] scope_rules = "inline"` | `hooks/lib/inject_chunk.py`, via each DEV row's `rules.scope` | heading boundaries |
 | the first-link question's quoted sentence | `hooks/test/enforce-workflow-verify-stage-firstlink.bats` vs `FIRST_LINK_LITERAL` | `### Extraction constraints (the first-link question)` |
 | the style_ref, minimalism and non-waiver lead lines | `hooks/test/inject-scope-single-delivery.bats` → `RETIRED_BLOCKS` | each anchor on one line, that line in no other member file |
 | the premise-audit lead | `skills/glass-atrium-ops-orchestrator.md` → `PREMISE_AUDIT_Q` | byte-identical with `scoped/scope-qa.md`; no scan reads it |
 | the `Pre-Edit Facts: <file_path>` header shape | `hooks/advisory-preedit-facts.sh`, parsing agent transcripts | change it only with the hook and `test/advisory-preedit-facts.bats` |
-| the whole file, as a rule excerpt | `autoagent/daemon_cycle.py` verify prompt (`RULE_EXCERPT_CHAR_CAP`) | nothing — restructure freely |
+| the whole file, as a rule excerpt | `autoagent/daemon_cycle_parts/pre_verify_prompt.py`, the verify prompt (`RULE_EXCERPT_CHAR_CAP`) | nothing — restructure freely |
 | the file's basename | `hooks/validate-compliance-matrix.sh` Layer A (depth-1 `find` over `scoped/`) | a Compliance Matrix row for `scope-dev.md` |
 
 - `FIRST_LINK_LITERAL`: defined in `hooks/enforce-workflow-verify-stage.sh`, cross-read by the firstlink suite.
 - `parse_scope_dev_roster`: an absent list raises `ReaderError`/`StanzaError` and aborts the lifecycle add/delete.
   - Keep the stanza's `> **Inherits**:` and `> **See**:` lines brace-free, so the single-brace-list invariant holds.
 - `_get_markdown_slots`: its regex does not require the `agent_scope` prefix, so a second brace list anywhere makes the updater refuse the whole file at deploy and strand every unrelated edit in it.
-- `inject_chunk.py`: by default it prints one index line that names the file's sections. Under `[hooks] scope_rules = "inline"` it packs whole sections into capped parts; a section too large for one part is named in an oversize marker instead of delivered. No `AGENT-INJECT` marker or extraction range applies.
+- `inject_chunk.py`: by default it prints `## Absolute Rules [DEV]` and one index line that names the file's other sections. Under `[hooks] scope_rules = "inline"` it packs whole sections into capped parts; a section too large for one part is named in an oversize marker instead of delivered. No `AGENT-INJECT` marker or extraction range applies.
 - `advisory-preedit-facts.sh`: bound on `Stop` through `lib/ga-env.sh` → `EXPECTED_HOOK_BINDINGS`, not `settings.template.json`.
 - `validate-compliance-matrix.sh`: the scan is depth-1, so this companion, in a subdirectory, needs no matrix row.
 - Rule-file pointers here: one each under `## DEV Agent Fleet Governance [DEV+ORCHESTRATOR+META]` and `## Sprint Contract Gate [DEV+QA]`, the two externally-cited stub headings.
@@ -50,11 +50,14 @@ The suite runs a `sed` line range over the rule file, then pulls the backticked 
 
 ### Retired slot-1 blocks — what remains in the rule file
 
-- No slot-1 block reads the rule file: DEV agents receive it through the part slots by `rules.scope` membership — one index line by default, the whole file under `[hooks] scope_rules = "inline"`.
+- No slot-1 block reads the rule file: DEV agents receive it through the part slots by `rules.scope` membership — `## Absolute Rules [DEV]` plus one index line by default, the whole file under `[hooks] scope_rules = "inline"`.
   - The retirement rests on the overflow audit and the degraded-mode warning: `rules/glass-atrium/core-compliance-matrix.md` → `### Membership declaration and SubagentStart channels`.
 - Keep the style_ref emit bullet lead and the minimalism lead's words before its parenthetical.
   - Why: `hooks/test/inject-scope-rules-nodrop.bats` → `RETIRED_NEEDLES` asserts them absent from slot 1, and the check proves nothing once a phrase leaves the source.
-- The minimalism core closing `## Complexity Proportionality` is content, not a duplicate: the `ponytail:` corner-cut mark, the heavy-machinery rule and the output rule are stated nowhere else in the file.
+- The minimalism bullet in `## Absolute Rules [DEV]` is content, not a duplicate of `## Complexity Proportionality`: the `ponytail:` corner-cut mark, the heavy-machinery rule and the output rule are stated nowhere else in the file.
+- **Admission test for `## Absolute Rules [DEV]`**: it holds a duty that binds whether or not the reader opens the file — one no action of the reader's announces.
+  - The `Assumptions:` line is owed on the first turn, before any edit; the minimalism bullet governs every response.
+  - Every other section fires on an action the index line names (the first edit, write or state-changing command, or a plan-direction verdict), so it stays listed; a section whose trigger the line stops naming moves here or widens the line (`scoped/rule-index.json` → `read_before`).
 - The plan-gate core is gone: every clause it carried, the three-part first-link answer included, is in `## Plan Direction Verification Gate [DEV+QA]`.
 
 ### Removed from the premise check, said once so it is not re-derived

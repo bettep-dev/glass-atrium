@@ -30,7 +30,7 @@ Corpus-maintenance companion to that rule file. Nothing here is delivered to an 
 |---|---|---|
 | glass-atrium-intel-planner, at spawn | its Tier-2 rule text: an index line plus `## Absolute Rules` by default, the whole file under inline delivery | the rule leaves the planner's context |
 | `scripts/test/doctrine-budget-parity.bats` | `## Pre-drawing Doctrine [PLANNING]`: heading, non-empty body, the literal `scope-report.md`, any restated cap | an absent or emptied section reds the row; a restated cap diverging from the report SoT reds it too |
-| `autoagent/daemon_cycle.py` | the whole file, excerpted as the `C3` axis of the rule-improvement verify prompt | an empty file directs `C3: FAIL`; a rename or a move out of `scoped/` breaks its agent→scope-file map |
+| `autoagent/daemon_cycle_parts/pre_verify_prompt.py` | the whole file, excerpted as the `C3` axis of the rule-improvement verify prompt | an empty file directs `C3: FAIL`; a rename or a move out of `scoped/` breaks the agent→scope-file map in `autoagent/daemon_cycle_parts/verify_files.py` |
 | `scripts/agent_lifecycle/registry_ops.py` | the path, as the PLANNING scope file | a rename or move breaks its scope→file map |
 | `scoped/maintainers/scope-dev.md` | `## Ambiguity Gate [PLANNING]`, asserted to restate the six weighted axes | the assertion goes stale |
 | each heading pointer in `agents/`, `scoped/`, `skills/` or `rules/` (bare grep: `scope-planning.md`) | a rule-file heading, by name | a rename leaves each pointer resolving to nothing |

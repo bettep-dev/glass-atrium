@@ -190,8 +190,8 @@ scripts/archive/
 # =============================================================================
 # hooks/  (folded from hooks/.gitignore)
 # __pycache__ / *.pyc / .DS_Store already global; *.pyo added below
-# NOTE: hooks/archive, hooks/test/archive, hooks/lib/archive are TRACKED —
-# deliberately NOT ignored (unlike scripts/archive/)
+# NOTE: archive directories under hooks/ are deliberately NOT ignored
+# (unlike scripts/archive/)
 # =============================================================================
 hooks/**/*.pyo
 # hooks: runtime state — pricing remote-overlay cache written by

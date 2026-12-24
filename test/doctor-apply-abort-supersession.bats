@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 # doctor-apply-abort-supersession.bats — pins run_doctor §14's SUPERSESSION POLARITY against the
-# zero-eligible heartbeat row daemon-apply.sh now writes (T3-2 over T3-1).
+# zero-eligible heartbeat row daemon-apply.sh writes.
 #
 # WHY A SECOND §14 SUITE. doctor-apply-abort-rows.bats pins the classifier's row vocabulary (which
 # literal is abort-class, which set is not). This one pins the three-way VERDICT the operator reads,
@@ -14,12 +14,12 @@
 # check. The heartbeat is the post-gate zero-eligible row daemon-apply.sh writes INSTEAD of entering
 # the apply loop, and producing it needs the heavier producer harness (PATH mirror, psql shim, report
 # fixture — that is autoagent/test/daemon-apply-zero-eligible-row.bats' job), so it is hand-written
-# here AND its field sequence is pinned against the producer source by AC4.
+# here AND its field sequence is pinned against the producer source by the field-sequence row.
 #
-#   AC1  an in-window abort + a LATER file whose only content is the heartbeat row → superseded, ok
-#   AC3  non-abort rows with NO abort anywhere in the window → the no-aborts ok line, never a
+#   - an in-window abort + a LATER file whose only content is the heartbeat row → superseded, ok
+#   - non-abort rows with NO abort anywhere in the window → the no-aborts ok line, never a
 #        supersession claim
-#   AC4  the heartbeat fixture's field sequence is the one daemon-apply.sh writes
+#   - the heartbeat fixture's field sequence is the one daemon-apply.sh writes
 #
 # Hermetic: GA_TARGET_HOME + GA_DATA_ROOT point at throwaway temp dirs and DOCTOR_AUTH_REPORTS_DIR
 # points the daemon-reports seam at the fixture dir. A nonexistent manifest-gen skips §8 hashing and
@@ -51,7 +51,7 @@ setup() {
   [[ -f "${APPLY_SH}" ]] || skip "daemon-apply.sh not found: ${APPLY_SH}"
   TARGET="$(mktemp -d -t ga-doctor-supersede-target.XXXXXX)"
   DATA_ROOT="$(mktemp -d -t ga-doctor-supersede-data.XXXXXX)"
-  WORK="$(cd -- "$(mktemp -d -t ga-doctor-supersede-work.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t ga-doctor-supersede-work.XXXXXX)"
   REPORTS="${DATA_ROOT}/data/daemon-reports"
   mkdir -p "${TARGET}/bin" "${REPORTS}" "${WORK}/agents" "${WORK}/home" "${WORK}/ga-root"
   make_remote_stub_root "${WORK}/ga-root" "${GA}"
@@ -104,6 +104,7 @@ emit_abort_row() {
   cp -Rp -- "${GA}/autoagent/daemon_cycle_parts" "${sandbox}/autoagent/daemon_cycle_parts"
   cp -p -- "${GA}/scripts/lib/apply-lock.sh" "${sandbox}/scripts/lib/apply-lock.sh"
   cp -p -- "${GA}/scripts/lib/path-guard.sh" "${sandbox}/scripts/lib/path-guard.sh"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${sandbox}/scripts/lib/ga-python.sh"
   printf '%s\n' '{"patches": []}' >"${WORK}/report.json"
   # No test roots under the sandbox → the first preflight abort site fires (exit 16 + one row).
   env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
@@ -117,9 +118,8 @@ emit_abort_row() {
 }
 
 # Append the zero-eligible heartbeat row under the date $1, in daemon-apply.sh zero_eligible_row's
-# field sequence ($2 = the drained source, default report). AC4 pins the sequence against the source.
-# $3 = the gate outcome; EMPTY (the default) writes the LEGACY field-less shape every row already in
-# the window carries, which is the polarity AC7 exists to keep passing.
+# field sequence ($2 = the drained source, default report). The field-sequence row pins the sequence against the source.
+# $3 = the gate outcome; EMPTY (the default) leaves the gate field out.
 append_zero_eligible_row() {
   local date_key="$1" source="${2:-report}" gate="${3:-}" gate_field=""
   [[ -z "${gate}" ]] || gate_field="\"gate\":\"${gate}\","
@@ -152,15 +152,15 @@ assert_output_lacks() {
   }
 }
 
-# ── AC1 — the heartbeat row supersedes an abort recorded in an EARLIER file ────────────────────
+# ── the heartbeat row supersedes an abort recorded in an EARLIER file ────────────────────
 
-@test "AC1: a later file holding only the zero-eligible row supersedes an in-window abort" {
+@test "a later file holding only the zero-eligible row supersedes an in-window abort" {
   emit_abort_row || {
     echo "producer wrote no abort row" >&2
     return 1
   }
   # The abort moves to yesterday's log (still in-window) so the heartbeat lands in a strictly LATER
-  # file — the cross-file ordering a recovered-but-idle daemon actually produces.
+  # file — the cross-file ordering the scan has to read.
   local aborted_on
   aborted_on="$(age_applied_log 1)"
   append_zero_eligible_row "${TODAY}" backlog
@@ -170,12 +170,12 @@ assert_output_lacks() {
   assert_output_lacks "FAIL : autoagent apply aborted"
 }
 
-# ── AC3 — non-abort rows alone are not a supersession ─────────────────────────────────────────
+# ── non-abort rows alone are not a supersession ─────────────────────────────────────────
 
-@test "AC3: non-abort rows with no abort in the window report no aborts, not a supersession" {
-  # The steady state of every healthy install once T3-1 landed: a heartbeat row every cycle and no
-  # abort anywhere. Claiming a supersession here reports a recovery from a condition that never
-  # happened — a daily false line on an install that has never aborted.
+@test "non-abort rows with no abort in the window report no aborts, not a supersession" {
+  # The steady state of every healthy install: a heartbeat row every cycle and no abort
+  # anywhere. Claiming a supersession here reports a recovery from a condition that never happened —
+  # a daily false line on an install that has never aborted.
   append_zero_eligible_row "${TODAY}" backlog
   append_zero_eligible_row "${TODAY}" report
   run_doctor_seam
@@ -184,27 +184,28 @@ assert_output_lacks() {
   assert_output_lacks "FAIL : autoagent apply aborted"
 }
 
-# ── AC4 — the hand-written heartbeat fixture matches the producer ──────────────────────────────
+# ── the hand-written heartbeat fixture matches the producer ──────────────────────────────
 
-@test "AC4: the heartbeat row's field sequence is the one daemon-apply.sh writes" {
+@test "the heartbeat row's field sequence is the one daemon-apply.sh writes" {
   grep -qF '"status":"skip","reason":"zero_eligible","patch_source":' "${APPLY_SH}" || {
     echo "producer heartbeat row shape changed — this suite's fixture no longer matches it" >&2
     grep -n 'zero_eligible' "${APPLY_SH}" >&2
     return 1
   }
   # The gate field sits AFTER patch_source, which is what keeps the status-literal pin intact. The
-  # producer-side polarities live in autoagent/test/daemon-apply-zero-eligible-row.bats (AC6-AC8);
-  # this row only pins that the fixture below spells the field where the producer does.
+  # producer side is pinned per polarity: `skipped` in autoagent/test/daemon-apply-zero-eligible-row.bats,
+  # `cleared` in autoagent/test/daemon-apply-preflight.bats (the reopened batch copy). This row only
+  # pins that append_zero_eligible_row spells the field where the producer does.
   grep -qF '"patch_source":%s,"gate":"%s"' "${APPLY_SH}" || {
-    echo "producer gate-field position changed — the AC5..AC7 fixtures no longer match it" >&2
+    echo "producer gate-field position changed — the gate-field fixtures of this suite no longer match it" >&2
     grep -n 'zero_eligible' "${APPLY_SH}" >&2
     return 1
   }
 }
 
-# ── AC5 — a skipped-gate heartbeat is NOT a recovery ──────────────────────────────────────────
+# ── a skipped-gate heartbeat is NOT a recovery ──────────────────────────────────────────
 
-@test "AC5: an abort followed only by a skipped-gate heartbeat stays a live condition" {
+@test "an abort followed only by a skipped-gate heartbeat stays a live condition" {
   emit_abort_row || {
     echo "producer wrote no abort row" >&2
     return 1
@@ -214,7 +215,7 @@ assert_output_lacks() {
   assert_output_has "FAIL : autoagent apply aborted in the last" || return 1
   assert_output_has "abort row:" || return 1
   assert_output_lacks 'abort superseded by a later non-abort row not marked "gate":"skipped"' || return 1
-  # The exclusion is the clause two prior rewordings dropped, so the FAIL line has to keep stating it.
+  # The operator needs the exclusion to see why a later row left the abort live, so the FAIL line states it.
   assert_output_has 'does not supersede' || return 1
   [[ "${status}" -ne 0 ]] || {
     echo "doctor exited 0 despite the §14 FAIL line — output:" >&2
@@ -223,9 +224,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC6 — a cleared-gate heartbeat still supersedes ───────────────────────────────────────────
+# ── a cleared-gate heartbeat still supersedes ───────────────────────────────────────────
 
-@test "AC6: an abort followed by a cleared-gate heartbeat is superseded" {
+@test "an abort followed by a cleared-gate heartbeat is superseded" {
   emit_abort_row || {
     echo "producer wrote no abort row" >&2
     return 1
@@ -236,12 +237,11 @@ assert_output_lacks() {
   assert_output_lacks "FAIL : autoagent apply aborted"
 }
 
-# ── AC7 — a row carrying NO gate field supersedes, which is the correctness condition ─────────
+# ── a row carrying NO gate field supersedes, which is the correctness condition ─────────
 
-@test "AC7: every field-less non-abort row still supersedes an in-window abort" {
-  # Every row already in the fourteen-day window predates the field, and five of the six producer
-  # statuses will never carry one. Keying as "supersede only when it says cleared" would report
-  # every recovered daemon as still-aborted — a wider false-red than the one this task closes.
+@test "every field-less non-abort row still supersedes an in-window abort" {
+  # Five of the six producer statuses never carry the field. Keying as "supersede only when it says
+  # cleared" would report every recovered daemon as still-aborted.
   local st failed=""
   for st in applied reject needs_regen dryrun error; do
     reset_reports || return 1
@@ -255,16 +255,16 @@ assert_output_lacks() {
     [[ "${output}" == *'abort superseded by a later non-abort row not marked "gate":"skipped"'* ]] || failed="${failed} ${st}(no-ok)"
     [[ "${output}" != *"FAIL : autoagent apply aborted"* ]] || failed="${failed} ${st}(fail-line)"
   done
-  # The legacy heartbeat shape: skip + zero_eligible, written before the gate field existed.
+  # The field-less heartbeat shape: skip + zero_eligible with no gate field.
   reset_reports || return 1
   emit_abort_row || {
-    echo "producer wrote no abort row (legacy heartbeat)" >&2
+    echo "producer wrote no abort row (field-less heartbeat)" >&2
     return 1
   }
   append_zero_eligible_row "${TODAY}" backlog
   run_doctor_seam
-  [[ "${output}" == *'abort superseded by a later non-abort row not marked "gate":"skipped"'* ]] || failed="${failed} legacy-heartbeat(no-ok)"
-  [[ "${output}" != *"FAIL : autoagent apply aborted"* ]] || failed="${failed} legacy-heartbeat(fail-line)"
+  [[ "${output}" == *'abort superseded by a later non-abort row not marked "gate":"skipped"'* ]] || failed="${failed} field-less-heartbeat(no-ok)"
+  [[ "${output}" != *"FAIL : autoagent apply aborted"* ]] || failed="${failed} field-less-heartbeat(fail-line)"
   [[ -z "${failed}" ]] || {
     echo "field-less rows that did NOT supersede:${failed}" >&2
     echo "last doctor output: ${output}" >&2
@@ -272,9 +272,9 @@ assert_output_lacks() {
   }
 }
 
-# ── AC8 — the classifier reads the field identically under both awk implementations ──────────
+# ── the classifier reads the field identically under both awk implementations ──────────
 
-@test "AC8: the gate-keyed classifier gives identical verdicts under BSD and GNU awk" {
+@test "the gate-keyed classifier gives identical verdicts under BSD and GNU awk" {
   # CI is ubuntu-only and the deployment host is BSD userland, so a GNU-only construct passes CI and
   # fails on the only machine that matters. The shim is a plain wrapper script in a fresh dir on a
   # PREPENDED PATH — never a symlink-populated mirror of a real bin dir.

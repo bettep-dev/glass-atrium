@@ -1,10 +1,10 @@
 """A frontmatter write is classified by WHERE it lands, not by the key it names.
 
-``_diff_touches_frontmatter`` knows seven identity keys at column <= 4. A hunk anchored on
-the frontmatter's closing fence that adds ``permissionMode: bypassPermissions`` (a key off
-the list), or an identity key written quoted, read as a body edit: ``classify_patch_area``
-answered ``body-auto`` and ``classify_safety_tier`` answered ``""`` — the unattended tier —
-for a line that grants the agent a permission mode.
+``_diff_touches_frontmatter`` knows seven identity keys at column <= 4. By key name alone, a
+hunk anchored on the frontmatter's closing fence that adds ``permissionMode:
+bypassPermissions`` (a key off the list), or an identity key written quoted, reads as a body
+edit: ``body-auto`` from ``classify_patch_area`` and ``""`` from ``classify_safety_tier`` —
+the unattended tier — for a line that grants the agent a permission mode.
 
 Pinned here:
   * a diff that changes the frontmatter span (line 1 through the line after the closing
@@ -172,7 +172,7 @@ class TestClassificationByPosition(_AgentFixture):
         )
 
     def _parse(self, diff: str) -> dc.PatchProposal:
-        """The response parser, its F2 gate pinned to the fixture tree instead of ~/.claude."""
+        """The response parser, its diff gate pinned to the fixture tree instead of ~/.claude."""
         unpinned = dc._gate_validated_diff
         dc._gate_validated_diff = functools.partial(unpinned, agents_dir=self.agents)
         self.addCleanup(setattr, dc, "_gate_validated_diff", unpinned)

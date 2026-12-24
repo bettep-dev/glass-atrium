@@ -46,26 +46,21 @@ except Exception as exc:  # noqa: BLE001 — any import failure → skip, named 
     _IMPORT_ERROR = exc
 
 import _outcome_signal as sig  # noqa: E402 — anchored by the sys.path loop above
+from _cycle_fixtures import (  # noqa: E402 — anchored by the sys.path loop above
+    AGENTS as _AGENTS,
+    PRE_VERIFY_CAP as _PRE_VERIFY_CAP,
+    WORKER_CAP as _WORKER_CAP,
+    make_pattern,
+    patch_config_gate,
+    patch_loop_units,
+)
 from _pg_seal import seal_pg_reach  # noqa: E402 — anchored by the sys.path loop above
 
-_WORKER_CAP = "10.00"
-_PRE_VERIFY_CAP = "5.00"
-_AGENTS = ("dev-a", "dev-b", "dev-c", "dev-d")
 _CYCLE_AGENTS = tuple(f"dev-{index}" for index in range(1, 8))
 
 
 def _pattern(agent: str, row_id: int = 1):
-    return dc.Pattern(
-        date="2026-12-01",
-        label=f"pattern of {agent}",
-        frequency="3",
-        agent=agent,
-        status="identified",
-        tier="user-pending",
-        raw_line=f"pg:learning_log:{row_id}:pattern of {agent}|{agent}",
-        row_id=row_id,
-        metric_key=sig.METRIC_BUDGET_OVERAGE,
-    )
+    return make_pattern(dc, agent, row_id, row_id=row_id, metric_key=sig.METRIC_BUDGET_OVERAGE)
 
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
@@ -105,16 +100,7 @@ class TestAgentCapLoop(unittest.TestCase):
         self.built: list[str] = []
         self.gated: set[str] = set()
         self.no_call: set[str] = set()
-        for name, value in (
-            ("WORKER_MAX_BUDGET_USD", _WORKER_CAP),
-            ("PRE_VERIFY_MAX_BUDGET_USD", _PRE_VERIFY_CAP),
-            ("build_patch_result", self._build),
-            ("_drop_gated_patterns", self._drop_gated),
-            ("_drop_trial_held_agents", lambda groups: groups),
-        ):
-            patcher = mock.patch.object(dc, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patch_loop_units(self, dc, build=self._build, drop_gated=self._drop_gated)
 
     def _drop_gated(self, agent, patterns, _gate):
         return [] if agent in self.gated else patterns
@@ -123,16 +109,16 @@ class TestAgentCapLoop(unittest.TestCase):
         self.built.append(agent)
         # what the real unit spends, unless it is a back-off row or the call is skipped
         if agent not in self.no_call and not kwargs["skip_haiku"]:
-            dc._CYCLE_LEDGER.charge(_WORKER_CAP)
+            dc.spend_ledger._CYCLE_LEDGER.charge(_WORKER_CAP)
             if not kwargs["skip_pre_verify"]:
-                dc._CYCLE_LEDGER.charge(_PRE_VERIFY_CAP)
+                dc.spend_ledger._CYCLE_LEDGER.charge(_PRE_VERIFY_CAP)
         return f"row {agent}"
 
     def _loop(self, max_agents: int, *, ceiling: str = "", no_call_run: bool = False) -> list[str]:
         self.ledger = dc.CycleSpendLedger(
             ceiling=dc._parse_cycle_ceiling(ceiling), max_agents=max_agents
         )
-        ledger = mock.patch.object(dc, "_CYCLE_LEDGER", self.ledger)
+        ledger = mock.patch.object(dc.spend_ledger, "_CYCLE_LEDGER", self.ledger)
         ledger.start()
         self.addCleanup(ledger.stop)
         self.report = SimpleNamespace(patches=[], cycle_date="2026-12-12")
@@ -303,6 +289,14 @@ class TestCycleReportsTheCap(unittest.TestCase):
         self.assertEqual(self._summary(self._cycle("5", limit=6)), (6, 6, 6, 1))
         self.assertEqual(self._summary(self._cycle("0", limit=2)), (2, 2, 2, 5))
 
+    def test_a_cycle_replaces_the_ledger_its_calls_charge(self) -> None:
+        before = dc.spend_ledger._CYCLE_LEDGER
+        report = self._cycle("3", limit=None)
+        ledger = dc.spend_ledger._CYCLE_LEDGER
+        self.assertIsNot(ledger, before)
+        self.assertEqual((ledger.max_agents, ledger.agents_started), (3, 3))
+        self.assertEqual(report.cost_guard["cycle_agents_started"], 3)
+
 
 @unittest.skipIf(dc is None, f"import failed: {_IMPORT_ERROR}")
 class TestAgentCapConfigGate(unittest.TestCase):
@@ -311,21 +305,7 @@ class TestAgentCapConfigGate(unittest.TestCase):
     def setUp(self) -> None:
         self.pg_reach = seal_pg_reach(self)
         self.run_cycle = mock.MagicMock(side_effect=RuntimeError("reached"))
-        for name, value in (
-            ("HAS_PAUSE_LIB", False),
-            ("run_cycle", self.run_cycle),
-            ("KNOB_ERRORS", {}),
-            ("VALUE_ERRORS", {}),
-            ("CONFIG_FILE_ERROR", ""),
-            ("CYCLE_BUDGET_ERROR", ""),
-            ("CYCLE_AGENTS_ERROR", ""),
-            ("CYCLE_MAX_BUDGET_USD", ""),
-            ("WORKER_MAX_BUDGET_USD", _WORKER_CAP),
-            ("PRE_VERIFY_MAX_BUDGET_USD", _PRE_VERIFY_CAP),
-        ):
-            patcher = mock.patch.object(dc, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        patch_config_gate(self, dc, self.run_cycle)
 
     def tearDown(self) -> None:
         self.assertEqual(self.pg_reach, [])

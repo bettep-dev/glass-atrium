@@ -4,6 +4,8 @@
 # check, the monitor reply framing, the item status sets and read, the awaiting marks, the turn record and the
 # wait-lock reader. Sourced, not executable; never reads the messaging token, and sends a pid, never a start time.
 
+# An inherited _QUEUE_SESSION_LOADED is not this shell's mark: it is not readonly, so the unset removes it.
+unset -v _QUEUE_SESSION_LOADED 2>/dev/null || true
 if [[ -n "${_QUEUE_SESSION_LOADED:-}" ]]; then
   return 0
 fi
@@ -546,6 +548,21 @@ queue_delete_announce_record() {
   # shellcheck disable=SC2310  # no UUID → no record to drop
   record="$(queue_get_announce_record_path "$1")" || return 0
   if ga_guard_path "${record}"; then rm -f -- "${record:?}"; fi
+}
+
+# <session id> → the turn-end check's stamp of its last wait ask, in its awaiting set; non-zero for anything but a UUID
+queue_get_nudge_stamp_path() {
+  local dir
+  dir="$(queue_get_awaiting_dir "$1")" || return 1
+  printf '%s/.nudged\n' "${dir}"
+}
+
+# <session id> → its nudge stamp gone: the asked-for wait delivered, so the next turn end with no wait running asks anew
+queue_delete_nudge_stamp() {
+  local stamp
+  # shellcheck disable=SC2310  # no UUID → no stamp to drop
+  stamp="$(queue_get_nudge_stamp_path "$1")" || return 0
+  if ga_guard_path "${stamp}"; then rm -f -- "${stamp:?}"; fi
 }
 
 # <path> → 0 when modified within QUEUE_NUDGE_INTERVAL_MIN; non-zero when older, missing or unreadable

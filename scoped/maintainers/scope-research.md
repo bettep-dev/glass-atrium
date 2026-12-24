@@ -44,8 +44,8 @@ Corpus-maintenance companion to that scope file and to `agents/glass-atrium-inte
 
 - No test reads the scope file's text.
   - The path is asserted by `scripts/test/test_agent_lifecycle_overhaul.py` (`rules["scope"] == "scoped/scope-research.md"`) and mirrored in `agent-registry.json` and `scripts/agent_lifecycle/registry_ops.py` → `SCOPE_RULE_FILES` — rename or move the file and those break.
-- `autoagent/daemon_cycle.py` → `_AGENT_SCOPE_MAP` excerpts the scope file for the daemon's rule-improvement verify prompt, keyed on the basename.
-  - Its C3 axis fails the verdict when the file reads empty, so never diet a scope file to zero bytes.
+- `autoagent/daemon_cycle_parts/verify_files.py` → `_AGENT_SCOPE_MAP` names the scope file by basename; `autoagent/daemon_cycle_parts/pre_verify_prompt.py` excerpts it into the daemon's rule-improvement verify prompt.
+  - The prompt's C3 axis fails the verdict when the file reads empty, so never diet a scope file to zero bytes.
 - `rules/glass-atrium/core-compliance-matrix.md` carries the path in inline code, which `monitor/src/server/architecture/governance-membership.ts` treats as a declared document and reports absent if the file stops existing.
 
 ## Agent body — `agents/glass-atrium-intel-researcher.md`
@@ -53,9 +53,9 @@ Corpus-maintenance companion to that scope file and to `agents/glass-atrium-inte
 - No test pins the body's prose; the suites name the agent only as a roster or fixture literal.
 - **Cited by name**: `### Raw Source Storage Pipeline` — `rules/glass-atrium/core-wiki-reference.md` → `## Wiki Write Operations`, `skills/glass-atrium-ops-orchestrator.md` (with the Schema/Workflow-mode persistence clause), `hooks/validate-pre-write-raw.sh` header.
 - **Raw-store write gate**: `hooks/validate-pre-write-raw.sh` enforces what that section states; a mismatch leaves every suite green.
-  - The body names the codes the agent can act on before the write: SCOPE-001 · SCOPE-002 · SCOPE-005 · SCOPE-006.
+  - The body names the codes the agent can act on before the write: SCOPE-001 · SCOPE-002 · SCOPE-005 · SCOPE-006 · SCOPE-013.
   - Left out: SCOPE-007 (`Edit` is outside the grant) · SCOPE-008 (nothing to do before the write; the hook's message states the fix).
-  - Pins live in `hooks/test/` (grep `SCOPE-00N`); SCOPE-002 has none.
+  - Pins live in `hooks/test/` (grep `SCOPE-0[01]`); SCOPE-002 has none.
 - **Turn-budget stop**: `### Tool Budget & Curation-First` → **Budget** is this agent's only copy of the ~65% stop.
   - `hooks/inject-scope-rules.sh` excludes the agent from `BUDGET_ANALYSIS_AGENTS` as a daemon carrier, and `hooks/test/inject-scope-rules.bats` asserts no budget block arrives, so deleting the bullet leaves no such instruction and no suite goes red.
   - State no static turn number there: the auto-injected turn meter reports the ceiling.

@@ -17,9 +17,12 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   [[ -f "${REAL_DRIVER}" ]] || skip "daemon-cycle.sh not found: ${REAL_DRIVER}"
-  WORK="$(cd -- "$(mktemp -d -t daemon-cycle-knob-invalid.XXXXXX)" && pwd -P)"
+  WORK="$(ga_mktemp_dir_resolved -t daemon-cycle-knob-invalid.XXXXXX)"
   mkdir -p -- "${WORK}/real/autoagent" "${WORK}/home" "${WORK}/data" "${WORK}/py" "${WORK}/pgsock"
   cp -p -- "${REAL_DRIVER}" "${WORK}/real/autoagent/daemon-cycle.sh"
+  # the driver sources the interpreter resolver and the login helper from scripts/lib beside its own directory
+  mkdir -p -- "${WORK}/real/scripts/lib"
+  cp -p -- "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${WORK}/real/scripts/lib/"
   # daemon_cycle.py resolves its hooks/lib imports from its realpath, so a symlink runs the real one.
   ln -s -- "${GA}/autoagent/daemon_cycle.py" "${WORK}/real/autoagent/daemon_cycle.py"
   printf 'raise ImportError("psycopg shadowed by daemon-cycle-knob-invalid.bats")\n' \

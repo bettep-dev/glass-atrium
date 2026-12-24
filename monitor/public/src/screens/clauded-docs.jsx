@@ -837,7 +837,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 			? (listState.data?.hiddenDocTotal ?? null)
 			: null;
 	// Only the visible mode shows the hidden count — 'all' / 'agent-only' are meant to show everything, so 0 is displayed.
-	// Prefer the server-wide aggregate (hidden_doc_total) — subtracting from loaded pages misses unloaded rows (F40) · only the search fallback is page-based.
+	// Prefer the server-wide aggregate (hidden_doc_total) — subtracting from loaded pages misses unloaded rows · only the search fallback is page-based.
 	const hiddenCount =
 		audienceFilter === "visible"
 			? hiddenDocTotal != null
@@ -889,8 +889,8 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-revision-count { flex: none; }
         /* highlight = a selection fill · weight is the non-colour cue (markup font-medium) */
         .doc-snippet mark { background: var(--tint-select); color: rgb(var(--ink)); border-radius: var(--radius-inline); }
-        /* R6 body container — replaces the iframe.
-           Scroll hand-off — overflow:visible + height:auto → blocks the regression where a document rescoping its own <body>{...} rule onto .doc-body-isolation won on equal selector/specificity by source order, reset overflow to visible and neutralized the wrap's overflow-y (scroll container moved to .doc-fs-body-wrap).
+        /* Body container — the document body renders here directly, with no iframe.
+           Scroll hand-off — overflow:visible + height:auto → a document's own <body>{...} rule, rescoped onto .doc-body-isolation, wins on equal specificity by source order → its reset of overflow cannot neutralize the wrap's overflow-y (the scroll container is .doc-fs-body-wrap).
            --doc-canvas — the same cool canvas as the document's own bg-zinc-950, not the warm --surface → don't swap.
            Line-height/letter-spacing base default — the winning values live in the higher-specificity .doc-fs-body-inner > .doc-body-isolation (below) · this base is the fallback when the document sets no leading.
            contain: layout — the document's fixed/absolute elements are positioned against this box → overflow is clipped by the .doc-fs-body-wrap scroll area and cannot cover the viewer chrome (paint is not used because it would also clip the wide/full-width breakout). */
@@ -908,13 +908,12 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-body-isolation .mermaid.doc-diagram-wide { width: min(100cqi - 4rem, 1600px); margin-inline: calc(50% - min(50cqi - 2rem, 800px)); }
         .doc-body-isolation .mermaid.doc-diagram-full { width: 100cqi; margin-inline: calc(50% - 50cqi); }
         /* Node corners — --radius-tile (8, same as the .arch-mermaid-canvas rule of the map canvas in architecture.jsx).
-           mermaid doesn't emit rx at all for most adopted types (computed auto), so only document nodes were square.
+           mermaid doesn't emit rx at all for most adopted types (computed auto), so document nodes would be square.
            As a CSS geometry property it wins even for types that emit presentation attributes — the same mechanism the map uses for the same reason. */
         .doc-body-isolation pre.mermaid svg :is(.node, .cluster) rect,
         .doc-body-isolation .mermaid svg :is(.node, .cluster) rect { rx: var(--radius-tile); ry: var(--radius-tile); }
         .doc-meta-row { grid-template-columns: 88px 1fr; }
         /* .doc-toast → shared SoT in base.css */
-        /* (retired) format('H')/audience/format-row/chain display badges — all moved to the canonical Badge; unused screen-local CSS removed. */
         /* code viewer (yaml/json/txt) — --doc-code surface + --doc-line border + --doc-ink text.
            github-dark.min.css colors the .hljs span.hljs-* tokens — this container only defines chrome (background/border/padding/font). */
         .doc-code-pre { margin: var(--space-4) 0; padding: var(--space-4); background: rgb(var(--doc-code)); border: 1px solid rgb(var(--doc-line)); border-radius: var(--radius-control); overflow-x: auto; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace; font-size: var(--fs-meta); line-height: 1.6; color: rgb(var(--doc-ink)); }
@@ -938,11 +937,14 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-fs-body-wrap::-webkit-scrollbar-thumb:hover { background: rgb(var(--faint)); }
         /* inner measure-aware — max-width min(90%,1280px) (90% of the screen + ultra-wide ~95-105ch cap) + markup mx-auto (centered) → wrap scrollbar on the outside, body centered. */
         .doc-fs-body-inner { width: 100%; max-width: min(90%, 1280px); flex: 1 0 auto; display: flex; flex-direction: column; }
-        /* R6 — after removing the iframe, the .doc-body-isolation container holds the body directly. */
+        /* the containment a document cannot reach: every rule it brings is scoped to the container below, never to this
+           box → whatever a document does to its own container, its fixed and absolute elements stay in the body cell */
+        .doc-fs-body-inner { contain: layout; }
+        /* The .doc-body-isolation container holds the body directly. */
         .doc-fs-body-inner > .doc-body-isolation { flex: 1 0 auto; border-radius: 0; box-shadow: none; }
         /* Justified single !important — overrides the max-w-4xl utility (fixed 56rem) the document authored so the body fills the widened inner (min 90%/1280px). Overriding a third-party class = documented exception. */
         .doc-fs-body-inner > .doc-body-isolation { max-width: 100% !important; }
-        /* the containment no document rule can lift: a rescoped body rule, a lifted class or style all lose to this → its fixed and absolute elements stay in the body cell */
+        /* holds against a plain rescoped body rule and a lifted class or style · a layered !important rule or a heavier nested one can win here → .doc-fs-body-inner above is what holds then */
         .doc-fs-body-inner > .doc-body-isolation { contain: layout !important; position: relative !important; z-index: auto !important; transform: none !important; translate: none !important; scale: none !important; rotate: none !important; }
         /* Winning line-height/letter-spacing values — > + double-class specificity (0,2,1) beats the document's rescoped body rule (0,1,0) → no !important needed.
            line-height 1.75 · letter-spacing 0.012em (light-on-dark halation correction) · inherited base → per-element local overrides (code blocks/headings etc.) still apply. */
@@ -1231,7 +1233,7 @@ function DocListCardCD({
 	const isHeldBusy = state.busy === true && state.status === "ready" && !isLoadingMore;
 	// the header Refresh glyph already turns (its tooltip reads Refreshing…) → only a search, which it never names, speaks here
 	const busyText = isHeldBusy && isSearchMode ? "Searching…" : null;
-	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount, F40) ·
+	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount) ·
 	// search mode uses row units ("matched") + a dual "shown/total" label when some are hidden.
 	// Groups are the default unit · the document count only when it differs from the group count (don't say the same number twice).
 	// Counts only when known — in loading / error, total is downgraded to 0, so an unreceived number would read as '0 matched' (same rule as the Show menu).
@@ -1332,7 +1334,7 @@ function DocListCardCD({
 					</div>
 				)}
 			</div>
-			{/* pg_bigm absence disclosure (M6) — the server only logs a startup warning, so the degraded Korean partial matching
+			{/* pg_bigm absence disclosure — the server only logs a startup warning, so the degraded Korean partial matching
             (tsvector matches whole words only) would be invisible to users → stated on screen in search mode.
             Strict === false comparison — hidden when the field is absent (groups response · older server). */}
 			{isSearchMode &&
@@ -1344,9 +1346,6 @@ function DocListCardCD({
 						Whole-word matches only — Korean partial-word search is unavailable.
 					</div>
 				)}
-			{/* doc_type filter/badge subsystem fully removed.
-            · Why: the server dropped the doc_type column from monitor.documents → the ?doc_type filter is a no-op · the GET /:id response has no such key → the badge was always null.
-              GOLDEN RULE — align the monitor with the system (column absent). doc_status (progress/done) stays as a separate live axis. */}
 			{/* GroupActionBar (multi-select bulk action).
             · selectionSize == 0 → hint bar ("select 2 or more documents to make a group")
             · selectionSize ≥ 1 → shows N selected + ungroup enabled + (at ≥2) make group enabled
@@ -1595,7 +1594,6 @@ function DocListCardCD({
 											<GroupMembersRowsCD
 												folderId={row.folder_id}
 												representativeId={row.id}
-												memberCount={memberCount}
 												onReorder={onReorder}
 												isSearchMode={isSearchMode}
 												commonFormat={commonFormat}
@@ -1885,7 +1883,7 @@ function GroupMembersRowsCD({
 			setMemberState({ status: "ready", data: nextMembers, error: null });
 			setReorderError(null);
 
-			// Send the full visual order as is (rep-first pin removed) — the order-0 member becomes the new representative.
+			// Send the full visual order as is — the order-0 member becomes the new representative.
 			const orderedIds = nextMembers.map((m) => m.id);
 			Promise.resolve(onReorder(folderId, orderedIds)).then((ok) => {
 				if (!ok) {
@@ -1967,7 +1965,7 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	// Phase F — inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
+	// Inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
 	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
 	const errorRow = reorderError ? (
 		<TableRow view={view} key="reorder-error" className="doc-row is-group-member" role="alert">
@@ -2072,7 +2070,7 @@ function GroupMembersRowsCD({
 						ariaLabel={`Select ${member.title}`}
 					/>
 				</TableCell>
-				{/* doc_status badge in its own column (GroupMembersRows · user directive).
+				{/* doc_status badge in its own column.
             onPickStage injected (same behaviour as list-row). */}
 				<TableCell view={view} textRole="label">
 					{member.doc_status ? (
@@ -2168,7 +2166,7 @@ function ViewerPanelCD({
 					/>
 				}
 			/>
-			{/* superseded banner — a successor exists = viewing an old revision (superseded rows are fixed to done by the server contract, F34). */}
+			{/* superseded banner — a successor exists = viewing an old revision (superseded rows are fixed to done by the server contract). */}
 			{isReady && state.data.superseded_by_id != null && (
 				<div className="px-card-pad">
 					<AlertCard
@@ -2294,7 +2292,7 @@ function ViewerDownloadCD({ doc, showToast }) {
 	);
 }
 
-// R6 body isolation container className — htmlToReactCD prefix-scopes <style> selectors with this class.
+// Body isolation container className — htmlToReactCD prefix-scopes <style> selectors with this class.
 const DOC_BODY_SCOPE_CD = "doc-body-isolation";
 
 // Stored-body language = the export shell's <html lang> — declared on the body container since the app shell declares en
@@ -2714,11 +2712,10 @@ function DocMetaPanelCD({
 			</div>
 			{/* supersedes chain predecessor.
 			    · when supersedes_id != null, single predecessor fetch + surfaced in a meta drawer section
-			    · the successor is handled by the ViewerPanelCD top banner (superseded_by_id) — bidirectional 1-hop navigation (F34) */}
+			    · the successor is handled by the ViewerPanelCD top banner (superseded_by_id) — bidirectional 1-hop navigation */}
 			{doc.supersedes_id != null && (
 				<PredecessorPanelCD
 					predecessorId={doc.supersedes_id}
-					currentDoc={doc}
 					onNavigate={onNavigate}
 				/>
 			)}
@@ -2747,7 +2744,7 @@ function DocDeleteButtonCD({ docId, pendingDelete, onDelete }) {
 }
 
 // Stage status — glyph + word, no container; the stage change rides the shared row-action menu.
-//   · every stage reads in the neutral tone (39578 §E): the terminal stage takes a check, the rest an open circle.
+//   · every stage reads in the neutral tone: the terminal stage takes a check, the rest an open circle.
 //   · the rank lives in the accessible name, so the word never carries "N of 5" on screen.
 //   · a token no stage covers renders as unavailable — distinct from a stage and from empty.
 //   · onPickStage absent → status only · a pick while changing is dropped (duplicate PUT guard).
@@ -2812,9 +2809,9 @@ function formatActorCD(model) {
 	return model === OPERATOR_ACTOR_CD ? "operator" : getDisplayName("model", String(model).replace(MODEL_CONTEXT_TAG_CD, ""));
 }
 
-// version-history (supersede chain) section — collapsible <details>, collapsed by default (T-DOC-3).
+// version-history (supersede chain) section — collapsible <details>, collapsed by default.
 //   · Current revision emphasized (--ink) + predecessor dimmed via .acked (opacity 0.5) → visually distinguishes which one is latest.
-//   · predecessor fetch + 1-hop navigation (F34) — reuses GET /api/clauded-docs/:id (server route unchanged).
+//   · predecessor fetch + 1-hop navigation — reuses GET /api/clauded-docs/:id (server route unchanged).
 //   · AbortController makes predecessor switches race-safe · fetch failure (404 etc.) → warning shown (no silent fallback).
 //   · onNavigate(setSelectedId) = open the predecessor — the successor direction is handled by the ViewerPanelCD top banner.
 function PredecessorPanelCD({ predecessorId, onNavigate }) {
@@ -2932,7 +2929,7 @@ function getFreshnessInputCD(asOf, listState) {
 	return { at: asOf, regions: [listState] };
 }
 
-// spec §5 empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
+// Empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
 //   docStatus is ignored while searching → never echoed as applied
 function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (groupCounts?.total === 0 || !isFilterAppliedCD(inlineFilterProps)) {
@@ -3049,7 +3046,7 @@ function normalizeGroupToRowCD(group) {
 		created_at: group.representative_created_at,
 		folder_id: group.folder_id,
 		member_count: group.member_count,
-		// Source of the revision-chain glyph — null = chain root (F34).
+		// Source of the revision-chain glyph — null = chain root.
 		supersedes_id:
 			typeof group.representative_supersedes_id === "number"
 				? group.representative_supersedes_id
@@ -3137,7 +3134,6 @@ function describeApiErrorCD(payload, status) {
 	}
 }
 
-// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation removed
 const formatIntCD = formatInt;
 
 // Every displayed time such as created_at = a real-UTC instant from the server's .toISOString()
@@ -3244,8 +3240,7 @@ function moveRowFocusCD(e) {
 	(action.focus === "row" ? rows[action.index] : controls[action.index]).focus();
 }
 
-// R6 body render helpers — DOMPurify + DOMParser + React tree.
-//   · Why the iframe srcdoc + sandbox path was dropped — when the Tailwind CDN JIT is blocked, utility classes silently no-op.
+// Body render helpers — DOMPurify + DOMParser + React tree.
 //   · Body HTML → React tree → when the body carries classes, the host-context Tailwind runtime (ensureDocTailwind) scans className → generates the CSS.
 //   · Layer 2 (client re-sanitize after server sanitize) — defense-in-depth.
 
@@ -3264,7 +3259,7 @@ function isMdPrimaryDocCD(doc) {
 }
 
 // code viewer branch detection — format ∈ {yaml, json, txt}.
-//   · Trusts the doc.format field of the server response envelope (GetClaudedDocResponse · routes/clauded-docs.ts L770-802)
+//   · Trusts the doc.format field of the server response envelope (GetClaudedDocResponse · routes/clauded-docs.ts)
 //   · yaml/json → highlight.js syntax highlighting (CDN loaded · ViewerBodyCD post-render hook)
 //   · txt → plain monospace (no highlight · no language class)
 function isCodeFormatDocCD(doc) {
@@ -3405,7 +3400,7 @@ function injectMdTypographyClassesCD(html) {
 			.replace(/<hr\/>/g, '<hr class="border-zinc-800 my-6"/>')
 			.replace(/<strong>/g, '<strong class="text-zinc-200 font-semibold">')
 			.replace(/<em>/g, '<em class="text-zinc-300 italic">')
-			// <a href="..."> — keep the href attr + add className. R6 anchor onClick / external rel are handled by htmlToReactCD.
+			// <a href="..."> — keep the href attr + add className. The anchor onClick / external rel are handled by htmlToReactCD.
 			.replace(
 				/<a(\s+href="[^"]*")>/g,
 				'<a$1 class="text-blue-400 hover:text-blue-300 underline">',
@@ -3448,7 +3443,7 @@ function renderMarkdownCD(mdBody, scopeClass, title) {
 	}
 	const classed = injectMdTypographyClassesCD(rawHtml);
 	// body wrapper — htmlToReactCD lifts the body className to the container (same mechanism as HTML primary).
-	// bg-zinc-950 text-zinc-300 antialiased = dark base default (user directive + toned down for AA contrast).
+	// bg-zinc-950 text-zinc-300 antialiased = dark base default (toned down for AA contrast).
 	const wrapped = `<body class="bg-zinc-950 text-zinc-300 antialiased"><article>${classed}</article></body>`;
 	return htmlToReactCD(wrapped, scopeClass);
 }
@@ -3756,217 +3751,281 @@ function parseInlineStyleCD(cssText) {
 	return Object.keys(out).length > 0 ? out : null;
 }
 
-// CSS source → CSS source with selector prefix scoping.
-//   - 'body { ... }' → '.${scopeClass} { ... }'
-//   - 'p { ... }' → '.${scopeClass} p { ... }'
+// A document's own CSS → the same rules, each selector prefixed with the container's class.
+//   - 'body { ... }' → '.${scopeClass} { ... }' · 'p { ... }' → '.${scopeClass} p { ... }'
 //   - '@media (...) { p { ... } }' → '@media (...) { .${scopeClass} p { ... } }'
-//   - '@keyframes foo { 0% { ... } 100% { ... } }' → inner steps are not prefixed (CSS spec)
-//   - '@font-face' / '@import' → not prefixed (kept top-level)
-//
-// State machine — regex alone can't handle nested braces. Handled safely with a depth-counted scanner.
+//   - '@keyframes' / '@font-face' and the other at-rules on VERBATIM_AT_RULES_CD → kept as written
+//   - a block the source never closes, a stray '}' or ';', and text no block follows → dropped
+// What the scanner does not know it does not pass on, because a rule it cannot place is a rule for the whole page:
+//   - an at-rule on neither list, with or without a block ('@import', '@property', '@page', '@scope', a keyword
+//     written with an escape); '@layer a, b;' stays, it only orders the document's own layers
+//   - inside a rule's block: a nested rule whose selector uses '&' anywhere but at its start (':not(&)' is every
+//     element the rule does not match), and any at-rule that is not a condition on the rule's own declarations
+// A sibling of the container ('body + x') is dropped as well; a nested rule can still spell one, and the viewer
+// gives the container no sibling.
+// Tokens are read as CSS Syntax 3 reads them, so the scanner and the browser agree on where a prelude and a block end.
+// Text is passed on with its trailing blanks: the last one can end an unclosed string or belong to an escape.
+const RULE_LIST_AT_RULES_CD = new Set(["@media", "@supports", "@container", "@layer", "@starting-style"]);
+const VERBATIM_AT_RULES_CD = new Set(["@keyframes", "@font-face", "@counter-style", "@font-feature-values", "@font-palette-values"]);
+const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
+
 function scopeCssRulesCD(cssSource, scopeClass) {
 	if (!cssSource || typeof cssSource !== "string") return "";
 	if (!scopeClass) return cssSource;
+	// CSS reads CR, CRLF and FF as one line feed, which ends an unclosed string, and NUL as a name character
+	return scopeCssListCD(cssSource.replace(/\r\n?|\f/g, "\n").replaceAll("\0", "\ufffd"), `.${scopeClass}`);
+}
 
-	const src = cssSource;
-	const len = src.length;
-	const scopeSel = `.${scopeClass}`;
+// A list of rules (a style sheet, or the block of an at-rule that holds rules) → its rules, scoped.
+function scopeCssListCD(src, scopeSel) {
 	const out = [];
-	let i = 0;
-
-	// Top-level tokenizing — by selector list / at-rule / brace block.
-	while (i < len) {
-		// Skip whitespace / comments.
-		while (i < len && /\s/.test(src[i])) {
-			out.push(src[i]);
-			i++;
-		}
-		if (i >= len) break;
-		if (src[i] === "/" && src[i + 1] === "*") {
-			const end = src.indexOf("*/", i + 2);
-			const stop = end < 0 ? len : end + 2;
-			out.push(src.slice(i, stop));
+	for (let i = skipCssGapCD(src, 0); i < src.length; i = skipCssGapCD(src, i)) {
+		const stop = findCssStopCD(src, i);
+		const prelude = emptyCssCommentsCD(src.slice(i, stop));
+		if (src[stop] !== "{") {
+			if (src[stop] === ";" && prelude.startsWith("@") && getCssAtKeywordCD(prelude) === "@layer") out.push(`${prelude};`);
 			i = stop;
 			continue;
 		}
-
-		if (src[i] === "@") {
-			// @-rule — extract the at-keyword. Ignore '{' / ';' inside strings / URLs.
-			const start = i;
-			while (i < len) {
-				const ch = src[i];
-				if (ch === '"' || ch === "'") {
-					const quote = ch;
-					i++;
-					while (i < len && src[i] !== quote) {
-						if (src[i] === "\\") i++;
-						i++;
-					}
-					if (i < len) i++; // closing quote.
-					continue;
-				}
-				if (ch === "/" && src[i + 1] === "*") {
-					const end = src.indexOf("*/", i + 2);
-					i = end < 0 ? len : end + 2;
-					continue;
-				}
-				if (ch === "{" || ch === ";") break;
-				i++;
-			}
-			const prelude = src.slice(start, i);
-			const atKeyword = (prelude.match(/^@(-\w+-)?[\w-]+/) || [""])[0]
-				.toLowerCase()
-				.replace(/^@(-\w+-)?/, "@");
-
-			if (i < len && src[i] === ";") {
-				// @import / @charset / @namespace — top-level statement, not prefixed.
-				out.push(prelude);
-				out.push(";");
-				i++;
-				continue;
-			}
-
-			if (i >= len) {
-				out.push(prelude);
-				break;
-			}
-
-			// '{' — block start. Branch by keyword on whether nested rules are inside.
-			const nestedRulesInside =
-				atKeyword === "@media" ||
-				atKeyword === "@supports" ||
-				atKeyword === "@container" ||
-				atKeyword === "@layer" ||
-				atKeyword === "@document" ||
-				atKeyword === "@scope";
-			const innerStart = i + 1;
-			const innerEnd = findMatchingBraceCD(src, i);
-			if (innerEnd < 0) {
-				// Unmatched brace — safely append the original as is + stop.
-				out.push(src.slice(start));
-				break;
-			}
-			out.push(prelude);
-			out.push("{");
-			const innerCss = src.slice(innerStart, innerEnd);
-			if (nestedRulesInside) {
-				// @media etc. — recurse into scopeCssRulesCD inside (nested rule prefix).
-				out.push(scopeCssRulesCD(innerCss, scopeClass));
-			} else {
-				// @keyframes / @font-face / @page etc. — no prefix inside (CSS spec).
-				out.push(innerCss);
-			}
-			out.push("}");
-			i = innerEnd + 1;
+		const block = scanCssValueCD(src, stop);
+		if (!block.isClosed) break;
+		const inner = src.slice(stop + 1, block.end - 1);
+		i = block.end;
+		if (prelude.startsWith("@")) {
+			const keyword = getCssAtKeywordCD(prelude);
+			if (RULE_LIST_AT_RULES_CD.has(keyword)) out.push(`${prelude} { ${scopeCssListCD(inner, scopeSel)} }`);
+			else if (VERBATIM_AT_RULES_CD.has(keyword)) out.push(`${prelude} { ${inner} }`);
 			continue;
 		}
+		const selectors = splitCssListCD(prelude).map((sel) => prefixSelectorCD(sel, scopeSel)).filter((sel) => sel !== "");
+		if (selectors.length > 0) out.push(`${selectors.join(", ")} { ${cleanCssBlockCD(inner)} }`);
+	}
+	return out.join("\n");
+}
 
-		// Regular rule — selector list { declarations }. Ignore '{' inside strings / comments.
-		const selStart = i;
-		let braceAt = -1;
-		while (i < len) {
-			const ch = src[i];
-			if (ch === '"' || ch === "'") {
-				const quote = ch;
-				i++;
-				while (i < len && src[i] !== quote) {
-					if (src[i] === "\\") i++;
-					i++;
-				}
-				if (i < len) i++;
-				continue;
-			}
-			if (ch === "/" && src[i + 1] === "*") {
-				const end = src.indexOf("*/", i + 2);
-				i = end < 0 ? len : end + 2;
-				continue;
-			}
-			if (ch === "{") {
-				braceAt = i;
-				break;
-			}
-			if (ch === "}") break;
-			i++;
+// A rule's block → its declarations, the conditions on them ('@media' and the like) and the nested rules that stay
+// on the rule's own elements and what they hold.
+function cleanCssBlockCD(src) {
+	const out = [];
+	for (let i = skipCssGapCD(src, 0); i < src.length; i = skipCssGapCD(src, i)) {
+		let stop = findCssStopCD(src, i);
+		const head = emptyCssCommentsCD(src.slice(i, stop));
+		// a custom property may hold a block as its value: one declaration, up to its ';'
+		if (src[stop] === "{" && isCssCustomPropertyCD(head)) {
+			while (stop < src.length && src[stop] !== ";") stop = scanCssValueCD(src, stop).end;
 		}
-		if (braceAt < 0) {
-			// Selector without a brace — treated as damaged input, appended as is.
-			out.push(src.slice(selStart, i));
+		if (src[stop] !== "{") {
+			if (!head.startsWith("@")) out.push(`${emptyCssCommentsCD(src.slice(i, stop))};`);
+			i = stop;
 			continue;
 		}
+		const block = scanCssValueCD(src, stop);
+		if (!block.isClosed) break;
+		const inner = cleanCssBlockCD(src.slice(stop + 1, block.end - 1));
+		i = block.end;
+		if (head.startsWith("@")) {
+			if (RULE_LIST_AT_RULES_CD.has(getCssAtKeywordCD(head))) out.push(`${head} { ${inner} }`);
+			continue;
+		}
+		const selectors = splitCssListCD(head).filter((sel) => sel.indexOf("&", 1) < 0);
+		if (selectors.length > 0) out.push(`${selectors.join(", ")} { ${inner} }`);
+	}
+	return out.join(" ");
+}
 
-		const selectorList = src.slice(selStart, braceAt);
-		const blockEnd = findMatchingBraceCD(src, braceAt);
-		if (blockEnd < 0) {
-			out.push(src.slice(selStart));
+// Index of the next rule or declaration at or after i: past blanks, closed comments and any stray '}' or ';'.
+function skipCssGapCD(src, i) {
+	let j = skipCssBlankCD(src, i);
+	while (src[j] === "}" || src[j] === ";") j = skipCssBlankCD(src, j + 1);
+	return j;
+}
+
+// True when the text up to its first ':' is one custom property name. '--x.y:hover' is a selector, and so is a lone '--'.
+function isCssCustomPropertyCD(head) {
+	const name = readCssNameCD(head, 0);
+	return name.text.length > 2 && name.text.startsWith("--") && head[skipCssBlankCD(head, name.end)] === ":";
+}
+
+// Index of the first top-level '{', ';' or '}' at or after i, or the length.
+function findCssStopCD(src, i) {
+	let j = i;
+	while (j < src.length && src[j] !== "{" && src[j] !== ";" && src[j] !== "}") j = scanCssValueCD(src, j).end;
+	return j;
+}
+
+// CSS blanks are the space, the tab and the line feed; every other Unicode space is a name character
+const CSS_BLANK_CD = /[ \t\n]/;
+
+// Index past the blanks and the closed comments that start at i.
+function skipCssBlankCD(src, i) {
+	const blank = /(?:[ \t\n]+|\/\*[^]*?\*\/)*/y;
+	blank.lastIndex = i;
+	return i + blank.exec(src)[0].length;
+}
+
+const isCssNameCharCD = (ch) => ch !== undefined && (/[\w-]/.test(ch) || ch > "\x7f");
+const isCssNameStartCD = (ch) => ch !== undefined && (/[A-Za-z_]/.test(ch) || ch > "\x7f");
+// a backslash before a line feed, or at the end, starts no escape
+const isCssEscapeCD = (src, i) => src[i] === "\\" && i + 1 < src.length && src[i + 1] !== "\n";
+
+function isCssIdentStartCD(src, i) {
+	if (src[i] === "-") return src[i + 1] === "-" || isCssNameStartCD(src[i + 1]) || isCssEscapeCD(src, i + 1);
+	return isCssNameStartCD(src[i]) || isCssEscapeCD(src, i);
+}
+
+// The name that starts at i, escapes resolved: where it ends and what it spells.
+function readCssNameCD(src, i) {
+	let j = i;
+	let text = "";
+	while (j < src.length) {
+		if (isCssNameCharCD(src[j])) {
+			text += src[j];
+			j++;
+		} else if (isCssEscapeCD(src, j)) {
+			const escape = readCssEscapeCD(src, j);
+			text += escape.text;
+			j = escape.end;
+		} else {
 			break;
 		}
-		const declarations = src.slice(braceAt + 1, blockEnd);
-
-		// Prefix each selector in the list (comma split).
-		const prefixed = selectorList
-			.split(",")
-			.map((sel) => prefixSelectorCD(sel.trim(), scopeSel))
-			.filter((s) => s.length > 0)
-			.join(", ");
-
-		out.push(prefixed);
-		out.push(" { ");
-		out.push(declarations);
-		out.push(" }");
-		i = blockEnd + 1;
 	}
+	return { end: j, text };
+}
 
+// The escape whose backslash is at i: where it ends and what it spells. A hexadecimal one takes one blank after it along.
+function readCssEscapeCD(src, i) {
+	const hex = /^[0-9a-fA-F]{1,6}/.exec(src.slice(i + 1, i + 7));
+	if (!hex) {
+		const text = String.fromCodePoint(src.codePointAt(i + 1));
+		return { end: i + 1 + text.length, text };
+	}
+	const code = Number.parseInt(hex[0], 16);
+	const end = i + 1 + hex[0].length;
+	return {
+		end: CSS_BLANK_CD.test(src[end] || "") ? end + 1 : end,
+		text: code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code),
+	};
+}
+
+/**
+ * The component value that starts at i: a comment, a string, a number with its unit, a hash, an at-keyword, a name,
+ * a url(), a bracketed block with all it nests, or one other character.
+ * @returns end - the index just past it; isClosed - false when a block it opened runs to the end of the source
+ */
+function scanCssValueCD(src, i) {
+	const len = src.length;
+	const closers = [];
+	let j = i;
+	do {
+		const ch = src[j];
+		if (ch === "/" && src[j + 1] === "*") {
+			const end = src.indexOf("*/", j + 2);
+			j = end < 0 ? len : end + 2;
+		} else if (src.startsWith("<!--", j)) {
+			// one token: its dashes start no name, so a url( right after it is a url()
+			j += 4;
+		} else if (ch === '"' || ch === "'") {
+			j = skipCssStringCD(src, j);
+		} else if ((ch === "#" && (isCssNameCharCD(src[j + 1]) || isCssEscapeCD(src, j + 1))) || (ch === "@" && isCssIdentStartCD(src, j + 1))) {
+			j = readCssNameCD(src, j + 1).end;
+		} else if (/^[+-]?(\d|\.\d)/.test(src.slice(j, j + 3))) {
+			// a number takes its unit with it, so '1url(' is a dimension and a bracket, never a url()
+			const number = /^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(j, j + 64));
+			j = readCssNameCD(src, j + number[0].length).end;
+		} else if (isCssIdentStartCD(src, j)) {
+			const name = readCssNameCD(src, j);
+			j = name.end;
+			if (src[j] === "(" && name.text.toLowerCase() === "url" && isCssBareUrlCD(src, j)) {
+				j = skipCssUrlCD(src, j);
+			} else if (src[j] === "(") {
+				closers.push(")");
+				j++;
+			}
+		} else if (CSS_CLOSER_CD[ch] !== undefined) {
+			closers.push(CSS_CLOSER_CD[ch]);
+			j++;
+		} else {
+			if (closers.length > 0 && ch === closers[closers.length - 1]) closers.pop();
+			j++;
+		}
+	} while (closers.length > 0 && j < len);
+	return { end: Math.min(j, len), isClosed: closers.length === 0 };
+}
+
+// Index just past the string that opens at i. An unescaped line feed ends an unclosed string where it stands.
+function skipCssStringCD(src, i) {
+	let j = i + 1;
+	while (j < src.length) {
+		if (isCssEscapeCD(src, j)) j = readCssEscapeCD(src, j).end;
+		// a backslash before a line feed carries the string over to the next line
+		else if (src[j] === "\\") j += 2;
+		else if (src[j] === src[i]) return j + 1;
+		else if (src[j] === "\n") return j;
+		else j++;
+	}
+	return src.length;
+}
+
+// True when the 'url(' whose '(' is at i takes its address bare: a quote after it makes it an ordinary function.
+function isCssBareUrlCD(src, i) {
+	let j = i + 1;
+	while (j < src.length && CSS_BLANK_CD.test(src[j])) j++;
+	return src[j] !== '"' && src[j] !== "'";
+}
+
+// Index just past the bare url() whose '(' is at i: everything up to its ')' is one token, braces, quotes and ';' included.
+function skipCssUrlCD(src, i) {
+	let j = i + 1;
+	while (j < src.length && src[j] !== ")") j = isCssEscapeCD(src, j) ? readCssEscapeCD(src, j).end : j + 1;
+	return Math.min(j + 1, src.length);
+}
+
+// Each comment → an empty one: it still keeps the tokens on its two sides apart.
+function emptyCssCommentsCD(text) {
+	const out = [];
+	let i = 0;
+	while (i < text.length) {
+		const next = scanCssValueCD(text, i).end;
+		out.push(text.startsWith("/*", i) ? "/**/" : text.slice(i, next));
+		i = next;
+	}
 	return out.join("");
 }
 
-// Single selector → apply the scope prefix.
-//   - 'body' / 'html' → scopeSel alone
-//   - 'body p' / 'html div.foo' → 'scopeSel p' / 'scopeSel div.foo' (root replaced)
-//   - 'p.foo' → 'scopeSel p.foo' (descendant prefix)
-//   - ':root' → scopeSel alone (CSS custom prop scope compatible)
-//   - empty string / '*' → handled as is.
-function prefixSelectorCD(sel, scopeSel) {
-	if (!sel) return "";
-	const trimmed = sel.trim();
-	if (!trimmed) return "";
-	if (trimmed === "body" || trimmed === "html" || trimmed === ":root")
-		return scopeSel;
-	if (/^body\s+/i.test(trimmed)) return scopeSel + trimmed.slice(4);
-	if (/^html\s+/i.test(trimmed)) return scopeSel + trimmed.slice(4);
-	if (/^:root\s+/i.test(trimmed)) return scopeSel + trimmed.slice(5);
-	return `${scopeSel} ${trimmed}`;
+// An at-rule's keyword in lower case, any vendor prefix removed; '' when it is written with an escape.
+function getCssAtKeywordCD(prelude) {
+	const name = readCssNameCD(prelude, 1);
+	if (name.text !== prelude.slice(1, name.end)) return "";
+	return `@${name.text.toLowerCase().replace(/^-[a-z]+-/, "")}`;
 }
 
-// '{' position → position of the matching '}'. -1 if unmatched.
-//   - braces inside string literals / comments are ignored.
-function findMatchingBraceCD(src, openIdx) {
-	if (src[openIdx] !== "{") return -1;
-	let depth = 0;
-	const len = src.length;
-	for (let i = openIdx; i < len; i++) {
-		const ch = src[i];
-		if (ch === "/" && src[i + 1] === "*") {
-			const end = src.indexOf("*/", i + 2);
-			if (end < 0) return -1;
-			i = end + 1;
-			continue;
+// A selector list → its selectors, split at the top-level commas only.
+function splitCssListCD(text) {
+	const parts = [];
+	let start = 0;
+	let i = 0;
+	while (i < text.length) {
+		const next = text[i] === "," ? i + 1 : scanCssValueCD(text, i).end;
+		if (text[i] === ",") {
+			parts.push(text.slice(start, i));
+			start = next;
 		}
-		if (ch === '"' || ch === "'") {
-			const quote = ch;
-			i++;
-			while (i < len && src[i] !== quote) {
-				if (src[i] === "\\") i++;
-				i++;
-			}
-			continue;
-		}
-		if (ch === "{") depth++;
-		else if (ch === "}") {
-			depth--;
-			if (depth === 0) return i;
-		}
+		i = next;
 	}
-	return -1;
+	parts.push(text.slice(start));
+	return parts.map((part) => part.slice(skipCssBlankCD(part, 0))).filter((part) => part !== "");
+}
+
+// Single selector → apply the scope prefix.
+//   - 'body' / 'html' / ':root' → scopeSel alone
+//   - 'body p' / 'html div.foo' → 'scopeSel p' / 'scopeSel div.foo' (root replaced)
+//   - 'p.foo' → 'scopeSel p.foo' (descendant prefix)
+//   - 'body + p' / '~ p' → '' (dropped)
+function prefixSelectorCD(sel, scopeSel) {
+	const root = /^(body|html|:root)(?=[ \t\n]|\/\*|$)/i.exec(sel);
+	const rest = root ? sel.slice(root[0].length) : ` ${sel}`;
+	// '+ x' and '~ x' at the container are its siblings, outside the document
+	return /[+~]/.test(rest[skipCssBlankCD(rest, 0)] || "") ? "" : scopeSel + rest;
 }
 
 // Self-test — prints results to the console when window.__claudedDocsTest=true.
@@ -4217,7 +4276,7 @@ function runClaudedDocsViewerTestsCD() {
 	if (before !== undefined) window.XSS_FIRED = before;
 	else delete window.XSS_FIRED;
 
-	console.group("[clauded-docs viewer R6 self-tests]");
+	console.group("[clauded-docs viewer self-tests]");
 	for (const r of results) {
 		console.log(
 			`${r.pass ? "✓" : "✗"} ${r.name}${r.detail ? ` — ${r.detail}` : ""}`,
@@ -4239,7 +4298,7 @@ if (
 		try {
 			window.__claudedDocsTestResults = runClaudedDocsViewerTestsCD();
 		} catch (e) {
-			console.error("[clauded-docs viewer R6 self-tests] runner failed", e);
+			console.error("[clauded-docs viewer self-tests] runner failed", e);
 		}
 	}, 0);
 }

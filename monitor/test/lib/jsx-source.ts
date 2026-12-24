@@ -3,13 +3,21 @@
 import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
 
-/** Every .jsx file under `dir`, at any depth, as an absolute path. */
-export function listJsx(dir: string): string[] {
+/**
+ * Every file under `dir`, at any depth, whose name ends in one of `extensions`, as an absolute
+ * path. The one walk of the client source tree for the suites that scan it.
+ */
+export function listSourceFiles(dir: string, extensions: readonly string[]): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = resolve(dir, entry.name);
-    if (entry.isDirectory()) return listJsx(path);
-    return entry.name.endsWith(".jsx") ? [path] : [];
+    if (entry.isDirectory()) return listSourceFiles(path, extensions);
+    return extensions.some((extension) => entry.name.endsWith(extension)) ? [path] : [];
   });
+}
+
+/** Every .jsx file under `dir`, at any depth, as an absolute path. */
+export function listJsx(dir: string): string[] {
+  return listSourceFiles(dir, [".jsx"]);
 }
 
 /** The opening tag that starts at `from` — up to the first `>` outside a {…} expression and outside a quoted string. */

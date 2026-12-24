@@ -50,6 +50,7 @@ interface Sandbox {
   LedgerLiveSectionI: unknown;
   LedgerInertSectionI: unknown;
   LedgerHeldSectionI: (props: { suppression: unknown }) => RecordedElement | null;
+  LedgerPlainRowsI: (props: { rows: unknown }) => RecordedElement;
   HeldCauseTableI: (props: { buckets: unknown; rows: unknown }) => RecordedElement;
   HeldCauseRowsI: unknown;
   LedgerRecurrenceSectionI: unknown;
@@ -617,4 +618,58 @@ test("the inert fold holds its head and its rows; what inert means is in the car
   assert.ok(fold, "the fold is drawn");
   assert.doesNotMatch(textOf(fold), /skips these at intake/);
   assert.match(ledgerNotes(SUPPRESSION).replace(/\s+/g, " "), /Inert — The loop skips these at intake every cycle\./);
+});
+
+// A capped row whose reason a later rule stamped over: the row holds only what differs per row, the applied-fix count
+// and the later rule's name. That a reason was stamped over and who decides stands once, in the cause's hint above the list.
+const OVERWRITTEN_ROW = {
+  id: 903,
+  pattern_signature: "overwritten signature",
+  agent: "glass-atrium-dev-node",
+  discovered_date: "2026-08-03",
+  cause: "repeat-apply-cap-overwritten",
+  cap_record: { applied_proposals: 5, overwritten_by: "Non-promptable signal (retired)" },
+};
+const RETIRED_RULE_ROW = { ...SUPPRESSION.parked_patterns[1], cap_record: null };
+const rowsText = (rows: unknown[]) => textOf(sandbox.LedgerPlainRowsI({ rows })).replace(/\s+/g, " ");
+
+describe("an overwritten cap row states its own facts and leaves the cause's hint to the cause", () => {
+  const { cap_record: record } = OVERWRITTEN_ROW;
+  const rows = [
+    { name: "a named later rule", record, note: "Closed by the cap after 5 applied fixes · later rule: Non-promptable signal (retired)" },
+    { name: "a later reason with no name", record: { ...record, overwritten_by: null }, note: "Closed by the cap after 5 applied fixes" },
+    { name: "one applied fix", record: { ...record, applied_proposals: 1, overwritten_by: null }, note: "Closed by the cap after 1 applied fix" },
+  ];
+  for (const row of rows) {
+    test(row.name, () => {
+      const text = rowsText([{ ...OVERWRITTEN_ROW, cap_record: row.record }]).trim();
+      assert.ok(text.endsWith(` ${row.note}`), text);
+      assert.doesNotMatch(text, /owner decides|stamped/);
+    });
+  }
+});
+
+test("a row with no cap record gets no note", () => {
+  assert.doesNotMatch(rowsText([RETIRED_RULE_ROW]), /applied fix|later rule/);
+});
+
+test("an overwritten cap sits with the causes that need a human", () => {
+  const buckets = [
+    ...SUPPRESSION.parked,
+    { cause: "repeat-apply-cap-overwritten", label: "Repeat-apply cap, owner decision open", count: 2, agents: 2, hint: "owner remedy text" },
+  ];
+  const table = sandbox.HeldCauseTableI({ buckets, rows: [] });
+  const view = { isStacked: false, columnCount: 3 };
+  const leads = Array.from(table.props.bodies as Array<{ rows: (view: unknown) => RecordedElement[] }>, (body) =>
+    faceTextOf(body.rows(view)[0]).replace(/\s+/g, " ").trim());
+  assert.deepEqual(leads, ["Needs a human (3)", "Set aside by design (7)"]);
+});
+
+test("the cap banner says how many of its rows carry a later reason", () => {
+  const title = (overwritten: number) =>
+    String(sandbox.ParkedLoopBannerI({
+      applyCap: { capped_patterns: 3, capped_agents: 2, overwritten_patterns: overwritten, rearm_hint: "hint" },
+    })?.props.title);
+  assert.match(title(2), /3 parked patterns across 2 agents \(2 with a later reason stamped over the cap's\)/);
+  assert.doesNotMatch(title(0), /later reason/, "a banner with no such row keeps its title");
 });

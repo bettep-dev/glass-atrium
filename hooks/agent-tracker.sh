@@ -7,6 +7,8 @@ IFS=$'\n\t'
 source "${BASH_SOURCE%/*}/hook-utils.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/worktree-lock.sh
 source "${BASH_SOURCE%/*}/lib/worktree-lock.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
+source "${BASH_SOURCE%/*}/lib/open-stop.sh"
 
 INPUT=$(hook_read_input)
 [[ "${INPUT}" == "{}" ]] && exit 0
@@ -15,8 +17,8 @@ TIMESTAMP=$(date +%Y-%m-%dT%H:%M:%S%z)
 
 # ONE interpreter pass parses the lifecycle fields, applies the agent_type
 # disambiguation, and prints two lines: a TAB-joined
-# "<event>\t<agent_type>\t<agent_id>" log tuple (consumed by emit_error and the
-# live-child marker below) then the core.agent_events envelope handed
+# "<event>\t<agent_type>\t<agent_id>\t<stop_hook_active>" log tuple (consumed by
+# emit_error and the live-child marker below) then the core.agent_events envelope handed
 # straight to _pg_dual_write.py's single-row path. Replaces the prior 4x
 # hook_get_field field-extract spawns + a redundant envelope-building wrapper
 # interpreter (5 python3 per fire -> 2). A parse failure loud-fails to stderr and
@@ -63,26 +65,26 @@ envelope = {
 log_event = hook_event.replace("\t", " ").replace("\n", " ")
 log_type = agent_type.replace("\t", " ").replace("\n", " ")
 log_aid = agent_id.replace("\t", " ").replace("\n", " ")
-sys.stdout.write(log_event + "\t" + log_type + "\t" + log_aid + "\n")
+log_active = "true" if d.get("stop_hook_active") is True else "false"
+sys.stdout.write(log_event + "\t" + log_type + "\t" + log_aid + "\t" + log_active + "\n")
 # Line 2: the single-row envelope handed straight to the writer below.
 sys.stdout.write(json.dumps(envelope) + "\n")
 ' <<<"${INPUT}") || exit 0
 
 # Split the parse-pass output with pure parameter expansion (set -e safe, no
-# subprocess): line 1 = "<event>\t<agent_type>\t<agent_id>" log tuple, line 2 = the
-# PG envelope.
+# subprocess): line 1 = the log tuple, line 2 = the PG envelope.
 LOG_TUPLE="${PARSED%%$'\n'*}"
 ENVELOPE="${PARSED#*$'\n'}"
-IFS=$'\t' read -r HOOK_EVENT AGENT_TYPE AGENT_ID <<<"${LOG_TUPLE}"
+IFS=$'\t' read -r HOOK_EVENT AGENT_TYPE AGENT_ID STOP_ACTIVE <<<"${LOG_TUPLE}"
 
 # --- C1-H/C2-H live-child marker (ADVISORY OBSERVABILITY ONLY) -----------------
 # One empty file per live subagent: created on SubagentStart, removed on SubagentStop.
 # enforce-commit-guard.sh reads the directory to note that a child MAY still be
 # running when the orchestrator commits.
 # HONEST BACKING: this marker does NOT enforce the worktree-isolation rule and must
-# never be described as doing so. SubagentStart's hook observe surface is agent_type
-# and agent_id ONLY (shared-hook-capability-contract.md), so the writer structurally
-# cannot record WHERE its child runs — the marker answers "is a child live", never
+# never be described as doing so. SubagentStart's payload carries a cwd
+# (shared-hook-capability-contract.md), but whether it is the child's own worktree is
+# unmeasured, so the marker names no location — it answers "is a child live", never
 # "is a child live in THIS worktree", and it therefore false-positives on exactly the
 # correctly-isolated configuration the rule encourages. Pure bash by design: the
 # hook's 2-python3-per-fire perf invariant is pinned by agent-tracker.bats.
@@ -152,15 +154,27 @@ build_orphan_lines() {
   ((orphan_total <= ORPHAN_LIST_MAX)) || orphan_lines+=$'\n'"  and $((orphan_total - ORPHAN_LIST_MAX)) more"
 }
 
-if [[ -n "${marker_key}" ]]; then
+# This stop does not end the agent: track-outcome.sh, on the same event, sent it back to work
+# (lib/open-stop.sh). A start removes that state, so at a first stop it can only be this stop's own.
+is_continued_stop() {
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the ended branch
+  [[ "${HOOK_EVENT}" == SubagentStop && "${STOP_ACTIVE}" != true ]] && is_sent_back "${marker_key}"
+}
+
+# shellcheck disable=SC2310  # a predicate — its status 1 is the branch that ends the agent
+if [[ -n "${marker_key}" ]] && ! is_continued_stop; then
   case "${HOOK_EVENT}" in
     SubagentStart)
-      if ! { mkdir -p "${LIVE_CHILD_DIR}" 2>/dev/null && : >"${LIVE_CHILD_DIR}/${marker_key}"; }; then
+      # shellcheck disable=SC2310  # the write's status IS the DATA-074 branch
+      if ! hook_set_live_child_marker "${marker_key}"; then
         emit_error "DATA-074" "warn" \
           "live-child marker write failed — the commit-time live-child advisory will under-report" \
           "Check permissions/free space on ${LIVE_CHILD_DIR}" \
           "{\"event\":\"${HOOK_EVENT}\",\"marker\":\"${marker_key}\"}"
       fi
+      # The agent runs again, a resume included: its open stop (lib/open-stop.sh) no longer holds.
+      delete_open_stop_mark "${marker_key}"
+      delete_send_back "${marker_key}"
       ;;
     SubagentStop)
       # shellcheck disable=SC2310  # the delete's status IS the DATA-075 branch — set -e disable intended
@@ -170,6 +184,11 @@ if [[ -n "${marker_key}" ]]; then
           "Remove ${LIVE_CHILD_DIR}/${marker_key} manually" \
           "{\"event\":\"${HOOK_EVENT}\",\"marker\":\"${marker_key}\"}"
       fi
+      # Sent back between the check above and the delete → the agent works on, so its marker comes back.
+      # ponytail: the writer lock is not taken back here or when this hook ran first; the agent's next
+      # Write/Edit takes it again (advisory-worktree-writer-lock.sh), Bash-only work goes on without it.
+      # shellcheck disable=SC2310  # a predicate — its status 1 is the ended branch
+      if is_continued_stop; then hook_set_live_child_marker "${marker_key}" 2>/dev/null || true; fi
       # Release arm of the per-worktree writer lock (lib/worktree-lock.sh; the acquire arm is
       # advisory-worktree-writer-lock.sh). Keyed on the agent_id, which is the holder record — never
       # marker_key, whose sanitizer is lossy and would miss the lock it means to free.

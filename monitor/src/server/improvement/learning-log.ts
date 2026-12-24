@@ -16,18 +16,18 @@ import type {
 import { toBareWhere } from "./membership-where.js";
 import {
   APPLY_CAP_REARM_HINT,
-  APPLY_CAP_REASON_PREFIX,
   DORMANT_REASON_PREFIXES,
   SUPPRESSION_EVAL_RESULTS,
-  SUPPRESSION_REASON_PREFIXES,
   SUPPRESSION_WINDOW_DAYS,
+  buildApplyCapPredicate,
+  buildCapOverwrittenPredicate,
+  buildParkedReasonCase,
   buildReasonCase,
+  getApplyCapRecord,
   suppressionBucket,
 } from "./suppression-causes.js";
 
-// Orphan-table read row shapes. Decimal columns (jaccard_threshold / rice) are
-// cast ::float8 in SQL so Prisma raw maps them to plain `number` (not a
-// Prisma.Decimal object) — same numeric handling as confidence_observed.
+// Orphan-table read row shapes. None of them carries a decimal column.
 interface LearningLogDbRow {
   id: bigint;
   pattern_signature: string;
@@ -58,6 +58,7 @@ interface LearningLogStatusDbRow {
 interface ApplyCapDbRow {
   capped_patterns: bigint;
   capped_agents: bigint;
+  overwritten_patterns: bigint;
 }
 
 interface BigintRow {
@@ -97,7 +98,7 @@ export async function loadLearningLog(
   limit: number,
   canonicalKeys: ReadonlyArray<string>,
 ): Promise<LearningLogResult> {
-  // T10 — registry-membership gate (columnRef default `agent`) applied
+  // Registry-membership gate (columnRef default `agent`) applied
   // CONSISTENTLY across total + status-distribution + list, so the KPI totals
   // agree with the registry-scoped list (a list-only gate would leave
   // total_patterns counting noise while the list shows registry-only). NULL-agent
@@ -112,7 +113,7 @@ export async function loadLearningLog(
   // AND-prefixed form to it.
   const agentAndFilter = buildAgentMembershipFilter(canonicalKeys);
 
-  const suppressionCase = buildReasonCase(SUPPRESSION_REASON_PREFIXES);
+  const suppressionCase = buildParkedReasonCase();
   const dormantCase = buildReasonCase(DORMANT_REASON_PREFIXES);
   // 'dormant' compared as text: a schema without the label matches no row instead
   // of failing the cast.
@@ -160,10 +161,11 @@ export async function loadLearningLog(
     // Registry-gated like its siblings so the count agrees with the rest of the card.
     prisma.$queryRaw<ApplyCapDbRow[]>`
       SELECT COUNT(*)::bigint AS capped_patterns,
-             COUNT(DISTINCT agent)::bigint AS capped_agents
+             COUNT(DISTINCT agent)::bigint AS capped_agents,
+             COUNT(*) FILTER (WHERE ${buildCapOverwrittenPredicate()})::bigint AS overwritten_patterns
       FROM core.learning_log
       WHERE status = 'rejected'::core."LearningStatus"
-        AND last_transition_reason LIKE ${`${APPLY_CAP_REASON_PREFIX}%`}
+        AND ${buildApplyCapPredicate()}
         ${agentAndFilter}
     `,
     // Parked buckets — terminal rows by cause. Registry-gated like every other
@@ -196,7 +198,7 @@ export async function loadLearningLog(
       ORDER BY COALESCE(last_transition_at, last_updated) DESC, id DESC
       LIMIT ${limit}
     `,
-    // F5 — the same population WITHOUT the registry gate. The delta is the set
+    // The same population WITHOUT the registry gate. The delta is the set
     // the gate hides: a parked pattern whose agent left the registry still parks
     // that agent's loop, and reporting zero for it is the same class of lie the
     // rest of this field fixes. A scalar, so the hidden rows are counted without
@@ -253,12 +255,9 @@ export async function loadLearningLog(
     // Deliberately NOT registry-gated, for the same reason the per-cycle buckets
     // are not: the daemon's intake skip keys on the metric key and never
     // consults agent-registry.json, so gating this count would report a narrower
-    // population than the mechanism it measures. Gated, the figure that motivated
-    // this field read far below the ungated one — a gated count that
-    // silently means something narrower than it appears, which is the failure
-    // this whole payload exists to fix. The registry gate stays on the parked
-    // buckets and the lists, where it scopes a DISPLAY population rather than
-    // a claim about what the loop skips.
+    // population than the mechanism it measures. The registry gate stays on the
+    // parked buckets and the lists, where it scopes a DISPLAY population rather
+    // than a claim about what the loop skips.
     prisma.$queryRaw<PendingSplitDbRow[]>`
       SELECT COUNT(*) FILTER (WHERE ${KEYLESS_PREDICATE})::bigint AS unpromptable,
              COUNT(*)::bigint AS total
@@ -308,6 +307,8 @@ export async function loadLearningLog(
     capped_patterns: cappedPatterns,
     capped_agents:
       applyCapRow === undefined ? 0 : bigintToNumber(applyCapRow.capped_agents),
+    overwritten_patterns:
+      applyCapRow === undefined ? 0 : bigintToNumber(applyCapRow.overwritten_patterns),
     rearm_hint: cappedPatterns > 0 ? APPLY_CAP_REARM_HINT : null,
   };
 
@@ -339,7 +340,11 @@ function rowToLearningLogSummary(row: LearningLogDbRow): ImprovementLearningLogR
 }
 
 function rowToParkedPattern(row: ParkedPatternDbRow): ImprovementParkedPatternRow {
-  return { ...rowToLearningLogSummary(row), cause: row.cause };
+  return {
+    ...rowToLearningLogSummary(row),
+    cause: row.cause,
+    cap_record: getApplyCapRecord(row.last_transition_reason, row.cause),
+  };
 }
 
 function rowToLearningLogStatusBucket(

@@ -1,10 +1,10 @@
 """The record types of the delivery-manifest ingest: a spooled manifest row and its stored form,
 the spool close, the delivery and trial bindings, and the ingest's result records. Shapes only:
-the ingest and its PG writes stay in daemon_cycle.py.
+no ingest step and no PG access lives here.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib and sibling parts only,
-so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global: a test's
-patch of `daemon_cycle.X` reaches only the code that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global: a test's patch of `daemon_cycle.X` reaches only the code that stays in
+daemon_cycle.py.
 """
 
 from __future__ import annotations

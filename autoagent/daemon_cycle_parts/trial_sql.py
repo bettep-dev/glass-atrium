@@ -1,11 +1,11 @@
 """The live trial's query texts: the open, held and decided trial statements over
 core.autoagent_trial_ledger, the predicate naming a trial sized on an invalidated A/A start, and
-the LIVE_TRIAL namespace that groups them with the two void reasons. Text only: every read that
-executes one, and the event names bound into them, stay in daemon_cycle.py.
+the LIVE_TRIAL namespace that groups them with the two void reasons. Text only: nothing
+here executes a statement or names the events bound into one.
 
-Split out of daemon_cycle.py, which re-exports every name here. Stdlib only, so it imports on an
-install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
-of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or
+the environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
+that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations

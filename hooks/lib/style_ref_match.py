@@ -8,9 +8,7 @@
 # the relative-vs-absolute reconciliation rule lives in ONE place — no drift
 # between the standalone warn-hook and the integrated verdict path.
 #
-# Matching rule (style_ref is emitted RELATIVE, Read file_path is typically
-# ABSOLUTE): basename equality OR bidirectional substring containment. Identical
-# to style-ref-verify.sh's original inline rule — do not diverge.
+# Matching rule: documented at style_ref_matches.
 #
 # collect_read_paths uses a per-session INCREMENTAL cache (below): a repeated fire
 # on the SAME growing transcript reuses the path set accumulated from earlier bytes
@@ -30,11 +28,18 @@
 # (a schema-version bump alone does NOT fix this: the filename keys on schema+path,
 # so both collectors at one schema still hit one file).
 #
-# Compatibility: Python 3 (stdlib only — json/os/hashlib, no third-party).
+# Whose cache it is: the default cache dir sits in the shared temp dir, where any local
+# user can make a directory of that name first. The cache is used only when its dir is a
+# real directory this user owns that no one else can write (_srm_cache_dir_usable), and
+# a cache file is written through a new file of its own that no link can stand in for.
+# Anything else means no cache: a full scan, the same answer, more reading.
+#
+# Compatibility: Python 3 (stdlib only — json/os/hashlib/stat, no third-party).
 
 import hashlib as _srm_hashlib
 import json as _srm_json
 import os as _srm_os
+import stat as _srm_stat
 
 # Cache format version — bump on any stored-schema change so stale entries are
 # rejected by fingerprint validation (→ safe full rescan).
@@ -80,6 +85,22 @@ def _srm_cache_dir():
     return _srm_os.path.join(tmp, "glass-atrium-style-ref-readcache")
 
 
+def _srm_cache_dir_usable(cache_dir):
+    """True when cache_dir is a directory of this user's own that group and others
+    cannot write, made here (owner-only) when it is not there. A link is not followed:
+    a directory someone else made, or a link to one, is never read from or written to."""
+    try:
+        _srm_os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+        info = _srm_os.lstat(cache_dir)
+    except OSError:
+        return False
+    if not _srm_stat.S_ISDIR(info.st_mode):
+        return False
+    if info.st_uid != _srm_os.geteuid():
+        return False
+    return not info.st_mode & 0o022
+
+
 def _srm_cache_file(cache_dir, transcript_path, filter_tag):
     """Cache filename namespaced by schema, tool-filter tag, AND transcript-path hash,
     so the read and write collectors never share one file."""
@@ -102,14 +123,19 @@ def _srm_load_cache(cache_file):
 def _srm_store_cache(cache_file, obj):
     """Atomic best-effort persist (temp + os.replace, same dir → same FS). A write
     failure only costs a re-scan next fire, so all errors are swallowed."""
+    tmp = "%s.tmp.%d" % (cache_file, _srm_os.getpid())
     try:
-        _srm_os.makedirs(_srm_os.path.dirname(cache_file), exist_ok=True)
-        tmp = "%s.tmp.%d" % (cache_file, _srm_os.getpid())
-        with open(tmp, "w", encoding="utf-8") as fh:
+        # a new file of this process's own: O_EXCL refuses a name that is already there,
+        # a link included, so the write lands in the cache dir and nowhere else
+        fd = _srm_os.open(tmp, _srm_os.O_WRONLY | _srm_os.O_CREAT | _srm_os.O_EXCL, 0o600)
+        with _srm_os.fdopen(fd, "w", encoding="utf-8") as fh:
             _srm_json.dump(obj, fh)
         _srm_os.replace(tmp, cache_file)
     except (OSError, ValueError):
-        pass
+        try:
+            _srm_os.unlink(tmp)  # best effort: a half-written temp, or one left by an earlier run
+        except OSError:
+            pass
 
 
 def _srm_fingerprint_offset(prev, st, header_fp, filter_tag):
@@ -155,6 +181,19 @@ def _srm_scan_lines(fh, name_set):
     return committed, committed_bytes, tail
 
 
+def _srm_is_assistant_entry(entry, msg_obj):
+    """False only when the entry names an author and it is not the assistant."""
+    role = msg_obj.get("role") if isinstance(msg_obj, dict) else None
+    if role is None:
+        role = entry.get("role")
+    if isinstance(role, str):
+        return role == "assistant"
+    kind = entry.get("type")
+    if isinstance(kind, str) and kind in ("user", "system", "summary", "tool_result"):
+        return False
+    return True
+
+
 def _srm_read_paths_from_bytes(chunk, name_set):
     """Extract tool_use file_path values from a bytes chunk of jsonl, selecting only
     tool_uses whose name is in `name_set` (e.g. {"Read"} or {"Write","Edit"}).
@@ -172,12 +211,19 @@ def _srm_read_paths_from_bytes(chunk, name_set):
             continue
         try:
             entry = _srm_json.loads(raw_line)
-        except (ValueError, _srm_json.JSONDecodeError):
+        except (ValueError, RecursionError):  # not JSON, or nested past the parser's depth
+            continue
+        if not isinstance(entry, dict):
             continue
         content = entry.get("content")
+        msg_obj = entry.get("message")
         if content is None:
-            msg_obj = entry.get("message")
             content = msg_obj.get("content") if isinstance(msg_obj, dict) else None
+        # A tool call is the assistant's own. An entry that says it is someone else's (a user
+        # turn, a tool result, a system line) holds none, whatever its content looks like; an
+        # entry that says nothing about whose it is counts.
+        if not _srm_is_assistant_entry(entry, msg_obj):
+            continue
         if not isinstance(content, list):
             continue
         for item in content:
@@ -185,7 +231,8 @@ def _srm_read_paths_from_bytes(chunk, name_set):
                 continue
             if item.get("type") != "tool_use":
                 continue
-            if item.get("name") not in name_set:
+            name = item.get("name")
+            if not isinstance(name, str) or name not in name_set:
                 continue
             tool_input = item.get("input", {})
             if not isinstance(tool_input, dict):
@@ -206,10 +253,10 @@ def _srm_collect_incremental(transcript_path, name_set, filter_tag):
     if not _srm_cache_enabled():
         return None
     cache_dir = _srm_cache_dir()
-    if not cache_dir:
+    if not cache_dir or not _srm_cache_dir_usable(cache_dir):
         return None
 
-    # stat OSError = genuine transcript error → propagate (matches original open()).
+    # stat OSError = genuine transcript error → propagate.
     st = _srm_os.stat(transcript_path)
 
     cache_file = _srm_cache_file(cache_dir, transcript_path, filter_tag)
@@ -226,7 +273,8 @@ def _srm_collect_incremental(transcript_path, name_set, filter_tag):
             offset = _srm_fingerprint_offset(prev, st, header_fp, filter_tag)
             if offset is not None:
                 prior = prev.get("paths", [])
-                if isinstance(prior, list):
+                # the scanner stores strings only; a list holding anything else is not its own
+                if isinstance(prior, list) and all(isinstance(p, str) for p in prior):
                     consumed = offset
                     base_paths = prior
 
@@ -288,20 +336,42 @@ def collect_write_paths(transcript_path):
     return collect_read_paths(transcript_path, ("Write", "Edit"))
 
 
-def style_ref_matches(style_ref, read_paths):
-    """True when style_ref corresponds to any path in read_paths.
+def _srm_normalize_path(path):
+    """A path as the "/"-joined run of its components, for a comparison that does not care how
+    it was written: surrounding whitespace, quotes and backticks, a leading "~", "." and ".."
+    components and doubled or trailing slashes are dropped. "" when nothing is left or the value
+    is not text."""
+    if not isinstance(path, str):
+        return ""
+    parts = [part for part in path.strip().strip("`'\"").split("/") if part not in ("", ".")]
+    while parts and parts[0] in ("~", ".."):
+        parts = parts[1:]
+    return "/".join(parts)
 
-    Rule: basename equality OR bidirectional substring containment — handles the
-    relative(style_ref)-vs-absolute(Read file_path) emission divergence.
+
+def _srm_is_same_file(left, right):
+    """True when one normalized path is the other, or the other's trailing components.
+
+    This is the relative-vs-absolute divergence the rule exists for: a `src/a/b.ts` reference and
+    a `/repo/src/a/b.ts` Read name one file. The comparison is by whole components, so a name is
+    never matched by a part of another name."""
+    return ("/" + left).endswith("/" + right) or ("/" + right).endswith("/" + left)
+
+
+def style_ref_matches(style_ref, read_paths):
+    """True when style_ref names a file that is in read_paths.
+
+    Rule: after _srm_normalize_path, style_ref and a Read path are the same file when one is the
+    other or its trailing components (relative style_ref vs absolute Read file_path, either way
+    round). A bare file name therefore matches a Read of that name in any directory; a path with
+    directories matches only where the directories agree, so a Read of another file whose path
+    merely shares letters or a file name with it does not count.
     """
-    if not style_ref:
+    ref = _srm_normalize_path(style_ref)
+    if not ref:
         return False
-    style_basename = _srm_os.path.basename(style_ref)
     for rp in read_paths:
-        if not rp:
-            continue
-        if style_ref in rp or rp in style_ref:
-            return True
-        if style_basename and style_basename == _srm_os.path.basename(rp):
+        read = _srm_normalize_path(rp)
+        if read and _srm_is_same_file(ref, read):
             return True
     return False

@@ -19,12 +19,13 @@
 #   SIMPLE-TASK ENTRY — a spawn carrying [ENTRY-CLASS] simple-task and NO plan-reference exits 0
 #      silently before surfaces 2-5 and 7: it owes no other attestation token and no reviewer.
 #   4) scope-miss ADVISORY (stderr, exit 0 — never a block) — an orchestrator-origin DEV spawn whose
-#      prompt carries no bare line-opening [SCOPE] declaration, whatever surfaces 1-3 reported.
+#      prompt carries no bare line-opening [SCOPE] declaration, or one whose files= value holds no
+#      path list, whatever surfaces 1-3 reported.
 #   5) deep-review ADVISORY (stderr, exit 0 — never a block) — a carried [SCOPE] declaration listing
 #      DEEP_REVIEW_FILE_THRESHOLD or more paths, or any path under DEEP_REVIEW_SENSITIVE_PREFIXES,
 #      nudges the orchestrator to compose a Deep (4-pass) review whatever confidence the writer
-#      reports. Counts through the shared scope_decl_files parser; an unparseable declaration is
-#      silence, never a guess. The routing decision itself stays orchestrator prose (honor-system).
+#      reports. Counts through the shared scope_decl_files parser; a value with no path list is
+#      surface 4's, never sized. The routing decision itself stays orchestrator prose (honor-system).
 #   6) implementing ADVISORY (stderr, exit 0 — never a block) — an orchestrator-origin, plan-referencing
 #      DEV spawn whose cited plan (authored by glass-atrium-intel-planner) is
 #      still at doc_review is nudged to record the `implementing` stage, so the session-start open-plan
@@ -74,6 +75,13 @@ IFS=$'\n\t'
 
 # fail-open ERR trap — never interfere with spawn.
 trap 'printf "[enforce-verification-gate] internal error at line %d: %s — fail-open (exit 0)\n" "${LINENO}" "${BASH_COMMAND}" >&2; exit 0' ERR
+
+# bash 3.2 ends the shell with 2 on a library that does not parse, past any `||` and the ERR trap → made 0 here
+trap 'exit 0' EXIT
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
 readonly DEFAULT_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
 # Capture the data dir BEFORE sourcing hook-utils.sh — that library assigns HOOK_DATA_DIR
@@ -313,8 +321,9 @@ is_dev_agent() {
 #      WORD-ANCHORED: the slug alternations are bounded by (^|[^A-Za-z0-9_]) … ([^A-Za-z0-9]|$) so an
 #      incidental token that merely CONTAINS the slug (workplan-2026) does NOT silently convert an
 #      entry-miss warning into a pass, while a real reference (plan-6569, docs/plan-42, 2026-plan) matches.
-# Keep in sync with enforce-workflow-verify-stage.sh's inline PLAN_REF_RE copy — both raw-scan these
-# self-attestation tokens (P0), matching regardless of comment placement (the anchors are mirrored).
+# enforce-workflow-verify-stage.sh → has_plan_ref decides the same shapes for a workflow script;
+# hooks/test/plan-reference-parity.bats holds the two to one table. Both raw-scan these
+# self-attestation tokens, matching regardless of comment placement.
 references_plan() {
   local text="${1}"
   [[ -z "${text}" ]] && return 1
@@ -421,14 +430,11 @@ scope_files_sensitive_prefix() {
   return 0
 }
 
-# Surface 5 emitter — the file-count / sensitive-path Deep-review advisory. Counts through the shared
-# scope_decl_files parser: an unparseable or empty declaration is SILENCE (fail-open), never a guess.
+# Surface 5 emitter — the file-count / sensitive-path Deep-review advisory.
 # Only the count and the matched prefix reach stderr — the prompt itself never does.
-# Args: $1=the selected declaration line.
+# Args: $1=newline-separated declared paths, never empty.
 warn_deep_review() {
-  local scope_line="${1}" files count prefix prefix_note="" note
-  files="$(scope_decl_files "${scope_line}")"
-  [[ -n "${files}" ]] || return 0
+  local files="${1}" count prefix prefix_note="" note
   count="$(printf '%s' "${files}" | grep -c '[^[:space:]]' || true)"
   prefix="$(scope_files_sensitive_prefix "${files}")"
   if ((count < DEEP_REVIEW_FILE_THRESHOLD)) && [[ -z "${prefix}" ]]; then
@@ -442,13 +448,16 @@ warn_deep_review() {
   print_advisory_note "${note}"
 }
 
-# Surfaces 4+5 emitter, after any surface 1-3 warning. A missing declaration is nudged; a present one is sized.
-# [SCOPE] = the orchestrator's record of the delegation's literal scope, checked for PRESENCE only —
-# a line the shared scope_decl_select accepts, so a quoted `[SCOPE]` mention does not silence the nudge.
+# Surfaces 4+5 emitter, after any surface 1-3 warning. A missing declaration is nudged, and so is one
+# whose files= value the shared scope_decl_files reads as no path list: every later comparison skips
+# it, and only at the spawn can its author still correct it. A path list is sized.
+# [SCOPE] = the orchestrator's record of the delegation's literal scope; its fidelity to the user
+# instruction is never checked. A declaration = a line the shared scope_decl_select accepts, so a quoted
+# `[SCOPE]` mention does not silence the nudge.
 # Selector status 2 = the declaration was never read → reported as unread, neither nudged nor sized.
 warn_scope_advisories() {
   [[ "${orchestrator_origin}" == true ]] || return 0
-  local scope_line decl_status=0 note
+  local scope_line files decl_status=0 reason note
   # `trap - ERR` inside the $( ): the inherited fail-open trap would exit the subshell 0 and mask the 2.
   # shellcheck disable=SC2310  # the selector's status IS the answer, captured by the || below
   scope_line="$(
@@ -462,31 +471,18 @@ warn_scope_advisories() {
     return 0
   fi
   if [[ -z "${scope_line}" ]]; then
-    printf -v note '[enforce-verification-gate] DEV spawn of %s carries no [SCOPE] declaration — a mid-line or quoted [SCOPE] does not count, and neither does a [SCOPE] token wrapped in backticks or ** — the declaration must open its own line with the bare token. Record it in the canonical middot-separated grammar — [SCOPE] files=path/one, path/two · deliverable=<type> · out=none — so the delegation'"'"'s literal scope is fixed in text before the work starts (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Advisory only — presence is checked here, fidelity to the user instruction is not.' \
-      "${subagent_type}"
-    print_advisory_note "${note}"
-    return 0
+    reason='carries no [SCOPE] declaration — a mid-line or quoted [SCOPE] does not count, and neither does a [SCOPE] token wrapped in backticks or ** — the declaration must open its own line with the bare token'
+  else
+    files="$(scope_decl_files "${scope_line}")"
+    if [[ -n "${files}" ]]; then
+      warn_deep_review "${files}"
+      return 0
+    fi
+    reason='carries a [SCOPE] declaration whose files= value holds no path list — prose, a bare none (only out= takes it: for work that writes nothing, name the paths or folders it works on), bare names without a folder or an extension (write ./Makefile, not Makefile) or a leftover <placeholder> — so no later check compares the work against it'
   fi
-  warn_deep_review "${scope_line}"
-}
-
-# get_monitor_docs_url — the clauded-docs collection URL, or rc 1 when none resolves. A full
-# VGATE_MONITOR_URL override wins outright so a suite never reaches the live monitor; otherwise the
-# port comes from the shared wrapper, sourced lazily — this gate's own hook-utils.sh lacks it.
-get_monitor_docs_url() {
-  if [[ -n "${VGATE_MONITOR_URL:-}" ]]; then
-    printf '%s' "${VGATE_MONITOR_URL}"
-    return 0
-  fi
-  local lib port
-  lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
-  [[ -r "${lib}" ]] || return 1
-  # shellcheck source=lib/hook-utils.sh
-  source "${lib}" || return 1
-  # shellcheck disable=SC2310  # a resolver miss leaves port empty, which the integer test rejects
-  port="$(hook_monitor_port 2>/dev/null || true)"
-  [[ "${port}" =~ ^[0-9]+$ ]] || return 1
-  printf 'http://127.0.0.1:%s/api/clauded-docs' "${port}"
+  printf -v note '[enforce-verification-gate] DEV spawn of %s %s. Record it in the canonical middot-separated grammar — [SCOPE] files=path/one, path/two · deliverable=<type> · out=none — so the delegation'"'"'s literal scope is fixed in text before the work starts (grammar SoT: skills/glass-atrium-ops-orchestrator-role.md → Context Handoff Size). Advisory only — checked here are the declaration line and whether its files= value is a path list, never its fidelity to the user instruction.' \
+    "${subagent_type}" "${reason}"
+  print_advisory_note "${note}"
 }
 
 # get_unstarted_plan_id — prints the first cited plan still at doc_review, nothing otherwise. Walks the
@@ -497,10 +493,17 @@ get_unstarted_plan_id() {
   ids="$(printf '%s\n' "${prompt_full}" | grep -oE 'clauded-docs/[0-9]+' | sed 's|.*/||' | awk '!seen[$0]++' || true)"
   [[ -n "${ids}" ]] || return 0
   command -v curl >/dev/null 2>&1 || return 0
+  # The shared wrapper, sourced lazily in THIS shell — this gate's own hook-utils.sh lacks the monitor's
+  # document address and the loopback curl call, and the read below needs both.
+  local lib="${BASH_SOURCE%/*}/lib/hook-utils.sh"
+  [[ -r "${lib}" ]] || return 0
+  # shellcheck source=lib/hook-utils.sh
+  source "${lib}" || return 0
   # shellcheck disable=SC2310  # an unresolvable URL is this leg's silent answer, not an error
-  base="$(get_monitor_docs_url)" || return 0
+  base="$(hook_monitor_docs_url "${VGATE_MONITOR_URL:-}")" || base=""
+  [[ -n "${base}" ]] || return 0
   while IFS= read -r id; do
-    doc_tsv="$(curl -sf --max-time "${MONITOR_CURL_TIMEOUT_SEC}" "${base}/${id}" \
+    doc_tsv="$(hook_monitor_curl -sf --max-time "${MONITOR_CURL_TIMEOUT_SEC}" -- "${base}/${id}" \
       | jq -r '[(.author // ""), (.doc_status // "")] | join("\u001f")')" || return 0
     [[ -n "${doc_tsv}" ]] || return 0
     IFS=$'\x1f' read -r author stage <<<"${doc_tsv}"

@@ -31,7 +31,7 @@ const CARD_HEAD_I = Object.freeze({
 	correctionSignals: {
 		title: "Detection agreement",
 		sub: "Correction signals",
-		info: "Agreement = both + neither (the two stages concur) ÷ all signals.",
+		info: "Agreement = both ÷ signals where at least one stage matched.",
 	},
 	proposalMeasurements: { title: "Proposal measurements" },
 });
@@ -225,7 +225,7 @@ function getRowLayoutI(emptyFlags) {
 	return emptyFlags.some(Boolean) ? "content" : "equal";
 }
 
-// spec 44084 §2.2 Empty: head + the shared empty state · flush body → its own inset meets the title's
+// Empty: head + the shared empty state · flush body → its own inset meets the title's
 // every gauge here reads one window → an empty one says so unless it names what writes it
 const EMPTY_WINDOW_HINT_I = "None were recorded in this window.";
 function EmptyCardI({ title, sub, info, message, hint = EMPTY_WINDOW_HINT_I }) {
@@ -352,7 +352,7 @@ function ConfidenceDistCardI({ state, confidenceDist }) {
 	);
 
 	const overallBadge = confidenceBadgeMetaI(overallAvg);
-	// C5: shows the confidence_observed mean (0-1, no producer → always null) as a position on the scale (BulletBar) — the number stays.
+	// Shows the confidence_observed mean (0-1, no producer → always null) as a position on the scale (BulletBar) — the number stays.
 	// zone bands = the same 0.4/0.7 cut-points as confidenceBadgeMetaI (low/medium/high).
 	const hasOverall =
 		overallAvg !== null &&
@@ -550,9 +550,10 @@ function isProseOnlyAddEmptyI(summary) {
 //   - per-agent verified rate (Gaming-the-Judge cross-verify pass rate)
 //   - overall rollup → indicator that the MANDATORY graduation condition is met
 //
-// The headline is the mechanism's name, not "Loop parked". The cap is one of five suppression paths and
-// the rarest by measurement (ratios in the improvement/suppression-causes.ts header). Writing that one as "the loop stopped"
-// leaves the banner already in a warning state while the other four suppress silently, so nobody looks again at the whole.
+// The headline is the mechanism's name, not "Loop parked". The cap is one of five suppression paths, and each of the
+// others outnumbered it (the "Loop suppression surface" block in improvement/suppression-causes.ts). Writing that one as
+// "the loop stopped" leaves the banner already in a warning state while the other four suppress silently, so nobody looks
+// again at the whole.
 
 const STYLE_REF_INFO_I =
 	"Uncorroborated share = uncorroborated ÷ (corroborated + uncorroborated) — adjudicated rows only, unverifiable excluded (graduation gate under 10%).";
@@ -573,7 +574,7 @@ function StyleRefCardI({ state, styleRef }) {
 	const overallUncorroborated = styleRef.overall_uncorroborated_rate;
 	const agentRows = Array.isArray(styleRef.agents) ? styleRef.agents : [];
 
-	// C3: rate against the graduation threshold as a BulletBar (position on the scale + target marker) — the % text stays.
+	// Rate against the graduation threshold as a BulletBar (position on the scale + target marker) — the % text stays.
 	//   - emission: target=0.5 (graduation gate ≥50%) · the ≥0.5 range is the ok band.
 	//   - uncorroborated: target=0.1 (graduation gate < 10%) · <0.1 is the ok band, above it warn.
 	//     Not flipped to verified — a flipped value hides the adjudicated denominator and makes unverifiable read along with it.
@@ -781,7 +782,7 @@ function styleRefGradeBadgeI(emissionRate, uncorroboratedRate) {
 	};
 }
 
-// a known rate only — callers branch on null first (spec 44084 §2.2), so a 0 is a measured zero
+// a known rate only — callers branch on null first, so a 0 is a measured zero
 function formatRateI(rate) {
 	return `${(Number(rate) * 100).toFixed(1)}%`;
 }
@@ -809,8 +810,10 @@ function CorrectionSignalsCardI({ state }) {
 
 	const agr = d.agreement;
 	const total = agr.total || 0;
-	// The share where stage1 and stage2 concur (both OR neither) — detector agreement.
-	const agreePct = total > 0 ? ((agr.agreement_count / total) * 100).toFixed(1) : "0.0";
+	const compared = agr.compared_count || 0;
+	// The share of compared signals (at least one stage matched) that both stages matched — detector
+	// agreement. A signal neither matched compares nothing → none compared reads as no value, never 0%.
+	const agreePct = compared > 0 ? ((agr.both_matched / compared) * 100).toFixed(1) : null;
 	const latest = d.latest_event_ts ? formatKstDay(d.latest_event_ts) : null;
 
 	return (
@@ -820,7 +823,7 @@ function CorrectionSignalsCardI({ state }) {
 					stats={[{
 						key: "agreement",
 						label: "Stage1/stage2 agreement",
-						value: `${agreePct}%`,
+						value: agreePct === null ? null : `${agreePct}%`,
 						context: `${formatIntI(total)} signals${latest ? ` · latest ${latest}` : ""}`,
 					}]}
 				/>

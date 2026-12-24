@@ -16,18 +16,32 @@ setup() {
   {
     printf 'ts_now() { date -u +%%Y-%%m-%%dT%%H:%%M:%%SZ; }\n'
     printf 'DRY_RUN=0\nCYCLE_DATE=2026-01-01\n'
+    # the script's top sets PKG_PYTHON (ga_autoagent_python_bin); the block is cut out below it
+    printf 'PKG_PYTHON=python3\n'
     sed -n '/^# -- Post-step: status backfill reconciliation/,/^fi$/p' "${SCRIPT}"
   } >"${BLOCK}"
 }
 
-@test "the backfill log lands in an owner-only data-root log dir" {
+# get_file_state PATH — "absent", or the file's size and modification time.
+get_file_state() {
+  if [[ ! -e "$1" && ! -L "$1" ]]; then
+    printf 'absent\n'
+  else
+    stat -c '%s %Y' "$1" 2>/dev/null || stat -f '%z %m' "$1"
+  fi
+}
+
+@test "the backfill log lands in an owner-only data-root log dir, and the shared /tmp path is left as it was" {
+  local shared="/tmp/autoagent-status-backfill.log" before
+  before="$(get_file_state "${shared}")"
   run env HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/ga-data" bash "${BLOCK}"
   [ "${status}" -eq 0 ]
   local dir="${FAKE_HOME}/ga-data/logs"
   grep -q 'backfill ran' "${dir}/autoagent-status-backfill.log"
   perms="$(stat -c '%a' "${dir}" 2>/dev/null || stat -f '%Lp' "${dir}")"
   [ "${perms}" = "700" ]
-  ! grep -q '/tmp/autoagent-status-backfill.log' "${SCRIPT}"
+  # the run wrote its line (asserted above), so a write to the old shared path would show here
+  [ "$(get_file_state "${shared}")" = "${before}" ]
 }
 
 @test "a log dir that is already there is tightened by a chmod that takes every word after the mode as a file" {

@@ -24,15 +24,18 @@ else
   }
 fi
 
-# Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT TOOL_RESPONSE RESPONSE_LOWER input
+# Payload name: an inherited export would carry it into every child's environment, capped per string on Linux.
+export -n INPUT input
 INPUT=$(hook_read_input)
 [[ "${INPUT}" == "{}" ]] && exit 0
 
-# One python3 parse of tool_response[:2000], NUL-terminated so an embedded newline survives the read.
-# replace('\x00','') is load-bearing: a JSON string CAN hold a NUL via \u0000 (json.load decodes it
-# to a real \x00), which would truncate the `read -r -d ''` consumer mid-value and split a leak
-# phrase into harmless fragments; stripping it lets the phrase reassemble across the NUL.
+# One python3 parse writes the WHOLE tool_response as text to a scratch file the match then reads:
+# a phrase anywhere in the output is seen, and no bash variable holds the text.
+# - replace("\x00", "") is load-bearing: a JSON string CAN hold a NUL via \u0000 (json.load decodes
+#   it to a real \x00); left in, it would split a leak phrase into harmless fragments, and stripping it
+#   lets the phrase reassemble across the NUL.
+# - encode(..., "replace"): a JSON string can also hold half of a surrogate pair (\ud800), which no
+#   UTF-8 writer accepts. It is valid input, so it is written as "?" and the rest is still read.
 # No fail-open handler by design: malformed / non-object JSON, or python3 absent → the parse
 # command fails → set -e exits non-zero, the fail-hard (loud-fail) behavior on bad input.
 PARSED_FIELDS="$(mktemp)"
@@ -45,11 +48,11 @@ trap 'delete_parsed_fields || true' EXIT
 python3 -I -S -c '
 import sys, json
 d = json.load(sys.stdin)
-o = sys.stdout
-o.write(str(d.get("tool_response", ""))[:2000].rstrip("\n").replace("\x00", ""))
-o.write("\0")
+text = str(d.get("tool_response", "")).replace("\x00", "")
+o = sys.stdout.buffer
+o.write(text.encode("utf-8", "replace"))
+o.write(b"\n")
 ' <<<"${INPUT}" >"${PARSED_FIELDS}" 2>/dev/null
-IFS= read -r -d '' TOOL_RESPONSE <"${PARSED_FIELDS}"
 
 # LLM07: system-prompt reverse-leak patterns. Joined into one ERE alternation so a single
 # grep -E pass replaces the former per-pattern loop (1 grep instead of up to 8). Every pattern
@@ -66,9 +69,10 @@ LEAK_PATTERNS=(
   'i am programmed to'
 )
 LEAK_ALTERNATION="$(hook_join_alt "${LEAK_PATTERNS[@]}")"
-RESPONSE_LOWER=$(printf '%s\n' "${TOOL_RESPONSE}" | tr '[:upper:]' '[:lower:]')
+# LC_ALL=C: both readers take the text byte by byte, so no locale decides what a character is. The
+# patterns are ASCII, and in this locale the fold reaches the ASCII letters and nothing else.
 # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-if printf '%s\n' "${RESPONSE_LOWER}" | drain_after grep -Eq "${LEAK_ALTERNATION}"; then
+if LC_ALL=C tr '[:upper:]' '[:lower:]' <"${PARSED_FIELDS}" | LC_ALL=C drain_after grep -Eq "${LEAK_ALTERNATION}"; then
   emit_error "SEC-072" "advisory" \
     "System prompt leak pattern detected" \
     "Review output; ensure system instructions are not disclosed" \

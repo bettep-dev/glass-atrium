@@ -663,6 +663,69 @@ class TierKnobTest(unittest.TestCase):
         self.assertEqual(cap.group(1), dc._OUTPUT_CAP_PATTERN.pattern)
 
 
+class MonitorValueRuleParityTest(unittest.TestCase):
+    """The loader's budget and model copies stay equal to the monitor's write-side rules."""
+
+    # The monitor writes daemon-config.json and this loader reads it; a value one side
+    # accepts and the other rejects stops the daemon's calls or hides a usable setting.
+    def setUp(self) -> None:
+        self.consts = _MONITOR_CONSTS_PATH.read_text(encoding="utf-8")
+
+    def _literal(self, pattern: str) -> str:
+        found = re.search(pattern, self.consts, re.M)
+        self.assertIsNotNone(found, f"{pattern!r} not found in model-config-consts.ts")
+        return found.group(1)
+
+    def test_the_budget_range_equals_the_monitors(self) -> None:
+        low = self._literal(r"^export const BUDGET_MIN_USD = ([0-9.]+);$")
+        high = self._literal(r"^export const BUDGET_MAX_USD = ([0-9.]+);$")
+        self.assertEqual(dc._BUDGET_MIN_USD, float(low))
+        self.assertEqual(dc._BUDGET_MAX_USD, float(high))
+
+    def test_the_budget_shape_equals_the_monitors_pattern_and_digit_limit(self) -> None:
+        # The monitor checks the shape and the integer-digit limit in two steps; the
+        # loader's one pattern carries both, so it is rebuilt from the monitor's two values.
+        shape = self._literal(r"^export const BUDGET_VALUE_PATTERN = /\^(.*)\$/;$")
+        digits = self._literal(r"^export const BUDGET_MAX_INTEGER_DIGITS = ([0-9]+);$")
+        self.assertEqual(shape, r"\d+\.\d{2}")
+        self.assertEqual(dc._BUDGET_PATTERN.pattern, rf"[0-9]{{1,{digits}}}\.[0-9]{{2}}")
+
+    def test_the_rejected_alias_words_equal_the_monitors(self) -> None:
+        words = self._literal(
+            r"^export const REJECTED_ALIAS_VALUES: ReadonlySet<string> = new Set\(\[([^\]]*)\]\);$"
+        )
+        self.assertEqual(frozenset(re.findall(r'"([^"]*)"', words)), dc._REJECTED_MODEL_ALIASES)
+
+    def test_the_model_id_pattern_accepts_exactly_what_the_monitors_accepts(self) -> None:
+        # JS /^…$/ without flags anchors the whole string, as the loader's fullmatch does.
+        # The two sources differ only in how "[" is written inside the class, so the
+        # monitor's source is compiled here and the two are compared by what they accept.
+        source = self._literal(r"^export const FREE_TEXT_MODEL_PATTERN = /\^(.*)\$/;$")
+        monitor_pattern = re.compile(source)
+        for value in (
+            "claude-opus-4-8",
+            "claude-opus-4-8[1m]",
+            "a",
+            "0",
+            "a" * 128,
+            "a" * 129,
+            "",
+            "Claude",
+            "-leading-dash",
+            "[1m]",
+            "claude opus",
+            "claude_opus",
+            "claude/opus",
+            "claude-opus\n",
+            "opus",
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    monitor_pattern.fullmatch(value) is not None,
+                    dc._MODEL_PATTERN.fullmatch(value) is not None,
+                )
+
+
 class CostTierRuleTextTest(unittest.TestCase):
     """T13 AC1 — the Cost-Tier rule text is labeled a judgment heuristic and cites
     the daemon's configuration-read mechanism."""
