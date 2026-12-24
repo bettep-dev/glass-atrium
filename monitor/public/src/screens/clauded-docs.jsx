@@ -423,7 +423,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					);
 				// Load More — existing accumulation + new page · first page / search — replace.
 				setLoadedRows((prev) => (isLoadMore ? getMergedGroupRowsCD(prev, rows) : rows));
-				const readCount = answers.reduce((sum, answer) => sum + (Array.isArray(answer?.groups) ? answer.groups.length : rows.length), 0);
+				const readCount = answers.reduce((sum, answer) => sum + (answer?.groups?.length ?? rows.length), 0);
 				setConsumed({ filterKey, count: currentOffset + readCount });
 			})
 			.catch((err) => setListState((s) => putRegionFailure(s, ctrl, err)));
@@ -1935,40 +1935,7 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	if (memberState.status === "error") {
-		return (
-			<TableRow view={view} className="doc-row is-group-member" role="alert">
-				<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
-				<TableCell
-					view={view}
-					kind="span"
-					start={1}
-					className="fs-meta"
-				>
-					<span className="doc-inline-alert inline-flex items-center gap-label-inline text-ink">
-						<ToneGlyphCD tone="crit" />
-						Couldn't load group members — {memberState.error}
-					</span>
-				</TableCell>
-			</TableRow>
-		);
-	}
-	if (members.length === 0) {
-		return (
-			<TableRow view={view} className="doc-row is-group-member">
-				<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
-				<TableCell
-					view={view}
-					kind="span"
-					start={1}
-					className="fs-meta"
-				>
-					<span className="text-faint">This group is empty</span>
-				</TableCell>
-			</TableRow>
-		);
-	}
-	// Inline error row over the held rows (a reorder rollback, else a failed re-read · WCAG 4.1.3 role=alert announce).
+	// Inline error row, alone or over the held rows (a reorder rollback, else a failed read · WCAG 4.1.3 role=alert announce).
 	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
 	const errorText = reorderError ?? (memberState.error ? `Couldn't load group members — ${memberState.error}` : null);
 	const errorRow = errorText ? (
@@ -1988,6 +1955,22 @@ function GroupMembersRowsCD({
 			</TableCell>
 		</TableRow>
 	) : null;
+	if (memberState.status === "error") return errorRow;
+	if (members.length === 0) {
+		return (
+			<TableRow view={view} className="doc-row is-group-member">
+				<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
+				<TableCell
+					view={view}
+					kind="span"
+					start={1}
+					className="fs-meta"
+				>
+					<span className="text-faint">This group is empty</span>
+				</TableCell>
+			</TableRow>
+		);
+	}
 
 	const nowMs = Date.now();
 	const memberRows = members.map((member) => {
@@ -3546,15 +3529,9 @@ const NO_TEXT_CHILD_PARENTS_CD = new Set([
 function findAnchorTargetCD(scopeEl, fragment) {
 	if (fragment === "") return scopeEl;
 	const anchor = getDecodedFragmentCD(fragment);
-	return findByIdCD(scopeEl, fragment) ?? findByIdCD(scopeEl, anchor) ?? findHeadingCD(scopeEl, anchor);
-}
-
-function findByIdCD(scopeEl, id) {
-	try {
-		return scopeEl.querySelector(`#${window.CSS?.escape ? window.CSS.escape(id) : id}`);
-	} catch (_err) {
-		return null; // an id no selector can hold, in a browser without CSS.escape
-	}
+	// ids compared as text → no selector escaping
+	const withId = Array.from(scopeEl.querySelectorAll("[id]"));
+	return withId.find((el) => el.id === fragment) ?? withId.find((el) => el.id === anchor) ?? findHeadingCD(scopeEl, anchor);
 }
 
 // marked percent-encodes a link's non-ASCII words
@@ -3577,7 +3554,7 @@ function findHeadingCD(scopeEl, anchor) {
 		const repeats = seen.get(words) ?? 0;
 		seen.set(words, repeats + 1);
 		return anchor === (repeats === 0 ? words : `${words}-${repeats}`);
-	}) ?? null;
+	});
 }
 
 // DOM node → React node, recursively.
@@ -3670,10 +3647,7 @@ function convertNodeCD(node, scopeClass, keyPath) {
 	//   - href attribute kept — compatible with right-click "copy link" / external bookmarks (no safety impact; the hash value itself is a same-origin sub-uri).
 	//   - External links (not starting with #) are handled natively — with target="_blank", rel="noopener noreferrer" is added (reverse-tabnabbing guard, core-security.md A05).
 	if (tag === "a") {
-		if (
-			typeof hrefValue === "string" &&
-			hrefValue.charAt(0) === "#"
-		) {
+		if (hrefValue?.startsWith("#")) {
 			const targetId = hrefValue.slice(1);
 			props.onClick = function handleAnchorJumpCD(e) {
 				e.preventDefault();
