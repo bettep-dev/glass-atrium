@@ -2340,9 +2340,10 @@ function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null)
   const hiddenCount = allNeedsYouRows.length - needsYouRows.length;
   // the two reads may land apart → the total never reads below the rows held
   const needsYouTotal = Math.max(openWindow.total, allNeedsYouRows.length);
-  // shown of total → Needs you counts its window, Routine only this page
+  // shown of total → Needs you counts its window, or this page while no window query stands behind it; Routine only this page
+  const needsYouReach = windowNeedsYou ? '' : ' on this page';
   return [
-    { key: 'needs-you', label: 'Needs you', heading: `Needs you · ${formatIntO(needsYouRows.length)} of ${formatIntO(needsYouTotal)}`, rows: needsYouRows, hiddenCount, anchorId: LEDGER_NEEDS_YOU_ID },
+    { key: 'needs-you', label: 'Needs you', heading: `Needs you · ${formatIntO(needsYouRows.length)} of ${formatIntO(needsYouTotal)}${needsYouReach}`, rows: needsYouRows, hiddenCount, anchorId: LEDGER_NEEDS_YOU_ID },
     { key: 'routine',   label: 'Routine',   heading: `Routine · ${formatIntO(routine.length)} of ${formatIntO(rows.length)} on this page`, rows: routine, hiddenCount: 0 },
   ];
 }

@@ -287,8 +287,8 @@ describe("the record list after a choice that matches other records", () => {
     },
   ];
   const reads = [
-    { name: "its needs-you read fails", isLate: isNeedsYouRead, late: refuse, says: /chosen failure 3/ },
-    { name: "its needs-you read is in flight", isLate: isNeedsYouRead, late: neverAnswer, says: /chosen failure 3/ },
+    { name: "its needs-you read fails", isLate: isNeedsYouRead, late: refuse, says: /Needs you · 3 of 3 on this page/ },
+    { name: "its needs-you read is in flight", isLate: isNeedsYouRead, late: neverAnswer, says: /Needs you · 3 of 3 on this page/ },
     { name: "its list read fails", isLate: isListRead, late: refuse, says: /couldn.t load/i },
     { name: "its list read is in flight", isLate: isListRead, late: neverAnswer, says: /loading/i },
   ];

@@ -398,6 +398,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   nor the records of one filter under another. While a new choice loads, its
   cards and the record list read as loading, and a read that fails says so
   instead of leaving the old figures or records in place.
+- The "Needs you" heading on Task results no longer gives the count of one page
+  as the count of the window: until the window's own count is read it says "on
+  this page", and changing the order keeps the count it has.
 - A link in a record's text on Task results no longer takes you off the page. A
   link to another site opens in a new tab; one to a place in the text or to a
   file path, which led to the Dashboard or to a missing page, reads as plain
