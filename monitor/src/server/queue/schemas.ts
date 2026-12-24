@@ -45,9 +45,10 @@ const sessionName = oneLineText(SESSION_NAME_MAX);
 // Postgres uuid ignores letter case → compare lower-cased
 const uniqueIds = (ids: string[]) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length;
 const attachmentIds = z.array(z.uuid()).max(MAX_ATTACHMENTS).refine(uniqueIds, "image ids must be unique").default([]);
+const rowId = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
 const linkedDocIds = (max: number) =>
   z
-    .array(z.int().min(1).max(Number.MAX_SAFE_INTEGER))
+    .array(rowId)
     .max(max)
     .refine((ids) => new Set(ids).size === ids.length, "linked doc ids must be unique")
     .default([]);
@@ -188,6 +189,8 @@ export const relayBodySchema = z.strictObject({
   recipients: z.array(sessionName).min(1).max(RELAY_LIMIT.RECIPIENTS),
   text: requiredText(RELAY_TEXT_MAX),
   linkedDocIds: linkedDocIds(RELAY_LIMIT.LINKED_DOCS),
+  // the received relay this text answers; whether the session may name it → relay.ts (getChainPlace)
+  answersItemId: rowId.optional(),
 });
 
 const imageName = oneLineText(IMAGE_NAME_MAX);

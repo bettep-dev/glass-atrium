@@ -1,10 +1,10 @@
 // Session relay: one queue item per recipient that a session sends to its peers, delivered with no owner act.
 // Every rule a relay must pass is decided here, never in a front end: sender, recipients, envelope token, secret scan,
-// caps and hop. A refusal is a returned value, not a throw, so its caller records it before it answers.
+// caps, the relay it answers and hop. A refusal is a returned value, not a throw, so its caller records it before it answers.
 
 import { randomUUID } from "node:crypto";
 
-import type { Prisma } from "../../generated/prisma/client.js";
+import { Prisma } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import type { AuditTarget } from "../middleware/audit-log.js";
 import { getComparableText, getStrippedText, hasEnvelopeToken } from "./envelope.js";
@@ -32,7 +32,8 @@ export const RELAY = {
   /** The longest id prefix a recipient may name: the id's first two groups → a probe never confirms a full id. */
   RECIPIENT_PREFIX_MAX: 13,
 } as const;
-// Every relay transaction takes it first → the machine-wide count and the insert never interleave across senders
+const HOP_WINDOW_HOURS = RELAY.HOP_WINDOW_MS / 3_600_000;
+// Every relay transaction takes it first → the machine-wide count, the already-answered check and the insert never interleave across senders
 const RELAY_LOCK_KEY = 771_113_403;
 
 export type RelayRefusalReason =
@@ -47,6 +48,7 @@ export type RelayRefusalReason =
   | "sender_cap"
   | "pair_cap"
   | "machine_cap"
+  | "answers"
   | "hop"
   | "refusal_cap";
 
@@ -62,7 +64,8 @@ const REFUSAL: Record<RelayRefusalReason, { statusCode: number; message: string 
   sender_cap: { statusCode: 429, message: `a session sends at most ${RELAY.PER_SENDER} relay copies per rolling hour` },
   pair_cap: { statusCode: 429, message: `a session reaches one peer at most ${RELAY.PER_PAIR} times per rolling hour` },
   machine_cap: { statusCode: 429, message: `this Mac carries at most ${RELAY.MACHINE} relay copies per rolling hour` },
-  hop: { statusCode: 409, message: "this relay would pass the hop bound — wait for the owner's next answer or message" },
+  answers: { statusCode: 409, message: "answersItemId must name a relay this session received, with that relay's sender as the one recipient" },
+  hop: { statusCode: 409, message: `past the hop bound — it clears once this session acks a queued owner answer or message, or ${HOP_WINDOW_HOURS} hours after the last relay that counts; within ${HOP_WINDOW_HOURS} hours, the first answer to a received relay counts that relay alone when it names it, and is still refused when that relay came at the last hop` },
   refusal_cap: { statusCode: 429, message: `a session draws at most ${RELAY.REFUSALS_PER_SENDER} relay refusals per rolling hour — later calls are refused unchecked and unrecorded` },
 };
 
@@ -88,6 +91,8 @@ export interface RelayRefusal {
 export interface CreatedRelay {
   sendId: string;
   hop: number;
+  /** True → no relay can answer this one until its recipient's hop count clears. */
+  isLastHop: boolean;
   copies: Array<{ id: number; sessionIdPrefix: string }>;
 }
 
@@ -99,6 +104,21 @@ interface SenderRow {
   cwd: string;
   state: string;
   isProbe: boolean;
+}
+
+/** Where a relay stands in its chain. */
+interface ChainPlace {
+  hop: number;
+  /** The relay it answers by name, else the one whose hop it continues; null → no received relay counts. */
+  parentId: bigint | null;
+}
+
+interface NamedRelay {
+  id: bigint;
+  hop: number;
+  senderId: string;
+  /** Received inside the hop window, with no relay sent back to its sender on it yet, named or not. */
+  isFirstAnswer: boolean;
 }
 
 /**
@@ -198,14 +218,15 @@ async function insertRelay(tx: Prisma.TransactionClient, body: RelayBody, recipi
   if (lockRefusal !== null) return refuse(lockRefusal, recipientIds);
   const capRefusal = await getCapRefusal(tx, body.sessionId, recipientIds);
   if (capRefusal !== null) return refuse(capRefusal, recipientIds);
-  const parent = await findHopParent(tx, body.sessionId);
-  const hop = parent === null ? 0 : parent.hop + 1;
+  const place = await getChainPlace(tx, body, recipientIds);
+  if (place === null) return refuse("answers", recipientIds);
+  const { hop, parentId } = place;
   if (hop >= RELAY.HOP_LIMIT) return refuse("hop", recipientIds);
   await assertLinkedDocsExist(tx, body.linkedDocIds);
   const sendId = randomUUID();
-  const fields = { kind: "relay", fromSessionId: body.sessionId, relayHop: hop, relayParentId: parent?.id ?? null, linkedDocIds: body.linkedDocIds.map(BigInt) } as const;
+  const fields = { kind: "relay", fromSessionId: body.sessionId, relayHop: hop, relayParentId: parentId, linkedDocIds: body.linkedDocIds.map(BigInt) } as const;
   const copies = await createCopies(tx, { sessionIds: recipientIds, text: body.text, sendId }, fields);
-  return { relay: { sendId, hop, copies: copies.map((copy) => ({ id: copy.id, sessionIdPrefix: getSessionIdPrefix(copy.sessionId) })) } };
+  return { relay: { sendId, hop, isLastHop: hop === RELAY.HOP_LIMIT - 1, copies: copies.map((copy) => ({ id: copy.id, sessionIdPrefix: getSessionIdPrefix(copy.sessionId) })) } };
 }
 
 // Re-read under the row locks: the sender or a recipient may have ended, been replaced or turned probe since resolution
@@ -235,6 +256,37 @@ async function getCapRefusal(tx: Prisma.TransactionClient, senderId: string, rec
 }
 
 /**
+ * The place of the sender's next relay.
+ * - names no relay → one past the highest-hop relay that counts
+ * - first answer to a relay received inside the hop window → one past that relay, or the place of naming none when lower
+ * - names a relay already answered or received before the window → as naming none; one lowered answer per relay, so two
+ *   sessions never keep answering each other with no owner act
+ * @returns null when it names a relay the sender did not receive, or goes to anyone but that relay's sender
+ */
+async function getChainPlace(tx: Prisma.TransactionClient, body: RelayBody, recipientIds: string[]): Promise<ChainPlace | null> {
+  const highest = await findHopParent(tx, body.sessionId);
+  const unnamed = highest === null ? { hop: 0, parentId: null } : { hop: highest.hop + 1, parentId: highest.id };
+  if (body.answersItemId === undefined) return unnamed;
+  const named = await findNamedRelay(tx, body.sessionId, body.answersItemId);
+  if (named === null || recipientIds.length !== 1 || recipientIds[0] !== named.senderId) return null;
+  return named.isFirstAnswer ? { hop: Math.min(named.hop + 1, unnamed.hop), parentId: named.id } : unnamed;
+}
+
+/** Null for every id but a relay this session received → the caller's one refusal confirms no item. */
+async function findNamedRelay(tx: Prisma.TransactionClient, sessionId: string, itemId: number): Promise<NamedRelay | null> {
+  const windowStart = new Date(Date.now() - RELAY.HOP_WINDOW_MS);
+  const rows = await tx.$queryRaw<NamedRelay[]>`
+    SELECT "received"."id", "received"."hop", "received"."sender_id"::text AS "senderId",
+      "received"."at" >= ${windowStart} AND NOT EXISTS (
+        SELECT 1 FROM "monitor"."queue_items" a
+        WHERE a."relay_parent_id" = "received"."id" AND a."from_session_id" = ${sessionId}::uuid AND a."session_id" = "received"."sender_id"
+      ) AS "isFirstAnswer"
+    FROM (${getReceivedSql(sessionId)}) "received"
+    WHERE "received"."id" = ${BigInt(itemId)} AND "received"."at" IS NOT NULL`;
+  return rows[0] ?? null;
+}
+
+/**
  * The highest-hop relay the sender claimed (a Delivery row) or fetched within the hop window, counted only after the
  * newest owner answer or message it acked; null when none → hop 0. Delivered with no withdraw reason → the ack of a
  * withdrawal notice, which stamps the same column, restarts nothing.
@@ -245,15 +297,19 @@ async function findHopParent(tx: Prisma.TransactionClient, senderId: string): Pr
     WITH "reset" AS (
       SELECT max("delivered_at") AS "at" FROM "monitor"."queue_items"
       WHERE "session_id" = ${senderId}::uuid AND "kind"::text <> 'relay' AND "status" = 'delivered' AND "withdraw_reason" IS NULL
-    ), "received" AS (
-      SELECT r."id", r."relay_hop" AS "hop",
-        GREATEST(r."relay_fetched_at", (SELECT max(d."sent_at") FROM "monitor"."queue_deliveries" d WHERE d."item_id" = r."id")) AS "at"
-      FROM "monitor"."queue_items" r
-      WHERE r."session_id" = ${senderId}::uuid AND r."kind"::text = 'relay'
-    )
-    SELECT "received"."id", "received"."hop"::int AS "hop" FROM "received" CROSS JOIN "reset"
+    ), "received" AS (${getReceivedSql(senderId)})
+    SELECT "received"."id", "received"."hop" FROM "received" CROSS JOIN "reset"
     WHERE "received"."at" >= ${windowStart} AND ("reset"."at" IS NULL OR "received"."at" > "reset"."at")
     ORDER BY "received"."hop" DESC, "received"."at" DESC, "received"."id" DESC
     LIMIT 1`;
   return rows[0] ?? null;
+}
+
+/** The relays sent to a session; "at" → the later of its newest claim (a Delivery row) and its first fetch, null when it never received the relay. */
+function getReceivedSql(sessionId: string): Prisma.Sql {
+  return Prisma.sql`
+    SELECT r."id", r."relay_hop"::int AS "hop", r."from_session_id" AS "sender_id",
+      GREATEST(r."relay_fetched_at", (SELECT max(d."sent_at") FROM "monitor"."queue_deliveries" d WHERE d."item_id" = r."id")) AS "at"
+    FROM "monitor"."queue_items" r
+    WHERE r."session_id" = ${sessionId}::uuid AND r."kind"::text = 'relay'`;
 }
