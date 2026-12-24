@@ -340,11 +340,13 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	}), []);
 
 	// filter/search/refresh change → offset=0 in the same render · an effect-time reset lets the fetch run once with the old offset
-	const filterKey = `${debouncedQ}\n${docStatusFilter}`;
-	const listKey = `${filterKey}\n${refreshTick}`;
-	const [offsetListKey, setOffsetListKey] = useStateCD(listKey);
-	if (offsetListKey !== listKey) {
-		setOffsetListKey(listKey);
+	const key = {
+		filter: `${debouncedQ}\n${docStatusFilter}`,
+		list: `${debouncedQ}\n${docStatusFilter}\n${refreshTick}`,
+	};
+	const [offsetListKey, setOffsetListKey] = useStateCD(key.list);
+	if (offsetListKey !== key.list) {
+		setOffsetListKey(key.list);
 		setCurrentOffset(0);
 		if (selectedId == null) setOpenedId(null);
 	}
@@ -380,7 +382,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 		// search mode ignores offset — buildListUrlCD goes to the search endpoint when q is set and doesn't use offset.
 		const isLoadMore = currentOffset > 0 && !debouncedQ;
 		const offsets = [currentOffset];
-		if (!isLoadMore && !debouncedQ && consumed.filterKey === filterKey) {
+		if (!isLoadMore && !debouncedQ && consumed.filterKey === key.filter) {
 			for (let offset = LIST_LIMIT_CD; offset < consumed.count; offset += LIST_LIMIT_CD) offsets.push(offset);
 		}
 		const urls = offsets.map((offset) => buildListUrlCD({ q: debouncedQ, docStatus: docStatusFilter, offset }));
@@ -424,7 +426,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				// Load More — existing accumulation + new page · first page / search — replace.
 				setLoadedRows((prev) => (isLoadMore ? getMergedGroupRowsCD(prev, rows) : rows));
 				const readCount = answers.reduce((sum, answer) => sum + (answer?.groups?.length ?? rows.length), 0);
-				setConsumed({ filterKey, count: currentOffset + readCount });
+				setConsumed({ filterKey: key.filter, count: currentOffset + readCount });
 			})
 			.catch((err) => setListState((s) => putRegionFailure(s, ctrl, err)));
 
@@ -1940,8 +1942,7 @@ function GroupMembersRowsCD({
 	}
 	// Inline error row, alone or over the held rows (a reorder rollback, else a failed read · WCAG 4.1.3 role=alert announce).
 	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
-	const errorText = reorderError ?? (memberState.error ? `Couldn't load group members — ${memberState.error}` : null);
-	const errorRow = errorText ? (
+	const errorRow = reorderError ?? memberState.error ? (
 		<TableRow view={view} key="members-error" className="doc-row is-group-member" role="alert">
 			<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
 			<TableCell
@@ -1953,7 +1954,7 @@ function GroupMembersRowsCD({
 				{/* the crit glyph carries the tone → the message stays ink */}
 				<span className="doc-inline-alert inline-flex items-center gap-label-inline">
 					<ToneGlyphCD tone="crit" />
-					{errorText}
+					{reorderError ?? `Couldn't load group members — ${memberState.error}`}
 				</span>
 			</TableCell>
 		</TableRow>
