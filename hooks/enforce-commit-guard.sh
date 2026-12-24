@@ -78,18 +78,25 @@ get_git_opts() {
 }
 readonly QUOTED_PIECE="\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\$\\([^()]*\\)|\`[^\`]*\`|\\\\."
 readonly WORD_PIECE="(${QUOTED_PIECE}|[^[:space:]\"'\`\\\\])"
-readonly NEST_PIECE="(${WORD_PIECE}|\\(([^()]|\\([^()]*\\))*\\)|\\{([^{}]|\\{[^{}]*\\})*\\}|\`([^\`\\\\]|\\\\.)*\`)"
+readonly SUBST_PIECE="\\(([^()]|\\([^()]*\\))*\\)|\\{([^{}]|\\{[^{}]*\\})*\\}|\`([^\`\\\\]|\\\\.)*\`"
+readonly QUOTED_SUBST_PIECE="\"([^\"\\\\]|\\\\.|\\\$\\(([^()]|\\([^()]*\\))*\\))*\""
+readonly NEST_PIECE="(${WORD_PIECE}|${SUBST_PIECE})"
 GIT_OPTS_WORD="$(get_git_opts "${WORD_PIECE}")"
 GIT_OPTS_NEST="$(get_git_opts "${NEST_PIECE}")"
-GIT_OPTS_QUOTED="$(get_git_opts "(${NEST_PIECE}|\"([^\"\\\\]|\\\\.|\\\$\\(([^()]|\\([^()]*\\))*\\))*\")")"
+GIT_OPTS_QUOTED="$(get_git_opts "(${NEST_PIECE}|${QUOTED_SUBST_PIECE})")"
 GIT_OPTS_RUN="$(get_git_opts '[^[:space:]]')"
 readonly GIT_OPTS_WORD GIT_OPTS_NEST GIT_OPTS_QUOTED GIT_OPTS_RUN
 readonly GIT_OPTS="(${GIT_OPTS_QUOTED}|${GIT_OPTS_RUN})"
 # What may stand between a push and its --force: no separator of commands, so the --force of the next command is not
-# read as the push's. A ; & | in quotes, in a $(…) or `…`, or in a redirection such as 2>&1 is no separator. The second
-# reading takes quotes as plain characters, for a push whose text ends inside another command's quotes.
-# Spelling that passes: a separator inside a $(…) nested in another one, ahead of the --force.
-readonly PUSH_ARGS="((${QUOTED_PIECE}|\\\\\"[^\"\\\\]*\\\\\"|[<>]&|&>|[^;&|\"'\`])*[\"']?|[^;&|]*)"
+# read as the push's. A ; & | in quotes, in a $(…), ${…} or `…`, or in a redirection such as 2>&1 or >| is no
+# separator. The second reading takes quotes as plain characters, for a push whose text ends inside another command's
+# quotes.
+# Spellings that pass, each with the separator ahead of the --force:
+#   - in an unquoted $(…) or ${…}, or a quoted $(…) with double quotes inside, around two more levels of its kind,
+#     $(a $(b $(c)) | d); one in the inner levels is read;
+#   - in the same places, beside an unpaired parenthesis or brace, $(a ")" | b);
+#   - in double quotes inside a quoted ${…} or `…`, "${A:-"b;c"}".
+readonly PUSH_ARGS="((${QUOTED_PIECE}|${SUBST_PIECE}|${QUOTED_SUBST_PIECE}|\\\\\"[^\"\\\\]*\\\\\"|[<>]&|&>|>\\||[^;&|\"'\`])*[\"']?|[^;&|]*)"
 # GIT-007 pieces: a config key that defines an alias, given by an option or by git's environment
 # variables. git reads the section name in any case.
 # Spellings that pass and still run an alias: one kept in a config file, git's own (git config alias.<name>)

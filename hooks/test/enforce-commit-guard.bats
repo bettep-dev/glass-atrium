@@ -221,12 +221,20 @@ run_guard() {
     'git push origin fix/x && npm publish --force' \
     $'git push origin fix/x && \\\n  npm publish --force' \
     'git push origin "fix/x"; docker rmi "a" --force' \
-    'git push origin fix/x | tee log --force'; do
+    'git push origin fix/x | tee log --force' \
+    $'git push origin fix/x >|log && \\\n  npm publish --force' \
+    $'git push origin "$(a "b")" && \\\n  npm publish "$(c "d")" --force' \
+    $'git push origin ${A:-$(a)} && \\\n  npm publish ${B:-$(b)} --force'; do
     run_guard "${cmd}"
     [[ "${status}" -eq 0 && -z "${GUARD_ERR}" ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
   done
-  # shellcheck disable=SC2016  # literal $(…) text for the guard
+  # shellcheck disable=SC2016  # literal $(…) and ${…} text for the guard
   for cmd in \
+    'git push origin "$(git branch --list "a|b")" --force' \
+    'git push origin "$(printf "%s" "a;b")" --force' \
+    'git push origin $(a $(b) | c) --force' \
+    'git push origin ${B:-a;b} --force' \
+    'git push origin fix/x >|log --force' \
     'git push origin fix/x "--force"' \
     'git push --force-with-lease origin fix/x' \
     'git push -o "ci.skip;a|b" origin fix/x --force' \
