@@ -2461,6 +2461,15 @@ function putRegionRequest(state, key, request) {
 }
 
 /**
+ * putRegionRequest for a region whose `key` names what was asked for (window, filter, agent) — data read for another key never stands under this one.
+ * A region holding no data passes unchanged → a failed first load keeps its error and Retry on screen while it is read again.
+ */
+function putRegionKeyRequest(state, key, request) {
+  const hasOtherKeyData = state.data != null && state.key !== key;
+  return putRegionRequest(hasOtherKeyData ? INITIAL_REGION_STATE : state, key, request);
+}
+
+/**
  * Lands the answer for `request` unless a newer request superseded it.
  * @param merge - optional (prevData, nextData) → data, e.g. load-more append or keeping a dirty edit buffer
  */
@@ -3631,7 +3640,7 @@ window.UI = {
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
-  INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
+  INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
   formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
@@ -3661,7 +3670,7 @@ export {
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
   getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
-  INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
+  INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
   formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
