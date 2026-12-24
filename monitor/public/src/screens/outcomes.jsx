@@ -2322,7 +2322,7 @@ function isNeedsYouRowO(row, closedAt) {
 }
 
 // [Needs you, Routine] sections. An empty section is not rendered, heading included (so an empty spot does not read as 0).
-// With windowNeedsYou, Needs-you is the whole-window query result; without it, it falls back to splitting this page.
+// Needs-you = the window query's rows, then this page's own that the query's row limit left out; no window query → this page's split alone.
 // needsYouCap → Needs-you shows its first N rows and counts the rest in hiddenCount; null shows all.
 function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null) {
   const pageNeedsYou = [];
@@ -2332,10 +2332,13 @@ function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null)
     (isNeedsYouRowO(row, closedAt) ? pageNeedsYou : routine).push(row);
   }
   windowNeedsYou = windowNeedsYou && applyClosureToWindowO(windowNeedsYou, rows, closure);
-  const allNeedsYouRows = windowNeedsYou ? windowNeedsYou.rows : pageNeedsYou;
+  const windowRows = windowNeedsYou?.rows ?? [];
+  const windowIds = new Set(windowRows.map((row) => row.id));
+  const allNeedsYouRows = [...windowRows, ...pageNeedsYou.filter((row) => !windowIds.has(row.id))];
   const needsYouRows = needsYouCap == null ? allNeedsYouRows : allNeedsYouRows.slice(0, needsYouCap);
   const hiddenCount = allNeedsYouRows.length - needsYouRows.length;
-  const needsYouTotal = windowNeedsYou ? windowNeedsYou.total : allNeedsYouRows.length;
+  // the two reads may land apart → the total never reads below the rows held
+  const needsYouTotal = Math.max(windowNeedsYou?.total ?? 0, allNeedsYouRows.length);
   // shown of total → Needs you counts its window, Routine only this page
   return [
     { key: 'needs-you', label: 'Needs you', heading: `Needs you · ${formatIntO(needsYouRows.length)} of ${formatIntO(needsYouTotal)}`, rows: needsYouRows, hiddenCount, anchorId: LEDGER_NEEDS_YOU_ID },

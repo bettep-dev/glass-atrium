@@ -391,6 +391,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 - On Task results, a "Close caveat" that does not go through says so under its
   record, with the next step and the server's answer, until the next attempt.
+- Task results shows every record that needs you. In a window with more than 50
+  of them, the ones past the 50th were on no page; they now stand in the "Needs
+  you" list of the page that holds them.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

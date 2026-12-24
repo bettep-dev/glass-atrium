@@ -156,3 +156,38 @@ describe("a Close caveat that did not go through", () => {
     assert.equal(findButtons(/^Close caveat$/).length, CAVEATS.length - 1);
   });
 });
+
+describe("a window with more records that need the owner than one read returns", () => {
+  const FAILED = Array.from({ length: 120 }, (_, i) => buildRow(i + 1, "fail", `failure-${String(i + 1).padStart(3, "0")}`));
+  const DONE = Array.from({ length: 30 }, (_, i) => buildRow(i + 121, "done", `routine-${String(i + 121)}`));
+  const server: Server = (url) => {
+    if (url.pathname !== "/api/outcomes/search") return answer({});
+    const matched = url.searchParams.get("needs_attention") === "true" ? FAILED : [...FAILED, ...DONE];
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    return answer({ rows: matched.slice(offset, offset + Number(url.searchParams.get("limit"))), total: matched.length });
+  };
+  const readRecords = () => getPageText().match(/(failure|routine)-\d{3}/g) ?? [];
+  // presses `name` until the page no longer offers it, collecting what each state of the page draws
+  async function readWhile(name: RegExp, read: () => Promise<string[]>): Promise<string[][]> {
+    const states = [await read()];
+    for (let button = findButtons(name).find(isOffered); button; button = findButtons(name).find(isOffered)) {
+      assert.ok(states.length < 20, `${name} is offered without end`);
+      await press(button, String(name));
+      states.push(await read());
+    }
+    return states;
+  }
+  const isOffered = (button: HTMLButtonElement) => !button.disabled && button.getAttribute("aria-disabled") !== "true";
+  const readOpenedPage = async () => (await readWhile(/^Show .*more$/, async () => readRecords())).at(-1) ?? [];
+
+  test("the owner reaches every one of them by opening the lists and paging, none twice on one page", async () => {
+    await openPage(server);
+
+    const pages = await readWhile(/^Next page$/, readOpenedPage);
+
+    const reached = new Set(pages.flat());
+    const missing = [...FAILED, ...DONE].filter((row) => !reached.has(row.summary)).map((row) => row.summary);
+    assert.deepEqual(missing, [], `${missing.length} records are drawn on no page`);
+    for (const records of pages) assert.equal(new Set(records).size, records.length, "a record stands once on a page");
+  });
+});
