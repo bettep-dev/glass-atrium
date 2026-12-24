@@ -31,6 +31,11 @@
 #                   reads may name them, and so may a test file's name (test/approve-trial-cli.bats)
 # The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (speaks_http below);
 # those of SENDER_ROWS not to one that only reads, so a search for such a spelling stays open.
+# speaks_http judges words, not calls, so these send nothing and are refused when they also name an owner route:
+#   · a search or a message that names a client or a URL of HTTP_CLIENT: grep -rn "fetch('/api/queue/owner/" src ·
+#     git commit -m "curl on /api/queue/owner/items is refused"
+#   · a message, or a search made by git, with Node's module line and the word get or request (NODE_HTTP, NODE_SEND):
+#     git log -S "import http from 'http'; get /api/queue/owner/items"
 #
 # Heuristic, like block-dangerous-commands.sh: it keeps the plain spellings out of an agent's reach. Not read here:
 #   · a script or a curl config written to a file and run
@@ -38,8 +43,10 @@
 #   · a library call through a variable or a bare imported name: s = requests.Session(); s.delete(u) · delete(u)
 #   · a flag that a brace list or xargs supplies, a one-letter option inside a curl config, and a curl flag after an
 #     unquoted $(a; b)
-#   · a client that speaks_http does not name, and httpie's http with a scheme-less address behind a word that runs a
-#     command and is not in RUNS_COMMAND (stdbuf, caffeinate)
+#   · a client that speaks_http does not name
+#   · httpie's http with a scheme-less address behind a word that runs a command and is not in RUNS_COMMAND (stdbuf,
+#     caffeinate), behind a keyword with an option of its own (time -p, command -p, exec -a x), or on the line of its
+#     case pattern: case $a in b) http :4823/… ;; esac
 # Every row but owner-actor also reads a name written with quotes or backslashes inside it (the text is matched a
 # second time with those characters removed), and the owner-trust rows a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
