@@ -30,6 +30,7 @@ const CAP_FIELD = "Generation and wiki compile per-call cap in USD";
 const PRE_VERIFY_CAP_FIELD = "Pre-verify per-call cap in USD";
 const EFFORT_FIELD = "Generation effort level";
 const SAVED_CAP = "0.50";
+const WRITE_FAILURE = "disk full, not written";
 
 // react-dom reads the global window (event priority) → each page's window stands in while its test runs
 const host = globalThis as Record<string, unknown>;
@@ -52,6 +53,18 @@ function getConfig({ cap = SAVED_CAP, preVerifyCap = "2.00" } = {}) {
     known_models: [],
     daemon_config_sync: "ok",
     surfaces: [{ surface: "daemon-config.json", status: "ok" }],
+  };
+}
+
+/** PUT answer for a cap that was saved while daemon-config.json could not be written. */
+function getFailedWriteConfig(cap: string) {
+  const config = getConfig({ cap });
+  const [capRow, ...otherRows] = config.budgets;
+  return {
+    ...config,
+    budgets: [{ ...capRow, actual: SAVED_CAP, drift: true }, ...otherRows],
+    daemon_config_sync: "drift",
+    surfaces: [{ surface: "daemon-config.json", status: "failed", reason: WRITE_FAILURE }],
   };
 }
 
@@ -135,17 +148,18 @@ async function openModelsPage(t: TestContext) {
   const answerSave = async (config: ReturnType<typeof getConfig>) => {
     const answer = await until("a save in flight", () => saves.shift());
     await React.act(async () => answer(getAnswer(config)));
-    // the toast lives on the screen → a save that also ends in a leave shows as the new route
-    await until("the save's result", () => /Changes saved/.test(document.body.textContent ?? "") || getRoute() !== "model-config");
+    // toast and failure both live on the screen → a save that also ends in a leave shows as the new route
+    await until("the save's result", () => /Changes saved/.test(document.body.textContent ?? "") || isFailureShown() || getRoute() !== "model-config");
   };
   const findQuestion = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((dialog) => /not saved/.test(dialog.textContent ?? ""));
+  const isFailureShown = () => (document.querySelector("main")?.textContent ?? "").includes(WRITE_FAILURE);
   const getRoute = () => document.querySelector("[data-route]")?.getAttribute("data-route");
 
   await React.act(async () => {
     page.location.hash = "#model-config";
   });
   await getField(CAP_FIELD);
-  return { page, document, until, findField, getField, setField, pressButton, answerSave, findQuestion, getRoute };
+  return { page, document, until, findField, getField, setField, pressButton, answerSave, findQuestion, isFailureShown, getRoute };
 }
 
 type ModelsPage = Awaited<ReturnType<typeof openModelsPage>>;
@@ -229,6 +243,51 @@ describe("leaving the screen with an unsaved edit", () => {
     assert.equal(models.findQuestion()?.textContent, undefined, "nothing is left unsaved to ask about");
     assert.equal(models.getRoute(), "wiki");
     assert.equal(models.page.location.hash, "#wiki");
+  });
+
+  for (const way of WAYS_OUT) {
+    test(`a save that ends with a failed write calls off the move by ${way.name}, and the failure is on view`, async (t) => {
+      const models = await openModelsPage(t);
+      await models.setField(CAP_FIELD, "9.99");
+      await models.pressButton("Save changes");
+      await way.go(models);
+      await models.until("the question", models.findQuestion);
+
+      await models.answerSave(getFailedWriteConfig("9.99"));
+
+      assert.equal(models.getRoute(), "model-config");
+      assert.equal(models.isFailureShown(), true, "the owner sees what was not written");
+      assert.equal(models.findQuestion()?.textContent, undefined, "no question covers the failure");
+      assert.equal(models.page.location.hash, "#model-config");
+    });
+  }
+
+  test("a failed write closes the question even while a later edit is still unsaved", async (t) => {
+    const models = await openModelsPage(t);
+    await models.setField(CAP_FIELD, "9.99");
+    await models.pressButton("Save changes");
+    await models.setField(EFFORT_FIELD, "high");
+    await models.pressButton("Wiki");
+    await models.until("the question", models.findQuestion);
+
+    await models.answerSave(getFailedWriteConfig("9.99"));
+
+    assert.equal(models.findQuestion()?.textContent, undefined, "no question covers the failure");
+    assert.equal(models.findField(EFFORT_FIELD)?.value, "high");
+  });
+
+  test("a failed write already on view does not answer the question about a new edit", async (t) => {
+    const models = await openModelsPage(t);
+    await models.setField(CAP_FIELD, "9.99");
+    await models.pressButton("Save changes");
+    await models.answerSave(getFailedWriteConfig("9.99"));
+
+    await models.setField(CAP_FIELD, "8.88");
+    await models.pressButton("Wiki");
+    await models.until("the question", models.findQuestion);
+    await models.pressButton("Leave without saving");
+
+    assert.equal(models.getRoute(), "wiki");
   });
 });
 

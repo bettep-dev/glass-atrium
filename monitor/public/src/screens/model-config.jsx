@@ -211,7 +211,7 @@ const MODELS_SECTION_ID_MC = "mc-models";
 const FORM_GROUP_ROWS_MC = { models: "domains", budgets: "budgets", tiers: "tiers" };
 const FORM_GROUPS_MC = Object.keys(FORM_GROUP_ROWS_MC);
 
-function ScreenModelConfig({ onUnsavedInput }) {
+function ScreenModelConfig({ onUnsavedInput, onSaveProblem }) {
 
 	const [configState, setConfigState] = useStateMC(INITIAL_REGION_STATE);
 	// form = edit buffer { models, budgets, tiers }, each keyed by GET domain → mirrors GET desired.
@@ -293,6 +293,11 @@ function ScreenModelConfig({ onUnsavedInput }) {
 		onUnsavedInput?.(isDirty);
 		return () => onUnsavedInput?.(false);
 	}, [isDirty, onUnsavedInput]);
+
+	// a pending leave would hide the result card → called off once per problem: a card already on view holds no later leave
+	useEffectMC(() => {
+		if (surfaceProblem) onSaveProblem?.();
+	}, [surfaceProblem]);
 
 	// Clear the toast timer on unmount — prevents a leaked timer.
 	useEffectMC(

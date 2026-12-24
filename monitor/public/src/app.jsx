@@ -443,9 +443,10 @@ function useCloseWarning(isHeld) {
 
 /**
  * The one guard over unsaved input: while the screen on view holds any, a move to another screen waits for the owner's
- * answer or for the input to be saved, and closing the tab asks through the browser.
+ * answer or for a clean save, and closing the tab asks through the browser.
  * @param onMove - carries out a move that needs no answer, or got one
- * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `isAsking` · the two answers · `requestMove`
+ * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `isAsking` · `requestMove`
+ * · the two answers, `stay` also being how a screen calls the move off itself
  */
 function useLeaveGuard(active, onMove) {
 	const [hasUnsaved, setUnsaved] = useS(false);
@@ -462,7 +463,7 @@ function useLeaveGuard(active, onMove) {
 	};
 	const stay = () => {
 		// a new entry, never a rewrite → the entry Back went to stays reachable
-		if (pendingMove.heldHash !== null) window.history.pushState(null, "", pendingMove.heldHash);
+		if (pendingMove !== null && pendingMove.heldHash !== null) window.history.pushState(null, "", pendingMove.heldHash);
 		setPendingMove(null);
 	};
 	const leave = () => move(pendingMove.target);
@@ -664,7 +665,7 @@ function App() {
 					<ScreenBoundary key={active}>
 						{Screen ? (
 							<Screen key={displayTimezone} onNav={onNavClick} harness={harness} onRetryHarness={pollHarness} onReadQueueCount={readQueueCount}
-								onOpenMenu={() => setMenuOpen(true)} onUnsavedInput={leaveGuard.setUnsaved} />
+								onOpenMenu={() => setMenuOpen(true)} onUnsavedInput={leaveGuard.setUnsaved} onSaveProblem={leaveGuard.stay} />
 						) : (
 							<EmptyState message="Coming soon" hint={`The '${active}' screen is not available yet.`} />
 						)}

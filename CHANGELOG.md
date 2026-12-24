@@ -439,8 +439,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Leaving Models & budgets with an unsaved edit asks first: a menu item, a link
   on the page, Back and a typed address all wait for `Keep editing` or
   `Leave without saving`. Only closing the tab asked before; every other way out
-  dropped the edit. A save that finishes while the question is open closes it and
-  takes you where you were headed.
+  dropped the edit. A save that fully succeeds while the question is open closes
+  it and takes you where you were headed; one that ends with a failed or skipped
+  write closes it and keeps you on the screen, with the result shown.
 - A field edited on Models & budgets while a save runs keeps its edit and counts
   as an unsaved change once the save is done. The save's answer used to
   overwrite the whole form, under a `Changes saved` toast.
