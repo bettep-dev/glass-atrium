@@ -15,10 +15,11 @@
 # before it runs.
 #
 # Rows (each a case-insensitive ERE over the command text; the row name is the only datum the block echoes):
-#   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host:
-#                   headers the monitor's page sends, written by a command
+#   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host
+#                   (a client's own Referer flag included): headers the monitor's page sends, written by a command
 #   owner-route   — a path that only the monitor page calls
-#   page-mutation — PUT/DELETE on /api/model-config or /api/agents (their reads stay open)
+#   page-mutation — PUT/DELETE on /api/model-config or /api/agents, as a flag, a method word or a client
+#                   library's call (their reads stay open)
 #   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
 #                   integrity verdict the session-start [INTEGRITY] line compares with, and the
 #                   project-tools trust list the formatter and typecheck hooks read; a command that
@@ -28,7 +29,8 @@
 #                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
 #                   a call of the two Python functions that take and record it. A command that only
 #                   reads may name them, and so may a test file's name (test/approve-trial-cli.bats)
-# The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
+# The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below);
+# those of SENDER_ROWS not to one that only reads, so a search for such a spelling stays open.
 #
 # Heuristic, like block-dangerous-commands.sh: a script written to a file and run, or a value built in a
 # variable, is not read here. It keeps the plain spellings out of an agent's reach.
@@ -109,6 +111,29 @@ OWNER_ROWS=(
   'owner-approval=(^|[^a-z0-9_])(approve_trial|write_trial_approval)[[:space:]]*\('
 )
 
+# What may stand between a name and its value, or between two arguments, in a shell line or a script.
+readonly GAP="[]=:,\\\\\"'\`[:space:]]*"
+readonly HOST_CHAR="[^/\\\\?#\"'\`[:space:]]"
+# A URL the monitor's parser (new URL().origin) reads as a loopback page: besides LOOPBACK, 127/8 in fewer parts, as one
+# number, in hex or octal; ::1 with its zeros written; a percent-encoded name; blob:, any slashes or a user part before it.
+readonly LOOPBACK_IPV4='((127|0+177|0x0*7f)(\.(0x[0-9a-f]*|[0-9]+)){1,3}|2130706433|0+17700000001|0x0*7f000001)\.?([^a-z0-9._%-]|$)'
+readonly LOOPBACK_IPV6='\[[0:]*:(0\.0\.0\.)?0*1\]'
+readonly ENCODED_HOST="${HOST_CHAR}*%(2e|3[0-9]|[46][0-9a-f]|[57][0-9a])"
+readonly LOOPBACK_URL="(blob:)?https?:[/\\\\]*(${HOST_CHAR}*@)?(${LOOPBACK}|${LOOPBACK_IPV4}|${LOOPBACK_IPV6}|${ENCODED_HOST})"
+readonly CHANGED_ROUTE='/api/(model-config|agents)'
+readonly METHOD_NAME='(-X|--request|method|request[[:space:]]*\()'
+SENDER_ROWS=(
+  "page-header=((origin|referr?er)${GAP}[:=,]|--referer)${GAP}([bfru]+[\"'])?${LOOPBACK_URL}"
+  "page-mutation=${METHOD_NAME}${GAP}(put|delete)([^a-z].*)?${CHANGED_ROUTE}"
+  "page-mutation=${CHANGED_ROUTE}.*${METHOD_NAME}${GAP}(put|delete)([^a-z]|\$)"
+  # a client library's call: the route in its first argument, or in a variable set before it
+  "page-mutation=\.(put|delete)[[:space:]]*\([^),]*${CHANGED_ROUTE}"
+  "page-mutation=${CHANGED_ROUTE}.*(requests|httpx|aiohttp|axios|undici|session|client)[a-z_.]*(\([^)]*\))?[[:space:]]*\.(put|delete)[[:space:]]*\("
+  # the method word of xh and httpie, and of a request line written to a socket
+  "page-mutation=(^|[^a-z0-9_.-])(xhs?|https?)[[:space:]]([^;|&]*[[:space:]\"'])?(put|delete)[\"']?[[:space:]][^;|&]*${CHANGED_ROUTE}"
+  "page-mutation=(put|delete)[[:space:]]+[^[:space:]\"']*${CHANGED_ROUTE}[^[:space:]]*[[:space:]]+http/[0-9]"
+)
+
 # The route and header rows count only in a command that can speak HTTP (a client, a URL, a socket), so
 # reading or grepping the monitor's own source for these strings stays open.
 readonly HTTP_CLIENT='(^|[^a-z0-9_-])(curl|wget|https?:|xh|httpie|nc|ncat|socat|telnet|fetch|requests|urllib|http\.client|httpx|aiohttp|axios|undici|/dev/tcp)([^a-z0-9_]|$)'
@@ -167,23 +192,54 @@ is_plain_read() {
   return 0
 }
 
+# One curl call up to an unquoted ; | & or line end (get_curl_calls writes it as ;); quoted text and 2>&1 stay inside it.
+readonly CURL_CALL='curl([^;|&"'"'"']|\\.|"([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"'|[<>]&|&>)*'
+# A short flag of curl, alone or after flags that take no value. Matched by case: -x, -t and -E are other flags.
+readonly CURL_FLAG_START="([[:space:]\"',])-[#:0-46aBfgGiIjJklLMnNOpqRsSvVZ]*"
+
+# Each curl call on a line of its own, its -e, -X and -T written as the header or the method they send, so the page rows
+# read them there. A failure other than "no curl call" is returned for the caller to block on.
+get_curl_calls() {
+  local text calls rc=0
+  # tr and sed, not ${CMD//…}: on a large command bash 3.2 takes minutes over one such replacement.
+  # tr leaves a line continuation as \; and the first sed expression makes it a space.
+  text="$(printf '%s' "${CMD}" | tr '\n\r' ';;')" || return
+  calls="$(printf '%s\n' "${text}" | grep -oE -- "${CURL_CALL}")" || rc=$?
+  if [[ "${rc}" -gt 1 ]]; then return "${rc}"; fi
+  printf '%s\n' "${calls}" | sed -E \
+    -e 's/\\;/ /g' \
+    -e "s/${CURL_FLAG_START}e${GAP}/\1referer: /g" \
+    -e "s/${CURL_FLAG_START}X${GAP}/\1--request /g" \
+    -e "s/${CURL_FLAG_START}T${GAP}/\1--request put /g" \
+    -e "s/--upload-file${GAP}/--request put /g"
+}
+
 IS_PLAIN_READ=0
 # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
 if is_plain_read; then IS_PLAIN_READ=1; fi
 SPEAKS_HTTP=0
 # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
 if matches_flat "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
+CURL_CALLS=""
+if [[ "${SPEAKS_HTTP}" -eq 1 && "${IS_PLAIN_READ}" -eq 0 ]]; then
+  CURL_CALLS="$(get_curl_calls)"
+  OWNER_ROWS+=("${SENDER_ROWS[@]}")
+fi
 for row in "${OWNER_ROWS[@]}"; do
+  second_text="${FLAT_BARE}"
   case "${row%%=*}" in
-    owner-actor) ;;
+    owner-actor) second_text="" ;;
     owner-trust | owner-approval) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
-    *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;;
+    *)
+      if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi
+      if [[ "${row}" == page-* ]]; then second_text="${CURL_CALLS}"; fi
+      ;;
   esac
   is_match=0
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
   if matches_flat "${row#*=}"; then is_match=1; fi
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
-  if [[ "${is_match}" -eq 0 && "${row%%=*}" != owner-actor && "${row%%=*}" == owner-* ]] && matches_flat "${row#*=}" "${FLAT_BARE}"; then is_match=1; fi
+  if [[ "${is_match}" -eq 0 && -n "${second_text}" ]] && matches_flat "${row#*=}" "${second_text}"; then is_match=1; fi
   if [[ "${is_match}" -eq 1 ]]; then
     emit_error "SEC-020" "block" \
       "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \
