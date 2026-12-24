@@ -364,6 +364,18 @@ const RESIGNED_CLAUSES = [
     signed:
       "every image view marks whose upload it is, the owner's or the item's own session's; an item the owner removed or sent on keeps its answer and text here, for the owner only",
   },
+  // the relay row's owner-approved clauses: no sign-off entry covers them yet
+  {
+    route: "POST /api/queue/relay",
+    replaced: "hop bound 3 over 24 hours",
+    signed:
+      "hop bound 3 over 24 hours, counted from the highest-hop relay received since the last acked owner answer or message, or, for the first answer to a relay the sender received in that window, from that relay when the caller names it and sends only to its sender; any other naming is refused with one code that confirms no item",
+  },
+  {
+    route: "POST /api/queue/relay",
+    replaced: "replies with item ids and id prefixes only",
+    signed: "replies with the send id, the hop, whether it is the last hop, item ids and id prefixes only",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
