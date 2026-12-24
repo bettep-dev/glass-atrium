@@ -16,7 +16,9 @@ import { Client } from "pg";
 
 import type { Prisma, QueueItem, QueueItemStatus } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { logger } from "../src/server/logger.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
+import { QueueEnvironmentError } from "../src/server/queue/errors.js";
 import { SECRET_APPROVAL_CODE } from "../src/server/queue/items.js";
 import { getNameKey } from "../src/server/queue/name-key.js";
 import { RELAY_REDACTION_MARKER } from "../src/server/queue/owner-items.js";
@@ -1444,6 +1446,75 @@ describe("session list", () => {
   test("rejects an unknown query key", async () => {
     const response = await send("GET", "/api/queue/owner/sessions?state=live");
     assert.deepEqual([response.statusCode, response.json().error], [400, "invalid_input"]);
+  });
+});
+
+describe("a session whose process start time cannot be read", () => {
+  const processStartTime = "Mon Nov  9 08:01:12 2026";
+
+  /** One sweep pass per entry over this session alone; `false` → the start-time read fails in that pass. */
+  const runPasses = async (sessionId: string, reads: boolean[]): Promise<void> => {
+    for (const isReadable of reads) {
+      const readStartTime = async (): Promise<string> => {
+        if (!isReadable) throw new QueueEnvironmentError("ps start-time read failed", { cause: new Error("spawn /bin/ps EAGAIN") });
+        return processStartTime;
+      };
+      await runSweepPass({ readStartTime, now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds: [sessionId] } });
+    }
+  };
+  const getFailedReads = (count: number): boolean[] => Array.from({ length: count }, () => false);
+  const seedWatched = async (): Promise<{ sessionId: string; pid: number; getShownStates: () => Promise<string[]> }> => {
+    const pid = 800_000 + Math.floor(Math.random() * 100_000);
+    const profileLabel = `.claude-unread-${randomUUID().slice(0, 8)}`;
+    const sessionId = await seedSession({ profileLabel, processStartTime, pid });
+    const itemId = await seedItem(sessionId);
+    const getShownStates = async (): Promise<string[]> => {
+      const [listed, detail] = [await send("GET", `/api/queue/owner/sessions?profile=${profileLabel}`), await send("GET", `/api/queue/owner/items/${itemId}`)];
+      return [...listed.json().sessions.map((row: { state: string }) => row.state), detail.json().session.state];
+    };
+    return { sessionId, pid, getShownStates };
+  };
+
+  const rows = [
+    { name: "19 failed passes in a row change nothing", reads: getFailedReads(19), shown: "live" },
+    { name: "the 20th failed pass in a row reads as stale", reads: getFailedReads(20), shown: "stale" },
+    { name: "one readable pass clears it", reads: [...getFailedReads(20), true], shown: "live" },
+    { name: "failed passes on both sides of a readable one are not in a row", reads: [...getFailedReads(19), true, ...getFailedReads(19)], shown: "live" },
+  ];
+  for (const row of rows) {
+    test(`the session list and the item's session agree, and the stored state stays live: ${row.name}`, async (t) => {
+      t.mock.method(logger, "warn", () => undefined);
+      const { sessionId, getShownStates } = await seedWatched();
+
+      await runPasses(sessionId, row.reads);
+
+      const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId }, select: { state: true } });
+      assert.deepEqual([await getShownStates(), stored.state], [[row.shown, row.shown], "live"], row.name);
+    });
+  }
+
+  test("a session the owner views report stale still has its own wait accepted and stays a live peer", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const { sessionId, pid } = await seedWatched();
+    const caller = await seedSession();
+    await runPasses(sessionId, getFailedReads(20));
+
+    const wait = await send("POST", "/api/queue/pending", { sessionId, wait: true, pid }, { headers: {} });
+    const peers = await send("POST", "/api/queue/peers", { sessionId: caller }, { headers: {} });
+
+    const peer = peers.json().peers.find((row: { sessionIdPrefix: string }) => row.sessionIdPrefix === sessionId.slice(0, 8));
+    assert.equal(wait.statusCode, 200, wait.body);
+    assert.equal(peer?.state, "live", peers.body);
+  });
+
+  test("a session that ends after its failed passes reads as ended, not stale", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const { sessionId, getShownStates } = await seedWatched();
+    await runPasses(sessionId, getFailedReads(20));
+
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+
+    assert.deepEqual(await getShownStates(), ["exited", "exited"]);
   });
 });
 

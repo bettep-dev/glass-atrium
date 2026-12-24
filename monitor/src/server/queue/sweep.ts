@@ -13,7 +13,7 @@ import { errnoCode } from "../errno.js";
 import { logger } from "../logger.js";
 import { buildResumePayload } from "./envelope.js";
 import { deleteImageFile, getImagePath, getStoredImageId, getUnusedCutoff } from "./images.js";
-import { lockSession } from "./registry.js";
+import { lockSession, putFailedProbes } from "./registry.js";
 import { RELAY } from "./relay.js";
 import { type ResumeClaim, claimResume, findClaimableSessionIds, getRereadOutcome, putSpawnAborted, putSpawnFailed, putWorktreeRoots } from "./resume-claim.js";
 import { type ResumeDeps, SESSION_ID_SHAPE, startResumeSpawn } from "./resume-spawn.js";
@@ -116,6 +116,7 @@ async function putSessionStates(deps: SweepDeps): Promise<void> {
   });
   const failures: SessionFailure[] = [];
   await Promise.all(rows.map((row) => putProbedState(row, deps).catch((error: unknown) => void failures.push({ sessionId: row.sessionId, error }))));
+  putFailedProbes(failures.map((failure) => failure.sessionId));
   logFailures(failures, "queue session probe failed — stored state kept until the next pass");
 }
 

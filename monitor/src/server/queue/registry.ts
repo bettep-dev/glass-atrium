@@ -28,6 +28,8 @@ export const AWAITING_IDS_LIMIT = 200;
 export const TERMINAL: QueueItemStatus[] = ["delivered", "seen", "withdrawn"];
 /** An item awaits its session's answer: a decision, never a report; atrium-queue.bats binds the CLI's post-time marks to it */
 export const AWAITING_WHERE = { kind: "decision" } satisfies Prisma.QueueItemWhereInput;
+// Sweep passes in a row (scheduler.ts → SWEEP_INTERVAL_MS) a live session's probe fails before the owner views call it stale
+const STALE_AFTER_FAILED_PROBES = 20;
 const UNACKED_NOTICE_WHERE = { status: "withdrawn", withdrawReason: { not: null }, deliveredAt: null } satisfies Prisma.QueueItemWhereInput;
 
 const PERMISSION_HINT_COLUMN: Record<(typeof PERMISSION_HINTS)[number], QueuePermissionHint> = {
@@ -64,6 +66,23 @@ interface SessionFacts {
 interface ProcessIdentity {
   pid: number;
   startTime: string;
+}
+
+// session id → its failed probes in a row; in memory only → a monitor restart counts from zero
+let failedProbeCount = new Map<string, number>();
+
+/** Records one pass's failed probes: each named session's count grows by one, every other session's count ends. */
+export function putFailedProbes(sessionIds: string[]): void {
+  failedProbeCount = new Map(sessionIds.map((sessionId) => [sessionId, (failedProbeCount.get(sessionId) ?? 0) + 1]));
+}
+
+/**
+ * The state the owner views show: stale for a live session whose probes keep failing.
+ * Shown, never stored → a stored stale refuses the session's own wait and takes it off the relay list.
+ */
+export function getShownState(sessionId: string, storedState: string): string {
+  const isUnreadable = (failedProbeCount.get(sessionId) ?? 0) >= STALE_AFTER_FAILED_PROBES;
+  return storedState === "live" && isUnreadable ? "stale" : storedState;
 }
 
 /** Locks one registry row for the transaction; null when the session id is unknown. */

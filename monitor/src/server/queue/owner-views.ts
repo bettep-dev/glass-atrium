@@ -18,7 +18,7 @@ import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
-import { TERMINAL } from "./registry.js";
+import { TERMINAL, getShownState } from "./registry.js";
 import { buildResumeInFlightSql } from "./resume-claim.js";
 import { type SecretLineView, secretRequests } from "./scan-approvals.js";
 import type { OwnerListQuery, OwnerOrdersQuery, RecentResumesQuery } from "./schemas.js";
@@ -77,6 +77,7 @@ export interface OwnerSessionView extends SessionName {
   cwdTail: string;
   /** Present only when CLAUDE_CONFIG_DIR was recorded as set → the marker card's command carries it. */
   configDir: string | null;
+  /** As shown to the owner (registry.ts → getShownState); the act rules read the stored one. */
   state: string;
   /** How an exited session ended; null on every other. */
   exitReason: string | null;
@@ -651,7 +652,7 @@ function toSessionView(session: QueueSession, lastResumeBgId: string | null): Ow
     cwd: session.cwd,
     cwdTail: getCwdTail(session.cwd),
     configDir: session.isConfigDirSet ? session.configDir : null,
-    state: session.state,
+    state: getShownState(session.sessionId, session.state),
     exitReason: session.exitReason,
     isWaiting: isSessionWaiting(session.sessionId),
     permissionHint: session.permissionHint,
