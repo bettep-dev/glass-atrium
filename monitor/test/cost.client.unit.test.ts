@@ -1251,9 +1251,8 @@ describe("log integrity's Last seen counts calendar days in the display zone, th
       t.after(() => ui.setDisplayTimezone(zoneBefore));
       ui.setDisplayTimezone(row.zone);
       t.mock.timers.enable({ apis: ["Date"], now: Date.parse(row.now) });
-      const mod = (await loadScreenModule(COST_SRC, {
-        UI: getAtomUi(), React: createReactStub(), Recharts: RECHARTS_STUB, Date,
-      })) as RenderModule;
+      const mod = await loadCostRender();
+      mod.Date = Date; // the screen's vm has a clock of its own
       const state = ready({ rows: [{ event_date: row.lastSeen, error_count: 3, total_count: 1187 }] });
 
       const stats = Object.fromEntries(readStats(renderIn(mod, "ParseErrorBody", { state, days: 30, onRetry: () => {} })));
