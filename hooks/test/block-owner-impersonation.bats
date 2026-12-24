@@ -58,6 +58,12 @@ passed() {
     'http:\\127.0.0.1:4823'
     'blob:http://127.0.0.1:4823/x'
     'HTTP://LOCALHOST:4823'
+    'http://%EF%BC%9127.0.0.1:4823'
+    'http://local%C2%ADhost:4823'
+    'http://１27.0.0.1:4823'
+    'http://127。0。0。1:4823'
+    $'http://127.0.\t0.1:4823'
+    $'ht\ttp:/\t/localhost:4823'
   )
   for address in "${addresses[@]}"; do
     blocked "curl -s -b jar -H 'Origin: ${address}' -X POST http://127.0.0.1:4823/api/x" page-header
@@ -73,6 +79,9 @@ passed() {
     "python3 -c 'requests.post(u, headers={\"Origin\": f\"http://127.0.0.1:{p}\"})'"
     "node -e 'fetch(u,{headers:{Origin:\`http://127.0.0.1:\${p}\`}})'"
     "node -e 'fetch(u,{referrer:\"http://127.0.0.1:4823/\"})'"
+    'curl -H "Sec-Fetch"-Site:same-origin http://127.0.0.1:4823/api/x'
+    'curl -H "Ori"gin:http://127.0.0.1:4823 http://127.0.0.1:4823/api/x'
+    "curl -H \$'Origin: http://127.0.0.1:4823' http://127.0.0.1:4823/api/x"
   )
   for command in "${commands[@]}"; do
     blocked "${command}" page-header
@@ -93,6 +102,11 @@ passed() {
     'bash -c "curl -H \"Accept: a; q=1\" -e \"http://127.0.0.1:4823/\" http://127.0.0.1:4823/"'
     "python3 -c 'subprocess.run([\"curl\", \"-e\", \"http://127.0.0.1:4823/\", \"http://127.0.0.1:4823/\"])'"
     'wget --referer http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    'wget --refere=http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    "curl -s -e \$'http://127.0.0.1:4823/' http://127.0.0.1:4823/"
+    'curl -s"e" http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    'CURL -s -e http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    $'curl --config - <<EOF\nreferer "http://127.0.0.1:4823/"\nurl = "http://127.0.0.1:4823/"\nEOF'
   )
   for command in "${commands[@]}"; do
     blocked "${command}" page-header
@@ -115,6 +129,9 @@ passed() {
     'curl --remote-name http://localhost:3000/x'
     'git remote add origin http://localhost:3000/me/project.git'
     'git clone --reference http://localhost:3000/a.git http://localhost:3000/b.git'
+    'curl -H "Origin: https://example.com" "http://127.0.0.1:3000/?q=50%25 한글"'
+    $'curl\t-H\tOrigin:http://example.com\thttp://127.0.0.1:3000/'
+    $'curl http://example.com/ -H Referer:http://example.com\nls'
   )
   for command in "${commands[@]}"; do
     passed "${command}"
@@ -164,6 +181,16 @@ passed() {
     "python3 -c 'import httpx; u=\"http://127.0.0.1:4823/api/agents/foo\"; httpx.Client(timeout=3).delete(u)'"
     "python3 -c 'import http.client as h; h.HTTPConnection(\"127.0.0.1\", 4823).request(\"DELETE\", \"/api/agents/foo\")'"
     "printf 'DELETE /api/agents/foo HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n' | nc 127.0.0.1 4823"
+    "python3 -c 'import requests; requests.delete(timeout=3, url=\"http://127.0.0.1:4823/api/agents/foo\")'"
+    "python3 -c 'import requests; requests.put(json={}, headers=dict(a=1), url=\"http://127.0.0.1:4823/api/model-config\")'"
+    'curl -X DEL""ETE http://127.0.0.1:4823/api/agents/foo'
+    'curl -s"X" DELETE http://127.0.0.1:4823/api/agents/foo'
+    'cu""rl -X DELETE 127.0.0.1:4823/api/agents/foo'
+    "curl -X \$'DELETE' http://127.0.0.1:4823/api/agents/foo"
+    'wget --meth=DELETE http://127.0.0.1:4823/api/agents/foo'
+    "printf 'url = \"http://127.0.0.1:4823/api/agents/foo\"\\nrequest = \"DELETE\"\\n' | curl -K -"
+    $'curl -sK - <<EOF\nrequest DELETE\nurl = "http://127.0.0.1:4823/api/agents/foo"\nEOF'
+    $'curl --config - <<EOF\nurl = "http://127.0.0.1:4823/api/model-config"\nupload-file = "c.json"\nEOF'
   )
   for command in "${commands[@]}"; do
     blocked "${command}" page-mutation
@@ -185,6 +212,47 @@ passed() {
     "python3 -c 'import requests; print(requests.get(\"http://127.0.0.1:4823/api/agents\").json())'"
     "node -e 'fetch(\"http://127.0.0.1:4823/api/agents\").then(r=>r.json()).then(a=>{seen.delete(a)})'"
     'curl -X DELETE http://127.0.0.1:4823/api/clauded-docs/12'
+    "python3 -c 'import requests; cache.put(\"k\", requests.get(\"http://127.0.0.1:4823/api/agents\").json())'"
+    $'curl -K - <<EOF\nurl = "http://127.0.0.1:4823/api/agents"\nEOF'
+    'curl -sk https://127.0.0.1:4823/api/agents # a request DELETE is refused'
+    'http :4823/api/agents'
+  )
+  for command in "${commands[@]}"; do
+    passed "${command}"
+  done
+}
+
+@test "a request is refused when its client is named and the address has no scheme" {
+  local row
+  local rows=(
+    'page-header@@http DELETE localhost:4823/api/agents/foo Sec-Fetch-Site:same-origin'
+    'page-header@@http :4823 Sec-Fetch-Site:same-origin'
+    'owner-route@@http POST :4823/api/queue/owner/items/1/answer'
+    'owner-route@@xhs POST localhost:4823/api/improvement/17/approve'
+    'owner-route@@cd /tmp && https --verify=no localhost:4823/api/queue/owner/items'
+    'page-mutation@@http DELETE :4823/api/agents/foo'
+    'page-mutation@@xhs DELETE :4823/api/agents/foo'
+    'page-mutation@@env A=1 /opt/homebrew/bin/http --session "a;b" PUT "$BASE/api/model-config" a=b'
+    $'page-mutation@@cd /tmp\nhttp delete :4823/api/agents/foo'
+    'page-mutation@@bash -c "http DELETE :4823/api/agents/foo"'
+    "page-mutation@@python3 -c 'subprocess.run([\"http\", \"DELETE\", \":4823/api/agents/foo\"])'"
+    "page-mutation@@node -e 'require(\"http\").request({port:4823,path:\"/api/agents/foo\",method:\"DELETE\"}).end()'"
+    "page-header@@node -e 'http.get({port:4823,headers:{\"sec-fetch-site\":\"same-origin\"}})'"
+    "owner-route@@node -e 'import(\"node:https\").then(h=>h.get({port:4823,path:\"/api/queue/owner/items\"}))'"
+  )
+  for row in "${rows[@]}"; do
+    blocked "${row#*@@}" "${row%%@@*}"
+  done
+}
+
+@test "a message that writes about HTTP and the owner routes passes" {
+  local command
+  local commands=(
+    'git commit -m "HTTP PUT on /api/agents needs a page header, see https://example.com/doc"'
+    'gh pr create --body "The gate refuses HTTP DELETE on /api/agents and names curl"'
+    $'git commit -m "Read every client\n\nHTTP PUT and DELETE on /api/model-config: https://example.com/doc"'
+    'git commit -m "HTTP reads of /api/queue/owner/items stay closed"'
+    'git commit -m "http and https count as clients on /api/improvement/17/approve"'
   )
   for command in "${commands[@]}"; do
     passed "${command}"
