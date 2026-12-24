@@ -31,8 +31,8 @@ teardown() {
 
 run_event() {
   # GA_HOOK_PROJECT_TOOLS=1: these cases exercise how the checker is started, so the project is a trusted one
-  printf '%s' "$1" | env HOME="${SANDBOX}" PATH="${STUB_BIN}:${PATH}" TYPECHECK_MARKER_DIR="${SANDBOX}/markers" \
-    GA_HOOK_PROJECT_TOOLS=1 TYPECHECK_DRY_RUN="${2:-}" bash "${HOOK_SH}"
+  printf '%s' "$1" | env -u GA_DATA_ROOT HOME="${SANDBOX}" PATH="${STUB_BIN}:${PATH}" \
+    TYPECHECK_MARKER_DIR="${SANDBOX}/markers" GA_HOOK_PROJECT_TOOLS=1 TYPECHECK_DRY_RUN="${2:-}" bash "${HOOK_SH}"
 }
 
 record_edit() {
