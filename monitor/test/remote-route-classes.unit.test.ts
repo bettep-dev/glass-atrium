@@ -373,8 +373,15 @@ const RESIGNED_CLAUSES = [
   },
   {
     route: "POST /api/queue/relay",
+    replaced: "each refusal recorded (awaited) with sender, resolved recipients, reason code and unresolved count, never text",
+    signed:
+      "each refusal with a relay reason code recorded (awaited) with sender, resolved recipients, reason code and unresolved count, never text, until 20 such records stand for the sending session id in a rolling hour; past that, its calls are refused unchecked and only the first in that hour is recorded; an unregistered sender or an unknown linked doc is refused with another code and leaves only the general audit row, not awaited",
+  },
+  {
+    route: "POST /api/queue/relay",
     replaced: "replies with item ids and id prefixes only",
-    signed: "replies with the send id, the hop, whether it is the last hop, item ids and id prefixes only",
+    signed:
+      "a sent relay replies with the send id, the hop, whether it is the last hop, item ids and id prefixes only; a refusal with a relay reason code replies with that code and its fixed message, plus the candidates' id prefixes and shown names for an ambiguous recipient, or the scanner's pattern code, null when it names none, for a secret match",
   },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
