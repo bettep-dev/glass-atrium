@@ -421,6 +421,16 @@ describe("relay that answers a received relay", () => {
       },
       expected: () => HOP_REFUSED,
     },
+    {
+      name: "a question passed on to a third session without naming it, then a last-hop relay → still its first answer, the question's hop plus one",
+      arrange: async (asker: string, peer: string, sender: string) => {
+        const questionId = await seedReceived(asker, sender, 0, minutesAgo(10));
+        assert.equal((await answer(sender, await seedSession())).statusCode, 201);
+        await seedReceived(peer, sender, 2, minutesAgo(5));
+        return questionId;
+      },
+      expected: (questionId: number) => [1, 1, questionId],
+    },
   ];
   for (const row of rows) {
     test(row.name, async () => {
