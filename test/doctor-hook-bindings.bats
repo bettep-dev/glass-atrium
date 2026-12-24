@@ -95,6 +95,9 @@ write_full_settings() {
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-output.sh" } ] },
       { "matcher": "WebFetch|WebSearch|mcp__.*(fetch|get|read|search).*", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-tool-response.sh" } ] }
     ],
+    "PostToolBatch": [
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] }
+    ],
     "SessionStart": [
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/inject-session-context.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/prune-security-warnings-state.sh" } ] },
@@ -111,6 +114,7 @@ write_full_settings() {
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/cost-tracker.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-typecheck.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/queue-listener.sh", "asyncRewake": true, "timeout": 86400 } ] },
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/queue-turn-end-check.sh" } ] }
     ],
     "SubagentStart": [
@@ -133,6 +137,7 @@ write_full_settings() {
     "SubagentStop": [
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/agent-tracker.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-typecheck.sh" } ] },
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/track-outcome.sh" } ] }
     ],
     "PreCompact": [
