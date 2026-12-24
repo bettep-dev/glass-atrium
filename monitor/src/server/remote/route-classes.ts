@@ -98,6 +98,8 @@ const AGENT_EFFORT_CID = "2026-12-23T1835_effort-s4s5_e2b8";
 const AGENT_EFFORT_CHILD_CID = "2026-12-23T2340_effort-child-sec_8b27";
 // POST /api/queue/owner/items/:id/remove and POST /api/queue/owner/items/:id/send-on appended after row 121 and eight queue reasons re-signed in place for them → the 121-row digest still verifies as its prefix
 const OWNER_ACTS_CID = "2026-12-24T0933_queue-acts-s8_c27e";
+// the POST /api/queue/relay reason re-signed in place for the hop count of an answer, the refusal record and the reply: route, class and order kept → same digest
+const RELAY_ANSWER_CID = "2026-12-24T2140_relay-hop-build_3f8a";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -844,6 +846,26 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     // W8 the receiver's lines and the resume subject are chosen from the stored link alone and name the title, body and options as another session's words
     // residual: tests read in part and not run by the reviewer; the link between an original and its copy is held by the transaction, not by a CHECK
     cids: [OWNER_ACTS_CID],
+    rowCount: 123,
+    sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4",
+    supersededBy: RELAY_ANSWER_CID,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "W6",
+    // every row carried unchanged in route, class and order, so the 123-row digest of the entry before it still verifies; one reason re-signed in place, its whole text true to the built handler word for word: POST /api/queue/relay
+    // every condition of the entries before it stands as signed, not re-judged by this verdict
+    // conditions of this change, C1-C7 by its own numbering, met as built:
+    // C1 the lower hop counts inside the window, and naming an older relay has no effect
+    // C2 the stock of received questions that can lower a hop runs out
+    // C3 the already-answered check runs under the relay lock
+    // C4 only a delivered item with no withdraw reason restarts the count, at its ack
+    // C5 every bad naming gets one code, one body and one record shape
+    // C6 SECURITY.md → Session relays states that a session can carry another text inside its one answer, on at the lower hop with no owner act
+    // C7 the signed reason is true to the built handler; one session id is one sender whatever its letter case (schemas.ts → sessionId)
+    // residual: the hourly refusal bound is read without a lock, so calls in flight together can leave a few extra records, never fewer; tests read and not run by the reviewer, the row's text read in the branch diff, the body of envelope.ts not re-read
+    // the id is shared with an earlier read that left this row unsigned; this entry rests on the later read, which signed the text as it stands here
+    cids: [RELAY_ANSWER_CID],
     rowCount: 123,
     sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4",
   },
