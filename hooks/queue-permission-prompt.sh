@@ -59,7 +59,7 @@ def program:
   | select(test("[\\n\\r;&|`]|[$<>]\\(") | not)
   | [splits("\\s")][0] // ""
   | select(test("\\A[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}\\z"));
-def address: split("?")[0] | split("#")[0] | select(test("\\Ahttps?://[^/\\\\@\\s]+(/|\\z)"; "i"));
+def address: split("?")[0] | split("#")[0] // "" | select(test("\\Ahttps?://[^/\\\\@\\s]+(/|\\z)"; "i"));
 def target:
   .tool_name as $tool
   | .tool_input | objects

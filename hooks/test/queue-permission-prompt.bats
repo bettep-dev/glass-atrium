@@ -256,11 +256,14 @@ ROWS
 }
 
 @test "the report names one short field by tool and leaves out every field it is not sure of" {
-  local name tool input want report
+  local name tool input want report count=0
   start_monitor
   while IFS='|' read -r name tool input want; do
     run_hook "$(build_event "${tool}" "${input}")"
     assert_silent "${name}" || return 1
+    # a report that never went out would leave the row before it to be read
+    count=$((count + 1))
+    assert_requests "${name}" "${count}" || return 1
     report="$(get_report)"
     [[ "$(jq -r '.target // "(none)"' <<<"${report}")" == "${want}" && "$(jq -r .tool <<<"${report}")" == "${tool}" ]] || {
       echo "${name}: ${report}"
@@ -294,6 +297,7 @@ a notebook|NotebookEdit|{"notebook_path":"/srv/shop/a.ipynb","new_source":"unsen
 an address without its query and mark|WebFetch|{"url":"https://example.com/@shop/guide?q=unsent#unsent","prompt":"unsent"}|https://example.com/@shop/guide
 an address with an account in it|WebFetch|{"url":"https://unsent@example.com/guide","prompt":"unsent"}|(none)
 an address that is none|WebFetch|{"url":"unsent.example.com","prompt":"unsent"}|(none)
+an address that starts with its query|WebFetch|{"url":"?q=unsent","prompt":"unsent"}|(none)
 the first question|AskUserQuestion|{"questions":[{"question":"Which port?","options":["unsent"]},{"question":"unsent"}]}|Which port?
 a plan|ExitPlanMode|{"plan":"unsent"}|(none)
 a tool of a server|mcp__shop__order|{"query":"unsent"}|(none)
