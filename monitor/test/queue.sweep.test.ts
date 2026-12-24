@@ -3,7 +3,7 @@
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.sweep.test.ts
 // Every sweep pass is scoped to this file's session ids → rows other test files seed are never probed or moved.
 
-import test, { after, before, describe } from "node:test";
+import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -15,7 +15,9 @@ import "dotenv/config";
 
 import type { Prisma, QueueDelivery, QueueDeliveryRoute, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
+import { logger } from "../src/server/logger.js";
 import { buildClaudeChildEnv } from "../src/server/queue/child-env.js";
+import { QueueEnvironmentError } from "../src/server/queue/errors.js";
 import { UNUSED_IMAGE_TTL_MS, createImage, createSessionUpload } from "../src/server/queue/images.js";
 import { createItem } from "../src/server/queue/items.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
@@ -256,6 +258,76 @@ describe("sweep moves of delivering and deviating items", () => {
       assert.equal(await getStatus(itemId), row.expected, row.name);
     });
   }
+});
+
+describe("a failure of one session in a pass", () => {
+  const seedOverdueItem = async (sessionId: string): Promise<bigint> => {
+    const itemId = await seedItem(sessionId, "delivering");
+    await seedDelivery(itemId, "pull", -MINUTE_MS);
+    return itemId;
+  };
+  /** Every registry row lock of one session is refused, as a failing database would; every other statement runs unchanged. */
+  const refuseRowLock = (t: TestContext, sessionId: string): void => {
+    const prisma = getPrisma();
+    const original = prisma.$transaction;
+    const buildRefusingTx = (tx: Prisma.TransactionClient): Prisma.TransactionClient =>
+      new Proxy(tx, {
+        get: (target, key) => {
+          if (key !== "$queryRaw") return Reflect.get(target, key) as unknown;
+          return (sql: TemplateStringsArray, ...values: unknown[]) =>
+            values.includes(sessionId) ? Promise.reject(new Error("canceling statement due to lock timeout")) : target.$queryRaw(sql, ...values);
+        },
+      });
+    const intercepted = (work: (tx: Prisma.TransactionClient) => Promise<unknown>) => original.call(prisma, (tx: Prisma.TransactionClient) => work(buildRefusingTx(tx)));
+    // the client is a Proxy node:test's mock.method finds no method descriptor on → a plain swap
+    prisma.$transaction = intercepted as typeof original;
+    t.after(() => {
+      prisma.$transaction = original;
+    });
+  };
+  const getLoggedSessionIds = (calls: Array<{ arguments: unknown[] }>): string[][] => calls.map((call) => [...(call.arguments[0] as { sessionIds: string[] }).sessionIds].sort());
+
+  test("an unreadable process start time stops no other session, and its own sessions keep their stored state, by which their items settle", async (t) => {
+    const warn = t.mock.method(logger, "warn", () => undefined);
+    const unreadable = await spawnLiveProcess();
+    const sessionIds = [
+      await seedSession(unreadable),
+      await seedSession({ ...unreadable, state: "stale" }),
+      await seedSession(),
+      await seedSession({ pid: await getGonePid(), startTime: OLD_START_TIME }),
+    ];
+    const itemIds = await Promise.all(sessionIds.map(seedOverdueItem));
+    const readStartTime = async (pid: number): Promise<string | null> => {
+      if (pid === unreadable.pid) throw new QueueEnvironmentError(`ps start-time read failed for pid ${pid}`, { cause: new Error("spawn /bin/ps EAGAIN") });
+      return getProcessStartTime(pid);
+    };
+
+    await runSweepPass(buildDeps(sessionIds, { readStartTime }));
+
+    const states = (await Promise.all(sessionIds.map(getSession))).map((session) => session.state);
+    const [unreadableLive, unreadableStale, readableLive, ended] = await Promise.all(itemIds.map(getStatus));
+    assert.deepEqual(states, ["live", "stale", "live", "exited"]);
+    assert.equal(ended, "resume_pending");
+    assert.notEqual(readableLive, "delivering", "the readable session's overdue item did not settle");
+    assert.deepEqual([unreadableLive, unreadableStale], [readableLive, readableLive], "an unreadable session's overdue item settles as a readable live one's does");
+    assert.deepEqual(getLoggedSessionIds(warn.mock.calls), [sessionIds.slice(0, 2).sort()], "one log line for the pass");
+  });
+
+  test("a settlement that fails on every pass stops no other session's, and each pass logs it once", async (t) => {
+    const warn = t.mock.method(logger, "warn", () => undefined);
+    const failing = await seedSession();
+    const others = [await seedSession(), await seedSession()];
+    const failingItemId = await seedOverdueItem(failing);
+    const otherItemIds = await Promise.all(others.map(seedOverdueItem));
+    refuseRowLock(t, failing);
+
+    for (let pass = 0; pass < 2; pass += 1) await runSweepPass(buildDeps([failing, ...others]));
+
+    const settled = await Promise.all(otherItemIds.map(getStatus));
+    assert.equal(await getStatus(failingItemId), "delivering");
+    assert.ok(settled.every((status) => status !== "delivering"), `another session's overdue item did not settle: ${settled.join(", ")}`);
+    assert.deepEqual(getLoggedSessionIds(warn.mock.calls), [[failing], [failing]]);
+  });
 });
 
 describe("relay settlement", () => {

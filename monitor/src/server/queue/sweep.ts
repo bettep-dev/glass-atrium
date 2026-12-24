@@ -46,6 +46,11 @@ interface SessionProbeRow {
   state: QueueSessionState;
 }
 
+interface SessionFailure {
+  sessionId: string;
+  error: unknown;
+}
+
 interface SettleSession {
   state: QueueSessionState;
   exitReason: QueueSessionExitReason | null;
@@ -109,7 +114,15 @@ async function putSessionStates(deps: SweepDeps): Promise<void> {
     // ponytail: unordered, 200 per pass → past 200 live/stale rows some go unprobed; add a lastProbedAt order if one machine ever runs that many
     take: BATCH_LIMIT,
   });
-  await Promise.all(rows.map((row) => putProbedState(row, deps)));
+  const failures: SessionFailure[] = [];
+  await Promise.all(rows.map((row) => putProbedState(row, deps).catch((error: unknown) => void failures.push({ sessionId: row.sessionId, error }))));
+  logFailures(failures, "queue session probe failed — stored state kept until the next pass");
+}
+
+// One line per step and pass; the first error stands for the rest
+function logFailures(failures: SessionFailure[], message: string): void {
+  const first = failures[0];
+  if (first !== undefined) logger.warn({ err: first.error, sessionIds: failures.map((failure) => failure.sessionId) }, message);
 }
 
 // The start time alone decides: a match is the same process (a stale row returns to live), a mismatch or no process ends it
@@ -190,7 +203,11 @@ async function settleItems(deps: SweepDeps): Promise<void> {
     distinct: ["sessionId"],
     take: BATCH_LIMIT,
   });
-  for (const { sessionId } of candidates) await settleSessionItems(sessionId, deps.now());
+  const failures: SessionFailure[] = [];
+  for (const { sessionId } of candidates) {
+    await settleSessionItems(sessionId, deps.now()).catch((error: unknown) => void failures.push({ sessionId, error }));
+  }
+  logFailures(failures, "queue item settlement failed — the session's items kept until the next pass");
 }
 
 async function settleSessionItems(sessionId: string, now: Date): Promise<void> {
