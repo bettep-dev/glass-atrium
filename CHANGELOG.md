@@ -392,7 +392,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its
-  own card, with the whole reason, until the next attempt.
+  own card, with the whole reason, or the server's answer under Details when it
+  names none, until the next attempt.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
 - A drawer opened from the ⓘ in a line of small text, as in that lane's head,

@@ -160,7 +160,10 @@ describe("an Approve or Reject that did not go through", () => {
     { name: "a refused approve", act: "approve", press: APPROVE.first, reply: refuse, reason: /use Reject instead \(rows 1204, 1377\)/ },
     { name: "a refused reject", act: "reject", press: REJECT_FIRST, reason: /proposal not found/,
       reply: () => answer({ status: "not_found", id: 1, reason: "proposal not found" }, 404) },
-    { name: "an error that names no reason", act: "approve", press: APPROVE.first, reply: () => answer({}, 500), reason: /server hit an error/i },
+    { name: "a refusal that names its cause in another field", act: "approve", press: APPROVE.first,
+      reply: () => answer({ error: "not_page_origin" }, 403), reason: /open details for its answer.*not_page_origin/i },
+    { name: "an error that names no reason", act: "reject", press: REJECT_FIRST,
+      reply: () => answer({ status: "internal", id: 1 }, 500), reason: /server hit an error.*internal/i },
     { name: "no answer at all", act: "approve", press: APPROVE.first, reason: /did not answer/i,
       reply: () => { throw new TypeError("Failed to fetch"); } },
   ];

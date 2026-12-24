@@ -162,6 +162,8 @@ function ScreenImprovement({ onNav }) {
 					method: "POST",
 					headers: { Accept: "application/json" },
 				});
+				// unread copy → a refusal that gives no reason still shows its answer in the card's Details
+				const unread = res.clone();
 				const body = await res.json().catch(() => ({}));
 				if (res.ok) {
 					const toast = getSuccessToastI(action, id, body);
@@ -169,14 +171,14 @@ function ScreenImprovement({ onNav }) {
 					triggerRefresh();
 					return;
 				}
-				// non-2xx — body.reason first, otherwise the HTTP status.
+				// non-2xx → the toast says body.reason, otherwise the HTTP status, never the raw answer
 				const reason = body?.reason ? String(body.reason) : null;
-				const error = `HTTP ${res.status}`;
+				const { message: error } = await getFetchError(unread);
 				const tone = res.status === 409 ? "warn" : "crit";
 				failure = { action, tone, reason, error };
 				showToast(
 					tone,
-					`Couldn't ${action} suggestion #${id}: ${(reason ?? error).slice(0, 80)}`,
+					`Couldn't ${action} suggestion #${id}: ${(reason ?? `HTTP ${res.status}`).slice(0, 80)}`,
 				);
 				// 409 (already terminal / noop) → the server state may already have changed, so refresh.
 				if (res.status === 409) triggerRefresh();
