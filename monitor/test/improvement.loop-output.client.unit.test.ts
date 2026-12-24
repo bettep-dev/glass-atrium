@@ -809,7 +809,7 @@ describe("the reject headline and the pre-check badge say their meaning in the h
   ];
   for (const entry of badges) {
     test(`an awaiting card's badge states ${entry.name} in words, with no hover`, () => {
-      const card = sandbox.ProposalCardI({ row: { id: 7, status: "pending", ...entry.row }, onClick: () => undefined, onAction: () => undefined, pendingActionId: null });
+      const card = sandbox.ProposalCardI({ row: { id: 7, status: "pending", ...entry.row }, onClick: () => undefined, onAction: () => undefined });
       const [badge] = collectElements(card, []).filter((el) => el.type === sandbox.window.UI.Badge && el.props.role === "status");
       assert.deepEqual([badge?.props.children, badge?.props.title], [entry.text, undefined]);
     });

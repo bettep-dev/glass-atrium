@@ -389,6 +389,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- On Learning, a suggestion whose Approve or Reject is still running can no
+  longer be sent again after you act on another suggestion, and only the button
+  you pressed says it is running. An act that does not go through says so on its
+  own card, with the whole reason, until the next attempt.
 - On Task results, a "Close caveat" that does not go through says so under its
   record, with the next step and the server's answer, until the next attempt.
 - Task results shows every record that needs you. In a window with more than 50
