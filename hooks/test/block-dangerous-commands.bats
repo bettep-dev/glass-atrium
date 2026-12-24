@@ -398,6 +398,12 @@ run_hook_command() {
     $'rm-wipe@@rm \\\n  -r \\\n  -f \\\n  "$HOME"'
     $'rm-wipe@@rm -r\\\nf "/"'
     $'rm-wipe@@rm -rf \\\n  ./\nls'
+    'rm-wipe@@rm -rf . && ls'
+    'rm-wipe@@rm -rf .; ls'
+    'rm-wipe@@rm -rf ./|cat'
+    'rm-wipe@@rm -rf ./ 2>/dev/null'
+    'rm-wipe@@rm -rf "." >/dev/null'
+    'rm-wipe@@rm -rf . # start over'
     $'dd-if@@dd \\\n  if=/dev/zero of=/dev/disk0'
     $'mkfs@@mkfs \\\n  /dev/sdb'
   )
@@ -435,6 +441,9 @@ run_hook_command() {
     'quoted absolute path@@rm -rf "/tmp/build"'
     'quoted path below the cwd@@rm -rf "./build"'
     'dot file@@rm -rf .cache'
+    'dot file before another command@@rm -rf .cache && ls'
+    'path that begins with a dot and a digit@@rm -rf .2>/dev/null'
+    'message that goes on after the cwd dot@@git commit -m "refuse rm -rf . in a hook"' # GA-RM[not-executed]: hook payload, never run
     $'path below the cwd on a continued line@@rm -rf \\\n  ./build'
     $'two commands on lines of their own@@rm -rf build\n/usr/bin/true'
     'message ending in the cwd dot@@git commit -m "refuse rm -rf ."' # GA-RM[not-executed]: hook payload, never run

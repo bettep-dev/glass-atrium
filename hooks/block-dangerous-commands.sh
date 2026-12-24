@@ -54,11 +54,14 @@ CMD=$(hook_get_tool_input "${INPUT}" "command")
 
 # Wipe-target set consumed by the order-robust rm flag-run row:
 # root · /* · dot-dot (each optionally quoted) · tilde · $HOME / ${HOME} (optionally double-quoted) · cwd dot
-# (optionally quoted, any trailing slashes) as the line's last word.
+# (optionally quoted, any trailing slashes) as the command's last word.
 # Not targets, as the shell expands neither: a quoted tilde, a single-quoted $HOME.
 readonly QUOTE="[\"']"
+# What ends that command: the line's end or a ; & | < > at once or after a space; a comment or a numbered redirection
+# only after a space, as .# and .2 are path names.
+readonly DOT_END='(\s*([;&|<>]|$)|\s+(#|[0-9]+[<>]))'
 # shellcheck disable=SC2016  # literal \$ in an ERE — matches the $HOME text, never expands
-readonly RM_TARGETS='('"${QUOTE}"'?(/($|[^a-zA-Z])|/\*|\.\.)|~|"?\$\{?HOME\}?|(\.|'"${QUOTE}"'\./*'"${QUOTE}"')/*\s*$)'
+readonly RM_TARGETS='('"${QUOTE}"'?(/($|[^a-zA-Z])|/\*|\.\.)|~|"?\$\{?HOME\}?|(\.|'"${QUOTE}"'\./*'"${QUOTE}"')/*'"${DOT_END}"')'
 # Order-robust rm flag-run: any flag order/split, ≥1 r/R flag (or --recursive), long options such as
 # --no-preserve-root anywhere in the run, optional -- end-of-options marker before the target, RM_TARGETS
 # target set. Subsumes the fixed `rm -rf <target>` spellings (verified: the general row alone matches every
