@@ -104,17 +104,14 @@ readonly PUSH_ARGS="((${QUOTED_PIECE}|${SUBST_PIECE}|${QUOTED_SUBST_PIECE}|\\\\\
 readonly ALIAS_KEY="[Aa][Ll][Ii][Aa][Ss]\."
 readonly ALIAS_OPTION="git${GIT_OPTS}?[[:space:]]+(-c[[:space:]]+|--config-env[=[:space:]][[:space:]]*)[\"']?${ALIAS_KEY}"
 readonly ALIAS_ENV="GIT_CONFIG_(KEY_[0-9]+=[\"']?|PARAMETERS=[^;&|]*)${ALIAS_KEY}"
-# What may follow a `.` that is a command's whole last word: the line's end or a ; & | < > at once or after a
-# space; a comment or a numbered redirection only after a space, as .# and .2 are path names.
-# Spellings that pass, as a message that names the command is written the same way: the dot before a closing
-# parenthesis, quote or backtick — (git checkout .), bash -c "git restore .".
-readonly DOT_END="(\s*([;&|<>]|\$)|\s+(#|[0-9]+[<>]))"
+# Spellings of GIT-004 and GIT-005 that pass, as a message that names the command is written the same way: the dot
+# before a closing parenthesis, quote or backtick — (git checkout .), bash -c "git restore .".
 RULES=(
   "git\s+push\s+${PUSH_ARGS}--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+reset\s+--hard|git\s+reset\s+([^;&|]*\s)?--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+clean\s+-fd|git\s+clean\s+([^;&|]*\s)?(-[a-zA-Z]*f|--force)${US}GIT-003${US}Clean force-delete blocked${US}This hook blocks a forced git clean (-f, -fd, -xfd) whatever the approval; if the user confirms it, ask them to run it themselves"
-  "git\s+checkout\s+\.${DOT_END}${US}GIT-004${US}Discard-all blocked${US}This hook blocks git checkout . whatever the approval; if the user confirms it, ask them to run it themselves"
-  "git\s+restore\s+\.${DOT_END}${US}GIT-005${US}Restore-all blocked${US}This hook blocks git restore . whatever the approval; if the user confirms it, ask them to run it themselves"
+  "git\s+checkout\s+\.${HOOK_DOT_END_ERE}${US}GIT-004${US}Discard-all blocked${US}This hook blocks git checkout . whatever the approval; if the user confirms it, ask them to run it themselves"
+  "git\s+restore\s+\.${HOOK_DOT_END_ERE}${US}GIT-005${US}Restore-all blocked${US}This hook blocks git restore . whatever the approval; if the user confirms it, ask them to run it themselves"
   "${ALIAS_OPTION}|${ALIAS_ENV}${US}GIT-007${US}Inline git alias blocked${US}An alias defined in the command (-c alias.<name>=..., GIT_CONFIG_KEY_<n>=alias.<name>) hides the subcommand it runs from this guard; run the git subcommand itself, spelled out"
   "(--work-tree|GIT_WORK_TREE)[=[:space:]][^;&|]*${IDX_VERB}|export[[:space:]]+([^;&|]*[[:space:]])?GIT_WORK_TREE=[^;&|]*[;&|].*${IDX_VERB}${US}GIT-006${US}Checkout into another work tree blocked${US}A checkout, or a restore --staged, under --work-tree or GIT_WORK_TREE (an exported one included) writes this repository's index (a --git-dir naming it included), so the other tree gets staged here; read a tree read-only with git archive <ref> | tar -x -C <dir>, or git worktree add <dir> <ref>, or give the command its own index with GIT_INDEX_FILE=<scratch file>${US}${IDX_EXEMPT}"
 )
@@ -131,16 +128,13 @@ pattern_compiles() {
   [[ "${rc}" -ne 2 ]]
 }
 
-# The command as typed, and with each backslash line break joined as the shell joins it: grep and sed read line
-# by line, so no rule sees both halves of a split command. The shell joins no comment's line to the command below
-# it, and a # may also stand in quotes: one copy joins every line, one leaves a line with a word-initial # alone.
-# awk, not ${COMMAND//…}: bash 3.2 takes minutes to replace a thousand line breaks. A failed join leaves the
-# typed copy alone.
+# The command as typed, and with its continued lines joined: one copy joins every line, one leaves a line with a
+# comment alone. A failed join leaves the typed copy alone.
 SPELLINGS=("${COMMAND}")
 if [[ "${COMMAND}" == *\\$'\n'* ]]; then
   for skip_comments in 0 1; do
-    JOINED=$(printf '%s' "${COMMAND}" | LC_ALL=C awk -v skip="${skip_comments}" \
-      '{ ORS = !(skip && /(^|[[:space:];&|()])#/) && sub(/\\$/, "") ? "" : RS } 1' 2>/dev/null) || continue
+    # shellcheck disable=SC2310  # the join's status is the verdict; errexit has nothing else to catch
+    JOINED=$(hook_join_continued_lines "${COMMAND}" "${skip_comments}") || continue
     [[ "${JOINED}" == "${SPELLINGS[${#SPELLINGS[@]} - 1]}" ]] || SPELLINGS+=("${JOINED}")
   done
 fi

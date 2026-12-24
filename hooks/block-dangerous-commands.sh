@@ -18,6 +18,7 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
+# shellcheck source-path=SCRIPTDIR source=hook-utils.sh
 source "${BASH_SOURCE%/*}/hook-utils.sh"
 if [[ -r "${BASH_SOURCE%/*}/lib/pipe-drain.sh" ]]; then
   # shellcheck source=lib/pipe-drain.sh
@@ -57,11 +58,8 @@ CMD=$(hook_get_tool_input "${INPUT}" "command")
 # (optionally quoted, any trailing slashes) as the command's last word.
 # Not targets, as the shell expands neither: a quoted tilde, a single-quoted $HOME.
 readonly QUOTE="[\"']"
-# What ends that command: the line's end or a ; & | < > at once or after a space; a comment or a numbered redirection
-# only after a space, as .# and .2 are path names.
-readonly DOT_END='(\s*([;&|<>]|$)|\s+(#|[0-9]+[<>]))'
 # shellcheck disable=SC2016  # literal \$ in an ERE — matches the $HOME text, never expands
-readonly RM_TARGETS='('"${QUOTE}"'?(/($|[^a-zA-Z])|/\*|\.\.)|~|"?\$\{?HOME\}?|(\.|'"${QUOTE}"'\./*'"${QUOTE}"')/*'"${DOT_END}"')'
+readonly RM_TARGETS='('"${QUOTE}"'?(/($|[^a-zA-Z])|/\*|\.\.)|~|"?\$\{?HOME\}?|(\.|'"${QUOTE}"'\./*'"${QUOTE}"')/*'"${HOOK_DOT_END_ERE}"')'
 # Order-robust rm flag-run: any flag order/split, ≥1 r/R flag (or --recursive), long options such as
 # --no-preserve-root anywhere in the run, optional -- end-of-options marker before the target, RM_TARGETS
 # target set. Subsumes the fixed `rm -rf <target>` spellings (verified: the general row alone matches every
@@ -112,14 +110,10 @@ get_matched_row() {
   done
 }
 
-# The command as typed, and with each backslash line break joined as the shell joins it: grep reads line by line,
-# so no row sees both halves of a split command. The typed copy stays, as the shell joins no comment's line to the
-# command below it.
-# awk, not ${CMD//…}: bash 3.2 takes minutes to replace a thousand line breaks. A failed join leaves the typed
-# copy alone.
+# The command as typed, and with its continued lines joined. A failed join leaves the typed copy alone.
 SPELLINGS=("${CMD}")
-if [[ "${CMD}" == *\\$'\n'* ]] \
-  && JOINED=$(printf '%s' "${CMD}" | LC_ALL=C awk '{ ORS = sub(/\\$/, "") ? "" : RS } 1' 2>/dev/null); then
+# shellcheck disable=SC2310  # the join's status is the verdict; errexit has nothing else to catch
+if [[ "${CMD}" == *\\$'\n'* ]] && JOINED=$(hook_join_continued_lines "${CMD}"); then
   SPELLINGS+=("${JOINED}")
 fi
 
