@@ -50,6 +50,8 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   ["/api/queue/owner/items/:id/seen", "queue-item"],
   ["/api/queue/owner/items/:id/reply", "queue-item"],
   ["/api/queue/owner/items/:id/resend", "queue-item"],
+  ["/api/queue/owner/items/:id/remove", "queue-item"],
+  ["/api/queue/owner/items/:id/send-on", "queue-item"],
   // Owner message send: one row per send; the handler attaches the send's item ids and whether this request created them, never the text.
   ["/api/queue/owner/messages/send", "queue-message"],
   ["/api/queue/relay", "queue-relay"],
@@ -261,7 +263,7 @@ export function registerAuditLogHook(app: FastifyInstance): void {
 }
 
 /**
- * Awaited row for a response its handler records itself (a relay refusal, a redaction), in place of the hook's.
+ * Awaited row for a response its handler records itself (a relay refusal, an owner's redaction, removal or send to another session), in place of the hook's.
  * @param outcome - the status the handler is about to answer with
  * @param db - a transaction client → the row commits or rolls back with the handler's own write
  * @throws on an uncovered route or a failed INSERT → no row stands, so the hook writes the response's own row

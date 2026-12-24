@@ -292,6 +292,34 @@ describe("queue page on the mockup fixtures", () => {
     );
   });
 
+  test("the send dialog of an ended session's answer stands on the sheet's column, its receiver rows running to its own edges and none past them", async () => {
+    const rest = getRestFixture();
+    const ended = { state: "exited" as const, exitReason: "ended" as const, isWaiting: false };
+    harness.fixture = { ...rest, items: rest.items.map((item) => (item.id === 108 ? { ...item, canRemove: true, canSendOn: true, session: { ...item.session, ...ended } } : item)) };
+    const page = await openQueuePage(harness, MIN_WINDOW, getRestReadyText(harness.fixture));
+    await selectRow(page, 108);
+    await page.getByRole("button", { name: "Send to another session" }).click();
+    const dialog = page.getByRole("dialog", { name: "Send your answer to another session?" });
+    await dialog.waitFor();
+    const found = await dialog.evaluate(async (surface) => {
+      // the panel opens scaled → its boxes are read once it stands
+      await Promise.all(surface.getAnimations({ subtree: true }).map((animation) => animation.finished));
+      const getBox = (node: Element) => node.getBoundingClientRect();
+      const body = surface.querySelector<HTMLElement>(".detail-body")!;
+      const [box, sheet] = [getBox(surface), getBox(document.querySelector(".queue-sheet")!)];
+      const inner = { left: getBox(body).left, right: getBox(body).left + body.clientWidth };
+      return {
+        focused: document.activeElement?.textContent,
+        offCentre: Math.round((box.left + box.right) / 2 - (sheet.left + sheet.right) / 2),
+        isBodyWide: body.scrollWidth > body.clientWidth,
+        rowGaps: [...surface.querySelectorAll(".queue-option")].map((row) => [Math.round(getBox(row).left - inner.left), Math.round(inner.right - getBox(row).right)]),
+      };
+    });
+    await page.close();
+
+    assert.deepEqual(found, { focused: "Cancel", offCentre: 0, isBodyWide: false, rowGaps: [[0, 0], [0, 0], [0, 0]] });
+  });
+
   test("the redaction dialog draws its body at the body size and Cancel then Redact text at the foot's end", async () => {
     harness.fixture = getRelayRecordFixture();
     harness.refusals.clear();

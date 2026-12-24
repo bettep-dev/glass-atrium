@@ -132,12 +132,15 @@ const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
 const AGENT_EFFORT_CID = "2026-12-23T1835_effort-s4s5_e2b8";
 // the three model-config reasons re-signed in place for the child process that names the updater's state folder: route, class and order kept, so the 121-row digest stays
 const AGENT_EFFORT_CHILD_CID = "2026-12-23T2340_effort-child-sec_8b27";
+// the owner's remove and send-on rows appended after row 121, eight queue reasons re-signed in place for them
+const OWNER_ACTS_CID = "2026-12-24T0933_queue-acts-s8_c27e";
+const SIGNED_OWNER_ACT_LINES = ["POST /api/queue/owner/items/:id/remove page", "POST /api/queue/owner/items/:id/send-on page"];
 // each removed row as the session-images sign-off covered it, at its 0-based place in that 123-row table
 const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: ReviewedRoute }[] = [
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort and state-folder sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder and owner-acts sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -149,12 +152,13 @@ const RESIGNED_CLAUSES = [
     replaced:
       "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items",
     signed:
-      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items and monitor withdrawal notices per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items and notices",
+      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items and withdrawal notices per call, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, a wait poll refused unless the session is live for its pid; returns ids and source facts only, no answer and no text, and a notice's source is never the owner; a remote caller could claim another session's answered items and notices",
   },
   {
     route: "POST /api/queue/pending/count",
     replaced: "returns the count and first 200 ids of that session's answered items, claims nothing",
-    signed: "returns the count and first 200 ids of that session's answered items and monitor withdrawal notices, claims nothing",
+    signed:
+      "returns the count and first 200 ids of that session's answered items and withdrawal notices, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, claims nothing",
   },
   {
     route: "POST /api/queue/owner/messages/send",
@@ -313,6 +317,53 @@ const RESIGNED_CLAUSES = [
     signed:
       "page-origin stamp required and recorded; the folder of the stored copies asked of the updater's library by the same fixed child process as GET /api/model-config, no request value in it, 5 s limit each: once for the list in the answer and once more before the writes when an effort is sent, and without its answer 'release' is refused for a shipped agent while a chosen level is written as a plain line",
   },
+  {
+    route: "GET /api/queue/items/:id",
+    replaced: "returns the owner's answer, option code and free text",
+    signed: "returns, unless the owner removed the item or sent its answer to another session, the owner's answer, option code and free text",
+  },
+  {
+    route: "GET /api/queue/items/:id",
+    replaced: "an upload by another session or an owner upload not linked to that session's item.",
+    signed:
+      "an upload by another session or an owner upload not linked to that session's item. An item the owner removed or sent on returns a fixed notice and the withdraw reason, with no answer code, no answer text and no owner image, and for an owner message no title and no body either; an item sent on to the named session says that another session wrote its question, and names neither that session nor its uploads.",
+  },
+  {
+    route: "POST /api/queue/items/:id/ack",
+    replaced: "no credential beyond a named session id; work function not opened",
+    signed:
+      "work function read (ackItem): under the session's row lock, takes only a msg id of a delivery of the named session's own item; answers first once, for the ack that moves an item in delivery to delivered; on a withdrawn item that carries a notice, answers first once and only for a delivery that carried the notice, so an earlier delivery of an answer or order the owner removed or sent on answers already_handled; returns no text; no credential beyond a named session id",
+  },
+  {
+    route: "POST /api/queue/items/:id/withdraw",
+    replaced: "no credential beyond a named session id; work function not opened",
+    signed:
+      "work function read (withdrawItem): under the session's row lock, withdraws the named session's own decision or report while it is neither in delivery nor closed; an owner message, a relay and an answer the owner sent on to this session are refused 409; drops a secret-approval item's held request once the withdraw commits; no credential beyond a named session id",
+  },
+  {
+    route: "GET /api/queue/owner/items",
+    replaced: "every image view marks whose upload it is, the owner's or the item's own session's",
+    signed:
+      "every image view marks whose upload it is, the owner's or the item's own session's; each item also carries whether Remove and whether Send to another session is allowed now, how its session ended, and, on a sent-on item, the number of the item it came from",
+  },
+  {
+    route: "GET /api/queue/owner/items/:id",
+    replaced: "writes nothing — page only by a new sign-off that names the page call site",
+    signed:
+      "writes nothing — page only by a new sign-off that names the page call site; the fields for Remove, for Send to another session, for how the session ended and for the item it came from or went to are those of the owner list and the orders threads, and an item the owner removed or sent on keeps its answer and text in this owner view",
+  },
+  {
+    route: "GET /api/queue/owner/orders",
+    replaced: "no field the owner list does not return, but the list stops at delivered, seen and withdrawn and this thread does not",
+    signed:
+      "no field the owner list does not return except, on an item the owner removed or sent to another session, which of the two it was, the time of that act and the number of the new item, and the list stops at delivered, seen and withdrawn while this thread does not",
+  },
+  {
+    route: "GET /api/queue/owner/orders",
+    replaced: "every image view marks whose upload it is, the owner's or the item's own session's",
+    signed:
+      "every image view marks whose upload it is, the owner's or the item's own session's; an item the owner removed or sent on keeps its answer and text here, for the owner only",
+  },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
@@ -336,10 +387,12 @@ const AGENT_PIN_TABLE = { rowCount: 120, sha256: "38fd87db9eea6512dbedfc059638df
 const SIGNAL_REMOVAL_TABLE = { rowCount: 119, sha256: "a67d39760625054c89ca4100a4e50e016dc7794ddb5d9ecc97d28e27afc68719" };
 // the 122-row table the attachments row extends → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const SCAN_APPROVAL_TABLE = { rowCount: 122, sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd" };
-// the 123-row table of the session-images sign-off → its digest verifies over the live table with the two removed rows put back
+// the 123-row table of the session-images sign-off → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const SESSION_IMAGES_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda44593ab137ee3d64025eda6a57314d852bcbb509" };
+// the 121-row table the owner-act rows extend → its digest still verifies over the live table's leading rows
+const UNCALLED_REMOVAL_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
+const SIGNED_TABLE = { rowCount: 123, sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -358,7 +411,7 @@ const RESIGNED_CLASS_CHANGES = [
   "POST /api/improvement/:id/reject page",
 ];
 
-/** The live table with the two removed rows put back at their places: the 123-row table the last sign-off before the removal covered. */
+/** The live table with the two removed rows put back at their places: its leading rows are the 123-row table the last sign-off before the removal covered. */
 function getTableBeforeUncalledRemoval(): ReviewedRoute[] {
   const rows = [...REVIEWED_ROUTES];
   for (const removed of REMOVED_UNCALLED_ROWS) rows.splice(removed.index, 0, removed.row);
@@ -407,9 +460,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the state-folder child process it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the owner's remove and send-on acts it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [AGENT_EFFORT_CHILD_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [OWNER_ACTS_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -433,6 +486,7 @@ describe("reviewer sign-offs", () => {
       { name: "before the uncalled-routes removal", table: SESSION_IMAGES_TABLE },
     ];
     for (const row of rows) assert.equal(getRouteClassDigest(restored.slice(0, row.table.rowCount)), row.table.sha256, row.name);
+    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256, "before the owner-acts append, the two uncalled rows left out");
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
@@ -468,15 +522,16 @@ describe("reviewer sign-offs", () => {
         [[ORDER_SEND_KEY_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, INPUT_ALWAYS_RULING],
         [[INPUT_ALWAYS_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, SESSION_IMAGES_RULING],
         [[SESSION_IMAGES_RULING], SESSION_IMAGES_TABLE.rowCount, SESSION_IMAGES_TABLE.sha256, UNCALLED_REMOVAL_CID],
-        [[UNCALLED_REMOVAL_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, AGENT_EFFORT_CID],
-        [[AGENT_EFFORT_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, AGENT_EFFORT_CHILD_CID],
+        [[UNCALLED_REMOVAL_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, AGENT_EFFORT_CID],
+        [[AGENT_EFFORT_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, AGENT_EFFORT_CHILD_CID],
+        [[AGENT_EFFORT_CHILD_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, OWNER_ACTS_CID],
       ],
     );
   });
 
-  test("every row past the first 94 of the table before the uncalled-routes removal is the reviewer's signed line at its place", () => {
+  test("every row past the first 94 of the table with the two uncalled rows put back is the reviewer's signed line at its place", () => {
     const added = getTableBeforeUncalledRemoval().slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
-    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE]);
+    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_OWNER_ACT_LINES]);
   });
 
   test("the re-sign's class changes are in the table as signed", () => {

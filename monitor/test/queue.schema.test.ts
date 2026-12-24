@@ -65,6 +65,28 @@ function buildReport(sessionId: string): Prisma.QueueItemUncheckedCreateInput {
   return { kind: "report", sessionId, title: "Deploy 70 finished", body: "The monitor restarted and every probe passed." };
 }
 
+/** A decision asking the owner about one scan-approval request. */
+function buildSecretApproval(sessionId: string): Prisma.QueueItemUncheckedCreateInput {
+  return { ...buildDecision(sessionId), isApprovalClass: true, secretRequestId: randomUUID() };
+}
+
+/** An owner order as the send route inserts it: already answered, no answer text. */
+function buildMessage(sessionId: string): Prisma.QueueItemUncheckedCreateInput {
+  return {
+    kind: "message",
+    sessionId,
+    title: "Rebase onto main",
+    body: "Rebase onto main.",
+    status: "answered",
+    answeredAt: SENT_AT,
+    answerRoute: "message",
+    answerSignal: "fetch_metadata",
+  };
+}
+
+const DECISION_ANSWER = { status: "answered", answerCode: "R1", answeredAt: SENT_AT, answerRoute: "answer", answerSignal: "fetch_metadata" } as const;
+const REPORT_REPLY = { status: "answered", answerText: "Merge it after the review.", answeredAt: SENT_AT, answerRoute: "reply", answerSignal: "fetch_metadata" } as const;
+
 function buildDelivery(
   itemId: bigint,
   route: Prisma.QueueDeliveryUncheckedCreateInput["route"],
@@ -370,17 +392,7 @@ describe("monitor.queue_items send key", () => {
     await assert.rejects(
       runRolledBack(async (tx) => {
         const { sessionId } = await tx.queueSession.create({ data: buildSession(41051), select: { sessionId: true } });
-        const message = {
-          kind: "message",
-          sessionId,
-          title: "Rebase onto main",
-          body: "Rebase onto main.",
-          status: "answered",
-          answeredAt: SENT_AT,
-          answerRoute: "message",
-          answerSignal: "fetch_metadata",
-          sendKey: randomUUID(),
-        } as const;
+        const message = { ...buildMessage(sessionId), sendKey: randomUUID() };
         await tx.queueItem.create({ data: { ...message, sendId: randomUUID() } });
         await tx.queueItem.create({ data: { ...message, sendId: randomUUID() } });
       }),
@@ -391,12 +403,7 @@ describe("monitor.queue_items send key", () => {
 
 describe("monitor.queue_items withdraw reason", () => {
   // Raw SQL write of the reason → the enum type and the reason CHECK reach Postgres, not the typed client's own checks.
-  const buildWithdrawnApproval = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({
-    ...buildDecision(sessionId),
-    isApprovalClass: true,
-    secretRequestId: randomUUID(),
-    status: "withdrawn",
-  });
+  const buildWithdrawnApproval = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({ ...buildSecretApproval(sessionId), status: "withdrawn" });
   const rows: readonly {
     name: string;
     item: (sessionId: string) => Prisma.QueueItemUncheckedCreateInput;
@@ -434,7 +441,12 @@ describe("monitor.queue_items withdraw reason", () => {
       item: (sessionId) => ({ ...buildWithdrawnApproval(sessionId), answerRoute: "answer", answerSignal: "fetch_metadata" }),
       error: /queue_items_withdraw_reason_check/,
     },
-    { name: "rejects a reason outside the monitor reasons", item: buildWithdrawnApproval, reason: "session_withdrew", error: /invalid input value for enum/ },
+    {
+      name: "rejects the reason on a withdrawn message",
+      item: (sessionId) => ({ ...buildMessage(sessionId), status: "withdrawn" }),
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects a reason outside the stored reasons", item: buildWithdrawnApproval, reason: "session_withdrew", error: /invalid input value for enum/ },
   ];
 
   for (const row of rows) {
@@ -449,6 +461,192 @@ describe("monitor.queue_items withdraw reason", () => {
       });
       if (row.error === undefined) await assert.rejects(work, Rollback);
       else await assert.rejects(work, row.error);
+    });
+  }
+});
+
+describe("monitor.queue_items owner withdrawal", () => {
+  // Raw SQL write → the reason and its time reach Postgres, not the typed client's own checks.
+  const rows: readonly {
+    name: string;
+    item: (sessionId: string) => Prisma.QueueItemUncheckedCreateInput;
+    reason: "owner_removed" | "owner_sent_on" | "monitor_request_gone" | null;
+    status?: string;
+    actedAt?: Date | null;
+    error?: RegExp;
+  }[] = [
+    { name: "accepts a removal of an unanswered decision", item: buildDecision, reason: "owner_removed" },
+    { name: "accepts a removal of an answered decision", item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER }), reason: "owner_removed" },
+    { name: "accepts a removal of a report with a reply", item: (id) => ({ ...buildReport(id), ...REPORT_REPLY }), reason: "owner_removed" },
+    { name: "accepts a removal of an order", item: buildMessage, reason: "owner_removed" },
+    { name: "accepts a removal of a decision naming a scan-approval request", item: buildSecretApproval, reason: "owner_removed" },
+    { name: "rejects a removal of an item not withdrawn", item: buildMessage, reason: "owner_removed", status: "unacked", error: /queue_items_withdraw_reason_check/ },
+    { name: "accepts sending on an answered decision", item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER }), reason: "owner_sent_on" },
+    { name: "accepts sending on a report with a reply", item: (id) => ({ ...buildReport(id), ...REPORT_REPLY }), reason: "owner_sent_on" },
+    {
+      name: "rejects sending on an item not withdrawn",
+      item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER }),
+      reason: "owner_sent_on",
+      status: "unacked",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects sending on an unanswered decision", item: buildDecision, reason: "owner_sent_on", error: /queue_items_withdraw_reason_check/ },
+    {
+      name: "rejects sending on an answer with no stored record",
+      item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER, answerRoute: null, answerSignal: null }),
+      reason: "owner_sent_on",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects sending on an answer record with no answer time",
+      item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER, answeredAt: null }),
+      reason: "owner_sent_on",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects sending on an order", item: buildMessage, reason: "owner_sent_on", error: /queue_items_withdraw_reason_check/ },
+    {
+      name: "rejects sending on an answered decision naming a scan-approval request",
+      item: (id) => ({ ...buildSecretApproval(id), ...DECISION_ANSWER }),
+      reason: "owner_sent_on",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects an owner reason with no time of the act", item: buildDecision, reason: "owner_removed", actedAt: null, error: /queue_items_owner_withdrawn_check/ },
+    { name: "rejects a time of the act on a session's own withdraw", item: buildDecision, reason: null, error: /queue_items_owner_withdrawn_check/ },
+    { name: "rejects a time of the act on the monitor's withdrawal", item: buildSecretApproval, reason: "monitor_request_gone", error: /queue_items_owner_withdrawn_check/ },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const work = runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41061), select: { sessionId: true } });
+        const { id } = await tx.queueItem.create({ data: row.item(sessionId), select: { id: true } });
+        await tx.$executeRaw`
+          UPDATE "monitor"."queue_items"
+          SET "status" = ${row.status ?? "withdrawn"}::"monitor"."QueueItemStatus",
+              "withdraw_reason" = ${row.reason}::"monitor"."QueueItemWithdrawReason",
+              "owner_withdrawn_at" = ${row.actedAt === undefined ? ACK_DEADLINE_AT : row.actedAt}
+          WHERE "id" = ${id}`;
+      });
+      if (row.error === undefined) await assert.rejects(work, Rollback);
+      else await assert.rejects(work, row.error);
+    });
+  }
+
+  for (const reason of ["owner_removed", "owner_sent_on"]) {
+    test(`rejects ${reason} on a lapsed relay`, async () => {
+      await assert.rejects(
+        runRolledBack(async (tx) => {
+          const { relayId } = await createRelay(tx, 41063);
+          await tx.$executeRaw`
+            UPDATE "monitor"."queue_items"
+            SET "status" = 'withdrawn', "relay_closed_at" = ${SENT_AT}, "owner_withdrawn_at" = ${SENT_AT},
+                "withdraw_reason" = ${reason}::"monitor"."QueueItemWithdrawReason"
+            WHERE "id" = ${relayId}`;
+        }),
+        /queue_items_withdraw_reason_check/,
+      );
+    });
+  }
+
+  test("keeps the time of the act apart from the answer time and the close time", async () => {
+    await assert.rejects(
+      runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41065), select: { sessionId: true } });
+        const { id } = await tx.queueItem.create({ data: { ...buildDecision(sessionId), ...DECISION_ANSWER, status: "unacked" }, select: { id: true } });
+        const stored = await tx.queueItem.update({
+          where: { id },
+          data: { status: "withdrawn", withdrawReason: "owner_removed", ownerWithdrawnAt: ACK_DEADLINE_AT },
+          select: { answeredAt: true, closedAt: true, ownerWithdrawnAt: true },
+        });
+        assert.deepEqual(stored, { answeredAt: SENT_AT, closedAt: SENT_AT, ownerWithdrawnAt: ACK_DEADLINE_AT });
+      }),
+      Rollback,
+    );
+  });
+});
+
+describe("monitor.queue_items sent-on link", () => {
+  interface LinkIds {
+    originalId: bigint;
+    receiverId: string;
+  }
+
+  /** The former session's answered decision, and the session that receives its answer. */
+  async function createOriginal(tx: Prisma.TransactionClient, pid: number): Promise<LinkIds> {
+    const { sessionId } = await tx.queueSession.create({ data: buildSession(pid), select: { sessionId: true } });
+    const { sessionId: receiverId } = await tx.queueSession.create({ data: buildSession(pid + 1), select: { sessionId: true } });
+    const { id: originalId } = await tx.queueItem.create({
+      data: { ...buildDecision(sessionId), ...DECISION_ANSWER, status: "unacked" },
+      select: { id: true },
+    });
+    return { originalId, receiverId };
+  }
+
+  const buildCopy = (ids: LinkIds): Prisma.QueueItemUncheckedCreateInput => ({
+    ...buildDecision(ids.receiverId),
+    ...DECISION_ANSWER,
+    sentOnFromId: ids.originalId,
+  });
+
+  test("both ends of a link read each other", async () => {
+    await assert.rejects(
+      runRolledBack(async (tx) => {
+        const ids = await createOriginal(tx, 41067);
+        const copy = await tx.queueItem.create({ data: buildCopy(ids), select: { id: true, sentOnFrom: { select: { id: true } } } });
+        const original = await tx.queueItem.findUniqueOrThrow({ where: { id: ids.originalId }, select: { sentOnTo: { select: { id: true } } } });
+        assert.deepEqual([copy.sentOnFrom?.id, original.sentOnTo?.id], [ids.originalId, copy.id]);
+      }),
+      Rollback,
+    );
+  });
+
+  test("a second item sent on from the same original is rejected", async () => {
+    await assert.rejects(
+      runRolledBack(async (tx) => {
+        const ids = await createOriginal(tx, 41067);
+        await tx.queueItem.create({ data: buildCopy(ids) });
+        await tx.queueItem.create({ data: buildCopy(ids) });
+      }),
+      expectUniqueViolation("queue_items_sent_on_from_id_key"),
+    );
+  });
+
+  const rows: readonly { name: string; item: (ids: LinkIds) => Prisma.QueueItemUncheckedCreateInput; error?: RegExp }[] = [
+    {
+      name: "accepts a link on a report with a reply",
+      item: (ids) => ({ ...buildReport(ids.receiverId), ...REPORT_REPLY, sentOnFromId: ids.originalId }),
+    },
+    { name: "rejects a link on an open decision", item: (ids) => ({ ...buildDecision(ids.receiverId), sentOnFromId: ids.originalId }), error: /queue_items_sent_on_check/ },
+    {
+      name: "rejects a link on an answer with no stored record",
+      item: (ids) => ({ ...buildCopy(ids), answerRoute: null, answerSignal: null }),
+      error: /queue_items_sent_on_check/,
+    },
+    { name: "rejects a link on an order", item: (ids) => ({ ...buildMessage(ids.receiverId), sentOnFromId: ids.originalId }), error: /queue_items_sent_on_check/ },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const work = runRolledBack(async (tx) => tx.queueItem.create({ data: row.item(await createOriginal(tx, 41069)) }));
+      if (row.error === undefined) await assert.rejects(work, Rollback);
+      else await assert.rejects(work, row.error);
+    });
+  }
+
+  const rejectedTargets: readonly { name: string; target: (originalId: bigint) => bigint; error: RegExp }[] = [
+    { name: "rejects an item linked to itself", target: (originalId) => originalId, error: /queue_items_sent_on_check/ },
+    { name: "rejects a link naming no item", target: (originalId) => originalId + 1000000n, error: /queue_items_sent_on_from_id_fkey/ },
+  ];
+
+  for (const row of rejectedTargets) {
+    test(row.name, async () => {
+      await assert.rejects(
+        runRolledBack(async (tx) => {
+          const { originalId } = await createOriginal(tx, 41071);
+          await tx.$executeRaw`UPDATE "monitor"."queue_items" SET "sent_on_from_id" = ${row.target(originalId)} WHERE "id" = ${originalId}`;
+        }),
+        row.error,
+      );
     });
   }
 });

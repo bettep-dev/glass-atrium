@@ -39,6 +39,7 @@ interface ResumeCandidate {
   id: bigint;
   kind: ResumableKind;
   nextAttempt: number;
+  sentOnFromId: bigint | null;
 }
 
 type RawReader = Pick<Prisma.TransactionClient, "$queryRaw">;
@@ -162,7 +163,7 @@ async function findEligibleItems(tx: Prisma.TransactionClient, sessionId: string
   if (session.resumeAwaitingRegisterAt !== null || (await hasResumeInFlight(tx, sessionId))) return [];
   if (root !== null && (await isWorktreeOccupied(tx, sessionId, root))) return [];
   return tx.$queryRaw<ResumeCandidate[]>`
-    SELECT i."id", i."kind"::text AS "kind", i."next_attempt" AS "nextAttempt" FROM "monitor"."queue_items" i
+    SELECT i."id", i."kind"::text AS "kind", i."next_attempt" AS "nextAttempt", i."sent_on_from_id" AS "sentOnFromId" FROM "monitor"."queue_items" i
     WHERE i."session_id" = ${sessionId}::uuid AND ${CLAIMABLE_ITEM_SQL}
     ORDER BY i."queue_position" LIMIT ${RESUME.BATCH_LIMIT}`;
 }
@@ -192,7 +193,7 @@ async function putClaimedItems(tx: Prisma.TransactionClient, sessionId: string, 
     if (moved.count !== 1) continue;
     const msgId = randomUUID();
     await tx.queueDelivery.create({ data: { msgId, itemId: item.id, route: "resume", attempt: item.nextAttempt, result: "sent", sentAt: now, ackDeadlineAt } });
-    claimed.push({ id: Number(item.id), kind: item.kind, msgId });
+    claimed.push({ id: Number(item.id), kind: item.kind, msgId, isSentOn: item.sentOnFromId !== null });
   }
   if (claimed.length > 0) await tx.queueSession.update({ where: { sessionId }, data: { resumeAwaitingRegisterAt: now } });
   return claimed;

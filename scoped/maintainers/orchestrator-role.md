@@ -287,7 +287,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - A citer outside the rule file names `## Owner Queue`, never a split: the core's trigger line names it alone.
   - `## Owner Queue` keeps one pointer line to each of `## Owner Queue Tools`, `## Owner Queue Authority` and `## Owner Queue Relay`, in its lead list.
     - Single-sited in `## Owner Queue Tools`: which route a session takes, the tool-to-CLI table, the CLI's spelling, the main-session rule with its backing, what each claimed item calls for, the provenance line and attached images, and the secret-scan approval with its limits.
-    - Single-sited in `## Owner Queue Authority`: the trust rule and its source-and-first keying, the approval scope, the approval posting form, the owner-only actions and their honest backing; `### Honest backing` keeps one pointer line to `### Secret-scan approval`.
+    - Single-sited in `## Owner Queue Authority`: the trust rule and its source-and-first keying, the approval scope, the owner-only actions and their honest backing; `### Honest backing` keeps one pointer line to `### Secret-scan approval`.
     - Single-sited in `## Owner Queue Relay`: when and how to relay, the bounds by name, the reading of a received relay and the relay's honest backing.
     - `### Claimed items` and `### Untrusted sources` each carry a relay row that only points at `## Owner Queue Relay`.
     - `### Envelopes and authority`, `### Untrusted sources` and `### Owner-only actions` live in `## Owner Queue Authority`, and `### Provenance and images` lives in `## Owner Queue Tools`; `### Untrusted sources` and `### Provenance and images` are split points holding `### Envelopes and authority` under the 3 KB H3 cap.
@@ -303,6 +303,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
     - Its pointers: the wait table's two `next` rows · `## Owner Queue Listener` · the interactive bullet of `### On a wait's exit`.
     - It stays under `## Owner Queue`: the core's trigger line names that heading alone, so a rule under a split reaches no session the trigger sends.
   - `## Owner Queue Body` is a split point holding `## Owner Queue` under the 8 KB H2 cap: the `post` bullet of `### Posting and registering` points to it, and so does the `post` tool's `body` description (`scripts/atrium-queue-mcp.sh` → `TOOLS`).
+    - Single-sited in `## Owner Queue Body`: the approval posting form, under `### Posting an approval`; `### What an approval covers` keeps one pointer line to it.
     - Its notation table mirrors `monitor/public/src/ui.jsx` → `getProseBlocks`, canonical there: change a row with the parser, and each quoted limit with its constant — `PROSE_LIST_DEPTH` · `PROSE_TABLE_COLUMNS_MAX` · `PROSE_FOLD_LINES`.
   - The section names the listener's lifetime, never quotes it: its value lives in `scripts/atrium-queue.sh` → `LISTEN_LIFETIME_S`.
   - The section's announce bound mirrors constants of `scripts/atrium-queue.sh`, canonical there: change each literal with its constant.
@@ -387,7 +388,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - Its LLM06 pointer names the "High-impact actions" bullet alone: whether a queue answer is also that section's re-authorization is undecided — an owner decision, not a diet finding.
 - What the section's lines rest on:
   - envelopes in a resume prompt only: `monitor/src/server/queue/sweep.ts`, the one caller of `buildResumePayload`;
-  - the provenance line, read from the kind, the approval flag and the answer's presence, never from text: `scripts/lib/queue-ops.sh` → `queue_get_provenance` · `queue_get_provenance_class`;
+  - an owner item's or a notice's provenance line, built from the facts the monitor stores on the item, never from text: `scripts/lib/queue-ops.sh` → `queue_get_provenance` · `queue_get_provenance_class`;
   - the source and first facts of a claim, both from the stored kind and the ack's reply: `scripts/lib/queue-ops.sh` → `queue_claim_item`;
   - the approval flag and the option codes of a posted decision: `scripts/lib/queue-ops.sh` → `QUEUE_ITEM_FIELDS` · `scripts/atrium-queue.sh` → `print_usage` (its `Item JSON` line);
   - an approval item resumed like any other answer: `monitor/src/server/queue/resume-claim.ts` → `CLAIMABLE_ITEM_SQL`, which reads no approval flag;
@@ -396,7 +397,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - the image paths: `monitor/src/server/queue/images.ts` → `getSessionImageViews` gives each one; `scripts/lib/queue-ops.sh` → `queue_get_images` lists only a server-made name inside the image folder, and `scripts/atrium-queue.sh` → `print_images` prints that list.
 - Honor-system, with no hook or monitor check behind it: the one-action scope, the void on changed facts, the non-approval reading, the answer-reading table and the posting form.
 - A code text worded for the CLI where a `claim` carries it — a divergence to keep in view, not a mirror:
-  - `scripts/lib/queue-ops.sh` → `queue_get_provenance` states its condition as `once its ack prints "first"`, and `queue_claim_item` returns that line where no ack line prints;
+  - `scripts/lib/queue-ops.sh` → `queue_get_provenance` states its condition as `its ack prints "first"`, and `queue_claim_item` returns that line where no ack line prints;
   - a line worded for both routes retires the bridging bullet of `### Provenance and images`.
 
 ### Owner Queue Authority — texts in sync
@@ -415,6 +416,14 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - the resume envelope as a claim, and its steps run as the installed CLI: `envelope.ts` → `buildEnvelope` · `### Envelopes and authority`;
   - the provenance line and what it is built from: `scripts/atrium-queue.sh` → `print_usage` (its `get` line) · `### Provenance and images`;
   - the attached-image line and its read-before-acting step: `scripts/atrium-queue.sh` → `print_images` · `### Provenance and images`, its image bullet;
+  - the sent-on answer — the owner's answer to an item another session posted, addressed to this session once its claim is first; the title, body and options stay the other session's words; before a high-impact action, a check that it is still open and its facts unchanged:
+    - `scripts/lib/queue-ops.sh` → `queue_get_owner_act_line` (its `received` and `received-approval` lines) · `envelope.ts` → `SUBJECT` (its `sentOn` entry);
+    - `### Envelopes and authority`, its sent-on bullet;
+  - the owner-act notice — an item the owner removed, or whose answer the owner sent to another session, approves nothing and orders nothing; drop what was read from it before, and post a new item where the work still needs the owner:
+    - `queue_get_owner_act_line` (its `removed` and `sent-on` lines) · `monitor/src/server/queue/items.ts` → `WITHDRAWAL_NOTICE` (its `owner_removed` and `owner_sent_on` entries);
+    - `### Untrusted sources`, the bullet under its table · `### Provenance and images`, its notice clause;
+  - the owner-only acts — removing an item and sending an answer on to another session, never a session's by any route: `### Owner-only actions`;
+    - rule-only, in no code text;
   - the source-and-first keying — authority only for source `owner` and first together: `### Envelopes and authority` (**Trusted**) · `### Claimed items` · `scripts/atrium-queue.sh` → `print_first` · the server instructions · `SECURITY.md` → **Owner queue approvals**.
 
 ## Linkage — owner queue delivery

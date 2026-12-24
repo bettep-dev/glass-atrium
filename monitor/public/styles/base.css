@@ -1353,7 +1353,14 @@ button.remote-banner-device {
 	font-weight: 600;
 	color: rgb(var(--ink));
 }
-/* the redaction dialog's error slot keeps its one line while empty → the buttons never move */
+/* a copy's acts under its row, end-aligned with it */
+.queue-recipient-acts {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--gap-control);
+}
+/* a confirmation's error slot keeps its one line while empty → the buttons never move */
 .queue-relay-error {
 	min-height: var(--lh-row);
 }
@@ -1980,9 +1987,11 @@ button.remote-banner-device {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* the redact confirm (layout §2 → Redaction): the sheet's own act → the dialog centres on the sheet's column, the scrim the viewport's */
+/* a confirmation (layout §2 → Redaction): the sheet's own act → the dialog centres on the sheet's column, the scrim the viewport's;
+   its option rows run to the dialog body's edges, not by the sheet's inset */
 .queue-confirm-place {
 	display: contents;
+	--card-pad: var(--space-6);
 }
 .queue-confirm-place > .detail-confirm {
 	padding-inline: var(--queue-sheet-start, 0px) var(--queue-sheet-end, 0px);
@@ -2034,6 +2043,12 @@ button.remote-banner-device {
 	gap: var(--gap-control);
 	margin-inline-start: auto;
 }
+/* one row where the face fits it; a wider face, or the owner's acts beside the commit, wrap it end-aligned, never past the foot's inset */
+.queue-sheet .queue-compose-buttons {
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
 /* a phone's sheet foot top to bottom: the box across the foot, its note line, then the one button row — later first, the commits after it —
    at the end, in the thumb's reach; queue.jsx → ComposerQ puts the row last in the tree there */
 @media (max-width: 640px) {
@@ -2044,11 +2059,7 @@ button.remote-banner-device {
 	.queue-sheet .queue-composer > * {
 		flex: 1 1 100%;
 	}
-	/* one row where the face fits it; a wider face wraps it end-aligned onto a second line, never past the foot's inset */
 	.queue-sheet .queue-compose-buttons {
-		flex: 0 1 auto;
-		flex-wrap: wrap;
-		justify-content: flex-end;
 		margin-top: var(--space-2);
 	}
 	.queue-sheet .queue-note {

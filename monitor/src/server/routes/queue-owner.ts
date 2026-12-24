@@ -3,10 +3,10 @@
 
 import type { FastifyInstance, FastifyRequest } from "fastify";
 
-import { type AuditChangeCarrier, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
+import { type AuditChangeCarrier, type AuditTarget, insertAudit, setAuditTarget } from "../middleware/audit-log.js";
 import { QueueRequestError } from "../queue/errors.js";
 import { createImage, getImageFileOrThrow } from "../queue/images.js";
-import { putAnswer, putLater, putRedaction, putReply, putResend, putSeen } from "../queue/owner-items.js";
+import { type ActRecord, putAnswer, putLater, putRedaction, putRemoval, putReply, putResend, putSeen, putSendOn } from "../queue/owner-items.js";
 import { getOwnerItemOrThrow, getOwnerItems, getOwnerOrders, getRecentResumes, getScanApprovalLinesOrThrow } from "../queue/owner-views.js";
 import { createMessages, getOwnerSessions } from "../queue/owner-sessions.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -21,6 +21,7 @@ import {
   ownerSessionsQuerySchema,
   recentResumesQuerySchema,
   replyBodySchema,
+  sendOnBodySchema,
 } from "../queue/schemas.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { getAttachmentDisposition } from "../response-headers.js";
@@ -39,7 +40,7 @@ const IMAGE_SERVE_HEADERS = {
 // a captured line may be a real secret → no cache on the Mac, the phone or between them keeps a copy
 const SCAN_APPROVAL_HEADERS = { "cache-control": "private, no-store" } as const;
 
-type ItemTransition = (id: number) => Promise<void>;
+type ItemTransition = (id: number, request: FastifyRequest) => Promise<void>;
 
 export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRouteOptions): Promise<void> {
   app.addHook("onRequest", buildPageOriginHook(getPageOrigins(options.port)));
@@ -55,6 +56,8 @@ export async function ownerRoutesPlugin(app: FastifyInstance, options: QueueRout
   registerTransitionRoute(app, "later", putLater);
   registerTransitionRoute(app, "seen", putSeen);
   registerTransitionRoute(app, "resend", putResend);
+  registerTransitionRoute(app, "remove", (id, request) => putAuditedAct(request, (record) => putRemoval(id, record)));
+  registerSendOnRoute(app);
 }
 
 function registerReadRoutes(app: FastifyInstance, cliPath: string): void {
@@ -120,15 +123,7 @@ function registerRelayRoutes(app: FastifyInstance): void {
       route: "/api/queue/owner/items/:id/redact",
       schema: emptyBodySchema,
       input: request.body,
-      work: async (id) => {
-        setAuditTarget(request, { signal: getPageOriginSignalOrThrow(request) });
-        await putRedaction(id, (tx) => insertAudit(request, { statusCode: 200 }, tx)).catch((error: unknown) => {
-          // the audit row rolled back with the redaction → the response's own row stands in
-          (request as FastifyRequest & AuditChangeCarrier).isAuditWritten = false;
-          throw error;
-        });
-        return { ok: true };
-      },
+      work: (id) => putAuditedAct(request, (record) => putRedaction(id, (tx) => record(tx, {}))).then(() => ({ ok: true })),
     }),
   );
 }
@@ -205,16 +200,46 @@ function registerImageServeRoute(app: FastifyInstance, imageDir: string): void {
   );
 }
 
-function registerTransitionRoute(app: FastifyInstance, action: "later" | "seen" | "resend", transition: ItemTransition): void {
+function registerTransitionRoute(app: FastifyInstance, action: "later" | "seen" | "resend" | "remove", transition: ItemTransition): void {
   const route = `/api/queue/owner/items/:id/${action}`;
   app.post<{ Params: IdParams }>(route, OWNER_ROUTE_OPTIONS, async (request, reply) =>
     handleItemRequest(request, reply, {
       route,
       schema: emptyBodySchema,
       input: request.body,
-      work: (id) => transition(id).then(() => ({ ok: true })),
+      work: (id) => transition(id, request).then(() => ({ ok: true })),
     }),
   );
+}
+
+// One receiving session is the only input → its own route beside the empty-body transitions
+function registerSendOnRoute(app: FastifyInstance): void {
+  app.post<{ Params: IdParams }>("/api/queue/owner/items/:id/send-on", OWNER_ROUTE_OPTIONS, async (request, reply) =>
+    handleItemRequest(request, reply, {
+      route: "/api/queue/owner/items/:id/send-on",
+      schema: sendOnBodySchema,
+      input: request.body,
+      work: (id, body) => putAuditedAct(request, (record) => putSendOn(id, body.sessionId, record)).then(() => ({ ok: true })),
+    }),
+  );
+}
+
+/**
+ * Runs an owner act that writes its audit row in its own transaction: the row names what the act names and the page-origin signal.
+ * A refused or rolled-back act leaves no such row → the response's own row stands in and names the signal alone.
+ */
+async function putAuditedAct(request: FastifyRequest, act: (record: ActRecord<AuditTarget>) => Promise<void>): Promise<void> {
+  const signal = getPageOriginSignalOrThrow(request);
+  try {
+    await act((tx, target) => {
+      setAuditTarget(request, { ...target, signal });
+      return insertAudit(request, { statusCode: 200 }, tx);
+    });
+  } catch (error) {
+    setAuditTarget(request, { signal });
+    (request as FastifyRequest & AuditChangeCarrier).isAuditWritten = false;
+    throw error;
+  }
 }
 
 // The page-origin hook stamps every mutation it admits → no stamp is a wiring fault, still refused, never recorded

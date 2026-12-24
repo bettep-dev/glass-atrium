@@ -1,5 +1,5 @@
 // Owner-side reads: the queue list and item detail, each item carrying its session, resume record, deviation,
-// sweep skip reason (Item states → Card precedence) and whether Resend is allowed.
+// sweep skip reason (Item states → Card precedence) and whether Resend, Remove and Send to another session are allowed.
 // The skip reason is derived from stored rows at read time, by the same rules the sweep in sweep.ts / resume-claim.ts applies.
 
 import {
@@ -78,6 +78,8 @@ export interface OwnerSessionView extends SessionName {
   /** Present only when CLAUDE_CONFIG_DIR was recorded as set → the marker card's command carries it. */
   configDir: string | null;
   state: string;
+  /** How an exited session ended; null on every other. */
+  exitReason: string | null;
   /** A wait poll arrived within the freshness window (delivery.ts → WAIT_FRESH_MS). */
   isWaiting: boolean;
   permissionHint: string | null;
@@ -194,8 +196,10 @@ export interface OwnerItemView {
   deliveredAt: string | null;
   /** When the owner's wait ended; null while open, and on every message and relay. */
   closedAt: string | null;
-  /** Set only on an item the monitor withdrew; null on a session's own withdraw and every other item. */
+  /** Set only on an item the monitor or the owner withdrew; null on a session's own withdraw and every other item. */
   withdrawReason: QueueItemWithdrawReason | null;
+  /** When the owner withdrew it; null without an owner reason. */
+  ownerWithdrawnAt: string | null;
   /** Shared by every copy of one owner send; null → not a send, or a message sent before send ids existed. */
   sendId: string | null;
   /** The images on this item in the order linked: the session's it posted the item with, then the owner's on its order, reply or answer. */
@@ -210,6 +214,10 @@ export interface OwnerItemView {
   deviation: Deviation | null;
   skipReason: SkipReason | null;
   canResend: boolean;
+  canRemove: boolean;
+  canSendOn: boolean;
+  /** The item this one's answer came from, and the new item the owner sent this one's answer on as; null where none. */
+  sentOn: { fromId: number | null; toId: number | null };
   /** null on every kind but a relay. */
   relay: RelayFacts | null;
   /** null on every item but a secret-approval decision. */
@@ -232,6 +240,15 @@ export interface ResendFacts {
   isSessionMarked: boolean;
   resumeAttempts: number[];
 }
+
+/** What the Remove rule reads of an item: the views and the removal pass the row they hold, so page and server agree. */
+export type RemoveFacts = Pick<QueueItem, "kind" | "status"> & { session: Pick<QueueSession, "state"> };
+
+/** What the Send rule reads of an item, shared as the Remove rule's facts are. */
+export type SendOnFacts = RemoveFacts & Pick<QueueItem, "secretRequestId" | "answerRoute"> & { sentOnTo: Pick<QueueItem, "id"> | null };
+
+/** Why an item's answer cannot go to another session now. */
+export type SendOnRefusal = "order" | "relay" | "secret_approval" | "repeated" | "closed" | "delivering" | "session_running" | "unanswered" | "unrecorded";
 
 type ItemWithRelations = Prisma.QueueItemGetPayload<{ include: typeof ITEM_RELATIONS }>;
 
@@ -265,6 +282,34 @@ export function canResend(facts: ResendFacts): boolean {
   if (facts.isSessionMarked || facts.kind === "relay") return false;
   if (facts.status === "unacked" || facts.status === "expired") return true;
   return facts.status === "resume_pending" && facts.resumeAttempts.includes(facts.nextAttempt);
+}
+
+/**
+ * Remove: an item with nowhere left to go; never a relay, never while a delivery runs.
+ * - exited session: an answer or order it never took, or a decision still open (an open report ends by Seen)
+ * - live or stale session: only an answer or order whose delivery failed; it still takes or waits on the rest
+ */
+export function canRemove({ kind, status, session }: RemoveFacts): boolean {
+  if (kind === "relay" || status === "delivering") return false;
+  if (session.state !== "exited") return status === "unacked" || status === "expired";
+  return ACKABLE.includes(status) || (status === "open" && kind === "decision");
+}
+
+/**
+ * Send to another session: a recorded answer its ended session never took; null → allowed.
+ * An order never goes on (the owner sends a new one), and a secret approval's request belongs to its session.
+ */
+export function getSendOnRefusal({ kind, status, secretRequestId, answerRoute, session, sentOnTo }: SendOnFacts): SendOnRefusal | null {
+  if (kind === "message") return "order";
+  if (kind === "relay") return "relay";
+  if (secretRequestId !== null) return "secret_approval";
+  if (sentOnTo !== null) return "repeated";
+  if (TERMINAL.includes(status)) return "closed";
+  if (status === "delivering") return "delivering";
+  if (session.state !== "exited") return "session_running";
+  if (status === "open") return "unanswered";
+  // a fresh record would turn an answer written outside the monitor into a recorded one
+  return answerRoute === null ? "unrecorded" : null;
 }
 
 export async function getOwnerItems(query: OwnerListQuery): Promise<{ items: OwnerItemView[]; nextCursor: number | null }> {
@@ -457,6 +502,7 @@ const ITEM_RELATIONS = {
   images: ITEM_IMAGES_ARGS,
   fromSession: SENDER_ARGS,
   relayParent: { select: { id: true, askedAt: true, fromSession: SENDER_ARGS } },
+  sentOnTo: { select: { id: true } },
 } as const satisfies Prisma.QueueItemInclude;
 
 async function buildViews(items: ItemWithRelations[]): Promise<OwnerItemView[]> {
@@ -511,6 +557,7 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     deliveredAt: item.deliveredAt?.toISOString() ?? null,
     closedAt: item.closedAt?.toISOString() ?? null,
     withdrawReason: item.withdrawReason,
+    ownerWithdrawnAt: item.ownerWithdrawnAt?.toISOString() ?? null,
     sendId: item.sendId,
     attachments: getImageViews(item.images),
     ...getAnswerRecordView(item),
@@ -519,14 +566,21 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     deviation: item.kind === "relay" ? null : getDeviation(item.status),
     skipReason: item.status === "resume_pending" ? getSkipReason(item, factsById) : null,
     canResend: canResend({ kind: item.kind, status: item.status, nextAttempt: item.nextAttempt, isSessionMarked, resumeAttempts: resumes.map((resume) => resume.attempt) }),
+    canRemove: canRemove(item),
+    canSendOn: getSendOnRefusal(item) === null,
+    sentOn: { fromId: toNumberOrNull(item.sentOnFromId), toId: toNumberOrNull(item.sentOnTo?.id) },
     relay: getRelayFacts(item),
     scanApproval: getScanApprovalFacts(item),
   };
 }
 
+function toNumberOrNull(id: bigint | null | undefined): number | null {
+  return id == null ? null : Number(id);
+}
+
 const GONE_FACTS: ScanApprovalFacts = { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null };
 
-// a monitor withdrawal means the store held no request → its facts are the item's own, never a store read
+// a withdraw reason means the request is gone: the monitor found none, or the owner's removal drops it → never a store read
 function getScanApprovalFacts(item: Pick<QueueItem, "secretRequestId" | "withdrawReason">): ScanApprovalFacts | null {
   if (item.secretRequestId === null) return null;
   if (item.withdrawReason !== null) return GONE_FACTS;
@@ -597,6 +651,7 @@ function toSessionView(session: QueueSession, lastResumeBgId: string | null): Ow
     cwdTail: getCwdTail(session.cwd),
     configDir: session.isConfigDirSet ? session.configDir : null,
     state: session.state,
+    exitReason: session.exitReason,
     isWaiting: isSessionWaiting(session.sessionId),
     permissionHint: session.permissionHint,
     marker: markedAt === null ? null : { setAt: markedAt.toISOString(), bgId: lastResumeBgId },

@@ -1309,10 +1309,14 @@ enum QueueItemStatus {
   @@schema("monitor")
 }
 
-// Why the monitor withdrew an item; a session's own withdraw stores none
+// Who withdrew an item and why, when it was not its own session; a session's own withdraw stores none
 enum QueueItemWithdrawReason {
   // its scan-approval request left the monitor's store before the owner answered
   monitor_request_gone
+  // the owner ended an item that had nowhere to go
+  owner_removed
+  // the owner sent its answer to another session, as the item whose sent_on_from_id names this one
+  owner_sent_on
 
   @@schema("monitor")
 }
@@ -1439,7 +1443,11 @@ model QueueSession {
 ///   - relay_redacted_at ⇔ relay_redacted_length (1..4000) · relay_closed_at ⇔ a relay in withdrawn (lapsed)
 ///   - closed_at ⇔ a decision or report not open; stamped by trigger queue_items_set_closed_at (answer time, else the closing write's time)
 ///   - secret_request_id only on an approval-class decision
-///   - withdraw_reason only on a withdrawn decision naming a secret_request_id, with no answer code, answer time or answer route
+///   - withdraw_reason only on a withdrawn item, never on a relay:
+///     monitor_request_gone → a decision naming a secret_request_id, with no answer code, answer time or answer route
+///     owner_removed → a decision, report or message · owner_sent_on → an answered decision or report naming no secret_request_id
+///   - owner_withdrawn_at ⇔ an owner_* withdraw_reason
+///   - sent_on_from_id only on a decision or report carrying an answer record, never open, never naming itself
 /// Per-entry option shape and unique codes → the post route's Zod schema (a CHECK cannot iterate the array).
 model QueueItem {
   id                BigInt          @id @default(autoincrement())
@@ -1460,7 +1468,7 @@ model QueueItem {
   deferCount        Int             @default(0) @map("defer_count")
   answerCode        String?         @map("answer_code") @db.VarChar(2)
   answerText        String?         @map("answer_text")
-  // Owner Resend adds 1; the claim copies it into the Delivery row
+  // Owner Resend and an owner withdrawal add 1; the claim copies it into the Delivery row
   nextAttempt       Int             @default(1) @map("next_attempt")
   askedAt           DateTime        @default(now()) @map("asked_at") @db.Timestamptz(6)
   answeredAt        DateTime?       @map("answered_at") @db.Timestamptz(6)
@@ -1488,12 +1496,18 @@ model QueueItem {
   secretRequestId   String?         @unique(map: "queue_items_secret_request_id_key") @map("secret_request_id") @db.Uuid
   // NULL → still open, closed by an answer, or the session's own withdraw
   withdrawReason    QueueItemWithdrawReason? @map("withdraw_reason")
+  // When the owner removed the item or sent its answer on; closedAt keeps the answer time and a message has none
+  ownerWithdrawnAt  DateTime?       @map("owner_withdrawn_at") @db.Timestamptz(6)
+  // The item whose answer this one carries to another session → unique, so an item is sent on once
+  sentOnFromId      BigInt?         @unique(map: "queue_items_sent_on_from_id_key") @map("sent_on_from_id")
   updatedAt         DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   session       QueueSession     @relation("QueueItemRecipient", fields: [sessionId], references: [sessionId], onDelete: Restrict, onUpdate: Restrict)
   fromSession   QueueSession?    @relation("QueueItemSender", fields: [fromSessionId], references: [sessionId], onDelete: Restrict, onUpdate: Restrict)
   relayParent   QueueItem?       @relation("QueueRelayParent", fields: [relayParentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
   relayChildren QueueItem[]      @relation("QueueRelayParent")
+  sentOnFrom    QueueItem?       @relation("QueueItemSentOn", fields: [sentOnFromId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sentOnTo      QueueItem?       @relation("QueueItemSentOn")
   deliveries    QueueDelivery[]
   images        QueueItemImage[]
 

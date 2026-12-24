@@ -16,7 +16,7 @@ import {
   closeHarness, getImageFile, getRestReadyText, getSelfNamedFixture, type Harness, MIN_WINDOW, openHarness, openQueuePage, openShellPage, READY_TIMEOUT_MS, setFiles, tickSessions, type Viewport, waitForDoneBands,
 } from "./lib/queue-render-harness.js";
 import {
-  EDGE_IDS, EDGE_SESSION_IDS, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
+  EDGE_IDS, EDGE_SESSION_IDS, FIXTURE_NOW, FIXTURE_SESSION_IDS,NOT_RECEIVED_ORDER, getAnswerNotReceivedFixture, getSessionImagesFixture, SESSION_IMAGE_IDS, SESSION_IMAGES, getArrivalFixture, getEdgeFixture, getOffViewFixture, getProseFixture, getRelayListFixture, getRelayRowFixture, getRelayThreadFixture, getRestFixture, getScanApprovalFixture, type QueueFixture, RELAY_ROW_IDS, SCAN_IDS, SCAN_MARK_POINTS,
 } from "./lib/queue-render-fixtures.js";
 import { openPage } from "./lib/page-open.js";
 
@@ -1408,6 +1408,188 @@ describe("the Queue page on a phone", () => {
         });
       }
     }
+
+    // an answer and an order copy nobody took, every act allowed; the answer's text ends in one unbroken 200-character run
+    const STUCK_ID = 108;
+    const getStuckFixture = (): QueueFixture => {
+      const rest = getRestFixture();
+      const acts = { status: "unacked" as const, deviation: "unacked" as const, canResend: true, canRemove: true };
+      return {
+        ...rest,
+        items: rest.items.map((item) => (item.id === STUCK_ID
+          ? { ...item, ...acts, canSendOn: true, answer: { code: "R1", text: `Keep it short. ${"x".repeat(200)}` }, session: { ...item.session, state: "exited" as const, exitReason: "ended" as const, isWaiting: false } }
+          : item)),
+        orders: NOT_RECEIVED_ORDER.map((copy) => ({ ...copy, ...acts })),
+      };
+    };
+    const openStuckSheet = async (viewport: Viewport) => {
+      harness.fixture = getStuckFixture();
+      const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+      await openSheet(page, STUCK_ID, "Resend answer");
+      return page;
+    };
+    for (const viewport of PHONES) {
+      test(`at ${viewport.width} Remove, Send to another session and Resend answer stand whole in the foot, each 44 tall, each line ending 16 from the edge`, async () => {
+        const page = await openStuckSheet(viewport);
+        const { isWrapped: _isWrapped, ...foot } = await getWrappedRow(page);
+        const labels = await page.locator(".queue-sheet .queue-compose-buttons > button").allInnerTexts();
+        await page.close();
+
+        assert.deepEqual({ ...foot, labels }, { lineEndGaps: [16], heights: [44, 44, 44], isEachInside: true, isEachWhole: true, labels: ["Remove", "Send to another session", "Resend answer"] });
+      });
+
+      test(`at ${viewport.width} the send dialog opens on Cancel inside the screen, each receiver a row of 44 or more, and a refusal of the session picked stays in it`, async () => {
+        const page = await openStuckSheet(viewport);
+        const posts: unknown[] = [];
+        await page.route("**/api/queue/owner/items/*/send-on", (route) => {
+          posts.push(route.request().postDataJSON());
+          return route.fulfill({ status: 409, json: { error: "send_on_receiver", reason: "the receiver must be another live, listed session" } });
+        });
+        await page.getByRole("button", { name: "Send to another session" }).tap();
+        const dialog = page.getByRole("dialog", { name: "Send your answer to another session?" });
+        await dialog.waitFor();
+        const facts = await dialog.evaluate(async (surface) => {
+          // the panel opens scaled → its boxes are read once it stands
+          await Promise.all(surface.getAnimations({ subtree: true }).map((animation) => animation.finished));
+          const box = surface.getBoundingClientRect();
+          const rows = [...surface.querySelectorAll(".queue-option")];
+          return {
+            focused: document.activeElement?.textContent,
+            isInside: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth && box.bottom <= window.innerHeight,
+            cut: [surface, ...surface.querySelectorAll<HTMLElement>(".detail-body, .scan-facts, .queue-option")].filter((node) => node.scrollWidth > node.clientWidth + 1).map((node) => node.className),
+            picked: surface.querySelectorAll("input:checked").length,
+            isEachTall: rows.length === 3 && rows.every((row) => row.getBoundingClientRect().height >= 44),
+          };
+        });
+        await dialog.getByText("meadow", { exact: true }).tap();
+        await dialog.getByRole("button", { name: "Send", exact: true }).tap();
+        const refusal = dialog.getByText("Refused: the receiver must be another live, listed session.");
+        await refusal.waitFor();
+        const shown = await refusal.evaluate((line) => {
+          const [box, body] = [line.getBoundingClientRect(), line.closest(".detail-body")!.getBoundingClientRect()];
+          return box.top >= body.top - 0.5 && box.bottom <= body.bottom + 0.5;
+        });
+        await page.close();
+
+        assert.deepEqual({ ...facts, posts, shown }, { focused: "Cancel", isInside: true, cut: [], picked: 0, isEachTall: true, posts: [{ sessionId: FIXTURE_SESSION_IDS.meadow }], shown: true });
+      });
+
+      test(`at ${viewport.width} an order copy's Remove stands under its row in the thread, whole and 44 tall, ending where the row ends`, async () => {
+        harness.fixture = getStuckFixture();
+        const page = await openQueuePage(harness, viewport, getRestReadyText(harness.fixture));
+        await page.getByRole("button", ORDERS_BUTTON).tap();
+        const remove = page.locator(".queue-recipient-acts").getByRole("button", { name: "Remove" });
+        await remove.waitFor({ timeout: READY_TIMEOUT_MS });
+        const facts = await remove.evaluate((button) => {
+          const line = button.closest("li")!;
+          const [box, row] = [button.getBoundingClientRect(), line.previousElementSibling!.getBoundingClientRect()];
+          return { isUnder: box.top >= row.bottom, height: box.height, endGap: Math.round(row.right - box.right), isInside: box.left >= 0 && box.right <= window.innerWidth };
+        });
+        await page.close();
+
+        assert.deepEqual(facts, { isUnder: true, height: 44, endGap: 0, isInside: true });
+      });
+    }
+
+    // the item as the server lists it once the owner ended it: withdrawn, no act left
+    const getEndedItem = (item: QueueFixture["items"][number]): QueueFixture["items"][number] => {
+      const at = new Date(FIXTURE_NOW).toISOString();
+      return { ...item, status: "withdrawn", withdrawReason: "owner_removed", deviation: null, canResend: false, canRemove: false, canSendOn: false, ownerWithdrawnAt: at, closedAt: at };
+    };
+    // read two frames on → an effect the last render left has run
+    const getFocused = (page: Page) => page.evaluate(() => new Promise<{ id: string; isDone: boolean }>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve({ id: document.activeElement!.id, isDone: document.activeElement!.matches(".queue-row--done") })));
+    }));
+    const LAST_ACTS = [
+      { name: "Remove", route: "remove", confirm: "Remove" },
+      { name: "Send to another session", route: "send-on", confirm: "Send" },
+    ];
+    // the act taken on the last item that can be acted on, up to its sheet closing; `run` then lands the list's read and the Done read one by one
+    const takeLastAct = async (act: (typeof LAST_ACTS)[number], run: (page: Page, land: { list: () => Promise<void>; done: () => Promise<void> }) => Promise<void>) => {
+      const stuck = getStuckFixture();
+      const items = stuck.items.filter((item) => item.status !== "open");
+      harness.fixture = { ...stuck, items };
+      const page = await openQueuePage(harness, PHONE, getRestReadyText(harness.fixture));
+      await page.route(`**/api/queue/owner/items/${STUCK_ID}/${act.route}`, (route) => {
+        harness.fixture = { ...harness.fixture, items: items.filter((item) => item.id !== STUCK_ID), done: items.filter((item) => item.id === STUCK_ID).map(getEndedItem) };
+        return route.fulfill({ json: { ok: true } });
+      });
+      await openSheet(page, STUCK_ID, "Resend answer");
+      await page.getByRole("button", { name: act.name, exact: true }).tap();
+      const dialog = page.getByRole("dialog");
+      if (act.route === "send-on") await dialog.getByText("meadow", { exact: true }).tap();
+      const release = { list: () => undefined as void, done: () => undefined as void };
+      harness.heldRead = new Promise((resolve) => { release.list = resolve; });
+      harness.heldDesk = new Promise((resolve) => { release.done = resolve; });
+      const row = page.locator(`#queue-row-${STUCK_ID}`);
+      try {
+        await dialog.getByRole("button", { name: act.confirm, exact: true }).tap();
+        await page.locator(".queue-sheet").waitFor({ state: "detached", timeout: READY_TIMEOUT_MS });
+        await run(page, {
+          list: () => { release.list(); return row.waitFor({ state: "detached", timeout: READY_TIMEOUT_MS }); },
+          done: () => { release.done(); return row.waitFor({ timeout: READY_TIMEOUT_MS }); },
+        });
+      } finally {
+        release.list();
+        release.done();
+        Object.assign(harness, { heldRead: null, heldDesk: null });
+        await page.close();
+      }
+    };
+    for (const act of LAST_ACTS) {
+      test(`${act.name} taken with no item left open gives the focus to the item's row, to a row of the list while no read lists the item, and to its Done row`, async () => {
+        const focused: Array<{ id: string; isDone: boolean }> = [];
+        await takeLastAct(act, async (page, land) => {
+          focused.push(await getFocused(page));
+          await land.list();
+          focused.push(await getFocused(page));
+          await land.done();
+          focused.push(await getFocused(page));
+        });
+
+        const other = getStuckFixture().items.find((item) => item.status !== "open" && item.id !== STUCK_ID)!;
+        assert.deepEqual(focused, [{ id: `queue-row-${STUCK_ID}`, isDone: false }, { id: `queue-row-${other.id}`, isDone: false }, { id: `queue-row-${STUCK_ID}`, isDone: true }]);
+      });
+    }
+
+    test("the focus the owner moved off the list after an act stays where it is as the reads move the item's row to Done", async () => {
+      const kept: boolean[] = [];
+      await takeLastAct(LAST_ACTS[0]!, async (page, land) => {
+        const orders = page.getByRole("button", ORDERS_BUTTON);
+        await getFocused(page);
+        await orders.focus();
+        for (const next of [land.list, land.done]) {
+          await next();
+          await getFocused(page);
+          kept.push(await orders.evaluate((button) => button === document.activeElement));
+        }
+      });
+
+      assert.deepEqual(kept, [true, true]);
+    });
+
+    test("Remove confirmed in the thread posts once to the copy, and the re-read order takes the focus, its receipt Removed by you with no act left", async () => {
+      harness.fixture = getStuckFixture();
+      const [copy] = harness.fixture.orders;
+      const page = await openQueuePage(harness, PHONE, getRestReadyText(harness.fixture));
+      const posts: unknown[] = [];
+      await page.route("**/api/queue/owner/items/*/remove", (route) => {
+        posts.push([new URL(route.request().url()).pathname.split("/").at(-2), route.request().postDataJSON()]);
+        harness.fixture = { ...harness.fixture, orders: harness.fixture.orders.map(getEndedItem) };
+        return route.fulfill({ json: { ok: true } });
+      });
+      await page.getByRole("button", ORDERS_BUTTON).tap();
+      await page.locator(".queue-recipient-acts").getByRole("button", { name: "Remove" }).tap();
+      const dialog = page.getByRole("dialog", { name: "Remove this order?" });
+      await dialog.getByRole("button", { name: "Remove", exact: true }).tap();
+      await dialog.waitFor({ state: "detached", timeout: READY_TIMEOUT_MS });
+      const { id: focused } = await getFocused(page);
+      const order = page.locator(`#queue-order-${copy!.id}`);
+      const [receipt, acts] = [await order.locator(".queue-recipient").innerText(), await order.locator(".queue-recipient-acts").count()];
+      await page.close();
+
+      assert.deepEqual({ posts, focused, receipt: receipt.replace(/\s+/g, " "), acts }, { posts: [[String(copy!.id), {}]], focused: `queue-order-${copy!.id}`, receipt: "meadow Removed by you · 15:00", acts: 0 });
+    });
 
     test("Tab goes from the box to Answer later to Send answer, and the sheet's tree holds one Answer later", async () => {
       const page = await openPhoneQueue(harness);
