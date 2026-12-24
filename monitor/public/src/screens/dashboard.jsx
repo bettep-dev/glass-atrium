@@ -726,8 +726,15 @@ function getJobKind(job, now, staleMs) {
   return age > staleMs ? 'failed' : 'updating';
 }
 
-// finished → over once a newer release is out · failed or stalled → over once the install has reached its target,
-// or, when it ended before learning one, once nothing is left to apply
+/**
+ * Whether the version check ends the view the newest job asks for.
+ * - finished → ends once a newer release is out
+ * - failed or stalled → ends once the install has reached its target
+ * - failed or stalled before it learned a target → hidden while the install is current, back with the next release
+ *
+ * ponytail: the page cannot tell the release such a job was for from a later one → needs the apply route to store
+ * the release known at the start instead of the placeholder
+ */
 function isJobOutdated(jobKind, job, availability) {
   if (!availability || jobKind === 'updating') return false;
   const target = getJobVersion(job);
