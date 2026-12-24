@@ -239,6 +239,14 @@ passed() {
     "page-mutation@@node -e 'require(\"http\").request({port:4823,path:\"/api/agents/foo\",method:\"DELETE\"}).end()'"
     "page-header@@node -e 'http.get({port:4823,headers:{\"sec-fetch-site\":\"same-origin\"}})'"
     "owner-route@@node -e 'import(\"node:https\").then(h=>h.get({port:4823,path:\"/api/queue/owner/items\"}))'"
+    "owner-route@@node -e 'import {get as g} from \"http\"; g({port:4823,path:\"/api/queue/owner/items\"})'"
+    'owner-route@@"http" POST :4823/api/queue/owner/items/1/answer'
+    "owner-route@@bash -c '\"http\" :4823/api/queue/owner/items'"
+    "owner-route@@python3 -c 'subprocess.run([\"sudo\", \"http\", \":4823/api/queue/owner/items\"])'"
+    'owner-route@@grep -q up <(http :4823/api/queue/owner/items)'
+    'owner-route@@grep -c x notes && http :4823/api/queue/owner/items'
+    $'owner-route@@grep -c x notes\nhttp :4823/api/queue/owner/items'
+    $'owner-route@@http \\\n  POST :4823/api/queue/owner/items/1/answer'
   )
   for row in "${rows[@]}"; do
     blocked "${row#*@@}" "${row%%@@*}"
@@ -253,6 +261,7 @@ passed() {
     $'git commit -m "Read every client\n\nHTTP PUT and DELETE on /api/model-config: https://example.com/doc"'
     'git commit -m "HTTP reads of /api/queue/owner/items stay closed"'
     'git commit -m "http and https count as clients on /api/improvement/17/approve"'
+    "git commit -m \"Refuse the 'http' :4823 form of /api/queue/owner/items\""
   )
   for command in "${commands[@]}"; do
     passed "${command}"
@@ -266,6 +275,14 @@ passed() {
     "grep -rn 'curl -sX DELETE http://127.0.0.1:4823/api/agents' hooks | head -5"
     "rg -n 'curl -e http://127.0.0.1:4823/' docs"
     "grep -rn 'Origin: http://127.1:4823' hooks/test"
+    'grep -rn "http" "$D/src"; grep -rn "/api/queue/owner" "$D/src"'
+    "grep -rn 'from \"http\"' monitor/src; grep -rn '/api/queue/owner' monitor/src"
+    $'grep -rn \\\n  "http" "$D/src"\ngrep -rn "/api/queue/owner" "$D/src"'
+    'grep -rn "http :4823/api/queue/owner/items" docs'
+    'grep -rn "http :4823/api/queue/owner/items" docs | sort'
+    'grep -rnE "socket|http" "$D/src" | sort; grep -rn "/api/queue/owner" "$D/src"'
+    'grep -rln --include="*.ts" "http" "$D/src" | xargs grep -ln "/api/queue/owner"'
+    "git grep -ln 'from \"http\"' monitor/src | xargs grep -ln '/api/queue/owner'"
   )
   for command in "${commands[@]}"; do
     passed "${command}"

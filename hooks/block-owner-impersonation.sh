@@ -29,7 +29,7 @@
 #                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
 #                   a call of the two Python functions that take and record it. A command that only
 #                   reads may name them, and so may a test file's name (test/approve-trial-cli.bats)
-# The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below);
+# The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (speaks_http below);
 # those of SENDER_ROWS not to one that only reads, so a search for such a spelling stays open.
 #
 # Heuristic, like block-dangerous-commands.sh: it keeps the plain spellings out of an agent's reach. Not read here:
@@ -38,7 +38,7 @@
 #   · a library call through a variable or a bare imported name: s = requests.Session(); s.delete(u) · delete(u)
 #   · a flag that a brace list or xargs supplies, a one-letter option inside a curl config, and a curl flag after an
 #     unquoted $(a; b)
-#   · a client that HTTP_CLIENT does not name
+#   · a client that speaks_http does not name
 # Every row but owner-actor also reads a name written with quotes or backslashes inside it (the text is matched a
 # second time with those characters removed), and the owner-trust rows a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
@@ -136,7 +136,7 @@ readonly LINE_BREAK=$'\v'
 readonly COMMAND_START="(^|[;&|({\`!\"'${LINE_BREAK}]|=[^[:space:]]*[[:space:]]|(then|do|else|if|while|time|exec|command)[[:space:]]|(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?)[[:space:]]*([^[:space:];|&(\"']*/)?"
 readonly ARG_GAP="[\"'\\\\,[:space:]]+"
 readonly OPTIONS="(-${CALL_REST}${ARG_GAP})?"
-readonly HTTP_COMMAND="${COMMAND_START}https?${ARG_GAP}${OPTIONS}((get|head|options|post|put|patch|delete)${ARG_GAP}${OPTIONS})?[^[:space:]\"',]*(${LOOPBACK}|:[0-9]|:/|[\$]|[^[:space:]\"'/]/api/)"
+readonly HTTP_COMMAND="${COMMAND_START}https?[[:space:]](${ARG_GAP})?${OPTIONS}((get|head|options|post|put|patch|delete)${ARG_GAP}${OPTIONS})?[^[:space:]\"',]*(${LOOPBACK}|:[0-9]|:/|[\$]|[^[:space:]\"'/]/api/)"
 SENDER_ROWS=(
   "page-header=((origin|referr?er)${GAP}[:=,]|--ref[er]*)${GAP}([bfru]+[\"'])?${LOOPBACK_URL}"
   "page-mutation=${METHOD_NAME}${GAP}(put|delete)([^a-z].*)?${CHANGED_ROUTE}"
@@ -151,12 +151,30 @@ SENDER_ROWS=(
 
 # The route and header rows count only in a command that can speak HTTP (a client, a URL, a socket), so
 # reading or grepping the monitor's own source for these strings stays open.
+readonly HTTP_CLIENT="(^|[^a-z0-9_-])(curl|wget|https?:|xhs?|httpie|nc|ncat|socat|telnet|fetch|requests|urllib|http\.client|httpx|aiohttp|axios|undici|/dev/tcp)([^a-z0-9_]|\$)"
+# Node's own module, and the word its request is sent with: an import line alone is also what a source search looks for.
 readonly NODE_HTTP="(require|import|from)[[:space:](\"'\`\\\\]+(node:)?https?[\"'\`\\\\]|https?\.(request|get)[[:space:]]*\("
-readonly HTTP_CLIENT="(^|[^a-z0-9_-])(curl|wget|https?:|xhs?|httpie|nc|ncat|socat|telnet|fetch|requests|urllib|http\.client|httpx|aiohttp|axios|undici|/dev/tcp)([^a-z0-9_]|\$)|${HTTP_COMMAND}|${NODE_HTTP}"
+readonly NODE_SEND="request([^a-z]|\$)|(^|[^a-z])get([^a-z]|\$)"
 
 # stdin → stdout without quotes, backslashes and the $ of a $'…': a name written in quoted pieces, as the shell joins it.
 print_unquoted() {
   LC_ALL=C sed -E -e "s/[\$]([\"'])/\1/g" -e "s/[\"'\\\\]//g"
+}
+
+# stdin → stdout as HTTP_COMMAND reads it, so that only a name the shell or a script would run is left at a command start:
+#   · a line continuation is a blank, and a quoted single word stands without its quotes; a quote still beside a name
+#     belongs to a longer text (bash -c "http …" opens one, grep -E "socket|http" ends one)
+#   · a quoted http with a comma behind it is the program of an argument list, written as a command of its own
+#   · behind a search tool, up to an unquoted end of its call, http is a word to search for and is left out
+print_command_text() {
+  LC_ALL=C sed -E \
+    -e "s/(^|[^\\\\])\\\\${LINE_BREAK}/\1 /g" \
+    -e "s/[\$]([\"'])/\1/g" \
+    -e "s/\\\\?[\"']([^\"'\\\\;|&([:space:]]*[Hh][Tt][Tt][Pp][Ss]?)\\\\?[\"'][[:space:]]*,/;\1 /g" \
+    -e "s/\\\\?\"([^\"'\\\\;|&()\`[:space:]]*)\\\\?\"/\1/g" \
+    -e "s/'([^\"'\\\\;|&()\`[:space:]]*)'/\1/g" \
+    -e 's/\\([a-zA-Z])/\1/g' \
+    -e "s/(^|[^a-z0-9_=.-])([efz]?grep|rg)[[:blank:]]([^;|&()\`${LINE_BREAK}]*[[:blank:]\"'])?https?([[:space:]\"']|\$)/\1\2 _\4/g"
 }
 
 # The text is matched as one line: a payload split across lines (a heredoc, a backslash continuation)
@@ -173,6 +191,12 @@ matches_flat() {
   printf '%s\n' "${2-${FLAT}}" | LC_ALL=C drain_after grep -qiE -- "${1}" || rc=$?
   if [[ "${rc}" -gt 1 ]]; then block_on_internal_error; fi
   return "${rc}"
+}
+
+# Match one pattern against the flattened command as written, then without its quotes.
+matches_either() {
+  # shellcheck disable=SC2310  # predicate calls; a failed check exits inside matches_flat
+  matches_flat "${1}" || matches_flat "${1}" "${FLAT_BARE}"
 }
 
 # A command made only of tools that read, with no output redirection and no substitution, can name a
@@ -243,12 +267,24 @@ get_curl_calls() {
     -e "s/--upload-file${GAP}/--request put /g"
 }
 
+# Whether the command can send a request. A command that only reads sends none, so in it httpie's name and Node's module
+# are words it looks for.
+# shellcheck disable=SC2310  # predicate calls; a failed check exits inside matches_flat
+speaks_http() {
+  local text
+  if matches_either "${HTTP_CLIENT}"; then return 0; fi
+  if [[ "${IS_PLAIN_READ}" -eq 1 || "${FLAT_BARE}" != *[Hh][Tt][Tt][Pp]* ]]; then return 1; fi
+  text="$(printf '%s' "${FLAT}" | print_command_text)" || block_on_internal_error
+  if matches_flat "${HTTP_COMMAND}" "${text}"; then return 0; fi
+  matches_either "${NODE_HTTP}" && matches_either "${NODE_SEND}"
+}
+
 IS_PLAIN_READ=0
 # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
 if is_plain_read; then IS_PLAIN_READ=1; fi
 SPEAKS_HTTP=0
-# shellcheck disable=SC2310  # predicate calls; a failed check exits inside matches_flat
-if matches_flat "${HTTP_CLIENT}" || matches_flat "${HTTP_CLIENT}" "${FLAT_BARE}"; then SPEAKS_HTTP=1; fi
+# shellcheck disable=SC2310  # a predicate; a failed check exits inside it
+if speaks_http; then SPEAKS_HTTP=1; fi
 PAGE_TEXT=""
 if [[ "${SPEAKS_HTTP}" -eq 1 && "${IS_PLAIN_READ}" -eq 0 ]]; then
   PAGE_TEXT="${FLAT_BARE}"$'\n'"$(get_curl_calls)"
