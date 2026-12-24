@@ -763,6 +763,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   window counts that one alone where that is lower. A relay sent at the last hop
   says in its result that no relay can answer it yet, and the hop refusal states
   what clears it.
+- A session that writes its id in upper case is the same session to the queue:
+  it can send, its refusals count toward one hourly limit, and its transcript is
+  found.
 
 ### Fixed
 
