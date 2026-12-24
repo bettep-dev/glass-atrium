@@ -40,9 +40,10 @@ COMMAND=$(hook_get_tool_input "${INPUT}" "command")
 # Field delimiter is US (Unit Separator, 0x1F) — a control byte that can never
 # appear inside a regex or a human-readable message, so the force-push pattern's
 # '|' alternation stays intact (a '|' delimiter would truncate it mid-regex).
-# Format: regex<US>code<US>message<US>suggestion[<US>exempt]
+# Format: regex<US>code<US>message<US>suggestion[<US>exempt[<US>typed]]
 # exempt (optional): a regex whose matched spans are cut from the command before the rule's regex is
 # tried again; the command passes only when nothing matches what is left. A non-compiling exempt blocks.
+# typed (optional): one more regex for the rule, tried on the command as typed and not on its joined copies.
 readonly US=$'\x1f'
 # GIT-006 pieces. IDX_VERB: the subcommand that writes the index — a checkout, or a restore --staged.
 # IDX_EXEMPT: a non-empty GIT_INDEX_FILE= set in the same statement as that verb, or exported in an
@@ -87,16 +88,16 @@ GIT_OPTS_QUOTED="$(get_git_opts "(${NEST_PIECE}|${QUOTED_SUBST_PIECE})")"
 GIT_OPTS_RUN="$(get_git_opts '[^[:space:]]')"
 readonly GIT_OPTS_WORD GIT_OPTS_NEST GIT_OPTS_QUOTED GIT_OPTS_RUN
 readonly GIT_OPTS="(${GIT_OPTS_QUOTED}|${GIT_OPTS_RUN})"
-# What may stand between a push and its --force: no separator of commands, so the --force of the next command is not
-# read as the push's. A ; & | in quotes, in a $(…), ${…} or `…`, or in a redirection such as 2>&1 or >| is no
-# separator. The second reading takes quotes as plain characters, for a push whose text ends inside another command's
+# PUSH_ARGS: what may stand between a push and its --force. No separator of commands may, so the --force of the next
+# command is not read as the push's; a ; & | in quotes, in a $(…), ${…} or `…`, or in a redirection such as 2>&1 or >|
+# is none. The second reading takes quotes as plain characters, for a push whose text ends inside another command's
 # quotes.
-# Spellings that pass, each with the separator ahead of the --force:
-#   - in an unquoted $(…) or ${…}, or a quoted $(…) with double quotes inside, around two more levels of its kind,
-#     $(a $(b $(c)) | d); one in the inner levels is read;
-#   - in the same places, beside an unpaired parenthesis or brace, $(a ")" | b);
-#   - in double quotes inside a quoted ${…} or `…`, "${A:-"b;c"}".
+# PUSH_UNREAD: a push with a (, a backtick, a ${ or a $' ahead of its first separator. PUSH_ARGS can miss where such an
+# argument ends, $(grep ")" f | head -1), so any --force behind it on the line counts. Tried on the command as typed
+# alone: a joined copy puts the --force of a later line's command on the push's line.
+# Spelling that passes: a push continued over lines, its --force on another line than an argument PUSH_ARGS misreads.
 readonly PUSH_ARGS="((${QUOTED_PIECE}|${SUBST_PIECE}|${QUOTED_SUBST_PIECE}|\\\\\"[^\"\\\\]*\\\\\"|[<>]&|&>|>\\||[^;&|\"'\`])*[\"']?|[^;&|]*)"
+readonly PUSH_UNREAD="git\s+push\s+${PUSH_ARGS}[^;&|]*([\$][{']|[(\`]).*--force"
 # GIT-007 pieces: a config key that defines an alias, given by an option or by git's environment
 # variables. git reads the section name in any case.
 # Spellings that pass and still run an alias: one kept in a config file, git's own (git config alias.<name>)
@@ -107,7 +108,7 @@ readonly ALIAS_ENV="GIT_CONFIG_(KEY_[0-9]+=[\"']?|PARAMETERS=[^;&|]*)${ALIAS_KEY
 # Spellings of GIT-004 and GIT-005 that pass, as a message that names the command is written the same way: the dot
 # before a closing parenthesis, quote or backtick — (git checkout .), bash -c "git restore .".
 RULES=(
-  "git\s+push\s+${PUSH_ARGS}--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
+  "git\s+push\s+${PUSH_ARGS}--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves${US}${US}${PUSH_UNREAD}"
   "git\s+reset\s+--hard|git\s+reset\s+([^;&|]*\s)?--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+clean\s+-fd|git\s+clean\s+([^;&|]*\s)?(-[a-zA-Z]*f|--force)${US}GIT-003${US}Clean force-delete blocked${US}This hook blocks a forced git clean (-f, -fd, -xfd) whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+checkout\s+\.${HOOK_DOT_END_ERE}${US}GIT-004${US}Discard-all blocked${US}This hook blocks git checkout . whatever the approval; if the user confirms it, ask them to run it themselves"
@@ -142,36 +143,42 @@ fi
 # Each spelling again with git's global options cut, once per reading of their arguments, so
 # `git -C x reset --hard` meets the rules as `git reset --hard`. Each rule is tried on the spellings
 # and on these copies, so a rule that reads a global option (GIT-006's --work-tree) still sees it.
+# The typed command and its copies come first, TYPED_COUNT of them.
 SUBJECTS=()
+TYPED_COUNT=0
 for spelled in "${SPELLINGS[@]}"; do
   SUBJECTS+=("${spelled}")
   for git_opts in "${GIT_OPTS_WORD}" "${GIT_OPTS_NEST}" "${GIT_OPTS_QUOTED}" "${GIT_OPTS_RUN}"; do
     GIT_NORM=$(printf '%s' "${spelled}" | sed -E "s/(^|[^A-Za-z0-9_-])git${git_opts}[[:space:]]/\\1git /g" 2>/dev/null) || continue
     [[ "${GIT_NORM}" == "${SUBJECTS[${#SUBJECTS[@]} - 1]}" ]] || SUBJECTS+=("${GIT_NORM}")
   done
+  if ((TYPED_COUNT == 0)); then TYPED_COUNT=${#SUBJECTS[@]}; fi
 done
 
 for rule in "${RULES[@]}"; do
-  IFS="${US}" read -r pattern code message suggestion exempt <<<"${rule}"
+  IFS="${US}" read -r pattern code message suggestion exempt typed <<<"${rule}"
+  tried="${pattern}${typed:+|${typed}}"
   # SC2310: pattern_compiles is a pure predicate — set -e disable under `if !` is intended.
   # shellcheck disable=SC2310
-  if ! pattern_compiles "${pattern}"; then
+  if ! pattern_compiles "${tried}"; then
     emit_error "GIT-000" "block" \
       "commit-guard rule table malformed: pattern for ${code} does not compile" \
       "Fix the RULES table delimiter/escaping in enforce-commit-guard.sh" \
       "{\"rule\":\"${code}\"}"
     exit 2
   fi
-  for subject in "${SUBJECTS[@]}"; do
+  for i in "${!SUBJECTS[@]}"; do
+    subject="${SUBJECTS[i]}"
+    if ((i >= TYPED_COUNT)); then tried="${pattern}"; fi
     # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-    printf '%s' "${subject}" | drain_after grep -qE "${pattern}" || continue
+    printf '%s' "${subject}" | drain_after grep -qE "${tried}" || continue
     rest="${subject}"
     if [[ -n "${exempt}" ]]; then
       # A failed cut (an exempt that does not compile) keeps the whole command, so the rule still blocks.
       rest=$(printf '%s' "${subject}" | sed -E "s${US}${exempt}${US}${US}g" 2>/dev/null) || rest="${subject}"
     fi
     # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-    if printf '%s' "${rest}" | drain_after grep -qE "${pattern}"; then
+    if printf '%s' "${rest}" | drain_after grep -qE "${tried}"; then
       context="{\"command\":\"${COMMAND}\"}"
       # emit_error hands the context to jq as one argument; Linux refuses one of 131072 bytes or more.
       if (($(LC_ALL=C && printf '%s' "${#context}") >= 131072)); then context='{}'; fi

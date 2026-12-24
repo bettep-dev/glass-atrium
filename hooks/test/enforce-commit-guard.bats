@@ -216,7 +216,7 @@ run_guard() {
 }
 
 @test "a force option is tied to its own push: another command's passes, the push's own blocks past a quoted separator" {
-  local cmd
+  local cmd spelled
   for cmd in \
     'git push origin fix/x && npm publish --force' \
     $'git push origin fix/x && \\\n  npm publish --force' \
@@ -235,13 +235,39 @@ run_guard() {
     'git push origin $(a $(b) | c) --force' \
     'git push origin ${B:-a;b} --force' \
     'git push origin fix/x >|log --force' \
-    'git push origin fix/x "--force"' \
+    "git push -o 'a;b' origin fix/x \"--force\"" \
+    'git push origin fix/x &>log --force' \
+    "bash -c \"git push -o \\\"it's \\\$B\\\" origin fix/x --force\"" \
     'git push --force-with-lease origin fix/x' \
     'git push -o "ci.skip;a|b" origin fix/x --force' \
     'git push origin $(git branch | head -1) --force' \
     'git push origin fix/x 2>&1 --force' \
     'bash -c "git push -o \"a;b\" origin fix/x --force"' \
     'npm ci && git push origin fix/x --force'; do
+    # On one line, and with the --force on a continued line of its own.
+    for spelled in "${cmd}" "${cmd/ --force/ \\$'\n'--force}"; do
+      run_guard "${spelled}"
+      [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-001"'* ]] || {
+        echo "${spelled} → status ${status}: ${GUARD_ERR}"
+        return 1
+      }
+    done
+  done
+}
+
+@test "a push with its own force option on the line is blocked past an argument whose end the guard cannot read" {
+  local cmd
+  # shellcheck disable=SC2016  # literal $(…), ${…} and `…` text for the guard
+  for cmd in \
+    'git push origin $(grep ")" f | head -1) --force' \
+    'git push origin $(a $(b $(c)) | d) --force' \
+    'git push origin "${A:-"b;c"}" --force' \
+    'git push origin "`a "b|c"`" --force' \
+    "git push -o \$'it\\'s;x' origin fix/x --force" \
+    'git push origin fix/x 2> >(grep -v ")" | tee log) --force' \
+    'git push -o "a;b" origin $(grep ")" f | head -1) --force' \
+    'git push origin >|log "refs/${A:-"b;c"}" --force' \
+    'git -C "a b" push origin $(grep ")" f | head -1) --force'; do
     run_guard "${cmd}"
     [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-001"'* ]] || {
       echo "${cmd} → status ${status}: ${GUARD_ERR}"
