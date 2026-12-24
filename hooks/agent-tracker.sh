@@ -82,9 +82,9 @@ IFS=$'\t' read -r HOOK_EVENT AGENT_TYPE AGENT_ID STOP_ACTIVE <<<"${LOG_TUPLE}"
 # enforce-commit-guard.sh reads the directory to note that a child MAY still be
 # running when the orchestrator commits.
 # HONEST BACKING: this marker does NOT enforce the worktree-isolation rule and must
-# never be described as doing so. SubagentStart's hook observe surface is agent_type
-# and agent_id ONLY (shared-hook-capability-contract.md), so the writer structurally
-# cannot record WHERE its child runs — the marker answers "is a child live", never
+# never be described as doing so. SubagentStart's payload carries a cwd
+# (shared-hook-capability-contract.md), but whether it is the child's own worktree is
+# unmeasured, so the marker names no location — it answers "is a child live", never
 # "is a child live in THIS worktree", and it therefore false-positives on exactly the
 # correctly-isolated configuration the rule encourages. Pure bash by design: the
 # hook's 2-python3-per-fire perf invariant is pinned by agent-tracker.bats.

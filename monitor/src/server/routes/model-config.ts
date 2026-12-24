@@ -1,7 +1,8 @@
 // Model-config API (spec doc 36166): GET/PUT /api/model-config — the daemon model, per-call budget caps and tier knobs.
 // DB (monitor.model_config) = UI SoT; daemon-config.json is the write-through-rendered consumer view.
-// PUT /api/model-config/agents writes agent pins: each agent file's own model line is the one SoT, no DB row.
+// PUT /api/model-config/agents writes agent pins and effort levels: each agent file's own model and effort line is the one SoT, no DB row.
 
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
@@ -10,9 +11,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 
-import { AGENT_OUTSIDE_FOLDER_CODE, AGENT_OUTSIDE_FOLDER_REASON, type AgentFileList, type AgentFileParts, getAgentFileParts, listAgentFiles, loadAgentRegistry } from "../agents/registry.js";
+import { AGENT_OUTSIDE_FOLDER_CODE, AGENT_OUTSIDE_FOLDER_REASON, type AgentFile, type AgentFileList, type AgentFileParts, getAgentFileParts, listAgentFiles, loadAgentRegistry } from "../agents/registry.js";
 import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
+import { getUpdateStateDir } from "../install-root.js";
 import { type AuditChangeCarrier, setAuditTarget } from "../middleware/audit-log.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { type PageOriginCarrier, buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -20,10 +22,14 @@ import { type WindowLimit, WindowLimiter, buildWindowLimitHook } from "../remote
 import {
   BUDGET_DOMAINS,
   DROPPED_DAEMON_CONFIG_KEYS,
+  EFFORT_LEVELS,
   INHERIT_VALUE,
   MODEL_DOMAINS,
+  RELEASE_EFFORT_VALUE,
   RENAMED_DAEMON_CONFIG_KEYS,
   TIER_DOMAINS,
+  UNKNOWN_EFFORT_LEVEL,
+  getEffortLevel,
   getModelIdPrefix,
   getTierFileValue,
   isPricingKnown,
@@ -42,6 +48,7 @@ import {
   type TierFileValue,
 } from "../model-config-consts.js";
 import type {
+  AgentEffort,
   AgentPinPutBody,
   AgentPinPutResponse,
   AgentPinRefusalCode,
@@ -198,14 +205,15 @@ async function buildGetResponse(): Promise<ModelConfigGetResponse> {
  * A model value with no id-shaped lead moves its file to `unreadable`.
  */
 async function readAgentModels(): Promise<Pick<ModelConfigGetResponse, "agents" | "unreadable">> {
-  const [list, registry] = await Promise.all([listAgentFiles(getAgentsDir()), loadAgentRegistry()]);
+  const [list, registry, store] = await Promise.all([listAgentFiles(getAgentsDir()), loadAgentRegistry(), readReleaseStore()]);
   const read: Pick<ModelConfigGetResponse, "agents" | "unreadable"> = { agents: [], unreadable: [...list.unreadable] };
-  for (const agent of list.agents) {
+  const rows = await Promise.all(list.agents.map(async (agent) => ({ agent, effort: await readAgentEffort(agent, store) })));
+  for (const { agent, effort } of rows) {
     const pin = getAgentPin(agent.frontmatter);
     if (pin === undefined) {
       read.unreadable.push({ file: agent.file, reason: "Model line is not a model id" });
     } else {
-      read.agents.push({ name: agent.name, file: agent.file, role: agent.role, pin, registered: registry.has(agent.name) });
+      read.agents.push({ name: agent.name, file: agent.file, role: agent.role, pin, effort, registered: registry.has(agent.name) });
     }
   }
   read.unreadable.sort((a, b) => (a.file < b.file ? -1 : 1));
@@ -219,6 +227,28 @@ function getAgentPin(frontmatter: Record<string, unknown>): string | null | unde
   }
   const model = frontmatter.model;
   return typeof model === "string" ? (getModelIdPrefix(model) ?? undefined) : undefined;
+}
+
+async function readAgentEffort(agent: AgentFile, store: ReleaseStore | null): Promise<AgentEffort> {
+  const release = await readReleaseEffort(agent.file, store);
+  const level = getEffortLevel(agent.frontmatter.effort);
+  if (release === null) {
+    return { level, release_level: null, source: "unverified" };
+  }
+  const releaseLevel = getEffortLevel(release.value);
+  if (level === null) {
+    return { level, release_level: releaseLevel, source: "unset" };
+  }
+  return { level, release_level: releaseLevel, source: (await isReleaseLine(agent.file, release.line)) ? "release" : "own" };
+}
+
+// Whole lines compared, as the updater's merge does (autoagent/lib/editable_merge.py → _keep_local_frontmatter) → a line it keeps never reads as the release's
+async function isReleaseLine(file: string, line: string | null): Promise<boolean> {
+  if (line === null) {
+    return false;
+  }
+  const text = await fs.readFile(path.join(getAgentsDir(), file), "utf8").catch(() => null);
+  return text !== null && getEffortLine(text).line === line;
 }
 
 /**
@@ -443,7 +473,7 @@ async function handlePut(
   }
 }
 
-// PUT agents — per-agent pins
+// PUT agents — per-agent pins and effort levels
 
 interface ApplyState {
   isInFlight: boolean;
@@ -461,16 +491,33 @@ function buildAgentPinWriteState(): AgentPinWriteState {
   return { apply: { isInFlight: false }, limitHook: buildWindowLimitHook(new WindowLimiter(AGENT_PIN_WRITE_LIMIT)) };
 }
 
-// Exactly a name list with the pins the page showed, and one model → no key can steer a write elsewhere (C3)
+// Exactly a name list with the values the page showed, and one model, one effort or both → no key can steer a write elsewhere (C3)
 const agentPinBodySchema = z
   .object({
-    model: z.string().min(1).max(128),
+    model: z.string().min(1).max(128).optional(),
+    effort: z.enum([...EFFORT_LEVELS, RELEASE_EFFORT_VALUE]).optional(),
     agents: z
-      .array(z.object({ name: z.string().min(1).max(128), expected_pin: z.string().max(128).nullable() }).strict())
+      .array(
+        z
+          .object({
+            name: z.string().min(1).max(128),
+            expected_pin: z.string().max(128).nullable().optional(),
+            expected_effort: z.enum([...EFFORT_LEVELS, UNKNOWN_EFFORT_LEVEL]).nullable().optional(),
+          })
+          .strict(),
+      )
       .min(1)
       .refine((agents) => new Set(agents.map((agent) => agent.name)).size === agents.length, "must not name an agent twice"),
   })
-  .strict();
+  .strict()
+  .refine((body) => body.model !== undefined || body.effort !== undefined, "must name a model, an effort or both")
+  .refine(hasShownValues, { path: ["agents"], message: "must carry the value the page showed for each field the request writes, and for no other" });
+
+function hasShownValues({ model, effort, agents }: AgentPinPutBody): boolean {
+  return agents.every(
+    (agent) => (agent.expected_pin !== undefined) === (model !== undefined) && (agent.expected_effort !== undefined) === (effort !== undefined),
+  );
+}
 
 async function handlePutAgents(request: FastifyRequest, reply: FastifyReply, apply: ApplyState): Promise<unknown> {
   const parsed = agentPinBodySchema.safeParse(request.body);
@@ -491,7 +538,8 @@ async function handlePutAgents(request: FastifyRequest, reply: FastifyReply, app
 
 /** Each check refuses the whole request before any file is opened; then one result per named agent. */
 async function applyAgentPins(request: FastifyRequest, reply: FastifyReply, body: AgentPinPutBody): Promise<unknown> {
-  const modelRefusal = await getModelRefusal(body.model);
+  // The roster vouches for models only → an effort-only write goes ahead without it
+  const modelRefusal = body.model === undefined ? null : await getModelRefusal(body.model);
   if (modelRefusal !== null) {
     return reply.code(modelRefusal.error === "invalid_body" ? 400 : 503).send(modelRefusal);
   }
@@ -520,17 +568,42 @@ async function getModelRefusal(model: string): Promise<ModelConfigErrorBody | nu
 
 async function putAgentPins(request: FastifyRequest, body: AgentPinPutBody, list: AgentFileList): Promise<AgentPinPutResponse> {
   const realDir = await fs.realpath(getAgentsDir());
-  const pinNew = body.model === INHERIT_VALUE ? null : body.model;
+  const store = body.effort === undefined ? null : await readReleaseStore();
   const results: AgentPinResult[] = [];
-  const audited: Array<{ name: string; old: string | null; new: string | null; status: AgentPinResult["status"] }> = [];
-  for (const entry of body.agents) {
-    const write = await putAgentPin(list, { realDir, name: entry.name, expectedPin: entry.expected_pin }, body.model);
+  const audited: AgentPinAudit[] = [];
+  for (const shown of body.agents) {
+    // The request name selects a listed entry; only the listed base name reaches a path
+    const file = list.agents.find((listed) => listed.name === shown.name)?.file;
+    const edits = getLineEdits(body, file === undefined ? null : await readReleaseEffort(file, store));
+    const write = file === undefined ? getUnlistedWrite(list, shown.name) : await writeFrontmatterLines(path.join(getAgentsDir(), file), { realDir, shown, edits });
     results.push(write.result);
-    audited.push({ name: entry.name, old: write.old, new: pinNew, status: write.result.status });
+    audited.push(getAuditEntry(body, edits, write));
   }
   setAuditTarget(request, { signal: (request as FastifyRequest & PageOriginCarrier).pageOriginSignal ?? null, agents: audited });
   request.log.info({ route: AGENT_PIN_ROUTE, statuses: results.map((result) => result.status) }, "agent model apply complete");
   return { results, ...(await readAgentModels()) };
+}
+
+/** One agent of an apply's audit row; the pin's and the effort's values stand only when the request wrote that field. */
+interface AgentPinAudit {
+  name: string;
+  status: AgentPinResult["status"];
+  old?: string | null;
+  new?: string | null;
+  effort?: { old: string | null; new: string | null };
+}
+
+function getAuditEntry({ model, effort }: AgentPinPutBody, edits: AgentLineEdits, { result, old }: AgentPinWrite): AgentPinAudit {
+  const entry: AgentPinAudit = { name: result.name, status: result.status };
+  if (model !== undefined) {
+    entry.old = old.pin;
+    entry.new = model === INHERIT_VALUE ? null : model;
+  }
+  if (effort !== undefined) {
+    // a clear with no trusted release copy has no level to name → the request's own word
+    entry.effort = { old: old.effort, new: edits.effort ? getEffortLevel(edits.effort.value) : effort };
+  }
+  return entry;
 }
 
 async function getAgentFileListOrNull(request: FastifyRequest): Promise<AgentFileList | null> {
@@ -546,62 +619,112 @@ function refusal(error: "apply_in_progress" | "model_roster_unavailable" | "agen
   return { error, reason };
 }
 
-// agent model line writer
+// agent model and effort line writer
 
-/** One write target: a name from the request, matched against the server's own list, and the pin the page showed. */
+/** One frontmatter line a request sets or removes. */
+interface AgentLineEdit {
+  key: "model" | "effort";
+  // null → the line is removed
+  line: string | null;
+  // parsed value the key must read back as; undefined = no such key
+  value: unknown;
+  // frontmatter lines ahead of the release's line → its place in a file that starts the same
+  lead: readonly string[] | null;
+}
+
+/** A request's edits to one file; an undefined field is neither compared nor touched. */
+interface AgentLineEdits {
+  model: AgentLineEdit | undefined;
+  // null → a clear with no trusted release copy to restore from
+  effort: AgentLineEdit | null | undefined;
+}
+
+/** One write target: a listed agent, the values the page showed for it, and its edits. */
 interface AgentPinTarget {
   realDir: string;
-  name: string;
-  expectedPin: string | null;
+  shown: AgentPinPutBody["agents"][number];
+  edits: AgentLineEdits;
 }
 
-/** A result plus the pin read from the file before the write; null when no file was read. */
+interface AgentPinValues {
+  pin: string | null;
+  effort: string | null;
+}
+
+/** A result plus the values read from the file before the write; both null when no file was read. */
 interface AgentPinWrite {
   result: AgentPinResult;
-  old: string | null;
+  old: AgentPinValues;
 }
 
-// The request name selects a listed entry; only the listed base name reaches a path (C1)
-async function putAgentPin(list: AgentFileList, target: AgentPinTarget, desired: string): Promise<AgentPinWrite> {
-  const agent = list.agents.find((listed) => listed.name === target.name);
-  if (agent !== undefined) {
-    return writeFrontmatterModel(path.join(getAgentsDir(), agent.file), target, desired);
+const NOTHING_READ: AgentPinValues = { pin: null, effort: null };
+
+function getLineEdits({ model, effort }: AgentPinPutBody, release: ReleaseEffort | null): AgentLineEdits {
+  return {
+    model: model === undefined ? undefined : getModelEdit(model),
+    effort: effort === undefined ? undefined : getEffortEdit(effort, release),
+  };
+}
+
+function getModelEdit(desired: string): AgentLineEdit {
+  return desired === INHERIT_VALUE
+    ? { key: "model", line: null, value: undefined, lead: null }
+    : { key: "model", line: `model: ${desired}`, value: desired, lead: null };
+}
+
+/** The shipped level takes the shipped line itself → an update moves it with the release, as after a clear. */
+function getEffortEdit(desired: string, release: ReleaseEffort | null): AgentLineEdit | null {
+  if (release !== null && (desired === RELEASE_EFFORT_VALUE || desired === release.value)) {
+    return { key: "effort", ...release };
   }
-  const unreadable = list.unreadable.find((listed) => listed.file === `${target.name}.md`);
+  return desired === RELEASE_EFFORT_VALUE ? null : { key: "effort", line: `effort: ${desired}`, value: desired, lead: release?.lead ?? null };
+}
+
+function getUnlistedWrite(list: AgentFileList, name: string): AgentPinWrite {
+  const unreadable = list.unreadable.find((listed) => listed.file === `${name}.md`);
   return unreadable === undefined
-    ? { result: { name: target.name, status: "gone" }, old: null }
-    : { result: getRefusedResult(target.name, unreadable.reason, unreadable.code), old: null };
+    ? { result: { name, status: "gone" }, old: NOTHING_READ }
+    : { result: getRefusedResult(name, unreadable.reason, unreadable.code), old: NOTHING_READ };
 }
 
 /**
- * Set or remove ONLY the `model:` line of one agent file; 'inherit' removes it.
- * - The realpath must sit directly in the agents folder; the file must hold at most one model line and the pin the page showed.
- * - The new text must read back through the list's own reader with only the model changed, and the file is re-read just before the rename.
- * - A file already holding the value is never rewritten.
+ * Set or remove ONLY the `model:` and `effort:` lines the edits name, in one write of one agent file.
+ * - The realpath must sit directly in the agents folder; the file must hold at most one line per edited key and the values the page showed.
+ * - The new text must read back through the list's own reader with only the named keys changed, and the file is re-read just before the rename.
+ * - A file already holding the values is never rewritten.
  */
-async function writeFrontmatterModel(linkPath: string, target: AgentPinTarget, desired: string): Promise<AgentPinWrite> {
+async function writeFrontmatterLines(linkPath: string, target: AgentPinTarget): Promise<AgentPinWrite> {
   const source = await readAgentPinSource(linkPath, target);
   if ("result" in source) {
     return source;
   }
-  const done = (status: AgentPinResult["status"]): AgentPinWrite => ({ result: { name: target.name, status }, old: source.pin });
-  const refused = (reason: string, code: AgentPinRefusalCode): AgentPinWrite => ({
-    result: getRefusedResult(target.name, reason, code),
-    old: source.pin,
-  });
-  if (source.pin !== target.expectedPin) {
-    return done("changed_since_load");
+  const result: AgentPinResult = isAsShown(source.values, target)
+    ? await putAgentLines(source, target)
+    : { name: target.shown.name, status: "changed_since_load" };
+  return { result, old: source.values };
+}
+
+async function putAgentLines(source: AgentPinSource, { shown: { name }, edits }: AgentPinTarget): Promise<AgentPinResult> {
+  if (edits.effort === null) {
+    return getRefusedResult(name, "No stored copy matches the installed release — run 'glass-atrium update', then clear again", "release_unverified");
   }
-  const newText = getTextWithModel(source.text, desired);
+  const lineEdits = [edits.model, edits.effort].filter((edit) => edit !== undefined);
+  const newText = lineEdits.reduce((text, edit) => getTextWithEdit(text, edit), source.text);
   if (newText === source.text) {
-    return done("unchanged");
+    return { name, status: "unchanged" };
   }
-  const readBackRefusal = getReadBackRefusal(source.read, newText, desired);
+  const readBackRefusal = getReadBackRefusal(source.read, newText, lineEdits);
   if (readBackRefusal !== null) {
-    return refused(readBackRefusal, "read_back");
+    return getRefusedResult(name, readBackRefusal, "read_back");
   }
   const status = await putAgentText(source, newText);
-  return status === "refused" ? refused("The file could not be written", "write_failed") : done(status);
+  return status === "refused" ? getRefusedResult(name, "The file could not be written", "write_failed") : { name, status };
+}
+
+function isAsShown(values: AgentPinValues, { shown, edits }: AgentPinTarget): boolean {
+  const isPinShown = edits.model === undefined || values.pin === shown.expected_pin;
+  const isEffortShown = edits.effort === undefined || values.effort === shown.expected_effort;
+  return isPinShown && isEffortShown;
 }
 
 async function putAgentText(source: AgentPinSource, newText: string): Promise<"applied" | "changed_since_load" | "refused"> {
@@ -621,11 +744,11 @@ interface AgentPinSource {
   resolved: string;
   text: string;
   read: AgentFileParts;
-  pin: string | null;
+  values: AgentPinValues;
 }
 
 /** The writer and the list disagree on an odd frontmatter → the new text is judged as the list will read it (A08). */
-function getReadBackRefusal(old: AgentFileParts, newText: string, desired: string): string | null {
+function getReadBackRefusal(old: AgentFileParts, newText: string, edits: readonly AgentLineEdit[]): string | null {
   const read = getAgentFileParts(newText);
   if (read === null) {
     return "The written file would not read back as an agent file";
@@ -633,39 +756,41 @@ function getReadBackRefusal(old: AgentFileParts, newText: string, desired: strin
   if (read.body !== old.body) {
     return "The write would change the body";
   }
-  if (read.fields.model !== (desired === INHERIT_VALUE ? undefined : desired)) {
-    return "The written model would not read back as the chosen model";
+  const missed = edits.find(({ key, value }) => read.fields[key] !== value);
+  if (missed !== undefined) {
+    return `The written ${missed.key} would not read back as the chosen ${missed.key}`;
   }
-  return isDeepStrictEqual(getFieldsWithoutModel(read.fields), getFieldsWithoutModel(old.fields)) ? null : "The write would change another frontmatter key";
+  const getOtherFields = (fields: Record<string, unknown>) => Object.entries(fields).filter(([key]) => !edits.some((edit) => edit.key === key));
+  return isDeepStrictEqual(new Map(getOtherFields(read.fields)), new Map(getOtherFields(old.fields))) ? null : "The write would change another frontmatter key";
 }
 
-function getFieldsWithoutModel(fields: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(fields).filter(([key]) => key !== "model"));
-}
-
-async function readAgentPinSource(linkPath: string, target: AgentPinTarget): Promise<AgentPinSource | AgentPinWrite> {
-  const refused = (reason: string, code?: AgentPinRefusalCode): AgentPinWrite => ({ result: getRefusedResult(target.name, reason, code), old: null });
-  const read = await readContainedFile(linkPath, target.realDir);
+async function readAgentPinSource(linkPath: string, { realDir, shown, edits }: AgentPinTarget): Promise<AgentPinSource | AgentPinWrite> {
+  const read = await readContainedFile(linkPath, realDir);
   if (read === "gone") {
-    return { result: { name: target.name, status: "gone" }, old: null };
+    return { result: { name: shown.name, status: "gone" }, old: NOTHING_READ };
   }
   if (read === "outside") {
-    return refused(AGENT_OUTSIDE_FOLDER_REASON, AGENT_OUTSIDE_FOLDER_CODE);
+    return { result: getRefusedResult(shown.name, AGENT_OUTSIDE_FOLDER_REASON, AGENT_OUTSIDE_FOLDER_CODE), old: NOTHING_READ };
   }
-  const { resolved, text } = read;
-  const fm = locateFrontmatter(text);
-  if (fm === null) {
-    return refused("No frontmatter block");
+  const source = getAgentPinSource(read.resolved, read.text, edits);
+  return "reason" in source ? { result: getRefusedResult(shown.name, source.reason, undefined), old: NOTHING_READ } : source;
+}
+
+function getAgentPinSource(resolved: string, text: string, edits: AgentLineEdits): AgentPinSource | { reason: string } {
+  const lines = getFrontmatterLines(text);
+  if (lines === null) {
+    return { reason: "No frontmatter block" };
   }
-  if (getModelLineIndexes(text.slice(fm.start, fm.end).split("\n")).length > 1) {
-    return refused("More than one model line");
+  const doubled = (["model", "effort"] as const).find((key) => edits[key] !== undefined && getLineIndexes(lines, key).length > 1);
+  if (doubled !== undefined) {
+    return { reason: `More than one ${doubled} line` };
   }
-  const parts = getAgentFileParts(text);
-  if (parts === null) {
-    return refused("Frontmatter could not be parsed");
+  const read = getAgentFileParts(text);
+  if (read === null) {
+    return { reason: "Frontmatter could not be parsed" };
   }
-  const pin = getAgentPin(parts.fields);
-  return pin === undefined ? refused("Model line is not a model id") : { resolved, text, read: parts, pin };
+  const pin = getAgentPin(read.fields);
+  return pin === undefined ? { reason: "Model line is not a model id" } : { resolved, text, read, values: { pin, effort: getEffortLevel(read.fields.effort) } };
 }
 
 // C1 at write time: the realpath is re-checked, so a link swapped in after the listing never leads out of the folder
@@ -681,28 +806,31 @@ async function readContainedFile(linkPath: string, realDir: string): Promise<{ r
   }
 }
 
-// Caller has checked the frontmatter block and at most one model line
-function getTextWithModel(text: string, desired: string): string {
+// Caller has checked the frontmatter block and at most one line of the key
+function getTextWithEdit(text: string, { key, line, lead }: AgentLineEdit): string {
   const fm = locateFrontmatter(text) as { start: number; end: number };
   const lines = text.slice(fm.start, fm.end).split("\n");
-  const idx = getModelLineIndexes(lines)[0] ?? -1;
-  if (desired === INHERIT_VALUE) {
-    if (idx >= 0) {
-      lines.splice(idx, 1);
-    }
-  } else if (idx >= 0) {
-    lines[idx] = `model: ${desired}`;
-  } else {
-    lines.push(`model: ${desired}`);
+  const current = getLineIndexes(lines, key)[0] ?? null;
+  if (current !== null) {
+    lines.splice(current, 1);
+  }
+  if (line !== null) {
+    lines.splice(getLinePlace(lines, current, lead), 0, line);
   }
   return text.slice(0, fm.start) + lines.join("\n") + text.slice(fm.end);
 }
 
-// Top-level key only — an indented `model:` belongs to a nested map
-const MODEL_LINE = /^model:/;
+/** The release's place → the file compares equal to the release; else the line's own place, or the end for a new line. */
+function getLinePlace(otherLines: readonly string[], current: number | null, lead: readonly string[] | null): number {
+  if (lead !== null && isDeepStrictEqual(otherLines.slice(0, lead.length), lead)) {
+    return lead.length;
+  }
+  return current ?? otherLines.length;
+}
 
-function getModelLineIndexes(lines: readonly string[]): number[] {
-  return lines.flatMap((line, index) => (MODEL_LINE.test(line) ? [index] : []));
+// Top-level key only — an indented one belongs to a nested map
+function getLineIndexes(lines: readonly string[], key: AgentLineEdit["key"]): number[] {
+  return lines.flatMap((line, index) => (line.startsWith(`${key}:`) ? [index] : []));
 }
 
 /**
@@ -718,6 +846,78 @@ function locateFrontmatter(text: string): { start: number; end: number } | null 
     return null;
   }
   return { start: 4, end: close };
+}
+
+function getFrontmatterLines(text: string): string[] | null {
+  const fm = locateFrontmatter(text);
+  return fm === null ? null : text.slice(fm.start, fm.end).split("\n");
+}
+
+// release effort lines
+
+/** The effort line a release ships for one agent; unset throughout when it ships none or the agent is the user's own. */
+interface ReleaseEffort {
+  line: string | null;
+  value: unknown;
+  lead: readonly string[] | null;
+}
+
+const NO_RELEASE_EFFORT: ReleaseEffort = { line: null, value: undefined, lead: null };
+
+const releaseManifestSchema = z.object({ hashes: z.record(z.string(), z.string()) });
+type ReleaseHashes = z.infer<typeof releaseManifestSchema>["hashes"];
+
+/** What vouches for a release copy, and the folder the copies sit in; a null folder → no copy can be read. */
+interface ReleaseStore {
+  hashes: ReleaseHashes;
+  copyDir: string | null;
+}
+
+/** null → no release copy can be vouched for. */
+async function readReleaseStore(): Promise<ReleaseStore | null> {
+  const [hashes, stateDir] = await Promise.all([readReleaseHashes(), getUpdateStateDir()]);
+  return hashes === null ? null : { hashes, copyDir: stateDir === null ? null : path.join(stateDir, "base-agents") };
+}
+
+/** File hashes of the manifest installed beside the agents folder; null when it is missing or holds no hash table. */
+async function readReleaseHashes(): Promise<ReleaseHashes | null> {
+  const manifestPath = path.join(path.dirname(getAgentsDir()), "manifest.json");
+  try {
+    const manifest = releaseManifestSchema.safeParse(JSON.parse(await fs.readFile(manifestPath, "utf8")));
+    if (!manifest.success) {
+      throw new Error("no table of file hashes");
+    }
+    return manifest.data.hashes;
+  } catch (error) {
+    process.stderr.write(`[model-config] manifest unreadable (${manifestPath}) — release effort levels unverified: ${error instanceof Error ? error.message : String(error)}\n`);
+    return null;
+  }
+}
+
+/** null → no trusted release copy, so the shipped line is unknown and never guessed. */
+async function readReleaseEffort(file: string, store: ReleaseStore | null): Promise<ReleaseEffort | null> {
+  if (store === null) {
+    return null;
+  }
+  const hash: string | undefined = store.hashes[`agents/${file}`];
+  if (hash === undefined) {
+    return NO_RELEASE_EFFORT;
+  }
+  const text = store.copyDir === null ? null : await readReleaseCopy(path.join(store.copyDir, file), hash);
+  const parts = text === null ? null : getAgentFileParts(text);
+  return text === null || parts === null ? null : { ...getEffortLine(text), value: parts.fields.effort };
+}
+
+// The updater's stored copy counts only at the installed manifest's hash, as lib/ga-doctor.sh → _get_vendor_part_py trusts it
+async function readReleaseCopy(copyPath: string, hash: string): Promise<string | null> {
+  const bytes = await fs.readFile(copyPath).catch(() => null);
+  return bytes !== null && createHash("sha256").update(bytes).digest("hex") === hash ? bytes.toString("utf8") : null;
+}
+
+function getEffortLine(text: string): Pick<ReleaseEffort, "line" | "lead"> {
+  const lines = getFrontmatterLines(text) ?? [];
+  const index = getLineIndexes(lines, "effort")[0];
+  return index === undefined ? { line: null, lead: null } : { line: lines[index], lead: lines.slice(0, index) };
 }
 
 // surface readers
