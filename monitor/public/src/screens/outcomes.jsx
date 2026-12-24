@@ -2904,7 +2904,25 @@ function sanitizeMarkdownToHtmlO(markdown) {
   } catch (_e) {
     return null;
   }
-  return purifier.sanitize(raw, getBodySanitizeConfigO());
+  const body = purifier.sanitize(raw, { ...getBodySanitizeConfigO(), RETURN_DOM: true });
+  setBodyLinksO(body);
+  return body.innerHTML;
+}
+
+/**
+ * Following a body link never takes the monitor's own tab.
+ * - an address with no scheme (#notes, src/app.ts) → its words alone: a body has no ids to jump to, and the shell reads # as a screen
+ * - any other → a tab of its own, noopener so that page gets no handle on this one
+ */
+function setBodyLinksO(body) {
+  for (const link of body.querySelectorAll('a, [href]')) {
+    if (/^[a-z][a-z\d+.-]*:/i.test(link.getAttribute('href') ?? '')) {
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+    } else {
+      link.replaceWith(...link.childNodes);
+    }
+  }
 }
 
 // the shared viewer config + no style tag or attribute → nothing paints outside the drawer, which has no style containment;

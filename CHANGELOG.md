@@ -397,6 +397,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Task results no longer shows one time window's figures under another's name.
   While a newly chosen window loads its cards read as loading, and a read that
   fails says so instead of leaving the old figures in place.
+- A link in a record's text on Task results no longer takes you off the page. A
+  link to another site opens in a new tab; one to a place in the text or to a
+  file path, which led to the Dashboard or to a missing page, reads as plain
+  words.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

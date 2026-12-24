@@ -8,6 +8,8 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import DOMPurify from "isomorphic-dompurify";
+import { marked } from "marked";
 import React from "react";
 import { loadScreenModule } from "./lib/render-screen.js";
 
@@ -36,6 +38,7 @@ const ORIGIN = "http://localhost";
 const { window } = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: `${ORIGIN}/#outcomes` });
 const { document } = window;
 const host = globalThis as Record<string, unknown>;
+Object.assign(window, { marked, DOMPurify });
 Object.assign(host, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = require("react-dom/client") as { createRoot: (container: unknown) => Root };
 
@@ -76,6 +79,10 @@ const getPageText = () => document.body.textContent ?? "";
 const getButtonName = (button: Element) => button.getAttribute("aria-label") ?? button.textContent ?? "";
 const findButtons = (name: RegExp) => Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
   .filter((button) => name.test(getButtonName(button).trim()));
+
+// the innermost element that holds the words → where a pointer lands when the owner presses them
+const findWords = (words: string) => Array.from(document.body.querySelectorAll<HTMLElement>("*"))
+  .filter((node) => node.textContent?.includes(words)).at(-1);
 
 async function press(button: HTMLElement | undefined, what: string): Promise<void> {
   assert.ok(button, `no ${what} control on the page`);
@@ -245,5 +252,57 @@ describe("choosing another time window", () => {
 
     assert.match(getPageText(), /recent run/);
     assert.doesNotMatch(getPageText(), /older failure/);
+  });
+});
+
+describe("a link in a record's body", () => {
+  const RECORD = { ...buildRow(7, "done", "a run with notes"), has_body_md: true };
+  const isRecordOpen = () => document.querySelector('[role="dialog"]') !== null;
+
+  async function openRecord(bodyMd: string): Promise<void> {
+    await openPage((url) => {
+      if (url.pathname === `/api/outcomes/${RECORD.id}`) return answer({ ...RECORD, body_md: bodyMd });
+      return answer(url.pathname === "/api/outcomes/search" ? { rows: [RECORD], total: 1 } : {});
+    });
+    await press(findWords(RECORD.summary), "record");
+    assert.ok(isRecordOpen(), "the record is open");
+  }
+
+  // The link the browser follows for a press on the words, null for none; jsdom loads no other page → read off the click.
+  async function getFollowedLink(words: string): Promise<HTMLAnchorElement | null> {
+    const clicks: Event[] = [];
+    // on the way down → a drawer that keeps its clicks to itself is still seen
+    window.addEventListener("click", (event) => clicks.push(event), { capture: true, once: true });
+    await press(findWords(words), words);
+    const [click] = clicks;
+    assert.ok(click, "the press reached the page");
+    return click.defaultPrevented ? null : (click.target as Element).closest<HTMLAnchorElement>("a[href]");
+  }
+
+  const rows = [
+    { name: "to a place in the body itself", target: "#notes" },
+    { name: "to a file by its path in a repository", target: "src/server/app.ts" },
+    { name: "to another site", target: "https://example.com/setup" },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: pressing it leaves the owner in the record on Task results`, async () => {
+      await openRecord(`## Summary\n\nSee [the words of the link](${row.target}) for the detail.`);
+      const address = window.location.href;
+
+      const followed = await getFollowedLink("the words of the link");
+
+      assert.ok(followed === null || followed.target === "_blank", `this tab would go to ${followed?.href}`);
+      assert.equal(window.location.href, address);
+      assert.ok(isRecordOpen(), "the record is still open");
+    });
+  }
+
+  test("to another site: it opens that address, and the opened page gets no handle on the monitor", async () => {
+    await openRecord("See [the setup guide](https://example.com/setup).");
+
+    const followed = await getFollowedLink("the setup guide");
+
+    assert.equal(followed?.href, "https://example.com/setup");
+    assert.match(followed?.rel ?? "", /\bnoopener\b/);
   });
 });
