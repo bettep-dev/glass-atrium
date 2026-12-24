@@ -21,6 +21,8 @@ import type { Prisma } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
 import { logger } from "../src/server/logger.js";
+import { putAnswer, putRemoval, putReply, putSendOn } from "../src/server/queue/owner-items.js";
+import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { RELAY } from "../src/server/queue/relay.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { recordQueries } from "./lib/query-recorder.js";
@@ -53,7 +55,7 @@ after(async () => {
   await app.close();
   const prisma = getPrisma();
   const owned = { OR: [{ sessionId: { in: trackedSessionIds } }, { fromSessionId: { in: trackedSessionIds } }] };
-  await prisma.queueItem.updateMany({ where: owned, data: { relayParentId: null } });
+  await prisma.queueItem.updateMany({ where: owned, data: { relayParentId: null, sentOnFromId: null } });
   await prisma.queueDelivery.deleteMany({ where: { item: owned } });
   await prisma.queueItem.deleteMany({ where: owned });
   await prisma.queueSession.deleteMany({ where: { sessionId: { in: trackedSessionIds } } });
@@ -75,6 +77,10 @@ async function buildApp(scannerPath: string, loggerInstance?: FastifyBaseLogger)
 
 function relay(body: object, options: { headers?: Record<string, string>; on?: FastifyInstance } = {}): Promise<LightMyRequestResponse> {
   return (options.on ?? app).inject({ method: "POST", url: "/api/queue/relay", headers: { host: HOST, ...options.headers }, payload: body });
+}
+
+function post(url: string, payload: object): Promise<LightMyRequestResponse> {
+  return app.inject({ method: "POST", url, headers: { host: HOST }, payload });
 }
 
 async function seedSession(overrides: Partial<Prisma.QueueSessionUncheckedCreateInput> = {}): Promise<string> {
@@ -322,6 +328,119 @@ describe("relay hop", () => {
     const response = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
 
     assert.deepEqual([response.statusCode, response.json().error], [409, "relay_hop"]);
+  });
+});
+
+describe("relay hop restart", () => {
+  const SIGNAL = "fetch_metadata";
+  const DECISION = {
+    kind: "decision",
+    title: "Pick the cache backend",
+    body: "Two options fit the measured load.",
+    options: [{ code: "R1", label: "Redis", pros: "fast", cons: "one more service" }, { code: "R2", label: "Postgres", pros: "nothing new to run", cons: "slower" }],
+    recommendedCode: "R1",
+  } as const satisfies Partial<Prisma.QueueItemUncheckedCreateInput>;
+
+  async function seedItem(sessionId: string, fields: Omit<Prisma.QueueItemUncheckedCreateInput, "sessionId">): Promise<number> {
+    return Number((await getPrisma().queueItem.create({ data: { ...fields, sessionId } })).id);
+  }
+
+  async function giveAnswer(sessionId: string): Promise<number> {
+    const itemId = await seedItem(sessionId, DECISION);
+    await putAnswer(itemId, { code: "R1", attachmentIds: [] }, SIGNAL);
+    return itemId;
+  }
+
+  async function giveReply(sessionId: string): Promise<number> {
+    const itemId = await seedItem(sessionId, { kind: "report", title: "Build finished", body: "All 12 suites green." });
+    await putReply(itemId, { text: "Merge it after the rebase.", attachmentIds: [] }, SIGNAL);
+    return itemId;
+  }
+
+  async function giveMessage(sessionId: string): Promise<number> {
+    const { items } = await createMessages({ sessionIds: [sessionId], text: "Rebase onto main before the review.", attachmentIds: [] }, SIGNAL);
+    return items[0]?.id ?? 0;
+  }
+
+  async function sendOn(itemId: number, receiver: string): Promise<number> {
+    let newId = 0;
+    await putSendOn(itemId, receiver, async (_tx, target) => { newId = target.sentOn.itemId; });
+    return newId;
+  }
+
+  async function giveSentOnAnswer(sessionId: string): Promise<number> {
+    const ended = await seedSession({ state: "exited", exitReason: "ended" });
+    return sendOn(await giveAnswer(ended), sessionId);
+  }
+
+  // The owner ends an answered item only while its session is away
+  async function giveNotice(sessionId: string, withdraw: (itemId: number) => Promise<unknown>): Promise<number> {
+    const itemId = await giveAnswer(sessionId);
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+    await withdraw(itemId);
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "live", exitReason: null } });
+    return itemId;
+  }
+
+  async function claimItem(sessionId: string, itemId: number): Promise<string> {
+    const pull = await post("/api/queue/pending", { sessionId });
+    const claim = pull.json().items.find((item: { id: { item: number } }) => item.id.item === itemId);
+    assert.ok(claim !== undefined, `item ${itemId} was not claimed: ${pull.body}`);
+    return claim.id.msg;
+  }
+
+  async function ackClaim(sessionId: string, itemId: number, msgId: string): Promise<string> {
+    return (await post(`/api/queue/items/${itemId}/ack`, { sessionId, msgId })).json().result;
+  }
+
+  const rows = [
+    { name: "an acked answer to a decision restarts the count", give: giveAnswer, isRestart: true },
+    { name: "an acked reply to a report restarts the count", give: giveReply, isRestart: true },
+    { name: "an acked owner message restarts the count", give: giveMessage, isRestart: true },
+    { name: "an acked answer the owner sent on from another session restarts the count", give: giveSentOnAnswer, isRestart: true },
+    {
+      name: "an acked notice that the owner removed an item leaves the count",
+      give: (sessionId: string) => giveNotice(sessionId, (itemId) => putRemoval(itemId, async () => undefined)),
+      isRestart: false,
+    },
+    {
+      name: "an acked notice that the owner sent an answer on leaves the count",
+      give: (sessionId: string) => giveNotice(sessionId, async (itemId) => sendOn(itemId, await seedSession())),
+      isRestart: false,
+    },
+    {
+      name: "an acked notice that the monitor withdrew a scan approval leaves the count",
+      give: (sessionId: string) => seedItem(sessionId, { ...DECISION, isApprovalClass: true, secretRequestId: randomUUID(), status: "withdrawn", withdrawReason: "monitor_request_gone" }),
+      isRestart: false,
+    },
+    { name: "an owner answer claimed and not acked leaves the count", give: giveAnswer, isUnacked: true, isRestart: false },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const [peer, sender, recipient] = [await seedSession(), await seedSession(), await seedSession()];
+      await seedClaim(await seedRelay(peer, sender, { relayHop: 2 }), ago(5 * 60_000));
+      const itemId = await row.give(sender);
+      const msgId = await claimItem(sender, itemId);
+      if (row.isUnacked !== true) assert.equal(await ackClaim(sender, itemId, msgId), "first");
+
+      const response = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
+
+      const { hop, error } = response.json();
+      assert.deepEqual([response.statusCode, hop, error], row.isRestart ? [201, 0, undefined] : [409, undefined, "relay_hop"]);
+    });
+  }
+
+  test("a repeated ack of an answer does not restart the count for a relay claimed after its first ack", async () => {
+    const [peer, sender, recipient] = [await seedSession(), await seedSession(), await seedSession()];
+    const itemId = await giveAnswer(sender);
+    const msgId = await claimItem(sender, itemId);
+    const first = await ackClaim(sender, itemId, msgId);
+    await seedClaim(await seedRelay(peer, sender, { relayHop: 2 }), new Date());
+
+    const repeat = await ackClaim(sender, itemId, msgId);
+    const response = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
+
+    assert.deepEqual([first, repeat, response.statusCode, response.json().error], ["first", "already_handled", 409, "relay_hop"]);
   });
 });
 
@@ -713,7 +832,6 @@ describe("relay as its recipient fetches it", () => {
 });
 
 describe("relay delivery to its recipient", () => {
-  const post = (url: string, payload: object) => app.inject({ method: "POST", url, headers: { host: HOST }, payload });
   const fetchItem = (itemId: bigint, sessionId: string) => app.inject({ method: "GET", url: `/api/queue/items/${itemId}?sessionId=${sessionId}`, headers: { host: HOST } });
 
   async function seedOwnerMessage(sessionId: string): Promise<bigint> {

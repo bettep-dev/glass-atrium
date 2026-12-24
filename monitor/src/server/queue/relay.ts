@@ -236,14 +236,15 @@ async function getCapRefusal(tx: Prisma.TransactionClient, senderId: string, rec
 
 /**
  * The highest-hop relay the sender claimed (a Delivery row) or fetched within the hop window, counted only after the
- * newest owner item it acked first; null when none → hop 0.
+ * newest owner answer or message it acked; null when none → hop 0. Delivered with no withdraw reason → the ack of a
+ * withdrawal notice, which stamps the same column, restarts nothing.
  */
 async function findHopParent(tx: Prisma.TransactionClient, senderId: string): Promise<{ id: bigint; hop: number } | null> {
   const windowStart = new Date(Date.now() - RELAY.HOP_WINDOW_MS);
   const rows = await tx.$queryRaw<Array<{ id: bigint; hop: number }>>`
     WITH "reset" AS (
       SELECT max("delivered_at") AS "at" FROM "monitor"."queue_items"
-      WHERE "session_id" = ${senderId}::uuid AND "kind"::text <> 'relay'
+      WHERE "session_id" = ${senderId}::uuid AND "kind"::text <> 'relay' AND "status" = 'delivered' AND "withdraw_reason" IS NULL
     ), "received" AS (
       SELECT r."id", r."relay_hop" AS "hop",
         GREATEST(r."relay_fetched_at", (SELECT max(d."sent_at") FROM "monitor"."queue_deliveries" d WHERE d."item_id" = r."id")) AS "at"
