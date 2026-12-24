@@ -53,8 +53,6 @@ interface BannerSandbox {
   [component: string]: unknown;
 }
 
-// the board with no approve or reject in flight and none refused
-const NO_ACTS = { pending: new Map(), failures: new Map() };
 const HINT = "the reset does NOT re-arm the cap; it only overwrites the park timestamp";
 
 function isElement(value: unknown): value is RecordedElement {
@@ -497,7 +495,7 @@ describe("board and action surfaces leave their tone on the glyph", () => {
     },
     {
       name: "the awaiting-approval list",
-      render: () => component("AwaitingListI")({ rows: [PROPOSAL], onRowClick: () => {}, onAction: () => {}, actionState: NO_ACTS }),
+      render: () => component("AwaitingListI")({ rows: [PROPOSAL], onRowClick: () => {}, onAction: () => {}, acts: new Map() }),
     },
     {
       name: "the board head's awaiting status",
@@ -547,7 +545,7 @@ describe("the awaiting count is the board head's warn status, announced live, ne
         loopAggregate: null,
         onRowClick: () => {},
         onAction: () => {},
-        actionState: NO_ACTS,
+        acts: new Map(),
         onRetry: () => {},
         failures: [],
       }),

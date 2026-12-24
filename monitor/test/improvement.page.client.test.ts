@@ -191,7 +191,7 @@ describe("an Approve or Reject that did not go through", () => {
   });
 
   test("the next attempt takes the words away", async () => {
-    const replies = [refuse, neverAnswer];
+    const replies = [refuse];
     await openPage(buildActServer({ "1/approve": () => (replies.shift() ?? neverAnswer)() }).server);
     await press(APPROVE.first);
     await passTime();

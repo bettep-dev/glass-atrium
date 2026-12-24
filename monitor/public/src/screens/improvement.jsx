@@ -104,23 +104,6 @@ const ACTIONABLE_STATUSES_FE = new Set(["pending", "snoozed"]);
 const APPROVE_URL = (id) => `/api/improvement/${id}/approve`;
 const REJECT_URL = (id) => `/api/improvement/${id}/reject`;
 
-// Approve/reject acts per suggestion id: pending = the act in flight · failures = why the last act did not go through.
-const ACTION_STATE_EMPTY_I = { pending: new Map(), failures: new Map() };
-
-// begin → in flight, the last failure dropped · settle → released, a failure kept until the card's next attempt
-function buildActionStateI(state, { type, id, action, failure }) {
-	const pending = new Map(state.pending);
-	const failures = new Map(state.failures);
-	if (type === "begin") {
-		pending.set(id, action);
-		failures.delete(id);
-	} else {
-		pending.delete(id);
-		if (failure) failures.set(id, failure);
-	}
-	return { pending, failures };
-}
-
 // 'text-ok' → 'ok' — converts the tone string of the badge helpers (confidenceBadgeMetaI/preVerifyBadgeI) to the canonical
 // Badge tone prop (unprefixed key). Mapping miss → 'neutral' (keeps the shell neutral).
 const toneKeyI = (t) => String(t || "").replace(/^text-/, "") || "neutral";
@@ -139,7 +122,8 @@ function ScreenImprovement({ onNav }) {
 	const [cycleReportState, setCycleReportState] = useSI(INITIAL_REGION_STATE);
 	const [drawerRow, setDrawerRow] = useSI(null);
 	const [toast, setToast] = useSI(null);
-	const [actionState, setActionState] = useSI(ACTION_STATE_EMPTY_I);
+	// approve/reject per suggestion id: the act in flight, or the last one that did not go through (kept until the next attempt)
+	const [acts, setActs] = useSI(() => new Map());
 	const [refreshTick, setRefreshTick] = useSI(0);
 	// Operating view ↔ instrumentation view — a toggle inside the screen, not a nav item. Both views share the same fetch-state,
 	// so toggling itself triggers no refetch.
@@ -169,8 +153,9 @@ function ScreenImprovement({ onNav }) {
 		async (action, row) => {
 			const id = row?.id;
 			if (id === undefined || id === null) return;
-			setActionState((prev) => buildActionStateI(prev, { type: "begin", id, action }));
-			let failure = null;
+			const putAct = (act) => setActs((prev) => new Map(prev).set(id, act));
+			putAct({ action, isPending: true });
+			let failure;
 			const url = action === "approve" ? APPROVE_URL(id) : REJECT_URL(id);
 			try {
 				const res = await fetch(url, {
@@ -203,7 +188,7 @@ function ScreenImprovement({ onNav }) {
 					`Suggestion #${id} ${action} request error: ${error.slice(0, 80)}`,
 				);
 			} finally {
-				setActionState((prev) => buildActionStateI(prev, { type: "settle", id, failure }));
+				putAct(failure);
 			}
 		},
 		[showToast, triggerRefresh],
@@ -462,7 +447,7 @@ function ScreenImprovement({ onNav }) {
 								loopAggregate={loopAggregate}
 								onRowClick={setDrawerRow}
 								onAction={runAction}
-								actionState={actionState}
+								acts={acts}
 								onRetry={regionRetry}
 								failures={failures}
 							/>
@@ -1207,7 +1192,7 @@ function KanbanCardI({
 	loopAggregate,
 	onRowClick,
 	onAction,
-	actionState,
+	acts,
 	onRetry,
 	failures,
 }) {
@@ -1253,7 +1238,7 @@ function KanbanCardI({
 							rows={awaitingRows}
 							onRowClick={onRowClick}
 							onAction={onAction}
-							actionState={actionState}
+							acts={acts}
 						/>
 					) : null}
 					<div className="board-terminal-grid gap-x-block">
@@ -1307,7 +1292,7 @@ function HeadStatusI({ count, words }) {
 }
 
 // Awaiting suggestions — the only lane asking for an action, so it leads the board
-function AwaitingListI({ rows, onRowClick, onAction, actionState }) {
+function AwaitingListI({ rows, onRowClick, onAction, acts }) {
 	return (
 		<Stack gap="block">
 			{rows.map((row) => (
@@ -1316,8 +1301,7 @@ function AwaitingListI({ rows, onRowClick, onAction, actionState }) {
 					row={row}
 					onClick={() => onRowClick(row)}
 					onAction={onAction}
-					pendingAction={actionState.pending.get(row.id)}
-					failure={actionState.failures.get(row.id)}
+					act={acts.get(row.id)}
 				/>
 			))}
 		</Stack>
@@ -1664,7 +1648,7 @@ function CompactProposalCardI({ row, onClick }) {
 	);
 }
 
-function ProposalCardI({ row, onClick, onAction, pendingAction, failure }) {
+function ProposalCardI({ row, onClick, onAction, act }) {
 	const isSafety = (row.approval_tier || "auto") !== "auto";
 	const title = row.pattern_label || `Proposal #${row.id}`;
 	const preVerify = preVerifyBadgeI(
@@ -1751,10 +1735,10 @@ function ProposalCardI({ row, onClick, onAction, pendingAction, failure }) {
 					row={row}
 					isSafety={isSafety}
 					onAction={onAction}
-					pendingAction={pendingAction}
+					pendingAction={act?.isPending ? act.action : undefined}
 				/>
 			)}
-			{failure && <ActionFailureI failure={failure} />}
+			{act?.error && <ActionFailureI failure={act} />}
 		</div>
 	);
 }
