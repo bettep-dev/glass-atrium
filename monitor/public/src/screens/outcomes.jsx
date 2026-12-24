@@ -13,8 +13,8 @@ import {
   formatDayRange, formatDecimal, formatInt, formatKstDateTime, formatKstDay, formatPct, getAgentDisplayName,
   getChartIndexAtRatio, getChartTicks, getErrorCopy, getFetchError, getFreshnessVerdict, getRegionSummary,
   getRegionView, getRovingIndex, getRowFocusProps, getSharedFailure, getViewState, getWriterCount, getWriterOpenCount,
-  getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
-  resolveResultMeta, reviewFlagReasons, setViewState, watchViewState,
+  getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionKeyRequest,
+  putRegionRequest, resolveResultMeta, reviewFlagReasons, setViewState, watchViewState,
 } from "../ui.js";
 
 const {
@@ -3121,8 +3121,7 @@ async function fetchJsonO(url, signal, method = 'GET') {
  */
 function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {}) {
   const ctrl = new AbortController();
-  // held data answers the URL it was read from → another URL (window, filter, sort) never shows it as its own
-  setter((s) => putRegionRequest(s.data == null || s.key === url ? s : INITIAL_REGION_STATE, url, ctrl));
+  setter((s) => putRegionKeyRequest(s, url, ctrl));
 
   load(url, ctrl.signal)
     .then((data) => {
