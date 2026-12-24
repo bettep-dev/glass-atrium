@@ -397,6 +397,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its "Needs you" row that it could not be started, and why, until the next
   attempt. The row used to read "An update is ready to apply" beside "Update
   failed", with the reason nowhere on the page.
+- While the Dashboard starts an update, its "Needs you" row reads "Updating"
+  alone. It used to add the version of the previous update job.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

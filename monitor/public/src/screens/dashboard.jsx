@@ -655,7 +655,8 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob, actionError, o
     }
     // updating — the spinner (shape + motion = tone carrier) sits as the leading glyph inside the pill. As in the other states, the symbol is inside the badge. Not clickable (span → inherently inactive).
     case 'updating': {
-      const target = getJobVersion(job);
+      // apply POST in flight → the newest job row is still an earlier update's
+      const target = phase === 'working' ? null : getJobVersion(job);
       cluster = (
         <Badge role="status" tone="neutral" glyph={false}>
           <Icon name="refresh" size={11} className="text-info ga-spin"/> {target ? `Updating ${target}` : 'Updating'}

@@ -133,7 +133,7 @@ describe("Needs you weighs the newest update job against the installed and the r
   }
 });
 
-describe("an update the owner started and the server did not take on", () => {
+describe("an update the owner starts from Needs you", () => {
   const WAITING = buildAvailability("update-available", "1.4.0", "1.5.0");
   const REASON = "the updater binary is missing on this host";
   const refuse = () => answer({ error: "update_refused", reason: REASON }, 500);
@@ -142,10 +142,11 @@ describe("an update the owner started and the server did not take on", () => {
   const pressRefresh = () => press(findButton(/^refresh dashboard/i), "Refresh");
 
   // attempts: one answer per POST, in order · state: what the reads answer, changeable between two refreshes
-  const buildServer = (attempts: Array<() => Response | Promise<Response>>, state = { availability: WAITING }): Server => (path, method) => {
-    if (method === "POST") return attempts.shift()?.() ?? answer({});
-    return buildUpdateServer(state.availability, { status: "none" })(path, method);
-  };
+  const buildServer = (attempts: Array<() => Response | Promise<Response>>, state = { availability: WAITING }, job: unknown = { status: "none" }): Server =>
+    (path, method) => {
+      if (method === "POST") return attempts.shift()?.() ?? answer({});
+      return buildUpdateServer(state.availability, job)(path, method);
+    };
 
   const rows = [
     { name: "a refusal that names its cause", attempt: refuse, reason: new RegExp(REASON) },
@@ -167,6 +168,15 @@ describe("an update the owner started and the server did not take on", () => {
       assert.ok(findUpdateButton(), "the update can be tried again");
     });
   }
+
+  test("an update being started never carries the version of the one that finished before it", async () => {
+    await openPage(buildServer([neverAnswer], { availability: WAITING }, buildJob("completed", "1.4.0")));
+
+    await press(findUpdateButton(), "update");
+
+    assert.match(getNeedsYouText(), /updating/i);
+    assert.doesNotMatch(getNeedsYouText(), /1\.4\.0/);
+  });
 
   test("the reason outlasts a refresh of the page", async () => {
     await openPage(buildServer([refuse]));
