@@ -39,12 +39,24 @@ source "${PATH_GUARD}" || exit 4
 
 trap 'echo "render-claude-auth: ERROR line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
+# The temporary copy a rewrite makes holds the token → deleted on every exit, a signal's included.
+rewrite_tmp=""
+delete_rewrite_tmp() {
+  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
+  if ga_guard_path "${rewrite_tmp}"; then rm -f -- "${rewrite_tmp:?}"; fi
+}
+trap delete_rewrite_tmp EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 # Exit-code semantics (loud-fail, no silent absorption):
 #   4 — shared path guard (lib/path-guard.sh) missing; nothing is written
 #   5 — secrets dir could not be created
 #   6 — value empty / not supplied
 #   7 — value failed the plausible-shape guard
 #   8 — secrets file write/chmod failed
+#   129/130/143 — stopped by HUP/INT/TERM
 
 # 1. resolve the value (arg → env → stdin)
 # Read stdin only when neither arg nor env supplied a value, so an interactive
@@ -114,19 +126,20 @@ fi
 # with NO metachar interpretation — sed's replacement would interpret `&`/`\` and
 # corrupt a value containing them (mirrors render-monitor-env.sh's upsert).
 if grep -qE "^${AUTH_KEY}=" "${SECRETS_FILE}"; then
-  tmp="$(mktemp)"
-  if ! UPSERT_VAL="${oauth_value}" awk -v key="${AUTH_KEY}" '
-      index($0, key "=") == 1 { print key "=" ENVIRON["UPSERT_VAL"]; next }
-      { print }
-    ' "${SECRETS_FILE}" >"${tmp}"; then
-    # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-    if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
-    echo "render-claude-auth: failed to rewrite ${SECRETS_FILE}" >&2
+  # Resolved first: a linked file is rewritten where it lives, and the delete guard takes absolute paths only.
+  # The temporary copy sits beside that file → the rename is atomic, and a stopped run leaves the old file whole.
+  if ! {
+    rewrite_target="$(readlink -f -- "${SECRETS_FILE}")" \
+      && rewrite_tmp="$(mktemp "${rewrite_target}.XXXXXX")" \
+      && UPSERT_VAL="${oauth_value}" awk -v key="${AUTH_KEY}" '
+        index($0, key "=") == 1 { print key "=" ENVIRON["UPSERT_VAL"]; next }
+        { print }
+      ' "${rewrite_target}" >"${rewrite_tmp}" \
+      && mv -f -- "${rewrite_tmp}" "${rewrite_target}"
+  }; then
+    echo "render-claude-auth: failed to rewrite ${SECRETS_FILE} (left unchanged)" >&2
     exit 8
   fi
-  cat "${tmp}" >"${SECRETS_FILE}"
-  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-  if ga_guard_path "${tmp}"; then rm -f -- "${tmp:?}"; fi
 else
   # Guarantee a line boundary before append: a last line without a trailing
   # newline would else merge the new key onto it (both keys lost on source).
