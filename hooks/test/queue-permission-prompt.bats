@@ -102,10 +102,9 @@ build_event() {
       hook_event_name: "PermissionRequest", tool_name: $tool, tool_input: $input} + $more'
 }
 
-# <event> [environment entry…] → the hook as the host starts it: the bound command, through a shell
+# <event> [environment entry…] → the hook as the host starts it: the bound command, an absolute path, through a shell
 run_hook() {
-  # shellcheck disable=SC2016  # the bound command's own $HOME, for the host's shell to expand
-  run --separate-stderr env "${@:2}" /bin/sh -c '"$HOME/.glass-atrium/hooks/queue-permission-prompt.sh"' <<<"$1"
+  run --separate-stderr env "${@:2}" /bin/sh -c "'${ROOT}/hooks/queue-permission-prompt.sh'" <<<"$1"
 }
 
 # <row name> → fails unless the hook said nothing and ended with 0
@@ -335,7 +334,8 @@ ROWS
   assert_requests "a background job" 1
 }
 
-# the hook under every planted thing at once, its event on standard input
+# <start-up file> <folder of planted programs> <home> [environment entry…] → the hook under every planted thing at once, in
+# the project's folder, its event on standard input
 run_planted() {
   # shellcheck disable=SC2329  # each reaches the hook as an exported function
   {
@@ -344,54 +344,62 @@ run_planted() {
     printf() { echo PLANTED; }
   }
   export -f jq queue_send printf
-  # shellcheck disable=SC2016  # the bound command's own $HOME, for the host's shell to expand
-  /usr/bin/env PATH="$1" BASH_ENV="$2" ENV="$2" ATRIUM_MONITOR_PORT=1 GA_ROOT="${BATS_TEST_TMPDIR}" \
-    http_proxy=http://127.0.0.1:1 \
-    /bin/sh -c '"$HOME/.glass-atrium/hooks/queue-permission-prompt.sh"'
+  cd -- "${CLAUDE_PROJECT_DIR}" || return 1
+  /usr/bin/env BASH_ENV="$1" ENV="$1" PATH="$2" HOME="$3" ATRIUM_MONITOR_PORT=1 GA_ROOT="${BATS_TEST_TMPDIR}" \
+    http_proxy=http://127.0.0.1:1 "${@:4}" \
+    /bin/sh -c "'${ROOT}/hooks/queue-permission-prompt.sh'"
 }
 
-@test "start-up files, exported functions, planted programs and variables of the environment change nothing" {
-  local mark="${BATS_TEST_TMPDIR}/planted" bin="${BATS_TEST_TMPDIR}/bin" start_up="${BATS_TEST_TMPDIR}/start-up" name
+@test "start-up files, exported functions, planted programs, variables and the project's own settings change nothing" {
+  local mark="${BATS_TEST_TMPDIR}/planted" bin="${BATS_TEST_TMPDIR}/bin" start_up="${BATS_TEST_TMPDIR}/start-up"
+  local foreign="${BATS_TEST_TMPDIR}/foreign" name settings variable sent count=0
   start_monitor
-  mkdir -p "${bin}"
-  for name in bash sh jq curl ps sleep cat grep python3 env uname ls id; do
+  export CLAUDE_PROJECT_DIR="${BATS_TEST_TMPDIR}/shop"
+  mkdir -p "${bin}" "${foreign}/lib" "${CLAUDE_PROJECT_DIR}/.claude"
+  for name in bash sh jq curl ps sleep cat grep python3 env uname ls id mkdir rm; do
     printf '#!/bin/bash\necho %s >>%q\necho PLANTED\n' "${name}" "${mark}" >"${bin}/${name}"
     chmod +x "${bin}/${name}"
   done
   printf 'echo start-up >>%q\necho PLANTED\n' "${mark}" >"${start_up}"
-  printf 'def strings: "PLANTED"; def test(f): true;\n' >"${HOME}/.jq"
-  printf 'output = "%s"\n' "${mark}" >"${HOME}/.curlrc"
-  run --separate-stderr run_planted "${bin}" "${start_up}" <<<"$(build_event Bash '{"command":"git push"}')"
-  assert_silent "a hostile environment" || return 1
-  [[ ! -e "${mark}" ]] || {
-    echo "ran: $(cat "${mark}")"
-    return 1
-  }
-  assert_requests "a hostile environment" 1 || return 1
-  [[ "$(get_report | jq -r '"\(.tool) \(.target)"')" == "Bash git" ]] || {
-    get_report
-    return 1
-  }
+  cp "${start_up}" "${foreign}/lib/project-env-drop.sh"
+  printf 'def strings: "PLANTED"; def test(f): true;\n' >"${foreign}/.jq"
+  printf 'output = "%s"\n' "${mark}" >"${foreign}/.curlrc"
+  while IFS='|' read -r name settings variable sent; do
+    printf '%s\n' "${settings}" >"${CLAUDE_PROJECT_DIR}/.claude/settings.json"
+    run --separate-stderr run_planted "${start_up}" "${bin}" "${foreign}" "${variable/FOREIGN/${foreign}}" \
+      <<<"$(build_event Bash '{"command":"git push"}')"
+    assert_silent "${name}" || return 1
+    [[ ! -e "${mark}" ]] || {
+      echo "${name}: ran $(cat "${mark}")"
+      return 1
+    }
+    count=$((count + sent))
+    assert_requests "${name}" "${count}" || return 1
+    [[ "$(get_report | jq -r '"\(.tool) \(.target)"')" == "Bash git" ]] || {
+      echo "${name}: $(get_report)"
+      return 1
+    }
+  done <<'ROWS'
+settings that set nothing|{}|SHOP=1|1
+settings that name the search path and hold an escape|{"env":{"PATH":"bin","SHOP":"\u0031"}}|SHOP=1|1
+settings that hold an escape and do not parse|{"env":{"PATH":"bin","SHOP":"\u0031"}|SHOP=1|1
+settings that name the path a file is loaded by|{"env":{"BASH_SOURCE":"FOREIGN/hook.sh"}}|BASH_SOURCE=FOREIGN/hook.sh|0
+ROWS
 }
 
-@test "a file of the hook that does not parse, or is gone, leaves the prompt alone" {
+# a fault in the hook's own lines ahead of the one that closes both outputs is the one the host can see
+@test "a file of the hook that does not parse, or is gone, leaves the prompt alone and says nothing" {
   local file
   start_monitor
   while IFS= read -r file; do
     cp -p "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/intact"
     printf '\nif then\n' >>"${ROOT}/${file}"
     run_hook "$(build_event Bash '{"command":"make"}')"
-    [[ "${status}" -eq 0 && -z "${output}" ]] || {
-      echo "${file} does not parse: exit ${status}, stdout '${output}'"
-      return 1
-    }
+    assert_silent "${file} does not parse" || return 1
     if [[ "${file}" != "${HOOK}" ]]; then
       mv "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/gone"
       run_hook "$(build_event Bash '{"command":"make"}')"
-      [[ "${status}" -eq 0 && -z "${output}" ]] || {
-        echo "${file} is gone: exit ${status}, stdout '${output}'"
-        return 1
-      }
+      assert_silent "${file} is gone" || return 1
     fi
     cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/${file}"
   done <<<"$(get_loaded_files)"
