@@ -41,7 +41,7 @@ teardown() {
 # Create a mock binary that records one identity line per invocation and formats
 # its last argument (the target file) deterministically — the SAME transform for
 # both the local-binary and npx paths, so "outcome preserved" holds either way.
-# It leaves its working directory in shim-cwd and exits with $3 (default 0).
+# It leaves its working directory in shim-cwd and its target in shim-target, and exits with $3 (default 0).
 make_shim() {
   local dest="${1}" tag="${2}" code="${3:-0}"
   cat >"${dest}" <<SHIM
@@ -50,6 +50,7 @@ printf '%s\n' "${tag}" >>"${WORK}/calls.log"
 pwd -P >"${WORK}/shim-cwd"
 target=""
 for a in "\$@"; do target="\$a"; done
+printf '%s\n' "\$target" >"${WORK}/shim-target"
 [[ -n "\$target" && -f "\$target" ]] && printf 'const x = 1;\n' >"\$target"
 exit ${code}
 SHIM
@@ -248,13 +249,18 @@ count_tag() {
   make_repo "${listed}/nested" UNLISTED
   make_repo "${WORK}/claiming" UNLISTED
   git -C "${WORK}/claiming" config core.worktree "${listed}"
+  make_repo "${listed}/detached" UNLISTED
+  git -C "${listed}/detached" config core.worktree "${WORK}/beside"
   ln -s "${WORK}/beside/src" "${listed}/link"
+  ln -s "${listed}/src" "${WORK}/beside/src/link"
   set_trust_list "${listed}"
   local -a rows=(
     "beside the listed one|${WORK}/beside/src/app.js"
     "nested in the listed one|${listed}/nested/src/app.js"
     "whose config names the listed root as its work tree|${WORK}/claiming/src/app.js"
+    "nested in the listed one, whose config names a folder elsewhere|${listed}/detached/src/app.js"
     "reached through a link in the listed one|${listed}/link/app.js"
+    "named by a parent step behind its link into the listed one|${WORK}/beside/src/link/../app.js"
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r name file <<<"${row}"
@@ -272,16 +278,18 @@ count_tag() {
   }
 }
 
-@test "a file of a listed repository is formatted by that repository's tools, run inside it, from any working directory" {
+@test "a file of a listed repository is formatted by that repository's tools, run inside it, from any working directory and by any path" {
   local listed="${WORK}/listed" other="${WORK}/other" row name cwd file tool_cwd
   make_repo "${listed}" LISTED
   make_repo "${other}" UNLISTED
+  ln -s "${listed}/src" "${other}/link"
   set_trust_list "${listed}"
   local -a rows=(
     "its root|${listed}|${listed}/src/app.js|${listed}"
     "a folder inside it|${listed}/src|${listed}/src/app.js|${listed}/src"
     "an unlisted repository|${other}|${listed}/src/app.js|${listed}"
     "an unlisted repository, by a relative path|${other}/src|../../listed/src/app.js|${listed}"
+    "an unlisted repository, through its link|${other}|${other}/link/app.js|${listed}"
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r name cwd file tool_cwd <<<"${row}"
@@ -294,6 +302,11 @@ count_tag() {
     }
     [[ "$(cat "${listed}/src/app.js")" == "const x = 1;" && "$(cat "${WORK}/shim-cwd")" == "${tool_cwd}" ]] || {
       echo "from ${name}: file=$(cat "${listed}/src/app.js") formatter ran in $(cat "${WORK}/shim-cwd")"
+      return 1
+    }
+    # A formatter looks for config upward from the path it gets: only the physical one stays inside the listed repository.
+    [[ "$(cat "${WORK}/shim-target")" == "${listed}/src/app.js" ]] || {
+      echo "from ${name}: the formatter got $(cat "${WORK}/shim-target")"
       return 1
     }
   done

@@ -6,7 +6,8 @@
 # binary, and a JS formatter config such as prettier.config.js). The hook formats only a
 # project the user trusts (hook_project_tools_trusted: GA_HOOK_PROJECT_TOOLS=1, or the
 # project root listed in the trust file); any other project is left unformatted. One root,
-# the edited file's repository wherever the hook runs, serves trust, config and binary alike.
+# the edited file's repository wherever the hook runs, serves trust, config and binary alike,
+# and is looked up from the same physical path the formatter gets.
 #
 # Binary resolution: prefer the project-local node_modules/.bin binary (a direct
 # exec) over `npx <pkg>`, which re-resolves the package and spawns an extra wrapper
@@ -33,12 +34,19 @@ case "${FILE_PATH}" in
   *) exit 0 ;;
 esac
 
+# git follows links, a formatter looks for config along the path it is given → both get the physical path.
+[[ "${FILE_PATH}" == /* ]] || FILE_PATH="$(pwd -P)/${FILE_PATH}"
+FILE_DIR="$(cd -P -- "${FILE_PATH%/*}/" 2>/dev/null && pwd -P)" || exit 0
+# `..` behind a link is one folder on disk and another as text → which file was edited is unknown → skip.
+TEXT_DIR="$(cd -L -- "${FILE_PATH%/*}/" 2>/dev/null && pwd -P)" || exit 0
+[[ "${TEXT_DIR}" -ef "${FILE_DIR}" ]] || exit 0
+FILE_PATH="${FILE_DIR%/}/${FILE_PATH##*/}"
+
 PROJECT_ROOT="$(hook_get_project_root "${FILE_PATH}")"
 CWD_ROOT="$(hook_get_project_root "${PWD}/.")"
 if [[ -z "${PROJECT_ROOT}" ]]; then
   # No repository on either side → the working directory is the project of a file below it.
   [[ -z "${CWD_ROOT}" ]] || exit 0
-  FILE_DIR="$(cd -P -- "$(dirname -- "${FILE_PATH}")" 2>/dev/null && pwd -P)" || exit 0
   PROJECT_ROOT="$(pwd -P)"
   [[ "${FILE_DIR}/" == "${PROJECT_ROOT%/}/"* ]] || exit 0
 fi
@@ -56,7 +64,6 @@ fi
 # npx takes its binary and npm config, and Biome its config, from the working directory
 # → the formatter runs inside the edited file's project.
 if [[ "${CWD_ROOT}" != "${PROJECT_ROOT}" ]]; then
-  [[ "${FILE_PATH}" == /* ]] || FILE_PATH="${PWD}/${FILE_PATH}"
   cd -- "${PROJECT_ROOT}" || exit 0
 fi
 
