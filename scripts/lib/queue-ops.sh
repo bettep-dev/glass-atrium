@@ -51,11 +51,14 @@ readonly QUEUE_ATTACHMENT_BYTES_MAX=10485760
 readonly QUEUE_CREDENTIAL_NAME_SHAPE='^(id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|.*\.(pem|key|p12|pfx|kdbx|keychain(-db)?))$'
 # the adapter's tool descriptions the CLI's usage text shares, by tool name; the relay text cap is the monitor's
 # (schemas.ts → RELAY_TEXT_MAX, test-bound)
-# shellcheck disable=SC2034  # read by both front ends
-readonly QUEUE_TOOL_DESCRIPTIONS='{
+IFS= read -r -d '' QUEUE_TOOL_DESCRIPTIONS <<'JSON' || true # GA-ABSORB[benign]: status 1 at the text's end
+{
   "claim":"Fetch and acknowledge what was delivered to this session: everything, or one item by its item id and msg id. A delivered item whose fetch or ack failed is listed under unclaimed with its item id, msg id and failing step: claim it again by those ids.",
   "sessions":"List the peer sessions a relay may reach.",
-  "relay":"Relay a text of at most 4000 characters to peer sessions, each named by a name or id prefix that sessions lists."}'
+  "relay":"Relay a text of at most 4000 characters to peer sessions, each named by a name or id prefix that sessions lists. A result with isLastHop true: no relay can answer it until its recipient's hop count clears."}
+JSON
+# shellcheck disable=SC2034  # read by both front ends
+readonly QUEUE_TOOL_DESCRIPTIONS
 
 # JSON on stdin → one compact document per value, every C1 control, U+2028 / U+2029 and the tag brackets as \u escapes;
 # jq escapes C0 → no string can begin a visual line or carry a raw tag, and the values decode unchanged
@@ -843,33 +846,43 @@ queue_get_peers() {
     || queue_put_error 1 malformed "the monitor's peers reply is malformed"
 }
 
-# <text> <linked doc ids, comma-separated or empty> <recipient…> → {sendId, hop, copies: [{id, sessionIdPrefix}]}; each
-# recipient a name or id prefix the peers read lists, the session id applied last
+# <text> <linked doc ids, comma-separated or empty> <item id of the received relay it answers, or empty> <recipient…> →
+# {sendId, hop, isLastHop, copies: [{id, sessionIdPrefix}]}; each recipient a name or id prefix the peers read lists
 queue_create_relay() {
-  local text="$1" docs="${2:-}" session_id recipient recipients='[]' body reply
-  (($# >= 3)) || {
+  local text="$1" docs="${2:-}" answers="${3:-}" session_id body reply
+  (($# >= 4)) || {
     queue_put_error 64 invalid "relay takes a text, its linked doc ids and 1 or more recipients"
     return
   }
-  shift 2
+  shift 3
   [[ -z "${docs}" || "${docs}" =~ ^[1-9][0-9]{0,15}(,[1-9][0-9]{0,15})*$ ]] || {
     queue_put_error 64 invalid "linked doc ids must be positive integers, comma-separated"
     return
   }
+  [[ -z "${answers}" ]] || queue_check_item_id "${answers}" || return
   session_id="$(queue_require_session_id)" || {
     queue_put_back "$?" "${session_id}"
     return
   }
-  for recipient in "$@"; do
-    recipients="$(jq -nc --argjson all "${recipients}" --arg recipient "${recipient}" '$all + [$recipient]')"
-  done
-  body="$(jq -nc --argjson recipients "${recipients}" --arg text "${text}" --arg docs "${docs}" \
-    --arg sessionId "${session_id}" '{$recipients, $text}
-      + ($docs | if . == "" then {} else {linkedDocIds: (split(",") | map(tonumber))} end) + {$sessionId}')"
+  body="$(queue_build_relay_body "${session_id}" "${text}" "${docs}" "${answers}" "$@")"
   reply="$(queue_call_monitor POST /api/queue/relay "${body}")" || {
     queue_put_back "$?" "${reply}"
     return
   }
-  jq -c '{sendId, hop, copies: (.copies | arrays | map(objects | {id, sessionIdPrefix}))}' <<<"${reply}" 2>/dev/null \
+  jq -c '{sendId, hop, isLastHop, copies: (.copies | arrays | map(objects | {id, sessionIdPrefix}))}' <<<"${reply}" 2>/dev/null \
     | queue_print_json || queue_put_error 1 malformed "the monitor's relay reply is malformed"
+}
+
+# <session id> <text> <linked doc ids or empty> <answered item id or empty> <recipient…> → the request body, an empty
+# value's field left out, the session id applied last
+queue_build_relay_body() {
+  local session_id="$1" text="$2" docs="$3" answers="$4" recipient recipients='[]'
+  shift 4
+  for recipient in "$@"; do
+    recipients="$(jq -nc --argjson all "${recipients}" --arg recipient "${recipient}" '$all + [$recipient]')"
+  done
+  jq -nc --argjson recipients "${recipients}" --arg text "${text}" --arg docs "${docs}" --arg answers "${answers}" \
+    --arg sessionId "${session_id}" '{$recipients, $text}
+      + ($docs | if . == "" then {} else {linkedDocIds: (split(",") | map(tonumber))} end)
+      + ($answers | if . == "" then {} else {answersItemId: tonumber} end) + {$sessionId}'
 }
