@@ -395,6 +395,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   own card, with the whole reason, until the next attempt.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
+- A drawer opened from the ⓘ in a line of small text, as in that lane's head,
+  reads at 15 px like every other drawer. It read at 13 px.
 - On Task results, a "Close caveat" that does not go through says so under its
   record, with the next step and the server's answer, until the next attempt.
 - Task results shows every record that needs you. In a window with more than 50
