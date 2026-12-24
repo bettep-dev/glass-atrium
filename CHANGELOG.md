@@ -394,9 +394,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Task results shows every record that needs you. In a window with more than 50
   of them, the ones past the 50th were on no page; they now stand in the "Needs
   you" list of the page that holds them.
-- Task results no longer shows one time window's figures under another's name.
-  While a newly chosen window loads its cards read as loading, and a read that
-  fails says so instead of leaving the old figures in place.
+- Task results no longer shows one time window's figures under another's name,
+  nor the records of one filter under another. While a new choice loads, its
+  cards and the record list read as loading, and a read that fails says so
+  instead of leaving the old figures or records in place.
 - A link in a record's text on Task results no longer takes you off the page. A
   link to another site opens in a new tab; one to a place in the text or to a
   file path, which led to the Dashboard or to a missing page, reads as plain

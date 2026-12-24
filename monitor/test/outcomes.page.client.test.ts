@@ -65,6 +65,9 @@ function answer(body: unknown, status = 200): Answer {
   return { ok: status < 400, status, statusText: "", json: async () => body, text: async () => JSON.stringify(body) };
 }
 
+const refuse = () => answer({ error: "internal" }, 500);
+const neverAnswer = () => new Promise<Answer>(() => undefined);
+
 // every stubbed answer settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
 const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 0)); });
 
@@ -112,12 +115,11 @@ describe("a Close caveat that did not go through", () => {
     return answer(url.pathname === "/api/outcomes/search" ? { rows: CAVEATS, total: CAVEATS.length } : {});
   };
   const closeIt = () => answer({ id: 7, closed: true, closed_at: "2026-06-02T10:00:00.000Z" });
-  const refuseIt = () => answer({ error: "internal" }, 500);
   const getAlertText = () => Array.from(document.querySelectorAll('[role="alert"], [role="status"]'), (region) => region.textContent).join(" ");
   const FAILED_CLOSE = /(couldn.t|could not|not|failed to) close/i;
 
   const rows = [
-    { name: "an error answer", close: refuseIt, reason: /server hit an error/i },
+    { name: "an error answer", close: refuse, reason: /server hit an error/i },
     { name: "a refusal that names its cause", close: () => answer({ error: "invalid_result" }, 400), reason: /invalid_result/ },
     { name: "no answer at all", close: () => { throw new TypeError("Failed to fetch"); }, reason: /did not answer/i },
     { name: "an answer that names no closing time", close: () => answer({ id: 7 }), reason: /retry/i },
@@ -135,7 +137,7 @@ describe("a Close caveat that did not go through", () => {
   }
 
   test("the words stand with their own record, not with another one", async () => {
-    await openPage(buildServer([refuseIt]));
+    await openPage(buildServer([refuse]));
 
     await press(findButtons(/^Close caveat$/)[0], "Close caveat");
 
@@ -145,7 +147,7 @@ describe("a Close caveat that did not go through", () => {
   });
 
   test("the words outlast a refresh of the page", async () => {
-    await openPage(buildServer([refuseIt]));
+    await openPage(buildServer([refuse]));
     await press(findButtons(/^Close caveat$/)[0], "Close caveat");
 
     await press(findButtons(/^Refresh task results$/)[0], "Refresh");
@@ -154,7 +156,7 @@ describe("a Close caveat that did not go through", () => {
   });
 
   test("a second attempt that closes the caveat takes the words away", async () => {
-    await openPage(buildServer([refuseIt, closeIt]));
+    await openPage(buildServer([refuse, closeIt]));
     await press(findButtons(/^Close caveat$/)[0], "Close caveat");
     assert.match(getPageText(), FAILED_CLOSE);
 
@@ -198,6 +200,32 @@ describe("a window with more records that need the owner than one read returns",
     assert.deepEqual(missing, [], `${missing.length} records are drawn on no page`);
     for (const records of pages) assert.equal(new Set(records).size, records.length, "a record stands once on a page");
   });
+
+  const acts = [
+    { name: "ordering by time", act: () => press(findButtons(/^Time$/)[0], "Time") },
+    { name: "turning the page", act: () => press(findButtons(/^Next page$/)[0], "Next page") },
+    { name: "refreshing", act: () => press(findButtons(/^Refresh task results$/)[0], "Refresh") },
+  ];
+  const lates = [
+    { name: "while the reads are in flight", late: neverAnswer },
+    { name: "when the reads fail", late: refuse },
+  ];
+  for (const { name, act } of acts) {
+    for (const { name: when, late } of lates) {
+      test(`${name} matches the same records, so ${when} they stay on the page under their full count`, async () => {
+        let isLate = false;
+        await openPage((url, method) => (isLate ? late() : server(url, method)));
+        const drawn = readRecords();
+        assert.ok(drawn.length > 0, "the page draws records");
+
+        isLate = true;
+        await act();
+
+        assert.deepEqual(readRecords(), drawn);
+        assert.equal(findWords("Needs you · ")?.textContent, `Needs you · 10 of ${FAILED.length}`);
+      });
+    }
+  }
 });
 
 describe("choosing another time window", () => {
@@ -215,7 +243,6 @@ describe("choosing another time window", () => {
     }
     return answer(url.pathname === "/api/outcomes/search" ? { rows: [], total: needsYou } : {});
   };
-  const refuse = () => answer({ error: "internal" }, 500);
   const isRunCount = (url: URL) => url.pathname.endsWith("/cross-analysis");
   const chooseSevenDays = () => press(findButtons(/^7d$/)[0], "7d");
 
@@ -223,7 +250,7 @@ describe("choosing another time window", () => {
     { name: "every read for it fails", sevenDays: refuse, says: /couldn.t load/i },
     { name: "the run counts fail and the needs-you count lands", sevenDays: (url, method) => (isRunCount(url) ? refuse() : answerWindow(url, method)), says: /couldn.t load/i },
     { name: "the needs-you count fails and the run counts land", sevenDays: (url, method) => (isRunCount(url) ? answerWindow(url, method) : refuse()), says: /couldn.t load/i },
-    { name: "its reads are still in flight", sevenDays: () => new Promise(() => undefined), says: /loading/i },
+    { name: "its reads are still in flight", sevenDays: neverAnswer, says: /loading/i },
   ];
   for (const row of rows) {
     test(`${row.name}: Status shows no figure of a window it does not name, and says what is missing`, async () => {
@@ -238,21 +265,52 @@ describe("choosing another time window", () => {
       assert.match(getPageText(), row.says);
     });
   }
+});
 
-  test("the ledger keeps no needs-you record of the window before when their read for the new one fails", async () => {
-    const LEDGER = { 30: [buildRow(1, "fail", "older failure")], 7: [buildRow(2, "done", "recent run")] };
-    await openPage((url) => {
-      if (url.pathname !== "/api/outcomes/search") return answer({});
-      if (getDays(url) === 7 && url.searchParams.has("needs_attention")) return refuse();
-      return answer({ rows: LEDGER[getDays(url)], total: 1 });
-    });
-    assert.match(getPageText(), /older failure/);
+describe("the record list after a choice that matches other records", () => {
+  const buildFailures = (firstId: number, count: number, name: string) =>
+    Array.from({ length: count }, (_, i) => buildRow(firstId + i, "fail", `${name} failure ${i + 1}`));
+  const EARLIER = buildFailures(1, 20, "earlier");
+  const CHOSEN = buildFailures(101, 3, "chosen");
+  const isChosen = (url: URL) => url.searchParams.get("days") === "7" || url.searchParams.has("agent");
+  const isNeedsYouRead = (url: URL) => url.searchParams.has("needs_attention");
+  const isListRead = (url: URL) => !isNeedsYouRead(url);
 
-    await chooseSevenDays();
+  const choices = [
+    { name: "another window", choose: () => press(findButtons(/^7d$/)[0], "7d") },
+    {
+      name: "an agent filter",
+      choose: async () => {
+        await press(findButtons(/^Agent\s*All$/)[0], "Agent filter");
+        await press(findButtons(/^dev-shell$/)[0], "dev-shell");
+      },
+    },
+  ];
+  const reads = [
+    { name: "its needs-you read fails", isLate: isNeedsYouRead, late: refuse, says: /chosen failure 3/ },
+    { name: "its needs-you read is in flight", isLate: isNeedsYouRead, late: neverAnswer, says: /chosen failure 3/ },
+    { name: "its list read fails", isLate: isListRead, late: refuse, says: /couldn.t load/i },
+    { name: "its list read is in flight", isLate: isListRead, late: neverAnswer, says: /loading/i },
+  ];
+  for (const { name: choice, choose } of choices) {
+    for (const { name, isLate, late, says } of reads) {
+      test(`${choice}: when ${name}, no record from before the choice is left, and the page says what it has`, async () => {
+        await openPage((url) => {
+          if (url.pathname === "/api/agents/summary") return answer({ agents: [{ agent_id: "glass-atrium-dev-shell" }] });
+          if (url.pathname !== "/api/outcomes/search") return answer({});
+          if (isChosen(url) && isLate(url)) return late();
+          const matched = isChosen(url) ? CHOSEN : EARLIER;
+          return answer({ rows: matched, total: matched.length });
+        });
+        assert.match(getPageText(), /earlier failure/);
 
-    assert.match(getPageText(), /recent run/);
-    assert.doesNotMatch(getPageText(), /older failure/);
-  });
+        await choose();
+
+        assert.doesNotMatch(getPageText(), /earlier failure/);
+        assert.match(getPageText(), says);
+      });
+    }
+  }
 });
 
 describe("a link in a record's body", () => {

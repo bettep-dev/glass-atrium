@@ -14,7 +14,7 @@ import {
   getChartIndexAtRatio, getChartTicks, getErrorCopy, getFetchError, getFreshnessVerdict, getRegionSummary,
   getRegionView, getRovingIndex, getRowFocusProps, getSharedFailure, getViewState, getWriterCount, getWriterOpenCount,
   getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionKeyRequest,
-  putRegionRequest, resolveResultMeta, reviewFlagReasons, setViewState, watchViewState,
+  resolveResultMeta, reviewFlagReasons, setViewState, watchViewState,
 } from "../ui.js";
 
 const {
@@ -29,7 +29,7 @@ const {
 const ATTRIBUTION_SOURCE_BUDGET_TRUNCATION = 'budget-truncation';
 
 // A bookmarked 'all' window is kept as a wire sentinel (route parseDaysParam accepts only {7,30,90,'all'}).
-// filter.days is the tri-state number {7,30,90} | 'all' → buildSearchUrlO's String(filter.days) serialises it as-is.
+// filter.days is the tri-state number {7,30,90} | 'all' → buildLedgerScopeO's String(filter.days) serialises it as-is.
 const OUTCOME_ALL_PERIOD = 'all';
 
 // task_type — core-outcome-record.md enum (9 values). The backend takes one value per axis → FE single-select.
@@ -505,6 +505,9 @@ function ScreenOutcomes() {
     setPage(0);
   }, []);
 
+  // the key both ledger reads hold their rows under → Needs-you never joins rows read for two different choices
+  const ledgerScope = buildLedgerScopeO(filter, includeAll);
+
   // Explorer fetch — reruns on filter / sort / page / refresh changes.
   useEffectO(() => {
     const searchUrl = buildSearchUrlO(filter, sort, page, PAGE_LIMIT_DEFAULT, includeAll);
@@ -512,7 +515,7 @@ function ScreenOutcomes() {
     filterAbortRef.current?.abort();
     filterAbortRef.current = ctrl;
 
-    setSearchState((s) => putRegionRequest(s, searchUrl, ctrl));
+    setSearchState((s) => putRegionKeyRequest(s, ledgerScope, ctrl));
 
     fetchJsonO(searchUrl, ctrl.signal)
       .then((data) => {
@@ -531,7 +534,7 @@ function ScreenOutcomes() {
 
   // Independent of page — Needs-you is the same whole-window set on every page, so it is not re-requested on a page hop.
   useEffectO(() => {
-    return runRegionFetchO(setNeedsYouState, buildNeedsYouUrlO(filter, sort, PAGE_LIMIT_DEFAULT, includeAll));
+    return runRegionFetchO(setNeedsYouState, buildNeedsYouUrlO(filter, sort, PAGE_LIMIT_DEFAULT, includeAll), { key: ledgerScope });
   }, [filter, sort, refreshTick, includeAll]);
 
   // Analysis fetch — reruns on window change. Separate AbortController → independent of the explorer wave.
@@ -3067,14 +3070,18 @@ function setIncludeAllParamO(params, includeAll) {
   return params;
 }
 
+// The records a ledger read matches: window, filters, registry scope — page and sort only slice and order them.
+function buildLedgerScopeO(filter, includeAll) {
+  const params = new URLSearchParams({ days: String(filter.days) });
+  setOptionalAxesO(params, filter);
+  return setIncludeAllParamO(params, includeAll).toString();
+}
+
 function buildSearchUrlO(filter, sort, page, limit, includeAll) {
-  const params = new URLSearchParams();
-  params.set('days',   String(filter.days));
+  const params = new URLSearchParams(buildLedgerScopeO(filter, includeAll));
   params.set('limit',  String(limit));
   params.set('offset', String(page * limit));
   params.set('sort',   sort);
-  setOptionalAxesO(params, filter);
-  setIncludeAllParamO(params, includeAll);
   return `/api/outcomes/search?${params.toString()}`;
 }
 
@@ -3113,15 +3120,16 @@ async function fetchJsonO(url, signal, method = 'GET') {
 }
 
 /**
- * One region fetch wave keyed by its URL — a refresh of the same URL keeps held data on screen until the answer settles.
+ * One region fetch wave — a refresh of the same key keeps held data on screen until the answer settles, another key drops it.
+ * @param options.key - names what was asked for; defaults to url — pass it where url also carries an order or a page
  * @param options.mapData - payload → region data
  * @param options.onData - runs only when this wave's answer lands (e.g. advancing the stamp time)
  * @param options.load - reads the wave's payload; defaults to one JSON fetch of url
  * @returns cleanup that aborts the wave; a superseded or aborted wave never lands
  */
-function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {}) {
+function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO, key = url } = {}) {
   const ctrl = new AbortController();
-  setter((s) => putRegionKeyRequest(s, url, ctrl));
+  setter((s) => putRegionKeyRequest(s, key, ctrl));
 
   load(url, ctrl.signal)
     .then((data) => {
