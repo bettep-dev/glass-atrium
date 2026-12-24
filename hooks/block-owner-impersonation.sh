@@ -38,7 +38,8 @@
 #   · a library call through a variable or a bare imported name: s = requests.Session(); s.delete(u) · delete(u)
 #   · a flag that a brace list or xargs supplies, a one-letter option inside a curl config, and a curl flag after an
 #     unquoted $(a; b)
-#   · a client that speaks_http does not name
+#   · a client that speaks_http does not name, and httpie's http with a scheme-less address behind a word that runs a
+#     command and is not in RUNS_COMMAND (stdbuf, caffeinate)
 # Every row but owner-actor also reads a name written with quotes or backslashes inside it (the text is matched a
 # second time with those characters removed), and the owner-trust rows a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
@@ -133,7 +134,10 @@ readonly CALL_REST='([^;|&"'"'"']|\\.|"([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"'|[<>]&|
 # xh and httpie: options, then the method word, then the address, which may have no scheme. http and https are English
 # words too, so they count only where a command name stands and with an address behind them.
 readonly LINE_BREAK=$'\v'
-readonly COMMAND_START="(^|[;&|({\`!\"'${LINE_BREAK}]|=[^[:space:]]*[[:space:]]|(then|do|else|if|while|time|exec|command)[[:space:]]|(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?)[[:space:]]*([^[:space:];|&(\"']*/)?"
+# Words that run the command behind their own arguments. timeout counts with its duration last, so that a sentence about a
+# timeout is none; a shell keyword counts in COMMAND_START only where a command could start, for the same reason.
+readonly RUNS_COMMAND="(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?|timeout[[:space:]]([^;|&]*[[:space:]])?[\$.0-9][^[:space:];|&]*[[:space:]]|-(exec|ok)(dir)?[[:space:]]"
+readonly COMMAND_START="(^|[;&|({\`!\"'${LINE_BREAK}]|=[^[:space:]]*[[:space:]]|${RUNS_COMMAND})[[:space:]]*((then|do|else|elif|if|while|until|time|exec|command)[[:space:]]+)*([^[:space:];|&(\"']*/)?"
 readonly ARG_GAP="[\"'\\\\,[:space:]]+"
 readonly OPTIONS="(-${CALL_REST}${ARG_GAP})?"
 readonly HTTP_COMMAND="${COMMAND_START}https?[[:space:]](${ARG_GAP})?${OPTIONS}((get|head|options|post|put|patch|delete)${ARG_GAP}${OPTIONS})?[^[:space:]\"',]*(${LOOPBACK}|:[0-9]|:/|[\$]|[^[:space:]\"'/]/api/)"
@@ -145,7 +149,7 @@ SENDER_ROWS=(
   "page-mutation=\.(put|delete)[[:space:]]*\(([^),]*|([^()]|\([^()]*\))*[^a-z_]url[\"'\`]?[[:space:]]*[=:][^),]*)${CHANGED_ROUTE}"
   "page-mutation=${CHANGED_ROUTE}.*(requests|httpx|aiohttp|axios|undici|session|client)[a-z_.]*(\([^)]*\))?[[:space:]]*\.(put|delete)[[:space:]]*\("
   # the method word of xh and httpie, and of a request line written to a socket
-  "page-mutation=((^|[^a-z0-9_.-])(xhs?|httpie)|${COMMAND_START}https?)${ARG_GAP}${OPTIONS}(put|delete)${ARG_GAP}${OPTIONS}[^[:space:]\"',]+${CHANGED_ROUTE}"
+  "page-mutation=((^|[^a-z0-9_.-])(xhs?|httpie([[:space:]]+https?)?)|${COMMAND_START}https?)${ARG_GAP}${OPTIONS}(put|delete)${ARG_GAP}${OPTIONS}[^[:space:]\"',]+${CHANGED_ROUTE}"
   "page-mutation=(put|delete)[[:space:]]+[^[:space:]\"']*${CHANGED_ROUTE}[^[:space:]]*[[:space:]]+http/[0-9]"
 )
 

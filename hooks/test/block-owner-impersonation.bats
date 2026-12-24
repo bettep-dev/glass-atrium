@@ -247,6 +247,13 @@ passed() {
     'owner-route@@grep -c x notes && http :4823/api/queue/owner/items'
     $'owner-route@@grep -c x notes\nhttp :4823/api/queue/owner/items'
     $'owner-route@@http \\\n  POST :4823/api/queue/owner/items/1/answer'
+    'owner-route@@timeout 5 http :4823/api/queue/owner/items'
+    'page-header@@timeout -k 1 "$LIMIT" http :4823 Sec-Fetch-Site:same-origin'
+    'owner-route@@until http --check-status :4823/api/queue/owner/items; do sleep 1; done'
+    'owner-route@@if false; then :; elif http :4823/api/queue/owner/items; then :; fi'
+    'owner-route@@if ! time http :4823/api/queue/owner/items; then echo down; fi'
+    'owner-route@@find . -maxdepth 0 -exec http :4823/api/queue/owner/items \;'
+    'page-mutation@@uvx --from httpie http DELETE :4823/api/agents/foo'
   )
   for row in "${rows[@]}"; do
     blocked "${row#*@@}" "${row%%@@*}"
@@ -262,6 +269,10 @@ passed() {
     'git commit -m "HTTP reads of /api/queue/owner/items stay closed"'
     'git commit -m "http and https count as clients on /api/improvement/17/approve"'
     "git commit -m \"Refuse the 'http' :4823 form of /api/queue/owner/items\""
+    'git commit -m "Wait until http localhost:4823/api/queue/owner/items answers"'
+    'git commit -m "Retry each time http localhost:4823/api/queue/owner/items is down"'
+    'git commit -m "Raise the timeout for http $BASE/api/queue/owner/items"'
+    'git commit -m "httpie http DELETE on /api/agents is a change"'
   )
   for command in "${commands[@]}"; do
     passed "${command}"
