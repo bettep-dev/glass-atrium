@@ -42,11 +42,21 @@ interface Doc { id: number; title: string; stage: string; audience: "exposed" | 
 
 const doc = (id: number, title: string, extra: Partial<Doc> = {}): Doc => ({ id, title, stage: "implementing", audience: "exposed", folderId: null, format: "txt", body: `Text of ${title}`, ...extra });
 
+interface Gated { gate: Promise<void> | null }
+
+/** Keeps the answers of that part of the service back until the returned function is called. */
+function hold(part: Gated): () => void {
+  let release = () => undefined as void;
+  part.gate = new Promise((open) => { release = open; });
+  return () => release();
+}
+
 /** The documents service as the screen sees it: newest first, one group per folder, a page per read. */
 function createDocService(seed: Doc[]) {
   const docs = seed.map((entry) => ({ ...entry }));
   const sent: Array<{ act: string; ids: number[] }> = [];
-  const memberRead: { gate: Promise<void> | null; isFailing: boolean } = { gate: null, isFailing: false };
+  const memberRead: Gated & { isFailing: boolean } = { gate: null, isFailing: false };
+  const change: Gated = { gate: null };
   const created_at = new Date().toISOString();
 
   const toRow = (entry: Doc) => ({
@@ -99,11 +109,13 @@ function createDocService(seed: Doc[]) {
 
     const entry = docs.find((candidate) => candidate.id === Number(tail));
     if (entry === undefined) return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
+    if (init.method === "PUT" || init.method === "DELETE") await change.gate;
     if (init.method === "PUT") entry.stage = (JSON.parse(init.body ?? "{}") as { doc_status: string }).doc_status;
+    if (init.method === "DELETE") docs.splice(docs.indexOf(entry), 1);
     return Response.json({ ...toRow(entry), body: entry.body, content_hash: `hash-${entry.id}` });
   };
 
-  return { docs, sent, memberRead, fetch };
+  return { docs, sent, memberRead, change, fetch };
 }
 type DocService = ReturnType<typeof createDocService>;
 
@@ -131,11 +143,14 @@ async function openDocuments(service: DocService, hash = "#clauded-docs", saniti
   await React.act(async () => root?.render(React.createElement(ScreenClaudedDocs)));
 }
 
+/** Lets everything already under way finish: the service answers in microtasks and jsdom follows a link in its next task. */
+const settle = () => React.act(async () => { await new Promise((next) => setTimeout(next, 5)); });
+
 /** Waits until the page reaches the state; the message names the state it never reached. */
 async function waitUntil(state: string, isReached: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     if (isReached()) return;
-    await React.act(async () => { await new Promise((next) => setTimeout(next, 5)); });
+    await settle();
   }
   assert.fail(`never reached: ${state} — the page reads: ${document.body.textContent?.replace(/\s+/g, " ").slice(-600)}`);
 }
@@ -155,6 +170,12 @@ const tick = (title: string) => press("input", `Select ${title}`);
 const pressButton = (name: string | RegExp) => press("button", name);
 async function pickStage(title: string, stage: string): Promise<void> {
   await pressButton(`Change stage of ${title}`);
+  await press('[role="menuitem"]', `Move to ${stage}`);
+}
+
+const getViewerDetails = () => getNamed("aside", "Document metadata");
+async function pickStageInViewer(stage: string): Promise<void> {
+  await React.act(async () => { getViewerDetails()?.querySelector<HTMLElement>('button[aria-label^="Change stage of "]')?.click(); });
   await press('[role="menuitem"]', `Move to ${stage}`);
 }
 
@@ -193,8 +214,7 @@ describe("an open group shows what an act on one of its documents did", () => {
   test("its documents stay listed while they are read again", async () => {
     const service = await openGroup();
     const listed = getListed();
-    let release = () => undefined as void;
-    service.memberRead.gate = new Promise((open) => { release = open; });
+    const release = hold(service.memberRead);
     await pickStage("Appendix", "Impl review");
     await waitUntil("the act is confirmed", () => isOnPage("#12 → Impl review"));
 
@@ -358,8 +378,7 @@ Closing words.
     await waitForBody();
     shown.length = 0;
     await press("a", link);
-    // jsdom follows a link in a later task → a timer set after the press runs behind it
-    await React.act(async () => { await new Promise((next) => setTimeout(next, 5)); });
+    await settle();
     return shown;
   }
 
@@ -465,4 +484,61 @@ test("a drawing written into a Markdown document reaches the page with every SVG
   const drawn = Array.from(document.querySelectorAll("svg")).find((node) => node.textContent?.includes("Throughput by week"));
   const written = new window.DOMParser().parseFromString(chart, "text/html").querySelector("svg");
   assert.deepEqual(getNames(drawn), getNames(written));
+});
+
+describe("an act answered late works on the document that is open by then", () => {
+  const openRow = async (title: string) => {
+    await press("tr *", title);
+    await waitUntil(`${title} is open`, () => isOnPage(`Text of ${title}`));
+  };
+  const openPlans = async (): Promise<DocService> => {
+    const service = createDocService([doc(1, "First plan"), doc(2, "Second plan")]);
+    await openDocuments(service);
+    return service;
+  };
+
+  const acts = [
+    { name: "a delete", told: "Deleted #1", start: async () => { await pressButton("Delete document"); await pressButton("Confirm delete"); } },
+    { name: "a stage change", told: "#1 → Impl review", start: () => pickStageInViewer("Impl review") },
+  ];
+  for (const act of acts) {
+    test(`${act.name} leaves another document opened meanwhile on screen`, async () => {
+      const service = await openPlans();
+      await openRow("First plan");
+      const release = hold(service.change);
+      await act.start();
+      await pressButton("Close viewer");
+      await openRow("Second plan");
+
+      release();
+      await waitUntil("the act is confirmed", () => isOnPage(act.told));
+      await settle();
+      assert.deepEqual(["First plan", "Second plan"].filter((title) => isOnPage(`Text of ${title}`)), ["Second plan"]);
+    });
+  }
+
+  test("a delete closes its own document when that was opened again meanwhile", async () => {
+    const service = await openPlans();
+    await openRow("First plan");
+    const release = hold(service.change);
+    await acts[0].start();
+    await pressButton("Close viewer");
+    await openRow("First plan");
+
+    release();
+    await waitUntil("the act is confirmed", () => isOnPage("Deleted #1"));
+    await waitUntil("the deleted document is closed", () => !isOnPage("Text of First plan"));
+  });
+
+  test("a stage change picked in the list is read by its document opened meanwhile", async () => {
+    const service = await openPlans();
+    await waitUntil("the list is read", () => getListed().length === 2);
+    const release = hold(service.change);
+    await pickStage("First plan", "Impl review");
+    await openRow("First plan");
+
+    release();
+    await waitUntil("the act is confirmed", () => isOnPage("#1 → Impl review"));
+    await waitUntil("the open document reads its new stage", () => getViewerDetails()?.textContent?.includes("Impl review") ?? false);
+  });
 });

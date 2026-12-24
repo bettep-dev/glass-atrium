@@ -296,6 +296,11 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	const viewerAbortRef = useRefCD(null);
 	const toastTimerRef = useRefCD(null);
 	const deleteTimerRef = useRefCD(null);
+	// the document open now → an act's late answer compares with it, not with the one open when the act began
+	const selectedIdRef = useRefCD(selectedId);
+	useEffectCD(() => {
+		selectedIdRef.current = selectedId;
+	}, [selectedId]);
 
 	const triggerRefresh = useCallbackCD(() => setRefreshTick((t) => t + 1), []);
 
@@ -484,13 +489,13 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					return;
 				}
 				showToast("ok", `Deleted #${id}`);
-				if (selectedId === id) setSelectedId(null);
+				if (selectedIdRef.current === id) setSelectedId(null);
 				triggerRefresh();
 			} catch (err) {
 				showToast("crit", `Couldn't delete — ${err?.message || err}`);
 			}
 		},
-		[selectedId, showToast, triggerRefresh],
+		[showToast, triggerRefresh],
 	);
 
 	// 2-step delete — a 1st click enters the pending state (3-second window), a 2nd click on the same id performs the actual DELETE.
@@ -792,7 +797,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				});
 				showToast("ok", `#${id} → ${entry.label}`);
 				triggerRefresh();
-				if (selectedId === id) loadViewerCD(id);
+				if (selectedIdRef.current === id) loadViewerCD(id);
 				return true;
 			} catch (err) {
 				showToast("crit", `Couldn't change stage — ${err?.message || err}`);
@@ -800,7 +805,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				return false;
 			}
 		},
-		[togglingIds, selectedId, showToast, triggerRefresh, loadViewerCD],
+		[togglingIds, showToast, triggerRefresh, loadViewerCD],
 	);
 
 	// multi-select toggle. Checkbox toggle · the setter always returns a new Set.

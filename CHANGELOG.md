@@ -389,6 +389,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- A delete or a stage change on the Documents page that is answered late no
+  longer touches another document opened meanwhile. The delete used to close it,
+  and the stage change put the first document in its place. A document opened
+  while its own stage change is on the way shows the new stage.
 - A drawing written as SVG into a Markdown document keeps its scale, gradients
   and clip paths on the Documents page. It used to be cut off or drawn at the
   wrong scale, with shapes filled from a gradient left out.
