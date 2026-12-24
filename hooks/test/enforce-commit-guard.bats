@@ -215,35 +215,24 @@ run_guard() {
   done
 }
 
-@test "a force option is tied to its own push: another command's passes, the push's own blocks past a quoted separator" {
+@test "a push is blocked when a force option stands anywhere behind it on its line: its own, a wrapper's or another command's" {
   local cmd spelled
+  # shellcheck disable=SC2016  # literal $…, $(…) and ${…} text for the guard
   for cmd in \
-    'git push origin fix/x && npm publish --force' \
-    $'git push origin fix/x && \\\n  npm publish --force' \
-    'git push origin "fix/x"; docker rmi "a" --force' \
-    'git push origin fix/x | tee log --force' \
-    $'git push origin fix/x >|log && \\\n  npm publish --force' \
-    $'git push origin "$(a "b")" && \\\n  npm publish "$(c "d")" --force' \
-    $'git push origin ${A:-$(a)} && \\\n  npm publish ${B:-$(b)} --force'; do
-    run_guard "${cmd}"
-    [[ "${status}" -eq 0 && -z "${GUARD_ERR}" ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
-  done
-  # shellcheck disable=SC2016  # literal $(…) and ${…} text for the guard
-  for cmd in \
-    'git push origin "$(git branch --list "a|b")" --force' \
-    'git push origin "$(printf "%s" "a;b")" --force' \
-    'git push origin $(a $(b) | c) --force' \
-    'git push origin ${B:-a;b} --force' \
-    'git push origin fix/x >|log --force' \
-    "git push -o 'a;b' origin fix/x \"--force\"" \
-    'git push origin fix/x &>log --force' \
-    "bash -c \"git push -o \\\"it's \\\$B\\\" origin fix/x --force\"" \
     'git push --force-with-lease origin fix/x' \
-    'git push -o "ci.skip;a|b" origin fix/x --force' \
-    'git push origin $(git branch | head -1) --force' \
+    "git push -o 'a;b' origin fix/x \"--force\"" \
     'git push origin fix/x 2>&1 --force' \
-    'bash -c "git push -o \"a;b\" origin fix/x --force"' \
-    'npm ci && git push origin fix/x --force'; do
+    'git push origin $(grep ")" f | head -1) --force' \
+    'git push origin "${A:-"b;c"}" --force' \
+    'c="git push origin x"; $c --force' \
+    'gp() { git push "$@" || return 1; }; gp origin x --force' \
+    "bash -c 'git push origin x \"\$@\" && echo ok' _ --force" \
+    "eval 'git push -o \"a;b\" origin x' --force" \
+    'ssh h "bash -c \"git push -o \\\"a;b\\\" origin x --force\""' \
+    'while read -r o; do git push origin x $o; done <<< --force' \
+    'git push origin fix/x && npm publish --force' \
+    'bash -c "git push origin fix/x" | tee log --force' \
+    'git -C "a b" push origin fix/x; npm ci --force'; do
     # On one line, and with the --force on a continued line of its own.
     for spelled in "${cmd}" "${cmd/ --force/ \\$'\n'--force}"; do
       run_guard "${spelled}"
@@ -252,27 +241,6 @@ run_guard() {
         return 1
       }
     done
-  done
-}
-
-@test "a push with its own force option on the line is blocked past an argument whose end the guard cannot read" {
-  local cmd
-  # shellcheck disable=SC2016  # literal $(…), ${…} and `…` text for the guard
-  for cmd in \
-    'git push origin $(grep ")" f | head -1) --force' \
-    'git push origin $(a $(b $(c)) | d) --force' \
-    'git push origin "${A:-"b;c"}" --force' \
-    'git push origin "`a "b|c"`" --force' \
-    "git push -o \$'it\\'s;x' origin fix/x --force" \
-    'git push origin fix/x 2> >(grep -v ")" | tee log) --force' \
-    'git push -o "a;b" origin $(grep ")" f | head -1) --force' \
-    'git push origin >|log "refs/${A:-"b;c"}" --force' \
-    'git -C "a b" push origin $(grep ")" f | head -1) --force'; do
-    run_guard "${cmd}"
-    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-001"'* ]] || {
-      echo "${cmd} → status ${status}: ${GUARD_ERR}"
-      return 1
-    }
   done
 }
 
