@@ -7,7 +7,7 @@ Responsibilities:
     stub; prompt-content authoring is out of scope.
 
 Per-agent rule membership lives on the registry row (`rules`), never in the
-body: both authored-text gates REFUSE a `> Rules:` header, so a stale one reused
+body: every authored-text gate REFUSES a `> Rules:` header, so a stale one reused
 from an old --body-file cannot be baked into a new agent.
 
 The row is also the delivery input for its `scoped/` entries:
@@ -20,10 +20,13 @@ project-instructions channel.
 
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
 
 from .paths import StorePaths
 from .readers import load_registry_agents
+from .secret_scan import scan_for_secrets
 from .validation import ValidationError
 
 # Matches the RETIRED `> Rules: ... (ALL + <SCOPE>)` header line. Membership now
@@ -66,6 +69,13 @@ _FENCE_RE = re.compile(r"^---[ \t]*$", re.MULTILINE)
 # `---` would make it odd; a smuggled block makes it 4+, both caught by > 2).
 _CANONICAL_FENCE_COUNT = 2
 
+# Longest `--description` accepted, in characters — a routing blurb, not a prompt.
+MAX_DESCRIPTION_CHARS = 1500
+
+# Text YAML can only read as this same string when it stands unquoted: a letter first,
+# a space inside (no bare `null` / `yes` / number), no `: `, no ` #`, no closing `:` or space.
+_PLAIN_SCALAR_RE = re.compile(r"[^\W\d_](?=.* )(?!.*(?:: | #|[: ]\Z)).*")
+
 
 # Fleet name prefix every shipped agent carries post-rename. A newly ADDed
 # agent must be BORN prefixed so every prefix-keyed consumer (paths.py
@@ -97,8 +107,8 @@ class BodyAnchorError(ValueError):
 
     The line is no longer emitted, no longer read, and carries a membership
     claim the registry row now owns, so a body or section bearing one is stale
-    input rather than a renderable header — both authored-text gates refuse it
-    on either path. Distinct from ValidationError so the CLI can map it to the
+    input rather than a renderable header — every authored-text gate refuses it.
+    Distinct from ValidationError so the CLI can map it to the
     same EXIT_HALT path with a body-specific message.
     """
 
@@ -131,6 +141,9 @@ def render_agent_md(
     reaches this renderer nowhere (it decides the DEV stanza step in add.py and
     the registry `rules` defaults, neither of which is body text).
 
+    `description` passes assert_description_safe here as well as at the CLI, so a
+    direct run_add cannot write one the command refuses.
+
     `body` ABSENT renders the minimal scaffold stub — byte-identical to the
     historical output apart from the retired `> Rules:` header, deliberately
     re-baselined here rather than discovered later. `body` PRESENT places the
@@ -141,6 +154,8 @@ def render_agent_md(
     No `model:` line is emitted: a new agent arrives unpinned and is pinned from
     the monitor's agent list.
     """
+    if description:
+        assert_description_safe(description)
     desc = (
         description
         or f"{name} agent (scaffolded by agent-lifecycle; body pending authoring)."
@@ -148,7 +163,7 @@ def render_agent_md(
     frontmatter = (
         "---\n"
         f"name: {name}\n"
-        f"description: {desc}\n"
+        f"description: {_build_description_value(desc)}\n"
         "tools: [Read, Glob, Grep, Edit, Write, Bash]\n"
         "maxTurns: 40\n"
         "---\n"
@@ -157,16 +172,28 @@ def render_agent_md(
     if body is None:
         # backward-compat: byte-identical to the historical minimal stub.
         domains_line = ", ".join(domains) if domains else "(none)"
-        return (
+        rendered = (
             frontmatter + f"# {name}\n"
             "\n"
             f"Scaffolded agent. Routing domains: {domains_line}.\n"
             "Body authoring is out of scope for the lifecycle scaffold.\n"
         )
-    # authored body: single trailing newline, frontmatter already emitted above.
-    rendered = frontmatter + f"{body.rstrip()}\n"
+    else:
+        # authored body: single trailing newline, frontmatter already emitted above.
+        rendered = frontmatter + f"{body.rstrip()}\n"
     _assert_single_frontmatter_block(rendered, name=name)
     return rendered
+
+
+def _build_description_value(description: str) -> str:
+    """Return `description` as one YAML scalar: unquoted where that is safe, else quoted.
+
+    A JSON string is a YAML double-quoted scalar, so json.dumps owns the escaping.
+    ensure_ascii stays off: YAML reads a JSON surrogate-pair escape as two characters.
+    """
+    if _PLAIN_SCALAR_RE.fullmatch(description):
+        return description
+    return json.dumps(description, ensure_ascii=False)
 
 
 def _assert_single_frontmatter_block(rendered: str, *, name: str) -> None:
@@ -187,14 +214,14 @@ def _assert_single_frontmatter_block(rendered: str, *, name: str) -> None:
             f"lines (expected exactly {_CANONICAL_FENCE_COUNT} — the single "
             "canonical frontmatter block) — a smuggled second frontmatter block "
             "could shadow the canonical tools allowlist; remove any `---` fence "
-            "from the authored body; HALT"
+            "from the authored text; HALT"
         )
 
 
 def _assert_no_frontmatter_key(text: str, *, label: str) -> None:
     """HALT when `text` carries a frontmatter-shaped guarded key on any line.
 
-    Shared by both authored-text gates so ADD and EXTEND refuse the identical
+    Shared by every authored-text gate so ADD and EXTEND refuse the identical
     shape: a `--body-file` the ADD gate rejects must not become admissible by
     being handed to `extend --append-section` instead.
     """
@@ -245,6 +272,39 @@ def assert_body_no_smuggled_structure(body: str) -> None:
         )
     _assert_no_frontmatter_key(body, label="authored body")
     _assert_no_retired_anchor(body, label="authored body")
+
+
+def assert_description_safe(description: str) -> None:
+    """Input gate: HALT a description that could be more than one frontmatter value.
+
+    Refuses a blank text, one over MAX_DESCRIPTION_CHARS, one holding a line break,
+    a control or another non-printing character, one holding `---` anywhere
+    (scripts/sync-registry-tools.sh cuts the file at that text, inside a line too),
+    and whatever the body gates refuse: a credential, a guarded key, the retired
+    `> Rules:` header line. Raises ValidationError / SecretDetected /
+    BodyFrontmatterError / BodyAnchorError.
+    """
+    if not description.strip():
+        raise ValidationError("agent description is blank")
+    if len(description) > MAX_DESCRIPTION_CHARS:
+        raise ValidationError(
+            f"agent description has {len(description)} characters — "
+            f"at most {MAX_DESCRIPTION_CHARS} are accepted"
+        )
+    for char in description:
+        category = unicodedata.category(char)
+        if category.startswith("C") or category in ("Zl", "Zp"):
+            raise ValidationError(
+                f"agent description holds U+{ord(char):04X} — it must be one line "
+                "with no line break, control or other non-printing character"
+            )
+    if "---" in description:
+        raise ValidationError(
+            "agent description holds `---` — it reads as the frontmatter fence"
+        )
+    scan_for_secrets(description)
+    _assert_no_frontmatter_key(description, label="agent description")
+    _assert_no_retired_anchor(description, label="agent description")
 
 
 def assert_section_no_smuggled_structure(section: str) -> None:
