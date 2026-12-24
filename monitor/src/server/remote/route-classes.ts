@@ -96,6 +96,8 @@ const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
 const AGENT_EFFORT_CID = "2026-12-23T1835_effort-s4s5_e2b8";
 // the GET and PUT /api/model-config and PUT /api/model-config/agents reasons re-signed in place for the child process that names the updater's state folder: route, class and order kept → same digest
 const AGENT_EFFORT_CHILD_CID = "2026-12-23T2340_effort-child-sec_8b27";
+// POST /api/queue/owner/items/:id/remove and POST /api/queue/owner/items/:id/send-on appended after row 121 and eight queue reasons re-signed in place for them → the 121-row digest still verifies as its prefix
+const OWNER_ACTS_CID = "2026-12-24T0933_queue-acts-s8_c27e";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -823,6 +825,27 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     cids: [AGENT_EFFORT_CHILD_CID],
     rowCount: 121,
     sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33",
+    supersededBy: OWNER_ACTS_CID,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "S8",
+    // every earlier row carried unchanged in route, class and order, so the 121-row digest of the entry before it still verifies; rows 122-123 appended, class page: POST /api/queue/owner/items/:id/remove and POST /api/queue/owner/items/:id/send-on
+    // eight reasons re-signed in place: GET /api/queue/owner/items, GET /api/queue/owner/items/:id, GET /api/queue/owner/orders, GET /api/queue/items/:id, POST /api/queue/pending, POST /api/queue/pending/count, POST /api/queue/items/:id/ack and POST /api/queue/items/:id/withdraw
+    // read as built: owner-items.ts, owner-views.ts, owner-sessions.ts, delivery.ts, items.ts, images.ts, registry.ts, resume-claim.ts, sweep.ts, envelope.ts, schemas.ts, request-gate.ts, owner-session.ts, queue-owner.ts, queue-request.ts, audit-log.ts, the migration, queue-ops.sh and the page's change
+    // conditions of this sign-off — a later change that breaks one needs a new sign-off:
+    // W1 both routes stay page behind the page-origin hook, in neither the reduce-only nor the session-actor set; Remove takes an empty body, Send exactly one receiving session id
+    // W2 canRemove and getSendOnRefusal decide each act, feed the page's flags and run again on rows read under the session locks; every write is guarded on the status read
+    // W3 each act and its audit row share one transaction; the row carries ids, the former state and the signal, never text
+    // W4 neither act writes a delivery, sets or clears the waiting mark or starts a process; a withdrawn item is never resumed
+    // W5 a withdrawal moves the item to a new attempt, so only a delivery of its notice can ack first
+    // W6 the posting session reads no answer, no owner image and no owner message text of an item the owner removed or sent on
+    // W7 a sent-on item copies the question, the stored answer record and the owner's images only, names its original under a unique key, sets no send id and cannot be withdrawn by its receiver
+    // W8 the receiver's lines and the resume subject are chosen from the stored link alone and name the title, body and options as another session's words
+    // residual: tests read in part and not run by the reviewer; the link between an original and its copy is held by the transaction, not by a CHECK
+    cids: [OWNER_ACTS_CID],
+    rowCount: 123,
+    sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4",
   },
 ];
 
