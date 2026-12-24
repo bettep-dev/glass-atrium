@@ -124,27 +124,42 @@ function getBadgeCount(value) {
   return Number.isInteger(value) && value > BADGE_COUNT_CAP ? `${BADGE_COUNT_CAP}+` : value;
 }
 
+let stableIdSeq = 0;
+
+// Element id for an aria reference: the same on every render, shared by no other caller — works without useId (render-harness React stub).
+function useStableId(prefix) {
+  const idRef = useRef(null);
+  if (idRef.current === null) idRef.current = `${prefix}-${++stableIdSeq}`;
+
+  return idRef.current;
+}
+
 // Shared empty-state atom (canonical) — the single SoT for every empty screen, list and table state (design.md §7.10 · §12.5).
-//   One structure, top to bottom on the card column: icon · title · an optional one-sentence description · at most one action.
+//   One structure, top to bottom on the card column: icon · title (+ an ⓘ when there is a description) · at most one action.
 //   icon = a bare decorative Lucide glyph (aria-hidden; default by kind) · message = the title (what is missing) ·
-//   hint = the description (when it fills, or the next step; left out where it would repeat the title) · action = one slot (a quiet button).
-//   The atom owns the type — title 14/500 ink (.placeholder-title) · description 13 dim (.placeholder-hint), not overridden by utility classes.
-//   kind 'no-results' → a fixed title, the fixed sentence unless the caller names the filters, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
+//   hint = the description (when it fills, or the next step; left out where it would repeat the title) — never a line on the face:
+//     it sits behind the ⓘ beside the title (hover reads it, a press opens it in the detail drawer) · action = one slot (a quiet button).
+//   The atom owns the type — title 14/500 ink (.placeholder-title), not overridden by utility classes.
+//   kind 'no-results' → a fixed title, the caller's sentence naming the filters behind the ⓘ, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
 const NO_RESULTS_TITLE = 'No results';
-const NO_RESULTS_MESSAGE = 'No records match these filters.';
-const EMPTY_STATE_ICON = { 'first-use': 'inbox', 'no-results': 'search-x' };
-const EMPTY_STATE_ICON_SIZE = 20;
+const EMPTY_STATE = {
+  ICON: { BY_KIND: { 'first-use': 'inbox', 'no-results': 'search-x' }, SIZE: 20 },
+  INFO_LABEL: 'More information',
+};
 
 function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, role, className='' }) {
   const isNoResults = kind === 'no-results';
   const title = isNoResults ? NO_RESULTS_TITLE : message;
-  const description = isNoResults ? (hint || NO_RESULTS_MESSAGE) : hint;
   const slot = isNoResults && onReset ? <QuietButton onClick={onReset}>Reset filters</QuietButton> : action;
+  const titleId = useStableId('empty-title');
+
   return (
     <div role={role} className={`placeholder ${className}`.trim()}>
-      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON[kind] || EMPTY_STATE_ICON['first-use']} size={EMPTY_STATE_ICON_SIZE} /></span>
-      <div className="placeholder-title"><DayTokens>{title}</DayTokens></div>
-      {description && <div className="placeholder-hint"><DayTokens>{description}</DayTokens></div>}
+      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE.ICON.BY_KIND[kind] || EMPTY_STATE.ICON.BY_KIND['first-use']} size={EMPTY_STATE.ICON.SIZE} /></span>
+      <div className="placeholder-title">
+        <span id={titleId}><DayTokens>{title}</DayTokens></span>
+        {hint && <CardInfo label={EMPTY_STATE.INFO_LABEL} title={titleOf(hint)} describedBy={titleId}><DayTokens>{hint}</DayTokens></CardInfo>}
+      </div>
       {slot && <div className="placeholder-action">{slot}</div>}
     </div>
   );
@@ -689,8 +704,6 @@ function LoadingStat({ label, source = label.toLowerCase() }) {
 // Contract: 3 ways to close (X·Esc·backdrop) · focus-trap (entry focus + Tab cycling + trigger restore) ·
 //   body scroll-lock · footer Prev/Next + Arrow bindings when nav is given.
 // Token reuse — z-index/motion/surface colours come from the single tokens.css · base.css SoT (no ad-hoc values).
-// id sequence for element-title aria-labelledby targets — works without useId (render-harness React stub).
-let detailTitleSeq = 0;
 // open surfaces in mount order — the last one owns the keyboard (a confirm over a drawer); a modal one locks body scroll.
 const openSurfaces = [];
 // body overflow before the first modal surface opened; null while no modal surface is open
@@ -714,8 +727,7 @@ function DetailSurface({ open, ...props }) {
 function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
-  const titleIdRef = useRef(null);
-  if (titleIdRef.current === null) titleIdRef.current = `detail-title-${++detailTitleSeq}`;
+  const ownTitleId = useStableId('detail-title');
 
   // Mount-only — focus capture/restore + scroll-lock are tied only to the surface lifecycle (open → closed).
   // No onClose/nav dependency — a parent re-render (a new inline onClose) would re-run capture/restore,
@@ -767,13 +779,13 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onClose;
   // non-string title never becomes aria-label → labelledby the rendered title node (bare → hidden node).
   const isElementTitle = title != null && typeof title !== 'string';
-  const titleId = labelledBy || (isElementTitle ? titleIdRef.current : undefined);
+  const titleId = labelledBy || (isElementTitle ? ownTitleId : undefined);
   const dialogProps = titleId ? { 'aria-labelledby': titleId } : { 'aria-label': title };
   const bareTitle = bare && isElementTitle && !labelledBy ? <div id={titleId} hidden>{title}</div> : null;
 
   const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
   // the ⓘ is described by the head's title → a string title (the dialog's aria-label) takes an id only for that
-  const headTitleId = titleId || (info ? titleIdRef.current : undefined);
+  const headTitleId = titleId || (info ? ownTitleId : undefined);
   const head = <div className="detail-head">
     <div className="flex-1 min-w-0">
       <div id={headTitleId} className="detail-title">{title}</div>
@@ -850,8 +862,6 @@ function isFocusLost(panel) {
   return !active || active === document.body || (panel != null && panel.contains(active));
 }
 
-let popoverSeq = 0;
-
 /**
  * Non-modal popover anchored under a card-head trigger button — the page beside it stays live (no inert, no scroll lock, no trap).
  * @param label - trigger content; also the panel's accessible name when `title` is omitted and `label` is a string
@@ -859,15 +869,13 @@ let popoverSeq = 0;
 function Popover({ label, title, children, className = '' }) {
   const [isOpen, setOpen] = useState(false);
   const rootRef = useRef(null);
-  const idRef = useRef(null);
+  const id = useStableId('popover');
   const panelTitle = title || (typeof label === 'string' ? label : undefined);
-
-  if (idRef.current === null) idRef.current = `popover-${++popoverSeq}`;
 
   return <div ref={rootRef} className={`popover-root ${className}`.trim()}>
     <button type="button" className="btn ghost sm" aria-haspopup="dialog" aria-expanded={isOpen}
-      aria-controls={isOpen ? idRef.current : undefined} onClick={() => setOpen((v) => !v)}>{label}</button>
-    {isOpen && <PopoverPanel id={idRef.current} title={panelTitle} rootRef={rootRef} onClose={() => setOpen(false)}>{children}</PopoverPanel>}
+      aria-controls={isOpen ? id : undefined} onClick={() => setOpen((v) => !v)}>{label}</button>
+    {isOpen && <PopoverPanel id={id} title={panelTitle} rootRef={rootRef} onClose={() => setOpen(false)}>{children}</PopoverPanel>}
   </div>;
 }
 
@@ -979,9 +987,6 @@ function Modal({ title, onClose, children, footer }) {
     title={title} footer={footer}>{children}</DetailSurface>;
 }
 
-// id sequence for the title an info trigger is described by — works without useId (render-harness React stub).
-let cardTitleSeq = 0;
-
 /**
  * One-line card header: title + meta, then the ⓘ trigger and actions on the right.
  * @param info - long explanation moved off the card; opens in the detail drawer
@@ -990,28 +995,28 @@ let cardTitleSeq = 0;
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
 function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, right, isCompact = false }) {
-  const titleIdRef = useRef(null);
-  if (titleIdRef.current === null) titleIdRef.current = `card-title-${++cardTitleSeq}`;
+  const titleId = useStableId('card-title');
 
   return <div className={isCompact ? 'card-head card-head--compact' : 'card-head'}>
     <div className="card-head-text">
-      <h2 id={titleIdRef.current} className="card-title">{title}</h2>
+      <h2 id={titleId} className="card-title">{title}</h2>
       {sub && <span className="card-sub" title={window.UI.titleOf(sub)}>{sub}</span>}
     </div>
     {(mark || info || right) && <div className="ml-auto flex items-center gap-2 shrink-0">
       {mark}
-      {info && <CardInfo label={infoLabel} describedBy={titleIdRef.current}>{info}</CardInfo>}
+      {info && <CardInfo label={infoLabel} describedBy={titleId}>{info}</CardInfo>}
       {right}
     </div>}
   </div>;
 }
 
 // ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
-function CardInfo({ label, describedBy, children }) {
+//   `title` = a tooltip other than the name: the sentence itself, where the drawer holds no more than that.
+function CardInfo({ label, title = label, describedBy, children }) {
   const [isOpen, setOpen] = useState(false);
 
   return <>
-    <button type="button" className="btn ghost sm icon" aria-label={label} title={label} aria-describedby={describedBy}
+    <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-describedby={describedBy}
       aria-haspopup="dialog" aria-expanded={isOpen} onClick={() => setOpen(true)}>
       <Icon name="info" size={16} />
     </button>
@@ -1185,7 +1190,6 @@ function DisclosureButton({ isOpen, onToggle, label, controls, className = '' })
 }
 
 const DISCLOSURE_ALERT_TONES = new Set(['warn', 'crit']);
-let disclosureSeq = 0;
 
 // Status cards start open; detail folds start collapsed unless they hold a warn/crit item.
 function getDisclosureOpen(kind, tone) {
@@ -1202,17 +1206,16 @@ function getDisclosureOpen(kind, tone) {
  */
 function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, info, infoLabel = DEFAULT_INFO_LABEL, children, className = '' }) {
   const [isOpen, setOpen] = useState(() => getDisclosureOpen(kind, tone));
-  const idRef = useRef(null);
+  const id = useStableId('disclosure');
   const isAlerting = DISCLOSURE_ALERT_TONES.has(tone);
   const Heading = `h${level}`;
   const box = isInline ? '' : `card ${isOpen ? '' : 'is-collapsed'}`;
 
-  if (idRef.current === null) idRef.current = `disclosure-${++disclosureSeq}`;
   useEffect(() => { if (isAlerting) setOpen(true); }, [isAlerting]);
 
-  const titleId = `${idRef.current}-title`;
+  const titleId = `${id}-title`;
   const heading = <Heading className={`m-0 py-1 fs-body font-normal ${isInline ? '' : 'px-4'} ${info ? 'flex-1 min-w-0' : ''}`.replace(/\s+/g, ' ').trim()}>
-    <DisclosureButton isOpen={isOpen} onToggle={() => setOpen((v) => !v)} controls={isOpen ? idRef.current : undefined}
+    <DisclosureButton isOpen={isOpen} onToggle={() => setOpen((v) => !v)} controls={isOpen ? id : undefined}
       className="w-full text-left gap-2"
       label={<><span id={titleId} className="font-medium text-ink">{title}</span>{sub && <span className="text-faint fs-meta ml-2">{sub}</span>}</>} />
   </Heading>;
@@ -1225,7 +1228,7 @@ function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = fa
         <CardInfo label={infoLabel} describedBy={titleId}>{info}</CardInfo>
       </div>
     </div> : heading}
-    {isOpen && <div id={idRef.current} className={isFlush || isInline ? undefined : 'px-4 pb-4'}>{children}</div>}
+    {isOpen && <div id={id} className={isFlush || isInline ? undefined : 'px-4 pb-4'}>{children}</div>}
   </div>;
 }
 
@@ -1390,8 +1393,6 @@ function getMenuKeyAction(key, index, count) {
   return next === undefined ? undefined : { focus: next };
 }
 
-let menuSeq = 0;
-
 /**
  * Open state + trigger props of a menu button; Enter and Space open through the button's native click, ArrowDown opens too.
  * Wrap trigger and MenuPanel in an element carrying rootRef → a press on the trigger is never an outside press.
@@ -1399,13 +1400,12 @@ let menuSeq = 0;
 function useMenuButton() {
   const [isOpen, setOpen] = useState(false);
   const rootRef = useRef(null);
-  const idRef = useRef(null);
+  const menuId = useStableId('menu');
 
-  if (idRef.current === null) idRef.current = `menu-${++menuSeq}`;
   const triggerProps = {
     'aria-haspopup': 'menu',
     'aria-expanded': isOpen,
-    'aria-controls': isOpen ? idRef.current : undefined,
+    'aria-controls': isOpen ? menuId : undefined,
     onClick: () => setOpen((v) => !v),
     onKeyDown: (event) => {
       if (event.key !== 'ArrowDown' || isOpen) return;
@@ -1413,7 +1413,7 @@ function useMenuButton() {
       setOpen(true);
     },
   };
-  return { isOpen, close: () => setOpen(false), rootRef, menuId: idRef.current, triggerProps };
+  return { isOpen, close: () => setOpen(false), rootRef, menuId, triggerProps };
 }
 
 /**

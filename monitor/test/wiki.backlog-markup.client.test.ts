@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { PROBE_MARKUP_LINES, PROBE_PROPS, PROBE_TAGS } from "./lib/probe-markup.js";
-import { collectText, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, findNodes, isEmptyStateInfo, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 type Component = (props: Record<string, unknown>) => unknown;
 
@@ -31,7 +31,8 @@ for (const fold of folds) {
   test(`${fold.name} shows markup from a note as its tags and words, never as a control, a request attribute or a style element`, () => {
     const backlogState = { status: "ready", error: null, data: { backlog: { run_date: "2026-09-24", ...fold.backlog } } };
     const tree = renderScreen(React.createElement(wiki.WikiMaintenanceSection as Component, { backlogState, onRetry: () => {} })) as RenderedNode;
-    const reached = findNodes(tree, (node) => PROBE_TAGS.has(node.type) || PROBE_PROPS.some((prop) => node.props[prop] !== undefined));
+    // the empty state's own ⓘ is the screen's control, named by the atom; a note's markup can name no element
+    const reached = findNodes(tree, (node) => !isEmptyStateInfo(node) && (PROBE_TAGS.has(node.type) || PROBE_PROPS.some((prop) => node.props[prop] !== undefined)));
     const text = collectText(tree);
 
     assert.deepEqual(reached.map((node) => node.type), []);
