@@ -107,9 +107,14 @@ appreciated).
     with no owner act, for as long as unanswered questions wait. The
     hourly caps still hold.
   - Every relay is kept with its sender, recipients, hop, parent and
-    outcome, and every refusal is recorded without its text. The Queue
-    page shows both, read-only, and raises one non-blocking signal for a
-    refusal, a relay sent on from a received one, or a redaction.
+    outcome. Every refusal with a relay reason code (an unregistered
+    sender or an unknown linked document gets none) is recorded without
+    its text, up to 20 for one sending session id in a rolling hour; after
+    that, its calls are refused unchecked and only the first in that hour
+    is recorded. The Queue page lists both, read-only and up to its list
+    limits, and raises no signal for them. A refusal is a row tagged
+    Refused, a relay at hop 1 or later says its hop, and a redacted relay
+    reads Text redacted.
   - Redaction is the one owner control: it replaces a stored relay's text
     with a fixed marker, irreversibly, through an owner route behind the
     page-origin check (`POST /api/queue/owner/items/:id/redact`) that no

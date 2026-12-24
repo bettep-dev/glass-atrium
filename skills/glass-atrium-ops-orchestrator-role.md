@@ -1068,10 +1068,10 @@ A relay carries one session's text to peer sessions through the queue, with no o
 - Sender attribution is unauthenticated: the queue has no login, so any process on this Mac can send as any session.
   - The history is evidence for tracing a cause, not prevention.
 - Enforced by the monitor:
-  - the bounds and refusals of `### Sending`, each refusal recorded without its text;
+  - the bounds and refusals of `### Sending`, each refusal with a relay reason code (an unregistered sender or an unknown linked document gets none) recorded without its text, up to 20 for one sending session id in a rolling hour; after that, its calls are refused unchecked and only the first in that hour is recorded;
   - no withdrawal of a relay;
   - a relay never starts or resumes a session: one its recipient never claims lapses.
-- The Queue page shows every relay and every refusal record, read-only; its one control, the owner's text redaction, is no session's (`## Owner Queue Authority` → `### Owner-only actions`).
+- The Queue page shows relays and refusal records, read-only and up to its list limits; its one control, the owner's text redaction, is no session's (`## Owner Queue Authority` → `### Owner-only actions`).
 
 ## Owner Queue Listener
 
