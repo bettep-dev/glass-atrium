@@ -211,7 +211,7 @@ const MODELS_SECTION_ID_MC = "mc-models";
 const FORM_GROUP_ROWS_MC = { models: "domains", budgets: "budgets", tiers: "tiers" };
 const FORM_GROUPS_MC = Object.keys(FORM_GROUP_ROWS_MC);
 
-function ScreenModelConfig() {
+function ScreenModelConfig({ onUnsavedInput }) {
 
 	const [configState, setConfigState] = useStateMC(INITIAL_REGION_STATE);
 	// form = edit buffer { models, budgets, tiers }, each keyed by GET domain → mirrors GET desired.
@@ -285,19 +285,14 @@ function ScreenModelConfig() {
 	const payload = baseline && form ? diffFormMC(baseline, form) : null;
 	const hasErrors = Object.keys(errors).length > 0;
 	const changeCount = countChangesMC(payload);
-	// dirty = there are changes to save — gates the save-banner and the beforeunload warning.
+	// dirty = there are changes to save — gates the save-banner and the shell's question before a leave.
 	const isDirty = payload !== null;
 
-	// Unsaved-change protection — browser default confirm dialog when leaving the tab/window while dirty.
+	// the shell asks before a leave (app.jsx → useLeaveGuard); a screen taken down holds nothing
 	useEffectMC(() => {
-		if (!isDirty) return undefined;
-		const warn = (e) => {
-			e.preventDefault();
-			e.returnValue = "";
-		};
-		window.addEventListener("beforeunload", warn);
-		return () => window.removeEventListener("beforeunload", warn);
-	}, [isDirty]);
+		onUnsavedInput?.(isDirty);
+		return () => onUnsavedInput?.(false);
+	}, [isDirty, onUnsavedInput]);
 
 	// Clear the toast timer on unmount — prevents a leaked timer.
 	useEffectMC(

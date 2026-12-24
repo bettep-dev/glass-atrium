@@ -318,8 +318,8 @@ function setViewport() {
 	const content = getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
-// red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
-const TURN_OFF_STYLE = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))" };
+// red-outline destructive (design.md §7.4) → turning off cuts every device, this one included · leaving drops unsaved input
+const DESTRUCTIVE_STYLE = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))" };
 const REMOTE_ACT_COPY = {
 	logout: { label: "Sign out", busy: "Signing out…", failed: "Sign out failed — try again" },
 	off: { label: "Turn off remote access", busy: "Turning off…", failed: "Turn off failed — try again" },
@@ -377,7 +377,7 @@ function RemoteBanner() {
 			)}
 			<span className="flex-1" />
 			{["logout", "off"].map((name) => (
-				<button key={name} type="button" className="btn ghost sm" style={name === "off" ? TURN_OFF_STYLE : undefined}
+				<button key={name} type="button" className="btn ghost sm" style={name === "off" ? DESTRUCTIVE_STYLE : undefined}
 					aria-busy={act.pending === name || undefined} onClick={() => onAct(name)}>
 					{act.pending === name ? REMOTE_ACT_COPY[name].busy : REMOTE_ACT_COPY[name].label}
 				</button>
@@ -428,6 +428,67 @@ class ScreenBoundary extends React.Component {
 	}
 }
 
+// the browser words this question itself
+function useCloseWarning(isHeld) {
+	useE(() => {
+		if (!isHeld) return undefined;
+		const warn = (event) => {
+			event.preventDefault();
+			event.returnValue = "";
+		};
+		window.addEventListener("beforeunload", warn);
+		return () => window.removeEventListener("beforeunload", warn);
+	}, [isHeld]);
+}
+
+/**
+ * The one guard over unsaved input: while the screen on view holds any, a move to another screen waits for the owner's
+ * answer, and closing the tab asks through the browser.
+ * @param onMove - carries out a move that needs no answer, or got one
+ * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `isAsking` · the two answers · `requestMove`
+ */
+function useLeaveGuard(active, onMove) {
+	const [hasUnsaved, setUnsaved] = useS(false);
+	// heldHash = the held screen's address, known once the browser has already left it (link, Back, typed address)
+	const [pendingMove, setPendingMove] = useS(null);
+
+	const requestMove = (target, leftHash = null) => {
+		if (hasUnsaved && target !== active) {
+			setPendingMove((held) => ({ target, heldHash: held?.heldHash ?? leftHash }));
+			return;
+		}
+		setPendingMove(null);
+		onMove(target);
+	};
+	const stay = () => {
+		// a new entry, never a rewrite → the entry Back went to stays reachable
+		if (pendingMove.heldHash !== null) window.history.pushState(null, "", pendingMove.heldHash);
+		setPendingMove(null);
+	};
+	const leave = () => {
+		setPendingMove(null);
+		onMove(pendingMove.target);
+	};
+
+	useCloseWarning(hasUnsaved);
+
+	return { setUnsaved, isAsking: pendingMove !== null, requestMove, stay, leave };
+}
+
+function LeaveQuestion({ screenLabel, onStay, onLeave }) {
+	const footer = (
+		<>
+			<button type="button" className="btn ghost sm" onClick={onStay}>Keep editing</button>
+			<button type="button" className="btn sm" style={DESTRUCTIVE_STYLE} onClick={onLeave}>Leave without saving</button>
+		</>
+	);
+	return (
+		<DetailSurface open variant="confirm" suppressOutsideClose onClose={onStay} title="Leave without saving?" footer={footer}>
+			<p className="text-dim">{`${screenLabel} holds changes that are not saved. Leaving the screen drops them.`}</p>
+		</DetailSurface>
+	);
+}
+
 function App() {
 	// tweaks → sync --accent / data-density
 	const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS);
@@ -457,12 +518,24 @@ function App() {
 		);
 	}, [tweaks.density, tweaks.accent]);
 
-	// hash → state (back/forward, manual edits, deep links)
+	// drops the stale query suffix on a screen switch; an address that already names the screen keeps its own
+	const moveTo = (id) => {
+		setActive(id);
+		const cur = window.location.hash.replace(/^#/, "");
+		const qIdx = cur.indexOf("?");
+		const curScreen = qIdx >= 0 ? cur.slice(0, qIdx) : cur;
+		if (curScreen !== id) {
+			window.history.replaceState(null, "", `#${id}`);
+		}
+	};
+	const leaveGuard = useLeaveGuard(active, moveTo);
+
+	// hash → state (back/forward, manual edits, deep links); re-bound each render → it reads the guard of the screen on view
 	useE(() => {
-		const onHashChange = () => setActive(parseHashScreen());
+		const onHashChange = (event) => leaveGuard.requestMove(parseHashScreen(), event?.oldURL ? new URL(event.oldURL).hash : null);
 		window.addEventListener("hashchange", onHashChange);
 		return () => window.removeEventListener("hashchange", onHashChange);
-	}, []);
+	});
 
 	// state → hash (keeps the per-screen query suffix; replaceState avoids piling up history)
 	useE(() => {
@@ -552,16 +625,7 @@ function App() {
 		focusRouteHeading(document.getElementById(MAIN_CONTENT_ID));
 	}, [active]);
 
-	// NAV click — state change + drop the stale query suffix on screen switch
-	const onNavClick = (id) => {
-		setActive(id);
-		const cur = window.location.hash.replace(/^#/, "");
-		const qIdx = cur.indexOf("?");
-		const curScreen = qIdx >= 0 ? cur.slice(0, qIdx) : cur;
-		if (curScreen !== id) {
-			window.history.replaceState(null, "", `#${id}`);
-		}
-	};
+	const onNavClick = (id) => leaveGuard.requestMove(id);
 	// closed in the same render → the drawer's focus return runs before the new route's heading focus
 	const onMenuPick = (id) => {
 		setMenuOpen(false);
@@ -602,7 +666,7 @@ function App() {
 					<ScreenBoundary key={active}>
 						{Screen ? (
 							<Screen key={displayTimezone} onNav={onNavClick} harness={harness} onRetryHarness={pollHarness} onReadQueueCount={readQueueCount}
-								onOpenMenu={() => setMenuOpen(true)} />
+								onOpenMenu={() => setMenuOpen(true)} onUnsavedInput={leaveGuard.setUnsaved} />
 						) : (
 							<EmptyState message="Coming soon" hint={`The '${active}' screen is not available yet.`} />
 						)}
@@ -613,6 +677,7 @@ function App() {
 			<DetailSurface open={isMenuOpen} variant="drawer" title={APP_TITLE} onClose={() => setMenuOpen(false)}>
 				<NavList active={active} onNav={onMenuPick} harness={harness} agentsState={agentsState} queueBadges={queueBadges} />
 			</DetailSurface>
+			{leaveGuard.isAsking && <LeaveQuestion screenLabel={activeNav?.label ?? APP_TITLE} onStay={leaveGuard.stay} onLeave={leaveGuard.leave} />}
 		</div>
 	);
 }

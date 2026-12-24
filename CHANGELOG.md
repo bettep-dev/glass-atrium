@@ -418,6 +418,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
+- Leaving Models & budgets with an unsaved edit asks first: a menu item, a link
+  on the page, Back and a typed address all wait for `Keep editing` or
+  `Leave without saving`. Only closing the tab asked before; every other way out
+  dropped the edit.
 - A raw source the wiki compile's model declines leaves the backlog when the
   model reports it with the skip line alone. The skip line now carries the
   input's index and counts as one answered input, with or without a
