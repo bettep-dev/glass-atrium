@@ -389,6 +389,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An open group on the Documents page shows what an act on one of its documents
+  did. Its rows are read again with the list, so a changed stage, a deleted or
+  an ungrouped document no longer stays as it was until the group is closed and
+  opened. The rows stay on screen while they are read, and a read that fails
+  says so above them.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

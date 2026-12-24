@@ -1073,6 +1073,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 						setIsFullscreen(true); // row click = enter fullscreen immediately.
 					}}
 					onRetry={triggerRefresh}
+					refreshTick={refreshTick}
 				/>
 			</div>
 
@@ -1228,6 +1229,7 @@ function DocListCardCD({
 	inlineFilterProps,
 	onSelect,
 	onRetry,
+	refreshTick,
 }) {
 	const [focusRowId, setFocusRowId] = useStateCD(null);
 	// load-more keeps its own button spinner → only a first-page read dims the held rows
@@ -1595,6 +1597,7 @@ function DocListCardCD({
 											<GroupMembersRowsCD
 												folderId={row.folder_id}
 												representativeId={row.id}
+												refreshTick={refreshTick}
 												onReorder={onReorder}
 												isSearchMode={isSearchMode}
 												commonFormat={commonFormat}
@@ -1804,12 +1807,14 @@ function GroupActionBarCD({
 }
 
 // GroupMembersRowsCD — when a group is expanded, fetch and show member rows of the same folder via /api/clauded-docs?folder_id=X.
+//   · refreshTick → members re-read with the list after every act; held rows stay until the answer lands.
 //   · Shows every member including the representative — the rep is a draggable row too (no index-0 pin · rep may move).
 //   · AbortController — race-safe across expand/collapse.
 //   · empty / error → single-row notice message (no silent omission).
 function GroupMembersRowsCD({
 	folderId,
 	representativeId,
+	refreshTick,
 	isSearchMode,
 	commonFormat,
 	commonAudience,
@@ -1825,11 +1830,7 @@ function GroupMembersRowsCD({
 	togglingIds,
 	optimisticStatusOverrides,
 }) {
-	const [memberState, setMemberState] = useStateCD({
-		status: "loading",
-		data: null,
-		error: null,
-	});
+	const [memberState, setMemberState] = useStateCD(INITIAL_REGION_STATE);
 	// id of the member being dragged during DnD (for visual emphasis · null = inactive).
 	const [draggingId, setDraggingId] = useStateCD(null);
 	// Inline error shown when a DnD/keyboard reorder didn't reach the server (null = OK).
@@ -1837,30 +1838,20 @@ function GroupMembersRowsCD({
 
 	useEffectCD(() => {
 		const ctrl = new AbortController();
-		setMemberState({ status: "loading", data: null, error: null });
 		// limit=200 — matches the server max LIMIT. Groups over 200 members: 0 in production.
-		fetchJsonCD(
-			`/api/clauded-docs?folder_id=${encodeURIComponent(folderId)}&include_archived=true&limit=200`,
-			ctrl.signal,
-		)
+		const url = `/api/clauded-docs?folder_id=${encodeURIComponent(folderId)}&include_archived=true&limit=200`;
+		setMemberState((s) => putRegionRequest(s, url, ctrl));
+		fetchJsonCD(url, ctrl.signal)
 			.then((data) => {
-				if (ctrl.signal.aborted) return;
 				const rows = Array.isArray(data?.rows) ? data.rows : [];
 				// Show every member including the representative — the rep is exposed as a draggable row too.
 				//   · The server responds sorted by display_order ASC NULLS LAST, created_at ASC, id ASC (row order is the display order).
 				//   · The order-0 member = current representative → naturally at the top of the expanded list · moving another member to 0 changes the rep.
-				setMemberState({ status: "ready", data: rows, error: null });
+				setMemberState((s) => putRegionData(s, ctrl, rows));
 			})
-			.catch((err) => {
-				if (err && err.name === "AbortError") return;
-				setMemberState({
-					status: "error",
-					data: null,
-					error: err?.message || String(err),
-				});
-			});
+			.catch((err) => setMemberState((s) => putRegionFailure(s, ctrl, err)));
 		return () => ctrl.abort();
-	}, [folderId, representativeId]);
+	}, [folderId, representativeId, refreshTick]);
 
 	// Replace the member array with the new order, then PATCH the server. Roll back to the previous order on failure.
 	//   · A single move fromIndex → toIndex (DnD drop entry point — called from handleDrop).
@@ -1966,10 +1957,11 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	// Inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
+	// Inline error row over the held rows (a reorder rollback, else a failed re-read · WCAG 4.1.3 role=alert announce).
 	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
-	const errorRow = reorderError ? (
-		<TableRow view={view} key="reorder-error" className="doc-row is-group-member" role="alert">
+	const errorText = reorderError ?? (memberState.error ? `Couldn't load group members — ${memberState.error}` : null);
+	const errorRow = errorText ? (
+		<TableRow view={view} key="members-error" className="doc-row is-group-member" role="alert">
 			<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
 			<TableCell
 				view={view}
@@ -1980,7 +1972,7 @@ function GroupMembersRowsCD({
 				{/* the crit glyph carries the tone → the message stays ink */}
 				<span className="doc-inline-alert inline-flex items-center gap-label-inline">
 					<ToneGlyphCD tone="crit" />
-					{reorderError}
+					{errorText}
 				</span>
 			</TableCell>
 		</TableRow>
