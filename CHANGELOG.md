@@ -410,6 +410,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Agents page says when its list leaves agents out: with more than 50 agents
   in the time window the list reads "Top 50 of 73 agents by runs", where it gave
   the count of all of them over the 50 it holds.
+- The agent drawer stays open while it deletes an agent, so a delete that is
+  refused says so and why. Esc, the close button or a press beside the drawer
+  used to close it, and the refusal was shown nowhere.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

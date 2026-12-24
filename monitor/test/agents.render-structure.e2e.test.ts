@@ -311,6 +311,39 @@ describe("what the owner reads and can do on the agents screen", () => {
       assert.match(await ctx.page.getByRole("dialog").innerText(), row.inDrawer);
     });
   }
+
+  const closeActs = [
+    { name: "Escape", close: (page: Page) => page.keyboard.press("Escape") },
+    { name: "the close button in the head", close: (page: Page) => page.getByRole("dialog").getByRole("button", { name: "Close details" }).click({ force: true }) },
+    { name: "a press beside the drawer", close: (page: Page) => page.mouse.click(8, 8) },
+  ];
+  for (const { name, close } of closeActs) {
+    test(`${name} closes the agent drawer only while no delete runs, so a refused delete is told in it`, async () => {
+      const { page } = ctx;
+      const refusal = "crew-001 is still named in the routing table";
+      let refuse = () => {};
+      const isRefused = new Promise<void>((done) => { refuse = done; });
+      await openCrew(1);
+      await page.route("**/api/agents/crew-001", async (route) => {
+        await isRefused;
+        await route.fulfill({ json: { result: "refused", name: "crew-001", reasons: [refusal] } });
+      });
+      const drawer = page.getByRole("dialog");
+      await page.getByText("crew-001").first().click();
+      await drawer.getByRole("button", { name: "Delete crew-001" }).click();
+      await drawer.getByRole("textbox").fill("crew-001");
+      await drawer.getByRole("button", { name: /^Confirm/ }).click();
+      await drawer.getByText("Deleting…").waitFor({ timeout: 5_000 });
+
+      await close(page);
+      assert.equal(await drawer.count(), 1, "the drawer is open while the delete runs");
+      refuse();
+      await drawer.getByText(refusal).waitFor({ timeout: 5_000 });
+
+      await close(page);
+      await drawer.waitFor({ state: "detached", timeout: 5_000 });
+    });
+  }
 });
 
 // Each paired card: its bottom edge, and the empty body under its last table row.

@@ -1400,10 +1400,11 @@ function AgentDetailDrawer({
     </>
   );
 
+  // the drawer is the one place that tells a refused delete → it stays until the answer is in
   return (
     <DetailSurface
       open
-      onClose={onClose}
+      onClose={committing ? () => undefined : onClose}
       variant="drawer"
       title={title}
       sub={sub}
