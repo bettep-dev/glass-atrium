@@ -356,6 +356,7 @@ interface RegionState {
   data: unknown;
   error: string | null;
   busy: boolean;
+  key: string | null;
 }
 type RegionSetter = (next: RegionState | ((prev: RegionState) => RegionState)) => void;
 interface RegionSandbox {
@@ -391,7 +392,7 @@ const okResponse = (body: unknown) => ({ ok: true, status: 200, json: async () =
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 // Top-level consts stay lexical in the vm realm, so the 30 s outage threshold is restated here.
 const OUTAGE_MS = 30_000;
-const HELD = { status: "ready", data: { rows: ["held"] }, error: null, busy: false } as RegionState;
+const HELD: RegionState = { status: "ready", data: { rows: ["held"] }, error: null, busy: false, key: "/api/x" };
 
 describe("runRegionFetchO: a refresh never blanks what the page already shows", () => {
   test("held data stays on screen while the refresh is in flight, then the new answer replaces it", async () => {

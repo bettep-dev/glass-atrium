@@ -191,3 +191,59 @@ describe("a window with more records that need the owner than one read returns",
     for (const records of pages) assert.equal(new Set(records).size, records.length, "a record stands once on a page");
   });
 });
+
+describe("choosing another time window", () => {
+  // no figure of one window appears in the other's, so a figure tells which window it was read for
+  const WINDOWS = {
+    30: { runs: 4321, done: 4200, failed: 121, needsYou: 567 },
+    7: { runs: 876, done: 765, failed: 111, needsYou: 234 },
+  };
+  type Days = keyof typeof WINDOWS;
+  const getDays = (url: URL): Days => (url.searchParams.get("days") === "7" ? 7 : 30);
+  const answerWindow: Server = (url) => {
+    const { runs, done, failed, needsYou } = WINDOWS[getDays(url)];
+    if (url.pathname.endsWith("/cross-analysis")) {
+      return answer({ total: runs, by_result: [{ result: "done", count: done }, { result: "fail", count: failed }] });
+    }
+    return answer(url.pathname === "/api/outcomes/search" ? { rows: [], total: needsYou } : {});
+  };
+  const refuse = () => answer({ error: "internal" }, 500);
+  const isRunCount = (url: URL) => url.pathname.endsWith("/cross-analysis");
+  const chooseSevenDays = () => press(findButtons(/^7d$/)[0], "7d");
+  const getStatusText = () => document.getElementById("outcomes-status-band")?.textContent ?? "";
+
+  const rows: Array<{ name: string; sevenDays: Server; says: RegExp }> = [
+    { name: "every read for it fails", sevenDays: refuse, says: /couldn.t load/i },
+    { name: "the run counts fail and the needs-you count lands", sevenDays: (url, method) => (isRunCount(url) ? refuse() : answerWindow(url, method)), says: /couldn.t load/i },
+    { name: "the needs-you count fails and the run counts land", sevenDays: (url, method) => (isRunCount(url) ? answerWindow(url, method) : refuse()), says: /couldn.t load/i },
+    { name: "its reads are still in flight", sevenDays: () => new Promise(() => undefined), says: /loading/i },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: Status shows no figure of a window it does not name, and says what is missing`, async () => {
+      await openPage((url, method) => (getDays(url) === 7 ? row.sevenDays(url, method) : answerWindow(url, method)));
+      assert.match(getStatusText(), /Last 30 days.*4,321/);
+
+      await chooseSevenDays();
+
+      const named = Number(/Last (\d+) days/.exec(getStatusText())?.[1] ?? 7);
+      const others = Object.values(WINDOWS[named === 7 ? 30 : 7]).map((count) => count.toLocaleString("en-US"));
+      assert.deepEqual(others.filter((figure) => getStatusText().includes(figure)), [], `under "Last ${named} days": ${getStatusText()}`);
+      assert.match(getPageText(), row.says);
+    });
+  }
+
+  test("the ledger keeps no needs-you record of the window before when their read for the new one fails", async () => {
+    const LEDGER = { 30: [buildRow(1, "fail", "older failure")], 7: [buildRow(2, "done", "recent run")] };
+    await openPage((url) => {
+      if (url.pathname !== "/api/outcomes/search") return answer({});
+      if (getDays(url) === 7 && url.searchParams.has("needs_attention")) return refuse();
+      return answer({ rows: LEDGER[getDays(url)], total: 1 });
+    });
+    assert.match(getPageText(), /older failure/);
+
+    await chooseSevenDays();
+
+    assert.match(getPageText(), /recent run/);
+    assert.doesNotMatch(getPageText(), /older failure/);
+  });
+});

@@ -394,6 +394,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Task results shows every record that needs you. In a window with more than 50
   of them, the ones past the 50th were on no page; they now stand in the "Needs
   you" list of the page that holds them.
+- Task results no longer shows one time window's figures under another's name.
+  While a newly chosen window loads its cards read as loading, and a read that
+  fails says so instead of leaving the old figures in place.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

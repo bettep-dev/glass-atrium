@@ -3097,7 +3097,7 @@ async function fetchJsonO(url, signal) {
 }
 
 /**
- * One region fetch wave keyed by its URL — held data stays on screen until the answer settles.
+ * One region fetch wave keyed by its URL — a refresh of the same URL keeps held data on screen until the answer settles.
  * @param options.mapData - payload → region data
  * @param options.onData - runs only when this wave's answer lands (e.g. advancing the stamp time)
  * @param options.load - reads the wave's payload; defaults to one JSON fetch of url
@@ -3105,7 +3105,8 @@ async function fetchJsonO(url, signal) {
  */
 function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {}) {
   const ctrl = new AbortController();
-  setter((s) => putRegionRequest(s, url, ctrl));
+  // held data answers the URL it was read from → another URL (window, filter, sort) never shows it as its own
+  setter((s) => putRegionRequest(s.data == null || s.key === url ? s : INITIAL_REGION_STATE, url, ctrl));
 
   load(url, ctrl.signal)
     .then((data) => {
