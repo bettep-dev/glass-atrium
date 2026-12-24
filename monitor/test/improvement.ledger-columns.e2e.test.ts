@@ -267,6 +267,7 @@ test(`every empty line on the Learning screen starts on its card's inline edge a
 type Routes = Record<string, unknown>;
 
 // the Learning screen on the payloads given, measured once the ready selector paints
+// page.evaluate has no time limit → a measure awaits its frame and reads after it: a throw inside the frame's callback would settle nothing
 async function getPageReading<T>(routes: Routes, readySelector: string, measure: () => T): Promise<T> {
   const app = Fastify({ logger: false });
   await app.register(fastifyStatic, { root: PUBLIC_ROOT, prefix: "/", index: ["index.html"] });
@@ -321,24 +322,21 @@ test(`a held cause's name opens its rows under it, inside its table row, at ${SI
   learningLog.loop_suppression_state.parked_patterns = [
     { id: 701, pattern_signature: "held signature", agent: "glass-atrium-dev-react", discovered_date: "2026-09-20", cause: "cause-2" },
   ] as never[];
-  const reading = await getPageReading({ "/api/improvement/learning-log": learningLog }, "#improvement-pattern-ledger table button[aria-expanded]", () => {
+  const reading = await getPageReading({ "/api/improvement/learning-log": learningLog }, "#improvement-pattern-ledger table button[aria-expanded]", async () => {
     const toggle = [...document.querySelectorAll<HTMLButtonElement>("#improvement-pattern-ledger table button[aria-expanded]")]
       .find((el) => el.textContent?.trim() === "Held cause 2")!;
     const list = document.getElementById(toggle.getAttribute("aria-controls") ?? "")!;
     const isShownBefore = list.getBoundingClientRect().height > 0;
     toggle.click();
-    return new Promise<{ isShownBefore: boolean; isShownAfter: boolean; expanded: string | null; text: string; isUnderCause: boolean }>((done) =>
-      requestAnimationFrame(() => {
-        const row = toggle.closest("tr")!;
-        done({
-          isShownBefore,
-          isShownAfter: list.getBoundingClientRect().height > 0,
-          expanded: toggle.getAttribute("aria-expanded"),
-          text: list.textContent ?? "",
-          isUnderCause: row.contains(list) && list.getBoundingClientRect().top >= toggle.getBoundingClientRect().bottom,
-        });
-      }),
-    );
+    await new Promise((done) => requestAnimationFrame(done));
+    const row = toggle.closest("tr")!;
+    return {
+      isShownBefore,
+      isShownAfter: list.getBoundingClientRect().height > 0,
+      expanded: toggle.getAttribute("aria-expanded"),
+      text: list.textContent ?? "",
+      isUnderCause: row.contains(list) && list.getBoundingClientRect().top >= toggle.getBoundingClientRect().bottom,
+    };
   });
 
   assert.equal(reading.isShownBefore, false, "a cause's rows start folded");
@@ -355,16 +353,14 @@ test(`held cause names and their opened rows start on one column in both groups 
   learningLog.loop_suppression_state.parked_patterns = [
     { id: 702, pattern_signature: "set aside signature", agent: "glass-atrium-dev-react", discovered_date: "2026-09-20", cause: "non-promptable" },
   ] as never[];
-  const reading = await getPageReading({ "/api/improvement/learning-log": learningLog }, "#improvement-pattern-ledger table button[aria-expanded]", () => {
-    const toggles = [...document.querySelectorAll<HTMLButtonElement>("#improvement-pattern-ledger table button[aria-expanded]")];
+  const reading = await getPageReading({ "/api/improvement/learning-log": learningLog }, "#improvement-pattern-ledger table button[aria-expanded]", async () => {
+    // a cause's toggle names the list it opens; the ⓘ of a list with no row names none
+    const toggles = [...document.querySelectorAll<HTMLButtonElement>("#improvement-pattern-ledger table button[aria-expanded][aria-controls]")];
     const setAside = toggles.find((el) => el.textContent?.trim() === "Non-promptable signal")!;
     setAside.click();
-    return new Promise<{ names: number[]; listStart: number }>((done) =>
-      requestAnimationFrame(() => {
-        const item = document.getElementById(setAside.getAttribute("aria-controls") ?? "")!.querySelector("li > span")!;
-        done({ names: toggles.map((toggle) => toggle.querySelector("span:last-child")!.getBoundingClientRect().left), listStart: item.getBoundingClientRect().left });
-      }),
-    );
+    await new Promise((done) => requestAnimationFrame(done));
+    const item = document.getElementById(setAside.getAttribute("aria-controls") ?? "")!.querySelector("li > span")!;
+    return { names: toggles.map((toggle) => toggle.querySelector("span:last-child")!.getBoundingClientRect().left), listStart: item.getBoundingClientRect().left };
   });
 
   assert.equal(reading.names.length, 2, "one cause in each group");
