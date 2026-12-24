@@ -611,7 +611,8 @@ describe("relay hop restart", () => {
     const itemId = await giveAnswer(sender);
     const msgId = await claimItem(sender, itemId);
     const first = await ackClaim(sender, itemId, msgId);
-    await seedReceived(peer, sender, 2, new Date());
+    // a claim in the ack's own millisecond is not after it
+    await seedReceived(peer, sender, 2, new Date(Date.now() + 1));
 
     const repeat = await ackClaim(sender, itemId, msgId);
     const response = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
