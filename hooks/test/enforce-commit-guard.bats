@@ -105,11 +105,11 @@ run_guard() {
   [[ "${GUARD_ERR}" == *'"error_code":"GIT-003"'* ]] || return 1
 }
 
-# --- Discard/restore-all corpus (GIT-004/GIT-005): the $-anchored arms ---
-# These rules embed a '\$' end-anchor inside a DOUBLE-quoted RULES element. A
+# --- Discard/restore-all corpus (GIT-004/GIT-005): the dot must be the whole last word ---
+# These rules embed a '\$' end-anchor inside a DOUBLE-quoted string. A
 # '\$'->'$$' regression compiles as a VALID grep -E regex (the anchor becomes a
 # literal PID number), so the GIT-000 lint stays green and the block is silently
-# disarmed — only a behavior test catches it. The negative control pins the anchor:
+# disarmed — only a behavior test catches it. The negative controls pin the word's end:
 # a path-scoped 'checkout ./file.txt' MUST fall through.
 
 @test "git checkout . (discard-all) is blocked with code GIT-004" {
@@ -124,12 +124,105 @@ run_guard() {
   [[ "${GUARD_ERR}" == *'"error_code":"GIT-005"'* ]] || return 1
 }
 
-@test "git checkout ./file.txt (path-scoped) is NOT blocked (EOL anchor holds)" {
-  # RED if the '\$' anchor regressed: 'checkout\s+\.' would match the leading '.' of
-  # './file.txt' with no end-of-line requirement, wrongly blocking a path-scoped op.
-  run_guard 'git checkout ./file.txt'
-  [[ "${status}" -eq 0 ]] || return 1
-  [[ -z "${GUARD_ERR}" ]] || return 1
+@test "a discard-all or restore-all is blocked when the command line goes on after it" {
+  local row
+  for row in \
+    'GIT-004@@git checkout . && git status' \
+    'GIT-004@@git checkout .; git pull' \
+    'GIT-005@@git restore .|cat' \
+    'GIT-005@@git restore . 2>/dev/null' \
+    'GIT-004@@git checkout .>/dev/null' \
+    'GIT-005@@git restore . </dev/null' \
+    'GIT-004@@git checkout . # start over' \
+    'GIT-005@@git -C "a b" restore . && ls'; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || {
+      echo "${row#*@@} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+}
+
+@test "a path that only begins with a dot, or a message naming a discard-all, is not blocked" {
+  local cmd
+  for cmd in \
+    'git checkout ./file.txt' \
+    'git checkout ./file.txt && git status' \
+    'git checkout .github; git status' \
+    'git checkout .#draft' \
+    'git restore .2>/dev/null' \
+    'git commit -m "say git checkout . is blocked"' \
+    'git commit -m "refuse git restore ."' \
+    'git commit -m "refuse a discard-all (git checkout .)"'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 && -z "${GUARD_ERR}" ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+}
+
+# --- A command split over lines: the rules read line by line, the shell joins a backslash line break ---
+
+@test "a blocked command split by a backslash line break is blocked under its own code" {
+  local row
+  for row in \
+    $'GIT-001@@git push origin feature \\\n  --force' \
+    $'GIT-002@@git reset \\\n  --hard HEAD~1' \
+    $'GIT-002@@git reset --ha\\\nrd HEAD~1' \
+    $'GIT-002@@git -C "a b" \\\n  reset --hard' \
+    $'GIT-003@@git clean \\\n  -fd' \
+    $'GIT-004@@git checkout \\\n  . && git status' \
+    $'GIT-005@@git \\\n  restore \\\n  .' \
+    $'GIT-006@@git --work-tree=/tmp/export \\\n  checkout main -- .' \
+    $'GIT-007@@git \\\n  -c alias.x=status x'; do
+    run_guard "${row#*@@}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || {
+      echo "${row#*@@} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+}
+
+@test "a force push split over thousands of lines is blocked before the deadline" {
+  local payload
+  # shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+  source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
+  payload="$({
+    printf 'git push origin feature \\\n'
+    seq -f '  tag-%05g \' 1 2500
+    printf '  --force'
+  } | jq -Rs '{tool_name:"Bash", tool_input:{command:.}}')"
+  run run_with_deadline 30 bash "${HOOK_SH}" <<<"${payload}"
+  [[ "${status}" -eq 2 && "${output}" == *'"error_code":"GIT-001"'* ]] || {
+    echo "status ${status} (${DEADLINE_STATUS} is the deadline): ${output:0:300}"
+    return 1
+  }
+}
+
+@test "a blocked command on the line after a comment that ends in a backslash is blocked, as the shell joins no comment" {
+  run_guard $'# note\\\ngit -C sub reset --hard'
+  [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || {
+    echo "status ${status}: ${GUARD_ERR}"
+    return 1
+  }
+}
+
+@test "an ordinary command split over lines, or two commands on lines of their own, is not blocked" {
+  local cmd
+  for cmd in \
+    $'git push origin feature \\\n  --follow-tags' \
+    $'git push origin feature\nnpm ci --force' \
+    $'git checkout \\\n  ./file.txt && git status' \
+    $'git clean \\\n  -n -d' \
+    $'git commit \\\n  -m "say reset --hard is blocked"' \
+    $'GIT_INDEX_FILE=/tmp/export.idx git --work-tree=/tmp/export \\\n  checkout main -- .'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 && -z "${GUARD_ERR}" ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
 }
 
 # --- Checkout into another work tree (GIT-006): the shared index takes the foreign tree ---
