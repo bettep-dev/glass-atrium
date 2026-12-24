@@ -39,7 +39,7 @@ source "${PATH_GUARD}" || exit 4
 
 trap 'echo "render-claude-auth: ERROR line ${LINENO}: ${BASH_COMMAND}" >&2' ERR
 
-# The temporary copy a rewrite makes holds the token → deleted on every exit, a signal's included.
+# The temporary copy a rewrite makes holds the token → deleted on every exit, by a signal trapped below too.
 rewrite_tmp=""
 delete_rewrite_tmp() {
   # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
@@ -48,6 +48,7 @@ delete_rewrite_tmp() {
 trap delete_rewrite_tmp EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 131' QUIT
 trap 'exit 143' TERM
 
 # Exit-code semantics (loud-fail, no silent absorption):
@@ -56,7 +57,7 @@ trap 'exit 143' TERM
 #   6 — value empty / not supplied
 #   7 — value failed the plausible-shape guard
 #   8 — secrets file write/chmod failed
-#   129/130/143 — stopped by HUP/INT/TERM
+#   129/130/131/143 — stopped by HUP/INT/QUIT/TERM
 
 # 1. resolve the value (arg → env → stdin)
 # Read stdin only when neither arg nor env supplied a value, so an interactive

@@ -36,13 +36,15 @@ write_stub() {
 }
 
 # Renders PLAUSIBLE_VALUE with stub directory $1 first on PATH. The render leads a process group of its own, so a
-# stub's signal to that group never reaches bats; INT is set to its default, which a background bats ignores.
+# stub's signal to that group never reaches bats; INT and QUIT, ignored under a background bats, get their default back.
+# Output that carries the value fails the calling test here, before a check of its own can print it.
 run_render() {
   local oauth_env="CLAUDE_CODE_OAUTH_TOKEN"
   export "${oauth_env}=${PLAUSIBLE_VALUE}"
   # shellcheck disable=SC2016  # perl's own variables
   run env TMPDIR="${RENDER_TMPDIR}" PATH="$1:${PATH}" \
-    perl -e 'setpgrp(0, 0); $SIG{INT} = "DEFAULT"; exec { $ARGV[0] } @ARGV' bash "${RENDER_SH}"
+    perl -e 'setpgrp(0, 0); $SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV' bash "${RENDER_SH}"
+  [[ "${output}" != *"${PLAUSIBLE_VALUE}"* ]] || { echo "the output carries the value (stubs: $1)"; return 1; }
 }
 
 # Paths, never contents, of every file under the temp folder and the render's root except the secrets file.
@@ -90,6 +92,7 @@ list_other_files() {
   local rows=(
     "hangup|awk|'${real_awk}' \"\$@\"; kill -s HUP 0|129"
     "interrupt|awk|'${real_awk}' \"\$@\"; kill -s INT 0|130"
+    "quit|awk|'${real_awk}' \"\$@\"; kill -s QUIT 0|131"
     "termination|awk|'${real_awk}' \"\$@\"; kill -s TERM 0|143"
     "failed write|awk|'${real_awk}' \"\$@\"; exit 1|8"
     "failed rename|mv|exit 1|8"
@@ -101,7 +104,6 @@ list_other_files() {
     write_stub "${bin}" "${command}" "${body}"
     write_secrets "${SECRETS_FILE}" "${OLD_VALUE}"
     run_render "${bin}"
-    [[ "${output}" != *"${PLAUSIBLE_VALUE}"* ]] || { echo "${label}: the output carries the value"; return 1; }
     leftover="$(list_other_files)"
     [[ -z "${leftover}" ]] || { echo "${label}: left behind: ${leftover}"; return 1; }
     cmp -s "${before}" "${SECRETS_FILE}" || { echo "${label}: the old file changed"; return 1; }
