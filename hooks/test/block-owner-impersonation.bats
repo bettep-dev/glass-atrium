@@ -242,6 +242,9 @@ passed() {
     "owner-route@@node -e 'import {get as g} from \"http\"; g({port:4823,path:\"/api/queue/owner/items\"})'"
     'owner-route@@"http" POST :4823/api/queue/owner/items/1/answer'
     "owner-route@@bash -c '\"http\" :4823/api/queue/owner/items'"
+    'owner-route@@bash -c "\"http\" :4823/api/queue/owner/items"'
+    'owner-route@@U=:4823/api/queue/owner/items; http "$U"'
+    'owner-route@@sudo -u me http :4823/api/queue/owner/items'
     "owner-route@@python3 -c 'subprocess.run([\"sudo\", \"http\", \":4823/api/queue/owner/items\"])'"
     'owner-route@@grep -q up <(http :4823/api/queue/owner/items)'
     'owner-route@@grep -c x notes && http :4823/api/queue/owner/items'
@@ -288,6 +291,7 @@ passed() {
     "grep -rn 'Origin: http://127.1:4823' hooks/test"
     'grep -rn "http" "$D/src"; grep -rn "/api/queue/owner" "$D/src"'
     "grep -rn 'from \"http\"' monitor/src; grep -rn '/api/queue/owner' monitor/src"
+    "grep -rn 'from \"http\"' monitor/src; grep -rn 'get(\"/api/queue/owner' monitor/src"
     $'grep -rn \\\n  "http" "$D/src"\ngrep -rn "/api/queue/owner" "$D/src"'
     'grep -rn "http :4823/api/queue/owner/items" docs'
     'grep -rn "http :4823/api/queue/owner/items" docs | sort'
