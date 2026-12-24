@@ -707,7 +707,7 @@ button.remote-banner-device {
 		position: relative;
 		white-space: nowrap;
 	}
-	/* the tap 44: the drawn 32 (its edge inline, TURN_OFF_STYLE) reaches over the 6 of air each side; the press tint stays on the 32 */
+	/* the tap 44: the drawn 32 (its edge inline, DESTRUCTIVE_STYLE) reaches over the 6 of air each side; the press tint stays on the 32 */
 	.remote-banner > .btn::after {
 		content: "";
 		position: absolute;
