@@ -40,6 +40,17 @@ array_rows() {
   ' "${CORE}" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//'
 }
 
+# Run one engine function inside the initialized engine; stdout = its output.
+drive_engine() {
+  env GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
+    set -Eeuo pipefail
+    source "$1/lib/ga-core.sh"
+    ga_init_env "$1"
+    shift
+    "$@"
+  ' _ "${GA}" "$@" 2>&1
+}
+
 @test "membership: every security-critical hook is bound in EXPECTED_HOOK_BINDINGS" {
   local name basename_field rest found missing="" rows
   rows="$(array_rows)"
@@ -113,15 +124,4 @@ array_rows() {
       return 1
     }
   done
-}
-
-# Run one engine function inside the initialized engine; stdout = its output.
-drive_engine() {
-  env GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
-    set -Eeuo pipefail
-    source "$1/lib/ga-core.sh"
-    ga_init_env "$1"
-    shift
-    "$@"
-  ' _ "${GA}" "$@" 2>&1
 }
