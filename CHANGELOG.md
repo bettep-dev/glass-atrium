@@ -98,6 +98,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Queue page's image viewer zooms and pans: buttons, `+` `-` `0`, the wheel,
   a double-click and a drag on a computer; pinch, double tap and one finger on
   a phone.
+- The Queue page shows a permission prompt that has waited 30 seconds at a
+  terminal: the session, the agent inside it, the tool, and since when. The
+  prompt is still answered at the terminal, and its item goes when the agent
+  goes on. Nothing is shown until the system's answer settings file states the
+  monitor's port: on a Mac `glass-atrium queue-answer port` writes it and leaves
+  answering from the page off. On Linux no such file is read yet, so a waiting
+  prompt is not shown there.
 
 ### Changed
 
