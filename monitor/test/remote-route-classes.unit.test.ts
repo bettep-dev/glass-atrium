@@ -369,7 +369,7 @@ const RESIGNED_CLAUSES = [
     route: "POST /api/queue/relay",
     replaced: "hop bound 3 over 24 hours",
     signed:
-      "hop bound 3 over 24 hours, counted from the highest-hop relay received since the last acked owner answer or message, or, for the first answer to a relay the sender received in that window, from that relay when the caller names it and sends only to its sender; any other naming is refused with one code that confirms no item",
+      "hop bound 3 over 24 hours, counted from the highest-hop relay received since the last acked owner answer or message, or, for the first answer that names a relay received in those 24 hours, from that relay where that is lower; an already answered or older relay, named to its sender, counts as naming none; naming anything but a relay the caller received, or sending to any but that relay's sender alone, is refused with one code that confirms no item",
   },
   {
     route: "POST /api/queue/relay",
