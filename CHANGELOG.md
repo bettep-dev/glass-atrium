@@ -389,6 +389,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The Dashboard's "Needs you" list announces a new release after an earlier
+  update was applied from the Dashboard, and drops "The last update did not
+  finish" once that version or a later one is installed another way. The newest
+  update job used to decide both, whatever version it was for. An update that
+  failed before it learned its version is hidden only while the install is
+  current: the line returns with the next release.
+- An update started from the Dashboard that the server does not take on says in
+  its "Needs you" row that it could not be started, and why, until the next
+  attempt. The row used to read "An update is ready to apply" beside "Update
+  failed", with the reason nowhere on the page.
+- While the Dashboard starts an update, its "Needs you" row reads "Updating"
+  alone. It used to add the version of the previous update job.
 - On Task results, a "Close caveat" that does not go through says so under its
   record, with the next step and the server's answer, until the next attempt.
 - Task results shows every record that needs you. In a window with more than 50
