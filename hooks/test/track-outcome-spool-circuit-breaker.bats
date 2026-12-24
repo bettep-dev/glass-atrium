@@ -43,24 +43,37 @@ setup() {
   SPOOL_DIR="${SANDBOX_HOME}/.claude/data/outcome-spool"
   CB_DIR="${SANDBOX_HOME}/.claude/data/agent-circuit-breaker"
 
-  # PATH python3 shim — stubs ONLY the dual-write helper (exit driven by STUB_PG_EXIT), passes all
-  # other python3 calls (timestamp, transcript parse) through to the real interpreter.
+  # PATH python3 shim — stubs ONLY the dual-write helper, passes all other python3 calls (timestamp,
+  # transcript parse) through to the real interpreter. An empty envelope exits as unparseable, one
+  # marked stub-exit-<code> exits with that code, any other with STUB_PG_EXIT; a written one is logged.
   SHIM_DIR="${SCB_TMP}/bin"
+  WRITTEN="${SCB_TMP}/written.jsonl"
   mkdir -p "${SHIM_DIR}"
-  {
-    printf '%s\n' '#!/usr/bin/env bash'
-    printf '%s\n' 'for _a in "$@"; do'
-    printf '%s\n' '  case "${_a}" in'
-    printf '%s\n' '    *_pg_outcome_dualwrite.py) cat >/dev/null; exit "${STUB_PG_EXIT:-0}" ;;'
-    printf '%s\n' '  esac'
-    printf '%s\n' 'done'
-    printf '%s\n' "exec \"${REAL_PY3}\" \"\$@\""
-  } >"${SHIM_DIR}/python3"
+  cat >"${SHIM_DIR}/python3" <<SHIM
+#!/usr/bin/env bash
+for _a in "\$@"; do
+  case "\${_a}" in
+    *_pg_outcome_dualwrite.py)
+      body="\$(cat)"
+      [[ -n "\${body}" ]] || exit $(writer_exit EXIT_BAD_ENVELOPE)
+      if [[ "\${body}" =~ stub-exit-([0-9]+) ]]; then exit "\${BASH_REMATCH[1]}"; fi
+      if ((\${STUB_PG_EXIT:-0} == 0)); then printf '%s\n' "\${body}" >>"${WRITTEN}"; fi
+      exit "\${STUB_PG_EXIT:-0}"
+      ;;
+  esac
+done
+exec "${REAL_PY3}" "\$@"
+SHIM
   chmod +x "${SHIM_DIR}/python3"
 }
 
 teardown() {
   if ga_guard_path "${SCB_TMP:-}"; then rm -rf -- "${SCB_TMP:?}"; fi
+}
+
+# The writer's own value of a named exit code → a renumbered code fails here instead of drifting from the hook.
+writer_exit() {
+  sed -n "s/^${1} = \([0-9][0-9]*\).*/\1/p" "${PG_HELPER_SRC}"
 }
 
 # Synthetic subagent transcript ending in a terminal [COMPLETION] with the given result, preceded by a
@@ -123,6 +136,7 @@ run_hook() {
     OUTCOME_SPOOL_MAX_ENTRIES="${SPOOL_MAX:-100}" \
     OUTCOME_SPOOL_MAX_AGE_DAYS="${SPOOL_MAX_AGE:-7}" \
     OUTCOME_SPOOL_DRAIN_BATCH="${SPOOL_BATCH:-25}" \
+    OUTCOME_SPOOL_REFUSED_BATCH="${SPOOL_REFUSED_BATCH:-5}" \
     CIRCUIT_BREAKER_DIR="${CB_DIR}" \
     CIRCUIT_BREAKER_THRESHOLD="${CB_THRESHOLD:-3}" \
     bash -c '"$1" < "$2" 2>&1' _ "${HOOK_SH}" "${PAYLOAD_FILE}"
@@ -130,6 +144,22 @@ run_hook() {
 
 spool_count() {
   find "${SPOOL_DIR}" -type f 2>/dev/null | wc -l | tr -d ' '
+}
+
+# Entries still up for replay, the set-aside ones left out.
+replayable_count() {
+  find "${SPOOL_DIR}" -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' '
+}
+
+refused_count() {
+  find "${SPOOL_DIR}/refused" -type f 2>/dev/null | wc -l | tr -d ' '
+}
+
+# One spooled envelope. Args: $1 = epoch second it was spooled · $2 = its summary and name suffix.
+seed_spooled() {
+  mkdir -p "${SPOOL_DIR}"
+  jq -nc --arg summary "${2}" '{outcome: {agent: "seeded", summary: $summary}, signals: []}' \
+    >"${SPOOL_DIR}/${1}-${2}"
 }
 
 # ---------------------------------------------------------------------------
@@ -255,6 +285,145 @@ spool_count() {
   printf '%s\n' "${output}" | grep -q 'DATA-080' || { echo "no DATA-080 spool-write-failure record"; return 1; }
   # It must NOT be misreported as the uncreatable-dir case.
   ! printf '%s\n' "${output}" | grep -q 'DATA-071' || { echo "wrongly emitted DATA-071 for a present dir"; return 1; }
+}
+
+@test "a spooled outcome the database refuses is set aside and the one behind it is written" {
+  write_transcript done
+  write_payload
+  local now name code
+  now="$(date +%s)"
+  for name in EXIT_BAD_ENVELOPE EXIT_WRITE_FAILED; do
+    code="$(writer_exit "${name}")"
+    [ -n "${code}" ] || { echo "${name}: no such writer exit code"; return 1; }
+    SPOOL_DIR="${SCB_TMP}/spool-${name}"
+    seed_spooled "$((now - 30))" "stub-exit-${code}"
+    seed_spooled "$((now - 20))" "behind-${name}"
+
+    run_hook
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    grep -q "behind-${name}" "${WRITTEN}" || { echo "${name}: the outcome behind was not written: ${output}"; return 1; }
+    [ "$(replayable_count)" = "0" ] || { echo "${name}: entries left for replay"; find "${SPOOL_DIR}"; return 1; }
+    grep -rq "stub-exit-${code}" "${SPOOL_DIR}/refused" || { echo "${name}: refused outcome lost"; find "${SPOOL_DIR}"; return 1; }
+    [[ "${output}" == *'"DATA-082"'* ]] || { echo "${name}: no DATA-082 record: ${output}"; return 1; }
+  done
+}
+
+@test "a replay that loses the database or the writer keeps every spooled outcome for the next one" {
+  write_transcript done
+  write_payload
+  local now row name code
+  now="$(date +%s)"
+  local rows=(
+    "unreachable:$(writer_exit EXIT_DB_UNREACHABLE)"
+    "driver missing:$(writer_exit EXIT_IMPORT_ERR)"
+    "writer crashed:1"
+  )
+  for row in "${rows[@]}"; do
+    name="${row%%:*}" code="${row##*:}"
+    [ -n "${code}" ] || { echo "${name}: no such writer exit code"; return 1; }
+    SPOOL_DIR="${SCB_TMP}/spool-${code}"
+    seed_spooled "$((now - 30))" "stub-exit-${code}"
+    seed_spooled "$((now - 20))" "behind"
+
+    run_hook
+    [ "${status}" -eq 0 ] || { echo "${name}: exit ${status}: ${output}"; return 1; }
+
+    [ "$(replayable_count)" = "2" ] || { echo "${name}: expected both kept"; find "${SPOOL_DIR}"; return 1; }
+    [ "$(refused_count)" = "0" ] || { echo "${name}: wrongly set aside"; find "${SPOOL_DIR}"; return 1; }
+  done
+}
+
+@test "one replay tries no more refused outcomes than its limit and leaves the rest for the next" {
+  write_transcript done
+  write_payload
+  local now code age
+  now="$(date +%s)"
+  code="$(writer_exit EXIT_WRITE_FAILED)"
+  for age in 30 20 10; do seed_spooled "$((now - age))" "stub-exit-${code}"; done
+
+  SPOOL_REFUSED_BATCH=2
+  run_hook
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+
+  [ "$(refused_count)" = "2" ] || { echo "expected 2 set aside"; find "${SPOOL_DIR}"; return 1; }
+  [ "$(replayable_count)" = "1" ] || { echo "expected 1 left"; find "${SPOOL_DIR}"; return 1; }
+}
+
+@test "a refused outcome that cannot be set aside stays spooled and the one behind it is still written" {
+  write_transcript done
+  write_payload
+  local now
+  now="$(date +%s)"
+  seed_spooled "$((now - 30))" "stub-exit-$(writer_exit EXIT_WRITE_FAILED)"
+  seed_spooled "$((now - 20))" "behind"
+  mkdir -p "${SPOOL_DIR}/refused"
+  chmod 0555 "${SPOOL_DIR}/refused"
+
+  run_hook
+  chmod 0755 "${SPOOL_DIR}/refused"
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+
+  grep -q '"behind"' "${WRITTEN}" || { echo "the outcome behind was not written: ${output}"; return 1; }
+  [ "$(replayable_count)" = "1" ] || { echo "expected the refused one kept"; find "${SPOOL_DIR}"; return 1; }
+}
+
+@test "the set-aside folder keeps the newest refusals, however long ago the outcome was spooled" {
+  write_transcript done
+  write_payload
+  local now code
+  now="$(date +%s)"
+  code="$(writer_exit EXIT_WRITE_FAILED)"
+  seed_spooled 1000000000 "stub-exit-${code}"
+  mkdir -p "${SPOOL_DIR}/refused"
+  : >"${SPOOL_DIR}/refused/$((now - 60))-earlier"
+
+  SPOOL_MAX=1
+  run_hook
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+
+  [ ! -e "${SPOOL_DIR}/refused/$((now - 60))-earlier" ] || { echo "earlier refusal not evicted"; return 1; }
+  grep -rq "stub-exit-${code}" "${SPOOL_DIR}/refused" || { echo "newest refusal dropped: ${output}"; find "${SPOOL_DIR}"; return 1; }
+}
+
+@test "the set-aside folder takes no place in the spool's own count bound" {
+  write_transcript done
+  write_payload
+  mkdir -p "${SPOOL_DIR}/refused"
+  : >"${SPOOL_DIR}/refused/$(date +%s)-earlier"
+
+  STUB_PG_EXIT="$(writer_exit EXIT_DB_UNREACHABLE)"
+  SPOOL_MAX=1
+  run_hook
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+
+  [ "$(replayable_count)" = "1" ] || { echo "the failed write was evicted: ${output}"; find "${SPOOL_DIR}"; return 1; }
+  [ "$(refused_count)" = "1" ] || { echo "the refused outcome was evicted"; find "${SPOOL_DIR}"; return 1; }
+}
+
+@test "a replay leaves alone an outcome another hook is still spooling" {
+  write_transcript done
+  write_payload
+  # The spool file exists and is still empty when a second stop writes its row and replays the spool.
+  cat >"${SHIM_DIR}/mktemp" <<SHIM
+#!/usr/bin/env bash
+file="\$($(command -v mktemp) "\$@")" || exit
+if [[ "\${file}" == "${SPOOL_DIR}/"* ]]; then
+  STUB_PG_EXIT=0 "${HOOK_SH}" <"${PAYLOAD_FILE}" >/dev/null 2>&1
+  : >"${SCB_TMP}/second-stop-ran"
+fi
+printf '%s\n' "\${file}"
+SHIM
+  chmod +x "${SHIM_DIR}/mktemp"
+
+  STUB_PG_EXIT="$(writer_exit EXIT_DB_UNREACHABLE)"
+  run_hook
+  [ "${status}" -eq 0 ] || { echo "exit ${status}: ${output}"; return 1; }
+
+  [ -e "${SCB_TMP}/second-stop-ran" ] || { echo "the second stop never ran"; return 1; }
+  [ "$(refused_count)" = "0" ] || { echo "a half-spooled outcome was set aside"; find "${SPOOL_DIR}"; return 1; }
+  [ "$(spool_count)" = "1" ] || { echo "expected the one spooled outcome"; find "${SPOOL_DIR}"; return 1; }
+  jq -e '.outcome.agent' "${SPOOL_DIR}"/* >/dev/null || { echo "the spooled outcome is not whole"; return 1; }
 }
 
 # ---------------------------------------------------------------------------
