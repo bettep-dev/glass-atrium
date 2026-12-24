@@ -1987,6 +1987,25 @@ describe("relay history", () => {
     assert.deepEqual(pages, [[unresolvedRefusal], [selfRefusal(middleRefusal)], [selfRefusal(olderRefusal)]]);
   });
 
+  test("a page limited to one session lists its refusals whatever letter case its id was sent, stored or asked for in", async () => {
+    const sender = await seedSession();
+    const spellings = [sender, sender.toUpperCase()];
+    // no recipient resolves → the sender alone ties each record to the session
+    const nobody = randomUUID();
+    // a stored record may hold its sender's id in another letter case
+    await seedRefusal(sender, [nobody], minutesAgo(30));
+    await getPrisma().$executeRaw`
+      UPDATE monitor.audit_log SET payload = jsonb_set(payload, '{change,senderId}', to_jsonb(${sender.toUpperCase()}::text))
+      WHERE id = ${placedRefusalIds.at(-1)}`;
+    for (const sessionId of spellings) await send("POST", "/api/queue/relay", { sessionId, recipients: [nobody.slice(0, 8)], text }, { headers: {} });
+
+    const pages = await Promise.all(spellings.map((id) => getHistory(`sessionIds=${id}`)));
+
+    const listed = pages.map((page) => (page.json() as { refusals: Array<{ reason: string; senderIdPrefix: string }> }).refusals.map((refusal) => [refusal.reason, refusal.senderIdPrefix]));
+    const refusal = ["recipient", sender.slice(0, 8)];
+    assert.deepEqual(listed, [[refusal, refusal, refusal], [refusal, refusal, refusal]]);
+  });
+
   test("a page's refusal records stop at the cap, newest kept, and say they were cut", async () => {
     // spread over senders that each stay under the per-sender refusal bound
     const senders = await Promise.all(Array.from({ length: 6 }, () => seedSession()));

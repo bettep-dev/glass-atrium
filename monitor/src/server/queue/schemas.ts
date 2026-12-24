@@ -29,7 +29,8 @@ const ORDER_PAGE_LIMIT = { DEFAULT: 30, MAX: 100 } as const;
 /** Rows the owner session list returns at most → also the most sessions the history read takes, as the rail ticks only listed rows. */
 export const SESSION_LIST_LIMIT = 200;
 
-const sessionId = z.uuid();
+// Postgres uuid ignores letter case → lower-cased on entry, so every text comparison and stored record holds one spelling
+const sessionId = z.uuid().toLowerCase();
 // profile_label VARCHAR(64)
 const profileLabel = z.string().min(1).max(64);
 const optionCode = z.string().regex(/^R[1-9]$/);

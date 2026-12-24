@@ -723,6 +723,15 @@ describe("relay senders and recipients", () => {
     assert.deepEqual([unknown.statusCode, unknown.json().error], [404, "unknown_session"]);
   });
 
+  test("a live sender relays with its id in another letter case", async () => {
+    const [sender, recipient] = [await seedSession(), await seedSession()];
+
+    const response = await relay({ sessionId: sender.toUpperCase(), recipients: [prefixOf(recipient)], text: "Lint is green." });
+
+    assert.equal(response.statusCode, 201, response.body);
+    assert.deepEqual((await findRelaysFrom(sender)).map((row) => row.sessionId), [recipient]);
+  });
+
   test("refuses a relay to the sender itself, named by its prefix, its name or a name with its key", async () => {
     const sender = await seedSession({ name: "relay sender" });
     const other = await seedSession();
@@ -997,6 +1006,19 @@ describe("relay refusal records", () => {
     const reasons = (await findRefusalRows(sender)).map((record) => (record.payload as { change?: { reason?: string } } | null)?.change?.reason);
     assert.deepEqual([reasons.length, reasons.filter((reason) => reason === "refusal_cap").length], [RELAY.REFUSALS_PER_SENDER + 1, 1]);
     assert.equal((await findRelaysFrom(sender)).length, 0);
+  });
+
+  test("a sender past its refusal bound stays past it with its id in another letter case: relay_refusal_cap, no scan, one sender in the records", async () => {
+    const [sender, recipient] = [await seedSession(), await seedSession()];
+    for (let index = 0; index < RELAY.REFUSALS_PER_SENDER; index += 1) await relay({ sessionId: sender, recipients: [prefixOf(sender)], text: "Lint is green." });
+    const calls = path.join(fixtureRoot, `calls-${randomUUID().slice(0, 8)}`);
+
+    const answer = await withScanner(writeScanner("count-bound-respelled", `echo call >> '${calls}'\nexit 0`), (instance) =>
+      relay({ sessionId: sender.toUpperCase(), recipients: [prefixOf(recipient)], text: "Lint is green." }, { on: instance }));
+
+    assert.deepEqual([answer.statusCode, answer.json().error], [429, "relay_refusal_cap"]);
+    assert.ok(!existsSync(calls), "no scan");
+    assert.equal((await findRefusalRows(sender)).length, RELAY.REFUSALS_PER_SENDER + 1);
   });
 
   test("a refusal whose awaited audit row cannot be written is still returned, logged at error level, and the response's own row stands in once", async () => {
