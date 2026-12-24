@@ -1035,7 +1035,7 @@ A relay carries one session's text to peer sessions through the queue, with no o
 - The monitor's bounds, by name; their values live in `monitor/src/server/queue/relay.ts` → `RELAY` and `monitor/src/server/queue/schemas.ts` → `RELAY_TEXT_MAX` · `RELAY_LIMIT`:
   - text length · recipients per call · linked docs per call;
   - copies per sender, per sender–recipient pair and machine-wide, each per rolling hour;
-  - the hop bound: a relay continues the longest chain among the relays this session claimed or fetched since its last acked owner answer or message; an answer that names a relay received inside the hop window counts that one alone; a chain is refused at its limit.
+  - the hop bound: a relay continues the longest chain among the relays this session claimed or fetched since its last acked owner answer or message; the first answer that names a relay received inside the hop window counts that one alone where that is lower; a chain is refused at its limit.
 - Refused outright:
   - a relay to itself, or to a recipient that is unknown, ended, replaced, unused or a probe;
   - an answer that names no relay this session received, or that goes to anyone but that relay's sender;

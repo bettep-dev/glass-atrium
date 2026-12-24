@@ -100,9 +100,10 @@ appreciated).
     per sender–recipient pair and machine-wide, a hop bound on chains, a
     refusal of envelope-shaped text, and a fail-closed secret scan before
     any text is stored. A relay never starts or resumes a session. The hop
-    bound counts a named answer by the relay it answers, and counts per
-    session id. A session can carry another text inside its one answer to
-    a session that asked it; that text then travels on at the lower hop,
+    bound counts the first answer that names a relay received inside the
+    hop window by that relay where that is lower, and counts per session
+    id. A session can carry another text inside its one answer to a
+    session that asked it; that text then travels on at the lower hop,
     with no owner act, for as long as unanswered questions wait. The
     hourly caps still hold.
   - Every relay is kept with its sender, recipients, hop, parent and
