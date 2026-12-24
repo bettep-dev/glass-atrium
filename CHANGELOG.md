@@ -415,6 +415,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   used to close it, and the refusal was shown nowhere.
 - Retry on an Agents card whose first read failed keeps the failure on screen
   until the new answer is in, where the card fell back to its loading look.
+- On Task results, a read that failed for one time window or filter no longer
+  stands under the next one: the new choice reads as loading until its own answer
+  is in.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

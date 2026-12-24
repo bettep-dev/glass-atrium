@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { Browser, Locator, Page } from "playwright";
+import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
 import { openPage } from "./lib/page-open.js";
@@ -294,14 +294,14 @@ describe("what the owner reads and can do on the agents screen", () => {
     await ctx.page.getByText("crew-001").first().waitFor({ timeout: 30_000 });
   }
 
-  // Presses a button that reads the summary again and holds the answer back → the page as painted while it reads.
-  async function startHeldRead(button: Locator): Promise<void> {
+  // Does the act that starts a read (the summary's by default) and holds its answer back → the page as painted while it reads.
+  async function startHeldRead(act: () => Promise<void>, read = "**/api/agents/summary?*"): Promise<void> {
     const { page } = ctx;
-    await page.route("**/api/agents/summary?*", () => new Promise(() => {}));
-    const nextRead = page.waitForRequest(/\/api\/agents\/summary\?/);
-    await button.click();
+    await page.route(read, () => new Promise(() => {}));
+    const nextRead = page.waitForRequest(read);
+    await act();
     await nextRead;
-    // two frames → the render the press started is painted
+    // two frames → the render the act started is painted
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
   }
 
@@ -332,22 +332,44 @@ describe("what the owner reads and can do on the agents screen", () => {
       const { page } = ctx;
       await openCrew(1);
 
-      await startHeldRead(page.getByRole("button", { name: row.button }));
+      await startHeldRead(() => page.getByRole("button", { name: row.button }).click());
 
       assert.equal((await page.getByText("crew-001").count()) > 0, row.isListed);
     });
   }
 
-  test("a Retry of a list that never loaded keeps the failure on screen while it reads", async () => {
+  const actsAfterFailure = [
+    { name: "a Retry of a list that never loaded keeps the failure on screen while it reads", button: "Retry", isTold: true },
+    { name: "a newly chosen period never stands under the last period's failure while it reads", button: "Last 7d", isTold: false },
+  ];
+  for (const row of actsAfterFailure) {
+    test(row.name, async () => {
+      const { page } = ctx;
+      const failure = page.locator("#agents-summary").getByText("Couldn't load");
+      await page.route("**/api/agents/summary?*", (route) => route.fulfill({ status: 500, json: { error: "summary read failed" } }));
+      await page.evaluate(() => history.replaceState(null, "", "#agents"));
+      await page.reload({ waitUntil: "load" });
+      await failure.first().waitFor({ timeout: 30_000 });
+
+      await startHeldRead(() => page.getByRole("button", { name: row.button }).first().click());
+
+      assert.equal((await failure.count()) > 0, row.isTold);
+    });
+  }
+
+  test("a step to the next agent never shows the last agent's failed read while the next one's is out", async () => {
     const { page } = ctx;
-    const failure = page.locator("#agents-summary").getByText("Couldn't load");
-    await page.route("**/api/agents/summary?*", (route) => route.fulfill({ status: 500, json: { error: "summary read failed" } }));
-    await page.reload({ waitUntil: "load" });
-    await failure.first().waitFor({ timeout: 30_000 });
+    const drawer = page.getByRole("dialog");
+    const failure = drawer.getByText("Couldn't load recent activity");
+    await openCrew(2);
+    await page.route("**/api/outcomes/search?agent=crew-001&*", (route) => route.fulfill({ status: 500, json: { error: "outcome read failed" } }));
+    await page.getByText("crew-001").first().click();
+    await failure.first().waitFor({ timeout: 5_000 });
 
-    await startHeldRead(page.getByRole("button", { name: "Retry" }).first());
+    await startHeldRead(() => page.keyboard.press("ArrowDown"), "**/api/outcomes/search?agent=crew-002&*");
 
-    assert.ok((await failure.count()) > 0, "the failure is still told");
+    assert.equal(await drawer.getByRole("button", { name: "Delete crew-002" }).count(), 1, "the drawer is on the next agent");
+    assert.equal(await failure.count(), 0, "no failure is told for an agent whose read is still out");
   });
 
   const closeActs = [
