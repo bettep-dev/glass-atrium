@@ -424,7 +424,7 @@ class ScreenBoundary extends React.Component {
 	render() {
 		if (!this.state.hasFailed) return this.props.children;
 		const reload = <button type="button" className="btn sm" onClick={() => window.location.reload()}>Reload</button>;
-		return <EmptyState icon="crit" message="This screen could not be shown" hint="Reload the page to try again." action={reload} />;
+		return <EmptyState icon="crit" message="This screen could not be shown" action={reload} />;
 	}
 }
 

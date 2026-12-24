@@ -827,12 +827,13 @@ button.remote-banner-device {
 	justify-content: center;
 	width: 24px;
 }
-/* a phone's targets (layout §6): every control of the Queue's screen area (its error fallback too) and menu 44 = --ctl-min-h + its two 6 pads; after .btn.sm / .lg / .icon and the rail band's 32 */
+/* a phone's targets (layout §6): every control of the Queue's screen area (its error fallback too) and menu 44 = --ctl-min-h + its two 6 pads; after .btn.sm / .lg / .icon and the rail band's 32.
+   An empty state's ⓘ keeps its title's line height, its hit area reaching the 44 (:where → the rule's weight stays) */
 @media (max-width: 640px) {
 	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) :is(.btn, .nav-item, .disclosure) {
 		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
-	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) .btn.icon {
+	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) .btn.icon:not(:where(.placeholder-title > .btn.icon)) {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
@@ -3345,15 +3346,17 @@ a.prose-link:hover {
 	line-height: 1.4;
 	color: rgb(var(--dim));
 }
-/* an ⓘ trigger in a label: a box one label line tall → the label's text keeps the plain labels' top; the 24 hit area (44 on a phone) reaches past the line, adding no height */
-.stat-label > .btn.icon {
+/* an ⓘ trigger in a label or after an empty state's title: a box one text line tall → the text keeps the plain lines' top; the 24 hit area (44 on a phone) reaches past the line, adding no height */
+.stat-label > .btn.icon,
+.placeholder-title > .btn.icon {
 	position: relative;
 	height: 1lh;
 	min-height: 0;
 	line-height: inherit;
 	vertical-align: top;
 }
-.stat-label > .btn.icon::after {
+.stat-label > .btn.icon::after,
+.placeholder-title > .btn.icon::after {
 	content: "";
 	position: absolute;
 	inset: calc((100% - 24px) / 2) 0;
@@ -3525,17 +3528,18 @@ a.prose-link:hover {
 }
 /* the phone's tap targets beyond the Queue: a segmented choice (Wiki's run-table range and its kin) and every glyph button on every route
    (the page header's Refresh, a card's ⓘ, a row's menu, a System map part row's open glyph) reach 44 = --ctl-min-h + its two 6 pads,
-   as the Queue's controls and the menu's rows do. A stat label's ⓘ stays its label line's height: its own hit area reaches the same 44
-   past the line, on both axes. A menu's items are 44 rows too */
+   as the Queue's controls and the menu's rows do. The ⓘ of a stat label or an empty state's title stays its line's height: its own hit
+   area reaches the same 44 past the line, on both axes. A menu's items are 44 rows too */
 @media (max-width: 640px) {
 	.seg button,
 	.menu-item {
 		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
-	.stat-label > .btn.icon::after {
+	.stat-label > .btn.icon::after,
+	.placeholder-title > .btn.icon::after {
 		inset: calc((100% - (var(--ctl-min-h) + 2 * var(--space-1_5))) / 2);
 	}
-	.btn.icon:not(.stat-label > .btn.icon) {
+	.btn.icon:not(.stat-label > .btn.icon, .placeholder-title > .btn.icon) {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
@@ -3543,7 +3547,7 @@ a.prose-link:hover {
 	   selection bar, a pagination row, a drawer head or foot, or a stacked table row the 44 box overhangs the line's own padding by its two 6 → the 48 head
 	   and bar, the 40 foot and the 56 row keep their height, the title its centre line. A plain table row is not in the list: a row with a glyph
 	   button grows to hold the 44 target, so the targets of two neighbouring rows never overlap */
-	[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon) {
+	[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon, .placeholder-title > .btn.icon) {
 		margin-block: calc(-1 * var(--space-1_5));
 	}
 }
@@ -3784,6 +3788,11 @@ a.prose-link:hover {
 	flex-direction: column;
 	max-height: 100%;
 	overflow: hidden;
+	/* the body step in ink → the line an ⓘ sits in (a label, an empty state's title) never sets its drawer's text */
+	font-size: var(--fs-body);
+	font-weight: 400;
+	line-height: 1.5;
+	color: rgb(var(--ink));
 }
 .detail-drawer .detail-panel {
 	width: min(720px, 92vw);
@@ -3870,7 +3879,7 @@ a.prose-link:hover {
 }
 
 /* the one empty-state form (§7.10 · §12.5, window.UI.EmptyState) — borderless, left-aligned on the card column, top to bottom:
-   a bare dim glyph · the title in ink at the control size, 500 · an optional description sentence 13 dim · at most one action.
+   a bare dim glyph · the title in ink at the control size, 500, with an ⓘ after it when the state has a description · at most one action.
    Its host already sits on the card column (a padded card body, a fold body) → no inline padding of its own */
 .placeholder {
 	padding-block: var(--card-pad);
@@ -3887,6 +3896,9 @@ a.prose-link:hover {
 .placeholder-title {
 	font-weight: 500;
 }
+.placeholder-title > .btn.icon {
+	margin-inline-start: var(--gap-label-inline);
+}
 .placeholder-action {
 	display: flex;
 	margin-top: var(--gap-label);
@@ -3901,12 +3913,6 @@ a.prose-link:hover {
 .card > .placeholder,
 .card > .region-unavailable {
 	padding-inline: var(--card-pad);
-}
-.placeholder-hint {
-	margin-top: var(--gap-stack);
-	font-size: var(--fs-meta);
-	line-height: 1.4;
-	color: rgb(var(--dim));
 }
 
 /* prefers-reduced-motion contract (§8.4) — gates every new/existing motion.

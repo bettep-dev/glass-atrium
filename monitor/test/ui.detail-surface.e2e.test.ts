@@ -1,4 +1,4 @@
-// DetailSurface read in a real browser: the overlay head is the 48 card-head with its title on the close button,
+// DetailSurface read in a real browser: the overlay head is the 48 card-head with its title on the close button, its text keeps one type,
 // and the focus trap's selector, matched by the browser, enters at controls that can take focus.
 // Runner: npx tsx --test test/ui.detail-surface.e2e.test.ts — needs an installed chromium; no network, no app server.
 import test, { after, before, describe } from "node:test";
@@ -10,7 +10,7 @@ import vm from "node:vm";
 import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
-import { getHtml, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { createReactStub, getHtml, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STYLES = resolve(HERE, "..", "public", "styles");
@@ -101,6 +101,37 @@ describe("the overlay head", () => {
     const pitch = lines[1].top - lines[0].top;
     assert.ok(Math.abs(pitch - fontSize * 1.5) < 0.5, `line pitch ${pitch} at ${fontSize}px`);
   });
+});
+
+describe("a drawer's text is the body step in ink, whatever line its ⓘ sits in", async () => {
+  // the ⓘ's open flag is the only boolean state under these hosts → the stub seats it open
+  const openUi = await loadScreenModule(resolve(HERE, "../public/src/ui.jsx"), {
+    React: { ...createReactStub(), useState: (initial: unknown) => [initial === false ? true : initial, () => undefined] },
+  });
+  const NOTE = "Runs past the cap.";
+  const HOSTS = [
+    { name: "a card head", id: "card-head", component: openUi.CardHead, props: { title: "Runs", info: NOTE } },
+    { name: "an empty state's title", id: "empty-state", component: openUi.EmptyState, props: { message: "No runs yet", hint: NOTE } },
+    { name: "a stat label", id: "stat-label", component: openUi.StatRow,
+      props: { stats: [{ key: "cap", label: h(openUi.CardInfo, { label: "Over tool-use cap" }, NOTE), value: "3" }] } },
+  ];
+  let page: Page;
+
+  before(async () => {
+    page = await openPage(`<span id="ink" style="color: rgb(var(--ink));"></span>${HOSTS.map((host) =>
+      `<div data-host="${host.id}">${render(host.component, host.props)}</div>`).join("")}`);
+  });
+
+  for (const host of HOSTS) {
+    test(host.name, async () => {
+      const ink = await page.$eval("#ink", (el) => getComputedStyle(el).color);
+      const type = await page.$eval(`[data-host="${host.id}"] .detail-body`, (el) => {
+        const { fontSize, fontWeight, lineHeight, color } = getComputedStyle(el);
+        return { fontSize, fontWeight, lineHeight, color };
+      });
+      assert.deepEqual(type, { fontSize: "15px", fontWeight: "400", lineHeight: "22.5px", color: ink });
+    });
+  }
 });
 
 describe("the focus trap enters at controls that can take focus", () => {

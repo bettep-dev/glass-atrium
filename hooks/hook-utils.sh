@@ -764,6 +764,15 @@ hook_approval_port() {
   fi
 }
 
+# Prints the git top-level of the file $1, looked up from the file's own directory; nothing outside a
+# repository. A top-level that does not hold that directory counts as none: a repository's config
+# (core.worktree) or an exported GIT_WORK_TREE can name any folder, a trusted one included.
+hook_get_project_root() {
+  local answer
+  answer="$(git -C "$(dirname -- "${1}")" rev-parse --is-inside-work-tree --show-toplevel 2>/dev/null || true)"
+  [[ "${answer}" != true$'\n'* ]] || printf '%s\n' "${answer#*$'\n'}"
+}
+
 # Project tool trust for the formatter and typecheck hooks. A repository's node_modules/.bin
 # binary, and a formatter that loads the repository's own config file, both run code the
 # repository ships, outside the permission layer. Off by default: GA_HOOK_PROJECT_TOOLS=1 trusts
