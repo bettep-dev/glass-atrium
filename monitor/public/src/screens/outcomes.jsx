@@ -444,9 +444,7 @@ function ScreenOutcomes() {
     let closedAt = null;
     let failure = null;
     try {
-      const res = await fetch(`/api/outcomes/${id}/close`, { method: 'PATCH', headers: { Accept: 'application/json' } });
-      if (!res.ok) throw await getFetchError(res);
-      closedAt = (await res.json())?.closed_at;
+      closedAt = (await fetchJsonO(`/api/outcomes/${id}/close`, undefined, 'PATCH'))?.closed_at;
       if (!closedAt) failure = 'The answer named no closing time.';
     } catch (err) {
       failure = errorMessage(err);
@@ -2332,14 +2330,13 @@ function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null)
     const closedAt = closure?.closedOverrides.get(row.id) ?? row.closed_at ?? null;
     (isNeedsYouRowO(row, closedAt) ? pageNeedsYou : routine).push(row);
   }
-  windowNeedsYou = windowNeedsYou && applyClosureToWindowO(windowNeedsYou, rows, closure);
-  const windowRows = windowNeedsYou?.rows ?? [];
-  const windowIds = new Set(windowRows.map((row) => row.id));
-  const allNeedsYouRows = [...windowRows, ...pageNeedsYou.filter((row) => !windowIds.has(row.id))];
+  const openWindow = applyClosureToWindowO(windowNeedsYou ?? { rows: [], total: 0 }, rows, closure);
+  const windowIds = new Set(openWindow.rows.map((row) => row.id));
+  const allNeedsYouRows = [...openWindow.rows, ...pageNeedsYou.filter((row) => !windowIds.has(row.id))];
   const needsYouRows = needsYouCap == null ? allNeedsYouRows : allNeedsYouRows.slice(0, needsYouCap);
   const hiddenCount = allNeedsYouRows.length - needsYouRows.length;
   // the two reads may land apart → the total never reads below the rows held
-  const needsYouTotal = Math.max(windowNeedsYou?.total ?? 0, allNeedsYouRows.length);
+  const needsYouTotal = Math.max(openWindow.total, allNeedsYouRows.length);
   // shown of total → Needs you counts its window, Routine only this page
   return [
     { key: 'needs-you', label: 'Needs you', heading: `Needs you · ${formatIntO(needsYouRows.length)} of ${formatIntO(needsYouTotal)}`, rows: needsYouRows, hiddenCount, anchorId: LEDGER_NEEDS_YOU_ID },
@@ -3109,8 +3106,8 @@ function extractCanonicalAgentIdsO(summaryData) {
   return out;
 }
 
-async function fetchJsonO(url, signal) {
-  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
+async function fetchJsonO(url, signal, method = 'GET') {
+  const res = await fetch(url, { method, signal, headers: { Accept: 'application/json' } });
   if (!res.ok) throw await getFetchError(res);
   return res.json();
 }

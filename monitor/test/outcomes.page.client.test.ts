@@ -76,6 +76,7 @@ async function openPage(server: Server): Promise<void> {
 }
 
 const getPageText = () => document.body.textContent ?? "";
+const getStatusText = () => document.getElementById("outcomes-status-band")?.textContent ?? "";
 const getButtonName = (button: Element) => button.getAttribute("aria-label") ?? button.textContent ?? "";
 const findButtons = (name: RegExp) => Array.from(document.querySelectorAll<HTMLButtonElement>("button"))
   .filter((button) => name.test(getButtonName(button).trim()));
@@ -217,7 +218,6 @@ describe("choosing another time window", () => {
   const refuse = () => answer({ error: "internal" }, 500);
   const isRunCount = (url: URL) => url.pathname.endsWith("/cross-analysis");
   const chooseSevenDays = () => press(findButtons(/^7d$/)[0], "7d");
-  const getStatusText = () => document.getElementById("outcomes-status-band")?.textContent ?? "";
 
   const rows: Array<{ name: string; sevenDays: Server; says: RegExp }> = [
     { name: "every read for it fails", sevenDays: refuse, says: /couldn.t load/i },
@@ -329,7 +329,7 @@ describe("the needs-you count after a caveat is closed on the page", () => {
       return answer({ rows: matched.map((caveat) => ({ ...caveat })), total: matched.length });
     };
   }
-  const getNeedsYouCount = () => Number(/Needs you\s*(\d+)/.exec(document.getElementById("outcomes-status-band")?.textContent ?? "")?.[1]);
+  const getNeedsYouCount = () => Number(/Needs you\s*(\d+)/.exec(getStatusText())?.[1]);
 
   const rows = [
     { name: "one of two open caveats", caveats: [buildCaveat(7, "first caveat"), buildCaveat(8, "second caveat")], before: 2, after: 1 },
@@ -342,7 +342,6 @@ describe("the needs-you count after a caveat is closed on the page", () => {
       assert.equal(getNeedsYouCount(), row.before);
 
       await press(findButtons(/^Close caveat$/)[0], "Close caveat");
-      await settle();
 
       assert.equal(getNeedsYouCount(), row.after);
       assert.equal(findButtons(/^Needs you: .*show them/).length, row.after > 0 ? 1 : 0, "the way to the list stands only while the list has a record");
