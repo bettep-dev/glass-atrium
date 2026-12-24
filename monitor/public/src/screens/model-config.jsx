@@ -211,7 +211,7 @@ const MODELS_SECTION_ID_MC = "mc-models";
 const FORM_GROUP_ROWS_MC = { models: "domains", budgets: "budgets", tiers: "tiers" };
 const FORM_GROUPS_MC = Object.keys(FORM_GROUP_ROWS_MC);
 
-function ScreenModelConfig() {
+function ScreenModelConfig({ onUnsavedInput, onSaveProblem }) {
 
 	const [configState, setConfigState] = useStateMC(INITIAL_REGION_STATE);
 	// form = edit buffer { models, budgets, tiers }, each keyed by GET domain → mirrors GET desired.
@@ -285,19 +285,19 @@ function ScreenModelConfig() {
 	const payload = baseline && form ? diffFormMC(baseline, form) : null;
 	const hasErrors = Object.keys(errors).length > 0;
 	const changeCount = countChangesMC(payload);
-	// dirty = there are changes to save — gates the save-banner and the beforeunload warning.
+	// dirty = there are changes to save — gates the save-banner and the shell's question before a leave.
 	const isDirty = payload !== null;
 
-	// Unsaved-change protection — browser default confirm dialog when leaving the tab/window while dirty.
+	// the shell asks before a leave (app.jsx → useLeaveGuard); a screen taken down holds nothing
 	useEffectMC(() => {
-		if (!isDirty) return undefined;
-		const warn = (e) => {
-			e.preventDefault();
-			e.returnValue = "";
-		};
-		window.addEventListener("beforeunload", warn);
-		return () => window.removeEventListener("beforeunload", warn);
-	}, [isDirty]);
+		onUnsavedInput?.(isDirty);
+		return () => onUnsavedInput?.(false);
+	}, [isDirty, onUnsavedInput]);
+
+	// a pending leave would hide the result card → called off once per problem: a card already on view holds no later leave
+	useEffectMC(() => {
+		if (surfaceProblem) onSaveProblem?.();
+	}, [surfaceProblem]);
 
 	// Clear the toast timer on unmount — prevents a leaked timer.
 	useEffectMC(
@@ -328,10 +328,11 @@ function ScreenModelConfig() {
 		// the PUT answer supersedes an in-flight read → that read must not land over it
 		abortRef.current?.abort();
 		try {
-			// PUT response = GET shape + per-surface results → reinitialise screen/buffer from the response (no refetch needed).
+			// PUT response = GET shape + per-surface results → screen and buffer take the response (no refetch needed).
 			const data = await putJsonMC("/api/model-config", body);
 			setConfigState((s) => putRegionData(putRegionRequest(s, "save", body), body, data));
-			setForm(buildFormMC(data));
+			// `form` = the buffer as it was sent → a field edited while the save ran stays an edit
+			setForm((f) => getMergedFormMC(f, form, data));
 			setAsOfAt(Date.now());
 			const problem = getSurfaceProblemMC(data);
 			setSurfaceProblem(problem);
@@ -2200,22 +2201,24 @@ function sortBudgetsMC(budgets) {
 
 // Refresh landing — unsaved edits survive; every untouched field takes the new read.
 function getRefreshedFormMC(form, prevData, data) {
-	const next = buildFormMC(data);
-	if (!form || !prevData) return next;
+	return form && prevData ? getMergedFormMC(form, buildFormMC(prevData), data) : buildFormMC(data);
+}
 
-	const saved = buildFormMC(prevData);
+// A field that differs from `base` is an edit and stays; every other field takes the server's value.
+function getMergedFormMC(form, base, data) {
+	const next = buildFormMC(data);
 	for (const group of FORM_GROUPS_MC) {
 		for (const key of Object.keys(next[group])) {
 			const edit = form[group][key];
-			if (edit !== undefined && edit !== saved[group][key]) next[group][key] = edit;
+			if (edit !== undefined && edit !== base[group][key]) next[group][key] = edit;
 		}
 	}
 	return next;
 }
 
 // Banner remedy payload — re-sends the saved target of every drifted row, so the PUT reaches the
-// render side effects with nothing edited. Unsaved edits win: the response reinitializes the form
-// buffer, so a value left out here would be discarded.
+// render side effects with nothing edited. Unsaved edits win: the response overwrites every
+// field as it was sent, so an edit left out here would be discarded.
 function resyncPayloadMC(data, edits) {
 	const fileDrift = (data.daemon_config_sync ?? "ok") !== "ok";
 	const payload = {};
