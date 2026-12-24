@@ -389,6 +389,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- The Dashboard's "Needs you" list announces a new release after an earlier
+  update was applied from the Dashboard, and drops "The last update did not
+  finish" once that version or a later one is installed another way. The newest
+  update job used to decide both, whatever version it was for.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

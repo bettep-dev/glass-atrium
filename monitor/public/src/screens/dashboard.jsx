@@ -688,32 +688,55 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
 }
 
 // UpdateBadge state machine (pure) — 5 kinds: hidden | available | updating | current | failed.
-//   Priority: actionError → failed · working phase → updating (optimistic) · job poll (completed→current sticky /
-//   failed→failed / in-progress→ failed[stalled] if age>staleMs, otherwise updating) · availability
-//   (update-available→available / current→current[resting]) · else hidden. completed is sticky with no age gate
-//   (stays green) — the job wins over availability, so it never falls back to a stale update-available.
+//   Priority: actionError → failed · working phase → updating (optimistic) · the newest job (getJobKind) until the
+//   availability read outdates it (isJobOutdated) · availability (update-available→available / current→current[resting]) ·
+//   else hidden. The job has no age gate: a version ends it, so a lagging update-available never reopens a finished update.
 function deriveUpdateView(args) {
   const { availabilityStatus, availabilityData, job, phase, actionError, now, staleMs } = args;
 
   if (actionError) return { kind: 'failed' };
   if (phase === 'working') return { kind: 'updating' };
 
-  // Consume the job poll — completed is sticky (no age gate); a stalled in-progress degrades to failed.
-  if (job) {
-    if (job.status === 'completed') return { kind: 'current' };
-    if (job.status === 'failed') return { kind: 'failed' };
-    if (job.status === 'in-progress') {
-      const heartbeat = Date.parse(job.heartbeat_at);
-      const age = Number.isNaN(heartbeat) ? Infinity : now - heartbeat;
-      return { kind: age > staleMs ? 'failed' : 'updating' };
-    }
-  }
+  const availability = availabilityStatus === 'ready' ? availabilityData : null;
+  const jobKind = getJobKind(job, now, staleMs);
+  if (jobKind && !isJobOutdated(jobKind, job, availability)) return { kind: jobKind };
 
-  if (availabilityStatus === 'ready' && availabilityData) {
-    if (availabilityData.status === 'update-available') return { kind: 'available' };
-    if (availabilityData.status === 'current') return { kind: 'current' };
-  }
+  if (availability?.status === 'update-available') return { kind: 'available' };
+  if (availability?.status === 'current') return { kind: 'current' };
   return { kind: 'hidden' };
+}
+
+// the view a job row asks for on its own; a stalled in-progress degrades to failed
+function getJobKind(job, now, staleMs) {
+  if (job?.status === 'completed') return 'current';
+  if (job?.status === 'failed') return 'failed';
+  if (job?.status !== 'in-progress') return null;
+  const heartbeat = Date.parse(job.heartbeat_at);
+  const age = Number.isNaN(heartbeat) ? Infinity : now - heartbeat;
+  return age > staleMs ? 'failed' : 'updating';
+}
+
+// finished → over once a newer release is out · failed or stalled → over once the install has reached its target,
+// or, when it ended before learning one, once nothing is left to apply
+function isJobOutdated(jobKind, job, availability) {
+  if (!availability || jobKind === 'updating') return false;
+  const target = getJobVersion(job);
+  if (jobKind === 'current') return availability.status === 'update-available' && compareReleases(availability.latest_version, target) > 0;
+  if (target === null) return availability.status === 'current';
+  return compareReleases(target, availability.local_version) <= 0;
+}
+
+const RELEASE_VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/;
+
+/**
+ * Release order as a sign: < 0 when `a` is older. NaN when either is no plain release version ('unknown', a
+ * pre-release) → every comparison on it is false, so an unreadable version never outdates a job.
+ */
+function compareReleases(a, b) {
+  const [left, right] = [a, b].map((version) => RELEASE_VERSION.exec(version ?? '')?.slice(1).map(Number));
+  if (!left || !right) return NaN;
+  const at = left.findIndex((part, index) => part !== right[index]);
+  return at === -1 ? 0 : left[at] - right[at];
 }
 
 // The displayable release version of a job row — the placeholder and empty values are null. Callers fall back to a version-less label on null.

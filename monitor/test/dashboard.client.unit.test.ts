@@ -4,8 +4,9 @@
 // dashboard.update.route.test.ts; this brings the BROWSER half of the Update button
 // under regression coverage — a drift in the precedence (actionError → optimistic
 // 'working' phase → job poll → availability → hidden), the stale in-progress
-// degrade-to-failed, or the completed→current sticky (no age gate, no revert to a
-// stale update-available) would otherwise ship undetected.
+// degrade-to-failed, or the completed→current hold (no age gate, no revert to a
+// stale update-available) would otherwise ship undetected. Which job the installed
+// and the released version outdate is read on the page: dashboard.page.client.test.ts.
 //
 // Runner: npx tsx --test test/dashboard.client.unit.test.ts
 //
@@ -16,6 +17,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
+import { compareSemver } from "../src/server/update-status.js";
 import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -149,6 +151,20 @@ test("in-progress job (fresh) takes precedence over update-available availabilit
     derive({ job: jobAt("in-progress", 5_000), availabilityData: { status: "update-available" } }).kind,
     "updating",
   );
+});
+
+// The browser cannot import the server's comparison → this binds the client's release order to it.
+test("a failed job ends exactly where the server ranks the installed version at or above the job's target", () => {
+  const versions = ["1.4.0", "v1.4.0", "1.4.1", "1.4.10", "1.5.0", "1.10.0", "2.0.0", "10.0.0"];
+  for (const target of versions) {
+    for (const installed of versions) {
+      const job = jobAt("failed", 0, { target_version: target });
+      const isOver = derive({ job, availabilityData: { status: "current", local_version: installed } }).kind !== "failed";
+      const rank = compareSemver(target, installed);
+      assert.ok(rank !== null, `${target} and ${installed} are both release versions`);
+      assert.strictEqual(isOver, rank <= 0, `target ${target}, installed ${installed}`);
+    }
+  }
 });
 
 // --- job version label (getJobVersion) ---
