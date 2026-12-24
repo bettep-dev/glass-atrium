@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import Fastify, { type FastifyInstance } from "fastify";
 import fastifyStatic from "@fastify/static";
-import type { Browser, Page } from "playwright";
+import type { Browser, Locator, Page } from "playwright";
 import { chromium } from "playwright";
 
 import { openPage } from "./lib/page-open.js";
@@ -263,14 +263,6 @@ describe("agents screen at 1024px, charts and Retry", () => {
   });
 });
 
-// two frames → the render the last act started is painted
-async function waitForPaint(page: Page): Promise<void> {
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-}
-
-// The summary route's own cap: it answers the agents with the most runs and counts all of them.
-const SUMMARY_ROW_LIMIT = 50;
-
 // Agents the owner made, busiest first, as the summary route orders them.
 function getCrew(count: number) {
   return Array.from({ length: count }, (_, index) => {
@@ -294,7 +286,7 @@ describe("what the owner reads and can do on the agents screen", () => {
     const crew = getCrew(count);
     await ctx.page.route("**/api/agents/summary?*", (route) => {
       const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
-      return route.fulfill({ json: { agents: crew.slice(0, Math.min(limit, SUMMARY_ROW_LIMIT)), meta: { total_agents: count } } });
+      return route.fulfill({ json: { agents: crew.slice(0, limit), meta: { total_agents: count } } });
     });
     // the address keeps the last test's period → each test opens the page at its defaults
     await ctx.page.evaluate(() => history.replaceState(null, "", "#agents"));
@@ -302,6 +294,18 @@ describe("what the owner reads and can do on the agents screen", () => {
     await ctx.page.getByText("crew-001").first().waitFor({ timeout: 30_000 });
   }
 
+  // Presses a button that reads the summary again and holds the answer back → the page as painted while it reads.
+  async function startHeldRead(button: Locator): Promise<void> {
+    const { page } = ctx;
+    await page.route("**/api/agents/summary?*", () => new Promise(() => {}));
+    const nextRead = page.waitForRequest(/\/api\/agents\/summary\?/);
+    await button.click();
+    await nextRead;
+    // two frames → the render the press started is painted
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  }
+
+  // one summary read answers at most 50 agents, the ones with the most runs, and counts all of them
   const crewSizes = [
     { name: "more agents than one read answers", count: 73, inList: /\b50 of 73 agents by runs\b/, inDrawer: /\b1 of 50 listed agents\b/ },
     { name: "exactly as many agents as one read answers", count: 50, inList: /(?<!of )\b50 agents\b/, inDrawer: /\b1 of 50 agents\b/ },
@@ -311,7 +315,7 @@ describe("what the owner reads and can do on the agents screen", () => {
       await openCrew(row.count);
       const pageText = await ctx.page.locator("body").innerText();
 
-      assert.equal(new Set(pageText.match(/crew-\d{3}/g)).size, SUMMARY_ROW_LIMIT, "agents on the page");
+      assert.equal(new Set(pageText.match(/crew-\d{3}/g)).size, 50, "agents on the page");
       assert.match(pageText, row.inList);
 
       await ctx.page.getByText("crew-001").first().click();
@@ -327,12 +331,8 @@ describe("what the owner reads and can do on the agents screen", () => {
     test(row.name, async () => {
       const { page } = ctx;
       await openCrew(1);
-      await page.route("**/api/agents/summary?*", () => new Promise(() => {}));
-      const nextRead = page.waitForRequest(/\/api\/agents\/summary\?/);
 
-      await page.getByRole("button", { name: row.button }).click();
-      await nextRead;
-      await waitForPaint(page);
+      await startHeldRead(page.getByRole("button", { name: row.button }));
 
       assert.equal((await page.getByText("crew-001").count()) > 0, row.isListed);
     });
@@ -344,12 +344,8 @@ describe("what the owner reads and can do on the agents screen", () => {
     await page.route("**/api/agents/summary?*", (route) => route.fulfill({ status: 500, json: { error: "summary read failed" } }));
     await page.reload({ waitUntil: "load" });
     await failure.first().waitFor({ timeout: 30_000 });
-    await page.route("**/api/agents/summary?*", () => new Promise(() => {}));
-    const nextRead = page.waitForRequest(/\/api\/agents\/summary\?/);
 
-    await page.getByRole("button", { name: "Retry" }).first().click();
-    await nextRead;
-    await waitForPaint(page);
+    await startHeldRead(page.getByRole("button", { name: "Retry" }).first());
 
     assert.ok((await failure.count()) > 0, "the failure is still told");
   });

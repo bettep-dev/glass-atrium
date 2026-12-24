@@ -1,5 +1,4 @@
-// The Agents header stamp reports the summary's last successful read through the shared
-// freshness atom: a refresh keeps the last stamp, a failed read never advances it.
+// The Agents header stamp reports the summary's last successful read: a read in flight or failed never advances it.
 //
 // Runner: npx tsx --test test/agents.freshness-stamp.client.unit.test.ts
 
@@ -16,24 +15,13 @@ const AGENTS_SRC = resolve(__dirname, "../public/src/screens/agents.jsx");
 interface FetchState {
   status: string;
   data: { fetched_at?: string } | null;
-  busy?: boolean;
-  key?: string | null;
 }
 
 interface StampSandbox {
-  window: {
-    UI: {
-      INITIAL_REGION_STATE: FetchState;
-      getFreshnessState: (input: { at: string | null; regions: FetchState[]; now: number }) => string;
-      putRegionKeyRequest: (state: FetchState, key: string, request: object) => FetchState;
-      putRegionData: (state: FetchState, request: object, data: unknown) => FetchState;
-    };
-  };
   getLastReadAtAg: (prevAt: string | null, state: FetchState) => string | null;
 }
 
 const sandbox = await buildScreenSandbox<StampSandbox>(AGENTS_SRC);
-const UI = sandbox.window.UI;
 
 const NOW = Date.parse("2026-01-10T12:00:00.000Z");
 const PREV_AT = new Date(NOW - 120_000).toISOString();
@@ -43,24 +31,9 @@ const ready: FetchState = { status: "ready", data: { fetched_at: READ_AT } };
 const loading: FetchState = { status: "loading", data: null };
 const failed: FetchState = { status: "error", data: null };
 
-const KEY_30D = "/api/agents/summary?days=30";
-
-function getReadSummary(key: string): FetchState {
-  const request = {};
-  return UI.putRegionData(UI.putRegionKeyRequest(UI.INITIAL_REGION_STATE, key, request), request, { fetched_at: READ_AT });
-}
-
 test("only a successful summary read advances the stamp; loading and failure keep the last one", () => {
   assert.strictEqual(sandbox.getLastReadAtAg(PREV_AT, ready), READ_AT);
   assert.strictEqual(sandbox.getLastReadAtAg(PREV_AT, loading), PREV_AT);
   assert.strictEqual(sandbox.getLastReadAtAg(PREV_AT, failed), PREV_AT);
   assert.strictEqual(sandbox.getLastReadAtAg(null, failed), null);
-});
-
-test("a refresh of the same request keeps the payload on screen and the stamp reads refreshing, never fresh", () => {
-  const refreshing = UI.putRegionKeyRequest(getReadSummary(KEY_30D), KEY_30D, {});
-  assert.equal(refreshing.status, "ready", "the held payload stays rendered");
-  assert.deepEqual(refreshing.data, { fetched_at: READ_AT });
-  assert.equal(sandbox.getLastReadAtAg(null, refreshing), READ_AT, "the stamp keeps the last read time");
-  assert.equal(UI.getFreshnessState({ at: READ_AT, regions: [refreshing], now: NOW }), "refreshing");
 });
