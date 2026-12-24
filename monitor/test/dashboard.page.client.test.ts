@@ -73,7 +73,17 @@ async function openPage(server: Server): Promise<void> {
   await settle();
 }
 
-const getNeedsYouText = () => document.querySelector('[aria-label="Needs you"]')?.textContent ?? "";
+const getNeedsYou = () => document.querySelector<HTMLElement>('[aria-label="Needs you"]');
+const getNeedsYouText = () => getNeedsYou()?.textContent ?? "";
+const getButtonName = (button: Element) => button.getAttribute("aria-label") ?? button.textContent ?? "";
+const findButtons = (name: RegExp, within: ParentNode | null = document) => Array.from(within?.querySelectorAll<HTMLButtonElement>("button") ?? [])
+  .filter((button) => name.test(getButtonName(button).trim()));
+
+async function press(button: HTMLElement | undefined, what: string): Promise<void> {
+  assert.ok(button, `no ${what} control on the page`);
+  await React.act(async () => button.click());
+  await settle();
+}
 
 // GET /api/dashboard/update-status — the server compares the two versions itself
 type Verdict = "update-available" | "current" | "unknown";
@@ -131,4 +141,72 @@ describe("Needs you weighs the newest update job against the installed and the r
       assert.match(getNeedsYouText(), row.reads);
     });
   }
+});
+
+describe("an update the owner started and the server did not take on", () => {
+  const WAITING = buildAvailability("update-available", "1.4.0", "1.5.0");
+  const REASON = "the updater binary is missing on this host";
+  const refuse = () => answer({ error: "update_refused", reason: REASON }, 500);
+  const neverAnswer = () => new Promise<Answer>(() => undefined);
+  const findUpdateButton = () => findButtons(/update/i, getNeedsYou())[0];
+  const pressRefresh = () => press(findButtons(/^refresh dashboard/i)[0], "Refresh");
+
+  // attempts: one answer per POST, in order · state: what the reads answer, changeable between two refreshes
+  const buildServer = (attempts: Array<() => Answer | Promise<Answer>>, state = { availability: WAITING }): Server => (path, method) => {
+    if (method === "POST") return attempts.shift()?.() ?? answer({});
+    return buildUpdateServer(state.availability, { status: "none" })(path, method);
+  };
+
+  const rows = [
+    { name: "a refusal that names its cause", attempt: refuse, reason: new RegExp(REASON) },
+    { name: "a missing tool", attempt: () => answer({ error: "claude_unresolved", reason: "not resolvable" }, 500), reason: /couldn't find the tool it needs/ },
+    { name: "a job the host would not queue", attempt: () => answer({ error: "enqueue_failed", reason: "Bootstrap failed: 5: Input/output error" }, 500),
+      reason: /Bootstrap failed: 5: Input\/output error/ },
+    { name: "no answer at all", attempt: () => { throw new TypeError("Failed to fetch"); }, reason: /Failed to fetch/ },
+    { name: "an error answer without a reason", attempt: () => answer({ error: "internal" }, 500), reason: /HTTP 500/ },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: Needs you says that it failed and why, and offers it again`, async () => {
+      await openPage(buildServer([row.attempt]));
+
+      await press(findUpdateButton(), "update");
+
+      assert.match(getNeedsYouText(), row.reason);
+      assert.match(getNeedsYouText(), /could not be started/i);
+      assert.doesNotMatch(getNeedsYouText(), /ready to apply/i, "the row does not contradict its own control");
+      assert.ok(findUpdateButton(), "the update can be tried again");
+    });
+  }
+
+  test("the reason outlasts a refresh of the page", async () => {
+    await openPage(buildServer([refuse]));
+    await press(findUpdateButton(), "update");
+
+    await pressRefresh();
+
+    assert.match(getNeedsYouText(), new RegExp(REASON));
+  });
+
+  test("the reason goes when the next attempt starts", async () => {
+    await openPage(buildServer([refuse, neverAnswer]));
+    await press(findUpdateButton(), "update");
+
+    await press(findUpdateButton(), "update");
+
+    assert.doesNotMatch(getNeedsYouText(), new RegExp(REASON));
+  });
+
+  test("a later release is announced without the reason an earlier one was refused for", async () => {
+    const state = { availability: WAITING };
+    await openPage(buildServer([refuse], state));
+    await press(findUpdateButton(), "update");
+    state.availability = buildAvailability("current", "1.5.0", "1.5.0");
+    await pressRefresh();
+    state.availability = buildAvailability("update-available", "1.5.0", "1.6.0");
+
+    await pressRefresh();
+
+    assert.match(getNeedsYouText(), /1\.6\.0/);
+    assert.doesNotMatch(getNeedsYouText(), new RegExp(REASON));
+  });
 });

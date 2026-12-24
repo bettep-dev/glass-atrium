@@ -393,6 +393,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   update was applied from the Dashboard, and drops "The last update did not
   finish" once that version or a later one is installed another way. The newest
   update job used to decide both, whatever version it was for.
+- An update started from the Dashboard that the server does not take on says in
+  its "Needs you" row that it could not be started, and why, until the next
+  attempt. The row used to read "An update is ready to apply" beside "Update
+  failed", with the reason nowhere on the page.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

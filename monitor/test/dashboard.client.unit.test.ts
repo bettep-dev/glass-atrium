@@ -197,8 +197,8 @@ test("mutationErrorMessage maps the codes the route still emits", () => {
     "Another update is already in progress.",
   );
   assert.strictEqual(
-    dash.mutationErrorMessage(500, { error: "enqueue_failed", reason: "x" }),
-    "Couldn't start the update job.",
+    dash.mutationErrorMessage(500, { error: "enqueue_failed", reason: "Bootstrap failed: 5" }),
+    "Couldn't start the update job: Bootstrap failed: 5",
   );
   assert.strictEqual(
     dash.mutationErrorMessage(503, { error: "claude_unresolved", reason: "x" }),

@@ -226,17 +226,27 @@ function AlarmLane({ alarms, onNav, updateState, updateJobState, onRefetchJob })
       <div aria-live="polite" className="flex flex-col gap-list">
         {alarms.length > 0 && (
           <div className="card dash-alarm-list">
-            {alarms.map((alarm) => (
-              <AlarmLaneRow key={alarm.id} alarm={alarm} onNav={onNav}>
-                {alarm.id === 'install' && (
-                  <UpdateBadge availabilityState={updateState} jobState={updateJobState} onRefetchJob={onRefetchJob}/>
-                )}
-              </AlarmLaneRow>
+            {alarms.map((alarm) => (alarm.id === 'install'
+              ? <InstallAlarmRow key={alarm.id} alarm={alarm} updateState={updateState} updateJobState={updateJobState} onRefetchJob={onRefetchJob}/>
+              : <AlarmLaneRow key={alarm.id} alarm={alarm} onNav={onNav}/>
             ))}
           </div>
         )}
       </div>
     </section>
+  );
+}
+
+// the row holds why the last attempt did not start → it stands until the next attempt and leaves with the row
+// the tone stays the alarm's: a refused start leaves the install as it was, so the worst-first order holds
+function InstallAlarmRow({ alarm, updateState, updateJobState, onRefetchJob }) {
+  const [actionError, setActionError] = useStateD(null);
+  const shownAlarm = actionError === null ? alarm : { ...alarm, title: 'The update could not be started', detail: actionError };
+  return (
+    <AlarmLaneRow alarm={shownAlarm}>
+      <UpdateBadge availabilityState={updateState} jobState={updateJobState} onRefetchJob={onRefetchJob}
+        actionError={actionError} onActionError={setActionError}/>
+    </AlarmLaneRow>
   );
 }
 
@@ -579,9 +589,9 @@ function getDrillClick(target, onNav) {
 //   the {mode:'apply'} POST contract and job poll are unchanged. The 4 states share a shape (Badge) — only tone/leading icon/text/interaction
 //   change per state (not a colour-only signal: the leading Icon dual-encodes shape+color). An in-progress job past the heartbeat is stalled →
 //   degrades to failed (crit, click = retry) (no permanent spinner). A non-actionable verdict (unknown/source-dev) + no job → null (no signal).
-function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
-  const [phase,       setPhase]       = useStateD('idle');  // idle | working (apply POST in flight, optimistic updating)
-  const [actionError, setActionError] = useStateD(null);    // { message, canRetry } | null (mutation error → failed)
+/** @param actionError - why the last attempt did not start, null once the next one begins; its row holds and words it */
+function UpdateBadge({ availabilityState, jobState, onRefetchJob, actionError, onActionError }) {
+  const [phase, setPhase] = useStateD('idle');  // idle | working (apply POST in flight, optimistic updating)
 
   const job = readUpdateJob(jobState);
 
@@ -606,9 +616,9 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
 
   // Single atomic apply — applies immediately. The success response is a single status:'enqueued' result, unified into the job poll
   //   (the route reserves without a pre-check, so an install that is already current also gets a job). single_active (409) hands
-  //   over to showing the live job; any other error becomes a crit failed badge (click = re-apply).
+  //   over to showing the live job; any other error becomes a crit failed badge (click = re-apply) and its reason goes to the row.
   const startApply = useCallbackD(async () => {
-    setActionError(null);
+    onActionError(null);
     setPhase('working');
 
     const res = await postUpdate({ mode: 'apply' });
@@ -620,12 +630,12 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
         onRefetchJob();
         return;
       }
-      setActionError({ message: mutationErrorMessage(res.status, res.data), canRetry: true });
+      onActionError(mutationErrorMessage(res.status, res.data));
       return;
     }
     // status:'enqueued' — decoupled job started. The poll takes over the progress state.
     onRefetchJob();
-  }, [onRefetchJob]);
+  }, [onRefetchJob, onActionError]);
 
   if (view.kind === 'hidden') return null;
 
@@ -768,7 +778,7 @@ function mutationErrorMessage(status, data) {
   const reason = data && data.reason;
   if (code === 'single_active')    return 'Another update is already in progress.';
   if (code === 'claude_unresolved') return "The updater couldn't find the tool it needs on this host.";
-  if (code === 'enqueue_failed')   return "Couldn't start the update job.";
+  if (code === 'enqueue_failed')   return reason ? `Couldn't start the update job: ${reason}` : "Couldn't start the update job.";
   if (code === 'network')          return reason ? `Network error: ${reason}` : 'Network error.';
   if (reason)                      return String(reason);
   return `Request failed (HTTP ${status}).`;
