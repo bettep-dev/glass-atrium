@@ -389,6 +389,24 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- On Task results, a "Close caveat" that does not go through says so under its
+  record, with the next step and the server's answer, until the next attempt.
+- Task results shows every record that needs you. In a window with more than 50
+  of them, the ones past the 50th were on no page; they now stand in the "Needs
+  you" list of the page that holds them.
+- Task results no longer shows one time window's figures under another's name,
+  nor the records of one filter under another. While a new choice loads, its
+  cards and the record list read as loading, and a read that fails says so
+  instead of leaving the old figures or records in place.
+- The "Needs you" heading on Task results no longer gives the count of one page
+  as the count of the window: until the window's own count is read it says "on
+  this page", and changing the order keeps the count it has.
+- A link in a record's text on Task results no longer takes you off the page. A
+  link to another site opens in a new tab; one to a place in the text or to a
+  file path, which led to the Dashboard or to a missing page, reads as plain
+  words.
+- The "Needs you" count on Task results follows a caveat closed on the page,
+  where it kept counting the record until the next refresh.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
