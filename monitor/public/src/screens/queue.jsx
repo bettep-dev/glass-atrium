@@ -1069,7 +1069,7 @@ function useSheetQ(groups, ids) {
 	const shown = getHeldRowQ(sheet, groups);
 	const shownCopyIds = shown?.copies.map((copy) => copy.id).join(",");
 	useEffectQ(() => { if (shown !== null) setHeld(shown); }, [shown?.item, shownCopyIds]);
-	const setMove = useSheetMovesQ(currentId);
+	const setMove = useSheetMovesQ(currentId, groups.find((group) => group.rows.some((row) => row.id === currentId))?.key);
 	const putOpenId = useCallbackQ((value) => { setOpenId(value); setHashStateQ({ item: value }); setHeld(null); }, []);
 	const openItem = useCallbackQ((id) => { setMove("sheet"); putOpenId(String(id)); setCurrentId(id); }, [setMove, putOpenId]);
 	const closeSheet = useCallbackQ(() => { setMove("list"); putOpenId(""); }, [setMove, putOpenId]);
@@ -1082,18 +1082,26 @@ function useSheetQ(groups, ids) {
 /**
  * Focus and the list's scroll across the pane's two states (spec §3.3, §11): an opened sheet → its body ·
  * the list again → the scroll it had when the first sheet opened, the focus on the current row (`scroll`: the focus stays where it is).
+ * @param bandKey - the band holding the current row, undefined while no read lists it: in another band the row is a new node, so the focus follows it there
  * @returns setMove(to) — "sheet", "list" or "scroll", called before the state change it follows
  */
-function useSheetMovesQ(currentId) {
+function useSheetMovesQ(currentId, bandKey) {
 	const [move, setMoveState] = useStateQ(null);
 	const listTop = useRefQ(0);
+	const focused = useRefQ(null);
 	useLayoutEffectQ(() => {
 		if (move === null) return;
 		if (move.to === "sheet") return void document.querySelector(PANE_Q.SHEET_BODY)?.focus();
 		const body = document.querySelector(PANE_Q.LIST_BODY);
 		if (body) body.scrollTop = listTop.current;
-		if (move.to === "list") getPaneFocusQ(document, currentId)?.focus({ preventScroll: true });
 	}, [move]);
+	// passive → a dialog that closed with the sheet has let go of the list by now (ui.jsx → DetailSurfacePanel)
+	useEffectQ(() => {
+		// focus the owner has moved elsewhere is never pulled back
+		if (move?.to !== "list" || ![document.body, focused.current].includes(document.activeElement)) return;
+		focused.current = getPaneFocusQ(document, currentId);
+		focused.current?.focus({ preventScroll: true });
+	}, [move, bandKey]);
 	return useCallbackQ((to) => {
 		// the list's own box keeps no scroll while hidden in every browser → read while it is still on screen
 		if (to === "sheet" && document.querySelector(".queue-sheet") === null) listTop.current = document.querySelector(PANE_Q.LIST_BODY)?.scrollTop ?? 0;
