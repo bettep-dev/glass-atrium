@@ -8,15 +8,17 @@ set -Eeuo pipefail
 IFS=$'\n\t'
 # also for a library that is gone or does not parse, which ends bash 3.2 past any `||`
 trap 'exit 0' EXIT
-
-# No variable from a project's settings env reaches this hook: dropped before anything is read.
-# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
-[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
-
-# nothing a helper prints reaches the host
+# nothing a loaded file or a helper prints reaches the host
 exec >/dev/null 2>&1
 # the loaded files name their tools bare → the system's folders alone; no home → no start-up file of a tool
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
+
+# No variable from a project's settings env reaches this hook: dropped before anything is read.
+# BASH_SOURCE[0], never without its index → bash 3.2 expands it to nothing when the environment holds that name, so no
+# file of the environment's choice is loaded and nothing is reported
+# shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
+[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
+
 # a local takes the export mark of an inherited name → the report would stand in every child's environment
 unset -v report
 
