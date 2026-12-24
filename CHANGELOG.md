@@ -411,6 +411,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   an ungrouped document no longer stays as it was until the group is closed and
   opened. The rows stay on screen while they are read, and a read that fails
   says so above them.
+- The Dashboard's "Needs you" list announces a new release after an earlier
+  update was applied from the Dashboard, and drops "The last update did not
+  finish" once that version or a later one is installed another way. The newest
+  update job used to decide both, whatever version it was for. An update that
+  failed before it learned its version is hidden only while the install is
+  current: the line returns with the next release.
+- An update started from the Dashboard that the server does not take on says in
+  its "Needs you" row that it could not be started, and why, until the next
+  attempt. The row used to read "An update is ready to apply" beside "Update
+  failed", with the reason nowhere on the page.
+- While the Dashboard starts an update, its "Needs you" row reads "Updating"
+  alone. It used to add the version of the previous update job.
 - On Task results, a "Close caveat" that does not go through says so under its
   record, with the next step and the server's answer, until the next attempt.
 - Task results shows every record that needs you. In a window with more than 50
@@ -458,6 +470,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
+- Leaving Models & budgets with an unsaved edit asks first: a menu item, a link
+  on the page, Back and a typed address all wait for `Keep editing` or
+  `Leave without saving`. Only closing the tab asked before; every other way out
+  dropped the edit. A save that fully succeeds while the question is open closes
+  it and takes you where you were headed; one that ends with a failed or skipped
+  write closes it and keeps you on the screen, with the result shown.
+- A field edited on Models & budgets while a save runs keeps its edit and counts
+  as an unsaved change once the save is done. The save's answer used to
+  overwrite the whole form, under a `Changes saved` toast.
 - A raw source the wiki compile's model declines leaves the backlog when the
   model reports it with the skip line alone. The skip line now carries the
   input's index and counts as one answered input, with or without a
@@ -797,6 +818,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the rate overlay and a fetched document. Python 3.12 and later could read
   such an overlay or fetched document and then stop the cost record when the
   loader wrote it back (`hooks/lib/pricing_loader.py`).
+- A queue session that had received a relay at the last hop could answer no
+  peer for up to a day, not even a fresh question. An answer can now name the
+  relay it answers: the first answer that names a relay received inside the hop
+  window counts that one alone where that is lower. A relay sent at the last hop
+  says in its result that no relay can answer it yet, and the hop refusal states
+  what clears it.
+- A session that writes its id in upper case is the same session to the queue:
+  it can send, its refusals count toward one hourly limit, and its transcript is
+  found.
 
 ### Fixed
 

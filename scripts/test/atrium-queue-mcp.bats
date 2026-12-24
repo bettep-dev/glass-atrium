@@ -212,6 +212,23 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   }
 }
 
+@test "the relay tool offers the answered relay's item id and says what a last-hop result means, and the instructions say how to answer, all in the owner-approved words" {
+  local description="Relay a text of at most 4000 characters to peer sessions, each named by a name or id prefix that sessions lists. A result with isLastHop true: no relay can answer it until its recipient's hop count clears."
+  local field="the item id of the one received relay this text answers; that relay's sender is then the one recipient"
+  # shellcheck disable=SC2016  # the instructions' own backticks
+  local rule='- relay: send a text to one to five of those sessions, each named by a name or id prefix that `sessions` lists. To answer a received relay, give its item id as `answersItemId` and its sender as the one recipient.'
+  run_adapter '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  get_response 2 | jq -e --arg description "${description}" --arg field "${field}" '.result.tools[] | select(.name == "relay")
+    | .description == $description and .inputSchema.properties.answersItemId == {type: "integer", description: $field}' >/dev/null || {
+    echo "relay tool: $(get_response 2 | jq -c '.result.tools[] | select(.name == "relay")')"
+    return 1
+  }
+  get_response 1 | jq -e --arg rule "${rule}" '.result.instructions | split("\n") | map(select(startswith("- relay: "))) == [$rule]' >/dev/null || {
+    echo "instructions: $(get_response 1 | jq -c '.result.instructions')"
+    return 1
+  }
+}
+
 @test "a post's attachments upload from the adapter's start directory and the post carries the returned ids" {
   local id="3c0d7e1a-5b2f-4c6d-8e9a-0b1c2d3e4f5a"
   mkdir -p "${BATS_TEST_TMPDIR}/work"
@@ -301,7 +318,7 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
     case "${tool}" in
       sessions) want="$(get_library_document queue_get_peers)" ;;
       post) want="$(get_library_document queue_create_item report "${arguments}")" ;;
-      relay) want="$(get_library_document queue_create_relay "the build is green" 44099 0a1b2c3d docs)" ;;
+      relay) want="$(get_library_document queue_create_relay "the build is green" 44099 "" 0a1b2c3d docs)" ;;
       claim) want="$(get_library_document queue_claim_items)" ;;
       record) want="$(get_library_document queue_create_record nothing)" ;;
     esac
@@ -312,6 +329,41 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
     }
     [[ -n "${want}" && "$(get_document 4)" == "$(jq -c . <<<"${want}")" ]] || {
       echo "row ${tool}: $(get_document 4) is not the library's ${want}"
+      return 1
+    }
+  done
+}
+
+@test "the relay tool sends the answered relay's item id as given, sends none when none is named, and refuses a malformed one before the monitor" {
+  start_stub
+  set_reply 201 '{"sendId":"7d1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a","hop":1,"isLastHop":false,"copies":[{"id":36,"sessionIdPrefix":"0a1b2c3d"}]}'
+  local row label named want got
+  # Row shape: label|the arguments beside recipients and text|the body's fields beside recipients, text and session id, or the error
+  for row in 'an id|{"answersItemId":35}|{"answersItemId":35}' \
+    'an id and docs|{"answersItemId":35,"linkedDocIds":[43944]}|{"answersItemId":35,"linkedDocIds":[43944]}' \
+    'no id|{}|{}' 'a null id|{"answersItemId":null}|{}' 'a text|{"answersItemId":"x"}|invalid' \
+    'an empty text|{"answersItemId":""}|invalid' 'a zero|{"answersItemId":0}|invalid' \
+    'a fraction|{"answersItemId":3.5}|invalid' 'a list|{"answersItemId":[35]}|invalid' 'a boolean|{"answersItemId":false}|invalid'; do
+    IFS='|' read -r label named want <<<"${row}"
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    run_adapter "$(get_call 4 relay "$(jq -c '{recipients: ["0a1b2c3d"], text: "the build is green"} + .' <<<"${named}")")"
+    got="$(request_body /api/queue/relay | jq -Sc 'del(.recipients, .text, .sessionId)')"
+    [[ -n "${got}" ]] || got="$(get_document 4 | jq -r '.error')"
+    [[ "${status}" -eq 0 && "${got}" == "${want}" ]] || {
+      echo "row ${label}: status=${status} ${got} ${output} ${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "a relay result says whether the relay went out at the last hop, as the monitor's reply states it" {
+  start_stub
+  local is_last
+  for is_last in true false; do
+    set_reply 201 "{\"sendId\":\"7d1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a\",\"hop\":1,\"isLastHop\":${is_last},\"copies\":[{\"id\":36,\"sessionIdPrefix\":\"0a1b2c3d\"}]}"
+    run_adapter "$(get_call 4 relay '{"recipients":["0a1b2c3d"],"text":"the build is green"}')"
+    [[ "$(get_response 4 | jq -c '.result.isError')" == false && "$(get_document 4 | jq -c '.isLastHop')" == "${is_last}" ]] || {
+      echo "row ${is_last}: ${output} ${stderr}"
       return 1
     }
   done

@@ -1872,6 +1872,22 @@ mark_awaiting() {
   }
 }
 
+@test "help gives relay's --answers option before --docs and says in the owner-approved words what it names" {
+  local cli_path="${GA_ROOT}/scripts/atrium-queue.sh" block
+  run_cli help
+  [[ "${status}" -eq 0 ]] || {
+    echo "status=${status} ${stderr}"
+    return 1
+  }
+  block="$(awk -v head="  ${cli_path} relay" 'index($0, head) == 1 { on = 1; print; next }
+    on && /^  [^ ]/ { exit } on { print }' <<<"${output}")"
+  [[ "${block}" == *'relay [--answers <item-id>] [--docs <doc-id>[,<doc-id>...]] <text.txt|-> <recipient>...'* &&
+    "${block}" == *'--answers names the received relay this text answers; its sender is then the one recipient. --docs links the documents with those ids.'* ]] || {
+    echo "command relay: ${block:-no usage line}"
+    return 1
+  }
+}
+
 @test "an unknown command or no command prints usage and exits 64" {
   local row
   for row in "unknown|frobnicate" "none|"; do
@@ -1980,7 +1996,7 @@ mark_awaiting() {
   text='$(touch pwned) `touch pwned` * -n %s%n %%d ${PATH} '"'q'"' "d" \'
   set_reply 201 '{"sendId":"7d1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a","hop":0,"copies":[]}'
   # shellcheck disable=SC2016  # the literal hostile value, nothing to expand
-  run_ops queue_create_relay "${text}" "" -n '$(touch pwned)' '*' '%s'
+  run_ops queue_create_relay "${text}" "" "" -n '$(touch pwned)' '*' '%s'
   [[ "${status}" -eq 0 && "$(request_body /api/queue/relay | jq -c '{text, recipients}')" == "$(jq -nc --arg t "${text}" '{text: $t, recipients: ["-n", "$(touch pwned)", "*", "%s"]}')" ]] || {
     echo "relay: status=${status} ${output}${stderr}"
     cat requests.log
@@ -2220,6 +2236,67 @@ mark_awaiting() {
     sent="$(request_body /api/queue/relay | jq -c '.linkedDocIds')"
     [[ "${status}" -eq "${expected_status}" && "${sent}" == "${want}" ]] || {
       echo "row ${label}: status=${status} sent=${sent} ${output}${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "relay sends the received relay --answers names, before or after --docs, sends none when none is named, and refuses a malformed id before the monitor" {
+  start_stub
+  set_reply 201 '{"sendId":"7d1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a","hop":1,"isLastHop":false,"copies":[{"id":36,"sessionIdPrefix":"0a1b2c3d"}]}'
+  local row label options want expected_status args sent
+  # Row shape: label|options, each word ended by a semicolon|the body's fields beside recipients, text and session id|exit
+  for row in 'an id|--answers;35;|{"answersItemId":35}|0' \
+    'an id, then docs|--answers;35;--docs;43944;|{"answersItemId":35,"linkedDocIds":[43944]}|0' \
+    'docs, then an id|--docs;43944;--answers;35;|{"answersItemId":35,"linkedDocIds":[43944]}|0' \
+    'no id||{}|0' 'a non-number|--answers;x;||64' 'a zero|--answers;0;||64' 'a fraction|--answers;3.5;||64' \
+    'two ids|--answers;35,36;||64' 'an empty id|--answers;;||64'; do
+    IFS='|' read -r label options want expected_status <<<"${row}"
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    IFS=';' read -r -a args <<<"${options}-;0a1b2c3d"
+    run --separate-stderr "${CLI}" relay "${args[@]}" <<<"The suite is green."
+    sent="$(request_body /api/queue/relay | jq -Sc 'del(.recipients, .text, .sessionId)')"
+    [[ "${status}" -eq "${expected_status}" && "${sent}" == "${want}" ]] || {
+      echo "row ${label}: status=${status} sent=${sent} ${output}${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "relay prints whether its relay went out at the last hop, as the monitor's reply states it" {
+  start_stub
+  local is_last
+  for is_last in true false; do
+    set_reply 201 "{\"sendId\":\"7d1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a\",\"hop\":1,\"isLastHop\":${is_last},\"copies\":[{\"id\":36,\"sessionIdPrefix\":\"0a1b2c3d\"}]}"
+    run --separate-stderr "${CLI}" relay - 0a1b2c3d <<<"The suite is green."
+    [[ "${status}" -eq 0 && "$(jq -c '.isLastHop' <<<"${output}")" == "${is_last}" ]] || {
+      echo "row ${is_last}: status=${status} ${output}${stderr}"
+      return 1
+    }
+  done
+}
+
+# <refusal reason> → the message the monitor sends with it, its hours filled in
+get_relay_refusal_message() {
+  # shellcheck disable=SC2016  # the monitor's own template placeholder
+  sed -n "s/^  $1: { statusCode: 409, message: [\`\"]\(.*\)[\`\"] },\$/\1/p" "${GA}/monitor/src/server/queue/relay.ts" \
+    | sed 's/\${HOP_WINDOW_HOURS}/24/g'
+}
+
+@test "a relay refused for the relay it names or for the hop bound exits 2 and prints the monitor's message whole" {
+  start_stub
+  local reason message
+  for reason in answers hop; do
+    message="$(get_relay_refusal_message "${reason}")"
+    # shellcheck disable=SC2016  # a placeholder left unfilled, as text
+    [[ -n "${message}" && "${message}" != *'${'* ]] || {
+      echo "row ${reason}: no message read from the monitor's relay rules: ${message}"
+      return 1
+    }
+    set_reply 409 "$(jq -nc --arg e "relay_${reason}" --arg r "${message}" '{error: $e, reason: $r}')"
+    run --separate-stderr "${CLI}" relay - 0a1b2c3d <<<"The suite is green."
+    [[ "${status}" -eq 2 && "${stderr}" == *"relay_${reason}: ${message}" ]] || {
+      echo "row ${reason}: status=${status} ${output}${stderr}"
       return 1
     }
   done
