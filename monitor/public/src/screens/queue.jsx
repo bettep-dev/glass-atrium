@@ -1732,7 +1732,7 @@ function isThreadSettledQ(thread) {
 // nothing in either part (spec §10): the empty queue, the account filter's no-match, or the ticked sessions' nothing
 function ListEmptyQ({ queue, items }) {
 	if (items.length === 0) return <EmptyState message="Nothing is waiting for you" hint="An item appears here when a session asks for you." />;
-	if (queue.filter.profile) return <EmptyState kind="no-results" hint="No items match these filters." onReset={() => queue.setFilter(DEFAULT_FILTER_Q)} />;
+	if (queue.filter.profile) return <EmptyState kind="no-results" onReset={() => queue.setFilter(DEFAULT_FILTER_Q)} />;
 	return <EmptyState message="Nothing in this selection" hint={getTickedEmptyQ(queue.sessions)} action={<button type="button" className="btn ghost sm" onClick={queue.sessions.clear}>Show all sessions</button>} />;
 }
 

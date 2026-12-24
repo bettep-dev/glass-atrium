@@ -1,7 +1,9 @@
 """Behavioral tests for the frontmatter a new agent is born with.
 
 A new agent arrives unpinned: its frontmatter carries no `model:` line, so it is
-pinned only from the monitor's agent list (the one writer of that line).
+pinned only from the monitor's agent list (the one writer of that line). Its
+description is one YAML scalar: as typed where plain style reads back the same
+text, double-quoted everywhere else.
 
 Self-contained: inserts the scripts root on sys.path; every write stays inside a
 pytest temp root (no live store touched).
@@ -70,3 +72,40 @@ def test_when_rendered_then_no_rules_header_emitted() -> None:
     authored = render_agent_md(name="dev-x", domains=["a"], body="# dev-x\n")
     assert "> Rules:" not in stub
     assert "> Rules:" not in authored
+
+
+_PLACEHOLDER = "dev-x agent (scaffolded by agent-lifecycle; body pending authoring)."
+_PLAIN = 'Go agent — writes "small" C# services, a:b included. 한국어 지원'
+
+
+@pytest.mark.parametrize(
+    ("description", "value"),
+    [
+        pytest.param(None, _PLACEHOLDER, id="no-description"),
+        pytest.param(_PLAIN, _PLAIN, id="plain-text"),
+        pytest.param("한국어 agent", "한국어 agent", id="plain-non-latin-first"),
+        pytest.param(
+            "Go agent: writes services", '"Go agent: writes services"', id="colon-space"
+        ),
+        pytest.param("Runs C # checks", '"Runs C # checks"', id="space-hash"),
+        pytest.param("Runs these checks:", '"Runs these checks:"', id="closing-colon"),
+        pytest.param("[beta] Go agent", '"[beta] Go agent"', id="yaml-indicator-first"),
+        pytest.param("null", '"null"', id="single-word"),
+        pytest.param("Go agent ", '"Go agent "', id="closing-space"),
+        pytest.param(
+            'Says: "ok" in C:\\src 한',
+            '"Says: \\"ok\\" in C:\\\\src 한"',
+            id="quote-and-backslash",
+        ),
+    ],
+)
+def test_when_description_rendered_then_it_is_only_its_own_keys_value(
+    description: str | None, value: str
+) -> None:
+    md_text = render_agent_md(name="dev-x", domains=["a"], description=description)
+    assert _frontmatter(md_text).splitlines() == [
+        "name: dev-x",
+        f"description: {value}",
+        "tools: [Read, Glob, Grep, Edit, Write, Bash]",
+        "maxTurns: 40",
+    ]

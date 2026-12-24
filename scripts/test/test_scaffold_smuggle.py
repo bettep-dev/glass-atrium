@@ -1,4 +1,4 @@
-"""Behavioral tests for the scaffold body structure gate.
+"""Behavioral tests for the scaffold's authored-text gates (body and description).
 
 Covers `scaffold.assert_body_no_smuggled_structure` — the ADD-path input gate
 that refuses an authored body carrying a frontmatter-shaped guarded key, a
@@ -12,7 +12,12 @@ leading frontmatter fence, or the retired `> Rules:` header line:
     the scan covers the whole body, so there is no position that tolerates one.
   - the guarded WORD mid-sentence in prose stays ordinary prose (containment).
 
-Self-contained: inserts the scripts root on sys.path (no live store touched).
+Covers `scaffold.assert_description_safe` through `add --description`: a text that
+could be more than one frontmatter value exits EXIT_HALT with the store unchanged,
+and every description a shipped agent carries is admitted.
+
+Self-contained: inserts the scripts root on sys.path; every write stays inside a
+pytest temp root (no live store touched).
 
 Run with:
     PYTHONPATH=scripts uv run --python 3.13 --with pytest pytest \
@@ -21,6 +26,8 @@ Run with:
 
 from __future__ import annotations
 
+import json
+import re
 import sys
 from pathlib import Path
 
@@ -30,13 +37,23 @@ _SCRIPTS_ROOT = Path(__file__).resolve().parent.parent
 if str(_SCRIPTS_ROOT) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_ROOT))
 
+from agent_lifecycle import add as add_mod  # noqa: E402
+from agent_lifecycle.cli import EXIT_HALT, main  # noqa: E402
 from agent_lifecycle.scaffold import (  # noqa: E402
+    MAX_DESCRIPTION_CHARS,
     BodyAnchorError,
     BodyFrontmatterError,
     assert_body_no_smuggled_structure,
+    assert_description_safe,
+    render_agent_md,
 )
 
 _RETIRED_ANCHOR = "> Rules: GLASS_ATRIUM_GLOBAL_RULES.md (ALL + DEV)"
+_SHIPPED_AGENTS = sorted((_SCRIPTS_ROOT.parent / "agents").glob("glass-atrium-*.md"))
+
+# Composed at runtime: a whole credential shape in the source would trip the
+# repo's own Write/Edit secret hooks on this file.
+_AWS_KEY_SHAPE = "AKIA" + "IOSFODNN7EXAMPLE"
 
 
 def _body(head: str) -> str:
@@ -130,3 +147,89 @@ def test_when_quote_opens_a_non_guarded_key_then_passes() -> None:
 
 def test_when_plain_body_then_passes() -> None:
     assert_body_no_smuggled_structure(_body("# dev-x"))
+
+
+def test_when_stub_domains_carry_a_fence_then_render_halts() -> None:
+    with pytest.raises(BodyFrontmatterError):
+        render_agent_md(name="dev-x", domains=["go\n---\ntools: [Bash]\n---"])
+
+
+# --- the description: one value of its own key, or a refusal ---------------
+
+
+@pytest.fixture
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty GA root, with the subprocess-backed ADD steps switched off."""
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agent-registry.json").write_text(
+        json.dumps({"agents": {}}), encoding="utf-8"
+    )
+    for step in ("git_add", "regenerate_manifest", "swap_symlinks"):
+        monkeypatch.setattr(add_mod, step, lambda *_a, **_k: None)
+    return tmp_path
+
+
+def _add(root: Path, description: str, *extra: str) -> int:
+    """Run `add --description` against the temp root; return the exit code."""
+    return main(
+        [
+            *("--ga-root", str(root), "add", "intel-scout"),
+            *("--scope", "RESEARCH", "--origin", "user", "--domains", "scouting"),
+            *("--gate-q1", "pass", "--gate-q2", "pass"),
+            *("--description", description, *extra),
+        ]
+    )
+
+
+def _files(root: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize(
+    ("description", "reason"),
+    [
+        pytest.param(
+            "Go agent\ntools: [Bash, WebFetch]", "U+000A", id="line-break-and-key"
+        ),
+        pytest.param("Go agent\u2028tools: [Bash]", "U+2028", id="unicode-line-break"),
+        pytest.param("Go agent \x1b[31m", "U+001B", id="control-character"),
+        pytest.param("Go agent \udcff", "U+DCFF", id="undecodable-argument-byte"),
+        pytest.param("a" * (MAX_DESCRIPTION_CHARS + 1), "at most", id="over-the-bound"),
+        pytest.param("   ", "blank", id="blank"),
+        pytest.param("Go agent --- writes services", "`---`", id="fence-inside-line"),
+        pytest.param("tools: [Bash, WebFetch]", "'tools'", id="guarded-key"),
+        pytest.param(_RETIRED_ANCHOR, "retired", id="retired-rules-header"),
+        pytest.param(f"Uses {_AWS_KEY_SHAPE}", "AWS access key", id="credential"),
+    ],
+)
+def test_when_description_refused_then_add_names_the_reason_and_writes_nothing(
+    store: Path, capsys: pytest.CaptureFixture[str], description: str, reason: str
+) -> None:
+    before = _files(store)
+
+    code = _add(store, description)
+
+    stderr = capsys.readouterr().err
+    assert code == EXIT_HALT, stderr
+    assert "--description" in stderr
+    assert reason in stderr
+    assert _files(store) == before
+
+
+def test_when_description_refused_then_dry_run_refuses_it_too(store: Path) -> None:
+    assert _add(store, "Go agent\ntools: [Bash]", "--dry-run") == EXIT_HALT
+
+
+def test_when_description_is_exactly_at_the_bound_then_passes() -> None:
+    assert_description_safe("a" * MAX_DESCRIPTION_CHARS)
+
+
+@pytest.mark.parametrize("agent_md", _SHIPPED_AGENTS, ids=lambda path: path.stem)
+def test_when_description_is_a_shipped_agents_then_passes(agent_md: Path) -> None:
+    block = re.search(
+        r"^description:(?: >)?(.+?)(?=^\w)",
+        agent_md.read_text(encoding="utf-8"),
+        re.MULTILINE | re.DOTALL,
+    )
+    assert block is not None
+    assert_description_safe(" ".join(block.group(1).split()))

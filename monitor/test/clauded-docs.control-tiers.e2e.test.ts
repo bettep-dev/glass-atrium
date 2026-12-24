@@ -1,6 +1,6 @@
 // Documents controls on their DESIGN.md §7.15 tiers, measured in a real browser on the shipped tokens.css, base.css and the screen's
 // own style block, rendered from the shipped components: the list toolbar row and its search field, the lineage and stage pills,
-// the open-summary link and the version-history fold — each keeps one box in every state (§7.16).
+// the open-summary link and the version-history fold — each keeps one box in every state (§7.16) — and an empty list's title line.
 // Runner: npx tsx --test test/clauded-docs.control-tiers.e2e.test.ts — needs an installed chromium; no network, no app server.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -72,6 +72,11 @@ const LIST_CARD_PROPS = {
 };
 const LIST_CARD = getMarkup("DocListCardCD", LIST_CARD_PROPS);
 const VERSION_HISTORY = getMarkup("PredecessorPanelCD", { predecessorId: 39801, onNavigate: noop });
+// two states of one title in a card, as the list draws them: Show All names no filter, a picked audience names itself behind an ⓘ
+const EMPTY_STATES = ["all", "agent-only"].map((audienceFilter) => getMarkup("DocEmptyStateCD", {
+  isSearchMode: false, groupCounts: LIST_CARD_PROPS.groupCounts,
+  inlineFilterProps: { ...LIST_CARD_PROPS.inlineFilterProps, docStatusFilter: "", audienceFilter },
+})).join("");
 
 // reference atoms the Documents controls must match
 const REFERENCES = `<input id="ref-field" class="field" value="x" /><button id="ref-btn-sm" type="button" class="btn ghost sm">Ref</button>`;
@@ -79,6 +84,7 @@ const PAGE = `<!doctype html><html><head><style>${PREFLIGHT}</style></head><body
   <div id="refs" style="padding: 24px; display: flex; gap: 8px;">${REFERENCES}</div>
   <div id="frame" style="padding: 24px;">${LIST_CARD}</div>
   <div style="width: 300px; padding: 24px;">${VERSION_HISTORY}</div>
+  <div id="empties" class="card">${EMPTY_STATES}</div>
 </body></html>`;
 
 // the toolbar is the list card's first row, whatever class it carries
@@ -312,6 +318,20 @@ describe("the ledger's row controls keep their tier boxes", () => {
     assert.ok(labels.length > 0);
     for (const { scroll, client } of labels) assert.ok(scroll <= client, `label content ${scroll} in a ${client} box`);
   });
+});
+
+describe("an empty list's title line is as tall with an ⓘ as without one", () => {
+  after(() => page.setViewportSize({ width: 1440, height: 900 }));
+
+  for (const width of [1440, 360]) {
+    test(`at ${width}px`, async () => {
+      await page.setViewportSize({ width, height: 900 });
+      const titles = await page.$$eval("#empties .placeholder-title", (els) =>
+        els.map((el) => ({ text: el.textContent, infoCount: el.querySelectorAll("button").length, height: el.getBoundingClientRect().height })));
+      assert.deepEqual(titles.map(({ text, infoCount }) => [text, infoCount]), [["No results", 0], ["No results", 1]]);
+      assert.equal(titles[1].height, titles[0].height);
+    });
+  }
 });
 
 describe("the version-history fold opens on the disclosure atom", () => {

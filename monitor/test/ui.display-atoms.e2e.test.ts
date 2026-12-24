@@ -328,20 +328,21 @@ describe("the content below a page header", () => {
 });
 
 describe("an empty state", () => {
-  test("first use and no results both read a dim glyph, a 14 ink title and a 13 dim description, top to bottom, left-aligned, with no border or fill", async () => {
+  test("first use and no results both read a dim glyph over a 14 ink title with its ⓘ 4 after it, left-aligned, with no border or fill", async () => {
     const looks = await page.$$eval("#empties > div > *", (states) => states.map((state) => {
       const parts = [...state.children] as HTMLElement[];
-      const [icon, message, hint] = parts.map((el) => getComputedStyle(el));
+      const [icon, message] = parts.map((el) => getComputedStyle(el));
       const box = getComputedStyle(state);
       const tops = parts.map((el) => el.getBoundingClientRect().top);
       const lefts = parts.map((el) => Math.round(el.getBoundingClientRect().left));
+      const [words, info] = ["span[id]", "button"].map((part) => parts[1].querySelector(part)?.getBoundingClientRect());
       return {
         parts: parts.map((el) => el.className),
         icon: { color: icon.color, glyphs: parts[0].querySelectorAll("svg").length, hidden: parts[0].getAttribute("aria-hidden") },
-        isStacked: tops[0] < tops[1] && tops[1] < tops[2],
+        isStacked: tops[0] < tops[1],
         isOneColumn: lefts.every((left) => left === lefts[0]),
         message: { size: message.fontSize, color: message.color },
-        hint: { size: hint.fontSize, color: hint.color },
+        infoGap: Math.round((info?.left ?? NaN) - (words?.right ?? NaN)),
         box: { align: box.textAlign, border: box.borderTopWidth, background: box.backgroundColor },
       };
     }));
@@ -356,14 +357,19 @@ describe("an empty state", () => {
 
     assert.equal(looks.length, 2);
     for (const look of looks) assert.deepEqual(look, {
-      parts: ["placeholder-icon", "placeholder-title", "placeholder-hint"],
+      parts: ["placeholder-icon", "placeholder-title"],
       icon: { color: tone.dim, glyphs: 1, hidden: "true" },
       isStacked: true,
       isOneColumn: true,
       message: { size: "14px", color: tone.ink },
-      hint: { size: "13px", color: tone.dim },
+      infoGap: 4,
       box: { align: "left", border: "0px", background: "rgba(0, 0, 0, 0)" },
     });
+  });
+
+  test("the ⓘ adds no height to the title line", async () => {
+    const [withInfo, plain] = await Promise.all([boxOf("#empties .placeholder-title"), boxOf(".empty-padded .placeholder-title")]);
+    assert.equal(withInfo.bottom - withInfo.top, plain.bottom - plain.top);
   });
 });
 

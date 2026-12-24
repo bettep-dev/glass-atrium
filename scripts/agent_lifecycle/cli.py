@@ -62,10 +62,12 @@ from .paths import StorePaths
 from .readers import ReaderError
 from .registry_ops import RegistryMutationError
 from .scaffold import (
+    MAX_DESCRIPTION_CHARS,
     BodyAnchorError,
     BodyFrontmatterError,
     PreflightError,
     assert_body_no_smuggled_structure,
+    assert_description_safe,
 )
 from .secret_scan import SecretDetected
 from .stanza import StanzaError
@@ -82,6 +84,14 @@ EXIT_USAGE = 2
 EXIT_HALT = 4
 EXIT_TX_FAILED = 5
 EXIT_ROLLBACK_FAILED = 6
+
+# What the authored-text gates raise (--body-file, --description) → EXIT_HALT.
+_TEXT_REFUSALS = (
+    ValidationError,
+    BodyAnchorError,
+    BodyFrontmatterError,
+    SecretDetected,
+)
 
 
 def _resolve_paths(args: argparse.Namespace) -> StorePaths:
@@ -182,6 +192,14 @@ def _handle_add(args: argparse.Namespace) -> int:
         print("HALT: add requires --origin (user|shipped)", file=sys.stderr)
         return EXIT_HALT
 
+    # Ahead of --dry-run → a preview never allows a description the ADD refuses.
+    if args.description:
+        try:
+            assert_description_safe(args.description)
+        except _TEXT_REFUSALS as exc:
+            print(f"HALT: --description refused: {exc}", file=sys.stderr)
+            return EXIT_HALT
+
     # --dry-run — write-free gate + pre-flight preview, then exit. Runs BEFORE
     # body loading + the transaction: a preview never authors a body, never
     # locks, never writes. Q3 overlap runs here so over-broad domains fail fast.
@@ -218,12 +236,7 @@ def _handle_add(args: argparse.Namespace) -> int:
     if args.body_file is not None:
         try:
             body_md = _load_validated_body(args.body_file)
-        except (
-            ValidationError,
-            BodyAnchorError,
-            BodyFrontmatterError,
-            SecretDetected,
-        ) as exc:
+        except _TEXT_REFUSALS as exc:
             print(f"HALT: {exc}", file=sys.stderr)
             return EXIT_HALT
 
@@ -451,7 +464,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma-separated routing domains tokens (Q3 overlap input)",
     )
     p_add.add_argument(
-        "--description", default=None, help="agent description (scaffold frontmatter)"
+        "--description",
+        default=None,
+        help=(
+            "agent description (scaffold frontmatter): one line of at most "
+            f"{MAX_DESCRIPTION_CHARS} characters, structure-gated + secret-scanned"
+        ),
     )
     p_add.add_argument(
         "--body-file",

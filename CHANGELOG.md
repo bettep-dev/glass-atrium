@@ -237,11 +237,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   delete are typed as written (no capital, no correction, no earlier entry), and
   a search field shows Search on a phone's action key.
 - Every empty screen, list and table state in the monitor has one structure:
-  an icon, a title that says what is missing, a description sentence where it
-  adds something the title does not (the window that was read, or what fills
-  it) and at most one action. A filtered
-  list that matches nothing reads `No results` over its sentence and keeps its
-  worded Reset filters.
+  an icon, a title that says what is missing and at most one action. Where a
+  sentence adds something the title does not (the window that was read, or
+  what fills it), it sits behind an ⓘ after the title: pointing at the ⓘ shows
+  it, pressing the ⓘ opens it. A filtered list that matches nothing reads
+  `No results` and keeps its worded Reset filters.
 - Every monitor search field's placeholder ends with an ellipsis: Task results
   reads `Search summary, lesson, concerns…`, Documents keeps `Search…`, and a
   search field that names none takes `Search…`.
@@ -413,8 +413,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The document viewer's console line about a failed Tailwind script also appears
   when the script arrives but does not run; such a runtime used to end in an
   unhandled rejection.
-- Every ⓘ button in the monitor shows its name as a tooltip. Only the one on
-  the Queue page's list did before.
+- Every ⓘ button in the monitor shows its name as a tooltip, except an empty
+  state's, which shows its sentence. Only the one on the Queue page's list did
+  before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
 - A raw source the wiki compile's model declines leaves the backlog when the

@@ -957,8 +957,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
           .doc-fs-split { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
           .doc-fs-meta-side { border-left: none; border-top: 1px solid rgb(var(--doc-line)); max-height: 40vh; }
         }
-        /* WCAG 2.2 §2.5.8 Target Size (AA) — 24×24 px floor (scoped to this screen only · padding preserved). */
-        .card button.btn.sm,
+        /* WCAG 2.2 §2.5.8 Target Size (AA) — 24×24 px floor (scoped to this screen only · padding preserved).
+           An empty state's ⓘ keeps its title's line height, its hit area reaching the 24 (:where → the rule's weight stays) */
+        .card button.btn.sm:not(:where(.placeholder-title > .btn.icon)),
         .doc-fs-container button.btn.sm { min-height: 24px; min-width: 24px; }
         /* multi-select + group UI tokens. */
         /* Selection checkbox column — always shown (hover-only means users don't know it exists → glass-atrium-design-designer reject). */
@@ -2952,7 +2953,7 @@ function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (docStatusFilter && !isSearchMode) activeFilters.push(`status: ${statusLabel}`);
 	if (audienceFilter !== "all") activeFilters.push(`audience: ${audienceLabel}`);
 
-	return <EmptyState role="status" kind="no-results" hint={activeFilters.length > 0 ? `No document matches these filters: ${activeFilters.join(" · ")}.` : "No document matches these filters."} onReset={() => setDefaultFiltersCD(inlineFilterProps)} />;
+	return <EmptyState role="status" kind="no-results" hint={activeFilters.length > 0 ? `No document matches these filters: ${activeFilters.join(" · ")}.` : undefined} onReset={() => setDefaultFiltersCD(inlineFilterProps)} />;
 }
 
 // audience filter — the server's 2 audience values {exposed, hidden}.
