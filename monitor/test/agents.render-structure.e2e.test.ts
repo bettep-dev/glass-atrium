@@ -263,6 +263,11 @@ describe("agents screen at 1024px, charts and Retry", () => {
   });
 });
 
+// two frames → the render the last act started is painted
+async function waitForPaint(page: Page): Promise<void> {
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
 // The summary route's own cap: it answers the agents with the most runs and counts all of them.
 const SUMMARY_ROW_LIMIT = 50;
 
@@ -291,6 +296,8 @@ describe("what the owner reads and can do on the agents screen", () => {
       const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
       return route.fulfill({ json: { agents: crew.slice(0, Math.min(limit, SUMMARY_ROW_LIMIT)), meta: { total_agents: count } } });
     });
+    // the address keeps the last test's period → each test opens the page at its defaults
+    await ctx.page.evaluate(() => history.replaceState(null, "", "#agents"));
     await ctx.page.reload({ waitUntil: "load" });
     await ctx.page.getByText("crew-001").first().waitFor({ timeout: 30_000 });
   }
@@ -311,6 +318,41 @@ describe("what the owner reads and can do on the agents screen", () => {
       assert.match(await ctx.page.getByRole("dialog").innerText(), row.inDrawer);
     });
   }
+
+  const readActs = [
+    { name: "a refresh keeps the listed agents on screen while it reads", button: "Refresh agent data", isListed: true },
+    { name: "a newly chosen period never stands over the last period's agents while it reads", button: "Last 7d", isListed: false },
+  ];
+  for (const row of readActs) {
+    test(row.name, async () => {
+      const { page } = ctx;
+      await openCrew(1);
+      await page.route("**/api/agents/summary?*", () => new Promise(() => {}));
+      const nextRead = page.waitForRequest(/\/api\/agents\/summary\?/);
+
+      await page.getByRole("button", { name: row.button }).click();
+      await nextRead;
+      await waitForPaint(page);
+
+      assert.equal((await page.getByText("crew-001").count()) > 0, row.isListed);
+    });
+  }
+
+  test("a Retry of a list that never loaded keeps the failure on screen while it reads", async () => {
+    const { page } = ctx;
+    const failure = page.locator("#agents-summary").getByText("Couldn't load");
+    await page.route("**/api/agents/summary?*", (route) => route.fulfill({ status: 500, json: { error: "summary read failed" } }));
+    await page.reload({ waitUntil: "load" });
+    await failure.first().waitFor({ timeout: 30_000 });
+    await page.route("**/api/agents/summary?*", () => new Promise(() => {}));
+    const nextRead = page.waitForRequest(/\/api\/agents\/summary\?/);
+
+    await page.getByRole("button", { name: "Retry" }).first().click();
+    await nextRead;
+    await waitForPaint(page);
+
+    assert.ok((await failure.count()) > 0, "the failure is still told");
+  });
 
   const closeActs = [
     { name: "Escape", close: (page: Page) => page.keyboard.press("Escape") },

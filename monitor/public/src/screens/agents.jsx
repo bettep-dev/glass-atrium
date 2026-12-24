@@ -10,7 +10,7 @@ import {
   TypeScaleStyle, formatDecimal, formatDuration, formatInt, formatKstDateTime, formatKstDay, formatKstFull, formatPct,
   formatPctWithDenominator, formatRelativeTime, getAgentDisplayName, getChartImageProps, getChartXAxisProps,
   getErrorCopy, getFetchError, getReadFailureCause, getRegionSummary, getRegionView, getRowFocusProps, getSlotRows,
-  getSourceFailures, getViewState, hasRegionRows, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
+  getSourceFailures, getViewState, hasRegionRows, outcomeShareTone, putRegionData, putRegionFailure, putRegionKeyRequest,
   setViewState, watchViewState,
 } from "../ui.js";
 
@@ -2970,15 +2970,10 @@ function formatDeleteFailureAg(data) {
 
 // the controller doubles as the request identity the region atoms settle on — one per region per wave
 function runFetchAg(url, request, setter) {
-  setter((state) => putRegionRequestAg(state, url, request));
+  setter((state) => putRegionKeyRequest(state, url, request));
   return fetchJsonAg(url, request.signal)
     .then((data) => setter((state) => putRegionData(state, request, data)))
     .catch((err) => setter((state) => putRegionFailure(state, request, err)));
-}
-
-// a new key (period or agent change) drops the held payload; a refresh of the same key keeps it on screen
-function putRegionRequestAg(state, key, request) {
-  return putRegionRequest(state.key === key ? state : INITIAL_REGION_STATE, key, request);
 }
 
 // state.status === 'ready' guard — compacts the pattern of accessing ready data in the body.

@@ -5,7 +5,8 @@ import {
   HeadStatus, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader,
   RefreshButton, RegionFailure, RegionUnavailable, Stack, StatusDot, TypeScaleStyle, daemonStatusLabel,
   daemonStatusTone, formatKstDay, formatKstFull, formatRelativeTime, getDisplayName, getFetchError, getFreshnessVerdict,
-  getRegionSummary, getRegionView, getSharedFailure, putRegionData, putRegionFailure, putRegionRequest, resolveBadge,
+  getRegionSummary, getRegionView, getSharedFailure, putRegionData, putRegionFailure, putRegionKeyRequest, putRegionRequest,
+  resolveBadge,
 } from "../ui.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/screens and from dist/screens
 import { HEALTH_CARD_DEFS, resolveCardFacts } from "../../src/data/health-model.js";
@@ -446,9 +447,7 @@ function ScreenArchitecture(
 		const url = getMapHealthEndpoints(payloadDaemon)[MAP_PAYLOAD_URL_INDEX];
 
 		// another daemon's runs never stand in for this one's while its answer is on the way
-		setPayloadState((s) =>
-			putRegionRequest(s.key === payloadDaemon ? s : INITIAL_REGION_STATE, payloadDaemon, ctrl),
-		);
+		setPayloadState((s) => putRegionKeyRequest(s, payloadDaemon, ctrl));
 		fetchJsonAR(url, ctrl.signal)
 			.then((data) => setPayloadState((s) => putRegionData(s, ctrl, data)))
 			.catch((err) => setPayloadState((s) => putRegionFailure(s, ctrl, err)));

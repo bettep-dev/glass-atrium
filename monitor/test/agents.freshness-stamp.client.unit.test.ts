@@ -1,5 +1,5 @@
 // The Agents header stamp reports the summary's last successful read through the shared
-// freshness atom: a refresh keeps the held payload and the last stamp, a failed read never advances it.
+// freshness atom: a refresh keeps the last stamp, a failed read never advances it.
 //
 // Runner: npx tsx --test test/agents.freshness-stamp.client.unit.test.ts
 
@@ -25,12 +25,11 @@ interface StampSandbox {
     UI: {
       INITIAL_REGION_STATE: FetchState;
       getFreshnessState: (input: { at: string | null; regions: FetchState[]; now: number }) => string;
+      putRegionKeyRequest: (state: FetchState, key: string, request: object) => FetchState;
       putRegionData: (state: FetchState, request: object, data: unknown) => FetchState;
-      putRegionFailure: (state: FetchState, request: object, err: unknown) => FetchState;
     };
   };
   getLastReadAtAg: (prevAt: string | null, state: FetchState) => string | null;
-  putRegionRequestAg: (state: FetchState, key: string, request: object) => FetchState;
 }
 
 const sandbox = await buildScreenSandbox<StampSandbox>(AGENTS_SRC);
@@ -45,11 +44,10 @@ const loading: FetchState = { status: "loading", data: null };
 const failed: FetchState = { status: "error", data: null };
 
 const KEY_30D = "/api/agents/summary?days=30";
-const KEY_7D = "/api/agents/summary?days=7";
 
 function getReadSummary(key: string): FetchState {
   const request = {};
-  return UI.putRegionData(sandbox.putRegionRequestAg(UI.INITIAL_REGION_STATE, key, request), request, { fetched_at: READ_AT });
+  return UI.putRegionData(UI.putRegionKeyRequest(UI.INITIAL_REGION_STATE, key, request), request, { fetched_at: READ_AT });
 }
 
 test("only a successful summary read advances the stamp; loading and failure keep the last one", () => {
@@ -60,24 +58,9 @@ test("only a successful summary read advances the stamp; loading and failure kee
 });
 
 test("a refresh of the same request keeps the payload on screen and the stamp reads refreshing, never fresh", () => {
-  const refreshing = sandbox.putRegionRequestAg(getReadSummary(KEY_30D), KEY_30D, {});
+  const refreshing = UI.putRegionKeyRequest(getReadSummary(KEY_30D), KEY_30D, {});
   assert.equal(refreshing.status, "ready", "the held payload stays rendered");
   assert.deepEqual(refreshing.data, { fetched_at: READ_AT });
   assert.equal(sandbox.getLastReadAtAg(null, refreshing), READ_AT, "the stamp keeps the last read time");
   assert.equal(UI.getFreshnessState({ at: READ_AT, regions: [refreshing], now: NOW }), "refreshing");
-});
-
-test("a failed refresh keeps the held payload and the stamp stops reading fresh", () => {
-  const request = {};
-  const refreshing = sandbox.putRegionRequestAg(getReadSummary(KEY_30D), KEY_30D, request);
-  const settled = UI.putRegionFailure(refreshing, request, new Error("HTTP 500 Internal Server Error"));
-  assert.deepEqual(settled.data, { fetched_at: READ_AT }, "last-known values survive the failure");
-  assert.notEqual(UI.getFreshnessState({ at: READ_AT, regions: [settled], now: NOW }), "fresh");
-});
-
-test("a new period drops the held payload, so one window's numbers never sit under another's label", () => {
-  const switched = sandbox.putRegionRequestAg(getReadSummary(KEY_30D), KEY_7D, {});
-  assert.equal(switched.status, "loading");
-  assert.equal(switched.data, null);
-  assert.equal(UI.getFreshnessState({ at: null, regions: [switched], now: NOW }), "loading");
 });

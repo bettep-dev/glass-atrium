@@ -413,6 +413,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The agent drawer stays open while it deletes an agent, so a delete that is
   refused says so and why. Esc, the close button or a press beside the drawer
   used to close it, and the refusal was shown nowhere.
+- Retry on an Agents card whose first read failed keeps the failure on screen
+  until the new answer is in, where the card fell back to its loading look.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
