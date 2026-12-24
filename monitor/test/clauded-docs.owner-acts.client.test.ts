@@ -113,11 +113,11 @@ afterEach(async () => {
   root = null;
 });
 
-async function openDocuments(service: DocService, hash = "#clauded-docs"): Promise<void> {
+async function openDocuments(service: DocService, hash = "#clauded-docs", sanitizer: typeof DOMPurify | null = DOMPurify): Promise<void> {
   window.localStorage.clear();
   window.location.hash = hash;
   document.body.innerHTML = '<div id="root"></div>';
-  Object.assign(window, { fetch: service.fetch, marked, DOMPurify });
+  Object.assign(window, { fetch: service.fetch, marked, DOMPurify: sanitizer });
   const globals = {
     React, window, document, fetch: service.fetch, location: window.location, history: window.history, localStorage: window.localStorage,
     DOMParser: window.DOMParser, Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node,
@@ -317,6 +317,11 @@ describe("ticks and pages follow the documents on the screen", () => {
   });
 });
 
+/** Opens one document of that body in the viewer. */
+const openBody = (format: Doc["format"], body: string, sanitizer: typeof DOMPurify | null = DOMPurify) =>
+  openDocuments(createDocService([doc(7, "Operations guide", { format, body })]), "#clauded-docs?doc=7", sanitizer);
+const waitForBody = () => waitUntil("the document is drawn", () => isOnPage("Closing words."));
+
 describe("a link inside a document moves within that document", () => {
   const CONTENTS = `Opening words.
 
@@ -349,8 +354,8 @@ Closing words.
   async function follow(format: Doc["format"], body: string, link: string): Promise<Element[]> {
     const shown: Element[] = [];
     window.Element.prototype.scrollIntoView = function record(this: Element) { shown.push(this); };
-    await openDocuments(createDocService([doc(7, "Operations guide", { format, body })]), "#clauded-docs?doc=7");
-    await waitUntil("the document is drawn", () => isOnPage("Closing words."));
+    await openBody(format, body);
+    await waitForBody();
     shown.length = 0;
     await press("a", link);
     // jsdom follows a link in a later task → a timer set after the press runs behind it
@@ -377,6 +382,7 @@ Closing words.
   test("HTML: a link to an element's own id shows that element", async () => {
     const shown = await follow("html", PAGE, "Part two");
     assert.deepEqual(shown.map((node) => node.textContent), ["Next steps"]);
+    assert.equal(getNamed("a", "Part two")?.getAttribute("href"), "#part-two", "the link keeps its address for copying");
     assert.equal(window.location.hash, "#clauded-docs?doc=7");
   });
 
@@ -388,4 +394,53 @@ Closing words.
       assert.match(shown[0].textContent ?? "", /^\s*Opening words\.[\s\S]*Closing words\.\s*$/, "it starts where the document starts");
     });
   }
+});
+
+describe("an opened document is read, never run", () => {
+  const wrap = (format: "md" | "html", markup: string) =>
+    format === "md" ? `Opening words.\n\n${markup}\n\nClosing words.\n` : `<body><p>Opening words.</p>${markup}<p>Closing words.</p></body>`;
+
+  const live = [
+    { name: "a script", markup: "<script>window.hasRun = true</script>", trace: "script" },
+    { name: "an image's error handler", markup: '<p><img src="x" alt="Chart" onerror="window.hasRun = true"></p>', trace: "[onerror]" },
+    { name: "a drawing's load handler", markup: '<svg width="10" height="10" onload="window.hasRun = true"></svg>', trace: "[onload]" },
+    { name: "a link that holds a script", markup: '<p><a href="javascript:void(window.hasRun = true)">Open</a></p>', trace: '[href^="javascript:" i]' },
+    { name: "an embedded page", markup: '<iframe srcdoc="&lt;p&gt;Inner page&lt;/p&gt;"></iframe>', trace: "iframe" },
+  ];
+  for (const format of ["md", "html"] as const) {
+    for (const row of live) {
+      test(`${format}: ${row.name} does not reach the page`, async () => {
+        await openBody(format, wrap(format, row.markup));
+        await waitForBody();
+        assert.equal(document.querySelector(row.trace), null);
+      });
+    }
+
+    test(`${format}: without the sanitizer the viewer says so and shows none of the document`, async () => {
+      await openBody(format, wrap(format, ""), null);
+      await waitUntil("the failure is told", () => isOnPage("Couldn't render the document body"));
+      assert.equal(isOnPage("Closing words."), false);
+    });
+  }
+
+  test("a paragraph keeps the classes it was written with", async () => {
+    await openBody("html", wrap("html", '<p class="text-zinc-400">Quiet words.</p>'));
+    await waitForBody();
+    assert.equal(getNamed("p", "Quiet words.")?.className, "text-zinc-400");
+  });
+
+  test("a link with a full address goes where it points", async () => {
+    await openBody("html", wrap("html", '<p><a href="http://localhost/#dashboard">Open the dashboard</a></p>'));
+    await waitForBody();
+    await press("a", "Open the dashboard");
+    await waitUntil("the address is the link's", () => window.location.hash === "#dashboard");
+  });
+
+  test("a link that asks for a new tab gives no tab a hold on this page", async () => {
+    await openBody("html", wrap("html", '<p><a href="https://example.com/guide" target="_blank">Read the guide</a></p>'));
+    await waitForBody();
+    const link = getNamed("a", "Read the guide") as HTMLAnchorElement | undefined; // the name was looked up among <a> only
+    assert.equal(link?.href, "https://example.com/guide");
+    assert.ok(link.target !== "_blank" || (link.relList.contains("noopener") && link.relList.contains("noreferrer")), link.outerHTML);
+  });
 });

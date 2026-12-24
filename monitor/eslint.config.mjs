@@ -26,8 +26,7 @@ const WINDOW_GLOBALS = {
 	marked: OUTSIDE,
 	lucide: OUTSIDE,
 	qrcode: OUTSIDE,
-	// the viewer's console self-test unsets the sanitizer for one case and puts it back
-	DOMPurify: ["screens/clauded-docs.jsx"],
+	DOMPurify: OUTSIDE,
 	// loaders beside index.html: tailwind-runtime-loader.js, mermaid-elk-loader.js
 	ensureDocTailwind: OUTSIDE,
 	ensureElkLayout: OUTSIDE,
@@ -42,12 +41,6 @@ const WINDOW_GLOBALS = {
 	// read by the node tests of the map (test/architecture.*.test.ts)
 	ARCH_SELECTORS: ["screens/architecture.jsx"],
 	ARCH_MAP_LABEL_DIRECTIVE: ["screens/architecture.jsx"],
-	// the viewer's console self-test: its switch (set by hand in the console), its run-once mark, its results and the
-	// probe its payloads set
-	__claudedDocsTest: OUTSIDE,
-	__claudedDocsTestRan: ["screens/clauded-docs.jsx"],
-	__claudedDocsTestResults: ["screens/clauded-docs.jsx"],
-	XSS_FIRED: ["screens/clauded-docs.jsx"],
 };
 
 const isWrite = (node) => {
