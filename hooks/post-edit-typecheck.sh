@@ -49,17 +49,6 @@ fi
 
 marker_path="${marker_dir}/typecheck-pending_${SESSION_ID}.json"
 
-# PROJECT_ROOT = git top-level from the file's directory; empty on failure.
-resolve_project_root() {
-  local file_path="${1}" dir
-  dir="$(dirname -- "${file_path}")"
-  [[ -d "${dir}" ]] || {
-    printf '%s\n' ""
-    return 0
-  }
-  git -C "${dir}" rev-parse --show-toplevel 2>/dev/null || printf '%s\n' ""
-}
-
 # add: merge the root on stdin into the marker · take: print the recorded roots and delete the marker.
 # Events of one session arrive together → each runs under a flock on the marker directory, which the
 # kernel frees with its process. No lock within the deadline, or none to be had → go on without it.
@@ -124,7 +113,7 @@ record_marker() {
   esac
 
   local project_root
-  project_root="$(resolve_project_root "${file_path}")"
+  project_root="$(hook_get_project_root "${file_path}")"
   # PROJECT_ROOT unresolved (non-git) → no tsconfig context → skip.
   [[ -z "${project_root}" ]] && return 0
 

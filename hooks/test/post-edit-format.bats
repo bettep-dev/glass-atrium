@@ -41,26 +41,47 @@ teardown() {
 # Create a mock binary that records one identity line per invocation and formats
 # its last argument (the target file) deterministically — the SAME transform for
 # both the local-binary and npx paths, so "outcome preserved" holds either way.
+# It leaves its working directory in shim-cwd and its target in shim-target, and exits with $3 (default 0).
 make_shim() {
-  local dest="${1}" tag="${2}"
+  local dest="${1}" tag="${2}" code="${3:-0}"
   cat >"${dest}" <<SHIM
 #!/usr/bin/env bash
 printf '%s\n' "${tag}" >>"${WORK}/calls.log"
+pwd -P >"${WORK}/shim-cwd"
 target=""
 for a in "\$@"; do target="\$a"; done
+printf '%s\n' "\$target" >"${WORK}/shim-target"
 [[ -n "\$target" && -f "\$target" ]] && printf 'const x = 1;\n' >"\$target"
-exit 0
+exit ${code}
 SHIM
   chmod +x "${dest}"
 }
 
-# Drive the hook: CWD=WORK (→ PROJECT_ROOT), mock npx first on PATH, JSON on stdin.
+# A project folder with a Prettier config, one unformatted src/app.js and a formatter that records tag $2.
+make_project() {
+  mkdir -p "${1}/src" "${1}/node_modules/.bin"
+  printf '{}\n' >"${1}/.prettierrc"
+  printf 'const x=1;\n' >"${1}/src/app.js"
+  make_shim "${1}/node_modules/.bin/prettier" "${2}"
+}
+
+make_repo() {
+  make_project "$@"
+  git init -q "${1}"
+}
+
+set_trust_list() {
+  mkdir -p "${WORK}/data/data"
+  printf '%s\n' "$@" >"${WORK}/data/data/trusted-project-tools"
+}
+
+# Drive the hook: CWD=HOOK_CWD (default WORK), mock npx first on PATH, JSON on stdin.
 run_hook() {
   local fp="${1}" payload
   payload="$(jq -n --arg f "${fp}" '{tool_input:{file_path:$f}}')"
   run env PATH="${WORK}/mockbin:${PATH}" GA_DATA_ROOT="${WORK}/data" \
     GA_HOOK_PROJECT_TOOLS="${PROJECT_TOOLS:-1}" \
-    bash -c 'cd -- "$1" && printf "%s" "$2" | bash "$3"' _ "${WORK}" "${payload}" "${HOOK_SH}"
+    bash -c 'cd -- "$1" && printf "%s" "$2" | bash "$3"' _ "${HOOK_CWD:-${WORK}}" "${payload}" "${HOOK_SH}"
 }
 
 # Exact-line count of an identity tag in the calls log (grep -c zero-match safe form).
@@ -179,8 +200,7 @@ count_tag() {
   printf '{}\n' >"${WORK}/biome.json"
   make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
   printf 'const x=1;\n' >"${WORK}/src/app.ts"
-  mkdir -p "${WORK}/data/data"
-  printf '%s\n' "${WORK}" >"${WORK}/data/data/trusted-project-tools"
+  set_trust_list "${WORK}"
 
   PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
   [[ "${status}" -eq 0 ]] || return 1
@@ -191,8 +211,7 @@ count_tag() {
   printf '{}\n' >"${WORK}/biome.json"
   make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
   printf 'const x=1;\n' >"${WORK}/src/app.ts"
-  mkdir -p "${WORK}/data/data"
-  printf '%s\n' "${WORK}/other" "${WORK}/" >"${WORK}/data/data/trusted-project-tools"
+  set_trust_list "${WORK}/other" "${WORK}/"
 
   PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
   [[ "$(count_tag LOCAL_BIOME)" == "0" ]] || return 1
@@ -207,8 +226,7 @@ count_tag() {
   printf '{}\n' >"${WORK}/biome.json"
   make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
   printf 'const x=1;\n' >"${WORK}/src/app.ts"
-  mkdir -p "${WORK}/data/data"
-  printf '%s\n' "${WORK}" >"${WORK}/data/data/trusted-project-tools"
+  set_trust_list "${WORK}"
   chmod 664 "${WORK}/data/data/trusted-project-tools"
 
   PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
@@ -220,6 +238,123 @@ count_tag() {
     echo "the skip does not say the list was passed over: ${output}"
     return 1
   }
+}
+
+# --- One root, the edited file's: the working directory decides nothing ---------
+
+@test "a file of an unlisted repository is not formatted from a listed working directory" {
+  local listed="${WORK}/listed" row name file
+  make_repo "${listed}" LISTED
+  make_repo "${WORK}/beside" UNLISTED
+  make_repo "${listed}/nested" UNLISTED
+  make_repo "${WORK}/claiming" UNLISTED
+  git -C "${WORK}/claiming" config core.worktree "${listed}"
+  make_repo "${listed}/detached" UNLISTED
+  git -C "${listed}/detached" config core.worktree "${WORK}/beside"
+  ln -s "${WORK}/beside/src" "${listed}/link"
+  ln -s "${listed}/src" "${WORK}/beside/src/link"
+  set_trust_list "${listed}"
+  local -a rows=(
+    "beside the listed one|${WORK}/beside/src/app.js"
+    "nested in the listed one|${listed}/nested/src/app.js"
+    "whose config names the listed root as its work tree|${WORK}/claiming/src/app.js"
+    "nested in the listed one, whose config names a folder elsewhere|${listed}/detached/src/app.js"
+    "reached through a link in the listed one|${listed}/link/app.js"
+    "named by a parent step behind its link into the listed one|${WORK}/beside/src/link/../app.js"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name file <<<"${row}"
+    HOOK_CWD="${listed}" PROJECT_TOOLS=0 run_hook "${file}"
+    [[ "${status}" -eq 0 && ! -s "${WORK}/calls.log" ]] || {
+      echo "a repository ${name}: status=${status} ran=$(cat "${WORK}/calls.log") output=${output}"
+      return 1
+    }
+  done
+  GIT_DIR="${listed}/.git" GIT_WORK_TREE="${listed}" HOOK_CWD="${listed}" PROJECT_TOOLS=0 \
+    run_hook "${WORK}/beside/src/app.js"
+  [[ "${status}" -eq 0 && ! -s "${WORK}/calls.log" ]] || {
+    echo "git variables naming the listed root: status=${status} ran=$(cat "${WORK}/calls.log") output=${output}"
+    return 1
+  }
+}
+
+@test "a file of a listed repository is formatted by that repository's tools, run inside it, from any working directory and by any path" {
+  local listed="${WORK}/listed" other="${WORK}/other" row name cwd file tool_cwd
+  make_repo "${listed}" LISTED
+  make_repo "${other}" UNLISTED
+  ln -s "${listed}/src" "${other}/link"
+  set_trust_list "${listed}"
+  local -a rows=(
+    "its root|${listed}|${listed}/src/app.js|${listed}"
+    "a folder inside it|${listed}/src|${listed}/src/app.js|${listed}/src"
+    "an unlisted repository|${other}|${listed}/src/app.js|${listed}"
+    "an unlisted repository, by a relative path|${other}/src|../../listed/src/app.js|${listed}"
+    "an unlisted repository, through its link|${other}|${other}/link/app.js|${listed}"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name cwd file tool_cwd <<<"${row}"
+    : >"${WORK}/calls.log"
+    printf 'const x=1;\n' >"${listed}/src/app.js"
+    HOOK_CWD="${cwd}" PROJECT_TOOLS=0 run_hook "${file}"
+    [[ "${status}" -eq 0 && "$(cat "${WORK}/calls.log")" == "LISTED" ]] || {
+      echo "from ${name}: status=${status} ran=$(cat "${WORK}/calls.log") output=${output}"
+      return 1
+    }
+    [[ "$(cat "${listed}/src/app.js")" == "const x = 1;" && "$(cat "${WORK}/shim-cwd")" == "${tool_cwd}" ]] || {
+      echo "from ${name}: file=$(cat "${listed}/src/app.js") formatter ran in $(cat "${WORK}/shim-cwd")"
+      return 1
+    }
+    # A formatter looks for config upward from the path it gets: only the physical one stays inside the listed repository.
+    [[ "$(cat "${WORK}/shim-target")" == "${listed}/src/app.js" ]] || {
+      echo "from ${name}: the formatter got $(cat "${WORK}/shim-target")"
+      return 1
+    }
+  done
+}
+
+@test "a listed folder outside git formats a file below the working directory and none beside it" {
+  local folder="${WORK}/folder"
+  make_project "${folder}" LISTED
+  make_project "${WORK}/beside" UNLISTED
+  set_trust_list "${folder}"
+  # WORK is a repository → git's upward search stops below it
+  export GIT_CEILING_DIRECTORIES="${WORK}"
+
+  HOOK_CWD="${folder}" PROJECT_TOOLS=0 run_hook "${folder}/src/app.js"
+  [[ "${status}" -eq 0 && "$(cat "${WORK}/calls.log")" == "LISTED" ]] || {
+    echo "below it: status=${status} ran=$(cat "${WORK}/calls.log") output=${output}"
+    return 1
+  }
+  : >"${WORK}/calls.log"
+  HOOK_CWD="${folder}" PROJECT_TOOLS=0 run_hook "${WORK}/beside/src/app.js"
+  [[ "${status}" -eq 0 && ! -s "${WORK}/calls.log" ]] || {
+    echo "beside it: status=${status} ran=$(cat "${WORK}/calls.log") output=${output}"
+    return 1
+  }
+}
+
+# --- Non-blocking: the formatter's status stays inside the hook -----------------
+
+@test "a formatter that exits 2 leaves the hook at exit 0" {
+  local row name config shim
+  printf 'const x=1;\n' >"${WORK}/src/app.ts"
+  # biome.json outranks .prettierrc, and a local binary outranks npx → each row takes over from the one above
+  local -a rows=(
+    "local Prettier|.prettierrc|node_modules/.bin/prettier"
+    "npx|biome.json|mockbin/npx"
+    "local Biome|biome.json|node_modules/.bin/biome"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name config shim <<<"${row}"
+    : >"${WORK}/calls.log"
+    printf '{}\n' >"${WORK}/${config}"
+    make_shim "${WORK}/${shim}" "${name}" 2
+    run_hook "${WORK}/src/app.ts"
+    [[ "${status}" -eq 0 && "$(cat "${WORK}/calls.log")" == "${name}" ]] || {
+      echo "${name}: status=${status} ran=$(cat "${WORK}/calls.log") output=${output}"
+      return 1
+    }
+  done
 }
 
 @test "npx fallback never downloads: it is called with --no-install" {
