@@ -756,6 +756,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the rate overlay and a fetched document. Python 3.12 and later could read
   such an overlay or fetched document and then stop the cost record when the
   loader wrote it back (`hooks/lib/pricing_loader.py`).
+- A queue session that had received a relay at the last hop could answer no
+  peer for up to a day, not even a fresh question. An answer can now name the
+  relay it answers: the first answer that names a relay received inside the hop
+  window counts that one alone. A relay sent at the last hop says in its result
+  that no relay can answer it yet, and the hop refusal states what clears it.
 
 ### Fixed
 

@@ -99,7 +99,12 @@ appreciated).
   - The monitor bounds reach and speed, never compliance: caps per sender,
     per sender–recipient pair and machine-wide, a hop bound on chains, a
     refusal of envelope-shaped text, and a fail-closed secret scan before
-    any text is stored. A relay never starts or resumes a session.
+    any text is stored. A relay never starts or resumes a session. The hop
+    bound counts a named answer by the relay it answers, and counts per
+    session id. A session can carry another text inside its one answer to
+    a session that asked it; that text then travels on at the lower hop,
+    with no owner act, for as long as unanswered questions wait. The
+    hourly caps still hold.
   - Every relay is kept with its sender, recipients, hop, parent and
     outcome, and every refusal is recorded without its text. The Queue
     page shows both, read-only, and raises one non-blocking signal for a

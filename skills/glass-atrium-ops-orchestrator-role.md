@@ -1024,15 +1024,21 @@ A relay carries one session's text to peer sessions through the queue, with no o
 - `sessions` lists the peers a relay may reach: name each recipient by a name or id prefix it lists.
   - An ambiguous name is refused with its candidates: name the one meant by its id prefix.
 - A relay is text, with linked docs where they help: no image, and no credential or other secret.
+- To answer a relay, name its item id (`answersItemId` on the tool, `--answers` on the CLI) with its sender as the one recipient.
+  - One answer per received relay: a further text that names it counts as naming none; a relay already sent back to that sender on it, named or not, is that answer.
+- A relay result with `isLastHop` true: no relay can answer it until its recipient's hop count clears. Where this session needs the answer, post the question to the owner instead of waiting for a peer.
 - Never relay onward what this session would not do itself.
 - A refusal is the monitor's control: never get around one — reworded text, a split relay, another session as carrier.
-  - A rate refusal clears as its window rolls on; a hop refusal clears with the owner's next answer or message to this session.
+  - A rate refusal clears as its window rolls on.
+  - A hop refusal clears when this session acks an owner answer or message delivered through the queue, or when the hop window has passed since it received the relays that count.
+    - A message typed in the terminal, a withdrawal notice or another relay does not clear it.
 - The monitor's bounds, by name; their values live in `monitor/src/server/queue/relay.ts` → `RELAY` and `monitor/src/server/queue/schemas.ts` → `RELAY_TEXT_MAX` · `RELAY_LIMIT`:
   - text length · recipients per call · linked docs per call;
   - copies per sender, per sender–recipient pair and machine-wide, each per rolling hour;
-  - the hop bound: a session that claimed or fetched a peer's relay since its last owner answer or message continues that relay's chain, and a chain is refused at its limit.
+  - the hop bound: a relay continues the longest chain among the relays this session claimed or fetched since its last acked owner answer or message; an answer that names a relay received inside the hop window counts that one alone; a chain is refused at its limit.
 - Refused outright:
   - a relay to itself, or to a recipient that is unknown, ended, replaced, unused or a probe;
+  - an answer that names no relay this session received, or that goes to anyone but that relay's sender;
   - a sender that is a probe, or no longer the live session of its process;
   - text shaped like a queue envelope;
   - text the secret scan matches, or cannot scan.
