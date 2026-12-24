@@ -10,7 +10,7 @@ import {
   Icon, Link, LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader, QuietButton,
   REVIEW_FLAG_REASON_ORDER, RefreshButton, RegionFailure, SplitColumn, SplitRow, Stack, StatRow, TONE_GLYPH, TONE_ICON,
   Table, TableCell, TableRow, Tabs, ToneGlyph, TrendChart, TypeScaleStyle, formatInt, formatKstDateTime, formatKstDay,
-  formatKstFull, formatPct, formatUsd, getDisplayName, getFetchError, getFreshnessVerdict, getNoticePointer,
+  formatKstFull, formatPct, formatUsd, getDisplayName, getErrorCopy, getFetchError, getFreshnessVerdict, getNoticePointer,
   getRegionSummary, getRegionView, getRowFocusProps, getSlotRows, getSourceFailures, getTabPanelProps, getViewState,
   hasFieldValue, isLowSample, putCardFocus, putRegionData, putRegionFailure, putRegionRequest, reviewFlagReasons,
   setViewState, watchViewState,
@@ -122,9 +122,8 @@ function ScreenImprovement({ onNav }) {
 	const [cycleReportState, setCycleReportState] = useSI(INITIAL_REGION_STATE);
 	const [drawerRow, setDrawerRow] = useSI(null);
 	const [toast, setToast] = useSI(null);
-	// id of the approve/reject in-flight card (scalar — card actions are serial, one at a time · no Set needed).
-	// null = no action in progress · when it matches row.id, that card's buttons are disabled + spinner.
-	const [pendingActionId, setPendingActionId] = useSI(null);
+	// approve/reject per suggestion id: the act in flight, or the last one that did not go through (kept until the next attempt)
+	const [acts, setActs] = useSI(() => new Map());
 	const [refreshTick, setRefreshTick] = useSI(0);
 	// Operating view ↔ instrumentation view — a toggle inside the screen, not a nav item. Both views share the same fetch-state,
 	// so toggling itself triggers no refetch.
@@ -147,21 +146,24 @@ function ScreenImprovement({ onNav }) {
 
 	// Approve/reject card actions.
 	// Success → toast + triggerRefresh (the refetch moves the card to the applied/rejected column).
-	// Failure → an explicit toast per status code (no silent fallback). approve is high-impact
+	// Failure → an explicit toast per status code (no silent fallback), and the reason stays on the card. approve is high-impact
 	// (daemon-apply mutates agents .md), so the card stays disabled until the response (blocks duplicate clicks).
-	// in-flight → pendingActionId disables that card's buttons + spinner.
 	// Released in finally — the success return inside try (res.ok) skips an inline clear, so finally is required.
 	const runAction = useCI(
 		async (action, row) => {
 			const id = row?.id;
 			if (id === undefined || id === null) return;
-			setPendingActionId(id);
+			const putAct = (act) => setActs((prev) => new Map(prev).set(id, act));
+			putAct({ action, isPending: true });
+			let failure;
 			const url = action === "approve" ? APPROVE_URL(id) : REJECT_URL(id);
 			try {
 				const res = await fetch(url, {
 					method: "POST",
 					headers: { Accept: "application/json" },
 				});
+				// unread copy → a refusal that gives no reason still shows its answer in the card's Details
+				const unread = res.clone();
 				const body = await res.json().catch(() => ({}));
 				if (res.ok) {
 					const toast = getSuccessToastI(action, id, body);
@@ -169,24 +171,26 @@ function ScreenImprovement({ onNav }) {
 					triggerRefresh();
 					return;
 				}
-				// non-2xx — body.reason first, otherwise the HTTP status.
-				const reason =
-					body && body.reason ? String(body.reason) : `HTTP ${res.status}`;
+				// non-2xx → the toast says body.reason, otherwise the HTTP status, never the raw answer
+				const reason = body?.reason ? String(body.reason) : null;
+				const { message: error } = await getFetchError(unread);
 				const tone = res.status === 409 ? "warn" : "crit";
+				failure = { action, tone, reason, error };
 				showToast(
 					tone,
-					`Couldn't ${action} suggestion #${id}: ${reason.slice(0, 80)}`,
+					`Couldn't ${action} suggestion #${id}: ${(reason ?? `HTTP ${res.status}`).slice(0, 80)}`,
 				);
 				// 409 (already terminal / noop) → the server state may already have changed, so refresh.
 				if (res.status === 409) triggerRefresh();
 			} catch (err) {
-				const detail = err?.message || String(err);
+				const error = err?.message || String(err);
+				failure = { action, tone: "crit", reason: null, error };
 				showToast(
 					"crit",
-					`Suggestion #${id} ${action} request error: ${detail.slice(0, 80)}`,
+					`Suggestion #${id} ${action} request error: ${error.slice(0, 80)}`,
 				);
 			} finally {
-				setPendingActionId(null);
+				putAct(failure);
 			}
 		},
 		[showToast, triggerRefresh],
@@ -445,7 +449,7 @@ function ScreenImprovement({ onNav }) {
 								loopAggregate={loopAggregate}
 								onRowClick={setDrawerRow}
 								onAction={runAction}
-								pendingActionId={pendingActionId}
+								acts={acts}
 								onRetry={regionRetry}
 								failures={failures}
 							/>
@@ -1190,7 +1194,7 @@ function KanbanCardI({
 	loopAggregate,
 	onRowClick,
 	onAction,
-	pendingActionId,
+	acts,
 	onRetry,
 	failures,
 }) {
@@ -1236,7 +1240,7 @@ function KanbanCardI({
 							rows={awaitingRows}
 							onRowClick={onRowClick}
 							onAction={onAction}
-							pendingActionId={pendingActionId}
+							acts={acts}
 						/>
 					) : null}
 					<div className="board-terminal-grid gap-x-block">
@@ -1290,7 +1294,7 @@ function HeadStatusI({ count, words }) {
 }
 
 // Awaiting suggestions — the only lane asking for an action, so it leads the board
-function AwaitingListI({ rows, onRowClick, onAction, pendingActionId }) {
+function AwaitingListI({ rows, onRowClick, onAction, acts }) {
 	return (
 		<Stack gap="block">
 			{rows.map((row) => (
@@ -1299,7 +1303,7 @@ function AwaitingListI({ rows, onRowClick, onAction, pendingActionId }) {
 					row={row}
 					onClick={() => onRowClick(row)}
 					onAction={onAction}
-					pendingActionId={pendingActionId}
+					act={acts.get(row.id)}
 				/>
 			))}
 		</Stack>
@@ -1646,7 +1650,7 @@ function CompactProposalCardI({ row, onClick }) {
 	);
 }
 
-function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
+function ProposalCardI({ row, onClick, onAction, act }) {
 	const isSafety = (row.approval_tier || "auto") !== "auto";
 	const title = row.pattern_label || `Proposal #${row.id}`;
 	const preVerify = preVerifyBadgeI(
@@ -1656,8 +1660,6 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 	const status = row.status || "pending";
 	// Only pending/snoozed cards are actionable (terminal card buttons hidden).
 	const isActionable = ACTIONABLE_STATUSES_FE.has(status);
-	// Whether this card's action is in flight (derived boolean · raw pendingActionId not propagated).
-	const isPending = pendingActionId === row.id;
 	const isSnoozed = status === "snoozed";
 
 	return (
@@ -1735,16 +1737,20 @@ function ProposalCardI({ row, onClick, onAction, pendingActionId }) {
 					row={row}
 					isSafety={isSafety}
 					onAction={onAction}
-					isPending={isPending}
+					pendingAction={act?.isPending ? act.action : undefined}
 				/>
 			)}
+			{act?.error && <ActionFailureI failure={act} />}
 		</div>
 	);
 }
 
 // a safety card's "Your call" leads the row · the content-width Reject / Approve pair sits at its end, words only.
-// isPending → both buttons disabled + aria-busy + spinner until the answer lands (no double submit).
-function ProposalActionsI({ row, isSafety, onAction, isPending }) {
+// pendingAction ('approve' | 'reject') → both buttons disabled until the answer lands (no double submit), the pressed one busy with a spinner.
+function ProposalActionsI({ row, isSafety, onAction, pendingAction }) {
+	const isPending = Boolean(pendingAction);
+	const isRejecting = pendingAction === "reject";
+	const isApproving = pendingAction === "approve";
 	const stop = (fn) => (e) => {
 		e.stopPropagation();
 		if (!isPending) fn();
@@ -1762,23 +1768,39 @@ function ProposalActionsI({ row, isSafety, onAction, isPending }) {
 					className="btn sm"
 					onClick={stop(() => onAction("reject", row))}
 					disabled={isPending}
-					aria-busy={isPending}
+					aria-busy={isRejecting}
 					aria-label={`Reject suggestion ${row.id}`}
 				>
-					{isPending ? <><SymI s="↻" className="i-act-spin" size={13} /> Rejecting…</> : "Reject"}
+					{isRejecting ? <><SymI s="↻" className="i-act-spin" size={13} /> Rejecting…</> : "Reject"}
 				</button>
 				<button
 					type="button"
 					className="btn sm"
 					onClick={stop(() => onAction("approve", row))}
 					disabled={isPending}
-					aria-busy={isPending}
+					aria-busy={isApproving}
 					aria-label={`Approve suggestion ${row.id} (apply)`}
 				>
-					{isPending ? <><SymI s="↻" className="i-act-spin" size={13} /> Approving…</> : "Approve"}
+					{isApproving ? <><SymI s="↻" className="i-act-spin" size={13} /> Approving…</> : "Approve"}
 				</button>
 			</div>
 		</div>
+	);
+}
+
+// An act that did not go through, on its own card until the next attempt — the toast is the live announcement, so no live role here.
+function ActionFailureI({ failure }) {
+	const { next, detail } = getErrorCopy(failure.error, "the answer");
+	return (
+		<AlertCard
+			hasLiveHost
+			surface="bare"
+			tone={failure.tone}
+			className="mt-label"
+			title={`Couldn't ${failure.action} this suggestion.`}
+			body={failure.reason ?? next}
+			details={failure.reason ? null : detail}
+		/>
 	);
 }
 
