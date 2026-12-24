@@ -212,3 +212,105 @@ describe("an open group shows what an act on one of its documents did", () => {
     assert.deepEqual(getListed(), listed);
   });
 });
+
+async function pickFilter(axis: "Show" | "Audience", option: string): Promise<void> {
+  await press('[role="group"][aria-label="Document filters"] button', new RegExp(`^${axis}`));
+  await press('[role="menuitemradio"]', new RegExp(`^✓?${option}\\b`));
+}
+async function search(words: string): Promise<void> {
+  const field = document.querySelector<HTMLInputElement>('input[aria-label="Search documents"]');
+  assert.ok(field, "the search field is on the page");
+  // React tracks a field's value through its own setter → the prototype's setter is what a keystroke amounts to
+  Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set?.call(field, words);
+  await React.act(async () => { field.dispatchEvent(new window.Event("input", { bubbles: true })); });
+}
+const getTicked = () => getTickBoxes().filter((box) => box.checked).map(getTitle);
+
+describe("ticks and pages follow the documents on the screen", () => {
+  const HANDOFF = doc(10, "Handoff record", { audience: "hidden" });
+  const PLANS = [doc(20, "Plan north"), doc(21, "Plan south"), doc(22, "Plan west")];
+
+  const views = [
+    { name: "another Audience", change: () => pickFilter("Audience", "For people"), isReached: () => !getListed().includes("Handoff record") },
+    { name: "another Show filter", change: () => pickFilter("Show", "All"), isReached: () => getListed().includes("Closed plan") },
+    { name: "a search", change: () => search("Plan"), isReached: () => !getListed().includes("Handoff record") },
+  ];
+  for (const view of views) {
+    test(`${view.name} starts with no ticks, so a bulk act takes only what is ticked in it`, async () => {
+      const service = createDocService([HANDOFF, ...PLANS, doc(23, "Closed plan", { stage: "done" })]);
+      await openDocuments(service);
+      await tick("Handoff record");
+      await tick("Plan west");
+      await view.change();
+      await waitUntil("the other view is listed", view.isReached);
+      await waitUntil("no document is ticked", () => getTicked().length === 0);
+
+      await tick("Plan north");
+      await tick("Plan south");
+      await pressButton("Group");
+      await waitUntil("the group is sent", () => service.sent.length > 0);
+      assert.deepEqual(service.sent.map(({ act, ids }) => ({ act, ids: [...ids].sort() })), [{ act: "group", ids: [20, 21] }]);
+    });
+  }
+
+  test("an act on one document leaves the ticks on the others", async () => {
+    await openDocuments(createDocService([HANDOFF, ...PLANS]));
+    await tick("Plan north");
+    await tick("Plan south");
+    await pickStage("Plan west", "Impl review");
+    await waitUntil("the row reads its new stage", () => getRowText("Plan west").includes("Impl review"));
+
+    assert.deepEqual(getTicked().sort(), ["Plan north", "Plan south"]);
+  });
+
+  // what leaves the list by one press, and the ids a Group pressed afterwards may carry
+  const leavers = [
+    {
+      name: "a document moved out of the shown stage",
+      seed: PLANS,
+      ticked: ["Plan north", "Plan south", "Plan west"],
+      leave: () => pickStage("Plan west", "Done"),
+      gone: "Plan west",
+    },
+    {
+      name: "a document of an open group that was removed elsewhere",
+      seed: [...PLANS.slice(0, 2), doc(32, "Annex", { folderId: 31 }), doc(31, "Notes", { folderId: 31 }), doc(30, "Index", { folderId: 31 })],
+      ticked: ["Plan north", "Plan south", "Notes"],
+      leave: async (service: DocService) => {
+        service.docs.splice(service.docs.findIndex((entry) => entry.title === "Notes"), 1);
+        await pressButton("Refresh documents");
+      },
+      gone: "Notes",
+    },
+  ];
+  for (const row of leavers) {
+    test(`${row.name} is no longer part of a bulk act`, async () => {
+      const service = createDocService(row.seed);
+      await openDocuments(service);
+      await waitUntil("the list is read", () => getListed().length > 0);
+      if (getNamed("button", /^Expand group/)) await pressButton(/^Expand group/);
+      for (const title of row.ticked) await tick(title);
+      await row.leave(service);
+      await waitUntil(`${row.gone} left the list`, () => !getListed().includes(row.gone));
+
+      await pressButton("Group");
+      await waitUntil("the group is sent", () => service.sent.length > 0);
+      assert.deepEqual([...service.sent[0].ids].sort(), [20, 21]);
+    });
+  }
+
+  test("an act keeps every page read with Show more, and another Show filter starts at the first page", async () => {
+    const many = Array.from({ length: 2 * PAGE_SIZE + 20 }, (_, i) => doc(100 + i, `Report ${i + 1}`));
+    await openDocuments(createDocService(many));
+    for (const count of [2 * PAGE_SIZE, many.length]) {
+      await pressButton(/^Show \d+ more$/);
+      await waitUntil(`${count} documents are listed`, () => getListed().length === count);
+    }
+    await pickStage("Report 120", "Impl review");
+    await waitUntil("the row reads its new stage", () => getRowText("Report 120").includes("Impl review"));
+    assert.equal(new Set(getListed()).size, many.length, "every document read so far is still listed once");
+
+    await pickFilter("Show", "All");
+    await waitUntil("the first page alone is listed", () => getListed().length === PAGE_SIZE);
+  });
+});
