@@ -27,6 +27,8 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const getSource = (name: string): string => resolve(__dirname, "../public/src", name);
 
 const CAP_FIELD = "Generation and wiki compile per-call cap in USD";
+const PRE_VERIFY_CAP_FIELD = "Pre-verify per-call cap in USD";
+const EFFORT_FIELD = "Generation effort level";
 const SAVED_CAP = "0.50";
 
 // react-dom reads the global window (event priority) → each page's window stands in while its test runs
@@ -39,12 +41,12 @@ after(() => {
 });
 
 /** GET answer, and PUT answer with its one clean write. */
-function getConfig(cap = SAVED_CAP) {
-  const getRow = (domain: string, saved: string | null) => ({ domain, desired: saved, actual: saved, drift: false, apply_mode: "next-cycle" });
+function getConfig({ cap = SAVED_CAP, preVerifyCap = "2.00" } = {}) {
+  const getRow = (domain: string, saved: string) => ({ domain, desired: saved, actual: saved, drift: false, apply_mode: "next-cycle" });
   return {
     domains: [],
-    budgets: [getRow("budget.worker_max_usd", cap)],
-    tiers: [],
+    budgets: [getRow("budget.worker_max_usd", cap), getRow("budget.pre_verify_max_usd", preVerifyCap)],
+    tiers: [getRow("tier.worker_effort", "low")],
     agents: [],
     unreadable: [],
     known_models: [],
@@ -61,11 +63,14 @@ async function openModelsPage(t: TestContext) {
   host.document = document;
   const { createRoot } = require("react-dom/client") as { createRoot: (node: Element) => Root };
   let root: Root | null = null;
-  // the shell's own polls never answer; no test here reads them
-  const fetch = (url: string) =>
-    url === "/api/model-config"
-      ? Promise.resolve({ ok: true, status: 200, json: async () => getConfig() })
-      : new Promise(() => undefined);
+  const getAnswer = (config: ReturnType<typeof getConfig>) => ({ ok: true, status: 200, json: async () => config });
+  // saves in flight, each answered by its test; the shell's own polls never answer, no test here reads them
+  const saves: Array<(answer: unknown) => void> = [];
+  const fetch = (url: string, init?: RequestInit) => {
+    if (url !== "/api/model-config") return new Promise(() => undefined);
+    if (init?.method === "PUT") return new Promise((answer) => saves.push(answer));
+    return Promise.resolve(getAnswer(getConfig()));
+  };
   const env = {
     React,
     ReactDOM: { createRoot: (node: Element) => (root = createRoot(node)) },
@@ -127,6 +132,11 @@ async function openModelsPage(t: TestContext) {
     );
     await React.act(async () => button.click());
   };
+  const answerSave = async (config: ReturnType<typeof getConfig>) => {
+    const answer = await until("a save in flight", () => saves.shift());
+    await React.act(async () => answer(getAnswer(config)));
+    await until("the save's result", () => /Changes saved/.test(document.body.textContent ?? ""));
+  };
   const findQuestion = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((dialog) => /not saved/.test(dialog.textContent ?? ""));
   const getRoute = () => document.querySelector("[data-route]")?.getAttribute("data-route");
 
@@ -134,7 +144,7 @@ async function openModelsPage(t: TestContext) {
     page.location.hash = "#model-config";
   });
   await getField(CAP_FIELD);
-  return { page, document, until, findField, getField, setField, pressButton, findQuestion, getRoute };
+  return { page, document, until, findField, getField, setField, pressButton, answerSave, findQuestion, getRoute };
 }
 
 type ModelsPage = Awaited<ReturnType<typeof openModelsPage>>;
@@ -229,6 +239,39 @@ describe("with nothing unsaved", () => {
 
     assert.equal(models.getRoute(), "agents");
     assert.equal(models.findQuestion(), undefined);
+  });
+});
+
+describe("an edit made while a save runs", () => {
+  const rows = [
+    { name: "of another field", field: EFFORT_FIELD, value: "high" },
+    { name: "of the field being saved", field: CAP_FIELD, value: "8.88" },
+    { name: "of the field being saved, back to the value it had before", field: CAP_FIELD, value: SAVED_CAP },
+  ];
+  for (const row of rows) {
+    test(`${row.name} stays in its field as an unsaved change once the save succeeds`, async (t) => {
+      const models = await openModelsPage(t);
+      await models.setField(CAP_FIELD, "9.99");
+      await models.pressButton("Save changes");
+
+      await models.setField(row.field, row.value);
+      await models.answerSave(getConfig({ cap: "9.99" }));
+
+      assert.equal(models.findField(row.field)?.value, row.value);
+      assert.match(models.document.querySelector("main")?.textContent ?? "", /1 unsaved change(?!s)/);
+    });
+  }
+
+  test("leaves every field nobody touched since the send on the server's value", async (t) => {
+    const models = await openModelsPage(t);
+    await models.setField(CAP_FIELD, "9.99");
+    await models.pressButton("Save changes");
+
+    await models.setField(EFFORT_FIELD, "high");
+    await models.answerSave(getConfig({ cap: "9.90", preVerifyCap: "3.00" }));
+
+    assert.equal(models.findField(CAP_FIELD)?.value, "9.90", "the field that was saved");
+    assert.equal(models.findField(PRE_VERIFY_CAP_FIELD)?.value, "3.00", "a field changed on the server meanwhile");
   });
 });
 
