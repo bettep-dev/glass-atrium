@@ -443,7 +443,7 @@ function useCloseWarning(isHeld) {
 
 /**
  * The one guard over unsaved input: while the screen on view holds any, a move to another screen waits for the owner's
- * answer, and closing the tab asks through the browser.
+ * answer or for the input to be saved, and closing the tab asks through the browser.
  * @param onMove - carries out a move that needs no answer, or got one
  * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `isAsking` · the two answers · `requestMove`
  */
@@ -466,6 +466,11 @@ function useLeaveGuard(active, onMove) {
 		setPendingMove(null);
 	};
 	const leave = () => move(pendingMove.target);
+
+	// a save landed behind the question → nothing left to ask about
+	useE(() => {
+		if (pendingMove !== null && !hasUnsaved) leave();
+	}, [pendingMove, hasUnsaved]);
 
 	useCloseWarning(hasUnsaved);
 

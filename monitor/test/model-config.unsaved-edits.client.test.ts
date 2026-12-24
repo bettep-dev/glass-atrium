@@ -135,7 +135,8 @@ async function openModelsPage(t: TestContext) {
   const answerSave = async (config: ReturnType<typeof getConfig>) => {
     const answer = await until("a save in flight", () => saves.shift());
     await React.act(async () => answer(getAnswer(config)));
-    await until("the save's result", () => /Changes saved/.test(document.body.textContent ?? ""));
+    // the toast lives on the screen → a save that also ends in a leave shows as the new route
+    await until("the save's result", () => /Changes saved/.test(document.body.textContent ?? "") || getRoute() !== "model-config");
   };
   const findQuestion = () => Array.from(document.querySelectorAll('[role="dialog"]')).find((dialog) => /not saved/.test(dialog.textContent ?? ""));
   const getRoute = () => document.querySelector("[data-route]")?.getAttribute("data-route");
@@ -214,6 +215,20 @@ describe("leaving the screen with an unsaved edit", () => {
 
     assert.equal(models.findQuestion(), undefined);
     assert.equal(models.findField(CAP_FIELD)?.value, "9.99");
+  });
+
+  test("a save that lands while the question is open answers it: the owner goes where they were headed", async (t) => {
+    const models = await openModelsPage(t);
+    await models.setField(CAP_FIELD, "9.99");
+    await models.pressButton("Save changes");
+    await models.pressButton("Wiki");
+    await models.until("the question", models.findQuestion);
+
+    await models.answerSave(getConfig({ cap: "9.99" }));
+
+    assert.equal(models.findQuestion()?.textContent, undefined, "nothing is left unsaved to ask about");
+    assert.equal(models.getRoute(), "wiki");
+    assert.equal(models.page.location.hash, "#wiki");
   });
 });
 
