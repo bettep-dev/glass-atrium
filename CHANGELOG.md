@@ -389,6 +389,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- Links inside a document work on the Documents page. "Back to top" (`#`) goes
+  to the document's start; it used to leave the page. An entry of a Markdown
+  contents list goes to the heading it names, with the anchors GitHub gives
+  headings; it used to do nothing.
 - Group, Ungroup and the zip download on the Documents page take only documents
   the list shows. Another Audience starts with no ticks, as another Show filter
   and a search do, and a ticked document that leaves the list no longer counts.

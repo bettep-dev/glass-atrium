@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import DOMPurify from "isomorphic-dompurify";
+import { marked } from "marked";
 import React from "react";
 import { loadScreenModule } from "./lib/render-screen.js";
 
@@ -36,9 +38,9 @@ after(() => {
   delete host.IS_REACT_ACT_ENVIRONMENT;
 });
 
-interface Doc { id: number; title: string; stage: string; audience: "exposed" | "hidden"; folderId: number | null }
+interface Doc { id: number; title: string; stage: string; audience: "exposed" | "hidden"; folderId: number | null; format: "txt" | "md" | "html"; body: string }
 
-const doc = (id: number, title: string, extra: Partial<Doc> = {}): Doc => ({ id, title, stage: "implementing", audience: "exposed", folderId: null, ...extra });
+const doc = (id: number, title: string, extra: Partial<Doc> = {}): Doc => ({ id, title, stage: "implementing", audience: "exposed", folderId: null, format: "txt", body: `Text of ${title}`, ...extra });
 
 /** The documents service as the screen sees it: newest first, one group per folder, a page per read. */
 function createDocService(seed: Doc[]) {
@@ -49,7 +51,7 @@ function createDocService(seed: Doc[]) {
 
   const toRow = (entry: Doc) => ({
     id: entry.id, title: entry.title, doc_status: entry.stage, audience: entry.audience, folder_id: entry.folderId,
-    author: "writer", format: "txt", created_at, last_status_model: null, supersedes_id: null, superseded_by_id: null,
+    author: "writer", format: entry.format, created_at, last_status_model: null, supersedes_id: null, superseded_by_id: null,
   });
   const isShown = (entry: Doc, status: string | null) => status === null || (status === "done") === (entry.stage === "done");
 
@@ -98,7 +100,7 @@ function createDocService(seed: Doc[]) {
     const entry = docs.find((candidate) => candidate.id === Number(tail));
     if (entry === undefined) return new Response(JSON.stringify({ error: "not_found" }), { status: 404 });
     if (init.method === "PUT") entry.stage = (JSON.parse(init.body ?? "{}") as { doc_status: string }).doc_status;
-    return Response.json({ ...toRow(entry), body: `Text of ${entry.title}`, content_hash: `hash-${entry.id}` });
+    return Response.json({ ...toRow(entry), body: entry.body, content_hash: `hash-${entry.id}` });
   };
 
   return { docs, sent, memberRead, fetch };
@@ -115,7 +117,7 @@ async function openDocuments(service: DocService, hash = "#clauded-docs"): Promi
   window.localStorage.clear();
   window.location.hash = hash;
   document.body.innerHTML = '<div id="root"></div>';
-  Object.assign(window, { fetch: service.fetch });
+  Object.assign(window, { fetch: service.fetch, marked, DOMPurify });
   const globals = {
     React, window, document, fetch: service.fetch, location: window.location, history: window.history, localStorage: window.localStorage,
     DOMParser: window.DOMParser, Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node,
@@ -313,4 +315,77 @@ describe("ticks and pages follow the documents on the screen", () => {
     await pickFilter("Show", "All");
     await waitUntil("the first page alone is listed", () => getListed().length === PAGE_SIZE);
   });
+});
+
+describe("a link inside a document moves within that document", () => {
+  const CONTENTS = `Opening words.
+
+[Back to top](#)
+
+- [Setup](#setup)
+- [Setup, second part](#setup-1)
+- [Build & run](#1-build--run)
+- [설치 방법](#설치-방법)
+
+## Setup
+
+Install it.
+
+## 1. Build & \`run\`
+
+Start it.
+
+## 설치 방법
+
+Read it.
+
+## Setup
+
+Closing words.
+`;
+  const PAGE = '<body><p>Opening words.</p><p><a href="#">Back to top</a> <a href="#part-two">Part two</a></p><h2>Part one</h2><h2 id="part-two">Next steps</h2><p>Closing words.</p></body>';
+
+  /** Opens the document, presses the link and returns what was brought into view, in order. */
+  async function follow(format: Doc["format"], body: string, link: string): Promise<Element[]> {
+    const shown: Element[] = [];
+    window.Element.prototype.scrollIntoView = function record(this: Element) { shown.push(this); };
+    await openDocuments(createDocService([doc(7, "Operations guide", { format, body })]), "#clauded-docs?doc=7");
+    await waitUntil("the document is drawn", () => isOnPage("Closing words."));
+    shown.length = 0;
+    await press("a", link);
+    // jsdom follows a link in a later task → a timer set after the press runs behind it
+    await React.act(async () => { await new Promise((next) => setTimeout(next, 5)); });
+    return shown;
+  }
+
+  const headings = [
+    { name: "a contents link shows the heading it names", link: "Setup", heading: "Setup", nth: 0 },
+    { name: "a numbered link shows the repeated heading", link: "Setup, second part", heading: "Setup", nth: 1 },
+    { name: "a heading with a number, a sign and code is found", link: "Build & run", heading: "1. Build & run", nth: 0 },
+    { name: "a heading outside ASCII is found", link: "설치 방법", heading: "설치 방법", nth: 0 },
+  ];
+  for (const row of headings) {
+    test(`Markdown: ${row.name}`, async () => {
+      const shown = await follow("md", CONTENTS, row.link);
+      const named = Array.from(document.querySelectorAll("h1, h2, h3, h4, h5, h6")).filter((node) => node.textContent === row.heading);
+      assert.equal(shown.length, 1, "one place is brought into view");
+      assert.equal(shown[0], named[row.nth]);
+      assert.equal(window.location.hash, "#clauded-docs?doc=7");
+    });
+  }
+
+  test("HTML: a link to an element's own id shows that element", async () => {
+    const shown = await follow("html", PAGE, "Part two");
+    assert.deepEqual(shown.map((node) => node.textContent), ["Next steps"]);
+    assert.equal(window.location.hash, "#clauded-docs?doc=7");
+  });
+
+  for (const [format, body] of [["md", CONTENTS], ["html", PAGE]] as const) {
+    test(`${format}: Back to top shows the document's start and stays on Documents`, async () => {
+      const shown = await follow(format, body, "Back to top");
+      assert.equal(window.location.hash, "#clauded-docs?doc=7");
+      assert.equal(shown.length, 1, "one place is brought into view");
+      assert.match(shown[0].textContent ?? "", /^\s*Opening words\.[\s\S]*Closing words\.\s*$/, "it starts where the document starts");
+    });
+  }
 });

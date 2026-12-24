@@ -3541,6 +3541,44 @@ const NO_TEXT_CHILD_PARENTS_CD = new Set([
 	"optgroup",
 ]);
 
+// The place an in-page link names inside the document: its start for a bare "#", else the element with that id, else the heading with those words.
+function findAnchorTargetCD(scopeEl, fragment) {
+	if (fragment === "") return scopeEl;
+	const anchor = getDecodedFragmentCD(fragment);
+	return findByIdCD(scopeEl, fragment) ?? findByIdCD(scopeEl, anchor) ?? findHeadingCD(scopeEl, anchor);
+}
+
+function findByIdCD(scopeEl, id) {
+	try {
+		return scopeEl.querySelector(`#${window.CSS?.escape ? window.CSS.escape(id) : id}`);
+	} catch (_err) {
+		return null; // an id no selector can hold, in a browser without CSS.escape
+	}
+}
+
+// marked percent-encodes a link's non-ASCII words
+function getDecodedFragmentCD(fragment) {
+	try {
+		return decodeURIComponent(fragment);
+	} catch (_err) {
+		return fragment; // a lone "%" is text, not an escape
+	}
+}
+
+/**
+ * Heading a Markdown contents link names, by its GitHub anchor: lower-case words joined by "-", punctuation dropped, a repeat numbered -1, -2.
+ * Matched on press, never written as an id: the sanitizer drops ids such as "links" or "method", and an id could repeat one of the page's own.
+ */
+function findHeadingCD(scopeEl, anchor) {
+	const seen = new Map();
+	return Array.from(scopeEl.querySelectorAll("h1, h2, h3, h4, h5, h6")).find((heading) => {
+		const words = heading.textContent.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "").replaceAll(" ", "-");
+		const repeats = seen.get(words) ?? 0;
+		seen.set(words, repeats + 1);
+		return anchor === (repeats === 0 ? words : `${words}-${repeats}`);
+	}) ?? null;
+}
+
 // DOM node → React node, recursively.
 //   - TEXT_NODE → string (React renders it as text) · but whitespace-only text is dropped when the parent is table-family
 //   - ELEMENT_NODE → React.createElement
@@ -3627,13 +3665,12 @@ function convertNodeCD(node, scopeClass, keyPath) {
 
 	// Intercept <a href="#fragment"> clicks — avoids conflicts with the host hash router (app.jsx).
 	//   - Cause: clicking a body anchor → the browser changes location.hash → app.jsx's hashchange listener routes the unmatched NAV fragment to the dashboard fallback → the viewer unmounts.
-	//   - Fix: only for <a> outside SVG, an onClick performs a scoped scrollIntoView — location.hash / history untouched.
+	//   - Fix: only for <a> outside SVG, an onClick performs a scoped scrollIntoView — location.hash / history untouched, the bare "#" included.
 	//   - href attribute kept — compatible with right-click "copy link" / external bookmarks (no safety impact; the hash value itself is a same-origin sub-uri).
 	//   - External links (not starting with #) are handled natively — with target="_blank", rel="noopener noreferrer" is added (reverse-tabnabbing guard, core-security.md A05).
 	if (tag === "a") {
 		if (
 			typeof hrefValue === "string" &&
-			hrefValue.length > 1 &&
 			hrefValue.charAt(0) === "#"
 		) {
 			const targetId = hrefValue.slice(1);
@@ -3645,19 +3682,7 @@ function convertNodeCD(node, scopeClass, keyPath) {
 						? e.currentTarget.closest(`.${scopeClass}`)
 						: null;
 				if (!scopeEl) return;
-				let targetEl;
-				try {
-					const selector =
-						"#" +
-						(typeof window !== "undefined" &&
-						window.CSS &&
-						typeof window.CSS.escape === "function"
-							? window.CSS.escape(targetId)
-							: targetId);
-					targetEl = scopeEl.querySelector(selector);
-				} catch (_err) {
-					targetEl = null;
-				}
+				const targetEl = findAnchorTargetCD(scopeEl, targetId);
 				if (!targetEl) return;
 				// Explicit prefers-reduced-motion branch — modern browsers handle auto themselves, but defensive.
 				const reduceMotion =
@@ -4224,18 +4249,6 @@ function runClaudedDocsViewerTestsCD() {
 			hasNoopener && hasNoreferrer,
 			`rel="${rel}"`,
 		);
-	}
-
-	// 12. <a href="#"> (bare '#') — no onClick injected (keeps the no-op native behaviour).
-	{
-		const r = htmlToReactCD(
-			'<body><a href="#">noop</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const noOnClick =
-			aNode && aNode.props && typeof aNode.props.onClick !== "function";
-		expect('12. bare "#" href — onClick NOT injected', noOnClick);
 	}
 
 	// 13. onClick behaviour — calls scoped scrollIntoView + location.hash unchanged + preventDefault called.
