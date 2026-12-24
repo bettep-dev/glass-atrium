@@ -314,11 +314,48 @@ ${padding}"
     'GIT-001@@git -c user.name="a \"b\" c" push --force origin main' \
     'GIT-002@@git -C $(git rev-parse --show-toplevel) reset --hard' \
     'GIT-002@@git -C `git rev-parse --show-toplevel` reset --hard' \
+    'GIT-001@@git -C $(dirname $(pwd)) push --force' \
+    'GIT-002@@git --git-dir=$(dirname $(pwd))/repo reset --hard' \
+    'GIT-002@@git -C "$(dirname "$(dirname "$(pwd)")")" reset --hard' \
+    'GIT-002@@git -C "$(dirname "/u/My Project/app")" reset --hard' \
+    'GIT-001@@git -C "$(dirname "/u/My Project/$(id -un)")" push --force' \
+    'GIT-002@@git -C `dirname \`pwd\`` reset --hard' \
+    'GIT-002@@git -C ${DIR:-a b} reset --hard' \
+    'GIT-002@@git -C ${DIR:-${HOME} b} reset --hard' \
+    'GIT-001@@bash -c "git -C \"\$(dirname \$(pwd))\" push --force"' \
     'GIT-002@@git -C "a b" reset --hard "c d" && ls' \
     "GIT-002@@bash -c 'git -C a'\\''b reset --hard' && ls"; do
     run_guard "${row#*@@}"
     [[ "${status}" -eq 2 ]] || { echo "${row#*@@} → status ${status}: ${GUARD_ERR}"; return 1; }
     [[ "${GUARD_ERR}" == *"\"error_code\":\"${row%%@@*}\""* ]] || { echo "${row#*@@} → ${GUARD_ERR}"; return 1; }
+  done
+}
+
+@test "a blocked command inside a global option's unquoted argument is blocked: one level deep with no spaced argument of its own, two levels deep with one" {
+  local cmd
+  for cmd in \
+    'git -C $(git -C x reset --hard) status' \
+    'git -C $(dirname $(git -C "a b" reset --hard)) status' \
+    'git -C ${DIR:-x $(git -C "a b" reset --hard)} status' \
+    'git -C `dirname \`git -C "a b" reset --hard\`` status'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+}
+
+@test "a blocked command that follows a quoted argument inside a global option's quoted substitution is blocked, with a space in its own argument" {
+  local cmd
+  for cmd in \
+    'git -C "$(cd "y z"; git -C ${D:-a b} reset --hard)" status' \
+    'git -C "$(cd "y z"; git -C `dirname \`pwd\`` reset --hard)" status'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
   done
 }
 
@@ -336,6 +373,7 @@ ${padding}"
     'git --namespace n -c alias.x=status x' \
     'git --work-tree ../tree -c alias.x=status x' \
     'git -c user.name="a b" -c alias.x=status x' \
+    'git -C $(dirname $(pwd)) -c alias.x=status x' \
     'GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=status git x' \
     'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="Alias.x" GIT_CONFIG_VALUE_0=status; git x' \
     "GIT_CONFIG_PARAMETERS=\"'user.name=a' 'alias.x=status'\" git x"; do
@@ -380,7 +418,11 @@ ${padding}"
     'git clean -n -d' 'git -C sub reset --soft HEAD~1' 'git -c user.name=x commit -m "a+b"' \
     'git -C "a b" status' 'git -C "a b" commit -m "say reset --hard is blocked"' "git --git-dir='a b/.git' log -1" \
     'git -c user.name="a b" commit -m "say reset --hard is blocked"' 'git -C a\ b status' \
-    'git -C $(git rev-parse --show-toplevel) status'; do
+    'git -C $(git rev-parse --show-toplevel) status' 'git -C $(dirname $(pwd)) push origin main' \
+    'git -C ${DIR:-a b} reset --soft HEAD~1' \
+    'git -C $(dirname $(pwd)) commit -m "say reset --hard is blocked"' \
+    'git -C "$(dirname "/u/My Project/app")" commit -m "say reset --hard is blocked"' \
+    'git -C ${DIR:-a b} commit -m "say reset --hard is blocked"' 'git -C `dirname \`pwd\`` log -1'; do
     run_guard "${cmd}"
     [[ "${status}" -eq 0 ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
   done

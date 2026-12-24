@@ -2,7 +2,7 @@
 # post-edit-typecheck.sh — TS type check, run once at turn end.
 #   - PostToolUse(Edit|Write): on .ts/.tsx edit, append PROJECT_ROOT to the per-session marker
 #     only (no tsc) — keeps every edit sub-second (marker append, not a full recompile).
-#   - Stop / SubagentStop: marker present → run tsc --noEmit once per recorded root, then remove.
+#   - Stop / SubagentStop: marker present → take it, then run tsc --noEmit once per recorded root.
 # Non-blocking: type error → exit 0 + stderr only (by choice — a Stop block would continue the turn,
 # never undo it). Marker key = session_id (Stop payload carries no file_path). emit_error EXEMPT: raw
 # tsc output IS the error display. tsc resolution: ${root}/node_modules/.bin/tsc, else an already-installed
@@ -40,6 +40,13 @@ if [[ -z "${SESSION_ID}" ]]; then
   exit 0
 fi
 
+# SECURITY: session_id is external payload, and the Stop event deletes the path it names → only an id
+# the path-safe transform leaves as it is. A cleaned-up one could name another session's marker.
+safe_session_id="$(hook_path_safe_key "${SESSION_ID}")"
+if [[ "${safe_session_id}" != "${SESSION_ID}" ]]; then
+  exit 0
+fi
+
 marker_path="${marker_dir}/typecheck-pending_${SESSION_ID}.json"
 
 # PROJECT_ROOT = git top-level from the file's directory; empty on failure.
@@ -51,6 +58,58 @@ resolve_project_root() {
     return 0
   }
   git -C "${dir}" rev-parse --show-toplevel 2>/dev/null || printf '%s\n' ""
+}
+
+# add: merge the root on stdin into the marker · take: print the recorded roots and delete the marker.
+# Events of one session arrive together → each runs under a flock on the marker directory, which the
+# kernel frees with its process. No lock within the deadline, or none to be had → go on without it.
+update_marker() {
+  TYPECHECK_MARKER_PATH="${marker_path}" TYPECHECK_SESSION_ID="${SESSION_ID}" python3 -I -S -c '
+import fcntl, json, os, sys, time
+
+LOCK_DEADLINE_SECONDS = 5
+marker = os.environ["TYPECHECK_MARKER_PATH"]
+folder = os.path.dirname(marker)
+
+
+def lock_folder():
+    deadline = time.monotonic() + LOCK_DEADLINE_SECONDS
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+        while time.monotonic() < deadline:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                time.sleep(0.02)
+    except OSError:
+        return
+
+
+def get_roots():
+    try:
+        with open(marker, "r", encoding="utf-8") as fh:
+            return [r for r in json.load(fh)["roots"] if isinstance(r, str) and r]
+    except Exception:
+        return []
+
+
+if sys.argv[1] == "take":
+    lock_folder()
+    roots = get_roots()
+    os.unlink(marker)
+    print("\n".join(roots))
+else:
+    root = sys.stdin.read().strip()
+    os.makedirs(folder, exist_ok=True)
+    lock_folder()
+    roots = get_roots()
+    if root and root not in roots:
+        staged = f"{marker}.{os.getpid()}"
+        with open(staged, "w", encoding="utf-8") as fh:
+            json.dump({"session_id": os.environ["TYPECHECK_SESSION_ID"], "roots": [*roots, root]}, fh)
+        os.replace(staged, marker)
+' "${1}"
 }
 
 # PostToolUse(Edit|Write): only record a marker, no tsc run.
@@ -69,38 +128,15 @@ record_marker() {
   # PROJECT_ROOT unresolved (non-git) → no tsconfig context → skip.
   [[ -z "${project_root}" ]] && return 0
 
-  # python3 read-merge-writes the marker (idempotent set accumulation); absent → fail-open.
+  # python3 absent → fail-open.
   command -v python3 >/dev/null 2>&1 || return 0
 
-  printf '%s' "${project_root}" | TYPECHECK_MARKER_PATH="${marker_path}" \
-    TYPECHECK_SESSION_ID="${SESSION_ID}" python3 -I -S -c '
-import json, os, sys
-
-root = sys.stdin.read().strip()
-mp = os.environ["TYPECHECK_MARKER_PATH"]
-sid = os.environ["TYPECHECK_SESSION_ID"]
-roots = []
-if os.path.isfile(mp):
-    try:
-        with open(mp, "r", encoding="utf-8") as fh:
-            prev = json.load(fh)
-        if isinstance(prev, dict):
-            pr = prev.get("roots", [])
-            if isinstance(pr, list):
-                roots = [r for r in pr if isinstance(r, str)]
-    except Exception:
-        roots = []
-if root and root not in roots:
-    roots.append(root)
-os.makedirs(os.path.dirname(mp), exist_ok=True)
-with open(mp, "w", encoding="utf-8") as fh:
-    json.dump({"session_id": sid, "roots": roots}, fh)
-' 2>/dev/null || return 0
+  # shellcheck disable=SC2310  # a failed write is fail-open, never an error
+  printf '%s' "${project_root}" | update_marker add 2>/dev/null || return 0
 
   return 0
 }
 
-# Stop / SubagentStop: marker present → run tsc once then remove.
 run_typecheck_for_root() {
   local project_root="${1}"
   [[ -d "${project_root}" ]] || return 0
@@ -160,26 +196,11 @@ run_pending_typechecks() {
     return 0
   }
 
-  # Extract the PROJECT_ROOT list (newline-separated).
+  # Newline-separated roots. The marker goes before tsc runs → an edit made during a slow check is
+  # recorded afresh for the next Stop.
   local roots
-  roots="$(TYPECHECK_MARKER_PATH="${marker_path}" python3 -I -S -c '
-import json, os, sys
-
-mp = os.environ["TYPECHECK_MARKER_PATH"]
-try:
-    with open(mp, "r", encoding="utf-8") as fh:
-        rec = json.load(fh)
-    pr = rec.get("roots", []) if isinstance(rec, dict) else []
-    for r in pr:
-        if isinstance(r, str) and r:
-            print(r)
-except Exception:
-    pass
-' 2>/dev/null)" || roots=""
-
-  # Remove the marker first (self-cleaning) — prevents next-turn leak even if tsc is slow.
-  # shellcheck disable=SC2310  # pure predicate — nothing inside it for errexit to catch
-  if ga_guard_path "${marker_path}"; then rm -f -- "${marker_path:?}"; fi
+  # shellcheck disable=SC2310  # a failed read leaves nothing to check
+  roots="$(update_marker take 2>/dev/null)" || roots=""
 
   [[ -z "${roots}" ]] && return 0
 
