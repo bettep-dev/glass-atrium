@@ -226,17 +226,27 @@ function AlarmLane({ alarms, onNav, updateState, updateJobState, onRefetchJob })
       <div aria-live="polite" className="flex flex-col gap-list">
         {alarms.length > 0 && (
           <div className="card dash-alarm-list">
-            {alarms.map((alarm) => (
-              <AlarmLaneRow key={alarm.id} alarm={alarm} onNav={onNav}>
-                {alarm.id === 'install' && (
-                  <UpdateBadge availabilityState={updateState} jobState={updateJobState} onRefetchJob={onRefetchJob}/>
-                )}
-              </AlarmLaneRow>
+            {alarms.map((alarm) => (alarm.id === 'install'
+              ? <InstallAlarmRow key={alarm.id} alarm={alarm} updateState={updateState} updateJobState={updateJobState} onRefetchJob={onRefetchJob}/>
+              : <AlarmLaneRow key={alarm.id} alarm={alarm} onNav={onNav}/>
             ))}
           </div>
         )}
       </div>
     </section>
+  );
+}
+
+// the row holds why the last attempt did not start → it stands until the next attempt and leaves with the row
+// the tone stays the alarm's: a refused start leaves the install as it was, so the worst-first order holds
+function InstallAlarmRow({ alarm, updateState, updateJobState, onRefetchJob }) {
+  const [actionError, setActionError] = useStateD(null);
+  const shownAlarm = actionError === null ? alarm : { ...alarm, title: 'The update could not be started', detail: actionError };
+  return (
+    <AlarmLaneRow alarm={shownAlarm}>
+      <UpdateBadge availabilityState={updateState} jobState={updateJobState} onRefetchJob={onRefetchJob}
+        actionError={actionError} onActionError={setActionError}/>
+    </AlarmLaneRow>
   );
 }
 
@@ -579,9 +589,8 @@ function getDrillClick(target, onNav) {
 //   the {mode:'apply'} POST contract and job poll are unchanged. The 4 states share a shape (Badge) — only tone/leading icon/text/interaction
 //   change per state (not a colour-only signal: the leading Icon dual-encodes shape+color). An in-progress job past the heartbeat is stalled →
 //   degrades to failed (crit, click = retry) (no permanent spinner). A non-actionable verdict (unknown/source-dev) + no job → null (no signal).
-function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
-  const [phase,       setPhase]       = useStateD('idle');  // idle | working (apply POST in flight, optimistic updating)
-  const [actionError, setActionError] = useStateD(null);    // { message, canRetry } | null (mutation error → failed)
+function UpdateBadge({ availabilityState, jobState, onRefetchJob, actionError, onActionError }) {
+  const [phase, setPhase] = useStateD('idle');  // idle | working (apply POST in flight, optimistic updating)
 
   const job = readUpdateJob(jobState);
 
@@ -606,9 +615,9 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
 
   // Single atomic apply — applies immediately. The success response is a single status:'enqueued' result, unified into the job poll
   //   (the route reserves without a pre-check, so an install that is already current also gets a job). single_active (409) hands
-  //   over to showing the live job; any other error becomes a crit failed badge (click = re-apply).
+  //   over to showing the live job; any other error becomes a crit failed badge (click = re-apply) and its reason goes to the row.
   const startApply = useCallbackD(async () => {
-    setActionError(null);
+    onActionError(null);
     setPhase('working');
 
     const res = await postUpdate({ mode: 'apply' });
@@ -620,12 +629,12 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
         onRefetchJob();
         return;
       }
-      setActionError({ message: mutationErrorMessage(res.status, res.data), canRetry: true });
+      onActionError(mutationErrorMessage(res.status, res.data));
       return;
     }
     // status:'enqueued' — decoupled job started. The poll takes over the progress state.
     onRefetchJob();
-  }, [onRefetchJob]);
+  }, [onRefetchJob, onActionError]);
 
   if (view.kind === 'hidden') return null;
 
@@ -646,7 +655,8 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
     }
     // updating — the spinner (shape + motion = tone carrier) sits as the leading glyph inside the pill. As in the other states, the symbol is inside the badge. Not clickable (span → inherently inactive).
     case 'updating': {
-      const target = getJobVersion(job);
+      // apply POST in flight → the newest job row is still an earlier update's
+      const target = phase === 'working' ? null : getJobVersion(job);
       cluster = (
         <Badge role="status" tone="neutral" glyph={false}>
           <Icon name="refresh" size={11} className="text-info ga-spin"/> {target ? `Updating ${target}` : 'Updating'}
@@ -688,32 +698,60 @@ function UpdateBadge({ availabilityState, jobState, onRefetchJob }) {
 }
 
 // UpdateBadge state machine (pure) — 5 kinds: hidden | available | updating | current | failed.
-//   Priority: actionError → failed · working phase → updating (optimistic) · job poll (completed→current sticky /
-//   failed→failed / in-progress→ failed[stalled] if age>staleMs, otherwise updating) · availability
-//   (update-available→available / current→current[resting]) · else hidden. completed is sticky with no age gate
-//   (stays green) — the job wins over availability, so it never falls back to a stale update-available.
+//   Priority: actionError → failed · working phase → updating (optimistic) · the newest job (getJobKind) until the
+//   availability read outdates it (isJobOutdated) · availability (update-available→available / current→current[resting]) ·
+//   else hidden. The job has no age gate: a version ends it, so a lagging update-available never reopens a finished update.
 function deriveUpdateView(args) {
   const { availabilityStatus, availabilityData, job, phase, actionError, now, staleMs } = args;
 
   if (actionError) return { kind: 'failed' };
   if (phase === 'working') return { kind: 'updating' };
 
-  // Consume the job poll — completed is sticky (no age gate); a stalled in-progress degrades to failed.
-  if (job) {
-    if (job.status === 'completed') return { kind: 'current' };
-    if (job.status === 'failed') return { kind: 'failed' };
-    if (job.status === 'in-progress') {
-      const heartbeat = Date.parse(job.heartbeat_at);
-      const age = Number.isNaN(heartbeat) ? Infinity : now - heartbeat;
-      return { kind: age > staleMs ? 'failed' : 'updating' };
-    }
-  }
+  const availability = availabilityStatus === 'ready' ? availabilityData : null;
+  const jobKind = getJobKind(job, now, staleMs);
+  if (jobKind && !isJobOutdated(jobKind, job, availability)) return { kind: jobKind };
 
-  if (availabilityStatus === 'ready' && availabilityData) {
-    if (availabilityData.status === 'update-available') return { kind: 'available' };
-    if (availabilityData.status === 'current') return { kind: 'current' };
-  }
+  if (availability?.status === 'update-available') return { kind: 'available' };
+  if (availability?.status === 'current') return { kind: 'current' };
   return { kind: 'hidden' };
+}
+
+// the view a job row asks for on its own; a stalled in-progress degrades to failed
+function getJobKind(job, now, staleMs) {
+  if (job?.status === 'completed') return 'current';
+  if (job?.status === 'failed') return 'failed';
+  if (job?.status !== 'in-progress') return null;
+  const heartbeat = Date.parse(job.heartbeat_at);
+  const age = Number.isNaN(heartbeat) ? Infinity : now - heartbeat;
+  return age > staleMs ? 'failed' : 'updating';
+}
+
+/**
+ * Whether the version check ends the view the newest job asks for.
+ * - finished → ends once a newer release is out
+ * - failed or stalled → ends once the install has reached its target
+ * - failed or stalled before it learned a target → hidden while the install is current, back with the next release
+ *
+ * ponytail: the page cannot tell the release such a job was for from a later one → needs the apply route to store
+ * the release known at the start instead of the placeholder
+ */
+function isJobOutdated(jobKind, job, availability) {
+  if (!availability || jobKind === 'updating') return false;
+  const target = getJobVersion(job);
+  if (jobKind === 'current') return compareReleases(availability.latest_version, target) > 0;
+  if (target === null) return availability.status === 'current';
+  return compareReleases(target, availability.local_version) <= 0;
+}
+
+const RELEASE_VERSION = /^v?(\d+\.\d+\.\d+)$/;
+
+/**
+ * Release order as a sign: < 0 when `a` is older. NaN when either is no plain release version ('unknown', a
+ * pre-release) → every comparison on it is false, so an unreadable version never outdates a job.
+ */
+function compareReleases(a, b) {
+  const [left, right] = [a, b].map((version) => RELEASE_VERSION.exec(version)?.[1]);
+  return left && right ? left.localeCompare(right, 'en', { numeric: true }) : NaN;
 }
 
 // The displayable release version of a job row — the placeholder and empty values are null. Callers fall back to a version-less label on null.
@@ -745,7 +783,7 @@ function mutationErrorMessage(status, data) {
   const reason = data && data.reason;
   if (code === 'single_active')    return 'Another update is already in progress.';
   if (code === 'claude_unresolved') return "The updater couldn't find the tool it needs on this host.";
-  if (code === 'enqueue_failed')   return "Couldn't start the update job.";
+  if (code === 'enqueue_failed')   return reason ? `Couldn't start the update job: ${reason}` : "Couldn't start the update job.";
   if (code === 'network')          return reason ? `Network error: ${reason}` : 'Network error.';
   if (reason)                      return String(reason);
   return `Request failed (HTTP ${status}).`;
