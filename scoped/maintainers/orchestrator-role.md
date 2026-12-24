@@ -375,6 +375,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - the peers a relay may reach: `monitor/src/server/queue/owner-sessions.ts` → `getPeerSessions`;
   - the redaction as an owner route: `monitor/src/server/routes/queue-owner.ts` (its `redact` route) · `monitor/src/server/queue/owner-items.ts` → `putRedaction`.
 - The bounds are named, never quoted: their values live in the constants the section cites.
+- What clears a hop refusal is stated in `### Sending` and in `monitor/src/server/queue/relay.ts` → `REFUSAL`, and decided in `findHopParent`: change them together.
 - Honor-system: every line of `### Reading a relay`.
 
 ## Linkage — owner queue authority
