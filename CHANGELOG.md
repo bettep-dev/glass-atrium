@@ -403,8 +403,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Group, Ungroup and the zip download on the Documents page take only documents
   the list shows. Another Audience starts with no ticks, as another Show filter
   and a search do, and a ticked document that leaves the list no longer counts.
-  An act on one document keeps the other ticks and every page read with Show
-  more.
+  Neither does one inside a folded group; its tick counts again once the group
+  is opened. An act on one document keeps the other ticks and every page read
+  with Show more.
 - An open group on the Documents page shows what an act on one of its documents
   did. Its rows are read again with the list, so a changed stage, a deleted or
   an ungrouped document no longer stays as it was until the group is closed and

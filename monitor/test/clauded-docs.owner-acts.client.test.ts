@@ -282,7 +282,8 @@ describe("ticks and pages follow the documents on the screen", () => {
     assert.deepEqual(getTicked().sort(), ["Plan north", "Plan south"]);
   });
 
-  // what leaves the list by one press, and the ids a Group pressed afterwards may carry
+  // what leaves the screen, and the ids a Group pressed afterwards may carry
+  const NOTES_GROUP = [doc(32, "Annex", { folderId: 31 }), doc(31, "Notes", { folderId: 31 }), doc(30, "Index", { folderId: 31 })];
   const leavers = [
     {
       name: "a document moved out of the shown stage",
@@ -293,11 +294,29 @@ describe("ticks and pages follow the documents on the screen", () => {
     },
     {
       name: "a document of an open group that was removed elsewhere",
-      seed: [...PLANS.slice(0, 2), doc(32, "Annex", { folderId: 31 }), doc(31, "Notes", { folderId: 31 }), doc(30, "Index", { folderId: 31 })],
+      seed: [...PLANS.slice(0, 2), ...NOTES_GROUP],
       ticked: ["Plan north", "Plan south", "Notes"],
       leave: async (service: DocService) => {
         service.docs.splice(service.docs.findIndex((entry) => entry.title === "Notes"), 1);
         await pressButton("Refresh documents");
+      },
+      gone: "Notes",
+    },
+    {
+      name: "a document of a group that was folded",
+      seed: [...PLANS.slice(0, 2), ...NOTES_GROUP],
+      ticked: ["Plan north", "Plan south", "Notes"],
+      leave: () => pressButton(/^Collapse group/),
+      gone: "Notes",
+    },
+    {
+      name: "a document of a group opened again and not read yet",
+      seed: [...PLANS.slice(0, 2), ...NOTES_GROUP],
+      ticked: ["Plan north", "Plan south", "Notes"],
+      leave: async (service: DocService) => {
+        await pressButton(/^Collapse group/);
+        hold(service.memberRead);
+        await pressButton(/^Expand group/);
       },
       gone: "Notes",
     },

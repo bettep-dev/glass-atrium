@@ -264,11 +264,11 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	// multi-select state. Set<number> · toggled by the row's leading checkbox. The setter always returns a new Set (React identity).
 	//   · Auto-cleared when a filter or the search changes (see the deps effect below).
 	const [tickedIds, setTickedIds] = useStateCD(() => new Set());
-	// folder_id → member ids its expanded group read last
+	// folder_id → ids of the documents its open group shows now
 	const [memberIdsByFolder, setMemberIdsByFolder] = useStateCD(() => new Map());
 	const putMemberIds = useCallbackCD((folderId, ids) => setMemberIdsByFolder((prev) => new Map(prev).set(folderId, ids)), []);
 	const visibleRows = buildVisibleRowsCD(loadedRows, audienceFilter);
-	// a ticked document that left the list → no part of the count or of a bulk act
+	// a ticked document the list does not show → no part of the count or of a bulk act
 	const selectedIds = getListedTicksCD(tickedIds, visibleRows, memberIdsByFolder);
 
 	// group expand state (keyed by folder_id). Hydrated from localStorage — JSON array → Set; on failure an empty Set (console warn).
@@ -1056,7 +1056,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					onToggleSelection={toggleSelection}
 					onSelectAll={(ids) => setTickedIds(new Set(ids))}
 					onClearSelection={() => setTickedIds(new Set())}
-					onMembersRead={putMemberIds}
+					onMembersChange={putMemberIds}
 					expandedFolderIds={expandedFolderIds}
 					onToggleExpand={toggleExpand}
 					onGroupCreate={performGroupCreate}
@@ -1223,7 +1223,7 @@ function DocListCardCD({
 	onToggleSelection,
 	onSelectAll,
 	onClearSelection,
-	onMembersRead,
+	onMembersChange,
 	expandedFolderIds,
 	onToggleExpand,
 	onGroupCreate,
@@ -1616,7 +1616,7 @@ function DocListCardCD({
 												pendingDelete={pendingDelete}
 												onSelect={onSelect}
 												onToggleSelection={onToggleSelection}
-												onMembersRead={onMembersRead}
+												onMembersChange={onMembersChange}
 												onPickStage={onPickStage}
 												togglingIds={togglingIds}
 												optimisticStatusOverrides={optimisticStatusOverrides}
@@ -1833,7 +1833,7 @@ function GroupMembersRowsCD({
 	pendingDelete,
 	onSelect,
 	onToggleSelection,
-	onMembersRead,
+	onMembersChange,
 	onReorder,
 	onPickStage,
 	togglingIds,
@@ -1858,11 +1858,14 @@ function GroupMembersRowsCD({
 				//   · The server responds sorted by display_order ASC NULLS LAST, created_at ASC, id ASC (row order is the display order).
 				//   · The order-0 member = current representative → naturally at the top of the expanded list · moving another member to 0 changes the rep.
 				setMemberState((s) => putRegionData(s, ctrl, rows));
-				onMembersRead(folderId, rows.map((member) => member.id));
+				onMembersChange(folderId, rows.map((member) => member.id));
 			})
 			.catch((err) => setMemberState((s) => putRegionFailure(s, ctrl, err)));
 		return () => ctrl.abort();
 	}, [folderId, representativeId, refreshTick]);
+
+	// folded or off the list → shows no document until the next read
+	useEffectCD(() => () => onMembersChange(folderId, []), [folderId]);
 
 	// Replace the member array with the new order, then PATCH the server. Roll back to the previous order on failure.
 	//   · A single move fromIndex → toIndex (DnD drop entry point — called from handleDrop).
@@ -2955,7 +2958,7 @@ function buildVisibleRowsCD(rows, audienceFilter) {
 	});
 }
 
-// ticks on listed documents = the rows + the members of a listed folder
+// ticks on listed documents = the rows + the documents an open group shows
 function getListedTicksCD(tickedIds, rows, memberIdsByFolder) {
 	const listedIds = new Set(rows.flatMap((row) => [row.id, ...(memberIdsByFolder.get(row.folder_id) ?? [])]));
 	return new Set(Array.from(tickedIds).filter((id) => listedIds.has(id)));
