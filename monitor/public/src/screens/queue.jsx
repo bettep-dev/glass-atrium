@@ -4795,6 +4795,7 @@ function useSheetColumnQ(ref) {
 // spec §9.9 → the reason table: the server's codes, the page's words; no sentence holds a limit (the server sets them)
 const RELAY_REFUSAL_Q = {
 	hop: ["Chain too long", () => "It would pass a relay on too many times."],
+	answers: ["Not an answer", () => "It named no relay received from its only recipient."],
 	pair_cap: ["Too many to one session", ({ sender, recipient }) => `${sender} hit the hourly limit for ${recipient}.`],
 	sender_cap: ["Too many from one session", ({ sender }) => `${sender} hit the hourly relay limit.`],
 	machine_cap: ["Machine-wide limit", () => "All sessions together hit the hourly relay limit."],
