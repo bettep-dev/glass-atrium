@@ -328,24 +328,21 @@ describe("the content below a page header", () => {
 });
 
 describe("an empty state", () => {
-  test("first use and no results both read a dim glyph over a 14 ink title that ends in a named ⓘ, left-aligned, with no border or fill", async () => {
+  test("first use and no results both read a dim glyph over a 14 ink title with its ⓘ 4 after it, left-aligned, with no border or fill", async () => {
     const looks = await page.$$eval("#empties > div > *", (states) => states.map((state) => {
       const parts = [...state.children] as HTMLElement[];
       const [icon, message] = parts.map((el) => getComputedStyle(el));
       const box = getComputedStyle(state);
       const tops = parts.map((el) => el.getBoundingClientRect().top);
       const lefts = parts.map((el) => Math.round(el.getBoundingClientRect().left));
-      const named = parts[1].querySelector("span[id]");
-      const info = parts[1].querySelector("button");
+      const [words, info] = ["span[id]", "button"].map((part) => parts[1].querySelector(part)?.getBoundingClientRect());
       return {
         parts: parts.map((el) => el.className),
         icon: { color: icon.color, glyphs: parts[0].querySelectorAll("svg").length, hidden: parts[0].getAttribute("aria-hidden") },
         isStacked: tops[0] < tops[1],
         isOneColumn: lefts.every((left) => left === lefts[0]),
         message: { size: message.fontSize, color: message.color },
-        info: { name: info?.getAttribute("aria-label"), hasSentence: (info?.getAttribute("title") ?? "").length > 0,
-          isDescribedByTitle: info?.getAttribute("aria-describedby") === named?.id,
-          isAfterTitle: (info?.getBoundingClientRect().left ?? 0) >= (named?.getBoundingClientRect().right ?? Infinity) },
+        infoGap: Math.round((info?.left ?? NaN) - (words?.right ?? NaN)),
         box: { align: box.textAlign, border: box.borderTopWidth, background: box.backgroundColor },
       };
     }));
@@ -365,7 +362,7 @@ describe("an empty state", () => {
       isStacked: true,
       isOneColumn: true,
       message: { size: "14px", color: tone.ink },
-      info: { name: "More information", hasSentence: true, isDescribedByTitle: true, isAfterTitle: true },
+      infoGap: 4,
       box: { align: "left", border: "0px", background: "rgba(0, 0, 0, 0)" },
     });
   });

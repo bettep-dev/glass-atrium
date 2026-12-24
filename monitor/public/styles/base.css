@@ -3539,7 +3539,7 @@ a.prose-link:hover {
 	.placeholder-title > .btn.icon::after {
 		inset: calc((100% - (var(--ctl-min-h) + 2 * var(--space-1_5))) / 2);
 	}
-	.btn.icon:not(.stat-label > .btn.icon):not(.placeholder-title > .btn.icon) {
+	.btn.icon:not(.stat-label > .btn.icon, .placeholder-title > .btn.icon) {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
@@ -3547,7 +3547,7 @@ a.prose-link:hover {
 	   selection bar, a pagination row, a drawer head or foot, or a stacked table row the 44 box overhangs the line's own padding by its two 6 → the 48 head
 	   and bar, the 40 foot and the 56 row keep their height, the title its centre line. A plain table row is not in the list: a row with a glyph
 	   button grows to hold the 44 target, so the targets of two neighbouring rows never overlap */
-	[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon):not(.placeholder-title > .btn.icon) {
+	[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon, .placeholder-title > .btn.icon) {
 		margin-block: calc(-1 * var(--space-1_5));
 	}
 }

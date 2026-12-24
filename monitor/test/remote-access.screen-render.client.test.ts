@@ -10,7 +10,7 @@ import { dirname, resolve } from "node:path";
 import { CA_DOWNLOAD, CONFIRM_HEADER, MAC_PAGE_HEADER, REMOTE_ADMIN_PATH } from "../src/server/remote/admin-routes.js";
 import { getAttachmentDisposition } from "../src/server/response-headers.js";
 import { REGISTRATION_CODE } from "../src/server/remote/registration-code.js";
-import { collectText, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createStatefulReact, findNodes, isEmptyStateInfo, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src");
 const SCREEN_SRC = resolve(SRC, "screens/remote-access.jsx");
@@ -129,7 +129,7 @@ function getButtonNames(tree: RenderedNode): string[] {
 
 // the sentence each empty state holds behind its ⓘ
 function getInfoSentences(tree: RenderedNode): unknown[] {
-  return findNodes(tree, (node) => node.type === "button" && node.props["aria-label"] === "More information").map((node) => node.props.title);
+  return findNodes(tree, isEmptyStateInfo).map((node) => node.props.title);
 }
 
 // the pane foot's Back: a glyph alone, named twice
@@ -163,8 +163,8 @@ describe("each state shows its own words, and the on/off act sits on the title l
     {
       name: "off by a device says a device turned it off and every device was removed",
       read: ready(SETUP_OFF_BY_DEVICE),
-      info: "A registered device turned this off; every device was removed.",
       present: ["Off", "Turn on", "Trusted networks: 1 · this Mac's network is one of them"],
+      info: "A registered device turned this off; every device was removed.",
       absent: ["Turn off", "Not answering", "Connect a device", "Turn on to use this monitor"],
     },
     {
@@ -235,10 +235,9 @@ describe("each state shows its own words, and the on/off act sits on the title l
       for (const word of row.absent) assert.ok(!text.includes(word), `${row.name}: never "${word}"`);
       for (const pattern of NEVER_ON_PAGE) assert.doesNotMatch(text, pattern, row.name);
       // the off line sits behind the ⓘ after "Remote access is off": off the face, read from the ⓘ
-      const { info } = row as { info?: string };
-      if (info !== undefined) {
-        assert.ok(!text.includes(info), `${row.name}: the off line is not on the face`);
-        assert.deepEqual(getInfoSentences(tree), [info], `${row.name}: the off line behind the ⓘ`);
+      if (row.info !== undefined) {
+        assert.ok(!text.includes(row.info), `${row.name}: the off line is not on the face`);
+        assert.deepEqual(getInfoSentences(tree), [row.info], `${row.name}: the off line behind the ⓘ`);
       }
     });
   }

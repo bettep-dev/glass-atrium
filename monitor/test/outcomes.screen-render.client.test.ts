@@ -11,6 +11,7 @@ import {
   collectText,
   createReactStub,
   findNodes,
+  isEmptyStateInfo,
   loadScreenModule,
   renderScreen,
   type RenderedNode,
@@ -385,8 +386,7 @@ describe("an empty ledger names the window when no filter is applied, and leaves
       const squash = (text: string) => text.replace(/\s+/g, "");
       assert.equal(squash(collectText(empty)), squash(row.text), collectText(empty));
       // the window's sentence sits behind the ⓘ after the title, read from its title on a pointer
-      assert.deepEqual(findNodes(empty, (n) => n.type === "button" && n.props["aria-label"] === "More information").map((n) => n.props.title),
-        row.info === undefined ? [] : [row.info]);
+      assert.deepEqual(findNodes(empty, isEmptyStateInfo).map((n) => n.props.title), row.info === undefined ? [] : [row.info]);
       assert.equal(resets.length, 0, "the filter bar holds the one reset");
     });
   }

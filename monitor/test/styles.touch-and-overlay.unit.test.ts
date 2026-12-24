@@ -64,7 +64,7 @@ describe("a touch screen keeps its native scrollbar; a mouse gets the styled one
 test("on a phone a segmented choice and every glyph button outside a stat label or an empty state's title reach the 44 tap target", () => {
   const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
   const seg = getBodies(phone, ".seg button").map((body) => getDecl(body, "min-height"));
-  const glyph = getBodies(phone, ".btn.icon:not(.stat-label > .btn.icon):not(.placeholder-title > .btn.icon)").map((body) => [getDecl(body, "width"), getDecl(body, "height")]);
+  const glyph = getBodies(phone, ".btn.icon:not(.stat-label > .btn.icon, .placeholder-title > .btn.icon)").map((body) => [getDecl(body, "width"), getDecl(body, "height")]);
   assert.deepEqual([seg, glyph], [[PHONE_TARGET], [[PHONE_TARGET, PHONE_TARGET]]]);
 });
 
@@ -86,11 +86,6 @@ for (const host of [".stat-label", ".placeholder-title"]) {
   });
 }
 
-test("an empty state's ⓘ sits the inline label gap after its title", () => {
-  const gaps = getBodies(BASE_CSS, ".placeholder-title > .btn.icon").map((body) => getDecl(body, "margin-inline-start")).filter(Boolean);
-  assert.deepEqual(gaps, ["var(--gap-label-inline)"]);
-});
-
 test("the Refresh square's in-flight word hangs under it out of flow, so no state moves the header's line", () => {
   const wrap = getBodies(BASE_CSS, ".refresh-ctl");
   const word = getBodies(BASE_CSS, ".refresh-busy");
@@ -102,7 +97,7 @@ test("the Refresh square's in-flight word hangs under it out of flow, so no stat
 
 test("on a phone a glyph button in a head, a card bar, a toolbar, a pagination row, a drawer foot or a stacked row overhangs the line's padding by the 12 it grew, outside the Queue", () => {
   const phone = splitMedia(BASE_CSS, /\(max-width:\s*640px\)/).inside;
-  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon):not(.placeholder-title > .btn.icon)';
+  const selector = '[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon, .placeholder-title > .btn.icon)';
   assert.deepEqual(getBodies(phone, selector).map((body) => getDecl(body, "margin-block")), ["calc(-1 * var(--space-1_5))"]);
 });
 

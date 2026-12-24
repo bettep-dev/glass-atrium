@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { EFFORT_LEVELS, RELEASE_EFFORT_VALUE } from "../src/server/model-config-consts.js";
-import { collectText, findNodes, getHtml, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, findNodes, getHtml, isEmptyStateInfo, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const UI = (await loadScreenModule(resolve(HERE, "../public/src/ui.jsx"))).UI as Record<string, unknown>;
@@ -301,7 +301,7 @@ describe("the card states", () => {
     const text = collectText(tree);
     assert.match(text, /No agent files in\s*~\/\.glass-atrium\/agents/);
     assert.doesNotMatch(text, /An agent appears here/, "the how-to sits behind the ⓘ, not on the face");
-    assert.deepEqual(findNodes(tree, (n) => n.type === "button" && n.props["aria-label"] === "More information").map((n) => n.props.title),
+    assert.deepEqual(findNodes(tree, isEmptyStateInfo).map((n) => n.props.title),
       ["An agent appears here once its file is in that folder — then press Refresh."]);
     assert.doesNotMatch(text, /Select agents to set/);
     assert.doesNotMatch(text, /Fable and Opus/);

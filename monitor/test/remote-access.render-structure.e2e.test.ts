@@ -117,7 +117,7 @@ describe("remote access off at 1440px, a turn-on whose network cannot be read", 
     const at = await ctx.page.evaluate(() => {
       const alert = document.querySelector("[role=alert]");
       const card = alert?.closest(".card");
-      // the innermost box holding the off title, the state's last line now its sentence sits behind the ⓘ
+      // the innermost box holding the off title, the state's last line
       const line = [...(card?.querySelectorAll("div") ?? [])].filter((el) => el.textContent?.startsWith("Remote access is off")).at(-1);
       const textBoxes = [line, alert?.querySelector("p")].map((el) => {
         if (!el) return null;

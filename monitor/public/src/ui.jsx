@@ -151,7 +151,7 @@ function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, 
       <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON[kind] || EMPTY_STATE_ICON['first-use']} size={EMPTY_STATE_ICON_SIZE} /></span>
       <div className="placeholder-title">
         <span id={titleIdRef.current}><DayTokens>{title}</DayTokens></span>
-        {hint && <CardInfo label={EMPTY_STATE_INFO_LABEL} title={typeof hint === 'string' ? hint : undefined} describedBy={titleIdRef.current}><DayTokens>{hint}</DayTokens></CardInfo>}
+        {hint && <CardInfo label={EMPTY_STATE_INFO_LABEL} title={titleOf(hint)} describedBy={titleIdRef.current}><DayTokens>{hint}</DayTokens></CardInfo>}
       </div>
       {slot && <div className="placeholder-action">{slot}</div>}
     </div>

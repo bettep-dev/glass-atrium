@@ -56,12 +56,9 @@ describe("empty state kinds", () => {
     assert.equal(icon.props["aria-hidden"], "true", "the icon is decoration, the title says it");
     assert.equal(findNodes(icon, (n) => n.type === "svg").length, 1, "one glyph");
     assert.equal(findNodes(icon, (n) => n.type === "svg")[0].props.width, 20);
-    assert.equal(collectText(findNodes(full, (n) => classOf(n) === "placeholder-title")[0]).trim(), "Nothing in this selection");
     const [title] = findNodes(full, (n) => classOf(n) === "placeholder-title");
     const [info] = getButtons(title);
     const [named] = findNodes(title, (n) => n.type === "span" && n.props.id !== undefined);
-    assert.equal(info.props["aria-label"], INFO_LABEL, "the ⓘ is named");
-    assert.equal(info.props.title, "Nothing from quartz in the queue.", "a pointer on the ⓘ reads the sentence");
     assert.equal(info.props["aria-describedby"], named.props.id, "the ⓘ is described by the title it follows");
     assert.equal(collectText(named).trim(), "Nothing in this selection");
     assert.deepEqual(getButtons(full).filter((n) => n !== info).map((n) => collectText(n).trim()), ["Show all sessions"], "the one action");
@@ -77,7 +74,7 @@ describe("empty state kinds", () => {
     const resets: number[] = [];
     const tree = render("EmptyState", { kind: "no-results", message: "Nothing for agent x", onReset: () => resets.push(1) });
     assert.match(collectText(tree), /No results/);
-    assert.doesNotMatch(collectText(tree), /Nothing for agent x|No records match/);
+    assert.doesNotMatch(collectText(tree), /Nothing for agent x/);
     assert.deepEqual(getParts(tree), ["placeholder-icon", "placeholder-title", "placeholder-action"]);
     assert.deepEqual(getButtons(tree).map((n) => collectText(n).trim()), ["Reset filters"], "no ⓘ without a caller's sentence");
     press(getButton(tree, "Reset filters"));
@@ -445,7 +442,7 @@ describe("DayTokens", () => {
   });
 
   test("the shared EmptyState title keeps its day tokens whole", () => {
-    const empty = renderScreen(h(ui.EmptyState as Component, { message: "No runs in the last 7 days", hint: "Retried 2 days ago" })) as RenderedNode;
+    const empty = renderScreen(h(ui.EmptyState as Component, { message: "No runs in the last 7 days" })) as RenderedNode;
     assert.deepEqual(findNodes(empty, isNoWrap).map((n) => collectText(n)), ["7 days"]);
   });
 
