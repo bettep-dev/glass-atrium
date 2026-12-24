@@ -133,8 +133,7 @@ export async function putRemoval(id: number, record: ActRecord<RemovalTarget>): 
  */
 export async function putSendOn(id: number, receiverId: string, record: ActRecord<SendOnTarget>): Promise<void> {
   const sessionId = await getSessionIdOrThrow(id);
-  // Postgres uuid ignores letter case → the listed row's own spelling is the one compared and stored
-  const peer = (await getPeerRows(sessionId)).find((row) => row.id === receiverId.toLowerCase());
+  const peer = (await getPeerRows(sessionId)).find((row) => row.id === receiverId);
   await getPrisma().$transaction(async (tx) => {
     const locked = await lockSessions(tx, peer === undefined ? [sessionId] : [sessionId, peer.id]);
     const original = await getSendableItemOrThrow(tx, id);

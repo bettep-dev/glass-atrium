@@ -208,6 +208,15 @@ describe("register and consume — session-only routes", () => {
     assert.deepEqual([asGet.statusCode, bodyless.statusCode, secretRequests.find(requestId)?.state], [404, 400, "approved"]);
   });
 
+  test("a request registered with the session id in another letter case takes that session's approval post", async () => {
+    const sessionId = await seedSession();
+    const requestId = await register(sessionId.toUpperCase(), createLine());
+
+    const posted = await send("POST", "/api/queue/items", { kind: "secret-approval", sessionId, requestId });
+
+    assert.equal(posted.statusCode, 201, posted.body);
+  });
+
   test("two parallel consumes of one approval over HTTP: exactly one passes, the other is refused, and each reply holds ids only", async () => {
     const sessionId = await seedSession();
     const line = createLine();

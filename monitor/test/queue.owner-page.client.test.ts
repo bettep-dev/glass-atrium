@@ -605,7 +605,7 @@ describe("relay refusals and redaction", () => {
   const fixture = getRelayThreadFixture();
 
   test("every reason the page knows has a name and a sentence with no limit figure, in digits or in words; an unknown one names its code", () => {
-    const codes = ["hop", "pair_cap", "sender_cap", "machine_cap", "token", "secret", "scan_unavailable", "sender_probe", "sender_not_live", "self", "recipient"];
+    const codes = ["hop", "answers", "pair_cap", "sender_cap", "machine_cap", "token", "secret", "scan_unavailable", "sender_probe", "sender_not_live", "self", "recipient"];
     const lines = codes.map((reason) => call<{ name: string; sentence: string }>("getRelayRefusalLineQ", reason, { sender: "harbor", recipient: "meadow" }));
     assert.equal(new Set(lines.map((line) => line.name)).size, codes.length);
     assert.deepEqual(lines.filter((line) => LIMIT_FIGURE.test(line.sentence) || line.name === "Refused"), []);
@@ -1766,6 +1766,8 @@ describe("a relay on its way", () => {
   const BODY = `${TITLE}\n초원 쪽 문서도 같은 이름으로 맞춰 주세요.`;
   const sender = withSenderKey({ sessionIdPrefix: "aca91592", profileLabel: "work", selfDeclaredName: "quartz", cwdTail: "git/quartz" });
   const NAMED = "quartz (self-named)";
+  // the received relay a later one stores as its parent
+  const PARENT = { id: 398, sender: withSenderKey({ ...sender, sessionIdPrefix: "e8923338", selfDeclaredName: "atrium" }), sentAt: "2026-11-18T03:00:00.000Z" };
   // one copy per recipient under one send id, as the open list returns them: answered at the send, the title the text's first line
   const buildCopies = (recipients: Array<[string, Record<string, unknown>]>, facts: Record<string, unknown> = {}) =>
     recipients.map(([name, overrides], index) => buildItem({
@@ -1815,6 +1817,10 @@ describe("a relay on its way", () => {
     {
       name: "a redacted relay reads Text redacted where its title stood", copies: toMeadow({}, { redaction: { at: "2026-11-19T05:30:00.000Z", length: 64 } }), isNameShown: true,
       shape: { who: "quartz", mark: "self", title: "→ meadow Text redacted", tags: [], fact: "Relay", label: `#412, Relay from ${NAMED} to meadow: Text redacted` },
+    },
+    {
+      name: "an answer at hop 0 is not called passed on, though it has a parent", copies: buildCopies([["atrium", {}]], { parent: PARENT }), isNameShown: true,
+      shape: { who: "quartz", mark: "self", title: `→ atrium ${TITLE}`, tags: [], fact: "Relay", label: `#412, Relay from ${NAMED} to atrium: ${TITLE}` },
     },
   ];
   for (const row of rows) {
@@ -2023,10 +2029,11 @@ describe("a relay on its way", () => {
   const hopRows = [
     {
       name: "a relay passed on paints its parent's relay id, sender and send time in one short line, the full sentence in its title and to a reader",
-      facts: { hop: 1, parent: { id: 398, sender: withSenderKey({ ...sender, sessionIdPrefix: "e8923338", selfDeclaredName: "atrium" }), sentAt: "2026-11-18T03:00:00.000Z" } },
+      facts: { hop: 1, parent: PARENT },
       lines: [{ shown: "Hop 1 · passed on from #398 · atrium (self-named) · 2026-11-18 12:00", title: hopSentence, spoken: hopSentence }],
     },
     { name: "a relay sent first has none", facts: {}, lines: [] },
+    { name: "an answer at hop 0 has none, though it has a parent", facts: { parent: PARENT }, lines: [] },
   ];
   for (const row of hopRows) {
     test(`the hop line on a relay's sheet: ${row.name}`, () => {

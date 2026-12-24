@@ -464,14 +464,18 @@ describe("register", () => {
       { name: "outside the project folders", extra: {}, transcript: (id: string) => path.join(dir.home, ".claude", `${id}.jsonl`), isKept: false },
       { name: "dot-dot escape", extra: {}, transcript: (id: string) => `${projects.default}/../../elsewhere/x/${id}.jsonl`, isKept: false },
       { name: "a sub-agent depth", extra: {}, transcript: (id: string) => path.join(projects.default, "-Users-owner", "subagents", `${id}.jsonl`), isKept: false },
+      { name: "own file, the id and the file name in upper case", extra: {}, isUpperCase: true, transcript: (id: string) => path.join(projects.default, "-Users-owner", `${id}.jsonl`), isKept: true },
+      { name: "own file name with its ending in upper case", extra: {}, transcript: (id: string) => path.join(projects.default, "-Users-owner", `${id}.JSONL`), isKept: false },
     ];
     for (const row of rows) {
       const sessionId = trackSessionId();
-      const transcriptPath = row.transcript(sessionId);
-      const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId, { ...row.extra, transcriptPath }));
+      const sentId = row.isUpperCase ? sessionId.toUpperCase() : sessionId;
+      const transcriptPath = row.transcript(sentId);
+      const response = await send("POST", "/api/queue/sessions/register", registerBody(sentId, { ...row.extra, transcriptPath }));
       const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } });
       assert.equal(response.statusCode, 200, row.name);
-      assert.equal(stored.transcriptPath !== null, row.isKept, row.name);
+      // the kept name is the file's own spelling → a case-sensitive disk still finds it
+      assert.equal(stored.transcriptPath && path.basename(stored.transcriptPath), row.isKept ? path.basename(transcriptPath) : null, row.name);
     }
   });
 

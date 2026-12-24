@@ -121,7 +121,7 @@ export type RelaySenderRow = Pick<QueueSession, "sessionId" | "profileLabel" | "
 
 export const SENDER_ARGS = { select: { sessionId: true, profileLabel: true, name: true, cwd: true } } as const satisfies Prisma.QueueSessionDefaultArgs;
 
-/** The relay that set a hop-1 or hop-2 relay's hop. */
+/** The relay a relay's stored parent id names; which one that is → relay.ts (ChainPlace). */
 export interface RelayParent {
   id: number;
   sender: OwnerRelaySender;
@@ -397,18 +397,19 @@ export async function getScanApprovalLinesOrThrow(id: number): Promise<ScanAppro
 /**
  * The refusal records of a relay history page's time span: before the page's cursor, and from its last order's time
  * on unless it is the last page → each record lands on exactly one page. Either end in the session filter.
+ * Read lower-cased, as the filter's ids are: a stored record may hold its sender's id in another letter case.
  */
 async function getRefusalPage(query: OwnerOrdersQuery, nextCursor: string | null): Promise<Pick<OwnerOrdersPage, "refusals" | "isRefusalListCut">> {
   const at = getEpochMicrosSql(Prisma.sql`a."event_ts"`);
   const sinceAt = nextCursor === null ? null : BigInt(nextCursor.split(":")[0] ?? "");
   const rows = await getPrisma().$queryRaw<RefusalRow[]>`
-    SELECT a."event_ts" AS "at", c ->> 'reason' AS "reason", c ->> 'senderId' AS "senderId",
+    SELECT a."event_ts" AS "at", c ->> 'reason' AS "reason", "senderId",
       ARRAY(SELECT jsonb_array_elements_text(c -> 'recipientIds')) AS "recipientIds", (c ->> 'unresolvedCount')::int AS "unresolvedCount"
-    FROM "monitor"."audit_log" a CROSS JOIN LATERAL (SELECT a."payload" -> 'change' AS c) change
+    FROM "monitor"."audit_log" a CROSS JOIN LATERAL (SELECT a."payload" -> 'change' AS c, lower(a."payload" -> 'change' ->> 'senderId') AS "senderId") change
     WHERE ${RELAY_REFUSAL_FILTER}
       AND ${query.before === undefined ? Prisma.sql`TRUE` : Prisma.sql`${at} < ${query.before.at}::bigint`}
       AND ${sinceAt === null ? Prisma.sql`TRUE` : Prisma.sql`${at} >= ${sinceAt}::bigint`}
-      AND ${query.sessionIds === undefined ? Prisma.sql`TRUE` : Prisma.sql`(c ->> 'senderId' = ANY(${query.sessionIds}::text[])
+      AND ${query.sessionIds === undefined ? Prisma.sql`TRUE` : Prisma.sql`("senderId" = ANY(${query.sessionIds}::text[])
         OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(c -> 'recipientIds') r WHERE r = ANY(${query.sessionIds}::text[])))`}
     ORDER BY a."event_ts" DESC, a."id" DESC LIMIT ${REFUSAL_PAGE_MAX + 1}`;
   return { refusals: rows.slice(0, REFUSAL_PAGE_MAX).map(toRefusalView), isRefusalListCut: rows.length > REFUSAL_PAGE_MAX };
