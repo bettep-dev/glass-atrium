@@ -452,23 +452,20 @@ function useLeaveGuard(active, onMove) {
 	// heldHash = the held screen's address, known once the browser has already left it (link, Back, typed address)
 	const [pendingMove, setPendingMove] = useS(null);
 
-	const requestMove = (target, leftHash = null) => {
-		if (hasUnsaved && target !== active) {
-			setPendingMove((held) => ({ target, heldHash: held?.heldHash ?? leftHash }));
-			return;
-		}
+	const move = (target) => {
 		setPendingMove(null);
 		onMove(target);
+	};
+	const requestMove = (target, leftHash = null) => {
+		if (hasUnsaved && target !== active) setPendingMove((held) => ({ target, heldHash: held?.heldHash ?? leftHash }));
+		else move(target);
 	};
 	const stay = () => {
 		// a new entry, never a rewrite → the entry Back went to stays reachable
 		if (pendingMove.heldHash !== null) window.history.pushState(null, "", pendingMove.heldHash);
 		setPendingMove(null);
 	};
-	const leave = () => {
-		setPendingMove(null);
-		onMove(pendingMove.target);
-	};
+	const leave = () => move(pendingMove.target);
 
 	useCloseWarning(hasUnsaved);
 
@@ -521,12 +518,8 @@ function App() {
 	// drops the stale query suffix on a screen switch; an address that already names the screen keeps its own
 	const moveTo = (id) => {
 		setActive(id);
-		const cur = window.location.hash.replace(/^#/, "");
-		const qIdx = cur.indexOf("?");
-		const curScreen = qIdx >= 0 ? cur.slice(0, qIdx) : cur;
-		if (curScreen !== id) {
-			window.history.replaceState(null, "", `#${id}`);
-		}
+		const curScreen = window.location.hash.replace(/^#/, "").split("?")[0];
+		if (curScreen !== id) window.history.replaceState(null, "", `#${id}`);
 	};
 	const leaveGuard = useLeaveGuard(active, moveTo);
 

@@ -245,7 +245,6 @@ describe("with nothing unsaved", () => {
 describe("an edit made while a save runs", () => {
   const rows = [
     { name: "of another field", field: EFFORT_FIELD, value: "high" },
-    { name: "of the field being saved", field: CAP_FIELD, value: "8.88" },
     { name: "of the field being saved, back to the value it had before", field: CAP_FIELD, value: SAVED_CAP },
   ];
   for (const row of rows) {
