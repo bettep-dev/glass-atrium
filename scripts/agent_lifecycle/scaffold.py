@@ -108,8 +108,8 @@ class BodyAnchorError(ValueError):
     The line is no longer emitted, no longer read, and carries a membership
     claim the registry row now owns, so a body or section bearing one is stale
     input rather than a renderable header — every authored-text gate refuses it.
-    Distinct from ValidationError so the CLI can map it to the
-    same EXIT_HALT path with a body-specific message.
+    Distinct from ValidationError so the CLI can map it to the same EXIT_HALT
+    path with a body-specific message.
     """
 
 
@@ -277,12 +277,9 @@ def assert_body_no_smuggled_structure(body: str) -> None:
 def assert_description_safe(description: str) -> None:
     """Input gate: HALT a description that could be more than one frontmatter value.
 
-    Refuses a blank text, one over MAX_DESCRIPTION_CHARS, one holding a line break,
-    a control or another non-printing character, one holding `---` anywhere
-    (scripts/sync-registry-tools.sh cuts the file at that text, inside a line too),
-    and whatever the body gates refuse: a credential, a guarded key, the retired
-    `> Rules:` header line. Raises ValidationError / SecretDetected /
-    BodyFrontmatterError / BodyAnchorError.
+    `---` is refused anywhere, not only as a fence line: scripts/sync-registry-tools.sh
+    cuts the file at that text, inside a line too. Raises ValidationError /
+    SecretDetected / BodyFrontmatterError / BodyAnchorError.
     """
     if not description.strip():
         raise ValidationError("agent description is blank")

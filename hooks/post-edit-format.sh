@@ -62,8 +62,8 @@ fi
 
 # Run the project-local formatter binary directly when present, else npx.
 # $1 = node_modules/.bin path · $2 = npx package spec · rest = formatter args.
-# stderr and exit status are dropped: a file the formatter cannot parse is a normal state mid-edit,
-# and an exit 2 passed on would reach the model as a block with no text.
+# A file the formatter cannot parse is a normal state mid-edit, and its exit 2 passed on would reach
+# the model as a block with no text.
 run_formatter() {
   local local_bin="${1}" npx_pkg="${2}"
   shift 2

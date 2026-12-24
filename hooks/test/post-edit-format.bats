@@ -199,8 +199,7 @@ count_tag() {
   printf '{}\n' >"${WORK}/biome.json"
   make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
   printf 'const x=1;\n' >"${WORK}/src/app.ts"
-  mkdir -p "${WORK}/data/data"
-  printf '%s\n' "${WORK}" >"${WORK}/data/data/trusted-project-tools"
+  set_trust_list "${WORK}"
 
   PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
   [[ "${status}" -eq 0 ]] || return 1
@@ -211,8 +210,7 @@ count_tag() {
   printf '{}\n' >"${WORK}/biome.json"
   make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
   printf 'const x=1;\n' >"${WORK}/src/app.ts"
-  mkdir -p "${WORK}/data/data"
-  printf '%s\n' "${WORK}/other" "${WORK}/" >"${WORK}/data/data/trusted-project-tools"
+  set_trust_list "${WORK}/other" "${WORK}/"
 
   PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"
   [[ "$(count_tag LOCAL_BIOME)" == "0" ]] || return 1
@@ -227,8 +225,7 @@ count_tag() {
   printf '{}\n' >"${WORK}/biome.json"
   make_shim "${WORK}/node_modules/.bin/biome" "LOCAL_BIOME"
   printf 'const x=1;\n' >"${WORK}/src/app.ts"
-  mkdir -p "${WORK}/data/data"
-  printf '%s\n' "${WORK}" >"${WORK}/data/data/trusted-project-tools"
+  set_trust_list "${WORK}"
   chmod 664 "${WORK}/data/data/trusted-project-tools"
 
   PROJECT_TOOLS=0 run_hook "${WORK}/src/app.ts"

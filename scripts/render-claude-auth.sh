@@ -26,7 +26,7 @@ readonly SECRETS_DIR="${GA_ROOT}/secrets"
 readonly SECRETS_FILE="${SECRETS_DIR}/claude-auth.env"
 readonly AUTH_KEY="CLAUDE_CODE_OAUTH_TOKEN"
 
-# ga_guard_path gates the temp deletes; scripts/ runs in place, so lib/ sits beside this file.
+# ga_guard_path gates the temp delete; scripts/ runs in place, so lib/ sits beside this file.
 # Readability checked first: bash 3.2 under set -e exits on a failed source before any message.
 SELF_DIR="$(dirname -- "${BASH_SOURCE[0]}")"
 readonly PATH_GUARD="${SELF_DIR}/lib/path-guard.sh"
