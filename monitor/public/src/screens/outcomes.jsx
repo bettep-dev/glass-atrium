@@ -577,7 +577,8 @@ function ScreenOutcomes() {
       onData: markFreshO,
       load: (_url, signal) => fetchAttentionO(analyticsPeriod, signal),
     });
-  }, [analyticsPeriod, refreshTick]);
+    // a landed close → read again: a flagged record still counts once closed, which only the server's predicate settles
+  }, [analyticsPeriod, refreshTick, closureState.closedOverrides.size]);
 
   // Detail fetch — reacts to the active row changing on modal open / nav.
   useEffectO(() => {

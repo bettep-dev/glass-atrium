@@ -401,6 +401,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   link to another site opens in a new tab; one to a place in the text or to a
   file path, which led to the Dashboard or to a missing page, reads as plain
   words.
+- The "Needs you" count on Task results follows a caveat closed on the page,
+  where it kept counting the record until the next refresh.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

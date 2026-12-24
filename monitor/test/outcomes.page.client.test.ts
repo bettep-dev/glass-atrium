@@ -306,3 +306,46 @@ describe("a link in a record's body", () => {
     assert.match(followed?.rel ?? "", /\bnoopener\b/);
   });
 });
+
+describe("the needs-you count after a caveat is closed on the page", () => {
+  interface Caveat extends OutcomeRow {
+    review_flag: boolean;
+  }
+  const buildCaveat = (id: number, summary: string, isFlagged = false): Caveat =>
+    ({ ...buildRow(id, "done_with_concerns", summary), review_flag: isFlagged });
+  // the server's own rule: a flag keeps a record with the owner, closed or not
+  const needsOwner = (caveat: Caveat) => caveat.review_flag || caveat.closed_at === null;
+
+  function buildServer(caveats: Caveat[]): Server {
+    return (url, method) => {
+      if (method === "PATCH") {
+        const closed = caveats.find((caveat) => url.pathname === `/api/outcomes/${caveat.id}/close`);
+        assert.ok(closed, url.pathname);
+        closed.closed_at = "2026-06-02T10:00:00.000Z";
+        return answer({ id: closed.id, closed: true, closed_at: closed.closed_at });
+      }
+      if (url.pathname !== "/api/outcomes/search") return answer({});
+      const matched = url.searchParams.has("needs_attention") ? caveats.filter(needsOwner) : caveats;
+      return answer({ rows: matched.map((caveat) => ({ ...caveat })), total: matched.length });
+    };
+  }
+  const getNeedsYouCount = () => Number(/Needs you\s*(\d+)/.exec(document.getElementById("outcomes-status-band")?.textContent ?? "")?.[1]);
+
+  const rows = [
+    { name: "one of two open caveats", caveats: [buildCaveat(7, "first caveat"), buildCaveat(8, "second caveat")], before: 2, after: 1 },
+    { name: "the only open caveat", caveats: [buildCaveat(7, "first caveat")], before: 1, after: 0 },
+    { name: "a caveat on a record that is flagged for review as well", caveats: [buildCaveat(7, "flagged caveat", true)], before: 1, after: 1 },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: Status counts what still needs the owner, without a refresh`, async () => {
+      await openPage(buildServer(row.caveats));
+      assert.equal(getNeedsYouCount(), row.before);
+
+      await press(findButtons(/^Close caveat$/)[0], "Close caveat");
+      await settle();
+
+      assert.equal(getNeedsYouCount(), row.after);
+      assert.equal(findButtons(/^Needs you: .*show them/).length, row.after > 0 ? 1 : 0, "the way to the list stands only while the list has a record");
+    });
+  }
+});
