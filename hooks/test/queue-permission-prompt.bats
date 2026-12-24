@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2030,SC2031,SC2154,SC2312  # BATS_* and run results are set by bats, a helper reads the run it follows; a masked status fails its comparison
-# queue-permission-prompt.bats — the permission hook reports a waiting prompt to the monitor, and says nothing to the
-# host: no output and exit 0 on every path, so the prompt is always answered at the terminal.
+# queue-permission-prompt.bats — the permission hook reports a waiting prompt and its end to the monitor, and says nothing
+# to the host: no output and exit 0 on every path, so the prompt is always answered at the terminal.
 #
 # Every row runs a copy made of the hook and of the files its own loads lead to, nothing else, so a load this suite
 # does not see fails every row. Hermetic: a stand-in monitor on a port the system hands out, a sandbox home.
@@ -12,6 +12,7 @@ GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 HOOK=hooks/queue-permission-prompt.sh
 SESSION=8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13
 TURN=5b0e6d1c-92f4-4a7e-8c35-d1f0a4b7e962
+AGENT='{"agent_id":"a7c3e9f1d2b4c6e8","agent_type":"general-purpose"}'
 # a source or dot command where a command may stand; the word after jq's own dot is an operator, never a path
 LOAD_LINE='(^|[;&|{(!]|then|do|else)[[:space:]]*(source[[:space:]]|\.[[:space:]]+[^[:space:]]*["$/.])'
 # shellcheck source-path=SCRIPTDIR source=lib/queue-monitor-stub.bash
@@ -102,6 +103,21 @@ build_event() {
       hook_event_name: "PermissionRequest", tool_name: $tool, tool_input: $input} + $more'
 }
 
+# <event name> [more fields] → the host's event at an agent's end of a batch, or of its turn, holding text no report may
+build_end() {
+  local more='{}'
+  [[ $# -lt 2 ]] || more="$2"
+  jq -nc --arg session "${SESSION}" --arg turn "${TURN}" --arg name "$1" --argjson more "${more}" \
+    '{session_id: $session, transcript_path: "/srv/t.jsonl", cwd: "/srv/shop", prompt_id: $turn, permission_mode: "default",
+      hook_event_name: $name, last_assistant_message: "unsent",
+      tool_calls: [{tool_name: "Bash", tool_input: {command: "unsent"}, tool_response: "unsent"}]} + $more'
+}
+
+# → the events the install binds this hook to beside the prompt's own, one per line
+get_end_events() {
+  sed -n $'s/^ *"\\([A-Za-z]*\\)\tqueue-permission-prompt\\.sh\t"$/\\1/p' "${GA}/lib/ga-env.sh" | grep -v '^PermissionRequest$'
+}
+
 # <event> [environment entry…] → the hook as the host starts it: the bound command, an absolute path, through a shell
 run_hook() {
   run --separate-stderr env "${@:2}" /bin/sh -c "'${ROOT}/hooks/queue-permission-prompt.sh'" <<<"$1"
@@ -166,6 +182,79 @@ ROWS
   assert_requests "a number for an agent id" 2
 }
 
+@test "every other event the hook is bound to ends the wait of the agent it names, with nothing of what that agent did" {
+  local event more agent count=0
+  start_monitor
+  [[ -n "$(get_end_events)" ]] || {
+    echo "the hook is bound to no event that ends a wait"
+    return 1
+  }
+  while IFS= read -r event; do
+    for more in '{}' "${AGENT}"; do
+      agent="$(jq -c '.agent_id' <<<"${more}")"
+      run_hook "$(build_event WebFetch '{"url":"https://example.com/a"}' "${more}")"
+      run_hook "$(build_end "${event}" "${more}")"
+      assert_silent "${event} ${agent}" || return 1
+      count=$((count + 2))
+      assert_requests "${event} ${agent}" "${count}" || return 1
+      [[ "$(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -r .path)" == /api/queue/permission-prompts/end \
+        && "$(get_report)" == "{\"sessionId\":\"${SESSION}\",\"agentId\":${agent}}" ]] || {
+        echo "${event} ${agent}: $(tail -n 1 "${BATS_TEST_TMPDIR}/requests.log")"
+        return 1
+      }
+    done
+  done <<<"$(get_end_events)"
+}
+
+@test "an end goes out only for an agent whose prompt was reported, and only once" {
+  local event
+  start_monitor
+  event="$(get_end_events | head -n 1)"
+  run_hook "$(build_end "${event}")"
+  assert_requests "an end without a report" 0 || return 1
+  run_hook "$(build_event Bash '{"command":"make"}' "${AGENT}")"
+  run_hook "$(build_end "${event}")"
+  run_hook "$(build_end "${event}" '{"agent_id":"a1d5b7f3e9c20486"}')"
+  run_hook "$(build_end "${event}" '{"agent_id":7}')"
+  assert_silent "a number for an agent id" || return 1
+  assert_requests "the ends of agents without a report" 1 || return 1
+  run_hook "$(build_end "${event}" "${AGENT}")"
+  run_hook "$(build_end "${event}" "${AGENT}")"
+  assert_silent "a second end" || return 1
+  assert_requests "the reported agent's end, twice" 2
+}
+
+@test "an end the monitor gave no answer to is told again at the agent's next event" {
+  local event
+  start_monitor
+  event="$(get_end_events | head -n 1)"
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  set_reply 500 '{"error":"internal"}'
+  run_hook "$(build_end "${event}")"
+  assert_silent "a failing monitor" || return 1
+  set_reply 200 '{"reportId":null}'
+  run_hook "$(build_end "${event}")"
+  run_hook "$(build_end "${event}")"
+  assert_requests "a report, a failed end, its repeat, and an end already told" 3
+}
+
+@test "an end told while its report was still on its way is told again at the agent's next event" {
+  local event
+  start_monitor
+  event="$(get_end_events | head -n 1)"
+  build_end "${event}" >"${BATS_TEST_TMPDIR}/end"
+  # the scan stands between the hook's start and its request
+  printf '%q <%q >/dev/null 2>&1\nexit 0\n' "${ROOT}/${HOOK}" "${BATS_TEST_TMPDIR}/end" >"${ROOT}/scripts/lib/secret-scan.sh"
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  assert_silent "a report overtaken by its end" || return 1
+  [[ "$(jq -r .path "${BATS_TEST_TMPDIR}/requests.log")" == $'/api/queue/permission-prompts/end\n/api/queue/permission-prompts' ]] || {
+    cat "${BATS_TEST_TMPDIR}/requests.log"
+    return 1
+  }
+  run_hook "$(build_end "${event}")"
+  assert_requests "the next event" 3
+}
+
 @test "the report names one short field by tool and leaves out every field it is not sure of" {
   local name tool input want report
   start_monitor
@@ -221,7 +310,7 @@ ROWS
   while IFS='|' read -r name body want; do
     # the scan's own contract: 0 clean, 3 a match, any other status no scan
     printf '{ cat; printf "%%s\\n" "$#"; /usr/bin/env; } >%q\n%s\n' "${seen}" "${body}" >"${scanner}"
-    run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')" report=inherited
+    run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')" report=inherited event=inherited
     assert_silent "${name}" || return 1
     [[ "$(get_report)" == *"\"tool\":\"Write\"${want}}" ]] || {
       echo "${name}: $(get_report)"

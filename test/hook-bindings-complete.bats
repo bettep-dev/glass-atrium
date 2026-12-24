@@ -97,18 +97,22 @@ array_rows() {
   }
 }
 
-@test "the permission hook is bound once, for every tool, with a timeout its own deadline ends inside" {
-  local deadline options
-  [[ "$(array_rows | grep -F queue-permission-prompt.sh)" == $'PermissionRequest\tqueue-permission-prompt.sh\t' ]] || {
-    echo "binding rows: $(array_rows | grep -F queue-permission-prompt.sh)"
+@test "the permission hook is bound once to the prompt and to each end of an agent's work, for every tool, with a timeout its own deadline ends inside" {
+  local deadline event rows options
+  rows="$(array_rows | grep -F queue-permission-prompt.sh | sort)"
+  [[ "${rows}" == "$(printf '%s\tqueue-permission-prompt.sh\t\n' PermissionRequest PostToolBatch Stop SubagentStop)" ]] || {
+    echo "binding rows: ${rows}"
     return 1
   }
   deadline="$(sed -n 's/^readonly REPORT_DEADLINE_S=\([0-9]*\)$/\1/p' "${GA}/hooks/queue-permission-prompt.sh")"
-  options="$(drive_engine get_expected_binding_option_rows | awk -F '\t' '$2 == "queue-permission-prompt.sh" { print $3 }')"
-  jq -e --argjson deadline "${deadline:-null}" '$deadline != null and keys == ["timeout"] and .timeout > $deadline' <<<"${options}" >/dev/null 2>&1 || {
-    echo "deadline=${deadline} options=${options:-none}"
-    return 1
-  }
+  rows="$(drive_engine get_expected_binding_option_rows)"
+  for event in PermissionRequest PostToolBatch Stop SubagentStop; do
+    options="$(awk -F '\t' -v e="${event}" '$1 == e && $2 == "queue-permission-prompt.sh" { print $3 }' <<<"${rows}")"
+    jq -e --argjson deadline "${deadline:-null}" '$deadline != null and keys == ["timeout"] and .timeout > $deadline' <<<"${options}" >/dev/null 2>&1 || {
+      echo "${event}: deadline=${deadline} options=${options:-none}"
+      return 1
+    }
+  done
 }
 
 # Run one engine function inside the initialized engine; stdout = its output.
