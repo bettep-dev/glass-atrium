@@ -593,6 +593,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 | `confirm` | centre, small | min(560px, 92vw) · max-h 86vh · `--radius-card` | opacity + scale 0.97→1, 180ms ease-out |
 
 - Surface: `.detail-panel` = opaque `--overlay-surface` + `--shadow-overlay` + 1px `--line` (guarantees text contrast).
+- Type: `.detail-panel` sets the body step (`--fs-body` / 400 / 1.5, `--ink`, §12.2) → the line its ⓘ sits in never sets the drawer's text.
 - head = card-head: min-height `--card-head-h` 48 including its 1px rule · padding-block (48 − `--ctl-min-h` − 1) / 2 = 7.5 · inline 24 · top-aligned, so a one-line head is exactly 48.
   - `.detail-title` `--fs-title` 600 on a 24 line box (1.5 × `--fs-title`) offset 4 = (32 − 24) / 2 → its first line centres on the 32 close button whether a `.detail-sub` (`--fs-meta` `--faint`) follows or the title wraps; a wrapped title keeps normal leading.
   - close = `btn ghost sm icon` 32×32, the one icon-only close class (`CardInfo` and the Documents viewer use the same).

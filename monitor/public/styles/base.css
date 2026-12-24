@@ -3788,6 +3788,11 @@ a.prose-link:hover {
 	flex-direction: column;
 	max-height: 100%;
 	overflow: hidden;
+	/* the body step in ink → the line an ⓘ sits in (a label, an empty state's title) never sets its drawer's text */
+	font-size: var(--fs-body);
+	font-weight: 400;
+	line-height: 1.5;
+	color: rgb(var(--ink));
 }
 .detail-drawer .detail-panel {
 	width: min(720px, 92vw);
