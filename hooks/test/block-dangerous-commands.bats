@@ -217,6 +217,7 @@ run_hook_command() {
     'split flags, -- marker, two rm invocations@@rm -rf ~/.Trash/a ~/.Trash/b && rm -r -f -- "$HOME/.Trash/c"' # GA-RM[not-executed]: hook payload, never run
     'entry that may be a symlink (rm removes the link only)@@rm -rf ~/.Trash/docs-link' # GA-RM[not-executed]: hook payload, never run
     'stderr redirect@@rm -rf ~/.Trash/x 2>/dev/null' # GA-RM[not-executed]: hook payload on stdin, never run
+    $'entry on a continued line@@rm -rf \\\n  ~/.Trash/x' # GA-RM[not-executed]: hook payload on stdin, never run
   )
   local row
   for row in "${rows[@]}"; do
@@ -258,6 +259,7 @@ run_hook_command() {
     'IFS changed before an unquoted $HOME@@IFS=/; rm -rf $HOME/.Trash/x' # GA-RM[not-executed]: hook payload, never run
     'HOME read from input before the delete@@read HOME; rm -rf $HOME/.Trash/x' # GA-RM[not-executed]: hook payload, never run
     'zsh numeric glob after an entry@@rm -rf ~/.Trash/x <->' # GA-RM[not-executed]: hook payload on stdin, never run
+    $'outside rm after a comment that ends in a backslash@@# note\\\nrm -rf docs\nrm -rf ~/.Trash/x' # GA-RM[not-executed]: hook payload, never run
   )
   local row
   for row in "${rows[@]}"; do
@@ -375,6 +377,73 @@ run_hook_command() {
     [[ "${status}" -eq 2 ]] || { echo "row: ${row#*@@} → status ${status}: ${output}"; return 1; }
     name="$(get_block_row "${output}")" || { echo "row: ${row#*@@} → ${output}"; return 1; }
     [[ "${name}" == "${row%%@@*}" ]] || { echo "row: ${row#*@@} → matched ${name}"; return 1; }
+  done
+}
+
+# GA-RM[not-executed]: test commands are hook payloads on stdin, only pattern-matched and never run
+@test "a listed target blocks when quoted, when the cwd dot has a trailing slash, and when a line break splits the command" {
+  # shellcheck disable=SC2016  # literal $HOME text the hook must judge, never expanded here
+  local rows=(
+    'rm-wipe@@rm -rf "/"'
+    "rm-wipe@@rm -rf '/'"
+    'rm-wipe@@rm -rf "/"*'
+    'rm-wipe@@rm -rf -- "/" && ls'
+    'rm-wipe@@rm -rf "../docs"'
+    'rm-wipe@@rm -rf ./'
+    'rm-wipe@@rm -rf "."'
+    "rm-wipe@@rm -rf './'"
+    'rm-wipe@@rm -rf "."/'
+    $'rm-wipe@@rm -rf \\\n/'
+    $'rm-wipe@@rm -rf \\\n  ~'
+    $'rm-wipe@@rm \\\n  -r \\\n  -f \\\n  "$HOME"'
+    $'rm-wipe@@rm -r\\\nf "/"'
+    $'rm-wipe@@rm -rf \\\n  ./\nls'
+    $'dd-if@@dd \\\n  if=/dev/zero of=/dev/disk0'
+    $'mkfs@@mkfs \\\n  /dev/sdb'
+  )
+  local row name
+  for row in "${rows[@]}"; do
+    run_hook_command "${row#*@@}"
+    [[ "${status}" -eq 2 ]] || { echo "row: ${row#*@@} → status ${status}: ${output}"; return 1; }
+    name="$(get_block_row "${output}")" || { echo "row: ${row#*@@} → ${output}"; return 1; }
+    [[ "${name}" == "${row%%@@*}" ]] || { echo "row: ${row#*@@} → matched ${name}"; return 1; }
+  done
+}
+
+@test "a wipe on a continued line below a command split over thousands of lines is blocked before the deadline" {
+  local payload
+  # shellcheck source-path=SCRIPTDIR source=../lib/bounded-wait.sh
+  source "${BATS_TEST_DIRNAME}/../lib/bounded-wait.sh"
+  payload="$({
+    printf 'curl \\\n'
+    seq -f '  --header "x-row-%05g: 본문" \' 1 2500
+    printf '  http://localhost:1/\nrm -rf \\\n  /' # GA-RM[not-executed]: hook payload on stdin, never run
+  } | jq -Rs '{tool_name:"Bash", tool_input:{command:.}}')"
+  run run_with_deadline 30 bash "${HOOK_SH}" <<<"${payload}"
+  [[ "${status}" -eq 2 && "${output}" == *'"row":"rm-wipe"'* ]] || {
+    echo "status ${status} (${DEADLINE_STATUS} is the deadline): ${output:0:300}"
+    return 1
+  }
+}
+
+# GA-RM[not-executed]: test commands are hook payloads on stdin, only pattern-matched and never run
+@test "a quoted name the shell does not expand, a path below the cwd and a message naming the cwd dot pass" {
+  # shellcheck disable=SC2016  # literal $HOME text the hook must judge, never expanded here
+  local rows=(
+    'double-quoted tilde@@rm -rf "~"'
+    "single-quoted \$HOME@@rm -rf '\$HOME'"
+    'quoted absolute path@@rm -rf "/tmp/build"'
+    'quoted path below the cwd@@rm -rf "./build"'
+    'dot file@@rm -rf .cache'
+    $'path below the cwd on a continued line@@rm -rf \\\n  ./build'
+    $'two commands on lines of their own@@rm -rf build\n/usr/bin/true'
+    'message ending in the cwd dot@@git commit -m "refuse rm -rf ."' # GA-RM[not-executed]: hook payload, never run
+    "message ending in the slashed cwd dot@@git commit -m 'refuse rm -rf ./'" # GA-RM[not-executed]: hook payload, never run
+  )
+  local row
+  for row in "${rows[@]}"; do
+    run_hook_command "${row#*@@}"
+    [[ "${status}" -eq 0 && -z "${output}" ]] || { echo "row: ${row%%@@*} → status ${status}: ${output}"; return 1; }
   done
 }
 

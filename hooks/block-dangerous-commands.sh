@@ -34,7 +34,7 @@ else
 fi
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
-export -n INPUT CMD input
+export -n INPUT CMD JOINED input spelled
 INPUT=$(hook_read_input)
 
 # Fail-closed on a python3-less PATH, but ONLY when there is real input to guard.
@@ -53,9 +53,12 @@ fi
 CMD=$(hook_get_tool_input "${INPUT}" "command")
 
 # Wipe-target set consumed by the order-robust rm flag-run row:
-# root · /* · tilde · $HOME / ${HOME} (optionally double-quoted) · cwd dot · dot-dot.
+# root · /* · dot-dot (each optionally quoted) · tilde · $HOME / ${HOME} (optionally double-quoted) · cwd dot
+# (optionally quoted, any trailing slashes) as the line's last word.
+# Not targets, as the shell expands neither: a quoted tilde, a single-quoted $HOME.
+readonly QUOTE="[\"']"
 # shellcheck disable=SC2016  # literal \$ in an ERE — matches the $HOME text, never expands
-readonly RM_TARGETS='(/($|[^a-zA-Z])|/\*|~|"?\$\{?HOME\}?|\.\s*$|\.\.)'
+readonly RM_TARGETS='('"${QUOTE}"'?(/($|[^a-zA-Z])|/\*|\.\.)|~|"?\$\{?HOME\}?|(\.|'"${QUOTE}"'\./*'"${QUOTE}"')/*\s*$)'
 # Order-robust rm flag-run: any flag order/split, ≥1 r/R flag (or --recursive), long options such as
 # --no-preserve-root anywhere in the run, optional -- end-of-options marker before the target, RM_TARGETS
 # target set. Subsumes the fixed `rm -rf <target>` spellings (verified: the general row alone matches every
@@ -106,17 +109,30 @@ get_matched_row() {
   done
 }
 
-# One grep on the pass path; the per-row lookup runs only once a match is certain.
-# shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
-if printf '%s' "${CMD}" | drain_after grep -qE "${PATTERN}"; then
-  MATCHED_ROW="$(get_matched_row "${CMD}")"
-  if [[ -n "${MATCHED_ROW}" ]]; then
-    # Row names are script literals → the hand-built context stays valid JSON on the jq-less fallback.
-    emit_error "SEC-010" "block" \
-      "Dangerous system command blocked" \
-      "This hook blocks the command whatever the approval; if the user wants it run, ask them to run it themselves" \
-      "{\"row\":\"${MATCHED_ROW}\"}"
-    exit 2
-  fi
+# The command as typed, and with each backslash line break joined as the shell joins it: grep reads line by line,
+# so no row sees both halves of a split command. The typed copy stays, as the shell joins no comment's line to the
+# command below it.
+# awk, not ${CMD//…}: bash 3.2 takes minutes to replace a thousand line breaks. A failed join leaves the typed
+# copy alone.
+SPELLINGS=("${CMD}")
+if [[ "${CMD}" == *\\$'\n'* ]] \
+  && JOINED=$(printf '%s' "${CMD}" | LC_ALL=C awk '{ ORS = sub(/\\$/, "") ? "" : RS } 1' 2>/dev/null); then
+  SPELLINGS+=("${JOINED}")
 fi
+
+# One grep per spelling on the pass path; the per-row lookup runs only once a match is certain.
+for spelled in "${SPELLINGS[@]}"; do
+  # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
+  if printf '%s' "${spelled}" | drain_after grep -qE "${PATTERN}"; then
+    MATCHED_ROW="$(get_matched_row "${spelled}")"
+    if [[ -n "${MATCHED_ROW}" ]]; then
+      # Row names are script literals → the hand-built context stays valid JSON on the jq-less fallback.
+      emit_error "SEC-010" "block" \
+        "Dangerous system command blocked" \
+        "This hook blocks the command whatever the approval; if the user wants it run, ask them to run it themselves" \
+        "{\"row\":\"${MATCHED_ROW}\"}"
+      exit 2
+    fi
+  fi
+done
 exit 0
