@@ -103,6 +103,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   agents. An update keeps a level you set; `Release level`, or the level the
   release ships, follows later releases. A change applies after a session
   restart.
+- On the Queue page the owner can clear a stuck item. `Remove` ends what an
+  ended session left behind (an open decision, or an answer or order it never
+  confirmed) and, for a session that still runs, an answer or order whose
+  delivery failed. `Send to another session` hands the answer recorded for an
+  ended session to one other live session, once. The item's own session then
+  reads a notice that it is closed and approves nothing, and no longer the
+  answer or order; the receiving session reads that another session wrote the
+  question and that only the owner's answer counts, once. This change carries a
+  database migration.
 
 ### Changed
 
