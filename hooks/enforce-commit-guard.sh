@@ -76,7 +76,8 @@ readonly IDX_EXEMPT="(^|[[:space:];&|(])(GIT_INDEX_FILE=${IDX_VALUE}[^;&|]*|expo
 get_git_opts() {
   printf '%s' "([[:space:]]+((-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[[:space:]]+${1}+|-[^[:space:]-][^[:space:]]*|--[A-Za-z]${1}*))+"
 }
-readonly WORD_PIECE="(\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\$\\([^()]*\\)|\`[^\`]*\`|\\\\.|[^[:space:]\"'\`\\\\])"
+readonly QUOTED_PIECE="\"([^\"\\\\]|\\\\.)*\"|'[^']*'|\\\$\\([^()]*\\)|\`[^\`]*\`|\\\\."
+readonly WORD_PIECE="(${QUOTED_PIECE}|[^[:space:]\"'\`\\\\])"
 readonly NEST_PIECE="(${WORD_PIECE}|\\(([^()]|\\([^()]*\\))*\\)|\\{([^{}]|\\{[^{}]*\\})*\\}|\`([^\`\\\\]|\\\\.)*\`)"
 GIT_OPTS_WORD="$(get_git_opts "${WORD_PIECE}")"
 GIT_OPTS_NEST="$(get_git_opts "${NEST_PIECE}")"
@@ -84,6 +85,11 @@ GIT_OPTS_QUOTED="$(get_git_opts "(${NEST_PIECE}|\"([^\"\\\\]|\\\\.|\\\$\\(([^()]
 GIT_OPTS_RUN="$(get_git_opts '[^[:space:]]')"
 readonly GIT_OPTS_WORD GIT_OPTS_NEST GIT_OPTS_QUOTED GIT_OPTS_RUN
 readonly GIT_OPTS="(${GIT_OPTS_QUOTED}|${GIT_OPTS_RUN})"
+# What may stand between a push and its --force: no separator of commands, so the --force of the next command is not
+# read as the push's. A ; & | in quotes, in a $(…) or `…`, or in a redirection such as 2>&1 is no separator. The second
+# reading takes quotes as plain characters, for a push whose text ends inside another command's quotes.
+# Spelling that passes: a separator inside a $(…) nested in another one, ahead of the --force.
+readonly PUSH_ARGS="((${QUOTED_PIECE}|\\\\\"[^\"\\\\]*\\\\\"|[<>]&|&>|[^;&|\"'\`])*[\"']?|[^;&|]*)"
 # GIT-007 pieces: a config key that defines an alias, given by an option or by git's environment
 # variables. git reads the section name in any case.
 # Spellings that pass and still run an alias: one kept in a config file, git's own (git config alias.<name>)
@@ -97,7 +103,7 @@ readonly ALIAS_ENV="GIT_CONFIG_(KEY_[0-9]+=[\"']?|PARAMETERS=[^;&|]*)${ALIAS_KEY
 # parenthesis, quote or backtick — (git checkout .), bash -c "git restore .".
 readonly DOT_END="(\s*([;&|<>]|\$)|\s+(#|[0-9]+[<>]))"
 RULES=(
-  "git\s+push\s+.*--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
+  "git\s+push\s+${PUSH_ARGS}--force|git\s+push\s+-f\b|git\s+push\s+([^;&|]*\s)?-[a-zA-Z]*f|git\s+push\s+([^;&|]*\s)?\+[^[:space:]]${US}GIT-001${US}Force push blocked${US}This hook blocks force push whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+reset\s+--hard|git\s+reset\s+([^;&|]*\s)?--hard${US}GIT-002${US}Hard reset blocked${US}This hook blocks git reset --hard whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+clean\s+-fd|git\s+clean\s+([^;&|]*\s)?(-[a-zA-Z]*f|--force)${US}GIT-003${US}Clean force-delete blocked${US}This hook blocks a forced git clean (-f, -fd, -xfd) whatever the approval; if the user confirms it, ask them to run it themselves"
   "git\s+checkout\s+\.${DOT_END}${US}GIT-004${US}Discard-all blocked${US}This hook blocks git checkout . whatever the approval; if the user confirms it, ask them to run it themselves"
@@ -119,14 +125,17 @@ pattern_compiles() {
 }
 
 # The command as typed, and with each backslash line break joined as the shell joins it: grep and sed read line
-# by line, so no rule sees both halves of a split command. The typed copy stays, as the shell joins no comment's
-# line to the command below it.
+# by line, so no rule sees both halves of a split command. The shell joins no comment's line to the command below
+# it, and a # may also stand in quotes: one copy joins every line, one leaves a line with a word-initial # alone.
 # awk, not ${COMMAND//…}: bash 3.2 takes minutes to replace a thousand line breaks. A failed join leaves the
 # typed copy alone.
 SPELLINGS=("${COMMAND}")
-if [[ "${COMMAND}" == *\\$'\n'* ]] \
-  && JOINED=$(printf '%s' "${COMMAND}" | LC_ALL=C awk '{ ORS = sub(/\\$/, "") ? "" : RS } 1' 2>/dev/null); then
-  SPELLINGS+=("${JOINED}")
+if [[ "${COMMAND}" == *\\$'\n'* ]]; then
+  for skip_comments in 0 1; do
+    JOINED=$(printf '%s' "${COMMAND}" | LC_ALL=C awk -v skip="${skip_comments}" \
+      '{ ORS = !(skip && /(^|[[:space:];&|()])#/) && sub(/\\$/, "") ? "" : RS } 1' 2>/dev/null) || continue
+    [[ "${JOINED}" == "${SPELLINGS[${#SPELLINGS[@]} - 1]}" ]] || SPELLINGS+=("${JOINED}")
+  done
 fi
 
 # Each spelling again with git's global options cut, once per reading of their arguments, so

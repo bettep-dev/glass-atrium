@@ -201,11 +201,45 @@ run_guard() {
 }
 
 @test "a blocked command on the line after a comment that ends in a backslash is blocked, as the shell joins no comment" {
-  run_guard $'# note\\\ngit -C sub reset --hard'
-  [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || {
-    echo "status ${status}: ${GUARD_ERR}"
-    return 1
-  }
+  local cmd
+  for cmd in \
+    $'# note\\\ngit -C sub reset --hard' \
+    $'# note\\\ngit -C sub reset \\\n--hard' \
+    $'ls # note\\\ngit -C sub reset --ha\\\nrd' \
+    $'git log --grep "a #b" \\\n  -1 && git reset \\\n  --hard'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-002"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
+}
+
+@test "a force option is tied to its own push: another command's passes, the push's own blocks past a quoted separator" {
+  local cmd
+  for cmd in \
+    'git push origin fix/x && npm publish --force' \
+    $'git push origin fix/x && \\\n  npm publish --force' \
+    'git push origin "fix/x"; docker rmi "a" --force' \
+    'git push origin fix/x | tee log --force'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 0 && -z "${GUARD_ERR}" ]] || { echo "${cmd} → status ${status}: ${GUARD_ERR}"; return 1; }
+  done
+  # shellcheck disable=SC2016  # literal $(…) text for the guard
+  for cmd in \
+    'git push origin fix/x "--force"' \
+    'git push --force-with-lease origin fix/x' \
+    'git push -o "ci.skip;a|b" origin fix/x --force' \
+    'git push origin $(git branch | head -1) --force' \
+    'git push origin fix/x 2>&1 --force' \
+    'bash -c "git push -o \"a;b\" origin fix/x --force"' \
+    'npm ci && git push origin fix/x --force'; do
+    run_guard "${cmd}"
+    [[ "${status}" -eq 2 && "${GUARD_ERR}" == *'"error_code":"GIT-001"'* ]] || {
+      echo "${cmd} → status ${status}: ${GUARD_ERR}"
+      return 1
+    }
+  done
 }
 
 @test "an ordinary command split over lines, or two commands on lines of their own, is not blocked" {
