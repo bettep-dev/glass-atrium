@@ -3,7 +3,7 @@
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.resume.test.ts
 // A fake launcher runs /bin/sh in place of `claude` and counts every spawn; sweeps are scoped to this file's sessions.
 
-import test, { after, before, describe } from "node:test";
+import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -15,7 +15,7 @@ import "dotenv/config";
 
 import type { QueueDelivery, QueueItemStatus, QueueSessionState } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
-import { ackItem } from "../src/server/queue/delivery.js";
+import { ackItem, claimPendingItems } from "../src/server/queue/delivery.js";
 import { buildResumePayload } from "../src/server/queue/envelope.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { createImage } from "../src/server/queue/images.js";
@@ -227,6 +227,20 @@ async function runPasses(harness: ResumeHarness, count: number): Promise<void> {
   await Promise.all(harness.captures);
 }
 
+/** Moves the pass's clock and the pull's together: a pull reads the process clock, a pass the harness's. */
+function passTime(t: TestContext, harness: ResumeHarness, ms: number): void {
+  harness.clock.ms += ms;
+  t.mock.timers.setTime(harness.clock.ms);
+}
+
+/** A live session's pull whose reply is lost, then one pass after `ms`; returns how many items it claimed. */
+async function missPull(t: TestContext, harness: ResumeHarness, sessionId: string, ms: number): Promise<number> {
+  const claims = await claimPendingItems(sessionId);
+  passTime(t, harness, ms);
+  await runPasses(harness, 1);
+  return claims.length;
+}
+
 async function getSkipReason(itemId: bigint) {
   return (await getOwnerItemOrThrow(Number(itemId))).skipReason;
 }
@@ -357,6 +371,24 @@ describe("automatic resume of an exited session", () => {
     assert.deepEqual(beforeResend, { spawns: 1, status: "resume_pending", skip: { kind: "resume_used" } });
     assert.equal(harness.fake.calls.length, 2);
     assert.deepEqual((await getResumeRows(itemId)).map((row) => row.attempt), [1, 2]);
+  });
+
+  test("an item offered to its live session twice gets one automatic resume once that session ends, not one per delivery", async (t) => {
+    const sessionId = await seedLiveSession(newFixtureDir("offered-again"));
+    const itemId = await seedItem(sessionId, "answered");
+    const harness = buildHarness([sessionId]);
+    t.mock.timers.enable({ apis: ["Date"], now: harness.clock.ms });
+    const claimed = [await missPull(t, harness, sessionId, 11 * MINUTE_MS), await missPull(t, harness, sessionId, 11 * MINUTE_MS)];
+    await setExited(sessionId);
+    await runPasses(harness, 2);
+    // the resumed process registered, then exited again without an ack; its deadline passes
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { resumeAwaitingRegisterAt: null } });
+    passTime(t, harness, 31 * MINUTE_MS);
+
+    await runPasses(harness, 3);
+
+    assert.deepEqual([claimed, harness.fake.calls.length], [[1, 1], 1]);
+    assert.deepEqual((await getResumeRows(itemId)).map((row) => row.attempt), [1]);
   });
 
   test("an item whose attempt already used its automatic resume does not hold back a fresh item of the same session", async () => {
@@ -500,6 +532,24 @@ describe("pre-spawn re-read", () => {
     assert.equal(harness.fake.calls.length, 0);
     assert.deepEqual(routes, [["resume", "aborted", "session_returned"]]);
     assert.equal(await getStatus(itemId), "answered");
+  });
+
+  test("a resume aborted because its session returned holds no window and is no miss: the item lapses with its pull and is offered three times", async (t) => {
+    const identity = await spawnLiveProcess();
+    const cwd = newFixtureDir("aborted-window");
+    const sessionId = await seedSession({ cwd, identity });
+    const itemId = await seedItem(sessionId, "resume_pending");
+    const register = () => registerSession({ sessionId, pid: identity.pid, cwd }, dir.home).then(() => undefined);
+    const harness = buildHarness([sessionId], undefined, { hooks: { beforeReread: register } });
+    t.mock.timers.enable({ apis: ["Date"], now: harness.clock.ms });
+    await runPasses(harness, 1);
+
+    const misses: Array<[number, QueueItemStatus]> = [];
+    // the aborted row's own deadline, 30 minutes on, is ahead at the first miss and past at the second
+    for (const minutes of [11, 20, 11]) misses.push([await missPull(t, harness, sessionId, minutes * MINUTE_MS), await getStatus(itemId)]);
+
+    assert.deepEqual((await getResumeRows(itemId)).map((row) => row.result), ["aborted"]);
+    assert.deepEqual(misses, [[1, "answered"], [1, "answered"], [1, "unacked"]]);
   });
 
   test("a session registering in the worktree after the claim stops the spawn, aborts the row as shared worktree and leaves the attempt used", async () => {

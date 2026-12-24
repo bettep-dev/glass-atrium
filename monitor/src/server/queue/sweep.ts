@@ -1,19 +1,19 @@
 // Database-driven sweep pass: the worktree root refresh, the stale / exited rule on live and stale rows, the automatic
 // resume of exited sessions, the withdrawal of a secret-approval item whose request is gone, then overdue and exited-row
-// item moves and the relay lapse. An answered item waits for its session's pull.
+// item moves and the relay lapse. An answered item waits for its session's pull; a missed one goes back to answered.
 // No delivery window lives in a process timer → a restart loses nothing.
 // Every transaction touching items locks the registry row first (registry.ts lock order).
 
 import { readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 
-import type { Prisma, QueueImageType, QueueItemKind, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../../generated/prisma/client.js";
+import type { Prisma, QueueImageType, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { logger } from "../logger.js";
 import { buildResumePayload } from "./envelope.js";
 import { deleteImageFile, getImagePath, getStoredImageId, getUnusedCutoff } from "./images.js";
-import { lockSession, putFailedProbes } from "./registry.js";
+import { DELIVERY_RULE_SELECT, buildMissedApprovalWhere, getDeliveryState, lockSession, putFailedProbes } from "./registry.js";
 import { RELAY } from "./relay.js";
 import { type ResumeClaim, claimResume, findClaimableSessionIds, getRereadOutcome, putSpawnAborted, putSpawnFailed, putWorktreeRoots } from "./resume-claim.js";
 import { type ResumeDeps, SESSION_ID_SHAPE, startResumeSpawn } from "./resume-spawn.js";
@@ -62,12 +62,8 @@ interface ScanApprovalItem {
   secretRequestId: string | null;
 }
 
-interface SettleItem {
-  id: bigint;
-  kind: QueueItemKind;
-  status: QueueItemStatus;
-  deliveries: Array<{ route: string; ackDeadlineAt: Date }>;
-}
+const SETTLE_SELECT = { id: true, kind: true, ...DELIVERY_RULE_SELECT } satisfies Prisma.QueueItemSelect;
+type SettleItem = Prisma.QueueItemGetPayload<{ select: typeof SETTLE_SELECT }>;
 
 /** Resume claims run before the settle step → an item turned resume-pending in this pass resumes on the next one. */
 export async function runSweepPass(deps: SweepDeps): Promise<void> {
@@ -199,7 +195,7 @@ function findOpenScanApprovals(deps: SweepDeps, afterId: bigint | undefined): Pr
 
 async function settleItems(deps: SweepDeps): Promise<void> {
   const candidates = await getPrisma().queueItem.findMany({
-    where: { ...getScopeWhere(deps), OR: [{ status: { in: ACK_WAITING } }, { status: { in: EXITED_MOVABLE }, session: { state: "exited" } }] },
+    where: { ...getScopeWhere(deps), OR: [{ status: { in: ACK_WAITING } }, { status: { in: EXITED_MOVABLE }, session: { state: "exited" } }, buildMissedApprovalWhere(deps.now())] },
     select: { sessionId: true },
     distinct: ["sessionId"],
     take: BATCH_LIMIT,
@@ -217,7 +213,7 @@ async function settleSessionItems(sessionId: string, now: Date): Promise<void> {
     const session = await tx.queueSession.findUniqueOrThrow({ where: { sessionId }, select: { state: true, exitReason: true, lastSeenAt: true } });
     const items: SettleItem[] = await tx.queueItem.findMany({
       where: { sessionId, status: { in: ["delivering", ...EXITED_MOVABLE] } },
-      select: { id: true, kind: true, status: true, deliveries: { orderBy: { id: "desc" }, take: 1, select: { route: true, ackDeadlineAt: true } } },
+      select: SETTLE_SELECT,
     });
     for (const item of items) {
       const data = item.kind === "relay" ? getRelaySettlement(item, session, now) : toStatusData(getSettledStatus(item, session.state === "exited", now));
@@ -243,15 +239,17 @@ function isRelayLapsed(session: SettleSession, now: Date): boolean {
 }
 
 /**
- * - delivering or held past its latest deadline on a live or stale row → unacked (Resend open, a late ack still delivers)
- * - delivering on an exited row → resume-pending, except a resume delivery before its deadline (its attempt is in flight)
+ * - live or stale row, delivering or held with no ack window open → answered, so the next pull claims it again under a new msg id
+ * - the same item, its offers spent or its approval overdue → unacked (Resend open, a late ack still delivers); an overdue approval waiting as answered too
+ * - delivering on an exited row → resume-pending, except inside a resume's window (its attempt is in flight)
  * - answered · unacked · held · expired on an exited row → resume-pending
  */
 function getSettledStatus(item: SettleItem, isExited: boolean, now: Date): QueueItemStatus | null {
-  const latest = item.deliveries[0];
-  const isPastDeadline = latest === undefined || latest.ackDeadlineAt <= now;
-  if (isExited) return item.status === "delivering" && !isPastDeadline && latest?.route === "resume" ? null : "resume_pending";
-  return ACK_WAITING.includes(item.status) && isPastDeadline ? "unacked" : null;
+  const delivery = getDeliveryState(item, now);
+  if (isExited) return item.status === "delivering" && delivery.isResumeWindowOpen ? null : "resume_pending";
+  if (item.status === "answered") return delivery.isApprovalOverdue ? "unacked" : null;
+  if (!ACK_WAITING.includes(item.status) || delivery.isWindowOpen) return null;
+  return delivery.isSpent || delivery.isApprovalOverdue ? "unacked" : "answered";
 }
 
 async function getDirectoryNames(dir: string): Promise<string[]> {

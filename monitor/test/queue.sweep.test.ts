@@ -17,6 +17,7 @@ import type { Prisma, QueueDelivery, QueueDeliveryRoute, QueueItemStatus, QueueS
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { buildClaudeChildEnv } from "../src/server/queue/child-env.js";
+import { claimPendingItems } from "../src/server/queue/delivery.js";
 import { QueueEnvironmentError } from "../src/server/queue/errors.js";
 import { UNUSED_IMAGE_TTL_MS, createImage, createSessionUpload } from "../src/server/queue/images.js";
 import { createItem } from "../src/server/queue/items.js";
@@ -121,7 +122,7 @@ async function seedSession(seed: SessionSeed = {}): Promise<string> {
   return sessionId;
 }
 
-async function seedItem(sessionId: string, status: QueueItemStatus, nextAttempt = 1): Promise<bigint> {
+async function seedItem(sessionId: string, status: QueueItemStatus, overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Promise<bigint> {
   const item = await getPrisma().queueItem.create({
     data: {
       kind: "report",
@@ -130,17 +131,19 @@ async function seedItem(sessionId: string, status: QueueItemStatus, nextAttempt 
       body: "Sweep finished with 3 stale branches.",
       status,
       answerText: "Delete the stale branches.",
-      nextAttempt,
       answeredAt: new Date(),
+      ...overrides,
     },
   });
   return item.id;
 }
 
-async function seedDelivery(itemId: bigint, route: QueueDeliveryRoute, deadlineOffsetMs: number): Promise<void> {
+type DeliveryOverrides = Partial<Pick<QueueDelivery, "attempt" | "result" | "abortReason">>;
+
+async function seedDelivery(itemId: bigint, route: QueueDeliveryRoute, deadlineOffsetMs: number, overrides: DeliveryOverrides = {}): Promise<void> {
   const deadline = new Date(Date.now() + deadlineOffsetMs);
   await getPrisma().queueDelivery.create({
-    data: { msgId: randomUUID(), itemId, route, attempt: 1, result: "sent", sentAt: new Date(deadline.getTime() - 10 * MINUTE_MS), ackDeadlineAt: deadline },
+    data: { msgId: randomUUID(), itemId, route, attempt: 1, result: "sent", sentAt: new Date(deadline.getTime() - 10 * MINUTE_MS), ackDeadlineAt: deadline, ...overrides },
   });
 }
 
@@ -231,11 +234,11 @@ describe("stale / exited rule", () => {
 
 describe("sweep moves of delivering and deviating items", () => {
   const rows: Array<{ name: string; state: QueueSessionState; status: QueueItemStatus; route?: QueueDeliveryRoute; deadlineOffsetMs?: number; expected: QueueItemStatus }> = [
-    { name: "pull delivery past its deadline on a live row → unacked", state: "live", status: "delivering", route: "pull", deadlineOffsetMs: -MINUTE_MS, expected: "unacked" },
+    { name: "pull delivery past its deadline on a live row → answered", state: "live", status: "delivering", route: "pull", deadlineOffsetMs: -MINUTE_MS, expected: "answered" },
     { name: "socket delivery before its deadline on a live row stays", state: "live", status: "delivering", route: "socket", deadlineOffsetMs: MINUTE_MS, expected: "delivering" },
-    { name: "socket delivery past its deadline on a stale row → unacked", state: "stale", status: "delivering", route: "socket", deadlineOffsetMs: -MINUTE_MS, expected: "unacked" },
-    { name: "held past its latest delivery's deadline on a live row → unacked", state: "live", status: "held", route: "socket", deadlineOffsetMs: -MINUTE_MS, expected: "unacked" },
-    { name: "held past its latest delivery's deadline on a stale row → unacked", state: "stale", status: "held", route: "socket", deadlineOffsetMs: -MINUTE_MS, expected: "unacked" },
+    { name: "socket delivery past its deadline on a stale row → answered", state: "stale", status: "delivering", route: "socket", deadlineOffsetMs: -MINUTE_MS, expected: "answered" },
+    { name: "held past its latest delivery's deadline on a live row → answered", state: "live", status: "held", route: "socket", deadlineOffsetMs: -MINUTE_MS, expected: "answered" },
+    { name: "held past its latest delivery's deadline on a stale row → answered", state: "stale", status: "held", route: "socket", deadlineOffsetMs: -MINUTE_MS, expected: "answered" },
     { name: "held before its latest delivery's deadline on a live row stays", state: "live", status: "held", route: "socket", deadlineOffsetMs: MINUTE_MS, expected: "held" },
     { name: "socket delivery past its deadline on an exited row → resume-pending", state: "exited", status: "delivering", route: "socket", deadlineOffsetMs: -MINUTE_MS, expected: "resume_pending" },
     { name: "socket delivery before its deadline on an exited row → resume-pending", state: "exited", status: "delivering", route: "socket", deadlineOffsetMs: MINUTE_MS, expected: "resume_pending" },
@@ -258,6 +261,76 @@ describe("sweep moves of delivering and deviating items", () => {
       assert.equal(await getStatus(itemId), row.expected, row.name);
     });
   }
+});
+
+describe("what the deliveries of an item's current attempt decide", () => {
+  type DeliverySeed = DeliveryOverrides & { route: QueueDeliveryRoute; deadlineOffsetMs: number };
+  const MISSED: DeliverySeed = { route: "pull", deadlineOffsetMs: -MINUTE_MS };
+  const OPEN: DeliverySeed = { route: "pull", deadlineOffsetMs: MINUTE_MS };
+  const HOUR_MS = 60 * MINUTE_MS;
+  const buildApproval = (answeredAgoMs: number): Partial<Prisma.QueueItemUncheckedCreateInput> => ({
+    kind: "decision",
+    options: [
+      { code: "R1", label: "Drop the table", pros: "frees 40 GB", cons: "no undo" },
+      { code: "R2", label: "Keep it", pros: "safe", cons: "disk stays full" },
+    ],
+    recommendedCode: "R2",
+    answerCode: "R1",
+    isApprovalClass: true,
+    answeredAt: new Date(Date.now() - answeredAgoMs),
+  });
+  const PAST_HOUR = buildApproval(HOUR_MS + MINUTE_MS);
+  const rows: Array<{ name: string; state?: QueueSessionState; status?: QueueItemStatus; item?: Partial<Prisma.QueueItemUncheckedCreateInput>; deliveries: DeliverySeed[]; expected: QueueItemStatus }> = [
+    { name: "two missed → answered", deliveries: [MISSED, MISSED], expected: "answered" },
+    { name: "three missed → unacked", deliveries: [MISSED, MISSED, MISSED], expected: "unacked" },
+    { name: "four missed, one of them after the session returned → unacked", deliveries: [MISSED, MISSED, MISSED, MISSED], expected: "unacked" },
+    { name: "three missed, answered again by the session's return → stays answered for one more delivery", status: "answered", deliveries: [MISSED, MISSED, MISSED], expected: "answered" },
+    { name: "two missed and a later one inside its window → stays delivering", deliveries: [MISSED, MISSED, OPEN], expected: "delivering" },
+    { name: "an earlier attempt's misses count for nothing after a Resend", item: { nextAttempt: 2 }, deliveries: [MISSED, MISSED, { ...MISSED, attempt: 2 }], expected: "answered" },
+    { name: "an aborted resume whose deadline is ahead opens no window", deliveries: [{ route: "resume", deadlineOffsetMs: 20 * MINUTE_MS, result: "aborted", abortReason: "session_returned" }, MISSED], expected: "answered" },
+    { name: "a failed resume past its deadline is no miss", deliveries: [{ route: "resume", deadlineOffsetMs: -MINUTE_MS, result: "failed" }, MISSED, MISSED], expected: "answered" },
+    { name: "an approval missed inside the hour after its answer → answered", item: buildApproval(HOUR_MS - MINUTE_MS), deliveries: [MISSED], expected: "answered" },
+    { name: "an approval missed past the hour → unacked", item: PAST_HOUR, deliveries: [MISSED], expected: "unacked" },
+    { name: "an approval missed and waiting answered past the hour on a live row → unacked", status: "answered", item: PAST_HOUR, deliveries: [MISSED], expected: "unacked" },
+    { name: "an approval missed and waiting answered past the hour on a stale row → unacked", state: "stale", status: "answered", item: PAST_HOUR, deliveries: [MISSED], expected: "unacked" },
+    { name: "an approval missed past the hour on an exited row → resume-pending, for its one automatic resume", state: "exited", status: "answered", item: PAST_HOUR, deliveries: [MISSED], expected: "resume_pending" },
+    { name: "an approval never delivered stays answered past the hour", status: "answered", item: PAST_HOUR, deliveries: [], expected: "answered" },
+    { name: "an approval missed only before the owner's Resend stays answered past the hour", status: "answered", item: { ...PAST_HOUR, nextAttempt: 2 }, deliveries: [MISSED], expected: "answered" },
+    { name: "an approval missed once, its later delivery inside its window past the hour → stays delivering", item: PAST_HOUR, deliveries: [MISSED, OPEN], expected: "delivering" },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const sessionId = await seedSession({ state: row.state });
+      const itemId = await seedItem(sessionId, row.status ?? "delivering", row.item);
+      for (const { route, deadlineOffsetMs, ...overrides } of row.deliveries) await seedDelivery(itemId, route, deadlineOffsetMs, overrides);
+
+      await runSweepPass(buildDeps([sessionId]));
+
+      assert.equal(await getStatus(itemId), row.expected, row.name);
+    });
+  }
+
+  test("a session that registers again after its third miss is offered the item once more, and that miss ends the offering again", async (t) => {
+    const identity = await spawnLiveProcess();
+    const sessionId = await seedSession(identity);
+    const itemId = await seedItem(sessionId, "answered");
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const missDelivery = async (): Promise<[number, QueueItemStatus]> => {
+      const claims = await claimPendingItems(sessionId);
+      t.mock.timers.tick(11 * MINUTE_MS);
+      await runSweepPass(buildDeps([sessionId]));
+      return [claims.length, await getStatus(itemId)];
+    };
+
+    const beforeReturn = [await missDelivery(), await missDelivery(), await missDelivery(), await missDelivery()];
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+    await runSweepPass(buildDeps([sessionId]));
+    await registerSession({ sessionId, pid: identity.pid, cwd: dir.cwd }, dir.home);
+    const afterReturn = [await missDelivery(), await missDelivery()];
+
+    assert.deepEqual(beforeReturn, [[1, "answered"], [1, "answered"], [1, "unacked"], [0, "unacked"]]);
+    assert.deepEqual(afterReturn, [[1, "unacked"], [0, "unacked"]]);
+  });
 });
 
 describe("a failure of one session in a pass", () => {
@@ -332,9 +405,10 @@ describe("a failure of one session in a pass", () => {
 
 describe("relay settlement", () => {
   const DAY_MS = 24 * 60 * MINUTE_MS;
-  const rows: Array<{ name: string; recipient: SessionSeed; status: QueueItemStatus; route?: QueueDeliveryRoute; expected: QueueItemStatus }> = [
+  const rows: Array<{ name: string; recipient: SessionSeed; status: QueueItemStatus; missedCount?: number; expected: QueueItemStatus }> = [
     { name: "an undelivered relay on a row that died stays answered and never turns resume-pending", recipient: { state: "exited", exitReason: "dead" }, status: "answered", expected: "answered" },
-    { name: "a relay claim past its deadline on an exited row turns unacked, never resume-pending", recipient: { state: "exited", exitReason: "dead" }, status: "delivering", route: "pull", expected: "unacked" },
+    { name: "a relay claim past its deadline on an exited row goes back to answered, never resume-pending", recipient: { state: "exited", exitReason: "dead" }, status: "delivering", missedCount: 1, expected: "answered" },
+    { name: "a relay missed three times on an exited row turns unacked, never resume-pending", recipient: { state: "exited", exitReason: "dead" }, status: "delivering", missedCount: 3, expected: "unacked" },
     { name: "a relay on a replaced row lapses at the next pass", recipient: { state: "exited", exitReason: "replaced" }, status: "answered", expected: "withdrawn" },
     { name: "an unacked relay on a row ended past the lapse bound lapses", recipient: { state: "exited", exitReason: "ended", lastSeenAt: new Date(Date.now() - 3 * DAY_MS - MINUTE_MS) }, status: "unacked", expected: "withdrawn" },
     { name: "a relay on a row ended inside the lapse bound stays", recipient: { state: "exited", exitReason: "ended", lastSeenAt: new Date(Date.now() - 3 * DAY_MS + 60 * MINUTE_MS) }, status: "answered", expected: "answered" },
@@ -347,7 +421,7 @@ describe("relay settlement", () => {
       const { id: itemId } = await getPrisma().queueItem.create({
         data: { kind: "relay", sessionId: recipientId, fromSessionId: senderId, relayHop: 0, title: "Lint is green", body: "Lint is green on feature/queue-mcp.", status: row.status },
       });
-      if (row.route !== undefined) await seedDelivery(itemId, row.route, -MINUTE_MS);
+      for (let missed = 0; missed < (row.missedCount ?? 0); missed += 1) await seedDelivery(itemId, "pull", -MINUTE_MS);
 
       await runSweepPass(buildDeps([senderId, recipientId]));
 
@@ -358,7 +432,7 @@ describe("relay settlement", () => {
 });
 
 describe("scheduler start sweep", () => {
-  test("a scheduler started after a restart moves an overdue delivering item to unacked in its start pass", async () => {
+  test("a scheduler started after a restart moves an overdue delivering item back to answered in its start pass", async () => {
     const sessionId = await seedSession();
     const itemId = await seedItem(sessionId, "delivering");
     await seedDelivery(itemId, "pull", -MINUTE_MS);
@@ -366,7 +440,7 @@ describe("scheduler start sweep", () => {
     const scheduler = startQueueScheduler(buildDeps([sessionId]), 60 * MINUTE_MS);
     await scheduler.stop();
 
-    assert.equal(await getStatus(itemId), "unacked");
+    assert.equal(await getStatus(itemId), "answered");
   });
 });
 
