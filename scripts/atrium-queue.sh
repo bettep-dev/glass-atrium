@@ -285,13 +285,17 @@ withdraw_item() {
 }
 
 pull_pending() {
-  local result claims next
+  local result claims reason next
   result="$(get_result queue_pull_pending)"
   claims="$(jq -c '.claims' <<<"${result}")"
   if [[ "${claims}" == '[]' ]]; then
     printf 'no owner answer or message waits for this session\n'
   else
     print_claims "${claims}"
+  fi
+  reason="$(jq -r '.stoppedEarly | objects | .message' <<<"${result}")"
+  if [[ -n "${reason}" ]]; then
+    printf 'the pull stopped early (%s): follow the steps above, then run pending again for what it did not reach; an item lost on the way may be offered again after its ack window\n' "${reason}"
   fi
   next="$(jq -r '.next' <<<"${result}")"
   printf 'next: %s\n' "${next}"
