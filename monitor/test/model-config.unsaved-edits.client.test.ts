@@ -105,7 +105,7 @@ async function openModelsPage(t: TestContext) {
     ScreenModelConfig,
     QueueNav: IDLE_QUEUE_NAV,
     TweaksPanel,
-    useTweaks: () => [{ density: "comfortable", accent: "#3b82f6" }, () => undefined],
+    useTweaks: () => [{ density: "comfortable" }, () => undefined],
     HealthModel: { foldHarness: () => ({ status: "loading" }) },
   });
   await React.act(async () => {

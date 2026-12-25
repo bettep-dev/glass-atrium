@@ -1,5 +1,5 @@
 // DetailSurface read in a real browser: the overlay head is the 48 card-head with its title on the close button, its text keeps one type,
-// and the focus trap's selector, matched by the browser, enters at controls that can take focus.
+// the focus trap's selector, matched by the browser, enters at controls that can take focus, and a mouse press closes it only from the page beside it.
 // Runner: npx tsx --test test/ui.detail-surface.e2e.test.ts — needs an installed chromium; no network, no app server.
 import test, { after, before, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -10,10 +10,11 @@ import vm from "node:vm";
 import type { Browser, Page } from "playwright";
 import { chromium } from "playwright";
 
-import { createReactStub, getHtml, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { createReactStub, getHtml, loadScreenModule, renderScreen, transformClientScript, type RenderedNode } from "./lib/render-screen.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STYLES = resolve(HERE, "..", "public", "styles");
+const VENDOR = resolve(HERE, "..", "public", "assets", "vendor", "npm");
 
 const ui = await loadScreenModule(resolve(HERE, "../public/src/ui.jsx"));
 const React = ui.React as { createElement: (type: unknown, props: unknown, ...children: unknown[]) => unknown; Fragment: unknown };
@@ -198,6 +199,51 @@ describe("the focus trap enters at controls that can take focus", () => {
 
     test(`${sheet.name} last: Shift+Tab into the sheet lands on the last enabled control`, async () => {
       assert.equal(await getEntry(sheet.id, true), `${sheet.id}-last`);
+    });
+  }
+});
+
+describe("a mouse press closes a drawer only when it starts and ends on the page beside it", () => {
+  // page-side source as text → tsx never wraps its callback in __name(), which the page lacks
+  const MOUNT = `const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(React.createElement(UI.DetailSurface, { open: true, title: "Task record", onClose: () => root.render(null) },
+      React.createElement("p", null, "The run stopped at its tool-use cap and left two files unwritten.")));`;
+
+  // the shipped component on the shipped React → the browser itself decides which node a drag clicks
+  async function openDrawer(): Promise<Page> {
+    const page = await openPage('<div id="root"></div>');
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.addScriptTag({ path: resolve(VENDOR, "react@18.3.1/react.production.min.js") });
+    await page.addScriptTag({ path: resolve(VENDOR, "react-dom@18.3.1/react-dom.production.min.js") });
+    await page.addScriptTag({ content: await transformClientScript(resolve(HERE, "../public/src/ui.jsx")) });
+    await page.addScriptTag({ content: MOUNT });
+    await page.getByRole("dialog").waitFor();
+    // the drawer slides in → its text has its place only once the slide has ended
+    await page.evaluate(() => Promise.all(document.getAnimations().map((animation) => animation.finished)));
+    return page;
+  }
+
+  const rows = [
+    { name: "text selected in the drawer and let go on the page beside it", from: "text", to: "beside", isOpen: true },
+    { name: "a press on the page beside it let go inside the drawer", from: "beside", to: "text", isOpen: true },
+    { name: "a press on the page beside it let go further along the same page", from: "beside", to: "edge", isOpen: false },
+  ] as const;
+
+  for (const row of rows) {
+    test(`${row.name}: the drawer ${row.isOpen ? "stays open" : "closes"}`, async () => {
+      const page = await openDrawer();
+      const text = (await page.getByText("The run stopped").boundingBox())!;
+      const y = text.y + text.height / 2;
+      const spots = { text: text.x + 80, beside: 60, edge: 20 };
+
+      await page.mouse.move(spots[row.from], y);
+      await page.mouse.down();
+      await page.mouse.move(spots[row.to], y, { steps: 5 });
+      await page.mouse.up();
+      const openCount = await page.getByRole("dialog").count();
+      await page.close();
+
+      assert.equal(openCount, row.isOpen ? 1 : 0);
     });
   }
 });

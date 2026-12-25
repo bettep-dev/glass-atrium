@@ -1,5 +1,5 @@
 // Remote device fetch: on the remote page every same-origin mutation carries the device's CSRF value in one shared place,
-// read once from the session route; the Mac's loopback page keeps the browser's own fetch.
+// read once from the session route, and the gate's 401 opens the sign-in page; the Mac's loopback page keeps the browser's own fetch.
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -19,28 +19,29 @@ interface SentRequest {
 }
 
 interface FakeWindow {
-  location: { protocol: string; origin: string };
+  location: { protocol: string; origin: string; replace: (url: string) => void };
   fetch: (input: string, init?: RequestInit) => Promise<Response>;
 }
 
 const ui = await loadScreenModule(UI_SRC, { Headers, URL, Request, Response });
 const installRemoteFetch = ui.installRemoteFetch as (win: FakeWindow) => void;
 
-/** Browser stand-in: records every request the page sends; the session route answers with `sessionStatus`. */
-function createRemoteWindow(sessionStatuses: number[] = [200]): { win: FakeWindow; sent: SentRequest[] } {
+/** Browser stand-in: records every request the page sends and every page it opens; the session route answers with `sessionStatuses`, any other with `status`. */
+function createRemoteWindow(sessionStatuses: number[] = [200], status = 200): { win: FakeWindow; sent: SentRequest[]; opened: string[] } {
   const sent: SentRequest[] = [];
+  const opened: string[] = [];
   const statuses = [...sessionStatuses];
   const win: FakeWindow = {
-    location: { protocol: "https:", origin: REMOTE_ORIGIN },
+    location: { protocol: "https:", origin: REMOTE_ORIGIN, replace: (url) => opened.push(url) },
     fetch: async (input, init = {}) => {
       sent.push({ url: String(input), method: (init.method ?? "GET").toUpperCase(), headers: new Headers(init.headers) });
-      if (String(input) !== SESSION_URL) return new Response("{}", { status: 200 });
-      const status = statuses.shift() ?? 200;
-      const body = status === 200 ? { csrf: CSRF_VALUE, device: { id: "3", label: "Pixel 8" } } : { error: "not_registered" };
-      return new Response(JSON.stringify(body), { status });
+      if (String(input) !== SESSION_URL) return new Response("{}", { status });
+      const sessionStatus = statuses.shift() ?? 200;
+      const body = sessionStatus === 200 ? { csrf: CSRF_VALUE, device: { id: "3", label: "Pixel 8" } } : { error: "not_registered" };
+      return new Response(JSON.stringify(body), { status: sessionStatus });
     },
   };
-  return { win, sent };
+  return { win, sent, opened };
 }
 
 describe("remote page fetch adds the device CSRF value to same-origin mutations only", () => {
@@ -90,9 +91,30 @@ test("a failed session read sends no mutation and is read again by the next one"
   );
 });
 
+describe("only a 401 from the page's own origin opens the sign-in page, and the caller always gets the answer's status", () => {
+  const rows = [
+    { name: "a refused read opens it", url: "/api/health", method: "GET", status: 401, expected: ["/sign-in.html"] },
+    { name: "a refused mutation opens it", url: "/api/model-config", method: "PUT", status: 401, expected: ["/sign-in.html"] },
+    { name: "a denied route stays", url: "/api/health", method: "GET", status: 403, expected: [] },
+    { name: "a rate limit stays", url: "/api/health", method: "GET", status: 429, expected: [] },
+    { name: "a failed device lookup stays", url: "/api/health", method: "GET", status: 503, expected: [] },
+    { name: "another origin's 401 stays", url: "https://cdn.jsdelivr.net/npm/x", method: "GET", status: 401, expected: [] },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const { win, opened } = createRemoteWindow([200], row.status);
+      installRemoteFetch(win);
+
+      const response = await win.fetch(row.url, { method: row.method });
+
+      assert.deepEqual({ opened, status: response.status }, { opened: row.expected, status: row.status });
+    });
+  }
+});
+
 test("the Mac's loopback page keeps the browser's own fetch", () => {
   const { win } = createRemoteWindow();
-  win.location = { protocol: "http:", origin: "http://127.0.0.1:16145" };
+  Object.assign(win.location, { protocol: "http:", origin: "http://127.0.0.1:16145" });
   const browserFetch = win.fetch;
 
   installRemoteFetch(win);

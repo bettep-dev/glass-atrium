@@ -4,7 +4,7 @@ import {
   getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone,
   setShellBridge,
 } from "./ui.js";
-import { TweakColor, TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
+import { TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
 import { foldHarness } from "../src/data/health-model.js";
 import { ScreenDashboard } from "./screens/dashboard.js";
@@ -40,7 +40,6 @@ const NAV = [
 // EDITMODE marker — the host protocol rewrites the JSON block on disk
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
 	density: "comfortable",
-	accent: "#3b82f6",
 } /*EDITMODE-END*/;
 
 // id → screen component mapping — each screens/*.jsx exports its component
@@ -326,19 +325,25 @@ const REMOTE_ACT_COPY = {
 };
 
 /**
- * One reduce-only act of this remote device: logout revokes this device and opens the sign-in page;
- * off revokes every device and closes the remote listener, so the page stays and says so.
- * @returns "closed" after off; rejects on a refused act, which never leaves the page
+ * One reduce-only act of this remote device: logout revokes this device and opens the sign-in page; off revokes every device
+ * and closes the remote listener, so the page stays and says so.
+ * @returns "signed-out" after logout, also when the Mac had already removed the device; "closed" after off; rejects on any other refused act
  */
 async function deleteRemoteAccess(act) {
-	const { LOGOUT_URL, OFF_URL } = REMOTE_PAGE;
-	const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
-	if (!res.ok) throw new Error(`remote ${act} refused: HTTP ${res.status}`);
-	if (act === "logout") window.location.replace(REMOTE_PAGE.SIGN_IN_URL);
+	const { LOGOUT_URL, OFF_URL, SIGN_IN_URL } = REMOTE_PAGE;
+	try {
+		const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
+		if (!res.ok) throw Object.assign(new Error(`remote ${act} refused: HTTP ${res.status}`), { status: res.status });
+	} catch (error) {
+		// 401 = device already removed, answered to the act or to the session read before it → the fetch wrapper opens the sign-in page
+		if (act === "logout" && error?.status === 401) return "signed-out";
+		throw error;
+	}
+	if (act === "logout") window.location.replace(SIGN_IN_URL);
 	return act === "logout" ? "signed-out" : "closed";
 }
 
-/** Remote page only: this device's label plus the two acts that reduce access from here; a revoked device goes to sign-in. */
+/** Remote page only: this device's label plus the two acts that reduce access from here. */
 function RemoteBanner() {
 	const [label, setLabel] = useS("");
 	const [act, setAct] = useS({ pending: null, failed: null, state: "open" });
@@ -346,7 +351,8 @@ function RemoteBanner() {
 		let isLive = true;
 		readRemoteSession()
 			.then((session) => isLive && session && setLabel(session.device.label))
-			.catch((error) => error?.status === 401 && window.location.replace(REMOTE_PAGE.SIGN_IN_URL));
+			// unread → the banner says "Remote device" without a name
+			.catch(() => undefined);
 		return () => {
 			isLive = false;
 		};
@@ -493,7 +499,6 @@ function LeaveQuestion({ screenLabel, onStay, onLeave }) {
 }
 
 function App() {
-	// tweaks → sync --accent / data-density
 	const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS);
 
 	const [active, setActive] = useS(parseHashScreen);
@@ -515,11 +520,7 @@ function App() {
 	// density only exposes the attribute; the CSS mapping comes later
 	useE(() => {
 		document.documentElement.setAttribute("data-density", tweaks.density);
-		document.documentElement.style.setProperty(
-			"--accent",
-			hexToRgbTriplet(tweaks.accent),
-		);
-	}, [tweaks.density, tweaks.accent]);
+	}, [tweaks.density]);
 
 	// drops the stale query suffix on a screen switch; an address that already names the screen keeps its own
 	const moveTo = (id) => {
@@ -681,17 +682,9 @@ function App() {
 	);
 }
 
-// Two sections: theme (accent colour) + layout (density)
 function TweaksUI({ tweaks, setTweak }) {
 	return (
 		<TweaksPanel title="Tweaks">
-			<TweakSection label="Theme">
-				<TweakColor
-					label="Accent color"
-					value={tweaks.accent}
-					onChange={(v) => setTweak("accent", v)}
-				/>
-			</TweakSection>
 			<TweakSection label="Layout">
 				<TweakRadio
 					label="Density"
@@ -705,22 +698,6 @@ function TweaksUI({ tweaks, setTweak }) {
 			</TweakSection>
 		</TweaksPanel>
 	);
-}
-
-// #RRGGBB / #RGB → "r g b" CSS variable format
-function hexToRgbTriplet(hex) {
-	const h = hex.replace("#", "");
-	const n =
-		h.length === 3
-			? h
-					.split("")
-					.map((c) => c + c)
-					.join("")
-			: h;
-	const r = parseInt(n.slice(0, 2), 16),
-		g = parseInt(n.slice(2, 4), 16),
-		b = parseInt(n.slice(4, 6), 16);
-	return `${r} ${g} ${b}`;
 }
 
 // First paint does not wait for the API — the display tz is seeded by App from the shell health poll (pollHarness)

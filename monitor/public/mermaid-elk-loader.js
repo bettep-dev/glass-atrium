@@ -20,8 +20,8 @@
 	// silently lays out with dagre — the harness checks this string against the sidecar.
 	var VENDOR_SRC = "assets/vendor/mermaid-layout-elk-0.2.3.min.js";
 
-	// Remember one readiness promise — this single promise both keeps a second diagram on the same page from
-	// re-fetching the bundle and guarantees registerLayoutLoaders is called exactly once.
+	// One readiness promise, shared by the diagrams drawn while the bundle is on its way and by every one after it
+	// arrived — a bundle on the page is fetched and registered once.
 	var pending = null;
 
 	// Once the vendor IIFE runs it leaves window.mermaidLayoutElk — on a page that injected the bundle text
@@ -62,12 +62,16 @@
 		}
 	}
 
-	// The first call fetches and registers the bundle; later calls return the same promise immediately.
+	// The first call fetches and registers the bundle; later calls return the same promise. A load that left no
+	// bundle on the page is forgotten once it has ended, so the next diagram asks for it again.
 	// The render path awaits this before mermaid.render — a diagram drawn without waiting
 	// lays out with dagre because registration has not happened, and mermaid emits a fallback warning (the harness's counter-case).
 	function ensureElkLayout() {
 		if (pending) return pending;
-		pending = (alreadyArrived() ? Promise.resolve() : injectVendor()).then(register);
+		pending = (alreadyArrived() ? Promise.resolve() : injectVendor()).then(function () {
+			if (!alreadyArrived()) pending = null;
+			register();
+		});
 		return pending;
 	}
 

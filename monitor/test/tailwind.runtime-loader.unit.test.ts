@@ -109,4 +109,27 @@ describe("ensureDocTailwind", () => {
     await first;
     assert.equal(page.inserted.length, 2);
   });
+
+  const retries: { condition: string; failures: Record<string, Failure> }[] = [
+    { condition: "neither script loaded", failures: { [CONFIG]: "error", [RUNTIME]: "error" } },
+    { condition: "the runtime did not load", failures: { [RUNTIME]: "error" } },
+    { condition: "the runtime loaded but did not run", failures: { [RUNTIME]: "broken" } },
+    { condition: "the theme file did not load", failures: { [CONFIG]: "error" } },
+  ];
+  for (const { condition, failures } of retries) {
+    test(`${condition}: the next document asks again for what is missing alone, and is styled with the shell's theme`, async () => {
+      const page = loadPage(failures);
+      const missing = Object.keys(failures);
+      await Promise.all([page.window.ensureDocTailwind(), page.window.ensureDocTailwind()]);
+      assert.equal(page.inserted.length, 2, "documents opened together share one load");
+
+      for (const src of missing) delete failures[src];
+      await page.window.ensureDocTailwind();
+      assert.deepEqual(page.inserted.slice(2), missing);
+      assert.equal(page.builds.at(-1), THEME);
+
+      await page.window.ensureDocTailwind();
+      assert.equal(page.inserted.length, 2 + missing.length, "once both ran, nothing is asked for again");
+    });
+  }
 });
