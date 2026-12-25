@@ -136,7 +136,8 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   local sentence count
   for sentence in \
     "The monitor refuses a session name that claims the owner, the system, the monitor or a verified party, copies the page's own words or looks like a session id; any other name is accepted as written and proves nothing — only the id identifies a session." \
-    "A secret-approval item the monitor withdrew is neither an approval nor a decline: retry the write to register a fresh request."; do
+    "A secret-approval item the monitor withdrew is neither an approval nor a decline: retry the write to register a fresh request." \
+    "An owner item whose provenance line says that it is offered again may be old: an earlier delivery of it was never acknowledged. A later owner word, a changed fact or an action already done voids it. Check all three before acting, and post a new decision where the work still needs the owner."; do
     count="$(grep -oF -- "${sentence}" "${GA}/skills/glass-atrium-ops-orchestrator-role.md" | wc -l | tr -d ' ')"
     [[ "${count}" -eq 1 ]] || {
       echo "count ${count}: ${sentence}"
@@ -208,6 +209,15 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   get_response 2 | jq -e --arg words "${words}" '.result.tools[] | select(.name == "post") | .inputSchema.properties.attachments
     | .type == "array" and .minItems == 1 and .maxItems == 8 and .items.type == "string" and .description == $words' >/dev/null || {
     echo "attachments: $(get_response 2 | jq -c '.result.tools[] | select(.name == "post") | .inputSchema.properties.attachments')"
+    return 1
+  }
+}
+
+@test "the claim tool says where an item it could not claim and a pull it could not finish are named, in the owner-approved words" {
+  local description="Fetch and acknowledge what was delivered to this session: everything, or one item by its item id and msg id. A delivered item whose fetch or ack failed is listed under unclaimed with its item id, msg id and failing step: claim it again by those ids. A claim that stopped before everything was pulled says why under stoppedEarly: claim again for what it did not reach; an item lost on the way may be offered again after its ack window."
+  run_adapter '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  get_response 2 | jq -e --arg description "${description}" '.result.tools[] | select(.name == "claim") | .description == $description' >/dev/null || {
+    echo "claim tool: $(get_response 2 | jq -c '.result.tools[] | select(.name == "claim") | .description')"
     return 1
   }
 }
@@ -412,6 +422,21 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   run_adapter "$(get_call 5 claim '{}')" "${PING}"
   [[ "$(get_response 5 | jq -c '.result.isError')" == true && "$(get_document 5 | jq -r '.error')" == unreachable && "$(get_response 90 | jq -c '.result')" == '{}' ]] || {
     echo "down: ${output} ${stderr}"
+    return 1
+  }
+}
+
+@test "a claim whose later pull round fails is a result that is no error, carrying what it claimed and the failure under stoppedEarly" {
+  set_nth_reply 1 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\",\"sender\":null}]}"
+  set_nth_reply 2 500 '{"error":"internal"}'
+  # one reply the claimed item's fetch and its ack both read
+  set_reply 200 "$(jq -nc --arg s "${SESSION_ID}" '{id: 17, source: "owner", sessionId: $s, kind: "message", status: "answered",
+    title: "Ship it", body: "Ship it", result: "first"}')"
+  start_stub
+  run_adapter "$(get_call 4 claim '{}')"
+  [[ "$(get_response 4 | jq -c '.result.isError')" == false && "$(get_document 4 \
+    | jq -c '[(.claims | map([.id, .isFirst])), .stoppedEarly.error, (.stoppedEarly.message | type)]')" == '[[[17,true]],"failed","string"]' ]] || {
+    echo "status=${status} ${output} ${stderr}"
     return 1
   }
 }

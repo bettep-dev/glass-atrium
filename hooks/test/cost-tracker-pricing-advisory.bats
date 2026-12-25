@@ -71,6 +71,8 @@ source "${BATS_TEST_DIRNAME}/lib/ephemeral-pg.bash"
 
 # Missing PostgreSQL tooling skips only the cases that call _eph_reset_db.
 setup_file() {
+  # The tests that call _eph_reset_db drop and re-create the one database of this file → no parallel tests within it.
+  export BATS_NO_PARALLELIZE_WITHIN_FILE=true
   local bin
   for bin in initdb pg_ctl createdb dropdb psql python3; do
     if ! command -v "${bin}" >/dev/null 2>&1; then

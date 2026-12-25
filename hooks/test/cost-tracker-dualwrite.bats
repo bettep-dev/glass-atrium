@@ -14,6 +14,8 @@
 #      assistant record by transcript position, plus a mixed-tier flag; no
 #      assistant-carried tier → both NULL; a schema without the columns (hooks
 #      deployed before the migration) still lands every row.
+#   4. Subagent mtime cache — a file is skipped only once its row is stored: a row the
+#      database did not take is sent again by the next Stop.
 #
 # ISOLATION (non-negotiable): _pg_dual_write.py connects host/port-less via
 # psycopg.connect("dbname=glass_atrium"), so PGHOST/PGPORT redirect every write
@@ -216,15 +218,26 @@ _fire_stop() {
 
 # $1 = session id, $2 = transcript path, $3 = optional stderr capture file.
 _fire_stop_on() {
-  local stderr_file="${3:-/dev/null}"
   if ga_guard_path "${EPH_HOME}"; then rm -rf -- "${EPH_HOME:?}/.glass-atrium/logs/cost-subagent-mtime"; fi
+  _fire_stop_cached "${1}" "${2}" "${3:-/dev/null}"
+}
+
+# One Stop on the mtime cache the session's previous fire left. $1 = session id, $2 = transcript
+# path, $3 = stderr capture file, $4… = NAME=value settings that win over the healthy-cluster ones.
+_fire_stop_cached() {
   local stdin_json
   stdin_json="$(printf '{"session_id":"%s","transcript_path":"%s","cwd":"/tmp","permission_mode":"default","hook_event_name":"Stop"}' \
     "${1}" "${2}")"
   env -u GA_DATA_ROOT HOME="${EPH_HOME}" PYTHONPATH="${EPH_PG_RECORDER_DIR}:${EPH_USER_SITE}" \
     PGHOST="${EPH_SOCKDIR}" PGPORT="${EPH_PORT}" \
-    PRICING_REMOTE_DISABLE=1 COST_TRACKER_TODAY="2026-07-02" CLAUDE_SESSION_ID='' \
-    bash -c 'printf "%s" "$1" | "$2" 2>"$3"' _ "${stdin_json}" "${EPH_HOOK_SH}" "${stderr_file}"
+    PRICING_REMOTE_DISABLE=1 COST_TRACKER_TODAY="2026-07-02" CLAUDE_SESSION_ID='' "${@:4}" \
+    bash -c 'printf "%s" "$1" | "$2" 2>"$3"' _ "${stdin_json}" "${EPH_HOOK_SH}" "${3}"
+}
+
+# Stored subagent rows of session $1 as "<agent id>=<input+output tokens>", comma-joined.
+_eph_subagent_rows() {
+  _eph_q "SELECT coalesce(string_agg(dedup_key || '=' || (input_tokens + output_tokens), ',' ORDER BY dedup_key), '')
+          FROM core.cost_events WHERE session_id = '${1}' AND kind = 'subagent';"
 }
 
 @test "SUM-invariance: token totals and row count are preserved through the per-row dual-write" {
@@ -436,6 +449,75 @@ JSON
   [[ "${st}" -eq 0 && "${n}" == "2" ]] || {
     echo "hook exit ${st}, token rows ${n} != 2:"
     cat -- "${err}"
+    return 1
+  }
+}
+
+@test "the next Stop sends exactly the subagent rows the database does not hold yet" {
+  _eph_q "TRUNCATE core.cost_events;" || return 1
+  local nodriver="${BATS_TEST_TMPDIR}/nodriver" refused_sid="${EPH_SID}-retry-refused"
+  mkdir -p "${nodriver}"
+  printf 'raise ImportError("no driver")\n' >"${nodriver}/psycopg.py"
+  # the refusal names its own session, so a failed run leaves the other tests' rows alone
+  _eph_q "ALTER TABLE core.cost_events ADD CONSTRAINT refuse_one
+          CHECK (session_id <> '${refused_sid}' OR dedup_key <> 'suba1');" || return 1
+
+  # name|subagent rows stored by Stop 1|rows sent by Stop 2, its turn row included|fault of Stop 1
+  local rows=(
+    "stored|suba1=450,suba2=300|1|PGPORT=${EPH_PORT}"
+    "down||3|PGPORT=$((EPH_PORT + 1))"
+    "nodriver||3|PYTHONPATH=${nodriver}"
+    "refused|suba2=300|2|PGPORT=${EPH_PORT}"
+  )
+  local row name first want fault sid tx err got sent
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name first want fault <<<"${row}"
+    sid="${EPH_SID}-retry-${name}"
+    tx="${BATS_TEST_TMPDIR}/${name}/transcript.jsonl"
+    err="${BATS_TEST_TMPDIR}/${name}.stderr"
+    eph_build_fixture "${tx%/*}" || return 1
+
+    _fire_stop_cached "${sid}" "${tx}" "${err}" "${fault}" || return 1
+    got="$(_eph_subagent_rows "${sid}")" || return 1
+    [[ "${got}" == "${first}" ]] || {
+      echo "${name}: Stop 1 stored '${got}', want '${first}'"
+      cat -- "${err}"
+      return 1
+    }
+    if [[ "${name}" == "refused" ]]; then
+      _eph_q "ALTER TABLE core.cost_events DROP CONSTRAINT refuse_one;" || return 1
+    fi
+
+    _fire_stop_cached "${sid}" "${tx}" "${err}" || return 1
+    got="$(_eph_subagent_rows "${sid}")" || return 1
+    sent="$(sed -n 's/.* rows_written=\([0-9]*\) rows_failed=0$/\1/p' "${err}")"
+    [[ "${got}" == "suba1=450,suba2=300" && "${sent}" == "${want}" ]] || {
+      echo "${name}: after Stop 2 stored '${got}', sent '${sent}', want both rows stored and ${want} sent"
+      cat -- "${err}"
+      return 1
+    }
+  done
+}
+
+@test "an outage backlog larger than the system argument limit still reaches the writer" {
+  local sessdir="${BATS_TEST_TMPDIR}/backlog" err="${BATS_TEST_TMPDIR}/backlog.stderr" agents=2000 summary
+  eph_build_fixture "${sessdir}" || return 1
+  # 2000 rows × ~600 bytes > 1 MiB, the whole-call limit of macOS; Linux caps one string at 128 KiB
+  python3 -I - "${sessdir}/transcript/subagents" "${agents}" <<'PY' || return 1
+import os, shutil, sys
+
+subdir, agents = sys.argv[1], int(sys.argv[2])
+source = os.path.join(subdir, "agent-suba1.jsonl")
+for n in range(agents - 2):
+    shutil.copyfile(source, os.path.join(subdir, "agent-%s.jsonl" % str(n).zfill(240)))
+PY
+
+  _fire_stop_cached "${EPH_SID}-backlog" "${sessdir}/transcript.jsonl" "${err}" "PGPORT=$((EPH_PORT + 1))" || return 1
+
+  summary="$(grep -o 'rows_written=.*' "${err}" || true)"
+  [[ "${summary}" == "rows_written=0 rows_failed=$((agents + 1))" ]] || {
+    echo "writer summary '${summary}', want each of the $((agents + 1)) rows counted:"
+    tail -c 2000 -- "${err}"
     return 1
   }
 }

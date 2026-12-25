@@ -9,13 +9,23 @@ import type { PullClaim } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { ITEM_IMAGES_ARGS, type SessionImageView, type SessionUploadView, getSessionImageViews, getSessionUploadViews, putItemImages } from "./images.js";
 import { DEVIATION_STATUSES, NOT_PROBE_ITEM_FILTER, type RelaySender, type RelaySenderRow, SENDER_ARGS, toRelaySender } from "./owner-views.js";
-import { lockSession } from "./registry.js";
+import { DELIVERY_RULE_SELECT, TERMINAL, buildMissedWhere, getDeliveryState, lockSession } from "./registry.js";
 import { SECRET_REQUEST_LIMIT, secretRequests } from "./scan-approvals.js";
 import type { PostItemBody, SecretApprovalBody } from "./schemas.js";
 
 const APPROVE_LABEL = "Approve this write once";
 
 const UNLINKED_ITEM_DELETE = { ATTEMPTS: 3, PAUSE_MS: 100 } as const;
+
+const MISSED_BADGE = {
+  // After its last miss → one number for a session that stopped pulling and for a settlement that keeps failing
+  DELAY_MS: 10 * 60_000,
+  // ponytail: missed items past this many are left out of the badge number → upgrade: count them in the database
+  READ_MAX: 500,
+} as const;
+
+/** Deliveries that reached the session, newest first: an aborted or failed resume started no process. */
+const HANDED_OVER_ARGS = { where: { result: { in: ["sent", "acked"] } }, orderBy: { id: "desc" }, select: { result: true } } satisfies Prisma.QueueItem$deliveriesArgs;
 
 /** A secret-approval item's two option codes; the owner's answer with one of them approves or declines the linked request. */
 export const SECRET_APPROVAL_CODE = { APPROVE: "R1", DECLINE: "R2" } as const;
@@ -70,6 +80,8 @@ export interface QueueItemView {
   attachments: SessionImageView[];
   /** The session's own images it posted the item with. */
   uploads: SessionUploadView[];
+  /** A delivery before the newest one, of any attempt, went unacknowledged, its window over or not; never a count of misses. */
+  isOfferedAgain: boolean;
   /** From the stored facts: a relay is a peer session's text, a withdrawal notice the monitor's own words even when the owner withdrew, every other item the owner's answer or message. */
   source: "owner" | "peer" | "monitor";
   /** The owner sent this answer on from another session's item → its title, body and options are that session's words. From the stored link alone. */
@@ -80,7 +92,7 @@ export interface QueueItemView {
 
 type SourceFacts = Pick<QueueItemView, "source" | "isSentOn" | "sender">;
 
-/** Badge numbers only: awaiting-owner items, deviations, and the oldest awaiting item's age. */
+/** Badge numbers only: awaiting-owner items, deviations (items missed for a while included), and the oldest awaiting item's age. */
 export interface QueueCount {
   awaiting: number;
   deviations: number;
@@ -106,7 +118,7 @@ export async function createItem(body: PostItemBody): Promise<{ id: number }> {
 export async function getItemOrThrow(id: number, sessionId: string, imageDir: string): Promise<QueueItemView> {
   const item = await getPrisma().queueItem.findFirst({
     where: { id: BigInt(id), sessionId },
-    include: { images: ITEM_IMAGES_ARGS, fromSession: SENDER_ARGS },
+    include: { images: ITEM_IMAGES_ARGS, fromSession: SENDER_ARGS, deliveries: HANDED_OVER_ARGS },
   });
   // another session's item answers the same as a missing one → no existence leak
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found for this session");
@@ -118,6 +130,7 @@ export async function getItemOrThrow(id: number, sessionId: string, imageDir: st
     ...toItemView(isWithheld ? getWithheldItem(item) : item),
     attachments: isWithheld ? [] : getSessionImageViews(imageDir, item.images),
     uploads: getSessionUploadViews(item.images, item.sessionId),
+    isOfferedAgain: item.deliveries.slice(1).some((delivery) => delivery.result === "sent"),
     ...getSourceFacts(item),
   };
 }
@@ -139,17 +152,37 @@ export async function getClaimViews(claims: PullClaim[]): Promise<ClaimView[]> {
   });
 }
 
-/** An answered item waits for its session's pull → never a deviation. */
+/** An answered or delivering item is a deviation only by its misses (getMissedCount). */
 export async function getCount(): Promise<QueueCount> {
-  const [row] = await getPrisma().$queryRaw<Array<{ awaiting: bigint; deviations: bigint; oldest_age_seconds: number | null }>>`
-    SELECT
-      count(*) FILTER (WHERE "status" = 'open') AS "awaiting",
-      count(*) FILTER (WHERE "status"::text IN (${Prisma.join(DEVIATION_STATUSES)})) AS "deviations",
-      floor(extract(epoch FROM now() - min("asked_at") FILTER (WHERE "status" = 'open')))::int AS "oldest_age_seconds"
-    FROM "monitor"."queue_items" i
-    WHERE "status" NOT IN ('delivered', 'seen', 'withdrawn') AND "kind"::text <> 'relay'
-      AND ${NOT_PROBE_ITEM_FILTER}`;
-  return { awaiting: Number(row?.awaiting ?? 0), deviations: Number(row?.deviations ?? 0), oldestAgeSeconds: row?.oldest_age_seconds ?? null };
+  const [[row], missedCount] = await Promise.all([
+    getPrisma().$queryRaw<Array<{ awaiting: bigint; deviations: bigint; oldest_age_seconds: number | null }>>`
+      SELECT
+        count(*) FILTER (WHERE "status" = 'open') AS "awaiting",
+        count(*) FILTER (WHERE "status"::text IN (${Prisma.join(DEVIATION_STATUSES)})) AS "deviations",
+        floor(extract(epoch FROM now() - min("asked_at") FILTER (WHERE "status" = 'open')))::int AS "oldest_age_seconds"
+      FROM "monitor"."queue_items" i
+      WHERE "status" NOT IN ('delivered', 'seen', 'withdrawn') AND "kind"::text <> 'relay'
+        AND ${NOT_PROBE_ITEM_FILTER}`,
+    getMissedCount(new Date()),
+  ]);
+  return { awaiting: Number(row?.awaiting ?? 0), deviations: Number(row?.deviations ?? 0) + missedCount, oldestAgeSeconds: row?.oldest_age_seconds ?? null };
+}
+
+/** Items missed at least MISSED_BADGE.DELAY_MS ago with no newer delivery; one whose status is a deviation is already counted by it. */
+async function getMissedCount(now: Date): Promise<number> {
+  const dueAt = new Date(now.getTime() - MISSED_BADGE.DELAY_MS);
+  const items = await getPrisma().queueItem.findMany({
+    where: {
+      status: { notIn: [...TERMINAL, ...DEVIATION_STATUSES] },
+      kind: { not: "relay" },
+      session: { isProbe: false },
+      ...buildMissedWhere(dueAt),
+    },
+    select: DELIVERY_RULE_SELECT,
+    take: MISSED_BADGE.READ_MAX,
+  });
+  // read as of dueAt → a delivery made after the miss has its window still open there
+  return items.map((item) => getDeliveryState(item, dueAt)).filter((delivery) => delivery.misses.count > 0 && !delivery.isWindowOpen).length;
 }
 
 export async function assertLinkedDocsExist(tx: Prisma.TransactionClient, linkedDocIds: number[]): Promise<void> {
@@ -226,7 +259,7 @@ function getWithheldItem(item: QueueItem): QueueItem {
   return item.kind === "message" ? { ...withheld, title: "", body: "" } : withheld;
 }
 
-function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | keyof SourceFacts> {
+function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | "isOfferedAgain" | keyof SourceFacts> {
   return {
     id: Number(item.id),
     kind: item.kind,

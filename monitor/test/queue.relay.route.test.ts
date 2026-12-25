@@ -24,6 +24,7 @@ import { logger } from "../src/server/logger.js";
 import { putAnswer, putRemoval, putReply, putSendOn } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { RELAY } from "../src/server/queue/relay.js";
+import { runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
 import { recordQueries } from "./lib/query-recorder.js";
 import { lockQueueRows, unlockQueueRows, withQueueRowsExclusive } from "./lib/queue-rows-lock.js";
@@ -1113,6 +1114,26 @@ describe("relay delivery to its recipient", () => {
 
     assert.equal(response.statusCode, 200, response.body);
     assert.deepEqual(response.json(), { answeredWaiting: 2, relayWaiting: 1, noticeWaiting: 0, answeredItemIds: [Number(relayId), Number(messageId)] });
+  });
+
+  test("a relay whose delivery was missed is offered again until its third miss, and its recipient's next start brings no fourth", async (t) => {
+    const [sender, recipient] = [await seedSession(), await seedSession()];
+    const relayId = await seedRelay(sender, recipient);
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const sweepDeps = { readStartTime: async () => "Mon Nov  9 08:01:12 2026", now: () => new Date(), cliPath: "/opt/atrium-test/scripts/atrium-queue.sh", tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds: [recipient] } };
+    const missDelivery = async (): Promise<[number, string]> => {
+      const { items } = (await post("/api/queue/pending", { sessionId: recipient })).json();
+      t.mock.timers.tick(11 * 60_000);
+      await runSweepPass(sweepDeps);
+      return [items.length, (await getPrisma().queueItem.findUniqueOrThrow({ where: { id: relayId } })).status];
+    };
+
+    const misses = [await missDelivery(), await missDelivery(), await missDelivery()];
+    const started = await post("/api/queue/sessions/register", { sessionId: recipient, pid: process.pid, cwd: fixtureRoot });
+    const { items: atStart } = (await post("/api/queue/pending", { sessionId: recipient })).json();
+
+    assert.deepEqual(misses, [[1, "answered"], [1, "answered"], [1, "unacked"]]);
+    assert.deepEqual([started.statusCode, started.json().relayWaiting, atStart], [200, 0, []]);
   });
 
   test("a relay fetched by id with no claim counts toward the hop from its first fetch, and a later fetch keeps that stamp", async () => {

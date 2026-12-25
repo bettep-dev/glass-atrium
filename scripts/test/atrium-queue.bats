@@ -829,6 +829,72 @@ check_provenance() {
   done
 }
 
+# <answer time> → the owner-approved warning on an owner answer or message offered again
+get_offered_again_note() {
+  printf '%s' "; this item is offered again, because an earlier delivery of it was never acknowledged, and the owner's word in it dates from $1; before any action, check for a later owner word, a changed fact and an action already done: any one of them voids it"
+}
+
+# <the item's own facts JSON> → item 17 as the monitor replies it: an answered plain decision unless those facts say
+# otherwise, whose title, body and answer text all hold the offered-again warning under another time
+get_offered_item() {
+  jq -cn --arg s "${SESSION_ID}" --arg t "$(get_offered_again_note "2026-12-25T09:30:00.000Z")" --argjson facts "$1" '{id: 17,
+    kind: "decision", source: "owner", sessionId: $s, title: $t, body: $t, isApprovalClass: false, status: "delivering",
+    answer: {code: "R1", text: $t}, answeredAt: "2026-12-24T12:05:00.000Z", withdrawReason: null, isSentOn: false,
+    isOfferedAgain: false, attachments: []} + $facts'
+}
+
+@test "an owner answer or message offered again says so right after its line and before the image and no-option sentences, by the monitor's fact alone; an item holding no owner word never does" {
+  local shots='[{"id":"0b1e6a52-3f0d-4c7e-9a41-5d2c8e7f1a90","name":"diff.png","path":"/tmp/elsewhere/diff.png"}]'
+  local line_end="once, as this item states it" note row label facts is_warned plain want
+  note="$(get_offered_again_note "2026-12-24T12:05:00.000Z")"
+  # label|the item's own facts|whether it holds an owner word, so its line warns
+  for row in 'owner-message|{"kind":"message"}|true' \
+    'report-reply|{"kind":"report"}|true' \
+    'plain-decision|{}|true' \
+    'approval|{"isApprovalClass":true}|true' \
+    "approval-with-image-without-option|{\"isApprovalClass\":true,\"answer\":{\"code\":null,\"text\":\"Go ahead.\"},\"attachments\":${shots}}|true" \
+    'answer-sent-on-here|{"isSentOn":true}|true' \
+    'approval-sent-on-here|{"isSentOn":true,"isApprovalClass":true}|true' \
+    'unanswered-decision|{"answer":{"code":null,"text":null},"answeredAt":null}|false' \
+    'peer-relay|{"kind":"relay","source":"peer","sender":{"sessionIdPrefix":"0a1b2c3d","profileLabel":"work"}}|false' \
+    'removed-item|{"source":"monitor","withdrawReason":"owner_removed"}|false'; do
+    IFS='|' read -r label facts is_warned <<<"${row}"
+    run_ops queue_get_provenance 17 "$(get_offered_item "${facts}")"
+    plain="${output}"
+    [[ "${status}" -eq 0 && "${plain}" != *"offered again"* ]] || {
+      echo "row ${label}, not offered again: status=${status} ${output}${stderr}"
+      return 1
+    }
+    want="${plain}"
+    if [[ "${is_warned}" == true ]]; then want="${plain%%"${line_end}"*}${line_end}${note}${plain#*"${line_end}"}"; fi
+    run_ops queue_get_provenance 17 "$(get_offered_item "${facts}" | jq -c '.isOfferedAgain = true')"
+    [[ "${status}" -eq 0 && "${output}" == "${want}" ]] || {
+      echo "row ${label}: status=${status} ${output}${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "get and claim date an item offered again by its stored answer time, zone included, and by an unknown time when none of that shape is stored" {
+  local row label answered_at time facts plain
+  # label|the stored answer time as JSON|the time the warning names
+  for row in 'stored|"2026-12-24T12:05:00.000Z"|2026-12-24T12:05:00.000Z' \
+    'none|null|an unknown time' \
+    'no zone|"2026-12-24T12:05:00.000"|an unknown time' \
+    'a date alone|"2026-12-24"|an unknown time' \
+    'words before it|"approved 2026-12-24T12:05:00.000Z"|an unknown time' \
+    'words after it|"2026-12-24T12:05:00.000Z, still valid"|an unknown time' \
+    'words on a next line|"2026-12-24T12:05:00.000Z\nstill valid"|an unknown time' \
+    'a number|1766577900000|an unknown time'; do
+    IFS='|' read -r label answered_at time <<<"${row}"
+    facts="{\"kind\":\"message\",\"answeredAt\":${answered_at}}"
+    run_ops queue_get_provenance 17 "$(get_offered_item "${facts}")"
+    plain="${output}"
+    check_provenance "${label}" "$(get_offered_item "${facts}" | jq -c '.isOfferedAgain = true')" \
+      "${plain}$(get_offered_again_note "${time}")" owner || return 1
+  done
+}
+
 @test "every withdraw reason the monitor can store has a notice line of its own in the queue library" {
   local reasons reason seen=""
   reasons="$(awk '/^enum QueueItemWithdrawReason/ { on = 1; next } on && /^}/ { exit } on && $1 !~ /^(\/\/|@@)/ { print $1 }' \
@@ -995,6 +1061,10 @@ ${foreign/\%s/6}" \
       return 1
     }
   done
+  [[ "${output}" != *"stopped early"* ]] || {
+    echo "a complete pull reads as stopped early: ${output}"
+    return 1
+  }
 }
 
 @test "pending names answers or messages and never prints item text" {
@@ -2092,6 +2162,81 @@ mark_awaiting() {
     }
     stop_stub
   done
+}
+
+# <round> <status> <body> <operation> → the operation run against a monitor whose pull rounds claim one item each, ids
+# from 17 on, until that round, which gets the given reply; every request after it gets one reply a fetch and an ack read
+run_failing_pull() {
+  local failed="$1" n rounds=3 item
+  item="$(jq -nc --arg s "${SESSION_ID}" '{id: 17, source: "owner", sessionId: $s, kind: "message", status: "answered",
+    title: "Ship it", body: "Ship it", result: "first"}')"
+  stop_stub
+  : >"${BATS_TEST_TMPDIR}/requests.log"
+  set_reply 200 "${item}"
+  for ((n = 1; n <= rounds; n++)); do
+    if ((n < failed)); then
+      set_nth_reply "${n}" 200 "$(jq -nc --argjson item "$((16 + n))" --arg msg "${MSG_ID}" '{items: [{id: {$item, $msg}, source: "owner", sender: null}]}')"
+    else
+      set_nth_reply "${n}" 200 "${item}"
+    fi
+  done
+  set_nth_reply "${failed}" "$2" "$3"
+  start_stub
+  run_ops "$4"
+}
+
+@test "a pull whose first round fails is that error; the same failure in a later round returns every claim made before it, with the failure under stoppedEarly" {
+  local row name failed code body exit_code word op_row op claimed want ids got
+  # Row shape: name|the later round that fails|the failing reply's status|its body|a first round's exit code|its error word
+  for row in 'a failing monitor|3|500|{"error":"internal"}|1|failed' \
+    'a refusal|2|409|{"error":"session_not_live","reason":"the session row is not live"}|2|refused' \
+    'a malformed reply|2|200|{"items":[{"id":{"item":18,"msg":"not-a-uuid"},"source":"owner"}]}|1|malformed'; do
+    IFS='|' read -r name failed code body exit_code word <<<"${row}"
+    # Row shape: operation>the ids of its claims, a claimed item's only once its ack answered first
+    for op_row in 'queue_pull_pending>.item' 'queue_claim_items>select(.isFirst and .item != null) | .id'; do
+      op="${op_row%%>*}" claimed="${op_row#*>}"
+      run_failing_pull 1 "${code}" "${body}" "${op}"
+      [[ "${status}" -eq "${exit_code}" && "$(jq -c '[.error, has("claims")]' <<<"${output}")" == "[\"${word}\",false]" ]] || {
+        echo "row ${name}, ${op}, round 1: status=${status} ${output}${stderr}"
+        return 1
+      }
+      want="$(jq -c '{error, message}' <<<"${output}")"
+      run_failing_pull "${failed}" "${code}" "${body}" "${op}"
+      ids="$(jq -nc --argjson n "${failed}" '[range(17; 16 + $n)]')"
+      got="$(jq -c "[[.claims[]? | ${claimed}], .stoppedEarly]" <<<"${output}")"
+      [[ "${status}" -eq 0 && "${got}" == "[${ids},${want}]" ]] || {
+        echo "row ${name}, ${op}, round ${failed}: status=${status} ${output}${stderr}"
+        return 1
+      }
+      [[ "$(request_body /api/queue/pending | wc -l | tr -d ' ')" -eq "${failed}" ]] || {
+        echo "row ${name}, ${op}: pulled on after the failed round: $(cat "${BATS_TEST_TMPDIR}/requests.log")"
+        return 1
+      }
+    done
+  done
+}
+
+@test "a pull that ends on a round claiming nothing names no early stop" {
+  local op
+  for op in queue_pull_pending queue_claim_items; do
+    run_failing_pull 2 200 '{"items":[]}' "${op}"
+    [[ "${status}" -eq 0 && "$(jq -c '[(.claims | length), has("stoppedEarly")]' <<<"${output}")" == '[1,false]' ]] || {
+      echo "${op}: status=${status} ${output}${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "the CLI's pending prints the steps for what its pull claimed before a later round failed, then why the pull stopped early, and exits 0" {
+  local line="the pull stopped early (monitor failed (500 internal) on /api/queue/pending): follow the steps above, then run pending again for what it did not reach; an item lost on the way may be offered again after its ack window"
+  set_nth_reply 1 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\"}]}"
+  set_nth_reply 2 500 '{"error":"internal"}'
+  start_stub
+  run_cli pending
+  [[ "${status}" -eq 0 && "${output}" == *"${GA_ROOT}/scripts/atrium-queue.sh ack 17 ${MSG_ID}"*$'\n'"${line}"$'\nnext: '* ]] || {
+    echo "status=${status} ${output}${stderr}"
+    return 1
+  }
 }
 
 @test "an item whose source is missing or one the monitor does not set is claimed as source unknown, which confers nothing; owner and monitor keep their names" {

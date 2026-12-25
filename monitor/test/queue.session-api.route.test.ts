@@ -24,9 +24,9 @@ import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { FILE_SCAN_TIMEOUT_MS, createImage, createSessionUpload } from "../src/server/queue/images.js";
-import { putAnswer, putRemoval, putReply, putSendOn } from "../src/server/queue/owner-items.js";
+import { putAnswer, putRemoval, putReply, putResend, putSendOn } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
-import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
+import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts, lockSession } from "../src/server/queue/registry.js";
 import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
 import { claimResume, putSpawnFailed } from "../src/server/queue/resume-claim.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
@@ -1927,6 +1927,363 @@ describe("an answer the owner sent on to this session", () => {
   });
 });
 
+const PAST_WINDOW_MS = PULL.ACK_WINDOW_MS + 60_000;
+type Listener = { sessionId: string; pid: number };
+
+/** A live session and the pid its wait polls name; no worktree root to refresh → a sweep pass writes nothing on its row. */
+async function seedListener(): Promise<Listener> {
+  const pid = 700_000 + Math.floor(Math.random() * 100_000);
+  return { sessionId: await seedSession({ pid, worktreeRoot: null }), pid };
+}
+
+/** The monitor's clock stands still → the test alone moves it past a window. */
+const stopClock = (t: TestContext): void => t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+const getItemIds = (claims: Claim[]): number[] => claims.map((claim) => claim.id.item);
+const getCountedIds = async ({ sessionId, pid }: Listener): Promise<number[]> => (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json().answeredItemIds;
+const waitPull = async ({ sessionId, pid }: Listener): Promise<Claim[]> => (await send("POST", "/api/queue/pending", { sessionId, pid, wait: true })).json().items;
+
+/** A pull whose reply is lost: its ack window passes, then a sweep pass runs. */
+async function missDelivery(t: TestContext, sessionId: string): Promise<Claim[]> {
+  const claims = await pull(sessionId);
+  t.mock.timers.tick(PAST_WINDOW_MS);
+  await sweepSessions(sessionId);
+  return claims;
+}
+
+describe("an item offered again after a missed delivery", () => {
+  test("a lost pull's items are counted and claimed again under new msg ids, by their own session alone", async (t) => {
+    stopClock(t);
+    const [listener, other] = [await seedListener(), await seedListener()];
+    const itemIds = [Number(await seedItem(listener.sessionId, answeredDecisionItem())), Number(await seedItem(listener.sessionId, ownerMessageItem()))];
+    const lost = await missDelivery(t, listener.sessionId);
+
+    const byOther = [await getCountedIds(other), await pull(other.sessionId)];
+    const counted = await getCountedIds(listener);
+    const offered = await pull(listener.sessionId);
+
+    assert.deepEqual([byOther, counted, getItemIds(offered)], [[[], []], itemIds, itemIds]);
+    assert.equal(new Set([...lost, ...offered].map((claim) => claim.id.msg)).size, 2 * itemIds.length, "every delivery has its own msg id");
+  });
+
+  for (const [firstIndex, name] of [[0, "the lost delivery's msg id"], [1, "the later delivery's msg id"]] as const) {
+    test(`of two deliveries of one item only the first ack counts: ${name} acked first`, async (t) => {
+      stopClock(t);
+      const { sessionId } = await seedListener();
+      const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+      const msgIds = [...(await missDelivery(t, sessionId)), ...(await pull(sessionId))].map((claim) => claim.id.msg);
+
+      const acks = [await ack(itemId, sessionId, msgIds[firstIndex]), await ack(itemId, sessionId, msgIds[1 - firstIndex])];
+
+      assert.deepEqual([msgIds.length, acks, await getStatus(BigInt(itemId))], [2, ["first", "already_handled"], "delivered"]);
+    });
+  }
+
+  const windows = [
+    { route: "pull", windowMs: PULL.ACK_WINDOW_MS, deliver: (sessionId: string): Promise<unknown> => pull(sessionId) },
+    {
+      route: "resume",
+      windowMs: 30 * 60_000,
+      deliver: async (sessionId: string): Promise<unknown> => {
+        await endSession(sessionId);
+        await claimResume(sessionId, new Date());
+        return setLive(sessionId);
+      },
+    },
+  ];
+  for (const { route, windowMs, deliver } of windows) {
+    test(`an item inside its ${route}'s ack window is neither counted nor offered, and is both once the window has passed`, async (t) => {
+      stopClock(t);
+      const listener = await seedListener();
+      const itemId = Number(await seedItem(listener.sessionId, answeredDecisionItem()));
+      await deliver(listener.sessionId);
+      const readAfter = async (ms: number): Promise<number[][]> => {
+        t.mock.timers.tick(ms);
+        await sweepSessions(listener.sessionId);
+        return [await getCountedIds(listener), getItemIds(await pull(listener.sessionId))];
+      };
+
+      const [inside, past] = [await readAfter(windowMs - 1_000), await readAfter(2_000)];
+
+      assert.deepEqual([inside, past], [[[], []], [[itemId], [itemId]]]);
+    });
+  }
+
+  test("the third miss ends the offering, a later pass leaves the item unacked, and the owner's Resend gives three deliveries more", async (t) => {
+    stopClock(t);
+    const { sessionId } = await seedListener();
+    const itemId = await seedItem(sessionId, answeredDecisionItem());
+    const missAll = async (): Promise<Array<[number, string]>> => {
+      const misses: Array<[number, string]> = [];
+      for (let miss = 0; miss < 4; miss += 1) misses.push([(await missDelivery(t, sessionId)).length, await getStatus(itemId)]);
+      return misses;
+    };
+
+    const beforeResend = await missAll();
+    await putResend(Number(itemId));
+    const afterResend = await missAll();
+
+    const threeOffers = [[1, "answered"], [1, "answered"], [1, "unacked"], [0, "unacked"]];
+    assert.deepEqual([beforeResend, afterResend], [threeOffers, threeOffers]);
+  });
+
+  test("a withdrawal notice missed three times wakes no waiting session; a plain pull and a session start keep offering it", async (t) => {
+    stopClock(t);
+    const listener = await seedListener();
+    const itemId = Number(await seedItem(listener.sessionId, ownerMessageItem()));
+    await endSession(listener.sessionId);
+    await putRemoval(itemId, async () => undefined);
+    await setLive(listener.sessionId);
+    const wake = async (): Promise<number[][]> => [await getCountedIds(listener), getItemIds(await waitPull(listener))];
+
+    const plain = [await missDelivery(t, listener.sessionId), await missDelivery(t, listener.sessionId)].map(getItemIds);
+    const thirdOffer = await wake();
+    t.mock.timers.tick(PAST_WINDOW_MS);
+    const afterThirdMiss = await wake();
+    plain.push(getItemIds(await pull(listener.sessionId)));
+    t.mock.timers.tick(PAST_WINDOW_MS);
+    const started = (await send("POST", "/api/queue/sessions/register", registerBody(listener.sessionId))).json();
+
+    assert.deepEqual([thirdOffer, afterThirdMiss], [[[itemId], [itemId]], [[], []]]);
+    assert.deepEqual([plain, started.answeredWaiting, started.noticeWaiting], [[[itemId], [itemId], [itemId]], 1, 1]);
+  });
+});
+
+describe("whether an earlier delivery of the item a session reads went unacknowledged", () => {
+  const readItem = async (itemId: number, sessionId: string) => (await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`)).json();
+  const register = (sessionId: string) => send("POST", "/api/queue/sessions/register", registerBody(sessionId));
+
+  /** Each hands the item to its session and returns the claim the session then holds. */
+  const rows: Array<{ name: string; deliver: (t: TestContext, sessionId: string, itemId: number) => Promise<Claim[]>; isOfferedAgain: boolean }> = [
+    { name: "not at the first delivery", deliver: (_t, sessionId) => pull(sessionId), isOfferedAgain: false },
+    { name: "not at the first delivery, read after its window", deliver: missDelivery, isOfferedAgain: false },
+    {
+      name: "not at the first delivery, read after a restart that started no process",
+      deliver: async (_t, sessionId) => {
+        const claims = await pull(sessionId);
+        await endSession(sessionId);
+        const claim = await claimResume(sessionId, new Date());
+        assert.ok(claim !== null, "the resume claimed the answer");
+        await putSpawnFailed(claim);
+        await register(sessionId);
+        return claims;
+      },
+      isOfferedAgain: false,
+    },
+    { name: "once an earlier delivery was missed", deliver: async (t, sessionId) => { await missDelivery(t, sessionId); return pull(sessionId); }, isOfferedAgain: true },
+    {
+      name: "once the session ended and returned inside the first delivery's window",
+      deliver: async (_t, sessionId) => {
+        await pull(sessionId);
+        await endSession(sessionId);
+        await register(sessionId);
+        return pull(sessionId);
+      },
+      isOfferedAgain: true,
+    },
+    {
+      name: "at the first delivery after the owner's Resend",
+      deliver: async (t, sessionId, itemId) => {
+        for (let miss = 0; miss < 3; miss += 1) await missDelivery(t, sessionId);
+        await putResend(itemId);
+        return pull(sessionId);
+      },
+      isOfferedAgain: true,
+    },
+  ];
+  for (const row of rows) {
+    test(`the item view says so, before and after the ack: ${row.name}`, async (t) => {
+      stopClock(t);
+      const { sessionId } = await seedListener();
+      const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+      const [claim] = await row.deliver(t, sessionId, itemId);
+
+      const beforeAck = await readItem(itemId, sessionId);
+      const acked = await ack(itemId, sessionId, claim?.id.msg);
+      const afterAck = await readItem(itemId, sessionId);
+
+      assert.deepEqual([beforeAck.isOfferedAgain, acked, afterAck.isOfferedAgain], [row.isOfferedAgain, "first", row.isOfferedAgain]);
+    });
+  }
+
+  test("an answer that returns after a later order was acknowledged says so with its own older answer time; the order does not", async (t) => {
+    stopClock(t);
+    const { sessionId } = await seedListener();
+    const answer = answeredDecisionItem();
+    const answerId = Number(await seedItem(sessionId, answer));
+    await pull(sessionId);
+    t.mock.timers.tick(60_000);
+    const orderId = Number(await seedItem(sessionId, ownerMessageItem()));
+    const [orderClaim] = await pull(sessionId);
+    await ack(orderId, sessionId, orderClaim?.id.msg);
+    t.mock.timers.tick(PULL.ACK_WINDOW_MS);
+    await sweepSessions(sessionId);
+
+    const returned = await pull(sessionId);
+
+    const [answerView, orderView] = [await readItem(answerId, sessionId), await readItem(orderId, sessionId)];
+    assert.deepEqual([orderClaim?.id.item, getItemIds(returned)], [orderId, [answerId]]);
+    assert.deepEqual([answerView.isOfferedAgain, answerView.answeredAt, orderView.isOfferedAgain], [true, (answer.answeredAt as Date).toISOString(), false]);
+    assert.ok(answerView.answeredAt < orderView.answeredAt);
+  });
+});
+
+describe("the hour after which an approval is offered again only by the owner's Resend", () => {
+  const HOUR_MS = 3_600_000;
+  const approval = (): Partial<Prisma.QueueItemUncheckedCreateInput> => answeredDecisionItem({ isApprovalClass: true });
+  const rows = [
+    { name: "a missed approval one second inside the hour is offered", build: approval, isMissed: true, ageMs: HOUR_MS - 1_000, isOffered: true, settled: "delivering" },
+    { name: "a missed approval one second past the hour is not, even before a sweep pass, which then settles it as unacked", build: approval, isMissed: true, ageMs: HOUR_MS + 1_000, isOffered: false, settled: "unacked" },
+    { name: "an approval never delivered is offered past the hour", build: approval, isMissed: false, ageMs: HOUR_MS + 1_000, isOffered: true, settled: "delivering" },
+    { name: "a missed answer that is no approval is offered past the hour", build: answeredDecisionItem, isMissed: true, ageMs: HOUR_MS + 1_000, isOffered: true, settled: "delivering" },
+  ];
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      stopClock(t);
+      const answeredAt = Date.now();
+      const listener = await seedListener();
+      const itemId = Number(await seedItem(listener.sessionId, row.build()));
+      if (row.isMissed) await missDelivery(t, listener.sessionId);
+      t.mock.timers.setTime(answeredAt + row.ageMs);
+
+      const counted = await getCountedIds(listener);
+      const claimed = [await waitPull(listener), await pull(listener.sessionId)].flatMap(getItemIds);
+      await sweepSessions(listener.sessionId);
+
+      const offered = row.isOffered ? [itemId] : [];
+      assert.deepEqual([counted, claimed, await getStatus(BigInt(itemId))], [offered, offered, row.settled]);
+    });
+  }
+
+  /** Each takes the approval's first delivery without an ack, ends the session and stops the clock past the hour. */
+  const losses: Array<{ name: string; lose: (t: TestContext, sessionId: string) => Promise<void> }> = [
+    {
+      name: "it missed",
+      lose: async (t, sessionId) => {
+        await missDelivery(t, sessionId);
+        await endSession(sessionId);
+        t.mock.timers.tick(HOUR_MS);
+      },
+    },
+    {
+      name: "whose delivery is still inside its ack window",
+      lose: async (t, sessionId) => {
+        t.mock.timers.tick(HOUR_MS - 60_000);
+        await pull(sessionId);
+        await endSession(sessionId);
+        t.mock.timers.tick(PULL.ACK_WINDOW_MS - 60_000);
+      },
+    },
+  ];
+  for (const { name, lose } of losses) {
+    test(`a session that returns past the hour is neither told of nor given an approval ${name}; the owner's Resend gives it one delivery`, async (t) => {
+      stopClock(t);
+      const { sessionId } = await seedListener();
+      const itemId = Number(await seedItem(sessionId, approval()));
+      await lose(t, sessionId);
+
+      const started = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+      const claimedAtStart = await pull(sessionId);
+      await getPrisma().queueSession.update({ where: { sessionId }, data: { processStartTime: "Mon Nov  9 08:01:12 2026" } });
+      await sweepSessions(sessionId);
+      await putResend(itemId);
+      const resent = [await missDelivery(t, sessionId), await missDelivery(t, sessionId)].map(getItemIds);
+
+      assert.deepEqual([started.answeredWaiting, claimedAtStart, resent], [0, [], [[itemId], []]]);
+      assert.equal(await getStatus(BigInt(itemId)), "unacked");
+    });
+  }
+});
+
+describe("two acts that meet on one item of a session", () => {
+  type Stage = { sessionId: string; itemId: number; msgId: string | undefined };
+  type Act = (stage: Stage) => Promise<unknown>;
+
+  /** Transactions queued behind the holder's locks, one waiting behind another included. */
+  const waitForLockQueue = async (holderPid: number, length: number): Promise<void> => {
+    for (let tries = 0; tries < 500; tries += 1) {
+      const [queue] = await getPrisma().$queryRaw<Array<{ length: number }>>`
+        WITH RECURSIVE waiting(pid) AS (
+          SELECT pid FROM pg_stat_activity WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))
+          UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid)))
+        SELECT count(*)::int AS length FROM waiting`;
+      if (queue?.length === length) return;
+      await delay(10);
+    }
+    throw new Error(`${length} transactions never queued on the session's row lock`);
+  };
+
+  /** Both acts wait on the session's row lock, in the order given, before it is released → two overlapping transactions with a known winner. */
+  const runInOrder = async (stage: Stage, acts: readonly [Act, Act]): Promise<unknown[]> => {
+    const running: Array<Promise<unknown>> = [];
+    await getPrisma().$transaction(
+      async (tx) => {
+        await lockSession(tx, stage.sessionId);
+        const [holder] = await tx.$queryRaw<[{ pid: number }]>`SELECT pg_backend_pid() AS pid`;
+        for (const act of acts) {
+          running.push(act(stage));
+          await waitForLockQueue(holder.pid, running.length);
+        }
+      },
+      { timeout: 15_000 },
+    );
+    return Promise.all(running);
+  };
+
+  const lateAck: Act = ({ itemId, sessionId, msgId }) => ack(itemId, sessionId, msgId);
+  const sweep: Act = ({ sessionId }) => sweepSessions(sessionId).then(() => "swept");
+  const nextPull: Act = async ({ sessionId }) => (await pull(sessionId)).map((claim) => claim.source);
+  const remove: Act = ({ itemId }) =>
+    putRemoval(itemId, async () => undefined).then(
+      () => "removed",
+      (error: unknown) => (error instanceof QueueRequestError ? error.code : Promise.reject(error)),
+    );
+
+  /** The item's first delivery is lost and its window over; `prepare` takes the session on from there. */
+  const seedStage = async (t: TestContext, prepare: (sessionId: string) => Promise<unknown>): Promise<Stage> => {
+    stopClock(t);
+    const { sessionId } = await seedListener();
+    const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+    const [lost] = await pull(sessionId);
+    t.mock.timers.tick(PAST_WINDOW_MS);
+    await prepare(sessionId);
+    return { sessionId, itemId, msgId: lost?.id.msg };
+  };
+
+  const overdue = async (): Promise<void> => undefined;
+  const offeredAgain = sweepSessions;
+  const offeredAgainThenEnded = async (sessionId: string): Promise<void> => {
+    await sweepSessions(sessionId);
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+  };
+  const rows: Array<{ name: string; prepare: (sessionId: string) => Promise<unknown>; acts: [Act, Act]; outcomes: unknown[]; status: string; statusPastWindow: string }> = [
+    { name: "a late ack ahead of the sweep's move back to answered", prepare: overdue, acts: [lateAck, sweep], outcomes: ["first", "swept"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "the sweep's move back to answered ahead of a late ack", prepare: overdue, acts: [sweep, lateAck], outcomes: ["swept", "first"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "a late ack ahead of a second pull", prepare: offeredAgain, acts: [lateAck, nextPull], outcomes: ["first", []], status: "delivered", statusPastWindow: "delivered" },
+    { name: "a second pull ahead of a late ack", prepare: offeredAgain, acts: [nextPull, lateAck], outcomes: [["owner"], "first"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "two pulls", prepare: offeredAgain, acts: [nextPull, nextPull], outcomes: [["owner"], []], status: "delivering", statusPastWindow: "answered" },
+    { name: "a removal ahead of a pull", prepare: offeredAgainThenEnded, acts: [remove, nextPull], outcomes: ["removed", ["monitor"]], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "a pull ahead of a removal", prepare: offeredAgainThenEnded, acts: [nextPull, remove], outcomes: [["owner"], "not_removable"], status: "delivering", statusPastWindow: "resume_pending" },
+    { name: "a removal ahead of a late ack", prepare: offeredAgainThenEnded, acts: [remove, lateAck], outcomes: ["removed", "already_handled"], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "a late ack ahead of a removal", prepare: offeredAgainThenEnded, acts: [lateAck, remove], outcomes: ["first", "not_removable"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "on a running session, a removal ahead of a pull", prepare: offeredAgain, acts: [remove, nextPull], outcomes: ["removed", ["monitor"]], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a pull ahead of a removal", prepare: offeredAgain, acts: [nextPull, remove], outcomes: [["owner"], "removed"], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a removal ahead of a late ack", prepare: offeredAgain, acts: [remove, lateAck], outcomes: ["removed", "already_handled"], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a late ack ahead of a removal", prepare: offeredAgain, acts: [lateAck, remove], outcomes: ["first", "not_removable"], status: "delivered", statusPastWindow: "delivered" },
+  ];
+  for (const row of rows) {
+    test(`one wins, and no delivered item moves again: ${row.name}`, async (t) => {
+      const stage = await seedStage(t, row.prepare);
+
+      const outcomes = await runInOrder(stage, row.acts);
+      const status = await getStatus(BigInt(stage.itemId));
+      t.mock.timers.tick(PAST_WINDOW_MS);
+      await sweepSessions(stage.sessionId);
+
+      assert.deepEqual([outcomes, status, await getStatus(BigInt(stage.itemId))], [row.outcomes, row.status, row.statusPastWindow]);
+    });
+  }
+});
+
 describe("peers", () => {
   test("lists only live, listed sessions other than the caller, by id prefix and never a full id", async () => {
     const caller = await seedSession();
@@ -1989,7 +2346,7 @@ describe("peers", () => {
 });
 
 describe("count", () => {
-  test("counts open items as awaiting and only the unacked, held, expired and resume-pending items as deviations, none of a probe session's and no relay", async () => {
+  test("counts open items as awaiting and the unacked, held, expired and resume-pending items as deviations, no answer still on its first way, none of a probe session's and no relay", async () => {
     const readCount = async (): Promise<{ awaiting: number; deviations: number; oldestAgeSeconds: number | null }> =>
       (await send("GET", "/api/queue/count")).json();
     const measureSeedDelta = async (): Promise<{ awaiting: number; deviations: number; oldestAgeSeconds: number | null }> => {
@@ -2010,7 +2367,46 @@ describe("count", () => {
     };
     // the count is database-wide → measured while no other suite holds queue items
     const delta = await withQueueRowsExclusive(measureSeedDelta);
-    assert.deepEqual({ awaiting: delta.awaiting, deviations: delta.deviations }, { awaiting: 1, deviations: 4 }, "an answered item waits for its session's pull, never a deviation");
+    assert.deepEqual({ awaiting: delta.awaiting, deviations: delta.deviations }, { awaiting: 1, deviations: 4 }, "an answered item its session never missed is no deviation");
     assert.ok((delta.oldestAgeSeconds ?? 0) >= 3600 && (delta.oldestAgeSeconds ?? 0) < 7200, `oldest age ${delta.oldestAgeSeconds}`);
+  });
+
+  describe("a missed item joins the deviations ten minutes after its last miss, once, while no newer delivery runs", () => {
+    const TEN_MINUTES_MS = 10 * 60_000;
+    type Lapse = (t: TestContext, sessionId: string) => Promise<unknown>;
+    /** The first window ends at its last moment, so the time after it is counted from the miss itself. */
+    const missOnce: Lapse = async (t, sessionId) => {
+      await pull(sessionId);
+      t.mock.timers.tick(PULL.ACK_WINDOW_MS);
+      await sweepSessions(sessionId);
+    };
+    const wait = (ms: number): Lapse => async (t) => t.mock.timers.tick(ms);
+    const rows: Array<{ name: string; session?: Partial<Prisma.QueueSessionUncheckedCreateInput>; isRelay?: true; steps: Lapse[]; deviations: number }> = [
+      { name: "a second before the ten minutes are over", steps: [missOnce, wait(TEN_MINUTES_MS - 1_000)], deviations: 0 },
+      { name: "at ten minutes", steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 1 },
+      { name: "a newer delivery running at ten minutes", steps: [missOnce, wait(60_000), (_t, sessionId) => pull(sessionId), wait(TEN_MINUTES_MS - 60_000)], deviations: 0 },
+      { name: "no pass ever settled it", steps: [(_t, sessionId) => pull(sessionId), wait(PULL.ACK_WINDOW_MS + TEN_MINUTES_MS)], deviations: 1 },
+      { name: "unacked after three misses, counted by its status alone", steps: [missOnce, missOnce, missOnce, wait(TEN_MINUTES_MS)], deviations: 1 },
+      { name: "a relay", isRelay: true, steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 0 },
+      { name: "a probe session's item", session: { isProbe: true }, steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 0 },
+    ];
+    for (const row of rows) {
+      test(row.name, async (t) => {
+        stopClock(t);
+        const readDeviations = async (): Promise<number> => (await send("GET", "/api/queue/count")).json().deviations;
+        // the moved clock ages every other row too → the item's own share is read at one moment, with it and without it
+        const share = await withQueueRowsExclusive(async () => {
+          const sessionId = await seedSession({ worktreeRoot: null, ...row.session });
+          const relay = { kind: "relay", relayHop: 0, title: "Lint is green", body: "Lint is green.", status: "answered" } as const;
+          const itemId = await seedItem(sessionId, row.isRelay ? { ...relay, fromSessionId: await seedSession() } : answeredDecisionItem());
+          for (const step of row.steps) await step(t, sessionId);
+          const withItem = await readDeviations();
+          await getPrisma().queueDelivery.deleteMany({ where: { itemId } });
+          await getPrisma().queueItem.delete({ where: { id: itemId } });
+          return withItem - (await readDeviations());
+        });
+        assert.equal(share, row.deviations);
+      });
+    }
   });
 });

@@ -79,7 +79,6 @@ const AWAITING_CARD = getMarkup("ProposalCardI", {
   row: { id: 45, pattern_label: LONG, rationale: LONG, status: "pending", approval_tier: "user" },
   onClick: noop,
   onAction: noop,
-  pendingActionId: null,
 });
 const HELD_CAUSE = getMarkup("HeldCauseTableI", {
   buckets: [{ cause: "missing-approval", label: "Missing approval", count: 2, agents: 1, hint: "Approve the pending row to let it through." }],

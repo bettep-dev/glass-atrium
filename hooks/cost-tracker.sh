@@ -56,12 +56,13 @@ if [[ -n "${HOOK_SESSION_ID}" ]]; then
   SESSION_ID="${HOOK_SESSION_ID}"
 fi
 
-# Per-session subagent mtime cache (optimization, NOT correctness): agent-id →
-# last-scanned mtime so an unchanged subagent file is skipped on re-fire. The
-# write path UPSERTs on (session_id, dedup_key), so a stale/absent cache only
-# forces a harmless full re-scan — correctness never depends on it. SAFE_SID
-# strips all but the safe id charset: session_id may be a uuid, but guard the
-# filename against path traversal.
+# Per-session subagent mtime cache: agent-id → mtime of the file whose row is
+# stored, so an unchanged subagent file is skipped on re-fire. A finished agent
+# never changes its file again: an entry without a stored row would lose that row
+# for good → only the writer driver below adds entries, after the batch. An
+# absent cache only forces a harmless full re-scan (UPSERT on (session_id,
+# dedup_key)). SAFE_SID strips all but the safe id charset: session_id may be a
+# uuid, but guard the filename against path traversal.
 SAFE_SID="${SESSION_ID//[^A-Za-z0-9._-]/_}"
 MTIME_CACHE_DIR="${HOOK_LOG_DIR}/cost-subagent-mtime"
 MTIME_CACHE_FILE="${MTIME_CACHE_DIR}/${SAFE_SID}.json"
@@ -436,10 +437,9 @@ else:
 # unreadable file must NOT zero the rest. A missing subagents/ dir is a no-op.
 #
 # PERFORMANCE: a session accumulates hundreds of subagent files; re-reading all
-# of them every Stop is the dominant cost. A per-session mtime cache skips files
-# whose mtime is unchanged since the last write. The UPSERT makes any re-scan
-# idempotent, so the cache is purely an optimization — a stale/missing/corrupt
-# cache only triggers a harmless full re-scan, never a correctness fault.
+# of them every Stop is the dominant cost. The per-session mtime cache
+# (MTIME_CACHE_FILE above) skips the unchanged ones. This parser only reads it:
+# it runs before the database write.
 session_dir = xpath[:-len(".jsonl")] if xpath.endswith(".jsonl") else xpath
 sub_root = os.path.join(session_dir, "subagents")
 
@@ -454,7 +454,6 @@ if mtime_cache_file:
         # Missing/corrupt cache → full re-scan (correct, just slower).
         mtime_cache = {}
 
-cache_dirty = False
 if os.path.isdir(sub_root):
     agent_files = glob.glob(
         os.path.join(sub_root, "**", "agent-*.jsonl"), recursive=True
@@ -496,10 +495,9 @@ if os.path.isdir(sub_root):
             )
             continue
         # Record the row even at zero tokens — presence of the file means the
-        # agent ran; a zero row is idempotent and harmless. Mark the cache only
-        # AFTER a successful read so a failed read re-scans next time.
+        # agent ran; a zero row is idempotent and harmless.
+        # Two files with one agent id in this scan → the newer file wins.
         mtime_cache[agent_id] = cur_mtime
-        cache_dirty = True
         sub_cost = calc_cost(a[0], a[1], a[2], a[3], a[5])
         emit({
             "date": date_v,
@@ -521,19 +519,9 @@ if os.path.isdir(sub_root):
             "effort": a[8][-1] if a[8] else None,  # forward scan → newest last
             "has_mixed_effort": len(set(a[8])) > 1 if a[8] else None,
             "parse_error": False,
+            # no column: the cache entry this file gets once its row is stored
+            "file_mtime": cur_mtime,
         })
-
-# Persist the mtime cache if anything changed. Best-effort: a write failure only
-# costs a re-scan next fire. Atomic replace via a temp file in the same dir.
-if cache_dirty and mtime_cache_file:
-    try:
-        os.makedirs(os.path.dirname(mtime_cache_file), exist_ok=True)
-        tmp = mtime_cache_file + ".tmp.%d" % os.getpid()
-        with open(tmp, "w", encoding="utf-8") as cf:
-            json.dump(mtime_cache, cf)
-        os.replace(tmp, mtime_cache_file)
-    except OSError:
-        pass
 ' 2>"${PARSER_STDERR}") || PARSER_STATUS=$?
 
 # Relay parser stderr (advisories: unknown-model / multi-model / staleness /
@@ -616,25 +604,23 @@ if [[ -z "${PARSED}" ]]; then
   PARSED="{\"date\":\"${DATE}\",\"time\":\"${TIME}\",\"session_id\":\"${SESSION_ID}\",\"kind\":\"turn\",\"dedup_key\":\"parse_error:${SESSION_ID}@${DATE}T${TIME}\",\"parse_error\":true}"
 fi
 
-# Feed the whole multi-line parser output to one python writer-driver via an env
-# var (same pattern as the parser — no shell interpolation of the JSON). The
-# driver builds every row, then fires the helper ONCE with the whole batch so the
-# psycopg import + connect is paid a single time per Stop (was once per row — the
-# N-subagent fan-out was the Stop-event latency spike). PG_HELPER = sibling of the
-# CANONICALIZED script path (realpath discipline like PRICING_LIB_DIR — a
-# symlinked invocation's unresolved dirname would point at a dir without the
-# helper). Passed via env: __file__ absent under -c. PG_PYTHON = the interpreter the helper starts
+# Feed the whole multi-line parser output to one python writer-driver on stdin:
+# after an outage every subagent row of the session is sent again, more than an
+# environment string may hold. PG_HELPER = sibling of the CANONICALIZED script
+# path (realpath discipline like PRICING_LIB_DIR — a symlinked invocation's
+# unresolved dirname would point at a dir without the helper). Passed via env:
+# __file__ absent under -c. PG_PYTHON = the interpreter the helper starts
 # under (hook_python_bin): the driver itself needs no package and keeps -I -S, which would hide the
 # pinned environment's packages from the helper if it ran in the driver's interpreter.
 # shellcheck disable=SC2016
-PG_LINES="${PARSED}" \
-  SESSION_ID="${SESSION_ID}" \
-  PG_HELPER="${COST_TRACKER_REAL%/*}/_pg_dual_write.py" \
-  PG_PYTHON="$(hook_python_bin)" \
-  python3 -I -S -c '
-import json, os, sys, subprocess
+printf '%s\n' "${PARSED}" \
+  | SESSION_ID="${SESSION_ID}" \
+    MTIME_CACHE_FILE="${MTIME_CACHE_FILE}" \
+    PG_HELPER="${COST_TRACKER_REAL%/*}/_pg_dual_write.py" \
+    PG_PYTHON="$(hook_python_bin)" \
+    python3 -I -S -c '
+import json, os, re, sys, subprocess
 
-lines = os.environ.get("PG_LINES", "")
 session_id = os.environ["SESSION_ID"]
 helper = os.environ["PG_HELPER"]
 
@@ -695,8 +681,42 @@ def build_row(parsed):
     }
 
 
+def get_stored_keys(report, sent_keys):
+    """The sent keys the writer reports as stored, from its stderr: one line with
+    a dedup_key per failed row, then a rows_failed count. Empty unless both agree,
+    because a writer that never wrote (no driver) exits 0 without the count."""
+    counted = re.search(r" rows_failed=(\d+)$", report, re.MULTILINE)
+    failed_keys = re.findall(r"\"dedup_key\":\"([^\"]*)\"", report)
+    if counted is None or int(counted.group(1)) != len(failed_keys):
+        return set()
+    if not sent_keys.issuperset(failed_keys):
+        return set()
+    return sent_keys.difference(failed_keys)
+
+
+def update_mtime_cache(cache_file, mtimes):
+    """Add mtimes to the session cache, by an atomic replace from the same dir.
+    Best-effort: a write failure only costs a re-scan next fire."""
+    try:
+        with open(cache_file, "r", encoding="utf-8") as cf:
+            loaded = json.load(cf)
+    except (OSError, ValueError):
+        loaded = None
+    cache = loaded if isinstance(loaded, dict) else {}
+    cache.update(mtimes)
+    try:
+        os.makedirs(os.path.dirname(cache_file), exist_ok=True)
+        tmp = cache_file + ".tmp.%d" % os.getpid()
+        with open(tmp, "w", encoding="utf-8") as cf:
+            json.dump(cache, cf)
+        os.replace(tmp, cache_file)
+    except OSError as exc:
+        sys.stderr.write("[cost-tracker] mtime cache write failed: %s\n" % exc)
+
+
 batch = []
-for raw_line in lines.splitlines():
+file_mtimes = {}  # subagent dedup_key → mtime of the file its row was read from
+for raw_line in sys.stdin:
     raw_line = raw_line.strip()
     if not raw_line:
         continue
@@ -714,6 +734,8 @@ for raw_line in lines.splitlines():
         )
         continue
     batch.append(row)
+    if parsed.get("file_mtime") is not None:
+        file_mtimes[row["dedup_key"]] = parsed["file_mtime"]
 
 # ONE writer subprocess per Stop — the whole fire ships in a single batch
 # envelope so psycopg is imported + connected once, not once per row (the
@@ -726,13 +748,18 @@ if batch:
         "payload_ref": session_id[:128],
         "rows": batch,
     }
+    report = ""
     try:
         result = subprocess.run(
             [os.environ.get("PG_PYTHON") or "python3", helper],
             input=json.dumps(envelope),
             text=True,
+            errors="replace",
+            stderr=subprocess.PIPE,
             timeout=30,
         )
+        report = result.stderr
+        sys.stderr.write(report)
         if result.returncode != 0:
             # Named loud-fail from the batch writer (partial/total row failure).
             # Surfaced but non-blocking — the writer already logged each failed
@@ -742,10 +769,17 @@ if batch:
                 % result.returncode
             )
     except Exception as exc:  # noqa: BLE001 — never let the write block the hook
+        # a timeout carries the detail written so far, as bytes
+        partial = getattr(exc, "stderr", None) or b""
+        sys.stderr.write(partial.decode("utf-8", "replace"))
         sys.stderr.write(
             "[cost-tracker] pg batch write invocation failed: %s\n"
             % str(exc).replace("\n", " ")
         )
+    stored_keys = get_stored_keys(report, {row["dedup_key"] for row in batch})
+    stored_mtimes = {k: v for k, v in file_mtimes.items() if k in stored_keys}
+    if stored_mtimes:
+        update_mtime_cache(os.environ["MTIME_CACHE_FILE"], stored_mtimes)
 sys.exit(0)
 ' >&2 || true
 # PHASE1-DUALWRITE-END

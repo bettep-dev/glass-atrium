@@ -28,6 +28,14 @@ export const AWAITING_IDS_LIMIT = 200;
 export const TERMINAL: QueueItemStatus[] = ["delivered", "seen", "withdrawn"];
 /** An item awaits its session's answer: a decision, never a report; atrium-queue.bats binds the CLI's post-time marks to it */
 export const AWAITING_WHERE = { kind: "decision" } satisfies Prisma.QueueItemWhereInput;
+// Sweep passes in a row (scheduler.ts → SWEEP_INTERVAL_MS) a live session's probe fails before the owner views call it stale
+const STALE_AFTER_FAILED_PROBES = 20;
+const REOFFER = {
+  // Missed deliveries of one attempt before the queue stops offering the item by itself
+  MISSES_MAX: 3,
+  // How long after its answer an approval is still offered again by itself
+  APPROVAL_LIMIT_MS: 60 * 60_000,
+} as const;
 const UNACKED_NOTICE_WHERE = { status: "withdrawn", withdrawReason: { not: null }, deliveredAt: null } satisfies Prisma.QueueItemWhereInput;
 
 const PERMISSION_HINT_COLUMN: Record<(typeof PERMISSION_HINTS)[number], QueuePermissionHint> = {
@@ -66,6 +74,23 @@ interface ProcessIdentity {
   startTime: string;
 }
 
+// session id → its failed probes in a row; in memory only → a monitor restart counts from zero
+let failedProbeCount = new Map<string, number>();
+
+/** Records one pass's failed probes: each named session's count grows by one, every other session's count ends. */
+export function putFailedProbes(sessionIds: string[]): void {
+  failedProbeCount = new Map(sessionIds.map((sessionId) => [sessionId, (failedProbeCount.get(sessionId) ?? 0) + 1]));
+}
+
+/**
+ * The state the owner views show: stale for a live session whose probes keep failing.
+ * Shown, never stored → a stored stale refuses the session's own wait and takes it off the relay list.
+ */
+export function getShownState(sessionId: string, storedState: string): string {
+  const isUnreadable = (failedProbeCount.get(sessionId) ?? 0) >= STALE_AFTER_FAILED_PROBES;
+  return storedState === "live" && isUnreadable ? "stale" : storedState;
+}
+
 /** Locks one registry row for the transaction; null when the session id is unknown. */
 export async function lockSession(tx: Prisma.TransactionClient, sessionId: string): Promise<LockedSession | null> {
   const rows = await tx.$queryRaw<LockedSession[]>`
@@ -81,7 +106,41 @@ export async function findWorktreeRoot(cwd: string): Promise<string | null> {
   }
 }
 
-/** Items one session's pull would claim (getClaimableWhere): every kind and withdrawal notice, and the peers' relays and the notices among them. */
+/** What getDeliveryState reads of an item: an aborted or failed resume was never handed over → neither a miss nor an open window. */
+export const DELIVERY_RULE_SELECT = {
+  status: true,
+  isApprovalClass: true,
+  answeredAt: true,
+  nextAttempt: true,
+  deliveries: { where: { result: "sent" }, select: { route: true, attempt: true, ackDeadlineAt: true } },
+} satisfies Prisma.QueueItemSelect;
+
+type DeliveryRuleItem = Prisma.QueueItemGetPayload<{ select: typeof DELIVERY_RULE_SELECT }>;
+
+/** Answered approvals with an unacknowledged delivery of any attempt → a pre-filter; getDeliveryState decides on the current attempt. */
+export const REOFFERED_APPROVAL_WHERE = {
+  status: "answered",
+  isApprovalClass: true,
+  deliveries: { some: DELIVERY_RULE_SELECT.deliveries.where },
+} satisfies Prisma.QueueItemWhereInput;
+
+/** What an item's deliveries say at one moment (getDeliveryState). */
+export interface DeliveryState {
+  /** a delivery may still be acked in time */
+  isWindowOpen: boolean;
+  isResumeWindowOpen: boolean;
+  /** `lastAt`: when the last missed one's ack window closed; null without a miss */
+  misses: { count: number; lastAt: Date | null };
+  /** missed REOFFER.MISSES_MAX times or more; each return of the session adds one delivery past it */
+  isSpent: boolean;
+  /** an approval past its limit with an unacknowledged delivery, its window over or not; an unknown answer time counts as past it */
+  isApprovalOverdue: boolean;
+}
+
+/** `wake`: a wait poll or the listener's count, which a claimable item ends · `plain`: a pull or a count the session makes by itself. */
+export type ClaimableRead = "wake" | "plain";
+
+/** Items one session's read finds claimable (getClaimableWhere): every kind and withdrawal notice, and the peers' relays and the notices among them. */
 export interface WaitingCount {
   answeredWaiting: number;
   relayWaiting: number;
@@ -106,16 +165,16 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
     await putLiveSession(tx, body, facts);
     await markReplaced(tx, replacedIds, identity);
     await tx.queueItem.updateMany({ where: { sessionId: body.sessionId, status: "resume_pending" }, data: { status: "answered" } });
-    return { ...(await getWaitingCount(tx, body.sessionId, new Date())), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
+    return { ...(await getWaitingCount(tx, body.sessionId, new Date(), "plain")), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
   });
 }
 
 /**
- * The register pointer line and the listener poll read this one count → both name relays and withdrawal notices apart from owner items.
+ * The register pointer line and the listener poll share this count → both name relays and withdrawal notices apart from owner items.
  * A withdraw reason marks a notice: the CHECK keeps it off answered rows.
  */
-export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<WaitingCount> {
-  const where = await getClaimableWhere(tx, sessionId, now);
+export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<WaitingCount> {
+  const where = await getClaimableWhere(tx, sessionId, now, read);
   const [answeredWaiting, relayWaiting, noticeWaiting] = await Promise.all([
     tx.queueItem.count({ where }),
     tx.queueItem.count({ where: { ...where, kind: "relay" } }),
@@ -124,18 +183,57 @@ export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: s
   return { answeredWaiting, relayWaiting, noticeWaiting };
 }
 
-/** What one session's pull claims: an answered item, or a withdrawal notice (the monitor's or the owner's) not yet acked and held by no claim of its own. */
-export async function getClaimableWhere(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<Prisma.QueueItemWhereInput> {
-  return { sessionId, OR: [{ status: "answered" }, { ...UNACKED_NOTICE_WHERE, id: { notIn: await findHeldNoticeIds(tx, sessionId, now) } }] };
+/** What one session's pull claims: its answered items and its unacked withdrawal notices (the monitor's or the owner's), less the withheld ones. */
+export async function getClaimableWhere(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<Prisma.QueueItemWhereInput> {
+  return { sessionId, OR: [{ status: "answered" }, UNACKED_NOTICE_WHERE], id: { notIn: await findWithheldIds(tx, sessionId, now, read) } };
 }
 
-/** A notice stays withdrawn → its own pull row inside the ack window, not a status move, holds the claim; a lapsed claim re-offers it. */
-async function findHeldNoticeIds(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<bigint[]> {
-  const inFlight = await tx.queueDelivery.findMany({
-    where: { result: "sent", ackDeadlineAt: { gt: now }, item: { sessionId, ...UNACKED_NOTICE_WHERE } },
-    select: { itemId: true, attempt: true, item: { select: { nextAttempt: true } } },
+async function findWithheldIds(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<bigint[]> {
+  const items = await tx.queueItem.findMany({
+    where: { sessionId, OR: [REOFFERED_APPROVAL_WHERE, { ...UNACKED_NOTICE_WHERE, deliveries: { some: DELIVERY_RULE_SELECT.deliveries.where } }] },
+    select: { id: true, ...DELIVERY_RULE_SELECT },
   });
-  return inFlight.filter(isNoticeDelivery).map((delivery) => delivery.itemId);
+  return items.filter((item) => isWithheld(item, now, read)).map((item) => item.id);
+}
+
+/**
+ * - answered: an overdue approval, until a sweep pass moves it to unacked
+ * - notice: it stays withdrawn → its own open window, not a status move, holds the claim; a spent one wakes no waiting session
+ */
+function isWithheld(item: DeliveryRuleItem, now: Date, read: ClaimableRead): boolean {
+  const delivery = getDeliveryState(item, now);
+  if (item.status === "answered") return delivery.isApprovalOverdue;
+  return delivery.isWindowOpen || (read === "wake" && delivery.isSpent);
+}
+
+/** Items with a missed delivery of any attempt → a pre-filter; getDeliveryState decides on the current attempt. */
+export function buildMissedWhere(now: Date) {
+  return { deliveries: { some: { ...DELIVERY_RULE_SELECT.deliveries.where, ackDeadlineAt: { lte: now } } } } satisfies Prisma.QueueItemWhereInput;
+}
+
+/**
+ * The one reading of an item's deliveries, over its current attempt: a window is open while a deadline is ahead, a miss is a deadline passed.
+ * A write that follows needs the item read under its session's row lock.
+ */
+export function getDeliveryState(item: DeliveryRuleItem, now: Date): DeliveryState {
+  const current = item.deliveries.filter((delivery) => delivery.attempt === item.nextAttempt);
+  const open = current.filter((delivery) => delivery.ackDeadlineAt > now);
+  const missed = current.filter((delivery) => delivery.ackDeadlineAt <= now);
+  return {
+    isWindowOpen: open.length > 0,
+    isResumeWindowOpen: open.some((delivery) => delivery.route === "resume"),
+    misses: { count: missed.length, lastAt: getLastDeadline(missed) },
+    isSpent: missed.length >= REOFFER.MISSES_MAX,
+    isApprovalOverdue: current.length > 0 && isPastApprovalLimit(item, now),
+  };
+}
+
+function getLastDeadline(deliveries: DeliveryRuleItem["deliveries"]): Date | null {
+  return deliveries.reduce<Date | null>((last, { ackDeadlineAt }) => (last === null || ackDeadlineAt > last ? ackDeadlineAt : last), null);
+}
+
+function isPastApprovalLimit({ isApprovalClass, answeredAt }: Pick<DeliveryRuleItem, "isApprovalClass" | "answeredAt">, now: Date): boolean {
+  return isApprovalClass && (answeredAt === null || now.getTime() - answeredAt.getTime() > REOFFER.APPROVAL_LIMIT_MS);
 }
 
 /**
