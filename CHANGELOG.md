@@ -421,6 +421,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, the `Yesterday` heading over orders and done items stands
   over yesterday around a daylight-saving change too. In the hour after a short
   day it stood over the day before, and late on a long day it was missing.
+- On the Queue page, a full date and time names the zone as it was at that time.
+  In a zone with daylight saving, a summer time read in winter was labelled with
+  the winter name.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

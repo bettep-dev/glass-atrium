@@ -554,3 +554,25 @@ describe("the day an order's band names", () => {
     });
   }
 });
+
+describe("the zone a dated time is labelled with", () => {
+  const report = getRestFixture().items.find((one) => one.kind === "report")!;
+  // read half a year later, when a daylight-saving zone goes by its other name
+  const rows = [
+    { name: "a summer time in a daylight-saving zone", zone: "America/New_York", now: "2027-01-12T12:20:00.000Z", at: "2026-07-12T12:20:00.000Z", text: "2026-07-12 08:20 EDT" },
+    { name: "a winter time in a daylight-saving zone", zone: "America/New_York", now: "2027-05-12T12:20:00.000Z", at: "2026-11-12T12:20:00.000Z", text: "2026-11-12 07:20 EST" },
+    { name: "a summer time in the default zone", zone: DEFAULT_ZONE, now: "2027-01-12T12:20:00.000Z", at: "2026-07-12T12:20:00.000Z", text: "2026-07-12 12:20 UTC" },
+    { name: "a summer time in Asia/Seoul", zone: "Asia/Seoul", now: "2027-01-12T12:20:00.000Z", at: "2026-07-12T12:20:00.000Z", text: "2026-07-12 21:20 KST" },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      page.fixture.items = [{ ...report, askedAt: row.at }];
+      page.now = row.now;
+      setDisplayTimezone(row.zone);
+
+      await openPage(`#queue?item=${report.id}`);
+
+      assert.deepEqual(document.body.textContent!.match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Z]{2,4}/g), [row.text]);
+    });
+  }
+});

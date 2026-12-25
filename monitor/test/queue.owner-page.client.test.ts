@@ -478,24 +478,6 @@ describe("sheet state lines", () => {
     });
   }
 
-  test("a dated time carries the display zone's own label, and KST only in Asia/Seoul", () => {
-    const setZone = realUi.setDisplayTimezone as (zone: string) => void;
-    const zoneBefore = (realUi.getDisplayTimezone as () => string)();
-    const rows = [
-      { zone: "Asia/Seoul", text: "2026-11-12 13:05 KST" },
-      { zone: "America/New_York", text: "2026-11-11 23:05 EST" },
-      { zone: "UTC", text: "2026-11-12 04:05 UTC" },
-    ];
-    try {
-      for (const row of rows) {
-        setZone(row.zone);
-        assert.equal(call<string>("getDatedTimeQ", ANSWERED_AT), row.text, row.zone);
-      }
-    } finally {
-      setZone(zoneBefore);
-    }
-  });
-
   test("an item with no answer carries no answer record line", () => {
     const text = collectText(render("CardStateQ", { item: buildItem({ answerRecord: null, isAnsweredOutside: false }) }));
     assert.doesNotMatch(text, /Answered|Replied|Sent as/);

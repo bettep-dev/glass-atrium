@@ -2580,9 +2580,9 @@ function LetterheadTimeQ({ item }) {
 	);
 }
 
-// `2026-11-12 21:20 KST` — the label is the display zone's own (KST in Asia/Seoul, EST in America/New_York)
+// `2026-11-12 21:20 KST` — the label is the display zone's own at that time (KST in Asia/Seoul, EST or EDT in America/New_York)
 function getDatedTimeQ(iso) {
-	return `${getDateTimeQ(iso)} ${tzShortLabel()}`;
+	return `${getDateTimeQ(iso)} ${tzShortLabel(new Date(iso))}`;
 }
 
 // `2026-11-12 21:20`
