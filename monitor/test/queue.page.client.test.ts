@@ -9,7 +9,10 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
-import { buildSentCopies, FIXTURE_SESSION_IDS, getAnswerNotReceivedFixture, getNotReceivedFixture, getRestFixture, NOT_RECEIVED_ORDER, type QueueFixture } from "./lib/queue-render-fixtures.js";
+import {
+  buildSentCopies, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayThreadFixture, getRestFixture,
+  NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, type QueueFixture,
+} from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -133,10 +136,10 @@ function hold<T>(): { held: Promise<T>; land: (value: T) => Promise<void> } {
 }
 
 // a slow link for the reads `isHeld` picks: each carries the state it was asked in and lands when the test says so
-function holdReads(isHeld: (url: URL) => boolean): () => Promise<void> {
+function holdReads(isHeld: (url: URL) => boolean, read: Read = getRead): () => Promise<void> {
   const { held, land } = hold<void>();
   page.read = async (url) => {
-    const body = getRead(url);
+    const body = read(url);
     if (isHeld(url)) await held;
     return body;
   };
@@ -308,6 +311,27 @@ describe("Show more on a slow link, with the page's own check answered first", (
       assert.equal(label, "Loading…");
     });
   }
+
+  test("in Done, with Show more pressed again, each refused relay is listed once", async () => {
+    // the relay history in two pages, one refusal in the time span of each
+    const [firstOfPage] = FORWARDED_RELAY;
+    const isEarlier = (copy: { id: number }) => copy.id < firstOfPage!.id;
+    const { items, refusals } = getRelayThreadFixture();
+    const newest = { items: items.filter((copy) => !isEarlier(copy)), nextCursor: `${Date.parse(firstOfPage!.askedAt) * 1000}:${firstOfPage!.id}`, refusals };
+    const earlier = { items: items.filter(isEarlier), nextCursor: null, refusals: [{ ...PAIR_CAP_REFUSAL, at: "2026-11-13T01:00:00.000Z" }] };
+    const getHistory = (url: URL) => (url.searchParams.get("kind") !== "relay" ? getRead(url) : url.searchParams.has("before") ? earlier : newest);
+    const getRefused = () => Array.from(document.querySelectorAll("[role=option]")).filter((row) => getName(row).includes("Refused relay"));
+    const land = holdReads((url) => url.searchParams.has("before"), getHistory);
+    await openPage();
+    assert.equal(getRefused().length, 1);
+    await press("Show more");
+    await checkPage();
+    await press(SHOW_MORE);
+
+    await land();
+
+    assert.equal(getRefused().length, 2);
+  });
 });
 
 describe("the Orders thread of ticks whose orders are not read yet", () => {

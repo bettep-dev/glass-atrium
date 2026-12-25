@@ -520,9 +520,13 @@ function isRefusalShownQ(refusal, { filter, ids }, accounts) {
 	return isTicked && (!filter.profile || ends.some((prefix) => accounts.get(prefix) === filter.profile));
 }
 
-// a refusal has no item → its row is keyed by its time and both ends
 function getRefusalRowQ(refusal) {
-	return { id: `refusal:${refusal.at}:${refusal.senderIdPrefix}:${refusal.recipientIdPrefixes.join(",")}`, refusal, item: null, copies: [] };
+	return { id: getRefusalIdQ(refusal), refusal, item: null, copies: [] };
+}
+
+// a refusal has no item → its time and both ends name it
+function getRefusalIdQ({ at, senderIdPrefix, recipientIdPrefixes }) {
+	return `refusal:${at}:${senderIdPrefix}:${recipientIdPrefixes}`;
 }
 
 // no gap (layout §1): each read's frontier is its oldest loaded row, none once whole → a row older than the newer of them waits undrawn
@@ -1410,7 +1414,7 @@ async function getThreadQ({ ids, before, setThread, limit = ORDERS_Q.PAGE, isQui
 function getReadThreadQ(prev, page, before, isQuiet) {
 	const refusals = page.refusals ?? [];
 	if (before !== null) {
-		return { items: putNextPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: [...refusals, ...(prev.refusals ?? [])], refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
+		return { items: putNextPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: putNextPageQ(refusals, prev.refusals ?? [], getRefusalIdQ), refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
 	}
 	if (isQuiet) return { ...getKeptBeyondQ(prev, page, () => true), refusals: [...refusals, ...getRefusalsBeyondQ(prev.refusals ?? [], page)], refusalCutAt: prev.refusalCutAt ?? null };
 	return { items: page.items, nextCursor: page.nextCursor ?? null, refusals, refusalCutAt: getRefusalCutAtQ(page) };
@@ -1456,10 +1460,10 @@ function getOrdersQueryQ({ ids, before, limit, kind, profile }) {
 	return query.toString();
 }
 
-// a re-read may have brought rows of this page already → each row stands once
-function putNextPageQ(items, page) {
-	const ids = new Set(items.map((item) => item.id));
-	return [...items, ...page.filter((item) => !ids.has(item.id))];
+// a re-read may have brought rows of this page already, or the page was asked for twice → each row stands once
+function putNextPageQ(items, page, getId = (item) => item.id) {
+	const ids = new Set(items.map(getId));
+	return [...items, ...page.filter((item) => !ids.has(getId(item)))];
 }
 
 // the read comes newest order first, each order's copies together → folded as the list folds them, then read oldest first
