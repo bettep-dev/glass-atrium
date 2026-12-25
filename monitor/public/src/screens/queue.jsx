@@ -4733,7 +4733,7 @@ function ConfirmQ({ title, commit, isBusy, error, onCancel, children }) {
 	);
 	return (
 		<div ref={placeRef} className="queue-confirm-place" style={place}>
-			<DetailSurface open variant="confirm" suppressOutsideClose onClose={isBusy ? () => undefined : onCancel} title={title} footer={footer}>
+			<DetailSurface open variant="confirm" suppressOutsideClose isBusy={isBusy} onClose={isBusy ? () => undefined : onCancel} title={title} footer={footer}>
 				{children}
 				<p ref={alertRef} role="alert" className="fs-meta queue-relay-error">
 					{error !== null && <><span aria-hidden="true" className="text-crit">{`${TONE_GLYPH.crit} `}</span>{error}</>}

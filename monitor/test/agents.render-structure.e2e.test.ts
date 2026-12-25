@@ -395,6 +395,10 @@ describe("what the owner reads and can do on the agents screen", () => {
         await route.fulfill({ json: { result: "refused", name: "crew-001", reasons: [refusal] } });
       });
       const drawer = page.getByRole("dialog");
+      const countCloses = async () => ({
+        live: await drawer.getByRole("button", { name: "Close details", disabled: false }).count(),
+        off: await drawer.getByRole("button", { name: "Close details", disabled: true }).count(),
+      });
       await page.getByText("crew-001").first().click();
       await drawer.getByRole("button", { name: "Delete crew-001" }).click();
       await drawer.getByRole("textbox").fill("crew-001");
@@ -403,8 +407,10 @@ describe("what the owner reads and can do on the agents screen", () => {
 
       await close(page);
       assert.equal(await drawer.count(), 1, "the drawer is open while the delete runs");
+      assert.deepEqual(await countCloses(), { live: 0, off: 1 }, "its close button reads as unavailable");
       refuse();
       await drawer.getByText(refusal).waitFor({ timeout: 5_000 });
+      assert.deepEqual(await countCloses(), { live: 1, off: 0 }, "it is live again once the answer is in");
 
       await close(page);
       await drawer.waitFor({ state: "detached", timeout: 5_000 });

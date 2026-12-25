@@ -535,6 +535,30 @@ describe("an act on one item beside an act on another", () => {
   });
 });
 
+describe("an item's confirm while its act is on its way", () => {
+  test("its close button is marked unavailable, and live again once a refusal is told", async () => {
+    const getClose = () => document.querySelector('[role="dialog"] [aria-label="Close details"]');
+    const pressCommit = async () => {
+      const commit = Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"] button')).find((one) => getName(one) === "Remove");
+      await React.act(async () => commit?.click());
+      await settle();
+    };
+    const { held, land } = hold<Response>();
+    page.fixture.items = page.fixture.items.map((item) => (item.id === decision.id ? { ...item, canRemove: true } : item));
+    page.reply = () => held;
+    await openPage();
+    await press(decision.title);
+    await press(/^Remove$/);
+    const asked = getClose()?.getAttribute("aria-disabled");
+
+    await pressCommit();
+    const sending = getClose()?.getAttribute("aria-disabled");
+    await land(answer({ error: "refused", reason: "it was answered" }, 422));
+
+    assert.deepEqual([asked, sending, getClose()?.getAttribute("aria-disabled")], [null, "true", null]);
+  });
+});
+
 describe("the day an order's band names", () => {
   // each order by its send time, with the band it stands under
   const rows = [

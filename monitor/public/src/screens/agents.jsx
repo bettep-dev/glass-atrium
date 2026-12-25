@@ -1404,7 +1404,8 @@ function AgentDetailDrawer({
   return (
     <DetailSurface
       open
-      onClose={committing ? () => undefined : onClose}
+      onClose={onClose}
+      isBusy={committing}
       variant="drawer"
       title={title}
       sub={sub}

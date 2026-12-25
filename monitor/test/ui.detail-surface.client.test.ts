@@ -337,7 +337,7 @@ describe("DetailSurface dismissal", async () => {
   const doc = createFakeDocument();
   const live = await loadScreenModule(UI_SRC, { React: effects.react, document: doc });
 
-  function mountSurface(onClose: () => void, controls: unknown[] = []) {
+  function mountSurface(onClose: () => void, controls: unknown[] = [], props: Record<string, unknown> = {}) {
     const trigger = { name: "trigger", focus: () => undefined as void };
     const list = createNode("list");
     const overlay = createNode("overlay");
@@ -352,7 +352,7 @@ describe("DetailSurface dismissal", async () => {
     doc.reset();
     doc.activeElement = trigger;
     const mounted = effects.mount(
-      () => (live.DetailSurface as Component)({ open: true, onClose, title: "Session cost", children: "body" }),
+      () => (live.DetailSurface as Component)({ open: true, onClose, title: "Session cost", children: "body", ...props }),
       (element) => (element.props.role === "dialog" ? panel : overlay),
     );
     return { ...mounted, trigger, background: [list, sidebar] };
@@ -376,6 +376,33 @@ describe("DetailSurface dismissal", async () => {
 
     assert.equal(closes, 1);
   });
+
+  // the owner's act is running → the surface that will tell its answer stays, and its one drawn way out says so
+  const owners = [
+    { name: "a busy owner's surface stays open whichever way it is dismissed, its close button marked unavailable and still focusable", isBusy: true, expected: { mark: "true", isNativelyOff: false, closedBy: [] } },
+    { name: "an idle owner's surface closes whichever way it is dismissed, its close button live", isBusy: false, expected: { mark: undefined, isNativelyOff: false, closedBy: ["close button", "backdrop", "Esc"] } },
+  ];
+  for (const row of owners) {
+    test(row.name, () => {
+      const closedBy: string[] = [];
+      let way = "";
+      const surface = mountSurface(() => { closedBy.push(way); }, [], { isBusy: row.isBusy });
+      const tree = renderScreen(surface.tree) as RenderedNode;
+      const [close] = findNodes(tree, (n) => n.props["aria-label"] === "Close details");
+      const [scrim] = findNodes(tree, (n) => String(n.props.className).startsWith("detail-overlay"));
+      const pressAt = { target: scrim, currentTarget: scrim };
+
+      way = "close button";
+      (close.props.onClick as () => void)();
+      way = "backdrop";
+      for (const phase of ["onMouseDown", "onMouseUp", "onClick"]) (scrim.props[phase] as (e: unknown) => void)(pressAt);
+      way = "Esc";
+      doc.dispatch("keydown", { key: "Escape", shiftKey: false });
+      surface.unmount();
+
+      assert.deepEqual({ mark: close.props["aria-disabled"], isNativelyOff: Boolean(close.props.disabled), closedBy }, row.expected);
+    });
+  }
 
   test("closing returns focus to the trigger only once the background is live and scroll is restored", () => {
     const surface = mountSurface(() => undefined);

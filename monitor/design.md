@@ -600,6 +600,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
   - ⓘ (`info`, optional): `CardInfo` before close, the card ⓘ's class, name (`infoLabel`, default "How this is counted") and drawer (§5.3) · `aria-describedby` = the head title · a `bare` surface draws no head, so no ⓘ.
 - body 16px 24px · foot 12px 24px `--sunken`.
 - **Interaction contract**: close X · Esc · backdrop · focus trap (focus on entry + Tab cycling + return to the trigger on close) · background `inert` + body scroll-lock · the surface opened last owns the keyboard (a confirm over a drawer) · when `nav` is given, Previous / Next icon buttons in the foot (`btn ghost icon`, `chevron-up` / `chevron-down`, `aria-label` = `title` = `Previous record` / `Next record`) + the Arrow keys.
+  - `isBusy` (the owner's act is running, e.g. a delete): X, Esc and backdrop close nothing until the answer is in, and X is `aria-disabled`, still focusable.
 - **scrim**: solid `rgba(0,0,0,0.42)`, no blur (§6.3 · §9.3 · §12.9). z: §6.5.
 - No `.modal` class remains; every dialog is `DetailSurface`.
 

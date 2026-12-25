@@ -723,12 +723,14 @@ function DetailSurface({ open, ...props }) {
  * The open surface: head (title, ⓘ, close), scrolling body, foot.
  * @param info - what the surface's own terms mean; opens from an ⓘ in the head, before Close (a bare surface draws no head → no ⓘ)
  * @param infoLabel - the ⓘ's name and its drawer's title
+ * @param isBusy - the owner's act is running → no way out closes the surface that will tell its answer, and Close says so
  */
-function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
+function DetailSurfacePanel({ onClose, isBusy = false, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
   const isBackdropPressRef = useRef(false);
   const ownTitleId = useStableId('detail-title');
+  const onDismiss = isBusy ? () => undefined : onClose;
 
   // Mount-only — focus capture/restore + scroll-lock are tied only to the surface lifecycle (open → closed).
   // No onClose/nav dependency — a parent re-render (a new inline onClose) would re-run capture/restore,
@@ -749,7 +751,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   }, []);
 
   // declared after the mount effect → its refocus runs once the background is live again (an inert trigger rejects focus).
-  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
+  useDismissFocus({ onDismiss, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
 
   // keydown handler — Tab cycling · Arrow nav. Needs the latest onClose/nav closure →
   // rebinding is harmless (only listener add/remove repeats; focus/scroll state unaffected).
@@ -777,7 +779,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   }, [onClose, nav]);
 
   // Click-outside blocking option for confirm only — prevents misfires on destructive dialogs.
-  const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onClose;
+  const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onDismiss;
   // a drag across the panel's edge clicks the overlay too (the common ancestor of its two ends) → a backdrop press has both ends on the overlay
   const backdropProps = {
     onMouseDown: (e) => { isBackdropPressRef.current = e.target === e.currentTarget; },
@@ -790,7 +792,8 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const dialogProps = titleId ? { 'aria-labelledby': titleId } : { 'aria-label': title };
   const bareTitle = bare && isElementTitle && !labelledBy ? <div id={titleId} hidden>{title}</div> : null;
 
-  const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
+  // aria-disabled, never disabled → a focused Close keeps the focus while the act runs
+  const closeBtn = <button className="btn ghost sm icon" onClick={onDismiss} aria-disabled={isBusy ? 'true' : undefined} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
   // the ⓘ is described by the head's title → a string title (the dialog's aria-label) takes an id only for that
   const headTitleId = titleId || (info ? ownTitleId : undefined);
   const head = <div className="detail-head">

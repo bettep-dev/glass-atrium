@@ -520,6 +520,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The agent drawer stays open while it deletes an agent, so a delete that is
   refused says so and why. Esc, the close button or a press beside the drawer
   used to close it, and the refusal was shown nowhere.
+- The close button of the agent drawer and of the Queue page's dialogs is dimmed
+  and announced as unavailable while the act they asked for runs. It used to
+  look live although a press did nothing.
 - Retry on an Agents card whose first read failed keeps the failure on screen
   until the new answer is in, where the card fell back to its loading look.
 - On Task results, a read that failed for one time window or filter no longer
