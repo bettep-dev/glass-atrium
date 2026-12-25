@@ -419,18 +419,34 @@ function useEmptyKeyRA(count) {
 	return ref.current.key;
 }
 
+/** Starts the page's one read in flight in place of any before it → an answer older than the page never lands. */
+function startReadRA(pendingRef, request, { onLanded, onFailed }) {
+	pendingRef.current = request;
+	const settle = (land) => (answer) => {
+		if (pendingRef.current !== request) return;
+		pendingRef.current = null;
+		land(answer);
+	};
+	request.then(settle(onLanded), settle(onFailed));
+}
+
 function ScreenRemoteAccess() {
 	const [read, setRead] = useSRA({ status: "loading", data: null, error: null, at: null });
+	const pendingRef = useRRA(null);
 	const reload = useCRA(() => {
 		setRead((prev) => ({ ...prev, status: "loading" }));
-		readScreenRA().then(
-			(data) => setRead({ status: "ready", data, error: null, at: new Date().toISOString() }),
-			(error) => setRead((prev) => ({ ...prev, status: "failed", error })),
-		);
+		startReadRA(pendingRef, readScreenRA(), {
+			onLanded: (data) => setRead({ status: "ready", data, error: null, at: new Date().toISOString() }),
+			onFailed: (error) => setRead((prev) => ({ ...prev, status: "failed", error })),
+		});
 	}, []);
-	// a missed poll is retried by the next one; the page's own read reports failures
+	// a poll that fails, or is due while another read runs, is left to the next one; the page's own read reports failures
 	const readDevices = useCRA(() => {
-		readDevicesRA().then(({ devices }) => setRead((prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev)), () => undefined);
+		if (pendingRef.current !== null) return;
+		startReadRA(pendingRef, readDevicesRA(), {
+			onLanded: ({ devices }) => setRead((prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev)),
+			onFailed: () => undefined,
+		});
 	}, []);
 	useERA(() => reload(), [reload]);
 	return <RemoteAccessPageRA read={read} onReload={reload} onDevicesRead={readDevices} />;
