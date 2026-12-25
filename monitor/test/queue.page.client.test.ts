@@ -200,6 +200,8 @@ const setNativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElemen
 
 async function type(label: RegExp, text: string): Promise<void> {
   const box = getBox(label);
+  // a browser gives a read-only box no key
+  if (box.readOnly) return;
   await React.act(async () => {
     setNativeValue.call(box, text);
     box.dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -487,6 +489,49 @@ describe("what joins the order box while an order is being sent", () => {
     await type(ORDER_BOX, "see the red box");
     await press(SEND);
     assert.deepEqual(getSent().map((order) => order.attachmentIds), [["image-1"], ["image-2"]]);
+  });
+});
+
+// an item takes one answer or one order and its box goes with it → nothing the box took meanwhile could be sent
+describe("an item's box while its act is on the way", () => {
+  const REPORT_BOX = /on this report/i;
+  const DECISION_BOX = /your own answer or a note/i;
+  const getWritten = (label: RegExp) => ({ text: getBox(label).value, images: Array.from(document.querySelectorAll('[aria-label="Attached images"] img')).map((image) => image.getAttribute("alt")) });
+  async function sendOrder(image?: string): Promise<void> {
+    await type(REPORT_BOX, "merge it");
+    if (image !== undefined) await addImage(REPORT_BOX, image);
+    await press(/^Send order$/);
+  }
+
+  const rows = [
+    { name: "a report's order", item: report, box: REPORT_BOX, act: () => sendOrder(), upload: () => answer({ id: "image-1" }, 201) },
+    { name: "a report's order that waits for an upload", item: report, box: REPORT_BOX, act: () => sendOrder("before.png"), upload: neverAnswer },
+    { name: "a report marked as read", item: report, box: REPORT_BOX, act: () => press(/^Mark as read$/), upload: () => answer({ id: "image-1" }, 201) },
+    { name: "a decision's answer", item: decision, box: DECISION_BOX, act: async () => { await pick("R1"); await press(/^Send answer$/); }, upload: () => answer({ id: "image-1" }, 201) },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: the box takes no words and no image that would be lost with it`, async () => {
+      page.reply = ({ path }) => (path === "/images" ? row.upload() : neverAnswer());
+      await openPage(`#queue?item=${row.item.id}`);
+      await row.act();
+      const written = getWritten(row.box);
+
+      await type(row.box, "then run the tests");
+      await addImage(row.box, "after.png");
+
+      assert.deepEqual(getWritten(row.box), written);
+    });
+  }
+
+  test("a report's order the monitor refused leaves its words in the box, and the box takes more", async () => {
+    page.reply = () => answer({ error: "refused", reason: "the session has ended" }, 422);
+    await openPage(`#queue?item=${report.id}`);
+    await sendOrder();
+    const { text } = getWritten(REPORT_BOX);
+
+    await type(REPORT_BOX, `${text} on Friday`);
+
+    assert.equal(getWritten(REPORT_BOX).text, "merge it on Friday");
   });
 });
 

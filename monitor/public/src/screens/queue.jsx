@@ -3407,13 +3407,15 @@ function ComposerQ({ field = null, text = "", onText, isBusy, buttons, note, lat
 	};
 	// a phone's sheet draws the button row last, later first in it (base.css) → the tree holds it there too, so focus walks the foot as drawn
 	const isRowLast = usePhoneQ() && isInSheet;
+	// an act closes its item, box and all → words or an image that joined on the way would be lost with it; the order box stays and takes both
+	const isLocked = isInSheet && isBusy;
 	const row = <ComposeButtonsQ buttons={buttons} isBusy={isBusy} later={isRowLast ? later : null} />;
 	return (
-		<div className="queue-composer" {...(tray ? zone : null)}>
+		<div className="queue-composer" {...(tray && !isLocked ? zone : null)}>
 			{head}
 			{field && getFieldLabelQ(field)}
 			<div className="queue-compose-row">
-				{field && <ComposeBoxQ field={field} text={text} onText={onText} onKeyDown={onKeyDown} tray={tray} />}
+				{field && <ComposeBoxQ field={field} text={text} onText={onText} onKeyDown={onKeyDown} tray={tray} isLocked={isLocked} />}
 				{!isRowLast && row}
 			</div>
 			{trayNote && <div className="queue-tray-line">{trayNote}</div>}
@@ -3521,25 +3523,29 @@ function getSendTailFitQ(label) {
 	return chrome + label.firstElementChild.getBoundingClientRect().width + floor + tail.getBoundingClientRect().width <= room;
 }
 
-/** The bordered box: the thumbnails row while images are attached, the text, and `Add images` where the use takes images. */
-function ComposeBoxQ({ field, text, onText, onKeyDown, tray }) {
+/**
+ * The bordered box: the thumbnails row while images are attached, the text, and `Add images` where the use takes images.
+ * @param isLocked - the box takes no text and no image; one attached can still be removed
+ */
+function ComposeBoxQ({ field, text, onText, onKeyDown, tray, isLocked }) {
+	const onFiles = isLocked ? () => undefined : tray?.onFiles;
 	// a pasted file is an image to add; pasted text stays text
 	const onPaste = (event) => {
 		const files = Array.from(event.clipboardData?.files ?? []);
 		if (!tray || files.length === 0) return;
 		event.preventDefault();
-		tray.onFiles(files, true);
+		onFiles(files, true);
 	};
 	return (
 		<div className={`queue-compose-box${tray ? " has-images" : ""}${tray?.isOver ? " is-drop" : ""}`}>
 			{tray && tray.shots.length > 0 && <ThumbsQ fieldId={field.id} tray={tray} />}
-			<textarea id={field.id} rows={1} className="queue-compose-text" value={text} onChange={(event) => onText(event.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
-			{tray && <AddImagesQ fieldId={field.id} onFiles={tray.onFiles} />}
+			<textarea id={field.id} rows={1} className="queue-compose-text" value={text} readOnly={isLocked} onChange={(event) => onText(event.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
+			{tray && <AddImagesQ fieldId={field.id} onFiles={onFiles} isLocked={isLocked} />}
 		</div>
 	);
 }
 
-function AddImagesQ({ fieldId, onFiles }) {
+function AddImagesQ({ fieldId, onFiles, isLocked }) {
 	const inputId = `${fieldId}-files`;
 	const onChange = (event) => {
 		onFiles(Array.from(event.target.files ?? []), false);
@@ -3547,7 +3553,7 @@ function AddImagesQ({ fieldId, onFiles }) {
 	};
 	return (
 		<>
-			<button type="button" className="btn ghost icon queue-compose-add" aria-label="Add images" title="Add images" onClick={() => window.document?.getElementById(inputId)?.click()}>
+			<button type="button" className="btn ghost icon queue-compose-add" aria-label="Add images" title="Add images" aria-disabled={isLocked || undefined} onClick={isLocked ? undefined : () => window.document?.getElementById(inputId)?.click()}>
 				<Icon name="image-plus" size={16} />
 			</button>
 			<input id={inputId} type="file" accept={IMAGES_Q.ACCEPT} multiple hidden onChange={onChange} />
