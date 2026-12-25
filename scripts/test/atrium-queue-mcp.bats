@@ -416,6 +416,21 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   }
 }
 
+@test "a claim whose later pull round fails is a result that is no error, carrying what it claimed and the failure under stoppedEarly" {
+  set_nth_reply 1 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\",\"sender\":null}]}"
+  set_nth_reply 2 500 '{"error":"internal"}'
+  # one reply the claimed item's fetch and its ack both read
+  set_reply 200 "$(jq -nc --arg s "${SESSION_ID}" '{id: 17, source: "owner", sessionId: $s, kind: "message", status: "answered",
+    title: "Ship it", body: "Ship it", result: "first"}')"
+  start_stub
+  run_adapter "$(get_call 4 claim '{}')"
+  [[ "$(get_response 4 | jq -c '.result.isError')" == false && "$(get_document 4 \
+    | jq -c '[(.claims | map([.id, .isFirst])), .stoppedEarly.error, (.stoppedEarly.message | type)]')" == '[[[17,true]],"failed","string"]' ]] || {
+    echo "status=${status} ${output} ${stderr}"
+    return 1
+  }
+}
+
 @test "a call takes the session the owner record of the adapter's parent process names, not the id the adapter started with" {
   local cleared="af77637b-1c2d-4e3f-8a9b-0c1d2e3f4a5b"
   start_stub

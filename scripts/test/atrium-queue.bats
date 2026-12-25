@@ -2094,6 +2094,80 @@ mark_awaiting() {
   done
 }
 
+# <round> <status> <body> <operation> → the operation run against a monitor whose pull rounds claim one item each, ids
+# from 17 on, until that round, which gets the given reply; every request after it gets one reply a fetch and an ack read
+run_failing_pull() {
+  local failed="$1" n rounds=3 item
+  item="$(jq -nc --arg s "${SESSION_ID}" '{id: 17, source: "owner", sessionId: $s, kind: "message", status: "answered",
+    title: "Ship it", body: "Ship it", result: "first"}')"
+  stop_stub
+  : >"${BATS_TEST_TMPDIR}/requests.log"
+  set_reply 200 "${item}"
+  for ((n = 1; n <= rounds; n++)); do
+    if ((n < failed)); then
+      set_nth_reply "${n}" 200 "$(jq -nc --argjson item "$((16 + n))" --arg msg "${MSG_ID}" '{items: [{id: {$item, $msg}, source: "owner", sender: null}]}')"
+    else
+      set_nth_reply "${n}" 200 "${item}"
+    fi
+  done
+  set_nth_reply "${failed}" "$2" "$3"
+  start_stub
+  run_ops "$4"
+}
+
+@test "a pull whose first round fails is that error; the same failure in a later round returns every claim made before it, with the failure under stoppedEarly" {
+  local row name failed code body exit_code word op_row op claimed want ids got
+  # Row shape: name|the later round that fails|the failing reply's status|its body|a first round's exit code|its error word
+  for row in 'a failing monitor|3|500|{"error":"internal"}|1|failed' \
+    'a refusal|2|409|{"error":"session_not_live","reason":"the session row is not live"}|2|refused' \
+    'a malformed reply|2|200|{"items":[{"id":{"item":18,"msg":"not-a-uuid"},"source":"owner"}]}|1|malformed'; do
+    IFS='|' read -r name failed code body exit_code word <<<"${row}"
+    # Row shape: operation>the ids of its claims, a claimed item's only once its ack answered first
+    for op_row in 'queue_pull_pending>.item' 'queue_claim_items>select(.isFirst and .item != null) | .id'; do
+      op="${op_row%%>*}" claimed="${op_row#*>}"
+      run_failing_pull 1 "${code}" "${body}" "${op}"
+      [[ "${status}" -eq "${exit_code}" && "$(jq -c '[.error, has("claims")]' <<<"${output}")" == "[\"${word}\",false]" ]] || {
+        echo "row ${name}, ${op}, round 1: status=${status} ${output}${stderr}"
+        return 1
+      }
+      want="$(jq -c '{error, message}' <<<"${output}")"
+      run_failing_pull "${failed}" "${code}" "${body}" "${op}"
+      ids="$(jq -nc --argjson n "${failed}" '[range(17; 16 + $n)]')"
+      got="$(jq -c "[[.claims[]? | ${claimed}], .stoppedEarly]" <<<"${output}")"
+      [[ "${status}" -eq 0 && "${got}" == "[${ids},${want}]" ]] || {
+        echo "row ${name}, ${op}, round ${failed}: status=${status} ${output}${stderr}"
+        return 1
+      }
+      [[ "$(request_body /api/queue/pending | wc -l | tr -d ' ')" -eq "${failed}" ]] || {
+        echo "row ${name}, ${op}: pulled on after the failed round: $(cat "${BATS_TEST_TMPDIR}/requests.log")"
+        return 1
+      }
+    done
+  done
+}
+
+@test "a pull that ends on a round claiming nothing names no early stop" {
+  local op
+  for op in queue_pull_pending queue_claim_items; do
+    run_failing_pull 2 200 '{"items":[]}' "${op}"
+    [[ "${status}" -eq 0 && "$(jq -c '[(.claims | length), has("stoppedEarly")]' <<<"${output}")" == '[1,false]' ]] || {
+      echo "${op}: status=${status} ${output}${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "the CLI's pending prints the steps for what its pull claimed before a later round failed, and exits 0" {
+  set_nth_reply 1 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\"}]}"
+  set_nth_reply 2 500 '{"error":"internal"}'
+  start_stub
+  run_cli pending
+  [[ "${status}" -eq 0 && "${output}" == *"${GA_ROOT}/scripts/atrium-queue.sh ack 17 ${MSG_ID}"* ]] || {
+    echo "status=${status} ${output}${stderr}"
+    return 1
+  }
+}
+
 @test "an item whose source is missing or one the monitor does not set is claimed as source unknown, which confers nothing; owner and monitor keep their names" {
   local row name source want pulled item provenance
   # Row shape: name|the monitor's source as JSON|the claimed source

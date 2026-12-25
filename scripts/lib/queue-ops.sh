@@ -665,39 +665,56 @@ queue_delete_awaiting_mark() {
   queue_delete_awaiting_item "$1" "$2" || queue_warn "could not clear item $2's awaiting mark"
 }
 
-# → {claims: [{item, msg, source}], next}: pulls until a pull claims nothing (bounded), each id shape-checked
+# → the pull's document (queue_get_pulled_claims) and next, the wait step
 queue_pull_pending() {
-  local session_id claims
+  local session_id pulled
   session_id="$(queue_require_session_id)" || {
     queue_put_back "$?" "${session_id}"
     return
   }
-  claims="$(queue_get_pulled_claims "${session_id}")" || {
-    queue_put_back "$?" "${claims}"
+  pulled="$(queue_get_pulled_claims "${session_id}")" || {
+    queue_put_back "$?" "${pulled}"
     return
   }
-  jq -c --arg next "$(queue_get_wait_step "${session_id}")" '{claims: ., $next}' <<<"${claims}" | queue_print_json
+  jq -c --arg next "$(queue_get_wait_step "${session_id}")" '. + {$next}' <<<"${pulled}" | queue_print_json
 }
 
-# <session id> → the JSON array of every claim the pull rounds made; else the error document
+# <session id> → {claims: [{item, msg, source}], stoppedEarly?: {error, message}}: pulls until a round claims nothing
+# (bounded). A failed first round is the error document; a later one ends the pull under stoppedEarly, which says that more
+# may wait → never the error alone: the claims made before it are offered to no pull again inside their ack window
 queue_get_pulled_claims() {
-  local body reply claims all='[]' round
+  local body claims pulled='{"claims":[]}' round status=0
   body="$(jq -nc --arg sessionId "$1" '{$sessionId}')"
   for ((round = 1; round <= QUEUE_PULL_ROUNDS_MAX; round++)); do
-    reply="$(queue_call_monitor POST /api/queue/pending "${body}")" || {
-      queue_put_back "$?" "${reply}"
+    # shellcheck disable=SC2310  # the status is branched on below
+    claims="$(queue_pull_round "${body}")" || status=$?
+    if ((status != 0 && round == 1)); then
+      queue_put_back "${status}" "${claims}"
       return
-    }
-    # shellcheck disable=SC2310  # a malformed reply → the error document
-    claims="$(queue_get_claims "${reply}")" || {
-      queue_put_error 1 malformed "the monitor's pending reply carries a malformed item or msg id"
-      return
-    }
+    elif ((status != 0)); then
+      pulled="$(jq -c --argjson failure "${claims}" '. + {stoppedEarly: ($failure | {error, message})}' <<<"${pulled}")"
+      break
+    fi
     [[ "${claims}" != '[]' ]] || break
     queue_delete_announce_record "$1"
-    all="$(jq -nc --argjson all "${all}" --argjson claims "${claims}" '$all + $claims')"
+    pulled="$(jq -c --argjson claims "${claims}" '.claims += $claims' <<<"${pulled}")"
   done
-  printf '%s\n' "${all}"
+  printf '%s\n' "${pulled}"
+}
+
+# <pull body> → one round's claims (queue_get_claims); else the error document
+queue_pull_round() {
+  local reply claims
+  reply="$(queue_call_monitor POST /api/queue/pending "$1")" || {
+    queue_put_back "$?" "${reply}"
+    return
+  }
+  # shellcheck disable=SC2310  # a malformed reply → the error document
+  claims="$(queue_get_claims "${reply}")" || {
+    queue_put_error 1 malformed "the monitor's pending reply carries a malformed item or msg id"
+    return
+  }
+  printf '%s\n' "${claims}"
 }
 
 # <pending reply body> → [{item, msg, source}]; non-zero when malformed or an id is off its shape
@@ -707,33 +724,33 @@ queue_get_claims() {
     | if all(.[]; (.item | test($item)) and (.msg | test($msg))) then map(.item |= tonumber) else error end' <<<"$1" 2>/dev/null
 }
 
-# [<item id> <msg id>] → {claims: [...], unclaimed?: [...]}: each delivered item fetched, then acked; per item its id,
-# msg id, source, provenance and first flag, with the item itself only when the ack answers first; without arguments
-# every item the pull rounds claim. A named item's failure is the result; a pulled item's goes to unclaimed
-# (queue_claim_each)
+# [<item id> <msg id>] → {claims: [...], unclaimed?: [...], stoppedEarly?}: each delivered item fetched, then acked; per
+# item its id, msg id, source, provenance and first flag, with the item itself only when the ack answers first; without
+# arguments every item the pull rounds claim (queue_get_pulled_claims). A named item's failure is the result; a pulled
+# item's goes to unclaimed (queue_claim_each)
 queue_claim_items() {
-  local session_id claims
+  local session_id pulled
   if (($# > 0)); then
     queue_check_item_id "$1" || return
     [[ "${2:-}" =~ ${QUEUE_UUID_SHAPE} && $# -eq 2 ]] || {
       queue_put_error 64 invalid "claim takes an item id and its msg id, or nothing"
       return
     }
-    claims="$(jq -nc --argjson item "$1" --arg msg "$2" '[{$item, $msg}]')"
+    pulled="$(jq -nc --argjson item "$1" --arg msg "$2" '{claims: [{$item, $msg}]}')"
   else
     session_id="$(queue_require_session_id)" || {
       queue_put_back "$?" "${session_id}"
       return
     }
-    claims="$(queue_get_pulled_claims "${session_id}")" || {
-      queue_put_back "$?" "${claims}"
+    pulled="$(queue_get_pulled_claims "${session_id}")" || {
+      queue_put_back "$?" "${pulled}"
       return
     }
   fi
-  queue_claim_each "${claims}" "$#"
+  queue_claim_each "${pulled}" "$#"
 }
 
-# <claims JSON array> <argument count> → the claim result (queue_claim_items). A pulled item whose fetch or ack fails
+# <pull document> <argument count> → the claim result (queue_claim_items). A pulled item whose fetch or ack fails
 # is never dropped: it is listed under unclaimed with its ids, the failing step and the error, and the items after it
 # are still claimed → the session sees every pulled item and can claim a listed one again by its ids
 queue_claim_each() {
@@ -751,9 +768,9 @@ queue_claim_each() {
       unclaimed="$(jq -nc --argjson all "${unclaimed}" --argjson id "${claim%%,*}" --arg msg "${claim#*,}" \
         --argjson entry "${entry}" '$all + [{$id, msgId: $msg} + ($entry | {step, error, message})]')"
     fi
-  done <<<"$(jq -r '.[] | "\(.item),\(.msg)"' <<<"$1")"
-  jq -c --argjson unclaimed "${unclaimed}" '{claims: .} + if $unclaimed == [] then {} else {$unclaimed} end' \
-    <<<"${out}" | queue_print_json
+  done <<<"$(jq -r '.claims[] | "\(.item),\(.msg)"' <<<"$1")"
+  jq -c --argjson unclaimed "${unclaimed}" --argjson pulled "$1" '{claims: .}
+    + if $unclaimed == [] then {} else {$unclaimed} end + ($pulled | del(.claims))' <<<"${out}" | queue_print_json
 }
 
 # <item id> <msg id> → one claim entry (queue_claim_items); else the failed step's error document with its step,
