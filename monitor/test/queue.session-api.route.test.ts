@@ -2048,6 +2048,85 @@ describe("an item offered again after a missed delivery", () => {
   });
 });
 
+describe("whether an earlier delivery of the item a session reads went unacknowledged", () => {
+  const readItem = async (itemId: number, sessionId: string) => (await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`)).json();
+  const register = (sessionId: string) => send("POST", "/api/queue/sessions/register", registerBody(sessionId));
+
+  /** Each hands the item to its session and returns the claim the session then holds. */
+  const rows: Array<{ name: string; deliver: (t: TestContext, sessionId: string, itemId: number) => Promise<Claim[]>; isOfferedAgain: boolean }> = [
+    { name: "not at the first delivery", deliver: (_t, sessionId) => pull(sessionId), isOfferedAgain: false },
+    { name: "not at the first delivery, read after its window", deliver: missDelivery, isOfferedAgain: false },
+    {
+      name: "not at the first delivery, read after a restart that started no process",
+      deliver: async (_t, sessionId) => {
+        const claims = await pull(sessionId);
+        await endSession(sessionId);
+        const claim = await claimResume(sessionId, new Date());
+        assert.ok(claim !== null, "the resume claimed the answer");
+        await putSpawnFailed(claim);
+        await register(sessionId);
+        return claims;
+      },
+      isOfferedAgain: false,
+    },
+    { name: "once an earlier delivery was missed", deliver: async (t, sessionId) => { await missDelivery(t, sessionId); return pull(sessionId); }, isOfferedAgain: true },
+    {
+      name: "once the session ended and returned inside the first delivery's window",
+      deliver: async (_t, sessionId) => {
+        await pull(sessionId);
+        await endSession(sessionId);
+        await register(sessionId);
+        return pull(sessionId);
+      },
+      isOfferedAgain: true,
+    },
+    {
+      name: "at the first delivery after the owner's Resend",
+      deliver: async (t, sessionId, itemId) => {
+        for (let miss = 0; miss < 3; miss += 1) await missDelivery(t, sessionId);
+        await putResend(itemId);
+        return pull(sessionId);
+      },
+      isOfferedAgain: true,
+    },
+  ];
+  for (const row of rows) {
+    test(`the item view says so, before and after the ack: ${row.name}`, async (t) => {
+      stopClock(t);
+      const { sessionId } = await seedListener();
+      const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+      const [claim] = await row.deliver(t, sessionId, itemId);
+
+      const beforeAck = await readItem(itemId, sessionId);
+      const acked = await ack(itemId, sessionId, claim?.id.msg);
+      const afterAck = await readItem(itemId, sessionId);
+
+      assert.deepEqual([beforeAck.isOfferedAgain, acked, afterAck.isOfferedAgain], [row.isOfferedAgain, "first", row.isOfferedAgain]);
+    });
+  }
+
+  test("an answer that returns after a later order was acknowledged says so with its own older answer time; the order does not", async (t) => {
+    stopClock(t);
+    const { sessionId } = await seedListener();
+    const answer = answeredDecisionItem();
+    const answerId = Number(await seedItem(sessionId, answer));
+    await pull(sessionId);
+    t.mock.timers.tick(60_000);
+    const orderId = Number(await seedItem(sessionId, ownerMessageItem()));
+    const [orderClaim] = await pull(sessionId);
+    await ack(orderId, sessionId, orderClaim?.id.msg);
+    t.mock.timers.tick(PULL.ACK_WINDOW_MS);
+    await sweepSessions(sessionId);
+
+    const returned = await pull(sessionId);
+
+    const [answerView, orderView] = [await readItem(answerId, sessionId), await readItem(orderId, sessionId)];
+    assert.deepEqual([orderClaim?.id.item, getItemIds(returned)], [orderId, [answerId]]);
+    assert.deepEqual([answerView.isOfferedAgain, answerView.answeredAt, orderView.isOfferedAgain], [true, (answer.answeredAt as Date).toISOString(), false]);
+    assert.ok(answerView.answeredAt < orderView.answeredAt);
+  });
+});
+
 describe("the hour after which an approval is offered again only by the owner's Resend", () => {
   const HOUR_MS = 3_600_000;
   const approval = (): Partial<Prisma.QueueItemUncheckedCreateInput> => answeredDecisionItem({ isApprovalClass: true });

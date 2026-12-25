@@ -24,6 +24,9 @@ const MISSED_BADGE = {
   READ_MAX: 500,
 } as const;
 
+/** Deliveries that reached the session, newest first: an aborted or failed resume started no process. */
+const HANDED_OVER_ARGS = { where: { result: { in: ["sent", "acked"] } }, orderBy: { id: "desc" }, select: { result: true } } satisfies Prisma.QueueItem$deliveriesArgs;
+
 /** A secret-approval item's two option codes; the owner's answer with one of them approves or declines the linked request. */
 export const SECRET_APPROVAL_CODE = { APPROVE: "R1", DECLINE: "R2" } as const;
 
@@ -77,6 +80,8 @@ export interface QueueItemView {
   attachments: SessionImageView[];
   /** The session's own images it posted the item with. */
   uploads: SessionUploadView[];
+  /** A delivery before the newest one, of any attempt, went unacknowledged, its window over or not; never a count of misses. */
+  isOfferedAgain: boolean;
   /** From the stored facts: a relay is a peer session's text, a withdrawal notice the monitor's own words even when the owner withdrew, every other item the owner's answer or message. */
   source: "owner" | "peer" | "monitor";
   /** The owner sent this answer on from another session's item → its title, body and options are that session's words. From the stored link alone. */
@@ -113,7 +118,7 @@ export async function createItem(body: PostItemBody): Promise<{ id: number }> {
 export async function getItemOrThrow(id: number, sessionId: string, imageDir: string): Promise<QueueItemView> {
   const item = await getPrisma().queueItem.findFirst({
     where: { id: BigInt(id), sessionId },
-    include: { images: ITEM_IMAGES_ARGS, fromSession: SENDER_ARGS },
+    include: { images: ITEM_IMAGES_ARGS, fromSession: SENDER_ARGS, deliveries: HANDED_OVER_ARGS },
   });
   // another session's item answers the same as a missing one → no existence leak
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found for this session");
@@ -125,6 +130,7 @@ export async function getItemOrThrow(id: number, sessionId: string, imageDir: st
     ...toItemView(isWithheld ? getWithheldItem(item) : item),
     attachments: isWithheld ? [] : getSessionImageViews(imageDir, item.images),
     uploads: getSessionUploadViews(item.images, item.sessionId),
+    isOfferedAgain: item.deliveries.slice(1).some((delivery) => delivery.result === "sent"),
     ...getSourceFacts(item),
   };
 }
@@ -255,7 +261,7 @@ function getWithheldItem(item: QueueItem): QueueItem {
   return item.kind === "message" ? { ...withheld, title: "", body: "" } : withheld;
 }
 
-function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | keyof SourceFacts> {
+function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | "isOfferedAgain" | keyof SourceFacts> {
   return {
     id: Number(item.id),
     kind: item.kind,
