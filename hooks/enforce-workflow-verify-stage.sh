@@ -1674,8 +1674,13 @@ def get_name_text(text):
     # the last masked character of its string → kept.
     # A text _string_mask cannot follow (a nested template literal, an end inside a string) may have
     # string and code swapped → no backtick in it counts as a quote, so its names in backticks go unseen.
-    # LIMIT: a regex literal can hide a swap that a later quote or // undoes (a lone quote in one after a
-    # closing parenthesis, a } in one ahead of a nested literal) → up to there a mention can count as a name.
+    # LIMIT: a swap that a later quote or // undoes can stay hidden → up to there a mention counts as a name.
+    # - a slash taken for the wrong kind, a quote behind it: a regex literal after a closing parenthesis,
+    #   a division after ++ or --
+    # - a nested template literal behind a } that closes nothing: one in a regex literal, in a comment, or
+    #   after an escaped quote in a string
+    # Same blindness in every use of _string_mask: extract_composition can take a quoted declaration for a
+    # real one. Cost: a missed or a wrong warning, never a block (the check is advisory).
     if "`" not in text:
         return text
     mask = _string_mask(text + " ")
