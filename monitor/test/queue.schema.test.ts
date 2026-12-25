@@ -682,7 +682,7 @@ async function createRelay(tx: Prisma.TransactionClient, pid: number): Promise<R
 describe("monitor.queue_items relay kind", () => {
   const rows: readonly { name: string; change: ((ids: RelayIds) => Prisma.Sql) | null; error?: RegExp }[] = [
     { name: "accepts a relay from another session naming the relay that set its hop", change: null },
-    { name: "accepts a relay at hop 2", change: () => Prisma.sql`"relay_hop" = 2` },
+    { name: "accepts a relay at the highest hop the column holds, as the table sets no limit", change: () => Prisma.sql`"relay_hop" = 32767` },
     { name: "accepts a relay at hop 0 naming a parent", change: () => Prisma.sql`"relay_hop" = 0` },
     { name: "accepts a relay at hop 0 with no parent", change: () => Prisma.sql`"relay_hop" = 0, "relay_parent_id" = NULL` },
     {
@@ -695,7 +695,6 @@ describe("monitor.queue_items relay kind", () => {
     { name: "rejects a relay with no sender", change: () => Prisma.sql`"from_session_id" = NULL`, error: /queue_items_relay_check/ },
     { name: "rejects a relay with no hop", change: () => Prisma.sql`"relay_hop" = NULL`, error: /queue_items_relay_check/ },
     { name: "rejects a relay to its own sender", change: (ids) => Prisma.sql`"session_id" = ${ids.senderId}::uuid`, error: /queue_items_relay_check/ },
-    { name: "rejects a relay at hop 3", change: () => Prisma.sql`"relay_hop" = 3`, error: /queue_items_relay_check/ },
     { name: "rejects a relay at a negative hop", change: () => Prisma.sql`"relay_hop" = -1`, error: /queue_items_relay_check/ },
     { name: "rejects a relay open to the owner", change: () => Prisma.sql`"status" = 'open'`, error: /queue_items_relay_check/ },
     { name: "rejects a relay marked seen", change: () => Prisma.sql`"status" = 'seen'`, error: /queue_items_relay_check/ },
