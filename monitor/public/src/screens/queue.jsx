@@ -1634,14 +1634,15 @@ function getItemBusyQ(busy, item) {
  */
 async function sendActionQ({ id, action, body, attempt, setBusy, setDrafts, reload, onRetryHarness }) {
 	const putBusy = (own) => setBusy((prev) => new Map(prev).set(id, own));
-	putBusy({ isBusy: true, error: null });
+	// put off, the item is still open → its draft waits with it
+	const isDraftKept = action === "later";
+	putBusy({ isBusy: true, isDraftKept, error: null });
 	const answer = await sendOwnerRequestQ(`/items/${id}/${action}`, body ?? {});
 	const isDone = isOkAnswerQ(answer);
-	putBusy(isDone ? { ...REST_BUSY_Q, takenAt: Date.now() } : { isBusy: false, error: getActionErrorQ(answer), cutAttempt: answer.status === 0 ? attempt : undefined });
+	putBusy(isDone ? { ...REST_BUSY_Q, isDraftKept, takenAt: Date.now() } : { isBusy: false, error: getActionErrorQ(answer), cutAttempt: answer.status === 0 ? attempt : undefined });
 	reload();
 	if (!isDone) return false;
-	// put off, the item is still open → its draft waits with it
-	if (action !== "later") setDrafts((prev) => ({ ...prev, [id]: undefined }));
+	if (!isDraftKept) setDrafts((prev) => ({ ...prev, [id]: undefined }));
 	onRetryHarness?.();
 	return true;
 }
@@ -3307,7 +3308,7 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<FootNameQ session={item.session} />{"."}</>;
 	return (
 		<ComposerQ field={hasBox ? { id: fieldId, label: "Your own answer or a note on this decision (optional)" } : null} tray={lines.tray} zone={zone.handlers}
-			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
+			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
 			buttons={[...acts, ...resend, { label: "Send answer", isInk: getAnswerBodyQ(draft) !== null, keyName: "send", describedBy: lines.approvalId, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
 			note={<ComposerNoteQ error={error ?? draft.error} rest={rest} />}
 			later={{ label: "Answer later", onPress: () => queue.later(item.id) }} isInSheet />
@@ -3361,11 +3362,17 @@ function ReportComposerQ({ item, draft, queue, isBusy, error }) {
 	const rest = hasContent ? <>{"Send order delivers this to "}{name}{" and closes the report."}</> : <>{"Mark as read closes this report. "}{name}{" hears nothing."}</>;
 	return (
 		<ComposerQ field={{ id: fieldId, label: <>{"Order to "}<NoWrap>{item.session.name}</NoWrap>{" on this report (optional)"}</> }} tray={tray} zone={zone.handlers}
-			text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
+			text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
 			buttons={[{ label: "Mark as read", isInk: !hasContent, onPress: markRead }, { label: "Send order", isInk: hasContent, onPress: sendOrder }]}
 			note={<ComposerNoteQ error={error ?? draft.error} tray={tray} fieldId={fieldId} rest={rest} />}
 			later={{ label: "Read later", onPress: () => queue.later(item.id) }} isInSheet />
 	);
+}
+
+// an act that drops the draft is on its way, or waits for an upload → words or an image that joined now would be lost with it
+function isDraftLockedQ(queue, item, draft) {
+	const { isBusy, isDraftKept } = getItemBusyQ(queue.busy, item);
+	return Boolean(draft.isWaiting) || (isBusy && !isDraftKept);
 }
 
 /**
@@ -3397,9 +3404,10 @@ function putInvalidQ(queue, id, message, targetId) {
  * @param buttons - `{ label, isInk, keyName, onPress, parts, describedBy }` in order, the ink one last; `keyName` `send` = the button Cmd / Ctrl + Enter presses (getDeskKeyQ);
  *   `parts` (getSendPartsQ) → the label may be cut to its row, the whole label in the button's title
  * @param later - the quiet button at the end of the note line, first in the button row on a phone, `{ label, onPress }`
+ * @param isLocked - as ComposeBoxQ's, for a file dropped anywhere on the composer too
  * @param head - a line above the label (a decision's approval line); `trayNote` - the image lines' own line under the field row (a decision's tray line)
  */
-function ComposerQ({ field = null, text = "", onText, isBusy, buttons, note, later, tray = null, zone = null, head = null, trayNote = null, isInSheet = false }) {
+function ComposerQ({ field = null, text = "", onText, isBusy, isLocked = false, buttons, note, later, tray = null, zone = null, head = null, trayNote = null, isInSheet = false }) {
 	const ink = buttons.find((button) => button.isInk);
 	// the send key presses the button keyed `send` where there is one, else the ink one
 	const keyed = buttons.find((button) => button.keyName === "send") ?? ink;
@@ -3410,8 +3418,6 @@ function ComposerQ({ field = null, text = "", onText, isBusy, buttons, note, lat
 	};
 	// a phone's sheet draws the button row last, later first in it (base.css) → the tree holds it there too, so focus walks the foot as drawn
 	const isRowLast = usePhoneQ() && isInSheet;
-	// an act closes its item, box and all → words or an image that joined on the way would be lost with it; the order box stays and takes both
-	const isLocked = isInSheet && isBusy;
 	const row = <ComposeButtonsQ buttons={buttons} isBusy={isBusy} later={isRowLast ? later : null} />;
 	return (
 		<div className="queue-composer" {...(tray && !isLocked ? zone : null)}>

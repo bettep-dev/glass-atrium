@@ -448,9 +448,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   open it again before the page has read the queue since: it says that its text
   is redacted. It used to ask as if nothing had been done.
 - On the Queue page, the box of a report or a decision takes no words and no
-  images while your order or answer on it is being sent. Sending closes the item,
-  and what you typed or added in that moment used to be lost with its box. A
-  refused send keeps your words, and you can go on writing.
+  images while an act that ends its draft is being sent, such as an order, an
+  answer or `Mark as read`. What you typed or added in that moment used to be
+  lost with the draft. A refused act keeps your words, and you can go on writing.
+  `Read later` and `Answer later` keep the draft, so the box stays open to you.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

@@ -507,7 +507,6 @@ describe("what joins the order box while an order is being sent", () => {
   });
 });
 
-// an item takes one answer or one order and its box goes with it → nothing the box took meanwhile could be sent
 describe("an item's box while its act is on the way", () => {
   const REPORT_BOX = /on this report/i;
   const DECISION_BOX = /your own answer or a note/i;
@@ -518,6 +517,7 @@ describe("an item's box while its act is on the way", () => {
     await press(/^Send order$/);
   }
 
+  // the box goes with the item once one of these is taken → nothing it took meanwhile could be sent
   const rows = [
     { name: "a report's order", item: report, box: REPORT_BOX, act: () => sendOrder() },
     { name: "a report's order that waits for an upload", item: report, box: REPORT_BOX, act: () => sendOrder("before.png") },
@@ -538,6 +538,33 @@ describe("an item's box while its act is on the way", () => {
 
       assert.deepEqual(getWritten(row.box), written);
     });
+  }
+
+  // put off, the item stays open and its draft waits with it
+  const laters = [
+    { name: "Read later", item: report, box: REPORT_BOX },
+    { name: "Answer later", item: decision, box: DECISION_BOX },
+  ];
+  const links = [
+    { name: "is on its way", reply: neverAnswer },
+    { name: "was taken and the read after it failed", reply: () => { page.read = () => { throw new Error("no connection"); }; return answer({ ok: true }); } },
+  ];
+  for (const { name, item, box } of laters) {
+    for (const link of links) {
+      test(`${name} ${link.name}: the box takes words, a picked image and a dropped one`, async () => {
+        // with no other open item the sheet stays on this one
+        page.fixture.items = [item];
+        page.reply = ({ path }) => (path === "/images" ? answer({ id: "image-1" }, 201) : link.reply());
+        await openPage(`#queue?item=${item.id}`);
+        await press(new RegExp(`^${name}$`));
+
+        await type(box, "then run the tests");
+        await addImage(box, "picked.png");
+        await transferImage(box, "dropped.png", "drop");
+
+        assert.deepEqual(getWritten(box), { text: "then run the tests", images: ["picked.png", "dropped.png"] });
+      });
+    }
   }
 
   test("a report's order the monitor refused leaves its words in the box, and the box takes more", async () => {
