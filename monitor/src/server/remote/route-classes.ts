@@ -102,6 +102,8 @@ const OWNER_ACTS_CID = "2026-12-24T0933_queue-acts-s8_c27e";
 const RELAY_ANSWER_CID = "2026-12-24T2140_relay-hop-build_3f8a";
 // six queue reasons re-signed in place for an item offered again after a missed delivery: route, class and order kept → same digest
 const REOFFER_CID = "2026-12-25T0712_queue-reoffer_5c1f";
+// the POST /api/queue/relay reason re-signed in place for its hourly limits and its hop bound: route, class and order kept → same digest
+const RELAY_LIMITS_CID = "2026-12-25T1625_relay-raise_b3e8";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -889,6 +891,25 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     // left unnamed by the signed reasons, no untruth: POST /api/queue/pending and POST /api/queue/pending/count also withhold a notice, and an approval past its limit, whose delivery is still open; GET /api/queue/owner/items also returns isDeliveryWindowOpen
     // residual: a session id is no credential, so a local process that names a session can claim its items; a code read, no test run by the reviewer
     cids: [REOFFER_CID],
+    rowCount: 123,
+    sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4",
+    supersededBy: RELAY_LIMITS_CID,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "S4",
+    // every row carried unchanged in route, class and order, so the 123-row digest of the entry before it still verifies; one reason re-signed in place, every handler clause of it true to the built code: POST /api/queue/relay
+    // the verdict names no condition of an earlier entry, so each stands as signed, not re-judged
+    // conditions of this change, met as built — a later change that breaks one needs a new sign-off:
+    // L1 no session, name or role is exempt from an hourly limit or the hop bound; the only sender branches refuse
+    // L2 the limits and the hop are decided in relay.ts → insertRelay, in one transaction whose first statement takes the machine-wide relay lock; the limit check before the scan only refuses early
+    // L3 a refused relay writes no row: every refusal in insertRelay returns before createCopies
+    // L4 a chain sends the hops below the bound, only the last one says it is the last, and the next relay is refused; each waiting question runs its own count
+    // L5 the refusal messages take their numbers from relay.ts → RELAY, the one home of the three hourly limits and the hop bound; the database check sets no upper limit on the hop
+    // L6 the database change lands before the code: under the narrower check a later hop fails as a database error, not as a relay refusal, and still stores nothing
+    // accepted: every path keeps a finite limit, and the ceiling on wake-ups is the machine-wide one
+    // residual: L1 and the lock on two sends at an hourly limit rest on the code read, no test asserts either; the tests at the pair and machine limits check the reply only; the body of hasBrowserSignal unread, as the reason says
+    cids: [RELAY_LIMITS_CID],
     rowCount: 123,
     sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4",
   },
