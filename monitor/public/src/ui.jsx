@@ -727,6 +727,7 @@ function DetailSurface({ open, ...props }) {
 function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
+  const isBackdropPressRef = useRef(false);
   const ownTitleId = useStableId('detail-title');
 
   // Mount-only — focus capture/restore + scroll-lock are tied only to the surface lifecycle (open → closed).
@@ -777,6 +778,12 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
 
   // Click-outside blocking option for confirm only — prevents misfires on destructive dialogs.
   const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onClose;
+  // a drag across the panel's edge clicks the overlay too (the common ancestor of its two ends) → a backdrop press has both ends on the overlay
+  const backdropProps = {
+    onMouseDown: (e) => { isBackdropPressRef.current = e.target === e.currentTarget; },
+    onMouseUp: (e) => { if (e.target !== e.currentTarget) isBackdropPressRef.current = false; },
+    onClick: () => { if (isBackdropPressRef.current) onBackdrop?.(); },
+  };
   // non-string title never becomes aria-label → labelledby the rendered title node (bare → hidden node).
   const isElementTitle = title != null && typeof title !== 'string';
   const titleId = labelledBy || (isElementTitle ? ownTitleId : undefined);
@@ -812,7 +819,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const panelCls = `detail-panel${panelClassName ? ` ${panelClassName}` : ''}`;
   const bodyCls = `detail-body${bare ? ' detail-body--bare' : ''}${bodyClassName ? ` ${bodyClassName}` : ''}`;
 
-  return <div ref={overlayRef} className={`detail-overlay detail-${variant}`} onClick={onBackdrop}>
+  return <div ref={overlayRef} className={`detail-overlay detail-${variant}`} {...backdropProps}>
     <div ref={panelRef} role="dialog" aria-modal="true" tabIndex={-1} {...dialogProps}
          className={panelCls} onClick={(e) => e.stopPropagation()}>
       {bare ? bareTitle : head}
@@ -2298,16 +2305,18 @@ function setDisplayTimezone(tz) {
 
 function getDisplayTimezone() { return DISPLAY_TIMEZONE; }
 
-// tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9'); otherwise the Intl short name (EDT/GMT+N etc.). No argument → display tz.
-function tzShortLabel(tz) {
-  const zone = tz || DISPLAY_TIMEZONE;
-  if (zone === 'Asia/Seoul') return 'KST';
+/**
+ * Display tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9'); otherwise the Intl short name (EDT/GMT+N etc.).
+ * @param at - the moment the label stands beside: a daylight-saving zone has two names; none → now
+ */
+function tzShortLabel(at = new Date()) {
+  if (DISPLAY_TIMEZONE === 'Asia/Seoul') return 'KST';
   try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' })
-      .formatToParts(new Date());
-    return parts.find((p) => p.type === 'timeZoneName')?.value || zone;
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: DISPLAY_TIMEZONE, timeZoneName: 'short' })
+      .formatToParts(at);
+    return parts.find((p) => p.type === 'timeZoneName')?.value || DISPLAY_TIMEZONE;
   } catch (_e) {
-    return zone;
+    return DISPLAY_TIMEZONE;
   }
 }
 
@@ -2361,7 +2370,7 @@ function formatKstDate(iso) {
 function formatKstFull(iso) {
   const p = kstParts(iso);
   if (!p) return iso || '—';
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${tzShortLabel()}`;
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${tzShortLabel(new Date(iso))}`;
 }
 
 const DAY_RANGE_MS = 24 * 60 * 60 * 1000;
@@ -2640,27 +2649,56 @@ function isRemotePage(location = window.location) {
 /**
  * Remote page only: wraps the window's fetch so every same-origin mutation carries the device's CSRF value → no screen sends it itself.
  * The value is read once from the session route; a failed read sends no mutation and is retried by the next one.
+ * Every same-origin request also goes through the device sender, which opens the sign-in page once the device is no longer registered.
  */
 function installRemoteFetch(win = window) {
   if (!isRemotePage(win.location)) return;
   const browserFetch = win.fetch.bind(win);
-  remoteSession = createRemoteSession(browserFetch);
+  const device = createDeviceSender(win.location, browserFetch);
+  remoteSession = createRemoteSession(device.send);
   win.fetch = async (input, init = {}) => {
     const method = String(init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const url = new URL(input instanceof Request ? input.url : String(input), win.location.origin);
-    if (!MUTATION_METHODS.has(method) || url.origin !== win.location.origin) return browserFetch(input, init);
+    if (url.origin !== win.location.origin) return browserFetch(input, init);
+    if (!MUTATION_METHODS.has(method)) return device.send(input, init);
+    device.leaveIfRefused();
     const { csrf } = await remoteSession.read();
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set(REMOTE_PAGE.CSRF_HEADER, csrf);
-    return browserFetch(input, { ...init, headers });
+    return device.send(input, { ...init, headers });
   };
 }
 
-function createRemoteSession(browserFetch) {
+/**
+ * Sends the page's requests until the gate answers one with 401 (device removed on the Mac), which opens the sign-in page.
+ * Every later request gets that answer unsent: a page the owner keeps open over unsaved input goes on polling, and the gate
+ * blocks an address after enough refusals, its sign-in page included (remote/limits.ts → FAILED_SESSION).
+ */
+function createDeviceSender(location, browserFetch) {
+  let refusal = null;
+  const openSignIn = () => location.replace(REMOTE_PAGE.SIGN_IN_URL);
+  return {
+    async send(input, init) {
+      if (refusal !== null) return refusal.clone();
+      const response = await browserFetch(input, init);
+      if (response.status !== 401) return response;
+      // reads sent together are refused together → the first one leaves
+      if (refusal === null) openSignIn();
+      refusal ??= response;
+      return refusal.clone();
+    },
+    /** For an act on a page kept open after the refusal: it asks to leave again, which a background read never does. */
+    leaveIfRefused() {
+      if (refusal !== null) openSignIn();
+    },
+  };
+}
+
+function createRemoteSession(send) {
   let sessionRead = null;
   return {
     read() {
-      sessionRead ??= browserFetch(REMOTE_PAGE.SESSION_URL, { headers: { Accept: "application/json" } })
+      sessionRead ??= send(REMOTE_PAGE.SESSION_URL, { headers: { Accept: "application/json" } })
         .then((res) => (res.ok ? res.json() : Promise.reject(Object.assign(new Error(`remote session read failed: HTTP ${res.status}`), { status: res.status }))))
         .catch((error) => {
           sessionRead = null;
@@ -2831,6 +2869,18 @@ function getAttachmentName(headerValue) {
   }
   const plain = headerValue.match(/filename="?([^";]+)"?/i);
   return plain ? plain[1].trim() : null;
+}
+
+/**
+ * Saves a file the page holds through the browser's download.
+ * The browser starts reading the address after the script that pressed the link has ended → released one task later.
+ * @param file - the Blob or File to save
+ * @param name - the name it is saved under
+ */
+function saveFile(file, name) {
+  const url = URL.createObjectURL(file);
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 /**
@@ -3638,7 +3688,7 @@ window.UI = {
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
-  getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
+  getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
   formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, NoWrap, DayTokens, DateRange,
@@ -3668,7 +3718,7 @@ export {
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
-  getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
+  getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
   INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
   formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, NoWrap, DayTokens, DateRange,

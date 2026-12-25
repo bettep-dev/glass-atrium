@@ -15,11 +15,13 @@
   var CONFIG_SRC = "tailwind-config.js";
   var RUNTIME_SRC = "assets/vendor/tailwindcss-play-cdn-3.4.17.min.js";
 
-  // one promise per page — the second document opened reuses it, and the runtime is never started twice
+  // shared by the documents opened while the scripts are on their way and by every one after both ran
   var pending = null;
 
   // Resolves to what went wrong, or null: a value, so one failed script never hides how the other ended.
   function getScriptFailure(src, globalName) {
+    // a script that ran is never inserted again → the runtime starts once per page
+    if (window[globalName]) return Promise.resolve(null);
     return new Promise(function (resolve) {
       var el = document.createElement("script");
       el.src = src;
@@ -50,6 +52,8 @@
     ]).then(function (failures) {
       var configFailure = failures[0];
       var runtimeFailure = failures[1];
+      // a load that failed is forgotten once it has ended → the next document asks again for what is missing
+      if (configFailure || runtimeFailure) pending = null;
       if (runtimeFailure) {
         // nothing writes the missing rules: the document renders from the static CSS alone
         warn(runtimeFailure, "the document's own utility classes stay unstyled");

@@ -4,7 +4,7 @@ import {
   AbsentValue, AlertCard, Badge, Card, Cluster, DetailField, DetailSurface, Disclosure, DisclosureButton, EmptyState,
   ErrorDetails, FreshnessStamp, Icon, LoadingPlaceholder, MachineString, NoWrap, PageHeader, QuietButton, RefreshButton,
   RegionUnavailable, Stack, StatusDot, TONE_GLYPH, Table, TableCell, TableRow, TypeScaleStyle, formatKstDateTime,
-  formatKstTime, getAttachmentName, getFetchError,
+  formatKstTime, getAttachmentName, getFetchError, saveFile,
 } from "../ui.js";
 
 const { useState: useSRA, useEffect: useERA, useCallback: useCRA, useRef: useRRA } = React;
@@ -385,12 +385,6 @@ function canShareFileRA(file) {
 	return file !== null && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] });
 }
 
-function downloadCertificateRA(file) {
-	const url = URL.createObjectURL(file);
-	Object.assign(document.createElement("a"), { href: url, download: file.name }).click();
-	setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
 /**
  * Share sheet where the browser offers one, else a download; a sheet the person closes is no error.
  * A share the browser refuses (canShare true, share rejects, e.g. NotAllowedError for a file type it will not send) saves the same file by download.
@@ -398,7 +392,7 @@ function downloadCertificateRA(file) {
  */
 async function sendCertificateRA(file, isShare) {
 	if (!isShare) {
-		downloadCertificateRA(file);
+		saveFile(file, file.name);
 		return { isSent: false, refusal: null };
 	}
 	try {
@@ -406,7 +400,7 @@ async function sendCertificateRA(file, isShare) {
 		return { isSent: true, refusal: null };
 	} catch (error) {
 		if (error?.name === "AbortError") return { isSent: false, refusal: null };
-		downloadCertificateRA(file);
+		saveFile(file, file.name);
 		return { isSent: false, refusal: String(error?.message || error?.name || error) };
 	}
 }

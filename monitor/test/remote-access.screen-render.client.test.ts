@@ -1289,21 +1289,24 @@ async function mountCertificateStep(device: "iphone" | "galaxy", share: () => Pr
   const downloads: Array<{ file: unknown; name: string }> = [];
   const objectUrls = new Map<string, unknown>();
   const step = { sentCount: 0, shared, downloads };
-  const mod = await loadScreenModule(SCREEN_SRC, {
-    React: react,
-    UI: ui,
-    File,
+  // the shared saving step runs on this page's own browser stand-ins
+  const { saveFile } = await loadScreenModule(resolve(SRC, "ui.jsx"), {
     setTimeout,
-    navigator: {
-      canShare: () => true,
-      share: ({ files }: { files: File[] }) => { shared.push(...files); return share(); },
-    },
     URL: {
       createObjectURL: (file: unknown) => { const url = `blob:cert-${objectUrls.size}`; objectUrls.set(url, file); return url; },
       revokeObjectURL: () => undefined,
     },
     document: {
       createElement: () => ({ href: "", download: "", click() { downloads.push({ file: objectUrls.get(this.href), name: this.download }); } }),
+    },
+  });
+  const mod = await loadScreenModule(SCREEN_SRC, {
+    React: react,
+    UI: { ...ui, saveFile },
+    File,
+    navigator: {
+      canShare: () => true,
+      share: ({ files }: { files: File[] }) => { shared.push(...files); return share(); },
     },
     fetch: async () => new Response(PEM, { status: 200, headers: { "content-type": CA_DOWNLOAD.CONTENT_TYPE, "content-disposition": getAttachmentDisposition(CA_DOWNLOAD.FILE_NAME) } }),
   });

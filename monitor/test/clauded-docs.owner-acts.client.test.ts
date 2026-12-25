@@ -4,7 +4,7 @@
 //
 // Runner: npx tsx --test test/clauded-docs.owner-acts.client.test.ts
 
-import test, { after, afterEach, describe } from "node:test";
+import test, { after, afterEach, describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import { dirname, resolve } from "node:path";
 import DOMPurify from "isomorphic-dompurify";
 import { marked } from "marked";
 import React from "react";
+import { getAttachmentDisposition } from "../src/server/response-headers.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -42,6 +43,8 @@ interface Doc { id: number; title: string; stage: string; audience: "exposed" | 
 
 const doc = (id: number, title: string, extra: Partial<Doc> = {}): Doc => ({ id, title, stage: "implementing", audience: "exposed", folderId: null, format: "txt", body: `Text of ${title}`, ...extra });
 
+const EXPORT_BYTES = "the exported file";
+
 interface Gated { gate: Promise<void> | null }
 
 /** Keeps the answers of that part of the service back until the returned function is called. */
@@ -57,6 +60,8 @@ function createDocService(seed: Doc[]) {
   const sent: Array<{ act: string; ids: number[] }> = [];
   const memberRead: Gated & { isFailing: boolean } = { gate: null, isFailing: false };
   const change: Gated = { gate: null };
+  // the name an export answer carries in its header; null → the answer names no file
+  const exported: { name: string | null } = { name: null };
   const created_at = new Date().toISOString();
 
   const toRow = (entry: Doc) => ({
@@ -99,6 +104,9 @@ function createDocService(seed: Doc[]) {
   const fetch = async (address: string, init: { method?: string; body?: string } = {}): Promise<Response> => {
     const url = new URL(address, "http://localhost");
     const tail = url.pathname.replace("/api/clauded-docs", "").slice(1);
+    if (tail.endsWith("html-export")) {
+      return new Response(EXPORT_BYTES, { headers: exported.name === null ? {} : { "content-disposition": getAttachmentDisposition(exported.name, "export") } });
+    }
     if (init.method === "POST") return Response.json(putBulk(tail, (JSON.parse(init.body ?? "{}") as { member_ids: number[] }).member_ids));
     if (tail === "groups") return Response.json(readGroups(url.searchParams));
     if (tail === "search") {
@@ -115,7 +123,7 @@ function createDocService(seed: Doc[]) {
     return Response.json({ ...toRow(entry), body: entry.body, content_hash: `hash-${entry.id}` });
   };
 
-  return { docs, sent, memberRead, change, fetch };
+  return { docs, sent, memberRead, change, exported, fetch };
 }
 type DocService = ReturnType<typeof createDocService>;
 
@@ -134,7 +142,7 @@ async function openDocuments(service: DocService, hash = "#clauded-docs", saniti
     React, window, document, fetch: service.fetch, location: window.location, history: window.history, localStorage: window.localStorage,
     DOMParser: window.DOMParser, Element: window.Element, HTMLElement: window.HTMLElement, Node: window.Node,
     getComputedStyle: window.getComputedStyle.bind(window), requestAnimationFrame: window.requestAnimationFrame.bind(window),
-    cancelAnimationFrame: window.cancelAnimationFrame.bind(window), AbortController, URL, URLSearchParams,
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window), AbortController, Date, URL, URLSearchParams,
     setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => undefined,
   };
   await loadScreenModule(resolve(SRC, "ui.jsx"), globals);
@@ -557,4 +565,51 @@ describe("an act answered late works on the document that is open by then", () =
     await waitUntil("the act is confirmed", () => isOnPage("#1 → Impl review"));
     await waitUntil("the open document reads its new stage", () => getViewerDetails()?.textContent?.includes("Impl review") ?? false);
   });
+});
+
+describe("a downloaded document file reaches the disk whole and under the right name", () => {
+  // The browser's side of a download: it starts reading the address after the script that pressed the link has ended.
+  function watchDownloads(t: TestContext) {
+    const files: Array<{ name: string; text: string }> = [];
+    const held = new Map<string, Blob>();
+    t.mock.method(URL, "createObjectURL", (file: Blob) => { const address = `blob:http://localhost/${held.size}`; held.set(address, file); return address; });
+    t.mock.method(URL, "revokeObjectURL", (address: string) => { held.delete(address); });
+    t.mock.method(window.HTMLAnchorElement.prototype, "click", function (this: HTMLAnchorElement) {
+      const { href, download: name } = this;
+      queueMicrotask(async () => { files.push({ name, text: (await held.get(href)?.text()) ?? "nothing: the address was already released" }); });
+    });
+    return { files, held };
+  }
+
+  const openTwo = async (name: string | null): Promise<void> => {
+    const service = createDocService([doc(1, "First plan"), doc(2, "Second plan")]);
+    service.exported.name = name;
+    await openDocuments(service);
+  };
+  const downloadTicked = async () => { await tick("First plan"); await tick("Second plan"); await pressButton("Download as zip"); };
+  const downloadOpened = async () => { await press("tr *", "First plan"); await pressButton("Download as HTML"); };
+
+  // 00:30 on the 26th in Seoul is still the 25th in UTC
+  const rows = [
+    { name: "the zip takes the name the server gives it", sent: "clauded-docs-2026-12-27.zip", download: downloadTicked, saved: "clauded-docs-2026-12-27.zip" },
+    { name: "a zip the server gives no name carries the day the page shows", sent: null, download: downloadTicked, saved: "clauded-docs-2026-12-26.zip" },
+    { name: "one document takes the name the server gives it", sent: "원격 접속 안내.html", download: downloadOpened, saved: "원격 접속 안내.html" },
+    { name: "one document the server gives no name takes its title", sent: null, download: downloadOpened, saved: "First plan.html" },
+  ];
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-25T15:30:00Z") });
+      document.cookie = "ga_zone=Asia%2FSeoul";
+      t.after(() => { document.cookie = "ga_zone=; max-age=0"; });
+      const { files, held } = watchDownloads(t);
+      await openTwo(row.sent);
+
+      await row.download();
+      await waitUntil("the file is saved", () => files.length > 0);
+      await settle();
+
+      assert.deepEqual(files, [{ name: row.saved, text: EXPORT_BYTES }]);
+      assert.equal(held.size, 0, "the address is released once the download has begun");
+    });
+  }
 });

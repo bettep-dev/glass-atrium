@@ -190,6 +190,39 @@ describe("vendored ELK layout loader", () => {
 		);
 		ctx.watch.clear();
 	});
+
+	// The server is away for the first diagram only, as while the monitor restarts with the page open.
+	test("a bundle that did not arrive costs only the diagrams drawn then: they still draw, and the next one is laid out by ELK", async () => {
+		const page = await ctx.browser.newPage();
+		let isServerAway = true;
+		let requestCount = 0;
+		await page.route("**/assets/vendor/mermaid-layout-elk-*.js", (route) => {
+			requestCount += 1;
+			return isServerAway ? route.abort() : route.continue();
+		});
+		await openPage(page, new URL("/", ctx.page.url()).href);
+		await page.waitForFunction(() => Boolean((window as never as { mermaid?: unknown }).mermaid), null, { timeout: 30_000 });
+		// two diagrams of one page prepare at the same time
+		const prepareTwice = () =>
+			page.evaluate(async () => {
+				const w = window as never as { ensureElkLayout: () => Promise<void> };
+				await Promise.all([w.ensureElkLayout(), w.ensureElkLayout()]);
+			});
+
+		await prepareTwice();
+		const drawnAway = await getRenderProbe(page, "away", getSmokeSource("elk"));
+		assert.equal(requestCount, 1, "diagrams drawn together share one load");
+
+		isServerAway = false;
+		await prepareTwice();
+		const drawnBack = await getRenderProbe(page, "back", getSmokeSource("elk"));
+		assertLayoutsDiffer(drawnBack, drawnAway);
+		assertOrthogonalLinks(drawnBack.links, "the diagram drawn once the bundle can arrive");
+
+		await prepareTwice();
+		assert.equal(requestCount, 2, "a bundle that arrived is not fetched again");
+		await page.close();
+	});
 });
 
 describe("orthogonality verdict (ADR-3)", () => {

@@ -399,6 +399,28 @@ history; `git log <previous-tag>..<tag>` has the full list.
   you pressed says it is running. An act that does not go through says so on its
   own card, with the whole reason, or the server's answer under Details when it
   names none, until the next attempt.
+- Selecting text inside a drawer or a dialog of the monitor and letting go of
+  the mouse beside it no longer closes it. A press beside it that also ends
+  there still does.
+- A full timestamp in the monitor (a table's hover text, the "read" time of a
+  page) names the time zone as it was at that time. In a zone with daylight
+  saving, a July time read in winter used to say `EST` beside a clock time in
+  `EDT`.
+- The monitor's accent colour (the edge of a focused field, the bar beside a
+  quote) is the lighter blue its stylesheet names, `#60a5fa`, and reads at 4.5:1
+  or more on every surface. The page used to paint `#3b82f6` over it, 4.39:1 on
+  the raised one. The development panel no longer offers an accent colour.
+- A monitor page open on a phone whose device was removed on the Mac goes to the
+  sign-in page by itself within a minute, and at once on Sign out. It used to
+  stay open, Sign out said "Sign out failed — try again" on every press, and
+  after a few minutes the sign-in page was refused too.
+- A document or a diagram opened in the monitor while it restarts no longer
+  leaves every later one with the wrong look. The styling and diagram-layout
+  files that did not load are asked for again with the next document or diagram;
+  before, only a full reload of the page brought them back.
+- "Download as zip" on the monitor's Documents page names the file as the server
+  does, by the day in the machine's time zone. It carried the UTC day, so in
+  Seoul a file saved before 09:00 had yesterday's date.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
 - A drawer opened from the ⓘ in a line of small text, as in that lane's head,
