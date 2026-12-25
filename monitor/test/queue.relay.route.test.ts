@@ -515,13 +515,13 @@ describe("relay that answers a received relay", () => {
   });
 
   test("a text passed on through different sessions with none named is refused at the bound", async () => {
-    const holders = await seedSessions(RELAY.HOP_LIMIT + 1);
+    const holders = await seedSessions(FULL_CHAIN.length + 1);
 
-    const hops: number[] = [];
-    for (const [index, to] of holders.slice(1).entries()) hops.push((await sendClaimed(holders[index] ?? "", to)).hop);
+    const sent: SentRelay[] = [];
+    for (const [index, to] of holders.slice(1).entries()) sent.push(await sendClaimed(holders[index] ?? "", to));
     const refused = await answer(holders.at(-1) ?? "", await seedSession());
 
-    assert.deepEqual([hops, refused.statusCode, refused.json().error], [Array.from({ length: RELAY.HOP_LIMIT }, (_, hop) => hop), ...HOP_REFUSED]);
+    assert.deepEqual([getMarks(sent), refused.statusCode, refused.json().error], [FULL_CHAIN, ...HOP_REFUSED]);
   });
 
   test("an asker's waiting questions run out: each takes one lowered answer, then every relay it sent is refused by name and its next question goes out at the last hop", async () => {
