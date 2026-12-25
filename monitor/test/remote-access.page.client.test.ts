@@ -18,12 +18,6 @@ interface Root {
   render: (node: unknown) => void;
   unmount: () => void;
 }
-interface Device {
-  id: string;
-  label: string;
-  createdAt: string;
-  lastSeenAt: string | null;
-}
 
 // jsdom ships no types → the one constructor used here, typed by hand
 const require = createRequire(import.meta.url);
@@ -61,9 +55,7 @@ after(() => {
   for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) delete host[name];
 });
 
-function answer(body: unknown, status = 200): Response {
-  return new Response(JSON.stringify(body), { status });
-}
+const answer = (body: unknown, status = 200) => Response.json(body, { status });
 
 // every answer the server gives settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
 const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 0)); });
@@ -106,7 +98,7 @@ describe("the registered devices when an older read answers after a newer one", 
     deviceLimit: 10,
     fingerprint: Array.from({ length: 32 }, () => "AB").join(":"),
   };
-  const buildDevice = (id: string, label: string): Device => ({ id, label, createdAt: "2026-06-01T10:00:00.000Z", lastSeenAt: null });
+  const buildDevice = (id: string, label: string) => ({ id, label, createdAt: "2026-06-01T10:00:00.000Z", lastSeenAt: null });
 
   /** A Mac with two registered devices; its device list is answered as it stood when the read began, by `reply` at once unless a test changes it. */
   function buildMac() {
@@ -171,19 +163,17 @@ describe("the registered devices when an older read answers after a newer one", 
 
       assert.deepEqual(getRegistered(), ["first phone"]);
     });
+
+    test(`${name} that fails does not stop the page from finding a new device`, async () => {
+      const mac = await openCode();
+      await mac.failReads(start);
+      mac.devices = [...mac.devices, buildDevice("3", "third phone")];
+
+      await passTime();
+
+      assert.deepEqual(getRegistered(), ["first phone", "second phone", "third phone"]);
+    });
   }
-
-  test("a device that registers while a refresh is on its way is listed once the page has looked again", async () => {
-    const mac = await openCode();
-    await mac.holdReads(refresh);
-    mac.devices = [...mac.devices, buildDevice("3", "third phone")];
-    await passTime();
-
-    await mac.releaseLate();
-    await passTime();
-
-    assert.deepEqual(getRegistered(), ["first phone", "second phone", "third phone"]);
-  });
 
   test("a look for a new device that is due while a refresh is on its way leaves the page able to refresh again", async () => {
     const mac = await openCode();
@@ -196,16 +186,4 @@ describe("the registered devices when an older read answers after a newer one", 
 
     assert.deepEqual(getRegistered(), ["first phone", "second phone", "third phone"]);
   });
-
-  for (const { name, start } of reads) {
-    test(`${name} that fails does not stop the page from finding a new device`, async () => {
-      const mac = await openCode();
-      await mac.failReads(start);
-      mac.devices = [...mac.devices, buildDevice("3", "third phone")];
-
-      await passTime();
-
-      assert.deepEqual(getRegistered(), ["first phone", "second phone", "third phone"]);
-    });
-  }
 });

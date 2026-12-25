@@ -419,38 +419,34 @@ function useEmptyKeyRA(count) {
 	return ref.current.key;
 }
 
-/** The page's one read in flight: a read started later takes its place → an answer older than the page never lands. */
-function usePendingReadRA(setRead) {
-	const pendingRef = useRRA(null);
-	// getLanded, getFailed → what `setRead` takes, a value or an updater
-	const start = useCRA((request, getLanded, getFailed) => {
-		pendingRef.current = request;
-		const settle = (getNext) => (answer) => {
-			if (pendingRef.current !== request) return;
-			pendingRef.current = null;
-			setRead(getNext(answer));
-		};
-		request.then(settle(getLanded), settle(getFailed));
-	}, [setRead]);
-	return { pendingRef, start };
+/** Starts the page's one read in flight in place of any before it → an answer older than the page never lands. */
+function startReadRA(pendingRef, request, onLanded, onFailed) {
+	pendingRef.current = request;
+	const settle = (land) => (answer) => {
+		if (pendingRef.current !== request) return;
+		pendingRef.current = null;
+		land(answer);
+	};
+	request.then(settle(onLanded), settle(onFailed));
 }
 
 function ScreenRemoteAccess() {
 	const [read, setRead] = useSRA({ status: "loading", data: null, error: null, at: null });
-	const { pendingRef, start } = usePendingReadRA(setRead);
+	const pendingRef = useRRA(null);
 	const reload = useCRA(() => {
 		setRead((prev) => ({ ...prev, status: "loading" }));
-		start(
+		startReadRA(
+			pendingRef,
 			readScreenRA(),
-			(data) => ({ status: "ready", data, error: null, at: new Date().toISOString() }),
-			(error) => (prev) => ({ ...prev, status: "failed", error }),
+			(data) => setRead({ status: "ready", data, error: null, at: new Date().toISOString() }),
+			(error) => setRead((prev) => ({ ...prev, status: "failed", error })),
 		);
-	}, [start]);
+	}, []);
 	// a poll that fails, or is due while another read runs, is left to the next one; the page's own read reports failures
 	const readDevices = useCRA(() => {
 		if (pendingRef.current !== null) return;
-		start(readDevicesRA(), ({ devices }) => (prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev), () => (prev) => prev);
-	}, [pendingRef, start]);
+		startReadRA(pendingRef, readDevicesRA(), ({ devices }) => setRead((prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev)), () => undefined);
+	}, []);
 	useERA(() => reload(), [reload]);
 	return <RemoteAccessPageRA read={read} onReload={reload} onDevicesRead={readDevices} />;
 }
