@@ -1235,15 +1235,16 @@ function getSessionStateLabelQ(row) {
 }
 
 /**
- * One order to every target, all or nothing: a taken send empties the box and keeps the ticks, so the next line goes to the same sessions;
+ * One order to every target, all or nothing: a taken send leaves the box what joined it meanwhile and keeps the ticks, so the next line goes to the same sessions;
  * a refusal keeps the text and shows in the note slot.
  * @param names - the targets' names, for the list's status line
  * @param onSent - re-reads the list and the thread, so the new order shows
  * @param onRefused - re-reads the page and the thread, so the refusal line meets the state it names (spec §4.4)
  * @param sendKey - the ref holding the composed order's key across sends (postOrderQ)
+ * @param opening - the ref holding the sent text while the box still opens with it, null once written over (useOrdersQ)
  * @returns true once the server took the send
  */
-async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, setComposer, setStatus, onSent, onRefused }) {
+async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, opening = { current: null }, setComposer, setStatus, onSent, onRefused }) {
 	setComposer((prev) => ({ ...prev, isBusy: true, error: null }));
 	const ids = await getStoredIdsQ(shots);
 	if (ids === null) {
@@ -1252,7 +1253,8 @@ async function sendMessageQ({ body, names, shots = [], sendKey = { current: null
 	}
 	const answer = await postOrderQ(getImageBodyQ(body, ids), sendKey);
 	if (isOkAnswerQ(answer)) {
-		setComposer(() => EMPTY_COMPOSER_Q);
+		const sent = { text: body.text, shots, isOpening: opening.current !== null };
+		setComposer((prev) => getUnsentComposerQ(prev, sent));
 		setStatus({ text: getOrderSentStatusQ(names), orderId: answer.data?.items?.[0]?.id ?? null });
 		window.document?.getElementById(ORDERS_Q.BOX_ID)?.focus();
 		onSent();
@@ -1261,6 +1263,16 @@ async function sendMessageQ({ body, names, shots = [], sendKey = { current: null
 	setComposer((prev) => ({ ...prev, isBusy: false, error: getSendErrorQ(answer) }));
 	onRefused?.();
 	return false;
+}
+
+/**
+ * The order box once its order was taken: only what that order did not carry → nothing written meanwhile is lost, nothing goes out twice.
+ * @param sent - `{ text, shots, isOpening }`: what the order carried; `isOpening` → the box has opened with that text ever since, so what follows it is new
+ */
+function getUnsentComposerQ({ text, error, images = [] }, sent) {
+	const unsentText = sent.isOpening || text === sent.text ? text.slice(sent.text.length).trimStart() : text;
+	const unsentImages = images.filter((shot) => !sent.shots.some((one) => one.key === shot.key));
+	return { ...EMPTY_COMPOSER_Q, text: unsentText, error, ...(unsentImages.length > 0 ? { images: unsentImages } : {}) };
 }
 
 // the key names another order, or an order sent more than a day ago → spent, never sent again
@@ -1296,14 +1308,21 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	const [aim, setAim] = useStateQ(null);
 	const [composer, setComposer] = useStoredStateQ(DRAFT_STORE_Q.ORDER, EMPTY_COMPOSER_Q, getKeptDraftQ);
 	const { thread, read, showEarlier, reread } = useThreadQ({ selectedIds });
-	const setText = useCallbackQ((text) => setComposer((prev) => ({ ...prev, text, error: null })), []);
+	const opening = useRefQ(null);
+	const setText = useCallbackQ((text) => {
+		if (opening.current !== null && !text.startsWith(opening.current)) opening.current = null;
+		setComposer((prev) => ({ ...prev, text, error: null }));
+	}, []);
 	const putError = useCallbackQ((error) => setComposer((prev) => ({ ...prev, error })), []);
 	const setImages = useCallbackQ((update) => setComposer((prev) => ({ ...prev, images: update(prev.images ?? []) })), []);
 	const onSent = useCallbackQ(() => { reload(); read(); }, [reload, read]);
 	// ponytail: page memory only → a reload drops the key (the reloaded thread shows a landed order); keep it in the draft store if reloads re-send
 	const sendKey = useRefQ(null);
 	// a send cut off may still have landed → a refusal re-reads the thread too, so a landed order shows before a second send
-	const send = useCallbackQ((body, names, shots) => sendMessageQ({ body, names, shots, sendKey, setComposer, setStatus, onSent, onRefused: onSent }), [setStatus, onSent]);
+	const send = useCallbackQ((body, names, shots) => {
+		opening.current = body.text;
+		return sendMessageQ({ body, names, shots, sendKey, opening, setComposer, setStatus, onSent, onRefused: onSent });
+	}, [setStatus, onSent]);
 	const resend = useCallbackQ((ids) => putResendsQ(ids, sendAction, read), [sendAction, read]);
 	// taken or refused, the loaded orders read again → the copy's row says where it is now, an earlier page's too
 	const act = useCallbackQ(async (id, action, body) => {

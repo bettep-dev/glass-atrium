@@ -397,6 +397,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, `Answer later` and `Read later` keep what you wrote for the
   item, the option you picked and the images you added. They used to be erased,
   so the item came back with an empty box.
+- On the Queue page, what you type or add in the order box while an order is
+  being sent stays there. It used to be erased when the order went out. Only the
+  words and images that order carried leave the box, so nothing is sent twice.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
-import { getRestFixture, type QueueFixture } from "./lib/queue-render-fixtures.js";
+import { FIXTURE_SESSION_IDS, getRestFixture, type QueueFixture } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -42,7 +42,8 @@ const { createRoot } = require("react-dom/client") as { createRoot: (container: 
 
 const page: { root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply } = { root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }) };
 const env = {
-  React, window, document, location: window.location, history: window.history, AbortController, URL, URLSearchParams,
+  React, window, document, location: window.location, history: window.history, AbortController, URLSearchParams,
+  URL: Object.assign(class extends URL {}, { createObjectURL: () => "blob:picked", revokeObjectURL: () => undefined }),
   // the page's own next check never comes → every read is one the test's press started
   setTimeout: () => 0, clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
   fetch: async (url: string, init?: { method?: string; body?: unknown }) => {
@@ -143,4 +144,75 @@ describe("what the owner wrote on an item put off for later", () => {
       assert.deepEqual({ text: getBox(row.box).value, picks: getPicks() }, { text: NOTE, picks: row.picks });
     });
   }
+});
+
+describe("what joins the order box while an order is being sent", () => {
+  const ORDER_BOX = /^New order to /;
+  const SEND = /^Send to /;
+  const SENT = "continue";
+  const getSent = () => page.posts.filter((post) => post.path === "/messages/send").map(({ body }) => body);
+
+  // the first order is answered when the test says so, every later one at once
+  function holdFirstSend(): () => Promise<void> {
+    let release: (response: Response) => void = () => undefined;
+    const held = new Promise<Response>((done) => { release = done; });
+    let images = 0;
+    page.reply = ({ path }) => {
+      if (path === "/images") return answer({ id: `image-${++images}` }, 201);
+      return getSent().length === 1 ? held : answer({ items: [{ id: 92 }] }, 201);
+    };
+    return async () => {
+      await React.act(async () => release(answer({ items: [{ id: 91 }] }, 201)));
+      await settle();
+    };
+  }
+
+  // the box's text after each change the owner makes · `left` = the words no order has carried yet
+  const rows = [
+    { name: "nothing typed leaves the box empty", typed: [], left: "" },
+    { name: "a new order typed over the sent one stays whole", typed: ["then run the tests"], left: "then run the tests" },
+    { name: "words added after the sent order stay without it", typed: ["continue\nthen run the tests"], left: "then run the tests" },
+    { name: "a new order that opens with the sent words stays whole", typed: ["", "continue on the other branch"], left: "continue on the other branch" },
+    { name: "the sent order typed back as it was is no new order", typed: ["continu", "continue"], left: "" },
+  ];
+  for (const row of rows) {
+    test(`${row.name}, and the next order carries that alone`, async () => {
+      const land = holdFirstSend();
+      await openPage(`#queue?to=${FIXTURE_SESSION_IDS.harbor}`);
+      await type(ORDER_BOX, SENT);
+      await press(SEND);
+      for (const text of row.typed) await type(ORDER_BOX, text);
+
+      await land();
+
+      assert.equal(getBox(ORDER_BOX).value, row.left);
+      await press(SEND);
+      assert.deepEqual(getSent().map((order) => order.text), [SENT, row.left].filter(Boolean));
+    });
+  }
+
+  test("an image added meanwhile stays, the sent one goes, and the next order carries the new one alone", async () => {
+    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const addImage = async (name: string) => {
+      const picker = getBox(ORDER_BOX).parentElement!.querySelector<HTMLInputElement>("input[type=file]")!;
+      const file = { name, size: 48_211, slice: () => ({ arrayBuffer: async () => PNG.buffer }) };
+      Object.defineProperty(picker, "files", { value: [file], configurable: true });
+      await React.act(async () => { picker.dispatchEvent(new window.Event("change", { bubbles: true })); });
+      await settle();
+    };
+    const getAttached = () => Array.from(document.querySelectorAll('[aria-label="Attached images"] img')).map((image) => image.getAttribute("alt"));
+    const land = holdFirstSend();
+    await openPage(`#queue?to=${FIXTURE_SESSION_IDS.harbor}`);
+    await type(ORDER_BOX, SENT);
+    await addImage("before.png");
+    await press(SEND);
+    await addImage("after.png");
+
+    await land();
+
+    assert.deepEqual(getAttached(), ["after.png"]);
+    await type(ORDER_BOX, "see the red box");
+    await press(SEND);
+    assert.deepEqual(getSent().map((order) => order.attachmentIds), [["image-1"], ["image-2"]]);
+  });
 });
