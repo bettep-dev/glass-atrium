@@ -409,6 +409,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   on that item again. `Resend to N` used to show the last recipient's refusal
   alone, and acting on another item erased a refusal you had not read. An act
   still running stays locked too, so an answer cannot be sent a second time.
+- On the Queue page, a session list that arrives late for an Account you have
+  since left no longer unticks sessions, so an order goes to every session you
+  ticked.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

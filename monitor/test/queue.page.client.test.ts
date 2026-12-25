@@ -22,6 +22,7 @@ interface Post {
   body: Record<string, unknown>;
 }
 type Reply = (post: Post) => Response | Promise<Response>;
+type Read = (url: URL) => unknown;
 
 // jsdom ships no types → the one constructor used here, typed by hand
 const require = createRequire(import.meta.url);
@@ -40,16 +41,17 @@ const host = globalThis as Record<string, unknown>;
 Object.assign(host, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = require("react-dom/client") as { createRoot: (container: unknown) => Root };
 
-const page: { root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply } = { root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }) };
+const getRestPage = () => ({ root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead });
+const page: { root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read } = getRestPage();
 const env = {
   React, window, document, location: window.location, history: window.history, AbortController, URLSearchParams,
   URL: Object.assign(class extends URL {}, { createObjectURL: () => "blob:picked", revokeObjectURL: () => undefined }),
   // the page's own next check never comes → every read is one the test's press started
   setTimeout: () => 0, clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
   fetch: async (url: string, init?: { method?: string; body?: unknown }) => {
-    const path = new URL(url, ORIGIN).pathname.replace(OWNER_API, "");
-    if (init?.method !== "POST") return answer(getRead(path, new URL(url, ORIGIN).searchParams.get("kind")));
-    const post = { path, body: typeof init.body === "string" ? JSON.parse(init.body) as Post["body"] : {} };
+    const target = new URL(url, ORIGIN);
+    if (init?.method !== "POST") return answer(await page.read(target));
+    const post = { path: getPath(target), body: typeof init.body === "string" ? JSON.parse(init.body) as Post["body"] : {} };
     page.posts.push(post);
     return page.reply(post);
   },
@@ -59,7 +61,7 @@ const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), e
 
 afterEach(async () => {
   await React.act(async () => page.root?.unmount());
-  Object.assign(page, { root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }) });
+  Object.assign(page, getRestPage());
   window.sessionStorage.clear();
   window.history.replaceState(null, "", "#queue");
 });
@@ -69,12 +71,32 @@ after(() => {
 
 const answer = (body: unknown, status = 200) => Response.json(body, { status });
 
-function getRead(path: string, kind: string | null): unknown {
+function getPath(url: URL): string {
+  return url.pathname.replace(OWNER_API, "");
+}
+
+function getRead(url: URL): unknown {
   const { items, sessions, orders, resumes } = page.fixture;
+  const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
   if (path === "/items") return { items, nextCursor: null };
-  if (path === "/sessions") return { sessions, hasMore: false };
+  if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
   if (path === "/orders") return { items: kind === null || kind === "order" ? orders : [], nextCursor: null, refusals: [] };
   return path === "/resumes" ? { resumes } : {};
+}
+
+// a slow link for the reads `isHeld` picks: each carries the state it was asked in and lands when the test says so
+function holdReads(isHeld: (url: URL) => boolean): () => Promise<void> {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((done) => { release = done; });
+  page.read = async (url) => {
+    const body = getRead(url);
+    if (isHeld(url)) await held;
+    return body;
+  };
+  return async () => {
+    await React.act(async () => release());
+    await settle();
+  };
 }
 
 // every stubbed answer settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
@@ -90,7 +112,7 @@ async function openPage(hash = "#queue"): Promise<void> {
 const getName = (control: Element) => (control.getAttribute("aria-label") ?? control.textContent ?? "").trim();
 
 function getControl(name: string | RegExp): HTMLElement {
-  const control = Array.from(document.querySelectorAll<HTMLElement>("button, [role=option]"))
+  const control = Array.from(document.querySelectorAll<HTMLElement>("button, [role=option], input[type=checkbox]"))
     .find((one) => (typeof name === "string" ? getName(one).includes(name) : name.test(getName(one))));
   assert.ok(control, `no control named ${String(name)} on the page`);
   return control;
@@ -180,6 +202,27 @@ function holdFirstSend(): () => Promise<void> {
     await settle();
   };
 }
+
+describe("recipients ticked after an Account filter was left", () => {
+  test("stay ticked when that account's session list lands late, and the order goes to all of them", async () => {
+    const personal = <T extends { profileLabel: string }>(session: T): T => ({ ...session, profileLabel: "personal" });
+    const { items, sessions } = page.fixture;
+    page.fixture.sessions = sessions.map((row) => (row.name === "harbor" ? personal(row) : row));
+    page.fixture.items = items.map((item) => (item.session.name === "harbor" ? { ...item, session: personal(item.session) } : item));
+    const land = holdReads((url) => url.searchParams.get("profile") === "personal" && getPath(url) === "/sessions");
+    await openPage();
+    await press(/^Account/);
+    await press(/^personal$/);
+    await press("Reset filters");
+    for (const name of ["harbor", "quartz"]) await press(`Select ${name}`);
+
+    await land();
+
+    await type(ORDER_BOX, "continue");
+    await press(SEND);
+    assert.deepEqual(getSent().map((order) => order.sessionIds), [[FIXTURE_SESSION_IDS.harbor, FIXTURE_SESSION_IDS.quartz]]);
+  });
+});
 
 describe("what joins the order box while an order is being sent", () => {
   const SENT = "continue";

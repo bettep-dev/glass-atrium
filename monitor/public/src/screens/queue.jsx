@@ -1129,7 +1129,8 @@ function useSessionsStateQ(profile, onDropped) {
 	latestIds.current = selectedIds;
 	useEffectQ(() => { setHashStateQ({ to: selectedIds.join(",") }); }, [selectedIds]);
 	const [isEndedShown, setEndedShown] = useStateQ(false);
-	const read = useCallbackQ(() => getSessionsQ({ profile, setRegion, getIds: () => latestIds.current, setSelectedIds, onDropped }), [profile, onDropped]);
+	const latestRequest = useRefQ(null);
+	const read = useCallbackQ(() => getSessionsQ({ profile, latestRequest, setRegion, getIds: () => latestIds.current, setSelectedIds, onDropped }), [profile, onDropped]);
 	const toggle = useCallbackQ((id) => setSelectedIds((ids) => putToggledIdQ(ids, id)), []);
 	const clear = useCallbackQ(() => setSelectedIds([]), []);
 	return { region, read, selectedIds, setSelectedIds, toggle, clear, isEndedShown, setEndedShown };
@@ -1140,12 +1141,17 @@ function getTicksFromHashQ() {
 	return getHashStateQ().to.split(",").filter(Boolean);
 }
 
-// a read drops the ticks on rows it no longer lists or that turned unselectable; a listed one that stopped taking orders is said
-async function getSessionsQ({ profile, setRegion, getIds, setSelectedIds, onDropped }) {
+/**
+ * A read drops the ticks on rows it no longer lists or that turned unselectable; a listed one that stopped taking orders is said.
+ * @param latestRequest - ref holding the newest read: an older one's answer, for an account left since, touches neither the list nor the ticks
+ */
+async function getSessionsQ({ profile, latestRequest = { current: null }, setRegion, getIds, setSelectedIds, onDropped }) {
 	const request = {};
+	latestRequest.current = request;
 	setRegion((state) => putRegionRequest(state, profile, request));
 	const query = profile ? `?${new URLSearchParams({ profile })}` : "";
 	const answer = await sendOwnerRequestQ(`/sessions${query}`);
+	if (latestRequest.current !== request) return;
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.sessions)) {
 		const dropped = getDroppedNoteQ(getIds(), answer.data.sessions);
 		if (dropped !== null) onDropped(dropped);
