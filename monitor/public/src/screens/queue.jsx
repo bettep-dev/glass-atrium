@@ -285,6 +285,14 @@ async function sendOwnerRequestQ(path, body) {
 	}
 }
 
+// a read of items, each stamped with when the read was asked for → an act taken after that is not in it (getItemBusyQ)
+async function getStampedItemsQ(path) {
+	const readStartedAt = Date.now();
+	const answer = await sendOwnerRequestQ(path);
+	if (!Array.isArray(answer.data?.items)) return answer;
+	return { ...answer, data: { ...answer.data, items: answer.data.items.map((item) => ({ ...item, readStartedAt })) } };
+}
+
 function isOkAnswerQ(answer) {
 	return answer.status >= 200 && answer.status < 300;
 }
@@ -1391,7 +1399,7 @@ function useThreadQ({ selectedIds, kind = "order", profile = "" }) {
  */
 async function getThreadQ({ ids, before, setThread, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "", land }) {
 	if (!isQuiet) setThread((prev) => ({ ...prev, status: "loading" }));
-	const answer = await sendOwnerRequestQ(`/orders?${getOrdersQueryQ({ ids, before, limit, kind, profile })}`);
+	const answer = await getStampedItemsQ(`/orders?${getOrdersQueryQ({ ids, before, limit, kind, profile })}`);
 	await land?.();
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
 		return setThread((prev) => ({ status: "ready", hasRead: true, ...getReadThreadQ(prev, answer.data, before, isQuiet), error: null }));
@@ -1478,7 +1486,7 @@ function useFilterQ() {
  */
 async function getListQ({ setList, getList = () => EMPTY_LIST_Q, land }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
-	const answer = await sendOwnerRequestQ(`/items?limit=${getReadLimitQ(getList().data?.items.length ?? 0, LIST_Q.LIMIT, LIST_Q.MAX)}`);
+	const answer = await getStampedItemsQ(`/items?limit=${getReadLimitQ(getList().data?.items.length ?? 0, LIST_Q.LIMIT, LIST_Q.MAX)}`);
 	await land?.();
 	const prev = getList();
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
@@ -1523,7 +1531,7 @@ function useMoreQ(list, setList) {
 async function getMoreQ({ list, setList }) {
 	const cursor = list.data?.nextCursor;
 	if (cursor === null || cursor === undefined) return;
-	const answer = await sendOwnerRequestQ(`/items?limit=${LIST_Q.LIMIT}&after=${cursor}`);
+	const answer = await getStampedItemsQ(`/items?limit=${LIST_Q.LIMIT}&after=${cursor}`);
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
 		const append = (prev) => ({ ...prev.data, items: putNextPageQ(prev.data.items, answer.data.items), nextCursor: answer.data.nextCursor });
 		return setList((prev) => ({ ...prev, status: "ready", data: append(prev), error: null, readAt: new Date().toISOString() }));
@@ -1579,9 +1587,13 @@ function useSendQ({ setDrafts, reload, onRetryHarness }) {
 
 const REST_BUSY_Q = { isBusy: false, error: null };
 
-// one item's part of the page's busy state: its own act running, else its own last refusal, kept until the item is acted on again
-function getItemBusyQ(busy, id) {
-	return busy?.get(id) ?? REST_BUSY_Q;
+/**
+ * One item's part of the page's busy state: its own act running, else its own last refusal, kept until the item is acted on again.
+ * A taken act counts as running until a read asked for after it brings the item → no button acts on the state that act ended.
+ */
+function getItemBusyQ(busy, item) {
+	const own = busy?.get(item.id) ?? REST_BUSY_Q;
+	return own.takenAt > item.readStartedAt ? { ...own, isBusy: true } : own;
 }
 
 /**
@@ -1593,7 +1605,7 @@ async function sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRet
 	putBusy({ isBusy: true, error: null });
 	const answer = await sendOwnerRequestQ(`/items/${id}/${action}`, body ?? {});
 	const isDone = isOkAnswerQ(answer);
-	putBusy({ isBusy: false, error: isDone ? null : getActionErrorQ(answer) });
+	putBusy(isDone ? { ...REST_BUSY_Q, takenAt: Date.now() } : { isBusy: false, error: getActionErrorQ(answer) });
 	reload();
 	if (!isDone) return false;
 	// put off, the item is still open → its draft waits with it
@@ -2385,7 +2397,7 @@ function QueueSheetQ({ queue }) {
 function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, isDone = false }) {
 	const scanRead = useScanReadQ(item, queue.reload);
 	const draft = getShownDraftQ(queue.drafts[item.id] ?? {}, item, scanRead);
-	const { isBusy, error } = getItemBusyQ(queue.busy, item.id);
+	const { isBusy, error } = getItemBusyQ(queue.busy, item);
 	const kind = isDone ? DONE_KIND_Q[item.kind] : getKindWordQ(item);
 	const names = getPageNamesQ(queue);
 	const foot = getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isDone });
@@ -4271,7 +4283,7 @@ function getLevelTextQ(level) {
 function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
 	const busy = queue?.busy;
 	const acts = useItemActsQ({ items: copies, queue, onAct: queue?.orders.act, focusAt: `#${ORDER_ID_PREFIX_Q}${entryId}` });
-	const resendable = copies.filter((copy) => copy.canResend).map((copy) => copy.id);
+	const resendable = copies.filter((copy) => copy.canResend);
 	const isRolledUp = copies.length >= ORDERS_Q.ROLL_UP_FROM;
 	const isOutside = (copy) => !isRolledUp || SHOWN_RECEIPTS_Q.includes(getReceiptQ(copy));
 	const list = (shown) => <ul className="queue-recipients" aria-label="Recipients">{shown.map((copy) => <RecipientRowQ key={copy.id} copy={copy} pageNames={pageNames} busy={busy} acts={acts.getButtons(copy)} onResend={onResend} />)}</ul>;
@@ -4285,7 +4297,7 @@ function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
 				</details>
 			)}
 			{copies.some(isOutside) && list(copies.filter(isOutside))}
-			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.some((id) => getItemBusyQ(busy, id).isBusy)} onPress={() => onResend(resendable)} />}
+			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.some((copy) => getItemBusyQ(busy, copy).isBusy)} onPress={() => onResend(resendable.map((copy) => copy.id))} />}
 			{acts.dialog}
 		</>
 	);
@@ -4329,7 +4341,7 @@ function getRecipientFactsQ(copy) {
  */
 function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 	const idPrefix = getPageIdQ(copy.session.sessionIdPrefix, pageNames);
-	const { isBusy, error } = getItemBusyQ(busy, copy.id);
+	const { isBusy, error } = getItemBusyQ(busy, copy);
 	return (
 		<>
 			<li className="queue-recipient">
@@ -4762,7 +4774,7 @@ function useItemActsQ({ items, queue, onAct, focusAt }) {
 	const getButtons = (one) => ITEM_ACTS_Q.filter((act) => one[act.flag] === true)
 		.map((act) => ({ label: act.label, onPress: () => setAsked({ id: one.id, act, hasSent: false }) }));
 	if (!isAllowed) return { getButtons, dialog: null };
-	const { isBusy, error } = getItemBusyQ(queue.busy, item.id);
+	const { isBusy, error } = getItemBusyQ(queue.busy, item);
 	// that refusal may still be an earlier act's → shown here only once this dialog has sent
 	return { getButtons, dialog: <asked.act.Confirm item={item} queue={queue} confirm={{ isBusy, error: asked.hasSent ? error : null, cancel: () => setAsked(null), send }} /> };
 }

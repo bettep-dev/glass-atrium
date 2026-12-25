@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
-import { buildSentCopies, FIXTURE_SESSION_IDS, getRestFixture, type QueueFixture } from "./lib/queue-render-fixtures.js";
+import { buildSentCopies, FIXTURE_SESSION_IDS, getNotReceivedFixture, getRestFixture, NOT_RECEIVED_ORDER, type QueueFixture } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -575,4 +575,83 @@ describe("the zone a dated time is labelled with", () => {
       assert.deepEqual(document.body.textContent!.match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Z]{2,4}/g), [row.text]);
     });
   }
+});
+
+describe("an act the server took, pressed again before the page has read the item since", () => {
+  const { items } = getRestFixture();
+  const decision = items.find((one) => one.kind === "decision")!;
+  const report = items.find((one) => one.kind === "report")!;
+  const [order] = NOT_RECEIVED_ORDER;
+  const SEND_ANSWER = /^(Send answer|Sending…)$/;
+
+  // an item may offer its act in two places (the sheet, the Orders thread) → a press in each
+  async function pressEach(name: RegExp): Promise<void> {
+    for (const control of Array.from(document.querySelectorAll("button")).filter((one) => name.test(getName(one)))) {
+      await React.act(async () => control.click());
+      await settle();
+    }
+  }
+  async function sendAnswer(): Promise<void> {
+    await press(decision.title);
+    await pick("R1");
+    await pressEach(SEND_ANSWER);
+  }
+
+  const acts = [
+    { name: "an answer", path: `/items/${decision.id}/answer`, run: sendAnswer },
+    { name: "a report marked as read", path: `/items/${report.id}/seen`, run: async () => { await press(report.title); await pressEach(/^(Mark as read|Sending…)$/); } },
+    { name: "a resent order", path: `/items/${order!.id}/resend`, run: () => pressEach(/^(Resend|Resending…)$/) },
+  ];
+  const reads: Array<{ name: string; read: Read }> = [
+    { name: "that read is on its way", read: () => new Promise(() => undefined) },
+    { name: "that read failed", read: () => { throw new Error("no connection"); } },
+  ];
+  for (const act of acts) {
+    for (const { name, read } of reads) {
+      test(`${act.name} is sent once while ${name}`, async () => {
+        page.fixture = getNotReceivedFixture();
+        page.reply = () => {
+          page.read = read;
+          return answer({ ok: true });
+        };
+        await openPage(`#queue?item=${order!.id}`);
+
+        await act.run();
+        await act.run();
+
+        assert.deepEqual(page.posts.map((post) => post.path), [act.path]);
+      });
+    }
+  }
+
+  test("an answer is sent once when a check asked before it lands after it", async () => {
+    page.reply = () => {
+      page.read = () => new Promise(() => undefined);
+      return answer({ ok: true });
+    };
+    await openPage();
+    const land = holdReads(() => true);
+    await React.act(async () => { void page.check(); });
+    await sendAnswer();
+
+    await land();
+    await sendAnswer();
+
+    assert.deepEqual(page.posts.map((post) => post.path), [`/items/${decision.id}/answer`]);
+  });
+
+  test("an item put off for later takes an answer once a check has read it, the read after the act having failed", async () => {
+    page.reply = ({ path }) => {
+      if (path.endsWith("/later")) page.read = () => { throw new Error("no connection"); };
+      return answer({ ok: true });
+    };
+    await openPage(`#queue?item=${decision.id}`);
+    await press(/^Answer later$/);
+    page.read = getRead;
+
+    await checkPage();
+    await sendAnswer();
+
+    assert.deepEqual(page.posts.map((post) => post.path), [`/items/${decision.id}/later`, `/items/${decision.id}/answer`]);
+  });
 });
