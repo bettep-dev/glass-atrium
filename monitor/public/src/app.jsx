@@ -325,9 +325,9 @@ const REMOTE_ACT_COPY = {
 };
 
 /**
- * One reduce-only act of this remote device: logout revokes this device and opens the sign-in page, also when the Mac had
- * already removed it; off revokes every device and closes the remote listener, so the page stays and says so.
- * @returns "closed" after off; rejects on any other refused act, which never leaves the page
+ * One reduce-only act of this remote device: logout revokes this device and opens the sign-in page; off revokes every device
+ * and closes the remote listener, so the page stays and says so.
+ * @returns "signed-out" after logout, also when the Mac had already removed the device; "closed" after off; rejects on any other refused act
  */
 async function deleteRemoteAccess(act) {
 	const { LOGOUT_URL, OFF_URL, SIGN_IN_URL } = REMOTE_PAGE;
@@ -335,14 +335,15 @@ async function deleteRemoteAccess(act) {
 		const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
 		if (!res.ok) throw Object.assign(new Error(`remote ${act} refused: HTTP ${res.status}`), { status: res.status });
 	} catch (error) {
-		// 401 = device not registered, answered to the act itself or to the session read the fetch wrapper sends first
-		if (act !== "logout" || error?.status !== 401) throw error;
+		// 401 = device already removed, answered to the act or to the session read before it → the fetch wrapper opens the sign-in page
+		if (act === "logout" && error?.status === 401) return "signed-out";
+		throw error;
 	}
 	if (act === "logout") window.location.replace(SIGN_IN_URL);
 	return act === "logout" ? "signed-out" : "closed";
 }
 
-/** Remote page only: this device's label plus the two acts that reduce access from here; a revoked device goes to sign-in. */
+/** Remote page only: this device's label plus the two acts that reduce access from here. */
 function RemoteBanner() {
 	const [label, setLabel] = useS("");
 	const [act, setAct] = useS({ pending: null, failed: null, state: "open" });
@@ -350,7 +351,8 @@ function RemoteBanner() {
 		let isLive = true;
 		readRemoteSession()
 			.then((session) => isLive && session && setLabel(session.device.label))
-			.catch((error) => error?.status === 401 && window.location.replace(REMOTE_PAGE.SIGN_IN_URL));
+			// unread → the banner says "Remote device" without a name
+			.catch(() => undefined);
 		return () => {
 			isLive = false;
 		};

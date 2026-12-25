@@ -1,13 +1,17 @@
 // Remote banner acts: a registered device signs itself out (back to the sign-in page) or turns remote access off for every device
-// (the listener closes, so the page stays and says so); a refused act never leaves the page, except that a device already
-// removed on the Mac is signed out.
+// (the listener closes, so the page stays and says so); a refused act never leaves the page, except that the page of a device
+// removed on the Mac opens sign-in at its first refused request.
 import test, { after, afterEach, describe } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import Fastify, { type InjectOptions } from "fastify";
 import React from "react";
 
+import { DeviceConnections } from "../src/server/remote/connections.js";
+import { registerRemoteGate } from "../src/server/remote/gate.js";
+import { DEVICE_COOKIE, getCsrfToken } from "../src/server/remote/session.js";
 import { IDLE_QUEUE_NAV, TweaksPanel } from "./lib/app-shell-names.js";
 import { collectText, createReactStub, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
@@ -70,10 +74,10 @@ describe("a remote device reduces access from its own banner", () => {
   });
 });
 
-// what the owner sees on the whole mounted page: real React + react-dom on a jsdom document, a made-up gate behind its fetch
-describe("a press on the mounted remote page", () => {
+// what the owner sees on the whole mounted page: real React + react-dom on a jsdom document, the remote listener's own gate behind its fetch
+describe("the mounted remote page", () => {
   type PageWindow = Window & typeof globalThis;
-  type Gate = (path: string) => Response;
+  type Answer = (path: string, init?: RequestInit) => Promise<Response>;
   interface Root {
     render: (node: unknown) => void;
     unmount: () => void;
@@ -95,25 +99,62 @@ describe("a press on the mounted remote page", () => {
     for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) delete host[name];
   });
 
-  // the gate's answers (remote/gate.ts): a removed device gets this 401 on every route, the session read included
-  const REMOVED: Gate = () => Response.json({ error: "not_registered" }, { status: 401 });
-  const REFUSED: Gate = () => Response.json({ error: "not_page_origin" }, { status: 403 });
-  const UNAVAILABLE: Gate = () => Response.json({ error: "device_lookup_unavailable" }, { status: 503 });
-  const REGISTERED: Gate = (path) => Response.json(path === SESSION_URL ? { csrf: "c3Jm", device: { id: "3", label: "Pixel 8" } } : {});
-  const unreached: Gate = () => {
-    throw new TypeError("Failed to fetch");
-  };
+  const HOST = "studio-mac.local:16146";
+  const SIGN_IN_URL = "/sign-in.html";
+  const POLL_MS = 60_000;
 
-  // opens the page under one gate, then presses the named button under another
-  async function press(name: string, { onOpen, onPress }: { onOpen: Gate; onPress: Gate }) {
+  // one device behind the real gate, through inject → the gate's own refusals, its count of them and the block they end in
+  async function createGate() {
+    const credential = "cGl4ZWwtOC1kZXZpY2UtY3JlZGVudGlhbC12YWx1ZQ";
+    const clock = { now: Date.parse("2026-12-25T09:00:00.123Z") };
+    const store: { device: "registered" | "removed" | "unreadable" } = { device: "registered" };
+    const app = Fastify();
+    await registerRemoteGate(app, {
+      getHosts: () => new Set([HOST]),
+      getPageOrigins: () => new Set([`https://${HOST}`]),
+      findDevice: async () => {
+        if (store.device === "unreadable") throw new Error("device store unreachable");
+        return store.device === "registered" ? { id: 3n, label: "Pixel 8" } : null;
+      },
+      getRouteClass: () => "page",
+      preAuthRoutes: new Set([`GET ${SIGN_IN_URL}`]),
+      connections: new DeviceConnections(),
+      audit: { insertIntent: async () => 1n, setResult: async () => undefined, insertEvent: async () => undefined },
+      now: () => clock.now,
+    });
+    app.get(SESSION_URL, async () => ({ csrf: getCsrfToken(credential), device: { id: "3", label: "Pixel 8" } }));
+    app.get("/api/*", async () => ({}));
+    app.get(SIGN_IN_URL, async () => "sign-in page");
+    const asked: string[] = [];
+    const answer: Answer = async (path, init = {}) => {
+      asked.push(path);
+      const headers = { host: HOST, cookie: `${DEVICE_COOKIE.NAME}=${credential}` };
+      const reply = await app.inject({ method: (init.method ?? "GET") as InjectOptions["method"], url: path, headers });
+      return new Response(reply.body, { status: reply.statusCode });
+    };
+    return { answer, asked, clock, store };
+  }
+
+  async function openPage(answer: Answer) {
     const { document } = window;
     const opened: string[] = [];
-    let gate = onOpen;
+    const polls: (() => void)[] = [];
+    const pending = new Set<Promise<Response>>();
+    // one step, with everything it asks for answered and drawn
+    const act = (step: () => void) =>
+      React.act(async () => {
+        step();
+        do {
+          await Promise.allSettled([...pending]);
+          await new Promise((turn) => setImmediate(turn));
+        } while (pending.size > 0);
+      });
     const env = { React, document, Headers, URL, Request, setInterval: () => 0, clearInterval: () => undefined };
     const pageUi = (await loadScreenModule(UI_SRC, env)).UI as Record<string, unknown>;
     await React.act(async () => {
       await loadScreenModule(APP_SRC, {
         ...env,
+        setInterval: (poll: () => void) => polls.push(poll),
         ReactDOM: { createRoot: (container: unknown) => (root = ReactDOM.createRoot(container)) },
         UI: pageUi,
         HealthModel: { foldHarness: () => ({ status: "loading" }) },
@@ -121,47 +162,99 @@ describe("a press on the mounted remote page", () => {
         TweaksPanel,
         ScreenDashboard: () => null,
         useTweaks: () => [{ density: "comfortable" }, () => undefined],
-        location: { protocol: "https:", origin: "https://studio-mac.local:16146", hash: "#dashboard", replace: (url: string) => opened.push(url) },
+        location: { protocol: "https:", origin: `https://${HOST}`, hash: "#dashboard", replace: (url: string) => opened.push(url) },
         history: { replaceState: () => undefined },
         addEventListener: () => undefined,
         removeEventListener: () => undefined,
-        fetch: async (path: string) => gate(path),
+        fetch: (path: string, init?: RequestInit) => {
+          const reply: Promise<Response> = answer(path, init).finally(() => pending.delete(reply));
+          pending.add(reply);
+          return reply;
+        },
       });
     });
-    const find = () => Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.trim() === name);
-    assert.deepEqual([opened, find() !== undefined], [[], true], `the page opened and offers ${name}`);
-    gate = onPress;
-    await React.act(async () => {
-      find()?.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
-      await new Promise((settle) => setImmediate(settle));
-    });
-    return { opened, alert: document.querySelector('[role="alert"]')?.textContent ?? null, isOffered: find() !== undefined };
+    await act(() => undefined);
+    const find = (name: string) => Array.from(document.querySelectorAll("button")).find((button) => button.textContent?.trim() === name);
+    const press = async (name: string) => {
+      const button = find(name);
+      assert.ok(button, `the page offers ${name}`);
+      await act(() => button.dispatchEvent(new window.MouseEvent("click", { bubbles: true })));
+    };
+    const poll = () => act(() => polls.forEach((read) => read()));
+    return { opened, find, press, poll, getAlert: () => document.querySelector('[role="alert"]')?.textContent ?? null };
   }
+
+  // the browser asks before it drops unsaved input → an owner can keep a page open after it was told to leave
+  async function keepOpen(gate: Awaited<ReturnType<typeof createGate>>, page: Awaited<ReturnType<typeof openPage>>, minutes: number) {
+    for (let minute = 0; minute < minutes; minute += 1) {
+      gate.clock.now += POLL_MS;
+      await page.poll();
+    }
+  }
+
+  test("the page of a device removed on the Mac opens sign-in at its next poll and asks the monitor nothing more", async () => {
+    const gate = await createGate();
+    const page = await openPage(gate.answer);
+    await keepOpen(gate, page, 1);
+    assert.deepEqual(page.opened, [], "a registered device stays on the page");
+
+    gate.store.device = "removed";
+    await keepOpen(gate, page, 1);
+    const askedCount = gate.asked.length;
+    await keepOpen(gate, page, 10);
+
+    assert.deepEqual({ opened: page.opened, askedLater: gate.asked.slice(askedCount) }, { opened: [SIGN_IN_URL], askedLater: [] });
+  });
 
   const signOutRows = [
-    { name: "a device removed on the Mac while the page is open", onOpen: REGISTERED },
-    { name: "a removed device whose first session read had failed", onOpen: UNAVAILABLE },
-  ];
+    { name: "pressed before the next poll", onOpen: "registered", minutes: 0 },
+    { name: "pressed before the next poll, the first session read failed", onOpen: "unreadable", minutes: 0 },
+    { name: "pressed on a page kept open for ten minutes", onOpen: "registered", minutes: 10 },
+    { name: "pressed on a page kept open for ten minutes, the first session read failed", onOpen: "unreadable", minutes: 10 },
+  ] as const;
   for (const row of signOutRows) {
-    test(`Sign out ends on the sign-in page, with no failure line: ${row.name}`, async () => {
-      const { opened, alert } = await press("Sign out", { onOpen: row.onOpen, onPress: REMOVED });
+    test(`Sign out of a device removed on the Mac opens a sign-in page that answers, with no failure line: ${row.name}`, async () => {
+      const gate = await createGate();
+      gate.store.device = row.onOpen;
+      const page = await openPage(gate.answer);
+      gate.store.device = "removed";
+      await keepOpen(gate, page, row.minutes);
+      page.opened.length = 0;
 
-      assert.deepEqual({ opened, alert }, { opened: ["/sign-in.html"], alert: null });
+      await page.press("Sign out");
+
+      const signIn = await gate.answer(SIGN_IN_URL);
+      assert.deepEqual({ opened: page.opened, alert: page.getAlert(), signInStatus: signIn.status }, { opened: [SIGN_IN_URL], alert: null, signInStatus: 200 });
     });
   }
 
-  const failedRows = [
-    { name: "Sign out refused by the gate for a registered device", button: "Sign out", onPress: REFUSED, line: /Sign out failed — try again/ },
-    { name: "Sign out while the monitor cannot look the device up", button: "Sign out", onPress: UNAVAILABLE, line: /Sign out failed — try again/ },
-    { name: "Sign out while the Mac is out of reach", button: "Sign out", onPress: unreached, line: /Sign out failed — try again/ },
-    { name: "Turn off from a removed device, which leaves remote access on", button: "Turn off remote access", onPress: REMOVED, line: /Turn off failed — try again/ },
+  test("Turn off from a device removed on the Mac opens sign-in and never reads as done", async () => {
+    const gate = await createGate();
+    const page = await openPage(gate.answer);
+    gate.store.device = "removed";
+
+    await page.press("Turn off remote access");
+
+    assert.deepEqual(page.opened, [SIGN_IN_URL]);
+    assert.match(page.getAlert() ?? "", /Turn off failed — try again/);
+  });
+
+  const refuse = (status: number, error: string): Answer => async () => Response.json({ error }, { status });
+  const failedRows: { name: string; onPress: Answer }[] = [
+    { name: "refused by the gate for a registered device", onPress: refuse(403, "not_page_origin") },
+    { name: "the monitor cannot look the device up", onPress: refuse(503, "device_lookup_unavailable") },
+    { name: "the Mac is out of reach", onPress: async () => Promise.reject(new TypeError("Failed to fetch")) },
   ];
   for (const row of failedRows) {
-    test(`a failed act stays on the page, says so and can be pressed again: ${row.name}`, async () => {
-      const { opened, alert, isOffered } = await press(row.button, { onOpen: REGISTERED, onPress: row.onPress });
+    test(`a failed Sign out stays on the page, says so and can be pressed again: ${row.name}`, async () => {
+      let { answer } = await createGate();
+      const page = await openPage((path, init) => answer(path, init));
+      answer = row.onPress;
 
-      assert.deepEqual({ opened, isOffered }, { opened: [], isOffered: true });
-      assert.match(alert ?? "", row.line);
+      await page.press("Sign out");
+
+      assert.deepEqual({ opened: page.opened, isOffered: page.find("Sign out") !== undefined }, { opened: [], isOffered: true });
+      assert.match(page.getAlert() ?? "", /Sign out failed — try again/);
     });
   }
 });

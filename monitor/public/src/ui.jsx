@@ -2649,27 +2649,56 @@ function isRemotePage(location = window.location) {
 /**
  * Remote page only: wraps the window's fetch so every same-origin mutation carries the device's CSRF value → no screen sends it itself.
  * The value is read once from the session route; a failed read sends no mutation and is retried by the next one.
+ * Every same-origin request also goes through the device sender, which opens the sign-in page once the device is no longer registered.
  */
 function installRemoteFetch(win = window) {
   if (!isRemotePage(win.location)) return;
   const browserFetch = win.fetch.bind(win);
-  remoteSession = createRemoteSession(browserFetch);
+  const device = createDeviceSender(win.location, browserFetch);
+  remoteSession = createRemoteSession(device.send);
   win.fetch = async (input, init = {}) => {
     const method = String(init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const url = new URL(input instanceof Request ? input.url : String(input), win.location.origin);
-    if (!MUTATION_METHODS.has(method) || url.origin !== win.location.origin) return browserFetch(input, init);
+    if (url.origin !== win.location.origin) return browserFetch(input, init);
+    if (!MUTATION_METHODS.has(method)) return device.send(input, init);
+    device.leaveIfRefused();
     const { csrf } = await remoteSession.read();
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set(REMOTE_PAGE.CSRF_HEADER, csrf);
-    return browserFetch(input, { ...init, headers });
+    return device.send(input, { ...init, headers });
   };
 }
 
-function createRemoteSession(browserFetch) {
+/**
+ * Sends the page's requests until the gate answers one with 401 (device removed on the Mac), which opens the sign-in page.
+ * Every later request gets that answer unsent: a page the owner keeps open over unsaved input goes on polling, and the gate
+ * blocks an address after enough refusals, its sign-in page included (remote/limits.ts → FAILED_SESSION).
+ */
+function createDeviceSender(location, browserFetch) {
+  let refusal = null;
+  const openSignIn = () => location.replace(REMOTE_PAGE.SIGN_IN_URL);
+  return {
+    async send(input, init) {
+      if (refusal !== null) return refusal.clone();
+      const response = await browserFetch(input, init);
+      if (response.status !== 401) return response;
+      // reads sent together are refused together → the first one leaves
+      if (refusal === null) openSignIn();
+      refusal ??= response;
+      return refusal.clone();
+    },
+    /** For an act on a page kept open after the refusal: it asks to leave again, which a background read never does. */
+    leaveIfRefused() {
+      if (refusal !== null) openSignIn();
+    },
+  };
+}
+
+function createRemoteSession(send) {
   let sessionRead = null;
   return {
     read() {
-      sessionRead ??= browserFetch(REMOTE_PAGE.SESSION_URL, { headers: { Accept: "application/json" } })
+      sessionRead ??= send(REMOTE_PAGE.SESSION_URL, { headers: { Accept: "application/json" } })
         .then((res) => (res.ok ? res.json() : Promise.reject(Object.assign(new Error(`remote session read failed: HTTP ${res.status}`), { status: res.status }))))
         .catch((error) => {
           sessionRead = null;

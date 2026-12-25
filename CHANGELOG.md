@@ -409,9 +409,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   quote) is the lighter blue its stylesheet names, `#60a5fa`, and reads at 4.5:1
   or more on every surface. The page used to paint `#3b82f6` over it, 4.39:1 on
   the raised one. The development panel no longer offers an accent colour.
-- Sign out on a phone whose device was removed on the Mac while the page was
-  open goes to the sign-in page. It used to say "Sign out failed — try again" on
-  every press, though the phone was already signed out.
+- A monitor page open on a phone whose device was removed on the Mac goes to the
+  sign-in page by itself within a minute, and at once on Sign out. It used to
+  stay open, Sign out said "Sign out failed — try again" on every press, and
+  after a few minutes the sign-in page was refused too.
 - A document or a diagram opened in the monitor while it restarts no longer
   leaves every later one with the wrong look. The styling and diagram-layout
   files that did not load are asked for again with the next document or diagram;
