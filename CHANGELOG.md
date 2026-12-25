@@ -418,6 +418,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, the line for an empty Orders thread no longer blinks when
   you tick a session. It appears once the orders of the sessions you ticked have
   been read, so it never names a session that has orders.
+- On the Queue page, the `Yesterday` heading over orders and done items stands
+  over yesterday around a daylight-saving change too. In the hour after a short
+  day it stood over the day before, and late on a long day it was missing.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

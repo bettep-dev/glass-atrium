@@ -3873,8 +3873,10 @@ function getDayGroupsQ(entries, now = new Date(), getAt = (entry) => entry.item.
 }
 
 function getDayLabelQ(day, now, getOlderLabel) {
-	if (day === formatKstDate(now.toISOString())) return "Today";
-	if (day === formatKstDate(new Date(now.getTime() - ORDERS_Q.DAY_MS).toISOString())) return "Yesterday";
+	const today = formatKstDate(now.toISOString());
+	if (day === today) return "Today";
+	// the calendar's day before, not 24 hours before now → a day the clocks change in is 23 or 25 hours long
+	if (day === new Date(Date.parse(today) - ORDERS_Q.DAY_MS).toISOString().slice(0, 10)) return "Yesterday";
 	return getOlderLabel(day);
 }
 

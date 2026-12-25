@@ -42,9 +42,23 @@ Object.assign(host, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = require("react-dom/client") as { createRoot: (container: unknown) => Root };
 
 const CHECK_MS = 15_000;
-const getRestPage = () => ({ check: async () => undefined, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead });
-const page: { check: () => Promise<void>; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read } = getRestPage();
+const DEFAULT_ZONE = "UTC";
+const getRestPage = () => ({ check: async () => undefined, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead, now: null });
+const page: { check: () => Promise<void>; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read; now: string | null } = getRestPage();
+
+// the screen's clock: the time a test set (page.now), else the machine's
+class PageDate extends Date {
+  constructor(...at: unknown[]) {
+    // a constructor takes one overload of Date → its one-argument form stands for whatever the screen passed
+    super(...((at.length > 0 ? at : [PageDate.now()]) as [number]));
+  }
+
+  static override now(): number {
+    return page.now === null ? Date.now() : Date.parse(page.now);
+  }
+}
 const env = {
+  Date: PageDate,
   React, window, document, location: window.location, history: window.history, AbortController, URLSearchParams,
   URL: Object.assign(class extends URL {}, { createObjectURL: () => "blob:picked", revokeObjectURL: () => undefined }),
   // the page's own next check comes when a test calls for it (checkPage) → every other read is one the test's press started
@@ -61,12 +75,13 @@ const env = {
     return page.reply(post);
   },
 };
-await loadScreenModule(resolve(SRC, "ui.jsx"), env);
+const { setDisplayTimezone } = (await loadScreenModule(resolve(SRC, "ui.jsx"), env)) as { setDisplayTimezone: (zone: string) => void };
 const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env)).ScreenQueue as React.FunctionComponent;
 
 afterEach(async () => {
   await React.act(async () => page.root?.unmount());
   Object.assign(page, getRestPage());
+  setDisplayTimezone(DEFAULT_ZONE);
   window.sessionStorage.clear();
   window.history.replaceState(null, "", "#queue");
 });
@@ -497,4 +512,45 @@ describe("an act on one item beside an act on another", () => {
 
     assert.deepEqual(page.posts.map(({ path }) => path), [`/items/${decision.id}/answer`, `/items/${report.id}/seen`]);
   });
+});
+
+describe("the day an order's band names", () => {
+  // each order by its send time, with the band it stands under
+  const rows = [
+    {
+      name: "early on the day after the 23-hour day", zone: "America/New_York", now: "2026-03-09T04:30:00.000Z",
+      orders: [["2026-03-07T20:00:00.000Z", "2026-03-07"], ["2026-03-08T20:00:00.000Z", "Yesterday"], ["2026-03-09T04:10:00.000Z", "Today"]],
+    },
+    {
+      name: "late on the 25-hour day", zone: "America/New_York", now: "2026-11-02T04:30:00.000Z",
+      orders: [["2026-10-30T19:00:00.000Z", "2026-10-30"], ["2026-10-31T19:00:00.000Z", "Yesterday"], ["2026-11-01T19:00:00.000Z", "Today"]],
+    },
+    {
+      name: "on the first day of a year in the default zone", zone: DEFAULT_ZONE, now: "2027-01-01T00:30:00.000Z",
+      orders: [["2026-12-30T23:59:59.999Z", "2026-12-30"], ["2026-12-31T00:00:00.000Z", "Yesterday"], ["2027-01-01T00:00:00.000Z", "Today"]],
+    },
+    {
+      name: "on the first day of a month in Asia/Seoul", zone: "Asia/Seoul", now: "2027-02-28T15:30:00.000Z",
+      orders: [["2027-02-27T14:59:59.999Z", "2027-02-27"], ["2027-02-27T15:00:00.000Z", "Yesterday"], ["2027-02-28T15:00:00.000Z", "Today"]],
+    },
+  ];
+  const getText = (at: string) => `order of ${at}`;
+
+  function getBand(at: string): string | undefined {
+    const [above] = document.querySelector("[role=log]")!.textContent!.split(getText(at));
+    return above!.match(/Today|Yesterday|(?<!order of )\d{4}-\d{2}-\d{2}/g)?.at(-1);
+  }
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const sent = { sessionIds: [FIXTURE_SESSION_IDS.harbor], images: [] };
+      page.fixture.orders = row.orders.map(([at], index) => ({ ...buildSentCopies(index + 1, { ...sent, sendId: `send-${index}`, text: getText(at!) })[0]!, askedAt: at!, answeredAt: at! })).reverse();
+      page.now = row.now;
+      setDisplayTimezone(row.zone);
+
+      await openPage();
+
+      assert.deepEqual(row.orders.map(([at]) => [at, getBand(at!)]), row.orders);
+    });
+  }
 });
