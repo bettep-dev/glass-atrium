@@ -2329,7 +2329,7 @@
     "monitor/src/server/remote/network.ts": "daba02ceba2040da9b99549e7ce628d8cb4d4b6471c9c0a3daf191e4da9644ed",
     "monitor/src/server/remote/registration-code.ts": "433736ce8de30fcc0cd1e50ab6151ce1419f0080ee0565aa55c06e5a68ca6001",
     "monitor/src/server/remote/request-body.ts": "47678bf1dc5fc3160451fac19dc0a97ba1859e01b229ab8d82c1a3aa3ce562f2",
-    "monitor/src/server/remote/route-classes.ts": "3b11a7e514cf38b3111485dbddecfa97c2c98f11406fdf85d1d7ae7ea08c72fe",
+    "monitor/src/server/remote/route-classes.ts": "19fef48958c74626f44df72777735cb7616d79a4ca0970c0447704987b03494a",
     "monitor/src/server/remote/routes.ts": "a5906004b9da73f4331f67ed0d2a02668f048f9324834171635d4b01a7bcd94d",
     "monitor/src/server/remote/session.ts": "b76543a5dfc92af2a7d3f9b0250aaf30dfcfad97c3b83deeba5849f1b42c3130",
     "monitor/src/server/remote/settings.ts": "d376434ccaeec6f37a7a2d6d9b9ca734e8e979c37c6a977dde458e9c980170fb",
