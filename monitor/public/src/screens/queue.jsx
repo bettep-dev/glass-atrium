@@ -1242,9 +1242,10 @@ function getSessionStateLabelQ(row) {
  * @param onRefused - re-reads the page and the thread, so the refusal line meets the state it names (spec §4.4)
  * @param sendKey - the ref holding the composed order's key across sends (postOrderQ)
  * @param opening - the ref holding the sent text while the box still opens with it, null once written over (useOrdersQ)
+ * @param pressedFrom - what held the focus at the press (putOrderFocusQ)
  * @returns true once the server took the send
  */
-async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, opening = { current: null }, setComposer, setStatus, onSent, onRefused }) {
+async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, opening = { current: null }, pressedFrom = window.document?.activeElement, setComposer, setStatus, onSent, onRefused }) {
 	setComposer((prev) => ({ ...prev, isBusy: true, error: null }));
 	const ids = await getStoredIdsQ(shots);
 	if (ids === null) {
@@ -1256,13 +1257,19 @@ async function sendMessageQ({ body, names, shots = [], sendKey = { current: null
 		const sent = { text: body.text, shots, isOpening: opening.current !== null };
 		setComposer((prev) => getUnsentComposerQ(prev, sent));
 		setStatus({ text: getOrderSentStatusQ(names), orderId: answer.data?.items?.[0]?.id ?? null });
-		window.document?.getElementById(ORDERS_Q.BOX_ID)?.focus();
+		putOrderFocusQ(pressedFrom);
 		onSent();
 		return true;
 	}
 	setComposer((prev) => ({ ...prev, isBusy: false, error: getSendErrorQ(answer) }));
 	onRefused?.();
 	return false;
+}
+
+// back to the order box for the next line; a control the owner moved to while the order was sent keeps the focus
+function putOrderFocusQ(pressedFrom) {
+	const { document } = window;
+	if ([document?.body, pressedFrom].includes(document?.activeElement)) document?.getElementById(ORDERS_Q.BOX_ID)?.focus();
 }
 
 /**

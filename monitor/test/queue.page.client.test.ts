@@ -89,10 +89,15 @@ async function openPage(hash = "#queue"): Promise<void> {
 
 const getName = (control: Element) => (control.getAttribute("aria-label") ?? control.textContent ?? "").trim();
 
-async function press(name: string | RegExp, within: ParentNode = document): Promise<void> {
-  const control = Array.from(within.querySelectorAll<HTMLElement>("button, [role=option]"))
+function getControl(name: string | RegExp): HTMLElement {
+  const control = Array.from(document.querySelectorAll<HTMLElement>("button, [role=option]"))
     .find((one) => (typeof name === "string" ? getName(one).includes(name) : name.test(getName(one))));
   assert.ok(control, `no control named ${String(name)} on the page`);
+  return control;
+}
+
+async function press(name: string | RegExp): Promise<void> {
+  const control = getControl(name);
   await React.act(async () => control.click());
   await settle();
 }
@@ -147,26 +152,27 @@ describe("what the owner wrote on an item put off for later", () => {
   }
 });
 
-describe("what joins the order box while an order is being sent", () => {
-  const ORDER_BOX = /^New order to /;
-  const SEND = /^Send to /;
-  const SENT = "continue";
-  const getSent = () => page.posts.filter((post) => post.path === "/messages/send").map(({ body }) => body);
+const ORDER_BOX = /^New order to /;
+const SEND = /^Send to /;
+const getSent = () => page.posts.filter((post) => post.path === "/messages/send").map(({ body }) => body);
 
-  // the first order is answered when the test says so, every later one at once
-  function holdFirstSend(): () => Promise<void> {
-    let release: (response: Response) => void = () => undefined;
-    const held = new Promise<Response>((done) => { release = done; });
-    let images = 0;
-    page.reply = ({ path }) => {
-      if (path === "/images") return answer({ id: `image-${++images}` }, 201);
-      return getSent().length === 1 ? held : answer({ items: [{ id: 92 }] }, 201);
-    };
-    return async () => {
-      await React.act(async () => release(answer({ items: [{ id: 91 }] }, 201)));
-      await settle();
-    };
-  }
+// the first order is answered when the test says so, every later one at once
+function holdFirstSend(): () => Promise<void> {
+  let release: (response: Response) => void = () => undefined;
+  const held = new Promise<Response>((done) => { release = done; });
+  let images = 0;
+  page.reply = ({ path }) => {
+    if (path === "/images") return answer({ id: `image-${++images}` }, 201);
+    return getSent().length === 1 ? held : answer({ items: [{ id: 92 }] }, 201);
+  };
+  return async () => {
+    await React.act(async () => release(answer({ items: [{ id: 91 }] }, 201)));
+    await settle();
+  };
+}
+
+describe("what joins the order box while an order is being sent", () => {
+  const SENT = "continue";
 
   // the box's text after each change the owner makes · `left` = the words no order has carried yet
   const rows = [
@@ -216,6 +222,31 @@ describe("what joins the order box while an order is being sent", () => {
     await press(SEND);
     assert.deepEqual(getSent().map((order) => order.attachmentIds), [["image-1"], ["image-2"]]);
   });
+});
+
+describe("where the owner writes once an order was taken", () => {
+  const decision = getRestFixture().items.find((one) => one.kind === "decision")!;
+  const ANSWER_BOX = /your own answer or a note/i;
+  // what the owner does while the order is on its way, after pressing Send
+  const rows = [
+    { name: "a decision's answer box the owner went to keeps the caret", move: async () => { await press(decision.title); getBox(ANSWER_BOX).focus(); }, at: ANSWER_BOX },
+    { name: "from the pressed Send the caret returns to the order box", move: async () => undefined, at: ORDER_BOX },
+    { name: "with nothing focused the caret returns to the order box", move: async () => getControl("Sending…").blur(), at: ORDER_BOX },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const land = holdFirstSend();
+      await openPage(`#queue?to=${FIXTURE_SESSION_IDS.harbor}`);
+      await type(ORDER_BOX, "continue");
+      getControl(SEND).focus();
+      await press(SEND);
+      await row.move();
+
+      await land();
+
+      assert.equal(document.activeElement?.id, getBox(row.at).id);
+    });
+  }
 });
 
 describe("an act on one item beside an act on another", () => {

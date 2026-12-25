@@ -400,6 +400,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, what you type or add in the order box while an order is
   being sent stays there. It used to be erased when the order went out. Only the
   words and images that order carried leave the box, so nothing is sent twice.
+- On the Queue page, an order that goes out no longer moves the cursor out of the
+  box you are typing in by then. The rest of your sentence used to land in the
+  order box.
 - On the Queue page, a refused act keeps its reason on its own item until you act
   on that item again. `Resend to N` used to show the last recipient's refusal
   alone, and acting on another item erased a refusal you had not read. An act
