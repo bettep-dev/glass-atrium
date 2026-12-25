@@ -398,6 +398,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   you pressed says it is running. An act that does not go through says so on its
   own card, with the whole reason, or the server's answer under Details when it
   names none, until the next attempt.
+- Selecting text inside a drawer or a dialog of the monitor and letting go of
+  the mouse beside it no longer closes it. A press beside it that also ends
+  there still does.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
 - A drawer opened from the ⓘ in a line of small text, as in that lane's head,

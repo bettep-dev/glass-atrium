@@ -727,6 +727,7 @@ function DetailSurface({ open, ...props }) {
 function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
+  const isBackdropPressRef = useRef(false);
   const ownTitleId = useStableId('detail-title');
 
   // Mount-only — focus capture/restore + scroll-lock are tied only to the surface lifecycle (open → closed).
@@ -777,6 +778,12 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
 
   // Click-outside blocking option for confirm only — prevents misfires on destructive dialogs.
   const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onClose;
+  // a drag across the panel's edge clicks the overlay too (the common ancestor of its two ends) → a backdrop press has both ends on the overlay
+  const backdropProps = {
+    onMouseDown: (e) => { isBackdropPressRef.current = e.target === e.currentTarget; },
+    onMouseUp: (e) => { if (e.target !== e.currentTarget) isBackdropPressRef.current = false; },
+    onClick: () => { if (isBackdropPressRef.current) onBackdrop?.(); },
+  };
   // non-string title never becomes aria-label → labelledby the rendered title node (bare → hidden node).
   const isElementTitle = title != null && typeof title !== 'string';
   const titleId = labelledBy || (isElementTitle ? ownTitleId : undefined);
@@ -812,7 +819,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const panelCls = `detail-panel${panelClassName ? ` ${panelClassName}` : ''}`;
   const bodyCls = `detail-body${bare ? ' detail-body--bare' : ''}${bodyClassName ? ` ${bodyClassName}` : ''}`;
 
-  return <div ref={overlayRef} className={`detail-overlay detail-${variant}`} onClick={onBackdrop}>
+  return <div ref={overlayRef} className={`detail-overlay detail-${variant}`} {...backdropProps}>
     <div ref={panelRef} role="dialog" aria-modal="true" tabIndex={-1} {...dialogProps}
          className={panelCls} onClick={(e) => e.stopPropagation()}>
       {bare ? bareTitle : head}
