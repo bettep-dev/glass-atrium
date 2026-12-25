@@ -103,22 +103,32 @@ describe("the overlay head", () => {
   });
 });
 
-describe("a drawer's text is the body step in ink, whatever line its ⓘ sits in", async () => {
+describe("a drawer's text is the body step in ink and wraps as prose, whatever line its ⓘ sits in", async () => {
   // the ⓘ's open flag is the only boolean state under these hosts → the stub seats it open
   const openUi = await loadScreenModule(resolve(HERE, "../public/src/ui.jsx"), {
     React: { ...createReactStub(), useState: (initial: unknown) => [initial === false ? true : initial, () => undefined] },
   });
-  const NOTE = "Runs past the cap.";
+  const learning = await loadScreenModule(resolve(HERE, "../public/src/screens/improvement.jsx"), {
+    UI: openUi.UI,
+    React: createReactStub(),
+  }, [resolve(HERE, "../public/src/screens/improvement-shared.jsx")]);
+  const NOTE = "  Runs   past the cap.  ";
   const HOSTS = [
     { name: "a card head", id: "card-head", component: openUi.CardHead, props: { title: "Runs", info: NOTE } },
     { name: "an empty state's title", id: "empty-state", component: openUi.EmptyState, props: { message: "No runs yet", hint: NOTE } },
     { name: "a stat label", id: "stat-label", component: openUi.StatRow,
       props: { stats: [{ key: "cap", label: h(openUi.CardInfo, { label: "Over tool-use cap" }, NOTE), value: "3" }] } },
+    { name: "a lane head held on one line", id: "lane-head", component: learning.RejectedHeaderI,
+      props: { rowCount: 4, summary: { window_days: 30, total: 12 }, label: "Rejected", symbol: "✕" } },
+    { name: "a line that keeps its spaces", id: "kept-spaces", component: "div",
+      props: { style: { whiteSpace: "pre" }, children: h(openUi.CardInfo, { label: "Over tool-use cap" }, NOTE) } },
   ];
+  // the app takes these utilities from its built stylesheet
+  const UTILITIES = "<style>.whitespace-nowrap { white-space: nowrap; }</style>";
   let page: Page;
 
   before(async () => {
-    page = await openPage(`<span id="ink" style="color: rgb(var(--ink));"></span>${HOSTS.map((host) =>
+    page = await openPage(`${UTILITIES}<span id="ink" style="color: rgb(var(--ink));"></span>${HOSTS.map((host) =>
       `<div data-host="${host.id}">${render(host.component, host.props)}</div>`).join("")}`);
   });
 
@@ -130,6 +140,14 @@ describe("a drawer's text is the body step in ink, whatever line its ⓘ sits in
         return { fontSize, fontWeight, lineHeight, color };
       });
       assert.deepEqual(type, { fontSize: "15px", fontWeight: "400", lineHeight: "22.5px", color: ink });
+    });
+
+    test(`${host.name}: no line runs past the drawer, and spaces read as one`, async () => {
+      const { drawn, sent, overflow } = await page.$eval(`[data-host="${host.id}"] .detail-body`, (el) => ({
+        drawn: (el as HTMLElement).innerText, sent: el.textContent ?? "", overflow: el.scrollWidth - el.clientWidth,
+      }));
+      assert.equal(drawn, sent.replace(/\s+/g, " ").trim());
+      assert.equal(overflow, 0, "the text is wider than the drawer");
     });
   }
 });

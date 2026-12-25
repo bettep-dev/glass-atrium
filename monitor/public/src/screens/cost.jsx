@@ -7,7 +7,7 @@ import {
   Disclosure, DisclosureChevron, EmptyState, FreshnessStamp, INITIAL_REGION_STATE, LAST_KNOWN_TEXT, Link,
   LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader, QuietButton, RefreshButton, RegionFailure,
   SectionLabel, SplitRow, Stack, StatNotes, StatRow, TONE_GLYPH, Table, TableCell, TableRow, ToneGlyph,
-  TypeScaleStyle, formatDecimal, formatInt, formatKstDay, formatKstFull, formatPct, formatRelativeTime,
+  TypeScaleStyle, formatDecimal, formatInt, formatKstDate, formatKstDay, formatKstFull, formatPct, formatRelativeTime,
   formatSpendMultiple, formatSpendSoFar, formatTokenCompact, formatUsdCompact, getChartImageProps, getChartReadout,
   getChartXAxisProps, getDisplayName, getFetchError, getHeldCause, getMoneyColumnFormat, getReadFailureCause,
   getRegionSummary, getRegionView, getRovingIndex, getRowFocusProps, getSourceFailures, getViewState, hasFieldValue,
@@ -2084,8 +2084,10 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
 }
 
 // Day-granular event date → whole days only; an hour count would claim precision the row lacks.
+// Both sides are day keys of the display zone (the server's day bucket) → their distance is a whole number of days.
 function getDaysAgoText(eventDate) {
-  const days = Math.floor((Date.now() - new Date(eventDate).getTime()) / 86400000);
+  const today = formatKstDate(new Date().toISOString());
+  const days = (Date.parse(today) - Date.parse(eventDate)) / 86400000;
   if (!Number.isFinite(days)) return eventDate;
   return days <= 0 ? 'today' : `${days}d ago`;
 }

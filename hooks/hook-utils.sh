@@ -690,6 +690,22 @@ hook_join_alt() {
   printf '%s' "$*"
 }
 
+# A command text with each backslash line break joined as the shell joins it: grep and sed read line by line, so
+# no pattern sees both halves of a split command. The shell joins no comment's line to the command below it, and not
+# every # opens a comment (one may stand in quotes) → a caller judges the typed text beside the joined one.
+# awk, not ${1//…}: bash 3.2 takes minutes to replace a thousand line breaks.
+# Args: $1=command text, $2=1 leaves a line with a word-initial # alone (default 0) · stdout: the joined text ·
+# non-zero when the join failed.
+hook_join_continued_lines() {
+  printf '%s' "${1}" | LC_ALL=C awk -v skip="${2:-0}" \
+    '{ ORS = !(skip && /(^|[[:space:];&|()])#/) && sub(/\\$/, "") ? "" : RS } 1' 2>/dev/null
+}
+
+# ERE of what may follow a `.` that is a command's whole last word: the line's end or a ; & | < > at once or after a
+# space; a comment or a numbered redirection only after a space, as .# and .2 are path names.
+# shellcheck disable=SC2034  # read by the command guards that source this file
+HOOK_DOT_END_ERE='(\s*([;&|<>]|$)|\s+(#|[0-9]+[<>]))'
+
 # DEV-mode [SIZE-EST] form every gate remediation teaches → one spelling for authors; units= stays
 # optional to the parser below (skills/glass-atrium-ops-delegation-contracts/references/delegation-size-discipline.md).
 # shellcheck disable=SC2034  # read by the gates that source this file

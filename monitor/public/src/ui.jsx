@@ -2461,12 +2461,11 @@ function putRegionRequest(state, key, request) {
 }
 
 /**
- * putRegionRequest for a region whose `key` names what was asked for (window, filter, agent) — data read for another key never stands under this one.
- * A region holding no data passes unchanged → a failed first load keeps its error and Retry on screen while it is read again.
+ * putRegionRequest for a region whose `key` names what was asked for (window, filter, agent) — data or a failure read for another key never stands under this one.
+ * The region takes its key as the read starts → a first load that failed keeps its error and Retry on screen while the same key is read again.
  */
 function putRegionKeyRequest(state, key, request) {
-  const hasOtherKeyData = state.data != null && state.key !== key;
-  return putRegionRequest(hasOtherKeyData ? INITIAL_REGION_STATE : state, key, request);
+  return putRegionRequest(state.key === key ? state : { ...INITIAL_REGION_STATE, key }, key, request);
 }
 
 /**
