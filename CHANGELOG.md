@@ -401,6 +401,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Selecting text inside a drawer or a dialog of the monitor and letting go of
   the mouse beside it no longer closes it. A press beside it that also ends
   there still does.
+- A full timestamp in the monitor (a table's hover text, the "read" time of a
+  page) names the time zone as it was at that time. In a zone with daylight
+  saving, a July time read in winter used to say `EST` beside a clock time in
+  `EDT`.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
 - A drawer opened from the ⓘ in a line of small text, as in that lane's head,

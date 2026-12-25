@@ -124,6 +124,22 @@ describe("the display zone before and after it is seeded", () => {
   });
 });
 
+// New York reads EST (UTC-5) in winter and EDT (UTC-4) in summer; its clocks go back on 2026-11-01 at 06:00Z
+describe("a full timestamp names the zone in force at that time, whatever today's is", () => {
+  const rows = [
+    { name: "a winter time", iso: "2026-01-15T17:00:00Z", text: "2026-01-15 12:00:00 EST" },
+    { name: "a summer time", iso: "2026-07-15T16:00:00Z", text: "2026-07-15 12:00:00 EDT" },
+    { name: "the last second before the clocks go back", iso: "2026-11-01T05:59:59Z", text: "2026-11-01 01:59:59 EDT" },
+    { name: "the first second after the clocks go back", iso: "2026-11-01T06:00:00Z", text: "2026-11-01 01:00:00 EST" },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const fresh = await buildUiSandbox<UiSurface>("ga_zone=America%2FNew_York");
+      assert.equal(fresh.formatKstFull(row.iso), row.text);
+    });
+  }
+});
+
 describe("day and day + time forms in the display zone", () => {
   // 2026-11-14T15:20Z is 11-15 00:20 in Asia/Seoul — the day turns over in the zone, not in UTC
   const iso = "2026-11-14T15:20:00Z";
