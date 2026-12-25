@@ -17,6 +17,8 @@ interface UiSurface {
   getDisplayTimezone: () => string;
   tzShortLabel: () => string;
   formatKstFull: (iso: string | null) => string;
+  getDayBefore: (day: string) => string;
+  formatDayRange: (period: { period_start: string; period_end: string }) => string;
 }
 
 const UI = await buildUiSandbox<UiSurface>();
@@ -160,6 +162,21 @@ describe("day and day + time forms in the display zone", () => {
     assert.equal(UI.formatKstDateTime(iso), "11-15 00:20");
     assert.equal(UI.formatKstDateTime(iso).slice(0, 5), UI.formatKstDay(iso));
   });
+});
+
+describe("the calendar's day before a day", () => {
+  const rows = [
+    { name: "inside a month", day: "2026-09-23", before: "2026-09-22" },
+    { name: "the first of a month", day: "2027-03-01", before: "2027-02-28" },
+    { name: "the first of March in a leap year", day: "2028-03-01", before: "2028-02-29" },
+    { name: "the first of a year", day: "2027-01-01", before: "2026-12-31" },
+  ];
+  for (const row of rows) {
+    test(`it is the day before, and the last day of a period that ends there: ${row.name}`, () => {
+      assert.equal(UI.getDayBefore(row.day), row.before);
+      assert.equal(UI.formatDayRange({ period_start: row.before, period_end: row.day }), `${row.before.slice(5)} – ${row.before.slice(5)}`);
+    });
+  }
 });
 
 // the spend alarm's two shared clauses (spec 44084 §3.4) — the amount in the compact dollar form, the multiple at one decimal

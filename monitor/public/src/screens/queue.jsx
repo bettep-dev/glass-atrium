@@ -6,8 +6,8 @@ import {
   AlertCard, Badge, Card, Checkbox, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState,
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
   NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
-  formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getErrorCopy, getProseBlocks,
-  getRegionView,
+  formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getDayBefore, getErrorCopy,
+  getProseBlocks, getRegionView,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
 
@@ -171,7 +171,7 @@ const EMPTY_COMPOSER_Q = Object.freeze({ text: "", isBusy: false, error: null })
 // per tab: each item's draft by id, and the order view's draft under its own key
 const DRAFT_STORE_Q = { ITEMS: "queue.drafts", ORDER: "queue.orderDraft" };
 // PAGE, MAX = schemas.ts → ORDER_PAGE_LIMIT DEFAULT, MAX · a page test fails when the two part
-const ORDERS_Q = { PAGE: 30, MAX: 100, CLAMP_LINES: 12, ROLL_UP_FROM: 5, DAY_MS: 24 * 60 * 60 * 1000, BOX_ID: "queue-order-text" };
+const ORDERS_Q = { PAGE: 30, MAX: 100, CLAMP_LINES: 12, ROLL_UP_FROM: 5, BOX_ID: "queue-order-text" };
 // the middle pane's parts: the list body whose scroll the sheet keeps (a hidden box does not keep its own), the sheet body, the list's tab stop
 const PANE_Q = { LIST_BODY: ".queue-list > .card-body", SHEET_BODY: ".queue-sheet > .card-body", TAB_STOP: '.queue-listbox [tabindex="0"]' };
 // the phone's views (layout §2): the control each one is left by, and the one that opens it from the list
@@ -3925,8 +3925,7 @@ function getDayGroupsQ(entries, now = new Date(), getAt = (entry) => entry.item.
 function getDayLabelQ(day, now, getOlderLabel) {
 	const today = formatKstDate(now.toISOString());
 	if (day === today) return "Today";
-	// the calendar's day before, not 24 hours before now → a day the clocks change in is 23 or 25 hours long
-	if (day === new Date(Date.parse(today) - ORDERS_Q.DAY_MS).toISOString().slice(0, 10)) return "Yesterday";
+	if (day === getDayBefore(today)) return "Yesterday";
 	return getOlderLabel(day);
 }
 
