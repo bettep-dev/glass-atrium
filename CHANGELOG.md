@@ -490,6 +490,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
+- "Last seen" under the Cost screen's log integrity counts days in the monitor's
+  time zone. It counted them from midnight UTC, so for part of the day an entry
+  from today could read "1d ago", and one from yesterday "today".
 - Leaving Models & budgets with an unsaved edit asks first: a menu item, a link
   on the page, Back and a typed address all wait for `Keep editing` or
   `Leave without saving`. Only closing the tab asked before; every other way out
