@@ -283,12 +283,12 @@ async function sendOwnerRequestQ(path, body) {
 	}
 }
 
-// a read of items, each stamped with when the read was asked for → an act taken after that is not in it (getItemBusyQ)
+// a read of items, it and each item stamped with when it was asked for → an act taken after that is not in it (getItemBusyQ)
 async function getStampedItemsQ(path) {
 	const readStartedAt = Date.now();
 	const answer = await sendOwnerRequestQ(path);
 	if (!Array.isArray(answer.data?.items)) return answer;
-	return { ...answer, data: { ...answer.data, items: answer.data.items.map((item) => ({ ...item, readStartedAt })) } };
+	return { ...answer, data: { ...answer.data, readStartedAt, items: answer.data.items.map((item) => ({ ...item, readStartedAt })) } };
 }
 
 function isOkAnswerQ(answer) {
@@ -1433,11 +1433,12 @@ function getRefusalsBeyondQ(refusals, page) {
 
 /**
  * A re-read merged into what is loaded (spec §4.4): rows the read covers take its state; loaded rows past its end stay, and while any stay the loaded cursor stays.
+ * A row that stays takes the read's stamp alone: a row past the read's cap is in no re-read → its own stamp would keep it locked after an act (getItemBusyQ).
  * @param isPast - a loaded row the read did not return lies past its end
  */
 function getKeptBeyondQ(prev, read, isPast) {
 	const ids = new Set(read.items.map((item) => item.id));
-	const beyond = prev.items.filter((item) => !ids.has(item.id) && isPast(item));
+	const beyond = prev.items.filter((item) => !ids.has(item.id) && isPast(item)).map((item) => ({ ...item, readStartedAt: read.readStartedAt }));
 	return { items: [...read.items, ...beyond], nextCursor: beyond.length > 0 ? prev.nextCursor : read.nextCursor ?? null };
 }
 
@@ -1587,7 +1588,7 @@ const REST_BUSY_Q = { isBusy: false, error: null };
 
 /**
  * One item's part of the page's busy state: its own act running, else its own last refusal, kept until the item is acted on again.
- * A taken act counts as running until a read asked for after it brings the item → no button acts on the state that act ended.
+ * A taken act counts as running until a read asked for after it brings the item, or ends before it (getKeptBeyondQ) → no button acts on a state a read has yet to correct.
  */
 function getItemBusyQ(busy, item) {
 	const own = busy?.get(item.id) ?? REST_BUSY_Q;

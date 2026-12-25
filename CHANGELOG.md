@@ -426,8 +426,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   In a zone with daylight saving, a summer time read in winter was labelled with
   the winter name.
 - On the Queue page, an item you answered, marked as read or resent stays locked
-  until the page has read it again. Its buttons came back a moment earlier, so a
-  second press sent the act twice.
+  until the page has read the queue again. Its buttons came back a moment
+  earlier, so a second press sent the act twice.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

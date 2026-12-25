@@ -93,6 +93,9 @@ const restItems = getRestFixture().items;
 const decision = restItems.find((one) => one.kind === "decision")!;
 const report = restItems.find((one) => one.kind === "report")!;
 
+// open reports in queue order, `Report 1.` first
+const buildReports = (count: number) => Array.from({ length: count }, (_, index) => ({ ...report, id: 1001 + index, queuePosition: index + 1, title: `Report ${index + 1}.` }));
+
 const answer = (body: unknown, status = 200) => Response.json(body, { status });
 const neverAnswer = () => new Promise<Response>(() => undefined);
 
@@ -281,7 +284,7 @@ describe("recipients ticked after an Account filter was left", () => {
 
 describe("Show more on a slow link, with the page's own check answered first", () => {
   const SHOW_MORE = /^(Show more|Loading…)$/;
-  const all = Array.from({ length: 120 }, (_, index) => ({ ...report, id: 1001 + index, queuePosition: index + 1, title: `Report ${index + 1}.` }));
+  const all = buildReports(120);
   const getListed = () => Array.from(document.querySelectorAll("[role=option]")).map((row) => Number(/Report (\d+)\./.exec(getName(row))?.[1]));
   // `ended` = the first rows that leave the queue before the check reads it, so its page reaches that far into the next one
   const rows = [
@@ -603,9 +606,22 @@ describe("an act the server took, pressed again before the page has read the ite
     await press(/^(Send answer|Sending…)$/);
   }
 
+  async function markRead(title: string): Promise<void> {
+    await press(title);
+    await press(/^(Mark as read|Sending…)$/);
+  }
+
+  // a report the owner reached by Show more, past the rows a re-read of the list brings (LIST_Q.MAX)
+  const pastCap = { title: "Report 230.", path: "/items/1230" };
+  async function openPastCap(): Promise<void> {
+    page.fixture.items = buildReports(250);
+    await openPage();
+    for (let pages = 0; pages < 2; pages += 1) await press("Show more");
+  }
+
   const acts = [
     { name: "an answer", path: `/items/${decision.id}/answer`, run: sendAnswer },
-    { name: "a report marked as read", path: `/items/${report.id}/seen`, run: async () => { await press(report.title); await press(/^(Mark as read|Sending…)$/); } },
+    { name: "a report marked as read", path: `/items/${report.id}/seen`, run: () => markRead(report.title) },
     { name: "a resent order", path: `/items/${order!.id}/resend`, run: () => press(/^(Resend|Resending…)$/) },
   ];
   const reads: Array<{ name: string; read: Read }> = [
@@ -630,21 +646,27 @@ describe("an act the server took, pressed again before the page has read the ite
     }
   }
 
-  test("an answer is sent once when a check asked before it lands after it", async () => {
-    page.reply = () => {
-      page.read = neverAnswer;
-      return answer({ ok: true });
-    };
-    await openPage();
-    const land = holdReads(() => true);
-    await checkPage();
-    await sendAnswer();
+  const early = [
+    { name: "an answer", open: () => openPage(), path: `/items/${decision.id}/answer`, run: sendAnswer },
+    { name: "a report past the end of the list's re-read, marked as read,", open: openPastCap, path: `${pastCap.path}/seen`, run: () => markRead(pastCap.title) },
+  ];
+  for (const act of early) {
+    test(`${act.name} is sent once when a check asked before it lands after it`, async () => {
+      page.reply = () => {
+        page.read = neverAnswer;
+        return answer({ ok: true });
+      };
+      await act.open();
+      const land = holdReads(() => true);
+      await checkPage();
+      await act.run();
 
-    await land();
-    await sendAnswer();
+      await land();
+      await act.run();
 
-    assert.deepEqual(page.posts.map((post) => post.path), [`/items/${decision.id}/answer`]);
-  });
+      assert.deepEqual(page.posts.map((post) => post.path), [act.path]);
+    });
+  }
 
   test("an item put off for later takes an answer once a check has read it, the read after the act having failed", async () => {
     page.reply = ({ path }) => {
@@ -659,5 +681,15 @@ describe("an act the server took, pressed again before the page has read the ite
     await sendAnswer();
 
     assert.deepEqual(page.posts.map((post) => post.path), [`/items/${decision.id}/later`, `/items/${decision.id}/answer`]);
+  });
+
+  test("a report past the end of the list's re-read, put off for later, can be marked as read once the list was read again", async () => {
+    await openPastCap();
+    await press(pastCap.title);
+    await press(/^Read later$/);
+
+    await markRead(pastCap.title);
+
+    assert.deepEqual(page.posts.map((post) => post.path), [`${pastCap.path}/later`, `${pastCap.path}/seen`]);
   });
 });
