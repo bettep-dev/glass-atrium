@@ -7,22 +7,19 @@
 import { readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 
-import type { Prisma, QueueImageType, QueueItemStatus, QueueSessionExitReason, QueueSessionState } from "../../generated/prisma/client.js";
+import type { Prisma, QueueImageType, QueueSessionExitReason, QueueSessionState } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { logger } from "../logger.js";
 import { buildResumePayload } from "./envelope.js";
 import { deleteImageFile, getImagePath, getStoredImageId, getUnusedCutoff } from "./images.js";
-import { DELIVERY_RULE_SELECT, REOFFERED_APPROVAL_WHERE, getDeliveryState, lockSession, putFailedProbes } from "./registry.js";
+import { ACK_WAITING, EXITED_MOVABLE, REOFFERED_APPROVAL_WHERE, SETTLEABLE, lockSession, putFailedProbes, putSettledItems } from "./registry.js";
 import { RELAY } from "./relay.js";
 import { type ResumeClaim, claimResume, findClaimableSessionIds, getRereadOutcome, putSpawnAborted, putSpawnFailed, putWorktreeRoots } from "./resume-claim.js";
 import { type ResumeDeps, SESSION_ID_SHAPE, startResumeSpawn } from "./resume-spawn.js";
 import { secretRequests } from "./scan-approvals.js";
 
 export const BATCH_LIMIT = 200;
-const EXITED_MOVABLE: QueueItemStatus[] = ["answered", "unacked", "held", "expired"];
-// Waiting on an ack deadline: a claim in flight, or a socket-era held receipt nothing else moves on a live row
-const ACK_WAITING: QueueItemStatus[] = ["delivering", "held"];
 
 export interface SweepDeps {
   readStartTime: (pid: number) => Promise<string | null>;
@@ -61,9 +58,6 @@ interface ScanApprovalItem {
   id: bigint;
   secretRequestId: string | null;
 }
-
-const SETTLE_SELECT = { id: true, kind: true, ...DELIVERY_RULE_SELECT } satisfies Prisma.QueueItemSelect;
-type SettleItem = Prisma.QueueItemGetPayload<{ select: typeof SETTLE_SELECT }>;
 
 /** Resume claims run before the settle step → an item turned resume-pending in this pass resumes on the next one. */
 export async function runSweepPass(deps: SweepDeps): Promise<void> {
@@ -211,45 +205,17 @@ async function settleSessionItems(sessionId: string, now: Date): Promise<void> {
   await getPrisma().$transaction(async (tx) => {
     if ((await lockSession(tx, sessionId)) === null) return;
     const session = await tx.queueSession.findUniqueOrThrow({ where: { sessionId }, select: { state: true, exitReason: true, lastSeenAt: true } });
-    const items: SettleItem[] = await tx.queueItem.findMany({
-      where: { sessionId, status: { in: ["delivering", ...EXITED_MOVABLE] } },
-      select: SETTLE_SELECT,
-    });
-    for (const item of items) {
-      const data = item.kind === "relay" ? getRelaySettlement(item, session, now) : toStatusData(getSettledStatus(item, session.state === "exited", now));
-      if (data !== null) await tx.queueItem.updateMany({ where: { id: item.id, status: item.status }, data });
+    if (isRelayLapsed(session, now)) {
+      await tx.queueItem.updateMany({ where: { sessionId, kind: "relay", status: { in: SETTLEABLE } }, data: { status: "withdrawn", relayClosedAt: now } });
     }
+    await putSettledItems(tx, sessionId, session.state === "exited", now);
   });
-}
-
-function toStatusData(status: QueueItemStatus | null): Prisma.QueueItemUpdateManyMutationInput | null {
-  return status === null ? null : { status };
-}
-
-/** A relay never moves toward a resume: it lapses (withdrawn, close stamp) or settles as on a live row. */
-function getRelaySettlement(item: SettleItem, session: SettleSession, now: Date): Prisma.QueueItemUpdateManyMutationInput | null {
-  if (isRelayLapsed(session, now)) return { status: "withdrawn", relayClosedAt: now };
-  return toStatusData(getSettledStatus(item, false, now));
 }
 
 // A replaced id never returns; an ended or dead row gets the lapse bound to come back under its own id
 function isRelayLapsed(session: SettleSession, now: Date): boolean {
   if (session.state !== "exited") return false;
   return session.exitReason === "replaced" || now.getTime() - session.lastSeenAt.getTime() >= RELAY.LAPSE_MS;
-}
-
-/**
- * - live or stale row, delivering or held with no ack window open → answered, so the next pull claims it again under a new msg id
- * - the same item, its offers spent or its approval overdue → unacked (Resend open, a late ack still delivers); an overdue approval waiting as answered too
- * - delivering on an exited row → resume-pending, except inside a resume's window (its attempt is in flight)
- * - answered · unacked · held · expired on an exited row → resume-pending
- */
-function getSettledStatus(item: SettleItem, isExited: boolean, now: Date): QueueItemStatus | null {
-  const delivery = getDeliveryState(item, now);
-  if (isExited) return item.status === "delivering" && delivery.isResumeWindowOpen ? null : "resume_pending";
-  if (item.status === "answered") return delivery.isApprovalOverdue ? "unacked" : null;
-  if (!ACK_WAITING.includes(item.status) || delivery.isWindowOpen) return null;
-  return delivery.isSpent || delivery.isApprovalOverdue ? "unacked" : "answered";
 }
 
 async function getDirectoryNames(dir: string): Promise<string[]> {

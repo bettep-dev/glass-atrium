@@ -26,6 +26,12 @@ const NAME_PASS_PAGE = 500;
 export const AWAITING_IDS_LIMIT = 200;
 // Defined here, not in the owner views → registry stays below delivery/owner-views, no import cycle
 export const TERMINAL: QueueItemStatus[] = ["delivered", "seen", "withdrawn"];
+/** What a session's end moves toward a resume, beside a claim in flight. */
+export const EXITED_MOVABLE: QueueItemStatus[] = ["answered", "unacked", "held", "expired"];
+/** Every status a settlement can move (getSettledStatus, a relay's lapse). */
+export const SETTLEABLE: QueueItemStatus[] = ["delivering", ...EXITED_MOVABLE];
+/** Waiting on an ack deadline: a claim in flight, or a socket-era held receipt nothing else moves on a live row. */
+export const ACK_WAITING: QueueItemStatus[] = ["delivering", "held"];
 /** An item awaits its session's answer: a decision, never a report; atrium-queue.bats binds the CLI's post-time marks to it */
 export const AWAITING_WHERE = { kind: "decision" } satisfies Prisma.QueueItemWhereInput;
 // Sweep passes in a row (scheduler.ts → SWEEP_INTERVAL_MS) a live session's probe fails before the owner views call it stale
@@ -154,7 +160,8 @@ export interface RegisterResult extends WaitingCount {
 
 /**
  * Registers a session live: marks a same-process row under another id replaced, clears the session marker
- * and returns the session's resume-pending items to answered.
+ * and returns the session's resume-pending items to answered. A return settles the items as an exited row's first
+ * → the same offer whether or not a sweep pass ran since the session ended; no relay lapses here, its session is back.
  */
 export async function registerSession(body: RegisterBody, homeDir: string): Promise<RegisterResult> {
   const facts = await getSessionFactsOrThrow(body, homeDir);
@@ -162,11 +169,47 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
   return getPrisma().$transaction(async (tx) => {
     const replacedIds = await findReplacedSessionIds(tx, body.sessionId, identity);
     await lockSessions(tx, [body.sessionId, ...replacedIds]);
+    const now = new Date();
+    if (await isReturn(tx, body.sessionId, identity)) await putSettledItems(tx, body.sessionId, true, now);
     await putLiveSession(tx, body, facts);
     await markReplaced(tx, replacedIds, identity);
     await tx.queueItem.updateMany({ where: { sessionId: body.sessionId, status: "resume_pending" }, data: { status: "answered" } });
-    return { ...(await getWaitingCount(tx, body.sessionId, new Date(), "plain")), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
+    return { ...(await getWaitingCount(tx, body.sessionId, now, "plain")), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
   });
+}
+
+/** The stored row has exited or names another process; false for a register its own live process repeats → that adds no delivery. */
+async function isReturn(tx: Prisma.TransactionClient, sessionId: string, identity: ProcessIdentity): Promise<boolean> {
+  const row = await tx.queueSession.findUnique({ where: { sessionId }, select: { state: true, pid: true, processStartTime: true } });
+  if (row === null) return false;
+  return row.state === "exited" || row.pid !== identity.pid || row.processStartTime !== identity.startTime;
+}
+
+/** Moves one session's items by the settle rule, for a sweep pass and a session's return alike; the caller holds the session's row lock. */
+export async function putSettledItems(tx: Prisma.TransactionClient, sessionId: string, isExited: boolean, now: Date): Promise<void> {
+  const items = await tx.queueItem.findMany({
+    where: { sessionId, status: { in: SETTLEABLE } },
+    select: { id: true, kind: true, ...DELIVERY_RULE_SELECT },
+  });
+  for (const item of items) {
+    // a relay never moves toward a resume → settled as on a live row
+    const status = getSettledStatus(item, isExited && item.kind !== "relay", now);
+    if (status !== null) await tx.queueItem.updateMany({ where: { id: item.id, status: item.status }, data: { status } });
+  }
+}
+
+/**
+ * - live or stale row, delivering or held with no ack window open → answered, so the next pull claims it again under a new msg id
+ * - the same item, its offers spent or its approval overdue → unacked (Resend open, a late ack still delivers); an overdue approval waiting as answered too
+ * - delivering on an exited row → resume-pending, except inside a resume's window (its attempt is in flight)
+ * - answered · unacked · held · expired on an exited row → resume-pending
+ */
+function getSettledStatus(item: DeliveryRuleItem, isExited: boolean, now: Date): QueueItemStatus | null {
+  const delivery = getDeliveryState(item, now);
+  if (isExited) return item.status === "delivering" && delivery.isResumeWindowOpen ? null : "resume_pending";
+  if (item.status === "answered") return delivery.isApprovalOverdue ? "unacked" : null;
+  if (!ACK_WAITING.includes(item.status) || delivery.isWindowOpen) return null;
+  return delivery.isSpent || delivery.isApprovalOverdue ? "unacked" : "answered";
 }
 
 /**

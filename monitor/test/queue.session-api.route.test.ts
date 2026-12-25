@@ -2232,6 +2232,7 @@ describe("two acts that meet on one item of a session", () => {
   const lateAck: Act = ({ itemId, sessionId, msgId }) => ack(itemId, sessionId, msgId);
   const sweep: Act = ({ sessionId }) => sweepSessions(sessionId).then(() => "swept");
   const nextPull: Act = async ({ sessionId }) => (await pull(sessionId)).map((claim) => claim.source);
+  const returnToQueue: Act = async ({ sessionId }) => (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json().answeredWaiting;
   const remove: Act = ({ itemId }) =>
     putRemoval(itemId, async () => undefined).then(
       () => "removed",
@@ -2251,9 +2252,10 @@ describe("two acts that meet on one item of a session", () => {
 
   const overdue = async (): Promise<void> => undefined;
   const offeredAgain = sweepSessions;
+  const ended = (sessionId: string): Promise<unknown> => getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
   const offeredAgainThenEnded = async (sessionId: string): Promise<void> => {
     await sweepSessions(sessionId);
-    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+    await ended(sessionId);
   };
   const rows: Array<{ name: string; prepare: (sessionId: string) => Promise<unknown>; acts: [Act, Act]; outcomes: unknown[]; status: string; statusPastWindow: string }> = [
     { name: "a late ack ahead of the sweep's move back to answered", prepare: overdue, acts: [lateAck, sweep], outcomes: ["first", "swept"], status: "delivered", statusPastWindow: "delivered" },
@@ -2261,6 +2263,8 @@ describe("two acts that meet on one item of a session", () => {
     { name: "a late ack ahead of a second pull", prepare: offeredAgain, acts: [lateAck, nextPull], outcomes: ["first", []], status: "delivered", statusPastWindow: "delivered" },
     { name: "a second pull ahead of a late ack", prepare: offeredAgain, acts: [nextPull, lateAck], outcomes: [["owner"], "first"], status: "delivered", statusPastWindow: "delivered" },
     { name: "two pulls", prepare: offeredAgain, acts: [nextPull, nextPull], outcomes: [["owner"], []], status: "delivering", statusPastWindow: "answered" },
+    { name: "a late ack ahead of the ended session's return", prepare: ended, acts: [lateAck, returnToQueue], outcomes: ["first", 0], status: "delivered", statusPastWindow: "delivered" },
+    { name: "the ended session's return ahead of a late ack", prepare: ended, acts: [returnToQueue, lateAck], outcomes: [1, "first"], status: "delivered", statusPastWindow: "delivered" },
     { name: "a removal ahead of a pull", prepare: offeredAgainThenEnded, acts: [remove, nextPull], outcomes: ["removed", ["monitor"]], status: "withdrawn", statusPastWindow: "withdrawn" },
     { name: "a pull ahead of a removal", prepare: offeredAgainThenEnded, acts: [nextPull, remove], outcomes: [["owner"], "not_removable"], status: "delivering", statusPastWindow: "resume_pending" },
     { name: "a removal ahead of a late ack", prepare: offeredAgainThenEnded, acts: [remove, lateAck], outcomes: ["removed", "already_handled"], status: "withdrawn", statusPastWindow: "withdrawn" },
