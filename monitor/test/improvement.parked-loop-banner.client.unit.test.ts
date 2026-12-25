@@ -491,11 +491,11 @@ describe("board and action surfaces leave their tone on the glyph", () => {
     },
     {
       name: "a high-risk suggestion's actions",
-      render: () => component("ProposalActionsI")({ row: PROPOSAL, isSafety: true, onAction: () => {}, isPending: false }),
+      render: () => component("ProposalActionsI")({ row: PROPOSAL, isSafety: true, onAction: () => {} }),
     },
     {
       name: "the awaiting-approval list",
-      render: () => component("AwaitingListI")({ rows: [PROPOSAL], onRowClick: () => {}, onAction: () => {}, pendingActionId: null }),
+      render: () => component("AwaitingListI")({ rows: [PROPOSAL], onRowClick: () => {}, onAction: () => {}, acts: new Map() }),
     },
     {
       name: "the board head's awaiting status",
@@ -545,7 +545,7 @@ describe("the awaiting count is the board head's warn status, announced live, ne
         loopAggregate: null,
         onRowClick: () => {},
         onAction: () => {},
-        pendingActionId: null,
+        acts: new Map(),
         onRetry: () => {},
         failures: [],
       }),

@@ -389,6 +389,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- On Learning, a suggestion whose Approve or Reject is still running can no
+  longer be sent again after you act on another suggestion, and only the button
+  you pressed says it is running. An act that does not go through says so on its
+  own card, with the whole reason, or the server's answer under Details when it
+  names none, until the next attempt.
+- The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
+  ran past the drawer's edge on one line.
+- A drawer opened from the ⓘ in a line of small text, as in that lane's head,
+  reads at 15 px like every other drawer. It read at 13 px.
 - A delete or a stage change on the Documents page that is answered late no
   longer touches another document opened meanwhile. The delete used to close it,
   and the stage change put the first document in its place. A document opened
