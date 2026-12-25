@@ -394,6 +394,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
   the last one was, and the owner can remove the item.
+- A queue session that returns before the monitor's next settlement pass is
+  offered its missed answer too. It used to wait for a later pass, and an answer
+  missed three times was not offered to it again.
 - On the Queue page, `Answer later` and `Read later` keep what you wrote for the
   item, the option you picked and the images you added. They used to be erased,
   so the item came back with an empty box.
