@@ -292,6 +292,19 @@ log('${SIZE_EST}')
 const BATCHES=[{id:'H1',agent:@glass-atrium-dev-python@}]
 parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
 for (const b of BATCHES) agent(b.goal,{agentType:b.agent})"
+    "declared computed dev of an upstream team|verdict=pass|/* [AGENT-COMPOSITION]
+verify: upstream ${PLAN_REF}
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+const BATCHES=[{id:'H1',agent:@glass-atrium-dev-python@}]
+for (const b of BATCHES) agent(b.goal,{agentType:b.agent})
+agent('glass-atrium-qa-code-reviewer',{goal:'final review'})"
+    "review read with an empty fallback|advisory=review-fallback|${REVIEW_FALLBACK_PRE}
+const sx = await agent(@glass-atrium-sec-guard@, {goal:'read the diff'})
+const items = sx ? tagged(sx) : []
+await agent('glass-atrium-dev-nestjs', {goal:'fix ' + items.length})"
     "analysis spawn with no schema|advisory=completion-channel:schema-absent|agent(@glass-atrium-intel-researcher@,{goal:'read the sources'})"
     "doc agent with a local target|verdict=block-docroute|agent(@glass-atrium-intel-reporter@,{goal:'save the report as ~/reports/q3.md'})"
   )
@@ -320,6 +333,8 @@ for (const b of BATCHES) agent(b.goal,{agentType:b.agent})"
 @test "name literal: a markdown mention or a name with a placeholder is no agent name" {
   local -a table=(
     "dev mentioned to a researcher|verdict=pass dev=no|agent('glass-atrium-intel-researcher',{goal:\"read how \`glass-atrium-dev-shell\` works\"})"
+    "analysis agent mentioned as a spawn field|verdict=pass advisory=none|log(\"a spawn sets agentType: \`glass-atrium-intel-researcher\` itself\")"
+    "doc agent mentioned beside a local target|verdict=pass dev=no|agent('glass-atrium-intel-researcher',{goal:'save the notes as ~/reports/q3.md for \`glass-atrium-intel-reporter\` to read'})"
     "dev name with a placeholder|verdict=pass dev=no|agent(\`glass-atrium-dev-shell\${suffix}\`,{goal:'implement'})"
     "reviewer mentioned, never spawned|verdict=block-norev dev=yes|${DECL_TEAM}
 log('plan-ref: ${PLAN_REF}')
@@ -338,17 +353,19 @@ log('plan-ref: ${PLAN_REF}')
 log('${SIZE_EST}')
 parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:\"ask \`glass-atrium-dev-python\` later\"}))"
   )
-  local row label owed fields
+  local row label owed field trace
   for row in "${table[@]}"; do
     label="${row%%|*}" row="${row#*|}"
     owed="${row%%|*}"
     : >"${TRACE_LOG}"
     run_hook "${row#*|}"
-    fields="$(tr '\t' '\n' <"${TRACE_LOG}" | grep -E '^(verdict|dev)=' | tr '\n' ' ')"
-    [[ "${fields}" == "${owed} " ]] || {
-      echo "${label}: owed ${owed}, got ${fields}"
-      return 1
-    }
+    trace=$'\t'"$(<"${TRACE_LOG}")"$'\t'
+    for field in ${owed}; do
+      [[ "${trace}" == *$'\t'"${field}"$'\t'* ]] || {
+        echo "${label}: owed ${field}, got ${trace}"
+        return 1
+      }
+    done
   done
 }
 
