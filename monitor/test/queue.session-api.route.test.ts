@@ -2166,6 +2166,10 @@ describe("two acts that meet on one item of a session", () => {
     { name: "a pull ahead of a removal", prepare: offeredAgainThenEnded, acts: [nextPull, remove], outcomes: [["owner"], "not_removable"], status: "delivering", statusPastWindow: "resume_pending" },
     { name: "a removal ahead of a late ack", prepare: offeredAgainThenEnded, acts: [remove, lateAck], outcomes: ["removed", "already_handled"], status: "withdrawn", statusPastWindow: "withdrawn" },
     { name: "a late ack ahead of a removal", prepare: offeredAgainThenEnded, acts: [lateAck, remove], outcomes: ["first", "not_removable"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "on a running session, a removal ahead of a pull", prepare: offeredAgain, acts: [remove, nextPull], outcomes: ["removed", ["monitor"]], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a pull ahead of a removal", prepare: offeredAgain, acts: [nextPull, remove], outcomes: [["owner"], "removed"], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a removal ahead of a late ack", prepare: offeredAgain, acts: [remove, lateAck], outcomes: ["removed", "already_handled"], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a late ack ahead of a removal", prepare: offeredAgain, acts: [lateAck, remove], outcomes: ["first", "not_removable"], status: "delivered", statusPastWindow: "delivered" },
   ];
   for (const row of rows) {
     test(`one wins, and no delivered item moves again: ${row.name}`, async (t) => {
@@ -2243,7 +2247,7 @@ describe("peers", () => {
 });
 
 describe("count", () => {
-  test("counts open items as awaiting and only the unacked, held, expired and resume-pending items as deviations, none of a probe session's and no relay", async () => {
+  test("counts open items as awaiting and the unacked, held, expired and resume-pending items as deviations, no answer still on its first way, none of a probe session's and no relay", async () => {
     const readCount = async (): Promise<{ awaiting: number; deviations: number; oldestAgeSeconds: number | null }> =>
       (await send("GET", "/api/queue/count")).json();
     const measureSeedDelta = async (): Promise<{ awaiting: number; deviations: number; oldestAgeSeconds: number | null }> => {
@@ -2264,7 +2268,46 @@ describe("count", () => {
     };
     // the count is database-wide → measured while no other suite holds queue items
     const delta = await withQueueRowsExclusive(measureSeedDelta);
-    assert.deepEqual({ awaiting: delta.awaiting, deviations: delta.deviations }, { awaiting: 1, deviations: 4 }, "an answered item waits for its session's pull, never a deviation");
+    assert.deepEqual({ awaiting: delta.awaiting, deviations: delta.deviations }, { awaiting: 1, deviations: 4 }, "an answered item its session never missed is no deviation");
     assert.ok((delta.oldestAgeSeconds ?? 0) >= 3600 && (delta.oldestAgeSeconds ?? 0) < 7200, `oldest age ${delta.oldestAgeSeconds}`);
+  });
+
+  describe("a missed item joins the deviations ten minutes after its last miss, once, while no newer delivery runs", () => {
+    const TEN_MINUTES_MS = 10 * 60_000;
+    type Lapse = (t: TestContext, sessionId: string) => Promise<unknown>;
+    /** The first window ends at its last moment, so the time after it is counted from the miss itself. */
+    const missOnce: Lapse = async (t, sessionId) => {
+      await pull(sessionId);
+      t.mock.timers.tick(PULL.ACK_WINDOW_MS);
+      await sweepSessions(sessionId);
+    };
+    const wait = (ms: number): Lapse => async (t) => t.mock.timers.tick(ms);
+    const rows: Array<{ name: string; session?: Partial<Prisma.QueueSessionUncheckedCreateInput>; isRelay?: true; steps: Lapse[]; deviations: number }> = [
+      { name: "a second before the ten minutes are over", steps: [missOnce, wait(TEN_MINUTES_MS - 1_000)], deviations: 0 },
+      { name: "at ten minutes", steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 1 },
+      { name: "a newer delivery running at ten minutes", steps: [missOnce, wait(60_000), (_t, sessionId) => pull(sessionId), wait(TEN_MINUTES_MS - 60_000)], deviations: 0 },
+      { name: "no pass ever settled it", steps: [(_t, sessionId) => pull(sessionId), wait(PULL.ACK_WINDOW_MS + TEN_MINUTES_MS)], deviations: 1 },
+      { name: "unacked after three misses, counted by its status alone", steps: [missOnce, missOnce, missOnce, wait(TEN_MINUTES_MS)], deviations: 1 },
+      { name: "a relay", isRelay: true, steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 0 },
+      { name: "a probe session's item", session: { isProbe: true }, steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 0 },
+    ];
+    for (const row of rows) {
+      test(row.name, async (t) => {
+        stopClock(t);
+        const readDeviations = async (): Promise<number> => (await send("GET", "/api/queue/count")).json().deviations;
+        // the moved clock ages every other row too → the item's own share is read at one moment, with it and without it
+        const share = await withQueueRowsExclusive(async () => {
+          const sessionId = await seedSession({ worktreeRoot: null, ...row.session });
+          const relay = { kind: "relay", relayHop: 0, title: "Lint is green", body: "Lint is green.", status: "answered" } as const;
+          const itemId = await seedItem(sessionId, row.isRelay ? { ...relay, fromSessionId: await seedSession() } : answeredDecisionItem());
+          for (const step of row.steps) await step(t, sessionId);
+          const withItem = await readDeviations();
+          await getPrisma().queueDelivery.deleteMany({ where: { itemId } });
+          await getPrisma().queueItem.delete({ where: { id: itemId } });
+          return withItem - (await readDeviations());
+        });
+        assert.equal(share, row.deviations);
+      });
+    }
   });
 });

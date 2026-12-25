@@ -1,7 +1,7 @@
 // Owner queue API (/api/queue/owner/*): page-origin leg, list and item detail, answer, later, seen, reply, resend, remove, send to another session.
 // Runner: MONITOR_TEST_DATABASE_URL=… npx tsx --import ./test/lib/select-test-db.ts --test test/queue.owner-api.route.test.ts
 
-import test, { after, before, describe } from "node:test";
+import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -18,10 +18,12 @@ import type { Prisma, QueueItem, QueueItemStatus } from "../src/generated/prisma
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { registerAuditLogHook } from "../src/server/middleware/audit-log.js";
+import { PULL } from "../src/server/queue/delivery.js";
 import { QueueEnvironmentError } from "../src/server/queue/errors.js";
 import { SECRET_APPROVAL_CODE } from "../src/server/queue/items.js";
 import { getNameKey } from "../src/server/queue/name-key.js";
 import { RELAY_REDACTION_MARKER } from "../src/server/queue/owner-items.js";
+import { claimResume, putSpawnAborted } from "../src/server/queue/resume-claim.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes, resolveQueueRouteOptions } from "../src/server/routes/queue.js";
@@ -960,6 +962,65 @@ describe("remove", () => {
   });
 });
 
+describe("an item its session missed a delivery of", () => {
+  /** `msgIds` and `deadlines`: each pull of the item, in order, and when its ack window closes. */
+  type Stage = { sessionId: string; itemId: bigint; msgIds: string[]; deadlines: Date[] };
+  type Step = (stage: Stage, t: TestContext) => Promise<unknown>;
+
+  const pull: Step = async ({ sessionId, msgIds, deadlines }) => {
+    const reply = await send("POST", "/api/queue/pending", { sessionId }, { headers: {} });
+    msgIds.push(reply.json().items[0].id.msg);
+    deadlines.push(new Date(Date.now() + PULL.ACK_WINDOW_MS));
+  };
+  const lapse: Step = async (_stage, t) => t.mock.timers.tick(PULL.ACK_WINDOW_MS);
+  const sweep: Step = ({ sessionId }) =>
+    runSweepPass({ readStartTime: async () => "Mon Nov  9 08:01:12 2026", now: () => new Date(), cliPath: CLI_PATH, tokenDir: fixtureRoot, imageDir: fixtureRoot, scope: { sessionIds: [sessionId] } });
+  const end: Step = ({ sessionId }) => getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+  const restart: Step = ({ sessionId }) => claimResume(sessionId, new Date());
+  /** The session is back before its restart starts a process; the resume row's own window then runs out. */
+  const returnAheadOfRestart: Step = async ({ sessionId }, t) => {
+    const claim = await claimResume(sessionId, new Date());
+    assert.ok(claim !== null, "the resume claimed the answer");
+    await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "live", exitReason: null } });
+    await putSpawnAborted(claim, "session_returned");
+    t.mock.timers.tick(60 * 60_000);
+  };
+  const resend: Step = ({ itemId }) => send("POST", `/api/queue/owner/items/${itemId}/resend`);
+  const ack: Step = ({ sessionId, itemId, msgIds }) => send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId: msgIds.at(-1) }, { headers: {} });
+  const miss = [pull, lapse, sweep];
+
+  const rows: Array<{ name: string; seed?: ItemSeed; steps: Step[]; status: QueueItemStatus; missCount: number; isRemovable: boolean }> = [
+    { name: "in its first delivery", steps: [pull], status: "delivering", missCount: 0, isRemovable: false },
+    { name: "missed once and waiting for the next try", steps: miss, status: "answered", missCount: 1, isRemovable: true },
+    { name: "missed once and being delivered again", steps: [...miss, pull], status: "delivering", missCount: 1, isRemovable: true },
+    { name: "missed three times", steps: [...miss, ...miss, ...miss], status: "unacked", missCount: 3, isRemovable: true },
+    { name: "missed three times, then resent by the owner", steps: [...miss, ...miss, ...miss, resend], status: "answered", missCount: 0, isRemovable: false },
+    { name: "missed once and never settled by a pass", steps: [pull, lapse], status: "delivering", missCount: 1, isRemovable: true },
+    { name: "missed once and never settled by a pass, its session ended", steps: [pull, lapse, end], status: "delivering", missCount: 1, isRemovable: true },
+    { name: "missed once, its ended session being restarted with it", steps: [...miss, end, sweep, restart], status: "delivering", missCount: 1, isRemovable: false },
+    { name: "handed to a restart that never started, its session back", steps: [end, sweep, returnAheadOfRestart], status: "answered", missCount: 0, isRemovable: false },
+    { name: "missed once and acknowledged on its second delivery", steps: [...miss, pull, ack], status: "delivered", missCount: 1, isRemovable: false },
+    { name: "a relay missed once", seed: RELAY, steps: miss, status: "answered", missCount: 1, isRemovable: false },
+  ];
+  for (const row of rows) {
+    test(`shows its misses with the time of the last, and Remove acts as the view says: ${row.name}`, async (t) => {
+      t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+      const sessionId = await seedSession({ worktreeRoot: null });
+      const fields = row.seed === undefined ? DECISION_ANSWER : { ...row.seed, fromSessionId: await seedSession() };
+      const stage: Stage = { sessionId, itemId: await seedItem(sessionId, { ...fields, status: "answered" }), msgIds: [], deadlines: [] };
+      for (const step of row.steps) await step(stage, t);
+
+      const { status, misses, canRemove } = await getView(stage.itemId);
+      const removal = await send("POST", `/api/queue/owner/items/${stage.itemId}/remove`);
+
+      const lastAt = row.missCount === 0 ? null : stage.deadlines[row.missCount - 1]?.toISOString();
+      assert.deepEqual([status, misses, canRemove], [row.status, { count: row.missCount, lastAt }, row.isRemovable]);
+      const refused = { status: 409, itemStatus: row.status };
+      assert.deepEqual({ status: removal.statusCode, itemStatus: (await getItemRow(stage.itemId)).status }, row.isRemovable ? { status: 200, itemStatus: "withdrawn" } : refused, removal.body);
+    });
+  }
+});
+
 describe("send to another session", () => {
   const sendOn = (itemId: bigint, body: object, options: SendOptions = {}) => send("POST", `/api/queue/owner/items/${itemId}/send-on`, body, options);
   const findSentOn = (itemId: bigint) => getPrisma().queueItem.findMany({ where: { sentOnFromId: itemId } });
@@ -1272,6 +1333,8 @@ describe("list and item detail", () => {
       if (row.hasOccupant) await seedSession({ state: "live", worktreeRoot });
       if (row.hasResumeInFlight) await seedResumeDelivery(await seedDecision(sessionId, { status: "delivering", answerCode: "R2", answeredAt: new Date() }), 1);
       const itemId = await seedDecision(sessionId, { status: "resume_pending", answerCode: "R1", answeredAt: new Date(), ...row.item });
+      // a missed pull of the same attempt is no resume → neither listed among them nor a used attempt
+      await getPrisma().queueDelivery.create({ data: { msgId: randomUUID(), itemId, route: "pull", attempt: 1, result: "sent", sentAt: ANSWERED_AT, ackDeadlineAt: new Date(ANSWERED_AT.getTime() + PULL.ACK_WINDOW_MS) } });
       if (row.used) await seedResumeDelivery(itemId, 1, "bg42");
       const detail = (await send("GET", `/api/queue/owner/items/${itemId}`)).json();
       assert.equal(detail.skipReason?.kind ?? null, row.kind, row.name);

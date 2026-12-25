@@ -8,14 +8,21 @@ import { logger } from "../logger.js";
 import type { PullClaim } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { ITEM_IMAGES_ARGS, type SessionImageView, type SessionUploadView, getSessionImageViews, getSessionUploadViews, putItemImages } from "./images.js";
-import { DEVIATION_STATUSES, NOT_PROBE_ITEM_FILTER, type RelaySender, type RelaySenderRow, SENDER_ARGS, toRelaySender } from "./owner-views.js";
-import { lockSession } from "./registry.js";
+import { DEVIATION_STATUSES, NOT_PROBE_ITEM_FILTER, type RelaySender, type RelaySenderRow, SENDER_ARGS, getMisses, toRelaySender } from "./owner-views.js";
+import { DELIVERY_RULE_SELECT, TERMINAL, getDeliveryState, lockSession } from "./registry.js";
 import { SECRET_REQUEST_LIMIT, secretRequests } from "./scan-approvals.js";
 import type { PostItemBody, SecretApprovalBody } from "./schemas.js";
 
 const APPROVE_LABEL = "Approve this write once";
 
 const UNLINKED_ITEM_DELETE = { ATTEMPTS: 3, PAUSE_MS: 100 } as const;
+
+const MISSED_BADGE = {
+  // After its last miss → one number for a session that stopped pulling and for a settlement that keeps failing
+  DELAY_MS: 10 * 60_000,
+  // ponytail: missed items past this many are left out of the badge number → upgrade: count them in the database
+  READ_MAX: 500,
+} as const;
 
 /** A secret-approval item's two option codes; the owner's answer with one of them approves or declines the linked request. */
 export const SECRET_APPROVAL_CODE = { APPROVE: "R1", DECLINE: "R2" } as const;
@@ -80,7 +87,7 @@ export interface QueueItemView {
 
 type SourceFacts = Pick<QueueItemView, "source" | "isSentOn" | "sender">;
 
-/** Badge numbers only: awaiting-owner items, deviations, and the oldest awaiting item's age. */
+/** Badge numbers only: awaiting-owner items, deviations (items missed for a while included), and the oldest awaiting item's age. */
 export interface QueueCount {
   awaiting: number;
   deviations: number;
@@ -139,8 +146,13 @@ export async function getClaimViews(claims: PullClaim[]): Promise<ClaimView[]> {
   });
 }
 
-/** An answered item waits for its session's pull → never a deviation. */
+/** An answered or delivering item is a deviation only by its misses (getMissedCount). */
 export async function getCount(): Promise<QueueCount> {
+  const [row, missedCount] = await Promise.all([getStatusCounts(), getMissedCount(new Date())]);
+  return { awaiting: Number(row?.awaiting ?? 0), deviations: Number(row?.deviations ?? 0) + missedCount, oldestAgeSeconds: row?.oldest_age_seconds ?? null };
+}
+
+async function getStatusCounts(): Promise<{ awaiting: bigint; deviations: bigint; oldest_age_seconds: number | null } | undefined> {
   const [row] = await getPrisma().$queryRaw<Array<{ awaiting: bigint; deviations: bigint; oldest_age_seconds: number | null }>>`
     SELECT
       count(*) FILTER (WHERE "status" = 'open') AS "awaiting",
@@ -149,7 +161,24 @@ export async function getCount(): Promise<QueueCount> {
     FROM "monitor"."queue_items" i
     WHERE "status" NOT IN ('delivered', 'seen', 'withdrawn') AND "kind"::text <> 'relay'
       AND ${NOT_PROBE_ITEM_FILTER}`;
-  return { awaiting: Number(row?.awaiting ?? 0), deviations: Number(row?.deviations ?? 0), oldestAgeSeconds: row?.oldest_age_seconds ?? null };
+  return row;
+}
+
+/** Items missed at least MISSED_BADGE.DELAY_MS ago with no newer delivery; one whose status is a deviation is already counted by it. */
+async function getMissedCount(now: Date): Promise<number> {
+  const dueAt = new Date(now.getTime() - MISSED_BADGE.DELAY_MS);
+  const items = await getPrisma().queueItem.findMany({
+    where: {
+      status: { notIn: [...TERMINAL, ...DEVIATION_STATUSES] },
+      kind: { not: "relay" },
+      session: { isProbe: false },
+      deliveries: { some: { ...DELIVERY_RULE_SELECT.deliveries.where, ackDeadlineAt: { lte: dueAt } } },
+    },
+    select: DELIVERY_RULE_SELECT,
+    take: MISSED_BADGE.READ_MAX,
+  });
+  // read as of dueAt → a delivery made after the miss has its window still open there
+  return items.filter((item) => getMisses(item, dueAt).count > 0 && !getDeliveryState(item, dueAt).isWindowOpen).length;
 }
 
 export async function assertLinkedDocsExist(tx: Prisma.TransactionClient, linkedDocIds: number[]): Promise<void> {

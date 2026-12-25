@@ -1,4 +1,4 @@
-// Owner-side reads: the queue list and item detail, each item carrying its session, resume record, deviation,
+// Owner-side reads: the queue list and item detail, each item carrying its session, resume record, missed deliveries, deviation,
 // sweep skip reason (Item states → Card precedence) and whether Resend, Remove and Send to another session are allowed.
 // The skip reason is derived from stored rows at read time, by the same rules the sweep in sweep.ts / resume-claim.ts applies.
 
@@ -18,7 +18,7 @@ import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
-import { TERMINAL, getShownState } from "./registry.js";
+import { DELIVERY_RULE_SELECT, TERMINAL, getDeliveryState, getShownState } from "./registry.js";
 import { buildResumeInFlightSql } from "./resume-claim.js";
 import { type SecretLineView, secretRequests } from "./scan-approvals.js";
 import type { OwnerListQuery, OwnerOrdersQuery, RecentResumesQuery } from "./schemas.js";
@@ -212,6 +212,8 @@ export interface OwnerItemView {
   session: OwnerSessionView;
   /** Newest first. */
   resumes: ResumeRecord[];
+  /** Of the current attempt (getMisses), whatever the status says. */
+  misses: { count: number; lastAt: string | null };
   deviation: Deviation | null;
   skipReason: SkipReason | null;
   canResend: boolean;
@@ -243,10 +245,20 @@ export interface ResendFacts {
 }
 
 /** What the Remove rule reads of an item: the views and the removal pass the row they hold, so page and server agree. */
-export type RemoveFacts = Pick<QueueItem, "kind" | "status"> & { session: Pick<QueueSession, "state"> };
+export const REMOVE_RULE_SELECT = { kind: true, session: { select: { state: true } }, ...DELIVERY_RULE_SELECT } satisfies Prisma.QueueItemSelect;
+export type RemoveFacts = Prisma.QueueItemGetPayload<{ select: typeof REMOVE_RULE_SELECT }>;
+
+type DeliveryFacts = Prisma.QueueItemGetPayload<{ select: typeof DELIVERY_RULE_SELECT }>;
+
+/** An item's missed deliveries of its current attempt. */
+export interface Misses {
+  count: number;
+  /** When the last missed one's ack window closed; null without a miss. */
+  lastAt: Date | null;
+}
 
 /** What the Send rule reads of an item, shared as the Remove rule's facts are. */
-export type SendOnFacts = RemoveFacts & Pick<QueueItem, "secretRequestId" | "answerRoute"> & { sentOnTo: Pick<QueueItem, "id"> | null };
+export type SendOnFacts = Pick<QueueItem, "kind" | "status" | "secretRequestId" | "answerRoute"> & { session: Pick<QueueSession, "state">; sentOnTo: Pick<QueueItem, "id"> | null };
 
 /** Why an item's answer cannot go to another session now. */
 export type SendOnRefusal = "order" | "relay" | "secret_approval" | "repeated" | "closed" | "delivering" | "session_running" | "unanswered" | "unrecorded";
@@ -285,14 +297,31 @@ export function canResend(facts: ResendFacts): boolean {
   return facts.status === "resume_pending" && facts.resumeAttempts.includes(facts.nextAttempt);
 }
 
+export function getMisses(item: DeliveryFacts, now: Date): Misses {
+  const missed = item.deliveries.filter((delivery) => isMissed({ ...item, deliveries: [delivery] }, now));
+  const lastAt = missed.reduce<Date | null>((last, { ackDeadlineAt }) => (last === null || ackDeadlineAt > last ? ackDeadlineAt : last), null);
+  return { count: missed.length, lastAt };
+}
+
 /**
- * Remove: an item with nowhere left to go; never a relay, never while a delivery runs.
- * - exited session: an answer or order it never took, or a decision still open (an open report ends by Seen)
- * - live or stale session: only an answer or order whose delivery failed; it still takes or waits on the rest
+ * One delivery alone under the delivery rule: its window was open once and is closed now; an earlier attempt's is open at no time.
+ * ponytail: one rule reading per delivery → upgrade: getDeliveryState returns the count and the last deadline itself
  */
-export function canRemove({ kind, status, session }: RemoveFacts): boolean {
-  if (kind === "relay" || status === "delivering") return false;
-  if (session.state !== "exited") return status === "unacked" || status === "expired";
+function isMissed(itemWithOneDelivery: DeliveryFacts, now: Date): boolean {
+  return getDeliveryState(itemWithOneDelivery, new Date(0)).isWindowOpen && !getDeliveryState(itemWithOneDelivery, now).isWindowOpen;
+}
+
+/**
+ * Remove: an item with nowhere left to go, or one its session missed a delivery of; never a relay, never in a first delivery.
+ * - exited session: an answer or order it never took, or a decision still open (an open report ends by Seen); never while a delivery's window is open
+ * - live or stale session: an answer or order whose delivery failed or was missed, a later delivery in progress included; it still takes or waits on the rest
+ */
+export function canRemove(item: RemoveFacts, now: Date): boolean {
+  const { kind, status, session } = item;
+  const isMissedOnce = getMisses(item, now).count > 0;
+  if (kind === "relay") return false;
+  if (session.state !== "exited") return status === "unacked" || status === "expired" || (isMissedOnce && ACKABLE.includes(status));
+  if (status === "delivering") return isMissedOnce && !getDeliveryState(item, now).isWindowOpen;
   return ACKABLE.includes(status) || (status === "open" && kind === "decision");
 }
 
@@ -500,7 +529,7 @@ function getEpochMicrosSql(column: Prisma.Sql): Prisma.Sql {
 
 const ITEM_RELATIONS = {
   session: true,
-  deliveries: { where: { route: "resume" }, orderBy: { id: "desc" } },
+  deliveries: { orderBy: { id: "desc" } },
   images: ITEM_IMAGES_ARGS,
   fromSession: SENDER_ARGS,
   relayParent: { select: { id: true, askedAt: true, fromSession: SENDER_ARGS } },
@@ -509,7 +538,8 @@ const ITEM_RELATIONS = {
 
 async function buildViews(items: ItemWithRelations[]): Promise<OwnerItemView[]> {
   const factsById = await getSessionFacts(items);
-  return items.map((item) => toView(item, factsById));
+  const now = new Date();
+  return items.map((item) => toView(item, factsById, now));
 }
 
 // One query for every session the page needs: the listed ones plus each one sharing a listed worktree root
@@ -537,8 +567,10 @@ async function getSessionFacts(items: ItemWithRelations[]): Promise<Map<string, 
   return new Map(rows.map((row) => [row.sessionId, row]));
 }
 
-function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): OwnerItemView {
-  const resumes = item.deliveries.map(toResumeRecord);
+function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>, now: Date): OwnerItemView {
+  const resumes = getResumeDeliveries(item).map(toResumeRecord);
+  const ruleItem = { ...item, deliveries: item.deliveries.filter((delivery) => delivery.result === DELIVERY_RULE_SELECT.deliveries.where.result) };
+  const misses = getMisses(ruleItem, now);
   const isSessionMarked = item.session.resumeAwaitingRegisterAt !== null;
   return {
     id: Number(item.id),
@@ -565,15 +597,20 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>): 
     ...getAnswerRecordView(item),
     session: toSessionView(item.session, factsById.get(item.sessionId)?.lastResumeBgId ?? null),
     resumes,
+    misses: { count: misses.count, lastAt: misses.lastAt?.toISOString() ?? null },
     deviation: item.kind === "relay" ? null : getDeviation(item.status),
     skipReason: item.status === "resume_pending" ? getSkipReason(item, factsById) : null,
     canResend: canResend({ kind: item.kind, status: item.status, nextAttempt: item.nextAttempt, isSessionMarked, resumeAttempts: resumes.map((resume) => resume.attempt) }),
-    canRemove: canRemove(item),
+    canRemove: canRemove(ruleItem, now),
     canSendOn: getSendOnRefusal(item) === null,
     sentOn: { fromId: toNumberOrNull(item.sentOnFromId), toId: toNumberOrNull(item.sentOnTo?.id) },
     relay: getRelayFacts(item),
     scanApproval: getScanApprovalFacts(item),
   };
+}
+
+function getResumeDeliveries(item: ItemWithRelations): QueueDelivery[] {
+  return item.deliveries.filter((delivery) => delivery.route === "resume");
 }
 
 function toNumberOrNull(id: bigint | null | undefined): number | null {
@@ -677,7 +714,7 @@ function getDeviation(status: QueueItemStatus): Deviation | null {
 
 function getSkipReason(item: ItemWithRelations, factsById: Map<string, SessionFacts>): SkipReason | null {
   if (item.session.resumeAwaitingRegisterAt !== null) return { kind: "marker" };
-  if (item.deliveries.some((delivery) => delivery.attempt === item.nextAttempt)) return { kind: "resume_used" };
+  if (getResumeDeliveries(item).some((delivery) => delivery.attempt === item.nextAttempt)) return { kind: "resume_used" };
   const occupants = getOccupants(item.session, factsById);
   if (occupants.length > 0) {
     const marked = occupants.filter((occupant) => occupant.isMarked);

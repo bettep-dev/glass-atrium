@@ -10,7 +10,7 @@ import { QueueRequestError } from "./errors.js";
 import { putItemImages, putSentOnImages } from "./images.js";
 import { SECRET_APPROVAL_CODE } from "./items.js";
 import { getPeerRows } from "./owner-sessions.js";
-import { type SendOnRefusal, canRemove, canResend, getSendOnRefusal } from "./owner-views.js";
+import { REMOVE_RULE_SELECT, type SendOnRefusal, canRemove, canResend, getSendOnRefusal } from "./owner-views.js";
 import { lockSession, lockSessions } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 import type { AnswerBody, ReplyBody } from "./schemas.js";
@@ -104,8 +104,8 @@ export async function putResend(id: number): Promise<void> {
 }
 
 /**
- * Removal: the owner ends an item that has nowhere to go; the answer and its record stay on the row, for the owner's views.
- * Locks the session row first → a returned session or a resume that just claimed the item wins. No delivery row, no marker change.
+ * Removal: the owner ends an item that has nowhere to go or that its session missed; the answer and its record stay on the row, for the owner's views.
+ * Locks the session row first → an ack, a returned session or a resume that just claimed the item wins. No delivery row, no marker change.
  * A held scan-approval request is dropped once the removal commits.
  * @throws QueueRequestError 404 unknown_item · 409 not_removable
  */
@@ -217,9 +217,9 @@ async function getSessionIdOrThrow(id: number): Promise<string> {
 async function getRemovableItemOrThrow(tx: Prisma.TransactionClient, id: number): Promise<Pick<QueueItem, "status" | "secretRequestId">> {
   const item = await tx.queueItem.findUniqueOrThrow({
     where: { id: BigInt(id) },
-    select: { kind: true, status: true, secretRequestId: true, session: { select: { state: true } } },
+    select: { ...REMOVE_RULE_SELECT, secretRequestId: true },
   });
-  if (!canRemove(item)) {
+  if (!canRemove(item, new Date())) {
     throw new QueueRequestError(409, "not_removable", `a ${item.kind} in state ${item.status} of a session in state ${item.session.state} cannot be removed now`);
   }
   return item;
