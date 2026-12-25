@@ -368,11 +368,12 @@ const RESIGNED_CLAUSES = [
     signed:
       "every image view marks whose upload it is, the owner's or the item's own session's; an item the owner removed or sent on keeps its answer and text here, for the owner only",
   },
+  // the owner-approved relay limits in this clause: no sign-off entry covers them yet
   {
     route: "POST /api/queue/relay",
-    replaced: "hop bound 3 over 24 hours",
+    replaced: "10 copies per sender, 5 per pair and 30 per machine in a rolling hour, hop bound 3 over 24 hours",
     signed:
-      "hop bound 3 over 24 hours, counted from the highest-hop relay received since the last acked owner answer or message, or, for the first answer that names a relay received in those 24 hours, from that relay where that is lower; an already answered or older relay, named to its sender, counts as naming none; naming anything but a relay the caller received, or sending to any but that relay's sender alone, is refused with one code that confirms no item",
+      "60 copies per sender, 20 per pair and 120 per machine in a rolling hour, hop bound 24 over 24 hours, counted from the highest-hop relay received since the last acked owner answer or message, or, for the first answer that names a relay received in those 24 hours, from that relay where that is lower; an already answered or older relay, named to its sender, counts as naming none; naming anything but a relay the caller received, or sending to any but that relay's sender alone, is refused with one code that confirms no item",
   },
   {
     route: "POST /api/queue/relay",
