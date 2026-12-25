@@ -791,7 +791,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 		sessions.read();
 		onReadQueueCount?.();
 	}, [readList, sessions.read, onReadQueueCount]);
-	const loadMore = useCallbackQ(() => getMoreQ({ list, setList }), [list]);
+	const more = useMoreQ(list, setList);
 	useEffectQ(() => { reload(); }, [reload]);
 	// an act that ends an item → the done part reads with the list, so the item moves to Done Today at that read (spec §4.6)
 	const reloadWithDone = useCallbackQ(() => { reload(); done.reread(); }, [reload, done.reread]);
@@ -808,7 +808,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const [view, setView] = useDeskViewQ();
 	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
 	return {
-		list, done, relays, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, loadMore, groups, sheet, steps,
+		list, done, relays, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
 		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
 	};
 }
@@ -1403,7 +1403,7 @@ async function getThreadQ({ ids, before, setThread, isCurrent = () => true, limi
 function getReadThreadQ(prev, page, before, isQuiet) {
 	const refusals = page.refusals ?? [];
 	if (before !== null) {
-		return { items: putEarlierPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: [...refusals, ...(prev.refusals ?? [])], refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
+		return { items: putNextPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: [...refusals, ...(prev.refusals ?? [])], refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
 	}
 	if (isQuiet) return { ...getKeptBeyondQ(prev, page, () => true), refusals: [...refusals, ...getRefusalsBeyondQ(prev.refusals ?? [], page)], refusalCutAt: prev.refusalCutAt ?? null };
 	return { items: page.items, nextCursor: page.nextCursor ?? null, refusals, refusalCutAt: getRefusalCutAtQ(page) };
@@ -1448,7 +1448,8 @@ function getOrdersQueryQ({ ids, before, limit, kind, profile }) {
 	return query.toString();
 }
 
-function putEarlierPageQ(items, page) {
+// a re-read may have brought rows of this page already → each row stands once
+function putNextPageQ(items, page) {
 	const ids = new Set(items.map((item) => item.id));
 	return [...items, ...page.filter((item) => !ids.has(item.id))];
 }
@@ -1504,15 +1505,25 @@ function getMergedDataQ(prev, answer) {
 	return { data: { ...answer, ...getKeptBeyondQ(prev, answer, isPast) }, arrived, turned };
 }
 
+// the next page's own flight → the page's check landing meanwhile never frees the button for a second press
+function useMoreQ(list, setList) {
+	const [isMoreBusy, setMoreBusy] = useStateQ(false);
+	const loadMore = useCallbackQ(async () => {
+		setMoreBusy(true);
+		await getMoreQ({ list, setList });
+		setMoreBusy(false);
+	}, [list]);
+	return { loadMore, isMoreBusy };
+}
+
 // Show more → the next page after the cursor joins the loaded list; a refused read → the page failure card with Retry
 // ponytail: a re-read covers the loaded rows up to the read's cap (getReadLimitQ), rows past it keep their last state until reached; upgrade = server-side filters
 async function getMoreQ({ list, setList }) {
 	const cursor = list.data?.nextCursor;
 	if (cursor === null || cursor === undefined) return;
-	setList((prev) => ({ ...prev, status: "loading" }));
 	const answer = await sendOwnerRequestQ(`/items?limit=${LIST_Q.LIMIT}&after=${cursor}`);
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
-		const append = (prev) => ({ ...prev.data, items: [...prev.data.items, ...answer.data.items], nextCursor: answer.data.nextCursor });
+		const append = (prev) => ({ ...prev.data, items: putNextPageQ(prev.data.items, answer.data.items), nextCursor: answer.data.nextCursor });
 		return setList((prev) => ({ ...prev, status: "ready", data: append(prev), error: null, readAt: new Date().toISOString() }));
 	}
 	setList((prev) => ({ ...prev, status: "error", error: getReadFailureQ(answer) }));
@@ -1787,7 +1798,7 @@ function ListEmptyQ({ queue, items }) {
 function ListEndQ({ queue }) {
 	const { list } = queue;
 	const content = list.data.nextCursor !== null
-		? <ShowMoreQ count={list.data.items.length} isBusy={list.status === "loading"} onMore={queue.loadMore} />
+		? <ShowMoreQ count={list.data.items.length} isBusy={queue.isMoreBusy} onMore={queue.loadMore} />
 		: getDoneEndQ(queue, getRowsQ(queue.groups.filter((group) => group.isDone)).length);
 	return content && <div className="queue-list-end">{content}</div>;
 }

@@ -41,13 +41,18 @@ const host = globalThis as Record<string, unknown>;
 Object.assign(host, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = require("react-dom/client") as { createRoot: (container: unknown) => Root };
 
-const getRestPage = () => ({ root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead });
-const page: { root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read } = getRestPage();
+const CHECK_MS = 15_000;
+const getRestPage = () => ({ check: async () => undefined, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead });
+const page: { check: () => Promise<void>; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read } = getRestPage();
 const env = {
   React, window, document, location: window.location, history: window.history, AbortController, URLSearchParams,
   URL: Object.assign(class extends URL {}, { createObjectURL: () => "blob:picked", revokeObjectURL: () => undefined }),
-  // the page's own next check never comes → every read is one the test's press started
-  setTimeout: () => 0, clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
+  // the page's own next check comes when a test calls for it (checkPage) → every other read is one the test's press started
+  setTimeout: (run: () => Promise<void>, delay: number) => {
+    if (delay === CHECK_MS) page.check = run;
+    return 0;
+  },
+  clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
   fetch: async (url: string, init?: { method?: string; body?: unknown }) => {
     const target = new URL(url, ORIGIN);
     if (init?.method !== "POST") return answer(await page.read(target));
@@ -78,10 +83,16 @@ function getPath(url: URL): string {
 function getRead(url: URL): unknown {
   const { items, sessions, orders, resumes } = page.fixture;
   const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
-  if (path === "/items") return { items, nextCursor: null };
+  if (path === "/items") return getItemPage(items, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit")));
   if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
   if (path === "/orders") return { items: kind === null || kind === "order" ? orders : [], nextCursor: null, refusals: [] };
   return path === "/resumes" ? { resumes } : {};
+}
+
+// the server's page: queue order from the cursor on, and the last row's position while more follow
+function getItemPage(items: QueueFixture["items"], after: number, limit: number) {
+  const rest = items.filter((item) => item.queuePosition > after).sort((a, b) => a.queuePosition - b.queuePosition);
+  return { items: rest.slice(0, limit), nextCursor: rest.length > limit ? rest[limit - 1]!.queuePosition : null };
 }
 
 // a slow link for the reads `isHeld` picks: each carries the state it was asked in and lands when the test says so
@@ -106,6 +117,11 @@ async function openPage(hash = "#queue"): Promise<void> {
   window.history.replaceState(null, "", hash);
   page.root = createRoot(document.getElementById("root"));
   await React.act(async () => page.root?.render(React.createElement(ScreenQueue)));
+  await settle();
+}
+
+async function checkPage(): Promise<void> {
+  await React.act(async () => { await page.check(); });
   await settle();
 }
 
@@ -222,6 +238,35 @@ describe("recipients ticked after an Account filter was left", () => {
     await press(SEND);
     assert.deepEqual(getSent().map((order) => order.sessionIds), [[FIXTURE_SESSION_IDS.harbor, FIXTURE_SESSION_IDS.quartz]]);
   });
+});
+
+describe("Show more on a slow link, with the page's own check answered first", () => {
+  const SHOW_MORE = /^(Show more|Loading…)$/;
+  const report = getRestFixture().items.find((one) => one.kind === "report")!;
+  const all = Array.from({ length: 120 }, (_, index) => ({ ...report, id: 1001 + index, queuePosition: index + 1, title: `Report ${index + 1}.` }));
+  const getListed = () => Array.from(document.querySelectorAll("[role=option]")).map((row) => Number(/Report (\d+)\./.exec(getName(row))?.[1]));
+  // `ended` = the first rows that leave the queue before the check reads it, so its page reaches that far into the next one
+  const rows = [
+    { name: "with Show more pressed again", ended: 0, act: () => press(SHOW_MORE) },
+    { name: "with rows of the next page already brought by the check", ended: 5, act: async () => undefined },
+  ];
+  for (const row of rows) {
+    test(`${row.name}, each item is listed once and the button says it is loading until its page lands`, async () => {
+      page.fixture.items = all;
+      const land = holdReads((url) => url.searchParams.has("after"));
+      await openPage();
+      await press("Show more");
+      page.fixture.items = all.slice(row.ended);
+      await checkPage();
+      const label = getName(getControl(SHOW_MORE));
+      await row.act();
+
+      await land();
+
+      assert.deepEqual(getListed(), page.fixture.items.map((item) => item.queuePosition));
+      assert.equal(label, "Loading…");
+    });
+  }
 });
 
 describe("what joins the order box while an order is being sent", () => {

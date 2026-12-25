@@ -412,6 +412,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, a session list that arrives late for an Account you have
   since left no longer unticks sessions, so an order goes to every session you
   ticked.
+- On the Queue page, `Show more` no longer lists items twice when the page's own
+  check lands while the next items load. The button keeps saying `Loading…` until
+  they are there.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its
