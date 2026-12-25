@@ -52,14 +52,17 @@ describe("empty state kinds", () => {
       };
     }
 
-    test("the ⓘ opens a drawer whose body reads the caller's sentence", async () => {
+    test("the ⓘ opens a drawer named as the ⓘ is, whose body reads the caller's sentence", async () => {
       const draw = await mountState();
-      const getDrawerTexts = (tree: RenderedNode) =>
-        findNodes(tree, (n) => classOf(n) === "detail-body").map((n) => collectText(n).replace(/\s+/g, " ").trim());
+      const getDrawers = (tree: RenderedNode) => findNodes(tree, (n) => n.props.role === "dialog").map((dialog) => ({
+        name: dialog.props["aria-label"],
+        parts: ["detail-title", "detail-body"].map((part) =>
+          collectText(findNodes(dialog, (n) => classOf(n) === part)[0]).replace(/\s+/g, " ").trim()),
+      }));
       const closed = draw();
-      assert.deepEqual(getDrawerTexts(closed), [], "no drawer before the press");
+      assert.deepEqual(getDrawers(closed), [], "no drawer before the press");
       press(getButton(closed, INFO_LABEL));
-      assert.deepEqual(getDrawerTexts(draw()), [HINT]);
+      assert.deepEqual(getDrawers(draw()), [{ name: INFO_LABEL, parts: [INFO_LABEL, HINT] }]);
     });
 
     test("the ⓘ keeps pointing at the same title id", async () => {

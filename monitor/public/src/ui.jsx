@@ -142,10 +142,7 @@ function useStableId(prefix) {
 //   The atom owns the type — title 14/500 ink (.placeholder-title), not overridden by utility classes.
 //   kind 'no-results' → a fixed title, the caller's sentence naming the filters behind the ⓘ, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
 const NO_RESULTS_TITLE = 'No results';
-const EMPTY_STATE = {
-  ICON: { BY_KIND: { 'first-use': 'inbox', 'no-results': 'search-x' }, SIZE: 20 },
-  INFO_LABEL: 'More information',
-};
+const EMPTY_STATE_ICON = { BY_KIND: { 'first-use': 'inbox', 'no-results': 'search-x' }, SIZE: 20 };
 
 function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, role, className='' }) {
   const isNoResults = kind === 'no-results';
@@ -155,10 +152,10 @@ function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, 
 
   return (
     <div role={role} className={`placeholder ${className}`.trim()}>
-      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE.ICON.BY_KIND[kind] || EMPTY_STATE.ICON.BY_KIND['first-use']} size={EMPTY_STATE.ICON.SIZE} /></span>
+      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON.BY_KIND[kind] || EMPTY_STATE_ICON.BY_KIND['first-use']} size={EMPTY_STATE_ICON.SIZE} /></span>
       <div className="placeholder-title">
         <span id={titleId}><DayTokens>{title}</DayTokens></span>
-        {hint && <CardInfo label={EMPTY_STATE.INFO_LABEL} title={titleOf(hint)} describedBy={titleId}><DayTokens>{hint}</DayTokens></CardInfo>}
+        {hint && <CardInfo label={INFO_LABEL.DESCRIPTION} title={titleOf(hint)} describedBy={titleId}><DayTokens>{hint}</DayTokens></CardInfo>}
       </div>
       {slot && <div className="placeholder-action">{slot}</div>}
     </div>
@@ -711,8 +708,9 @@ let unlockedOverflow = null;
 // background node → how many open modal surfaces hold it inert; a node leaves inert only when its last holder closes
 const inertHolds = new Map();
 
-// an ⓘ's name and its drawer's title, wherever the ⓘ sits (a card head, a detail surface's head) — design.md §5.3
-const DEFAULT_INFO_LABEL = 'How this is counted';
+// an ⓘ's name and its drawer's title, wherever the ⓘ sits — design.md §5.3
+//   DEFAULT = the terms of a card, a fold or a detail surface · DESCRIPTION = an empty state's sentence
+const INFO_LABEL = { DEFAULT: 'How this is counted', DESCRIPTION: 'More information' };
 
 // the panel mounts only while open → a closed surface (a page at rest) never locks, traps or registers
 function DetailSurface({ open, ...props }) {
@@ -725,7 +723,7 @@ function DetailSurface({ open, ...props }) {
  * @param infoLabel - the ⓘ's name and its drawer's title
  * @param isBusy - the owner's act is running → no way out closes the surface that will tell its answer, and Close says so
  */
-function DetailSurfacePanel({ onClose, isBusy = false, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
+function DetailSurfacePanel({ onClose, isBusy = false, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = INFO_LABEL.DEFAULT }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
   const isBackdropPressRef = useRef(false);
@@ -1004,7 +1002,7 @@ function Modal({ title, onClose, children, footer }) {
  * @param isCompact - a viewer's thin header: the title at the control size
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
-function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, right, isCompact = false }) {
+function CardHead({ title, sub, mark, info, infoLabel = INFO_LABEL.DEFAULT, right, isCompact = false }) {
   const titleId = useStableId('card-title');
 
   return <div className={isCompact ? 'card-head card-head--compact' : 'card-head'}>
@@ -1214,7 +1212,7 @@ function getDisclosureOpen(kind, tone) {
  * @param isInline - a fold nested in a card body: trigger row + body on the host's inset, no card box of its own
  * @param info - definitions of the fold's own terms: a focusable ⓘ beside the trigger (never inside it) → the detail drawer
  */
-function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, info, infoLabel = DEFAULT_INFO_LABEL, children, className = '' }) {
+function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, info, infoLabel = INFO_LABEL.DEFAULT, children, className = '' }) {
   const [isOpen, setOpen] = useState(() => getDisclosureOpen(kind, tone));
   const id = useStableId('disclosure');
   const isAlerting = DISCLOSURE_ALERT_TONES.has(tone);
