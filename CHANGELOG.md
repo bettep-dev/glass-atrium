@@ -389,6 +389,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An answer lost on its way to a queue session is offered to that session again
+  until three deliveries were missed, an approval only up to one hour after its
+  answer. The Queue page says how many deliveries the session missed and when
+  the last one was, and the owner can remove the item.
 - The Dashboard's "Needs you" list announces a new release after an earlier
   update was applied from the Dashboard, and drops "The last update did not
   finish" once that version or a later one is installed another way. The newest
