@@ -19,12 +19,12 @@ import type { RelayBody } from "./schemas.js";
 
 export const RELAY = {
   CAP_WINDOW_MS: 3_600_000,
-  PER_SENDER: 10,
-  PER_PAIR: 5,
-  MACHINE: 30,
+  PER_SENDER: 60,
+  PER_PAIR: 20,
+  MACHINE: 120,
   HOP_WINDOW_MS: 24 * 3_600_000,
   /** The first hop refused. */
-  HOP_LIMIT: 3,
+  HOP_LIMIT: 24,
   /** An undelivered relay on a row ended this long lapses (sweep.ts); a replaced row's lapses at once. */
   LAPSE_MS: 3 * 24 * 3_600_000,
   /** Refusals a sender draws per cap window before its calls get one answer with no lookup, scan or further record. */
