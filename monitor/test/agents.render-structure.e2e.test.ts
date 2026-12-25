@@ -178,12 +178,18 @@ async function getFocusedRingBox(page: Page) {
   });
 }
 
-async function openTaskTypeFold(page: Page): Promise<void> {
+// An unmeasured matrix is wide too → a wide one counts as measured only once a narrower page has stacked it.
+async function openTaskTypeFold(page: Page, mode: "stacked" | "wide"): Promise<void> {
   const toggle = page.getByRole("button", { name: /By task type/ });
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   const fullMatrix = page.getByRole("button", { name: /Full matrix/ });
   if ((await fullMatrix.getAttribute("aria-expanded")) !== "true") await fullMatrix.click();
-  await page.waitForSelector(MATRIX_SELECTOR, { timeout: 30_000 });
+  if (mode === "wide") {
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await page.waitForSelector(`${MATRIX_SELECTOR}[data-table-mode="stacked"]`, { timeout: 30_000 });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await page.waitForSelector(`${MATRIX_SELECTOR}[data-table-mode="${mode}"]`, { timeout: 30_000 });
 }
 
 describe("agents screen at 1024px", () => {
@@ -518,7 +524,7 @@ describe("agents screen at 1440px", () => {
   });
 
   test("the task-type matrix shows every column without a sideways scroll", async () => {
-    await openTaskTypeFold(ctx.page);
+    await openTaskTypeFold(ctx.page, "wide");
     const result = await ctx.page.locator(MATRIX_SELECTOR).evaluate((el) => ({
       mode: el.getAttribute("data-table-mode"),
       overflow: (el.querySelector("table") as HTMLElement).getBoundingClientRect().width - el.clientWidth,
@@ -529,7 +535,7 @@ describe("agents screen at 1440px", () => {
   });
 
   test("every block in the task-type fold starts on the card's one padding column", async () => {
-    await openTaskTypeFold(ctx.page);
+    await openTaskTypeFold(ctx.page, "wide");
     const insets = await ctx.page.evaluate(() => {
       const region = document.querySelector("#agents-success-rates") as HTMLElement;
       const card = region.closest(".card") as HTMLElement;
@@ -572,7 +578,7 @@ describe("agents screen at 1024px, task-type matrix", () => {
   after(() => closeRenderContext(ctx));
 
   test("the full matrix stacks its rows instead of clipping a column past the fold", async () => {
-    await openTaskTypeFold(ctx.page);
+    await openTaskTypeFold(ctx.page, "stacked");
     const result = await ctx.page.locator(MATRIX_SELECTOR).evaluate((el) => ({
       mode: el.getAttribute("data-table-mode"),
       overflow: (el.querySelector("table") as HTMLElement).getBoundingClientRect().width - el.clientWidth,
@@ -598,7 +604,7 @@ describe("agents screen at 1440px, sticky table heads", () => {
 
   for (const row of STICKY_TABLES) {
     test(`${row.name}: the column head sticks to the top of its scroller after a scroll into the body`, async () => {
-      if (row.isFold) await openTaskTypeFold(ctx.page);
+      if (row.isFold) await openTaskTypeFold(ctx.page, "wide");
       if (row.isShowAll) await ctx.page.locator(`#${row.cardId} button`, { hasText: /^Show all/ }).click();
       const result = await ctx.page.evaluate(({ cardId, rowPx }) => {
         const head = document.querySelector(`#${cardId} thead th`) as HTMLElement;
