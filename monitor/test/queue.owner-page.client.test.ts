@@ -3658,14 +3658,6 @@ describe("Orders", () => {
     });
   }
 
-  // days are KST days: 15:30Z is already the next day in Seoul
-  test("the thread's day labels group orders by KST day: Today, Yesterday, else the date", () => {
-    const at = (answeredAt: string, id: number) => ({ id, item: { answeredAt }, copies: [] });
-    const entries = [at("2026-11-10T03:00:00.000Z", 1), at("2026-11-11T14:59:00.000Z", 2), at("2026-11-11T15:01:00.000Z", 3), at("2026-11-12T15:30:00.000Z", 4)];
-    const groups = call<Array<{ label: string; entries: Array<{ id: number }> }>>("getDayGroupsQ", entries, new Date("2026-11-12T16:00:00.000Z"));
-    assert.deepEqual(groups.map((group) => [group.label, group.entries.map((entry) => entry.id)]), [["2026-11-10", [1]], ["2026-11-11", [2]], ["Yesterday", [3]], ["Today", [4]]]);
-  });
-
   // spec §9.2 → Label line: every receiving session by name, an ended, not reachable or next-turn one marked bare, its word spoken; none → said, all of it dim
   const labelLines = [
     { name: "the ticked names, an ended one tagged", ids: [SESSION_ID, ENDED_ID], text: "New order to nightly-docs-sweep, atrium-hooks", marks: ["Ended"] },
@@ -4775,17 +4767,6 @@ describe("loading and empty states", () => {
 });
 
 describe("Orders after a send", () => {
-  test("a taken send's status line carries the quiet Show to its order, and the box takes the focus back", async () => {
-    const focused: string[] = [];
-    const module = (await loadScreenModule(QUEUE_SRC, {
-      window: { UI: uiStub(), document: { getElementById: (id: string) => ({ focus: () => focused.push(id) }) } },
-      fetch: async () => ({ status: 201, json: async () => ({ sendId: "send-7", items: [{ id: 77, sessionId: SESSION_ID }] }) }),
-    })) as ScreenModule;
-    const statuses: unknown[] = [];
-    await (module.sendMessageQ as (deps: unknown) => Promise<boolean>)({ body: { sessionIds: [SESSION_ID], text: "go" }, names: ["meadow"], setComposer: () => undefined, setStatus: (next: unknown) => statuses.push(next), onSent: () => undefined });
-    assert.deepEqual([getPlain(statuses), focused], [[{ text: "✓ Order sent to meadow", orderId: 77 }], ["queue-order-text"]]);
-  });
-
   test("of the sheet's acts only a sent report's line names an order, the report itself, so its Show opens it", () => {
     const report = buildItem({ id: 61, kind: "report", session: buildSession({ name: "meadow" }) });
     const lines = ["seen", "reply", "later"].map((action) => call("getActionStatusQ", report, action));

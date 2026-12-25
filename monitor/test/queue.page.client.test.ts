@@ -89,7 +89,12 @@ after(() => {
   for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) delete host[name];
 });
 
+const restItems = getRestFixture().items;
+const decision = restItems.find((one) => one.kind === "decision")!;
+const report = restItems.find((one) => one.kind === "report")!;
+
 const answer = (body: unknown, status = 200) => Response.json(body, { status });
+const neverAnswer = () => new Promise<Response>(() => undefined);
 
 function getPath(url: URL): string {
   return url.pathname.replace(OWNER_API, "");
@@ -113,19 +118,26 @@ function getItemPage(items: QueueFixture["items"], after: number, limit: number)
   return { items: rest.slice(0, limit), nextCursor: rest.length > limit ? rest[limit - 1]!.queuePosition : null };
 }
 
+// an answer that lands when the test says so
+function hold<T>(): { held: Promise<T>; land: (value: T) => Promise<void> } {
+  let release: (value: T) => void = () => undefined;
+  const held = new Promise<T>((done) => { release = done; });
+  const land = async (value: T) => {
+    await React.act(async () => release(value));
+    await settle();
+  };
+  return { held, land };
+}
+
 // a slow link for the reads `isHeld` picks: each carries the state it was asked in and lands when the test says so
 function holdReads(isHeld: (url: URL) => boolean): () => Promise<void> {
-  let release: () => void = () => undefined;
-  const held = new Promise<void>((done) => { release = done; });
+  const { held, land } = hold<void>();
   page.read = async (url) => {
     const body = getRead(url);
     if (isHeld(url)) await held;
     return body;
   };
-  return async () => {
-    await React.act(async () => release());
-    await settle();
-  };
+  return land;
 }
 
 // every stubbed answer settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
@@ -138,8 +150,9 @@ async function openPage(hash = "#queue"): Promise<void> {
   await settle();
 }
 
+// a check whose reads are held stays open → started, never awaited
 async function checkPage(): Promise<void> {
-  await React.act(async () => { await page.check(); });
+  await React.act(async () => { void page.check(); });
   await settle();
 }
 
@@ -203,19 +216,18 @@ async function addImage(label: RegExp, name: string): Promise<void> {
 
 describe("what the owner wrote on an item put off for later", () => {
   const NOTE = "hold this until the Friday release";
-  const { items } = getRestFixture();
   const rows = [
-    { name: "a decision's note and picked option", kind: "decision", picks: ["R2"], box: /your own answer or a note/i, later: /^Answer later$/ },
-    { name: "a report's order", kind: "report", picks: [], box: /on this report/i, later: /^Read later$/ },
+    { name: "a decision's note and picked option", item: decision, picks: ["R2"], box: /your own answer or a note/i, later: /^Answer later$/ },
+    { name: "a report's order", item: report, picks: [], box: /on this report/i, later: /^Read later$/ },
   ];
   const getPicks = () => getOptions().filter((option) => option.checked).map(getCode);
 
   for (const row of rows) {
     test(`opened again, the item still holds ${row.name}`, async () => {
-      const item = items.find((one) => one.kind === row.kind)!;
+      const { item } = row;
       // the server moves the item behind every other one
       page.reply = () => {
-        page.fixture.items = [...items.filter((one) => one !== item), { ...item, queuePosition: 900, deferCount: 1 }];
+        page.fixture.items = [...restItems.filter((one) => one !== item), { ...item, queuePosition: 900, deferCount: 1 }];
         return answer({ ok: true });
       };
       await openPage(`#queue?item=${item.id}`);
@@ -237,17 +249,13 @@ const getSent = () => page.posts.filter((post) => post.path === "/messages/send"
 
 // the first order is answered when the test says so, every later one at once
 function holdFirstSend(): () => Promise<void> {
-  let release: (response: Response) => void = () => undefined;
-  const held = new Promise<Response>((done) => { release = done; });
+  const { held, land } = hold<Response>();
   let images = 0;
   page.reply = ({ path }) => {
     if (path === "/images") return answer({ id: `image-${++images}` }, 201);
     return getSent().length === 1 ? held : answer({ items: [{ id: 92 }] }, 201);
   };
-  return async () => {
-    await React.act(async () => release(answer({ items: [{ id: 91 }] }, 201)));
-    await settle();
-  };
+  return () => land(answer({ items: [{ id: 91 }] }, 201));
 }
 
 describe("recipients ticked after an Account filter was left", () => {
@@ -273,7 +281,6 @@ describe("recipients ticked after an Account filter was left", () => {
 
 describe("Show more on a slow link, with the page's own check answered first", () => {
   const SHOW_MORE = /^(Show more|Loading…)$/;
-  const report = getRestFixture().items.find((one) => one.kind === "report")!;
   const all = Array.from({ length: 120 }, (_, index) => ({ ...report, id: 1001 + index, queuePosition: index + 1, title: `Report ${index + 1}.` }));
   const getListed = () => Array.from(document.querySelectorAll("[role=option]")).map((row) => Number(/Report (\d+)\./.exec(getName(row))?.[1]));
   // `ended` = the first rows that leave the queue before the check reads it, so its page reaches that far into the next one
@@ -336,8 +343,7 @@ describe("the Orders thread of ticks whose orders are not read yet", () => {
     await openQuartz();
     holdReads(isOrderRead);
     const getDrawn = watchText();
-    await React.act(async () => { void page.check(); });
-    await settle();
+    await checkPage();
 
     assert.equal(getDrawn().includes(LOADING), false);
     assert.deepEqual(getShownLines(), ["No orders to quartz yet"]);
@@ -402,7 +408,6 @@ describe("what joins the order box while an order is being sent", () => {
 });
 
 describe("an image removed while its order waits for an upload", () => {
-  const report = getRestFixture().items.find((one) => one.kind === "report")!;
   const orderBox = { hash: `#queue?to=${FIXTURE_SESSION_IDS.harbor}`, box: ORDER_BOX, send: SEND, path: "/messages/send" };
   const reportBox = { hash: `#queue?item=${report.id}`, box: /on this report/i, send: /^Send order$/, path: `/items/${report.id}/reply` };
   const stored = () => answer({ id: "image-slow" }, 201);
@@ -414,9 +419,8 @@ describe("an image removed while its order waits for an upload", () => {
   ];
   for (const row of rows) {
     test(`${row.name}: the order goes out without it`, async () => {
-      let release: (response: Response) => void = () => undefined;
-      const slow = new Promise<Response>((done) => { release = done; });
-      const uploads = [answer({ id: "image-quick" }, 201), slow];
+      const slow = hold<Response>();
+      const uploads = [answer({ id: "image-quick" }, 201), slow.held];
       page.reply = ({ path }) => (path === "/images" ? uploads.shift()! : answer({ items: [{ id: 91 }] }, 201));
       await openPage(row.hash);
       await type(row.box, "see the red box");
@@ -425,8 +429,7 @@ describe("an image removed while its order waits for an upload", () => {
       await press(row.send);
 
       await press(`Remove ${row.removed}`);
-      await React.act(async () => release(row.upload()));
-      await settle();
+      await slow.land(row.upload());
 
       const sent = page.posts.filter((post) => post.path !== "/images");
       assert.deepEqual(sent.map((post) => [post.path, post.body.attachmentIds]), [[row.path, row.left]]);
@@ -435,7 +438,6 @@ describe("an image removed while its order waits for an upload", () => {
 });
 
 describe("where the owner writes once an order was taken", () => {
-  const decision = getRestFixture().items.find((one) => one.kind === "decision")!;
   const ANSWER_BOX = /your own answer or a note/i;
   // what the owner does while the order is on its way, after pressing Send
   const rows = [
@@ -460,9 +462,6 @@ describe("where the owner writes once an order was taken", () => {
 });
 
 describe("an act on one item beside an act on another", () => {
-  const { items } = getRestFixture();
-  const decision = items.find((one) => one.kind === "decision")!;
-  const report = items.find((one) => one.kind === "report")!;
   const refuse = (reason: string) => answer({ error: "refused", reason }, 422);
   const getRefusal = (text: string | null) => /Refused: [^.]+\./.exec(text ?? "")?.[0] ?? null;
 
@@ -488,7 +487,7 @@ describe("an act on one item beside an act on another", () => {
   async function actOnBoth(getAnswer: () => Response | Promise<Response>): Promise<void> {
     page.reply = ({ path }) => {
       if (path === `/items/${decision.id}/answer`) return getAnswer();
-      page.fixture.items = items.filter((one) => one !== report);
+      page.fixture.items = restItems.filter((one) => one !== report);
       return answer({ ok: true });
     };
     await openPage(`#queue?item=${decision.id}`);
@@ -506,7 +505,7 @@ describe("an act on one item beside an act on another", () => {
   });
 
   test("an answer still on its way cannot be sent again after another item was acted on", async () => {
-    await actOnBoth(() => new Promise<Response>(() => undefined));
+    await actOnBoth(neverAnswer);
 
     await press(/^(Send answer|Sending…)$/);
 
@@ -556,7 +555,6 @@ describe("the day an order's band names", () => {
 });
 
 describe("the zone a dated time is labelled with", () => {
-  const report = getRestFixture().items.find((one) => one.kind === "report")!;
   // read half a year later, when a daylight-saving zone goes by its other name
   const rows = [
     { name: "a summer time in a daylight-saving zone", zone: "America/New_York", now: "2027-01-12T12:20:00.000Z", at: "2026-07-12T12:20:00.000Z", text: "2026-07-12 08:20 EDT" },
@@ -578,9 +576,6 @@ describe("the zone a dated time is labelled with", () => {
 });
 
 describe("an act the server took, pressed again before the page has read the item since", () => {
-  const { items } = getRestFixture();
-  const decision = items.find((one) => one.kind === "decision")!;
-  const report = items.find((one) => one.kind === "report")!;
   const [order] = NOT_RECEIVED_ORDER;
 
   async function sendAnswer(): Promise<void> {
@@ -595,7 +590,7 @@ describe("an act the server took, pressed again before the page has read the ite
     { name: "a resent order", path: `/items/${order!.id}/resend`, run: () => press(/^(Resend|Resending…)$/) },
   ];
   const reads: Array<{ name: string; read: Read }> = [
-    { name: "that read is on its way", read: () => new Promise(() => undefined) },
+    { name: "that read is on its way", read: neverAnswer },
     { name: "that read failed", read: () => { throw new Error("no connection"); } },
   ];
   for (const act of acts) {
@@ -618,12 +613,12 @@ describe("an act the server took, pressed again before the page has read the ite
 
   test("an answer is sent once when a check asked before it lands after it", async () => {
     page.reply = () => {
-      page.read = () => new Promise(() => undefined);
+      page.read = neverAnswer;
       return answer({ ok: true });
     };
     await openPage();
     const land = holdReads(() => true);
-    await React.act(async () => { void page.check(); });
+    await checkPage();
     await sendAnswer();
 
     await land();
