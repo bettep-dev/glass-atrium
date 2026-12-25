@@ -290,11 +290,11 @@
 # ambiguity (python3 absent · helper error · output outside the enumerated BLOCK_* tokens) → PASS.
 #
 # KNOWN LIMITATION / ACCEPTED FALSE-NEGATIVE (reported honestly): a fully-COMPUTED spawn whose
-# agentType resolves only at runtime (e.g. agent('x', {agentType: chosen})) with ZERO dev-* literals
-# ANYWHERE is invisible to Tier A, so the script reads as non-DEV → Stage-2 EXEMPT → PASS. This is a
-# blind spot by construction (Tier A), accepted as a fail-open false-negative (a missed bypass beats
-# a false BLOCK of a legitimate workflow); pinned by the F7 accepted-FN bats fixture. DEV-verdict
-# correctness itself stays the orchestrator honor-system authoring obligation.
+# agentType resolves only at runtime (a variable, a name built by + or holding a placeholder) with
+# ZERO dev-* literals ANYWHERE is invisible to Tier A, so the script reads as non-DEV → Stage-2
+# EXEMPT → PASS. This is a blind spot by construction (Tier A), accepted as a fail-open false-negative
+# (a missed bypass beats a false BLOCK of a legitimate workflow); pinned by the F7 accepted-FN bats
+# fixture. DEV-verdict correctness itself stays the orchestrator honor-system authoring obligation.
 #
 # STRICTNESS-SWITCH BOUNDARY: fail-open protects an honest author from HOOK/ENVIRONMENT uncertainty
 # (tooling absent, undecodable envelope, parser crash) — those stay PASS. A well-formed sentinel pair
@@ -1646,6 +1646,26 @@ def _string_mask(src):
     return mask
 
 
+# Backtick included: a template literal with no placeholder is a plain string.
+NAME_QUOTE = "['\"`]"
+
+
+def build_name_pattern(names):
+    # names = the alternation or shape one quoted agent name must match; captured as one group.
+    return NAME_QUOTE + "(" + names + ")" + NAME_QUOTE
+
+
+def get_name_text(text):
+    # Offset-preserving input of the agent-name patterns: a backtick inside a quoted string (markdown
+    # in a prompt) is blanked, so a mere mention neither opens a check nor satisfies one. The closing
+    # backtick of a template literal is the last masked character of its string → kept.
+    if "`" not in text:
+        return text
+    mask = _string_mask(text)
+    return "".join(" " if c == "`" and mask[i] and any(mask[i + 1:i + 2]) else c
+                   for i, c in enumerate(text))
+
+
 def extract_composition(raw_src):
     # Extract the [AGENT-COMPOSITION] body with a string-literal guard. String-masked characters are
     # BLANKED to spaces BEFORE any sentinel scan — masked_src is offset-preserving, so match spans
@@ -1758,8 +1778,8 @@ def detect_docroute_leak(antigaming_src, attestation_src):
     # SECOND (weakest) detection pass — doc-routing leak. Returns True ONLY when a doc-agent spawn is
     # present, a hardcoded local-FS Target shape is present, NO monitor-POST signal exists, and the
     # leak line is NOT covered by a [DOC-ROUTE] user-requested-local stamp. FAIL-OPEN DOMINANT.
-    doc_re = re.compile(r"['\"](" + '|'.join(re.escape(a) for a in DOC_AGENT_SET) + r")['\"]")
-    if not doc_re.search(antigaming_src):
+    doc_re = re.compile(build_name_pattern('|'.join(re.escape(a) for a in DOC_AGENT_SET)))
+    if not doc_re.search(get_name_text(antigaming_src)):
         return False
     if MONITOR_POST_RE.search(attestation_src):
         return False
@@ -1970,11 +1990,9 @@ def _non_dev_analysis_spawn_present(stripped, dev_set):
     # except -> False already owns this failure.
     dev_members = set(d for d in dev_set if d)
     # Spawn-position literal: agent(<lit>) OR agentType: <lit>.
-    spawn_re = re.compile(
-        r"agent\(\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
-        + r"|agentType\s*:\s*['\"](" + ANALYSIS_AGENT_SHAPE + r")['\"]"
-    )
-    for m in spawn_re.finditer(stripped):
+    name_tok = build_name_pattern(ANALYSIS_AGENT_SHAPE)
+    spawn_re = re.compile(r"agent\(\s*" + name_tok + r"|agentType\s*:\s*" + name_tok)
+    for m in spawn_re.finditer(get_name_text(stripped)):
         name = next((g for g in m.groups() if g is not None), None)
         if name is not None and name not in dev_members:
             return True
@@ -2469,8 +2487,7 @@ CLOSE_TOKEN_RE = re.compile(r"\[PLAN-CLOSE\][ \t]+(?:in-script(?![A-Za-z0-9_-])|
 # REVIEW_FALLBACK_FLAG — the review-fallback nudge, printed as the THIRTEENTH output line (header ->
 # TENTH ADVISORY PASS).
 REVIEW_FALLBACK_FLAG = "REVIEW_FALLBACK_SILENT"
-_ROLE_QUOTE = "[" + chr(34) + chr(39) + chr(96) + "]"
-REVIEW_ROLE_RE = re.compile(_ROLE_QUOTE + r"glass-atrium-(?:qa-code-reviewer|sec-guard)" + _ROLE_QUOTE)
+REVIEW_ROLE_RE = re.compile(build_name_pattern(r"glass-atrium-(?:qa-code-reviewer|sec-guard)"))
 # camelCase-bounded → review / runReview / secGuard match, preview does not
 REVIEW_HELPER_RE = re.compile(r"(?:^review|^secGuard|Review|SecGuard)(?:er)?(?![a-z])")
 REVIEW_ASSIGN_RE = re.compile(
@@ -2622,6 +2639,7 @@ try:
     src = sys.stdin.read()
     stripped = strip_comments(src)
     antigaming_src = stripped   # spawn/target tokens: a commented spawn is not a real one
+    name_src = get_name_text(antigaming_src)
     attestation_src = src       # author self-attestation: same weight in comment or string
 
     # Resilience advisory decision (#45) — computed early so EVERY emit path carries it on line 3. The
@@ -2640,9 +2658,9 @@ try:
 
     # TIER A — broad quoted-literal presence. Feeds dev_present / reviewer-existence / entry / size,
     # AND supplies the Tier-A dev TYPE SET consumed by consistency check (b-prime).
-    dev_re_present = re.compile(r"['\"](" + dev_alt + r")['\"]")
-    rev_re_present = re.compile(r"['\"]" + REVIEWER_LITERAL + r"['\"]")
-    tier_a_dev_types = set(m.group(1) for m in dev_re_present.finditer(antigaming_src))
+    _dev_tok = build_name_pattern(dev_alt)
+    _rev_tok = build_name_pattern(REVIEWER_LITERAL)
+    tier_a_dev_types = set(re.findall(_dev_tok, name_src))
     dev_present = bool(tier_a_dev_types)
     # Instrumentation: set BEFORE the first emit that can follow (docroute / the non-DEV PASS) so the
     # DEV flag is correct on every recorded firing, which is the whole point of the denominator fix.
@@ -2652,14 +2670,12 @@ try:
     # of the declaration consistency check. Captures (position, agent-type).
     _agent_open = r"agent\(\s*"
     _agenttype = r"agentType\s*:\s*"
-    _dev_tok = r"['\"](" + dev_alt + r")['\"]"
-    _rev_tok = r"['\"](" + REVIEWER_LITERAL + r")['\"]"
     dev_re = re.compile(_agent_open + _dev_tok + r"|" + _agenttype + _dev_tok)
     rev_re = re.compile(_agent_open + _rev_tok + r"|" + _agenttype + _rev_tok)
 
     def _typed_starts(rx):
         out = []
-        for m in rx.finditer(antigaming_src):
+        for m in rx.finditer(name_src):
             g = next((x for x in m.groups() if x is not None), None)
             out.append((m.start(), g))
         return out
@@ -2753,7 +2769,7 @@ try:
     # ZERO-REVIEWER HARD GUARANTEE — evaluated INDEPENDENTLY of declaration form, BEFORE the
     # upstream/in-script split, so the upstream form can NEVER waive it (R1). dev_present (Tier A) +
     # zero Tier-A reviewer literal anywhere → block.
-    if not rev_re_present.search(antigaming_src):
+    if not re.search(_rev_tok, name_src):
         emit("BLOCK_NOREV", entry_marker)
 
     # Plan-ref evidence OUTSIDE the declaration span (so an upstream clauded-docs/N verify clause
@@ -2805,7 +2821,7 @@ try:
                 emit("BLOCK_DECLSPAWN", entry_marker)
         # (c) declared computed devs must have Tier-A presence.
         for t in declared_computed_types:
-            if not re.search(r"['\"]" + re.escape(t) + r"['\"]", antigaming_src):
+            if t not in tier_a_dev_types:
                 emit("BLOCK_COMPUTED", entry_marker)
         # (b) every Tier-B dev spawn covered by the declaration.
         for (_, t) in dev_spawns:
@@ -2836,7 +2852,7 @@ try:
             emit("BLOCK_DECLSPAWN", entry_marker)
     # (c) declared computed devs → Tier-A presence.
     for t in declared_computed_types:
-        if not re.search(r"['\"]" + re.escape(t) + r"['\"]", antigaming_src):
+        if t not in tier_a_dev_types:
             emit("BLOCK_COMPUTED", entry_marker)
     # (b) every Tier-B dev spawn covered.
     for (_, t) in dev_spawns:

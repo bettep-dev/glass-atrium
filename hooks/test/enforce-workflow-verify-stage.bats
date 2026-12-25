@@ -267,6 +267,86 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   assert_trace block-nodecl || return 1
 }
 
+# One row: label|the trace field the double-quoted form owes|script, each @ standing for the quote of a name.
+@test "name literal: a name in backticks is answered as the same name in double quotes" {
+  local -a table=(
+    "dev as the first argument, no declaration|verdict=block-nodecl|log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent(@glass-atrium-dev-nestjs@,{goal:'feasible'}))
+agent(@glass-atrium-dev-nestjs@,{goal:'implement'})"
+    "dev as agentType, no declaration|verdict=block-nodecl|log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent('judge',{agentType:'glass-atrium-qa-code-reviewer'}),agent('feasible',{agentType:@glass-atrium-dev-nestjs@}))
+agent('implement',{agentType:@glass-atrium-dev-nestjs@})"
+    "reviewer of a declared team|verdict=pass|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent(@glass-atrium-qa-code-reviewer@,{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
+agent('glass-atrium-dev-nestjs',{goal:'implement'})"
+    "declared computed dev in a config array|verdict=pass|/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+const BATCHES=[{id:'H1',agent:@glass-atrium-dev-python@}]
+parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
+for (const b of BATCHES) agent(b.goal,{agentType:b.agent})"
+    "analysis spawn with no schema|advisory=completion-channel:schema-absent|agent(@glass-atrium-intel-researcher@,{goal:'read the sources'})"
+    "doc agent with a local target|verdict=block-docroute|agent(@glass-atrium-intel-reporter@,{goal:'save the report as ~/reports/q3.md'})"
+  )
+  local row label owed script double backtick dq='"' bt='`'
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    owed="${row%%|*}" script="${row#*|}"
+    : >"${TRACE_LOG}"
+    run_hook "${script//@/${dq}}"
+    run_hook "${script//@/${bt}}"
+    double="$(sed -n 1p "${TRACE_LOG}" | cut -f2-)"
+    backtick="$(sed -n 2p "${TRACE_LOG}" | cut -f2-)"
+    [[ "${double}" == *"${owed}"* ]] || {
+      echo "${label}: double quotes gave ${double}"
+      return 1
+    }
+    [[ "${backtick}" == "${double}" ]] || {
+      echo "${label}: backticks gave ${backtick}, double quotes ${double}"
+      return 1
+    }
+  done
+}
+
+# Markdown in a quoted prompt puts backticks round a name the script never spawns, and a name with a
+# placeholder exists only at run time: neither may open the DEV checks or satisfy one of them.
+@test "name literal: a markdown mention or a name with a placeholder is no agent name" {
+  local -a table=(
+    "dev mentioned to a researcher|verdict=pass dev=no|agent('glass-atrium-intel-researcher',{goal:\"read how \`glass-atrium-dev-shell\` works\"})"
+    "dev name with a placeholder|verdict=pass dev=no|agent(\`glass-atrium-dev-shell\${suffix}\`,{goal:'implement'})"
+    "reviewer mentioned, never spawned|verdict=block-norev dev=yes|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+agent('glass-atrium-dev-nestjs',{goal:'hand the diff to \`glass-atrium-qa-code-reviewer\` later'})"
+    "computed dev mentioned, absent from the data|verdict=block-computed dev=yes|/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:\"ask \`glass-atrium-dev-python\` later\"}))"
+  )
+  local row label owed fields
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    owed="${row%%|*}"
+    : >"${TRACE_LOG}"
+    run_hook "${row#*|}"
+    fields="$(tr '\t' '\n' <"${TRACE_LOG}" | grep -E '^(verdict|dev)=' | tr '\n' ' ')"
+    [[ "${fields}" == "${owed} " ]] || {
+      echo "${label}: owed ${owed}, got ${fields}"
+      return 1
+    }
+  done
+}
+
 # string-residency: a declaration whose ONLY sentinel pair sits inside a JS string literal is treated
 # as ABSENT (the provenance guard keeps a worked example quoted into a prompt inert) → BLOCK_NODECL,
 # and the stderr names string-residency + the /* */ fix.
