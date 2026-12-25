@@ -137,12 +137,14 @@ const OWNER_ACTS_CID = "2026-12-24T0933_queue-acts-s8_c27e";
 const SIGNED_OWNER_ACT_LINES = ["POST /api/queue/owner/items/:id/remove page", "POST /api/queue/owner/items/:id/send-on page"];
 // the relay reason re-signed in place for the hop count of an answer, the refusal record and the reply: route, class and order kept, so the 123-row digest stays
 const RELAY_ANSWER_CID = "2026-12-24T2140_relay-hop-build_3f8a";
+// six queue reasons re-signed in place for an item offered again after a missed delivery: route, class and order kept, so the 123-row digest stays
+const REOFFER_CID = "2026-12-25T0712_queue-reoffer_5c1f";
 // each removed row as the session-images sign-off covered it, at its 0-based place in that 123-row table
 const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: ReviewedRoute }[] = [
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts and relay-answer sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer and re-offer sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -384,7 +386,6 @@ const RESIGNED_CLAUSES = [
     signed:
       "a sent relay replies with the send id, the hop, whether it is the last hop, item ids and id prefixes only; a refusal with a relay reason code replies with that code and its fixed message, plus the candidates' id prefixes and shown names for an ambiguous recipient, or the scanner's pattern code, null when it names none, for a secret match",
   },
-  // owner-approved clauses of an item offered again, the pending, pending-count and owner-list ones above included: no sign-off entry covers them yet
   {
     route: "GET /api/queue/items/:id",
     replaced: "stamps a relay's first fetch;",
@@ -505,9 +506,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the relay route's answer, refusal record and reply it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the queue routes' re-offer of a missed item it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [RELAY_ANSWER_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [REOFFER_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -571,6 +572,7 @@ describe("reviewer sign-offs", () => {
         [[AGENT_EFFORT_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, AGENT_EFFORT_CHILD_CID],
         [[AGENT_EFFORT_CHILD_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, OWNER_ACTS_CID],
         [[OWNER_ACTS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, RELAY_ANSWER_CID],
+        [[RELAY_ANSWER_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, REOFFER_CID],
       ],
     );
   });

@@ -100,6 +100,8 @@ const AGENT_EFFORT_CHILD_CID = "2026-12-23T2340_effort-child-sec_8b27";
 const OWNER_ACTS_CID = "2026-12-24T0933_queue-acts-s8_c27e";
 // the POST /api/queue/relay reason re-signed in place for the hop count of an answer, the refusal record and the reply: route, class and order kept → same digest
 const RELAY_ANSWER_CID = "2026-12-24T2140_relay-hop-build_3f8a";
+// six queue reasons re-signed in place for an item offered again after a missed delivery: route, class and order kept → same digest
+const REOFFER_CID = "2026-12-25T0712_queue-reoffer_5c1f";
 
 /** Append-only history; the last entry covers the whole live table and is the one the test checks. */
 export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
@@ -866,6 +868,27 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     // residual: the hourly refusal bound is read without a lock, so calls in flight together can leave a few extra records, never fewer; tests read and not run by the reviewer, the row's text read in the branch diff, the body of envelope.ts not re-read
     // the id is shared with an earlier read that left this row unsigned; this entry rests on the later read, which signed the text as it stands here
     cids: [RELAY_ANSWER_CID],
+    rowCount: 123,
+    sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4",
+    supersededBy: REOFFER_CID,
+  },
+  {
+    reviewer: "glass-atrium-sec-guard",
+    stream: "S4",
+    // every row carried unchanged in route, class and order, so the 123-row digest of the entry before it still verifies; six reasons re-signed in place, each true to the built handler:
+    // POST /api/queue/owner/items/:id/resend, POST /api/queue/owner/items/:id/remove, POST /api/queue/pending/count, GET /api/queue/owner/items, POST /api/queue/pending and GET /api/queue/items/:id
+    // every condition of the entries before it stands as signed, not re-judged by this verdict
+    // conditions of this change, C1-C7 by its own numbering, met as built:
+    // C1 the owner can remove an item from its first missed delivery; canRemove decides under the session lock, never while an ended session is being restarted with the item
+    // C2 an answer offered again carries a warning taken from its delivery rows, never from text
+    // C3 past its limit (registry.ts → REOFFER) an approval reaches a session only by a first delivery, the one automatic restart of an ended session or the owner's Resend
+    // C4 only a sent delivery of the current attempt whose deadline has passed counts as missed
+    // C5 a withdrawal notice missed too often is left out of the waking reads only; a plain pull and the session-start count keep it until its ack
+    // C6 a failed probe or settlement stays with its own session and is shown to the owner; a pull whose later round failed returns what it claimed and says that it stopped early
+    // C7 the built texts are the approved ones
+    // left unnamed by the signed reasons, no untruth: POST /api/queue/pending and POST /api/queue/pending/count also withhold a notice, and an approval past its limit, whose delivery is still open; GET /api/queue/owner/items also returns isDeliveryWindowOpen
+    // residual: a session id is no credential, so a local process that names a session can claim its items; a code read, no test run by the reviewer
+    cids: [REOFFER_CID],
     rowCount: 123,
     sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4",
   },
