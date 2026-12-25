@@ -230,11 +230,20 @@ const pick = (code: string) => React.act(async () => getOptions().find((option) 
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
+const buildImage = (name: string) => ({ name, size: 48_211, slice: () => ({ arrayBuffer: async () => PNG.buffer }) });
+
 async function addImage(label: RegExp, name: string): Promise<void> {
   const picker = getBox(label).parentElement!.querySelector<HTMLInputElement>("input[type=file]")!;
-  const file = { name, size: 48_211, slice: () => ({ arrayBuffer: async () => PNG.buffer }) };
-  Object.defineProperty(picker, "files", { value: [file], configurable: true });
+  Object.defineProperty(picker, "files", { value: [buildImage(name)], configurable: true });
   await React.act(async () => { picker.dispatchEvent(new window.Event("change", { bubbles: true })); });
+  await settle();
+}
+
+// an image dropped on the box, or pasted into it
+async function transferImage(label: RegExp, name: string, by: "drop" | "paste"): Promise<void> {
+  const event = new window.Event(by, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, by === "drop" ? "dataTransfer" : "clipboardData", { value: { types: ["Files"], files: [buildImage(name)] } });
+  await React.act(async () => { getBox(label).dispatchEvent(event); });
   await settle();
 }
 
@@ -523,7 +532,9 @@ describe("an item's box while its act is on the way", () => {
       const written = getWritten(row.box);
 
       await type(row.box, "then run the tests");
-      await addImage(row.box, "after.png");
+      await addImage(row.box, "picked.png");
+      await transferImage(row.box, "dropped.png", "drop");
+      await transferImage(row.box, "pasted.png", "paste");
 
       assert.deepEqual(getWritten(row.box), written);
     });
