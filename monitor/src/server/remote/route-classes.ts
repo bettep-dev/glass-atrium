@@ -902,13 +902,14 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     // the verdict names no condition of an earlier entry, so each stands as signed, not re-judged
     // conditions of this change, met as built — a later change that breaks one needs a new sign-off:
     // L1 no session, name or role is exempt from an hourly limit or the hop bound; the only sender branches refuse
-    // L2 the limits and the hop are decided in relay.ts → insertRelay, in one transaction whose first statement takes the machine-wide relay lock; the limit check before the scan only refuses early
-    // L3 a refused relay writes no row: every refusal in insertRelay returns before createCopies
-    // L4 a chain sends the hops below the bound, only the last one says it is the last, and the next relay is refused; each waiting question runs its own count
+    // L2 the limits and the hop are decided in relay.ts → insertRelay, in one transaction whose first statement takes the machine-wide relay lock; the limit check before the scan only refuses early; findHopParent and findNamedRelay read the same window, RELAY.HOP_WINDOW_MS
+    // L3 a refused relay stores no relay row: every refusal is returned before createCopies, the one call in relay.ts that stores a copy
+    // L4 a chain sends the hops below the bound, only the last one says it is the last, and the next relay in it is refused; the first answer that names a received relay counts from that relay where that is lower, so each waiting question can run its own chain
     // L5 the refusal messages take their numbers from relay.ts → RELAY, the one home of the three hourly limits and the hop bound; the database check sets no upper limit on the hop
-    // L6 the database change lands before the code: under the narrower check a later hop fails as a database error, not as a relay refusal, and still stores nothing
-    // accepted: every path keeps a finite limit, and the ceiling on wake-ups is the machine-wide one
-    // residual: L1 and the lock on two sends at an hourly limit rest on the code read, no test asserts either; the tests at the pair and machine limits check the reply only; the body of hasBrowserSignal unread, as the reason says
+    // L6 held by the deploy, not by this code: the database change is applied before the new code runs; under the narrower check a hop above 2 fails as a database error, not as a relay refusal, and still stores no relay row
+    // accepted: the hop bound ends one chain only; a sender that received nothing is slowed by the hourly limits, never stopped, and many waiting questions lengthen an exchange; the machine-wide limit is the ceiling on all relay copies in an hour
+    // residual: L1 and the relay lock rest on the code read, no test asserts either; only the machine-wide limit needs that lock, as the sender's row lock (registry.ts → lockSessions) already orders one sender's sends; the tests at the pair and machine limits check the reply only; tests read in the branch diff and not run by the reviewer; the body of hasBrowserSignal unread, as the reason says
+    // the id is the build run's, under which two security reads of the built code signed this text; the reviewer set the wording of L1-L6, accepted and residual in a later read, 2026-12-25T1937_relay-signoff-text_e2a9
     cids: [RELAY_LIMITS_CID],
     rowCount: 123,
     sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4",
