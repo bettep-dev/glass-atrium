@@ -489,6 +489,20 @@ describe("an act on one item beside an act on another", () => {
     assert.deepEqual(getRecipients().map(getRefusal), ["Refused: the session has ended.", "Refused: its folder is gone.", null]);
   });
 
+  test("while Resend to several is on its way, pressing Resend on its last recipient sends no copy twice", async () => {
+    const { held, land } = hold<Response>();
+    page.fixture.orders = notReceived;
+    page.reply = ({ path }) => (path === "/items/11/resend" ? held : answer({ ok: true }));
+    await openPage();
+    await press("Resend to 3");
+
+    const resends = Array.from(document.querySelectorAll<HTMLElement>('[aria-label="Recipients"] button')).filter((one) => /^Resend(ing…)?$/.test(getName(one)));
+    await React.act(async () => resends.at(-1)!.click());
+    await land(answer({ ok: true }));
+
+    assert.deepEqual(page.posts.map(({ path }) => path).sort(), copies.map(({ id }) => `/items/${id}/resend`));
+  });
+
   test("a Resend that failed says nothing more under a recipient whose session received the order after all", async () => {
     page.fixture.orders = notReceived;
     page.reply = ({ path }) => {

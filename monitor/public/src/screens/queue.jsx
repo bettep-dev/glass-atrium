@@ -1358,11 +1358,10 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	return { aim, aimAt, clearAim, focus, thread, read, reread, showEarlier, composer, setText, putError, setImages, send, resend, act };
 }
 
-// one after another → each copy waits its turn and keeps its own refusal; the thread re-reads once
+// all at once → every copy is busy from the press on, so none can be pressed again on its way; each keeps its own refusal, the thread re-reads once
 async function putResendsQ(ids, sendAction, read) {
-	let isAnyTaken = false;
-	for (const id of ids) isAnyTaken = (await sendAction(id, "resend")) || isAnyTaken;
-	if (isAnyTaken) read();
+	const taken = await Promise.all(ids.map((id) => sendAction(id, "resend")));
+	if (taken.includes(true)) read();
 }
 
 // first page on mount and on every tick change; a read for ticks since changed is dropped

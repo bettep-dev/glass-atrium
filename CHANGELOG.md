@@ -431,6 +431,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, an item you answered, marked as read or resent stays locked
   until the page has read the queue again. Its buttons came back a moment
   earlier, so a second press sent the act twice.
+- On the Queue page, `Resend to N` locks every recipient it resends to from the
+  press on. Pressing `Resend` on a recipient still waiting for its turn used to
+  send that one the order twice.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its
