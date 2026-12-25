@@ -1546,7 +1546,8 @@ async function sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRet
 	setBusy({ id: null, error: isDone ? null : { id, message: getActionErrorQ(answer) } });
 	reload();
 	if (!isDone) return false;
-	setDrafts((prev) => ({ ...prev, [id]: undefined }));
+	// put off, the item is still open → its draft waits with it
+	if (action !== "later") setDrafts((prev) => ({ ...prev, [id]: undefined }));
 	onRetryHarness?.();
 	return true;
 }

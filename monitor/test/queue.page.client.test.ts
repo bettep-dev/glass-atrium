@@ -1,0 +1,146 @@
+// What the owner reads and can do on the mounted Queue page: real React + react-dom on a jsdom document over the
+// shipped client files. Assertions read page text, boxes by their label and controls by their name, never the markup behind them.
+//
+// Runner: npx tsx --test test/queue.page.client.test.ts
+
+import test, { after, afterEach, describe } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import React from "react";
+import { getRestFixture, type QueueFixture } from "./lib/queue-render-fixtures.js";
+import { loadScreenModule } from "./lib/render-screen.js";
+
+type PageWindow = Window & typeof globalThis;
+interface Root {
+  render: (node: unknown) => void;
+  unmount: () => void;
+}
+interface Post {
+  path: string;
+  body: Record<string, unknown>;
+}
+type Reply = (post: Post) => Response | Promise<Response>;
+
+// jsdom ships no types → the one constructor used here, typed by hand
+const require = createRequire(import.meta.url);
+const { JSDOM } = require("jsdom") as { JSDOM: new (html: string, options: { url: string }) => { window: PageWindow } };
+
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src");
+const ORIGIN = "http://localhost";
+const OWNER_API = "/api/queue/owner";
+
+// react-dom reads the global window (event priority) → the jsdom window stands in for this file's run
+const { window } = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: `${ORIGIN}/#queue` });
+const { document } = window;
+// jsdom lays nothing out → no scroll to follow
+window.Element.prototype.scrollIntoView = () => undefined;
+const host = globalThis as Record<string, unknown>;
+Object.assign(host, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+const { createRoot } = require("react-dom/client") as { createRoot: (container: unknown) => Root };
+
+const page: { root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply } = { root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }) };
+const env = {
+  React, window, document, location: window.location, history: window.history, AbortController, URL, URLSearchParams,
+  // the page's own next check never comes → every read is one the test's press started
+  setTimeout: () => 0, clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
+  fetch: async (url: string, init?: { method?: string; body?: unknown }) => {
+    const path = new URL(url, ORIGIN).pathname.replace(OWNER_API, "");
+    if (init?.method !== "POST") return answer(getRead(path, new URL(url, ORIGIN).searchParams.get("kind")));
+    const post = { path, body: typeof init.body === "string" ? JSON.parse(init.body) as Post["body"] : {} };
+    page.posts.push(post);
+    return page.reply(post);
+  },
+};
+await loadScreenModule(resolve(SRC, "ui.jsx"), env);
+const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env)).ScreenQueue as React.FunctionComponent;
+
+afterEach(async () => {
+  await React.act(async () => page.root?.unmount());
+  Object.assign(page, { root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }) });
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "#queue");
+});
+after(() => {
+  for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) delete host[name];
+});
+
+const answer = (body: unknown, status = 200) => Response.json(body, { status });
+
+function getRead(path: string, kind: string | null): unknown {
+  const { items, sessions, orders, resumes } = page.fixture;
+  if (path === "/items") return { items, nextCursor: null };
+  if (path === "/sessions") return { sessions, hasMore: false };
+  if (path === "/orders") return { items: kind === null || kind === "order" ? orders : [], nextCursor: null, refusals: [] };
+  return path === "/resumes" ? { resumes } : {};
+}
+
+// every stubbed answer settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
+const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+
+async function openPage(hash = "#queue"): Promise<void> {
+  window.history.replaceState(null, "", hash);
+  page.root = createRoot(document.getElementById("root"));
+  await React.act(async () => page.root?.render(React.createElement(ScreenQueue)));
+  await settle();
+}
+
+const getName = (control: Element) => (control.getAttribute("aria-label") ?? control.textContent ?? "").trim();
+
+async function press(name: string | RegExp, within: ParentNode = document): Promise<void> {
+  const control = Array.from(within.querySelectorAll<HTMLElement>("button, [role=option]"))
+    .find((one) => (typeof name === "string" ? getName(one).includes(name) : name.test(getName(one))));
+  assert.ok(control, `no control named ${String(name)} on the page`);
+  await React.act(async () => control.click());
+  await settle();
+}
+
+function getBox(label: RegExp): HTMLTextAreaElement {
+  const box = Array.from(document.querySelectorAll("textarea")).find((one) => label.test(one.labels?.[0]?.textContent ?? ""));
+  assert.ok(box, `no box labelled ${String(label)} on the page`);
+  return box;
+}
+
+const setNativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+
+async function type(label: RegExp, text: string): Promise<void> {
+  const box = getBox(label);
+  await React.act(async () => {
+    setNativeValue.call(box, text);
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+}
+
+describe("what the owner wrote on an item put off for later", () => {
+  const NOTE = "hold this until the Friday release";
+  const { items } = getRestFixture();
+  const rows = [
+    { name: "a decision's note and picked option", kind: "decision", picks: ["R2"], box: /your own answer or a note/i, later: /^Answer later$/ },
+    { name: "a report's order", kind: "report", picks: [], box: /on this report/i, later: /^Read later$/ },
+  ];
+  const getOptions = () => Array.from(document.querySelectorAll<HTMLInputElement>("input[type=radio]"));
+  const getCode = (option: HTMLInputElement) => (option.labels?.[0]?.textContent ?? "").slice(0, 2);
+  const getPicks = () => getOptions().filter((option) => option.checked).map(getCode);
+  const pick = (code: string) => React.act(async () => getOptions().find((option) => getCode(option) === code)?.click());
+
+  for (const row of rows) {
+    test(`opened again, the item still holds ${row.name}`, async () => {
+      const item = items.find((one) => one.kind === row.kind)!;
+      // the server moves the item behind every other one
+      page.reply = () => {
+        page.fixture.items = [...items.filter((one) => one !== item), { ...item, queuePosition: 900, deferCount: 1 }];
+        return answer({ ok: true });
+      };
+      await openPage(`#queue?item=${item.id}`);
+      for (const code of row.picks) await pick(code);
+      await type(row.box, NOTE);
+
+      await press(row.later);
+      await press(item.title);
+
+      assert.deepEqual(page.posts.map((post) => post.path), [`/items/${item.id}/later`]);
+      assert.deepEqual({ text: getBox(row.box).value, picks: getPicks() }, { text: NOTE, picks: row.picks });
+    });
+  }
+});
