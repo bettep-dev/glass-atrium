@@ -589,6 +589,31 @@ describe("where the owner writes once an order was taken", () => {
   }
 });
 
+describe("where the keyboard is once a report's order was taken and its sheet has closed", () => {
+  const next = restItems.find((one) => one.kind === "report" && one.status === "open" && one !== report)!;
+  const rows = [
+    { name: "on the sheet of the next open item", items: restItems, at: next.title },
+    { name: "with nothing open left, on the report's row in the list", items: [report, ...restItems.filter((one) => one.status !== "open")], at: `#${report.id}` },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      page.fixture.items = row.items;
+      page.reply = () => {
+        page.fixture.items = row.items.map((one) => (one === report ? { ...one, status: "answered" as const, answeredAt: one.askedAt } : one));
+        return answer({ ok: true });
+      };
+      await openPage(`#queue?item=${report.id}`);
+      await type(/on this report/i, "merge it");
+      getControl(/^Send order$/).focus();
+
+      await press(/^Send order$/);
+
+      const focused = document.activeElement!;
+      assert.deepEqual({ isLost: focused === document.body, isThere: getName(focused).includes(row.at) }, { isLost: false, isThere: true }, getName(focused).slice(0, 80));
+    });
+  }
+});
+
 describe("an act on one item beside an act on another", () => {
   const refuse = (reason: string) => answer({ error: "refused", reason }, 422);
   const getRefusal = (text: string | null) => /Refused: [^.]+\./.exec(text ?? "")?.[0] ?? null;
