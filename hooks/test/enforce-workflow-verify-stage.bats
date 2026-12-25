@@ -325,6 +325,11 @@ for (const b of BATCHES) agent(b.goal,{agentType:b.agent})"
 log('plan-ref: ${PLAN_REF}')
 log('${SIZE_EST}')
 agent('glass-atrium-dev-nestjs',{goal:'hand the diff to \`glass-atrium-qa-code-reviewer\` later'})"
+    "reviewer mentioned as a spawn field in both kinds of quotes, never spawned|verdict=block-declspawn dev=yes|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+agent('glass-atrium-dev-nestjs',{goal:\"judge the plan; the next step sets agentType: \`'glass-atrium-qa-code-reviewer'\` itself\"})
+agent('glass-atrium-dev-nestjs',{goal:'implement'})"
     "computed dev mentioned, absent from the data|verdict=block-computed dev=yes|/* [AGENT-COMPOSITION]
 verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
 impl-computed: glass-atrium-dev-python

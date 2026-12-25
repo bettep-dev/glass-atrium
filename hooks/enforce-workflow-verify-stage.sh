@@ -1657,12 +1657,13 @@ def build_name_pattern(names):
 
 def get_name_text(text):
     # Offset-preserving input of the agent-name patterns: a backtick inside a quoted string (markdown
-    # in a prompt) is blanked, so a mere mention neither opens a check nor satisfies one. The closing
-    # backtick of a template literal is the last masked character of its string → kept.
+    # in a prompt) → "_", which no pattern takes as a quote, a space or a name character, so a mere
+    # mention neither opens a check nor satisfies one. The closing backtick of a template literal is
+    # the last masked character of its string → kept.
     if "`" not in text:
         return text
     mask = _string_mask(text)
-    return "".join(" " if c == "`" and mask[i] and any(mask[i + 1:i + 2]) else c
+    return "".join("_" if c == "`" and mask[i] and any(mask[i + 1:i + 2]) else c
                    for i, c in enumerate(text))
 
 
