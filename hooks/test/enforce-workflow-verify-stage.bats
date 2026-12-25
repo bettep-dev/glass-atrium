@@ -331,6 +331,13 @@ await agent('glass-atrium-dev-nestjs', {goal:'fix ' + items.length})"
 # Markdown in a quoted prompt puts backticks round a name the script never spawns, and a name with a
 # placeholder exists only at run time: neither may open the DEV checks or satisfy one of them.
 @test "name literal: a markdown mention or a name with a placeholder is no agent name" {
+  local computed_team="/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')"
+  local mention="parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'ask \`glass-atrium-dev-python\` later"
   local -a table=(
     "dev mentioned to a researcher|verdict=pass dev=no|agent('glass-atrium-intel-researcher',{goal:\"read how \`glass-atrium-dev-shell\` works\"})"
     "analysis agent mentioned as a spawn field|verdict=pass advisory=none|log(\"a spawn sets agentType: \`glass-atrium-intel-researcher\` itself\")"
@@ -345,13 +352,25 @@ log('plan-ref: ${PLAN_REF}')
 log('${SIZE_EST}')
 agent('glass-atrium-dev-nestjs',{goal:\"judge the plan; the next step sets agentType: \`'glass-atrium-qa-code-reviewer'\` itself\"})
 agent('glass-atrium-dev-nestjs',{goal:'implement'})"
-    "computed dev mentioned, absent from the data|verdict=block-computed dev=yes|/* [AGENT-COMPOSITION]
-verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
-impl-computed: glass-atrium-dev-python
-[/AGENT-COMPOSITION] */
-log('plan-ref: ${PLAN_REF}')
-log('${SIZE_EST}')
-parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:\"ask \`glass-atrium-dev-python\` later\"}))"
+    "computed dev mentioned, absent from the data|verdict=block-computed dev=yes|${computed_team}
+${mention}'}))"
+    "computed dev mentioned after a nested template with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`the last, don't wait\` : \`\`}\`)
+${mention}'}))"
+    "computed dev mentioned after a nested template with a URL|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`see https://x.io/a\` : \`\`}
+more text
+\`)
+${mention}'}))"
+    "computed dev mentioned beside a URL, after a nested template with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`the last, don't wait\` : \`\`}\`)
+${mention}, see https://x.io/a'}))"
+    "computed dev mentioned beside a URL, after a nested template behind a quoted brace|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last === '}' ? \`the last, don't wait\` : \`\`}\`)
+${mention}, see https://x.io/a'}))"
+    "computed dev mentioned after a regex with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+if (last) /'/.test(last)
+${mention}'}))"
   )
   local row label owed field trace
   for row in "${table[@]}"; do

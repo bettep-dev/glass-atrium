@@ -1655,18 +1655,33 @@ def build_name_pattern(names):
     return NAME_QUOTE + "(" + names + ")" + NAME_QUOTE
 
 
+QUOTED_RE = re.compile("'[^']*'|\"[^\"]*\"")
+
+
+def has_nested_template(text, mask):
+    # mask = _string_mask of text and one character more. A template literal read as ending with a
+    # ${ still open → the backtick that ended it opens a nested one. A quoted brace closes nothing.
+    ticks = [i for i, c in enumerate(text) if c == "`" and mask[i] != mask[i + 1]]
+    return any(part.count("}") <= part.count("{")
+               for start, end in zip(ticks[::2], ticks[1::2])
+               for part in (QUOTED_RE.sub("", p) for p in text[start:end].split("${")[1:]))
+
+
 def get_name_text(text):
     # Offset-preserving input of the agent-name patterns: a backtick inside a quoted string (markdown
     # in a prompt) → "_", which no pattern takes as a quote, a space or a name character, so a mere
     # mention neither opens a check nor satisfies one. The closing backtick of a template literal is
     # the last masked character of its string → kept.
-    # LIMIT: _string_mask does not follow ${ } → a nested template literal holding a lone ' or " swaps
-    # string and code after it, where a mention can count as a name and a name in backticks go unseen.
+    # A text _string_mask cannot follow (a nested template literal, an end inside a string) may have
+    # string and code swapped → no backtick in it counts as a quote, so its names in backticks go unseen.
+    # LIMIT: a regex literal can hide a swap that a later quote or // undoes (a lone quote in one after a
+    # closing parenthesis, a } in one ahead of a nested literal) → up to there a mention can count as a name.
     if "`" not in text:
         return text
-    mask = _string_mask(text)
-    return "".join("_" if c == "`" and mask[i] and any(mask[i + 1:i + 2]) else c
-                   for i, c in enumerate(text))
+    mask = _string_mask(text + " ")
+    if mask[-1] or has_nested_template(text, mask):
+        return text.replace("`", "_")
+    return "".join("_" if c == "`" and mask[i] and mask[i + 1] else c for i, c in enumerate(text))
 
 
 def extract_composition(raw_src):
