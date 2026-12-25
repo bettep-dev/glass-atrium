@@ -465,10 +465,14 @@ describe("an act on one item beside an act on another", () => {
   const refuse = (reason: string) => answer({ error: "refused", reason }, 422);
   const getRefusal = (text: string | null) => /Refused: [^.]+\./.exec(text ?? "")?.[0] ?? null;
 
+  // one order to three sessions, on its way · the same order received by none
+  const names = ["harbor", "quartz", "meadow"] as const;
+  const copies = buildSentCopies(11, { sendId: "9e8d7c6b-5a49-4382-a716-1f0e2d3c4b11", sessionIds: names.map((name) => FIXTURE_SESSION_IDS[name]), text: "rebase on main", images: [] });
+  const notReceived = copies.map((copy) => ({ ...copy, status: "unacked" as const, deviation: "unacked" as const, canResend: true }));
+  const getRecipients = () => document.querySelector('[aria-label="Recipients"]')!.textContent!.split(new RegExp(`(?=${names.join("|")})`));
+
   test("Resend to several says under each refused recipient why, and nothing under the taken one", async () => {
-    const names = ["harbor", "quartz", "meadow"] as const;
-    const copies = buildSentCopies(11, { sendId: "9e8d7c6b-5a49-4382-a716-1f0e2d3c4b11", sessionIds: names.map((name) => FIXTURE_SESSION_IDS[name]), text: "rebase on main", images: [] });
-    page.fixture.orders = copies.map((copy) => ({ ...copy, status: "unacked", deviation: "unacked", canResend: true }));
+    page.fixture.orders = notReceived;
     page.reply = ({ path }) => {
       if (path === "/items/11/resend") return refuse("the session has ended");
       if (path === "/items/12/resend") return refuse("its folder is gone");
@@ -479,8 +483,23 @@ describe("an act on one item beside an act on another", () => {
 
     await press("Resend to 3");
 
-    const recipients = document.querySelector('[aria-label="Recipients"]')?.textContent ?? "";
-    assert.deepEqual(recipients.split(new RegExp(`(?=${names.join("|")})`)).map(getRefusal), ["Refused: the session has ended.", "Refused: its folder is gone.", null]);
+    assert.deepEqual(getRecipients().map(getRefusal), ["Refused: the session has ended.", "Refused: its folder is gone.", null]);
+  });
+
+  test("a Resend that failed says nothing more under a recipient whose session received the order after all", async () => {
+    page.fixture.orders = notReceived;
+    page.reply = ({ path }) => {
+      if (path === "/items/11/resend") throw new Error("connection lost");
+      return refuse("the session has ended");
+    };
+    await openPage();
+    await press("Resend to 3");
+
+    page.fixture.orders = [...copies.slice(0, 2).map((copy) => ({ ...copy, status: "delivered" as const, deliveredAt: "2026-11-13T05:59:00.000Z" })), notReceived[2]!];
+    await checkPage();
+
+    const shown = getRecipients().map((text) => ({ isReceiptLast: /Received · 05:59$/.test(text), refusal: getRefusal(text) }));
+    assert.deepEqual(shown, [{ isReceiptLast: true, refusal: null }, { isReceiptLast: true, refusal: null }, { isReceiptLast: false, refusal: "Refused: the session has ended." }]);
   });
 
   // the decision's answer goes out, then the report is marked as read, then the decision is opened again

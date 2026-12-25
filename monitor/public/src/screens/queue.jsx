@@ -4334,7 +4334,7 @@ function getRecipientFactsQ(copy) {
 }
 
 /**
- * The session name and its receipt; Resend only where the queue names it (canResend); a refused act says why under the row.
+ * The session name and its receipt; Resend only where the queue names it (canResend); a refused act says why under the row, until the copy is received.
  * @param acts - Remove and Send to another session where the server allows them (useItemActsQ), on a line of their own: the row's one line has no room
  */
 function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
@@ -4353,7 +4353,7 @@ function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 					{acts.map((act) => <button key={act.label} type="button" className="btn sm" aria-disabled={isBusy || undefined} onClick={isBusy ? undefined : act.onPress}>{act.label}</button>)}
 				</li>
 			)}
-			{error && <li className="queue-recipient-refusal"><ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ></li>}
+			{error && getReceiptQ(copy) !== "received" && <li className="queue-recipient-refusal"><ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ></li>}
 		</>
 	);
 }
