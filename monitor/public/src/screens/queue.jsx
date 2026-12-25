@@ -1266,10 +1266,10 @@ function getSessionStateLabelQ(row) {
  * @param onRefused - re-reads the page and the thread, so the refusal line meets the state it names (spec §4.4)
  * @param sendKey - the ref holding the composed order's key across sends (postOrderQ)
  * @param opening - the ref holding the sent text while the box still opens with it, null once written over (useOrdersQ)
- * @param pressedFrom - what held the focus at the press (putOrderFocusQ)
  * @returns true once the server took the send
  */
-async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, opening = { current: null }, pressedFrom = window.document?.activeElement, setComposer, setStatus, onSent, onRefused }) {
+async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, opening = { current: null }, setComposer, setStatus, onSent, onRefused }) {
+	const pressedFrom = window.document?.activeElement; // read at the press → the focus may move while the order is sent
 	setComposer((prev) => ({ ...prev, isBusy: true, error: null }));
 	const ids = await getStoredIdsQ(shots);
 	if (ids === null) {
