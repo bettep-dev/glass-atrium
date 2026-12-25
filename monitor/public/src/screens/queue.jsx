@@ -4911,7 +4911,7 @@ function getUnresolvedTextQ(count) {
 }
 
 /**
- * Only a relay passed on (hop 1 or 2): one short line, `Hop 1 · passed on from #398 · atrium (self-named) · 17:02`, so a time never wraps alone;
+ * Only a relay passed on (hop 1 or later): one short line, `Hop 1 · passed on from #398 · atrium (self-named) · 17:02`, so a time never wraps alone;
  * spec §12.7's sentence (`Hop 1 · sent after quartz (self-named) received relay #398 from atrium (self-named) at 17:02`) in its title and to a reader.
  */
 function RelayHopLineQ({ relay, at }) {

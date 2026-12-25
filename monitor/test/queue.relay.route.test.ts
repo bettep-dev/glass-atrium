@@ -34,6 +34,7 @@ import { askForNoOwnerSession } from "./lib/owner-session.js";
 const PORT = 16145;
 const HOST = `127.0.0.1:${PORT}`;
 const HOUR_MS = 3_600_000;
+const LAST_HOP = RELAY.HOP_LIMIT - 1;
 const AUDIT_INSERT = /^\s*INSERT INTO monitor\.audit_log\b/;
 const SCANNER_PATH = fileURLToPath(new URL("../../scripts/lib/secret-scan.sh", import.meta.url));
 
@@ -119,6 +120,11 @@ async function seedRelay(from: string, to: string, overrides: Partial<Prisma.Que
   return item.id;
 }
 
+/** Copies one session sent inside the cap window, dealt over the recipients in turn. */
+async function seedCopies(from: string, recipients: string[], count: number): Promise<void> {
+  for (let index = 0; index < count; index += 1) await seedRelay(from, recipients[index % recipients.length] ?? "", { askedAt: ago(20 * 60_000 + index) });
+}
+
 // A pull claim as delivery.ts writes it: the item moves to delivering beside one sent Delivery row
 async function seedClaim(itemId: bigint, sentAt: Date): Promise<void> {
   await getPrisma().queueItem.update({ where: { id: itemId }, data: { status: "delivering" } });
@@ -153,6 +159,10 @@ async function seedOwnerMessageAckedFirst(sessionId: string, deliveredAt: Date):
       deliveredAt,
     },
   });
+}
+
+function seedSessions(count: number): Promise<string[]> {
+  return Promise.all(Array.from({ length: count }, () => seedSession()));
 }
 
 function prefixOf(sessionId: string): string {
@@ -277,7 +287,7 @@ describe("relay hop", () => {
     await withQueueRowsExclusive(async () => {
       const rows = [
         { name: "nothing received", arrange: async () => null, hop: 0 },
-        { name: "a hop-2 relay sent but never claimed nor fetched", arrange: async (from: string, to: string) => { await seedRelay(from, to, { relayHop: 2 }); return null; }, hop: 0 },
+        { name: "a last-hop relay sent but never claimed nor fetched", arrange: async (from: string, to: string) => { await seedRelay(from, to, { relayHop: LAST_HOP }); return null; }, hop: 0 },
         {
           name: "a hop-0 relay claimed",
           arrange: async (from: string, to: string) => { const id = await seedRelay(from, to); await seedClaim(id, ago(60_000)); return id; },
@@ -285,19 +295,19 @@ describe("relay hop", () => {
         },
         { name: "a hop-1 relay fetched with no claim", arrange: (from: string, to: string) => seedRelay(from, to, { relayHop: 1, relayFetchedAt: ago(60_000) }), hop: 2 },
         {
-          name: "a hop-2 relay claimed 31 minutes ago and never acked",
-          arrange: async (from: string, to: string) => { const id = await seedRelay(from, to, { relayHop: 2 }); await seedClaim(id, ago(31 * 60_000)); return id; },
-          hop: 3,
+          name: "a last-hop relay claimed 23 hours ago and never acked",
+          arrange: async (from: string, to: string) => { const id = await seedRelay(from, to, { relayHop: LAST_HOP }); await seedClaim(id, ago(23 * HOUR_MS)); return id; },
+          hop: RELAY.HOP_LIMIT,
         },
         {
-          name: "a hop-2 relay claimed 25 hours ago",
-          arrange: async (from: string, to: string) => { await seedClaim(await seedRelay(from, to, { relayHop: 2 }), ago(25 * HOUR_MS)); return null; },
+          name: "a last-hop relay claimed 25 hours ago",
+          arrange: async (from: string, to: string) => { await seedClaim(await seedRelay(from, to, { relayHop: LAST_HOP }), ago(25 * HOUR_MS)); return null; },
           hop: 0,
         },
         {
-          name: "a hop-2 relay claimed, then an owner message acked first",
+          name: "a last-hop relay claimed, then an owner message acked first",
           arrange: async (from: string, to: string) => {
-            await seedClaim(await seedRelay(from, to, { relayHop: 2 }), ago(10 * 60_000));
+            await seedClaim(await seedRelay(from, to, { relayHop: LAST_HOP }), ago(10 * 60_000));
             await seedOwnerMessageAckedFirst(to, ago(5 * 60_000));
             return null;
           },
@@ -320,7 +330,7 @@ describe("relay hop", () => {
 
         const response = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
 
-        if (row.hop === 3) {
+        if (row.hop === RELAY.HOP_LIMIT) {
           assert.deepEqual([response.statusCode, response.json().error], [409, "relay_hop"], row.name);
           assert.equal((await findRelaysFrom(sender)).length, 0, row.name);
           continue;
@@ -332,9 +342,9 @@ describe("relay hop", () => {
     });
   });
 
-  test("a hop-2 relay claimed through pending and fetched without an ack still sets the hop", async () => {
+  test("a last-hop relay claimed through pending and fetched without an ack still sets the hop", async () => {
     const [peer, sender, recipient] = [await seedSession(), await seedSession(), await seedSession()];
-    const relayId = await seedRelay(peer, sender, { relayHop: 2 });
+    const relayId = await seedRelay(peer, sender, { relayHop: LAST_HOP });
     const pull = await app.inject({ method: "POST", url: "/api/queue/pending", headers: { host: HOST }, payload: { sessionId: sender } });
     assert.equal(pull.statusCode, 200, pull.body);
     const fetched = await app.inject({ method: "GET", url: `/api/queue/items/${relayId}?sessionId=${sender}`, headers: { host: HOST } });
@@ -347,14 +357,35 @@ describe("relay hop", () => {
 });
 
 describe("relay that answers a received relay", () => {
+  interface SentRelay {
+    id: number;
+    hop: number;
+    isLastHop: boolean;
+  }
+
+  /** Hop and last-hop mark of each relay of a chain that runs from hop 0 to its end. */
+  const FULL_CHAIN = Array.from({ length: 24 }, (_, hop) => [hop, hop === 23]);
+
   /** Sends one relay through the route, claims it for its recipient and returns the reply. */
-  async function sendClaimed(from: string, to: string, answersItemId?: number): Promise<{ id: number; hop: number; isLastHop: boolean }> {
+  async function sendClaimed(from: string, to: string, answersItemId?: number): Promise<SentRelay> {
     const response = await relay({ sessionId: from, recipients: [prefixOf(to)], text: "Lint is green.", answersItemId });
     assert.equal(response.statusCode, 201, response.body);
     const { hop, isLastHop, copies } = response.json();
     assert.equal((await post("/api/queue/pending", { sessionId: to })).statusCode, 200);
     return { id: copies[0].id, hop, isLastHop };
   }
+
+  /** Two sessions answer each other in turn, each naming the relay before it, from the asker's question to a full chain. */
+  async function sendChain(asker: string, other: string, question: SentRelay): Promise<SentRelay[]> {
+    const sent = [question];
+    while (sent.length < FULL_CHAIN.length) {
+      const [from, to] = sent.length % 2 === 0 ? [asker, other] : [other, asker];
+      sent.push(await sendClaimed(from, to, sent.at(-1)?.id));
+    }
+    return sent;
+  }
+
+  const getMarks = (sent: SentRelay[]) => sent.map(({ hop, isLastHop }) => [hop, isLastHop]);
 
   const answer = (from: string, to: string, answersItemId?: number) => relay({ sessionId: from, recipients: [prefixOf(to)], text: "Yes, on the branch.", answersItemId });
   /** Hop and parent of a sent relay; the error code of a refused one. */
@@ -370,7 +401,7 @@ describe("relay that answers a received relay", () => {
     {
       name: "a question received beside a last-hop relay, named → its own hop plus one, the question as parent",
       arrange: async (asker: string, peer: string, sender: string) => {
-        await seedReceived(peer, sender, 2, minutesAgo(10));
+        await seedReceived(peer, sender, LAST_HOP, minutesAgo(10));
         return seedReceived(asker, sender, 0, minutesAgo(5));
       },
       expected: (questionId: number) => [1, 1, questionId],
@@ -378,7 +409,7 @@ describe("relay that answers a received relay", () => {
     {
       name: "the same two relays, none named → the highest hop counts, not the newest relay",
       arrange: async (asker: string, peer: string, sender: string) => {
-        await seedReceived(peer, sender, 2, minutesAgo(10));
+        await seedReceived(peer, sender, LAST_HOP, minutesAgo(10));
         await seedReceived(asker, sender, 0, minutesAgo(5));
         return undefined;
       },
@@ -389,7 +420,7 @@ describe("relay that answers a received relay", () => {
       arrange: async (asker: string, peer: string, sender: string) => {
         const questionId = await seedReceived(asker, sender, 0, minutesAgo(15));
         await seedOwnerMessageAckedFirst(sender, minutesAgo(10));
-        await seedReceived(peer, sender, 2, minutesAgo(5));
+        await seedReceived(peer, sender, LAST_HOP, minutesAgo(5));
         return questionId;
       },
       expected: (questionId: number) => [1, 1, questionId],
@@ -398,7 +429,7 @@ describe("relay that answers a received relay", () => {
       name: "a question received before the hop window, a last-hop relay inside it → as naming none",
       arrange: async (asker: string, peer: string, sender: string) => {
         const questionId = await seedReceived(asker, sender, 0, ago(25 * HOUR_MS));
-        await seedReceived(peer, sender, 2, minutesAgo(5));
+        await seedReceived(peer, sender, LAST_HOP, minutesAgo(5));
         return questionId;
       },
       expected: () => HOP_REFUSED,
@@ -406,7 +437,7 @@ describe("relay that answers a received relay", () => {
     {
       name: "a last-hop question, then an acked owner message and nothing after → hop 0, the question as parent",
       arrange: async (asker: string, _peer: string, sender: string) => {
-        const questionId = await seedReceived(asker, sender, 2, minutesAgo(10));
+        const questionId = await seedReceived(asker, sender, LAST_HOP, minutesAgo(10));
         await seedOwnerMessageAckedFirst(sender, minutesAgo(5));
         return questionId;
       },
@@ -417,7 +448,7 @@ describe("relay that answers a received relay", () => {
       arrange: async (asker: string, peer: string, sender: string) => {
         const questionId = await seedReceived(asker, sender, 0, minutesAgo(10));
         assert.equal((await answer(sender, asker)).statusCode, 201);
-        await seedReceived(peer, sender, 2, minutesAgo(5));
+        await seedReceived(peer, sender, LAST_HOP, minutesAgo(5));
         return questionId;
       },
       expected: () => HOP_REFUSED,
@@ -427,7 +458,7 @@ describe("relay that answers a received relay", () => {
       arrange: async (asker: string, peer: string, sender: string) => {
         const questionId = await seedReceived(asker, sender, 0, minutesAgo(10));
         assert.equal((await answer(sender, await seedSession())).statusCode, 201);
-        await seedReceived(peer, sender, 2, minutesAgo(5));
+        await seedReceived(peer, sender, LAST_HOP, minutesAgo(5));
         return questionId;
       },
       expected: (questionId: number) => [1, 1, questionId],
@@ -445,7 +476,7 @@ describe("relay that answers a received relay", () => {
   }
 
   test("a question named twice is lowered once: the second answer goes by the highest hop received, refused past the bound and sent below it", async () => {
-    for (const { peerHop, expected } of [{ peerHop: 2, expected: () => HOP_REFUSED }, { peerHop: null, expected: (id: number) => [1, 1, id] }]) {
+    for (const { peerHop, expected } of [{ peerHop: LAST_HOP, expected: () => HOP_REFUSED }, { peerHop: null, expected: (id: number) => [1, 1, id] }]) {
       const [asker, peer, sender] = [await seedSession(), await seedSession(), await seedSession()];
       const questionId = await seedReceived(asker, sender, 0, minutesAgo(10));
       const first = await answer(sender, asker, questionId);
@@ -457,31 +488,47 @@ describe("relay that answers a received relay", () => {
     }
   });
 
-  test("two sessions answering each other by name reach the bound at the fourth step, and only the third says it is the last hop", async () => {
+  test("two sessions answering each other by name send hops 0 to 23, only hop 23 says it is the last, and the next relay is refused with no row written", async () => {
     const [asker, peer] = [await seedSession(), await seedSession()];
 
-    const question = await sendClaimed(asker, peer);
-    const reply = await sendClaimed(peer, asker, question.id);
-    const followUp = await sendClaimed(asker, peer, reply.id);
-    const refused = await answer(peer, asker, followUp.id);
+    const sent = await sendChain(asker, peer, await sendClaimed(asker, peer));
+    const refused = await answer(asker, peer, sent.at(-1)?.id);
 
-    assert.deepEqual([question, reply, followUp].map(({ hop, isLastHop }) => [hop, isLastHop]), [[0, false], [1, false], [2, true]]);
+    assert.deepEqual(getMarks(sent), FULL_CHAIN);
     assert.deepEqual([refused.statusCode, refused.json().error], HOP_REFUSED);
+    const stored = [...(await findRelaysFrom(asker)), ...(await findRelaysFrom(peer))];
+    assert.deepEqual(stored.map((row) => Number(row.id)).sort((a, b) => a - b), sent.map(({ id }) => id));
+  });
+
+  test("two questions waiting at one session each keep their own count: the second runs from hop 0 to 23 after the first has run out, and each asker is then refused", async () => {
+    await withQueueRowsExclusive(async () => {
+      const [first, second, sender] = [await seedSession(), await seedSession(), await seedSession()];
+      const questions = [await sendClaimed(first, sender), await sendClaimed(second, sender)] as const;
+
+      const firstChain = await sendChain(first, sender, questions[0]);
+      const secondChain = await sendChain(second, sender, questions[1]);
+      const refusals = [await answer(first, sender, firstChain.at(-1)?.id), await answer(second, sender, secondChain.at(-1)?.id)];
+
+      assert.deepEqual([firstChain, secondChain].map(getMarks), [FULL_CHAIN, FULL_CHAIN]);
+      assert.deepEqual(refusals.map((response) => [response.statusCode, response.json().error]), [HOP_REFUSED, HOP_REFUSED]);
+    });
   });
 
   test("a text passed on through different sessions with none named is refused at the bound", async () => {
-    const [first, second, third, fourth, fifth] = [await seedSession(), await seedSession(), await seedSession(), await seedSession(), await seedSession()];
+    const holders = await seedSessions(RELAY.HOP_LIMIT + 1);
 
-    const hops = [(await sendClaimed(first, second)).hop, (await sendClaimed(second, third)).hop, (await sendClaimed(third, fourth)).hop];
-    const refused = await answer(fourth, fifth);
+    const hops: number[] = [];
+    for (const [index, to] of holders.slice(1).entries()) hops.push((await sendClaimed(holders[index] ?? "", to)).hop);
+    const refused = await answer(holders.at(-1) ?? "", await seedSession());
 
-    assert.deepEqual([hops, refused.statusCode, refused.json().error], [[0, 1, 2], ...HOP_REFUSED]);
+    assert.deepEqual([hops, refused.statusCode, refused.json().error], [Array.from({ length: RELAY.HOP_LIMIT }, (_, hop) => hop), ...HOP_REFUSED]);
   });
 
   test("an asker's waiting questions run out: each takes one lowered answer, then every relay it sent is refused by name and its next question goes out at the last hop", async () => {
     await withQueueRowsExclusive(async () => {
       const [asker, peer, sender] = [await seedSession(), await seedSession(), await seedSession()];
-      await seedReceived(peer, sender, 2, minutesAgo(10));
+      await seedReceived(peer, sender, LAST_HOP, minutesAgo(10));
+      await seedReceived(peer, asker, LAST_HOP - 3, minutesAgo(10));
       const questions = [await sendClaimed(asker, sender), await sendClaimed(asker, sender)];
       const answers = [];
       const followUps = [];
@@ -494,14 +541,14 @@ describe("relay that answers a received relay", () => {
       for (const { id } of [...questions, ...followUps]) refusals.push((await answer(sender, asker, id)).json().error);
       const next = await sendClaimed(asker, sender);
 
-      assert.deepEqual([questions, answers, followUps].map((sent) => sent.map(({ hop }) => hop)), [[0, 0], [1, 1], [2, 2]]);
-      assert.deepEqual([refusals, next.hop], [Array(4).fill("relay_hop"), 2]);
+      assert.deepEqual([questions, answers, followUps].map((sent) => sent.map(({ hop }) => hop)), [Array(2).fill(LAST_HOP - 2), Array(2).fill(LAST_HOP - 1), Array(2).fill(LAST_HOP)]);
+      assert.deepEqual([refusals, next.hop], [Array(4).fill("relay_hop"), LAST_HOP]);
     });
   });
 
   test("two answers naming one question at once: one goes out at its hop plus one, the other is refused", async () => {
     const [asker, peer, sender] = [await seedSession(), await seedSession(), await seedSession()];
-    await seedReceived(peer, sender, 2, minutesAgo(10));
+    await seedReceived(peer, sender, LAST_HOP, minutesAgo(10));
     const questionId = await seedReceived(asker, sender, 0, minutesAgo(5));
 
     const responses = await Promise.all([answer(sender, asker, questionId), answer(sender, asker, questionId)]);
@@ -511,10 +558,10 @@ describe("relay that answers a received relay", () => {
   });
 
   test("isLastHop tells the relay's own hop: recipients whose own counts differ draw the same value", async () => {
-    for (const { receivedHop, isLastHop } of [{ receivedHop: 0, isLastHop: false }, { receivedHop: 1, isLastHop: true }]) {
+    for (const { receivedHop, isLastHop } of [{ receivedHop: LAST_HOP - 2, isLastHop: false }, { receivedHop: LAST_HOP - 1, isLastHop: true }]) {
       const [peer, sender, fresh, atLimit] = [await seedSession(), await seedSession(), await seedSession(), await seedSession()];
       await seedReceived(peer, sender, receivedHop, minutesAgo(10));
-      await seedReceived(peer, atLimit, 2, minutesAgo(10));
+      await seedReceived(peer, atLimit, LAST_HOP, minutesAgo(10));
 
       const sent = [await sendClaimed(sender, fresh), await sendClaimed(sender, atLimit)];
 
@@ -605,7 +652,7 @@ describe("relay hop restart", () => {
   for (const row of rows) {
     test(row.name, async () => {
       const [peer, sender, recipient] = [await seedSession(), await seedSession(), await seedSession()];
-      await seedReceived(peer, sender, 2, ago(5 * 60_000));
+      await seedReceived(peer, sender, LAST_HOP, ago(5 * 60_000));
       const itemId = await row.give(sender);
       const msgId = await claimItem(sender, itemId);
       if (row.isUnacked !== true) assert.equal(await ackClaim(sender, itemId, msgId), "first");
@@ -623,7 +670,7 @@ describe("relay hop restart", () => {
     const msgId = await claimItem(sender, itemId);
     const first = await ackClaim(sender, itemId, msgId);
     // a claim in the ack's own millisecond is not after it
-    await seedReceived(peer, sender, 2, new Date(Date.now() + 1));
+    await seedReceived(peer, sender, LAST_HOP, new Date(Date.now() + 1));
 
     const repeat = await ackClaim(sender, itemId, msgId);
     const response = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
@@ -633,18 +680,18 @@ describe("relay hop restart", () => {
 });
 
 describe("relay caps", () => {
-  test("a call is refused when its copies would pass the sender's 10 per rolling hour; older copies do not count", async () => {
+  test("a call is refused when its copies would pass the sender's 60 per rolling hour; older copies do not count", async () => {
     await withQueueRowsExclusive(async () => {
       const sender = await seedSession();
-      const earlier = [await seedSession(), await seedSession(), await seedSession(), await seedSession()];
-      for (const [index, to] of [...earlier, ...earlier].entries()) await seedRelay(sender, to, { askedAt: ago(30 * 60_000 + index) });
+      const earlier = await seedSessions(4);
+      await seedCopies(sender, earlier, 58);
       for (const to of earlier.slice(0, 3)) await seedRelay(sender, to, { askedAt: ago(61 * 60_000) });
-      const fresh = [await seedSession(), await seedSession(), await seedSession()];
+      const fresh = await seedSessions(3);
 
       const over = await relay({ sessionId: sender, recipients: fresh.map(prefixOf), text: "Lint is green." });
       const atCap = await relay({ sessionId: sender, recipients: fresh.slice(0, 2).map(prefixOf), text: "Lint is green." });
 
-      assert.deepEqual([over.statusCode, over.json().error], [429, "relay_sender_cap"]);
+      assert.deepEqual([over.statusCode, over.json()], [429, { error: "relay_sender_cap", reason: "a session sends at most 60 relay copies per rolling hour" }]);
       assert.equal(atCap.statusCode, 201, atCap.body);
       assert.equal((await findRelaysFrom(sender)).filter((row) => fresh.includes(row.sessionId)).length, 2);
     });
@@ -652,8 +699,8 @@ describe("relay caps", () => {
 
   test("a call a cap refuses never reaches the secret scan", async () => {
     const rows = [
-      { name: "sender cap", reason: "sender_cap", arrange: async (from: string) => { for (const to of [await seedSession(), await seedSession()]) for (let index = 0; index < 5; index += 1) await seedRelay(from, to, { askedAt: ago(60_000 + index) }); } },
-      { name: "pair cap", reason: "pair_cap", arrange: async (from: string, to: string) => { for (let index = 0; index < 5; index += 1) await seedRelay(from, to, { askedAt: ago(60_000 + index) }); } },
+      { name: "sender cap", reason: "sender_cap", arrange: async (from: string) => seedCopies(from, await seedSessions(RELAY.PER_SENDER / RELAY.PER_PAIR), RELAY.PER_SENDER) },
+      { name: "pair cap", reason: "pair_cap", arrange: (from: string, to: string) => seedCopies(from, [to], RELAY.PER_PAIR) },
     ];
     for (const row of rows) {
       const [sender, recipient] = [await seedSession(), await seedSession()];
@@ -668,39 +715,39 @@ describe("relay caps", () => {
     }
   });
 
-  test("a sender reaches one recipient at most 5 times per rolling hour; another recipient still takes its copy", async () => {
+  test("a sender reaches one recipient at most 20 times per rolling hour; another recipient still takes its copy", async () => {
     await withQueueRowsExclusive(async () => {
       const sender = await seedSession();
       const [recipient, other] = [await seedSession(), await seedSession()];
-      for (let index = 0; index < 4; index += 1) await seedRelay(sender, recipient, { askedAt: ago(20 * 60_000 + index) });
+      await seedCopies(sender, [recipient], 19);
       await seedRelay(sender, recipient, { askedAt: ago(61 * 60_000) });
 
-      const fifth = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
-      const sixth = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
+      const atCap = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
+      const over = await relay({ sessionId: sender, recipients: [prefixOf(recipient)], text: "Lint is green." });
       const elsewhere = await relay({ sessionId: sender, recipients: [prefixOf(other)], text: "Lint is green." });
 
-      assert.equal(fifth.statusCode, 201, fifth.body);
-      assert.deepEqual([sixth.statusCode, sixth.json().error], [429, "relay_pair_cap"]);
+      assert.equal(atCap.statusCode, 201, atCap.body);
+      assert.deepEqual([over.statusCode, over.json()], [429, { error: "relay_pair_cap", reason: "a session reaches one peer at most 20 times per rolling hour" }]);
       assert.equal(elsewhere.statusCode, 201, elsewhere.body);
     });
   });
 
-  test("the machine-wide breaker takes copy 30 in a rolling hour and refuses copy 31, spread over 6 senders each under its own caps", async () => {
+  test("the machine-wide breaker takes copy 120 in a rolling hour and refuses copy 121, spread over 6 senders each under its own caps", async () => {
     await withQueueRowsExclusive(async () => {
       const existing = await getPrisma().queueItem.count({ where: { kind: "relay", askedAt: { gte: ago(HOUR_MS) } } });
-      assert.ok(existing <= 29, `relays outside this file (${existing}) leave room for the breaker rows`);
-      const senders = await Promise.all(Array.from({ length: 6 }, () => seedSession()));
-      const recipients = await Promise.all(Array.from({ length: 5 }, () => seedSession()));
-      for (let index = 0; index < 29 - existing; index += 1) {
+      assert.ok(existing <= 119, `relays outside this file (${existing}) leave room for the breaker rows`);
+      const senders = await seedSessions(6);
+      const recipients = await seedSessions(5);
+      for (let index = 0; index < 119 - existing; index += 1) {
         await seedRelay(senders[index % 6] ?? "", recipients[Math.floor(index / 6) % 5] ?? "", { askedAt: ago(10 * 60_000 + index) });
       }
       const [last, fresh] = [await seedSession(), await seedSession()];
 
-      const copy30 = await relay({ sessionId: senders[5] ?? "", recipients: [prefixOf(last)], text: "Lint is green." });
-      const copy31 = await relay({ sessionId: senders[0] ?? "", recipients: [prefixOf(fresh)], text: "Lint is green." });
+      const atCap = await relay({ sessionId: senders[5] ?? "", recipients: [prefixOf(last)], text: "Lint is green." });
+      const over = await relay({ sessionId: senders[0] ?? "", recipients: [prefixOf(fresh)], text: "Lint is green." });
 
-      assert.equal(copy30.statusCode, 201, copy30.body);
-      assert.deepEqual([copy31.statusCode, copy31.json().error], [429, "relay_machine_cap"]);
+      assert.equal(atCap.statusCode, 201, atCap.body);
+      assert.deepEqual([over.statusCode, over.json()], [429, { error: "relay_machine_cap", reason: "this Mac carries at most 120 relay copies per rolling hour" }]);
     });
   });
 });
@@ -934,10 +981,10 @@ describe("relay refusal records", () => {
       { name: "scan unavailable", arrange: async () => [], scanner: writeScanner("records-exit-1", "exit 1"), reason: "scan_unavailable" },
       {
         name: "pair cap",
-        arrange: async (from: string, to: string) => { for (let index = 0; index < 5; index += 1) await seedRelay(from, to, { askedAt: ago(60_000 + index) }); return []; },
+        arrange: async (from: string, to: string) => { await seedCopies(from, [to], RELAY.PER_PAIR); return []; },
         reason: "pair_cap",
       },
-      { name: "hop", arrange: async (from: string, to: string) => { await seedClaim(await seedRelay(to, from, { relayHop: 2 }), ago(60_000)); return []; }, reason: "hop" },
+      { name: "hop", arrange: async (from: string, to: string) => { await seedClaim(await seedRelay(to, from, { relayHop: LAST_HOP }), ago(60_000)); return []; }, reason: "hop" },
     ];
     for (const row of rows) {
       const sender = await seedSession(row.sender);
@@ -977,7 +1024,7 @@ describe("relay refusal records", () => {
     for (const row of rows) {
       for (const isAtLastHop of [false, true]) {
         const [sender, peer] = [await seedSession(), await seedSession()];
-        if (isAtLastHop) await seedReceived(peer, sender, 2, ago(60_000));
+        if (isAtLastHop) await seedReceived(peer, sender, LAST_HOP, ago(60_000));
         const { itemId, to = [peer] } = await row.arrange(sender, peer);
 
         const response = await relay({ sessionId: sender, recipients: to.map(prefixOf), text: "Lint is green.", answersItemId: itemId });
@@ -1138,7 +1185,7 @@ describe("relay delivery to its recipient", () => {
 
   test("a relay fetched by id with no claim counts toward the hop from its first fetch, and a later fetch keeps that stamp", async () => {
     const [peer, sender, recipient] = [await seedSession(), await seedSession(), await seedSession()];
-    const relayId = await seedRelay(peer, sender, { relayHop: 2 });
+    const relayId = await seedRelay(peer, sender, { relayHop: LAST_HOP });
     assert.equal((await fetchItem(relayId, sender)).statusCode, 200);
     const first = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: relayId } });
     assert.equal((await fetchItem(relayId, sender)).statusCode, 200);
