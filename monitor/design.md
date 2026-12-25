@@ -82,7 +82,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
   --surface: 12 10 9;  --elev: 28 25 23;  --sunken: 24 20 17;  --line: 41 37 36;
   --ink: 250 250 249;  --dim: 214 211 209;  --faint: 160 154 150;
   /* interaction */
-  --accent: 96 165 250;       /* fallback — the run-time value is the Tweaks accent (§4.4) */
+  --accent: 96 165 250;       /* the only source — no script writes it (§4.4) */
   --focus-ring: 96 165 250;   /* fixed colour, separate from accent */
   --selected-fill: 214 211 209;  --selected-ink: 12 10 9;
   --pip-empty: 120 113 108;
@@ -245,7 +245,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 | `--ink` | body text (not pure white) |
 | `--dim` | captions that are read · secondary text · card meta |
 | `--faint` | true metadata only, such as a timestamp · ID · chart tick (`base.css` → `.card-sub` comment) |
-| `--accent` | interaction (fallback value — §4.4) |
+| `--accent` | interaction (§4.4) — ≥ 4.5:1 on every opaque surface |
 | `--focus-ring` | focus outline — fixed colour, separate from accent |
 | `--selected-fill` / `--selected-ink` | checkbox checked / mixed fill only (`.ctl-checkbox`); toggles mark selection by thumb or edge (§7.6) |
 | `--pip-empty` | empty stage pip — ≥ 3:1 on the opaque surfaces (surface · elev · sunken · elev-2) |
@@ -355,10 +355,10 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 ### 4.4 Accent
 
 - `--accent` is for interaction only (a focused field's border · a selection hint). ≤ 2 per screen (CTA/interaction only, never decoration). Never add a new colour to the categorical palette.
-- **The run-time value comes from Tweaks**: an `App` effect writes `--accent` inline on `<html>` from `tweaks.accent` (default `#3b82f6` = 59 130 246) → the `tokens.css` value is the fallback.
+- **One source**: the page paints the `tokens.css` value; no script writes `--accent` and no control changes it → the contrast the token test measures is the one on screen.
 - Selected and current marks (tab, current page, selected row, checks) never take accent — strong ink (§12.4).
-- Because accent is the user's choice, focus uses `--focus-ring` (a fixed value, ≥ 3:1 on every surface).
-- Body links (`outcomes.jsx` → `.outcome-md a`) = `--ink` text + a `currentColor` underline — accent never paints link text (it is the user's choice, so its contrast is unbounded). The link signal is the underline (not colour alone), and ink is ≥ 15.46 on every surface (§4.1).
+- Focus uses `--focus-ring`, a token of its own (≥ 3:1 on every surface) → a change of accent never moves the ring.
+- Body links (`outcomes.jsx` → `.outcome-md a`) = `--ink` text + a `currentColor` underline — accent never paints link text (it is for interaction only). The link signal is the underline (not colour alone), and ink is ≥ 15.46 on every surface (§4.1).
 
 ---
 
@@ -529,7 +529,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - Variants: `.pill--absent` (transparent · `--faint` · no border) · `.pill--meta` (lowercase) · `.pill--count` (sans tabular, §12.2, look → §12.3 Count) · `.pill--ctl-h` (deprecated — a badge never height-matches a control, §12.3) · `.pill--interactive` (`<button>` · min-height `--ctl-min-h` · min-width 24 · a transparent 1px edge no state resizes).
 - **fill** (`Badge fill`): `quiet` (default — the neutral shell above) · `solid` = `.pill--solid`, `--ink` shell + `--surface` text — waits for the owner · `tag` = `.pill--tag`, `--tint-fill` + ink — a fact worth a glance · `warn` = `.pill--warn`, `--tint-warn` + ink, led by an ink `⚠` the atom draws — did not arrive. Every fill is 13 / 600, line 1, 20 high, no border.
   - **Count shape** (`role="count"` with a fill; every nav count takes the tag fill (§7.7)): `.pill--num` — min-width 20, padding 0 6, radius 999, tnum, centred; above 99 it reads `99+` (`window.UI.getBadgeCount`).
-  - Never two solid badges on one row; a badge always holds a word or a number. The accent never fills a badge — it is the owner's run-time choice, so text on it has no guaranteed contrast.
+  - Never two solid badges on one row; a badge always holds a word or a number. The accent never fills a badge — it is for interaction only (§4.4).
 - Never placed on glass (AP-6).
 
 ### 7.4 Button — `.btn`

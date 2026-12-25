@@ -56,7 +56,7 @@ async function mountShell(screens: Record<string, () => unknown>) {
         listeners[type] = listener;
       },
       removeEventListener: () => undefined,
-      useTweaks: () => [{ density: "comfortable", accent: "#3b82f6" }, () => undefined],
+      useTweaks: () => [{ density: "comfortable" }, () => undefined],
       HealthModel: { foldHarness: () => ({ status: "loading" }) },
       UI: ui,
       QueueNav: IDLE_QUEUE_NAV,

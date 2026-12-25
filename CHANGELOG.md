@@ -405,6 +405,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   page) names the time zone as it was at that time. In a zone with daylight
   saving, a July time read in winter used to say `EST` beside a clock time in
   `EDT`.
+- The monitor's accent colour (the edge of a focused field, the bar beside a
+  quote) is the lighter blue its stylesheet names, `#60a5fa`, and reads at 4.5:1
+  or more on every surface. The page used to paint `#3b82f6` over it, 4.39:1 on
+  the raised one. The development panel no longer offers an accent colour.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
 - A drawer opened from the ⓘ in a line of small text, as in that lane's head,

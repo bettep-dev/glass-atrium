@@ -4,7 +4,7 @@ import {
   getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone,
   setShellBridge,
 } from "./ui.js";
-import { TweakColor, TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
+import { TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
 import { foldHarness } from "../src/data/health-model.js";
 import { ScreenDashboard } from "./screens/dashboard.js";
@@ -40,7 +40,6 @@ const NAV = [
 // EDITMODE marker — the host protocol rewrites the JSON block on disk
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
 	density: "comfortable",
-	accent: "#3b82f6",
 } /*EDITMODE-END*/;
 
 // id → screen component mapping — each screens/*.jsx exports its component
@@ -493,7 +492,6 @@ function LeaveQuestion({ screenLabel, onStay, onLeave }) {
 }
 
 function App() {
-	// tweaks → sync --accent / data-density
 	const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS);
 
 	const [active, setActive] = useS(parseHashScreen);
@@ -515,11 +513,7 @@ function App() {
 	// density only exposes the attribute; the CSS mapping comes later
 	useE(() => {
 		document.documentElement.setAttribute("data-density", tweaks.density);
-		document.documentElement.style.setProperty(
-			"--accent",
-			hexToRgbTriplet(tweaks.accent),
-		);
-	}, [tweaks.density, tweaks.accent]);
+	}, [tweaks.density]);
 
 	// drops the stale query suffix on a screen switch; an address that already names the screen keeps its own
 	const moveTo = (id) => {
@@ -681,17 +675,9 @@ function App() {
 	);
 }
 
-// Two sections: theme (accent colour) + layout (density)
 function TweaksUI({ tweaks, setTweak }) {
 	return (
 		<TweaksPanel title="Tweaks">
-			<TweakSection label="Theme">
-				<TweakColor
-					label="Accent color"
-					value={tweaks.accent}
-					onChange={(v) => setTweak("accent", v)}
-				/>
-			</TweakSection>
 			<TweakSection label="Layout">
 				<TweakRadio
 					label="Density"
@@ -705,22 +691,6 @@ function TweaksUI({ tweaks, setTweak }) {
 			</TweakSection>
 		</TweaksPanel>
 	);
-}
-
-// #RRGGBB / #RGB → "r g b" CSS variable format
-function hexToRgbTriplet(hex) {
-	const h = hex.replace("#", "");
-	const n =
-		h.length === 3
-			? h
-					.split("")
-					.map((c) => c + c)
-					.join("")
-			: h;
-	const r = parseInt(n.slice(0, 2), 16),
-		g = parseInt(n.slice(2, 4), 16),
-		b = parseInt(n.slice(4, 6), 16);
-	return `${r} ${g} ${b}`;
 }
 
 // First paint does not wait for the API — the display tz is seeded by App from the shell health poll (pollHarness)

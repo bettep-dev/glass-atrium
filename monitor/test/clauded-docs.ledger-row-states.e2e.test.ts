@@ -190,7 +190,7 @@ describe("ledger row fills under the shared table hover", () => {
     assert.notEqual(fills.hover, rgbKey(paintedFill(rest.plain, card)), "a hovered row reads apart from a resting one");
   });
 
-  // the ink ladder holds measured floors; an accent fill follows the run-time Tweaks accent → no fixed contrast
+  // the ink ladder holds measured floors for every mark a row carries; accent is for interaction, never a row state
   test("viewer focus, checked and both paint the ink ladder --tint-row-1, -2 and -3 on the card", () => {
     const { card, rest, ladder } = ledger;
     for (const state of ["viewer", "checked", "both"] as const) {

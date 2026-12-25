@@ -34,7 +34,7 @@ async function loadApp(status: number) {
     // the shell imports the health model; the banner under test reads none of its names
     HealthModel: {},
     location: { protocol: "https:", origin: "https://studio-mac.local:16146", hash: "", replace: (url: string) => replaced.push(url) },
-    document: { getElementById: () => null, querySelector: () => null, documentElement: { setAttribute: () => undefined, style: { setProperty: () => undefined } } },
+    document: { getElementById: () => null, querySelector: () => null, documentElement: { setAttribute: () => undefined } },
     fetch: async (url: string, init: RequestInit = {}) => {
       // the page's shared CSRF read → answered, kept out of the acts under test
       if (url === SESSION_URL) return new Response(JSON.stringify({ csrf: "c3Jm", device: { id: "3", label: "Pixel 8" } }), { status: 200 });
@@ -100,7 +100,7 @@ describe("the banner's device label", () => {
       UI: ui,
       HealthModel: {},
       location: { protocol: "https:", origin: "https://studio-mac.local:16146", hash: "", replace: () => undefined },
-      document: { getElementById: () => null, querySelector: () => null, documentElement: { setAttribute: () => undefined, style: { setProperty: () => undefined } } },
+      document: { getElementById: () => null, querySelector: () => null, documentElement: { setAttribute: () => undefined } },
       addEventListener: (type: string) => listeners.push(type),
       removeEventListener: () => undefined,
     });
