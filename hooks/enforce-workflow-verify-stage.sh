@@ -2806,11 +2806,12 @@ try:
         # so this restores symmetry. Emits BLOCK_NOREV (the guarantee cause), not BLOCK_DECLSPAWN.
         if not rev_spawns:
             emit("BLOCK_NOREV", entry_marker)
-        # (e) the referenced plan id must be cited by a plan-ref token in the BODY.
+        # (e) the referenced plan id must be cited by a plan-ref token in the BODY; a digit after it
+        # makes it another id.
         ref = decl["upstream_ref_text"] or ""
         idm = re.search(r"clauded-docs/([0-9]+)", ref)
         if idm:
-            upstream_ok = ("clauded-docs/" + idm.group(1)) in body_only_src
+            upstream_ok = bool(re.search("clauded-docs/" + idm.group(1) + r"(?![0-9])", body_only_src))
         else:
             upstream_ok = has_plan_ref(body_only_src)
         if not upstream_ok:

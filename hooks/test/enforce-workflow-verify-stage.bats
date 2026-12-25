@@ -769,6 +769,32 @@ agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium
   assert_trace block-upstream || return 1
 }
 
+# (e) the citation is the declared id itself: a longer id that starts with its digits names another plan.
+@test "consistency(e): an upstream id is cited by that id alone, never by a longer id it starts" {
+  local -a table=(
+    "the same id|pass|clauded-docs/12"
+    "the same id ending a sentence, after a longer one|pass|clauded-docs/123, then clauded-docs/12."
+    "a longer id only|block-upstream|clauded-docs/123"
+  )
+  local row label verdict
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    verdict="${row%%|*}"
+    : >"${TRACE_LOG}"
+    run_hook "/* [AGENT-COMPOSITION]
+verify: upstream clauded-docs/12
+impl: glass-atrium-dev-shell
+[/AGENT-COMPOSITION] */
+log('${SIZE_EST}')
+log('plan-ref: ${row#*|}')
+agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium-dev-shell',{goal:'implement'})"
+    assert_trace "${verdict}" || {
+      echo "${label}: owed ${verdict}, got $(cat "${TRACE_LOG}")"
+      return 1
+    }
+  done
+}
+
 # PASS shape 1: canonical in-script {qa, dev-nestjs} verify pair gates a same-type dev-nestjs
 # implementation via greedy-earliest dual-role binding (the first dev-nestjs = verify slot, the
 # second = impl; the reviewer precedes it).
