@@ -3,9 +3,9 @@
 // updating | current | failed). The server update contract is covered by
 // dashboard.update.route.test.ts; this brings the BROWSER half of the Update button
 // under regression coverage — a drift in the precedence (actionError → optimistic
-// 'working' phase → job poll → availability → hidden), the stale in-progress
-// degrade-to-failed, or the completed→current sticky (no age gate, no revert to a
-// stale update-available) would otherwise ship undetected.
+// 'working' phase → job poll → availability → hidden) or the stale in-progress
+// degrade-to-failed would otherwise ship undetected. How long a finished or failed job
+// holds is read on the page: dashboard.page.client.test.ts.
 //
 // Runner: npx tsx --test test/dashboard.client.unit.test.ts
 //
@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
+import { compareSemver } from "../src/server/update-status.js";
 import { buildScreenSandbox } from "./client-sandbox.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -29,7 +30,7 @@ interface DeriveArgs {
   availabilityData: unknown;
   job: unknown;
   phase: string;
-  actionError: unknown;
+  actionError: string | null;
   now: number;
   staleMs: number;
 }
@@ -75,7 +76,7 @@ const jobAt = (status: string, heartbeatMsAgo: number, extra: Record<string, unk
 
 test("actionError → failed (overrides 'working' phase and a completed job)", () => {
   assert.strictEqual(
-    derive({ actionError: { message: "boom" }, phase: "working", job: jobAt("completed", 0) }).kind,
+    derive({ actionError: "boom", phase: "working", job: jobAt("completed", 0) }).kind,
     "failed",
   );
 });
@@ -85,22 +86,6 @@ test("phase 'working' → updating (optimistic, overrides a completed job poll)"
 });
 
 // --- job poll consumption ---
-
-test("job completed → current (sticky — no age gate, current even past staleMs)", () => {
-  assert.strictEqual(derive({ job: jobAt("completed", STALE_MS + 1) }).kind, "current");
-  // Only a DISAGREEING pair separates the two precedence readings.
-  // Every other case here leaves availability at its 'current' default, where both readings agree.
-  assert.strictEqual(
-    derive({
-      job: jobAt("completed", STALE_MS + 1),
-      availabilityData: { status: "update-available" },
-    }).kind,
-    "current",
-    "a completed job lost to an availability verdict still reading 'update-available' — the badge " +
-      "reverts to Update the moment the update it just finished lands, and stays there until the " +
-      "next availability poll catches up",
-  );
-});
 
 test("job failed → failed", () => {
   assert.strictEqual(derive({ job: jobAt("failed", 0, { failure_reason: "x" }) }).kind, "failed");
@@ -151,6 +136,20 @@ test("in-progress job (fresh) takes precedence over update-available availabilit
   );
 });
 
+// The browser cannot import the server's comparison → this binds the client's release order to it.
+test("a failed job ends exactly where the server ranks the installed version at or above the job's target", () => {
+  const versions = ["1.4.0", "v1.4.0", "1.4.1", "1.4.10", "1.5.0", "1.10.0", "2.0.0", "10.0.0"];
+  for (const target of versions) {
+    for (const installed of versions) {
+      const job = jobAt("failed", 0, { target_version: target });
+      const isOver = derive({ job, availabilityData: { status: "current", local_version: installed } }).kind !== "failed";
+      const rank = compareSemver(target, installed);
+      assert.ok(rank !== null, `${target} and ${installed} are both release versions`);
+      assert.strictEqual(isOver, rank <= 0, `target ${target}, installed ${installed}`);
+    }
+  }
+});
+
 // --- job version label (getJobVersion) ---
 // The apply route reserves the row with the literal 'pending' placeholder and the decoupled
 // job overwrites it, so every apply is briefly polled back carrying it. Rendered as a version
@@ -181,8 +180,8 @@ test("mutationErrorMessage maps the codes the route still emits", () => {
     "Another update is already in progress.",
   );
   assert.strictEqual(
-    dash.mutationErrorMessage(500, { error: "enqueue_failed", reason: "x" }),
-    "Couldn't start the update job.",
+    dash.mutationErrorMessage(500, { error: "enqueue_failed", reason: "Bootstrap failed: 5" }),
+    "Couldn't start the update job: Bootstrap failed: 5",
   );
   assert.strictEqual(
     dash.mutationErrorMessage(503, { error: "claude_unresolved", reason: "x" }),

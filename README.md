@@ -203,7 +203,7 @@
     - The thread shows only the orders the owner sent, and for each receiving session only whether it received them (`Received` · `Not yet` · `Next turn` · `Not reachable` · `Not received`).
   - The middle list is grouped as decisions · reports · in-delivery items, and **relays** that one session sends to another appear in the same list, read-only.
     - A relay is delivered without owner approval, but to the receiving session it is only information from a peer session — neither an owner instruction nor an approval.
-    - Every relay and every refusal is recorded, and the owner can use `Redact text` to erase a stored relay body irreversibly.
+    - Every relay is recorded, a refusal with a relay reason code is recorded up to an hourly bound per session, and the owner can use `Redact text` to erase a stored relay body irreversibly.
   - A high-risk action (deletion, merge, deploy, and the like) is posted by the session as an approval decision carrying an **Approval** tag, and only an answer that picks an approval option approves that one action, once.
     - An answer of free text alone is not an approval, and if the facts change after posting, the approval is void and the session posts a new approval decision.
     - The host's permission prompt or a blocked command cannot be answered through the queue and stays in that session's terminal.

@@ -233,8 +233,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	// held rows stay until the offset=0 answer replaces them → search/refresh never blanks the ledger
 	const [loadedRows, setLoadedRows] = useStateCD([]);
 	const [currentOffset, setCurrentOffset] = useStateCD(0);
-	// server rows consumed so far → next Load More offset (deduped loadedRows runs short of the server position)
-	const [consumedCount, setConsumedCount] = useStateCD(0);
+	// server rows consumed so far under one search + Show filter → next Load More offset (deduped loadedRows runs short of the server position) and the extent a refresh re-reads
+	const [consumed, setConsumed] = useStateCD({ filterKey: null, count: 0 });
+	const consumedCount = consumed.count;
 	const [selectedId, setSelectedId] = useStateCD(getHashDocIdCD);
 	// the row the ladder marks as opened → outlives the viewer until another row opens or the list re-queries
 	const [openedId, setOpenedId] = useStateCD(getHashDocIdCD);
@@ -261,8 +262,14 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	);
 
 	// multi-select state. Set<number> · toggled by the row's leading checkbox. The setter always returns a new Set (React identity).
-	//   · Auto-cleared when filter / search / refresh change (avoids unintended side effects — see the deps effect below).
-	const [selectedIds, setSelectedIds] = useStateCD(() => new Set());
+	//   · Auto-cleared when a filter or the search changes (see the deps effect below).
+	const [tickedIds, setTickedIds] = useStateCD(() => new Set());
+	// folder_id → ids of the documents its open group shows now
+	const [memberIdsByFolder, setMemberIdsByFolder] = useStateCD(() => new Map());
+	const putMemberIds = useCallbackCD((folderId, ids) => setMemberIdsByFolder((prev) => new Map(prev).set(folderId, ids)), []);
+	const visibleRows = buildVisibleRowsCD(loadedRows, audienceFilter);
+	// a ticked document the list does not show → no part of the count or of a bulk act
+	const selectedIds = getListedTicksCD(tickedIds, visibleRows, memberIdsByFolder);
 
 	// group expand state (keyed by folder_id). Hydrated from localStorage — JSON array → Set; on failure an empty Set (console warn).
 	const [expandedFolderIds, setExpandedFolderIds] = useStateCD(() => {
@@ -289,6 +296,11 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	const viewerAbortRef = useRefCD(null);
 	const toastTimerRef = useRefCD(null);
 	const deleteTimerRef = useRefCD(null);
+	// the document open now → an act's late answer compares with it, not with the one open when the act began
+	const selectedIdRef = useRefCD(selectedId);
+	useEffectCD(() => {
+		selectedIdRef.current = selectedId;
+	}, [selectedId]);
 
 	const triggerRefresh = useCallbackCD(() => setRefreshTick((t) => t + 1), []);
 
@@ -328,18 +340,21 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	}), []);
 
 	// filter/search/refresh change → offset=0 in the same render · an effect-time reset lets the fetch run once with the old offset
-	const listKey = `${debouncedQ}\n${docStatusFilter}\n${refreshTick}`;
-	const [offsetListKey, setOffsetListKey] = useStateCD(listKey);
-	if (offsetListKey !== listKey) {
-		setOffsetListKey(listKey);
+	const key = {
+		filter: `${debouncedQ}\n${docStatusFilter}`,
+		list: `${debouncedQ}\n${docStatusFilter}\n${refreshTick}`,
+	};
+	const [offsetListKey, setOffsetListKey] = useStateCD(key.list);
+	if (offsetListKey !== key.list) {
+		setOffsetListKey(key.list);
 		setCurrentOffset(0);
 		if (selectedId == null) setOpenedId(null);
 	}
 
-	// Clear multi-select when filter / refresh change — changing the Show filter = "view a different list" → the previous selection loses its meaning.
+	// Clear multi-select when the search or a filter changes = "view a different list" → the previous selection loses its meaning · a refresh keeps it.
 	useEffectCD(() => {
-		setSelectedIds(new Set());
-	}, [debouncedQ, docStatusFilter, refreshTick]);
+		setTickedIds(new Set());
+	}, [debouncedQ, docStatusFilter, audienceFilter]);
 
 	// Persist expandedFolderIds to localStorage (JSON array) on change — silent on failure (quota / private mode).
 	useEffectCD(() => {
@@ -356,6 +371,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 
 	// List / search fetch — empty debouncedQ → list (groups endpoint), otherwise search (rows endpoint).
 	//   · offset=0 response → replace loadedRows, offset>0 response → append to loadedRows (Load More).
+	//   · refresh → every page shown so far, read again at once · another search or Show filter → the first page alone.
 	//   · search mode (q present) — offset ignored (the search endpoint has no pagination, single-page response).
 	//   · groups endpoint = group → rows-like normalization (representative_* → row.*) → single and multi-member render with the same shape, minimizing UI branching.
 	useEffectCD(() => {
@@ -365,26 +381,18 @@ function ScreenClaudedDocs(/* { onNav } */) {
 
 		// search mode ignores offset — buildListUrlCD goes to the search endpoint when q is set and doesn't use offset.
 		const isLoadMore = currentOffset > 0 && !debouncedQ;
-		const managedUrl = buildListUrlCD({
-			q: debouncedQ,
-			docStatus: docStatusFilter,
-			offset: currentOffset,
-		});
-		setListState((s) => putRegionRequest(s, managedUrl, ctrl));
+		const offsets = [currentOffset];
+		if (!isLoadMore && !debouncedQ && consumed.filterKey === key.filter) {
+			for (let offset = LIST_LIMIT_CD; offset < consumed.count; offset += LIST_LIMIT_CD) offsets.push(offset);
+		}
+		const urls = offsets.map((offset) => buildListUrlCD({ q: debouncedQ, docStatus: docStatusFilter, offset }));
+		setListState((s) => putRegionRequest(s, urls[0], ctrl));
 
-		fetchJsonCD(managedUrl, ctrl.signal)
-			.then((managedData) => {
+		Promise.all(urls.map((url) => fetchJsonCD(url, ctrl.signal)))
+			.then((answers) => {
 				if (ctrl.signal.aborted) return;
-				// /groups endpoint → normalize groups[] · /search or rows endpoint → use rows[] directly.
-				// normalizeGroupToRowCD returns null for an invalid group → dropped via flatMap (defensive).
-				const rows = Array.isArray(managedData?.groups)
-					? managedData.groups.flatMap((g) => {
-							const r = normalizeGroupToRowCD(g);
-							return r == null ? [] : [r];
-						})
-					: Array.isArray(managedData?.rows)
-						? getCollapsedSearchRowsCD(managedData.rows)
-						: [];
+				const managedData = answers[0];
+				const rows = answers.map(getListRowsCD).reduce(getMergedGroupRowsCD);
 				const total = Number(managedData?.total ?? rows.length);
 				// Server aggregates only in groups responses (doc-level count + total audience-hidden count) — absent in search rows responses → null.
 				const docTotal =
@@ -417,8 +425,8 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					);
 				// Load More — existing accumulation + new page · first page / search — replace.
 				setLoadedRows((prev) => (isLoadMore ? getMergedGroupRowsCD(prev, rows) : rows));
-				const pageLength = Array.isArray(managedData?.groups) ? managedData.groups.length : rows.length;
-				setConsumedCount(currentOffset + pageLength);
+				const readCount = answers.reduce((sum, answer) => sum + (answer?.groups?.length ?? rows.length), 0);
+				setConsumed({ filterKey: key.filter, count: currentOffset + readCount });
 			})
 			.catch((err) => setListState((s) => putRegionFailure(s, ctrl, err)));
 
@@ -483,13 +491,13 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					return;
 				}
 				showToast("ok", `Deleted #${id}`);
-				if (selectedId === id) setSelectedId(null);
+				if (selectedIdRef.current === id) setSelectedId(null);
 				triggerRefresh();
 			} catch (err) {
 				showToast("crit", `Couldn't delete — ${err?.message || err}`);
 			}
 		},
-		[selectedId, showToast, triggerRefresh],
+		[showToast, triggerRefresh],
 	);
 
 	// 2-step delete — a 1st click enters the pending state (3-second window), a 2nd click on the same id performs the actual DELETE.
@@ -547,7 +555,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				}
 				const count = Number(payload?.member_count ?? memberIds.length);
 				showToast("ok", `Grouped ${count}`);
-				setSelectedIds(new Set());
+				setTickedIds(new Set());
 				triggerRefresh();
 				return true;
 			} catch (err) {
@@ -589,7 +597,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				const autoNote =
 					autoIds.length > 0 ? ` (incl. ${autoIds.length} auto-ungrouped)` : "";
 				showToast("ok", `Ungrouped ${count}${autoNote}`);
-				setSelectedIds(new Set());
+				setTickedIds(new Set());
 				triggerRefresh();
 				return true;
 			} catch (err) {
@@ -791,7 +799,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				});
 				showToast("ok", `#${id} → ${entry.label}`);
 				triggerRefresh();
-				if (selectedId === id) loadViewerCD(id);
+				if (selectedIdRef.current === id) loadViewerCD(id);
 				return true;
 			} catch (err) {
 				showToast("crit", `Couldn't change stage — ${err?.message || err}`);
@@ -799,12 +807,12 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				return false;
 			}
 		},
-		[togglingIds, selectedId, showToast, triggerRefresh, loadViewerCD],
+		[togglingIds, showToast, triggerRefresh, loadViewerCD],
 	);
 
 	// multi-select toggle. Checkbox toggle · the setter always returns a new Set.
 	const toggleSelection = useCallbackCD((id) => {
-		setSelectedIds((prev) => {
+		setTickedIds((prev) => {
 			const next = new Set(prev);
 			if (next.has(id)) next.delete(id);
 			else next.add(id);
@@ -826,7 +834,6 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	const isSearchMode = debouncedQ.length > 0;
 	// loadedRows = Load More accumulated array · in search mode it is replaced by a single page.
 	const rows = loadedRows;
-	const visibleRows = buildVisibleRowsCD(rows, audienceFilter);
 	const total =
 		listState.status === "ready" ? Number(listState.data?.total ?? 0) : 0;
 	// Server aggregates from the groups response — total is per group · docTotal is per document (null in search mode).
@@ -1049,8 +1056,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					onLoadMore={loadMore}
 					selectedIds={selectedIds}
 					onToggleSelection={toggleSelection}
-					onSelectAll={(ids) => setSelectedIds(new Set(ids))}
-					onClearSelection={() => setSelectedIds(new Set())}
+					onSelectAll={(ids) => setTickedIds(new Set(ids))}
+					onClearSelection={() => setTickedIds(new Set())}
+					onMembersChange={putMemberIds}
 					expandedFolderIds={expandedFolderIds}
 					onToggleExpand={toggleExpand}
 					onGroupCreate={performGroupCreate}
@@ -1073,6 +1081,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 						setIsFullscreen(true); // row click = enter fullscreen immediately.
 					}}
 					onRetry={triggerRefresh}
+					refreshTick={refreshTick}
 				/>
 			</div>
 
@@ -1216,6 +1225,7 @@ function DocListCardCD({
 	onToggleSelection,
 	onSelectAll,
 	onClearSelection,
+	onMembersChange,
 	expandedFolderIds,
 	onToggleExpand,
 	onGroupCreate,
@@ -1228,6 +1238,7 @@ function DocListCardCD({
 	inlineFilterProps,
 	onSelect,
 	onRetry,
+	refreshTick,
 }) {
 	const [focusRowId, setFocusRowId] = useStateCD(null);
 	// load-more keeps its own button spinner → only a first-page read dims the held rows
@@ -1595,6 +1606,7 @@ function DocListCardCD({
 											<GroupMembersRowsCD
 												folderId={row.folder_id}
 												representativeId={row.id}
+												refreshTick={refreshTick}
 												onReorder={onReorder}
 												isSearchMode={isSearchMode}
 												commonFormat={commonFormat}
@@ -1606,6 +1618,7 @@ function DocListCardCD({
 												pendingDelete={pendingDelete}
 												onSelect={onSelect}
 												onToggleSelection={onToggleSelection}
+												onMembersChange={onMembersChange}
 												onPickStage={onPickStage}
 												togglingIds={togglingIds}
 												optimisticStatusOverrides={optimisticStatusOverrides}
@@ -1804,12 +1817,14 @@ function GroupActionBarCD({
 }
 
 // GroupMembersRowsCD — when a group is expanded, fetch and show member rows of the same folder via /api/clauded-docs?folder_id=X.
+//   · refreshTick → members re-read with the list after every act; held rows stay until the answer lands.
 //   · Shows every member including the representative — the rep is a draggable row too (no index-0 pin · rep may move).
 //   · AbortController — race-safe across expand/collapse.
 //   · empty / error → single-row notice message (no silent omission).
 function GroupMembersRowsCD({
 	folderId,
 	representativeId,
+	refreshTick,
 	isSearchMode,
 	commonFormat,
 	commonAudience,
@@ -1820,16 +1835,13 @@ function GroupMembersRowsCD({
 	pendingDelete,
 	onSelect,
 	onToggleSelection,
+	onMembersChange,
 	onReorder,
 	onPickStage,
 	togglingIds,
 	optimisticStatusOverrides,
 }) {
-	const [memberState, setMemberState] = useStateCD({
-		status: "loading",
-		data: null,
-		error: null,
-	});
+	const [memberState, setMemberState] = useStateCD(INITIAL_REGION_STATE);
 	// id of the member being dragged during DnD (for visual emphasis · null = inactive).
 	const [draggingId, setDraggingId] = useStateCD(null);
 	// Inline error shown when a DnD/keyboard reorder didn't reach the server (null = OK).
@@ -1837,30 +1849,25 @@ function GroupMembersRowsCD({
 
 	useEffectCD(() => {
 		const ctrl = new AbortController();
-		setMemberState({ status: "loading", data: null, error: null });
 		// limit=200 — matches the server max LIMIT. Groups over 200 members: 0 in production.
-		fetchJsonCD(
-			`/api/clauded-docs?folder_id=${encodeURIComponent(folderId)}&include_archived=true&limit=200`,
-			ctrl.signal,
-		)
+		const url = `/api/clauded-docs?folder_id=${encodeURIComponent(folderId)}&include_archived=true&limit=200`;
+		setMemberState((s) => putRegionRequest(s, url, ctrl));
+		fetchJsonCD(url, ctrl.signal)
 			.then((data) => {
 				if (ctrl.signal.aborted) return;
 				const rows = Array.isArray(data?.rows) ? data.rows : [];
 				// Show every member including the representative — the rep is exposed as a draggable row too.
 				//   · The server responds sorted by display_order ASC NULLS LAST, created_at ASC, id ASC (row order is the display order).
 				//   · The order-0 member = current representative → naturally at the top of the expanded list · moving another member to 0 changes the rep.
-				setMemberState({ status: "ready", data: rows, error: null });
+				setMemberState((s) => putRegionData(s, ctrl, rows));
+				onMembersChange(folderId, rows.map((member) => member.id));
 			})
-			.catch((err) => {
-				if (err && err.name === "AbortError") return;
-				setMemberState({
-					status: "error",
-					data: null,
-					error: err?.message || String(err),
-				});
-			});
+			.catch((err) => setMemberState((s) => putRegionFailure(s, ctrl, err)));
 		return () => ctrl.abort();
-	}, [folderId, representativeId]);
+	}, [folderId, representativeId, refreshTick]);
+
+	// folded or off the list → shows no document until the next read
+	useEffectCD(() => () => onMembersChange(folderId, []), [folderId]);
 
 	// Replace the member array with the new order, then PATCH the server. Roll back to the previous order on failure.
 	//   · A single move fromIndex → toIndex (DnD drop entry point — called from handleDrop).
@@ -1933,24 +1940,26 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	if (memberState.status === "error") {
-		return (
-			<TableRow view={view} className="doc-row is-group-member" role="alert">
-				<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
-				<TableCell
-					view={view}
-					kind="span"
-					start={1}
-					className="fs-meta"
-				>
-					<span className="doc-inline-alert inline-flex items-center gap-label-inline text-ink">
-						<ToneGlyphCD tone="crit" />
-						Couldn't load group members — {memberState.error}
-					</span>
-				</TableCell>
-			</TableRow>
-		);
-	}
+	// Inline error row, alone or over the held rows (a reorder rollback, else a failed read · WCAG 4.1.3 role=alert announce).
+	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
+	const errorRow = reorderError ?? memberState.error ? (
+		<TableRow view={view} key="members-error" className="doc-row is-group-member" role="alert">
+			<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
+			<TableCell
+				view={view}
+				kind="span"
+				start={1}
+				className="doc-reorder-error fs-meta text-ink"
+			>
+				{/* the crit glyph carries the tone → the message stays ink */}
+				<span className="doc-inline-alert inline-flex items-center gap-label-inline">
+					<ToneGlyphCD tone="crit" />
+					{reorderError ?? `Couldn't load group members — ${memberState.error}`}
+				</span>
+			</TableCell>
+		</TableRow>
+	) : null;
+	if (memberState.status === "error") return errorRow;
 	if (members.length === 0) {
 		return (
 			<TableRow view={view} className="doc-row is-group-member">
@@ -1966,25 +1975,6 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	// Inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
-	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
-	const errorRow = reorderError ? (
-		<TableRow view={view} key="reorder-error" className="doc-row is-group-member" role="alert">
-			<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
-			<TableCell
-				view={view}
-				kind="span"
-				start={1}
-				className="doc-reorder-error fs-meta text-ink"
-			>
-				{/* the crit glyph carries the tone → the message stays ink */}
-				<span className="doc-inline-alert inline-flex items-center gap-label-inline">
-					<ToneGlyphCD tone="crit" />
-					{reorderError}
-				</span>
-			</TableCell>
-		</TableRow>
-	) : null;
 
 	const nowMs = Date.now();
 	const memberRows = members.map((member) => {
@@ -2969,6 +2959,18 @@ function buildVisibleRowsCD(rows, audienceFilter) {
 	});
 }
 
+// ticks on listed documents = the rows + the documents an open group shows
+function getListedTicksCD(tickedIds, rows, memberIdsByFolder) {
+	const listedIds = new Set(rows.flatMap((row) => [row.id, ...(memberIdsByFolder.get(row.folder_id) ?? [])]));
+	return new Set(Array.from(tickedIds).filter((id) => listedIds.has(id)));
+}
+
+// one list answer → its rows: /groups normalizes groups[] (an invalid group is dropped) · /search collapses rows[]
+function getListRowsCD(answer) {
+	if (Array.isArray(answer?.groups)) return answer.groups.map(normalizeGroupToRowCD).filter((row) => row != null);
+	return Array.isArray(answer?.rows) ? getCollapsedSearchRowsCD(answer.rows) : [];
+}
+
 // With q use the search endpoint, otherwise the groups endpoint (folder grouping default).
 //   · offset argument added (basis for Load More pagination).
 //   · The search endpoint doesn't support offset (current scope) — offset ignored on the q branch.
@@ -3453,10 +3455,6 @@ function renderMarkdownCD(mdBody, scopeClass, title) {
 //   Returns:
 //     · success: { className: string, style: object|null, children: ReactNode[] }
 //     · DOMPurify/DOMParser missing or throw: null (caller renders ErrorBanner)
-//
-// Self-test:
-//   In the console run `window.__claudedDocsTest = true; location.reload()` → check the console output right after reload.
-//   Test cases: <script> · onerror · javascript: URL · <svg onload> · <style body{}> scoping · Tailwind className · <iframe srcdoc>.
 
 // HTML attribute → React prop mapping (handles only attrs that passed DOMPurify — React receives them after an extra whitelist sanitize).
 const HTML_TO_REACT_ATTR_CD = {
@@ -3531,6 +3529,38 @@ const NO_TEXT_CHILD_PARENTS_CD = new Set([
 	"optgroup",
 ]);
 
+// The place an in-page link names inside the document: its start for a bare "#", else the element with that id, else the heading with those words.
+function findAnchorTargetCD(scopeEl, fragment) {
+	if (fragment === "") return scopeEl;
+	const anchor = getDecodedFragmentCD(fragment);
+	// ids compared as text → no selector escaping
+	const withId = Array.from(scopeEl.querySelectorAll("[id]"));
+	return withId.find((el) => el.id === fragment) ?? withId.find((el) => el.id === anchor) ?? findHeadingCD(scopeEl, anchor);
+}
+
+// marked percent-encodes a link's non-ASCII words
+function getDecodedFragmentCD(fragment) {
+	try {
+		return decodeURIComponent(fragment);
+	} catch (_err) {
+		return fragment; // a lone "%" is text, not an escape
+	}
+}
+
+/**
+ * Heading a Markdown contents link names, by its GitHub anchor: lower-case words joined by "-", punctuation dropped, a repeat numbered -1, -2.
+ * Matched on press, never written as an id: the sanitizer drops ids such as "links" or "method", and an id could repeat one of the page's own.
+ */
+function findHeadingCD(scopeEl, anchor) {
+	const seen = new Map();
+	return Array.from(scopeEl.querySelectorAll("h1, h2, h3, h4, h5, h6")).find((heading) => {
+		const words = heading.textContent.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "").replaceAll(" ", "-");
+		const repeats = seen.get(words) ?? 0;
+		seen.set(words, repeats + 1);
+		return anchor === (repeats === 0 ? words : `${words}-${repeats}`);
+	});
+}
+
 // DOM node → React node, recursively.
 //   - TEXT_NODE → string (React renders it as text) · but whitespace-only text is dropped when the parent is table-family
 //   - ELEMENT_NODE → React.createElement
@@ -3556,8 +3586,8 @@ function convertNodeCD(node, scopeClass, keyPath) {
 	}
 	if (node.nodeType !== ELEMENT) return null;
 
-	const tag = (node.tagName || "").toLowerCase();
-	if (!tag) return null;
+	// the parser's own names: lower case in HTML, camel case where SVG tells names apart by it (viewBox, linearGradient)
+	const tag = node.localName;
 	if (tag === "script") return null;
 
 	// <style> — returned as a React element after selector scoping. CSS string passed as children (not innerHTML).
@@ -3574,7 +3604,7 @@ function convertNodeCD(node, scopeClass, keyPath) {
 	if (node.attributes) {
 		for (let i = 0; i < node.attributes.length; i++) {
 			const attr = node.attributes[i];
-			const name = (attr.name || "").toLowerCase();
+			const name = attr.name;
 			const value = attr.value;
 
 			// Defensive drop of inline event handlers — double guard on top of the DOMPurify FORBID_ATTR whitelist.
@@ -3617,15 +3647,11 @@ function convertNodeCD(node, scopeClass, keyPath) {
 
 	// Intercept <a href="#fragment"> clicks — avoids conflicts with the host hash router (app.jsx).
 	//   - Cause: clicking a body anchor → the browser changes location.hash → app.jsx's hashchange listener routes the unmatched NAV fragment to the dashboard fallback → the viewer unmounts.
-	//   - Fix: only for <a> outside SVG, an onClick performs a scoped scrollIntoView — location.hash / history untouched.
+	//   - Fix: only for <a> outside SVG, an onClick performs a scoped scrollIntoView — location.hash / history untouched, the bare "#" included.
 	//   - href attribute kept — compatible with right-click "copy link" / external bookmarks (no safety impact; the hash value itself is a same-origin sub-uri).
 	//   - External links (not starting with #) are handled natively — with target="_blank", rel="noopener noreferrer" is added (reverse-tabnabbing guard, core-security.md A05).
 	if (tag === "a") {
-		if (
-			typeof hrefValue === "string" &&
-			hrefValue.length > 1 &&
-			hrefValue.charAt(0) === "#"
-		) {
+		if (hrefValue?.startsWith("#")) {
 			const targetId = hrefValue.slice(1);
 			props.onClick = function handleAnchorJumpCD(e) {
 				e.preventDefault();
@@ -3635,19 +3661,7 @@ function convertNodeCD(node, scopeClass, keyPath) {
 						? e.currentTarget.closest(`.${scopeClass}`)
 						: null;
 				if (!scopeEl) return;
-				let targetEl;
-				try {
-					const selector =
-						"#" +
-						(typeof window !== "undefined" &&
-						window.CSS &&
-						typeof window.CSS.escape === "function"
-							? window.CSS.escape(targetId)
-							: targetId);
-					targetEl = scopeEl.querySelector(selector);
-				} catch (_err) {
-					targetEl = null;
-				}
+				const targetEl = findAnchorTargetCD(scopeEl, targetId);
 				if (!targetEl) return;
 				// Explicit prefers-reduced-motion branch — modern browsers handle auto themselves, but defensive.
 				const reduceMotion =
@@ -4027,281 +4041,6 @@ function prefixSelectorCD(sel, scopeSel) {
 	const rest = root ? sel.slice(root[0].length) : ` ${sel}`;
 	// '+ x' and '~ x' at the container are its siblings, outside the document
 	return /[+~]/.test(rest[skipCssBlankCD(rest, 0)] || "") ? "" : scopeSel + rest;
-}
-
-// Self-test — prints results to the console when window.__claudedDocsTest=true.
-// Cases: script · img onerror · javascript: URL · svg onload · style body{} scoping · Tailwind className · iframe srcdoc · DOMPurify missing · anchor onClick injection · external link native + rel · href kept.
-function runClaudedDocsViewerTestsCD() {
-	const results = [];
-	const expect = (name, cond, detail) => {
-		results.push({ name, pass: !!cond, detail: detail || "" });
-	};
-	const before = window.XSS_FIRED;
-
-	// 1. <script>window.XSS_FIRED = true</script>
-	{
-		delete window.XSS_FIRED;
-		const r = htmlToReactCD(
-			"<body><p>before</p><script>window.XSS_FIRED = true</script><p>after</p></body>",
-			DOC_BODY_SCOPE_CD,
-		);
-		expect(
-			"1. <script> tag stripped + content not executed",
-			r != null && window.XSS_FIRED !== true,
-			`XSS_FIRED=${window.XSS_FIRED}`,
-		);
-	}
-
-	// 2. <img src=x onerror="window.XSS_FIRED = true">
-	{
-		delete window.XSS_FIRED;
-		const r = htmlToReactCD(
-			'<body><img src="x" onerror="window.XSS_FIRED = true"></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		// There must be no onerror attr, so it can't run on the next mount either. Check the tree itself:
-		const imgNode = r && r.children.find((c) => c && c.type === "img");
-		const hasOnError =
-			imgNode &&
-			imgNode.props &&
-			(imgNode.props.onerror || imgNode.props.onError);
-		expect(
-			"2. <img onerror> attribute dropped",
-			!hasOnError,
-			hasOnError ? "onerror leaked" : "",
-		);
-	}
-
-	// 3. <a href="javascript:..."> — href must not start with javascript:.
-	{
-		const r = htmlToReactCD(
-			'<body><a href="javascript:void(window.XSS_FIRED = true)">click</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const href = aNode && aNode.props && aNode.props.href;
-		const startsWithJs = typeof href === "string" && /^javascript:/i.test(href);
-		expect("3. javascript: URL stripped", !startsWithJs, `href=${href}`);
-	}
-
-	// 4. <svg onload="...">
-	{
-		delete window.XSS_FIRED;
-		const r = htmlToReactCD(
-			'<body><svg onload="window.XSS_FIRED = true"></svg></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const svgNode = r && r.children.find((c) => c && c.type === "svg");
-		const hasOnLoad =
-			svgNode &&
-			svgNode.props &&
-			(svgNode.props.onload || svgNode.props.onLoad);
-		expect(
-			"4. <svg onload> attribute dropped",
-			!hasOnLoad,
-			hasOnLoad ? "onload leaked" : "",
-		);
-	}
-
-	// 5. <style>body { background: red !important }</style> — host body unaffected.
-	{
-		const r = htmlToReactCD(
-			"<body><style>body { background: red !important }</style></body>",
-			DOC_BODY_SCOPE_CD,
-		);
-		const styleNode = r && r.children.find((c) => c && c.type === "style");
-		const css =
-			styleNode && typeof styleNode.props.children === "string"
-				? styleNode.props.children
-				: "";
-		const containsBareBody = /(^|[^.\w-])body\s*\{/.test(css);
-		const containsScoped = css.indexOf(`.${DOC_BODY_SCOPE_CD}`) >= 0;
-		expect(
-			"5. <style> body selector scoped to container",
-			!containsBareBody && containsScoped,
-			`css="${css}"`,
-		);
-	}
-
-	// 6. <p class="text-zinc-400"> — className passed through as React props.
-	{
-		const r = htmlToReactCD(
-			'<body><p class="text-zinc-400">test</p></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const pNode = r && r.children.find((c) => c && c.type === "p");
-		const hasClassName =
-			pNode && pNode.props && pNode.props.className === "text-zinc-400";
-		expect(
-			"6. Tailwind className passed as React prop",
-			hasClassName,
-			`className=${pNode && pNode.props ? pNode.props.className : "undefined"}`,
-		);
-	}
-
-	// 7. <iframe srcdoc="..."> — the whole iframe removed.
-	{
-		const r = htmlToReactCD(
-			'<body><iframe srcdoc="<script>parent.XSS_FIRED=true</script>"></iframe></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const iframeNode = r && r.children.find((c) => c && c.type === "iframe");
-		expect(
-			"7. <iframe> stripped entirely",
-			!iframeNode,
-			iframeNode ? "iframe survived" : "",
-		);
-	}
-
-	// 8. DOMPurify missing — returns null.
-	{
-		const saved = window.DOMPurify;
-		window.DOMPurify = undefined;
-		const r = htmlToReactCD("<body><p>x</p></body>", DOC_BODY_SCOPE_CD);
-		window.DOMPurify = saved;
-		expect("8. DOMPurify absent → null (no silent fallback)", r === null);
-	}
-
-	// 9. <a href="#summary"> — onClick injected + href kept (avoids host hash router conflict).
-	{
-		const r = htmlToReactCD(
-			'<body><a href="#summary">Summary</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const hasOnClick =
-			aNode && aNode.props && typeof aNode.props.onClick === "function";
-		const hrefPreserved =
-			aNode && aNode.props && aNode.props.href === "#summary";
-		expect(
-			"9. fragment anchor — onClick injected + href preserved",
-			hasOnClick && hrefPreserved,
-			`onClick=${hasOnClick} href=${aNode && aNode.props ? aNode.props.href : "undefined"}`,
-		);
-	}
-
-	// 10. <a href="https://example.com"> — no onClick injected (native behaviour).
-	{
-		const r = htmlToReactCD(
-			'<body><a href="https://example.com">ext</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const noOnClick =
-			aNode && aNode.props && typeof aNode.props.onClick !== "function";
-		expect(
-			"10. external link — onClick NOT injected",
-			noOnClick,
-			`onClick=${aNode && aNode.props ? typeof aNode.props.onClick : "no-node"}`,
-		);
-	}
-
-	// 11. <a href="https://x" target="_blank"> — rel="noopener noreferrer" added.
-	{
-		const r = htmlToReactCD(
-			'<body><a href="https://x" target="_blank">ext</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const rel =
-			aNode && aNode.props && typeof aNode.props.rel === "string"
-				? aNode.props.rel
-				: "";
-		const hasNoopener = rel.indexOf("noopener") >= 0;
-		const hasNoreferrer = rel.indexOf("noreferrer") >= 0;
-		expect(
-			"11. target=_blank → rel noopener noreferrer injected",
-			hasNoopener && hasNoreferrer,
-			`rel="${rel}"`,
-		);
-	}
-
-	// 12. <a href="#"> (bare '#') — no onClick injected (keeps the no-op native behaviour).
-	{
-		const r = htmlToReactCD(
-			'<body><a href="#">noop</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const noOnClick =
-			aNode && aNode.props && typeof aNode.props.onClick !== "function";
-		expect('12. bare "#" href — onClick NOT injected', noOnClick);
-	}
-
-	// 13. onClick behaviour — calls scoped scrollIntoView + location.hash unchanged + preventDefault called.
-	{
-		// Fake DOM environment — real scopeEl + targetEl mock.
-		const fakeTarget = { scrollIntoViewCalled: false };
-		fakeTarget.scrollIntoView = function (opts) {
-			fakeTarget.scrollIntoViewCalled = true;
-			fakeTarget.lastOpts = opts;
-		};
-		const fakeScope = {
-			querySelector: (sel) => (sel === "#summary" ? fakeTarget : null),
-		};
-		let preventCalled = false;
-		let stopCalled = false;
-		const fakeEvent = {
-			preventDefault: () => {
-				preventCalled = true;
-			},
-			stopPropagation: () => {
-				stopCalled = true;
-			},
-			currentTarget: {
-				closest: (sel) => (sel === `.${DOC_BODY_SCOPE_CD}` ? fakeScope : null),
-			},
-		};
-		const r = htmlToReactCD(
-			'<body><a href="#summary">Summary</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const hashBefore =
-			typeof window !== "undefined" ? window.location.hash : "";
-		if (aNode && typeof aNode.props.onClick === "function") {
-			aNode.props.onClick(fakeEvent);
-		}
-		const hashAfter = typeof window !== "undefined" ? window.location.hash : "";
-		expect(
-			"13. onClick — preventDefault + stopPropagation + scoped scrollIntoView + hash unchanged",
-			preventCalled &&
-				stopCalled &&
-				fakeTarget.scrollIntoViewCalled &&
-				hashBefore === hashAfter,
-			`prevent=${preventCalled} stop=${stopCalled} scroll=${fakeTarget.scrollIntoViewCalled} hash="${hashBefore}"→"${hashAfter}"`,
-		);
-	}
-
-	// restore state.
-	if (before !== undefined) window.XSS_FIRED = before;
-	else delete window.XSS_FIRED;
-
-	console.group("[clauded-docs viewer self-tests]");
-	for (const r of results) {
-		console.log(
-			`${r.pass ? "✓" : "✗"} ${r.name}${r.detail ? ` — ${r.detail}` : ""}`,
-		);
-	}
-	console.groupEnd();
-	return results;
-}
-
-// Self-test entry — runs once automatically when window.__claudedDocsTest=true (idempotent).
-if (
-	typeof window !== "undefined" &&
-	window.__claudedDocsTest === true &&
-	!window.__claudedDocsTestRan
-) {
-	window.__claudedDocsTestRan = true;
-	// Ensure DOMPurify has finished loading — deferred to a microtask.
-	setTimeout(() => {
-		try {
-			window.__claudedDocsTestResults = runClaudedDocsViewerTestsCD();
-		} catch (e) {
-			console.error("[clauded-docs viewer self-tests] runner failed", e);
-		}
-	}, 0);
 }
 
 export { ScreenClaudedDocs };

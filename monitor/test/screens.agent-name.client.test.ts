@@ -103,7 +103,7 @@ const NAME_SITES: Array<[string, Record<string, unknown>, string, Record<string,
     onPickStage: () => {}, togglingIds: new Set(), optimisticStatusOverrides: new Map(), onNavigate: () => {},
   }],
   ["Learning suggestion card", learningMod, "ProposalCardI", {
-    row: { id: 7, target_agent: FULL, created_at: "2026-01-01T00:00:00Z" }, onClick: () => {}, onAction: () => {}, pendingActionId: null,
+    row: { id: 7, target_agent: FULL, created_at: "2026-01-01T00:00:00Z" }, onClick: () => {}, onAction: () => {},
   }],
   ["Learning ledger rows", learningMod, "LedgerPlainRowsI", {
     rows: [{ id: 1, agent: FULL, pattern_signature: "sig", discovered_date: "2026-01-01" }],

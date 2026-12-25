@@ -683,6 +683,7 @@ describe("monitor.queue_items relay kind", () => {
   const rows: readonly { name: string; change: ((ids: RelayIds) => Prisma.Sql) | null; error?: RegExp }[] = [
     { name: "accepts a relay from another session naming the relay that set its hop", change: null },
     { name: "accepts a relay at hop 2", change: () => Prisma.sql`"relay_hop" = 2` },
+    { name: "accepts a relay at hop 0 naming a parent", change: () => Prisma.sql`"relay_hop" = 0` },
     { name: "accepts a relay at hop 0 with no parent", change: () => Prisma.sql`"relay_hop" = 0, "relay_parent_id" = NULL` },
     {
       name: "accepts a relay fetched, then delivered",

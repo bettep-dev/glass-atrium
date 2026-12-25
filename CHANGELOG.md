@@ -389,6 +389,67 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- On Learning, a suggestion whose Approve or Reject is still running can no
+  longer be sent again after you act on another suggestion, and only the button
+  you pressed says it is running. An act that does not go through says so on its
+  own card, with the whole reason, or the server's answer under Details when it
+  names none, until the next attempt.
+- The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
+  ran past the drawer's edge on one line.
+- A drawer opened from the ⓘ in a line of small text, as in that lane's head,
+  reads at 15 px like every other drawer. It read at 13 px.
+- A delete or a stage change on the Documents page that is answered late no
+  longer touches another document opened meanwhile. The delete used to close it,
+  and the stage change put the first document in its place. A document opened
+  while its own stage change is on the way shows the new stage.
+- A drawing written as SVG into a Markdown document keeps its scale, gradients
+  and clip paths on the Documents page. It used to be cut off or drawn at the
+  wrong scale, with shapes filled from a gradient left out.
+- Links inside a document work on the Documents page. "Back to top" (`#`) goes
+  to the document's start; it used to leave the page. An entry of a Markdown
+  contents list goes to the heading it names, with the anchors GitHub gives
+  headings; it used to do nothing.
+- Group, Ungroup and the zip download on the Documents page take only documents
+  the list shows. Another Audience starts with no ticks, as another Show filter
+  and a search do, and a ticked document that leaves the list no longer counts.
+  Neither does one inside a folded group; its tick counts again once the group
+  is opened. An act on one document keeps the other ticks and every page read
+  with Show more.
+- An open group on the Documents page shows what an act on one of its documents
+  did. Its rows are read again with the list, so a changed stage, a deleted or
+  an ungrouped document no longer stays as it was until the group is closed and
+  opened. The rows stay on screen while they are read, and a read that fails
+  says so above them.
+- The Dashboard's "Needs you" list announces a new release after an earlier
+  update was applied from the Dashboard, and drops "The last update did not
+  finish" once that version or a later one is installed another way. The newest
+  update job used to decide both, whatever version it was for. An update that
+  failed before it learned its version is hidden only while the install is
+  current: the line returns with the next release.
+- An update started from the Dashboard that the server does not take on says in
+  its "Needs you" row that it could not be started, and why, until the next
+  attempt. The row used to read "An update is ready to apply" beside "Update
+  failed", with the reason nowhere on the page.
+- While the Dashboard starts an update, its "Needs you" row reads "Updating"
+  alone. It used to add the version of the previous update job.
+- On Task results, a "Close caveat" that does not go through says so under its
+  record, with the next step and the server's answer, until the next attempt.
+- Task results shows every record that needs you. In a window with more than 50
+  of them, the ones past the 50th were on no page; they now stand in the "Needs
+  you" list of the page that holds them.
+- Task results no longer shows one time window's figures under another's name,
+  nor the records of one filter under another. While a new choice loads, its
+  cards and the record list read as loading, and a read that fails says so
+  instead of leaving the old figures or records in place.
+- The "Needs you" heading on Task results no longer gives the count of one page
+  as the count of the window: until the window's own count is read it says "on
+  this page", and changing the order keeps the count it has.
+- A link in a record's text on Task results no longer takes you off the page. A
+  link to another site opens in a new tab; one to a place in the text or to a
+  file path, which led to the Dashboard or to a missing page, reads as plain
+  words.
+- The "Needs you" count on Task results follows a caveat closed on the page,
+  where it kept counting the record until the next refresh.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
@@ -418,6 +479,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
+- Leaving Models & budgets with an unsaved edit asks first: a menu item, a link
+  on the page, Back and a typed address all wait for `Keep editing` or
+  `Leave without saving`. Only closing the tab asked before; every other way out
+  dropped the edit. A save that fully succeeds while the question is open closes
+  it and takes you where you were headed; one that ends with a failed or skipped
+  write closes it and keeps you on the screen, with the result shown.
+- A field edited on Models & budgets while a save runs keeps its edit and counts
+  as an unsaved change once the save is done. The save's answer used to
+  overwrite the whole form, under a `Changes saved` toast.
 - A raw source the wiki compile's model declines leaves the backlog when the
   model reports it with the skip line alone. The skip line now carries the
   input's index and counts as one answered input, with or without a
@@ -757,6 +827,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the rate overlay and a fetched document. Python 3.12 and later could read
   such an overlay or fetched document and then stop the cost record when the
   loader wrote it back (`hooks/lib/pricing_loader.py`).
+- A queue session that had received a relay at the last hop could answer no
+  peer for up to a day, not even a fresh question. An answer can now name the
+  relay it answers: the first answer that names a relay received inside the hop
+  window counts that one alone where that is lower. A relay sent at the last hop
+  says in its result that no relay can answer it yet, and the hop refusal states
+  what clears it.
+- A session that writes its id in upper case is the same session to the queue:
+  it can send, its refusals count toward one hourly limit, and its transcript is
+  found.
 
 ### Fixed
 
