@@ -412,6 +412,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Sign out on a phone whose device was removed on the Mac while the page was
   open goes to the sign-in page. It used to say "Sign out failed — try again" on
   every press, though the phone was already signed out.
+- A document or a diagram opened in the monitor while it restarts no longer
+  leaves every later one with the wrong look. The styling and diagram-layout
+  files that did not load are asked for again with the next document or diagram;
+  before, only a full reload of the page brought them back.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
 - A drawer opened from the ⓘ in a line of small text, as in that lane's head,
