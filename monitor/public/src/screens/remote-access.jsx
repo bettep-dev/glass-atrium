@@ -419,19 +419,38 @@ function useEmptyKeyRA(count) {
 	return ref.current.key;
 }
 
+/** The page's one read in flight: a read started later takes its place → an answer older than the page never lands. */
+function usePendingReadRA(setRead) {
+	const pendingRef = useRRA(null);
+	// getLanded, getFailed → what `setRead` takes, a value or an updater
+	const start = useCRA((request, getLanded, getFailed) => {
+		pendingRef.current = request;
+		const settle = (getNext) => (answer) => {
+			if (pendingRef.current !== request) return;
+			pendingRef.current = null;
+			setRead(getNext(answer));
+		};
+		request.then(settle(getLanded), settle(getFailed));
+	}, [setRead]);
+	return { pendingRef, start };
+}
+
 function ScreenRemoteAccess() {
 	const [read, setRead] = useSRA({ status: "loading", data: null, error: null, at: null });
+	const { pendingRef, start } = usePendingReadRA(setRead);
 	const reload = useCRA(() => {
 		setRead((prev) => ({ ...prev, status: "loading" }));
-		readScreenRA().then(
-			(data) => setRead({ status: "ready", data, error: null, at: new Date().toISOString() }),
-			(error) => setRead((prev) => ({ ...prev, status: "failed", error })),
+		start(
+			readScreenRA(),
+			(data) => ({ status: "ready", data, error: null, at: new Date().toISOString() }),
+			(error) => (prev) => ({ ...prev, status: "failed", error }),
 		);
-	}, []);
-	// a missed poll is retried by the next one; the page's own read reports failures
+	}, [start]);
+	// a poll that fails, or is due while another read runs, is left to the next one; the page's own read reports failures
 	const readDevices = useCRA(() => {
-		readDevicesRA().then(({ devices }) => setRead((prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev)), () => undefined);
-	}, []);
+		if (pendingRef.current !== null) return;
+		start(readDevicesRA(), ({ devices }) => (prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev), () => (prev) => prev);
+	}, [pendingRef, start]);
 	useERA(() => reload(), [reload]);
 	return <RemoteAccessPageRA read={read} onReload={reload} onDevicesRead={readDevices} />;
 }
