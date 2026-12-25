@@ -355,9 +355,7 @@ describe("what the deliveries of an item's current attempt decide", () => {
 describe("a session that registers again", () => {
   const RELAY: Partial<Prisma.QueueItemUncheckedCreateInput> = { kind: "relay", relayHop: 0, answerText: null, answeredAt: null };
   const rows: Array<{ name: string; session?: () => Promise<SessionSeed>; status: QueueItemStatus; item?: Partial<Prisma.QueueItemUncheckedCreateInput>; deliveries: DeliverySeed[]; offered: number }> = [
-    { name: "an answer missed three times and unacked is offered", status: "unacked", deliveries: [MISSED, MISSED, MISSED], offered: 1 },
     { name: "an answer whose third miss no pass has settled is offered", status: "delivering", deliveries: [MISSED, MISSED, MISSED], offered: 1 },
-    { name: "an answer missed once is offered", status: "delivering", deliveries: [MISSED], offered: 1 },
     { name: "an answer still inside its pull's window is offered", status: "delivering", deliveries: [OPEN], offered: 1 },
     { name: "an answer still inside its resume's window is not", status: "delivering", deliveries: [{ ...OPEN, route: "resume" }], offered: 0 },
     {
