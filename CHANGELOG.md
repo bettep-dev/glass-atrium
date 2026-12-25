@@ -434,6 +434,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, `Resend to N` locks every recipient it resends to from the
   press on. Pressing `Resend` on a recipient still waiting for its turn used to
   send that one the order twice.
+- On the Queue page, a `Resend` whose connection broke no longer says that the
+  monitor did not answer once the page reads that the item went out again or was
+  received. The line used to stay until you acted on the item again.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

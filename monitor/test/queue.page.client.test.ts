@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
-import { buildSentCopies, FIXTURE_SESSION_IDS, getNotReceivedFixture, getRestFixture, NOT_RECEIVED_ORDER, type QueueFixture } from "./lib/queue-render-fixtures.js";
+import { buildSentCopies, FIXTURE_SESSION_IDS, getAnswerNotReceivedFixture, getNotReceivedFixture, getRestFixture, NOT_RECEIVED_ORDER, type QueueFixture } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -517,6 +517,53 @@ describe("an act on one item beside an act on another", () => {
 
     const shown = getRecipients().map((text) => ({ isReceiptLast: /Received · 05:59$/.test(text), refusal: getRefusal(text) }));
     assert.deepEqual(shown, [{ isReceiptLast: true, refusal: null }, { isReceiptLast: true, refusal: null }, { isReceiptLast: false, refusal: "Refused: the session has ended." }]);
+  });
+
+  describe("a Resend cut off on its way", () => {
+    const NO_ANSWER = /did not answer/;
+    const fixture = getAnswerNotReceivedFixture();
+    const listed = fixture.items.find((one) => one.canResend)!;
+    const notReceivedAnswer = { ...listed, closedAt: listed.answeredAt };
+    const landed = { ...notReceivedAnswer, status: "answered", deviation: null, canResend: false, nextAttempt: notReceivedAnswer.nextAttempt + 1 };
+    const received = { status: "delivered", deviation: null, canResend: false, deliveredAt: "2026-11-13T05:59:00.000Z" };
+    // where the page's next check finds the answer
+    const reads = [
+      { name: "still says so while that Resend is to be made again", item: notReceivedAnswer, isSaid: true },
+      { name: "says nothing more once the answer is on its way again", item: landed, isSaid: false },
+      { name: "says nothing more once the session received the answer", item: { ...landed, ...received }, isSaid: false },
+      { name: "says nothing more once the session received the answer from before the Resend", item: { ...notReceivedAnswer, ...received }, isSaid: false },
+      { name: "says nothing more once the answer went out again and was missed again", item: { ...landed, status: "unacked", deviation: "unacked" as const, canResend: true }, isSaid: false },
+    ];
+    for (const row of reads) {
+      test(row.name, async () => {
+        page.fixture = fixture;
+        page.reply = () => { throw new Error("connection lost"); };
+        await openPage(`#queue?item=${notReceivedAnswer.id}`);
+        await press(/^Resend answer$/);
+        assert.match(document.body.textContent!, NO_ANSWER);
+
+        const isDone = row.item.status === "delivered";
+        page.fixture = { ...fixture, items: fixture.items.flatMap((one) => (one !== listed ? [one] : isDone ? [] : [row.item])) };
+        page.read = (url) => (isDone && url.searchParams.get("kind") === "item" ? { items: [row.item], nextCursor: null } : getRead(url));
+        await checkPage();
+
+        // the picked option's words show on the item's sheet alone → the item is still the one on screen
+        const shown = document.body.textContent!;
+        assert.deepEqual({ isOpen: shown.includes("API 명세 위쪽 안내로"), isSaid: NO_ANSWER.test(shown) }, { isOpen: true, isSaid: row.isSaid });
+      });
+    }
+
+    test("says nothing more under a recipient once its order is on its way again", async () => {
+      page.fixture.orders = notReceived;
+      page.reply = () => { throw new Error("connection lost"); };
+      await openPage();
+      await press("Resend to 3");
+
+      page.fixture.orders = [{ ...copies[0]!, nextAttempt: 2 }, ...notReceived.slice(1)];
+      await checkPage();
+
+      assert.deepEqual(getRecipients().map((text) => NO_ANSWER.test(text)), [false, true, true]);
+    });
   });
 
   // the decision's answer goes out, then the report is marked as read, then the decision is opened again

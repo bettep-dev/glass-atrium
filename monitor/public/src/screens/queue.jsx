@@ -1344,7 +1344,7 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 		opening.current = body.text;
 		return sendMessageQ({ body, names, shots, sendKey, opening, setComposer, setStatus, onSent, onRefused: onSent });
 	}, [setStatus, onSent]);
-	const resend = useCallbackQ((ids) => putResendsQ(ids, sendAction, read), [sendAction, read]);
+	const resend = useCallbackQ((copies) => putResendsQ(copies, sendAction, read), [sendAction, read]);
 	// taken or refused, the loaded orders read again → the copy's row says where it is now, an earlier page's too
 	const act = useCallbackQ(async (id, action, body) => {
 		const isTaken = await sendAction(id, action, body);
@@ -1359,8 +1359,8 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 }
 
 // all at once → every copy is busy from the press on, so none can be pressed again on its way; each keeps its own refusal, the thread re-reads once
-async function putResendsQ(ids, sendAction, read) {
-	const taken = await Promise.all(ids.map((id) => sendAction(id, "resend")));
+async function putResendsQ(copies, sendAction, read) {
+	const taken = await Promise.all(copies.map((copy) => sendAction(copy.id, "resend", {}, copy.nextAttempt)));
 	if (taken.includes(true)) read();
 }
 
@@ -1577,7 +1577,7 @@ function getActionStatusQ(item, action) {
 function useSendQ({ setDrafts, reload, onRetryHarness }) {
 	const [busy, setBusy] = useStateQ(() => new Map());
 	const send = useCallbackQ(
-		(id, action, body) => sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRetryHarness }),
+		(id, action, body, attempt) => sendActionQ({ id, action, body, attempt, setBusy, setDrafts, reload, onRetryHarness }),
 		[setDrafts, reload, onRetryHarness],
 	);
 	return { busy, send };
@@ -1588,22 +1588,25 @@ const REST_BUSY_Q = { isBusy: false, error: null };
 /**
  * One item's part of the page's busy state: its own act running, else its own last refusal, kept until the item is acted on again.
  * A taken act counts as running until a read asked for after it brings the item, or ends before it (getKeptBeyondQ) → no button acts on a state a read has yet to correct.
+ * A Resend cut off on its way may still have landed → its line stands only while that same Resend is to be made: each one the server takes raises the item's next attempt.
  */
 function getItemBusyQ(busy, item) {
 	const own = busy?.get(item.id) ?? REST_BUSY_Q;
+	if (own.cutAttempt !== undefined && (!item.canResend || item.nextAttempt !== own.cutAttempt)) return REST_BUSY_Q;
 	return own.takenAt > item.readStartedAt ? { ...own, isBusy: true } : own;
 }
 
 /**
  * One owner action: a refusal shows on the card and keeps its draft. Taken or refused, the page re-reads at once (spec §4.4).
+ * @param attempt - a Resend alone: the item's next attempt at the press (getItemBusyQ)
  * @returns true once the server took the action
  */
-async function sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRetryHarness }) {
+async function sendActionQ({ id, action, body, attempt, setBusy, setDrafts, reload, onRetryHarness }) {
 	const putBusy = (own) => setBusy((prev) => new Map(prev).set(id, own));
 	putBusy({ isBusy: true, error: null });
 	const answer = await sendOwnerRequestQ(`/items/${id}/${action}`, body ?? {});
 	const isDone = isOkAnswerQ(answer);
-	putBusy(isDone ? { ...REST_BUSY_Q, takenAt: Date.now() } : { isBusy: false, error: getActionErrorQ(answer) });
+	putBusy(isDone ? { ...REST_BUSY_Q, takenAt: Date.now() } : { isBusy: false, error: getActionErrorQ(answer), cutAttempt: answer.status === 0 ? attempt : undefined });
 	reload();
 	if (!isDone) return false;
 	// put off, the item is still open → its draft waits with it
@@ -3253,7 +3256,7 @@ function SheetComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	if (item.status === "open" && item.kind === "decision") return <DecisionComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} acts={acts} />;
 	if (item.status === "open" && item.kind === "report") return <ReportComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
 	const label = item.kind === "decision" ? "Resend answer" : "Resend";
-	const resend = item.canResend ? [{ label, onPress: () => queue.send(item.id, "resend") }] : [];
+	const resend = item.canResend ? [{ label, onPress: () => queue.send(item.id, "resend", {}, item.nextAttempt) }] : [];
 	return <ComposerQ buttons={[...acts, ...resend]} isBusy={isBusy} isInSheet note={error ? <ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ> : null} />;
 }
 
@@ -3265,7 +3268,7 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	// a secret approval is decided by its option alone → no box, no tray
 	const hasBox = !item.scanApproval;
 	const lines = getDecisionLinesQ(item, draft, hasBox ? tray : null, fieldId, usePhoneQ());
-	const resend = item.canResend ? [{ label: "Resend", onPress: () => queue.send(item.id, "resend") }] : [];
+	const resend = item.canResend ? [{ label: "Resend", onPress: () => queue.send(item.id, "resend", {}, item.nextAttempt) }] : [];
 	// the approval line names no one → the name the answer goes to reads as the letterhead's
 	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<FootNameQ session={item.session} />{"."}</>;
 	return (
@@ -4295,7 +4298,7 @@ function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
 				</details>
 			)}
 			{copies.some(isOutside) && list(copies.filter(isOutside))}
-			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.some((copy) => getItemBusyQ(busy, copy).isBusy)} onPress={() => onResend(resendable.map((copy) => copy.id))} />}
+			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.some((copy) => getItemBusyQ(busy, copy).isBusy)} onPress={() => onResend(resendable)} />}
 			{acts.dialog}
 		</>
 	);
@@ -4346,7 +4349,7 @@ function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 				<span className="queue-recipient-name" title={copy.session.name}><ItemSessionNameQ session={copy.session} /></span>
 				{idPrefix !== undefined && <MachineString>{idPrefix}</MachineString>}
 				<RowFactsQ facts={getRecipientFactsQ(copy)} />
-				{copy.canResend && <BusyButtonQ className="btn sm" label="Resend" busyLabel="Resending…" isBusy={isBusy} onPress={() => onResend([copy.id])} />}
+				{copy.canResend && <BusyButtonQ className="btn sm" label="Resend" busyLabel="Resending…" isBusy={isBusy} onPress={() => onResend([copy])} />}
 			</li>
 			{acts.length > 0 && (
 				<li className="queue-recipient-acts">
