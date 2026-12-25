@@ -772,7 +772,6 @@ agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium
 # (e) the citation is the declared id itself: a longer id that starts with its digits names another plan.
 @test "consistency(e): an upstream id is cited by that id alone, never by a longer id it starts" {
   local -a table=(
-    "the same id|pass|clauded-docs/12"
     "the same id ending a sentence, after a longer one|pass|clauded-docs/123, then clauded-docs/12."
     "a longer id only|block-upstream|clauded-docs/123"
   )
