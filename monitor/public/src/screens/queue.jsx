@@ -1370,8 +1370,13 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 
 // all at once → every copy is busy from the press on, so none can be pressed again on its way; each keeps its own refusal, the thread re-reads once
 async function putResendsQ(copies, sendAction, read) {
-	const taken = await Promise.all(copies.map((copy) => sendAction(copy.id, "resend", {}, copy.nextAttempt)));
+	const taken = await Promise.all(copies.map((copy) => putResendQ(copy, sendAction)));
 	if (taken.includes(true)) read();
+}
+
+// one item's Resend, with the attempt it is to make (getItemBusyQ)
+function putResendQ(item, sendAction) {
+	return sendAction(item.id, "resend", {}, item.nextAttempt);
 }
 
 // first page on mount and on every tick change; a read for ticks since changed is dropped
@@ -1515,10 +1520,9 @@ async function getListQ({ setList, getList = () => EMPTY_LIST_Q, land }) {
  */
 function getListAnswersQ(loaded) {
 	const items = loaded?.items ?? [];
-	const first = getStampedItemsQ(`/items?limit=${getReadLimitQ(items.length, LIST_Q.LIMIT, LIST_Q.MAX)}`);
-	if (items.length <= LIST_Q.MAX || loaded.nextCursor !== null) return Promise.all([first]);
-	const lastPosition = Math.max(...items.map((item) => item.queuePosition));
-	return Promise.all([first, getStampedItemsQ(`/items?limit=${LIST_Q.MAX}&after=${lastPosition}`)]);
+	const paths = [`/items?limit=${getReadLimitQ(items.length, LIST_Q.LIMIT, LIST_Q.MAX)}`];
+	if (items.length > LIST_Q.MAX && loaded.nextCursor === null) paths.push(`/items?limit=${LIST_Q.MAX}&after=${Math.max(...items.map((item) => item.queuePosition))}`);
+	return Promise.all(paths.map((path) => getStampedItemsQ(path)));
 }
 
 /**
@@ -1530,14 +1534,13 @@ function getListAnswersQ(loaded) {
  */
 function getMergedDataQ(prev, answer, behind = null) {
 	if (prev === null) return { data: answer, arrived: [], turned: [] };
-	const receipts = new Map(prev.items.map((item) => [item.id, getReceiptQ(item)]));
-	const read = { ...answer, items: putLastQ(answer.items, behind?.items ?? []) };
-	const arrived = read.items.filter((item) => !receipts.has(item.id) && item.status === "open" && (item.kind === "decision" || item.kind === "report"));
-	const turned = read.items.filter((item) => receipts.has(item.id) && receipts.get(item.id) !== "notReceived" && getReceiptQ(item) === "notReceived");
 	const isPast = (item) => answer.nextCursor !== null && item.queuePosition > answer.nextCursor;
-	const data = { ...answer, ...getKeptBeyondQ(prev, read, isPast) };
-	if (behind === null) return { data, arrived, turned };
-	return { data: { ...data, items: putLastQ(data.items, behind.items), nextCursor: behind.nextCursor }, arrived, turned };
+	const merged = { ...answer, ...getKeptBeyondQ(prev, answer, isPast) };
+	const data = behind === null ? merged : { ...merged, items: putLastQ(merged.items, behind.items), nextCursor: behind.nextCursor };
+	const receipts = new Map(prev.items.map((item) => [item.id, getReceiptQ(item)]));
+	const arrived = data.items.filter((item) => !receipts.has(item.id) && item.status === "open" && (item.kind === "decision" || item.kind === "report"));
+	const turned = data.items.filter((item) => receipts.has(item.id) && receipts.get(item.id) !== "notReceived" && getReceiptQ(item) === "notReceived");
+	return { data, arrived, turned };
 }
 
 // the next page's own flight → the page's check landing meanwhile never frees the button for a second press
@@ -3287,7 +3290,7 @@ function SheetComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	if (item.status === "open" && item.kind === "decision") return <DecisionComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} acts={acts} />;
 	if (item.status === "open" && item.kind === "report") return <ReportComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
 	const label = item.kind === "decision" ? "Resend answer" : "Resend";
-	const resend = item.canResend ? [{ label, onPress: () => queue.send(item.id, "resend", {}, item.nextAttempt) }] : [];
+	const resend = item.canResend ? [{ label, onPress: () => putResendQ(item, queue.send) }] : [];
 	return <ComposerQ buttons={[...acts, ...resend]} isBusy={isBusy} isInSheet note={error ? <ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ> : null} />;
 }
 
@@ -3299,7 +3302,7 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	// a secret approval is decided by its option alone → no box, no tray
 	const hasBox = !item.scanApproval;
 	const lines = getDecisionLinesQ(item, draft, hasBox ? tray : null, fieldId, usePhoneQ());
-	const resend = item.canResend ? [{ label: "Resend", onPress: () => queue.send(item.id, "resend", {}, item.nextAttempt) }] : [];
+	const resend = item.canResend ? [{ label: "Resend", onPress: () => putResendQ(item, queue.send) }] : [];
 	// the approval line names no one → the name the answer goes to reads as the letterhead's
 	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<FootNameQ session={item.session} />{"."}</>;
 	return (

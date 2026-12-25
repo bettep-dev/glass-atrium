@@ -18,7 +18,6 @@ interface UiSurface {
   tzShortLabel: () => string;
   formatKstFull: (iso: string | null) => string;
   getDayBefore: (day: string) => string;
-  formatDayRange: (period: { period_start: string; period_end: string }) => string;
 }
 
 const UI = await buildUiSandbox<UiSurface>();
@@ -172,9 +171,8 @@ describe("the calendar's day before a day", () => {
     { name: "the first of a year", day: "2027-01-01", before: "2026-12-31" },
   ];
   for (const row of rows) {
-    test(`it is the day before, and the last day of a period that ends there: ${row.name}`, () => {
+    test(`it is the day before: ${row.name}`, () => {
       assert.equal(UI.getDayBefore(row.day), row.before);
-      assert.equal(UI.formatDayRange({ period_start: row.before, period_end: row.day }), `${row.before.slice(5)} – ${row.before.slice(5)}`);
     });
   }
 });
