@@ -1438,7 +1438,7 @@ model QueueSession {
 ///   - options serialized text ≤ 20000 chars → the route's per-field caps for 9 entries must fit under it
 ///   - answer_code only on a decision, naming one entry's code · next_attempt ≥ 1 · defer_count ≥ 0
 ///   - message ⇔ answer_route message; a message carries no answer text, no approval class, never open or seen
-///   - relay ⇔ from_session_id ⇔ relay_hop; to another session, hop 0..2, body ≤ 4000 chars; no answer record, answer text
+///   - relay ⇔ from_session_id ⇔ relay_hop; to another session, hop 0 or more (its limit: relay.ts → RELAY), body ≤ 4000 chars; no answer record, answer text
 ///     or approval class, never open or seen · parent, fetch and redaction stamps on a relay only
 ///   - relay_redacted_at ⇔ relay_redacted_length (1..4000) · relay_closed_at ⇔ a relay in withdrawn (lapsed)
 ///   - closed_at ⇔ a decision or report not open; stamped by trigger queue_items_set_closed_at (answer time, else the closing write's time)

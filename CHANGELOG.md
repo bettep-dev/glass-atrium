@@ -115,6 +115,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Changed
 
+- Relay limits are higher, the same for every session: 60 copies from one session, 20 to one peer and 120 on the whole Mac in a rolling hour, up from 10, 5 and 30. Relays that follow one another with no owner answer in between are refused after the 24th, up from the third.
 - The self-improvement daemon's log lines name the step they come from: a
   refused or repaired diff reads `DIFF GATE` (or `normalization`), the
   stale-diff regeneration `stale-regen` and `single-regen`, the 401 relabel
