@@ -154,13 +154,13 @@ const RESIGNED_CLAUSES = [
     replaced:
       "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items",
     signed:
-      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items and withdrawal notices per call, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, a wait poll refused unless the session is live for its pid; returns ids and source facts only, no answer and no text, and a notice's source is never the owner; a remote caller could claim another session's answered items and notices",
+      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items, a missed approval past its re-offer limit left out, and withdrawal notices per call, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, a wait poll refused unless the session is live for its pid, a wait poll leaving out a notice with three or more missed deliveries; returns ids and source facts only, no answer and no text, and a notice's source is never the owner; a remote caller could claim another session's answered items and notices",
   },
   {
     route: "POST /api/queue/pending/count",
     replaced: "returns the count and first 200 ids of that session's answered items, claims nothing",
     signed:
-      "returns the count and first 200 ids of that session's answered items and withdrawal notices, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, claims nothing",
+      "returns the count and first 200 ids of that session's answered items, a missed approval past its re-offer limit left out, and of its withdrawal notices with fewer than three missed deliveries, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, claims nothing",
   },
   {
     route: "POST /api/queue/owner/messages/send",
@@ -346,7 +346,7 @@ const RESIGNED_CLAUSES = [
     route: "GET /api/queue/owner/items",
     replaced: "every image view marks whose upload it is, the owner's or the item's own session's",
     signed:
-      "every image view marks whose upload it is, the owner's or the item's own session's; each item also carries whether Remove and whether Send to another session is allowed now, how its session ended, and, on a sent-on item, the number of the item it came from",
+      "every image view marks whose upload it is, the owner's or the item's own session's; each item also carries whether Remove and whether Send to another session is allowed now, how many deliveries of its current attempt its session missed and when the last one lapsed, how its session ended, and, on a sent-on item, the number of the item it came from",
   },
   {
     route: "GET /api/queue/owner/items/:id",
@@ -383,6 +383,31 @@ const RESIGNED_CLAUSES = [
     replaced: "replies with item ids and id prefixes only",
     signed:
       "a sent relay replies with the send id, the hop, whether it is the last hop, item ids and id prefixes only; a refusal with a relay reason code replies with that code and its fixed message, plus the candidates' id prefixes and shown names for an ambiguous recipient, or the scanner's pattern code, null when it names none, for a secret match",
+  },
+  // owner-approved clauses of an item offered again, the pending, pending-count and owner-list ones above included: no sign-off entry covers them yet
+  {
+    route: "GET /api/queue/items/:id",
+    replaced: "stamps a relay's first fetch;",
+    signed:
+      "says whether an earlier delivery of the item went unacknowledged, read from its delivery rows, never from text; stamps a relay's first fetch;",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/resend",
+    replaced: "re-queues one delivery and, for an ended session, lets the sweep start a local claude process again",
+    signed:
+      "re-queues the item for a new round of deliveries, up to three before it counts as not received, or one where it is an approval answered more than an hour ago, plus at most one each time its session returns, and, for an ended session, lets the sweep start a local claude process again",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/remove",
+    replaced: "ends one queue item that has nowhere to go;",
+    signed: "ends one queue item that has nowhere to go or whose session missed a delivery of it;",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/remove",
+    replaced:
+      "the rule is re-checked under the posting session's row lock: for an ended or replaced session an open decision, or an answered, unacked, held, expired or resume-pending decision, report or owner message, and for a live or stale session only an unacked or expired one; a delivery in progress, a relay, an open report, an item a live session still waits on and an item already closed are each refused 409 and nothing is written;",
+    signed:
+      "the rule is re-checked under the posting session's row lock, where the item's deliveries are read too: for an ended or replaced session an open decision, an answered, unacked, held, expired or resume-pending decision, report or owner message, or one whose latest delivery lapsed and is not settled yet, and for a live or stale session only an unacked or expired one, or one with a missed delivery of its current attempt, a later delivery in progress included; any other delivery in progress, a relay, an open report, an item a live session still waits on with no missed delivery and an item already closed are each refused 409 and nothing is written;",
   },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
