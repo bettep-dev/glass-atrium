@@ -13,7 +13,7 @@ import { type LockedSession, type WaitingCount, getClaimableWhere, getWaitingCou
 import { secretRequests } from "./scan-approvals.js";
 
 export const PULL = {
-  // The session fetches then acks right after a pull → a missed window means the process died mid-turn
+  // The session fetches then acks right after a pull → a missed window means the reply was lost or the process died mid-turn
   ACK_WINDOW_MS: 10 * 60_000,
   // Bounded claim per call; the CLI pulls again while items remain
   BATCH_LIMIT: 20,
@@ -48,7 +48,7 @@ const lastWaitPollAt = new Map<string, number>();
 
 /**
  * Claims the caller's own answered items and withdrawal notices (route pull), one Delivery row per claimed item.
- * @param wait - present for a wait poll: refused with 409 unless the row is live for its pid; accepted → the session is waiting
+ * @param wait - present for a wait poll: refused with 409 unless the row is live for its pid; accepted → the session is waiting; a waking read (registry.ts → ClaimableRead)
  */
 export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Promise<PullClaim[]> {
   const claims = await getPrisma().$transaction(async (tx) => {
@@ -56,7 +56,7 @@ export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Pro
     if (wait !== undefined) assertLiveFor(session, wait.pid);
     const sentAt = new Date();
     const items = await tx.queueItem.findMany({
-      where: await getClaimableWhere(tx, sessionId, sentAt),
+      where: await getClaimableWhere(tx, sessionId, sentAt, wait === undefined ? "plain" : "wake"),
       orderBy: { queuePosition: "asc" },
       take: PULL.BATCH_LIMIT,
       select: { id: true, nextAttempt: true, status: true },
@@ -72,7 +72,7 @@ export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Pro
   return claims;
 }
 
-/** The items the caller's pull would claim, as the listener sees them. */
+/** The items the caller's wait poll would claim, as the listener sees them. */
 export interface PendingCount extends WaitingCount {
   /** ascending, the first ANSWERED_IDS_LIMIT → the listener keys its announce bound on the set, not the count */
   answeredItemIds: number[];
@@ -86,8 +86,8 @@ export async function getPendingCount(sessionId: string, poll: WaitPoll): Promis
   const pending = await getPrisma().$transaction(async (tx) => {
     assertLiveFor(await lockOwnSession(tx, sessionId), poll.pid);
     const now = new Date();
-    const count = await getWaitingCount(tx, sessionId, now);
-    const rows = await tx.queueItem.findMany({ where: await getClaimableWhere(tx, sessionId, now), orderBy: { id: "asc" }, take: ANSWERED_IDS_LIMIT, select: { id: true } });
+    const count = await getWaitingCount(tx, sessionId, now, "wake");
+    const rows = await tx.queueItem.findMany({ where: await getClaimableWhere(tx, sessionId, now, "wake"), orderBy: { id: "asc" }, take: ANSWERED_IDS_LIMIT, select: { id: true } });
     return { ...count, answeredItemIds: rows.map((row) => Number(row.id)) };
   });
   putWaitPoll(sessionId, Date.now());

@@ -420,6 +420,7 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - the sent-on answer — the owner's answer to an item another session posted, addressed to this session once its claim is first; the title, body and options stay the other session's words; before a high-impact action, a check that it is still open and its facts unchanged:
     - `scripts/lib/queue-ops.sh` → `queue_get_owner_act_line` (its `received` and `received-approval` lines) · `envelope.ts` → `SUBJECT` (its `sentOn` entry);
     - `### Envelopes and authority`, its sent-on bullet;
+  - the answer offered again — an earlier delivery of it was never acknowledged; a later owner word, a changed fact or an action already done voids it: `scripts/lib/queue-ops.sh` → `queue_get_answer_notes` · `### Envelopes and authority`, its offered-again bullet;
   - the owner-act notice — an item the owner removed, or whose answer the owner sent to another session, approves nothing and orders nothing; drop what was read from it before, and post a new item where the work still needs the owner:
     - `queue_get_owner_act_line` (its `removed` and `sent-on` lines) · `monitor/src/server/queue/items.ts` → `WITHDRAWAL_NOTICE` (its `owner_removed` and `owner_sent_on` entries);
     - `### Untrusted sources`, the bullet under its table · `### Provenance and images`, its notice clause;
@@ -466,5 +467,5 @@ Maintainer-facing material for that rule file and its full text. Nothing here bi
   - their tests: `hooks/test/queue-turn-end-check.bats`.
 - What the turn-start rows rest on:
   - `monitor/src/server/queue/delivery.ts` → `claimOne` claims only an `answered` item and moves it to `delivering`, for `pending` and a wait poll alike;
-  - past `PULL.ACK_WINDOW_MS`, `monitor/src/server/queue/sweep.ts` → `getSettledStatus` settles the item of a session that has not exited as `unacked`: still outside `pending`, still acked by the msg id that wait printed (`delivery.ts` → `ACKABLE`);
+  - past `PULL.ACK_WINDOW_MS`, `monitor/src/server/queue/sweep.ts` → `getSettledStatus` returns the item of a session that has not exited, and a relay of an exited one that has not lapsed, to `answered`, so the next pull claims it under a new msg id; with three or more deliveries of its current attempt missed it settles as `unacked`, outside `pending`, and so does an approval with a missed delivery once an hour has passed since its answer; in either state the msg id that wait printed still acks it (`delivery.ts` → `ACKABLE`);
   - the owner's Resend returns an `unacked` item to `answered`: `monitor/src/server/queue/owner-items.ts` → `RESENDABLE`.

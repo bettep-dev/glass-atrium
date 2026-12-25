@@ -389,6 +389,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An answer lost on its way to a queue session is offered to that session again
+  until three deliveries were missed, an approval only up to one hour after its
+  answer. The Queue page says how many deliveries the session missed and when
+  the last one was, and the owner can remove the item.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its
