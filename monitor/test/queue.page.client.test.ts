@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
-import { FIXTURE_SESSION_IDS, getRestFixture, type QueueFixture } from "./lib/queue-render-fixtures.js";
+import { buildSentCopies, FIXTURE_SESSION_IDS, getRestFixture, type QueueFixture } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -113,6 +113,10 @@ async function type(label: RegExp, text: string): Promise<void> {
   });
 }
 
+const getOptions = () => Array.from(document.querySelectorAll<HTMLInputElement>("input[type=radio]"));
+const getCode = (option: HTMLInputElement) => (option.labels?.[0]?.textContent ?? "").slice(0, 2);
+const pick = (code: string) => React.act(async () => getOptions().find((option) => getCode(option) === code)?.click());
+
 describe("what the owner wrote on an item put off for later", () => {
   const NOTE = "hold this until the Friday release";
   const { items } = getRestFixture();
@@ -120,10 +124,7 @@ describe("what the owner wrote on an item put off for later", () => {
     { name: "a decision's note and picked option", kind: "decision", picks: ["R2"], box: /your own answer or a note/i, later: /^Answer later$/ },
     { name: "a report's order", kind: "report", picks: [], box: /on this report/i, later: /^Read later$/ },
   ];
-  const getOptions = () => Array.from(document.querySelectorAll<HTMLInputElement>("input[type=radio]"));
-  const getCode = (option: HTMLInputElement) => (option.labels?.[0]?.textContent ?? "").slice(0, 2);
   const getPicks = () => getOptions().filter((option) => option.checked).map(getCode);
-  const pick = (code: string) => React.act(async () => getOptions().find((option) => getCode(option) === code)?.click());
 
   for (const row of rows) {
     test(`opened again, the item still holds ${row.name}`, async () => {
@@ -214,5 +215,60 @@ describe("what joins the order box while an order is being sent", () => {
     await type(ORDER_BOX, "see the red box");
     await press(SEND);
     assert.deepEqual(getSent().map((order) => order.attachmentIds), [["image-1"], ["image-2"]]);
+  });
+});
+
+describe("an act on one item beside an act on another", () => {
+  const { items } = getRestFixture();
+  const decision = items.find((one) => one.kind === "decision")!;
+  const report = items.find((one) => one.kind === "report")!;
+  const refuse = (reason: string) => answer({ error: "refused", reason }, 422);
+  const getRefusal = (text: string | null) => /Refused: [^.]+\./.exec(text ?? "")?.[0] ?? null;
+
+  test("Resend to several says under each refused recipient why, and nothing under the taken one", async () => {
+    const names = ["harbor", "quartz", "meadow"] as const;
+    const copies = buildSentCopies(11, { sendId: "9e8d7c6b-5a49-4382-a716-1f0e2d3c4b11", sessionIds: names.map((name) => FIXTURE_SESSION_IDS[name]), text: "rebase on main", images: [] });
+    page.fixture.orders = copies.map((copy) => ({ ...copy, status: "unacked", deviation: "unacked", canResend: true }));
+    page.reply = ({ path }) => {
+      if (path === "/items/11/resend") return refuse("the session has ended");
+      if (path === "/items/12/resend") return refuse("its folder is gone");
+      page.fixture.orders = page.fixture.orders.map((copy) => (copy.id === 13 ? copies[2]! : copy));
+      return answer({ ok: true });
+    };
+    await openPage();
+
+    await press("Resend to 3");
+
+    const recipients = document.querySelector('[aria-label="Recipients"]')?.textContent ?? "";
+    assert.deepEqual(recipients.split(new RegExp(`(?=${names.join("|")})`)).map(getRefusal), ["Refused: the session has ended.", "Refused: its folder is gone.", null]);
+  });
+
+  // the decision's answer goes out, then the report is marked as read, then the decision is opened again
+  async function actOnBoth(getAnswer: () => Response | Promise<Response>): Promise<void> {
+    page.reply = ({ path }) => {
+      if (path === `/items/${decision.id}/answer`) return getAnswer();
+      page.fixture.items = items.filter((one) => one !== report);
+      return answer({ ok: true });
+    };
+    await openPage(`#queue?item=${decision.id}`);
+    await pick("R1");
+    await press(/^Send answer$/);
+    await press(report.title);
+    await press(/^Mark as read$/);
+    await press(decision.title);
+  }
+
+  test("a refused answer still says why once another item was acted on", async () => {
+    await actOnBoth(() => refuse("the code is not one of this item's options"));
+
+    assert.equal(getRefusal(document.body.textContent), "Refused: the code is not one of this item's options.");
+  });
+
+  test("an answer still on its way cannot be sent again after another item was acted on", async () => {
+    await actOnBoth(() => new Promise<Response>(() => undefined));
+
+    await press(/^(Send answer|Sending…)$/);
+
+    assert.deepEqual(page.posts.map(({ path }) => path), [`/items/${decision.id}/answer`, `/items/${report.id}/seen`]);
   });
 });

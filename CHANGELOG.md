@@ -400,6 +400,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, what you type or add in the order box while an order is
   being sent stays there. It used to be erased when the order went out. Only the
   words and images that order carried leave the box, so nothing is sent twice.
+- On the Queue page, a refused act keeps its reason on its own item until you act
+  on that item again. `Resend to N` used to show the last recipient's refusal
+  alone, and acting on another item erased a refusal you had not read. An act
+  still running stays locked too, so an answer cannot be sent a second time.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

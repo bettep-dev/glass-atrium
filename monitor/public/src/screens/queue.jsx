@@ -1337,7 +1337,7 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	return { aim, aimAt, clearAim, focus, thread, read, reread, showEarlier, composer, setText, putError, setImages, send, resend, act };
 }
 
-// one after another → one busy state and one refusal line at a time; the thread re-reads once
+// one after another → each copy waits its turn and keeps its own refusal; the thread re-reads once
 async function putResendsQ(ids, sendAction, read) {
 	let isAnyTaken = false;
 	for (const id of ids) isAnyTaken = (await sendAction(id, "resend")) || isAnyTaken;
@@ -1541,7 +1541,7 @@ function getActionStatusQ(item, action) {
 }
 
 function useSendQ({ setDrafts, reload, onRetryHarness }) {
-	const [busy, setBusy] = useStateQ({ id: null, error: null });
+	const [busy, setBusy] = useStateQ(() => new Map());
 	const send = useCallbackQ(
 		(id, action, body) => sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRetryHarness }),
 		[setDrafts, reload, onRetryHarness],
@@ -1549,9 +1549,11 @@ function useSendQ({ setDrafts, reload, onRetryHarness }) {
 	return { busy, send };
 }
 
-// the page's one busy state as one item reads it: its own act running, its own last refusal
+const REST_BUSY_Q = { isBusy: false, error: null };
+
+// one item's part of the page's busy state: its own act running, else its own last refusal, kept until the item is acted on again
 function getItemBusyQ(busy, id) {
-	return { isBusy: busy?.id === id, error: busy?.error?.id === id ? busy.error.message : null };
+	return busy?.get(id) ?? REST_BUSY_Q;
 }
 
 /**
@@ -1559,10 +1561,11 @@ function getItemBusyQ(busy, id) {
  * @returns true once the server took the action
  */
 async function sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRetryHarness }) {
-	setBusy({ id, error: null });
+	const putBusy = (own) => setBusy((prev) => new Map(prev).set(id, own));
+	putBusy({ isBusy: true, error: null });
 	const answer = await sendOwnerRequestQ(`/items/${id}/${action}`, body ?? {});
 	const isDone = isOkAnswerQ(answer);
-	setBusy({ id: null, error: isDone ? null : { id, message: getActionErrorQ(answer) } });
+	putBusy({ isBusy: false, error: isDone ? null : getActionErrorQ(answer) });
 	reload();
 	if (!isDone) return false;
 	// put off, the item is still open → its draft waits with it
@@ -4252,7 +4255,7 @@ function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
 				</details>
 			)}
 			{copies.some(isOutside) && list(copies.filter(isOutside))}
-			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.includes(busy?.id)} onPress={() => onResend(resendable)} />}
+			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.some((id) => getItemBusyQ(busy, id).isBusy)} onPress={() => onResend(resendable)} />}
 			{acts.dialog}
 		</>
 	);
