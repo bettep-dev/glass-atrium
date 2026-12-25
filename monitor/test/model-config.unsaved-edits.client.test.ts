@@ -291,6 +291,72 @@ describe("leaving the screen with an unsaved edit", () => {
   });
 });
 
+describe("the two questions before an unsaved edit is dropped", () => {
+  const rows = [
+    {
+      name: "leaving the screen",
+      opener: "Wiki",
+      title: "Leave without saving?",
+      body: "Models & budgets holds changes that are not saved. Leaving the screen drops them.",
+      buttons: ["Close details", "Keep editing", "Leave without saving"],
+    },
+    {
+      name: "discarding every edit",
+      opener: "Discard",
+      title: "Discard unsaved changes?",
+      body: "This reverts every field back to the last saved values. Any edits you have not saved will be lost — this cannot be undone.",
+      buttons: ["Close details", "Keep editing", "Discard all unsaved changes"],
+    },
+  ];
+  const askQuestion = async (models: ModelsPage, opener: string): Promise<HTMLElement> => {
+    await models.pressButton(opener);
+    return models.until("the question", () => models.document.querySelector<HTMLElement>('[role="dialog"]'));
+  };
+  const getButtons = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll("button"));
+
+  for (const row of rows) {
+    test(`${row.name}: asks in its own words, the way back before the commit, and opens on no button`, async (t) => {
+      const models = await openModelsPage(t);
+      await models.setField(CAP_FIELD, "9.99");
+
+      const dialog = await askQuestion(models, row.opener);
+
+      assert.equal(dialog.getAttribute("aria-label"), row.title);
+      assert.ok((dialog.textContent ?? "").replace(/\s+/g, " ").includes(row.body), dialog.textContent ?? "");
+      assert.deepEqual(getButtons(dialog).map((button) => button.getAttribute("aria-label") ?? button.textContent), row.buttons);
+      assert.equal(models.document.activeElement?.getAttribute("aria-label"), row.title, "Enter answers nothing by reflex");
+    });
+
+    test(`${row.name}: a press beside the question answers nothing`, async (t) => {
+      const models = await openModelsPage(t);
+      await models.setField(CAP_FIELD, "9.99");
+      const dialog = await askQuestion(models, row.opener);
+
+      await React.act(async () => {
+        for (const type of ["mousedown", "mouseup", "click"]) dialog.parentElement?.dispatchEvent(new models.page.MouseEvent(type, { bubbles: true }));
+      });
+
+      assert.equal(dialog.isConnected, true, "the question still waits for its answer");
+      assert.equal(models.findField(CAP_FIELD)?.value, "9.99");
+    });
+  }
+
+  test("both commits that drop the edit wear one look", async (t) => {
+    const models = await openModelsPage(t);
+    await models.setField(CAP_FIELD, "9.99");
+    const looks: string[] = [];
+
+    for (const row of rows) {
+      const commit = getButtons(await askQuestion(models, row.opener)).at(-1);
+      looks.push(`${commit?.className} | ${commit?.getAttribute("style")}`);
+      await models.pressButton("Keep editing");
+    }
+
+    assert.match(looks[0], /--crit/, "the red outline is drawn");
+    assert.equal(looks[0], looks[1]);
+  });
+});
+
 describe("with nothing unsaved", () => {
   test("an edit typed back to the saved value is left at once, with no question", async (t) => {
     const models = await openModelsPage(t);

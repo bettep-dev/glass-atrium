@@ -178,7 +178,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 |------|------|---------------|
 | Card | `Card` · `CardHead` · `CardInfo` | `.card*` · `.sub-card` |
 | Layout | `SplitRow` · `SplitColumn` | `.split-row*` · `.split-col*` |
-| overlay | `DetailSurface` · `Modal` (= delegates to confirm) · `Popover` | `.detail-*` · `.popover-*` |
+| overlay | `DetailSurface` · `ConfirmDialog` (= its confirm variant) · `Popover` | `.detail-*` · `.popover-*` |
 | Disclosure | `Disclosure` · `DisclosureButton` | `.disclosure` (also on a `summary`) · `.card.is-collapsed` |
 | Badge · status | `Badge` · `StatusDot` | `.pill*` |
 | Agent name | `AgentName` | caller `className` (text only) |
@@ -315,7 +315,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
     - Contrast (on `--surface` · `--elev`): warn ≥ 10.48 · crit ≥ 6.32 (UI 3:1).
   - **System map legend swatch** (`base.css` → `.arch-legend-swatch-warn` / `-crit` / `-count`, the map-legend mark) = the key to the ring: 2px tone border + mark (`!` · `!!` · `!!×N`) + a `--dim` label ("Needs attention" · "Critical" · "N parts in this box need attention"). On the page `--surface` → warn 11.83 · crit 7.14.
   - **Amber badge** (`.pill--warn`, §7.3): `--tint-warn` shell + `⚠` + word, both in ink — the tint alone is 1.43 on `--elev`, so the glyph shape and the word carry it; ink on it ≥ 9.33.
-- **Out of scope — destructive action** (an action role, not a severity; the word = the button label): `.btn.danger` · the red-outline buttons (`DELETE_OUTLINE_STYLE` · `DiscardConfirmMC`) — §7.4.
+- **Out of scope — destructive action** (an action role, not a severity; the word = the button label): `.btn.danger` · the red-outline buttons (`DELETE_OUTLINE_STYLE` · `DESTRUCTIVE_OUTLINE_STYLE`) — §7.4.
 - **Badge 3 role** (`ui.jsx` → `Badge`):
   - `status` — a lifecycle/health state that needs a response. The leading glyph carries the tone, the label is `--dim`. With `glyph` false there is no tone (the label is neutral too).
   - `metadata` — a descriptive attribute (agent-only · md · model id): neutral · no glyph · lowercase.
@@ -330,7 +330,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
     - Allowed hit: categorical fill (`cost.jsx` token-type chart fill · category share bar — `--cat-*` only, §4.3).
     - Allowed hit: the bar atoms themselves (`ui.jsx` → `Bar` fill · `BulletBar` fill and zone bands) — the tone arrives from the caller through `BAR_TONE_VAR`, so each caller's tone is read at its call site under §4.3 (a severity tone only over a stated threshold).
   - finder 1b (full-opacity tone border · stroke · box-shadow): `grep -rnE "(border(-[a-z]+)?|stroke|outline|box-shadow) *: *[^;\"]*rgb\(var\(--(crit|warn|ok|info)\)\)|(border[A-Za-z]*|stroke|boxShadow) *: *[\"'][^\"']*rgb\(var\(--(crit|warn|ok|info)\)\)|stroke=\"rgb\(var\(--(crit|warn|ok|info)\)\)\"" public/src public/styles`.
-    - Allowed hit: the allowed exceptions above (form error · System map ring · legend) · destructive action (`.btn.danger` · `DELETE_OUTLINE_STYLE` · `DiscardConfirmMC`). No chart stroke.
+    - Allowed hit: the allowed exceptions above (form error · System map ring · legend) · destructive action (`.btn.danger` · `DELETE_OUTLINE_STYLE` · `DESTRUCTIVE_OUTLINE_STYLE`). No chart stroke.
   - finder 2 (a label or a number painted with a tone): `grep -rnE "text-(crit|warn|ok|info)\b" public/src` + interpolated classes `grep -rnE 'text-\$\{' public/src`.
     - Compliant hit: the class sits on a glyph, an `Icon` or `SymI`, or it is a tone table or a helper return value that holds the class (`clauded-docs.jsx` → `TONE_TEXT_CLASS_CD`) · an alignment class (`` `text-${align}` ``) · a chart bar's `currentColor`.
     - The only allowed hits that wrap a word are form error messages (`model-config.jsx` field message · save-banner summary · `agents.jsx` name-mismatch message).
@@ -539,9 +539,9 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - Queue screen (`.queue-screen`, its image viewer's bar included; a drawer's own close excluded): a word button carries a 1px edge at rest — the quiet one `--control-edge` too. Hover / pressed walk the edge control edge → `--faint` → `--ink` and the primary's fill `--ink` → `--dim` → `--faint`. Disabled = no fill · `--line` edge · `--faint` label at full opacity. In progress (`aria-busy`) = the rest look at full opacity with the `…ing…` label. Other screens keep the system word button.
 - Every screen: a familiar glyph that is not a commit is an icon button `.btn.ghost.icon`: the glyph alone, 16 in a 32 square, no edge in any state · `--dim` glyph at rest · hover `--tint-select` fill (the sunken fill is 1.05:1 on the card, no shape) + `--ink` glyph · held `--tint-fill`, one step stronger · disabled `--faint` glyph, no fill · an `aria-label` with the act, a `title` with the act and its key (`Back to the list (Esc)`) · the global focus ring · in progress (`aria-busy`, the page header's Refresh) = the turning glyph at the system's half strength, the word `Refreshing…` / `Loading…` under the square and in the tooltip (a phone shows no tooltip, reduced motion no turn), the name unchanged · on a phone (≤640) the square is a 44 target on every route · a drawer's own close keeps the system look. One glyph size: every icon button draws 16; 14 is the glyph that leads a word (`Reset` on the System map, `Delete document`). The square, not the glyph, sits on the line's column edge: a header's Refresh, a card head's ⓘ and a bar's last icon button end on the content column like any other control, so the glyph stands 8 inside it — the edge a hover fill, a focus ring and the 44 target are measured from. Previous / Next (a ledger's pages: `chevron-left` / `chevron-right`; a drawer's records and the Queue's items: `chevron-up` / `chevron-down`) a filter bar's Reset filters (`filter-x`) and a selection bar's Clear selection (`x`) are icon buttons, each named and titled with the words it used to show. A commit, a re-send (`Try again` on a failed upload), `later`, `Show`, `Show more` and `Show earlier` keep their word; on a phone sheet's button row, `later` is the `clock` glyph, named and titled with its words.
 - `.danger`: `--crit` fill + `--elev` knock-out text — 6.32.
-- **red-outline destructive** (§4.2 destructive action): not a `.btn` variant but a screen-local inline style — crit text + crit border, no fill.
+- **red-outline destructive** (§4.2 destructive action): not a `.btn` variant but an inline style — crit text + crit border, no fill.
   - `agents.jsx` → `DELETE_OUTLINE_STYLE` "Delete": 6.32 on the `.btn`'s `--elev` · hover `--sunken` 6.62.
-  - `model-config.jsx` → `DiscardConfirmMC` "Discard changes": `background: transparent` → on the `.detail-foot`'s `--sunken`, rest and hover 6.62.
+  - `ui.jsx` → `DESTRUCTIVE_OUTLINE_STYLE`, `background: transparent` → on what it stands on: the commit of a destructive `ConfirmDialog` ("Leave without saving" · "Discard changes" · "Turn off" · "Remove all devices") on the `.detail-foot`'s `--sunken`, rest and hover 6.62 · `remote-access.jsx` → "Remove" on its row's `--elev` 6.32 · a hovered row's `--sunken` 6.62.
 - Learning suggestion pair (`improvement.jsx` → `ProposalActionsI`) = content-width `.btn sm` ×2 at the row end, `Reject` then `Approve`, words only, no tone.
 - `.sm`: padding 6px 8px (`--space-1_5` × `--space-2`) · `--fs-meta`. `.icon`: a 32×32 square, padding 0.
 - disabled: opacity 0.5 · `not-allowed`. pressed (`aria-pressed="true"`) keeps its resting fill: ink edge + ink text + a leading ✓ glyph, no `--selected-fill` inversion. Every toggle (`.btn[aria-pressed]`) holds the ✓ slot at rest, so pressing never widens it; the quiet toggle (`.btn.ghost`) pressed = ink text + ✓, no edge, no fill.
@@ -583,7 +583,8 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 
 ### 7.8 DetailSurface — drawer · fullscreen · confirm (`.detail-*`)
 
-- The only overlay component. `Modal()` = an alias that delegates to `variant="confirm"`.
+- The only overlay component. `ConfirmDialog` = the question before an act on `variant="confirm"`: the way back first, the commit last · a backdrop press answers nothing · commit = red outline when destructive (§7.4), else primary.
+  - Focus on entry: the panel, or the way back (`isEnteredOnCancel`, the Remote access confirms).
 - **variant**:
 
 | variant | Placement | Dimensions | Entry motion |

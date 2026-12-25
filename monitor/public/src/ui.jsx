@@ -697,7 +697,7 @@ function LoadingStat({ label, source = label.toLowerCase() }) {
 // Shared overlay surface — the variant switches placement only; the interaction contract is single (presentation-only).
 //   drawer     = right slide-in record detail (default)
 //   fullscreen = opaque long-form reading surface (fade)
-//   confirm    = centred small dialog (target of the Modal alias delegation)
+//   confirm    = centred small dialog (a question before an act → ConfirmDialog)
 // Contract: 3 ways to close (X·Esc·backdrop) · focus-trap (entry focus + Tab cycling + trigger restore) ·
 //   body scroll-lock · footer Prev/Next + Arrow bindings when nav is given.
 // Token reuse — z-index/motion/surface colours come from the single tokens.css · base.css SoT (no ad-hoc values).
@@ -989,10 +989,29 @@ function getTopSurface() {
   return openSurfaces.length > 0 ? openSurfaces[openSurfaces.length - 1].entry : null;
 }
 
-// Modal = the confirm variant, open while mounted.
-function Modal({ title, onClose, children, footer }) {
-  return <DetailSurface open={true} onClose={onClose} variant="confirm"
-    title={title} footer={footer}>{children}</DetailSurface>;
+// a red outline with no fill of its own → the act that destroys, short of the filled .btn.danger (design.md §7.4)
+const DESTRUCTIVE_OUTLINE_STYLE = { color: 'rgb(var(--crit))', borderColor: 'rgb(var(--crit))', background: 'transparent' };
+
+/**
+ * The question before an act, open while mounted: the way back first, the commit last, a press outside answers nothing.
+ * @param cancelLabel - the way back's word
+ * @param commit - `label` = the button's word · `busy` = its word while the act runs · `name` = its accessible name, where that says more than the word
+ * @param isDestructive - the commit wears the red outline in place of the primary fill
+ * @param isBusy - the act is running; only the commit says so, every way back stays live
+ * @param isEnteredOnCancel - opens on the way back → Enter never commits by reflex; otherwise on the panel, where Enter answers nothing
+ */
+function ConfirmDialog({ title, cancelLabel = 'Cancel', commit, isDestructive = false, isBusy = false, isEnteredOnCancel = false, onCommit, onCancel, children }) {
+  const cancelRef = useRef(null);
+  // a parent's effect follows its child's → lands after the surface's own mount focus
+  useEffect(() => { if (isEnteredOnCancel) cancelRef.current?.focus(); }, []);
+
+  const look = isDestructive ? { className: 'btn sm', style: DESTRUCTIVE_OUTLINE_STYLE } : { className: 'btn primary sm' };
+  const footer = <>
+    <button ref={cancelRef} type="button" className="btn ghost sm" onClick={onCancel}>{cancelLabel}</button>
+    <button type="button" {...look} aria-label={commit.name} aria-busy={isBusy || undefined} onClick={onCommit}>{isBusy ? commit.busy : commit.label}</button>
+  </>;
+
+  return <DetailSurface open variant="confirm" suppressOutsideClose title={title} onClose={onCancel} footer={footer}>{children}</DetailSurface>;
 }
 
 /**
@@ -3676,7 +3695,7 @@ function resolveOutcomeRate(data) {
 }
 
 window.UI = {
-  Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, Modal, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
+  Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, ConfirmDialog, DESTRUCTIVE_OUTLINE_STYLE, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
   SectionLabel, Table, TableHead, TableRow, TableCell, RowActions, getTableMode, DisclosureChevron, DisclosureButton, getSeverityTone, getWorstTone, SEVERITY_RANK,
   Disclosure, getDisclosureOpen, SplitRow, SPLIT_ROW_RATIOS, SPLIT_ROW_LAYOUTS, SplitColumn,
   getRovingIndex, getRovingTabIndex, ROW_CONTROL_PROPS, getRowKeyAction, getRowFocusProps,
@@ -3706,7 +3725,7 @@ window.UI = {
 
 // The same names as imports — every screen reads them here. window.UI above stays for the readers that are not handed an import: data/health-model.js, CardHead in this file, and the tests that stub it.
 export {
-  Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, Modal, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
+  Icon, Badge, getBadgeCount, EmptyState, Sparkline, MiniBars, Bar, BulletBar, StatusDot, AgentName, getAgentDisplayName, StatRow, StatNotes, DetailSurface, useDismissFocus, Popover, PopoverPanel, getTrapFocusTarget, getInertTargets, setSurfaceOpen, getTopSurface, ConfirmDialog, DESTRUCTIVE_OUTLINE_STYLE, CardHead, CardInfo, Card, CARD_SLOTS, getSlotRows, PageHeader,
   SectionLabel, Table, TableHead, TableRow, TableCell, RowActions, getTableMode, DisclosureChevron, DisclosureButton, getSeverityTone, getWorstTone, SEVERITY_RANK,
   Disclosure, getDisclosureOpen, SplitRow, SPLIT_ROW_RATIOS, SPLIT_ROW_LAYOUTS, SplitColumn,
   getRovingIndex, getRovingTabIndex, ROW_CONTROL_PROPS, getRowKeyAction, getRowFocusProps,

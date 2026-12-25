@@ -1,10 +1,10 @@
 // Remote access — the Mac's own page: whether devices can reach this monitor, the steps that connect one, and the registered devices.
 // Loopback only: its routes answer the Mac page alone (route-classes.ts → remote-admin), so the remote page never lists it.
 import {
-  AbsentValue, AlertCard, Badge, Card, Cluster, DetailField, DetailSurface, Disclosure, DisclosureButton, EmptyState,
-  ErrorDetails, FreshnessStamp, Icon, LoadingPlaceholder, MachineString, NoWrap, PageHeader, QuietButton, RefreshButton,
-  RegionUnavailable, Stack, StatusDot, TONE_GLYPH, Table, TableCell, TableRow, TypeScaleStyle, formatKstDateTime,
-  formatKstTime, getAttachmentName, getFetchError, saveFile,
+  AbsentValue, AlertCard, Badge, Card, Cluster, ConfirmDialog, DESTRUCTIVE_OUTLINE_STYLE, DetailField, Disclosure,
+  DisclosureButton, EmptyState, ErrorDetails, FreshnessStamp, Icon, LoadingPlaceholder, MachineString, NoWrap,
+  PageHeader, QuietButton, RefreshButton, RegionUnavailable, Stack, StatusDot, TONE_GLYPH, Table, TableCell, TableRow,
+  TypeScaleStyle, formatKstDateTime, formatKstTime, getAttachmentName, getFetchError, saveFile,
 } from "../ui.js";
 
 const { useState: useSRA, useEffect: useERA, useCallback: useCRA, useRef: useRRA } = React;
@@ -28,7 +28,6 @@ const CODE_WINDOW_MS_RA = 5 * 60_000;
 const DEVICE_POLL_MS_RA = 5_000;
 // Device takes the slack; the dates and Remove hug their text
 const DEVICE_WIDTHS_RA = [undefined, "1%", "1%", "1%"];
-const DESTRUCTIVE_STYLE_RA = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))", background: "transparent" };
 
 // Galaxy phone: stands in the fold of both path steps
 const SEARCH_LINE_RA = { text: "Different names on your phone? Search Settings for “certificate”." };
@@ -987,7 +986,7 @@ function DeviceTableRA({ devices, pendingId, onRemove }) {
 					<TableCell className="whitespace-nowrap tabular-nums">{formatKstDateTime(device.createdAt)}</TableCell>
 					<TableCell className="whitespace-nowrap tabular-nums">{device.lastSeenAt ? formatKstDateTime(device.lastSeenAt) : <AbsentValue kind="none" />}</TableCell>
 					<TableCell isNumeric>
-						<button type="button" className="btn sm" style={DESTRUCTIVE_STYLE_RA} aria-label={`Remove ${device.label}`}
+						<button type="button" className="btn sm" style={DESTRUCTIVE_OUTLINE_STYLE} aria-label={`Remove ${device.label}`}
 							aria-busy={pendingId === device.id || undefined} onClick={() => onRemove(device)}>
 							{pendingId === device.id ? "Removing…" : "Remove"}
 						</button>
@@ -1059,24 +1058,14 @@ function getOffBodyRA(count) {
 	return `This removes ${count} registered devices; trusted networks stay trusted.`;
 }
 
-function ConfirmRA({ title, commit, isDestructive = false, isBusy, error, onCommit, onCancel, children }) {
-	const cancelRef = useRRA(null);
-	// runs after DetailSurface's own mount focus (a parent's effect follows its child's) → Enter never commits by reflex
-	useERA(() => cancelRef.current?.focus(), []);
-	const footer = (
-		<>
-			<button ref={cancelRef} type="button" className="btn ghost sm" onClick={onCancel}>Cancel</button>
-			<button type="button" className={isDestructive ? "btn sm" : "btn primary sm"} style={isDestructive ? DESTRUCTIVE_STYLE_RA : undefined}
-				aria-busy={isBusy || undefined} onClick={onCommit}>{isBusy ? commit.busy : commit.label}</button>
-		</>
-	);
+function ConfirmRA({ title, commit, isDestructive, isBusy, error, onCommit, onCancel, children }) {
 	return (
-		<DetailSurface open variant="confirm" title={title} onClose={onCancel} footer={footer} suppressOutsideClose>
+		<ConfirmDialog title={title} commit={commit} isDestructive={isDestructive} isBusy={isBusy} isEnteredOnCancel onCommit={onCommit} onCancel={onCancel}>
 			<div className="flex flex-col gap-block">
 				{children}
 				{error && <ActErrorRA error={error} />}
 			</div>
-		</DetailSurface>
+		</ConfirmDialog>
 	);
 }
 

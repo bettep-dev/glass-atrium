@@ -1,8 +1,8 @@
 // App shell — sidebar + screen routing + Tweaks panel
 import {
-  Badge, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount, getDisplayTimezone,
-  getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone,
-  setShellBridge,
+  Badge, ConfirmDialog, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount,
+  getDisplayTimezone, getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession,
+  setDisplayTimezone, setShellBridge,
 } from "./ui.js";
 import { TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
@@ -485,16 +485,10 @@ function useLeaveGuard(active, onMove) {
 }
 
 function LeaveQuestion({ screenLabel, onStay, onLeave }) {
-	const footer = (
-		<>
-			<button type="button" className="btn ghost sm" onClick={onStay}>Keep editing</button>
-			<button type="button" className="btn sm" style={DESTRUCTIVE_STYLE} onClick={onLeave}>Leave without saving</button>
-		</>
-	);
 	return (
-		<DetailSurface open variant="confirm" suppressOutsideClose onClose={onStay} title="Leave without saving?" footer={footer}>
+		<ConfirmDialog title="Leave without saving?" cancelLabel="Keep editing" commit={{ label: "Leave without saving" }} isDestructive onCommit={onLeave} onCancel={onStay}>
 			<p className="text-dim">{`${screenLabel} holds changes that are not saved. Leaving the screen drops them.`}</p>
-		</DetailSurface>
+		</ConfirmDialog>
 	);
 }
 

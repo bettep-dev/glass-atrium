@@ -1,4 +1,4 @@
-// DetailSurface dialog naming: every variant announces its title, and an element title never lands in aria-label.
+// DetailSurface and the ConfirmDialog drawn on it: naming, chrome, focus, dismissal and scroll lock.
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -417,6 +417,64 @@ describe("DetailSurface dismissal", async () => {
 
     assert.deepEqual(refocus, [{ isBackgroundLive: true, overflow: "auto" }]);
   });
+});
+
+describe("ConfirmDialog", async () => {
+  const effects = createEffectReact();
+  const doc = createFakeDocument();
+  const live = await loadScreenModule(UI_SRC, { React: effects.react, document: doc });
+
+  const rows = [
+    { name: "an act at rest", props: {}, commit: { word: "Turn off", busy: undefined, isPrimary: true, isRedOutlined: false } },
+    { name: "a destructive act at rest", props: { isDestructive: true }, commit: { word: "Turn off", busy: undefined, isPrimary: false, isRedOutlined: true } },
+    { name: "a destructive act under way", props: { isDestructive: true, isBusy: true }, commit: { word: "Turning off…", busy: true, isPrimary: false, isRedOutlined: true } },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: the commit comes last and says its state, every way back works, a press outside is none`, () => {
+      const calls: string[] = [];
+      let way = "";
+      const node = { name: "node", querySelectorAll: () => [], contains: () => true, focus: () => undefined };
+      doc.reset();
+      const mounted = effects.mount(
+        () => (live.ConfirmDialog as Component)({
+          title: "Turn off remote access?",
+          commit: { label: "Turn off", busy: "Turning off…" },
+          onCommit: () => calls.push("commit"),
+          onCancel: () => calls.push(way),
+          children: "body",
+          ...row.props,
+        }),
+        () => node,
+      );
+      const tree = renderScreen(mounted.tree) as RenderedNode;
+      const buttons = findNodes(tree, (n) => n.type === "button");
+      const [close, cancel, commit] = buttons;
+      const [scrim] = findNodes(tree, (n) => String(n.props.className).startsWith("detail-overlay"));
+
+      way = "close button";
+      (close.props.onClick as () => void)();
+      way = "Cancel";
+      (cancel.props.onClick as () => void)();
+      way = "backdrop";
+      for (const phase of ["onMouseDown", "onMouseUp", "onClick"]) (scrim.props[phase] as (e: unknown) => void)({ target: scrim, currentTarget: scrim });
+      way = "Esc";
+      doc.dispatch("keydown", { key: "Escape", shiftKey: false });
+      (commit.props.onClick as () => void)();
+      mounted.unmount();
+
+      assert.deepEqual(buttons.map((button) => collectText(button).trim()), ["", "Cancel", row.commit.word]);
+      assert.deepEqual(calls, ["close button", "Cancel", "Esc", "commit"]);
+      assert.deepEqual(
+        {
+          word: collectText(commit).trim(),
+          busy: commit.props["aria-busy"],
+          isPrimary: String(commit.props.className).split(/\s+/).includes("primary"),
+          isRedOutlined: /--crit/.test(JSON.stringify(commit.props.style ?? {})),
+        },
+        row.commit,
+      );
+    });
+  }
 });
 
 describe("DetailSurface scroll lock", async () => {
