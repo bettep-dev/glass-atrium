@@ -51,6 +51,7 @@ interface ScreenModule {
   React: { createElement: (t: unknown, p: unknown, ...children: unknown[]) => unknown };
   [name: string]: unknown;
 }
+type Busy = Map<number, { isBusy: boolean; error: string | null }>;
 
 const screen = (await loadScreenModule(QUEUE_SRC, {
   URLSearchParams,
@@ -58,6 +59,8 @@ const screen = (await loadScreenModule(QUEUE_SRC, {
 })) as ScreenModule;
 // vm-realm values → this realm's prototypes, so deepEqual compares content
 const getPlain = <T>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
+// the page's busy state (queue.busy) with one item's act refused
+const getRefusedBusy = (id: number, error: string): Busy => new Map([[id, { isBusy: false, error }]]);
 const call = <T>(name: string, ...args: unknown[]): T => getPlain((screen[name] as (...a: unknown[]) => T)(...args));
 const render = (name: string, props: unknown): RenderedNode => renderScreen(screen.React.createElement(screen[name] as Component, props)) as RenderedNode;
 // spec §12.6: a sentence the page shows holds at most 12 words — a command or id counts as one, a lone mark (`·`, `/`, `+`) as none
@@ -127,7 +130,7 @@ function buildQueue(overrides: Record<string, unknown> = {}) {
   return {
     calls,
     queue: {
-      busy: { id: null, error: null },
+      busy: new Map(),
       drafts: {},
       setDraft: record("setDraft"),
       later: record("later"),
@@ -475,24 +478,6 @@ describe("sheet state lines", () => {
     });
   }
 
-  test("a dated time carries the display zone's own label, and KST only in Asia/Seoul", () => {
-    const setZone = realUi.setDisplayTimezone as (zone: string) => void;
-    const zoneBefore = (realUi.getDisplayTimezone as () => string)();
-    const rows = [
-      { zone: "Asia/Seoul", text: "2026-11-12 13:05 KST" },
-      { zone: "America/New_York", text: "2026-11-11 23:05 EST" },
-      { zone: "UTC", text: "2026-11-12 04:05 UTC" },
-    ];
-    try {
-      for (const row of rows) {
-        setZone(row.zone);
-        assert.equal(call<string>("getDatedTimeQ", ANSWERED_AT), row.text, row.zone);
-      }
-    } finally {
-      setZone(zoneBefore);
-    }
-  });
-
   test("an item with no answer carries no answer record line", () => {
     const text = collectText(render("CardStateQ", { item: buildItem({ answerRecord: null, isAnsweredOutside: false }) }));
     assert.doesNotMatch(text, /Answered|Replied|Sent as/);
@@ -827,17 +812,17 @@ describe("an owner action's answer", () => {
       },
     })) as ScreenModule;
     let drafts: Record<string, unknown> = { ...draft };
-    let busy: unknown = null;
+    let busy: Busy = new Map();
     const counts = { reload: 0 };
     const isDone = await (module.sendActionQ as (deps: unknown) => Promise<boolean>)({
       id: 41,
       action: "answer",
       body: { code: "R2", text: "keep the shadow DB" },
-      setBusy: (next: unknown) => { busy = next; },
+      setBusy: (next: (prev: Busy) => Busy) => { busy = next(busy); },
       setDrafts: (next: (prev: Record<string, unknown>) => Record<string, unknown>) => { drafts = next(drafts); },
       reload: () => { counts.reload += 1; },
     });
-    return { isDone, drafts: getPlain(drafts), busy: getPlain(busy), posts: getPlain(posts), reloads: counts.reload };
+    return { isDone, drafts: getPlain(drafts), busy: getPlain(busy.get(41)), posts: getPlain(posts), reloads: counts.reload };
   };
 
   test("a taken answer posts the card's body, clears its draft and re-reads the list", async () => {
@@ -853,13 +838,13 @@ describe("an owner action's answer", () => {
       name: "a page-origin refusal keeps the draft and shows on the card",
       status: 403,
       body: { error: "forbidden" },
-      error: { id: 41, message: "The monitor refused this action. Try again." },
+      error: "The monitor refused this action. Try again.",
     },
     {
       name: "a refusal keeps the draft and shows the reason on the card",
       status: 400,
       body: { error: "unknown_option", reason: "the code is not one of this item's options" },
-      error: { id: 41, message: "Refused: the code is not one of this item's options." },
+      error: "Refused: the code is not one of this item's options.",
     },
   ];
   // spec §4.4: a refused act is followed by a read at once, so the refusal line is true when it is read
@@ -868,7 +853,7 @@ describe("an owner action's answer", () => {
       const result = await run(row.status, row.body);
       assert.equal(result.isDone, false);
       assert.deepEqual(result.drafts, draft);
-      assert.deepEqual(result.busy, { id: null, error: row.error });
+      assert.deepEqual(result.busy, { isBusy: false, error: row.error });
       assert.equal(result.reloads, 1);
     });
   }
@@ -886,17 +871,17 @@ describe("a send cut off in transport", () => {
     const module = await loadWith(fetch);
     const draft = { 41: { code: "R2", text: "keep the shadow DB" } };
     let drafts: Record<string, unknown> = { ...draft };
-    let busy: { error: { message: string } | null } = { error: null };
+    let busy: Busy = new Map();
     const counts = { reload: 0 };
     const isDone = await (module.sendActionQ as (deps: unknown) => Promise<boolean>)({
       id: 41,
       action,
       body: action === "answer" ? { code: "R2", text: "keep the shadow DB" } : undefined,
-      setBusy: (next: typeof busy) => { busy = next; },
+      setBusy: (next: (prev: Busy) => Busy) => { busy = next(busy); },
       setDrafts: (next: (prev: Record<string, unknown>) => Record<string, unknown>) => { drafts = next(drafts); },
       reload: () => { counts.reload += 1; },
     });
-    return { isDone, line: busy.error?.message ?? null, sentLines: [], isTextKept: JSON.stringify(drafts) === JSON.stringify(draft), rereads: counts.reload };
+    return { isDone, line: busy.get(41)?.error ?? null, sentLines: [], isTextKept: JSON.stringify(drafts) === JSON.stringify(draft), rereads: counts.reload };
   };
   const runOrder = async (fetch: () => Promise<unknown>) => {
     const module = await loadWith(fetch);
@@ -1034,7 +1019,7 @@ describe("the queue page spaces on role keys only", () => {
   };
   const states = [
     { name: "a loaded list with its bands, a deviation and Show more", node: () => render("QueueListQ", { queue: withList(buildQueue().queue, data.items, data.nextCursor) }) },
-    { name: "a sheet with a refusal", node: () => renderSheet({ item: data.items[0], queue: buildQueue({ busy: { id: null, error: { id: 1, message: "Refused: x." } } }).queue }) },
+    { name: "a sheet with a refusal", node: () => renderSheet({ item: data.items[0], queue: buildQueue({ busy: getRefusedBusy(1, "Refused: x.") }).queue }) },
     {
       name: "the order view with a ticked row, the composer and a refusal",
       node: () => renderOrders({ composer: { text: "rebase on main", isBusy: false, error: "Refused: x." } }, { selectedIds: [SESSION_ID], isEndedShown: true }),
@@ -1090,7 +1075,7 @@ describe("action refusal copy", () => {
 describe("refusal lines", () => {
   const message = "Refused: the item changed state. The list shows where it is now.";
   const rows = [
-    { name: "a refused sheet action", node: () => renderSheet({ item: buildItem({ id: 1 }), queue: buildQueue({ busy: { id: null, error: { id: 1, message } } }).queue }) },
+    { name: "a refused sheet action", node: () => renderSheet({ item: buildItem({ id: 1 }), queue: buildQueue({ busy: getRefusedBusy(1, message) }).queue }) },
     {
       name: "a refused send",
       node: () => renderOrders({ composer: { text: "rebase on main", isBusy: false, error: message } }, { selectedIds: [SESSION_ID] }),
@@ -1541,7 +1526,7 @@ describe("done items in the one list", () => {
     test(`the sheet of an answered decision: ${row.name}`, () => {
       const { queue } = buildQueue();
       const item = buildItem({ answer: { code: "R1" }, answeredAt: "2026-11-12T12:26:40.118Z", ...row.item });
-      const tree = renderSheet({ item, queue: { ...queue, busy: { id: null, error: row.error === null ? null : { id: item.id, message: row.error } } } });
+      const tree = renderSheet({ item, queue: { ...queue, busy: row.error === null ? new Map() : getRefusedBusy(item.id, row.error) } });
       assert.deepEqual(byClass(tree, "card-foot").map((foot) => collectText(foot).replace(/^\W+/, "").trim()), row.foot);
     });
   }
@@ -1549,7 +1534,7 @@ describe("done items in the one list", () => {
   test("the sheet of an item that ended as the owner's act was refused keeps the refusal under its end", () => {
     const message = "Refused: this item is already delivered, seen or withdrawn.";
     const item = doneDecision();
-    const tree = renderSheet({ item, queue: { ...buildQueue().queue, busy: { id: null, error: { id: item.id, message } } }, cliPath: CLI_PATH, isDone: true });
+    const tree = renderSheet({ item, queue: { ...buildQueue().queue, busy: getRefusedBusy(item.id, message) }, cliPath: CLI_PATH, isDone: true });
     const alerts = findNodes(byClass(tree, "card-foot")[0] as RenderedNode, (node) => node.type === "p" && node.props.role === "alert");
     assert.deepEqual(alerts.map((alert) => collectText(alert).endsWith(message)), [true]);
   });
@@ -2326,7 +2311,7 @@ describe("what the sheet shows", () => {
   // the refused answer re-reads the list → the item leaves as the refusal lands, so the left foot still says why nothing was answered
   test("an item that left the queue as the owner's answer was refused keeps the refusal under its left line", () => {
     const message = "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.";
-    const { queue } = buildQueue({ busy: { id: null, error: { id: 3, message } } });
+    const { queue } = buildQueue({ busy: getRefusedBusy(3, message) });
     const tree = render("QueueSheetQ", { queue: { ...withList(queue, [arrived]), sheet: { kind: "left", id: 3, item: held } } });
     const [foot] = byClass(tree, "card-foot");
     const alerts = findNodes(foot, (node) => node.type === "p" && node.props?.role === "alert");
@@ -3569,17 +3554,17 @@ describe("Orders", () => {
     assert.deepEqual(getPlain(resent), [[92]]);
   });
 
-  // the page's one action state (queue.busy) names the copy a resend is for → only that recipient's row shows it
+  // the page's busy state (queue.busy) names the copy a resend is for → only that recipient's row shows it
   const resendStates = [
     {
       name: "in flight → the pressed recipient's Resend and Resend to 2 read Resending… and take no press; the other row's stays",
-      busy: { id: 92, error: null },
+      busy: new Map([[92, { isBusy: true, error: null }]]),
       rows: [["queue-recipient", [["Resend", false, true]], ""], ["queue-recipient", [["Resending…", true, false]], ""]],
       all: [["Resending…", true, false]],
     },
     {
       name: "refused → the reason under that recipient only, every Resend back at rest",
-      busy: { id: null, error: { id: 92, message: "Refused: atrium ended." } },
+      busy: getRefusedBusy(92, "Refused: atrium ended."),
       rows: [["queue-recipient", [["Resend", false, true]], ""], ["queue-recipient", [["Resend", false, true]], ""], ["queue-recipient-refusal", [], "✕ Refused: atrium ended."]],
       all: [["Resend to 2", false, true]],
     },
@@ -3672,14 +3657,6 @@ describe("Orders", () => {
       assert.deepEqual(resent, all[0] ? [row.ids] : []);
     });
   }
-
-  // days are KST days: 15:30Z is already the next day in Seoul
-  test("the thread's day labels group orders by KST day: Today, Yesterday, else the date", () => {
-    const at = (answeredAt: string, id: number) => ({ id, item: { answeredAt }, copies: [] });
-    const entries = [at("2026-11-10T03:00:00.000Z", 1), at("2026-11-11T14:59:00.000Z", 2), at("2026-11-11T15:01:00.000Z", 3), at("2026-11-12T15:30:00.000Z", 4)];
-    const groups = call<Array<{ label: string; entries: Array<{ id: number }> }>>("getDayGroupsQ", entries, new Date("2026-11-12T16:00:00.000Z"));
-    assert.deepEqual(groups.map((group) => [group.label, group.entries.map((entry) => entry.id)]), [["2026-11-10", [1]], ["2026-11-11", [2]], ["Yesterday", [3]], ["Today", [4]]]);
-  });
 
   // spec §9.2 → Label line: every receiving session by name, an ended, not reachable or next-turn one marked bare, its word spoken; none → said, all of it dim
   const labelLines = [
@@ -4790,17 +4767,6 @@ describe("loading and empty states", () => {
 });
 
 describe("Orders after a send", () => {
-  test("a taken send's status line carries the quiet Show to its order, and the box takes the focus back", async () => {
-    const focused: string[] = [];
-    const module = (await loadScreenModule(QUEUE_SRC, {
-      window: { UI: uiStub(), document: { getElementById: (id: string) => ({ focus: () => focused.push(id) }) } },
-      fetch: async () => ({ status: 201, json: async () => ({ sendId: "send-7", items: [{ id: 77, sessionId: SESSION_ID }] }) }),
-    })) as ScreenModule;
-    const statuses: unknown[] = [];
-    await (module.sendMessageQ as (deps: unknown) => Promise<boolean>)({ body: { sessionIds: [SESSION_ID], text: "go" }, names: ["meadow"], setComposer: () => undefined, setStatus: (next: unknown) => statuses.push(next), onSent: () => undefined });
-    assert.deepEqual([getPlain(statuses), focused], [[{ text: "✓ Order sent to meadow", orderId: 77 }], ["queue-order-text"]]);
-  });
-
   test("of the sheet's acts only a sent report's line names an order, the report itself, so its Show opens it", () => {
     const report = buildItem({ id: 61, kind: "report", session: buildSession({ name: "meadow" }) });
     const lines = ["seen", "reply", "later"].map((action) => call("getActionStatusQ", report, action));
@@ -5147,12 +5113,12 @@ describe("the secret-approval card", () => {
         window: { UI: uiStub() },
         fetch: async () => ({ status: 409, json: async () => ({ error: "secret_request_gone" }) }),
       })) as ScreenModule;
-      let busy: unknown = null;
+      let busy: Busy = new Map();
       let reloads = 0;
       const isDone = await (page.sendActionQ as (deps: unknown) => Promise<boolean>)({
-        id: 77, action: "answer", body: { code: "R1" }, setBusy: (next: unknown) => { busy = next; }, setDrafts: () => undefined, reload: () => { reloads += 1; },
+        id: 77, action: "answer", body: { code: "R1" }, setBusy: (next: (prev: Busy) => Busy) => { busy = next(busy); }, setDrafts: () => undefined, reload: () => { reloads += 1; },
       });
-      assert.deepEqual([isDone, getPlain(busy), reloads], [false, { id: null, error: { id: 77, message: GONE_ANSWER } }, 1]);
+      assert.deepEqual([isDone, getPlain(busy.get(77)), reloads], [false, { isBusy: false, error: GONE_ANSWER }, 1]);
     });
 
     // the re-read's list facts → the request ended; the owner's pick of Approve was made on lines no longer there
@@ -5162,7 +5128,7 @@ describe("the secret-approval card", () => {
     ];
     for (const row of rows) {
       test(`after the re-read reads ${row.name}: its line, no plate, Approve closed and unpicked, Send answer quiet, the alert kept`, () => {
-        const { queue } = buildQueue({ drafts: { 77: { code: "R1" } }, busy: { id: null, error: { id: 77, message: GONE_ANSWER } } });
+        const { queue } = buildQueue({ drafts: { 77: { code: "R1" } }, busy: getRefusedBusy(77, GONE_ANSWER) });
         const tree = renderSheet({ item: scanItem({ scanApproval: row.facts }), queue });
         const [approve] = optionInputs(tree);
         const [send] = buttonLabelled(tree, "Send answer");
@@ -5295,9 +5261,9 @@ describe("removing an item and sending its answer on", () => {
       window: { UI: uiStub() },
       fetch: async (url: string, init: { body: string }) => { posts.push({ url, body: JSON.parse(init.body) }); return { status, json: async () => body }; },
     })) as ScreenModule;
-    const state = { item, busy: { id: null, error: null } as unknown };
+    const state = { item, busy: new Map() as Busy };
     const onAct = (id: number, action: string, act: unknown) => (module.sendActionQ as (deps: unknown) => Promise<boolean>)({
-      id, action, body: act, setBusy: (next: unknown) => { state.busy = next; }, setDrafts: () => undefined, reload: () => undefined,
+      id, action, body: act, setBusy: (next: (prev: Busy) => Busy) => { state.busy = next(state.busy); }, setDrafts: () => undefined, reload: () => undefined,
     });
     type Acts = { getButtons: (item: unknown) => Array<{ label: string; onPress: () => void }>; dialog: unknown };
     const use = () => {

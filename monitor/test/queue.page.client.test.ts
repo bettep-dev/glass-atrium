@@ -1,0 +1,695 @@
+// What the owner reads and can do on the mounted Queue page: real React + react-dom on a jsdom document over the
+// shipped client files. Assertions read page text, boxes by their label and controls by their name, never the markup behind them.
+//
+// Runner: npx tsx --test test/queue.page.client.test.ts
+
+import test, { after, afterEach, describe } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import React from "react";
+import { buildSentCopies, FIXTURE_SESSION_IDS, getNotReceivedFixture, getRestFixture, NOT_RECEIVED_ORDER, type QueueFixture } from "./lib/queue-render-fixtures.js";
+import { loadScreenModule } from "./lib/render-screen.js";
+
+type PageWindow = Window & typeof globalThis;
+interface Root {
+  render: (node: unknown) => void;
+  unmount: () => void;
+}
+interface Post {
+  path: string;
+  body: Record<string, unknown>;
+}
+type Reply = (post: Post) => Response | Promise<Response>;
+type Read = (url: URL) => unknown;
+
+// jsdom ships no types → the one constructor used here, typed by hand
+const require = createRequire(import.meta.url);
+const { JSDOM } = require("jsdom") as { JSDOM: new (html: string, options: { url: string }) => { window: PageWindow } };
+
+const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../public/src");
+const ORIGIN = "http://localhost";
+const OWNER_API = "/api/queue/owner";
+
+// react-dom reads the global window (event priority) → the jsdom window stands in for this file's run
+const { window } = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: `${ORIGIN}/#queue` });
+const { document } = window;
+// jsdom lays nothing out → no scroll to follow
+window.Element.prototype.scrollIntoView = () => undefined;
+const host = globalThis as Record<string, unknown>;
+Object.assign(host, { window, document, IS_REACT_ACT_ENVIRONMENT: true });
+const { createRoot } = require("react-dom/client") as { createRoot: (container: unknown) => Root };
+
+const CHECK_MS = 15_000;
+const DEFAULT_ZONE = "UTC";
+const getRestPage = () => ({ check: async () => undefined, root: null, fixture: getRestFixture(), posts: [], reply: () => answer({ ok: true }), read: getRead, now: null });
+const page: { check: () => Promise<void>; root: Root | null; fixture: QueueFixture; posts: Post[]; reply: Reply; read: Read; now: string | null } = getRestPage();
+
+// the screen's clock: the time a test set (page.now), else the machine's
+class PageDate extends Date {
+  constructor(...at: unknown[]) {
+    // a constructor takes one overload of Date → its one-argument form stands for whatever the screen passed
+    super(...((at.length > 0 ? at : [PageDate.now()]) as [number]));
+  }
+
+  static override now(): number {
+    return page.now === null ? Date.now() : Date.parse(page.now);
+  }
+}
+const env = {
+  Date: PageDate,
+  React, window, document, location: window.location, history: window.history, AbortController, URLSearchParams,
+  URL: Object.assign(class extends URL {}, { createObjectURL: () => "blob:picked", revokeObjectURL: () => undefined }),
+  // the page's own next check comes when a test calls for it (checkPage) → every other read is one the test's press started
+  setTimeout: (run: () => Promise<void>, delay: number) => {
+    if (delay === CHECK_MS) page.check = run;
+    return 0;
+  },
+  clearTimeout: () => undefined, setInterval: () => 0, clearInterval: () => undefined,
+  fetch: async (url: string, init?: { method?: string; body?: unknown }) => {
+    const target = new URL(url, ORIGIN);
+    if (init?.method !== "POST") return answer(await page.read(target));
+    const post = { path: getPath(target), body: typeof init.body === "string" ? JSON.parse(init.body) as Post["body"] : {} };
+    page.posts.push(post);
+    return page.reply(post);
+  },
+};
+const { setDisplayTimezone } = (await loadScreenModule(resolve(SRC, "ui.jsx"), env)) as { setDisplayTimezone: (zone: string) => void };
+const ScreenQueue = (await loadScreenModule(resolve(SRC, "screens/queue.jsx"), env)).ScreenQueue as React.FunctionComponent;
+
+afterEach(async () => {
+  await React.act(async () => page.root?.unmount());
+  Object.assign(page, getRestPage());
+  setDisplayTimezone(DEFAULT_ZONE);
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "#queue");
+});
+after(() => {
+  for (const name of ["window", "document", "IS_REACT_ACT_ENVIRONMENT"]) delete host[name];
+});
+
+const restItems = getRestFixture().items;
+const decision = restItems.find((one) => one.kind === "decision")!;
+const report = restItems.find((one) => one.kind === "report")!;
+
+// open reports in queue order, `Report 1.` first
+const buildReports = (count: number) => Array.from({ length: count }, (_, index) => ({ ...report, id: 1001 + index, queuePosition: index + 1, title: `Report ${index + 1}.` }));
+
+const answer = (body: unknown, status = 200) => Response.json(body, { status });
+const neverAnswer = () => new Promise<Response>(() => undefined);
+
+function getPath(url: URL): string {
+  return url.pathname.replace(OWNER_API, "");
+}
+
+function getRead(url: URL): unknown {
+  const { items, sessions, orders, resumes } = page.fixture;
+  const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
+  if (path === "/items") return getItemPage(items, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit")));
+  if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
+  if (path === "/orders") {
+    const ids = url.searchParams.get("sessionIds")?.split(",");
+    return { items: kind === null || kind === "order" ? orders.filter((copy) => ids?.includes(copy.session.id) ?? true) : [], nextCursor: null, refusals: [] };
+  }
+  return path === "/resumes" ? { resumes } : {};
+}
+
+// the server's page: queue order from the cursor on, and the last row's position while more follow
+function getItemPage(items: QueueFixture["items"], after: number, limit: number) {
+  const rest = items.filter((item) => item.queuePosition > after).sort((a, b) => a.queuePosition - b.queuePosition);
+  return { items: rest.slice(0, limit), nextCursor: rest.length > limit ? rest[limit - 1]!.queuePosition : null };
+}
+
+// an answer that lands when the test says so
+function hold<T>(): { held: Promise<T>; land: (value: T) => Promise<void> } {
+  let release: (value: T) => void = () => undefined;
+  const held = new Promise<T>((done) => { release = done; });
+  const land = async (value: T) => {
+    await React.act(async () => release(value));
+    await settle();
+  };
+  return { held, land };
+}
+
+// a slow link for the reads `isHeld` picks: each carries the state it was asked in and lands when the test says so
+function holdReads(isHeld: (url: URL) => boolean): () => Promise<void> {
+  const { held, land } = hold<void>();
+  page.read = async (url) => {
+    const body = getRead(url);
+    if (isHeld(url)) await held;
+    return body;
+  };
+  return land;
+}
+
+// every stubbed answer settles in microtasks → one macrotask lets a whole read, and the reads it starts, land
+const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+
+async function openPage(hash = "#queue"): Promise<void> {
+  window.history.replaceState(null, "", hash);
+  page.root = createRoot(document.getElementById("root"));
+  await React.act(async () => page.root?.render(React.createElement(ScreenQueue)));
+  await settle();
+}
+
+// a check whose reads are held stays open → started, never awaited
+async function checkPage(): Promise<void> {
+  await React.act(async () => { void page.check(); });
+  await settle();
+}
+
+const getName = (control: Element) => (control.getAttribute("aria-label") ?? control.textContent ?? "").trim();
+
+function getControl(name: string | RegExp): HTMLElement {
+  const control = Array.from(document.querySelectorAll<HTMLElement>("button, [role=option], input[type=checkbox]"))
+    .find((one) => (typeof name === "string" ? getName(one).includes(name) : name.test(getName(one))));
+  assert.ok(control, `no control named ${String(name)} on the page`);
+  return control;
+}
+
+async function press(name: string | RegExp): Promise<void> {
+  const control = getControl(name);
+  await React.act(async () => control.click());
+  await settle();
+}
+
+function getBox(label: RegExp): HTMLTextAreaElement {
+  const box = Array.from(document.querySelectorAll("textarea")).find((one) => label.test(one.labels?.[0]?.textContent ?? ""));
+  assert.ok(box, `no box labelled ${String(label)} on the page`);
+  return box;
+}
+
+// every text drawn since the call, one that a later render took away again included
+function watchText(): () => string {
+  const drawn: Array<string | null> = [];
+  const observer = new window.MutationObserver((records) => {
+    for (const { oldValue, addedNodes, removedNodes } of records) drawn.push(oldValue, ...[...addedNodes, ...removedNodes].map((node) => node.textContent));
+  });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+  return () => {
+    observer.disconnect();
+    return [...drawn, document.body.textContent].join("\n");
+  };
+}
+
+const setNativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
+
+async function type(label: RegExp, text: string): Promise<void> {
+  const box = getBox(label);
+  await React.act(async () => {
+    setNativeValue.call(box, text);
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+}
+
+const getOptions = () => Array.from(document.querySelectorAll<HTMLInputElement>("input[type=radio]"));
+const getCode = (option: HTMLInputElement) => (option.labels?.[0]?.textContent ?? "").slice(0, 2);
+const pick = (code: string) => React.act(async () => getOptions().find((option) => getCode(option) === code)?.click());
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+
+async function addImage(label: RegExp, name: string): Promise<void> {
+  const picker = getBox(label).parentElement!.querySelector<HTMLInputElement>("input[type=file]")!;
+  const file = { name, size: 48_211, slice: () => ({ arrayBuffer: async () => PNG.buffer }) };
+  Object.defineProperty(picker, "files", { value: [file], configurable: true });
+  await React.act(async () => { picker.dispatchEvent(new window.Event("change", { bubbles: true })); });
+  await settle();
+}
+
+describe("what the owner wrote on an item put off for later", () => {
+  const NOTE = "hold this until the Friday release";
+  const rows = [
+    { name: "a decision's note and picked option", item: decision, picks: ["R2"], box: /your own answer or a note/i, later: /^Answer later$/ },
+    { name: "a report's order", item: report, picks: [], box: /on this report/i, later: /^Read later$/ },
+  ];
+  const getPicks = () => getOptions().filter((option) => option.checked).map(getCode);
+
+  for (const row of rows) {
+    test(`opened again, the item still holds ${row.name}`, async () => {
+      const { item } = row;
+      // the server moves the item behind every other one
+      page.reply = () => {
+        page.fixture.items = [...restItems.filter((one) => one !== item), { ...item, queuePosition: 900, deferCount: 1 }];
+        return answer({ ok: true });
+      };
+      await openPage(`#queue?item=${item.id}`);
+      for (const code of row.picks) await pick(code);
+      await type(row.box, NOTE);
+
+      await press(row.later);
+      await press(item.title);
+
+      assert.deepEqual(page.posts.map((post) => post.path), [`/items/${item.id}/later`]);
+      assert.deepEqual({ text: getBox(row.box).value, picks: getPicks() }, { text: NOTE, picks: row.picks });
+    });
+  }
+});
+
+const ORDER_BOX = /^New order to /;
+const SEND = /^Send to /;
+const getSent = () => page.posts.filter((post) => post.path === "/messages/send").map(({ body }) => body);
+
+// the first order is answered when the test says so, every later one at once
+function holdFirstSend(): () => Promise<void> {
+  const { held, land } = hold<Response>();
+  let images = 0;
+  page.reply = ({ path }) => {
+    if (path === "/images") return answer({ id: `image-${++images}` }, 201);
+    return getSent().length === 1 ? held : answer({ items: [{ id: 92 }] }, 201);
+  };
+  return () => land(answer({ items: [{ id: 91 }] }, 201));
+}
+
+describe("recipients ticked after an Account filter was left", () => {
+  test("stay ticked when that account's session list lands late, and the order goes to all of them", async () => {
+    const personal = <T extends { profileLabel: string }>(session: T): T => ({ ...session, profileLabel: "personal" });
+    const { items, sessions } = page.fixture;
+    page.fixture.sessions = sessions.map((row) => (row.name === "harbor" ? personal(row) : row));
+    page.fixture.items = items.map((item) => (item.session.name === "harbor" ? { ...item, session: personal(item.session) } : item));
+    const land = holdReads((url) => url.searchParams.get("profile") === "personal" && getPath(url) === "/sessions");
+    await openPage();
+    await press(/^Account/);
+    await press(/^personal$/);
+    await press("Reset filters");
+    for (const name of ["harbor", "quartz"]) await press(`Select ${name}`);
+
+    await land();
+
+    await type(ORDER_BOX, "continue");
+    await press(SEND);
+    assert.deepEqual(getSent().map((order) => order.sessionIds), [[FIXTURE_SESSION_IDS.harbor, FIXTURE_SESSION_IDS.quartz]]);
+  });
+});
+
+describe("Show more on a slow link, with the page's own check answered first", () => {
+  const SHOW_MORE = /^(Show more|Loading…)$/;
+  const all = buildReports(120);
+  const getListed = () => Array.from(document.querySelectorAll("[role=option]")).map((row) => Number(/Report (\d+)\./.exec(getName(row))?.[1]));
+  // `ended` = the first rows that leave the queue before the check reads it, so its page reaches that far into the next one
+  const rows = [
+    { name: "with Show more pressed again", ended: 0, act: () => press(SHOW_MORE) },
+    { name: "with rows of the next page already brought by the check", ended: 5, act: async () => undefined },
+  ];
+  for (const row of rows) {
+    test(`${row.name}, each item is listed once and the button says it is loading until its page lands`, async () => {
+      page.fixture.items = all;
+      const land = holdReads((url) => url.searchParams.has("after"));
+      await openPage();
+      await press("Show more");
+      page.fixture.items = all.slice(row.ended);
+      await checkPage();
+      const label = getName(getControl(SHOW_MORE));
+      await row.act();
+
+      await land();
+
+      assert.deepEqual(getListed(), page.fixture.items.map((item) => item.queuePosition));
+      assert.equal(label, "Loading…");
+    });
+  }
+});
+
+describe("the Orders thread of ticks whose orders are not read yet", () => {
+  const isOrderRead = (url: URL) => getPath(url) === "/orders" && !url.searchParams.has("kind");
+  const LOADING = "Loading orders…";
+  const getEmptyLines = (text: string) => text.match(/No orders to .+? yet/g) ?? [];
+  const getShownLines = () => getEmptyLines(document.body.textContent!);
+
+  // quartz and atrium have no order, harbor has one
+  async function openQuartz(): Promise<void> {
+    page.fixture.orders = page.fixture.orders.filter((copy) => copy.session.name === "harbor");
+    await openPage(`#queue?to=${FIXTURE_SESSION_IDS.quartz}`);
+    assert.deepEqual(getShownLines(), ["No orders to quartz yet"]);
+  }
+
+  const rows = [
+    { name: "a session with no order", ticked: "atrium", lines: ["No orders to atrium and quartz yet"] },
+    { name: "a session with an order", ticked: "harbor", lines: [] },
+  ];
+  for (const row of rows) {
+    test(`ticking ${row.name} beside an empty thread draws no line for both before their answer`, async () => {
+      await openQuartz();
+      const land = holdReads(isOrderRead);
+      const getDrawn = watchText();
+      await press(`Select ${row.ticked}`);
+
+      assert.deepEqual(getEmptyLines(getDrawn()).filter((line) => line.includes(row.ticked)), []);
+      assert.ok(document.body.textContent!.includes(LOADING));
+
+      await land();
+      assert.deepEqual(getShownLines(), row.lines);
+    });
+  }
+
+  test("the page's own check leaves an empty thread's line standing", async () => {
+    await openQuartz();
+    holdReads(isOrderRead);
+    const getDrawn = watchText();
+    await checkPage();
+
+    assert.equal(getDrawn().includes(LOADING), false);
+    assert.deepEqual(getShownLines(), ["No orders to quartz yet"]);
+  });
+
+  test("an order taken after the ticks changed leaves the thread of the new ticks as it stands", async () => {
+    await openQuartz();
+    const land = holdFirstSend();
+    await type(ORDER_BOX, "continue");
+    await press(SEND);
+    await press("Select atrium");
+
+    await land();
+
+    assert.deepEqual(getShownLines(), ["No orders to atrium and quartz yet"]);
+  });
+});
+
+describe("what joins the order box while an order is being sent", () => {
+  const SENT = "continue";
+
+  // the box's text after each change the owner makes · `left` = the words no order has carried yet
+  const rows = [
+    { name: "nothing typed leaves the box empty", typed: [], left: "" },
+    { name: "a new order typed over the sent one stays whole", typed: ["then run the tests"], left: "then run the tests" },
+    { name: "words added after the sent order stay without it", typed: ["continue\nthen run the tests"], left: "then run the tests" },
+    { name: "a new order that opens with the sent words stays whole", typed: ["", "continue on the other branch"], left: "continue on the other branch" },
+    { name: "the sent order typed back as it was is no new order", typed: ["continu", "continue"], left: "" },
+  ];
+  for (const row of rows) {
+    test(`${row.name}, and the next order carries that alone`, async () => {
+      const land = holdFirstSend();
+      await openPage(`#queue?to=${FIXTURE_SESSION_IDS.harbor}`);
+      await type(ORDER_BOX, SENT);
+      await press(SEND);
+      for (const text of row.typed) await type(ORDER_BOX, text);
+
+      await land();
+
+      assert.equal(getBox(ORDER_BOX).value, row.left);
+      await press(SEND);
+      assert.deepEqual(getSent().map((order) => order.text), [SENT, row.left].filter(Boolean));
+    });
+  }
+
+  test("an image added meanwhile stays, the sent one goes, and the next order carries the new one alone", async () => {
+    const getAttached = () => Array.from(document.querySelectorAll('[aria-label="Attached images"] img')).map((image) => image.getAttribute("alt"));
+    const land = holdFirstSend();
+    await openPage(`#queue?to=${FIXTURE_SESSION_IDS.harbor}`);
+    await type(ORDER_BOX, SENT);
+    await addImage(ORDER_BOX, "before.png");
+    await press(SEND);
+    await addImage(ORDER_BOX, "after.png");
+
+    await land();
+
+    assert.deepEqual(getAttached(), ["after.png"]);
+    await type(ORDER_BOX, "see the red box");
+    await press(SEND);
+    assert.deepEqual(getSent().map((order) => order.attachmentIds), [["image-1"], ["image-2"]]);
+  });
+});
+
+describe("an image removed while its order waits for an upload", () => {
+  const orderBox = { hash: `#queue?to=${FIXTURE_SESSION_IDS.harbor}`, box: ORDER_BOX, send: SEND, path: "/messages/send" };
+  const reportBox = { hash: `#queue?item=${report.id}`, box: /on this report/i, send: /^Send order$/, path: `/items/${report.id}/reply` };
+  const stored = () => answer({ id: "image-slow" }, 201);
+  // quick.png is stored before the press, slow.png is answered with `upload` after the removal
+  const rows = [
+    { name: "from the order box, the image still uploading", ...orderBox, removed: "slow.png", upload: stored, left: ["image-quick"] },
+    { name: "from the order box, an image whose upload then fails", ...orderBox, removed: "slow.png", upload: () => answer({ error: "server" }, 500), left: ["image-quick"] },
+    { name: "from a report, an image already uploaded", ...reportBox, removed: "quick.png", upload: stored, left: ["image-slow"] },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: the order goes out without it`, async () => {
+      const slow = hold<Response>();
+      const uploads = [answer({ id: "image-quick" }, 201), slow.held];
+      page.reply = ({ path }) => (path === "/images" ? uploads.shift()! : answer({ items: [{ id: 91 }] }, 201));
+      await openPage(row.hash);
+      await type(row.box, "see the red box");
+      await addImage(row.box, "quick.png");
+      await addImage(row.box, "slow.png");
+      await press(row.send);
+
+      await press(`Remove ${row.removed}`);
+      await slow.land(row.upload());
+
+      const sent = page.posts.filter((post) => post.path !== "/images");
+      assert.deepEqual(sent.map((post) => [post.path, post.body.attachmentIds]), [[row.path, row.left]]);
+    });
+  }
+});
+
+describe("where the owner writes once an order was taken", () => {
+  const ANSWER_BOX = /your own answer or a note/i;
+  // what the owner does while the order is on its way, after pressing Send
+  const rows = [
+    { name: "a decision's answer box the owner went to keeps the caret", move: async () => { await press(decision.title); getBox(ANSWER_BOX).focus(); }, at: ANSWER_BOX },
+    { name: "from the pressed Send the caret returns to the order box", move: async () => undefined, at: ORDER_BOX },
+    { name: "with nothing focused the caret returns to the order box", move: async () => getControl("Sending…").blur(), at: ORDER_BOX },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const land = holdFirstSend();
+      await openPage(`#queue?to=${FIXTURE_SESSION_IDS.harbor}`);
+      await type(ORDER_BOX, "continue");
+      getControl(SEND).focus();
+      await press(SEND);
+      await row.move();
+
+      await land();
+
+      assert.equal(document.activeElement?.id, getBox(row.at).id);
+    });
+  }
+});
+
+describe("an act on one item beside an act on another", () => {
+  const refuse = (reason: string) => answer({ error: "refused", reason }, 422);
+  const getRefusal = (text: string | null) => /Refused: [^.]+\./.exec(text ?? "")?.[0] ?? null;
+
+  // one order to three sessions, on its way · the same order received by none
+  const names = ["harbor", "quartz", "meadow"] as const;
+  const copies = buildSentCopies(11, { sendId: "9e8d7c6b-5a49-4382-a716-1f0e2d3c4b11", sessionIds: names.map((name) => FIXTURE_SESSION_IDS[name]), text: "rebase on main", images: [] });
+  const notReceived = copies.map((copy) => ({ ...copy, status: "unacked" as const, deviation: "unacked" as const, canResend: true }));
+  const getRecipients = () => document.querySelector('[aria-label="Recipients"]')!.textContent!.split(new RegExp(`(?=${names.join("|")})`));
+
+  test("Resend to several says under each refused recipient why, and nothing under the taken one", async () => {
+    page.fixture.orders = notReceived;
+    page.reply = ({ path }) => {
+      if (path === "/items/11/resend") return refuse("the session has ended");
+      if (path === "/items/12/resend") return refuse("its folder is gone");
+      page.fixture.orders = page.fixture.orders.map((copy) => (copy.id === 13 ? copies[2]! : copy));
+      return answer({ ok: true });
+    };
+    await openPage();
+
+    await press("Resend to 3");
+
+    assert.deepEqual(getRecipients().map(getRefusal), ["Refused: the session has ended.", "Refused: its folder is gone.", null]);
+  });
+
+  test("a Resend that failed says nothing more under a recipient whose session received the order after all", async () => {
+    page.fixture.orders = notReceived;
+    page.reply = ({ path }) => {
+      if (path === "/items/11/resend") throw new Error("connection lost");
+      return refuse("the session has ended");
+    };
+    await openPage();
+    await press("Resend to 3");
+
+    page.fixture.orders = [...copies.slice(0, 2).map((copy) => ({ ...copy, status: "delivered" as const, deliveredAt: "2026-11-13T05:59:00.000Z" })), notReceived[2]!];
+    await checkPage();
+
+    const shown = getRecipients().map((text) => ({ isReceiptLast: /Received · 05:59$/.test(text), refusal: getRefusal(text) }));
+    assert.deepEqual(shown, [{ isReceiptLast: true, refusal: null }, { isReceiptLast: true, refusal: null }, { isReceiptLast: false, refusal: "Refused: the session has ended." }]);
+  });
+
+  // the decision's answer goes out, then the report is marked as read, then the decision is opened again
+  async function actOnBoth(getAnswer: () => Response | Promise<Response>): Promise<void> {
+    page.reply = ({ path }) => {
+      if (path === `/items/${decision.id}/answer`) return getAnswer();
+      page.fixture.items = restItems.filter((one) => one !== report);
+      return answer({ ok: true });
+    };
+    await openPage(`#queue?item=${decision.id}`);
+    await pick("R1");
+    await press(/^Send answer$/);
+    await press(report.title);
+    await press(/^Mark as read$/);
+    await press(decision.title);
+  }
+
+  test("a refused answer still says why once another item was acted on", async () => {
+    await actOnBoth(() => refuse("the code is not one of this item's options"));
+
+    assert.equal(getRefusal(document.body.textContent), "Refused: the code is not one of this item's options.");
+  });
+
+  test("an answer still on its way cannot be sent again after another item was acted on", async () => {
+    await actOnBoth(neverAnswer);
+
+    await press(/^(Send answer|Sending…)$/);
+
+    assert.deepEqual(page.posts.map(({ path }) => path), [`/items/${decision.id}/answer`, `/items/${report.id}/seen`]);
+  });
+});
+
+describe("the day an order's band names", () => {
+  // each order by its send time, with the band it stands under
+  const rows = [
+    {
+      name: "early on the day after the 23-hour day", zone: "America/New_York", now: "2026-03-09T04:30:00.000Z",
+      orders: [["2026-03-07T20:00:00.000Z", "2026-03-07"], ["2026-03-08T20:00:00.000Z", "Yesterday"], ["2026-03-09T04:10:00.000Z", "Today"]],
+    },
+    {
+      name: "late on the 25-hour day", zone: "America/New_York", now: "2026-11-02T04:30:00.000Z",
+      orders: [["2026-10-30T19:00:00.000Z", "2026-10-30"], ["2026-10-31T19:00:00.000Z", "Yesterday"], ["2026-11-01T19:00:00.000Z", "Today"]],
+    },
+    {
+      name: "on the first day of a year in the default zone", zone: DEFAULT_ZONE, now: "2027-01-01T00:30:00.000Z",
+      orders: [["2026-12-30T23:59:59.999Z", "2026-12-30"], ["2026-12-31T00:00:00.000Z", "Yesterday"], ["2027-01-01T00:00:00.000Z", "Today"]],
+    },
+    {
+      name: "on the first day of a month in Asia/Seoul", zone: "Asia/Seoul", now: "2027-02-28T15:30:00.000Z",
+      orders: [["2027-02-27T14:59:59.999Z", "2027-02-27"], ["2027-02-27T15:00:00.000Z", "Yesterday"], ["2027-02-28T15:00:00.000Z", "Today"]],
+    },
+  ];
+  const getText = (at: string) => `order of ${at}`;
+
+  function getBand(at: string): string | undefined {
+    const [above] = document.querySelector("[role=log]")!.textContent!.split(getText(at));
+    return above!.match(/Today|Yesterday|(?<!order of )\d{4}-\d{2}-\d{2}/g)?.at(-1);
+  }
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const sent = { sessionIds: [FIXTURE_SESSION_IDS.harbor], images: [] };
+      page.fixture.orders = row.orders.map(([at], index) => ({ ...buildSentCopies(index + 1, { ...sent, sendId: `send-${index}`, text: getText(at!) })[0]!, askedAt: at!, answeredAt: at! })).reverse();
+      page.now = row.now;
+      setDisplayTimezone(row.zone);
+
+      await openPage();
+
+      assert.deepEqual(row.orders.map(([at]) => [at, getBand(at!)]), row.orders);
+    });
+  }
+});
+
+describe("the zone a dated time is labelled with", () => {
+  // read half a year later, when a daylight-saving zone goes by its other name
+  const rows = [
+    { name: "a summer time in a daylight-saving zone", zone: "America/New_York", now: "2027-01-12T12:20:00.000Z", at: "2026-07-12T12:20:00.000Z", text: "2026-07-12 08:20 EDT" },
+    { name: "a winter time in a daylight-saving zone", zone: "America/New_York", now: "2027-05-12T12:20:00.000Z", at: "2026-11-12T12:20:00.000Z", text: "2026-11-12 07:20 EST" },
+    { name: "a summer time in the default zone", zone: DEFAULT_ZONE, now: "2027-01-12T12:20:00.000Z", at: "2026-07-12T12:20:00.000Z", text: "2026-07-12 12:20 UTC" },
+    { name: "a summer time in Asia/Seoul", zone: "Asia/Seoul", now: "2027-01-12T12:20:00.000Z", at: "2026-07-12T12:20:00.000Z", text: "2026-07-12 21:20 KST" },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      page.fixture.items = [{ ...report, askedAt: row.at }];
+      page.now = row.now;
+      setDisplayTimezone(row.zone);
+
+      await openPage(`#queue?item=${report.id}`);
+
+      assert.deepEqual(document.body.textContent!.match(/\d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Z]{2,4}/g), [row.text]);
+    });
+  }
+});
+
+describe("an act the server took, pressed again before the page has read the item since", () => {
+  const [order] = NOT_RECEIVED_ORDER;
+
+  async function sendAnswer(): Promise<void> {
+    await press(decision.title);
+    await pick("R1");
+    await press(/^(Send answer|Sending…)$/);
+  }
+
+  async function markRead(title: string): Promise<void> {
+    await press(title);
+    await press(/^(Mark as read|Sending…)$/);
+  }
+
+  // a report the owner reached by Show more, past the rows a re-read of the list brings (LIST_Q.MAX)
+  const pastCap = { title: "Report 230.", path: "/items/1230" };
+  async function openPastCap(): Promise<void> {
+    page.fixture.items = buildReports(250);
+    await openPage();
+    for (let pages = 0; pages < 2; pages += 1) await press("Show more");
+  }
+
+  const acts = [
+    { name: "an answer", path: `/items/${decision.id}/answer`, run: sendAnswer },
+    { name: "a report marked as read", path: `/items/${report.id}/seen`, run: () => markRead(report.title) },
+    { name: "a resent order", path: `/items/${order!.id}/resend`, run: () => press(/^(Resend|Resending…)$/) },
+  ];
+  const reads: Array<{ name: string; read: Read }> = [
+    { name: "that read is on its way", read: neverAnswer },
+    { name: "that read failed", read: () => { throw new Error("no connection"); } },
+  ];
+  for (const act of acts) {
+    for (const { name, read } of reads) {
+      test(`${act.name} is sent once while ${name}`, async () => {
+        page.fixture = getNotReceivedFixture();
+        page.reply = () => {
+          page.read = read;
+          return answer({ ok: true });
+        };
+        await openPage();
+
+        await act.run();
+        await act.run();
+
+        assert.deepEqual(page.posts.map((post) => post.path), [act.path]);
+      });
+    }
+  }
+
+  const early = [
+    { name: "an answer", open: () => openPage(), path: `/items/${decision.id}/answer`, run: sendAnswer },
+    { name: "a report past the end of the list's re-read, marked as read,", open: openPastCap, path: `${pastCap.path}/seen`, run: () => markRead(pastCap.title) },
+  ];
+  for (const act of early) {
+    test(`${act.name} is sent once when a check asked before it lands after it`, async () => {
+      page.reply = () => {
+        page.read = neverAnswer;
+        return answer({ ok: true });
+      };
+      await act.open();
+      const land = holdReads(() => true);
+      await checkPage();
+      await act.run();
+
+      await land();
+      await act.run();
+
+      assert.deepEqual(page.posts.map((post) => post.path), [act.path]);
+    });
+  }
+
+  test("an item put off for later takes an answer once a check has read it, the read after the act having failed", async () => {
+    page.reply = ({ path }) => {
+      if (path.endsWith("/later")) page.read = () => { throw new Error("no connection"); };
+      return answer({ ok: true });
+    };
+    await openPage(`#queue?item=${decision.id}`);
+    await press(/^Answer later$/);
+    page.read = getRead;
+
+    await checkPage();
+    await sendAnswer();
+
+    assert.deepEqual(page.posts.map((post) => post.path), [`/items/${decision.id}/later`, `/items/${decision.id}/answer`]);
+  });
+
+  test("a report past the end of the list's re-read, put off for later, can be marked as read once the list was read again", async () => {
+    await openPastCap();
+    await press(pastCap.title);
+    await press(/^Read later$/);
+
+    await markRead(pastCap.title);
+
+    assert.deepEqual(page.posts.map((post) => post.path), [`${pastCap.path}/later`, `${pastCap.path}/seen`]);
+  });
+});

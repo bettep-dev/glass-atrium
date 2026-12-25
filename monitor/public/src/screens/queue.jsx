@@ -222,7 +222,7 @@ const FILES_Q = {
 	TEXT_UNREADABLE: "This file's text could not be loaded; download it instead.",
 };
 const PNG_SIGNATURE_Q = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-// shot key → its upload's promise, so a send waits for the uploads still running
+// shot key → its upload's promise, which a send waits for; null once the owner took the image out → that send leaves it behind
 const UPLOADS_Q = new Map();
 
 /**
@@ -281,6 +281,14 @@ async function sendOwnerRequestQ(path, body) {
 	} catch (error) {
 		return { status: 0, data: null, error };
 	}
+}
+
+// a read of items, it and each item stamped with when it was asked for → an act taken after that is not in it (getItemBusyQ)
+async function getStampedItemsQ(path) {
+	const readStartedAt = Date.now();
+	const answer = await sendOwnerRequestQ(path);
+	if (!Array.isArray(answer.data?.items)) return answer;
+	return { ...answer, data: { ...answer.data, readStartedAt, items: answer.data.items.map((item) => ({ ...item, readStartedAt })) } };
 }
 
 function isOkAnswerQ(answer) {
@@ -789,7 +797,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 		sessions.read();
 		onReadQueueCount?.();
 	}, [readList, sessions.read, onReadQueueCount]);
-	const loadMore = useCallbackQ(() => getMoreQ({ list, setList }), [list]);
+	const more = useMoreQ(list, setList);
 	useEffectQ(() => { reload(); }, [reload]);
 	// an act that ends an item → the done part reads with the list, so the item moves to Done Today at that read (spec §4.6)
 	const reloadWithDone = useCallbackQ(() => { reload(); done.reread(); }, [reload, done.reread]);
@@ -806,7 +814,7 @@ function useQueueStateQ({ onRetryHarness, onReadQueueCount }) {
 	const [view, setView] = useDeskViewQ();
 	const openOrderRow = useOrderRowQ({ list, setCurrentId, sessions, orders, setView });
 	return {
-		list, done, relays, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, loadMore, groups, sheet, steps,
+		list, done, relays, sessions, orders, drafts, setDraft, setImages, filter, setFilter, reload, rereadLists, ...more, groups, sheet, steps,
 		selectedId: currentId, selectRow, setSeen, back: closeSheet, openOrderRow, view, setView, status, ...actions, ...ticks,
 	};
 }
@@ -1127,7 +1135,8 @@ function useSessionsStateQ(profile, onDropped) {
 	latestIds.current = selectedIds;
 	useEffectQ(() => { setHashStateQ({ to: selectedIds.join(",") }); }, [selectedIds]);
 	const [isEndedShown, setEndedShown] = useStateQ(false);
-	const read = useCallbackQ(() => getSessionsQ({ profile, setRegion, getIds: () => latestIds.current, setSelectedIds, onDropped }), [profile, onDropped]);
+	const latestRequest = useRefQ(null);
+	const read = useCallbackQ(() => getSessionsQ({ profile, latestRequest, setRegion, getIds: () => latestIds.current, setSelectedIds, onDropped }), [profile, onDropped]);
 	const toggle = useCallbackQ((id) => setSelectedIds((ids) => putToggledIdQ(ids, id)), []);
 	const clear = useCallbackQ(() => setSelectedIds([]), []);
 	return { region, read, selectedIds, setSelectedIds, toggle, clear, isEndedShown, setEndedShown };
@@ -1138,12 +1147,17 @@ function getTicksFromHashQ() {
 	return getHashStateQ().to.split(",").filter(Boolean);
 }
 
-// a read drops the ticks on rows it no longer lists or that turned unselectable; a listed one that stopped taking orders is said
-async function getSessionsQ({ profile, setRegion, getIds, setSelectedIds, onDropped }) {
+/**
+ * A read drops the ticks on rows it no longer lists or that turned unselectable; a listed one that stopped taking orders is said.
+ * @param latestRequest - ref holding the newest read: an older one's answer, for an account left since, touches neither the list nor the ticks
+ */
+async function getSessionsQ({ profile, latestRequest = { current: null }, setRegion, getIds, setSelectedIds, onDropped }) {
 	const request = {};
+	latestRequest.current = request;
 	setRegion((state) => putRegionRequest(state, profile, request));
 	const query = profile ? `?${new URLSearchParams({ profile })}` : "";
 	const answer = await sendOwnerRequestQ(`/sessions${query}`);
+	if (latestRequest.current !== request) return;
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.sessions)) {
 		const dropped = getDroppedNoteQ(getIds(), answer.data.sessions);
 		if (dropped !== null) onDropped(dropped);
@@ -1235,15 +1249,17 @@ function getSessionStateLabelQ(row) {
 }
 
 /**
- * One order to every target, all or nothing: a taken send empties the box and keeps the ticks, so the next line goes to the same sessions;
+ * One order to every target, all or nothing: a taken send leaves the box what joined it meanwhile and keeps the ticks, so the next line goes to the same sessions;
  * a refusal keeps the text and shows in the note slot.
  * @param names - the targets' names, for the list's status line
  * @param onSent - re-reads the list and the thread, so the new order shows
  * @param onRefused - re-reads the page and the thread, so the refusal line meets the state it names (spec §4.4)
  * @param sendKey - the ref holding the composed order's key across sends (postOrderQ)
+ * @param opening - the ref holding the sent text while the box still opens with it, null once written over (useOrdersQ)
+ * @param pressedFrom - what held the focus at the press (putOrderFocusQ)
  * @returns true once the server took the send
  */
-async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, setComposer, setStatus, onSent, onRefused }) {
+async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, opening = { current: null }, pressedFrom = window.document?.activeElement, setComposer, setStatus, onSent, onRefused }) {
 	setComposer((prev) => ({ ...prev, isBusy: true, error: null }));
 	const ids = await getStoredIdsQ(shots);
 	if (ids === null) {
@@ -1252,15 +1268,32 @@ async function sendMessageQ({ body, names, shots = [], sendKey = { current: null
 	}
 	const answer = await postOrderQ(getImageBodyQ(body, ids), sendKey);
 	if (isOkAnswerQ(answer)) {
-		setComposer(() => EMPTY_COMPOSER_Q);
+		const sent = { text: body.text, shots, isOpening: opening.current !== null };
+		setComposer((prev) => getUnsentComposerQ(prev, sent));
 		setStatus({ text: getOrderSentStatusQ(names), orderId: answer.data?.items?.[0]?.id ?? null });
-		window.document?.getElementById(ORDERS_Q.BOX_ID)?.focus();
+		putOrderFocusQ(pressedFrom);
 		onSent();
 		return true;
 	}
 	setComposer((prev) => ({ ...prev, isBusy: false, error: getSendErrorQ(answer) }));
 	onRefused?.();
 	return false;
+}
+
+// back to the order box for the next line; a control the owner moved to while the order was sent keeps the focus
+function putOrderFocusQ(pressedFrom) {
+	const { document } = window;
+	if ([document?.body, pressedFrom].includes(document?.activeElement)) document?.getElementById(ORDERS_Q.BOX_ID)?.focus();
+}
+
+/**
+ * The order box once its order was taken: only what that order did not carry → nothing written meanwhile is lost, nothing goes out twice.
+ * @param sent - `{ text, shots, isOpening }`: what the order carried; `isOpening` → the box has opened with that text ever since, so what follows it is new
+ */
+function getUnsentComposerQ({ text, error, images = [] }, sent) {
+	const unsentText = sent.isOpening || text === sent.text ? text.slice(sent.text.length).trimStart() : text;
+	const unsentImages = images.filter((shot) => !sent.shots.some((one) => one.key === shot.key));
+	return { ...EMPTY_COMPOSER_Q, text: unsentText, error, ...(unsentImages.length > 0 ? { images: unsentImages } : {}) };
 }
 
 // the key names another order, or an order sent more than a day ago → spent, never sent again
@@ -1296,14 +1329,21 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	const [aim, setAim] = useStateQ(null);
 	const [composer, setComposer] = useStoredStateQ(DRAFT_STORE_Q.ORDER, EMPTY_COMPOSER_Q, getKeptDraftQ);
 	const { thread, read, showEarlier, reread } = useThreadQ({ selectedIds });
-	const setText = useCallbackQ((text) => setComposer((prev) => ({ ...prev, text, error: null })), []);
+	const opening = useRefQ(null);
+	const setText = useCallbackQ((text) => {
+		if (opening.current !== null && !text.startsWith(opening.current)) opening.current = null;
+		setComposer((prev) => ({ ...prev, text, error: null }));
+	}, []);
 	const putError = useCallbackQ((error) => setComposer((prev) => ({ ...prev, error })), []);
 	const setImages = useCallbackQ((update) => setComposer((prev) => ({ ...prev, images: update(prev.images ?? []) })), []);
 	const onSent = useCallbackQ(() => { reload(); read(); }, [reload, read]);
 	// ponytail: page memory only → a reload drops the key (the reloaded thread shows a landed order); keep it in the draft store if reloads re-send
 	const sendKey = useRefQ(null);
 	// a send cut off may still have landed → a refusal re-reads the thread too, so a landed order shows before a second send
-	const send = useCallbackQ((body, names, shots) => sendMessageQ({ body, names, shots, sendKey, setComposer, setStatus, onSent, onRefused: onSent }), [setStatus, onSent]);
+	const send = useCallbackQ((body, names, shots) => {
+		opening.current = body.text;
+		return sendMessageQ({ body, names, shots, sendKey, opening, setComposer, setStatus, onSent, onRefused: onSent });
+	}, [setStatus, onSent]);
 	const resend = useCallbackQ((ids) => putResendsQ(ids, sendAction, read), [sendAction, read]);
 	// taken or refused, the loaded orders read again → the copy's row says where it is now, an earlier page's too
 	const act = useCallbackQ(async (id, action, body) => {
@@ -1318,7 +1358,7 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	return { aim, aimAt, clearAim, focus, thread, read, reread, showEarlier, composer, setText, putError, setImages, send, resend, act };
 }
 
-// one after another → one busy state and one refusal line at a time; the thread re-reads once
+// one after another → each copy waits its turn and keeps its own refusal; the thread re-reads once
 async function putResendsQ(ids, sendAction, read) {
 	let isAnyTaken = false;
 	for (const id of ids) isAnyTaken = (await sendAction(id, "resend")) || isAnyTaken;
@@ -1332,14 +1372,17 @@ async function putResendsQ(ids, sendAction, read) {
  * scoped by the ticks and, for kind `item`, the account.
  */
 function useThreadQ({ selectedIds, kind = "order", profile = "" }) {
-	const [thread, setThread] = useStateQ(EMPTY_THREAD_Q);
+	const [held, setHeld] = useStateQ(EMPTY_THREAD_Q);
 	const ticks = selectedIds.join(",");
 	const key = `${ticks}|${profile}`;
 	const latest = useRefQ(key);
 	latest.current = key;
+	// a status is true only for the scope it was read for → another scope reads as loading from its first render
+	const thread = held.key === key ? held : { ...held, status: "loading" };
+	const setThread = (update) => { if (latest.current === key) setHeld((prev) => ({ ...update(prev), key })); };
 	const latestThread = useRefQ(thread);
 	latestThread.current = thread;
-	const scope = { ids: ticks ? ticks.split(",") : [], kind, profile, setThread, isCurrent: () => latest.current === key };
+	const scope = { ids: ticks ? ticks.split(",") : [], kind, profile, setThread };
 	const read = useCallbackQ(() => getThreadQ({ ...scope, before: null }), [key]);
 	useEffectQ(() => { read(); }, [read]);
 	const showEarlier = useCallbackQ(() => getThreadQ({ ...scope, before: thread.nextCursor }), [key, thread.nextCursor]);
@@ -1352,11 +1395,10 @@ function useThreadQ({ selectedIds, kind = "order", profile = "" }) {
  * @param isQuiet - the page's own re-read: no loading state, a failure keeps the thread as it stands, and no loaded order leaves
  * @param land - a set of reads' meeting point (getLandingQ): the answer waits there before it joins the thread
  */
-async function getThreadQ({ ids, before, setThread, isCurrent = () => true, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "", land }) {
+async function getThreadQ({ ids, before, setThread, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "", land }) {
 	if (!isQuiet) setThread((prev) => ({ ...prev, status: "loading" }));
-	const answer = await sendOwnerRequestQ(`/orders?${getOrdersQueryQ({ ids, before, limit, kind, profile })}`);
+	const answer = await getStampedItemsQ(`/orders?${getOrdersQueryQ({ ids, before, limit, kind, profile })}`);
 	await land?.();
-	if (!isCurrent()) return;
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
 		return setThread((prev) => ({ status: "ready", hasRead: true, ...getReadThreadQ(prev, answer.data, before, isQuiet), error: null }));
 	}
@@ -1369,7 +1411,7 @@ async function getThreadQ({ ids, before, setThread, isCurrent = () => true, limi
 function getReadThreadQ(prev, page, before, isQuiet) {
 	const refusals = page.refusals ?? [];
 	if (before !== null) {
-		return { items: putEarlierPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: [...refusals, ...(prev.refusals ?? [])], refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
+		return { items: putNextPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: [...refusals, ...(prev.refusals ?? [])], refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
 	}
 	if (isQuiet) return { ...getKeptBeyondQ(prev, page, () => true), refusals: [...refusals, ...getRefusalsBeyondQ(prev.refusals ?? [], page)], refusalCutAt: prev.refusalCutAt ?? null };
 	return { items: page.items, nextCursor: page.nextCursor ?? null, refusals, refusalCutAt: getRefusalCutAtQ(page) };
@@ -1391,11 +1433,12 @@ function getRefusalsBeyondQ(refusals, page) {
 
 /**
  * A re-read merged into what is loaded (spec §4.4): rows the read covers take its state; loaded rows past its end stay, and while any stay the loaded cursor stays.
+ * A row that stays takes the read's stamp alone: a row past the read's cap is in no re-read → its own stamp would keep it locked after an act (getItemBusyQ).
  * @param isPast - a loaded row the read did not return lies past its end
  */
 function getKeptBeyondQ(prev, read, isPast) {
 	const ids = new Set(read.items.map((item) => item.id));
-	const beyond = prev.items.filter((item) => !ids.has(item.id) && isPast(item));
+	const beyond = prev.items.filter((item) => !ids.has(item.id) && isPast(item)).map((item) => ({ ...item, readStartedAt: read.readStartedAt }));
 	return { items: [...read.items, ...beyond], nextCursor: beyond.length > 0 ? prev.nextCursor : read.nextCursor ?? null };
 }
 
@@ -1414,7 +1457,8 @@ function getOrdersQueryQ({ ids, before, limit, kind, profile }) {
 	return query.toString();
 }
 
-function putEarlierPageQ(items, page) {
+// a re-read may have brought rows of this page already → each row stands once
+function putNextPageQ(items, page) {
 	const ids = new Set(items.map((item) => item.id));
 	return [...items, ...page.filter((item) => !ids.has(item.id))];
 }
@@ -1441,7 +1485,7 @@ function useFilterQ() {
  */
 async function getListQ({ setList, getList = () => EMPTY_LIST_Q, land }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
-	const answer = await sendOwnerRequestQ(`/items?limit=${getReadLimitQ(getList().data?.items.length ?? 0, LIST_Q.LIMIT, LIST_Q.MAX)}`);
+	const answer = await getStampedItemsQ(`/items?limit=${getReadLimitQ(getList().data?.items.length ?? 0, LIST_Q.LIMIT, LIST_Q.MAX)}`);
 	await land?.();
 	const prev = getList();
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
@@ -1470,15 +1514,25 @@ function getMergedDataQ(prev, answer) {
 	return { data: { ...answer, ...getKeptBeyondQ(prev, answer, isPast) }, arrived, turned };
 }
 
+// the next page's own flight → the page's check landing meanwhile never frees the button for a second press
+function useMoreQ(list, setList) {
+	const [isMoreBusy, setMoreBusy] = useStateQ(false);
+	const loadMore = useCallbackQ(async () => {
+		setMoreBusy(true);
+		await getMoreQ({ list, setList });
+		setMoreBusy(false);
+	}, [list]);
+	return { loadMore, isMoreBusy };
+}
+
 // Show more → the next page after the cursor joins the loaded list; a refused read → the page failure card with Retry
 // ponytail: a re-read covers the loaded rows up to the read's cap (getReadLimitQ), rows past it keep their last state until reached; upgrade = server-side filters
 async function getMoreQ({ list, setList }) {
 	const cursor = list.data?.nextCursor;
 	if (cursor === null || cursor === undefined) return;
-	setList((prev) => ({ ...prev, status: "loading" }));
-	const answer = await sendOwnerRequestQ(`/items?limit=${LIST_Q.LIMIT}&after=${cursor}`);
+	const answer = await getStampedItemsQ(`/items?limit=${LIST_Q.LIMIT}&after=${cursor}`);
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
-		const append = (prev) => ({ ...prev.data, items: [...prev.data.items, ...answer.data.items], nextCursor: answer.data.nextCursor });
+		const append = (prev) => ({ ...prev.data, items: putNextPageQ(prev.data.items, answer.data.items), nextCursor: answer.data.nextCursor });
 		return setList((prev) => ({ ...prev, status: "ready", data: append(prev), error: null, readAt: new Date().toISOString() }));
 	}
 	setList((prev) => ({ ...prev, status: "error", error: getReadFailureQ(answer) }));
@@ -1522,7 +1576,7 @@ function getActionStatusQ(item, action) {
 }
 
 function useSendQ({ setDrafts, reload, onRetryHarness }) {
-	const [busy, setBusy] = useStateQ({ id: null, error: null });
+	const [busy, setBusy] = useStateQ(() => new Map());
 	const send = useCallbackQ(
 		(id, action, body) => sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRetryHarness }),
 		[setDrafts, reload, onRetryHarness],
@@ -1530,9 +1584,15 @@ function useSendQ({ setDrafts, reload, onRetryHarness }) {
 	return { busy, send };
 }
 
-// the page's one busy state as one item reads it: its own act running, its own last refusal
-function getItemBusyQ(busy, id) {
-	return { isBusy: busy?.id === id, error: busy?.error?.id === id ? busy.error.message : null };
+const REST_BUSY_Q = { isBusy: false, error: null };
+
+/**
+ * One item's part of the page's busy state: its own act running, else its own last refusal, kept until the item is acted on again.
+ * A taken act counts as running until a read asked for after it brings the item, or ends before it (getKeptBeyondQ) → no button acts on a state a read has yet to correct.
+ */
+function getItemBusyQ(busy, item) {
+	const own = busy?.get(item.id) ?? REST_BUSY_Q;
+	return own.takenAt > item.readStartedAt ? { ...own, isBusy: true } : own;
 }
 
 /**
@@ -1540,13 +1600,15 @@ function getItemBusyQ(busy, id) {
  * @returns true once the server took the action
  */
 async function sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRetryHarness }) {
-	setBusy({ id, error: null });
+	const putBusy = (own) => setBusy((prev) => new Map(prev).set(id, own));
+	putBusy({ isBusy: true, error: null });
 	const answer = await sendOwnerRequestQ(`/items/${id}/${action}`, body ?? {});
 	const isDone = isOkAnswerQ(answer);
-	setBusy({ id: null, error: isDone ? null : { id, message: getActionErrorQ(answer) } });
+	putBusy(isDone ? { ...REST_BUSY_Q, takenAt: Date.now() } : { isBusy: false, error: getActionErrorQ(answer) });
 	reload();
 	if (!isDone) return false;
-	setDrafts((prev) => ({ ...prev, [id]: undefined }));
+	// put off, the item is still open → its draft waits with it
+	if (action !== "later") setDrafts((prev) => ({ ...prev, [id]: undefined }));
 	onRetryHarness?.();
 	return true;
 }
@@ -1749,7 +1811,7 @@ function ListEmptyQ({ queue, items }) {
 function ListEndQ({ queue }) {
 	const { list } = queue;
 	const content = list.data.nextCursor !== null
-		? <ShowMoreQ count={list.data.items.length} isBusy={list.status === "loading"} onMore={queue.loadMore} />
+		? <ShowMoreQ count={list.data.items.length} isBusy={queue.isMoreBusy} onMore={queue.loadMore} />
 		: getDoneEndQ(queue, getRowsQ(queue.groups.filter((group) => group.isDone)).length);
 	return content && <div className="queue-list-end">{content}</div>;
 }
@@ -2334,7 +2396,7 @@ function QueueSheetQ({ queue }) {
 function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, isDone = false }) {
 	const scanRead = useScanReadQ(item, queue.reload);
 	const draft = getShownDraftQ(queue.drafts[item.id] ?? {}, item, scanRead);
-	const { isBusy, error } = getItemBusyQ(queue.busy, item.id);
+	const { isBusy, error } = getItemBusyQ(queue.busy, item);
 	const kind = isDone ? DONE_KIND_Q[item.kind] : getKindWordQ(item);
 	const names = getPageNamesQ(queue);
 	const foot = getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isDone });
@@ -2529,9 +2591,9 @@ function LetterheadTimeQ({ item }) {
 	);
 }
 
-// `2026-11-12 21:20 KST` — the label is the display zone's own (KST in Asia/Seoul, EST in America/New_York)
+// `2026-11-12 21:20 KST` — the label is the display zone's own at that time (KST in Asia/Seoul, EST or EDT in America/New_York)
 function getDatedTimeQ(iso) {
-	return `${getDateTimeQ(iso)} ${tzShortLabel()}`;
+	return `${getDateTimeQ(iso)} ${tzShortLabel(new Date(iso))}`;
 }
 
 // `2026-11-12 21:20`
@@ -3822,8 +3884,10 @@ function getDayGroupsQ(entries, now = new Date(), getAt = (entry) => entry.item.
 }
 
 function getDayLabelQ(day, now, getOlderLabel) {
-	if (day === formatKstDate(now.toISOString())) return "Today";
-	if (day === formatKstDate(new Date(now.getTime() - ORDERS_Q.DAY_MS).toISOString())) return "Yesterday";
+	const today = formatKstDate(now.toISOString());
+	if (day === today) return "Today";
+	// the calendar's day before, not 24 hours before now → a day the clocks change in is 23 or 25 hours long
+	if (day === new Date(Date.parse(today) - ORDERS_Q.DAY_MS).toISOString().slice(0, 10)) return "Yesterday";
 	return getOlderLabel(day);
 }
 
@@ -4218,7 +4282,7 @@ function getLevelTextQ(level) {
 function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
 	const busy = queue?.busy;
 	const acts = useItemActsQ({ items: copies, queue, onAct: queue?.orders.act, focusAt: `#${ORDER_ID_PREFIX_Q}${entryId}` });
-	const resendable = copies.filter((copy) => copy.canResend).map((copy) => copy.id);
+	const resendable = copies.filter((copy) => copy.canResend);
 	const isRolledUp = copies.length >= ORDERS_Q.ROLL_UP_FROM;
 	const isOutside = (copy) => !isRolledUp || SHOWN_RECEIPTS_Q.includes(getReceiptQ(copy));
 	const list = (shown) => <ul className="queue-recipients" aria-label="Recipients">{shown.map((copy) => <RecipientRowQ key={copy.id} copy={copy} pageNames={pageNames} busy={busy} acts={acts.getButtons(copy)} onResend={onResend} />)}</ul>;
@@ -4232,7 +4296,7 @@ function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
 				</details>
 			)}
 			{copies.some(isOutside) && list(copies.filter(isOutside))}
-			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.includes(busy?.id)} onPress={() => onResend(resendable)} />}
+			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.some((copy) => getItemBusyQ(busy, copy).isBusy)} onPress={() => onResend(resendable.map((copy) => copy.id))} />}
 			{acts.dialog}
 		</>
 	);
@@ -4271,12 +4335,12 @@ function getRecipientFactsQ(copy) {
 }
 
 /**
- * The session name and its receipt; Resend only where the queue names it (canResend); a refused act says why under the row.
+ * The session name and its receipt; Resend only where the queue names it (canResend); a refused act says why under the row, until the copy is received.
  * @param acts - Remove and Send to another session where the server allows them (useItemActsQ), on a line of their own: the row's one line has no room
  */
 function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 	const idPrefix = getPageIdQ(copy.session.sessionIdPrefix, pageNames);
-	const { isBusy, error } = getItemBusyQ(busy, copy.id);
+	const { isBusy, error } = getItemBusyQ(busy, copy);
 	return (
 		<>
 			<li className="queue-recipient">
@@ -4290,7 +4354,7 @@ function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 					{acts.map((act) => <button key={act.label} type="button" className="btn sm" aria-disabled={isBusy || undefined} onClick={isBusy ? undefined : act.onPress}>{act.label}</button>)}
 				</li>
 			)}
-			{error && <li className="queue-recipient-refusal"><ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ></li>}
+			{error && getReceiptQ(copy) !== "received" && <li className="queue-recipient-refusal"><ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ></li>}
 		</>
 	);
 }
@@ -4467,7 +4531,7 @@ function putRetryQ(shot, setShots) {
 
 function deleteShotQ(shot, setShots) {
 	if (!shot) return;
-	UPLOADS_Q.delete(shot.key);
+	UPLOADS_Q.set(shot.key, null);
 	if (shot.src.startsWith("blob:")) URL.revokeObjectURL(shot.src);
 	setShots((prev) => prev.filter((one) => one.key !== shot.key));
 }
@@ -4516,10 +4580,11 @@ async function sendAfterUploadsQ(shots, send, setWaiting) {
 	return ids === null ? false : send(ids);
 }
 
-/** The ids of the images in their order once every upload settled; any image not stored → null and nothing is sent. */
+/** The ids of the images in their order once every upload settled, those removed by then left out; any other not stored → null and nothing is sent. */
 async function getStoredIdsQ(shots) {
 	const results = await Promise.all(shots.map((shot) => UPLOADS_Q.get(shot.key) ?? shot));
-	return results.every((result) => result.status === "stored") ? results.map((result) => result.id) : null;
+	const kept = results.filter((_, index) => UPLOADS_Q.get(shots[index].key) !== null);
+	return kept.every((result) => result.status === "stored") ? kept.map((result) => result.id) : null;
 }
 
 function getImageBodyQ(body, ids) {
@@ -4707,7 +4772,7 @@ function useItemActsQ({ items, queue, onAct, focusAt }) {
 	const getButtons = (one) => ITEM_ACTS_Q.filter((act) => one[act.flag] === true)
 		.map((act) => ({ label: act.label, onPress: () => setAsked({ id: one.id, act, hasSent: false }) }));
 	if (!isAllowed) return { getButtons, dialog: null };
-	const { isBusy, error } = getItemBusyQ(queue.busy, item.id);
+	const { isBusy, error } = getItemBusyQ(queue.busy, item);
 	// that refusal may still be an earlier act's → shown here only once this dialog has sent
 	return { getButtons, dialog: <asked.act.Confirm item={item} queue={queue} confirm={{ isBusy, error: asked.hasSent ? error : null, cancel: () => setAsked(null), send }} /> };
 }

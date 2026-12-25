@@ -394,6 +394,40 @@ history; `git log <previous-tag>..<tag>` has the full list.
   until three deliveries were missed, an approval only up to one hour after its
   answer. The Queue page says how many deliveries the session missed and when
   the last one was, and the owner can remove the item.
+- On the Queue page, `Answer later` and `Read later` keep what you wrote for the
+  item, the option you picked and the images you added. They used to be erased,
+  so the item came back with an empty box.
+- On the Queue page, what you type or add in the order box while an order is
+  being sent stays there. It used to be erased when the order went out. Only the
+  words and images that order carried leave the box, so nothing is sent twice.
+- On the Queue page, an order that goes out no longer moves the cursor out of the
+  box you are typing in by then. The rest of your sentence used to land in the
+  order box.
+- On the Queue page, an image you remove while its order or answer waits for an
+  upload is no longer sent, and its failed upload no longer holds the send back.
+- On the Queue page, a refused act keeps its reason on its own item until you act
+  on that item again, or until the session has received the order. `Resend to N`
+  used to show the last recipient's refusal alone, and acting on another item
+  erased a refusal you had not read. An act still running stays locked too, so an
+  answer cannot be sent a second time.
+- On the Queue page, a session list that arrives late for an Account you have
+  since left no longer unticks sessions, so an order goes to every session you
+  ticked.
+- On the Queue page, `Show more` no longer lists items twice when the page's own
+  check lands while the next items load. The button keeps saying `Loading…` until
+  they are there.
+- On the Queue page, the line for an empty Orders thread no longer blinks when
+  you tick a session. It appears once the orders of the sessions you ticked have
+  been read, so it never names a session that has orders.
+- On the Queue page, the `Yesterday` heading over orders and done items stands
+  over yesterday around a daylight-saving change too. In the hour after a short
+  day it stood over the day before, and late on a long day it was missing.
+- On the Queue page, a full date and time names the zone as it was at that time.
+  In a zone with daylight saving, a summer time read in winter was labelled with
+  the winter name.
+- On the Queue page, an item you answered, marked as read or resent stays locked
+  until the page has read the queue again. Its buttons came back a moment
+  earlier, so a second press sent the act twice.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its
