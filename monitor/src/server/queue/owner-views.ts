@@ -212,7 +212,7 @@ export interface OwnerItemView {
   session: OwnerSessionView;
   /** Newest first. */
   resumes: ResumeRecord[];
-  /** Of the current attempt (getMisses), whatever the status says. */
+  /** Of the current attempt (registry.ts → getDeliveryState), whatever the status says. */
   misses: { count: number; lastAt: string | null };
   deviation: Deviation | null;
   skipReason: SkipReason | null;
@@ -247,15 +247,6 @@ export interface ResendFacts {
 /** What the Remove rule reads of an item: the views and the removal pass the row they hold, so page and server agree. */
 export const REMOVE_RULE_SELECT = { kind: true, session: { select: { state: true } }, ...DELIVERY_RULE_SELECT } satisfies Prisma.QueueItemSelect;
 export type RemoveFacts = Prisma.QueueItemGetPayload<{ select: typeof REMOVE_RULE_SELECT }>;
-
-type DeliveryFacts = Prisma.QueueItemGetPayload<{ select: typeof DELIVERY_RULE_SELECT }>;
-
-/** An item's missed deliveries of its current attempt. */
-export interface Misses {
-  count: number;
-  /** When the last missed one's ack window closed; null without a miss. */
-  lastAt: Date | null;
-}
 
 /** What the Send rule reads of an item, shared as the Remove rule's facts are. */
 export type SendOnFacts = Pick<QueueItem, "kind" | "status" | "secretRequestId" | "answerRoute"> & { session: Pick<QueueSession, "state">; sentOnTo: Pick<QueueItem, "id"> | null };
@@ -297,20 +288,6 @@ export function canResend(facts: ResendFacts): boolean {
   return facts.status === "resume_pending" && facts.resumeAttempts.includes(facts.nextAttempt);
 }
 
-export function getMisses(item: DeliveryFacts, now: Date): Misses {
-  const missed = item.deliveries.filter((delivery) => isMissed({ ...item, deliveries: [delivery] }, now));
-  const lastAt = missed.reduce<Date | null>((last, { ackDeadlineAt }) => (last === null || ackDeadlineAt > last ? ackDeadlineAt : last), null);
-  return { count: missed.length, lastAt };
-}
-
-/**
- * One delivery alone under the delivery rule: its window was open once and is closed now; an earlier attempt's is open at no time.
- * ponytail: one rule reading per delivery → upgrade: getDeliveryState returns the count and the last deadline itself
- */
-function isMissed(itemWithOneDelivery: DeliveryFacts, now: Date): boolean {
-  return getDeliveryState(itemWithOneDelivery, new Date(0)).isWindowOpen && !getDeliveryState(itemWithOneDelivery, now).isWindowOpen;
-}
-
 /**
  * Remove: an item with nowhere left to go, or one its session missed a delivery of; never a relay, never in a first delivery.
  * - exited session: an answer or order it never took, or a decision still open (an open report ends by Seen); never while a delivery's window is open
@@ -318,10 +295,11 @@ function isMissed(itemWithOneDelivery: DeliveryFacts, now: Date): boolean {
  */
 export function canRemove(item: RemoveFacts, now: Date): boolean {
   const { kind, status, session } = item;
-  const isMissedOnce = getMisses(item, now).count > 0;
   if (kind === "relay") return false;
+  const delivery = getDeliveryState(item, now);
+  const isMissedOnce = delivery.misses.count > 0;
   if (session.state !== "exited") return status === "unacked" || status === "expired" || (isMissedOnce && ACKABLE.includes(status));
-  if (status === "delivering") return isMissedOnce && !getDeliveryState(item, now).isWindowOpen;
+  if (status === "delivering") return isMissedOnce && !delivery.isWindowOpen;
   return ACKABLE.includes(status) || (status === "open" && kind === "decision");
 }
 
@@ -570,7 +548,7 @@ async function getSessionFacts(items: ItemWithRelations[]): Promise<Map<string, 
 function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>, now: Date): OwnerItemView {
   const resumes = getResumeDeliveries(item).map(toResumeRecord);
   const ruleItem = { ...item, deliveries: item.deliveries.filter((delivery) => delivery.result === DELIVERY_RULE_SELECT.deliveries.where.result) };
-  const misses = getMisses(ruleItem, now);
+  const { misses } = getDeliveryState(ruleItem, now);
   const isSessionMarked = item.session.resumeAwaitingRegisterAt !== null;
   return {
     id: Number(item.id),

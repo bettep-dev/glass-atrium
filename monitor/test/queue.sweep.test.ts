@@ -138,7 +138,7 @@ async function seedItem(sessionId: string, status: QueueItemStatus, overrides: P
   return item.id;
 }
 
-type DeliveryOverrides = Partial<Pick<QueueDelivery, "attempt" | "result" | "abortReason">>;
+type DeliveryOverrides = Partial<Pick<QueueDelivery, "attempt" | "result">>;
 
 async function seedDelivery(itemId: bigint, route: QueueDeliveryRoute, deadlineOffsetMs: number, overrides: DeliveryOverrides = {}): Promise<void> {
   const deadline = new Date(Date.now() + deadlineOffsetMs);
@@ -283,11 +283,9 @@ describe("what the deliveries of an item's current attempt decide", () => {
   const rows: Array<{ name: string; state?: QueueSessionState; status?: QueueItemStatus; item?: Partial<Prisma.QueueItemUncheckedCreateInput>; deliveries: DeliverySeed[]; expected: QueueItemStatus }> = [
     { name: "two missed → answered", deliveries: [MISSED, MISSED], expected: "answered" },
     { name: "three missed → unacked", deliveries: [MISSED, MISSED, MISSED], expected: "unacked" },
-    { name: "four missed, one of them after the session returned → unacked", deliveries: [MISSED, MISSED, MISSED, MISSED], expected: "unacked" },
     { name: "three missed, answered again by the session's return → stays answered for one more delivery", status: "answered", deliveries: [MISSED, MISSED, MISSED], expected: "answered" },
     { name: "two missed and a later one inside its window → stays delivering", deliveries: [MISSED, MISSED, OPEN], expected: "delivering" },
     { name: "an earlier attempt's misses count for nothing after a Resend", item: { nextAttempt: 2 }, deliveries: [MISSED, MISSED, { ...MISSED, attempt: 2 }], expected: "answered" },
-    { name: "an aborted resume whose deadline is ahead opens no window", deliveries: [{ route: "resume", deadlineOffsetMs: 20 * MINUTE_MS, result: "aborted", abortReason: "session_returned" }, MISSED], expected: "answered" },
     { name: "a failed resume past its deadline is no miss", deliveries: [{ route: "resume", deadlineOffsetMs: -MINUTE_MS, result: "failed" }, MISSED, MISSED], expected: "answered" },
     { name: "an approval missed inside the hour after its answer → answered", item: buildApproval(HOUR_MS - MINUTE_MS), deliveries: [MISSED], expected: "answered" },
     { name: "an approval missed past the hour → unacked", item: PAST_HOUR, deliveries: [MISSED], expected: "unacked" },

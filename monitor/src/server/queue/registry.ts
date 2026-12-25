@@ -122,6 +122,8 @@ export interface DeliveryState {
   /** a delivery may still be acked in time */
   isWindowOpen: boolean;
   isResumeWindowOpen: boolean;
+  /** `lastAt`: when the last missed one's ack window closed; null without a miss */
+  misses: { count: number; lastAt: Date | null };
   /** missed REOFFER.MISSES_MAX times or more; each return of the session adds one delivery past it */
   isSpent: boolean;
   /** an approval missed at least once and past its limit; an unknown answer time counts as past it */
@@ -181,7 +183,7 @@ export async function getClaimableWhere(tx: Prisma.TransactionClient, sessionId:
 
 async function findWithheldIds(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<bigint[]> {
   const items = await tx.queueItem.findMany({
-    where: { sessionId, OR: [buildMissedApprovalWhere(now), { ...UNACKED_NOTICE_WHERE, deliveries: { some: { result: "sent" } } }] },
+    where: { sessionId, OR: [buildMissedApprovalWhere(now), { ...UNACKED_NOTICE_WHERE, deliveries: { some: DELIVERY_RULE_SELECT.deliveries.where } }] },
     select: { id: true, ...DELIVERY_RULE_SELECT },
   });
   return items.filter((item) => isWithheld(item, now, read)).map((item) => item.id);
@@ -197,9 +199,14 @@ function isWithheld(item: DeliveryRuleItem, now: Date, read: ClaimableRead): boo
   return delivery.isWindowOpen || (read === "wake" && delivery.isSpent);
 }
 
-/** Answered approvals with a missed delivery of any attempt → a pre-filter; getDeliveryState decides on the current attempt. */
+/** Answered approvals with a missed delivery (buildMissedWhere). */
 export function buildMissedApprovalWhere(now: Date) {
-  return { status: "answered", isApprovalClass: true, deliveries: { some: { result: "sent", ackDeadlineAt: { lte: now } } } } satisfies Prisma.QueueItemWhereInput;
+  return { status: "answered", isApprovalClass: true, ...buildMissedWhere(now) } satisfies Prisma.QueueItemWhereInput;
+}
+
+/** Items with a missed delivery of any attempt → a pre-filter; getDeliveryState decides on the current attempt. */
+export function buildMissedWhere(now: Date) {
+  return { deliveries: { some: { ...DELIVERY_RULE_SELECT.deliveries.where, ackDeadlineAt: { lte: now } } } } satisfies Prisma.QueueItemWhereInput;
 }
 
 /**
@@ -209,13 +216,18 @@ export function buildMissedApprovalWhere(now: Date) {
 export function getDeliveryState(item: DeliveryRuleItem, now: Date): DeliveryState {
   const current = item.deliveries.filter((delivery) => delivery.attempt === item.nextAttempt);
   const open = current.filter((delivery) => delivery.ackDeadlineAt > now);
-  const missedCount = current.length - open.length;
+  const missed = current.filter((delivery) => delivery.ackDeadlineAt <= now);
   return {
     isWindowOpen: open.length > 0,
     isResumeWindowOpen: open.some((delivery) => delivery.route === "resume"),
-    isSpent: missedCount >= REOFFER.MISSES_MAX,
-    isApprovalOverdue: missedCount > 0 && isPastApprovalLimit(item, now),
+    misses: { count: missed.length, lastAt: getLastDeadline(missed) },
+    isSpent: missed.length >= REOFFER.MISSES_MAX,
+    isApprovalOverdue: missed.length > 0 && isPastApprovalLimit(item, now),
   };
+}
+
+function getLastDeadline(deliveries: DeliveryRuleItem["deliveries"]): Date | null {
+  return deliveries.reduce<Date | null>((last, { ackDeadlineAt }) => (last === null || ackDeadlineAt > last ? ackDeadlineAt : last), null);
 }
 
 function isPastApprovalLimit({ isApprovalClass, answeredAt }: Pick<DeliveryRuleItem, "isApprovalClass" | "answeredAt">, now: Date): boolean {
