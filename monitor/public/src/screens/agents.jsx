@@ -10,7 +10,7 @@ import {
   TypeScaleStyle, formatDecimal, formatDuration, formatInt, formatKstDateTime, formatKstDay, formatKstFull, formatPct,
   formatPctWithDenominator, formatRelativeTime, getAgentDisplayName, getChartImageProps, getChartXAxisProps,
   getErrorCopy, getFetchError, getReadFailureCause, getRegionSummary, getRegionView, getRowFocusProps, getSlotRows,
-  getSourceFailures, getViewState, hasRegionRows, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
+  getSourceFailures, getViewState, hasRegionRows, outcomeShareTone, putRegionData, putRegionFailure, putRegionKeyRequest,
   setViewState, watchViewState,
 } from "../ui.js";
 
@@ -562,6 +562,17 @@ function formatAgentCountAg(count) {
   return `${count} ${count === 1 ? 'agent' : 'agents'}`;
 }
 
+// the summary route caps its rows, busiest agents first, and counts every agent → the list can hold fewer than the count
+function isAgentListCutAg(summary) {
+  const listed = summary?.agents?.length ?? 0;
+  return listed > 0 && (summary.meta?.total_agents ?? 0) > listed;
+}
+
+function getAgentListTextAg(summary) {
+  const total = summary.meta?.total_agents ?? 0;
+  return isAgentListCutAg(summary) ? `Top ${summary.agents.length} of ${total} agents by runs` : formatAgentCountAg(total);
+}
+
 // Status fold — open by default; the head carries both shares, the body the chart alone.
 function InstrumentationFold({ failures, reviewState, activationState, onRetry }) {
   return (
@@ -880,9 +891,8 @@ const MINIBAR_HEIGHT = 20;
 
 function AgentSummaryCard({ failures, state, revisionState, reviewByAgentState, days, sortBy, onSortChange, selectedAgent, onSelect, onRetry, trendByAgent, failureByAgent, overageByAgent, failureStatus, trendStatus }) {
   const data = readyData(state);
-  const totalAgents = data?.meta?.total_agents ?? 0;
   const subText = data
-    ? formatAgentCountAg(totalAgents)
+    ? getAgentListTextAg(data)
     : (getRegionView(state) === 'loading' ? 'Loading…' : "Couldn't load");
 
   // the sort lives on the column heads → the head's right cluster keeps only the fallback-order note, while there are rows to order
@@ -1384,16 +1394,17 @@ function AgentDetailDrawer({
         <button className="btn sm" style={DELETE_OUTLINE_STYLE} onClick={startConfirm} aria-label={`Delete ${agentName}`}>Delete</button>
       )}
       <div className="fs-meta text-dim tnum mr-auto">
-        {idx >= 0 ? `${idx + 1} of ${sortedAgents.length} agents` : 'not in the current list'}
+        {idx >= 0 ? `${idx + 1} of ${sortedAgents.length} ${isAgentListCutAg(readyData(summaryState)) ? 'listed agents' : 'agents'}` : 'not in the current list'}
       </div>
       <button className="btn sm primary" onClick={onClose} aria-label="Close">Close</button>
     </>
   );
 
+  // the drawer is the one place that tells a refused delete → it stays until the answer is in
   return (
     <DetailSurface
       open
-      onClose={onClose}
+      onClose={committing ? () => undefined : onClose}
       variant="drawer"
       title={title}
       sub={sub}
@@ -2959,15 +2970,10 @@ function formatDeleteFailureAg(data) {
 
 // the controller doubles as the request identity the region atoms settle on — one per region per wave
 function runFetchAg(url, request, setter) {
-  setter((state) => putRegionRequestAg(state, url, request));
+  setter((state) => putRegionKeyRequest(state, url, request));
   return fetchJsonAg(url, request.signal)
     .then((data) => setter((state) => putRegionData(state, request, data)))
     .catch((err) => setter((state) => putRegionFailure(state, request, err)));
-}
-
-// a new key (period or agent change) drops the held payload; a refresh of the same key keeps it on screen
-function putRegionRequestAg(state, key, request) {
-  return putRegionRequest(state.key === key ? state : INITIAL_REGION_STATE, key, request);
 }
 
 // state.status === 'ready' guard — compacts the pattern of accessing ready data in the body.

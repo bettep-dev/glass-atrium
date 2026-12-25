@@ -389,6 +389,37 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- On Learning, a suggestion whose Approve or Reject is still running can no
+  longer be sent again after you act on another suggestion, and only the button
+  you pressed says it is running. An act that does not go through says so on its
+  own card, with the whole reason, or the server's answer under Details when it
+  names none, until the next attempt.
+- The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
+  ran past the drawer's edge on one line.
+- A drawer opened from the ⓘ in a line of small text, as in that lane's head,
+  reads at 15 px like every other drawer. It read at 13 px.
+- A delete or a stage change on the Documents page that is answered late no
+  longer touches another document opened meanwhile. The delete used to close it,
+  and the stage change put the first document in its place. A document opened
+  while its own stage change is on the way shows the new stage.
+- A drawing written as SVG into a Markdown document keeps its scale, gradients
+  and clip paths on the Documents page. It used to be cut off or drawn at the
+  wrong scale, with shapes filled from a gradient left out.
+- Links inside a document work on the Documents page. "Back to top" (`#`) goes
+  to the document's start; it used to leave the page. An entry of a Markdown
+  contents list goes to the heading it names, with the anchors GitHub gives
+  headings; it used to do nothing.
+- Group, Ungroup and the zip download on the Documents page take only documents
+  the list shows. Another Audience starts with no ticks, as another Show filter
+  and a search do, and a ticked document that leaves the list no longer counts.
+  Neither does one inside a folded group; its tick counts again once the group
+  is opened. An act on one document keeps the other ticks and every page read
+  with Show more.
+- An open group on the Documents page shows what an act on one of its documents
+  did. Its rows are read again with the list, so a changed stage, a deleted or
+  an ungrouped document no longer stays as it was until the group is closed and
+  opened. The rows stay on screen while they are read, and a read that fails
+  says so above them.
 - The Dashboard's "Needs you" list announces a new release after an earlier
   update was applied from the Dashboard, and drops "The last update did not
   finish" once that version or a later one is installed another way. The newest
@@ -419,6 +450,17 @@ history; `git log <previous-tag>..<tag>` has the full list.
   words.
 - The "Needs you" count on Task results follows a caveat closed on the page,
   where it kept counting the record until the next refresh.
+- The Agents page says when its list leaves agents out: with more than 50 agents
+  in the time window the list reads "Top 50 of 73 agents by runs", where it gave
+  the count of all of them over the 50 it holds.
+- The agent drawer stays open while it deletes an agent, so a delete that is
+  refused says so and why. Esc, the close button or a press beside the drawer
+  used to close it, and the refusal was shown nowhere.
+- Retry on an Agents card whose first read failed keeps the failure on screen
+  until the new answer is in, where the card fell back to its loading look.
+- On Task results, a read that failed for one time window or filter no longer
+  stands under the next one: the new choice reads as loading until its own answer
+  is in.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and

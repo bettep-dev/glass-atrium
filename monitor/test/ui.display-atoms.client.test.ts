@@ -40,7 +40,7 @@ describe("empty state kinds", () => {
     assert.deepEqual(getButtons(tree).map((n) => [n.props["aria-label"], n.props.title]), [[INFO_LABEL, "the wiki compiles nightly at 04:30"]]);
   });
 
-  describe("drawn again after a press", () => {
+  describe("one mounted state, drawn again", () => {
     const HINT = "the wiki compiles nightly at 04:30";
     // one mounted state: each draw is a re-render that keeps its hooks' values
     async function mountState(): Promise<() => RenderedNode> {
