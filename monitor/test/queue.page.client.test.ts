@@ -582,25 +582,17 @@ describe("an act the server took, pressed again before the page has read the ite
   const decision = items.find((one) => one.kind === "decision")!;
   const report = items.find((one) => one.kind === "report")!;
   const [order] = NOT_RECEIVED_ORDER;
-  const SEND_ANSWER = /^(Send answer|Sending…)$/;
 
-  // an item may offer its act in two places (the sheet, the Orders thread) → a press in each
-  async function pressEach(name: RegExp): Promise<void> {
-    for (const control of Array.from(document.querySelectorAll("button")).filter((one) => name.test(getName(one)))) {
-      await React.act(async () => control.click());
-      await settle();
-    }
-  }
   async function sendAnswer(): Promise<void> {
     await press(decision.title);
     await pick("R1");
-    await pressEach(SEND_ANSWER);
+    await press(/^(Send answer|Sending…)$/);
   }
 
   const acts = [
     { name: "an answer", path: `/items/${decision.id}/answer`, run: sendAnswer },
-    { name: "a report marked as read", path: `/items/${report.id}/seen`, run: async () => { await press(report.title); await pressEach(/^(Mark as read|Sending…)$/); } },
-    { name: "a resent order", path: `/items/${order!.id}/resend`, run: () => pressEach(/^(Resend|Resending…)$/) },
+    { name: "a report marked as read", path: `/items/${report.id}/seen`, run: async () => { await press(report.title); await press(/^(Mark as read|Sending…)$/); } },
+    { name: "a resent order", path: `/items/${order!.id}/resend`, run: () => press(/^(Resend|Resending…)$/) },
   ];
   const reads: Array<{ name: string; read: Read }> = [
     { name: "that read is on its way", read: () => new Promise(() => undefined) },
@@ -614,7 +606,7 @@ describe("an act the server took, pressed again before the page has read the ite
           page.read = read;
           return answer({ ok: true });
         };
-        await openPage(`#queue?item=${order!.id}`);
+        await openPage();
 
         await act.run();
         await act.run();
