@@ -431,6 +431,27 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, an item you answered, marked as read or resent stays locked
   until the page has read the queue again. Its buttons came back a moment
   earlier, so a second press sent the act twice.
+- On the Queue page, `Resend to N` locks every recipient it resends to from the
+  press on. Pressing `Resend` on a recipient still waiting for its turn used to
+  send that one the order twice.
+- On the Queue page, a `Resend` whose connection broke no longer says that the
+  monitor did not answer once the page reads that the item went out again or was
+  received. The line used to stay until you acted on the item again.
+- On the Queue page, `Show more` in Done lists each refused relay once. Pressed
+  again while its page was still on its way, it used to list the refused relays
+  of that page twice.
+- On the Queue page, `Answer later` and `Read later` keep the item in the list
+  when more than 200 open items are loaded: it stands at the end, and so does an
+  item posted since. An item at the end used to be missing until the page was
+  loaded again.
+- On the Queue page, a relay you redacted no longer offers `Redact text` when you
+  open it again before the page has read the queue since: it says that its text
+  is redacted. It used to ask as if nothing had been done.
+- On the Queue page, the box of a report or a decision takes no words and no
+  images while an act that ends its draft is being sent, such as an order, an
+  answer or `Mark as read`. What you typed or added in that moment used to be
+  lost with the draft. A refused act keeps your words, and you can go on writing.
+  `Read later` and `Answer later` keep the draft, so the box stays open to you.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

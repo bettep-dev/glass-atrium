@@ -602,7 +602,7 @@ describe("sheet precedence notes", () => {
     assert.match(collectText(tree), /automatic resume used — Resend to try again/);
     const [resend] = buttonLabelled(tree, "Resend answer");
     (resend?.props.onClick as () => void)();
-    assert.deepEqual(getPlain(calls), [["send", 41, "resend"]]);
+    assert.deepEqual(getPlain(calls), [["send", 41, "resend", {}, 1]]);
   });
 });
 
@@ -671,7 +671,7 @@ describe("relay refusals and redaction", () => {
     })) as ScreenModule;
     const [kept, gone] = fixture.items.filter((item) => item.sendId === fixture.items[1]!.sendId);
     const copies = [kept, { ...gone, relay: { ...gone!.relay, redaction: { at: "2026-11-13T05:30:00.000Z", length: 99 } } }];
-    await (module.putRelayRedactionQ as (copies: unknown) => Promise<unknown>)(copies);
+    await (module.putRelayRedactionQ as (copies: unknown, setBusy: unknown) => Promise<unknown>)(copies, () => undefined);
     assert.deepEqual(posts, [{ url: `/api/queue/owner/items/${kept!.id}/redact`, body: "{}" }]);
   });
 
@@ -3542,7 +3542,7 @@ describe("Orders", () => {
       copy({ id: 92, sendId: "s2", status: "unacked", canResend: true, session: named("atrium", ENDED_ID) }),
       copy({ id: 93, sendId: "s2", session: buildSession({ id: REPLACED_ID, name: "quartz", state: "live", isWaiting: false }) }),
     ])[0];
-    const tree = render("OrderEntryQ", { entry, onResend: (id: number) => resent.push(id) });
+    const tree = render("OrderEntryQ", { entry, onResend: (copies: Array<{ id: number }>) => resent.push(copies.map((one) => one.id)) });
     const rows = findNodes(tree, (node) => node.props?.className === "queue-recipient").map((node) => collectText(node));
     assert.deepEqual(
       rows.map((row) => [["harbor", "meadow", "atrium", "quartz"].find((name) => row.startsWith(name)), ["Received", "Not yet", "Not received", "Next turn"].find((word) => row.includes(word))]),
@@ -3650,7 +3650,7 @@ describe("Orders", () => {
   for (const row of resendAlls) {
     test(`resending several recipients: ${row.name}`, () => {
       const resent: unknown[] = [];
-      const tree = render("OrderEntryQ", { entry: call<unknown[]>("getThreadEntriesQ", fan(row.receipts))[0], onResend: (ids: unknown) => resent.push(getPlain(ids)) });
+      const tree = render("OrderEntryQ", { entry: call<unknown[]>("getThreadEntriesQ", fan(row.receipts))[0], onResend: (copies: Array<{ id: number }>) => resent.push(getPlain(copies.map((one) => one.id))) });
       const all = findNodes(tree, (node) => node.type === "button" && /^Resend to /.test(collectText(node).trim()));
       assert.deepEqual(all.map((node) => collectText(node).trim()), row.label);
       if (all[0]) (all[0].props.onClick as () => void)();

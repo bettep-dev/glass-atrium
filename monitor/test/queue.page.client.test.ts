@@ -9,7 +9,10 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
-import { buildSentCopies, FIXTURE_SESSION_IDS, getNotReceivedFixture, getRestFixture, NOT_RECEIVED_ORDER, type QueueFixture } from "./lib/queue-render-fixtures.js";
+import {
+  buildSentCopies, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayRowFixture, getRelayThreadFixture,
+  getRestFixture, NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, RELAY_ROW_IDS, type QueueFixture,
+} from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
 type PageWindow = Window & typeof globalThis;
@@ -133,10 +136,10 @@ function hold<T>(): { held: Promise<T>; land: (value: T) => Promise<void> } {
 }
 
 // a slow link for the reads `isHeld` picks: each carries the state it was asked in and lands when the test says so
-function holdReads(isHeld: (url: URL) => boolean): () => Promise<void> {
+function holdReads(isHeld: (url: URL) => boolean, read: Read = getRead): () => Promise<void> {
   const { held, land } = hold<void>();
   page.read = async (url) => {
-    const body = getRead(url);
+    const body = read(url);
     if (isHeld(url)) await held;
     return body;
   };
@@ -161,9 +164,13 @@ async function checkPage(): Promise<void> {
 
 const getName = (control: Element) => (control.getAttribute("aria-label") ?? control.textContent ?? "").trim();
 
+function getControls(name: string | RegExp): HTMLElement[] {
+  return Array.from(document.querySelectorAll<HTMLElement>("button, [role=option], input[type=checkbox]"))
+    .filter((one) => (typeof name === "string" ? getName(one).includes(name) : name.test(getName(one))));
+}
+
 function getControl(name: string | RegExp): HTMLElement {
-  const control = Array.from(document.querySelectorAll<HTMLElement>("button, [role=option], input[type=checkbox]"))
-    .find((one) => (typeof name === "string" ? getName(one).includes(name) : name.test(getName(one))));
+  const [control] = getControls(name);
   assert.ok(control, `no control named ${String(name)} on the page`);
   return control;
 }
@@ -172,6 +179,18 @@ async function press(name: string | RegExp): Promise<void> {
   const control = getControl(name);
   await React.act(async () => control.click());
   await settle();
+}
+
+// the numbers of the listed reports (buildReports)
+const getListed = () => Array.from(document.querySelectorAll("[role=option]")).map((row) => Number(/Report (\d+)\./.exec(getName(row))?.[1]));
+
+// every open report loaded by Show more, past the rows a re-read of the list brings (LIST_Q.MAX)
+const ALL_OPEN = 250;
+async function openWholeList(): Promise<void> {
+  page.fixture.items = buildReports(ALL_OPEN);
+  await openPage();
+  for (let pages = 0; pages < 2; pages += 1) await press("Show more");
+  assert.equal(getListed().length, ALL_OPEN);
 }
 
 function getBox(label: RegExp): HTMLTextAreaElement {
@@ -197,6 +216,8 @@ const setNativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElemen
 
 async function type(label: RegExp, text: string): Promise<void> {
   const box = getBox(label);
+  // a browser gives a read-only box no key
+  if (box.readOnly) return;
   await React.act(async () => {
     setNativeValue.call(box, text);
     box.dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -209,13 +230,24 @@ const pick = (code: string) => React.act(async () => getOptions().find((option) 
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
+const buildImage = (name: string) => ({ name, size: 48_211, slice: () => ({ arrayBuffer: async () => PNG.buffer }) });
+
 async function addImage(label: RegExp, name: string): Promise<void> {
   const picker = getBox(label).parentElement!.querySelector<HTMLInputElement>("input[type=file]")!;
-  const file = { name, size: 48_211, slice: () => ({ arrayBuffer: async () => PNG.buffer }) };
-  Object.defineProperty(picker, "files", { value: [file], configurable: true });
+  Object.defineProperty(picker, "files", { value: [buildImage(name)], configurable: true });
   await React.act(async () => { picker.dispatchEvent(new window.Event("change", { bubbles: true })); });
   await settle();
 }
+
+// an image dropped on the box, or pasted into it
+async function transferImage(label: RegExp, name: string, by: "drop" | "paste"): Promise<void> {
+  const event = new window.Event(by, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, by === "drop" ? "dataTransfer" : "clipboardData", { value: { types: ["Files"], files: [buildImage(name)] } });
+  await React.act(async () => { getBox(label).dispatchEvent(event); });
+  await settle();
+}
+
+const getAttached = () => Array.from(document.querySelectorAll('[aria-label="Attached images"] img')).map((image) => image.getAttribute("alt"));
 
 describe("what the owner wrote on an item put off for later", () => {
   const NOTE = "hold this until the Friday release";
@@ -285,7 +317,6 @@ describe("recipients ticked after an Account filter was left", () => {
 describe("Show more on a slow link, with the page's own check answered first", () => {
   const SHOW_MORE = /^(Show more|Loading…)$/;
   const all = buildReports(120);
-  const getListed = () => Array.from(document.querySelectorAll("[role=option]")).map((row) => Number(/Report (\d+)\./.exec(getName(row))?.[1]));
   // `ended` = the first rows that leave the queue before the check reads it, so its page reaches that far into the next one
   const rows = [
     { name: "with Show more pressed again", ended: 0, act: () => press(SHOW_MORE) },
@@ -308,6 +339,73 @@ describe("Show more on a slow link, with the page's own check answered first", (
       assert.equal(label, "Loading…");
     });
   }
+
+  test("in Done, with Show more pressed again, each refused relay is listed once", async () => {
+    // the relay history in two pages, one refusal in the time span of each
+    const [firstOfPage] = FORWARDED_RELAY;
+    const isEarlier = (copy: { id: number }) => copy.id < firstOfPage!.id;
+    const { items, refusals } = getRelayThreadFixture();
+    const newest = { items: items.filter((copy) => !isEarlier(copy)), nextCursor: `${Date.parse(firstOfPage!.askedAt) * 1000}:${firstOfPage!.id}`, refusals };
+    const earlier = { items: items.filter(isEarlier), nextCursor: null, refusals: [{ ...PAIR_CAP_REFUSAL, at: "2026-11-13T01:00:00.000Z" }] };
+    const getHistory = (url: URL) => (url.searchParams.get("kind") !== "relay" ? getRead(url) : url.searchParams.has("before") ? earlier : newest);
+    const getRefused = () => getControls("Refused relay");
+    const land = holdReads((url) => url.searchParams.has("before"), getHistory);
+    await openPage();
+    assert.equal(getRefused().length, 1);
+    await press("Show more");
+    await checkPage();
+    await press(SHOW_MORE);
+
+    await land();
+
+    assert.equal(getRefused().length, 2);
+  });
+});
+
+describe("a list of more open items than one read brings, every one of them loaded", () => {
+  const PUT_OFF = 5;
+  const reordered = [...buildReports(ALL_OPEN).map((item) => item.queuePosition).filter((number) => number !== PUT_OFF), PUT_OFF];
+  const links = [
+    { name: "put off for later", hold: async () => async () => undefined },
+    {
+      name: "put off for later while a check asked before it is on its way",
+      hold: async () => {
+        const land = holdReads(() => true);
+        await checkPage();
+        return land;
+      },
+    },
+  ];
+  for (const link of links) {
+    test(`an item ${link.name} stands at the list's end and stays there`, async () => {
+      // the server moves the item behind every other one
+      page.reply = () => {
+        page.fixture.items = page.fixture.items.map((item) => (item.queuePosition === PUT_OFF ? { ...item, queuePosition: ALL_OPEN + 1, deferCount: 1 } : item));
+        return answer({ ok: true });
+      };
+      await openWholeList();
+      await press(`Report ${PUT_OFF}.`);
+      const land = await link.hold();
+
+      await press(/^Read later$/);
+      await land();
+      const listed = getListed();
+      await checkPage();
+
+      assert.deepEqual(page.posts.map((post) => post.path), [`/items/${1000 + PUT_OFF}/later`]);
+      assert.deepEqual({ afterAct: listed, afterCheck: getListed() }, { afterAct: reordered, afterCheck: reordered });
+    });
+  }
+
+  test("an item posted since stands at the list's end once a check has read it, and the page says it is new", async () => {
+    await openWholeList();
+    page.fixture.items = buildReports(ALL_OPEN + 1);
+
+    await checkPage();
+
+    assert.deepEqual(getListed(), page.fixture.items.map((item) => item.queuePosition));
+    assert.match(document.body.textContent!, new RegExp(`New report from .+: Report ${ALL_OPEN + 1}\\.`));
+  });
 });
 
 describe("the Orders thread of ticks whose orders are not read yet", () => {
@@ -393,7 +491,6 @@ describe("what joins the order box while an order is being sent", () => {
   }
 
   test("an image added meanwhile stays, the sent one goes, and the next order carries the new one alone", async () => {
-    const getAttached = () => Array.from(document.querySelectorAll('[aria-label="Attached images"] img')).map((image) => image.getAttribute("alt"));
     const land = holdFirstSend();
     await openPage(`#queue?to=${FIXTURE_SESSION_IDS.harbor}`);
     await type(ORDER_BOX, SENT);
@@ -407,6 +504,78 @@ describe("what joins the order box while an order is being sent", () => {
     await type(ORDER_BOX, "see the red box");
     await press(SEND);
     assert.deepEqual(getSent().map((order) => order.attachmentIds), [["image-1"], ["image-2"]]);
+  });
+});
+
+describe("an item's box while its act is on the way", () => {
+  const REPORT_BOX = /on this report/i;
+  const DECISION_BOX = /your own answer or a note/i;
+  const getWritten = (label: RegExp) => ({ text: getBox(label).value, images: getAttached() });
+  async function sendOrder(image?: string): Promise<void> {
+    await type(REPORT_BOX, "merge it");
+    if (image !== undefined) await addImage(REPORT_BOX, image);
+    await press(/^Send order$/);
+  }
+
+  // the box goes with the item once one of these is taken → nothing it took meanwhile could be sent
+  const rows = [
+    { name: "a report's order", item: report, box: REPORT_BOX, act: () => sendOrder() },
+    { name: "a report's order that waits for an upload", item: report, box: REPORT_BOX, act: () => sendOrder("before.png") },
+    { name: "a report marked as read", item: report, box: REPORT_BOX, act: () => press(/^Mark as read$/) },
+    { name: "a decision's answer", item: decision, box: DECISION_BOX, act: async () => { await pick("R1"); await press(/^Send answer$/); } },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: the box takes no words and no image that would be lost with it`, async () => {
+      page.reply = neverAnswer;
+      await openPage(`#queue?item=${row.item.id}`);
+      await row.act();
+      const written = getWritten(row.box);
+
+      await type(row.box, "then run the tests");
+      await addImage(row.box, "picked.png");
+      await transferImage(row.box, "dropped.png", "drop");
+      await transferImage(row.box, "pasted.png", "paste");
+
+      assert.deepEqual(getWritten(row.box), written);
+    });
+  }
+
+  // put off, the item stays open and its draft waits with it
+  const laters = [
+    { name: "Read later", item: report, box: REPORT_BOX },
+    { name: "Answer later", item: decision, box: DECISION_BOX },
+  ];
+  const links = [
+    { name: "is on its way", reply: neverAnswer },
+    { name: "was taken and the read after it failed", reply: () => { page.read = () => { throw new Error("no connection"); }; return answer({ ok: true }); } },
+  ];
+  for (const { name, item, box } of laters) {
+    for (const link of links) {
+      test(`${name} ${link.name}: the box takes words, a picked image and a dropped one`, async () => {
+        // with no other open item the sheet stays on this one
+        page.fixture.items = [item];
+        page.reply = ({ path }) => (path === "/images" ? answer({ id: "image-1" }, 201) : link.reply());
+        await openPage(`#queue?item=${item.id}`);
+        await press(new RegExp(`^${name}$`));
+
+        await type(box, "then run the tests");
+        await addImage(box, "picked.png");
+        await transferImage(box, "dropped.png", "drop");
+
+        assert.deepEqual(getWritten(box), { text: "then run the tests", images: ["picked.png", "dropped.png"] });
+      });
+    }
+  }
+
+  test("a report's order the monitor refused leaves its words in the box, and the box takes more", async () => {
+    page.reply = () => answer({ error: "refused", reason: "the session has ended" }, 422);
+    await openPage(`#queue?item=${report.id}`);
+    await sendOrder();
+    const { text } = getWritten(REPORT_BOX);
+
+    await type(REPORT_BOX, `${text} on Friday`);
+
+    assert.equal(getWritten(REPORT_BOX).text, "merge it on Friday");
   });
 });
 
@@ -464,6 +633,31 @@ describe("where the owner writes once an order was taken", () => {
   }
 });
 
+describe("where the keyboard is once a report's order was taken and its sheet has closed", () => {
+  const next = restItems.find((one) => one.kind === "report" && one.status === "open" && one !== report)!;
+  const rows = [
+    { name: "on the sheet of the next open item", items: restItems, at: next.title },
+    { name: "with nothing open left, on the report's row in the list", items: [report, ...restItems.filter((one) => one.status !== "open")], at: `#${report.id}` },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      page.fixture.items = row.items;
+      page.reply = () => {
+        page.fixture.items = row.items.map((one) => (one === report ? { ...one, status: "answered" as const, answeredAt: one.askedAt } : one));
+        return answer({ ok: true });
+      };
+      await openPage(`#queue?item=${report.id}`);
+      await type(/on this report/i, "merge it");
+      getControl(/^Send order$/).focus();
+
+      await press(/^Send order$/);
+
+      const focused = document.activeElement!;
+      assert.deepEqual({ isLost: focused === document.body, isThere: getName(focused).includes(row.at) }, { isLost: false, isThere: true }, getName(focused).slice(0, 80));
+    });
+  }
+});
+
 describe("an act on one item beside an act on another", () => {
   const refuse = (reason: string) => answer({ error: "refused", reason }, 422);
   const getRefusal = (text: string | null) => /Refused: [^.]+\./.exec(text ?? "")?.[0] ?? null;
@@ -489,6 +683,20 @@ describe("an act on one item beside an act on another", () => {
     assert.deepEqual(getRecipients().map(getRefusal), ["Refused: the session has ended.", "Refused: its folder is gone.", null]);
   });
 
+  test("while Resend to several is on its way, pressing Resend on its last recipient sends no copy twice", async () => {
+    const { held, land } = hold<Response>();
+    page.fixture.orders = notReceived;
+    page.reply = ({ path }) => (path === "/items/11/resend" ? held : answer({ ok: true }));
+    await openPage();
+    await press("Resend to 3");
+
+    const resends = getControls(/^Resend(ing…)?$/).filter((one) => one.closest('[aria-label="Recipients"]'));
+    await React.act(async () => resends.at(-1)!.click());
+    await land(answer({ ok: true }));
+
+    assert.deepEqual(page.posts.map(({ path }) => path).sort(), copies.map(({ id }) => `/items/${id}/resend`));
+  });
+
   test("a Resend that failed says nothing more under a recipient whose session received the order after all", async () => {
     page.fixture.orders = notReceived;
     page.reply = ({ path }) => {
@@ -503,6 +711,51 @@ describe("an act on one item beside an act on another", () => {
 
     const shown = getRecipients().map((text) => ({ isReceiptLast: /Received · 05:59$/.test(text), refusal: getRefusal(text) }));
     assert.deepEqual(shown, [{ isReceiptLast: true, refusal: null }, { isReceiptLast: true, refusal: null }, { isReceiptLast: false, refusal: "Refused: the session has ended." }]);
+  });
+
+  describe("a Resend cut off on its way", () => {
+    const NO_ANSWER = /did not answer/;
+    const fixture = getAnswerNotReceivedFixture();
+    const listed = fixture.items.find((one) => one.canResend)!;
+    const notReceivedAnswer = { ...listed, closedAt: listed.answeredAt };
+    const landed = { ...notReceivedAnswer, status: "answered", deviation: null, canResend: false, nextAttempt: notReceivedAnswer.nextAttempt + 1 };
+    // where the page's next check finds the answer
+    const reads = [
+      { name: "still says so while that Resend is to be made again", item: notReceivedAnswer, isSaid: true },
+      { name: "says nothing more once the answer is on its way again", item: landed, isSaid: false },
+      { name: "says nothing more once the session received the answer from before the Resend", item: { ...notReceivedAnswer, status: "delivered", deviation: null, canResend: false, deliveredAt: "2026-11-13T05:59:00.000Z" }, isSaid: false },
+      { name: "says nothing more once the answer went out again and was missed again", item: { ...landed, status: "unacked", deviation: "unacked" as const, canResend: true }, isSaid: false },
+    ];
+    for (const row of reads) {
+      test(row.name, async () => {
+        page.fixture = fixture;
+        page.reply = () => { throw new Error("connection lost"); };
+        await openPage(`#queue?item=${notReceivedAnswer.id}`);
+        await press(/^Resend answer$/);
+        assert.match(document.body.textContent!, NO_ANSWER);
+
+        const isDone = row.item.status === "delivered";
+        page.fixture = { ...fixture, items: fixture.items.flatMap((one) => (one !== listed ? [one] : isDone ? [] : [row.item])) };
+        page.read = (url) => (isDone && url.searchParams.get("kind") === "item" ? { items: [row.item], nextCursor: null } : getRead(url));
+        await checkPage();
+
+        // the picked option's words show on the item's sheet alone → the item is still the one on screen
+        const shown = document.body.textContent!;
+        assert.deepEqual({ isOpen: shown.includes("API 명세 위쪽 안내로"), isSaid: NO_ANSWER.test(shown) }, { isOpen: true, isSaid: row.isSaid });
+      });
+    }
+
+    test("says nothing more under a recipient once its order is on its way again", async () => {
+      page.fixture.orders = notReceived;
+      page.reply = () => { throw new Error("connection lost"); };
+      await openPage();
+      await press("Resend to 3");
+
+      page.fixture.orders = [{ ...copies[0]!, nextAttempt: 2 }, ...notReceived.slice(1)];
+      await checkPage();
+
+      assert.deepEqual(getRecipients().map((text) => NO_ANSWER.test(text)), [false, true, true]);
+    });
   });
 
   // the decision's answer goes out, then the report is marked as read, then the decision is opened again
@@ -611,13 +864,8 @@ describe("an act the server took, pressed again before the page has read the ite
     await press(/^(Mark as read|Sending…)$/);
   }
 
-  // a report the owner reached by Show more, past the rows a re-read of the list brings (LIST_Q.MAX)
+  // a report of the whole list (openWholeList) that no re-read of the list brings
   const pastCap = { title: "Report 230.", path: "/items/1230" };
-  async function openPastCap(): Promise<void> {
-    page.fixture.items = buildReports(250);
-    await openPage();
-    for (let pages = 0; pages < 2; pages += 1) await press("Show more");
-  }
 
   const acts = [
     { name: "an answer", path: `/items/${decision.id}/answer`, run: sendAnswer },
@@ -646,9 +894,44 @@ describe("an act the server took, pressed again before the page has read the ite
     }
   }
 
+  // what the relay's sheet offers and says once the owner opened it again
+  async function redactAndReopen(): Promise<{ isOffered: boolean; isSaid: boolean }> {
+    const getRedacts = () => getControls(/^Redact text$/);
+    page.fixture = getRelayRowFixture();
+    await openPage(`#queue?item=${RELAY_ROW_IDS.one}`);
+    await press("Redact text");
+    // the dialog's own button stands after the one that opened it
+    await React.act(async () => getRedacts().at(-1)!.click());
+    await settle();
+    if (document.querySelector("[role=dialog]") !== null) await press("Cancel");
+    await press(report.title);
+
+    await press(/Relay from .* to meadow/);
+
+    assert.match(document.body.textContent!, /Message from quartz to meadow/);
+    return { isOffered: getRedacts().length > 0, isSaid: document.body.textContent!.includes("Text redacted.") };
+  }
+
+  for (const { name, read } of reads) {
+    test(`a redacted relay opened again says so and offers no second Redact text while ${name}`, async () => {
+      page.reply = () => {
+        page.read = read;
+        return answer({ ok: true });
+      };
+
+      assert.deepEqual(await redactAndReopen(), { isOffered: false, isSaid: true });
+    });
+  }
+
+  test("a relay whose redaction was refused offers Redact text again when opened again", async () => {
+    page.reply = () => answer({ error: "database_unavailable" }, 503);
+
+    assert.deepEqual(await redactAndReopen(), { isOffered: true, isSaid: false });
+  });
+
   const early = [
     { name: "an answer", open: () => openPage(), path: `/items/${decision.id}/answer`, run: sendAnswer },
-    { name: "a report past the end of the list's re-read, marked as read,", open: openPastCap, path: `${pastCap.path}/seen`, run: () => markRead(pastCap.title) },
+    { name: "a report past the end of the list's re-read, marked as read,", open: openWholeList, path: `${pastCap.path}/seen`, run: () => markRead(pastCap.title) },
   ];
   for (const act of early) {
     test(`${act.name} is sent once when a check asked before it lands after it`, async () => {
@@ -684,7 +967,7 @@ describe("an act the server took, pressed again before the page has read the ite
   });
 
   test("a report past the end of the list's re-read, put off for later, can be marked as read once the list was read again", async () => {
-    await openPastCap();
+    await openWholeList();
     await press(pastCap.title);
     await press(/^Read later$/);
 
