@@ -1569,7 +1569,7 @@ async function getMoreQ({ list, setList }) {
  * @param groups - the list's bands as shown → the next sheet is never a row the filter or the ticks hide
  */
 function useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, closeSheet, reload, onRetryHarness }) {
-	const { busy, send } = useSendQ({ setDrafts, reload, onRetryHarness });
+	const { busy, send, redact } = useSendQ({ setDrafts, reload, onRetryHarness });
 	const items = getSheetRowsQ(groups).flatMap((row) => (row.item ? [row.item] : []));
 	const settle = useCallbackQ(async (id, action, body) => {
 		const nextId = getNextAwaitingIdQ(items, id);
@@ -1585,7 +1585,7 @@ function useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, clo
 		return settle(id, "later");
 	}, [settle, setList]);
 	const answerItem = useCallbackQ((id, body) => settle(id, "answer", body), [settle]);
-	return { busy, send, settle, later, answerItem };
+	return { busy, send, redact, settle, later, answerItem };
 }
 
 // the list's status line after a taken act; an unknown item (gone from the list) → the act alone · a reply's order is the report itself → its id backs Show
@@ -1607,7 +1607,8 @@ function useSendQ({ setDrafts, reload, onRetryHarness }) {
 		(id, action, body, attempt) => sendActionQ({ id, action, body, attempt, setBusy, setDrafts, reload, onRetryHarness }),
 		[setDrafts, reload, onRetryHarness],
 	);
-	return { busy, send };
+	const redact = useCallbackQ((copies) => putRelayRedactionQ(copies, setBusy), []);
+	return { busy, send, redact };
 }
 
 const REST_BUSY_Q = { isBusy: false, error: null };
@@ -2442,7 +2443,7 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 }
 
 function getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isDone }) {
-	if (item.kind === "relay") return <RelayFootQ copies={copies} onReread={queue.rereadLists} hasLeft={hasLeft} isDone={isDone} />;
+	if (item.kind === "relay") return <RelayFootQ copies={copies} busy={queue.busy} onRedact={queue.redact} onReread={queue.rereadLists} hasLeft={hasLeft} isDone={isDone} />;
 	if (isDone) return <EndLineQ item={item} error={error} />;
 	if (hasLeft) return <LeftQueueLineQ error={error} />;
 	// on its way with no act allowed and no error → no foot; the body's state lines say where it stands
@@ -2469,24 +2470,27 @@ function getEndTimeQ(iso) {
 /**
  * A relay's foot (layout §2): §4.5's note line — never a field, an ink button or a send; its one act, a quiet `Redact text`
  * at the line's end while a copy holds its text, confirmed over the sheet.
+ * @param busy - the page's acts (getItemBusyQ) → a relay opened again before the page has read its redaction reads as redacted
+ * @param onRedact - redacts the copies, each one's answer returned
  * @param onReread - both list parts read again once a redaction settles → the row and the sheet show the redaction line
  * @param isDone - every copy ended → how and when in place of the read-only note
  */
-function RelayFootQ({ copies, onReread, hasLeft = false, isDone = false }) {
-	const redaction = useRelayRedactionQ(onReread, () => SHEET_TITLE_ID_Q);
-	const isKept = !hasLeft && !redaction.isRedacted && copies.some((copy) => copy.relay.redaction === null);
+function RelayFootQ({ copies, busy, onRedact, onReread, hasLeft = false, isDone = false }) {
+	const redaction = useRelayRedactionQ(onRedact, onReread, () => SHEET_TITLE_ID_Q);
+	const kept = copies.filter((copy) => copy.relay.redaction === null);
+	const isRedacted = redaction.isRedacted || (kept.length > 0 && kept.every((copy) => getItemBusyQ(busy, copy).isBusy));
 	return (
 		<div className="queue-composer">
 			<div className="queue-note">
-				<div className="queue-note-text" role="status"><RelayNoteQ copies={copies} hasLeft={hasLeft} isRedacted={redaction.isRedacted} isDone={isDone} /></div>
-				{isKept && <button type="button" className="btn ghost sm" onClick={() => redaction.ask({ id: copies[0].id, item: copies[0], copies })}>Redact text</button>}
+				<div className="queue-note-text" role="status"><RelayNoteQ copies={copies} hasLeft={hasLeft} isRedacted={isRedacted} isDone={isDone} /></div>
+				{!hasLeft && !isRedacted && kept.length > 0 && <button type="button" className="btn ghost sm" onClick={() => redaction.ask({ id: copies[0].id, item: copies[0], copies })}>Redact text</button>}
 			</div>
 			{redaction.target !== null && <RedactConfirmQ redaction={redaction} />}
 		</div>
 	);
 }
 
-// the row gone, then a redaction just done (until the sheet shows another item), then how it ended, else that it needs nothing;
+// the row gone, then a redaction just done (until the sheet shows another item and the page has read it), then how it ended, else that it needs nothing;
 // one copy offered no more → no promise that it arrives
 function RelayNoteQ({ copies, hasLeft, isRedacted, isDone }) {
 	if (hasLeft) return <ToneLineQ tone="info"><span className="text-dim">This relay left the list.</span></ToneLineQ>;
@@ -4698,37 +4702,47 @@ const RELAY_NO_LOGIN_Q = "No login: any local process can send as any session, o
 
 /**
  * The one act on a relay (spec §9.9): asked on its sheet, confirmed in a dialog, sent per copy; partly done keeps the dialog open.
+ * @param onRedact - redacts the copies, each one's answer returned
  * @param onDone - the re-read, awaited before the focus moves
  * @param getFocusId - the element that takes the focus once every copy is redacted, the button that asked being gone
  */
-function useRelayRedactionQ(onDone, getFocusId) {
+function useRelayRedactionQ(onRedact, onDone, getFocusId) {
 	const [target, setTarget] = useStateQ(null);
 	const [state, setState] = useStateQ({ isBusy: false, error: null, isRedacted: false });
 	const ask = useCallbackQ((entry) => { setTarget(entry); setState((prev) => ({ ...prev, error: null })); }, []);
 	const cancel = useCallbackQ(() => setTarget(null), []);
 	const confirm = useCallbackQ(async () => {
 		setState((prev) => ({ ...prev, isBusy: true, error: null }));
-		const { error } = getRedactionOutcomeQ(await putRelayRedactionQ(target.copies));
+		const { error } = getRedactionOutcomeQ(await onRedact(target.copies));
 		const isRedacted = error === null;
 		setState({ isBusy: false, error, isRedacted });
 		if (isRedacted) setTarget(null);
 		await onDone();
 		// after the re-read → the dialog's own focus return has run
 		if (isRedacted) window.document?.getElementById(getFocusId(target))?.focus();
-	}, [target, onDone, getFocusId]);
+	}, [target, onRedact, onDone, getFocusId]);
 	return { target, ...state, ask, cancel, confirm };
 }
 
-// the owner route takes one relay id → one request per copy still holding its text, one after another
-async function putRelayRedactionQ(copies) {
+// the owner route takes one relay id → one request per copy still holding its text, one after another; a redacted copy counts as acted on (getItemBusyQ)
+async function putRelayRedactionQ(copies, setBusy) {
 	const answers = [];
-	for (const copy of copies.filter((one) => one.relay.redaction === null)) answers.push(await sendOwnerRequestQ(`/items/${copy.id}/redact`, {}));
+	for (const copy of copies.filter((one) => one.relay.redaction === null)) {
+		const answer = await sendOwnerRequestQ(`/items/${copy.id}/redact`, {});
+		if (isRedactedAnswerQ(answer)) setBusy((prev) => new Map(prev).set(copy.id, { ...REST_BUSY_Q, takenAt: Date.now() }));
+		answers.push(answer);
+	}
 	return answers;
 }
 
-// 409 already_redacted → that copy is done (first wins on the server); some copies left → the count and the ask to press again; the slot draws the glyph
+// 409 already_redacted → that copy is done (first wins on the server)
+function isRedactedAnswerQ(answer) {
+	return isOkAnswerQ(answer) || answer.data?.error === "already_redacted";
+}
+
+// some copies left → the count and the ask to press again; the slot draws the glyph
 function getRedactionOutcomeQ(answers) {
-	const failed = answers.filter((answer) => !isOkAnswerQ(answer) && answer.data?.error !== "already_redacted");
+	const failed = answers.filter((answer) => !isRedactedAnswerQ(answer));
 	if (failed.length === 0) return { error: null };
 	if (failed.length < answers.length) return { error: `${failed.length} of ${answers.length} copies ${failed.length === 1 ? "was" : "were"} not redacted. Redact text again.` };
 	return { error: getOutageStepQ(failed[0]) ?? `Refused: ${getAnswerDetailQ(failed[0])}.` };

@@ -444,6 +444,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   when more than 200 open items are loaded: it stands at the end, and so does an
   item posted since. An item at the end used to be missing until the page was
   loaded again.
+- On the Queue page, a relay you redacted no longer offers `Redact text` when you
+  open it again before the page has read the queue since: it says that its text
+  is redacted. It used to ask as if nothing had been done.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

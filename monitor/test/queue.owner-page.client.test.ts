@@ -671,7 +671,7 @@ describe("relay refusals and redaction", () => {
     })) as ScreenModule;
     const [kept, gone] = fixture.items.filter((item) => item.sendId === fixture.items[1]!.sendId);
     const copies = [kept, { ...gone, relay: { ...gone!.relay, redaction: { at: "2026-11-13T05:30:00.000Z", length: 99 } } }];
-    await (module.putRelayRedactionQ as (copies: unknown) => Promise<unknown>)(copies);
+    await (module.putRelayRedactionQ as (copies: unknown, setBusy: unknown) => Promise<unknown>)(copies, () => undefined);
     assert.deepEqual(posts, [{ url: `/api/queue/owner/items/${kept!.id}/redact`, body: "{}" }]);
   });
 

@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import React from "react";
 import {
-  buildSentCopies, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayThreadFixture, getRestFixture,
-  NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, type QueueFixture,
+  buildSentCopies, FIXTURE_SESSION_IDS, FORWARDED_RELAY, getAnswerNotReceivedFixture, getNotReceivedFixture, getRelayRowFixture, getRelayThreadFixture,
+  getRestFixture, NOT_RECEIVED_ORDER, PAIR_CAP_REFUSAL, RELAY_ROW_IDS, type QueueFixture,
 } from "./lib/queue-render-fixtures.js";
 import { loadScreenModule } from "./lib/render-screen.js";
 
@@ -786,6 +786,41 @@ describe("an act the server took, pressed again before the page has read the ite
       });
     }
   }
+
+  // what the relay's sheet offers and says once the owner opened it again
+  async function redactAndReopen(): Promise<{ isOffered: boolean; isSaid: boolean }> {
+    const getRedacts = () => Array.from(document.querySelectorAll<HTMLElement>("button")).filter((one) => getName(one) === "Redact text");
+    page.fixture = getRelayRowFixture();
+    await openPage(`#queue?item=${RELAY_ROW_IDS.one}`);
+    await press("Redact text");
+    // the dialog's own button stands after the one that opened it
+    await React.act(async () => getRedacts().at(-1)!.click());
+    await settle();
+    if (document.querySelector("[role=dialog]") !== null) await press("Cancel");
+    await press(report.title);
+
+    await press(/Relay from .* to meadow/);
+
+    assert.match(document.body.textContent!, /Message from quartz to meadow/);
+    return { isOffered: getRedacts().length > 0, isSaid: document.body.textContent!.includes("Text redacted.") };
+  }
+
+  for (const { name, read } of reads) {
+    test(`a redacted relay opened again says so and offers no second Redact text while ${name}`, async () => {
+      page.reply = () => {
+        page.read = read;
+        return answer({ ok: true });
+      };
+
+      assert.deepEqual(await redactAndReopen(), { isOffered: false, isSaid: true });
+    });
+  }
+
+  test("a relay whose redaction was refused offers Redact text again when opened again", async () => {
+    page.reply = () => answer({ error: "database_unavailable" }, 503);
+
+    assert.deepEqual(await redactAndReopen(), { isOffered: true, isSaid: false });
+  });
 
   const early = [
     { name: "an answer", open: () => openPage(), path: `/items/${decision.id}/answer`, run: sendAnswer },
