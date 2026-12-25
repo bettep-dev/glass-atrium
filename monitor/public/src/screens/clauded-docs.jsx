@@ -13,7 +13,7 @@ import {
   PageHeader, ROW_CONTROL_PROPS, RefreshButton, RegionUnavailable, RowActions, SANITIZE_CONFIG, Stack, StatNotes, TONE_GLYPH,
   TONE_ICON, Table, TableCell, TableRow, TypeScaleStyle, formatInt, formatKstDate, formatKstDateTime, getAttachmentName,
   getDisplayName, getFetchError, getRegionView, getRowKeyAction, getViewState, putRegionData, putRegionFailure,
-  putRegionRequest, setViewState, watchViewState,
+  putRegionRequest, saveFile, setViewState, watchViewState,
 } from "../ui.js";
 
 const {
@@ -610,7 +610,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 
 	// Bulk HTML download — POST /api/clauded-docs/html-export → zip blob download.
 	//   · More than 50 → client guard before the server returns 400 (first blocked by the disabled button)
-	//   · Success → create blob URL → click a temporary <a> → revokeObjectURL (memory cleanup)
+	//   · File name: the Content-Disposition filename; without the header, today in the display time zone
 	//   · Partial inclusion (X-Included-Count < requested count) → warn toast — never pretend full success from a 200 alone
 	//   · Total failure → the server returns export_failed JSON (404/503) instead of a zip → crit toast
 	//   · Failure → describeApiErrorCD + crit toast (no silent fallback)
@@ -633,17 +633,10 @@ function ScreenClaudedDocs(/* { onNav } */) {
 			// Number of documents the server actually put in the zip — when the header is absent (older server), assume all were included.
 			const includedRaw = res.headers.get("x-included-count");
 			const included = includedRaw === null ? ids.length : Number(includedRaw);
-			const blob = await res.blob();
-			const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-			const url = URL.createObjectURL(blob);
-			const anchor = document.createElement("a");
-			anchor.href = url;
-			anchor.download = `clauded-docs-${today}.zip`;
-			anchor.style.display = "none";
-			document.body.appendChild(anchor);
-			anchor.click();
-			document.body.removeChild(anchor);
-			URL.revokeObjectURL(url);
+			const filename =
+				getAttachmentName(res.headers.get("content-disposition")) ||
+				`clauded-docs-${formatKstDate(new Date().toISOString())}.zip`;
+			saveFile(await res.blob(), filename);
 			if (Number.isFinite(included) && included < ids.length) {
 				showToast(
 					"warn",
@@ -2225,7 +2218,7 @@ function ViewerActionsCD({ doc, onClose, showToast }) {
 function ViewerDownloadCD({ doc, showToast }) {
 	const [isExporting, setIsExporting] = useStateCD(false);
 	// Single-document HTML download — headless chromium has a render wait, so use a fetch→blob flow to get in-flight feedback.
-	//   · A native <a download> can't tell JS when it finishes → mirrors the exportSelectionAsZip blob pattern.
+	//   · A native <a download> can't tell JS when it finishes.
 	//   · File name: keeps the Content-Disposition filename (falls back to title/id without the header) — supports every format (HTML/YAML/JSON/TXT).
 	//   · In-progress signal: button disabled + spinning glyph + swapped title/aria-label is primary.
 	//     · The info toast is secondary — it disappears automatically after 3.2s.
@@ -2245,16 +2238,7 @@ function ViewerDownloadCD({ doc, showToast }) {
 				getAttachmentName(
 					res.headers.get("content-disposition"),
 				) || `${doc.title || doc.id}.html`;
-			const blob = await res.blob();
-			const url = URL.createObjectURL(blob);
-			const anchor = document.createElement("a");
-			anchor.href = url;
-			anchor.download = filename;
-			anchor.style.display = "none";
-			document.body.appendChild(anchor);
-			anchor.click();
-			document.body.removeChild(anchor);
-			URL.revokeObjectURL(url);
+			saveFile(await res.blob(), filename);
 			showToast("ok", `Downloaded ${filename}`);
 		} catch (err) {
 			showToast("crit", `Download failed — ${err?.message || err}`);

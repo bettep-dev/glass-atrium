@@ -4,7 +4,7 @@ import {
   AbsentValue, AlertCard, Badge, Card, Cluster, DetailField, DetailSurface, Disclosure, DisclosureButton, EmptyState,
   ErrorDetails, FreshnessStamp, Icon, LoadingPlaceholder, MachineString, NoWrap, PageHeader, QuietButton, RefreshButton,
   RegionUnavailable, Stack, StatusDot, TONE_GLYPH, Table, TableCell, TableRow, TypeScaleStyle, formatKstDateTime,
-  formatKstTime, getAttachmentName, getFetchError,
+  formatKstTime, getAttachmentName, getFetchError, saveFile,
 } from "../ui.js";
 
 const { useState: useSRA, useEffect: useERA, useCallback: useCRA, useRef: useRRA } = React;
@@ -386,9 +386,7 @@ function canShareFileRA(file) {
 }
 
 function downloadCertificateRA(file) {
-	const url = URL.createObjectURL(file);
-	Object.assign(document.createElement("a"), { href: url, download: file.name }).click();
-	setTimeout(() => URL.revokeObjectURL(url), 0);
+	saveFile(file, file.name);
 }
 
 /**

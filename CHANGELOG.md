@@ -416,6 +416,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   leaves every later one with the wrong look. The styling and diagram-layout
   files that did not load are asked for again with the next document or diagram;
   before, only a full reload of the page brought them back.
+- "Download as zip" on the monitor's Documents page names the file as the server
+  does, by the day in the machine's time zone. It carried the UTC day, so in
+  Seoul a file saved before 09:00 had yesterday's date.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
 - A drawer opened from the ⓘ in a line of small text, as in that lane's head,
