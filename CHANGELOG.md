@@ -403,6 +403,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, an order that goes out no longer moves the cursor out of the
   box you are typing in by then. The rest of your sentence used to land in the
   order box.
+- On the Queue page, an image you remove while its order or answer waits for an
+  upload is no longer sent, and its failed upload no longer holds the send back.
 - On the Queue page, a refused act keeps its reason on its own item until you act
   on that item again. `Resend to N` used to show the last recipient's refusal
   alone, and acting on another item erased a refusal you had not read. An act

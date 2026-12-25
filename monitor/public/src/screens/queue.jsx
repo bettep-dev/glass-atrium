@@ -224,6 +224,8 @@ const FILES_Q = {
 const PNG_SIGNATURE_Q = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 // shot key → its upload's promise, so a send waits for the uploads still running
 const UPLOADS_Q = new Map();
+// keys of the images the owner took out → a send still waiting for its uploads leaves them behind
+const REMOVED_SHOTS_Q = new Set();
 
 /**
  * Queue nav slot: one count per fact — deviations open (warn) and items awaiting you (plain), each only above zero.
@@ -4498,6 +4500,7 @@ function putRetryQ(shot, setShots) {
 function deleteShotQ(shot, setShots) {
 	if (!shot) return;
 	UPLOADS_Q.delete(shot.key);
+	REMOVED_SHOTS_Q.add(shot.key);
 	if (shot.src.startsWith("blob:")) URL.revokeObjectURL(shot.src);
 	setShots((prev) => prev.filter((one) => one.key !== shot.key));
 }
@@ -4546,10 +4549,11 @@ async function sendAfterUploadsQ(shots, send, setWaiting) {
 	return ids === null ? false : send(ids);
 }
 
-/** The ids of the images in their order once every upload settled; any image not stored → null and nothing is sent. */
+/** The ids of the images in their order once every upload settled, those removed by then left out; any other not stored → null and nothing is sent. */
 async function getStoredIdsQ(shots) {
 	const results = await Promise.all(shots.map((shot) => UPLOADS_Q.get(shot.key) ?? shot));
-	return results.every((result) => result.status === "stored") ? results.map((result) => result.id) : null;
+	const kept = results.filter((_, index) => !REMOVED_SHOTS_Q.has(shots[index].key));
+	return kept.every((result) => result.status === "stored") ? kept.map((result) => result.id) : null;
 }
 
 function getImageBodyQ(body, ids) {

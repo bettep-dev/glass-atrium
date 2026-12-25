@@ -122,6 +122,16 @@ const getOptions = () => Array.from(document.querySelectorAll<HTMLInputElement>(
 const getCode = (option: HTMLInputElement) => (option.labels?.[0]?.textContent ?? "").slice(0, 2);
 const pick = (code: string) => React.act(async () => getOptions().find((option) => getCode(option) === code)?.click());
 
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+
+async function addImage(label: RegExp, name: string): Promise<void> {
+  const picker = getBox(label).parentElement!.querySelector<HTMLInputElement>("input[type=file]")!;
+  const file = { name, size: 48_211, slice: () => ({ arrayBuffer: async () => PNG.buffer }) };
+  Object.defineProperty(picker, "files", { value: [file], configurable: true });
+  await React.act(async () => { picker.dispatchEvent(new window.Event("change", { bubbles: true })); });
+  await settle();
+}
+
 describe("what the owner wrote on an item put off for later", () => {
   const NOTE = "hold this until the Friday release";
   const { items } = getRestFixture();
@@ -199,21 +209,13 @@ describe("what joins the order box while an order is being sent", () => {
   }
 
   test("an image added meanwhile stays, the sent one goes, and the next order carries the new one alone", async () => {
-    const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
-    const addImage = async (name: string) => {
-      const picker = getBox(ORDER_BOX).parentElement!.querySelector<HTMLInputElement>("input[type=file]")!;
-      const file = { name, size: 48_211, slice: () => ({ arrayBuffer: async () => PNG.buffer }) };
-      Object.defineProperty(picker, "files", { value: [file], configurable: true });
-      await React.act(async () => { picker.dispatchEvent(new window.Event("change", { bubbles: true })); });
-      await settle();
-    };
     const getAttached = () => Array.from(document.querySelectorAll('[aria-label="Attached images"] img')).map((image) => image.getAttribute("alt"));
     const land = holdFirstSend();
     await openPage(`#queue?to=${FIXTURE_SESSION_IDS.harbor}`);
     await type(ORDER_BOX, SENT);
-    await addImage("before.png");
+    await addImage(ORDER_BOX, "before.png");
     await press(SEND);
-    await addImage("after.png");
+    await addImage(ORDER_BOX, "after.png");
 
     await land();
 
@@ -222,6 +224,39 @@ describe("what joins the order box while an order is being sent", () => {
     await press(SEND);
     assert.deepEqual(getSent().map((order) => order.attachmentIds), [["image-1"], ["image-2"]]);
   });
+});
+
+describe("an image removed while its order waits for an upload", () => {
+  const report = getRestFixture().items.find((one) => one.kind === "report")!;
+  const orderBox = { hash: `#queue?to=${FIXTURE_SESSION_IDS.harbor}`, box: ORDER_BOX, send: SEND, path: "/messages/send" };
+  const reportBox = { hash: `#queue?item=${report.id}`, box: /on this report/i, send: /^Send order$/, path: `/items/${report.id}/reply` };
+  const stored = () => answer({ id: "image-slow" }, 201);
+  // quick.png is stored before the press, slow.png is answered with `upload` after the removal
+  const rows = [
+    { name: "from the order box, the image still uploading", ...orderBox, removed: "slow.png", upload: stored, left: ["image-quick"] },
+    { name: "from the order box, an image whose upload then fails", ...orderBox, removed: "slow.png", upload: () => answer({ error: "server" }, 500), left: ["image-quick"] },
+    { name: "from a report, an image already uploaded", ...reportBox, removed: "quick.png", upload: stored, left: ["image-slow"] },
+  ];
+  for (const row of rows) {
+    test(`${row.name}: the order goes out without it`, async () => {
+      let release: (response: Response) => void = () => undefined;
+      const slow = new Promise<Response>((done) => { release = done; });
+      const uploads = [answer({ id: "image-quick" }, 201), slow];
+      page.reply = ({ path }) => (path === "/images" ? uploads.shift()! : answer({ items: [{ id: 91 }] }, 201));
+      await openPage(row.hash);
+      await type(row.box, "see the red box");
+      await addImage(row.box, "quick.png");
+      await addImage(row.box, "slow.png");
+      await press(row.send);
+
+      await press(`Remove ${row.removed}`);
+      await React.act(async () => release(row.upload()));
+      await settle();
+
+      const sent = page.posts.filter((post) => post.path !== "/images");
+      assert.deepEqual(sent.map((post) => [post.path, post.body.attachmentIds]), [[row.path, row.left]]);
+    });
+  }
 });
 
 describe("where the owner writes once an order was taken", () => {
