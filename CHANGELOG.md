@@ -409,6 +409,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   quote) is the lighter blue its stylesheet names, `#60a5fa`, and reads at 4.5:1
   or more on every surface. The page used to paint `#3b82f6` over it, 4.39:1 on
   the raised one. The development panel no longer offers an accent colour.
+- Sign out on a phone whose device was removed on the Mac while the page was
+  open goes to the sign-in page. It used to say "Sign out failed — try again" on
+  every press, though the phone was already signed out.
 - The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
   ran past the drawer's edge on one line.
 - A drawer opened from the ⓘ in a line of small text, as in that lane's head,

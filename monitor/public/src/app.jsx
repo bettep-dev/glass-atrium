@@ -325,15 +325,20 @@ const REMOTE_ACT_COPY = {
 };
 
 /**
- * One reduce-only act of this remote device: logout revokes this device and opens the sign-in page;
- * off revokes every device and closes the remote listener, so the page stays and says so.
- * @returns "closed" after off; rejects on a refused act, which never leaves the page
+ * One reduce-only act of this remote device: logout revokes this device and opens the sign-in page, also when the Mac had
+ * already removed it; off revokes every device and closes the remote listener, so the page stays and says so.
+ * @returns "closed" after off; rejects on any other refused act, which never leaves the page
  */
 async function deleteRemoteAccess(act) {
-	const { LOGOUT_URL, OFF_URL } = REMOTE_PAGE;
-	const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
-	if (!res.ok) throw new Error(`remote ${act} refused: HTTP ${res.status}`);
-	if (act === "logout") window.location.replace(REMOTE_PAGE.SIGN_IN_URL);
+	const { LOGOUT_URL, OFF_URL, SIGN_IN_URL } = REMOTE_PAGE;
+	try {
+		const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
+		if (!res.ok) throw Object.assign(new Error(`remote ${act} refused: HTTP ${res.status}`), { status: res.status });
+	} catch (error) {
+		// 401 = device not registered, answered to the act itself or to the session read the fetch wrapper sends first
+		if (act !== "logout" || error?.status !== 401) throw error;
+	}
+	if (act === "logout") window.location.replace(SIGN_IN_URL);
 	return act === "logout" ? "signed-out" : "closed";
 }
 
