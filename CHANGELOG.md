@@ -415,6 +415,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, `Show more` no longer lists items twice when the page's own
   check lands while the next items load. The button keeps saying `Loading…` until
   they are there.
+- On the Queue page, the line for an empty Orders thread no longer blinks when
+  you tick a session. It appears once the orders of the sessions you ticked have
+  been read, so it never names a session that has orders.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its

@@ -85,7 +85,10 @@ function getRead(url: URL): unknown {
   const [path, kind, profile] = [getPath(url), url.searchParams.get("kind"), url.searchParams.get("profile")];
   if (path === "/items") return getItemPage(items, Number(url.searchParams.get("after") ?? 0), Number(url.searchParams.get("limit")));
   if (path === "/sessions") return { sessions: sessions.filter((row) => profile === null || row.profileLabel === profile), hasMore: false };
-  if (path === "/orders") return { items: kind === null || kind === "order" ? orders : [], nextCursor: null, refusals: [] };
+  if (path === "/orders") {
+    const ids = url.searchParams.get("sessionIds")?.split(",");
+    return { items: kind === null || kind === "order" ? orders.filter((copy) => ids?.includes(copy.session.id) ?? true) : [], nextCursor: null, refusals: [] };
+  }
   return path === "/resumes" ? { resumes } : {};
 }
 
@@ -144,6 +147,19 @@ function getBox(label: RegExp): HTMLTextAreaElement {
   const box = Array.from(document.querySelectorAll("textarea")).find((one) => label.test(one.labels?.[0]?.textContent ?? ""));
   assert.ok(box, `no box labelled ${String(label)} on the page`);
   return box;
+}
+
+// every text drawn since the call, one that a later render took away again included
+function watchText(): () => string {
+  const drawn: Array<string | null> = [];
+  const observer = new window.MutationObserver((records) => {
+    for (const { oldValue, addedNodes, removedNodes } of records) drawn.push(oldValue, ...[...addedNodes, ...removedNodes].map((node) => node.textContent));
+  });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
+  return () => {
+    observer.disconnect();
+    return [...drawn, document.body.textContent].join("\n");
+  };
 }
 
 const setNativeValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!;
@@ -267,6 +283,62 @@ describe("Show more on a slow link, with the page's own check answered first", (
       assert.equal(label, "Loading…");
     });
   }
+});
+
+describe("the Orders thread of ticks whose orders are not read yet", () => {
+  const isOrderRead = (url: URL) => getPath(url) === "/orders" && !url.searchParams.has("kind");
+  const LOADING = "Loading orders…";
+  const getEmptyLines = (text: string) => text.match(/No orders to .+? yet/g) ?? [];
+  const getShownLines = () => getEmptyLines(document.body.textContent!);
+
+  // quartz and atrium have no order, harbor has one
+  async function openQuartz(): Promise<void> {
+    page.fixture.orders = page.fixture.orders.filter((copy) => copy.session.name === "harbor");
+    await openPage(`#queue?to=${FIXTURE_SESSION_IDS.quartz}`);
+    assert.deepEqual(getShownLines(), ["No orders to quartz yet"]);
+  }
+
+  const rows = [
+    { name: "a session with no order", ticked: "atrium", lines: ["No orders to atrium and quartz yet"] },
+    { name: "a session with an order", ticked: "harbor", lines: [] },
+  ];
+  for (const row of rows) {
+    test(`ticking ${row.name} beside an empty thread draws no line for both before their answer`, async () => {
+      await openQuartz();
+      const land = holdReads(isOrderRead);
+      const getDrawn = watchText();
+      await press(`Select ${row.ticked}`);
+
+      assert.deepEqual(getEmptyLines(getDrawn()).filter((line) => line.includes(row.ticked)), []);
+      assert.ok(document.body.textContent!.includes(LOADING));
+
+      await land();
+      assert.deepEqual(getShownLines(), row.lines);
+    });
+  }
+
+  test("the page's own check leaves an empty thread's line standing", async () => {
+    await openQuartz();
+    holdReads(isOrderRead);
+    const getDrawn = watchText();
+    await React.act(async () => { void page.check(); });
+    await settle();
+
+    assert.equal(getDrawn().includes(LOADING), false);
+    assert.deepEqual(getShownLines(), ["No orders to quartz yet"]);
+  });
+
+  test("an order taken after the ticks changed leaves the thread of the new ticks as it stands", async () => {
+    await openQuartz();
+    const land = holdFirstSend();
+    await type(ORDER_BOX, "continue");
+    await press(SEND);
+    await press("Select atrium");
+
+    await land();
+
+    assert.deepEqual(getShownLines(), ["No orders to atrium and quartz yet"]);
+  });
 });
 
 describe("what joins the order box while an order is being sent", () => {

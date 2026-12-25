@@ -1366,14 +1366,17 @@ async function putResendsQ(ids, sendAction, read) {
  * scoped by the ticks and, for kind `item`, the account.
  */
 function useThreadQ({ selectedIds, kind = "order", profile = "" }) {
-	const [thread, setThread] = useStateQ(EMPTY_THREAD_Q);
+	const [held, setHeld] = useStateQ(EMPTY_THREAD_Q);
 	const ticks = selectedIds.join(",");
 	const key = `${ticks}|${profile}`;
 	const latest = useRefQ(key);
 	latest.current = key;
+	// a status is true only for the scope it was read for → another scope reads as loading from its first render
+	const thread = held.key === key ? held : { ...held, status: "loading" };
+	const setThread = (update) => { if (latest.current === key) setHeld((prev) => ({ ...update(prev), key })); };
 	const latestThread = useRefQ(thread);
 	latestThread.current = thread;
-	const scope = { ids: ticks ? ticks.split(",") : [], kind, profile, setThread, isCurrent: () => latest.current === key };
+	const scope = { ids: ticks ? ticks.split(",") : [], kind, profile, setThread };
 	const read = useCallbackQ(() => getThreadQ({ ...scope, before: null }), [key]);
 	useEffectQ(() => { read(); }, [read]);
 	const showEarlier = useCallbackQ(() => getThreadQ({ ...scope, before: thread.nextCursor }), [key, thread.nextCursor]);
@@ -1386,11 +1389,10 @@ function useThreadQ({ selectedIds, kind = "order", profile = "" }) {
  * @param isQuiet - the page's own re-read: no loading state, a failure keeps the thread as it stands, and no loaded order leaves
  * @param land - a set of reads' meeting point (getLandingQ): the answer waits there before it joins the thread
  */
-async function getThreadQ({ ids, before, setThread, isCurrent = () => true, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "", land }) {
+async function getThreadQ({ ids, before, setThread, limit = ORDERS_Q.PAGE, isQuiet = false, kind = "order", profile = "", land }) {
 	if (!isQuiet) setThread((prev) => ({ ...prev, status: "loading" }));
 	const answer = await sendOwnerRequestQ(`/orders?${getOrdersQueryQ({ ids, before, limit, kind, profile })}`);
 	await land?.();
-	if (!isCurrent()) return;
 	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
 		return setThread((prev) => ({ status: "ready", hasRead: true, ...getReadThreadQ(prev, answer.data, before, isQuiet), error: null }));
 	}

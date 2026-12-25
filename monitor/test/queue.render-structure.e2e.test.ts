@@ -1316,11 +1316,16 @@ describe("queue page on the mockup fixtures", () => {
     harness.fixture = getEmptyFixture();
     const page = await openQueuePage(harness, VIEWPORTS[0], getRestReadyText(getEmptyFixture()));
     await tickOrdersTo(page, ["quartz"]);
-    await page.getByText("No orders to quartz yet").waitFor();
-    const lefts = await page.evaluate(() => [".queue-orders-card > .card-head .card-title", ".queue-thread > .placeholder > div"]
-      .map((selector) => Math.round((document.querySelector(selector) as HTMLElement).getBoundingClientRect().left)));
+    // found and measured in one step → no render can come between the two
+    const measured = await page.waitForFunction(() => {
+      if (!document.querySelector(".queue-thread")?.textContent?.includes("No orders to quartz yet")) return null;
+      const parts = [".queue-orders-card > .card-head .card-title", ".queue-thread > .placeholder > div"].flatMap((selector) => document.querySelector(selector) ?? []);
+      return parts.length === 2 ? parts.map((part) => Math.round(part.getBoundingClientRect().left)) : null;
+    });
+    const lefts = (await measured.jsonValue()) ?? [];
     await page.close();
 
+    assert.equal(lefts.length, 2);
     assert.equal(lefts[1], lefts[0]);
   });
 
