@@ -77,11 +77,17 @@ const PAN_KEYS_Q = {
 };
 
 // one vocabulary on every surface (spec §9.4): whether a recipient has the order, never why it waits
-const RECEIPT_Q = { received: "Received", notYet: "Not yet", nextTurn: "Next turn", notReachable: "Not reachable", notReceived: "Not received" };
+const RECEIPT_Q = { received: "Received", notYet: "Not yet", nextTurn: "Next turn", notReachable: "Not reachable", missed: "Missed", notReceived: "Not received" };
 // the receipts a roll-up keeps listed under its line
-const SHOWN_RECEIPTS_Q = ["nextTurn", "notReachable", "notReceived"];
-// a list row's receipt counts, worst first: not received, not reachable, then next turn
-const RECEIPT_TAGS_Q = [{ glyph: "warn", receipt: "notReceived" }, { glyph: "warn", receipt: "notReachable" }, { glyph: "pause", receipt: "nextTurn" }];
+const SHOWN_RECEIPTS_Q = ["nextTurn", "notReachable", "missed", "notReceived"];
+// a list row's receipt counts, worst first: not received, missed, not reachable, then next turn
+const RECEIPT_TAGS_Q = [{ glyph: "warn", receipt: "notReceived" }, { glyph: "warn", receipt: "missed" }, { glyph: "warn", receipt: "notReachable" }, { glyph: "pause", receipt: "nextTurn" }];
+// a missed item's second sentence by its state (getMissedStateQ), `removable` while the server allows Remove; a state with no entry has none
+const MISSED_NEXT_Q = {
+	waiting: { plain: "It waits for the next try.", removable: "It waits for the next try; you can remove it." },
+	delivering: { plain: "It is being delivered again.", removable: "It is being delivered again; you can remove it." },
+	stopped: { plain: "It is not offered again." },
+};
 // WHEN → every next-turn sentence and badge title on the page
 const NEXT_TURN_Q = { WHEN: "next turn end or restart", GLYPH: "pause" };
 
@@ -2188,6 +2194,7 @@ function getReceiptFactQ(receipt) {
 /**
  * The receipt of one copy: `received` once its session acknowledged it; `notReceived` once the queue recorded it did not get there
  * (unacked, expired, or the set canResend names) — never a relay's: short of a lapse, which leaves the list, no relay copy failed (spec §9.9);
+ * `missed` in every state getMissedStateQ names, whatever its session does now;
  * `notReachable` while an answered or held copy's session is not reachable, `nextTurn` while it is live and does not listen;
  * `ended` once the owner removed it or sent it on: its words are getOwnerEndQ's;
  * every other state → `notYet` (delivering → being taken now; an ended session's copy → a resume starts it).
@@ -2196,8 +2203,23 @@ function getReceiptQ(item) {
 	if (getOwnerEndQ(item) !== null) return "ended";
 	if (item.status === "delivered") return "received";
 	if (item.canResend || (item.kind !== "relay" && (item.status === "unacked" || item.status === "expired"))) return "notReceived";
+	if (getMissedStateQ(item) !== null) return "missed";
 	if ((item.status === "answered" || item.status === "held") && isNotListeningQ(item.session)) return item.session.state === "stale" ? "notReachable" : "nextTurn";
 	return "notYet";
+}
+
+/**
+ * Where an item stands that its session missed a delivery of (item.misses, the server's count for the current attempt):
+ * `waiting` for its next delivery · `delivering` again · `lapsed`, its last delivery over and not settled yet, seen on an ended session
+ * alone: there Remove opens only then · `stopped`, a relay offered no more.
+ * null → no miss, an item waiting on an ended session, a received one, or an answer or order offered no more (`notReceived`).
+ */
+function getMissedStateQ(item) {
+	const isEnded = item.session.state === "exited";
+	if (item.misses.count === 0) return null;
+	if (item.status === "delivering") return isEnded && item.canRemove ? "lapsed" : "delivering";
+	if (item.status === "unacked") return item.kind === "relay" ? "stopped" : null;
+	return item.status === "answered" && !isEnded ? "waiting" : null;
 }
 
 // number + kind + session + title + tag + fact + extras + age → `#839, Decision from harbor: <title>, Approval, 3 options, posted 9m ago`
@@ -2374,11 +2396,13 @@ function RelayFootQ({ copies, onReread, hasLeft = false, isDone = false }) {
 	);
 }
 
-// the row gone, then a redaction just done (until the sheet shows another item), then how it ended, else that it needs nothing
+// the row gone, then a redaction just done (until the sheet shows another item), then how it ended, else that it needs nothing;
+// one copy offered no more → no promise that it arrives
 function RelayNoteQ({ copies, hasLeft, isRedacted, isDone }) {
 	if (hasLeft) return <ToneLineQ tone="info"><span className="text-dim">This relay left the list.</span></ToneLineQ>;
 	if (isRedacted) return <ToneLineQ tone="ok"><span className="text-dim">Text redacted.</span></ToneLineQ>;
 	if (isDone) return <p className="fs-meta text-dim">{`${getRelayEndWordQ(copies, true)} · ${getEndTimeQ(getRelayEndAtQ(copies))}`}</p>;
+	if (copies.some((copy) => getMissedStateQ(copy) === "stopped")) return <p className="fs-meta text-dim">Read-only.</p>;
 	return <p className="fs-meta text-dim">{`Read-only. It reaches ${copies.length > 1 ? "each session" : copies[0].session.name} by itself.`}</p>;
 }
 
@@ -2770,6 +2794,7 @@ function RelayBlockQ({ item, copies, rails = [], isDone = false }) {
 			{kept === undefined ? <p className="fs-meta text-dim">{getRedactionLineQ(item.relay.redaction)}</p> : <ItemProseQ item={kept} />}
 			<DocumentsLineQ item={item} />
 			<RelayHopLineQ relay={item.relay} at={item.askedAt} />
+			{copies.map((copy) => <MissedLineQ key={copy.id} item={copy} />)}
 			{copies.some((copy) => getRecipientMarkQ(copy, rails).word === EXIT_REASON_LABEL_Q.ended && getRelayOutcomeQ(copy) === null)
 				&& <p className="fs-meta text-dim">Ended recipients are not resumed for a relay; it may lapse.</p>}
 			<p className="fs-meta text-dim">{`${from} sent this as its message, not yours. It carries none of your authority.`}</p>
@@ -3045,7 +3070,7 @@ function OriginalQuestionQ({ item }) {
 }
 
 /**
- * Answer record, deviation word, why the item is stuck, how a live session takes its answer, and precedence notes.
+ * Answer record, deviation word, why the item is stuck, what its session missed, how a live session takes its answer, and precedence notes.
  * @param cliPath - the installed queue CLI the server resolved (GA_ROOT-aware)
  */
 function CardStateQ({ item, cliPath }) {
@@ -3056,8 +3081,9 @@ function CardStateQ({ item, cliPath }) {
 			<AnswerLineQ item={item} />
 			{stuck !== null && <p className="fs-meta text-dim">{stuck}</p>}
 			{getSessionLineQ(item) === "nextTurn" && <p className="fs-meta text-dim">{getNextTurnSentenceQ([item.session.name], "this answer")}</p>}
+			<MissedLineQ item={item} />
 			<PullLineQ item={item} cliPath={cliPath} />
-			{notes.length === 0 && <NotReceivedLineQ item={item} cliPath={cliPath} />}
+			{notes.length === 0 && <NotReceivedLineQ item={item} />}
 			{notes.map((note) => <p key={getNoteKeyQ(note)} className="fs-meta text-dim"><NotePartsQ parts={note} /></p>)}
 		</Stack>
 	);
@@ -3067,8 +3093,8 @@ const SESSION_END_Q = { ended: "ended", dead: "ended: its process is gone", repl
 const OPEN_STUCK_Q = { decision: "Answering would start it again.", report: "An order would start it again. Mark as read would not." };
 
 /**
- * Why an item waits with nobody to take it: how its session ended and, while unanswered, what an answer would do; a delivery still running → when
- * Remove opens, its window the server's and so unnamed. Any other item → null.
+ * Why an item waits with nobody to take it: how its session ended and, while unanswered, what an answer would do; a first delivery still running → when
+ * Remove opens, its window the server's and so unnamed; a later one is MissedLineQ's. Any other item → null.
  */
 function getStuckNoteQ(item) {
 	const { name, state, exitReason, marker } = item.session;
@@ -3077,7 +3103,7 @@ function getStuckNoteQ(item) {
 		isEnded && `${name} ${SESSION_END_Q[exitReason] ?? SESSION_END_Q.ended}.`,
 		// a marked session already has a resume waiting → getMarkerNoteQ says what that one needs
 		isEnded && item.status === "open" && !marker && OPEN_STUCK_Q[item.kind],
-		item.status === "delivering" && "It is being delivered now. If that fails, you can remove it.",
+		item.status === "delivering" && getMissedStateQ(item) === null && "It is being delivered now. If that fails, you can remove it.",
 	].filter(Boolean);
 	return parts.length > 0 ? parts.join(" ") : null;
 }
@@ -3103,16 +3129,22 @@ function PullLineQ({ item, cliPath }) {
 	return <p className="fs-meta text-dim">Run in that session: <MachineString>{`${getShellWordQ(cliPath)} pending`}</MachineString></p>;
 }
 
+// what the session missed and when, then where the item stands; Remove named only while the server allows it
+function MissedLineQ({ item }) {
+	const state = getMissedStateQ(item);
+	if (state === null) return null;
+	const { misses, session: { name } } = item;
+	const time = getDatedTimeQ(misses.lastAt);
+	const miss = misses.count === 1 ? `${name} missed a delivery of this at ${time}.` : `${name} missed ${misses.count} deliveries of this, the last at ${time}.`;
+	const next = MISSED_NEXT_Q[state]?.[item.canRemove ? "removable" : "plain"];
+	return <p className="fs-meta text-dim">{[miss, next].filter(Boolean).join(" ")}</p>;
+}
+
 // the ack window differs by route (pull or resume) and stays the server's → the line names no minutes
-function NotReceivedLineQ({ item, cliPath }) {
+function NotReceivedLineQ({ item }) {
 	if (getSessionLineQ(item) !== "notReceived") return null;
-	const name = item.session.name;
-	return (
-		<p className="fs-meta text-dim">
-			{`${name} did not acknowledge it.`}
-			{cliPath && <>{` If ${name} is alive, run in that session: `}<MachineString>{`${getShellWordQ(cliPath)} pending`}</MachineString></>}
-		</p>
-	);
+	const { name } = item.session;
+	return <p className="fs-meta text-dim">{item.canResend ? `${name} did not acknowledge it. Resend offers it again.` : `${name} did not acknowledge it.`}</p>;
 }
 
 /** Answer record line `{ text, isOutside }`; an item with no answer → null. */
@@ -4183,7 +4215,7 @@ function getLevelTextQ(level) {
 	return `${Math.round(level * 100)}%`;
 }
 
-/** A row per recipient; from five on, one roll-up line opens the received and waiting ones while the not received, not reachable and next turn ones stay listed under it. */
+/** A row per recipient; from five on, one roll-up line opens the received and waiting ones while the not received, missed, not reachable and next turn ones stay listed under it. */
 function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
 	const busy = queue?.busy;
 	const acts = useItemActsQ({ items: copies, queue, onAct: queue?.orders.act, focusAt: `#${ORDER_ID_PREFIX_Q}${entryId}` });
@@ -4218,11 +4250,11 @@ function RollUpCountsQ({ parts }) {
 	);
 }
 
-// `7 sessions · 4 received · 1 not yet · 1 next turn · 1 not reachable · 1 removed` + the amber `1 not received`; a zero count is left out, and an order's only owner end is a removal
+// `7 sessions · 4 received · 1 not yet · 1 next turn · 1 not reachable · 1 missed · 1 removed` + the amber `1 not received`; a zero count is left out, and an order's only owner end is a removal
 function getRollUpFactsQ(copies) {
 	const receipts = copies.map(getReceiptQ);
 	const counted = (receipt) => getReceiptCountQ(receipts, receipt);
-	const parts = [`${copies.length} sessions`, `${counted("received")} received`, `${counted("notYet")} not yet`, `${counted("nextTurn")} next turn`, `${counted("notReachable")} not reachable`, `${counted("ended")} removed`].filter((part, index) => index === 0 || !part.startsWith("0 "));
+	const parts = [`${copies.length} sessions`, `${counted("received")} received`, `${counted("notYet")} not yet`, `${counted("nextTurn")} next turn`, `${counted("notReachable")} not reachable`, `${counted("missed")} missed`, `${counted("ended")} removed`].filter((part, index) => index === 0 || !part.startsWith("0 "));
 	const failed = counted("notReceived");
 	return [{ parts }, ...(failed > 0 ? [getNotReceivedFactQ(failed)] : [])];
 }

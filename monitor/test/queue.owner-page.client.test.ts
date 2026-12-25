@@ -109,12 +109,16 @@ function buildItem(overrides: Record<string, unknown> = {}) {
     deliveredAt: null,
     session: buildSession(),
     resumes: [],
+    misses: { count: 0, lastAt: null },
     deviation: null,
     skipReason: null,
     canResend: false,
     ...overrides,
   };
 }
+
+// an item's missed deliveries as the owner view carries them, the last window closed at 2026-11-12 13:05 KST
+const buildMisses = (count: number) => ({ misses: { count, lastAt: "2026-11-12T04:05:17.482Z" } });
 
 function buildQueue(overrides: Record<string, unknown> = {}) {
   const calls: unknown[][] = [];
@@ -296,7 +300,7 @@ test("a draft held in page state reappears when its item is selected again", () 
   assert.equal(field?.props.value, "keep the shadow DB");
 });
 
-// one word per recipient: received, not yet, or — only when the queue recorded it did not get there — not received
+// one word per recipient: received, not yet, missed while it is still offered after a miss, or — only when the queue recorded it did not get there — not received
 describe("receipt words", () => {
   // the facts render as a list of siblings → held in one host element, as the letterhead's slot holds them
   const factsText = (item: unknown) => collectText(renderScreen(screen.React.createElement("p", null, screen.React.createElement(screen.LetterheadFactsQ as Component, { item }))) as RenderedNode);
@@ -306,7 +310,7 @@ describe("receipt words", () => {
     { name: "an order handed over and not acknowledged yet is not yet received", item: { status: "delivering" }, word: "Not yet" },
     { name: "a held order is not yet received", item: { status: "held", deviation: "held" }, word: "Not yet" },
     { name: "an order whose automatic resume is still to come is not yet received", item: { status: "resume_pending", deviation: "resume_pending" }, word: "Not yet" },
-    { name: "an order its session never acknowledged is not received", item: { status: "unacked", deviation: "unacked", canResend: true }, word: "Not received" },
+    { name: "an order its session never acknowledged is not received", item: { status: "unacked", deviation: "unacked", canResend: true, ...buildMisses(3) }, word: "Not received" },
     { name: "an unacknowledged order is not received while its session is marked for a resume", item: { status: "unacked", deviation: "unacked" }, word: "Not received" },
     { name: "an expired order is not received", item: { status: "expired", deviation: "expired", canResend: true }, word: "Not received" },
     { name: "an order whose automatic resume is used is not received", item: { status: "resume_pending", deviation: "resume_pending", canResend: true }, word: "Not received" },
@@ -317,8 +321,15 @@ describe("receipt words", () => {
     { name: "a copy being handed over stays not yet whatever its session's last poll", item: { status: "delivering", session: buildSession({ state: "live", isWaiting: false }) }, word: "Not yet" },
     { name: "an ended session's answer, which an automatic resume will start, stays not yet", item: { status: "answered", session: buildSession({ state: "exited", isWaiting: false }) }, word: "Not yet" },
     { name: "a failure the queue recorded outranks a next turn", item: { status: "unacked", deviation: "unacked", canResend: true, session: buildSession({ state: "live", isWaiting: false }) }, word: "Not received" },
+    { name: "an answer missed once and waiting for a session that listens is missed", item: { status: "answered", ...buildMisses(1), session: buildSession({ state: "live", isWaiting: true }) }, word: "Missed" },
+    { name: "a miss outranks a next turn", item: { status: "answered", ...buildMisses(1), session: buildSession({ state: "live", isWaiting: false }) }, word: "Missed" },
+    { name: "a miss outranks a session not reachable", item: { status: "answered", ...buildMisses(1), session: buildSession({ state: "stale", isWaiting: false }) }, word: "Missed" },
+    { name: "an order handed over again after a miss stays missed", item: { status: "delivering", ...buildMisses(2), session: buildSession({ state: "live", isWaiting: true }) }, word: "Missed" },
+    { name: "an order an ended session is restarted with after a miss is missed", item: { status: "delivering", ...buildMisses(1) }, word: "Missed" },
+    { name: "an order missed before and waiting on an ended session stays not yet", item: { status: "resume_pending", deviation: "resume_pending", ...buildMisses(1) }, word: "Not yet" },
+    { name: "an order missed before is received once acknowledged", item: { status: "delivered", deliveredAt: "2026-11-12T12:28:04.311Z", ...buildMisses(1) }, word: "Received" },
   ];
-  const WORDS = [/\bReceived\b/, /Not yet/, /Next turn/, /Not reachable/, /Not received/];
+  const WORDS = [/\bReceived\b/, /Not yet/, /Next turn/, /Not reachable/, /Missed/, /Not received/];
   for (const row of rows) {
     test(row.name, () => {
       const item = buildItem({ kind: "message", answeredAt: "2026-11-12T12:26:40.118Z", ...row.item });
@@ -359,14 +370,15 @@ describe("receipt words", () => {
     { name: "two copies whose sessions do not listen are counted in the tag column", statuses: ["answered:deaf", "answered:deaf"], cells: { fact: "0 of 2", tags: ["2 next turn"] } },
     { name: "a mixed order counts only the copy whose session does not listen", statuses: ["answered:listening", "answered:deaf"], cells: { fact: "0 of 2", tags: ["1 next turn"] } },
     { name: "not received stands before next turn", statuses: ["delivered", "answered:deaf", "unacked"], cells: { fact: "1 of 3", tags: ["1 not received", "1 next turn"] } },
+    { name: "a missed copy stands after not received and before next turn", statuses: ["answered:deaf", "answered:listening:missed", "unacked"], cells: { fact: "0 of 3", tags: ["1 not received", "1 missed", "1 next turn"] } },
   ];
-  // `status:deaf` → a live session that does not listen · `status:listening` → one that does · bare → an ended session
+  // `status:deaf` → a live session that does not listen · `status:listening` → one that does · bare → an ended session · a third part → missed once
   const SESSION_OF: Record<string, Record<string, unknown>> = { deaf: { state: "live", isWaiting: false }, listening: { state: "live", isWaiting: true } };
   for (const row of rollUps) {
     test(`an order to several sessions rolls up its receipts: ${row.name}`, () => {
       const copies = row.statuses.map((entry, index) => {
-        const [status, listen] = entry.split(":");
-        return buildItem({ id: 90 + index, kind: "message", status, sendId: "send-1", answeredAt: "2026-11-12T12:26:40.118Z", session: buildSession({ id: randomUUID(), ...SESSION_OF[listen ?? ""] }) });
+        const [status, listen, miss] = entry.split(":");
+        return buildItem({ id: 90 + index, kind: "message", status, sendId: "send-1", ...buildMisses(miss ? 1 : 0), answeredAt: "2026-11-12T12:26:40.118Z", session: buildSession({ id: randomUUID(), ...SESSION_OF[listen ?? ""] }) });
       });
       const cells = call<{ fact: string; tags: Array<{ word: string }> }>("getRowCellsQ", { item: copies[0], copies }, false);
       assert.deepEqual({ fact: cells.fact, tags: cells.tags.map((tag) => tag.word) }, row.cells);
@@ -394,6 +406,48 @@ describe("sheet state lines", () => {
       if (row.isDeafNamed && row.hasCommand) assert.ok(text.indexOf(DEAF_LINE) < text.indexOf(`${CLI_PATH} pending`), text);
     });
   }
+
+  // the whole card of an item its session missed: the miss, then where the item stands; Remove named only while the server allows it
+  const MISSED_ONCE = "glass-atrium missed a delivery of this at 2026-11-12 13:05 KST.";
+  const missedRows = [
+    {
+      name: "it waits for a session that listens", item: { status: "answered", canRemove: true, ...buildMisses(1) }, session: { state: "live", isWaiting: true },
+      lines: [`${MISSED_ONCE} It waits for the next try; you can remove it.`, "The session is listening: it picks up this answer on its own."],
+    },
+    {
+      name: "it waits for a session that does not listen", item: { status: "answered", canRemove: true, ...buildMisses(1) }, session: { state: "live", isWaiting: false },
+      lines: [`${MISSED_ONCE} It waits for the next try; you can remove it.`, `Run in that session: ${CLI_PATH} pending`],
+    },
+    {
+      name: "a new delivery is running", item: { status: "delivering", canRemove: true, ...buildMisses(2) }, session: { state: "live", isWaiting: true },
+      lines: ["glass-atrium missed 2 deliveries of this, the last at 2026-11-12 13:05 KST. It is being delivered again; you can remove it."],
+    },
+    {
+      name: "its ended session is being restarted with it", item: { status: "delivering", canRemove: false, ...buildMisses(1) }, session: { exitReason: "ended" },
+      lines: ["glass-atrium ended.", `${MISSED_ONCE} It is being delivered again.`],
+    },
+    {
+      name: "its session ended and the last delivery is over but not settled", item: { status: "delivering", canRemove: true, ...buildMisses(1) }, session: { exitReason: "ended" },
+      lines: ["glass-atrium ended.", MISSED_ONCE],
+    },
+    {
+      name: "it waits on an ended session, whose card names no miss", item: { status: "resume_pending", canRemove: true, ...buildMisses(1) }, session: { exitReason: "ended" },
+      lines: ["glass-atrium ended."],
+    },
+  ];
+  for (const row of missedRows) {
+    test(`a missed item's card: ${row.name}`, () => {
+      const tree = render("CardStateQ", { item: buildItem({ ...row.item, session: buildSession(row.session) }), cliPath: CLI_PATH });
+      assert.deepEqual(findNodes(tree, (node) => node.type === "p").map(getLineText), row.lines);
+    });
+  }
+
+  test("while an ended session is restarted with an item it missed before, the sheet says it is delivered again and neither names nor draws Remove", () => {
+    const session = buildSession({ exitReason: "ended", marker: { setAt: "2026-11-12T04:06:02.118Z", bgId: null } });
+    const tree = renderSheet({ item: buildItem({ status: "delivering", answeredAt: "2026-11-12T03:54:40.118Z", canRemove: false, ...buildMisses(1), session }), queue: buildQueue().queue });
+    const text = flat(tree);
+    assert.deepEqual([text.includes(`${MISSED_ONCE} It is being delivered again.`), /remove/i.test(text), buttonLabelled(tree, "Remove").length], [true, false, 0], text);
+  });
 
   const ANSWERED_AT = "2026-11-12T04:05:17.482Z";
   const answered = (overrides: Record<string, unknown>) => buildItem({ status: "delivered", answeredAt: ANSWERED_AT, isAnsweredOutside: false, ...overrides });
@@ -1807,8 +1861,8 @@ describe("a relay on its way", () => {
       shape: { who: "quartz", mark: "self", title: `→ 3 sessions ${TITLE}`, tags: [], fact: "1 of 3", label: `#412, Relay from ${NAMED} to 3 sessions: ${TITLE}, 1 of 3` },
     },
     {
-      name: "a copy its session never acknowledged is not yet, never not received", copies: toMeadow({ status: "unacked", deviation: "unacked" }), isNameShown: true,
-      shape: { who: "quartz", mark: "self", title: `→ meadow ${TITLE}`, tags: [], fact: "Relay", label: `#412, Relay from ${NAMED} to meadow: ${TITLE}` },
+      name: "a copy offered no more is missed, never not received", copies: toMeadow({ status: "unacked", ...buildMisses(3) }), isNameShown: true,
+      shape: { who: "quartz", mark: "self", title: `→ meadow ${TITLE}`, tags: ["1 missed"], fact: "Relay", label: `#412, Relay from ${NAMED} to meadow: ${TITLE}, 1 missed` },
     },
     {
       name: "a copy whose session does not listen is counted in the tag column", copies: toMeadow({ session: buildSession({ name: "meadow", state: "live", isWaiting: false }) }), isNameShown: true,
@@ -1916,6 +1970,29 @@ describe("a relay on its way", () => {
     );
     assert.match(shape.date, /^1 of 3 received/);
   });
+
+  // a relay has no Remove → its line names none; offered no more to a session, no line and no note says that it still arrives
+  const LAST_MISS = "2026-11-12 13:05 KST";
+  const ARRIVES = "Read-only. It reaches meadow by itself. Redact text";
+  const STOPPED = { status: "unacked", ...buildMisses(3) };
+  const missedRows = [
+    { name: "waiting for its next delivery", copies: toMeadow(buildMisses(1)), lines: [`meadow missed a delivery of this at ${LAST_MISS}. It waits for the next try.`], foot: ARRIVES, isPromised: true },
+    { name: "being delivered again", copies: toMeadow({ status: "delivering", ...buildMisses(2) }), lines: [`meadow missed 2 deliveries of this, the last at ${LAST_MISS}. It is being delivered again.`], foot: ARRIVES, isPromised: true },
+    { name: "offered no more", copies: toMeadow(STOPPED), lines: [`meadow missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: "Read-only. Redact text", isPromised: false },
+    {
+      name: "offered no more to one of several", copies: toThree().map((copy, index) => (index === 1 ? { ...copy, ...STOPPED } : copy)),
+      lines: [`atrium missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: "Read-only. Redact text", isPromised: false,
+    },
+    { name: "waiting on an ended session, whose sheet names no miss", copies: toMeadow({ ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }), lines: [], foot: ARRIVES, isPromised: true },
+  ];
+  for (const row of missedRows) {
+    test(`a missed relay's sheet: ${row.name}`, () => {
+      const tree = renderSheet({ item: row.copies[0], copies: row.copies, queue: buildQueue().queue });
+      const lines = findNodes(tree, (node) => node.type === "p").map(getLineText).filter((line) => line.includes(" missed "));
+      const isPromised = /by itself|next try|being delivered|next turn|picks up/.test(flat(tree));
+      assert.deepEqual({ lines, foot: flat(byClass(tree, "card-foot")[0] as RenderedNode), isPromised }, { lines: row.lines, foot: row.foot, isPromised: row.isPromised });
+    });
+  }
 
   test("a relay's sheet draws every (self-named) of its head and its From row as the one mark element, and its title and text label keep each name whole", () => {
     const queue = withList(buildQueue().queue, toMeadow());
@@ -3536,18 +3613,19 @@ describe("Orders", () => {
       notYet: {},
       notReceived: { status: "unacked", canResend: true },
       nextTurn: { session: buildSession({ id: randomUUID(), name: `session-${index}`, state: "live", isWaiting: false }) },
+      missed: { ...buildMisses(1), session: buildSession({ id: randomUUID(), name: `session-${index}`, state: "live", isWaiting: true }) },
     } as Record<string, object>)[receipt],
   }));
-  test("a roll-up counts the recipients that do not listen as their own segment and keeps them listed under its line", () => {
-    const entry = call<unknown[]>("getThreadEntriesQ", fan(["received", "received", "received", "received", "notYet", "nextTurn"]))[0];
+  test("a roll-up counts the recipients that do not listen and those that missed it as their own segments and keeps them listed under its line", () => {
+    const entry = call<unknown[]>("getThreadEntriesQ", fan(["received", "received", "received", "received", "notYet", "nextTurn", "missed"]))[0];
     const tree = render("OrderEntryQ", { entry, onResend: () => undefined });
     const [rollUp] = findNodes(tree, (node) => node.type === "summary");
     const [details] = findNodes(tree, (node) => node.type === "details");
     const outside = findNodes(tree, (node) => node.props?.className === "queue-recipient").filter((node) => !findNodes(details as RenderedNode, (inner) => inner === node).length);
     const line = collectText(rollUp as RenderedNode).replace(/\s+/g, " ");
     assert.deepEqual(
-      [line.includes("6 sessions · 4 received · 1 not yet · 1 next turn"), outside.map((node) => collectText(node).split(/Next turn|Not /)[0]?.trim())],
-      [true, ["session-5"]],
+      [line.includes("7 sessions · 4 received · 1 not yet · 1 next turn · 1 missed"), outside.map((node) => collectText(node).split(/Next turn|Missed/)[0]?.trim())],
+      [true, ["session-5", "session-6"]],
       line,
     );
   });
@@ -4343,6 +4421,11 @@ describe("In delivery rows", () => {
   const answered = (status: string, overrides: Record<string, unknown> = {}) => buildItem({ status, answer: { code: "R1" }, answeredAt: "2026-11-12T12:26:40.118Z", ...overrides });
   const rows = [
     { name: "a copy not yet received shows the route word alone", item: answered("answered"), cells: { tags: [], fact: "Answer R1", extras: [] } },
+    {
+      name: "a copy its session missed counts one missed in the tag column",
+      item: answered("answered", { ...buildMisses(1), session: buildSession({ state: "live", isWaiting: true }) }),
+      cells: { tags: [{ glyph: "warn", count: 1, word: "1 missed" }], fact: "Answer R1", extras: [] },
+    },
     { name: "a copy not received counts one in the tag column", item: answered("unacked", { canResend: true }), cells: { tags: [{ glyph: "warn", count: 1, word: "1 not received" }], fact: "Answer R1", extras: [] } },
     {
       name: "a copy whose session does not listen counts one next turn in the tag column",
@@ -4456,7 +4539,7 @@ describe("In delivery rows", () => {
 });
 
 describe("the sheet's letterhead and record", () => {
-  const item = buildItem({ status: "unacked", canResend: true, answer: { code: "R1" }, answeredAt: "2026-11-12T12:26:40.118Z", answerRecord: { route: "answer", signal: "fetch_metadata" }, session: buildSession({ name: "quartz", state: "live" }) });
+  const item = buildItem({ status: "unacked", canResend: true, ...buildMisses(3), answer: { code: "R1" }, answeredAt: "2026-11-12T12:26:40.118Z", answerRecord: { route: "answer", signal: "fetch_metadata" }, session: buildSession({ name: "quartz", state: "live" }) });
 
   test("an answered decision's date line holds the receipt badge alone", () => {
     const facts = findNodes(render("LetterheadFactsQ", { item }), (node) => node.props?.atom === "Badge").map((node) => collectText(node));
@@ -4659,10 +4742,16 @@ describe("the sheet's letterhead and record", () => {
     );
   });
 
-  test("the record is no visible line, and a not received answer says why and what to run", () => {
-    const text = collectText(render("CardStateQ", { item, cliPath: CLI_PATH }));
-    assert.ok(!text.includes("same-origin") && text.includes("quartz did not acknowledge it") && text.includes(`${CLI_PATH} pending`), text);
-  });
+  const notReceivedRows = [
+    { name: "names Resend where it is offered", canResend: true, line: "quartz did not acknowledge it. Resend offers it again." },
+    { name: "names no Resend where none is offered", canResend: false, line: "quartz did not acknowledge it." },
+  ];
+  for (const row of notReceivedRows) {
+    test(`a not received answer's one state line ${row.name}`, () => {
+      const tree = render("CardStateQ", { item: { ...item, canResend: row.canResend }, cliPath: CLI_PATH });
+      assert.deepEqual(findNodes(tree, (node) => node.type === "p").map(getLineText), [row.line]);
+    });
+  }
 
   test("the folded question opens on the system chevron", () => {
     const [summary] = findNodes(render("OriginalQuestionQ", { item }), (node) => node.type === "summary");
@@ -4753,6 +4842,9 @@ describe("twelve words a sentence", () => {
     vm.runInContext("RELAY_NO_LOGIN_Q", screen) as string,
     ...["ended", "dead", "replaced"].flatMap((exitReason) => ["decision", "report"].map((kind) => call<string>("getStuckNoteQ", buildItem({ kind, session: buildSession({ exitReason }) })))),
     call<string>("getStuckNoteQ", buildItem({ status: "delivering", session: buildSession({ state: "live" }) })),
+    ...["answered", "delivering", "unacked"].map((status) => collectText(render("CardStateQ", {
+      item: buildItem({ status, canRemove: true, canResend: status === "unacked", ...buildMisses(3), session: buildSession({ name: "meadow", state: "live", isWaiting: true }) }),
+    }))),
     collectText(render("SentOnFromLineQ", { item: buildItem({ sentOn: { fromId: 41, toId: null } }) })),
   ];
 
