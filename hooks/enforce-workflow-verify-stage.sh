@@ -1660,6 +1660,8 @@ def get_name_text(text):
     # in a prompt) → "_", which no pattern takes as a quote, a space or a name character, so a mere
     # mention neither opens a check nor satisfies one. The closing backtick of a template literal is
     # the last masked character of its string → kept.
+    # LIMIT: _string_mask does not follow ${ } → a nested template literal holding a lone ' or " swaps
+    # string and code after it, where a mention can count as a name and a name in backticks go unseen.
     if "`" not in text:
         return text
     mask = _string_mask(text)
