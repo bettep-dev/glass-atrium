@@ -28,7 +28,7 @@ const SESSION_URL = "/api/remote/session";
 const uiGlobals = { React: react, setInterval: () => 0, clearInterval: () => undefined, Headers, URL, Request };
 const ui = (await loadScreenModule(UI_SRC, uiGlobals)).UI as Record<string, unknown>;
 
-async function loadApp(status: number) {
+async function loadApp() {
   const sent: SentRequest[] = [];
   const replaced: string[] = [];
   const mod = await loadScreenModule(APP_SRC, {
@@ -43,7 +43,7 @@ async function loadApp(status: number) {
       // the page's shared CSRF read → answered, kept out of the acts under test
       if (url === SESSION_URL) return new Response(JSON.stringify({ csrf: "c3Jm", device: { id: "3", label: "Pixel 8" } }), { status: 200 });
       sent.push({ url, method: init.method ?? "GET", body: init.body });
-      return new Response(JSON.stringify(status < 300 ? {} : { error: "not_page_origin" }), { status });
+      return Response.json({});
     },
   });
   return { deleteRemoteAccess: mod.deleteRemoteAccess as (act: RemoteAct) => Promise<string>, RemoteBanner: mod.RemoteBanner, sent, replaced };
@@ -51,7 +51,7 @@ async function loadApp(status: number) {
 
 describe("a remote device reduces access from its own banner", () => {
   test("signing out posts an empty logout and opens the sign-in page", async () => {
-    const app = await loadApp(200);
+    const app = await loadApp();
 
     await app.deleteRemoteAccess("logout");
 
@@ -60,7 +60,7 @@ describe("a remote device reduces access from its own banner", () => {
   });
 
   test("turning remote access off posts an empty off and stays on the page, now closed", async () => {
-    const app = await loadApp(200);
+    const app = await loadApp();
 
     const state = await app.deleteRemoteAccess("off");
 
@@ -68,16 +68,6 @@ describe("a remote device reduces access from its own banner", () => {
     assert.equal(state, "closed");
     assert.deepEqual(app.replaced, []);
   });
-
-  for (const act of ["logout", "off"] as const) {
-    test(`a refused ${act} rejects and never leaves the page`, async () => {
-      const app = await loadApp(403);
-
-      await assert.rejects(app.deleteRemoteAccess(act));
-
-      assert.deepEqual(app.replaced, [], act);
-    });
-  }
 });
 
 // what the owner sees on the whole mounted page: real React + react-dom on a jsdom document, a made-up gate behind its fetch
@@ -107,6 +97,7 @@ describe("a press on the mounted remote page", () => {
 
   // the gate's answers (remote/gate.ts): a removed device gets this 401 on every route, the session read included
   const REMOVED: Gate = () => Response.json({ error: "not_registered" }, { status: 401 });
+  const REFUSED: Gate = () => Response.json({ error: "not_page_origin" }, { status: 403 });
   const UNAVAILABLE: Gate = () => Response.json({ error: "device_lookup_unavailable" }, { status: 503 });
   const REGISTERED: Gate = (path) => Response.json(path === SESSION_URL ? { csrf: "c3Jm", device: { id: "3", label: "Pixel 8" } } : {});
   const unreached: Gate = () => {
@@ -160,6 +151,7 @@ describe("a press on the mounted remote page", () => {
   }
 
   const failedRows = [
+    { name: "Sign out refused by the gate for a registered device", button: "Sign out", onPress: REFUSED, line: /Sign out failed — try again/ },
     { name: "Sign out while the monitor cannot look the device up", button: "Sign out", onPress: UNAVAILABLE, line: /Sign out failed — try again/ },
     { name: "Sign out while the Mac is out of reach", button: "Sign out", onPress: unreached, line: /Sign out failed — try again/ },
     { name: "Turn off from a removed device, which leaves remote access on", button: "Turn off remote access", onPress: REMOVED, line: /Turn off failed — try again/ },
@@ -175,7 +167,7 @@ describe("a press on the mounted remote page", () => {
 });
 
 test("the banner names the device and offers sign out and turn off as buttons", async () => {
-  const app = await loadApp(200);
+  const app = await loadApp();
 
   const tree = renderScreen((react.createElement as (t: unknown, p: unknown) => unknown)(app.RemoteBanner, {})) as RenderedNode;
 

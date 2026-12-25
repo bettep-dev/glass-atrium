@@ -15,7 +15,7 @@ interface UiSurface {
   formatSpendMultiple: (ratio: number, basis: number) => string;
   setDisplayTimezone: (tz: string) => void;
   getDisplayTimezone: () => string;
-  tzShortLabel: (tz?: string) => string;
+  tzShortLabel: () => string;
   formatKstFull: (iso: string | null) => string;
 }
 

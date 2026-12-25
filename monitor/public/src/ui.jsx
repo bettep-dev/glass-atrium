@@ -2306,19 +2306,17 @@ function setDisplayTimezone(tz) {
 function getDisplayTimezone() { return DISPLAY_TIMEZONE; }
 
 /**
- * tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9'); otherwise the Intl short name (EDT/GMT+N etc.).
- * @param tz - none → display tz
+ * Display tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9'); otherwise the Intl short name (EDT/GMT+N etc.).
  * @param at - the moment the label stands beside: a daylight-saving zone has two names; none → now
  */
-function tzShortLabel(tz, at = new Date()) {
-  const zone = tz || DISPLAY_TIMEZONE;
-  if (zone === 'Asia/Seoul') return 'KST';
+function tzShortLabel(at = new Date()) {
+  if (DISPLAY_TIMEZONE === 'Asia/Seoul') return 'KST';
   try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' })
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: DISPLAY_TIMEZONE, timeZoneName: 'short' })
       .formatToParts(at);
-    return parts.find((p) => p.type === 'timeZoneName')?.value || zone;
+    return parts.find((p) => p.type === 'timeZoneName')?.value || DISPLAY_TIMEZONE;
   } catch (_e) {
-    return zone;
+    return DISPLAY_TIMEZONE;
   }
 }
 
@@ -2372,7 +2370,7 @@ function formatKstDate(iso) {
 function formatKstFull(iso) {
   const p = kstParts(iso);
   if (!p) return iso || '—';
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${tzShortLabel(DISPLAY_TIMEZONE, new Date(iso))}`;
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${tzShortLabel(new Date(iso))}`;
 }
 
 const DAY_RANGE_MS = 24 * 60 * 60 * 1000;

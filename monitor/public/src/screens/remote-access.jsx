@@ -385,10 +385,6 @@ function canShareFileRA(file) {
 	return file !== null && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] });
 }
 
-function downloadCertificateRA(file) {
-	saveFile(file, file.name);
-}
-
 /**
  * Share sheet where the browser offers one, else a download; a sheet the person closes is no error.
  * A share the browser refuses (canShare true, share rejects, e.g. NotAllowedError for a file type it will not send) saves the same file by download.
@@ -396,7 +392,7 @@ function downloadCertificateRA(file) {
  */
 async function sendCertificateRA(file, isShare) {
 	if (!isShare) {
-		downloadCertificateRA(file);
+		saveFile(file, file.name);
 		return { isSent: false, refusal: null };
 	}
 	try {
@@ -404,7 +400,7 @@ async function sendCertificateRA(file, isShare) {
 		return { isSent: true, refusal: null };
 	} catch (error) {
 		if (error?.name === "AbortError") return { isSent: false, refusal: null };
-		downloadCertificateRA(file);
+		saveFile(file, file.name);
 		return { isSent: false, refusal: String(error?.message || error?.name || error) };
 	}
 }
