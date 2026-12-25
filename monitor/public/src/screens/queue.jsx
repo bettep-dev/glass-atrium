@@ -316,7 +316,13 @@ function getAnswerDetailQ({ status, data, error }) {
 // Later → the item goes to the queue's end at once; the server's order replaces this on the next read
 function putLaterQ(items, id) {
 	const moved = items.find((item) => item.id === id);
-	return moved === undefined ? items : [...items.filter((item) => item.id !== id), moved];
+	return moved === undefined ? items : putLastQ(items, [moved]);
+}
+
+// the rows at the list's end, each once
+function putLastQ(items, rows) {
+	const ids = new Set(rows.map((row) => row.id));
+	return [...items.filter((item) => !ids.has(item.id)), ...rows];
 }
 
 // next awaiting (open) card after the one just answered, wrapping to the first; none → null
@@ -1488,33 +1494,50 @@ function useFilterQ() {
  */
 async function getListQ({ setList, getList = () => EMPTY_LIST_Q, land }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
-	const answer = await getStampedItemsQ(`/items?limit=${getReadLimitQ(getList().data?.items.length ?? 0, LIST_Q.LIMIT, LIST_Q.MAX)}`);
+	const answers = await getListAnswersQ(getList().data);
 	await land?.();
 	const prev = getList();
-	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
-		const { data, arrived, turned } = getMergedDataQ(prev.data, answer.data);
+	const failed = answers.find((answer) => !isOkAnswerQ(answer) || !Array.isArray(answer.data?.items));
+	if (failed === undefined) {
+		const { data, arrived, turned } = getMergedDataQ(prev.data, ...answers.map((answer) => answer.data));
 		const kept = (prev.newIds ?? []).filter((id) => data.items.some((item) => item.id === id));
 		setList({ status: "ready", data, error: null, readAt: new Date().toISOString(), newIds: [...kept, ...arrived.map((item) => item.id)] });
 		return { isGood: true, arrived, turned };
 	}
-	const error = getReadFailureQ(answer);
+	const error = getReadFailureQ(failed);
 	setList(prev.data === null ? { ...prev, status: "error", error } : { ...prev, status: "ready", error });
 	return { isGood: false, arrived: [], turned: [] };
 }
 
 /**
+ * The reads one read of the list takes: the loaded rows up to the read's cap, and for a whole list longer than the cap what stands behind its last
+ * loaded row → an item put off or posted since is past the first read's end, and a whole list has no Show more to bring it.
+ */
+function getListAnswersQ(loaded) {
+	const items = loaded?.items ?? [];
+	const first = getStampedItemsQ(`/items?limit=${getReadLimitQ(items.length, LIST_Q.LIMIT, LIST_Q.MAX)}`);
+	if (items.length <= LIST_Q.MAX || loaded.nextCursor !== null) return Promise.all([first]);
+	const lastPosition = Math.max(...items.map((item) => item.queuePosition));
+	return Promise.all([first, getStampedItemsQ(`/items?limit=${LIST_Q.MAX}&after=${lastPosition}`)]);
+}
+
+/**
  * The read merged by item id: a known row takes the read's state, a row the read no longer has leaves, a new one stands at its server position.
  * Rows loaded past the read's last position (beyond its cap) stay with their cursor until a read reaches them.
+ * @param behind - the read of what stands behind the loaded rows (getListAnswersQ); null → not asked for
  * @returns `{ data, arrived, turned }` — `arrived` the new open decisions and reports, `turned` the known copies whose receipt
  * turned to Not received (spec §4.4); the page's first read has neither
  */
-function getMergedDataQ(prev, answer) {
+function getMergedDataQ(prev, answer, behind = null) {
 	if (prev === null) return { data: answer, arrived: [], turned: [] };
 	const receipts = new Map(prev.items.map((item) => [item.id, getReceiptQ(item)]));
-	const arrived = answer.items.filter((item) => !receipts.has(item.id) && item.status === "open" && (item.kind === "decision" || item.kind === "report"));
-	const turned = answer.items.filter((item) => receipts.has(item.id) && receipts.get(item.id) !== "notReceived" && getReceiptQ(item) === "notReceived");
+	const read = { ...answer, items: putLastQ(answer.items, behind?.items ?? []) };
+	const arrived = read.items.filter((item) => !receipts.has(item.id) && item.status === "open" && (item.kind === "decision" || item.kind === "report"));
+	const turned = read.items.filter((item) => receipts.has(item.id) && receipts.get(item.id) !== "notReceived" && getReceiptQ(item) === "notReceived");
 	const isPast = (item) => answer.nextCursor !== null && item.queuePosition > answer.nextCursor;
-	return { data: { ...answer, ...getKeptBeyondQ(prev, answer, isPast) }, arrived, turned };
+	const data = { ...answer, ...getKeptBeyondQ(prev, read, isPast) };
+	if (behind === null) return { data, arrived, turned };
+	return { data: { ...data, items: putLastQ(data.items, behind.items), nextCursor: behind.nextCursor }, arrived, turned };
 }
 
 // the next page's own flight → the page's check landing meanwhile never frees the button for a second press

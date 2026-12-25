@@ -334,6 +334,62 @@ describe("Show more on a slow link, with the page's own check answered first", (
   });
 });
 
+describe("a list of more open items than one read brings, every one of them loaded", () => {
+  const [ALL, PUT_OFF] = [250, 5];
+  const getListed = () => Array.from(document.querySelectorAll("[role=option]")).map((row) => Number(/Report (\d+)\./.exec(getName(row))?.[1]));
+  const getOthers = (left: number) => Array.from({ length: ALL }, (_, index) => index + 1).filter((number) => number !== left);
+
+  async function openWhole(): Promise<void> {
+    page.fixture.items = buildReports(ALL);
+    await openPage();
+    for (let pages = 0; pages < 2; pages += 1) await press("Show more");
+    assert.equal(getListed().length, ALL);
+  }
+
+  const links = [
+    { name: "put off for later", hold: async () => async () => undefined },
+    {
+      name: "put off for later while a check asked before it is on its way",
+      hold: async () => {
+        const land = holdReads(() => true);
+        await checkPage();
+        return land;
+      },
+    },
+  ];
+  for (const link of links) {
+    test(`an item ${link.name} stands at the list's end and stays there`, async () => {
+      const path = `/items/${1000 + PUT_OFF}/later`;
+      // the server moves the item behind every other one
+      page.reply = () => {
+        page.fixture.items = page.fixture.items.map((item) => (item.queuePosition === PUT_OFF ? { ...item, queuePosition: ALL + 1, deferCount: 1 } : item));
+        return answer({ ok: true });
+      };
+      await openWhole();
+      await press(`Report ${PUT_OFF}.`);
+      const land = await link.hold();
+
+      await press(/^Read later$/);
+      await land();
+      const listed = getListed();
+      await checkPage();
+
+      assert.deepEqual(page.posts.map((post) => post.path), [path]);
+      assert.deepEqual({ afterAct: listed, afterCheck: getListed() }, { afterAct: [...getOthers(PUT_OFF), PUT_OFF], afterCheck: [...getOthers(PUT_OFF), PUT_OFF] });
+    });
+  }
+
+  test("an item posted since stands at the list's end once a check has read it, and the page says it is new", async () => {
+    await openWhole();
+    page.fixture.items = buildReports(ALL + 1);
+
+    await checkPage();
+
+    assert.deepEqual(getListed(), [...getOthers(0), ALL + 1]);
+    assert.match(document.body.textContent!, new RegExp(`New report from .+: Report ${ALL + 1}\\.`));
+  });
+});
+
 describe("the Orders thread of ticks whose orders are not read yet", () => {
   const isOrderRead = (url: URL) => getPath(url) === "/orders" && !url.searchParams.has("kind");
   const LOADING = "Loading orders…";

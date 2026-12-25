@@ -440,6 +440,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On the Queue page, `Show more` in Done lists each refused relay once. Pressed
   again while its page was still on its way, it used to list the refused relays
   of that page twice.
+- On the Queue page, `Answer later` and `Read later` keep the item in the list
+  when more than 200 open items are loaded: it stands at the end, and so does an
+  item posted since. An item at the end used to be missing until the page was
+  loaded again.
 - On Learning, a suggestion whose Approve or Reject is still running can no
   longer be sent again after you act on another suggestion, and only the button
   you pressed says it is running. An act that does not go through says so on its
