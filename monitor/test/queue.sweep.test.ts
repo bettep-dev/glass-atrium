@@ -248,7 +248,6 @@ describe("sweep moves of delivering and deviating items", () => {
     { name: "unacked on an exited row → resume-pending", state: "exited", status: "unacked", expected: "resume_pending" },
     { name: "held on an exited row → resume-pending", state: "exited", status: "held", expected: "resume_pending" },
     { name: "expired on an exited row → resume-pending", state: "exited", status: "expired", expected: "resume_pending" },
-    { name: "unacked on a live row stays", state: "live", status: "unacked", expected: "unacked" },
   ];
   for (const row of rows) {
     test(row.name, async () => {
@@ -261,6 +260,16 @@ describe("sweep moves of delivering and deviating items", () => {
       assert.equal(await getStatus(itemId), row.expected, row.name);
     });
   }
+
+  test("an unacked item missed once stays unacked in the pass that returns an overdue one of the same live session to answered", async () => {
+    const sessionId = await seedSession();
+    const [strandedId, overdueId] = [await seedItem(sessionId, "unacked"), await seedItem(sessionId, "delivering")];
+    for (const itemId of [strandedId, overdueId]) await seedDelivery(itemId, "pull", -MINUTE_MS);
+
+    await runSweepPass(buildDeps([sessionId]));
+
+    assert.deepEqual([await getStatus(strandedId), await getStatus(overdueId)], ["unacked", "answered"]);
+  });
 });
 
 describe("what the deliveries of an item's current attempt decide", () => {
