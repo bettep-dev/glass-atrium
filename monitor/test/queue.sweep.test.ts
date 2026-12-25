@@ -301,6 +301,8 @@ describe("what the deliveries of an item's current attempt decide", () => {
     { name: "an approval missed and waiting answered past the hour on a live row → unacked", status: "answered", item: PAST_HOUR, deliveries: [MISSED], expected: "unacked" },
     { name: "an approval missed and waiting answered past the hour on a stale row → unacked", state: "stale", status: "answered", item: PAST_HOUR, deliveries: [MISSED], expected: "unacked" },
     { name: "an approval missed past the hour on an exited row → resume-pending, for its one automatic resume", state: "exited", status: "answered", item: PAST_HOUR, deliveries: [MISSED], expected: "resume_pending" },
+    { name: "an approval waiting answered past the hour, its delivery still inside its window → unacked", status: "answered", item: PAST_HOUR, deliveries: [OPEN], expected: "unacked" },
+    { name: "an approval waiting answered inside the hour, its delivery still inside its window → stays answered", status: "answered", item: buildApproval(HOUR_MS - MINUTE_MS), deliveries: [OPEN], expected: "answered" },
     { name: "an approval never delivered stays answered past the hour", status: "answered", item: PAST_HOUR, deliveries: [], expected: "answered" },
     { name: "an approval missed only before the owner's Resend stays answered past the hour", status: "answered", item: { ...PAST_HOUR, nextAttempt: 2 }, deliveries: [MISSED], expected: "answered" },
     { name: "an approval missed once, its later delivery inside its window past the hour → stays delivering", item: PAST_HOUR, deliveries: [MISSED, OPEN], expected: "delivering" },

@@ -33,7 +33,7 @@ const STALE_AFTER_FAILED_PROBES = 20;
 const REOFFER = {
   // Missed deliveries of one attempt before the queue stops offering the item by itself
   MISSES_MAX: 3,
-  // How long after its answer a missed approval is still offered by itself
+  // How long after its answer an approval is still offered again by itself
   APPROVAL_LIMIT_MS: 60 * 60_000,
 } as const;
 const UNACKED_NOTICE_WHERE = { status: "withdrawn", withdrawReason: { not: null }, deliveredAt: null } satisfies Prisma.QueueItemWhereInput;
@@ -117,6 +117,13 @@ export const DELIVERY_RULE_SELECT = {
 
 type DeliveryRuleItem = Prisma.QueueItemGetPayload<{ select: typeof DELIVERY_RULE_SELECT }>;
 
+/** Answered approvals with an unacknowledged delivery of any attempt → a pre-filter; getDeliveryState decides on the current attempt. */
+export const REOFFERED_APPROVAL_WHERE = {
+  status: "answered",
+  isApprovalClass: true,
+  deliveries: { some: DELIVERY_RULE_SELECT.deliveries.where },
+} satisfies Prisma.QueueItemWhereInput;
+
 /** What an item's deliveries say at one moment (getDeliveryState). */
 export interface DeliveryState {
   /** a delivery may still be acked in time */
@@ -126,7 +133,7 @@ export interface DeliveryState {
   misses: { count: number; lastAt: Date | null };
   /** missed REOFFER.MISSES_MAX times or more; each return of the session adds one delivery past it */
   isSpent: boolean;
-  /** an approval missed at least once and past its limit; an unknown answer time counts as past it */
+  /** an approval past its limit with an unacknowledged delivery, its window over or not; an unknown answer time counts as past it */
   isApprovalOverdue: boolean;
 }
 
@@ -183,7 +190,7 @@ export async function getClaimableWhere(tx: Prisma.TransactionClient, sessionId:
 
 async function findWithheldIds(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<bigint[]> {
   const items = await tx.queueItem.findMany({
-    where: { sessionId, OR: [buildMissedApprovalWhere(now), { ...UNACKED_NOTICE_WHERE, deliveries: { some: DELIVERY_RULE_SELECT.deliveries.where } }] },
+    where: { sessionId, OR: [REOFFERED_APPROVAL_WHERE, { ...UNACKED_NOTICE_WHERE, deliveries: { some: DELIVERY_RULE_SELECT.deliveries.where } }] },
     select: { id: true, ...DELIVERY_RULE_SELECT },
   });
   return items.filter((item) => isWithheld(item, now, read)).map((item) => item.id);
@@ -197,11 +204,6 @@ function isWithheld(item: DeliveryRuleItem, now: Date, read: ClaimableRead): boo
   const delivery = getDeliveryState(item, now);
   if (item.status === "answered") return delivery.isApprovalOverdue;
   return delivery.isWindowOpen || (read === "wake" && delivery.isSpent);
-}
-
-/** Answered approvals with a missed delivery (buildMissedWhere). */
-export function buildMissedApprovalWhere(now: Date) {
-  return { status: "answered", isApprovalClass: true, ...buildMissedWhere(now) } satisfies Prisma.QueueItemWhereInput;
 }
 
 /** Items with a missed delivery of any attempt → a pre-filter; getDeliveryState decides on the current attempt. */
@@ -222,7 +224,7 @@ export function getDeliveryState(item: DeliveryRuleItem, now: Date): DeliverySta
     isResumeWindowOpen: open.some((delivery) => delivery.route === "resume"),
     misses: { count: missed.length, lastAt: getLastDeadline(missed) },
     isSpent: missed.length >= REOFFER.MISSES_MAX,
-    isApprovalOverdue: missed.length > 0 && isPastApprovalLimit(item, now),
+    isApprovalOverdue: current.length > 0 && isPastApprovalLimit(item, now),
   };
 }
 

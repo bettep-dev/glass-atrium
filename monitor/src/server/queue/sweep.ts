@@ -13,7 +13,7 @@ import { errnoCode } from "../errno.js";
 import { logger } from "../logger.js";
 import { buildResumePayload } from "./envelope.js";
 import { deleteImageFile, getImagePath, getStoredImageId, getUnusedCutoff } from "./images.js";
-import { DELIVERY_RULE_SELECT, buildMissedApprovalWhere, getDeliveryState, lockSession, putFailedProbes } from "./registry.js";
+import { DELIVERY_RULE_SELECT, REOFFERED_APPROVAL_WHERE, getDeliveryState, lockSession, putFailedProbes } from "./registry.js";
 import { RELAY } from "./relay.js";
 import { type ResumeClaim, claimResume, findClaimableSessionIds, getRereadOutcome, putSpawnAborted, putSpawnFailed, putWorktreeRoots } from "./resume-claim.js";
 import { type ResumeDeps, SESSION_ID_SHAPE, startResumeSpawn } from "./resume-spawn.js";
@@ -195,7 +195,7 @@ function findOpenScanApprovals(deps: SweepDeps, afterId: bigint | undefined): Pr
 
 async function settleItems(deps: SweepDeps): Promise<void> {
   const candidates = await getPrisma().queueItem.findMany({
-    where: { ...getScopeWhere(deps), OR: [{ status: { in: ACK_WAITING } }, { status: { in: EXITED_MOVABLE }, session: { state: "exited" } }, buildMissedApprovalWhere(deps.now())] },
+    where: { ...getScopeWhere(deps), OR: [{ status: { in: ACK_WAITING } }, { status: { in: EXITED_MOVABLE }, session: { state: "exited" } }, REOFFERED_APPROVAL_WHERE] },
     select: { sessionId: true },
     distinct: ["sessionId"],
     take: BATCH_LIMIT,

@@ -2154,24 +2154,44 @@ describe("the hour after which an approval is offered again only by the owner's 
     });
   }
 
-  test("a session that returns past the hour is neither told of nor given an approval it missed; the owner's Resend gives it one delivery", async (t) => {
-    stopClock(t);
-    const { sessionId } = await seedListener();
-    const itemId = Number(await seedItem(sessionId, approval()));
-    await missDelivery(t, sessionId);
-    await endSession(sessionId);
-    t.mock.timers.tick(HOUR_MS);
+  /** Each takes the approval's first delivery without an ack, ends the session and stops the clock past the hour. */
+  const losses: Array<{ name: string; lose: (t: TestContext, sessionId: string) => Promise<void> }> = [
+    {
+      name: "it missed",
+      lose: async (t, sessionId) => {
+        await missDelivery(t, sessionId);
+        await endSession(sessionId);
+        t.mock.timers.tick(HOUR_MS);
+      },
+    },
+    {
+      name: "whose delivery is still inside its ack window",
+      lose: async (t, sessionId) => {
+        t.mock.timers.tick(HOUR_MS - 60_000);
+        await pull(sessionId);
+        await endSession(sessionId);
+        t.mock.timers.tick(PULL.ACK_WINDOW_MS - 60_000);
+      },
+    },
+  ];
+  for (const { name, lose } of losses) {
+    test(`a session that returns past the hour is neither told of nor given an approval ${name}; the owner's Resend gives it one delivery`, async (t) => {
+      stopClock(t);
+      const { sessionId } = await seedListener();
+      const itemId = Number(await seedItem(sessionId, approval()));
+      await lose(t, sessionId);
 
-    const started = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
-    const claimedAtStart = await pull(sessionId);
-    await getPrisma().queueSession.update({ where: { sessionId }, data: { processStartTime: "Mon Nov  9 08:01:12 2026" } });
-    await sweepSessions(sessionId);
-    await putResend(itemId);
-    const resent = [await missDelivery(t, sessionId), await missDelivery(t, sessionId)].map(getItemIds);
+      const started = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+      const claimedAtStart = await pull(sessionId);
+      await getPrisma().queueSession.update({ where: { sessionId }, data: { processStartTime: "Mon Nov  9 08:01:12 2026" } });
+      await sweepSessions(sessionId);
+      await putResend(itemId);
+      const resent = [await missDelivery(t, sessionId), await missDelivery(t, sessionId)].map(getItemIds);
 
-    assert.deepEqual([started.answeredWaiting, claimedAtStart, resent], [0, [], [[itemId], []]]);
-    assert.equal(await getStatus(BigInt(itemId)), "unacked");
-  });
+      assert.deepEqual([started.answeredWaiting, claimedAtStart, resent], [0, [], [[itemId], []]]);
+      assert.equal(await getStatus(BigInt(itemId)), "unacked");
+    });
+  }
 });
 
 describe("two acts that meet on one item of a session", () => {
