@@ -989,32 +989,33 @@ describe("an item its session missed a delivery of", () => {
   const ack: Step = ({ sessionId, itemId, msgIds }) => send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId: msgIds.at(-1) }, { headers: {} });
   const miss = [pull, lapse, sweep];
 
-  const rows: Array<{ name: string; seed?: ItemSeed; steps: Step[]; status: QueueItemStatus; missCount: number; isRemovable: boolean }> = [
-    { name: "in its first delivery", steps: [pull], status: "delivering", missCount: 0, isRemovable: false },
-    { name: "missed once and waiting for the next try", steps: miss, status: "answered", missCount: 1, isRemovable: true },
-    { name: "missed once and being delivered again", steps: [...miss, pull], status: "delivering", missCount: 1, isRemovable: true },
-    { name: "missed three times", steps: [...miss, ...miss, ...miss], status: "unacked", missCount: 3, isRemovable: true },
-    { name: "missed three times, then resent by the owner", steps: [...miss, ...miss, ...miss, resend], status: "answered", missCount: 0, isRemovable: false },
-    { name: "missed once and never settled by a pass", steps: [pull, lapse], status: "delivering", missCount: 1, isRemovable: true },
-    { name: "missed once and never settled by a pass, its session ended", steps: [pull, lapse, end], status: "delivering", missCount: 1, isRemovable: true },
-    { name: "missed once, its ended session being restarted with it", steps: [...miss, end, sweep, restart], status: "delivering", missCount: 1, isRemovable: false },
-    { name: "handed to a restart that never started, its session back", steps: [end, sweep, returnAheadOfRestart], status: "answered", missCount: 0, isRemovable: false },
-    { name: "missed once and acknowledged on its second delivery", steps: [...miss, pull, ack], status: "delivered", missCount: 1, isRemovable: false },
-    { name: "a relay missed once", seed: RELAY, steps: miss, status: "answered", missCount: 1, isRemovable: false },
+  const rows: Array<{ name: string; seed?: ItemSeed; steps: Step[]; status: QueueItemStatus; missCount: number; isWindowOpen: boolean; isRemovable: boolean }> = [
+    { name: "in its first delivery", steps: [pull], status: "delivering", missCount: 0, isWindowOpen: true, isRemovable: false },
+    { name: "missed once and waiting for the next try", steps: miss, status: "answered", missCount: 1, isWindowOpen: false, isRemovable: true },
+    { name: "missed once and being delivered again", steps: [...miss, pull], status: "delivering", missCount: 1, isWindowOpen: true, isRemovable: true },
+    { name: "missed three times", steps: [...miss, ...miss, ...miss], status: "unacked", missCount: 3, isWindowOpen: false, isRemovable: true },
+    { name: "missed three times, then resent by the owner", steps: [...miss, ...miss, ...miss, resend], status: "answered", missCount: 0, isWindowOpen: false, isRemovable: false },
+    { name: "missed once and never settled by a pass", steps: [pull, lapse], status: "delivering", missCount: 1, isWindowOpen: false, isRemovable: true },
+    { name: "missed once and never settled by a pass, its session ended", steps: [pull, lapse, end], status: "delivering", missCount: 1, isWindowOpen: false, isRemovable: true },
+    { name: "missed once, its ended session being restarted with it", steps: [...miss, end, sweep, restart], status: "delivering", missCount: 1, isWindowOpen: true, isRemovable: false },
+    { name: "handed to a restart that never started, its session back", steps: [end, sweep, returnAheadOfRestart], status: "answered", missCount: 0, isWindowOpen: false, isRemovable: false },
+    { name: "missed once and acknowledged on its second delivery", steps: [...miss, pull, ack], status: "delivered", missCount: 1, isWindowOpen: false, isRemovable: false },
+    { name: "a relay missed once", seed: RELAY, steps: miss, status: "answered", missCount: 1, isWindowOpen: false, isRemovable: false },
+    { name: "a relay missed once and never settled by a pass, its session ended", seed: RELAY, steps: [pull, lapse, end], status: "delivering", missCount: 1, isWindowOpen: false, isRemovable: false },
   ];
   for (const row of rows) {
-    test(`shows its misses with the time of the last, and Remove acts as the view says: ${row.name}`, async (t) => {
+    test(`shows its misses with the time of the last and whether a delivery still runs, and Remove acts as the view says: ${row.name}`, async (t) => {
       t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
       const sessionId = await seedSession({ worktreeRoot: null });
       const fields = row.seed === undefined ? DECISION_ANSWER : { ...row.seed, fromSessionId: await seedSession() };
       const stage: Stage = { sessionId, itemId: await seedItem(sessionId, { ...fields, status: "answered" }), msgIds: [], deadlines: [] };
       for (const step of row.steps) await step(stage, t);
 
-      const { status, misses, canRemove } = await getView(stage.itemId);
+      const { status, misses, isDeliveryWindowOpen, canRemove } = await getView(stage.itemId);
       const removal = await send("POST", `/api/queue/owner/items/${stage.itemId}/remove`);
 
       const lastAt = row.missCount === 0 ? null : stage.deadlines[row.missCount - 1]?.toISOString();
-      assert.deepEqual([status, misses, canRemove], [row.status, { count: row.missCount, lastAt }, row.isRemovable]);
+      assert.deepEqual([status, misses, isDeliveryWindowOpen, canRemove], [row.status, { count: row.missCount, lastAt }, row.isWindowOpen, row.isRemovable]);
       const refused = { status: 409, itemStatus: row.status };
       assert.deepEqual({ status: removal.statusCode, itemStatus: (await getItemRow(stage.itemId)).status }, row.isRemovable ? { status: 200, itemStatus: "withdrawn" } : refused, removal.body);
     });

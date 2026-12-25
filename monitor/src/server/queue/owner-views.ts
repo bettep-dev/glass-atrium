@@ -214,6 +214,8 @@ export interface OwnerItemView {
   resumes: ResumeRecord[];
   /** Of the current attempt (registry.ts → getDeliveryState), whatever the status says. */
   misses: { count: number; lastAt: string | null };
+  /** A delivery of the current attempt may still be acked in time, whatever the status says. */
+  isDeliveryWindowOpen: boolean;
   deviation: Deviation | null;
   skipReason: SkipReason | null;
   canResend: boolean;
@@ -548,7 +550,7 @@ async function getSessionFacts(items: ItemWithRelations[]): Promise<Map<string, 
 function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>, now: Date): OwnerItemView {
   const resumes = getResumeDeliveries(item).map(toResumeRecord);
   const ruleItem = { ...item, deliveries: item.deliveries.filter((delivery) => delivery.result === DELIVERY_RULE_SELECT.deliveries.where.result) };
-  const { misses } = getDeliveryState(ruleItem, now);
+  const { misses, isWindowOpen: isDeliveryWindowOpen } = getDeliveryState(ruleItem, now);
   const isSessionMarked = item.session.resumeAwaitingRegisterAt !== null;
   return {
     id: Number(item.id),
@@ -576,6 +578,7 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>, n
     session: toSessionView(item.session, factsById.get(item.sessionId)?.lastResumeBgId ?? null),
     resumes,
     misses: { count: misses.count, lastAt: misses.lastAt?.toISOString() ?? null },
+    isDeliveryWindowOpen,
     deviation: item.kind === "relay" ? null : getDeviation(item.status),
     skipReason: item.status === "resume_pending" ? getSkipReason(item, factsById) : null,
     canResend: canResend({ kind: item.kind, status: item.status, nextAttempt: item.nextAttempt, isSessionMarked, resumeAttempts: resumes.map((resume) => resume.attempt) }),

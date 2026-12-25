@@ -2210,16 +2210,15 @@ function getReceiptQ(item) {
 
 /**
  * Where an item stands that its session missed a delivery of (item.misses, the server's count for the current attempt):
- * `waiting` for its next delivery · `delivering` again · `lapsed`, its last delivery over and not settled yet, seen on an ended session
- * alone: there Remove opens only then · `stopped`, a relay offered no more.
+ * `waiting` for its next delivery · `delivering` again, that delivery's ack window open · `lapsed`, its last delivery over and not settled yet
+ * · `stopped`, a relay offered no more.
  * null → no miss, an item waiting on an ended session, a received one, or an answer or order offered no more (`notReceived`).
  */
 function getMissedStateQ(item) {
-	const isEnded = item.session.state === "exited";
 	if (item.misses.count === 0) return null;
-	if (item.status === "delivering") return isEnded && item.canRemove ? "lapsed" : "delivering";
+	if (item.status === "delivering") return item.isDeliveryWindowOpen ? "delivering" : "lapsed";
 	if (item.status === "unacked") return item.kind === "relay" ? "stopped" : null;
-	return item.status === "answered" && !isEnded ? "waiting" : null;
+	return item.status === "answered" && item.session.state !== "exited" ? "waiting" : null;
 }
 
 // number + kind + session + title + tag + fact + extras + age → `#839, Decision from harbor: <title>, Approval, 3 options, posted 9m ago`

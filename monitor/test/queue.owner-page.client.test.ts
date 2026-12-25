@@ -110,6 +110,7 @@ function buildItem(overrides: Record<string, unknown> = {}) {
     session: buildSession(),
     resumes: [],
     misses: { count: 0, lastAt: null },
+    isDeliveryWindowOpen: overrides.status === "delivering",
     deviation: null,
     skipReason: null,
     canResend: false,
@@ -427,7 +428,11 @@ describe("sheet state lines", () => {
       lines: ["glass-atrium ended.", `${MISSED_ONCE} It is being delivered again.`],
     },
     {
-      name: "its session ended and the last delivery is over but not settled", item: { status: "delivering", canRemove: true, ...buildMisses(1) }, session: { exitReason: "ended" },
+      name: "its session runs and the last delivery is over but not settled", item: { status: "delivering", isDeliveryWindowOpen: false, canRemove: true, ...buildMisses(1) }, session: { state: "live", isWaiting: true },
+      lines: [MISSED_ONCE],
+    },
+    {
+      name: "its session ended and the last delivery is over but not settled", item: { status: "delivering", isDeliveryWindowOpen: false, canRemove: true, ...buildMisses(1) }, session: { exitReason: "ended" },
       lines: ["glass-atrium ended.", MISSED_ONCE],
     },
     {
@@ -1982,6 +1987,11 @@ describe("a relay on its way", () => {
     {
       name: "offered no more to one of several", copies: toThree().map((copy, index) => (index === 1 ? { ...copy, ...STOPPED } : copy)),
       lines: [`atrium missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: "Read-only. Redact text", isPromised: false,
+    },
+    {
+      name: "its session ended and the last delivery is over but not settled",
+      copies: toMeadow({ status: "delivering", isDeliveryWindowOpen: false, ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }),
+      lines: [`meadow missed a delivery of this at ${LAST_MISS}.`], foot: ARRIVES, isPromised: true,
     },
     { name: "waiting on an ended session, whose sheet names no miss", copies: toMeadow({ ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }), lines: [], foot: ARRIVES, isPromised: true },
   ];
