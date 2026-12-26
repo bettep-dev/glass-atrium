@@ -161,7 +161,7 @@ CONTAINER = SimpleNamespace(
 )
 # programs that take a path as text or list only its name
 MENTIONS = frozenset(("echo", "printf", "print", "git", "gh", "ls", "stat", "test", "["))
-SEARCH = SimpleNamespace(
+GREP = SimpleNamespace(
     PROGRAMS=frozenset(("grep", "egrep", "fgrep", "zgrep", "rg")),
     # an option that brings the pattern or a file of patterns, and one whose pattern is the next word
     PATTERN=re.compile(r"-(?!-)[^ef]*[ef]|--(?:reg(?:e|ex|exp)?|file)(?:=|$)"),
@@ -590,15 +590,15 @@ def get_read_words(words):
     program = get_program(words[0]) if words else ""
     if program in MENTIONS:
         return []
-    return get_searched_words(words) if program in SEARCH.PROGRAMS else words
+    return get_grep_words(words) if program in GREP.PROGRAMS else words
 
 
-def get_searched_words(words):
+def get_grep_words(words):
     """The words of a search but its pattern: what follows -e, or else the first operand."""
     texts = [word.text for word in words]
     options = texts[: texts.index("--")] if "--" in texts else texts
-    patterns = {index + 1 for index, option in enumerate(options) if SEARCH.PATTERN_APART.fullmatch(option)}
-    if not any(map(SEARCH.PATTERN.match, options)):
+    patterns = {index + 1 for index, option in enumerate(options) if GREP.PATTERN_APART.fullmatch(option)}
+    if not any(map(GREP.PATTERN.match, options)):
         patterns = {get_operand_index(texts)}
     return [word for index, word in enumerate(words) if index not in patterns]
 
