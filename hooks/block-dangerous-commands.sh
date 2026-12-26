@@ -13,7 +13,7 @@
 # home Trash passes; the judge (lib/trash_rm.py) reads the text alone, and any parse doubt keeps the block.
 #
 # Listing and dump rows: lib/process_listing.py reads the command as a shell splits it and names the row, so a mere
-# mention of a form passes; a listing inside a script or a language runtime passes as well.
+# mention of a form passes; the head of that file lists the forms it does not see, and which pass.
 #
 # Confinement belongs to the tool-grant layer, not here. See plan clauded-docs/290 UD-1 (the blanket shell grant makes the config path-allowlists decorative).
 #
@@ -95,7 +95,8 @@ done
 
 # TUNE: seconds the listing judge may take; a longer run counts as no verdict
 readonly LISTING_JUDGE_SECS=10
-# The programs the listing judge has a rule of its own for, and the process folder: the match without a verdict.
+# The match without a verdict: the programs the listing judge knows to list something (its LISTERS and BUILTINS), and the
+# process folder. echo, printf and print, which it judges too, are left out: a refusal by name would stop most scripts.
 readonly LISTING_PROGRAMS='ps|pgrep|pkill|env|printenv|export|declare|typeset|readonly|set|launchctl|systemctl|docker|docker-compose|podman|kubectl'
 readonly LISTING_NAMED='(^|[^a-zA-Z0-9_.-])('"${LISTING_PROGRAMS}"')($|[^a-zA-Z0-9_.-])|/proc/'
 readonly LISTING_HINT='Keep the number of a process when you start it: scripts/ga-wait.sh pid <number> says whether it still runs, or waits for its end. Without a number, pgrep -f <text> prints numbers only; it may find other processes too'
@@ -129,7 +130,8 @@ get_matched_row() {
 
 # Row name of a listing or a dump, empty for a pass. Args: $1=command text
 # No verdict (judge or bounded wait missing, a failure, the time limit, an answer that is no row) → a text that names a
-# listing program is refused, any other passes: a broken judge opens no listing and stops no other command.
+# listing program is refused, any other passes: a broken judge opens no listing and stops no other command. The echo of a
+# secret-named variable is such another one (LISTING_PROGRAMS).
 get_listing_row() {
   local answer
   # shellcheck disable=SC2310  # the status says whether the answer is a verdict

@@ -587,14 +587,13 @@ use_hook_copy() {
   done
 }
 
-@test "without a verdict every program the judge has a rule of its own for is refused by its name" {
+@test "without a verdict every program that lists something itself is refused by its name, and echo, printf and print pass" {
   local names name
   names="$(python3 -I -S -c '
 import sys
 sys.path.insert(0, sys.argv[1])
 import process_listing as judge
-starters = {judge.get_prefix_row, judge.get_text_row, judge.get_run_form_row, judge.get_shell_row, judge.get_echo_row}
-print(*(name for name, rule in judge.JUDGES.items() if rule not in starters), sep="\n")
+print(*judge.LISTERS, *judge.BUILTINS, sep="\n")
 ' "${BATS_TEST_DIRNAME}/../lib")"
   [[ "${names}" == *pgrep* ]] || { echo "names: ${names}"; return 1; }
   use_hook_copy
@@ -603,4 +602,8 @@ print(*(name for name, rule in judge.JUDGES.items() if rule not in starters), se
     run_hook_command "true && /opt/x/${name} marker4711"
     [[ "${status}" -eq 2 && "$(get_block_row "${output}")" == "unjudged-listing" ]] || { echo "${name} → status ${status}: ${output}"; return 1; }
   done <<<"${names}"
+  for name in echo printf print; do
+    run_hook_command "true && ${name} \"\$DEPLOY_TOKEN\""
+    [[ "${status}" -eq 0 && -z "${output}" ]] || { echo "${name} → status ${status}: ${output}"; return 1; }
+  done
 }

@@ -2,8 +2,15 @@
 """process_listing.py — names the row of a command that can print environments, or the arguments of processes nobody picked by number.
 
 Reads the command on stdin. Exit 0 → judged: stdout is one name of ROW, empty for a pass, never a part of the command.
-Any other exit → no verdict. A heuristic over the text alone: a listing inside a script or a language runtime, a
-program name or flags from a variable, an alias and an encoded text pass.
+Any other exit → no verdict. A heuristic over the text alone, so these pass:
+- a program name or flags from a variable or a glob, an alias, an encoded text
+- a listing inside a script, a language runtime or a program's own language (awk ENVIRON, jq env, osascript)
+- a program behind a starter that PREFIXES does not hold (stdbuf, setsid, caffeinate, script, flock, su -c, parallel,
+  busybox, nocorrect, tmux), on a remote host, in an action of find or in the text of a trap
+- a text that a shell, eval or source gets from a pipe or a substitution, and options that xargs adds from its input
+- the value of a secret-named variable in a here-string or here-document, or in the trace of set -x
+- a relative read behind a change into a process's folder, and a recursive read of that folder
+- container programs that JUDGES does not hold, and the process table of a container (docker top)
 """
 
 import fnmatch
@@ -30,7 +37,9 @@ MARK = "\0"
 
 SCAN = SimpleNamespace(
     BLANK=re.compile(r"(?:[ \t\r]|\\\n)*(?:#[^\n]*)?"),
-    SPACE=re.compile(r"(?:[ \t\r\n]|\\\n|#[^\n]*)*"),
+    # a comment starts behind a blank, a ( or a separator; inside a pattern no # starts one
+    SPACE=re.compile(r"(?:[ \t\r\n]|\\\n|(?<![^\s(;&])#[^\n]*)*"),
+    PATTERN_SPACE=re.compile(r"(?:[ \t\r\n]|\\\n)*"),
     REDIRECT=re.compile(r"[0-9]*(<<<|<<-?|<>|<&|>&|>>|>\||<(?!\()|>(?!\())|&>>?"),
     SEPARATOR=re.compile(r";;&|;;|;&|\|&|&&|\|\||[;|&\n]"),
     PROCESS=re.compile(r"[<>]\("),
@@ -38,13 +47,16 @@ SCAN = SimpleNamespace(
     PARENTHESIS=re.compile(r"[()]"),
     RUN=re.compile(r"[^ \t\r\n'\"\\$`();<>|&]+"),
     QUOTED_RUN=re.compile(r'[^"\\$`]+|"'),
-    VARIABLE=re.compile(r"\$(?:([A-Za-z_]\w*)|[0-9@*#?$!-])", re.A),
-    # zsh flags, the length or indirection sign, the name
-    PARAMETER=re.compile(r"\$\{(?:\([^)]*\))?([!#]?)([A-Za-z_]\w*|[0-9]+|[@*#?$!-])?", re.A),
+    # zsh takes = ~ ^ ahead of a name, and flags in parentheses ahead of those
+    VARIABLE=re.compile(r"\$(?:[=~^]*([A-Za-z_]\w*)|[0-9@*#?$!-])", re.A),
+    # the length or indirection sign, the name
+    PARAMETER=re.compile(r"\$\{(?:\([^)]*\))?[=~^]*([!#]?)([A-Za-z_]\w*|[0-9]+|[@*#?$!-])?", re.A),
     BACKTICKS=re.compile(r"`([^`\\]*(?:\\.[^`\\]*)*)`", re.S),
     ANSI=re.compile(r"\$'([^'\\]*(?:\\.[^'\\]*)*)'", re.S),
 )
 KEYWORDS = frozenset("if then elif else fi while until do done { } ! coproc".split())
+# heads that a do can follow at once: for name, select name, repeat count
+LOOPS = frozenset(("for", "select", "repeat"))
 
 WORD = SimpleNamespace(
     ASSIGNMENT=re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=", re.A),
@@ -63,6 +75,8 @@ WORD = SimpleNamespace(
         r"(?:OLD)?PWD|SSH_AUTH_SOCK|.*_(?:COUNT|LIMIT|BUDGET|TOTAL)|(?:.*_)?(?:MAX|MIN|NUM)_(?:.*_)?TOKENS"
     ),
     PROC=re.compile(r"(?:^|[=@])/proc/(self|thread-self|[0-9]+|[^/]*[$*?[{\0][^/]*)/(?:task/[^/]+/)?([^/]+)$"),
+    # from here on a file's name can be any: a brace list, a bracket, an expansion
+    ANY_NAME=re.compile(r"[\[{$\0].*", re.S),
     SLASHES=re.compile(r"/(?:\.?/)+"),
 )
 # loop and counter names of a shell script; an exported secret has a qualifier or stands in upper case
@@ -73,12 +87,13 @@ PS = SimpleNamespace(
     DASHED=re.compile(r"-([^CGgnOopqstU]*)(.?)(.*)", re.S),
     BARE=re.compile(r"([^OopqtUk]*)(.?)(.*)", re.S),
     # letters that add columns of their own, the command among them
-    DASHED_COLUMNS=frozenset("fFjlv"),
-    BARE_COLUMNS=frozenset("fjlsuvX"),
-    # letters that pick processes by something else than a number
-    DASHED_WIDE=frozenset("aAdeNTuUxXCGgst"),
-    BARE_WIDE=frozenset("aAegNTxtU"),
-    LONG_WIDE=frozenset(("--ppid", "--sid", "--tty", "--user", "--User", "--group", "--Group")),
+    COLUMNS=SimpleNamespace(DASHED=frozenset("fFjlv"), BARE=frozenset("fjlsuvX")),
+    # options that pick processes by something else than a number
+    WIDE=SimpleNamespace(
+        DASHED=frozenset("aAdeNTuUxXCGgst"),
+        BARE=frozenset("aAegNTxtU"),
+        LONG=frozenset(("--ppid", "--sid", "--tty", "--user", "--User", "--group", "--Group")),
+    ),
     # the short letter of a long option whose value counts
     LONG_LETTERS={"--pid": "p", "--quick-pid": "p", "--format": "o"},
     LONG_VALUE=frozenset(("--sort", "--cols", "--columns", "--width", "--rows", "--lines")),
@@ -112,6 +127,7 @@ PREFIXES = {
     "env": Prefix("aCPSu", frozenset(("--unset", "--chdir", "--argv0", "--split-string"))),
     "watch": Prefix("nq", frozenset(("--interval", "--equexit"))),
     "eval": Prefix(),
+    "repeat": Prefix(operands=1),
 }
 PREFIXES["gtimeout"] = PREFIXES["timeout"]
 SPLIT_OPTION = re.compile(r"-[0iv]*S|--split-string")
@@ -127,19 +143,16 @@ CONTAINER = SimpleNamespace(
     ),
     # programs that can be started inside, so no shell builtin
     INSIDE=SHELLS | {"ps", "pgrep", "pkill", "env", "printenv"},
+    # the option of a shell that brings its command text
+    SHELL_TEXT=re.compile(r"-[A-Za-z]*c"),
 )
 # programs that take a path as text or list only its name
 MENTIONS = frozenset(("echo", "printf", "print", "git", "gh", "ls", "stat", "test", "["))
-SEARCHES = frozenset(("grep", "egrep", "fgrep", "zgrep", "rg"))
-
-# a listing program where a command can stand, for a text that no scan can split
-NAMED = re.compile(
-    r"(?:^|[;&|(){}`\n\"'!]|\b(?:then|do|else|elif|if|while|until|sudo|doas|command|builtin|exec|env|time|nohup|nice"
-    r"|timeout|xargs|watch|eval|--)[ \t](?:[^;&|\n]{0,200}[ \t])?)"
-    r"[ \t]*(?:[A-Za-z_]\w*=[^\s;&|]*[ \t]+)*[\"'\\]*(?:[^\s;&|()\"'`]*/)?"
-    r"(?:(?:ps|pgrep|pkill|printenv|env|launchctl)(?![\w./=-])"
-    r"|(?:export|set|declare|typeset|readonly)(?:[ \t]+-[px]+)?[ \t]*(?:$|[;&|)}\n]))",
-    re.A,
+SEARCH = SimpleNamespace(
+    PROGRAMS=frozenset(("grep", "egrep", "fgrep", "zgrep", "rg")),
+    # an option that brings the pattern or a file of patterns, and one whose pattern is the next word
+    PATTERN=re.compile(r"-(?!-)[^ef]*[ef]|--(?:reg(?:e|ex|exp)?|file)(?:=|$)"),
+    PATTERN_APART=re.compile(r"-(?!-)[^ef]*e|--reg(?:e|ex|exp)?"),
 )
 
 # how deep the text stands in other texts, and whether its programs are Linux ones
@@ -224,7 +237,7 @@ class Scanner:
         else:
             self.read_command_word()
 
-    def end_command(self, separator):
+    def end_command(self, separator=""):
         self.commands.append(self.command)
         self.command = Command()
         if separator == "\n":
@@ -272,10 +285,10 @@ class Scanner:
             self.command = Command()
         elif arithmetic_end:
             self.read_arithmetic(arithmetic_end)
+            self.end_command()
         else:
             self.index += 1
-            self.commands.append(self.command)
-            self.command = Command()
+            self.end_command()
             self.read_list(")")
 
     def get_arithmetic_end(self, start):
@@ -301,10 +314,21 @@ class Scanner:
         self.index = end
 
     def read_command_word(self):
+        """Reads a word of a command, or a keyword; zsh takes a brace, and both shells some do, without a separator."""
         word = self.read_word()
-        keyword = word.text if word.is_plain() and not self.command.words else ""
-        if keyword in KEYWORDS:
-            return
+        keyword = word.text if word.is_plain() else ""
+        if keyword in ("{", "}") or (keyword == "do" and self.is_loop_head()):
+            self.end_command()
+        elif self.command.words:
+            self.command.words.append(word)
+        elif keyword not in KEYWORDS:
+            self.read_first_word(word, keyword)
+
+    def is_loop_head(self):
+        words = self.command.words
+        return len(words) == 2 and words[0].text in LOOPS
+
+    def read_first_word(self, word, keyword):
         if keyword == "case":
             self.read_case()
         elif keyword == "esac":
@@ -315,7 +339,8 @@ class Scanner:
         else:
             self.command.words.append(word)
             if keyword == "[[":
-                self.read_group("]]")
+                self.read_group("]]", SCAN.SPACE)
+                self.end_command()
 
     def read_case(self):
         for _ in ("subject", "in"):
@@ -341,10 +366,10 @@ class Scanner:
             self.index += self.peek() not in ("", ")") and self.peek() in CHARS.OPERATOR
         self.index += 1
 
-    def read_group(self, closer):
-        """Reads the words of an array, a glob group or a [[ ]] test: no command stands there but in a substitution."""
+    def read_group(self, closer, space=SCAN.PATTERN_SPACE):
+        """Reads the words of an array, a [[ ]] test or a pattern's group: only a substitution there runs a command."""
         while True:
-            self.skip(SCAN.SPACE)
+            self.skip(space)
             char = self.peek()
             if not char:
                 raise ValueError("unclosed group")
@@ -388,10 +413,11 @@ class Scanner:
             self.index += 2
 
     def read_adjacent(self, word):
-        """Reads a process substitution, an array or a glob group that belongs to the word; False where the word ends."""
+        """Reads a process substitution, an array or a glob group of the word; False where the word ends."""
         is_process = bool(SCAN.PROCESS.match(self.text, self.index))
+        is_array = bool(WORD.ASSIGNMENT.fullmatch(word.text))
         is_group = self.peek() == "(" and word.text != ""
-        is_function = self.peek(2) == "()" and not WORD.ASSIGNMENT.fullmatch(word.text)
+        is_function = self.peek(2) == "()" and not is_array
         if not is_process and (not is_group or is_function):
             return False
         self.index += 2 if is_process else 1
@@ -399,7 +425,7 @@ class Scanner:
         if is_process or word.text == "=":
             self.read_list(")")
         else:
-            self.read_group(")")
+            self.read_group(")", SCAN.SPACE if is_array else SCAN.PATTERN_SPACE)
         word.add(MARK, "x")
         return True
 
@@ -532,19 +558,46 @@ def get_inner_row(text, place):
 
 def get_path_row(command):
     """The row of a command that reads a process's environment, or many processes' arguments, below /proc."""
-    words, program = command.words, get_program(command.words[0]) if command.words else ""
-    if program in MENTIONS or program == "[[":
-        words = []
-    elif program in SEARCHES:
-        pattern = next((word for word in words[1:] if not word.text.startswith("-")), None)
-        words = [word for word in words if word is not pattern]
-    for word in words + command.targets:
-        match = WORD.PROC.search(WORD.SLASHES.sub("/", word.text))
-        if match and fnmatch.fnmatchcase("environ", match.group(2)):
-            return ROW.DUMP
-        if match and fnmatch.fnmatchcase("cmdline", match.group(2)) and is_many(match.group(1)):
-            return ROW.ARGUMENTS
-    return ""
+    rows = (get_file_row(word.text) for word in get_read_words(command.words) + command.targets)
+    return next(filter(None, rows), "")
+
+
+def get_read_words(words):
+    """The words of a command that can name a file it reads."""
+    program = get_program(words[0]) if words else ""
+    if program in MENTIONS:
+        return []
+    return get_searched_words(words) if program in SEARCH.PROGRAMS else words
+
+
+def get_searched_words(words):
+    """The words of a search but its pattern: what follows -e, or else the first operand."""
+    texts = [word.text for word in words]
+    options = texts[: texts.index("--")] if "--" in texts else texts
+    patterns = {index + 1 for index, option in enumerate(options) if SEARCH.PATTERN_APART.fullmatch(option)}
+    if not any(map(SEARCH.PATTERN.match, options)):
+        patterns = {get_operand_index(texts)}
+    return [word for index, word in enumerate(words) if index not in patterns]
+
+
+def get_operand_index(texts):
+    """Where the first operand of a call stands, 0 when it has none; behind a -- it may start with a dash."""
+    is_operand = False
+    for index, text in enumerate(texts[1:], 1):
+        if is_operand or not text.startswith("-"):
+            return index
+        is_operand = text == "--"
+    return 0
+
+
+def get_file_row(text):
+    match = WORD.PROC.search(WORD.SLASHES.sub("/", text))
+    if not match:
+        return ""
+    folder, name = match.group(1), WORD.ANY_NAME.sub("*", match.group(2))
+    if fnmatch.fnmatchcase("environ", name):
+        return ROW.DUMP
+    return ROW.ARGUMENTS if fnmatch.fnmatchcase("cmdline", name) and is_many(folder) else ""
 
 
 def is_many(folder):
@@ -614,37 +667,76 @@ def get_run_form_row(call):
     return get_program_row(call.words[texts.index("--") + 1 :], call.bodies, call.place)
 
 
-def get_shell_row(call):
-    """A shell: the text behind -c, else the script it is given, else what it reads on stdin."""
-    flags, index = "", 0
-    while index < len(call.words) and call.words[index].text[:1] in ("-", "+"):
-        option = call.words[index].text
+def get_shell_options(words):
+    """The letters of a shell's own options, and the words behind them."""
+    letters, index = "", 0
+    while index < len(words) and words[index].text[:1] in ("-", "+"):
+        option = words[index].text
         is_long = option.startswith("--")
-        flags += "" if is_long else option
+        letters += "" if is_long else option
         index += 2 if option in ("--rcfile", "--init-file") or (not is_long and option[-1] in "oO") else 1
         if option == "--":
             break
-    words = call.words[index:]
-    if "c" in flags:
+    return letters, words[index:]
+
+
+def get_shell_row(call):
+    """A shell: the text behind -c, else the script it is given, else what it reads on stdin."""
+    letters, words = get_shell_options(call.words)
+    if "c" in letters:
         return get_inner_row(words[0].text, call.place) if words else ""
-    if words and "s" not in flags:
+    if words and "s" not in letters:
         return get_program_row(words, call.bodies, call.place)
     return next(filter(None, (get_inner_row(body, call.place) for body in call.bodies)), "")
 
 
-def get_container_row(call):
-    """A container program: what it prints of a container, or the listing it starts inside one."""
+def get_container_words(call):
+    """The group of a container program's verb, empty for none, and the words from the verb on."""
     words = get_operands(call.words, CONTAINER.OPTIONS)
     group = "compose" if call.program == "docker-compose" else ""
     if not group and words and words[0].text in ("container", "compose"):
         group, words = words[0].text, get_operands(words[1:], CONTAINER.OPTIONS)
+    return group, words
+
+
+def get_container_row(call):
+    """A container program: what it prints of a container, or the listing it starts inside one."""
+    group, words = get_container_words(call)
     verb = words[0].text if words else ""
-    if verb == "inspect" or (group == "compose" and verb == "config"):
+    if verb == "inspect" or (group == "compose" and verb in ("config", "convert")):
         return ROW.DUMP
     if verb not in ("exec", "run"):
         return ""
+    place = call.place._replace(is_linux=True)
+    head, entry, arguments = get_entrypoint(words)
+    rows = (
+        get_started_row(head, call.bodies, place),
+        get_inner_row(entry.text, place),
+        get_started_row([entry, *arguments], call.bodies, place),
+    )
+    return next(filter(None, rows), "")
+
+
+def get_entrypoint(words):
+    """The words ahead of --entrypoint, the program it names, and what can be the arguments of that program.
+
+    No word marks the image's name ahead of the arguments; those of a shell start at its -c.
+    """
+    index = next((i for i in reversed(range(len(words))) if words[i].text.split("=")[0] == "--entrypoint"), None)
+    if index is None:
+        return words, Word(), []
+    _, sign, text = words[index].text.partition("=")
+    rest = words[index + 1 :]
+    entry = Word(text) if sign else next(iter(rest), Word())
+    is_shell = get_program(entry) in SHELLS
+    start = next((i for i, word in enumerate(rest) if is_shell and CONTAINER.SHELL_TEXT.fullmatch(word.text)), 0)
+    return words[:index], entry, rest[start:]
+
+
+def get_started_row(words, bodies, place):
+    """The row of the first program among the words that can list something inside a container."""
     start = next((i for i, word in enumerate(words) if get_program(word) in CONTAINER.INSIDE), len(words))
-    return get_program_row(words[start:], call.bodies, call.place._replace(is_linux=True))
+    return get_program_row(words[start:], bodies, place)
 
 
 def is_class_name(name):
@@ -670,16 +762,22 @@ def get_echo_row(call):
     return ROW.DUMP if any(is_class_name(name) for word in call.words for name in word.names) else ""
 
 
+def get_declared(words):
+    """The option letters of a declaration, and the words that name its variables."""
+    options = "".join(word.text for word in words if word.text[:1] in ("-", "+"))
+    return set(options), [word for word in words if word.text[:1] not in ("-", "+")]
+
+
 def get_declaration_row(call):
     """export, declare, typeset and readonly: without a name they print every variable, with -p the named ones."""
-    options = "".join(word.text for word in call.words if word.text[:1] in ("-", "+"))
-    names = [word for word in call.words if word.text[:1] not in ("-", "+")]
-    if call.program != "export" and set("fF") & set(options):
+    letters, names = get_declared(call.words)
+    if call.program == "export":
+        return ROW.DUMP if not names or "p" in letters else ""
+    if letters & {"f", "F"}:
         return ""
-    if not names or (call.program == "export" and "p" in options):
+    if not names:
         return ROW.DUMP
-    is_printed = call.program != "export" and set("px") & set(options)
-    return get_names_row([name for name in names if "=" not in name.text]) if is_printed else ""
+    return get_names_row([name for name in names if "=" not in name.text]) if letters & {"p", "x"} else ""
 
 
 def get_set_row(call):
@@ -697,21 +795,29 @@ def get_systemctl_row(call):
     return ROW.DUMP if any(word.text == "show-environment" for word in call.words) else ""
 
 
-def get_search_row(call):
-    """pgrep and pkill: -l with -f prints full command lines, on macOS environments too; pgrep -a does on Linux."""
-    flags, longs = "", []
-    for word in call.words:
+def get_search_options(words):
+    """The letters and the long names of the options of pgrep or pkill."""
+    letters, longs = "", []
+    for word in words:
         if word.text == "--":
             break
         if word.text.startswith("--"):
             longs.append(word.text.split("=")[0])
         elif word.text.startswith("-"):
-            flags += SEARCH_FLAGS.match(word.text).group(1)
-    if ("l" in flags or has_long(longs, "--list-name")) and ("f" in flags or has_long(longs, "--full")):
+            letters += SEARCH_FLAGS.match(word.text).group(1)
+    return letters, longs
+
+
+def get_search_row(call):
+    """pgrep and pkill: -l with -f prints full command lines, on macOS environments too; pgrep -a does on Linux."""
+    letters, longs = get_search_options(call.words)
+    has_names = "l" in letters or has_long(longs, "--list-name")
+    has_lines = "f" in letters or has_long(longs, "--full")
+    if has_names and has_lines:
         return ROW.ENVIRONMENT
-    if has_long(longs, "--list-full") or (call.program == "pgrep" and call.place.is_linux and "a" in flags):
+    if has_long(longs, "--list-full") or (call.program == "pgrep" and call.place.is_linux and "a" in letters):
         return ROW.ARGUMENTS
-    return ROW.UNREADABLE if set("$" + MARK) & set(flags) else ""
+    return ROW.UNREADABLE if set("$" + MARK) & set(letters) else ""
 
 
 def has_long(options, name):
@@ -744,8 +850,8 @@ class PsForm:
             self.is_unsure = True
             return
         # u takes a user when it ends the bundle, and stands for columns inside one
-        self.has_columns |= bool(PS.DASHED_COLUMNS & set(flags)) or "u" in flags[:-1]
-        self.is_wide |= bool(PS.DASHED_WIDE & set(flags + letter))
+        self.has_columns |= bool(PS.COLUMNS.DASHED & set(flags)) or "u" in flags[:-1]
+        self.is_wide |= bool(PS.WIDE.DASHED & set(flags + letter))
         if letter:
             self.set_value(letter, word.get_tail(len(value)) if value else next(rest, None))
         elif flags[-1:] == "u":
@@ -757,17 +863,17 @@ class PsForm:
             return
         flags, letter, value = PS.BARE.match(word.text).groups()
         self.has_environment |= bool({"e", "E"} & set(flags))
-        self.has_columns |= bool(PS.BARE_COLUMNS & set(flags))
-        self.is_wide |= bool(PS.BARE_WIDE & set(flags + letter))
+        self.has_columns |= bool(PS.COLUMNS.BARE & set(flags))
+        self.is_wide |= bool(PS.WIDE.BARE & set(flags + letter))
         if letter:
             self.set_value(letter, word.get_tail(len(value)) if value else next(rest, None))
 
     def set_long(self, word, rest):
         name, sign, value = word.text.partition("=")
         letter = PS.LONG_LETTERS.get(name)
-        is_known = letter or name in PS.LONG_WIDE | PS.LONG_VALUE
+        is_known = letter or name in PS.WIDE.LONG | PS.LONG_VALUE
         value_word = word.get_tail(len(value)) if sign else next(rest, None) if is_known else None
-        self.is_wide |= name in PS.LONG_WIDE or name == "--deselect"
+        self.is_wide |= name in PS.WIDE.LONG or name == "--deselect"
         if letter:
             self.set_value(letter, value_word)
 
@@ -783,40 +889,58 @@ class PsForm:
             return False
         return bool(WORD.NUMBER.fullmatch(self.picks[0].text)) or is_one_variable(self.picks[0])
 
+    def has_arguments(self):
+        """Whether full arguments are printed; the default columns count, as they hold them on macOS."""
+        is_default = not self.fields or self.has_columns
+        return is_default or any(PS.ARGUMENT_FIELD.search(field.text) for field in self.fields)
+
 
 def is_one_variable(word):
     return set(word.kinds) == {"x"} and bool(WORD.ONE_VARIABLE.fullmatch(word.text))
 
 
 def get_ps_row(call):
-    """ps without a chosen field list counts as one with arguments: its default columns hold them on macOS."""
     form = PsForm(call.words)
     if form.has_environment:
         return ROW.ENVIRONMENT
-    is_one = form.is_one_process()
-    has_arguments = not form.fields or form.has_columns
-    if not is_one and (has_arguments or any(PS.ARGUMENT_FIELD.search(field.text) for field in form.fields)):
+    if form.is_one_process():
+        return ROW.UNREADABLE if form.is_unsure else ""
+    if form.has_arguments():
         return ROW.UNREADABLE if form.is_unsure and not form.has_columns else ROW.ARGUMENTS
-    is_unsure = form.is_unsure or (not is_one and any(field.has_expansion() for field in form.fields))
-    return ROW.UNREADABLE if is_unsure else ""
+    return ROW.UNREADABLE if form.is_unsure or any(field.has_expansion() for field in form.fields) else ""
 
 
-JUDGES = {
-    **dict.fromkeys(PREFIXES, get_prefix_row),
-    **dict.fromkeys(("watch", "eval"), get_text_row),
+# builtins that list variables only without a name or with an option of their own
+DECLARATIONS = ("export", "declare", "typeset", "readonly")
+# the programs that list something themselves; a text that cannot be read is refused by these names
+LISTERS = {
     "env": get_env_row,
-    **dict.fromkeys(("ga-wait.sh", "ga-wait"), get_run_form_row),
-    **dict.fromkeys(SHELLS, get_shell_row),
-    **dict.fromkeys(("docker", "podman", "docker-compose", "kubectl"), get_container_row),
     "printenv": get_printenv_row,
-    **dict.fromkeys(("echo", "printf", "print"), get_echo_row),
-    **dict.fromkeys(("export", "declare", "typeset", "readonly"), get_declaration_row),
-    "set": get_set_row,
+    **dict.fromkeys(("docker", "podman", "docker-compose", "kubectl"), get_container_row),
     "launchctl": get_launchctl_row,
     "systemctl": get_systemctl_row,
     **dict.fromkeys(("pgrep", "pkill"), get_search_row),
     "ps": get_ps_row,
 }
+BUILTINS = {**dict.fromkeys(DECLARATIONS, get_declaration_row), "set": get_set_row}
+JUDGES = {
+    **dict.fromkeys(PREFIXES, get_prefix_row),
+    **dict.fromkeys(("watch", "eval"), get_text_row),
+    **dict.fromkeys(("ga-wait.sh", "ga-wait"), get_run_form_row),
+    **dict.fromkeys(SHELLS, get_shell_row),
+    **dict.fromkeys(("echo", "printf", "print"), get_echo_row),
+    **LISTERS,
+    **BUILTINS,
+}
+
+# one of them where a command can stand, or the process folder, for a text that no scan can split
+NAMED = re.compile(
+    r"(?:^|[;&|(){}`\n\"'!]|\b(?:%s|--)[ \t](?:[^;&|\n]{0,200}[ \t])?)"
+    r"[ \t]*(?:[A-Za-z_]\w*=[^\s;&|]*[ \t]+)*[\"'\\]*(?:[^\s;&|()\"'`]*/)?"
+    r"(?:(?:%s)(?![\w./=-])|(?:%s)(?:[ \t]+-[px]+)?[ \t]*(?:$|[;&|)}\n]))|/proc/"
+    % tuple(map("|".join, (filter(str.isalpha, KEYWORDS.union(PREFIXES)), LISTERS, BUILTINS))),
+    re.A,
+)
 
 
 def main():
