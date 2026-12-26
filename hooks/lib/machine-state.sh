@@ -325,7 +325,8 @@ def is_builder(found):
 def get_agent(path, marker):
     agent_id, session, transcript = os.path.basename(path), marker.get("session", ""), marker.get("transcript", "")
     found = spawn_type.resolve(marker.get("type", ""), agent_id, session, transcript)
-    profile = transcript.partition("/projects/")[0] if "/projects/" in transcript else ""
+    # Cut at the last one: a config directory may itself lie below a folder named projects.
+    profile = transcript.rpartition("/projects/")[0]
     started = marker.get("started", "")
     return {
         "id": agent_id, "type": found.agent_type or None, "name": found.name or None,

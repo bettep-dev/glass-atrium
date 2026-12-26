@@ -72,8 +72,8 @@ answers() {
   answers '[.settings | .memory_full, .cpu_full, .signs]' '[72,90,"pressure,swap,heat"]'
 }
 
-@test "two sessions of two profiles get the same answer from the same readings and see each other's agents" {
-  local other="${HOME}/.claude-two" mine theirs
+@test "two sessions of two profiles, one below a folder named projects, get the same answer from the same readings and see each other's agents" {
+  local other="${HOME}/projects/claude-two" mine theirs
   start_agent a1 builder-a S1 "${CLAUDE_CONFIG_DIR}"
   start_agent b1 reviewer-b S2 "${other}"
   start_agent b2 builder-a S2 "${other}"
