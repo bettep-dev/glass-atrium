@@ -323,7 +323,7 @@ describe("a hanging host call", () => {
 
     assert.equal(hostState.start([], async () => undefined), false, "the call no longer hangs, so this proves nothing");
     assert.deepEqual(await getOutline(crashed), ["withdrawn main"]);
-    assert.equal((await getPrisma().queueItem.findUniqueOrThrow({ where: { id: overdue.id } })).status, "unacked");
+    assert.equal((await getPrisma().queueItem.findUniqueOrThrow({ where: { id: overdue.id } })).status, "answered", "the missed delivery is offered again");
   });
 
   test("ends with the scheduler", async () => {
