@@ -43,7 +43,6 @@ SCAN = SimpleNamespace(
     PARAMETER=re.compile(r"\$\{(?:\([^)]*\))?([!#]?)([A-Za-z_]\w*|[0-9]+|[@*#?$!-])?", re.A),
     BACKTICKS=re.compile(r"`([^`\\]*(?:\\.[^`\\]*)*)`", re.S),
     ANSI=re.compile(r"\$'([^'\\]*(?:\\.[^'\\]*)*)'", re.S),
-    ARRAY=re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=", re.A),
 )
 KEYWORDS = frozenset("if then elif else fi while until do done { } ! coproc".split())
 
@@ -80,6 +79,8 @@ PS = SimpleNamespace(
     DASHED_WIDE=frozenset("aAdeNTuUxXCGgst"),
     BARE_WIDE=frozenset("aAegNTxtU"),
     LONG_WIDE=frozenset(("--ppid", "--sid", "--tty", "--user", "--User", "--group", "--Group")),
+    # the short letter of a long option whose value counts
+    LONG_LETTERS={"--pid": "p", "--quick-pid": "p", "--format": "o"},
     LONG_VALUE=frozenset(("--sort", "--cols", "--columns", "--width", "--rows", "--lines")),
     ARGUMENT_FIELD=re.compile(r"(?:^|[\s,])(?:args|command|cmd)(?:$|[\s,=:])|%a"),
 )
@@ -151,15 +152,16 @@ class Word:
     Kinds: u(nquoted) · q(uoted or escaped) · x (an expansion, or the MARK of a substitution).
     """
 
-    def __init__(self, text="", kinds="", names=()):
-        self.text, self.kinds, self.names = text, kinds, list(names)
+    def __init__(self, text="", kinds=""):
+        self.text, self.kinds, self.names = text, kinds, []
 
     def add(self, text, kind):
         self.text += text
         self.kinds += kind * len(text)
 
-    def get_tail(self, start):
-        return Word(self.text[start:], self.kinds[start:], self.names)
+    def get_tail(self, length):
+        start = len(self.text) - length
+        return Word(self.text[start:], self.kinds[start:])
 
     def is_plain(self):
         return set(self.kinds) == {"u"}
@@ -389,7 +391,7 @@ class Scanner:
         """Reads a process substitution, an array or a glob group that belongs to the word; False where the word ends."""
         is_process = bool(SCAN.PROCESS.match(self.text, self.index))
         is_group = self.peek() == "(" and word.text != ""
-        is_function = self.peek(2) == "()" and not SCAN.ARRAY.fullmatch(word.text)
+        is_function = self.peek(2) == "()" and not WORD.ASSIGNMENT.fullmatch(word.text)
         if not is_process and (not is_group or is_function):
             return False
         self.index += 2 if is_process else 1
@@ -745,7 +747,7 @@ class PsForm:
         self.has_columns |= bool(PS.DASHED_COLUMNS & set(flags)) or "u" in flags[:-1]
         self.is_wide |= bool(PS.DASHED_WIDE & set(flags + letter))
         if letter:
-            self.set_value(letter, word.get_tail(len(word.text) - len(value)) if value else next(rest, None))
+            self.set_value(letter, word.get_tail(len(value)) if value else next(rest, None))
         elif flags[-1:] == "u":
             next(rest, None)
 
@@ -758,15 +760,16 @@ class PsForm:
         self.has_columns |= bool(PS.BARE_COLUMNS & set(flags))
         self.is_wide |= bool(PS.BARE_WIDE & set(flags + letter))
         if letter:
-            self.set_value(letter, word.get_tail(len(word.text) - len(value)) if value else next(rest, None))
+            self.set_value(letter, word.get_tail(len(value)) if value else next(rest, None))
 
     def set_long(self, word, rest):
         name, sign, value = word.text.partition("=")
-        is_known = name in ("--pid", "--quick-pid", "--format") or name in PS.LONG_WIDE | PS.LONG_VALUE
-        value_word = word.get_tail(len(word.text) - len(value)) if sign else next(rest, None) if is_known else None
+        letter = PS.LONG_LETTERS.get(name)
+        is_known = letter or name in PS.LONG_WIDE | PS.LONG_VALUE
+        value_word = word.get_tail(len(value)) if sign else next(rest, None) if is_known else None
         self.is_wide |= name in PS.LONG_WIDE or name == "--deselect"
-        if name in ("--pid", "--quick-pid", "--format"):
-            self.set_value("o" if name == "--format" else "p", value_word)
+        if letter:
+            self.set_value(letter, value_word)
 
     def set_value(self, letter, value):
         self.has_columns |= letter == "O"
