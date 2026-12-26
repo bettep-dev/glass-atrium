@@ -288,22 +288,34 @@ run_doctor() {
   #    (mirrors §9b): a source-dev tree keeps the git-backed --check; a consumer install falls back to
   #    a git-INDEPENDENT hash reconciliation (sha256 each manifest.hashes entry vs its on-disk file),
   #    which catches real content drift + a listed-but-missing file without needing git. Still a
-  #    WARNING either way (doctor PASSes on §1-7); a skip (missing tool/generator) stays loud.
+  #    WARNING either way (doctor PASSes on §1-7); a skip (missing tool/generator) stays loud. The one
+  #    FAIL is --check's damaged retired record (generate-manifest.sh EXIT_RETIRED_DAMAGED).
   #    A merge-claimed row whose whole-file hash moved is compared on its vendor-owned part only, so
-  #    designed local evolution — daemon-learned EDITABLE-region bullets, an operator `model:` pin, a
-  #    roster file's live rows — stays clean while an identity-key or vendor-text edit reads as drift.
-  #    See manifest_hash_drift. The source-dev --check branch stays STRICT on purpose: there the
+  #    designed local evolution (_get_vendor_part_drift lists it) stays clean while an identity-key or
+  #    vendor-text edit reads as drift. The source-dev --check branch stays STRICT on purpose: there the
   #    whole-file hash IS the regeneration trigger.
   local drift=0
   if [[ -e "${GA_ROOT}/.git" ]]; then
     if [[ -x "${GENERATE_MANIFEST}" ]]; then
-      if bash "${GENERATE_MANIFEST}" --check >/dev/null 2>&1; then
-        log "  ok   : manifest matches generated set (generate-manifest --check)"
-      else
-        log "  warn : manifest DRIFT — source-vs-manifest divergence (run scripts/generate-manifest.sh to regenerate)"
-        log "         detail: bash scripts/generate-manifest.sh --check"
-        drift=1
-      fi
+      local manifest_rc=0
+      bash "${GENERATE_MANIFEST}" --check >/dev/null 2>&1 || manifest_rc=$?
+      case "${manifest_rc}" in
+        0) log "  ok   : manifest matches generated set (generate-manifest --check)" ;;
+        1)
+          log "  warn : manifest DRIFT — source-vs-manifest divergence (run scripts/generate-manifest.sh to regenerate)"
+          drift=1
+          ;;
+        9)
+          log "  FAIL : manifest retired record DAMAGED — a regeneration does not restore it; take the retired map from the last good manifest (scripts/generate-manifest.sh --carry-forward FILE brings back dropped keys)"
+          fail=1
+          integrity_unread=1
+          ;;
+        *)
+          log "  warn : manifest drift gate skipped (generate-manifest --check could not answer, exit ${manifest_rc})"
+          integrity_unread=1
+          ;;
+      esac
+      [[ "${manifest_rc}" -eq 0 ]] || log "         detail: bash scripts/generate-manifest.sh --check"
     else
       log "  warn : manifest drift gate skipped (generator not executable: ${GENERATE_MANIFEST})"
       integrity_unread=1
@@ -338,10 +350,10 @@ run_doctor() {
       else
         # Remedy names an action that CLEARS the reported condition: a missing/unreadable file, changed
         # content in an unclaimed row and a changed vendor-owned part of a claimed row are all re-laid
-        # from the release by the updater, which preserves the EDITABLE regions and the live-only
-        # `model:` pins. "Regenerate on the source tree" could not clear it — the source tree has no drift.
+        # from the release by the updater. "Regenerate on the source tree" could not clear it — the source
+        # tree has no drift.
         log "  ---- ${drift} manifest hash drift(s) on this consumer install ----"
-        log "         remedy: run 'glass-atrium update' to restore the listed file(s) from the release (EDITABLE regions + model: pins are preserved)"
+        log "         remedy: run 'glass-atrium update' to restore the listed file(s) from the release (EDITABLE regions + an operator's model: and effort: lines are preserved)"
       fi
     fi
   fi
@@ -530,7 +542,7 @@ run_doctor() {
   # itself reads (GA_CHUNK_REGISTRY overrides it there too); without jq only readability is checked.
   local slot_python_ok=0 slot_registry_ok=0
   local slot_registry="${GA_CHUNK_REGISTRY:-${GA_ROOT}/agent-registry.json}"
-  python3 -c 'import sys' >/dev/null 2>&1 && slot_python_ok=1
+  python3 -I -c 'import sys' >/dev/null 2>&1 && slot_python_ok=1
   if [[ -r "${slot_registry}" ]]; then
     if ! command -v jq >/dev/null 2>&1 \
       || jq -e '.agents | type == "object"' "${slot_registry}" >/dev/null 2>&1; then
@@ -1413,7 +1425,7 @@ run_doctor() {
   # ONE probe for BOTH legs: an absent interpreter and one without PyYAML are the same condition
   # for this reader — the tool cannot run — and the tool starts under the same resolved interpreter
   # (ga_python_bin: the pinned environment when the install has one, else python3).
-  elif ! "$(ga_python_bin)" -c 'import yaml' >/dev/null 2>&1; then
+  elif ! ga_python_run_from_root "$(ga_python_bin)" -c 'import yaml' >/dev/null 2>&1; then
     log "  note : registry tools mirror not compared — python3 with PyYAML unavailable (the mirror reader needs both)"
   # The rc IS the verdict: 0 clean, 3 drift, anything else the tool declining to answer. Captured
   # through an `if` so the drift exit code cannot abort run_doctor under the caller's set -e.
@@ -1872,120 +1884,176 @@ _log_canary_ledger_verdict() {
 
 # §28 A/A leg ($1 = the daemon-reports dir): one row on the A/A's state as the newest cycle report
 # records it (`aa_state`, written after a writing cycle's A/A stage by the daemon's
-# daemon_cycle_parts/aa_progress.py); stdout = the warning count it adds. A closed or failed A/A is
-# the one counted state: no cycle opens the next one. Every unread branch is a note and adds 0.
+# daemon_cycle_parts/aa_progress.py); stdout = the warning count it adds (0 on every unread branch).
 _doctor_report_aa_state() {
-  local dir="$1" path newest="" day answer="" state reason start_id window days finish left
-  local restart restarted_on tail=""
-  for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
-    [[ -f "${path}" ]] || continue
-    newest="${path}"
-  done
-  day="${newest##*/autoagent-}"
-  day="${day%.json}"
-  # shellcheck disable=SC2016,SC2310,SC2311  # a jq program, not shell; the capture's rc IS the readable verdict
-  if [[ -z "${newest}" ]]; then
+  local dir="$1" dates day answer=""
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  day="${dates##*$'\n'}"
+  # shellcheck disable=SC2310,SC2311  # the capture's rc IS the readable verdict
+  if [[ -z "${day}" ]]; then
     log "  note : A/A state unread — no autoagent cycle report yet (${dir})"
   elif ! command -v jq >/dev/null 2>&1; then
     log "  note : A/A state unread — jq absent"
-  elif ! answer="$(_get_command_output jq -r '
-      .aa_state | if type != "object" then "absent" else
-        [.state, .reason, .start_id, .window_start, .days_needed, .earliest_finish, .days_left,
-         .restart_reason, .restarted_on]
-        | map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f")
-      end' -- "${newest}")" || [[ -z "${answer}" ]]; then
+  elif ! answer="$(_get_aa_state_fields "${dir}/autoagent-${day}.json")" || [[ -z "${answer}" ]]; then
     # jq answers an empty file with no line and rc 0 → the same unread row as a parse failure
     log "  note : A/A state unread — the cycle report of ${day} is not readable as a JSON object"
   elif [[ "${answer}" == "absent" ]]; then
     log "  note : A/A state unread — the cycle report of ${day} carries none (a no-write run, or a cycle from before the report had it)"
   else
-    # Unit separator, never whitespace: an empty value is a field the split must keep.
-    IFS=$'\x1f' read -r state reason start_id window days finish left restart restarted_on <<<"${answer}"
-    case "${state}" in
-      open)
-        tail="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
-        [[ -n "${days}" ]] || tail="days needed unread (${reason})"
-        [[ -z "${restart}" ]] || tail="${tail}; last restart ${restarted_on}: ${restart}"
-        log "  ok   : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${tail}"
-        ;;
-      passed) log "  ok   : A/A ${start_id} passed (cycle of ${day})" ;;
-      none) log "  note : no A/A at the cycle of ${day} — the trial ledger held no aa-start row; a writing cycle opens an install's first A/A" ;;
-      closed | failed)
-        [[ "${state}" == failed ]] || state="closed without a pass"
-        log "  warn : A/A ${start_id} ${state} at the cycle of ${day}${reason:+ (${reason})} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once (README → Self-improvement loop)"
-        printf '1'
-        return 0
-        ;;
-      unknown) log "  note : A/A state unread at the cycle of ${day} — ${reason}" ;;
-      *) log "  note : A/A state unread — the cycle report of ${day} names a state this doctor does not know" ;;
-    esac
+    _log_aa_state_row "${answer}" "${day}"
+    return 0
   fi
   printf '0'
 }
 
+# The dates of the cycle reports in dir $1, oldest first, one per line; none → no output. Exact
+# `autoagent-YYYY-MM-DD.json` names only — the dir also holds autoagent-applied-*.jsonl and
+# wiki-*.json.
+_get_cycle_report_dates() {
+  local path day
+  for path in "$1"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
+    [[ -f "${path}" ]] || continue
+    day="${path##*/autoagent-}"
+    printf '%s\n' "${day%.json}"
+  done
+}
+
+# The aa_state fields of cycle report $1 on one line, unit-separator delimited in the order
+# _log_aa_state_row reads them; `absent` = the report carries none. Call it only inside `$( )`.
+_get_aa_state_fields() {
+  # shellcheck disable=SC2016  # a jq program, not shell
+  _get_command_output jq -r '
+    .aa_state | if type != "object" then "absent" else
+      [.state, .reason, .start_id, .window_start, .days.needed, .earliest_finish, .days.left,
+       .restart_reason, .restarted_on]
+      | map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f")
+    end' -- "$1"
+}
+
+# Args: $1 = the _get_aa_state_fields answer, $2 = the report's date. Logs the state's row; stdout =
+# the warning count. A closed or failed A/A is the one counted state: no cycle opens the next one.
+_log_aa_state_row() {
+  local day="$2" state reason start_id window days finish left restart restarted_on
+  local level="ok  " text warns=0
+  # Unit separator, never whitespace: an empty value is a field the split must keep.
+  IFS=$'\x1f' read -r state reason start_id window days finish left restart restarted_on <<<"$1"
+  case "${state}" in
+    open)
+      if [[ -z "${days}" ]]; then
+        level="note"
+        text="days needed unread (${reason})"
+      elif [[ "${left}" == 0 ]]; then
+        level="note"
+        text="needs ${days} days, due since ${finish}, result not landed"
+      else
+        text="needs ${days} days, earliest finish ${finish} if nothing restarts the window (${left} day(s) left)"
+      fi
+      log "  ${level} : A/A ${start_id} open at the cycle of ${day} — window from ${window}, ${text}${restart:+; last restart ${restarted_on}: ${restart}}"
+      ;;
+    passed) log "  ok   : A/A ${start_id} passed (cycle of ${day})" ;;
+    none) log "  note : no A/A at the cycle of ${day} — the trial ledger held no aa-start row; a writing cycle opens an install's first A/A" ;;
+    closed | failed)
+      [[ "${state}" == failed ]] || state="closed without a pass"
+      log "  warn : A/A ${start_id} ${state} at the cycle of ${day}${reason:+ (${reason})} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once (README → Self-improvement loop)"
+      warns=1
+      ;;
+    unknown) log "  note : A/A state unread at the cycle of ${day} — ${reason}" ;;
+    *) log "  note : A/A state unread — the cycle report of ${day} names a state this doctor does not know" ;;
+  esac
+  printf '%s' "${warns}"
+}
+
 # §28 keyed-pattern leg: the cycle reports in a row without a keyed pattern at which the doctor
 # warns. Only a pattern with a metric key reaches the generator, and the report's
-# `patterns_processed` counts exactly those. 42 is the shortest span in which a new install can
-# write one: the occurrence floor reads 28 covered baseline days, then a detection and a
-# confirmation week (hooks/_outcome_signal.py BASELINE.MIN_COVERED + 2 × PAIR_WINDOW), one cycle a
-# day. A shorter run is empty by design there, so it is a note. Env-overridable so an operator can
-# move it and a test can pin either side of the boundary.
-NO_KEYED_PATTERN_WARN_CYCLES="${NO_KEYED_PATTERN_WARN_CYCLES:-42}"
+# `patterns_processed` counts exactly those. A new install's reports are empty by design until the
+# occurrence floor covers its baseline (hooks/_outcome_signal.py BASELINE.MIN_COVERED and
+# PAIR_WINDOW, up to the last UTC midnight) and one night more, since a nightly run reads the
+# patterns before its aggregator writes them. The count is never below the first report that can hold
+# one; test/doctor-canary-trial.bats derives that report from the floor. Env-overridable so an
+# operator can move it and a test can pin either side of the boundary.
+NO_KEYED_PATTERN_WARN_CYCLES="${NO_KEYED_PATTERN_WARN_CYCLES:-45}"
 
 # §28 keyed-pattern leg ($1 = the daemon-reports dir): one row on how many cycle reports in a row,
-# from the newest back, record `patterns_processed` 0; stdout = the warning count it adds. The run
-# ends at the first report that processed a keyed pattern. A report without a readable count is
-# skipped: it is neither counted nor the end of the run. Under the count, and on every branch that
-# cannot run, the row is a note or an ok and adds 0.
+# from the newest back, record `patterns_processed` 0; stdout = the warning count it adds. Under the
+# count, and on every branch that cannot run, the row is a note or an ok and adds 0.
 _doctor_report_keyed_cycles() {
-  local dir="$1" limit="${NO_KEYED_PATTERN_WARN_CYCLES}" path day answer=""
-  local index empty=0 skipped=0 oldest="" newest="" span tail=""
-  local -a paths=()
-  for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
-    [[ -f "${path}" ]] || continue
-    paths+=("${path}")
-  done
-  if [[ "${#paths[@]}" -eq 0 ]]; then
+  local dir="$1" limit="${NO_KEYED_PATTERN_WARN_CYCLES}" dates run
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  if [[ -z "${dates}" ]]; then
     log "  note : keyed-pattern check skipped — no autoagent cycle report yet (${dir})"
   elif ! command -v jq >/dev/null 2>&1; then
     log "  note : keyed-pattern check skipped — jq absent"
   elif ! [[ "${limit}" =~ ^[1-9][0-9]*$ ]]; then
     log "  note : keyed-pattern check skipped — NO_KEYED_PATTERN_WARN_CYCLES is not a positive whole number"
   else
-    for ((index = ${#paths[@]} - 1; index >= 0 && empty < limit; index--)); do
-      day="${paths[index]##*/autoagent-}"
-      day="${day%.json}"
-      # shellcheck disable=SC2016,SC2310,SC2311  # a jq program, not shell; the capture's rc IS the readable verdict
-      if ! answer="$(_get_command_output jq -r '
-          .patterns_processed
-          | if type == "number" and . >= 0 and . == floor then tostring else "unreadable" end
-        ' -- "${paths[index]}")" || ! [[ "${answer}" =~ ^[0-9]+$ ]]; then
-        skipped=$((skipped + 1))
-      elif [[ "${answer}" == "0" ]]; then
-        empty=$((empty + 1))
-        oldest="${day}"
-        [[ -n "${newest}" ]] || newest="${day}"
-      else
-        break
-      fi
-    done
-    span="${oldest} to ${newest}"
-    [[ "${skipped}" -eq 0 ]] || tail="; ${skipped} unreadable report(s) skipped"
-    if [[ "${empty}" -ge "${limit}" ]]; then
-      log "  warn : no keyed pattern in ${empty} cycle report(s) in a row (${span}, patterns_processed 0 in each${tail}) — the loop had nothing to generate from. Two lines say why: the aggregator's 'keyed floors:' line names the floor rule that kept each keyed family from becoming a pattern, and the cycle log's 'A/A state' line (the A/A row above) says whether a pattern that passes could reach the generator"
-      printf '1'
-      return 0
-    elif [[ "${index}" -ge 0 && "${empty}" -eq 0 ]]; then
-      log "  ok   : the cycle of ${day} processed ${answer} keyed pattern(s)"
-    elif [[ "${index}" -ge 0 ]]; then
-      log "  ok   : a keyed pattern was last processed at the cycle of ${day} (${answer} of them); ${empty} cycle report(s) since without one — the doctor warns at ${limit} in a row"
-    elif [[ "${empty}" -eq 0 ]]; then
-      log "  note : keyed-pattern check skipped — none of the ${skipped} cycle report(s) carries a readable patterns_processed count"
-    else
-      log "  note : no keyed pattern in the ${empty} cycle report(s) on record (${span}${tail}) — the doctor warns at ${limit} in a row"
-    fi
+    # shellcheck disable=SC2311  # an unreadable report is a count in the answer, never an rc
+    run="$(_get_keyed_cycle_run "${dir}" "${dates}" "${limit}")"
+    _log_keyed_cycle_row "${run}" "${limit}"
+    return 0
   fi
   printf '0'
+}
+
+# Args: $1 = the daemon-reports dir, $2 = its report dates, oldest first, $3 = the count to stop at.
+# One unit-separator line: the reports in a row without a keyed pattern, the unreadable ones skipped
+# (neither counted nor the end of the run), the run's oldest and newest dates, then the date and
+# pattern count of the report that ended it, both empty when none did.
+_get_keyed_cycle_run() {
+  local dates day count empty=0 skipped=0 oldest="" newest="" keyed_day="" keyed_count=""
+  dates="$(sort -r <<<"$2")"
+  while IFS= read -r day && [[ "${empty}" -lt "$3" ]]; do
+    # shellcheck disable=SC2310,SC2311  # a failed read is the unreadable case below
+    count="$(_get_patterns_processed "$1/autoagent-${day}.json")" || count=""
+    case "${count}" in
+      '' | *[!0-9]*) skipped=$((skipped + 1)) ;;
+      0)
+        empty=$((empty + 1))
+        oldest="${day}"
+        newest="${newest:-${day}}"
+        ;;
+      *)
+        keyed_day="${day}"
+        keyed_count="${count}"
+        break
+        ;;
+    esac
+  done <<<"${dates}"
+  printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s' "${empty}" "${skipped}" "${oldest}" "${newest}" \
+    "${keyed_day}" "${keyed_count}"
+}
+
+# The patterns_processed count of cycle report $1; `unreadable` = no whole number there. Call it
+# only inside `$( )`.
+_get_patterns_processed() {
+  _get_command_output jq -r '
+    .patterns_processed
+    | if type == "number" and . >= 0 and . == floor then tostring else "unreadable" end
+  ' -- "$1"
+}
+
+# Args: $1 = the _get_keyed_cycle_run answer, $2 = the count that warns. Logs the run's row;
+# stdout = the warning count.
+_log_keyed_cycle_row() {
+  local limit="$2" empty skipped oldest newest keyed_day keyed_count span tail="" warns=0
+  # Unit separator, never whitespace: an empty value is a field the split must keep.
+  IFS=$'\x1f' read -r empty skipped oldest newest keyed_day keyed_count <<<"$1"
+  span="${oldest} to ${newest}"
+  [[ "${skipped}" -eq 0 ]] || tail="; ${skipped} unreadable report(s) skipped"
+  if [[ "${empty}" -ge "${limit}" ]]; then
+    log "  warn : no keyed pattern in ${empty} cycle report(s) in a row (${span}, patterns_processed 0 in each${tail}) — the loop had nothing to generate from. Two lines say why: the aggregator's 'keyed floors:' line names the floor rule that kept each keyed family from becoming a pattern, and the cycle log's 'A/A state' line (the A/A row above) says whether a pattern that passes could reach the generator"
+    warns=1
+  elif [[ -n "${keyed_day}" && "${empty}" -eq 0 ]]; then
+    log "  ok   : the cycle of ${keyed_day} processed ${keyed_count} keyed pattern(s)${tail}"
+  elif [[ -n "${keyed_day}" ]]; then
+    log "  ok   : a keyed pattern was last processed at the cycle of ${keyed_day} (${keyed_count} of them); ${empty} cycle report(s) since without one${tail} — the doctor warns at ${limit} in a row"
+  elif [[ "${empty}" -eq 0 ]]; then
+    log "  note : keyed-pattern check skipped — none of the ${skipped} cycle report(s) carries a readable patterns_processed count"
+  else
+    log "  note : no keyed pattern in the ${empty} cycle report(s) on record (${span}${tail}) — the doctor warns at ${limit} in a row"
+  fi
+  printf '%s' "${warns}"
 }
 
 # Args: $1 = a count, $2 = the warning after it; logs nothing at a zero count.
@@ -2337,16 +2405,13 @@ MISSED_CYCLE_WINDOW_DAYS="${MISSED_CYCLE_WINDOW_DAYS:-7}"
 # line each: `open` = no report since → the cycle is still not running · `superseded` = a later
 # report exists. Line 1 is the newest report date; no report at all → no output.
 # Today is never a gap (its cycle may not have run yet); a date before the oldest report is never a
-# gap (fresh install). Exact `autoagent-YYYY-MM-DD.json` names only — the dir also holds
-# autoagent-applied-*.jsonl and wiki-*.json. rc 1 = no BSD/GNU date(1) arithmetic.
+# gap (fresh install). rc 1 = no BSD/GNU date(1) arithmetic.
 _missed_cycle_scan() {
-  local dir="$1" days="$2" path day oldest="" newest="" offset
-  for path in "${dir}"/autoagent-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].json; do
-    [[ -f "${path}" ]] || continue
-    day="${path##*/autoagent-}"
-    newest="${day%.json}"
-    [[ -n "${oldest}" ]] || oldest="${newest}"
-  done
+  local dir="$1" days="$2" dates day oldest newest offset
+  # shellcheck disable=SC2311  # a listing: no report is its empty output
+  dates="$(_get_cycle_report_dates "${dir}")"
+  oldest="${dates%%$'\n'*}"
+  newest="${dates##*$'\n'}"
   # GA-ABSORB[handled@the no-report-yet note of §29]: no report is the state that note names
   [[ -n "${newest}" ]] || return 0
   printf '%s\n' "${newest}"
@@ -2397,7 +2462,7 @@ _get_body_anchor_state() {
   elif ! command -v jq >/dev/null 2>&1; then
     printf '%s\n' "jq absent — the release hash cannot be read"
     return 2
-  elif ! python3 -c 'import sys' >/dev/null 2>&1; then
+  elif ! python3 -I -c 'import sys' >/dev/null 2>&1; then
     printf '%s\n' "no runnable python3 — the anchor comparison cannot run"
     return 2
   elif [[ ! -f "${merge_py}" ]]; then
@@ -2667,9 +2732,9 @@ _get_batched_hex() {
 }
 
 # Vendor-owned-part comparison for merge-claimed rows whose whole-file hash moved. A whole-file hash
-# cannot tell sanctioned local evolution (EDITABLE-region bullets, a live `model:` pin, a roster's
-# live-added members) from tamper, so each row is compared with those parts removed against its
-# base@install anchor (the release body the updater stores under spine_baseline_dir):
+# cannot tell sanctioned local evolution (EDITABLE-region bullets, the frontmatter lines an update keeps
+# as the operator's, a roster's live-added members) from tamper, so each row is compared with those parts
+# removed against its base@install anchor (the release body the updater stores under spine_baseline_dir):
 #   agent body  → the text outside the EDITABLE regions, frontmatter identity keys included
 #   roster file → the skeleton outside the member slots + every vendor member's value
 # The anchor counts only at the release hash, so a stale or hand-edited anchor reads as unverified,
@@ -3172,7 +3237,7 @@ PY
   # (which cannot see the caller's strict mode, same reason as the file-header SC2154 disable).
   # shellcheck disable=SC2312
   # GA-ABSORB[handled@the recency-lag-unavailable note]: the rc 1 is the caller's empty capture
-  git -C "${repo}" ls-files -z 2>/dev/null | python3 -c "${py}" "${repo}" 2>/dev/null || return 1
+  git -C "${repo}" ls-files -z 2>/dev/null | python3 -I -c "${py}" "${repo}" 2>/dev/null || return 1
 }
 
 # live recovery-repo snapshot staleness scan (run_doctor §13 helper). $1 = the install root holding the

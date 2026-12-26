@@ -11,13 +11,23 @@ import { QueueRequestError } from "./errors.js";
 import { ITEM_IMAGES_ARGS, type SessionImageView, type SessionUploadView, getSessionImageViews, getSessionUploadViews, putItemImages } from "./images.js";
 import { DEVIATION_STATUSES, NOT_PROBE_ITEM_FILTER, type RelaySender, type RelaySenderRow, SENDER_ARGS, type StoredPromptCall, toRelaySender } from "./owner-views.js";
 import type { PromptCall, PromptReport } from "./permission-prompts.js";
-import { lockSession } from "./registry.js";
+import { DELIVERY_RULE_SELECT, TERMINAL, buildMissedWhere, getDeliveryState, lockSession } from "./registry.js";
 import { SECRET_REQUEST_LIMIT, secretRequests } from "./scan-approvals.js";
 import type { PostItemBody, SecretApprovalBody } from "./schemas.js";
 
 const APPROVE_LABEL = "Approve this write once";
 
 const UNLINKED_ITEM_DELETE = { ATTEMPTS: 3, PAUSE_MS: 100 } as const;
+
+const MISSED_BADGE = {
+  // After its last miss → one number for a session that stopped pulling and for a settlement that keeps failing
+  DELAY_MS: 10 * 60_000,
+  // ponytail: missed items past this many are left out of the badge number → upgrade: count them in the database
+  READ_MAX: 500,
+} as const;
+
+/** Deliveries that reached the session, newest first: an aborted or failed resume started no process. */
+const HANDED_OVER_ARGS = { where: { result: { in: ["sent", "acked"] } }, orderBy: { id: "desc" }, select: { result: true } } satisfies Prisma.QueueItem$deliveriesArgs;
 
 /** A secret-approval item's two option codes; the owner's answer with one of them approves or declines the linked request. */
 export const SECRET_APPROVAL_CODE = { APPROVE: "R1", DECLINE: "R2" } as const;
@@ -42,12 +52,16 @@ const PROMPT_ITEM = {
   body: "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page cannot.",
 } as const;
 
-/** The session's notice for an item the monitor withdrew: fixed words, never a captured line, hash, path or rule, nor a prompt's target. */
+/** The posting session's notice for an item the monitor or the owner withdrew: fixed words, never a captured line, hash, path or rule, nor a prompt's target. */
 const WITHDRAWAL_NOTICE: Record<QueueItemWithdrawReason, string> = {
   monitor_request_gone:
     "Withdrawn by the monitor: the scan approval request is gone (expired or lost in a monitor restart) before the owner answered. " +
     "Nothing was approved and nothing was declined. To try again, retry the write; it registers a fresh request to post.",
-  prompt_closed: "Withdrawn by the monitor: the permission prompt this item showed is closed. The queue neither allowed nor denied anything.",
+  owner_removed:
+    "The owner removed this item. It is closed: it gives you no answer and no order, and nothing in it is approved. Do not act on any answer or order you read from it before. If your work still needs the owner, post a new item.",
+  owner_sent_on:
+    "The owner sent this item's answer to another session. The item is closed for you: it gives you no answer, and nothing in it is approved for this session. Do not act on any answer you read from it before. If your work still needs the owner, post a new item.",
+  prompt_closed: "Withdrawn by the monitor: the permission prompt this item showed was reported closed. The queue neither allowed nor denied anything.",
 };
 
 export interface QueueItemView {
@@ -67,24 +81,28 @@ export interface QueueItemView {
   askedAt: string;
   answeredAt: string | null;
   deliveredAt: string | null;
-  /** Set only on an item the monitor withdrew; null on a session's own withdraw and every other item. */
+  /** Set only on an item the monitor or the owner withdrew; null on a session's own withdraw and every other item. */
   withdrawReason: QueueItemWithdrawReason | null;
-  /** The monitor's fixed words for that withdrawal; null on every other item. */
+  /** The server's fixed words for that withdrawal; null on every other item. */
   notice: string | null;
   /** The owner's images on this order, reply or answer, each a local file the session reads. */
   attachments: SessionImageView[];
   /** The session's own images it posted the item with. */
   uploads: SessionUploadView[];
-  /** From the stored facts: a relay is a peer session's text, a monitor withdrawal or a permission prompt the monitor's own words, every other item the owner's answer or message. */
+  /** A delivery before the newest one, of any attempt, went unacknowledged, its window over or not; never a count of misses. */
+  isOfferedAgain: boolean;
+  /** From the stored facts: a relay is a peer session's text, a withdrawal notice (even when the owner withdrew) or a permission prompt the monitor's own words, every other item the owner's answer or message. */
   source: "owner" | "peer" | "monitor";
+  /** The owner sent this answer on from another session's item → its title, body and options are that session's words. From the stored link alone. */
+  isSentOn: boolean;
   /** A relay's sender: provenance facts plus the sender-controlled name kept apart from them; null on every other kind. */
   sender: RelaySender | null;
 }
 
-type SourceFacts = Pick<QueueItemView, "source" | "sender">;
-type SourceRow = Pick<QueueItem, "kind" | "withdrawReason" | "promptReportId">;
+type SourceFacts = Pick<QueueItemView, "source" | "isSentOn" | "sender">;
+type SourceRow = Pick<QueueItem, "kind" | "withdrawReason" | "promptReportId" | "sentOnFromId">;
 
-/** Badge numbers only: awaiting-owner items, deviations, and the oldest awaiting item's age. */
+/** Badge numbers only: awaiting-owner items, deviations (items missed for a while included), and the oldest awaiting item's age. */
 export interface QueueCount {
   awaiting: number;
   deviations: number;
@@ -179,28 +197,30 @@ function getPromptTargetWhere(target: PromptItemTarget): Prisma.Sql {
 export async function getItemOrThrow(id: number, sessionId: string, imageDir: string): Promise<QueueItemView> {
   const item = await getPrisma().queueItem.findFirst({
     where: { id: BigInt(id), sessionId },
-    include: { images: ITEM_IMAGES_ARGS, fromSession: SENDER_ARGS },
+    include: { images: ITEM_IMAGES_ARGS, fromSession: SENDER_ARGS, deliveries: HANDED_OVER_ARGS },
   });
   // another session's item answers the same as a missing one → no existence leak
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found for this session");
   if (item.kind === "relay" && item.relayFetchedAt === null) {
     await getPrisma().queueItem.updateMany({ where: { id: item.id, relayFetchedAt: null }, data: { relayFetchedAt: new Date() } });
   }
+  const isWithheld = item.ownerWithdrawnAt !== null;
   return {
-    ...toItemView(item),
-    attachments: getSessionImageViews(imageDir, item.images),
+    ...toItemView(isWithheld ? getWithheldItem(item) : item),
+    attachments: isWithheld ? [] : getSessionImageViews(imageDir, item.images),
     uploads: getSessionUploadViews(item.images, item.sessionId),
+    isOfferedAgain: item.deliveries.slice(1).some((delivery) => delivery.result === "sent"),
     ...getSourceFacts(item),
   };
 }
 
-/** A pull claim with the facts that tell a peer's relay from an owner item before the session fetches it. */
+/** A pull claim with the facts that tell a peer's relay, and an answer sent on, from the owner's answer to this session before it fetches the item. */
 export type ClaimView = PullClaim & SourceFacts;
 
 export async function getClaimViews(claims: PullClaim[]): Promise<ClaimView[]> {
   const items = await getPrisma().queueItem.findMany({
     where: { id: { in: claims.map((claim) => BigInt(claim.id.item)) } },
-    select: { id: true, kind: true, withdrawReason: true, promptReportId: true, fromSession: SENDER_ARGS },
+    select: { id: true, kind: true, withdrawReason: true, promptReportId: true, sentOnFromId: true, fromSession: SENDER_ARGS },
   });
   const byId = new Map(items.map((item) => [Number(item.id), item]));
   return claims.map((claim) => {
@@ -211,17 +231,37 @@ export async function getClaimViews(claims: PullClaim[]): Promise<ClaimView[]> {
   });
 }
 
-/** An answered item waits for its session's pull → never a deviation. */
+/** An answered or delivering item is a deviation only by its misses (getMissedCount). */
 export async function getCount(): Promise<QueueCount> {
-  const [row] = await getPrisma().$queryRaw<Array<{ awaiting: bigint; deviations: bigint; oldest_age_seconds: number | null }>>`
-    SELECT
-      count(*) FILTER (WHERE "status" = 'open') AS "awaiting",
-      count(*) FILTER (WHERE "status"::text IN (${Prisma.join(DEVIATION_STATUSES)})) AS "deviations",
-      floor(extract(epoch FROM now() - min("asked_at") FILTER (WHERE "status" = 'open')))::int AS "oldest_age_seconds"
-    FROM "monitor"."queue_items" i
-    WHERE "status" NOT IN ('delivered', 'seen', 'withdrawn') AND "kind"::text <> 'relay'
-      AND ${NOT_PROBE_ITEM_FILTER}`;
-  return { awaiting: Number(row?.awaiting ?? 0), deviations: Number(row?.deviations ?? 0), oldestAgeSeconds: row?.oldest_age_seconds ?? null };
+  const [[row], missedCount] = await Promise.all([
+    getPrisma().$queryRaw<Array<{ awaiting: bigint; deviations: bigint; oldest_age_seconds: number | null }>>`
+      SELECT
+        count(*) FILTER (WHERE "status" = 'open') AS "awaiting",
+        count(*) FILTER (WHERE "status"::text IN (${Prisma.join(DEVIATION_STATUSES)})) AS "deviations",
+        floor(extract(epoch FROM now() - min("asked_at") FILTER (WHERE "status" = 'open')))::int AS "oldest_age_seconds"
+      FROM "monitor"."queue_items" i
+      WHERE "status" NOT IN ('delivered', 'seen', 'withdrawn') AND "kind"::text <> 'relay'
+        AND ${NOT_PROBE_ITEM_FILTER}`,
+    getMissedCount(new Date()),
+  ]);
+  return { awaiting: Number(row?.awaiting ?? 0), deviations: Number(row?.deviations ?? 0) + missedCount, oldestAgeSeconds: row?.oldest_age_seconds ?? null };
+}
+
+/** Items missed at least MISSED_BADGE.DELAY_MS ago with no newer delivery; one whose status is a deviation is already counted by it. */
+async function getMissedCount(now: Date): Promise<number> {
+  const dueAt = new Date(now.getTime() - MISSED_BADGE.DELAY_MS);
+  const items = await getPrisma().queueItem.findMany({
+    where: {
+      status: { notIn: [...TERMINAL, ...DEVIATION_STATUSES] },
+      kind: { not: "relay" },
+      session: { isProbe: false },
+      ...buildMissedWhere(dueAt),
+    },
+    select: DELIVERY_RULE_SELECT,
+    take: MISSED_BADGE.READ_MAX,
+  });
+  // read as of dueAt → a delivery made after the miss has its window still open there
+  return items.map((item) => getDeliveryState(item, dueAt)).filter((delivery) => delivery.misses.count > 0 && !delivery.isWindowOpen).length;
 }
 
 export async function assertLinkedDocsExist(tx: Prisma.TransactionClient, linkedDocIds: number[]): Promise<void> {
@@ -234,8 +274,8 @@ export async function assertLinkedDocsExist(tx: Prisma.TransactionClient, linked
 /** Pending, this session's, under the linked ceiling, no item yet; the caller's session lock serializes its posts → no racing link between read and insert. */
 async function assertSecretRequestLinkable(tx: Prisma.TransactionClient, body: SecretApprovalBody): Promise<void> {
   const request = secretRequests.find(body.requestId);
-  // another session's request answers the same as a missing one → no existence leak; Postgres uuid ignores letter case
-  if (request === null || request.sessionId.toLowerCase() !== body.sessionId.toLowerCase()) {
+  // another session's request answers the same as a missing one → no existence leak
+  if (request === null || request.sessionId !== body.sessionId) {
     throw new QueueRequestError(404, "unknown_secret_request", "scan approval request not found for this session");
   }
   secretRequests.assertLinkable(body.requestId);
@@ -300,7 +340,7 @@ function toStoredCall({ tool, target, isWithheld, reportedAt }: Omit<PromptCall,
 }
 
 function getSourceFacts(item: SourceRow & { fromSession: RelaySenderRow | null }): SourceFacts {
-  return { source: getSource(item), sender: item.fromSession === null ? null : toRelaySender(item.fromSession) };
+  return { source: getSource(item), isSentOn: item.sentOnFromId !== null, sender: item.fromSession === null ? null : toRelaySender(item.fromSession) };
 }
 
 function getSource(item: SourceRow): QueueItemView["source"] {
@@ -308,7 +348,13 @@ function getSource(item: SourceRow): QueueItemView["source"] {
   return item.withdrawReason === null && item.promptReportId === null ? "owner" : "monitor";
 }
 
-function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | "source" | "sender"> {
+/** An item the owner withdrew, as its session still reads it: its own question stays; the owner's answer goes, and an owner message's title and body, the owner's words. */
+function getWithheldItem(item: QueueItem): QueueItem {
+  const withheld = { ...item, answerCode: null, answerText: null };
+  return item.kind === "message" ? { ...withheld, title: "", body: "" } : withheld;
+}
+
+function toItemView(item: QueueItem): Omit<QueueItemView, "attachments" | "uploads" | "isOfferedAgain" | keyof SourceFacts> {
   return {
     id: Number(item.id),
     kind: item.kind,

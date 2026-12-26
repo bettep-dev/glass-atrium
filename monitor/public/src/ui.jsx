@@ -4,9 +4,8 @@ const { useEffect, useLayoutEffect, useRef, useState } = React;
 // Focusable-element selector SoT — shared by focus-trap entry/cycling (DetailSurface) · :disabled → also excludes controls under a disabled fieldset.
 const FOCUSABLE_SELECTOR = 'a[href], button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), summary, iframe, [contenteditable="true"], [tabindex]:not([tabindex="-1"])';
 
-// Short aliases (legacy call-site names) → Lucide UMD PascalCase keys. Maps every call name of the
-//   36 hand-maintained glyphs to its official Lucide name → no regression for existing <Icon name>/SymI/TONE_ICON calls +
-//   opens the whole catalogue by name alone. warn→TriangleAlert · crit→CircleAlert reflect Lucide's
+// Short aliases (the names call sites use) → Lucide UMD PascalCase keys; every other catalogue name works as it is.
+//   warn→TriangleAlert · crit→CircleAlert reflect Lucide's
 //   alert-triangle→triangle-alert / alert-circle→circle-alert renames.
 //   arrow-right resolves as a kebab call site (getLucideKey separator capitalisation) → no separate alias needed.
 const LUCIDE_ALIAS = {
@@ -65,7 +64,7 @@ function Icon({ name, size=16, className='', stroke=1.6, ariaHidden=true }) {
   const displayStyle = ICON_DISPLAY_CLASS.test(className) ? undefined : { display: 'inline-block' };
   const style = alignStyle || displayStyle ? { ...displayStyle, ...alignStyle } : undefined;
   const props = { width:size, height:size, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', strokeWidth:stroke, strokeLinecap:'round', strokeLinejoin:'round', className, style, 'aria-hidden': ariaHidden || undefined };
-  // falsy name (e.g. HOOK_ERROR_KIND_MODEL's icon:null) → empty svg (keeps the old paths[null] behaviour, no throw).
+  // falsy name (e.g. HOOK_ERROR_KIND_MODEL's icon:null) → empty svg, no throw.
   if (!name) return <svg {...props} />;
   // First: look up in the Lucide UMD global (whole catalogue). icons[key] first, top-level key fallback. IconNode = [tag, attrs, children].
   const lucide = typeof window !== 'undefined' ? window.lucide : undefined;
@@ -125,27 +124,42 @@ function getBadgeCount(value) {
   return Number.isInteger(value) && value > BADGE_COUNT_CAP ? `${BADGE_COUNT_CAP}+` : value;
 }
 
+let stableIdSeq = 0;
+
+// Element id for an aria reference: the same on every render, shared by no other caller — works without useId (render-harness React stub).
+function useStableId(prefix) {
+  const idRef = useRef(null);
+  if (idRef.current === null) idRef.current = `${prefix}-${++stableIdSeq}`;
+
+  return idRef.current;
+}
+
 // Shared empty-state atom (canonical) — the single SoT for every empty screen, list and table state (design.md §7.10 · §12.5).
-//   One structure, top to bottom on the card column: icon · title · an optional one-sentence description · at most one action.
+//   One structure, top to bottom on the card column: icon · title (+ an ⓘ when there is a description) · at most one action.
 //   icon = a bare decorative Lucide glyph (aria-hidden; default by kind) · message = the title (what is missing) ·
-//   hint = the description (when it fills, or the next step; left out where it would repeat the title) · action = one slot (a quiet button).
-//   The atom owns the type — title 14/500 ink (.placeholder-title) · description 13 dim (.placeholder-hint), not overridden by utility classes.
-//   kind 'no-results' → a fixed title, the fixed sentence unless the caller names the filters, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
+//   hint = the description (when it fills, or the next step; left out where it would repeat the title) — never a line on the face:
+//     it sits behind the ⓘ beside the title (hover reads it, a press opens it in the detail drawer) · action = one slot (a quiet button).
+//   The atom owns the type — title 14/500 ink (.placeholder-title), not overridden by utility classes.
+//   kind 'no-results' → a fixed title, the caller's sentence naming the filters behind the ⓘ, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
 const NO_RESULTS_TITLE = 'No results';
-const NO_RESULTS_MESSAGE = 'No records match these filters.';
-const EMPTY_STATE_ICON = { 'first-use': 'inbox', 'no-results': 'search-x' };
-const EMPTY_STATE_ICON_SIZE = 20;
+const EMPTY_STATE = {
+  ICON: { BY_KIND: { 'first-use': 'inbox', 'no-results': 'search-x' }, SIZE: 20 },
+  INFO_LABEL: 'More information',
+};
 
 function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, role, className='' }) {
   const isNoResults = kind === 'no-results';
   const title = isNoResults ? NO_RESULTS_TITLE : message;
-  const description = isNoResults ? (hint || NO_RESULTS_MESSAGE) : hint;
   const slot = isNoResults && onReset ? <QuietButton onClick={onReset}>Reset filters</QuietButton> : action;
+  const titleId = useStableId('empty-title');
+
   return (
     <div role={role} className={`placeholder ${className}`.trim()}>
-      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON[kind] || EMPTY_STATE_ICON['first-use']} size={EMPTY_STATE_ICON_SIZE} /></span>
-      <div className="placeholder-title"><DayTokens>{title}</DayTokens></div>
-      {description && <div className="placeholder-hint"><DayTokens>{description}</DayTokens></div>}
+      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE.ICON.BY_KIND[kind] || EMPTY_STATE.ICON.BY_KIND['first-use']} size={EMPTY_STATE.ICON.SIZE} /></span>
+      <div className="placeholder-title">
+        <span id={titleId}><DayTokens>{title}</DayTokens></span>
+        {hint && <CardInfo label={EMPTY_STATE.INFO_LABEL} title={titleOf(hint)} describedBy={titleId}><DayTokens>{hint}</DayTokens></CardInfo>}
+      </div>
       {slot && <div className="placeholder-action">{slot}</div>}
     </div>
   );
@@ -154,7 +168,7 @@ function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, 
 // Content-level type scale consumption layer — step values live in the single tokens.css SoT; only the .fs-* classes are here
 // .hero-stat = 30px for the single dominant figure per panel (one step above display 24) — decisively above the 20px name so they do not pair.
 //   tabular-nums = fixed digit width (aligns drawer hero figures). negative tracking = legibility of large figures under 56px.
-// SPA single-screen mount — each screen's <style> renders unconditionally → guarding it caused classes to vanish on re-entry (regression)
+// SPA single-screen mount — each screen's <style> renders unconditionally → a guard would make its classes vanish on re-entry
 function TypeScaleStyle() {
   return <style>{`
     .fs-display { font-size: var(--fs-display); }
@@ -605,7 +619,7 @@ function getAbsentText(kind) {
 }
 
 /**
- * The look of "nothing" in a value slot — never a dash, a dot or a blank (spec 44084 §2.2).
+ * The look of "nothing" in a value slot — never a dash, a dot or a blank.
  * @param kind - 'none' = known and empty · 'not-loaded' = never read; required → a missing kind reads Not loaded, never claims empty
  * @param title - the cause, on hover
  */
@@ -690,8 +704,6 @@ function LoadingStat({ label, source = label.toLowerCase() }) {
 // Contract: 3 ways to close (X·Esc·backdrop) · focus-trap (entry focus + Tab cycling + trigger restore) ·
 //   body scroll-lock · footer Prev/Next + Arrow bindings when nav is given.
 // Token reuse — z-index/motion/surface colours come from the single tokens.css · base.css SoT (no ad-hoc values).
-// id sequence for element-title aria-labelledby targets — works without useId (render-harness React stub).
-let detailTitleSeq = 0;
 // open surfaces in mount order — the last one owns the keyboard (a confirm over a drawer); a modal one locks body scroll.
 const openSurfaces = [];
 // body overflow before the first modal surface opened; null while no modal surface is open
@@ -715,8 +727,8 @@ function DetailSurface({ open, ...props }) {
 function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
-  const titleIdRef = useRef(null);
-  if (titleIdRef.current === null) titleIdRef.current = `detail-title-${++detailTitleSeq}`;
+  const isBackdropPressRef = useRef(false);
+  const ownTitleId = useStableId('detail-title');
 
   // Mount-only — focus capture/restore + scroll-lock are tied only to the surface lifecycle (open → closed).
   // No onClose/nav dependency — a parent re-render (a new inline onClose) would re-run capture/restore,
@@ -766,15 +778,21 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
 
   // Click-outside blocking option for confirm only — prevents misfires on destructive dialogs.
   const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onClose;
+  // a drag across the panel's edge clicks the overlay too (the common ancestor of its two ends) → a backdrop press has both ends on the overlay
+  const backdropProps = {
+    onMouseDown: (e) => { isBackdropPressRef.current = e.target === e.currentTarget; },
+    onMouseUp: (e) => { if (e.target !== e.currentTarget) isBackdropPressRef.current = false; },
+    onClick: () => { if (isBackdropPressRef.current) onBackdrop?.(); },
+  };
   // non-string title never becomes aria-label → labelledby the rendered title node (bare → hidden node).
   const isElementTitle = title != null && typeof title !== 'string';
-  const titleId = labelledBy || (isElementTitle ? titleIdRef.current : undefined);
+  const titleId = labelledBy || (isElementTitle ? ownTitleId : undefined);
   const dialogProps = titleId ? { 'aria-labelledby': titleId } : { 'aria-label': title };
   const bareTitle = bare && isElementTitle && !labelledBy ? <div id={titleId} hidden>{title}</div> : null;
 
   const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
   // the ⓘ is described by the head's title → a string title (the dialog's aria-label) takes an id only for that
-  const headTitleId = titleId || (info ? titleIdRef.current : undefined);
+  const headTitleId = titleId || (info ? ownTitleId : undefined);
   const head = <div className="detail-head">
     <div className="flex-1 min-w-0">
       <div id={headTitleId} className="detail-title">{title}</div>
@@ -801,7 +819,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const panelCls = `detail-panel${panelClassName ? ` ${panelClassName}` : ''}`;
   const bodyCls = `detail-body${bare ? ' detail-body--bare' : ''}${bodyClassName ? ` ${bodyClassName}` : ''}`;
 
-  return <div ref={overlayRef} className={`detail-overlay detail-${variant}`} onClick={onBackdrop}>
+  return <div ref={overlayRef} className={`detail-overlay detail-${variant}`} {...backdropProps}>
     <div ref={panelRef} role="dialog" aria-modal="true" tabIndex={-1} {...dialogProps}
          className={panelCls} onClick={(e) => e.stopPropagation()}>
       {bare ? bareTitle : head}
@@ -851,8 +869,6 @@ function isFocusLost(panel) {
   return !active || active === document.body || (panel != null && panel.contains(active));
 }
 
-let popoverSeq = 0;
-
 /**
  * Non-modal popover anchored under a card-head trigger button — the page beside it stays live (no inert, no scroll lock, no trap).
  * @param label - trigger content; also the panel's accessible name when `title` is omitted and `label` is a string
@@ -860,15 +876,13 @@ let popoverSeq = 0;
 function Popover({ label, title, children, className = '' }) {
   const [isOpen, setOpen] = useState(false);
   const rootRef = useRef(null);
-  const idRef = useRef(null);
+  const id = useStableId('popover');
   const panelTitle = title || (typeof label === 'string' ? label : undefined);
-
-  if (idRef.current === null) idRef.current = `popover-${++popoverSeq}`;
 
   return <div ref={rootRef} className={`popover-root ${className}`.trim()}>
     <button type="button" className="btn ghost sm" aria-haspopup="dialog" aria-expanded={isOpen}
-      aria-controls={isOpen ? idRef.current : undefined} onClick={() => setOpen((v) => !v)}>{label}</button>
-    {isOpen && <PopoverPanel id={idRef.current} title={panelTitle} rootRef={rootRef} onClose={() => setOpen(false)}>{children}</PopoverPanel>}
+      aria-controls={isOpen ? id : undefined} onClick={() => setOpen((v) => !v)}>{label}</button>
+    {isOpen && <PopoverPanel id={id} title={panelTitle} rootRef={rootRef} onClose={() => setOpen(false)}>{children}</PopoverPanel>}
   </div>;
 }
 
@@ -974,15 +988,11 @@ function getTopSurface() {
   return openSurfaces.length > 0 ? openSurfaces[openSurfaces.length - 1].entry : null;
 }
 
-// Backward-compatible alias — keeps the old Modal API (title/onClose/children/footer), delegating to the confirm variant.
-// Current callers such as cost.jsx SessionBinModal work unmodified (open is always true while mounted).
+// Modal = the confirm variant, open while mounted.
 function Modal({ title, onClose, children, footer }) {
   return <DetailSurface open={true} onClose={onClose} variant="confirm"
     title={title} footer={footer}>{children}</DetailSurface>;
 }
-
-// id sequence for the title an info trigger is described by — works without useId (render-harness React stub).
-let cardTitleSeq = 0;
 
 /**
  * One-line card header: title + meta, then the ⓘ trigger and actions on the right.
@@ -992,28 +1002,28 @@ let cardTitleSeq = 0;
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
 function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, right, isCompact = false }) {
-  const titleIdRef = useRef(null);
-  if (titleIdRef.current === null) titleIdRef.current = `card-title-${++cardTitleSeq}`;
+  const titleId = useStableId('card-title');
 
   return <div className={isCompact ? 'card-head card-head--compact' : 'card-head'}>
     <div className="card-head-text">
-      <h2 id={titleIdRef.current} className="card-title">{title}</h2>
+      <h2 id={titleId} className="card-title">{title}</h2>
       {sub && <span className="card-sub" title={window.UI.titleOf(sub)}>{sub}</span>}
     </div>
     {(mark || info || right) && <div className="ml-auto flex items-center gap-2 shrink-0">
       {mark}
-      {info && <CardInfo label={infoLabel} describedBy={titleIdRef.current}>{info}</CardInfo>}
+      {info && <CardInfo label={infoLabel} describedBy={titleId}>{info}</CardInfo>}
       {right}
     </div>}
   </div>;
 }
 
 // ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
-function CardInfo({ label, describedBy, children }) {
+//   `title` = a tooltip other than the name: the sentence itself, where the drawer holds no more than that.
+function CardInfo({ label, title = label, describedBy, children }) {
   const [isOpen, setOpen] = useState(false);
 
   return <>
-    <button type="button" className="btn ghost sm icon" aria-label={label} title={label} aria-describedby={describedBy}
+    <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-describedby={describedBy}
       aria-haspopup="dialog" aria-expanded={isOpen} onClick={() => setOpen(true)}>
       <Icon name="info" size={16} />
     </button>
@@ -1138,7 +1148,7 @@ function TableCell({ view, kind = 'data', textRole = 'primary', label, start = 0
 }
 
 /**
- * A row's actions, two at most: the visible action, then the S2a overflow menu only when items exist.
+ * A row's actions, two at most: the visible action, then the overflow menu only when items exist.
  * The trigger's menu-button keys and every key inside the open menu stop here → a row or body key handler never acts on them.
  * @param label - accessible name of the overflow trigger, naming its row
  * @param items - MenuPanel action items
@@ -1187,7 +1197,6 @@ function DisclosureButton({ isOpen, onToggle, label, controls, className = '' })
 }
 
 const DISCLOSURE_ALERT_TONES = new Set(['warn', 'crit']);
-let disclosureSeq = 0;
 
 // Status cards start open; detail folds start collapsed unless they hold a warn/crit item.
 function getDisclosureOpen(kind, tone) {
@@ -1204,17 +1213,16 @@ function getDisclosureOpen(kind, tone) {
  */
 function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, info, infoLabel = DEFAULT_INFO_LABEL, children, className = '' }) {
   const [isOpen, setOpen] = useState(() => getDisclosureOpen(kind, tone));
-  const idRef = useRef(null);
+  const id = useStableId('disclosure');
   const isAlerting = DISCLOSURE_ALERT_TONES.has(tone);
   const Heading = `h${level}`;
   const box = isInline ? '' : `card ${isOpen ? '' : 'is-collapsed'}`;
 
-  if (idRef.current === null) idRef.current = `disclosure-${++disclosureSeq}`;
   useEffect(() => { if (isAlerting) setOpen(true); }, [isAlerting]);
 
-  const titleId = `${idRef.current}-title`;
+  const titleId = `${id}-title`;
   const heading = <Heading className={`m-0 py-1 fs-body font-normal ${isInline ? '' : 'px-4'} ${info ? 'flex-1 min-w-0' : ''}`.replace(/\s+/g, ' ').trim()}>
-    <DisclosureButton isOpen={isOpen} onToggle={() => setOpen((v) => !v)} controls={isOpen ? idRef.current : undefined}
+    <DisclosureButton isOpen={isOpen} onToggle={() => setOpen((v) => !v)} controls={isOpen ? id : undefined}
       className="w-full text-left gap-2"
       label={<><span id={titleId} className="font-medium text-ink">{title}</span>{sub && <span className="text-faint fs-meta ml-2">{sub}</span>}</>} />
   </Heading>;
@@ -1227,7 +1235,7 @@ function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = fa
         <CardInfo label={infoLabel} describedBy={titleId}>{info}</CardInfo>
       </div>
     </div> : heading}
-    {isOpen && <div id={idRef.current} className={isFlush || isInline ? undefined : 'px-4 pb-4'}>{children}</div>}
+    {isOpen && <div id={id} className={isFlush || isInline ? undefined : 'px-4 pb-4'}>{children}</div>}
   </div>;
 }
 
@@ -1392,8 +1400,6 @@ function getMenuKeyAction(key, index, count) {
   return next === undefined ? undefined : { focus: next };
 }
 
-let menuSeq = 0;
-
 /**
  * Open state + trigger props of a menu button; Enter and Space open through the button's native click, ArrowDown opens too.
  * Wrap trigger and MenuPanel in an element carrying rootRef → a press on the trigger is never an outside press.
@@ -1401,13 +1407,12 @@ let menuSeq = 0;
 function useMenuButton() {
   const [isOpen, setOpen] = useState(false);
   const rootRef = useRef(null);
-  const idRef = useRef(null);
+  const menuId = useStableId('menu');
 
-  if (idRef.current === null) idRef.current = `menu-${++menuSeq}`;
   const triggerProps = {
     'aria-haspopup': 'menu',
     'aria-expanded': isOpen,
-    'aria-controls': isOpen ? idRef.current : undefined,
+    'aria-controls': isOpen ? menuId : undefined,
     onClick: () => setOpen((v) => !v),
     onKeyDown: (event) => {
       if (event.key !== 'ArrowDown' || isOpen) return;
@@ -1415,7 +1420,7 @@ function useMenuButton() {
       setOpen(true);
     },
   };
-  return { isOpen, close: () => setOpen(false), rootRef, menuId: idRef.current, triggerProps };
+  return { isOpen, close: () => setOpen(false), rootRef, menuId, triggerProps };
 }
 
 /**
@@ -1709,7 +1714,7 @@ const PROSE_PARSED = new Map();
 
 /**
  * Body-text parser: text → blocks, plus the declared ids the text itself turned into links.
- * Parsed once per text and id list (spec §5 → A long body): an equal pair returns the same result, which no caller mutates.
+ * Parsed once per text and id list: an equal pair returns the same result, which no caller mutates.
  * @param linkedDocIds - declared ids; only these link as a bare digit run, and only these are returned
  * @returns `linkedIds` — the declared ids linked in either form, in `linkedDocIds` order → the caller lists the rest separately
  */
@@ -2300,17 +2305,18 @@ function setDisplayTimezone(tz) {
 
 function getDisplayTimezone() { return DISPLAY_TIMEZONE; }
 
-// tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9', which would regress the old
-// notation); otherwise the Intl short name (EDT/GMT+N etc.). No argument → display tz.
-function tzShortLabel(tz) {
-  const zone = tz || DISPLAY_TIMEZONE;
-  if (zone === 'Asia/Seoul') return 'KST';
+/**
+ * Display tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9'); otherwise the Intl short name (EDT/GMT+N etc.).
+ * @param at - the moment the label stands beside: a daylight-saving zone has two names; none → now
+ */
+function tzShortLabel(at = new Date()) {
+  if (DISPLAY_TIMEZONE === 'Asia/Seoul') return 'KST';
   try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' })
-      .formatToParts(new Date());
-    return parts.find((p) => p.type === 'timeZoneName')?.value || zone;
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: DISPLAY_TIMEZONE, timeZoneName: 'short' })
+      .formatToParts(at);
+    return parts.find((p) => p.type === 'timeZoneName')?.value || DISPLAY_TIMEZONE;
   } catch (_e) {
-    return zone;
+    return DISPLAY_TIMEZONE;
   }
 }
 
@@ -2364,10 +2370,8 @@ function formatKstDate(iso) {
 function formatKstFull(iso) {
   const p = kstParts(iso);
   if (!p) return iso || '—';
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${tzShortLabel()}`;
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${tzShortLabel(new Date(iso))}`;
 }
-
-const DAY_RANGE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Server-anchored period → "MM-DD – MM-DD", never re-derived from the browser clock.
@@ -2375,8 +2379,14 @@ const DAY_RANGE_MS = 24 * 60 * 60 * 1000;
  * @param period - { period_start, period_end } as YYYY-MM-DD; period_end is exclusive → the last day shown is the day before it
  */
 function formatDayRange({ period_start: start, period_end: end }) {
-  const last = new Date(Date.parse(`${end}T00:00:00Z`) - DAY_RANGE_MS).toISOString().slice(0, 10);
-  return `${String(start).slice(5, 10)} – ${last.slice(5, 10)}`;
+  return `${String(start).slice(5, 10)} – ${getDayBefore(end).slice(5, 10)}`;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// YYYY-MM-DD → the calendar's day before, counted in UTC: a display-zone day the clocks change in is 23 or 25 hours long
+function getDayBefore(day) {
+  return new Date(Date.parse(`${day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
 }
 
 /** One unbreakable token (a date, a range, a clock time, a number with a spaced unit) → the line wraps around it, never inside it. */
@@ -2461,6 +2471,14 @@ function putRegionRequest(state, key, request) {
 
   const hasData = state.data != null;
   return { ...state, status: hasData ? 'ready' : 'loading', busy: true, pendingKey: key, pendingRequest: request };
+}
+
+/**
+ * putRegionRequest for a region whose `key` names what was asked for (window, filter, agent) — data or a failure read for another key never stands under this one.
+ * The region takes its key as the read starts → a first load that failed keeps its error and Retry on screen while the same key is read again.
+ */
+function putRegionKeyRequest(state, key, request) {
+  return putRegionRequest(state.key === key ? state : { ...INITIAL_REGION_STATE, key }, key, request);
 }
 
 /**
@@ -2635,27 +2653,56 @@ function isRemotePage(location = window.location) {
 /**
  * Remote page only: wraps the window's fetch so every same-origin mutation carries the device's CSRF value → no screen sends it itself.
  * The value is read once from the session route; a failed read sends no mutation and is retried by the next one.
+ * Every same-origin request also goes through the device sender, which opens the sign-in page once the device is no longer registered.
  */
 function installRemoteFetch(win = window) {
   if (!isRemotePage(win.location)) return;
   const browserFetch = win.fetch.bind(win);
-  remoteSession = createRemoteSession(browserFetch);
+  const device = createDeviceSender(win.location, browserFetch);
+  remoteSession = createRemoteSession(device.send);
   win.fetch = async (input, init = {}) => {
     const method = String(init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const url = new URL(input instanceof Request ? input.url : String(input), win.location.origin);
-    if (!MUTATION_METHODS.has(method) || url.origin !== win.location.origin) return browserFetch(input, init);
+    if (url.origin !== win.location.origin) return browserFetch(input, init);
+    if (!MUTATION_METHODS.has(method)) return device.send(input, init);
+    device.leaveIfRefused();
     const { csrf } = await remoteSession.read();
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set(REMOTE_PAGE.CSRF_HEADER, csrf);
-    return browserFetch(input, { ...init, headers });
+    return device.send(input, { ...init, headers });
   };
 }
 
-function createRemoteSession(browserFetch) {
+/**
+ * Sends the page's requests until the gate answers one with 401 (device removed on the Mac), which opens the sign-in page.
+ * Every later request gets that answer unsent: a page the owner keeps open over unsaved input goes on polling, and the gate
+ * blocks an address after enough refusals, its sign-in page included (remote/limits.ts → FAILED_SESSION).
+ */
+function createDeviceSender(location, browserFetch) {
+  let refusal = null;
+  const openSignIn = () => location.replace(REMOTE_PAGE.SIGN_IN_URL);
+  return {
+    async send(input, init) {
+      if (refusal !== null) return refusal.clone();
+      const response = await browserFetch(input, init);
+      if (response.status !== 401) return response;
+      // reads sent together are refused together → the first one leaves
+      if (refusal === null) openSignIn();
+      refusal ??= response;
+      return refusal.clone();
+    },
+    /** For an act on a page kept open after the refusal: it asks to leave again, which a background read never does. */
+    leaveIfRefused() {
+      if (refusal !== null) openSignIn();
+    },
+  };
+}
+
+function createRemoteSession(send) {
   let sessionRead = null;
   return {
     read() {
-      sessionRead ??= browserFetch(REMOTE_PAGE.SESSION_URL, { headers: { Accept: "application/json" } })
+      sessionRead ??= send(REMOTE_PAGE.SESSION_URL, { headers: { Accept: "application/json" } })
         .then((res) => (res.ok ? res.json() : Promise.reject(Object.assign(new Error(`remote session read failed: HTTP ${res.status}`), { status: res.status }))))
         .catch((error) => {
           sessionRead = null;
@@ -2829,6 +2876,18 @@ function getAttachmentName(headerValue) {
 }
 
 /**
+ * Saves a file the page holds through the browser's download.
+ * The browser starts reading the address after the script that pressed the link has ended → released one task later.
+ * @param file - the Blob or File to save
+ * @param name - the name it is saved under
+ */
+function saveFile(file, name) {
+  const url = URL.createObjectURL(file);
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+/**
  * DOMPurify config for agent- or session-written markup a viewer renders as HTML; anything outside it is dropped.
  * Form controls + formaction/ping → no same-origin request from one click (markdown bodies reach the client unsanitized).
  * ALLOW_UNKNOWN_PROTOCOLS false → no javascript:/data: URLs · KEEP_CONTENT → a dropped tag's text stays.
@@ -2905,7 +2964,7 @@ const FETCH_ERROR_NEXT_STEP = {
   unknown: 'Retry in a moment, or open Details for more.',
 };
 
-// a failed stat's context line (spec 44084 §2.2) → its own cause, never a pointer; the next step stays with the notice
+// a failed stat's context line → its own cause, never a pointer; the next step stays with the notice
 const READ_FAILURE_CAUSE = {
   server: 'Server error, not read.',
   network: 'No answer, not read.',
@@ -3233,10 +3292,9 @@ function SkeletonRows({ rows = 5, columns, rowHeight }) {
   );
 }
 
-// Badge 5-tier canonical taxonomy SoT (T1) — the single source of per-tone pill tokens + default labels.
-//   Ends drift: unifies the health card's inline "WARN"↔"Warning" casing divergence + duplicate "Healthy" here.
+// Badge 5-tier canonical taxonomy SoT — the single source of per-tone pill tokens + default labels.
 //   Only status tones (ok/warn/crit/info) have pill tokens · neutral = non-status descriptor → no pill token (glyphless neutral shell).
-//   Rule 2 — status labels are full-word title case ("Warning" canonical · abbreviation "WARN" retired).
+//   Status labels are full-word title case ("Warning", never "WARN").
 const BADGE_TONE_META = {
   ok:      { pill: 'OK',      label: 'Healthy'    },
   warn:    { pill: 'Warning', label: 'Warning'    },
@@ -3274,13 +3332,13 @@ function resolveBadge(key) {
   return { tone: 'info', pill: BADGE_TONE_META.info.pill, label: String(key) };
 }
 
-// Daemon status enum → tone/label SoT (A2) — the single table shared by dashboard · health · architecture.
+// Daemon status enum → tone/label SoT — the single table shared by dashboard · health · architecture.
 // Holds only enums the server can emit (ok/partial/error/quota_exceeded/apply_failed/apply_unavailable + synthetic missing/stale) — no unemitted keys.
 // apply_failed = the patch was generated but the apply stage aborted → crit 'Apply failed'. Unregistered, it would fall to the info fallback
 // and expose the raw enum token, so adding the enum and this entry always go in the same change.
 // apply_unavailable = the apply script is missing / lost its execute permission, so the stage cannot run at all → warn 'Apply unavailable'
 // (unavailable, not a failure · warn rather than crit so an install that runs fine without the script does not stay crit forever).
-// quota_exceeded = external limit reached → warn 'Usage limit' (consistent attention tone across health/map/sidebar · replaces the former neutral).
+// quota_exceeded = external limit reached → warn 'Usage limit' (consistent attention tone across health/map/sidebar).
 // missing = 0 run rows → info (safe default for a new install). 'Installed but never ran' is
 // promoted to stale (crit) by the server (resolveDaemonStatuses) once the system has been up longer than 1 cadence
 // since the install anchor (min(started_at)) — only a genuinely new install (under one cadence) stays info.
@@ -3323,14 +3381,14 @@ function formatUsdCompact(value) {
 }
 
 /**
- * The one formatter for a set of amounts (a column, a range's bounds, a strip's labels) — spec 44084 §2.1.
+ * The one formatter for a set of amounts (a column, a range's bounds, a strip's labels).
  * Any amount under $100 → cents on every amount, so the set reads in one precision and a total checks against its rows.
  */
 function getMoneyColumnFormat(values) {
   return values.some((v) => Math.abs(v) < 100) ? formatUsd : formatUsdCompact;
 }
 
-// the spend alarm's two shared clauses (spec 44084 §3.4) — the pace clause that may follow the amount stays per screen
+// the spend alarm's two shared clauses — the pace clause that may follow the amount stays per screen
 function formatSpendSoFar(amount) {
   return `${formatUsdCompact(amount)} so far today`;
 }
@@ -3359,7 +3417,7 @@ function formatDecimal(value, fixedDigits) {
   return n.toLocaleString('en-US', { minimumFractionDigits: fixedDigits ?? 0, maximumFractionDigits: fixedDigits ?? 1 });
 }
 
-// Comma integer (1,234,567) — non-numeric/NaN/negative → '—' (no fake 0, promoted wiki guard)
+// Comma integer (1,234,567) — non-numeric/NaN/negative → '—' (no fake 0)
 function formatInt(value) {
   const n = Number(value);
   if (!Number.isFinite(n) || n < 0) return '—';
@@ -3394,7 +3452,7 @@ function formatTokenCompact(value) {
   return String(n);
 }
 
-// outcome result enum → tone/glyph SoT (A2) — forces the same mapping on every screen (blocked is not a failure · info).
+// outcome result enum → tone/glyph SoT — forces the same mapping on every screen (blocked is not a failure · info).
 // needs_context is excluded from the success-rate denominator + shown as a separate count (neutral).
 // glyph = string SoT (deferred consumers kept) · icon = Icon name (centralised here, so no site spells its own).
 // icon matches the per-tone severity standard: done→check · caveats→warn · fail→x (DESIGN.md §4.2 crit=✕) · blocked/needs_context→info.
@@ -3408,7 +3466,7 @@ const RESULT_META = {
 
 // Closed display meta — RESULT_META keys are the 5-value result enum SoT, so no 6th key is added.
 // closed is a separate dimension orthogonal to result (closed_at present or not), so it is a sibling constant.
-// tone=neutral (de-emphasised) + canonical set (A7) glyph ✓ + text label → avoids colour-only encoding.
+// tone=neutral (de-emphasised) + canonical set glyph ✓ + text label → avoids colour-only encoding.
 const CLOSED_META = { tone: 'neutral', glyph: '✓', icon: 'check', label: 'Closed' };
 
 // result + closed_at → display meta (single entry point for RESULT_META consumers).
@@ -3420,7 +3478,7 @@ function resolveResultMeta(result, closedAt) {
   return { ...base, closed: false };
 }
 
-// Ratio sample threshold (A5) — n < 30 gets muted/italic + an '(n=N)' note.
+// Ratio sample threshold — n < 30 gets muted/italic + an '(n=N)' note.
 const LOW_N_MIN = 30;
 
 // Outcome quality thresholds — the share a fact must reach before it carries a tone.
@@ -3452,7 +3510,7 @@ function getOutcomeOpenCount(row) {
 }
 
 // Quality-signal population — synthetic rows excluded. A synthetic row's result is a value the recorder picked, so it carries no quality information.
-// Missing reconstructed_total (old response) → keep the former total (backward compatible).
+// Missing reconstructed_total (old response) → the plain total.
 //
 // Dual-population contract (this is the seam) — this value is only for the threshold hint · severity rollup, while the distribution
 // bars/legend use total (all rows). The mismatch is a contract, not a bug, so do not unify on either side:
@@ -3464,7 +3522,7 @@ function getWriterTotal(data) {
   return Math.max(0, total - reconstructed);
 }
 
-// row → writer-sent open count (quality numerator). Missing writer_open_count (old response) → the former open count.
+// row → writer-sent open count (quality numerator). Missing writer_open_count (old response) → the plain open count.
 function getWriterOpenCount(row) {
   const writerOpen = Number(row?.writer_open_count);
   return Number.isFinite(writerOpen) ? Math.max(0, writerOpen) : getOutcomeOpenCount(row);
@@ -3476,7 +3534,7 @@ function getWriterCount(row) {
   return Math.max(0, getOutcomeCount(row) - reconstructed);
 }
 
-// Ratio headline SoT (A5) — 'N.N% (x/y)'. Denominator 0/negative → '—' (blocks a fabricated 0%).
+// Ratio headline SoT — 'N.N% (x/y)'. Denominator 0/negative → '—' (blocks a fabricated 0%).
 function formatPctWithDenominator(numerator, denominator) {
   const den = Number(denominator);
   if (!Number.isFinite(den) || den <= 0) return '—';
@@ -3484,10 +3542,9 @@ function formatPctWithDenominator(numerator, denominator) {
   return `${((num / den) * 100).toFixed(1)}% (${formatInt(num)}/${formatInt(den)})`;
 }
 
-// tone → standard glyph (A2 dual encoding — no colour-only encoding) · limited to the canonical set ✓/⚠/✕/ℹ (A7).
-// ⚠ Immutable SoT: the Badge default (icon=false) path consumes this string as-is (e.g. health.jsx status Badge),
+// tone → standard glyph (dual encoding — no colour-only encoding) · limited to the canonical set ✓/⚠/✕/ℹ.
+// ⚠ Immutable SoT: the Badge default (icon=false) path consumes this string as-is,
 // so never change it to an icon/object — that would render "[object Object]" at runtime (not caught by the transpile-only build:jsx).
-// (model-config.jsx · clauded-docs.jsx moved to <Icon name={TONE_ICON[tone]}/> — no longer direct string consumers.)
 const TONE_GLYPH = { ok: '✓', warn: '⚠', crit: '✕', info: 'ℹ', neutral: 'ℹ' };
 
 /**
@@ -3545,11 +3602,11 @@ function LowSampleMark({ n }) {
   return <span className="low-sample" title={`Low sample: fewer than ${LOW_N_MIN}, read as a hint`}>(n={formatInt(n)})</span>;
 }
 
-// Opaque sticky thead style SoT (S1) — many screens (.tbl) mirror it, so it has a single source.
+// Opaque sticky thead style SoT — many screens (.tbl) mirror it, so it has a single source.
 // Keeps the opaque --elev fill (§7.5 no row blur) — while scrolling, the header floats above the body without being obscured.
 const STICKY_TH_STYLE = { position: 'sticky', top: 0, background: 'rgb(var(--elev))', zIndex: 1 };
 
-// review_flag reason label SoT (F12) — a superset of the vocabulary the recorder writes on rows (hooks/lib/review-flag-reasons.sh
+// review_flag reason label SoT — a superset of the vocabulary the recorder writes on rows (hooks/lib/review-flag-reasons.sh
 // REVIEW_FLAG_REASON_TOKENS). No re-derivation at read time — signals outside the row, such as registry absence or attribution channel,
 // cannot be judged by the browser and would collapse into the catch-all without exception.
 const REVIEW_FLAG_REASON_META = {
@@ -3635,10 +3692,10 @@ window.UI = {
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
-  getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
-  INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
+  getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
+  INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
-  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, NoWrap, DayTokens, DateRange,
+  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
   BADGE_TONE_META, BADGE_OVERRIDES, resolveBadge,
   DAEMON_STATUS_TONE, daemonStatusTone, daemonStatusLabel,
@@ -3665,10 +3722,10 @@ export {
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
-  getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
-  INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
+  getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
+  INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
-  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, NoWrap, DayTokens, DateRange,
+  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
   BADGE_TONE_META, BADGE_OVERRIDES, resolveBadge,
   DAEMON_STATUS_TONE, daemonStatusTone, daemonStatusLabel,

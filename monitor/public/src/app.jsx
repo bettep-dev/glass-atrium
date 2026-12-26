@@ -4,7 +4,7 @@ import {
   getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession, setDisplayTimezone,
   setShellBridge,
 } from "./ui.js";
-import { TweakColor, TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
+import { TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
 import { foldHarness } from "../src/data/health-model.js";
 import { ScreenDashboard } from "./screens/dashboard.js";
@@ -40,7 +40,6 @@ const NAV = [
 // EDITMODE marker — the host protocol rewrites the JSON block on disk
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
 	density: "comfortable",
-	accent: "#3b82f6",
 } /*EDITMODE-END*/;
 
 // id → screen component mapping — each screens/*.jsx exports its component
@@ -318,27 +317,33 @@ function setViewport() {
 	const content = getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
-// red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
-const TURN_OFF_STYLE = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))" };
+// red-outline destructive (design.md §7.4) → turning off cuts every device, this one included · leaving drops unsaved input
+const DESTRUCTIVE_STYLE = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))" };
 const REMOTE_ACT_COPY = {
 	logout: { label: "Sign out", busy: "Signing out…", failed: "Sign out failed — try again" },
 	off: { label: "Turn off remote access", busy: "Turning off…", failed: "Turn off failed — try again" },
 };
 
 /**
- * One reduce-only act of this remote device: logout revokes this device and opens the sign-in page;
- * off revokes every device and closes the remote listener, so the page stays and says so.
- * @returns "closed" after off; rejects on a refused act, which never leaves the page
+ * One reduce-only act of this remote device: logout revokes this device and opens the sign-in page; off revokes every device
+ * and closes the remote listener, so the page stays and says so.
+ * @returns "signed-out" after logout, also when the Mac had already removed the device; "closed" after off; rejects on any other refused act
  */
 async function deleteRemoteAccess(act) {
-	const { LOGOUT_URL, OFF_URL } = REMOTE_PAGE;
-	const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
-	if (!res.ok) throw new Error(`remote ${act} refused: HTTP ${res.status}`);
-	if (act === "logout") window.location.replace(REMOTE_PAGE.SIGN_IN_URL);
+	const { LOGOUT_URL, OFF_URL, SIGN_IN_URL } = REMOTE_PAGE;
+	try {
+		const res = await fetch({ logout: LOGOUT_URL, off: OFF_URL }[act], { method: "POST" });
+		if (!res.ok) throw Object.assign(new Error(`remote ${act} refused: HTTP ${res.status}`), { status: res.status });
+	} catch (error) {
+		// 401 = device already removed, answered to the act or to the session read before it → the fetch wrapper opens the sign-in page
+		if (act === "logout" && error?.status === 401) return "signed-out";
+		throw error;
+	}
+	if (act === "logout") window.location.replace(SIGN_IN_URL);
 	return act === "logout" ? "signed-out" : "closed";
 }
 
-/** Remote page only: this device's label plus the two acts that reduce access from here; a revoked device goes to sign-in. */
+/** Remote page only: this device's label plus the two acts that reduce access from here. */
 function RemoteBanner() {
 	const [label, setLabel] = useS("");
 	const [act, setAct] = useS({ pending: null, failed: null, state: "open" });
@@ -346,7 +351,8 @@ function RemoteBanner() {
 		let isLive = true;
 		readRemoteSession()
 			.then((session) => isLive && session && setLabel(session.device.label))
-			.catch((error) => error?.status === 401 && window.location.replace(REMOTE_PAGE.SIGN_IN_URL));
+			// unread → the banner says "Remote device" without a name
+			.catch(() => undefined);
 		return () => {
 			isLive = false;
 		};
@@ -377,7 +383,7 @@ function RemoteBanner() {
 			)}
 			<span className="flex-1" />
 			{["logout", "off"].map((name) => (
-				<button key={name} type="button" className="btn ghost sm" style={name === "off" ? TURN_OFF_STYLE : undefined}
+				<button key={name} type="button" className="btn ghost sm" style={name === "off" ? DESTRUCTIVE_STYLE : undefined}
 					aria-busy={act.pending === name || undefined} onClick={() => onAct(name)}>
 					{act.pending === name ? REMOTE_ACT_COPY[name].busy : REMOTE_ACT_COPY[name].label}
 				</button>
@@ -424,12 +430,75 @@ class ScreenBoundary extends React.Component {
 	render() {
 		if (!this.state.hasFailed) return this.props.children;
 		const reload = <button type="button" className="btn sm" onClick={() => window.location.reload()}>Reload</button>;
-		return <EmptyState icon="crit" message="This screen could not be shown" hint="Reload the page to try again." action={reload} />;
+		return <EmptyState icon="crit" message="This screen could not be shown" action={reload} />;
 	}
 }
 
+// the browser words this question itself
+function useCloseWarning(isHeld) {
+	useE(() => {
+		if (!isHeld) return undefined;
+		const warn = (event) => {
+			event.preventDefault();
+			event.returnValue = "";
+		};
+		window.addEventListener("beforeunload", warn);
+		return () => window.removeEventListener("beforeunload", warn);
+	}, [isHeld]);
+}
+
+/**
+ * The one guard over unsaved input: while the screen on view holds any, a move to another screen waits for the owner's
+ * answer or for a clean save, and closing the tab asks through the browser.
+ * @param onMove - carries out a move that needs no answer, or got one
+ * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `isAsking` · `requestMove`
+ * · the two answers, `stay` also being how a screen calls the move off itself
+ */
+function useLeaveGuard(active, onMove) {
+	const [hasUnsaved, setUnsaved] = useS(false);
+	// heldHash = the held screen's address, known once the browser has already left it (link, Back, typed address)
+	const [pendingMove, setPendingMove] = useS(null);
+
+	const move = (target) => {
+		setPendingMove(null);
+		onMove(target);
+	};
+	const requestMove = (target, leftHash = null) => {
+		if (hasUnsaved && target !== active) setPendingMove((held) => ({ target, heldHash: held?.heldHash ?? leftHash }));
+		else move(target);
+	};
+	const stay = () => {
+		// a new entry, never a rewrite → the entry Back went to stays reachable
+		if (pendingMove !== null && pendingMove.heldHash !== null) window.history.pushState(null, "", pendingMove.heldHash);
+		setPendingMove(null);
+	};
+	const leave = () => move(pendingMove.target);
+
+	// a save landed behind the question → nothing left to ask about
+	useE(() => {
+		if (pendingMove !== null && !hasUnsaved) leave();
+	}, [pendingMove, hasUnsaved]);
+
+	useCloseWarning(hasUnsaved);
+
+	return { setUnsaved, isAsking: pendingMove !== null, requestMove, stay, leave };
+}
+
+function LeaveQuestion({ screenLabel, onStay, onLeave }) {
+	const footer = (
+		<>
+			<button type="button" className="btn ghost sm" onClick={onStay}>Keep editing</button>
+			<button type="button" className="btn sm" style={DESTRUCTIVE_STYLE} onClick={onLeave}>Leave without saving</button>
+		</>
+	);
+	return (
+		<DetailSurface open variant="confirm" suppressOutsideClose onClose={onStay} title="Leave without saving?" footer={footer}>
+			<p className="text-dim">{`${screenLabel} holds changes that are not saved. Leaving the screen drops them.`}</p>
+		</DetailSurface>
+	);
+}
+
 function App() {
-	// tweaks → sync --accent / data-density
 	const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS);
 
 	const [active, setActive] = useS(parseHashScreen);
@@ -451,18 +520,22 @@ function App() {
 	// density only exposes the attribute; the CSS mapping comes later
 	useE(() => {
 		document.documentElement.setAttribute("data-density", tweaks.density);
-		document.documentElement.style.setProperty(
-			"--accent",
-			hexToRgbTriplet(tweaks.accent),
-		);
-	}, [tweaks.density, tweaks.accent]);
+	}, [tweaks.density]);
 
-	// hash → state (back/forward, manual edits, deep links)
+	// drops the stale query suffix on a screen switch; an address that already names the screen keeps its own
+	const moveTo = (id) => {
+		setActive(id);
+		const curScreen = window.location.hash.replace(/^#/, "").split("?")[0];
+		if (curScreen !== id) window.history.replaceState(null, "", `#${id}`);
+	};
+	const leaveGuard = useLeaveGuard(active, moveTo);
+
+	// hash → state (back/forward, manual edits, deep links); re-bound each render → it reads the guard of the screen on view
 	useE(() => {
-		const onHashChange = () => setActive(parseHashScreen());
+		const onHashChange = (event) => leaveGuard.requestMove(parseHashScreen(), event?.oldURL ? new URL(event.oldURL).hash : null);
 		window.addEventListener("hashchange", onHashChange);
 		return () => window.removeEventListener("hashchange", onHashChange);
-	}, []);
+	});
 
 	// state → hash (keeps the per-screen query suffix; replaceState avoids piling up history)
 	useE(() => {
@@ -552,16 +625,7 @@ function App() {
 		focusRouteHeading(document.getElementById(MAIN_CONTENT_ID));
 	}, [active]);
 
-	// NAV click — state change + drop the stale query suffix on screen switch
-	const onNavClick = (id) => {
-		setActive(id);
-		const cur = window.location.hash.replace(/^#/, "");
-		const qIdx = cur.indexOf("?");
-		const curScreen = qIdx >= 0 ? cur.slice(0, qIdx) : cur;
-		if (curScreen !== id) {
-			window.history.replaceState(null, "", `#${id}`);
-		}
-	};
+	const onNavClick = (id) => leaveGuard.requestMove(id);
 	// closed in the same render → the drawer's focus return runs before the new route's heading focus
 	const onMenuPick = (id) => {
 		setMenuOpen(false);
@@ -602,7 +666,7 @@ function App() {
 					<ScreenBoundary key={active}>
 						{Screen ? (
 							<Screen key={displayTimezone} onNav={onNavClick} harness={harness} onRetryHarness={pollHarness} onReadQueueCount={readQueueCount}
-								onOpenMenu={() => setMenuOpen(true)} />
+								onOpenMenu={() => setMenuOpen(true)} onUnsavedInput={leaveGuard.setUnsaved} onSaveProblem={leaveGuard.stay} />
 						) : (
 							<EmptyState message="Coming soon" hint={`The '${active}' screen is not available yet.`} />
 						)}
@@ -613,21 +677,14 @@ function App() {
 			<DetailSurface open={isMenuOpen} variant="drawer" title={APP_TITLE} onClose={() => setMenuOpen(false)}>
 				<NavList active={active} onNav={onMenuPick} harness={harness} agentsState={agentsState} queueBadges={queueBadges} />
 			</DetailSurface>
+			{leaveGuard.isAsking && <LeaveQuestion screenLabel={activeNav?.label ?? APP_TITLE} onStay={leaveGuard.stay} onLeave={leaveGuard.leave} />}
 		</div>
 	);
 }
 
-// Two sections: theme (accent colour) + layout (density)
 function TweaksUI({ tweaks, setTweak }) {
 	return (
 		<TweaksPanel title="Tweaks">
-			<TweakSection label="Theme">
-				<TweakColor
-					label="Accent color"
-					value={tweaks.accent}
-					onChange={(v) => setTweak("accent", v)}
-				/>
-			</TweakSection>
 			<TweakSection label="Layout">
 				<TweakRadio
 					label="Density"
@@ -641,22 +698,6 @@ function TweaksUI({ tweaks, setTweak }) {
 			</TweakSection>
 		</TweaksPanel>
 	);
-}
-
-// #RRGGBB / #RGB → "r g b" CSS variable format
-function hexToRgbTriplet(hex) {
-	const h = hex.replace("#", "");
-	const n =
-		h.length === 3
-			? h
-					.split("")
-					.map((c) => c + c)
-					.join("")
-			: h;
-	const r = parseInt(n.slice(0, 2), 16),
-		g = parseInt(n.slice(2, 4), 16),
-		b = parseInt(n.slice(4, 6), 16);
-	return `${r} ${g} ${b}`;
 }
 
 // First paint does not wait for the API — the display tz is seeded by App from the shell health poll (pollHarness)

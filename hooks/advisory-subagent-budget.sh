@@ -59,6 +59,8 @@ trap 'printf "[subagent-tool-budget-advisory] internal error at line %d: %s — 
 
 # Counter-store dir override — captured BEFORE sourcing hook-utils.sh (which assigns HOOK_DATA_DIR
 # and would clobber a caller env value). Dedicated var name sidesteps the collision.
+# Every redirection to a file in it silences stderr first (2>/dev/null >file): redirections apply left to
+# right, and a failed open is reported on the stderr of that moment.
 readonly DEFAULT_BUDGET_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data/agent-tool-budget"
 budget_dir="${SUBAGENT_TOOL_BUDGET_DIR:-${DEFAULT_BUDGET_DIR}}"
 
@@ -222,7 +224,7 @@ list_stalled_agents() {
     [[ $'\n'"${idle}"$'\n' == *$'\n'"${activity}"$'\n'* ]] || continue
     stall="${budget_dir}/${key}.stall"
     [[ -f "${stall}" && ! "${activity}" -nt "${stall}" ]] && continue
-    : >"${stall}" 2>/dev/null || true
+    : 2>/dev/null >"${stall}" || true
     stall_note="agent ${key} is still running (no SubagentStop) but has made no tool call for over ${STALL_IDLE_MIN} min — it may be waiting on a background run that never woke it, or it ended without a stop event. Check its output, message it, or stop it. Non-blocking."
     printf '[subagent-stall-advisory] %s\n' "${stall_note}" >&2
     hook_add_advisory "[subagent-stall-advisory] ${stall_note}"
@@ -260,7 +262,7 @@ set_agent_activity() {
 is_ahead_of_now() {
   local ref="${budget_dir}/.stall-now" pass
   for pass in 1 2; do
-    printf '%s\n' "${pass}" >"${ref}" 2>/dev/null || return 1
+    printf '%s\n' "${pass}" 2>/dev/null >"${ref}" || return 1
     [[ "${1}" -nt "${ref}" ]] || return 1
   done
   return 0
@@ -271,14 +273,14 @@ get_idle_files() {
   find "${1}" -maxdepth 1 -type f -mmin "+${STALL_IDLE_MIN}" -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true
 }
 
-# list_open_stops — main-session branch: one stderr line per teammate of this session that went idle with
-# no completion block ever delivered (its open-stop mark, lib/open-stop.sh, inside LIVE_CHILD_TTL_MIN), by
-# name, at most OPEN_STOP_LIST_MAX per call and then one line with the count left for the next call.
+# list_open_stops — main-session branch: one stderr line per teammate of this session that went idle at an
+# open stop (its open-stop mark, lib/open-stop.sh, inside LIVE_CHILD_TTL_MIN), by name and reason, at most
+# OPEN_STOP_LIST_MAX per call and then one line with the count left for the next call.
 # Once per stop: a listed mark is taken out of the store. A mark that is not newer than the agent's
-# live-child marker belongs to a stop before its last start, and is dropped without a line.
+# live-child marker belongs to a stop before its last start or send-back, and is dropped without a line.
 # Args: $1=transcript_path of the main session.
 list_open_stops() {
-  local subagents_dir="${1%.jsonl}/subagents" fresh mark key listed=0 left=0 who note
+  local subagents_dir="${1%.jsonl}/subagents" fresh mark key listed=0 left=0 who what note
   [[ -n "${1}" && -d "${subagents_dir}" ]] || return 0
   fresh="$(find "${OPEN_STOP_DIR}" -maxdepth 1 -type f -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || true)"
   [[ -n "${fresh}" ]] || return 0
@@ -300,7 +302,10 @@ list_open_stops() {
     listed=$((listed + 1))
     who="agent ${key}"
     [[ -z "${open_stop_token}" ]] || who+=" (teammate ${open_stop_token})"
-    note="${who} ended its turn and has delivered no [COMPLETION] block in its transcript — it is idle, and it may be waiting on a background command of its own that will not wake it. Check its output, message it, or stop it. Non-blocking."
+    what="and has delivered no [COMPLETION] block in its transcript — it is idle, and it may be waiting on a background command of its own that will not wake it"
+    [[ "${open_stop_reason}" != "${OPEN_STOP_COMMAND}" ]] \
+      || what="while a background command it started has not reported its end — it is idle, and the end of that command will not wake it"
+    note="${who} ended its turn ${what} (reason: ${open_stop_reason}). Check its output, message it, or stop it. Non-blocking."
     printf '[subagent-open-stop-advisory] %s\n' "${note}" >&2
     hook_add_advisory "[subagent-open-stop-advisory] ${note}"
   done
@@ -414,7 +419,7 @@ acquire_counter_lock
 prior_count=0
 if [[ -f "${counter_file}" && -r "${counter_file}" ]]; then
   # Strip to digits — a corrupt/racing/non-integer file degrades to 0, never an arithmetic error.
-  prior_count="$(tr -cd '0-9' <"${counter_file}" 2>/dev/null || true)"
+  prior_count="$(tr -cd '0-9' 2>/dev/null <"${counter_file}" || true)"
   # Empty (no digits) → 0; the documented corrupt-counter degrade target.
   [[ -z "${prior_count}" ]] && prior_count=0
 fi
@@ -425,7 +430,7 @@ fi
 new_count=0
 new_count=$((10#${prior_count} + 1))
 # Persist the incremented count; write failure → fail-open (advisory may misfire next call, never blocks).
-printf '%s\n' "${new_count}" >"${counter_file}" 2>/dev/null || exit 0
+printf '%s\n' "${new_count}" 2>/dev/null >"${counter_file}" || exit 0
 
 # 5. No-progress mechanical brake. Track the per-agent streak of exact-duplicate call signatures in a
 #    DISJOINT sibling state file (.sig, TTL-swept with the counter). A repeated identical signature is
@@ -443,7 +448,7 @@ if [[ -n "${signature}" ]]; then
     {
       IFS= read -r prior_signature
       IFS= read -r prior_repeat
-    } <"${sig_file}" 2>/dev/null || true
+    } 2>/dev/null <"${sig_file}" || true
     prior_signature="$(printf '%s' "${prior_signature}" | tr -cd 'a-f0-9')"
     [[ "${prior_repeat}" =~ ^[0-9]+$ ]] || prior_repeat=0
   fi
@@ -453,7 +458,7 @@ if [[ -n "${signature}" ]]; then
     repeat=$((10#${prior_repeat} + 1))
   fi
   # Persist the streak; write failure → fail-open (the brake may misfire next call, never crashes).
-  printf '%s\n%s\n' "${signature}" "${repeat}" >"${sig_file}" 2>/dev/null || true
+  printf '%s\n%s\n' "${signature}" "${repeat}" 2>/dev/null >"${sig_file}" || true
   release_counter_lock
 
   # Two INDEPENDENT branches over the same streak. BLOCK first (armed + streak at the block limit) so a

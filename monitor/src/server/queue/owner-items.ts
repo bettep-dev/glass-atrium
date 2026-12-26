@@ -1,15 +1,17 @@
-// Owner-side item transitions: answer (decision), reply and Seen (report), Later (any open item), Resend, relay redaction.
+// Owner-side item transitions: answer (decision), reply and Seen (report), Later (any open item), Resend, removal, send to another session, relay redaction.
 // Each one is a status-guarded update, so a concurrent transition loses with a conflict instead of overwriting.
 
 import type { Prisma, QueueItem, QueueItemStatus, QueueItemWithdrawReason } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
+import type { AuditTarget } from "../middleware/audit-log.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { QueueRequestError } from "./errors.js";
-import { putItemImages } from "./images.js";
+import { putItemImages, putSentOnImages } from "./images.js";
 import { SECRET_APPROVAL_CODE, putPromptItemSeen } from "./items.js";
-import { canResend } from "./owner-views.js";
-import { lockSession } from "./registry.js";
+import { getPeerRows } from "./owner-sessions.js";
+import { REMOVE_RULE_SELECT, type SendOnRefusal, canRemove, canResend, getSendOnRefusal } from "./owner-views.js";
+import { lockSession, lockSessions } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 import type { AnswerBody, ReplyBody } from "./schemas.js";
 
@@ -17,10 +19,36 @@ const RESENDABLE: QueueItemStatus[] = ["unacked", "expired", "resume_pending"];
 /** The one text a redacted relay carries in place of its title and body; no request supplies another. */
 export const RELAY_REDACTION_MARKER = "[relay text redacted by the owner]";
 
+/** The monitor's own reasons; every other one is an act of the owner. */
+type MonitorReason = Extract<QueueItemWithdrawReason, "monitor_request_gone" | "prompt_closed">;
+
 /** What an owner act on an item the monitor withdrew is answered with. */
-const MONITOR_WITHDRAWAL: Record<QueueItemWithdrawReason, string> = {
+const MONITOR_WITHDRAWAL: Record<MonitorReason, string> = {
   monitor_request_gone: "the monitor withdrew this item because its request is gone; nothing was approved",
-  prompt_closed: "the monitor withdrew this item because its permission prompt is closed; the queue allowed and denied nothing",
+  prompt_closed: "the monitor withdrew this item because its permission prompt was reported closed; the queue allowed and denied nothing",
+};
+
+/** What a removal's audit row names: ids and a state, never a text. */
+export type RemovalTarget = { itemId: number; formerStatus: QueueItemStatus };
+
+/** What a send's audit row names: the item and its session, and the new item with the receiver; never a text. */
+export type SendOnTarget = RemovalTarget & { sessionId: string; sentOn: { itemId: number; sessionId: string } };
+
+/** Writes an owner act's awaited audit row in the act's own transaction → no act stands without its record. */
+export type ActRecord<Target extends AuditTarget> = (tx: Prisma.TransactionClient, target: Target) => Promise<void>;
+
+const SEND_ON_REFUSAL: Record<SendOnRefusal | "receiver" | "moved", string> = {
+  order: "an owner order is not sent on — remove it and send the other session a new one",
+  relay: "a relay is not sent on",
+  secret_approval: "a secret approval belongs to the session that asked for it",
+  repeated: "this item's answer was already sent to another session",
+  closed: "this item is already delivered, seen or withdrawn",
+  delivering: "a delivery of this answer is running now",
+  session_running: "this item's session still runs and takes its own answer",
+  unanswered: "the owner has not answered this item",
+  unrecorded: "this answer has no record of how the owner gave it",
+  receiver: "the receiver must be another live, listed session",
+  moved: "the item moved on",
 };
 
 /** Answer + its record (route, page-origin signal) in one guarded write; a secret-approval item's answer also decides its request. */
@@ -73,10 +101,9 @@ export async function putLater(id: number): Promise<void> {
  * @throws QueueRequestError 409 while the session marker is set, or when the item is not resendable
  */
 export async function putResend(id: number): Promise<void> {
-  const owner = await getPrisma().queueItem.findUnique({ where: { id: BigInt(id) }, select: { sessionId: true } });
-  if (owner === null) throw new QueueRequestError(404, "unknown_item", "item not found");
+  const sessionId = await getSessionIdOrThrow(id);
   await getPrisma().$transaction(async (tx) => {
-    await lockSession(tx, owner.sessionId);
+    await lockSession(tx, sessionId);
     const facts = await getResendFacts(tx, id);
     if (facts.isSessionMarked) {
       throw new QueueRequestError(409, "session_marker_set", "the session's automatic resume has not registered yet");
@@ -87,6 +114,48 @@ export async function putResend(id: number): Promise<void> {
       data: { status: "answered", nextAttempt: facts.nextAttempt + 1 },
     });
     if (moved.count !== 1) throw new QueueRequestError(409, "not_resendable", "the item moved on");
+  });
+}
+
+/**
+ * Removal: the owner ends an item that has nowhere to go or that its session missed; the answer and its record stay on the row, for the owner's views.
+ * Locks the session row first → an ack, a returned session or a resume that just claimed the item wins. No delivery row, no marker change.
+ * A held scan-approval request is dropped once the removal commits.
+ * @throws QueueRequestError 404 unknown_item · 409 not_removable
+ */
+export async function putRemoval(id: number, record: ActRecord<RemovalTarget>): Promise<void> {
+  const sessionId = await getSessionIdOrThrow(id);
+  const requestId = await getPrisma().$transaction(async (tx) => {
+    await lockSession(tx, sessionId);
+    const { status: formerStatus, secretRequestId } = await getRemovableItemOrThrow(tx, id);
+    const isEnded = await putOwnerWithdrawal(tx, id, formerStatus, "owner_removed");
+    if (!isEnded) throw new QueueRequestError(409, "not_removable", "the item moved on");
+    await record(tx, { itemId: id, formerStatus });
+    return secretRequestId;
+  });
+  if (requestId !== null && secretRequests.delete(requestId)) {
+    logger.info({ itemId: id, requestId }, "scan approval request of an item the owner removed — removed from the store");
+  }
+}
+
+/**
+ * Send to another session: the owner's recorded answer goes on one new item for the receiver, and the original ends as withdrawn.
+ * Locks both session rows first → a returned session, a resume that just claimed the item or a receiver that ended wins.
+ * No delivery row, no marker change: the receiver's own claim delivers the new item.
+ * @param receiverId - one of the original session's listed live peers, read again under the locks
+ * @throws QueueRequestError 404 unknown_item · 409 send_on_<a key of SEND_ON_REFUSAL>
+ */
+export async function putSendOn(id: number, receiverId: string, record: ActRecord<SendOnTarget>): Promise<void> {
+  const sessionId = await getSessionIdOrThrow(id);
+  const peer = (await getPeerRows(sessionId)).find((row) => row.id === receiverId);
+  await getPrisma().$transaction(async (tx) => {
+    const locked = await lockSessions(tx, peer === undefined ? [sessionId] : [sessionId, peer.id]);
+    const original = await getSendableItemOrThrow(tx, id);
+    const receiver = locked.find((row) => row.sessionId === peer?.id && row.state === "live" && !row.isProbe);
+    if (receiver === undefined) throw buildSendOnError("receiver");
+    if (!(await putOwnerWithdrawal(tx, id, original.status, "owner_sent_on"))) throw buildSendOnError("moved");
+    const newId = await createSentOnItem(tx, original, receiver.sessionId);
+    await record(tx, { itemId: id, sessionId, formerStatus: original.status, sentOn: { itemId: Number(newId), sessionId: receiver.sessionId } });
   });
 }
 
@@ -152,6 +221,55 @@ async function throwNotRedactable(tx: Prisma.TransactionClient, id: number): Pro
   throw new QueueRequestError(409, "already_redacted", "this relay's text is already redacted");
 }
 
+/** The session a transition locks before it reads the item under that lock; an item never changes session. */
+async function getSessionIdOrThrow(id: number): Promise<string> {
+  const item = await getPrisma().queueItem.findUnique({ where: { id: BigInt(id) }, select: { sessionId: true } });
+  if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found");
+  return item.sessionId;
+}
+
+async function getRemovableItemOrThrow(tx: Prisma.TransactionClient, id: number): Promise<Pick<QueueItem, "status" | "secretRequestId">> {
+  const item = await tx.queueItem.findUniqueOrThrow({
+    where: { id: BigInt(id) },
+    select: { ...REMOVE_RULE_SELECT, secretRequestId: true },
+  });
+  if (!canRemove(item, new Date())) {
+    throw new QueueRequestError(409, "not_removable", `a ${item.kind} in state ${item.status} of a session in state ${item.session.state} cannot be removed now`);
+  }
+  return item;
+}
+
+/** The owner's end of an item, guarded on the state read under its session's lock; false → the item moved on and nothing was written. */
+async function putOwnerWithdrawal(tx: Prisma.TransactionClient, id: number, formerStatus: QueueItemStatus, withdrawReason: Exclude<QueueItemWithdrawReason, MonitorReason>): Promise<boolean> {
+  const moved = await tx.queueItem.updateMany({
+    where: { id: BigInt(id), status: formerStatus },
+    // the next attempt is the notice's own → no earlier delivery counts as the notice's (registry.ts → isNoticeDelivery)
+    data: { status: "withdrawn", withdrawReason, ownerWithdrawnAt: new Date(), nextAttempt: { increment: 1 } },
+  });
+  return moved.count === 1;
+}
+
+async function getSendableItemOrThrow(tx: Prisma.TransactionClient, id: number): Promise<QueueItem> {
+  const item = await tx.queueItem.findUniqueOrThrow({ where: { id: BigInt(id) }, include: { session: { select: { state: true } }, sentOnTo: { select: { id: true } } } });
+  const refusal = getSendOnRefusal(item);
+  if (refusal !== null) throw buildSendOnError(refusal);
+  return item;
+}
+
+function buildSendOnError(reason: keyof typeof SEND_ON_REFUSAL): QueueRequestError {
+  return new QueueRequestError(409, `send_on_${reason}`, SEND_ON_REFUSAL[reason]);
+}
+
+/** The question with its asking time, the answer and its record as stored, never a fresh record; of the images, the owner's alone. */
+async function createSentOnItem(tx: Prisma.TransactionClient, original: QueueItem, sessionId: string): Promise<bigint> {
+  const { kind, title, body, linkedDocIds, options, recommendedCode, isApprovalClass, askedAt, answerCode, answerText, answeredAt, answerRoute, answerSignal } = original;
+  const question = { kind, title, body, linkedDocIds, options: options ?? undefined, recommendedCode, isApprovalClass, askedAt };
+  const answer = { answerCode, answerText, answeredAt, answerRoute, answerSignal };
+  const item = await tx.queueItem.create({ data: { ...question, ...answer, sessionId, status: "answered", sentOnFromId: original.id }, select: { id: true } });
+  await putSentOnImages(tx, { from: original.id, to: item.id });
+  return item.id;
+}
+
 async function getResendFacts(tx: Prisma.TransactionClient, id: number) {
   const item = await tx.queueItem.findUniqueOrThrow({
     where: { id: BigInt(id) },
@@ -195,8 +313,12 @@ async function throwNotOpen(id: number): Promise<never> {
   throw getNotOpenError(item);
 }
 
+function isMonitorReason(reason: QueueItemWithdrawReason): reason is MonitorReason {
+  return reason in MONITOR_WITHDRAWAL;
+}
+
 function getNotOpenError(item: Pick<QueueItem, "status" | "withdrawReason">): QueueRequestError {
-  if (item.withdrawReason !== null) {
+  if (item.withdrawReason !== null && isMonitorReason(item.withdrawReason)) {
     return new QueueRequestError(409, "not_open", MONITOR_WITHDRAWAL[item.withdrawReason], { withdrawReason: item.withdrawReason });
   }
   return new QueueRequestError(409, "not_open", `item in state ${item.status} is no longer open`);

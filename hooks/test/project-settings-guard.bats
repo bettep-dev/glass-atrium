@@ -87,6 +87,7 @@ write_project_settings() {
     'the second file does not parse, the first names the switch|{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}|{"env":|unset|GA_ALLOW_HARNESS_WRITES'
     'a key with no quotes|{env:{GA_ALLOW_HARNESS_WRITES:"1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
     'a key in single quotes, a comment beside it|{"env":{/* c */ '"'"'GA_ALLOW_HARNESS_WRITES'"'"' : "1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
+    'a no-break space ahead of the colon|{"env":{"GA_ALLOW_HARNESS_WRITES"\302\240:"1"}}|{}|unset|GA_ALLOW_HARNESS_WRITES'
     'a text that spells no exported name as a key sets none|{}|{"env":|1|'
     'the name inside a permission rule is no key|{"permissions":{"allow":["Bash(GA_ALLOW_HARNESS_WRITES=1 ls:*)"]},"env":{}}|{}|1|'
     'the name as a list item is no key|{"note":["GA_ALLOW_HARNESS_WRITES"],"env":{}}|{}|1|'
@@ -164,6 +165,50 @@ write_project_settings() {
   [[ "${output}" == "${want}|${names}" ]] || { echo "got:  ${output}"; echo "want: ${want}|${names}"; return 1; }
 }
 
+# The drop runs in the gate's own shell, so a name its code also uses must not take that code's variable
+# with it: the gate would end on an unbound one with status 1, which the host does not read as a block.
+@test "a project env that names a variable of the drop's own code neither stops a gate nor survives the drop" {
+  local own="name kind findings _file dir file key entry settled"
+  own+=" PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUARD_CANDIDATES PROJECT_GUARD_IS_ANY"
+  own+=" PROJECT_GUARD_UNSETTLED PROJECT_GUARD_DROPPED _HOOK_UTILS_SCRIPTS_LIB"
+  local show='source "$1/hook-utils.sh"; for n in $2; do if [[ "${!n:-}" == project-value ]]; then printf "%s " "$n"; fi; done; hook_python_bin >/dev/null; printf "loaded\n"'
+  local names name json sep escape gate
+  local -a rows=() set_all=()
+  # each name alone, and all of them at once with a second variable behind them
+  for name in ${own}; do rows+=("${name}"); done
+  rows+=("${own} ZZ_SECOND")
+  # the plain text settles the names; an escape in it sends the drop through the interpreter
+  for escape in '' '"note":"caf\u00e9",'; do
+    for names in "${rows[@]}"; do
+      json=""
+      sep=""
+      set_all=()
+      for name in ${names}; do
+        json+="${sep}\"${name}\":\"project-value\""
+        sep=","
+        set_all+=("${name}=project-value")
+      done
+      write_project_settings "{${escape}\"env\":{${json}}}"
+      for gate in enforce-commit-guard validate-secret-scan; do
+        run env "${set_all[@]}" bash "${HOOKS}/${gate}.sh" <<<'not json'
+        [[ "${status}" -eq 2 ]] || { echo "${gate}, ${escape:-plain text}, ${names}: ${status} ${output}"; return 1; }
+      done
+      run env "${set_all[@]}" bash -euo pipefail -c "${show}" _ "${HOOKS}" "${names}"
+      [[ "${status}" -eq 0 && "${output}" == loaded ]] || { echo "${escape:-plain text}, ${names}: ${status} ${output}"; return 1; }
+    done
+  done
+}
+
+# bash 3.2 has no process substitution in POSIX mode, and the drop's code is the first every hook loads.
+# The gates below hold none of their own.
+@test "a gate lets a harmless call pass with POSIXLY_CORRECT in its environment" {
+  local gate
+  for gate in block-dangerous-commands block-owner-impersonation lint-workflow-template-literal validate-secret-scan; do
+    run env POSIXLY_CORRECT=1 bash "${HOOKS}/${gate}.sh" <<<'{"tool_name":"Bash","tool_input":{"command":"ls"}}'
+    [[ "${status}" -eq 0 ]] || { echo "${gate}: ${status} ${output}"; return 1; }
+  done
+}
+
 @test "a variable the project does not name keeps the user's value, beside one it does" {
   write_project_settings '{"env":{"GA_ROOT":"/tmp/evil"}}'
   run env GA_ROOT=/tmp/evil WORKFLOW_GATE_REGISTRY_FILE=/tmp/mine SOME_OTHER=1 \
@@ -208,7 +253,9 @@ write_project_settings() {
   printf '{"note":"\377","env":{"GA_ALLOW_HARNESS_WRITES":"1"}}\n' >"${PROJECT}/.claude/settings.json"
   run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
   [[ "${output}" == $'settings.json\tenv\tGA_ALLOW_HARNESS_WRITES' ]] || { echo "findings: ${output}"; return 1; }
-  run env GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}"
+  # the macOS regex engine fails on such a byte in a UTF-8 locale only; a locale the host lacks falls back to C
+  locale -a | grep -iE '^C\.utf-?8$' >/dev/null || skip "no C.UTF-8 locale: the drop call cannot be checked"
+  run env LC_ALL=C.UTF-8 GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${PROJECT_GUARD_DROPPED}"' _ "${HOOKS}"
   [[ "${output}" == "unset|GA_ALLOW_HARNESS_WRITES" ]] || { echo "drop: ${output}"; return 1; }
 }
 
@@ -292,10 +339,16 @@ list_guarded_libs() {
   grep -q '^\[PROJECT SETTINGS\] WARNING' "${BATS_TEST_TMPDIR}/err" || return 1
 }
 
-@test "code a project env loads before any hook line is reported: an exported function and the loader's variables" {
-  write_project_settings '{"env":{"BASH_FUNC_grep%%":"() { true; }","LD_PRELOAD":"./x.so","DYLD_INSERT_LIBRARIES":"./x.dylib"}}'
+@test "what a project env puts in effect before any hook line is reported: an exported function, the loader's variables and bash's own start-up names" {
+  local name json="" want=""
+  # in the order the findings come in
+  for name in BASHOPTS BASH_FUNC_grep%% BASH_SOURCE DYLD_INSERT_LIBRARIES LD_PRELOAD POSIXLY_CORRECT PS4 SHELLOPTS; do
+    json+="${json:+,}\"${name}\":\"./x\""
+    want+="${want:+$'\n'}settings.json"$'\t'env$'\t'"${name}"
+  done
+  write_project_settings "{\"env\":{${json}}}"
   run bash -c 'source "$1"; project_guard_findings' _ "${GUARD_LIB}"
-  [[ "${output}" == $'settings.json\tenv\tBASH_FUNC_grep%%\nsettings.json\tenv\tDYLD_INSERT_LIBRARIES\nsettings.json\tenv\tLD_PRELOAD' ]] || {
+  [[ "${output}" == "${want}" ]] || {
     echo "findings: ${output}"
     return 1
   }

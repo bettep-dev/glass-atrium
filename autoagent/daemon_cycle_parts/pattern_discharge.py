@@ -33,8 +33,7 @@ def get_pattern_rows_by_agent() -> dict[str, list[dict]] | None:
 
     Deliberately NOT read_user_pending_patterns' result — that list is
     roster-filtered (cross-cutting and roster-mismatch rows skipped) and
-    agent-capped downstream, so a linked row outside it would never discharge,
-    its frequency would keep growing, and it would re-fire.
+    agent-capped downstream, so a linked row outside it would never discharge.
 
     Helper import absent → None, reported by the caller as an OUTAGE. A read
     ERROR degrades upstream to [] (the intake module's own fail-open), so the
@@ -56,6 +55,10 @@ def discharge_applied_patterns(
     live: bool,
 ) -> DischargeReport:
     """Discharge the pattern row each proposal applied this window links to.
+
+    An applied patch leaves the core.learning_log row it was generated from
+    'identified', so without this stage its frequency keeps growing and the same
+    prose rule re-fires stricter every cycle.
 
     Only a linked row still in the intake index transitions: an unlinked proposal
     or a row the intake read dropped (terminal, dormant, outside the intake tiers)

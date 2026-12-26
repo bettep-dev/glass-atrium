@@ -23,6 +23,7 @@ type Merge<T> = (prev: T | null, next: T) => T;
 const ui = (await loadScreenModule(UI_SRC)).UI as Record<string, unknown>;
 const INITIAL = ui.INITIAL_REGION_STATE as RegionState<never>;
 const putRegionRequest = ui.putRegionRequest as <T>(s: RegionState<T>, key: unknown, request: unknown) => RegionState<T>;
+const putRegionKeyRequest = ui.putRegionKeyRequest as typeof putRegionRequest;
 const putRegionData = ui.putRegionData as <T>(s: RegionState<T>, request: object, data: T, merge?: Merge<T>) => RegionState<T>;
 const putRegionFailure = ui.putRegionFailure as <T>(s: RegionState<T>, request: object, err: unknown) => RegionState<T>;
 
@@ -81,6 +82,43 @@ test("a same-key re-request whose older twin aborts first still lands the live a
   const landed = putRegionData(afterAbort, liveToken, { n: 2 });
 
   assert.deepEqual({ data: landed.data, busy: landed.busy, key: landed.key }, { data: { n: 2 }, busy: false, key: 2 });
+});
+
+test("a request by key keeps the data or the failure read for that key, and drops what was read for another", () => {
+  const outage = new Error("HTTP 503");
+  const failRead = (state: RegionState<{ n: number }>) => {
+    const token = createRequest();
+    return putRegionFailure(putRegionKeyRequest(state, "days=30", token), token, outage);
+  };
+  const landed = settle("days=30", { n: 1 });
+  const failedFirstLoad = failRead(INITIAL);
+  const rows = [
+    { name: "a refresh of the same key", before: landed, key: "days=30", expected: { status: "ready", data: { n: 1 }, error: null } },
+    { name: "another key", before: landed, key: "days=7", expected: { status: "loading", data: null, error: null } },
+    {
+      name: "another key after a failed refresh",
+      before: failRead(landed),
+      key: "days=7",
+      expected: { status: "loading", data: null, error: null },
+    },
+    {
+      name: "a retry of a first load that failed",
+      before: failedFirstLoad,
+      key: "days=30",
+      expected: { status: "loading", data: null, error: "HTTP 503" },
+    },
+    {
+      name: "another key after a first load that failed",
+      before: failedFirstLoad,
+      key: "days=7",
+      expected: { status: "loading", data: null, error: null },
+    },
+  ];
+
+  for (const row of rows) {
+    const { status, data, error, busy } = putRegionKeyRequest(row.before, row.key, createRequest());
+    assert.deepEqual({ status, data, error, busy }, { ...row.expected, busy: true }, row.name);
+  }
 });
 
 test("a request without an object identity is refused", () => {

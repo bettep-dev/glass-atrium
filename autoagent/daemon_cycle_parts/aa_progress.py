@@ -1,22 +1,6 @@
-"""The A/A's progress as one cycle reports it: the record of where the latest A/A stands (none,
-open, closed without a pass, passed, failed, or unknown with the reason the ledger could not be
-read), the read that fills it from the trial ledger, and the one stderr line a writing cycle
-prints from it. The cycle report carries the same record (CycleReport.aa_state), so the line and
-the report cannot disagree.
-
-Nothing here decides anything: the state is read after the cycle's A/A stage with that stage's own
-reads and rules. The window start is the recorded_at of the start row or of the restart row that
-opened the window (aa_ledger.py → `_read_latest_aa_start`); the days it needs are
-aa_criteria.py → `_get_aa_window_days`, on the extension and verdict rows and the roster spawns
-the stage's result reads; a result counts as passed the way the power check counts it, an
-invalidated one never. `read_aa_progress` raises on nothing: a fault is the `unknown` state, or an
-open state whose days are unread, each with its reason.
-
-daemon_cycle.py imports the names it calls from here. The ledger reads go
-through `aa_ledger`, `aa_instrument` and `aa_state`, which read `pg_access` by attribute at call
-time, so a test's patch of `daemon_cycle.pg_access.X` reaches this part; the clock is read on
-`clock` the same way. Like aa_criteria.py it needs hooks/ on sys.path, so daemon_cycle.py imports
-it below its sys.path pins, after pg_access. Nothing here reads a daemon_cycle global.
+"""Where the latest A/A stands, as one record that a writing cycle prints on one stderr line and
+stores in its report (CycleReport.aa_state); it decides nothing and never raises. It needs hooks/
+on sys.path, so daemon_cycle.py imports it below its sys.path pins, after pg_access.
 """
 
 from __future__ import annotations
@@ -27,7 +11,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict
 
 from _outcome_signal import SpawnFacts
 
@@ -37,6 +21,7 @@ from daemon_cycle_parts.aa_criteria import _get_aa_window_days, _get_roster_name
 from daemon_cycle_parts.aa_instrument import _read_aa_extension
 from daemon_cycle_parts.aa_records import AaEvidenceUnreadable, AaStart, AaStateUnreadable
 from daemon_cycle_parts.aa_state import _read_aa_state
+from daemon_cycle_parts.haiku_text import flatten_log_field
 from daemon_cycle_parts.roster_intake import _agent_roster
 from daemon_cycle_parts.stage_log import _describe_fault
 
@@ -49,7 +34,7 @@ AA_PROGRESS = SimpleNamespace(
         FAILED="failed",
         UNKNOWN="unknown",  # the ledger could not be read — never reported as none
     ),
-    # where an open window's days_needed comes from
+    # where an open window's needed days come from
     DAYS_BASIS=SimpleNamespace(
         VERDICT="landed-verdict",  # the landed instrument verdict's window days
         EXTENSION="extension",  # the window was extended at its duration end
@@ -63,26 +48,33 @@ AA_PROGRESS = SimpleNamespace(
 )
 
 
+class AaWindowDays(TypedDict):
+    """An open window's days; on the unread basis both counts are None. A dict, so
+    `AaProgress._asdict()` stays JSON-ready."""
+
+    needed: int | None  # the days the window runs under the frozen rule
+    basis: str  # AA_PROGRESS.DAYS_BASIS
+    left: int | None  # whole days from now to earliest_finish, rounded up, 0 once due
+
+
 class AaProgress(NamedTuple):
     """Where the latest A/A stands after a cycle's A/A stage. Every value is JSON-ready: the
     cycle report stores `_asdict()` as its `aa_state`."""
 
     state: str  # AA_PROGRESS.STATE
-    # unknown: why the ledger could not be read · closed: what closed it · open with days_basis
-    # unread: the read that failed
+    # unknown: why the ledger could not be read · closed: what closed it · open on the unread
+    # days basis: the read that failed
     reason: str | None = None
     start_id: int | None = None
     # recorded_at of the start row, or of the restart row that opened the current window
     window_start: str | None = None
     # open only: the duration rule frozen in the start row (AA.DURATION's keys)
     duration_rule: dict | None = None
-    days_needed: int | None = None  # open only: the days the window runs under that rule
-    days_basis: str | None = None  # AA_PROGRESS.DAYS_BASIS
-    # open only, a forecast: window_start + days_needed, the earliest the result can land under
+    days: AaWindowDays | None = None  # open only
+    # open only, a forecast: window_start + the needed days, the earliest the result can land under
     # the frozen rule if nothing restarts the window; a straddle at the duration end can still
     # extend it, and on the so-far basis the extended length shortens once no agent is short
     earliest_finish: str | None = None
-    days_left: int | None = None  # whole days from now to earliest_finish, rounded up, 0 once due
     restart_reason: str | None = None  # AA.RESTART_REASON of the restart that opened the window
     restarted_on: str | None = None  # that restart's cycle date
     is_restarted_this_cycle: bool = False
@@ -153,18 +145,17 @@ def _get_restart_date(latest: AaStart, restart_key: str | None) -> str | None:
 def _read_window_forecast(latest: AaStart, agents_dir: Path, now: datetime) -> dict:
     """The open window's days, their basis, the earliest finish and the days left; a read fault
     gives the unread basis with its reason instead."""
-    basis = AA_PROGRESS.DAYS_BASIS
     try:
-        days, days_basis = _read_window_days(latest, agents_dir, now)
+        needed, basis = _read_window_days(latest, agents_dir, now)
     except Exception as exc:  # noqa: BLE001 — the state stays open; only its days are unread
         reason = str(exc) if isinstance(exc, AaEvidenceUnreadable) else _describe_fault(exc)
-        return {"days_basis": basis.UNREAD, "reason": reason}
-    finish = latest.window_start + timedelta(days=days)
+        unread = AaWindowDays(needed=None, basis=AA_PROGRESS.DAYS_BASIS.UNREAD, left=None)
+        return {"days": unread, "reason": reason}
+    finish = latest.window_start + timedelta(days=needed)
+    left = max(0, math.ceil((finish - now) / timedelta(days=1)))
     return {
-        "days_needed": days,
-        "days_basis": days_basis,
+        "days": AaWindowDays(needed=needed, basis=basis, left=left),
         "earliest_finish": finish.isoformat(),
-        "days_left": max(0, math.ceil((finish - now) / timedelta(days=1))),
     }
 
 
@@ -197,11 +188,25 @@ def _read_window_days(latest: AaStart, agents_dir: Path, now: datetime) -> tuple
 
 
 def log_aa_progress(progress: AaProgress) -> None:
-    """The cycle's one A/A state line: WARN when the A/A is closed without a pass, failed or
-    unread, INFO otherwise."""
+    """The cycle's one A/A state line: WARN when the A/A is closed without a pass, failed,
+    unread, or open past its finish or with its days unread, INFO otherwise. The record keeps an
+    operator's cause as given, so the text is flattened here."""
     state = AA_PROGRESS.STATE
-    level = "WARN" if progress.state in (state.CLOSED, state.FAILED, state.UNKNOWN) else "INFO"
-    sys.stderr.write(f"[daemon-cycle] {level}: A/A state — {_get_progress_text(progress)}\n")
+    is_warned = progress.state in (state.CLOSED, state.FAILED, state.UNKNOWN) or (
+        progress.days is not None and (_is_unread(progress.days) or _is_due(progress.days))
+    )
+    level = "WARN" if is_warned else "INFO"
+    text = flatten_log_field(_get_progress_text(progress))
+    sys.stderr.write(f"[daemon-cycle] {level}: A/A state — {text}\n")
+
+
+def _is_unread(days: AaWindowDays) -> bool:
+    return days["basis"] == AA_PROGRESS.DAYS_BASIS.UNREAD
+
+
+def _is_due(days: AaWindowDays) -> bool:
+    """The finish passed and the A/A stage, which ran before this read, landed no result."""
+    return days["left"] == 0
 
 
 def _get_progress_text(progress: AaProgress) -> str:
@@ -224,27 +229,30 @@ def _get_progress_text(progress: AaProgress) -> str:
 
 
 def _get_days_text(progress: AaProgress) -> str:
-    if progress.days_basis == AA_PROGRESS.DAYS_BASIS.UNREAD:
+    days = progress.days
+    if days is None or _is_unread(days):
         return f"days needed unread: {progress.reason}"
+    needs = f"needs {days['needed']} days ({_get_basis_text(progress, days)})"
+    if _is_due(days):
+        return f"{needs}, due since {progress.earliest_finish}, result not landed"
     return (
-        f"needs {progress.days_needed} days ({_get_basis_text(progress)}), earliest finish "
-        f"{progress.earliest_finish} if nothing restarts the window, {progress.days_left} "
-        "day(s) left"
+        f"{needs}, earliest finish {progress.earliest_finish} if nothing restarts the window, "
+        f"{days['left']} day(s) left"
     )
 
 
-def _get_basis_text(progress: AaProgress) -> str:
+def _get_basis_text(progress: AaProgress, days: AaWindowDays) -> str:
     basis = AA_PROGRESS.DAYS_BASIS
     rule = progress.duration_rule
-    if progress.days_basis == basis.VERDICT:
+    if days["basis"] == basis.VERDICT:
         return "its landed instrument verdict"
-    if progress.days_basis == basis.EXTENSION:
+    if days["basis"] == basis.EXTENSION:
         return "extended at its duration end"
     if rule is None or progress.window_start is None:
-        return str(progress.days_basis)
-    if progress.days_basis == basis.SPAWN_COUNTS:
+        return days["basis"]
+    if days["basis"] == basis.SPAWN_COUNTS:
         return f"spawn counts over its first {rule['days']} days"
-    if progress.days_needed == rule["days"]:
+    if days["needed"] == rule["days"]:
         return "spawn counts so far"
     duration_end = datetime.fromisoformat(progress.window_start) + timedelta(days=rule["days"])
     return (

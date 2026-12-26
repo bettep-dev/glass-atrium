@@ -5,7 +5,8 @@ import {
   HeadStatus, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader,
   RefreshButton, RegionFailure, RegionUnavailable, Stack, StatusDot, TypeScaleStyle, daemonStatusLabel,
   daemonStatusTone, formatKstDay, formatKstFull, formatRelativeTime, getDisplayName, getFetchError, getFreshnessVerdict,
-  getRegionSummary, getRegionView, getSharedFailure, putRegionData, putRegionFailure, putRegionRequest, resolveBadge,
+  getRegionSummary, getRegionView, getSharedFailure, putRegionData, putRegionFailure, putRegionKeyRequest, putRegionRequest,
+  resolveBadge,
 } from "../ui.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/screens and from dist/screens
 import { HEALTH_CARD_DEFS, resolveCardFacts } from "../../src/data/health-model.js";
@@ -174,7 +175,7 @@ const ZONE_FULL_TITLE_AR = {
 };
 
 // Ring radius family — the ring gap must be added to the shape corner (the stylesheet's r=8) to read as concentric.
-// Both values live here and rx is stamped as a presentation attribute: this class was removed from the stylesheet selector so its
+// Both values live here and rx is stamped as a presentation attribute: the stylesheet selector leaves this class out so its
 // `rx: 8px` does not press back on the planted rectangle, which makes this the single SoT for the radius.
 const NODE_CORNER_RADIUS = 8;
 const RING_GAP = 3;
@@ -187,11 +188,6 @@ const RING_GAP_BY_CLASS = { [RING_FOCUS_CLASS]: FOCUS_RING_GAP };
 // info ('No data') outranks ok — a part with no data must not read as all-clear under an ok neighbour.
 const RING_TONE_RANK = { ok: 1, info: 2, warn: 3, crit: 4 };
 
-// ── Absorbing the health responses (ADR-B1 R2) ────────────────────────────────────────────
-// The map reads the five responses health.jsx used to read as-is — server contract unchanged, only the request site moved.
-// The card/KPI model (data/health-model.js) is imported at the top of this file,
-// so it does not become an orphan now that the health screen is gone.
-
 // error-copy source names — the banner, the region card and the lane row name one outage alike
 const DIAGRAM_SOURCE_AR = "the system map";
 const LIVE_SOURCE_AR = "the live overlay";
@@ -203,9 +199,8 @@ const MAP_PAYLOAD_DAEMON = "autoagent";
 // The blueprint/live/queue fetches do not ride this tick: there is no reason to pull quasi-static data again every 60s.
 const HEALTH_POLL_MS = 60_000;
 
-// The map's health fetch table: the five health endpoints the map absorbed plus the pricing advisory; this function owns the set.
-// Kept as a function: the payload URL must carry the selected daemon (T9c drill-down),
-// and if the list were scattered through the code there would be nowhere to count absorption completeness.
+// The map's health fetch table: five health endpoints plus the pricing advisory; this function owns the set.
+// A function, not a constant: the payload URL carries the selected daemon.
 // The daemon name comes from the response, so it is encoded — a raw `&`/space in the name would add
 // a query slot or truncate it into a different request. The server filters names against an allowlist (health-detail.ts),
 // but that is the server's defence, not a basis for the side assembling this URL.
@@ -222,7 +217,7 @@ function getMapHealthEndpoints(payloadDaemon) {
 }
 
 // Where the payload URL sits in the table — the only entry that moves with the drill-down daemon, the line between the polling group and the drill-down.
-// Both groups' lists are always derived from the table above — writing the URL again inside the effect would diverge from the absorption table (T7).
+// Both groups' lists are always derived from the table above — writing the URL again inside the effect would diverge from it.
 const MAP_PAYLOAD_URL_INDEX = 3;
 
 // Row expansion body — only part-roster kinds with content to expand are registered. Kinds without any (pg · browser)
@@ -242,7 +237,7 @@ const HEALTH_ROW_DETAILS = {
 	),
 };
 
-// hook-chain response → one line per event (T11). The hook count sums every matcher of that event.
+// hook-chain response → one line per event. The hook count sums every matcher of that event.
 // null = no response yet (loading/failure) · [] = the response came and no events are configured — different statements.
 function getHookChainRows(state) {
 	if (!state || state.status !== "ready") return null;
@@ -276,7 +271,7 @@ function getHookFailKind(kind) {
 	return HOOK_FAIL_KIND[kind] || { tone: "info", label: String(kind || "—") };
 }
 
-// hook-failures response → one line per failure (T12c). A list within the window (days); the last record outside the window
+// hook-failures response → one line per failure. A list within the window (days); the last record outside the window
 // comes from the response's last_failure_ts, not this list — they are different facts, so they are not mixed here.
 // null = no response yet (loading/failure) · [] = the response came and there are no failures in the window — different statements.
 function getHookFailureRows(state) {
@@ -354,7 +349,7 @@ function ScreenArchitecture(
 	// pricing advisory — rides the health poll, never a headline fact (no part verdict, no stamp)
 	const [unpricedModelState, setUnpricedModelState] = useStateAR(INITIAL_REGION_STATE);
 
-	// Payload drill-down target — chosen by the expanded row (T9c). Not reset on collapse: resetting would send the five responses
+	// Payload drill-down target — chosen by the expanded row. Not reset on collapse: resetting would send the five responses
 	// once more and erase the failures just read from the table too.
 	const [payloadDaemon, setPayloadDaemon] = useStateAR(MAP_PAYLOAD_DAEMON);
 
@@ -421,7 +416,7 @@ function ScreenArchitecture(
 			setHookFailState,
 			setUnpricedModelState,
 		];
-		// The only URL carrying a daemon name is the payload slot that was taken out → the remaining list is name-independent, no payloadDaemon needed.
+		// The only URL carrying a daemon name is the payload slot, left out here → the remaining list is name-independent, no payloadDaemon needed.
 		const urls = getMapHealthEndpoints(MAP_PAYLOAD_DAEMON).filter(
 			(_url, index) => index !== MAP_PAYLOAD_URL_INDEX,
 		);
@@ -442,7 +437,7 @@ function ScreenArchitecture(
 		return () => ctrl.abort();
 	}, [refreshTick, healthTick]);
 
-	// Drill-down request — unlike the polling group, re-sent to follow the selected daemon (T9c).
+	// Drill-down request — unlike the polling group, re-sent to follow the selected daemon.
 	// Aborts only its own request — sharing the abort controller with the polling group would cut that round trip too when a row expands.
 	useEffectAR(() => {
 		const ctrl = new AbortController();
@@ -452,9 +447,7 @@ function ScreenArchitecture(
 		const url = getMapHealthEndpoints(payloadDaemon)[MAP_PAYLOAD_URL_INDEX];
 
 		// another daemon's runs never stand in for this one's while its answer is on the way
-		setPayloadState((s) =>
-			putRegionRequest(s.key === payloadDaemon ? s : INITIAL_REGION_STATE, payloadDaemon, ctrl),
-		);
+		setPayloadState((s) => putRegionKeyRequest(s, payloadDaemon, ctrl));
 		fetchJsonAR(url, ctrl.signal)
 			.then((data) => setPayloadState((s) => putRegionData(s, ctrl, data)))
 			.catch((err) => setPayloadState((s) => putRegionFailure(s, ctrl, err)));
@@ -498,7 +491,7 @@ function ScreenArchitecture(
 	}, [activeDiagram]);
 
 	// unscoped mermaid node id → daemon list — based on the server DAEMON_NODE_BINDINGS (node_ids). Consumer: the daemon pill in the node detail drawer.
-	//   A node can have several daemon bindings → keeps a list per id, prevents last-writer-wins drops (F39).
+	//   A node can have several daemon bindings → keeps a list per id, prevents last-writer-wins drops.
 	const liveDaemonsByNodeId = useMemoAR(() => {
 		if (liveState.status !== "ready") return new Map();
 		return buildLiveDaemonsByNodeId(liveState.data?.daemons);
@@ -522,8 +515,8 @@ function ScreenArchitecture(
 		hookFailState,
 	};
 
-	// Part rows — since the table was removed, the detail panel and node clicks read them together, so they are computed once at screen level.
-	// The verdict (tone·sentence) comes from the health card model, the node list from /live's part_bindings (ADR-5).
+	// Part rows — the detail panel and node clicks both read them, so they are computed once at screen level.
+	// The verdict (tone·sentence) comes from the health card model, the node list from /live's part_bindings.
 	const schedulePartRows = useMemoAR(
 		() =>
 			getHealthPartRows(
@@ -575,8 +568,8 @@ function ScreenArchitecture(
 	);
 
 	// Name the dropped responses — with only empty verdict cells, 'not arrived yet' and 'unreadable' read as the same statement.
-	// This alarm used to stand in the table, but the table is gone, so it moves up to the page: placing it where a node must be clicked
-	// would hide behind a click the fact that health could not be read at all — something to know before clicking.
+	// The alarm stands on the page: placing it where a node must be clicked would hide behind a click the fact that
+	// health could not be read at all — something to know before clicking.
 	const healthStoreErrors = getHealthStoreErrorsAR(headlineHealthStates);
 
 	// Nodes of parts that received no verdict — the opposite fact to the ring tone table. That table holds only nodes whose verdict arrived,
@@ -627,7 +620,7 @@ function ScreenArchitecture(
 
 	const closeDetail = useCallbackAR(() => setDetail(null), []);
 
-	// Writers whose dual recording broke — the only basis for the conditional alarm that replaces the permanent chip.
+	// Writers whose dual recording broke — the only basis for the conditional alarm.
 	//   Trusted only once the live response is ready. An empty array means the banner is not in the DOM.
 	const offWriters =
 		liveState.status === "ready"
@@ -697,7 +690,7 @@ function ScreenArchitecture(
 					// The residual error (subpixel·hinting) between the measured box and the drawn glyph run flows out instead of being clipped — within the node rect's inner padding (12), so layout is unchanged.
 					".arch-mermaid-canvas svg .node foreignObject { overflow: visible; } " +
 					// Corners — upstream doctrine r=8. mermaid stamps rx as a presentation attribute, so the CSS geometry property wins
-					// (the alternative of changing the source shape was rejected because it shakes both the content-budget count and the zone rects).
+					// (changing the source shape instead would shake both the content-budget count and the zone rects).
 					// The planted ring rectangle carries its own radius (getRingGeometryAR) as a presentation attribute, so it is excluded here — the CSS geometry
 					// property beats presentation attributes, so without excluding it the ring would be pressed back to 8 and no longer be concentric with the shape.
 					".arch-mermaid-canvas svg :is(.node, .cluster) rect:not(.arch-ring) { rx: 8px; ry: 8px; } " +
@@ -708,14 +701,14 @@ function ScreenArchitecture(
 					`#${ARCH_CANVAS_ID} .node > ${NODE_SHAPE_SELECTOR} { transition: filter .12s; } ` +
 					`#${ARCH_CANVAS_ID} .node:is(:hover, :focus-visible) > ${NODE_SHAPE_SELECTOR} { filter: brightness(1.35); } ` +
 					// State ring — the border of nodes/zones that received a verdict. no-data has no rule at all.
-					// The channel is neither mermaid's shape nor an outline but a rectangle we plant inside the g. It took three measurements to get here:
+					// The channel is neither mermaid's shape nor an outline but a rectangle we plant inside the g, for three measured reasons:
 					//  ① mermaid stamps classDef as the shape's inline style and adds !important to it
 					//     (`style="fill:… !important;stroke:… !important"`). Inline !important beats the stylesheet's
 					//     !important, so the shape's stroke cannot carry it — the focal (main_session) · security (hook_pipeline) ·
 					//     external (user) nodes are those spots.
 					//  ② A selector targeting only rect/polygon misses pg_db, drawn as a cylinder (path), entirely.
-					//  ③ So an outline went on the g, but in SVG an outline only boxes the bbox as a square and
-					//     cannot round the corners — an angular border standing over a rounded shape remained.
+					//  ③ An outline on the g only boxes the bbox as a square and cannot round the corners —
+					//     an angular border would stand over a rounded shape.
 					// The planted rectangle is an element mermaid did not create, so it does not collide with the inline !important (①),
 					// it measures the shape's bbox so it does not care about the kind (②), and it has its own rx so it rounds (③).
 					// Why both the id selector and !important are needed — mermaid plants a stylesheet inside the SVG,
@@ -754,10 +747,9 @@ function ScreenArchitecture(
 					".arch-zoom-controls { position: absolute; right: 8px; bottom: 28px; display: flex; flex-direction: column; align-items: flex-end; z-index: 2; } " +
 					// Keyboard focus node ring — a11y focus marker for clickable nodes.
 					// Same rectangle channel and radius family as the state ring, but it stands one layer outside — the state ring's colour, thickness and position are independent of focus.
-					// The keyboard's only way to the health detail (ADR-20), so the focus spot must look the same on all nine nodes.
+					// The keyboard's only way to the health detail, so the focus spot must look the same on all nine nodes.
 					// The UA default focus ring is turned off here — otherwise Chromium draws `auto 5px rgb(0,95,204)` as a square on top,
-					// adding an angular marker next to the rounded one. When the old stroke rule failed on four nodes,
-					// this UA ring was what had been filling that spot instead (measured).
+					// adding an angular marker next to the rounded one.
 					`#${ARCH_CANVAS_ID} .node:focus-visible { outline: none; } ` +
 					`#${ARCH_CANVAS_ID} .node:focus-visible > rect.arch-ring-focus { display: inline; stroke: rgb(var(--focus-ring)) !important; } ` +
 					// Part list in the node detail — inside the drawer width, so wrapping is the default instead of the table's nowrap.
@@ -1021,10 +1013,10 @@ function MermaidCanvas({
 		// Measuring after fonts.ready makes the measured font = the drawn font.
 		const fontsReady = document.fonts?.ready ?? Promise.resolve();
 
-		// ELK layout preparation (public/mermaid-elk-loader.js) — the vendor bundle now arrives the first time this call
+		// ELK layout preparation (public/mermaid-elk-loader.js) — the vendor bundle arrives the first time this call
 		// runs, so drawing without waiting means layout:'elk' silently falls back to dagre because registration has not happened.
-		// When the preparation function is missing entirely (the loader script itself 404s), it draws accepting the fallback — the judgement that a
-		// dagre layout beats losing the diagram altogether is the same as the `?? []` of the replaced inline registration.
+		// When the preparation function is missing entirely (the loader script itself 404s), it draws accepting the fallback — a
+		// dagre layout beats losing the diagram altogether.
 		const elkReady = window.ensureElkLayout ? window.ensureElkLayout() : Promise.resolve();
 
 		Promise.all([fontsReady, elkReady])
@@ -1076,11 +1068,8 @@ function MermaidCanvas({
 
 			el.setAttribute("data-arch-node-id", matchedId);
 			el.setAttribute("data-arch-label", labelText.replace(/\s+/g, " ").trim());
-			// Keyboard entry — with the table removed, nodes became the only door to the health detail (ADR-20).
-			// The table's rows were real buttons reachable by Tab, but only the canvas took focus among the nodes
-			// (tabIndex sits on the canvas and its key handler is zoom/pan only), so without a mouse there was no way
-			// to reach the detail. The file already had a `.node:focus-visible` rule, but no node could take
-			// focus so it was dead — it comes alive here.
+			// Keyboard entry — the nodes are the only door to the health detail, and the canvas's own key handler is
+			// zoom/pan only, so each node takes focus itself.
 			el.setAttribute("tabindex", "0");
 			el.setAttribute("role", "button");
 			// The accessible name is the label as-is — it must be the text the screen read so the screen reader and what is visible do not diverge.
@@ -1237,7 +1226,7 @@ function MermaidCanvas({
 		let raf2 = 0;
 		try {
 			instance = window.svgPanZoom(svgEl, {
-				// Control icons removed — mouse wheel/drag/double-click only.
+				// No control icons — mouse wheel/drag/double-click only.
 				controlIconsEnabled: false,
 				minZoom: PAN_ZOOM.MIN,
 				maxZoom: PAN_ZOOM.MAX,
@@ -1469,7 +1458,7 @@ function getHealthStoreErrorsAR(states) {
 }
 
 /**
- * Hook chain detail — event → matcher → hook (T11). The summary the card used to give (event count · hook count) cannot answer
+ * Hook chain detail — event → matcher → hook. A count of events or hooks cannot answer
  * "which hook is hooked to which matcher", so that relationship is laid out as-is.
  * Paths · matchers · command strings are server text read from settings.json. They stay only as JSX text children
  * so React escapes them — no raw-HTML entry (dangerouslySetInnerHTML) may be introduced on this path
@@ -1551,7 +1540,7 @@ function HookChainDetail({ state }) {
 }
 
 /**
- * Hook failure log detail — failures within the window + the last record regardless of window (T12c).
+ * Hook failure log detail — failures within the window + the last record regardless of window.
  * The two facts are named separately: the list is tied to the days window and disappears when the window is empty, but the last failure
  * time is a MAX outside the window and remains. Letting an empty window read as 'never failed' would make the operator
  * skip investigating an incident worth investigating — that is why the server separates the two.
@@ -1712,12 +1701,11 @@ function PricingAdvisoryBody({ state }) {
 	);
 }
 
-// The health section of the node detail — where the removed table used to stand (ADR-20). The table laid out the whole part roster on one screen;
-// this shows only the parts bound to the clicked node. What still guarantees every part is reachable is not the screen but the
-// binding instrument: every part has at least one node (AC-B2-2b) and all those nodes are drawn
-// (AC-B2-2a), so no part can hide behind an undrawn node — that combination is a red test.
-// Of the table's four columns only Nodes changes form: opening the panel already names the clicked node, so only the remaining
-// bindings are called out (a 1:1 part has nothing to show, so nothing is drawn).
+// The health section of the node detail — only the parts bound to the clicked node. What guarantees every part is reachable is
+// not the screen but the binding instrument: every part has at least one node and all those nodes are drawn,
+// so no part can hide behind an undrawn node — that combination is a red test.
+// Opening the panel already names the clicked node, so only the remaining bindings are called out (a 1:1 part has
+// nothing to show, so nothing is drawn).
 
 function NodePartHealth({
 	nodeId,
@@ -1735,7 +1723,7 @@ function NodePartHealth({
 	const unscoped = unscopedNodeIdAR(nodeId);
 	const rows = partRows.filter((row) => row.nodeIds.includes(unscoped));
 
-	// Daemons already called out by a part row are removed here — the same daemon on two lines reads as a doubled verdict.
+	// Daemons already called out by a part row are left out here — the same daemon on two lines reads as a doubled verdict.
 	const namedDaemons = new Set(rows.map((row) => row.daemonName).filter(Boolean));
 	const looseDaemons = (daemons || []).filter(
 		(daemon) => !namedDaemons.has(daemon.daemon_name),
@@ -1830,7 +1818,7 @@ function NodePartHealth({
 					);
 				})}
 
-				{/* Daemons not in the part table — a fact formerly carried by the pill line next to the name. It answers the same question
+				{/* Daemons not in the part table — the line answers the same question
 				    ("how is this node right now"), so it stands in the same list. The part rows' data attributes are
 				    not used: the harness counts part verdicts by that name, and this line is not a part. */}
 				{looseDaemons.map((daemon) => (
@@ -1871,7 +1859,7 @@ function DrawerStatusAR({ tone, text }) {
 }
 
 /**
- * Expansion area body — lists the selected daemon's recent runs as date + reason (T9c).
+ * Expansion area body — lists the selected daemon's recent runs as date + reason.
  * Both the reason strings and the unreadable reason (state.error) are server text. They stay only as JSX text children so React
  * escapes them — no raw-HTML entry (dangerouslySetInnerHTML) may be introduced on this path (LLM01).
  * The file's only raw-HTML spot is the mermaid canvas, and these values never meet it.
@@ -2006,8 +1994,8 @@ function NodeDetailBody({
 	hookFailState,
 	unpricedModelState,
 }) {
-	// Based on node_ids bindings — label/name fuzzy matching retired (F32). A node can have several daemon bindings (F39).
-	//   The verdict is carried by the health rows below, not a pill line — so a node's state is read in one place.
+	// Based on node_ids bindings, never on a label or name match. A node can have several daemon bindings.
+	//   The verdict is carried by the health rows below, so a node's state is read in one place.
 	const daemons = liveDaemonsByNodeId.get(unscopedNodeIdAR(info.id)) || [];
 
 	const endpointIds = getFlowEndpointIdsAR(info.id, zoneIdByMemberId);
@@ -2339,7 +2327,7 @@ function getCanvasAR(root) {
 	return root.classList?.contains("arch-mermaid-canvas") ? root : (root.closest?.(".arch-mermaid-canvas") ?? null);
 }
 
-// Server daemon list → daemon array per unscoped mermaid node id (F39).
+// Server daemon list → daemon array per unscoped mermaid node id.
 //   Accumulates a list per id so one is not lost to last-writer-wins when a node has several daemon bindings.
 function buildLiveDaemonsByNodeId(daemons) {
 	const m = new Map();
@@ -2379,7 +2367,7 @@ function getMapBorderRulesAR() {
 	).join("");
 }
 
-// the key to the canvas under the h1 (spec 44084 §3.1, §12.5) — the legend, then how to open a box
+// the key to the canvas under the h1 — the legend, then how to open a box
 function MapCaptionAR({ healthPending }) {
 	return (
 		<div className="arch-caption flex flex-col gap-list mb-header">
@@ -2904,7 +2892,7 @@ function getPartToneRankAR(tone) {
 }
 
 // listed = every part not judged healthy, worst first (flagged → not loaded → idle) · healthy = folded under its count
-// first read in flight → an unread part is loading, not Not loaded (spec 44084 §2.2), so it waits out of the list
+// first read in flight → an unread part is loading, not Not loaded, so it waits out of the list
 function getPartHealthGroupsAR(partRows, isPending) {
 	const sorted = [...partRows].sort((a, b) => getPartToneRankAR(a.tone) - getPartToneRankAR(b.tone));
 	const listed = sorted.filter((row) => row.tone !== "ok" && (row.tone || !isPending));
@@ -3136,7 +3124,7 @@ function getAlarmRows({ offWriters, healthStoreErrors, liveState, governance }) 
 	return rows.sort((a, b) => ALARM_TONE_RANK[a.tone] - ALARM_TONE_RANK[b.tone]);
 }
 
-// Table row list — one part roster entry = one row (ADR-5). The daemon response does not decide the row count, so daemons missing
+// Table row list — one part roster entry = one row. The daemon response does not decide the row count, so daemons missing
 // from the response keep their own rows, and when the roster shrinks the rows shrink by the same number.
 //   The verdict (tone·sentence) comes from the health card model and the node list from /live's part_bindings — neither is
 //   re-measured here. A row that received no verdict carries no tone at all: not-received and healthy are different facts.

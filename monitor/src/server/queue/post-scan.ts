@@ -4,7 +4,7 @@
 
 import { getComparableText, getStrippedText } from "./envelope.js";
 import { QueueRequestError } from "./errors.js";
-import { scanText } from "./relay-scan.js";
+import { type ScanSource, scanText } from "./relay-scan.js";
 import type { PostItemBody } from "./schemas.js";
 
 /** Every text field of a post a session wrote; a secret-approval post carries none (the server writes its text). */
@@ -14,10 +14,9 @@ export function getPostTexts(body: PostItemBody): string[] {
   return [body.title, body.body, ...options];
 }
 
-/** How a scan reads its text: `every` form the relay check reads, or the `raw` text alone (a PDF's bytes); and how long it may run. */
-export interface ScanOptions {
+/** How a scan reads its text: `every` form the relay check reads, or the `raw` text alone (a PDF's bytes); and the bounds it runs in. */
+export interface ScanOptions extends Pick<ScanSource, "timeoutMs" | "isFile"> {
   forms?: "every" | "raw";
-  timeoutMs?: number;
 }
 
 /**
@@ -28,7 +27,7 @@ export async function assertTextsClean(scannerPath: string, texts: readonly stri
   if (texts.length === 0) return;
   const joined = texts.join("\n");
   const scanned = options.forms === "raw" ? joined : [joined, getStrippedText(joined), getComparableText(joined)].join("\n");
-  const scan = await scanText(scannerPath, scanned, options.timeoutMs);
+  const scan = await scanText(scannerPath, scanned, { route: "post", timeoutMs: options.timeoutMs, isFile: options.isFile });
   if (scan.verdict === "match") {
     throw new QueueRequestError(422, "secret_match", `${subject} matches a credential pattern — nothing was stored`, scan.pattern === null ? {} : { pattern: scan.pattern });
   }

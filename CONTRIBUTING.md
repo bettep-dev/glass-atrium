@@ -17,7 +17,7 @@ authored); for anything contributed to this repository, English wins.
 
 macOS is the primary platform. The installer also runs on Linux (apt on
 Debian/Ubuntu, systemd user units in place of launchd), and CI runs the bats
-suites and the install path on `ubuntu-latest` with the same hermetic
+suites and the install path on Ubuntu 24.04 with the same hermetic
 sandboxes. A change to the install path can only be exercised on one of the
 two from a single machine — say in the PR which one you ran.
 
@@ -230,13 +230,10 @@ rule existed are exempt.
 
 ## Before you push
 
-- `manifest.json` does not need to be current in your PR. It is built at
-  release time: the release workflow regenerates it from the tagged tree,
-  verifies it, attests it and attaches it to the GitHub Release, which is the
-  copy `install.sh` and `glass-atrium update` read. CI regenerates it in the
-  jobs that read it and reports a stale committed copy as a warning, not a
-  failure. See [The release manifest](#the-release-manifest) for what is still
-  checked on every PR.
+- `manifest.json` — must be current when you change, add, rename or delete a
+  shipped file: run `./scripts/generate-manifest.sh` (it lists tracked files, so
+  `git add` a new one first) and commit the result. CI fails a stale copy before
+  any test job starts. See [The release manifest](#the-release-manifest).
 - `scripts/pii-scan.sh --worktree-only` — must pass. It also flags credential
   shapes (private key headers, GitHub / `sk-` / AWS / Slack tokens); a deliberate
   fake token in a test fixture carries `# pii-scan: allow` on its own line.
@@ -256,36 +253,27 @@ Who refreshes it:
   downloads the previous release's `manifest.json` asset, regenerates the
   manifest from the tagged tree with
   `generate-manifest.sh --carry-forward <previous asset>`, checks it with
-  `--check --reference <previous asset>`, then builds, attests and uploads it.
+  `--check --reference <previous asset>`, then builds the assets into a draft
+  release, attests them and publishes the draft.
   `--carry-forward` keeps every retired entry and every hash consumers received,
-  so a committed copy that lags behind loses nothing.
-- **Release-prep PR**. Bumping `ATRIUM_VERSION` in `scripts/generate-manifest.sh`
-  includes a regenerated, committed `manifest.json`, so the copy in git catches
-  up once per release.
-- **You, optionally**. Regenerating and committing it in a feature PR is
-  allowed, but not required.
+  so one missing from the committed copy is not lost.
+- **You, in every PR that touches a shipped file**, a bump of `ATRIUM_VERSION`
+  in `scripts/generate-manifest.sh` included.
 
-What a PR is still held to:
+What CI holds a PR to:
 
 - the committed copy passes `generate-manifest.sh --validate manifest.json`
   (valid JSON, the shape a regeneration writes, the current version stamp) —
   a hand-mangled conflict resolution fails here;
-- every path it lists still exists. `glass-atrium doctor` fails on a listed
-  file the checkout no longer has, because a source checkout deploys from that
-  list. If you delete or rename a shipped file, regenerate the manifest;
-- the retired map keeps every key the target branch carries (checked against a
-  regenerated copy in the macOS install job).
+- it passes `generate-manifest.sh --check`: the file list, hashes and modes
+  match the tree. Both run on the doctor job, which every test job waits for;
+- the retired map keeps every key the target branch carries (checked in the
+  install job).
 
-A stale hash or mode, or a new file not yet listed, is reported as a
-`manifest.json not current` warning on the doctor job and nothing more.
-
-When running the suites locally, regenerate first
-(`./scripts/generate-manifest.sh`): several suites read the member list as the
-deploy set, just as CI does after its own regeneration. You can leave the
-result uncommitted. If `manifest.json` conflicts during a merge or rebase,
+Several suites read the member list as the deploy set, so regenerate before you
+run them locally too. If `manifest.json` conflicts during a merge or rebase,
 take the target branch's copy (`git checkout --theirs manifest.json` during a
-merge) unless you deleted or renamed a shipped file, in which case regenerate
-after resolving.
+merge), then regenerate.
 
 ## Commits, branches, and PRs
 

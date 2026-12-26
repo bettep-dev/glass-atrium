@@ -511,7 +511,7 @@ headless_auth_selftest() {
 
   # SELF-TEST FAILURE = a non-zero probe exit (a non-zero `claude -p` OR a run_with_timeout expiry,
   # exit 124) OR a rc-0-masking 401/credential signature in the body (the CLI can exit 0 while
-  # reporting an API error in-band; matches the autoagent/daemon_cycle_parts _HAIKU_AUTH_PATTERNS set). Consolidated
+  # reporting an API error in-band; matches the hooks/claude_auth_failure.py _AUTH_FAILURE_PATTERNS set). Consolidated
   # so the diagnostic disambiguation below runs for BOTH failure modes before the single return 1.
   local failed=0
   if [[ "${probe_rc}" -ne 0 ]]; then

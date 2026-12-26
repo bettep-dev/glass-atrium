@@ -38,7 +38,11 @@ list_loopback_curl_statements() {
 }
 
 @test "a curl statement that names a loopback host carries -q and --noproxy" {
-  local file stmt bad="" seen=0
+  local file stmt bad="" seen=0 top
+  # GA's own toplevel, never BATS_TEST_DIRNAME's → an install's test/ is its own repo
+  top="$(git -C "${GA}" rev-parse --show-toplevel 2>/dev/null || true)"
+  [[ "${top}" -ef "${GA}" ]] \
+    || skip "not a repo checkout root: ${GA} — the sources are listed from git's tracked set"
   while IFS= read -r file; do
     while IFS= read -r stmt; do
       [[ -n "${stmt}" ]] || continue

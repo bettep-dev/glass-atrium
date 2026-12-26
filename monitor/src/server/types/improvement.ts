@@ -492,8 +492,7 @@ export interface ImprovementLearningLogStatusBucket {
 // either: it is recomputed each cycle from the agent's applied-proposal history, so
 // resetting the learning_log status re-parks the row and overwrites its original park
 // timestamp and reason. A capped pattern stays parked until that apply evidence is
-// cleared or scoped; nothing surfaced that fact outside the daemon log before this
-// field existed.
+// cleared or scoped.
 //
 // `capped_patterns` counts capped patterns, NOT every pattern row — a count over the
 // whole table reports a parked loop as parked regardless of whether it is.
@@ -513,11 +512,11 @@ export interface ImprovementApplyCapState {
 // One suppression cause, counted on its own. The buckets exist BECAUSE a single
 // number cannot carry this: the loop suppresses selections through several separate
 // mechanisms with different meanings and different remedies, and a total that adds
-// them together tells an operator something is wrong while hiding what — a worse
-// signal than the single-mechanism count it replaced, not a better one.
+// them together tells an operator something is wrong while hiding what.
 export interface ImprovementSuppressionBucket {
-  // Stable machine key (matches the daemon's transition-reason marker or its
-  // eval_result token). The client keys copy off this, never off `label`.
+  // Stable machine key: the daemon's transition-reason marker or eval_result token, the
+  // monitor's own 'repeat-apply-cap-overwritten', or 'other' for a reason with no marker.
+  // The client keys copy off this, never off `label`.
   cause: string;
   // Short operator-facing name.
   label: string;
@@ -572,7 +571,7 @@ export interface ImprovementLoopSuppressionState {
   // status='identified' rows in total, so the ratio above is readable without a
   // second request. Same ungated scope as the numerator.
   pending_total: number;
-  // F5 — parked rows whose agent is NOT in the registry, and which every other
+  // Parked rows whose agent is NOT in the registry, and which every other
   // count on this payload (all registry-gated) therefore omits. Reported rather
   // than gated away: a capped pattern on a de-registered agent is still parking
   // that agent's loop, and silently dropping it is the failure mode this whole
@@ -598,11 +597,8 @@ export interface ImprovementDormantState {
 // (improvement/suppression-causes.ts getApplyCapRecord).
 export interface ImprovementApplyCapRecord {
   applied_proposals: number;
-  cap: number;
-  // False when the record opens the reason: the cap's own stamp, untouched.
-  is_overwritten: boolean;
   // Operator name of the cause whose opener was stamped over the record; null when the
-  // record is not overwritten or the opening words match no marker.
+  // row's cause is not 'repeat-apply-cap-overwritten' or the opening words match no marker.
   overwritten_by: string | null;
 }
 
@@ -623,9 +619,8 @@ export interface ImprovementLearningLogResponse {
   total_patterns: number; // unfiltered table-wide count
   // Parked-loop state across the registry-scoped table (window-independent).
   apply_cap_state: ImprovementApplyCapState;
-  // Per-mechanism suppression breakdown. apply_cap_state above is ONE of its
-  // buckets, kept as its own field for the banner's headline and for callers that
-  // predate this one.
+  // Per-mechanism suppression breakdown. apply_cap_state above covers two of its parked
+  // buckets, the plain and the overwritten repeat-apply cap, for the banner's headline.
   loop_suppression_state: ImprovementLoopSuppressionState;
   returned: number; // recent rows returned (≤ limit)
   // Status × approval_tier distribution across the whole table (skim card).

@@ -352,7 +352,7 @@ async function handleBacklog(
 }
 
 // Pull the FE-relevant slices out of the JSONB payload · the payload shape varies by cycle.
-// Absent keys degrade to null/undefined rather than throwing · raw_processed is defensively coerced to number | null.
+// Absent keys degrade to null rather than throwing.
 // Exported as a pure helper for direct import in unit tests (mirrors the route module's export convention).
 export function extractBacklog(
   runDate: Date,
@@ -360,15 +360,12 @@ export function extractBacklog(
   proposalFirstSeen: Record<string, string> = {},
 ): WikiBacklog {
   const obj = payload !== null && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
-  const rawProcessed = obj.raw_processed;
   const trueBacklog = obj.true_backlog;
   return {
     run_date: formatDateOnly(runDate),
     dedup_proposals: obj.dedup_proposals ?? null,
     deadlink_dryrun: obj.deadlink_dryrun ?? null,
     deadlink_fixes: obj.deadlink_fixes ?? null,
-    raw_processed:
-      typeof rawProcessed === "number" && Number.isFinite(rawProcessed) ? rawProcessed : null,
     // Daemon-published authoritative backlog count (detect_unprocessed_raw) · do NOT recompute rawCount − summaryCount.
     // A negative value is contractually meaningless · mirrors the FE selectBacklogW (>= 0) guard → degrade to null.
     true_backlog:

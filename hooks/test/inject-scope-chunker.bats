@@ -471,6 +471,17 @@ PY
   }
 }
 
+@test "the shell seam holds every character and byte limit at the core's number" {
+  # The seam runs where python3 does not, so it keeps its own copies: GA_CHUNK_<the core's name>.
+  local core seam
+  core="$(python3 -I -S "${CORE}" --print-limits | sort)"
+  seam="$(bash -c 'source "$1"; for name in ${!GA_CHUNK_*}; do
+    case "${name}" in *_CHARS | *_BYTES) printf "%s=%s\n" "${name#GA_CHUNK_}" "${!name}" ;; esac
+  done' _ "${LIB}" | sort)"
+  [[ -n "${core}" ]] || { echo "the core printed no limit"; return 1; }
+  assert_eq "${seam}" "${core}" "the seam's limits against the core's"
+}
+
 # --- the packing allowance ---------------------------------------------------
 #
 # The allowance decides which H2 sections get re-split at H3, so it is the one number that decides
@@ -660,6 +671,20 @@ mk_stub() {
   }
 }
 
+@test "a project-env-drop.sh that does not parse stops the slot with exit 0" {
+  # The library is in place and has a part 02 to deliver, so only the stop keeps the output empty.
+  mk_file a.md 20 2000
+  mk_registry ag '{"scope":"scoped/a.md","shared":[],"conditional":[]}'
+  mk_stub 02
+  cp "${LIB}" "${CORE}" "${STUB_HOOKS}/lib/"
+  cp "${HOOKS_DIR}/hook-utils.sh" "${STUB_HOOKS}/hook-utils.sh"
+  printf 'if then\n' >"${STUB_HOOKS}/lib/project-env-drop.sh"
+  run --separate-stderr env GA_CHUNK_RULES_ROOT="${ROOT}" GA_CHUNK_SINK="${SINK}" \
+    bash "${STUB}" <<<'{"agent_type":"ag"}'
+  assert_ok
+  assert_eq "${output}" "" "a slot that could not drop the project env must emit nothing"
+}
+
 @test "the stub's row survives an EMPTY PATH" {
   # The same property T-SEAM-3 pins for the library, asked of the one logger that is not in it.
   mk_stub 03
@@ -692,8 +717,8 @@ mk_stub() {
 }
 
 @test "a library whose hook-utils.sh is gone records the abort instead of exiting quiet" {
-  # The stub sources the library inside an `if`, where errexit is off, so a hook-utils.sh that is
-  # absent still leaves ga_chunk_inject defined — and its envelope readers not.
+  # The stub loads the library with errexit off, so an absent hook-utils.sh still
+  # leaves ga_chunk_inject defined — and its envelope readers not.
   mk_file a.md 4 500
   mk_registry ag '{"scope":"scoped/a.md","shared":[],"conditional":[]}'
   mk_stub 04

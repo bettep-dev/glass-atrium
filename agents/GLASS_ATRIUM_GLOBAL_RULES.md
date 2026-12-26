@@ -120,20 +120,25 @@ The canonical rule for what language this system writes in.
 ## Thinking Budget Policy [ALL]
 
 - Reasoning spend is set by the `effort` parameter (max / xhigh / high / medium / low).
-- **Default tier**: a spawn with neither an `agent()` option nor a frontmatter `effort:` key takes its parent session's tier, on every path.
+- **Default tier**: a spawn given no tier by an `agent()` option, an `Agent` call's effort input or a frontmatter `effort:` key runs at a tier the host picks, which these rules do not promise.
+  - The host documents the pick, after any effort of a spawning subagent or skill turn: the session's tier on the session's own model; on any other model that tier does not apply, and the host uses its saved level or default for that model.
+  - An agent sets a spawn's tier only through a surface **Where a tier is set** names.
+  - Read a spawn's tier from the spawn's own record, never from its parent's: a plan, delegation or report cites that tier.
+  - A level on the call overrides the agent's frontmatter `effort:` key for that spawn, an operator's choice included; the **Task-class rule** still bounds when an agent may put one there.
 - **Where a tier is set**, per spawn path:
 
 | Spawn path | Tier surface |
 |---|---|
 | workflow spawn | the `agent()` option, per spawn; it outranks the frontmatter key and the parent tier |
-| manual, unnamed `Agent` call | only the agent's frontmatter `effort:` key, agent-wide: the `Agent` tool takes no per-spawn tier |
-| manual, named `Agent` call (in-process teammate) | no surface: a frontmatter key did not lower a higher parent tier |
+| manual `Agent` call, unnamed or named (in-process teammate) | the call's effort input, per spawn, and the agent's frontmatter `effort:` key, agent-wide; the input outranks the key |
 
 - **Task-class rule**: a **Task-class targets** line alone never justifies setting or changing a spawn's tier.
   - A tier moves for a task-class reason only through a measured per-class decision, `skills/glass-atrium-ops-orchestrator-role.md` → `### Failure Recovery Loop` → **Retry effort escalation**, or a deliberate measurement arm listed in the run's record of its arms.
+  - The frontmatter `effort:` line an operator sets for an agent is the operator's own choice, not a way for an agent to move a tier: this rule does not limit it.
 - **Tiers are per model**: the same level buys a different amount of thinking on each model, so a tier measured on one model is not evidence for another.
-  - A model change — a spawn's or the main session's — moves no tier by itself: the tier in use stays in use, and work does not wait on a measurement.
-    - After a model change, a tier moves only through the **Task-class rule** paths.
+  - A model change — a spawn's or the main session's — moves no level set on a call or in a frontmatter `effort:` key, and work does not wait on a measurement.
+    - A spawn with no level of its own can run at another tier after one: **Default tier**.
+    - After a model change, an agent moves a tier only through the **Task-class rule** paths.
   - Until it is measured on the new model, that tier is unmeasured there: say so wherever a plan, delegation or report cites it as evidence.
 - **Task-class targets**:
   - Effort buys verification depth and edge-case coverage, so verification and brownfield bug fixing target high or above.

@@ -13,7 +13,7 @@ import {
   formatDayRange, formatDecimal, formatInt, formatKstDateTime, formatKstDay, formatPct, getAgentDisplayName,
   getChartIndexAtRatio, getChartTicks, getErrorCopy, getFetchError, getFreshnessVerdict, getRegionSummary,
   getRegionView, getRovingIndex, getRowFocusProps, getSharedFailure, getViewState, getWriterCount, getWriterOpenCount,
-  getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
+  getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionKeyRequest,
   resolveResultMeta, reviewFlagReasons, setViewState, watchViewState,
 } from "../ui.js";
 
@@ -29,7 +29,7 @@ const {
 const ATTRIBUTION_SOURCE_BUDGET_TRUNCATION = 'budget-truncation';
 
 // A bookmarked 'all' window is kept as a wire sentinel (route parseDaysParam accepts only {7,30,90,'all'}).
-// filter.days is the tri-state number {7,30,90} | 'all' → buildSearchUrlO's String(filter.days) serialises it as-is.
+// filter.days is the tri-state number {7,30,90} | 'all' → buildLedgerScopeO's String(filter.days) serialises it as-is.
 const OUTCOME_ALL_PERIOD = 'all';
 
 // task_type — core-outcome-record.md enum (9 values). The backend takes one value per axis → FE single-select.
@@ -153,7 +153,7 @@ const KEYWORD_DEBOUNCE_MS = 300;
 // Distinct agents come from the current page's rows — avoids a discovery request.
 // Agents outside the page do not appear in the dropdown → reselect after paginating.
 
-// result enum → CSS token var name. The tone is decided by the RESULT_META (ui.jsx) SoT — no local result→color map (T-OUT-1).
+// result enum → CSS token var name. The tone is decided by the RESULT_META (ui.jsx) SoT — no local result→color map.
 //   ok/warn/crit/info use same-named tokens; only needs_context (neutral tone) gets accent emphasis by screen convention (a segment outside the 4 KPIs).
 const RESULT_COLOR_VAR = { ok: '--ok', warn: '--warn', crit: '--crit', info: '--info', neutral: '--accent' };
 
@@ -167,21 +167,24 @@ function resultColorVarO(result, closedAt) {
 
 // Optimistic state of the DWC close toggle (mirrors the clauded-docs doc-status-toggle precedent — pending Set + override Map).
 // Split into pure transition functions so the pending lifecycle stays unit-testable.
-//   begin  → enter pending (duplicate clicks are blocked by the caller's guard)
-//   settle → release pending on both success and failure · records an override only when closedAt is present (stays amber on failure)
-const CLOSURE_STATE_EMPTY = { pendingIds: new Set(), closedOverrides: new Map() };
+//   begin  → enter pending (duplicate clicks are blocked by the caller's guard) · drops the last attempt's failure
+//   settle → release pending on both success and failure · closedAt → an override · failure → kept until the row's next attempt
+const CLOSURE_STATE_EMPTY = { pendingIds: new Set(), closedOverrides: new Map(), failures: new Map() };
 
 function buildClosureState(state, action) {
   const pendingIds = new Set(state.pendingIds);
   const closedOverrides = new Map(state.closedOverrides);
+  const failures = new Map(state.failures);
   if (action.type === 'begin') {
     pendingIds.add(action.id);
-    return { pendingIds, closedOverrides };
+    failures.delete(action.id);
+    return { pendingIds, closedOverrides, failures };
   }
   if (action.type === 'settle') {
     pendingIds.delete(action.id);
     if (action.closedAt) closedOverrides.set(action.id, action.closedAt);
-    return { pendingIds, closedOverrides };
+    if (action.failure) failures.set(action.id, action.failure);
+    return { pendingIds, closedOverrides, failures };
   }
   return state;
 }
@@ -192,7 +195,7 @@ function toneFromColorVarO(colorVar) {
   return (t === 'ok' || t === 'warn' || t === 'crit' || t === 'info') ? t : 'neutral';
 }
 
-// The 4 KPI buckets — labels/colours/symbols derived from the RESULT_META SoT (local duplicate map removed, T-OUT-1).
+// The 4 KPI buckets — labels/colours/symbols derived from the RESULT_META SoT.
 const ANALYTICS_KPI_ORDER = ['done', 'done_with_concerns', 'blocked', 'fail'];
 
 // Attribution Health constants — the 4-category breakdown of /api/outcomes/attribution-daily (sum-complete, colour-blind-safe dual encoding).
@@ -326,7 +329,7 @@ async function fetchAttentionO(days, signal) {
   };
 }
 
-// Raw event log of the self-improvement daemon cycle — moved here from the Learning screen (operational data, not an aggregate signal).
+// Raw event log of the self-improvement daemon cycle (operational data, not an aggregate signal).
 //   Owning endpoint: /api/improvement/loop-events (core.autoagent_loop_events per-cycle stage stream).
 const LOOP_EVENTS_URL = '/api/improvement/loop-events?limit=50';
 
@@ -412,7 +415,7 @@ function ScreenOutcomes() {
   // Needs-you population — reads the server attention predicate (needs_attention) as-is. limit=1 → only total is consumed.
   const [attentionState, setAttentionState] = useStateO(INITIAL_REGION_STATE);
 
-  // Loop-events raw log — moved from Learning (operational data). All-time, independent of the period → depends only on refreshTick.
+  // Loop-events raw log (operational data). All-time, independent of the period → depends only on refreshTick.
   const [loopEventsState, setLoopEventsState] = useStateO(INITIAL_REGION_STATE);
 
   // Detail modal — active row + body_md (optional).
@@ -426,10 +429,10 @@ function ScreenOutcomes() {
   const [asOfAt, setAsOfAt] = useStateO(null);
   const markFreshO = useCallbackO(() => setAsOfAt(new Date().toISOString()), []);
 
-  // T13 (O2) — canonical agent facet source (registry-gated /api/agents/summary).
+  // Canonical agent facet source (registry-gated /api/agents/summary).
   const [canonicalAgentsState, setCanonicalAgentsState] = useStateO(INITIAL_REGION_STATE);
 
-  // T7 (O2) — forensic 'show all' toggle: lifts the server registry gate via the include_all parameter.
+  // Forensic 'show all' toggle: lifts the server registry gate via the include_all parameter.
   const [includeAll, setIncludeAll] = useStateO(() => readViewFromHashO().includeAll);
 
   // DWC close toggle state — reflected immediately before the server responds (optimistic) + blocks duplicate in-flight PATCHes.
@@ -439,16 +442,15 @@ function ScreenOutcomes() {
     if (closureState.pendingIds.has(id)) return;
     setClosureState((prev) => buildClosureState(prev, { type: 'begin', id }));
     let closedAt = null;
+    let failure = null;
     try {
-      const res = await fetch(`/api/outcomes/${id}/close`, { method: 'PATCH', headers: { Accept: 'application/json' } });
-      if (res.ok) {
-        const body = await res.json();
-        closedAt = body && body.closed_at ? body.closed_at : null;
-      }
-    } catch (_e) {
-      // Network failure → no override recorded = the row stays amber (blocks a false closed display).
+      closedAt = (await fetchJsonO(`/api/outcomes/${id}/close`, undefined, 'PATCH'))?.closed_at;
+      if (!closedAt) failure = 'The answer named no closing time.';
+    } catch (err) {
+      failure = errorMessage(err);
     }
-    setClosureState((prev) => buildClosureState(prev, { type: 'settle', id, closedAt }));
+    // no closedAt → no override: the row stays open rather than reading closed on a guess
+    setClosureState((prev) => buildClosureState(prev, { type: 'settle', id, closedAt, failure }));
   }, [closureState.pendingIds]);
 
   const filterAbortRef = useRefO(null);
@@ -503,6 +505,9 @@ function ScreenOutcomes() {
     setPage(0);
   }, []);
 
+  // the key both ledger reads hold their rows under → Needs-you never joins rows read for two different choices
+  const ledgerScope = buildLedgerScopeO(filter, includeAll);
+
   // Explorer fetch — reruns on filter / sort / page / refresh changes.
   useEffectO(() => {
     const searchUrl = buildSearchUrlO(filter, sort, page, PAGE_LIMIT_DEFAULT, includeAll);
@@ -510,7 +515,7 @@ function ScreenOutcomes() {
     filterAbortRef.current?.abort();
     filterAbortRef.current = ctrl;
 
-    setSearchState((s) => putRegionRequest(s, searchUrl, ctrl));
+    setSearchState((s) => putRegionKeyRequest(s, ledgerScope, ctrl));
 
     fetchJsonO(searchUrl, ctrl.signal)
       .then((data) => {
@@ -529,7 +534,7 @@ function ScreenOutcomes() {
 
   // Independent of page — Needs-you is the same whole-window set on every page, so it is not re-requested on a page hop.
   useEffectO(() => {
-    return runRegionFetchO(setNeedsYouState, buildNeedsYouUrlO(filter, sort, PAGE_LIMIT_DEFAULT, includeAll));
+    return runRegionFetchO(setNeedsYouState, buildNeedsYouUrlO(filter, sort, PAGE_LIMIT_DEFAULT, includeAll), { key: ledgerScope });
   }, [filter, sort, refreshTick, includeAll]);
 
   // Analysis fetch — reruns on window change. Separate AbortController → independent of the explorer wave.
@@ -557,8 +562,8 @@ function ScreenOutcomes() {
     return runRegionFetchO(setLoopEventsState, LOOP_EVENTS_URL, { onData: markFreshO });
   }, [refreshTick]);
 
-  // T13 (O2) — canonical agent facet source fetch. The server registry-gates the record log
-  // (T7), so the agent facet lists the registry set (not the page rows). The source is
+  // Canonical agent facet source fetch. The server registry-gates the record log,
+  // so the agent facet lists the registry set (not the page rows). The source is
   // /api/agents/summary (registry-gated · activity-scoped) — a wide 90d window + the maximum limit
   // cover the active registry. Failure → empty facet (graceful · the 'All' option always stays).
   // Independent of the explorer filters → stable across pagination and period changes.
@@ -573,7 +578,8 @@ function ScreenOutcomes() {
       onData: markFreshO,
       load: (_url, signal) => fetchAttentionO(analyticsPeriod, signal),
     });
-  }, [analyticsPeriod, refreshTick]);
+    // a landed close → read again: a flagged record still counts once closed, which only the server's predicate settles
+  }, [analyticsPeriod, refreshTick, closureState.closedOverrides.size]);
 
   // Detail fetch — reacts to the active row changing on modal open / nav.
   useEffectO(() => {
@@ -615,7 +621,7 @@ function ScreenOutcomes() {
   // drawer Prev/Next + counter walk the grouped order the ledger draws, not the search order
   const displayRows = getLedgerDisplayRowsO(buildLedgerSectionsO(rows, closureState, ledgerNeedsYou, needsYouCap));
 
-  // T13 (O2) — facet options built from the canonical registry set instead of the current page rows
+  // Facet options built from the canonical registry set, not the current page rows
   // (stable across pagination). The registry source is the agent_ids of the /api/agents/summary response.
   const canonicalAgentKeys = useMemoO(
     () => extractCanonicalAgentIdsO(canonicalAgentsState.status === 'ready' ? canonicalAgentsState.data : null),
@@ -713,7 +719,7 @@ function ScreenOutcomes() {
           needsYou={ledgerNeedsYou}
           needsYouCap={needsYouCap}
           onToggleNeedsYou={() => setNeedsYouExpanded((isExpanded) => !isExpanded)}
-          closure={{ pendingIds: closureState.pendingIds, closedOverrides: closureState.closedOverrides, onMarkClosed: markClosedO }}
+          closure={{ ...closureState, onMarkClosed: markClosedO }}
         />
       </div>
 
@@ -748,7 +754,7 @@ function ScreenOutcomes() {
         </Stack>
       </Disclosure>
 
-      {/* Raw daemon cycle event log moved from Learning — operational data (not an aggregate signal · W3-T3/T7). */}
+      {/* Raw daemon cycle event log — operational data, not an aggregate signal. */}
       <Disclosure kind="detail" title="Learning-run events" sub={loopEventsSummaryO(loopEventsState)} isFlush className="mt-section">
         <LoopEventsRegion state={loopEventsState} {...regionRetry}/>
       </Disclosure>
@@ -862,7 +868,7 @@ const REGION_CARD_IDS = {
   ledger: 'outcomes-ledger',
 };
 
-// Status band — 4 tiles. Values are welded to their population and window, and tone rides only on the glyph (39578 §D-§E).
+// Status band — 4 tiles. Values are welded to their population and window, and tone rides only on the glyph.
 
 // Tile tone/value computation — the threshold verdict comes only from the shared SoT (ui.jsx's outcomeShareTone); no second rule here.
 // If the population is low-N, the tone claim is dropped (neutral) — one case in a small sample must not look crit.
@@ -1613,7 +1619,7 @@ function AttributionLegend() {
         const meta = ATTRIBUTION_CATEGORY_META[key];
         return (
           <span key={key} className="flex items-center gap-label-inline">
-            {/* Unified legend dot size — w-2 h-2 (shared across screens, W3-T7). */}
+            {/* Unified legend dot size — w-2 h-2 (shared across screens). */}
             <span
               className="w-2 h-2 rounded-sm inline-flex items-center justify-center"
               style={{ background: `rgb(var(${meta.colorVar}))` }}
@@ -1638,9 +1644,8 @@ function AttributionLegend() {
 
 // ----- Channel liveness (recording channel watch) --------------------------------------
 // /api/outcomes/channel-liveness — points out a recording channel going quiet before a person notices.
-// A channel that carried most outcomes dropped to 0 and was left that way for over a day, and the gap
-// read as a quality drop on the dashboard. The verdict (eligible/alerting) and thresholds all come from the server response,
-// and the card recomputes no figure — so it shares the one definition used by doctor §16.
+// Unwatched, a quiet channel reads as a quality drop on the dashboard. The verdict (eligible/alerting) and thresholds all
+// come from the server response, and the card recomputes no figure — so it shares the one definition doctor uses.
 
 function ChannelLivenessBlock({ state, onRetry, shared }) {
   const badge = getChannelLivenessBadgeO(state);
@@ -1853,10 +1858,10 @@ function isTaskTypeFailingO(row) {
     && outcomeShareTone(row.verified_fail, total, OUTCOME_BREAKAGE_CRIT_SHARE, 'crit') === 'crit';
 }
 
-// ----- 9-type × grader_verdict cross (F16) ------------------------------------
+// ----- 9-type × grader_verdict cross ------------------------------------
 // cross-analysis task_type_grader_breakdown — 9 fixed server rows (task_type enum order).
 // by_design_unverified (review/diagnosis/doc/cleanup) group split off — mixing the types the grader skips as unverified
-// by design with measured types would be misread as a quality signal (R07).
+// by design with measured types would be misread as a quality signal.
 // Bar width ∝ row sum/max (volume) · inner split = grader bucket composition (colour = bucket card SoT).
 function TaskTypeGraderCrosstabO({ rows }) {
   if (!Array.isArray(rows) || rows.length === 0) return null;
@@ -2319,7 +2324,7 @@ function isNeedsYouRowO(row, closedAt) {
 }
 
 // [Needs you, Routine] sections. An empty section is not rendered, heading included (so an empty spot does not read as 0).
-// With windowNeedsYou, Needs-you is the whole-window query result; without it, it falls back to splitting this page.
+// Needs-you = the window query's rows, then this page's own that the query's row limit left out; no window query → this page's split alone.
 // needsYouCap → Needs-you shows its first N rows and counts the rest in hiddenCount; null shows all.
 function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null) {
   const pageNeedsYou = [];
@@ -2328,14 +2333,17 @@ function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null)
     const closedAt = closure?.closedOverrides.get(row.id) ?? row.closed_at ?? null;
     (isNeedsYouRowO(row, closedAt) ? pageNeedsYou : routine).push(row);
   }
-  windowNeedsYou = windowNeedsYou && applyClosureToWindowO(windowNeedsYou, rows, closure);
-  const allNeedsYouRows = windowNeedsYou ? windowNeedsYou.rows : pageNeedsYou;
+  const openWindow = applyClosureToWindowO(windowNeedsYou ?? { rows: [], total: 0 }, rows, closure);
+  const windowIds = new Set(openWindow.rows.map((row) => row.id));
+  const allNeedsYouRows = [...openWindow.rows, ...pageNeedsYou.filter((row) => !windowIds.has(row.id))];
   const needsYouRows = needsYouCap == null ? allNeedsYouRows : allNeedsYouRows.slice(0, needsYouCap);
   const hiddenCount = allNeedsYouRows.length - needsYouRows.length;
-  const needsYouTotal = windowNeedsYou ? windowNeedsYou.total : allNeedsYouRows.length;
-  // shown of total → Needs you counts its window, Routine only this page
+  // the two reads may land apart → the total never reads below the rows held
+  const needsYouTotal = Math.max(openWindow.total, allNeedsYouRows.length);
+  // shown of total → Needs you counts its window, or this page while no window query stands behind it; Routine only this page
+  const needsYouReach = windowNeedsYou ? '' : ' on this page';
   return [
-    { key: 'needs-you', label: 'Needs you', heading: `Needs you · ${formatIntO(needsYouRows.length)} of ${formatIntO(needsYouTotal)}`, rows: needsYouRows, hiddenCount, anchorId: LEDGER_NEEDS_YOU_ID },
+    { key: 'needs-you', label: 'Needs you', heading: `Needs you · ${formatIntO(needsYouRows.length)} of ${formatIntO(needsYouTotal)}${needsYouReach}`, rows: needsYouRows, hiddenCount, anchorId: LEDGER_NEEDS_YOU_ID },
     { key: 'routine',   label: 'Routine',   heading: `Routine · ${formatIntO(routine.length)} of ${formatIntO(rows.length)} on this page`, rows: routine, hiddenCount: 0 },
   ];
 }
@@ -2377,8 +2385,12 @@ function ResultTable({ rows, sort, onSortChange, onRowClick, closure, needsYou, 
   });
   const getRows = (view) => sections.flatMap((section, sectionIndex) => (section.rows.length === 0 ? [] : [
     <LedgerGroupRowO key={`group-${section.key}`} section={section} view={view}/>,
-    ...section.rows.map((row, i) => <ResultTableRow key={row.id} row={row} view={view} onRowClick={onRowClick} closure={closure}
-      isRoutine={section.key === 'routine'} focusProps={getFocusProps(row, rowStarts[sectionIndex] + i)}/>),
+    ...section.rows.flatMap((row, i) => [
+      <ResultTableRow key={row.id} row={row} view={view} onRowClick={onRowClick} closure={closure}
+        isRoutine={section.key === 'routine'} focusProps={getFocusProps(row, rowStarts[sectionIndex] + i)}/>,
+      !row.closed_at && closure?.failures?.has(row.id)
+        && <CloseFailureRowO key={`close-failure-${row.id}`} failure={closure.failures.get(row.id)} view={view}/>,
+    ]),
     section.key === 'needs-you' && <NeedsYouToggleRowO key={`toggle-${section.key}`} section={section} view={view}
       isCapped={needsYouCap != null} onToggle={onToggleNeedsYou}/>,
   ]));
@@ -2517,7 +2529,7 @@ function QaScoreDotsO({ qaScore }) {
 function ResultTableRow({ row, view, onRowClick, closure, isRoutine = false, focusProps }) {
   const ts      = formatTimestampO(row.record_ts);
   const summary  = row.summary || '';
-  // result tone/icon/label = RESULT_META SoT (T-OUT-1 — local result→color map removed, colour-blind-safe dual encoding).
+  // result tone/icon/label = RESULT_META SoT (colour-blind-safe dual encoding).
   // closedAt = optimistic override first → shows closed immediately even before the server response arrives.
   const closedAt    = closure?.closedOverrides.get(row.id) ?? row.closed_at ?? null;
   const resultMeta  = resolveResultMeta(row.result, closedAt);
@@ -2585,6 +2597,18 @@ function CloseCaveatActionO({ rowId, isClosing, onClose }) {
       {isClosing ? 'Closing…' : 'Close caveat'}
     </QuietButton>
   }/>;
+}
+
+// The line under a record whose close failed: what happened, the next step, the raw answer behind Details.
+function CloseFailureRowO({ failure, view }) {
+  const { next, detail } = getErrorCopy(failure, 'the close');
+  return (
+    <TableRow view={view}>
+      <TableCell view={view} kind="span">
+        <AlertCard surface="bare" title="Couldn't close this caveat." body={next} details={detail}/>
+      </TableCell>
+    </TableRow>
+  );
 }
 
 const SUMMARY_WIDE_STYLE_O = Object.freeze({ width: '100%', maxWidth: 0 });
@@ -2691,7 +2715,7 @@ function DetailMetadata({ row, detail, recordFields = [] }) {
 }
 
 /**
- * Drawer facts in reading order, an absent fact left out (spec §6: a detail list, not a table cell).
+ * Drawer facts in reading order, an absent fact left out (a detail list, not a table cell).
  * evaluative_signal / metric_type exist only on the /api/outcomes/:id detail response → absent until it loads.
  */
 function getDetailFactsO(row, detail, recordFields) {
@@ -2757,7 +2781,7 @@ function QaScoreFactO({ qaScore }) {
   );
 }
 
-// Narrative area (S2 narrative) — lesson (the author's distilled pattern) + body_md (full text). After identity/figures, before references.
+// Narrative area — lesson (the author's distilled pattern) + body_md (full text). After identity/figures, before references.
 function DetailNarrative({ row, detailState, markdown }) {
   const { lesson, body } = splitLessonO(dropAbsentSectionsO(markdown));
   const lessonText = lesson || row?.lesson;
@@ -2785,7 +2809,7 @@ function splitLessonO(markdown) {
 // Fields the drawer already shows — title (agent/type/result) and references (cid).
 const RECORD_FIELDS_SHOWN_ELSEWHERE = new Set(['Agent', 'Task type', 'Result', 'Correlation ID']);
 
-// body_md '## Heading' section holding only a recorder placeholder → left out (spec §6: an absent fact is omitted)
+// body_md '## Heading' section holding only a recorder placeholder → left out
 function dropAbsentSectionsO(markdown) {
   return markdown.replace(/^##[ \t]+[^\n]*\n([\s\S]*?)(?=^#{1,2}\s|(?![\s\S]))/gm, (section, body) => (isAbsentRecordValueO(body) ? '' : section)).trim();
 }
@@ -2808,7 +2832,7 @@ function isAbsentRecordValueO(value) {
   return RECORDER_PLACEHOLDERS_O.has(value.trim().toLowerCase()) || !hasFieldValue(value);
 }
 
-// path-valued record fields → machine strings (spec §2 family rule); Files one path per line (spec §6)
+// path-valued record fields → machine strings; Files one path per line
 function getRecordFactO(label, value) {
   if (label === 'Tool use') return { label, value: formatToolUseO(value) };
   if (label === 'Style Ref') return { label, value, isMachine: true };
@@ -2882,7 +2906,25 @@ function sanitizeMarkdownToHtmlO(markdown) {
   } catch (_e) {
     return null;
   }
-  return purifier.sanitize(raw, getBodySanitizeConfigO());
+  const body = purifier.sanitize(raw, { ...getBodySanitizeConfigO(), RETURN_DOM: true });
+  setBodyLinksO(body);
+  return body.innerHTML;
+}
+
+/**
+ * Following a body link never takes the monitor's own tab.
+ * - an address with no scheme (#notes, src/app.ts) → its words alone: a body has no ids to jump to, and the shell reads # as a screen
+ * - any other → a tab of its own, noopener so that page gets no handle on this one
+ */
+function setBodyLinksO(body) {
+  for (const link of body.querySelectorAll('a, [href]')) {
+    if (/^[a-z][a-z\d+.-]*:/i.test(link.getAttribute('href') ?? '')) {
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+    } else {
+      link.replaceWith(...link.childNodes);
+    }
+  }
 }
 
 // the shared viewer config + no style tag or attribute → nothing paints outside the drawer, which has no style containment;
@@ -3020,7 +3062,7 @@ function setOptionalAxesO(params, filter) {
   }
 }
 
-// T7 (O2) forensic 'show all' — include_all=1 lifts the server registry gate and returns the whole
+// Forensic 'show all' — include_all=1 lifts the server registry gate and returns the whole
 // all-records view (de-registered / sentinels included). Pure param setter
 // (mirrors setOptionalAxesO): set only when the toggle is on, idempotent, no side-channel state.
 // off → param omitted → the server applies the default registry gate.
@@ -3029,14 +3071,18 @@ function setIncludeAllParamO(params, includeAll) {
   return params;
 }
 
+// The records a ledger read matches: window, filters, registry scope — page and sort only slice and order them.
+function buildLedgerScopeO(filter, includeAll) {
+  const params = new URLSearchParams({ days: String(filter.days) });
+  setOptionalAxesO(params, filter);
+  return setIncludeAllParamO(params, includeAll).toString();
+}
+
 function buildSearchUrlO(filter, sort, page, limit, includeAll) {
-  const params = new URLSearchParams();
-  params.set('days',   String(filter.days));
+  const params = new URLSearchParams(buildLedgerScopeO(filter, includeAll));
   params.set('limit',  String(limit));
   params.set('offset', String(page * limit));
   params.set('sort',   sort);
-  setOptionalAxesO(params, filter);
-  setIncludeAllParamO(params, includeAll);
   return `/api/outcomes/search?${params.toString()}`;
 }
 
@@ -3045,9 +3091,8 @@ function buildNeedsYouUrlO(filter, sort, limit, includeAll) {
   return `${buildSearchUrlO(filter, sort, 0, limit, includeAll)}&needs_attention=true`;
 }
 
-// T13 (O2) — builds agent facet options from the canonical registry set (not derived from
-// the current page rows · the old collectDistinctAgentsO was page-scoped, so the dropdown
-// wobbled on every pagination). Pure: canonical keys in → sorted, de-duplicated non-empty option values out.
+// Builds agent facet options from the canonical registry set, not the current page rows, so the dropdown
+// holds still across pagination. Pure: canonical keys in → sorted, de-duplicated non-empty option values out.
 // Empty/absent input → [] (the facet shows only 'All').
 function buildAgentFacetOptionsO(canonicalKeys) {
   if (!Array.isArray(canonicalKeys)) return [];
@@ -3069,22 +3114,23 @@ function extractCanonicalAgentIdsO(summaryData) {
   return out;
 }
 
-async function fetchJsonO(url, signal) {
-  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
+async function fetchJsonO(url, signal, method = 'GET') {
+  const res = await fetch(url, { method, signal, headers: { Accept: 'application/json' } });
   if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
 /**
- * One region fetch wave keyed by its URL — held data stays on screen until the answer settles.
+ * One region fetch wave — a refresh of the same key keeps held data on screen until the answer settles, another key drops it.
+ * @param options.key - names what was asked for; defaults to url — pass it where url also carries an order or a page
  * @param options.mapData - payload → region data
  * @param options.onData - runs only when this wave's answer lands (e.g. advancing the stamp time)
  * @param options.load - reads the wave's payload; defaults to one JSON fetch of url
  * @returns cleanup that aborts the wave; a superseded or aborted wave never lands
  */
-function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {}) {
+function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO, key = url } = {}) {
   const ctrl = new AbortController();
-  setter((s) => putRegionRequest(s, url, ctrl));
+  setter((s) => putRegionKeyRequest(s, key, ctrl));
 
   load(url, ctrl.signal)
     .then((data) => {
@@ -3115,7 +3161,6 @@ function handleErrorO(err, setter) {
 }
 
 
-// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation dropped. Inherits the promoted negative/NaN → '—' guard.
 const formatIntO = formatInt;
 const formatPctO = formatPct;
 const formatDecimalO = formatDecimal;
@@ -3226,8 +3271,7 @@ function buildAnalyticsDataO(overall) {
 }
 
 // cross-analysis by_agent_result (a single GROUP BY (agent, result)) → stacked rows per agent.
-// Replaces the old per-result top-10 4-list stitch (which silently dropped agents #11↓ = an approximation) —
-// the server returns every result for all canonical agents in one query, so per-agent totals match exactly.
+// The server returns every result for all canonical agents in one query, so per-agent totals match exactly.
 // Results outside resultOrder (4 KPIs), such as needs_context, are not stacked → excluded from total/byResult (bar sums to 100%).
 // reconstructed = accumulated reconstructed_count (synthetic recovery rows) — splits the headline to writer-emitted (total-reconstructed).
 // Returns: total desc top-N (all when topN is omitted).
@@ -3250,7 +3294,7 @@ function buildAgentStackO(byAgentResult, resultOrder, topN) {
     .slice(0, topN);
 }
 
-// cross-analysis cells[] (12 cells) → confidence×metric_pass lookup map + totals (P2 polar-mismatch cross-tab).
+// cross-analysis cells[] (12 cells) → confidence×metric_pass lookup map + totals (polar-mismatch cross-tab).
 // Returns: { byCell:{ 'high|true': {count,isPolar}, ... }, total, polarTotal } — null/missing cells are filled with 0.
 function buildCrosstabO(cells) {
   const byCell = {};

@@ -1,19 +1,19 @@
-// Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls) of answers and of the monitor's
-// withdrawal notices, ack (first valid ack wins),
-// withdraw (only an item the session posted itself), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
+// Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls) of answers and of withdrawal
+// notices (the monitor's or the owner's), ack (first valid ack wins),
+// withdraw (never an owner message, a relay, an answer the owner sent on or a permission prompt), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
 // Each transaction locks the caller's registry row before touching item rows (registry.ts lock order).
 
 import { randomUUID } from "node:crypto";
 
-import type { Prisma, QueueItemKind, QueueItemStatus } from "../../generated/prisma/client.js";
+import type { Prisma, QueueItem, QueueItemStatus } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import { QueueRequestError } from "./errors.js";
-import { type LockedSession, type WaitingCount, getClaimableWhere, getWaitingCount, lockSession } from "./registry.js";
+import { type LockedSession, type WaitingCount, getClaimableWhere, getWaitingCount, isNoticeDelivery, lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 
 export const PULL = {
-  // The session fetches then acks right after a pull → a missed window means the process died mid-turn
+  // The session fetches then acks right after a pull → a missed window means the reply was lost or the process died mid-turn
   ACK_WINDOW_MS: 10 * 60_000,
   // Bounded claim per call; the CLI pulls again while items remain
   BATCH_LIMIT: 20,
@@ -47,8 +47,8 @@ export interface WaitPoll {
 const lastWaitPollAt = new Map<string, number>();
 
 /**
- * Claims the caller's own answered items and monitor withdrawal notices (route pull), one Delivery row per claimed item.
- * @param wait - present for a wait poll: refused with 409 unless the row is live for its pid; accepted → the session is waiting
+ * Claims the caller's own answered items and withdrawal notices (route pull), one Delivery row per claimed item.
+ * @param wait - present for a wait poll: refused with 409 unless the row is live for its pid; accepted → the session is waiting; a waking read (registry.ts → ClaimableRead)
  */
 export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Promise<PullClaim[]> {
   const claims = await getPrisma().$transaction(async (tx) => {
@@ -56,7 +56,7 @@ export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Pro
     if (wait !== undefined) assertLiveFor(session, wait.pid);
     const sentAt = new Date();
     const items = await tx.queueItem.findMany({
-      where: getClaimableWhere(sessionId, sentAt),
+      where: await getClaimableWhere(tx, sessionId, sentAt, wait === undefined ? "plain" : "wake"),
       orderBy: { queuePosition: "asc" },
       take: PULL.BATCH_LIMIT,
       select: { id: true, nextAttempt: true, status: true },
@@ -72,22 +72,22 @@ export async function claimPendingItems(sessionId: string, wait?: WaitPoll): Pro
   return claims;
 }
 
-/** The items the caller's pull would claim, as the listener sees them. */
+/** The items the caller's wait poll would claim, as the listener sees them. */
 export interface PendingCount extends WaitingCount {
   /** ascending, the first ANSWERED_IDS_LIMIT → the listener keys its announce bound on the set, not the count */
   answeredItemIds: number[];
 }
 
 /**
- * Counts the caller's own claimable items (answers, owner messages, relays and monitor notices) without claiming any — the harness listener's poll.
+ * Counts the caller's own claimable items (answers, owner messages, relays and withdrawal notices) without claiming any — the harness listener's poll.
  * Refused with 409 unless the row is live for the poll's pid; accepted → the session is waiting, as after a wait poll.
  */
 export async function getPendingCount(sessionId: string, poll: WaitPoll): Promise<PendingCount> {
   const pending = await getPrisma().$transaction(async (tx) => {
     assertLiveFor(await lockOwnSession(tx, sessionId), poll.pid);
     const now = new Date();
-    const count = await getWaitingCount(tx, sessionId, now);
-    const rows = await tx.queueItem.findMany({ where: getClaimableWhere(sessionId, now), orderBy: { id: "asc" }, take: ANSWERED_IDS_LIMIT, select: { id: true } });
+    const count = await getWaitingCount(tx, sessionId, now, "wake");
+    const rows = await tx.queueItem.findMany({ where: await getClaimableWhere(tx, sessionId, now, "wake"), orderBy: { id: "asc" }, take: ANSWERED_IDS_LIMIT, select: { id: true } });
     return { ...count, answeredItemIds: rows.map((row) => Number(row.id)) };
   });
   putWaitPoll(sessionId, Date.now());
@@ -108,14 +108,17 @@ export async function ackItem(itemId: number, sessionId: string, msgId: string):
   return getPrisma().$transaction(async (tx) => {
     await lockOwnSession(tx, sessionId);
     await assertOwnItem(tx, itemId, sessionId);
-    const delivery = await tx.queueDelivery.findFirst({ where: { msgId, itemId: BigInt(itemId) }, select: { id: true, result: true } });
+    const delivery = await tx.queueDelivery.findFirst({
+      where: { msgId, itemId: BigInt(itemId) },
+      select: { id: true, attempt: true, result: true, item: { select: { nextAttempt: true } } },
+    });
     if (delivery === null) throw new QueueRequestError(404, "unknown_msg_id", "msg id belongs to no delivery of this item");
     const now = new Date();
     const moved = await tx.queueItem.updateMany({
       where: { id: BigInt(itemId), status: { in: ACKABLE } },
       data: { status: "delivered", deliveredAt: now },
     });
-    if (moved.count === 0) return ackNotice(tx, itemId, delivery.id, now);
+    if (moved.count === 0) return isNoticeDelivery(delivery) ? ackNotice(tx, itemId, delivery.id, now) : "already_handled";
     // an aborted resume row keeps its result → the abort-reason CHECK pairs reason with aborted
     if (delivery.result !== "aborted") {
       await tx.queueDelivery.update({ where: { id: delivery.id }, data: { result: "acked", receiptAt: now } });
@@ -128,19 +131,27 @@ export async function ackItem(itemId: number, sessionId: string, msgId: string):
 export async function withdrawItem(itemId: number, sessionId: string): Promise<void> {
   const requestId = await getPrisma().$transaction(async (tx) => {
     await lockOwnSession(tx, sessionId);
-    const { status, secretRequestId, ...origin } = await assertOwnItem(tx, itemId, sessionId);
-    const foreignName = getForeignName(origin);
-    if (foreignName !== null) throw new QueueRequestError(409, "not_withdrawable", `a ${foreignName} cannot be withdrawn by its session`);
+    const item = await assertOwnItem(tx, itemId, sessionId);
+    const receivedAs = getReceivedName(item);
+    if (receivedAs !== null) throw new QueueRequestError(409, "not_withdrawable", `${receivedAs} cannot be withdrawn by its session`);
     const moved = await tx.queueItem.updateMany({
       where: { id: BigInt(itemId), status: { in: WITHDRAWABLE } },
       data: { status: "withdrawn" },
     });
-    if (moved.count === 0) await throwNotWithdrawable(tx, itemId, status);
-    return secretRequestId;
+    if (moved.count === 0) await throwNotWithdrawable(tx, itemId, item.status);
+    return item.secretRequestId;
   });
   if (requestId !== null && secretRequests.delete(requestId)) {
     logger.info({ itemId, requestId }, "scan approval request withdrawn by its session — removed from the store");
   }
+}
+
+/** What the session received and never asked for, so it has nothing to withdraw; null for its own decision or report. */
+function getReceivedName({ kind, sentOnFromId, promptReportId }: Pick<QueueItem, "kind" | "sentOnFromId" | "promptReportId">): string | null {
+  if (promptReportId !== null) return "a permission prompt shown by the monitor";
+  if (kind === "message") return "an owner message";
+  if (kind === "relay") return "a relay";
+  return sentOnFromId === null ? null : "an answer the owner sent on";
 }
 
 // Lapsed entries dropped on each write → the map holds only sessions polled within the window
@@ -151,17 +162,13 @@ function putWaitPoll(sessionId: string, nowMs: number): void {
 
 // A notice stays withdrawn → its first ack stamps it delivered (never claimable again) and settles that pull row
 async function ackNotice(tx: Prisma.TransactionClient, itemId: number, deliveryId: bigint, now: Date): Promise<AckResult> {
-  const stamped = await tx.queueItem.updateMany({ where: { id: BigInt(itemId), withdrawReason: { not: null }, deliveredAt: null }, data: { deliveredAt: now } });
+  const stamped = await tx.queueItem.updateMany({
+    where: { id: BigInt(itemId), withdrawReason: { not: null }, deliveredAt: null },
+    data: { deliveredAt: now },
+  });
   if (stamped.count === 0) return "already_handled";
   await tx.queueDelivery.update({ where: { id: deliveryId }, data: { result: "acked", receiptAt: now } });
   return "first";
-}
-
-// What the refusal calls an item another party put on the session; null → the session's own post
-function getForeignName(item: { kind: QueueItemKind; promptReportId: string | null }): string | null {
-  if (item.promptReportId !== null) return "permission prompt shown by the monitor";
-  if (item.kind === "message") return "owner message";
-  return item.kind === "relay" ? "relay" : null;
 }
 
 // Re-read after the guarded write missed → a monitor withdrawal committed meanwhile is named, not reported as the earlier read's state
@@ -203,8 +210,11 @@ async function assertOwnItem(
   tx: Prisma.TransactionClient,
   itemId: number,
   sessionId: string,
-): Promise<{ status: QueueItemStatus; kind: QueueItemKind; secretRequestId: string | null; promptReportId: string | null }> {
-  const item = await tx.queueItem.findFirst({ where: { id: BigInt(itemId), sessionId }, select: { status: true, kind: true, secretRequestId: true, promptReportId: true } });
+): Promise<Pick<QueueItem, "status" | "kind" | "secretRequestId" | "sentOnFromId" | "promptReportId">> {
+  const item = await tx.queueItem.findFirst({
+    where: { id: BigInt(itemId), sessionId },
+    select: { status: true, kind: true, secretRequestId: true, sentOnFromId: true, promptReportId: true },
+  });
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found for this session");
   return item;
 }

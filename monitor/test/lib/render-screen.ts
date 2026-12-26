@@ -352,6 +352,11 @@ export function findNodes(
   );
 }
 
+/** The ⓘ an empty state holds its sentence behind; the sentence is the node's `title`. */
+export function isEmptyStateInfo(node: RenderedNode): boolean {
+  return node.type === "button" && node.props["aria-label"] === "More information";
+}
+
 export function collectText(node: RenderedNode | string | null): string {
   if (node === null) {
     return "";

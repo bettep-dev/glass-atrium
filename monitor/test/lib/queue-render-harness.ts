@@ -888,10 +888,11 @@ export async function tickSessions(page: Page, names: string[]): Promise<void> {
   for (const name of names) await page.getByLabel(`Select ${name}`).check();
 }
 
-// Orders is on screen at rest → ticking is all it takes to address it and scope its thread
+// Orders is on screen at rest → ticking is all it takes to address it and scope its thread; an empty thread says Loading until the ticks' answer lands
 export async function tickOrdersTo(page: Page, names: string[]): Promise<void> {
   await tickSessions(page, names);
   await page.locator(".queue-thread").waitFor();
+  await page.getByText("Loading orders…").waitFor({ state: "detached" });
   await waitForImages(page);
 }
 

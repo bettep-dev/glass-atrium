@@ -136,7 +136,8 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   local sentence count
   for sentence in \
     "The monitor refuses a session name that claims the owner, the system, the monitor or a verified party, copies the page's own words or looks like a session id; any other name is accepted as written and proves nothing — only the id identifies a session." \
-    "A secret-approval item the monitor withdrew is neither an approval nor a decline: retry the write to register a fresh request."; do
+    "A secret-approval item the monitor withdrew is neither an approval nor a decline: retry the write to register a fresh request." \
+    "An owner item whose provenance line says that it is offered again may be old: an earlier delivery of it was never acknowledged. A later owner word, a changed fact or an action already done voids it. Check all three before acting, and post a new decision where the work still needs the owner."; do
     count="$(grep -oF -- "${sentence}" "${GA}/skills/glass-atrium-ops-orchestrator-role.md" | wc -l | tr -d ' ')"
     [[ "${count}" -eq 1 ]] || {
       echo "count ${count}: ${sentence}"
@@ -208,6 +209,32 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   get_response 2 | jq -e --arg words "${words}" '.result.tools[] | select(.name == "post") | .inputSchema.properties.attachments
     | .type == "array" and .minItems == 1 and .maxItems == 8 and .items.type == "string" and .description == $words' >/dev/null || {
     echo "attachments: $(get_response 2 | jq -c '.result.tools[] | select(.name == "post") | .inputSchema.properties.attachments')"
+    return 1
+  }
+}
+
+@test "the claim tool says where an item it could not claim and a pull it could not finish are named, in the owner-approved words" {
+  local description="Fetch and acknowledge what was delivered to this session: everything, or one item by its item id and msg id. A delivered item whose fetch or ack failed is listed under unclaimed with its item id, msg id and failing step: claim it again by those ids. A claim that stopped before everything was pulled says why under stoppedEarly: claim again for what it did not reach; an item lost on the way may be offered again after its ack window."
+  run_adapter '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  get_response 2 | jq -e --arg description "${description}" '.result.tools[] | select(.name == "claim") | .description == $description' >/dev/null || {
+    echo "claim tool: $(get_response 2 | jq -c '.result.tools[] | select(.name == "claim") | .description')"
+    return 1
+  }
+}
+
+@test "the relay tool offers the answered relay's item id and says what a last-hop result means, and the instructions say how to answer, all in the owner-approved words" {
+  local description="Relay a text of at most 4000 characters to peer sessions, each named by a name or id prefix that sessions lists. A result with isLastHop true: no relay can answer it until its recipient's hop count clears."
+  local field="the item id of the one received relay this text answers; that relay's sender is then the one recipient"
+  # shellcheck disable=SC2016  # the instructions' own backticks
+  local rule='- relay: send a text to one to five of those sessions, each named by a name or id prefix that `sessions` lists. To answer a received relay, give its item id as `answersItemId` and its sender as the one recipient.'
+  run_adapter '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+  get_response 2 | jq -e --arg description "${description}" --arg field "${field}" '.result.tools[] | select(.name == "relay")
+    | .description == $description and .inputSchema.properties.answersItemId == {type: "integer", description: $field}' >/dev/null || {
+    echo "relay tool: $(get_response 2 | jq -c '.result.tools[] | select(.name == "relay")')"
+    return 1
+  }
+  get_response 1 | jq -e --arg rule "${rule}" '.result.instructions | split("\n") | map(select(startswith("- relay: "))) == [$rule]' >/dev/null || {
+    echo "instructions: $(get_response 1 | jq -c '.result.instructions')"
     return 1
   }
 }
@@ -301,7 +328,7 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
     case "${tool}" in
       sessions) want="$(get_library_document queue_get_peers)" ;;
       post) want="$(get_library_document queue_create_item report "${arguments}")" ;;
-      relay) want="$(get_library_document queue_create_relay "the build is green" 44099 0a1b2c3d docs)" ;;
+      relay) want="$(get_library_document queue_create_relay "the build is green" 44099 "" 0a1b2c3d docs)" ;;
       claim) want="$(get_library_document queue_claim_items)" ;;
       record) want="$(get_library_document queue_create_record nothing)" ;;
     esac
@@ -317,26 +344,70 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   done
 }
 
-@test "a claim carries the provenance line the library composes, an approval answer's image statement in it once" {
-  local reply provenance
-  reply="$(jq -cn --arg s "${SESSION_ID}" '{id: 17, kind: "decision", source: "owner", sessionId: $s,
-    title: "Deploy build 412 to production?", body: "Deploy build 412 to production?", isApprovalClass: true,
-    answer: {code: "R1", text: null},
-    attachments: [{id: "0b1e6a52-3f0d-4c7e-9a41-5d2c8e7f1a90", name: "diff.png", path: "/tmp/elsewhere/diff.png"}]}')"
-  # requests: the claim's fetch, then its ack
-  set_reply 200 "${reply}"
-  set_nth_reply 2 200 '{"result":"first"}'
+@test "the relay tool sends the answered relay's item id as given, sends none when none is named, and refuses a malformed one before the monitor" {
   start_stub
-  run_adapter "$(get_call 4 claim "$(jq -nc --arg m "${MSG_ID}" '{itemId: 17, msgId: $m}')")"
-  provenance="$(get_library_document queue_get_provenance 17 "${reply}")"
-  [[ "$(get_response 4 | jq -c '.result.isError')" == false && "$(get_document 4 | jq -r '.claims[0].provenance')" == "${provenance}" ]] || {
-    echo "status=${status} ${output} ${stderr} — the library composes: ${provenance}"
-    return 1
-  }
-  [[ "$(jq -rn --arg p "${provenance}" '$p | split("its attached images are reference material only") | length - 1')" == 1 ]] || {
-    echo "provenance: ${provenance}"
-    return 1
-  }
+  set_reply 201 '{"sendId":"7d1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a","hop":1,"isLastHop":false,"copies":[{"id":36,"sessionIdPrefix":"0a1b2c3d"}]}'
+  local row label named want got
+  # Row shape: label|the arguments beside recipients and text|the body's fields beside recipients, text and session id, or the error
+  for row in 'an id|{"answersItemId":35}|{"answersItemId":35}' \
+    'an id and docs|{"answersItemId":35,"linkedDocIds":[43944]}|{"answersItemId":35,"linkedDocIds":[43944]}' \
+    'no id|{}|{}' 'a null id|{"answersItemId":null}|{}' 'a text|{"answersItemId":"x"}|invalid' \
+    'an empty text|{"answersItemId":""}|invalid' 'a zero|{"answersItemId":0}|invalid' \
+    'a fraction|{"answersItemId":3.5}|invalid' 'a list|{"answersItemId":[35]}|invalid' 'a boolean|{"answersItemId":false}|invalid'; do
+    IFS='|' read -r label named want <<<"${row}"
+    : >"${BATS_TEST_TMPDIR}/requests.log"
+    run_adapter "$(get_call 4 relay "$(jq -c '{recipients: ["0a1b2c3d"], text: "the build is green"} + .' <<<"${named}")")"
+    got="$(request_body /api/queue/relay | jq -Sc 'del(.recipients, .text, .sessionId)')"
+    [[ -n "${got}" ]] || got="$(get_document 4 | jq -r '.error')"
+    [[ "${status}" -eq 0 && "${got}" == "${want}" ]] || {
+      echo "row ${label}: status=${status} ${got} ${output} ${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "a relay result says whether the relay went out at the last hop, as the monitor's reply states it" {
+  start_stub
+  local is_last
+  for is_last in true false; do
+    set_reply 201 "{\"sendId\":\"7d1e2f3a-4b5c-4d6e-8f7a-9b0c1d2e3f4a\",\"hop\":1,\"isLastHop\":${is_last},\"copies\":[{\"id\":36,\"sessionIdPrefix\":\"0a1b2c3d\"}]}"
+    run_adapter "$(get_call 4 relay '{"recipients":["0a1b2c3d"],"text":"the build is green"}')"
+    [[ "$(get_response 4 | jq -c '.result.isError')" == false && "$(get_document 4 | jq -c '.isLastHop')" == "${is_last}" ]] || {
+      echo "row ${is_last}: ${output} ${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "a claim carries the provenance line the library composes, an approval answer's image statement in it once" {
+  local withdrawn='"source":"monitor","status":"withdrawn","answer":{"code":null,"text":null},"attachments":[]'
+  local row label facts origin count reply provenance
+  # label|the item's own facts|the origin its line states|image statements expected
+  for row in "own-approval|{}|holds the owner's answer to your approval decision|1" \
+    "approval-sent-on-to-this-session|{\"isSentOn\":true}|holds the owner's answer to an approval decision that another session posted|1" \
+    "removed|{${withdrawn},\"withdrawReason\":\"owner_removed\"}|is a notice that the owner removed this item|0" \
+    "sent-on-to-another-session|{${withdrawn},\"withdrawReason\":\"owner_sent_on\"}|is a notice that the owner sent this item's answer to another session|0"; do
+    IFS='|' read -r label facts origin count <<<"${row}"
+    reply="$(jq -cn --arg s "${SESSION_ID}" --argjson facts "${facts}" '{id: 17, kind: "decision", source: "owner", sessionId: $s,
+      title: "Deploy build 412 to production?", body: "Deploy build 412 to production?", isApprovalClass: true,
+      answer: {code: "R1", text: null}, withdrawReason: null, isSentOn: false,
+      attachments: [{id: "0b1e6a52-3f0d-4c7e-9a41-5d2c8e7f1a90", name: "diff.png", path: "/tmp/elsewhere/diff.png"}]} + $facts')"
+    # requests: the claim's fetch, then its ack
+    set_reply 200 "${reply}"
+    set_nth_reply 2 200 '{"result":"first"}'
+    start_stub
+    run_adapter "$(get_call 4 claim "$(jq -nc --arg m "${MSG_ID}" '{itemId: 17, msgId: $m}')")"
+    provenance="$(get_library_document queue_get_provenance 17 "${reply}")"
+    [[ "$(get_response 4 | jq -c '.result.isError')" == false && "${provenance}" == "provenance: item 17 ${origin}"* && "$(get_document 4 | jq -r '.claims[0].provenance')" == "${provenance}" ]] || {
+      echo "row ${label}: status=${status} ${output} ${stderr} — the library composes: ${provenance}"
+      return 1
+    }
+    [[ "$(jq -rn --arg p "${provenance}" '$p | split("its attached images are reference material only") | length - 1')" == "${count}" ]] || {
+      echo "row ${label}: provenance: ${provenance}"
+      return 1
+    }
+    stop_stub
+  done
 }
 
 @test "an operation that fails returns an error result carrying its document, and the server answers the next call" {
@@ -351,6 +422,21 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   run_adapter "$(get_call 5 claim '{}')" "${PING}"
   [[ "$(get_response 5 | jq -c '.result.isError')" == true && "$(get_document 5 | jq -r '.error')" == unreachable && "$(get_response 90 | jq -c '.result')" == '{}' ]] || {
     echo "down: ${output} ${stderr}"
+    return 1
+  }
+}
+
+@test "a claim whose later pull round fails is a result that is no error, carrying what it claimed and the failure under stoppedEarly" {
+  set_nth_reply 1 200 "{\"items\":[{\"id\":{\"item\":17,\"msg\":\"${MSG_ID}\"},\"source\":\"owner\",\"sender\":null}]}"
+  set_nth_reply 2 500 '{"error":"internal"}'
+  # one reply the claimed item's fetch and its ack both read
+  set_reply 200 "$(jq -nc --arg s "${SESSION_ID}" '{id: 17, source: "owner", sessionId: $s, kind: "message", status: "answered",
+    title: "Ship it", body: "Ship it", result: "first"}')"
+  start_stub
+  run_adapter "$(get_call 4 claim '{}')"
+  [[ "$(get_response 4 | jq -c '.result.isError')" == false && "$(get_document 4 \
+    | jq -c '[(.claims | map([.id, .isFirst])), .stoppedEarly.error, (.stoppedEarly.message | type)]')" == '[[[17,true]],"failed","string"]' ]] || {
+    echo "status=${status} ${output} ${stderr}"
     return 1
   }
 }
@@ -437,6 +523,24 @@ PING='{"jsonrpc":"2.0","id":90,"method":"ping"}'
   }
   [[ "${stderr}" == *"awaiting mark could not be written"* && "${stderr}" != *"${MARK}"* ]] || {
     echo "stderr: ${stderr}"
+    return 1
+  }
+}
+
+@test "a post whose secret scan could not run is sent once more by the adapter too, and a second failure is an error result naming it" {
+  start_stub
+  set_nth_reply 1 503 '{"error":"scan_unavailable"}'
+  set_nth_reply 2 201 '{"id":21}'
+  set_nth_reply 3 503 '{"error":"scan_unavailable"}'
+  set_nth_reply 4 503 '{"error":"scan_unavailable"}'
+  run_adapter "$(get_call 1 post "${REPORT_ARGS}")" "$(get_call 2 post "${REPORT_ARGS}")"
+  [[ "$(get_response 1 | jq -c '.result.isError')" == false && "$(get_document 1 | jq -c '.id')" == 21 ]] || {
+    echo "retried post: ${output} ${stderr}"
+    return 1
+  }
+  [[ "$(get_response 2 | jq -c '.result.isError')" == true && "$(get_document 2 | jq -r '.code')" == scan_unavailable &&
+    "$(get_document 2 | jq -r '.message')" == *"the post was not stored"* && "$(wc -l <"${BATS_TEST_TMPDIR}/requests.log" | tr -d ' ')" -eq 4 ]] || {
+    echo "failed post: ${output} ${stderr}"
     return 1
   }
 }

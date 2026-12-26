@@ -15,8 +15,9 @@ interface UiSurface {
   formatSpendMultiple: (ratio: number, basis: number) => string;
   setDisplayTimezone: (tz: string) => void;
   getDisplayTimezone: () => string;
-  tzShortLabel: (tz?: string) => string;
+  tzShortLabel: () => string;
   formatKstFull: (iso: string | null) => string;
+  getDayBefore: (day: string) => string;
 }
 
 const UI = await buildUiSandbox<UiSurface>();
@@ -124,6 +125,22 @@ describe("the display zone before and after it is seeded", () => {
   });
 });
 
+// New York reads EST (UTC-5) in winter and EDT (UTC-4) in summer; its clocks go back on 2026-11-01 at 06:00Z
+describe("a full timestamp names the zone in force at that time, whatever today's is", () => {
+  const rows = [
+    { name: "a winter time", iso: "2026-01-15T17:00:00Z", text: "2026-01-15 12:00:00 EST" },
+    { name: "a summer time", iso: "2026-07-15T16:00:00Z", text: "2026-07-15 12:00:00 EDT" },
+    { name: "the last second before the clocks go back", iso: "2026-11-01T05:59:59Z", text: "2026-11-01 01:59:59 EDT" },
+    { name: "the first second after the clocks go back", iso: "2026-11-01T06:00:00Z", text: "2026-11-01 01:00:00 EST" },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const fresh = await buildUiSandbox<UiSurface>("ga_zone=America%2FNew_York");
+      assert.equal(fresh.formatKstFull(row.iso), row.text);
+    });
+  }
+});
+
 describe("day and day + time forms in the display zone", () => {
   // 2026-11-14T15:20Z is 11-15 00:20 in Asia/Seoul — the day turns over in the zone, not in UTC
   const iso = "2026-11-14T15:20:00Z";
@@ -144,6 +161,20 @@ describe("day and day + time forms in the display zone", () => {
     assert.equal(UI.formatKstDateTime(iso), "11-15 00:20");
     assert.equal(UI.formatKstDateTime(iso).slice(0, 5), UI.formatKstDay(iso));
   });
+});
+
+describe("the calendar's day before a day", () => {
+  const rows = [
+    { name: "inside a month", day: "2026-09-23", before: "2026-09-22" },
+    { name: "the first of a month", day: "2027-03-01", before: "2027-02-28" },
+    { name: "the first of March in a leap year", day: "2028-03-01", before: "2028-02-29" },
+    { name: "the first of a year", day: "2027-01-01", before: "2026-12-31" },
+  ];
+  for (const row of rows) {
+    test(`it is the day before: ${row.name}`, () => {
+      assert.equal(UI.getDayBefore(row.day), row.before);
+    });
+  }
 });
 
 // the spend alarm's two shared clauses (spec 44084 §3.4) — the amount in the compact dollar form, the multiple at one decimal

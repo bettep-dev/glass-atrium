@@ -84,8 +84,9 @@ Requirements for any regeneration of `manifest.json`; check each against the tre
 - **Fix any demoted file mode first**: `scripts/generate-manifest.sh` records the raw `stat` mode unnormalised and both install paths chmod landed files to it, so a demoted mode is regenerated at that mode and then applied at it.
 - **Track every new file first**: the script takes its file list from `git ls-files`.
 - **Commit the output with the rest of the change set.**
-- **It is a PR-time gate**: `.github/workflows/ci.yml` → `test-install-macos` carries no path filter and no `if:`, so it runs on every PR into `main` or `feature/pa-epic`, and its `publish-release.sh build` step runs `verify_manifest` → `generate-manifest.sh --check`.
-  - `scripts/test/manifest-check-clean.bats` runs the same check in the path-filtered `scripts/test` bats leg.
+- **It is a PR-time gate**: `.github/workflows/ci.yml` → `gate-doctor` → step `manifest-drift` runs `generate-manifest.sh --validate`, then `--check`, on the committed copy, and a stale one fails the job.
+  - The job carries no path filter and no `if:`, so it runs on every PR into `main`, `develop` or `feature/pa-epic`; every test job needs it, so none runs until the manifest is current.
+  - `scripts/test/manifest-check-clean.bats` checks the committed copy's structure only (`--validate`).
   - `scripts/generate-manifest.sh --check` shows whether the tree has diverged; a regeneration closes every stale hash, not only those of the files it adds.
 
 ## Open

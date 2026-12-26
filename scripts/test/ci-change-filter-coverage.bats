@@ -28,10 +28,12 @@ source "${BATS_TEST_DIRNAME}/ci-workflow.bash"
 # python / monitor rows: files outside each leg's own source globs that its tests read by
 # path, or that its jobs install from (test-python + test-python-pytest share the `python`
 # output, and each installs one requirements file; test-monitor + test-e2e run the Playwright
-# install and Postgres setup composites, whose step bodies the bash-leg
-# ci-playwright-install-retry.bats and ci-postgres-install-retry.bats also run).
-# The migration bash row stands for every migration, which check-migration-contract.bats reads
-# as its tree check's input.
+# install and Postgres setup composites and the retry composite both call, which the bash-leg
+# ci-apt-install-retry.bats also reads).
+# A path no filter claims (manifest.json, lib/python-pins/*.txt) gets no row and no filter entry: it
+# runs every stack as it is, and a claim by one leg would skip the others.
+# The autoagent/*.py bash rows are the modules test/ doctor suites load or copy into a sandbox.
+# The shellcheck install composite is the test-bash job's own install step.
 # The labels.tsv bash row stands for the reviewer catch-rate corpus data, which
 # autoagent/test/reviewer-catch-rate.bats reads as its input: `autoagent/**` sits in the python
 # filter, so only a corpus-dir glob reaches it.
@@ -41,35 +43,135 @@ bash config.toml.example
 bash agent-registry.json
 bash glass-atrium
 bash .github/workflows/ci.yml
+bash .github/actions/install-pinned-shellcheck/action.yml
 bash .github/actions/install-playwright-chromium/action.yml
+bash .github/actions/retry-apt-install/action.yml
 bash .github/actions/setup-postgres-peer-auth/action.yml
-bash monitor/prisma/migrations/20261203000000_add_queue_image_uploader/migration.sql
 bash rules/glass-atrium/core-security.md
 bash skills/glass-atrium-ops-token-audit/thresholds.yaml
 bash LICENSES-THIRD-PARTY.md
 bash autoagent/reviewer-catch-rate/labels.tsv
+bash autoagent/daemon_cycle.py
+bash autoagent/lib/editable_merge.py
+bash autoagent/lib/gap_arbiter.py
+bash autoagent/lib/roster_merge.py
 python requirements.txt
 python requirements-dev.txt
 python hooks/track-outcome.sh
 python hooks/pricing.json
 python hooks/inject-scope-rules.sh
 python hooks/validate-compliance-matrix.sh
+python hooks/validate-pre-write-raw.sh
+python agent-registry.json
+python agents/GLASS_ATRIUM_GLOBAL_RULES.md
+python agents/glass-atrium-design-designer.md
+python agents/glass-atrium-dev-android.md
+python agents/glass-atrium-dev-angular.md
+python agents/glass-atrium-dev-animator.md
+python agents/glass-atrium-dev-aws.md
+python agents/glass-atrium-dev-db.md
+python agents/glass-atrium-dev-front.md
+python agents/glass-atrium-dev-gsap.md
+python agents/glass-atrium-dev-nestjs.md
+python agents/glass-atrium-dev-node.md
+python agents/glass-atrium-dev-python.md
+python agents/glass-atrium-dev-rag.md
+python agents/glass-atrium-dev-react.md
+python agents/glass-atrium-dev-shell.md
+python agents/glass-atrium-dev-swift.md
+python agents/glass-atrium-intel-planner.md
+python agents/glass-atrium-intel-reporter.md
+python agents/glass-atrium-intel-researcher.md
+python agents/glass-atrium-meta-agent.md
+python agents/glass-atrium-meta-prompt-engineer.md
+python agents/glass-atrium-qa-code-reviewer.md
+python agents/glass-atrium-qa-debugger.md
+python agents/glass-atrium-sec-guard.md
+python agents/glass-atrium-wiki-curator.md
+python config.toml.example
+python glass-atrium
+python lib/ga-daemons.sh
+python lib/ga-env.sh
+python lib/ga-launchd.sh
+python monitor/prisma/schema.prisma
+python monitor/public/src/screens/model-config.jsx
+python monitor/src/server/improvement/reject-buckets.ts
+python monitor/src/server/improvement/reject.ts
+python monitor/src/server/improvement/suppression-causes.ts
+python monitor/src/server/middleware/audit-log.ts
+python monitor/src/server/model-config-consts.ts
+python monitor/src/server/outcomes/close.ts
+python rules/glass-atrium/core-learning-log.md
+python rules/glass-atrium/core-security.md
+python scoped/scope-dev.md
+python scoped/scope-security.md
+python scoped/shared-turn-budget.md
+python scripts/gate-audit.sh
+python scripts/generate-manifest.sh
+python scripts/lib/apply-lock.sh
+python scripts/lib/apply-spine.sh
+python scripts/lib/atrium-config.sh
+python scripts/lib/claude-auth-env.sh
+python scripts/lib/claude-memory-dir.sh
+python scripts/lib/fakechat-cleanup.sh
+python scripts/lib/ga-python.sh
+python scripts/lib/mirror-farm.sh
+python scripts/lib/path-guard.sh
+python scripts/lib/pg-report-drop.sh
+python scripts/lib/secret-scan.sh
+python scripts/lib/tracked-paths.sh
+python scripts/lib/wiki-compile-lock.sh
+python scripts/lib/wiki-envelope.sh
+python scripts/monitor-log-rotate.sh
+python scripts/pg-backup.sh
+python scripts/prune-worktrees.sh
+python scripts/reconcile-backup-dir.sh
+python scripts/render-launchd-plists.sh
+python scripts/render-systemd-units.sh
+python scripts/run-bats-parallel.sh
+python scripts/systemd/glass-atrium.service.in
+python scripts/systemd/glass-atrium.timer.in
+python scripts/update.sh
+python scripts/wiki-daemon-cycle.sh
+python scripts/wiki-daily-compile.sh
+python scripts/wiki-deadlinks.sh
+python scripts/wiki-dedup.sh
+python scripts/wiki-init-db.sh
+python scripts/wiki-lock.sh
+python scripts/wiki-sync.sh
+python skills/glass-atrium-ops-orchestrator-role.md
 monitor hooks/lib/review-flag-reasons.sh
 monitor hooks/lib/style-ref-consts.sh
 monitor hooks/lib/styleref-roster.sh
 monitor hooks/pricing.json
+monitor autoagent/daemon_cycle_parts/aa_progress.py
 monitor test/fixtures/configd/global-ipv4.txt
 monitor .github/actions/install-playwright-chromium/action.yml
+monitor .github/actions/retry-apt-install/action.yml
 monitor .github/actions/setup-postgres-peer-auth/action.yml'
+
+# `<leg> <folder>` rows — folders that leg's suites read whole (the test/ doctor suites copy the
+# daemon parts, check-migration-contract.bats checks the migration tree, Python suites replay every
+# migration), so a new file there needs no new row.
+LEG_FOLDERS='bash autoagent/daemon_cycle_parts
+bash monitor/prisma/migrations
+python monitor/prisma/migrations'
 
 LEGS=(bash python monitor)
 
-# Emits one glob per `- '<glob>'` line of the detect-changes `<key>:` filter. The range ends at
-# the next bare key at any indent, so a renamed sibling cannot silently widen it.
-_filter_globs() {
-  local ci_yml="$1" key="$2"
-  sed -n "/^[[:space:]]*${key}:[[:space:]]*\$/,/^[[:space:]]*[a-z_][a-z_]*:[[:space:]]*\$/p" "${ci_yml}" \
-    | sed -n "s/^[[:space:]]*-[[:space:]]*'\\(.*\\)'[[:space:]]*\$/\\1/p"
+# Emits the LEG_PATHS rows, then one row per tracked file of each LEG_FOLDERS folder.
+# Returns: 1 with a stderr line when git lists no file under a folder.
+get_leg_rows() {
+  local leg folder files
+  printf '%s\n' "${LEG_PATHS}"
+  while read -r leg folder; do
+    files="$(git -C "${GA}" ls-files -- "${folder}")"
+    [[ -n "${files}" ]] || {
+      printf 'no tracked file under %s — its %s rows would be empty\n' "${folder}" "${leg}" >&2
+      return 1
+    }
+    awk -v leg="${leg}" '{ print leg " " $0 }' <<<"${files}"
+  done <<<"${LEG_FOLDERS}"
 }
 
 # The filter is evaluated by dorny/paths-filter, i.e. picomatch, where a leading `**/` matches
@@ -97,16 +199,6 @@ _matches_any_glob() {
   return 1
 }
 
-# Succeeds when <path> matches at least one glob of the <leg> filter.
-_leg_covers() {
-  local leg="$1" path="$2" g
-  local -a globs=()
-  while IFS= read -r g; do
-    [[ -n "${g}" ]] && globs+=("${g}")
-  done < <(_filter_globs "${CI_YML}" "${leg}")
-  [[ "${#globs[@]}" -gt 0 ]] && _matches_any_glob "${path}" "${globs[@]}"
-}
-
 @test "coverage: every leg's cross-tree read matches at least one glob of that leg's filter" {
   git -C "${GA}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
     || skip "Repo-only: .github/workflows/ci.yml is a manifest non-member, absent from a consumer install"
@@ -117,19 +209,30 @@ _leg_covers() {
       "${CI_YML}" >&2
     return 1
   }
-  local leg path uncovered=""
+  local rows leg row_leg path glob uncovered="" unclaimed=""
+  local -a globs
+  rows="$(get_leg_rows)"
+  while read -r row_leg path; do
+    [[ " ${LEGS[*]} " == *" ${row_leg} "* ]] || unclaimed="${unclaimed}${row_leg} ${path}"$'\n'
+  done <<<"${rows}"
+  [[ -z "${unclaimed}" ]] || {
+    printf 'row names a leg outside LEGS (%s), so no filter checks its path:\n%s' "${LEGS[*]}" "${unclaimed}" >&2
+    return 1
+  }
   for leg in "${LEGS[@]}"; do
-    [[ -n "$(_filter_globs "${CI_YML}" "${leg}")" ]] || {
+    globs=()
+    while IFS= read -r glob; do
+      [[ -z "${glob}" ]] || globs+=("${glob}")
+    done <<<"$(get_filter_globs "${CI_YML}" "${leg}")"
+    [[ "${#globs[@]}" -gt 0 ]] || {
       printf 'no %s filter globs parsed from %s — the parser lost its anchor\n' "${leg}" "${CI_YML}" >&2
       return 1
     }
+    while read -r row_leg path; do
+      [[ "${row_leg}" == "${leg}" ]] || continue
+      _matches_any_glob "${path}" "${globs[@]}" || uncovered="${uncovered}${leg} ${path}"$'\n'
+    done <<<"${rows}"
   done
-  while read -r leg path; do
-    [[ -n "${leg}" ]] || continue
-    _leg_covers "${leg}" "${path}" || uncovered="${uncovered}${leg} ${path}"$'\n'
-  done <<EOF
-${LEG_PATHS}
-EOF
   [[ -z "${uncovered}" ]] || {
     printf 'path matches NO glob of its leg filter (a PR touching only it would skip that leg):\n%s' \
       "${uncovered}" >&2

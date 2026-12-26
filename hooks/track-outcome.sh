@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # SubagentStop — parse [COMPLETION] block + synthesize/persist an Outcome Record
+# Disposition reask, for a named teammate only: at an open stop (lib/open-stop.sh) it prints stdout
+# {"decision":"block","reason":…} at exit 0, once, and the teammate works on. Every other stop leaves stdout empty.
 
 set -Eeuo pipefail
 
@@ -27,6 +29,16 @@ else
     cat >/dev/null || true
     return "${rc}"
   }
+fi
+
+if [[ -r "${BASH_SOURCE%/*}/lib/open-stop.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
+  source "${BASH_SOURCE%/*}/lib/open-stop.sh"
+else
+  # Library missing or unreadable → no mark and no send-back; the row is recorded as ever.
+  open_stop_reason=""
+  set_open_stop_reason() { return 0; }
+  is_sent_back() { return 1; }
 fi
 
 # DF-21: the 7-param override's free-text fields (message/suggestion, EN+KO) carried the same raw
@@ -107,9 +119,13 @@ readonly CONCERNS_MAX=800
 # No directive_hint truncation cap: the correction fallback writes an empty
 # directive_hint (raw user text must never reach it). See the correction-capture block.
 
-# stop_hook_active check (infinite-loop prevention)
+# stop_hook_active: the turn goes on after a stop hook's block. Only the end of a continuation this hook
+# itself asked for is recorded, its first stop having left no row; it is never sent back a second time.
 STOP_ACTIVE=$(printf '%s' "$INPUT" | python3 -I -S -c "import sys,json; d=json.load(sys.stdin); print(d.get('stop_hook_active',False))" 2>/dev/null || echo "False")
-[ "$STOP_ACTIVE" = "True" ] && exit 0
+if [ "$STOP_ACTIVE" = "True" ]; then
+  # shellcheck disable=SC2310  # a predicate — its status 1 is the exit branch
+  is_sent_back "$(hook_get_field "${INPUT}" agent_id)" || exit 0
+fi
 
 # Field extraction + [COMPLETION] parsing + body-signal extraction (single python3 call)
 PY_SCRIPT_FILE=$(mktemp -t outcome-record-XXXXXX.py)
@@ -124,7 +140,7 @@ delete_py_scripts() {
 }
 trap 'delete_py_scripts' EXIT INT TERM
 cat >"$PY_SCRIPT_FILE" <<'PYEOF'
-import sys, json, re
+import sys, json, re, os
 
 # template ⊆ KNOWN_FIELDS — drift test in track-outcome-completion-block-select.bats
 # unlisted `key:` line → folds into the current field's value
@@ -156,22 +172,19 @@ def diag(msg):
     _append_diag_log(line)
 
 
-def _load_transcript_tail():
-    # By file path (TRANSCRIPT_TAIL_LIB) → an empty or missing path never resolves against
-    # sys.path or the cwd. None + a diag line when it cannot load: the own-transcript
-    # collectors then see no transcript rather than a wrong one.
+def _load_library(module_name, module_path, label, cost):
+    # By file path → an empty or missing path never resolves against sys.path or the cwd.
+    # None + a diag line naming the cost when it cannot load.
     import importlib.util
-    import os
-    tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
     try:
-        if not os.path.isfile(tail_lib_path):
-            raise ImportError(f'no file at {tail_lib_path!r}')
-        spec = importlib.util.spec_from_file_location('transcript_tail', tail_lib_path)
+        if not os.path.isfile(module_path):
+            raise ImportError(f'no file at {module_path!r}')
+        spec = importlib.util.spec_from_file_location(module_name, module_path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
     except Exception as exc:  # any load fault is reported, never raised into the hook
-        diag(f'transcript reader unavailable ({type(exc).__name__}: {exc}); own transcript unread')
+        diag(f'{label} unavailable ({type(exc).__name__}: {exc}); {cost}')
         return None
 
 
@@ -204,7 +217,11 @@ def _append_diag_log(line):
         pass
 
 
-transcript_tail = _load_transcript_tail()
+# None → the own-transcript collectors see no transcript rather than a wrong one
+tail_lib_path = os.environ.get('TRANSCRIPT_TAIL_LIB', '')
+transcript_tail = _load_library(
+    'transcript_tail', tail_lib_path, 'transcript reader', 'own transcript unread')
+owner_lib_path = os.environ.get('SPAWN_TYPE_LIB', '')
 
 def clamp(s, n):
     s = (s or '').strip()
@@ -337,9 +354,9 @@ def _resolve_subagent_transcript(payload_d):
     # collector reads. Never the payload transcript_path: this hook is bound to
     # SubagentStop only, where that path is the PARENT with or without an agent_id,
     # so reading it would attribute the parent's tool_use / summary to this row and
-    # scale with the parent's size. Mirrors the session_id+agent_id
-    # bounded glob in recover_agent_type_from_sidecar (two layouts: the flat
-    # subagents/ dir + the workflow-nested subagents/workflows/wf_*/ location).
+    # scale with the parent's size. Bounded glob on session_id+agent_id over two
+    # layouts: the flat subagents/ dir + the workflow-nested
+    # subagents/workflows/wf_*/ location.
     # Returns the first matching per-agent transcript, or '' when none is found.
     # glob + isfile do not raise.
     import os as _os
@@ -502,23 +519,6 @@ else:
     # explicit labels (subagent_stop_missing / agent_id_missing) for the attribution matrix.
     # Before labelling subagent_stop_missing, try agentType recovery from the .meta.json
     # sidecar co-located with transcript_path (CC keys it off session-root, not cwd).
-    def _load_spawn_type():
-        # By file path (SPAWN_TYPE_LIB), as the transcript reader is loaded. None when it cannot
-        # load: the envelope's own type is then recorded as it is.
-        import importlib.util
-        import os as _os
-        owner_lib_path = _os.environ.get('SPAWN_TYPE_LIB', '')
-        try:
-            if not _os.path.isfile(owner_lib_path):
-                raise ImportError(f'no file at {owner_lib_path!r}')
-            spec = importlib.util.spec_from_file_location('spawn_type', owner_lib_path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            return module
-        except Exception as exc:  # any load fault is reported, never raised into the hook
-            diag(f'spawn type owner unavailable ({type(exc).__name__}: {exc}); envelope type kept')
-            return None
-
     def _resolve_spawn_type(raw_type_val, agent_id_val):
         # The registered type of this spawn, from lib/spawn_type.py — the one derivation the start
         # hooks and the budget hook share. A teammate-class spawn carries its EPHEMERAL instance
@@ -526,14 +526,14 @@ else:
         # value is used only when the registry lists it, so one unregistered name is never
         # rewritten into another. An absent/unreadable/malformed registry checks nothing
         # (fail-OPEN): the envelope type stands, and a registry outage never drops a row.
-        import os as _os
-        owner = _load_spawn_type()
+        owner = _load_library(
+            'spawn_type', owner_lib_path, 'spawn type owner', 'envelope type kept')
         if owner is None:
             return raw_type_val
         try:
             found = owner.resolve(
                 raw_type_val, agent_id_val, d.get('session_id', ''), d.get('transcript_path', ''),
-                _os.environ.get('CLAUDE_AGENT_REGISTRY_FILE') or None,
+                os.environ.get('CLAUDE_AGENT_REGISTRY_FILE') or None,
             )
         except Exception as exc:  # a fault in the owner never costs the row
             diag(f'spawn type owner failed ({type(exc).__name__}: {exc}); envelope type kept')
@@ -1435,34 +1435,75 @@ out('terminal_so', terminal_so)
 out('real_agent', real_agent)
 
 
-# Open-stop verdict for lib/open-stop.sh: a named teammate (lib/spawn_type.py reads its sidecar's task
-# kind) that ended its turn with no completion block ever delivered. Delivered = a block with a valid
-# result at this stop, the verdict the shell side takes as structured, or a complete block with one in an
-# earlier assistant text of the own transcript: this parser's own parts over the memoized read, never a
-# second open. 'open', 'delivered', or '' for any other stop and for a read that cannot say "never" (no
-# own transcript, a last line still being written, a window cut by the read cap).
+# The two facts lib/open-stop.sh judges a named teammate's stop by (lib/spawn_type.py reads its sidecar's
+# task kind), both over the memoized read of the own transcript, never a second open:
+# - the block verdict. Delivered = a block with a valid result at this stop, the verdict the shell side
+#   takes as structured, or a complete block with one in an earlier assistant text. 'open', 'delivered', or
+#   '' for any other stop and for a read that cannot say "never" (no own transcript, a last line still being
+#   written, a window cut by the read cap).
+# - the background commands the teammate started that have not reported their end. A window cut by the read
+#   cap can only miss one, since the end always follows the start; a last line still being written may be
+#   that end, so it names none.
+# A block sent only inside a SendMessage input does not count: the recorder makes no row from it.
 def _has_valid_block(text):
     return '[COMPLETION]' in text and any(
         parse_completion_body(_m.group(1)).get('result', '').strip() in _VALID_RESULTS
         for _m in re.finditer(_T1, text, re.DOTALL | re.MULTILINE))
 
 
-def _get_open_stop_verdict(payload_d):
-    import os as _os
+_COMMAND_ID_RE = re.compile(r'[A-Za-z0-9_-]{1,64}')
+_NOTICE_ID_RE = re.compile(rf'<task-id>({_COMMAND_ID_RE.pattern})</task-id>')
+_COMMAND_IDS_MAX = 20
+
+
+def _get_reported_command(entry):
+    # The command id whose end this entry reports: the host's end notice, or the agent's own TaskStop.
+    # A notice with no <status> reports something else than an end.
+    if entry.get('type') == 'user':
+        result = entry.get('toolUseResult')
+        return result.get('task_id') if isinstance(result, dict) and result.get('task_type') else None
+    note = entry.get('attachment') if entry.get('type') == 'attachment' else None
+    if not isinstance(note, dict) or note.get('commandMode') != 'task-notification':
+        return None
+    prompt = str(note.get('prompt') or '')
+    found = _NOTICE_ID_RE.search(prompt)
+    return found.group(1) if found and '<status>' in prompt else None
+
+
+def _get_unreported_commands(items):
+    # The start is read from the tool result: the host also moves a call to the background by itself, with no
+    # flag on the call. Both ends are matched by record type: other types hold second copies of the messages.
+    started = {}
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        result = entry.get('toolUseResult') if entry.get('type') == 'user' else None
+        command_id = result.get('backgroundTaskId') if isinstance(result, dict) else None
+        if isinstance(command_id, str) and _COMMAND_ID_RE.fullmatch(command_id):
+            started[command_id] = True
+        reported = _get_reported_command(entry)
+        if isinstance(reported, str):
+            started.pop(reported, None)
+    return list(started)[-_COMMAND_IDS_MAX:]
+
+
+def _is_teammate_stop():
     if hook_event != 'SubagentStop' or not _envelope_text('agent_id'):
-        return ''
-    owner = _load_spawn_type()
+        return False
+    owner = _load_library(
+        'spawn_type', owner_lib_path, 'spawn type owner', 'no open-stop verdict')
     try:
-        if owner is None or not owner.is_teammate(
-                _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id')):
-            return ''
+        return owner is not None and owner.is_teammate(
+            _envelope_text('transcript_path'), _envelope_text('session_id'), _envelope_text('agent_id'))
     except Exception as exc:  # a fault in the owner never costs the row
         diag(f'spawn type owner failed ({type(exc).__name__}: {exc}); no open-stop verdict')
-        return ''
+        return False
+
+
+def _get_block_verdict(tpath, items, tail_partial):
+    import os as _os
     if completion.get('result', '').strip() in _VALID_RESULTS:
         return 'delivered'
-    tpath = _resolve_subagent_transcript(payload_d)
-    items, tail_partial = _read_subagent_transcript_once(tpath) if tpath else (None, False)
     if items is None:
         return ''
     if any(_has_valid_block(_assistant_text(_entry)) for _entry in items):
@@ -1474,10 +1515,17 @@ def _get_open_stop_verdict(payload_d):
     return '' if tail_partial or capped else 'open'
 
 
-open_stop = _get_open_stop_verdict(d)
+open_stop, open_stop_commands = '', []
+if _is_teammate_stop():
+    own_tpath = _resolve_subagent_transcript(d)
+    own_items, own_tail_partial = _read_subagent_transcript_once(own_tpath) if own_tpath else (None, False)
+    open_stop = _get_block_verdict(own_tpath, own_items, own_tail_partial)
+    if own_items and not own_tail_partial:
+        open_stop_commands = _get_unreported_commands(own_items)
 out('open_stop', open_stop)
+out('open_stop_commands', ' '.join(open_stop_commands))
 # The envelope type of a teammate is its name; the shell side prints it as one bounded token.
-out('open_stop_name', _envelope_text('agent_type') if open_stop == 'open' else '')
+out('open_stop_name', _envelope_text('agent_type') if open_stop == 'open' or open_stop_commands else '')
 
 # revision_count: integer parse, 0 on non-integer/missing
 _rev_raw = completion.get('revision_count', '')
@@ -1513,14 +1561,6 @@ ENVELOPE_AGENT_ID=$(extract_field envelope_agent_id)
 ENVELOPE_SESSION_ID=$(extract_field envelope_session_id)
 # HOOK_EVENT: gates the T2 loud-fail marker (SubagentStop 0-record case) vs a quiet skip.
 HOOK_EVENT=$(extract_field hook_event)
-# Open-stop mark (lib/open-stop.sh): a teammate that ended its turn with no completion block ever delivered
-# is named on the next main-session tool call. Set here, ahead of every skip below, which such a stop can
-# also take; the parser temp file was written when this stop's hook began.
-if [[ -r "${BASH_SOURCE%/*}/lib/open-stop.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/open-stop.sh
-  source "${BASH_SOURCE%/*}/lib/open-stop.sh"
-  set_open_stop_mark "$(extract_field open_stop)" "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" "${PY_SCRIPT_FILE}"
-fi
 S_RESULT=$(extract_field c_result)
 # '' and literal 'unknown' both treated as "agent_type absent". case avoids the ||/&& precedence trap.
 case "${AGENT_TYPE:-}" in
@@ -1703,6 +1743,24 @@ if [ -n "${S_RESULT:-}" ]; then
     done | done_with_concerns | blocked | needs_context | fail) HAS_STRUCTURED="true" ;;
     *) ;;
   esac
+fi
+
+# Open stop (lib/open-stop.sh), ahead of every skip below, which such a stop can also take. Sent back, the
+# teammate works on: no mark is written, and the stop that ends its continuation is the one recorded. Else the
+# mark names it on the next main-session tool call. A block in this stop's own message is a delivered report:
+# it is recorded below and the mark alone names the command. The parser temp file was written when this stop's
+# hook began.
+OPEN_STOP_COMMANDS=$(extract_field open_stop_commands)
+set_open_stop_reason "$(extract_field open_stop)" "${ENVELOPE_AGENT_ID}" "${PY_SCRIPT_FILE}" "${OPEN_STOP_COMMANDS}"
+if [[ -n "${open_stop_reason}" ]]; then
+  # shellcheck disable=SC2310  # status 1: the one send-back is used, or cannot be kept
+  if [[ "${HAS_STRUCTURED}" != "true" && "${TERMINAL_SO}" != "1" ]] \
+    && create_send_back "${ENVELOPE_AGENT_ID}" "${OPEN_STOP_COMMANDS}"; then
+    # subshell write → no interrupt from an un-waited child reaches it; the row is already given up here
+    (printf '{"decision":"block","reason":"%s"}\n' "${OPEN_STOP_SEND_BACK_TEXT}") || true
+    exit 0
+  fi
+  create_open_stop_mark "${ENVELOPE_AGENT_ID}" "$(extract_field open_stop_name)" "${OPEN_STOP_COMMANDS}"
 fi
 
 # attribution_source classification (agent_type/agent_id/[COMPLETION]/cron-parent → 5 sources):
@@ -2837,6 +2895,9 @@ OUTCOME_SPOOL_DIR="${OUTCOME_SPOOL_DIR:-${HOOK_DATA_DIR}/outcome-spool}"
 OUTCOME_SPOOL_MAX_ENTRIES="${OUTCOME_SPOOL_MAX_ENTRIES:-100}"
 OUTCOME_SPOOL_MAX_AGE_DAYS="${OUTCOME_SPOOL_MAX_AGE_DAYS:-7}"
 OUTCOME_SPOOL_DRAIN_BATCH="${OUTCOME_SPOOL_DRAIN_BATCH:-25}"
+# Far under the drain batch: the writer retries a refused row after a backoff, so one costs many good writes.
+OUTCOME_SPOOL_REFUSED_BATCH="${OUTCOME_SPOOL_REFUSED_BATCH:-5}"
+OUTCOME_SPOOL_REFUSED_DIR="${OUTCOME_SPOOL_DIR}/refused"
 
 # Update the per-agent consecutive-fail counter for a recorded outcome. At the threshold, write a
 # suspension signal at a stable path a SubagentStart reader can consult (T9 AC1); any non-fail
@@ -2976,31 +3037,35 @@ spool_delete() {
 }
 
 # Persist one failed envelope as a spool file. The epoch-second name prefix keeps entries
-# lexically oldest-first for FIFO drain + eviction; mktemp adds the unique suffix.
+# lexically oldest-first for FIFO drain + eviction; mktemp adds the unique suffix. Written under a
+# dot name, renamed when whole → a replay in another session never reads, and refuses, half an envelope.
+# ponytail: a hook killed between the two leaves its dot file; prune those by age if they ever pile up.
 spool_write() {
-  local ts spool_file
+  local ts part
   ts="$(_now_epoch)"
-  spool_file="$(mktemp "${OUTCOME_SPOOL_DIR}/${ts}-XXXXXX" 2>/dev/null)" || return 1
-  printf '%s' "${1}" >"${spool_file}" 2>/dev/null || {
-    # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
-    spool_delete "${spool_file}" || true
-    return 1
-  }
-  return 0
+  part="$(mktemp "${OUTCOME_SPOOL_DIR}/.${ts}-XXXXXX" 2>/dev/null)" || return 1
+  if printf '%s' "${1}" >"${part}" 2>/dev/null \
+    && mv -f -- "${part}" "${OUTCOME_SPOOL_DIR}/${part##*/.}" 2>/dev/null; then
+    return 0
+  fi
+  # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
+  spool_delete "${part}" || true
+  return 1
 }
 
-# Bound the spool: prune entries older than the max age, then evict oldest-first when the count
-# exceeds the max, recording how many were removed (T10 AC3).
+# Bound one folder of spooled envelopes ($1): prune entries older than the max age, then evict
+# oldest-first when the count exceeds the max, recording how many were removed (T10 AC3).
 spool_evict() {
-  [ -d "${OUTCOME_SPOOL_DIR}" ] || return 0
+  local dir="${1}"
+  [ -d "${dir}" ] || return 0
   local now cutoff f prefix aged=0
   local entries=() evicted=0 over i=0
   now="$(_now_epoch)"
   cutoff=$((now - OUTCOME_SPOOL_MAX_AGE_DAYS * 86400))
   # Single directory scan: age-prune numeric-prefix entries past the cutoff AND collect every
   # survivor into entries for the count-bound eviction below (no second glob of the same dir).
-  for f in "${OUTCOME_SPOOL_DIR}"/*; do
-    [ -e "${f}" ] || continue
+  for f in "${dir}"/*; do
+    [ -f "${f}" ] || continue
     prefix="${f##*/}"
     prefix="${prefix%%-*}"
     case "${prefix}" in
@@ -3029,8 +3094,8 @@ spool_evict() {
     emit_error "DATA-072" "warn" \
       "Outcome spool bound exceeded — removed entries oldest-first" \
       "Outcome spool bound exceeded — removed entries oldest-first" \
-      "Spooled outcomes exceeded the age/count bound and were dropped oldest-first" \
-      "Spooled outcomes exceeded the age/count bound and were dropped oldest-first" \
+      "Outcomes in ${dir} exceeded the age/count bound and were dropped oldest-first" \
+      "Outcomes in ${dir} exceeded the age/count bound and were dropped oldest-first" \
       "{\"aged\":${aged},\"evicted\":${evicted}}"
   fi
   return 0
@@ -3048,7 +3113,7 @@ spool_persist() {
     return 0
   fi
   if spool_write "${1}"; then
-    spool_evict
+    spool_evict "${OUTCOME_SPOOL_DIR}"
   else
     # T12 manifest site (verification-result / cross-session state persistence): the spool dir exists
     # (spool_dir_ensure passed) but the entry write itself failed (temp-create refusal / disk full /
@@ -3064,22 +3129,55 @@ spool_persist() {
   return 0
 }
 
+# Take one refused envelope out of the replay path. Named by the time of refusal → the age bound of
+# the refused folder counts from here, not from the outage that spooled the envelope.
+spool_set_aside() {
+  local ts
+  ts="$(_now_epoch)"
+  mkdir -p "${OUTCOME_SPOOL_REFUSED_DIR}" 2>/dev/null \
+    && mv -f -- "${1}" "${OUTCOME_SPOOL_REFUSED_DIR}/${ts}-${1##*/}" 2>/dev/null
+}
+
+# Report the envelopes one replay had refused ($1 = how many), then bound the folder they went to.
+spool_report_refused() {
+  emit_error "DATA-082" "warn" \
+    "Outcome spool replay: ${1} entries refused for their content — the entries behind them went on" \
+    "Outcome spool replay: ${1} entries refused for their content — the entries behind them went on" \
+    "Read them in ${OUTCOME_SPOOL_REFUSED_DIR}; one that could not be moved there stays in the spool" \
+    "Read them in ${OUTCOME_SPOOL_REFUSED_DIR}; one that could not be moved there stays in the spool" \
+    "{\"refused\":${1}}"
+  spool_evict "${OUTCOME_SPOOL_REFUSED_DIR}"
+}
+
 # Replay spooled envelopes after a confirmed live write, removing each ONLY on a confirmed
-# re-write (T10 AC2). Stop at the first failure (DB still down) and cap the batch so a large
-# post-outage backlog cannot blow the hook's sub-second budget.
+# re-write (T10 AC2). The live write proves the DB is up, so a verdict on the envelope itself (writer
+# EXIT_BAD_ENVELOPE 4, EXIT_WRITE_FAILED 6) sets that one aside and the replay goes on; any other
+# failure keeps the entry and ends the replay. Both batches cap the time a backlog costs the hook.
 spool_drain() {
   [ -d "${OUTCOME_SPOOL_DIR}" ] || return 0
-  local f drained=0
+  local f rc drained=0 refused=0
   for f in "${OUTCOME_SPOOL_DIR}"/*; do
-    [ -e "${f}" ] || continue
+    [ -f "${f}" ] || continue
     [ "${drained}" -ge "${OUTCOME_SPOOL_DRAIN_BATCH}" ] && break
-    if "${PG_PYTHON}" "${PG_HELPER}" <"${f}" >/dev/null 2>&1; then
-      # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
-      spool_delete "${f}" && drained=$((drained + 1))
-    else
-      break
-    fi
+    [ "${refused}" -ge "${OUTCOME_SPOOL_REFUSED_BATCH}" ] && break
+    rc=0
+    "${PG_PYTHON}" "${PG_HELPER}" <"${f}" >/dev/null 2>&1 || rc=$?
+    case "${rc}" in
+      0)
+        # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
+        spool_delete "${f}" && drained=$((drained + 1))
+        ;;
+      4 | 6)
+        refused=$((refused + 1))
+        # shellcheck disable=SC2310  # fail-open: an entry that cannot be moved stays in the spool
+        spool_set_aside "${f}" || true
+        ;;
+      *) break ;;
+    esac
   done
+  if [ "${refused}" -gt 0 ]; then
+    spool_report_refused "${refused}"
+  fi
   if [ "${drained}" -gt 0 ]; then
     emit_error "DATA-073" "info" \
       "Outcome spool drained ${drained} entries after write recovery" \
@@ -3114,8 +3212,8 @@ if [ -x "${PG_HELPER}" ]; then
   # empty-string → null via jq if-then-else (explicit NULL, not relying on the helper's text_or_null normalizer).
   #
   # SIG_EMIT — correction-signal gate: the signals[] envelope fires on ANY correction signal, not only
-  # the regex (sig_stage1). Fires when (regex matched) OR (revision_count>0) OR (evaluative_signal==-1)
-  # OR (directive_hint non-empty), letting an agent-emitted correction populate core.correction_signals.
+  # the regex, so an agent-emitted correction populates core.correction_signals too. T9_STAGE1 = the
+  # fallback capture applied, not the row's stage1_matched below.
   # SIG_DELTA = the numeric delta: prior+1 from the hook on the regex path (authoritative cross-outcome
   # accumulation), else the agent-reported REVISION_COUNT.
   # The row's two stage flags hold one result per detector: stage1_matched = the transcript detector

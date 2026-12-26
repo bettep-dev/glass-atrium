@@ -24,7 +24,8 @@ LLM_PREFLIGHT_SELF_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/path-guard.sh
 . "${LLM_PREFLIGHT_SELF_DIR}/lib/path-guard.sh"
 # The spend read below imports psycopg: ga_python_bin names the install's pinned environment when
-# there is one, else python3.
+# there is one, else python3, and ga_python_run_from_root keeps the caller's directory off its
+# import path without hiding the user site.
 # shellcheck source-path=SCRIPTDIR source=lib/ga-python.sh
 . "${LLM_PREFLIGHT_SELF_DIR}/lib/ga-python.sh"
 
@@ -47,8 +48,9 @@ _llm_preflight_today_cost() {
 
   # Python writes the cost figure to stdout; on any failure it writes the literal
   # sentinel "ERR" instead, which the wrapper converts to a visible advisory + 0.00.
-  local raw
-  raw="$("$(ga_python_bin)" -c '
+  local raw py
+  py="$(ga_python_bin)"
+  raw="$(ga_python_run_from_root "${py}" -c '
 import sys
 try:
     import psycopg

@@ -1,12 +1,12 @@
 """The texts the intake gates and the cycle's alerts stamp: the last_transition_reason of a
 reject-streak, non-auto-fixable, reverted or repeat-apply park, the no-metric-key skip, and the
 eval_result tokens of the all-reject, credential-outage, post-apply regression and pair re-check
-loop events. Literals only: the gates that fill and write them, and the env-read thresholds the
-comments here call the block above, stay in daemon_cycle.py.
+loop events. Literals only: no gate that fills or writes one lives here, and the env-read
+thresholds the comments here call the block above are in daemon_cycle.py.
 
-daemon_cycle.py re-exports every name here but the three of the no-metric-key skip, which
-gate_events.py reads. No imports, so it loads on an install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
-of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
+No imports, so it loads on an install's python3 3.9. Nothing here reads a daemon_cycle global or the
+environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
+that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ REJECT_STREAK_REASON_TEMPLATE = (
     "then leave the status alone."
 )
 # last_transition_reason stamped on a non-auto-fixable (out-of-region MODIFY)
-# terminalization (RC3). The add-only synthesis pipeline can never express a
+# terminalization. The add-only synthesis pipeline can never express a
 # removal, so a proposal that MODIFIES a line outside every editable region is
 # rejected by the landing-zone guard EVERY cycle — re-deriving it is wasted work
 # and the generator re-selects it forever. Terminalize so intake stops selecting

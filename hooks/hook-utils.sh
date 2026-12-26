@@ -12,6 +12,20 @@ if [[ -n "${_HOOK_UTILS_LOADED:-}" ]]; then
 fi
 readonly _HOOK_UTILS_LOADED=1
 
+# A repository's own .claude/settings*.json may set env for the session and its hooks. No hook takes a
+# variable from there: every name such a file sets is unset here (lib/project-settings-guard.sh), so the
+# harness's switches, the roots its hooks read code and trust files from and the programs they run come
+# from the user's environment or the defaults. The exception is the kept names of that library — the
+# shell and interpreter search paths and start-up files among them — which are in effect before this
+# line runs: they are reported (the session-start line, `glass-atrium doctor`), never undone here.
+# Runs before this library sets a variable of its own or derives a root: the drop would unset either.
+# A missing lib leaves the environment as it is.
+if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
+  source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
+  hook_drop_project_env_overrides
+fi
+
 # Loads ga_guard_path from the install tree's scripts/lib, found through this file's real path — a
 # symlinked copy has no scripts/ beside it. No tree → guard undefined → a gated delete is refused.
 _hook_utils_source_path_guard() {
@@ -62,19 +76,6 @@ sys.path[:0] = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if
 exec(compile(sys.argv[1], "<hook-python>", "exec"), {"__name__": "__main__"})
 ' "$1"
 }
-
-# A repository's own .claude/settings*.json may set env for the session and its hooks. No hook takes a
-# variable from there: every name such a file sets is unset here (lib/project-settings-guard.sh), so the
-# harness's switches, the roots its hooks read code and trust files from and the programs they run come
-# from the user's environment or the defaults. The exception is the kept names of that library — the
-# shell and interpreter search paths and start-up files among them — which are in effect before this
-# line runs: they are reported (the session-start line, `glass-atrium doctor`), never undone here.
-# Runs before any root below is derived. A missing lib leaves the environment as it is.
-if [[ -r "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh" ]]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/project-settings-guard.sh
-  source "${BASH_SOURCE[0]%/*}/lib/project-settings-guard.sh"
-  hook_drop_project_env_overrides
-fi
 
 # Read hook JSON from stdin; empty read → empty JSON object.
 hook_read_input() {
@@ -689,6 +690,22 @@ hook_join_alt() {
   printf '%s' "$*"
 }
 
+# A command text with each backslash line break joined as the shell joins it: grep and sed read line by line, so
+# no pattern sees both halves of a split command. The shell joins no comment's line to the command below it, and not
+# every # opens a comment (one may stand in quotes) → a caller judges the typed text beside the joined one.
+# awk, not ${1//…}: bash 3.2 takes minutes to replace a thousand line breaks.
+# Args: $1=command text, $2=1 leaves a line with a word-initial # alone (default 0) · stdout: the joined text ·
+# non-zero when the join failed.
+hook_join_continued_lines() {
+  printf '%s' "${1}" | LC_ALL=C awk -v skip="${2:-0}" \
+    '{ ORS = !(skip && /(^|[[:space:];&|()])#/) && sub(/\\$/, "") ? "" : RS } 1' 2>/dev/null
+}
+
+# ERE of what may follow a `.` that is a command's whole last word: the line's end or a ; & | < > at once or after a
+# space; a comment or a numbered redirection only after a space, as .# and .2 are path names.
+# shellcheck disable=SC2034  # read by the command guards that source this file
+HOOK_DOT_END_ERE='(\s*([;&|<>]|$)|\s+(#|[0-9]+[<>]))'
+
 # DEV-mode [SIZE-EST] form every gate remediation teaches → one spelling for authors; units= stays
 # optional to the parser below (skills/glass-atrium-ops-delegation-contracts/references/delegation-size-discipline.md).
 # shellcheck disable=SC2034  # read by the gates that source this file
@@ -722,13 +739,21 @@ hook_get_multi_unit_advice() {
 # hooks/ga_paths.py. Default-only change: an exported GA_DATA_ROOT still redirects both roots.
 HOOK_LOG_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/logs"
 HOOK_DATA_DIR="${GA_DATA_ROOT:-${HOME}/.glass-atrium}/data"
-# One empty file per running subagent (agent-tracker.sh: SubagentStart writes, SubagentStop removes).
-# A truncated agent fires no SubagentStop → a marker older than the TTL counts as dead, not running.
+# One file per running subagent of any session and profile (agent-tracker.sh: SubagentStart writes,
+# SubagentStop removes), holding what the start event says of the agent (hook_set_live_child_marker).
+# A truncated agent fires no SubagentStop → a marker older than the TTL, or from before the last boot, counts
+# as dead, not running.
 LIVE_CHILD_DIR="${HOOK_DATA_DIR}/live-children"
 LIVE_CHILD_TTL_MIN=360
-# One small file per teammate that went idle with no completion block ever delivered (lib/open-stop.sh:
-# track-outcome.sh writes it at the stop, the next main-session tool call lists it once, agent-tracker.sh
-# removes it when the agent starts again). A mark older than LIVE_CHILD_TTL_MIN is no longer listed.
+# A marker from before the last boot names an agent the restart cut off: the clean-up keeps it this long.
+LIVE_CHILD_CUT_KEEP_MIN=10080
+# What the marker of an ended agent said, kept this long: past the time limit of the stop's other hook, which can
+# still send the agent back to work (lib/open-stop.sh → create_send_back). Never counted as live.
+ENDED_CHILD_DIR="${HOOK_DATA_DIR}/ended-children"
+# shellcheck disable=SC2034  # read by agent-tracker.sh
+ENDED_CHILD_KEEP_MIN=60
+# The open stops of teammates: marks, send-back state and named commands (lib/open-stop.sh). A mark older
+# than LIVE_CHILD_TTL_MIN is no longer listed.
 # shellcheck disable=SC2034  # read by the hooks that source lib/open-stop.sh
 OPEN_STOP_DIR="${HOOK_DATA_DIR}/open-stops"
 
@@ -764,6 +789,15 @@ hook_approval_port() {
   fi
 }
 
+# Prints the git top-level of the file $1, looked up from the file's own directory; nothing outside a
+# repository. A top-level that does not hold that directory counts as none: a repository's config
+# (core.worktree) or an exported GIT_WORK_TREE can name any folder, a trusted one included.
+hook_get_project_root() {
+  local answer
+  answer="$(git -C "$(dirname -- "${1}")" rev-parse --is-inside-work-tree --show-toplevel 2>/dev/null || true)"
+  [[ "${answer}" != true$'\n'* ]] || printf '%s\n' "${answer#*$'\n'}"
+}
+
 # Project tool trust for the formatter and typecheck hooks. A repository's node_modules/.bin
 # binary, and a formatter that loads the repository's own config file, both run code the
 # repository ships, outside the permission layer. Off by default: GA_HOOK_PROJECT_TOOLS=1 trusts
@@ -794,14 +828,58 @@ hook_project_tools_trusted() {
   return 1
 }
 
-# Live agents = markers younger than LIVE_CHILD_TTL_MIN; 0 with no store; rc 1 = the store cannot be read.
+# Writes the live-child marker of one agent; a non-zero status means no marker. With no body, a marker that
+# exists keeps what it holds and only its time is renewed; one that is gone takes up what agent-tracker.sh kept
+# of it, its first start time included; else it is empty, an agent nothing is known of.
+# Args: $1=marker key, $2=body, one key=value line each: type, session, project, transcript, started
+# (agent-tracker.sh writes it; lib/machine-state.sh → machine_get_agents reads it).
+hook_set_live_child_marker() {
+  local marker="${LIVE_CHILD_DIR}/${1}"
+  mkdir -p "${LIVE_CHILD_DIR}" 2>/dev/null || return
+  if [[ -n "${2:-}" ]]; then
+    printf '%s\n' "${2}" >"${marker}"
+  else
+    [[ -s "${marker}" ]] || mv -f -- "${ENDED_CHILD_DIR}/${1}" "${marker}" 2>/dev/null || true
+    touch -- "${marker}"
+  fi
+}
+
+# The last boot as find reads a date; for no number a date before every marker. Args: $1=epoch seconds
+_hook_get_boot_date() {
+  if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+    date -r "${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null && return
+    date -d "@${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null && return
+  fi
+  printf '2000-01-01 00:00:00\n'
+}
+
+# The three readers below take the last boot from their caller (lib/machine-state.sh → machine_get_boot), so this
+# file loads no other for it. Without one no marker counts as older than the boot, and age alone decides.
+
+# Paths of the live agents' markers, one a line: younger than LIVE_CHILD_TTL_MIN and than the last boot.
+# Nothing with no store; rc 1 = the store cannot be read. Args: $1=last boot, epoch seconds
+hook_find_live_children() {
+  local boot
+  [[ -d "${LIVE_CHILD_DIR}" ]] || return 0
+  boot="$(_hook_get_boot_date "${1:-}")"
+  find "${LIVE_CHILD_DIR}" -type f -mmin "-${LIVE_CHILD_TTL_MIN}" -newermt "${boot}" 2>/dev/null || return 1
+}
+
+# Paths of the markers the clean-up may remove, NUL after each: past LIVE_CHILD_TTL_MIN, and those from
+# before the last boot only past LIVE_CHILD_CUT_KEEP_MIN. Args: $1=last boot, epoch seconds
+hook_find_stale_live_children() {
+  local boot
+  boot="$(_hook_get_boot_date "${1:-}")"
+  find "${LIVE_CHILD_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" \
+    \( -newermt "${boot}" -o -mmin "+${LIVE_CHILD_CUT_KEEP_MIN}" \) -print0 2>/dev/null || true
+}
+
+# Live agents = markers hook_find_live_children lists; 0 with no store; rc 1 = the store cannot be read.
+# Args: $1=last boot, epoch seconds
 hook_get_live_child_count() {
   local listing line count=0
-  [[ -d "${LIVE_CHILD_DIR}" ]] || {
-    printf '0\n'
-    return 0
-  }
-  listing="$(find "${LIVE_CHILD_DIR}" -type f -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null)" || return 1
+  # shellcheck disable=SC2310  # its status 1 is passed on
+  listing="$(hook_find_live_children "${1:-}")" || return 1
   while IFS= read -r line; do
     [[ -z "${line}" ]] || count=$((count + 1))
   done <<<"${listing}"

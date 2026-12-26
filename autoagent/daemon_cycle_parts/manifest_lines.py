@@ -1,13 +1,12 @@
 """The delivery-manifest log's text contract and the pure readings of it: the MANIFEST namespace
 (log and spool names, the line pattern, the column bounds and the two query texts), the line and
 spool parsers that turn log bytes into ManifestRow records, the row-to-trial tests of the binding
-step, the ingest lock's path and the skipped-ingest result. The ingest, the rotation and every PG
-read or write stay in daemon_cycle.py.
+step, the ingest lock's path and the skipped-ingest result. No ingest, no rotation and no PG access
+lives here.
 
-daemon_cycle.py re-exports every name here. Stdlib and sibling parts only, so
-it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or the
-environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
-that stays in daemon_cycle.py.
+Stdlib and sibling parts only, so it imports on an install's python3 3.9. Nothing here reads a
+daemon_cycle global or the environment: a test's patch of `daemon_cycle.X` and a reload of
+daemon_cycle reach only the code that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations

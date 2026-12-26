@@ -126,17 +126,29 @@ const INPUT_ALWAYS_RULING = "SR-9";
 // session images on reports and decisions (SR-11): the attachments row appended, nine queue reasons re-signed
 const SESSION_IMAGES_RULING = "SR-11";
 const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
-// the permission-prompt hook's two rows appended after the attachments row, five reasons re-signed in place
-const PROMPT_ROWS_CID = "2026-12-22T1730_q933-s2d-security_c7d3";
-const SIGNED_PROMPT_LINES = ["POST /api/queue/permission-prompts agent", "POST /api/queue/permission-prompts/end agent"];
+// the permission-prompt hook's two rows, appended after the owner-act rows; no sign-off covers them, so the whole-table digest fails until one does
+const PROMPT_LINES = ["POST /api/queue/permission-prompts agent", "POST /api/queue/permission-prompts/end agent"];
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
 const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
+// the model-config GET and agents PUT reasons re-signed in place for an agent's effort level: route, class and order kept, so the 121-row digest stays
+const AGENT_EFFORT_CID = "2026-12-23T1835_effort-s4s5_e2b8";
+// the three model-config reasons re-signed in place for the child process that names the updater's state folder: route, class and order kept, so the 121-row digest stays
+const AGENT_EFFORT_CHILD_CID = "2026-12-23T2340_effort-child-sec_8b27";
+// the owner's remove and send-on rows appended after row 121, eight queue reasons re-signed in place for them
+const OWNER_ACTS_CID = "2026-12-24T0933_queue-acts-s8_c27e";
+const SIGNED_OWNER_ACT_LINES = ["POST /api/queue/owner/items/:id/remove page", "POST /api/queue/owner/items/:id/send-on page"];
+// the relay reason re-signed in place for the hop count of an answer, the refusal record and the reply: route, class and order kept, so the 123-row digest stays
+const RELAY_ANSWER_CID = "2026-12-24T2140_relay-hop-build_3f8a";
+// six queue reasons re-signed in place for an item offered again after a missed delivery: route, class and order kept, so the 123-row digest stays
+const REOFFER_CID = "2026-12-25T0712_queue-reoffer_5c1f";
+// the relay reason re-signed in place for its hourly limits and its hop bound: route, class and order kept, so the 123-row digest stays
+const RELAY_LIMITS_CID = "2026-12-25T1625_relay-raise_b3e8";
 // each removed row as the session-images sign-off covered it, at its 0-based place in that 123-row table
 const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: ReviewedRoute }[] = [
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11 and permission-prompt sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer and relay-limits sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -148,12 +160,13 @@ const RESIGNED_CLAUSES = [
     replaced:
       "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items",
     signed:
-      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items and monitor withdrawal notices per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items and notices",
+      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items, a missed approval past its re-offer limit left out, and withdrawal notices per call, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, a wait poll refused unless the session is live for its pid, a wait poll leaving out a notice with three or more missed deliveries; returns ids and source facts only, no answer and no text, and a notice's source is never the owner; a remote caller could claim another session's answered items and notices",
   },
   {
     route: "POST /api/queue/pending/count",
     replaced: "returns the count and first 200 ids of that session's answered items, claims nothing",
-    signed: "returns the count and first 200 ids of that session's answered items and monitor withdrawal notices, claims nothing",
+    signed:
+      "returns the count and first 200 ids of that session's answered items, a missed approval past its re-offer limit left out, and of its withdrawal notices with fewer than three missed deliveries, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, claims nothing",
   },
   {
     route: "POST /api/queue/owner/messages/send",
@@ -246,36 +259,160 @@ const RESIGNED_CLAUSES = [
     signed:
       "a strip is required before any route sends them further. A session's text or PDF file is served only with the attachment disposition, whatever the download flag, text as text/plain; charset=utf-8 and a PDF as application/pdf; a text download keeps its label's allowed extension.",
   },
-  // what a permission-prompt report adds to the owner reads, the reply and the session's end
+  {
+    route: "GET /api/model-config",
+    replaced:
+      "the daemon model, budget caps and tier values from the DB and daemon-config.json (a rejected tier value returned as stored), the pricing roster's model ids, and each top-level agent file's name, file name, one description line cut to 52 characters, model pin cut to the id pattern and registry mark",
+    signed:
+      "the daemon model, budget caps and tier values from the DB and daemon-config.json (a rejected tier value returned as stored), the pricing roster's model ids, and each top-level agent file's name, file name, one description line cut to 52 characters, model pin cut to the id pattern, effort level and the release's effort level (each one of the five levels, 'unknown' for any other value, or null), whose line it is (release, own, unset or unverified) and registry mark, the release's level read from the updater's stored copy of that file only when the copy's SHA-256 equals the installed manifest's hash",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced:
+      "page function (Models screen, Apply to the ticked agents, sent on that press only), high-impact (writes the model line of agent files in the live install) kept page by owner decision",
+    signed:
+      "page function (Models screen, Apply to the ticked agents, sent on that press only), high-impact (writes the model and effort lines of agent files in the live install) kept page by owner decision",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "page call site read: one PUT whose body is the ticked agents' names, the pin the list showed for each, and one model from the roster or 'inherit'",
+    signed:
+      "page call site read: one PUT whose body is the ticked agents' names, the chosen model (from the roster or 'inherit'), the chosen effort (one of five levels or 'release') or both, and for each name the pin the list showed beside a model and the effort level it showed beside an effort",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "file names, role lines, pins and refusal reasons rendered as text",
+    signed: "file names, role lines, pins, effort levels and refusal reasons rendered as text",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "handler read: strict body of agent names, the pin the page showed for each, and one model",
+    signed: "handler read: strict body of agent names, a model, an effort or both, and for each name the value the page showed of each field sent and of no other",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "model is 'inherit' or a pricing-roster id, an empty roster refused",
+    signed:
+      "a model is 'inherit' or a pricing-roster id, an empty roster refused, and an effort is one of the five levels or 'release', an effort-only request passing without the roster",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced:
+      "only the frontmatter model line set or removed, never another key or the body, checked on the re-read text and the file re-read before the rename, two model lines refused, a moved pin left as it stands",
+    signed:
+      "only the frontmatter model and effort lines the request names set or removed, never another key or the body, checked on the re-read text and the file re-read before the rename, two lines of a named key refused, a moved pin or level left as it stands, the updater's stored release copy used only when its SHA-256 equals the installed manifest's hash, 'release' or a level equal to that copy's putting back the copy's own line, any other level written as a plain effort line, 'release' removing the line where the release ships none or the manifest does not list the file, and 'release' refused otherwise",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "audit intent row awaited before the handler, each agent's old and new pin recorded on the close (best-effort)",
+    signed: "audit intent row awaited before the handler, each agent's old and new value of each field sent (pin, effort level) recorded on the close (best-effort)",
+  },
+  {
+    route: "GET /api/model-config",
+    replaced: "a file not readable as an agent listed by file name with a reason — no path, no body text, no credential read",
+    signed:
+      "a file not readable as an agent listed by file name with a reason — no path, no body text, no credential read; one child process per read, a fixed program and command with no caller input, sources the updater's library under the install root the server's environment names and prints the folder of the stored copies, 5 s limit, and without its answer a shipped agent's release level reads as unverified; no window limit of its own, on the remote listener the gate's per-device request limit ahead of it",
+  },
+  {
+    route: "PUT /api/model-config",
+    replaced: "one DB transaction, then daemon-config.json re-rendered; no agent file written",
+    signed:
+      "one DB transaction, then daemon-config.json re-rendered; no agent file written; the answer carries the whole read of GET /api/model-config, made after the write, its one child process included, and no request value reaches that process",
+  },
+  {
+    route: "PUT /api/model-config/agents",
+    replaced: "page-origin stamp required and recorded",
+    signed:
+      "page-origin stamp required and recorded; the folder of the stored copies asked of the updater's library by the same fixed child process as GET /api/model-config, no request value in it, 5 s limit each: once for the list in the answer and once more before the writes when an effort is sent, and without its answer 'release' is refused for a shipped agent while a chosen level is written as a plain line",
+  },
+  {
+    route: "GET /api/queue/items/:id",
+    replaced: "returns the owner's answer, option code and free text",
+    signed: "returns, unless the owner removed the item or sent its answer to another session, the owner's answer, option code and free text",
+  },
+  {
+    route: "GET /api/queue/items/:id",
+    replaced: "an upload by another session or an owner upload not linked to that session's item.",
+    signed:
+      "an upload by another session or an owner upload not linked to that session's item. An item the owner removed or sent on returns a fixed notice and the withdraw reason, with no answer code, no answer text and no owner image, and for an owner message no title and no body either; an item sent on to the named session says that another session wrote its question, and names neither that session nor its uploads.",
+  },
+  {
+    route: "POST /api/queue/items/:id/ack",
+    replaced: "no credential beyond a named session id; work function not opened",
+    signed:
+      "work function read (ackItem): under the session's row lock, takes only a msg id of a delivery of the named session's own item; answers first once, for the ack that moves an item in delivery to delivered; on a withdrawn item that carries a notice, answers first once and only for a delivery that carried the notice, so an earlier delivery of an answer or order the owner removed or sent on answers already_handled; returns no text; no credential beyond a named session id",
+  },
+  {
+    route: "POST /api/queue/items/:id/withdraw",
+    replaced: "no credential beyond a named session id; work function not opened",
+    signed:
+      "work function read (withdrawItem): under the session's row lock, withdraws the named session's own decision or report while it is neither in delivery nor closed; an owner message, a relay and an answer the owner sent on to this session are refused 409; drops a secret-approval item's held request once the withdraw commits; no credential beyond a named session id",
+  },
   {
     route: "GET /api/queue/owner/items",
     replaced: "every image view marks whose upload it is, the owner's or the item's own session's",
     signed:
-      "every image view marks whose upload it is, the owner's or the item's own session's; a permission-prompt report adds its stored facts: who waits (the main session, an agent's type or a teammate's own name with the last 8 characters of its id, or unknown), up to 8 calls with tool name, report time and, by tool, the shown part of the target (a command, file, address or question that passed the install's secret scanner whole, home paths cut, at most 300 characters), a withheld mark, a fixed line for a plan approval, or none of these, and whether and when the host last confirmed the wait; never withheld text, the report id or the host's prompt id; an unauthenticated claim of a local hook, for display only",
+      "every image view marks whose upload it is, the owner's or the item's own session's; each item also carries whether Remove and whether Send to another session is allowed now, how many deliveries of its current attempt its session missed and when the last one lapsed, how its session ended, and, on a sent-on item, the number of the item it came from",
+  },
+  {
+    route: "GET /api/queue/owner/items/:id",
+    replaced: "writes nothing — page only by a new sign-off that names the page call site",
+    signed:
+      "writes nothing — page only by a new sign-off that names the page call site; the fields for Remove, for Send to another session, for how the session ended and for the item it came from or went to are those of the owner list and the orders threads, and an item the owner removed or sent on keeps its answer and text in this owner view",
+  },
+  {
+    route: "GET /api/queue/owner/orders",
+    replaced: "no field the owner list does not return, but the list stops at delivered, seen and withdrawn and this thread does not",
+    signed:
+      "no field the owner list does not return except, on an item the owner removed or sent to another session, which of the two it was, the time of that act and the number of the new item, and the list stops at delivered, seen and withdrawn while this thread does not",
   },
   {
     route: "GET /api/queue/owner/orders",
     replaced: "every image view marks whose upload it is, the owner's or the item's own session's",
     signed:
-      "every image view marks whose upload it is, the owner's or the item's own session's; in kind item, a closed permission-prompt report adds its stored facts: who waited (the main session, an agent's type or a teammate's own name with the last 8 characters of its id, or unknown), up to 8 calls with tool name, report time and, by tool, the shown part of the target (a command, file, address or question that passed the install's secret scanner whole, home paths cut, at most 300 characters), a withheld mark, a fixed line for a plan approval, or none of these, and when the host last confirmed the wait, never marked as confirmed now; never withheld text, the report id or the host's prompt id; an unauthenticated claim of a local hook, for display only",
+      "every image view marks whose upload it is, the owner's or the item's own session's; an item the owner removed or sent on keeps its answer and text here, for the owner only",
   },
   {
-    route: "GET /api/queue/owner/items/:id",
-    replaced: "page only by a new sign-off that names the page call site",
+    route: "POST /api/queue/relay",
+    replaced: "10 copies per sender, 5 per pair and 30 per machine in a rolling hour, hop bound 3 over 24 hours",
     signed:
-      "page only by a new sign-off that names the page call site; a permission-prompt report carries the same prompt facts as the owner list",
+      "60 copies per sender, 20 per pair and 120 per machine in a rolling hour, hop bound 24 over 24 hours, counted from the highest-hop relay received since the last acked owner answer or message, or, for the first answer that names a relay received in those 24 hours, from that relay where that is lower; an already answered or older relay, named to its sender, counts as naming none; naming anything but a relay the caller received, or sending to any but that relay's sender alone, is refused with one code that confirms no item",
   },
   {
-    route: "POST /api/queue/owner/items/:id/reply",
-    replaced: "refused the same as a missing one and nothing is recorded or linked.",
+    route: "POST /api/queue/relay",
+    replaced: "each refusal recorded (awaited) with sender, resolved recipients, reason code and unresolved count, never text",
     signed:
-      "refused the same as a missing one and nothing is recorded or linked. a permission-prompt report is refused 409 not_replyable and nothing is written, so no reply can pass for an answer to the dialog",
+      "each refusal with a relay reason code recorded (awaited) with sender, resolved recipients, reason code and unresolved count, never text, until 20 such records stand for the sending session id in a rolling hour; past that, its calls are refused unchecked and only the first in that hour is recorded; an unregistered sender or an unknown linked doc is refused with another code and leaves only the general audit row, not awaited",
   },
   {
-    route: "POST /api/queue/sessions/deregister",
-    replaced: "work function not opened",
+    route: "POST /api/queue/relay",
+    replaced: "replies with item ids and id prefixes only",
     signed:
-      "work function not opened; when the call ends the session, its permission-prompt reports leave the in-memory store and its open permission-prompt items are withdrawn; no prompt is allowed or denied",
+      "a sent relay replies with the send id, the hop, whether it is the last hop, item ids and id prefixes only; a refusal with a relay reason code replies with that code and its fixed message, plus the candidates' id prefixes and shown names for an ambiguous recipient, or the scanner's pattern code, null when it names none, for a secret match",
+  },
+  {
+    route: "GET /api/queue/items/:id",
+    replaced: "stamps a relay's first fetch;",
+    signed:
+      "says whether an earlier delivery of the item went unacknowledged, read from its delivery rows, never from text; stamps a relay's first fetch;",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/resend",
+    replaced: "re-queues one delivery and, for an ended session, lets the sweep start a local claude process again",
+    signed:
+      "re-queues the item for a new round of deliveries, up to three before it counts as not received, or one where it is an approval answered more than an hour ago, plus at most one each time its session returns, and, for an ended session, lets the sweep start a local claude process again",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/remove",
+    replaced: "ends one queue item that has nowhere to go;",
+    signed: "ends one queue item that has nowhere to go or whose session missed a delivery of it;",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/remove",
+    replaced:
+      "the rule is re-checked under the posting session's row lock: for an ended or replaced session an open decision, or an answered, unacked, held, expired or resume-pending decision, report or owner message, and for a live or stale session only an unacked or expired one; a delivery in progress, a relay, an open report, an item a live session still waits on and an item already closed are each refused 409 and nothing is written;",
+    signed:
+      "the rule is re-checked under the posting session's row lock, where the item's deliveries are read too: for an ended or replaced session an open decision, an answered, unacked, held, expired or resume-pending decision, report or owner message, or one whose latest delivery lapsed and is not settled yet, and for a live or stale session only an unacked or expired one, or one with a missed delivery of its current attempt, a later delivery in progress included; any other delivery in progress, a relay, an open report, an item a live session still waits on with no missed delivery and an item already closed are each refused 409 and nothing is written;",
   },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
@@ -302,10 +439,10 @@ const SIGNAL_REMOVAL_TABLE = { rowCount: 119, sha256: "a67d39760625054c89ca4100a
 const SCAN_APPROVAL_TABLE = { rowCount: 122, sha256: "b5ddf7d330dc063e9a379869de99f0c2558e063c45a0b4517a55fa64052039dd" };
 // the 123-row table of the session-images sign-off → its digest verifies over the leading rows of the table with the two uncalled rows put back
 const SESSION_IMAGES_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda44593ab137ee3d64025eda6a57314d852bcbb509" };
-// the 121-row table the permission-prompt rows extend → its digest verifies over the live table's leading rows
+// the 121-row table the owner-act rows extend → its digest still verifies over the live table's leading rows
 const UNCALLED_REMOVAL_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 123, sha256: "8dc95d1086a6edebe4f3871e8bf9341c906c77c15d790a89fcdaaeda9b83ea50" };
+const SIGNED_TABLE = { rowCount: 123, sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -324,7 +461,7 @@ const RESIGNED_CLASS_CHANGES = [
   "POST /api/improvement/:id/reject page",
 ];
 
-/** The live table with the two removed rows put back at their places: its first 123 rows are the table the last sign-off before the removal covered. */
+/** The live table with the two removed rows put back at their places: its leading rows are the 123-row table the last sign-off before the removal covered. */
 function getTableBeforeUncalledRemoval(): ReviewedRoute[] {
   const rows = [...REVIEWED_ROUTES];
   for (const removed of REMOVED_UNCALLED_ROWS) rows.splice(removed.index, 0, removed.row);
@@ -373,9 +510,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the permission-prompt verdict it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the relay route's limits it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PROMPT_ROWS_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [RELAY_LIMITS_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -399,10 +536,11 @@ describe("reviewer sign-offs", () => {
       { name: "before the uncalled-routes removal", table: SESSION_IMAGES_TABLE },
     ];
     for (const row of rows) assert.equal(getRouteClassDigest(restored.slice(0, row.table.rowCount)), row.table.sha256, row.name);
+    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256, "before the owner-acts append, the two uncalled rows left out");
   });
 
-  test("the table before the permission-prompt rows verifies over the live table's leading rows, so those rows were appended", () => {
-    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256);
+  test("the signed table verifies over the live table's leading rows, so the permission-prompt rows were appended", () => {
+    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, SIGNED_TABLE.rowCount)), SIGNED_TABLE.sha256);
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
@@ -438,14 +576,19 @@ describe("reviewer sign-offs", () => {
         [[ORDER_SEND_KEY_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, INPUT_ALWAYS_RULING],
         [[INPUT_ALWAYS_RULING], SCAN_APPROVAL_TABLE.rowCount, SCAN_APPROVAL_TABLE.sha256, SESSION_IMAGES_RULING],
         [[SESSION_IMAGES_RULING], SESSION_IMAGES_TABLE.rowCount, SESSION_IMAGES_TABLE.sha256, UNCALLED_REMOVAL_CID],
-        [[UNCALLED_REMOVAL_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, PROMPT_ROWS_CID],
+        [[UNCALLED_REMOVAL_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, AGENT_EFFORT_CID],
+        [[AGENT_EFFORT_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, AGENT_EFFORT_CHILD_CID],
+        [[AGENT_EFFORT_CHILD_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, OWNER_ACTS_CID],
+        [[OWNER_ACTS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, RELAY_ANSWER_CID],
+        [[RELAY_ANSWER_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, REOFFER_CID],
+        [[REOFFER_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, RELAY_LIMITS_CID],
       ],
     );
   });
 
-  test("with the two uncalled rows put back, every row past the first 94 is the reviewer's signed line at its place", () => {
+  test("every row past the first 94 of the table with the two uncalled rows put back is the reviewer's signed line at its place", () => {
     const added = getTableBeforeUncalledRemoval().slice(FIRST_SIGNED_ROW_COUNT).map((entry) => `${entry.route} ${entry.cls}`);
-    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_PROMPT_LINES]);
+    assert.deepEqual(added, [...SIGNED_REMOTE_LINES, SIGNED_PENDING_COUNT_LINE, ...SIGNED_ACCESS_LINES, ...SIGNED_RELAY_LINES, SIGNED_AGENT_PIN_LINE, ...SIGNED_SCAN_APPROVAL_LINES, SIGNED_ATTACHMENTS_LINE, ...SIGNED_OWNER_ACT_LINES, ...PROMPT_LINES]);
   });
 
   test("the re-sign's class changes are in the table as signed", () => {

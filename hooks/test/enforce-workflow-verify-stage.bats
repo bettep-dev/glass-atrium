@@ -267,6 +267,127 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   assert_trace block-nodecl || return 1
 }
 
+# One row: label|the trace field the double-quoted form owes|script, each @ standing for the quote of a name.
+@test "name literal: a name in backticks is answered as the same name in double quotes" {
+  local -a table=(
+    "dev as the first argument, no declaration|verdict=block-nodecl|log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent(@glass-atrium-dev-nestjs@,{goal:'feasible'}))
+agent(@glass-atrium-dev-nestjs@,{goal:'implement'})"
+    "dev as agentType, no declaration|verdict=block-nodecl|log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent('judge',{agentType:'glass-atrium-qa-code-reviewer'}),agent('feasible',{agentType:@glass-atrium-dev-nestjs@}))
+agent('implement',{agentType:@glass-atrium-dev-nestjs@})"
+    "reviewer of a declared team|verdict=pass|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent(@glass-atrium-qa-code-reviewer@,{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
+agent('glass-atrium-dev-nestjs',{goal:'implement'})"
+    "declared computed dev in a config array|verdict=pass|/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+const BATCHES=[{id:'H1',agent:@glass-atrium-dev-python@}]
+parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
+for (const b of BATCHES) agent(b.goal,{agentType:b.agent})"
+    "declared computed dev of an upstream team|verdict=pass|/* [AGENT-COMPOSITION]
+verify: upstream ${PLAN_REF}
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+const BATCHES=[{id:'H1',agent:@glass-atrium-dev-python@}]
+for (const b of BATCHES) agent(b.goal,{agentType:b.agent})
+agent('glass-atrium-qa-code-reviewer',{goal:'final review'})"
+    "review read with an empty fallback|advisory=review-fallback|${REVIEW_FALLBACK_PRE}
+const sx = await agent(@glass-atrium-sec-guard@, {goal:'read the diff'})
+const items = sx ? tagged(sx) : []
+await agent('glass-atrium-dev-nestjs', {goal:'fix ' + items.length})"
+    "analysis spawn with no schema|advisory=completion-channel:schema-absent|agent(@glass-atrium-intel-researcher@,{goal:'read the sources'})"
+    "doc agent with a local target|verdict=block-docroute|agent(@glass-atrium-intel-reporter@,{goal:'save the report as ~/reports/q3.md'})"
+  )
+  local row label owed script double backtick dq='"' bt='`'
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    owed="${row%%|*}" script="${row#*|}"
+    : >"${TRACE_LOG}"
+    run_hook "${script//@/${dq}}"
+    run_hook "${script//@/${bt}}"
+    double="$(sed -n 1p "${TRACE_LOG}" | cut -f2-)"
+    backtick="$(sed -n 2p "${TRACE_LOG}" | cut -f2-)"
+    [[ "${double}" == *"${owed}"* ]] || {
+      echo "${label}: double quotes gave ${double}"
+      return 1
+    }
+    [[ "${backtick}" == "${double}" ]] || {
+      echo "${label}: backticks gave ${backtick}, double quotes ${double}"
+      return 1
+    }
+  done
+}
+
+# Markdown in a quoted prompt puts backticks round a name the script never spawns, and a name with a
+# placeholder exists only at run time: neither may open the DEV checks or satisfy one of them.
+@test "name literal: a markdown mention or a name with a placeholder is no agent name" {
+  local computed_team="/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')"
+  local mention="parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'ask \`glass-atrium-dev-python\` later"
+  local -a table=(
+    "dev mentioned to a researcher|verdict=pass dev=no|agent('glass-atrium-intel-researcher',{goal:\"read how \`glass-atrium-dev-shell\` works\"})"
+    "analysis agent mentioned as a spawn field|verdict=pass advisory=none|log(\"a spawn sets agentType: \`glass-atrium-intel-researcher\` itself\")"
+    "doc agent mentioned beside a local target|verdict=pass dev=no|agent('glass-atrium-intel-researcher',{goal:'save the notes as ~/reports/q3.md for \`glass-atrium-intel-reporter\` to read'})"
+    "dev name with a placeholder|verdict=pass dev=no|agent(\`glass-atrium-dev-shell\${suffix}\`,{goal:'implement'})"
+    "reviewer mentioned, never spawned|verdict=block-norev dev=yes|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+agent('glass-atrium-dev-nestjs',{goal:'hand the diff to \`glass-atrium-qa-code-reviewer\` later'})"
+    "reviewer mentioned as a spawn field in both kinds of quotes, never spawned|verdict=block-declspawn dev=yes|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+agent('glass-atrium-dev-nestjs',{goal:\"judge the plan; the next step sets agentType: \`'glass-atrium-qa-code-reviewer'\` itself\"})
+agent('glass-atrium-dev-nestjs',{goal:'implement'})"
+    "computed dev mentioned, absent from the data|verdict=block-computed dev=yes|${computed_team}
+${mention}'}))"
+    "computed dev mentioned after a nested template with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`the last, don't wait\` : \`\`}\`)
+${mention}'}))"
+    "computed dev mentioned after a nested template with a URL|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`see https://x.io/a\` : \`\`}
+more text
+\`)
+${mention}'}))"
+    "computed dev mentioned beside a URL, after a nested template with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`the last, don't wait\` : \`\`}\`)
+${mention}, see https://x.io/a'}))"
+    "computed dev mentioned beside a URL, after a nested template behind a quoted brace|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last === '}' ? \`the last, don't wait\` : \`\`}\`)
+${mention}, see https://x.io/a'}))"
+    "computed dev mentioned after a regex with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+if (last) /'/.test(last)
+${mention}'}))"
+  )
+  local row label owed field trace
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    owed="${row%%|*}"
+    : >"${TRACE_LOG}"
+    run_hook "${row#*|}"
+    trace=$'\t'"$(<"${TRACE_LOG}")"$'\t'
+    for field in ${owed}; do
+      [[ "${trace}" == *$'\t'"${field}"$'\t'* ]] || {
+        echo "${label}: owed ${field}, got ${trace}"
+        return 1
+      }
+    done
+  done
+}
+
 # string-residency: a declaration whose ONLY sentinel pair sits inside a JS string literal is treated
 # as ABSENT (the provenance guard keeps a worked example quoted into a prompt inert) → BLOCK_NODECL,
 # and the stderr names string-residency + the /* */ fix.
@@ -408,14 +529,13 @@ parallel(agent('glass-atrium-qa-code-reviewer',{goal:'j'}),agent('glass-atrium-d
 
 # =====================================================================================================
 # SECTION D2 — string-mask extraction scan (stolen-match regression family). The extraction BLANKS
-#   string-masked chars to spaces BEFORE any sentinel scan: previously the block finditer ran over RAW
-#   src with post-hoc start filtering, so a string-resident OPENING sentinel stole a non-greedy match
-#   through the REAL block's closer and a genuine declaration was mis-read as unterminated
-#   (BLOCK_GRAMMAR). These fixtures pin coexistence of string mentions WITH real blocks in every state.
+#   string-masked chars to spaces BEFORE any sentinel scan: over RAW src a string-resident OPENING
+#   sentinel would steal a non-greedy match through the REAL block's closer, and a genuine
+#   declaration would be mis-read as unterminated (BLOCK_GRAMMAR). These fixtures pin
+#   coexistence of string mentions WITH real blocks in every state.
 # =====================================================================================================
 
-# (i) The live-defect shape: a string-resident opening-sentinel mention BEFORE a valid comment block.
-# Pre-fix this BLOCKED as malformed-declaration (stolen match → unterminated); it must PASS.
+# (i) A string-resident opening-sentinel mention BEFORE a valid comment block steals no match → PASS.
 @test "extract(mask): string opening-sentinel mention BEFORE a valid comment block → PASS (stolen-match repair)" {
   run_hook "const NOTE = 'mentions the [AGENT-COMPOSITION] contract token in prose'
 ${DECL_TEAM}
@@ -449,8 +569,8 @@ agent('glass-atrium-dev-shell',{goal:'implement'})"
   assert_trace block-nodecl || return 1
 }
 
-# (iv) Duplicate-detection integrity: pre-fix, a string mention BETWEEN two real blocks let the stolen
-# match swallow block 2 → hidden duplicate bypass ('ok'). Post-fix both real blocks are seen → duplicate.
+# (iv) Duplicate-detection integrity: a string mention BETWEEN two real blocks must not steal a match that
+# swallows block 2 and hides the duplicate → both real blocks are seen → duplicate.
 @test "extract(mask): 2 real blocks with a string mention BETWEEN → BLOCK_GRAMMAR (duplicate not bypassed)" {
   run_hook "/* [AGENT-COMPOSITION]
 verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
@@ -550,8 +670,8 @@ agent('glass-atrium-dev-shell',{goal:'implement per the verified plan'})"
 # #26 pin: upstream form + a quote-bounded reviewer LITERAL that is a PROSE MENTION (Tier-A presence,
 # but NOT a real Tier-B agent('reviewer',…)/agentType:'reviewer' spawn) + a matching plan-ref → the
 # Tier-A NOREV check at :687 is satisfied by the quoted literal, but the upstream form must ADDITIONALLY
-# require a real Tier-B reviewer spawn → BLOCK_NOREV. Authored to FAIL before the fix (the upstream
-# branch previously PASSed on Tier-A presence alone, waiving the real-reviewer guarantee).
+# require a real Tier-B reviewer spawn → BLOCK_NOREV: Tier-A presence alone would waive
+# the real-reviewer guarantee.
 @test "norev(#26): upstream form + reviewer PROSE-MENTION only (no real spawn) → BLOCK_NOREV" {
   run_hook "/* [AGENT-COMPOSITION]
 verify: upstream clauded-docs/3
@@ -690,6 +810,31 @@ agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium
   assert_trace block-upstream || return 1
 }
 
+# (e) the citation is the declared id itself: a longer id that starts with its digits names another plan.
+@test "consistency(e): an upstream id is cited by that id alone, never by a longer id it starts" {
+  local -a table=(
+    "the same id ending a sentence, after a longer one|pass|clauded-docs/123, then clauded-docs/12."
+    "a longer id only|block-upstream|clauded-docs/123"
+  )
+  local row label verdict
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    verdict="${row%%|*}"
+    : >"${TRACE_LOG}"
+    run_hook "/* [AGENT-COMPOSITION]
+verify: upstream clauded-docs/12
+impl: glass-atrium-dev-shell
+[/AGENT-COMPOSITION] */
+log('${SIZE_EST}')
+log('plan-ref: ${row#*|}')
+agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium-dev-shell',{goal:'implement'})"
+    assert_trace "${verdict}" || {
+      echo "${label}: owed ${verdict}, got $(cat "${TRACE_LOG}")"
+      return 1
+    }
+  done
+}
+
 # PASS shape 1: canonical in-script {qa, dev-nestjs} verify pair gates a same-type dev-nestjs
 # implementation via greedy-earliest dual-role binding (the first dev-nestjs = verify slot, the
 # second = impl; the reviewer precedes it).
@@ -722,7 +867,6 @@ pipeline(CFG, (b) => agent('impl', { agentType: b.a }))"
 # verify: and impl: but has only ONE Tier-B spawn, so one declared role (verify partner OR impl) is
 # provably unspawned. The greedy binding would absorb the lone spawn as the verify slot → zero impl
 # positions → ordering check (d) vacuously passes (the bypass). The count facet of check (a) blocks it.
-# Authored to FAIL before the fix (single-spawn dual-role impl-first PASSed via the ordering vacuity).
 @test "consistency(a-count #27): same-type dual-role SINGLE spawn, impl-first → BLOCK_DECLSPAWN" {
   run_hook "/* [AGENT-COMPOSITION]
 verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
@@ -838,10 +982,10 @@ agent('glass-atrium-dev-node',{goal:'scattered impl 2'})"
 #   workflow. The regression guard (iv) proves a genuine //-commented reviewer is still stripped.
 # =====================================================================================================
 
-# (i) a regex literal /\/\//g whose inner // used to trip the line-comment lexer, blanking the rest of
+# (i) a regex literal /\/\//g whose inner // is no line comment: read as one it would blank the rest of
 # the line (the reviewer + dev parallel spawn) → block-norev. With regex awareness the whole line
-# survives → the reviewer spawn is seen → PASS. Authored to FAIL before the fix.
-@test "regex(#29 i): /\\/\\//g before the reviewer spawn on the same line → PASS (was block-norev)" {
+# survives → the reviewer spawn is seen → PASS.
+@test "regex: /\\/\\//g before the reviewer spawn on the same line → PASS" {
   run_hook "${DECL_TEAM}
 log('${SIZE_EST}')
 log('plan-ref: ${PLAN_REF}')
@@ -851,11 +995,11 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   assert_trace pass || return 1
 }
 
-# (ii) a regex literal containing a backtick char-class /[\`]/ that used to open a spurious template
-# string, which then paired with the real multi-line template's backticks and engulfed the declaration
-# block → block-nodecl. With regex awareness the backtick is regex content, the real template pairs
-# correctly, and the declaration is extracted → PASS. Authored to FAIL before the fix.
-@test "regex(#29 ii): backtick char-class regex + multi-line template before the declaration → PASS (was block-nodecl)" {
+# (ii) a regex literal containing a backtick char-class /[\`]/ opens no template string: read as one it
+# would pair with the real multi-line template's backticks and engulf the declaration block →
+# block-nodecl. With regex awareness the backtick is regex content, the real template pairs
+# correctly, and the declaration is extracted → PASS.
+@test "regex: backtick char-class regex + multi-line template before the declaration → PASS" {
   run_hook "const RE = /[\`]/
 const tpl = \`line1
 line2\`
@@ -922,7 +1066,8 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
 # =====================================================================================================
 # SECTION K — BLOCK_ENTRY (entry-miss). Under the declaration contract the entry-miss channel fires
 #   ONLY on a would-be-PASS DEV workflow (valid declaration + reviewer + consistent) that lacks a
-#   plan-ref AND an [ENTRY-CLASS] token — an ENTRY_ADVISORY at a non-BLOCK verdict.
+#   plan-ref AND an [ENTRY-CLASS] token — an ENTRY_ADVISORY at a non-BLOCK verdict. Which texts are
+#   a plan-ref: plan-reference-parity.bats.
 # =====================================================================================================
 
 @test "entry: valid declaration + verify pair, NO plan-ref NO token → BLOCK_ENTRY (entry-miss)" {
@@ -980,32 +1125,6 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
       [[ "${output}" == *"${want_phrase}"* ]] || { echo "${name}: expected ${want_phrase} -- ${output}"; return 1; }
     fi
   done
-}
-
-# #28 word-boundary (PLAN_REF_RE mirror): an incidental 'workplan-2026' token is NOT a plan-ref, so a
-# would-be-PASS DEV workflow whose ONLY entry signal is 'workplan-2026' still lands on BLOCK_ENTRY.
-# Authored to FAIL before the anchor fix (unanchored plan-[0-9]+ matched inside 'workplan-2026' → PASS).
-@test "entry(#28): 'workplan-2026' does NOT satisfy plan-ref → BLOCK_ENTRY" {
-  run_hook "${DECL_TEAM}
-log('${SIZE_EST}')
-log('advance the workplan-2026 milestone note')
-parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
-agent('glass-atrium-dev-nestjs',{goal:'implement'})"
-  assert_outcome warn || return 1
-  [[ "${output}" =~ "entry-miss" ]] || return 1
-  assert_trace block-entry || return 1
-}
-
-# #28 companion: a REAL 'plan-6569' slug still satisfies the plan-ref entry signal → PASS.
-@test "entry(#28): real 'plan-6569' slug satisfies plan-ref → PASS" {
-  run_hook "${DECL_TEAM}
-log('${SIZE_EST}')
-log('implement per plan-6569')
-parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
-agent('glass-atrium-dev-nestjs',{goal:'implement'})"
-  assert_outcome pass || return 1
-  [[ ! "${output}" =~ "entry-miss" ]] || return 1
-  assert_trace pass || return 1
 }
 
 # BLOCK_NODECL carries the entry addendum: a DEV workflow with NO declaration AND no entry signal
@@ -1161,7 +1280,7 @@ log('[DOC-ROUTE] user-requested-local: ~/project/README.md — user asked to rev
     "docroute-gate: verb-free 'Deliverable: <path>.html' noun header → BLOCK (A4b bare-path — .html noun-headers ride A4b)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'Deliverable: ~/reports/dash.html'}))"
     "docroute-gate: verb-free 'Deliverable: <path>.md' noun header → BLOCK (A4c .md branch)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'Deliverable: ~/reports/q3.md'}))"
     "docroute-gate: passive 'should end up at <path>.html' → BLOCK (A4b)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'the dashboard should end up at ~/reports/dash.html'}))"
-    "docroute-gate: 'store the final deliverable at <path>.html' → BLOCK (A4b — former accepted FN, now TP)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'store the final deliverable at ~/reports/final.html'}))"
+    "docroute-gate: 'store the final deliverable at <path>.html' → BLOCK (A4b)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'store the final deliverable at ~/reports/final.html'}))"
     "docroute-gate: 'Target files: write everything to ~/x.md' → BLOCK (A3 residual catch under plural header)|block|pipeline(agent('glass-atrium-intel-planner',{goal:'Target files: write everything to ~/x.md'}))"
     "docroute-gate: 'Revise and save the doc to ~/project/README.md' WITHOUT token → BLOCK (adapted A19c)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'Revise and save the doc to ~/project/README.md'}))"
     "docroute-token: bare stamp without a path + real leak → BLOCK (path-after-colon required)|block|pipeline(agent('glass-atrium-intel-reporter',{goal:'save the finished report to ~/reports/q3.md'}))
@@ -1289,12 +1408,12 @@ agent('glass-atrium-dev-nestjs',{goal:'implement with a schema output'})"
   assert_trace block-norev || return 1
 }
 
-# #45 per-site scan (moved into the python helper): the whole-script false-negative (ONE catch token
-# ANYWHERE silenced the advisory) is closed. These pin the per-site classification: partially-wrapped
-# fires; fully .catch-chained is silent; robustAgent-routed is silent.
+# #45 per-site scan: ONE catch token ANYWHERE must not silence the advisory for the whole script.
+# These pin the per-site classification: partially-wrapped fires; fully .catch-chained is silent;
+# robustAgent-routed is silent.
 
 # PARTIALLY WRAPPED — one schema site is .catch-chained (handled), another is bare (unhandled) → the
-# advisory FIRES on the residual bare site. Authored to FAIL before the fix (the lone .catch silenced it).
+# advisory FIRES on the residual bare site.
 @test "resilience(#45 partial): one .catch-chained schema site + one bare schema site → PASS + advisory fires" {
   run_hook "${DECL_TEAM}
 log('plan-ref: ${PLAN_REF}')
@@ -1917,6 +2036,26 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   run_lint_file "${missing}"
   [[ "${status}" -eq 2 ]] || return 1
   [[ "${output}" == *"cannot read ${missing}"* ]] || return 1
+}
+
+# (6): a read that fails partway must fail LOUD too — a cut-off text is never linted as the whole script.
+@test "lint(read-fails): a file or stdin whose read ends in an error → exit 2, never a verdict on part of it" {
+  local script="agent('glass-atrium-dev-shell',{goal:'implement, no declaration'})"
+  local f="${BATS_TEST_TMPDIR}/lint_in.js" bin="${BATS_TEST_TMPDIR}/bin"
+  printf '%s' "${script}" >"${f}"
+  mkdir -p "${bin}"
+  # hands on every byte, then fails
+  printf '#!/bin/sh\ncat\nexit 1\n' >"${bin}/tr"
+  chmod +x "${bin}/tr"
+  PATH="${bin}:${PATH}" run_lint_file "${f}"
+  [[ "${status}" -eq 2 && "${output}" == *"cannot read ${f}"* && "${output}" != *"WARNING ("* ]] \
+    || { echo "file, filter fails: ${status} -- ${output}"; return 1; }
+  PATH="${bin}:${PATH}" run_lint "${script}"
+  [[ "${status}" -eq 2 && "${output}" == *"cannot read stdin"* && "${output}" != *"WARNING ("* ]] \
+    || { echo "stdin, filter fails: ${status} -- ${output}"; return 1; }
+  run_lint_file "${BATS_TEST_TMPDIR}"
+  [[ "${status}" -eq 2 && "${output}" == *"cannot read ${BATS_TEST_TMPDIR}"* ]] \
+    || { echo "a directory: ${status} -- ${output}"; return 1; }
 }
 
 # =====================================================================================================

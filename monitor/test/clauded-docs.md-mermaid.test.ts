@@ -2,13 +2,11 @@
 // both surfaces that show one — the viewer and the export.
 // Runner: npx tsx --test test/clauded-docs.md-mermaid.test.ts
 //
-// This path had no test at all, which is why it shipped broken: every existing
-// mermaid test feeds an `html` body whose stored markup ALREADY carries
-// `pre.mermaid`, so the conversion step that only the md path performs was never
-// executed by anything. A document rendered its fence as a code block while the
-// whole diagram suite stayed green.
+// The conversion step belongs to the md path alone: an `html` body's stored markup
+// already carries `pre.mermaid`, so no html-body suite can catch a fence left as a
+// code block.
 //
-// So the md conversion is driven through the REAL function rather than a
+// The md conversion is driven through the REAL function rather than a
 // re-implementation of it: injectMdTypographyClassesCD is lifted out of
 // clauded-docs.jsx by source slice and evaluated (the technique the sibling
 // diagram-container test uses on that file's inline <style>). A copy here would
@@ -397,8 +395,7 @@ test("the export's fence grammar agrees with the viewer's parser", () => {
 });
 
 test("a fence the viewer only displays never reaches the renderer", () => {
-  // The reviewer's reproduction: a document ABOUT mermaid, whose inner fence is
-  // literal text inside an outer one. The previous grammar counted it as a diagram.
+  // A document ABOUT mermaid: the inner fence is literal text inside an outer one.
   const shown = "# How to draw\n\n`````\n```mermaid\nnot a real diagram\n```\n`````\n";
 
   assert.equal(countMdMermaidFences(shown), 0, "a displayed fence was read as a diagram");
@@ -430,9 +427,8 @@ test("the fence spellings the viewer draws all become containers", () => {
 
 test("an unrenderable diagram degrades to the document, never to a 503", async () => {
   // The fence is genuine by every markdown rule, so the grammar is RIGHT to route
-  // it — mermaid is what cannot draw it. Before the fallback this threw
-  // HtmlExportError stage=mermaid, which the route maps to
-  // 503 filesystem_unavailable(html_export_mermaid).
+  // it — mermaid is what cannot draw it. A throw here (HtmlExportError stage=mermaid)
+  // is what the route maps to 503 filesystem_unavailable(html_export_mermaid).
   const body = "# Notes\n\n```mermaid\nnot a real diagram\n```\n";
   assert.equal(countMdMermaidFences(body), 1, "the fixture must reach the renderer to prove anything");
 
@@ -447,16 +443,10 @@ test("an unrenderable diagram degrades to the document, never to a 503", async (
 test("the diagram container survives the viewer's sanitizer with its source intact", async () => {
   // The viewer does not mount the converted html directly — renderMarkdownCD wraps
   // it and hands it to htmlToReactCD, whose FIRST act is DOMPurify.sanitize with
-  // the config below. That is the one layer in the chain that can DELETE the
-  // container class or mangle the escaped source, and nothing covered it: the
-  // branch could be correct and the viewer still show nothing.
+  // the config below. That layer can DELETE the container class or mangle the
+  // escaped source: the branch could be correct and the viewer still show nothing.
   //
-  // RESIDUAL, stated rather than implied: the React.createElement mount after the
-  // sanitizer is NOT exercised here. The shipped viewer runs the repository copy of React 18.3.1
-  // (public/index.html) and the installed copy is React 19 with no UMD build,
-  // so this process cannot mount the React that ships — asserting against a
-  // different React would be a claim about code no reader runs. The sanitizer is
-  // where the risk is; React cannot drop a className off a parsed node.
+  // React mount after the sanitizer: left to clauded-docs.viewer-elk.e2e.test.ts, which draws diagrams through the shipped page
   const converted = convertMdBody(MD_BODY);
   const config = await loadDompurifyConfig();
   const context = await browser.newContext();

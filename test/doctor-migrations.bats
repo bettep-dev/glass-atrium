@@ -36,6 +36,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   command -v jq >/dev/null 2>&1 || skip "jq required"
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
@@ -171,21 +172,6 @@ assert_output_lacks() {
   }
 }
 
-# The warning total the PASS summary reports: 0 on a bare PASS, the parenthesised number otherwise.
-warn_total_of_output() {
-  local pass_line
-  pass_line="$(printf '%s\n' "${output}" | grep -F -- '== doctor: PASS' | head -n 1 || true)"
-  [[ -n "${pass_line}" ]] || {
-    echo "no doctor PASS line in output — output:" >&2
-    echo "${output}" >&2
-    return 1
-  }
-  case "${pass_line}" in
-    *'PASS (with '*) printf '%s' "${pass_line}" | sed -n 's/.*PASS (with \([0-9][0-9]*\) warning.*/\1/p' ;;
-    *) printf '0' ;;
-  esac
-}
-
 # Every migration applied — the green baseline other rows measure their warning delta against.
 seed_fully_applied() {
   stub_out history "$(
@@ -201,14 +187,14 @@ seed_fully_applied() {
   seed_fully_applied
   run_doctor_sandbox
   local base
-  base="$(warn_total_of_output)" || return 1
+  base="$(doctor_warning_total "${output}")" || return 1
 
   export GA_SKIP_DB_SETUP=1
   run_doctor_sandbox
   assert_output_has "pending-migration check skipped (GA_SKIP_DB_SETUP set)" || return 1
   assert_output_lacks "migration(s) pending" || return 1
   local skipped
-  skipped="$(warn_total_of_output)" || return 1
+  skipped="$(doctor_warning_total "${output}")" || return 1
   [[ "${skipped}" -eq "${base}" ]] || {
     echo "the opt-out moved the warning total: ${base} -> ${skipped}" >&2
     return 1
@@ -224,7 +210,7 @@ seed_fully_applied() {
   assert_output_has "pending-migration check skipped — psql not found" || return 1
   assert_output_lacks "migration(s) pending" || return 1
   local skipped
-  skipped="$(warn_total_of_output)" || return 1
+  skipped="$(doctor_warning_total "${output}")" || return 1
   # the stub must not have been consulted either — the branch is decided before any query
   [[ ! -f "${STUB_STATE}/calls.log" ]] || {
     echo "psql was queried on the psql-absent path: $(cat -- "${STUB_STATE}/calls.log")" >&2
@@ -236,7 +222,7 @@ seed_fully_applied() {
   seed_fully_applied
   run_doctor_sandbox
   local base
-  base="$(warn_total_of_output)" || return 1
+  base="$(doctor_warning_total "${output}")" || return 1
   [[ "${skipped}" -eq "${base}" ]] || {
     echo "the psql-less mode moved the warning total: ${base} -> ${skipped}" >&2
     return 1
@@ -249,7 +235,7 @@ seed_fully_applied() {
   seed_fully_applied
   run_doctor_sandbox
   local base
-  base="$(warn_total_of_output)" || return 1
+  base="$(doctor_warning_total "${output}")" || return 1
 
   stub_out exists ''
   run_doctor_sandbox
@@ -257,7 +243,7 @@ seed_fully_applied() {
   assert_output_lacks "migration(s) pending" || return 1
   assert_output_lacks "undetermined" || return 1
   local absent
-  absent="$(warn_total_of_output)" || return 1
+  absent="$(doctor_warning_total "${output}")" || return 1
   [[ "${absent}" -eq "${base}" ]] || {
     echo "an absent database was counted as a warning: ${base} -> ${absent}" >&2
     return 1
@@ -272,7 +258,7 @@ seed_fully_applied() {
   seed_fully_applied
   run_doctor_sandbox
   local green
-  green="$(warn_total_of_output)" || return 1
+  green="$(doctor_warning_total "${output}")" || return 1
 
   stub_rc exists 2
   run_doctor_sandbox
@@ -280,7 +266,7 @@ seed_fully_applied() {
   assert_output_lacks "no migrations applied yet" || return 1
   assert_output_lacks "migration(s) pending" || return 1
   local undetermined
-  undetermined="$(warn_total_of_output)" || return 1
+  undetermined="$(doctor_warning_total "${output}")" || return 1
   [[ "${undetermined}" -eq "${green}" ]] || {
     echo "an unreachable server was counted as a warning: ${green} -> ${undetermined}" >&2
     return 1
@@ -293,7 +279,7 @@ seed_fully_applied() {
   seed_fully_applied
   run_doctor_sandbox
   local base
-  base="$(warn_total_of_output)" || return 1
+  base="$(doctor_warning_total "${output}")" || return 1
 
   stub_out table ''
   run_doctor_sandbox
@@ -304,7 +290,7 @@ seed_fully_applied() {
   # breakdown too — a warn line printed beside a 0-warning summary is the false
   # green the registration contract exists to prevent.
   local pending
-  pending="$(warn_total_of_output)" || return 1
+  pending="$(doctor_warning_total "${output}")" || return 1
   [[ "${pending}" -eq $((base + 3)) ]] || {
     echo "the table-absent branch did not feed the warning total: ${base} -> ${pending} (expected +3)" >&2
     echo "${output}" >&2
@@ -363,13 +349,13 @@ seed_fully_applied() {
   seed_fully_applied
   run_doctor_sandbox
   local base
-  base="$(warn_total_of_output)" || return 1
+  base="$(doctor_warning_total "${output}")" || return 1
   assert_output_lacks "1 pending-migration" || return 1
 
   stub_out history "$(history_row 20260101000000_alpha 2026-01-01T00:00:00Z)"
   run_doctor_sandbox
   local pending
-  pending="$(warn_total_of_output)" || return 1
+  pending="$(doctor_warning_total "${output}")" || return 1
   [[ "${pending}" -eq $((base + 2)) ]] || {
     echo "the pending counter did not reach the warning total: ${base} -> ${pending} (expected +2)" >&2
     echo "${output}" >&2
@@ -384,7 +370,7 @@ seed_fully_applied() {
   seed_fully_applied
   run_doctor_sandbox
   local base
-  base="$(warn_total_of_output)" || return 1
+  base="$(doctor_warning_total "${output}")" || return 1
 
   # Every on-disk migration is applied AND a rolled-back row survives beside them under a name the
   # migrations directory no longer holds — the state Prisma leaves after `migrate resolve
@@ -402,7 +388,7 @@ seed_fully_applied() {
   assert_output_lacks "migration(s) pending" || return 1
   assert_output_lacks "1 pending-migration" || return 1
   local withfailed
-  withfailed="$(warn_total_of_output)" || return 1
+  withfailed="$(doctor_warning_total "${output}")" || return 1
   [[ "${withfailed}" -eq "${base}" ]] || {
     echo "a failed history row was counted as a warning: ${base} -> ${withfailed}" >&2
     echo "${output}" >&2
@@ -416,7 +402,7 @@ seed_fully_applied() {
   seed_fully_applied
   run_doctor_sandbox
   local base
-  base="$(warn_total_of_output)" || return 1
+  base="$(doctor_warning_total "${output}")" || return 1
 
   # `migrate resolve --rolled-back` plus a re-apply: gamma carries a rolled-back row AND an applied row.
   stub_out history "$(
@@ -445,7 +431,7 @@ seed_fully_applied() {
     return 1
   }
   local withsuperseded
-  withsuperseded="$(warn_total_of_output)" || return 1
+  withsuperseded="$(doctor_warning_total "${output}")" || return 1
   [[ "${withsuperseded}" -eq "${base}" ]] || {
     echo "a superseded row moved the warning total: ${base} -> ${withsuperseded}" >&2
     echo "${output}" >&2

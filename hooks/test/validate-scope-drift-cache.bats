@@ -282,8 +282,8 @@ run_hook() {
     || { echo "no did-not-run note: ${output}" >&2; return 1; }
 }
 
-# A plan carries exactly one list. Two of them is not "the last one" (html, before) or "both" (md,
-# before): the hook cannot know which is the list, says so, and gives no verdict either way.
+# A plan carries exactly one list. With two, the hook cannot know which is the list: it says so and
+# gives no verdict either way.
 @test "an html plan with two Target Files sections: the comparison is reported as not run, for a path in either list" {
   set_list_rows '{"id":5,"doc_status":"implementing","format":"html","created_at":"2026-07-01T00:00:00Z"}'
   write_doc 5 html '<section id="target-files"><ul><li>src/first/a.ts</li></ul></section><section id="notes"><p>n</p></section><section id="target-files"><ul><li>src/second/b.ts</li></ul></section>'

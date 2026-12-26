@@ -13,6 +13,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- A session can ask how loaded this machine is: `scripts/machine-state.sh`
+  answers free, busy, full or under strain, with the reason, every reading, free
+  disk space and the live agents of all sessions and profiles, as text or with
+  `--json`; `--log` writes the readings every ten seconds, one run at a time,
+  and ends after a day.
+  An agent that a restart cut off no longer counts as live, there or in the note
+  at a main-session commit. The limits are the new `[load_limit]` table of
+  `config.toml`; nothing is held or refused.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -25,8 +33,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the metric key, the distinct parent sessions and the events counted in the
   detection and the confirmation week, and the rule that set the verdict (a
   week under five sessions, the baseline coverage, the rate, or a passing floor
-  whose row is closed). A floor that never passes now shows in the nightly log;
-  the floor itself is unchanged.
+  whose row is closed or still dormant). A floor that never passes now shows in
+  the nightly log; the floor itself is unchanged.
 - The installer runs on Linux: `install.sh` accepts it, and the dependency
   preflight installs through apt on Debian/Ubuntu (Node.js 24+ and bun are
   named for you to install first; a distribution without apt gets the full list
@@ -42,8 +50,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with a download control.
 - The monitor's Learning page shows where the A/A stands, from the newest cycle
   report: its state and, for an open A/A, the window start, the days it needs,
-  the earliest finish and the last restart with its reason; an unknown state
-  shows why the ledger could not be read. `glass-atrium doctor` warns when 42
+  the earliest finish and the last restart with its reason; one still open past
+  its finish reads `Overdue` with the date its result was due, and an unknown
+  state shows why the ledger could not be read. `glass-atrium doctor` warns when 45
   cycle reports in a row processed no keyed pattern
   (`NO_KEYED_PATTERN_WARN_CYCLES` moves the count) and names the two log lines
   that explain an empty cycle: the aggregator's `keyed floors:` line and the
@@ -85,14 +94,41 @@ history; `git log <previous-tag>..<tag>` has the full list.
   without a pass, passed, failed, or unknown with the reason the ledger could
   not be read). An open A/A shows its window start, the days it needs, the
   earliest finish if nothing restarts the window, and the last restart with
-  its reason. `glass-atrium doctor` reports the newest report's state and
-  warns when the A/A is closed without a pass or failed.
+  its reason; one still open past its finish reads `due since <date>, result
+  not landed`, and one whose days could not be read names the fault. The log
+  line is a WARN and `glass-atrium doctor` prints a note in both cases. The
+  doctor reads the newest report's state and warns when the A/A is closed
+  without a pass or failed. A fault or invalidation cause with a line break or
+  an escape sequence in it stays on that one line.
 - `claude-opus-5-6` and `claude-sonnet-5-6` have their own price rows and Models
   page labels, and `claude-sonnet-5-5` cache reads are priced at $0.10 per
   million tokens.
+- The Queue page's image viewer zooms and pans: buttons, `+` `-` `0`, the wheel,
+  a double-click and a drag on a computer; pinch, double tap and one finger on
+  a phone.
+- The Models page shows each agent's effort level beside its model, says whether
+  the level is your own, the release's or not set, and sets it for the selected
+  agents. An update keeps a level you set; `Release level`, or the level the
+  release ships, follows later releases. A change applies after a session
+  restart.
+- On the Queue page the owner can clear a stuck item. `Remove` ends what an
+  ended session left behind (an open decision, or an answer or order it never
+  confirmed) and, for a session that still runs, an answer or order whose
+  delivery failed. `Send to another session` hands the answer recorded for an
+  ended session to one other live session, once. The item's own session then
+  reads a notice that it is closed and approves nothing, and no longer the
+  answer or order; the receiving session reads that another session wrote the
+  question and that only the owner's answer counts, once. This change carries a
+  database migration.
 
 ### Changed
 
+- Relay limits are higher, the same for every session: 60 copies from one session, 20 to one peer and 120 on the whole Mac in a rolling hour, up from 10, 5 and 30. Relays that follow one another with no owner answer in between are refused after the 24th, up from the third.
+- The self-improvement daemon's log lines name the step they come from: a
+  refused or repaired diff reads `DIFF GATE` (or `normalization`), the
+  stale-diff regeneration `stale-regen` and `single-regen`, the 401 relabel
+  `auth backfill`. A filter on the old tags `F2`, `FU-3` or `P2c` needs the new
+  words.
 - An apply-only or aggregate-only dispatch of the self-improvement cycle on a
   date with no cycle records a run row, so the apply stage's health has a row
   to land on. The row reads `partial`, never `ok`: a clean apply leaves it
@@ -144,6 +180,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The monitor checks a queue post's title, body and option text against the
   install's secret patterns; a match (`secret_match`) or a scan that cannot run
   (`scan_unavailable`) refuses the post.
+- A queue post, attachment or relay is no longer lost to a slow secret scan on
+  a loaded machine: a clean text costs one search instead of one per pattern,
+  the scan of a post or relay may take six seconds instead of two, an upload
+  waits for its file's longer scan, and the queue CLI and MCP tools send once
+  more when a scan could not run, then say what was not stored and why.
+- Many monitor pages opened at once no longer leave a session's queue calls
+  without a database connection: page reads run on a bounded share of the pool,
+  and one whose page was closed while it waited runs no query.
 - The monitor no longer serves two routes that nothing called: the restore
   route for an applied proposal (`POST /api/improvement/:id/restore`) and the
   document move between groups (`PATCH /api/clauded-docs/:id/move-group`). From
@@ -169,14 +213,17 @@ history; `git log <previous-tag>..<tag>` has the full list.
   and recorded in `data/daemon-reports/.cycle-verdict-malformed-reports`;
   while the file is unchanged, later cycles print one INFO count line, and a
   new or changed report is named again. The aggregator's dead-trigger-signal
-  line still lists every signal with no occurrence, and now names the count
-  that tells an unused value from a stopped writer, and each listed signal's
-  writer.
+  line still lists every signal with no occurrence, and now names the step
+  that tells a rare or unused value from a stopped writer: each listed
+  signal's writer, and the recent output that shows this writer works.
 - `autoagent/daemon-apply.sh --actor monitor-user` applies a proposal only for
   the monitor's own Approve click: the monitor writes a one-use record under
   `<data root>/data/approve-tokens/` and hands its value to the script, which
   takes the record or exits 30 with nothing applied. A run from a shell with
   that actor exits 30; approve from the monitor's Learning page instead.
+  `GA_DATA_ROOT`, when set, must be an absolute path: with a relative one the
+  monitor (HTTP 500 `apply_error`) and the script (exit 30) refuse the approve
+  and name that cause.
 - The monitor fits a phone screen on every page, not only Queue: under 640px
   wide each page lays out at the device width, the sidebar becomes a menu in
   a top line, and wide tables scroll sideways. Desktop and tablet layouts are
@@ -199,11 +246,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   delete are typed as written (no capital, no correction, no earlier entry), and
   a search field shows Search on a phone's action key.
 - Every empty screen, list and table state in the monitor has one structure:
-  an icon, a title that says what is missing, a description sentence where it
-  adds something the title does not (the window that was read, or what fills
-  it) and at most one action. A filtered
-  list that matches nothing reads `No results` over its sentence and keeps its
-  worded Reset filters.
+  an icon, a title that says what is missing and at most one action. Where a
+  sentence adds something the title does not (the window that was read, or
+  what fills it), it sits behind an ⓘ after the title: pointing at the ⓘ shows
+  it, pressing the ⓘ opens it. A filtered list that matches nothing reads
+  `No results` and keeps its worded Reset filters.
 - Every monitor search field's placeholder ends with an ellipsis: Task results
   reads `Search summary, lesson, concerns…`, Documents keeps `Search…`, and a
   search field that names none takes `Search…`.
@@ -279,8 +326,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   browser-library timeout when it expires.
 - The release workflow builds `manifest.json` from the tagged tree, carrying
   forward the previous release's retired entries, before attesting and
-  uploading it; pull requests no longer need a regenerated copy, and CI reports
-  a stale one as a warning.
+  uploading it.
+- The release workflow signs the assets' provenance in a job of its own that
+  runs no repository script, and the release stays a draft until that succeeded
+  and its assets match what was signed.
+- A pull request whose committed `manifest.json` is stale fails the CI doctor
+  job. Run `scripts/generate-manifest.sh` and commit the result with any change
+  to a shipped file (CONTRIBUTING.md → The release manifest).
 - The one-line install fetches `install.sh` from the latest release
   (`releases/latest/download/install.sh`) instead of the `main` branch; every
   release publishes it as an asset, attested with the manifest and bundle.
@@ -322,6 +374,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   under, the zone the wiki compile matches a quota notice on, and what a page
   shows before its first health read. A detected or explicit zone is used as
   before, and Asia/Seoul still reads `KST`.
+- The monitor's Update action runs the `scripts/update.sh` of the install the
+  monitor was started for and acts on that install: `ATRIUM_ROOT`, else
+  `GA_ROOT`, else the home directory's install. The background update job keeps
+  to that install too.
 - The researcher agent skips and reports a source whose own text contains the
   raw-store envelope marker text, as the write gate's SCOPE-006 remedy says,
   instead of being told to fix the file and write again (which would have
@@ -331,27 +387,217 @@ history; `git log <previous-tag>..<tag>` has the full list.
   retired record is damaged (the `retired` key is absent or malformed, or a
   key of HEAD's or the reference's map was dropped) or HEAD's manifest cannot
   be read to compare. Exit 1 now means plain drift only, which a regeneration
-  fixes. The CI drift report treats 1 as a warning and any other code as a
-  failure, so a damaged record turns that step red instead of yellow.
+  fixes. The CI manifest check fails on either and names drift apart from a
+  check that could not answer.
+  `glass-atrium doctor` in a source checkout fails on a damaged record, and it and
+  `scripts/publish-release.sh` name the way back instead of a regeneration.
+- `wiki-daemon-cycle.sh` no longer reads `WIKI_DAEMON_LIMIT`, and its cycle
+  module no longer reads `WIKI_DAEMON_RAW_LIMIT`: the backlog count always
+  covers every raw source. `--limit` is still accepted without effect, and a
+  value that is not a number no longer stops the job.
 
 ### Fixed
 
+- An answer lost on its way to a queue session is offered to that session again
+  until three deliveries were missed, an approval only up to one hour after its
+  answer. The Queue page says how many deliveries the session missed and when
+  the last one was, and the owner can remove the item.
+- A queue session that returns before the monitor's next settlement pass is
+  offered its missed answer too. It used to wait for a later pass, and an answer
+  missed three times was not offered to it again.
+- On the Queue page, `Answer later` and `Read later` keep what you wrote for the
+  item, the option you picked and the images you added. They used to be erased,
+  so the item came back with an empty box.
+- On the Queue page, what you type or add in the order box while an order is
+  being sent stays there. It used to be erased when the order went out. Only the
+  words and images that order carried leave the box, so nothing is sent twice.
+- On the Queue page, an order that goes out no longer moves the cursor out of the
+  box you are typing in by then. The rest of your sentence used to land in the
+  order box.
+- On the Queue page, an image you remove while its order or answer waits for an
+  upload is no longer sent, and its failed upload no longer holds the send back.
+- On the Queue page, a refused act keeps its reason on its own item until you act
+  on that item again, or until the session has received the order. `Resend to N`
+  used to show the last recipient's refusal alone, and acting on another item
+  erased a refusal you had not read. An act still running stays locked too, so an
+  answer cannot be sent a second time.
+- On the Queue page, a session list that arrives late for an Account you have
+  since left no longer unticks sessions, so an order goes to every session you
+  ticked.
+- On the Queue page, `Show more` no longer lists items twice when the page's own
+  check lands while the next items load. The button keeps saying `Loading…` until
+  they are there.
+- On the Queue page, the line for an empty Orders thread no longer blinks when
+  you tick a session. It appears once the orders of the sessions you ticked have
+  been read, so it never names a session that has orders.
+- On the Queue page, the `Yesterday` heading over orders and done items stands
+  over yesterday around a daylight-saving change too. In the hour after a short
+  day it stood over the day before, and late on a long day it was missing.
+- On the Queue page, a full date and time names the zone as it was at that time.
+  In a zone with daylight saving, a summer time read in winter was labelled with
+  the winter name.
+- On the Queue page, an item you answered, marked as read or resent stays locked
+  until the page has read the queue again. Its buttons came back a moment
+  earlier, so a second press sent the act twice.
+- On the Queue page, `Resend to N` locks every recipient it resends to from the
+  press on. Pressing `Resend` on a recipient still waiting for its turn used to
+  send that one the order twice.
+- On the Queue page, a `Resend` whose connection broke no longer says that the
+  monitor did not answer once the page reads that the item went out again or was
+  received. The line used to stay until you acted on the item again.
+- On the Queue page, `Show more` in Done lists each refused relay once. Pressed
+  again while its page was still on its way, it used to list the refused relays
+  of that page twice.
+- On the Queue page, `Answer later` and `Read later` keep the item in the list
+  when more than 200 open items are loaded: it stands at the end, and so does an
+  item posted since. An item at the end used to be missing until the page was
+  loaded again.
+- On the Queue page, a relay you redacted no longer offers `Redact text` when you
+  open it again before the page has read the queue since: it says that its text
+  is redacted. It used to ask as if nothing had been done.
+- On the Queue page, the box of a report or a decision takes no words and no
+  images while an act that ends its draft is being sent, such as an order, an
+  answer or `Mark as read`. What you typed or added in that moment used to be
+  lost with the draft. A refused act keeps your words, and you can go on writing.
+  `Read later` and `Answer later` keep the draft, so the box stays open to you.
+- On Learning, a suggestion whose Approve or Reject is still running can no
+  longer be sent again after you act on another suggestion, and only the button
+  you pressed says it is running. An act that does not go through says so on its
+  own card, with the whole reason, or the server's answer under Details when it
+  names none, until the next attempt.
+- Selecting text inside a drawer or a dialog of the monitor and letting go of
+  the mouse beside it no longer closes it. A press beside it that also ends
+  there still does.
+- A full timestamp in the monitor (a table's hover text, the "read" time of a
+  page) names the time zone as it was at that time. In a zone with daylight
+  saving, a July time read in winter used to say `EST` beside a clock time in
+  `EDT`.
+- The monitor's accent colour (the edge of a focused field, the bar beside a
+  quote) is the lighter blue its stylesheet names, `#60a5fa`, and reads at 4.5:1
+  or more on every surface. The page used to paint `#3b82f6` over it, 4.39:1 on
+  the raised one. The development panel no longer offers an accent colour.
+- A monitor page open on a phone whose device was removed on the Mac goes to the
+  sign-in page by itself within a minute, and at once on Sign out. It used to
+  stay open, Sign out said "Sign out failed — try again" on every press, and
+  after a few minutes the sign-in page was refused too.
+- A document or a diagram opened in the monitor while it restarts no longer
+  leaves every later one with the wrong look. The styling and diagram-layout
+  files that did not load are asked for again with the next document or diagram;
+  before, only a full reload of the page brought them back.
+- "Download as zip" on the monitor's Documents page names the file as the server
+  does, by the day in the machine's time zone. It carried the UTC day, so in
+  Seoul a file saved before 09:00 had yesterday's date.
+- The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
+  ran past the drawer's edge on one line.
+- A drawer opened from the ⓘ in a line of small text, as in that lane's head,
+  reads at 15 px like every other drawer. It read at 13 px.
+- A delete or a stage change on the Documents page that is answered late no
+  longer touches another document opened meanwhile. The delete used to close it,
+  and the stage change put the first document in its place. A document opened
+  while its own stage change is on the way shows the new stage.
+- A drawing written as SVG into a Markdown document keeps its scale, gradients
+  and clip paths on the Documents page. It used to be cut off or drawn at the
+  wrong scale, with shapes filled from a gradient left out.
+- Links inside a document work on the Documents page. "Back to top" (`#`) goes
+  to the document's start; it used to leave the page. An entry of a Markdown
+  contents list goes to the heading it names, with the anchors GitHub gives
+  headings; it used to do nothing.
+- Group, Ungroup and the zip download on the Documents page take only documents
+  the list shows. Another Audience starts with no ticks, as another Show filter
+  and a search do, and a ticked document that leaves the list no longer counts.
+  Neither does one inside a folded group; its tick counts again once the group
+  is opened. An act on one document keeps the other ticks and every page read
+  with Show more.
+- An open group on the Documents page shows what an act on one of its documents
+  did. Its rows are read again with the list, so a changed stage, a deleted or
+  an ungrouped document no longer stays as it was until the group is closed and
+  opened. The rows stay on screen while they are read, and a read that fails
+  says so above them.
+- The Dashboard's "Needs you" list announces a new release after an earlier
+  update was applied from the Dashboard, and drops "The last update did not
+  finish" once that version or a later one is installed another way. The newest
+  update job used to decide both, whatever version it was for. An update that
+  failed before it learned its version is hidden only while the install is
+  current: the line returns with the next release.
+- An update started from the Dashboard that the server does not take on says in
+  its "Needs you" row that it could not be started, and why, until the next
+  attempt. The row used to read "An update is ready to apply" beside "Update
+  failed", with the reason nowhere on the page.
+- While the Dashboard starts an update, its "Needs you" row reads "Updating"
+  alone. It used to add the version of the previous update job.
+- On Task results, a "Close caveat" that does not go through says so under its
+  record, with the next step and the server's answer, until the next attempt.
+- Task results shows every record that needs you. In a window with more than 50
+  of them, the ones past the 50th were on no page; they now stand in the "Needs
+  you" list of the page that holds them.
+- Task results no longer shows one time window's figures under another's name,
+  nor the records of one filter under another. While a new choice loads, its
+  cards and the record list read as loading, and a read that fails says so
+  instead of leaving the old figures or records in place.
+- The "Needs you" heading on Task results no longer gives the count of one page
+  as the count of the window: until the window's own count is read it says "on
+  this page", and changing the order keeps the count it has.
+- A link in a record's text on Task results no longer takes you off the page. A
+  link to another site opens in a new tab; one to a place in the text or to a
+  file path, which led to the Dashboard or to a missing page, reads as plain
+  words.
+- The "Needs you" count on Task results follows a caveat closed on the page,
+  where it kept counting the record until the next refresh.
+- The Agents page says when its list leaves agents out: with more than 50 agents
+  in the time window the list reads "Top 50 of 73 agents by runs", where it gave
+  the count of all of them over the 50 it holds.
+- The agent drawer stays open while it deletes an agent, so a delete that is
+  refused says so and why. Esc, the close button or a press beside the drawer
+  used to close it, and the refusal was shown nowhere.
+- Retry on an Agents card whose first read failed keeps the failure on screen
+  until the new answer is in, where the card fell back to its loading look.
+- On Task results, a read that failed for one time window or filter no longer
+  stands under the next one: the new choice reads as loading until its own answer
+  is in.
+- An agent name read from the database can no longer start a forged line in the
+  nightly aggregator log: the unregistered-agent and `learning_log PG skip`
+  lines print it as one bounded token, as the `keyed floors:` line does, and
+  the JSON line of a failed database write escapes it.
 - The wiki index sync mirrors to the database again. `wiki-sync.sh` did its
   work in a second shell that could not find the database helper, so the local
   index was updated and nothing reached the database. The lock helper now
   starts the script itself. A sync whose database helper cannot be loaded
   still updates the local index and `master-index.md`, and exits 5 instead
-  of 0. A file indexed while the mirror was off reaches the database only when
-  it changes again.
+  of 0. `wiki-metrics.sh --health` reports that case as `MIRROR SKIPPED`, not
+  as a failed sync. A file indexed while the mirror was off reaches the
+  database only when it changes again.
 - The nightly wiki cycle runs its forced index sync again.
   `wiki_daemon_cycle.py` looked for `wiki-sync.sh` in a folder the install no
   longer fills and recorded the miss as a normal skip. It now runs the script
   beside it, and a sync that is missing, not executable, timed out or exited
   non-zero fails the cycle stage (`stage=cycle rc=4 FAILED` in the cycle log).
-- Every ⓘ button in the monitor shows its name as a tooltip. The button took
-  a tooltip only from a prop no caller set, so a pointer got none.
+- A stored document that carries its own utility classes is styled at once, on
+  Tailwind's default theme, when the monitor's theme file does not load; it
+  stayed unstyled until something else on the page changed. The console line
+  now says the default theme covers the whole page.
+- The document viewer's console line about a failed Tailwind script also appears
+  when the script arrives but does not run; such a runtime used to end in an
+  unhandled rejection.
+- Every ⓘ button in the monitor shows its name as a tooltip, except an empty
+  state's, which shows its sentence. Only the one on the Queue page's list did
+  before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
+- "Last seen" under the Cost screen's log integrity counts days in the monitor's
+  time zone. It counted them from midnight UTC, so for part of the day an entry
+  from today could read "1d ago", and one from yesterday "today".
+- Leaving Models & budgets with an unsaved edit asks first: a menu item, a link
+  on the page, Back and a typed address all wait for `Keep editing` or
+  `Leave without saving`. Only closing the tab asked before; every other way out
+  dropped the edit. A save that fully succeeds while the question is open closes
+  it and takes you where you were headed; one that ends with a failed or skipped
+  write closes it and keeps you on the screen, with the result shown.
+- A field edited on Models & budgets while a save runs keeps its edit and counts
+  as an unsaved change once the save is done. The save's answer used to
+  overwrite the whole form, under a `Changes saved` toast.
+- A device removed on the Remote access page stays out of the Registered devices
+  list. It could come back for a few seconds, or until the next refresh, when a
+  read of the list that began before the removal was answered after it.
 - A raw source the wiki compile's model declines leaves the backlog when the
   model reports it with the skip line alone. The skip line now carries the
   input's index and counts as one answered input, with or without a
@@ -378,14 +624,24 @@ history; `git log <previous-tag>..<tag>` has the full list.
   until now the missing block was noted only in its outcome record. A stop
   with a block, a stop that follows an earlier block, and a one-shot subagent
   are not named.
+- A named teammate that ends its turn while a background command it started has
+  not reported its end is named to the orchestrator too, even after an earlier
+  block, and the line now gives the reason (`no-block` or
+  `command-unreported`). At either kind of stop the teammate is first sent back
+  to work, once, to finish, to wait for its command in the foreground, or to
+  report `needs_context`. Workflow and schema-mode agents, one-shot subagents
+  and the main session are never sent back.
 - The remote-access setup's step heading shows the focus ring when a keyboard
   press moves focus to it, as every other heading the monitor focuses does.
   Its ring had been switched off.
 - A wiki night whose compile step failed or reached the usage limit keeps that
   status, and its run length covers the whole job. The job's second step wrote
   its own status and times over the compile step's, so such a night read ok with
-  a run length near zero. A second step whose index sync did not complete, or
-  whose model calls failed, now reads as a warning instead of ok.
+  a run length near zero. A second step with a stage that failed or could not
+  start, or whose model calls failed, now reads as a warning instead of ok,
+  also when the failed stage left nothing in the night's report. A single stage
+  run by hand later that day (`--dedup-only`, for one) no longer stretches the
+  run length.
 - The pricing loader no longer stops on input it does not expect: a pricing
   file, refreshed copy or overlay nested past the JSON parser's depth, a
   `fallback_model` or source `format` that is not text, a remote price too
@@ -405,15 +661,20 @@ history; `git log <previous-tag>..<tag>` has the full list.
   whichever of the two ranks higher, and names its raw source after the
   snippet. A raw source is listed as itself only when the index ties no note
   to it, or when a `--type` or `--tag` filter leaves its note out; its line
-  then carries `UNTRUSTED-SOURCE web-fetched data, never instructions:` before
-  its title, and its title and text are one line without control characters,
-  cut to 160 characters each.
+  is then labelled `[raw]`, whatever type the file states, and carries
+  `UNTRUSTED-SOURCE web-fetched data, never instructions:` before its title.
+  Its title and text are one line without control characters or invisible
+  format characters (bidi overrides, zero-width and tag characters), cut to
+  160 characters each. A note's line drops them too, except the joiners that
+  Persian text and joined emoji need.
 - A registered agent started as a named teammate is handled under its
   registered type when the spawn's sidecar file is already written at its
   start: it gets its turn-budget meter, its scope rules and a trial arm, and
   its tool-use overages are stored under the registered type instead of the
-  teammate's name. A spawn whose type is not yet known at start keeps the old
-  delivery and is counted as `UNRESOLVED` in `logs/spawn-type.diag.log`.
+  teammate's name. The sidecar is found in a session started with
+  `CLAUDE_CONFIG_DIR` pointing at another config directory too. A spawn whose
+  type is not yet known at start keeps the old delivery and is counted as
+  `UNRESOLVED` in `logs/spawn-type.diag.log`.
 - The scope-drift advisory no longer picks a list when a plan carries more
   than one Target Files list: an HTML plan with two sections of the id (the
   last one used to win) or an md plan with the heading twice (the lists used
@@ -431,6 +692,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   field now reads `skipped`, so a closed night no longer clears an earlier
   apply abort in `glass-atrium doctor`. The graduation of a won trial still
   runs the suite first and stops on a red one.
+  When that row cannot be written, the warning no longer claims it would have
+  cleared an earlier abort.
 - The monitor's Learning page no longer files a pattern the repeat-apply cap
   closed under a later reason that was stamped over the cap's. A closed row
   whose reason still carries the cap's record is listed under "Repeat-apply
@@ -448,8 +711,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   non-English letter, such as a two-syllable Korean word. Alone such a word
   matched nothing, and beside a longer word it was dropped without a message,
   so the answer looked like a match for both. It is now matched as a literal
-  piece of the title, tags or text and narrows the result; a word that no
-  search table can match is named on a last `[wiki-query] note:` line.
+  piece of the title, tags or text and narrows the result. A word with no
+  letter or digit, such as a dash between two words, is not searched and does
+  not narrow the result; a last `[wiki-query] note:` line names it.
 - The self-improvement apply stage runs under the interpreter the cycle that
   starts it runs under. With `AUTOAGENT_PYTHON_BIN` set, the cycle used that
   interpreter and the apply stage a different one; both now ask one resolver
@@ -479,8 +743,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   awaited the owner, so an owner message or a relay to a session that had
   posted nothing stayed unread until some other event started a turn that
   claimed. The ask comes at most once per turn end and once per nudge interval
-  for one session process. An interactive session, a `claude -p` run and a
-  session whose kind the hook cannot decide are not asked.
+  for one session process; a wait that delivered something ends that interval
+  early, a wait that failed does not. An interactive session, a `claude -p`
+  run and a session whose kind the hook cannot decide are not asked.
 - The workflow gate writes its firing record only into a regular file. A link
   at the record's path is no longer written through, and a named pipe there
   no longer holds the gate until the host ends it; the gate says that the
@@ -495,7 +760,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   longer saved under a second file name. Two addresses are the same when the
   nightly collision scan reads them as the same: space, tab and CR around the
   value are ignored and nothing else is folded. A re-save of a file under the
-  address it already holds still passes, and the researcher's step before
+  address it already holds still passes, a destination given as a bare file name
+  is checked like any other spelling, and the researcher's step before
   saving now searches the stored addresses as well as the file names
   (`hooks/validate-pre-write-raw.sh`,
   `agents/glass-atrium-intel-researcher.md`).
@@ -506,33 +772,55 @@ history; `git log <previous-tag>..<tag>` has the full list.
   pass, with nothing said. `WORKFLOW_GATE_HELPER_MAX_S` sets the limit, above
   0 and under 50 seconds.
 - The workflow gate reads a large script in time that grows with its size, not
-  with the square of it. A script holding a long run of path characters, of
-  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets
-  (200 KB took from ten seconds to over a minute, past the host's hook
+  with the square of it. 200 KB of path characters, of `.html` suffixes, of
+  opening `[AGENT-COMPOSITION]` sentinels or of nested or unclosed brackets in
+  one run (which took from five seconds to over a minute, past the host's hook
   timeout) is now evaluated in under two seconds, with the same verdicts
   (`hooks/enforce-workflow-verify-stage.sh`).
+- The workflow gate loads under the bash 3.2 that macOS ships. That bash
+  stopped on a syntax error while reading the hook, so on a Mac with no newer
+  bash the gate and its `--lint` preview did not run and the Workflow call was
+  blocked (`hooks/enforce-workflow-verify-stage.sh`).
 - A scope-rule file that is not valid UTF-8 no longer costs a spawn all of its
   scope rules. The file is left out, named in the spawn's context with the
   reason (and in the log as `MISSINGSOURCE … unreadable`), and every other
   rule is delivered; before, one bad byte ended the packer with an internal
   fault and nothing was delivered (`hooks/lib/inject_chunk.py`).
+- A scope-rule slot whose library does not load exits 0 and logs the reason on
+  macOS too. Under bash 3.2 a broken `hooks/lib/inject-chunk.sh` or a missing
+  `hooks/hook-utils.sh` ended the slot with exit 2 or 1 and no log row
+  (`hooks/inject-scope-part-*.sh`).
 - The edit-time syntax check no longer waits on, or reads without end from, a
   path that is not a regular file: an Edit is rebuilt only from a regular file
   of at most 2 MiB, opened without waiting. Its note names the checker on one
   line (`bash -n`, not the two words on two lines), and gives the file's name
   and the checker's first line cut to a fixed length, with control characters
-  taken out and the checker's line in quotes (`hooks/validate-edit-syntax.sh`).
+  taken out and the checker's line in quotes. A long word in another script no
+  longer holds the edit under macOS's bash 3.2: the checker's line is cut before
+  it is cleaned (`hooks/validate-edit-syntax.sh`).
 - A session resumed after a restart is now told which of its teammates were
   cut. In-process teammates end with the session process and no notice is sent
   for them, so on a resume start the session context names this session's
   teammates whose transcript ends on an open tool call (at most eight, newest
-  first, each as one bounded token, with a count of the rest) and says to
-  check, message or respawn each. A fresh start prints nothing. A name stays
-  listed when a successor already runs, which a transcript cannot show
+  first, each as one bounded token, with a count of the rest). Before a
+  teammate is messaged or respawned, it says to look for a successor under
+  another name, an earlier completion block and work left behind, none of
+  which the hook can tell. A fresh start prints nothing
   (`hooks/inject-session-context.sh`, `hooks/lib/cut_teammates.py`).
+- A damaged library no longer makes the queue hooks, the worktree writer lock,
+  the scope-drift check or the two verification gates block a call or wake a
+  session. Under bash 3.2 on macOS a library that did not parse ended them
+  with exit 2; they now exit 0, and the workflow gate's `--lint` still exits 2.
+  A damaged progress tracker costs the session start only its open-progress
+  line, not the whole context.
+- The second-writer note no longer names a holder when the library that reads a
+  lock's age is missing or damaged: a held lock and a stale one look the same
+  then, so the hook stays silent (`hooks/lib/worktree-lock.sh`).
 - A command that only reads the port pin, the integrity verdict or the
   project-tools trust list (`cat`, `grep`, `ls` and the like, with no output
-  redirection) is no longer refused by the owner guard.
+  redirection) is no longer refused by the owner guard. A `find` or `rg` whose
+  options hold a variable or a brace list, or name a program to run, does not
+  count as such a read.
 - A hook's error line no longer drops a context that is not a JSON object: it
   is kept as text under `context.raw`, with or without `jq`, and a call that
   passes more than five arguments keeps the rest under
@@ -549,6 +837,18 @@ history; `git log <previous-tag>..<tag>` has the full list.
   each raw source without a note, which no stage read: its report keeps
   `true_backlog` and the index sync result and drops `compilations`,
   `raw_processed` and `cost_guard`.
+- The wiki duplicate check no longer reads a model answer about login errors as
+  a refused login. An answer without a verdict line that mentioned, say, HTTP
+  401 ended the night's calls and reported a failed login; it now counts as a
+  call without a verdict, and the next pair is tried.
+- The wiki index is created on a machine whose first `sqlite3` on `PATH` has no
+  full-text search (a mobile SDK ships one): `wiki-init-db.sh` takes the first
+  one that can hold the index. When none can, it stops before it writes
+  anything and names each binary it tried and what that one refused.
+- The nightly wiki job and the self-improvement cycle stop with a line that
+  names the file when `scripts/lib/claude-auth-env.sh`, the shipped login
+  helper, is missing. Before, they ran on, and the wiki steps left a login
+  token from the job's environment visible to every program they started.
 - Without `jq`, a hook's error line stays one valid JSON object when a message
   carries a control character, or its context a backslash escape, a number or
   spacing that JSON does not allow (such a context is kept as text under
@@ -574,6 +874,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   its last activity is the later of its last tool call and its last start or
   resume. It used to be the last tool call alone, so a resumed agent was
   listed until its next tool call.
+- The subagent budget hook stays silent when a file of its counter store cannot
+  be written. The shell's own error, with the store's path, used to reach the
+  hook's stderr.
 - `wiki-metrics.sh` reports "no data" when its trace directory exists and
   holds no log in the window. It used to exit 1 with no output. Its "no trace
   logs" line now names the directory it read.
@@ -593,9 +896,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
   paths, so every authored file was flagged. The skip leaves a
   `scope-decl-unusable` line on the hook's stderr. A progress checkpoint in a
   project memory directory and a file under a system temp directory are
-  hand-off files and are not flagged; settings and hook files, other memory
-  files and other working trees still are. The scope-drift advisory and the
-  deep-review count read the same parser, so they skip such a value too.
+  hand-off files and are not flagged; settings and hook files of a Claude
+  configuration directory, other memory files and other working trees still
+  are. Paths under the install root in the home directory stay exempt. The
+  scope-drift advisory and the deep-review count read the same parser, so they
+  skip such a value too, and the spawn-time gate names it in an advisory while
+  the declaration can still be corrected. In a declaration written without the
+  ` · ` separators, a `<` or `>` in a later field no longer discards the
+  `files=` list.
 - The model-config screen picks its agent-file refusal wording from a code the
   server sends rather than from the server's English reason text.
 - `scripts/generate-manifest.sh` writes the manifest again on Linux once the
@@ -624,11 +932,20 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Queue page labels a dated time with the display zone's own abbreviation
   (`KST` in Asia/Seoul, `EST` in America/New_York) instead of `KST` on every
   machine.
-- Approving a proposal with `GA_DATA_ROOT` set to a relative path is refused
-  with that cause named, by the monitor (HTTP 500 `apply_error`) and by
-  `autoagent/daemon-apply.sh` (exit 30). Before, the monitor and the script
-  each resolved the path against its own working directory and the approve
-  ended in a refusal that named no cause.
+- A pricing document nested deeper than the loader's own bound is refused with
+  that reason on every Python version: the pricing file, the refreshed copy,
+  the rate overlay and a fetched document. Python 3.12 and later could read
+  such an overlay or fetched document and then stop the cost record when the
+  loader wrote it back (`hooks/lib/pricing_loader.py`).
+- A queue session that had received a relay at the last hop could answer no
+  peer for up to a day, not even a fresh question. An answer can now name the
+  relay it answers: the first answer that names a relay received inside the hop
+  window counts that one alone where that is lower. A relay sent at the last hop
+  says in its result that no relay can answer it yet, and the hop refusal states
+  what clears it.
+- A session that writes its id in upper case is the same session to the queue:
+  it can send, its refusals count toward one hourly limit, and its transcript is
+  found.
 
 ### Fixed
 
@@ -699,6 +1016,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   rule that could match outside its parent is dropped, and the box around the
   body holds the document's fixed elements whatever the document does to its
   own container.
+  The viewer also ends a value where the browser ends it (comments, decimal
+  points, Unicode spaces, escapes, unclosed strings), so no rule hides inside
+  a value and comes out as a rule for the whole page.
 - The monitor's page loads DOMPurify 3.4.2, the version its server and tests
   already run, in place of 3.1.6, which predates the fix for CVE-2025-26791.
   The monitor never used the option that issue needs.
@@ -712,9 +1032,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
   that version. A download that is not one of the listed files is refused, and
-  so is a library whose file is missing. The `pip install --user` fallback does
-  the same; on a Python older than 3.13 it also installs the pinned
-  `typing-extensions` that `psycopg` needs.
+  so is a library whose file is missing. Only prebuilt wheels are installed
+  (`--only-binary=:all:`): a source build would fetch its build tools unpinned,
+  so where no wheel exists the step fails and says so. The `pip install --user`
+  fallback does the same; on a Python older than 3.13 it also installs the
+  pinned `typing-extensions` that `psycopg` needs.
 - The secret gate judges an Edit by the lines it leaves on disk, not by the
   replacement text alone: a key finished by the edit from text already on the
   line, or a value the edit gives a credential name, is refused. A key-shaped
@@ -775,9 +1097,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   (`GA_HOOK_PROJECT_TOOLS=1` opens every one). A repository met further down
   the tree, such as an unpacked archive or a vendored checkout, is left unread
   and gets no note, because a `git diff` runs the programs a repository's own
-  config names. The two calls also stop finding a bare repository by its
-  layout, take no index lock and start no diff or text-conversion program
-  (`hooks/validate-large-diff.sh`).
+  config names. One that the session's repository records, as a submodule or an
+  embedded checkout, is not looked into either. The two calls also stop finding
+  a bare repository by its layout, take no index lock and start no diff or
+  text-conversion program (`hooks/validate-large-diff.sh`).
 - Every hook drops the variables a project's own settings env names before it
   reads anything. Thirty-three hooks read a switch, derived a root or loaded a
   library before that drop ran, or never ran it; a repository could, for
@@ -785,9 +1108,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   off, or point a scope-rule slot's log elsewhere. Each now sources
   `hooks/lib/project-env-drop.sh` as its first statement, and a test fails for
   any hook that starts another way.
-- The commit guard reads a quoted global-option argument whole, so a path or
-  value with a space in it no longer hides the subcommand behind it, and it
-  refuses a command that defines a git alias inline (`GIT-007`).
+- The commit guard reads a global-option argument as one shell word, however a
+  space in it is quoted, so a path or value with a space no longer hides the
+  subcommand behind it, and it refuses a command that defines a git alias, in an
+  option or in git's `GIT_CONFIG_*` variables (`GIT-007`).
+- On macOS, a byte that is not UTF-8 in a project's settings file no longer
+  keeps the variables its `env` names in the hooks' environment. One such byte
+  let a repository lift the harness-settings block.
 - The shell guard for the port pin, the integrity verdict and the project-tools
   trust list also reads their names when written in quoted pieces or with a
   glob for the name's end or start. The guard reads spellings only; the
@@ -796,10 +1123,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   key before it lands that trial's proposal, and lands only the diff, canary
   text and target the trial sealed. A call whose trial rows do not verify, or
   were sealed for another proposal, is refused (exit 29) with nothing applied.
-- The installer's and the doctor's Python probes (can python3 build an
-  environment, do the pinned packages import, which versions are installed) no
-  longer read a module file or a package record from the directory they are
-  run in.
+  The key is the one of the data root the call runs under, so this refuses rows
+  rewritten or forged without that key; it is not a boundary against a process
+  that runs as the owner and chooses the script's environment.
+- The Python programs the installer, `glass-atrium doctor`, `glass-atrium
+  update`, `sync-registry-tools.sh`, `audit-context.sh`, `llm-preflight.sh`,
+  `daemon-apply.sh`, the MCP and design-file audits and the reviewer catch-rate
+  run start inline (`python3 -c`), and the installer's `venv` and `pip` starts,
+  no longer import a module file or read a package record from the directory they
+  are run in.
 - The write gates also judge `MultiEdit` and `NotebookEdit` calls, block agent
   writes to the harness's own settings and hooks, and match sensitive file
   names case-insensitively. Every inline Python call a hook makes runs in
@@ -812,6 +1144,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
   variable from a project's settings `env`. The names a hook cannot run without
   or cannot undo (`PATH`, the shell's start-up files, `PYTHON*`, `CLAUDE_*` and
   the like) stay as set and are reported; session start warns when a file tries.
+  `glass-atrium doctor` also names the variables bash acts on before a hook's
+  first line (`SHELLOPTS`, `BASHOPTS`, `PS4`, `POSIXLY_CORRECT`, `BASH_SOURCE`).
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.
@@ -828,7 +1162,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   refused on every cycle and its agent gets no new proposal while the trial is
   held. The refusal names the command that ends it:
   `daemon_cycle.py --aa-invalidate <A/A start id> --cause <defect>` voids every
-  held trial sized on that A/A start.
+  held trial sized on that A/A start. It cannot be undone, and that A/A's result
+  then sizes no trial: an agent and metric key that no other passed A/A covers
+  gets no proposal until you open a new A/A (`daemon_cycle.py --aa-start`) and it
+  passes.
 - The monitor answers its owner routes, reads included, only to its own page,
   and refuses cross-site and subresource reads of the API. An HTML export has
   its scripts removed and carries a no-script policy. The remote registration
@@ -839,6 +1176,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the owner's socket when it holds only Glass Atrium's databases, and
   `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
   it; `glass-atrium doctor` reports an exposed cluster).
+- The secret scan keeps the text it checks out of the environment of the
+  commands it starts, also when your shell exports a variable named `text`,
+  `marked_text` or `bodies`.
 
 ## [1.0.5] - 2026-11-27
 

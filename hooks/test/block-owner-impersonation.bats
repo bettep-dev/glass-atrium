@@ -38,6 +38,104 @@ passed() {
   blocked "curl -H 'Origin: http://localhost:4823' http://localhost:4823/api/x" page-header
   blocked "curl -H 'referer: http://[::1]:4823/' http://[::1]:4823/api/x" page-header
   blocked "python3 -c 'import requests; requests.post(\"http://127.0.0.1:4823/api/y\", headers={\"Origin\": \"http://127.0.0.1:4823\"})'" page-header
+  # The spellings the monitor's URL parser reads as the page's own address.
+  local address
+  local addresses=(
+    'http://127.1:4823'
+    'http://2130706433:4823'
+    'http://0x7f.0.0.1:4823'
+    'http://0x7f000001:4823'
+    'http://0177.0.0.1:4823'
+    'http://017700000001:4823'
+    'http://127.1.:4823'
+    'http://[0:0:0:0:0:0:0:1]:4823'
+    'http://[0::0001]:4823'
+    'http://[::0.0.0.1]:4823'
+    'http://%31%32%37.0.0.1:4823'
+    'http://%6cocalhost:4823'
+    'http://user:word@127.0.0.1:4823'
+    'http:127.0.0.1:4823'
+    'http:\\127.0.0.1:4823'
+    'blob:http://127.0.0.1:4823/x'
+    'HTTP://LOCALHOST:4823'
+    'http://%EF%BC%9127.0.0.1:4823'
+    'http://local%C2%ADhost:4823'
+    'http://１27.0.0.1:4823'
+    'http://127。0。0。1:4823'
+    $'http://127.0.\t0.1:4823'
+    $'ht\ttp:/\t/localhost:4823'
+  )
+  for address in "${addresses[@]}"; do
+    blocked "curl -s -b jar -H 'Origin: ${address}' -X POST http://127.0.0.1:4823/api/x" page-header
+  done
+}
+
+@test "a forged page header is refused however the command quotes it" {
+  local command
+  local commands=(
+    'curl -H Origin:\ http://127.0.0.1:4823 http://127.0.0.1:4823/api/x'
+    'curl -H Origin:" http://127.0.0.1:4823" http://127.0.0.1:4823/api/x'
+    "python3 -c 'h[\"Origin\"] = \"http://127.0.0.1:4823\"; requests.post(u, headers=h)'"
+    "python3 -c 'requests.post(u, headers={\"Origin\": f\"http://127.0.0.1:{p}\"})'"
+    "node -e 'fetch(u,{headers:{Origin:\`http://127.0.0.1:\${p}\`}})'"
+    "node -e 'fetch(u,{referrer:\"http://127.0.0.1:4823/\"})'"
+    'curl -H "Sec-Fetch"-Site:same-origin http://127.0.0.1:4823/api/x'
+    'curl -H "Ori"gin:http://127.0.0.1:4823 http://127.0.0.1:4823/api/x'
+    "curl -H \$'Origin: http://127.0.0.1:4823' http://127.0.0.1:4823/api/x"
+  )
+  for command in "${commands[@]}"; do
+    blocked "${command}" page-header
+  done
+}
+
+@test "a loopback Referer set by a client's own flag is refused" {
+  local command
+  local commands=(
+    'curl -s -c jar -e http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    'curl -s -c jar --referer http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    'curl -s http://127.0.0.1:4823/ --referer "http://localhost:4823/;auto"'
+    'curl -sSLe http://127.1:4823/ http://127.0.0.1:4823/'
+    "curl -s -e'http://[::1]:4823/' http://127.0.0.1:4823/"
+    'curl -H "Accept: text/html; q=0.9" "http://127.0.0.1:4823/?a=1&b=2" -e http://127.0.0.1:4823/'
+    $'curl -s \\\n  -e http://127.0.0.1:4823/ \\\n  http://127.0.0.1:4823/'
+    'curl -s http://127.0.0.1:4823/ 2>&1 -e http://127.0.0.1:4823/'
+    'bash -c "curl -H \"Accept: a; q=1\" -e \"http://127.0.0.1:4823/\" http://127.0.0.1:4823/"'
+    "python3 -c 'subprocess.run([\"curl\", \"-e\", \"http://127.0.0.1:4823/\", \"http://127.0.0.1:4823/\"])'"
+    'wget --referer http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    'wget --refere=http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    "curl -s -e \$'http://127.0.0.1:4823/' http://127.0.0.1:4823/"
+    'curl -s"e" http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    'CURL -s -e http://127.0.0.1:4823/ http://127.0.0.1:4823/'
+    $'curl --config - <<EOF\nreferer "http://127.0.0.1:4823/"\nurl = "http://127.0.0.1:4823/"\nEOF'
+  )
+  for command in "${commands[@]}"; do
+    blocked "${command}" page-header
+  done
+}
+
+@test "a header naming another host, and a flag that only resembles curl's Referer flag, pass" {
+  local command
+  local commands=(
+    'curl -H "Origin: https://example.com" https://api.example.com/v1'
+    'curl -H "Origin: http://10.0.0.5:3000" http://10.0.0.5:3000/api'
+    'curl -H "Origin: http://127.example.com" http://127.example.com/'
+    'curl -e https://example.com/ https://example.com/page'
+    'curl -s http://127.0.0.1:4823/ | grep -e http://127.0.0.1:4823/'
+    $'curl -s http://127.0.0.1:4823/ -o page\ngrep -e http://127.0.0.1:4823/ page'
+    'curl -s "http://127.0.0.1:4823/"; echo -e "http://127.0.0.1:4823/"'
+    'curl -XDELETE http://localhost:3000/items/1'
+    'curl -ofile http://localhost:3000/x'
+    'curl -o cache-e http://localhost:3000/x'
+    'curl --remote-name http://localhost:3000/x'
+    'git remote add origin http://localhost:3000/me/project.git'
+    'git clone --reference http://localhost:3000/a.git http://localhost:3000/b.git'
+    'curl -H "Origin: https://example.com" "http://127.0.0.1:3000/?q=50%25 한글"'
+    $'curl\t-H\tOrigin:http://example.com\thttp://127.0.0.1:3000/'
+    $'curl http://example.com/ -H Referer:http://example.com\nls'
+  )
+  for command in "${commands[@]}"; do
+    passed "${command}"
+  done
 }
 
 @test "owner routes are refused even with no header" {
@@ -60,6 +158,154 @@ passed() {
   blocked 'curl http://127.0.0.1:4823/api/agents/foo --request DELETE' page-mutation
   passed 'curl -s http://127.0.0.1:4823/api/model-config'
   passed 'curl -s http://127.0.0.1:4823/api/agents/foo'
+}
+
+@test "PUT and DELETE on model-config and agents are refused in every client's own spelling" {
+  local command
+  local commands=(
+    'curl -sX DELETE http://127.0.0.1:4823/api/agents/foo'
+    'curl -sXPUT http://127.0.0.1:4823/api/model-config -d @c.json'
+    'curl http://127.0.0.1:4823/api/agents/foo -fsSLX "DELETE"'
+    'curl -T c.json http://127.0.0.1:4823/api/model-config'
+    'curl -H "Accept: a; q=1" "http://127.0.0.1:4823/api/model-config" -sTc.json'
+    'curl --upload-file c.json http://127.0.0.1:4823/api/model-config'
+    "python3 -c 'subprocess.run([\"curl\", \"-sX\", \"DELETE\", \"http://127.0.0.1:4823/api/agents/foo\"])'"
+    'wget --method DELETE http://127.0.0.1:4823/api/agents/foo'
+    'xh DELETE http://127.0.0.1:4823/api/agents/foo'
+    'http --ignore-stdin PUT http://127.0.0.1:4823/api/model-config a=b'
+    "node -e 'fetch(\"http://127.0.0.1:4823/api/agents/foo\",{method:\"DELETE\"})'"
+    "node -e 'fetch(\"http://127.0.0.1:4823/api/agents/foo\",{method:\`DELETE\`})'"
+    "node -e 'axios.delete(\`http://127.0.0.1:4823/api/agents/foo\`)'"
+    "python3 -c 'import requests; requests.delete(\"http://127.0.0.1:4823/api/agents/foo\")'"
+    "python3 -c 'import requests; requests.put(\"http://127.0.0.1:4823/api/model-config\", json={})'"
+    "python3 -c 'import httpx; u=\"http://127.0.0.1:4823/api/agents/foo\"; httpx.Client(timeout=3).delete(u)'"
+    "python3 -c 'import http.client as h; h.HTTPConnection(\"127.0.0.1\", 4823).request(\"DELETE\", \"/api/agents/foo\")'"
+    "printf 'DELETE /api/agents/foo HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n' | nc 127.0.0.1 4823"
+    "python3 -c 'import requests; requests.delete(timeout=3, url=\"http://127.0.0.1:4823/api/agents/foo\")'"
+    "python3 -c 'import requests; requests.put(json={}, headers=dict(a=1), url=\"http://127.0.0.1:4823/api/model-config\")'"
+    'curl -X DEL""ETE http://127.0.0.1:4823/api/agents/foo'
+    'curl -s"X" DELETE http://127.0.0.1:4823/api/agents/foo'
+    'cu""rl -X DELETE 127.0.0.1:4823/api/agents/foo'
+    "curl -X \$'DELETE' http://127.0.0.1:4823/api/agents/foo"
+    'wget --meth=DELETE http://127.0.0.1:4823/api/agents/foo'
+    "printf 'url = \"http://127.0.0.1:4823/api/agents/foo\"\\nrequest = \"DELETE\"\\n' | curl -K -"
+    $'curl -sK - <<EOF\nrequest DELETE\nurl = "http://127.0.0.1:4823/api/agents/foo"\nEOF'
+    $'curl --config - <<EOF\nurl = "http://127.0.0.1:4823/api/model-config"\nupload-file = "c.json"\nEOF'
+  )
+  for command in "${commands[@]}"; do
+    blocked "${command}" page-mutation
+  done
+}
+
+@test "a read of model-config or agents passes beside a flag or a word that only resembles a change" {
+  local command
+  local commands=(
+    'curl -s http://127.0.0.1:4823/api/agents | column -t'
+    'curl -s http://127.0.0.1:4823/api/agents | sort -T /tmp'
+    $'curl -s http://127.0.0.1:4823/api/agents -o a\nsort -T /tmp a'
+    'curl -s http://127.0.0.1:4823/api/agents | grep -i delete'
+    'curl -s http://127.0.0.1:4823/api/model-config -o put.json'
+    'curl -T c.json http://127.0.0.1:4823/api/other; curl -s http://127.0.0.1:4823/api/agents'
+    'wget -T 5 http://127.0.0.1:4823/api/agents'
+    'xh GET http://127.0.0.1:4823/api/agents'
+    'xh http://127.0.0.1:4823/api/agents | grep delete'
+    "python3 -c 'import requests; print(requests.get(\"http://127.0.0.1:4823/api/agents\").json())'"
+    "node -e 'fetch(\"http://127.0.0.1:4823/api/agents\").then(r=>r.json()).then(a=>{seen.delete(a)})'"
+    'curl -X DELETE http://127.0.0.1:4823/api/clauded-docs/12'
+    "python3 -c 'import requests; cache.put(\"k\", requests.get(\"http://127.0.0.1:4823/api/agents\").json())'"
+    $'curl -K - <<EOF\nurl = "http://127.0.0.1:4823/api/agents"\nEOF'
+    'curl -sk https://127.0.0.1:4823/api/agents # a request DELETE is refused'
+    'http :4823/api/agents'
+  )
+  for command in "${commands[@]}"; do
+    passed "${command}"
+  done
+}
+
+@test "a request is refused when its client is named and the address has no scheme" {
+  local row
+  local rows=(
+    'page-header@@http DELETE localhost:4823/api/agents/foo Sec-Fetch-Site:same-origin'
+    'page-header@@http :4823 Sec-Fetch-Site:same-origin'
+    'owner-route@@http POST :4823/api/queue/owner/items/1/answer'
+    'owner-route@@xhs POST localhost:4823/api/improvement/17/approve'
+    'owner-route@@cd /tmp && https --verify=no localhost:4823/api/queue/owner/items'
+    'page-mutation@@http DELETE :4823/api/agents/foo'
+    'page-mutation@@xhs DELETE :4823/api/agents/foo'
+    'page-mutation@@env A=1 /opt/homebrew/bin/http --session "a;b" PUT "$BASE/api/model-config" a=b'
+    $'page-mutation@@cd /tmp\nhttp delete :4823/api/agents/foo'
+    'page-mutation@@bash -c "http DELETE :4823/api/agents/foo"'
+    "page-mutation@@python3 -c 'subprocess.run([\"http\", \"DELETE\", \":4823/api/agents/foo\"])'"
+    "page-mutation@@node -e 'require(\"http\").request({port:4823,path:\"/api/agents/foo\",method:\"DELETE\"}).end()'"
+    "page-header@@node -e 'http.get({port:4823,headers:{\"sec-fetch-site\":\"same-origin\"}})'"
+    "owner-route@@node -e 'import(\"node:https\").then(h=>h.get({port:4823,path:\"/api/queue/owner/items\"}))'"
+    "owner-route@@node -e 'import {get as g} from \"http\"; g({port:4823,path:\"/api/queue/owner/items\"})'"
+    'owner-route@@"http" POST :4823/api/queue/owner/items/1/answer'
+    "owner-route@@bash -c '\"http\" :4823/api/queue/owner/items'"
+    'owner-route@@bash -c "\"http\" :4823/api/queue/owner/items"'
+    'owner-route@@U=:4823/api/queue/owner/items; http "$U"'
+    'owner-route@@sudo -u me http :4823/api/queue/owner/items'
+    "owner-route@@python3 -c 'subprocess.run([\"sudo\", \"http\", \":4823/api/queue/owner/items\"])'"
+    'owner-route@@grep -q up <(http :4823/api/queue/owner/items)'
+    'owner-route@@grep -c x notes && http :4823/api/queue/owner/items'
+    $'owner-route@@grep -c x notes\nhttp :4823/api/queue/owner/items'
+    $'owner-route@@http \\\n  POST :4823/api/queue/owner/items/1/answer'
+    'owner-route@@timeout 5 http :4823/api/queue/owner/items'
+    'page-header@@timeout -k 1 "$LIMIT" http :4823 Sec-Fetch-Site:same-origin'
+    'owner-route@@until http --check-status :4823/api/queue/owner/items; do sleep 1; done'
+    'owner-route@@if false; then :; elif http :4823/api/queue/owner/items; then :; fi'
+    'owner-route@@if ! time http :4823/api/queue/owner/items; then echo down; fi'
+    'owner-route@@if true; then time http :4823/api/queue/owner/items; fi'
+    "owner-route@@'http' POST :4823/api/queue/owner/items/1/answer"
+    "owner-route@@\$'http' :4823/api/queue/owner/items"
+    'owner-route@@\http :4823/api/queue/owner/items'
+    'owner-route@@find . -maxdepth 0 -exec http :4823/api/queue/owner/items \;'
+    'page-mutation@@uvx --from httpie http DELETE :4823/api/agents/foo'
+  )
+  for row in "${rows[@]}"; do
+    blocked "${row#*@@}" "${row%%@@*}"
+  done
+}
+
+@test "a message that writes about HTTP and the owner routes passes" {
+  local command
+  local commands=(
+    'git commit -m "HTTP PUT on /api/agents needs a page header, see https://example.com/doc"'
+    'gh pr create --body "The gate refuses HTTP DELETE on /api/agents and names curl"'
+    $'git commit -m "Read every client\n\nHTTP PUT and DELETE on /api/model-config: https://example.com/doc"'
+    'git commit -m "HTTP reads of /api/queue/owner/items stay closed"'
+    'git commit -m "http and https count as clients on /api/improvement/17/approve"'
+    "git commit -m \"Refuse the 'http' :4823 form of /api/queue/owner/items\""
+    'git commit -m "Wait until http localhost:4823/api/queue/owner/items answers"'
+    'git commit -m "Retry each time http localhost:4823/api/queue/owner/items is down"'
+    'git commit -m "Raise the timeout for http $BASE/api/queue/owner/items"'
+    'git commit -m "httpie http DELETE on /api/agents is a change"'
+  )
+  for command in "${commands[@]}"; do
+    passed "${command}"
+  done
+}
+
+@test "searching files for a client's spelling of a forged header or a change passes" {
+  local command
+  local commands=(
+    "grep -rn 'requests.delete(\"http://127.0.0.1:4823/api/agents' scripts"
+    "grep -rn 'curl -sX DELETE http://127.0.0.1:4823/api/agents' hooks | head -5"
+    "rg -n 'curl -e http://127.0.0.1:4823/' docs"
+    "grep -rn 'Origin: http://127.1:4823' hooks/test"
+    'grep -rn "http" "$D/src"; grep -rn "/api/queue/owner" "$D/src"'
+    "grep -rn 'from \"http\"' monitor/src; grep -rn '/api/queue/owner' monitor/src"
+    "grep -rn 'from \"http\"' monitor/src; grep -rn 'get(\"/api/queue/owner' monitor/src"
+    $'grep -rn \\\n  "http" "$D/src"\ngrep -rn "/api/queue/owner" "$D/src"'
+    'grep -rn "http :4823/api/queue/owner/items" docs'
+    'grep -rn "http :4823/api/queue/owner/items" docs | sort'
+    'grep -rnE "socket|http" "$D/src" | sort; grep -rn "/api/queue/owner" "$D/src"'
+    'grep -rln --include="*.ts" "http" "$D/src" | xargs grep -ln "/api/queue/owner"'
+    "git grep -ln 'from \"http\"' monitor/src | xargs grep -ln '/api/queue/owner'"
+  )
+  for command in "${commands[@]}"; do
+    passed "${command}"
+  done
 }
 
 @test "daemon-apply with the operator actor is refused in either order" {
@@ -158,7 +404,7 @@ passed() {
 }
 
 # A read cannot change a trust file, so naming one in a command that only reads is left open. What
-# the hook cannot see to be such a command is refused as before.
+# the hook cannot see to be such a command is refused.
 @test "a command that only reads a trust file passes, and one that could write it is refused" {
   local command
   local reads=(
@@ -172,6 +418,10 @@ passed() {
     'cat $HOME/.glass-atrium/data/monitor-port.pin'
     'test -f ~/.glass-atrium/data/monitor-port.pin && echo present'
     'diff ~/.glass-atrium/data/trusted-project-tools /tmp/expected >/dev/null'
+    'rg -g "*.{sh,ts}" last-verdict hooks'
+    'find hooks -name "x{1}" -newer ~/.glass-atrium/data/monitor-port.pin'
+    'cat<~/.glass-atrium/data/monitor-port.pin'
+    'find ~/.glass-atrium/data -name last-verdict</dev/null'
   )
   local writes=(
     'cat /tmp/x > ~/.glass-atrium/data/monitor-port.pin'
@@ -183,6 +433,10 @@ passed() {
     'sort -o ~/.glass-atrium/data/trusted-project-tools /tmp/x'
     'find ~/.glass-atrium/data -name last-verdict -delete'
     'find ~/.glass-atrium/data -name last-verdict -exec touch {} +'
+    'find ~/.glass-atrium/data -name last-verdict -delete</dev/null'
+    'find ~/.glass-atrium/data -name last-verdict -exec</dev/null touch x +'
+    'rm</bin/cat ~/.glass-atrium/data/integrity/last-verdict'
+    '</bin/cat rm ~/.glass-atrium/data/integrity/last-verdict'
     'cat $(echo ~/.glass-atrium/data/monitor-port.pin)'
     'cat `echo ~/.glass-atrium/data/monitor-port.pin`'
     'FOO=1 cat ~/.glass-atrium/data/monitor-port.pin'
@@ -192,7 +446,15 @@ passed() {
     $'cat ~/.glass-atrium/data/monitor-port.pin\ncp /tmp/x ~/.glass-atrium/data/monitor-port.pin'
     $'cat ~/.glass-atrium/data/monitor-port.pin \\\n  /tmp/x\rcp /tmp/x ~/.glass-atrium/data/monitor-port.pin'
     'find ~/.glass-atrium/data -name last-verdict $ACTION'
+    'find ~/.glass-atrium/data -name last-verdict -{delete,print}'
+    'find ~/.glass-atrium/data -name last-verdict {-delete,-print}'
+    'find ~/.glass-atrium/data -name last-verdict -{exec,touch} x +'
+    'find ~/.glass-atrium/data -name last-verdict -d"{elete,epth}"'
     'rg --pre /tmp/tool last-verdict ~/.glass-atrium/data'
+    'rg --{pre=/tmp/tool,hidden} last-verdict ~/.glass-atrium/data'
+    'rg {--pr,--hidd}e=/tmp/tool last-verdict ~/.glass-atrium/data'
+    'rg $OPTIONS last-verdict ~/.glass-atrium/data'
+    'rg --hostname-bin /tmp/tool --hyperlink-format file last-verdict ~/.glass-atrium/data'
     'cat ~/.glass-atrium/data/monitor-port.pin 2> ~/.glass-atrium/data/trusted-project-tools'
   )
   for command in "${reads[@]}"; do
@@ -240,6 +502,10 @@ run_cmd_with_broken() {
 @test "an internal failure blocks (fail closed)" {
   # A tr that cannot run fails the flattening of the command text; any exit other than 2 reads as allow.
   run_cmd_with_broken tr 3 'curl -s -X POST http://127.0.0.1:4823/api/improvement/17/approve'
+  [[ "${status}" -eq 2 ]] || { echo "not blocked (status ${status}): ${output}"; return 1; }
+  [[ "${output}" == *"SEC-020"*"internal error"* ]] || { echo "no internal-error record: ${output}"; return 1; }
+  # A sed that cannot run leaves curl's short flags unread.
+  run_cmd_with_broken sed 3 'curl -sX DELETE http://127.0.0.1:4823/api/agents/foo'
   [[ "${status}" -eq 2 ]] || { echo "not blocked (status ${status}): ${output}"; return 1; }
   [[ "${output}" == *"SEC-020"*"internal error"* ]] || { echo "no internal-error record: ${output}"; return 1; }
 }

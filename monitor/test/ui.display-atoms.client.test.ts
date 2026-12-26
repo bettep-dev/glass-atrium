@@ -3,7 +3,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { collectText, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
+import { collectText, createStatefulReact, findNodes, loadScreenModule, renderScreen, type RenderedNode } from "./lib/render-screen.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_SRC = resolve(__dirname, "../public/src/ui.jsx");
@@ -21,38 +21,78 @@ const getButtons = (tree: RenderedNode) => findNodes(tree, (n) => n.type === "bu
 const getButton = (tree: RenderedNode, name: string) =>
   getButtons(tree).find((n) => n.props["aria-label"] === name || collectText(n).trim() === name) as RenderedNode;
 const press = (button: RenderedNode) => (button.props.onClick as (e: unknown) => void)({});
+// the name of the ⓘ an empty state holds its description behind
+const INFO_LABEL = "More information";
 
 describe("empty state kinds", () => {
   const classOf = (n: RenderedNode) => String(n.props.className ?? "");
-  // the atom's own parts, in drawn order: icon · title · description · action
+  // the atom's own parts, in drawn order: icon · title (its ⓘ inside) · action
   const getParts = (tree: RenderedNode) => {
     const [root] = findNodes(tree, (n) => /(^|\s)placeholder(\s|$)/.test(classOf(n)));
     return (root.children as RenderedNode[]).filter((child) => typeof child === "object" && child !== null).map((child) => classOf(child));
   };
 
-  test("a first-use state keeps the caller's message and hint and offers no reset", () => {
+  test("a first-use state keeps the caller's message, holds the hint behind its ⓘ and offers no reset", () => {
     const tree = render("EmptyState", { message: "No runs yet", hint: "the wiki compiles nightly at 04:30" });
     const text = collectText(tree);
     assert.match(text, /No runs yet/);
-    assert.match(text, /compiles nightly/);
-    assert.equal(getButtons(tree).length, 0);
+    assert.doesNotMatch(text, /compiles nightly/, "the description is not on the face");
+    assert.deepEqual(getButtons(tree).map((n) => [n.props["aria-label"], n.props.title]), [[INFO_LABEL, "the wiki compiles nightly at 04:30"]]);
   });
 
-  test("every empty state is one structure: a decorative icon, the title, one description, at most one action", () => {
+  describe("one mounted state, drawn again", () => {
+    const HINT = "the wiki compiles nightly at 04:30";
+    // one mounted state: each draw is a re-render that keeps its hooks' values
+    async function mountState(): Promise<() => RenderedNode> {
+      const { react, resetCursor } = createStatefulReact();
+      const live = await loadScreenModule(UI_SRC, { React: react });
+      return () => {
+        resetCursor();
+        return renderScreen(react.createElement(live.EmptyState, { message: "No runs yet", hint: HINT })) as RenderedNode;
+      };
+    }
+
+    test("the ⓘ opens a drawer whose body reads the caller's sentence", async () => {
+      const draw = await mountState();
+      const getDrawerTexts = (tree: RenderedNode) =>
+        findNodes(tree, (n) => classOf(n) === "detail-body").map((n) => collectText(n).replace(/\s+/g, " ").trim());
+      const closed = draw();
+      assert.deepEqual(getDrawerTexts(closed), [], "no drawer before the press");
+      press(getButton(closed, INFO_LABEL));
+      assert.deepEqual(getDrawerTexts(draw()), [HINT]);
+    });
+
+    test("the ⓘ keeps pointing at the same title id", async () => {
+      const draw = await mountState();
+      const getTitleId = () => getButton(draw(), INFO_LABEL).props["aria-describedby"];
+      const first = getTitleId();
+      assert.equal(typeof first, "string");
+      assert.equal(getTitleId(), first);
+    });
+  });
+
+  test("a state with no description draws no ⓘ", () => {
+    assert.equal(getButtons(render("EmptyState", { message: "No runs yet" })).length, 0);
+  });
+
+  test("every empty state is one structure: a decorative icon, the title with its description behind an ⓘ, at most one action", () => {
     const action = React.createElement("button", { type: "button", className: "btn ghost sm" }, "Show all sessions");
     const full = render("EmptyState", { message: "Nothing in this selection", hint: "Nothing from quartz in the queue.", action });
-    assert.deepEqual(getParts(full), ["placeholder-icon", "placeholder-title", "placeholder-hint", "placeholder-action"]);
+    assert.deepEqual(getParts(full), ["placeholder-icon", "placeholder-title", "placeholder-action"]);
     assert.deepEqual(getParts(render("EmptyState", { message: "No runs yet", hint: "The first cycle has not started." })),
-      ["placeholder-icon", "placeholder-title", "placeholder-hint"]);
+      ["placeholder-icon", "placeholder-title"]);
 
     const [icon] = findNodes(full, (n) => classOf(n) === "placeholder-icon");
     assert.equal(icon.type, "span", "the icon is no div: the title stays the state's first block");
     assert.equal(icon.props["aria-hidden"], "true", "the icon is decoration, the title says it");
     assert.equal(findNodes(icon, (n) => n.type === "svg").length, 1, "one glyph");
     assert.equal(findNodes(icon, (n) => n.type === "svg")[0].props.width, 20);
-    assert.equal(collectText(findNodes(full, (n) => classOf(n) === "placeholder-title")[0]).trim(), "Nothing in this selection");
-    assert.equal(collectText(findNodes(full, (n) => classOf(n) === "placeholder-hint")[0]).trim(), "Nothing from quartz in the queue.");
-    assert.deepEqual(getButtons(full).map((n) => collectText(n).trim()), ["Show all sessions"], "the one action");
+    const [title] = findNodes(full, (n) => classOf(n) === "placeholder-title");
+    const [info] = getButtons(title);
+    const [named] = findNodes(title, (n) => n.type === "span" && n.props.id !== undefined);
+    assert.equal(info.props["aria-describedby"], named.props.id, "the ⓘ is described by the title it follows");
+    assert.equal(collectText(named).trim(), "Nothing in this selection");
+    assert.deepEqual(getButtons(full).filter((n) => n !== info).map((n) => collectText(n).trim()), ["Show all sessions"], "the one action");
   });
 
   test("the icon follows the kind unless the caller names one", () => {
@@ -61,20 +101,22 @@ describe("empty state kinds", () => {
       ["inbox", "search-x", "smartphone"]);
   });
 
-  test("a no-results state reads the fixed title and sentence whatever message the caller passed, and its reset calls back", () => {
+  test("a no-results state reads the fixed title alone whatever message the caller passed, and its reset calls back", () => {
     const resets: number[] = [];
     const tree = render("EmptyState", { kind: "no-results", message: "Nothing for agent x", onReset: () => resets.push(1) });
-    assert.match(collectText(tree), /No results\s+No records match these filters\./);
+    assert.match(collectText(tree), /No results/);
     assert.doesNotMatch(collectText(tree), /Nothing for agent x/);
-    assert.deepEqual(getParts(tree), ["placeholder-icon", "placeholder-title", "placeholder-hint", "placeholder-action"]);
+    assert.deepEqual(getParts(tree), ["placeholder-icon", "placeholder-title", "placeholder-action"]);
+    assert.deepEqual(getButtons(tree).map((n) => collectText(n).trim()), ["Reset filters"], "no ⓘ without a caller's sentence");
     press(getButton(tree, "Reset filters"));
     assert.equal(resets.length, 1);
   });
 
-  test("a no-results state takes the caller's sentence in place of the fixed one, never beside it", () => {
+  test("a no-results state holds the caller's sentence behind its ⓘ", () => {
     const tree = render("EmptyState", { kind: "no-results", hint: "No node matches this label." });
-    assert.match(collectText(tree), /No results\s+No node matches this label\./);
-    assert.doesNotMatch(collectText(tree), /No records match/);
+    assert.match(collectText(tree), /No results/);
+    assert.doesNotMatch(collectText(tree), /No node matches/);
+    assert.deepEqual(getButtons(tree).map((n) => [n.props["aria-label"], n.props.title]), [[INFO_LABEL, "No node matches this label."]]);
   });
 
   test("a no-results state with no reset handler offers no dead button", () => {
@@ -430,9 +472,9 @@ describe("DayTokens", () => {
     assert.equal(findNodes(renderTokens(node), isNoWrap).length, 0, "an element child is left to its own author");
   });
 
-  test("the shared EmptyState lines keep their day tokens whole", () => {
-    const empty = renderScreen(h(ui.EmptyState as Component, { message: "No runs in the last 7 days", hint: "Retried 2 days ago" })) as RenderedNode;
-    assert.deepEqual(findNodes(empty, isNoWrap).map((n) => collectText(n)), ["7 days", "2 days"]);
+  test("the shared EmptyState title keeps its day tokens whole", () => {
+    const empty = renderScreen(h(ui.EmptyState as Component, { message: "No runs in the last 7 days" })) as RenderedNode;
+    assert.deepEqual(findNodes(empty, isNoWrap).map((n) => collectText(n)), ["7 days"]);
   });
 
   // the Dashboard spend alert's title literal sat outside the atom, so its "7-day" split across lines

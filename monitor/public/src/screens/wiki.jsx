@@ -32,8 +32,7 @@ const VIEW_STATE_W = {
 	keys: { days: { kind: "choice", values: WIKI_REPORT_DAYS_CHOICES.map((choice) => choice.key), fallback: 30 } },
 };
 
-// Shared sparse-data threshold — below this many non-zero points, a compact stat replaces a wide empty chart (A4 unified).
-// Aligns the former KPI spark(≥2) · SparseTrendW(<3) · throughput(<3) mismatch on one criterion.
+// Shared sparse-data threshold — below this many non-zero points, a compact stat replaces a wide empty chart.
 const SPARSE_MIN_NONZERO = 4;
 
 function ScreenWiki() {
@@ -42,7 +41,7 @@ function ScreenWiki() {
 	const [cyclesState, setCyclesState] = useStateW(INITIAL_REGION_STATE);
 	const [indexState, setIndexState] = useStateW(INITIAL_REGION_STATE);
 	const [backlogState, setBacklogState] = useStateW(INITIAL_REGION_STATE);
-	// Daily reports — /api/health/wiki-reports (route unchanged, only the calling screen moved). Comes with the period-selection state.
+	// Daily reports — /api/health/wiki-reports, with the period-selection state.
 	const [reportState, setReportState] = useStateW(INITIAL_REGION_STATE);
 	const [reportDays, setReportDays] = useStateW(() => getViewState(VIEW_STATE_W).days);
 	useEffectW(() => { setViewState(VIEW_STATE_W, { days: reportDays }); }, [reportDays]);
@@ -605,7 +604,7 @@ function getLastRunOutcomeW(state, at, overdue) {
 function describeP95W(ms) {
 	return typeof ms === "number" ? ` · p95 ${formatDuration(ms, "ms")}` : "";
 }
-// Day form MM-DD (spec §2.1); an unrecorded date reads unknown, never "undefined"
+// Day form MM-DD; an unrecorded date reads unknown, never "undefined"
 function describeRunDayW(date) {
 	return date ? formatKstDay(date) : "unknown";
 }
@@ -978,7 +977,7 @@ function WikiRunTableSection({ reportState, days, onChangeDays, shared, onRetry 
 			count={describeRunTableW(reportState, days)}
 			bodyClassName="flex flex-col"
 		>
-			{/* flush body → the table's edge cells carry the card-pad column once (spec §1 O4); controls ride the card bar */}
+			{/* flush body → the table's edge cells carry the card-pad column once; controls ride the card bar */}
 			<Cluster gap="control" className="card-bar">
 				<CardInfo label="How a change is counted" describedBy={`${WIKI_REGION_IDS.runTable}-title`}>
 					A change is a run whose status or backlog differs from the run before.
@@ -1054,7 +1053,7 @@ function WikiDisclosureW({
 		if (isAlerting) setAlerted(true);
 	}, [isAlerting]);
 
-	// The fold is itself the card (spec §6) → its body holds content directly, never a second box.
+	// The fold is itself the card → its body holds content directly, never a second box.
 	// Hand-built shell: UI.Disclosure has no id anchor or count slot, which Retry focus and the h2 describedBy need.
 	return (
 		<div className="card">
@@ -1442,7 +1441,7 @@ function WikiReportsBody({ state, shared, onRetry }) {
 	// deadlinks/dedup = cumulative backlog snapshot → fixed info tone (a static value as a permanent warn = diluted signal).
 	return (
 		<div>
-			{/* Per-run reports are N homogeneous cards → shown as a RECORD table (.tbl), not a sloppy card-grid (S1/S6).
+			{/* Per-run reports are N homogeneous cards → shown as a RECORD table (.tbl), not a card-grid.
           Newest first · numeric cells .num · start HH:mm · status DAEMON_STATUS_TONE · the status tone is carried by the tone glyph after the date plus the status word. */}
 			<WikiReportsTable reports={sortedDesc} />
 		</div>
@@ -1591,7 +1590,6 @@ function runFetchW(url, request, setState) {
 		});
 }
 
-// Delegates to the shared formatter (ui.jsx SoT) — local reimplementation dropped. formatInt carries the promoted wiki guard (negative/NaN → '—').
 const formatCountW = formatInt;
 
 // JSONB payload serialisation — safe fallback on circular references / unserialisable values.
@@ -1603,7 +1601,7 @@ function stringifyPayloadW(payload) {
 	}
 }
 
-// wiki last_status → tone. Goes through the canonical DAEMON_STATUS_TONE (enum SoT, S4) — no local status→color map.
+// wiki last_status → tone. Goes through the canonical DAEMON_STATUS_TONE (enum SoT) — no local status→color map.
 // fail is outside the server enum so DAEMON_STATUS_TONE lacks it → filled in as crit (same urgency as a daemon failure).
 function wikiStatusToneW(status) {
 	if (status === "fail") return "crit";

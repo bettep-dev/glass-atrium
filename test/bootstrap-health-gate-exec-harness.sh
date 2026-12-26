@@ -60,7 +60,7 @@ trap cleanup_all EXIT
 
 # === the HTTP responder (modes: dbclosed | dbopen) ====================================
 cat >"${WORK}/responder.py" <<'PY'
-import sys, http.server
+import sys, http.server, socketserver
 port = int(sys.argv[1]); mode = sys.argv[2]
 BODY = b'{"db":"closed","ok":true}' if mode == "dbclosed" else b'{"db":"open","ok":true}'
 class H(http.server.BaseHTTPRequestHandler):
@@ -71,7 +71,10 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(BODY)
     def log_message(self, *a): pass
-http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+# not HTTPServer: its bind looks up the name of 127.0.0.1, and a host with no answer for it blocks there for seconds
+class Server(socketserver.TCPServer):
+    allow_reuse_address = True  # the harness binds this port twice in a row
+Server(("127.0.0.1", port), H).serve_forever()
 PY
 
 # === the accept-then-never-reply socket (for the direct probe bound) ==================

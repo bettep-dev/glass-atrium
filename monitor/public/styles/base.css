@@ -589,7 +589,7 @@ button.remote-banner-device {
 	overflow: visible;
 	overflow-wrap: anywhere;
 }
-/* the Queue page on a phone (screens/queue.jsx → PHONE_Q): the header's menu replaces the shell's sidebar (hidden for every route under
+/* the Queue page on a phone (ui.jsx → PHONE_LAYOUT): the header's menu replaces the shell's sidebar (hidden for every route under
    .shell-phone-bar), the desk drops its desktop floors, the pane bleeds to the screen's edges with its content on the header's 16 inset */
 .queue-menu,
 .queue-scope-trigger,
@@ -707,7 +707,7 @@ button.remote-banner-device {
 		position: relative;
 		white-space: nowrap;
 	}
-	/* the tap 44: the drawn 32 (its edge inline, TURN_OFF_STYLE) reaches over the 6 of air each side; the press tint stays on the 32 */
+	/* the tap 44: the drawn 32 (its edge inline, DESTRUCTIVE_STYLE) reaches over the 6 of air each side; the press tint stays on the 32 */
 	.remote-banner > .btn::after {
 		content: "";
 		position: absolute;
@@ -827,12 +827,13 @@ button.remote-banner-device {
 	justify-content: center;
 	width: 24px;
 }
-/* a phone's targets (layout §6): every control of the Queue's screen area (its error fallback too) and menu 44 = --ctl-min-h + its two 6 pads; after .btn.sm / .lg / .icon and the rail band's 32 */
+/* a phone's targets (layout §6): every control of the Queue's screen area (its error fallback too) and menu 44 = --ctl-min-h + its two 6 pads; after .btn.sm / .lg / .icon and the rail band's 32.
+   An empty state's ⓘ keeps its title's line height, its hit area reaching the 44 (:where → the rule's weight stays) */
 @media (max-width: 640px) {
 	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) :is(.btn, .nav-item, .disclosure) {
 		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
-	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) .btn.icon {
+	:is([data-route="queue"] main, [data-route="queue"] > .detail-drawer) .btn.icon:not(:where(.placeholder-title > .btn.icon)) {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
@@ -1177,7 +1178,7 @@ button.remote-banner-device {
 	font-size: var(--fs-meta);
 	color: rgb(var(--dim));
 }
-/* the image viewer: one picture at its natural size, fitted to the window on the page ground over one foot bar; no zoom */
+/* the image viewer: one picture at its natural size, fitted to the window on the page ground over one foot bar; a zoom is a transform on the fitted picture, clipped by the figure */
 /* `.detail-panel` in the selector → outranks the `max-width` of `.detail-fullscreen .detail-panel`, which comes later on the same element */
 .detail-fullscreen .detail-panel.queue-viewer {
 	max-width: none;
@@ -1196,6 +1197,9 @@ button.remote-banner-device {
 	margin: 0;
 	min-height: 0;
 	padding: var(--space-6);
+	overflow: hidden;
+	-webkit-user-select: none;
+	user-select: none;
 }
 .queue-viewer-figure > .queue-bubble-broken {
 	flex: none;
@@ -1210,6 +1214,25 @@ button.remote-banner-device {
 	height: auto;
 	object-fit: contain;
 }
+/* on the whole stage, its empty area included, two fingers zoom the picture, never the page; off the stage (the bar) the browser keeps its own pinch, and so it does over a broken tile's stage */
+.queue-viewer-figure:has(> img) {
+	touch-action: none;
+}
+.queue-viewer-figure.is-zoomed {
+	cursor: grab;
+}
+.queue-viewer-figure.is-zoomed:active {
+	cursor: grabbing;
+}
+/* a button's, a key's or a double-click's zoom eases at the hover standard; the wheel, a drag and a pinch follow the hand at once */
+.queue-viewer-figure > img.is-eased {
+	transition: transform 0.12s;
+}
+@media (prefers-reduced-motion: reduce) {
+	.queue-viewer-figure > img.is-eased {
+		transition: none;
+	}
+}
 .queue-viewer-bar {
 	flex: none;
 	display: flex;
@@ -1222,6 +1245,22 @@ button.remote-banner-device {
 }
 .queue-viewer-bar > .btn {
 	flex: none;
+}
+/* the zoom group stands a group gap off the image's own controls, the bar's gap counted in */
+.queue-viewer-zoom {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: var(--gap-control);
+	margin-inline-end: calc(var(--gap-control-group) - var(--space-2));
+}
+/* wide enough for any level up to the maximum (queue.jsx → ZOOM_Q), three digits and the sign → a changing level moves no control */
+.queue-viewer-level {
+	width: 5ch;
+	text-align: center;
+	font-size: var(--fs-meta);
+	font-variant-numeric: tabular-nums;
+	color: rgb(var(--dim));
 }
 /* the name gives way first; the size and the place keep their leading ` · ` (pre) and are never cut */
 .queue-viewer-name {
@@ -1242,7 +1281,7 @@ button.remote-banner-device {
 	flex: none;
 	white-space: pre;
 }
-/* the viewer on a phone: the picture full-bleed, the four 44 targets abutting after the text's 8, the size left to the thumbnail's title */
+/* the viewer on a phone: the picture full-bleed, the five 44 targets abutting after the text's 8, the size left to the thumbnail's title */
 @media (max-width: 640px) {
 	.queue-viewer-figure {
 		padding: 0;
@@ -1253,6 +1292,9 @@ button.remote-banner-device {
 	}
 	.queue-viewer-name {
 		margin-inline-end: var(--space-2);
+	}
+	.queue-viewer-zoom {
+		margin-inline-end: 0;
 	}
 	.queue-viewer-size {
 		display: none;
@@ -1312,7 +1354,14 @@ button.remote-banner-device {
 	font-weight: 600;
 	color: rgb(var(--ink));
 }
-/* the redaction dialog's error slot keeps its one line while empty → the buttons never move */
+/* a copy's acts under its row, end-aligned with it */
+.queue-recipient-acts {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--gap-control);
+}
+/* a confirmation's error slot keeps its one line while empty → the buttons never move */
 .queue-relay-error {
 	min-height: var(--lh-row);
 }
@@ -1939,9 +1988,11 @@ button.remote-banner-device {
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
-/* the redact confirm (layout §2 → Redaction): the sheet's own act → the dialog centres on the sheet's column, the scrim the viewport's */
+/* a confirmation (layout §2 → Redaction): the sheet's own act → the dialog centres on the sheet's column, the scrim the viewport's;
+   its option rows run to the dialog body's edges, not by the sheet's inset */
 .queue-confirm-place {
 	display: contents;
+	--card-pad: var(--space-6);
 }
 .queue-confirm-place > .detail-confirm {
 	padding-inline: var(--queue-sheet-start, 0px) var(--queue-sheet-end, 0px);
@@ -1993,6 +2044,12 @@ button.remote-banner-device {
 	gap: var(--gap-control);
 	margin-inline-start: auto;
 }
+/* one row where the face fits it; a wider face, or the owner's acts beside the commit, wrap it end-aligned, never past the foot's inset */
+.queue-sheet .queue-compose-buttons {
+	flex: 0 1 auto;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+}
 /* a phone's sheet foot top to bottom: the box across the foot, its note line, then the one button row — later first, the commits after it —
    at the end, in the thumb's reach; queue.jsx → ComposerQ puts the row last in the tree there */
 @media (max-width: 640px) {
@@ -2003,11 +2060,7 @@ button.remote-banner-device {
 	.queue-sheet .queue-composer > * {
 		flex: 1 1 100%;
 	}
-	/* one row where the face fits it; a wider face wraps it end-aligned onto a second line, never past the foot's inset */
 	.queue-sheet .queue-compose-buttons {
-		flex: 0 1 auto;
-		flex-wrap: wrap;
-		justify-content: flex-end;
 		margin-top: var(--space-2);
 	}
 	.queue-sheet .queue-note {
@@ -2040,7 +2093,7 @@ button.remote-banner-device {
 		margin-inline-start: var(--space-2);
 	}
 }
-/* a short phone screen, the keyboard up included (queue.jsx → PHONE_Q.VIEWPORT resizes the page for it, about 386 left): the sheet scrolls
+/* a short phone screen, the keyboard up included (ui.jsx → PHONE_LAYOUT.VIEWPORT resizes the page for it, about 386 left): the sheet scrolls
    as one, its foot in flow after the whole body → the button row always reachable; the field label folds, still the box's name */
 @media (max-width: 640px) and (max-height: 480px) {
 	.queue-sheet {
@@ -3293,15 +3346,17 @@ a.prose-link:hover {
 	line-height: 1.4;
 	color: rgb(var(--dim));
 }
-/* an ⓘ trigger in a label: a box one label line tall → the label's text keeps the plain labels' top; the 24 hit area (44 on a phone) reaches past the line, adding no height */
-.stat-label > .btn.icon {
+/* an ⓘ trigger in a label or after an empty state's title: a box one text line tall → the text keeps the plain lines' top; the 24 hit area (44 on a phone) reaches past the line, adding no height */
+.stat-label > .btn.icon,
+.placeholder-title > .btn.icon {
 	position: relative;
 	height: 1lh;
 	min-height: 0;
 	line-height: inherit;
 	vertical-align: top;
 }
-.stat-label > .btn.icon::after {
+.stat-label > .btn.icon::after,
+.placeholder-title > .btn.icon::after {
 	content: "";
 	position: absolute;
 	inset: calc((100% - 24px) / 2) 0;
@@ -3473,17 +3528,18 @@ a.prose-link:hover {
 }
 /* the phone's tap targets beyond the Queue: a segmented choice (Wiki's run-table range and its kin) and every glyph button on every route
    (the page header's Refresh, a card's ⓘ, a row's menu, a System map part row's open glyph) reach 44 = --ctl-min-h + its two 6 pads,
-   as the Queue's controls and the menu's rows do. A stat label's ⓘ stays its label line's height: its own hit area reaches the same 44
-   past the line, on both axes. A menu's items are 44 rows too */
+   as the Queue's controls and the menu's rows do. The ⓘ of a stat label or an empty state's title stays its line's height: its own hit
+   area reaches the same 44 past the line, on both axes. A menu's items are 44 rows too */
 @media (max-width: 640px) {
 	.seg button,
 	.menu-item {
 		min-height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
-	.stat-label > .btn.icon::after {
+	.stat-label > .btn.icon::after,
+	.placeholder-title > .btn.icon::after {
 		inset: calc((100% - (var(--ctl-min-h) + 2 * var(--space-1_5))) / 2);
 	}
-	.btn.icon:not(.stat-label > .btn.icon) {
+	.btn.icon:not(.stat-label > .btn.icon, .placeholder-title > .btn.icon) {
 		width: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 		height: calc(var(--ctl-min-h) + 2 * var(--space-1_5));
 	}
@@ -3491,7 +3547,7 @@ a.prose-link:hover {
 	   selection bar, a pagination row, a drawer head or foot, or a stacked table row the 44 box overhangs the line's own padding by its two 6 → the 48 head
 	   and bar, the 40 foot and the 56 row keep their height, the title its centre line. A plain table row is not in the list: a row with a glyph
 	   button grows to hold the 44 target, so the targets of two neighbouring rows never overlap */
-	[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon) {
+	[data-route]:not([data-route="queue"]) :is(.card-head, .card-bar, .control-row, .filter-bar, .agent-bar-line, .pagination, .detail-head, .detail-foot, .tbl--stacked td) .btn.icon:not(.stat-label > .btn.icon, .placeholder-title > .btn.icon) {
 		margin-block: calc(-1 * var(--space-1_5));
 	}
 }
@@ -3732,6 +3788,12 @@ a.prose-link:hover {
 	flex-direction: column;
 	max-height: 100%;
 	overflow: hidden;
+	/* the body step in ink, wrapping as prose → the line an ⓘ sits in (a label, a one-line lane head) sets none of these for its drawer */
+	font-size: var(--fs-body);
+	font-weight: 400;
+	line-height: 1.5;
+	white-space: normal;
+	color: rgb(var(--ink));
 }
 .detail-drawer .detail-panel {
 	width: min(720px, 92vw);
@@ -3818,7 +3880,7 @@ a.prose-link:hover {
 }
 
 /* the one empty-state form (§7.10 · §12.5, window.UI.EmptyState) — borderless, left-aligned on the card column, top to bottom:
-   a bare dim glyph · the title in ink at the control size, 500 · an optional description sentence 13 dim · at most one action.
+   a bare dim glyph · the title in ink at the control size, 500, with an ⓘ after it when the state has a description · at most one action.
    Its host already sits on the card column (a padded card body, a fold body) → no inline padding of its own */
 .placeholder {
 	padding-block: var(--card-pad);
@@ -3835,6 +3897,9 @@ a.prose-link:hover {
 .placeholder-title {
 	font-weight: 500;
 }
+.placeholder-title > .btn.icon {
+	margin-inline-start: var(--gap-label-inline);
+}
 .placeholder-action {
 	display: flex;
 	margin-top: var(--gap-label);
@@ -3849,12 +3914,6 @@ a.prose-link:hover {
 .card > .placeholder,
 .card > .region-unavailable {
 	padding-inline: var(--card-pad);
-}
-.placeholder-hint {
-	margin-top: var(--gap-stack);
-	font-size: var(--fs-meta);
-	line-height: 1.4;
-	color: rgb(var(--dim));
 }
 
 /* prefers-reduced-motion contract (§8.4) — gates every new/existing motion.
@@ -4020,28 +4079,47 @@ a.prose-link:hover {
 .agent-bar {
 	container: agent-bar / inline-size;
 }
-/* one 32 line in the card's bar slot, which pads 8 → 48 idle or ticked; groups 12 apart */
+/* one line in the card's bar slot, which pads 8 → 48; groups 12 apart. Each form's areas hold its lines in every state, each line 32
+   → no text, face or tick moves a row. Text too wide for its form takes width from the two choices first, never from Apply or Clear,
+   then wraps the count cell's words: two lines spill 2 past the row at each end, into the 8 pad and gap; three pass the bar's edge */
 .agent-bar-line {
-	display: flex;
+	display: grid;
+	grid-template-areas: "count controls clear";
+	grid-template-columns: auto minmax(min-content, 1fr) auto;
+	grid-auto-rows: var(--ctl-min-h);
 	align-items: center;
 	gap: var(--space-2) var(--space-3);
-	min-height: var(--ctl-min-h);
 }
-/* break = the widest one-line content: count cell 134 + 12 + select 189 + 8 + `Apply to 99 agents` 131 + 12 + the Clear selection glyph button 32 = 518.
-   Under it: line 1 count (or the idle line) + Clear end-aligned, line 2 select + Apply; both lines held in every state → no row moves */
-@container agent-bar (width < 518px) {
+/* each choice as wide as its longest option while the line holds it, the wider one giving way first, never under three control heights */
+.agent-bar-line > :nth-child(2) {
+	grid-area: controls;
+	grid-template-columns: repeat(2, minmax(calc(3 * var(--ctl-min-h)), max-content)) max-content;
+}
+.agent-bar-line > :nth-child(3) {
+	grid-area: clear;
+}
+.agent-bar-line .field-select {
+	text-overflow: ellipsis;
+}
+/* break = the widest one-line content, choices whole, on a Mac's system face (wider than the web font): count cell 183 + 12 + model 192 + 8 +
+   effort 122 + 8 + `Apply to 99 agents` 135 + 12 + the Clear selection glyph button 32 = 704. Under it the controls take line 2 */
+@container agent-bar (width < 704px) {
 	.agent-bar-line {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr) auto;
-		grid-template-rows: repeat(2, minmax(var(--ctl-min-h), auto));
 		grid-template-areas: "count clear" "controls controls";
+		grid-template-columns: minmax(0, 1fr) auto;
+	}
+}
+/* break = line 2 on the same face at a phone's 16 type: model 211 + 8 + effort 132 + 8 + Apply 135 = 494. Under it the model takes
+   line 2 whole, effort + Apply line 3, the effort giving way to Apply */
+@container agent-bar (width < 494px) {
+	.agent-bar-line {
+		grid-template-areas: "count clear" "controls controls" "controls controls";
 	}
 	.agent-bar-line > :nth-child(2) {
-		grid-area: controls;
+		grid-template-columns: minmax(0, 1fr) max-content;
 	}
-	.agent-bar-line > :nth-child(3) {
-		grid-area: clear;
-		justify-self: end;
+	.agent-bar-line > :nth-child(2) > :first-child {
+		grid-column: 1 / -1;
 	}
 }
 
@@ -4071,7 +4149,7 @@ a.prose-link:hover {
 }
 
 /* agent table, stacked — each row its own grid. The box column is the box's width in every row (an unreadable row has no box),
-   so the name and each second line (role, file reason, failure reason) share one x. The model column is only as wide as this
+   so the name and each line under it (role, effort, file reason, failure reason) share one x. The model column is only as wide as this
    row's model, capped at half → the name takes the rest and is cut only where the two meet */
 .tbl.tbl--stacked.agent-table > tbody > tr.agent-row {
 	display: grid;
@@ -4085,8 +4163,7 @@ a.prose-link:hover {
 	align-items: center;
 	height: var(--lh-row);
 }
-/* third cell = the model (or Not loaded), end-aligned; line two (the role, None, the file's reason, a failure reason) runs from
-   the name's x to the row end */
+/* third cell = the model (or Not loaded), end-aligned; each line under the name runs from the name's x to the row end */
 .tbl.tbl--stacked.agent-table > tbody > tr.agent-row > td:nth-child(3) {
 	grid-area: 1 / 3;
 	justify-self: end;
@@ -4103,15 +4180,15 @@ a.prose-link:hover {
 .tbl.tbl--stacked.agent-table > tbody > tr.agent-row:has(> td:nth-child(3) > :nth-child(2)) > td:nth-child(4) {
 	grid-column: 2;
 }
-/* head: master box · Agent over the name · Model over the model; the role has no column when it is line two */
+/* head: master box · Agent over the name · Model over the model; the role and the effort have no column when each is a line of its own */
 .tbl.tbl--stacked.agent-table > thead > tr {
 	display: grid;
 	grid-template-columns: var(--ctl-checkbox-size) minmax(0, 1fr) auto;
 }
-.tbl.tbl--stacked.agent-table > thead th:has(> .agent-head-role) {
+.tbl.tbl--stacked.agent-table > thead th:has(> .agent-head-wide) {
 	display: none;
 }
-.tbl.tbl--stacked.agent-table > thead th:last-child {
+.tbl.tbl--stacked.agent-table > thead th:nth-child(4) {
 	justify-self: end;
 }
 

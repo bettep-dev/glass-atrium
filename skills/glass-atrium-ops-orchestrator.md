@@ -157,7 +157,7 @@ Every delegation carries all six: **Goal · Target files/paths · Constraints ·
 ### Brief Lines by Recipient [ORCHESTRATOR]
 
 - **Every DEV delegation**: one `[VERIFY]` line naming its spawn's verification scope — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Verification-scope line`.
-- **Every glass-atrium-sec-guard delegation**: the code it judges, extracted into one file or inline — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Sec-guard input`.
+- **Every glass-atrium-sec-guard delegation**: the code under judgment and the code it calls, extracted into one file or inline — `skills/glass-atrium-ops-delegation-contracts/references/delegation-prompt.md` → `## Sec-guard input`.
 
 ### Prompt Injection Gate [LLM01:2025]
 
@@ -772,13 +772,13 @@ Finished means a terminal record, never an inference. Three signals establish a 
   - **Where identification is unavailable** — a workflow-spawned child, or two same-type siblings in one fan-out — (ii) does not apply: fall through to (iii) and the reversible-action escape.
     - Never substitute a proxy identifier.
 - **(iii) The liveness ledger answers absence** — in `core.agent_events`, a Start with no Stop is a live agent.
-- Locating, identifying and reading the record, the ledger's writer, and why each proxy fails: `skills/glass-atrium-ops-delegation-contracts/references/completion-signals.md`.
+- Locating, identifying and reading the record, the ledger's writer, why each proxy fails, open stops and the backing: `skills/glass-atrium-ops-delegation-contracts/references/completion-signals.md`.
 
 **Not completion signals** — substituting any of these is FORBIDDEN: file-mtime quiet · an `idle` listing entry · the newest `.jsonl` by mtime · a commit appearing.
 
+- A teammate idle with no `[COMPLETION]` block yet, or with its own background command still running: message or stop it.
 - **Reversible-action escape** (no signal obtainable): never wait indefinitely, and never commit into that worktree or spawn an index-mutator there.
   - Instead create a new worktree or branch and continue, probe with `SendMessage(agentId)`, or surface to the user.
-- **Honest backing**: honor-system — no hook consults the ledger at commit or spawn time.
 
 ### Reply Form Contract (main-session user-facing replies)
 

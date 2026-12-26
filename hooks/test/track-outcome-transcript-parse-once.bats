@@ -119,11 +119,12 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 PY
   REAL_PY3="$(command -v python3)"
+  # No suffix in the pattern: BSD mktemp -t appends its random part after the template's ".py".
   {
     printf '%s\n' '#!/usr/bin/env bash'
     printf '%s\n' 'for _a in "$@"; do'
     printf '%s\n' '  case "${_a}" in'
-    printf '%s\n' "    */outcome-record-*.py) exec \"${REAL_PY3}\" -I -S \"${SHIM_DIR}/count_open.py\" \"\${_a}\" ;;"
+    printf '%s\n' "    */outcome-record-*) exec \"${REAL_PY3}\" -I -S \"${SHIM_DIR}/count_open.py\" \"\${_a}\" ;;"
     printf '%s\n' '  esac'
     printf '%s\n' 'done'
     printf '%s\n' "exec \"${REAL_PY3}\" \"\$@\""
@@ -251,7 +252,10 @@ open_count() {
   # The invariant: one open shared by terminal-text + tool_use + write-targets (SO returns early
   # on parse_tier!=3, no read). The pre-consolidation form opened 3x here.
   run open_count
-  [ "${output}" = "1" ] || return 1
+  [ "${output}" = "1" ] || {
+    echo "opens=${output}"
+    return 1
+  }
 }
 
 @test "synthesis path (parse_tier=3, no StructuredOutput): subagent transcript open()'d EXACTLY ONCE" {
@@ -263,7 +267,10 @@ open_count() {
   # SO classification attempt-0 uses the shared cached parse and settles DEFINITIVELY (terminal is a
   # non-SO tool_use, tail not partial) ⇒ no re-read. The pre-consolidation form opened 4x here.
   run open_count
-  [ "${output}" = "1" ] || return 1
+  [ "${output}" = "1" ] || {
+    echo "opens=${output}"
+    return 1
+  }
 }
 
 # Sum of the bytes the hook read from the subagent transcript.
@@ -305,8 +312,8 @@ PY
     }
     got="$(read_bytes)"
     bytes+=("${got}")
-    # cap + record 0 ("run the work", well under 100 bytes)
-    ((got <= cap + 100)) || {
+    # cap + record 0 ("run the work", well under 100 bytes); 0 = the stand-in counted nothing
+    ((got > 0 && got <= cap + 100)) || {
       echo "${name}: read ${got} bytes, cap ${cap}"
       return 1
     }
@@ -348,21 +355,43 @@ PY
   done
 }
 
-@test "a missing transcript reader leaves a diag line and an unread transcript, never a crash" {
-  local hooks_copy="${PO_TMP}/hooks"
-  mkdir -p "${hooks_copy}"
-  local entry
+# Point the run at a copy of the hooks tree that lacks library file $1.
+use_hooks_copy_without() {
+  local hooks_copy="${PO_TMP}/hooks" entry
+  mkdir -p "${hooks_copy}" "${PO_TMP}/scripts"
   for entry in "${HOOKS_DIR}"/*; do
     [[ "${entry##*/}" == test ]] || cp -R "${entry}" "${hooks_copy}/"
   done
-  mkdir -p "${PO_TMP}/scripts"
   cp -R "${HOOKS_DIR}/../scripts/lib" "${PO_TMP}/scripts/"
-  mv "${hooks_copy}/lib/transcript_tail.py" "${PO_TMP}/"
+  mv "${hooks_copy}/lib/${1}" "${PO_TMP}/"
   HOOK_SH="${hooks_copy}/track-outcome.sh"
+}
+
+@test "a missing transcript reader leaves a diag line and an unread transcript, never a crash" {
+  use_hooks_copy_without transcript_tail.py
   write_transcript_block
   write_payload
   run_hook
   [ "${status}" -eq 0 ] || { echo "${output}"; return 1; }
   [[ "${output}" == *"transcript reader unavailable"* ]] || { echo "${output}"; return 1; }
   [ "$(open_count)" = "0" ] || { echo "opens=$(open_count)"; return 1; }
+}
+
+@test "a missing spawn-type owner leaves a diag line and a row under the envelope's type, never a crash" {
+  use_hooks_copy_without spawn_type.py
+  write_transcript_block
+  write_payload
+  run_hook
+  [ "${status}" -eq 0 ] || {
+    echo "${output}"
+    return 1
+  }
+  [[ "${output}" == *"spawn type owner unavailable"*"envelope type kept"* ]] || {
+    echo "${output}"
+    return 1
+  }
+  [[ "${output}" == *"\"agent\":\"${UNIQUE_AGENT}\""* ]] || {
+    echo "${output}"
+    return 1
+  }
 }

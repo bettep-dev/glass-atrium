@@ -34,6 +34,7 @@ ENVELOPE_LIB="${GA}/scripts/lib/wiki-envelope.sh"
 
 # shellcheck source-path=SCRIPTDIR source=../lib/path-guard.sh
 source "${GA}/scripts/lib/path-guard.sh"
+load '../../test/lib/bsd-chmod-stub'
 
 setup() {
   [[ -f "${WIKI_SCRIPT}" ]] || skip "wiki-daily-compile.sh not found: ${WIKI_SCRIPT}"
@@ -64,7 +65,7 @@ make_sandbox() {
   cp "${CONFIG_LIB}" "${SANDBOX}/lib/atrium-config.sh"
   cp "${GA}/scripts/lib/path-guard.sh" "${SANDBOX}/lib/path-guard.sh"
   cp "${GA}/scripts/lib/claude-memory-dir.sh" "${SANDBOX}/lib/claude-memory-dir.sh"
-  cp "${GA}/scripts/lib/ga-python.sh" "${SANDBOX}/lib/ga-python.sh"
+  cp "${GA}/scripts/lib/ga-python.sh" "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/"
   cp "${SINK_LIB}" "${SANDBOX}/lib/pg-report-drop.sh"
   cp "${ENVELOPE_LIB}" "${SANDBOX}/lib/wiki-envelope.sh"
   cp "${GA}/scripts/lib/secret-scan.sh" "${SANDBOX}/lib/secret-scan.sh"
@@ -938,14 +939,19 @@ load_ancestor_walk() {
   [ "$(notes_file_count)" -eq 3 ]
 }
 
-@test "a returned note carrying a secret is withheld, skip-recorded, and never promoted" {
-  make_sandbox
-  seed_raw alpha.md
+# The model's answer for one raw: a note whose body matches the secret pattern SEC-001.
+write_secret_note_template() {
   write_template \
     '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
     '---' 'title: alpha' '---' "leaked AKIA""ABCDEFGHIJKLMNOP here" \
     '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
     '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+}
+
+@test "a returned note carrying a secret is withheld, skip-recorded, and never promoted" {
+  make_sandbox
+  seed_raw alpha.md
+  write_secret_note_template
 
   run bash "${SANDBOX}/wiki-daily-compile.sh"
   [ "$status" -eq 0 ]
@@ -976,15 +982,19 @@ skip_state() {
 
 @test "a withheld note's body is kept for the owner alone and its line names the state and the pattern" {
   make_sandbox
+  # chmod reads its words the BSD way on every platform, so a misplaced `--` loses the body here too
+  make_bsd_chmod "${SANDBOX}/bin"
+  export BSD_CHMOD="${SANDBOX}/bin/chmod"
+  chmod() { "${BSD_CHMOD}" "$@"; }
+  export -f chmod
   seed_raw alpha.md
-  write_template \
-    '-----GA-WIKI-NOTE-BEGIN nonce=@NONCE@ idx=1-----' \
-    '---' 'title: alpha' '---' "leaked AKIA""ABCDEFGHIJKLMNOP here" \
-    '-----GA-WIKI-NOTE-END nonce=@NONCE@ idx=1-----' \
-    '-----GA-WIKI-ENVELOPE-DONE nonce=@NONCE@ count=1-----'
+  write_secret_note_template
 
   run bash "${SANDBOX}/wiki-daily-compile.sh"
   [ "$status" -eq 0 ]
+  # the directory went through the stand-in, and no other word was read as a file
+  grep -qxF -- "${WIKI_ROOT}/index/withheld" "${BSD_CHMOD_OPERANDS}"
+  ! grep -qxF -- '--' "${BSD_CHMOD_OPERANDS}" || return 1
 
   grep -q "leaked AKIA""ABCDEFGHIJKLMNOP here" "${WIKI_ROOT}/index/withheld/alpha.md"
   [ "$(path_mode "${WIKI_ROOT}/index/withheld")" = "700" ]
@@ -994,6 +1004,7 @@ skip_state() {
 
   # The next run leaves a withheld note where it is: no note, body and line unchanged.
   run bash "${SANDBOX}/wiki-daily-compile.sh"
+  unset -f chmod
   [ "$status" -eq 0 ]
   [ "$(notes_file_count)" -eq 0 ]
   [ -f "${WIKI_ROOT}/index/withheld/alpha.md" ]
@@ -1079,7 +1090,6 @@ skip_state() {
 @test "the headless token reaches the claude call alone: the lock, sync and PG helpers run without it" {
   make_sandbox
   seed_raw alpha.md
-  cp "${GA}/scripts/lib/claude-auth-env.sh" "${SANDBOX}/lib/claude-auth-env.sh"
   mkdir -p "${HOME}/.glass-atrium/secrets"
   # the fake token is put together at run time, so the tracked file holds no token-shaped text
   printf 'CLAUDE_CODE_OAUTH_TOKEN=%s-ant-oat01-bats-sandbox-value\n' sk >"${HOME}/.glass-atrium/secrets/claude-auth.env"
@@ -1105,4 +1115,18 @@ PY
   grep -qx 'wiki-sync.sh=' "${TOKEN_TRACE}" || { echo "sync trace: $(cat "${TOKEN_TRACE}")"; return 1; }
   grep -qx 'pg-helper=' "${TOKEN_TRACE}" || { echo "PG helper trace: $(cat "${TOKEN_TRACE}")"; return 1; }
   ! grep -Eq '^(wiki-lock\.sh|wiki-sync\.sh|pg-helper)=set$' "${TOKEN_TRACE}" || { echo "a non-claude child saw the token: $(cat "${TOKEN_TRACE}")"; return 1; }
+}
+
+@test "without the login helper beside it the compile stops before the lock, the model call and the report" {
+  make_sandbox
+  seed_raw alpha.md
+  mv -- "${SANDBOX}/lib/claude-auth-env.sh" "${SANDBOX}/lib-aside"
+
+  run env -u GA_ROOT CLAUDE_CODE_OAUTH_TOKEN=fixture-env-token bash "${SANDBOX}/wiki-daily-compile.sh"
+  [ "$status" -eq 1 ] || { echo "status ${status}: ${output}"; return 1; }
+  [[ "${output}" == *"[wiki-daily-compile] FATAL: cannot source the login helper ${SANDBOX}/lib/claude-auth-env.sh"* ]] || { echo "${output}"; return 1; }
+  local left
+  for left in "${LOCK_TRACE}" "${STUB_ARGV_DUMP}" "${SYNC_MARKER}" "${PG_RECORD}"; do
+    [ ! -e "${left}" ] || { echo "a child ran and left ${left}"; return 1; }
+  done
 }

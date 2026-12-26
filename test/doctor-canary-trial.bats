@@ -14,6 +14,7 @@
 #   · an install with neither digest tool the hook probes, where no canary is ever delivered.
 # An A/A that is closed without a pass or failed is counted under the same term: the A/A leg reads
 # the state the newest cycle report records (`aa_state`) and says it in one row.
+# So is a run of cycle reports without a keyed pattern, counted from the newest report back.
 # Every leg is read-only: the ledger read is one SELECT, and nothing is written.
 #
 # NO DATABASE IS CONTACTED. psql resolves to a recording stub first on PATH that answers per query
@@ -180,9 +181,31 @@ cycle_report() {
   printf '%s\n' "$2" >"${SANDBOX}/data/data/daemon-reports/autoagent-$1.json"
 }
 
-# The body of a cycle report whose aa_state is the JSON object $1.
+# Run the Python program $1, args after it, with the daemon's A/A progress part importable.
+aa_progress_python() {
+  PYTHONPATH="${GA}/autoagent:${GA}/hooks" python3 -B -c "$@"
+}
+
+# The body of a cycle report whose aa_state is the daemon's own record of the JSON fields $1. A
+# field, days key or state the daemon does not write fails here, so no fixture outlives a rename.
 report_with_aa_state() {
-  printf '{"cycle_date":"2026-10-07","patterns_processed":0,"patches":[],"aa_state":%s}' "$1"
+  aa_progress_python '
+import json, sys
+from daemon_cycle_parts.aa_progress import AA_PROGRESS, AaProgress, AaWindowDays
+fields = json.loads(sys.argv[1])
+if fields["state"] not in vars(AA_PROGRESS.STATE).values():
+    sys.exit("the daemon writes no A/A state " + fields["state"])
+if fields.get("days") and fields["days"].keys() != AaWindowDays.__required_keys__:
+    sys.exit("the daemon writes other days keys: " + str(sorted(AaWindowDays.__required_keys__)))
+print(json.dumps({"cycle_date": "2026-10-07", "aa_state": AaProgress(**fields)._asdict()}))
+' "$1"
+}
+
+# One cycle report in the sandboxed daemon-reports dir. $1 = its UTC date, $2 = its aa_state fields.
+aa_cycle_report() {
+  local body
+  body="$(report_with_aa_state "$2")" || return 1
+  cycle_report "$1" "${body}"
 }
 
 utc_days_ago() {
@@ -377,13 +400,29 @@ utc_days_ago() {
 }
 
 @test "an open A/A in the newest cycle report is one ok row with its window, days, earliest finish and last restart" {
-  local open='{"state":"open","reason":null,"start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days_needed":28,"days_basis":"spawn-counts","earliest_finish":"2026-11-02T04:30:00+00:00","days_left":26,"restart_reason":"fingerprint-changed","restarted_on":"2026-10-05","is_restarted_this_cycle":false}'
+  local open='{"state":"open","reason":null,"start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days":{"needed":28,"basis":"spawn-counts","left":26},"earliest_finish":"2026-11-02T04:30:00+00:00","restart_reason":"fingerprint-changed","restarted_on":"2026-10-05","is_restarted_this_cycle":false}'
   # an older report says otherwise: only the newest one is read
-  cycle_report 2026-10-06 "$(report_with_aa_state '{"state":"failed","reason":null,"start_id":2}')"
-  cycle_report 2026-10-07 "$(report_with_aa_state "${open}")"
+  aa_cycle_report 2026-10-06 '{"state":"failed","reason":null,"start_id":2}'
+  aa_cycle_report 2026-10-07 "${open}"
   run_doctor_sandbox
   assert_output_has "ok   : A/A 3 open at the cycle of 2026-10-07 — window from 2026-10-05T04:30:00+00:00, needs 28 days, earliest finish 2026-11-02T04:30:00+00:00 if nothing restarts the window (26 day(s) left); last restart 2026-10-05: fingerprint-changed" || return 1
   assert_output_lacks "A/A 2" || return 1
+  assert_canary_term 0
+}
+
+@test "an open A/A past its finish with no result is a note that says since when, never an ok row or a counted warning" {
+  aa_cycle_report 2026-10-20 '{"state":"open","reason":null,"start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days":{"needed":14,"basis":"spawn-counts","left":0},"earliest_finish":"2026-10-19T04:30:00+00:00","restart_reason":"fingerprint-changed","restarted_on":"2026-10-05"}'
+  run_doctor_sandbox
+  assert_output_has "note : A/A 3 open at the cycle of 2026-10-20 — window from 2026-10-05T04:30:00+00:00, needs 14 days, due since 2026-10-19T04:30:00+00:00, result not landed; last restart 2026-10-05: fingerprint-changed" || return 1
+  assert_output_lacks "ok   : A/A" || return 1
+  assert_canary_term 0
+}
+
+@test "an open A/A whose days could not be read is a note that names the fault, never an ok row or a counted warning" {
+  aa_cycle_report 2026-10-07 '{"state":"open","reason":"ConnectionError: PG unreachable","start_id":3,"window_start":"2026-10-05T04:30:00+00:00","days":{"needed":null,"basis":"unread","left":null}}'
+  run_doctor_sandbox
+  assert_output_has "note : A/A 3 open at the cycle of 2026-10-07 — window from 2026-10-05T04:30:00+00:00, days needed unread (ConnectionError: PG unreachable)" || return 1
+  assert_output_lacks "ok   : A/A" || return 1
   assert_canary_term 0
 }
 
@@ -392,8 +431,7 @@ utc_days_ago() {
   for row in "closed|\"result void\"|closed without a pass at the cycle of 2026-10-07 (result void)" \
     "failed|null|failed at the cycle of 2026-10-07"; do
     IFS='|' read -r state reason label <<<"${row}"
-    cycle_report 2026-10-07 \
-      "$(report_with_aa_state "{\"state\":\"${state}\",\"reason\":${reason},\"start_id\":3}")"
+    aa_cycle_report 2026-10-07 "{\"state\":\"${state}\",\"reason\":${reason},\"start_id\":3}" || return 1
     run_doctor_sandbox
     assert_output_has "warn : A/A 3 ${label} — no cycle opens the next A/A; run the installed 'daemon_cycle.py --aa-start' once" || return 1
     assert_canary_term 1 || return 1
@@ -401,26 +439,40 @@ utc_days_ago() {
 }
 
 @test "a passed A/A is an ok row and no A/A yet is a note, neither counted" {
-  cycle_report 2026-10-07 "$(report_with_aa_state '{"state":"passed","reason":null,"start_id":3}')"
+  aa_cycle_report 2026-10-07 '{"state":"passed","reason":null,"start_id":3}'
   run_doctor_sandbox
   assert_output_has "ok   : A/A 3 passed (cycle of 2026-10-07)" || return 1
   assert_canary_term 0 || return 1
 
-  cycle_report 2026-10-07 "$(report_with_aa_state '{"state":"none","reason":null,"start_id":null}')"
+  aa_cycle_report 2026-10-07 '{"state":"none","reason":null,"start_id":null}'
   run_doctor_sandbox
   assert_output_has "note : no A/A at the cycle of 2026-10-07 — the trial ledger held no aa-start row" || return 1
   assert_canary_term 0
 }
 
+@test "every A/A state the daemon writes has its own doctor row" {
+  local states state
+  states="$(aa_progress_python 'from daemon_cycle_parts.aa_progress import AA_PROGRESS
+print(*vars(AA_PROGRESS.STATE).values(), sep="\n")')" || return 1
+  [[ -n "${states}" ]] || return 1
+  while IFS= read -r state; do
+    aa_cycle_report 2026-10-07 "{\"state\":\"${state}\"}" || return 1
+    run_doctor_sandbox
+    assert_output_has "cycle of 2026-10-07" || return 1
+    assert_output_lacks "names a state this doctor does not know" || return 1
+  done <<<"${states}"
+}
+
 @test "an A/A state the doctor cannot read is a named note, never a warning or a clean row" {
-  local row body note
+  local row body note unknown
+  unknown="$(report_with_aa_state '{"state":"unknown","reason":"ConnectionError: PG unreachable"}')" || return 1
   for row in \
     "|no autoagent cycle report yet" \
     '{"cycle_date":"2026-10-07","patches":[]}|the cycle report of 2026-10-07 carries none' \
     '{"cycle_date":"2026-10-07","aa_state":null}|the cycle report of 2026-10-07 carries none' \
     '[1|the cycle report of 2026-10-07 is not readable as a JSON object' \
     ' |the cycle report of 2026-10-07 is not readable as a JSON object' \
-    '{"aa_state":{"state":"unknown","reason":"ConnectionError: PG unreachable"}}|at the cycle of 2026-10-07 — ConnectionError: PG unreachable' \
+    "${unknown}|at the cycle of 2026-10-07 — ConnectionError: PG unreachable" \
     '{"aa_state":{"state":"paused"}}|the cycle report of 2026-10-07 names a state this doctor does not know'; do
     IFS='|' read -r body note <<<"${row}"
     [[ -z "${body}" ]] || cycle_report 2026-10-07 "${body}"
@@ -528,16 +580,69 @@ cycle_reports() {
   assert_canary_term 1
 }
 
-@test "the doctor's own count is 42 cycle reports in a row: 41 warn nothing, the 42nd warns" {
-  cycle_reports 1 41 0
+@test "an ok row says how many unreadable reports it passed over to reach the keyed pattern" {
+  export NO_KEYED_PATTERN_WARN_CYCLES=3
+  cycle_reports 1 1 2
+  cycle_report "$(seeded_cycle_day 2)" '[1'
   run_doctor_sandbox
-  assert_output_has "note : no keyed pattern in the 41 cycle report(s) on record (2026-10-01 to 2026-11-10) — the doctor warns at 42 in a row" || return 1
+  assert_output_has "ok   : the cycle of 2026-10-01 processed 2 keyed pattern(s); 1 unreadable report(s) skipped" || return 1
+  assert_canary_term 0 || return 1
+
+  cycle_reports 3 3 0
+  run_doctor_sandbox
+  assert_output_has "ok   : a keyed pattern was last processed at the cycle of 2026-10-01 (2 of them); 1 cycle report(s) since without one; 1 unreadable report(s) skipped — the doctor warns at 3 in a row" || return 1
+  assert_canary_term 0
+}
+
+# The number of a new install's first cycle report that can hold a keyed pattern, the latest over every
+# UTC hour of its first spawn and of its nightly cycle: the first night the floor covers its baseline,
+# plus one, since a nightly run reads the patterns before its aggregator writes them.
+first_report_with_a_possible_pattern() {
+  python3 -B - "${GA}/hooks" <<'PY'
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, sys.argv[1])
+import _outcome_signal as floor_rules
+
+
+def is_covered(first_spawn, now):
+    floor = floor_rules.get_floor_verdict(
+        [], floor_rules.METRIC_BUDGET_OVERAGE, floor_rules.get_pair_windows(now), first_spawn, now
+    )
+    return floor.cause != floor_rules.FLOOR_CAUSE_BASELINE_COVERAGE
+
+
+def get_report_number(first_spawn, cycle_hour):
+    now = first_spawn.replace(hour=cycle_hour, minute=0)
+    if now < first_spawn:
+        now += timedelta(days=1)
+    number = 1
+    while not is_covered(first_spawn, now):
+        now += timedelta(days=1)
+        number += 1
+    return number + 1
+
+
+day = datetime(2026, 10, 1, minute=30, tzinfo=timezone.utc)
+print(max(get_report_number(day.replace(hour=h), c) for h in range(24) for c in range(24)))
+PY
+}
+
+@test "the doctor's own count never warns on a report a new install must leave empty, and warns once the run reaches it" {
+  unset NO_KEYED_PATTERN_WARN_CYCLES
+  local first limit
+  first="$(first_report_with_a_possible_pattern)"
+  cycle_reports 1 "$((first - 1))" 0
+  run_doctor_sandbox
+  assert_output_has "note : no keyed pattern in the $((first - 1)) cycle report(s) on record" || return 1
   assert_output_lacks "warn : no keyed pattern" || return 1
   assert_canary_term 0 || return 1
 
-  cycle_reports 42 42 0
+  limit="$(printf '%s\n' "${output}" | sed -n 's/.*the doctor warns at \([0-9][0-9]*\) in a row.*/\1/p')"
+  cycle_reports "${first}" "${limit}" 0
   run_doctor_sandbox
-  assert_output_has "warn : no keyed pattern in 42 cycle report(s) in a row (2026-10-01 to 2026-11-11, patterns_processed 0 in each) — " || return 1
+  assert_output_has "warn : no keyed pattern in ${limit} cycle report(s) in a row" || return 1
   assert_canary_term 1
 }
 

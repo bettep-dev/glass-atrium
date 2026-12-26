@@ -99,11 +99,22 @@ appreciated).
   - The monitor bounds reach and speed, never compliance: caps per sender,
     per sender–recipient pair and machine-wide, a hop bound on chains, a
     refusal of envelope-shaped text, and a fail-closed secret scan before
-    any text is stored. A relay never starts or resumes a session.
+    any text is stored. A relay never starts or resumes a session. The hop
+    bound counts the first answer that names a relay received inside the
+    hop window by that relay where that is lower, and counts per session
+    id. A session can carry another text inside its one answer to a
+    session that asked it; that text then travels on at the lower hop,
+    with no owner act, for as long as unanswered questions wait. The
+    hourly caps still hold.
   - Every relay is kept with its sender, recipients, hop, parent and
-    outcome, and every refusal is recorded without its text. The Queue
-    page shows both, read-only, and raises one non-blocking signal for a
-    refusal, a relay sent on from a received one, or a redaction.
+    outcome. Every refusal with a relay reason code (an unregistered
+    sender or an unknown linked document gets none) is recorded without
+    its text, up to 20 for one sending session id in a rolling hour; after
+    that, its calls are refused unchecked and only the first in that hour
+    is recorded. The Queue page lists both, read-only and up to its list
+    limits, and raises no signal for them. A refusal is a row tagged
+    Refused, a relay at hop 1 or later says its hop, and a redacted relay
+    reads Text redacted.
   - Redaction is the one owner control: it replaces a stored relay's text
     with a fixed marker, irreversibly, through an owner route behind the
     page-origin check (`POST /api/queue/owner/items/:id/redact`) that no
@@ -137,15 +148,16 @@ The build-provenance attestation proves where the release came from: that the
 asset was built by this repository's `release` workflow, run for the release's
 tag. That workflow refuses a tag whose commit is not on `main`. To check a
 downloaded asset, name the workflow and the tag as well as the repository
-(`<version>` is the release's version, as in the bundle's file name):
+(replace `X.Y.Z` with the release's version, as in the bundle's file name):
 
 ```bash
-gh attestation verify glass-atrium-bundle-<version>.tar.gz --repo bettep-dev/glass-atrium \
-  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
+version=X.Y.Z
+gh attestation verify "glass-atrium-bundle-${version}.tar.gz" --repo bettep-dev/glass-atrium \
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
 gh attestation verify manifest.json --repo bettep-dev/glass-atrium \
-  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
 gh attestation verify install.sh --repo bettep-dev/glass-atrium \
-  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
+  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}"
 ```
 
 `--repo` alone shows only that some workflow of this repository attested the
@@ -159,13 +171,17 @@ downloaded. Nothing checks the installer before it runs, so that path relies
 on TLS and on GitHub alone for where the installer came from. `install.sh`
 then checks the bundle against the `manifest.json` of the same release, which
 shows the files arrived whole, not where they came from. To check the
-installer's origin before it runs, download it instead of piping it:
+installer's origin before it runs, download it instead of piping it. Replace
+`X.Y.Z` with the latest version on the
+[releases page](https://github.com/bettep-dev/glass-atrium/releases), without
+its `v`; the installer runs only when the download and the check both pass:
 
 ```bash
-curl -fsSLO https://github.com/bettep-dev/glass-atrium/releases/latest/download/install.sh
-gh attestation verify install.sh --repo bettep-dev/glass-atrium \
-  --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref refs/tags/v<version>
-bash install.sh
+version=X.Y.Z
+curl -fsSLO "https://github.com/bettep-dev/glass-atrium/releases/download/v${version}/install.sh" &&
+  gh attestation verify install.sh --repo bettep-dev/glass-atrium \
+    --signer-workflow bettep-dev/glass-atrium/.github/workflows/release.yml --source-ref "refs/tags/v${version}" &&
+  bash install.sh
 ```
 
 Releases published before provenance was added have no attestation, so the

@@ -7,9 +7,10 @@ import test, { type TestContext, after, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
@@ -22,8 +23,13 @@ import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
+import { FILE_SCAN_TIMEOUT_MS, createImage, createSessionUpload } from "../src/server/queue/images.js";
 import { putPromptItem, withdrawPromptItems } from "../src/server/queue/items.js";
-import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts } from "../src/server/queue/registry.js";
+import { putAnswer, putRemoval, putReply, putResend, putSendOn } from "../src/server/queue/owner-items.js";
+import { createMessages } from "../src/server/queue/owner-sessions.js";
+import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts, lockSession } from "../src/server/queue/registry.js";
+import { SCAN, scanText } from "../src/server/queue/relay-scan.js";
+import { claimResume, putSpawnFailed } from "../src/server/queue/resume-claim.js";
 import { SECRET_REQUEST_LIMIT, getLineHash, secretRequests } from "../src/server/queue/scan-approvals.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
 import { registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -64,6 +70,11 @@ after(async () => {
   await disconnectPrisma();
   deleteDirectory(fixtureRoot);
 });
+
+/** A whole-number constant of the queue client's library, as its source declares it; NaN when it declares none. */
+function getQueueOpsNumber(name: string): number {
+  return Number(new RegExp(`^readonly ${name}=(\\d+)$`, "m").exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+}
 
 async function buildApp(logger: FastifyServerOptions["logger"] = false): Promise<FastifyInstance> {
   const instance = Fastify({ logger });
@@ -124,6 +135,11 @@ function decisionItem(overrides: Partial<Prisma.QueueItemUncheckedCreateInput> =
     recommendedCode: "R1",
     ...overrides,
   };
+}
+
+/** A decision as the owner's answer leaves it, its record included. */
+function answeredDecisionItem(overrides: Partial<Prisma.QueueItemUncheckedCreateInput> = {}): Partial<Prisma.QueueItemUncheckedCreateInput> {
+  return decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata", ...overrides });
 }
 
 function ownerMessageItem(): Partial<Prisma.QueueItemUncheckedCreateInput> {
@@ -449,14 +465,18 @@ describe("register", () => {
       { name: "outside the project folders", extra: {}, transcript: (id: string) => path.join(dir.home, ".claude", `${id}.jsonl`), isKept: false },
       { name: "dot-dot escape", extra: {}, transcript: (id: string) => `${projects.default}/../../elsewhere/x/${id}.jsonl`, isKept: false },
       { name: "a sub-agent depth", extra: {}, transcript: (id: string) => path.join(projects.default, "-Users-owner", "subagents", `${id}.jsonl`), isKept: false },
+      { name: "own file, the id and the file name in upper case", extra: {}, isUpperCase: true, transcript: (id: string) => path.join(projects.default, "-Users-owner", `${id}.jsonl`), isKept: true },
+      { name: "own file name with its ending in upper case", extra: {}, transcript: (id: string) => path.join(projects.default, "-Users-owner", `${id}.JSONL`), isKept: false },
     ];
     for (const row of rows) {
       const sessionId = trackSessionId();
-      const transcriptPath = row.transcript(sessionId);
-      const response = await send("POST", "/api/queue/sessions/register", registerBody(sessionId, { ...row.extra, transcriptPath }));
+      const sentId = row.isUpperCase ? sessionId.toUpperCase() : sessionId;
+      const transcriptPath = row.transcript(sentId);
+      const response = await send("POST", "/api/queue/sessions/register", registerBody(sentId, { ...row.extra, transcriptPath }));
       const stored = await getPrisma().queueSession.findUniqueOrThrow({ where: { sessionId } });
       assert.equal(response.statusCode, 200, row.name);
-      assert.equal(stored.transcriptPath !== null, row.isKept, row.name);
+      // the kept name is the file's own spelling → a case-sensitive disk still finds it
+      assert.equal(stored.transcriptPath && path.basename(stored.transcriptPath), row.isKept ? path.basename(transcriptPath) : null, row.name);
     }
   });
 
@@ -501,7 +521,7 @@ describe("register", () => {
     const otherSessionId = await seedSession();
     const id = {
       openDecision: await seedItem(sessionId, decisionItem({ status: "open" })),
-      answeredDecision: await seedItem(sessionId, decisionItem({ status: "answered", answerCode: "R2", answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata" })),
+      answeredDecision: await seedItem(sessionId, answeredDecisionItem()),
       answeredReport: await seedItem(sessionId, { status: "answered", answerText: "Rerun the sweep.", answeredAt: new Date(), answerRoute: "reply", answerSignal: "fetch_metadata" }),
       openReport: await seedItem(sessionId, { status: "open" }),
       deliveredDecision: await seedItem(sessionId, decisionItem({ status: "delivered" })),
@@ -824,18 +844,113 @@ describe("post secret scan", () => {
     assert.equal(response.statusCode, 201, response.body);
   });
 
-  test("a post is refused with 503 and stores nothing when the scanner cannot run", async () => {
-    const sessionId = await seedSession();
+  /** Posts one report through an app whose scanner is the given stand-in; an absent body names no file. */
+  async function postWithScanner(sessionId: string, name: string, script?: string): Promise<LightMyRequestResponse> {
+    const scannerPath = path.join(fixtureRoot, `${name}.sh`);
+    if (script !== undefined) writeFileSync(scannerPath, `#!/bin/bash\n${script}\n`, { mode: 0o755 });
     const instance = Fastify({ logger: false });
-    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath: path.join(fixtureRoot, "no-such-scanner.sh") });
+    await registerQueueRoutes(instance, { port: PORT, homeDir: dir.home, cliPath: CLI_PATH, imageDir: path.join(fixtureRoot, "images"), scannerPath });
     await instance.ready();
     try {
-      const response = await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
-      assert.deepEqual([response.statusCode, response.json().error], [503, "scan_unavailable"]);
+      return await instance.inject({ method: "POST", url: "/api/queue/items", headers: { host: HOST }, payload: report(sessionId) });
     } finally {
       await instance.close();
     }
-    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0);
+  }
+
+  test("a post is refused with 503 and stores nothing when its scan gives no verdict, and the log names the post route and whether the scan timed out", async (t) => {
+    const rows = [
+      { name: "no-such-scanner", isTimedOut: false },
+      { name: "exits-2", script: "cat > /dev/null\nexit 2", isTimedOut: false },
+      { name: "never-ends", script: "exec sleep 60", isTimedOut: true },
+    ];
+    const warn = t.mock.method(logger, "warn", () => undefined);
+    for (const row of rows) {
+      const sessionId = await seedSession();
+      warn.mock.resetCalls();
+
+      const response = await postWithScanner(sessionId, row.name, row.script);
+
+      assert.deepEqual([response.statusCode, response.json().error], [503, "scan_unavailable"], row.name);
+      assert.equal(response.json().reason, "the secret scan could not run — the post's text was not stored", row.name);
+      assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 0, row.name);
+      assert.equal(warn.mock.callCount(), 1, row.name);
+      const [facts, message] = warn.mock.calls[0]?.arguments as unknown as [{ route: string; isTimedOut?: boolean; elapsedMs?: number }, string];
+      assert.deepEqual([facts.route, facts.isTimedOut ?? false], ["post", row.isTimedOut], row.name);
+      // a timer may fire a fraction of a millisecond early → the floor sits just under the limit
+      if (row.isTimedOut) assert.ok((facts.elapsedMs ?? 0) > SCAN.TIMEOUT_MS - 50, `${row.name}: elapsed ${facts.elapsedMs} ms`);
+      assert.ok(!`${JSON.stringify(facts)}${message}`.includes("Every probe passed."), `${row.name}: no scanned text in the log`);
+    }
+  });
+
+  test("a post whose scan takes a little over two seconds is stored", async () => {
+    const sessionId = await seedSession();
+    const response = await postWithScanner(sessionId, "over-two-seconds", "cat > /dev/null\nsleep 2.2\nexit 0");
+    assert.equal(response.statusCode, 201, response.body);
+    assert.equal(await getPrisma().queueItem.count({ where: { sessionId } }), 1);
+  });
+
+  test("scans asked for at the same moment run at most SCAN.PROCESSES_MAX scanners at once, and each still gets its verdict", async () => {
+    const scanner = path.join(fixtureRoot, "counts-itself.sh");
+    const log = `${scanner}.log`;
+    writeFileSync(scanner, `#!/bin/bash\ncat > /dev/null\necho 1 >> "$0.log"\nsleep 0.3\necho -1 >> "$0.log"\n`, { mode: 0o755 });
+
+    const outcomes = await Promise.all(Array.from({ length: SCAN.PROCESSES_MAX * 3 }, () => scanText(scanner, "Every probe passed.", { route: "post", timeoutMs: 60_000 })));
+
+    let running = 0;
+    const counts = readFileSync(log, "utf8").trim().split("\n").map((step) => (running += Number(step)));
+    assert.deepEqual(new Set(outcomes.map((outcome) => outcome.verdict)), new Set(["clean"]));
+    assert.ok(Math.max(...counts) <= SCAN.PROCESSES_MAX, `${Math.max(...counts)} scanners at once`);
+  });
+
+  test("a scan still waiting for its turn at its limit gives no verdict and starts no scanner", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const held = path.join(fixtureRoot, "never-ends-held.sh");
+    const waiting = path.join(fixtureRoot, "marks-its-start.sh");
+    writeFileSync(held, "#!/bin/bash\nexec sleep 60\n", { mode: 0o755 });
+    writeFileSync(waiting, `#!/bin/bash\ntouch "$0.started"\n`, { mode: 0o755 });
+
+    const holders = Array.from({ length: SCAN.PROCESSES_MAX }, () => scanText(held, "held", { route: "post", timeoutMs: 6_000 }));
+    const outcome = await scanText(waiting, "waiting", { route: "post", timeoutMs: 3_000 });
+    await Promise.all(holders);
+
+    assert.equal(outcome.verdict, "unavailable");
+    assert.equal(existsSync(`${waiting}.started`), false);
+  });
+
+  test("uploads whose file scans never end leave a place in which a post's scan still gets its verdict", async (t) => {
+    t.mock.method(logger, "warn", () => undefined);
+    const sessionId = await seedSession();
+    const held = path.join(fixtureRoot, "held-file-scan.sh");
+    const clean = path.join(fixtureRoot, "clean.sh");
+    writeFileSync(held, `#!/bin/bash\necho started >> "$0.log"\nwhile [ ! -e "$0.release" ]; do sleep 0.1; done\nexit 2\n`, { mode: 0o755 });
+    writeFileSync(clean, "#!/bin/bash\ncat > /dev/null\n", { mode: 0o755 });
+    const getStartedCount = () => (existsSync(`${held}.log`) ? readFileSync(`${held}.log`, "utf8").trim().split("\n").length : 0);
+
+    const uploads = Array.from({ length: SCAN.PROCESSES_MAX }, () =>
+      createSessionUpload(path.join(fixtureRoot, "images"), Buffer.from("suite log line one\n"), "run.log", sessionId, held).catch((error: unknown) => error),
+    );
+    const deadline = Date.now() + FILE_SCAN_TIMEOUT_MS;
+    while (getStartedCount() < SCAN.FILE_PROCESSES_MAX && Date.now() < deadline) await delay(20);
+    const outcome = await scanText(clean, "Every probe passed.", { route: "post" });
+    const startedCount = getStartedCount();
+    writeFileSync(`${held}.release`, "");
+    await Promise.all(uploads);
+
+    assert.deepEqual([outcome.verdict, startedCount], ["clean", SCAN.FILE_PROCESSES_MAX]);
+  });
+
+  describe("a scan limit leaves the queue client at least two seconds of its request limit to get the refusal", () => {
+    const rows = [
+      { name: "a post or a relay", scanMs: SCAN.TIMEOUT_MS, clientLimit: "QUEUE_OPS_MAX_TIME_S" },
+      { name: "an attachment", scanMs: FILE_SCAN_TIMEOUT_MS, clientLimit: "QUEUE_UPLOAD_MAX_TIME_S" },
+    ];
+    for (const row of rows) {
+      test(row.name, () => {
+        const clientMaxS = getQueueOpsNumber(row.clientLimit);
+        assert.ok(row.scanMs + 2_000 <= clientMaxS * 1_000, `scan ${row.scanMs} ms, client ${clientMaxS} s`);
+      });
+    }
   });
 });
 
@@ -1280,7 +1395,7 @@ describe("pending count (listener read)", () => {
   });
 
   test("the answered-ids bound is what one queue CLI pull drains: its pull rounds times the claim batch", () => {
-    const rounds = Number(/^readonly QUEUE_PULL_ROUNDS_MAX=(\d+)$/m.exec(readFileSync(QUEUE_OPS_SOURCE, "utf8"))?.[1]);
+    const rounds = getQueueOpsNumber("QUEUE_PULL_ROUNDS_MAX");
 
     assert.equal(ANSWERED_IDS_LIMIT, rounds * PULL.BATCH_LIMIT);
   });
@@ -1399,16 +1514,17 @@ describe("withdraw", () => {
     }
   });
 
-  test("refuses an owner message or a peer's relay in every withdrawable state and leaves it in place", async () => {
+  test("refuses an owner message, a peer's relay or an answer the owner sent on to the session in every withdrawable state and leaves it in place", async () => {
     const sessionId = await seedSession();
     const peer = await seedSession();
     const kinds = [
-      { name: "owner message", fields: ownerMessageItem() },
-      { name: "relay", fields: { kind: "relay" as const, fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green." } },
+      { name: "owner message", getFields: async () => ownerMessageItem() },
+      { name: "relay", getFields: async () => ({ kind: "relay" as const, fromSessionId: peer, relayHop: 0, title: "Lint is green", body: "Lint is green." }) },
+      { name: "sent-on answer", getFields: async () => answeredDecisionItem({ sentOnFromId: await seedItem(peer, answeredDecisionItem()) }) },
     ];
     for (const kind of kinds) {
       for (const status of ["answered", "unacked", "held", "expired", "resume_pending"] as const) {
-        const itemId = await seedItem(sessionId, { ...kind.fields, status });
+        const itemId = await seedItem(sessionId, { ...(await kind.getFields()), status });
         const response = await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
         assert.deepEqual([response.statusCode, response.json().error], [409, "not_withdrawable"], `${kind.name} ${status}`);
         assert.equal(await getStatus(itemId), status, `${kind.name} ${status}`);
@@ -1416,6 +1532,17 @@ describe("withdraw", () => {
     }
   });
 });
+
+type Claim = { id: { item: number; msg: string }; source: string; isSentOn: boolean };
+
+/** Every pull row of the item past its ack deadline, as when the session's response never arrived. */
+async function lapsePullRows(itemId: number): Promise<void> {
+  const now = Date.now();
+  await getPrisma().queueDelivery.updateMany({
+    where: { itemId: BigInt(itemId) },
+    data: { sentAt: new Date(now - PULL.ACK_WINDOW_MS - 2_000), ackDeadlineAt: new Date(now - 2_000) },
+  });
+}
 
 describe("monitor withdrawal notice", () => {
   const NOTICE =
@@ -1430,15 +1557,6 @@ describe("monitor withdrawal notice", () => {
     assert.equal(posted.statusCode, 201, posted.body);
     secretRequests.delete(requestId);
     return { itemId: posted.json().id, line, hash: getLineHash(line) };
-  };
-  type Claim = { id: { item: number; msg: string }; source: string };
-  /** Every pull row of the item past its ack deadline, as when the session's response never arrived. */
-  const lapsePullRows = async (itemId: number): Promise<void> => {
-    const now = Date.now();
-    await getPrisma().queueDelivery.updateMany({
-      where: { itemId: BigInt(itemId) },
-      data: { sentAt: new Date(now - PULL.ACK_WINDOW_MS - 2_000), ackDeadlineAt: new Date(now - 2_000) },
-    });
   };
 
   test("a session's wait poll claims the monitor's withdrawal once, as source monitor; the next poll claims nothing", async () => {
@@ -1614,7 +1732,8 @@ describe("a permission prompt the monitor shows for a session", () => {
 
       assert.deepEqual(count, { answeredWaiting: 1, relayWaiting: 0, noticeWaiting: 0, answeredItemIds: [answered] });
       assert.deepEqual(claimed.map((claim: { id: { item: number } }) => claim.id.item), [answered]);
-      assert.deepEqual([registered.answeredWaiting, registered.noticeWaiting, registered.awaitingItemIds], [0, 0, []]);
+      // another process registers → a return offers the claimed answer again; the prompt adds nothing beside it
+      assert.deepEqual([registered.answeredWaiting, registered.noticeWaiting, registered.awaitingItemIds], [1, 0, []]);
     });
 
     test(`cannot be withdrawn by the session, which reads it as the monitor's: ${row.name}`, async () => {
@@ -1628,6 +1747,590 @@ describe("a permission prompt the monitor shows for a session", () => {
       assert.deepEqual([read.status, read.source, read.answer], [status, "monitor", { code: null, text: null }]);
       assert.deepEqual([response.statusCode, response.json().error, await getStatus(BigInt(itemId))], [409, "not_withdrawable", status], response.body);
       assert.match(response.json().reason, /^a permission prompt /);
+    });
+  }
+});
+
+// a real 3 × 2 PNG (queue.images.route.test.ts → IMAGE.png)
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAEElEQVR4nGP4z8AAQQxwFgBB0gX7h/C5SAAAAABJRU5ErkJggg==", "base64");
+const SIGNAL = "fetch_metadata";
+
+const pull = async (sessionId: string): Promise<Claim[]> => (await send("POST", "/api/queue/pending", { sessionId })).json().items;
+const ack = async (itemId: number, sessionId: string, msgId: string | undefined) => (await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId })).json().result;
+const setLive = (sessionId: string) => getPrisma().queueSession.update({ where: { sessionId }, data: { state: "live", exitReason: null } });
+
+/** The session ends without taking its answer, and a pass moves the item toward a resume. */
+async function endSession(sessionId: string): Promise<void> {
+  await getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+  await sweepSessions(sessionId);
+}
+
+/** Sends the item's answer on to the receiver through the owner's own write; returns the new item's id. */
+async function sendItemOn(itemId: number, receiver: string): Promise<number> {
+  let newId = 0;
+  await putSendOn(itemId, receiver, async (_tx, facts) => { newId = facts.sentOn.itemId; });
+  return newId;
+}
+
+/** An image uploaded for the owner, or for a session, its links and row removed after the test. */
+async function seedImage(t: TestContext, name: string, uploaderSessionId: string | null): Promise<{ id: string }> {
+  const image = await createImage(path.join(fixtureRoot, "images"), PNG, name, uploaderSessionId);
+  t.after(async () => {
+    await getPrisma().queueItemImage.deleteMany({ where: { imageId: image.id } });
+    await getPrisma().queueImage.delete({ where: { id: image.id } });
+  });
+  return image;
+}
+
+describe("owner withdrawal notice", () => {
+  const removal = {
+    act: "removes",
+    reason: "owner_removed",
+    notice: "The owner removed this item. It is closed: it gives you no answer and no order, and nothing in it is approved. Do not act on any answer or order you read from it before. If your work still needs the owner, post a new item.",
+    withdraw: (itemId: number): Promise<unknown> => putRemoval(itemId, async () => undefined),
+  };
+  const sending = {
+    act: "sends on",
+    reason: "owner_sent_on",
+    notice: "The owner sent this item's answer to another session. The item is closed for you: it gives you no answer, and nothing in it is approved for this session. Do not act on any answer you read from it before. If your work still needs the owner, post a new item.",
+    withdraw: async (itemId: number): Promise<unknown> => sendItemOn(itemId, await seedSession()),
+  };
+
+  /** One owner act per kind through the owner's own write; `secret` is text only the owner supplied, `words` the title and body left to read. */
+  const acts = [
+    {
+      name: "a decision it answered",
+      secret: "Redis, but cap it at 256 MB.",
+      words: ["Pick the cache backend", "Two options fit the measured load."],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const itemId = Number(await seedItem(sessionId, decisionItem()));
+        await putAnswer(itemId, { code: "R2", text, attachmentIds }, SIGNAL);
+        return itemId;
+      },
+      withdrawals: [removal, sending],
+    },
+    {
+      name: "a report it replied to",
+      secret: "Merge it after the rebase.",
+      words: ["Build finished", "All 12 suites green."],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const itemId = Number(await seedItem(sessionId));
+        await putReply(itemId, { text, attachmentIds }, SIGNAL);
+        return itemId;
+      },
+      withdrawals: [removal, sending],
+    },
+    {
+      name: "an order, whose title and body are the owner's words",
+      secret: "Delete the three stale branches.",
+      words: ["", ""],
+      act: async (sessionId: string, text: string, attachmentIds: string[]) => {
+        const { items } = await createMessages({ sessionIds: [sessionId], text, attachmentIds }, SIGNAL);
+        return items[0]?.id ?? 0;
+      },
+      withdrawals: [removal],
+    },
+  ];
+  const reads = acts.flatMap(({ withdrawals, ...given }) => withdrawals.map((withdrawal) => ({ ...given, withdrawal })));
+  for (const { name, secret, words, act, withdrawal } of reads) {
+    test(`once the owner ${withdrawal.act} ${name}, its session reads the fixed notice and neither the owner's words nor the owner's image`, async (t) => {
+      const sessionId = await seedSession();
+      const image = await seedImage(t, "branch-graph.png", null);
+      const itemId = await act(sessionId, secret, [image.id]);
+      const readItem = () => send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`);
+      const getOwnerFacts = (body: string) => [secret, image.id].filter((fact) => body.includes(fact));
+      const before = await readItem();
+      await endSession(sessionId);
+
+      await withdrawal.withdraw(itemId);
+      const after = await readItem();
+
+      assert.deepEqual([getOwnerFacts(before.body), getOwnerFacts(after.body)], [[secret, image.id], []], "readable before, withheld after");
+      const item = after.json();
+      assert.deepEqual(
+        [item.status, item.withdrawReason, item.notice, item.source, item.answer, item.attachments, item.title, item.body],
+        ["withdrawn", withdrawal.reason, withdrawal.notice, "monitor", { code: null, text: null }, [], ...words],
+      );
+    });
+  }
+
+  test("a returning session claims the removal once, never as the owner's word, and only its first ack is first", async () => {
+    const sessionId = await seedSession();
+    const itemId = Number(await seedItem(sessionId, ownerMessageItem()));
+    await endSession(sessionId);
+    await removal.withdraw(itemId);
+    await setLive(sessionId);
+
+    const [claims, repeat] = [await pull(sessionId), await pull(sessionId)];
+    const acks = [await ack(itemId, sessionId, claims[0]?.id.msg), await ack(itemId, sessionId, claims[0]?.id.msg)];
+
+    assert.deepEqual([claims.map((claim) => [claim.id.item, claim.source]), repeat, acks], [[[itemId, "monitor"]], [], ["first", "already_handled"]]);
+    assert.deepEqual([await getStatus(BigInt(itemId)), await pull(sessionId)], ["withdrawn", []]);
+  });
+
+  test("a session back inside the ack window of the pull that carried the answer is told of the removal at its next pull, and that claim alone then holds the notice", async () => {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+    const getWaiting = async (): Promise<number[]> => (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json().answeredItemIds;
+    await pull(sessionId);
+    await endSession(sessionId);
+    await removal.withdraw(itemId);
+    await setLive(sessionId);
+
+    const [waiting, claims] = [await getWaiting(), await pull(sessionId)];
+    const [waitingBesideClaim, repeat] = [await getWaiting(), await pull(sessionId)];
+
+    assert.deepEqual([waiting, claims.map((claim) => [claim.id.item, claim.source])], [[itemId], [[itemId, "monitor"]]]);
+    assert.deepEqual([waitingBesideClaim, repeat], [[], []]);
+  });
+
+  /** Each hands the answer to its session, which ends with it unacked, and returns that delivery's msg id. */
+  const deliveries = [
+    {
+      route: "pull",
+      deliver: async (sessionId: string) => {
+        const [claim] = await pull(sessionId);
+        await endSession(sessionId);
+        return claim?.id.msg;
+      },
+    },
+    {
+      route: "resume",
+      deliver: async (sessionId: string) => {
+        await endSession(sessionId);
+        const claim = await claimResume(sessionId, new Date());
+        assert.ok(claim !== null, "the resume claimed the answer");
+        await putSpawnFailed(claim);
+        return claim.items[0]?.msgId;
+      },
+    },
+  ];
+  const lateAcks = deliveries.flatMap((delivery) => [removal, sending].map((withdrawal) => ({ ...delivery, withdrawal })));
+  for (const { route, deliver, withdrawal } of lateAcks) {
+    test(`an ack of the ${route} that carried the answer before the owner ${withdrawal.act} the item is already handled, and the notice still waits for its own claim`, async () => {
+      const sessionId = await seedSession();
+      const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+      const answerMsgId = await deliver(sessionId);
+      await withdrawal.withdraw(itemId);
+      await setLive(sessionId);
+
+      const late = await ack(itemId, sessionId, answerMsgId);
+      const claims = await pull(sessionId);
+      const lateBesideNotice = await ack(itemId, sessionId, answerMsgId);
+      const own = await ack(itemId, sessionId, claims[0]?.id.msg);
+
+      assert.deepEqual([late, claims.map((claim) => claim.id.item), lateBesideNotice, own], ["already_handled", [itemId], "already_handled", "first"]);
+    });
+  }
+});
+
+describe("an answer the owner sent on to this session", () => {
+  const readItem = (itemId: number, sessionId: string) => send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`);
+
+  test("reads as the owner's answer to another session's question, with the owner's image and nothing of the other session's", async (t) => {
+    const [asker, receiver] = [await seedSession(), await seedSession()];
+    const [upload, image] = [await seedImage(t, "failing-run.png", asker), await seedImage(t, "branch-graph.png", null)];
+    const report = { kind: "report", sessionId: asker, title: "Build finished", body: "All 12 suites green.", attachmentIds: [upload.id] };
+    const itemId: number = (await send("POST", "/api/queue/items", report)).json().id;
+    await putReply(itemId, { text: "Merge it after the rebase.", attachmentIds: [image.id] }, SIGNAL);
+    await endSession(asker);
+
+    const newId = await sendItemOn(itemId, receiver);
+    const claims = await pull(receiver);
+    const read = await readItem(newId, receiver);
+
+    assert.deepEqual(claims.map((claim) => [claim.id.item, claim.source, claim.isSentOn]), [[newId, "owner", true]]);
+    const item = read.json();
+    assert.deepEqual(
+      [item.isSentOn, item.source, item.notice, item.title, item.body, item.answer.text, item.attachments.map((view: { id: string }) => view.id), item.uploads],
+      [true, "owner", null, report.title, report.body, "Merge it after the rebase.", [image.id], []],
+    );
+    assert.deepEqual([asker, upload.id].filter((fact) => read.body.includes(fact)), [], "neither the other session nor its upload is named");
+    const links = await getPrisma().queueItemImage.findMany({ where: { itemId: BigInt(newId) }, select: { imageId: true } });
+    assert.deepEqual(links, [{ imageId: image.id }], "the other session's upload is not linked");
+  });
+
+  test("an approval counts once, on the first ack of its first delivery, and stays an approval", async () => {
+    const [asker, receiver] = [await seedSession({ state: "exited", exitReason: "ended" }), await seedSession()];
+    const approval = answeredDecisionItem({ isApprovalClass: true, status: "unacked" });
+    const newId = await sendItemOn(Number(await seedItem(asker, approval)), receiver);
+
+    const [claim] = await pull(receiver);
+    const { isApprovalClass, answer } = (await readItem(newId, receiver)).json();
+    const acks = [await ack(newId, receiver, claim?.id.msg), await ack(newId, receiver, claim?.id.msg)];
+
+    assert.deepEqual([isApprovalClass, answer, acks], [true, { code: "R2", text: null }, ["first", "already_handled"]]);
+    assert.deepEqual([await getStatus(BigInt(newId)), await pull(receiver)], ["delivered", []]);
+  });
+
+  test("an answer to the session's own question is not marked as sent on", async () => {
+    const sessionId = await seedSession();
+    const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+
+    const claims = await pull(sessionId);
+
+    assert.deepEqual([claims.map((claim) => claim.isSentOn), (await readItem(itemId, sessionId)).json().isSentOn], [[false], false]);
+  });
+});
+
+const PAST_WINDOW_MS = PULL.ACK_WINDOW_MS + 60_000;
+type Listener = { sessionId: string; pid: number };
+
+/** A live session and the pid its wait polls name; no worktree root to refresh → a sweep pass writes nothing on its row. */
+async function seedListener(): Promise<Listener> {
+  const pid = 700_000 + Math.floor(Math.random() * 100_000);
+  return { sessionId: await seedSession({ pid, worktreeRoot: null }), pid };
+}
+
+/** The monitor's clock stands still → the test alone moves it past a window. */
+const stopClock = (t: TestContext): void => t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+const getItemIds = (claims: Claim[]): number[] => claims.map((claim) => claim.id.item);
+const getCountedIds = async ({ sessionId, pid }: Listener): Promise<number[]> => (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json().answeredItemIds;
+const waitPull = async ({ sessionId, pid }: Listener): Promise<Claim[]> => (await send("POST", "/api/queue/pending", { sessionId, pid, wait: true })).json().items;
+
+/** A pull whose reply is lost: its ack window passes, then a sweep pass runs. */
+async function missDelivery(t: TestContext, sessionId: string): Promise<Claim[]> {
+  const claims = await pull(sessionId);
+  t.mock.timers.tick(PAST_WINDOW_MS);
+  await sweepSessions(sessionId);
+  return claims;
+}
+
+describe("an item offered again after a missed delivery", () => {
+  test("a lost pull's items are counted and claimed again under new msg ids, by their own session alone", async (t) => {
+    stopClock(t);
+    const [listener, other] = [await seedListener(), await seedListener()];
+    const itemIds = [Number(await seedItem(listener.sessionId, answeredDecisionItem())), Number(await seedItem(listener.sessionId, ownerMessageItem()))];
+    const lost = await missDelivery(t, listener.sessionId);
+
+    const byOther = [await getCountedIds(other), await pull(other.sessionId)];
+    const counted = await getCountedIds(listener);
+    const offered = await pull(listener.sessionId);
+
+    assert.deepEqual([byOther, counted, getItemIds(offered)], [[[], []], itemIds, itemIds]);
+    assert.equal(new Set([...lost, ...offered].map((claim) => claim.id.msg)).size, 2 * itemIds.length, "every delivery has its own msg id");
+  });
+
+  for (const [firstIndex, name] of [[0, "the lost delivery's msg id"], [1, "the later delivery's msg id"]] as const) {
+    test(`of two deliveries of one item only the first ack counts: ${name} acked first`, async (t) => {
+      stopClock(t);
+      const { sessionId } = await seedListener();
+      const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+      const msgIds = [...(await missDelivery(t, sessionId)), ...(await pull(sessionId))].map((claim) => claim.id.msg);
+
+      const acks = [await ack(itemId, sessionId, msgIds[firstIndex]), await ack(itemId, sessionId, msgIds[1 - firstIndex])];
+
+      assert.deepEqual([msgIds.length, acks, await getStatus(BigInt(itemId))], [2, ["first", "already_handled"], "delivered"]);
+    });
+  }
+
+  const windows = [
+    { route: "pull", windowMs: PULL.ACK_WINDOW_MS, deliver: (sessionId: string): Promise<unknown> => pull(sessionId) },
+    {
+      route: "resume",
+      windowMs: 30 * 60_000,
+      deliver: async (sessionId: string): Promise<unknown> => {
+        await endSession(sessionId);
+        await claimResume(sessionId, new Date());
+        return setLive(sessionId);
+      },
+    },
+  ];
+  for (const { route, windowMs, deliver } of windows) {
+    test(`an item inside its ${route}'s ack window is neither counted nor offered, and is both once the window has passed`, async (t) => {
+      stopClock(t);
+      const listener = await seedListener();
+      const itemId = Number(await seedItem(listener.sessionId, answeredDecisionItem()));
+      await deliver(listener.sessionId);
+      const readAfter = async (ms: number): Promise<number[][]> => {
+        t.mock.timers.tick(ms);
+        await sweepSessions(listener.sessionId);
+        return [await getCountedIds(listener), getItemIds(await pull(listener.sessionId))];
+      };
+
+      const [inside, past] = [await readAfter(windowMs - 1_000), await readAfter(2_000)];
+
+      assert.deepEqual([inside, past], [[[], []], [[itemId], [itemId]]]);
+    });
+  }
+
+  test("the third miss ends the offering, a later pass leaves the item unacked, and the owner's Resend gives three deliveries more", async (t) => {
+    stopClock(t);
+    const { sessionId } = await seedListener();
+    const itemId = await seedItem(sessionId, answeredDecisionItem());
+    const missAll = async (): Promise<Array<[number, string]>> => {
+      const misses: Array<[number, string]> = [];
+      for (let miss = 0; miss < 4; miss += 1) misses.push([(await missDelivery(t, sessionId)).length, await getStatus(itemId)]);
+      return misses;
+    };
+
+    const beforeResend = await missAll();
+    await putResend(Number(itemId));
+    const afterResend = await missAll();
+
+    const threeOffers = [[1, "answered"], [1, "answered"], [1, "unacked"], [0, "unacked"]];
+    assert.deepEqual([beforeResend, afterResend], [threeOffers, threeOffers]);
+  });
+
+  test("a withdrawal notice missed three times wakes no waiting session; a plain pull and a session start keep offering it", async (t) => {
+    stopClock(t);
+    const listener = await seedListener();
+    const itemId = Number(await seedItem(listener.sessionId, ownerMessageItem()));
+    await endSession(listener.sessionId);
+    await putRemoval(itemId, async () => undefined);
+    await setLive(listener.sessionId);
+    const wake = async (): Promise<number[][]> => [await getCountedIds(listener), getItemIds(await waitPull(listener))];
+
+    const plain = [await missDelivery(t, listener.sessionId), await missDelivery(t, listener.sessionId)].map(getItemIds);
+    const thirdOffer = await wake();
+    t.mock.timers.tick(PAST_WINDOW_MS);
+    const afterThirdMiss = await wake();
+    plain.push(getItemIds(await pull(listener.sessionId)));
+    t.mock.timers.tick(PAST_WINDOW_MS);
+    const started = (await send("POST", "/api/queue/sessions/register", registerBody(listener.sessionId))).json();
+
+    assert.deepEqual([thirdOffer, afterThirdMiss], [[[itemId], [itemId]], [[], []]]);
+    assert.deepEqual([plain, started.answeredWaiting, started.noticeWaiting], [[[itemId], [itemId], [itemId]], 1, 1]);
+  });
+});
+
+describe("whether an earlier delivery of the item a session reads went unacknowledged", () => {
+  const readItem = async (itemId: number, sessionId: string) => (await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`)).json();
+  const register = (sessionId: string) => send("POST", "/api/queue/sessions/register", registerBody(sessionId));
+
+  /** Each hands the item to its session and returns the claim the session then holds. */
+  const rows: Array<{ name: string; deliver: (t: TestContext, sessionId: string, itemId: number) => Promise<Claim[]>; isOfferedAgain: boolean }> = [
+    { name: "not at the first delivery", deliver: (_t, sessionId) => pull(sessionId), isOfferedAgain: false },
+    { name: "not at the first delivery, read after its window", deliver: missDelivery, isOfferedAgain: false },
+    {
+      name: "not at the first delivery, read after a restart that started no process",
+      deliver: async (_t, sessionId) => {
+        const claims = await pull(sessionId);
+        await endSession(sessionId);
+        const claim = await claimResume(sessionId, new Date());
+        assert.ok(claim !== null, "the resume claimed the answer");
+        await putSpawnFailed(claim);
+        await register(sessionId);
+        return claims;
+      },
+      isOfferedAgain: false,
+    },
+    { name: "once an earlier delivery was missed", deliver: async (t, sessionId) => { await missDelivery(t, sessionId); return pull(sessionId); }, isOfferedAgain: true },
+    {
+      name: "once the session ended and returned inside the first delivery's window",
+      deliver: async (_t, sessionId) => {
+        await pull(sessionId);
+        await endSession(sessionId);
+        await register(sessionId);
+        return pull(sessionId);
+      },
+      isOfferedAgain: true,
+    },
+    {
+      name: "at the first delivery after the owner's Resend",
+      deliver: async (t, sessionId, itemId) => {
+        for (let miss = 0; miss < 3; miss += 1) await missDelivery(t, sessionId);
+        await putResend(itemId);
+        return pull(sessionId);
+      },
+      isOfferedAgain: true,
+    },
+  ];
+  for (const row of rows) {
+    test(`the item view says so, before and after the ack: ${row.name}`, async (t) => {
+      stopClock(t);
+      const { sessionId } = await seedListener();
+      const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+      const [claim] = await row.deliver(t, sessionId, itemId);
+
+      const beforeAck = await readItem(itemId, sessionId);
+      const acked = await ack(itemId, sessionId, claim?.id.msg);
+      const afterAck = await readItem(itemId, sessionId);
+
+      assert.deepEqual([beforeAck.isOfferedAgain, acked, afterAck.isOfferedAgain], [row.isOfferedAgain, "first", row.isOfferedAgain]);
+    });
+  }
+
+  test("an answer that returns after a later order was acknowledged says so with its own older answer time; the order does not", async (t) => {
+    stopClock(t);
+    const { sessionId } = await seedListener();
+    const answer = answeredDecisionItem();
+    const answerId = Number(await seedItem(sessionId, answer));
+    await pull(sessionId);
+    t.mock.timers.tick(60_000);
+    const orderId = Number(await seedItem(sessionId, ownerMessageItem()));
+    const [orderClaim] = await pull(sessionId);
+    await ack(orderId, sessionId, orderClaim?.id.msg);
+    t.mock.timers.tick(PULL.ACK_WINDOW_MS);
+    await sweepSessions(sessionId);
+
+    const returned = await pull(sessionId);
+
+    const [answerView, orderView] = [await readItem(answerId, sessionId), await readItem(orderId, sessionId)];
+    assert.deepEqual([orderClaim?.id.item, getItemIds(returned)], [orderId, [answerId]]);
+    assert.deepEqual([answerView.isOfferedAgain, answerView.answeredAt, orderView.isOfferedAgain], [true, (answer.answeredAt as Date).toISOString(), false]);
+    assert.ok(answerView.answeredAt < orderView.answeredAt);
+  });
+});
+
+describe("the hour after which an approval is offered again only by the owner's Resend", () => {
+  const HOUR_MS = 3_600_000;
+  const approval = (): Partial<Prisma.QueueItemUncheckedCreateInput> => answeredDecisionItem({ isApprovalClass: true });
+  const rows = [
+    { name: "a missed approval one second inside the hour is offered", build: approval, isMissed: true, ageMs: HOUR_MS - 1_000, isOffered: true, settled: "delivering" },
+    { name: "a missed approval one second past the hour is not, even before a sweep pass, which then settles it as unacked", build: approval, isMissed: true, ageMs: HOUR_MS + 1_000, isOffered: false, settled: "unacked" },
+    { name: "an approval never delivered is offered past the hour", build: approval, isMissed: false, ageMs: HOUR_MS + 1_000, isOffered: true, settled: "delivering" },
+    { name: "a missed answer that is no approval is offered past the hour", build: answeredDecisionItem, isMissed: true, ageMs: HOUR_MS + 1_000, isOffered: true, settled: "delivering" },
+  ];
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      stopClock(t);
+      const answeredAt = Date.now();
+      const listener = await seedListener();
+      const itemId = Number(await seedItem(listener.sessionId, row.build()));
+      if (row.isMissed) await missDelivery(t, listener.sessionId);
+      t.mock.timers.setTime(answeredAt + row.ageMs);
+
+      const counted = await getCountedIds(listener);
+      const claimed = [await waitPull(listener), await pull(listener.sessionId)].flatMap(getItemIds);
+      await sweepSessions(listener.sessionId);
+
+      const offered = row.isOffered ? [itemId] : [];
+      assert.deepEqual([counted, claimed, await getStatus(BigInt(itemId))], [offered, offered, row.settled]);
+    });
+  }
+
+  /** Each takes the approval's first delivery without an ack, ends the session and stops the clock past the hour. */
+  const losses: Array<{ name: string; lose: (t: TestContext, sessionId: string) => Promise<void> }> = [
+    {
+      name: "it missed",
+      lose: async (t, sessionId) => {
+        await missDelivery(t, sessionId);
+        await endSession(sessionId);
+        t.mock.timers.tick(HOUR_MS);
+      },
+    },
+    {
+      name: "whose delivery is still inside its ack window",
+      lose: async (t, sessionId) => {
+        t.mock.timers.tick(HOUR_MS - 60_000);
+        await pull(sessionId);
+        await endSession(sessionId);
+        t.mock.timers.tick(PULL.ACK_WINDOW_MS - 60_000);
+      },
+    },
+  ];
+  for (const { name, lose } of losses) {
+    test(`a session that returns past the hour is neither told of nor given an approval ${name}; the owner's Resend gives it one delivery`, async (t) => {
+      stopClock(t);
+      const { sessionId } = await seedListener();
+      const itemId = Number(await seedItem(sessionId, approval()));
+      await lose(t, sessionId);
+
+      const started = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+      const claimedAtStart = await pull(sessionId);
+      await getPrisma().queueSession.update({ where: { sessionId }, data: { processStartTime: "Mon Nov  9 08:01:12 2026" } });
+      await sweepSessions(sessionId);
+      await putResend(itemId);
+      const resent = [await missDelivery(t, sessionId), await missDelivery(t, sessionId)].map(getItemIds);
+
+      assert.deepEqual([started.answeredWaiting, claimedAtStart, resent], [0, [], [[itemId], []]]);
+      assert.equal(await getStatus(BigInt(itemId)), "unacked");
+    });
+  }
+});
+
+describe("two acts that meet on one item of a session", () => {
+  type Stage = { sessionId: string; itemId: number; msgId: string | undefined };
+  type Act = (stage: Stage) => Promise<unknown>;
+
+  /** Transactions queued behind the holder's locks, one waiting behind another included. */
+  const waitForLockQueue = async (holderPid: number, length: number): Promise<void> => {
+    for (let tries = 0; tries < 500; tries += 1) {
+      const [queue] = await getPrisma().$queryRaw<Array<{ length: number }>>`
+        WITH RECURSIVE waiting(pid) AS (
+          SELECT pid FROM pg_stat_activity WHERE ${holderPid}::int = ANY(pg_blocking_pids(pid))
+          UNION SELECT a.pid FROM pg_stat_activity a JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid)))
+        SELECT count(*)::int AS length FROM waiting`;
+      if (queue?.length === length) return;
+      await delay(10);
+    }
+    throw new Error(`${length} transactions never queued on the session's row lock`);
+  };
+
+  /** Both acts wait on the session's row lock, in the order given, before it is released → two overlapping transactions with a known winner. */
+  const runInOrder = async (stage: Stage, acts: readonly [Act, Act]): Promise<unknown[]> => {
+    const running: Array<Promise<unknown>> = [];
+    await getPrisma().$transaction(
+      async (tx) => {
+        await lockSession(tx, stage.sessionId);
+        const [holder] = await tx.$queryRaw<[{ pid: number }]>`SELECT pg_backend_pid() AS pid`;
+        for (const act of acts) {
+          running.push(act(stage));
+          await waitForLockQueue(holder.pid, running.length);
+        }
+      },
+      { timeout: 15_000 },
+    );
+    return Promise.all(running);
+  };
+
+  const lateAck: Act = ({ itemId, sessionId, msgId }) => ack(itemId, sessionId, msgId);
+  const sweep: Act = ({ sessionId }) => sweepSessions(sessionId).then(() => "swept");
+  const nextPull: Act = async ({ sessionId }) => (await pull(sessionId)).map((claim) => claim.source);
+  const returnToQueue: Act = async ({ sessionId }) => (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json().answeredWaiting;
+  const remove: Act = ({ itemId }) =>
+    putRemoval(itemId, async () => undefined).then(
+      () => "removed",
+      (error: unknown) => (error instanceof QueueRequestError ? error.code : Promise.reject(error)),
+    );
+
+  /** The item's first delivery is lost and its window over; `prepare` takes the session on from there. */
+  const seedStage = async (t: TestContext, prepare: (sessionId: string) => Promise<unknown>): Promise<Stage> => {
+    stopClock(t);
+    const { sessionId } = await seedListener();
+    const itemId = Number(await seedItem(sessionId, answeredDecisionItem()));
+    const [lost] = await pull(sessionId);
+    t.mock.timers.tick(PAST_WINDOW_MS);
+    await prepare(sessionId);
+    return { sessionId, itemId, msgId: lost?.id.msg };
+  };
+
+  const overdue = async (): Promise<void> => undefined;
+  const offeredAgain = sweepSessions;
+  const ended = (sessionId: string): Promise<unknown> => getPrisma().queueSession.update({ where: { sessionId }, data: { state: "exited", exitReason: "ended" } });
+  const offeredAgainThenEnded = async (sessionId: string): Promise<void> => {
+    await sweepSessions(sessionId);
+    await ended(sessionId);
+  };
+  const rows: Array<{ name: string; prepare: (sessionId: string) => Promise<unknown>; acts: [Act, Act]; outcomes: unknown[]; status: string; statusPastWindow: string }> = [
+    { name: "a late ack ahead of the sweep's move back to answered", prepare: overdue, acts: [lateAck, sweep], outcomes: ["first", "swept"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "the sweep's move back to answered ahead of a late ack", prepare: overdue, acts: [sweep, lateAck], outcomes: ["swept", "first"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "a late ack ahead of a second pull", prepare: offeredAgain, acts: [lateAck, nextPull], outcomes: ["first", []], status: "delivered", statusPastWindow: "delivered" },
+    { name: "a second pull ahead of a late ack", prepare: offeredAgain, acts: [nextPull, lateAck], outcomes: [["owner"], "first"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "two pulls", prepare: offeredAgain, acts: [nextPull, nextPull], outcomes: [["owner"], []], status: "delivering", statusPastWindow: "answered" },
+    { name: "a late ack ahead of the ended session's return", prepare: ended, acts: [lateAck, returnToQueue], outcomes: ["first", 0], status: "delivered", statusPastWindow: "delivered" },
+    { name: "the ended session's return ahead of a late ack", prepare: ended, acts: [returnToQueue, lateAck], outcomes: [1, "first"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "a removal ahead of a pull", prepare: offeredAgainThenEnded, acts: [remove, nextPull], outcomes: ["removed", ["monitor"]], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "a pull ahead of a removal", prepare: offeredAgainThenEnded, acts: [nextPull, remove], outcomes: [["owner"], "not_removable"], status: "delivering", statusPastWindow: "resume_pending" },
+    { name: "a removal ahead of a late ack", prepare: offeredAgainThenEnded, acts: [remove, lateAck], outcomes: ["removed", "already_handled"], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "a late ack ahead of a removal", prepare: offeredAgainThenEnded, acts: [lateAck, remove], outcomes: ["first", "not_removable"], status: "delivered", statusPastWindow: "delivered" },
+    { name: "on a running session, a removal ahead of a pull", prepare: offeredAgain, acts: [remove, nextPull], outcomes: ["removed", ["monitor"]], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a pull ahead of a removal", prepare: offeredAgain, acts: [nextPull, remove], outcomes: [["owner"], "removed"], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a removal ahead of a late ack", prepare: offeredAgain, acts: [remove, lateAck], outcomes: ["removed", "already_handled"], status: "withdrawn", statusPastWindow: "withdrawn" },
+    { name: "on a running session, a late ack ahead of a removal", prepare: offeredAgain, acts: [lateAck, remove], outcomes: ["first", "not_removable"], status: "delivered", statusPastWindow: "delivered" },
+  ];
+  for (const row of rows) {
+    test(`one wins, and no delivered item moves again: ${row.name}`, async (t) => {
+      const stage = await seedStage(t, row.prepare);
+
+      const outcomes = await runInOrder(stage, row.acts);
+      const status = await getStatus(BigInt(stage.itemId));
+      t.mock.timers.tick(PAST_WINDOW_MS);
+      await sweepSessions(stage.sessionId);
+
+      assert.deepEqual([outcomes, status, await getStatus(BigInt(stage.itemId))], [row.outcomes, row.status, row.statusPastWindow]);
     });
   }
 });
@@ -1694,7 +2397,7 @@ describe("peers", () => {
 });
 
 describe("count", () => {
-  test("counts open items as awaiting and only the unacked, held, expired and resume-pending items as deviations, none of a probe session's and no relay", async () => {
+  test("counts open items as awaiting and the unacked, held, expired and resume-pending items as deviations, no answer still on its first way, none of a probe session's and no relay", async () => {
     const readCount = async (): Promise<{ awaiting: number; deviations: number; oldestAgeSeconds: number | null }> =>
       (await send("GET", "/api/queue/count")).json();
     const measureSeedDelta = async (): Promise<{ awaiting: number; deviations: number; oldestAgeSeconds: number | null }> => {
@@ -1715,7 +2418,46 @@ describe("count", () => {
     };
     // the count is database-wide → measured while no other suite holds queue items
     const delta = await withQueueRowsExclusive(measureSeedDelta);
-    assert.deepEqual({ awaiting: delta.awaiting, deviations: delta.deviations }, { awaiting: 1, deviations: 4 }, "an answered item waits for its session's pull, never a deviation");
+    assert.deepEqual({ awaiting: delta.awaiting, deviations: delta.deviations }, { awaiting: 1, deviations: 4 }, "an answered item its session never missed is no deviation");
     assert.ok((delta.oldestAgeSeconds ?? 0) >= 3600 && (delta.oldestAgeSeconds ?? 0) < 7200, `oldest age ${delta.oldestAgeSeconds}`);
+  });
+
+  describe("a missed item joins the deviations ten minutes after its last miss, once, while no newer delivery runs", () => {
+    const TEN_MINUTES_MS = 10 * 60_000;
+    type Lapse = (t: TestContext, sessionId: string) => Promise<unknown>;
+    /** The first window ends at its last moment, so the time after it is counted from the miss itself. */
+    const missOnce: Lapse = async (t, sessionId) => {
+      await pull(sessionId);
+      t.mock.timers.tick(PULL.ACK_WINDOW_MS);
+      await sweepSessions(sessionId);
+    };
+    const wait = (ms: number): Lapse => async (t) => t.mock.timers.tick(ms);
+    const rows: Array<{ name: string; session?: Partial<Prisma.QueueSessionUncheckedCreateInput>; isRelay?: true; steps: Lapse[]; deviations: number }> = [
+      { name: "a second before the ten minutes are over", steps: [missOnce, wait(TEN_MINUTES_MS - 1_000)], deviations: 0 },
+      { name: "at ten minutes", steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 1 },
+      { name: "a newer delivery running at ten minutes", steps: [missOnce, wait(60_000), (_t, sessionId) => pull(sessionId), wait(TEN_MINUTES_MS - 60_000)], deviations: 0 },
+      { name: "no pass ever settled it", steps: [(_t, sessionId) => pull(sessionId), wait(PULL.ACK_WINDOW_MS + TEN_MINUTES_MS)], deviations: 1 },
+      { name: "unacked after three misses, counted by its status alone", steps: [missOnce, missOnce, missOnce, wait(TEN_MINUTES_MS)], deviations: 1 },
+      { name: "a relay", isRelay: true, steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 0 },
+      { name: "a probe session's item", session: { isProbe: true }, steps: [missOnce, wait(TEN_MINUTES_MS)], deviations: 0 },
+    ];
+    for (const row of rows) {
+      test(row.name, async (t) => {
+        stopClock(t);
+        const readDeviations = async (): Promise<number> => (await send("GET", "/api/queue/count")).json().deviations;
+        // the moved clock ages every other row too → the item's own share is read at one moment, with it and without it
+        const share = await withQueueRowsExclusive(async () => {
+          const sessionId = await seedSession({ worktreeRoot: null, ...row.session });
+          const relay = { kind: "relay", relayHop: 0, title: "Lint is green", body: "Lint is green.", status: "answered" } as const;
+          const itemId = await seedItem(sessionId, row.isRelay ? { ...relay, fromSessionId: await seedSession() } : answeredDecisionItem());
+          for (const step of row.steps) await step(t, sessionId);
+          const withItem = await readDeviations();
+          await getPrisma().queueDelivery.deleteMany({ where: { itemId } });
+          await getPrisma().queueItem.delete({ where: { id: itemId } });
+          return withItem - (await readDeviations());
+        });
+        assert.equal(share, row.deviations);
+      });
+    }
   });
 });

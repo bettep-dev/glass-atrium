@@ -4,9 +4,9 @@ select with, the UTC reading of a stored timestamp, and the split of an agent's 
 the windows before and after an apply. Text and pure functions only: every read that executes a
 statement, the env-read windows and thresholds, and the verdicts stay in daemon_cycle.py.
 
-daemon_cycle.py re-exports every name here. Stdlib only, so it imports on an
-install's python3 3.9. Nothing here reads a daemon_cycle global or the environment: a test's patch
-of `daemon_cycle.X` and a reload of daemon_cycle reach only the code that stays in daemon_cycle.py.
+Stdlib only, so it imports on an install's python3 3.9. Nothing here reads a daemon_cycle global or
+the environment: a test's patch of `daemon_cycle.X` and a reload of daemon_cycle reach only the code
+that stays in daemon_cycle.py.
 """
 
 from __future__ import annotations

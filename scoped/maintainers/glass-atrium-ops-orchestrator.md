@@ -114,6 +114,7 @@ Maintainer-facing material for that skill reference. Nothing here binds the orch
   - The ceremony H3 keeps the trigger and standing conditions.
 - `skills/glass-atrium-ops-delegation-contracts/references/completion-signals.md` ← the evidence detail of `#### Completion signals`, which stays as the pointer site (cited by `scoped/orchestrator-core.md`, the role file and `references/automatic-parallelization.md`).
   - Also there since the workflow-notice line joined `#### Completion signals`, to hold the ceremony H3 under 3,000 B: why a proxy is forbidden (`## Why each proxy fails`) and what only signal (iii) supports (`## Signal (iii) — the liveness ledger`); the reconcile gate's consequence line went to step 6 of `agent-lifecycle-ceremony.md`.
+  - Also there, for the same cap: the section's honest-backing line (`## Backing`) and the open-stop detail behind its idle-teammate line (`## Idle teammates — open stops`).
   - `hooks/test/completion-signals-workflow-notice-counts.bats` pins the workflow-notice line by its tokens and its pointer to **Missing gate verdict**.
 - `skills/glass-atrium-ops-delegation-contracts/references/plan-direction-verification.md` → `## Backstop detail` ← the manual-gate race and nested-origin detail from `#### Hook layer split under the engine`.
 - No test, hook message or `agents/` file reads the moved text, and the moved ceremony headings have no citer but this note.

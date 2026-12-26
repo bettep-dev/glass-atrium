@@ -15,25 +15,11 @@ Run with:
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import closing
 from pathlib import Path
 
 import _pg_stub_backend as stub
 
 _RUN_DATE = "2026-10-03"
-_COLUMNS = (
-    "run_date",
-    "daemon_name",
-    "started_at",
-    "ended_at",
-    "status",
-    "cost_guard_state",
-    "patches_count",
-    "patches_apply_count",
-    "patches_reject_count",
-    "notes",
-)
 _RUN_ROW_ONLY = {
     "daemon_name": "autoagent",
     "run_date": _RUN_DATE,
@@ -50,19 +36,8 @@ _RUN_ROW_ONLY = {
 
 def _make_db(tmp_path: Path) -> Path:
     db_path = tmp_path / "daemon_runs.sqlite"
-    with closing(sqlite3.connect(db_path)) as db:
-        db.execute(
-            "CREATE TABLE daemon_runs (%s, UNIQUE (run_date, daemon_name))"
-            % ", ".join("%s TEXT" % column for column in _COLUMNS)
-        )
-        db.commit()
+    stub.create_daemon_runs_table(db_path)
     return db_path
-
-
-def _read_rows(db_path: Path) -> list[dict]:
-    with closing(sqlite3.connect(db_path)) as db:
-        rows = db.execute("SELECT %s FROM daemon_runs" % ", ".join(_COLUMNS)).fetchall()
-    return [dict(zip(_COLUMNS, row, strict=True)) for row in rows]
 
 
 def test_an_absent_run_row_is_inserted(tmp_path: Path):
@@ -70,7 +45,7 @@ def test_an_absent_run_row_is_inserted(tmp_path: Path):
     with stub.load_helper(db_path) as helper:
         helper.ensure_daemon_run(**_RUN_ROW_ONLY)
 
-    (row,) = _read_rows(db_path)
+    (row,) = stub.read_daemon_runs(db_path)
     assert row["status"] == "partial"
     assert str(row["patches_count"]) == "0"
     assert row["notes"] == _RUN_ROW_ONLY["notes"]
@@ -91,10 +66,10 @@ def test_an_existing_run_row_keeps_its_generation_verdict_and_counts(tmp_path: P
     }
     with stub.load_helper(db_path) as helper:
         helper.write_daemon_run(**earlier)
-        before = _read_rows(db_path)
+        before = stub.read_daemon_runs(db_path)
         helper.ensure_daemon_run(**_RUN_ROW_ONLY)
 
-    assert _read_rows(db_path) == before
+    assert stub.read_daemon_runs(db_path) == before
     assert before[0]["status"] == "error"
 
 
@@ -105,7 +80,7 @@ def test_write_daemon_run_still_replaces_the_row(tmp_path: Path):
         # as the cycle's report push sends it: its own verdict and counts, and empty notes
         helper.write_daemon_run(**{**_RUN_ROW_ONLY, "status": "ok", "patches_count": 2, "notes": ""})
 
-    (row,) = _read_rows(db_path)
+    (row,) = stub.read_daemon_runs(db_path)
     assert (row["status"], str(row["patches_count"])) == ("ok", "2")
     # the run-row-only mark is gone with the row it marked
     assert row["notes"] == ""
@@ -120,7 +95,7 @@ def test_a_write_that_sends_no_notes_keeps_the_notes_the_row_had(tmp_path: Path)
         helper.ensure_daemon_run(**_RUN_ROW_ONLY)
         helper.write_daemon_run(**{**without_notes, "status": "ok", "patches_count": 2})
 
-    (row,) = _read_rows(db_path)
+    (row,) = stub.read_daemon_runs(db_path)
     assert row["status"] == "ok"
     assert row["notes"] == _RUN_ROW_ONLY["notes"]
 

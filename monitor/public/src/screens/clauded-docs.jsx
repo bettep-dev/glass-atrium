@@ -13,7 +13,7 @@ import {
   PageHeader, ROW_CONTROL_PROPS, RefreshButton, RegionUnavailable, RowActions, SANITIZE_CONFIG, Stack, StatNotes, TONE_GLYPH,
   TONE_ICON, Table, TableCell, TableRow, TypeScaleStyle, formatInt, formatKstDate, formatKstDateTime, getAttachmentName,
   getDisplayName, getFetchError, getRegionView, getRowKeyAction, getViewState, putRegionData, putRegionFailure,
-  putRegionRequest, setViewState, watchViewState,
+  putRegionRequest, saveFile, setViewState, watchViewState,
 } from "../ui.js";
 
 const {
@@ -233,8 +233,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	// held rows stay until the offset=0 answer replaces them → search/refresh never blanks the ledger
 	const [loadedRows, setLoadedRows] = useStateCD([]);
 	const [currentOffset, setCurrentOffset] = useStateCD(0);
-	// server rows consumed so far → next Load More offset (deduped loadedRows runs short of the server position)
-	const [consumedCount, setConsumedCount] = useStateCD(0);
+	// server rows consumed so far under one search + Show filter → next Load More offset (deduped loadedRows runs short of the server position) and the extent a refresh re-reads
+	const [consumed, setConsumed] = useStateCD({ filterKey: null, count: 0 });
+	const consumedCount = consumed.count;
 	const [selectedId, setSelectedId] = useStateCD(getHashDocIdCD);
 	// the row the ladder marks as opened → outlives the viewer until another row opens or the list re-queries
 	const [openedId, setOpenedId] = useStateCD(getHashDocIdCD);
@@ -261,8 +262,14 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	);
 
 	// multi-select state. Set<number> · toggled by the row's leading checkbox. The setter always returns a new Set (React identity).
-	//   · Auto-cleared when filter / search / refresh change (avoids unintended side effects — see the deps effect below).
-	const [selectedIds, setSelectedIds] = useStateCD(() => new Set());
+	//   · Auto-cleared when a filter or the search changes (see the deps effect below).
+	const [tickedIds, setTickedIds] = useStateCD(() => new Set());
+	// folder_id → ids of the documents its open group shows now
+	const [memberIdsByFolder, setMemberIdsByFolder] = useStateCD(() => new Map());
+	const putMemberIds = useCallbackCD((folderId, ids) => setMemberIdsByFolder((prev) => new Map(prev).set(folderId, ids)), []);
+	const visibleRows = buildVisibleRowsCD(loadedRows, audienceFilter);
+	// a ticked document the list does not show → no part of the count or of a bulk act
+	const selectedIds = getListedTicksCD(tickedIds, visibleRows, memberIdsByFolder);
 
 	// group expand state (keyed by folder_id). Hydrated from localStorage — JSON array → Set; on failure an empty Set (console warn).
 	const [expandedFolderIds, setExpandedFolderIds] = useStateCD(() => {
@@ -289,6 +296,11 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	const viewerAbortRef = useRefCD(null);
 	const toastTimerRef = useRefCD(null);
 	const deleteTimerRef = useRefCD(null);
+	// the document open now → an act's late answer compares with it, not with the one open when the act began
+	const selectedIdRef = useRefCD(selectedId);
+	useEffectCD(() => {
+		selectedIdRef.current = selectedId;
+	}, [selectedId]);
 
 	const triggerRefresh = useCallbackCD(() => setRefreshTick((t) => t + 1), []);
 
@@ -328,18 +340,21 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	}), []);
 
 	// filter/search/refresh change → offset=0 in the same render · an effect-time reset lets the fetch run once with the old offset
-	const listKey = `${debouncedQ}\n${docStatusFilter}\n${refreshTick}`;
-	const [offsetListKey, setOffsetListKey] = useStateCD(listKey);
-	if (offsetListKey !== listKey) {
-		setOffsetListKey(listKey);
+	const key = {
+		filter: `${debouncedQ}\n${docStatusFilter}`,
+		list: `${debouncedQ}\n${docStatusFilter}\n${refreshTick}`,
+	};
+	const [offsetListKey, setOffsetListKey] = useStateCD(key.list);
+	if (offsetListKey !== key.list) {
+		setOffsetListKey(key.list);
 		setCurrentOffset(0);
 		if (selectedId == null) setOpenedId(null);
 	}
 
-	// Clear multi-select when filter / refresh change — changing the Show filter = "view a different list" → the previous selection loses its meaning.
+	// Clear multi-select when the search or a filter changes = "view a different list" → the previous selection loses its meaning · a refresh keeps it.
 	useEffectCD(() => {
-		setSelectedIds(new Set());
-	}, [debouncedQ, docStatusFilter, refreshTick]);
+		setTickedIds(new Set());
+	}, [debouncedQ, docStatusFilter, audienceFilter]);
 
 	// Persist expandedFolderIds to localStorage (JSON array) on change — silent on failure (quota / private mode).
 	useEffectCD(() => {
@@ -356,6 +371,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 
 	// List / search fetch — empty debouncedQ → list (groups endpoint), otherwise search (rows endpoint).
 	//   · offset=0 response → replace loadedRows, offset>0 response → append to loadedRows (Load More).
+	//   · refresh → every page shown so far, read again at once · another search or Show filter → the first page alone.
 	//   · search mode (q present) — offset ignored (the search endpoint has no pagination, single-page response).
 	//   · groups endpoint = group → rows-like normalization (representative_* → row.*) → single and multi-member render with the same shape, minimizing UI branching.
 	useEffectCD(() => {
@@ -365,26 +381,18 @@ function ScreenClaudedDocs(/* { onNav } */) {
 
 		// search mode ignores offset — buildListUrlCD goes to the search endpoint when q is set and doesn't use offset.
 		const isLoadMore = currentOffset > 0 && !debouncedQ;
-		const managedUrl = buildListUrlCD({
-			q: debouncedQ,
-			docStatus: docStatusFilter,
-			offset: currentOffset,
-		});
-		setListState((s) => putRegionRequest(s, managedUrl, ctrl));
+		const offsets = [currentOffset];
+		if (!isLoadMore && !debouncedQ && consumed.filterKey === key.filter) {
+			for (let offset = LIST_LIMIT_CD; offset < consumed.count; offset += LIST_LIMIT_CD) offsets.push(offset);
+		}
+		const urls = offsets.map((offset) => buildListUrlCD({ q: debouncedQ, docStatus: docStatusFilter, offset }));
+		setListState((s) => putRegionRequest(s, urls[0], ctrl));
 
-		fetchJsonCD(managedUrl, ctrl.signal)
-			.then((managedData) => {
+		Promise.all(urls.map((url) => fetchJsonCD(url, ctrl.signal)))
+			.then((answers) => {
 				if (ctrl.signal.aborted) return;
-				// /groups endpoint → normalize groups[] · /search or rows endpoint → use rows[] directly.
-				// normalizeGroupToRowCD returns null for an invalid group → dropped via flatMap (defensive).
-				const rows = Array.isArray(managedData?.groups)
-					? managedData.groups.flatMap((g) => {
-							const r = normalizeGroupToRowCD(g);
-							return r == null ? [] : [r];
-						})
-					: Array.isArray(managedData?.rows)
-						? getCollapsedSearchRowsCD(managedData.rows)
-						: [];
+				const managedData = answers[0];
+				const rows = answers.map(getListRowsCD).reduce(getMergedGroupRowsCD);
 				const total = Number(managedData?.total ?? rows.length);
 				// Server aggregates only in groups responses (doc-level count + total audience-hidden count) — absent in search rows responses → null.
 				const docTotal =
@@ -417,8 +425,8 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					);
 				// Load More — existing accumulation + new page · first page / search — replace.
 				setLoadedRows((prev) => (isLoadMore ? getMergedGroupRowsCD(prev, rows) : rows));
-				const pageLength = Array.isArray(managedData?.groups) ? managedData.groups.length : rows.length;
-				setConsumedCount(currentOffset + pageLength);
+				const readCount = answers.reduce((sum, answer) => sum + (answer?.groups?.length ?? rows.length), 0);
+				setConsumed({ filterKey: key.filter, count: currentOffset + readCount });
 			})
 			.catch((err) => setListState((s) => putRegionFailure(s, ctrl, err)));
 
@@ -483,13 +491,13 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					return;
 				}
 				showToast("ok", `Deleted #${id}`);
-				if (selectedId === id) setSelectedId(null);
+				if (selectedIdRef.current === id) setSelectedId(null);
 				triggerRefresh();
 			} catch (err) {
 				showToast("crit", `Couldn't delete — ${err?.message || err}`);
 			}
 		},
-		[selectedId, showToast, triggerRefresh],
+		[showToast, triggerRefresh],
 	);
 
 	// 2-step delete — a 1st click enters the pending state (3-second window), a 2nd click on the same id performs the actual DELETE.
@@ -547,7 +555,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				}
 				const count = Number(payload?.member_count ?? memberIds.length);
 				showToast("ok", `Grouped ${count}`);
-				setSelectedIds(new Set());
+				setTickedIds(new Set());
 				triggerRefresh();
 				return true;
 			} catch (err) {
@@ -589,7 +597,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				const autoNote =
 					autoIds.length > 0 ? ` (incl. ${autoIds.length} auto-ungrouped)` : "";
 				showToast("ok", `Ungrouped ${count}${autoNote}`);
-				setSelectedIds(new Set());
+				setTickedIds(new Set());
 				triggerRefresh();
 				return true;
 			} catch (err) {
@@ -602,7 +610,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 
 	// Bulk HTML download — POST /api/clauded-docs/html-export → zip blob download.
 	//   · More than 50 → client guard before the server returns 400 (first blocked by the disabled button)
-	//   · Success → create blob URL → click a temporary <a> → revokeObjectURL (memory cleanup)
+	//   · File name: the Content-Disposition filename; without the header, today in the display time zone
 	//   · Partial inclusion (X-Included-Count < requested count) → warn toast — never pretend full success from a 200 alone
 	//   · Total failure → the server returns export_failed JSON (404/503) instead of a zip → crit toast
 	//   · Failure → describeApiErrorCD + crit toast (no silent fallback)
@@ -625,17 +633,10 @@ function ScreenClaudedDocs(/* { onNav } */) {
 			// Number of documents the server actually put in the zip — when the header is absent (older server), assume all were included.
 			const includedRaw = res.headers.get("x-included-count");
 			const included = includedRaw === null ? ids.length : Number(includedRaw);
-			const blob = await res.blob();
-			const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
-			const url = URL.createObjectURL(blob);
-			const anchor = document.createElement("a");
-			anchor.href = url;
-			anchor.download = `clauded-docs-${today}.zip`;
-			anchor.style.display = "none";
-			document.body.appendChild(anchor);
-			anchor.click();
-			document.body.removeChild(anchor);
-			URL.revokeObjectURL(url);
+			const filename =
+				getAttachmentName(res.headers.get("content-disposition")) ||
+				`clauded-docs-${formatKstDate(new Date().toISOString())}.zip`;
+			saveFile(await res.blob(), filename);
 			if (Number.isFinite(included) && included < ids.length) {
 				showToast(
 					"warn",
@@ -791,7 +792,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				});
 				showToast("ok", `#${id} → ${entry.label}`);
 				triggerRefresh();
-				if (selectedId === id) loadViewerCD(id);
+				if (selectedIdRef.current === id) loadViewerCD(id);
 				return true;
 			} catch (err) {
 				showToast("crit", `Couldn't change stage — ${err?.message || err}`);
@@ -799,12 +800,12 @@ function ScreenClaudedDocs(/* { onNav } */) {
 				return false;
 			}
 		},
-		[togglingIds, selectedId, showToast, triggerRefresh, loadViewerCD],
+		[togglingIds, showToast, triggerRefresh, loadViewerCD],
 	);
 
 	// multi-select toggle. Checkbox toggle · the setter always returns a new Set.
 	const toggleSelection = useCallbackCD((id) => {
-		setSelectedIds((prev) => {
+		setTickedIds((prev) => {
 			const next = new Set(prev);
 			if (next.has(id)) next.delete(id);
 			else next.add(id);
@@ -826,7 +827,6 @@ function ScreenClaudedDocs(/* { onNav } */) {
 	const isSearchMode = debouncedQ.length > 0;
 	// loadedRows = Load More accumulated array · in search mode it is replaced by a single page.
 	const rows = loadedRows;
-	const visibleRows = buildVisibleRowsCD(rows, audienceFilter);
 	const total =
 		listState.status === "ready" ? Number(listState.data?.total ?? 0) : 0;
 	// Server aggregates from the groups response — total is per group · docTotal is per document (null in search mode).
@@ -837,7 +837,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 			? (listState.data?.hiddenDocTotal ?? null)
 			: null;
 	// Only the visible mode shows the hidden count — 'all' / 'agent-only' are meant to show everything, so 0 is displayed.
-	// Prefer the server-wide aggregate (hidden_doc_total) — subtracting from loaded pages misses unloaded rows (F40) · only the search fallback is page-based.
+	// Prefer the server-wide aggregate (hidden_doc_total) — subtracting from loaded pages misses unloaded rows · only the search fallback is page-based.
 	const hiddenCount =
 		audienceFilter === "visible"
 			? hiddenDocTotal != null
@@ -890,7 +890,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         /* highlight = a selection fill · weight is the non-colour cue (markup font-medium) */
         .doc-snippet mark { background: var(--tint-select); color: rgb(var(--ink)); border-radius: var(--radius-inline); }
         /* Body container — the document body renders here directly, with no iframe.
-           Scroll hand-off — overflow:visible + height:auto → blocks the regression where a document rescoping its own <body>{...} rule onto .doc-body-isolation won on equal selector/specificity by source order, reset overflow to visible and neutralized the wrap's overflow-y (scroll container moved to .doc-fs-body-wrap).
+           Scroll hand-off — overflow:visible + height:auto → a document's own <body>{...} rule, rescoped onto .doc-body-isolation, wins on equal specificity by source order → its reset of overflow cannot neutralize the wrap's overflow-y (the scroll container is .doc-fs-body-wrap).
            --doc-canvas — the same cool canvas as the document's own bg-zinc-950, not the warm --surface → don't swap.
            Line-height/letter-spacing base default — the winning values live in the higher-specificity .doc-fs-body-inner > .doc-body-isolation (below) · this base is the fallback when the document sets no leading.
            contain: layout — the document's fixed/absolute elements are positioned against this box → overflow is clipped by the .doc-fs-body-wrap scroll area and cannot cover the viewer chrome (paint is not used because it would also clip the wide/full-width breakout). */
@@ -908,13 +908,12 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-body-isolation .mermaid.doc-diagram-wide { width: min(100cqi - 4rem, 1600px); margin-inline: calc(50% - min(50cqi - 2rem, 800px)); }
         .doc-body-isolation .mermaid.doc-diagram-full { width: 100cqi; margin-inline: calc(50% - 50cqi); }
         /* Node corners — --radius-tile (8, same as the .arch-mermaid-canvas rule of the map canvas in architecture.jsx).
-           mermaid doesn't emit rx at all for most adopted types (computed auto), so only document nodes were square.
+           mermaid doesn't emit rx at all for most adopted types (computed auto), so document nodes would be square.
            As a CSS geometry property it wins even for types that emit presentation attributes — the same mechanism the map uses for the same reason. */
         .doc-body-isolation pre.mermaid svg :is(.node, .cluster) rect,
         .doc-body-isolation .mermaid svg :is(.node, .cluster) rect { rx: var(--radius-tile); ry: var(--radius-tile); }
         .doc-meta-row { grid-template-columns: 88px 1fr; }
         /* .doc-toast → shared SoT in base.css */
-        /* (retired) format('H')/audience/format-row/chain display badges — all moved to the canonical Badge; unused screen-local CSS removed. */
         /* code viewer (yaml/json/txt) — --doc-code surface + --doc-line border + --doc-ink text.
            github-dark.min.css colors the .hljs span.hljs-* tokens — this container only defines chrome (background/border/padding/font). */
         .doc-code-pre { margin: var(--space-4) 0; padding: var(--space-4); background: rgb(var(--doc-code)); border: 1px solid rgb(var(--doc-line)); border-radius: var(--radius-control); overflow-x: auto; font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace; font-size: var(--fs-meta); line-height: 1.6; color: rgb(var(--doc-ink)); }
@@ -945,7 +944,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
         .doc-fs-body-inner > .doc-body-isolation { flex: 1 0 auto; border-radius: 0; box-shadow: none; }
         /* Justified single !important — overrides the max-w-4xl utility (fixed 56rem) the document authored so the body fills the widened inner (min 90%/1280px). Overriding a third-party class = documented exception. */
         .doc-fs-body-inner > .doc-body-isolation { max-width: 100% !important; }
-        /* the containment no document rule can lift: a rescoped body rule, a lifted class or style all lose to this → its fixed and absolute elements stay in the body cell */
+        /* holds against a plain rescoped body rule and a lifted class or style · a layered !important rule or a heavier nested one can win here → .doc-fs-body-inner above is what holds then */
         .doc-fs-body-inner > .doc-body-isolation { contain: layout !important; position: relative !important; z-index: auto !important; transform: none !important; translate: none !important; scale: none !important; rotate: none !important; }
         /* Winning line-height/letter-spacing values — > + double-class specificity (0,2,1) beats the document's rescoped body rule (0,1,0) → no !important needed.
            line-height 1.75 · letter-spacing 0.012em (light-on-dark halation correction) · inherited base → per-element local overrides (code blocks/headings etc.) still apply. */
@@ -958,8 +957,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
           .doc-fs-split { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
           .doc-fs-meta-side { border-left: none; border-top: 1px solid rgb(var(--doc-line)); max-height: 40vh; }
         }
-        /* WCAG 2.2 §2.5.8 Target Size (AA) — 24×24 px floor (scoped to this screen only · padding preserved). */
-        .card button.btn.sm,
+        /* WCAG 2.2 §2.5.8 Target Size (AA) — 24×24 px floor (scoped to this screen only · padding preserved).
+           An empty state's ⓘ keeps its title's line height, its hit area reaching the 24 (:where → the rule's weight stays) */
+        .card button.btn.sm:not(:where(.placeholder-title > .btn.icon)),
         .doc-fs-container button.btn.sm { min-height: 24px; min-width: 24px; }
         /* multi-select + group UI tokens. */
         /* Selection checkbox column — always shown (hover-only means users don't know it exists → glass-atrium-design-designer reject). */
@@ -1049,8 +1049,9 @@ function ScreenClaudedDocs(/* { onNav } */) {
 					onLoadMore={loadMore}
 					selectedIds={selectedIds}
 					onToggleSelection={toggleSelection}
-					onSelectAll={(ids) => setSelectedIds(new Set(ids))}
-					onClearSelection={() => setSelectedIds(new Set())}
+					onSelectAll={(ids) => setTickedIds(new Set(ids))}
+					onClearSelection={() => setTickedIds(new Set())}
+					onMembersChange={putMemberIds}
 					expandedFolderIds={expandedFolderIds}
 					onToggleExpand={toggleExpand}
 					onGroupCreate={performGroupCreate}
@@ -1073,6 +1074,7 @@ function ScreenClaudedDocs(/* { onNav } */) {
 						setIsFullscreen(true); // row click = enter fullscreen immediately.
 					}}
 					onRetry={triggerRefresh}
+					refreshTick={refreshTick}
 				/>
 			</div>
 
@@ -1216,6 +1218,7 @@ function DocListCardCD({
 	onToggleSelection,
 	onSelectAll,
 	onClearSelection,
+	onMembersChange,
 	expandedFolderIds,
 	onToggleExpand,
 	onGroupCreate,
@@ -1228,13 +1231,14 @@ function DocListCardCD({
 	inlineFilterProps,
 	onSelect,
 	onRetry,
+	refreshTick,
 }) {
 	const [focusRowId, setFocusRowId] = useStateCD(null);
 	// load-more keeps its own button spinner → only a first-page read dims the held rows
 	const isHeldBusy = state.busy === true && state.status === "ready" && !isLoadingMore;
 	// the header Refresh glyph already turns (its tooltip reads Refreshing…) → only a search, which it never names, speaks here
 	const busyText = isHeldBusy && isSearchMode ? "Searching…" : null;
-	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount, F40) ·
+	// Right-side count label — groups mode uses dual group/document units + server-aggregated hidden count (same rule as hiddenCount) ·
 	// search mode uses row units ("matched") + a dual "shown/total" label when some are hidden.
 	// Groups are the default unit · the document count only when it differs from the group count (don't say the same number twice).
 	// Counts only when known — in loading / error, total is downgraded to 0, so an unreceived number would read as '0 matched' (same rule as the Show menu).
@@ -1335,7 +1339,7 @@ function DocListCardCD({
 					</div>
 				)}
 			</div>
-			{/* pg_bigm absence disclosure (M6) — the server only logs a startup warning, so the degraded Korean partial matching
+			{/* pg_bigm absence disclosure — the server only logs a startup warning, so the degraded Korean partial matching
             (tsvector matches whole words only) would be invisible to users → stated on screen in search mode.
             Strict === false comparison — hidden when the field is absent (groups response · older server). */}
 			{isSearchMode &&
@@ -1347,9 +1351,6 @@ function DocListCardCD({
 						Whole-word matches only — Korean partial-word search is unavailable.
 					</div>
 				)}
-			{/* doc_type filter/badge subsystem fully removed.
-            · Why: the server dropped the doc_type column from monitor.documents → the ?doc_type filter is a no-op · the GET /:id response has no such key → the badge was always null.
-              GOLDEN RULE — align the monitor with the system (column absent). doc_status (progress/done) stays as a separate live axis. */}
 			{/* GroupActionBar (multi-select bulk action).
             · selectionSize == 0 → hint bar ("select 2 or more documents to make a group")
             · selectionSize ≥ 1 → shows N selected + ungroup enabled + (at ≥2) make group enabled
@@ -1598,6 +1599,7 @@ function DocListCardCD({
 											<GroupMembersRowsCD
 												folderId={row.folder_id}
 												representativeId={row.id}
+												refreshTick={refreshTick}
 												onReorder={onReorder}
 												isSearchMode={isSearchMode}
 												commonFormat={commonFormat}
@@ -1609,6 +1611,7 @@ function DocListCardCD({
 												pendingDelete={pendingDelete}
 												onSelect={onSelect}
 												onToggleSelection={onToggleSelection}
+												onMembersChange={onMembersChange}
 												onPickStage={onPickStage}
 												togglingIds={togglingIds}
 												optimisticStatusOverrides={optimisticStatusOverrides}
@@ -1807,12 +1810,14 @@ function GroupActionBarCD({
 }
 
 // GroupMembersRowsCD — when a group is expanded, fetch and show member rows of the same folder via /api/clauded-docs?folder_id=X.
+//   · refreshTick → members re-read with the list after every act; held rows stay until the answer lands.
 //   · Shows every member including the representative — the rep is a draggable row too (no index-0 pin · rep may move).
 //   · AbortController — race-safe across expand/collapse.
 //   · empty / error → single-row notice message (no silent omission).
 function GroupMembersRowsCD({
 	folderId,
 	representativeId,
+	refreshTick,
 	isSearchMode,
 	commonFormat,
 	commonAudience,
@@ -1823,16 +1828,13 @@ function GroupMembersRowsCD({
 	pendingDelete,
 	onSelect,
 	onToggleSelection,
+	onMembersChange,
 	onReorder,
 	onPickStage,
 	togglingIds,
 	optimisticStatusOverrides,
 }) {
-	const [memberState, setMemberState] = useStateCD({
-		status: "loading",
-		data: null,
-		error: null,
-	});
+	const [memberState, setMemberState] = useStateCD(INITIAL_REGION_STATE);
 	// id of the member being dragged during DnD (for visual emphasis · null = inactive).
 	const [draggingId, setDraggingId] = useStateCD(null);
 	// Inline error shown when a DnD/keyboard reorder didn't reach the server (null = OK).
@@ -1840,30 +1842,25 @@ function GroupMembersRowsCD({
 
 	useEffectCD(() => {
 		const ctrl = new AbortController();
-		setMemberState({ status: "loading", data: null, error: null });
 		// limit=200 — matches the server max LIMIT. Groups over 200 members: 0 in production.
-		fetchJsonCD(
-			`/api/clauded-docs?folder_id=${encodeURIComponent(folderId)}&include_archived=true&limit=200`,
-			ctrl.signal,
-		)
+		const url = `/api/clauded-docs?folder_id=${encodeURIComponent(folderId)}&include_archived=true&limit=200`;
+		setMemberState((s) => putRegionRequest(s, url, ctrl));
+		fetchJsonCD(url, ctrl.signal)
 			.then((data) => {
 				if (ctrl.signal.aborted) return;
 				const rows = Array.isArray(data?.rows) ? data.rows : [];
 				// Show every member including the representative — the rep is exposed as a draggable row too.
 				//   · The server responds sorted by display_order ASC NULLS LAST, created_at ASC, id ASC (row order is the display order).
 				//   · The order-0 member = current representative → naturally at the top of the expanded list · moving another member to 0 changes the rep.
-				setMemberState({ status: "ready", data: rows, error: null });
+				setMemberState((s) => putRegionData(s, ctrl, rows));
+				onMembersChange(folderId, rows.map((member) => member.id));
 			})
-			.catch((err) => {
-				if (err && err.name === "AbortError") return;
-				setMemberState({
-					status: "error",
-					data: null,
-					error: err?.message || String(err),
-				});
-			});
+			.catch((err) => setMemberState((s) => putRegionFailure(s, ctrl, err)));
 		return () => ctrl.abort();
-	}, [folderId, representativeId]);
+	}, [folderId, representativeId, refreshTick]);
+
+	// folded or off the list → shows no document until the next read
+	useEffectCD(() => () => onMembersChange(folderId, []), [folderId]);
 
 	// Replace the member array with the new order, then PATCH the server. Roll back to the previous order on failure.
 	//   · A single move fromIndex → toIndex (DnD drop entry point — called from handleDrop).
@@ -1887,7 +1884,7 @@ function GroupMembersRowsCD({
 			setMemberState({ status: "ready", data: nextMembers, error: null });
 			setReorderError(null);
 
-			// Send the full visual order as is (rep-first pin removed) — the order-0 member becomes the new representative.
+			// Send the full visual order as is — the order-0 member becomes the new representative.
 			const orderedIds = nextMembers.map((m) => m.id);
 			Promise.resolve(onReorder(folderId, orderedIds)).then((ok) => {
 				if (!ok) {
@@ -1936,24 +1933,26 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	if (memberState.status === "error") {
-		return (
-			<TableRow view={view} className="doc-row is-group-member" role="alert">
-				<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
-				<TableCell
-					view={view}
-					kind="span"
-					start={1}
-					className="fs-meta"
-				>
-					<span className="doc-inline-alert inline-flex items-center gap-label-inline text-ink">
-						<ToneGlyphCD tone="crit" />
-						Couldn't load group members — {memberState.error}
-					</span>
-				</TableCell>
-			</TableRow>
-		);
-	}
+	// Inline error row, alone or over the held rows (a reorder rollback, else a failed read · WCAG 4.1.3 role=alert announce).
+	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
+	const errorRow = reorderError ?? memberState.error ? (
+		<TableRow view={view} key="members-error" className="doc-row is-group-member" role="alert">
+			<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
+			<TableCell
+				view={view}
+				kind="span"
+				start={1}
+				className="doc-reorder-error fs-meta text-ink"
+			>
+				{/* the crit glyph carries the tone → the message stays ink */}
+				<span className="doc-inline-alert inline-flex items-center gap-label-inline">
+					<ToneGlyphCD tone="crit" />
+					{reorderError ?? `Couldn't load group members — ${memberState.error}`}
+				</span>
+			</TableCell>
+		</TableRow>
+	) : null;
+	if (memberState.status === "error") return errorRow;
 	if (members.length === 0) {
 		return (
 			<TableRow view={view} className="doc-row is-group-member">
@@ -1969,25 +1968,6 @@ function GroupMembersRowsCD({
 			</TableRow>
 		);
 	}
-	// Phase F — inline reorder error row (shown only after a rollback · WCAG 4.1.3 role=alert announce).
-	//   · React needs a key on every element when returning an array fragment → concat the error row + member rows into one array.
-	const errorRow = reorderError ? (
-		<TableRow view={view} key="reorder-error" className="doc-row is-group-member" role="alert">
-			<TableCell view={view} textRole="label" className="doc-checkbox-cell" />
-			<TableCell
-				view={view}
-				kind="span"
-				start={1}
-				className="doc-reorder-error fs-meta text-ink"
-			>
-				{/* the crit glyph carries the tone → the message stays ink */}
-				<span className="doc-inline-alert inline-flex items-center gap-label-inline">
-					<ToneGlyphCD tone="crit" />
-					{reorderError}
-				</span>
-			</TableCell>
-		</TableRow>
-	) : null;
 
 	const nowMs = Date.now();
 	const memberRows = members.map((member) => {
@@ -2074,7 +2054,7 @@ function GroupMembersRowsCD({
 						ariaLabel={`Select ${member.title}`}
 					/>
 				</TableCell>
-				{/* doc_status badge in its own column (GroupMembersRows · user directive).
+				{/* doc_status badge in its own column.
             onPickStage injected (same behaviour as list-row). */}
 				<TableCell view={view} textRole="label">
 					{member.doc_status ? (
@@ -2238,7 +2218,7 @@ function ViewerActionsCD({ doc, onClose, showToast }) {
 function ViewerDownloadCD({ doc, showToast }) {
 	const [isExporting, setIsExporting] = useStateCD(false);
 	// Single-document HTML download — headless chromium has a render wait, so use a fetch→blob flow to get in-flight feedback.
-	//   · A native <a download> can't tell JS when it finishes → mirrors the exportSelectionAsZip blob pattern.
+	//   · A native <a download> can't tell JS when it finishes.
 	//   · File name: keeps the Content-Disposition filename (falls back to title/id without the header) — supports every format (HTML/YAML/JSON/TXT).
 	//   · In-progress signal: button disabled + spinning glyph + swapped title/aria-label is primary.
 	//     · The info toast is secondary — it disappears automatically after 3.2s.
@@ -2258,16 +2238,7 @@ function ViewerDownloadCD({ doc, showToast }) {
 				getAttachmentName(
 					res.headers.get("content-disposition"),
 				) || `${doc.title || doc.id}.html`;
-			const blob = await res.blob();
-			const url = URL.createObjectURL(blob);
-			const anchor = document.createElement("a");
-			anchor.href = url;
-			anchor.download = filename;
-			anchor.style.display = "none";
-			document.body.appendChild(anchor);
-			anchor.click();
-			document.body.removeChild(anchor);
-			URL.revokeObjectURL(url);
+			saveFile(await res.blob(), filename);
 			showToast("ok", `Downloaded ${filename}`);
 		} catch (err) {
 			showToast("crit", `Download failed — ${err?.message || err}`);
@@ -2748,7 +2719,7 @@ function DocDeleteButtonCD({ docId, pendingDelete, onDelete }) {
 }
 
 // Stage status — glyph + word, no container; the stage change rides the shared row-action menu.
-//   · every stage reads in the neutral tone (39578 §E): the terminal stage takes a check, the rest an open circle.
+//   · every stage reads in the neutral tone: the terminal stage takes a check, the rest an open circle.
 //   · the rank lives in the accessible name, so the word never carries "N of 5" on screen.
 //   · a token no stage covers renders as unavailable — distinct from a stage and from empty.
 //   · onPickStage absent → status only · a pick while changing is dropped (duplicate PUT guard).
@@ -2813,7 +2784,7 @@ function formatActorCD(model) {
 	return model === OPERATOR_ACTOR_CD ? "operator" : getDisplayName("model", String(model).replace(MODEL_CONTEXT_TAG_CD, ""));
 }
 
-// version-history (supersede chain) section — collapsible <details>, collapsed by default (T-DOC-3).
+// version-history (supersede chain) section — collapsible <details>, collapsed by default.
 //   · Current revision emphasized (--ink) + predecessor dimmed via .acked (opacity 0.5) → visually distinguishes which one is latest.
 //   · predecessor fetch + 1-hop navigation — reuses GET /api/clauded-docs/:id (server route unchanged).
 //   · AbortController makes predecessor switches race-safe · fetch failure (404 etc.) → warning shown (no silent fallback).
@@ -2933,7 +2904,7 @@ function getFreshnessInputCD(asOf, listState) {
 	return { at: asOf, regions: [listState] };
 }
 
-// spec §5 empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
+// Empty states — empty corpus → first use in every view, nothing to narrow · applied (isFilterAppliedCD) → no-results + echo + the bar's reset · entry view → a pointer to Show All while other stages hold documents
 //   docStatus is ignored while searching → never echoed as applied
 function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (groupCounts?.total === 0 || !isFilterAppliedCD(inlineFilterProps)) {
@@ -2956,7 +2927,7 @@ function DocEmptyStateCD({ isSearchMode, groupCounts, inlineFilterProps }) {
 	if (docStatusFilter && !isSearchMode) activeFilters.push(`status: ${statusLabel}`);
 	if (audienceFilter !== "all") activeFilters.push(`audience: ${audienceLabel}`);
 
-	return <EmptyState role="status" kind="no-results" hint={activeFilters.length > 0 ? `No document matches these filters: ${activeFilters.join(" · ")}.` : "No document matches these filters."} onReset={() => setDefaultFiltersCD(inlineFilterProps)} />;
+	return <EmptyState role="status" kind="no-results" hint={activeFilters.length > 0 ? `No document matches these filters: ${activeFilters.join(" · ")}.` : undefined} onReset={() => setDefaultFiltersCD(inlineFilterProps)} />;
 }
 
 // audience filter — the server's 2 audience values {exposed, hidden}.
@@ -2970,6 +2941,18 @@ function buildVisibleRowsCD(rows, audienceFilter) {
 		if (audienceFilter === "agent-only") return audience === "hidden";
 		return audience === "exposed";
 	});
+}
+
+// ticks on listed documents = the rows + the documents an open group shows
+function getListedTicksCD(tickedIds, rows, memberIdsByFolder) {
+	const listedIds = new Set(rows.flatMap((row) => [row.id, ...(memberIdsByFolder.get(row.folder_id) ?? [])]));
+	return new Set(Array.from(tickedIds).filter((id) => listedIds.has(id)));
+}
+
+// one list answer → its rows: /groups normalizes groups[] (an invalid group is dropped) · /search collapses rows[]
+function getListRowsCD(answer) {
+	if (Array.isArray(answer?.groups)) return answer.groups.map(normalizeGroupToRowCD).filter((row) => row != null);
+	return Array.isArray(answer?.rows) ? getCollapsedSearchRowsCD(answer.rows) : [];
 }
 
 // With q use the search endpoint, otherwise the groups endpoint (folder grouping default).
@@ -3138,7 +3121,6 @@ function describeApiErrorCD(payload, status) {
 	}
 }
 
-// Delegates to the shared formatInt (ui.jsx SoT) — local reimplementation removed
 const formatIntCD = formatInt;
 
 // Every displayed time such as created_at = a real-UTC instant from the server's .toISOString()
@@ -3246,7 +3228,6 @@ function moveRowFocusCD(e) {
 }
 
 // Body render helpers — DOMPurify + DOMParser + React tree.
-//   · Why the iframe srcdoc + sandbox path was dropped — when the Tailwind CDN JIT is blocked, utility classes silently no-op.
 //   · Body HTML → React tree → when the body carries classes, the host-context Tailwind runtime (ensureDocTailwind) scans className → generates the CSS.
 //   · Layer 2 (client re-sanitize after server sanitize) — defense-in-depth.
 
@@ -3265,7 +3246,7 @@ function isMdPrimaryDocCD(doc) {
 }
 
 // code viewer branch detection — format ∈ {yaml, json, txt}.
-//   · Trusts the doc.format field of the server response envelope (GetClaudedDocResponse · routes/clauded-docs.ts L770-802)
+//   · Trusts the doc.format field of the server response envelope (GetClaudedDocResponse · routes/clauded-docs.ts)
 //   · yaml/json → highlight.js syntax highlighting (CDN loaded · ViewerBodyCD post-render hook)
 //   · txt → plain monospace (no highlight · no language class)
 function isCodeFormatDocCD(doc) {
@@ -3449,7 +3430,7 @@ function renderMarkdownCD(mdBody, scopeClass, title) {
 	}
 	const classed = injectMdTypographyClassesCD(rawHtml);
 	// body wrapper — htmlToReactCD lifts the body className to the container (same mechanism as HTML primary).
-	// bg-zinc-950 text-zinc-300 antialiased = dark base default (user directive + toned down for AA contrast).
+	// bg-zinc-950 text-zinc-300 antialiased = dark base default (toned down for AA contrast).
 	const wrapped = `<body class="bg-zinc-950 text-zinc-300 antialiased"><article>${classed}</article></body>`;
 	return htmlToReactCD(wrapped, scopeClass);
 }
@@ -3458,10 +3439,6 @@ function renderMarkdownCD(mdBody, scopeClass, title) {
 //   Returns:
 //     · success: { className: string, style: object|null, children: ReactNode[] }
 //     · DOMPurify/DOMParser missing or throw: null (caller renders ErrorBanner)
-//
-// Self-test:
-//   In the console run `window.__claudedDocsTest = true; location.reload()` → check the console output right after reload.
-//   Test cases: <script> · onerror · javascript: URL · <svg onload> · <style body{}> scoping · Tailwind className · <iframe srcdoc>.
 
 // HTML attribute → React prop mapping (handles only attrs that passed DOMPurify — React receives them after an extra whitelist sanitize).
 const HTML_TO_REACT_ATTR_CD = {
@@ -3536,6 +3513,38 @@ const NO_TEXT_CHILD_PARENTS_CD = new Set([
 	"optgroup",
 ]);
 
+// The place an in-page link names inside the document: its start for a bare "#", else the element with that id, else the heading with those words.
+function findAnchorTargetCD(scopeEl, fragment) {
+	if (fragment === "") return scopeEl;
+	const anchor = getDecodedFragmentCD(fragment);
+	// ids compared as text → no selector escaping
+	const withId = Array.from(scopeEl.querySelectorAll("[id]"));
+	return withId.find((el) => el.id === fragment) ?? withId.find((el) => el.id === anchor) ?? findHeadingCD(scopeEl, anchor);
+}
+
+// marked percent-encodes a link's non-ASCII words
+function getDecodedFragmentCD(fragment) {
+	try {
+		return decodeURIComponent(fragment);
+	} catch (_err) {
+		return fragment; // a lone "%" is text, not an escape
+	}
+}
+
+/**
+ * Heading a Markdown contents link names, by its GitHub anchor: lower-case words joined by "-", punctuation dropped, a repeat numbered -1, -2.
+ * Matched on press, never written as an id: the sanitizer drops ids such as "links" or "method", and an id could repeat one of the page's own.
+ */
+function findHeadingCD(scopeEl, anchor) {
+	const seen = new Map();
+	return Array.from(scopeEl.querySelectorAll("h1, h2, h3, h4, h5, h6")).find((heading) => {
+		const words = heading.textContent.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "").replaceAll(" ", "-");
+		const repeats = seen.get(words) ?? 0;
+		seen.set(words, repeats + 1);
+		return anchor === (repeats === 0 ? words : `${words}-${repeats}`);
+	});
+}
+
 // DOM node → React node, recursively.
 //   - TEXT_NODE → string (React renders it as text) · but whitespace-only text is dropped when the parent is table-family
 //   - ELEMENT_NODE → React.createElement
@@ -3561,8 +3570,8 @@ function convertNodeCD(node, scopeClass, keyPath) {
 	}
 	if (node.nodeType !== ELEMENT) return null;
 
-	const tag = (node.tagName || "").toLowerCase();
-	if (!tag) return null;
+	// the parser's own names: lower case in HTML, camel case where SVG tells names apart by it (viewBox, linearGradient)
+	const tag = node.localName;
 	if (tag === "script") return null;
 
 	// <style> — returned as a React element after selector scoping. CSS string passed as children (not innerHTML).
@@ -3579,7 +3588,7 @@ function convertNodeCD(node, scopeClass, keyPath) {
 	if (node.attributes) {
 		for (let i = 0; i < node.attributes.length; i++) {
 			const attr = node.attributes[i];
-			const name = (attr.name || "").toLowerCase();
+			const name = attr.name;
 			const value = attr.value;
 
 			// Defensive drop of inline event handlers — double guard on top of the DOMPurify FORBID_ATTR whitelist.
@@ -3622,15 +3631,11 @@ function convertNodeCD(node, scopeClass, keyPath) {
 
 	// Intercept <a href="#fragment"> clicks — avoids conflicts with the host hash router (app.jsx).
 	//   - Cause: clicking a body anchor → the browser changes location.hash → app.jsx's hashchange listener routes the unmatched NAV fragment to the dashboard fallback → the viewer unmounts.
-	//   - Fix: only for <a> outside SVG, an onClick performs a scoped scrollIntoView — location.hash / history untouched.
+	//   - Fix: only for <a> outside SVG, an onClick performs a scoped scrollIntoView — location.hash / history untouched, the bare "#" included.
 	//   - href attribute kept — compatible with right-click "copy link" / external bookmarks (no safety impact; the hash value itself is a same-origin sub-uri).
 	//   - External links (not starting with #) are handled natively — with target="_blank", rel="noopener noreferrer" is added (reverse-tabnabbing guard, core-security.md A05).
 	if (tag === "a") {
-		if (
-			typeof hrefValue === "string" &&
-			hrefValue.length > 1 &&
-			hrefValue.charAt(0) === "#"
-		) {
+		if (hrefValue?.startsWith("#")) {
 			const targetId = hrefValue.slice(1);
 			props.onClick = function handleAnchorJumpCD(e) {
 				e.preventDefault();
@@ -3640,19 +3645,7 @@ function convertNodeCD(node, scopeClass, keyPath) {
 						? e.currentTarget.closest(`.${scopeClass}`)
 						: null;
 				if (!scopeEl) return;
-				let targetEl;
-				try {
-					const selector =
-						"#" +
-						(typeof window !== "undefined" &&
-						window.CSS &&
-						typeof window.CSS.escape === "function"
-							? window.CSS.escape(targetId)
-							: targetId);
-					targetEl = scopeEl.querySelector(selector);
-				} catch (_err) {
-					targetEl = null;
-				}
+				const targetEl = findAnchorTargetCD(scopeEl, targetId);
 				if (!targetEl) return;
 				// Explicit prefers-reduced-motion branch — modern browsers handle auto themselves, but defensive.
 				const reduceMotion =
@@ -3770,6 +3763,7 @@ function parseInlineStyleCD(cssText) {
 // A sibling of the container ('body + x') is dropped as well; a nested rule can still spell one, and the viewer
 // gives the container no sibling.
 // Tokens are read as CSS Syntax 3 reads them, so the scanner and the browser agree on where a prelude and a block end.
+// Text is passed on with its trailing blanks: the last one can end an unclosed string or belong to an escape.
 const RULE_LIST_AT_RULES_CD = new Set(["@media", "@supports", "@container", "@layer", "@starting-style"]);
 const VERBATIM_AT_RULES_CD = new Set(["@keyframes", "@font-face", "@counter-style", "@font-feature-values", "@font-palette-values"]);
 const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
@@ -3777,24 +3771,19 @@ const CSS_CLOSER_CD = { "(": ")", "[": "]", "{": "}" };
 function scopeCssRulesCD(cssSource, scopeClass) {
 	if (!cssSource || typeof cssSource !== "string") return "";
 	if (!scopeClass) return cssSource;
-	// CSS reads CR, CRLF and FF as one line feed; a line feed ends an unclosed string
-	return scopeCssListCD(cssSource.replace(/\r\n?|\f/g, "\n"), `.${scopeClass}`);
+	// CSS reads CR, CRLF and FF as one line feed, which ends an unclosed string, and NUL as a name character
+	return scopeCssListCD(cssSource.replace(/\r\n?|\f/g, "\n").replaceAll("\0", "\ufffd"), `.${scopeClass}`);
 }
 
 // A list of rules (a style sheet, or the block of an at-rule that holds rules) → its rules, scoped.
 function scopeCssListCD(src, scopeSel) {
 	const out = [];
-	let i = 0;
-	while (i < src.length) {
-		if (/\s/.test(src[i]) || src[i] === "}" || src[i] === ";") {
-			i++;
-			continue;
-		}
+	for (let i = skipCssGapCD(src, 0); i < src.length; i = skipCssGapCD(src, i)) {
 		const stop = findCssStopCD(src, i);
-		const prelude = stripCssCommentsCD(src.slice(i, stop)).trim();
+		const prelude = emptyCssCommentsCD(src.slice(i, stop));
 		if (src[stop] !== "{") {
 			if (src[stop] === ";" && prelude.startsWith("@") && getCssAtKeywordCD(prelude) === "@layer") out.push(`${prelude};`);
-			i = stop + 1;
+			i = stop;
 			continue;
 		}
 		const block = scanCssValueCD(src, stop);
@@ -3817,21 +3806,16 @@ function scopeCssListCD(src, scopeSel) {
 // on the rule's own elements and what they hold.
 function cleanCssBlockCD(src) {
 	const out = [];
-	let i = 0;
-	while (i < src.length) {
-		if (/\s/.test(src[i]) || src[i] === "}" || src[i] === ";") {
-			i++;
-			continue;
-		}
+	for (let i = skipCssGapCD(src, 0); i < src.length; i = skipCssGapCD(src, i)) {
 		let stop = findCssStopCD(src, i);
-		const head = stripCssCommentsCD(src.slice(i, stop)).trim();
+		const head = emptyCssCommentsCD(src.slice(i, stop));
 		// a custom property may hold a block as its value: one declaration, up to its ';'
-		if (src[stop] === "{" && /^--[^\s:]*\s*:/.test(head)) {
+		if (src[stop] === "{" && isCssCustomPropertyCD(head)) {
 			while (stop < src.length && src[stop] !== ";") stop = scanCssValueCD(src, stop).end;
 		}
 		if (src[stop] !== "{") {
-			if (head !== "" && !head.startsWith("@")) out.push(`${stripCssCommentsCD(src.slice(i, stop)).trim()};`);
-			i = stop + 1;
+			if (!head.startsWith("@")) out.push(`${emptyCssCommentsCD(src.slice(i, stop))};`);
+			i = stop;
 			continue;
 		}
 		const block = scanCssValueCD(src, stop);
@@ -3848,11 +3832,34 @@ function cleanCssBlockCD(src) {
 	return out.join(" ");
 }
 
+// Index of the next rule or declaration at or after i: past blanks, closed comments and any stray '}' or ';'.
+function skipCssGapCD(src, i) {
+	let j = skipCssBlankCD(src, i);
+	while (src[j] === "}" || src[j] === ";") j = skipCssBlankCD(src, j + 1);
+	return j;
+}
+
+// True when the text up to its first ':' is one custom property name. '--x.y:hover' is a selector, and so is a lone '--'.
+function isCssCustomPropertyCD(head) {
+	const name = readCssNameCD(head, 0);
+	return name.text.length > 2 && name.text.startsWith("--") && head[skipCssBlankCD(head, name.end)] === ":";
+}
+
 // Index of the first top-level '{', ';' or '}' at or after i, or the length.
 function findCssStopCD(src, i) {
 	let j = i;
 	while (j < src.length && src[j] !== "{" && src[j] !== ";" && src[j] !== "}") j = scanCssValueCD(src, j).end;
 	return j;
+}
+
+// CSS blanks are the space, the tab and the line feed; every other Unicode space is a name character
+const CSS_BLANK_CD = /[ \t\n]/;
+
+// Index past the blanks and the closed comments that start at i.
+function skipCssBlankCD(src, i) {
+	const blank = /(?:[ \t\n]+|\/\*[^]*?\*\/)*/y;
+	blank.lastIndex = i;
+	return i + blank.exec(src)[0].length;
 }
 
 const isCssNameCharCD = (ch) => ch !== undefined && (/[\w-]/.test(ch) || ch > "\x7f");
@@ -3874,22 +3881,29 @@ function readCssNameCD(src, i) {
 			text += src[j];
 			j++;
 		} else if (isCssEscapeCD(src, j)) {
-			const hex = /^[0-9a-fA-F]{1,6}/.exec(src.slice(j + 1, j + 7));
-			if (hex) {
-				const code = Number.parseInt(hex[0], 16);
-				text += code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code);
-				j += 1 + hex[0].length;
-				if (/\s/.test(src[j] || "")) j++;
-			} else {
-				const escaped = String.fromCodePoint(src.codePointAt(j + 1));
-				text += escaped;
-				j += 1 + escaped.length;
-			}
+			const escape = readCssEscapeCD(src, j);
+			text += escape.text;
+			j = escape.end;
 		} else {
 			break;
 		}
 	}
 	return { end: j, text };
+}
+
+// The escape whose backslash is at i: where it ends and what it spells. A hexadecimal one takes one blank after it along.
+function readCssEscapeCD(src, i) {
+	const hex = /^[0-9a-fA-F]{1,6}/.exec(src.slice(i + 1, i + 7));
+	if (!hex) {
+		const text = String.fromCodePoint(src.codePointAt(i + 1));
+		return { end: i + 1 + text.length, text };
+	}
+	const code = Number.parseInt(hex[0], 16);
+	const end = i + 1 + hex[0].length;
+	return {
+		end: CSS_BLANK_CD.test(src[end] || "") ? end + 1 : end,
+		text: code === 0 || code > 0x10ffff ? "\ufffd" : String.fromCodePoint(code),
+	};
 }
 
 /**
@@ -3906,13 +3920,16 @@ function scanCssValueCD(src, i) {
 		if (ch === "/" && src[j + 1] === "*") {
 			const end = src.indexOf("*/", j + 2);
 			j = end < 0 ? len : end + 2;
+		} else if (src.startsWith("<!--", j)) {
+			// one token: its dashes start no name, so a url( right after it is a url()
+			j += 4;
 		} else if (ch === '"' || ch === "'") {
 			j = skipCssStringCD(src, j);
 		} else if ((ch === "#" && (isCssNameCharCD(src[j + 1]) || isCssEscapeCD(src, j + 1))) || (ch === "@" && isCssIdentStartCD(src, j + 1))) {
 			j = readCssNameCD(src, j + 1).end;
 		} else if (/^[+-]?(\d|\.\d)/.test(src.slice(j, j + 3))) {
 			// a number takes its unit with it, so '1url(' is a dimension and a bracket, never a url()
-			const number = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(j, j + 64));
+			const number = /^[+-]?(\d+(\.\d+)?|\.\d+)([eE][+-]?\d+)?/.exec(src.slice(j, j + 64));
 			j = readCssNameCD(src, j + number[0].length).end;
 		} else if (isCssIdentStartCD(src, j)) {
 			const name = readCssNameCD(src, j);
@@ -3938,7 +3955,9 @@ function scanCssValueCD(src, i) {
 function skipCssStringCD(src, i) {
 	let j = i + 1;
 	while (j < src.length) {
-		if (src[j] === "\\") j += 2;
+		if (isCssEscapeCD(src, j)) j = readCssEscapeCD(src, j).end;
+		// a backslash before a line feed carries the string over to the next line
+		else if (src[j] === "\\") j += 2;
 		else if (src[j] === src[i]) return j + 1;
 		else if (src[j] === "\n") return j;
 		else j++;
@@ -3947,21 +3966,26 @@ function skipCssStringCD(src, i) {
 }
 
 // True when the 'url(' whose '(' is at i takes its address bare: a quote after it makes it an ordinary function.
-const isCssBareUrlCD = (src, i) => !/^\s*["']/.test(src.slice(i + 1, i + 256));
+function isCssBareUrlCD(src, i) {
+	let j = i + 1;
+	while (j < src.length && CSS_BLANK_CD.test(src[j])) j++;
+	return src[j] !== '"' && src[j] !== "'";
+}
 
 // Index just past the bare url() whose '(' is at i: everything up to its ')' is one token, braces, quotes and ';' included.
 function skipCssUrlCD(src, i) {
 	let j = i + 1;
-	while (j < src.length && src[j] !== ")") j += isCssEscapeCD(src, j) ? 2 : 1;
+	while (j < src.length && src[j] !== ")") j = isCssEscapeCD(src, j) ? readCssEscapeCD(src, j).end : j + 1;
 	return Math.min(j + 1, src.length);
 }
 
-function stripCssCommentsCD(text) {
+// Each comment → an empty one: it still keeps the tokens on its two sides apart.
+function emptyCssCommentsCD(text) {
 	const out = [];
 	let i = 0;
 	while (i < text.length) {
 		const next = scanCssValueCD(text, i).end;
-		if (!(text[i] === "/" && text[i + 1] === "*")) out.push(text.slice(i, next));
+		out.push(text.startsWith("/*", i) ? "/**/" : text.slice(i, next));
 		i = next;
 	}
 	return out.join("");
@@ -3988,7 +4012,7 @@ function splitCssListCD(text) {
 		i = next;
 	}
 	parts.push(text.slice(start));
-	return parts.map((part) => part.trim()).filter((part) => part !== "");
+	return parts.map((part) => part.slice(skipCssBlankCD(part, 0))).filter((part) => part !== "");
 }
 
 // Single selector → apply the scope prefix.
@@ -3997,286 +4021,10 @@ function splitCssListCD(text) {
 //   - 'p.foo' → 'scopeSel p.foo' (descendant prefix)
 //   - 'body + p' / '~ p' → '' (dropped)
 function prefixSelectorCD(sel, scopeSel) {
-	const trimmed = (sel || "").trim();
-	const root = /^(body|html|:root)(?=\s|$)/i.exec(trimmed);
-	const rest = root ? trimmed.slice(root[0].length) : ` ${trimmed}`;
+	const root = /^(body|html|:root)(?=[ \t\n]|\/\*|$)/i.exec(sel);
+	const rest = root ? sel.slice(root[0].length) : ` ${sel}`;
 	// '+ x' and '~ x' at the container are its siblings, outside the document
-	return !trimmed || /^\s*[+~]/.test(rest) ? "" : scopeSel + rest;
-}
-
-// Self-test — prints results to the console when window.__claudedDocsTest=true.
-// Cases: script · img onerror · javascript: URL · svg onload · style body{} scoping · Tailwind className · iframe srcdoc · DOMPurify missing · anchor onClick injection · external link native + rel · href kept.
-function runClaudedDocsViewerTestsCD() {
-	const results = [];
-	const expect = (name, cond, detail) => {
-		results.push({ name, pass: !!cond, detail: detail || "" });
-	};
-	const before = window.XSS_FIRED;
-
-	// 1. <script>window.XSS_FIRED = true</script>
-	{
-		delete window.XSS_FIRED;
-		const r = htmlToReactCD(
-			"<body><p>before</p><script>window.XSS_FIRED = true</script><p>after</p></body>",
-			DOC_BODY_SCOPE_CD,
-		);
-		expect(
-			"1. <script> tag stripped + content not executed",
-			r != null && window.XSS_FIRED !== true,
-			`XSS_FIRED=${window.XSS_FIRED}`,
-		);
-	}
-
-	// 2. <img src=x onerror="window.XSS_FIRED = true">
-	{
-		delete window.XSS_FIRED;
-		const r = htmlToReactCD(
-			'<body><img src="x" onerror="window.XSS_FIRED = true"></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		// There must be no onerror attr, so it can't run on the next mount either. Check the tree itself:
-		const imgNode = r && r.children.find((c) => c && c.type === "img");
-		const hasOnError =
-			imgNode &&
-			imgNode.props &&
-			(imgNode.props.onerror || imgNode.props.onError);
-		expect(
-			"2. <img onerror> attribute dropped",
-			!hasOnError,
-			hasOnError ? "onerror leaked" : "",
-		);
-	}
-
-	// 3. <a href="javascript:..."> — href must not start with javascript:.
-	{
-		const r = htmlToReactCD(
-			'<body><a href="javascript:void(window.XSS_FIRED = true)">click</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const href = aNode && aNode.props && aNode.props.href;
-		const startsWithJs = typeof href === "string" && /^javascript:/i.test(href);
-		expect("3. javascript: URL stripped", !startsWithJs, `href=${href}`);
-	}
-
-	// 4. <svg onload="...">
-	{
-		delete window.XSS_FIRED;
-		const r = htmlToReactCD(
-			'<body><svg onload="window.XSS_FIRED = true"></svg></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const svgNode = r && r.children.find((c) => c && c.type === "svg");
-		const hasOnLoad =
-			svgNode &&
-			svgNode.props &&
-			(svgNode.props.onload || svgNode.props.onLoad);
-		expect(
-			"4. <svg onload> attribute dropped",
-			!hasOnLoad,
-			hasOnLoad ? "onload leaked" : "",
-		);
-	}
-
-	// 5. <style>body { background: red !important }</style> — host body unaffected.
-	{
-		const r = htmlToReactCD(
-			"<body><style>body { background: red !important }</style></body>",
-			DOC_BODY_SCOPE_CD,
-		);
-		const styleNode = r && r.children.find((c) => c && c.type === "style");
-		const css =
-			styleNode && typeof styleNode.props.children === "string"
-				? styleNode.props.children
-				: "";
-		const containsBareBody = /(^|[^.\w-])body\s*\{/.test(css);
-		const containsScoped = css.indexOf(`.${DOC_BODY_SCOPE_CD}`) >= 0;
-		expect(
-			"5. <style> body selector scoped to container",
-			!containsBareBody && containsScoped,
-			`css="${css}"`,
-		);
-	}
-
-	// 6. <p class="text-zinc-400"> — className passed through as React props.
-	{
-		const r = htmlToReactCD(
-			'<body><p class="text-zinc-400">test</p></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const pNode = r && r.children.find((c) => c && c.type === "p");
-		const hasClassName =
-			pNode && pNode.props && pNode.props.className === "text-zinc-400";
-		expect(
-			"6. Tailwind className passed as React prop",
-			hasClassName,
-			`className=${pNode && pNode.props ? pNode.props.className : "undefined"}`,
-		);
-	}
-
-	// 7. <iframe srcdoc="..."> — the whole iframe removed.
-	{
-		const r = htmlToReactCD(
-			'<body><iframe srcdoc="<script>parent.XSS_FIRED=true</script>"></iframe></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const iframeNode = r && r.children.find((c) => c && c.type === "iframe");
-		expect(
-			"7. <iframe> stripped entirely",
-			!iframeNode,
-			iframeNode ? "iframe survived" : "",
-		);
-	}
-
-	// 8. DOMPurify missing — returns null.
-	{
-		const saved = window.DOMPurify;
-		window.DOMPurify = undefined;
-		const r = htmlToReactCD("<body><p>x</p></body>", DOC_BODY_SCOPE_CD);
-		window.DOMPurify = saved;
-		expect("8. DOMPurify absent → null (no silent fallback)", r === null);
-	}
-
-	// 9. <a href="#summary"> — onClick injected + href kept (avoids host hash router conflict).
-	{
-		const r = htmlToReactCD(
-			'<body><a href="#summary">Summary</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const hasOnClick =
-			aNode && aNode.props && typeof aNode.props.onClick === "function";
-		const hrefPreserved =
-			aNode && aNode.props && aNode.props.href === "#summary";
-		expect(
-			"9. fragment anchor — onClick injected + href preserved",
-			hasOnClick && hrefPreserved,
-			`onClick=${hasOnClick} href=${aNode && aNode.props ? aNode.props.href : "undefined"}`,
-		);
-	}
-
-	// 10. <a href="https://example.com"> — no onClick injected (native behaviour).
-	{
-		const r = htmlToReactCD(
-			'<body><a href="https://example.com">ext</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const noOnClick =
-			aNode && aNode.props && typeof aNode.props.onClick !== "function";
-		expect(
-			"10. external link — onClick NOT injected",
-			noOnClick,
-			`onClick=${aNode && aNode.props ? typeof aNode.props.onClick : "no-node"}`,
-		);
-	}
-
-	// 11. <a href="https://x" target="_blank"> — rel="noopener noreferrer" added.
-	{
-		const r = htmlToReactCD(
-			'<body><a href="https://x" target="_blank">ext</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const rel =
-			aNode && aNode.props && typeof aNode.props.rel === "string"
-				? aNode.props.rel
-				: "";
-		const hasNoopener = rel.indexOf("noopener") >= 0;
-		const hasNoreferrer = rel.indexOf("noreferrer") >= 0;
-		expect(
-			"11. target=_blank → rel noopener noreferrer injected",
-			hasNoopener && hasNoreferrer,
-			`rel="${rel}"`,
-		);
-	}
-
-	// 12. <a href="#"> (bare '#') — no onClick injected (keeps the no-op native behaviour).
-	{
-		const r = htmlToReactCD(
-			'<body><a href="#">noop</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const noOnClick =
-			aNode && aNode.props && typeof aNode.props.onClick !== "function";
-		expect('12. bare "#" href — onClick NOT injected', noOnClick);
-	}
-
-	// 13. onClick behaviour — calls scoped scrollIntoView + location.hash unchanged + preventDefault called.
-	{
-		// Fake DOM environment — real scopeEl + targetEl mock.
-		const fakeTarget = { scrollIntoViewCalled: false };
-		fakeTarget.scrollIntoView = function (opts) {
-			fakeTarget.scrollIntoViewCalled = true;
-			fakeTarget.lastOpts = opts;
-		};
-		const fakeScope = {
-			querySelector: (sel) => (sel === "#summary" ? fakeTarget : null),
-		};
-		let preventCalled = false;
-		let stopCalled = false;
-		const fakeEvent = {
-			preventDefault: () => {
-				preventCalled = true;
-			},
-			stopPropagation: () => {
-				stopCalled = true;
-			},
-			currentTarget: {
-				closest: (sel) => (sel === `.${DOC_BODY_SCOPE_CD}` ? fakeScope : null),
-			},
-		};
-		const r = htmlToReactCD(
-			'<body><a href="#summary">Summary</a></body>',
-			DOC_BODY_SCOPE_CD,
-		);
-		const aNode = r && r.children.find((c) => c && c.type === "a");
-		const hashBefore =
-			typeof window !== "undefined" ? window.location.hash : "";
-		if (aNode && typeof aNode.props.onClick === "function") {
-			aNode.props.onClick(fakeEvent);
-		}
-		const hashAfter = typeof window !== "undefined" ? window.location.hash : "";
-		expect(
-			"13. onClick — preventDefault + stopPropagation + scoped scrollIntoView + hash unchanged",
-			preventCalled &&
-				stopCalled &&
-				fakeTarget.scrollIntoViewCalled &&
-				hashBefore === hashAfter,
-			`prevent=${preventCalled} stop=${stopCalled} scroll=${fakeTarget.scrollIntoViewCalled} hash="${hashBefore}"→"${hashAfter}"`,
-		);
-	}
-
-	// restore state.
-	if (before !== undefined) window.XSS_FIRED = before;
-	else delete window.XSS_FIRED;
-
-	console.group("[clauded-docs viewer self-tests]");
-	for (const r of results) {
-		console.log(
-			`${r.pass ? "✓" : "✗"} ${r.name}${r.detail ? ` — ${r.detail}` : ""}`,
-		);
-	}
-	console.groupEnd();
-	return results;
-}
-
-// Self-test entry — runs once automatically when window.__claudedDocsTest=true (idempotent).
-if (
-	typeof window !== "undefined" &&
-	window.__claudedDocsTest === true &&
-	!window.__claudedDocsTestRan
-) {
-	window.__claudedDocsTestRan = true;
-	// Ensure DOMPurify has finished loading — deferred to a microtask.
-	setTimeout(() => {
-		try {
-			window.__claudedDocsTestResults = runClaudedDocsViewerTestsCD();
-		} catch (e) {
-			console.error("[clauded-docs viewer self-tests] runner failed", e);
-		}
-	}, 0);
+	return /[+~]/.test(rest[skipCssBlankCD(rest, 0)] || "") ? "" : scopeSel + rest;
 }
 
 export { ScreenClaudedDocs };

@@ -42,8 +42,10 @@ import {
 import { askForNoOwnerSession } from "./lib/owner-session.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
-const IMPROVEMENT_APPLY_STUB_DIR_PREFIX = "improvement-apply-stub-";
-const IMPROVEMENT_DATA_ROOT_DIR_PREFIX = "improvement-data-root-";
+const DIR_PREFIX = {
+  APPLY_STUB: "improvement-apply-stub-",
+  DATA_ROOT: "improvement-data-root-",
+};
 
 // The page-origin hook gates this route: the monitor page sends same-origin fetch metadata, so these rows do too.
 const PAGE_HEADERS = { "sec-fetch-site": "same-origin" } as const;
@@ -103,8 +105,8 @@ function writeArgvCaptureStub(name: string, code: number): { script: string; arg
 
 before(async () => {
   __resetImprovementStatsCacheForTests();
-  stubDir = mkdtempSync(path.join(tmpdir(), IMPROVEMENT_APPLY_STUB_DIR_PREFIX));
-  dataRoot = mkdtempSync(path.join(tmpdir(), IMPROVEMENT_DATA_ROOT_DIR_PREFIX));
+  stubDir = mkdtempSync(path.join(tmpdir(), DIR_PREFIX.APPLY_STUB));
+  dataRoot = mkdtempSync(path.join(tmpdir(), DIR_PREFIX.DATA_ROOT));
   dataRootBefore = process.env.GA_DATA_ROOT;
   process.env.GA_DATA_ROOT = dataRoot;
   app = Fastify({ logger: false });
@@ -121,10 +123,10 @@ after(async () => {
     process.env.GA_DATA_ROOT = dataRootBefore;
   }
   if (stubDir) {
-    deleteTempDirectory(stubDir, IMPROVEMENT_APPLY_STUB_DIR_PREFIX);
+    deleteTempDirectory(stubDir, DIR_PREFIX.APPLY_STUB);
   }
   if (dataRoot) {
-    deleteTempDirectory(dataRoot, IMPROVEMENT_DATA_ROOT_DIR_PREFIX);
+    deleteTempDirectory(dataRoot, DIR_PREFIX.DATA_ROOT);
   }
   try {
     await app.close();

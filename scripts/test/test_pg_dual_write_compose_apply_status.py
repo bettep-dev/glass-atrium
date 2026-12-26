@@ -39,7 +39,6 @@ CID: 2026-08-02T2200_round6-fixes_e1a7
 from __future__ import annotations
 
 import json
-import os
 import re
 import sqlite3
 import subprocess
@@ -71,22 +70,11 @@ _PROVENANCE_COLUMN = "apply_status_provenance"
 _COMPOSABLE_TOKENS = frozenset({"ok", "apply_failed", _UNAVAILABLE})
 
 def _make_env(tmp_path: Path, *, provenance_column: bool) -> dict[str, str]:
-    stub.create_psycopg_package(tmp_path)
-
     db_path = tmp_path / "daemon_runs.sqlite"
-    columns = "run_date TEXT, daemon_name TEXT, status TEXT, notes TEXT"
-    if provenance_column:
-        columns += ", apply_status_provenance TEXT"
-    with closing(sqlite3.connect(db_path)) as db:
-        db.execute("CREATE TABLE daemon_runs (%s)" % columns)
-        db.commit()
-
-    env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(tmp_path), env["PYTHONPATH"]] if env.get("PYTHONPATH") else [str(tmp_path)]
+    stub.create_daemon_runs_table(
+        db_path, omitted_columns=() if provenance_column else (_PROVENANCE_COLUMN,)
     )
-    env[stub.SQLITE_PATH_ENV] = str(db_path)
-    return env
+    return stub.create_subprocess_env(tmp_path, db_path)
 
 
 @pytest.fixture
@@ -125,23 +113,20 @@ def _seed(env: dict[str, str], status: str, notes: str | None = None) -> None:
         db.commit()
 
 
+def _get_column(env: dict[str, str], column: str) -> str | None:
+    """One column of the run row, None when the date has no row."""
+    for row in stub.read_daemon_runs(env[stub.SQLITE_PATH_ENV]):
+        if (row["run_date"], row["daemon_name"]) == (_RUN_DATE, _DAEMON):
+            return row[column]
+    return None
+
+
 def _get_status(env: dict[str, str]) -> str | None:
-    with closing(sqlite3.connect(env[stub.SQLITE_PATH_ENV])) as db:
-        row = db.execute(
-            "SELECT status FROM daemon_runs WHERE run_date = ? AND daemon_name = ?",
-            (_RUN_DATE, _DAEMON),
-        ).fetchone()
-    return row[0] if row else None
+    return _get_column(env, "status")
 
 
 def _get_provenance(env: dict[str, str]) -> str | None:
-    with closing(sqlite3.connect(env[stub.SQLITE_PATH_ENV])) as db:
-        row = db.execute(
-            "SELECT apply_status_provenance FROM daemon_runs "
-            "WHERE run_date = ? AND daemon_name = ?",
-            (_RUN_DATE, _DAEMON),
-        ).fetchone()
-    return row[0] if row else None
+    return _get_column(env, _PROVENANCE_COLUMN)
 
 
 def _stdout_provenance(result) -> str | None:

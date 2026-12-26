@@ -1,17 +1,22 @@
-// Where the install the monitor serves lives, and the updater script under it. One owner, so
-// every route that reads the install or runs its updater looks in the same place.
+// The install that the Update route, the update-status check and the release effort levels act on: its root,
+// its scripts/update.sh, the environment that script runs with, and the folder its updater keeps state in.
 
+import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
-// The install root: ~/.glass-atrium, or ATRIUM_ROOT when the server was started with one
-// (process env, never request-derived).
+import { readExecFileFailure } from "./exec-failure.js";
+
+const execFileAsync = promisify(execFile);
+
+// apply-spine.sh is a sourced library with no entry of its own → a fixed command line, the library's path its only argument
+const STATE_DIR_CALL = { BASH: "/bin/bash", COMMAND: 'source "$1" && spine_baseline_dir', TIMEOUT_MS: 5_000 } as const;
+
+// ATRIUM_ROOT (the monitor's own override) → GA_ROOT (the name every install script reads) →
+// ~/.glass-atrium. Process env of the server, never request-derived.
 export function resolveAtriumRoot(): string {
-  const override = process.env.ATRIUM_ROOT;
-  if (typeof override === "string" && override.length > 0) {
-    return override;
-  }
-  return path.join(homedir(), ".glass-atrium");
+  return process.env.ATRIUM_ROOT || process.env.GA_ROOT || path.join(homedir(), ".glass-atrium");
 }
 
 // scripts/update.sh of that install — the entry of the Update route (--render-oneshot). A fixed
@@ -23,4 +28,28 @@ export function resolveUpdateScript(): string {
     return override;
   }
   return path.join(resolveAtriumRoot(), "scripts", "update.sh");
+}
+
+// update.sh picks the install it acts on from GA_ROOT and never reads ATRIUM_ROOT → every
+// call hands it the resolved root.
+export function buildUpdateScriptEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, GA_ROOT: resolveAtriumRoot() };
+}
+
+/**
+ * The updater's state folder, asked of the updater's own library → its default and its override are resolved there only.
+ * @returns null when the library is missing or fails, the reason on stderr
+ */
+export async function getUpdateStateDir(): Promise<string | null> {
+  const library = path.join(resolveAtriumRoot(), "scripts", "lib", "apply-spine.sh");
+  try {
+    const { stdout } = await execFileAsync(STATE_DIR_CALL.BASH, ["-c", STATE_DIR_CALL.COMMAND, "update-state-dir", library], {
+      env: buildUpdateScriptEnv(),
+      timeout: STATE_DIR_CALL.TIMEOUT_MS,
+    });
+    return stdout.trimEnd();
+  } catch (error) {
+    process.stderr.write(`[install-root] updater state folder unknown (${library}): ${readExecFileFailure(error).stderr.trimEnd()}\n`);
+    return null;
+  }
 }

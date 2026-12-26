@@ -2,10 +2,10 @@
 # workflow-gate-nul-script.bats — the workflow gate reads a script that holds NUL characters as the
 # characters that run.
 #
-# bash drops a NUL from a command substitution. The gate holds the script in a variable, so the text
-# it judged closed up around each NUL: a slash, a NUL and a star were read as the start of a comment
-# and whatever stood inside was not judged, and a name split by a NUL was read as the whole name.
-# Each NUL is now turned into U+001A before bash reads it, on the hook path and in the --lint
+# bash drops a NUL from a command substitution, and the gate holds the script in a variable. A text
+# closed up around its NULs is not the text that runs: a slash, a NUL and a star would read as the
+# start of a comment, and a name split by a NUL as the whole name.
+# Each NUL is turned into U+001A before bash reads it, on the hook path and in the --lint
 # preview alike, so one character stays one character.
 #
 # Hermetic: a refused loopback port for the monitor, a trace log in the test's temp dir.
@@ -90,7 +90,7 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})
   [[ "${output}" == *"] WARNING ("* ]] || return 1
 }
 
-@test "nul: a script with no NUL is read exactly as before" {
+@test "nul: a script with no NUL is judged and its length traced unchanged" {
   run bash -c '
     payload="$(jq -n --arg s "$1" '\''{tool_name:"Workflow",tool_input:{script:$s}}'\'')"
     printf "%s" "${payload}" | bash "$2" 2>&1

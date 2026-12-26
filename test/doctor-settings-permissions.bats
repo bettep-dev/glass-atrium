@@ -39,6 +39,7 @@ source "${GA}/scripts/lib/path-guard.sh"
 
 setup() {
   load 'lib/bats-db-seal'
+  load 'lib/doctor-warning-total'
   ga_bats_db_seal
   command -v jq >/dev/null 2>&1 || skip "jq required"
   [[ -f "${GA}/lib/ga-core.sh" ]] || skip "ga-core.sh not found: ${GA}/lib/ga-core.sh"
@@ -132,22 +133,6 @@ count_output_lines() {
   printf '%s' "${hits}"
 }
 
-# The warning total the PASS summary reports: 0 on a bare PASS, the parenthesised number otherwise.
-# A run with no PASS line at all is a harness defect, not a permissions verdict — say so loudly.
-warn_total_of_output() {
-  local pass_line
-  pass_line="$(printf '%s\n' "${output}" | grep -F -- '== doctor: PASS' | head -n 1 || true)"
-  [[ -n "${pass_line}" ]] || {
-    echo "no doctor PASS line in output — output:" >&2
-    echo "${output}" >&2
-    return 1
-  }
-  case "${pass_line}" in
-    *'PASS (with '*) printf '%s' "${pass_line}" | sed -n 's/.*PASS (with \([0-9][0-9]*\) warning.*/\1/p' ;;
-    *) printf '0' ;;
-  esac
-}
-
 # ── a partly-covered live file names the count AND every uncovered rule ──────────────────
 
 @test "template rules absent from the live file are counted and named" {
@@ -213,14 +198,14 @@ warn_total_of_output() {
   seed_live "$(template_deny)" "$(template_ask)"
   run_doctor_sandbox
   local covered_warns
-  covered_warns="$(warn_total_of_output)" || return 1
+  covered_warns="$(doctor_warning_total "${output}")" || return 1
   assert_output_lacks "missing:" || return 1
 
   seed_live "$(printf '%s\n' 'Bash(rm:*)')" ""
   run_doctor_sandbox
   assert_output_has "missing:" || return 1
   local gapped_warns
-  gapped_warns="$(warn_total_of_output)" || return 1
+  gapped_warns="$(doctor_warning_total "${output}")" || return 1
   [[ "${gapped_warns}" -eq "${covered_warns}" ]] || {
     echo "the coverage gap moved the warning total: ${covered_warns} -> ${gapped_warns} — output:" >&2
     echo "${output}" >&2
@@ -234,7 +219,7 @@ warn_total_of_output() {
   seed_live "$(printf '%s\n' 'Bash(rm:*)')" ""
   run_doctor_sandbox
   local reported_warns
-  reported_warns="$(warn_total_of_output)" || return 1
+  reported_warns="$(doctor_warning_total "${output}")" || return 1
 
   export GA_DOCTOR_SKIP_PERMISSIONS=1
   run_doctor_sandbox
@@ -249,7 +234,7 @@ warn_total_of_output() {
     return 1
   }
   local suppressed_warns
-  suppressed_warns="$(warn_total_of_output)" || return 1
+  suppressed_warns="$(doctor_warning_total "${output}")" || return 1
   [[ "${suppressed_warns}" -eq "${reported_warns}" ]] || {
     echo "suppression moved the warning total: ${reported_warns} -> ${suppressed_warns} — output:" >&2
     echo "${output}" >&2

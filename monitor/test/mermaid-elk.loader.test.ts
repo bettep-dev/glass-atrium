@@ -1,4 +1,4 @@
-// P0-1 — vendored ELK layout loader proof.
+// Vendored ELK layout loader proof.
 // Runner: npx tsx --test test/mermaid-elk.loader.test.ts
 //
 // Three claims, none of which the others cover: a `layout: elk` directive actually
@@ -7,17 +7,15 @@
 // itself capable of catching one, and the awaited prep call is what removes that
 // warning rather than the page having been quiet all along.
 //
-// The vendored bundle is no longer fetched by a tag in index.html; it arrives when
-// window.ensureElkLayout() is first called, and the two viewer render paths await that
-// promise before mermaid.render (asserted on their source in the vendor-pin harness).
+// The vendored bundle arrives when window.ensureElkLayout() is first called, and the
+// two viewer render paths await that promise before mermaid.render (asserted on their
+// source in the vendor-pin harness).
 // This file therefore awaits it too — a probe that renders without awaiting is measuring
 // a page in a state the viewer never renders in, which is exactly what the control below
 // renders on purpose.
 //
-// The supply-chain pins that used to live here — bundle sha256/bytes vs the sidecar,
-// and the index.html load order — moved to mermaid-elk.vendor-pin.unit.test.ts. They
-// sat under the before() below, so a leg without chromium or without network never
-// ran them; browserless, they run everywhere.
+// The byte and load-order pins sit in mermaid-elk.vendor-pin.unit.test.ts: they need no
+// browser, so they run in every leg.
 //
 // App: stripped Fastify (fastify-static over public/) on an ephemeral port —
 // index.html is loaded as shipped, so the registration wiring under test is the
@@ -55,7 +53,7 @@ const PUBLIC_ROOT = resolve(HERE, "..", "public");
 // 3-node smoke — branches are needed so the placement differences between the two layouts remain in the coordinates.
 const SMOKE_GRAPH = ["flowchart TD", "  A[Alpha] --> B[Bravo]", "  A --> C[Charlie]"].join("\n");
 
-// ADR-2 one-line directive format (physically 1 line · JSON-quoted keys) — the same path P0-2 will use for the canonical map.
+// One-line directive format: physically 1 line · JSON-quoted keys
 function getSmokeSource(layout: string): string {
 	return `%%{init: {"layout": "${layout}"}}%%\n${SMOKE_GRAPH}`;
 }
@@ -191,6 +189,39 @@ describe("vendored ELK layout loader", () => {
 			"an unregistered layout produced no captured warning — the watch cannot certify anything",
 		);
 		ctx.watch.clear();
+	});
+
+	// The server is away for the first diagram only, as while the monitor restarts with the page open.
+	test("a bundle that did not arrive costs only the diagrams drawn then: they still draw, and the next one is laid out by ELK", async () => {
+		const page = await ctx.browser.newPage();
+		let isServerAway = true;
+		let requestCount = 0;
+		await page.route("**/assets/vendor/mermaid-layout-elk-*.js", (route) => {
+			requestCount += 1;
+			return isServerAway ? route.abort() : route.continue();
+		});
+		await openPage(page, new URL("/", ctx.page.url()).href);
+		await page.waitForFunction(() => Boolean((window as never as { mermaid?: unknown }).mermaid), null, { timeout: 30_000 });
+		// two diagrams of one page prepare at the same time
+		const prepareTwice = () =>
+			page.evaluate(async () => {
+				const w = window as never as { ensureElkLayout: () => Promise<void> };
+				await Promise.all([w.ensureElkLayout(), w.ensureElkLayout()]);
+			});
+
+		await prepareTwice();
+		const drawnAway = await getRenderProbe(page, "away", getSmokeSource("elk"));
+		assert.equal(requestCount, 1, "diagrams drawn together share one load");
+
+		isServerAway = false;
+		await prepareTwice();
+		const drawnBack = await getRenderProbe(page, "back", getSmokeSource("elk"));
+		assertLayoutsDiffer(drawnBack, drawnAway);
+		assertOrthogonalLinks(drawnBack.links, "the diagram drawn once the bundle can arrive");
+
+		await prepareTwice();
+		assert.equal(requestCount, 2, "a bundle that arrived is not fetched again");
+		await page.close();
 	});
 });
 

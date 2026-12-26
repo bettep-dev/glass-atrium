@@ -4,7 +4,7 @@ import {
   AbsentValue, AlertCard, Badge, Card, Cluster, DetailField, DetailSurface, Disclosure, DisclosureButton, EmptyState,
   ErrorDetails, FreshnessStamp, Icon, LoadingPlaceholder, MachineString, NoWrap, PageHeader, QuietButton, RefreshButton,
   RegionUnavailable, Stack, StatusDot, TONE_GLYPH, Table, TableCell, TableRow, TypeScaleStyle, formatKstDateTime,
-  formatKstTime, getAttachmentName, getFetchError,
+  formatKstTime, getAttachmentName, getFetchError, saveFile,
 } from "../ui.js";
 
 const { useState: useSRA, useEffect: useERA, useCallback: useCRA, useRef: useRRA } = React;
@@ -26,20 +26,20 @@ const CONFIRM_HEADER_RA = "x-glass-atrium-confirm";
 const CODE_WINDOW_MS_RA = 5 * 60_000;
 // while a code is open → a device that registers shows without a refresh
 const DEVICE_POLL_MS_RA = 5_000;
-// Device takes the slack; the dates and Remove hug their text (spec 44105 → Layout → Registered devices)
+// Device takes the slack; the dates and Remove hug their text
 const DEVICE_WIDTHS_RA = [undefined, "1%", "1%", "1%"];
 const DESTRUCTIVE_STYLE_RA = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))", background: "transparent" };
 
-// spec 44105 → Galaxy phone: GX-25 stands in the fold of both path steps
+// Galaxy phone: stands in the fold of both path steps
 const SEARCH_LINE_RA = { text: "Different names on your phone? Search Settings for “certificate”." };
 /**
- * The connect procedure per device (spec 44105 → Connect a device): a title, one line or one Settings path, at most three Trouble? lines.
+ * The connect procedure per device: a title, one line or one Settings path, at most three Trouble? lines.
  * hosts → the setup facts that make {address}, then {address-2} · fileName → the certificate's name on that device, null → the served name.
  * jump → the step a phone already set up opens on · lockedStep → opens only through the compare step's forward control.
  * compare → the field name the phone shows over the fingerprint, the forward control, the line in the fingerprint's place when none is read.
  * isTyped → the last step shows the address and the code first, the QR code beside them.
- * stop → a line the security ruling keeps visible beside the step's value, never behind Trouble?
- * isCodeOnly → a fold line shown only while a code is open (G5: the typed values in step 5, only beside an open code).
+ * stop → a security line, always visible beside the step's value, never behind Trouble?
+ * isCodeOnly → a fold line shown only while a code is open.
  * kind installer → a phone step whose path ends at the phone's installer, so it names no certificate.
  */
 const DEVICE_RA = {
@@ -157,7 +157,7 @@ const SLOT_RA = /(\{[a-z0-9-]+\})/;
 const PATH_SEPARATOR_RA = " › ";
 // routes.ts → SIGN_IN_FILES serves the page itself; sign-in.js reads the one fragment key → one scan fills the code
 const SIGN_IN_RA = { PATH: "/sign-in.html", FRAGMENT: "#code=" };
-// spec 44105 → The QR drawing: 4 CSS px a module, a 4-module quiet zone, modules in elev on an ink field (16.74:1)
+// The QR drawing: 4 CSS px a module, a 4-module quiet zone, modules in elev on an ink field (16.74:1)
 // LABEL names the image, never its payload → the address and code are read only beside it as text
 const QR_RA = { MODULE_PX: 4, QUIET: 4, FIELD: { fill: "rgb(var(--ink))" }, MODULE: { fill: "rgb(var(--elev))" }, LABEL: "QR code for the sign-in page with this code" };
 
@@ -167,7 +167,7 @@ const PROGRESS_ACTS_RA = {
 	choose: (_, act) => ({ device: act.device, open: 0, done: DEVICE_RA[act.device].steps.map(() => false), isTroubleOpen: false, label: null }),
 	// Change device and Connect another device → every mark dropped, so one device's progress never opens another's step
 	restart: () => CHOICE_PROGRESS_RA,
-	// hasFingerprint → the compare step moves on only with a fingerprint on screen (ruling B5)
+	// hasFingerprint → the compare step moves on only with a fingerprint on screen
 	next: (progress, act) => {
 		if (!act.hasFingerprint && getCompareStepRA(progress) === progress.open) return progress;
 		return putOpenStepRA(progress, progress.open + 1, progress.done.map((isDone, i) => isDone || i === progress.open));
@@ -385,12 +385,6 @@ function canShareFileRA(file) {
 	return file !== null && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] });
 }
 
-function downloadCertificateRA(file) {
-	const url = URL.createObjectURL(file);
-	Object.assign(document.createElement("a"), { href: url, download: file.name }).click();
-	setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
 /**
  * Share sheet where the browser offers one, else a download; a sheet the person closes is no error.
  * A share the browser refuses (canShare true, share rejects, e.g. NotAllowedError for a file type it will not send) saves the same file by download.
@@ -398,7 +392,7 @@ function downloadCertificateRA(file) {
  */
 async function sendCertificateRA(file, isShare) {
 	if (!isShare) {
-		downloadCertificateRA(file);
+		saveFile(file, file.name);
 		return { isSent: false, refusal: null };
 	}
 	try {
@@ -406,7 +400,7 @@ async function sendCertificateRA(file, isShare) {
 		return { isSent: true, refusal: null };
 	} catch (error) {
 		if (error?.name === "AbortError") return { isSent: false, refusal: null };
-		downloadCertificateRA(file);
+		saveFile(file, file.name);
 		return { isSent: false, refusal: String(error?.message || error?.name || error) };
 	}
 }
@@ -419,18 +413,34 @@ function useEmptyKeyRA(count) {
 	return ref.current.key;
 }
 
+/** Starts the page's one read in flight in place of any before it → an answer older than the page never lands. */
+function startReadRA(pendingRef, request, { onLanded, onFailed }) {
+	pendingRef.current = request;
+	const settle = (land) => (answer) => {
+		if (pendingRef.current !== request) return;
+		pendingRef.current = null;
+		land(answer);
+	};
+	request.then(settle(onLanded), settle(onFailed));
+}
+
 function ScreenRemoteAccess() {
 	const [read, setRead] = useSRA({ status: "loading", data: null, error: null, at: null });
+	const pendingRef = useRRA(null);
 	const reload = useCRA(() => {
 		setRead((prev) => ({ ...prev, status: "loading" }));
-		readScreenRA().then(
-			(data) => setRead({ status: "ready", data, error: null, at: new Date().toISOString() }),
-			(error) => setRead((prev) => ({ ...prev, status: "failed", error })),
-		);
+		startReadRA(pendingRef, readScreenRA(), {
+			onLanded: (data) => setRead({ status: "ready", data, error: null, at: new Date().toISOString() }),
+			onFailed: (error) => setRead((prev) => ({ ...prev, status: "failed", error })),
+		});
 	}, []);
-	// a missed poll is retried by the next one; the page's own read reports failures
+	// a poll that fails, or is due while another read runs, is left to the next one; the page's own read reports failures
 	const readDevices = useCRA(() => {
-		readDevicesRA().then(({ devices }) => setRead((prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev)), () => undefined);
+		if (pendingRef.current !== null) return;
+		startReadRA(pendingRef, readDevicesRA(), {
+			onLanded: ({ devices }) => setRead((prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev)),
+			onFailed: () => undefined,
+		});
 	}, []);
 	useERA(() => reload(), [reload]);
 	return <RemoteAccessPageRA read={read} onReload={reload} onDevicesRead={readDevices} />;
@@ -443,7 +453,7 @@ function RemoteAccessPageRA({ read, onReload, onDevicesRead }) {
 	const isReadingRef = useRRA(false);
 	const data = read.data;
 	const view = data ? getViewRA(data.setup) : null;
-	// isReread → the open confirm's own read after a refusal: a confirm cancelled meanwhile stays closed, one it cannot show again closes with E-16
+	// isReread → the open confirm's own read after a refusal: a confirm cancelled meanwhile stays closed, one it cannot show again closes with its notice
 	const onWiden = (act, isReread = false) => {
 		if (isReadingRef.current) return;
 		isReadingRef.current = true;
@@ -606,7 +616,7 @@ function DeviceChoiceRA({ isReturned, onAct }) {
 	}, [isReturned]);
 	return (
 		<Stack gap="label" className="items-start">
-			<h3 ref={questionRef} tabIndex={-1} className="ra-pane-title fs-title font-semibold text-ink">Which device are you connecting?</h3>
+			<h3 ref={questionRef} tabIndex={-1} className="fs-title font-semibold text-ink">Which device are you connecting?</h3>
 			<div className="flex flex-col gap-control">
 				{Object.entries(DEVICE_RA).map(([key, device]) => (
 					<button key={key} type="button" className="btn" onClick={() => onAct({ type: "choose", device: key })}>{device.name}</button>
@@ -691,7 +701,7 @@ function PaneRA({ device, setup, devices, progress, onAct, onDevicesRead }) {
 		<div className="ra-pane">
 			<Stack className="ra-pane-body">
 				<Stack gap="stack">
-					<h3 ref={titleRef} tabIndex={-1} className="ra-pane-title fs-title font-semibold text-ink">{step.title}</h3>
+					<h3 ref={titleRef} tabIndex={-1} className="fs-title font-semibold text-ink">{step.title}</h3>
 					<StepLineRA step={step} fileName={device.fileName} onAct={onAct} />
 				</Stack>
 				<StepValueRA step={step} device={device} setup={setup} devices={devices} address={values.address} trouble={trouble} onAct={onAct} onDevicesRead={onDevicesRead} />
@@ -706,7 +716,7 @@ function FinishedPaneRA({ label, titleRef, onAct }) {
 	return (
 		<div className="ra-pane">
 			<Stack gap="label" className="ra-pane-body items-start">
-				<h3 ref={titleRef} tabIndex={-1} className="ra-pane-title fs-title font-semibold text-ink"><span className="text-ok">{TONE_GLYPH.ok}</span> {`“${label}” is connected.`}</h3>
+				<h3 ref={titleRef} tabIndex={-1} className="fs-title font-semibold text-ink"><span className="text-ok">{TONE_GLYPH.ok}</span> {`“${label}” is connected.`}</h3>
 				<button type="button" className="btn" onClick={() => onAct({ type: "restart" })}>Connect another device</button>
 			</Stack>
 		</div>

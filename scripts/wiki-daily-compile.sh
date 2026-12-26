@@ -163,17 +163,16 @@ fi
 # 0600 secrets file (render-claude-auth.sh) with the lib's non-exporting loader: the token
 # is held in CLAUDE_AUTH_TOKEN_HELD (never exported) and reaches the single claude call
 # below through claude_auth_run alone — the lock helper, wiki-sync, psql and the PG helper
-# run without it. Absent → loud WARN + keychain fallback.
+# run without it. No secrets file → loud WARN + keychain fallback. The lib ships beside this
+# script, so a copy without it is a broken install and stops here.
 CLAUDE_AUTH_ENV_LIB="$WIKI_COMPILE_SELF_DIR/lib/claude-auth-env.sh"
-if [ -f "$CLAUDE_AUTH_ENV_LIB" ]; then
-  # shellcheck source=lib/claude-auth-env.sh
-  . "$CLAUDE_AUTH_ENV_LIB"
-  claude_auth_load_token
-else
-  echo "[wiki-daily-compile] WARN: claude-auth-env lib missing ($CLAUDE_AUTH_ENV_LIB) — keychain auth only" >&2
-  # no lib → no held token: the claude call runs with whatever the environment already carries
-  claude_auth_run() { "$@"; }
+if [[ ! -r "$CLAUDE_AUTH_ENV_LIB" ]]; then
+  echo "[wiki-daily-compile] FATAL: cannot source the login helper $CLAUDE_AUTH_ENV_LIB" >&2
+  exit 1
 fi
+# shellcheck source-path=SCRIPTDIR source=lib/claude-auth-env.sh
+. "$CLAUDE_AUTH_ENV_LIB"
+claude_auth_load_token
 
 # Quota-footer timezone — RESOLVED [meta].timezone (env-overridable), ERE-escaped for the
 # quota greps below. Resolution rationale lives in atrium_load_timezone (lib/atrium-config.sh).
@@ -306,9 +305,10 @@ _extract_source_url() {
   # Per-record sub(/\r$/,"") strips a trailing CR BEFORE the delimiter test so a CRLF
   # file's `---\r` matches (awk splits on \n only, leaving the \r Python's normalize
   # removes) — without it the block never opens on a fully-CRLF file (the cross-detector
-  # divergence). Extracted value is CR-stripped for byte-parity with the Python detector.
+  # divergence). Extracted value is CR-stripped for byte-parity with the Python detector —
+  # before the trims, since a CR among the outer spaces would stop them short.
   # awk: n=1 after the first delimiter, exit at the second; print + exit on first source_url.
-  awk '{sub(/\r$/,"")} /^---[ \t]*$/{n++; if(n==2)exit} n==1 && /^source_url:/{sub(/^source_url:[ \t]*/,""); sub(/[ \t]*$/,""); gsub(/\r/,""); print; exit}' "$file" 2>/dev/null || true # GA-ABSORB[handled@_classify_raw-empty-url-guard]: blank output is the documented absent/malformed contract
+  awk '{sub(/\r$/,"")} /^---[ \t]*$/{n++; if(n==2)exit} n==1 && /^source_url:/{gsub(/\r/,""); sub(/^source_url:[ \t]*/,""); sub(/[ \t]*$/,""); print; exit}' "$file" 2>/dev/null || true # GA-ABSORB[handled@_classify_raw-empty-url-guard]: blank output is the documented absent/malformed contract
 }
 
 # Extract source_raw (a note's stable back-reference to its originating raw basename)
@@ -318,7 +318,7 @@ _extract_source_url() {
 # re-detected as backlog. Same delimiter / CR-strip / trailing-trim; only the key differs.
 _extract_source_raw() {
   local file="$1"
-  awk '{sub(/\r$/,"")} /^---[ \t]*$/{n++; if(n==2)exit} n==1 && /^source_raw:/{sub(/^source_raw:[ \t]*/,""); sub(/[ \t]*$/,""); gsub(/\r/,""); print; exit}' "$file" 2>/dev/null || true # GA-ABSORB[handled@_classify_raw-basename-primary-match]: blank output is the documented absent/malformed contract
+  awk '{sub(/\r$/,"")} /^---[ \t]*$/{n++; if(n==2)exit} n==1 && /^source_raw:/{gsub(/\r/,""); sub(/^source_raw:[ \t]*/,""); sub(/[ \t]*$/,""); print; exit}' "$file" 2>/dev/null || true # GA-ABSORB[handled@_classify_raw-basename-primary-match]: blank output is the documented absent/malformed contract
 }
 
 # Collect every notes/*.md source_url into a newline-separated string. Per-file
@@ -470,7 +470,7 @@ _copy_file_atomic() {
 _store_withheld_body() {
   local _dir="$1" _base="$2" _body="$3"
   mkdir -p -- "${_dir}" || return 1
-  chmod 700 -- "${_dir}" || return 1
+  chmod -- 700 "${_dir}" || return 1
   _copy_file_atomic "${_dir}" "${_base}" "${_body}"
 }
 
@@ -488,8 +488,9 @@ _get_release_refusal() {
 }
 
 # Print the part of raw $1 the prompt inlines under the byte bound $2: the whole raw when it fits,
-# else the lines that end inside the bound. A raw with no line end inside the bound is cut at the
-# bound, moved back to a character boundary, so no UTF-8 sequence is split either way.
+# else the lines that end inside the bound. Where those lines fill less than half of it (one long
+# line after the frontmatter), the raw is cut at the bound, moved back to a character boundary, so
+# no UTF-8 sequence is split either way.
 _inline_raw() {
   python3 -I -S -c '
 import sys
@@ -499,9 +500,9 @@ with open(path, "rb") as handle:
     data = handle.read(limit + 1)
 if len(data) > limit:
     head = data[:limit]
-    line_end = head.rfind(b"\n")
-    if line_end >= 0:
-        head = head[: line_end + 1]
+    whole_lines = head.rfind(b"\n") + 1
+    if whole_lines * 2 >= limit:
+        head = head[:whole_lines]
     elif data[limit] & 0xC0 == 0x80:
         # the bound falls inside a character: drop its continuation bytes, then its lead byte
         while head and head[-1] & 0xC0 == 0x80:
@@ -992,7 +993,7 @@ BATCH=()
 BATCH_CUTS=()
 for file in "${UNPROCESSED[@]}"; do
   # The shell reads the raw (the model has no tools): cap one raw at WIKI_RAW_INLINE_MAX_BYTES,
-  # at a line end (_inline_raw).
+  # at a line end where one keeps most of it (_inline_raw).
   if ! fl_body="$(_inline_raw "${file}" "${WIKI_RAW_INLINE_MAX_BYTES}")"; then
     echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] WARN: cannot read raw $(basename "${file}") — left unprocessed for the next run" >>"$LOG_FILE"
     continue

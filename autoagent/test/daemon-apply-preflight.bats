@@ -10,10 +10,9 @@
 # the single-proposal path: the unattended graduation (machine actor) runs the
 # green suite, the operator approve (monitor-user) is exempt. Plus the ONE flaky retry (a first suite
 # failure re-runs the FULL suite once behind a loud green_gate_flaky_retry WARN;
-# a second failure hits the unchanged preflight_fatal). A runner that REFUSES on an
+# a second failure ends in preflight_fatal). A runner that REFUSES on an
 # unusable toolchain is classified apart from that red suite by the exit code the
 # runner reserves for it, since the rc is the only channel between the two scripts.
-# Every code-behavior row FAILS at HEAD (no preflight exists there) and passes after.
 #
 # Assertion idiom: `[[ ... ]] || return 1`. @test bodies run under errexit, but a
 # bare non-final `[[ ]]` / `(( ))` failure does not abort on macOS bash 3.2.57 —
@@ -211,6 +210,23 @@ run_single_operator() {
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor monitor-user --agents-dir "${AGENTS}"
 }
 
+# assert_single_past_gate / assert_batch_past_gate — the last `run` got through the gate to the end its
+# path has here: the single path passes the lock and stops on the masked psql, the batch path stops
+# on its closure. Any other end is a run that died on the way.
+assert_single_past_gate() {
+  [[ "${status}" -eq 3 && "${output}" == *"--proposal-id requires psql"* ]] || {
+    echo "expected the exit-3 psql stop past the gate, got rc=${status}: ${output}" >&2
+    return 1
+  }
+}
+
+assert_batch_past_gate() {
+  [[ "${status}" -eq 0 && "${output}" == *"batch auto-apply closed"* ]] || {
+    echo "expected the exit-0 batch closure past the gate, got rc=${status}: ${output}" >&2
+    return 1
+  }
+}
+
 # ---------------------------------------------------------------------------
 # 1. --help stays 0 (preflight is AFTER arg-parse, so --help never reaches it)
 # ---------------------------------------------------------------------------
@@ -276,25 +292,24 @@ run_single_operator() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_ALLOW_UNVERIFIED=1 \
     bash "${SANDBOX_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_batch_past_gate || return 1
   [[ "${output}" == *"UNVERIFIED"* ]] || return 1
 }
 
 # ---------------------------------------------------------------------------
-# 5. --dry-run exempts the preflight — contrasted with the batch abort so the
-#    row still fails at HEAD (batch→16 does not hold there)
+# 5. --dry-run exempts the preflight — contrasted with the batch abort
 # ---------------------------------------------------------------------------
 
 @test "dry-run: preflight is exempt (batch aborts, dry-run does not)" {
   make_sandbox noroots
-  # Batch with the same absent roots DOES abort (fails at HEAD: no preflight → 0).
+  # Batch with the same absent roots DOES abort.
   run_batch PATH="${PSQL_MASKED}"
   [[ "${status}" -eq 16 ]] || return 1
   # Dry-run over the same absent roots does NOT abort.
   run env -u AUTOAGENT_ALLOW_UNVERIFIED -u AUTOAGENT_PREFLIGHT_ACTIVE \
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     bash "${SANDBOX_SCRIPT}" --dry-run --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_batch_past_gate || return 1
   [[ "${output}" != *"test root absent"* ]] || return 1
 }
 
@@ -304,7 +319,7 @@ run_single_operator() {
 
 @test "sentinel: AUTOAGENT_PREFLIGHT_ACTIVE=1 skips the gate despite absent roots" {
   make_sandbox noroots
-  # Without the sentinel the same absent roots abort (fails at HEAD).
+  # Without the sentinel the same absent roots abort.
   run_batch PATH="${PSQL_MASKED}"
   [[ "${status}" -eq 16 ]] || return 1
   # With the sentinel the gate is skipped.
@@ -312,7 +327,7 @@ run_single_operator() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     bash "${SANDBOX_SCRIPT}" --report "${WORK}/report.json" --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_batch_past_gate || return 1
   [[ "${output}" != *"test root absent"* ]] || return 1
 }
 
@@ -363,17 +378,8 @@ run_single_operator() {
 #     exit 0 with the closed line and its one closed row
 # ---------------------------------------------------------------------------
 
-# closed_batch_row_count — rows in the daily applied log that are the closed heartbeat with the
-# gate field a run that verified nothing carries (0 when the log does not exist).
-closed_batch_row_count() {
-  local log
-  log="$(applied_log_path)"
-  [[ -f "${log}" ]] || {
-    printf '0\n'
-    return 0
-  }
-  grep -c '"status":"skip","reason":"zero_eligible","patch_source":"closed","gate":"skipped"' "${log}" || true
-}
+# The closed heartbeat, with the gate field a run that verified nothing carries.
+CLOSED_ROW='"status":"skip","reason":"zero_eligible","patch_source":"closed","gate":"skipped"'
 
 @test "batch: closed batch mode never shells the suite runner — a red suite leaves exit 0, the closed line and one closed row" {
   make_sandbox roots
@@ -395,9 +401,9 @@ closed_batch_row_count() {
   [[ "${output}" != *"green_gate_flaky_retry"* ]] || return 1
   [[ "${output}" != *"test suite FAILED"* ]] || return 1
   # one row, the closed heartbeat, and it does not claim a suite run that never happened
-  [[ "$(count_abort_rows)" -eq 0 ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 0 ]] || return 1
   [[ "$(wc -l <"$(applied_log_path)" | tr -d ' ')" -eq 1 ]] || return 1
-  [[ "$(closed_batch_row_count)" -eq 1 ]] || {
+  [[ "$(count_rows "${CLOSED_ROW}")" -eq 1 ]] || {
     cat -- "$(applied_log_path)" >&2
     return 1
   }
@@ -418,8 +424,8 @@ closed_batch_row_count() {
     return 1
   }
   [[ "${output}" != *"prerequisite absent"* ]] || return 1
-  [[ "$(count_abort_rows)" -eq 0 ]] || return 1
-  [[ "$(closed_batch_row_count)" -eq 1 ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 0 ]] || return 1
+  [[ "$(count_rows "${CLOSED_ROW}")" -eq 1 ]] || return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -437,10 +443,10 @@ closed_batch_row_count() {
   [[ ! -f "${MARKER}" ]] || return 1
 
   # Single-proposal path under the default machine actor (the cycle's graduation):
-  # the gate fires too → marker written.
+  # the gate fires → marker written.
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_single_past_gate || return 1
   [[ -f "${MARKER}" ]] || return 1
 
   # The same path under the explicit machine token behaves the same.
@@ -449,48 +455,21 @@ closed_batch_row_count() {
     HOME="${FAKE_HOME}" GA_DATA_ROOT="${FAKE_HOME}/.glass-atrium" AUTOAGENT_REPORTS_DIR="${REPORTS}" \
     PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh" \
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --actor daemon-apply-flip --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_single_past_gate || return 1
   [[ -f "${MARKER}" ]] || return 1
 
   # Operator approve (monitor-user): the heavy gate is exempt → marker NOT written.
   if ga_guard_path "${MARKER}"; then rm -f -- "${MARKER:?}"; fi
   run_single_operator PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_single_past_gate || return 1
   [[ ! -f "${MARKER}" ]] || return 1
-}
-
-@test "single: a red suite aborts the machine-actor single path exit 16 before the lock" {
-  make_sandbox roots
-  printf '%s\n' '# Probe Agent' 'protected line' >"${AGENTS}/probe.md"
-  local before after
-  before="$(shasum "${AGENTS}/probe.md")"
-  make_runner "${WORK}/runner-red.sh" 1
-  run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
-  [[ "${status}" -eq 16 ]] || return 1
-  [[ "${output}" == *"test suite FAILED"* ]] || return 1
-  # Distinct from absence — the abort is NOT a root/prereq message.
-  [[ "${output}" != *"test root absent"* ]] || return 1
-  [[ "${output}" != *"prerequisite absent"* ]] || return 1
-  # The gate DID reach the suite run (proof it is failure, not absence).
-  [[ -f "${MARKER}" ]] || return 1
-  [[ ! -d "${REPORTS}/.apply-lock" ]] || return 1
-  after="$(shasum "${AGENTS}/probe.md")"
-  [[ "${before}" == "${after}" ]] || return 1
-  [[ "$(count_abort_rows)" -eq 1 ]] || return 1
-}
-
-@test "single: an absent suite prerequisite aborts the machine-actor single path exit 16" {
-  make_sandbox roots
-  run_single PATH="${NOPREREQ}"
-  [[ "${status}" -eq 16 ]] || return 1
-  [[ "${output}" == *"prerequisite absent"* ]] || return 1
 }
 
 @test "single: the operator approve proceeds past a red suite (runner never shelled)" {
   make_sandbox roots
   make_runner "${WORK}/runner-red.sh" 1
   run_single_operator PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_single_past_gate || return 1
   [[ "${output}" != *"test suite FAILED"* ]] || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
@@ -524,6 +503,11 @@ closed_batch_row_count() {
       echo "argv '${row}': expected the red-suite abort, got rc=${status}: ${output}" >&2
       return 1
     }
+    # a red suite is named apart from an absent root or prerequisite
+    [[ "${output}" != *"test root absent"* && "${output}" != *"prerequisite absent"* ]] || {
+      echo "argv '${row}': the red-suite abort reads as an absence: ${output}" >&2
+      return 1
+    }
     # two more runner calls — the first run and its one retry — and nothing locked or written behind them
     [[ -f "${RUNNER_LOG}" && "$(wc -l <"${RUNNER_LOG}" | tr -d ' ')" -eq $((2 * n)) ]] || {
       echo "argv '${row}': the suite runner was not shelled twice" >&2
@@ -533,7 +517,7 @@ closed_batch_row_count() {
     after="$(shasum "${AGENTS}/probe.md")"
     [[ "${before}" == "${after}" ]] || return 1
   done
-  [[ "$(count_abort_rows)" -eq "${#rows[@]}" ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq "${#rows[@]}" ]] || return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -572,9 +556,8 @@ PY
   }
   [[ "$(wc -l <"${RUNNER_LOG}" | tr -d ' ')" -eq 2 ]] || return 1
   [[ "${output}" != *"batch auto-apply closed"* ]] || return 1
-  [[ "$(count_abort_rows)" -eq 1 ]] || return 1
-  run grep -c '"reason":"zero_eligible"' "$(applied_log_path)"
-  [[ "${output}" == "0" ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 1 ]] || return 1
+  [[ "$(count_rows '"reason":"zero_eligible"')" -eq 0 ]] || return 1
 
   # green leg: the same log gains exactly one row, the batch source's heartbeat
   make_runner "${WORK}/runner-green.sh" 0
@@ -586,8 +569,7 @@ PY
   [[ -f "${MARKER}" ]] || return 1
   [[ "${output}" != *"batch auto-apply closed"* ]] || return 1
   [[ "$(wc -l <"$(applied_log_path)" | tr -d ' ')" -eq 2 ]] || return 1
-  run grep -c '"status":"skip","reason":"zero_eligible","patch_source":"report","gate":"cleared"' "$(applied_log_path)"
-  [[ "${output}" == "1" ]] || return 1
+  [[ "$(count_rows '"status":"skip","reason":"zero_eligible","patch_source":"report","gate":"cleared"')" -eq 1 ]] || return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -599,7 +581,7 @@ PY
   make_sandbox roots
   make_runner "${WORK}/runner.sh" 0
 
-  # Unsentineled machine-actor single run DOES shell the runner (fails at HEAD: no preflight).
+  # Unsentineled machine-actor single run DOES shell the runner.
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh"
   [[ -f "${MARKER}" ]] || return 1
 
@@ -610,7 +592,7 @@ PY
     PATH="${PSQL_MASKED}" AUTOAGENT_PREFLIGHT_ACTIVE=1 \
     AUTOAGENT_BATS_RUNNER="${WORK}/runner.sh" \
     bash "${SANDBOX_SCRIPT}" --proposal-id 999 --agents-dir "${AGENTS}"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_single_past_gate || return 1
   [[ ! -f "${MARKER}" ]] || return 1
 }
 
@@ -623,7 +605,7 @@ PY
   make_sandbox roots
   make_counting_runner "${WORK}/runner-flaky.sh" 1
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-flaky.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_single_past_gate || return 1
   [[ "${output}" == *"green_gate_flaky_retry"* ]] || return 1
   [[ "${output}" != *"test suite FAILED"* ]] || return 1
   # exactly TWO runner invocations (the red first run + the single retry),
@@ -656,7 +638,7 @@ PY
   make_sandbox roots
   make_counting_runner "${WORK}/runner-green1.sh" 0
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-green1.sh"
-  [[ "${status}" -ne 16 ]] || return 1
+  assert_single_past_gate || return 1
   [[ "${output}" != *"green_gate_flaky_retry"* ]] || return 1
   [[ "$(wc -l <"${RUNNER_LOG}")" -eq 1 ]] || return 1
 }
@@ -666,8 +648,6 @@ PY
 #     unread on the launchd path, so each abort also lands ONE row in the daily
 #     applied-log JSONL sink. These rows are what a doctor check can read after
 #     the cycle ends; without them a red gate leaves no durable trace at all.
-#     Reverting the sink-definition hoist turns 17/18/20 red (the abort path
-#     would call an undefined emit_log, so no row is written).
 # ---------------------------------------------------------------------------
 
 # The daily applied-log the daemon appends to under the sandbox reports dir.
@@ -675,15 +655,17 @@ applied_log_path() {
   printf '%s/autoagent-applied-%s.jsonl' "${REPORTS}" "$(date -u +%Y-%m-%d)"
 }
 
-# Count abort rows in the daily applied log (0 when the log does not exist).
-count_abort_rows() {
+ABORT_ROW='"status":"abort"'
+
+# Count rows in the daily applied log matching the grep pattern $1 (0 when the log does not exist).
+count_rows() {
   local log
   log="$(applied_log_path)"
   [[ -f "${log}" ]] || {
     printf '0\n'
     return 0
   }
-  grep -c '"status":"abort"' "${log}" || true
+  grep -c -- "$1" "${log}" || true
 }
 
 @test "persistence: each of the five abort paths writes exactly one abort row with its own clause" {
@@ -695,7 +677,7 @@ count_abort_rows() {
   rmdir "${REAL}/hooks/test"
   run_batch PATH="${PSQL_MASKED}"
   [[ "${status}" -eq 16 ]] || return 1
-  [[ "$(count_abort_rows)" -eq 1 ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 1 ]] || return 1
   grep -q '"clause":"test root absent: hooks/test' "${log}" || return 1
 
   # (b) absent prerequisite tool
@@ -703,7 +685,7 @@ count_abort_rows() {
   make_sandbox roots
   run_single PATH="${NOPREREQ}"
   [[ "${status}" -eq 16 ]] || return 1
-  [[ "$(count_abort_rows)" -eq 1 ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 1 ]] || return 1
   grep -q '"clause":"test-suite prerequisite absent: bats' "${log}" || return 1
 
   # (c) runner present but not executable
@@ -713,7 +695,7 @@ count_abort_rows() {
   chmod -x "${WORK}/runner-noexec.sh"
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-noexec.sh"
   [[ "${status}" -eq 16 ]] || return 1
-  [[ "$(count_abort_rows)" -eq 1 ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 1 ]] || return 1
   grep -q 'bats runner not executable' "${log}" || return 1
 
   # (d) red suite
@@ -722,7 +704,7 @@ count_abort_rows() {
   make_runner "${WORK}/runner-red.sh" 1
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-red.sh"
   [[ "${status}" -eq 16 ]] || return 1
-  [[ "$(count_abort_rows)" -eq 1 ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 1 ]] || return 1
   grep -q '"clause":"test suite FAILED' "${log}" || return 1
 
   # (e) the runner refused on an unusable toolchain — the suite never ran, so this row
@@ -736,7 +718,7 @@ count_abort_rows() {
   make_runner "${WORK}/runner-toolchain.sh" "${reserved}"
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-toolchain.sh"
   [[ "${status}" -eq 16 ]] || return 1
-  [[ "$(count_abort_rows)" -eq 1 ]] || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 1 ]] || return 1
   grep -q '"clause":"test-suite toolchain precondition FAILED' "${log}" || return 1
 }
 
@@ -747,7 +729,7 @@ count_abort_rows() {
   [[ "${status}" -eq 16 ]] || return 1
   local log row
   log="$(applied_log_path)"
-  row="$(grep '"status":"abort"' "${log}" | tail -n1)"
+  row="$(grep -- "${ABORT_ROW}" "${log}" | tail -n1)"
   [[ -n "${row}" ]] || return 1
   # Parse-and-project through python3 (already a hard dependency of the daemon)
   # so a malformed row fails here rather than silently passing a substring match.
@@ -760,12 +742,12 @@ print("%s|%s|%s|%s" % (row["status"], row["reason"], row["exit_code"], row["suit
   [[ "${fields}" == "abort|preflight_fatal|16|${WORK}/runner-red.sh" ]] || return 1
 }
 
-@test "persistence: a clean run past the gate writes no abort row" {
+@test "persistence: a run past the gate writes no abort row" {
   make_sandbox roots
   make_runner "${WORK}/runner-green.sh" 0
   run_single PATH="${PSQL_MASKED}" AUTOAGENT_BATS_RUNNER="${WORK}/runner-green.sh"
-  [[ "${status}" -ne 16 ]] || return 1
-  [[ "$(count_abort_rows)" -eq 0 ]] || return 1
+  assert_single_past_gate || return 1
+  [[ "$(count_rows "${ABORT_ROW}")" -eq 0 ]] || return 1
 }
 
 @test "persistence: an unwritable sink degrades to a loud WARN, never a changed exit code" {
@@ -789,7 +771,7 @@ print("%s|%s|%s|%s" % (row["status"], row["reason"], row["exit_code"], row["suit
 #     exit 16 and must not share a name. The mirror-equality assertion opens the
 #     test because the branch is only as good as the number it compares against:
 #     a drifted mirror would silently route every toolchain refusal back into the
-#     red-suite clause, which is exactly the mislabel this branch removes.
+#     red-suite clause, the mislabel this branch prevents.
 # ---------------------------------------------------------------------------
 
 @test "single: the reserved runner rc selects the toolchain clause, any other non-zero the red-suite one" {

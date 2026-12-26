@@ -15,6 +15,7 @@ from pathlib import Path
 
 LIB = Path(__file__).resolve().parent.parent / "lib"
 sys.path.insert(0, str(LIB))
+import cut_teammates  # noqa: E402
 import spawn_type  # noqa: E402
 
 REGISTERED = "glass-atrium-dev-shell"
@@ -39,12 +40,14 @@ class SpawnTypeCase(unittest.TestCase):
         )
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
 
     def write_registry(self, agents):
         self.registry.write_text(json.dumps({"agents": agents}), encoding="utf-8")
 
-    def write_sidecar(self, meta, agent_id=AGENT_ID, raw=None):
-        path = self.subagents / ("agent-%s.meta.json" % agent_id)
+    def write_sidecar(self, meta, agent_id=AGENT_ID, raw=None, folder=None):
+        path = (folder or self.subagents) / ("agent-%s.meta.json" % agent_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(raw if raw is not None else json.dumps(meta), encoding="utf-8")
         return path
 
@@ -59,6 +62,15 @@ class SpawnTypeCase(unittest.TestCase):
 
 
 class ResolveTest(SpawnTypeCase):
+    def write_profile_sidecar(self, name, *layout, raw=None):
+        """A sidecar in a session of a config directory other than ~/.claude; returns that directory
+        and the path of the session's transcript."""
+        profile = self.home / ("%s [x]" % name)
+        session = profile / "projects" / "proj" / SESSION
+        meta = {"agentType": TEAMMATE, "customAgentType": OTHER}
+        self.write_sidecar(meta, raw=raw, folder=session.joinpath("subagents", *layout))
+        return profile, "%s.jsonl" % session
+
     def test_registered_envelope_type_is_used_without_a_sidecar_read(self):
         self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
         found = self.resolve(envelope=REGISTERED)
@@ -82,6 +94,25 @@ class ResolveTest(SpawnTypeCase):
         )
         found = self.resolve(session="", transcript=str(other_dir / "agent.jsonl"))
         self.assertEqual(found.agent_type, OTHER)
+
+    def test_parent_transcript_path_leads_to_the_sidecar_under_any_config_directory(self):
+        for name, layout in (("flat", ()), ("workflow", ("workflows", "wf_01"))):
+            with self.subTest(layout=name):
+                _, parent = self.write_profile_sidecar(name, *layout)
+                self.assertEqual(self.resolve(transcript=parent).agent_type, OTHER)
+
+    def test_unreadable_sidecar_of_the_parent_session_keeps_its_reason(self):
+        _, parent = self.write_profile_sidecar("flat", raw="{not json")
+        self.assertEqual(self.resolve(transcript=parent).reason, "parse_error")
+
+    def test_session_search_starts_at_the_absolute_config_directory_else_at_the_home_one(self):
+        profile, _ = self.write_profile_sidecar("profile")
+        self.write_sidecar({"agentType": TEAMMATE, "customAgentType": REGISTERED})
+        rows = [(str(profile), OTHER), ("profile [x]", REGISTERED), ("", REGISTERED)]
+        for value, expected in rows:
+            with self.subTest(config_dir=value):
+                with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": value}):
+                    self.assertEqual(self.resolve().agent_type, expected)
 
     def test_unknown_type_in_the_sidecar_is_not_used(self):
         self.write_sidecar({"agentType": TEAMMATE, "customAgentType": "not-in-the-registry"})
@@ -181,6 +212,31 @@ class IsTeammateTest(SpawnTypeCase):
         )
         self.assertTrue(self.is_teammate(transcript=str(other_dir / "agent.jsonl")))
 
+    def find_cut_names(self):
+        """The names the resume listing gives this session, its one transcript ending on an open call."""
+        call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "toolu_1"}]}}
+        transcript = self.subagents / ("agent-%s.jsonl" % AGENT_ID)
+        transcript.write_text(json.dumps(call) + "\n", encoding="utf-8")
+        session = str(self.subagents.parent) + ".jsonl"
+        return cut_teammates.find_cut_teammates({"source": "resume", "transcript_path": session})[0]
+
+    def test_the_resume_listing_names_exactly_the_spawns_that_are_teammates(self):
+        teammate = b'{"taskKind": "in_process_teammate", "name": "seat-one"}'
+        padding = b" " * spawn_type.SIDECAR_MAX_BYTES
+        rows = [
+            ("teammate", teammate, "in_process_teammate", True),
+            ("one-shot subagent", b'{"taskKind": "subagent", "name": "seat-one"}', "in_process_teammate", False),
+            ("invalid UTF-8 in a value", teammate.replace(b"one", b"\xff"), "in_process_teammate", False),
+            ("over the size bound", teammate + padding, "in_process_teammate", False),
+            ("task kind the host renamed", teammate.replace(b"in_process", b"local"), "local_teammate", True),
+        ]
+        sidecar = self.write_sidecar({})
+        for label, raw, kind, expected in rows:
+            with self.subTest(label), unittest.mock.patch.object(spawn_type, "TEAMMATE_TASK_KIND", kind):
+                sidecar.write_bytes(raw)
+                self.assertIs(self.is_teammate(), expected)
+                self.assertEqual(self.find_cut_names(), [TEAMMATE] if expected else [])
+
 
 class BindAtStartTest(SpawnTypeCase):
     def test_registered_envelope_type_writes_no_record(self):
@@ -201,6 +257,18 @@ class BindAtStartTest(SpawnTypeCase):
         self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
         later = self.bind()
         self.assertEqual((later.agent_type, later.reason), ("", "enoent"))
+
+    def test_a_start_hook_that_finds_a_rival_record_at_its_write_follows_that_record(self):
+        self.write_sidecar({"agentType": TEAMMATE, "customAgentType": OTHER})
+        write_once = spawn_type._write_record_once
+
+        def write_after_rival(path, bound, reason):
+            write_once(path, REGISTERED, "")
+            return write_once(path, bound, reason)
+
+        with unittest.mock.patch.object(spawn_type, "_write_record_once", write_after_rival):
+            found = self.bind()
+        self.assertEqual((found.agent_type, found.source, found.verified), (REGISTERED, "record", True))
 
     def test_a_record_naming_an_unregistered_or_unsafe_type_is_not_followed(self):
         self.record().parent.mkdir(parents=True)

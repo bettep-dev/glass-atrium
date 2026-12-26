@@ -7,7 +7,7 @@ import {
   Disclosure, DisclosureChevron, EmptyState, FreshnessStamp, INITIAL_REGION_STATE, LAST_KNOWN_TEXT, Link,
   LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader, QuietButton, RefreshButton, RegionFailure,
   SectionLabel, SplitRow, Stack, StatNotes, StatRow, TONE_GLYPH, Table, TableCell, TableRow, ToneGlyph,
-  TypeScaleStyle, formatDecimal, formatInt, formatKstDay, formatKstFull, formatPct, formatRelativeTime,
+  TypeScaleStyle, formatDecimal, formatInt, formatKstDate, formatKstDay, formatKstFull, formatPct, formatRelativeTime,
   formatSpendMultiple, formatSpendSoFar, formatTokenCompact, formatUsdCompact, getChartImageProps, getChartReadout,
   getChartXAxisProps, getDisplayName, getFetchError, getHeldCause, getMoneyColumnFormat, getReadFailureCause,
   getRegionSummary, getRegionView, getRovingIndex, getRowFocusProps, getSourceFailures, getViewState, hasFieldValue,
@@ -363,7 +363,7 @@ function getLatestOutsideBandC(trendState) {
   return latest?.isAnomaly ? latest : null;
 }
 
-// The cost-timeseries response is `points` (keeps the old `rows` fallback) · state not loaded → empty array.
+// The cost-timeseries response is `points` (`rows` is the fallback) · state not loaded → empty array.
 function getTrendPoints(trendState) {
   if (trendState.status !== 'ready') return [];
   return trendState.data?.points ?? trendState.data?.rows ?? [];
@@ -621,7 +621,7 @@ function getDaySpanC(days) {
   return `${days} days`;
 }
 
-// one sum, no reconciling clause → the list-price and recorded totals differ only by the window's edge-day cut (spec 44084 §9.2)
+// one sum, no reconciling clause → the list-price and recorded totals differ only by the window's edge-day cut
 function getCacheTotalNoteC({ listTotal, days }) {
   return `of ${formatUsdC(listTotal)} at list token prices, last ${getDaySpanC(days)}.`;
 }
@@ -650,7 +650,7 @@ function buildStatC(stat) {
   return { key: stat.key, label: stat.label, value, context: note ? <span title={note}><DayTokens>{note}</DayTokens></span> : null };
 }
 
-// a failed read states its cause under Not loaded (spec 44084 §2.2) — the notice carries the next step
+// a failed read states its cause under Not loaded — the notice carries the next step
 function getStatContextNoteC(stat) {
   if (stat.status === 'ready') return stat.hint || null;
   if (stat.status !== 'error') return getStatNote(stat.status, stat.unavailableNote);
@@ -1295,7 +1295,7 @@ function ModelCostCard({ state, days, failures, onRetry }) {
   const [isShowingAll, setShowingAll] = useStateC(false);
 
   const rows = state.status === 'ready' ? (state.data?.rows ?? []) : [];
-  // Real models missing from the price catalogue — makes the COUNT fallback distribution visible at card level (F28).
+  // Real models missing from the price catalogue — makes the COUNT fallback distribution visible at card level.
   // getTokenRate = exact + family-prefix → date-suffixed ids resolve to the family price, so only real misses count.
   const fallbackCount = rows.reduce(
     (s, r) => s + (!isUnattributedModel(r.model) && !getTokenRate(r.model) ? 1 : 0), 0);
@@ -1346,7 +1346,7 @@ function getListBudgetC(size) {
   return CARD_SLOTS[size].rowCount;
 }
 
-// Top-N real models + the rest rolled up as 'Other' (T-CST-3 — NOT pie). Unattributed/unknown-price rows sort by cost desc
+// Top-N real models + the rest rolled up as 'Other' (never a pie). Unattributed/unknown-price rows sort by cost desc
 // in the same pool as normal real models → everything outside the top N is summed into one Other bucket — N = card row budget, never exceeded.
 function rollupModelRows(modelRows, topN) {
   const sorted = modelRows.slice().sort((a, b) => b.cost_usd - a.cost_usd);
@@ -1491,7 +1491,7 @@ function getModelTokenDetail(r) {
 
 // Per-model category USD contribution (sub-bar · computeCategoryCostRows input) — distributed weighted by price (tokens × rate/1M).
 // A token COUNT ratio ignores the price gap between categories (output vs cache_read ~50x) → understates output → corrected by price weighting.
-// Model with unknown price (no catalogue key) → rate=1 = COUNT ratio fallback + rateFallback marking (blocks a silent degrade, F28).
+// Model with unknown price (no catalogue key) → rate=1 = COUNT ratio fallback + rateFallback marking (blocks a silent degrade).
 function buildModelCostRows(rows) {
   return mergeUnattributedRowsC(rows.map((r) => {
     const inputN  = Number(r.input_tokens) || 0;
@@ -1554,9 +1554,6 @@ function mergeUnattributedRowsC(modelRows) {
   return [...modelRows.filter((r) => !r.unattributed), merged];
 }
 
-// Decision C2 (chart → table switch KEEP) removed ModelCostChart / ModelCostTooltipC — per-model cost is
-// handled by the ModelCostBody table (share bars are scannable). Recharts is still used by other charts.
-
 function CacheHitBody({ state, days, failures, onRetry }) {
 
   if (getRegionView(state) === 'loading') {
@@ -1574,7 +1571,7 @@ function CacheHitBody({ state, days, failures, onRetry }) {
 
   // Header summary = pooled hit rate — Σcache_read / Σ(input+cache_read).
   // A mean of daily rates weights low-traffic days the same as high-traffic days and distorts →
-  // corrected with a sample-weighted pool (A5). Same basis as the server's per-day denominator (input+cache_read).
+  // corrected with a sample-weighted pool. Same basis as the server's per-day denominator (input+cache_read).
   const totalCacheRead = rows.reduce((s, r) => s + (Number(r.total_cache_read) || 0), 0);
   const totalInputAll  = rows.reduce((s, r) => s + (Number(r.total_input) || 0), 0);
   const pooledDenominator = totalInputAll + totalCacheRead;
@@ -2087,8 +2084,10 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
 }
 
 // Day-granular event date → whole days only; an hour count would claim precision the row lacks.
+// Both sides are day keys of the display zone (the server's day bucket) → their distance is a whole number of days.
 function getDaysAgoText(eventDate) {
-  const days = Math.floor((Date.now() - new Date(eventDate).getTime()) / 86400000);
+  const today = formatKstDate(new Date().toISOString());
+  const days = (Date.parse(today) - Date.parse(eventDate)) / 86400000;
   if (!Number.isFinite(days)) return eventDate;
   return days <= 0 ? 'today' : `${days}d ago`;
 }
@@ -2335,7 +2334,7 @@ function getSessionTurnStat(turns, sessionPopulation) {
   return { label, value, context };
 }
 
-// Primary metric = turns per session (SUM per session → AVG, server aggregate) — for sizing the maxTurns budget (F29).
+// Primary metric = turns per session (SUM per session → AVG, server aggregate) — for sizing the maxTurns budget.
 // The per-event average is demoted to a skew-sensitive secondary metric.
 function TurnAggregateRow({ turns, sessionPopulation }) {
   const stats = [

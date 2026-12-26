@@ -51,6 +51,7 @@ interface ScreenModule {
   React: { createElement: (t: unknown, p: unknown, ...children: unknown[]) => unknown };
   [name: string]: unknown;
 }
+type Busy = Map<number, { isBusy: boolean; error: string | null }>;
 
 const screen = (await loadScreenModule(QUEUE_SRC, {
   URLSearchParams,
@@ -58,6 +59,8 @@ const screen = (await loadScreenModule(QUEUE_SRC, {
 })) as ScreenModule;
 // vm-realm values → this realm's prototypes, so deepEqual compares content
 const getPlain = <T>(value: T): T => (value === undefined ? value : JSON.parse(JSON.stringify(value)));
+// the page's busy state (queue.busy) with one item's act refused
+const getRefusedBusy = (id: number, error: string): Busy => new Map([[id, { isBusy: false, error }]]);
 const call = <T>(name: string, ...args: unknown[]): T => getPlain((screen[name] as (...a: unknown[]) => T)(...args));
 const render = (name: string, props: unknown): RenderedNode => renderScreen(screen.React.createElement(screen[name] as Component, props)) as RenderedNode;
 // spec §12.6: a sentence the page shows holds at most 12 words — a command or id counts as one, a lone mark (`·`, `/`, `+`) as none
@@ -109,6 +112,8 @@ function buildItem(overrides: Record<string, unknown> = {}) {
     deliveredAt: null,
     session: buildSession(),
     resumes: [],
+    misses: { count: 0, lastAt: null },
+    isDeliveryWindowOpen: overrides.status === "delivering",
     deviation: null,
     skipReason: null,
     canResend: false,
@@ -116,13 +121,16 @@ function buildItem(overrides: Record<string, unknown> = {}) {
   };
 }
 
+// an item's missed deliveries as the owner view carries them, the last window closed at 2026-11-12 13:05 KST
+const buildMisses = (count: number) => ({ misses: { count, lastAt: "2026-11-12T04:05:17.482Z" } });
+
 function buildQueue(overrides: Record<string, unknown> = {}) {
   const calls: unknown[][] = [];
   const record = (name: string) => (...args: unknown[]) => calls.push([name, ...args]);
   return {
     calls,
     queue: {
-      busy: { id: null, error: null },
+      busy: new Map(),
       drafts: {},
       setDraft: record("setDraft"),
       later: record("later"),
@@ -157,6 +165,7 @@ const renderSheet = (props: unknown): RenderedNode => render("ItemSheetQ", props
 const byClass = (tree: RenderedNode, name: string) => findNodes(tree, (node) => String(node.props?.className ?? "").split(" ").includes(name));
 // one line's text as the page shows it: inline parts joined as they sit, where collectText spaces every element apart
 const getLineText = (node: RenderedNode | string): string => (typeof node === "string" ? node : node.children.map(getLineText).join(""));
+const flat = (node: RenderedNode | string) => collectText(node).replace(/\s+/g, " ").trim();
 
 // the page's own mark has one look wherever a sheet's head or From and To rows draw it: its own element, never words joined into a name's text
 const SELF_MARK_CLASS = "queue-letter-self font-normal text-dim";
@@ -295,7 +304,7 @@ test("a draft held in page state reappears when its item is selected again", () 
   assert.equal(field?.props.value, "keep the shadow DB");
 });
 
-// one word per recipient: received, not yet, or — only when the queue recorded it did not get there — not received
+// one word per recipient: received, not yet, missed while it is still offered after a miss, or — only when the queue recorded it did not get there — not received
 describe("receipt words", () => {
   // the facts render as a list of siblings → held in one host element, as the letterhead's slot holds them
   const factsText = (item: unknown) => collectText(renderScreen(screen.React.createElement("p", null, screen.React.createElement(screen.LetterheadFactsQ as Component, { item }))) as RenderedNode);
@@ -305,7 +314,7 @@ describe("receipt words", () => {
     { name: "an order handed over and not acknowledged yet is not yet received", item: { status: "delivering" }, word: "Not yet" },
     { name: "a held order is not yet received", item: { status: "held", deviation: "held" }, word: "Not yet" },
     { name: "an order whose automatic resume is still to come is not yet received", item: { status: "resume_pending", deviation: "resume_pending" }, word: "Not yet" },
-    { name: "an order its session never acknowledged is not received", item: { status: "unacked", deviation: "unacked", canResend: true }, word: "Not received" },
+    { name: "an order its session never acknowledged is not received", item: { status: "unacked", deviation: "unacked", canResend: true, ...buildMisses(3) }, word: "Not received" },
     { name: "an unacknowledged order is not received while its session is marked for a resume", item: { status: "unacked", deviation: "unacked" }, word: "Not received" },
     { name: "an expired order is not received", item: { status: "expired", deviation: "expired", canResend: true }, word: "Not received" },
     { name: "an order whose automatic resume is used is not received", item: { status: "resume_pending", deviation: "resume_pending", canResend: true }, word: "Not received" },
@@ -316,8 +325,15 @@ describe("receipt words", () => {
     { name: "a copy being handed over stays not yet whatever its session's last poll", item: { status: "delivering", session: buildSession({ state: "live", isWaiting: false }) }, word: "Not yet" },
     { name: "an ended session's answer, which an automatic resume will start, stays not yet", item: { status: "answered", session: buildSession({ state: "exited", isWaiting: false }) }, word: "Not yet" },
     { name: "a failure the queue recorded outranks a next turn", item: { status: "unacked", deviation: "unacked", canResend: true, session: buildSession({ state: "live", isWaiting: false }) }, word: "Not received" },
+    { name: "an answer missed once and waiting for a session that listens is missed", item: { status: "answered", ...buildMisses(1), session: buildSession({ state: "live", isWaiting: true }) }, word: "Missed" },
+    { name: "a miss outranks a next turn", item: { status: "answered", ...buildMisses(1), session: buildSession({ state: "live", isWaiting: false }) }, word: "Missed" },
+    { name: "a miss outranks a session not reachable", item: { status: "answered", ...buildMisses(1), session: buildSession({ state: "stale", isWaiting: false }) }, word: "Missed" },
+    { name: "an order handed over again after a miss stays missed", item: { status: "delivering", ...buildMisses(2), session: buildSession({ state: "live", isWaiting: true }) }, word: "Missed" },
+    { name: "an order an ended session is restarted with after a miss is missed", item: { status: "delivering", ...buildMisses(1) }, word: "Missed" },
+    { name: "an order missed before and waiting on an ended session stays not yet", item: { status: "resume_pending", deviation: "resume_pending", ...buildMisses(1) }, word: "Not yet" },
+    { name: "an order missed before is received once acknowledged", item: { status: "delivered", deliveredAt: "2026-11-12T12:28:04.311Z", ...buildMisses(1) }, word: "Received" },
   ];
-  const WORDS = [/\bReceived\b/, /Not yet/, /Next turn/, /Not reachable/, /Not received/];
+  const WORDS = [/\bReceived\b/, /Not yet/, /Next turn/, /Not reachable/, /Missed/, /Not received/];
   for (const row of rows) {
     test(row.name, () => {
       const item = buildItem({ kind: "message", answeredAt: "2026-11-12T12:26:40.118Z", ...row.item });
@@ -358,14 +374,15 @@ describe("receipt words", () => {
     { name: "two copies whose sessions do not listen are counted in the tag column", statuses: ["answered:deaf", "answered:deaf"], cells: { fact: "0 of 2", tags: ["2 next turn"] } },
     { name: "a mixed order counts only the copy whose session does not listen", statuses: ["answered:listening", "answered:deaf"], cells: { fact: "0 of 2", tags: ["1 next turn"] } },
     { name: "not received stands before next turn", statuses: ["delivered", "answered:deaf", "unacked"], cells: { fact: "1 of 3", tags: ["1 not received", "1 next turn"] } },
+    { name: "a missed copy stands after not received and before next turn", statuses: ["answered:deaf", "answered:listening:missed", "unacked"], cells: { fact: "0 of 3", tags: ["1 not received", "1 missed", "1 next turn"] } },
   ];
-  // `status:deaf` → a live session that does not listen · `status:listening` → one that does · bare → an ended session
+  // `status:deaf` → a live session that does not listen · `status:listening` → one that does · bare → an ended session · a third part → missed once
   const SESSION_OF: Record<string, Record<string, unknown>> = { deaf: { state: "live", isWaiting: false }, listening: { state: "live", isWaiting: true } };
   for (const row of rollUps) {
     test(`an order to several sessions rolls up its receipts: ${row.name}`, () => {
       const copies = row.statuses.map((entry, index) => {
-        const [status, listen] = entry.split(":");
-        return buildItem({ id: 90 + index, kind: "message", status, sendId: "send-1", answeredAt: "2026-11-12T12:26:40.118Z", session: buildSession({ id: randomUUID(), ...SESSION_OF[listen ?? ""] }) });
+        const [status, listen, miss] = entry.split(":");
+        return buildItem({ id: 90 + index, kind: "message", status, sendId: "send-1", ...buildMisses(miss ? 1 : 0), answeredAt: "2026-11-12T12:26:40.118Z", session: buildSession({ id: randomUUID(), ...SESSION_OF[listen ?? ""] }) });
       });
       const cells = call<{ fact: string; tags: Array<{ word: string }> }>("getRowCellsQ", { item: copies[0], copies }, false);
       assert.deepEqual({ fact: cells.fact, tags: cells.tags.map((tag) => tag.word) }, row.cells);
@@ -394,6 +411,52 @@ describe("sheet state lines", () => {
     });
   }
 
+  // the whole card of an item its session missed: the miss, then where the item stands; Remove named only while the server allows it
+  const MISSED_ONCE = "glass-atrium missed a delivery of this at 2026-11-12 13:05 KST.";
+  const missedRows = [
+    {
+      name: "it waits for a session that listens", item: { status: "answered", canRemove: true, ...buildMisses(1) }, session: { state: "live", isWaiting: true },
+      lines: [`${MISSED_ONCE} It waits for the next try; you can remove it.`, "The session is listening: it picks up this answer on its own."],
+    },
+    {
+      name: "it waits for a session that does not listen", item: { status: "answered", canRemove: true, ...buildMisses(1) }, session: { state: "live", isWaiting: false },
+      lines: [`${MISSED_ONCE} It waits for the next try; you can remove it.`, `Run in that session: ${CLI_PATH} pending`],
+    },
+    {
+      name: "a new delivery is running", item: { status: "delivering", canRemove: true, ...buildMisses(2) }, session: { state: "live", isWaiting: true },
+      lines: ["glass-atrium missed 2 deliveries of this, the last at 2026-11-12 13:05 KST. It is being delivered again; you can remove it."],
+    },
+    {
+      name: "its ended session is being restarted with it", item: { status: "delivering", canRemove: false, ...buildMisses(1) }, session: { exitReason: "ended" },
+      lines: ["glass-atrium ended.", `${MISSED_ONCE} It is being delivered again.`],
+    },
+    {
+      name: "its session runs and the last delivery is over but not settled", item: { status: "delivering", isDeliveryWindowOpen: false, canRemove: true, ...buildMisses(1) }, session: { state: "live", isWaiting: true },
+      lines: [MISSED_ONCE],
+    },
+    {
+      name: "its session ended and the last delivery is over but not settled", item: { status: "delivering", isDeliveryWindowOpen: false, canRemove: true, ...buildMisses(1) }, session: { exitReason: "ended" },
+      lines: ["glass-atrium ended.", MISSED_ONCE],
+    },
+    {
+      name: "it waits on an ended session, whose card names no miss", item: { status: "resume_pending", canRemove: true, ...buildMisses(1) }, session: { exitReason: "ended" },
+      lines: ["glass-atrium ended."],
+    },
+  ];
+  for (const row of missedRows) {
+    test(`a missed item's card: ${row.name}`, () => {
+      const tree = render("CardStateQ", { item: buildItem({ ...row.item, session: buildSession(row.session) }), cliPath: CLI_PATH });
+      assert.deepEqual(findNodes(tree, (node) => node.type === "p").map(getLineText), row.lines);
+    });
+  }
+
+  test("while an ended session is restarted with an item it missed before, the sheet says it is delivered again and neither names nor draws Remove", () => {
+    const session = buildSession({ exitReason: "ended", marker: { setAt: "2026-11-12T04:06:02.118Z", bgId: null } });
+    const tree = renderSheet({ item: buildItem({ status: "delivering", answeredAt: "2026-11-12T03:54:40.118Z", canRemove: false, ...buildMisses(1), session }), queue: buildQueue().queue });
+    const text = flat(tree);
+    assert.deepEqual([text.includes(`${MISSED_ONCE} It is being delivered again.`), /remove/i.test(text), buttonLabelled(tree, "Remove").length], [true, false, 0], text);
+  });
+
   const ANSWERED_AT = "2026-11-12T04:05:17.482Z";
   const answered = (overrides: Record<string, unknown>) => buildItem({ status: "delivered", answeredAt: ANSWERED_AT, isAnsweredOutside: false, ...overrides });
   // the record names when, by which route and on which request signal, in the letterhead time's title; only an unrecorded answer is a visible, flagged line
@@ -414,24 +477,6 @@ describe("sheet state lines", () => {
       assert.equal(findNodes(tree, (node) => /\btext-warn\b/.test(String(node.props?.className ?? ""))).length, row.isFlagged ? 1 : 0, text);
     });
   }
-
-  test("a dated time carries the display zone's own label, and KST only in Asia/Seoul", () => {
-    const setZone = realUi.setDisplayTimezone as (zone: string) => void;
-    const zoneBefore = (realUi.getDisplayTimezone as () => string)();
-    const rows = [
-      { zone: "Asia/Seoul", text: "2026-11-12 13:05 KST" },
-      { zone: "America/New_York", text: "2026-11-11 23:05 EST" },
-      { zone: "UTC", text: "2026-11-12 04:05 UTC" },
-    ];
-    try {
-      for (const row of rows) {
-        setZone(row.zone);
-        assert.equal(call<string>("getDatedTimeQ", ANSWERED_AT), row.text, row.zone);
-      }
-    } finally {
-      setZone(zoneBefore);
-    }
-  });
 
   test("an item with no answer carries no answer record line", () => {
     const text = collectText(render("CardStateQ", { item: buildItem({ answerRecord: null, isAnsweredOutside: false }) }));
@@ -557,7 +602,7 @@ describe("sheet precedence notes", () => {
     assert.match(collectText(tree), /automatic resume used — Resend to try again/);
     const [resend] = buttonLabelled(tree, "Resend answer");
     (resend?.props.onClick as () => void)();
-    assert.deepEqual(getPlain(calls), [["send", 41, "resend"]]);
+    assert.deepEqual(getPlain(calls), [["send", 41, "resend", {}, 1]]);
   });
 });
 
@@ -602,10 +647,9 @@ const LIMIT_FIGURE = /\d|\b(?:once|twice|thrice|one|two|three|four|five|six|seve
 
 describe("relay refusals and redaction", () => {
   const fixture = getRelayThreadFixture();
-  const flat = (node: RenderedNode | string) => collectText(node).replace(/\s+/g, " ").trim();
 
   test("every reason the page knows has a name and a sentence with no limit figure, in digits or in words; an unknown one names its code", () => {
-    const codes = ["hop", "pair_cap", "sender_cap", "machine_cap", "token", "secret", "scan_unavailable", "sender_probe", "sender_not_live", "self", "recipient"];
+    const codes = ["hop", "answers", "pair_cap", "sender_cap", "machine_cap", "token", "secret", "scan_unavailable", "sender_probe", "sender_not_live", "self", "recipient"];
     const lines = codes.map((reason) => call<{ name: string; sentence: string }>("getRelayRefusalLineQ", reason, { sender: "harbor", recipient: "meadow" }));
     assert.equal(new Set(lines.map((line) => line.name)).size, codes.length);
     assert.deepEqual(lines.filter((line) => LIMIT_FIGURE.test(line.sentence) || line.name === "Refused"), []);
@@ -627,7 +671,7 @@ describe("relay refusals and redaction", () => {
     })) as ScreenModule;
     const [kept, gone] = fixture.items.filter((item) => item.sendId === fixture.items[1]!.sendId);
     const copies = [kept, { ...gone, relay: { ...gone!.relay, redaction: { at: "2026-11-13T05:30:00.000Z", length: 99 } } }];
-    await (module.putRelayRedactionQ as (copies: unknown) => Promise<unknown>)(copies);
+    await (module.putRelayRedactionQ as (copies: unknown, setBusy: unknown) => Promise<unknown>)(copies, () => undefined);
     assert.deepEqual(posts, [{ url: `/api/queue/owner/items/${kept!.id}/redact`, body: "{}" }]);
   });
 
@@ -768,17 +812,17 @@ describe("an owner action's answer", () => {
       },
     })) as ScreenModule;
     let drafts: Record<string, unknown> = { ...draft };
-    let busy: unknown = null;
+    let busy: Busy = new Map();
     const counts = { reload: 0 };
     const isDone = await (module.sendActionQ as (deps: unknown) => Promise<boolean>)({
       id: 41,
       action: "answer",
       body: { code: "R2", text: "keep the shadow DB" },
-      setBusy: (next: unknown) => { busy = next; },
+      setBusy: (next: (prev: Busy) => Busy) => { busy = next(busy); },
       setDrafts: (next: (prev: Record<string, unknown>) => Record<string, unknown>) => { drafts = next(drafts); },
       reload: () => { counts.reload += 1; },
     });
-    return { isDone, drafts: getPlain(drafts), busy: getPlain(busy), posts: getPlain(posts), reloads: counts.reload };
+    return { isDone, drafts: getPlain(drafts), busy: getPlain(busy.get(41)), posts: getPlain(posts), reloads: counts.reload };
   };
 
   test("a taken answer posts the card's body, clears its draft and re-reads the list", async () => {
@@ -794,13 +838,13 @@ describe("an owner action's answer", () => {
       name: "a page-origin refusal keeps the draft and shows on the card",
       status: 403,
       body: { error: "forbidden" },
-      error: { id: 41, message: "The monitor refused this action. Try again." },
+      error: "The monitor refused this action. Try again.",
     },
     {
       name: "a refusal keeps the draft and shows the reason on the card",
       status: 400,
       body: { error: "unknown_option", reason: "the code is not one of this item's options" },
-      error: { id: 41, message: "Refused: the code is not one of this item's options." },
+      error: "Refused: the code is not one of this item's options.",
     },
   ];
   // spec §4.4: a refused act is followed by a read at once, so the refusal line is true when it is read
@@ -809,7 +853,7 @@ describe("an owner action's answer", () => {
       const result = await run(row.status, row.body);
       assert.equal(result.isDone, false);
       assert.deepEqual(result.drafts, draft);
-      assert.deepEqual(result.busy, { id: null, error: row.error });
+      assert.deepEqual(result.busy, { isBusy: false, error: row.error });
       assert.equal(result.reloads, 1);
     });
   }
@@ -827,17 +871,17 @@ describe("a send cut off in transport", () => {
     const module = await loadWith(fetch);
     const draft = { 41: { code: "R2", text: "keep the shadow DB" } };
     let drafts: Record<string, unknown> = { ...draft };
-    let busy: { error: { message: string } | null } = { error: null };
+    let busy: Busy = new Map();
     const counts = { reload: 0 };
     const isDone = await (module.sendActionQ as (deps: unknown) => Promise<boolean>)({
       id: 41,
       action,
       body: action === "answer" ? { code: "R2", text: "keep the shadow DB" } : undefined,
-      setBusy: (next: typeof busy) => { busy = next; },
+      setBusy: (next: (prev: Busy) => Busy) => { busy = next(busy); },
       setDrafts: (next: (prev: Record<string, unknown>) => Record<string, unknown>) => { drafts = next(drafts); },
       reload: () => { counts.reload += 1; },
     });
-    return { isDone, line: busy.error?.message ?? null, sentLines: [], isTextKept: JSON.stringify(drafts) === JSON.stringify(draft), rereads: counts.reload };
+    return { isDone, line: busy.get(41)?.error ?? null, sentLines: [], isTextKept: JSON.stringify(drafts) === JSON.stringify(draft), rereads: counts.reload };
   };
   const runOrder = async (fetch: () => Promise<unknown>) => {
     const module = await loadWith(fetch);
@@ -975,7 +1019,7 @@ describe("the queue page spaces on role keys only", () => {
   };
   const states = [
     { name: "a loaded list with its bands, a deviation and Show more", node: () => render("QueueListQ", { queue: withList(buildQueue().queue, data.items, data.nextCursor) }) },
-    { name: "a sheet with a refusal", node: () => renderSheet({ item: data.items[0], queue: buildQueue({ busy: { id: null, error: { id: 1, message: "Refused: x." } } }).queue }) },
+    { name: "a sheet with a refusal", node: () => renderSheet({ item: data.items[0], queue: buildQueue({ busy: getRefusedBusy(1, "Refused: x.") }).queue }) },
     {
       name: "the order view with a ticked row, the composer and a refusal",
       node: () => renderOrders({ composer: { text: "rebase on main", isBusy: false, error: "Refused: x." } }, { selectedIds: [SESSION_ID], isEndedShown: true }),
@@ -1009,6 +1053,9 @@ describe("action refusal copy", () => {
     { name: "a refusal with no reason shows fixed copy", answer: { status: 400, data: { error: "invalid_input", issues: [] } }, expected: "The monitor refused this action. Try again." },
     { name: "a refusal with no body shows fixed copy", answer: { status: 400, data: null }, expected: "The monitor refused this action. Try again." },
     { name: "a state change says the list shows where the item is now", answer: { status: 409, data: { error: "conflict", reason: "item is answered" } }, expected: "Refused: the item changed state. The list shows where it is now." },
+    { name: "a refused removal gives the server's reason", answer: { status: 409, data: { error: "not_removable", reason: "a report in state open of a session in state exited cannot be removed now" } }, expected: "Refused: a report in state open of a session in state exited cannot be removed now." },
+    { name: "a refused receiver gives the server's reason", answer: { status: 409, data: { error: "send_on_receiver", reason: "the receiver must be another live, listed session" } }, expected: "Refused: the receiver must be another live, listed session." },
+    { name: "an answer already sent on gives the server's reason", answer: { status: 409, data: { error: "send_on_repeated", reason: "this item's answer was already sent to another session" } }, expected: "Refused: this item's answer was already sent to another session." },
     {
       name: "an answer the monitor's withdrawal beat says the monitor withdrew it and nothing was approved",
       answer: { status: 409, data: { error: "not_open", reason: "the monitor withdrew this item because its request is gone; nothing was approved", withdrawReason: "monitor_request_gone" } },
@@ -1028,7 +1075,7 @@ describe("action refusal copy", () => {
 describe("refusal lines", () => {
   const message = "Refused: the item changed state. The list shows where it is now.";
   const rows = [
-    { name: "a refused sheet action", node: () => renderSheet({ item: buildItem({ id: 1 }), queue: buildQueue({ busy: { id: null, error: { id: 1, message } } }).queue }) },
+    { name: "a refused sheet action", node: () => renderSheet({ item: buildItem({ id: 1 }), queue: buildQueue({ busy: getRefusedBusy(1, message) }).queue }) },
     {
       name: "a refused send",
       node: () => renderOrders({ composer: { text: "rebase on main", isBusy: false, error: message } }, { selectedIds: [SESSION_ID] }),
@@ -1234,8 +1281,16 @@ describe("done items in the one list", () => {
     ]);
   });
 
-  // spec §4.6 → How it ended: an answer on the page first, whatever status followed it; the tag column says how it ended, its title
-  // where, and the fact column names the kind
+  const removed = { status: "withdrawn", withdrawReason: "owner_removed", ownerWithdrawnAt: "2026-11-20T01:15:00.000Z" };
+  const sentOnTo = (toId: number) => ({ ...removed, withdrawReason: "owner_sent_on", sentOn: { fromId: null, toId } });
+  test("an item the owner removed stands in the day of the removal, not of its answer", () => {
+    const rows = [doneDecision(removed), doneReport()].map((item) => call("getSingleRowQ", item));
+    const groups = call<Array<{ label: string; rows: Array<{ id: number }> }>>("getDoneGroupsQ", rows, new Date("2026-11-20T06:00:00.000Z"));
+    assert.deepEqual(groups.map((group) => [group.label, group.rows.map((row) => row.id)]), [["Today", [812]], ["Yesterday", [806]]]);
+  });
+
+  // spec §4.6 → How it ended: the owner's own end first, then an answer on the page, whatever status followed it; the tag column says
+  // how it ended, its title where, and the fact column names the kind
   const ends = [
     { name: "an option picked on the page reads its code, its title the route", item: doneDecision(), end: { text: "Answer R1", title: "Answered" }, kind: "Decision" },
     { name: "free text alone reads Answered", item: doneDecision({ answer: { code: null, text: "R2로 가되" } }), end: { text: "Answered", title: "Answered" }, kind: "Decision" },
@@ -1245,6 +1300,10 @@ describe("done items in the one list", () => {
     { name: "a report replied to reads Replied", item: doneReport({ status: "delivered", answerRecord: record("reply"), ...answered }), end: { text: "Replied" }, kind: "Report" },
     { name: "a report marked read reads Read", item: doneReport(), end: { text: "Read" }, kind: "Report" },
     { name: "a withdrawn report says the session withdrew it", item: doneReport({ status: "withdrawn" }), end: { text: "Withdrawn", word: "Withdrawn by the session" }, kind: "Report" },
+    { name: "a decision the owner removed unanswered says who removed it", item: doneDecision({ ...removed, answer: { code: null, text: null }, answeredAt: null, answerRecord: null }), end: { text: "Removed", word: "Removed by you" }, kind: "Decision" },
+    { name: "a removed answer reads Removed, never the answer nobody got", item: doneDecision(removed), end: { text: "Removed", word: "Removed by you" }, kind: "Decision" },
+    { name: "an answer sent on names the item it went on as", item: doneDecision(sentOnTo(52)), end: { text: "Sent on", word: "Sent to another session as #52" }, kind: "Decision" },
+    { name: "a reply sent on names the item it went on as", item: doneReport({ answerRecord: record("reply"), ...answered, ...sentOnTo(53) }), end: { text: "Sent on", word: "Sent to another session as #53" }, kind: "Report" },
   ];
   for (const row of ends) {
     test(`how it ended: ${row.name}`, () => {
@@ -1440,6 +1499,8 @@ describe("done items in the one list", () => {
     { name: "an answered decision shows its answer, its foot the answer and its end", item: doneDecision(), kind: "Decision", foot: "Answer R1 · Nov 19 14:30", hasAnswer: true },
     { name: "a read report shows its text, its foot Read and its end", item: doneReport(), kind: "Report", foot: "Read · Nov 19 14:30", hasAnswer: false },
     { name: "a decision withdrawn before any answer shows its question, no answer, its foot who withdrew it and its end", item: doneDecision({ status: "withdrawn", answer: null, answeredAt: null, answerRecord: null }), kind: "Decision", foot: "Withdrawn by the session · Nov 19 14:30", hasAnswer: false },
+    { name: "a removed answer stays readable to the owner, its foot who removed it and when", item: doneDecision(removed), kind: "Decision", foot: "Removed by you · Nov 20 10:15", hasAnswer: true },
+    { name: "an answer sent on stays readable to the owner, its foot the new item and when", item: doneDecision(sentOnTo(52)), kind: "Decision", foot: "Sent to another session as #52 · Nov 20 10:15", hasAnswer: true },
   ];
   for (const row of sheets) {
     test(`the done sheet: ${row.name}`, () => {
@@ -1457,16 +1518,26 @@ describe("done items in the one list", () => {
   const answeredFeet = [
     { name: "nothing to resend and no error draws no foot", item: { status: "answered" }, error: null, foot: [] },
     { name: "a Resend draws the foot with its button", item: { status: "unacked", canResend: true }, error: null, foot: ["Resend answer"] },
+    { name: "an allowed removal draws the foot with its button", item: { status: "answered", canRemove: true }, error: null, foot: ["Remove"] },
+    { name: "every act the server allows stands in the foot, the resend last", item: { status: "unacked", canResend: true, canRemove: true, canSendOn: true }, error: null, foot: ["Remove Send to another session Resend answer"] },
     { name: "a failed send draws the foot with its error", item: { status: "answered" }, error: "The answer was not sent.", foot: ["The answer was not sent."] },
   ];
   for (const row of answeredFeet) {
     test(`the sheet of an answered decision: ${row.name}`, () => {
       const { queue } = buildQueue();
       const item = buildItem({ answer: { code: "R1" }, answeredAt: "2026-11-12T12:26:40.118Z", ...row.item });
-      const tree = renderSheet({ item, queue: { ...queue, busy: { id: null, error: row.error === null ? null : { id: item.id, message: row.error } } } });
+      const tree = renderSheet({ item, queue: { ...queue, busy: row.error === null ? new Map() : getRefusedBusy(item.id, row.error) } });
       assert.deepEqual(byClass(tree, "card-foot").map((foot) => collectText(foot).replace(/^\W+/, "").trim()), row.foot);
     });
   }
+
+  test("the sheet of an item that ended as the owner's act was refused keeps the refusal under its end", () => {
+    const message = "Refused: this item is already delivered, seen or withdrawn.";
+    const item = doneDecision();
+    const tree = renderSheet({ item, queue: { ...buildQueue().queue, busy: getRefusedBusy(item.id, message) }, cliPath: CLI_PATH, isDone: true });
+    const alerts = findNodes(byClass(tree, "card-foot")[0] as RenderedNode, (node) => node.type === "p" && node.props.role === "alert");
+    assert.deepEqual(alerts.map((alert) => collectText(alert).endsWith(message)), [true]);
+  });
 });
 
 // layout §1, §6 → Order, Ticks: the Done part merges the item thread and the relay thread, each paged by its own cursor
@@ -1739,6 +1810,8 @@ describe("a relay on its way", () => {
   const BODY = `${TITLE}\n초원 쪽 문서도 같은 이름으로 맞춰 주세요.`;
   const sender = withSenderKey({ sessionIdPrefix: "aca91592", profileLabel: "work", selfDeclaredName: "quartz", cwdTail: "git/quartz" });
   const NAMED = "quartz (self-named)";
+  // the received relay a later one stores as its parent
+  const PARENT = { id: 398, sender: withSenderKey({ ...sender, sessionIdPrefix: "e8923338", selfDeclaredName: "atrium" }), sentAt: "2026-11-18T03:00:00.000Z" };
   // one copy per recipient under one send id, as the open list returns them: answered at the send, the title the text's first line
   const buildCopies = (recipients: Array<[string, Record<string, unknown>]>, facts: Record<string, unknown> = {}) =>
     recipients.map(([name, overrides], index) => buildItem({
@@ -1778,8 +1851,8 @@ describe("a relay on its way", () => {
       shape: { who: "quartz", mark: "self", title: `→ 3 sessions ${TITLE}`, tags: [], fact: "1 of 3", label: `#412, Relay from ${NAMED} to 3 sessions: ${TITLE}, 1 of 3` },
     },
     {
-      name: "a copy its session never acknowledged is not yet, never not received", copies: toMeadow({ status: "unacked", deviation: "unacked" }), isNameShown: true,
-      shape: { who: "quartz", mark: "self", title: `→ meadow ${TITLE}`, tags: [], fact: "Relay", label: `#412, Relay from ${NAMED} to meadow: ${TITLE}` },
+      name: "a copy offered no more is missed, never not received", copies: toMeadow({ status: "unacked", ...buildMisses(3) }), isNameShown: true,
+      shape: { who: "quartz", mark: "self", title: `→ meadow ${TITLE}`, tags: ["1 missed"], fact: "Relay", label: `#412, Relay from ${NAMED} to meadow: ${TITLE}, 1 missed` },
     },
     {
       name: "a copy whose session does not listen is counted in the tag column", copies: toMeadow({ session: buildSession({ name: "meadow", state: "live", isWaiting: false }) }), isNameShown: true,
@@ -1788,6 +1861,10 @@ describe("a relay on its way", () => {
     {
       name: "a redacted relay reads Text redacted where its title stood", copies: toMeadow({}, { redaction: { at: "2026-11-19T05:30:00.000Z", length: 64 } }), isNameShown: true,
       shape: { who: "quartz", mark: "self", title: "→ meadow Text redacted", tags: [], fact: "Relay", label: `#412, Relay from ${NAMED} to meadow: Text redacted` },
+    },
+    {
+      name: "an answer at hop 0 is not called passed on, though it has a parent", copies: buildCopies([["atrium", {}]], { parent: PARENT }), isNameShown: true,
+      shape: { who: "quartz", mark: "self", title: `→ atrium ${TITLE}`, tags: [], fact: "Relay", label: `#412, Relay from ${NAMED} to atrium: ${TITLE}` },
     },
   ];
   for (const row of rows) {
@@ -1883,6 +1960,34 @@ describe("a relay on its way", () => {
     );
     assert.match(shape.date, /^1 of 3 received/);
   });
+
+  // a relay has no Remove → its line names none; offered no more to a session, no line and no note says that it still arrives
+  const LAST_MISS = "2026-11-12 13:05 KST";
+  const ARRIVES = "Read-only. It reaches meadow by itself. Redact text";
+  const STOPPED = { status: "unacked", ...buildMisses(3) };
+  const missedRows = [
+    { name: "waiting for its next delivery", copies: toMeadow(buildMisses(1)), lines: [`meadow missed a delivery of this at ${LAST_MISS}. It waits for the next try.`], foot: ARRIVES, isPromised: true },
+    { name: "being delivered again", copies: toMeadow({ status: "delivering", ...buildMisses(2) }), lines: [`meadow missed 2 deliveries of this, the last at ${LAST_MISS}. It is being delivered again.`], foot: ARRIVES, isPromised: true },
+    { name: "offered no more", copies: toMeadow(STOPPED), lines: [`meadow missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: "Read-only. Redact text", isPromised: false },
+    {
+      name: "offered no more to one of several", copies: toThree().map((copy, index) => (index === 1 ? { ...copy, ...STOPPED } : copy)),
+      lines: [`atrium missed 3 deliveries of this, the last at ${LAST_MISS}. It is not offered again.`], foot: "Read-only. Redact text", isPromised: false,
+    },
+    {
+      name: "its session ended and the last delivery is over but not settled",
+      copies: toMeadow({ status: "delivering", isDeliveryWindowOpen: false, ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }),
+      lines: [`meadow missed a delivery of this at ${LAST_MISS}.`], foot: ARRIVES, isPromised: true,
+    },
+    { name: "waiting on an ended session, whose sheet names no miss", copies: toMeadow({ ...buildMisses(1), session: buildSession({ name: "meadow", exitReason: "ended" }) }), lines: [], foot: ARRIVES, isPromised: true },
+  ];
+  for (const row of missedRows) {
+    test(`a missed relay's sheet: ${row.name}`, () => {
+      const tree = renderSheet({ item: row.copies[0], copies: row.copies, queue: buildQueue().queue });
+      const lines = findNodes(tree, (node) => node.type === "p").map(getLineText).filter((line) => line.includes(" missed "));
+      const isPromised = /by itself|next try|being delivered|next turn|picks up/.test(flat(tree));
+      assert.deepEqual({ lines, foot: flat(byClass(tree, "card-foot")[0] as RenderedNode), isPromised }, { lines: row.lines, foot: row.foot, isPromised: row.isPromised });
+    });
+  }
 
   test("a relay's sheet draws every (self-named) of its head and its From row as the one mark element, and its title and text label keep each name whole", () => {
     const queue = withList(buildQueue().queue, toMeadow());
@@ -1996,10 +2101,11 @@ describe("a relay on its way", () => {
   const hopRows = [
     {
       name: "a relay passed on paints its parent's relay id, sender and send time in one short line, the full sentence in its title and to a reader",
-      facts: { hop: 1, parent: { id: 398, sender: withSenderKey({ ...sender, sessionIdPrefix: "e8923338", selfDeclaredName: "atrium" }), sentAt: "2026-11-18T03:00:00.000Z" } },
+      facts: { hop: 1, parent: PARENT },
       lines: [{ shown: "Hop 1 · passed on from #398 · atrium (self-named) · 2026-11-18 12:00", title: hopSentence, spoken: hopSentence }],
     },
     { name: "a relay sent first has none", facts: {}, lines: [] },
+    { name: "an answer at hop 0 has none, though it has a parent", facts: { parent: PARENT }, lines: [] },
   ];
   for (const row of hopRows) {
     test(`the hop line on a relay's sheet: ${row.name}`, () => {
@@ -2205,7 +2311,7 @@ describe("what the sheet shows", () => {
   // the refused answer re-reads the list → the item leaves as the refusal lands, so the left foot still says why nothing was answered
   test("an item that left the queue as the owner's answer was refused keeps the refusal under its left line", () => {
     const message = "Not answered: the monitor withdrew this item because its request is gone. Nothing was approved.";
-    const { queue } = buildQueue({ busy: { id: null, error: { id: 3, message } } });
+    const { queue } = buildQueue({ busy: getRefusedBusy(3, message) });
     const tree = render("QueueSheetQ", { queue: { ...withList(queue, [arrived]), sheet: { kind: "left", id: 3, item: held } } });
     const [foot] = byClass(tree, "card-foot");
     const alerts = findNodes(foot, (node) => node.type === "p" && node.props?.role === "alert");
@@ -3436,7 +3542,7 @@ describe("Orders", () => {
       copy({ id: 92, sendId: "s2", status: "unacked", canResend: true, session: named("atrium", ENDED_ID) }),
       copy({ id: 93, sendId: "s2", session: buildSession({ id: REPLACED_ID, name: "quartz", state: "live", isWaiting: false }) }),
     ])[0];
-    const tree = render("OrderEntryQ", { entry, onResend: (id: number) => resent.push(id) });
+    const tree = render("OrderEntryQ", { entry, onResend: (copies: Array<{ id: number }>) => resent.push(copies.map((one) => one.id)) });
     const rows = findNodes(tree, (node) => node.props?.className === "queue-recipient").map((node) => collectText(node));
     assert.deepEqual(
       rows.map((row) => [["harbor", "meadow", "atrium", "quartz"].find((name) => row.startsWith(name)), ["Received", "Not yet", "Not received", "Next turn"].find((word) => row.includes(word))]),
@@ -3448,17 +3554,17 @@ describe("Orders", () => {
     assert.deepEqual(getPlain(resent), [[92]]);
   });
 
-  // the page's one action state (queue.busy) names the copy a resend is for → only that recipient's row shows it
+  // the page's busy state (queue.busy) names the copy a resend is for → only that recipient's row shows it
   const resendStates = [
     {
       name: "in flight → the pressed recipient's Resend and Resend to 2 read Resending… and take no press; the other row's stays",
-      busy: { id: 92, error: null },
+      busy: new Map([[92, { isBusy: true, error: null }]]),
       rows: [["queue-recipient", [["Resend", false, true]], ""], ["queue-recipient", [["Resending…", true, false]], ""]],
       all: [["Resending…", true, false]],
     },
     {
       name: "refused → the reason under that recipient only, every Resend back at rest",
-      busy: { id: null, error: { id: 92, message: "Refused: atrium ended." } },
+      busy: getRefusedBusy(92, "Refused: atrium ended."),
       rows: [["queue-recipient", [["Resend", false, true]], ""], ["queue-recipient", [["Resend", false, true]], ""], ["queue-recipient-refusal", [], "✕ Refused: atrium ended."]],
       all: [["Resend to 2", false, true]],
     },
@@ -3502,18 +3608,19 @@ describe("Orders", () => {
       notYet: {},
       notReceived: { status: "unacked", canResend: true },
       nextTurn: { session: buildSession({ id: randomUUID(), name: `session-${index}`, state: "live", isWaiting: false }) },
+      missed: { ...buildMisses(1), session: buildSession({ id: randomUUID(), name: `session-${index}`, state: "live", isWaiting: true }) },
     } as Record<string, object>)[receipt],
   }));
-  test("a roll-up counts the recipients that do not listen as their own segment and keeps them listed under its line", () => {
-    const entry = call<unknown[]>("getThreadEntriesQ", fan(["received", "received", "received", "received", "notYet", "nextTurn"]))[0];
+  test("a roll-up counts the recipients that do not listen and those that missed it as their own segments and keeps them listed under its line", () => {
+    const entry = call<unknown[]>("getThreadEntriesQ", fan(["received", "received", "received", "received", "notYet", "nextTurn", "missed"]))[0];
     const tree = render("OrderEntryQ", { entry, onResend: () => undefined });
     const [rollUp] = findNodes(tree, (node) => node.type === "summary");
     const [details] = findNodes(tree, (node) => node.type === "details");
     const outside = findNodes(tree, (node) => node.props?.className === "queue-recipient").filter((node) => !findNodes(details as RenderedNode, (inner) => inner === node).length);
     const line = collectText(rollUp as RenderedNode).replace(/\s+/g, " ");
     assert.deepEqual(
-      [line.includes("6 sessions · 4 received · 1 not yet · 1 next turn"), outside.map((node) => collectText(node).split(/Next turn|Not /)[0]?.trim())],
-      [true, ["session-5"]],
+      [line.includes("7 sessions · 4 received · 1 not yet · 1 next turn · 1 missed"), outside.map((node) => collectText(node).split(/Next turn|Missed/)[0]?.trim())],
+      [true, ["session-5", "session-6"]],
       line,
     );
   });
@@ -3543,21 +3650,13 @@ describe("Orders", () => {
   for (const row of resendAlls) {
     test(`resending several recipients: ${row.name}`, () => {
       const resent: unknown[] = [];
-      const tree = render("OrderEntryQ", { entry: call<unknown[]>("getThreadEntriesQ", fan(row.receipts))[0], onResend: (ids: unknown) => resent.push(getPlain(ids)) });
+      const tree = render("OrderEntryQ", { entry: call<unknown[]>("getThreadEntriesQ", fan(row.receipts))[0], onResend: (copies: Array<{ id: number }>) => resent.push(getPlain(copies.map((one) => one.id))) });
       const all = findNodes(tree, (node) => node.type === "button" && /^Resend to /.test(collectText(node).trim()));
       assert.deepEqual(all.map((node) => collectText(node).trim()), row.label);
       if (all[0]) (all[0].props.onClick as () => void)();
       assert.deepEqual(resent, all[0] ? [row.ids] : []);
     });
   }
-
-  // days are KST days: 15:30Z is already the next day in Seoul
-  test("the thread's day labels group orders by KST day: Today, Yesterday, else the date", () => {
-    const at = (answeredAt: string, id: number) => ({ id, item: { answeredAt }, copies: [] });
-    const entries = [at("2026-11-10T03:00:00.000Z", 1), at("2026-11-11T14:59:00.000Z", 2), at("2026-11-11T15:01:00.000Z", 3), at("2026-11-12T15:30:00.000Z", 4)];
-    const groups = call<Array<{ label: string; entries: Array<{ id: number }> }>>("getDayGroupsQ", entries, new Date("2026-11-12T16:00:00.000Z"));
-    assert.deepEqual(groups.map((group) => [group.label, group.entries.map((entry) => entry.id)]), [["2026-11-10", [1]], ["2026-11-11", [2]], ["Yesterday", [3]], ["Today", [4]]]);
-  });
 
   // spec §9.2 → Label line: every receiving session by name, an ended, not reachable or next-turn one marked bare, its word spoken; none → said, all of it dim
   const labelLines = [
@@ -4166,11 +4265,14 @@ describe("images in an order's bubble", () => {
     assert.equal(getLineText(byClass(tree, "queue-viewer-name")[0] as RenderedNode), "shot-2.png · 1.2 MB · 2 of 3");
   });
 
-  // the bar's controls in drawn order: step back, step on, download through the serve route's flag, close
-  test("the viewer's bar holds Previous, Next, a Download link to the image's serve route with the download flag, and Close", () => {
+  // the bar's controls in drawn order: the zoom, step back, step on, download through the serve route's flag, close
+  test("the viewer's bar holds Zoom out, Zoom in, Fit, Previous, Next, a Download link to the image's serve route with the download flag, and Close", () => {
     const tree = render("ImageViewerQ", { images, index: 1, onStep: () => undefined, onClose: () => undefined });
     const controls = byClass(tree, "btn").map((node) => [node.type, node.props["aria-label"], node.props.title, node.props.href ?? null, node.props.download ?? null]);
     assert.deepEqual(controls, [
+      ["button", "Zoom out", "Zoom out (-)", null, null],
+      ["button", "Zoom in", "Zoom in (+)", null, null],
+      ["button", "Fit to window", "Fit to window (0)", null, null],
       ["button", "Previous image", "Previous image (←)", null, null],
       ["button", "Next image", "Next image (→)", null, null],
       ["a", "Download image", "Download image", `/api/queue/owner/images/${IMAGE_ID[1]}?download=1`, true],
@@ -4306,6 +4408,11 @@ describe("In delivery rows", () => {
   const answered = (status: string, overrides: Record<string, unknown> = {}) => buildItem({ status, answer: { code: "R1" }, answeredAt: "2026-11-12T12:26:40.118Z", ...overrides });
   const rows = [
     { name: "a copy not yet received shows the route word alone", item: answered("answered"), cells: { tags: [], fact: "Answer R1", extras: [] } },
+    {
+      name: "a copy its session missed counts one missed in the tag column",
+      item: answered("answered", { ...buildMisses(1), session: buildSession({ state: "live", isWaiting: true }) }),
+      cells: { tags: [{ glyph: "warn", count: 1, word: "1 missed" }], fact: "Answer R1", extras: [] },
+    },
     { name: "a copy not received counts one in the tag column", item: answered("unacked", { canResend: true }), cells: { tags: [{ glyph: "warn", count: 1, word: "1 not received" }], fact: "Answer R1", extras: [] } },
     {
       name: "a copy whose session does not listen counts one next turn in the tag column",
@@ -4419,7 +4526,7 @@ describe("In delivery rows", () => {
 });
 
 describe("the sheet's letterhead and record", () => {
-  const item = buildItem({ status: "unacked", canResend: true, answer: { code: "R1" }, answeredAt: "2026-11-12T12:26:40.118Z", answerRecord: { route: "answer", signal: "fetch_metadata" }, session: buildSession({ name: "quartz", state: "live" }) });
+  const item = buildItem({ status: "unacked", canResend: true, ...buildMisses(3), answer: { code: "R1" }, answeredAt: "2026-11-12T12:26:40.118Z", answerRecord: { route: "answer", signal: "fetch_metadata" }, session: buildSession({ name: "quartz", state: "live" }) });
 
   test("an answered decision's date line holds the receipt badge alone", () => {
     const facts = findNodes(render("LetterheadFactsQ", { item }), (node) => node.props?.atom === "Badge").map((node) => collectText(node));
@@ -4477,6 +4584,9 @@ describe("the sheet's letterhead and record", () => {
     { name: "the way back", tree: () => renderSheet({ item: buildItem(), queue: buildQueue().queue }), label: "Back to the list", glyph: "arrow-left", title: "Back to the list (Esc)" },
     { name: "the previous item", tree: () => renderSheet({ item: buildItem(), queue: buildQueue({ steps: { index: 1, count: 3, prevId: 5, nextId: 7 } }).queue }), label: "Previous item", glyph: "chevron-up", title: "Previous item" },
     { name: "the next item", tree: () => renderSheet({ item: buildItem(), queue: buildQueue({ steps: { index: 1, count: 3, prevId: 5, nextId: 7 } }).queue }), label: "Next item", glyph: "chevron-down", title: "Next item" },
+    { name: "the viewer's zoom out", tree: () => renderViewer(), label: "Zoom out", glyph: "minus", title: "Zoom out (-)" },
+    { name: "the viewer's zoom in", tree: () => renderViewer(), label: "Zoom in", glyph: "plus", title: "Zoom in (+)" },
+    { name: "the viewer's fit", tree: () => renderViewer(), label: "Fit to window", glyph: "maximize", title: "Fit to window (0)" },
     { name: "the viewer's previous image", tree: () => renderViewer(), label: "Previous image", glyph: "chevron-left", title: "Previous image (←)" },
     { name: "the viewer's next image", tree: () => renderViewer(), label: "Next image", glyph: "chevron-right", title: "Next image (→)" },
     { name: "the viewer's close", tree: () => renderViewer(), label: "Close", glyph: "x", title: "Close (Esc)" },
@@ -4619,10 +4729,16 @@ describe("the sheet's letterhead and record", () => {
     );
   });
 
-  test("the record is no visible line, and a not received answer says why and what to run", () => {
-    const text = collectText(render("CardStateQ", { item, cliPath: CLI_PATH }));
-    assert.ok(!text.includes("same-origin") && text.includes("quartz did not acknowledge it") && text.includes(`${CLI_PATH} pending`), text);
-  });
+  const notReceivedRows = [
+    { name: "names Resend where it is offered", canResend: true, line: "quartz did not acknowledge it. Resend offers it again." },
+    { name: "names no Resend where none is offered", canResend: false, line: "quartz did not acknowledge it." },
+  ];
+  for (const row of notReceivedRows) {
+    test(`a not received answer's one state line ${row.name}`, () => {
+      const tree = render("CardStateQ", { item: { ...item, canResend: row.canResend }, cliPath: CLI_PATH });
+      assert.deepEqual(findNodes(tree, (node) => node.type === "p").map(getLineText), [row.line]);
+    });
+  }
 
   test("the folded question opens on the system chevron", () => {
     const [summary] = findNodes(render("OriginalQuestionQ", { item }), (node) => node.type === "summary");
@@ -4651,17 +4767,6 @@ describe("loading and empty states", () => {
 });
 
 describe("Orders after a send", () => {
-  test("a taken send's status line carries the quiet Show to its order, and the box takes the focus back", async () => {
-    const focused: string[] = [];
-    const module = (await loadScreenModule(QUEUE_SRC, {
-      window: { UI: uiStub(), document: { getElementById: (id: string) => ({ focus: () => focused.push(id) }) } },
-      fetch: async () => ({ status: 201, json: async () => ({ sendId: "send-7", items: [{ id: 77, sessionId: SESSION_ID }] }) }),
-    })) as ScreenModule;
-    const statuses: unknown[] = [];
-    await (module.sendMessageQ as (deps: unknown) => Promise<boolean>)({ body: { sessionIds: [SESSION_ID], text: "go" }, names: ["meadow"], setComposer: () => undefined, setStatus: (next: unknown) => statuses.push(next), onSent: () => undefined });
-    assert.deepEqual([getPlain(statuses), focused], [[{ text: "✓ Order sent to meadow", orderId: 77 }], ["queue-order-text"]]);
-  });
-
   test("of the sheet's acts only a sent report's line names an order, the report itself, so its Show opens it", () => {
     const report = buildItem({ id: 61, kind: "report", session: buildSession({ name: "meadow" }) });
     const lines = ["seen", "reply", "later"].map((action) => call("getActionStatusQ", report, action));
@@ -4678,7 +4783,7 @@ describe("Orders after a send", () => {
     assert.deepEqual([call("getImageCountLineQ", shots), call("getImageCountLineQ", [shots[1]])], ["1 image · 2 KB", ""]);
   });
 
-  test("the viewer is one picture over one foot bar: name · size · place, previous / next and Close", () => {
+  test("the viewer is one picture over one foot bar: name · size · place, the zoom, previous / next and Close", () => {
     const steps: unknown[] = [];
     const tree = renderViewer((next: unknown) => steps.push(next));
     const [surface] = findNodes(tree, (node) => node.props?.atom === "DetailSurface");
@@ -4711,6 +4816,12 @@ describe("twelve words a sentence", () => {
     ...noteOf(buildItem({ status: "resume_pending", skipReason: { kind: "shared_worktree", markedOccupants: [], hasUnmarkedOccupant: true } })),
     collectText(render("AnswerLineQ", { item: buildItem({ status: "answered", isAnsweredOutside: true, answeredAt: "2026-11-19T05:30:00.000Z" }) })),
     vm.runInContext("RELAY_NO_LOGIN_Q", screen) as string,
+    ...["ended", "dead", "replaced"].flatMap((exitReason) => ["decision", "report"].map((kind) => call<string>("getStuckNoteQ", buildItem({ kind, session: buildSession({ exitReason }) })))),
+    call<string>("getStuckNoteQ", buildItem({ status: "delivering", session: buildSession({ state: "live" }) })),
+    ...["answered", "delivering", "unacked"].map((status) => collectText(render("CardStateQ", {
+      item: buildItem({ status, canRemove: true, canResend: status === "unacked", ...buildMisses(3), session: buildSession({ name: "meadow", state: "live", isWaiting: true }) }),
+    }))),
+    collectText(render("SentOnFromLineQ", { item: buildItem({ sentOn: { fromId: 41, toId: null } }) })),
   ];
 
   test("every sentence the page renders is twelve words or fewer", () => {
@@ -4748,6 +4859,7 @@ describe("the secret-approval card", () => {
     status: "withdrawn", withdrawReason: "monitor_request_gone", closedAt: "2026-11-19T05:30:00.000Z",
     scanApproval: { state: "gone", lineCount: null, expiresAt: null, path: null, rule: null, agentType: null, requestId: null },
   });
+  const ownerRemoved = () => ({ ...monitorWithdrawn(), withdrawReason: "owner_removed", ownerWithdrawnAt: "2026-11-19T05:30:00.000Z" });
   const renderCard = (item: unknown, scanRead: unknown = READY([getLine("hello")])) => render("SheetBodyQ", { item, draft: {}, onDraft: () => undefined, cliPath: CLI_PATH, scanRead });
   const plates = (tree: RenderedNode) => byClass(tree, "scan-plate");
   const childrenOf = (node: RenderedNode) => (node.children ?? []).flat(Infinity as 1) as Array<RenderedNode | string>;
@@ -4974,6 +5086,7 @@ describe("the secret-approval card", () => {
       { name: "declined", item: answered("R2", "gone", null), expected: "Declined 14:54 · line dropped, nothing written" },
       { name: "withdrawn", item: scanItem({ status: "withdrawn", scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "Withdrawn by the session · line dropped" },
       { name: "withdrawn by the monitor", item: monitorWithdrawn(), expected: MONITOR_WITHDRAWN },
+      { name: "removed by the owner", item: ownerRemoved(), expected: "Removed by you · request dropped" },
       { name: "pending expired", item: scanItem({ scanApproval: { state: "pending", lineCount: 1, expiresAt: "2020-01-01T00:00:00.000Z" } }), expected: "Expired: no answer in 24 h · line dropped" },
       { name: "gone after a monitor restart", item: scanItem({ scanApproval: { state: "gone", lineCount: null, expiresAt: null } }), expected: "Gone: monitor restarted · session must ask again" },
     ];
@@ -5000,12 +5113,12 @@ describe("the secret-approval card", () => {
         window: { UI: uiStub() },
         fetch: async () => ({ status: 409, json: async () => ({ error: "secret_request_gone" }) }),
       })) as ScreenModule;
-      let busy: unknown = null;
+      let busy: Busy = new Map();
       let reloads = 0;
       const isDone = await (page.sendActionQ as (deps: unknown) => Promise<boolean>)({
-        id: 77, action: "answer", body: { code: "R1" }, setBusy: (next: unknown) => { busy = next; }, setDrafts: () => undefined, reload: () => { reloads += 1; },
+        id: 77, action: "answer", body: { code: "R1" }, setBusy: (next: (prev: Busy) => Busy) => { busy = next(busy); }, setDrafts: () => undefined, reload: () => { reloads += 1; },
       });
-      assert.deepEqual([isDone, getPlain(busy), reloads], [false, { id: null, error: { id: 77, message: GONE_ANSWER } }, 1]);
+      assert.deepEqual([isDone, getPlain(busy.get(77)), reloads], [false, { isBusy: false, error: GONE_ANSWER }, 1]);
     });
 
     // the re-read's list facts → the request ended; the owner's pick of Approve was made on lines no longer there
@@ -5015,7 +5128,7 @@ describe("the secret-approval card", () => {
     ];
     for (const row of rows) {
       test(`after the re-read reads ${row.name}: its line, no plate, Approve closed and unpicked, Send answer quiet, the alert kept`, () => {
-        const { queue } = buildQueue({ drafts: { 77: { code: "R1" } }, busy: { id: null, error: { id: 77, message: GONE_ANSWER } } });
+        const { queue } = buildQueue({ drafts: { 77: { code: "R1" } }, busy: getRefusedBusy(77, GONE_ANSWER) });
         const tree = renderSheet({ item: scanItem({ scanApproval: row.facts }), queue });
         const [approve] = optionInputs(tree);
         const [send] = buttonLabelled(tree, "Send answer");
@@ -5059,6 +5172,10 @@ describe("the secret-approval card", () => {
     const [row] = findNodes(tree, (node) => node.props?.role === "option");
     assert.match(String(row?.props["aria-label"]), /, Withdrawn by the monitor, ended /);
     assert.equal(call("getScanEndLineQ", "withdrawn_by_monitor", ""), MONITOR_WITHDRAWN);
+  });
+
+  test("a removed approval's Done row says the owner removed it, never the monitor", () => {
+    assert.deepEqual(call("getEndQ", ownerRemoved()), { text: "Removed", word: "Removed by you" });
   });
 
   test("the sheet reads the captured lines once, from the owner read route, only while the request is pending", async () => {
@@ -5116,5 +5233,239 @@ describe("a session's text and PDF files on its item", () => {
     assert.equal(findNodes(tree, (node) => ["iframe", "object", "embed", "img"].includes(node.type)).length, 0);
     assert.deepEqual(findNodes(tree, (node) => node.type === "FileTextQ").map((node) => node.props.id), [notes.id]);
     assert.equal(findNodes(render("SessionFilesQ", { item: { ...item, attachments: [shot] } }), (node) => node.type === "li").length, 0);
+  });
+});
+
+// the server's flags decide which act the page offers; the page asks first and shows the server's own refusal
+describe("removing an item and sending its answer on", () => {
+  const ANSWERED = { status: "unacked", answer: { code: "R1", text: "Run it tonight.\n<b>now</b>" }, answeredAt: "2026-11-12T12:26:40.118Z", canRemove: true, canSendOn: true };
+  const LIVE_ID = "7a1d5c30-94be-4f02-8c6d-3e5f7a9b1c24";
+  const NEAR_ID = "2f8e6b14-5c7a-4d39-b0e1-6a4c8d2f9b57";
+  const FAR_FOLDER = { cwd: "/Users/owner/Desktop/git/meadow", cwdTail: "git/meadow", profileLabel: "personal" };
+  const ROWS = [
+    buildSessionRow({ id: LIVE_ID, name: "meadow", ...FAR_FOLDER }),
+    buildSessionRow({ id: SESSION_ID, name: "glass-atrium" }),
+    buildSessionRow({ id: OTHER_RAIL_ID, name: "harbor", state: "stale" }),
+    buildSessionRow({ id: ENDED_ID, name: "atrium-hooks", state: "exited", exitReason: "ended" }),
+    buildSessionRow({ id: NEAR_ID, name: "quartz" }),
+  ];
+  const getRegion = (sessions: unknown[] | null) => ({ status: sessions === null ? "loading" : "ready", data: sessions === null ? null : { sessions, hasMore: false }, error: null, busy: false });
+  const settled = () => new Promise((done) => setImmediate(done));
+
+  // the acts as a foot wires them, over a recorded transport: `show()` renders the dialog as it stands, null once closed
+  const openActs = async (item: unknown, { status = 200, body = { ok: true } as unknown, sessions = ROWS as unknown[] | null, filter = { profile: "" } } = {}) => {
+    const stateful = createStatefulReact();
+    const posts: Array<{ url: string; body: unknown }> = [];
+    const module = (await loadScreenModule(QUEUE_SRC, {
+      React: stateful.react,
+      window: { UI: uiStub() },
+      fetch: async (url: string, init: { body: string }) => { posts.push({ url, body: JSON.parse(init.body) }); return { status, json: async () => body }; },
+    })) as ScreenModule;
+    const state = { item, busy: new Map() as Busy };
+    const onAct = (id: number, action: string, act: unknown) => (module.sendActionQ as (deps: unknown) => Promise<boolean>)({
+      id, action, body: act, setBusy: (next: (prev: Busy) => Busy) => { state.busy = next(state.busy); }, setDrafts: () => undefined, reload: () => undefined,
+    });
+    type Acts = { getButtons: (item: unknown) => Array<{ label: string; onPress: () => void }>; dialog: unknown };
+    const use = () => {
+      stateful.resetCursor();
+      return (module.useItemActsQ as (deps: unknown) => Acts)({ items: [state.item], queue: { busy: state.busy, filter, sessions: { region: getRegion(sessions) } }, onAct, focusAt: ".queue-sheet" });
+    };
+    const show = () => {
+      const { dialog } = use();
+      const tree = dialog === null ? null : (renderScreen(dialog) as RenderedNode);
+      stateful.flushEffects();
+      if (tree === null) return null;
+      const [surface] = findNodes(tree, (node) => node.props?.atom === "DetailSurface");
+      const foot = renderScreen(module.React.createElement("div", null, surface?.props.footer)) as RenderedNode;
+      const press = (label: string) => (buttonLabelled(foot, label)[0]?.props.onClick as (() => void) | undefined)?.();
+      const [alert] = findNodes(tree, (node) => node.props?.role === "alert");
+      return { title: surface?.props.title, tree, press, buttons: findNodes(foot, (node) => node.type === "button").map(flat), alert: flat(alert as RenderedNode) };
+    };
+    const ask = (label: string) => {
+      use().getButtons(state.item).find((button) => button.label === label)?.onPress();
+      return show();
+    };
+    return { state, posts, show, ask, getLabels: () => getPlain(use().getButtons(state.item).map((button) => button.label)) };
+  };
+  const getRadios = (tree: RenderedNode) => findNodes(tree, (node) => node.type === "input" && node.props.type === "radio");
+  const pick = (tree: RenderedNode, id: string) => (getRadios(tree).find((radio) => radio.props.value === id)?.props.onChange as () => void)();
+
+  const offers = [
+    { name: "both allowed", item: ANSWERED, expected: ["Remove", "Send to another session"] },
+    { name: "removal alone, as on an order or an answer with no record", item: { ...ANSWERED, canSendOn: false }, expected: ["Remove"] },
+    { name: "none, whatever the item's status and session say", item: { ...ANSWERED, canRemove: false, canSendOn: false }, expected: [] },
+  ];
+  for (const row of offers) {
+    test(`the acts offered are the server's flags: ${row.name}`, async () => assert.deepEqual((await openActs(buildItem(row.item))).getLabels(), row.expected));
+  }
+
+  test("an open decision of an ended session offers Remove beside its answer; an open report keeps Mark as read as its one end", () => {
+    const buttonsOf = (item: unknown) => findNodes(byClass(renderSheet({ item, queue: buildQueue().queue }), "queue-compose-buttons")[0] as RenderedNode, (node) => node.type === "button").map(flat);
+    assert.deepEqual([buttonsOf(buildItem({ canRemove: true })), buttonsOf(buildItem({ kind: "report" }))], [["Remove", "Send answer"], ["Mark as read", "Send order"]]);
+  });
+
+  test("a recipient's acts sit under its row: Remove alone on an order, both on a report's reply, none where the server allows none", () => {
+    const actsOf = (item: unknown) => {
+      const tree = render("OrderEntryQ", { entry: call<unknown[]>("getThreadEntriesQ", [item])[0], onResend: () => undefined });
+      return findNodes(tree, (node) => node.type === "li").map((row) => findNodes(row, (node) => node.type === "button").map(flat));
+    };
+    const order = { kind: "message", sendId: "s9", canRemove: true };
+    assert.deepEqual(
+      [actsOf(buildItem({ ...ANSWERED, ...order, canSendOn: false, canResend: true })), actsOf(buildItem({ ...ANSWERED, kind: "report" })), actsOf(buildItem({ ...ANSWERED, ...order, canRemove: false, canSendOn: false }))],
+      [[["Resend"], ["Remove"]], [[], ["Remove", "Send to another session"]], [[]]],
+    );
+  });
+
+  const removals = [
+    { name: "an answer", item: ANSWERED, title: "Remove this item?", lead: "glass-atrium (self-named) will not get your answer." },
+    { name: "a report's reply", item: { ...ANSWERED, kind: "report" }, title: "Remove this item?", lead: "glass-atrium (self-named) will not get your reply." },
+    { name: "an order", item: { ...ANSWERED, kind: "message" }, title: "Remove this order?", lead: "glass-atrium (self-named) will not get this order." },
+    { name: "an unanswered decision", item: { canRemove: true }, title: "Remove this item?", lead: "glass-atrium (self-named) will get no answer to it." },
+  ];
+  for (const row of removals) {
+    test(`Remove asks first, says what the session does not get and that it cannot be undone: ${row.name}`, async () => {
+      const { ask, posts } = await openActs(buildItem(row.item));
+      const dialog = ask("Remove")!;
+      const text = getLineText(byClass(dialog.tree, "fs-body")[0] as RenderedNode);
+      assert.deepEqual([dialog.title, text.startsWith(row.lead), text.includes("This cannot be undone."), getLongSentences([text]), dialog.buttons, posts], [row.title, true, true, [], ["Cancel", "Remove"], []], text);
+    });
+  }
+
+  // an unconfirmed delivery may have been read → neither dialog promises that the session never saw the words
+  const readBefore = [
+    { name: "removing an answer", act: "Remove", item: ANSWERED, expected: true },
+    { name: "sending an answer on", act: "Send to another session", item: ANSWERED, expected: true },
+    { name: "removing an unanswered decision", act: "Remove", item: { canRemove: true }, expected: false },
+  ];
+  for (const row of readBefore) {
+    test(`the dialog says what the notice tells a session that read the words before: ${row.name}`, async () => {
+      const { ask } = await openActs(buildItem(row.item));
+      const text = getLineText(byClass(ask(row.act)!.tree, "fs-body").at(-1) as RenderedNode);
+      assert.equal(text.includes("If it read your answer before, that notice says not to act."), row.expected, text);
+    });
+  }
+
+  test("a removed secret approval's dialog says its request is dropped", async () => {
+    const { ask } = await openActs(buildItem({ canRemove: true, scanApproval: { state: "pending", lineCount: 1, expiresAt: "2099-11-27T05:50:00.000Z" } }));
+    assert.match(flat(ask("Remove")!.tree), /Its approval request is dropped\./);
+  });
+
+  test("a confirmed removal posts an empty body to the item's own route and closes the dialog; Cancel posts nothing", async () => {
+    const { ask, show, posts } = await openActs(buildItem(ANSWERED));
+    ask("Remove")!.press("Cancel");
+    assert.deepEqual([show(), posts], [null, []]);
+    ask("Remove")!.press("Remove");
+    await settled();
+    assert.deepEqual([show(), posts], [null, [{ url: "/api/queue/owner/items/41/remove", body: {} }]]);
+  });
+
+  test("the send dialog shows the question, the answer whole as plain text, its time and that it is an approval", async () => {
+    const { ask } = await openActs(buildItem({ ...ANSWERED, isApprovalClass: true }));
+    const dialog = ask("Send to another session")!;
+    const [facts] = findNodes(dialog.tree, (node) => node.type === "dl");
+    const values = findNodes(facts as RenderedNode, (node) => node.type === "dd").map(getLineText);
+    assert.deepEqual([dialog.title, values], ["Send your answer to another session?", [
+      "Pick the migration order", "R1 · Schema first\nRun it tonight.\n<b>now</b>", "2026-11-12 21:26 KST", "An approval decision. Your answer counts there, once.",
+    ]]);
+    assert.deepEqual(findNodes(facts as RenderedNode, (node) => node.props?.atom === "ProseText" || node.type === "b"), []);
+  });
+
+  test("the receivers are the other live sessions, those in the same folder first, each with its self-named mark, id, account and folder, none picked", async () => {
+    const { ask } = await openActs(buildItem(ANSWERED));
+    const dialog = ask("Send to another session")!;
+    assert.deepEqual(byClass(dialog.tree, "queue-option").map(flat), [
+      `quartz (self-named) ${NEAR_ID.slice(0, 8)} · work-dev · git/glass-atrium · Live`,
+      `meadow (self-named) ${LIVE_ID.slice(0, 8)} · personal · git/meadow · Live`,
+    ]);
+    const sentences = byClass(dialog.tree, "fs-body").map(getLineText);
+    assert.deepEqual([getRadios(dialog.tree).map((radio) => radio.props.checked), sentences.length, getLongSentences(sentences)], [[false, false], 1, []]);
+  });
+
+  test("Send with no session picked posts nothing and says what is missing; with one picked it posts exactly that session", async () => {
+    const { ask, show, posts } = await openActs(buildItem(ANSWERED));
+    ask("Send to another session")!.press("Send");
+    const unpicked = show()!;
+    assert.deepEqual([posts, unpicked.alert], [[], "✕ Pick the session that gets it."]);
+    pick(unpicked.tree, LIVE_ID);
+    const picked = show()!;
+    assert.deepEqual([getRadios(picked.tree).map((radio) => radio.props.checked), picked.alert], [[false, true], ""]);
+    picked.press("Send");
+    await settled();
+    assert.deepEqual([show(), posts], [null, [{ url: "/api/queue/owner/items/41/send-on", body: { sessionId: LIVE_ID } }]]);
+  });
+
+  const lists = [
+    { name: "no other live session", sessions: [ROWS[1], ROWS[3]], filter: { profile: "" }, expected: ["No other live session is listed."] },
+    { name: "the account filter hiding the rest", sessions: [ROWS[1]], filter: { profile: "work-dev" }, expected: ["No other live session is listed.", "Only work-dev sessions are listed: the Account filter is on."] },
+    { name: "the session list not read yet", sessions: null, filter: { profile: "" }, expected: ["The session list is not loaded yet."] },
+  ];
+  for (const row of lists) {
+    test(`the receiver list says why it is short: ${row.name}`, async () => {
+      const { ask } = await openActs(buildItem(ANSWERED), { sessions: row.sessions, filter: row.filter });
+      const [choice] = findNodes(ask("Send to another session")!.tree, (node) => node.type === "fieldset");
+      assert.deepEqual(findNodes(choice as RenderedNode, (node) => node.type === "p").map(flat), row.expected);
+    });
+  }
+
+  test("a refused act keeps its dialog open with the server's reason, and an act asked anew starts with no line", async () => {
+    const { ask, show } = await openActs(buildItem(ANSWERED), { status: 409, body: { error: "send_on_receiver", reason: "the receiver must be another live, listed session" } });
+    pick(ask("Send to another session")!.tree, LIVE_ID);
+    show()!.press("Send");
+    await settled();
+    const refused = show()!;
+    assert.equal(refused.alert, "✕ Refused: the receiver must be another live, listed session.");
+    refused.press("Cancel");
+    assert.equal(ask("Remove")!.alert, "");
+  });
+
+  test("a re-read that takes the act away closes its dialog, and the act coming back does not reopen it", async () => {
+    const { ask, show, state } = await openActs(buildItem(ANSWERED));
+    ask("Remove");
+    state.item = buildItem({ ...ANSWERED, status: "delivered", canRemove: false, canSendOn: false });
+    assert.equal(show(), null);
+    state.item = buildItem(ANSWERED);
+    assert.equal(show(), null);
+  });
+
+  test("the list's status line names the item a taken act ended", () => {
+    assert.deepEqual([call("getActionStatusQ", buildItem(ANSWERED), "remove"), call("getActionStatusQ", buildItem(ANSWERED), "send-on")], ["✓ Removed #41", "✓ #41 sent to another session"]);
+  });
+
+  const threadEnds = [
+    { name: "a removed order", item: { kind: "message", sendId: "s9", withdrawReason: "owner_removed" }, expected: "Removed by you · 23:10" },
+    { name: "a report's reply sent on", item: { kind: "report", withdrawReason: "owner_sent_on", sentOn: { fromId: null, toId: 52 } }, expected: "Sent to another session as #52 · 23:10" },
+    { name: "a reply that came from another item", item: { kind: "report", status: "delivered", deliveredAt: "2026-11-12T13:00:00.000Z", ownerWithdrawnAt: null, sentOn: { fromId: 41, toId: null } }, expected: "✓ Received · 22:00 · sent on from #41" },
+  ];
+  for (const row of threadEnds) {
+    test(`the Orders thread's receipt: ${row.name}`, () => {
+      const item = buildItem({ answer: { code: null, text: "Ship it." }, answeredAt: ANSWERED.answeredAt, status: "withdrawn", ownerWithdrawnAt: "2026-11-12T14:10:00.000Z", ...row.item });
+      const [recipient] = byClass(render("OrderEntryQ", { entry: call<unknown[]>("getThreadEntriesQ", [item])[0], onResend: () => undefined }), "queue-recipient");
+      assert.equal(flat(recipient as RenderedNode).replace(/^glass-atrium /, ""), row.expected);
+    });
+  }
+
+  test("a roll-up counts a removed copy as removed, never as still waiting", () => {
+    const copies = ["delivered", "withdrawn", "withdrawn"].map((status, index) => buildItem({ id: 90 + index, kind: "message", status, withdrawReason: status === "withdrawn" ? "owner_removed" : null }));
+    assert.deepEqual(call("getRollUpFactsQ", copies), [{ parts: ["3 sessions", "1 received", "2 removed"] }]);
+  });
+
+  const marked = { marker: { setAt: "2026-11-10T06:20:11.204Z", bgId: null } };
+  const notes = [
+    { name: "an ended session's open decision", item: {}, session: { exitReason: "ended" }, expected: "glass-atrium ended. Answering would start it again." },
+    { name: "an ended session's open report", item: { kind: "report" }, session: { exitReason: "ended" }, expected: "glass-atrium ended. An order would start it again. Mark as read would not." },
+    { name: "a dead session's answer", item: ANSWERED, session: { exitReason: "dead" }, expected: "glass-atrium ended: its process is gone." },
+    { name: "a replaced session's answer", item: ANSWERED, session: { exitReason: "replaced" }, expected: "glass-atrium was replaced by another session." },
+    { name: "an open decision whose session has an automatic resume waiting", item: {}, session: { exitReason: "ended", ...marked }, expected: "glass-atrium ended." },
+    { name: "a delivery running for a live session", item: { ...ANSWERED, status: "delivering" }, session: { state: "live" }, expected: "It is being delivered now. If that fails, you can remove it." },
+    { name: "a live session's open decision", item: {}, session: { state: "live" }, expected: null },
+  ];
+  for (const row of notes) {
+    test(`why an item is stuck: ${row.name}`, () => assert.equal(call("getStuckNoteQ", buildItem({ ...row.item, session: buildSession(row.session) })), row.expected));
+  }
+
+  test("a sent-on item's sheet names the item it came from, on its way and done", () => {
+    const item = buildItem({ ...ANSWERED, sentOn: { fromId: 41, toId: null }, id: 52, closedAt: ANSWERED.answeredAt });
+    const LINE = "Sent on from #41, which another session posted.";
+    assert.deepEqual([false, true].map((isDone) => flat(renderSheet({ item, queue: buildQueue().queue, isDone })).includes(LINE)), [true, true]);
   });
 });

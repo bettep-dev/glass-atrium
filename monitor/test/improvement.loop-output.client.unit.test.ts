@@ -10,15 +10,11 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 import { buildScreenSandbox } from "./client-sandbox.js";
+import { collectElements, drawComponent, getPrintedText, getPadClasses, getPlainValue, recordElement, type RecordedElement } from "./recorded-elements.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const IMPROVEMENT_SRC = resolve(__dirname, "../public/src/screens/improvement.jsx");
 const SHARED_SRC = resolve(__dirname, "../public/src/screens/improvement-shared.jsx");
-
-interface RecordedElement {
-  type: unknown;
-  props: Record<string, unknown>;
-}
 
 interface LoopEvent {
   event_ts: string;
@@ -76,23 +72,6 @@ interface CycleCostParts {
   limits: Array<[string, string | null]>;
 }
 
-function isElement(value: unknown): value is RecordedElement {
-  return typeof value === "object" && value !== null && "props" in value && "type" in value;
-}
-
-function collectElements(node: unknown, out: RecordedElement[]): RecordedElement[] {
-  if (Array.isArray(node)) {
-    for (const child of node) collectElements(child, out);
-    return out;
-  }
-  if (!isElement(node)) return out;
-  out.push(node);
-  const children = node.props.children;
-  const list = Array.isArray(children) ? children : [children];
-  for (const child of list) collectElements(child, out);
-  return out;
-}
-
 function getEvents(days: string[], perDay: number): LoopEvent[] {
   return days.flatMap((day) =>
     Array.from({ length: perDay }, (_, i) => ({
@@ -103,10 +82,7 @@ function getEvents(days: string[], perDay: number): LoopEvent[] {
 }
 
 const sandbox = await buildScreenSandbox<LoopSandbox>(IMPROVEMENT_SRC, [SHARED_SRC]);
-sandbox.React.createElement = (type: unknown, props: Record<string, unknown> | null, ...rest: unknown[]) => ({
-  type,
-  props: { ...(props ?? {}), children: rest.length > 1 ? rest : rest[0] },
-});
+sandbox.React.createElement = recordElement;
 function CardHead() {
   return null;
 }
@@ -332,13 +308,6 @@ test("the trend plots from a zero baseline with room to read, and short y labels
   assert.equal(formatValue(0.125), "12.5%", "a share reads in the shared one-decimal percentage form");
 });
 
-function getPrintedText(node: RecordedElement): string {
-  return collectElements(node, [])
-    .flatMap((el) => (Array.isArray(el.props.children) ? el.props.children : [el.props.children]))
-    .filter((child) => typeof child === "string" || typeof child === "number")
-    .join(" ");
-}
-
 // the foot's noun agrees with the basis count, not with the changed count
 const FOOT_ROWS = [
   {
@@ -554,11 +523,10 @@ test("a failed loop stats read sits on the chip row's text column", () => {
     [],
   ).find((el) => el.type === sandbox.ErrorBannerI);
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
-  const padOf = (el: RecordedElement | undefined) => String(el?.props.className ?? "").split(/\s+/).filter((word) => /^px-/.test(word));
 
   assert.ok(failed, "the failure renders");
-  assert.deepEqual(padOf(failed), padOf(chipRow));
-  assert.notDeepEqual(padOf(chipRow), [], "the chip row holds an inline pad");
+  assert.deepEqual(getPadClasses(failed), getPadClasses(chipRow));
+  assert.notDeepEqual(getPadClasses(chipRow), [], "the chip row holds an inline pad");
 });
 
 // cost_guard of a cycle that ran under both limits, verbatim as autoagent/daemon_cycle.py run_cycle writes it:
@@ -590,20 +558,15 @@ const CAPPED_COST: CycleCost = {
   agentCap: 5,
 };
 
-// through JSON: the sandbox builds its values in its own realm, the expectations are built in this one
-function plain<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
 test("a cycle that ran under both limits yields its spend, its counts and both limits", () => {
-  assert.deepEqual(plain(sandbox.getCycleCostI(getReport(CAPPED_GUARD))), CAPPED_COST);
+  assert.deepEqual(getPlainValue(sandbox.getCycleCostI(getReport(CAPPED_GUARD))), CAPPED_COST);
 });
 
 // the report carries the no-cap sentinel and an empty ceiling → neither reaches the row as a number
 test("a cycle that ran with no limit reads null for both limits", () => {
   const guard = { ...CAPPED_GUARD, agent_cap: 1_000_000, cycle_max_budget_usd: "", cycle_charged_usd: "480.00", cycle_calls: 48, cycle_agents_started: 24, cycle_deferred_agents: 0, agent_cap_deferred_agents: 0 };
 
-  assert.deepEqual(plain(sandbox.getCycleCostI(getReport(guard))), {
+  assert.deepEqual(getPlainValue(sandbox.getCycleCostI(getReport(guard))), {
     runDate: "2026-11-30",
     chargedUsd: "480.00",
     calls: 48,
@@ -620,7 +583,7 @@ test("a report without the agent counts keeps its ledger and reads those counts 
   const olderGuard = { max_haiku_calls: 10, agent_cap: 5, cycle_max_budget_usd: "60.00", cycle_charged_usd: "60.00", cycle_calls: 6, cycle_deferred_agents: 1 };
   const cost = sandbox.getCycleCostI(getReport(olderGuard));
 
-  assert.deepEqual(plain(cost), { ...CAPPED_COST, agentsStarted: null, capHeld: null });
+  assert.deepEqual(getPlainValue(cost), { ...CAPPED_COST, agentsStarted: null, capHeld: null });
 });
 
 describe("a report the ledger cannot be read from yields no ledger at all", () => {
@@ -658,7 +621,7 @@ describe("a malformed optional field reads null and leaves the ledger standing",
   ];
   for (const row of rows) {
     test(row.name, () => {
-      assert.deepEqual(plain(sandbox.getCycleCostI(row.data)), { ...CAPPED_COST, ...row.expected });
+      assert.deepEqual(getPlainValue(sandbox.getCycleCostI(row.data)), { ...CAPPED_COST, ...row.expected });
     });
   }
 });
@@ -730,7 +693,7 @@ const COST_ROWS = [
 describe("the last cycle's spend reads as a bound, with the limits it ran under", () => {
   for (const row of COST_ROWS) {
     test(row.name, () => {
-      assert.deepEqual(plain(sandbox.getCycleCostPartsI(row.cost)), row.expected);
+      assert.deepEqual(getPlainValue(sandbox.getCycleCostPartsI(row.cost)), row.expected);
     });
   }
 });
@@ -761,14 +724,12 @@ test("the loop group hands the spend row its own read, apart from the loop stats
   assert.deepEqual(rows.map((el) => el.props.state), [REPORT_READY]);
 });
 
-const padOf = (el: RecordedElement | null) => String(el?.props.className ?? "").split(/\s+/).filter((word) => /^px-/.test(word));
-
 test("the spend row sits on the chip row's text column and carries no hover-only definition", () => {
   const row = sandbox.CycleCostRowI({ state: REPORT_READY });
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
   assert.ok(row, "the row renders");
-  assert.deepEqual(padOf(row), padOf(chipRow));
+  assert.deepEqual(getPadClasses(row), getPadClasses(chipRow));
   const spend = collectElements(row, []).find((el) => el.props.children === "At most $60.00 for 6 calls");
   assert.ok(spend, "the spend amount renders");
   assert.equal(spend.props.title, undefined);
@@ -809,11 +770,10 @@ test("a limit that was not in force reads None in the shared absent atom, a limi
 // a failed read is not an absent ledger → the row keeps its label and says so, on the chip row's column, with the reason on hover
 test("a failed cycle-report read keeps the row's label and reads Not loaded, never a figure", () => {
   const { AbsentValue } = sandbox.window.UI;
-  const row = sandbox.CycleCostRowI({ state: { status: "error", data: null, error: "HTTP 503" } });
+  const row = drawComponent(sandbox.CycleCostRowI({ state: { status: "error", data: null, error: "HTTP 503" } }));
   const chipRow = sandbox.CycleDecompositionRowI({ stats: {} });
 
-  assert.ok(row, "the row renders");
-  assert.deepEqual(padOf(row), padOf(chipRow));
+  assert.deepEqual(getPadClasses(row), getPadClasses(chipRow));
   assert.equal(getPrintedText(row), "Last cycle spend");
   assert.deepEqual(
     collectElements(row, []).filter((el) => el.type === AbsentValue).map((el) => ({ kind: el.props.kind, title: el.props.title })),
@@ -849,7 +809,7 @@ describe("the reject headline and the pre-check badge say their meaning in the h
   ];
   for (const entry of badges) {
     test(`an awaiting card's badge states ${entry.name} in words, with no hover`, () => {
-      const card = sandbox.ProposalCardI({ row: { id: 7, status: "pending", ...entry.row }, onClick: () => undefined, onAction: () => undefined, pendingActionId: null });
+      const card = sandbox.ProposalCardI({ row: { id: 7, status: "pending", ...entry.row }, onClick: () => undefined, onAction: () => undefined });
       const [badge] = collectElements(card, []).filter((el) => el.type === sandbox.window.UI.Badge && el.props.role === "status");
       assert.deepEqual([badge?.props.children, badge?.props.title], [entry.text, undefined]);
     });

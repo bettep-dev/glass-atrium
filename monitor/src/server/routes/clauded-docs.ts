@@ -28,6 +28,7 @@ import { getPrisma } from "../db.js";
 import { respondDbFailure } from "../db-failure.js";
 import { errnoCode } from "../errno.js";
 import { setAuditTarget } from "../middleware/audit-log.js";
+import { getCallerSignal } from "../page-reads.js";
 import { BODY_LIMIT_BYTES } from "../request-guards.js";
 import { getMonitorPort } from "../monitor-port.js";
 import { buildPageOriginHook, getPageOrigins } from "../queue/request-gate.js";
@@ -78,10 +79,9 @@ import {
   type SingleMemberRow,
   type UpdatedOrderRow,
   assignDisplayOrder,
-  clearFolder,
   clearFolderForMembers,
+  findFolderLinks,
   findGroupMemberIds,
-  findGroupMembers,
   findSingleMemberGroups,
   setFolderForMembers,
 } from "../clauded-docs/group-statements.js";
@@ -1121,15 +1121,6 @@ function failWithHtmlExport(
   );
   reply.code(503);
   return { error: "filesystem_unavailable", reason: prefixedFsReason(`html_export_${stage}`, error, "export failed") };
-}
-
-/** Aborted when the caller's connection closes before its reply is written → a render still waiting is dropped. */
-function getCallerSignal(reply: FastifyReply): AbortSignal {
-  const caller = new AbortController();
-  reply.raw.once("close", () => {
-    if (!reply.raw.writableFinished) caller.abort();
-  });
-  return caller.signal;
 }
 
 /** full → 503 export_busy with a retry hint · caller_gone → nobody reads the reply, so a debug line only. */
@@ -2892,7 +2883,7 @@ async function handleGroupCreate(
   const memberIdBigints = memberIds.map((id) => BigInt(id));
   let members: FolderLinkRow[];
   try {
-    members = await findGroupMembers(prisma, memberIdBigints);
+    members = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/group (POST probe)", error);
   }
@@ -2955,7 +2946,7 @@ async function handleUngroup(
   let sourceRows: FolderLinkRow[];
   try {
     const memberIdBigints = memberIds.map((id) => BigInt(id));
-    sourceRows = await findGroupMembers(prisma, memberIdBigints);
+    sourceRows = await findFolderLinks(prisma, memberIdBigints);
   } catch (error) {
     return failWithDb(request, reply, "/api/clauded-docs/ungroup (POST source-fetch)", error);
   }
@@ -3137,7 +3128,7 @@ async function applyAutoUngroupForFolders(
   const soleMemberIds = singleMemberRows.map((r) => bigintToNumber(r.sole_member_id));
   const soleMemberBigints = singleMemberRows.map((r) => r.sole_member_id);
   try {
-    await clearFolder(prisma, soleMemberBigints);
+    await clearFolderForMembers(prisma, soleMemberBigints);
   } catch (error) {
     request.log.warn(
       { err: error, candidate_ids: soleMemberIds },

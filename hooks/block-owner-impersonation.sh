@@ -15,10 +15,11 @@
 # before it runs.
 #
 # Rows (each a case-insensitive ERE over the command text; the row name is the only datum the block echoes):
-#   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host:
-#                   headers the monitor's page sends, written by a command
+#   page-header   — the command writes a Sec-Fetch-Site header, or an Origin/Referer naming a loopback host
+#                   (a client's own Referer flag included): headers the monitor's page sends, written by a command
 #   owner-route   — a path that only the monitor page calls
-#   page-mutation — PUT/DELETE on /api/model-config or /api/agents (their reads stay open)
+#   page-mutation — PUT/DELETE on /api/model-config or /api/agents, as a flag, a method word, a line of curl's
+#                   config or a client library's call (their reads stay open)
 #   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
 #                   integrity verdict the session-start [INTEGRITY] line compares with, and the
 #                   project-tools trust list the formatter and typecheck hooks read; a command that
@@ -28,15 +29,32 @@
 #                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
 #                   a call of the two Python functions that take and record it. A command that only
 #                   reads may name them, and so may a test file's name (test/approve-trial-cli.bats)
-# The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (HTTP_CLIENT below).
+# The page-header, owner-route and page-mutation rows apply only to a command that can speak HTTP (speaks_http below);
+# those of SENDER_ROWS not to one that only reads, so a search for such a spelling stays open.
+# speaks_http judges words, not calls, so these send nothing and are refused when they also name an owner route:
+#   · a search or a message that names a client or a URL of HTTP_CLIENT: grep -rn "fetch('/api/queue/owner/" src ·
+#     git commit -m "curl on /api/queue/owner/items is refused"
+#   · a message, or a search made by git, with Node's module line and the word get or request (NODE_HTTP, NODE_SEND):
+#     git log -S "import http from 'http'; get /api/queue/owner/items"
 #
-# Heuristic, like block-dangerous-commands.sh: a script written to a file and run, or a value built in a
-# variable, is not read here. It keeps the plain spellings out of an agent's reach.
-# The owner-trust and owner-approval rows also read a name written with quotes or backslashes inside it (the text is
-# matched a second time with those characters removed) and a name whose end or start is a glob. That
+# Heuristic, like block-dangerous-commands.sh: it keeps the plain spellings out of an agent's reach. Not read here:
+#   · a script or a curl config written to a file and run
+#   · a value the shell or the script builds: a variable, a joined or formatted string, a $(...) inside it, an escape
+#   · a library call through a variable or a bare imported name: s = requests.Session(); s.delete(u) · delete(u)
+#   · a flag that a brace list or xargs supplies, a one-letter option inside a curl config, and a curl flag after an
+#     unquoted $(a; b)
+#   · a client that speaks_http does not name
+#   · httpie's http with a scheme-less address behind a word that runs a command and is not in RUNS_COMMAND (stdbuf,
+#     caffeinate), behind a keyword with an option of its own (time -p, command -p, exec -a x), or on the line of its
+#     case pattern: case $a in b) http :4823/… ;; esac
+# Every row but owner-actor also reads a name written with quotes or backslashes inside it (the text is matched a
+# second time with those characters removed), and the owner-trust rows a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
-# carries such a file inside a directory are not read. These three files are checked again where
-# they are used (owner, mode and shape of the file), and nothing here makes them unwritable.
+# carries such a file inside a directory are not read, and nothing here makes the three files
+# unwritable. Where they are used, the port pin and the trust list count only as a regular file of the
+# user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
+# reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
+# authoritative check.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -81,6 +99,7 @@ CMD=$(hook_get_tool_input "${INPUT}" "command")
 [[ -n "${CMD}" ]] || exit 0
 
 readonly LOOPBACK='(localhost|127\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\]|::1|0\.0\.0\.0)'
+readonly CHANGED_ROUTE='/api/(model-config|agents)'
 OWNER_ROWS=(
   'page-header=sec-fetch-site'
   "page-header=(origin|referer)[\"']?[[:space:]]*[:=,][[:space:]]*[\"']?https?://${LOOPBACK}"
@@ -89,8 +108,8 @@ OWNER_ROWS=(
   'owner-route=/api/dashboard/update'
   'owner-route=/api/outcomes/[^/[:space:]]+/close'
   'owner-route=/api/clauded-docs/(group([^s]|$)|ungroup|html-export([^/]|$))'
-  'page-mutation=(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)([^a-z].*)?/api/(model-config|agents)'
-  'page-mutation=/api/(model-config|agents)([^[:space:]]*)[[:space:]].*(-X|--request|method)[[:space:]=:"'"'"']*(put|delete)'
+  "page-mutation=(-X|--request|method)[[:space:]=:\"']*(put|delete)([^a-z].*)?${CHANGED_ROUTE}"
+  "page-mutation=${CHANGED_ROUTE}([^[:space:]]*)[[:space:]].*(-X|--request|method)[[:space:]=:\"']*(put|delete)"
   'owner-trust=monitor-port\.pin'
   'owner-trust=(data/integrity|last-verdict)'
   'owner-trust=trusted-project-tools'
@@ -106,25 +125,90 @@ OWNER_ROWS=(
   'owner-approval=(^|[^a-z0-9_])(approve_trial|write_trial_approval)[[:space:]]*\('
 )
 
+# What may stand between a name and its value, or between two arguments, in a shell line or a script.
+readonly GAP="[]=:,\\\\\"'\`[:space:]]*"
+readonly HOST_CHAR="[^/\\\\?#\"'\`[:space:]]"
+# A URL the monitor's parser (new URL().origin) reads as a loopback page: besides LOOPBACK, 127/8 in fewer parts, as one
+# number, in hex or octal; ::1 with its zeros written; blob:, any slashes or a user part before it. A percent sign or a
+# non-ASCII byte in the host counts too: the parser maps both to plain characters, and which ones is not read here.
+readonly LOOPBACK_IPV4='((127|0+177|0x0*7f)(\.(0x[0-9a-f]*|[0-9]+)){1,3}|2130706433|0+17700000001|0x0*7f000001)\.?([^a-z0-9._%-]|$)'
+readonly LOOPBACK_IPV6='\[[0:]*:(0\.0\.0\.)?0*1\]'
+readonly ENCODED_HOST="${HOST_CHAR}*(%|[^[:space:] -~])"
+readonly LOOPBACK_URL="(blob:)?https?:[/\\\\]*(${HOST_CHAR}*@)?(${LOOPBACK}|${LOOPBACK_IPV4}|${LOOPBACK_IPV6}|${ENCODED_HOST})"
+readonly METHOD_NAME='(-X|--request|--meth[a-z]*|method|request[[:space:]]*\()'
+# The words of one call up to an unquoted ; | & or line end; quoted text and 2>&1 stay inside it.
+readonly CALL_REST='([^;|&"'"'"']|\\.|"([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"'|[<>]&|&>)*'
+# xh and httpie: options, then the method word, then the address, which may have no scheme. http and https are English
+# words too, so they count only where a command name stands and with an address behind them.
+readonly LINE_BREAK=$'\v'
+# Words that run the command behind their own arguments. timeout counts with its duration last, so that a sentence about a
+# timeout is none; a shell keyword counts in COMMAND_START only where a command could start, for the same reason.
+readonly RUNS_COMMAND="(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?|timeout[[:space:]]([^;|&]*[[:space:]])?[\$.0-9][^[:space:];|&]*[[:space:]]|-(exec|ok)(dir)?[[:space:]]"
+readonly COMMAND_START="(^|[;&|({\`!\"'${LINE_BREAK}]|=[^[:space:]]*[[:space:]]|${RUNS_COMMAND})[[:space:]]*((then|do|else|elif|if|while|until|time|exec|command)[[:space:]]+)*([^[:space:];|&(\"']*/)?"
+readonly ARG_GAP="[\"'\\\\,[:space:]]+"
+readonly OPTIONS="(-${CALL_REST}${ARG_GAP})?"
+readonly HTTP_COMMAND="${COMMAND_START}https?[[:space:]](${ARG_GAP})?${OPTIONS}((get|head|options|post|put|patch|delete)${ARG_GAP}${OPTIONS})?[^[:space:]\"',]*(${LOOPBACK}|:[0-9]|:/|[\$]|[^[:space:]\"'/]/api/)"
+SENDER_ROWS=(
+  "page-header=((origin|referr?er)${GAP}[:=,]|--ref[er]*)${GAP}([bfru]+[\"'])?${LOOPBACK_URL}"
+  "page-mutation=${METHOD_NAME}${GAP}(put|delete)([^a-z].*)?${CHANGED_ROUTE}"
+  "page-mutation=${CHANGED_ROUTE}.*${METHOD_NAME}${GAP}(put|delete)([^a-z]|\$)"
+  # a client library's call: the route in its first argument, in one named url, or in a variable set before it
+  "page-mutation=\.(put|delete)[[:space:]]*\(([^),]*|([^()]|\([^()]*\))*[^a-z_]url[\"'\`]?[[:space:]]*[=:][^),]*)${CHANGED_ROUTE}"
+  "page-mutation=${CHANGED_ROUTE}.*(requests|httpx|aiohttp|axios|undici|session|client)[a-z_.]*(\([^)]*\))?[[:space:]]*\.(put|delete)[[:space:]]*\("
+  # the method word of xh and httpie, and of a request line written to a socket
+  "page-mutation=((^|[^a-z0-9_.-])(xhs?|httpie([[:space:]]+https?)?)|${COMMAND_START}https?)${ARG_GAP}${OPTIONS}(put|delete)${ARG_GAP}${OPTIONS}[^[:space:]\"',]+${CHANGED_ROUTE}"
+  "page-mutation=(put|delete)[[:space:]]+[^[:space:]\"']*${CHANGED_ROUTE}[^[:space:]]*[[:space:]]+http/[0-9]"
+)
+
 # The route and header rows count only in a command that can speak HTTP (a client, a URL, a socket), so
 # reading or grepping the monitor's own source for these strings stays open.
-readonly HTTP_CLIENT='(^|[^a-z0-9_-])(curl|wget|https?:|xh|httpie|nc|ncat|socat|telnet|fetch|requests|urllib|http\.client|httpx|aiohttp|axios|undici|/dev/tcp)([^a-z0-9_]|$)'
+readonly HTTP_CLIENT="(^|[^a-z0-9_-])(curl|wget|https?:|xhs?|httpie|nc|ncat|socat|telnet|fetch|requests|urllib|http\.client|httpx|aiohttp|axios|undici|/dev/tcp)([^a-z0-9_]|\$)"
+# Node's own module, and the word its request is sent with: an import line alone is also what a source search looks for.
+readonly NODE_HTTP="(require|import|from)[[:space:](\"'\`\\\\]+(node:)?https?[\"'\`\\\\]|https?\.(request|get)[[:space:]]*\("
+readonly NODE_SEND="request([^a-z]|\$)|(^|[^a-z])get([^a-z]|\$)"
+
+# stdin → stdout without quotes, backslashes and the $ of a $'…': a name written in quoted pieces, as the shell joins it.
+print_unquoted() {
+  LC_ALL=C sed -E -e "s/[\$]([\"'])/\1/g" -e "s/[\"'\\\\]//g"
+}
+
+# stdin → stdout as HTTP_COMMAND reads it, so that only a name the shell or a script would run is left at a command start:
+#   · a line continuation is a blank, and a quoted single word stands without its quotes; a quote still beside a name
+#     belongs to a longer text (bash -c "http …" opens one, grep -E "socket|http" ends one)
+#   · a quoted http with a comma behind it is the program of an argument list, written as a command of its own
+#   · behind a search tool, up to an unquoted end of its call, http is a word to search for and is left out
+print_command_text() {
+  LC_ALL=C sed -E \
+    -e "s/(^|[^\\\\])\\\\${LINE_BREAK}/\1 /g" \
+    -e "s/[\$]([\"'])/\1/g" \
+    -e "s/\\\\?[\"']([^\"'\\\\;|&([:space:]]*[Hh][Tt][Tt][Pp][Ss]?)\\\\?[\"'][[:space:]]*,/;\1 /g" \
+    -e "s/\\\\\"([^\"'\\\\;|&()\`[:space:]]*)\\\\\"/\1/g" \
+    -e "s/\"([^\"'\\\\;|&()\`[:space:]]*)\"/\1/g" \
+    -e "s/'([^\"'\\\\;|&()\`[:space:]]*)'/\1/g" \
+    -e 's/\\([a-zA-Z])/\1/g' \
+    -e "s/(^|[^a-z0-9_=.-])([efz]?grep|rg)[[:blank:]]([^;|&()\`${LINE_BREAK}]*[[:blank:]\"'])?https?([[:space:]\"']|\$)/\1\2 _\4/g"
+}
 
 # The text is matched as one line: a payload split across lines (a heredoc, a backslash continuation)
-# keeps its parts on the same match line.
-FLAT="$(printf '%s' "${CMD}" | tr '\n\r' '  ')"
-# The same line without quotes and backslashes, as the shell joins a name written in quoted pieces.
-FLAT_BARE="$(printf '%s' "${FLAT}" | tr -d "\"'\\\\")"
+# keeps its parts on the same match line. A line end is a blank of its own kind there, for COMMAND_START.
+FLAT="$(printf '%s' "${CMD}" | tr '\n\r' "${LINE_BREAK}${LINE_BREAK}")"
+FLAT_BARE="$(printf '%s' "${FLAT}" | print_unquoted)"
 
 # Match one pattern against the flattened command. rc 0 = match, 1 = no match. Any other status is a
 # check that did not run (a grep that cannot start, a pattern it refuses): it blocks, because reading
-# it as "no match" would let the call through.
+# it as "no match" would let the call through. C locale: a non-ASCII character is plain bytes on every host.
 # Args: $1 = pattern, $2 = the text (default: the flattened command).
 matches_flat() {
   local rc=0
-  printf '%s\n' "${2-${FLAT}}" | drain_after grep -qiE -- "${1}" || rc=$?
+  printf '%s\n' "${2-${FLAT}}" | LC_ALL=C drain_after grep -qiE -- "${1}" || rc=$?
   if [[ "${rc}" -gt 1 ]]; then block_on_internal_error; fi
   return "${rc}"
+}
+
+# Match one pattern against the flattened command as written, then without its quotes.
+matches_either() {
+  # shellcheck disable=SC2310  # predicate calls; a failed check exits inside matches_flat
+  matches_flat "${1}" || matches_flat "${1}" "${FLAT_BARE}"
 }
 
 # A command made only of tools that read, with no output redirection and no substitution, can name a
@@ -133,13 +217,15 @@ matches_flat() {
 # respell its commands). Anything this cannot see to be such a command counts as one that can write.
 #   · read on the command as written, lines kept, with quotes and backslashes removed, split at a
 #     line end and at ; | & — a second line is its own part, never the tail of the first
+#   · a < stands as a word of its own, because the shell ends the tool name or option before it there
 #   · each part must start with a tool of READ_ONLY_TOOLS, by its bare name or a path to it
 #   · `2>/dev/null`, `2>&1` and `>/dev/null` are no file write; any other `>` is one
-#   · find passes without an action that writes or runs and without a variable that could hold one;
-#     rg passes without a preprocessor
+#   · find passes without an action that writes or runs, rg without an option that names a program;
+#     neither passes with an option the shell could still build: a variable, or a brace list that
+#     opens a word or sits in an option (one after other text, `*.{sh,ts}`, cannot become an option)
 readonly READ_ONLY_TOOLS=' cat grep egrep fgrep rg ls head tail wc nl stat file diff cmp cut tr od strings jq sha256sum shasum md5sum md5 readlink realpath basename dirname test [ cd pwd true echo printf find '
 is_plain_read() {
-  local text part word
+  local text part word built_option='[$]|[[:space:]]([{]|-[^[:space:]]*[{])'
   text="$(printf '%s' "${CMD}" | tr -d "\"'\\\\" | tr '\r' '\n')"
   text="${text//&>\/dev\/null/}"
   text="${text//2>\/dev\/null/}"
@@ -148,37 +234,91 @@ is_plain_read() {
   # shellcheck disable=SC2016  # the literal characters of a substitution, matched as text
   [[ "${text}" != *'>'* && "${text}" != *'$('* && "${text}" != *'`'* && "${text}" != *'<('* && "${text}" != *'${'* ]] || return 1
   text="${text//[;|&]/$'\n'}"
+  text="${text//</ < }"
   while IFS= read -r part; do
     part="${part#"${part%%[![:space:]]*}"}"
     [[ -n "${part}" ]] || continue
     word="${part%%[[:space:]]*}"
     word="${word##*/}"
     [[ "${READ_ONLY_TOOLS}" == *" ${word} "* ]] || return 1
-    if [[ "${word}" == find && ("${part}" == *'$'* || "${part}" =~ [[:space:]]-(delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls)([[:space:]]|$)) ]]; then
-      return 1
-    fi
-    if [[ "${word}" == rg && "${part}" == *--pre* ]]; then return 1; fi
+    if [[ ("${word}" == find || "${word}" == rg) && "${part}" =~ ${built_option} ]]; then return 1; fi
+    if [[ "${word}" == find && "${part}" =~ [[:space:]]-(delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls)([[:space:]]|$) ]]; then return 1; fi
+    if [[ "${word}" == rg && ("${part}" == *--pre* || "${part}" == *--hostname-bin*) ]]; then return 1; fi
   done <<<"${text}"
   return 0
+}
+
+# In any case: a case-insensitive file system runs CURL as curl.
+readonly CURL_CALL="[Cc][Uu][Rr][Ll]${CALL_REST}"
+# A short flag of curl, alone or after flags that take no value. Matched by case: -x, -t and -E are other flags.
+readonly CURL_FLAG_START="([[:space:]\"',])-[#:0-46aBfgGiIjJklLMnNOpqRsSvVZ]*"
+readonly CURL_CONFIG_FLAG="${CURL_FLAG_START}K|--config"
+
+# Each curl call on a line of its own, unquoted, its -e, -X and -T written as the header or the method they send, so the
+# page rows read them there. When a call reads a config, one more line holds the whole command with the config's option
+# names written as flags. A failure other than "no curl call" is returned for the caller to block on.
+get_curl_calls() {
+  local text calls rc=0
+  # tr and sed, not ${CMD//…}: on a large command bash 3.2 takes minutes over one such replacement.
+  # tr leaves a line continuation as \; and the first sed expression makes it a space.
+  text="$(printf '%s' "${CMD}" | tr '\n\r' ';;')" || return
+  calls="$(printf '%s\n' "${text}" | grep -oE -- "${CURL_CALL}")" || rc=$?
+  if [[ "${rc}" -gt 1 ]]; then return "${rc}"; fi
+  # shellcheck disable=SC2310  # its status is returned, so a failed sed still blocks
+  calls="$(printf '%s\n' "${calls}" | sed -e 's/\\;/ /g' | print_unquoted)" || return
+  if [[ "${calls}" =~ ${CURL_CONFIG_FLAG} ]]; then
+    printf '%s\n' "${FLAT}" | sed -E \
+      -e 's/\\[nrt]/ /g' \
+      -e 's/(^|[^a-zA-Z0-9-])upload-file[^a-zA-Z-]/\1--request put /g' \
+      -e 's/(^|[^a-zA-Z0-9-])(request|referer)([^a-zA-Z-])/\1--\2\3/g' || return
+  fi
+  printf '%s\n' "${calls}" | sed -E \
+    -e "s/${CURL_FLAG_START}e${GAP}/\1referer: /g" \
+    -e "s/${CURL_FLAG_START}X${GAP}/\1--request /g" \
+    -e "s/${CURL_FLAG_START}T${GAP}/\1--request put /g" \
+    -e "s/--upload-file${GAP}/--request put /g"
+}
+
+# Whether the command can send a request. A command that only reads sends none, so in it httpie's name and Node's module
+# are words it looks for.
+# shellcheck disable=SC2310  # predicate calls; a failed check exits inside matches_flat
+speaks_http() {
+  local text
+  if matches_either "${HTTP_CLIENT}"; then return 0; fi
+  if [[ "${IS_PLAIN_READ}" -eq 1 || "${FLAT_BARE}" != *[Hh][Tt][Tt][Pp]* ]]; then return 1; fi
+  text="$(printf '%s' "${FLAT}" | print_command_text)" || block_on_internal_error
+  if matches_flat "${HTTP_COMMAND}" "${text}"; then return 0; fi
+  matches_either "${NODE_HTTP}" && matches_either "${NODE_SEND}"
 }
 
 IS_PLAIN_READ=0
 # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
 if is_plain_read; then IS_PLAIN_READ=1; fi
 SPEAKS_HTTP=0
-# shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
-if matches_flat "${HTTP_CLIENT}"; then SPEAKS_HTTP=1; fi
+# shellcheck disable=SC2310  # a predicate; a failed check exits inside it
+if speaks_http; then SPEAKS_HTTP=1; fi
+PAGE_TEXT=""
+if [[ "${SPEAKS_HTTP}" -eq 1 && "${IS_PLAIN_READ}" -eq 0 ]]; then
+  PAGE_TEXT="${FLAT_BARE}"$'\n'"$(get_curl_calls)"
+  # The monitor's URL parser drops a tab wherever it stands in an address.
+  if [[ "${PAGE_TEXT}" == *$'\t'* ]]; then PAGE_TEXT+=$'\n'"$(printf '%s' "${PAGE_TEXT}" | tr -d '\t')"; fi
+  OWNER_ROWS+=("${SENDER_ROWS[@]}")
+fi
 for row in "${OWNER_ROWS[@]}"; do
+  second_text="${FLAT_BARE}"
   case "${row%%=*}" in
-    owner-actor) ;;
+    owner-actor) second_text="" ;;
     owner-trust | owner-approval) if [[ "${IS_PLAIN_READ}" -eq 1 ]]; then continue; fi ;;
-    *) if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi ;;
+    *)
+      if [[ "${SPEAKS_HTTP}" -eq 0 ]]; then continue; fi
+      if [[ "${row}" == page-* ]]; then second_text="${PAGE_TEXT}"; fi
+      ;;
   esac
   is_match=0
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
   if matches_flat "${row#*=}"; then is_match=1; fi
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
-  if [[ "${is_match}" -eq 0 && "${row%%=*}" != owner-actor && "${row%%=*}" == owner-* ]] && matches_flat "${row#*=}" "${FLAT_BARE}"; then is_match=1; fi
+  if [[ "${is_match}" -eq 0 && -n "${second_text}" ]] && matches_flat "${row#*=}" "${second_text}"; then is_match=1; fi
   if [[ "${is_match}" -eq 1 ]]; then
     emit_error "SEC-020" "block" \
       "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \

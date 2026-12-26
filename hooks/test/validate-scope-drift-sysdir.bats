@@ -1,13 +1,12 @@
 #!/usr/bin/env bats
 # validate-scope-drift-sysdir.bats — system-path short-circuit suite.
 #
-# The short-circuit used to enumerate `.claude` and `.claude-work` literally, so an edit under
-# `~/.claude-alt/` or `~/.claude-work-alt/` fell through to plan matching and drew a bogus
-# SCOPE-070 advisory. Coverage now derives from the single-sited root grammar in
-# lib/claude-config-dirs.sh; the `*/memory/*` arm stays first and untouched.
+# Every config root the grammar in lib/claude-config-dirs.sh matches is passed over silently, a name
+# that extends the documented one (`~/.claude-alt/`, `~/.claude-work-alt/`) included; a look-alike
+# outside the grammar is not. A `*/memory/*` path is passed over too.
 #
 # Decision channel: the hook is non-blocking (always exit 0), so the discriminator is the ADVISORY —
-# a short-circuited path emits nothing, a non-system out-of-scope path emits SCOPE-070.
+# a short-circuited path emits nothing, a non-system out-of-scope path emits the scope-drift warning.
 #
 # Hermetic: PLAN_FILE points at a temp plan whose target list matches none of the probes; HOME is
 # redirected so any hook log write stays inside the temp dir.
@@ -47,7 +46,7 @@ run_edit() {
   [[ "${output}" == *"SCOPE-070"* ]]
 }
 
-# AC5 — branch roots short-circuit silently
+# Roots whose name extends the documented one
 
 @test "~/.claude-work-alt/ path → silent short-circuit" {
   run_edit "/Users/x/.claude-work-alt/settings.json"
@@ -67,21 +66,21 @@ run_edit() {
   [[ "${output}" != *"SCOPE-070"* ]]
 }
 
-# Non-regression: the two roots enumerated before the generalization
+# The documented roots
 
-@test "~/.claude/ path → silent short-circuit (unchanged)" {
+@test "~/.claude/ path → silent short-circuit" {
   run_edit "/Users/x/.claude/hooks/x.sh"
   [[ "${status}" -eq 0 ]]
   [[ "${output}" != *"SCOPE-070"* ]]
 }
 
-@test "~/.claude-work/ path → silent short-circuit (unchanged)" {
+@test "~/.claude-work/ path → silent short-circuit" {
   run_edit "/Users/x/.claude-work/settings.json"
   [[ "${status}" -eq 0 ]]
   [[ "${output}" != *"SCOPE-070"* ]]
 }
 
-@test "memory arm → silent short-circuit (evaluated first, untouched)" {
+@test "memory arm → silent short-circuit" {
   run_edit "/Users/x/project/memory/progress-foo.md"
   [[ "${status}" -eq 0 ]]
   [[ "${output}" != *"SCOPE-070"* ]]

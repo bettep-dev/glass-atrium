@@ -26,8 +26,23 @@ const NAME_PASS_PAGE = 500;
 export const AWAITING_IDS_LIMIT = 200;
 // Defined here, not in the owner views → registry stays below delivery/owner-views, no import cycle
 export const TERMINAL: QueueItemStatus[] = ["delivered", "seen", "withdrawn"];
+/** What a session's end moves toward a resume, beside a claim in flight. */
+export const EXITED_MOVABLE: QueueItemStatus[] = ["answered", "unacked", "held", "expired"];
+/** Every status a settlement can move (getSettledStatus, a relay's lapse). */
+export const SETTLEABLE: QueueItemStatus[] = ["delivering", ...EXITED_MOVABLE];
+/** Waiting on an ack deadline: a claim in flight, or a socket-era held receipt nothing else moves on a live row. */
+export const ACK_WAITING: QueueItemStatus[] = ["delivering", "held"];
 /** An item awaits its session's answer: a decision, never a report; atrium-queue.bats binds the CLI's post-time marks to it */
 export const AWAITING_WHERE = { kind: "decision" } satisfies Prisma.QueueItemWhereInput;
+// Sweep passes in a row (scheduler.ts → SWEEP_INTERVAL_MS) a live session's probe fails before the owner views call it stale
+const STALE_AFTER_FAILED_PROBES = 20;
+const REOFFER = {
+  // Missed deliveries of one attempt before the queue stops offering the item by itself
+  MISSES_MAX: 3,
+  // How long after its answer an approval is still offered again by itself
+  APPROVAL_LIMIT_MS: 60 * 60_000,
+} as const;
+const UNACKED_NOTICE_WHERE = { status: "withdrawn", withdrawReason: { not: null }, deliveredAt: null } satisfies Prisma.QueueItemWhereInput;
 
 const PERMISSION_HINT_COLUMN: Record<(typeof PERMISSION_HINTS)[number], QueuePermissionHint> = {
   default: "default",
@@ -65,6 +80,23 @@ interface ProcessIdentity {
   startTime: string;
 }
 
+// session id → its failed probes in a row; in memory only → a monitor restart counts from zero
+let failedProbeCount = new Map<string, number>();
+
+/** Records one pass's failed probes: each named session's count grows by one, every other session's count ends. */
+export function putFailedProbes(sessionIds: string[]): void {
+  failedProbeCount = new Map(sessionIds.map((sessionId) => [sessionId, (failedProbeCount.get(sessionId) ?? 0) + 1]));
+}
+
+/**
+ * The state the owner views show: stale for a live session whose probes keep failing.
+ * Shown, never stored → a stored stale refuses the session's own wait and takes it off the relay list.
+ */
+export function getShownState(sessionId: string, storedState: string): string {
+  const isUnreadable = (failedProbeCount.get(sessionId) ?? 0) >= STALE_AFTER_FAILED_PROBES;
+  return storedState === "live" && isUnreadable ? "stale" : storedState;
+}
+
 /** Locks one registry row for the transaction; null when the session id is unknown. */
 export async function lockSession(tx: Prisma.TransactionClient, sessionId: string): Promise<LockedSession | null> {
   const rows = await tx.$queryRaw<LockedSession[]>`
@@ -80,7 +112,41 @@ export async function findWorktreeRoot(cwd: string): Promise<string | null> {
   }
 }
 
-/** Items one session's pull would claim (getClaimableWhere): every kind and monitor notice, and the peers' relays and the notices among them. */
+/** What getDeliveryState reads of an item: an aborted or failed resume was never handed over → neither a miss nor an open window. */
+export const DELIVERY_RULE_SELECT = {
+  status: true,
+  isApprovalClass: true,
+  answeredAt: true,
+  nextAttempt: true,
+  deliveries: { where: { result: "sent" }, select: { route: true, attempt: true, ackDeadlineAt: true } },
+} satisfies Prisma.QueueItemSelect;
+
+type DeliveryRuleItem = Prisma.QueueItemGetPayload<{ select: typeof DELIVERY_RULE_SELECT }>;
+
+/** Answered approvals with an unacknowledged delivery of any attempt → a pre-filter; getDeliveryState decides on the current attempt. */
+export const REOFFERED_APPROVAL_WHERE = {
+  status: "answered",
+  isApprovalClass: true,
+  deliveries: { some: DELIVERY_RULE_SELECT.deliveries.where },
+} satisfies Prisma.QueueItemWhereInput;
+
+/** What an item's deliveries say at one moment (getDeliveryState). */
+export interface DeliveryState {
+  /** a delivery may still be acked in time */
+  isWindowOpen: boolean;
+  isResumeWindowOpen: boolean;
+  /** `lastAt`: when the last missed one's ack window closed; null without a miss */
+  misses: { count: number; lastAt: Date | null };
+  /** missed REOFFER.MISSES_MAX times or more; each return of the session adds one delivery past it */
+  isSpent: boolean;
+  /** an approval past its limit with an unacknowledged delivery, its window over or not; an unknown answer time counts as past it */
+  isApprovalOverdue: boolean;
+}
+
+/** `wake`: a wait poll or the listener's count, which a claimable item ends · `plain`: a pull or a count the session makes by itself. */
+export type ClaimableRead = "wake" | "plain";
+
+/** Items one session's read finds claimable (getClaimableWhere): every kind and withdrawal notice, and the peers' relays and the notices among them. */
 export interface WaitingCount {
   answeredWaiting: number;
   relayWaiting: number;
@@ -94,7 +160,8 @@ export interface RegisterResult extends WaitingCount {
 
 /**
  * Registers a session live: marks a same-process row under another id replaced, clears the session marker
- * and returns the session's resume-pending items to answered.
+ * and returns the session's resume-pending items to answered. A return settles the items as an exited row's first
+ * → the same offer whether or not a sweep pass ran since the session ended; no relay lapses here, its session is back.
  */
 export async function registerSession(body: RegisterBody, homeDir: string): Promise<RegisterResult> {
   const facts = await getSessionFactsOrThrow(body, homeDir);
@@ -102,19 +169,55 @@ export async function registerSession(body: RegisterBody, homeDir: string): Prom
   return getPrisma().$transaction(async (tx) => {
     const replacedIds = await findReplacedSessionIds(tx, body.sessionId, identity);
     await lockSessions(tx, [body.sessionId, ...replacedIds]);
+    const now = new Date();
+    if (await isReturn(tx, body.sessionId, identity)) await putSettledItems(tx, body.sessionId, true, now);
     await putLiveSession(tx, body, facts);
     await markReplaced(tx, replacedIds, identity);
     await tx.queueItem.updateMany({ where: { sessionId: body.sessionId, status: "resume_pending" }, data: { status: "answered" } });
-    return { ...(await getWaitingCount(tx, body.sessionId, new Date())), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
+    return { ...(await getWaitingCount(tx, body.sessionId, now, "plain")), awaitingItemIds: await findAwaitingItemIds(tx, body.sessionId) };
   });
 }
 
+/** The stored row has exited or names another process; false for a register its own live process repeats → that adds no delivery. */
+async function isReturn(tx: Prisma.TransactionClient, sessionId: string, identity: ProcessIdentity): Promise<boolean> {
+  const row = await tx.queueSession.findUnique({ where: { sessionId }, select: { state: true, pid: true, processStartTime: true } });
+  if (row === null) return false;
+  return row.state === "exited" || row.pid !== identity.pid || row.processStartTime !== identity.startTime;
+}
+
+/** Moves one session's items by the settle rule, for a sweep pass and a session's return alike; the caller holds the session's row lock. */
+export async function putSettledItems(tx: Prisma.TransactionClient, sessionId: string, isExited: boolean, now: Date): Promise<void> {
+  const items = await tx.queueItem.findMany({
+    where: { sessionId, status: { in: SETTLEABLE } },
+    select: { id: true, kind: true, ...DELIVERY_RULE_SELECT },
+  });
+  for (const item of items) {
+    // a relay never moves toward a resume → settled as on a live row
+    const status = getSettledStatus(item, isExited && item.kind !== "relay", now);
+    if (status !== null) await tx.queueItem.updateMany({ where: { id: item.id, status: item.status }, data: { status } });
+  }
+}
+
 /**
- * The register pointer line and the listener poll read this one count → both name relays and monitor notices apart from owner items.
+ * - live or stale row, delivering or held with no ack window open → answered, so the next pull claims it again under a new msg id
+ * - the same item, its offers spent or its approval overdue → unacked (Resend open, a late ack still delivers); an overdue approval waiting as answered too
+ * - delivering on an exited row → resume-pending, except inside a resume's window (its attempt is in flight)
+ * - answered · unacked · held · expired on an exited row → resume-pending
+ */
+function getSettledStatus(item: DeliveryRuleItem, isExited: boolean, now: Date): QueueItemStatus | null {
+  const delivery = getDeliveryState(item, now);
+  if (isExited) return item.status === "delivering" && delivery.isResumeWindowOpen ? null : "resume_pending";
+  if (item.status === "answered") return delivery.isApprovalOverdue ? "unacked" : null;
+  if (!ACK_WAITING.includes(item.status) || delivery.isWindowOpen) return null;
+  return delivery.isSpent || delivery.isApprovalOverdue ? "unacked" : "answered";
+}
+
+/**
+ * The register pointer line and the listener poll share this count → both name relays and withdrawal notices apart from owner items.
  * A withdraw reason marks a notice: the CHECK keeps it off answered rows.
  */
-export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date): Promise<WaitingCount> {
-  const where = getClaimableWhere(sessionId, now);
+export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<WaitingCount> {
+  const where = await getClaimableWhere(tx, sessionId, now, read);
   const [answeredWaiting, relayWaiting, noticeWaiting] = await Promise.all([
     tx.queueItem.count({ where }),
     tx.queueItem.count({ where: { ...where, kind: "relay" } }),
@@ -123,19 +226,65 @@ export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: s
   return { answeredWaiting, relayWaiting, noticeWaiting };
 }
 
+/** What one session's pull claims: its answered items and its unacked withdrawal notices (the monitor's or the owner's), less the withheld ones. */
+export async function getClaimableWhere(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<Prisma.QueueItemWhereInput> {
+  return { sessionId, OR: [{ status: "answered" }, UNACKED_NOTICE_WHERE], id: { notIn: await findWithheldIds(tx, sessionId, now, read) } };
+}
+
+async function findWithheldIds(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<bigint[]> {
+  const items = await tx.queueItem.findMany({
+    where: { sessionId, OR: [REOFFERED_APPROVAL_WHERE, { ...UNACKED_NOTICE_WHERE, deliveries: { some: DELIVERY_RULE_SELECT.deliveries.where } }] },
+    select: { id: true, ...DELIVERY_RULE_SELECT },
+  });
+  return items.filter((item) => isWithheld(item, now, read)).map((item) => item.id);
+}
+
 /**
- * What one session's pull claims: an answered item, or the notice of its own request the monitor withdrew, not yet acked and
- * held by no claim inside its ack window — a notice stays withdrawn, so its open pull row, not a status move, holds the claim; a lapsed claim re-offers it.
- * A closed permission prompt is no notice: the session asked nothing of the owner there, so nothing wakes it.
+ * - answered: an overdue approval, until a sweep pass moves it to unacked
+ * - notice: it stays withdrawn → its own open window, not a status move, holds the claim; a spent one wakes no waiting session
  */
-export function getClaimableWhere(sessionId: string, now: Date): Prisma.QueueItemWhereInput {
-  const notice = {
-    status: "withdrawn",
-    withdrawReason: "monitor_request_gone",
-    deliveredAt: null,
-    deliveries: { none: { result: "sent", ackDeadlineAt: { gt: now } } },
-  } satisfies Prisma.QueueItemWhereInput;
-  return { sessionId, OR: [{ status: "answered" }, notice] };
+function isWithheld(item: DeliveryRuleItem, now: Date, read: ClaimableRead): boolean {
+  const delivery = getDeliveryState(item, now);
+  if (item.status === "answered") return delivery.isApprovalOverdue;
+  return delivery.isWindowOpen || (read === "wake" && delivery.isSpent);
+}
+
+/** Items with a missed delivery of any attempt → a pre-filter; getDeliveryState decides on the current attempt. */
+export function buildMissedWhere(now: Date) {
+  return { deliveries: { some: { ...DELIVERY_RULE_SELECT.deliveries.where, ackDeadlineAt: { lte: now } } } } satisfies Prisma.QueueItemWhereInput;
+}
+
+/**
+ * The one reading of an item's deliveries, over its current attempt: a window is open while a deadline is ahead, a miss is a deadline passed.
+ * A write that follows needs the item read under its session's row lock.
+ */
+export function getDeliveryState(item: DeliveryRuleItem, now: Date): DeliveryState {
+  const current = item.deliveries.filter((delivery) => delivery.attempt === item.nextAttempt);
+  const open = current.filter((delivery) => delivery.ackDeadlineAt > now);
+  const missed = current.filter((delivery) => delivery.ackDeadlineAt <= now);
+  return {
+    isWindowOpen: open.length > 0,
+    isResumeWindowOpen: open.some((delivery) => delivery.route === "resume"),
+    misses: { count: missed.length, lastAt: getLastDeadline(missed) },
+    isSpent: missed.length >= REOFFER.MISSES_MAX,
+    isApprovalOverdue: current.length > 0 && isPastApprovalLimit(item, now),
+  };
+}
+
+function getLastDeadline(deliveries: DeliveryRuleItem["deliveries"]): Date | null {
+  return deliveries.reduce<Date | null>((last, { ackDeadlineAt }) => (last === null || ackDeadlineAt > last ? ackDeadlineAt : last), null);
+}
+
+function isPastApprovalLimit({ isApprovalClass, answeredAt }: Pick<DeliveryRuleItem, "isApprovalClass" | "answeredAt">, now: Date): boolean {
+  return isApprovalClass && (answeredAt === null || now.getTime() - answeredAt.getTime() > REOFFER.APPROVAL_LIMIT_MS);
+}
+
+/**
+ * True when a delivery of a withdrawn item carried its notice: the owner's withdrawal moves the item to a new attempt,
+ * so a delivery of an earlier one carried the answer or order the owner then withdrew.
+ */
+export function isNoticeDelivery({ attempt, item }: { attempt: number; item: { nextAttempt: number } }): boolean {
+  return attempt === item.nextAttempt;
 }
 
 /**
@@ -273,10 +422,14 @@ async function getSessionFactsOrThrow(body: RegisterBody, homeDir: string): Prom
   return { cwd, worktreeRoot, configDir, processStartTime, transcriptPath: await getTranscriptPath(body.transcriptPath, body.sessionId, profileDir) };
 }
 
-/** Kept only as `<config dir>/projects/<one folder>/<session id>.jsonl`, symlinks resolved; anything else → null, never a refusal. */
+/**
+ * Kept only as `<config dir>/projects/<one folder>/<session id>.jsonl`, the id in any letter case, symlinks resolved;
+ * anything else → null, never a refusal. The kept name is the file's own spelling → a case-sensitive disk still finds it.
+ */
 async function getTranscriptPath(transcriptPath: string, sessionId: string, profileDir: string): Promise<string | null> {
   const candidate = path.resolve(transcriptPath);
-  if (path.basename(candidate) !== `${sessionId}.jsonl`) return null;
+  const file = path.parse(candidate);
+  if (file.ext !== ".jsonl" || file.name.toLowerCase() !== sessionId) return null;
   const [projectsDir, expectedDir] = await Promise.all([
     getRealPathOrNull(path.dirname(path.dirname(candidate))),
     getRealPathOrNull(path.join(profileDir, "projects")),

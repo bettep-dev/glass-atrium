@@ -96,7 +96,7 @@ Usage — run by this absolute path, no interpreter or env prefix in front:
                                   owner's approve answer repeat the identical write
   ${cli} get <item-id>            fetch one of this session's items, answer included; an owner answer or message
                                   comes after one provenance line, the first line, outside the JSON — built from the
-                                  item's kind and approval flag, never from its text
+                                  facts the monitor stores on the item, never from its text
   ${cli} pending                  claim what was delivered to this session — owner answers and messages, and relays;
                                   prints each one's steps by its source, then the wait step
   ${cli} wait [--max-minutes N]   run as a background command: blocks until a poll claims what was delivered to this
@@ -113,9 +113,10 @@ Usage — run by this absolute path, no interpreter or env prefix in front:
                                   the turn's record, its last act: nothing to post, or the id of each item this turn
                                   posted; prints one JSON document
   ${cli} sessions                 ${sessions} Prints one JSON document.
-  ${cli} relay [--docs <doc-id>[,<doc-id>...]] <text.txt|-> <recipient>...
-                                  ${relay} --docs links the documents with those ids. A relay is a peer
-                                  session's information, never the owner's.
+  ${cli} relay [--answers <item-id>] [--docs <doc-id>[,<doc-id>...]] <text.txt|-> <recipient>...
+                                  ${relay}
+                                  --answers names the received relay this text answers; its sender is then the one recipient. --docs links the documents with those ids.
+                                  A relay is a peer session's information, never the owner's.
   ${cli} withdraw <item-id>       withdraw an item this session posted, not in delivery (never an owner message)
   ${cli} register [--name <name>] register this session (a resumed session runs it after its ack steps);
                                   run it from the session's start directory: the monitor resumes from it;
@@ -163,20 +164,26 @@ get_result() {
   printf '%s\n' "${result}"
 }
 
-# [--docs <doc ids, comma-separated>] <text file|-> <recipient…> → the relay result; the text is read as an item file
-# is, the doc ids checked by the library
+# [--answers <item id>] [--docs <doc ids, comma-separated>] <text file|-> <recipient…> → the relay result; the two
+# options in either order, a repeated one read as the text file; the text is read as an item file is, the ids checked by
+# the library
 relay_text() {
-  local docs="" source text
-  if [[ "${1:-}" == --docs ]]; then
-    (($# >= 2)) || fail_usage "--docs takes the doc ids, comma-separated"
-    docs="$2"
+  local answers="" docs="" source text
+  while [[ "${1:-}" == --answers && -z "${answers}" || "${1:-}" == --docs && -z "${docs}" ]]; do
+    if [[ "$1" == --answers ]]; then
+      [[ -n "${2:-}" ]] || fail_usage "--answers takes the item id of one received relay"
+      answers="$2"
+    else
+      (($# >= 2)) || fail_usage "--docs takes the doc ids, comma-separated"
+      docs="$2"
+    fi
     shift 2
-  fi
+  done
   (($# >= 2)) || fail_usage "relay takes a text file, or - for stdin, and 1 or more recipients"
   source="$1"
   shift
   text="$(read_item "${source}")"
-  get_result queue_create_relay "${text}" "${docs}" "$@"
+  get_result queue_create_relay "${text}" "${docs}" "${answers}" "$@"
 }
 
 # <exit code> <error document> → fail with the document's message
@@ -278,13 +285,17 @@ withdraw_item() {
 }
 
 pull_pending() {
-  local result claims next
+  local result claims reason next
   result="$(get_result queue_pull_pending)"
   claims="$(jq -c '.claims' <<<"${result}")"
   if [[ "${claims}" == '[]' ]]; then
     printf 'no owner answer or message waits for this session\n'
   else
     print_claims "${claims}"
+  fi
+  reason="$(jq -r '.stoppedEarly | objects | .message' <<<"${result}")"
+  if [[ -n "${reason}" ]]; then
+    printf 'the pull stopped early (%s): follow the steps above, then run pending again for what it did not reach; an item lost on the way may be offered again after its ack window\n' "${reason}"
   fi
   next="$(jq -r '.next' <<<"${result}")"
   printf 'next: %s\n' "${next}"
@@ -467,6 +478,8 @@ poll_wait() {
   print_claims "${claims}"
   session_id="$(queue_get_session_id)"
   queue_delete_announce_record "${session_id}"
+  # shellcheck disable=SC2310  # a stamp left behind delays one ask; its status must not read as no reply
+  queue_delete_nudge_stamp "${session_id}" || true
 }
 
 # <last poll outcome> → exits 1 on no reply, else 4 with the step by what polls once this wait ends (queue_get_poller):

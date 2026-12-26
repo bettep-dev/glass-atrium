@@ -21,14 +21,14 @@
 #
 # Job naming (consistent STAGE-PREFIX scheme): fast-gate jobs carry a `gate-`
 # prefix, language + E2E jobs a `test-` prefix, change detection is `detect-`,
-# and the single required aggregate keeps its historical `ci-pass` key.
+# and the single required aggregate is `ci-pass`.
 #
 # Job graph (4-stage gated DAG, not a flat parallel fan-out):
 #   Stage 1  fast-gate (no services): gate-lint · gate-typecheck · gate-doctor
 #   Stage 2  language jobs (gated on fast-gate + per-stack `detect-changes` filter):
 #            test-bash · test-python · test-python-pytest · test-monitor (the
 #            sole Postgres+chromium job)
-#            + test-install-macos — the install path on macOS and ubuntu (the
+#            + test-install — the install path on macOS and ubuntu (the
 #            ONLY job with a macos-latest leg). Gated on the
 #            fast-gate ALONE (no `detect-changes` filter, no `if:`), so it runs
 #            on every PR; see its own comment for why.
@@ -106,37 +106,34 @@ jobs:
         with:
           persist-credentials: false
 
-      # Release archives pinned by sha256 → a new shellcheck rule reaches this gate only through a
-      # bump here. The actionlint Docker action rebuilds per job from floating base tags and the
-      # runner's apt shellcheck moves with the image, so neither holds a version still.
-      - name: Install pinned actionlint and shellcheck
-        id: lint-tools
+      # Release archive pinned by sha256 → a new actionlint reaches this gate only through a bump
+      # here. The actionlint Docker action rebuilds per job from floating base tags, so it holds no
+      # version still.
+      - name: Install pinned actionlint
+        id: actionlint-install
         run: |
           set -Eeuo pipefail
           readonly actionlint_version=1.7.12
           readonly actionlint_sha256=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-          readonly shellcheck_version=v0.12.0
-          readonly shellcheck_sha256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
-          bin_dir="${RUNNER_TEMP}/lint-bin"
+          bin_dir="${RUNNER_TEMP}/actionlint-bin"
           cd "${RUNNER_TEMP}"
           curl -fsSL --max-time 60 -o actionlint.tar.gz \
             "https://github.com/rhysd/actionlint/releases/download/v${actionlint_version}/actionlint_${actionlint_version}_linux_amd64.tar.gz"
-          curl -fsSL --max-time 60 -o shellcheck.tar.xz \
-            "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/shellcheck-${shellcheck_version}.linux.x86_64.tar.xz"
-          printf '%s  %s\n' "${actionlint_sha256}" actionlint.tar.gz "${shellcheck_sha256}" shellcheck.tar.xz \
-            | sha256sum -c -
+          printf '%s  %s\n' "${actionlint_sha256}" actionlint.tar.gz | sha256sum -c -
           mkdir -p "${bin_dir}"
           tar -xzf actionlint.tar.gz -C "${bin_dir}" actionlint
-          tar -xJf shellcheck.tar.xz -C "${bin_dir}" --strip-components=1 "shellcheck-${shellcheck_version}/shellcheck"
-          echo "LINT_BIN_DIR=${bin_dir}" >>"${GITHUB_ENV}"
+          echo "ACTIONLINT_BIN=${bin_dir}/actionlint" >>"${GITHUB_ENV}"
+
+      - name: Install pinned shellcheck
+        uses: ./.github/actions/install-pinned-shellcheck
 
       - name: Run actionlint
         id: lint
         run: |
           set -Eeuo pipefail
-          "${LINT_BIN_DIR:?}/shellcheck" --version
-          "${LINT_BIN_DIR}/actionlint" -version
-          "${LINT_BIN_DIR}/actionlint" -shellcheck="${LINT_BIN_DIR}/shellcheck"
+          "${SHELLCHECK_BIN:?}" --version
+          "${ACTIONLINT_BIN:?}" -version
+          "${ACTIONLINT_BIN}" -shellcheck="${SHELLCHECK_BIN}"
 
       # Ruff from one wheel pinned by sha256 (pip --require-hashes) → a new ruff release reaches
       # this gate only through a bump here. The rule set lives in ruff.toml at the repo root.
@@ -212,7 +209,7 @@ jobs:
               [[ -f "${body}" ]] || continue
               name="${body##*/}"
               echo "shellcheck ${action}/${name}"
-              (cd "${bodies_dir}" && "${LINT_BIN_DIR:?}/shellcheck" --norc --shell "${name##*.}" "${action}/${name}") || status=1
+              (cd "${bodies_dir}" && "${SHELLCHECK_BIN:?}" --norc --shell "${name##*.}" "${action}/${name}") || status=1
               checked=$((checked + 1))
             done
           done <<<"${actions}"
@@ -293,18 +290,21 @@ jobs:
           persist-credentials: false
 
       - name: Install jq
-        run: sudo apt-get update && sudo apt-get install -y jq
+        id: doctor-jq-install
+        timeout-minutes: 7
+        uses: ./.github/actions/retry-apt-install
+        with:
+          title: jq install
+          command: sudo apt-get update && sudo apt-get install -y jq
+          # Slowest observed success of a one-package install 134 s.
+          attempt-timeout: "150"
 
-      # manifest.json is regenerated at release time (release.yml), so a PR need not
-      # carry a current copy: content drift (hashes, modes, a new file not yet listed)
-      # is REPORTED here as an annotation and the job stays green. What stays
-      # enforced: the committed copy is structurally valid (--validate: the shape a
-      # regeneration writes, stamped with the current ATRIUM_VERSION, so the
-      # version-bump PR regenerates it), and every path it lists still exists — the
-      # doctor step below FAILs on a listed source the checkout no longer has, because a
-      # source-tree deploy and doctor read that list in place. Exit codes other than
-      # --check's drift verdict (1) mean the generator could not answer: red, not a warning.
-      - name: Report manifest.json drift (warning only)
+      # The committed manifest.json must describe this tree: a source-tree deploy, doctor and the
+      # suites read it in place. --validate names a malformed copy (or a stale ATRIUM_VERSION
+      # stamp) before --check compares files, hashes and modes. Exit 1 is plain drift, which a
+      # regeneration fixes; any other code means the retired record is damaged or the generator
+      # could not answer.
+      - name: Check manifest.json is current (blocking)
         id: manifest-drift
         run: |
           ./scripts/generate-manifest.sh --validate manifest.json
@@ -316,12 +316,10 @@ jobs:
           printf '%s\n' "${out}"
           case "${rc}" in
             0) ;;
-            1) echo "::warning title=manifest.json not current::the committed manifest differs from this tree — reported, not enforced; the release job regenerates it (scripts/generate-manifest.sh refreshes it locally)" ;;
-            *)
-              echo "::error title=manifest check unavailable::generate-manifest.sh --check exited ${rc}; drift was NOT evaluated on this run"
-              exit "${rc}"
-              ;;
+            1) echo "::error title=manifest.json not current::the committed manifest differs from this tree — run scripts/generate-manifest.sh and commit manifest.json" ;;
+            *) echo "::error title=manifest check unavailable::generate-manifest.sh --check exited ${rc}; drift was NOT evaluated on this run" ;;
           esac
+          exit "${rc}"
 
       - name: Run doctor against a throwaway target home
         run: |
@@ -362,7 +360,7 @@ jobs:
   # STAGE 2 — language jobs. Gated on the fast-gate passing AND on a per-stack
   # `detect-changes` path filter so an unrelated diff skips the irrelevant
   # stacks. A skipped job counts as OK at ci-pass (see stage 4).
-  # TWO deliberate exceptions: test-install-macos and test-naming-ratchet (end
+  # TWO deliberate exceptions: test-install and test-naming-ratchet (end
   # of this stage) carry no path filter and run on every PR — each rationale is
   # stated at its job.
   # ===========================================================================
@@ -433,13 +431,23 @@ jobs:
               # test/ suites drive it and the SC2115 step lints it.
               - 'glass-atrium'
               - '.github/workflows/ci.yml'
-              # scripts/test runs these composites' step bodies against stubs. Pinned by
+              # scripts/test runs or reads these composites' steps. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
+              - '.github/actions/install-pinned-shellcheck/action.yml'
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/retry-apt-install/action.yml'
               - '.github/actions/setup-postgres-peer-auth/action.yml'
               # scripts/test/check-migration-contract.bats reads every migration (the pairing
               # rule's tree check). Pinned by scripts/test/ci-change-filter-coverage.bats.
               - 'monitor/prisma/migrations/**'
+              # Daemon modules test/ doctor suites load or copy into a sandbox; `autoagent/**` is the
+              # python filter. The parts folder whole (the suites copy it whole), the rest exact paths, so
+              # other autoagent changes skip this leg. Pinned by scripts/test/ci-change-filter-coverage.bats.
+              - 'autoagent/daemon_cycle.py'
+              - 'autoagent/daemon_cycle_parts/**'
+              - 'autoagent/lib/editable_merge.py'
+              - 'autoagent/lib/gap_arbiter.py'
+              - 'autoagent/lib/roster_merge.py'
             python:
               - 'autoagent/**'
               - '**/*.py'
@@ -451,6 +459,88 @@ jobs:
               # scripts/test/ci-change-filter-coverage.bats.
               - 'requirements.txt'
               - 'requirements-dev.txt'
+              # Files of the other trees Python suites read. The migrations folder whole (the suites
+              # replay every migration), the rest exact paths, so other changes there skip this leg.
+              # Pinned by scripts/test/ci-change-filter-coverage.bats.
+              - 'agent-registry.json'
+              - 'agents/GLASS_ATRIUM_GLOBAL_RULES.md'
+              - 'agents/glass-atrium-design-designer.md'
+              - 'agents/glass-atrium-dev-android.md'
+              - 'agents/glass-atrium-dev-angular.md'
+              - 'agents/glass-atrium-dev-animator.md'
+              - 'agents/glass-atrium-dev-aws.md'
+              - 'agents/glass-atrium-dev-db.md'
+              - 'agents/glass-atrium-dev-front.md'
+              - 'agents/glass-atrium-dev-gsap.md'
+              - 'agents/glass-atrium-dev-nestjs.md'
+              - 'agents/glass-atrium-dev-node.md'
+              - 'agents/glass-atrium-dev-python.md'
+              - 'agents/glass-atrium-dev-rag.md'
+              - 'agents/glass-atrium-dev-react.md'
+              - 'agents/glass-atrium-dev-shell.md'
+              - 'agents/glass-atrium-dev-swift.md'
+              - 'agents/glass-atrium-intel-planner.md'
+              - 'agents/glass-atrium-intel-reporter.md'
+              - 'agents/glass-atrium-intel-researcher.md'
+              - 'agents/glass-atrium-meta-agent.md'
+              - 'agents/glass-atrium-meta-prompt-engineer.md'
+              - 'agents/glass-atrium-qa-code-reviewer.md'
+              - 'agents/glass-atrium-qa-debugger.md'
+              - 'agents/glass-atrium-sec-guard.md'
+              - 'agents/glass-atrium-wiki-curator.md'
+              - 'config.toml.example'
+              - 'glass-atrium'
+              - 'lib/ga-daemons.sh'
+              - 'lib/ga-env.sh'
+              - 'lib/ga-launchd.sh'
+              - 'monitor/prisma/migrations/**'
+              - 'monitor/prisma/schema.prisma'
+              - 'monitor/public/src/screens/model-config.jsx'
+              - 'monitor/src/server/improvement/reject-buckets.ts'
+              - 'monitor/src/server/improvement/reject.ts'
+              - 'monitor/src/server/improvement/suppression-causes.ts'
+              - 'monitor/src/server/middleware/audit-log.ts'
+              - 'monitor/src/server/model-config-consts.ts'
+              - 'monitor/src/server/outcomes/close.ts'
+              - 'rules/glass-atrium/core-learning-log.md'
+              - 'rules/glass-atrium/core-security.md'
+              - 'scoped/scope-dev.md'
+              - 'scoped/scope-security.md'
+              - 'scoped/shared-turn-budget.md'
+              - 'scripts/gate-audit.sh'
+              - 'scripts/generate-manifest.sh'
+              - 'scripts/lib/apply-lock.sh'
+              - 'scripts/lib/apply-spine.sh'
+              - 'scripts/lib/atrium-config.sh'
+              - 'scripts/lib/claude-auth-env.sh'
+              - 'scripts/lib/claude-memory-dir.sh'
+              - 'scripts/lib/fakechat-cleanup.sh'
+              - 'scripts/lib/ga-python.sh'
+              - 'scripts/lib/mirror-farm.sh'
+              - 'scripts/lib/path-guard.sh'
+              - 'scripts/lib/pg-report-drop.sh'
+              - 'scripts/lib/secret-scan.sh'
+              - 'scripts/lib/tracked-paths.sh'
+              - 'scripts/lib/wiki-compile-lock.sh'
+              - 'scripts/lib/wiki-envelope.sh'
+              - 'scripts/monitor-log-rotate.sh'
+              - 'scripts/pg-backup.sh'
+              - 'scripts/prune-worktrees.sh'
+              - 'scripts/reconcile-backup-dir.sh'
+              - 'scripts/render-launchd-plists.sh'
+              - 'scripts/render-systemd-units.sh'
+              - 'scripts/run-bats-parallel.sh'
+              - 'scripts/systemd/glass-atrium.service.in'
+              - 'scripts/systemd/glass-atrium.timer.in'
+              - 'scripts/update.sh'
+              - 'scripts/wiki-daemon-cycle.sh'
+              - 'scripts/wiki-daily-compile.sh'
+              - 'scripts/wiki-deadlinks.sh'
+              - 'scripts/wiki-dedup.sh'
+              - 'scripts/wiki-init-db.sh'
+              - 'scripts/wiki-lock.sh'
+              - 'scripts/wiki-sync.sh'
+              - 'skills/glass-atrium-ops-orchestrator-role.md'
             monitor:
               - 'monitor/**'
               - '**/*.ts'
@@ -463,13 +553,15 @@ jobs:
               - 'hooks/lib/style-ref-consts.sh'
               - 'hooks/lib/styleref-roster.sh'
               - 'hooks/pricing.json'
+              - 'autoagent/daemon_cycle_parts/aa_progress.py'
               # configd records shared with test/remote-access-cli.bats, read by
               # monitor/test/remote-network.unit.test.ts. Pinned by
               # scripts/test/ci-change-filter-coverage.bats.
               - 'test/fixtures/configd/**'
-              # The Playwright install and the Postgres setup test-monitor and test-e2e run.
-              # Pinned by scripts/test/ci-change-filter-coverage.bats.
+              # The Playwright install and the Postgres setup test-monitor and test-e2e run, and
+              # the retry action both call. Pinned by scripts/test/ci-change-filter-coverage.bats.
               - '.github/actions/install-playwright-chromium/action.yml'
+              - '.github/actions/retry-apt-install/action.yml'
               - '.github/actions/setup-postgres-peer-auth/action.yml'
             # Catch-all: its file list feeds the unclaimed-path check below.
             all:
@@ -584,14 +676,6 @@ jobs:
           # a shallow checkout keeps the ref without the object, so every row would skip.
           fetch-depth: 0
 
-      # Suites read manifest.json's member list and modes as the PR tree's deploy set, and
-      # the committed copy need not be current (it is regenerated at release time), so
-      # this run regenerates it in the workspace first. Nothing is committed back.
-      - name: Regenerate manifest.json for this run
-        id: manifest-regen
-        run: |
-          ./scripts/generate-manifest.sh
-
       # Every download the action makes goes through api.github.com, rate-limited per
       # shared runner IP when unauthenticated (a 403 fails the step) → pinned version
       # (no `releases/latest` lookup, cache key carries it), the job token for its reads,
@@ -609,7 +693,13 @@ jobs:
       # `bats --jobs` shells out to GNU parallel; without it bats silently degrades
       # to serial. Install it explicitly so the parallel invocation below is honored.
       - name: Install GNU parallel (bats --jobs dependency)
-        run: sudo apt-get update && sudo apt-get install -y parallel
+        id: parallel-install
+        timeout-minutes: 7
+        uses: ./.github/actions/retry-apt-install
+        with:
+          title: GNU parallel install
+          command: sudo apt-get update && sudo apt-get install -y parallel
+          attempt-timeout: "150"
 
       # Blocking absorption audit of the SCOPE_FILES-listed unattended-execution
       # scope (the array in scripts/audit-absorption.sh is its single source of
@@ -641,29 +731,15 @@ jobs:
       # One leg, before the bats step → same ordering reason as the absorption audit.
       # Change-conditional → skipped when detect-changes reports no bash change.
       # Selected files ↔ bash filter globs: all match; only the launcher is pinned (ci-change-filter-coverage.bats).
-      # Pinned → the same release archive and sha256 as gate-lint's (scripts/test/ci-lint-tool-pin.bats keeps the
-      # two equal), so a runner image bump cannot move what the SC2115 step finds.
       - name: Install pinned shellcheck for the SC2115 step
-        id: sc2115-shellcheck
         if: matrix.root == 'scripts/test'
-        run: |
-          set -Eeuo pipefail
-          readonly shellcheck_version=v0.12.0
-          readonly shellcheck_sha256=28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
-          bin_dir="${RUNNER_TEMP}/sc2115-bin"
-          cd "${RUNNER_TEMP}"
-          curl -fsSL --max-time 60 -o shellcheck.tar.xz \
-            "https://github.com/koalaman/shellcheck/releases/download/${shellcheck_version}/shellcheck-${shellcheck_version}.linux.x86_64.tar.xz"
-          printf '%s  %s\n' "${shellcheck_sha256}" shellcheck.tar.xz | sha256sum -c -
-          mkdir -p "${bin_dir}"
-          tar -xJf shellcheck.tar.xz -C "${bin_dir}" --strip-components=1 "shellcheck-${shellcheck_version}/shellcheck"
-          echo "SC2115_SHELLCHECK=${bin_dir}/shellcheck" >>"${GITHUB_ENV}"
+        uses: ./.github/actions/install-pinned-shellcheck
 
       - name: ShellCheck SC2115 over tracked shell files (blocking)
         id: sc2115
         if: matrix.root == 'scripts/test'
         run: |
-          "${SC2115_SHELLCHECK:?}" --version
+          "${SHELLCHECK_BIN:?}" --version
           shebang_re='^#!.*[/[:space:]](ba|da|k)?sh([[:space:]]|$)'
           tracked="$(mktemp)"
           selected="$(mktemp)"
@@ -680,7 +756,8 @@ jobs:
             echo "::error::SC2115 step selected no tracked shell file"
             exit 1
           fi
-          xargs -0 "${SC2115_SHELLCHECK}" --include=SC2115 <"${selected}"
+          # fixed code: GNU xargs reports a finding as 123, BSD xargs as 1
+          xargs -0 "${SHELLCHECK_BIN}" --include=SC2115 <"${selected}" || exit 1
 
       # Delete-target audit (scripts/audit-rm.sh) → BLOCKING: an unconverted site or a grammar reject exits 1.
       # Scope + every tracked shell file it does not read → the scripts/audit-rm.sh header.
@@ -864,9 +941,8 @@ jobs:
           else
             report_files=0
           fi
-          # Kept deliberately: with per-file reports wired, a zero count is now a
-          # TRUE statement that the suite produced nothing, not an artifact of
-          # never having asked bats for a report.
+          # Every bats file writes its own report, so a zero count means the suite
+          # produced nothing.
           if [[ "${report_files}" -eq 0 ]]; then
             echo "## bats (${LABEL}) — no junit report produced (suite did not run)" >> "${GITHUB_STEP_SUMMARY}"
             exit 0
@@ -925,14 +1001,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # Suites read manifest.json's member list and modes as the PR tree's deploy set, and
-      # the committed copy need not be current (it is regenerated at release time), so
-      # this run regenerates it in the workspace first. Nothing is committed back.
-      - name: Regenerate manifest.json for this run
-        id: manifest-regen
-        run: |
-          ./scripts/generate-manifest.sh
 
       # The daemon's floor is an install's CLT python3 3.9 (end of the launchd
       # PATH): a 3.10+ construct evaluated at import breaks the cycle there, and the
@@ -1007,9 +1075,9 @@ jobs:
   # scripts/test Python suites: a SIBLING job rather than a step inside
   # test-python, because that job installs only the requirements.txt runtime set and
   # this one installs pytest. pytest natively collects the unittest-style files too, so a
-  # single invocation covers every scripts/test/test_*.py — none of which any CI
-  # job read before. Dependencies come from requirements-dev.txt (CI-only) so the
-  # shipped requirements.txt declaration set never carries a test package.
+  # single invocation covers every scripts/test/test_*.py. Dependencies come from
+  # requirements-dev.txt (CI-only) so the shipped requirements.txt declaration set
+  # never carries a test package.
   # scripts/ is put on sys.path by scripts/test/conftest.py, so the invocation
   # needs no cwd/PYTHONPATH contortion.
   # ---------------------------------------------------------------------------
@@ -1135,9 +1203,9 @@ jobs:
         uses: ./.github/actions/setup-monitor-node
 
       # Native peer-auth Postgres on the /tmp socket (host=/tmp contract baked
-      # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The composite also
-      # replaces the old single-shot psql probe with a pg_isready retry loop. The
-      # step bound outlasts its two bounded apt attempts, their cleanup and that loop.
+      # into .env.example + oss-db-setup.sh, PG_SOCKET=/tmp). The step bound
+      # outlasts the composite's two bounded apt attempts, their cleanup and its
+      # pg_isready retry loop.
       - name: Set up peer-auth Postgres on /tmp socket
         timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
@@ -1274,8 +1342,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Install path, one leg per supported platform (macOS and Linux — install.sh's
   # preflight refuses anything else with EXIT_UNSUPPORTED_OS). No other job runs
-  # install.sh: this is the only place the installer is exercised at all. The job
-  # id keeps its original name (the ci-pass gate and its tests key on it).
+  # install.sh: this is the only place the installer is exercised at all.
   # It builds the release bundle FROM THE PR TREE, installs through the
   # documented local seam (GA_INSTALL_SRC_BUNDLE + GA_INSTALL_SRC_MANIFEST —
   # both set skips the network entirely) into a runner-temp sandbox, and asserts
@@ -1287,21 +1354,15 @@ jobs:
   # (rules/, agents/, scoped/), so a docs-only PR still changes the installed
   # surface. Public-repo macOS minutes are unbilled, so always-run is cheap.
   #
-  # MANIFEST: regenerated in the job, not required current in the PR. The
-  # committed manifest.json is refreshed at release time (release.yml regenerates
-  # it from the tagged tree, verifies it and attests the asset), so a PR that
-  # edits a shipped file no longer has to commit a regenerated copy. This job
-  # regenerates it from the PR tree before `publish-release.sh build` (whose
-  # verify_manifest --check then passes), so the install proof still runs the
-  # per-file SHA-256 staging verification against hashes of exactly these bytes.
-  # Drift is reported by gate-doctor as an annotation. Still enforced here: the
-  # regenerated retired map keeps every key of the PR target's tip.
+  # MANIFEST: the committed manifest.json is bundled as it stands. gate-doctor, which
+  # this job needs, already failed a stale copy, so `publish-release.sh build` (whose
+  # verify_manifest runs --check) gets hashes of exactly these bytes.
   #
   # NOT a launchd/TCC test and NOT a live-harness test: GA_NO_RUN keeps the
   # launcher unstarted, and "hook placement" here means landing under GA_DIR —
   # never binding into a real ~/.claude (asserted below as live non-contact).
   # ---------------------------------------------------------------------------
-  test-install-macos:
+  test-install:
     name: "test: install path (local bundle seam, ${{ matrix.os }})"
     runs-on: ${{ matrix.os }}
     strategy:
@@ -1309,7 +1370,7 @@ jobs:
       # reports independently and ci-pass still observes the aggregate result.
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-24.04]
     # 20, not 10: the 700+-entry manifest --check plus the same-sized staging
     # verification are thousands of shasum forks, and macOS shasum is perl-based.
     # A cold runner has thin margin at 10; a flaky-timeout hunt costs more.
@@ -1353,6 +1414,14 @@ jobs:
       - name: Show /bin/bash version (bash 3.2 contract evidence on the macOS leg)
         run: /bin/bash --version
 
+      # The bats legs run on Linux, whose /bin/bash accepts text the 3.2 parser rejects, so this
+      # leg is where a shell file that breaks on a stock Mac turns CI red.
+      - name: Parse every tracked shell file with /bin/bash (macOS leg)
+        id: shell-parse
+        if: runner.os == 'macOS'
+        run: |
+          /bin/bash scripts/check-shell-parse.sh
+
       # Single source of truth for every sandbox path. `runner.temp` is an
       # Actions EXPRESSION, so it is bound to an env var and dereferenced as a
       # plain shell var — never spliced into the run: text (the repo-wide
@@ -1376,17 +1445,9 @@ jobs:
             echo "LIVE_CLAUDE_BEFORE=absent" >> "${GITHUB_ENV}"
           fi
 
-      # The bundle and its manifest must describe the same bytes; the committed copy
-      # may lag the PR tree, so regenerate it here (carrying its retired map forward).
-      - name: Regenerate manifest.json from the PR tree
-        id: manifest-regen
-        run: |
-          ./scripts/generate-manifest.sh
-
       # Retired-map carry-forward. Bare --check holds the map to HEAD's, so it misses
       # a key a branch commit dropped; the PR target's tip manifest still carries it.
-      # After the regeneration above, the only divergence --check can still report is
-      # such a dropped key (or a malformed map), never content drift.
+      # gate-doctor has already passed the bare check, so a failure here is a dropped key.
       # The merge base would miss keys the target added after it, which is where a
       # lane-side conflict resolution drops them. A push has no target, so the step
       # skips. One ref at depth 1, no history walk; anonymous on this public repo.
@@ -1615,11 +1676,16 @@ jobs:
         uses: ./.github/actions/setup-monitor-node
 
       - name: Install jq
-        run: sudo apt-get update && sudo apt-get install -y jq
+        id: e2e-jq-install
+        timeout-minutes: 7
+        uses: ./.github/actions/retry-apt-install
+        with:
+          title: jq install
+          command: sudo apt-get update && sudo apt-get install -y jq
+          attempt-timeout: "150"
 
-      # Native peer-auth Postgres on the /tmp socket — same contract and step
-      # bound as test-monitor; the composite replaces the single-shot psql probe
-      # with a pg_isready retry loop.
+      # Native peer-auth Postgres on the /tmp socket — same composite,
+      # contract and step bound as test-monitor.
       - name: Set up peer-auth Postgres on /tmp socket
         timeout-minutes: 13
         uses: ./.github/actions/setup-postgres-peer-auth
@@ -1687,7 +1753,7 @@ jobs:
       - test-python
       - test-python-pytest
       - test-monitor
-      - test-install-macos
+      - test-install
       - test-naming-ratchet
     steps:
       # SECURITY (expression-injection avoidance): the `needs` context reaches

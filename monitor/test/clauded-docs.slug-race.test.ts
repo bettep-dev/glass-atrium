@@ -30,8 +30,10 @@ import {
 } from "../src/server/clauded-docs/storage.js";
 import { deleteTempDirectory } from "./lib/remove-dir.js";
 
-const CLAUDED_DOCS_SLUG_RACE_HTML_DIR_PREFIX = "clauded-docs-slug-race-html-";
-const CLAUDED_DOCS_SLUG_RACE_FS_DIR_PREFIX = "clauded-docs-slug-race-fs-";
+const DIR_PREFIX = {
+  HTML: "clauded-docs-slug-race-html-",
+  FS: "clauded-docs-slug-race-fs-",
+};
 
 const SUITE_MARKER = `slug-race-${randomUUID()}`;
 const CONCURRENCY = 8;
@@ -51,8 +53,8 @@ function makeHtmlBody(salt: string): string {
 }
 
 before(async () => {
-  htmlSuiteRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_SLUG_RACE_HTML_DIR_PREFIX));
-  scratchRoot = mkdtempSync(join(tmpdir(), CLAUDED_DOCS_SLUG_RACE_FS_DIR_PREFIX));
+  htmlSuiteRoot = mkdtempSync(join(tmpdir(), DIR_PREFIX.HTML));
+  scratchRoot = mkdtempSync(join(tmpdir(), DIR_PREFIX.FS));
   process.env.CLAUDED_DOCS_HTML_ROOT = htmlSuiteRoot;
   resetDocsRootCache();
   app = Fastify({ logger: false });
@@ -74,8 +76,8 @@ after(async () => {
     console.error("[slug-race cleanup] DB scrub failed:", error);
   }
   await disconnectPrisma();
-  deleteTempDirectory(htmlSuiteRoot, CLAUDED_DOCS_SLUG_RACE_HTML_DIR_PREFIX);
-  deleteTempDirectory(scratchRoot, CLAUDED_DOCS_SLUG_RACE_FS_DIR_PREFIX);
+  deleteTempDirectory(htmlSuiteRoot, DIR_PREFIX.HTML);
+  deleteTempDirectory(scratchRoot, DIR_PREFIX.FS);
   delete process.env.CLAUDED_DOCS_HTML_ROOT;
   resetDocsRootCache();
 });
