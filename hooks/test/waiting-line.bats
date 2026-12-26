@@ -348,7 +348,7 @@ copy_command() {
   [ ! -e "${BASE}/ran" ]
 }
 
-@test "process 1, another user's process and a session's host process are given no lease" {
+@test "another user's process and a session's host process are given no lease" {
   local take='"$1" take build; rc=$?; exit "$rc"'
   ln -s "$(command -v bash)" "${BASE}/claude"
   run "${BASE}/claude" -c "${take}" _ "${CMD}"
@@ -358,10 +358,19 @@ copy_command() {
   make_tool ps "$(command -v ps)"' "$@" | awk -v p="${OTHER_PID}" "\$1 == p { \$2 = 99999 } 1"'
   run env PATH="${BASE}/bin:${PATH}" bash -c 'export OTHER_PID=$$; '"${take}" _ "${CMD}"
   [ "${status}" -eq 77 ] || { echo "another user's: ${status}: ${output}"; return 1; }
-  # the subshell outlives its parent, so the wait command starts as a child of process 1
-  bash -c '(sleep 1; ps -o ppid= -p "$(exec sh -c "echo \$PPID")" >"$2/ppid"; exec "$1" take build >"$2/orphan" 2>&1; ) 3>&- &' _ "${CMD}" "${BASE}"
+  is_free build
+}
+
+@test "a call whose parent is process 1 is given no lease" {
+  # process 1 looks like the user's own, so its number alone decides
+  make_tool ps "$(command -v ps)"' "$@" | awk -v own="$(id -u)" "\$1 == 1 { \$2 = own } 1"'
+  # the subshell outlives its parent, so the wait command starts as a child of whoever takes in an orphan
+  bash -c '(sleep 1; ps -o ppid= -p "$(exec sh -c "echo \$PPID")" >"$2/ppid"
+    exec env PATH="$2/bin:${PATH}" "$1" take build >"$2/orphan" 2>&1) 3>&- &' _ "${CMD}" "${BASE}"
+  until_true test -s "${BASE}/ppid" || return 1
+  [ "$(tr -d ' ' <"${BASE}/ppid")" = 1 ] || skip "an orphan goes to another process than number 1 here"
   until_true test -s "${BASE}/orphan" || return 1
-  [ "$(tr -d ' ' <"${BASE}/ppid")" != 1 ] || [[ "$(cat "${BASE}/orphan")" == *"state=refused"* ]] || { cat "${BASE}/orphan"; return 1; }
+  [[ "$(cat "${BASE}/orphan")" == *"reason=no-script-to-hold"* ]] || { cat "${BASE}/orphan"; return 1; }
   is_free build
 }
 
@@ -420,18 +429,28 @@ copy_command() {
   done
 }
 
-@test "a holder whose start time cannot be read is given no lease" {
-  # looks of one call: 1 the caller, 2 every process the line names, 3 who started whom, 4 the command's own process
-  make_tool ps 'case "$*" in
-    -A*) echo look >>"${LOOKS}"
-      [ "$(wc -l <"${LOOKS}")" -ne "${BLANK_AT}" ] || { '"$(command -v ps)"' "$@" | awk "{ print \$1, \$2, \$3, \$9 }"; exit; } ;;
-  esac
-  exec '"$(command -v ps)"' "$@"'
-  run env PATH="${BASE}/bin:${PATH}" LOOKS="${BASE}/looks.take" BLANK_AT=1 bash -c '"$1" take build; exit $?' _ "${CMD}"
-  [ "${status}" -eq 69 ] || { echo "take: ${status}: ${output}"; return 1; }
-  run env PATH="${BASE}/bin:${PATH}" LOOKS="${BASE}/looks.run" BLANK_AT=4 "${CMD}" run build -- touch "${BASE}/ran"
-  [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] || { echo "run: ${status}: ${output}"; return 1; }
-  [ ! -e "${LINE}/leases/build" ] && has_entries 0
+@test "a holder whose start time cannot be read is given no lease, and one that has a lease counts as held" {
+  local library
+  copy_command
+  library="${TREE}/hooks/lib/line-process.sh"
+  # the process table can be read and the start of one process cannot, as where the kernel's own count is asked for it
+  sed 's/^line_process_set_exact_start()/set_real_start()/' "${library}" >"${library}.new" && mv "${library}.new" "${library}"
+  printf '%s\n' 'line_process_set_exact_start() {
+    set_real_start "$1"
+    case "${NO_START_OF}" in
+      caller) [ "$1" != "${PPID}" ] ;;
+      command) [ "$1" = "$$" ] || [ "$1" = "${PPID}" ] ;;
+      *) [ "$1" != "${NO_START_OF}" ] ;;
+    esac || LINE_PROCESS_START=""
+  }' >>"${library}"
+  run env NO_START_OF=caller bash -c '"$1" take --max-wait 1 build; exit $?' _ "${TREE}/scripts/ga-wait.sh"
+  [ "${status}" -eq 69 ] && [ ! -e "${LINE}/leases/build" ] || { echo "take: ${status}: ${output}"; return 1; }
+  run env NO_START_OF=command "${TREE}/scripts/ga-wait.sh" run --max-wait 1 build -- touch "${BASE}/ran"
+  [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] && [ ! -e "${LINE}/leases/build" ] || { echo "run: ${status}: ${output}"; return 1; }
+  has_entries 0 || { echo "an entry is left"; return 1; }
+  start_holder build
+  run env NO_START_OF="${STARTED_PID}" "${TREE}/scripts/ga-wait.sh" ask build
+  [ "${status}" -eq 1 ] && [[ "${output}" == *"state=uncertain"* ]] || { echo "ask: ${status}: ${output}"; return 1; }
 }
 
 @test "a record that names another holder by the time it is cleared stays" {
