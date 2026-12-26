@@ -964,6 +964,7 @@ drop_all_part_groups() {
 
 # <home> → the doctor's row on it and its count, from a fresh strict engine shell with the data folder moved elsewhere
 run_port_row() {
+  # shellcheck disable=SC2016  # the engine shell expands them
   run env HOME="$1" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/moved" GA_TARGET_HOME="${TARGET}" bash -c '
     set -Eeuo pipefail
     trap '\''echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2'\'' ERR
@@ -1029,6 +1030,7 @@ ROWS
   make_ga_sandbox
   cp "${GA}/hooks/lib/monitor-port-pin.sh" "${GA_SANDBOX}/hooks/lib/"
   for mode in standalone preflight; do
+    # shellcheck disable=SC2016  # the engine shell expands them
     run env HOME="${home}" GA_TARGET_HOME="${TARGET}" GA_MANIFEST="${GA_SANDBOX}/manifest.json" \
       ATRIUM_MONITOR_PORT="${GA_DOCTOR_DEAD_PORT}" bash -c '
         set -Eeuo pipefail
