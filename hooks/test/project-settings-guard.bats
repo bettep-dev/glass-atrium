@@ -335,6 +335,15 @@ list_guarded_libs() {
   [[ "${output}" == "user|user" ]] || { echo "without: ${output}"; return 1; }
 }
 
+@test "without a HOME in the environment the drop still runs and the hook goes on" {
+  local show='set -u; source "$1"; hook_drop_project_env_overrides; printf "went on|%s" "${GA_ONE:-unset}"'
+  run env -u HOME GA_ONE=user bash -c "${show}" _ "${GUARD_LIB}"
+  [[ "${output}" == "went on|user" ]] || { echo "no settings file: ${status}: ${output}"; return 1; }
+  write_project_settings '{"env":{"GA_ONE":"1"}}'
+  run env -u HOME GA_ONE=user bash -c "${show}" _ "${GUARD_LIB}"
+  [[ "${output}" == "went on|unset" ]] || { echo "a settings file: ${status}: ${output}"; return 1; }
+}
+
 @test "the user's own ~/.claude is never read as a project's" {
   printf '%s\n' '{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}' >"${HOME}/.claude/settings.json"
   run env CLAUDE_PROJECT_DIR="${HOME}" GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}"' _ "${HOOKS}"

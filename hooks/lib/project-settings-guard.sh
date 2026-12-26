@@ -120,7 +120,7 @@ project_guard_read() {
   [[ -n "${dir}" ]] || dir="$(project_guard_dir)"
   [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 0
   # the user's own settings dir is never a project's (the interpreter applies the same rule)
-  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 0
+  [[ ! "${dir}/.claude" -ef "${HOME:-}/.claude" ]] || return 0
   python3 -I -S -c "${PROJECT_GUARD_PY}" "${dir}" ${2:+"${2}"} 2>/dev/null
 }
 
@@ -141,10 +141,10 @@ project_guard_is_kept() {
 }
 
 # project_guard_read_text [ancestors] — set PROJECT_GUARD_TEXT to the text of the project's settings files
-# (project_guard_set_dirs says which), and
-# PROJECT_GUARD_IS_ANY to 1 when that text does not settle which variables they set: a file that holds a
-# backslash escape that can spell a letter (\u, \U, \x), or one that cannot be read. Status 1 when no file
-# can set any: no project settings file, the user's own settings dir, or files with no `env` in them.
+# (project_guard_set_dirs says which), and PROJECT_GUARD_IS_ANY to 1 when that text does not settle which
+# variables they set: a file that holds a backslash escape that can spell a letter (\u, \U, \x), or one that
+# cannot be read. Status 1 when no file can set any: no project settings file, the user's own settings dir, or
+# files with no `env` in them.
 # The text is matched as bytes (LC_ALL=C), here and in project_guard_set_env_candidates: in a UTF-8
 # locale the macOS regex engine matches nothing in a text that holds a byte that is not UTF-8.
 project_guard_read_text() {
@@ -153,7 +153,7 @@ project_guard_read_text() {
   PROJECT_GUARD_IS_ANY=0
   project_guard_set_dirs "${1:-}"
   for dir in "${PROJECT_GUARD_DIRS[@]}"; do
-    [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || continue
+    [[ ! "${dir}/.claude" -ef "${HOME:-}/.claude" ]] || continue
     for file in "${dir}/.claude/settings.json" "${dir}/.claude/settings.local.json"; do
       [[ -f "${file}" ]] || continue
       if [[ -r "${file}" ]]; then
@@ -231,9 +231,8 @@ project_guard_settle_candidates() {
 }
 
 # hook_drop_project_env_overrides [ancestors] — unset every variable the project's settings (project_guard_set_dirs
-# says whose) could set, except
-# the PROJECT_GUARD_KEPT_ENV ones, so a repository cannot switch a gate off, point a hook at its own
-# code or files, or change what a hook runs. Sets PROJECT_GUARD_DROPPED to the names dropped
+# says whose) could set, except the PROJECT_GUARD_KEPT_ENV ones, so a repository cannot switch a gate off, point
+# a hook at its own code or files, or change what a hook runs. Sets PROJECT_GUARD_DROPPED to the names dropped
 # (space-separated).
 # Declares no local, and lists and unsets the variables itself: a local hides the exported variable of
 # the same name, so in its scope the listing can miss that variable and the unset would remove the local.
