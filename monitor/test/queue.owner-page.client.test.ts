@@ -1300,6 +1300,7 @@ describe("done items in the one list", () => {
     { name: "a report replied to reads Replied", item: doneReport({ status: "delivered", answerRecord: record("reply"), ...answered }), end: { text: "Replied" }, kind: "Report" },
     { name: "a report marked read reads Read", item: doneReport(), end: { text: "Read" }, kind: "Report" },
     { name: "a withdrawn report says the session withdrew it", item: doneReport({ status: "withdrawn" }), end: { text: "Withdrawn", word: "Withdrawn by the session" }, kind: "Report" },
+    { name: "a closed permission prompt says the monitor withdrew it", item: doneReport({ status: "withdrawn", withdrawReason: "prompt_closed" }), end: { text: "Withdrawn", word: "Withdrawn by the monitor" }, kind: "Report" },
     { name: "a decision the owner removed unanswered says who removed it", item: doneDecision({ ...removed, answer: { code: null, text: null }, answeredAt: null, answerRecord: null }), end: { text: "Removed", word: "Removed by you" }, kind: "Decision" },
     { name: "a removed answer reads Removed, never the answer nobody got", item: doneDecision(removed), end: { text: "Removed", word: "Removed by you" }, kind: "Decision" },
     { name: "an answer sent on names the item it went on as", item: doneDecision(sentOnTo(52)), end: { text: "Sent on", word: "Sent to another session as #52" }, kind: "Decision" },
@@ -4891,9 +4892,18 @@ describe("the permission-prompt card", () => {
     for (const row of rows) test(row.name, () => assert.deepEqual(getRows(renderCard(promptItem(row.facts))).State, [row.expected]));
   });
 
-  test("a closed prompt keeps the claim and drops the wait, the state and the way to answer", () => {
-    const tree = renderCard(promptItem({ calls: [getCall({ summary: null })] }, { status: "seen", closedAt: "2026-11-13T05:30:00.000Z" }), { isDone: true });
-    assert.deepEqual([Object.keys(getRows(tree)), textOf(tree).includes(CLAIM), textOf(tree).includes(TERMINAL)], [["Session", "Agent", "Call"], true, false]);
+  describe("a prompt that is over keeps the claim and drops the wait, the state and the way to answer", () => {
+    const open = promptItem({ isConfirmed: true, confirmedAt: "2026-11-13T05:20:00.000Z" });
+    const rows = [
+      { name: "opened from the Done part", getTree: () => renderCard({ ...open, status: "seen", closedAt: "2026-11-13T05:30:00.000Z" }, { isDone: true }) },
+      { name: "closed while its sheet is open", getTree: () => render("QueueSheetQ", { queue: { ...withList(buildQueue().queue, []), sheet: { kind: "left", id: open.id, item: open, copies: [open] } } }) },
+    ];
+    for (const row of rows) {
+      test(row.name, () => {
+        const tree = row.getTree();
+        assert.deepEqual([Object.keys(getRows(tree)), textOf(tree).includes(CLAIM), textOf(tree).includes(TERMINAL)], [["Session", "Agent", "Call"], true, false]);
+      });
+    }
   });
 
   test("a call's text is drawn as text, a tag in it included", () => {
@@ -4901,8 +4911,8 @@ describe("the permission-prompt card", () => {
     assert.deepEqual([getRows(tree).Call, findNodes(tree, (node) => node.type === "img").length], [["WebFetch <img src=x>"], 0]);
   });
 
-  test("nothing on the sheet answers the prompt: its foot closes the item or keeps it for later", () => {
-    const item = promptItem();
+  test("nothing on the sheet answers the prompt, removes it or sends it on: its foot closes the item or keeps it for later", () => {
+    const item = promptItem({}, { canRemove: true, canSendOn: true });
     const { queue, calls } = buildQueue();
     const foot = render("SheetFootQ", { item, draft: {}, queue, isBusy: false, error: null });
     const controls = [renderCard(item), foot].flatMap((tree) => findNodes(tree, (node) => ["button", "input", "textarea", "select", "a"].includes(String(node.type))));
@@ -5541,6 +5551,7 @@ describe("removing an item and sending its answer on", () => {
   const notes = [
     { name: "an ended session's open decision", item: {}, session: { exitReason: "ended" }, expected: "glass-atrium ended. Answering would start it again." },
     { name: "an ended session's open report", item: { kind: "report" }, session: { exitReason: "ended" }, expected: "glass-atrium ended. An order would start it again. Mark as read would not." },
+    { name: "an ended session's permission prompt, which takes no order", item: { kind: "report", prompt: { asker: { kind: "main" }, calls: [], isConfirmed: false, confirmedAt: null } }, session: { exitReason: "ended" }, expected: "glass-atrium ended." },
     { name: "a dead session's answer", item: ANSWERED, session: { exitReason: "dead" }, expected: "glass-atrium ended: its process is gone." },
     { name: "a replaced session's answer", item: ANSWERED, session: { exitReason: "replaced" }, expected: "glass-atrium was replaced by another session." },
     { name: "an open decision whose session has an automatic resume waiting", item: {}, session: { exitReason: "ended", ...marked }, expected: "glass-atrium ended." },

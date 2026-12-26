@@ -2233,7 +2233,7 @@ function getEndQ(item) {
 	if (item.isAnsweredOutside) return { text: "Answered", title: "Answered outside the Queue page." };
 	if (item.answeredAt && item.kind === "report") return { text: "Replied" };
 	if (item.answeredAt) return { text: item.answer?.code ? `Answer ${item.answer.code}` : "Answered", title: ANSWER_ROUTE_LABEL_Q[item.answerRecord?.route] };
-	if (item.status === "withdrawn") return WITHDRAWN_END_Q.session;
+	if (item.status === "withdrawn") return item.withdrawReason === "prompt_closed" ? WITHDRAWN_END_Q.monitor : WITHDRAWN_END_Q.session;
 	return { text: "Read" };
 }
 
@@ -2446,7 +2446,7 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 			<SheetHeadQ queue={queue} item={item}><LetterheadQ item={item} copies={copies} kind={kind} note={getNameNoteQ(item.session, queue, names)} names={names} /></SheetHeadQ>
 			<div className="card-bar"><NamesNoteQ /></div>
 			<div className="card-body" tabIndex={-1}>
-				<SheetBodyQ item={item} copies={copies} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} isDone={isDone} scanRead={scanRead} />
+				<SheetBodyQ item={item} copies={copies} rails={queue.sessions?.region.data?.sessions ?? []} draft={draft} onDraft={(patch) => queue.setDraft(item.id, { ...patch, error: null })} cliPath={cliPath} hasLeft={hasLeft} isDone={isDone} scanRead={scanRead} />
 			</div>
 			{foot !== null && <div className="card-foot">{foot}</div>}
 		</div>
@@ -2648,7 +2648,7 @@ function getDateTimeQ(iso) {
 // a done item's delivery lines (receipt, pull, not received) belong to In delivery → its sheet keeps the answer record alone
 // a secret approval draws its card in the text's place: the item body's facts are the card's rows, so the body stays in the answered fold
 // a permission prompt draws its card in the text's place too: its body is the server's fixed words, and the card has its own
-function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath, isDone = false, scanRead = EMPTY_SCAN_READ_Q }) {
+function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath, hasLeft = false, isDone = false, scanRead = EMPTY_SCAN_READ_Q }) {
 	const isAnsweredDecision = item.kind === "decision" && Boolean(item.answeredAt);
 	return (
 		<div className="queue-sheet-body">
@@ -2661,7 +2661,7 @@ function SheetBodyQ({ item, copies = [item], rails = [], draft, onDraft, cliPath
 					<h3 className="queue-sheet-title">{item.title}</h3>
 					<SentOnFromLineQ item={item} />
 					{item.scanApproval && <ScanCardQ item={item} read={scanRead} />}
-					{item.prompt && <PromptCardQ item={item} isDone={isDone} />}
+					{item.prompt && <PromptCardQ item={item} isOver={isDone || hasLeft} />}
 					{isAnsweredDecision ? <YourAnswerQ item={item} isDone={isDone} /> : !item.scanApproval && !item.prompt && <ItemTextQ item={item} />}
 					{item.kind === "decision" && item.status === "open" && <OptionsQ item={item} draft={draft} onDraft={onDraft} isOnlySafe={isScanClosedQ(item, scanRead)} />}
 					{isDone ? <AnswerLineQ item={item} /> : <CardStateQ item={item} cliPath={cliPath} />}
@@ -2866,20 +2866,20 @@ function getSessionFactQ(session) {
 /**
  * A permission prompt as a local program reported it (`item.prompt`, owner-views.ts → PromptFacts): what waits, since when and whose claim it is.
  * It offers no answer: the prompt is answered in the session's terminal.
- * @param isDone - the item is closed → the claim stays, the wait and the way to answer go
+ * @param isOver - the item is closed, or left the queue while on the sheet → the claim stays, the wait and the way to answer go
  */
-function PromptCardQ({ item, isDone = false }) {
+function PromptCardQ({ item, isOver = false }) {
 	const { asker, calls } = item.prompt;
 	const rows = [
 		getSessionFactQ(item.session),
 		["Agent", getPromptAskerQ(asker)],
 		["Call", calls.length === 0 ? "Not reported" : <PromptCallsQ calls={calls} />],
-		!isDone && ["Waits", `Since ${getEndTimeQ(item.askedAt)}`],
-		!isDone && ["State", getPromptStateQ(item.prompt)],
+		!isOver && ["Waits", `Since ${getEndTimeQ(item.askedAt)}`],
+		!isOver && ["State", getPromptStateQ(item.prompt)],
 	];
 	return (
 		<Stack gap="label">
-			<ToneLineQ tone="info">{isDone ? PROMPT_Q.CLAIM : `${PROMPT_Q.CLAIM} ${PROMPT_Q.TERMINAL}`}</ToneLineQ>
+			<ToneLineQ tone="info">{isOver ? PROMPT_Q.CLAIM : `${PROMPT_Q.CLAIM} ${PROMPT_Q.TERMINAL}`}</ToneLineQ>
 			<CardFactsQ rows={rows} />
 		</Stack>
 	);
@@ -3270,7 +3270,8 @@ function getStuckNoteQ(item) {
 	const parts = [
 		isEnded && `${name} ${SESSION_END_Q[exitReason] ?? SESSION_END_Q.ended}.`,
 		// a marked session already has a resume waiting → getMarkerNoteQ says what that one needs
-		isEnded && item.status === "open" && !marker && OPEN_STUCK_Q[item.kind],
+		// a permission prompt takes no order → its session's end alone
+		isEnded && item.status === "open" && !marker && !item.prompt && OPEN_STUCK_Q[item.kind],
 		item.status === "delivering" && getMissedStateQ(item) === null && "It is being delivered now. If that fails, you can remove it.",
 	].filter(Boolean);
 	return parts.length > 0 ? parts.join(" ") : null;
