@@ -1,6 +1,6 @@
 // Database-driven sweep pass: the worktree root refresh, the stale / exited rule on live and stale rows, the automatic
 // resume of exited sessions, the withdrawal of a secret-approval item whose request is gone, then overdue and exited-row
-// item moves and the relay lapse. An answered item waits for its session's pull; a missed one goes back to answered.
+// item moves, the relay lapse and the permission prompts. An answered item waits for its session's pull; a missed one goes back to answered.
 // No delivery window lives in a process timer → a restart loses nothing.
 // Every transaction touching items locks the registry row first (registry.ts lock order).
 
@@ -12,7 +12,9 @@ import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { logger } from "../logger.js";
 import { buildResumePayload } from "./envelope.js";
+import type { HostStateProvider } from "./host-state.js";
 import { deleteImageFile, getImagePath, getStoredImageId, getUnusedCutoff } from "./images.js";
+import { endExitedSessionPrompts, startPromptCheck } from "./prompt-watch.js";
 import { ACK_WAITING, EXITED_MOVABLE, REOFFERED_APPROVAL_WHERE, SETTLEABLE, lockSession, putFailedProbes, putSettledItems } from "./registry.js";
 import { RELAY } from "./relay.js";
 import { type ResumeClaim, claimResume, findClaimableSessionIds, getRereadOutcome, putSpawnAborted, putSpawnFailed, putWorktreeRoots } from "./resume-claim.js";
@@ -34,6 +36,8 @@ export interface SweepDeps {
   scope?: { sessionIds: string[] };
   /** Absent → no automatic resume (no `claude` found at start). */
   resume?: ResumeDeps;
+  /** Absent → no report raises an item; a prompt of an ended session is still closed. */
+  hostState?: HostStateProvider;
 }
 
 interface SessionProbeRow {
@@ -59,13 +63,18 @@ interface ScanApprovalItem {
   secretRequestId: string | null;
 }
 
-/** Resume claims run before the settle step → an item turned resume-pending in this pass resumes on the next one. */
-export async function runSweepPass(deps: SweepDeps): Promise<void> {
+/**
+ * Resume claims run before the settle step → an item turned resume-pending in this pass resumes on the next one.
+ * The host read of the prompt check outlives the pass: its own result work writes the items.
+ */
+export async function runSweepPass(deps: SweepDeps, isStart = false): Promise<void> {
   await putWorktreeRoots(getScopeWhere(deps));
   await putSessionStates(deps);
   await resumeExitedSessions(deps);
   await withdrawGoneScanApprovals(deps);
   await settleItems(deps);
+  await endExitedSessionPrompts(getScopeWhere(deps));
+  if (deps.hostState !== undefined) await startPromptCheck({ hostState: deps.hostState, now: deps.now, scopeWhere: getScopeWhere(deps), isStart });
 }
 
 /** Removes every session token file (nothing reads them any more), contents never read; other names stay, logged. */

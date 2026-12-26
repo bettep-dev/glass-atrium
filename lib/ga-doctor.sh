@@ -1738,6 +1738,13 @@ run_doctor() {
   #     hook off, or change the shell it runs under, before it prints; this read needs no session.
   _doctor_report_project_settings
 
+  # 35. the monitor's port the permission hook reads — registration kind A: without one the hook reports no waiting
+  #     prompt and says nothing, so this row is the only sign of it. An install records the port after its preflight →
+  #     that mode asks nothing. Read-only.
+  local port_pin=0
+  # shellcheck disable=SC2311
+  [[ "${mode}" == "preflight" ]] || port_pin="$(_doctor_report_port_pin)"
+
   if [[ "${fail}" -eq 0 ]]; then
     # Warning-summary registration contract — a new doctor row declares ONE kind.
     # A (counted warning, user-actionable): counter + this total + the PASS breakdown below, all
@@ -1745,7 +1752,7 @@ run_doctor() {
     # B (report-only): its log line ONLY — no counter, no total, no breakdown term, exit code
     #   unchanged. C (wording): the existing row's log line only.
     # Parity of the two expressions below is machine-checked by test/doctor-summary-contract.bats.
-    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure + python_env))
+    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure + python_env + port_pin))
     if [[ "${warns}" -eq 0 ]]; then
       log "== doctor: PASS =="
     else
@@ -1753,7 +1760,7 @@ run_doctor() {
       # term happened to be last, so every downstream glob written against that term broke the next
       # time a category was appended (adding channel-silent did exactly that to
       # doctor-launchd-deploy-drift.bats). Leading, every term is `<n> <name>` and none is special.
-      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure + ${python_env} python-env — see above) =="
+      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure + ${python_env} python-env + ${port_pin} port-pin — see above) =="
     fi
     return 0
   fi
@@ -2232,6 +2239,32 @@ _doctor_report_project_settings() {
   done <<<"${findings}"
   log "  note : project settings: ${dir}/.claude can switch Glass Atrium's hooks off or redirect them (${items})."
   log "         A session started here may run without the hooks' warning: a file that switches hooks off, or sets the shell's search path or start-up file, takes effect before any hook runs. Review the file before you start a session in this directory."
+}
+
+# §35 body: the monitor's port as the permission hook reads it — by the hook's own reader, in the install its bindings
+# name, links resolved, whatever GA_DATA_ROOT says here. A home with no such install has nothing to look at, and a missing
+# reader is §4's finding.
+# stdout = 1 when the hook gets no port, the doctor's port-pin warning term, else 0.
+_doctor_report_port_pin() {
+  local lib="${GA_ROOT}/hooks/lib/monitor-port-pin.sh" hooks="${HOME}/.glass-atrium/hooks" pin found=0
+  local why="so no session reports a waiting permission prompt to the Queue page."
+  local fix="run: env -u GA_DATA_ROOT ~/.glass-atrium/scripts/render-monitor-env.sh"
+  if [[ -r "${lib}" && -d "${hooks}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../hooks/lib/monitor-port-pin.sh
+    source "${lib}"
+    # shellcheck disable=SC2311  # the folder is there → its parent is
+    pin="$(hook_get_install_root "${hooks}")/data/monitor-port.pin"
+    # shellcheck disable=SC2310  # the status is the verdict
+    if ! hook_get_pinned_port "${pin}" >/dev/null 2>&1; then
+      found=1
+      if [[ -e "${pin}" || -L "${pin}" ]]; then
+        log "  WARN : ${pin} is not used, ${why} It must be a regular file, not a link, that you own, that group and others cannot write, and that holds one port number. If it is a link, remove it. Then ${fix}"
+      else
+        log "  WARN : no monitor port is recorded in ${pin}, ${why} To record it, ${fix}"
+      fi
+    fi
+  fi
+  printf '%d\n' "${found}"
 }
 
 # a shared switch that starts every project's .mcp.json server unasked lets a project server take the name
