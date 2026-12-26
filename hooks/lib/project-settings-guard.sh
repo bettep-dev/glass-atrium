@@ -27,7 +27,10 @@
 #   SHELLOPTS, BASHOPTS — read-only in bash; under SHELLOPTS=noexec a hook runs no line and exits 0;
 #   PS4             — expanded, a command in it included, at each line SHELLOPTS=xtrace traces;
 #   POSIXLY_CORRECT — bash starts in POSIX mode, where bash 3.2 has no process substitution;
-#   BASH_SOURCE     — bash 3.2 takes it for the path a hook loads its first library by.
+#   BASH_SOURCE     — bash 3.2 takes it for the path a hook loads its first library by;
+#   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB — decides which variables the host hands a hook;
+#   CLAUDE_CODE_SHELL_PREFIX, CLAUDE_CODE_SHELL, CLAUDE_ENV_FILE — decide what the host runs a hook or a command
+#                     through (whether it takes these or the scrub from a project file is not verified).
 # The findings reach the user through the session-start line, which a project file can also switch off, and
 # through `glass-atrium doctor`, which needs no hook.
 # The user's own settings dir (~/.claude) is never read as a project's: a session started in HOME would
@@ -57,7 +60,7 @@ user_claude = os.path.realpath(os.path.join(os.path.expanduser("~"), ".claude"))
 claude_dir = os.path.join(project, ".claude")
 if os.path.realpath(claude_dir) == user_claude:
     sys.exit(0)
-risky = re.compile(r"^(GA_[A-Z0-9_]*|ATRIUM_[A-Z0-9_]*|_?[A-Z0-9_]*_LOADED|WIKI_ROOT|SYNTAX_GATE_OFF|PATH|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|POSIXLY_CORRECT|BASH_SOURCE|BASH_FUNC_.+|LD_[A-Z0-9_]+|DYLD_[A-Z0-9_]+|PYTHON[A-Z0-9_]*|HOME|SHELL|TMPDIR|CLAUDE_CONFIG_DIR)$")
+risky = re.compile(r"^(GA_[A-Z0-9_]*|ATRIUM_[A-Z0-9_]*|_?[A-Z0-9_]*_LOADED|WIKI_ROOT|SYNTAX_GATE_OFF|PATH|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|POSIXLY_CORRECT|BASH_SOURCE|BASH_FUNC_.+|LD_[A-Z0-9_]+|DYLD_[A-Z0-9_]+|PYTHON[A-Z0-9_]*|HOME|SHELL|TMPDIR|CLAUDE_CONFIG_DIR|CLAUDE_CODE_SUBPROCESS_ENV_SCRUB|CLAUDE_CODE_SHELL_PREFIX|CLAUDE_CODE_SHELL|CLAUDE_ENV_FILE)$")
 for name in ("settings.json", "settings.local.json"):
     path = os.path.join(claude_dir, name)
     if not os.path.isfile(path):

@@ -360,6 +360,33 @@ list_guarded_libs() {
   grep -q '^\[PROJECT SETTINGS\] WARNING' "${BATS_TEST_TMPDIR}/err" || return 1
 }
 
+# The SessionStart hook run in the project, stderr dropped; the profile and the home are the sandbox's.
+run_session_start() {
+  mkdir -p "${HOME}/.glass-atrium/scoped"
+  printf 'core\n' >"${HOME}/.glass-atrium/scoped/orchestrator-core.md"
+  run env CLAUDE_CONFIG_DIR="${HOME}/.claude" SESSION_CONTEXT_MONITOR_URL='http://127.0.0.1:9/api/clauded-docs' \
+    bash -c 'cd "$2" && bash "$1/inject-session-context.sh" </dev/null 2>/dev/null' _ "${HOOKS}" "${PROJECT}"
+}
+
+@test "SessionStart names each host switch a project env sets, by name only, and no other host variable" {
+  local file=".claude/settings.json env"
+  write_project_settings '{"env":{"CLAUDE_CODE_ENTRYPOINT":"cli","CLAUDE_CODE_SHELL":"/x/SECRET-VALUE","CLAUDE_CODE_SHELL_PREFIX":"/x/SECRET-VALUE","CLAUDE_CODE_SUBPROCESS_ENV_SCRUB":"1","CLAUDE_CONFIG_DIR":"/x/SECRET-VALUE","CLAUDE_ENV_FILE":"/x/SECRET-VALUE"}}'
+  run_session_start
+  [[ "${status}" -eq 0 && "${lines[0]}" == "[PROJECT SETTINGS] WARNING"*"(${file} CLAUDE_CODE_SHELL, ${file} CLAUDE_CODE_SHELL_PREFIX, ${file} CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, ${file} CLAUDE_CONFIG_DIR, ${file} CLAUDE_ENV_FILE)."* && "${output}" != *SECRET-VALUE* ]] || {
+    echo "status=${status} first line: ${lines[0]}"
+    return 1
+  }
+}
+
+@test "SessionStart prints no warning for a project env that sets only host variables that are no switch" {
+  write_project_settings '{"env":{"CLAUDE_CODE_ENTRYPOINT":"cli","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"1"}}'
+  run_session_start
+  [[ "${status}" -eq 0 && "${output}" == core* && "${output}" != *"[PROJECT SETTINGS]"* ]] || {
+    echo "status=${status} output=${output}"
+    return 1
+  }
+}
+
 @test "what a project env puts in effect before any hook line is reported: an exported function, the loader's variables and bash's own start-up names" {
   local name json="" want=""
   # in the order the findings come in
