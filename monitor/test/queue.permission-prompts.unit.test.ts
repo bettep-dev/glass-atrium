@@ -328,6 +328,8 @@ describe("a credential in a call's target", () => {
     { name: "in a command", target: `curl -H "Authorization: Bearer ${CREDENTIAL}" https://example.com` },
     { name: "past the shown length", target: `echo ${padding} ${CREDENTIAL}` },
     { name: "split by an invisible character", target: `echo ${TOKEN.lead}\u200b${TOKEN.tail}` },
+    { name: "split by a backslash at a line's end", target: `echo ${TOKEN.lead}\\\n${TOKEN.tail}` },
+    { name: "split by a backslash at a line's end with a carriage return", target: `echo ${TOKEN.lead}\\\r\n${TOKEN.tail}` },
     { name: "in an address", tool: "WebFetch", target: `https://example.com/?key=${CREDENTIAL}` },
     { name: "in a question's own words", target: `Is ${CREDENTIAL} the right one?` },
     { name: "in a file path", tool: "Write", target: `/srv/${CREDENTIAL}/server.ts` },

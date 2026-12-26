@@ -83,7 +83,9 @@ export async function getShownTarget(tool: string, target: string | undefined, d
   if (target === undefined || Buffer.byteLength(target, "utf8") > TARGET_LIMIT.SCANNED_BYTES) return null;
   const form = TARGET_FORM.get(tool);
   if (form === "program" && !PROGRAM_NAME.test(target)) return null;
-  if (hasCredentialPlace(target) || !(await isClean(target, deps.scannerPath))) return null;
+  const joined = getJoinedText(target);
+  // a set → a text without such lines is scanned once
+  if (hasCredentialPlace(joined) || !(await isClean([...new Set([target, joined])], deps.scannerPath))) return null;
   const cut = form === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
   return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH);
 }
@@ -94,9 +96,13 @@ export function getDisplayText(text: string, max: number): string {
   return points.length <= max ? points.join("") : `${points.slice(0, max - 1).join("")}…`;
 }
 
-function hasCredentialPlace(target: string): boolean {
-  // as the shell reads it: a backslash at a line's end joins the next line
-  const text = getStrippedText(target).replace(/\\\r?\n/g, "");
+/** As the shell reads it: a backslash at a line's end joins the next line; compatibility forms and invisible characters are gone first. */
+function getJoinedText(text: string): string {
+  return getStrippedText(text).replace(/\\\r?\n/g, "");
+}
+
+/** @param text - its lines already joined */
+function hasCredentialPlace(text: string): boolean {
   if (CREDENTIAL_PLACE.some((place) => place.test(text))) return true;
   return PASSWORD_OPTION.some(({ command, option }) => {
     const start = text.search(command);
@@ -104,9 +110,9 @@ function hasCredentialPlace(target: string): boolean {
   });
 }
 
-async function isClean(target: string, scannerPath: string): Promise<boolean> {
+async function isClean(texts: readonly string[], scannerPath: string): Promise<boolean> {
   try {
-    await assertTextsClean(scannerPath, [target], "permission prompt target");
+    await assertTextsClean(scannerPath, texts, "permission prompt target");
     return true;
   } catch (error) {
     if (error instanceof QueueRequestError) return false;
