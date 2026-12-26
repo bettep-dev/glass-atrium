@@ -54,9 +54,17 @@
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
 # carries such a file inside a directory are not read, and nothing here makes the three files
 # unwritable. Nor is the lock folder below a folder the command names alone (a find with -delete or a
-# move of the whole data folder), or as a glob that starts with less than ga-w where nothing names the
-# install or its data root and the call starts outside both: any project may have a folder called data,
-# leases or entries, so rm */leases/x behind a cd to a variable, or below a link to the install, passes.
+# move of the whole data folder).
+# Any project may have a folder called data, leases or entries, so a glob for the lock folder that neither starts with
+# ga-w nor ends in -waiting-line counts in two cases only:
+#   · its own path has it behind a value and data/ ("${ROOT}"/data/*/leases/x), or one folder below a hidden glob that
+#     fits the install's name (~/.*/data/*/leases/x)
+#   · the command, or the folder the call starts in, names the install or its data root. These name it, the path of
+#     ga-wait.sh left out: .glass anywhere; .g, .gl, .gla or .glas with a wildcard right behind it; a word that starts
+#     with GA_ROOT or GA_DATA_ROOT; the data root's absolute path, as set or as it lies
+# Every other spelling passes, though it leads there: with ~/atrium-data as the data root, that path behind ~/ or $HOME/
+# or from the home folder (rm ~/atrium-data/data/*/leases/x); a cd to another glob (cd ~/.*/data && rm */leases/x), to a
+# variable or to a link to the install.
 # Where the three files are used, the port pin and the trust list count only as a regular file of the
 # user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
 # reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
@@ -264,10 +272,9 @@ starts_in_line() {
   matches_flat '/ga-waiting-line(/|$)' "${CALL_DIRS}"
 }
 
-# Whether the command or the call's working directory names the install or its data root: by its folder's name, a glob
-# that starts like it, a variable that holds one of them, or the path of the data root, as set or as it lies. The wait
-# command's own path is left out: every project calls it by the install's folder. As a part of another path, or inside
-# a $( ) that takes its folder, it still counts.
+# Whether the command or the call's working directory names the install or its data root, by one of the names the header
+# lists. The wait command's own path is left out: every project calls it by the install's folder. As a part of another
+# path, or inside a $( ) that takes its folder, it still counts.
 names_harness() {
   local text root="${HOOK_DATA_DIR:-}"
   text="$(printf '%s\n' "${FLAT_BARE}" \
