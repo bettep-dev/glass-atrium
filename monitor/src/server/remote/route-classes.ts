@@ -935,13 +935,14 @@ export const ROUTE_CLASS_SIGNOFFS: readonly RouteClassSignoff[] = [
     // every row carried unchanged in route, class and order, so the 125-row digest of the entry before it still verifies; eight reasons re-signed in place, each the signed text word for word:
     // GET /api/queue/owner/items, GET /api/queue/owner/orders, GET /api/queue/owner/items/:id, POST /api/queue/owner/items/:id/reply, POST /api/queue/sessions/deregister, POST /api/queue/pending, POST /api/queue/pending/count and POST /api/queue/items/:id/withdraw
     // rows 124 and 125 stay signed under PROMPT_ROWS_CID, by the read before this one
-    // conditions of this change, P1-P6 by its own numbering — a later change that breaks one needs a new sign-off:
+    // conditions of this change, P1-P6 by its own numbering:
     // P1 registry.ts → IS_NOTICE_REASON stays the one allowlist behind claim, count, wake and ack, with prompt_closed false; a change there needs both pending reasons signed again
     // P2 putReply refuses a permission prompt on the server before any write, and withdrawItem refuses it to its session
     // P3 items.ts → closePromptItems drops every call's shown part in the same write that closes the item; any other way to close a prompt item must do the same, or the orders and single-item reasons become untrue
     // P4 prompt-target.ts → TARGET_FORM stays the one list of tools that show a part, a shell command shows its program name alone, and a text that fails the scan or cannot be scanned stays withheld
     // P5 16 waiting agents per session and 64 per machine, for held reports in memory and for open items counted in the database, so a restart does not reset the item limit
-    // P6 rows, classes and order stay as they are, 125 rows; each of the eight reasons has its clause in the route-class test (RESIGNED_CLAUSES)
+    // P6 rows, classes and order stay as they are, 125 rows. Each of the eight re-signed reasons gets its clause in RESIGNED_CLAUSES, after any earlier clause of the same route. The present last entry's comment says every earlier row is unchanged in reason too; that holds only if these eight are recorded in an entry after it.
+    // the build's own note on P6, not the signer's: "the present last entry" is the one under PROMPT_ROWS_CID; four of the eight clauses (reply, pending, pending/count and withdraw) are edited inside the clause they change, as the test asks each signed clause to stand once in the live reason, and the other four are clauses of their own
     // residual, new rows: reports and ends are unauthenticated, so a local program can show a prompt that does not exist, replace or close a real one of a session and agent it names, or fill the limits so that real ones are not shown; an empty page does not prove that nothing waits; no such claim allows, denies or answers a prompt
     // residual, shown names: the tool name and the agent type are cut to 200 characters and cleared of control and invisible characters, but not scanned for secrets; only the one short field is
     // not read here: the work function deregisterSession, the server's refusal of Remove and Send on for a prompt item, the page's escaping, the hook, the migration and the tests; rows outside these eight and the two new ones not judged for prompt items; a code read, no test run by the reviewer

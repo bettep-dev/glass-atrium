@@ -185,12 +185,6 @@ const RESIGNED_CLAUSES = [
       "free text on every open decision except a secret-approval item, which takes an option code only, at most 20000 chars, up to 8 unique image ids of unused uploads from the last day taken only beside a code or text, never on a secret-approval item and claimed",
   },
   {
-    route: "POST /api/queue/owner/items/:id/reply",
-    replaced: "handlers read: open report that allows a reply, text",
-    signed:
-      "handlers read: open report that is no permission prompt (an open prompt is stored as a report, and a reply to it is refused 409 with no reply stored, so none can pass for an answer to the dialog), text",
-  },
-  {
     route: "POST /api/queue/items",
     replaced: "so the item carries no line or hash",
     signed:
@@ -225,6 +219,12 @@ const RESIGNED_CLAUSES = [
     replaced: "page-origin stamp required and recorded",
     signed:
       "page-origin stamp required and recorded. An owner answer, reply or send claims only owner uploads (uploader NULL); a session upload named there is refused the same as a missing one and nothing is recorded or linked.",
+  },
+  {
+    route: "POST /api/queue/owner/items/:id/reply",
+    replaced: "handlers read: open report that allows a reply, text",
+    signed:
+      "handlers read: open report that is no permission prompt (an open prompt is stored as a report, and a reply to it is refused 409 with no reply stored, so none can pass for an answer to the dialog), text",
   },
   {
     route: "POST /api/queue/owner/messages/send",
