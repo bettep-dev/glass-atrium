@@ -84,6 +84,25 @@ test("a same-key re-request whose older twin aborts first still lands the live a
   assert.deepEqual({ data: landed.data, busy: landed.busy, key: landed.key }, { data: { n: 2 }, busy: false, key: 2 });
 });
 
+test("a first load that failed is told only while the same key is read again; held data stands through any key", () => {
+  const failRead = (state: RegionState<{ n: number }>, key: string) => {
+    const [reading, token] = request(state, key);
+    return putRegionFailure(reading, token, new Error("HTTP 503"));
+  };
+  const failedFirstLoad = failRead(INITIAL, "days=30");
+  const heldAfterFailure = failRead(settle("days=30", { n: 1 }), "days=30");
+  const rows = [
+    { name: "a retry of a first load that failed", before: failedFirstLoad, key: "days=30", expected: { status: "loading", data: null, error: "HTTP 503" } },
+    { name: "another key after a first load that failed", before: failedFirstLoad, key: "days=7", expected: { status: "loading", data: null, error: null } },
+    { name: "another key over data whose refresh failed", before: heldAfterFailure, key: "days=7", expected: { status: "ready", data: { n: 1 }, error: "HTTP 503" } },
+  ];
+
+  for (const row of rows) {
+    const [{ status, data, error, busy }] = request(row.before, row.key);
+    assert.deepEqual({ status, data, error, busy }, { ...row.expected, busy: true }, row.name);
+  }
+});
+
 test("a request by key keeps the data or the failure read for that key, and drops what was read for another", () => {
   const outage = new Error("HTTP 503");
   const failRead = (state: RegionState<{ n: number }>) => {

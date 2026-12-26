@@ -2478,6 +2478,8 @@ const INITIAL_REGION_STATE = Object.freeze({
 
 /**
  * Starts a request for `key`; held data stays on screen until the answer settles.
+ * With no data held the region takes its key as the read starts → a failure stands while the same key is read again, never under another key.
+ * @param key - names what is asked for (window, filter, agent), so a Retry repeats it — never a counter that moves with each read
  * @param request - fresh object per request (e.g. its AbortController), passed back to settle it
  * @throws TypeError when `request` carries no object identity — a reused key cannot tell twins apart
  */
@@ -2485,16 +2487,14 @@ function putRegionRequest(state, key, request) {
   const hasIdentity = request !== null && (typeof request === 'object' || typeof request === 'function');
   if (!hasIdentity) throw new TypeError('putRegionRequest: request must be a fresh object per request (e.g. an AbortController)');
 
-  const hasData = state.data != null;
-  return { ...state, status: hasData ? 'ready' : 'loading', busy: true, pendingKey: key, pendingRequest: request };
+  const started = { ...state, busy: true, pendingKey: key, pendingRequest: request };
+  if (state.data != null) return { ...started, status: 'ready' };
+  return { ...started, status: 'loading', key, error: state.key === key ? state.error : null };
 }
 
-/**
- * putRegionRequest for a region whose `key` names what was asked for (window, filter, agent) — data or a failure read for another key never stands under this one.
- * The region takes its key as the read starts → a first load that failed keeps its error and Retry on screen while the same key is read again.
- */
+/** putRegionRequest for a region whose data, too, never stands under another key. */
 function putRegionKeyRequest(state, key, request) {
-  return putRegionRequest(state.key === key ? state : { ...INITIAL_REGION_STATE, key }, key, request);
+  return putRegionRequest(state.key === key ? state : INITIAL_REGION_STATE, key, request);
 }
 
 /**

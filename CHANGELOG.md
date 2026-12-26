@@ -528,6 +528,8 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - On Task results, a read that failed for one time window or filter no longer
   stands under the next one: the new choice reads as loading until its own answer
   is in.
+- On Cost & usage, a card whose first read failed no longer keeps that failure
+  when you choose another period: it reads as loading until its own answer is in.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
