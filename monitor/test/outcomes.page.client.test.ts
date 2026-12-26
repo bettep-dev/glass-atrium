@@ -94,6 +94,8 @@ async function press(button: HTMLElement | undefined, what: string): Promise<voi
   await settle();
 }
 
+const refresh = () => press(findButtons(/^Refresh task results$/)[0], "Refresh");
+
 interface OutcomeRow {
   id: number;
   record_ts: string;
@@ -150,7 +152,7 @@ describe("a Close caveat that did not go through", () => {
     await openPage(buildServer([refuse]));
     await press(findButtons(/^Close caveat$/)[0], "Close caveat");
 
-    await press(findButtons(/^Refresh task results$/)[0], "Refresh");
+    await refresh();
 
     assert.match(getAlertText(), FAILED_CLOSE);
   });
@@ -204,7 +206,7 @@ describe("a window with more records that need the owner than one read returns",
   const acts = [
     { name: "ordering by time", act: () => press(findButtons(/^Time$/)[0], "Time") },
     { name: "turning the page", act: () => press(findButtons(/^Next page$/)[0], "Next page") },
-    { name: "refreshing", act: () => press(findButtons(/^Refresh task results$/)[0], "Refresh") },
+    { name: "refreshing", act: refresh },
   ];
   const lates = [
     { name: "while the reads are in flight", late: neverAnswer },
@@ -228,24 +230,25 @@ describe("a window with more records that need the owner than one read returns",
   }
 });
 
-describe("choosing another time window", () => {
-  // no figure of one window appears in the other's, so a figure tells which window it was read for
-  const WINDOWS = {
-    30: { runs: 4321, done: 4200, failed: 121, needsYou: 567 },
-    7: { runs: 876, done: 765, failed: 111, needsYou: 234 },
-  };
-  type Days = keyof typeof WINDOWS;
-  const getDays = (url: URL): Days => (url.searchParams.get("days") === "7" ? 7 : 30);
-  const answerWindow: Server = (url) => {
-    const { runs, done, failed, needsYou } = WINDOWS[getDays(url)];
-    if (url.pathname.endsWith("/cross-analysis")) {
-      return answer({ total: runs, by_result: [{ result: "done", count: done }, { result: "fail", count: failed }] });
-    }
-    return answer(url.pathname === "/api/outcomes/search" ? { rows: [], total: needsYou } : {});
-  };
-  const isRunCount = (url: URL) => url.pathname.endsWith("/cross-analysis");
-  const chooseSevenDays = () => press(findButtons(/^7d$/)[0], "7d");
+// no figure of one window appears in the other's, so a figure tells which window it was read for
+const WINDOWS = {
+  30: { runs: 4321, done: 4200, failed: 121, needsYou: 567, attributed: 2468 },
+  7: { runs: 876, done: 765, failed: 111, needsYou: 234, attributed: 864 },
+};
+const getDays = (url: URL): keyof typeof WINDOWS => (url.searchParams.get("days") === "7" ? 7 : 30);
+const isRunCount = (url: URL) => url.pathname.endsWith("/cross-analysis");
+const isAttribution = (url: URL) => url.pathname.endsWith("/attribution-daily");
+const isSearch = (url: URL) => url.pathname === "/api/outcomes/search";
+const answerWindow: Server = (url) => {
+  const { runs, done, failed, needsYou, attributed } = WINDOWS[getDays(url)];
+  if (isRunCount(url)) return answer({ total: runs, by_result: [{ result: "done", count: done }, { result: "fail", count: failed }] });
+  if (isAttribution(url)) return answer({ days_series: [], window_summary: { total_attributed: attributed, healthy_rate: 0.5 } });
+  if (!isSearch(url)) return answer({});
+  return answer({ rows: url.searchParams.has("needs_attention") ? [] : [buildRow(1, "done", `a run of ${getDays(url)} days`)], total: needsYou });
+};
+const chooseSevenDays = () => press(findButtons(/^7d$/)[0], "7d");
 
+describe("choosing another time window", () => {
   const rows: Array<{ name: string; sevenDays: Server; says: RegExp }> = [
     { name: "every read for it fails", sevenDays: refuse, says: /couldn.t load/i },
     { name: "the run counts fail and the needs-you count lands", sevenDays: (url, method) => (isRunCount(url) ? refuse() : answerWindow(url, method)), says: /couldn.t load/i },
@@ -268,26 +271,13 @@ describe("choosing another time window", () => {
 });
 
 describe("one read that fails while the page's other reads land", () => {
-  const FIGURES = { 30: { runs: 4321, needsYou: 567, attributed: 2468 }, 7: { runs: 876, needsYou: 234, attributed: 864 } };
-  const getDays = (url: URL) => (url.searchParams.get("days") === "7" ? 7 : 30);
-  const answerAll: Server = (url) => {
-    const { runs, needsYou, attributed } = FIGURES[getDays(url)];
-    if (url.pathname.endsWith("/cross-analysis")) return answer({ total: runs, by_result: [{ result: "done", count: runs }] });
-    if (url.pathname.endsWith("/attribution-daily")) return answer({ days_series: [], window_summary: { total_attributed: attributed, healthy_rate: 0.5 } });
-    if (!isSearch(url)) return answer({});
-    return answer({ rows: url.searchParams.has("needs_attention") ? [] : [buildRow(1, "done", `a run of ${getDays(url)} days`)], total: needsYou });
-  };
   const FAILURE = /couldn.t load/i;
-  const chooseSevenDays = () => press(findButtons(/^7d$/)[0], "7d");
-  const refresh = () => press(findButtons(/^Refresh task results$/)[0], "Refresh");
-
-  const isSearch = (url: URL) => url.pathname === "/api/outcomes/search";
   // `shown` = what only this read brings to the page for the 30 days
   const reads = [
-    { name: "the run counts", isRead: (url: URL) => url.pathname.endsWith("/cross-analysis"), shown: /Last 30 days.*4,321/ },
+    { name: "the run counts", isRead: isRunCount, shown: /Last 30 days.*4,321/ },
     { name: "the needs-you count", isRead: (url: URL) => isSearch(url) && url.searchParams.get("limit") === "1", shown: /Needs you\s*567/ },
     { name: "the record list", isRead: (url: URL) => isSearch(url) && !url.searchParams.has("needs_attention"), shown: /a run of 30 days/ },
-    { name: "record attribution", isRead: (url: URL) => url.pathname.endsWith("/attribution-daily"), shown: /1,234 runs/ },
+    { name: "record attribution", isRead: isAttribution, shown: /1,234 runs/ },
   ];
   const acts = [
     { name: "a refresh asks for the same window, so the failure is still told while it reads", act: refresh, isTold: true },
@@ -297,7 +287,7 @@ describe("one read that fails while the page's other reads land", () => {
     for (const { name, act, isTold } of acts) {
       test(`${read}: ${name}`, async () => {
         let isHeld = false;
-        await openPage((url, method) => (isHeld ? neverAnswer() : isRead(url) ? refuse() : answerAll(url, method)));
+        await openPage((url, method) => (isHeld ? neverAnswer() : isRead(url) ? refuse() : answerWindow(url, method)));
         assert.match(getPageText(), FAILURE);
 
         isHeld = true;
@@ -309,7 +299,7 @@ describe("one read that fails while the page's other reads land", () => {
 
     test(`${read}: a refresh that fails keeps what the page shows, and the page says it is partial`, async () => {
       let isDown = false;
-      await openPage((url, method) => (isDown && isRead(url) ? refuse() : answerAll(url, method)));
+      await openPage((url, method) => (isDown && isRead(url) ? refuse() : answerWindow(url, method)));
       assert.match(getPageText(), shown);
       assert.doesNotMatch(getPageText(), /partial/i);
 
@@ -324,7 +314,7 @@ describe("one read that fails while the page's other reads land", () => {
       let land: (body: string) => void = () => undefined;
       const body = new Promise<string>((done) => { land = done; });
       // the refusal's status is in and its body is still on the way when the owner chooses
-      await openPage((url, method) => (getDays(url) === 30 && isRead(url) ? { ...refuse(), text: () => body } : answerAll(url, method)));
+      await openPage((url, method) => (getDays(url) === 30 && isRead(url) ? { ...refuse(), text: () => body } : answerWindow(url, method)));
       await chooseSevenDays();
       const landed = getPageText();
       assert.match(getStatusText(), /Last 7 days.*876/);

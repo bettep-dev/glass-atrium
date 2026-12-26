@@ -26,6 +26,12 @@ function getDialog(tree: RenderedNode): RenderedNode {
   return dialogs[0];
 }
 
+// both ends of the press on the overlay itself, as a press beside the panel lands
+function pressBackdrop(tree: RenderedNode): void {
+  const [scrim] = findNodes(tree, (n) => String(n.props.className).startsWith("detail-overlay"));
+  for (const phase of ["onMouseDown", "onMouseUp", "onClick"]) (scrim.props[phase] as (e: unknown) => void)({ target: scrim, currentTarget: scrim });
+}
+
 // Resolves the name the way assistive tech does: aria-labelledby ids (each must resolve once) win over aria-label.
 function getAccessibleName(tree: RenderedNode): string | undefined {
   const dialog = getDialog(tree);
@@ -367,16 +373,6 @@ describe("DetailSurface dismissal", async () => {
     assert.equal((focused as { name?: string } | null)?.name, "panel");
   });
 
-  test("Esc on the topmost surface closes it", () => {
-    let closes = 0;
-    const surface = mountSurface(() => { closes += 1; });
-
-    doc.dispatch("keydown", { key: "Escape", shiftKey: false });
-    surface.unmount();
-
-    assert.equal(closes, 1);
-  });
-
   // the owner's act is running → the surface that will tell its answer stays, and its one drawn way out says so
   const owners = [
     { name: "a busy owner's surface stays open whichever way it is dismissed, its close button marked unavailable and still focusable", isBusy: true, expected: { mark: "true", isNativelyOff: false, closedBy: [] } },
@@ -389,13 +385,11 @@ describe("DetailSurface dismissal", async () => {
       const surface = mountSurface(() => { closedBy.push(way); }, [], { isBusy: row.isBusy });
       const tree = renderScreen(surface.tree) as RenderedNode;
       const [close] = findNodes(tree, (n) => n.props["aria-label"] === "Close details");
-      const [scrim] = findNodes(tree, (n) => String(n.props.className).startsWith("detail-overlay"));
-      const pressAt = { target: scrim, currentTarget: scrim };
 
       way = "close button";
       (close.props.onClick as () => void)();
       way = "backdrop";
-      for (const phase of ["onMouseDown", "onMouseUp", "onClick"]) (scrim.props[phase] as (e: unknown) => void)(pressAt);
+      pressBackdrop(tree);
       way = "Esc";
       doc.dispatch("keydown", { key: "Escape", shiftKey: false });
       surface.unmount();
@@ -449,14 +443,13 @@ describe("ConfirmDialog", async () => {
       const tree = renderScreen(mounted.tree) as RenderedNode;
       const buttons = findNodes(tree, (n) => n.type === "button");
       const [close, cancel, commit] = buttons;
-      const [scrim] = findNodes(tree, (n) => String(n.props.className).startsWith("detail-overlay"));
 
       way = "close button";
       (close.props.onClick as () => void)();
       way = "Cancel";
       (cancel.props.onClick as () => void)();
       way = "backdrop";
-      for (const phase of ["onMouseDown", "onMouseUp", "onClick"]) (scrim.props[phase] as (e: unknown) => void)({ target: scrim, currentTarget: scrim });
+      pressBackdrop(tree);
       way = "Esc";
       doc.dispatch("keydown", { key: "Escape", shiftKey: false });
       (commit.props.onClick as () => void)();

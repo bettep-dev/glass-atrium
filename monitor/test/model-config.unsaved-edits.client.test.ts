@@ -372,11 +372,11 @@ describe("the two questions before an unsaved edit is dropped", () => {
       buttons: ["Close details", "Keep editing", "Discard all unsaved changes"],
     },
   ];
-  const askQuestion = async (models: ModelsPage, opener: string): Promise<HTMLElement> => {
+  const askQuestion = async (models: ModelsPage, opener: string) => {
     await models.pressButton(opener);
-    return models.until("the question", () => models.document.querySelector<HTMLElement>('[role="dialog"]'));
+    return models.until("the question", models.findQuestion);
   };
-  const getButtons = (dialog: HTMLElement) => Array.from(dialog.querySelectorAll("button"));
+  const getButtons = (dialog: Element) => Array.from(dialog.querySelectorAll("button"));
 
   for (const row of rows) {
     test(`${row.name}: asks in its own words, the way back before the commit, and opens on no button`, async (t) => {

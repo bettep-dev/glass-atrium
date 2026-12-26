@@ -42,6 +42,11 @@ function request<T>(state: RegionState<T>, key: unknown): [RegionState<T>, objec
   return [putRegionRequest(state, key, token), token];
 }
 
+function failRead<T>(state: RegionState<T>, key: unknown): RegionState<T> {
+  const [reading, token] = request(state, key);
+  return putRegionFailure(reading, token, new Error("HTTP 503"));
+}
+
 test("the first request of a region reads as loading with nothing to show", () => {
   const [state] = request(INITIAL, 1);
 
@@ -85,10 +90,6 @@ test("a same-key re-request whose older twin aborts first still lands the live a
 });
 
 test("a first load that failed is told only while the same key is read again; held data stands through any key", () => {
-  const failRead = (state: RegionState<{ n: number }>, key: string) => {
-    const [reading, token] = request(state, key);
-    return putRegionFailure(reading, token, new Error("HTTP 503"));
-  };
   const failedFirstLoad = failRead(INITIAL, "days=30");
   const heldAfterFailure = failRead(settle("days=30", { n: 1 }), "days=30");
   const rows = [
@@ -104,19 +105,14 @@ test("a first load that failed is told only while the same key is read again; he
 });
 
 test("a request by key keeps the data or the failure read for that key, and drops what was read for another", () => {
-  const outage = new Error("HTTP 503");
-  const failRead = (state: RegionState<{ n: number }>) => {
-    const token = createRequest();
-    return putRegionFailure(putRegionKeyRequest(state, "days=30", token), token, outage);
-  };
   const landed = settle("days=30", { n: 1 });
-  const failedFirstLoad = failRead(INITIAL);
+  const failedFirstLoad = failRead(INITIAL, "days=30");
   const rows = [
     { name: "a refresh of the same key", before: landed, key: "days=30", expected: { status: "ready", data: { n: 1 }, error: null } },
     { name: "another key", before: landed, key: "days=7", expected: { status: "loading", data: null, error: null } },
     {
       name: "another key after a failed refresh",
-      before: failRead(landed),
+      before: failRead(landed, "days=30"),
       key: "days=7",
       expected: { status: "loading", data: null, error: null },
     },

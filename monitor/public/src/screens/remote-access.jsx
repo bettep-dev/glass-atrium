@@ -1058,9 +1058,9 @@ function getOffBodyRA(count) {
 	return `This removes ${count} registered devices; trusted networks stay trusted.`;
 }
 
-function ConfirmRA({ title, commit, isDestructive, isBusy, error, onCommit, onCancel, children }) {
+function ConfirmRA({ error, children, ...props }) {
 	return (
-		<ConfirmDialog title={title} commit={commit} isDestructive={isDestructive} isBusy={isBusy} isEnteredOnCancel onCommit={onCommit} onCancel={onCancel}>
+		<ConfirmDialog {...props} isEnteredOnCancel>
 			<div className="flex flex-col gap-block">
 				{children}
 				{error && <ActErrorRA error={error} />}
