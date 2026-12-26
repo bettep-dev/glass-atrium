@@ -398,12 +398,17 @@ print_process() {
 
 main() {
   SECONDS=0
-  # needs nothing of the line, so a folder that cannot be used does not stop it
   if [[ "${1:-}" == pid ]]; then
+    # needs nothing of the line, so a folder that cannot be used does not stop it
     shift
     ask_process "$@"
-    return
+  else
+    use_line "$@"
   fi
+}
+
+# Reads the form, its options and the lock's name, and starts the form.
+use_line() {
   _GA_LINE_DIR="$(line_get_dir)" || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
   _GA_WAIT_FORM="${1:-}"
   case "${_GA_WAIT_FORM}" in
