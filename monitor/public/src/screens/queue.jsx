@@ -6,8 +6,8 @@ import {
   AlertCard, Badge, Card, Checkbox, DetailSurface, DisclosureButton, DisclosureChevron, EmptyState,
   FETCH_ERROR_NEXT_STEP, FilterBar, FilterTrigger, INITIAL_REGION_STATE, Icon, LoadingPlaceholder, MachineString,
   NoWrap, PHONE_LAYOUT, PageHeader, ProseText, RegionUnavailable, RetryButton, Stack, TONE_GLYPH, TypeScaleStyle,
-  formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getErrorCopy, getProseBlocks,
-  getRegionView,
+  formatKstDate, formatKstDateTime, formatKstFull, formatKstTime, formatRelativeTime, getDayBefore, getErrorCopy,
+  getProseBlocks, getRegionView,
   putRegionData, putRegionFailure, putRegionRequest, tzShortLabel, watchViewState,
 } from "../ui.js";
 
@@ -171,7 +171,7 @@ const EMPTY_COMPOSER_Q = Object.freeze({ text: "", isBusy: false, error: null })
 // per tab: each item's draft by id, and the order view's draft under its own key
 const DRAFT_STORE_Q = { ITEMS: "queue.drafts", ORDER: "queue.orderDraft" };
 // PAGE, MAX = schemas.ts → ORDER_PAGE_LIMIT DEFAULT, MAX · a page test fails when the two part
-const ORDERS_Q = { PAGE: 30, MAX: 100, CLAMP_LINES: 12, ROLL_UP_FROM: 5, DAY_MS: 24 * 60 * 60 * 1000, BOX_ID: "queue-order-text" };
+const ORDERS_Q = { PAGE: 30, MAX: 100, CLAMP_LINES: 12, ROLL_UP_FROM: 5, BOX_ID: "queue-order-text" };
 // the middle pane's parts: the list body whose scroll the sheet keeps (a hidden box does not keep its own), the sheet body, the list's tab stop
 const PANE_Q = { LIST_BODY: ".queue-list > .card-body", SHEET_BODY: ".queue-sheet > .card-body", TAB_STOP: '.queue-listbox [tabindex="0"]' };
 // the phone's views (layout §2): the control each one is left by, and the one that opens it from the list
@@ -316,7 +316,13 @@ function getAnswerDetailQ({ status, data, error }) {
 // Later → the item goes to the queue's end at once; the server's order replaces this on the next read
 function putLaterQ(items, id) {
 	const moved = items.find((item) => item.id === id);
-	return moved === undefined ? items : [...items.filter((item) => item.id !== id), moved];
+	return moved === undefined ? items : putLastQ(items, [moved]);
+}
+
+// the rows at the list's end, each once
+function putLastQ(items, rows) {
+	const ids = new Set(rows.map((row) => row.id));
+	return [...items.filter((item) => !ids.has(item.id)), ...rows];
 }
 
 // next awaiting (open) card after the one just answered, wrapping to the first; none → null
@@ -520,9 +526,13 @@ function isRefusalShownQ(refusal, { filter, ids }, accounts) {
 	return isTicked && (!filter.profile || ends.some((prefix) => accounts.get(prefix) === filter.profile));
 }
 
-// a refusal has no item → its row is keyed by its time and both ends
 function getRefusalRowQ(refusal) {
-	return { id: `refusal:${refusal.at}:${refusal.senderIdPrefix}:${refusal.recipientIdPrefixes.join(",")}`, refusal, item: null, copies: [] };
+	return { id: getRefusalIdQ(refusal), refusal, item: null, copies: [] };
+}
+
+// a refusal has no item → its time and both ends name it
+function getRefusalIdQ({ at, senderIdPrefix, recipientIdPrefixes }) {
+	return `refusal:${at}:${senderIdPrefix}:${recipientIdPrefixes}`;
 }
 
 // no gap (layout §1): each read's frontier is its oldest loaded row, none once whole → a row older than the newer of them waits undrawn
@@ -1256,10 +1266,10 @@ function getSessionStateLabelQ(row) {
  * @param onRefused - re-reads the page and the thread, so the refusal line meets the state it names (spec §4.4)
  * @param sendKey - the ref holding the composed order's key across sends (postOrderQ)
  * @param opening - the ref holding the sent text while the box still opens with it, null once written over (useOrdersQ)
- * @param pressedFrom - what held the focus at the press (putOrderFocusQ)
  * @returns true once the server took the send
  */
-async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, opening = { current: null }, pressedFrom = window.document?.activeElement, setComposer, setStatus, onSent, onRefused }) {
+async function sendMessageQ({ body, names, shots = [], sendKey = { current: null }, opening = { current: null }, setComposer, setStatus, onSent, onRefused }) {
+	const pressedFrom = window.document?.activeElement; // read at the press → the focus may move while the order is sent
 	setComposer((prev) => ({ ...prev, isBusy: true, error: null }));
 	const ids = await getStoredIdsQ(shots);
 	if (ids === null) {
@@ -1344,7 +1354,7 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 		opening.current = body.text;
 		return sendMessageQ({ body, names, shots, sendKey, opening, setComposer, setStatus, onSent, onRefused: onSent });
 	}, [setStatus, onSent]);
-	const resend = useCallbackQ((ids) => putResendsQ(ids, sendAction, read), [sendAction, read]);
+	const resend = useCallbackQ((copies) => putResendsQ(copies, sendAction, read), [sendAction, read]);
 	// taken or refused, the loaded orders read again → the copy's row says where it is now, an earlier page's too
 	const act = useCallbackQ(async (id, action, body) => {
 		const isTaken = await sendAction(id, action, body);
@@ -1358,11 +1368,15 @@ function useOrdersQ({ selectedIds, sendAction, setStatus, reload }) {
 	return { aim, aimAt, clearAim, focus, thread, read, reread, showEarlier, composer, setText, putError, setImages, send, resend, act };
 }
 
-// one after another → each copy waits its turn and keeps its own refusal; the thread re-reads once
-async function putResendsQ(ids, sendAction, read) {
-	let isAnyTaken = false;
-	for (const id of ids) isAnyTaken = (await sendAction(id, "resend")) || isAnyTaken;
-	if (isAnyTaken) read();
+// all at once → every copy is busy from the press on, so none can be pressed again on its way; each keeps its own refusal, the thread re-reads once
+async function putResendsQ(copies, sendAction, read) {
+	const taken = await Promise.all(copies.map((copy) => putResendQ(copy, sendAction)));
+	if (taken.includes(true)) read();
+}
+
+// one item's Resend, with the attempt it is to make (getItemBusyQ)
+function putResendQ(item, sendAction) {
+	return sendAction(item.id, "resend", {}, item.nextAttempt);
 }
 
 // first page on mount and on every tick change; a read for ticks since changed is dropped
@@ -1411,7 +1425,7 @@ async function getThreadQ({ ids, before, setThread, limit = ORDERS_Q.PAGE, isQui
 function getReadThreadQ(prev, page, before, isQuiet) {
 	const refusals = page.refusals ?? [];
 	if (before !== null) {
-		return { items: putNextPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: [...refusals, ...(prev.refusals ?? [])], refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
+		return { items: putNextPageQ(prev.items, page.items), nextCursor: page.nextCursor ?? null, refusals: putNextPageQ(refusals, prev.refusals ?? [], getRefusalIdQ), refusalCutAt: prev.refusalCutAt ?? getRefusalCutAtQ(page) };
 	}
 	if (isQuiet) return { ...getKeptBeyondQ(prev, page, () => true), refusals: [...refusals, ...getRefusalsBeyondQ(prev.refusals ?? [], page)], refusalCutAt: prev.refusalCutAt ?? null };
 	return { items: page.items, nextCursor: page.nextCursor ?? null, refusals, refusalCutAt: getRefusalCutAtQ(page) };
@@ -1457,10 +1471,10 @@ function getOrdersQueryQ({ ids, before, limit, kind, profile }) {
 	return query.toString();
 }
 
-// a re-read may have brought rows of this page already → each row stands once
-function putNextPageQ(items, page) {
-	const ids = new Set(items.map((item) => item.id));
-	return [...items, ...page.filter((item) => !ids.has(item.id))];
+// a re-read may have brought rows of this page already, or the page was asked for twice → each row stands once
+function putNextPageQ(items, page, getId = (item) => item.id) {
+	const ids = new Set(items.map(getId));
+	return [...items, ...page.filter((item) => !ids.has(getId(item)))];
 }
 
 // the read comes newest order first, each order's copies together → folded as the list folds them, then read oldest first
@@ -1485,33 +1499,48 @@ function useFilterQ() {
  */
 async function getListQ({ setList, getList = () => EMPTY_LIST_Q, land }) {
 	if (getList().data === null) setList((prev) => ({ ...prev, status: "loading" }));
-	const answer = await getStampedItemsQ(`/items?limit=${getReadLimitQ(getList().data?.items.length ?? 0, LIST_Q.LIMIT, LIST_Q.MAX)}`);
+	const answers = await getListAnswersQ(getList().data);
 	await land?.();
 	const prev = getList();
-	if (isOkAnswerQ(answer) && Array.isArray(answer.data?.items)) {
-		const { data, arrived, turned } = getMergedDataQ(prev.data, answer.data);
+	const failed = answers.find((answer) => !isOkAnswerQ(answer) || !Array.isArray(answer.data?.items));
+	if (failed === undefined) {
+		const { data, arrived, turned } = getMergedDataQ(prev.data, ...answers.map((answer) => answer.data));
 		const kept = (prev.newIds ?? []).filter((id) => data.items.some((item) => item.id === id));
 		setList({ status: "ready", data, error: null, readAt: new Date().toISOString(), newIds: [...kept, ...arrived.map((item) => item.id)] });
 		return { isGood: true, arrived, turned };
 	}
-	const error = getReadFailureQ(answer);
+	const error = getReadFailureQ(failed);
 	setList(prev.data === null ? { ...prev, status: "error", error } : { ...prev, status: "ready", error });
 	return { isGood: false, arrived: [], turned: [] };
 }
 
 /**
+ * The reads one read of the list takes: the loaded rows up to the read's cap, and for a whole list longer than the cap what stands behind its last
+ * loaded row → an item put off or posted since is past the first read's end, and a whole list has no Show more to bring it.
+ */
+function getListAnswersQ(loaded) {
+	const items = loaded?.items ?? [];
+	const paths = [`/items?limit=${getReadLimitQ(items.length, LIST_Q.LIMIT, LIST_Q.MAX)}`];
+	if (items.length > LIST_Q.MAX && loaded.nextCursor === null) paths.push(`/items?limit=${LIST_Q.MAX}&after=${Math.max(...items.map((item) => item.queuePosition))}`);
+	return Promise.all(paths.map((path) => getStampedItemsQ(path)));
+}
+
+/**
  * The read merged by item id: a known row takes the read's state, a row the read no longer has leaves, a new one stands at its server position.
  * Rows loaded past the read's last position (beyond its cap) stay with their cursor until a read reaches them.
+ * @param behind - the read of what stands behind the loaded rows (getListAnswersQ); null → not asked for
  * @returns `{ data, arrived, turned }` — `arrived` the new open decisions and reports, `turned` the known copies whose receipt
  * turned to Not received (spec §4.4); the page's first read has neither
  */
-function getMergedDataQ(prev, answer) {
+function getMergedDataQ(prev, answer, behind = null) {
 	if (prev === null) return { data: answer, arrived: [], turned: [] };
-	const receipts = new Map(prev.items.map((item) => [item.id, getReceiptQ(item)]));
-	const arrived = answer.items.filter((item) => !receipts.has(item.id) && item.status === "open" && (item.kind === "decision" || item.kind === "report"));
-	const turned = answer.items.filter((item) => receipts.has(item.id) && receipts.get(item.id) !== "notReceived" && getReceiptQ(item) === "notReceived");
 	const isPast = (item) => answer.nextCursor !== null && item.queuePosition > answer.nextCursor;
-	return { data: { ...answer, ...getKeptBeyondQ(prev, answer, isPast) }, arrived, turned };
+	const merged = { ...answer, ...getKeptBeyondQ(prev, answer, isPast) };
+	const data = behind === null ? merged : { ...merged, items: putLastQ(merged.items, behind.items), nextCursor: behind.nextCursor };
+	const receipts = new Map(prev.items.map((item) => [item.id, getReceiptQ(item)]));
+	const arrived = data.items.filter((item) => !receipts.has(item.id) && item.status === "open" && (item.kind === "decision" || item.kind === "report"));
+	const turned = data.items.filter((item) => receipts.has(item.id) && receipts.get(item.id) !== "notReceived" && getReceiptQ(item) === "notReceived");
+	return { data, arrived, turned };
 }
 
 // the next page's own flight → the page's check landing meanwhile never frees the button for a second press
@@ -1543,7 +1572,7 @@ async function getMoreQ({ list, setList }) {
  * @param groups - the list's bands as shown → the next sheet is never a row the filter or the ticks hide
  */
 function useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, closeSheet, reload, onRetryHarness }) {
-	const { busy, send } = useSendQ({ setDrafts, reload, onRetryHarness });
+	const { busy, send, redact } = useSendQ({ setDrafts, reload, onRetryHarness });
 	const items = getSheetRowsQ(groups).flatMap((row) => (row.item ? [row.item] : []));
 	const settle = useCallbackQ(async (id, action, body) => {
 		const nextId = getNextAwaitingIdQ(items, id);
@@ -1559,7 +1588,7 @@ function useQueueActionsQ({ groups, setList, setDrafts, setStatus, openItem, clo
 		return settle(id, "later");
 	}, [settle, setList]);
 	const answerItem = useCallbackQ((id, body) => settle(id, "answer", body), [settle]);
-	return { busy, send, settle, later, answerItem };
+	return { busy, send, redact, settle, later, answerItem };
 }
 
 // the list's status line after a taken act; an unknown item (gone from the list) → the act alone · a reply's order is the report itself → its id backs Show
@@ -1578,10 +1607,11 @@ function getActionStatusQ(item, action) {
 function useSendQ({ setDrafts, reload, onRetryHarness }) {
 	const [busy, setBusy] = useStateQ(() => new Map());
 	const send = useCallbackQ(
-		(id, action, body) => sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRetryHarness }),
+		(id, action, body, attempt) => sendActionQ({ id, action, body, attempt, setBusy, setDrafts, reload, onRetryHarness }),
 		[setDrafts, reload, onRetryHarness],
 	);
-	return { busy, send };
+	const redact = useCallbackQ((copies) => putRelayRedactionQ(copies, setBusy), []);
+	return { busy, send, redact };
 }
 
 const REST_BUSY_Q = { isBusy: false, error: null };
@@ -1589,26 +1619,30 @@ const REST_BUSY_Q = { isBusy: false, error: null };
 /**
  * One item's part of the page's busy state: its own act running, else its own last refusal, kept until the item is acted on again.
  * A taken act counts as running until a read asked for after it brings the item, or ends before it (getKeptBeyondQ) → no button acts on a state a read has yet to correct.
+ * A Resend cut off on its way may still have landed → its line stands only while that same Resend is to be made: each one the server takes raises the item's next attempt.
  */
 function getItemBusyQ(busy, item) {
 	const own = busy?.get(item.id) ?? REST_BUSY_Q;
+	if (own.cutAttempt !== undefined && (!item.canResend || item.nextAttempt !== own.cutAttempt)) return REST_BUSY_Q;
 	return own.takenAt > item.readStartedAt ? { ...own, isBusy: true } : own;
 }
 
 /**
  * One owner action: a refusal shows on the card and keeps its draft. Taken or refused, the page re-reads at once (spec §4.4).
+ * @param attempt - a Resend alone: the item's next attempt at the press (getItemBusyQ)
  * @returns true once the server took the action
  */
-async function sendActionQ({ id, action, body, setBusy, setDrafts, reload, onRetryHarness }) {
+async function sendActionQ({ id, action, body, attempt, setBusy, setDrafts, reload, onRetryHarness }) {
 	const putBusy = (own) => setBusy((prev) => new Map(prev).set(id, own));
-	putBusy({ isBusy: true, error: null });
+	// put off, the item is still open → its draft waits with it
+	const isDraftKept = action === "later";
+	putBusy({ isBusy: true, isDraftKept, error: null });
 	const answer = await sendOwnerRequestQ(`/items/${id}/${action}`, body ?? {});
 	const isDone = isOkAnswerQ(answer);
-	putBusy(isDone ? { ...REST_BUSY_Q, takenAt: Date.now() } : { isBusy: false, error: getActionErrorQ(answer) });
+	putBusy(isDone ? { ...REST_BUSY_Q, isDraftKept, takenAt: Date.now() } : { isBusy: false, error: getActionErrorQ(answer), cutAttempt: answer.status === 0 ? attempt : undefined });
 	reload();
 	if (!isDone) return false;
-	// put off, the item is still open → its draft waits with it
-	if (action !== "later") setDrafts((prev) => ({ ...prev, [id]: undefined }));
+	if (!isDraftKept) setDrafts((prev) => ({ ...prev, [id]: undefined }));
 	onRetryHarness?.();
 	return true;
 }
@@ -2413,7 +2447,7 @@ function ItemSheetQ({ item, copies = [item], queue, cliPath, hasLeft = false, is
 }
 
 function getSheetFootQ({ item, copies, draft, queue, isBusy, error, hasLeft, isDone }) {
-	if (item.kind === "relay") return <RelayFootQ copies={copies} onReread={queue.rereadLists} hasLeft={hasLeft} isDone={isDone} />;
+	if (item.kind === "relay") return <RelayFootQ copies={copies} busy={queue.busy} onRedact={queue.redact} onReread={queue.rereadLists} hasLeft={hasLeft} isDone={isDone} />;
 	if (isDone) return <EndLineQ item={item} error={error} />;
 	if (hasLeft) return <LeftQueueLineQ error={error} />;
 	// on its way with no act allowed and no error → no foot; the body's state lines say where it stands
@@ -2440,24 +2474,27 @@ function getEndTimeQ(iso) {
 /**
  * A relay's foot (layout §2): §4.5's note line — never a field, an ink button or a send; its one act, a quiet `Redact text`
  * at the line's end while a copy holds its text, confirmed over the sheet.
+ * @param busy - the page's acts (getItemBusyQ) → a relay opened again before the page has read its redaction reads as redacted
+ * @param onRedact - redacts the copies, each one's answer returned
  * @param onReread - both list parts read again once a redaction settles → the row and the sheet show the redaction line
  * @param isDone - every copy ended → how and when in place of the read-only note
  */
-function RelayFootQ({ copies, onReread, hasLeft = false, isDone = false }) {
-	const redaction = useRelayRedactionQ(onReread, () => SHEET_TITLE_ID_Q);
-	const isKept = !hasLeft && !redaction.isRedacted && copies.some((copy) => copy.relay.redaction === null);
+function RelayFootQ({ copies, busy, onRedact, onReread, hasLeft = false, isDone = false }) {
+	const redaction = useRelayRedactionQ(onRedact, onReread, () => SHEET_TITLE_ID_Q);
+	const kept = copies.filter((copy) => copy.relay.redaction === null);
+	const isRedacted = redaction.isRedacted || (kept.length > 0 && kept.every((copy) => getItemBusyQ(busy, copy).isBusy));
 	return (
 		<div className="queue-composer">
 			<div className="queue-note">
-				<div className="queue-note-text" role="status"><RelayNoteQ copies={copies} hasLeft={hasLeft} isRedacted={redaction.isRedacted} isDone={isDone} /></div>
-				{isKept && <button type="button" className="btn ghost sm" onClick={() => redaction.ask({ id: copies[0].id, item: copies[0], copies })}>Redact text</button>}
+				<div className="queue-note-text" role="status"><RelayNoteQ copies={copies} hasLeft={hasLeft} isRedacted={isRedacted} isDone={isDone} /></div>
+				{!hasLeft && !isRedacted && kept.length > 0 && <button type="button" className="btn ghost sm" onClick={() => redaction.ask({ id: copies[0].id, item: copies[0], copies })}>Redact text</button>}
 			</div>
 			{redaction.target !== null && <RedactConfirmQ redaction={redaction} />}
 		</div>
 	);
 }
 
-// the row gone, then a redaction just done (until the sheet shows another item), then how it ended, else that it needs nothing;
+// the row gone, then a redaction just done (until the sheet shows another item and the page has read it), then how it ended, else that it needs nothing;
 // one copy offered no more → no promise that it arrives
 function RelayNoteQ({ copies, hasLeft, isRedacted, isDone }) {
 	if (hasLeft) return <ToneLineQ tone="info"><span className="text-dim">This relay left the list.</span></ToneLineQ>;
@@ -3254,7 +3291,7 @@ function SheetComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	if (item.status === "open" && item.kind === "decision") return <DecisionComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} acts={acts} />;
 	if (item.status === "open" && item.kind === "report") return <ReportComposerQ item={item} draft={draft} queue={queue} isBusy={isBusy} error={error} />;
 	const label = item.kind === "decision" ? "Resend answer" : "Resend";
-	const resend = item.canResend ? [{ label, onPress: () => queue.send(item.id, "resend") }] : [];
+	const resend = item.canResend ? [{ label, onPress: () => putResendQ(item, queue.send) }] : [];
 	return <ComposerQ buttons={[...acts, ...resend]} isBusy={isBusy} isInSheet note={error ? <ToneLineQ tone="crit" role="alert" isTextToned>{error}</ToneLineQ> : null} />;
 }
 
@@ -3266,12 +3303,12 @@ function DecisionComposerQ({ item, draft, queue, isBusy, error, acts }) {
 	// a secret approval is decided by its option alone → no box, no tray
 	const hasBox = !item.scanApproval;
 	const lines = getDecisionLinesQ(item, draft, hasBox ? tray : null, fieldId, usePhoneQ());
-	const resend = item.canResend ? [{ label: "Resend", onPress: () => queue.send(item.id, "resend") }] : [];
+	const resend = item.canResend ? [{ label: "Resend", onPress: () => putResendQ(item, queue.send) }] : [];
 	// the approval line names no one → the name the answer goes to reads as the letterhead's
 	const rest = <>{`${draft.code ? `${draft.code} picked` : "No option picked"}. Goes to `}<FootNameQ session={item.session} />{"."}</>;
 	return (
 		<ComposerQ field={hasBox ? { id: fieldId, label: "Your own answer or a note on this decision (optional)" } : null} tray={lines.tray} zone={zone.handlers}
-			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
+			head={lines.head} trayNote={lines.trayNote} text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
 			buttons={[...acts, ...resend, { label: "Send answer", isInk: getAnswerBodyQ(draft) !== null, keyName: "send", describedBy: lines.approvalId, onPress: () => sendAnswerQ(queue, item, draft, box) }]}
 			note={<ComposerNoteQ error={error ?? draft.error} rest={rest} />}
 			later={{ label: "Answer later", onPress: () => queue.later(item.id) }} isInSheet />
@@ -3325,11 +3362,17 @@ function ReportComposerQ({ item, draft, queue, isBusy, error }) {
 	const rest = hasContent ? <>{"Send order delivers this to "}{name}{" and closes the report."}</> : <>{"Mark as read closes this report. "}{name}{" hears nothing."}</>;
 	return (
 		<ComposerQ field={{ id: fieldId, label: <>{"Order to "}<NoWrap>{item.session.name}</NoWrap>{" on this report (optional)"}</> }} tray={tray} zone={zone.handlers}
-			text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)}
+			text={box.text} onText={box.setText} isBusy={isBusy || Boolean(draft.isWaiting)} isLocked={isDraftLockedQ(queue, item, draft)}
 			buttons={[{ label: "Mark as read", isInk: !hasContent, onPress: markRead }, { label: "Send order", isInk: hasContent, onPress: sendOrder }]}
 			note={<ComposerNoteQ error={error ?? draft.error} tray={tray} fieldId={fieldId} rest={rest} />}
 			later={{ label: "Read later", onPress: () => queue.later(item.id) }} isInSheet />
 	);
+}
+
+// an act that drops the draft is on its way, or waits for an upload → words or an image that joined now would be lost with it
+function isDraftLockedQ(queue, item, draft) {
+	const { isBusy, isDraftKept } = getItemBusyQ(queue.busy, item);
+	return Boolean(draft.isWaiting) || (isBusy && !isDraftKept);
 }
 
 /**
@@ -3361,9 +3404,10 @@ function putInvalidQ(queue, id, message, targetId) {
  * @param buttons - `{ label, isInk, keyName, onPress, parts, describedBy }` in order, the ink one last; `keyName` `send` = the button Cmd / Ctrl + Enter presses (getDeskKeyQ);
  *   `parts` (getSendPartsQ) → the label may be cut to its row, the whole label in the button's title
  * @param later - the quiet button at the end of the note line, first in the button row on a phone, `{ label, onPress }`
+ * @param isLocked - as ComposeBoxQ's, for a file dropped anywhere on the composer too
  * @param head - a line above the label (a decision's approval line); `trayNote` - the image lines' own line under the field row (a decision's tray line)
  */
-function ComposerQ({ field = null, text = "", onText, isBusy, buttons, note, later, tray = null, zone = null, head = null, trayNote = null, isInSheet = false }) {
+function ComposerQ({ field = null, text = "", onText, isBusy, isLocked = false, buttons, note, later, tray = null, zone = null, head = null, trayNote = null, isInSheet = false }) {
 	const ink = buttons.find((button) => button.isInk);
 	// the send key presses the button keyed `send` where there is one, else the ink one
 	const keyed = buttons.find((button) => button.keyName === "send") ?? ink;
@@ -3376,11 +3420,11 @@ function ComposerQ({ field = null, text = "", onText, isBusy, buttons, note, lat
 	const isRowLast = usePhoneQ() && isInSheet;
 	const row = <ComposeButtonsQ buttons={buttons} isBusy={isBusy} later={isRowLast ? later : null} />;
 	return (
-		<div className="queue-composer" {...(tray ? zone : null)}>
+		<div className="queue-composer" {...(tray && !isLocked ? zone : null)}>
 			{head}
 			{field && getFieldLabelQ(field)}
 			<div className="queue-compose-row">
-				{field && <ComposeBoxQ field={field} text={text} onText={onText} onKeyDown={onKeyDown} tray={tray} />}
+				{field && <ComposeBoxQ field={field} text={text} onText={onText} onKeyDown={onKeyDown} tray={tray} isLocked={isLocked} />}
 				{!isRowLast && row}
 			</div>
 			{trayNote && <div className="queue-tray-line">{trayNote}</div>}
@@ -3488,25 +3532,29 @@ function getSendTailFitQ(label) {
 	return chrome + label.firstElementChild.getBoundingClientRect().width + floor + tail.getBoundingClientRect().width <= room;
 }
 
-/** The bordered box: the thumbnails row while images are attached, the text, and `Add images` where the use takes images. */
-function ComposeBoxQ({ field, text, onText, onKeyDown, tray }) {
+/**
+ * The bordered box: the thumbnails row while images are attached, the text, and `Add images` where the use takes images.
+ * @param isLocked - the box takes no text and no image; one attached can still be removed
+ */
+function ComposeBoxQ({ field, text, onText, onKeyDown, tray, isLocked }) {
+	const onFiles = isLocked ? () => undefined : tray?.onFiles;
 	// a pasted file is an image to add; pasted text stays text
 	const onPaste = (event) => {
 		const files = Array.from(event.clipboardData?.files ?? []);
 		if (!tray || files.length === 0) return;
 		event.preventDefault();
-		tray.onFiles(files, true);
+		onFiles(files, true);
 	};
 	return (
 		<div className={`queue-compose-box${tray ? " has-images" : ""}${tray?.isOver ? " is-drop" : ""}`}>
 			{tray && tray.shots.length > 0 && <ThumbsQ fieldId={field.id} tray={tray} />}
-			<textarea id={field.id} rows={1} className="queue-compose-text" value={text} onChange={(event) => onText(event.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
-			{tray && <AddImagesQ fieldId={field.id} onFiles={tray.onFiles} />}
+			<textarea id={field.id} rows={1} className="queue-compose-text" value={text} readOnly={isLocked} onChange={(event) => onText(event.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
+			{tray && <AddImagesQ fieldId={field.id} onFiles={onFiles} isLocked={isLocked} />}
 		</div>
 	);
 }
 
-function AddImagesQ({ fieldId, onFiles }) {
+function AddImagesQ({ fieldId, onFiles, isLocked }) {
 	const inputId = `${fieldId}-files`;
 	const onChange = (event) => {
 		onFiles(Array.from(event.target.files ?? []), false);
@@ -3514,7 +3562,7 @@ function AddImagesQ({ fieldId, onFiles }) {
 	};
 	return (
 		<>
-			<button type="button" className="btn ghost icon queue-compose-add" aria-label="Add images" title="Add images" onClick={() => window.document?.getElementById(inputId)?.click()}>
+			<button type="button" className="btn ghost icon queue-compose-add" aria-label="Add images" title="Add images" aria-disabled={isLocked || undefined} onClick={isLocked ? undefined : () => window.document?.getElementById(inputId)?.click()}>
 				<Icon name="image-plus" size={16} />
 			</button>
 			<input id={inputId} type="file" accept={IMAGES_Q.ACCEPT} multiple hidden onChange={onChange} />
@@ -3886,8 +3934,7 @@ function getDayGroupsQ(entries, now = new Date(), getAt = (entry) => entry.item.
 function getDayLabelQ(day, now, getOlderLabel) {
 	const today = formatKstDate(now.toISOString());
 	if (day === today) return "Today";
-	// the calendar's day before, not 24 hours before now → a day the clocks change in is 23 or 25 hours long
-	if (day === new Date(Date.parse(today) - ORDERS_Q.DAY_MS).toISOString().slice(0, 10)) return "Yesterday";
+	if (day === getDayBefore(today)) return "Yesterday";
 	return getOlderLabel(day);
 }
 
@@ -4296,7 +4343,7 @@ function RecipientsQ({ entryId, copies, pageNames, queue, onResend }) {
 				</details>
 			)}
 			{copies.some(isOutside) && list(copies.filter(isOutside))}
-			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.some((copy) => getItemBusyQ(busy, copy).isBusy)} onPress={() => onResend(resendable.map((copy) => copy.id))} />}
+			{resendable.length >= 2 && <BusyButtonQ className="btn ghost sm" label={`Resend to ${resendable.length}`} busyLabel="Resending…" isBusy={resendable.some((copy) => getItemBusyQ(busy, copy).isBusy)} onPress={() => onResend(resendable)} />}
 			{acts.dialog}
 		</>
 	);
@@ -4347,7 +4394,7 @@ function RecipientRowQ({ copy, pageNames = null, busy, acts = [], onResend }) {
 				<span className="queue-recipient-name" title={copy.session.name}><ItemSessionNameQ session={copy.session} /></span>
 				{idPrefix !== undefined && <MachineString>{idPrefix}</MachineString>}
 				<RowFactsQ facts={getRecipientFactsQ(copy)} />
-				{copy.canResend && <BusyButtonQ className="btn sm" label="Resend" busyLabel="Resending…" isBusy={isBusy} onPress={() => onResend([copy.id])} />}
+				{copy.canResend && <BusyButtonQ className="btn sm" label="Resend" busyLabel="Resending…" isBusy={isBusy} onPress={() => onResend([copy])} />}
 			</li>
 			{acts.length > 0 && (
 				<li className="queue-recipient-acts">
@@ -4669,37 +4716,47 @@ const RELAY_NO_LOGIN_Q = "No login: any local process can send as any session, o
 
 /**
  * The one act on a relay (spec §9.9): asked on its sheet, confirmed in a dialog, sent per copy; partly done keeps the dialog open.
+ * @param onRedact - redacts the copies, each one's answer returned
  * @param onDone - the re-read, awaited before the focus moves
  * @param getFocusId - the element that takes the focus once every copy is redacted, the button that asked being gone
  */
-function useRelayRedactionQ(onDone, getFocusId) {
+function useRelayRedactionQ(onRedact, onDone, getFocusId) {
 	const [target, setTarget] = useStateQ(null);
 	const [state, setState] = useStateQ({ isBusy: false, error: null, isRedacted: false });
 	const ask = useCallbackQ((entry) => { setTarget(entry); setState((prev) => ({ ...prev, error: null })); }, []);
 	const cancel = useCallbackQ(() => setTarget(null), []);
 	const confirm = useCallbackQ(async () => {
 		setState((prev) => ({ ...prev, isBusy: true, error: null }));
-		const { error } = getRedactionOutcomeQ(await putRelayRedactionQ(target.copies));
+		const { error } = getRedactionOutcomeQ(await onRedact(target.copies));
 		const isRedacted = error === null;
 		setState({ isBusy: false, error, isRedacted });
 		if (isRedacted) setTarget(null);
 		await onDone();
 		// after the re-read → the dialog's own focus return has run
 		if (isRedacted) window.document?.getElementById(getFocusId(target))?.focus();
-	}, [target, onDone, getFocusId]);
+	}, [target, onRedact, onDone, getFocusId]);
 	return { target, ...state, ask, cancel, confirm };
 }
 
-// the owner route takes one relay id → one request per copy still holding its text, one after another
-async function putRelayRedactionQ(copies) {
+// the owner route takes one relay id → one request per copy still holding its text, one after another; a redacted copy counts as acted on (getItemBusyQ)
+async function putRelayRedactionQ(copies, setBusy) {
 	const answers = [];
-	for (const copy of copies.filter((one) => one.relay.redaction === null)) answers.push(await sendOwnerRequestQ(`/items/${copy.id}/redact`, {}));
+	for (const copy of copies.filter((one) => one.relay.redaction === null)) {
+		const answer = await sendOwnerRequestQ(`/items/${copy.id}/redact`, {});
+		if (isRedactedAnswerQ(answer)) setBusy((prev) => new Map(prev).set(copy.id, { ...REST_BUSY_Q, takenAt: Date.now() }));
+		answers.push(answer);
+	}
 	return answers;
 }
 
-// 409 already_redacted → that copy is done (first wins on the server); some copies left → the count and the ask to press again; the slot draws the glyph
+// 409 already_redacted → that copy is done (first wins on the server)
+function isRedactedAnswerQ(answer) {
+	return isOkAnswerQ(answer) || answer.data?.error === "already_redacted";
+}
+
+// some copies left → the count and the ask to press again; the slot draws the glyph
 function getRedactionOutcomeQ(answers) {
-	const failed = answers.filter((answer) => !isOkAnswerQ(answer) && answer.data?.error !== "already_redacted");
+	const failed = answers.filter((answer) => !isRedactedAnswerQ(answer));
 	if (failed.length === 0) return { error: null };
 	if (failed.length < answers.length) return { error: `${failed.length} of ${answers.length} copies ${failed.length === 1 ? "was" : "were"} not redacted. Redact text again.` };
 	return { error: getOutageStepQ(failed[0]) ?? `Refused: ${getAnswerDetailQ(failed[0])}.` };
