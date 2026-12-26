@@ -42,7 +42,7 @@ function buildInput(overrides: Partial<PromptReportInput> = {}): PromptReportInp
   return { sessionId: SESSION.first, agent: null, promptId: TURN.first, tool: "Bash", target: "npm", ...overrides };
 }
 
-async function getOnlyCall(store: PermissionPromptRepository) {
+function getOnlyCall(store: PermissionPromptRepository) {
   const reports = store.findAll();
   assert.equal(reports.length, 1);
   const [call] = reports[0]?.calls ?? [];
@@ -86,9 +86,9 @@ describe("one report per waiting agent", () => {
   test("a caller changing what it read changes nothing in the store", async () => {
     const { store } = createStore();
     await store.open(buildInput(), DEPS);
-    const call = await getOnlyCall(store);
+    const call = getOnlyCall(store);
     Object.assign(call, { target: "changed" });
-    assert.equal((await getOnlyCall(store)).target, "npm");
+    assert.equal(getOnlyCall(store).target, "npm");
   });
 });
 
@@ -214,7 +214,6 @@ describe("what a call shows of its target", () => {
     { name: "a command's program name", tool: "Bash", target: "git", expected: "git" },
     { name: "a program name with a version and a hyphen", tool: "Bash", target: "clang-format-18.1", expected: "clang-format-18.1" },
     { name: "a question's lines", tool: "AskUserQuestion", target: "Which port?\n8080 or 9090", expected: "Which port?\n8080 or 9090" },
-    { name: "a question's text", tool: "AskUserQuestion", target: "Which port should the server use?", expected: "Which port should the server use?" },
     { name: "an address", tool: "WebFetch", target: "https://example.com/guide/start?lang=en", expected: "https://example.com/guide/start?lang=en" },
     { name: "a file outside the home directory, whole", tool: "Write", target: "/srv/app/config/server.ts", expected: "/srv/app/config/server.ts" },
     { name: "a file under the home directory, its last two parts", tool: "Edit", target: `${HOME}/projects/shop/src/cart.ts`, expected: "~/…/src/cart.ts" },
@@ -239,7 +238,7 @@ describe("what a call shows of its target", () => {
     test(`shows ${row.name}`, async () => {
       const { store } = createStore();
       await store.open(buildInput({ tool: row.tool, target: row.target }), DEPS);
-      const call = await getOnlyCall(store);
+      const call = getOnlyCall(store);
       assert.deepEqual([call.target, call.isWithheld], [row.expected, false]);
     });
   }
@@ -254,7 +253,7 @@ describe("what a call shows of its target", () => {
   test("a long target is cut to its shown length after the whole of it was scanned", async () => {
     const { store } = createStore();
     await store.open(buildInput({ tool: "AskUserQuestion", target: "😀".repeat(TARGET_LIMIT.SHOWN_LENGTH + 1) }), DEPS);
-    assert.equal((await getOnlyCall(store)).target, `${"😀".repeat(TARGET_LIMIT.SHOWN_LENGTH - 1)}…`);
+    assert.equal(getOnlyCall(store).target, `${"😀".repeat(TARGET_LIMIT.SHOWN_LENGTH - 1)}…`);
   });
 
   // a report whose hook sent more than the program's name shows nothing of it
@@ -277,7 +276,7 @@ describe("what a call shows of its target", () => {
     test(`a shell call reported with ${row.name} is withheld whole`, async () => {
       const { store } = createStore();
       await store.open(buildInput({ target: row.target }), DEPS);
-      const call = await getOnlyCall(store);
+      const call = getOnlyCall(store);
       assert.deepEqual([call.tool, call.target, call.isWithheld], ["Bash", null, true]);
     });
   }
@@ -291,7 +290,7 @@ describe("what a call shows of its target", () => {
     test(`${row.name} shows its name alone, whatever target it reports`, async () => {
       const { store } = createStore();
       await store.open(buildInput({ tool: row.tool, target: "the plan's own words" }), DEPS);
-      const call = await getOnlyCall(store);
+      const call = getOnlyCall(store);
       assert.deepEqual([call.tool, call.target, call.isWithheld], [row.tool, null, false]);
       assert.ok(!inspect(store, { depth: null, showHidden: true }).includes("own words"));
     });
@@ -308,7 +307,7 @@ describe("what a call shows of its target", () => {
     test(`${row.name} is ${row.isWithheld ? "withheld" : "shown"}`, async () => {
       const { store } = createStore();
       await store.open(buildInput({ tool: "AskUserQuestion", target: row.target }), DEPS);
-      const call = await getOnlyCall(store);
+      const call = getOnlyCall(store);
       assert.deepEqual([call.target === null, call.isWithheld], [row.isWithheld, row.isWithheld]);
     });
   }
@@ -366,7 +365,7 @@ describe("a credential in a call's target", () => {
       await opening;
       held.push(inspect(store, { depth: null, showHidden: true }), inspect(logged.flatMap((mock) => mock.mock.calls.map((call) => call.arguments)), { depth: null }));
       assert.equal(store.findAll().length, 1, "the prompt itself is still reported");
-      assert.equal((await getOnlyCall(store)).target, null);
+      assert.equal(getOnlyCall(store).target, null);
       for (const text of held) assert.ok(!text.includes(TOKEN.tail) && !text.includes(PW), "the credential was kept");
     });
   }

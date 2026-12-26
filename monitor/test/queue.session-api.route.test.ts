@@ -1717,25 +1717,25 @@ describe("a permission prompt the monitor shows for a session", () => {
     if (isClosed) await withdrawPromptItems({ sessionId });
     return item.id;
   };
+  // a closed one: the prompt_closed row of the withdraw reasons below
+  test("an open one never wakes the session and is nothing it waits on", async () => {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    await seedPrompt(sessionId, false);
+    const answered = Number(await seedItem(sessionId, { status: "answered" }));
+
+    const count = (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json();
+    const claimed = (await send("POST", "/api/queue/pending", { sessionId, pid, wait: true })).json().items;
+    const registered = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+
+    assert.deepEqual(count, { answeredWaiting: 1, relayWaiting: 0, noticeWaiting: 0, answeredItemIds: [answered] });
+    assert.deepEqual(claimed.map((claim: { id: { item: number } }) => claim.id.item), [answered]);
+    // another process registers → a return offers the claimed answer again; the prompt adds nothing beside it
+    assert.deepEqual([registered.answeredWaiting, registered.noticeWaiting, registered.awaitingItemIds], [1, 0, []]);
+  });
+
   const rows = [{ name: "while it is open", isClosed: false }, { name: "once the monitor withdrew it", isClosed: true }];
-
   for (const row of rows) {
-    test(`never wakes the session and is nothing it waits on: ${row.name}`, async () => {
-      const pid = 700_000 + Math.floor(Math.random() * 100_000);
-      const sessionId = await seedSession({ pid });
-      await seedPrompt(sessionId, row.isClosed);
-      const answered = Number(await seedItem(sessionId, { status: "answered" }));
-
-      const count = (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json();
-      const claimed = (await send("POST", "/api/queue/pending", { sessionId, pid, wait: true })).json().items;
-      const registered = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
-
-      assert.deepEqual(count, { answeredWaiting: 1, relayWaiting: 0, noticeWaiting: 0, answeredItemIds: [answered] });
-      assert.deepEqual(claimed.map((claim: { id: { item: number } }) => claim.id.item), [answered]);
-      // another process registers → a return offers the claimed answer again; the prompt adds nothing beside it
-      assert.deepEqual([registered.answeredWaiting, registered.noticeWaiting, registered.awaitingItemIds], [1, 0, []]);
-    });
-
     test(`cannot be withdrawn by the session, which reads it as the monitor's: ${row.name}`, async () => {
       const sessionId = await seedSession();
       const itemId = await seedPrompt(sessionId, row.isClosed);

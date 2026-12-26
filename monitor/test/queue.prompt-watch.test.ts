@@ -531,7 +531,8 @@ describe("after a monitor restart, the items still open count toward the caps of
     const reportId = await reportNamed(sessionId, 3);
     await runPass([sessionId]);
     const own = (await findItems(sessionId)).filter((item) => item.promptAgentId === buildAgent(3).id);
-    assert.deepEqual([own.map((item) => [item.status, item.promptReportId === reportId]), await countOpen([sessionId])], [[["withdrawn", false], ["open", true]], PROMPT_LIMIT.SESSION_AGENTS]);
+    assert.deepEqual(own.map((item) => [item.status, item.withdrawReason, item.promptReportId === reportId]), [["withdrawn", "prompt_closed", false], ["open", null, true]]);
+    assert.equal(await countOpen([sessionId]), PROMPT_LIMIT.SESSION_AGENTS, "every other agent's item stays open");
   });
 });
 

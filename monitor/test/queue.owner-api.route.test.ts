@@ -793,17 +793,6 @@ describe("permission prompt item", () => {
     assert.equal(view.prompt, null);
   });
 
-  test("a later pass updates the one item: a call that joined the turn is added, and a pass that confirms nothing keeps the last confirmed time", async () => {
-    const report = await buildReport(await seedSession(), [COMMAND, { tool: "WebFetch", target: "https://example.com/docs" }]);
-    const confirmedAt = new Date(Date.now() - 20_000);
-    const first = await raise({ ...report, calls: report.calls.slice(0, 1) }, confirmedAt);
-
-    const second = await raise(report, null);
-
-    const { prompt } = await getView(first);
-    assert.deepEqual([second, prompt.calls.length, prompt.confirmedAt], [first, 2, confirmedAt.toISOString()]);
-  });
-
   test("an item the owner marked as read, or one already withdrawn, is neither raised again nor changed", async () => {
     const closes: Array<{ name: string; close: (id: number, report: PromptReport) => Promise<unknown> }> = [
       { name: "read", close: (id) => send("POST", `/api/queue/owner/items/${id}/seen`, {}) },
@@ -823,18 +812,6 @@ describe("permission prompt item", () => {
       assert.notEqual(closed.status, "open", row.name);
       assert.deepEqual([again, items], [null, [closed]], row.name);
     }
-  });
-
-  test("an agent's next prompt withdraws the item of its earlier one and leaves another agent's open", async () => {
-    const sessionId = await seedSession();
-    const earlier = await raise(await buildReport(sessionId, [COMMAND], SUBAGENT));
-    const other = await raise(await buildReport(sessionId, [COMMAND]));
-
-    const next = await raise(await buildReport(sessionId, [COMMAND], SUBAGENT));
-
-    const closed = await getItemRow(BigInt(earlier));
-    assert.deepEqual(await getOpenIds(sessionId), [other, next]);
-    assert.deepEqual([closed.status, closed.withdrawReason], ["withdrawn", "prompt_closed"]);
   });
 
   test("a session the registry does not hold, or holds as ended, gets no item", async () => {

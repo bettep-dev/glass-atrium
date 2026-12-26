@@ -107,21 +107,16 @@ describe("an ended report", () => {
     const otherSessionId = createSessionId();
     for (const agent of [null, SUBAGENT, TEAMMATE]) await post(OPENED, buildOpened(sessionId, { agent }));
     await post(OPENED, buildOpened(otherSessionId, { agent: SUBAGENT }));
-    const endedId = findReports(sessionId).find((report) => report.agent?.id === SUBAGENT.id)?.id;
+    // the host also ends agents that never asked, while the waiting ones still wait
+    const unasked = await post(ENDED, { sessionId, agentId: "af14a59d1ae488b88" });
+    const held = findReports(sessionId);
     const ended = await post(ENDED, { sessionId, agentId: SUBAGENT.id });
-    assert.deepEqual([ended.statusCode, ended.json()], [200, { reportId: endedId }]);
+    assert.deepEqual([unasked.statusCode, unasked.json(), held.map((report) => report.agent)], [200, { reportId: null }, [null, SUBAGENT, TEAMMATE]]);
+    assert.deepEqual([ended.statusCode, ended.json()], [200, { reportId: held[1]?.id }]);
     assert.deepEqual(findReports(sessionId).map((report) => report.agent), [null, TEAMMATE]);
     assert.equal(findReports(otherSessionId).length, 1);
     await post(ENDED, { sessionId, agentId: null });
     assert.deepEqual(findReports(sessionId).map((report) => report.agent), [TEAMMATE]);
-  });
-
-  // the host also ends agents that never asked, while the waiting one still waits
-  test("naming an agent that reported nothing clears nothing", async () => {
-    const sessionId = createSessionId();
-    await post(OPENED, buildOpened(sessionId, { agent: SUBAGENT }));
-    const response = await post(ENDED, { sessionId, agentId: "af14a59d1ae488b88" });
-    assert.deepEqual([response.statusCode, response.json(), findReports(sessionId).length], [200, { reportId: null }, 1]);
   });
 });
 

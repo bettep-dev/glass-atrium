@@ -2246,24 +2246,22 @@ _doctor_report_project_settings() {
 # reader is §4's finding.
 # stdout = 1 when the hook gets no port, the doctor's port-pin warning term, else 0.
 _doctor_report_port_pin() {
-  local lib="${GA_ROOT}/hooks/lib/monitor-port-pin.sh" hooks="${HOME}/.glass-atrium/hooks" root pin found=0
+  local lib="${GA_ROOT}/hooks/lib/monitor-port-pin.sh" hooks="${HOME}/.glass-atrium/hooks" pin found=0
   local why="so no session reports a waiting permission prompt to the Queue page."
   local fix="run: env -u GA_DATA_ROOT ~/.glass-atrium/scripts/render-monitor-env.sh"
   if [[ -r "${lib}" && -d "${hooks}" ]]; then
     # shellcheck source-path=SCRIPTDIR source=../hooks/lib/monitor-port-pin.sh
     source "${lib}"
     # shellcheck disable=SC2311  # the folder is there → its parent is
-    root="$(hook_get_install_root "${hooks}")"
-    pin="${root}/data/monitor-port.pin"
+    pin="$(hook_get_install_root "${hooks}")/data/monitor-port.pin"
     # shellcheck disable=SC2310  # the status is the verdict
-    if hook_get_pinned_port "${pin}" >/dev/null 2>&1; then
-      :
-    elif [[ -e "${pin}" || -L "${pin}" ]]; then
+    if ! hook_get_pinned_port "${pin}" >/dev/null 2>&1; then
       found=1
-      log "  WARN : ${pin} is not used, ${why} It must be a regular file, not a link, that you own, that group and others cannot write, and that holds one port number. If it is a link, remove it. Then ${fix}"
-    else
-      found=1
-      log "  WARN : no monitor port is recorded in ${pin}, ${why} To record it, ${fix}"
+      if [[ -e "${pin}" || -L "${pin}" ]]; then
+        log "  WARN : ${pin} is not used, ${why} It must be a regular file, not a link, that you own, that group and others cannot write, and that holds one port number. If it is a link, remove it. Then ${fix}"
+      else
+        log "  WARN : no monitor port is recorded in ${pin}, ${why} To record it, ${fix}"
+      fi
     fi
   fi
   printf '%d\n' "${found}"
