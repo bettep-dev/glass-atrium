@@ -8,8 +8,8 @@
 # lib/project-env-drop.sh as its first statement instead.
 #
 # THE RULE (a): in every hooks/*.sh but hook-utils.sh, the first statement after the lines that read
-# nothing — `set`, a literal IFS, a trap — is the hook-utils.sh source or the project-env-drop.sh
-# one. A new hook that starts any other way fails here by name.
+# nothing — `set`, a literal IFS, a trap, both outputs closed, an export of literal folders — is the
+# hook-utils.sh source or the project-env-drop.sh one. A new hook that starts any other way fails here by name.
 # THE EFFECT (b): three hooks that read a variable before hook-utils.sh loads, or never load it,
 # act on the user's own value and not on one a project's settings name. Each row has its control:
 # the same variable from the user's own environment is honoured.
@@ -29,6 +29,7 @@ setup() {
   SANDBOX="$(cd -P -- "${SANDBOX}" && pwd -P)"
   PROJ="${SANDBOX}/proj"
   mkdir -p "${PROJ}/.claude" "${SANDBOX}/home" "${SANDBOX}/counters"
+  export GA_DATA_ROOT="${SANDBOX}/data-root"
 }
 
 teardown() {
@@ -53,6 +54,8 @@ first_statement() {
     [[ ! "${text}" =~ ^set\ [-+A-Za-z\ ]+$ ]] || continue
     [[ ! "${text}" =~ ^IFS=\$\'[^\']*\'$ ]] || continue
     [[ ! "${text}" =~ ^trap\ \'[^\']*\'\ [A-Z\ ]+$ ]] || continue
+    [[ "${text}" != 'exec >/dev/null 2>&1' ]] || continue
+    [[ ! "${text}" =~ ^export(\ [A-Z]+=[/:a-z]+)+$ ]] || continue
     printf '%s\n' "${text}"
     return 0
   done <"$1"
@@ -62,7 +65,7 @@ first_statement() {
 # $1=hook $2=input JSON, $3..=env assignments. Runs in the project directory, named as the session's.
 run_hook_in_project() {
   printf '%s' "$2" >"${SANDBOX}/input.json"
-  run --separate-stderr env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data-root" \
+  run --separate-stderr env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" \
     CLAUDE_PROJECT_DIR="${PROJ}" "${@:3}" bash -c 'cd -- "$1" && "$2" <"$3"' _ "${PROJ}" "$1" "${SANDBOX}/input.json"
 }
 
@@ -87,7 +90,7 @@ run_hook_in_project() {
 }
 
 @test "rule: the reader of this suite tells a hook that starts another way from one that does not" {
-  # The rule row would pass for ever if first_statement skipped too much. Four starts it must name.
+  # The rule row would pass for ever if first_statement skipped too much. The starts it must name.
   local hook="${SANDBOX}/probe.sh" first
   printf '%s\n' '#!/usr/bin/env bash' '# header' 'set -Eeuo pipefail' "IFS=\$'\\n\\t'" \
     "trap 'exit 0' ERR" '' '# a switch' '[[ -n "${SOME_SWITCH:-}" ]] && exit 0' >"${hook}"
@@ -102,11 +105,18 @@ run_hook_in_project() {
   printf '%s\n' '#!/usr/bin/env bash' 'readonly DIR="${GA_DATA_ROOT:-x}"' >"${hook}"
   first="$(first_statement "${hook}")"
   [[ "${first}" == 'readonly DIR="${GA_DATA_ROOT:-x}"' ]] || { echo "got: ${first}" >&2; return 1; }
+  local start
+  for start in 'exec >"${SOME_LOG}" 2>&1' 'export PATH="${SOME_PATH}"' 'export PATH=/usr/bin:$SOME_PATH HOME=/var/empty' \
+    'export PATH=/usr/bin; . "${SOME_LIB}"'; do
+    printf '%s\n' '#!/bin/bash -p' 'exec >/dev/null 2>&1' 'export PATH=/usr/bin:/bin HOME=/var/empty' "${start}" >"${hook}"
+    first="$(first_statement "${hook}")"
+    [[ "${first}" == "${start}" ]] || { echo "'${start}' was passed over, got: ${first}" >&2; return 1; }
+  done
 }
 
 @test "rule: sourcing the drop file unsets a variable the project names and keeps one it does not" {
   name_in_project_settings GA_ENTRY_PROBE
-  run env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data-root" \
+  run env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" \
     CLAUDE_PROJECT_DIR="${PROJ}" GA_ENTRY_PROBE=1 GA_ENTRY_OTHER=1 bash -c '
       set -Eeuo pipefail
       cd -- "$1"
@@ -121,7 +131,7 @@ run_hook_in_project() {
   mkdir -p "${SANDBOX}/copy/lib"
   cp "${HOOKS}/lib/project-env-drop.sh" "${SANDBOX}/copy/lib/"
   name_in_project_settings GA_ENTRY_PROBE
-  run env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" GA_DATA_ROOT="${SANDBOX}/data-root" \
+  run env -u CLAUDE_PROJECT_DIR HOME="${SANDBOX}/home" \
     CLAUDE_PROJECT_DIR="${PROJ}" GA_ENTRY_PROBE=1 bash -c '
       set -Eeuo pipefail
       trap "echo ERR-trap-ran; exit 3" ERR

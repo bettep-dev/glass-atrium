@@ -10,10 +10,11 @@ import { isUniqueViolationOn } from "../db-failure.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import type { PageOriginSignal } from "../request-guards.js";
+import { getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { putItemImages } from "./images.js";
-import { type SessionKey, type SessionName, getCwdTail, getSessionIdPrefix, getSessionKey, getSessionName } from "./owner-views.js";
+import { type SessionKey, type SessionName, getSessionIdPrefix, getSessionKey, getSessionName } from "./owner-views.js";
 import { getShownState, lockSessions } from "./registry.js";
 import { ITEM_TITLE_MAX, type MessageBody, type OwnerSessionsQuery, SESSION_LIST_LIMIT } from "./schemas.js";
 

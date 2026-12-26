@@ -553,6 +553,7 @@ jobs:
               - 'hooks/lib/style-ref-consts.sh'
               - 'hooks/lib/styleref-roster.sh'
               - 'hooks/pricing.json'
+              - 'hooks/queue-permission-prompt.sh'
               - 'autoagent/daemon_cycle_parts/aa_progress.py'
               # configd records shared with test/remote-access-cli.bats, read by
               # monitor/test/remote-network.unit.test.ts. Pinned by

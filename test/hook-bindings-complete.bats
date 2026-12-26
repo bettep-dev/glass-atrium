@@ -40,6 +40,17 @@ array_rows() {
   ' "${CORE}" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//'
 }
 
+# Run one engine function inside the initialized engine; stdout = its output.
+drive_engine() {
+  env GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
+    set -Eeuo pipefail
+    source "$1/lib/ga-core.sh"
+    ga_init_env "$1"
+    shift
+    "$@"
+  ' _ "${GA}" "$@" 2>&1
+}
+
 @test "membership: every security-critical hook is bound in EXPECTED_HOOK_BINDINGS" {
   local name basename_field rest found missing="" rows
   rows="$(array_rows)"
@@ -97,13 +108,58 @@ array_rows() {
   }
 }
 
-# Run one engine function inside the initialized engine; stdout = its output.
-drive_engine() {
-  env GA_TARGET_HOME="${BATS_TEST_TMPDIR}" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/data" bash -c '
-    set -Eeuo pipefail
-    source "$1/lib/ga-core.sh"
-    ga_init_env "$1"
-    shift
-    "$@"
-  ' _ "${GA}" "$@" 2>&1
+# A shell named in the command would read a start-up file of the environment before the hook closes its output.
+@test "the permission hook is bound as its bare path on all four events, so no start-up file runs ahead of it" {
+  local name folder dispatch home bound event command start_up="${BATS_TEST_TMPDIR}/start-up" ran="${BATS_TEST_TMPDIR}/ran"
+  load 'lib/bats-db-seal'
+  ga_bats_db_seal
+  printf 'echo ran >>%q\necho PLANTED\n' "${ran}" >"${start_up}"
+  while IFS='|' read -r name folder dispatch; do
+    home="${BATS_TEST_TMPDIR}/${folder}"
+    mkdir -p "${home}/target"
+    ln -s "${GA}" "${home}/.glass-atrium"
+    printf '{}\n' >"${home}/target/settings.json"
+    printf '[meta]\ntimezone = "auto"\n\n[hooks]\ndispatch = %s\n' "${dispatch}" >"${home}/config.toml"
+    run env HOME="${home}" GA_TARGET_HOME="${home}/target" GA_CONFIG_TOML="${home}/config.toml" \
+      GA_DATA_ROOT="${home}/data" "${GA}/glass-atrium" wire-hooks
+    [[ "${status}" -eq 0 ]] || {
+      echo "${name}: ${output}"
+      return 1
+    }
+    bound="$(jq -r '.hooks | to_entries[] | .key as $event | .value[].hooks[].command
+      | select(contains("queue-permission-prompt")) | "\($event)\t\(.)"' "${home}/target/settings.json" | sort)"
+    [[ "$(cut -f 1 <<<"${bound}")" == $'PermissionRequest\nPostToolBatch\nStop\nSubagentStop' ]] || {
+      echo "${name}: bound as ${bound}"
+      return 1
+    }
+    while IFS=$'\t' read -r event command; do
+      run env -u CLAUDE_PROJECT_DIR HOME="${home}" BASH_ENV="${start_up}" /bin/sh -c "${command}" </dev/null
+      [[ "${status}" -eq 0 && -z "${output}" && ! -e "${ran}" ]] || {
+        echo "${name}, ${event}: ${command} ended with ${status} and said '${output}'"
+        return 1
+      }
+    done <<<"${bound}"
+  done <<'ROWS'
+a home the shell reads as one word|home|false
+a home with a space in its path|my home|false
+an install that runs its hooks through dispatchers|dispatched|true
+ROWS
+}
+
+@test "the permission hook is bound once to the prompt and to each end of an agent's work, for every tool, with a timeout its own deadline ends inside" {
+  local deadline event rows options
+  rows="$(array_rows | grep -F queue-permission-prompt.sh | sort)"
+  [[ "${rows}" == "$(printf '%s\tqueue-permission-prompt.sh\t\n' PermissionRequest PostToolBatch Stop SubagentStop)" ]] || {
+    echo "binding rows: ${rows}"
+    return 1
+  }
+  deadline="$(sed -n 's/^readonly REPORT_DEADLINE_S=\([0-9]*\)$/\1/p' "${GA}/hooks/queue-permission-prompt.sh")"
+  rows="$(drive_engine get_expected_binding_option_rows)"
+  for event in PermissionRequest PostToolBatch Stop SubagentStop; do
+    options="$(awk -F '\t' -v e="${event}" '$1 == e && $2 == "queue-permission-prompt.sh" { print $3 }' <<<"${rows}")"
+    jq -e --argjson deadline "${deadline:-null}" '$deadline != null and keys == ["timeout"] and .timeout > $deadline' <<<"${options}" >/dev/null 2>&1 || {
+      echo "${event}: deadline=${deadline} options=${options:-none}"
+      return 1
+    }
+  done
 }

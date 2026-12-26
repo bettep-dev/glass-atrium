@@ -8,7 +8,7 @@ import type { AuditTarget } from "../middleware/audit-log.js";
 import type { PageOriginSignal } from "../request-guards.js";
 import { QueueRequestError } from "./errors.js";
 import { putItemImages, putSentOnImages } from "./images.js";
-import { SECRET_APPROVAL_CODE } from "./items.js";
+import { SECRET_APPROVAL_CODE, putPromptItemSeen } from "./items.js";
 import { getPeerRows } from "./owner-sessions.js";
 import { REMOVE_RULE_SELECT, type SendOnRefusal, canRemove, canResend, getSendOnRefusal } from "./owner-views.js";
 import { lockSession, lockSessions } from "./registry.js";
@@ -18,6 +18,15 @@ import type { AnswerBody, ReplyBody } from "./schemas.js";
 const RESENDABLE: QueueItemStatus[] = ["unacked", "expired", "resume_pending"];
 /** The one text a redacted relay carries in place of its title and body; no request supplies another. */
 export const RELAY_REDACTION_MARKER = "[relay text redacted by the owner]";
+
+/** The monitor's own reasons; every other one is an act of the owner. */
+type MonitorReason = Extract<QueueItemWithdrawReason, "monitor_request_gone" | "prompt_closed">;
+
+/** What an owner act on an item the monitor withdrew is answered with. */
+const MONITOR_WITHDRAWAL: Record<MonitorReason, string> = {
+  monitor_request_gone: "the monitor withdrew this item because its request is gone; nothing was approved",
+  prompt_closed: "the monitor withdrew this item because its permission prompt was reported closed; the queue allowed and denied nothing",
+};
 
 /** What a removal's audit row names: ids and a state, never a text. */
 export type RemovalTarget = { itemId: number; formerStatus: QueueItemStatus };
@@ -56,8 +65,12 @@ export async function putAnswer(id: number, body: AnswerBody, signal: PageOrigin
   else await putScanApprovalAnswer(id, item.secretRequestId, body, signal);
 }
 
+/** @throws QueueRequestError 409 `not_replyable` on a permission prompt: no reply reaches the dialog, so none is taken as if it had */
 export async function putReply(id: number, body: ReplyBody, signal: PageOriginSignal): Promise<void> {
-  await getOpenItemOrThrow(id, "report");
+  const item = await getOpenItemOrThrow(id, "report");
+  if (item.promptReportId !== null) {
+    throw new QueueRequestError(409, "not_replyable", "a permission prompt is answered in the session's terminal; this page cannot answer it");
+  }
   // one transaction → a reply that loses the open race claims no image
   await getPrisma().$transaction(async (tx) => {
     await putOpenTransition(id, { status: "answered", answerText: body.text, answeredAt: new Date(), answerRoute: "reply", answerSignal: signal }, tx);
@@ -66,8 +79,9 @@ export async function putReply(id: number, body: ReplyBody, signal: PageOriginSi
 }
 
 export async function putSeen(id: number): Promise<void> {
-  await getOpenItemOrThrow(id, "report");
-  await putOpenTransition(id, { status: "seen" });
+  const { promptReportId } = await getOpenItemOrThrow(id, "report");
+  if (promptReportId === null) await putOpenTransition(id, { status: "seen" });
+  else if (!(await putPromptItemSeen(promptReportId))) await throwNotOpen(id);
 }
 
 /** Later: a fresh position from the shared sequence (distinct under concurrent writers) + one more deferral. */
@@ -226,7 +240,7 @@ async function getRemovableItemOrThrow(tx: Prisma.TransactionClient, id: number)
 }
 
 /** The owner's end of an item, guarded on the state read under its session's lock; false → the item moved on and nothing was written. */
-async function putOwnerWithdrawal(tx: Prisma.TransactionClient, id: number, formerStatus: QueueItemStatus, withdrawReason: Exclude<QueueItemWithdrawReason, "monitor_request_gone">): Promise<boolean> {
+async function putOwnerWithdrawal(tx: Prisma.TransactionClient, id: number, formerStatus: QueueItemStatus, withdrawReason: Exclude<QueueItemWithdrawReason, MonitorReason>): Promise<boolean> {
   const moved = await tx.queueItem.updateMany({
     where: { id: BigInt(id), status: formerStatus },
     // the next attempt is the notice's own → no earlier delivery counts as the notice's (registry.ts → isNoticeDelivery)
@@ -299,9 +313,13 @@ async function throwNotOpen(id: number): Promise<never> {
   throw getNotOpenError(item);
 }
 
+function isMonitorReason(reason: QueueItemWithdrawReason): reason is MonitorReason {
+  return reason in MONITOR_WITHDRAWAL;
+}
+
 function getNotOpenError(item: Pick<QueueItem, "status" | "withdrawReason">): QueueRequestError {
-  if (item.withdrawReason === "monitor_request_gone") {
-    return new QueueRequestError(409, "not_open", "the monitor withdrew this item because its request is gone; nothing was approved", { withdrawReason: item.withdrawReason });
+  if (item.withdrawReason !== null && isMonitorReason(item.withdrawReason)) {
+    return new QueueRequestError(409, "not_open", MONITOR_WITHDRAWAL[item.withdrawReason], { withdrawReason: item.withdrawReason });
   }
   return new QueueRequestError(409, "not_open", `item in state ${item.status} is no longer open`);
 }

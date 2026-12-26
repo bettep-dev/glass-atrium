@@ -1,6 +1,6 @@
 // Session-side delivery transitions: pull claim (`pending` and the CLI's `wait` polls) of answers and of withdrawal
 // notices (the monitor's or the owner's), ack (first valid ack wins),
-// withdraw (never an owner message, a relay or an answer the owner sent on), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
+// withdraw (never an owner message, a relay, an answer the owner sent on or a permission prompt), the listener's non-claiming count read, and the in-memory waiting fact both polls refresh.
 // Each transaction locks the caller's registry row before touching item rows (registry.ts lock order).
 
 import { randomUUID } from "node:crypto";
@@ -9,7 +9,7 @@ import type { Prisma, QueueItem, QueueItemStatus } from "../../generated/prisma/
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import { QueueRequestError } from "./errors.js";
-import { type LockedSession, type WaitingCount, getClaimableWhere, getWaitingCount, isNoticeDelivery, lockSession } from "./registry.js";
+import { type LockedSession, UNACKED_NOTICE_WHERE, type WaitingCount, getClaimableWhere, getWaitingCount, isNoticeDelivery, lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 
 export const PULL = {
@@ -147,7 +147,8 @@ export async function withdrawItem(itemId: number, sessionId: string): Promise<v
 }
 
 /** What the session received and never asked for, so it has nothing to withdraw; null for its own decision or report. */
-function getReceivedName({ kind, sentOnFromId }: Pick<QueueItem, "kind" | "sentOnFromId">): string | null {
+function getReceivedName({ kind, sentOnFromId, promptReportId }: Pick<QueueItem, "kind" | "sentOnFromId" | "promptReportId">): string | null {
+  if (promptReportId !== null) return "a permission prompt shown by the monitor";
   if (kind === "message") return "an owner message";
   if (kind === "relay") return "a relay";
   return sentOnFromId === null ? null : "an answer the owner sent on";
@@ -162,7 +163,7 @@ function putWaitPoll(sessionId: string, nowMs: number): void {
 // A notice stays withdrawn → its first ack stamps it delivered (never claimable again) and settles that pull row
 async function ackNotice(tx: Prisma.TransactionClient, itemId: number, deliveryId: bigint, now: Date): Promise<AckResult> {
   const stamped = await tx.queueItem.updateMany({
-    where: { id: BigInt(itemId), withdrawReason: { not: null }, deliveredAt: null },
+    where: { id: BigInt(itemId), ...UNACKED_NOTICE_WHERE },
     data: { deliveredAt: now },
   });
   if (stamped.count === 0) return "already_handled";
@@ -209,8 +210,11 @@ async function assertOwnItem(
   tx: Prisma.TransactionClient,
   itemId: number,
   sessionId: string,
-): Promise<Pick<QueueItem, "status" | "kind" | "secretRequestId" | "sentOnFromId">> {
-  const item = await tx.queueItem.findFirst({ where: { id: BigInt(itemId), sessionId }, select: { status: true, kind: true, secretRequestId: true, sentOnFromId: true } });
+): Promise<Pick<QueueItem, "status" | "kind" | "secretRequestId" | "sentOnFromId" | "promptReportId">> {
+  const item = await tx.queueItem.findFirst({
+    where: { id: BigInt(itemId), sessionId },
+    select: { status: true, kind: true, secretRequestId: true, sentOnFromId: true, promptReportId: true },
+  });
   if (item === null) throw new QueueRequestError(404, "unknown_item", "item not found for this session");
   return item;
 }

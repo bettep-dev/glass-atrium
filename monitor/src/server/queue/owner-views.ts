@@ -2,6 +2,8 @@
 // sweep skip reason (Item states → Card precedence) and whether Resend, Remove and Send to another session are allowed.
 // The skip reason is derived from stored rows at read time, by the same rules the sweep in sweep.ts / resume-claim.ts applies.
 
+import { z } from "zod";
+
 import {
   Prisma,
   type QueueAnswerRoute,
@@ -14,10 +16,13 @@ import {
   type QueueSession,
 } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
+import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
+import { DIALOG_BY_TOOL } from "./host-state.js";
 import { ITEM_IMAGES_ARGS, type ImageView, getImageViews } from "./images.js";
 import { getNameKey } from "./name-key.js";
+import { getDisplayText } from "./prompt-target.js";
 import { DELIVERY_RULE_SELECT, TERMINAL, getDeliveryState, getShownState } from "./registry.js";
 import { buildResumeInFlightSql } from "./resume-claim.js";
 import { type SecretLineView, secretRequests } from "./scan-approvals.js";
@@ -28,10 +33,15 @@ export const DEVIATION_STATUSES = ["unacked", "held", "expired", "resume_pending
 // Every state an answer leads to; open, seen and withdrawn carry no answer → never "answered outside"
 const ANSWERED_STATUSES = new Set<QueueItemStatus>([...ACKABLE, "delivered"]);
 export const SESSION_ID_PREFIX_LENGTH = 8;
+// an agent id's end, not its start: a teammate's id starts with its name, so only the end tells two apart
+const AGENT_ID_TAIL_LENGTH = 8;
+const PLAN_SUMMARY = "wants a plan approved";
 // ponytail: refusals past this cap in one page's time span are cut (isRefusalListCut) → upgrade: their own cursor
 const REFUSAL_PAGE_MAX = 100;
 // The relay refusals the relay module decided: only those audit rows carry a reason
 export const RELAY_REFUSAL_FILTER = Prisma.sql`a."target_table" = 'queue-relay' AND a."result_code" = 'blocked' AND a."payload" -> 'change' ->> 'reason' IS NOT NULL`;
+/** A prompt's wait reads as confirmed this long after the host last listed it: three sweep intervals (scheduler.ts); a test binds the two. */
+export const PROMPT_CONFIRMED_MS = 90_000;
 // Item rows `i` whose session is no probe → a probe session's item reaches no owner surface
 export const NOT_PROBE_ITEM_FILTER = Prisma.sql`NOT EXISTS (SELECT 1 FROM "monitor"."queue_sessions" s WHERE s."session_id" = i."session_id" AND s."is_probe")`;
 
@@ -172,6 +182,33 @@ export interface ScanApprovalLines {
   lines: SecretLineView[];
 }
 
+/** Reads `prompt_calls` back. */
+export const storedCallsSchema = z.array(z.object({ tool: z.string(), target: z.string().nullable(), isWithheld: z.boolean(), reportedAt: z.string() }));
+
+/** One call as `prompt_calls` stores it: the report's own display form, without the call id the report store keeps to itself. */
+export type StoredPromptCall = z.infer<typeof storedCallsSchema>[number];
+
+/** Who waits: `type` is a subagent's type or a teammate's own name; unknown → only the host's listing told of the prompt. */
+export type PromptAsker = { kind: "main" } | { kind: "agent"; type: string | null; idTail: string } | { kind: "unknown" };
+
+export interface PromptCallView {
+  tool: string;
+  /** What the call asks for, a shell command by its program name alone; null → withheld where `isWithheld`, else the tool shows its name alone or the item is closed. */
+  summary: string | null;
+  isWithheld: boolean;
+  reportedAt: string;
+}
+
+/** A permission prompt as a local hook reported it: an unauthenticated claim, for display only; its wait began at the item's `askedAt`. */
+export interface PromptFacts {
+  asker: PromptAsker;
+  /** Oldest first; past one, some may already be answered. Empty → no tool was reported. */
+  calls: PromptCallView[];
+  /** The host still shows the wait; false → "not confirmed", since `confirmedAt` where it ever was, and on every closed item. */
+  isConfirmed: boolean;
+  confirmedAt: string | null;
+}
+
 /** How the owner's answer was made; its time is the item's `answeredAt`. */
 export interface AnswerRecord {
   route: QueueAnswerRoute;
@@ -227,6 +264,8 @@ export interface OwnerItemView {
   relay: RelayFacts | null;
   /** null on every item but a secret-approval decision. */
   scanApproval: ScanApprovalFacts | null;
+  /** null on every item but a permission prompt: that report takes no reply. */
+  prompt: PromptFacts | null;
 }
 
 /** A history page; the relay thread adds the refusal records of the page's time span. */
@@ -587,6 +626,7 @@ function toView(item: ItemWithRelations, factsById: Map<string, SessionFacts>, n
     sentOn: { fromId: toNumberOrNull(item.sentOnFromId), toId: toNumberOrNull(item.sentOnTo?.id) },
     relay: getRelayFacts(item),
     scanApproval: getScanApprovalFacts(item),
+    prompt: getPromptFacts(item, now),
   };
 }
 
@@ -615,6 +655,27 @@ function getScanApprovalFacts(item: Pick<QueueItem, "secretRequestId" | "withdra
     agentType: request.agent.type,
     requestId: request.id,
   };
+}
+
+function getPromptFacts(item: QueueItem, now: Date): PromptFacts | null {
+  if (item.promptReportId === null) return null;
+  const calls = storedCallsSchema.parse(item.promptCalls);
+  const confirmedAt = item.promptConfirmedAt;
+  return {
+    asker: getPromptAsker(item, calls.length > 0),
+    calls: calls.map(toPromptCallView),
+    isConfirmed: item.status === "open" && confirmedAt !== null && now.getTime() - confirmedAt.getTime() < PROMPT_CONFIRMED_MS,
+    confirmedAt: confirmedAt?.toISOString() ?? null,
+  };
+}
+
+function getPromptAsker(item: Pick<QueueItem, "promptAgentId" | "promptAgentType">, hasCall: boolean): PromptAsker {
+  if (item.promptAgentId === null) return { kind: hasCall ? "main" : "unknown" };
+  return { kind: "agent", type: item.promptAgentType || null, idTail: getDisplayText(item.promptAgentId.slice(-AGENT_ID_TAIL_LENGTH), AGENT_ID_TAIL_LENGTH) };
+}
+
+function toPromptCallView({ target, ...call }: StoredPromptCall): PromptCallView {
+  return { ...call, summary: DIALOG_BY_TOOL.get(call.tool) === "plan" ? PLAN_SUMMARY : target };
 }
 
 // CHECK queue_items_relay_check: sender ⇔ hop ⇔ kind relay → either null means not a relay
@@ -746,15 +807,7 @@ export function getSessionIdPrefix(sessionId: string): string {
   return sessionId.slice(0, SESSION_ID_PREFIX_LENGTH);
 }
 
-export function getCwdTail(cwd: string): string {
-  return getCwdSegments(cwd).slice(-2).join("/");
-}
-
 // cwd is an absolute realpath (queue_sessions_cwd_check) → "/" alone has no segment, shown as itself
 function getCwdBasename(cwd: string): string {
   return getCwdSegments(cwd).at(-1) ?? cwd;
-}
-
-function getCwdSegments(cwd: string): string[] {
-  return cwd.split("/").filter((segment) => segment !== "");
 }

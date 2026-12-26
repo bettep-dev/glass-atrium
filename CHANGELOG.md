@@ -123,6 +123,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   answer or order; the receiving session reads that another session wrote the
   question and that only the owner's answer counts, once. This change carries a
   database migration.
+- The Queue page shows a permission prompt that waits at a terminal, after
+  about 30 to 60 seconds: the session, the agent inside it, the tool, and since
+  when. The entry is a report and not verified, and an empty page does not
+  prove that nothing waits. The prompt is still answered at the terminal, and
+  its item goes when the agent goes on. Only sessions started after the update
+  report their prompts. If none ever appears, run glass-atrium doctor: it says
+  when the monitor's port is not recorded. On Linux it is not tested yet.
 
 ### Changed
 

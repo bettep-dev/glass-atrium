@@ -221,12 +221,12 @@ ga_init_env() {
   readonly INTEGRITY_VERDICT="${GA_DATA_ROOT}/data/integrity/last-verdict"
 
   # expected hook->event bindings the user MUST register in settings.json for the deployed hooks to fire.
-  # Each entry = "<event>\t<hook-basename>\t<matcher>" (events: PreToolUse / PostToolUse / SessionStart /
-  # UserPromptSubmit / Stop / SubagentStart / SubagentStop / PreCompact / SessionEnd). Matched against the live
+  # Each entry = "<event>\t<hook-basename>\t<matcher>" (events: PreToolUse / PostToolUse / PostToolBatch / SessionStart /
+  # UserPromptSubmit / Stop / SubagentStart / SubagentStop / PreCompact / SessionEnd / PermissionRequest). Matched against the live
   # settings.json .hooks[<event>][].hooks[].command by basename, SCOPED to its matcher
   # (command-WITHIN-matcher — the doctor binding check + wire_hooks idempotency key). The 3rd column
   # (matcher) is BOTH the UPSERT selector AND the bound/dormant scoping key; an empty 3rd column = "no
-  # matcher key" (SessionStart/SessionEnd/Stop/UserPromptSubmit are unmatched). Per-matcher, so the SAME hook may
+  # matcher key" (SessionStart/SessionEnd/Stop/UserPromptSubmit/PermissionRequest/PostToolBatch are unmatched). Per-matcher, so the SAME hook may
   # appear in TWO rows under one event with different matchers
   # (e.g. validate-secret-scan.sh on Write|Edit AND Bash) — each wired + tracked independently.
   # Add a row here when a new hook is deployed. SINGLE SoT — wire_hooks/run_doctor AND unwire_hooks/verify_clean
@@ -277,6 +277,7 @@ ga_init_env() {
     "PostToolUse	validate-large-diff.sh	Edit|Write|MultiEdit"
     "PostToolUse	validate-output.sh	"
     "PostToolUse	validate-tool-response.sh	WebFetch|WebSearch|mcp__.*(fetch|get|read|search).*"
+    "PostToolBatch	queue-permission-prompt.sh	"
     "SessionStart	inject-session-context.sh	"
     "SessionStart	prune-security-warnings-state.sh	"
     "SessionStart	prune-session-spawns.sh	"
@@ -288,6 +289,7 @@ ga_init_env() {
     "Stop	cost-tracker.sh	"
     "Stop	post-edit-typecheck.sh	"
     "Stop	queue-listener.sh	"
+    "Stop	queue-permission-prompt.sh	"
     "Stop	queue-turn-end-check.sh	"
     "SubagentStart	agent-tracker.sh	"
     "SubagentStart	inject-scope-rules.sh	"
@@ -306,9 +308,11 @@ ga_init_env() {
     "SubagentStart	telemetry-activation.sh	"
     "SubagentStop	agent-tracker.sh	"
     "SubagentStop	post-edit-typecheck.sh	"
+    "SubagentStop	queue-permission-prompt.sh	"
     "SubagentStop	track-outcome.sh	"
     "PreCompact	pre-compact.sh	"
     "SessionEnd	queue-session-deregister.sh	"
+    "PermissionRequest	queue-permission-prompt.sh	"
   )
   readonly EXPECTED_HOOK_BINDINGS
 
@@ -320,9 +324,15 @@ ga_init_env() {
   # Read through get_expected_binding_option_rows (lib/ga-config-hooks.sh), never directly.
   # queue-listener.sh: the host SIGTERMs an asyncRewake hook at its timeout → one hour above the listener's own lifetime
   # (scripts/atrium-queue.sh → LISTEN_LIFETIME_S); measured runs: scoped/shared-hook-capability-contract.md → 1c
+  # queue-permission-prompt.sh: the dialog, and the agent's next step, may wait for the hook → a short timeout, above the
+  # hook's own REPORT_DEADLINE_S
   EXPECTED_HOOK_BINDING_OPTIONS=(
     "SessionStart	queue-listener.sh	{\"asyncRewake\":true,\"timeout\":86400}"
     "Stop	queue-listener.sh	{\"asyncRewake\":true,\"timeout\":86400}"
+    "PermissionRequest	queue-permission-prompt.sh	{\"timeout\":10}"
+    "PostToolBatch	queue-permission-prompt.sh	{\"timeout\":10}"
+    "Stop	queue-permission-prompt.sh	{\"timeout\":10}"
+    "SubagentStop	queue-permission-prompt.sh	{\"timeout\":10}"
   )
   readonly EXPECTED_HOOK_BINDING_OPTIONS
 

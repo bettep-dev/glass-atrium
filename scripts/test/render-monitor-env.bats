@@ -497,4 +497,6 @@ run_install_env_step() {
   run_render
   [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
   [[ "$(cat "${SANDBOX}/victim")" == victim ]] || { echo "pinned through a symlink"; return 1; }
+  # both hooks that read the pin change with it
+  [[ "${output}" == *"not pinned"*"default port"*"permission prompts are not reported"* ]] || { echo "${output}"; return 1; }
 }
