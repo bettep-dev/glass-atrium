@@ -47,7 +47,8 @@ readonly REPORT_DEADLINE_S=5
 # route's body on the next; nothing for an event that names no session, or a prompt without its turn or tool.
 # - an end: the agent's whole batch of calls resolved, or its turn ended → never one call's end, as another of the same
 #   batch may still wait
-# - the short field by tool: monitor/src/server/queue/prompt-target.ts → TARGET_FORM holds which tools show one
+# - the short field by tool: monitor/src/server/queue/prompt-target.ts → TARGET_FORM holds which tools show one;
+#   monitor/test/queue.permission-prompts.unit.test.ts compares the two
 # - an address goes without its query and mark, and not at all with an account in it: a credential's usual places
 # - a field over 16 KiB is left out: escaped, a longer one could pass the route's body limit and take the report with it
 # shellcheck disable=SC2016  # jq's own variables and a backtick in its pattern

@@ -1,6 +1,10 @@
 // Permission-prompt report store: one report per waiting agent, its bounds, its ends, and what it keeps of a call's target.
-// Runner: npx tsx --test test/queue.permission-prompts.unit.test.ts (no database; the repository's own secret scanner runs)
+// The permission hook's own list of tools whose field it names is held to this server's.
+// Runner: npx tsx --test test/queue.permission-prompts.unit.test.ts (no database; the repository's own secret scanner and the
+// system's jq run)
 
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { inspect } from "node:util";
@@ -8,7 +12,8 @@ import { inspect } from "node:util";
 import { logger } from "../src/server/logger.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { PROMPT_LIMIT, PermissionPromptRepository, type PromptReportInput } from "../src/server/queue/permission-prompts.js";
-import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
+import { TARGET_LIMIT, hasShownTarget } from "../src/server/queue/prompt-target.js";
+import { promptEndedBodySchema, promptOpenedBodySchema } from "../src/server/queue/schemas.js";
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const SESSION = { first: "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13", second: "1b7d9e02-3c64-4f18-9d25-6a8e0c4f7b31" };
@@ -375,4 +380,29 @@ describe("a credential in a call's target", () => {
       for (const text of held) assert.ok(!text.includes(TOKEN.tail) && !text.includes(PW), "the credential was kept");
     });
   }
+});
+
+describe("the permission hook's report, as its own jq program builds it", () => {
+  const hookSource = readFileSync(new URL("../../hooks/queue-permission-prompt.sh", import.meta.url), "utf8");
+  // a shell word in single quotes holds no single quote
+  const program = /^readonly EVENT_JQ='([^']+)'$/m.exec(hookSource)?.[1] ?? assert.fail("the hook holds no EVENT_JQ");
+  const getBody = (event: Record<string, unknown>): unknown => {
+    const input = JSON.stringify({ session_id: SESSION.first, prompt_id: TURN.first, ...event });
+    return JSON.parse(execFileSync("/usr/bin/jq", ["-sre", program], { input, encoding: "utf8" }).split("\n")[1] ?? "");
+  };
+  const getOpened = (tool: string, input: Record<string, unknown>) =>
+    promptOpenedBodySchema.parse(getBody({ hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input }));
+
+  test("names a field for the tools this server shows one of, and for no other", () => {
+    const input = { command: "ls", url: "https://example.com/a", file_path: "/a", notebook_path: "/a", questions: [{ question: "a" }] };
+    const tools = ["Bash", "AskUserQuestion", "WebFetch", "Read", "Write", "Edit", "NotebookEdit", "ExitPlanMode", "Skill", "Glob", "WebSearch"];
+    assert.deepEqual(tools.filter((tool) => "target" in getOpened(tool, input)), tools.filter(hasShownTarget));
+  });
+
+  test("is taken by the end route for the main session and for an agent alike", () => {
+    for (const agentId of [null, SUBAGENT.id, TEAMMATE.id]) {
+      const event = { hook_event_name: "PostToolBatch", ...(agentId === null ? {} : { agent_id: agentId, agent_type: "" }) };
+      assert.deepEqual(promptEndedBodySchema.parse(getBody(event)), { sessionId: SESSION.first, agentId });
+    }
+  });
 });
