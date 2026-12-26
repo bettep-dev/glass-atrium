@@ -162,6 +162,14 @@ make_tool() {
   [ "$(tr '\n' ' ' <"${BASE}/log")" = "1 2 3 " ] || { cat "${BASE}/log"; return 1; }
 }
 
+@test "those who wait for one lock stand before nobody who wants another" {
+  start_holder build
+  start "${CMD}" run build -- true
+  until_true has_entries 1 || return 1
+  run "${CMD}" run --max-wait 0 other -- true
+  [ "${status}" -eq 0 ] || { echo "${status}: ${output}"; return 1; }
+}
+
 @test "a caller that finds the lock free while another takes it does not hold it as well" {
   local n
   # joining the line takes a while, so the second caller looks before and joins after the first one's turn
@@ -232,6 +240,19 @@ make_tool() {
   [ "${status}" -eq 127 ] && [[ "${output}" != *no-such-program* ]] || { echo "missing: ${status}: ${output}"; return 1; }
 }
 
+@test "a command that is killed or cannot be started is told by its status, with no text of the script, the program or an argument" {
+  run "${CMD}" run build -- bash -c 'kill -9 $$' hidden-argument
+  [ "${status}" -eq 137 ] && [ "${#lines[@]}" -le 1 ] && [[ "${output}" != *hidden* ]] || { echo "killed: ${status}: ${output}"; return 1; }
+  printf '%s\n' '#!/no/such/interpreter' >"${BASE}/unstartable"
+  chmod +x "${BASE}/unstartable"
+  run "${CMD}" run build -- "${BASE}/unstartable" hidden-argument
+  [ "${status}" -eq 127 ] && [[ "${output}" != *hidden* && "${output}" != *unstartable* ]] || { echo "not started: ${status}: ${output}"; return 1; }
+  printf '%s\n' '#! /usr/bin/env bash' 'exit 5' >"${BASE}/startable"
+  chmod +x "${BASE}/startable"
+  run "${CMD}" run build -- "${BASE}/startable"
+  [ "${status}" -eq 5 ] || { echo "a script that starts: ${status}: ${output}"; return 1; }
+}
+
 @test "a call inside a lease of the same name goes at once and cannot end the lease" {
   run "${CMD}" run build -- bash -c '
     "$1" run --max-wait 0 build -- true || exit 21
@@ -266,6 +287,8 @@ make_tool() {
   wait "${first}" || status=$?
   [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "${status}: $(cat "${BASE}/first.out")"; return 1; }
   has_entries 1 || return 1
+  # the one still waiting named no length of its own
+  [[ "$(cat "${BASE}/started.out")" == *"max-wait=1800"* ]] || { echo "no 30 minutes: $(cat "${BASE}/started.out")"; return 1; }
   run "${CMD}" run --max-wait 1 build -- true
   [ "${status}" -eq 75 ] && [[ "${output}" == *"place=2"* ]] || { echo "${status}: ${output}"; return 1; }
 }
@@ -324,6 +347,58 @@ make_tool() {
   [ "${status}" -eq 69 ] && [ ! -e "${LINE}/leases/other" ] || { echo "take: ${status}: ${output}"; return 1; }
   run env PATH="${BASE}/bin:${PATH}" "${CMD}" run other -- touch "${BASE}/ran"
   [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ]
+}
+
+@test "one look at the process table that fails gives no lock, and hides no lease the call stands in" {
+  local row name outer form fails_at seconds want
+  # looks of one call: 1 the caller, 2 every process the line names, 3 who started whom
+  make_tool ps 'case "$*" in
+    -A*) echo look >>"${LOOKS}"; [ "$(wc -l <"${LOOKS}")" -ne "${FAILS_AT}" ] || exit 1 ;;
+  esac
+  exec '"$(command -v ps)"' "$@"'
+  local rows=(
+    "a free lock, the caller not seen again|-|run|2|0|75"
+    "a free lock, seen a round later|-|run|2|8|0"
+    "its own lease, no parents seen|build|run|3|8|0"
+    "its own lease, no parents seen, wait only|build|wait|3|8|0"
+    "beside another lock, no parents seen|other|run|3|8|77"
+    "beside another lock, no parents seen, no time left|other|run|3|0|75"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name outer form fails_at seconds want <<<"${row}"
+    local -a call=(env PATH="${BASE}/bin:${PATH}" LOOKS="${BASE}/looks.${RANDOM}${RANDOM}" FAILS_AT="${fails_at}" bash -c '
+      if [ "$2" = run ]; then "$1" run --max-wait "$3" build -- touch "$4"; else "$1" wait --max-wait "$3" build; fi
+      exit $?' _ "${CMD}" "${form}" "${seconds}" "${BASE}/ran")
+    [ "${outer}" = - ] || call=("${CMD}" run "${outer}" -- "${call[@]}")
+    run "${call[@]}"
+    [ "${status}" -eq "${want}" ] || { echo "${name}: ${status}: ${output}"; return 1; }
+    [ "${want}" -eq 0 ] || [ ! -e "${BASE}/ran" ] || { echo "${name}: ran"; return 1; }
+    if [ -e "${BASE}/ran" ]; then unlink "${BASE}/ran"; fi
+  done
+}
+
+@test "a holder whose start time cannot be read is given no lease" {
+  # looks of one call: 1 the caller, 2 every process the line names, 3 who started whom, 4 the command's own process
+  make_tool ps 'case "$*" in
+    -A*) echo look >>"${LOOKS}"
+      [ "$(wc -l <"${LOOKS}")" -ne "${BLANK_AT}" ] || { '"$(command -v ps)"' "$@" | awk "{ print \$1, \$2, \$3, \$9 }"; exit; } ;;
+  esac
+  exec '"$(command -v ps)"' "$@"'
+  run env PATH="${BASE}/bin:${PATH}" LOOKS="${BASE}/looks.take" BLANK_AT=1 bash -c '"$1" take build; exit $?' _ "${CMD}"
+  [ "${status}" -eq 69 ] || { echo "take: ${status}: ${output}"; return 1; }
+  run env PATH="${BASE}/bin:${PATH}" LOOKS="${BASE}/looks.run" BLANK_AT=4 "${CMD}" run build -- touch "${BASE}/ran"
+  [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] || { echo "run: ${status}: ${output}"; return 1; }
+  [ ! -e "${LINE}/leases/build" ] && has_entries 0
+}
+
+@test "a record that names another holder by the time it is cleared stays" {
+  local clear='source "$1"; line_open && line_clock && line_record_save "${LINE_DIR}/leases/build" build 4321 then_start since run && line_lease_clear build "$2" "$3"'
+  run bash -c "${clear}" _ "${STORE_LIB}" 1234 then_start
+  [ "${status}" -ne 0 ] && [ -e "${LINE}/leases/build" ] || { echo "another number: ${status}: ${output}"; return 1; }
+  run bash -c "${clear}" _ "${STORE_LIB}" 4321 now_start
+  [ "${status}" -ne 0 ] && [ -e "${LINE}/leases/build" ] || { echo "another start: ${status}: ${output}"; return 1; }
+  run bash -c "${clear}" _ "${STORE_LIB}" 4321 then_start
+  [ "${status}" -eq 0 ] && [ ! -e "${LINE}/leases/build" ] || { echo "the one it names: ${status}: ${output}"; return 1; }
 }
 
 @test "a damaged record counts as held and ends in an error, and the help says how a person clears it" {
@@ -422,7 +497,7 @@ make_tool() {
 @test "no word of a command shows in an entry, a lease or the output" {
   start_holder build
   local holder="${STARTED_PID}"
-  start "${CMD}" run build -- bash -c 'sleep 120; : hidden-word' hidden-argument
+  start "${CMD}" run build -- bash -c 'exec sleep 120; : hidden-word' hidden-argument
   until_true has_entries 1 || return 1
   ! grep -rqE 'hidden|bash|sleep' "${LINE}" || { echo "in the entry"; return 1; }
   kill -9 "${holder}"

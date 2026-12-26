@@ -4,8 +4,9 @@
 # shellcheck disable=SC2034,SC2310
 #
 # line-store.sh — the waiting line behind named locks: its folder, the entry of each waiting call, the lease of each
-# holder and whose turn it is. Sourced by scripts/ga-wait.sh; the caller owns strict mode. Agents cannot write the folder: hooks/enforce-delegation.sh and hooks/block-owner-impersonation.sh
-# refuse every file-tool write and shell command that names its last part, LINE_DIR_NAME, wherever it lies.
+# holder and whose turn it is. Sourced by scripts/ga-wait.sh; the caller owns strict mode. Agents cannot write the
+# folder: hooks/enforce-delegation.sh and hooks/block-owner-impersonation.sh refuse every file-tool write and shell
+# command that names its last part, LINE_DIR_NAME, wherever it lies.
 
 readonly LINE_DIR_NAME="ga-waiting-line"
 readonly _LINE_LIB_DIR="${BASH_SOURCE[0]%/*}"
@@ -262,7 +263,8 @@ line_lease_give() {
 }
 
 # Gives lock $1 back for the calling script. Status 0 = given back, or nothing to give back: it is free, or the call
-# had passed inside a lease: an ancestor's, or that of the run form, which ends with its command alone · 1 = another process holds it · 2 = the holder or the record is unknown.
+# had passed inside a lease: an ancestor's, or that of the run form, which ends with its command alone · 1 = another
+# process holds it · 2 = the holder or the record is unknown.
 line_lease_return() {
   local state=0
   line_lease_check "$1" || state=$?
@@ -308,7 +310,10 @@ line_settle() {
   line_process_check "${LINE_CALLER_PID}" "${LINE_CALLER_START}" || state=$?
   LINE_VERDICT=caller-gone
   ((state != 1)) || return 0
-  if [[ -z "${LINE_ENTRY}" ]]; then line_process_load_kin ${LINE_ENTRY_PIDS[@]+"${LINE_ENTRY_PIDS[@]}"}; fi
+  # a caller, or the leases above it, that cannot be read at this look: no turn before one that can
+  LINE_VERDICT=held
+  ((state == 0)) || return 0
+  if [[ -z "${LINE_ENTRY}" ]]; then line_process_load_kin ${LINE_ENTRY_PIDS[@]+"${LINE_ENTRY_PIDS[@]}"} || return 0; fi
   line_set_standing "$1"
   [[ -z "${LINE_VERDICT}" ]] || return 0
   state=0

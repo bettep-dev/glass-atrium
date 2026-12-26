@@ -40,8 +40,9 @@ Usage:
 
 Inside a lease of the same lock a call goes at once. A second lock beside a held one is refused.
 
-Exit status: 0 done, for ask: free · ${EXIT_HELD} ask: held · ${EXIT_USAGE} usage · ${EXIT_UNREADABLE} the line, a record or the process table cannot be
-read · ${EXIT_CALLER_GONE} the caller ended · ${EXIT_RAN_OUT} the wait ran out, nothing was started · ${EXIT_REFUSED} refused · 127 no such command.
+Exit status: 0 done, for ask: free · ${EXIT_HELD} ask: held · ${EXIT_USAGE} usage · ${EXIT_UNREADABLE} the line, a record or the
+process table cannot be read · ${EXIT_CALLER_GONE} the caller ended · ${EXIT_RAN_OUT} the wait ran out, nothing was started ·
+${EXIT_REFUSED} refused · 127 no such command.
 A record that cannot be read (state=damaged) counts as held until a person, not an agent, checks that nothing runs
 under the lock and removes its file from ${LINE_DIR}/leases/.
 TEXT
@@ -101,7 +102,8 @@ load_caller() {
 # A lease belongs to a script. Process 1 and a session's host would hold it for good, and another user's process
 # cannot be watched for certain. Reads what load_caller left.
 require_holder() {
-  if ((PPID == 1)) || [[ "${LINE_PROCESS_UID}" != "${EUID}" ]] || line_process_is_host "${PPID}" "${LINE_PROCESS_NAME}"; then
+  if ((PPID == 1)) || [[ "${LINE_PROCESS_UID}" != "${EUID}" ]] \
+    || line_process_is_host "${PPID}" "${LINE_PROCESS_NAME}"; then
     finish "${EXIT_REFUSED}" "state=refused" "reason=no-script-to-hold"
   fi
 }
@@ -219,16 +221,16 @@ print_holder() {
 
 # Holds nothing and has no entry: any number of calls stand aside for one holder and then run beside each other.
 wait_free() {
-  local state
+  local state is_kin_read=0
   [[ -e "${LINE_DIR}" || -L "${LINE_DIR}" ]] || return 0
   load_caller || true
-  line_process_load_kin
   while :; do
     line_load || finish "${EXIT_UNREADABLE}" "state=unreadable"
     state=0
     # a caller that could not be read at the start cannot be told from another process now
     [[ -z "${LINE_CALLER_START}" ]] || line_process_check "${LINE_CALLER_PID}" "${LINE_CALLER_START}" || state=$?
     ((state != 1)) || finish "${EXIT_CALLER_GONE}" "state=caller-gone"
+    if ((is_kin_read == 0)) && line_process_load_kin; then is_kin_read=1; fi
     line_set_standing "${WAIT_LOCK}"
     [[ "${LINE_VERDICT}" != inside ]] || return 0
     [[ "${LINE_VERDICT}" != second ]] || finish "${EXIT_REFUSED}" "state=refused" "reason=second"
@@ -240,23 +242,29 @@ wait_free() {
   done
 }
 
+# In a child: puts the lease on this child's own process, then turns it into the command "$@". No local but WAIT_PID,
+# which hides no variable of the caller from the command.
+hold_as_command() {
+  local WAIT_PID
+  WAIT_PID="$(exec sh -c 'printf "%s\n" "${PPID}"')"
+  line_process_load "$$" "${WAIT_PID}"
+  if ! line_process_find "${WAIT_PID}" || [[ -z "${LINE_PROCESS_START}" ]] \
+    || ! line_lease_give "${WAIT_LOCK}" "${WAIT_PID}" "${LINE_PROCESS_START}" run; then
+    line_unlock
+    finish "${EXIT_UNREADABLE}" "state=refused" "reason=lease-not-recorded"
+  fi
+  line_unlock
+  umask "${WAIT_UMASK}"
+  exec "$@"
+}
+
 # Takes the turn for a child that then becomes the command: the lease names the command's own process, so it holds
 # whatever happens to this one. The child is a foreground one, which keeps the terminal's input and signals.
 run_command() {
   local WAIT_STATUS=0
   trap - HUP INT TERM
-  (
-    WAIT_PID="$(exec sh -c 'printf "%s\n" "${PPID}"')"
-    line_process_load "$$" "${WAIT_PID}"
-    if ! line_process_find "${WAIT_PID}" || [[ -z "${LINE_PROCESS_START}" ]] \
-      || ! line_lease_give "${WAIT_LOCK}" "${WAIT_PID}" "${LINE_PROCESS_START}" run; then
-      line_unlock
-      finish "${EXIT_UNREADABLE}" "state=refused" "reason=lease-not-recorded"
-    fi
-    line_unlock
-    umask "${WAIT_UMASK}"
-    exec "$@"
-  ) || WAIT_STATUS=$?
+  # a function alone in the subshell: bash prints that body when a signal ends the command
+  (hold_as_command "$@") || WAIT_STATUS=$?
   LINE_ENTRY=""
   # a child that was killed on its way left the short lock
   line_unlock
@@ -275,11 +283,21 @@ clear_own_lease() {
   line_unlock
 }
 
+# True when $1 is a program, and so is the interpreter a script names: the shell's own error would print the path.
+is_startable() {
+  local line="" interpreter _
+  [[ -f "$1" && -x "$1" ]] || return 1
+  { IFS= read -r -n 512 line <"$1"; } 2>/dev/null || true
+  [[ "${line}" == '#!'* ]] || return 0
+  IFS=$' \t' read -r interpreter _ <<<"${line:2}"
+  [[ -f "${interpreter}" && -x "${interpreter}" ]]
+}
+
 run_locked() {
-  WAIT_PROGRAM="$(type -P -- "$1")" && [[ -f "${WAIT_PROGRAM}" && -x "${WAIT_PROGRAM}" ]] || {
+  if ! { WAIT_PROGRAM="$(type -P -- "$1")" && is_startable "${WAIT_PROGRAM}"; }; then
     say "error: no such command"
     exit 127
-  }
+  fi
   open_or_fail
   load_caller || finish "${EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
   set_wait_traps
@@ -308,8 +326,7 @@ take_lock() {
 give_lock() {
   local state=0
   open_or_fail
-  load_caller || finish "${EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
-  line_process_load_kin
+  { load_caller && line_process_load_kin; } || finish "${EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
   # a dead short lock needs its minute to clear, and a lease not given back would keep the others waiting
   line_lock "$((LINE_LOCK_TTL_SECS + LINE_ROUND_SECS))" || finish "${EXIT_UNREADABLE}" "state=busy"
   if line_load; then line_lease_return "${WAIT_LOCK}" || state=$?; else state=2; fi

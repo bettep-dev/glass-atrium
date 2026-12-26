@@ -76,11 +76,12 @@ line_process_is_host() {
 }
 
 # Sets LINE_KIN_ANCESTORS to this process's ancestors (" 12 7 ") and LINE_KIN_COUNT to how many of the processes $@
-# come from the same caller: its session's host, or without one the topmost process below process 1.
+# come from the same caller: its session's host, or without one the topmost process below process 1. Status 1 = the
+# table could not be read.
 line_process_load_kin() {
   local IFS=' ' kin
   LINE_KIN_ANCESTORS="" LINE_KIN_COUNT=0
-  # shellcheck disable=SC2312  # a failed ps leaves no ancestors; such a call is given no lease anyway
+  # shellcheck disable=SC2312  # a failed ps leaves no line of this process, which ends the awk with status 1
   kin="$(LC_ALL=C ps -A -o pid= -o ppid= -o comm= 2>/dev/null \
     | LC_ALL=C awk -v self="$$" -v waiting="$*" -v host="${CLAUDE_PID:-0}" '
       { parent[$1] = $2; is_host[$1] = $1 == host || $3 ~ /(^|\/)claude(\.exe)?$/ || $3 ~ /\/claude\/versions\// }
@@ -89,11 +90,12 @@ line_process_load_kin() {
         return pid
       }
       END {
+        if (!(self in parent)) exit 1
         for (pid = self; parent[pid] > 1 && steps < 500; steps++) { pid = parent[pid]; line = line " " pid }
         count = split(waiting, waiter, " ")
         for (i = 1; i <= count; i++) if (waiter[i] in parent && top(waiter[i]) == top(self)) kin++
         print kin + 0 line " "
-      }')" || return 0
+      }')" || return 1
   LINE_KIN_COUNT="${kin%% *}"
   LINE_KIN_ANCESTORS=" ${kin#* }"
 }
