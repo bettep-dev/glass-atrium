@@ -10,8 +10,9 @@
 #           resolved or passes 40 hops cannot be judged and blocks under DEL-004 too; so does an
 #           internal error from step 2 on, for every caller
 #   DEL-005 harness control — Claude Code settings files, the project-tools trust file and the waiting
-#           line's folder (blocked for every caller), and the harness's own hooks/rules/scoped/scripts trees (blocked for a direct
-#           orchestrator write; a subagent may maintain them). GA_ALLOW_HARNESS_WRITES=1 lifts both
+#           line's folder (blocked for every caller), and the harness's own hooks/rules/scoped/scripts
+#           trees (blocked for a direct orchestrator write; a subagent may maintain them).
+#           GA_ALLOW_HARNESS_WRITES=1 lifts both
 # Block channel = stderr emit_error + exit 2 (non-substitutable with the stdout decision channel — see shared-hook-capability-contract.md)
 #
 # memory/* path-prefix exception: the orchestrator MAY directly Write/Edit session-state files under

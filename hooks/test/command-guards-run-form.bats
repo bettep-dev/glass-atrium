@@ -40,6 +40,8 @@ setup() {
     "scripts/ga-wait.sh run build -- "
     "ga-wait.sh run --max-wait 60 build -- "
     "bash /opt/x/scripts/ga-wait.sh run build -- "
+    '"${ROOT}/scripts/ga-wait.sh" run build -- '
+    'scripts/ga-wait.sh run --project "R&D; web" build -- '
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r guard command <<<"${row}"
