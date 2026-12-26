@@ -317,7 +317,7 @@ function setViewport() {
 	const content = getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
-// red-outline destructive (design.md §7.4) → turning off cuts every device, this one included · leaving drops unsaved input
+// red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
 const DESTRUCTIVE_STYLE = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))" };
 const REMOTE_ACT_COPY = {
 	logout: { label: "Sign out", busy: "Signing out…", failed: "Sign out failed — try again" },
