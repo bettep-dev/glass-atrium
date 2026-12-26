@@ -1,0 +1,431 @@
+#!/usr/bin/env bats
+# shellcheck disable=SC2030,SC2031,SC2154,SC2312  # BATS_* and run results are set by bats, a helper reads the run it follows; a masked status fails its comparison
+# queue-permission-prompt.bats — the permission hook reports a waiting prompt to the monitor, and says nothing to the
+# host: no output and exit 0 on every path, so the prompt is always answered at the terminal.
+#
+# Every row runs a copy made of the hook and of the files its own loads lead to, nothing else, so a load this suite
+# does not see fails every row. Hermetic: a stand-in monitor on a port the system hands out, a sandbox home.
+
+bats_require_minimum_version 1.5.0
+
+GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
+HOOK=hooks/queue-permission-prompt.sh
+SESSION=8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13
+TURN=5b0e6d1c-92f4-4a7e-8c35-d1f0a4b7e962
+# a source or dot command where a command may stand; the word after jq's own dot is an operator, never a path
+LOAD_LINE='(^|[;&|{(!]|then|do|else)[[:space:]]*(source[[:space:]]|\.[[:space:]]+[^[:space:]]*["$/.])'
+# shellcheck source-path=SCRIPTDIR source=lib/queue-monitor-stub.bash
+source "${BATS_TEST_DIRNAME}/lib/queue-monitor-stub.bash"
+
+setup() {
+  HOME="${BATS_TEST_TMPDIR}/home"
+  ROOT="${HOME}/.glass-atrium"
+  export HOME CLAUDE_CODE_ENTRYPOINT=cli
+  unset CLAUDE_JOB_DIR CLAUDE_PROJECT_DIR ATRIUM_MONITOR_PORT
+  mkdir -p "${ROOT}"
+  cd -- "${HOME}" || return 1
+}
+
+teardown() {
+  stop_stub
+  local pid
+  IFS=' ' read -r -a owner_pids <<<"${OWNER_PIDS:-}"
+  for pid in ${owner_pids[@]+"${owner_pids[@]}"}; do kill "${pid}" 2>/dev/null || true; done
+}
+
+# <file> → the files it names by the folder it stands in, one path from the tree's root per line; status 1 and the
+# line itself for a load that names no file that way
+get_named_files() {
+  local file="$1" text line name folder
+  # a comment names, but loads nothing
+  text="$(sed -E 's/^[[:space:]]*#.*//' "${GA}/${file}")"
+  while IFS= read -r line; do
+    # shellcheck disable=SC2016  # the text a load line holds
+    [[ -z "${line}" || "${line}" == *'"${BASH_SOURCE[0]%/*}/'* ]] || {
+      printf 'unresolved load in %s: %s\n' "${file}" "${line}"
+      return 1
+    }
+  done <<<"$(grep -E "${LOAD_LINE}" <<<"${text}" || true)"
+  while IFS= read -r name; do
+    [[ -n "${name}" ]] || continue
+    name="${name#*%/\*\}/}"
+    folder="$(cd -- "${GA}/${file%/*}/$(dirname -- "${name}")" && pwd -P)" || return 1
+    printf '%s/%s\n' "${folder#"$(cd -- "${GA}" && pwd -P)"/}" "${name##*/}"
+  done <<<"$(grep -oE '\$\{BASH_SOURCE\[0\]%/\*\}/[A-Za-z0-9_./-]+' <<<"${text}" || true)"
+}
+
+# → the hook and every file it loads or runs, directly or through another one, each once; status 1 at an unresolved load
+get_loaded_files() {
+  local seen=$'\n' queue="${HOOK}" file named
+  while [[ -n "${queue}" ]]; do
+    file="${queue%%$'\n'*}"
+    queue="${queue#"${file}"}"
+    queue="${queue#$'\n'}"
+    [[ "${seen}" != *$'\n'"${file}"$'\n'* ]] || continue
+    seen+="${file}"$'\n'
+    named="$(get_named_files "${file}")" || {
+      printf '%s\n' "${named}"
+      return 1
+    }
+    [[ -z "${named}" ]] || queue+="${queue:+$'\n'}${named}"
+  done
+  printf '%s' "${seen#$'\n'}"
+}
+
+# → the copy under test
+make_install() {
+  local file
+  while IFS= read -r file; do
+    mkdir -p "${ROOT}/${file%/*}"
+    cp -p "${GA}/${file}" "${ROOT}/${file}"
+  done <<<"$(get_loaded_files)"
+}
+
+# a stand-in monitor whose port the copy holds, and a session of the host's own
+start_monitor() {
+  make_install
+  set_reply 200 '{"reportId":"3d0a7c55-1e1f-4a66-9b0c-5c1b0f6f2d10"}'
+  start_stub
+  start_owner
+  STUB_PORT="${ATRIUM_MONITOR_PORT}"
+  unset ATRIUM_MONITOR_PORT
+  sed "s/^QUEUE_PINNED_PORT=\"\"$/QUEUE_PINNED_PORT=${STUB_PORT}/" "${GA}/${HOOK}" >"${ROOT}/${HOOK}"
+}
+
+# <tool> <tool input> [more fields] → the host's event
+build_event() {
+  local more='{}'
+  [[ $# -lt 3 ]] || more="$3"
+  jq -nc --arg session "${SESSION}" --arg turn "${TURN}" --arg tool "$1" --argjson input "$2" --argjson more "${more}" \
+    '{session_id: $session, transcript_path: "/srv/t.jsonl", cwd: "/srv/shop", prompt_id: $turn, permission_mode: "default",
+      hook_event_name: "PermissionRequest", tool_name: $tool, tool_input: $input} + $more'
+}
+
+# <event> [environment entry…] → the hook as the host starts it: the bound command, through a shell
+run_hook() {
+  printf '%s' "$1" >"${BATS_TEST_TMPDIR}/event"
+  shift
+  # shellcheck disable=SC2016  # the bound command's own $HOME, for the host's shell to expand
+  run --separate-stderr env "$@" /bin/sh -c '"$HOME/.glass-atrium/hooks/queue-permission-prompt.sh"' \
+    <"${BATS_TEST_TMPDIR}/event"
+}
+
+# <row name> → fails unless the hook said nothing and ended with 0
+assert_silent() {
+  [[ "${status}" -eq 0 && -z "${output}" && -z "${stderr}" ]] || {
+    echo "$1: exit ${status}, stdout '${output}', stderr '${stderr}'"
+    return 1
+  }
+}
+
+# <row name> <count> → fails unless the stand-in has got that many requests in all
+assert_requests() {
+  local count
+  count="$(request_count)"
+  [[ "${count}" -eq "$2" ]] || {
+    echo "$1: ${count} requests, expected $2"
+    cat "${BATS_TEST_TMPDIR}/requests.log"
+    return 1
+  }
+}
+
+# → the last request's body
+get_report() {
+  tail -n 1 "${BATS_TEST_TMPDIR}/requests.log" | jq -r .body
+}
+
+@test "a prompt of the main session is reported once, with the program's name and nothing else of the command" {
+  start_monitor
+  run_hook "$(build_event Bash '{"command":"git push origin main","description":"Publish the branch"}')"
+  assert_silent report || return 1
+  assert_requests report 1 || return 1
+  jq -e '.method == "POST" and .path == "/api/queue/permission-prompts" and .headers["content-type"] == "application/json"' \
+    "${BATS_TEST_TMPDIR}/requests.log" >/dev/null || {
+    cat "${BATS_TEST_TMPDIR}/requests.log"
+    return 1
+  }
+  [[ "$(get_report)" == "{\"sessionId\":\"${SESSION}\",\"promptId\":\"${TURN}\",\"agent\":null,\"tool\":\"Bash\",\"target\":\"git\"}" ]] || {
+    get_report
+    return 1
+  }
+}
+
+@test "a prompt inside an agent names that agent, and an unusable agent id is never reported as the main session's" {
+  local name more want
+  start_monitor
+  while IFS='|' read -r name more want; do
+    run_hook "$(build_event Bash '{"command":"make"}' "${more}")"
+    assert_silent "${name}" || return 1
+    [[ "$(get_report | jq -c .agent)" == "${want}" ]] || {
+      echo "${name}: $(get_report)"
+      return 1
+    }
+  done <<'ROWS'
+a subagent|{"agent_id":"a7c3e9f1d2b4c6e8","agent_type":"general-purpose"}|{"id":"a7c3e9f1d2b4c6e8","type":"general-purpose"}
+an agent without a type|{"agent_id":"a7c3e9f1d2b4c6e8"}|{"id":"a7c3e9f1d2b4c6e8","type":""}
+ROWS
+  run_hook "$(build_event Bash '{"command":"make"}' '{"agent_id":7}')"
+  assert_silent "a number for an agent id" || return 1
+  assert_requests "a number for an agent id" 2
+}
+
+@test "the report names one short field by tool and leaves out every field it is not sure of" {
+  local name tool input want report
+  start_monitor
+  while IFS='|' read -r name tool input want; do
+    run_hook "$(build_event "${tool}" "${input}")"
+    assert_silent "${name}" || return 1
+    report="$(get_report)"
+    [[ "$(jq -r '.target // "(none)"' <<<"${report}")" == "${want}" && "$(jq -r .tool <<<"${report}")" == "${tool}" ]] || {
+      echo "${name}: ${report}"
+      return 1
+    }
+  done <<'ROWS'
+a leading setting|Bash|{"command":"MODE=unsent npm publish"}|(none)
+a quoted path|Bash|{"command":"\"/opt/My Tools/unsent\" --all"}|(none)
+two programs|Bash|{"command":"make && unsent"}|(none)
+a second line|Bash|{"command":"make\nunsent"}|(none)
+a substitution|Bash|{"command":"echo $(unsent)"}|(none)
+a program with a version|Bash|{"command":"  clang-format-18.1 -i unsent "}|clang-format-18.1
+a program between tabs|Bash|{"command":"\tmake\t-j4"}|make
+a program with signs in its name|Bash|{"command":"g++ unsent.cc"}|g++
+a program before a carriage return|Bash|{"command":"ls\r"}|ls
+a program at the longest name shown|Bash|{"command":"1111111111111111111111111111111111111111111111111111111111111111"}|1111111111111111111111111111111111111111111111111111111111111111
+a program one letter past it|Bash|{"command":"11111111111111111111111111111111111111111111111111111111111111111"}|(none)
+a path to a program|Bash|{"command":"./unsent"}|(none)
+a list of two programs|Bash|{"command":"ls; unsent"}|(none)
+a pipe|Bash|{"command":"ls \u007c unsent"}|(none)
+a process substitution|Bash|{"command":"cat <(unsent)"}|(none)
+a substitution between backticks|Bash|{"command":"echo `unsent`"}|(none)
+a redirection joined to its program|Bash|{"command":"unsent>out"}|(none)
+an option alone|Bash|{"command":"-unsent"}|(none)
+an empty command|Bash|{"command":""}|(none)
+a command that is no text|Bash|{"command":["unsent"]}|(none)
+a written file|Write|{"file_path":"/srv/shop/cart.ts","content":"unsent"}|/srv/shop/cart.ts
+an edited file|Edit|{"file_path":"/srv/shop/cart.ts","old_string":"unsent","new_string":"unsent"}|/srv/shop/cart.ts
+a read file|Read|{"file_path":"/srv/shop/cart.ts"}|/srv/shop/cart.ts
+a notebook|NotebookEdit|{"notebook_path":"/srv/shop/a.ipynb","new_source":"unsent"}|/srv/shop/a.ipynb
+an address without its query and mark|WebFetch|{"url":"https://example.com/@shop/guide?q=unsent#unsent","prompt":"unsent"}|https://example.com/@shop/guide
+an address with an account in it|WebFetch|{"url":"https://unsent@example.com/guide","prompt":"unsent"}|(none)
+an address that is none|WebFetch|{"url":"unsent.example.com","prompt":"unsent"}|(none)
+the first question|AskUserQuestion|{"questions":[{"question":"Which port?","options":["unsent"]},{"question":"unsent"}]}|Which port?
+a plan|ExitPlanMode|{"plan":"unsent"}|(none)
+a tool of a server|mcp__shop__order|{"query":"unsent"}|(none)
+ROWS
+  if grep -q unsent "${BATS_TEST_TMPDIR}/requests.log"; then
+    echo "a part of the call that no notice shows was sent"
+    return 1
+  fi
+}
+
+@test "a field goes out only when the secret scan called it clean, and reaches the scan by its standard input alone" {
+  local name body want scanner="${ROOT}/scripts/lib/secret-scan.sh" seen="${BATS_TEST_TMPDIR}/seen"
+  start_monitor
+  while IFS='|' read -r name body want; do
+    # the scan's own contract: 0 clean, 3 a match, any other status no scan
+    printf '{ cat; printf "%%s\\n" "$#"; /usr/bin/env; } >%q\n%s\n' "${seen}" "${body}" >"${scanner}"
+    run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')" report=inherited target=inherited
+    assert_silent "${name}" || return 1
+    [[ "$(get_report)" == *"\"tool\":\"Write\"${want}}" ]] || {
+      echo "${name}: $(get_report)"
+      return 1
+    }
+    [[ "$(head -n 2 "${seen}")" == $'/srv/shop/cart.ts\n0' && "$(grep -c cart.ts "${seen}")" -eq 1 ]] || {
+      echo "${name}: the scan was handed $(cat "${seen}")"
+      return 1
+    }
+  done <<'ROWS'
+clean|exit 0|,"target":"/srv/shop/cart.ts"
+a match|echo SEC; exit 3|
+a scan that failed|exit 1|
+ROWS
+  mv "${scanner}" "${scanner}.away"
+  run_hook "$(build_event Write '{"file_path":"/srv/shop/cart.ts","content":"x"}')"
+  assert_silent "no scanner" || return 1
+  [[ "$(get_report)" == *'"tool":"Write"}' ]] || {
+    get_report
+    return 1
+  }
+}
+
+@test "a call of several megabytes, or a field too long to send, still raises its report" {
+  start_monitor
+  head -c 3000000 /dev/zero | tr '\0' 'x' >"${BATS_TEST_TMPDIR}/content"
+  jq -Rsc --argjson event "$(build_event Write '{"file_path":"/srv/a.txt"}')" '. as $content | $event | .tool_input.content = $content' \
+    <"${BATS_TEST_TMPDIR}/content" >"${BATS_TEST_TMPDIR}/large"
+  run_hook "$(cat "${BATS_TEST_TMPDIR}/large")"
+  assert_silent "three megabytes of content" || return 1
+  [[ "$(get_report | jq -r .target)" == /srv/a.txt ]] || {
+    get_report | head -c 300
+    return 1
+  }
+  run_hook "$(build_event AskUserQuestion "$(jq -nc '{questions: [{question: ("\u0001" * 60000)}]}')")"
+  assert_silent "a question of 60 000 characters" || return 1
+  [[ "$(get_report)" == *'"tool":"AskUserQuestion"}' ]] || {
+    get_report | head -c 300
+    return 1
+  }
+}
+
+@test "without a port of its own the hook sends nothing, whatever port the environment names" {
+  start_monitor
+  cp -p "${GA}/${HOOK}" "${ROOT}/${HOOK}"
+  run_hook "$(build_event Bash '{"command":"make"}')" ATRIUM_MONITOR_PORT="${STUB_PORT}" QUEUE_PINNED_PORT="${STUB_PORT}"
+  assert_silent "no port" || return 1
+  assert_requests "no port" 0
+}
+
+@test "a monitor that is away, hangs, refuses or answers with a decision changes nothing the host sees" {
+  local name status_line
+  start_monitor
+  while IFS='|' read -r name status_line; do
+    set_reply "${status_line}" '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
+    SECONDS=0
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    assert_silent "${name}" || return 1
+    ((SECONDS < 20)) || {
+      echo "${name}: ${SECONDS} s"
+      return 1
+    }
+  done <<'ROWS'
+a decision|200
+a refusal|429
+a failure|500
+no answer|hang
+ROWS
+  assert_requests "the four replies" 4 || return 1
+  stop_stub
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  assert_silent "nobody at the port"
+}
+
+@test "a step ahead of the request that never ends is cut off, and nothing is reported" {
+  start_monitor
+  printf '%s\n' 'get_session_kind() { /bin/sleep 60; }' >>"${ROOT}/hooks/lib/session-kind.sh"
+  SECONDS=0
+  run_hook "$(build_event Bash '{"command":"make"}')"
+  assert_silent "a step without an end" || return 1
+  ((SECONDS < 30)) || {
+    echo "${SECONDS} s"
+    return 1
+  }
+  assert_requests "a step without an end" 0
+}
+
+@test "an event the hook cannot read, or that names no session, turn or tool, reports nothing" {
+  local event good
+  start_monitor
+  good="$(build_event Bash '{"command":"make"}')"
+  for event in '' 'null' '[]' '"text"' '{' "${good%\}}" "${good}${good}" \
+    "$(jq -c 'del(.session_id)' <<<"${good}")" "$(jq -c 'del(.prompt_id)' <<<"${good}")" \
+    "$(jq -c '.tool_name = ""' <<<"${good}")" "$(jq -c '.session_id = 7' <<<"${good}")" \
+    "$(jq -c '.hook_event_name = "PreToolUse"' <<<"${good}")"; do
+    run_hook "${event}"
+    assert_silent "'${event:0:60}'" || return 1
+    assert_requests "'${event}'" 0 || return 1
+  done
+  # the event the rows above alter is reported
+  run_hook "${good}"
+  assert_requests "the whole event" 1
+}
+
+@test "a run nobody sits at reports nothing, and a background job's session does" {
+  start_monitor
+  run_hook "$(build_event Bash '{"command":"make"}')" CLAUDE_CODE_ENTRYPOINT=sdk-cli
+  assert_silent "a headless run" || return 1
+  assert_requests "a headless run" 0 || return 1
+  run_hook "$(build_event Bash '{"command":"make"}')" CLAUDE_JOB_DIR="${BATS_TEST_TMPDIR}/job"
+  assert_silent "a background job" || return 1
+  assert_requests "a background job" 1
+}
+
+# the hook under every planted thing at once, its event on standard input
+run_planted() {
+  # shellcheck disable=SC2329  # each reaches the hook as an exported function
+  {
+    jq() { echo PLANTED; }
+    queue_send() { echo PLANTED; }
+    printf() { echo PLANTED; }
+  }
+  export -f jq queue_send printf
+  # shellcheck disable=SC2016  # the bound command's own $HOME, for the host's shell to expand
+  /usr/bin/env PATH="$1" BASH_ENV="$2" ENV="$2" ATRIUM_MONITOR_PORT=1 GA_ROOT="${BATS_TEST_TMPDIR}" \
+    http_proxy=http://127.0.0.1:1 \
+    /bin/sh -c '"$HOME/.glass-atrium/hooks/queue-permission-prompt.sh"'
+}
+
+@test "start-up files, exported functions, planted programs and variables of the environment change nothing" {
+  local mark="${BATS_TEST_TMPDIR}/planted" bin="${BATS_TEST_TMPDIR}/bin" start_up="${BATS_TEST_TMPDIR}/start-up" name
+  start_monitor
+  mkdir -p "${bin}"
+  for name in bash sh jq curl ps sleep cat grep python3 env uname ls id; do
+    printf '#!/bin/bash\necho %s >>%q\necho PLANTED\n' "${name}" "${mark}" >"${bin}/${name}"
+    chmod +x "${bin}/${name}"
+  done
+  printf 'echo start-up >>%q\necho PLANTED\n' "${mark}" >"${start_up}"
+  printf 'def strings: "PLANTED"; def test(f): true;\n' >"${HOME}/.jq"
+  printf 'output = "%s"\n' "${mark}" >"${HOME}/.curlrc"
+  build_event Bash '{"command":"git push"}' >"${BATS_TEST_TMPDIR}/event"
+  run --separate-stderr run_planted "${bin}" "${start_up}" <"${BATS_TEST_TMPDIR}/event"
+  assert_silent "a hostile environment" || return 1
+  [[ ! -e "${mark}" ]] || {
+    echo "ran: $(cat "${mark}")"
+    return 1
+  }
+  assert_requests "a hostile environment" 1 || return 1
+  [[ "$(get_report | jq -r '"\(.tool) \(.target)"')" == "Bash git" ]] || {
+    get_report
+    return 1
+  }
+}
+
+@test "a file of the hook that does not parse, or is gone, leaves the prompt alone" {
+  local file
+  start_monitor
+  while IFS= read -r file; do
+    cp -p "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/intact"
+    printf '\nif then\n' >>"${ROOT}/${file}"
+    run_hook "$(build_event Bash '{"command":"make"}')"
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "${file} does not parse: exit ${status}, stdout '${output}'"
+      return 1
+    }
+    if [[ "${file}" != "${HOOK}" ]]; then
+      mv "${ROOT}/${file}" "${BATS_TEST_TMPDIR}/gone"
+      run_hook "$(build_event Bash '{"command":"make"}')"
+      [[ "${status}" -eq 0 && -z "${output}" ]] || {
+        echo "${file} is gone: exit ${status}, stdout '${output}'"
+        return 1
+      }
+    fi
+    cp -p "${BATS_TEST_TMPDIR}/intact" "${ROOT}/${file}"
+  done <<<"$(get_loaded_files)"
+}
+
+@test "every file the hook loads or runs is named by its own path, and none is the monitor's" {
+  run get_loaded_files
+  [[ "${status}" -eq 0 && "${output}" != *monitor/* ]] || {
+    echo "${output}"
+    return 1
+  }
+  # one the hook names itself, and one only a loaded file names
+  [[ $'\n'"${output}"$'\n' == *$'\n'hooks/lib/session-kind.sh$'\n'* && $'\n'"${output}"$'\n' == *$'\n'scripts/lib/path-guard.sh$'\n'* ]] || {
+    echo "${output}"
+    return 1
+  }
+}
+
+@test "a load that does not name its file is told by its line" {
+  local line
+  mkdir -p "${BATS_TEST_TMPDIR}/tree/hooks"
+  GA="${BATS_TEST_TMPDIR}/tree"
+  # shellcheck disable=SC2016  # lines of a hook, never expanded here
+  for line in 'source "${LIB}"' '[[ -r x ]] || source ./x.sh' '. "$1"' 'if true; then source "$(get_path)"; fi'; do
+    printf '#!/bin/bash -p\n%s\n' "${line}" >"${GA}/${HOOK}"
+    run get_loaded_files
+    [[ "${status}" -eq 1 && "${output}" == *"unresolved load in ${HOOK}: "* ]] || {
+      echo "'${line}' passed: ${output}"
+      return 1
+    }
+  done
+}
