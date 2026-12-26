@@ -47,7 +47,7 @@ Usage:
 
 Inside a lease of the same lock a call goes at once. A second lock beside a held one is refused.
 The command of run gets the caller's environment, except exported variables of a name the script's own files set:
-apply_lock_acquired, PROJECT_GUARD_*, _GA_LINE_* and _GA_WAIT_*.
+apply_lock_acquired, IFS, PROJECT_GUARD_*, _GA_LINE_* and _GA_WAIT_*, and SECONDS with some versions of bash.
 
 Exit status: 0 done, for ask: free · ${_GA_WAIT_EXIT_HELD} ask: held · ${_GA_WAIT_EXIT_USAGE} usage · ${_GA_WAIT_EXIT_UNREADABLE} the line, a record, the
 process table or a library cannot be read · ${_GA_WAIT_EXIT_CALLER_GONE} the caller ended · ${_GA_WAIT_EXIT_RAN_OUT} the wait ran out, nothing was started ·

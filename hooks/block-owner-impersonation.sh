@@ -55,16 +55,29 @@
 # carries such a file inside a directory are not read, and nothing here makes the three files
 # unwritable. Nor is the lock folder below a folder the command names alone (a find with -delete or a
 # move of the whole data folder).
-# Any project may have a folder called data, leases or entries, so a glob for the lock folder that neither starts with
-# ga-w nor ends in -waiting-line counts in two cases only:
-#   · its own path has it behind a value and data/ ("${ROOT}"/data/*/leases/x), or one folder below a hidden glob that
-#     fits the install's name (~/.*/data/*/leases/x)
-#   · the command, or the folder the call starts in, names the install or its data root. These name it, the path of
-#     ga-wait.sh left out: .glass anywhere; .g, .gl, .gla or .glas with a wildcard right behind it; a word that starts
-#     with GA_ROOT or GA_DATA_ROOT; the data root's absolute path, as set or as it lies
-# Every other spelling passes, though it leads there: with ~/atrium-data as the data root, that path behind ~/ or $HOME/
-# or from the home folder (rm ~/atrium-data/data/*/leases/x); a cd to another glob (cd ~/.*/data && rm */leases/x), to a
-# variable or to a link to the install.
+# Any project may have a folder called data, leases or entries, so where a glob for the lock folder stands in its path
+# decides whether it is refused. The path is read as written, a .. as a part like any other. The glob counts
+#   · anywhere, when it starts with ga-waiti or ends in -waiting-line
+#   · right ahead of leases or entries, right behind data/ or a value and at the start of a path, when it starts with
+#     ga-w
+#   · right ahead of leases or entries and right behind data/, when it starts otherwise, and that in two cases only:
+#       - the part two ahead of it is a hidden glob that fits the install's name (~/.*/data/*/leases/x), or a value with
+#         data/ in between ("${ROOT}"/data/g*); there one of wildcards alone counts only right ahead of leases or entries
+#       - the command, or the folder the call starts in, names the install or its data root. These name it, the path of
+#         ga-wait.sh left out (names_harness says where): .glass anywhere; .g, .gl, .gla or .glas behind a slash or a
+#         blank, with a wildcard right behind it; a word that starts with GA_ROOT or GA_DATA_ROOT; the data root's
+#         absolute path, letter for letter as set or with every link in it resolved
+# Every other glob passes, though it leads there:
+#   · behind a cd into the data folder, or in a call that starts there, one that does not start with ga-w and has no
+#     leases or entries right behind it: cd ~/.glass-atrium/data && mv g* /tmp/x
+#   · one with a .. where data/ or the value would have to stand: mv ~/.glass-atrium/data/logs/../ga-w* /tmp/x ·
+#     rm "${ROOT}"/x/../data/*/leases/x
+#   · one of wildcards alone behind a value and data/, with no leases or entries right behind it:
+#     mv "${ROOT}"/data/* /tmp/x
+#   · one behind a ${...} with a brace inside it, which is not read as a value: rm "${A:-${B}}"/data/*/leases/x
+#   · with ~/atrium-data as the data root, one in that path behind ~/ or $HOME/ or from the home folder:
+#     rm ~/atrium-data/data/*/leases/x
+#   · one behind a cd to another glob (cd ~/.*/data && rm */leases/x), to a variable or to a link to the install
 # Where the three files are used, the port pin and the trust list count only as a regular file of the
 # user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
 # reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
@@ -273,8 +286,10 @@ starts_in_line() {
 }
 
 # Whether the command or the call's working directory names the install or its data root, by one of the names the header
-# lists. The wait command's own path is left out: every project calls it by the install's folder. As a part of another
-# path, or inside a $( ) that takes its folder, it still counts.
+# lists. The wait command's own path, by which every project calls it, is left out where a blank, a line end, ; | & or
+# the end of the text stands right behind it. So it still counts as a part of another path, and inside a $( ) whose
+# closing parenthesis stands right behind it, $(dirname <path>); with a blank behind it, $(dirname <path> 2>/dev/null),
+# it is left out there too.
 names_harness() {
   local text root="${HOOK_DATA_DIR:-}"
   text="$(printf '%s\n' "${FLAT_BARE}" \
@@ -289,9 +304,12 @@ names_harness() {
   matches_flat '\.glass|(^|[/[:space:]])\.g(l(as?)?)?[*?[]|(^|[^a-z0-9_])ga_(data_)?root' "${text}"
 }
 
-# Whether a glob of the command can stand for the waiting line's folder. Read are the paths with a glob in them, their
-# slashes joined, part by part; the shell's own matching says which part the folder's name fits. A $ is left where a
-# ${...} or a $(...) ends ahead of a slash, so that a path behind a value is not read as one from the disk's root.
+# Whether a glob of the command can stand for the waiting line's folder; the header lists the spellings that pass. Read
+# are the paths with a glob in them that also have a wildcard or a g right behind data/, a part that starts with ga-w, or
+# leases or entries as a part behind another one: a g* or a * alone is not read, whatever folder the call is in. Their
+# slashes are joined and they are judged part by part, a .. never resolved; the shell's own matching says which part the
+# folder's name fits. A $ is left where a ${...} or a $(...) ends ahead of a slash, so that a path behind a value is not
+# read as one from the disk's root; a ${...} with a brace inside it, "${A:-${B}}"/, leaves none and is no value here.
 names_line_by_glob() {
   local paths path root before i parts
   [[ "${FLAT_BARE}" == *[*?[]* ]] || return 1
