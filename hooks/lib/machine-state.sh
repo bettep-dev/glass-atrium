@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# machine-state.sh — how loaded this machine is: fresh readings of it, and the one decision that turns
-# readings into a state with its reason. The decision sees readings and settings only, never who asks.
+# machine-state.sh — how loaded this machine is: fresh readings of it, the one decision that turns readings
+# into a state with its reason, and the one view of the agents that run on it. The decision sees readings and
+# settings only, never who asks.
 # A record is one line of key=value words, the last word of a key counting. A reading is a number, `failed`
 # (not read, or no number) or `absent` (this system has no such sign); percents are whole, rounded down.
 # Declaration-only. The sourcing script loads hook-utils.sh first (its data folder, its scripts/lib path and
@@ -326,4 +327,69 @@ function get_cpu_state() {
 # The load is in the record and decides nothing. A reading that failed is named in the reason and never counts as strain.
 machine_get_state() {
   LC_ALL=C awk -v settings="$1" "${_MACHINE_STATE_AWK}"
+}
+
+# Type and builder rule of each agent: the type comes from spawn_type.py when it is counted, since the file that
+# names a teammate's type may not exist at its start. Until a type is known the agent counts as a builder; so does
+# every built-in type but the few that never edit.
+# shellcheck disable=SC2016  # python program text
+readonly _MACHINE_AGENTS_PY='
+import importlib.util, json, os, sys
+
+NOT_BUILDERS = ("web-fetch", "Explore", "Plan", "claude-code-guide")
+
+spec = importlib.util.spec_from_file_location("spawn_type", sys.argv[1])
+spawn_type = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(spawn_type)
+registry = spawn_type.get_registry_agents(None) or {}
+own_profile = os.path.realpath(spawn_type.get_config_dir())
+
+
+def read_marker(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read(16384).split("\n")
+    except OSError:
+        return None
+    return dict(line.split("=", 1) for line in lines if "=" in line)
+
+
+def is_builder(found):
+    if found.agent_type in registry:
+        return registry[found.agent_type].get("rules", {}).get("scope") == "scoped/scope-dev.md"
+    return found.discarded not in NOT_BUILDERS
+
+
+def get_agent(path, marker):
+    agent_id, session, transcript = os.path.basename(path), marker.get("session", ""), marker.get("transcript", "")
+    found = spawn_type.resolve(marker.get("type", ""), agent_id, session, transcript)
+    profile = transcript.partition("/projects/")[0] if "/projects/" in transcript else ""
+    started = marker.get("started", "")
+    return {
+        "id": agent_id, "type": found.agent_type or None, "name": found.name or None,
+        "is_builder": is_builder(found), "session": session or None, "project": marker.get("project") or None,
+        "profile": profile or None, "is_here": os.path.realpath(profile) == own_profile if profile else None,
+        "started": int(started) if started.isdigit() else None,
+    }
+
+
+paths = sorted(line for line in sys.stdin.read().split("\n") if line)
+agents = [get_agent(path, marker) for path, marker in ((path, read_marker(path)) for path in paths) if marker is not None]
+print(json.dumps({
+    "live": len(agents),
+    "builders": sum(agent["is_builder"] for agent in agents),
+    "here": sum(agent["is_here"] is True for agent in agents),
+    "elsewhere": sum(agent["is_here"] is False for agent in agents),
+    "unknown": sum(agent["is_here"] is None for agent in agents),
+    "list": agents,
+}))'
+
+# The live agents of every session and profile of this install as one JSON object: how many, how many of them
+# builders, how many in the profile of the caller, in another one and in none that is known, then one entry
+# each. rc 1 = the markers or their types cannot be read.
+machine_get_agents() {
+  local markers
+  # shellcheck disable=SC2310  # its status 1 is passed on
+  markers="$(hook_find_live_children)" || return 1
+  python3 -I -S -c "${_MACHINE_AGENTS_PY}" "${_MACHINE_STATE_DIR}/spawn_type.py" <<<"${markers}" || return 1
 }
