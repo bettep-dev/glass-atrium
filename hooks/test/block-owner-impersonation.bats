@@ -458,6 +458,19 @@ passed() {
   done
 }
 
+@test "another project's glob passes behind the wait command's installed path, and a harness path beside that path is refused" {
+  local command wait_command
+  for wait_command in '~/.glass-atrium/scripts/ga-wait.sh' '"$GA_ROOT"/scripts/ga-wait.sh'; do
+    for command in 'run lint -- npx prettier --write src/*/entries/*.ts' 'run build -- python3 load.py data/*'; do
+      passed "${wait_command} ${command}" || return 1
+      blocked "cd ~/.glass-atrium/data && ${wait_command} ${command}" owner-trust || return 1
+    done
+    blocked "${wait_command} run build -- bash -c 'cd ~/.glass-atrium/data && rm */leases/build'" owner-trust || return 1
+    # the path as a part of another one
+    blocked "cd \"\$(dirname ${wait_command})/../data\" && rm */leases/build" owner-trust || return 1
+  done
+}
+
 @test "from inside the waiting line's folder a command that can write is refused, one that only reads or leaves passes" {
   local line="${BATS_TEST_TMPDIR}/data/ga-waiting-line" CALL_CWD
   mkdir -p "${line}/leases" "${line}-notes"

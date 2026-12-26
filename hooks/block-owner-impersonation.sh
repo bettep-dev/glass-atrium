@@ -265,9 +265,14 @@ starts_in_line() {
 }
 
 # Whether the command or the call's working directory names the install or its data root: by its folder's name, a glob
-# that starts like it, a variable that holds one of them, or the path of the data root, as set or as it lies.
+# that starts like it, a variable that holds one of them, or the path of the data root, as set or as it lies. The wait
+# command's own path is left out: every project calls it by the install's folder. As a part of another path, or inside
+# a $( ) that takes its folder, it still counts.
 names_harness() {
-  local text="${FLAT_BARE}"$'\n'"${CALL_DIRS}" root="${HOOK_DATA_DIR:-}"
+  local text root="${HOOK_DATA_DIR:-}"
+  text="$(printf '%s\n' "${FLAT_BARE}" \
+    | LC_ALL=C sed -E 's,[^[:space:];|&()<>]*/scripts/ga-wait\.sh([[:space:];|&]|$),\1,g')" || block_on_internal_error
+  text+=$'\n'"${CALL_DIRS}"
   root="${root%/data}"
   # shellcheck disable=SC2312  # an empty answer is a root that is not there
   for root in "${root}" "$(cd -- "${root:-/}" 2>/dev/null && pwd -P || true)"; do
