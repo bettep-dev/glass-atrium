@@ -18,11 +18,20 @@ readonly _GA_LINE_HOST_PATTERN='^claude([.]exe)?$|^claude |/claude([.]exe)?$|/cl
 
 # Reads the processes $@ in one call into _GA_LINE_PROCESSES, one "<number> <user> <state> <start> <program>" line each.
 # The caller's own number is among $@: its line is the proof that the table could be read (line_process_find).
-line_process_load() {
-  local IFS=' '
+line_process_load() { line_process_load_columns uid "$@"; }
+
+# As line_process_load, for a caller that may read a process's state and start alone: the number stands in for the
+# user, and the program is empty.
+line_process_load_state() { line_process_load_columns pid "$@"; }
+
+# $1 = the column in the user's place: uid, which brings the program along, or pid, which does not.
+line_process_load_columns() {
+  local IFS=' ' columns=(-o pid= -o "$1=" -o stat= -o lstart=)
+  [[ "$1" == pid ]] || columns+=(-o comm=)
+  shift
   _GA_LINE_PROCESS_ASKED=" $* "
   # shellcheck disable=SC2312  # a failed ps leaves no line of this process, which reads as unknown
-  _GA_LINE_PROCESSES="$(LC_ALL=C TZ=UTC0 ps -A -o pid= -o uid= -o stat= -o lstart= -o comm= 2>/dev/null \
+  _GA_LINE_PROCESSES="$(LC_ALL=C TZ=UTC0 ps -A "${columns[@]}" 2>/dev/null \
     | LC_ALL=C awk -v asked="${_GA_LINE_PROCESS_ASKED}" 'index(asked, " " $1 " ") && NF >= 8 {
         name = $9
         for (i = 10; i <= NF; i++) name = name " " $i

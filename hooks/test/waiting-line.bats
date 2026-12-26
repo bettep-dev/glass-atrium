@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
 # waiting-line.bats — the waiting line behind named locks: its folder (hooks/lib/line-store.sh), the check of a
-# holder's process (hooks/lib/line-process.sh) and the command that takes a lock (scripts/ga-wait.sh).
+# holder's process (hooks/lib/line-process.sh) and the command that takes a lock or looks at a process by its number
+# (scripts/ga-wait.sh).
 #
 # Hermetic: HOME and the data root of every test lie under its own temp folder, and setup takes away the marks of a
 # session, inside which neither is read. The tests that ask for the account's real folder read its path only.
@@ -638,4 +639,120 @@ copy_command() {
   [ "${status}" -eq 0 ] && [ -e "${entry}" ] || { echo "${status}: ${output}"; return 1; }
   kill -CONT "${first}"
   until_true test -e "${BASE}/first"
+}
+
+# ── a process by its number ──
+
+# Runs the by-number form with the arguments behind $3 and checks its exit status $1 and its whole output $2.
+check_pid_answer() {
+  local want_status="$1" want_output="$2"
+  shift 2
+  run "$@"
+  [ "${status}" -eq "${want_status}" ] && [ "${output}" = "${want_output}" ] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "a process asked for by its number is running until it ends, and one not collected has ended" {
+  local running parent child
+  start env -i /bin/sleep 120
+  running="${STARTED_PID}"
+  check_pid_answer 1 $'pid='"${running}"$'\nstate=running' "${CMD}" pid "${running}" || return 1
+  kill -9 "${running}"
+  until_true is_gone "${running}" || return 1
+  check_pid_answer 0 $'pid='"${running}"$'\nstate=ended' "${CMD}" pid "${running}" || return 1
+
+  start env -i "$(command -v python3)" -I -S -c 'import os, sys, time
+child = os.spawnv(os.P_NOWAIT, "/bin/sleep", ["sleep", "0"])
+open(sys.argv[1] + ".tmp", "w").write(str(child))
+os.rename(sys.argv[1] + ".tmp", sys.argv[1])
+time.sleep(120)' "${BASE}/child.pid"
+  until_true test -s "${BASE}/child.pid" || return 1
+  child="$(cat "${BASE}/child.pid")"
+  until_true bash -c '[[ "$(ps -o stat= -p "$1")" == *Z* ]]' _ "${child}" || return 1
+  check_pid_answer 0 $'pid='"${child}"$'\nstate=ended' "${CMD}" pid "${child}"
+}
+
+@test "another user's process is running, a number nobody has is ended, and neither needs the line's folder" {
+  [ "$(id -u)" -ne 0 ] || skip "process 1 is the user's own"
+  export GA_DATA_ROOT=relative/root
+  check_pid_answer 1 $'pid=1\nstate=running' "${CMD}" pid 1 || return 1
+  check_pid_answer 0 $'pid=999999999\nstate=ended' "${CMD}" pid 999999999
+}
+
+@test "with a process table that cannot be read a process is unknown, asked for or waited for" {
+  make_tool ps 'echo raw-error >&2; exit 1'
+  export PATH="${BASE}/bin:${PATH}"
+  check_pid_answer 69 $'pid=1\nstate=unknown' "${CMD}" pid 1 || return 1
+  run "${CMD}" pid --max-wait 60 1
+  [ "${status}" -eq 69 ] && [[ "${output}" =~ ^pid=1$'\n'state=unknown$'\n'waited=[0-9]+$ ]] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "what is no single process number is refused and not repeated" {
+  local row name
+  local -a rows=(
+    "nothing|" "a word|hidden-word" "zero|0" "a leading zero|0123" "a sign|-5" "a fraction|1.5" "a blank inside|12 34"
+    "a line break inside|12"$'\n'"34" "too long a number|1234567890" "a search text|^sleep"
+  )
+  for row in "${rows[@]}"; do
+    name="${row%%|*}"
+    run "${CMD}" pid "${row#*|}"
+    [ "${status}" -eq 64 ] && [ "${#lines[@]}" -eq 1 ] || { echo "accepted: ${name}: ${status}: ${output}"; return 1; }
+    [ -z "${row#*|}" ] || [[ "${output}" != *"${row#*|}"* ]] || { echo "repeated: ${name}: ${output}"; return 1; }
+  done
+  for row in 1 999999999; do
+    run "${CMD}" pid "${row}"
+    [ "${status}" -ne 64 ] || { echo "refused: ${row}: ${output}"; return 1; }
+  done
+  run "${CMD}" pid
+  [ "${status}" -eq 64 ] || { echo "no argument: ${status}: ${output}"; return 1; }
+  run "${CMD}" pid 41 42
+  [ "${status}" -eq 64 ] || { echo "two numbers: ${status}: ${output}"; return 1; }
+  run "${CMD}" pid --max-wait 5
+  [ "${status}" -eq 64 ] || { echo "a limit alone: ${status}: ${output}"; return 1; }
+  run "${CMD}" pid --max-wait soon 41
+  [ "${status}" -eq 64 ] || { echo "a limit in words: ${status}: ${output}"; return 1; }
+  run "${CMD}" pid --session s1 41
+  [ "${status}" -eq 64 ] || { echo "an option of the locks: ${status}: ${output}"; return 1; }
+}
+
+@test "a wait for a process returns once it ends and says how long it waited" {
+  local child waiter
+  start env -i /bin/sleep 120
+  child="${STARTED_PID}"
+  # the child ends only after a look that still found it
+  make_tool ps 'table="$('"$(command -v ps)"' "$@")"; printf "%s\n" "${table}"; : >"${LOOKED}"'
+  PATH="${BASE}/bin:${PATH}" LOOKED="${BASE}/looked" "${CMD}" pid --max-wait 60 "${child}" >"${BASE}/wait.out" 2>&1 3>&- &
+  waiter=$!
+  STARTED+=("${waiter}")
+  until_true test -e "${BASE}/looked" || return 1
+  kill -9 "${child}"
+  status=0
+  wait "${waiter}" || status=$?
+  output="$(cat "${BASE}/wait.out")"
+  [ "${status}" -eq 0 ] && [[ "${output}" =~ ^pid=${child}$'\n'state=ended$'\n'waited=[1-9][0-9]*$ ]] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "a wait for a process ends at its limit with a status of its own, and the process runs on" {
+  start env -i /bin/sleep 120
+  check_pid_answer 75 $'pid='"${STARTED_PID}"$'\nstate=running\nwaited=limit reached' "${CMD}" pid --max-wait 1 "${STARTED_PID}" || return 1
+  check_pid_answer 75 $'pid='"${STARTED_PID}"$'\nstate=running\nwaited=limit reached' "${CMD}" pid --max-wait 0 "${STARTED_PID}" || return 1
+  ! is_gone "${STARTED_PID}"
+}
+
+@test "a number that belongs to another process by the end of a wait has ended" {
+  copy_command
+  # each look finds the number with a later start
+  printf '%s\n' 'line_process_set_exact_start() { printf . >>"${LOOKS}"; _GA_LINE_PROCESS_START="$(wc -c <"${LOOKS}")"; }' \
+    >>"${TREE}/hooks/lib/line-process.sh"
+  start env -i /bin/sleep 120
+  run env LOOKS="${BASE}/looks" "${TREE}/scripts/ga-wait.sh" pid --max-wait 30 "${STARTED_PID}"
+  [ "${status}" -eq 0 ] && [[ "${output}" == *"state=ended"* ]] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "the by-number form reads a process's state and start alone and shows nothing of it" {
+  : >"${BASE}/hidden-argument"
+  start env -i HIDDEN=hidden-value /usr/bin/tail -f "${BASE}/hidden-argument"
+  make_tool ps 'printf "%s\n" "$@" >>"${ASKED}"; exec '"$(command -v ps)"' "$@"'
+  check_pid_answer 1 $'pid='"${STARTED_PID}"$'\nstate=running' \
+    env PATH="${BASE}/bin:${PATH}" ASKED="${BASE}/asked" "${CMD}" pid "${STARTED_PID}" || return 1
+  [ -s "${BASE}/asked" ] && ! grep -vxE -e '-A|-o|(pid|stat|lstart)=' "${BASE}/asked"
 }
