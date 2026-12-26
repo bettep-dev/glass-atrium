@@ -13,6 +13,14 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- A session can ask how loaded this machine is: `scripts/machine-state.sh`
+  answers free, busy, full or under strain, with the reason, every reading, free
+  disk space and the live agents of all sessions and profiles, as text or with
+  `--json`; `--log` writes the readings every ten seconds, one run at a time,
+  and ends after a day.
+  An agent that a restart cut off no longer counts as live, there or in the note
+  at a main-session commit. The limits are the new `[load_limit]` table of
+  `config.toml`; nothing is held or refused.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
