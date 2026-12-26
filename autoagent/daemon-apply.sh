@@ -326,13 +326,13 @@ for tool in git python3 jq; do
 done
 
 # ga_realpath — resolve a (possibly facade-symlink) path to its real GA path.
-# Two consumers: (a) PG stores facade paths (~/.claude/agents/X.md → symlink);
+# Three consumers: (a) PG stores facade paths (~/.claude/agents/X.md → symlink);
 # the git-free transaction captures the before-image of, and atomically restores,
 # the REAL file (~/.glass-atrium/agents/X.md), so the loop resolves the symlink
-# first. (b) SELF-path resolution (SCRIPT_DIR below). In a standalone repo (no
-# symlink) realpath is an identity, so this is a no-op there. python3
-# os.path.realpath is the portable idiom — realpath(1)/readlink -f are not on
-# the stock-macOS baseline.
+# first. (b) SELF-path resolution (SCRIPT_DIR below). (c) AGENTS_DIR, after the
+# CLI parse. In a standalone repo (no symlink) realpath is an identity, so this
+# is a no-op there. python3 os.path.realpath is the portable idiom —
+# realpath(1)/readlink -f are not on the stock-macOS baseline.
 ga_realpath() {
     python3 -I -S -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
 }
@@ -682,6 +682,10 @@ assert_approve_token
 # <GIT_ROOT>/<GIT_PATHSPEC> == AGENTS_DIR by construction, so the apply targets
 # the agents dir whether or not it lives inside a git repo. dirname/basename
 # handle a trailing slash correctly (parameter expansion would not).
+#
+# AGENTS_DIR is resolved first: verify_target_in_agents holds a resolved target
+# against it, and `git apply` refuses a --directory that is itself a symlink.
+AGENTS_DIR="$(ga_realpath "${AGENTS_DIR}")"
 GIT_ROOT="$(dirname -- "${AGENTS_DIR}")"
 GIT_PATHSPEC="$(basename -- "${AGENTS_DIR}")/"
 
@@ -1695,18 +1699,13 @@ assert_approval_tier() {
     exit 28
 }
 
-# verify_target_in_agents — sanity check: target_file MUST live under agents_dir.
+# verify_target_in_agents — sanity check: target_file MUST live under AGENTS_DIR.
+# Both sides are ga_realpath results — a link on one side alone would never match.
 verify_target_in_agents() {
-    local target="$1"
-    local agents_root
-    agents_root="$(cd "${AGENTS_DIR}" && pwd)"
-    # Resolve via the shared ga_realpath helper (readlink -f is GNU-only; the
-    # helper's python realpath is the same symlink resolution the git-free
-    # transaction target uses at GIT_TARGET).
     local target_real
-    target_real="$(ga_realpath "${target}")"
+    target_real="$(ga_realpath "$1")"
     case "${target_real}" in
-        "${agents_root}"/*) return 0 ;;
+        "${AGENTS_DIR}"/*) return 0 ;;
         *) return 1 ;;
     esac
 }

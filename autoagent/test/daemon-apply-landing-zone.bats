@@ -25,6 +25,10 @@
 #   decoy file header        → a stray leading `+++ b/<target>` line ahead of a header
 #                            pair naming a SIBLING → REJECT (foreign_target); target
 #                            and sibling both byte-unchanged
+#   containment              → the row's target and the agents folder are compared
+#                            resolved: a folder reached through a link still ACCEPTS
+#                            its own files; a target outside it → REJECT
+#                            (target_outside_agents) + byte-unchanged
 #
 # GIT-FREE MODEL (P1-T2): the daemon no longer wraps applies in git commits. The
 # transaction is a before-image copy + `git apply --recount` (which lands a unified
@@ -182,7 +186,7 @@ setup_file() {
 
 setup() {
   [[ -f "${REAL_SCRIPT}" ]] || skip "daemon-apply.sh not found: ${REAL_SCRIPT}"
-  # pwd -P resolves /var -> /private/var so the realpath containment check passes.
+  # Link-free root: the only links in a case are the ones it makes.
   WORK="$(ga_mktemp_dir_resolved -t daemon-apply-lz-bats.XXXXXX)"
   AGENTS="${WORK}/agents" # PLAIN dir — the git-free daemon needs NO repo here.
   REPORTS="${WORK}/reports"
@@ -642,6 +646,94 @@ applied_log_path() {
   grep -q '"verdict":"foreign_target"' "$(applied_log_path)"
   cmp -s "${PRISTINE_SNAPSHOT}" "${AGENTS}/probe.md"
   cmp -s "${WORK}/sibling.snapshot" "${AGENTS}/sibling.md"
+}
+
+# ---------------------------------------------------------------------------
+# containment → the row's target against the agents folder, both resolved
+# ---------------------------------------------------------------------------
+
+CONTAINMENT_DIFF='--- a/probe.md
++++ b/probe.md
+@@ -5,2 +5,3 @@
+ editable goal line one
++inserted editable line
+ editable goal line two'
+
+# build_containment_tree — the agents folder ${WORK}/real/agents, also reached through a linked
+# parent (linked/agents) and through a link to the folder itself (agents-link). The same probe.md
+# stands in a folder whose name extends the agents folder's and in one elsewhere, which a link
+# inside the agents folder leads to.
+build_containment_tree() {
+  local dir
+  for dir in real/agents real/agents-other elsewhere; do
+    mkdir -p -- "${WORK}/${dir}"
+    printf '%s\n' '# Probe Agent' '' '## Goal' '<!-- EDITABLE:BEGIN -->' \
+      'editable goal line one' 'editable goal line two' \
+      '<!-- EDITABLE:END -->' >"${WORK}/${dir}/probe.md"
+  done
+  ln -s "${WORK}/real" "${WORK}/linked"
+  ln -s "${WORK}/real/agents" "${WORK}/agents-link"
+  ln -s "${WORK}/elsewhere/probe.md" "${WORK}/real/agents/leaves.md"
+  snapshot_pristine "${WORK}/real/agents/probe.md"
+}
+
+# run_containment_row AGENTS TARGET — apply CONTAINMENT_DIFF to TARGET with AGENTS as the agents
+# folder (both relative to WORK), into an applied log of its own.
+run_containment_row() {
+  AGENTS="${WORK}/$1"
+  REPORTS="$(mktemp -d "${WORK}/reports.XXXXXX")"
+  write_proposal_row "${WORK}/$2" "probe-containment" "${CONTAINMENT_DIFF}"
+  run_apply
+}
+
+@test "a proposal lands when the agents folder is reached through a link, whichever way its target is spelled" {
+  local row name agents target
+  local rows=(
+    'linked parent|linked/agents|linked/agents/probe.md'
+    'linked parent, target by its real path|linked/agents|real/agents/probe.md'
+    'folder itself linked|agents-link|agents-link/probe.md'
+  )
+  build_containment_tree
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name agents target <<<"${row}"
+    cp -- "${PRISTINE_SNAPSHOT}" "${WORK}/real/agents/probe.md"
+    run_containment_row "${agents}" "${target}"
+
+    [[ "${status}" -eq 0 ]] \
+      && grep -q '"status":"applied"' "$(applied_log_path)" \
+      && grep -q 'inserted editable line' "${WORK}/real/agents/probe.md" || {
+      printf '%s: status=%s\n%s\n' "${name}" "${status}" "${output}"
+      cat -- "$(applied_log_path)"
+      return 1
+    }
+  done
+}
+
+@test "a target outside the agents folder is refused (target_outside_agents) however the folder is reached; no file changes" {
+  local row agents target file
+  local rows=('missing/agents|elsewhere/probe.md')
+  # Elsewhere, through a link that leaves the folder, and in a folder whose name extends its own.
+  for agents in real/agents linked/agents agents-link; do
+    rows+=("${agents}|elsewhere/probe.md" "${agents}|${agents}/leaves.md" "${agents}|real/agents-other/probe.md")
+  done
+  build_containment_tree
+  for row in "${rows[@]}"; do
+    IFS='|' read -r agents target <<<"${row}"
+    run_containment_row "${agents}" "${target}"
+
+    [[ "${status}" -eq 9 ]] \
+      && grep -q '"status":"reject","reason":"target_outside_agents"' "$(applied_log_path)" || {
+      printf 'agents=%s target=%s: status=%s\n%s\n' "${agents}" "${target}" "${status}" "${output}"
+      cat -- "$(applied_log_path)"
+      return 1
+    }
+    for file in real/agents real/agents-other elsewhere; do
+      cmp -- "${PRISTINE_SNAPSHOT}" "${WORK}/${file}/probe.md" || {
+        printf 'agents=%s target=%s: %s changed\n' "${agents}" "${target}" "${file}/probe.md"
+        return 1
+      }
+    done
+  done
 }
 
 # ---------------------------------------------------------------------------
