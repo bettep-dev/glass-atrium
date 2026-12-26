@@ -185,7 +185,8 @@ done
 
 # A truncated/killed subagent never fires SubagentStop, so its marker is never
 # removed. Sweep anything older than the TTL before counting — best-effort, and a
-# sweep failure only makes the note noisier, never wrong in the blocking direction.
+# sweep failure only makes the note noisier, never wrong in the blocking direction. A marker from before the last
+# boot is kept longer and not counted (hook_find_stale_live_children): it names an agent the restart cut off.
 # The files of lib/open-stop.sh go with them: past the same TTL no open stop is listed any more.
 sweep_stale_markers() {
   local marker
@@ -194,7 +195,11 @@ sweep_stale_markers() {
     if ga_guard_path "${marker}"; then
       rm -f -- "${marker:?}"
     fi || true
-  done < <(find "${LIVE_CHILD_DIR}" "${OPEN_STOP_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" -print0 2>/dev/null || true)
+  done < <(
+    # shellcheck disable=SC2312  # best-effort: a store it cannot read lists nothing
+    hook_find_stale_live_children
+    find "${OPEN_STOP_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" -print0 2>/dev/null || true
+  )
 }
 
 # SC2310: hook_is_subagent and the drain_after reader yield verdicts — set -e disable under `if` intended.

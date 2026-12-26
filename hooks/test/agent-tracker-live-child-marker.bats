@@ -58,6 +58,29 @@ fire_on_sandbox() {
   [[ -f "${MARKER_DIR}/${AID}" ]] || { echo "marker absent: ${MARKER_DIR}/${AID}" >&2; return 1; }
 }
 
+@test "the marker a Start writes holds what the event says of the agent, one line a value" {
+  local payload before wanted
+  before="$(date +%s)"
+  payload="$(jq -n --arg a "${AID}" '{hook_event_name:"SubagentStart", agent_id:$a, agent_type:"mate\nstarted=1",
+    session_id:"S1", cwd:"/work/my project", transcript_path:"/home/u/.claude-two/projects/p/S1.jsonl"}')"
+  run bash -c 'printf "%s" "$1" | GA_DATA_ROOT="$2" PGHOST="/nonexistent-socket-xyzzy" bash "$3" 2>&1' \
+    _ "${payload}" "${GA_DATA}" "${HOOK_SH}"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  wanted=$'type=mate started=1\nsession=S1\nproject=/work/my project\ntranscript=/home/u/.claude-two/projects/p/S1.jsonl'
+  [[ "$(sed '$d' "${MARKER_DIR}/${AID}")" == "${wanted}" ]] || { cat "${MARKER_DIR}/${AID}"; return 1; }
+  (($(sed -n '$s/^started=//p' "${MARKER_DIR}/${AID}") >= before)) || { cat "${MARKER_DIR}/${AID}"; return 1; }
+}
+
+@test "a marker written again with nothing said of the agent keeps what it holds and gets a new time" {
+  fire "SubagentStart" "${AID}"
+  touch -t 202001010000 "${MARKER_DIR}/${AID}"
+  GA_DATA_ROOT="${GA_DATA}" bash -c 'source "$1" && hook_set_live_child_marker "$2" && hook_set_live_child_marker bare' \
+    _ "${BATS_TEST_DIRNAME}/../hook-utils.sh" "${AID}" || return 1
+  grep -qx 'type=glass-atrium-dev-shell' "${MARKER_DIR}/${AID}" || { cat "${MARKER_DIR}/${AID}"; return 1; }
+  [[ -n "$(find "${MARKER_DIR}/${AID}" -mmin -5)" ]] || { echo "its time was not renewed"; return 1; }
+  [[ -f "${MARKER_DIR}/bare" && ! -s "${MARKER_DIR}/bare" ]] || { echo "an unknown agent has no empty marker"; return 1; }
+}
+
 @test "SubagentStop removes the marker its Start created" {
   fire "SubagentStart" "${AID}"
   [[ -f "${MARKER_DIR}/${AID}" ]] || return 1
