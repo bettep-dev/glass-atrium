@@ -182,11 +182,13 @@ describe("refusals leave the store as it was", () => {
       { name: "an agent with no tool", url: OPENED, body: { sessionId, promptId: randomUUID(), agent: SUBAGENT } },
       { name: "an end with no word on which agent", url: ENDED, body: { sessionId } },
       { name: "an end with an empty agent id", url: ENDED, body: { sessionId, agentId: "" } },
+      { name: "an end with an agent id holding a NUL", url: ENDED, body: { sessionId, agentId: "a\0b" } },
       { name: "an end naming a decision", url: ENDED, body: { sessionId, agentId: SUBAGENT.id, decision: "deny" } },
     ];
     for (const row of rows) {
       const response = await post(row.url, row.body);
-      assert.deepEqual([response.statusCode, response.json().error], [400, "invalid_input"], row.name);
+      // issues = the schema's own refusal; text only the database refuses answers the same 400 without them, after the work has run
+      assert.deepEqual([response.statusCode, response.json().error, Array.isArray(response.json().issues)], [400, "invalid_input", true], row.name);
     }
     assert.deepEqual(findReports(sessionId), held);
   });
