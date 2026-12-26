@@ -17,7 +17,7 @@ import "dotenv/config";
 
 import Fastify, { type FastifyInstance, type FastifyServerOptions, type LightMyRequestResponse } from "fastify";
 
-import type { Prisma } from "../src/generated/prisma/client.js";
+import { type Prisma, QueueItemWithdrawReason } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
@@ -1747,6 +1747,38 @@ describe("a permission prompt the monitor shows for a session", () => {
       assert.deepEqual([read.status, read.source, read.answer], [status, "monitor", { code: null, text: null }]);
       assert.deepEqual([response.statusCode, response.json().error, await getStatus(BigInt(itemId))], [409, "not_withdrawable", status], response.body);
       assert.match(response.json().reason, /^a permission prompt /);
+    });
+  }
+});
+
+describe("whether a session is told that an item of its own was withdrawn", () => {
+  const byOwner = { status: "withdrawn", ownerWithdrawnAt: new Date() } as const;
+  const rows: Record<QueueItemWithdrawReason, { isTold: boolean; item: Partial<Prisma.QueueItemUncheckedCreateInput> }> = {
+    monitor_request_gone: { isTold: true, item: decisionItem({ status: "withdrawn", isApprovalClass: true, secretRequestId: randomUUID() }) },
+    owner_removed: { isTold: true, item: { ...ownerMessageItem(), ...byOwner } },
+    owner_sent_on: { isTold: true, item: answeredDecisionItem(byOwner) },
+    prompt_closed: { isTold: false, item: { status: "withdrawn", promptReportId: randomUUID(), promptCalls: [] } },
+  };
+
+  for (const reason of Object.values(QueueItemWithdrawReason)) {
+    const { isTold, item } = rows[reason];
+    test(`${reason} ${isTold ? "is counted, wakes a wait, is claimed and takes one ack" : "is not counted, wakes nothing, is not claimed and takes no ack"}`, async () => {
+      const sessionId = trackSessionId();
+      const poll = { sessionId, pid: process.pid };
+      await send("POST", "/api/queue/sessions/register", registerBody(sessionId));
+      const itemId = await seedItem(sessionId, { ...item, withdrawReason: reason });
+
+      const registered = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+      const count = (await send("POST", "/api/queue/pending/count", poll)).json();
+      const claims: Claim[] = (await send("POST", "/api/queue/pending", { ...poll, wait: true })).json().items;
+      // no claim → an ack of a delivery row that no claim wrote
+      const msgId = claims[0]?.id.msg ?? (await seedDelivery(itemId));
+      const acked = (await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId })).json().result;
+      const { deliveredAt } = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: itemId }, select: { deliveredAt: true } });
+
+      const ids = isTold ? [Number(itemId)] : [];
+      assert.deepEqual([registered.noticeWaiting, count.noticeWaiting, count.answeredItemIds], [ids.length, ids.length, ids]);
+      assert.deepEqual([claims.map((claim) => claim.id.item), acked, deliveredAt !== null], [ids, isTold ? "first" : "already_handled", isTold]);
     });
   }
 });

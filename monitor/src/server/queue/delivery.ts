@@ -9,7 +9,7 @@ import type { Prisma, QueueItem, QueueItemStatus } from "../../generated/prisma/
 import { getPrisma } from "../db.js";
 import { logger } from "../logger.js";
 import { QueueRequestError } from "./errors.js";
-import { type LockedSession, type WaitingCount, getClaimableWhere, getWaitingCount, isNoticeDelivery, lockSession } from "./registry.js";
+import { type LockedSession, UNACKED_NOTICE_WHERE, type WaitingCount, getClaimableWhere, getWaitingCount, isNoticeDelivery, lockSession } from "./registry.js";
 import { secretRequests } from "./scan-approvals.js";
 
 export const PULL = {
@@ -163,7 +163,7 @@ function putWaitPoll(sessionId: string, nowMs: number): void {
 // A notice stays withdrawn → its first ack stamps it delivered (never claimable again) and settles that pull row
 async function ackNotice(tx: Prisma.TransactionClient, itemId: number, deliveryId: bigint, now: Date): Promise<AckResult> {
   const stamped = await tx.queueItem.updateMany({
-    where: { id: BigInt(itemId), withdrawReason: { not: null }, deliveredAt: null },
+    where: { id: BigInt(itemId), ...UNACKED_NOTICE_WHERE },
     data: { deliveredAt: now },
   });
   if (stamped.count === 0) return "already_handled";

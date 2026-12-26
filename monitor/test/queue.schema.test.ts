@@ -1,7 +1,7 @@
 // Owner queue tables (monitor.queue_*) guards, run by execution against the migrated test database.
 // CI builds that database with `prisma migrate deploy` over the whole chain → a squash that loses the raw-SQL CHECKs
 // or the resume partial unique index turns this red.
-// Every case runs in transactions that never commit → the test database keeps no queue rows; the migration case builds and drops a database of its own.
+// Every case runs in transactions that never commit → the test database keeps no queue rows; a case changing the schema builds and drops a database of its own.
 
 import test, { type TestContext, after, describe } from "node:test";
 import assert from "node:assert/strict";
@@ -18,6 +18,7 @@ import { Prisma, PrismaClient, QueueItemWithdrawReason } from "../src/generated/
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { PROMPT_LIMIT } from "../src/server/queue/permission-prompts.js";
 import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
+import { type ClaimableRead, getClaimableWhere, getWaitingCount } from "../src/server/queue/registry.js";
 import { RELAY_TEXT_MAX, registerBodySchema } from "../src/server/queue/schemas.js";
 import { assertTestDatabaseSelected } from "../src/server/test-db-guard.js";
 
@@ -26,6 +27,7 @@ class Rollback extends Error {}
 
 const SENT_AT = new Date("2026-11-09T08:10:00.000Z");
 const ACK_DEADLINE_AT = new Date("2026-11-09T08:12:00.000Z");
+const MIGRATIONS_DIR = fileURLToPath(new URL("../prisma/migrations", import.meta.url));
 
 after(async () => {
   await disconnectPrisma();
@@ -144,6 +146,35 @@ function getPostgresCause(error: Prisma.PrismaClientKnownRequestError): { code: 
     code: "originalCode" in cause ? cause.originalCode : undefined,
     message: "originalMessage" in cause ? cause.originalMessage : undefined,
   };
+}
+
+/** A new empty database, dropped when the test ends: `sql` runs whole migration files, `prisma` writes typed rows. */
+async function openOwnDatabase(t: TestContext): Promise<{ sql: Client; prisma: PrismaClient }> {
+  assertTestDatabaseSelected();
+  const url = new URL(process.env.DATABASE_URL ?? "");
+  const admin = new Client({ connectionString: url.href });
+  const name = `monitor_test_${randomUUID().replaceAll("-", "")}`;
+  url.pathname = `/${name}`;
+  const sql = new Client({ connectionString: url.href });
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href }) });
+  await admin.connect();
+  t.after(async () => {
+    await Promise.all([sql.end(), prisma.$disconnect()]);
+    await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+    await admin.end();
+  });
+  await admin.query(`CREATE DATABASE "${name}"`);
+  await sql.connect();
+  return { sql, prisma };
+}
+
+function getMigrationNames(): string[] {
+  return readdirSync(MIGRATIONS_DIR, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? [entry.name] : [])).sort();
+}
+
+/** One file per query → one transaction per file, as Prisma runs it. */
+async function applyMigrations(sql: Client, names: string[]): Promise<void> {
+  for (const name of names) await sql.query(readFileSync(`${MIGRATIONS_DIR}/${name}/migration.sql`, "utf8"));
 }
 
 /** Session + one decision item → the item id the delivery cases hang rows on. */
@@ -486,6 +517,29 @@ describe("monitor.queue_items withdraw reason", () => {
   }
 });
 
+describe("a withdraw reason this build does not know, as a later release may store", () => {
+  test("is neither counted nor claimed, beside a known one that is", async (t) => {
+    const { sql, prisma } = await openOwnDatabase(t);
+    await applyMigrations(sql, getMigrationNames());
+    const { sessionId } = await prisma.queueSession.create({ data: buildSession(41067), select: { sessionId: true } });
+    const create = (data: Prisma.QueueItemUncheckedCreateInput) => prisma.queueItem.create({ data, select: { id: true } });
+    const known = await create({ ...buildMessage(sessionId), status: "withdrawn", withdrawReason: "owner_removed", ownerWithdrawnAt: SENT_AT });
+    const unknown = await create({ ...buildReport(sessionId), status: "withdrawn" });
+    await sql.query(`ALTER TYPE "monitor"."QueueItemWithdrawReason" ADD VALUE 'later_reason'`);
+    await sql.query(`ALTER TABLE "monitor"."queue_items" DROP CONSTRAINT "queue_items_withdraw_reason_check"`);
+    await sql.query(`UPDATE "monitor"."queue_items" SET "withdraw_reason" = 'later_reason' WHERE "id" = $1`, [String(unknown.id)]);
+    const read = async (kind: ClaimableRead) => ({
+      count: await getWaitingCount(prisma, sessionId, new Date(), kind),
+      claimable: await prisma.queueItem.findMany({ where: await getClaimableWhere(prisma, sessionId, new Date(), kind), select: { id: true } }),
+    });
+
+    const [wake, plain] = [await read("wake"), await read("plain")];
+
+    const expected = { count: { answeredWaiting: 1, relayWaiting: 0, noticeWaiting: 1 }, claimable: [known] };
+    assert.deepEqual([wake, plain], [expected, expected]);
+  });
+});
+
 describe("monitor.queue_items permission prompt", () => {
   const SUBAGENT = { promptAgentId: "a0bb1d717c379c9b5", promptAgentType: "general-purpose" };
   const UNNAMED = { promptCalls: [] };
@@ -682,25 +736,6 @@ describe("the permission-prompt migration on a queue in use", () => {
   const PROMPT_MIGRATION = "20261226000000_add_queue_item_prompt";
   const EMPTY_PROMPT = { prompt_report_id: null, prompt_agent_id: null, prompt_agent_type: null, prompt_calls: null, prompt_confirmed_at: null };
 
-  /** A new empty database, dropped when the test ends: `sql` runs whole migration files, `prisma` writes typed rows. */
-  const openOwnDatabase = async (t: TestContext): Promise<{ sql: Client; prisma: PrismaClient }> => {
-    assertTestDatabaseSelected();
-    const url = new URL(process.env.DATABASE_URL ?? "");
-    const admin = new Client({ connectionString: url.href });
-    const name = `monitor_test_${randomUUID().replaceAll("-", "")}`;
-    url.pathname = `/${name}`;
-    const sql = new Client({ connectionString: url.href });
-    const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href }) });
-    await admin.connect();
-    t.after(async () => {
-      await Promise.all([sql.end(), prisma.$disconnect()]);
-      await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
-      await admin.end();
-    });
-    await admin.query(`CREATE DATABASE "${name}"`);
-    await sql.connect();
-    return { sql, prisma };
-  };
   /** One withdrawn item per reason stored before the migration, the item an answer was sent on as, and one still open. */
   const seedItems = async (prisma: PrismaClient): Promise<void> => {
     const { sessionId } = await prisma.queueSession.create({ data: buildSession(41066), select: { sessionId: true } });
@@ -717,15 +752,11 @@ describe("the permission-prompt migration on a queue in use", () => {
 
   test("accepts every removed, sent-on and request-gone item as it stands and leaves its prompt columns empty", async (t) => {
     const { sql, prisma } = await openOwnDatabase(t);
-    const dir = fileURLToPath(new URL("../prisma/migrations", import.meta.url));
-    // one file per query → one transaction per file, as Prisma runs it
-    const apply = (name: string) => sql.query(readFileSync(`${dir}/${name}/migration.sql`, "utf8"));
-    const earlier = readdirSync(dir, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() && entry.name < PROMPT_MIGRATION ? [entry.name] : []));
-    for (const name of earlier.sort()) await apply(name);
+    await applyMigrations(sql, getMigrationNames().filter((name) => name < PROMPT_MIGRATION));
     await seedItems(prisma);
     const before = await findItems(sql);
 
-    await apply(PROMPT_MIGRATION);
+    await applyMigrations(sql, [PROMPT_MIGRATION]);
 
     assert.equal(before.length, 5);
     assert.deepEqual(await findItems(sql), before.map((item) => ({ ...item, ...EMPTY_PROMPT })));

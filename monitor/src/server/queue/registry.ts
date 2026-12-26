@@ -4,7 +4,7 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
-import type { Prisma, QueueItemStatus, QueuePermissionHint, QueueSessionExitReason, QueueSessionState } from "../../generated/prisma/client.js";
+import { type Prisma, type QueueItemStatus, QueueItemWithdrawReason, type QueuePermissionHint, type QueueSessionExitReason, type QueueSessionState } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
 import { errnoCode } from "../errno.js";
 import { hasEnvelopeToken } from "./envelope.js";
@@ -42,7 +42,20 @@ const REOFFER = {
   // How long after its answer an approval is still offered again by itself
   APPROVAL_LIMIT_MS: 60 * 60_000,
 } as const;
-const UNACKED_NOTICE_WHERE = { status: "withdrawn", withdrawReason: { not: null }, deliveredAt: null } satisfies Prisma.QueueItemWhereInput;
+/** Whether a session is told that its item was withdrawn for this reason → a reason not sorted here fails the build. */
+const IS_NOTICE_REASON: Record<QueueItemWithdrawReason, boolean> = {
+  monitor_request_gone: true,
+  owner_removed: true,
+  owner_sent_on: true,
+  // the monitor raised the item by itself → its session asked nothing and waits for nothing
+  prompt_closed: false,
+};
+/** The withdrawal notices a session has not acked, for claim, count, wake and ack alike; an allowlist → a stored reason this build does not know is no notice. */
+export const UNACKED_NOTICE_WHERE = {
+  status: "withdrawn",
+  withdrawReason: { in: Object.values(QueueItemWithdrawReason).filter((reason) => IS_NOTICE_REASON[reason]) },
+  deliveredAt: null,
+} satisfies Prisma.QueueItemWhereInput;
 
 const PERMISSION_HINT_COLUMN: Record<(typeof PERMISSION_HINTS)[number], QueuePermissionHint> = {
   default: "default",
@@ -212,16 +225,13 @@ function getSettledStatus(item: DeliveryRuleItem, isExited: boolean, now: Date):
   return delivery.isSpent || delivery.isApprovalOverdue ? "unacked" : "answered";
 }
 
-/**
- * The register pointer line and the listener poll share this count → both name relays and withdrawal notices apart from owner items.
- * A withdraw reason marks a notice: the CHECK keeps it off answered rows.
- */
+/** The register pointer line and the listener poll share this count → both name relays and withdrawal notices apart from owner items. */
 export async function getWaitingCount(tx: Prisma.TransactionClient, sessionId: string, now: Date, read: ClaimableRead): Promise<WaitingCount> {
   const where = await getClaimableWhere(tx, sessionId, now, read);
   const [answeredWaiting, relayWaiting, noticeWaiting] = await Promise.all([
     tx.queueItem.count({ where }),
     tx.queueItem.count({ where: { ...where, kind: "relay" } }),
-    tx.queueItem.count({ where: { ...where, withdrawReason: { not: null } } }),
+    tx.queueItem.count({ where: { AND: [where, UNACKED_NOTICE_WHERE] } }),
   ]);
   return { answeredWaiting, relayWaiting, noticeWaiting };
 }
