@@ -108,7 +108,7 @@ _has_region() { grep -qx "$1" "${REGION_LOG}"; }
   _has_region WORDMARK
   # the ex-separator row is a BLANK spacer in fullscreen — draw_separator emits nothing, so SEP does
   # NOT render (the row still exists geometrically, held blank by the block clear).
-  ! _has_region SEP
+  ! _has_region SEP || return 1
   _has_region MENU
   _has_region WORKBOX
   _has_region KEYHINT
@@ -120,7 +120,7 @@ _has_region() { grep -qx "$1" "${REGION_LOG}"; }
   _frame_at 80 34
   [ "${FULLSCREEN}" = "true" ]
   [ "${ART_OK}" = "false" ]
-  ! _has_region ART
+  ! _has_region ART || return 1
   _has_region WORDMARK
   _has_region MENU
   _has_region WORKBOX
@@ -132,7 +132,7 @@ _has_region() { grep -qx "$1" "${REGION_LOG}"; }
   [ "${FULLSCREEN}" = "true" ]
   [ "${ART_OK}" = "false" ]
   [ "${WORDMARK_OK}" = "true" ]
-  ! _has_region ART
+  ! _has_region ART || return 1
   _has_region WORDMARK
   _has_region MENU
   _has_region WORKBOX
@@ -149,7 +149,7 @@ _has_region() { grep -qx "$1" "${REGION_LOG}"; }
   _has_region WORDMARK
   _has_region SEP
   _has_region MENU
-  ! _has_region ART
+  ! _has_region ART || return 1
   ! _has_region WORKBOX
 }
 
@@ -170,7 +170,7 @@ _has_region() { grep -qx "$1" "${REGION_LOG}"; }
   # MENU_INNER = (min(60-4,64))-2 = 54 < ART_WIDTH(55) -> the bulldog drops on width alone.
   [ "${FULLSCREEN}" = "true" ]
   [ "${ART_OK}" = "false" ]
-  ! _has_region ART
+  ! _has_region ART || return 1
   _has_region WORDMARK
   _has_region MENU
   _has_region WORKBOX
@@ -185,7 +185,7 @@ _has_region() { grep -qx "$1" "${REGION_LOG}"; }
   # ART_OK is a pure GEOMETRY gate (true here); the bulldog still drops because draw_bulldog_art
   # additionally gates on USE_UTF8 -> the ASCII / non-UTF8-locale path shows no braille.
   [ "${ART_OK}" = "true" ]
-  ! _has_region ART
+  ! _has_region ART || return 1
   _has_region WORDMARK
   _has_region MENU
   _has_region WORKBOX
