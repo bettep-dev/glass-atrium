@@ -18,8 +18,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the live agents of all sessions and profiles, as text or with `--json`.
   `--log` writes the readings every ten seconds and ends after a day. The limits
   are the new `[load_limit]` table of `config.toml`; nothing is held or refused.
-- An agent that a restart cut off no longer counts as live, and its marker stays
-  for a week instead of six hours.
+- An agent that a restart cut off no longer counts as live in that view and in
+  the note at a main-session commit, and its marker stays for a week instead of
+  six hours.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but

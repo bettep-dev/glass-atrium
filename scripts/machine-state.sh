@@ -111,7 +111,7 @@ build_log_line() {
   settings="$(machine_get_settings)"
   readings="$(machine_get_readings "${settings}" "${cpu}")"
   IFS=' ' read -r state _ <<<"$(machine_get_state "${settings}" <<<"${readings}")"
-  agents="$(hook_get_live_child_count)" || agents=failed
+  agents="$(hook_get_live_child_count "$(machine_get_word "${readings}" boot)")" || agents=failed
   printf '%s state=%s agents=%s\n' "${readings}" "${state}" "${agents}"
 }
 

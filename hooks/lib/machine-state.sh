@@ -359,6 +359,6 @@ print(json.dumps({
 machine_get_agents() {
   local markers
   # shellcheck disable=SC2310  # its status 1 is passed on
-  markers="$(hook_find_live_children)" || return 1
+  markers="$(hook_find_live_children "$(machine_get_boot)")" || return 1
   python3 -I -S -c "${_MACHINE_AGENTS_PY}" "${_MACHINE_STATE_DIR}/spawn_type.py" <<<"${markers}" || return 1
 }

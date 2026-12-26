@@ -839,25 +839,21 @@ hook_set_live_child_marker() {
   fi
 }
 
-# The last boot as find reads a date, nothing when it cannot be read: then no marker counts as older than it.
+# The last boot as find reads a date; nothing for no number. Args: $1=epoch seconds
 _hook_get_boot_date() {
-  local lib="${BASH_SOURCE[0]%/*}/lib/machine-state.sh" boot
-  if ! declare -F machine_get_boot >/dev/null; then
-    [[ -r "${lib}" ]] || return 0
-    # shellcheck source-path=SCRIPTDIR source=lib/machine-state.sh
-    source "${lib}"
-  fi
-  boot="$(machine_get_boot)"
-  [[ -n "${boot}" ]] || return 0
-  date -r "${boot}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -d "@${boot}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true
+  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 0
+  date -r "${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -d "@${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true
 }
 
+# The three readers below take the last boot from their caller (lib/machine-state.sh → machine_get_boot), so this
+# file loads no other for it. Without one no marker counts as older than the boot, and age alone decides.
+
 # Paths of the live agents' markers, one a line: younger than LIVE_CHILD_TTL_MIN and than the last boot.
-# Nothing with no store; rc 1 = the store cannot be read.
+# Nothing with no store; rc 1 = the store cannot be read. Args: $1=last boot, epoch seconds
 hook_find_live_children() {
   local boot
   [[ -d "${LIVE_CHILD_DIR}" ]] || return 0
-  boot="$(_hook_get_boot_date)"
+  boot="$(_hook_get_boot_date "${1:-}")"
   if [[ -n "${boot}" ]]; then
     find "${LIVE_CHILD_DIR}" -type f -mmin "-${LIVE_CHILD_TTL_MIN}" -newermt "${boot}" 2>/dev/null || return 1
   else
@@ -866,10 +862,10 @@ hook_find_live_children() {
 }
 
 # Paths of the markers the clean-up may remove, NUL after each: past LIVE_CHILD_TTL_MIN, and those from
-# before the last boot only past LIVE_CHILD_CUT_KEEP_MIN.
+# before the last boot only past LIVE_CHILD_CUT_KEEP_MIN. Args: $1=last boot, epoch seconds
 hook_find_stale_live_children() {
   local boot
-  boot="$(_hook_get_boot_date)"
+  boot="$(_hook_get_boot_date "${1:-}")"
   if [[ -n "${boot}" ]]; then
     find "${LIVE_CHILD_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" \
       \( -newermt "${boot}" -o -mmin "+${LIVE_CHILD_CUT_KEEP_MIN}" \) -print0 2>/dev/null || true
@@ -879,10 +875,11 @@ hook_find_stale_live_children() {
 }
 
 # Live agents = markers hook_find_live_children lists; 0 with no store; rc 1 = the store cannot be read.
+# Args: $1=last boot, epoch seconds
 hook_get_live_child_count() {
   local listing line count=0
   # shellcheck disable=SC2310  # its status 1 is passed on
-  listing="$(hook_find_live_children)" || return 1
+  listing="$(hook_find_live_children "${1:-}")" || return 1
   while IFS= read -r line; do
     [[ -z "${line}" ]] || count=$((count + 1))
   done <<<"${listing}"

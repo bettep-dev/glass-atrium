@@ -188,6 +188,7 @@ done
 # sweep failure only makes the note noisier, never wrong in the blocking direction. A marker from before the last
 # boot is kept longer and not counted (hook_find_stale_live_children): it names an agent the restart cut off.
 # The files of lib/open-stop.sh go with them: past the same TTL no open stop is listed any more.
+# Args: $1=last boot, epoch seconds
 sweep_stale_markers() {
   local marker
   while IFS= read -r -d '' marker; do
@@ -197,9 +198,17 @@ sweep_stale_markers() {
     fi || true
   done < <(
     # shellcheck disable=SC2312  # best-effort: a store it cannot read lists nothing
-    hook_find_stale_live_children
+    hook_find_stale_live_children "${1}"
     find "${OPEN_STOP_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" -print0 2>/dev/null || true
   )
+}
+
+# The last boot in epoch seconds, nothing when it or its library cannot be read.
+get_last_boot() {
+  [[ -r "${BASH_SOURCE%/*}/lib/machine-state.sh" ]] || return 0
+  # shellcheck source=/dev/null
+  source "${BASH_SOURCE%/*}/lib/machine-state.sh"
+  machine_get_boot
 }
 
 # SC2310: hook_is_subagent and the drain_after reader yield verdicts — set -e disable under `if` intended.
@@ -207,8 +216,9 @@ sweep_stale_markers() {
 if [[ -d "${LIVE_CHILD_DIR}" ]] \
   && printf '%s' "${COMMAND}" | drain_after grep -qE "(^|[^A-Za-z0-9_-])git${GIT_OPTS}?[[:space:]]+commit([^A-Za-z0-9_-]|\$)" \
   && ! hook_is_subagent "${INPUT}"; then
-  sweep_stale_markers
-  live_count="$(hook_get_live_child_count)" || live_count=0
+  last_boot="$(get_last_boot)" || last_boot=""
+  sweep_stale_markers "${last_boot}"
+  live_count="$(hook_get_live_child_count "${last_boot}")" || live_count=0
   if [[ "${live_count}" -gt 0 ]]; then
     emit_error "GIT-ADV-001" "warn" \
       "Committing from the main session while ${live_count} delegated child agent(s) appear to be still live — the orchestrator does not commit another agent's work, and a commit taken before an agent's completion is established can capture a half-written tree." \
