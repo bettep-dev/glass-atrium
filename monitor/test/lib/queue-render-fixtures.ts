@@ -946,3 +946,21 @@ export function getScanApprovalFixture(rest: QueueFixture = getRestFixture()): Q
   };
   return { ...rest, items: [...items, ...rest.items], done: [...done, ...(rest.done ?? [])], scanReads };
 }
+
+export const PROMPT_ID = 821;
+
+/** `rest` plus an open permission prompt: a subagent's two calls, the later one on a path wider than a phone's line. */
+export function getPermissionPromptFixture(rest: QueueFixture = getRestFixture()): QueueFixture {
+  const item = buildItem(PROMPT_ID, "harbor", {
+    kind: "report", title: "Waiting at a permission prompt", body: "The server's fixed words.", askedAt: getAt(5),
+    prompt: {
+      asker: { kind: "agent", type: SCAN_AGENT, idTail: "5ca1ab1e" },
+      calls: [
+        { tool: "Bash", summary: "git", isWithheld: false, reportedAt: getAt(5) },
+        { tool: "Write", summary: SCAN_PATH, isWithheld: false, reportedAt: getAt(4) },
+      ],
+      isConfirmed: false, confirmedAt: getAt(3),
+    },
+  });
+  return { ...rest, items: [...rest.items, item] };
+}
