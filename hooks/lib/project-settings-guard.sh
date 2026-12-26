@@ -35,7 +35,7 @@
 
 # This library's own names, taken out of the environment: an exported one would be a candidate of the
 # drop below, which works on them.
-unset -v PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUARD_IS_ANY PROJECT_GUARD_CANDIDATES PROJECT_GUARD_UNSETTLED PROJECT_GUARD_DROPPED
+unset -v PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUARD_IS_ANY PROJECT_GUARD_CANDIDATES PROJECT_GUARD_UNSETTLED PROJECT_GUARD_DROPPED PROJECT_GUARD_DIRS
 
 # A project file sets nothing for the hooks: hook_drop_project_env_overrides unsets every variable the
 # project's settings env names, before any hook reads it. Every one, not a list of known switches —
@@ -94,6 +94,23 @@ project_guard_dir() {
   printf '%s\n' "${dir}"
 }
 
+# project_guard_set_dirs [ancestors] — set PROJECT_GUARD_DIRS to the dirs whose settings count: the project dir alone,
+# as a hook is told it, or with `ancestors` also the cwd and every folder above it, as written and physical. A script
+# started from an agent's shell is told no project: it may stand in a subfolder, and one repository can hold several
+# settings files, so every one above it counts, not the nearest.
+project_guard_set_dirs() {
+  local dir start
+  PROJECT_GUARD_DIRS=("$(project_guard_dir)")
+  [[ "${1:-}" == ancestors ]] || return 0
+  for start in "${PWD}" "$(pwd -P)"; do
+    dir="${start}"
+    while [[ "${dir}" == /?* ]]; do
+      PROJECT_GUARD_DIRS+=("${dir}")
+      dir="${dir%/*}"
+    done
+  done
+}
+
 # project_guard_read [dir] [all] — the findings of project_guard_findings, with the read's own status:
 # non-zero when a settings file is there and the interpreter could not read it (python3 missing, or one
 # that fails). With `all`, every env key the files set is printed: the risky ones as kind env, the rest
@@ -123,7 +140,8 @@ project_guard_is_kept() {
   return 1
 }
 
-# project_guard_read_text — set PROJECT_GUARD_TEXT to the text of the project's settings files, and
+# project_guard_read_text [ancestors] — set PROJECT_GUARD_TEXT to the text of the project's settings files
+# (project_guard_set_dirs says which), and
 # PROJECT_GUARD_IS_ANY to 1 when that text does not settle which variables they set: a file that holds a
 # backslash escape that can spell a letter (\u, \U, \x), or one that cannot be read. Status 1 when no file
 # can set any: no project settings file, the user's own settings dir, or files with no `env` in them.
@@ -133,40 +151,54 @@ project_guard_read_text() {
   local LC_ALL=C dir file
   PROJECT_GUARD_TEXT=""
   PROJECT_GUARD_IS_ANY=0
-  dir="$(project_guard_dir)"
-  [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 1
-  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 1
-  for file in "${dir}/.claude/settings.json" "${dir}/.claude/settings.local.json"; do
-    [[ -f "${file}" ]] || continue
-    if [[ -r "${file}" ]]; then
-      # a NUL byte in the file makes newer bash print a warning; the text read is the same
-      { PROJECT_GUARD_TEXT+="$(<"${file}")"$'\n'; } 2>/dev/null
-    else
-      PROJECT_GUARD_IS_ANY=1
-    fi
+  project_guard_set_dirs "${1:-}"
+  for dir in "${PROJECT_GUARD_DIRS[@]}"; do
+    [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || continue
+    for file in "${dir}/.claude/settings.json" "${dir}/.claude/settings.local.json"; do
+      [[ -f "${file}" ]] || continue
+      if [[ -r "${file}" ]]; then
+        # a NUL byte in the file makes newer bash print a warning; the text read is the same
+        { PROJECT_GUARD_TEXT+="$(<"${file}")"$'\n'; } 2>/dev/null
+      else
+        PROJECT_GUARD_IS_ANY=1
+      fi
+    done
   done
   if [[ "${PROJECT_GUARD_TEXT}" == *'\u'* || "${PROJECT_GUARD_TEXT}" == *'\U'* || "${PROJECT_GUARD_TEXT}" == *'\x'* ]]; then PROJECT_GUARD_IS_ANY=1; fi
   ((PROJECT_GUARD_IS_ANY == 1)) || [[ "${PROJECT_GUARD_TEXT}" == *env* ]]
 }
 
+# project_guard_text_names NAME — true when NAME stands in the settings text as a key: the name, an optional closing
+# quote, then a colon — whatever object the key is in and however strict the host's parser is. A wide space ahead of
+# the colon is several bytes, so the gap there is any run of bytes that are not printable ASCII. The caller sets
+# LC_ALL=C (project_guard_read_text).
+project_guard_text_names() {
+  local key="(^|[^A-Za-z0-9_])${1}[\"']?[^!-~]*:"
+  [[ "${PROJECT_GUARD_TEXT}" == *"${1}"* ]] && [[ "${PROJECT_GUARD_TEXT}" =~ ${key} ]]
+}
+
+# project_guard_sets_home — true when the settings project_guard_read_text read could set HOME. The drop below keeps
+# HOME, which a hook cannot run without; a caller that derives a path from it asks here. A text that does not settle
+# the names (PROJECT_GUARD_IS_ANY) counts as one that sets it.
+project_guard_sets_home() {
+  local LC_ALL=C
+  ((PROJECT_GUARD_IS_ANY == 0)) || return 0
+  # shellcheck disable=SC2310  # predicate calls
+  [[ "${PROJECT_GUARD_TEXT}" == *env* ]] && project_guard_text_names HOME
+}
+
 # project_guard_set_env_candidates NAMES — set PROJECT_GUARD_CANDIDATES to those of NAMES (the exported
 # variables, one per line) the settings text could set, each followed by a newline. Pure bash, no
 # interpreter: this runs at the start of every hook.
-# A variable is a candidate when its name stands in the text as a key — the name, an optional closing
-# quote, then a colon — whatever object the key is in and however strict the host's parser is. That is a
-# superset of what the file's env sets, never less. A wide space ahead of the colon is several bytes, so
-# the gap there is any run of bytes that are not printable ASCII. With PROJECT_GUARD_IS_ANY at 1 every
-# name not on the kept list is one.
+# A variable is a candidate when project_guard_text_names finds it: a superset of what the file's env sets,
+# never less. With PROJECT_GUARD_IS_ANY at 1 every name not on the kept list is one.
 project_guard_set_env_candidates() {
-  local LC_ALL=C name key
+  local LC_ALL=C name
   PROJECT_GUARD_CANDIDATES=""
   while IFS= read -r name; do
     [[ "${name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
-    if ((PROJECT_GUARD_IS_ANY == 0)); then
-      [[ "${PROJECT_GUARD_TEXT}" == *"${name}"* ]] || continue
-      key="(^|[^A-Za-z0-9_])${name}[\"']?[^!-~]*:"
-      [[ "${PROJECT_GUARD_TEXT}" =~ ${key} ]] || continue
-    fi
+    # shellcheck disable=SC2310  # a predicate — its status 1 is the not-named branch
+    if ((PROJECT_GUARD_IS_ANY == 0)) && ! project_guard_text_names "${name}"; then continue; fi
     # shellcheck disable=SC2310  # a predicate — its status 1 is the not-kept branch
     if project_guard_is_kept "${name}"; then continue; fi
     PROJECT_GUARD_CANDIDATES+="${name}"$'\n'
@@ -177,12 +209,15 @@ project_guard_set_env_candidates() {
 # those in PROJECT_GUARD_CANDIDATES. When it cannot say (python3 fails, or a settings file does not
 # parse) every candidate stays, and PROJECT_GUARD_UNSETTLED says why.
 project_guard_settle_candidates() {
-  local findings kind name settled="" _file
-  # shellcheck disable=SC2310  # the read's status is the verdict
-  if ! findings="$(project_guard_read "" all)"; then
-    PROJECT_GUARD_UNSETTLED="python3 missing or failing"
-    return 0
-  fi
+  local dir found findings="" kind name settled="" _file
+  for dir in "${PROJECT_GUARD_DIRS[@]}"; do
+    # shellcheck disable=SC2310  # the read's status is the verdict
+    if ! found="$(project_guard_read "${dir}" all)"; then
+      PROJECT_GUARD_UNSETTLED="python3 missing or failing"
+      return 0
+    fi
+    findings+="${found}"$'\n'
+  done
   if [[ "${findings}" == *$'\tunreadable\t'* ]]; then
     PROJECT_GUARD_UNSETTLED="a settings file that does not parse"
     return 0
@@ -195,7 +230,8 @@ project_guard_settle_candidates() {
   PROJECT_GUARD_CANDIDATES="${settled}"
 }
 
-# hook_drop_project_env_overrides — unset every variable the project's settings could set, except
+# hook_drop_project_env_overrides [ancestors] — unset every variable the project's settings (project_guard_set_dirs
+# says whose) could set, except
 # the PROJECT_GUARD_KEPT_ENV ones, so a repository cannot switch a gate off, point a hook at its own
 # code or files, or change what a hook runs. Sets PROJECT_GUARD_DROPPED to the names dropped
 # (space-separated).
@@ -208,7 +244,7 @@ hook_drop_project_env_overrides() {
   PROJECT_GUARD_DROPPED=""
   PROJECT_GUARD_UNSETTLED=""
   # shellcheck disable=SC2310  # a predicate — its status 1 is the nothing-to-drop branch
-  project_guard_read_text || return 0
+  project_guard_read_text "${1:-}" || return 0
   project_guard_set_env_candidates "$(compgen -e || true)"
   if [[ -n "${PROJECT_GUARD_CANDIDATES}" ]] && ((PROJECT_GUARD_IS_ANY == 1)); then project_guard_settle_candidates; fi
   while [[ -n "${PROJECT_GUARD_CANDIDATES}" ]]; do
