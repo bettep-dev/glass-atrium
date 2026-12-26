@@ -747,6 +747,19 @@ time.sleep(120)' "${BASE}/child.pid"
   ! is_gone "${STARTED_PID}"
 }
 
+@test "a wait of one second for a process looks again after it, however long its first look took, and with 0 it looks once" {
+  local limit looks
+  start env -i /bin/sleep 120
+  # the first look of a call at the process table lasts a second
+  make_tool ps '[ -e "${LOOKED}" ] || sleep 1; echo look >>"${LOOKED}"; exec '"$(command -v ps)"' "$@"'
+  for limit in 1 0; do
+    check_pid_answer 75 $'pid='"${STARTED_PID}"$'\nstate=running\nwaited=limit reached' \
+      env PATH="${BASE}/bin:${PATH}" LOOKED="${BASE}/looked.${limit}" "${CMD}" pid --max-wait "${limit}" "${STARTED_PID}" || return 1
+    looks="$(grep -c look "${BASE}/looked.${limit}")"
+    [ "${looks}" -eq $((limit + 1)) ] || { echo "limit ${limit}: looks ${looks}"; return 1; }
+  done
+}
+
 @test "a number that belongs to another process by the end of a wait has ended" {
   copy_command
   # each look finds the number with a later start

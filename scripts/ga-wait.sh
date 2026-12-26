@@ -366,15 +366,17 @@ ask_process() {
   if [[ -n "${_GA_WAIT_MAX}" ]] && ((state == 0)); then
     wait_process "$1"
   else
-    print_process "$1" "${state}" ${_GA_WAIT_MAX:+"${SECONDS}"}
+    print_process "$1" "${state}" ${_GA_WAIT_MAX:+0}
   fi
 }
 
-# Waits for the end of process $1, whose start line_process_find has just read.
+# Waits for the end of process $1, whose start line_process_find has just read. The first round starts the count and
+# reads no clock, as in sleep_round.
 wait_process() {
-  local state=0 left start="${_GA_LINE_PROCESS_START}"
+  local state=0 waited=0 left start="${_GA_LINE_PROCESS_START}"
+  SECONDS=0
   while ((state != 1)); do
-    left=$((_GA_WAIT_MAX - SECONDS))
+    left=$((_GA_WAIT_MAX - waited))
     if ((left <= 0)); then
       print_process "$1" "${state}" "limit reached" || true
       return "${_GA_WAIT_EXIT_RAN_OUT}"
@@ -383,8 +385,9 @@ wait_process() {
     line_process_load_state "$$" "$1"
     state=0
     line_process_check "$1" "${start}" || state=$?
+    waited="${SECONDS}"
   done
-  print_process "$1" "${state}" "${SECONDS}"
+  print_process "$1" "${state}" "${waited}"
 }
 
 # Prints number $1, its state $2 as line_process_find answers it, and $3, how long the call waited, if it did.
@@ -403,7 +406,6 @@ main() {
   if [[ "${1:-}" == pid ]]; then
     # needs nothing of the line, so a folder that cannot be used does not stop it
     shift
-    SECONDS=0
     ask_process "$@"
   else
     use_line "$@"
