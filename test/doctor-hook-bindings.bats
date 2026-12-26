@@ -95,6 +95,9 @@ write_full_settings() {
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-output.sh" } ] },
       { "matcher": "WebFetch|WebSearch|mcp__.*(fetch|get|read|search).*", "hooks": [ { "type": "command", "command": "~/.claude/hooks/validate-tool-response.sh" } ] }
     ],
+    "PostToolBatch": [
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] }
+    ],
     "SessionStart": [
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/inject-session-context.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/prune-security-warnings-state.sh" } ] },
@@ -111,6 +114,7 @@ write_full_settings() {
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/cost-tracker.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-typecheck.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/queue-listener.sh", "asyncRewake": true, "timeout": 86400 } ] },
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/queue-turn-end-check.sh" } ] }
     ],
     "SubagentStart": [
@@ -133,6 +137,7 @@ write_full_settings() {
     "SubagentStop": [
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/agent-tracker.sh" } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/post-edit-typecheck.sh" } ] },
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] },
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/track-outcome.sh" } ] }
     ],
     "PreCompact": [
@@ -140,6 +145,9 @@ write_full_settings() {
     ],
     "SessionEnd": [
       { "hooks": [ { "type": "command", "command": "~/.claude/hooks/queue-session-deregister.sh" } ] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [ { "type": "command", "command": "~/.glass-atrium/hooks/queue-permission-prompt.sh", "timeout": 10 } ] }
     ]
   }
 }
@@ -950,6 +958,98 @@ drop_all_part_groups() {
     echo "wired hooks failing the git-index exec-bit invariant (${count} checked):${offenders}"
     return 1
   fi
+}
+
+# --- the monitor's port the permission hook reads ------------------------------
+
+# <home> → the doctor's row on it and its count, from a fresh strict engine shell with the data folder moved elsewhere
+run_port_row() {
+  # shellcheck disable=SC2016  # the engine shell expands them
+  run env HOME="$1" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/moved" GA_TARGET_HOME="${TARGET}" bash -c '
+    set -Eeuo pipefail
+    trap '\''echo "ERROR: line ${LINENO}: ${BASH_COMMAND}" >&2'\'' ERR
+    source "$1/lib/ga-core.sh"
+    ga_init_env "$1"
+    _doctor_report_port_pin
+  ' _ "${GA}"
+}
+
+@test "a monitor port the permission hook cannot use gets one warning line with its remedy, and one it reads gets none" {
+  local name text form want expected home="${BATS_TEST_TMPDIR}/home" data="${BATS_TEST_TMPDIR}/install/data" decoy pin missing refused
+  local why='so no session reports a waiting permission prompt to the Queue page.'
+  local fix='run: env -u GA_DATA_ROOT ~/.glass-atrium/scripts/render-monitor-env.sh'
+  run_port_row "${home}"
+  [[ "${status}" -eq 0 && "${output}" == 0 ]] || {
+    echo "a home with no install: ${output}"
+    return 1
+  }
+  # the hooks folder is a link → the hook reads the install it leads to, neither of these
+  mkdir -p "${data}" "${BATS_TEST_TMPDIR}/install/hooks"
+  for decoy in "${home}/.glass-atrium/data" "${BATS_TEST_TMPDIR}/moved/data"; do
+    mkdir -p "${decoy}"
+    (umask 077 && printf '17842\n' >"${decoy}/monitor-port.pin")
+  done
+  ln -s "${BATS_TEST_TMPDIR}/install/hooks" "${home}/.glass-atrium/hooks"
+  data="$(cd -P -- "${data}" && pwd -P)"
+  pin="${data}/monitor-port.pin"
+  missing="  WARN : no monitor port is recorded in ${pin}, ${why} To record it, ${fix}"
+  refused="  WARN : ${pin} is not used, ${why} It must be a regular file, not a link, that you own, that group and others cannot write, and that holds one port number. If it is a link, remove it. Then ${fix}"
+  while IFS='|' read -r name text form want; do
+    mv -- "${data}" "${BATS_TEST_TMPDIR}/used.${name// /-}"
+    mkdir "${data}"
+    case "${form}" in
+      none) ;;
+      folder) mkdir "${pin}" ;;
+      link) ln -s "${home}/.glass-atrium/data/monitor-port.pin" "${pin}" ;;
+      *) (umask 077 && printf '%s\n' "${text}" >"${pin}" && chmod "${form}" "${pin}") ;;
+    esac
+    case "${want}" in
+      missing) expected="${missing}"$'\n1' ;;
+      refused) expected="${refused}"$'\n1' ;;
+      *) expected=0 ;;
+    esac
+    run_port_row "${home}"
+    [[ "${status}" -eq 0 && "${output}" == "${expected}" ]] || {
+      printf '%s: status %s\n%s\nexpected\n%s\n' "${name}" "${status}" "${output}" "${expected}"
+      return 1
+    }
+  done <<'ROWS'
+nothing recorded||none|missing
+a port of this user's own|17842|600|used
+a link|17842|link|refused
+a folder||folder|refused
+writable by its group|17842|660|refused
+no port in it|port|600|refused
+ROWS
+}
+
+@test "a missing monitor port counts in the doctor's summary, and the preflight of an install, which records it later, asks for none" {
+  local mode home="${BATS_TEST_TMPDIR}/home"
+  mkdir -p "${home}/.glass-atrium/hooks"
+  write_full_settings
+  make_ga_sandbox
+  cp "${GA}/hooks/lib/monitor-port-pin.sh" "${GA_SANDBOX}/hooks/lib/"
+  for mode in standalone preflight; do
+    # shellcheck disable=SC2016  # the engine shell expands them
+    run env HOME="${home}" GA_TARGET_HOME="${TARGET}" GA_MANIFEST="${GA_SANDBOX}/manifest.json" \
+      ATRIUM_MONITOR_PORT="${GA_DOCTOR_DEAD_PORT}" bash -c '
+        set -Eeuo pipefail
+        source "$1/lib/ga-core.sh"
+        ga_init_env "$1"
+        run_doctor "$2"
+      ' _ "${GA_SANDBOX}" "${mode}"
+    [[ "${status}" -eq 0 && "${output}" == *"== doctor: PASS"* ]] || {
+      echo "${mode}: status ${status}, ${output}"
+      return 1
+    }
+    case "${mode}" in
+      standalone) [[ "${output}" == *"WARN : no monitor port is recorded in "* && "${output}" == *" 1 port-pin "* ]] ;;
+      *) [[ "${output}" != *"no monitor port"* && "${output}" != *" 1 port-pin "* ]] ;;
+    esac || {
+      echo "${mode}: ${output}"
+      return 1
+    }
+  done
 }
 
 @test "every wired hook basename ships in manifest.json .files" {

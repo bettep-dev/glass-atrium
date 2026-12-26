@@ -757,10 +757,15 @@ ENDED_CHILD_KEEP_MIN=60
 # shellcheck disable=SC2034  # read by the hooks that source lib/open-stop.sh
 OPEN_STOP_DIR="${HOOK_DATA_DIR}/open-stops"
 
-# Monitor port the secret-scan approval lookup asks (validate-secret-scan.sh). Never the environment,
-# monitor/.env or config.toml, which an agent session can change: only the install-time pin
-# (scripts/render-monitor-env.sh writes it; the delegation gate refuses agent writes to it), read when it
-# is a regular file this user owns that group and others cannot write, else the shipped default port.
+# The shape a trust file is read in and the reader of the recorded port. A missing lib leaves both undefined: the
+# lookup below then asks the default port, and no trust list is read.
+if [[ -r "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh" ]]; then
+  # shellcheck source-path=SCRIPTDIR source=lib/monitor-port-pin.sh
+  source "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh"
+fi
+# Monitor port the secret-scan approval lookup asks (validate-secret-scan.sh): the install-time pin
+# (scripts/render-monitor-env.sh writes it; the delegation gate refuses agent writes to it) where
+# lib/monitor-port-pin.sh reads one from it, else the shipped default port.
 # Host is fixed too: queue_send only ever dials 127.0.0.1.
 HOOK_MONITOR_PORT_PIN="${HOOK_DATA_DIR}/monitor-port.pin"
 HOOK_DEFAULT_MONITOR_PORT=16145
@@ -768,25 +773,9 @@ HOOK_DEFAULT_MONITOR_PORT=16145
 # The delegation gate refuses agent writes into it and block-owner-impersonation.sh refuses shell commands
 # that name it, so an agent cannot rewrite or re-date the reference the session-start line compares with.
 HOOK_INTEGRITY_DIR="${HOOK_DATA_DIR}/integrity"
-# True when $1 is a regular file, not a link, that this user owns and group and others cannot write:
-# the only shape a trust file is read in. Args: $1=path.
-hook_owner_only_file() {
-  local mode=""
-  [[ -f "${1}" && ! -L "${1}" && -O "${1}" ]] || return 1
-  mode="$(stat -c '%a' -- "${1}" 2>/dev/null || stat -f '%Lp' -- "${1}" 2>/dev/null || true)"
-  [[ "${mode}" =~ ^[0-7]*[0145][0145]$ ]]
-}
 hook_approval_port() {
-  local pin="${HOOK_MONITOR_PORT_PIN}" val=""
-  # shellcheck disable=SC2310  # predicate: status 1 is the default-port branch
-  if hook_owner_only_file "${pin}"; then
-    IFS= read -r val <"${pin}" || true
-  fi
-  if [[ "${val}" =~ ^[0-9]{1,5}$ ]] && ((10#${val} >= 1 && 10#${val} <= 65535)); then
-    printf '%s\n' "$((10#${val}))"
-  else
-    printf '%s\n' "${HOOK_DEFAULT_MONITOR_PORT}"
-  fi
+  # shellcheck disable=SC2310  # status 1 is the default-port branch
+  hook_get_pinned_port "${HOOK_MONITOR_PORT_PIN}" 2>/dev/null || printf '%s\n' "${HOOK_DEFAULT_MONITOR_PORT}"
 }
 
 # Prints the git top-level of the file $1, looked up from the file's own directory; nothing outside a

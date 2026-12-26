@@ -131,6 +131,8 @@ const OPEN_ROUTES: ReadonlyArray<{ route: string; reason: string }> = [
   { route: "POST /api/queue/relay", reason: "session ops library; a browser request is refused" },
   { route: "POST /api/queue/scan-approvals", reason: "the secret-scan hook; a browser request is refused" },
   { route: "POST /api/queue/scan-approvals/consume", reason: "the secret-scan hook; a browser request is refused" },
+  { route: "POST /api/queue/permission-prompts", reason: "the permission-prompt hook; a browser request is refused" },
+  { route: "POST /api/queue/permission-prompts/end", reason: "the permission-prompt hook; a browser request is refused" },
   { route: "POST /api/queue/attachments", reason: "the queue CLI uploads a session's file; a browser request is refused" },
   // remote access, the Mac page: a stricter gate of its own (same-origin fetch metadata and the fixed page header)
   { route: "POST /api/remote/registration", reason: "Mac page gate (remote/admin-routes.ts)" },

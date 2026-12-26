@@ -60,6 +60,9 @@ export const ROUTE_RESOURCE: ReadonlyMap<string, string> = new Map([
   // Secret-scan approvals, session-only as the relay: the store is process memory → this row is the one durable trace; session + request id, never a line or hash
   ["/api/queue/scan-approvals", "queue-scan-approval"],
   ["/api/queue/scan-approvals/consume", "queue-scan-approval"],
+  // Permission-prompt reports, session-only: the row names the session and the report, never a tool, an agent or a target
+  ["/api/queue/permission-prompts", "queue-permission-prompt"],
+  ["/api/queue/permission-prompts/end", "queue-permission-prompt"],
   // Session image upload: the row's change names the uploading session and the stored image id, never the bytes or the name
   ["/api/queue/attachments", "queue-image"],
   // Session lifecycle (SessionStart / SessionEnd and a name update): one row per call, naming the session, never its paths or name
@@ -74,6 +77,8 @@ export const SESSION_ACTOR_ROUTES: ReadonlySet<string> = new Set([
   "/api/queue/relay",
   "/api/queue/scan-approvals",
   "/api/queue/scan-approvals/consume",
+  "/api/queue/permission-prompts",
+  "/api/queue/permission-prompts/end",
   "/api/queue/attachments",
 ]);
 

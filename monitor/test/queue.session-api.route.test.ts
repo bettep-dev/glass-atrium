@@ -17,13 +17,14 @@ import "dotenv/config";
 
 import Fastify, { type FastifyInstance, type FastifyServerOptions, type LightMyRequestResponse } from "fastify";
 
-import type { Prisma } from "../src/generated/prisma/client.js";
+import { type Prisma, QueueItemWithdrawReason } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { getErrorFacts } from "../src/server/errno.js";
 import { logger } from "../src/server/logger.js";
 import { ANSWERED_IDS_LIMIT, PULL, WAIT_FRESH_MS, isSessionWaiting } from "../src/server/queue/delivery.js";
 import { QueueRequestError } from "../src/server/queue/errors.js";
 import { FILE_SCAN_TIMEOUT_MS, createImage, createSessionUpload } from "../src/server/queue/images.js";
+import { putPromptItem, withdrawPromptItems } from "../src/server/queue/items.js";
 import { putAnswer, putRemoval, putReply, putResend, putSendOn } from "../src/server/queue/owner-items.js";
 import { createMessages } from "../src/server/queue/owner-sessions.js";
 import { AWAITING_IDS_LIMIT, clearRefusedNames, getRefusedNameCounts, lockSession } from "../src/server/queue/registry.js";
@@ -775,6 +776,8 @@ describe("post and get by id", () => {
       { route: "POST /api/queue/relay", body: { sessionId, to: ["abcd1234"], text: "Rebase onto main." } },
       { route: "POST /api/queue/scan-approvals", body: { sessionId } },
       { route: "POST /api/queue/scan-approvals/consume", body: { sessionId } },
+      { route: "POST /api/queue/permission-prompts", body: { sessionId, promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", agent: null, tool: "Bash" } },
+      { route: "POST /api/queue/permission-prompts/end", body: { sessionId, agentId: null } },
     ];
     const replies = [];
     for (const row of rows) {
@@ -1702,6 +1705,84 @@ describe("monitor withdrawal notice", () => {
     assert.deepEqual([response.statusCode, response.json().error], [409, "withdrawn_by_monitor"], response.body);
     assert.match(response.json().reason, /^the monitor already withdrew this item/);
   });
+});
+
+describe("a permission prompt the monitor shows for a session", () => {
+  /** The session's item for a prompt of its own, open or withdrawn by the monitor. */
+  const seedPrompt = async (sessionId: string, isClosed: boolean): Promise<number> => {
+    const reportedAt = new Date();
+    const calls = [{ id: randomUUID(), tool: "Bash", target: "npm", isWithheld: false, reportedAt }];
+    const item = await putPromptItem({ id: randomUUID(), sessionId, agent: null, calls, openedAt: reportedAt }, reportedAt);
+    assert.ok(item !== null, "no item was raised");
+    if (isClosed) await withdrawPromptItems({ sessionId });
+    return item.id;
+  };
+  // a closed one: the prompt_closed row of the withdraw reasons below
+  test("an open one never wakes the session and is nothing it waits on", async () => {
+    const pid = 700_000 + Math.floor(Math.random() * 100_000);
+    const sessionId = await seedSession({ pid });
+    await seedPrompt(sessionId, false);
+    const answered = Number(await seedItem(sessionId, { status: "answered" }));
+
+    const count = (await send("POST", "/api/queue/pending/count", { sessionId, pid })).json();
+    const claimed = (await send("POST", "/api/queue/pending", { sessionId, pid, wait: true })).json().items;
+    const registered = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+
+    assert.deepEqual(count, { answeredWaiting: 1, relayWaiting: 0, noticeWaiting: 0, answeredItemIds: [answered] });
+    assert.deepEqual(claimed.map((claim: { id: { item: number } }) => claim.id.item), [answered]);
+    // another process registers → a return offers the claimed answer again; the prompt adds nothing beside it
+    assert.deepEqual([registered.answeredWaiting, registered.noticeWaiting, registered.awaitingItemIds], [1, 0, []]);
+  });
+
+  const rows = [{ name: "while it is open", isClosed: false }, { name: "once the monitor withdrew it", isClosed: true }];
+  for (const row of rows) {
+    test(`cannot be withdrawn by the session, which reads it as the monitor's: ${row.name}`, async () => {
+      const sessionId = await seedSession();
+      const itemId = await seedPrompt(sessionId, row.isClosed);
+      const status = row.isClosed ? "withdrawn" : "open";
+
+      const read = (await send("GET", `/api/queue/items/${itemId}?sessionId=${sessionId}`)).json();
+      const response = await send("POST", `/api/queue/items/${itemId}/withdraw`, { sessionId });
+
+      const notice = "Withdrawn by the monitor: the permission prompt this item showed was reported closed. The queue neither allowed nor denied anything.";
+      assert.deepEqual([read.status, read.source, read.answer, read.notice], [status, "monitor", { code: null, text: null }, row.isClosed ? notice : null]);
+      assert.ok(!JSON.stringify(read).includes("npm"), "the session read what the call asked for");
+      assert.deepEqual([response.statusCode, response.json().error, await getStatus(BigInt(itemId))], [409, "not_withdrawable", status], response.body);
+      assert.equal(response.json().reason, "a permission prompt shown by the monitor cannot be withdrawn by its session");
+    });
+  }
+});
+
+describe("whether a session is told that an item of its own was withdrawn", () => {
+  const byOwner = { status: "withdrawn", ownerWithdrawnAt: new Date() } as const;
+  const rows: Record<QueueItemWithdrawReason, { isTold: boolean; item: Partial<Prisma.QueueItemUncheckedCreateInput> }> = {
+    monitor_request_gone: { isTold: true, item: decisionItem({ status: "withdrawn", isApprovalClass: true, secretRequestId: randomUUID() }) },
+    owner_removed: { isTold: true, item: { ...ownerMessageItem(), ...byOwner } },
+    owner_sent_on: { isTold: true, item: answeredDecisionItem(byOwner) },
+    prompt_closed: { isTold: false, item: { status: "withdrawn", promptReportId: randomUUID(), promptCalls: [] } },
+  };
+
+  for (const reason of Object.values(QueueItemWithdrawReason)) {
+    const { isTold, item } = rows[reason];
+    test(`${reason} ${isTold ? "is counted, wakes a wait, is claimed and takes one ack" : "is not counted, wakes nothing, is not claimed and takes no ack"}`, async () => {
+      const sessionId = trackSessionId();
+      const poll = { sessionId, pid: process.pid };
+      await send("POST", "/api/queue/sessions/register", registerBody(sessionId));
+      const itemId = await seedItem(sessionId, { ...item, withdrawReason: reason });
+
+      const registered = (await send("POST", "/api/queue/sessions/register", registerBody(sessionId))).json();
+      const count = (await send("POST", "/api/queue/pending/count", poll)).json();
+      const claims: Claim[] = (await send("POST", "/api/queue/pending", { ...poll, wait: true })).json().items;
+      // no claim → an ack of a delivery row that no claim wrote
+      const msgId = claims[0]?.id.msg ?? (await seedDelivery(itemId));
+      const acked = (await send("POST", `/api/queue/items/${itemId}/ack`, { sessionId, msgId })).json().result;
+      const { deliveredAt } = await getPrisma().queueItem.findUniqueOrThrow({ where: { id: itemId }, select: { deliveredAt: true } });
+
+      const ids = isTold ? [Number(itemId)] : [];
+      assert.deepEqual([registered.noticeWaiting, count.noticeWaiting, count.answeredItemIds], [ids.length, ids.length, ids]);
+      assert.deepEqual([claims.map((claim) => claim.id.item), acked, deliveredAt !== null], [ids, isTold ? "first" : "already_handled", isTold]);
+    });
+  }
 });
 
 // a real 3 × 2 PNG (queue.images.route.test.ts → IMAGE.png)
