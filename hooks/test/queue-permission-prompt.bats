@@ -654,6 +654,16 @@ settings that name the search path and hold an escape|{"env":{"PATH":"bin","SHOP
 settings that hold an escape and do not parse|{"env":{"PATH":"bin","SHOP":"\u0031"}|SHOP=1|1
 settings that name the path a file is loaded by|{"env":{"BASH_SOURCE":"FOREIGN/hook.sh"}}|BASH_SOURCE=FOREIGN/hook.sh|0
 ROWS
+  # bash 5 loads by the environment's path, bash 3.2 only without the index → loads without it, the same on both
+  perl -pi -e 's/BASH_SOURCE\[0\]%/BASH_SOURCE%/g' "${ROOT}/${HOOK}"
+  run --separate-stderr run_planted "${start_up}" "${bin}" "${foreign}" "BASH_SOURCE=${foreign}/hook.sh" \
+    <<<"$(build_event Bash '{"command":"git push"}')"
+  assert_silent "loads by the environment's path" || return 1
+  [[ ! -e "${mark}" ]] || {
+    echo "loads by the environment's path: ran $(cat "${mark}")"
+    return 1
+  }
+  assert_requests "loads by the environment's path" "${count}"
 }
 
 # a fault in the hook's own lines ahead of the one that closes both outputs is the one the host can see

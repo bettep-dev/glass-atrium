@@ -15,8 +15,9 @@ exec >/dev/null 2>&1
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
 
 # No variable from a project's settings env reaches this hook: dropped before anything is read.
-# BASH_SOURCE[0], never without its index → bash 3.2 expands it to nothing when the environment holds that name, so no
-# file of the environment's choice is loaded and nothing is reported
+# An environment that holds BASH_SOURCE names the folder every load below starts from → only the shell's own, an array,
+# goes on; else no file of the environment's choice is loaded and nothing is reported
+[[ "$(declare -p BASH_SOURCE)" == 'declare -a'* ]] || exit 0
 # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
 [[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 

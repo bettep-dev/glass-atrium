@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # project-env-drop.sh — the first work of a hook that does not load hook-utils.sh as its first statement.
-# Sourced before the hook reads any variable: only lines that read nothing stand ahead of it, the ones
-# hooks/test/hook-entry-env-drop.bats → THE RULE admits.
+# Sourced before the hook reads any variable: only the lines hooks/test/hook-entry-env-drop.bats → THE RULE
+# admits stand ahead of it.
 #
 # A repository's own .claude/settings*.json may set env for the session and its hooks. No hook takes a
 # variable from there (lib/project-settings-guard.sh → hook_drop_project_env_overrides). hook-utils.sh
