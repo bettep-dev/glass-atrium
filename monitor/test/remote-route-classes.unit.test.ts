@@ -129,6 +129,8 @@ const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
 // the permission-prompt hook's two rows appended after the owner-act rows
 const PROMPT_ROWS_CID = "2026-12-26T1752_q933-notice-build_9e4d";
 const PROMPT_LINES = ["POST /api/queue/permission-prompts agent", "POST /api/queue/permission-prompts/end agent"];
+// eight queue reasons re-signed in place for a permission prompt stored as an open report: route, class and order kept, so the 125-row digest stays
+const PROMPT_REASONS_CID = "2026-12-26T2050_q933-resign_d19e";
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
 const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
 // the model-config GET and agents PUT reasons re-signed in place for an agent's effort level: route, class and order kept, so the 121-row digest stays
@@ -149,7 +151,7 @@ const REMOVED_UNCALLED_ROWS: readonly { readonly index: number; readonly row: Re
   { index: 40, row: { route: "PATCH /api/clauded-docs/:id/move-group", cls: "agent", reason: "no call site in public/, so not a page function; handler body unread" } },
   { index: 66, row: { route: "POST /api/improvement/:id/restore", cls: "agent", reason: "no call site in public/ although the owner's decision names restore as a page act; handler read: integer id, server-derived cycle id, argv to the update script — re-sign when the page calls it" } },
 ];
-// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer and relay-limits sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
+// each clause the SR-4 ruling, its sign-off and the SR-8, SR-9, SR-11, agent-effort, state-folder, owner-acts, relay-answer, re-offer, relay-limits and permission-prompt sign-offs replaced, and its signed text in full; a route's later clause after its earlier one
 const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/items",
@@ -161,13 +163,13 @@ const RESIGNED_CLAUSES = [
     replaced:
       "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items per call, a wait poll refused unless the session is live for its pid; a remote caller could claim another session's answered items",
     signed:
-      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items, a missed approval past its re-offer limit left out, and withdrawal notices per call, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, a wait poll refused unless the session is live for its pid, a wait poll leaving out a notice with three or more missed deliveries; returns ids and source facts only, no answer and no text, and a notice's source is never the owner; a remote caller could claim another session's answered items and notices",
+      "no page call site; called by scripts/atrium-queue.sh only; work function read: claims up to 20 of the named session's answered items, a missed approval past its re-offer limit left out, and withdrawal notices per call, a notice being the monitor's own withdrawal of an item whose scan-approval request is gone or an item the owner removed or sent to another session, never the monitor's withdrawal of a permission prompt, a wait poll refused unless the session is live for its pid, a wait poll leaving out a notice with three or more missed deliveries; returns ids and source facts only, no answer and no text, and a notice's source is never the owner; a remote caller could claim another session's answered items and notices",
   },
   {
     route: "POST /api/queue/pending/count",
     replaced: "returns the count and first 200 ids of that session's answered items, claims nothing",
     signed:
-      "returns the count and first 200 ids of that session's answered items, a missed approval past its re-offer limit left out, and of its withdrawal notices with fewer than three missed deliveries, a notice being the monitor's own withdrawal or an item the owner removed or sent to another session, claims nothing",
+      "returns the count and first 200 ids of that session's answered items, a missed approval past its re-offer limit left out, and of its withdrawal notices with fewer than three missed deliveries, a notice being the monitor's own withdrawal of an item whose scan-approval request is gone or an item the owner removed or sent to another session, never the monitor's withdrawal of a permission prompt, claims nothing",
   },
   {
     route: "POST /api/queue/owner/messages/send",
@@ -185,7 +187,8 @@ const RESIGNED_CLAUSES = [
   {
     route: "POST /api/queue/owner/items/:id/reply",
     replaced: "handlers read: open report that allows a reply, text",
-    signed: "handlers read: open report, text",
+    signed:
+      "handlers read: open report that is no permission prompt (an open prompt is stored as a report, and a reply to it is refused 409 with no reply stored, so none can pass for an answer to the dialog), text",
   },
   {
     route: "POST /api/queue/items",
@@ -347,7 +350,7 @@ const RESIGNED_CLAUSES = [
     route: "POST /api/queue/items/:id/withdraw",
     replaced: "no credential beyond a named session id; work function not opened",
     signed:
-      "work function read (withdrawItem): under the session's row lock, withdraws the named session's own decision or report while it is neither in delivery nor closed; an owner message, a relay and an answer the owner sent on to this session are refused 409; drops a secret-approval item's held request once the withdraw commits; no credential beyond a named session id",
+      "work function read (withdrawItem): under the session's row lock, withdraws the named session's own decision or report while it is neither in delivery nor closed; an owner message, a relay, an answer the owner sent on to this session and a permission prompt shown by the monitor are refused 409; drops a secret-approval item's held request once the withdraw commits; no credential beyond a named session id",
   },
   {
     route: "GET /api/queue/owner/items",
@@ -414,6 +417,30 @@ const RESIGNED_CLAUSES = [
       "the rule is re-checked under the posting session's row lock: for an ended or replaced session an open decision, or an answered, unacked, held, expired or resume-pending decision, report or owner message, and for a live or stale session only an unacked or expired one; a delivery in progress, a relay, an open report, an item a live session still waits on and an item already closed are each refused 409 and nothing is written;",
     signed:
       "the rule is re-checked under the posting session's row lock, where the item's deliveries are read too: for an ended or replaced session an open decision, an answered, unacked, held, expired or resume-pending decision, report or owner message, or one whose latest delivery lapsed and is not settled yet, and for a live or stale session only an unacked or expired one, or one with a missed delivery of its current attempt, a later delivery in progress included; any other delivery in progress, a relay, an open report, an item a live session still waits on with no missed delivery and an item already closed are each refused 409 and nothing is written;",
+  },
+  {
+    route: "GET /api/queue/owner/items",
+    replaced: "how its session ended, and, on a sent-on item, the number of the item it came from",
+    signed:
+      "how its session ended, and, on a sent-on item, the number of the item it came from; a permission prompt, stored as an open report, adds its prompt facts, an unauthenticated claim for display only: who waits (the main session, an agent by its type or a teammate's own name with the last characters of its id, or unknown), up to 8 calls, each with tool name, report time, a withheld mark and, for a shell, file, web-address or question call only, a shown part of at most 300 characters (of a shell command its program name alone) whose whole text passed the secret scan, home paths cut, a fixed line for a plan approval, and whether the host's listing confirms the wait now and when it last did; never withheld text, the report id or the host's prompt id",
+  },
+  {
+    route: "GET /api/queue/owner/orders",
+    replaced: "an item the owner removed or sent on keeps its answer and text here, for the owner only",
+    signed:
+      "an item the owner removed or sent on keeps its answer and text here, for the owner only; in kind item a closed permission prompt, stored as a report, adds the prompt facts of the owner list, an unauthenticated claim for display only, without the shown part of any call, which its closing dropped, and never as confirmed now, only when the host's listing last confirmed the wait",
+  },
+  {
+    route: "GET /api/queue/owner/items/:id",
+    replaced: "an item the owner removed or sent on keeps its answer and text in this owner view",
+    signed:
+      "an item the owner removed or sent on keeps its answer and text in this owner view; a permission prompt carries the prompt facts of the owner list while it is open and those of the orders route's kind item once it is closed",
+  },
+  {
+    route: "POST /api/queue/sessions/deregister",
+    replaced: "work function not opened",
+    signed:
+      "work function not opened; handler read: when the call ends the session, the session's permission-prompt reports leave the in-memory store and its open permission-prompt items are withdrawn, so a false call can hide a prompt that still waits at the terminal; no prompt is allowed, denied or answered",
   },
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
@@ -513,9 +540,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the permission-prompt routes it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the eight permission-prompt reasons it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PROMPT_ROWS_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PROMPT_REASONS_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -583,6 +610,7 @@ describe("reviewer sign-offs", () => {
         [[RELAY_ANSWER_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, REOFFER_CID],
         [[REOFFER_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, RELAY_LIMITS_CID],
         [[RELAY_LIMITS_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, PROMPT_ROWS_CID],
+        [[PROMPT_ROWS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, PROMPT_REASONS_CID],
       ],
     );
   });
