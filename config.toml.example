@@ -156,3 +156,25 @@ dispatch = false
 # prints per-agent sizes for a mode without changing this setting.
 # ga:optional
 scope_rules = "reference"
+
+[load_limit]
+# When this machine counts as free, busy, full or under strain. `machine-state.sh` in scripts/ shows the state,
+# its reason and the readings; nothing is held or refused by it. Read at every call: a change acts at once.
+# A value that is missing or out of range is the default shown here (hooks/lib/machine-state.sh →
+# machine_get_settings). Percents are whole numbers up to 100.
+#
+# Memory is full from this share on: what programs hold, plus the system's fixed and its compressed part.
+# ga:optional
+memory_full_percent = 90
+# The processor is full from this share on, and free up to the one below it; between them the machine is busy.
+# ga:optional
+cpu_full_percent = 90
+# ga:optional
+cpu_free_percent = 60
+# The signs that count as strain, separated by commas: pressure (the system's own memory-pressure level),
+# swap (memory written out to disk since the last stored count), heat. "none" → no sign counts.
+# ga:optional
+signs = "pressure,swap,heat"
+# A stored count of swap-outs older than this many seconds says nothing about now and is replaced.
+# ga:optional
+longest_look_seconds = 300
