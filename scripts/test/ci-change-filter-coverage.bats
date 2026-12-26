@@ -144,6 +144,7 @@ monitor hooks/lib/review-flag-reasons.sh
 monitor hooks/lib/style-ref-consts.sh
 monitor hooks/lib/styleref-roster.sh
 monitor hooks/pricing.json
+monitor hooks/queue-permission-prompt.sh
 monitor autoagent/daemon_cycle_parts/aa_progress.py
 monitor test/fixtures/configd/global-ipv4.txt
 monitor .github/actions/install-playwright-chromium/action.yml
