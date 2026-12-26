@@ -2071,7 +2071,7 @@
     "lib/python-pins/psycopg.txt": "b6d6331f1344b75e0f0d2cef717edac9f0e82d5e3adca11ea6392bf7ff536f04",
     "lib/python-pins/psycopg2-binary.txt": "cfcc84672de9e4166b742938b0f55721f8d4e1a8755d82d5a23782db8d5368a5",
     "monitor/.env.example": "b3494101e8ba308b3e544faca0d898643eb4622109b018e20e098be44a8e5d14",
-    "monitor/.nvmrc": "68ca3fba3b7e864770cb61aeb306d4bd4354b68ab4dd38450860c5d823e42a53",
+    "monitor/.nvmrc": "20d2add851bf39edcc6b5e830930f962db7e19dffa2cab8610eed551eda6c302",
     "monitor/README.md": "cf11927f293cc7aab06f2638885ea2fa1325fe521a3c7835b9a4fcf119818af3",
     "monitor/data/.gitkeep": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "monitor/design.md": "a5a07d9564824d0793510835d8859ca2233afa37730989212df83d101999fb21",
