@@ -101,7 +101,7 @@ STUB
   [[ "${output}" == *"SKIP-DROP: pre-drop backup of 'claude_oss_e2e' failed or empty"* ]]
   # dropdb was invoked ONLY for the shadow DB (main preserved)
   grep -q -- 'claude_oss_e2e_shadow$' "${SANDBOX}/dropdb-args"
-  ! grep -q -- 'claude_oss_e2e$' "${SANDBOX}/dropdb-args"
+  ! grep -q -- 'claude_oss_e2e$' "${SANDBOX}/dropdb-args" || return 1
   [[ "$(wc -l <"${SANDBOX}/dropdb-args" | tr -d ' ')" -eq 1 ]]
   # the shadow dump still landed non-empty
   [[ -n "$(find "${BACKUPS}" -name 'claude_oss_e2e_shadow-pre-uninstall-*.dump' -size +0c 2>/dev/null)" ]]
