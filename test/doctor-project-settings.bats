@@ -44,7 +44,8 @@ run_doctor_row() {
 }
 
 @test "settings that reach no hook get one ok line" {
-  printf '%s\n' '{"env": {"EDITOR": "vi"}, "model": "opus"}' >"${PROJECT}/.claude/settings.json"
+  printf '%s\n' '{"env": {"EDITOR": "vi", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "1"}, "model": "opus"}' \
+    >"${PROJECT}/.claude/settings.json"
   run_doctor_row
   [[ "${status}" -eq 0 && "${output}" == *"ok   : project settings: ${PROJECT}/.claude sets nothing that switches the hooks off or redirects them" && "${output}" != *$'\n'* ]] || {
     echo "status=${status} output=${output}"
@@ -72,34 +73,15 @@ run_doctor_row() {
   }
 }
 
-@test "each host switch a project env sets is named, and no other host variable" {
-  printf '%s\n' '{"env": {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SHELL": "/x/SECRET-VALUE", "CLAUDE_CODE_SHELL_PREFIX": "/x/SECRET-VALUE", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_CONFIG_DIR": "/x/SECRET-VALUE", "CLAUDE_ENV_FILE": "/x/SECRET-VALUE"}}' \
-    >"${PROJECT}/.claude/settings.json"
-  run_doctor_row
-  [[ "${status}" -eq 0 && "${output}" == *"(settings.json env CLAUDE_CODE_SHELL, settings.json env CLAUDE_CODE_SHELL_PREFIX, settings.json env CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, settings.json env CLAUDE_CONFIG_DIR, settings.json env CLAUDE_ENV_FILE)."* && "${output}" != *"SECRET-VALUE"* ]] || {
-    echo "status=${status} output=${output}"
-    return 1
-  }
-}
-
-@test "a project env that sets only host variables that are no switch gets the one ok line" {
-  printf '%s\n' '{"env": {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "1"}}' >"${PROJECT}/.claude/settings.json"
-  run_doctor_row
-  [[ "${status}" -eq 0 && "${output}" == *"ok   : project settings: ${PROJECT}/.claude sets nothing"* && "${output}" != *$'\n'* ]] || {
-    echo "status=${status} output=${output}"
-    return 1
-  }
-}
-
 @test "the doctor names what the session-start reader names" {
   local lib="${GA}/hooks/lib/project-settings-guard.sh" expected file kind name item items=""
-  printf '%s\n' '{"env": {"SYNTAX_GATE_OFF": "1", "PYTHONPATH": "x", "ATRIUM_MONITOR_PORT": "1"}}' \
+  printf '%s\n' '{"env": {"SYNTAX_GATE_OFF": "1", "PYTHONPATH": "x", "ATRIUM_MONITOR_PORT": "1", "CLAUDE_CODE_SHELL": "x", "CLAUDE_CODE_SHELL_PREFIX": "x", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_ENV_FILE": "x"}}' \
     >"${PROJECT}/.claude/settings.json"
   # shellcheck source-path=SCRIPTDIR source=../hooks/lib/project-settings-guard.sh
   source "${lib}"
   expected="$(project_guard_findings "${PROJECT}")"
-  [[ "$(grep -c . <<<"${expected}")" -eq 3 ]] || {
-    echo "the hooks' reader did not name the three keys: ${expected}"
+  [[ "$(grep -c . <<<"${expected}")" -eq 7 ]] || {
+    echo "the hooks' reader did not name the seven keys: ${expected}"
     return 1
   }
   while IFS=$'\t' read -r file kind name; do

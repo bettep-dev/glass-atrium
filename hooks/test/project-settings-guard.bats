@@ -350,22 +350,20 @@ list_guarded_libs() {
   [[ "${output}" == 1 ]] || { echo "${output}"; return 1; }
 }
 
-@test "SessionStart puts a loud warning first in the context and on stderr" {
-  write_project_settings '{"disableAllHooks":true}'
-  mkdir -p "${HOME}/.glass-atrium/scoped"
-  printf 'core\n' >"${HOME}/.glass-atrium/scoped/orchestrator-core.md"
-  run env SESSION_CONTEXT_MONITOR_URL='http://127.0.0.1:9/api/clauded-docs' bash -c 'cd "$2" && bash "$1/inject-session-context.sh" </dev/null 2>"$3"' _ "${HOOKS}" "${PROJECT}" "${BATS_TEST_TMPDIR}/err"
-  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
-  [[ "${output}" == "[PROJECT SETTINGS] WARNING"*"disableAllHooks"* ]] || { echo "${output}"; return 1; }
-  grep -q '^\[PROJECT SETTINGS\] WARNING' "${BATS_TEST_TMPDIR}/err" || return 1
-}
-
-# The SessionStart hook run in the project, stderr dropped; the profile and the home are the sandbox's.
+# [stderr file] → the SessionStart hook run in the project; the profile and the home are the sandbox's.
 run_session_start() {
   mkdir -p "${HOME}/.glass-atrium/scoped"
   printf 'core\n' >"${HOME}/.glass-atrium/scoped/orchestrator-core.md"
   run env CLAUDE_CONFIG_DIR="${HOME}/.claude" SESSION_CONTEXT_MONITOR_URL='http://127.0.0.1:9/api/clauded-docs' \
-    bash -c 'cd "$2" && bash "$1/inject-session-context.sh" </dev/null 2>/dev/null' _ "${HOOKS}" "${PROJECT}"
+    bash -c 'cd "$2" && bash "$1/inject-session-context.sh" </dev/null 2>"$3"' _ "${HOOKS}" "${PROJECT}" "${1:-/dev/null}"
+}
+
+@test "SessionStart puts a loud warning first in the context and on stderr" {
+  write_project_settings '{"disableAllHooks":true}'
+  run_session_start "${BATS_TEST_TMPDIR}/err"
+  [[ "${status}" -eq 0 ]] || { echo "${output}"; return 1; }
+  [[ "${output}" == "[PROJECT SETTINGS] WARNING"*"disableAllHooks"* ]] || { echo "${output}"; return 1; }
+  grep -q '^\[PROJECT SETTINGS\] WARNING' "${BATS_TEST_TMPDIR}/err" || return 1
 }
 
 @test "SessionStart names each host switch a project env sets, by name only, and no other host variable" {
