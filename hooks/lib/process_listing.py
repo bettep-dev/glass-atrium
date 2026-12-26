@@ -15,7 +15,9 @@ Any other exit → no verdict. A heuristic over the text alone, so these pass:
 - the value of a secret-named variable in a here-string or here-document, in the trace of set -x, by an indirect
   name, or behind the options -f and -F of a declaration
 - the variables that local prints
+- a secret-named variable printed at or behind a place that the judge cannot read (a case branch ended by the zsh ;|)
 - a relative read behind a change into a process's folder, and a recursive read of that folder
+Refused although it prints no value: a test inside another expansion of whether a secret-named variable is set.
 """
 
 import fnmatch
@@ -23,7 +25,7 @@ import itertools
 import os
 import re
 import sys
-from collections import namedtuple
+from collections import Counter, namedtuple
 from types import SimpleNamespace
 
 # -I drops the script dir from sys.path → the sibling module is loaded from it explicitly
@@ -211,6 +213,8 @@ class Scanner:
         self.commands = [] if commands is None else commands
         self.command = Command()
         self.heredocs, self.open_cases = [], 0
+        # index behind the opening of a process substitution → its is_cut_off
+        self.cut_offs = {}
 
     def peek(self, length=1):
         return self.text[self.index : self.index + length]
@@ -547,9 +551,35 @@ class Scanner:
             self.index = self.text.index("'", self.index + 1) + 1
         elif not is_quoted and SCAN.PROCESS.match(self.text, self.index):
             self.index += 2
-            self.read_list(")")
+            if not self.is_cut_off():
+                self.read_list(")")
         else:
             self.index += 2 if char == "\\" else 1
+
+    def is_cut_off(self):
+        """Whether the } of a ${…} comes ahead of the ) of the process substitution that the index stands in.
+
+        What opened it is text then, as in a bracket set. An answer is kept: nested ones would double the reading.
+        """
+        if self.index not in self.cut_offs:
+            probe = Scanner(self.text, self.depth)
+            probe.index, probe.cut_offs = self.index, self.cut_offs
+            self.cut_offs[self.index] = probe.is_brace_first()
+        return self.cut_offs[self.index]
+
+    def is_brace_first(self):
+        """Reads on behind a ( as in a ${…}: whether an unpaired } comes ahead of the paired )."""
+        counts = Counter("(")
+        try:
+            while counts["("] > counts[")"]:
+                char = self.peek()
+                if char == "}" and counts["{"] == counts["}"]:
+                    return True
+                counts[char] += 1
+                self.read_parameter_part(Word(), False)
+        except ValueError:  # no end in sight: the reader of the list says what is wrong
+            return False
+        return False
 
 
 # the words behind a program's name, with what the program reads and where it stands
