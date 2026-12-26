@@ -231,6 +231,8 @@ describe("what a call shows of its target", () => {
     { name: "a login that reads its password from a pipe", tool: "AskUserQuestion", target: "docker login --username dev --password-stdin", expected: "docker login --username dev --password-stdin" },
     { name: "a repository address with the fixed ssh account", tool: "AskUserQuestion", target: "git clone ssh://git@code.example.com/shop.git", expected: "git clone ssh://git@code.example.com/shop.git" },
     { name: "an address with a port and an at sign in its path", tool: "WebFetch", target: "http://localhost:5173/@shop/cart@1.2.js", expected: "http://localhost:5173/@shop/cart@1.2.js" },
+    { name: "a line end and a tab in a file's path, each as a mark", tool: "Read", target: "/srv/app/cart\n.ts\tx\u2028y", expected: "/srv/app/cart\uFFFD.ts\uFFFDx\uFFFDy" },
+    { name: "a line end in an address, as a mark", tool: "WebFetch", target: "https://example.com/a\nb", expected: "https://example.com/a\uFFFDb" },
     { name: "a character that reorders the line, as a mark", tool: "AskUserQuestion", target: "echo \u202Eabc\u0000", expected: "echo \uFFFDabc\uFFFD" },
   ];
   for (const row of shown) {
@@ -241,6 +243,13 @@ describe("what a call shows of its target", () => {
       assert.deepEqual([call.target, call.isWithheld], [row.expected, false]);
     });
   }
+
+  test("a tool name and an agent type show on one line, a control or reordering character in them as a mark", async () => {
+    const { store } = createStore();
+    await store.open(buildInput({ agent: { id: SUBAGENT.id, type: "general\npurpose\u202E" }, tool: "Skill\tx\u0007" }), DEPS);
+    const [report] = store.findAll();
+    assert.deepEqual([report?.agent?.type, report?.calls[0]?.tool], ["general\uFFFDpurpose\uFFFD", "Skill\uFFFDx\uFFFD"]);
+  });
 
   test("a long target is cut to its shown length after the whole of it was scanned", async () => {
     const { store } = createStore();

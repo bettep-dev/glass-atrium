@@ -12,12 +12,12 @@ export const TARGET_LIMIT = { SCANNED_BYTES: 64 * 1024, SHOWN_LENGTH: 300 } as c
 /**
  * The one list of tools whose target is shown, and what the hook reports as it; every other tool shows its name alone, plan
  * approval's text included.
- * - program: a shell command's program name, never its arguments · path: the file · text: the address or the question
+ * - program: a shell command's program name, never its arguments · path: the file · address · question: its text, the one form shown with its line breaks
  */
-const TARGET_FORM: ReadonlyMap<string, "program" | "path" | "text"> = new Map([
+const TARGET_FORM: ReadonlyMap<string, "program" | "path" | "address" | "question"> = new Map([
   ["Bash", "program"],
-  ["AskUserQuestion", "text"],
-  ["WebFetch", "text"],
+  ["AskUserQuestion", "question"],
+  ["WebFetch", "address"],
   ["Read", "path"],
   ["Write", "path"],
   ["Edit", "path"],
@@ -28,8 +28,8 @@ const TARGET_FORM: ReadonlyMap<string, "program" | "path" | "text"> = new Map([
 const PROGRAM_NAME = /^\w[\w.+-]{0,63}$/;
 
 const MARK = "\uFFFD";
-// controls but LF and tab, and lone surrogates: Postgres JSON refuses NUL and a lone surrogate
-const UNSHOWABLE = /[^\n\t\P{Cc}]|\p{Cs}/gu;
+// controls and lone surrogates: Postgres JSON refuses NUL and a lone surrogate · inLines keeps LF and tab, inLine marks every line break
+const UNSHOWABLE = { inLine: /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, inLines: /[^\n\t\P{Cc}]|\p{Cs}/gu } as const;
 
 /**
  * Credentials as a command line or an address carries them, which the scanner's table of tokens and assignments does not know.
@@ -87,12 +87,12 @@ export async function getShownTarget(tool: string, target: string | undefined, d
   // a set → a text without such lines is scanned once
   if (hasCredentialPlace(joined) || !(await isClean([...new Set([target, joined])], deps.scannerPath))) return null;
   const cut = form === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
-  return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH);
+  return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH, form === "question" ? "inLines" : "inLine");
 }
 
-/** Caller text as a page shows it: an invisible, reordering or control character as a mark, then cut to `max` code points. */
-export function getDisplayText(text: string, max: number): string {
-  const points = [...text.replace(INVISIBLE_CHARACTER, MARK).replace(UNSHOWABLE, MARK)];
+/** Caller text as a page shows it: an invisible, reordering or control character as a mark, then cut to `max` code points; on one line unless `form` says otherwise. */
+export function getDisplayText(text: string, max: number, form: keyof typeof UNSHOWABLE = "inLine"): string {
+  const points = [...text.replace(INVISIBLE_CHARACTER, MARK).replace(UNSHOWABLE[form], MARK)];
   return points.length <= max ? points.join("") : `${points.slice(0, max - 1).join("")}…`;
 }
 
