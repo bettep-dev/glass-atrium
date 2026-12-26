@@ -126,7 +126,8 @@ const INPUT_ALWAYS_RULING = "SR-9";
 // session images on reports and decisions (SR-11): the attachments row appended, nine queue reasons re-signed
 const SESSION_IMAGES_RULING = "SR-11";
 const SIGNED_ATTACHMENTS_LINE = "POST /api/queue/attachments agent";
-// the permission-prompt hook's two rows, appended after the owner-act rows; no sign-off covers them, so the whole-table digest fails until one does
+// the permission-prompt hook's two rows appended after the owner-act rows
+const PROMPT_ROWS_CID = "2026-12-26T1752_q933-notice-build_9e4d";
 const PROMPT_LINES = ["POST /api/queue/permission-prompts agent", "POST /api/queue/permission-prompts/end agent"];
 // the two rows removed with their routes, which nothing called (review row F3; the read of the whole change)
 const UNCALLED_REMOVAL_CID = "2026-12-22T0702_f3-whole-read_cc74";
@@ -441,8 +442,10 @@ const SCAN_APPROVAL_TABLE = { rowCount: 122, sha256: "b5ddf7d330dc063e9a379869de
 const SESSION_IMAGES_TABLE = { rowCount: 123, sha256: "8d534a696c9f8e7deab83bda44593ab137ee3d64025eda6a57314d852bcbb509" };
 // the 121-row table the owner-act rows extend → its digest still verifies over the live table's leading rows
 const UNCALLED_REMOVAL_TABLE = { rowCount: 121, sha256: "6a69f84d14fac39fcbaec8750b6d46db02fcb2bf45df03327be4fecd294d7a33" };
+// the 123-row table the permission-prompt rows extend → its digest still verifies over the live table's leading rows
+const OWNER_ACTS_TABLE = { rowCount: 123, sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4" };
 // the signed table, held here → any class change in route-classes.ts also needs a test edit naming its verdict
-const SIGNED_TABLE = { rowCount: 123, sha256: "8ae04b8cff6246a5de0235ab02a7d31f3bf32ee225440b6eadde80c5e3db70d4" };
+const SIGNED_TABLE = { rowCount: 125, sha256: "64b88eca8f074335639d94a19aef36111c5f59a6deeef36f225362b3f1eb8968" };
 // the 120-row table of the models-screen, answer-images and image-path sign-offs → not a prefix of the live table
 const IMAGE_PATH_TABLE = { rowCount: 120, sha256: "d1fd15c26c6a43165056170d9c596c7bd6ec930f1b2b60340bdd484469829db4" };
 
@@ -510,9 +513,9 @@ describe("reviewer sign-offs", () => {
     assert.deepEqual({ rowCount: latest?.rowCount, sha256: latest?.sha256, supersededBy: latest?.supersededBy }, { ...SIGNED_TABLE, supersededBy: undefined });
   });
 
-  test("the latest sign-off names the reviewer and the read of the relay route's limits it rests on", () => {
+  test("the latest sign-off names the reviewer and the read of the permission-prompt routes it rests on", () => {
     const latest = ROUTE_CLASS_SIGNOFFS.at(-1);
-    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [RELAY_LIMITS_CID] });
+    assert.deepEqual({ reviewer: latest?.reviewer, cids: latest?.cids }, { reviewer: "glass-atrium-sec-guard", cids: [PROMPT_ROWS_CID] });
   });
 
   test("each re-signed reason carries its signed clause once, word for word, and with every replaced clause put back every reason is the scan-reasons sign-off's text", () => {
@@ -537,10 +540,7 @@ describe("reviewer sign-offs", () => {
     ];
     for (const row of rows) assert.equal(getRouteClassDigest(restored.slice(0, row.table.rowCount)), row.table.sha256, row.name);
     assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256, "before the owner-acts append, the two uncalled rows left out");
-  });
-
-  test("the signed table verifies over the live table's leading rows, so the permission-prompt rows were appended", () => {
-    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, SIGNED_TABLE.rowCount)), SIGNED_TABLE.sha256);
+    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, OWNER_ACTS_TABLE.rowCount)), OWNER_ACTS_TABLE.sha256, "before the permission-prompt append, the two uncalled rows left out");
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
@@ -579,9 +579,10 @@ describe("reviewer sign-offs", () => {
         [[UNCALLED_REMOVAL_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, AGENT_EFFORT_CID],
         [[AGENT_EFFORT_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, AGENT_EFFORT_CHILD_CID],
         [[AGENT_EFFORT_CHILD_CID], UNCALLED_REMOVAL_TABLE.rowCount, UNCALLED_REMOVAL_TABLE.sha256, OWNER_ACTS_CID],
-        [[OWNER_ACTS_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, RELAY_ANSWER_CID],
-        [[RELAY_ANSWER_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, REOFFER_CID],
-        [[REOFFER_CID], SIGNED_TABLE.rowCount, SIGNED_TABLE.sha256, RELAY_LIMITS_CID],
+        [[OWNER_ACTS_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, RELAY_ANSWER_CID],
+        [[RELAY_ANSWER_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, REOFFER_CID],
+        [[REOFFER_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, RELAY_LIMITS_CID],
+        [[RELAY_LIMITS_CID], OWNER_ACTS_TABLE.rowCount, OWNER_ACTS_TABLE.sha256, PROMPT_ROWS_CID],
       ],
     );
   });
