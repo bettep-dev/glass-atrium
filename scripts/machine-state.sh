@@ -8,11 +8,12 @@
 #
 # A calm machine answers after one second, a busy one after ten: hooks/lib/machine-state.sh → machine_get_cpu.
 # The log is a run in the foreground that ends by itself, no daemon. It holds readings and counts, never a
-# command's text; a new run keeps the log before it as machine-state.log.1.
+# command's text; a new run keeps the log before it as machine-state.log.1, and does not start beside a running one.
 #
 # Exit codes:
 #   0 = answered, whatever the state
 #   2 = usage error
+#   3 = --log while another run writes the log; nothing was started
 #   4 = a shared library (hooks/hook-utils.sh, hooks/lib/machine-state.sh) missing
 # shellcheck disable=SC2310,SC2312  # a reading that fails is the word `failed`, never a status to stop at
 set -Eeuo pipefail
@@ -88,10 +89,19 @@ get_report() {
     --argjson agents "${agents}" "${REPORT_JQ}"
 }
 
+# The file is there from the start of a run and written at every step, so its age tells a running one: BSD find
+# reads the limit as one minute, GNU find as two.
+# ponytail: two starts within the same moment both pass; a lock with a stale-holder rule if that ever happens.
 run_log() {
   local log_file="${HOOK_LOG_DIR}/machine-state.log" start now samples=""
   mkdir -p -- "${HOOK_LOG_DIR}"
+  if [[ -n "$(find "${log_file}" -mmin -2 2>/dev/null)" ]]; then
+    printf 'machine-state: another run writes %s; nothing was started. A run that was stopped frees it within two minutes.\n' \
+      "${log_file}" >&2
+    exit 3
+  fi
   [[ ! -s "${log_file}" ]] || mv -f -- "${log_file}" "${log_file}.1"
+  : >"${log_file}"
   start="$(date +%s)"
   now="${start}"
   while ((now >= start && now - start < LOG_SECONDS)); do

@@ -122,6 +122,7 @@ answers() {
   stand_in_iostat 10 90 90 90 90 90 90 90 90 90 100
   mkdir -p "${shims}" "${GA_DATA_ROOT}/logs"
   printf 'an earlier day\n' >"${log}"
+  touch -t 202001010000 "${log}"
   # A clock that moves on 20 minutes at every reading and fails after two days, so a log without an end fails too.
   cat >"${shims}/date" <<SHIM
 #!/usr/bin/env bash
@@ -152,6 +153,27 @@ SHIM
       if (wrong || $0 !~ / cpu=91 cpu_seconds=10 cpu_1=100 cpu_30=91 / || $0 !~ / agents=1$/) bad = bad "\n" $0
       now = substr($1, 6); if (NR == 1) first = now }
     END { if (bad != "" || now - first >= 86400) { print "lines:" bad, first, now; exit 1 } }' "${log}"
+}
+
+@test "the log does not start beside a run that is writing it, before the first record of that run too" {
+  local shims="${BATS_TEST_TMPDIR}/shims" log="${GA_DATA_ROOT}/logs/machine-state.log" row
+  mkdir -p "${shims}"
+  # A clock that fails ends a run before its first record, and a run that should not have started at once.
+  printf '#!/bin/sh\nexit 1\n' >"${shims}/date"
+  chmod +x "${shims}/date"
+  PATH="${shims}:${PATH}" run bash "${STATE_SH}" --log
+  for row in "no record yet:" "one record:time=1800000000 state=free"; do
+    [[ -z "${row#*:}" ]] || printf '%s\n' "${row#*:}" >"${log}"
+    PATH="${shims}:${PATH}" run bash "${STATE_SH}" --log
+    [[ "${status}" -eq 3 && "${output}" == *"${log}"* ]] || {
+      echo "${row%%:*}: ${status}: ${output}"
+      return 1
+    }
+    [[ "$(cat "${log}")" == "${row#*:}" && ! -e "${log}.1" ]] || {
+      echo "${row%%:*}: the running log was touched"
+      return 1
+    }
+  done
 }
 
 @test "an option it does not know is a usage error" {
