@@ -832,17 +832,18 @@ hook_set_live_child_marker() {
   mkdir -p "${LIVE_CHILD_DIR}" 2>/dev/null || return
   if [[ -n "${2:-}" ]]; then
     printf '%s\n' "${2}" >"${marker}"
-  elif [[ -e "${marker}" ]]; then
-    touch -- "${marker}"
   else
-    : >"${marker}"
+    touch -- "${marker}"
   fi
 }
 
-# The last boot as find reads a date; nothing for no number. Args: $1=epoch seconds
+# The last boot as find reads a date; for no number a date before every marker. Args: $1=epoch seconds
 _hook_get_boot_date() {
-  [[ "${1:-}" =~ ^[0-9]+$ ]] || return 0
-  date -r "${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -d "@${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true
+  if [[ "${1:-}" =~ ^[0-9]+$ ]]; then
+    date -r "${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null && return
+    date -d "@${1}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null && return
+  fi
+  printf '2000-01-01 00:00:00\n'
 }
 
 # The three readers below take the last boot from their caller (lib/machine-state.sh → machine_get_boot), so this
@@ -854,11 +855,7 @@ hook_find_live_children() {
   local boot
   [[ -d "${LIVE_CHILD_DIR}" ]] || return 0
   boot="$(_hook_get_boot_date "${1:-}")"
-  if [[ -n "${boot}" ]]; then
-    find "${LIVE_CHILD_DIR}" -type f -mmin "-${LIVE_CHILD_TTL_MIN}" -newermt "${boot}" 2>/dev/null || return 1
-  else
-    find "${LIVE_CHILD_DIR}" -type f -mmin "-${LIVE_CHILD_TTL_MIN}" 2>/dev/null || return 1
-  fi
+  find "${LIVE_CHILD_DIR}" -type f -mmin "-${LIVE_CHILD_TTL_MIN}" -newermt "${boot}" 2>/dev/null || return 1
 }
 
 # Paths of the markers the clean-up may remove, NUL after each: past LIVE_CHILD_TTL_MIN, and those from
@@ -866,12 +863,8 @@ hook_find_live_children() {
 hook_find_stale_live_children() {
   local boot
   boot="$(_hook_get_boot_date "${1:-}")"
-  if [[ -n "${boot}" ]]; then
-    find "${LIVE_CHILD_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" \
-      \( -newermt "${boot}" -o -mmin "+${LIVE_CHILD_CUT_KEEP_MIN}" \) -print0 2>/dev/null || true
-  else
-    find "${LIVE_CHILD_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" -print0 2>/dev/null || true
-  fi
+  find "${LIVE_CHILD_DIR}" -type f -mmin "+${LIVE_CHILD_TTL_MIN}" \
+    \( -newermt "${boot}" -o -mmin "+${LIVE_CHILD_CUT_KEEP_MIN}" \) -print0 2>/dev/null || true
 }
 
 # Live agents = markers hook_find_live_children lists; 0 with no store; rc 1 = the store cannot be read.

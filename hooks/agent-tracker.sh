@@ -19,11 +19,10 @@ TIMESTAMP=$(date +%Y-%m-%dT%H:%M:%S%z)
 # disambiguation, and prints a TAB-joined
 # "<event>\t<agent_type>\t<agent_id>\t<stop_hook_active>" log tuple (consumed by
 # emit_error and the live-child marker below), then the marker's body, then, as the last line, the
-# core.agent_events envelope handed straight to _pg_dual_write.py's single-row path. Replaces the prior 4x
-# hook_get_field field-extract spawns + a redundant envelope-building wrapper
-# interpreter (5 python3 per fire -> 2). A parse failure loud-fails to stderr and
-# exits nonzero; the `|| exit 0` keeps the hook non-blocking without swallowing the
-# signal. Values cross via os.environ, never shell expansion (SC2016 pattern).
+# core.agent_events envelope handed straight to _pg_dual_write.py's single-row path: 2 python3 per fire,
+# this pass and that writer. A parse failure loud-fails to stderr and exits nonzero; the `|| exit 0` keeps
+# the hook non-blocking without swallowing the signal. Values cross via os.environ, never shell expansion
+# (SC2016 pattern).
 # shellcheck disable=SC2016
 PARSED=$(TIMESTAMP="${TIMESTAMP}" python3 -I -S -c '
 import json, os, sys, time

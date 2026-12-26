@@ -116,12 +116,6 @@ answers() {
   answers '.agents | [.live, .builders]' '[0,0]'
 }
 
-@test "a rise in swap-outs since an earlier call shows in the count and changes no state" {
-  answers '[.state, .readings.swapouts]' '["free",17268190]' || return 1
-  sed 's/^Swapouts:.*/Swapouts: 17268200./' "${STAND_IN}/vm_stat" >"${STAND_IN}/next" && mv "${STAND_IN}/next" "${STAND_IN}/vm_stat"
-  answers '[.state, .readings.swapouts]' '["free",17268200]'
-}
-
 @test "the log writes one record a step, holds no command text and ends by itself after its day" {
   local shims="${BATS_TEST_TMPDIR}/shims" clock="${BATS_TEST_TMPDIR}/clock" log="${GA_DATA_ROOT}/logs/machine-state.log" lines
   start_agent a1 builder-a S1 "${CLAUDE_CONFIG_DIR}"

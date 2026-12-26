@@ -85,7 +85,7 @@ get_report() {
   IFS=' ' read -r state reason <<<"$(machine_get_state "${settings}" <<<"${readings}")"
   agents="$(machine_get_agents)" || agents=null
   jq -n --arg state "${state}" --arg reason "${reason}" --arg readings "${readings}" --arg settings "${settings}" \
-    --argjson agents "${agents:-null}" "${REPORT_JQ}"
+    --argjson agents "${agents}" "${REPORT_JQ}"
 }
 
 run_log() {
@@ -106,8 +106,8 @@ run_log() {
 # the state is judged by, the state word and the number of live agents. Args: $1=samples, oldest first
 build_log_line() {
   local cpu settings readings state agents
-  cpu="$(printf 'cpu=%s cpu_seconds=%s cpu_1=%s cpu_30=%s' "$(machine_get_average "${LOG_STEP_SECONDS}" <<<"$1")" \
-    "${LOG_STEP_SECONDS}" "$(machine_get_average 1 <<<"$1")" "$(machine_get_average 30 <<<"$1")")"
+  cpu="cpu=$(machine_get_average "${LOG_STEP_SECONDS}" <<<"$1") cpu_seconds=${LOG_STEP_SECONDS}"
+  cpu+=" cpu_1=$(machine_get_average 1 <<<"$1") cpu_30=$(machine_get_average 30 <<<"$1")"
   settings="$(machine_get_settings)"
   readings="$(machine_get_readings "${settings}" "${cpu}")"
   IFS=' ' read -r state _ <<<"$(machine_get_state "${settings}" <<<"${readings}")"

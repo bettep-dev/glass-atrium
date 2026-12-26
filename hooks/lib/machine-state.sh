@@ -15,7 +15,6 @@ if [[ -n "${_MACHINE_STATE_LOADED:-}" ]]; then
   return 0 2>/dev/null || true
 fi
 readonly _MACHINE_STATE_LOADED=1
-readonly _MACHINE_STATE_DIR="${BASH_SOURCE[0]%/*}"
 
 # Prints the raw text of one source: the only place that asks the system. Named by full path where the path is
 # fixed, so a caller's search path cannot put another program there. Args: $1=source, $2=seconds (sampled
@@ -128,9 +127,7 @@ machine_get_word() {
 
 # Every reading but the processor share, as one record.
 machine_get_signs() {
-  local platform
-  platform="$(machine_read_source platform)" || platform=""
-  case "${platform}" in
+  case "$(machine_read_source platform)" in
     Darwin) _machine_get_record sysctl vm_stat heat disk ;;
     Linux) _machine_get_record cores loadavg stat meminfo vmstat psi heat disk ;;
     *) _machine_get_record ;;
@@ -139,9 +136,8 @@ machine_get_signs() {
 
 # The last boot in epoch seconds, nothing when it cannot be read.
 machine_get_boot() {
-  local platform source=stat boot
-  platform="$(machine_read_source platform)" || platform=""
-  [[ "${platform}" != Darwin ]] || source=sysctl
+  local source=stat boot
+  [[ "$(machine_read_source platform)" != Darwin ]] || source=sysctl
   boot="$(machine_get_word "$(_machine_get_record "${source}")" boot)"
   [[ "${boot}" == failed ]] || printf '%s\n' "${boot}"
 }
@@ -149,9 +145,8 @@ machine_get_boot() {
 # Processor share in use over each of the next $1 seconds, one line a second, oldest first; `failed` for a
 # second that was not read.
 machine_get_cpu_samples() {
-  local source=iostat platform
-  platform="$(machine_read_source platform)" || platform=""
-  [[ "${platform}" != Linux ]] || source=cpu_ticks
+  local source=iostat
+  [[ "$(machine_read_source platform)" != Linux ]] || source=cpu_ticks
   # iostat's first row is the average since boot, the first tick line the start of the first second.
   # shellcheck disable=SC2016  # awk program text
   { machine_read_source "${source}" "$1" || true; } | LC_ALL=C awk -v seconds="$1" '
@@ -243,19 +238,17 @@ function is_number(v) { return v ~ /^[0-9]+$/ }
 function is_from(key, line) { return is_number(value[key]) && value[key] + 0 >= line + 0 }
 function has_sign(sign) { return index("," value["signs"] ",", "," sign ",") > 0 }
 function add(list, text) { return list (list == "" ? "" : "; ") text }
-function get_over() {
-  over = ""
-  if (is_from("memory", value["memory_full"])) over = add(over, "memory in use " value["memory"] " %, full from " value["memory_full"] " %")
-  if (has_sign("heat") && is_from("heat", 2)) over = add(over, "heavy heat, level " value["heat"])
-  return over
+function get_over(   list) {
+  if (is_from("memory", value["memory_full"])) list = add(list, "memory in use " value["memory"] " %, full from " value["memory_full"] " %")
+  if (has_sign("heat") && is_from("heat", 2)) list = add(list, "heavy heat, level " value["heat"])
+  return list
 }
-function get_strain() {
-  strain = ""
-  if (has_sign("pressure") && is_from("pressure", 2)) strain = add(strain, "memory pressure " (is_from("pressure", 4) ? "critical" : "at warning"))
+function get_strain(   list) {
+  if (has_sign("pressure") && is_from("pressure", 2)) list = add(list, "memory pressure " (is_from("pressure", 4) ? "critical" : "at warning"))
   if (has_sign("swap") && is_number(value["swapouts_stored"]) && is_from("swapouts", value["swapouts_stored"] + 1))
-    strain = add(strain, "memory written out to disk, " (value["swapouts"] - value["swapouts_stored"]) " swap-outs since the stored count")
-  if (has_sign("heat") && value["heat"] == 1) strain = add(strain, "moderate heat")
-  return strain
+    list = add(list, "memory written out to disk, " (value["swapouts"] - value["swapouts_stored"]) " swap-outs since the stored count")
+  if (has_sign("heat") && value["heat"] == 1) list = add(list, "moderate heat")
+  return list
 }
 function get_failed(   key, count, i, list) {
   count = split("cpu memory pressure swapouts heat", key, " ")
@@ -360,5 +353,5 @@ machine_get_agents() {
   local markers
   # shellcheck disable=SC2310  # its status 1 is passed on
   markers="$(hook_find_live_children "$(machine_get_boot)")" || return 1
-  python3 -I -S -c "${_MACHINE_AGENTS_PY}" "${_MACHINE_STATE_DIR}/spawn_type.py" <<<"${markers}" || return 1
+  python3 -I -S -c "${_MACHINE_AGENTS_PY}" "${BASH_SOURCE[0]%/*}/spawn_type.py" <<<"${markers}" || return 1
 }
