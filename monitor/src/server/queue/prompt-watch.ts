@@ -3,6 +3,7 @@
 
 import type { Prisma, QueueItem } from "../../generated/prisma/client.js";
 import { getPrisma } from "../db.js";
+import { getErrorFacts } from "../errno.js";
 import { logger } from "../logger.js";
 import { type HostListing, type HostListings, type HostStateProvider, LISTING_LIMIT, getWaitVerdict, isAtPrompt } from "./host-state.js";
 import { type PromptItemReport, putPromptItem, withdrawPromptItems } from "./items.js";
@@ -122,10 +123,10 @@ async function putVerdicts(check: PromptCheck, sessions: readonly WatchedSession
   if (check.isStart) putUnreported(reading);
 }
 
-// One line per pass; the first error stands for the rest
+// One line per pass; the first error stands for the rest, by class and code alone → a database error's text can quote the refused row
 function logFailures(failures: readonly VerdictFailure[]): void {
   const first = failures[0];
-  if (first !== undefined) logger.warn({ err: first.error, reportIds: failures.map((failure) => failure.reportId) }, "permission prompt verdicts failed — their prompts are judged again on the next pass");
+  if (first !== undefined) logger.warn({ ...getErrorFacts(first.error), reportIds: failures.map((failure) => failure.reportId) }, "permission prompt verdicts failed — their prompts are judged again on the next pass");
 }
 
 /** Open prompt items of these sessions, and the closed ones whose report is still held, by report id. */

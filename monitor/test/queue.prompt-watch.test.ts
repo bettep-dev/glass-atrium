@@ -266,7 +266,7 @@ describe("a report becomes an item", () => {
     assert.deepEqual(outcomes, [[true], [], [false]]);
   });
 
-  test("a report whose write the database refuses stops no other: those behind it are still raised and withdrawn, and the pass names the one it kept", async (t) => {
+  test("a report whose write the database refuses stops no other: those behind it are still raised and withdrawn, and the pass names the one it kept with the error's class and code, never its text", async (t) => {
     const [refused, standing, over] = [await seedSession(), await seedSession(), await seedSession()];
     // the route refuses such an id; put in the store directly, it makes the database itself fail this one write
     const refusedId = await report(refused, { agent: { id: "worker\0", type: "worker" } });
@@ -278,7 +278,11 @@ describe("a report becomes an item", () => {
     await runPass([refused, over, standing], { rows: [waiting(refused), idle(over), waiting(standing)] });
 
     assert.deepEqual([await getOutline(refused), await getOutline(over), await getOutline(standing)], [[], ["withdrawn main"], ["open main"]]);
-    assert.deepEqual([findReportIds(refused), warn.mock.calls.map((call) => (call.arguments[0] as { reportIds?: string[] }).reportIds)], [[refusedId], [[refusedId]]]);
+    assert.deepEqual([findReportIds(refused), warn.mock.callCount()], [[refusedId], 1]);
+    // pino's first argument, typed as text or fields; the pass logs fields
+    const { errorClass, code, ...rest } = warn.mock.calls[0]?.arguments[0] as { errorClass?: string; code?: string };
+    assert.deepEqual(rest, { reportIds: [refusedId] });
+    assert.match(`${errorClass} ${code}`, /^\w+Error \w+$/);
   });
 
   test("a credential the call held reaches no stored row and no log line of the passes", async (t) => {
