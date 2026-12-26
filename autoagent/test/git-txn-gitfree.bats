@@ -293,8 +293,7 @@ SHIM
 
   [ "${fn_status}" -eq 0 ]
   [ "${GIT_TXN_RC}" -eq "${GIT_TXN_APPLY_FAIL}" ]
-  cmp -s "${PRISTINE}" "${TARGET}" # apply never ran, target untouched
-  ! grep -q 'inserted line' "${TARGET}" || return 1
+  cmp -s "${PRISTINE}" "${TARGET}"      # apply never ran, target untouched
   [ ! -f "${BACKUP_DIR}/probe.md.bak" ] # rejected before before-image capture
 }
 
