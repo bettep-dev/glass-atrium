@@ -3,7 +3,7 @@
 // Instrumentation tier: three closed disclosures — token volume, turn statistics, log integrity.
 // A single global period toggle drives the days parameter of every fetch (one AbortController per wave).
 import {
-  AbsentValue, AlarmRow, Badge, CARD_SLOTS, CHART_TICK_CHAR_PX, Card, Cluster, DateRange, DayTokens, DetailSurface,
+  AbsentValue, AlarmRow, Badge, CARD_SLOTS, CHART_TICK_CHAR_PX, Card, Cluster, DAY_MS, DateRange, DayTokens, DetailSurface,
   Disclosure, DisclosureChevron, EmptyState, FreshnessStamp, INITIAL_REGION_STATE, LAST_KNOWN_TEXT, Link,
   LoadingPlaceholder, MachineString, NoWrap, PageErrorBanner, PageHeader, QuietButton, RefreshButton, RegionFailure,
   SectionLabel, SplitRow, Stack, StatNotes, StatRow, TONE_GLYPH, Table, TableCell, TableRow, ToneGlyph,
@@ -2087,7 +2087,7 @@ function ParseErrorBody({ state, days, failures, onRetry }) {
 // Both sides are day keys of the display zone (the server's day bucket) → their distance is a whole number of days.
 function getDaysAgoText(eventDate) {
   const today = formatKstDate(new Date().toISOString());
-  const days = (Date.parse(today) - Date.parse(eventDate)) / 86400000;
+  const days = (Date.parse(today) - Date.parse(eventDate)) / DAY_MS;
   if (!Number.isFinite(days)) return eventDate;
   return days <= 0 ? 'today' : `${days}d ago`;
 }
