@@ -16,6 +16,7 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
   order of arrival and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.
+  `--max-wait` counts from the end of the first try, however long that took.
 - `scripts/ga-wait.sh pid <number>` says whether a process with that number
   still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
   else of the process.

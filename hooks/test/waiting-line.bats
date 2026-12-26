@@ -348,6 +348,16 @@ copy_command() {
   [ "${status}" -eq 75 ] && [[ "${output}" == *"place=2"* ]] || { echo "${status}: ${output}"; return 1; }
 }
 
+@test "a call that asks for one second waits it, however long its first try took, and with 0 it ends after that try" {
+  start_holder build
+  # the first look of a call at the process table lasts a second
+  make_tool ps '[ -e "${LOOKED}" ] || { : >"${LOOKED}"; sleep 1; }; exec '"$(command -v ps)"' "$@"'
+  run env PATH="${BASE}/bin:${PATH}" LOOKED="${BASE}/looked.1" "${CMD}" run --max-wait 1 build -- true
+  [ "${status}" -eq 75 ] && [[ "${output}" == *"state=waiting"*"place=1"*"state=ran-out"* ]] || { echo "1 second: ${status}: ${output}"; return 1; }
+  run env PATH="${BASE}/bin:${PATH}" LOOKED="${BASE}/looked.0" "${CMD}" run --max-wait 0 build -- true
+  [ "${status}" -eq 75 ] && [[ "${output}" != *"state=waiting"* && "${output}" == *"waited=0"* ]] || { echo "0 seconds: ${status}: ${output}"; return 1; }
+}
+
 @test "a wait whose caller is gone leaves the line and starts nothing" {
   start_holder build
   local holder="${STARTED_PID}"
