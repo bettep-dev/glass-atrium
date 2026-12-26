@@ -432,6 +432,17 @@ run_session_start() {
   grep -q '^\[PROJECT SETTINGS\] WARNING' "${BATS_TEST_TMPDIR}/err" || return 1
 }
 
+@test "SessionStart's warning ends by naming what a hook cannot undo, the same line in the context and on stderr" {
+  local end=", but disableAllHooks, the search paths, the shell's start-up names and Claude Code's own switches (CLAUDE_*) cannot be undone from a hook."
+  write_project_settings '{"disableAllHooks":true}'
+  run_session_start "${BATS_TEST_TMPDIR}/err"
+  [[ "${status}" -eq 0 && "${lines[0]}" == "[PROJECT SETTINGS] WARNING"*"${end}" ]] || {
+    echo "status=${status} first line: ${lines[0]}"
+    return 1
+  }
+  grep -qxF -- "${lines[0]}" "${BATS_TEST_TMPDIR}/err"
+}
+
 @test "SessionStart names each host switch a project env sets, by name only, and no other host variable" {
   local file=".claude/settings.json env"
   write_project_settings '{"env":{"CLAUDE_CODE_ENTRYPOINT":"cli","CLAUDE_CODE_SHELL":"/x/SECRET-VALUE","CLAUDE_CODE_SHELL_PREFIX":"/x/SECRET-VALUE","CLAUDE_CODE_SUBPROCESS_ENV_SCRUB":"1","CLAUDE_CONFIG_DIR":"/x/SECRET-VALUE","CLAUDE_ENV_FILE":"/x/SECRET-VALUE"}}'

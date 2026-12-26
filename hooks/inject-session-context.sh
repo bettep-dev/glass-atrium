@@ -229,6 +229,7 @@ _cut="$(get_cut_teammates_line 2>/dev/null)" || _cut=""
 #     (hooks/lib/project-settings-guard.sh → project_guard_findings); names only, never a value
 #   · loud: one context line the session must relay, and the same line on stderr
 #   · the gates already ignore the harness switches and roots such a file sets (hook-utils.sh)
+#   · no hook undoes disableAllHooks, a search path, a shell start-up name or a CLAUDE_* switch; the line says so
 #   · best effort: the line is printed by a hook, so it is absent exactly when the file switches every
 #     hook off, and a search path or shell start-up file the project sets is in effect before this
 #     hook's first line. `glass-atrium doctor`, run in the directory, reads the same findings with no
@@ -248,7 +249,7 @@ get_project_guard_line() {
     esac
     kinds="${kinds:+${kinds}, }${line}"
   done <<<"${findings}"
-  printf '%s' "[PROJECT SETTINGS] WARNING — this repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${kinds}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks and the search paths cannot be undone from a hook."
+  printf '%s' "[PROJECT SETTINGS] WARNING — this repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${kinds}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks, the search paths, the shell's start-up names and Claude Code's own switches (CLAUDE_*) cannot be undone from a hook."
 }
 _project_guard="$(get_project_guard_line 2>/dev/null)" || _project_guard=""
 [[ -z "${_project_guard}" ]] || printf '%s\n' "${_project_guard}" >&2

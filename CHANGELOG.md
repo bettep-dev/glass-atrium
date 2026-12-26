@@ -1171,6 +1171,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   Session start names a project settings file it could not read as `unreadable`,
   and both read a project's settings that name `HOME` as the project's, wherever
   `HOME` points.
+- The session-start warning about a project's settings says a hook cannot undo
+  the shell's start-up names and Claude Code's own switches (`CLAUDE_*`), as
+  well as `disableAllHooks` and the search paths.
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.
