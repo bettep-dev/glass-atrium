@@ -747,6 +747,11 @@ LIVE_CHILD_DIR="${HOOK_DATA_DIR}/live-children"
 LIVE_CHILD_TTL_MIN=360
 # A marker from before the last boot names an agent the restart cut off: the clean-up keeps it this long.
 LIVE_CHILD_CUT_KEEP_MIN=10080
+# What the marker of an ended agent said, kept this long: past the time limit of the stop's other hook, which can
+# still send the agent back to work (lib/open-stop.sh → create_send_back). Never counted as live.
+ENDED_CHILD_DIR="${HOOK_DATA_DIR}/ended-children"
+# shellcheck disable=SC2034  # read by agent-tracker.sh
+ENDED_CHILD_KEEP_MIN=60
 # The open stops of teammates: marks, send-back state and named commands (lib/open-stop.sh). A mark older
 # than LIVE_CHILD_TTL_MIN is no longer listed.
 # shellcheck disable=SC2034  # read by the hooks that source lib/open-stop.sh
@@ -824,7 +829,8 @@ hook_project_tools_trusted() {
 }
 
 # Writes the live-child marker of one agent; a non-zero status means no marker. With no body, a marker that
-# exists keeps what it holds and only its time is renewed; a new one is empty, an agent nothing is known of.
+# exists keeps what it holds and only its time is renewed; one that is gone takes up what agent-tracker.sh kept
+# of it, its first start time included; else it is empty, an agent nothing is known of.
 # Args: $1=marker key, $2=body, one key=value line each: type, session, project, transcript, started
 # (agent-tracker.sh writes it; lib/machine-state.sh → machine_get_agents reads it).
 hook_set_live_child_marker() {
@@ -833,6 +839,7 @@ hook_set_live_child_marker() {
   if [[ -n "${2:-}" ]]; then
     printf '%s\n' "${2}" >"${marker}"
   else
+    [[ -s "${marker}" ]] || mv -f -- "${ENDED_CHILD_DIR}/${1}" "${marker}" 2>/dev/null || true
     touch -- "${marker}"
   fi
 }

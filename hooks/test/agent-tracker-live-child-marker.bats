@@ -89,6 +89,16 @@ fire_on_sandbox() {
   [[ ! -e "${MARKER_DIR}/${AID}" ]] || { echo "marker survived Stop" >&2; return 1; }
 }
 
+@test "what an ended agent's marker said is kept for an hour, outside the live markers" {
+  local kept="${GA_DATA}/data/ended-children"
+  fire "SubagentStart" ended-early
+  fire "SubagentStop" ended-early
+  python3 -c 'import os, sys, time; t = time.time() - 7200; os.utime(sys.argv[1], (t, t))' "${kept}/ended-early" || return 1
+  fire "SubagentStart" "${AID}"
+  fire "SubagentStop" "${AID}"
+  [[ "$(ls "${kept}")" == "${AID}" && -z "$(ls "${MARKER_DIR}")" ]] || { ls -R "${GA_DATA}/data" >&2; return 1; }
+}
+
 @test "a main-session event (Stop) writes no marker" {
   fire "Stop" ""
   [[ "${status}" -eq 0 ]] || return 1

@@ -292,18 +292,41 @@ get_stop_state() {
   }
 }
 
-@test "a sent-back teammate keeps its live-child marker whichever hook of the stop runs first, and loses it at its real end" {
-  local order
-  for order in tracker-first recorder-first; do
+@test "a sent-back teammate keeps its live-child marker and what it says whichever hook of the stop runs first, and loses it at its real end" {
+  local order started said shims="${BATS_TEST_TMPDIR}/shims"
+  mkdir -p "${shims}"
+  # recorder-between: the send-back is taken after the tracker looked for it and before its delete
+  cat >"${shims}/rm" <<SHIM
+#!/usr/bin/env bash
+(source "${OPEN_STOP_HOOKS}/hook-utils.sh" && source "${OPEN_STOP_HOOKS}/lib/open-stop.sh" && create_send_back "${AID}" "")
+exec "$(command -v rm)" "\$@"
+SHIM
+  chmod +x "${shims}/rm"
+  for order in tracker-first recorder-first recorder-between; do
     open_stop_sandbox "${order}"
     write_agent "${AID}" "${TEAMMATE_KIND}" S1 work text
     track_agent SubagentStart "${AID}"
+    started="$(sed -n 's/^started=//p' "${OS_LIVE}/${AID}")"
+    said="$(sed "s/^started=.*/started=$((started - 300))/" "${OS_LIVE}/${AID}")"
+    printf '%s\n' "${said}" >"${OS_LIVE}/${AID}"
     age "${OS_LIVE}/${AID}" 5
-    [[ "${order}" != tracker-first ]] || track_agent SubagentStop "${AID}"
-    stop_agent "${AID}" mate-one S1
-    [[ "${order}" != recorder-first ]] || track_agent SubagentStop "${AID}"
-    [[ -n "$(get_send_back)" && -f "${OS_LIVE}/${AID}" ]] || {
-      echo "${order}: sent-back teammate has no live-child marker"
+    case "${order}" in
+      tracker-first)
+        track_agent SubagentStop "${AID}"
+        stop_agent "${AID}" mate-one S1
+        ;;
+      recorder-first)
+        stop_agent "${AID}" mate-one S1
+        track_agent SubagentStop "${AID}"
+        ;;
+      recorder-between) PATH="${shims}:${PATH}" track_agent SubagentStop "${AID}" ;;
+    esac
+    [[ -e "${OS_MARKS}/${AID}.sent" && "$(cat "${OS_LIVE}/${AID}")" == "${said}" ]] || {
+      printf '%s: wanted\n%s\ngot\n%s\n' "${order}" "${said}" "$(cat "${OS_LIVE}/${AID}")"
+      return 1
+    }
+    [[ -n "$(find "${OS_LIVE}/${AID}" -mmin -4)" ]] || {
+      echo "${order}: its time was not renewed"
       return 1
     }
     track_agent SubagentStop "${AID}" true
