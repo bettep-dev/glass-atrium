@@ -1,8 +1,8 @@
 // App shell — sidebar + screen routing + Tweaks panel
 import {
-  Badge, ConfirmDialog, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK, TONE_GLYPH, getBadgeCount,
-  getDisplayTimezone, getPhoneViewport, installOwnerFetch, installRemoteFetch, isRemotePage, readRemoteSession,
-  setDisplayTimezone, setShellBridge,
+  Badge, ConfirmDialog, DESTRUCTIVE_OUTLINE_STYLE, DetailSurface, EmptyState, Icon, REMOTE_PAGE, SEVERITY_RANK,
+  TONE_GLYPH, getBadgeCount, getDisplayTimezone, getPhoneViewport, installOwnerFetch, installRemoteFetch,
+  isRemotePage, readRemoteSession, setDisplayTimezone, setShellBridge,
 } from "./ui.js";
 import { TweakRadio, TweakSection, TweaksPanel, useTweaks } from "./tweaks-panel.js";
 // a data file ships unbuilt from src/data, so this path names the same file from src/ and from dist/
@@ -317,8 +317,6 @@ function setViewport() {
 	const content = getPhoneViewport(window.screen) || DESKTOP_VIEWPORT;
 	if (VIEWPORT_TAG.getAttribute("content") !== content) VIEWPORT_TAG.setAttribute("content", content);
 }
-// red-outline destructive (design.md §7.4) → turning off cuts every device, this one included
-const DESTRUCTIVE_STYLE = { color: "rgb(var(--crit))", borderColor: "rgb(var(--crit))" };
 const REMOTE_ACT_COPY = {
 	logout: { label: "Sign out", busy: "Signing out…", failed: "Sign out failed — try again" },
 	off: { label: "Turn off remote access", busy: "Turning off…", failed: "Turn off failed — try again" },
@@ -383,7 +381,7 @@ function RemoteBanner() {
 			)}
 			<span className="flex-1" />
 			{["logout", "off"].map((name) => (
-				<button key={name} type="button" className="btn ghost sm" style={name === "off" ? DESTRUCTIVE_STYLE : undefined}
+				<button key={name} type="button" className="btn ghost sm" style={name === "off" ? DESTRUCTIVE_OUTLINE_STYLE : undefined}
 					aria-busy={act.pending === name || undefined} onClick={() => onAct(name)}>
 					{act.pending === name ? REMOTE_ACT_COPY[name].busy : REMOTE_ACT_COPY[name].label}
 				</button>

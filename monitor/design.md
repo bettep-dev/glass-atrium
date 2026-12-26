@@ -315,7 +315,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
     - Contrast (on `--surface` · `--elev`): warn ≥ 10.48 · crit ≥ 6.32 (UI 3:1).
   - **System map legend swatch** (`base.css` → `.arch-legend-swatch-warn` / `-crit` / `-count`, the map-legend mark) = the key to the ring: 2px tone border + mark (`!` · `!!` · `!!×N`) + a `--dim` label ("Needs attention" · "Critical" · "N parts in this box need attention"). On the page `--surface` → warn 11.83 · crit 7.14.
   - **Amber badge** (`.pill--warn`, §7.3): `--tint-warn` shell + `⚠` + word, both in ink — the tint alone is 1.43 on `--elev`, so the glyph shape and the word carry it; ink on it ≥ 9.33.
-- **Out of scope — destructive action** (an action role, not a severity; the word = the button label): `.btn.danger` · the red-outline buttons (`DELETE_OUTLINE_STYLE` · `DESTRUCTIVE_STYLE` · `DESTRUCTIVE_OUTLINE_STYLE`) — §7.4.
+- **Out of scope — destructive action** (an action role, not a severity; the word = the button label): `.btn.danger` · the red-outline buttons (`DELETE_OUTLINE_STYLE` · `DESTRUCTIVE_OUTLINE_STYLE`) — §7.4.
 - **Badge 3 role** (`ui.jsx` → `Badge`):
   - `status` — a lifecycle/health state that needs a response. The leading glyph carries the tone, the label is `--dim`. With `glyph` false there is no tone (the label is neutral too).
   - `metadata` — a descriptive attribute (agent-only · md · model id): neutral · no glyph · lowercase.
@@ -330,7 +330,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
     - Allowed hit: categorical fill (`cost.jsx` token-type chart fill · category share bar — `--cat-*` only, §4.3).
     - Allowed hit: the bar atoms themselves (`ui.jsx` → `Bar` fill · `BulletBar` fill and zone bands) — the tone arrives from the caller through `BAR_TONE_VAR`, so each caller's tone is read at its call site under §4.3 (a severity tone only over a stated threshold).
   - finder 1b (full-opacity tone border · stroke · box-shadow): `grep -rnE "(border(-[a-z]+)?|stroke|outline|box-shadow) *: *[^;\"]*rgb\(var\(--(crit|warn|ok|info)\)\)|(border[A-Za-z]*|stroke|boxShadow) *: *[\"'][^\"']*rgb\(var\(--(crit|warn|ok|info)\)\)|stroke=\"rgb\(var\(--(crit|warn|ok|info)\)\)\"" public/src public/styles`.
-    - Allowed hit: the allowed exceptions above (form error · System map ring · legend) · destructive action (`.btn.danger` · `DELETE_OUTLINE_STYLE` · `DESTRUCTIVE_STYLE` · `DESTRUCTIVE_OUTLINE_STYLE`). No chart stroke.
+    - Allowed hit: the allowed exceptions above (form error · System map ring · legend) · destructive action (`.btn.danger` · `DELETE_OUTLINE_STYLE` · `DESTRUCTIVE_OUTLINE_STYLE`). No chart stroke.
   - finder 2 (a label or a number painted with a tone): `grep -rnE "text-(crit|warn|ok|info)\b" public/src` + interpolated classes `grep -rnE 'text-\$\{' public/src`.
     - Compliant hit: the class sits on a glyph, an `Icon` or `SymI`, or it is a tone table or a helper return value that holds the class (`clauded-docs.jsx` → `TONE_TEXT_CLASS_CD`) · an alignment class (`` `text-${align}` ``) · a chart bar's `currentColor`.
     - The only allowed hits that wrap a word are form error messages (`model-config.jsx` field message · save-banner summary · `agents.jsx` name-mismatch message).
@@ -541,8 +541,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - `.danger`: `--crit` fill + `--elev` knock-out text — 6.32.
 - **red-outline destructive** (§4.2 destructive action): not a `.btn` variant but an inline style — crit text + crit border, no fill.
   - `agents.jsx` → `DELETE_OUTLINE_STYLE` "Delete": 6.32 on the `.btn`'s `--elev` · hover `--sunken` 6.62.
-  - `app.jsx` → `DESTRUCTIVE_STYLE` "Turn off remote access", the remote page's banner: on a `.btn.ghost`, no fill of its own → on the banner's `--sunken`, rest and hover 6.62.
-  - `ui.jsx` → `DESTRUCTIVE_OUTLINE_STYLE`, `background: transparent` → on what it stands on: the commit of a destructive `ConfirmDialog` ("Leave without saving" · "Discard changes" · "Turn off" · "Remove all devices") on the `.detail-foot`'s `--sunken`, rest and hover 6.62 · `remote-access.jsx` → "Remove" on its row's `--elev` 6.32 · a hovered row's `--sunken` 6.62.
+  - `ui.jsx` → `DESTRUCTIVE_OUTLINE_STYLE`, `background: transparent` → on what it stands on: the commit of a destructive `ConfirmDialog` ("Leave without saving" · "Discard changes" · "Turn off" · "Remove all devices") on the `.detail-foot`'s `--sunken`, rest and hover 6.62 · `app.jsx` → "Turn off remote access" on the remote page's banner, `--sunken`, rest and hover 6.62 · `remote-access.jsx` → "Remove" on its row's `--elev` 6.32 · a hovered row's `--sunken` 6.62.
 - Learning suggestion pair (`improvement.jsx` → `ProposalActionsI`) = content-width `.btn sm` ×2 at the row end, `Reject` then `Approve`, words only, no tone.
 - `.sm`: padding 6px 8px (`--space-1_5` × `--space-2`) · `--fs-meta`. `.icon`: a 32×32 square, padding 0.
 - disabled: opacity 0.5 · `not-allowed`. pressed (`aria-pressed="true"`) keeps its resting fill: ink edge + ink text + a leading ✓ glyph, no `--selected-fill` inversion. Every toggle (`.btn[aria-pressed]`) holds the ✓ slot at rest, so pressing never widens it; the quiet toggle (`.btn.ghost`) pressed = ink text + ✓, no edge, no fill.
