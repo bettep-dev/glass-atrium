@@ -21,9 +21,11 @@
 #   page-mutation — PUT/DELETE on /api/model-config or /api/agents, as a flag, a method word, a line of curl's
 #                   config or a client library's call (their reads stay open)
 #   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
-#                   integrity verdict the session-start [INTEGRITY] line compares with, and the
-#                   project-tools trust list the formatter and typecheck hooks read; a command that
-#                   only reads (is_plain_read below) may name them
+#                   integrity verdict the session-start [INTEGRITY] line compares with, the
+#                   project-tools trust list the formatter and typecheck hooks read, and the folder that
+#                   records who holds a named lock (lib/line-store.sh → _GA_LINE_DIR_NAME), named by a glob
+#                   (names_line_by_glob below) or by a call that starts inside it (starts_in_line) as
+#                   well; a command that only reads (is_plain_read below) may name them
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
 #   owner-approval — the trial approval as a command runs it: the CLI verb after the CLI's name or
 #                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
@@ -51,7 +53,32 @@
 # second time with those characters removed), and the owner-trust rows a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
 # carries such a file inside a directory are not read, and nothing here makes the three files
-# unwritable. Where they are used, the port pin and the trust list count only as a regular file of the
+# unwritable. Nor is the lock folder below a folder the command names alone (a find with -delete or a
+# move of the whole data folder).
+# Any project may have a folder called data, leases or entries, so where a glob for the lock folder stands in its path
+# decides whether it is refused. The path is read as written, a .. as a part like any other. The glob counts
+#   · anywhere, when it starts with ga-waiti or ends in -waiting-line
+#   · right ahead of leases or entries, right behind data/ or a value and at the start of a path, when it starts with
+#     ga-w
+#   · right ahead of leases or entries and right behind data/, when it starts otherwise, and that in two cases only:
+#       - the part two ahead of it is a hidden glob that fits the install's name (~/.*/data/*/leases/x), or a value with
+#         data/ in between ("${ROOT}"/data/g*); there one of wildcards alone counts only right ahead of leases or entries
+#       - the command, or the folder the call starts in, names the install or its data root. These name it, the path of
+#         ga-wait.sh left out (names_harness says where): .glass anywhere; .g, .gl, .gla or .glas behind a slash or a
+#         blank, with a wildcard right behind it; a word that starts with GA_ROOT or GA_DATA_ROOT; the data root's
+#         absolute path, letter for letter as set or with every link in it resolved
+# Every other glob passes, though it leads there:
+#   · behind a cd into the data folder, or in a call that starts there, one that does not start with ga-w and has no
+#     leases or entries right behind it: cd ~/.glass-atrium/data && mv g* /tmp/x
+#   · one with a .. where data/ or the value would have to stand: mv ~/.glass-atrium/data/logs/../ga-w* /tmp/x ·
+#     rm "${ROOT}"/x/../data/*/leases/x
+#   · one of wildcards alone behind a value and data/, with no leases or entries right behind it:
+#     mv "${ROOT}"/data/* /tmp/x
+#   · one behind a ${...} with a brace inside it, which is not read as a value: rm "${A:-${B}}"/data/*/leases/x
+#   · with ~/atrium-data as the data root, one in that path behind ~/ or $HOME/ or from the home folder:
+#     rm ~/atrium-data/data/*/leases/x
+#   · one behind a cd to another glob (cd ~/.*/data && rm */leases/x), to a variable or to a link to the install
+# Where the three files are used, the port pin and the trust list count only as a regular file of the
 # user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
 # reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
 # authoritative check.
@@ -113,9 +140,10 @@ OWNER_ROWS=(
   'owner-trust=monitor-port\.pin'
   'owner-trust=(data/integrity|last-verdict)'
   'owner-trust=trusted-project-tools'
-  # the same three names with a glob for their end or their start
-  'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*)[*?[]'
-  'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict)([^a-z0-9_-]|$)'
+  'owner-trust=(^|[^a-z0-9_-])ga-waiting-line([^a-z0-9_-]|$)'
+  # the same names with a glob for their end or their start
+  'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*|ga-waiti[a-z-]*)[*?[]'
+  'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict|-waiting-line)([^a-z0-9_-]|$)'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
   'owner-approval=glass-atrium[^[:space:]]*[[:space:]]+approve-trial([[:space:]]|$)'
@@ -142,8 +170,10 @@ readonly CALL_REST='([^;|&"'"'"']|\\.|"([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"'|[<>]&|
 # words too, so they count only where a command name stands and with an address behind them.
 readonly LINE_BREAK=$'\v'
 # Words that run the command behind their own arguments. timeout counts with its duration last, so that a sentence about a
-# timeout is none; a shell keyword counts in COMMAND_START only where a command could start, for the same reason.
-readonly RUNS_COMMAND="(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?|timeout[[:space:]]([^;|&]*[[:space:]])?[\$.0-9][^[:space:];|&]*[[:space:]]|-(exec|ok)(dir)?[[:space:]]"
+# timeout is none; a shell keyword counts in COMMAND_START only where a command could start, for the same reason. ga-wait
+# takes free text in its options, so an operator inside one does not end its call; the quote that closes its path may
+# still stand behind its name, since print_command_text keeps the quotes of a path with a blank or a $( ) in it.
+readonly RUNS_COMMAND="(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?|ga-wait(\\.sh)?[\"'\\\\]*[[:space:]](.*[[:space:]])?|timeout[[:space:]]([^;|&]*[[:space:]])?[\$.0-9][^[:space:];|&]*[[:space:]]|-(exec|ok)(dir)?[[:space:]]"
 readonly COMMAND_START="(^|[;&|({\`!\"'${LINE_BREAK}]|=[^[:space:]]*[[:space:]]|${RUNS_COMMAND})[[:space:]]*((then|do|else|elif|if|while|until|time|exec|command)[[:space:]]+)*([^[:space:];|&(\"']*/)?"
 readonly ARG_GAP="[\"'\\\\,[:space:]]+"
 readonly OPTIONS="(-${CALL_REST}${ARG_GAP})?"
@@ -248,6 +278,93 @@ is_plain_read() {
   return 0
 }
 
+# Whether the call starts inside the waiting line's folder: a relative path there names the folder with no word of the
+# command.
+starts_in_line() {
+  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+  matches_flat '/ga-waiting-line(/|$)' "${CALL_DIRS}"
+}
+
+# Whether the command or the call's working directory names the install or its data root, by one of the names the header
+# lists. The wait command's own path, by which every project calls it, is left out where a blank, a line end, ; | & or
+# the end of the text stands right behind it. So it still counts as a part of another path, and inside a $( ) whose
+# closing parenthesis stands right behind it, $(dirname <path>); with a blank behind it, $(dirname <path> 2>/dev/null),
+# it is left out there too.
+names_harness() {
+  local text root="${HOOK_DATA_DIR:-}"
+  text="$(printf '%s\n' "${FLAT_BARE}" \
+    | LC_ALL=C sed -E 's,[^[:space:];|&()<>]*/scripts/ga-wait\.sh([[:space:];|&]|$),\1,g')" || block_on_internal_error
+  text+=$'\n'"${CALL_DIRS}"
+  root="${root%/data}"
+  # shellcheck disable=SC2312  # an empty answer is a root that is not there
+  for root in "${root}" "$(cd -- "${root:-/}" 2>/dev/null && pwd -P || true)"; do
+    if [[ "${root}" == /?* && "${text}" == *"${root}"* ]]; then return 0; fi
+  done
+  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+  matches_flat '\.glass|(^|[/[:space:]])\.g(l(as?)?)?[*?[]|(^|[^a-z0-9_])ga_(data_)?root' "${text}"
+}
+
+# Whether a glob of the command can stand for the waiting line's folder; the header lists the spellings that pass. Read
+# are the paths with a glob in them that also have a wildcard or a g right behind data/, a part that starts with ga-w, or
+# leases or entries as a part behind another one: a g* or a * alone is not read, whatever folder the call is in. Their
+# slashes are joined and they are judged part by part, a .. never resolved; the shell's own matching says which part the
+# folder's name fits. A $ is left where a ${...} or a $(...) ends ahead of a slash, so that a path behind a value is not
+# read as one from the disk's root; a ${...} with a brace inside it, "${A:-${B}}"/, leaves none and is no value here.
+names_line_by_glob() {
+  local paths path root before i parts
+  [[ "${FLAT_BARE}" == *[*?[]* ]] || return 1
+  paths="$(printf '%s\n' "${FLAT_BARE}" | LC_ALL=C sed -E -e 's:([$][{][^{}]*)[}]/:\1$/:g' -e 's:[)`]/:$/:g' \
+    | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+    | LC_ALL=C tr '[:space:];|&()<>{}=,`' '[\n*]' | LC_ALL=C sed -E -e 's:/(\.?/)+:/:g' -e 's:^\./::' \
+    | LC_ALL=C awk '/[*?[]/ && /(^|\/)(data\/[g*?[]|ga-w)|\/(leases|entries)(\/|$)/')" || block_on_internal_error
+  [[ -n "${paths}" ]] || return 1
+  IS_HARNESS_NAMED=0
+  # shellcheck disable=SC2310  # predicate call
+  if names_harness; then IS_HARNESS_NAMED=1; fi
+  while IFS= read -r path; do
+    IFS=/ read -r -a parts <<<"${path}"
+    root=""
+    before=""
+    for ((i = 0; i < ${#parts[@]}; i++)); do
+      # shellcheck disable=SC2310  # predicate call
+      if is_line_part "${root}" "${before}" "${parts[i]}" "${parts[i + 1]:-}"; then return 0; fi
+      root="${before}"
+      before="${parts[i]}"
+    done
+  done <<<"${paths}"
+  return 1
+}
+
+# Whether part $3 of a path, with $1 and $2 before it and $4 behind it, is a glob for the waiting line's folder. One
+# that begins with ga-w counts ahead of the folder's own parts, in a data folder and at the start of a path. Any other
+# one the name fits may mean a project's own folder: it counts ahead of those parts and in a data folder where the
+# harness is named. Behind a value that may be its root, only the data folder counts, and there no bare wildcard alone.
+is_line_part() {
+  local LC_ALL=C only_wildcards='^([*?]|\[[^]]*\])+$' is_ahead=0
+  # shellcheck disable=SC2053  # the part is the pattern
+  [[ "$3" == *[*?[]* && ga-waiting-line == $3 ]] || return 1
+  if [[ "$4" == leases || "$4" == entries ]]; then is_ahead=1; fi
+  if [[ "$3" == ga-w* ]]; then
+    [[ "${is_ahead}" -eq 1 || "$2" == data || "$2" == "" || "$2" == *\$* ]]
+    return
+  fi
+  # shellcheck disable=SC2053  # the part is the pattern
+  if [[ "${IS_HARNESS_NAMED}" -eq 1 || ("$1" == .* && .glass-atrium == $1) ]]; then
+    [[ "${is_ahead}" -eq 1 || "$2" == data ]]
+    return
+  fi
+  [[ "$1" == *\$* && "$2" == data && ("${is_ahead}" -eq 1 || ! "$3" =~ ${only_wildcards}) ]]
+}
+
+# Refuses the call; the row's name is all that is said about it.
+block_row() {
+  emit_error "SEC-020" "block" \
+    "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \
+    "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \
+    "{\"row\":\"$1\"}"
+  exit 2
+}
+
 # In any case: a case-insensitive file system runs CURL as curl.
 readonly CURL_CALL="[Cc][Uu][Rr][Ll]${CALL_REST}"
 # A short flag of curl, alone or after flags that take no value. Matched by case: -x, -t and -E are other flags.
@@ -294,6 +411,16 @@ speaks_http() {
 IS_PLAIN_READ=0
 # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
 if is_plain_read; then IS_PLAIN_READ=1; fi
+if [[ "${IS_PLAIN_READ}" -eq 0 ]]; then
+  # the call's working directory as the host writes it and as it lies; one that is gone is judged as written
+  CALL_DIRS="$(hook_get_field "${INPUT}" "cwd")"
+  if [[ "${CALL_DIRS}" == /* ]]; then
+    # shellcheck disable=SC2312  # an empty answer is the folder that is gone
+    CALL_DIRS+=$'\n'"$(cd -- "${CALL_DIRS}" 2>/dev/null && pwd -P || true)"
+  fi
+  # shellcheck disable=SC2310  # predicate calls; a failed check exits inside them
+  if starts_in_line || names_line_by_glob; then block_row owner-trust; fi
+fi
 SPEAKS_HTTP=0
 # shellcheck disable=SC2310  # a predicate; a failed check exits inside it
 if speaks_http; then SPEAKS_HTTP=1; fi
@@ -319,12 +446,6 @@ for row in "${OWNER_ROWS[@]}"; do
   if matches_flat "${row#*=}"; then is_match=1; fi
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
   if [[ "${is_match}" -eq 0 && -n "${second_text}" ]] && matches_flat "${row#*=}" "${second_text}"; then is_match=1; fi
-  if [[ "${is_match}" -eq 1 ]]; then
-    emit_error "SEC-020" "block" \
-      "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \
-      "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \
-      "{\"row\":\"${row%%=*}\"}"
-    exit 2
-  fi
+  if [[ "${is_match}" -eq 1 ]]; then block_row "${row%%=*}"; fi
 done
 exit 0

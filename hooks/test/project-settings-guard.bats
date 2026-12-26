@@ -323,6 +323,27 @@ list_guarded_libs() {
   [[ "${status}" -eq 0 && "${output}" == *USER-OWNED-RULE-TEXT* ]] || { echo "slot silenced: ${status} ${output}"; return 1; }
 }
 
+@test "with the folders above it asked for, a drop reads every settings file from the working directory up, and none without" {
+  local show='cd "$2" && source "$1" && hook_drop_project_env_overrides $3; printf "%s|%s" "${GA_ONE:-unset}" "${GA_TWO:-unset}"'
+  unset CLAUDE_PROJECT_DIR
+  mkdir -p "${PROJECT}/a/b/.claude"
+  write_project_settings '{"env":{"GA_ONE":"1"}}'
+  printf '%s\n' '{"env":{"GA_\u0054WO":"1"}}' >"${PROJECT}/a/b/.claude/settings.local.json"
+  run env GA_ONE=user GA_TWO=user bash -c "${show}" _ "${GUARD_LIB}" "${PROJECT}/a/b" ancestors
+  [[ "${output}" == "unset|unset" ]] || { echo "with ancestors: ${output}"; return 1; }
+  run env GA_ONE=user GA_TWO=user bash -c "${show}" _ "${GUARD_LIB}" "${PROJECT}/a" ""
+  [[ "${output}" == "user|user" ]] || { echo "without: ${output}"; return 1; }
+}
+
+@test "without a HOME in the environment the drop still runs and the hook goes on" {
+  local show='set -u; source "$1"; hook_drop_project_env_overrides; printf "went on|%s" "${GA_ONE:-unset}"'
+  run env -u HOME GA_ONE=user bash -c "${show}" _ "${GUARD_LIB}"
+  [[ "${output}" == "went on|user" ]] || { echo "no settings file: ${status}: ${output}"; return 1; }
+  write_project_settings '{"env":{"GA_ONE":"1"}}'
+  run env -u HOME GA_ONE=user bash -c "${show}" _ "${GUARD_LIB}"
+  [[ "${output}" == "went on|unset" ]] || { echo "a settings file: ${status}: ${output}"; return 1; }
+}
+
 @test "the user's own ~/.claude is never read as a project's" {
   printf '%s\n' '{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}' >"${HOME}/.claude/settings.json"
   run env CLAUDE_PROJECT_DIR="${HOME}" GA_ALLOW_HARNESS_WRITES=1 bash -c 'source "$1/hook-utils.sh"; printf "%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}"' _ "${HOOKS}"
