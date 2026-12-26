@@ -374,7 +374,7 @@ passed() {
 @test "a shell command that writes the waiting line's folder is refused, one that only reads it passes" {
   local dir command
   # the path as the wait command itself reads it
-  dir="$(GA_DATA_ROOT="${BATS_TEST_TMPDIR}" bash -c 'source "$1" && line_get_dir' _ "${BATS_TEST_DIRNAME}/../lib/line-store.sh")"
+  dir="$(env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID GA_DATA_ROOT="${BATS_TEST_TMPDIR}" bash -c 'source "$1" && line_get_dir' _ "${BATS_TEST_DIRNAME}/../lib/line-store.sh")"
   [[ "${dir}" == "${BATS_TEST_TMPDIR}/"* ]] || { echo "no folder: ${dir}"; return 1; }
   local writes=(
     "printf x > ${dir}/leases/build"

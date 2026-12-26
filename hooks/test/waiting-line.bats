@@ -2,14 +2,14 @@
 # waiting-line.bats — the waiting line behind named locks: its folder (hooks/lib/line-store.sh), the check of a
 # holder's process (hooks/lib/line-process.sh) and the command that takes a lock (scripts/ga-wait.sh).
 #
-# Hermetic: HOME and the data root of every test lie under its own temp folder. The one test that asks for the
-# account's real home reads the path only; it creates nothing.
+# Hermetic: HOME and the data root of every test lie under its own temp folder, and setup takes away the marks of a
+# session, inside which neither is read. The tests that ask for the account's real folder read its path only.
 
 GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
 STORE_LIB="${GA}/hooks/lib/line-store.sh"
 
 setup() {
-  unset CLAUDE_PROJECT_DIR CLAUDE_PID
+  unset CLAUDE_PROJECT_DIR CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID
   # physical: ps and the settings lookup see resolved paths
   BASE="$(cd -- "${BATS_TEST_TMPDIR}" && pwd -P)"
   export HOME="${BASE}/home" GA_DATA_ROOT="${BASE}/root"
@@ -24,6 +24,9 @@ print_line_dir() {
 }
 
 write_settings() { printf '%s\n' "$2" >"$1/.claude/settings.json"; }
+
+# The folder below the account's own home, whatever HOME says.
+print_account_line() { (unset HOME && printf '%s/.glass-atrium/data/ga-waiting-line' ~); }
 
 @test "the line's folder follows the user's data root, else the home folder" {
   [ "$(print_line_dir "${PROJECT}")" = "${LINE}" ] || return 1
@@ -55,12 +58,30 @@ write_settings() { printf '%s\n' "$2" >"$1/.claude/settings.json"; }
   [ "$(print_line_dir "${PROJECT}/a/b")" = "${want}" ]
 }
 
-@test "a home folder the project's settings name picks no folder" {
-  local account
-  account="$(unset HOME && printf '%s' ~)"
-  unset GA_DATA_ROOT
-  write_settings "${PROJECT}" '{"env":{"HOME":"/tmp/elsewhere"}}'
-  [ "$(print_line_dir "${PROJECT}/a/b")" = "${account}/.glass-atrium/data/ga-waiting-line" ]
+@test "a home folder the project's settings name picks no folder, the project itself included" {
+  local row name home root settings
+  local rows=(
+    "another folder|/tmp/elsewhere||{\"env\":{\"HOME\":\"/tmp/elsewhere\"}}"
+    "the project|${PROJECT}||{\"env\":{\"HOME\":\"${PROJECT}\"}}"
+    "the folder the script stands in, and a data root|.|/tmp/elsewhere|{\"env\":{\"HOME\":\".\",\"GA_DATA_ROOT\":\"/tmp/elsewhere\"}}"
+    "the project, and a data root in escapes|${PROJECT}|/tmp/elsewhere|{\"env\":{\"HOME\":\"${PROJECT}\",\"GA_\\u0044ATA_ROOT\":\"/tmp/elsewhere\"}}"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name home root settings <<<"${row}"
+    write_settings "${PROJECT}" "${settings}"
+    [ "$(export HOME="${home}" GA_DATA_ROOT="${root}"; print_line_dir "${PROJECT}")" = "$(print_account_line)" ] || { echo "${name}"; return 1; }
+  done
+}
+
+@test "inside a session the folder is the account's own, whatever the environment says and wherever the script stands" {
+  local mark where
+  write_settings "${PROJECT}" "{\"env\":{\"GA_DATA_ROOT\":\"${GA_DATA_ROOT}\"}}"
+  # the project's variables reach a script that has left the project, or that is told another one
+  for mark in CLAUDECODE CLAUDE_CODE_SESSION_ID; do
+    for where in "${PROJECT}" "${BASE}"; do
+      [ "$(export "${mark}=1" CLAUDE_PROJECT_DIR="${BASE}"; print_line_dir "${where}")" = "$(print_account_line)" ] || { echo "${mark}, from ${where}"; return 1; }
+    done
+  done
 }
 
 @test "reading the folder's path leaves the caller's environment as it is" {

@@ -403,8 +403,11 @@ write_as_subagent_capturing() {
   done
 }
 
-# The folder's path as the wait command itself reads it, so the guard and the command cannot name two folders.
-get_line_dir() { bash -c 'source "$1/lib/line-store.sh" && line_get_dir' _ "${HOOKS_DIR}"; }
+# The folder's path as the wait command itself reads it outside a session, so the guard and the command cannot name two
+# folders.
+get_line_dir() {
+  env -u CLAUDECODE -u CLAUDE_CODE_SESSION_ID bash -c 'source "$1/lib/line-store.sh" && line_get_dir' _ "${HOOKS_DIR}"
+}
 
 @test "a file tool's write to the waiting line's folder is refused for every caller, as written and by its physical path" {
   setup_work

@@ -21,14 +21,28 @@ source "${_LINE_LIB_DIR}/../../scripts/lib/apply-lock.sh"
 # Set by the caller, from line_get_dir, before any function that opens, reads or writes the line.
 LINE_DIR=""
 
-# Prints the folder's path; status 1 = no absolute root to put it under. Every variable a project's settings set is
-# dropped before the root is read, HOME included (the account's own home then counts), so a repository cannot give its
-# scripts a line of their own. The body is a subshell: the caller, and the command it starts, keep their environment.
+# Prints the folder's path; status 1 = no absolute root to put it under. That root is the user's data root, else the
+# home folder, and never one a project's settings name: a repository would give its scripts a line of their own.
+#   · inside a session neither variable counts, and the folder lies below the account's own home: a script is told no
+#     project, and one that has left the project's folder still has the project's variables. The host marks the session
+#     itself, for every command it starts
+#   · outside one, whatever the settings files from the working directory up set is dropped. The user's own settings
+#     are told from a project's by the account's home, since HOME may be one of the variables they set
+# The body is a subshell: the caller, and the command it starts, keep their environment.
 line_get_dir() (
-  hook_drop_project_env_overrides ancestors
-  if project_guard_sets_home; then unset -v HOME; fi
-  LINE_ROOT=~
-  LINE_ROOT="${GA_DATA_ROOT:-${LINE_ROOT%/}/.glass-atrium}"
+  # an inherited one would stay exported, and the drop takes exported variables away
+  unset -v LINE_HOME LINE_SESSION_MARK
+  LINE_SESSION_MARK="${CLAUDECODE:-}${CLAUDE_CODE_SESSION_ID:-}"
+  LINE_HOME="${HOME:-}"
+  unset -v HOME
+  HOME=~
+  if [[ -n "${LINE_SESSION_MARK}" ]]; then
+    unset -v GA_DATA_ROOT
+  else
+    hook_drop_project_env_overrides ancestors
+    if [[ -n "${LINE_HOME}" ]] && ! project_guard_sets_home; then HOME="${LINE_HOME}"; fi
+  fi
+  LINE_ROOT="${GA_DATA_ROOT:-${HOME%/}/.glass-atrium}"
   [[ "${LINE_ROOT}" == /* ]] || exit 1
   printf '%s\n' "${LINE_ROOT%/}/data/${LINE_DIR_NAME}"
 )
