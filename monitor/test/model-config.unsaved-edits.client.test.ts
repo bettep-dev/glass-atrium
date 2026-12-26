@@ -139,11 +139,19 @@ async function openModelsPage(t: TestContext) {
       field.dispatchEvent(new page.Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
     });
   };
-  const pressButton = async (name: string) => {
+  // focused first, as a press does in a browser and click() does not
+  const pressButton = async (name: string, within: ParentNode = document) => {
     const button = await until(`the button ${name}`, () =>
-      Array.from(document.querySelectorAll("button")).find((candidate) => [candidate.title, candidate.textContent?.trim()].includes(name)),
+      Array.from(within.querySelectorAll("button")).find((candidate) => [candidate.title, candidate.textContent?.trim()].includes(name)),
     );
-    await React.act(async () => button.click());
+    await React.act(async () => {
+      button.focus();
+      button.click();
+    });
+  };
+  const pickFromMenu = async (name: string) => {
+    await pressButton("Open the menu");
+    await pressButton(name, await until("the menu", () => document.querySelector('[role="dialog"]')));
   };
   const answerSave = async (config: ReturnType<typeof getConfig>) => {
     const answer = await until("a save in flight", () => saves.shift());
@@ -159,7 +167,9 @@ async function openModelsPage(t: TestContext) {
     page.location.hash = "#model-config";
   });
   await getField(CAP_FIELD);
-  return { page, document, until, findField, getField, setField, pressButton, answerSave, findQuestion, isFailureShown, getRoute };
+  return {
+    page, document, until, findField, getField, setField, pressButton, pickFromMenu, answerSave, findQuestion, isFailureShown, getRoute,
+  };
 }
 
 type ModelsPage = Awaited<ReturnType<typeof openModelsPage>>;
@@ -289,6 +299,23 @@ describe("leaving the screen with an unsaved edit", () => {
 
     assert.equal(models.getRoute(), "wiki");
   });
+});
+
+describe("the focus after Keep editing", () => {
+  const rows = [
+    { name: "goes back to the sidebar item that asked", ask: (models: ModelsPage) => models.pressButton("Wiki"), holder: "Wiki" },
+    { name: "goes to the menu button when a menu item asked, which closed with its menu", ask: (models: ModelsPage) => models.pickFromMenu("Wiki"), holder: "Open the menu" },
+  ];
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      const models = await openModelsPage(t);
+      await models.setField(CAP_FIELD, "9.99");
+      await row.ask(models);
+      await models.pressButton("Keep editing", await models.until("the question", models.findQuestion));
+
+      assert.equal(models.document.activeElement?.getAttribute("title"), row.holder);
+    });
+  }
 });
 
 describe("the two questions before an unsaved edit is dropped", () => {

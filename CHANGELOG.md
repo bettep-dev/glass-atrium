@@ -568,6 +568,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   dropped the edit. A save that fully succeeds while the question is open closes
   it and takes you where you were headed; one that ends with a failed or skipped
   write closes it and keeps you on the screen, with the result shown.
+- `Keep editing` in the question that comes up when you leave a page from the
+  phone's menu puts the keyboard focus back on the menu button. It used to land
+  nowhere on the page.
 - A field edited on Models & budgets while a save runs keeps its edit and counts
   as an unsaved change once the save is done. The save's answer used to
   overwrite the whole form, under a `Changes saved` toast.

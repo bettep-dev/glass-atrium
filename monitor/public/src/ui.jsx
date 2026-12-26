@@ -727,6 +727,7 @@ function DetailSurfacePanel({ onClose, isBusy = false, variant = 'drawer', title
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
   const isBackdropPressRef = useRef(false);
+  const triggerRef = useFocusTrigger(panelRef);
   const ownTitleId = useStableId('detail-title');
   const onDismiss = isBusy ? () => undefined : onClose;
 
@@ -749,7 +750,7 @@ function DetailSurfacePanel({ onClose, isBusy = false, variant = 'drawer', title
   }, []);
 
   // declared after the mount effect → its refocus runs once the background is live again (an inert trigger rejects focus).
-  useDismissFocus({ onDismiss, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
+  useDismissFocus({ onDismiss, isKeyOwner: () => getTopSurface() === panelRef, panelRef, triggerRef });
 
   // keydown handler — Tab cycling · Arrow nav. Needs the latest onClose/nav closure →
   // rebinding is harmless (only listener add/remove repeats; focus/scroll state unaffected).
@@ -833,17 +834,31 @@ function DetailSurfacePanel({ onClose, isBusy = false, variant = 'drawer', title
 const isAlwaysKeyOwner = () => true;
 
 /**
- * Esc-close + focus return shared by the modal DetailSurface and the non-modal Popover.
- * Call it AFTER the owner's own mount effect — cleanups run in declaration order, so the refocus lands after the owner's teardown.
- * @param isKeyOwner - Esc gate; a surface stacked under another ignores the key
- * @param panelRef - surface node; focus an outside click moved elsewhere is never pulled back
+ * The control a surface gives the focus back to (useDismissFocus).
+ * Call it BEFORE the owner's own mount effect, which moves the focus into the surface.
  */
-function useDismissFocus({ onDismiss, isKeyOwner = isAlwaysKeyOwner, panelRef }) {
+function useFocusTrigger(panelRef) {
   const triggerRef = useRef(null);
 
   // layout phase → captured before any passive effect moves focus into the surface.
   useLayoutEffect(() => { triggerRef.current = document.activeElement; }, []);
 
+  // a surface closing in the commit that opens this one returns its focus after the layout phase → body until then, read again here
+  useEffect(() => {
+    if (triggerRef.current === document.body && !isFocusLost(panelRef.current)) triggerRef.current = document.activeElement;
+  }, []);
+
+  return triggerRef;
+}
+
+/**
+ * Esc-close + focus return shared by the modal DetailSurface and the non-modal Popover.
+ * Call it AFTER the owner's own mount effect — cleanups run in declaration order, so the refocus lands after the owner's teardown.
+ * @param isKeyOwner - Esc gate; a surface stacked under another ignores the key
+ * @param panelRef - surface node; focus an outside click moved elsewhere is never pulled back
+ * @param triggerRef - from useFocusTrigger
+ */
+function useDismissFocus({ onDismiss, isKeyOwner = isAlwaysKeyOwner, panelRef, triggerRef }) {
   useEffect(() => {
     const panel = panelRef.current;
 
@@ -890,6 +905,7 @@ function Popover({ label, title, children, className = '' }) {
 // Mounted only while open → focus capture/return follows the open→close lifecycle.
 function PopoverPanel({ id, title, rootRef, onClose, children }) {
   const panelRef = useRef(null);
+  const triggerRef = useFocusTrigger(panelRef);
 
   // joins the surface stack → one Esc closes one layer, whichever of popover and modal is on top
   useEffect(() => {
@@ -900,7 +916,7 @@ function PopoverPanel({ id, title, rootRef, onClose, children }) {
     return () => setSurfaceOpen(panelRef, false);
   }, []);
 
-  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
+  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef, triggerRef });
 
   useOutsidePress(rootRef, onClose);
 
@@ -1450,6 +1466,7 @@ function useMenuButton() {
  */
 function MenuPanel({ id, label, kind = 'action', items, rootRef, onPick, onClose }) {
   const panelRef = useRef(null);
+  const triggerRef = useFocusTrigger(panelRef);
   const role = MENU_ITEM_ROLES[kind];
   const isCheckable = kind !== 'action';
 
@@ -1462,7 +1479,7 @@ function MenuPanel({ id, label, kind = 'action', items, rootRef, onPick, onClose
     return () => setSurfaceOpen(panelRef, false);
   }, []);
 
-  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef });
+  useDismissFocus({ onDismiss: onClose, isKeyOwner: () => getTopSurface() === panelRef, panelRef, triggerRef });
 
   useOutsidePress(rootRef, onClose);
 
