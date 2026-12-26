@@ -750,21 +750,16 @@ seed_baseline_hashed() {
   [ -f "${WORK}/rel/agents/dev-new.md" ]
 }
 
-# Multi-leg targeting of the agent stage
-#
-# Each probe below isolates ONE leg: the name it turns on is named by that leg and
-# by no other, so the drive fails if the union collapses to any single leg. The
-# last probe is the union's complement, which is what makes the gate observable at
-# all — every other release body reaches the stage exactly as it did before.
+# Targeting of the agent stage: the release manifest's own agent rows, whatever the
+# install's registry and agents directory say about the name.
 
 @test "a registry key whose body is absent keeps the release's body a target" {
-  # The registry leg alone: dev-keyed is a live registry row with no body on disk,
-  # and the release ships the body without declaring it in the manifest.
+  # dev-keyed is a live registry row with no body on disk.
   seed_file "${INSTALL}" "agents/dev-existing.md" "x"
   seed_registry "${INSTALL}" "dev-existing" "dev-keyed"
   seed_file "${NEWSRC}" "agents/dev-existing.md" "x"
   seed_file "${NEWSRC}" "agents/dev-keyed.md" "keyed body"
-  write_manifest "${WORK}/manifest.json" "agents/dev-existing.md"
+  write_manifest "${WORK}/manifest.json" "agents/dev-existing.md" "agents/dev-keyed.md"
 
   run env \
     GA_ROOT="${INSTALL}" \
@@ -777,18 +772,16 @@ seed_baseline_hashed() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"agent create: installed release-only agents/dev-keyed.md"* ]]
   [[ "$(cat "${INSTALL}/agents/dev-keyed.md")" == "keyed body" ]]
-  [[ "$output" != *"agents/dev-keyed.md is on no name leg"* ]]
 }
 
 @test "a body whose registry key is absent stays a target (the surviving objection)" {
-  # The on-disk leg alone: dev-loose is a live body the registry never names and
-  # the release manifest never declares, the half-registered shape a pure registry
-  # scope would freeze forever. It must still merge.
+  # dev-loose is a live body the registry never names, the half-registered shape a
+  # pure registry scope would freeze forever. It must still merge.
   seed_file "${INSTALL}" "agents/dev-loose.md" "old agent"
   seed_registry "${INSTALL}" "dev-other"
   seed_file "${NEWSRC}" "agents/dev-loose.md" "new agent"
   seed_file "${NEWSRC}" "scripts/tool.sh" "new tool"
-  write_manifest "${WORK}/manifest.json" "scripts/tool.sh"
+  write_manifest "${WORK}/manifest.json" "agents/dev-loose.md" "scripts/tool.sh"
 
   run env \
     GA_ROOT="${INSTALL}" \
@@ -801,52 +794,27 @@ seed_baseline_hashed() {
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   [[ "$output" == *"agent merged + applied: agents/dev-loose.md"* ]]
   [[ "$(cat "${INSTALL}/agents/dev-loose.md")" == "new agent" ]]
-  [[ "$output" != *"agents/dev-loose.md is on no name leg"* ]]
 }
 
-@test "a release-only name on neither live leg is a target that installs" {
-  # The release leg alone: the live registry exists and is silent about dev-new,
-  # and no body carries the name either.
-  seed_file "${INSTALL}" "agents/dev-existing.md" "x"
-  seed_registry "${INSTALL}" "dev-existing"
-  seed_file "${NEWSRC}" "agents/dev-existing.md" "x"
-  seed_file "${NEWSRC}" "agents/dev-new.md" "new agent body"
-  write_manifest "${WORK}/manifest.json" "agents/dev-existing.md" "agents/dev-new.md"
+@test "an agent file the release manifest does not list is neither merged nor created" {
+  # dev-loose is known here by its body, dev-keyed by its registry key, dev-stray not at all.
+  seed_file "${INSTALL}" "agents/dev-a.md" "old agent"
+  seed_file "${INSTALL}" "agents/dev-loose.md" "old loose"
+  seed_registry "${INSTALL}" "dev-a" "dev-keyed"
+  seed_file "${NEWSRC}" "agents/dev-a.md" "new agent"
+  seed_file "${NEWSRC}" "agents/dev-loose.md" "unlisted body"
+  seed_file "${NEWSRC}" "agents/dev-keyed.md" "unlisted body"
+  seed_file "${NEWSRC}" "agents/dev-stray.md" "unlisted body"
+  write_manifest "${WORK}/manifest.json" "agents/dev-a.md"
 
-  run env \
-    GA_ROOT="${INSTALL}" \
-    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
-    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
-    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
-    ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
-    bash "${SKILL}"
+  run_update
 
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [[ "$output" == *"agent create: installed release-only agents/dev-new.md"* ]]
-  [[ "$(cat "${INSTALL}/agents/dev-new.md")" == "new agent body" ]]
-  [[ "$output" != *"agents/dev-new.md is on no name leg"* ]]
-}
-
-@test "a release body no leg names is reported and not installed" {
-  # The complement: dev-stray rides in the release tree undeclared by its manifest
-  # and registry, and is unknown to the install. The create path does not reach it.
-  seed_file "${INSTALL}" "agents/dev-existing.md" "x"
-  seed_registry "${INSTALL}" "dev-existing"
-  seed_file "${NEWSRC}" "agents/dev-existing.md" "x"
-  seed_file "${NEWSRC}" "agents/dev-stray.md" "stray body"
-  write_manifest "${WORK}/manifest.json" "agents/dev-existing.md"
-
-  run env \
-    GA_ROOT="${INSTALL}" \
-    AUTOAGENT_REPORTS_DIR="${STATE}/daemon-reports" \
-    ATRIUM_UPDATE_STATE_DIR="${STATE}/update-state" \
-    ATRIUM_UPDATE_SRC_DIR="${NEWSRC}" \
-    ATRIUM_UPDATE_SRC_MANIFEST="${WORK}/manifest.json" \
-    bash "${SKILL}"
-
-  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
-  [[ "$output" == *"agents/dev-stray.md is on no name leg"* ]]
-  [[ ! -f "${INSTALL}/agents/dev-stray.md" ]]
+  [ "$(cat "${INSTALL}/agents/dev-a.md")" = "new agent" ] || { echo "$output"; return 1; }
+  [ "$(cat "${INSTALL}/agents/dev-loose.md")" = "old loose" ] || { echo "$output"; return 1; }
+  local leaked
+  leaked="$(grep -rl 'unlisted body' "${INSTALL}" "${STATE}" || true)"
+  [ -z "${leaked}" ] || { echo "unlisted body written to: ${leaked}"; return 1; }
 }
 
 @test "roster gate REFUSES an update that REMOVES a VENDOR agent (registry signal)" {
@@ -885,8 +853,8 @@ seed_baseline_hashed() {
   # and flagged `remove dev-custom`, killing EVERY update on a customized install.
   # The provenance fix scopes removals to prior-vendor\release, so dev-custom — a
   # user-local agent never in the baseline — is NOT a vendor removal and the
-  # content update flows through. agent-registry.json is absent from the manifest,
-  # so the deterministic sync never clobbers the user's dev-custom registry entry.
+  # content update flows through, and the roster merge keeps the user's dev-custom
+  # registry entry.
   seed_baseline "${STATE}/update-state" "agents/dev-a.md"
   seed_file "${INSTALL}" "agents/dev-a.md" "old agent body"
   seed_file "${INSTALL}" "agents/dev-custom.md" "user added via agent_lifecycle"
@@ -895,7 +863,7 @@ seed_baseline_hashed() {
   seed_file "${NEWSRC}" "agents/dev-a.md" "new agent body"
   seed_registry "${NEWSRC}" "dev-a"
   seed_file "${NEWSRC}" "scripts/tool.sh" "new tool"
-  write_manifest "${WORK}/manifest.json" "agents/dev-a.md" "scripts/tool.sh"
+  write_manifest "${WORK}/manifest.json" "agent-registry.json" "agents/dev-a.md" "scripts/tool.sh"
 
   run env \
     GA_ROOT="${INSTALL}" \
@@ -3980,6 +3948,100 @@ assert_withheld_from_every_roster() {
   [ "${before_all}" = "${after_all}" ] || { echo "a roster path moved on a no-change run"; return 1; }
   [[ "$output" != *"roster merged + applied"* ]] || return 1
   [[ "$output" != *"DECLINED"* ]] || return 1
+}
+
+# Integrity of the release files the two merges read. They never pass through the byte-swap's
+# staging, so a run compares them with the manifest before it writes anything.
+
+# One release changing a byte-swapped file, an agent body and all four roster files, and adding an
+# agent; the install lacks one roster file. Every release file says "vendor-new".
+seed_merge_claimed_release() {
+  mkdir -p -- "${INSTALL}" "${NEWSRC}" "${STATE}"
+  seed_roster_quartet "${STATE}/update-state/base-roster" "vendor-old" dev-a
+  seed_roster_quartet "${INSTALL}" "vendor-old" dev-a
+  mv -- "${INSTALL}/hooks/inject-scope-rules.sh" "${STATE}/withheld-hook"
+  seed_roster_quartet "${NEWSRC}" "vendor-new" dev-a dev-new
+  seed_file "${INSTALL}" "agents/dev-a.md" "${GOAL_LOCAL}"
+  seed_base_store "dev-a.md" "${GOAL_BASE}"
+  seed_file "${NEWSRC}" "agents/dev-a.md" "${GOAL_RELEASE/NEW vendor rules/vendor-new rules}"
+  seed_file "${NEWSRC}" "agents/dev-new.md" "# dev-new vendor-new"
+  seed_file "${INSTALL}" "scripts/tool.sh" "tool vendor-old"
+  seed_file "${NEWSRC}" "scripts/tool.sh" "tool vendor-new"
+  seed_baseline "${STATE}/update-state" "agents/dev-a.md"
+  # shellcheck disable=SC2046  # one word per manifest row by design
+  write_manifest "${WORK}/manifest.json" $(roster_quartet_manifest_rows) \
+    'agents/dev-a.md' 'agents/dev-new.md' 'scripts/tool.sh'
+}
+
+# Content hash and path of every file under the install and the updater's state.
+get_written_digest() {
+  local file
+  while IFS= read -r file; do
+    printf '%s %s\n' "$(sha256_of "${file}")" "${file}"
+  done < <(find "${INSTALL}" "${STATE}" -type f | LC_ALL=C sort)
+}
+
+@test "a merge-claimed release file off its manifest hash refuses the run before anything is written" {
+  # name | what is done to the release after its manifest was written | path | the byte-swap has work
+  local rows=(
+    "control: a byte-swapped file off its hash|damage|scripts/tool.sh|1"
+    "an installed agent's body off its hash|damage|agents/dev-a.md|1"
+    "an agent body off its hash in a release that swaps no file|damage|agents/dev-a.md|0"
+    "a release-only agent's body off its hash|damage|agents/dev-new.md|1"
+    "an agent body listed without a hash|unhash|agents/dev-a.md|1"
+    "an installed roster file off its hash|damage|agent-registry.json|1"
+    "a roster file the install lacks off its hash|damage|hooks/inject-scope-rules.sh|1"
+    "a roster file off its hash in a release that swaps no file|damage|scoped/scope-dev.md|0"
+    "a roster file the manifest does not list|unlist|hooks/lib/styleref-roster.sh|1"
+  )
+  local top="${WORK}" row name change rel has_swap before i=0
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name change rel has_swap <<<"${row}"
+    i=$((i + 1))
+    WORK="${top}/row-${i}"
+    INSTALL="${WORK}/install" NEWSRC="${WORK}/newsrc" STATE="${WORK}/state"
+    seed_merge_claimed_release
+    [[ "${has_swap}" -eq 1 ]] || cp -- "${NEWSRC}/scripts/tool.sh" "${INSTALL}/scripts/tool.sh"
+    case "${change}" in
+      damage) sed 's/vendor-new/damaged/g' "${NEWSRC}/${rel}" >"${WORK}/changed" && cp -- "${WORK}/changed" "${NEWSRC}/${rel}" ;;
+      unhash) jq --arg p "${rel}" 'del(.hashes[$p])' "${WORK}/manifest.json" >"${WORK}/changed" && cp -- "${WORK}/changed" "${WORK}/manifest.json" ;;
+      unlist) jq --arg p "${rel}" 'del(.hashes[$p]) | .files -= [$p]' "${WORK}/manifest.json" >"${WORK}/changed" && cp -- "${WORK}/changed" "${WORK}/manifest.json" ;;
+    esac
+    before="$(get_written_digest)"
+
+    run_update
+
+    [[ "${status}" -eq 1 && "${output}" == *"FATAL: per-file hash verification failed — corrupt download, refusing to apply"* ]] \
+      || { echo "${name}: status ${status}"; echo "${output}"; return 1; }
+    [[ "$(get_written_digest)" == "${before}" ]] \
+      || { echo "${name}: files written by a refused run"; diff <(printf '%s\n' "${before}") <(get_written_digest); return 1; }
+  done
+  WORK="${top}"
+}
+
+@test "a release at its manifest hashes still merges its agent bodies and roster files" {
+  seed_merge_claimed_release
+
+  run_update
+
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$(cat "${INSTALL}/agents/dev-a.md")" == *"local learned goal"*"vendor-new rules"* ]] || { echo "$output"; return 1; }
+  local rel
+  while IFS= read -r rel; do
+    grep -q 'vendor-new' "${INSTALL}/${rel}" || { echo "${rel} did not take the release"; echo "$output"; return 1; }
+  done < <(roster_quartet_manifest_rows; printf '%s\n' 'agents/dev-new.md' 'scripts/tool.sh')
+}
+
+@test "a merge-claimed row whose file the release tree lacks is passed over, and the rest applies" {
+  seed_merge_claimed_release
+  mv -- "${NEWSRC}/agents/dev-a.md" "${NEWSRC}/agent-registry.json" "${STATE}/"
+
+  run_update
+
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(cat "${INSTALL}/agents/dev-a.md")" = "${GOAL_LOCAL}" ] || { echo "$output"; return 1; }
+  grep -q 'vendor-old' "${INSTALL}/agent-registry.json" || { echo "$output"; return 1; }
+  grep -q 'vendor-new' "${INSTALL}/scoped/scope-dev.md" || { echo "$output"; return 1; }
 }
 
 # Containment precondition: a files[] entry or modes key resolving outside the install

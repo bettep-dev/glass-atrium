@@ -163,10 +163,10 @@ PY
 
 # Predicate: does a three-anchor merge path CLAIM this manifest path? Returns 0
 # (claimed) / 1 (not claimed). Two iteration sites answer to it, so the claim is a
-# union of two rules: the E4 agent merge walks a NON-recursive agents/*.md glob and
-# skips the non-agent charter by basename before its lib is ever invoked, and the
-# roster dispatch walks the declaration below by path identity (both in
-# update.sh — update_merge_agent_editable_regions, update_dispatch_roster_merge).
+# union of two rules: the E4 agent merge takes the manifest's top-level agents/*.md
+# rows other than the non-agent charter, and the roster dispatch walks the
+# declaration below by path identity (both in update.sh —
+# update_merge_agent_editable_regions, update_dispatch_roster_merge).
 #
 # SINGLE source of truth for both deploy consumers: each merge loop iterates
 # through this predicate — the roster one through the very list this reads — and
@@ -275,6 +275,27 @@ spine_find_uncovered_paths() {
     fi
     printf '%s\n' "${path}"
   done < <(jq -r '.files[]' -- "${manifest}")
+}
+
+# Emit (one relative path per line, deduped) the release files the two merges read:
+# every merge-claimed manifest row plus every declared roster path, each only when the
+# release tree holds it. ONE list for the integrity check and the agent merge, so a
+# file the check never saw is never merged. A roster path is listed even without a
+# manifest row, because the roster dispatch reads it regardless. Loud-fails (rc 1) on
+# an unreadable manifest. Args: $1 = new-release tree root · $2 = new-release manifest.json.
+spine_find_merge_claimed_files() {
+  local new_dir="$1" manifest="$2" roster rows path
+  spine_require_tools jq || return 1
+  roster="$(spine_get_roster_paths)"
+  # Captured before the loop: a jq failure fails the scan instead of shortening the list.
+  rows="$(jq -r --arg roster "${roster}" '(.files // []) + ($roster | split("\n")) | unique[]' \
+    -- "${manifest}")" || return 1
+  while IFS= read -r path; do
+    # shellcheck disable=SC2310  # predicate in a condition by design — verdict branched on
+    spine_is_merge_claimed_path "${path}" || continue
+    [[ -e "${new_dir}/${path}" ]] || continue
+    printf '%s\n' "${path}"
+  done <<<"${rows}"
 }
 
 # T13 — non-agent hash-diff change selection

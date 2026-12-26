@@ -35,7 +35,8 @@
 #      for the same lock while this run holds it skips loudly with a named reason.
 #   2. DOWNLOAD + STAGE (T04 transport): fetch the latest GitHub Release assets
 #      (manifest.json + the hashed bundle) for config [release].repo and extract.
-#   3. VERIFY: per-file SHA-256 of every changed file == manifest hashes[path]
+#   3. VERIFY: per-file SHA-256 of every changed file, and of every release file the
+#      agent merge or the roster dispatch reads, == manifest hashes[path]
 #      (spine_stage_and_verify — loud-fail leaves the install untouched).
 #   4. DETERMINISTIC NON-AGENT SYNC (T13): snapshot + swap + rollback via the
 #      apply-spine (spine_commit_staged). Agent EDITABLE-region merge is EXCLUDED
@@ -2088,7 +2089,8 @@ update_merge_agent_editable_regions() {
   local new_dir="$1" manifest="$2" root="$3"
   : "${manifest:?manifest}"
   local merge_dir records_file resolved_file
-  local file base local_file candidate plan_err plan_line plan_rc
+  local file base local_file candidate plan_err plan_line plan_rc claimed rel
+  local agent_rows=()
   local verdict reason changed n_candidates=0 rc=0 create_rc=0 plan_reset is_reset
   local backup_base run_stamp cycle_date version
 
@@ -2139,32 +2141,18 @@ update_merge_agent_editable_regions() {
   _update_restore_index_rows=""
   _update_agent_create_failures=""
 
-  # The name legs the agent stage targets THROUGH: the live install's on-disk
-  # bodies and registry keys, plus the release's own declared roster. A UNION, so
-  # a release body drops out of the stage only by being named on NO leg — the
-  # registry leg alone can never scope out a body that is present on disk with its
-  # registry row missing, which is the half-registered shape a pure registry scope
-  # would silently freeze. Newline-wrapped for the whole-line membership test below.
-  local target_names
-  target_names=$'\n'"$({
-    update_roster_local "${root}"
-    update_roster_new "${manifest}" "${new_dir}/agent-registry.json"
-  } | LC_ALL=C sort -u)"$'\n'
+  # Rows from the spine's merge-claimed list, never a glob of the release tree: that
+  # list is what the run hash-verified, so a member the manifest does not list is never
+  # read. An array rather than a piped loop — the merge below inherits the loop's stdin.
+  claimed="$(spine_find_merge_claimed_files "${new_dir}" "${manifest}")"
+  while IFS= read -r rel; do
+    if [[ "${rel}" == agents/* ]]; then agent_rows+=("${rel}"); fi
+  done <<<"${claimed}"
 
-  # Collect a candidate per changed, mergeable agent file. agents/<name>.md is
-  # top-level only (references/ + templates/ + the non-agent GLASS_ATRIUM_GLOBAL_RULES.md
-  # charter excluded, same scoping as the roster scan). The claim is expressed
-  # through the SHARED spine predicate, whose complement is the spine's
-  # agents-markdown exclusion — one edit site, so the two deploy consumers cannot
-  # drift into a path claimed by neither.
-  for file in "${new_dir}"/agents/*.md; do
-    [[ -e "${file}" ]] || continue
-    base="${file##*/}"
-    spine_is_merge_claimed_path "agents/${base}" || continue
-    if [[ "${target_names}" != *$'\n'"${base%.md}"$'\n'* ]]; then
-      update_log "agent merge: agents/${base} is on no name leg (absent on disk, from the registry and from the release roster) — not a target"
-      continue
-    fi
+  # Collect a candidate per changed, mergeable agent file.
+  for rel in ${agent_rows[@]+"${agent_rows[@]}"}; do
+    file="${new_dir}/${rel}"
+    base="${rel#agents/}"
     local_file="${root}/agents/${base}"
     if [[ ! -f "${local_file}" ]]; then
       # A body the PRIOR vendor release shipped and disk no longer holds was deleted
@@ -4890,9 +4878,17 @@ update_enforce_manifest_modes() {
   done < <(jq -r '(.modes // {}) | to_entries[] | "\(.key)\t\(.value)"' -- "${manifest}")
 }
 
+# Refuse the run unless every release path on stdin matches its manifest hash. The
+# verified copies land in $3, never in the install. Args: $1 = new-release tree root ·
+# $2 = manifest.json · $3 = staging dir.
+update_verify_release_files() {
+  spine_stage_and_verify "$1" "$2" "$3" \
+    || update_die "per-file hash verification failed — corrupt download, refusing to apply"
+}
+
 update_run() {
   local root work dl_dir new_dir manifest staging snapshot baseline_manifest installed_manifest
-  local changed apply_paths rc=0 name
+  local changed claimed apply_paths rc=0 name
   local orphan_removes
   root="$(update_ga_root)"
   # git is NOT required — requiring it would loud-fail the
@@ -4939,6 +4935,14 @@ update_run() {
   # Record the resolved release version on the job row (INSERT used a placeholder).
   update_job_set_version "$(jq -r '.version // "unknown"' "${manifest}" 2>/dev/null || printf 'unknown')"
   update_heartbeat
+
+  # Step 2.2 — hash check of the files the two merges read, which Step 4 never stages. It
+  # sits ahead of the reset validation and the roster gate because both already read them,
+  # and ahead of the up-to-date return because that path merges too. The copies go to their
+  # own dir: staging holds the byte-swap's set alone.
+  claimed="$(spine_find_merge_claimed_files "${new_dir}" "${manifest}")" \
+    || update_die "merge-claimed file selection failed (release manifest unreadable) — refusing to apply"
+  update_verify_release_files "${new_dir}" "${manifest}" "${work}/merge-claimed" <<<"${claimed}"
 
   # Resolve the prior-vendor baseline manifest (the base@install anchor) so the
   # roster gate keys REMOVALS on vendor provenance, not the full local set — a
@@ -5019,8 +5023,7 @@ update_run() {
   # Step 4 (verify) — per-file SHA-256 of every changed file == manifest
   # hashes[path], staged into the work dir. Loud-fail leaves the install untouched.
   update_heartbeat
-  spine_stage_and_verify "${new_dir}" "${manifest}" "${staging}" <"${apply_paths}" \
-    || update_die "per-file hash verification failed — corrupt download, refusing to apply"
+  update_verify_release_files "${new_dir}" "${manifest}" "${staging}" <"${apply_paths}"
 
   # Step 4.5 — pricing-roster gate: exit 19 before the swap on a model id this install ran that
   # the release's pricing.json cannot price.
