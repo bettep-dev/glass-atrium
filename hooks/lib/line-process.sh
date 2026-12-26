@@ -13,6 +13,8 @@ LINE_PROCESS_START=""
 LINE_PROCESS_NAME=""
 LINE_KIN_ANCESTORS=""
 LINE_KIN_COUNT=0
+# The program of the process a session runs in. For bash and awk alike, so [.] and no backslash.
+readonly _LINE_HOST_PATTERN='^claude([.]exe)?$|^claude |/claude([.]exe)?$|/claude/versions/'
 
 # Reads the processes $@ in one call into LINE_PROCESSES, one "<number> <user> <state> <start> <program>" line each.
 # The caller's own number is among $@: its line is the proof that the table could be read (line_process_find).
@@ -69,10 +71,8 @@ line_process_check() {
 # True for the process a session runs in (number $1, program $2): it outlives every script an agent starts, so a lease
 # of its own would never end. CLAUDE_PID names it where the program's name does not; the variable can only add a refusal.
 line_process_is_host() {
-  case "$2" in
-    claude | claude.exe | 'claude '* | */claude | */claude.exe | */claude/versions/*) return 0 ;;
-    *) [[ "$1" == "${CLAUDE_PID:-}" ]] ;;
-  esac
+  local LC_ALL=C
+  [[ "$2" =~ ${_LINE_HOST_PATTERN} || "$1" == "${CLAUDE_PID:-}" ]]
 }
 
 # Sets LINE_KIN_ANCESTORS to this process's ancestors (" 12 7 ") and LINE_KIN_COUNT to how many of the processes $@
@@ -83,8 +83,8 @@ line_process_load_kin() {
   LINE_KIN_ANCESTORS="" LINE_KIN_COUNT=0
   # shellcheck disable=SC2312  # a failed ps leaves no line of this process, which ends the awk with status 1
   kin="$(LC_ALL=C ps -A -o pid= -o ppid= -o comm= 2>/dev/null \
-    | LC_ALL=C awk -v self="$$" -v waiting="$*" -v host="${CLAUDE_PID:-0}" '
-      { parent[$1] = $2; is_host[$1] = $1 == host || $3 ~ /(^|\/)claude(\.exe)?$/ || $3 ~ /\/claude\/versions\// }
+    | LC_ALL=C awk -v self="$$" -v waiting="$*" -v host="${CLAUDE_PID:-0}" -v hosts="${_LINE_HOST_PATTERN}" '
+      { pid = $1; parent[pid] = $2; sub(/^ *[0-9]+ +[0-9]+ +/, ""); is_host[pid] = pid == host || $0 ~ hosts }
       function top(pid, steps) {
         for (steps = 0; steps < 500 && !is_host[pid] && parent[pid] > 1; steps++) pid = parent[pid]
         return pid

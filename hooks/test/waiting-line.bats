@@ -71,7 +71,7 @@ write_settings() { printf '%s\n' "$2" >"$1/.claude/settings.json"; }
   [ "${output}" = "${GA_DATA_ROOT}|user" ]
 }
 
-open_line() { bash -c 'set -Eeuo pipefail; source "$1"; line_open' _ "${STORE_LIB}"; }
+open_line() { bash -c 'set -Eeuo pipefail; source "$1"; LINE_DIR="$(line_get_dir)"; line_open' _ "${STORE_LIB}"; }
 
 @test "the folder and what is in it are made for the user only, whatever the umask, and an open one is closed" {
   load '../../test/lib/stat-mode'
@@ -392,7 +392,7 @@ make_tool() {
 }
 
 @test "a record that names another holder by the time it is cleared stays" {
-  local clear='source "$1"; line_open && line_clock && line_record_save "${LINE_DIR}/leases/build" build 4321 then_start since run && line_lease_clear build "$2" "$3"'
+  local clear='source "$1"; LINE_DIR="$(line_get_dir)"; line_open && line_clock && line_record_save "${LINE_DIR}/leases/build" build 4321 then_start since run && line_lease_clear build "$2" "$3"'
   run bash -c "${clear}" _ "${STORE_LIB}" 1234 then_start
   [ "${status}" -ne 0 ] && [ -e "${LINE}/leases/build" ] || { echo "another number: ${status}: ${output}"; return 1; }
   run bash -c "${clear}" _ "${STORE_LIB}" 4321 now_start
@@ -511,20 +511,16 @@ make_tool() {
 @test "one caller, with everything it started, has a limited number of entries" {
   start_holder build
   # 32 entries of one living child, written by the library itself
-  start bash -c 'source "$1"; line_open; line_clock; LINE_SELF_START=x; for ((n = 0; n < 32; n++)); do LINE_KIN_COUNT=0; line_entry_join other; done; exec sleep 120' _ "${STORE_LIB}"
+  start bash -c 'source "$1"; LINE_DIR="$(line_get_dir)"; line_open; line_clock
+    line_process_load "$$"; line_process_find "$$"; LINE_SELF_START="${LINE_PROCESS_START}"
+    for ((n = 0; n < 32; n++)); do line_entry_join other; done; exec sleep 120' _ "${STORE_LIB}"
   until_true has_entries 32 || return 1
-  local entry
-  for entry in "${LINE}"/entries/*; do
-    sed "s/^start=.*/start=$(ps_start "${STARTED_PID}")/" "${entry}" >"${BASE}/entry" && mv "${BASE}/entry" "${entry}"
-  done
   run "${CMD}" run --max-wait 1 build -- true
   [ "${status}" -eq 77 ] && [[ "${output}" == *"too-many"* ]] || { echo "${status}: ${output}"; return 1; }
   kill -9 "${STARTED_PID}"
   run "${CMD}" run --max-wait 1 build -- true
   [ "${status}" -eq 75 ] || { echo "after they are gone: ${status}: ${output}"; return 1; }
 }
-# The start time of process $1 as a record holds it.
-ps_start() { bash -c 'source "$1"; line_process_load "$$" "$2"; line_process_find "$2"; printf "%s" "${LINE_PROCESS_START}"' _ "${GA}/hooks/lib/line-process.sh" "$1"; }
 
 @test "asking and waiting for a lock hold nothing" {
   run "${CMD}" ask build

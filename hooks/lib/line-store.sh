@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SC2034: the LINE_* globals are results and settings read by scripts/ga-wait.sh and line-process.sh.
+# SC2034: the LINE_* globals are results and settings read by scripts/ga-wait.sh.
 # SC2310: the functions here answer by their status, so nothing in them relies on errexit.
 # shellcheck disable=SC2034,SC2310
 #
@@ -18,6 +18,7 @@ source "${_LINE_LIB_DIR}/line-process.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/apply-lock.sh
 source "${_LINE_LIB_DIR}/../../scripts/lib/apply-lock.sh"
 
+# Set by the caller, from line_get_dir, before any function that opens, reads or writes the line.
 LINE_DIR=""
 
 # Prints the folder's path; status 1 = no absolute root to put it under. Every variable a project's settings set is
@@ -26,24 +27,23 @@ LINE_DIR=""
 line_get_dir() (
   hook_drop_project_env_overrides ancestors
   if project_guard_sets_home; then unset -v HOME; fi
-  LINE_DIR=~
-  LINE_DIR="${GA_DATA_ROOT:-${LINE_DIR%/}/.glass-atrium}"
-  [[ "${LINE_DIR}" == /* ]] || exit 1
-  printf '%s\n' "${LINE_DIR%/}/data/${LINE_DIR_NAME}"
+  LINE_ROOT=~
+  LINE_ROOT="${GA_DATA_ROOT:-${LINE_ROOT%/}/.glass-atrium}"
+  [[ "${LINE_ROOT}" == /* ]] || exit 1
+  printf '%s\n' "${LINE_ROOT%/}/data/${LINE_DIR_NAME}"
 )
 
-# Sets LINE_DIR and makes what is missing of the folder; status 1 = it cannot be used.
+# Makes what is missing of the folder LINE_DIR; status 1 = it cannot be used.
 line_open() {
-  local dir
-  LINE_DIR="$(line_get_dir)" || return 1
+  local dir dirs=("${LINE_DIR}" "${LINE_DIR}/entries" "${LINE_DIR}/leases")
   [[ -d "${LINE_DIR%/*}" ]] || (umask 077 && mkdir -p -- "${LINE_DIR%/*}") 2>/dev/null || return 1
-  for dir in "${LINE_DIR}" "${LINE_DIR}/entries" "${LINE_DIR}/leases"; do
+  for dir in "${dirs[@]}"; do
     # before the next part is made: one below a linked folder would land in the link's target
     [[ ! -L "${dir}" ]] || return 1
     # a second caller may make it in between: what counts is what stands there afterwards
     [[ -e "${dir}" ]] || mkdir -m 700 -- "${dir}" 2>/dev/null || true
   done
-  line_is_usable && chmod -- 700 "${LINE_DIR}" "${LINE_DIR}/entries" "${LINE_DIR}/leases" 2>/dev/null
+  line_is_usable && chmod -- 700 "${dirs[@]}" 2>/dev/null
 }
 
 # True while the folder and its parts are the user's own directories, no links, that can be read and written.
@@ -199,7 +199,6 @@ line_entry_join() {
   line_record_save "${file}" "$1" "$$" "${LINE_SELF_START}" "${LINE_NOW_UTC}" || return 1
   LINE_ENTRY="${file}"
   LINE_ENTRY_SINCE="${LINE_NOW_UTC}"
-  LINE_VERDICT=""
 }
 
 # Renews this call's sign of life. Needs no short lock: nobody else writes the entry.
@@ -269,17 +268,14 @@ line_lease_return() {
   local state=0
   line_lease_check "$1" || state=$?
   ((state < 2)) || return 2
-  if ((state == 0)) && [[ "${LINE_RECORD_PID}" == "${LINE_CALLER_PID}" ]]; then
+  if [[ "${LINE_RECORD_PID}" == "${LINE_CALLER_PID}" ]]; then
+    # not held: the record names an earlier process of the caller's number
+    ((state == 0)) || return 1
     [[ "${LINE_RECORD_FORM}" == take ]] || return 0
     line_lease_clear "$1" "${LINE_RECORD_PID}" "${LINE_RECORD_START}"
     return
   fi
-  # a record with the caller's number that is not held names an earlier process of that number
-  ((state == 0)) || {
-    [[ "${LINE_RECORD_PID}" != "${LINE_CALLER_PID}" ]]
-    return
-  }
-  [[ "${LINE_KIN_ANCESTORS}" == *" ${LINE_RECORD_PID} "* ]]
+  ((state == 1)) || [[ "${LINE_KIN_ANCESTORS}" == *" ${LINE_RECORD_PID} "* ]]
 }
 
 # Sets LINE_VERDICT to `inside` when an ancestor of this call holds lock $1, to `second` when one holds another lock:

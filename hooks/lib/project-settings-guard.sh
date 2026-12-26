@@ -99,11 +99,10 @@ project_guard_dir() {
 # started from an agent's shell is told no project: it may stand in a subfolder, and one repository can hold several
 # settings files, so every one above it counts, not the nearest.
 project_guard_set_dirs() {
-  local dir start
+  local dir
   PROJECT_GUARD_DIRS=("$(project_guard_dir)")
   [[ "${1:-}" == ancestors ]] || return 0
-  for start in "${PWD}" "$(pwd -P)"; do
-    dir="${start}"
+  for dir in "${PWD}" "$(pwd -P)"; do
     while [[ "${dir}" == /?* ]]; do
       PROJECT_GUARD_DIRS+=("${dir}")
       dir="${dir%/*}"

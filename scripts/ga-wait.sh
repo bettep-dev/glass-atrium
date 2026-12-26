@@ -59,11 +59,17 @@ fail_usage() {
   exit "${EXIT_USAGE}"
 }
 
+# Takes this call's entry and the short lock away, whichever of the two it has.
+leave() {
+  line_entry_leave
+  line_unlock
+}
+
 # Leaves the line and ends with status $1 and the fields behind it.
 finish() {
   local status="$1"
   shift
-  line_entry_leave
+  leave
   say "$@" "lock=${WAIT_LOCK}"
   exit "${status}"
 }
@@ -111,11 +117,7 @@ require_holder() {
 say_waiting() {
   ((WAIT_SAID == 0)) || return 0
   WAIT_SAID=1
-  if [[ -n "${LINE_ENTRY}" ]]; then
-    say "state=waiting" "lock=${WAIT_LOCK}" "place=${LINE_PLACE}" "max-wait=${WAIT_MAX}"
-  else
-    say "state=waiting" "lock=${WAIT_LOCK}" "max-wait=${WAIT_MAX}"
-  fi
+  say "state=waiting" "lock=${WAIT_LOCK}" ${LINE_ENTRY:+"place=${LINE_PLACE}"} "max-wait=${WAIT_MAX}"
 }
 
 # Sleeps one round, or what is left of the longest wait; ends the call when nothing is left.
@@ -178,19 +180,20 @@ rest_round() {
 
 # An interrupt during the wait leaves nothing behind.
 set_wait_traps() {
-  trap 'line_entry_leave; line_unlock; exit 129' HUP
-  trap 'line_entry_leave; line_unlock; exit 130' INT
-  trap 'line_entry_leave; line_unlock; exit 143' TERM
+  trap 'leave; exit 129' HUP
+  trap 'leave; exit 130' INT
+  trap 'leave; exit 143' TERM
 }
 
-open_or_fail() {
+# What every form that writes to the line needs first: the folder, the calling process and this one.
+enter() {
   line_open || finish "${EXIT_UNREADABLE}" "state=unreadable"
+  load_caller || finish "${EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
 }
 
 ask_lock() {
   local state=1 waiting=0 file
   if [[ -e "${LINE_DIR}" || -L "${LINE_DIR}" ]]; then
-    LINE_CALLER_PID="${PPID}"
     line_load || finish "${EXIT_UNREADABLE}" "state=unreadable"
     for file in "${LINE_DIR}"/entries/[0-9]*; do
       line_record_load "${file}" && [[ "${LINE_RECORD_LOCK}" == "${WAIT_LOCK}" ]] || continue
@@ -250,7 +253,6 @@ hold_as_command() {
   line_process_load "$$" "${WAIT_PID}"
   if ! line_process_find "${WAIT_PID}" || [[ -z "${LINE_PROCESS_START}" ]] \
     || ! line_lease_give "${WAIT_LOCK}" "${WAIT_PID}" "${LINE_PROCESS_START}" run; then
-    line_unlock
     finish "${EXIT_UNREADABLE}" "state=refused" "reason=lease-not-recorded"
   fi
   line_unlock
@@ -265,7 +267,6 @@ run_command() {
   trap - HUP INT TERM
   # a function alone in the subshell: bash prints that body when a signal ends the command
   (hold_as_command "$@") || WAIT_STATUS=$?
-  LINE_ENTRY=""
   # a child that was killed on its way left the short lock
   line_unlock
   clear_own_lease
@@ -298,8 +299,7 @@ run_locked() {
     say "error: no such command"
     exit 127
   fi
-  open_or_fail
-  load_caller || finish "${EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
+  enter
   set_wait_traps
   wait_turn
   if [[ "${LINE_VERDICT}" == inside ]]; then
@@ -310,14 +310,12 @@ run_locked() {
 }
 
 take_lock() {
-  open_or_fail
-  load_caller || finish "${EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
+  enter
   require_holder
   set_wait_traps
   wait_turn
   [[ "${LINE_VERDICT}" != inside ]] || return 0
   if ! line_lease_give "${WAIT_LOCK}" "${LINE_CALLER_PID}" "${LINE_CALLER_START}" take; then
-    line_unlock
     finish "${EXIT_UNREADABLE}" "state=refused" "reason=lease-not-recorded"
   fi
   line_unlock
@@ -325,8 +323,8 @@ take_lock() {
 
 give_lock() {
   local state=0
-  open_or_fail
-  { load_caller && line_process_load_kin; } || finish "${EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
+  enter
+  line_process_load_kin || finish "${EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
   # a dead short lock needs its minute to clear, and a lease not given back would keep the others waiting
   line_lock "$((LINE_LOCK_TTL_SECS + LINE_ROUND_SECS))" || finish "${EXIT_UNREADABLE}" "state=busy"
   if line_load; then line_lease_return "${WAIT_LOCK}" || state=$?; else state=2; fi
