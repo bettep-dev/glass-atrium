@@ -99,7 +99,7 @@ call_refresh() {
   # no staging, no reload — only the probe ran
   [[ ! -e "${DST}" ]]
   grep -q '^print gui/' "${STUB_LOG}"
-  ! grep -q '^bootout' "${STUB_LOG}"
+  ! grep -q '^bootout' "${STUB_LOG}" || return 1
   ! grep -q '^bootstrap' "${STUB_LOG}"
 }
 
@@ -127,6 +127,6 @@ call_refresh() {
   # probe ran, but the missing src aborts before any staging or reload
   [[ ! -e "${DST}" ]]
   grep -q '^print gui/' "${STUB_LOG}"
-  ! grep -q '^bootout' "${STUB_LOG}"
+  ! grep -q '^bootout' "${STUB_LOG}" || return 1
   ! grep -q '^bootstrap' "${STUB_LOG}"
 }
