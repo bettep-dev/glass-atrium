@@ -99,19 +99,6 @@ describe("an opened report", () => {
     await post(OPENED, buildOpened(sessionId, { tool: "Write", target: `${homedir()}/work/harbor/src/server.ts` }));
     assert.equal(findReports(sessionId)[0]?.calls[0]?.target, "~/…/src/server.ts");
   });
-
-  test("naming no tool and no agent, as the host's notification does, is held with no call; one for a turn already reported adds nothing", async () => {
-    const noticed = createSessionId();
-    const reported = createSessionId();
-    const promptId = randomUUID();
-    const first = await post(OPENED, { sessionId: noticed, promptId });
-    const repeat = await post(OPENED, { sessionId: noticed, promptId });
-    await post(OPENED, buildOpened(reported, { promptId, agent: SUBAGENT }));
-    const covered = await post(OPENED, { sessionId: reported, promptId });
-    assert.deepEqual(findReports(noticed).map((report) => [report.id, report.agent, report.calls]), [[first.json().reportId, null, []]]);
-    assert.deepEqual(findReports(reported).map((report) => report.agent), [SUBAGENT]);
-    assert.deepEqual([repeat, covered].map((response) => [response.statusCode, response.json()]), [[200, { reportId: null }], [200, { reportId: null }]]);
-  });
 });
 
 describe("an ended report", () => {
@@ -148,15 +135,6 @@ describe("a session id in another letter case names the same session", () => {
     const ended = await post(ENDED, { sessionId: sessionId.toUpperCase(), agentId: null });
 
     assert.deepEqual([opened, typeof ended.json().reportId, permissionPrompts.findAll().length], [[2], "string", 0]);
-  });
-
-  test("the host's notice under it adds nothing to a turn already reported", async () => {
-    const sessionId = createSessionId();
-    await post(OPENED, buildOpened(sessionId));
-
-    const noticed = await post(OPENED, { sessionId: sessionId.toUpperCase(), promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44" });
-
-    assert.deepEqual([noticed.json(), permissionPrompts.findAll().length], [{ reportId: null }, 1]);
   });
 
   test("the session's end under it clears its report", async () => {
@@ -205,7 +183,8 @@ describe("refusals leave the store as it was", () => {
       { name: "an empty tool", url: OPENED, body: buildOpened(sessionId, { tool: "" }) },
       { name: "a target that is no text", url: OPENED, body: buildOpened(sessionId, { target: { command: "npm" } }) },
       { name: "a decision", url: OPENED, body: buildOpened(sessionId, { decision: "allow" }) },
-      { name: "a notification naming an agent", url: OPENED, body: { sessionId, promptId: randomUUID(), agent: SUBAGENT } },
+      { name: "a session and a prompt id alone", url: OPENED, body: { sessionId, promptId: randomUUID() } },
+      { name: "an agent with no tool", url: OPENED, body: { sessionId, promptId: randomUUID(), agent: SUBAGENT } },
       { name: "an end with no word on which agent", url: ENDED, body: { sessionId } },
       { name: "an end with an empty agent id", url: ENDED, body: { sessionId, agentId: "" } },
       { name: "an end naming a decision", url: ENDED, body: { sessionId, agentId: SUBAGENT.id, decision: "deny" } },

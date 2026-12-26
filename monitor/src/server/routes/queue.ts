@@ -273,10 +273,10 @@ function registerPermissionPromptRoutes(app: FastifyInstance, targetDeps: Target
       schema: promptOpenedBodySchema,
       input: request.body,
       work: async (body) => {
-        const opened = "tool" in body ? await permissionPrompts.open(body, targetDeps) : permissionPrompts.openNotice(body);
+        const opened = await permissionPrompts.open(body, targetDeps);
         // the agent opened a prompt in a later turn → its earlier one is over
-        if (opened !== null && opened.replacedId !== null) await withdrawPromptItems({ promptReportId: opened.replacedId });
-        return getPromptReply(request, body.sessionId, opened?.id ?? null);
+        if (opened.replacedId !== null) await withdrawPromptItems({ promptReportId: opened.replacedId });
+        return getPromptReply(request, body.sessionId, opened.id);
       },
     }),
   );
@@ -290,7 +290,7 @@ function registerPermissionPromptRoutes(app: FastifyInstance, targetDeps: Target
   );
 }
 
-// The reply and the audit row name the same report; null = the call touched none
+// The reply and the audit row name the same report; null = the end touched none
 function getPromptReply(request: FastifyRequest, sessionId: string, reportId: string | null): { reportId: string | null } {
   setAuditTarget(request, { sessionId, reportId });
   return { reportId };

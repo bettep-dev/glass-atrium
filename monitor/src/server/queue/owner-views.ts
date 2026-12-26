@@ -188,7 +188,7 @@ export const storedCallsSchema = z.array(z.object({ tool: z.string(), target: z.
 /** One call as `prompt_calls` stores it: the report's own display form, without the call id the report store keeps to itself. */
 export type StoredPromptCall = z.infer<typeof storedCallsSchema>[number];
 
-/** Who waits: `type` is a subagent's type or a teammate's own name; unknown → only the host told of the prompt, by its notification or its listing. */
+/** Who waits: `type` is a subagent's type or a teammate's own name; unknown → only the host's listing told of the prompt. */
 export type PromptAsker = { kind: "main" } | { kind: "agent"; type: string | null; idTail: string } | { kind: "unknown" };
 
 export interface PromptCallView {

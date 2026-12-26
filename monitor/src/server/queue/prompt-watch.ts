@@ -154,13 +154,11 @@ function toItemReport(reportId: string, item: PromptItemRow): PromptItemReport {
 
 function getEntryVerdict(entry: PromptEntry, listing: HostListing, items: PromptReading["items"]): ReturnType<typeof getWaitVerdict> {
   const { report } = entry;
-  const isShownNow = isAtPrompt(listing, report.sessionId) && !hasNamedPrompt(report.sessionId, items);
   return getWaitVerdict(listing, {
     sessionId: report.sessionId,
     agentId: report.agent?.id ?? null,
     tools: report.calls.map((call) => call.tool),
     newestCallAt: getNewestAt(report),
-    wasListed: isShownNow || getListedAt(entry) !== null,
     isAlone: isWaitingAlone(entry, items),
   });
 }
@@ -179,12 +177,6 @@ function isWaitingAlone(entry: PromptEntry, items: PromptReading["items"]): bool
   const sharedAt = held.find((own) => own.id === report.id)?.sharedAt ?? null;
   const listedAt = getListedAt(entry);
   return sharedAt === null || (listedAt !== null && listedAt.getTime() - sharedAt.getTime() >= LISTING_LIMIT.LAG_MS);
-}
-
-// The host answers per session → with a call reported, its prompt explains the wait and proves nothing of a prompt without one
-function hasNamedPrompt(sessionId: string, items: PromptReading["items"]): boolean {
-  if (permissionPrompts.findAll().some((report) => report.sessionId === sessionId && report.calls.length > 0)) return true;
-  return [...items.values()].some((item) => item.sessionId === sessionId && item.status === "open" && storedCallsSchema.parse(item.promptCalls).length > 0);
 }
 
 /** Held as opened now, since the host does not say when: a later pass raises it if the wait still stands. */

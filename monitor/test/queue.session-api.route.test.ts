@@ -776,7 +776,7 @@ describe("post and get by id", () => {
       { route: "POST /api/queue/relay", body: { sessionId, to: ["abcd1234"], text: "Rebase onto main." } },
       { route: "POST /api/queue/scan-approvals", body: { sessionId } },
       { route: "POST /api/queue/scan-approvals/consume", body: { sessionId } },
-      { route: "POST /api/queue/permission-prompts", body: { sessionId, promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44" } },
+      { route: "POST /api/queue/permission-prompts", body: { sessionId, promptId: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", agent: null, tool: "Bash" } },
       { route: "POST /api/queue/permission-prompts/end", body: { sessionId, agentId: null } },
     ];
     const replies = [];

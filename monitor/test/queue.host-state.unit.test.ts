@@ -208,7 +208,7 @@ describe("what a listing says of one waiting agent", () => {
     startedAt: readAt,
     sessions: new Map([[SESSION.job, { kind, status, waitingFor }]]),
   });
-  const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, wasListed: false, isAlone: true, ...overrides });
+  const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, isAlone: true, ...overrides });
 
   // the kinds whose begin and end the host was measured to list
   const confirmed: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
@@ -235,7 +235,7 @@ describe("what a listing says of one waiting agent", () => {
   ];
   for (const row of confirmedOnly) {
     test(`${row.name}: a waiting session confirms it, a session no longer waiting does not end it`, () => {
-      const verdicts = ["waiting", "busy", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), buildWait({ agentId: row.agentId, wasListed: true })));
+      const verdicts = ["waiting", "busy", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), buildWait({ agentId: row.agentId })));
       assert.deepEqual(verdicts, ["waiting", "unconfirmed", "unconfirmed"]);
     });
   }
@@ -251,7 +251,6 @@ describe("what a listing says of one waiting agent", () => {
     { name: "a listed kind beside an unmeasured one", kind: "interactive", wait: { agentId: AGENT.subagent, tools: ["Bash", "AskUserQuestion"] } },
     { name: "an agent id in an unknown form", kind: "background", wait: { agentId: "worker/7" } },
     { name: "a session kind the host never listed before", kind: "remote", wait: {} },
-    { name: "a prompt whose tool nothing reported and the host never listed", kind: "background", wait: { tools: [] } },
   ];
   for (const row of unmeasured) {
     test(`${row.name} is neither confirmed nor ended by the listing`, () => {
@@ -266,7 +265,7 @@ describe("what a listing says of one waiting agent", () => {
   });
 
   test("a prompt known from the listing alone ends when the listing stops showing it", () => {
-    const wait = buildWait({ tools: [], wasListed: true });
+    const wait = buildWait({ tools: [] });
     assert.deepEqual(["waiting", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), wait)), ["waiting", "over"]);
   });
 

@@ -154,23 +154,20 @@ export const scanApprovalConsumeBodySchema = z.strictObject({ ...scanTarget, has
 
 // The host's own id, kept as written → text a database column takes; an agent's holds its free-text name
 const hostId = oneLineText(PROMPT_LIMIT.NAME_LENGTH).refine((value) => !/\p{Cs}/u.test(value), "must hold no lone surrogate");
-const promptNotice = { sessionId, promptId: hostId };
 
 /**
- * The hook's report of one call at a permission prompt, or of the host's notification, which names no tool and no agent.
+ * The hook's report of one call at a permission prompt.
  * `target` is the call's one short field, never its whole input: for a shell command the program name alone (prompt-target.ts → TARGET_FORM).
  * No cap on the tool, the agent type and the target: the store shortens the names and withholds an overlong target, as a refusal would hide the prompt.
  */
-export const promptOpenedBodySchema = z.union([
-  z.strictObject({
-    ...promptNotice,
-    // null = the main session, always stated → a report that lost its agent is refused, never taken for the main session's
-    agent: z.strictObject({ id: hostId, type: z.string() }).nullable(),
-    tool: z.string().min(1),
-    target: z.string().optional(),
-  }),
-  z.strictObject(promptNotice),
-]);
+export const promptOpenedBodySchema = z.strictObject({
+  sessionId,
+  promptId: hostId,
+  // null = the main session, always stated → a report that lost its agent is refused, never taken for the main session's
+  agent: z.strictObject({ id: hostId, type: z.string() }).nullable(),
+  tool: z.string().min(1),
+  target: z.string().optional(),
+});
 
 /** The hook's report that one agent waits no longer; null = the main session, always stated. */
 export const promptEndedBodySchema = z.strictObject({ sessionId, agentId: hostId.nullable() });

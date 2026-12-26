@@ -75,11 +75,9 @@ export type HostListings = ReadonlyMap<string | null, HostListing>;
 export interface PromptWait {
   readonly sessionId: string;
   readonly agentId: string | null;
-  /** Empty → no tool was reported. */
+  /** Empty → nobody reported the prompt: a listing showed it. */
   readonly tools: readonly string[];
   readonly newestCallAt: Date;
-  /** An earlier listing already showed this wait. */
-  readonly wasListed: boolean;
   /** No other agent of the session waits, and none did since a listing last showed this wait → the only case an end was measured in. */
   readonly isAlone: boolean;
 }
@@ -212,8 +210,8 @@ function parseRows(text: string): unknown[] | null {
   }
 }
 
+// no tool reported → a listing showed the prompt, so its kind is listed
 function isListedKind(session: HostSession, wait: PromptWait): boolean {
-  if (wait.tools.length === 0) return wait.wasListed;
   const asker = getAsker(wait.agentId);
   return wait.tools.every((tool) => {
     const dialog = DIALOG_BY_TOOL.get(tool);

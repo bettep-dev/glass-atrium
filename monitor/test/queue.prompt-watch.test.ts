@@ -112,10 +112,6 @@ async function report(sessionId: string, options: { agent?: PromptAgent | null; 
   return (await runAt(ageMs, () => permissionPrompts.open({ sessionId, promptId, agent, tool, target }, TARGET_DEPS))).id;
 }
 
-function notice(sessionId: string, ageMs = 60_000): void {
-  assert.ok(runAt(ageMs, () => permissionPrompts.openNotice({ sessionId, promptId: randomUUID() })) !== null, "the notice was not recorded");
-}
-
 type HostRow = { sessionId: string; status: string; waitingFor?: string; kind?: string };
 const waiting = (sessionId: string, waitingFor = "permission prompt"): HostRow => ({ sessionId, status: "waiting", waitingFor });
 const idle = (sessionId: string): HostRow => ({ sessionId, status: "idle" });
@@ -268,25 +264,6 @@ describe("a report becomes an item", () => {
     assert.deepEqual(readFileSync(file.calls, "utf8").trim().split("\n").sort(), [fixtureRoot, "default"].sort());
     const outcomes = await Promise.all([first, second, other].map(async (sessionId) => (await findItems(sessionId)).map((item) => item.promptConfirmedAt !== null)));
     assert.deepEqual(outcomes, [[true], [], [false]]);
-  });
-
-  test("a prompt only the host's notification told of is confirmed once the listing names a prompt, and then ends with it", async () => {
-    const sessionId = await seedSession();
-    notice(sessionId);
-    await runPass([sessionId], { rows: [waiting(sessionId, "sandbox request")] });
-    const [raised] = await findItems(sessionId);
-    await runPass([sessionId], { rows: [idle(sessionId)] });
-    assert.deepEqual([raised?.promptCalls, raised?.promptConfirmedAt !== null], [[], true]);
-    assert.deepEqual([await getOutline(sessionId), findReportIds(sessionId)], [["withdrawn unnamed"], []]);
-  });
-
-  test("a notification beside another agent's waiting call is not confirmed by that agent's wait", async () => {
-    const sessionId = await seedSession();
-    await report(sessionId, { agent: SUBAGENT });
-    notice(sessionId);
-    await runPass([sessionId], { rows: [waiting(sessionId)] });
-    const confirmed = new Map((await findItems(sessionId)).map((item) => [item.promptAgentId, item.promptConfirmedAt !== null]));
-    assert.deepEqual(confirmed, new Map([[SUBAGENT.id, true], [null, false]]));
   });
 
   test("a credential the call held reaches no stored row and no log line of the passes", async (t) => {
@@ -464,13 +441,6 @@ describe("a wait that ended", () => {
     assert.deepEqual(await getOutline(sessionId), ["open main", `withdrawn ${SUBAGENT.id}`]);
   });
 
-  test("not by the host's notification of another turn: every named agent's item stays, and the unnamed agent gets its own", async () => {
-    const sessionId = await raise([null, SUBAGENT]);
-    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID() });
-    await runPass([sessionId], { rows: [waiting(sessionId)], aheadMs: 30_000 });
-    assert.deepEqual((await getOutline(sessionId)).sort(), ["open main", `open ${SUBAGENT.id}`, "open unnamed"].sort());
-  });
-
   test("by the session's end: deregister closes every item and drops every report; another process's deregister closes none", async () => {
     const sessionId = await raise([null, SUBAGENT]);
     await post("/api/queue/sessions/deregister", { sessionId, pid: livePid.pid + 1 });
@@ -562,13 +532,15 @@ describe("after a monitor restart", () => {
     assert.deepEqual(await getOutline(sessionId), ["open unnamed"]);
   });
 
-  test("the main session's end event leaves an item whose agent nobody named, whether a listing ever showed it or not", async () => {
-    const [listed, silent] = [await seedSession(), await seedSession()];
-    await runPass([listed], { rows: [waiting(listed)], isStart: true });
-    await runPass([listed], { rows: [waiting(listed)], aheadMs: 30_000 });
-    notice(silent);
-    await runPass([silent], { hostState: buildHost("exit 1") });
-    for (const sessionId of [listed, silent]) await postEnd(sessionId, null);
-    assert.deepEqual([await getOutline(listed), await getOutline(silent)], [["open unnamed"], ["open unnamed"]]);
+  test("the main session's end event leaves an item whose agent nobody named; the listing that shows the session past it ends it, though no pass had confirmed it", async () => {
+    const sessionId = await seedSession();
+    permissionPrompts.openListed(sessionId, new Date(Date.now() - 60_000));
+    await runPass([sessionId], { hostState: buildHost("exit 1") });
+    const [raised] = await findItems(sessionId);
+    resetStore(sessionId);
+    await postEnd(sessionId, null);
+    const kept = await getOutline(sessionId);
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+    assert.deepEqual([raised?.promptCalls, raised?.promptConfirmedAt, kept, await getOutline(sessionId)], [[], null, ["open unnamed"], ["withdrawn unnamed"]]);
   });
 });

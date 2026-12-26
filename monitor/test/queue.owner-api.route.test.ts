@@ -698,11 +698,11 @@ describe("permission prompt item", () => {
   type ReportedCall = Pick<PromptReportInput, "tool" | "target">;
   const COMMAND: ReportedCall = { tool: "Bash", target: "npm" };
 
-  /** One agent's report as the store holds it after these calls of one turn; no call → the host's notification alone. */
+  /** One agent's report as the store holds it after these calls of one turn; no call → one only the host's listing showed. */
   const buildReport = async (sessionId: string, calls: ReportedCall[] = [COMMAND], agent: PromptAgent | null = null): Promise<PromptReport> => {
     const store = new PermissionPromptRepository();
     const turn = { sessionId, promptId: randomUUID() };
-    if (calls.length === 0) store.openNotice(turn);
+    if (calls.length === 0) store.openListed(sessionId, new Date());
     for (const call of calls) await store.open({ ...turn, agent, ...call }, { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: "/Users/owner" });
     const [report] = store.findAll();
     assert.ok(report !== undefined, "the store holds no report");
