@@ -133,7 +133,7 @@ drive_engine() {
       return 1
     }
     while IFS=$'\t' read -r event command; do
-      run env -u CLAUDE_PROJECT_DIR HOME="${home}" BASH_ENV="${start_up}" /bin/sh -c "${command}" </dev/null
+      run env -u CLAUDE_PROJECT_DIR HOME="${home}" GA_DATA_ROOT="${home}/data" BASH_ENV="${start_up}" /bin/sh -c "${command}" </dev/null
       [[ "${status}" -eq 0 && -z "${output}" && ! -e "${ran}" ]] || {
         echo "${name}, ${event}: ${command} ended with ${status} and said '${output}'"
         return 1
