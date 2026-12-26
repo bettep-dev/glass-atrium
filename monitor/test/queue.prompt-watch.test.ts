@@ -441,6 +441,30 @@ describe("a wait that ended", () => {
     assert.deepEqual(await getOutline(sessionId), ["open main", `withdrawn ${SUBAGENT.id}`]);
   });
 
+  test("neither a later report nor any agent's end touches an item the session or its user wrote, whatever its kind and state", async () => {
+    const sessionId = await raise([null, SUBAGENT]);
+    const question = { options: [{ code: "R1", label: "Merge", pros: "", cons: "" }, { code: "R2", label: "Wait", pros: "", cons: "" }], recommendedCode: "R1" };
+    const item = { sessionId, title: "Merge the branch?", body: "All 12 suites green." };
+    const answer = { answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata" } as const;
+    await getPrisma().queueItem.createMany({
+      data: [
+        { ...item, kind: "report" },
+        { ...item, kind: "report", status: "seen" },
+        { ...item, ...question, kind: "decision" },
+        { ...item, ...question, ...answer, kind: "decision", status: "answered", answerCode: "R1" },
+        { ...item, kind: "message", status: "answered", answeredAt: new Date(), answerRoute: "message", answerSignal: "fetch_metadata" },
+      ],
+    });
+    const findOwn = () => getPrisma().queueItem.findMany({ where: { sessionId, promptReportId: null }, orderBy: { id: "asc" } });
+    const written = await findOwn();
+
+    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: SUBAGENT, tool: "Skill" });
+    for (const agentId of [null, SUBAGENT.id, TEAMMATE.id]) await postEnd(sessionId, agentId);
+
+    assert.deepEqual([written.length, await findOwn()], [5, written]);
+    assert.deepEqual(await getOutline(sessionId), ["withdrawn main", `withdrawn ${SUBAGENT.id}`]);
+  });
+
   test("by the session's end: deregister closes every item and drops every report; another process's deregister closes none", async () => {
     const sessionId = await raise([null, SUBAGENT]);
     await post("/api/queue/sessions/deregister", { sessionId, pid: livePid.pid + 1 });

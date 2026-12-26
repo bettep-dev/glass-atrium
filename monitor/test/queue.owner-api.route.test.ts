@@ -853,9 +853,31 @@ describe("permission prompt item", () => {
     const seen = await send("POST", `/api/queue/owner/items/${id}/seen`, {});
 
     assert.deepEqual([reply.statusCode, reply.json().error], [409, "not_replyable"], reply.body);
-    assert.match(reply.json().reason, /session's terminal/);
+    assert.equal(reply.json().reason, "a permission prompt is answered in the session's terminal; this page cannot answer it");
     assert.deepEqual(untouched, raised);
     assert.deepEqual([seen.statusCode, (await getItemRow(BigInt(id))).status], [200, "seen"]);
+  });
+
+  describe("an open item is neither removed nor sent on, and the view offers neither", () => {
+    const rows: Array<{ name: string; session: Partial<Prisma.QueueSessionUncheckedCreateInput>; sendOnError: string }> = [
+      { name: "while its session runs", session: { state: "live" }, sendOnError: "send_on_session_running" },
+      { name: "once its session ended, before a pass closed it", session: { state: "exited", exitReason: "ended" }, sendOnError: "send_on_unanswered" },
+    ];
+    for (const row of rows) {
+      test(row.name, async () => {
+        const [sessionId, receiver] = [await seedSession(), await seedSession()];
+        const id = await raise(await buildReport(sessionId));
+        await getPrisma().queueSession.update({ where: { sessionId }, data: row.session });
+        const [raised, view] = [await getItemRow(BigInt(id)), await getView(id)];
+
+        const removal = await send("POST", `/api/queue/owner/items/${id}/remove`, {});
+        const sendOn = await send("POST", `/api/queue/owner/items/${id}/send-on`, { sessionId: receiver });
+
+        assert.deepEqual([removal, sendOn].map((response) => [response.statusCode, response.json().error]), [[409, "not_removable"], [409, row.sendOnError]]);
+        assert.deepEqual([view.canRemove, view.canSendOn], [false, false]);
+        assert.deepEqual(await getPrisma().queueItem.findMany({ where: { sessionId: { in: [sessionId, receiver] } } }), [raised]);
+      });
+    }
   });
 
   describe("a withdrawal closes the open items it names and no other", () => {
@@ -901,7 +923,7 @@ describe("permission prompt item", () => {
       [[id, "withdrawn", "prompt_closed", true, false]],
     );
     assert.deepEqual([late.statusCode, late.json().error, late.json().withdrawReason], [409, "not_open", "prompt_closed"]);
-    assert.match(late.json().reason, /permission prompt was reported closed/);
+    assert.equal(late.json().reason, "the monitor withdrew this item because its permission prompt was reported closed; the queue allowed and denied nothing");
   });
 
   describe("a closed item keeps what each call was, in order, and drops the target of every one", () => {
