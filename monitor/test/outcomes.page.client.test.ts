@@ -267,6 +267,77 @@ describe("choosing another time window", () => {
   }
 });
 
+describe("one read that fails while the page's other reads land", () => {
+  const FIGURES = { 30: { runs: 4321, needsYou: 567, attributed: 2468 }, 7: { runs: 876, needsYou: 234, attributed: 864 } };
+  const getDays = (url: URL) => (url.searchParams.get("days") === "7" ? 7 : 30);
+  const answerAll: Server = (url) => {
+    const { runs, needsYou, attributed } = FIGURES[getDays(url)];
+    if (url.pathname.endsWith("/cross-analysis")) return answer({ total: runs, by_result: [{ result: "done", count: runs }] });
+    if (url.pathname.endsWith("/attribution-daily")) return answer({ days_series: [], window_summary: { total_attributed: attributed, healthy_rate: 0.5 } });
+    if (!isSearch(url)) return answer({});
+    return answer({ rows: url.searchParams.has("needs_attention") ? [] : [buildRow(1, "done", `a run of ${getDays(url)} days`)], total: needsYou });
+  };
+  const FAILURE = /couldn.t load/i;
+  const chooseSevenDays = () => press(findButtons(/^7d$/)[0], "7d");
+  const refresh = () => press(findButtons(/^Refresh task results$/)[0], "Refresh");
+
+  const isSearch = (url: URL) => url.pathname === "/api/outcomes/search";
+  // `shown` = what only this read brings to the page for the 30 days
+  const reads = [
+    { name: "the run counts", isRead: (url: URL) => url.pathname.endsWith("/cross-analysis"), shown: /Last 30 days.*4,321/ },
+    { name: "the needs-you count", isRead: (url: URL) => isSearch(url) && url.searchParams.get("limit") === "1", shown: /Needs you\s*567/ },
+    { name: "the record list", isRead: (url: URL) => isSearch(url) && !url.searchParams.has("needs_attention"), shown: /a run of 30 days/ },
+    { name: "record attribution", isRead: (url: URL) => url.pathname.endsWith("/attribution-daily"), shown: /1,234 runs/ },
+  ];
+  const acts = [
+    { name: "a refresh asks for the same window, so the failure is still told while it reads", act: refresh, isTold: true },
+    { name: "another window drops the failure while its own reads are in flight", act: chooseSevenDays, isTold: false },
+  ];
+  for (const { name: read, isRead, shown } of reads) {
+    for (const { name, act, isTold } of acts) {
+      test(`${read}: ${name}`, async () => {
+        let isHeld = false;
+        await openPage((url, method) => (isHeld ? neverAnswer() : isRead(url) ? refuse() : answerAll(url, method)));
+        assert.match(getPageText(), FAILURE);
+
+        isHeld = true;
+        await act();
+
+        assert.equal(FAILURE.test(getPageText()), isTold);
+      });
+    }
+
+    test(`${read}: a refresh that fails keeps what the page shows, and the page says it is partial`, async () => {
+      let isDown = false;
+      await openPage((url, method) => (isDown && isRead(url) ? refuse() : answerAll(url, method)));
+      assert.match(getPageText(), shown);
+      assert.doesNotMatch(getPageText(), /partial/i);
+
+      isDown = true;
+      await refresh();
+
+      assert.match(getPageText(), shown);
+      assert.match(getPageText(), /partial/i);
+    });
+
+    test(`${read}: a failure for the window left behind changes nothing once the chosen window has landed`, async () => {
+      let land: (body: string) => void = () => undefined;
+      const body = new Promise<string>((done) => { land = done; });
+      // the refusal's status is in and its body is still on the way when the owner chooses
+      await openPage((url, method) => (getDays(url) === 30 && isRead(url) ? { ...refuse(), text: () => body } : answerAll(url, method)));
+      await chooseSevenDays();
+      const landed = getPageText();
+      assert.match(getStatusText(), /Last 7 days.*876/);
+
+      land("internal");
+      await settle();
+
+      assert.equal(getPageText(), landed);
+      assert.doesNotMatch(landed, FAILURE);
+    });
+  }
+});
+
 describe("the record list after a choice that matches other records", () => {
   const buildFailures = (firstId: number, count: number, name: string) =>
     Array.from({ length: count }, (_, i) => buildRow(firstId + i, "fail", `${name} failure ${i + 1}`));
