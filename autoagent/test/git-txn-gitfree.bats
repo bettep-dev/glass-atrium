@@ -187,7 +187,8 @@ _inode_of() {
 
   [ "${GIT_TXN_RC}" -eq "${GIT_TXN_VERIFY_FAIL}" ]
   ino_after="$(_inode_of "${TARGET}")"
-  [ -n "${ino_before}" ] && [ -n "${ino_after}" ]
+  [ -n "${ino_before}" ]
+  [ -n "${ino_after}" ]
   [ "${ino_before}" != "${ino_after}" ] # rename swapped a fresh file in
   # no leftover rollback temp beside the target
   ! ls "${TARGET}".rollback.* >/dev/null 2>&1
@@ -293,7 +294,7 @@ SHIM
   [ "${fn_status}" -eq 0 ]
   [ "${GIT_TXN_RC}" -eq "${GIT_TXN_APPLY_FAIL}" ]
   cmp -s "${PRISTINE}" "${TARGET}" # apply never ran, target untouched
-  ! grep -q 'inserted line' "${TARGET}"
+  ! grep -q 'inserted line' "${TARGET}" || return 1
   [ ! -f "${BACKUP_DIR}/probe.md.bak" ] # rejected before before-image capture
 }
 
