@@ -370,7 +370,8 @@ ROWS
     get_report | head -c 300
     return 1
   }
-  run_hook "$(build_event AskUserQuestion "$(jq -nc '{questions: [{question: ("\u0001" * 60000)}]}')")"
+  # grown behind a pipe → Linux takes no single argument over 128 KiB
+  run_hook "$(build_event AskUserQuestion '{"questions":[{}]}' | jq -c '.tool_input.questions[0].question = "\u0001" * 60000')"
   assert_silent "a question of 60 000 characters" || return 1
   [[ "$(get_report)" == *'"tool":"AskUserQuestion"}' ]] || {
     get_report | head -c 300
