@@ -25,6 +25,8 @@ unset -v event report
 
 # shellcheck source-path=SCRIPTDIR source=lib/bounded-wait.sh
 source "${BASH_SOURCE[0]%/*}/lib/bounded-wait.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/monitor-port-pin.sh
+source "${BASH_SOURCE[0]%/*}/lib/monitor-port-pin.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/session-entrypoint.sh
 source "${BASH_SOURCE[0]%/*}/lib/session-entrypoint.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/session-kind.sh
@@ -32,18 +34,17 @@ source "${BASH_SOURCE[0]%/*}/lib/session-kind.sh"
 # shellcheck source-path=SCRIPTDIR source=../scripts/lib/queue-session.sh
 source "${BASH_SOURCE[0]%/*}/../scripts/lib/queue-session.sh"
 
-# the monitor's port for queue_send, from no variable of the environment → empty, and nothing is sent
-QUEUE_PINNED_PORT=""
 readonly SCANNER="${BASH_SOURCE[0]%/*}/../scripts/lib/secret-scan.sh"
 readonly OPENED_ROUTE=/api/queue/permission-prompts
 readonly ENDED_ROUTE="${OPENED_ROUTE}/end"
-# the install this hook stands in, never the environment's → queue-session.sh keeps this session's marks under it
-readonly HOOK_DIR="${BASH_SOURCE[0]%/*}"
-GA_ROOT="${HOOK_DIR%/*}"
+# the install this hook stands in, never the environment's → it holds the monitor's port, and queue-session.sh keeps this
+# session's marks under it
+GA_ROOT="$(hook_get_install_root "${BASH_SOURCE[0]%/*}")"
+readonly PORT_PIN="${GA_ROOT}/data/monitor-port.pin"
 # the session's kind, the scan and the request together; an agent's prompt in the background opens only after this hook
 readonly REPORT_DEADLINE_S=5
 
-# The host's event, slurped → "opened" or "ended", the session id and the agent's id as a file name on one line, the
+# The host's event, slurped → "opened" or "ended", the session's and the agent's id each as a file name on one line, the
 # route's body on the next; nothing for an event that names no session, or a prompt without its turn or tool.
 # - an end: the agent's whole batch of calls resolved, or its turn ended → never one call's end, as another of the same
 #   batch may still wait
@@ -80,31 +81,25 @@ select(length == 1) | .[0] | objects
    elif .hook_event_name | IN("PostToolBatch", "Stop", "SubagentStop") then
      {sessionId: text("session_id"), agentId: $agent} | ["ended", .]
    else empty end) as [$kind, $report]
-| ([$kind, $report.sessionId, ($agent // "" | @uri)] | join("\u001f")), ($report | tojson)'
+| ([$kind, ($report.sessionId, ($agent // "") | @uri)] | join("\u001f")), ($report | tojson)'
 
-# The host's event on stdin → one report to the monitor; nothing without its port, which queue_send would then look for
-# itself, and nothing for a run nobody sits at, where no prompt waits for an answer at a terminal. An end goes out only
+# The host's event on stdin → one report to the monitor; nothing without a recorded port, as queue_send would then look for
+# one itself, and nothing for a run nobody sits at, where no prompt waits for an answer at a terminal. An end goes out only
 # for an agent whose prompt was reported: a mark in the session's awaiting set says so → the other batches of a session
 # send nothing.
 # shellcheck disable=SC2329  # invoked through run_with_deadline
 report_event() {
-  local event kind session agent mark
+  local event kind session agent mark session_kind
   event="$(/usr/bin/jq -sre "${EVENT_JQ}")" || return 0
   IFS=$'\x1f' read -r kind session agent <<<"${event%%$'\n'*}"
   # shellcheck disable=SC2310  # the status is the verdict
   mark="$(queue_get_awaiting_dir "${session}")/.prompt.${agent}" || return 0
   [[ "${kind}" == opened || -f "${mark}" ]] || return 0
   # shellcheck disable=SC2310  # the status is the verdict
-  is_reported_session || return 0
-  if [[ "${kind}" == opened ]]; then send_opened "${event#*$'\n'}" "${mark}"; else send_ended "${event#*$'\n'}" "${mark}"; fi
-}
-
-# → 0 for a session somebody sits at, where the monitor's port is known
-# shellcheck disable=SC2329  # invoked through report_event
-is_reported_session() {
-  local session_kind
+  QUEUE_PINNED_PORT="$(hook_get_pinned_port "${PORT_PIN}")" || return 0
   session_kind="$(get_session_kind)"
-  [[ -n "${QUEUE_PINNED_PORT}" && -n "${session_kind}" ]]
+  [[ -n "${session_kind}" ]] || return 0
+  if [[ "${kind}" == opened ]]; then send_opened "${event#*$'\n'}" "${mark}"; else send_ended "${event#*$'\n'}" "${mark}"; fi
 }
 
 # <report> <mark> → the report goes out, its short field only when the scan called it clean. The mark stands before it →

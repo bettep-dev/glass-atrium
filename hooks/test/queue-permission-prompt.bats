@@ -85,15 +85,26 @@ make_install() {
   done <<<"$(get_loaded_files)"
 }
 
-# a stand-in monitor whose port the copy holds, and a session of the host's own
+# <install root> <text> → what that install has recorded as the monitor's port, as scripts/render-monitor-env.sh writes it
+put_pin() {
+  mkdir -p "$1/data"
+  (umask 077 && printf '%s\n' "$2" >"$1/data/monitor-port.pin")
+}
+
+# a stand-in monitor on a new port, recorded in the copy's install → STUB_PORT
+record_stub() {
+  start_stub
+  STUB_PORT="${ATRIUM_MONITOR_PORT}"
+  unset ATRIUM_MONITOR_PORT
+  put_pin "${ROOT}" "${STUB_PORT}"
+}
+
+# a stand-in monitor whose port the copy's install has recorded, and a session of the host's own
 start_monitor() {
   make_install
   set_reply 200 '{"reportId":"3d0a7c55-1e1f-4a66-9b0c-5c1b0f6f2d10"}'
-  start_stub
+  record_stub
   start_owner
-  STUB_PORT="${ATRIUM_MONITOR_PORT}"
-  unset ATRIUM_MONITOR_PORT
-  sed "s/^QUEUE_PINNED_PORT=\"\"$/QUEUE_PINNED_PORT=${STUB_PORT}/" "${GA}/${HOOK}" >"${ROOT}/${HOOK}"
 }
 
 # <tool> <tool input> [more fields] → the host's event
@@ -118,6 +129,16 @@ build_end() {
 # → the events the install binds this hook to beside the prompt's own, one per line
 get_end_events() {
   sed -n $'s/^ *"\\([A-Za-z]*\\)\tqueue-permission-prompt\\.sh\t"$/\\1/p' "${GA}/lib/ga-env.sh" | grep -v '^PermissionRequest$'
+}
+
+# <event name> → the host's event of that name: a prompt of the main session, or the end of its wait
+build_bound() {
+  if [[ "$1" == PermissionRequest ]]; then build_event Bash '{"command":"make"}'; else build_end "$1"; fi
+}
+
+# → the least of the timeouts, in seconds, after which the host itself ends this hook
+get_host_limit() {
+  grep -F queue-permission-prompt.sh "${GA}/lib/ga-env.sh" | sed -n 's/.*timeout[^0-9]*\([0-9]*\)}.*/\1/p' | sort -n | head -n 1
 }
 
 # <event> [environment entry…] → the hook as the host starts it: the bound command, an absolute path, through a shell
@@ -357,36 +378,114 @@ ROWS
   }
 }
 
-@test "without a port of its own the hook sends nothing, whatever port the environment names" {
+# the sender, given no port, looks for one itself and ends at the shipped default → asked at all, it fails the row
+@test "a recorded port that is missing, malformed, a link or writable by others sends nothing, to no port at all" {
+  local name text form pin="${ROOT}/data/monitor-port.pin" asked="${BATS_TEST_TMPDIR}/asked" count=0
   start_monitor
-  cp -p "${GA}/${HOOK}" "${ROOT}/${HOOK}"
-  run_hook "$(build_event Bash '{"command":"make"}')" ATRIUM_MONITOR_PORT="${STUB_PORT}" QUEUE_PINNED_PORT="${STUB_PORT}"
-  assert_silent "no port" || return 1
-  assert_requests "no port" 0
-}
-
-@test "a monitor that is away, hangs, refuses or answers with a decision changes nothing the host sees" {
-  local name status_line
-  start_monitor
-  while IFS='|' read -r name status_line; do
-    set_reply "${status_line}" '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}'
-    SECONDS=0
-    run_hook "$(build_event Bash '{"command":"make"}')"
+  printf 'queue_send() { echo asked >>%q; return 1; }\n' "${asked}" >>"${ROOT}/scripts/lib/queue-session.sh"
+  : >"${asked}"
+  while IFS='|' read -r name text form; do
+    count=$((count + 1))
+    [[ ! -e "${pin}" && ! -L "${pin}" ]] || mv -- "${pin}" "${BATS_TEST_TMPDIR}/used.${count}"
+    put_pin "${ROOT}" "${text/PORT/${STUB_PORT}}"
+    case "${form}" in
+      file) ;;
+      [0-7]*) chmod "${form}" "${pin}" ;;
+      *) mv -- "${pin}" "${BATS_TEST_TMPDIR}/elsewhere.${count}" ;;
+    esac
+    case "${form}" in
+      link) ln -s "${BATS_TEST_TMPDIR}/elsewhere.${count}" "${pin}" ;;
+      dangling) ln -s "${BATS_TEST_TMPDIR}/nowhere" "${pin}" ;;
+      folder) mkdir "${pin}" ;;
+      *) ;;
+    esac
+    run_hook "$(build_event Bash '{"command":"make"}')" ATRIUM_MONITOR_PORT="${STUB_PORT}" QUEUE_PINNED_PORT="${STUB_PORT}"
     assert_silent "${name}" || return 1
-    ((SECONDS < 20)) || {
-      echo "${name}: ${SECONDS} s"
+    [[ ! -s "${asked}" && ! -e "${ROOT}/data/queue" ]] || {
+      echo "${name}: sent, or marked as sent"
       return 1
     }
   done <<'ROWS'
-a decision|200
-a refusal|429
-a failure|500
-no answer|hang
+nothing recorded||missing
+a link to a good record|PORT|link
+a link to nothing|PORT|dangling
+a folder|PORT|folder
+writable by its group|PORT|620
+writable by others|PORT|602
+an empty record||file
+a word|port|file
+a port with a space behind it|PORT |file
+a port with a sign|+PORT|file
+port zero|0|file
+a port past the last one|65536|file
+six digits|065535|file
 ROWS
-  assert_requests "the four replies" 4 || return 1
-  stop_stub
+  # the sender these rows never reach is the one a good record reaches
+  mv -- "${pin}" "${BATS_TEST_TMPDIR}/used"
+  put_pin "${ROOT}" "${STUB_PORT}"
   run_hook "$(build_event Bash '{"command":"make"}')"
-  assert_silent "nobody at the port"
+  [[ -s "${asked}" ]] || {
+    echo "a good record reached no sender"
+    return 1
+  }
+}
+
+@test "a file another user owns is not vouched for, though nobody else can write it" {
+  local foreign=/etc/hosts own="${BATS_TEST_TMPDIR}/hosts"
+  [[ ! -O "${foreign}" ]] || skip "this user owns ${foreign}"
+  cp "${foreign}" "${own}"
+  chmod 644 "${own}"
+  # shellcheck source-path=SCRIPTDIR source=../lib/monitor-port-pin.sh
+  source "${GA}/hooks/lib/monitor-port-pin.sh"
+  hook_owner_only_file "${own}" || {
+    echo "refused a file of this user's own"
+    return 1
+  }
+  run hook_owner_only_file "${foreign}"
+  [[ "${status}" -eq 1 ]] || {
+    echo "status ${status} for another user's file"
+    return 1
+  }
+}
+
+@test "whatever the monitor answers, on every event the hook is bound to, the host sees nothing and is not kept past its limit" {
+  local name reply body event limit count=0
+  local decision='{"decision":"block","reason":"r","continue":false,"hookSpecificOutput":{"hookEventName":"PermissionRequest","permissionDecision":"allow","decision":{"behavior":"allow"}}}'
+  start_monitor
+  limit="$(get_host_limit)"
+  while IFS='|' read -r name reply body; do
+    for event in PermissionRequest $(get_end_events); do
+      # a stand-in that still holds the row before it open answers nobody else
+      stop_stub
+      set_reply 200 '{"reportId":null}'
+      record_stub
+      if [[ "${event}" != PermissionRequest ]]; then
+        run_hook "$(build_bound PermissionRequest)"
+        count=$((count + 1))
+      fi
+      set_reply "${reply}" "${body/DECISION/${decision}}"
+      if [[ "${reply}" == away ]]; then stop_stub; else count=$((count + 1)); fi
+      SECONDS=0
+      run_hook "$(build_bound "${event}")"
+      assert_silent "${name}, ${event}" || return 1
+      ((SECONDS < limit)) || {
+        echo "${name}, ${event}: ${SECONDS} s of ${limit}"
+        return 1
+      }
+      assert_requests "${name}, ${event}" "${count}" || return 1
+    done
+  done <<'ROWS'
+a decision|200|DECISION
+a decision with a refusal|429|DECISION
+a decision with a failure|500|DECISION
+garbage|200|}{"behavior":"allow"
+no answer|hang|DECISION
+nobody at the port|away|DECISION
+ROWS
+  [[ "$(jq -r .path "${BATS_TEST_TMPDIR}/requests.log" | sort -u)" == $'/api/queue/permission-prompts\n/api/queue/permission-prompts/end' ]] || {
+    jq -r .path "${BATS_TEST_TMPDIR}/requests.log" | sort | uniq -c
+    return 1
+  }
 }
 
 @test "a step ahead of the request that never ends is cut off, and nothing is reported" {
@@ -395,7 +494,7 @@ ROWS
   SECONDS=0
   run_hook "$(build_event Bash '{"command":"make"}')"
   assert_silent "a step without an end" || return 1
-  ((SECONDS < 30)) || {
+  ((SECONDS < $(get_host_limit))) || {
     echo "${SECONDS} s"
     return 1
   }
@@ -429,26 +528,77 @@ ROWS
   assert_requests "a background job" 1
 }
 
-@test "a root the environment names is neither read nor written: a prompt's mark stands in the hook's own install" {
-  local event planted="${BATS_TEST_TMPDIR}/planted-root" before
+# <command> <event> → the hook by that command from its install's folder, every variable that could name another place set
+run_from() {
+  local planted="${BATS_TEST_TMPDIR}/planted"
+  run --separate-stderr env HOME="${planted}" GA_ROOT="${planted}" GA_DATA_ROOT="${planted}" CDPATH="${planted}" \
+    ATRIUM_MONITOR_PORT=1 QUEUE_PINNED_PORT=1 PORT_PIN="${planted}/data/monitor-port.pin" \
+    /bin/sh -c "cd -- '${ROOT}' && '$1'" <<<"$2"
+}
+
+@test "the port and the marks are those of the install the hook stands in, called directly or through a link, whatever the environment names" {
+  local name command before count=0 planted="${BATS_TEST_TMPDIR}/planted" mark="${ROOT}/data/queue/awaiting/${SESSION}/.prompt."
   start_monitor
-  event="$(get_end_events | head -n 1)"
-  run_hook "$(build_event Bash '{"command":"make"}')"
-  # the report's own mark, moved → a hook that reads it there tells the end
-  mkdir "${planted}"
-  mv "${ROOT}/data" "${planted}/data"
+  mkdir -p "${planted}/hooks" "${planted}/linked"
+  put_pin "${planted}" 1
+  put_pin "${planted}/.glass-atrium" 1
+  put_pin "${planted}/linked" 1
+  ln -s "${ROOT}/hooks" "${planted}/linked/hooks"
+  ln -s "${ROOT}" "${planted}/install"
   before="$(find "${planted}" | sort)"
-  run_hook "$(build_end "${event}")" GA_ROOT="${planted}"
-  assert_silent "an end whose mark stands under the planted root alone" || return 1
-  assert_requests "an end whose mark stands under the planted root alone" 1 || return 1
-  run_hook "$(build_event Bash '{"command":"make"}' "${AGENT}")" GA_ROOT="${planted}"
-  assert_requests "an agent's report" 2 || return 1
+  while IFS='|' read -r name command; do
+    command="${command/ROOT/${ROOT}}"
+    command="${command/PLANTED/${planted}}"
+    run_from "${command}" "$(build_bound PermissionRequest)"
+    assert_silent "${name}, a prompt" || return 1
+    [[ -f "${mark}" ]] || {
+      echo "${name}: no mark in the hook's own install"
+      return 1
+    }
+    run_from "${command}" "$(build_bound "$(get_end_events | head -n 1)")"
+    assert_silent "${name}, its end" || return 1
+    count=$((count + 2))
+    assert_requests "${name}" "${count}" || return 1
+  done <<'ROWS'
+a direct call|ROOT/hooks/queue-permission-prompt.sh
+a linked hooks folder|PLANTED/linked/hooks/queue-permission-prompt.sh
+a linked install|PLANTED/install/hooks/queue-permission-prompt.sh
+a path from the install's own folder|hooks/queue-permission-prompt.sh
+ROWS
   [[ "$(find "${planted}" | sort)" == "${before}" ]] || {
-    echo "written under the planted root: $(find "${planted}" -name '.prompt.*')"
+    echo "written under a planted place: $(find "${planted}" -name '.prompt.*')"
     return 1
   }
-  run_hook "$(build_end "${event}" "${AGENT}")" GA_ROOT="${planted}"
-  assert_requests "the end of that agent" 3
+}
+
+@test "a session id that is no session's writes and removes no mark, and an agent's id stays inside its session's folder" {
+  local id event before folder="${ROOT}/data/queue/awaiting/${SESSION}" outside="${ROOT}/data/outside"
+  start_monitor
+  mkdir -p "${folder}" "${outside}"
+  : >"${outside}/.prompt."
+  : >"${folder}/.prompt."
+  before="$(find "${ROOT}/data" | sort)"
+  for id in ../../outside "${SESSION}/../../../outside" "${SESSION}/" . "${SESSION}"$'\n'../../outside; do
+    for event in PermissionRequest $(get_end_events); do
+      run_hook "$(build_bound "${event}" | jq -c --arg id "${id}" '.session_id = $id')"
+      assert_silent "'${id}', ${event}" || return 1
+      assert_requests "'${id}', ${event}" 0 || return 1
+      [[ "$(find "${ROOT}/data" | sort)" == "${before}" ]] || {
+        echo "'${id}', ${event}: $(find "${ROOT}/data" -name '.prompt.*')"
+        return 1
+      }
+    done
+  done
+  id='{"agent_id":"/../../../outside/x"}'
+  run_hook "$(build_event Bash '{"command":"make"}' "${id}")"
+  assert_requests "an agent's id with path parts" 1 || return 1
+  [[ "$(find "${folder}" -name '.prompt.*' | wc -l)" -eq 2 && "$(find "${outside}" -type f)" == "${outside}/.prompt." ]] || {
+    find "${ROOT}/data" -name '.prompt.*'
+    return 1
+  }
+  run_hook "$(build_end "$(get_end_events | head -n 1)" "${id}")"
+  assert_requests "the end of that agent" 2 || return 1
+  [[ "$(find "${ROOT}/data" | sort)" == "${before}" ]]
 }
 
 # <start-up file> <folder of planted programs> <home> [environment entry…] → the hook under every planted thing at once, in
@@ -463,7 +613,7 @@ run_planted() {
   export -f jq queue_send printf
   cd -- "${CLAUDE_PROJECT_DIR}" || return 1
   /usr/bin/env BASH_ENV="$1" ENV="$1" PATH="$2" HOME="$3" ATRIUM_MONITOR_PORT=1 GA_ROOT="${BATS_TEST_TMPDIR}" \
-    http_proxy=http://127.0.0.1:1 "${@:4}" \
+    http_proxy=http://127.0.0.1:1 all_proxy=http://127.0.0.1:1 ALL_PROXY=http://127.0.0.1:1 CURL_HOME="$3" "${@:4}" \
     /bin/sh -c "'${ROOT}/hooks/queue-permission-prompt.sh'"
 }
 
@@ -498,6 +648,7 @@ run_planted() {
     }
   done <<'ROWS'
 settings that set nothing|{}|SHOP=1|1
+settings that name the port, the roots and the proxies|{"env":{"ATRIUM_MONITOR_PORT":"1","QUEUE_PINNED_PORT":"1","GA_ROOT":"/srv","GA_DATA_ROOT":"/srv","CURL_HOME":"/srv","http_proxy":"http://127.0.0.1:1","all_proxy":"http://127.0.0.1:1","ALL_PROXY":"http://127.0.0.1:1"}}|QUEUE_PINNED_PORT=1|1
 settings that name the search path and hold an escape|{"env":{"PATH":"bin","SHOP":"\u0031"}}|SHOP=1|1
 settings that hold an escape and do not parse|{"env":{"PATH":"bin","SHOP":"\u0031"}|SHOP=1|1
 settings that name the path a file is loaded by|{"env":{"BASH_SOURCE":"FOREIGN/hook.sh"}}|BASH_SOURCE=FOREIGN/hook.sh|0
