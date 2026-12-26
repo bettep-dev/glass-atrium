@@ -145,8 +145,9 @@ readonly CALL_REST='([^;|&"'"'"']|\\.|"([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"'|[<>]&|
 readonly LINE_BREAK=$'\v'
 # Words that run the command behind their own arguments. timeout counts with its duration last, so that a sentence about a
 # timeout is none; a shell keyword counts in COMMAND_START only where a command could start, for the same reason. ga-wait
-# takes free text in its options, so an operator inside one does not end its call.
-readonly RUNS_COMMAND="(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?|ga-wait(\\.sh)?[[:space:]](.*[[:space:]])?|timeout[[:space:]]([^;|&]*[[:space:]])?[\$.0-9][^[:space:];|&]*[[:space:]]|-(exec|ok)(dir)?[[:space:]]"
+# takes free text in its options, so an operator inside one does not end its call; the quote that closes its path may
+# still stand behind its name, since print_command_text keeps the quotes of a path with a blank or a $( ) in it.
+readonly RUNS_COMMAND="(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?|ga-wait(\\.sh)?[\"'\\\\]*[[:space:]](.*[[:space:]])?|timeout[[:space:]]([^;|&]*[[:space:]])?[\$.0-9][^[:space:];|&]*[[:space:]]|-(exec|ok)(dir)?[[:space:]]"
 readonly COMMAND_START="(^|[;&|({\`!\"'${LINE_BREAK}]|=[^[:space:]]*[[:space:]]|${RUNS_COMMAND})[[:space:]]*((then|do|else|elif|if|while|until|time|exec|command)[[:space:]]+)*([^[:space:];|&(\"']*/)?"
 readonly ARG_GAP="[\"'\\\\,[:space:]]+"
 readonly OPTIONS="(-${CALL_REST}${ARG_GAP})?"
