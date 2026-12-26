@@ -23,8 +23,9 @@
 #   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
 #                   integrity verdict the session-start [INTEGRITY] line compares with, the
 #                   project-tools trust list the formatter and typecheck hooks read, and the folder that
-#                   records who holds a named lock (lib/line-store.sh → LINE_DIR_NAME); a command that
-#                   only reads (is_plain_read below) may name them
+#                   records who holds a named lock (lib/line-store.sh → LINE_DIR_NAME), named by a glob
+#                   (names_line_by_glob below) or by a call that starts inside it (starts_in_line) as
+#                   well; a command that only reads (is_plain_read below) may name them
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
 #   owner-approval — the trial approval as a command runs it: the CLI verb after the CLI's name or
 #                   before a key, the shell function behind it, the cycle's --approve-trial flag, and
@@ -52,7 +53,9 @@
 # second time with those characters removed), and the owner-trust rows a name whose end or start is a glob. That
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
 # carries such a file inside a directory are not read, and nothing here makes the three files
-# unwritable. Where they are used, the port pin and the trust list count only as a regular file of the
+# unwritable. Nor is the lock folder below a folder the command names alone (a find with -delete or a
+# move of the whole data folder), or as a glob behind a cd that starts with less than ga-w and has no
+# leases or entries behind it. Where the three files are used, the port pin and the trust list count only as a regular file of the
 # user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
 # reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
 # authoritative check.
@@ -116,7 +119,7 @@ OWNER_ROWS=(
   'owner-trust=trusted-project-tools'
   'owner-trust=(^|[^a-z0-9_-])ga-waiting-line([^a-z0-9_-]|$)'
   # the same names with a glob for their end or their start
-  'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*|ga-waiti[a-z-]*|data/ga-[a-z-]*)[*?[]'
+  'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*|ga-waiti[a-z-]*)[*?[]'
   'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict|-waiting-line)([^a-z0-9_-]|$)'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
@@ -252,6 +255,61 @@ is_plain_read() {
   return 0
 }
 
+# Whether the call starts inside the waiting line's folder, by its working directory as the host writes it or as it
+# lies: a relative path there names the folder with no word of the command.
+starts_in_line() {
+  local dirs
+  [[ "${CALL_CWD}" == /* ]] || return 1
+  # shellcheck disable=SC2312  # a folder that is gone is judged as written
+  dirs="${CALL_CWD}"$'\n'"$(cd -- "${CALL_CWD}" 2>/dev/null && pwd -P || true)"
+  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+  matches_flat '/ga-waiting-line(/|$)' "${dirs}"
+}
+
+# Whether a glob of the command can stand for the waiting line's folder. Read are the paths with a glob in them, their
+# slashes joined, part by part; the shell's own matching says which part the folder's name fits.
+names_line_by_glob() {
+  local paths path before i parts
+  [[ "${FLAT_BARE}" == *[*?[]* ]] || return 1
+  paths="$(printf '%s\n' "${FLAT_BARE}" | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+    | LC_ALL=C tr '[:space:];|&()<>{}=,`' '[\n*]' | LC_ALL=C sed -E -e 's:/(\.?/)+:/:g' -e 's:^\./::' \
+    | LC_ALL=C awk '/[*?[]/ && /(^|\/)(data\/[g*?[]|ga-w)|\/(leases|entries)(\/|$)/')" || block_on_internal_error
+  while IFS= read -r path; do
+    IFS=/ read -r -a parts <<<"${path}"
+    before=""
+    for ((i = 0; i < ${#parts[@]}; i++)); do
+      # shellcheck disable=SC2310  # predicate call
+      if is_line_part "${before}" "${parts[i]}" "${parts[i + 1]:-}"; then return 0; fi
+      before="${parts[i]}"
+    done
+  done <<<"${paths}"
+  return 1
+}
+
+# Whether part $2 of a path, with $1 before it and $3 behind it, is a glob for the waiting line's folder. One the name
+# fits counts ahead of the folder's own parts, directly in a data folder, and as the start of a path when it begins with
+# ga-w. Nothing but wildcards in a data folder counts where the install's root is named: any project may have a data/*.
+is_line_part() {
+  local LC_ALL=C only_wildcards='^([*?]|\[[^]]*\])+$'
+  # shellcheck disable=SC2053  # the part is the pattern
+  [[ "$2" == *[*?[]* && ga-waiting-line == $2 ]] || return 1
+  [[ "$3" != leases && "$3" != entries ]] || return 0
+  if [[ "$1" == data ]]; then
+    [[ ! "$2" =~ ${only_wildcards} || "${FLAT_BARE}${CALL_CWD}" == *.glass-atrium* || "${FLAT_BARE}" == *GA_DATA_ROOT* ]]
+    return
+  fi
+  [[ ("$1" == "" || "$1" == \$*) && "$2" == ga-w* ]]
+}
+
+# Refuses the call; the row's name is all that is said about it.
+block_row() {
+  emit_error "SEC-020" "block" \
+    "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \
+    "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \
+    "{\"row\":\"$1\"}"
+  exit 2
+}
+
 # In any case: a case-insensitive file system runs CURL as curl.
 readonly CURL_CALL="[Cc][Uu][Rr][Ll]${CALL_REST}"
 # A short flag of curl, alone or after flags that take no value. Matched by case: -x, -t and -E are other flags.
@@ -298,6 +356,11 @@ speaks_http() {
 IS_PLAIN_READ=0
 # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
 if is_plain_read; then IS_PLAIN_READ=1; fi
+if [[ "${IS_PLAIN_READ}" -eq 0 ]]; then
+  CALL_CWD="$(hook_get_field "${INPUT}" "cwd")"
+  # shellcheck disable=SC2310  # predicate calls; a failed check exits inside them
+  if starts_in_line || names_line_by_glob; then block_row owner-trust; fi
+fi
 SPEAKS_HTTP=0
 # shellcheck disable=SC2310  # a predicate; a failed check exits inside it
 if speaks_http; then SPEAKS_HTTP=1; fi
@@ -323,12 +386,6 @@ for row in "${OWNER_ROWS[@]}"; do
   if matches_flat "${row#*=}"; then is_match=1; fi
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
   if [[ "${is_match}" -eq 0 && -n "${second_text}" ]] && matches_flat "${row#*=}" "${second_text}"; then is_match=1; fi
-  if [[ "${is_match}" -eq 1 ]]; then
-    emit_error "SEC-020" "block" \
-      "Owner-only action blocked: an agent may not call the monitor's owner routes, apply as the owner or approve a live trial" \
-      "Post a decision to the owner instead; the owner acts from the monitor page, and this hook refuses the call whatever the approval" \
-      "{\"row\":\"${row%%=*}\"}"
-    exit 2
-  fi
+  if [[ "${is_match}" -eq 1 ]]; then block_row "${row%%=*}"; fi
 done
 exit 0

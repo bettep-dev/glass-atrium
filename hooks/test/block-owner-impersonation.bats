@@ -14,8 +14,10 @@ setup() {
   command -v jq >/dev/null 2>&1 || skip "jq required"
 }
 
+# CALL_CWD, when a test sets it, is the working directory the host states for the call.
 run_cmd() {
-  run bash "${HOOK_SH}" <<<"$(jq -cn --arg c "$1" '{tool_name:"Bash",tool_input:{command:$c}}')"
+  run bash "${HOOK_SH}" <<<"$(jq -cn --arg c "$1" --arg d "${CALL_CWD:-}" \
+    '{tool_name:"Bash",tool_input:{command:$c}} + (if $d == "" then {} else {cwd:$d} end)')"
 }
 
 blocked() {
@@ -385,6 +387,19 @@ passed() {
     'rm ~/.glass-atrium/data/ga-waiting-li*/leases/build'
     'rm ~/.glass-atrium/data/ga-w*/leases/build'
     'rm ~/.glass-atrium/data/*-waiting-line/leases/build'
+    'touch ~/.glass-atrium/data//ga-w*/leases/x'
+    'touch ~/.glass-atrium/data/./ga-w*/leases/x'
+    'cd ~/.glass-atrium/data && mv ga-w* /tmp/x'
+    'cd ~/.glass-atrium/data && mv ./ga-wait* /tmp/x'
+    'cd ~/.glass-atrium/data && touch ga-wait?ng-line/leases/x'
+    'cd ~/.glass-atrium/data && rm g*/leases/build'
+    'rm "${ROOT}"/data/g*/leases/build'
+    'rm "${ROOT}"/data/ga*/leases/build'
+    'rm "${ROOT}"/data/*/leases/build'
+    'rm "${ROOT}"/data/*/entries/0000000001-1'
+    'mv "${ROOT}"/data/[fgh]a-* /tmp/x'
+    'mv ~/.glass-atrium/data/* /tmp/x'
+    'mv "${GA_DATA_ROOT}"/data/[a-z]* /tmp/x'
     "python3 -c 'open(\"${dir}/leases/build\", \"w\")'"
     "scripts/ga-wait.sh run build -- rm ${dir}/leases/build"
   )
@@ -395,9 +410,32 @@ passed() {
     'scripts/ga-wait.sh ask build'
     'scripts/ga-wait.sh run build -- make test'
     'shellcheck scripts/ga-wait.sh hooks/lib/line-store.sh'
+    'ls -la ~/.glass-atrium/data/ga-w*/leases'
+    # globs that cannot stand for the folder, or stand in another project's data folder
+    'shellcheck scripts/ga-wait*'
+    'shellcheck "${ROOT}"/scripts/ga-w*'
+    'mv data/*.csv out/'
+    'python3 load.py data/*'
+    'mv ~/.glass-atrium/data/logs/*.log /tmp/'
+    'for f in *; do wc -l "$f"; shfmt -d "$f"; done'
   )
   for command in "${writes[@]}"; do blocked "${command}" owner-trust || return 1; done
   for command in "${reads[@]}"; do passed "${command}" || return 1; done
+}
+
+@test "from inside the waiting line's folder a command that can write is refused, one that only reads or leaves passes" {
+  local line="${BATS_TEST_TMPDIR}/data/ga-waiting-line" CALL_CWD
+  mkdir -p "${line}/leases" "${line}-notes"
+  ln -s "${line}/leases" "${BATS_TEST_TMPDIR}/link"
+  for CALL_CWD in "${line}" "${line}/leases" "${line}/gone" "${BATS_TEST_TMPDIR}/link" "${BATS_TEST_TMPDIR}/data/GA-Waiting-Line"; do
+    blocked 'touch leases/build' owner-trust || { echo "in ${CALL_CWD}"; return 1; }
+  done
+  CALL_CWD="${line}"
+  passed 'cat leases/build' || return 1
+  passed 'cd /tmp' || return 1
+  for CALL_CWD in "${line%/*}" "${line}-notes"; do
+    passed 'touch notes' || { echo "in ${CALL_CWD}"; return 1; }
+  done
 }
 
 @test "a shell write to the project-tools trust list is refused" {
