@@ -40,6 +40,11 @@ interface PromptEntry {
   readonly item: PromptItemRow | null;
 }
 
+interface VerdictFailure {
+  readonly reportId: string;
+  readonly error: unknown;
+}
+
 /** Everything one read has to judge with. */
 interface PromptReading {
   readonly check: PromptCheck;
@@ -101,12 +106,26 @@ async function putVerdicts(check: PromptCheck, sessions: readonly WatchedSession
   const reading: PromptReading = { check, listings, items: await findPromptItems([...listings.keys()]) };
   const reportIds = new Set([...getHeldIds(listings), ...reading.items.keys()]);
   const outcomes: VerdictOutcome[] = [];
-  for (const reportId of reportIds) outcomes.push(await putVerdict(reportId, reading));
+  const failures: VerdictFailure[] = [];
+  for (const reportId of reportIds) {
+    // contained to its own report → text a local program chose never keeps another prompt from being judged
+    await putVerdict(reportId, reading).then(
+      (outcome) => void outcomes.push(outcome),
+      (error: unknown) => void failures.push({ reportId, error }),
+    );
+  }
   const closedCount = outcomes.filter((outcome) => outcome === "closed").length;
   const cappedCount = outcomes.filter((outcome) => outcome === "capped").length;
   if (closedCount > 0) logger.info({ closedCount }, "permission prompt items withdrawn — the host shows their prompts closed");
   if (cappedCount > 0) logger.warn({ cappedCount }, "permission prompts not shown — the open prompt items are at their session or machine cap");
+  logFailures(failures);
   if (check.isStart) putUnreported(reading);
+}
+
+// One line per pass; the first error stands for the rest
+function logFailures(failures: readonly VerdictFailure[]): void {
+  const first = failures[0];
+  if (first !== undefined) logger.warn({ err: first.error, reportIds: failures.map((failure) => failure.reportId) }, "permission prompt verdicts failed — their prompts are judged again on the next pass");
 }
 
 /** Open prompt items of these sessions, and the closed ones whose report is still held, by report id. */

@@ -266,6 +266,21 @@ describe("a report becomes an item", () => {
     assert.deepEqual(outcomes, [[true], [], [false]]);
   });
 
+  test("a report whose write the database refuses stops no other: those behind it are still raised and withdrawn, and the pass names the one it kept", async (t) => {
+    const [refused, standing, over] = [await seedSession(), await seedSession(), await seedSession()];
+    // the route refuses such an id; put in the store directly, it makes the database itself fail this one write
+    const refusedId = await report(refused, { agent: { id: "worker\0", type: "worker" } });
+    await report(over);
+    await runPass([over], { rows: [waiting(over)] });
+    await report(standing);
+    const warn = t.mock.method(logger, "warn", () => undefined);
+
+    await runPass([refused, over, standing], { rows: [waiting(refused), idle(over), waiting(standing)] });
+
+    assert.deepEqual([await getOutline(refused), await getOutline(over), await getOutline(standing)], [[], ["withdrawn main"], ["open main"]]);
+    assert.deepEqual([findReportIds(refused), warn.mock.calls.map((call) => (call.arguments[0] as { reportIds?: string[] }).reportIds)], [[refusedId], [[refusedId]]]);
+  });
+
   test("a credential the call held reaches no stored row and no log line of the passes", async (t) => {
     const lines: unknown[] = [];
     for (const level of ["info", "warn", "error"] as const) t.mock.method(logger, level, (...args: unknown[]) => void lines.push(args));
