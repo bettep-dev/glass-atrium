@@ -7,7 +7,7 @@ import { logger } from "../logger.js";
 import { type HostListing, type HostListings, type HostStateProvider, LISTING_LIMIT, getWaitVerdict, isAtPrompt } from "./host-state.js";
 import { type PromptItemReport, putPromptItem, withdrawPromptItems } from "./items.js";
 import { storedCallsSchema } from "./owner-views.js";
-import { getNewestAt, permissionPrompts } from "./permission-prompts.js";
+import { PROMPT_LIMIT, getNewestAt, permissionPrompts } from "./permission-prompts.js";
 
 /** How long a prompt stands before the owner is told → one answered sooner at the terminal leaves no item. */
 const PROMPT_RAISE_MS = 30_000;
@@ -30,6 +30,9 @@ interface WatchedSession {
 }
 
 type PromptItemRow = Pick<QueueItem, "sessionId" | "status" | "askedAt" | "promptReportId" | "promptAgentId" | "promptAgentType" | "promptCalls" | "promptConfirmedAt">;
+
+/** What a verdict did · capped: the prompt waits, but the open items are at a cap → its report stays and a later pass tries again. */
+type VerdictOutcome = "kept" | "closed" | "capped";
 
 /** One waiting agent: its report, or after a restart its open item's own facts. */
 interface PromptEntry {
@@ -97,9 +100,12 @@ async function putVerdicts(check: PromptCheck, sessions: readonly WatchedSession
   const listings = new Map(sessions.map(({ sessionId, configDir }) => [sessionId, byProfile.get(configDir) ?? { verdict: "unreadable" as const }]));
   const reading: PromptReading = { check, listings, items: await findPromptItems([...listings.keys()]) };
   const reportIds = new Set([...getHeldIds(listings), ...reading.items.keys()]);
-  let closedCount = 0;
-  for (const reportId of reportIds) closedCount += await putVerdict(reportId, reading);
+  const outcomes: VerdictOutcome[] = [];
+  for (const reportId of reportIds) outcomes.push(await putVerdict(reportId, reading));
+  const closedCount = outcomes.filter((outcome) => outcome === "closed").length;
+  const cappedCount = outcomes.filter((outcome) => outcome === "capped").length;
   if (closedCount > 0) logger.info({ closedCount }, "permission prompt items withdrawn — the host shows their prompts closed");
+  if (cappedCount > 0) logger.warn({ cappedCount }, "permission prompts not shown — the open prompt items are at their session or machine cap");
   if (check.isStart) putUnreported(reading);
 }
 
@@ -118,21 +124,43 @@ function getHeldIds(listings: PromptReading["listings"]): string[] {
   return permissionPrompts.findAll().flatMap((report) => (listings.has(report.sessionId) ? [report.id] : []));
 }
 
-/** @returns how many items it closed */
-async function putVerdict(reportId: string, reading: PromptReading): Promise<number> {
+async function putVerdict(reportId: string, reading: PromptReading): Promise<VerdictOutcome> {
   const entry = findEntry(reportId, reading.items);
   const listing = entry === null ? undefined : reading.listings.get(entry.report.sessionId);
-  if (entry === null || listing === undefined) return 0;
-  if (entry.item === null && !isDue(entry.report, reading.check.now())) return 0;
+  if (entry === null || listing === undefined) return "kept";
+  if (entry.item === null && !isDue(entry.report, reading.check.now())) return "kept";
   const verdict = getEntryVerdict(entry, listing, reading.items);
-  if (verdict === "over") {
-    permissionPrompts.delete(reportId);
-    return withdrawPromptItems({ promptReportId: reportId });
-  }
-  const isHeld = permissionPrompts.find(reportId) !== null;
-  await putPromptItem(entry.report, verdict === "waiting" && listing.verdict === "read" ? listing.startedAt : null);
+  if (verdict !== "over") return putItem(entry, verdict === "waiting" && listing.verdict === "read" ? listing.startedAt : null, reading.check.scopeWhere);
+  permissionPrompts.delete(reportId);
+  return closeItem(reportId);
+}
+
+async function putItem({ report, item }: PromptEntry, confirmedAt: Date | null, scopeWhere: PromptCheck["scopeWhere"]): Promise<VerdictOutcome> {
+  const isHeld = permissionPrompts.find(report.id) !== null;
+  if (item === null && !(await hasItemRoom(report, scopeWhere))) return "capped";
+  await putPromptItem(report, confirmedAt);
   // an end that arrived while the item was being written found nothing to withdraw
-  return isHeld && permissionPrompts.find(reportId) === null ? withdrawPromptItems({ promptReportId: reportId }) : 0;
+  return isHeld && permissionPrompts.find(report.id) === null ? closeItem(report.id) : "kept";
+}
+
+async function closeItem(reportId: string): Promise<VerdictOutcome> {
+  return (await withdrawPromptItems({ promptReportId: reportId })) > 0 ? "closed" : "kept";
+}
+
+/** Counted in the database: a restart empties the store and leaves the items. The agent's own earlier item gives its place to the new one. */
+async function hasItemRoom(report: PromptItemReport, scopeWhere: PromptCheck["scopeWhere"]): Promise<boolean> {
+  const rows = await getPrisma().queueItem.findMany({
+    where: { AND: [scopeWhere, OPEN_PROMPT] },
+    select: { sessionId: true, promptAgentId: true, promptCalls: true },
+    take: PROMPT_LIMIT.MACHINE_AGENTS + 1,
+  });
+  const others = rows.filter((row) => !isSameAgent(row, report));
+  return others.length < PROMPT_LIMIT.MACHINE_AGENTS && others.filter((row) => row.sessionId === report.sessionId).length < PROMPT_LIMIT.SESSION_AGENTS;
+}
+
+function isSameAgent(row: Pick<PromptItemRow, "sessionId" | "promptAgentId" | "promptCalls">, { sessionId, agent, calls }: PromptItemReport): boolean {
+  if (row.sessionId !== sessionId || row.promptAgentId !== (agent?.id ?? null)) return false;
+  return (storedCallsSchema.parse(row.promptCalls).length > 0) === (calls.length > 0);
 }
 
 // The store's report first: it may hold a newer call than the row, or be gone since the read began

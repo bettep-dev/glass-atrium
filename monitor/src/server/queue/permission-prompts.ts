@@ -8,7 +8,7 @@ import { QueueRequestError } from "./errors.js";
 import { type TargetDeps, getDisplayText, getShownTarget, hasShownTarget } from "./prompt-target.js";
 
 /**
- * - AGENT_CALLS: newest calls one report lists · SESSION_AGENTS / MACHINE_AGENTS: reports held at once
+ * - AGENT_CALLS: newest calls one report lists · SESSION_AGENTS / MACHINE_AGENTS: reports held at once, and items open at once (prompt-watch.ts)
  * - KEPT_MS runs from a report's newest call · NAME_LENGTH: code units of an id, code points of a shown name
  * - AGENT_CALLS and NAME_LENGTH are also the prompt CHECK's and columns' limits → queue.schema.test.ts binds them
  */

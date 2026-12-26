@@ -19,7 +19,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { HostStateProvider, LISTING_LIMIT } from "../src/server/queue/host-state.js";
-import { type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { PROMPT_LIMIT, type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { getSweepDeps, startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
@@ -458,6 +458,56 @@ describe("a wait that ended", () => {
     await runPass([held, restarted]);
     assert.deepEqual([await getOutline(held), await getOutline(restarted)], [["withdrawn main", `withdrawn ${UNLISTED_AGENT.id}`], ["withdrawn main"]]);
     assert.deepEqual([findReportIds(held), readFileSync(file.calls, "utf8")], [[], ""]);
+  });
+});
+
+describe("after a monitor restart, the items still open count toward the caps of the reports", () => {
+  const buildAgent = (index: number): PromptAgent => ({ id: `worker/${index}`, type: "worker" });
+  // no target to scan → a full machine is raised in moments
+  const reportNamed = (sessionId: string, index: number): Promise<string> => report(sessionId, { agent: buildAgent(index), tool: "Skill" });
+  const countOpen = (sessionIds: string[]): Promise<number> => getPrisma().queueItem.count({ where: { sessionId: { in: sessionIds }, promptReportId: { not: null }, status: "open" } });
+
+  /** Sessions with an item for every agent a session may report, their reports lost. */
+  const raiseFull = async (sessionCount: number): Promise<string[]> => {
+    const sessionIds: string[] = [];
+    for (let i = 0; i < sessionCount; i += 1) sessionIds.push(await seedSession());
+    for (const sessionId of sessionIds) for (let i = 0; i < PROMPT_LIMIT.SESSION_AGENTS; i += 1) await reportNamed(sessionId, i);
+    await runPass(sessionIds);
+    assert.equal(await countOpen(sessionIds), sessionCount * PROMPT_LIMIT.SESSION_AGENTS);
+    sessionIds.forEach(resetStore);
+    return sessionIds;
+  };
+
+  const rows = [
+    { name: "a further agent of a full session", sessionCount: 1, isOtherSession: false },
+    { name: "an agent of another session on a full machine", sessionCount: PROMPT_LIMIT.MACHINE_AGENTS / PROMPT_LIMIT.SESSION_AGENTS, isOtherSession: true },
+  ];
+  for (const row of rows) {
+    test(`${row.name} gets no item until one closes, and the passes say that a prompt is not shown`, async (t) => {
+      const full = await raiseFull(row.sessionCount);
+      const sessionId = row.isOtherSession ? await seedSession() : (full[0] ?? assert.fail("no session was seeded"));
+      const scope = [...new Set([...full, sessionId])];
+      const warn = t.mock.method(logger, "warn", () => undefined);
+      const reportId = await reportNamed(sessionId, PROMPT_LIMIT.SESSION_AGENTS);
+
+      await runPass(scope);
+      const atCap = [await countOpen(scope), findReportIds(sessionId), warn.mock.calls.map((call) => call.arguments[0])];
+      await postEnd(full[0] ?? "", buildAgent(0).id);
+      await runPass(scope);
+
+      const raised = (await findItems(sessionId)).filter((item) => item.promptReportId === reportId);
+      const cap = row.sessionCount * PROMPT_LIMIT.SESSION_AGENTS;
+      assert.deepEqual(atCap, [cap, [reportId], [{ cappedCount: 1 }]]);
+      assert.deepEqual([raised.map((item) => item.status), await countOpen(scope)], [["open"], cap]);
+    });
+  }
+
+  test("an agent that already has an item gets its next prompt's in its place", async () => {
+    const [sessionId = ""] = await raiseFull(1);
+    const reportId = await reportNamed(sessionId, 3);
+    await runPass([sessionId]);
+    const own = (await findItems(sessionId)).filter((item) => item.promptAgentId === buildAgent(3).id);
+    assert.deepEqual([own.map((item) => [item.status, item.promptReportId === reportId]), await countOpen([sessionId])], [[["withdrawn", false], ["open", true]], PROMPT_LIMIT.SESSION_AGENTS]);
   });
 });
 
