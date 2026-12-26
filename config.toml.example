@@ -172,9 +172,7 @@ cpu_full_percent = 90
 # ga:optional
 cpu_free_percent = 60
 # The signs that count as strain, separated by commas: pressure (the system's own memory-pressure level),
-# swap (memory written out to disk since the last stored count), heat. "none" → no sign counts.
+# swap (memory written out to disk since an earlier count; `machine-state.sh` has none to compare with and only
+# shows the running count), heat. "none" → no sign counts.
 # ga:optional
 signs = "pressure,swap,heat"
-# A stored count of swap-outs older than this many seconds says nothing about now and is replaced.
-# ga:optional
-longest_look_seconds = 300

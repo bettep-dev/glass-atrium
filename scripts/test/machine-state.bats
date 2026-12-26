@@ -77,7 +77,6 @@ answers() {
   start_agent a1 builder-a S1 "${CLAUDE_CONFIG_DIR}"
   start_agent b1 reviewer-b S2 "${other}"
   start_agent b2 builder-a S2 "${other}"
-  bash "${STATE_SH}" --json >/dev/null || return 1
   mine="$(CLAUDE_CODE_SESSION_ID=S1 bash "${STATE_SH}" --json)" || return 1
   theirs="$(CLAUDE_CODE_SESSION_ID=S2 CLAUDE_CONFIG_DIR="${other}" bash "${STATE_SH}" --json)" || return 1
   local shared='{state, reason, settings, readings: (.readings | del(.time)), agents: [.agents.list[] | del(.is_here)]}'
@@ -117,12 +116,10 @@ answers() {
   answers '.agents | [.live, .builders]' '[0,0]'
 }
 
-@test "a rise in swap-outs since the stored count shows as strain for every later call" {
-  answers '[.state, .readings.swapouts_stored]' '["free","none"]' || return 1
-  answers '[.state, .readings.swapouts_stored]' '["free",17268190]' || return 1
+@test "a rise in swap-outs since an earlier call shows in the count and changes no state" {
+  answers '[.state, .readings.swapouts]' '["free",17268190]' || return 1
   sed 's/^Swapouts:.*/Swapouts: 17268200./' "${STAND_IN}/vm_stat" >"${STAND_IN}/next" && mv "${STAND_IN}/next" "${STAND_IN}/vm_stat"
-  answers '[.state, .readings.swapouts_stored]' '["strained",17268190]' || return 1
-  CLAUDE_CONFIG_DIR="${HOME}/.claude-two" answers '.state' '"strained"'
+  answers '[.state, .readings.swapouts]' '["free",17268200]'
 }
 
 @test "the log writes one record a step, holds no command text and ends by itself after its day" {
@@ -154,8 +151,13 @@ SHIM
     cat "${log}"
     return 1
   }
-  awk 'NR == 1 { split($1, first, "=") } { split($1, last, "="); for (i = 1; i <= NF; i++) if ($i !~ /^[a-z0-9_]+=([0-9.]+|failed|absent|none|[a-z-]+)$/) bad = bad "\n" $i; if (NF != 18 || $0 !~ /^time=[0-9]+ cpu=91 cpu_seconds=10 cpu_1=100 cpu_30=91 / || $0 !~ / state=cpu-full agents=1$/) bad = bad "\n" $0 }
-    END { if (bad != "" || last[2] - first[2] >= 86400) { print "lines:" bad, first[2], last[2]; exit 1 } }' "${log}"
+  # The whole record is these words, each a number but for the state, so no other text has a place in it.
+  awk -v keys="time cpu cpu_seconds cpu_1 cpu_30 cores load boot memory memory_fixed memory_touched pressure swapouts heat disk_free_mb state agents" '
+    { count = split(keys, key, " "); wrong = NF != count
+      for (i = 1; i <= count; i++) if ($i !~ "^" key[i] "=" (key[i] == "state" ? "cpu-full" : "[0-9.]+") "$") wrong = 1
+      if (wrong || $0 !~ / cpu=91 cpu_seconds=10 cpu_1=100 cpu_30=91 / || $0 !~ / agents=1$/) bad = bad "\n" $0
+      now = substr($1, 6); if (NR == 1) first = now }
+    END { if (bad != "" || now - first >= 86400) { print "lines:" bad, first, now; exit 1 } }' "${log}"
 }
 
 @test "an option it does not know is a usage error" {

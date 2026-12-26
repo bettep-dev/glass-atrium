@@ -49,7 +49,7 @@ def with(unit): if type == "number" then "\(.)\(unit)" else . end;
 "processor  \($r.cpu | with(" %")) in use over \($r.cpu_seconds) s (free up to \($s.cpu_free) %, full from \($s.cpu_full) %)",
 "memory     \($r.memory | with(" %")) in use (full from \($s.memory_full) %); \($r.memory_fixed | with(" %")) fixed and compressed, \($r.memory_touched | with(" %")) not unused",
 "pressure   \($r.pressure) (1 normal, 2 warning, 4 critical)",
-"swap-outs  \($r.swapouts), stored count \($r.swapouts_stored)",
+"swap-outs  \($r.swapouts) since the last boot (a running count, its growth is not judged here)",
 "heat       \($r.heat) (0 none, 1 moderate, 2 and over heavy)",
 "signs      \($s.signs) count as strain",
 "disk free  \($r.disk_free_mb | if type == "number" then "\(. / 1024 | floor) GB" else . end) in the home folder",
@@ -82,17 +82,10 @@ get_report() {
   local settings readings state reason agents
   settings="$(machine_get_settings)"
   readings="$(machine_get_readings "${settings}")"
-  set_swap_count "${readings}"
   IFS=' ' read -r state reason <<<"$(machine_get_state "${settings}" <<<"${readings}")"
   agents="$(machine_get_agents)" || agents=null
   jq -n --arg state "${state}" --arg reason "${reason}" --arg readings "${readings}" --arg settings "${settings}" \
     --argjson agents "${agents:-null}" "${REPORT_JQ}"
-}
-
-# Readings that found no comparable count of swap-outs leave theirs for the next caller.
-set_swap_count() {
-  [[ "$(machine_get_word "$1" swapouts_stored)" == none ]] || return 0
-  machine_set_stored_swapouts "$(machine_get_word "$1" time)" "$(machine_get_word "$1" swapouts)"
 }
 
 run_log() {
@@ -117,7 +110,6 @@ build_log_line() {
     "${LOG_STEP_SECONDS}" "$(machine_get_average 1 <<<"$1")" "$(machine_get_average 30 <<<"$1")")"
   settings="$(machine_get_settings)"
   readings="$(machine_get_readings "${settings}" "${cpu}")"
-  set_swap_count "${readings}"
   IFS=' ' read -r state _ <<<"$(machine_get_state "${settings}" <<<"${readings}")"
   agents="$(hook_get_live_child_count)" || agents=failed
   printf '%s state=%s agents=%s\n' "${readings}" "${state}" "${agents}"

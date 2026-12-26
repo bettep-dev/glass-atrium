@@ -19,7 +19,6 @@
 [hooks]|scope_rules|hooks/lib/inject_chunk.py|MODE_KEY = "scope_rules"|
 [load_limit]|cpu_free_percent|hooks/lib/machine-state.sh|_machine_get_number cpu_free_percent|
 [load_limit]|cpu_full_percent|hooks/lib/machine-state.sh|_machine_get_number cpu_full_percent|
-[load_limit]|longest_look_seconds|hooks/lib/machine-state.sh|_machine_get_number longest_look_seconds|
 [load_limit]|memory_full_percent|hooks/lib/machine-state.sh|_machine_get_number memory_full_percent|
 [load_limit]|signs|hooks/lib/machine-state.sh|_machine_get_config signs|
 [meta]|timezone|scripts/render-launchd-plists.sh|require_toml_value "[meta]" "timezone"|

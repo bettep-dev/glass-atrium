@@ -7,7 +7,7 @@
 # shellcheck source-path=SCRIPTDIR source=lib/machine-stand-in.bash
 source "${BATS_TEST_DIRNAME}/lib/machine-stand-in.bash"
 
-DEFAULTS="memory_full=90 cpu_full=90 cpu_free=60 signs=pressure,swap,heat longest_look=300"
+DEFAULTS="memory_full=90 cpu_full=90 cpu_free=60 signs=pressure,swap,heat"
 CALM="cpu=30 memory=50 pressure=1 swapouts=100 swapouts_stored=100 heat=0"
 
 setup() {
@@ -151,7 +151,7 @@ holds() {
     "memory full|memory=90|over-limit" "pressure warning|pressure=2|strained" "pressure critical|pressure=4|strained" \
     "swap-outs since the stored count|swapouts=101|strained" \
     "much swap in use, none of it new|swapouts=17268190 swapouts_stored=17268190|free" \
-    "no stored count yet|swapouts=900 swapouts_stored=none|free" "moderate heat|heat=1|strained" "heavy heat|heat=2|over-limit" \
+    "no stored count to compare with|swapouts=900 swapouts_stored=|free" "moderate heat|heat=1|strained" "heavy heat|heat=2|over-limit" \
     "strain beside a full CPU|cpu=99 heat=1|strained" "full memory beside strain|memory=95 pressure=4|over-limit" \
     "CPU not read|cpu=failed|busy" "CPU not read beside strain|cpu=failed pressure=2|strained" \
     "memory not read|memory=failed|free" "a sign not read|pressure=failed heat=failed swapouts=failed|free" \
@@ -199,7 +199,7 @@ holds() {
   local row name line
   same "no file" "${DEFAULTS}" "$(machine_get_settings)" || return 1
   for row in "over the range|memory_full_percent = 101" "under the range|cpu_full_percent = 0" "no number|cpu_free_percent = \"sixty\"" \
-    "a fraction|cpu_free_percent = 60.5" "an unknown sign|signs = \"heat,noise\"" "an empty list|signs = \"\"" "no time|longest_look_seconds = 0"; do
+    "a fraction|cpu_free_percent = 60.5" "an unknown sign|signs = \"heat,noise\"" "an empty list|signs = \"\""; do
     IFS='|' read -r name line <<<"${row}"
     printf '[load_limit]\n%s\n' "${line}" >"${ATRIUM_CONFIG_TOML}"
     same "${name}" "${DEFAULTS}" "$(machine_get_settings)" || return 1
@@ -218,17 +218,4 @@ holds() {
   same memory over-limit "$(state_of "$(machine_get_settings)" "${CALM}")" || return 1
   printf '[load_limit]\ncpu_full_percent = 30\nsigns = "none"\n' >"${ATRIUM_CONFIG_TOML}"
   same "processor and signs" cpu-full "$(state_of "$(machine_get_settings)" "${CALM} heat=4")"
-}
-
-@test "swap-outs are compared with one stored count until it is older than the longest look" {
-  local row name now count wanted
-  same "nothing stored" none "$(machine_get_stored_swapouts 1000 500 300)" || return 1
-  machine_set_stored_swapouts 1000 500
-  for row in "same moment|1000|500|500" "later|1300|900|500" "too old|1301|900|none" "the clock went back|999|900|none" \
-    "the count began anew|1100|499|none" "count not read|1100|failed|none"; do
-    IFS='|' read -r name now count wanted <<<"${row}"
-    same "${name}" "${wanted}" "$(machine_get_stored_swapouts "${now}" "${count}" 300)" || return 1
-  done
-  machine_set_stored_swapouts 1100 failed
-  same "a failed count is not stored" 500 "$(machine_get_stored_swapouts 1100 500 300)"
 }
