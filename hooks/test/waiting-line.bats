@@ -543,6 +543,20 @@ make_tool() {
   [ "${status}" -eq 75 ] || { echo "after they are gone: ${status}: ${output}"; return 1; }
 }
 
+@test "the entries of one caller are counted up to the highest session host above it, whatever the call says its host is" {
+  local named
+  # a session's host that started another one, beside a second session of the same terminal
+  local count='source "$1"
+    ps() { printf "%s\n" "1 0 init" "9000010 1 term" "9000020 9000010 claude" "9000030 9000020 zsh" "9000040 9000030 claude" \
+      "$$ 9000040 bash" "9000050 9000030 sleep" "9000060 9000010 claude" "9000061 9000060 sleep"; }
+    export CLAUDE_PID="${2:-$$}"
+    line_process_load_kin 9000050 9000061; printf "%s" "${LINE_KIN_COUNT}"'
+  for named in 0 9000040 9000030 9000020 ""; do
+    run bash -c "${count}" _ "${GA}/hooks/lib/line-process.sh" "${named}"
+    [ "${output}" = 1 ] || { echo "host named '${named:-itself}': ${status}: ${output}"; return 1; }
+  done
+}
+
 @test "asking and waiting for a lock hold nothing" {
   run "${CMD}" ask build
   [ "${status}" -eq 0 ] && [[ "${output}" == *"state=free"* ]] && [ ! -e "${LINE}" ] || { echo "ask: ${status}: ${output}"; return 1; }

@@ -76,18 +76,19 @@ line_process_is_host() {
 }
 
 # Sets LINE_KIN_ANCESTORS to this process's ancestors (" 12 7 ") and LINE_KIN_COUNT to how many of the processes $@
-# come from the same caller: its session's host, or without one the topmost process below process 1. Status 1 = the
-# table could not be read.
+# come from the same caller: the highest session host above it, or without one the topmost process below process 1.
+# A host is known by its program alone here: with CLAUDE_PID a call could name a host right above itself and so count
+# nothing but its own processes. Status 1 = the table could not be read.
 line_process_load_kin() {
   local IFS=' ' kin
   LINE_KIN_ANCESTORS="" LINE_KIN_COUNT=0
   # shellcheck disable=SC2312  # a failed ps leaves no line of this process, which ends the awk with status 1
   kin="$(LC_ALL=C ps -A -o pid= -o ppid= -o comm= 2>/dev/null \
-    | LC_ALL=C awk -v self="$$" -v waiting="$*" -v host="${CLAUDE_PID:-0}" -v hosts="${_LINE_HOST_PATTERN}" '
-      { pid = $1; parent[pid] = $2; sub(/^ *[0-9]+ +[0-9]+ +/, ""); is_host[pid] = pid == host || $0 ~ hosts }
-      function top(pid, steps) {
-        for (steps = 0; steps < 500 && !is_host[pid] && parent[pid] > 1; steps++) pid = parent[pid]
-        return pid
+    | LC_ALL=C awk -v self="$$" -v waiting="$*" -v hosts="${_LINE_HOST_PATTERN}" '
+      { pid = $1; parent[pid] = $2; sub(/^ *[0-9]+ +[0-9]+ +/, ""); is_host[pid] = $0 ~ hosts }
+      function top(pid, steps, host) {
+        for (steps = 0; steps < 500 && parent[pid] > 1; steps++) { if (is_host[pid]) host = pid; pid = parent[pid] }
+        return is_host[pid] || !host ? pid : host
       }
       END {
         if (!(self in parent)) exit 1
