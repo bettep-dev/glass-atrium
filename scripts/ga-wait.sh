@@ -9,12 +9,16 @@ IFS=$'\n\t'
 WAIT_UMASK="$(umask)"
 umask 077
 
-# shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/../hooks/lib source=../hooks/lib/line-store.sh
-source "${BASH_SOURCE[0]%/*}/../hooks/lib/line-store.sh"
-
 # TUNE: the longest wait for a lock unless the caller sets another one.
 readonly WAIT_MAX_DEFAULT=1800
 readonly EXIT_HELD=1 EXIT_USAGE=64 EXIT_UNREADABLE=69 EXIT_CALLER_GONE=70 EXIT_RAN_OUT=75 EXIT_REFUSED=77
+
+# A library that cannot be loaded, of those it loads itself as well, ends the script by errexit, with the shell's or the
+# library's own line on stderr; the status 1 of that end would read as a held lock.
+trap 'exit "${EXIT_UNREADABLE}"' EXIT
+# shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/../hooks/lib source=../hooks/lib/line-store.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../hooks/lib/line-store.sh"
+trap - EXIT
 
 WAIT_FORM=""
 WAIT_LOCK=""
@@ -40,8 +44,8 @@ Usage:
 
 Inside a lease of the same lock a call goes at once. A second lock beside a held one is refused.
 
-Exit status: 0 done, for ask: free · ${EXIT_HELD} ask: held · ${EXIT_USAGE} usage · ${EXIT_UNREADABLE} the line, a record or the
-process table cannot be read · ${EXIT_CALLER_GONE} the caller ended · ${EXIT_RAN_OUT} the wait ran out, nothing was started ·
+Exit status: 0 done, for ask: free · ${EXIT_HELD} ask: held · ${EXIT_USAGE} usage · ${EXIT_UNREADABLE} the line, a record, the
+process table or a library cannot be read · ${EXIT_CALLER_GONE} the caller ended · ${EXIT_RAN_OUT} the wait ran out, nothing was started ·
 ${EXIT_REFUSED} refused · 127 no such command.
 A record that cannot be read (state=damaged) counts as held until a person, not an agent, checks that nothing runs
 under the lock and removes its file from ${LINE_DIR}/leases/.

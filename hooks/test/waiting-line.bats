@@ -169,6 +169,28 @@ make_tool() {
   chmod +x "${BASE}/bin/$1"
 }
 
+# A copy of the command with every library it loads → TREE.
+copy_command() {
+  TREE="${BASE}/tree"
+  mkdir -p "${TREE}/hooks/lib" "${TREE}/scripts/lib"
+  cp "${GA}"/hooks/lib/{line-store,line-process,project-settings-guard}.sh "${TREE}/hooks/lib/"
+  cp "${GA}"/scripts/lib/{apply-lock,path-guard}.sh "${TREE}/scripts/lib/"
+  cp "${CMD}" "${TREE}/scripts/"
+}
+
+@test "the command finds its libraries when it is started by its bare name, and ends with a status of its own without one" {
+  local library
+  copy_command
+  run bash -c 'cd -- "$1" && bash ga-wait.sh ask build' _ "${TREE}/scripts"
+  [ "${status}" -eq 0 ] && [[ "${output}" == *"state=free"* ]] || { echo "bare name: ${status}: ${output}"; return 1; }
+  for library in "${TREE}"/hooks/lib/*.sh "${TREE}"/scripts/lib/*.sh; do
+    mv "${library}" "${BASE}/away"
+    run "${TREE}/scripts/ga-wait.sh" ask build
+    [ "${status}" -eq 69 ] && [ "${#lines[@]}" -eq 1 ] || { echo "without ${library##*/}: ${status}: ${output}"; return 1; }
+    mv "${BASE}/away" "${library}"
+  done
+}
+
 @test "callers of one lock run one after the other, in the order they came" {
   local n holder
   start_holder build
