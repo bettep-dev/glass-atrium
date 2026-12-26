@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# ga-wait.sh — take a named lock from a shell, wait for it in order of arrival, or ask who holds it.
+# ga-wait.sh — take a named lock from a shell, wait for it in order of arrival, or ask who holds it; ask whether a
+# process still runs, by its number, or wait for its end.
 # usage() below is the contract. The holder is a process: a lease ends with it, and no lease has an age limit.
 # SC2310: the functions called in conditions answer by their status.
 # shellcheck disable=SC2310
@@ -40,6 +41,7 @@ Usage:
   ga-wait.sh take [options] <lock>                takes the lock for the calling script, a plain statement of it, no
                                                   \$( ); held until that script ends or gives it back
   ga-wait.sh give <lock>                          gives back a lock the calling script took
+  ga-wait.sh pid [--max-wait <seconds>] <number>: whether a process with that number runs (running, ended, unknown); with --max-wait it waits for the end, at most that long. running means the number is in use, not that the process is yours
 
   <lock>                lower-case letters, digits and inner hyphens, 64 at most; "heavy" is reserved
   --max-wait <seconds>  longest wait after a first try that fails (default ${_GA_WAIT_MAX_DEFAULT}); 0 = that try alone
@@ -49,9 +51,9 @@ Inside a lease of the same lock a call goes at once. A second lock beside a held
 The command of run gets the caller's environment, except exported variables of a name the script's own files set:
 apply_lock_acquired, IFS, PROJECT_GUARD_*, _GA_LINE_* and _GA_WAIT_*, and SECONDS with some versions of bash.
 
-Exit status: 0 done, for ask: free · ${_GA_WAIT_EXIT_HELD} ask: held · ${_GA_WAIT_EXIT_USAGE} usage · ${_GA_WAIT_EXIT_UNREADABLE} the line, a record, the
-process table or a library cannot be read · ${_GA_WAIT_EXIT_CALLER_GONE} the caller ended · ${_GA_WAIT_EXIT_RAN_OUT} the wait ran out, nothing was started ·
-${_GA_WAIT_EXIT_REFUSED} refused · 127 no such command.
+Exit status: 0 done, for ask: free, for pid: ended · ${_GA_WAIT_EXIT_HELD} ask: held, pid: running · ${_GA_WAIT_EXIT_USAGE} usage ·
+${_GA_WAIT_EXIT_UNREADABLE} the line, a record, the process table or a library cannot be read · ${_GA_WAIT_EXIT_CALLER_GONE} the caller ended ·
+${_GA_WAIT_EXIT_RAN_OUT} the wait ran out, nothing was started · ${_GA_WAIT_EXIT_REFUSED} refused · 127 no such command.
 A record that cannot be read (state=damaged) counts as held until a person, not an agent, checks that nothing runs
 under the lock and removes its file from ${_GA_LINE_DIR}/leases/.
 TEXT
@@ -349,7 +351,69 @@ give_lock() {
   esac
 }
 
+# Says whether the process with number $1, behind the option of a wait, still runs.
+ask_process() {
+  local LC_ALL=C state=0
+  _GA_WAIT_MAX=""
+  if [[ "${1:-}" == --max-wait ]]; then
+    set_option "$@"
+    shift 2
+  fi
+  [[ $# -eq 1 && "$1" =~ ^[1-9][0-9]{0,8}$ ]] || fail_usage "pid takes one process number"
+  line_process_load_state "$$" "$1"
+  line_process_find "$1" || state=$?
+  # an unknown process has no start to know it by at the next look
+  if [[ -n "${_GA_WAIT_MAX}" ]] && ((state == 0)); then
+    wait_process "$1"
+  else
+    print_process "$1" "${state}" ${_GA_WAIT_MAX:+0}
+  fi
+}
+
+# Waits for the end of process $1, whose start line_process_find has just read. The first round starts the count and
+# reads no clock, as in sleep_round.
+wait_process() {
+  local state=0 waited=0 left start="${_GA_LINE_PROCESS_START}"
+  SECONDS=0
+  while ((state != 1)); do
+    left=$((_GA_WAIT_MAX - waited))
+    if ((left <= 0)); then
+      print_process "$1" "${state}" "limit reached" || true
+      return "${_GA_WAIT_EXIT_RAN_OUT}"
+    fi
+    sleep "$((left < _GA_LINE_ROUND_SECS ? left : _GA_LINE_ROUND_SECS))"
+    line_process_load_state "$$" "$1"
+    state=0
+    line_process_check "$1" "${start}" || state=$?
+    waited="${SECONDS}"
+  done
+  print_process "$1" "${state}" "${waited}"
+}
+
+# Prints number $1, its state $2 as line_process_find answers it, and $3, how long the call waited, if it did.
+print_process() {
+  local word=unknown status="${_GA_WAIT_EXIT_UNREADABLE}"
+  case "$2" in
+    0) word=running status="${_GA_WAIT_EXIT_HELD}" ;;
+    1) word=ended status=0 ;;
+    *) ;;
+  esac
+  (printf 'pid=%s\nstate=%s\n%s' "$1" "${word}" "${3:+waited=$3$'\n'}") || true
+  return "${status}"
+}
+
 main() {
+  if [[ "${1:-}" == pid ]]; then
+    # needs nothing of the line, so a folder that cannot be used does not stop it
+    shift
+    ask_process "$@"
+  else
+    use_line "$@"
+  fi
+}
+
+# Reads the form, its options and the lock's name, and starts the form.
+use_line() {
   _GA_LINE_DIR="$(line_get_dir)" || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
   _GA_WAIT_FORM="${1:-}"
   case "${_GA_WAIT_FORM}" in

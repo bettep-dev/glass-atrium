@@ -17,6 +17,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   order of arrival and ask who holds it; agents can read the folder that records
   the holders but not write it. `--help` lists the forms and exit statuses.
   `--max-wait` counts from the end of the first try, however long that took.
+- `scripts/ga-wait.sh pid <number>` says whether a process with that number
+  still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
+  else of the process.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
@@ -1022,6 +1025,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- An agent's Bash command that can print an environment, or the arguments of
+  processes not picked by number, is refused before it runs, and the refusal
+  says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
+  the command's text, so a listing inside a script still runs.
 - A stored document's own CSS stays inside its body in the monitor's viewer
   in more cases: at-rules the viewer does not know are not passed on, a nested
   rule that could match outside its parent is dropped, and the box around the
