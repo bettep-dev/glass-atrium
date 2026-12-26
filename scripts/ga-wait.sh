@@ -42,7 +42,7 @@ Usage:
   ga-wait.sh give <lock>                          gives back a lock the calling script took
 
   <lock>                lower-case letters, digits and inner hyphens, 64 at most; "heavy" is reserved
-  --max-wait <seconds>  longest wait (default ${_GA_WAIT_MAX_DEFAULT})
+  --max-wait <seconds>  longest wait after a first try that fails (default ${_GA_WAIT_MAX_DEFAULT}); 0 = that try alone
   --session, --project, --agent-type <text>   shown by ask as stated by the caller
 
 Inside a lease of the same lock a call goes at once. A second lock beside a held one is refused.
@@ -129,10 +129,13 @@ say_waiting() {
   say "state=waiting" "lock=${_GA_WAIT_LOCK}" ${_GA_LINE_ENTRY:+"place=${_GA_LINE_PLACE}"} "max-wait=${_GA_WAIT_MAX}"
 }
 
-# Sleeps one round, or what is left of the longest wait; ends the call when nothing is left.
+# Sleeps one round, or what is left of the longest wait; ends the call when nothing is left. The first round starts the
+# count and reads no clock: SECONDS moves with the clock's whole seconds, so a second of it can be over at once.
 sleep_round() {
-  local left=$((_GA_WAIT_MAX - SECONDS))
-  if ((left <= 0)); then finish "${_GA_WAIT_EXIT_RAN_OUT}" "state=ran-out" "waited=${SECONDS}"; fi
+  local waited=0 left
+  if ((_GA_WAIT_SAID == 0)); then SECONDS=0; else waited="${SECONDS}"; fi
+  left=$((_GA_WAIT_MAX - waited))
+  if ((left <= 0)); then finish "${_GA_WAIT_EXIT_RAN_OUT}" "state=ran-out" "waited=${waited}"; fi
   say_waiting
   sleep "$((left < _GA_LINE_ROUND_SECS ? left : _GA_LINE_ROUND_SECS))"
 }
@@ -347,7 +350,6 @@ give_lock() {
 }
 
 main() {
-  SECONDS=0
   _GA_LINE_DIR="$(line_get_dir)" || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
   _GA_WAIT_FORM="${1:-}"
   case "${_GA_WAIT_FORM}" in
