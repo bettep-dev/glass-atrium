@@ -22,6 +22,10 @@ setup() {
     "block-dangerous-commands.sh|rm -rf /"
     "block-dangerous-commands.sh|dd if=/dev/zero of=/dev/disk9"
     "block-dangerous-commands.sh|mkfs.ext4 /dev/sda1"
+    "block-dangerous-commands.sh|pgrep -lf node"
+    "block-dangerous-commands.sh|ps aux"
+    "block-dangerous-commands.sh|printenv"
+    'block-dangerous-commands.sh|ps "$(cat form)"'
     "enforce-commit-guard.sh|git push --force origin main"
     "enforce-commit-guard.sh|git -C repo reset --hard"
     "enforce-commit-guard.sh|git clean -fd"

@@ -1014,6 +1014,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- An agent's Bash command that can print an environment, or the arguments of
+  processes not picked by number, is refused before it runs, and the refusal
+  says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
+  the command's text, so a listing inside a script still runs.
 - A stored document's own CSS stays inside its body in the monitor's viewer
   in more cases: at-rules the viewer does not know are not passed on, a nested
   rule that could match outside its parent is dropped, and the box around the

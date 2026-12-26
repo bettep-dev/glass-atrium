@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# PreToolUse(Bash) — destructive-deletion heuristic filter, NOT a security boundary.
+# PreToolUse(Bash) — heuristic filter for destructive deletions and for commands that print environments or the arguments
+# of processes nobody picked by number, NOT a security boundary.
 # Bar-raising text match only: raises the cost of an obvious mistake, does not confine a determined caller.
 #
 # Known bypass classes (OUT of scope — each defeats a literal text match; extending the list is an unwinnable arms race):
@@ -10,6 +11,9 @@
 #
 # Trash exception (rm-wipe row only): a command whose every rm deletes only single named entries directly in the
 # home Trash passes; the judge (lib/trash_rm.py) reads the text alone, and any parse doubt keeps the block.
+#
+# Listing and dump rows: lib/process_listing.py reads the command as a shell splits it and names the row, so a mere
+# mention of a form passes; a listing inside a script or a language runtime passes as well.
 #
 # Confinement belongs to the tool-grant layer, not here. See plan clauded-docs/290 UD-1 (the blanket shell grant makes the config path-allowlists decorative).
 #
@@ -32,6 +36,12 @@ else
     cat >/dev/null || true
     return "${rc}"
   }
+fi
+
+if [[ -r "${BASH_SOURCE%/*}/lib/bounded-wait.sh" ]]; then
+  # Unreadable → no verdict of the listing judge (get_listing_row), never an unbounded run of it.
+  # shellcheck source-path=SCRIPTDIR source=lib/bounded-wait.sh
+  source "${BASH_SOURCE%/*}/lib/bounded-wait.sh"
 fi
 
 # Payload names: an inherited export would carry them into every child's environment, capped per string on Linux.
@@ -69,7 +79,7 @@ readonly RM_WIPE_PATTERN='rm\s+'"${RM_FLAG}"'*(-[a-zA-Z]*[rR][a-zA-Z]*|--recursi
 
 # One `name=pattern` row per deletion heuristic, folded into a single ERE alternation below;
 # the name is the only command-derived datum the block output carries.
-# Deletion rows only: a wipe, a raw-device overwrite, a filesystem format.
+# A pattern matches anywhere in the text, a quoted mention included → no listing row here (get_listing_row).
 DANGEROUS_PATTERNS=(
   "rm-wipe=${RM_WIPE_PATTERN}"
   'dd-if=dd\s+if='
@@ -82,6 +92,13 @@ PATTERN=""
 for row in "${DANGEROUS_PATTERNS[@]}"; do
   PATTERN="${PATTERN:+${PATTERN}|}${row#*=}"
 done
+
+# TUNE: seconds the listing judge may take; a longer run counts as no verdict
+readonly LISTING_JUDGE_SECS=10
+# The programs the listing judge has a rule of its own for, and the process folder: the match without a verdict.
+readonly LISTING_PROGRAMS='ps|pgrep|pkill|env|printenv|export|declare|typeset|readonly|set|launchctl|systemctl|docker|docker-compose|podman|kubectl'
+readonly LISTING_NAMED='(^|[^a-zA-Z0-9_.-])('"${LISTING_PROGRAMS}"')($|[^a-zA-Z0-9_.-])|/proc/'
+readonly LISTING_HINT='Keep the number of a process when you start it: scripts/ga-wait.sh pid <number> says whether it still runs, or waits for its end. Without a number, pgrep -f <text> prints numbers only; it may find other processes too'
 
 # Status 0 → every rm deletes only home-Trash entries and the rest of the command carries no rm-wipe text.
 # A judge failure of any kind, an unreadable judge file included, is status 1. Args: $1=command text
@@ -110,6 +127,50 @@ get_matched_row() {
   done
 }
 
+# Row name of a listing or a dump, empty for a pass. Args: $1=command text
+# No verdict (judge or bounded wait missing, a failure, the time limit, an answer that is no row) → a text that names a
+# listing program is refused, any other passes: a broken judge opens no listing and stops no other command.
+get_listing_row() {
+  local answer
+  # shellcheck disable=SC2310  # the status says whether the answer is a verdict
+  if answer="$(printf '%s' "${1}" | run_with_deadline "${LISTING_JUDGE_SECS}" \
+    python3 -I -S "${BASH_SOURCE%/*}/lib/process_listing.py" 2>/dev/null)"; then
+    case "${answer}" in
+      "" | process-environment | process-arguments | environment-dump | unreadable-listing)
+        printf '%s' "${answer}"
+        return 0
+        ;;
+      *) ;;
+    esac
+  fi
+  # shellcheck disable=SC2310  # the reader's status is the verdict; errexit has nothing else to catch
+  if printf '%s' "${1}" | drain_after grep -qE "${LISTING_NAMED}"; then
+    printf 'unjudged-listing'
+  fi
+}
+
+# Refuse under a listing row, with the row's own message and hint. Args: $1=row name
+block_listing() {
+  local message hint=""
+  case "${1}" in
+    process-environment)
+      message='Process listing blocked: this form can print the environment of other processes, secrets included'
+      hint="${LISTING_HINT}"
+      ;;
+    process-arguments)
+      message='Process listing blocked: this form prints the full arguments of processes you did not pick by number'
+      hint="${LISTING_HINT}"
+      ;;
+    environment-dump)
+      message='Environment dump blocked: this command prints variables of the shell or of a container, secrets included'
+      hint='Test one name and print only whether it is set, never its value'
+      ;;
+    *) message='Command blocked: it names a program that lists processes or environments, and its form could not be judged. Write it in a plain form' ;;
+  esac
+  emit_error "SEC-010" "block" "${message}" "${hint}" "{\"row\":\"${1}\"}"
+  exit 2
+}
+
 # The command as typed, and with its continued lines joined. A failed join leaves the typed copy alone.
 SPELLINGS=("${CMD}")
 # shellcheck disable=SC2310  # the join's status is the verdict; errexit has nothing else to catch
@@ -132,4 +193,10 @@ for spelled in "${SPELLINGS[@]}"; do
     fi
   fi
 done
+
+# The judge joins continued lines itself → the typed copy alone.
+if [[ -n "${CMD}" ]]; then
+  LISTING_ROW="$(get_listing_row "${CMD}")"
+  [[ -z "${LISTING_ROW}" ]] || block_listing "${LISTING_ROW}"
+fi
 exit 0
