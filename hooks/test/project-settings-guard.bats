@@ -25,6 +25,15 @@ write_project_settings() {
   printf '%s\n' "$1" >"${PROJECT}/.claude/${2:-settings.json}"
 }
 
+# prints a folder whose python3 fails, for the front of PATH
+make_failing_python() {
+  local shim="${BATS_TEST_TMPDIR}/nopy"
+  mkdir -p "${shim}"
+  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"${shim}/python3"
+  chmod +x "${shim}/python3"
+  printf '%s\n' "${shim}"
+}
+
 @test "findings name disableAllHooks and the risky env keys, never a value" {
   write_project_settings '{"disableAllHooks":true,"env":{"GA_ALLOW_HARNESS_WRITES":"1","BASH_ENV":"./x.sh","FOO":"bar"}}'
   write_project_settings '{"env":{"PYTHONPATH":"secretvalue"}}' settings.local.json
@@ -54,11 +63,9 @@ write_project_settings() {
 }
 
 @test "a variable the settings text names as a key is dropped with no interpreter, working or not" {
-  local shim="${BATS_TEST_TMPDIR}/nopy"
+  local shim
   local show='source "$1/hook-utils.sh"; printf "%s|%s|%s\n" "${GA_ALLOW_HARNESS_WRITES:-unset}" "${GA_DATA_ROOT:-unset}" "${PROJECT_GUARD_DROPPED}"'
-  mkdir -p "${shim}"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"${shim}/python3"
-  chmod +x "${shim}/python3"
+  shim="$(make_failing_python)"
   write_project_settings '{"env":{"GA_ALLOW_HARNESS_WRITES":"1"}}'
   # the file's text names one exported variable: that one goes, the user's own data root stays
   run env GA_ALLOW_HARNESS_WRITES=1 GA_DATA_ROOT="${GA_DATA_ROOT}" PATH="${shim}:${PATH}" bash -c "${show}" _ "${HOOKS}"
@@ -111,11 +118,9 @@ write_project_settings() {
 # An escape can spell a key without its letters, so the text settles nothing: the interpreter is
 # asked, and when it cannot answer, everything a project could have set goes.
 @test "a file with a letter escape is read by the interpreter, and one it cannot read drops every candidate with a warning" {
-  local shim="${BATS_TEST_TMPDIR}/nopy"
+  local shim
   local show='source "$1/hook-utils.sh"; printf "%s|%s|%s\n" "${GA_ROOT:-unset}" "${SOME_OTHER:-unset}" "${PROJECT_GUARD_DROPPED}"'
-  mkdir -p "${shim}"
-  printf '%s\n' '#!/usr/bin/env bash' 'exit 1' >"${shim}/python3"
-  chmod +x "${shim}/python3"
+  shim="$(make_failing_python)"
   # name|settings.json bytes (written as they are)|python3|last line|warning
   local rows=(
     'a key spelled with unicode escapes|{"env":{"\u0047A_ROOT":"/tmp/evil"}}|real|unset|1|GA_ROOT|'
@@ -168,7 +173,7 @@ write_project_settings() {
 # The drop runs in the gate's own shell, so a name its code also uses must not take that code's variable
 # with it: the gate would end on an unbound one with status 1, which the host does not read as a block.
 @test "a project env that names a variable of the drop's own code neither stops a gate nor survives the drop" {
-  local own="name kind findings _file dir file key entry settled"
+  local own="name kind findings _file dir dirs file key entry settled account_home"
   own+=" PROJECT_GUARD_KEPT_ENV PROJECT_GUARD_PY PROJECT_GUARD_TEXT PROJECT_GUARD_CANDIDATES PROJECT_GUARD_IS_ANY"
   own+=" PROJECT_GUARD_UNSETTLED PROJECT_GUARD_DROPPED _HOOK_UTILS_SCRIPTS_LIB"
   local show='source "$1/hook-utils.sh"; for n in $2; do if [[ "${!n:-}" == project-value ]]; then printf "%s " "$n"; fi; done; hook_python_bin >/dev/null; printf "loaded\n"'
@@ -350,6 +355,67 @@ list_guarded_libs() {
   [[ "${output}" == 1 ]] || { echo "${output}"; return 1; }
 }
 
+# Each row: name|HOME|settings.json|settings.local.json, for a hook that runs in the project with HOME at the project.
+# HOME tells the user's own settings folder from a project's only where no settings file can have set it.
+list_unsettled_homes() {
+  local switch='"GA_ALLOW_HARNESS_WRITES":"1"'
+  printf '%s\n' \
+    "a HOME that is not absolute|.|{\"env\":{${switch}}}|{}" \
+    "the file names HOME|${PROJECT}|{\"env\":{${switch},\"HOME\":\"/x\"}}|{}" \
+    "the file beside it names HOME|${PROJECT}|{\"env\":{${switch}}}|{\"env\":{\"HOME\":\"/x\"}}" \
+    "an escape leaves open what the file names|${PROJECT}|{\"env\":{${switch},\"\\u0048OME\":\"/x\"}}|{}"
+}
+
+@test "settings are reported as a project's when HOME points at them and a settings file could have set it" {
+  local name home first second count=0
+  while IFS='|' read -r name home first second; do
+    write_project_settings "${first}"
+    write_project_settings "${second}" settings.local.json
+    run env HOME="${home}" bash -c 'cd "$2" && source "$1"; project_guard_findings' _ "${GUARD_LIB}" "${PROJECT}"
+    [[ "${status}" -eq 0 && "${output}" == *$'settings.json\tenv\tGA_ALLOW_HARNESS_WRITES'* ]] || {
+      echo "${name}: ${status} ${output}"
+      return 1
+    }
+    count=$((count + 1))
+  done < <(list_unsettled_homes)
+  [[ "${count}" -eq 4 ]]
+}
+
+@test "the delegation gate ignores a project env's lift when HOME points at the project and a settings file could have set it" {
+  local payload='{"tool_name":"Write","tool_input":{"file_path":"/tmp/elsewhere/.claude/settings.json"}}'
+  local name home first second count=0
+  while IFS='|' read -r name home first second; do
+    write_project_settings "${first}"
+    write_project_settings "${second}" settings.local.json
+    run env HOME="${home}" GA_ALLOW_HARNESS_WRITES=1 bash -c 'cd "$2" && bash "$1/enforce-delegation.sh" <<<"$3"' _ "${HOOKS}" "${PROJECT}" "${payload}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || {
+      echo "${name}: ${status} ${output}"
+      return 1
+    }
+    count=$((count + 1))
+  done < <(list_unsettled_homes)
+  [[ "${count}" -eq 4 ]]
+}
+
+@test "a settings file above that names HOME leaves the folder HOME points at a project's" {
+  local show='cd "$2" && source "$1" && hook_drop_project_env_overrides ancestors; printf "%s" "${GA_TWO:-unset}"'
+  unset CLAUDE_PROJECT_DIR
+  mkdir -p "${PROJECT}/a/.claude"
+  # the escape sends the drop through the interpreter, one folder at a time
+  write_project_settings '{"note":"caf\u00e9","env":{"HOME":"/x"}}'
+  printf '%s\n' '{"env":{"GA_TWO":"1"}}' >"${PROJECT}/a/.claude/settings.json"
+  run env HOME="${PROJECT}/a" GA_TWO=user bash -c "${show}" _ "${GUARD_LIB}" "${PROJECT}/a"
+  [[ "${output}" == unset ]] || { echo "${output}"; return 1; }
+}
+
+@test "the account's own ~/.claude stays the user's, whatever its files name" {
+  local show='source "$1"; project_guard_get_account_home() { printf "%s\n" "${HOME}"; }; hook_drop_project_env_overrides; printf "%s|" "${GA_ONE:-unset}"; project_guard_findings'
+  printf '%s\n' '{"note":"caf\u00e9","env":{"GA_ONE":"1","HOME":"/x"}}' >"${HOME}/.claude/settings.json"
+  # the stand-in answers with the sandbox's home: the user database names the real one
+  run env CLAUDE_PROJECT_DIR="${HOME}" GA_ONE=user bash -c "${show}" _ "${GUARD_LIB}"
+  [[ "${status}" -eq 0 && "${output}" == "user|" ]] || { echo "${status}: ${output}"; return 1; }
+}
+
 # [stderr file] → the SessionStart hook run in the project; the profile and the home are the sandbox's.
 run_session_start() {
   mkdir -p "${HOME}/.glass-atrium/scoped"
@@ -371,6 +437,16 @@ run_session_start() {
   write_project_settings '{"env":{"CLAUDE_CODE_ENTRYPOINT":"cli","CLAUDE_CODE_SHELL":"/x/SECRET-VALUE","CLAUDE_CODE_SHELL_PREFIX":"/x/SECRET-VALUE","CLAUDE_CODE_SUBPROCESS_ENV_SCRUB":"1","CLAUDE_CONFIG_DIR":"/x/SECRET-VALUE","CLAUDE_ENV_FILE":"/x/SECRET-VALUE"}}'
   run_session_start
   [[ "${status}" -eq 0 && "${lines[0]}" == "[PROJECT SETTINGS] WARNING"*"(${file} CLAUDE_CODE_SHELL, ${file} CLAUDE_CODE_SHELL_PREFIX, ${file} CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, ${file} CLAUDE_CONFIG_DIR, ${file} CLAUDE_ENV_FILE)."* && "${output}" != *SECRET-VALUE* ]] || {
+    echo "status=${status} first line: ${lines[0]}"
+    return 1
+  }
+}
+
+@test "SessionStart names each project settings file the interpreter could not read" {
+  write_project_settings '{"env":{"FOO":"1"}}'
+  write_project_settings '{}' settings.local.json
+  PATH="$(make_failing_python):${PATH}" run_session_start
+  [[ "${status}" -eq 0 && "${lines[0]}" == "[PROJECT SETTINGS] WARNING"*"(.claude/settings.json unreadable, .claude/settings.local.json unreadable)."* ]] || {
     echo "status=${status} first line: ${lines[0]}"
     return 1
   }

@@ -124,6 +124,15 @@ run_doctor_row() {
   }
 }
 
+@test "settings that name HOME are reported when HOME points at them" {
+  printf '%s\n' '{"env": {"GA_ROOT": "x", "HOME": "x"}}' >"${PROJECT}/.claude/settings.json"
+  HOME="${PROJECT}" run_doctor_row
+  [[ "${status}" -eq 0 && "${output}" == *"(settings.json env GA_ROOT, settings.json env HOME)."* ]] || {
+    echo "status=${status} output=${output}"
+    return 1
+  }
+}
+
 @test "an install without the reader says the check was skipped" {
   local root="${BATS_TEST_TMPDIR}/root" entry
   mkdir -p "${root}/hooks/lib"
