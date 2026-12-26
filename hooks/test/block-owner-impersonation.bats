@@ -400,6 +400,12 @@ passed() {
     'mv "${ROOT}"/data/[fgh]a-* /tmp/x'
     'mv ~/.glass-atrium/data/* /tmp/x'
     'mv "${GA_DATA_ROOT}"/data/[a-z]* /tmp/x'
+    # a root the command does not spell out, with a data folder in it
+    'rm $ROOT/data/*/leases/build'
+    'rm "${ROOT%/}"/data/*/leases/build'
+    'rm "$(print_root)"/data/*/leases/build'
+    'rm ~/.*/data/*/leases/build'
+    'rm "${LINE_ROOT}"/ga-w*/leases/build'
     "python3 -c 'open(\"${dir}/leases/build\", \"w\")'"
     "scripts/ga-wait.sh run build -- rm ${dir}/leases/build"
   )
@@ -416,11 +422,40 @@ passed() {
     'shellcheck "${ROOT}"/scripts/ga-w*'
     'mv data/*.csv out/'
     'python3 load.py data/*'
+    'mv data/g* out/'
+    'rm /srv/data/*/entries/old.json'
+    "sed -i '' 's/a.*b/c/' src/*/entries/*.ts"
     'mv ~/.glass-atrium/data/logs/*.log /tmp/'
     'for f in *; do wc -l "$f"; shfmt -d "$f"; done'
   )
   for command in "${writes[@]}"; do blocked "${command}" owner-trust || return 1; done
   for command in "${reads[@]}"; do passed "${command}" || return 1; done
+}
+
+@test "a glob ahead of a folder called leases or entries passes in another project, and is refused where the harness is named or the call starts below it" {
+  local command harness CALL_CWD base="${BATS_TEST_TMPDIR}"
+  # a data root that is a link to where it lies
+  export GA_DATA_ROOT="${base}/linked"
+  mkdir -p "${base}/repo" "${base}/.glass-atrium/data" "${base}/root/data"
+  ln -s "${base}/root" "${base}/linked"
+  ln -s "${base}/.glass-atrium" "${base}/link"
+  local commands=(
+    'git add packages/*/entries/index.ts'
+    'npx prettier --write src/*/entries/*.ts'
+    'python3 load.py out/*/leases/today.csv'
+    'git add packages/g*/entries/index.ts'
+    'git add data/*/entries/today.json'
+  )
+  for command in "${commands[@]}"; do
+    CALL_CWD="${base}/repo"
+    passed "${command}" || return 1
+    for harness in '~/.glass-atrium/data' '~/.gl*/data' '"${GA_DATA_ROOT}"/data' '$GA_ROOT' "${base}/linked" "${base}/root"; do
+      blocked "cd ${harness} && ${command}" owner-trust || return 1
+    done
+    for CALL_CWD in "${base}/.glass-atrium/data" "${base}/link" "${base}/root/data"; do
+      blocked "${command}" owner-trust || { echo "in ${CALL_CWD}"; return 1; }
+    done
+  done
 }
 
 @test "from inside the waiting line's folder a command that can write is refused, one that only reads or leaves passes" {

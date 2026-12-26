@@ -54,8 +54,10 @@
 # is still spelling: a glob too wide to name the file, a name assembled from parts, and a copy that
 # carries such a file inside a directory are not read, and nothing here makes the three files
 # unwritable. Nor is the lock folder below a folder the command names alone (a find with -delete or a
-# move of the whole data folder), or as a glob behind a cd that starts with less than ga-w and has no
-# leases or entries behind it. Where the three files are used, the port pin and the trust list count only as a regular file of the
+# move of the whole data folder), or as a glob that starts with less than ga-w where nothing names the
+# install or its data root and the call starts outside both: any project may have a folder called data,
+# leases or entries, so rm */leases/x behind a cd to a variable, or below a link to the install, passes.
+# Where the three files are used, the port pin and the trust list count only as a regular file of the
 # user's own that no one else can write (hook_owner_only_file). The verdict gets no such check: its
 # reader looks at the shape of its line and at its stamp, and `glass-atrium doctor` is the
 # authoritative check.
@@ -255,50 +257,73 @@ is_plain_read() {
   return 0
 }
 
-# Whether the call starts inside the waiting line's folder, by its working directory as the host writes it or as it
-# lies: a relative path there names the folder with no word of the command.
+# Whether the call starts inside the waiting line's folder: a relative path there names the folder with no word of the
+# command.
 starts_in_line() {
-  local dirs
-  [[ "${CALL_CWD}" == /* ]] || return 1
-  # shellcheck disable=SC2312  # a folder that is gone is judged as written
-  dirs="${CALL_CWD}"$'\n'"$(cd -- "${CALL_CWD}" 2>/dev/null && pwd -P || true)"
   # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
-  matches_flat '/ga-waiting-line(/|$)' "${dirs}"
+  matches_flat '/ga-waiting-line(/|$)' "${CALL_DIRS}"
+}
+
+# Whether the command or the call's working directory names the install or its data root: by its folder's name, a glob
+# that starts like it, a variable that holds one of them, or the path of the data root, as set or as it lies.
+names_harness() {
+  local text="${FLAT_BARE}"$'\n'"${CALL_DIRS}" root="${HOOK_DATA_DIR:-}"
+  root="${root%/data}"
+  # shellcheck disable=SC2312  # an empty answer is a root that is not there
+  for root in "${root}" "$(cd -- "${root:-/}" 2>/dev/null && pwd -P || true)"; do
+    if [[ "${root}" == /?* && "${text}" == *"${root}"* ]]; then return 0; fi
+  done
+  # shellcheck disable=SC2310  # predicate call; a failed check exits inside matches_flat
+  matches_flat '\.glass|(^|[/[:space:]])\.g(l(as?)?)?[*?[]|(^|[^a-z0-9_])ga_(data_)?root' "${text}"
 }
 
 # Whether a glob of the command can stand for the waiting line's folder. Read are the paths with a glob in them, their
-# slashes joined, part by part; the shell's own matching says which part the folder's name fits.
+# slashes joined, part by part; the shell's own matching says which part the folder's name fits. A $ is left where a
+# ${...} or a $(...) ends ahead of a slash, so that a path behind a value is not read as one from the disk's root.
 names_line_by_glob() {
-  local paths path before i parts
+  local paths path root before i parts
   [[ "${FLAT_BARE}" == *[*?[]* ]] || return 1
-  paths="$(printf '%s\n' "${FLAT_BARE}" | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+  paths="$(printf '%s\n' "${FLAT_BARE}" | LC_ALL=C sed -E -e 's:([$][{][^{}]*)[}]/:\1$/:g' -e 's:[)`]/:$/:g' \
+    | LC_ALL=C tr '[:upper:]' '[:lower:]' \
     | LC_ALL=C tr '[:space:];|&()<>{}=,`' '[\n*]' | LC_ALL=C sed -E -e 's:/(\.?/)+:/:g' -e 's:^\./::' \
     | LC_ALL=C awk '/[*?[]/ && /(^|\/)(data\/[g*?[]|ga-w)|\/(leases|entries)(\/|$)/')" || block_on_internal_error
+  [[ -n "${paths}" ]] || return 1
+  IS_HARNESS_NAMED=0
+  # shellcheck disable=SC2310  # predicate call
+  if names_harness; then IS_HARNESS_NAMED=1; fi
   while IFS= read -r path; do
     IFS=/ read -r -a parts <<<"${path}"
+    root=""
     before=""
     for ((i = 0; i < ${#parts[@]}; i++)); do
       # shellcheck disable=SC2310  # predicate call
-      if is_line_part "${before}" "${parts[i]}" "${parts[i + 1]:-}"; then return 0; fi
+      if is_line_part "${root}" "${before}" "${parts[i]}" "${parts[i + 1]:-}"; then return 0; fi
+      root="${before}"
       before="${parts[i]}"
     done
   done <<<"${paths}"
   return 1
 }
 
-# Whether part $2 of a path, with $1 before it and $3 behind it, is a glob for the waiting line's folder. One the name
-# fits counts ahead of the folder's own parts, directly in a data folder, and as the start of a path when it begins with
-# ga-w. Nothing but wildcards in a data folder counts where the install's root is named: any project may have a data/*.
+# Whether part $3 of a path, with $1 and $2 before it and $4 behind it, is a glob for the waiting line's folder. One
+# that begins with ga-w counts ahead of the folder's own parts, in a data folder and at the start of a path. Any other
+# one the name fits may mean a project's own folder: it counts ahead of those parts and in a data folder where the
+# harness is named. Behind a value that may be its root, only the data folder counts, and there no bare wildcard alone.
 is_line_part() {
-  local LC_ALL=C only_wildcards='^([*?]|\[[^]]*\])+$'
+  local LC_ALL=C only_wildcards='^([*?]|\[[^]]*\])+$' is_ahead=0
   # shellcheck disable=SC2053  # the part is the pattern
-  [[ "$2" == *[*?[]* && ga-waiting-line == $2 ]] || return 1
-  [[ "$3" != leases && "$3" != entries ]] || return 0
-  if [[ "$1" == data ]]; then
-    [[ ! "$2" =~ ${only_wildcards} || "${FLAT_BARE}${CALL_CWD}" == *.glass-atrium* || "${FLAT_BARE}" == *GA_DATA_ROOT* ]]
+  [[ "$3" == *[*?[]* && ga-waiting-line == $3 ]] || return 1
+  if [[ "$4" == leases || "$4" == entries ]]; then is_ahead=1; fi
+  if [[ "$3" == ga-w* ]]; then
+    [[ "${is_ahead}" -eq 1 || "$2" == data || "$2" == "" || "$2" == *\$* ]]
     return
   fi
-  [[ ("$1" == "" || "$1" == \$*) && "$2" == ga-w* ]]
+  # shellcheck disable=SC2053  # the part is the pattern
+  if [[ "${IS_HARNESS_NAMED}" -eq 1 || ("$1" == .* && .glass-atrium == $1) ]]; then
+    [[ "${is_ahead}" -eq 1 || "$2" == data ]]
+    return
+  fi
+  [[ "$1" == *\$* && "$2" == data && ("${is_ahead}" -eq 1 || ! "$3" =~ ${only_wildcards}) ]]
 }
 
 # Refuses the call; the row's name is all that is said about it.
@@ -357,7 +382,12 @@ IS_PLAIN_READ=0
 # shellcheck disable=SC2310  # a predicate — its status 1 is the can-write branch
 if is_plain_read; then IS_PLAIN_READ=1; fi
 if [[ "${IS_PLAIN_READ}" -eq 0 ]]; then
-  CALL_CWD="$(hook_get_field "${INPUT}" "cwd")"
+  # the call's working directory as the host writes it and as it lies; one that is gone is judged as written
+  CALL_DIRS="$(hook_get_field "${INPUT}" "cwd")"
+  if [[ "${CALL_DIRS}" == /* ]]; then
+    # shellcheck disable=SC2312  # an empty answer is the folder that is gone
+    CALL_DIRS+=$'\n'"$(cd -- "${CALL_DIRS}" 2>/dev/null && pwd -P || true)"
+  fi
   # shellcheck disable=SC2310  # predicate calls; a failed check exits inside them
   if starts_in_line || names_line_by_glob; then block_row owner-trust; fi
 fi
