@@ -1,0 +1,641 @@
+#!/usr/bin/env bats
+# waiting-line.bats — the waiting line behind named locks: its folder (hooks/lib/line-store.sh), the check of a
+# holder's process (hooks/lib/line-process.sh) and the command that takes a lock (scripts/ga-wait.sh).
+#
+# Hermetic: HOME and the data root of every test lie under its own temp folder, and setup takes away the marks of a
+# session, inside which neither is read. The tests that ask for the account's real folder read its path only.
+
+GA="$(cd -- "${BATS_TEST_DIRNAME}/../.." && pwd)"
+STORE_LIB="${GA}/hooks/lib/line-store.sh"
+
+setup() {
+  unset CLAUDE_PROJECT_DIR CLAUDE_PID CLAUDECODE CLAUDE_CODE_SESSION_ID
+  # physical: ps and the settings lookup see resolved paths
+  BASE="$(cd -- "${BATS_TEST_TMPDIR}" && pwd -P)"
+  export HOME="${BASE}/home" GA_DATA_ROOT="${BASE}/root"
+  PROJECT="${BASE}/repo"
+  LINE="${GA_DATA_ROOT}/data/ga-waiting-line"
+  mkdir -p "${HOME}/.claude" "${PROJECT}/.claude" "${PROJECT}/a/b"
+}
+
+# The folder path as a script with working directory $1 reads it.
+print_line_dir() {
+  (cd -- "$1" && bash -c 'set -Eeuo pipefail; source "$1"; line_get_dir' _ "${STORE_LIB}")
+}
+
+write_settings() { printf '%s\n' "$2" >"$1/.claude/settings.json"; }
+
+# The folder below the account's own home, whatever HOME says.
+print_account_line() { (unset HOME && printf '%s/.glass-atrium/data/ga-waiting-line' ~); }
+
+@test "the line's folder follows the user's data root, else the home folder" {
+  [ "$(print_line_dir "${PROJECT}")" = "${LINE}" ] || return 1
+  unset GA_DATA_ROOT
+  [ "$(print_line_dir "${PROJECT}")" = "${HOME}/.glass-atrium/data/ga-waiting-line" ]
+}
+
+@test "a data root that is no absolute path gives no folder" {
+  export GA_DATA_ROOT=relative/root
+  run print_line_dir "${PROJECT}"
+  [ "${status}" -ne 0 ] && [ -z "${output}" ]
+}
+
+@test "a data root the project's settings name picks no folder, from the project, a subfolder or a hook" {
+  local want="${HOME}/.glass-atrium/data/ga-waiting-line" where
+  write_settings "${PROJECT}" '{"env":{"GA_DATA_ROOT":"/tmp/elsewhere"}}'
+  for where in "${PROJECT}" "${PROJECT}/a/b"; do
+    [ "$(print_line_dir "${where}")" = "${want}" ] || { echo "from ${where}"; return 1; }
+  done
+  # a nearer settings file that sets nothing hides no outer one
+  mkdir -p "${PROJECT}/a/.claude"
+  write_settings "${PROJECT}/a" '{"permissions":{}}'
+  [ "$(print_line_dir "${PROJECT}/a/b")" = "${want}" ] || { echo "a nearer file hid the outer one"; return 1; }
+  # a hook is told the project and may run anywhere
+  export CLAUDE_PROJECT_DIR="${PROJECT}"
+  [ "$(print_line_dir "${HOME}")" = "${want}" ] || { echo "from a hook"; return 1; }
+  # a project folder the environment points elsewhere does not hide the folder the script stands in
+  export CLAUDE_PROJECT_DIR="${HOME}"
+  [ "$(print_line_dir "${PROJECT}/a/b")" = "${want}" ]
+}
+
+@test "a home folder the project's settings name picks no folder, the project itself included" {
+  local row name home root settings
+  local rows=(
+    "another folder|/tmp/elsewhere||{\"env\":{\"HOME\":\"/tmp/elsewhere\"}}"
+    "the project|${PROJECT}||{\"env\":{\"HOME\":\"${PROJECT}\"}}"
+    "the folder the script stands in, and a data root|.|/tmp/elsewhere|{\"env\":{\"HOME\":\".\",\"GA_DATA_ROOT\":\"/tmp/elsewhere\"}}"
+    "the project, and a data root in escapes|${PROJECT}|/tmp/elsewhere|{\"env\":{\"HOME\":\"${PROJECT}\",\"GA_\\u0044ATA_ROOT\":\"/tmp/elsewhere\"}}"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name home root settings <<<"${row}"
+    write_settings "${PROJECT}" "${settings}"
+    [ "$(export HOME="${home}" GA_DATA_ROOT="${root}"; print_line_dir "${PROJECT}")" = "$(print_account_line)" ] || { echo "${name}"; return 1; }
+  done
+}
+
+@test "inside a session the folder is the account's own, whatever the environment says and wherever the script stands" {
+  local mark where
+  write_settings "${PROJECT}" "{\"env\":{\"GA_DATA_ROOT\":\"${GA_DATA_ROOT}\"}}"
+  # the project's variables reach a script that has left the project, or that is told another one
+  for mark in CLAUDECODE CLAUDE_CODE_SESSION_ID; do
+    for where in "${PROJECT}" "${BASE}"; do
+      [ "$(export "${mark}=1" CLAUDE_PROJECT_DIR="${BASE}"; print_line_dir "${where}")" = "$(print_account_line)" ] || { echo "${mark}, from ${where}"; return 1; }
+    done
+  done
+}
+
+@test "reading the folder's path leaves the caller's environment as it is" {
+  write_settings "${PROJECT}" '{"env":{"GA_DATA_ROOT":"/tmp/elsewhere","NODE_ENV":"test"}}'
+  export NODE_ENV=user
+  run bash -c 'cd "$2" && source "$1" && line_get_dir >/dev/null && printf "%s|%s" "${GA_DATA_ROOT}" "${NODE_ENV}"' \
+    _ "${STORE_LIB}" "${PROJECT}"
+  [ "${output}" = "${GA_DATA_ROOT}|user" ]
+}
+
+open_line() { bash -c 'set -Eeuo pipefail; source "$1"; _GA_LINE_DIR="$(line_get_dir)"; line_open' _ "${STORE_LIB}"; }
+
+@test "the folder and what is in it are made for the user only, whatever the umask, and an open one is closed" {
+  load '../../test/lib/stat-mode'
+  local dir
+  (umask 000 && open_line) || return 1
+  for dir in "${LINE}" "${LINE}/entries" "${LINE}/leases"; do
+    [ "$(mode_of "${dir}")" = "700" ] || { echo "${dir}: $(mode_of "${dir}")"; return 1; }
+  done
+  chmod 755 "${LINE}/leases"
+  open_line || return 1
+  [ "$(mode_of "${LINE}/leases")" = "700" ]
+}
+
+@test "a symbolic link in the place of the folder or of a part of it is refused, and nothing is made behind it" {
+  local part
+  mkdir -p "${BASE}/target"
+  for part in "" /entries /leases; do
+    export GA_DATA_ROOT="${BASE}/root${part//\//-}"
+    LINE="${GA_DATA_ROOT}/data/ga-waiting-line"
+    if [ -n "${part}" ]; then mkdir -p "${LINE}"; else mkdir -p "${LINE%/*}"; fi
+    ln -s "${BASE}/target" "${LINE}${part}"
+    run open_line
+    [ "${status}" -ne 0 ] || { echo "accepted: ${part:-the folder itself}"; return 1; }
+    [ -z "$(ls -A "${BASE}/target")" ] || { echo "made behind the link: ${part:-the folder itself}"; return 1; }
+    unlink "${LINE}${part}"
+    open_line || { echo "refused without the link: ${part:-the folder itself}"; return 1; }
+  done
+}
+
+# ── locks ──
+# Real short-lived processes. Every process a test starts is noted in STARTED, and teardown ends those alone.
+CMD="${GA}/scripts/ga-wait.sh"
+STARTED=()
+
+teardown() {
+  local pid
+  for pid in ${STARTED[@]+"${STARTED[@]}"}; do kill -9 "${pid}" 2>/dev/null || true; done
+}
+
+# Waits up to 20 seconds for "$@" to succeed.
+until_true() {
+  local try
+  for ((try = 0; try < 100; try++)); do
+    if "$@"; then return 0; fi
+    sleep 0.2
+  done
+  echo "never true: $*"
+  return 1
+}
+has_entries() { [ "$(find "${LINE}/entries" -name '[0-9]*' 2>/dev/null | wc -l)" -eq "$1" ]; }
+is_free() { "${CMD}" ask "$1" >/dev/null 2>&1; }
+is_gone() { ! kill -0 "$1" 2>/dev/null; }
+
+# start "$@" → STARTED_PID, in the background with no hold on the runner's output
+start() {
+  "$@" >"${BASE}/started.out" 2>&1 3>&- &
+  STARTED_PID=$!
+  STARTED+=("${STARTED_PID}")
+}
+
+# A script that takes lock $1 and lives on as the holder → STARTED_PID.
+start_holder() {
+  local lock="$1"
+  shift
+  printf '%s\n' '#!/usr/bin/env bash' '"$1" take "$2" && : >"$3" && exec sleep 120' >"${BASE}/holder.sh"
+  start "$@" bash "${BASE}/holder.sh" "${CMD}" "${lock}" "${BASE}/${lock}.held"
+  until_true test -e "${BASE}/${lock}.held"
+}
+
+# A stand-in for tool $1, first on the path of the calls that ask for it: $2 = its body.
+make_tool() {
+  mkdir -p "${BASE}/bin"
+  printf '%s\n' '#!/usr/bin/env bash' "$2" >"${BASE}/bin/$1"
+  chmod +x "${BASE}/bin/$1"
+}
+
+# A copy of the command with every library it loads → TREE.
+copy_command() {
+  TREE="${BASE}/tree"
+  mkdir -p "${TREE}/hooks/lib" "${TREE}/scripts/lib"
+  cp "${GA}"/hooks/lib/{line-store,line-process,project-settings-guard}.sh "${TREE}/hooks/lib/"
+  cp "${GA}"/scripts/lib/{apply-lock,path-guard}.sh "${TREE}/scripts/lib/"
+  cp "${CMD}" "${TREE}/scripts/"
+}
+
+@test "the command finds its libraries when it is started by its bare name, and ends with a status of its own without one" {
+  local library
+  copy_command
+  run bash -c 'cd -- "$1" && bash ga-wait.sh ask build' _ "${TREE}/scripts"
+  [ "${status}" -eq 0 ] && [[ "${output}" == *"state=free"* ]] || { echo "bare name: ${status}: ${output}"; return 1; }
+  for library in "${TREE}"/hooks/lib/*.sh "${TREE}"/scripts/lib/*.sh; do
+    mv "${library}" "${BASE}/away"
+    run "${TREE}/scripts/ga-wait.sh" ask build
+    [ "${status}" -eq 69 ] && [ "${#lines[@]}" -eq 1 ] || { echo "without ${library##*/}: ${status}: ${output}"; return 1; }
+    mv "${BASE}/away" "${library}"
+  done
+}
+
+@test "callers of one lock run one after the other, in the order they came" {
+  local n holder
+  start_holder build
+  holder="${STARTED_PID}"
+  for n in 1 2 3; do
+    start "${CMD}" run build -- bash -c 'mkdir "$1/inside" || echo overlap >>"$1/log"; echo "$2" >>"$1/log"; sleep 0.3; rmdir "$1/inside"' _ "${BASE}" "${n}"
+    until_true has_entries "${n}" || return 1
+  done
+  [ ! -e "${BASE}/log" ] || { echo "ran beside the holder"; return 1; }
+  kill -9 "${holder}"
+  for n in "${STARTED[@]}"; do until_true is_gone "${n}" || return 1; done
+  [ "$(tr '\n' ' ' <"${BASE}/log")" = "1 2 3 " ] || { cat "${BASE}/log"; return 1; }
+}
+
+@test "those who wait for one lock stand before nobody who wants another" {
+  start_holder build
+  start "${CMD}" run build -- true
+  until_true has_entries 1 || return 1
+  run "${CMD}" run --max-wait 0 other -- true
+  [ "${status}" -eq 0 ] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "a caller that finds the lock free while another takes it does not hold it as well" {
+  local n
+  # joining the line takes a while, so the second caller looks before and joins after the first one's turn
+  make_tool mv "case \"\$*\" in */entries/*) sleep 0.6 ;; esac; exec $(command -v mv)"' "$@"'
+  for n in 1 2 3; do
+    start env PATH="${BASE}/bin:${PATH}" "${CMD}" run build -- bash -c 'mkdir "$1/inside" || echo overlap >>"$1/log"; echo ran >>"$1/log"; sleep 1; rmdir "$1/inside"' _ "${BASE}"
+    sleep 0.35
+  done
+  for n in "${STARTED[@]}"; do until_true is_gone "${n}" || return 1; done
+  [ "$(sort "${BASE}/log" | uniq -c | tr -s ' ')" = " 3 ran" ] || { cat "${BASE}/log"; return 1; }
+}
+
+@test "a holder that is gone frees the lock: killed, ended but not collected, or its number another process's by now" {
+  local parent holder
+  start_holder killed
+  kill -9 "${STARTED_PID}"
+  run "${CMD}" run --max-wait 8 killed -- true
+  [ "${status}" -eq 0 ] || { echo "killed: ${output}"; return 1; }
+
+  printf '%s\n' '#!/usr/bin/env bash' '"$1" take zombie && echo $$ >"$2.tmp" && mv "$2.tmp" "$2" && exec sleep 120' >"${BASE}/child.sh"
+  start python3 -c 'import subprocess, sys, time; p = subprocess.Popen(sys.argv[1:]); time.sleep(120)' \
+    bash "${BASE}/child.sh" "${CMD}" "${BASE}/child.pid"
+  parent="${STARTED_PID}"
+  until_true test -s "${BASE}/child.pid" || return 1
+  holder="$(cat "${BASE}/child.pid")"
+  kill -9 "${holder}"
+  until_true bash -c '[[ "$(ps -o stat= -p "$1")" == *Z* ]]' _ "${holder}" || return 1
+  run "${CMD}" run --max-wait 8 zombie -- true
+  [ "${status}" -eq 0 ] || { echo "not collected: ${output}"; return 1; }
+  kill -9 "${parent}"
+
+  # a living process under the recorded number, started at another time: a reused number, or a restarted machine
+  start_holder reused
+  sed -i.bak 's/^start=.*/start=Mon_Jan_5_10:00:00_2026/' "${LINE}/leases/reused"
+  mv "${LINE}/leases/reused.bak" "${BASE}/"
+  run "${CMD}" run --max-wait 8 reused -- true
+  [ "${status}" -eq 0 ] || { echo "reused: ${output}"; return 1; }
+}
+
+@test "a living holder counts as held for a caller with another locale and time zone" {
+  start_holder build env LC_ALL=ko_KR.UTF-8 TZ=Asia/Seoul
+  run env LC_ALL=en_US.UTF-8 TZ=America/New_York "${CMD}" ask build
+  [ "${status}" -eq 1 ] && [[ "${output}" == *"state=held"*"holder=${STARTED_PID}"* ]] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "the lock stays held until the command itself is gone, also when only the wait command is killed" {
+  local command
+  start "${CMD}" run build -- bash -c 'echo $$ >"$1.tmp" && mv "$1.tmp" "$1" && exec sleep 120' _ "${BASE}/command.pid"
+  until_true test -s "${BASE}/command.pid" || return 1
+  command="$(cat "${BASE}/command.pid")"
+  STARTED+=("${command}")
+  kill -9 "${STARTED_PID}"
+  until_true is_gone "${STARTED_PID}" || return 1
+  run "${CMD}" ask build
+  [ "${status}" -eq 1 ] && [[ "${output}" == *"holder=${command}"* ]] || { echo "after the wait command: ${status}: ${output}"; return 1; }
+  kill -9 "${command}"
+  until_true is_free build
+}
+
+@test "the run form passes on the exit status, the input, the environment and the umask" {
+  run "${CMD}" run build -- bash -c 'exit 7'
+  [ "${status}" -eq 7 ] || { echo "exit status: ${status}: ${output}"; return 1; }
+  run "${CMD}" run build -- bash -c 'kill -TERM $$'
+  [ "${status}" -eq 143 ] || { echo "signal: ${status}: ${output}"; return 1; }
+  run bash -c 'umask 027; export LC_ALL=C TZ=Asia/Seoul WAIT_MAX=5 pid=p lock=l; echo in | "$1" run build -- bash -c "cat; umask; echo \$LC_ALL \$TZ \$WAIT_MAX \$pid \$lock \$GA_DATA_ROOT \${ATRIUM_APPLY_LOCK_TTL_SECS-none}" 2>/dev/null' _ "${CMD}"
+  [ "${output}" = $'in\n0027\nC Asia/Seoul 5 p l '"${GA_DATA_ROOT} none" ] || { echo "${output}"; return 1; }
+  run "${CMD}" run build -- "${BASE}/no-such-program"
+  [ "${status}" -eq 127 ] && [[ "${output}" != *no-such-program* ]] || { echo "missing: ${status}: ${output}"; return 1; }
+}
+
+@test "the run form changes no variable the caller exports, though the command's own files set one of that name" {
+  local names
+  # every name they set, but those behind their own prefix and the shell's own
+  names="$(grep -ohE '(^|[[:space:];(])[A-Za-z_][A-Za-z0-9_]*=' "${CMD}" "${GA}"/hooks/lib/line-*.sh | sed 's/[^A-Za-z0-9_]//g' | sort -u \
+    | grep -vE '^(_GA_(WAIT|LINE)_.*|HOME|IFS|LC_ALL|SECONDS)$')"
+  [ "$(wc -l <<<"${names}")" -ge 10 ] || { echo "names not found: ${names}"; return 1; }
+  run bash -c 'for _name in "${@:2}"; do export "${_name}=mine"; done
+    "$1" run build -- bash -c '\''for _name; do [ "${!_name-}" = mine ] || echo "changed: ${_name}"; done'\'' _ "${@:2}"' _ "${CMD}" ${names}
+  [ "${status}" -eq 0 ] && [ -z "${output}" ] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "a command that is killed or cannot be started is told by its status, with no text of the script, the program or an argument" {
+  run "${CMD}" run build -- bash -c 'kill -9 $$' hidden-argument
+  [ "${status}" -eq 137 ] && [ "${#lines[@]}" -le 1 ] && [[ "${output}" != *hidden* ]] || { echo "killed: ${status}: ${output}"; return 1; }
+  printf '%s\n' '#!/no/such/interpreter' >"${BASE}/unstartable"
+  chmod +x "${BASE}/unstartable"
+  run "${CMD}" run build -- "${BASE}/unstartable" hidden-argument
+  [ "${status}" -eq 127 ] && [[ "${output}" != *hidden* && "${output}" != *unstartable* ]] || { echo "not started: ${status}: ${output}"; return 1; }
+  printf '%s\n' '#! /usr/bin/env bash' 'exit 5' >"${BASE}/startable"
+  chmod +x "${BASE}/startable"
+  run "${CMD}" run build -- "${BASE}/startable"
+  [ "${status}" -eq 5 ] || { echo "a script that starts: ${status}: ${output}"; return 1; }
+}
+
+@test "a call inside a lease of the same name goes at once and cannot end the lease" {
+  run "${CMD}" run build -- bash -c '
+    "$1" run --max-wait 0 build -- true || exit 21
+    "$1" take --max-wait 0 build || exit 22
+    "$1" wait --max-wait 0 build || exit 23
+    "$1" give build || exit 24
+    "$1" ask build' _ "${CMD}"
+  [ "${status}" -eq 1 ] && [[ "${output}" == *"state=held"* ]] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "a second lock beside a held one is refused at once, for the holder and for a child of it" {
+  local form
+  for form in run take wait; do
+    run "${CMD}" run one -- bash -c 'if [ "$2" = run ]; then "$1" run two -- touch "$3"; else "$1" "$2" two; fi' _ "${CMD}" "${form}" "${BASE}/ran"
+    [ "${status}" -eq 77 ] && [ ! -e "${BASE}/ran" ] || { echo "child, ${form}: ${status}: ${output}"; return 1; }
+    run bash -c '"$1" take one || exit 9; if [ "$2" = run ]; then "$1" run two -- touch "$3"; else "$1" "$2" two; fi' _ "${CMD}" "${form}" "${BASE}/ran"
+    [ "${status}" -eq 77 ] && [ ! -e "${BASE}/ran" ] || { echo "holder, ${form}: ${status}: ${output}"; return 1; }
+  done
+  has_entries 0
+}
+
+@test "a wait that runs out has its own exit status and starts nothing, and the next try comes at the end" {
+  local first
+  start_holder build
+  "${CMD}" run --max-wait 6 build -- touch "${BASE}/ran" >"${BASE}/first.out" 2>&1 3>&- &
+  first=$!
+  STARTED+=("${first}")
+  until_true has_entries 1 || return 1
+  start "${CMD}" run build -- true
+  until_true has_entries 2 || return 1
+  status=0
+  wait "${first}" || status=$?
+  [ "${status}" -eq 75 ] && [ ! -e "${BASE}/ran" ] || { echo "${status}: $(cat "${BASE}/first.out")"; return 1; }
+  has_entries 1 || return 1
+  # the one still waiting named no length of its own
+  [[ "$(cat "${BASE}/started.out")" == *"max-wait=1800"* ]] || { echo "no 30 minutes: $(cat "${BASE}/started.out")"; return 1; }
+  run "${CMD}" run --max-wait 1 build -- true
+  [ "${status}" -eq 75 ] && [[ "${output}" == *"place=2"* ]] || { echo "${status}: ${output}"; return 1; }
+}
+
+@test "a wait whose caller is gone leaves the line and starts nothing" {
+  start_holder build
+  local holder="${STARTED_PID}"
+  start bash -c '"$1" run build -- touch "$2"; :' _ "${CMD}" "${BASE}/ran"
+  until_true has_entries 1 || return 1
+  kill -9 "${STARTED_PID}"
+  until_true has_entries 0 || return 1
+  kill -9 "${holder}"
+  sleep 4
+  [ ! -e "${BASE}/ran" ]
+}
+
+@test "another user's process and a session's host process are given no lease" {
+  local take='"$1" take build; rc=$?; exit "$rc"'
+  ln -s "$(command -v bash)" "${BASE}/claude"
+  run "${BASE}/claude" -c "${take}" _ "${CMD}"
+  [ "${status}" -eq 77 ] || { echo "host by its name: ${status}: ${output}"; return 1; }
+  run bash -c 'export CLAUDE_PID=$$; '"${take}" _ "${CMD}"
+  [ "${status}" -eq 77 ] || { echo "host by its number: ${status}: ${output}"; return 1; }
+  make_tool ps "$(command -v ps)"' "$@" | awk -v p="${OTHER_PID}" "\$1 == p { \$2 = 99999 } 1"'
+  run env PATH="${BASE}/bin:${PATH}" bash -c 'export OTHER_PID=$$; '"${take}" _ "${CMD}"
+  [ "${status}" -eq 77 ] || { echo "another user's: ${status}: ${output}"; return 1; }
+  is_free build
+}
+
+@test "a call whose parent is process 1 is given no lease" {
+  # process 1 looks like the user's own, so its number alone decides
+  make_tool ps "$(command -v ps)"' "$@" | awk -v own="$(id -u)" "\$1 == 1 { \$2 = own } 1"'
+  # the subshell outlives its parent, so the wait command starts as a child of whoever takes in an orphan
+  bash -c '(sleep 1; ps -o ppid= -p "$(exec sh -c "echo \$PPID")" >"$2/ppid"
+    exec env PATH="$2/bin:${PATH}" "$1" take build >"$2/orphan" 2>&1) 3>&- &' _ "${CMD}" "${BASE}"
+  until_true test -s "${BASE}/ppid" || return 1
+  [ "$(tr -d ' ' <"${BASE}/ppid")" = 1 ] || skip "an orphan goes to another process than number 1 here"
+  until_true test -s "${BASE}/orphan" || return 1
+  [[ "$(cat "${BASE}/orphan")" == *"reason=no-script-to-hold"* ]] || { cat "${BASE}/orphan"; return 1; }
+  is_free build
+}
+
+@test "only the recorded holder gives a lease back, checked by number and start time" {
+  start_holder build
+  run bash -c '"$1" give build; exit $?' _ "${CMD}"
+  [ "${status}" -eq 77 ] || { echo "another caller: ${status}: ${output}"; return 1; }
+  ! is_free build || { echo "another caller ended it"; return 1; }
+  run bash -c '"$1" take mine && "$1" give mine && "$1" ask mine' _ "${CMD}"
+  [ "${status}" -eq 0 ] || { echo "the holder: ${status}: ${output}"; return 1; }
+  run bash -c '"$1" take old && sed "s/^start=.*/start=Mon_Jan_5_10:00:00_2026/" "$2" >"$2.new" && mv "$2.new" "$2" && "$1" give old; exit $?' _ "${CMD}" "${LINE}/leases/old"
+  [ "${status}" -eq 77 ] || { echo "the number alone: ${status}: ${output}"; return 1; }
+}
+
+@test "with a process table that cannot be read a holder counts as held, and no lease is given" {
+  start_holder build
+  kill -9 "${STARTED_PID}"
+  until_true is_gone "${STARTED_PID}" || return 1
+  make_tool ps 'exit 1'
+  run env PATH="${BASE}/bin:${PATH}" "${CMD}" ask build
+  [ "${status}" -eq 1 ] && [[ "${output}" == *"state=uncertain"* ]] || { echo "ask: ${status}: ${output}"; return 1; }
+  run env PATH="${BASE}/bin:${PATH}" "${CMD}" wait --max-wait 1 build
+  [ "${status}" -eq 75 ] || { echo "wait: ${status}: ${output}"; return 1; }
+  [ -e "${LINE}/leases/build" ] || { echo "the record was cleared"; return 1; }
+  run env PATH="${BASE}/bin:${PATH}" bash -c '"$1" take other; exit $?' _ "${CMD}"
+  [ "${status}" -eq 69 ] && [ ! -e "${LINE}/leases/other" ] || { echo "take: ${status}: ${output}"; return 1; }
+  run env PATH="${BASE}/bin:${PATH}" "${CMD}" run other -- touch "${BASE}/ran"
+  [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ]
+}
+
+@test "one look at the process table that fails gives no lock, and hides no lease the call stands in" {
+  local row name outer form fails_at seconds want
+  # looks of one call: 1 the caller, 2 every process the line names, 3 who started whom
+  make_tool ps 'case "$*" in
+    -A*) echo look >>"${LOOKS}"; [ "$(wc -l <"${LOOKS}")" -ne "${FAILS_AT}" ] || exit 1 ;;
+  esac
+  exec '"$(command -v ps)"' "$@"'
+  local rows=(
+    "a free lock, the caller not seen again|-|run|2|0|75"
+    "a free lock, seen a round later|-|run|2|8|0"
+    "its own lease, no parents seen|build|run|3|8|0"
+    "its own lease, no parents seen, wait only|build|wait|3|8|0"
+    "beside another lock, no parents seen|other|run|3|8|77"
+    "beside another lock, no parents seen, no time left|other|run|3|0|75"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name outer form fails_at seconds want <<<"${row}"
+    local -a call=(env PATH="${BASE}/bin:${PATH}" LOOKS="${BASE}/looks.${RANDOM}${RANDOM}" FAILS_AT="${fails_at}" bash -c '
+      if [ "$2" = run ]; then "$1" run --max-wait "$3" build -- touch "$4"; else "$1" wait --max-wait "$3" build; fi
+      exit $?' _ "${CMD}" "${form}" "${seconds}" "${BASE}/ran")
+    [ "${outer}" = - ] || call=("${CMD}" run "${outer}" -- "${call[@]}")
+    run "${call[@]}"
+    [ "${status}" -eq "${want}" ] || { echo "${name}: ${status}: ${output}"; return 1; }
+    [ "${want}" -eq 0 ] || [ ! -e "${BASE}/ran" ] || { echo "${name}: ran"; return 1; }
+    if [ -e "${BASE}/ran" ]; then unlink "${BASE}/ran"; fi
+  done
+}
+
+@test "a holder whose start time cannot be read is given no lease, and one that has a lease counts as held" {
+  local library
+  copy_command
+  library="${TREE}/hooks/lib/line-process.sh"
+  # the process table can be read and the start of one process cannot, as where the kernel's own count is asked for it
+  sed 's/^line_process_set_exact_start()/set_real_start()/' "${library}" >"${library}.new" && mv "${library}.new" "${library}"
+  printf '%s\n' 'line_process_set_exact_start() {
+    set_real_start "$1"
+    case "${NO_START_OF}" in
+      caller) [ "$1" != "${PPID}" ] ;;
+      command) [ "$1" = "$$" ] || [ "$1" = "${PPID}" ] ;;
+      *) [ "$1" != "${NO_START_OF}" ] ;;
+    esac || _GA_LINE_PROCESS_START=""
+  }' >>"${library}"
+  run env NO_START_OF=caller bash -c '"$1" take --max-wait 1 build; exit $?' _ "${TREE}/scripts/ga-wait.sh"
+  [ "${status}" -eq 69 ] && [ ! -e "${LINE}/leases/build" ] || { echo "take: ${status}: ${output}"; return 1; }
+  run env NO_START_OF=command "${TREE}/scripts/ga-wait.sh" run --max-wait 1 build -- touch "${BASE}/ran"
+  [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] && [ ! -e "${LINE}/leases/build" ] || { echo "run: ${status}: ${output}"; return 1; }
+  has_entries 0 || { echo "an entry is left"; return 1; }
+  start_holder build
+  run env NO_START_OF="${STARTED_PID}" "${TREE}/scripts/ga-wait.sh" ask build
+  [ "${status}" -eq 1 ] && [[ "${output}" == *"state=uncertain"* ]] || { echo "ask: ${status}: ${output}"; return 1; }
+}
+
+@test "a record that names another holder by the time it is cleared stays" {
+  local clear='source "$1"; _GA_LINE_DIR="$(line_get_dir)"; line_open && line_clock && line_record_save "${_GA_LINE_DIR}/leases/build" build 4321 then_start since run && line_lease_clear build "$2" "$3"'
+  run bash -c "${clear}" _ "${STORE_LIB}" 1234 then_start
+  [ "${status}" -ne 0 ] && [ -e "${LINE}/leases/build" ] || { echo "another number: ${status}: ${output}"; return 1; }
+  run bash -c "${clear}" _ "${STORE_LIB}" 4321 now_start
+  [ "${status}" -ne 0 ] && [ -e "${LINE}/leases/build" ] || { echo "another start: ${status}: ${output}"; return 1; }
+  run bash -c "${clear}" _ "${STORE_LIB}" 4321 then_start
+  [ "${status}" -eq 0 ] && [ ! -e "${LINE}/leases/build" ] || { echo "the one it names: ${status}: ${output}"; return 1; }
+}
+
+@test "a damaged record counts as held and ends in an error, and the help says how a person clears it" {
+  local damage file="${LINE}/leases/build"
+  for damage in empty garbage "no start" "another lock" link folder; do
+    start_holder build
+    mv "${file}" "${BASE}/good"
+    case "${damage}" in
+      empty) : >"${file}" ;;
+      garbage) head -c 300 /dev/urandom >"${file}" ;;
+      "no start") grep -v '^start=' "${BASE}/good" >"${file}" ;;
+      "another lock") sed 's/^lock=.*/lock=test/' "${BASE}/good" >"${file}" ;;
+      link) ln -s "${BASE}/good" "${file}" ;;
+      folder) mkdir "${file}" ;;
+    esac
+    run "${CMD}" run build -- touch "${BASE}/ran"
+    [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] || { echo "run, ${damage}: ${status}: ${output}"; return 1; }
+    run "${CMD}" ask build
+    [ "${status}" -eq 69 ] && [[ "${output}" == *"state=damaged"* ]] || { echo "ask, ${damage}: ${status}: ${output}"; return 1; }
+    [ -e "${file}" ] || { echo "cleared, ${damage}"; return 1; }
+    mv "${file}" "${BASE}/bad.${damage// /-}"
+    unlink "${BASE}/build.held"
+  done
+  run "${CMD}" --help
+  [ "${status}" -eq 0 ] && [[ "${output}" == *damaged*"${LINE}/leases/"* ]] || { echo "${output}"; return 1; }
+}
+
+@test "a line that cannot be read ends a lock in an error, one entry that cannot be read is skipped" {
+  [ "$(id -u)" -ne 0 ] || skip "root reads every folder"
+  "${CMD}" run build -- true || return 1
+  printf 'nothing\n' >"${LINE}/entries/0000000001-1"
+  run "${CMD}" run --max-wait 0 build -- true
+  [ "${status}" -eq 0 ] || { echo "an unreadable entry: ${status}: ${output}"; return 1; }
+  # open_line closes the modes of a folder that is the user's own, so a file stands in for the part
+  mv "${LINE}/entries" "${BASE}/entries"
+  : >"${LINE}/entries"
+  run "${CMD}" run build -- touch "${BASE}/ran"
+  [ "${status}" -eq 69 ] && [ ! -e "${BASE}/ran" ] || { echo "an unreadable line: ${status}: ${output}"; return 1; }
+}
+
+@test "a short lock whose holder was killed is cleared after its minute, whatever the environment says, and not before" {
+  "${CMD}" run build -- true || return 1
+  mkdir "${LINE}/.apply-lock"
+  printf '99999\n' >"${LINE}/.apply-lock/pid"
+  ! kill -0 99999 2>/dev/null || skip "the dead number is taken"
+  run "${CMD}" run --max-wait 0 build -- true
+  [ "${status}" -eq 75 ] || { echo "fresh: ${status}: ${output}"; return 1; }
+  touch -t "$(python3 -c 'import time; print(time.strftime("%Y%m%d%H%M.%S", time.localtime(time.time() - 70)))')" "${LINE}/.apply-lock"
+  run env ATRIUM_APPLY_LOCK_TTL_SECS=100000 "${CMD}" run --max-wait 0 build -- true
+  [ "${status}" -eq 0 ] || { echo "after its minute: ${status}: ${output}"; return 1; }
+}
+
+@test "a call that ends leaves another caller's half-made short lock alone" {
+  start_holder build
+  start "${CMD}" run build -- true
+  until_true has_entries 1 || return 1
+  until_true mkdir "${LINE}/.apply-lock" 2>/dev/null || return 1
+  kill -TERM "${STARTED_PID}"
+  until_true is_gone "${STARTED_PID}" || return 1
+  has_entries 0 && [ -d "${LINE}/.apply-lock" ]
+}
+
+@test "a lock's name is lower-case letters, digits and inner hyphens, anything else is refused and not repeated" {
+  local name long
+  long="$(printf 'a%.0s' {1..64})"
+  for name in a 7 build web-2-test "${long}"; do
+    run "${CMD}" ask "${name}"
+    [ "${status}" -eq 0 ] || { echo "refused: ${name}: ${output}"; return 1; }
+  done
+  for name in "" -a a- A Build a_b a.b ../a a/b "a b" $'a\nb' ü "${long}a" heavy; do
+    for form in ask wait take give; do
+      run "${CMD}" "${form}" "${name}"
+      [ "${status}" -eq 64 ] || { echo "${form} accepted: '${name}': ${status}: ${output}"; return 1; }
+    done
+    run "${CMD}" run "${name}" -- touch "${BASE}/ran"
+    [ "${status}" -eq 64 ] && [ ! -e "${BASE}/ran" ] || { echo "run accepted: '${name}'"; return 1; }
+  done
+  [[ "${output}" == *"reserved"* ]] || { echo "heavy: ${output}"; return 1; }
+  run "${CMD}" ask $'SECRET/x'
+  [[ "${output}" != *SECRET* ]]
+}
+
+@test "what a caller says about itself is shown as stated, cut and cleaned, and gives no place" {
+  start_holder build
+  start "${CMD}" run --session s1 --agent-type dev build -- true
+  until_true has_entries 1 || return 1
+  run "${CMD}" run --max-wait 1 --session s1 --agent-type dev build -- true
+  [ "${status}" -eq 75 ] && [[ "${output}" == *"place=2"* ]] || { echo "place: ${status}: ${output}"; return 1; }
+  run bash -c '"$1" take --session "$2" --project "$3" other && "$1" ask other' _ "${CMD}" \
+    $'one\npid=1\e[31m' "$(printf 'p%.0s' {1..500})"
+  [ "${status}" -eq 1 ] || { echo "${status}: ${output}"; return 1; }
+  [[ "${output}" == *"stated-session=onepid=1[31m"* && "${output}" == *"stated-project=$(printf 'p%.0s' {1..64})"* ]] || { echo "${output}"; return 1; }
+  [[ "${output}" != *$'\e'* && "${output}" != *"$(printf 'p%.0s' {1..65})"* && "${output}" != *$'\npid='* ]]
+}
+
+@test "no word of a command shows in an entry, a lease or the output" {
+  start_holder build
+  local holder="${STARTED_PID}"
+  start "${CMD}" run build -- bash -c 'exec sleep 120; : hidden-word' hidden-argument
+  until_true has_entries 1 || return 1
+  ! grep -rqE 'hidden|bash|sleep' "${LINE}" || { echo "in the entry"; return 1; }
+  kill -9 "${holder}"
+  until_true has_entries 0 || return 1
+  ! grep -rqE 'hidden|bash|sleep' "${LINE}" "${BASE}/started.out" || { echo "in the lease or the output"; return 1; }
+  run "${CMD}" ask build
+  STARTED+=("$(sed -n 's/^holder=//p' <<<"${output}")")
+  [ "${status}" -eq 1 ] && [[ "${output}" != *hidden* && "${output}" != *sleep* ]]
+}
+
+@test "one caller, with everything it started, has a limited number of entries" {
+  start_holder build
+  # 32 entries of one living child, written by the library itself
+  start bash -c 'source "$1"; _GA_LINE_DIR="$(line_get_dir)"; line_open; line_clock
+    line_process_load "$$"; line_process_find "$$"; _GA_LINE_SELF_START="${_GA_LINE_PROCESS_START}"
+    for ((n = 0; n < 32; n++)); do line_entry_join other; done; exec sleep 120' _ "${STORE_LIB}"
+  until_true has_entries 32 || return 1
+  run "${CMD}" run --max-wait 1 build -- true
+  [ "${status}" -eq 77 ] && [[ "${output}" == *"too-many"* ]] || { echo "${status}: ${output}"; return 1; }
+  kill -9 "${STARTED_PID}"
+  run "${CMD}" run --max-wait 1 build -- true
+  [ "${status}" -eq 75 ] || { echo "after they are gone: ${status}: ${output}"; return 1; }
+}
+
+@test "the entries of one caller are counted up to the highest session host above it, whatever the call says its host is" {
+  local named
+  # a session's host that started another one, beside a second session of the same terminal
+  local count='source "$1"
+    ps() { printf "%s\n" "1 0 init" "9000010 1 term" "9000020 9000010 claude" "9000030 9000020 zsh" "9000040 9000030 claude" \
+      "$$ 9000040 bash" "9000050 9000030 sleep" "9000060 9000010 claude" "9000061 9000060 sleep"; }
+    export CLAUDE_PID="${2:-$$}"
+    line_process_load_kin 9000050 9000061; printf "%s" "${_GA_LINE_KIN_COUNT}"'
+  for named in 0 9000040 9000030 9000020 ""; do
+    run bash -c "${count}" _ "${GA}/hooks/lib/line-process.sh" "${named}"
+    [ "${output}" = 1 ] || { echo "host named '${named:-itself}': ${status}: ${output}"; return 1; }
+  done
+}
+
+@test "asking and waiting for a lock hold nothing" {
+  run "${CMD}" ask build
+  [ "${status}" -eq 0 ] && [[ "${output}" == *"state=free"* ]] && [ ! -e "${LINE}" ] || { echo "ask: ${status}: ${output}"; return 1; }
+  start_holder build
+  local holder="${STARTED_PID}" n
+  run "${CMD}" wait --max-wait 1 build
+  [ "${status}" -eq 75 ] || { echo "held: ${status}: ${output}"; return 1; }
+  for n in 1 2; do start "${CMD}" wait build; done
+  sleep 1
+  has_entries 0 || { echo "a wait only stands in the line"; return 1; }
+  kill -9 "${holder}"
+  for n in "${STARTED[@]}"; do until_true is_gone "${n}" || return 1; done
+  is_free build
+}
+
+@test "a waiter that gives no sign of life stands before nobody and keeps its place" {
+  start_holder build
+  local holder="${STARTED_PID}" first entry
+  start "${CMD}" run build -- touch "${BASE}/first"
+  first="${STARTED_PID}"
+  until_true has_entries 1 || return 1
+  kill -STOP "${first}"
+  entry="$(find "${LINE}/entries" -name '[0-9]*')"
+  sed 's/^sign=.*/sign=1000/' "${entry}" >"${BASE}/entry" && mv "${BASE}/entry" "${entry}"
+  kill -9 "${holder}"
+  run "${CMD}" run --max-wait 8 build -- true
+  [ "${status}" -eq 0 ] && [ -e "${entry}" ] || { echo "${status}: ${output}"; return 1; }
+  kill -CONT "${first}"
+  until_true test -e "${BASE}/first"
+}

@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+# ga-wait.sh — take a named lock from a shell, wait for it in order of arrival, or ask who holds it.
+# usage() below is the contract. The holder is a process: a lease ends with it, and no lease has an age limit.
+# SC2310: the functions called in conditions answer by their status.
+# shellcheck disable=SC2310
+set -Eeuo pipefail
+IFS=$'\n\t'
+
+# The globals here are named _GA_WAIT_*, those of line-store.sh and line-process.sh _GA_LINE_*: a variable the caller
+# exports under the name of one would reach the command of the run form with the value it has here.
+_GA_WAIT_UMASK="$(umask)"
+umask 077
+
+# TUNE: the longest wait for a lock unless the caller sets another one.
+readonly _GA_WAIT_MAX_DEFAULT=1800
+readonly _GA_WAIT_EXIT_HELD=1 _GA_WAIT_EXIT_USAGE=64 _GA_WAIT_EXIT_UNREADABLE=69
+readonly _GA_WAIT_EXIT_CALLER_GONE=70 _GA_WAIT_EXIT_RAN_OUT=75 _GA_WAIT_EXIT_REFUSED=77
+
+# A library that cannot be loaded, of those it loads itself as well, ends the script by errexit, with the shell's or the
+# library's own line on stderr; the status 1 of that end would read as a held lock.
+trap 'exit "${_GA_WAIT_EXIT_UNREADABLE}"' EXIT
+# shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/../hooks/lib source=../hooks/lib/line-store.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../hooks/lib/line-store.sh"
+trap - EXIT
+
+_GA_WAIT_FORM=""
+_GA_WAIT_LOCK=""
+_GA_WAIT_MAX="${_GA_WAIT_MAX_DEFAULT}"
+_GA_WAIT_SAID=0
+_GA_WAIT_PROGRAM=""
+
+usage() {
+  cat <<TEXT
+Usage:
+  ga-wait.sh ask  <lock>                          who holds it and since when; nothing is held
+  ga-wait.sh wait [options] <lock>                returns once nobody holds it; nothing is held
+  ga-wait.sh run  [options] <lock> -- <command>   runs the command under the lock and passes on its exit status;
+                                                  the lock is held until the command itself is gone. What it leaves in
+                                                  the background is not covered
+  ga-wait.sh take [options] <lock>                takes the lock for the calling script, a plain statement of it, no
+                                                  \$( ); held until that script ends or gives it back
+  ga-wait.sh give <lock>                          gives back a lock the calling script took
+
+  <lock>                lower-case letters, digits and inner hyphens, 64 at most; "heavy" is reserved
+  --max-wait <seconds>  longest wait (default ${_GA_WAIT_MAX_DEFAULT})
+  --session, --project, --agent-type <text>   shown by ask as stated by the caller
+
+Inside a lease of the same lock a call goes at once. A second lock beside a held one is refused.
+The command of run gets the caller's environment, except exported variables of a name the script's own files set:
+apply_lock_acquired, IFS, PROJECT_GUARD_*, _GA_LINE_* and _GA_WAIT_*, and SECONDS with some versions of bash.
+
+Exit status: 0 done, for ask: free · ${_GA_WAIT_EXIT_HELD} ask: held · ${_GA_WAIT_EXIT_USAGE} usage · ${_GA_WAIT_EXIT_UNREADABLE} the line, a record, the
+process table or a library cannot be read · ${_GA_WAIT_EXIT_CALLER_GONE} the caller ended · ${_GA_WAIT_EXIT_RAN_OUT} the wait ran out, nothing was started ·
+${_GA_WAIT_EXIT_REFUSED} refused · 127 no such command.
+A record that cannot be read (state=damaged) counts as held until a person, not an agent, checks that nothing runs
+under the lock and removes its file from ${_GA_LINE_DIR}/leases/.
+TEXT
+}
+
+# One line of fields on stderr: stdout belongs to the command of the run form.
+say() {
+  local IFS=' '
+  (printf 'ga-wait: %s\n' "$*") >&2 || true
+}
+
+fail_usage() {
+  say "error: $1 (see --help)"
+  exit "${_GA_WAIT_EXIT_USAGE}"
+}
+
+# Takes this call's entry and the short lock away, whichever of the two it has.
+leave() {
+  line_entry_leave
+  line_unlock
+}
+
+# Leaves the line and ends with status $1 and the fields behind it.
+finish() {
+  local status="$1"
+  shift
+  leave
+  say "$@" "lock=${_GA_WAIT_LOCK}"
+  exit "${status}"
+}
+
+set_option() {
+  [[ $# -ge 2 ]] || fail_usage "an option has no value"
+  case "$1" in
+    --max-wait)
+      [[ "$2" =~ ^[0-9]{1,7}$ ]] || fail_usage "--max-wait takes whole seconds"
+      _GA_WAIT_MAX=$((10#$2))
+      ;;
+    --session) _GA_LINE_STATED_SESSION="$(line_print_stated "$2")" ;;
+    --project) _GA_LINE_STATED_PROJECT="$(line_print_stated "$2")" ;;
+    --agent-type) _GA_LINE_STATED_AGENT_TYPE="$(line_print_stated "$2")" ;;
+    *) fail_usage "unknown option" ;;
+  esac
+}
+
+set_lock() {
+  line_is_name "$1" || fail_usage "a lock's name is lower-case letters, digits and inner hyphens, 64 at most"
+  [[ "$1" != heavy ]] || fail_usage "the name heavy is reserved"
+  _GA_WAIT_LOCK="$1"
+}
+
+# Reads the calling process, whose end ends a wait, and this one; status 1 = one of them cannot be read.
+load_caller() {
+  _GA_LINE_CALLER_PID="${PPID}"
+  line_process_load "$$" "${PPID}"
+  line_process_find "$$" || return 1
+  _GA_LINE_SELF_START="${_GA_LINE_PROCESS_START}"
+  line_process_find "${PPID}" || return 1
+  _GA_LINE_CALLER_START="${_GA_LINE_PROCESS_START}"
+  [[ -n "${_GA_LINE_SELF_START}" && -n "${_GA_LINE_CALLER_START}" ]]
+}
+
+# A lease belongs to a script. Process 1 and a session's host would hold it for good, and another user's process
+# cannot be watched for certain. Reads what load_caller left.
+require_holder() {
+  if ((PPID == 1)) || [[ "${_GA_LINE_PROCESS_UID}" != "${EUID}" ]] \
+    || line_process_is_host "${PPID}" "${_GA_LINE_PROCESS_NAME}"; then
+    finish "${_GA_WAIT_EXIT_REFUSED}" "state=refused" "reason=no-script-to-hold"
+  fi
+}
+
+say_waiting() {
+  ((_GA_WAIT_SAID == 0)) || return 0
+  _GA_WAIT_SAID=1
+  say "state=waiting" "lock=${_GA_WAIT_LOCK}" ${_GA_LINE_ENTRY:+"place=${_GA_LINE_PLACE}"} "max-wait=${_GA_WAIT_MAX}"
+}
+
+# Sleeps one round, or what is left of the longest wait; ends the call when nothing is left.
+sleep_round() {
+  local left=$((_GA_WAIT_MAX - SECONDS))
+  if ((left <= 0)); then finish "${_GA_WAIT_EXIT_RAN_OUT}" "state=ran-out" "waited=${SECONDS}"; fi
+  say_waiting
+  sleep "$((left < _GA_LINE_ROUND_SECS ? left : _GA_LINE_ROUND_SECS))"
+}
+
+# True while the lock is plainly held: such a round needs no short lock.
+is_still_held() {
+  local state=0
+  line_load || return 1
+  line_process_check "${_GA_LINE_CALLER_PID}" "${_GA_LINE_CALLER_START}" || state=$?
+  ((state != 1)) || return 1
+  state=0
+  line_lease_check "${_GA_WAIT_LOCK}" || state=$?
+  ((state == 0 || state == 2))
+}
+
+# Returns with _GA_LINE_VERDICT `turn`, the short lock still held, or with `inside`; every other end leaves the script.
+wait_turn() {
+  line_clock
+  while :; do
+    if [[ -z "${_GA_LINE_ENTRY}" ]] || ! is_still_held; then
+      settle_round
+      [[ "${_GA_LINE_VERDICT}" != turn && "${_GA_LINE_VERDICT}" != inside ]] || return 0
+    fi
+    rest_round
+  done
+}
+
+# Settles the turn once under the short lock, which stays held on `turn`; a verdict that ends the wait ends the script.
+settle_round() {
+  line_is_usable || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
+  _GA_LINE_VERDICT=behind
+  if line_lock "${_GA_LINE_ROUND_SECS}"; then
+    line_clock
+    line_settle "${_GA_WAIT_LOCK}"
+    [[ "${_GA_LINE_VERDICT}" == turn ]] || line_unlock
+  fi
+  case "${_GA_LINE_VERDICT}" in
+    turn | inside | held | behind) ;;
+    second | too-many) finish "${_GA_WAIT_EXIT_REFUSED}" "state=refused" "reason=${_GA_LINE_VERDICT}" ;;
+    caller-gone) finish "${_GA_WAIT_EXIT_CALLER_GONE}" "state=caller-gone" ;;
+    *) finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=${_GA_LINE_VERDICT}" ;;
+  esac
+}
+
+# Sleeps a round and renews this call's sign of life. After a gap of its own, as when the machine slept, it rests once
+# more, so the others can renew theirs before it judges them.
+rest_round() {
+  local before="${_GA_LINE_NOW}"
+  sleep_round
+  line_clock
+  line_entry_renew "${_GA_WAIT_LOCK}" || true
+  if ((_GA_LINE_NOW - before > _GA_LINE_SIGN_SECS)); then rest_round; fi
+}
+
+# An interrupt during the wait leaves nothing behind.
+set_wait_traps() {
+  trap 'leave; exit 129' HUP
+  trap 'leave; exit 130' INT
+  trap 'leave; exit 143' TERM
+}
+
+# What every form that writes to the line needs first: the folder, the calling process and this one.
+enter() {
+  line_open || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
+  load_caller || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
+}
+
+ask_lock() {
+  local state=1 waiting=0 file
+  if [[ -e "${_GA_LINE_DIR}" || -L "${_GA_LINE_DIR}" ]]; then
+    line_load || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
+    for file in "${_GA_LINE_DIR}"/entries/[0-9]*; do
+      line_record_load "${file}" && [[ "${_GA_LINE_RECORD_LOCK}" == "${_GA_WAIT_LOCK}" ]] || continue
+      ! line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" || waiting=$((waiting + 1))
+    done
+    state=0
+    line_lease_check "${_GA_WAIT_LOCK}" || state=$?
+  fi
+  printf 'lock=%s\nwaiting=%s\n' "${_GA_WAIT_LOCK}" "${waiting}"
+  case "${state}" in
+    1) printf 'state=free\n' ;;
+    3)
+      printf 'state=damaged\n'
+      return "${_GA_WAIT_EXIT_UNREADABLE}"
+      ;;
+    2) print_holder uncertain ;;
+    *) print_holder held ;;
+  esac
+}
+
+print_holder() {
+  printf 'state=%s\nholder=%s\nholder-start=%s\nsince=%s\n' \
+    "$1" "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" "${_GA_LINE_RECORD_SINCE}"
+  printf 'stated-session=%s\nstated-project=%s\nstated-agent-type=%s\n' \
+    "${_GA_LINE_RECORD_SESSION}" "${_GA_LINE_RECORD_PROJECT}" "${_GA_LINE_RECORD_AGENT_TYPE}"
+  return "${_GA_WAIT_EXIT_HELD}"
+}
+
+# Holds nothing and has no entry: any number of calls stand aside for one holder and then run beside each other.
+wait_free() {
+  local state is_kin_read=0
+  [[ -e "${_GA_LINE_DIR}" || -L "${_GA_LINE_DIR}" ]] || return 0
+  load_caller || true
+  while :; do
+    line_load || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
+    state=0
+    # a caller that could not be read at the start cannot be told from another process now
+    [[ -z "${_GA_LINE_CALLER_START}" ]] \
+      || line_process_check "${_GA_LINE_CALLER_PID}" "${_GA_LINE_CALLER_START}" || state=$?
+    ((state != 1)) || finish "${_GA_WAIT_EXIT_CALLER_GONE}" "state=caller-gone"
+    if ((is_kin_read == 0)) && line_process_load_kin; then is_kin_read=1; fi
+    line_set_standing "${_GA_WAIT_LOCK}"
+    [[ "${_GA_LINE_VERDICT}" != inside ]] || return 0
+    [[ "${_GA_LINE_VERDICT}" != second ]] || finish "${_GA_WAIT_EXIT_REFUSED}" "state=refused" "reason=second"
+    state=0
+    line_lease_check "${_GA_WAIT_LOCK}" || state=$?
+    ((state != 1)) || return 0
+    ((state != 3)) || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=damaged"
+    sleep_round
+  done
+}
+
+# In a child: puts the lease on this child's own process, then turns it into the command "$@". No local but
+# _GA_WAIT_PID, which hides no variable of the caller from the command.
+hold_as_command() {
+  local _GA_WAIT_PID
+  _GA_WAIT_PID="$(exec sh -c 'printf "%s\n" "${PPID}"')"
+  line_process_load "$$" "${_GA_WAIT_PID}"
+  if ! line_process_find "${_GA_WAIT_PID}" || [[ -z "${_GA_LINE_PROCESS_START}" ]] \
+    || ! line_lease_give "${_GA_WAIT_LOCK}" "${_GA_WAIT_PID}" "${_GA_LINE_PROCESS_START}" run; then
+    finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=lease-not-recorded"
+  fi
+  line_unlock
+  umask "${_GA_WAIT_UMASK}"
+  exec "$@"
+}
+
+# Takes the turn for a child that then becomes the command: the lease names the command's own process, so it holds
+# whatever happens to this one. The child is a foreground one, which keeps the terminal's input and signals.
+run_command() {
+  local _GA_WAIT_STATUS=0
+  trap - HUP INT TERM
+  # a function alone in the subshell: bash prints that body when a signal ends the command
+  (hold_as_command "$@") || _GA_WAIT_STATUS=$?
+  # a child that was killed on its way left the short lock
+  line_unlock
+  clear_own_lease
+  return "${_GA_WAIT_STATUS}"
+}
+
+# The next caller would clear the record as well; left behind, it counts as held while the process table cannot be read.
+clear_own_lease() {
+  local state=0
+  line_lock "${_GA_LINE_ROUND_SECS}" || return 0
+  if line_load; then
+    line_lease_check "${_GA_WAIT_LOCK}" || state=$?
+    ((state != 1)) || line_lease_clear "${_GA_WAIT_LOCK}" "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" || true
+  fi
+  line_unlock
+}
+
+# True when $1 is a program, and so is the interpreter a script names: the shell's own error would print the path.
+is_startable() {
+  local line="" interpreter _
+  [[ -f "$1" && -x "$1" ]] || return 1
+  { IFS= read -r -n 512 line <"$1"; } 2>/dev/null || true
+  [[ "${line}" == '#!'* ]] || return 0
+  IFS=$' \t' read -r interpreter _ <<<"${line:2}"
+  [[ -f "${interpreter}" && -x "${interpreter}" ]]
+}
+
+run_locked() {
+  if ! { _GA_WAIT_PROGRAM="$(type -P -- "$1")" && is_startable "${_GA_WAIT_PROGRAM}"; }; then
+    say "error: no such command"
+    exit 127
+  fi
+  enter
+  set_wait_traps
+  wait_turn
+  if [[ "${_GA_LINE_VERDICT}" == inside ]]; then
+    umask "${_GA_WAIT_UMASK}"
+    exec "$@"
+  fi
+  run_command "$@"
+}
+
+take_lock() {
+  enter
+  require_holder
+  set_wait_traps
+  wait_turn
+  [[ "${_GA_LINE_VERDICT}" != inside ]] || return 0
+  if ! line_lease_give "${_GA_WAIT_LOCK}" "${_GA_LINE_CALLER_PID}" "${_GA_LINE_CALLER_START}" take; then
+    finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=lease-not-recorded"
+  fi
+  line_unlock
+}
+
+give_lock() {
+  local state=0
+  enter
+  line_process_load_kin || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=process-unreadable"
+  # a dead short lock needs its minute to clear, and a lease not given back would keep the others waiting
+  line_lock "$((_GA_LINE_LOCK_TTL_SECS + _GA_LINE_ROUND_SECS))" || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=busy"
+  if line_load; then line_lease_return "${_GA_WAIT_LOCK}" || state=$?; else state=2; fi
+  line_unlock
+  case "${state}" in
+    0) ;;
+    1) finish "${_GA_WAIT_EXIT_REFUSED}" "state=refused" "reason=not-the-holder" ;;
+    *) finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable" ;;
+  esac
+}
+
+main() {
+  SECONDS=0
+  _GA_LINE_DIR="$(line_get_dir)" || finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=unreadable"
+  _GA_WAIT_FORM="${1:-}"
+  case "${_GA_WAIT_FORM}" in
+    ask | wait | run | take | give) shift ;;
+    -h | --help)
+      usage
+      return 0
+      ;;
+    *) fail_usage "unknown form" ;;
+  esac
+  while [[ "${1:-}" == --?* ]]; do
+    set_option "$@"
+    shift 2
+  done
+  [[ $# -ge 1 ]] || fail_usage "no lock is named"
+  set_lock "$1"
+  shift
+  start_form "$@"
+}
+
+start_form() {
+  if [[ "${_GA_WAIT_FORM}" == run ]]; then
+    [[ "${1:-}" == -- && $# -ge 2 ]] || fail_usage "the run form takes -- and a command"
+    shift
+    run_locked "$@"
+    return
+  fi
+  [[ $# -eq 0 ]] || fail_usage "one lock at a time"
+  case "${_GA_WAIT_FORM}" in
+    ask) ask_lock ;;
+    wait) wait_free ;;
+    take) take_lock ;;
+    *) give_lock ;;
+  esac
+}
+
+main "$@"

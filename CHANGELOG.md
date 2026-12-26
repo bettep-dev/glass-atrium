@@ -13,6 +13,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
+  order of arrival and ask who holds it; agents can read the folder that records
+  the holders but not write it. `--help` lists the forms and exit statuses.
 - A session can ask how loaded this machine is: `scripts/machine-state.sh`
   answers free, busy, full or under strain, with the reason, every reading, free
   disk space and the live agents of all sessions and profiles, as text or with
