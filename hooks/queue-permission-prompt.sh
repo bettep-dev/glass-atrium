@@ -14,10 +14,9 @@ exec >/dev/null 2>&1
 # the loaded files name their tools bare → the system's folders alone; no home → no start-up file of a tool
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=/var/empty
 
-# No variable from a project's settings env reaches this hook: dropped before anything is read.
-# An environment that holds BASH_SOURCE names the folder every load below starts from → only the shell's own, an array,
-# goes on; else no file of the environment's choice is loaded and nothing is reported
+# the shell's own BASH_SOURCE is an array → one from the environment, which would pick the files loaded below, ends here
 [[ "$(declare -p BASH_SOURCE)" == 'declare -a'* ]] || exit 0
+# No variable from a project's settings env reaches this hook: dropped before any other is read.
 # shellcheck source-path=SCRIPTDIR source=lib/project-env-drop.sh
 [[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"
 
