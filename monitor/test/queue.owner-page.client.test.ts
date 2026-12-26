@@ -4822,11 +4822,99 @@ describe("twelve words a sentence", () => {
       item: buildItem({ status, canRemove: true, canResend: status === "unacked", ...buildMisses(3), session: buildSession({ name: "meadow", state: "live", isWaiting: true }) }),
     }))),
     collectText(render("SentOnFromLineQ", { item: buildItem({ sentOn: { fromId: 41, toId: null } }) })),
+    ...(vm.runInContext("Object.values(PROMPT_Q)", screen) as string[]),
   ];
 
   test("every sentence the page renders is twelve words or fewer", () => {
     const texts = strings();
     assert.deepEqual([texts.every((text) => text.length > 0), getLongSentences(texts)], [true, []], JSON.stringify(texts));
+  });
+});
+
+// a local program's claim, answered at the terminal alone → the card shows what the server hands it and offers no answer
+describe("the permission-prompt card", () => {
+  const CLAIM = "Reported by a program on this computer, not verified.";
+  const TERMINAL = "Answer it in the session's terminal.";
+  const textOf = (node: RenderedNode) => collectText(node).replace(/\s+/g, " ").trim();
+  const getCall = (overrides: Record<string, unknown> = {}) => ({ tool: "Bash", summary: "git", isWithheld: false, reportedAt: "2026-11-13T05:12:00.000Z", ...overrides });
+  const promptItem = (facts: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) => buildItem({
+    id: 91, kind: "report", title: "Waiting at a permission prompt", body: "Fixed words of the server.", options: [], recommendedCode: null, askedAt: "2026-11-13T05:12:00.000Z",
+    prompt: { asker: { kind: "main" }, calls: [getCall()], isConfirmed: false, confirmedAt: null, ...facts }, ...overrides,
+  });
+  const renderCard = (item: unknown, props: Record<string, unknown> = {}) => render("SheetBodyQ", { item, draft: {}, onDraft: () => undefined, cliPath: CLI_PATH, ...props });
+  // label → its values, a label with several values keeps them in order
+  const getRows = (tree: RenderedNode) => {
+    const rows: Record<string, string[]> = {};
+    let values: string[] = [];
+    for (const cell of findNodes(tree, (node) => node.type === "dt" || node.type === "dd")) {
+      if (cell.type === "dt") rows[textOf(cell)] = values = [];
+      else values.push(textOf(cell));
+    }
+    return rows;
+  };
+
+  test("it names session, agent, call and wait, says whose claim it is and where to answer, in place of the fixed body", () => {
+    const tree = renderCard(promptItem());
+    assert.deepEqual(getRows(tree), {
+      Session: [`${SESSION_ID} glass-atrium`], Agent: ["Main session"], Call: ["Bash git"], Waits: ["Since Nov 13 14:12"], State: ["Not confirmed by Claude Code"],
+    });
+    const text = textOf(tree);
+    assert.deepEqual([text.includes(CLAIM), text.includes(TERMINAL), text.includes("Fixed words of the server.")], [true, true, false], text);
+  });
+
+  describe("who waits", () => {
+    const rows = [
+      { name: "a subagent", asker: { kind: "agent", type: "general-purpose", idTail: "c6e8" }, expected: "general-purpose …c6e8" },
+      { name: "an agent without a type", asker: { kind: "agent", type: null, idTail: "c6e8" }, expected: "Agent …c6e8" },
+      { name: "only the host told of the prompt", asker: { kind: "unknown" }, expected: "Not reported" },
+    ];
+    for (const row of rows) test(row.name, () => assert.deepEqual(getRows(renderCard(promptItem({ asker: row.asker }))).Agent, [row.expected]));
+  });
+
+  describe("what the call asks for", () => {
+    const rows = [
+      { name: "a tool that shows its name alone", calls: [getCall({ tool: "Skill", summary: null })], expected: ["Skill"] },
+      { name: "a withheld field says so", calls: [getCall({ summary: null, isWithheld: true })], expected: ["Bash withheld"] },
+      { name: "no tool reported", calls: [], expected: ["Not reported"] },
+      { name: "several calls, each with its time", calls: [getCall(), getCall({ tool: "Write", summary: "/srv/a.txt", reportedAt: "2026-11-13T05:14:00.000Z" })],
+        expected: ["Bash git 14:12 Write /srv/a.txt 14:14 Some may already be answered."] },
+    ];
+    for (const row of rows) test(row.name, () => assert.deepEqual(getRows(renderCard(promptItem({ calls: row.calls }))).Call, row.expected));
+  });
+
+  describe("whether the host still shows the wait", () => {
+    const confirmedAt = "2026-11-13T05:20:00.000Z";
+    const rows = [
+      { name: "seen a moment ago", facts: { isConfirmed: true, confirmedAt }, expected: "Claude Code lists this session as waiting" },
+      { name: "seen earlier", facts: { isConfirmed: false, confirmedAt }, expected: "Not confirmed by Claude Code, last listed Nov 13 14:20" },
+    ];
+    for (const row of rows) test(row.name, () => assert.deepEqual(getRows(renderCard(promptItem(row.facts))).State, [row.expected]));
+  });
+
+  test("a closed prompt keeps the claim and drops the wait, the state and the way to answer", () => {
+    const tree = renderCard(promptItem({ calls: [getCall({ summary: null })] }, { status: "seen", closedAt: "2026-11-13T05:30:00.000Z" }), { isDone: true });
+    assert.deepEqual([Object.keys(getRows(tree)), textOf(tree).includes(CLAIM), textOf(tree).includes(TERMINAL)], [["Session", "Agent", "Call"], true, false]);
+  });
+
+  test("a call's text is drawn as text, a tag in it included", () => {
+    const tree = renderCard(promptItem({ calls: [getCall({ tool: "WebFetch", summary: "<img src=x>" })] }));
+    assert.deepEqual([getRows(tree).Call, findNodes(tree, (node) => node.type === "img").length], [["WebFetch <img src=x>"], 0]);
+  });
+
+  test("nothing on the sheet answers the prompt: its foot closes the item or keeps it for later", () => {
+    const item = promptItem();
+    const { queue, calls } = buildQueue();
+    const foot = render("SheetFootQ", { item, draft: {}, queue, isBusy: false, error: null });
+    const controls = [renderCard(item), foot].flatMap((tree) => findNodes(tree, (node) => ["button", "input", "textarea", "select", "a"].includes(String(node.type))));
+    assert.deepEqual(controls.map((node) => textOf(node)), ["Mark as read", "Read later"]);
+    for (const control of controls) (control.props.onClick as () => void)();
+    assert.deepEqual(calls, [["settle", 91, "seen"], ["later", 91]]);
+    assert.match(textOf(foot), /Mark as read closes this item\. It answers nothing in the terminal\./);
+  });
+
+  test("a refused act is said in the foot", () => {
+    const foot = render("SheetFootQ", { item: promptItem(), draft: {}, queue: buildQueue().queue, isBusy: false, error: "This item is not open." });
+    assert.match(textOf(foot), /This item is not open\./);
   });
 });
 
