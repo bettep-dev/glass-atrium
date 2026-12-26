@@ -403,6 +403,38 @@ write_as_subagent_capturing() {
   done
 }
 
+# The folder's path as the wait command itself reads it, so the guard and the command cannot name two folders.
+get_line_dir() { bash -c 'source "$1/lib/line-store.sh" && line_get_dir' _ "${HOOKS_DIR}"; }
+
+@test "a file tool's write to the waiting line's folder is refused for every caller, as written and by its physical path" {
+  setup_work
+  local dir rows row name path
+  dir="$(get_line_dir)"
+  [[ "${dir}" == "${GA_DATA_ROOT}/"* ]] || { echo "no folder below the data root: ${dir}"; return 1; }
+  mkdir -p "${dir}/entries" "${dir}/leases"
+  ln -s "${dir}/leases" "${WORK}/notes"
+  ln -s "${dir}/leases/build" "${WORK}/note.md"
+  rows=(
+    "a lease|${dir}/leases/build"
+    "an entry|${dir}/entries/0000000001-77"
+    "the folder itself|${dir}"
+    "odd case|${dir%/*}/GA-Waiting-Line/leases/build"
+    "back through a parent folder|${dir}/leases/../entries/x"
+    "a linked folder|${WORK}/notes/build"
+    "a link to a file not there yet|${WORK}/note.md"
+    "another data root|/Users/x/.glass-atrium/data/ga-waiting-line/leases/build"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name path <<<"${row}"
+    write_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "lead session, ${name}: exit ${status}: ${output}"; return 1; }
+    write_as_subagent_capturing "${path}"
+    [[ "${status}" -eq 2 && "${output}" == *"DEL-005"* ]] || { echo "subagent, ${name}: exit ${status}: ${output}"; return 1; }
+  done
+  write_as_subagent_capturing "${WORK}/ga-waiting-line-notes.md"
+  [[ "${status}" -eq 0 ]] || { echo "a name that only starts like it: exit ${status}: ${output}"; return 1; }
+}
+
 @test "an internal failure while the target is judged blocks every caller (fail closed)" {
   # A tr that cannot run fails the lowercasing in the harness-settings step. Any exit other than 2
   # there reads as allow, so the settings block would be lost for the orchestrator and a subagent.

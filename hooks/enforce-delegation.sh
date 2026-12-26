@@ -9,8 +9,8 @@
 #           the allowed names, one with no payload cwd to anchor it, or a chain that cannot be
 #           resolved or passes 40 hops cannot be judged and blocks under DEL-004 too; so does an
 #           internal error from step 2 on, for every caller
-#   DEL-005 harness control — Claude Code settings files and the project-tools trust file (blocked for
-#           every caller), and the harness's own hooks/rules/scoped/scripts trees (blocked for a direct
+#   DEL-005 harness control — Claude Code settings files, the project-tools trust file and the waiting
+#           line's folder (blocked for every caller), and the harness's own hooks/rules/scoped/scripts trees (blocked for a direct
 #           orchestrator write; a subagent may maintain them). GA_ALLOW_HARNESS_WRITES=1 lifts both
 # Block channel = stderr emit_error + exit 2 (non-substitutable with the stdout decision channel — see shared-hook-capability-contract.md)
 #
@@ -282,6 +282,11 @@ is_harness_settings() {
   [[ "${1}" == "$(lowercase "${HOOK_INTEGRITY_DIR}")"/* ]] && return 0
   [[ "${1}" == "$(lowercase "${HOOK_MONITOR_PORT_PIN}")" ]]
 }
+# The waiting line's folder (hooks/lib/line-store.sh → LINE_DIR_NAME), known by its name under any data root: the wait
+# command of a script may read another root than this hook. Args: $1=lowercased path.
+is_line_store() {
+  [[ "${1}/" == */ga-waiting-line/* ]]
+}
 is_harness_code() {
   local path="${1}" home="${2}"
   case "${path}" in
@@ -324,6 +329,12 @@ fi
 HARNESS_CODE=0
 if [[ "${GA_ALLOW_HARNESS_WRITES:-0}" != "1" ]]; then
   for harness_path in "${HARNESS_PATHS[@]}"; do
+    # shellcheck disable=SC2310  # predicate calls
+    if is_line_store "${harness_path}"; then
+      block_write "DEL-005" \
+        "Write blocked: the waiting line's folder records who holds a named lock, so no agent edits it" \
+        "Take or give back a lock with scripts/ga-wait.sh"
+    fi
     # shellcheck disable=SC2310  # predicate calls
     if is_harness_settings "${harness_path}"; then
       block_write "DEL-005" \

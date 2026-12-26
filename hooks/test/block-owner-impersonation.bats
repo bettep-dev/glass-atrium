@@ -369,6 +369,36 @@ passed() {
   blocked 'printf "%s\t0\n" "$(date +%s)" > "$GA_DATA_ROOT/data/integrity/last-verdict"' owner-trust
 }
 
+@test "a shell command that writes the waiting line's folder is refused, one that only reads it passes" {
+  local dir command
+  # the path as the wait command itself reads it
+  dir="$(GA_DATA_ROOT="${BATS_TEST_TMPDIR}" bash -c 'source "$1" && line_get_dir' _ "${BATS_TEST_DIRNAME}/../lib/line-store.sh")"
+  [[ "${dir}" == "${BATS_TEST_TMPDIR}/"* ]] || { echo "no folder: ${dir}"; return 1; }
+  local writes=(
+    "printf x > ${dir}/leases/build"
+    "rm ${dir}/leases/build"
+    "mv ${dir} /tmp/x"
+    'cd ~/.glass-atrium/data && rm -r ga-waiting-line'
+    'touch "$GA_DATA_ROOT/data/ga-waiting-line/entries/0000000001-1"'
+    'rm ~/.glass-atrium/data/ga-"waiting"-line/leases/build'
+    'rm ~/.glass-atrium/data/ga-waiting-li*/leases/build'
+    'rm ~/.glass-atrium/data/ga-w*/leases/build'
+    'rm ~/.glass-atrium/data/*-waiting-line/leases/build'
+    "python3 -c 'open(\"${dir}/leases/build\", \"w\")'"
+    "scripts/ga-wait.sh run build -- rm ${dir}/leases/build"
+  )
+  local reads=(
+    "cat ${dir}/leases/build"
+    'ls -la ~/.glass-atrium/data/ga-waiting-line/entries 2>/dev/null'
+    'grep -rn ga-waiting-line hooks scripts | head'
+    'scripts/ga-wait.sh ask build'
+    'scripts/ga-wait.sh run build -- make test'
+    'shellcheck scripts/ga-wait.sh hooks/lib/line-store.sh'
+  )
+  for command in "${writes[@]}"; do blocked "${command}" owner-trust || return 1; done
+  for command in "${reads[@]}"; do passed "${command}" || return 1; done
+}
+
 @test "a shell write to the project-tools trust list is refused" {
   blocked 'pwd >> ~/.glass-atrium/data/trusted-project-tools' owner-trust
 }

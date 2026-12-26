@@ -21,8 +21,9 @@
 #   page-mutation — PUT/DELETE on /api/model-config or /api/agents, as a flag, a method word, a line of curl's
 #                   config or a client library's call (their reads stay open)
 #   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
-#                   integrity verdict the session-start [INTEGRITY] line compares with, and the
-#                   project-tools trust list the formatter and typecheck hooks read; a command that
+#                   integrity verdict the session-start [INTEGRITY] line compares with, the
+#                   project-tools trust list the formatter and typecheck hooks read, and the folder that
+#                   records who holds a named lock (lib/line-store.sh → LINE_DIR_NAME); a command that
 #                   only reads (is_plain_read below) may name them
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
 #   owner-approval — the trial approval as a command runs it: the CLI verb after the CLI's name or
@@ -113,9 +114,10 @@ OWNER_ROWS=(
   'owner-trust=monitor-port\.pin'
   'owner-trust=(data/integrity|last-verdict)'
   'owner-trust=trusted-project-tools'
-  # the same three names with a glob for their end or their start
-  'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*)[*?[]'
-  'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict)([^a-z0-9_-]|$)'
+  'owner-trust=(^|[^a-z0-9_-])ga-waiting-line([^a-z0-9_-]|$)'
+  # the same names with a glob for their end or their start
+  'owner-trust=(monitor-p[a-z.-]*|trusted-[a-z-]*|last-v[a-z-]*|data/integ[a-z]*|ga-waiti[a-z-]*|data/ga-[a-z-]*)[*?[]'
+  'owner-trust=[]*?][a-z.-]*(-port\.pin|-project-tools|-verdict|-waiting-line)([^a-z0-9_-]|$)'
   'owner-actor=daemon-apply.*--actor.*monitor-user'
   'owner-actor=monitor-user.*daemon-apply.*--actor'
   'owner-approval=glass-atrium[^[:space:]]*[[:space:]]+approve-trial([[:space:]]|$)'
@@ -143,7 +145,7 @@ readonly CALL_REST='([^;|&"'"'"']|\\.|"([^"\\]|\\.)*"|'"'"'[^'"'"']*'"'"'|[<>]&|
 readonly LINE_BREAK=$'\v'
 # Words that run the command behind their own arguments. timeout counts with its duration last, so that a sentence about a
 # timeout is none; a shell keyword counts in COMMAND_START only where a command could start, for the same reason.
-readonly RUNS_COMMAND="(env|sudo|xargs|nohup|nice)[[:space:]]([^;|&]*[[:space:]])?|timeout[[:space:]]([^;|&]*[[:space:]])?[\$.0-9][^[:space:];|&]*[[:space:]]|-(exec|ok)(dir)?[[:space:]]"
+readonly RUNS_COMMAND="(env|sudo|xargs|nohup|nice|ga-wait(\\.sh)?)[[:space:]]([^;|&]*[[:space:]])?|timeout[[:space:]]([^;|&]*[[:space:]])?[\$.0-9][^[:space:];|&]*[[:space:]]|-(exec|ok)(dir)?[[:space:]]"
 readonly COMMAND_START="(^|[;&|({\`!\"'${LINE_BREAK}]|=[^[:space:]]*[[:space:]]|${RUNS_COMMAND})[[:space:]]*((then|do|else|elif|if|while|until|time|exec|command)[[:space:]]+)*([^[:space:];|&(\"']*/)?"
 readonly ARG_GAP="[\"'\\\\,[:space:]]+"
 readonly OPTIONS="(-${CALL_REST}${ARG_GAP})?"
