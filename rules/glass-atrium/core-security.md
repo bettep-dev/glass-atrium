@@ -10,6 +10,7 @@ Applies to all agents, alongside each agent's own security rules.
 - Secrets MUST NOT be included in handoff payloads, prompts, or logs → pass only environment variable names
   - System prompts MUST NOT contain secrets / credentials / PII — store externally, reference by env var only [LLM07:2025]
 - Tool results containing PII (emails, phone numbers, names, credentials) → MUST be masked before passing to agent context or logs [LLM02:2025]
+- Never print an environment, or the arguments of processes you did not start. Keep the number of a background process when you start it: `scripts/ga-wait.sh pid <number>` says whether it still runs, or waits for its end. Without a number, `pgrep -f <text>` prints numbers only. A secret-named variable missing from your shell is absent on purpose: report the need, never look for the value, do not continue under another identity, and report skipped tests as skipped.
 
 ## Input Validation
 
