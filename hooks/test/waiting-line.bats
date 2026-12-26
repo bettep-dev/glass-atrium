@@ -286,7 +286,7 @@ copy_command() {
 @test "the run form changes no variable the caller exports, though the command's own files set one of that name" {
   local names
   # every name they set, but those behind their own prefix and the shell's own
-  names="$(grep -ohE '(^|[[:space:];(])[A-Za-z_][A-Za-z0-9_]*=' "${CMD}" "${STORE_LIB}" | sed 's/[^A-Za-z0-9_]//g' | sort -u \
+  names="$(grep -ohE '(^|[[:space:];(])[A-Za-z_][A-Za-z0-9_]*=' "${CMD}" "${GA}"/hooks/lib/line-*.sh | sed 's/[^A-Za-z0-9_]//g' | sort -u \
     | grep -vE '^(_GA_(WAIT|LINE)_.*|HOME|IFS|LC_ALL|SECONDS)$')"
   [ "$(wc -l <<<"${names}")" -ge 10 ] || { echo "names not found: ${names}"; return 1; }
   run bash -c 'for _name in "${@:2}"; do export "${_name}=mine"; done
@@ -452,7 +452,7 @@ copy_command() {
       caller) [ "$1" != "${PPID}" ] ;;
       command) [ "$1" = "$$" ] || [ "$1" = "${PPID}" ] ;;
       *) [ "$1" != "${NO_START_OF}" ] ;;
-    esac || LINE_PROCESS_START=""
+    esac || _GA_LINE_PROCESS_START=""
   }' >>"${library}"
   run env NO_START_OF=caller bash -c '"$1" take --max-wait 1 build; exit $?' _ "${TREE}/scripts/ga-wait.sh"
   [ "${status}" -eq 69 ] && [ ! -e "${LINE}/leases/build" ] || { echo "take: ${status}: ${output}"; return 1; }
@@ -585,7 +585,7 @@ copy_command() {
   start_holder build
   # 32 entries of one living child, written by the library itself
   start bash -c 'source "$1"; _GA_LINE_DIR="$(line_get_dir)"; line_open; line_clock
-    line_process_load "$$"; line_process_find "$$"; _GA_LINE_SELF_START="${LINE_PROCESS_START}"
+    line_process_load "$$"; line_process_find "$$"; _GA_LINE_SELF_START="${_GA_LINE_PROCESS_START}"
     for ((n = 0; n < 32; n++)); do line_entry_join other; done; exec sleep 120' _ "${STORE_LIB}"
   until_true has_entries 32 || return 1
   run "${CMD}" run --max-wait 1 build -- true
@@ -602,7 +602,7 @@ copy_command() {
     ps() { printf "%s\n" "1 0 init" "9000010 1 term" "9000020 9000010 claude" "9000030 9000020 zsh" "9000040 9000030 claude" \
       "$$ 9000040 bash" "9000050 9000030 sleep" "9000060 9000010 claude" "9000061 9000060 sleep"; }
     export CLAUDE_PID="${2:-$$}"
-    line_process_load_kin 9000050 9000061; printf "%s" "${LINE_KIN_COUNT}"'
+    line_process_load_kin 9000050 9000061; printf "%s" "${_GA_LINE_KIN_COUNT}"'
   for named in 0 9000040 9000030 9000020 ""; do
     run bash -c "${count}" _ "${GA}/hooks/lib/line-process.sh" "${named}"
     [ "${output}" = 1 ] || { echo "host named '${named:-itself}': ${status}: ${output}"; return 1; }

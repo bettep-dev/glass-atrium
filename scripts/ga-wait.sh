@@ -6,8 +6,8 @@
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-# The globals here are named _GA_WAIT_*, those of line-store.sh _GA_LINE_*: a variable the caller exports under the name
-# of one would reach the command of the run form with the value it has here.
+# The globals here are named _GA_WAIT_*, those of line-store.sh and line-process.sh _GA_LINE_*: a variable the caller
+# exports under the name of one would reach the command of the run form with the value it has here.
 _GA_WAIT_UMASK="$(umask)"
 umask 077
 
@@ -46,6 +46,8 @@ Usage:
   --session, --project, --agent-type <text>   shown by ask as stated by the caller
 
 Inside a lease of the same lock a call goes at once. A second lock beside a held one is refused.
+The command of run gets the caller's environment, except exported variables of a name the script's own files set:
+apply_lock_acquired, PROJECT_GUARD_*, _GA_LINE_* and _GA_WAIT_*.
 
 Exit status: 0 done, for ask: free · ${_GA_WAIT_EXIT_HELD} ask: held · ${_GA_WAIT_EXIT_USAGE} usage · ${_GA_WAIT_EXIT_UNREADABLE} the line, a record, the
 process table or a library cannot be read · ${_GA_WAIT_EXIT_CALLER_GONE} the caller ended · ${_GA_WAIT_EXIT_RAN_OUT} the wait ran out, nothing was started ·
@@ -106,17 +108,17 @@ load_caller() {
   _GA_LINE_CALLER_PID="${PPID}"
   line_process_load "$$" "${PPID}"
   line_process_find "$$" || return 1
-  _GA_LINE_SELF_START="${LINE_PROCESS_START}"
+  _GA_LINE_SELF_START="${_GA_LINE_PROCESS_START}"
   line_process_find "${PPID}" || return 1
-  _GA_LINE_CALLER_START="${LINE_PROCESS_START}"
+  _GA_LINE_CALLER_START="${_GA_LINE_PROCESS_START}"
   [[ -n "${_GA_LINE_SELF_START}" && -n "${_GA_LINE_CALLER_START}" ]]
 }
 
 # A lease belongs to a script. Process 1 and a session's host would hold it for good, and another user's process
 # cannot be watched for certain. Reads what load_caller left.
 require_holder() {
-  if ((PPID == 1)) || [[ "${LINE_PROCESS_UID}" != "${EUID}" ]] \
-    || line_process_is_host "${PPID}" "${LINE_PROCESS_NAME}"; then
+  if ((PPID == 1)) || [[ "${_GA_LINE_PROCESS_UID}" != "${EUID}" ]] \
+    || line_process_is_host "${PPID}" "${_GA_LINE_PROCESS_NAME}"; then
     finish "${_GA_WAIT_EXIT_REFUSED}" "state=refused" "reason=no-script-to-hold"
   fi
 }
@@ -259,8 +261,8 @@ hold_as_command() {
   local _GA_WAIT_PID
   _GA_WAIT_PID="$(exec sh -c 'printf "%s\n" "${PPID}"')"
   line_process_load "$$" "${_GA_WAIT_PID}"
-  if ! line_process_find "${_GA_WAIT_PID}" || [[ -z "${LINE_PROCESS_START}" ]] \
-    || ! line_lease_give "${_GA_WAIT_LOCK}" "${_GA_WAIT_PID}" "${LINE_PROCESS_START}" run; then
+  if ! line_process_find "${_GA_WAIT_PID}" || [[ -z "${_GA_LINE_PROCESS_START}" ]] \
+    || ! line_lease_give "${_GA_WAIT_LOCK}" "${_GA_WAIT_PID}" "${_GA_LINE_PROCESS_START}" run; then
     finish "${_GA_WAIT_EXIT_UNREADABLE}" "state=refused" "reason=lease-not-recorded"
   fi
   line_unlock

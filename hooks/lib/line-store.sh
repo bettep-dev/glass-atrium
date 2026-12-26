@@ -203,7 +203,7 @@ line_load() {
 line_entry_join() {
   local file number last=0
   _GA_LINE_VERDICT=too-many
-  ((LINE_KIN_COUNT < _GA_LINE_ENTRY_LIMIT)) || return 1
+  ((_GA_LINE_KIN_COUNT < _GA_LINE_ENTRY_LIMIT)) || return 1
   for file in "${_GA_LINE_DIR}"/entries/[0-9]*; do
     number="${file##*/}"
     number="${number%%-*}"
@@ -291,7 +291,7 @@ line_lease_return() {
     line_lease_clear "$1" "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}"
     return
   fi
-  ((state == 1)) || [[ "${LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]]
+  ((state == 1)) || [[ "${_GA_LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]]
 }
 
 # Sets _GA_LINE_VERDICT to `inside` when an ancestor of this call holds lock $1, to `second` when one holds another
@@ -301,7 +301,7 @@ line_set_standing() {
   _GA_LINE_VERDICT=""
   for file in "${_GA_LINE_DIR}"/leases/*; do
     lock="${file##*/}"
-    line_record_load "${file}" && [[ "${LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
+    line_record_load "${file}" && [[ "${_GA_LINE_KIN_ANCESTORS}" == *" ${_GA_LINE_RECORD_PID} "* ]] || continue
     line_process_check "${_GA_LINE_RECORD_PID}" "${_GA_LINE_RECORD_START}" || continue
     _GA_LINE_VERDICT=second
     if [[ "${lock}" == "$1" ]]; then

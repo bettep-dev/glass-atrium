@@ -283,8 +283,8 @@ is_harness_settings() {
   [[ "${1}" == "$(lowercase "${HOOK_INTEGRITY_DIR}")"/* ]] && return 0
   [[ "${1}" == "$(lowercase "${HOOK_MONITOR_PORT_PIN}")" ]]
 }
-# The waiting line's folder (hooks/lib/line-store.sh → LINE_DIR_NAME), known by its name under any data root: the wait
-# command of a script may read another root than this hook. Args: $1=lowercased path.
+# The waiting line's folder (hooks/lib/line-store.sh → _GA_LINE_DIR_NAME), known by its name under any data root: the
+# wait command of a script may read another root than this hook. Args: $1=lowercased path.
 is_line_store() {
   [[ "${1}/" == */ga-waiting-line/* ]]
 }
