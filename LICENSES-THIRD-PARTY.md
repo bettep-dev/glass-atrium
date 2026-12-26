@@ -173,7 +173,7 @@ from the runtime bundle.
 | `@mermaid-js/layout-elk` | 0.2.3 | MIT |
 | `@types/archiver` | 7.0.0 | MIT |
 | `@types/js-yaml` | 4.0.9 | MIT |
-| `@types/node` | 24.12.2 | MIT |
+| `@types/node` | 26.6.12 | MIT |
 | `@types/pg` | 8.20.0 | MIT |
 | `esbuild` | 0.28.1 | MIT |
 | `marked` | 16.4.2 | MIT |
