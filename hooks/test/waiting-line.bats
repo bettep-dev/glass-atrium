@@ -688,7 +688,7 @@ time.sleep(120)' "${BASE}/child.pid"
 
 @test "what is no single process number is refused and not repeated" {
   local row name
-  local -a rows=(
+  local -a words rows=(
     "nothing|" "a word|hidden-word" "zero|0" "a leading zero|0123" "a sign|-5" "a fraction|1.5" "a blank inside|12 34"
     "a line break inside|12"$'\n'"34" "too long a number|1234567890" "a search text|^sleep"
   )
@@ -702,16 +702,15 @@ time.sleep(120)' "${BASE}/child.pid"
     run "${CMD}" pid "${row}"
     [ "${status}" -ne 64 ] || { echo "refused: ${row}: ${output}"; return 1; }
   done
-  run "${CMD}" pid
-  [ "${status}" -eq 64 ] || { echo "no argument: ${status}: ${output}"; return 1; }
-  run "${CMD}" pid 41 42
-  [ "${status}" -eq 64 ] || { echo "two numbers: ${status}: ${output}"; return 1; }
-  run "${CMD}" pid --max-wait 5
-  [ "${status}" -eq 64 ] || { echo "a limit alone: ${status}: ${output}"; return 1; }
-  run "${CMD}" pid --max-wait soon 41
-  [ "${status}" -eq 64 ] || { echo "a limit in words: ${status}: ${output}"; return 1; }
-  run "${CMD}" pid --session s1 41
-  [ "${status}" -eq 64 ] || { echo "an option of the locks: ${status}: ${output}"; return 1; }
+  rows=(
+    "no argument|" "two numbers|41 42" "a limit alone|--max-wait 5" "a limit in words|--max-wait soon 41"
+    "an option of the locks|--session s1 41"
+  )
+  for row in "${rows[@]}"; do
+    IFS=' ' read -r -a words <<<"${row#*|}"
+    run "${CMD}" pid ${words[@]+"${words[@]}"}
+    [ "${status}" -eq 64 ] || { echo "accepted: ${row%%|*}: ${status}: ${output}"; return 1; }
+  done
 }
 
 @test "a wait for a process returns once it ends and says how long it waited" {
