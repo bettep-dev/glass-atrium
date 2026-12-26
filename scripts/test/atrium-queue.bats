@@ -915,7 +915,7 @@ get_offered_item() {
 }
 
 @test "every withdraw reason the monitor can store has a notice line of its own in the queue library" {
-  local reasons reason seen=""
+  local reasons reason seen="" denial='no owner answer, no instruction and no approval of anything'
   reasons="$(awk '/^enum QueueItemWithdrawReason/ { on = 1; next } on && /^}/ { exit } on && $1 !~ /^(\/\/|@@)/ { print $1 }' \
     "${GA}/monitor/prisma/schema.prisma")"
   [[ "$(grep -c . <<<"${reasons}")" -ge 3 ]] || {
@@ -924,7 +924,7 @@ get_offered_item() {
   }
   for reason in ${reasons}; do
     run_ops queue_get_provenance 17 "{\"source\":\"monitor\",\"withdrawReason\":\"${reason}\"}"
-    [[ "${status}" -eq 0 && "${output}" == "provenance: item 17 is a notice "* && "${output}" != *"does not know"* && $'\n'"${seen}" != *$'\n'"${output}"$'\n'* ]] || {
+    [[ "${status}" -eq 0 && "${output}" == "provenance: item 17 is "*"${denial}"* && "${output}" != *"does not know"* && $'\n'"${seen}" != *$'\n'"${output}"$'\n'* ]] || {
       echo "reason ${reason}: status=${status} ${output}${stderr}"
       return 1
     }
