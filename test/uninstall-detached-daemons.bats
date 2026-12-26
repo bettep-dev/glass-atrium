@@ -188,7 +188,7 @@ PY
   run kill_daemon_tmux_sessions
   [[ "${status}" -eq 0 ]]
   grep -qF 'tmux kill-session claude-wiki-daemon' "${REC}"
-  ! grep -qF 'tmux kill-session claude-autoagent-daemon' "${REC}"
+  ! grep -qF 'tmux kill-session claude-autoagent-daemon' "${REC}" || return 1
   [[ "${output}" == *"no detached tmux session 'claude-autoagent-daemon' to kill"* ]]
 }
 
@@ -291,15 +291,15 @@ STUB
   grep -qF 'tmux kill-session claude-wiki-daemon' "${REC}"
   grep -qF 'pkill -f claude --channels plugin:fakechat@' "${REC}"
   # postgres is LEFT ALONE — none of the three teardown layers fire on uninstall.
-  ! grep -qF 'brew services stop' "${REC}"
-  ! grep -qF 'kill -INT' "${REC}"
+  ! grep -qF 'brew services stop' "${REC}" || return 1
+  ! grep -qF 'kill -INT' "${REC}" || return 1
   ! grep -qF 'rm /tmp/.s.PGSQL.5432' "${REC}"
 }
 
 @test "pg-untouched, static: stop_detached_daemons + run_uninstall reference NO pg stop helper" {
   # the moved helper is renamed to clear_unmanaged_pg_orphan and lives ONLY install-side; the old
   # stop_orphaned_postgres name is fully gone, and neither uninstall function calls the new one.
-  ! grep -qF 'stop_orphaned_postgres' "${GA}/lib/ga-core.sh"
+  ! grep -qF 'stop_orphaned_postgres' "${GA}/lib/ga-core.sh" || return 1
   local sdd ru
   sdd="$(awk '/^stop_detached_daemons\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${GA}/lib/ga-daemons.sh")"
   ru="$(awk '/^run_uninstall\(\) \{/{f=1} f{print} f&&/^}/{exit}' "${GA}/lib/ga-core.sh")"
@@ -325,7 +325,7 @@ STUB
   # layer-2 fires: SIGINT to the detected pid.
   grep -qF 'kill -INT 424242' "${REC}"
   # layer-1 is GONE: NO brew-managed server is ever stopped by the clear.
-  ! grep -qF 'brew services stop' "${REC}"
+  ! grep -qF 'brew services stop' "${REC}" || return 1
   # layer-3 rm fires on the TEMP socket path — proven by construction to never reach /tmp.
   grep -qF "rm -f -- ${PG_SOCK_DIR}/.s.PGSQL.5432" "${REC}" # GA-RM[not-executed]: recorder-log grep needle
   ! grep -qF '/tmp/.s.PGSQL.5432' "${REC}"
@@ -356,7 +356,7 @@ STUB
   run clear_unmanaged_pg_orphan
   [[ "${status}" -eq 0 ]]
   [[ "${output}" == *"dry-run"* ]]
-  ! grep -qF 'kill -INT' "${REC}"
+  ! grep -qF 'kill -INT' "${REC}" || return 1
   ! grep -qF 'rm /tmp/.s.PGSQL.5432' "${REC}"
 }
 
@@ -370,7 +370,7 @@ STUB
   run clear_unmanaged_pg_orphan
   [[ "${status}" -eq 0 ]]
   [[ "${output}" == *"sandbox target"* ]]
-  ! grep -qF 'kill -INT' "${REC}"
+  ! grep -qF 'kill -INT' "${REC}" || return 1
   ! grep -qF 'rm /tmp/.s.PGSQL.5432' "${REC}"
 }
 
