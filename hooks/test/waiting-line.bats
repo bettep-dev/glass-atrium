@@ -92,7 +92,7 @@ print_account_line() { (unset HOME && printf '%s/.glass-atrium/data/ga-waiting-l
   [ "${output}" = "${GA_DATA_ROOT}|user" ]
 }
 
-open_line() { bash -c 'set -Eeuo pipefail; source "$1"; LINE_DIR="$(line_get_dir)"; line_open' _ "${STORE_LIB}"; }
+open_line() { bash -c 'set -Eeuo pipefail; source "$1"; _GA_LINE_DIR="$(line_get_dir)"; line_open' _ "${STORE_LIB}"; }
 
 @test "the folder and what is in it are made for the user only, whatever the umask, and an open one is closed" {
   load '../../test/lib/stat-mode'
@@ -277,10 +277,21 @@ copy_command() {
   [ "${status}" -eq 7 ] || { echo "exit status: ${status}: ${output}"; return 1; }
   run "${CMD}" run build -- bash -c 'kill -TERM $$'
   [ "${status}" -eq 143 ] || { echo "signal: ${status}: ${output}"; return 1; }
-  run bash -c 'umask 027; export LC_ALL=C TZ=Asia/Seoul WAIT_X=1 pid=p lock=l; echo in | "$1" run build -- bash -c "cat; umask; echo \$LC_ALL \$TZ \$WAIT_X \$pid \$lock \$GA_DATA_ROOT \${ATRIUM_APPLY_LOCK_TTL_SECS-none}" 2>/dev/null' _ "${CMD}"
-  [ "${output}" = $'in\n0027\nC Asia/Seoul 1 p l '"${GA_DATA_ROOT} none" ] || { echo "${output}"; return 1; }
+  run bash -c 'umask 027; export LC_ALL=C TZ=Asia/Seoul WAIT_MAX=5 pid=p lock=l; echo in | "$1" run build -- bash -c "cat; umask; echo \$LC_ALL \$TZ \$WAIT_MAX \$pid \$lock \$GA_DATA_ROOT \${ATRIUM_APPLY_LOCK_TTL_SECS-none}" 2>/dev/null' _ "${CMD}"
+  [ "${output}" = $'in\n0027\nC Asia/Seoul 5 p l '"${GA_DATA_ROOT} none" ] || { echo "${output}"; return 1; }
   run "${CMD}" run build -- "${BASE}/no-such-program"
   [ "${status}" -eq 127 ] && [[ "${output}" != *no-such-program* ]] || { echo "missing: ${status}: ${output}"; return 1; }
+}
+
+@test "the run form changes no variable the caller exports, though the command's own files set one of that name" {
+  local names
+  # every name they set, but those behind their own prefix and the shell's own
+  names="$(grep -ohE '(^|[[:space:];(])[A-Za-z_][A-Za-z0-9_]*=' "${CMD}" "${STORE_LIB}" | sed 's/[^A-Za-z0-9_]//g' | sort -u \
+    | grep -vE '^(_GA_(WAIT|LINE)_.*|HOME|IFS|LC_ALL|SECONDS)$')"
+  [ "$(wc -l <<<"${names}")" -ge 10 ] || { echo "names not found: ${names}"; return 1; }
+  run bash -c 'for _name in "${@:2}"; do export "${_name}=mine"; done
+    "$1" run build -- bash -c '\''for _name; do [ "${!_name-}" = mine ] || echo "changed: ${_name}"; done'\'' _ "${@:2}"' _ "${CMD}" ${names}
+  [ "${status}" -eq 0 ] && [ -z "${output}" ] || { echo "${status}: ${output}"; return 1; }
 }
 
 @test "a command that is killed or cannot be started is told by its status, with no text of the script, the program or an argument" {
@@ -454,7 +465,7 @@ copy_command() {
 }
 
 @test "a record that names another holder by the time it is cleared stays" {
-  local clear='source "$1"; LINE_DIR="$(line_get_dir)"; line_open && line_clock && line_record_save "${LINE_DIR}/leases/build" build 4321 then_start since run && line_lease_clear build "$2" "$3"'
+  local clear='source "$1"; _GA_LINE_DIR="$(line_get_dir)"; line_open && line_clock && line_record_save "${_GA_LINE_DIR}/leases/build" build 4321 then_start since run && line_lease_clear build "$2" "$3"'
   run bash -c "${clear}" _ "${STORE_LIB}" 1234 then_start
   [ "${status}" -ne 0 ] && [ -e "${LINE}/leases/build" ] || { echo "another number: ${status}: ${output}"; return 1; }
   run bash -c "${clear}" _ "${STORE_LIB}" 4321 now_start
@@ -573,8 +584,8 @@ copy_command() {
 @test "one caller, with everything it started, has a limited number of entries" {
   start_holder build
   # 32 entries of one living child, written by the library itself
-  start bash -c 'source "$1"; LINE_DIR="$(line_get_dir)"; line_open; line_clock
-    line_process_load "$$"; line_process_find "$$"; LINE_SELF_START="${LINE_PROCESS_START}"
+  start bash -c 'source "$1"; _GA_LINE_DIR="$(line_get_dir)"; line_open; line_clock
+    line_process_load "$$"; line_process_find "$$"; _GA_LINE_SELF_START="${LINE_PROCESS_START}"
     for ((n = 0; n < 32; n++)); do line_entry_join other; done; exec sleep 120' _ "${STORE_LIB}"
   until_true has_entries 32 || return 1
   run "${CMD}" run --max-wait 1 build -- true

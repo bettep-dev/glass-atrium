@@ -23,7 +23,7 @@
 #   owner-trust   — the install-time monitor port pin the secret-scan approval lookup trusts, the
 #                   integrity verdict the session-start [INTEGRITY] line compares with, the
 #                   project-tools trust list the formatter and typecheck hooks read, and the folder that
-#                   records who holds a named lock (lib/line-store.sh → LINE_DIR_NAME), named by a glob
+#                   records who holds a named lock (lib/line-store.sh → _GA_LINE_DIR_NAME), named by a glob
 #                   (names_line_by_glob below) or by a call that starts inside it (starts_in_line) as
 #                   well; a command that only reads (is_plain_read below) may name them
 #   owner-actor   — daemon-apply given --actor together with the operator actor token
