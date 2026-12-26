@@ -433,12 +433,14 @@ passed() {
 }
 
 @test "a glob ahead of a folder called leases or entries passes in another project, and is refused where the harness is named or the call starts below it" {
-  local command harness CALL_CWD base="${BATS_TEST_TMPDIR}"
+  local command harness resolved_root CALL_CWD base="${BATS_TEST_TMPDIR}"
   # a data root that is a link to where it lies
   export GA_DATA_ROOT="${base}/linked"
   mkdir -p "${base}/repo" "${base}/.glass-atrium/data" "${base}/root/data"
   ln -s "${base}/root" "${base}/linked"
   ln -s "${base}/.glass-atrium" "${base}/link"
+  # the temp folder may itself lie behind a link, as on macOS
+  resolved_root="$(cd -- "${base}/root" && pwd -P)"
   local commands=(
     'git add packages/*/entries/index.ts'
     'npx prettier --write src/*/entries/*.ts'
@@ -449,7 +451,7 @@ passed() {
   for command in "${commands[@]}"; do
     CALL_CWD="${base}/repo"
     passed "${command}" || return 1
-    for harness in '~/.glass-atrium/data' '~/.gl*/data' '"${GA_DATA_ROOT}"/data' '$GA_ROOT' "${base}/linked" "${base}/root"; do
+    for harness in '~/.glass-atrium/data' '~/.gl*/data' '"${GA_DATA_ROOT}"/data' '$GA_ROOT' "${base}/linked" "${resolved_root}"; do
       blocked "cd ${harness} && ${command}" owner-trust || return 1
     done
     for CALL_CWD in "${base}/.glass-atrium/data" "${base}/link" "${base}/root/data"; do
