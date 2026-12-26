@@ -13,6 +13,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- `scripts/ga-wait.sh` gives scripts a named lock with one holder at a time, in
+  order of arrival: `run <lock> -- <command>` holds it until the command is
+  gone, `take` and `give` hold it for the calling script, `wait` returns once
+  nobody holds it, and `ask` says who does and since when. A wait ends after 30
+  minutes unless `--max-wait` sets another length; `--help` lists the exit
+  statuses. The folder that records the holders is closed to agents, for file
+  tools and shell commands alike; reading it stays open.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
