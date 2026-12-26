@@ -12,9 +12,12 @@ import { getMonitorPort } from "../monitor-port.js";
 import { ackItem, claimPendingItems, getPendingCount, withdrawItem } from "../queue/delivery.js";
 import { getQueueCliPath } from "../queue/envelope.js";
 import { createSessionUpload, getQueueImageDir } from "../queue/images.js";
-import { createItem, getClaimViews, getCount, getItemOrThrow } from "../queue/items.js";
+import { createItem, getClaimViews, getCount, getItemOrThrow, withdrawPromptItems } from "../queue/items.js";
 import { getPeerSessions } from "../queue/owner-sessions.js";
+import { permissionPrompts } from "../queue/permission-prompts.js";
 import { assertTextsClean, getPostTexts } from "../queue/post-scan.js";
+import type { TargetDeps } from "../queue/prompt-target.js";
+import { endAgentPrompt, endSessionPrompts } from "../queue/prompt-watch.js";
 import { type RelayRefusal, createRelay, getRefusalResponse } from "../queue/relay.js";
 import { getSecretScannerPath } from "../queue/relay-scan.js";
 import { deregisterSession, putSessionName, registerSession } from "../queue/registry.js";
@@ -27,6 +30,8 @@ import {
   pendingBodySchema,
   pendingCountBodySchema,
   postItemBodySchema,
+  promptEndedBodySchema,
+  promptOpenedBodySchema,
   registerRouteBodySchema,
   relayBodySchema,
   scanApprovalConsumeBodySchema,
@@ -83,6 +88,7 @@ async function queuePlugin(app: FastifyInstance, options: QueueRouteOptions): Pr
   registerPeerRoute(app);
   registerRelayRoute(app, options.scannerPath);
   registerScanApprovalRoutes(app);
+  registerPermissionPromptRoutes(app, options);
   await app.register(sessionUploadPlugin, options);
   await app.register(ownerRoutesPlugin, options);
 }
@@ -105,9 +111,11 @@ function registerSessionRoutes(app: FastifyInstance, homeDir: string): void {
       route: "/api/queue/sessions/deregister",
       schema: deregisterBodySchema,
       input: request.body,
-      work: (body) => {
+      work: async (body) => {
         setAuditTarget(request, { sessionId: body.sessionId });
-        return deregisterSession(body).then((result) => ({ ok: true, ...result }));
+        const result = await deregisterSession(body);
+        if (result.isEnded) await endSessionPrompts(body.sessionId);
+        return { ok: true, ...result };
       },
     }),
   );
@@ -255,6 +263,37 @@ function registerScanApprovalRoutes(app: FastifyInstance): void {
       },
     }),
   );
+}
+
+// The permission-prompt hook's two calls: an unauthenticated claim, for display only; neither decides, allows, denies or answers a prompt
+function registerPermissionPromptRoutes(app: FastifyInstance, targetDeps: TargetDeps): void {
+  app.post("/api/queue/permission-prompts", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/permission-prompts",
+      schema: promptOpenedBodySchema,
+      input: request.body,
+      work: async (body) => {
+        const opened = await permissionPrompts.open(body, targetDeps);
+        // the agent opened a prompt in a later turn → its earlier one is over
+        if (opened.replacedId !== null) await withdrawPromptItems({ promptReportId: opened.replacedId });
+        return getPromptReply(request, body.sessionId, opened.id);
+      },
+    }),
+  );
+  app.post("/api/queue/permission-prompts/end", SESSION_ONLY_ROUTE_OPTIONS, async (request, reply) =>
+    handleParsed(request, reply, {
+      route: "/api/queue/permission-prompts/end",
+      schema: promptEndedBodySchema,
+      input: request.body,
+      work: async (body) => getPromptReply(request, body.sessionId, await endAgentPrompt(body.sessionId, body.agentId)),
+    }),
+  );
+}
+
+// The reply and the audit row name the same report; null = the end touched none
+function getPromptReply(request: FastifyRequest, sessionId: string, reportId: string | null): { reportId: string | null } {
+  setAuditTarget(request, { sessionId, reportId });
+  return { reportId };
 }
 
 async function recordRelayRefusal(request: FastifyRequest, outcome: RelayRefusal, refusal: ReturnType<typeof getRefusalResponse>): Promise<void> {
