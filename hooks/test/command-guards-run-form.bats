@@ -18,6 +18,7 @@ setup() {
   # put together here, so this file holds no text a secret scan reads as a key
   local key="AKIA""IOSFODNN7EXAMPL2" row guard command form
   local -a rows=(
+    # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
     "block-dangerous-commands.sh|rm -rf /"
     "block-dangerous-commands.sh|dd if=/dev/zero of=/dev/disk9"
     "block-dangerous-commands.sh|mkfs.ext4 /dev/sda1"

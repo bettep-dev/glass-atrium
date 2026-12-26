@@ -378,6 +378,7 @@ passed() {
     "printf x > ${dir}/leases/build"
     "rm ${dir}/leases/build"
     "mv ${dir} /tmp/x"
+    # GA-RM[not-executed]: hook payload on stdin, only pattern-matched by the hook and never run
     'cd ~/.glass-atrium/data && rm -r ga-waiting-line'
     'touch "$GA_DATA_ROOT/data/ga-waiting-line/entries/0000000001-1"'
     'rm ~/.glass-atrium/data/ga-"waiting"-line/leases/build'
