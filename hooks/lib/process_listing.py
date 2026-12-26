@@ -3,17 +3,23 @@
 
 Reads the command on stdin. Exit 0 → judged: stdout is one name of ROW, empty for a pass, never a part of the command.
 Any other exit → no verdict. A heuristic over the text alone, so these pass:
+- a program without a rule of its own, container programs included, and a verb that the rule of its program does
+  not name (docker top)
 - a program name or flags from a variable or a glob, an alias, an encoded text
 - a listing inside a script, a language runtime or a program's own language (awk ENVIRON, jq env, osascript)
 - a program behind a starter that PREFIXES does not hold (stdbuf, setsid, caffeinate, script, flock, su -c, parallel,
   busybox, nocorrect, tmux), on a remote host, in an action of find or in the text of a trap
-- a text that a shell, eval or source gets from a pipe or a substitution, and options that xargs adds from its input
-- the value of a secret-named variable in a here-string or here-document, or in the trace of set -x
+- a text that a shell, eval or source gets from a pipe or a substitution, a text that zsh expands twice by its
+  flag e, and options that xargs adds from its input
+- a substitution in braces instead of parentheses, and the zsh process substitution =(…) inside a ${…}
+- the value of a secret-named variable in a here-string or here-document, in the trace of set -x, by an indirect
+  name, or behind the options -f and -F of a declaration
+- the variables that local prints
 - a relative read behind a change into a process's folder, and a recursive read of that folder
-- container programs that JUDGES does not hold, and the process table of a container (docker top)
 """
 
 import fnmatch
+import itertools
 import os
 import re
 import sys
@@ -49,8 +55,13 @@ SCAN = SimpleNamespace(
     QUOTED_RUN=re.compile(r'[^"\\$`]+|"'),
     # zsh takes = ~ ^ ahead of a name, and flags in parentheses ahead of those
     VARIABLE=re.compile(r"\$(?:[=~^]*([A-Za-z_]\w*)|[0-9@*#?$!-])", re.A),
-    # the length or indirection sign, the name
-    PARAMETER=re.compile(r"\$\{(?:\([^)]*\))?[=~^]*([!#]?)([A-Za-z_]\w*|[0-9]+|[@*#?$!-])?", re.A),
+    # the flags, a ) in the text of one included; the length or indirection sign; the name
+    # a $ ahead of (, { or a name is no name: it opens an expansion inside this one
+    PARAMETER=re.compile(
+        r"\$\{(?:\([^)]*\)(?:[^\w$`\"'\\(){}]*\))*)?[=~^]*([!#]?)([A-Za-z_]\w*|[0-9]+|[@*#?!-]|\$(?![\w({]))?", re.A
+    ),
+    # the name of a variable whose value a text uses
+    USED_NAME=re.compile(r"\$(?:\{(?:\([^)]*\))?)?[=~^!]*([A-Za-z_]\w*)", re.A),
     BACKTICKS=re.compile(r"`([^`\\]*(?:\\.[^`\\]*)*)`", re.S),
     ANSI=re.compile(r"\$'([^'\\]*(?:\\.[^'\\]*)*)'", re.S),
 )
@@ -62,6 +73,8 @@ WORD = SimpleNamespace(
     ASSIGNMENT=re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=", re.A),
     NUMBER=re.compile(r"[0-9]+"),
     NUMBERS=re.compile(r"[0-9][0-9, ]*"),
+    # an option word of declare or typeset that sets no attribute, so the named variables are printed
+    NO_ATTRIBUTE=re.compile(r"-m*|--|\+"),
     # one name, a positional parameter, the shell itself or its last background process
     ONE_VARIABLE=re.compile(r"\$(?:\w+|[$!])|\$\{\w+\}", re.A),
     CAMEL=re.compile(r"([a-z0-9])([A-Z])"),
@@ -513,6 +526,9 @@ class Scanner:
             self.read_parameter_part(inner, is_quoted)
         self.index += 1
         source = self.text[start : self.index]
+        # the value is an expansion itself: what its command is given can come back in its output
+        if self.text[head.end()] == "$":
+            inner.names.extend(SCAN.USED_NAME.findall(source))
         is_name = WORD.ONE_VARIABLE.fullmatch(source)
         word.add(source if is_name else MARK + "".join("${%s:-}" % name for name in inner.names), "x")
         word.names.extend(inner.names)
@@ -529,6 +545,9 @@ class Scanner:
             self.index += 1
         elif char == "'" and not is_quoted:
             self.index = self.text.index("'", self.index + 1) + 1
+        elif not is_quoted and SCAN.PROCESS.match(self.text, self.index):
+            self.index += 2
+            self.read_list(")")
         else:
             self.index += 2 if char == "\\" else 1
 
@@ -539,16 +558,20 @@ Call = namedtuple("Call", "program words bodies place")
 
 def get_row(text, place):
     """The row of a command text, empty for a pass."""
+    scanner = Scanner(text, place.depth)
     try:
-        scanner = Scanner(text, place.depth)
         scanner.read_list()
-        rows = (
-            get_path_row(command) or get_program_row(command.words, command.bodies, place)
-            for command in scanner.commands
-        )
-        return next(filter(None, rows), "")
+        return get_commands_row(scanner.commands, place)
     except (ValueError, RecursionError):
-        return ROW.UNREADABLE if NAMED.search(text) else ""
+        # a shell runs the commands ahead of the place that it cannot read
+        return ROW.UNREADABLE if NAMED.search(text) else get_commands_row(scanner.commands, place)
+
+
+def get_commands_row(commands, place):
+    rows = (
+        get_path_row(command) or get_program_row(command.words, command.bodies, place) for command in commands
+    )
+    return next(filter(None, rows), "")
 
 
 def get_inner_row(text, place):
@@ -769,7 +792,7 @@ def get_declared(words):
 
 
 def get_declaration_row(call):
-    """export, declare, typeset and readonly: without a name they print every variable, with -p the named ones."""
+    """export, declare, typeset and readonly: without a name they print every variable, else see is_printing."""
     letters, names = get_declared(call.words)
     if call.program == "export":
         return ROW.DUMP if not names or "p" in letters else ""
@@ -777,7 +800,20 @@ def get_declaration_row(call):
         return ""
     if not names:
         return ROW.DUMP
-    return get_names_row([name for name in names if "=" not in name.text]) if letters & {"p", "x"} else ""
+    if not is_printing(call, letters):
+        return ""
+    # -m takes patterns, which can match any name
+    return ROW.DUMP if "m" in letters else get_names_row([name for name in names if "=" not in name.text])
+
+
+def is_printing(call, letters):
+    """Whether declare, typeset or readonly counts as printing the variables it names.
+
+    With -p all three do; in zsh declare and typeset also do without an attribute to set. An -x counts like -p.
+    """
+    options = itertools.takewhile(lambda word: word.text[:1] in ("-", "+"), call.words)
+    has_attribute = not all(WORD.NO_ATTRIBUTE.fullmatch(option.text) for option in options)
+    return bool(letters & {"p", "x"}) or (call.program != "readonly" and not has_attribute)
 
 
 def get_set_row(call):
