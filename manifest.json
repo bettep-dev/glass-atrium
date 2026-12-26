@@ -1824,7 +1824,7 @@
     "hooks/test/advisory-worktree-writer-lock.bats": "eab899e7dead14421b0696e3b01313b03a6db34fa118605c7c4d114a4c27cf6f",
     "hooks/test/agent-tracker-live-child-marker.bats": "4afc53539314c1529b9b83633578e7f57ffcc22add9a3e9095888e77e2623b90",
     "hooks/test/agent-tracker.bats": "533e856a171b991433a036a60c4aef1178ca8e43ffc0bbc4200d009b04a906d1",
-    "hooks/test/block-dangerous-commands.bats": "906172fd19264c270187dfc55d5b38a66b71b7f65d1c609a826a38837dfb6eeb",
+    "hooks/test/block-dangerous-commands.bats": "57567c7bc33eeb3ff6864d950e07b83dffa9893d587a714f8f3f35aea83cd443",
     "hooks/test/block-owner-impersonation.bats": "c53ddb94c22b15e0c68738d8d93a268302783d8efdbfa423788e7492b76b608d",
     "hooks/test/bounded-wait.bats": "10dacb14331bfa1c458284c06a628e5dc84201d4a7bc938ee6213dd214df5d24",
     "hooks/test/code-based-grader-crosscheck-persist.bats": "0eb3d0900caf26eaaf16ab4e69ed215b63b2df9547e8ecfffb0fd33274a6ec9c",
