@@ -2310,7 +2310,8 @@ function formatRelativeTime(iso, now = Date.now()) {
 // local tz. The server sends it twice: with the shell document (the ga_zone cookie, src/server/display-zone.ts), so the
 // first render is already in it, and as /api/health timezone, which seeds it again on every read.
 // Default UTC = what every time reads when the shell brought no valid zone and until a health read brings one (the same
-// last resort as the server's timezone.ts). A page that starts on the default mounts again when the zone arrives.
+// last resort as the server's timezone.ts). A page that starts on the default mounts again when the zone arrives,
+// unless it holds unsaved input (app.jsx → displayTimezone).
 // formatKst* convert to DISPLAY_TIMEZONE, whatever their names say.
 function readShellZone() {
   try {

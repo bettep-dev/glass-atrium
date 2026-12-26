@@ -571,6 +571,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - `Keep editing` in the question that comes up when you leave a page from the
   phone's menu puts the keyboard focus back on the menu button. It used to land
   nowhere on the page.
+- An unsaved edit on Models & budgets stays in its field when the monitor's time
+  zone reaches the page, as it can on a slow first load or after the monitor
+  restarts in another zone. The page used to be drawn anew, without the edit.
 - A field edited on Models & budgets while a save runs keeps its edit and counts
   as an unsaved change once the save is done. The save's answer used to
   overwrite the whole form, under a `Changes saved` toast.

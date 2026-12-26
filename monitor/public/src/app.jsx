@@ -451,7 +451,7 @@ function useCloseWarning(isHeld) {
  * The one guard over unsaved input: while the screen on view holds any, a move to another screen waits for the owner's
  * answer or for a clean save, and closing the tab asks through the browser.
  * @param onMove - carries out a move that needs no answer, or got one
- * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `isAsking` · `requestMove`
+ * @returns `setUnsaved` = how a screen says whether it holds unsaved input · `hasUnsaved` · `isAsking` · `requestMove`
  * · the two answers, `stay` also being how a screen calls the move off itself
  */
 function useLeaveGuard(active, onMove) {
@@ -481,7 +481,7 @@ function useLeaveGuard(active, onMove) {
 
 	useCloseWarning(hasUnsaved);
 
-	return { setUnsaved, isAsking: pendingMove !== null, requestMove, stay, leave };
+	return { setUnsaved, hasUnsaved, isAsking: pendingMove !== null, requestMove, stay, leave };
 }
 
 function LeaveQuestion({ screenLabel, onStay, onLeave }) {
@@ -503,8 +503,8 @@ function App() {
 	const [kpiState, setKpiState] = useS(HARNESS_STORE_INITIAL);
 	const [liveState, setLiveState] = useS(HARNESS_STORE_INITIAL);
 	const [healthState, setHealthState] = useS(HARNESS_STORE_INITIAL);
-	// Effective display tz; the page keys on it. Key change → remount → memoized time strings re-render in the
-	// arrived zone; unchanged zone → no remount. An absent or invalid zone on the health read keeps the default.
+	// The page's key. A zone that arrives → new key → remount → memoized time strings re-render in it; unchanged zone → no
+	// remount. A remount drops unsaved input → a screen that holds some keeps its key, so the key may lag the effective zone.
 	const [displayTimezone, setShellTimezone] = useS(() => getDisplayTimezone());
 	const [hookState, setHookState] = useS(HARNESS_STORE_INITIAL);
 	const [hookFailState, setHookFailState] = useS(HARNESS_STORE_INITIAL);
@@ -523,6 +523,11 @@ function App() {
 		if (curScreen !== id) window.history.replaceState(null, "", `#${id}`);
 	};
 	const leaveGuard = useLeaveGuard(active, moveTo);
+	// for the poll, whose answer lands outside any render
+	const hasUnsavedRef = useR(false);
+	useE(() => {
+		hasUnsavedRef.current = leaveGuard.hasUnsaved;
+	}, [leaveGuard.hasUnsaved]);
 
 	// hash → state (back/forward, manual edits, deep links); re-bound each render → it reads the guard of the screen on view
 	useE(() => {
@@ -557,8 +562,10 @@ function App() {
 				// the zone is set in the batch that stores its read → the page re-keys in the commit that first shows
 				// that read, never one commit later, over a page that had already drawn
 				if (settled.healthState.status === "fulfilled") {
+					const heldZone = getDisplayTimezone();
 					setDisplayTimezone(settled.healthState.value?.timezone);
-					setShellTimezone(getDisplayTimezone());
+					// only the read that brings the zone → a screen that kept its key is not remounted by a later read either
+					if (getDisplayTimezone() !== heldZone && !hasUnsavedRef.current) setShellTimezone(getDisplayTimezone());
 				}
 				setKpiState((prev) => toStoreState(settled.kpiState, prev));
 				setHealthState((prev) => toStoreState(settled.healthState, prev));
