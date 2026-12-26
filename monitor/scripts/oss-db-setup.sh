@@ -456,7 +456,7 @@ idx_present="$(psql -h "${PG_SOCKET}" -d "${DB_NAME}" -tAc \
 # a derived expectation shrinks with a lost or unparseable source, then passes against the remnant
 # names, schemas and count are pinned against the migration DDL by test/oss-db-setup.bats
 if [[ "${idx_present}" != "10" ]]; then
-  fail "${EXIT_PARTIAL_IDX}" "expected 10 raw-SQL partial indexes, found ${idx_present} — 20260611000000_init_squashed, 20260718000000_restore_squash_lost_partial_indexes, 20260921000000_split_autoagent_loop_event_identity, 20261109000000_add_owner_queue or 20261222000000_add_queue_item_prompt did not fully apply"
+  fail "${EXIT_PARTIAL_IDX}" "expected 10 raw-SQL partial indexes, found ${idx_present} — 20260611000000_init_squashed, 20260718000000_restore_squash_lost_partial_indexes, 20260921000000_split_autoagent_loop_event_identity, 20261109000000_add_owner_queue or 20261226000000_add_queue_item_prompt did not fully apply"
 fi
 
 # no seed step

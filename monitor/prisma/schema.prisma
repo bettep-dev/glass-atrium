@@ -1448,6 +1448,7 @@ model QueueSession {
 ///   - withdraw_reason only on a withdrawn item, never on a relay:
 ///     monitor_request_gone → a decision naming a secret_request_id, with no answer code, answer time or answer route
 ///     owner_removed → a decision, report or message · owner_sent_on → an answered decision or report naming no secret_request_id
+///     prompt_closed → an item with a prompt_report_id, which neither owner_* reason ends
 ///   - owner_withdrawn_at ⇔ an owner_* withdraw_reason
 ///   - sent_on_from_id only on a decision or report carrying an answer record, never open, never naming itself
 ///   - prompt_report_id ⇔ prompt_calls (0..8-entry JSON array, ≤ 20000 chars serialized), on a report only, never answered or
