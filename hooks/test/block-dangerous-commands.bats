@@ -19,8 +19,8 @@ setup() {
   [[ -f "${HOOK_SH}" ]] || skip "hook not found: ${HOOK_SH}"
   command -v python3 >/dev/null 2>&1 || skip "python3 required"
   source "${BATS_TEST_DIRNAME}/lib/no-python3.bash"
-  export HOME="${BATS_TEST_TMPDIR}/home" CLAUDE_CONFIG_DIR="${BATS_TEST_TMPDIR}/home/.claude"
-  export GA_ROOT="${BATS_TEST_TMPDIR}/ga" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/ga"
+  export HOME="${BATS_TEST_TMPDIR}/home" GA_DATA_ROOT="${BATS_TEST_TMPDIR}/ga"
+  export CLAUDE_CONFIG_DIR="${HOME}/.claude" GA_ROOT="${GA_DATA_ROOT}"
   mkdir -p "${CLAUDE_CONFIG_DIR}" "${GA_ROOT}"
 }
 
