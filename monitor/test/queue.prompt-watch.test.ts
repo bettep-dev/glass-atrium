@@ -278,11 +278,8 @@ describe("a report becomes an item", () => {
     await runPass([refused, over, standing], { rows: [waiting(refused), idle(over), waiting(standing)] });
 
     assert.deepEqual([await getOutline(refused), await getOutline(over), await getOutline(standing)], [[], ["withdrawn main"], ["open main"]]);
-    assert.deepEqual([findReportIds(refused), warn.mock.callCount()], [[refusedId], 1]);
-    // pino's first argument, typed as text or fields; the pass logs fields
-    const { errorClass, code, ...rest } = warn.mock.calls[0]?.arguments[0] as { errorClass?: string; code?: string };
-    assert.deepEqual(rest, { reportIds: [refusedId] });
-    assert.match(`${errorClass} ${code}`, /^\w+Error \w+$/);
+    assert.deepEqual(findReportIds(refused), [refusedId]);
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), [{ errorClass: "PrismaClientKnownRequestError", code: "P2010", reportIds: [refusedId] }]);
   });
 
   test("a credential the call held reaches no stored row and no log line of the passes", async (t) => {

@@ -123,7 +123,7 @@ async function putVerdicts(check: PromptCheck, sessions: readonly WatchedSession
   if (check.isStart) putUnreported(reading);
 }
 
-// One line per pass; the first error stands for the rest, by class and code alone → a database error's text can quote the refused row
+// One line per pass; the first error stands for the rest
 function logFailures(failures: readonly VerdictFailure[]): void {
   const first = failures[0];
   if (first !== undefined) logger.warn({ ...getErrorFacts(first.error), reportIds: failures.map((failure) => failure.reportId) }, "permission prompt verdicts failed — their prompts are judged again on the next pass");
