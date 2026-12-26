@@ -1164,6 +1164,13 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the like) stay as set and are reported; session start warns when a file tries.
   `glass-atrium doctor` also names the variables bash acts on before a hook's
   first line (`SHELLOPTS`, `BASHOPTS`, `PS4`, `POSIXLY_CORRECT`, `BASH_SOURCE`).
+- Session start and `glass-atrium doctor` also name four switches of Claude Code
+  itself when a project's settings `env` sets them:
+  `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, `CLAUDE_CODE_SHELL_PREFIX`,
+  `CLAUDE_CODE_SHELL` and `CLAUDE_ENV_FILE`.
+  Session start names a project settings file it could not read as `unreadable`,
+  and both read a project's settings that name `HOME` as the project's, wherever
+  `HOME` points.
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.

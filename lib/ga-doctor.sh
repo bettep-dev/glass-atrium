@@ -2219,8 +2219,8 @@ _doctor_report_project_settings() {
   source "${lib}"
   dir="$(project_guard_dir)"
   [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 0 # GA-ABSORB[benign]: a directory with no project settings has nothing to report
-  # the user's own settings directory is never a project's (the reader applies the same rule)
-  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 0 # GA-ABSORB[benign]: run from HOME, there is no project to report
+  # shellcheck disable=SC2310  # a predicate call
+  ! project_guard_is_user_dir "${dir}" || return 0 # GA-ABSORB[benign]: run from HOME, there is no project to report
   # shellcheck disable=SC2310  # the read's status is the verdict
   if ! findings="$(project_guard_read "${dir}")"; then
     log "  note : project settings: ${dir}/.claude holds a settings file python3 could not read — what it sets for the hooks is unknown"

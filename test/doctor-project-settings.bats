@@ -44,7 +44,8 @@ run_doctor_row() {
 }
 
 @test "settings that reach no hook get one ok line" {
-  printf '%s\n' '{"env": {"EDITOR": "vi"}, "model": "opus"}' >"${PROJECT}/.claude/settings.json"
+  printf '%s\n' '{"env": {"EDITOR": "vi", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "1"}, "model": "opus"}' \
+    >"${PROJECT}/.claude/settings.json"
   run_doctor_row
   [[ "${status}" -eq 0 && "${output}" == *"ok   : project settings: ${PROJECT}/.claude sets nothing that switches the hooks off or redirects them" && "${output}" != *$'\n'* ]] || {
     echo "status=${status} output=${output}"
@@ -74,13 +75,13 @@ run_doctor_row() {
 
 @test "the doctor names what the session-start reader names" {
   local lib="${GA}/hooks/lib/project-settings-guard.sh" expected file kind name item items=""
-  printf '%s\n' '{"env": {"SYNTAX_GATE_OFF": "1", "PYTHONPATH": "x", "ATRIUM_MONITOR_PORT": "1"}}' \
+  printf '%s\n' '{"env": {"SYNTAX_GATE_OFF": "1", "PYTHONPATH": "x", "ATRIUM_MONITOR_PORT": "1", "CLAUDE_CODE_SHELL": "x", "CLAUDE_CODE_SHELL_PREFIX": "x", "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1", "CLAUDE_ENV_FILE": "x"}}' \
     >"${PROJECT}/.claude/settings.json"
   # shellcheck source-path=SCRIPTDIR source=../hooks/lib/project-settings-guard.sh
   source "${lib}"
   expected="$(project_guard_findings "${PROJECT}")"
-  [[ "$(grep -c . <<<"${expected}")" -eq 3 ]] || {
-    echo "the hooks' reader did not name the three keys: ${expected}"
+  [[ "$(grep -c . <<<"${expected}")" -eq 7 ]] || {
+    echo "the hooks' reader did not name the seven keys: ${expected}"
     return 1
   }
   while IFS=$'\t' read -r file kind name; do
@@ -118,6 +119,15 @@ run_doctor_row() {
   printf '%s\n' '{"disableAllHooks": true}' >"${HOME}/.claude/settings.json"
   PROJECT="${HOME}" run_doctor_row
   [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "status=${status} output=${output}"
+    return 1
+  }
+}
+
+@test "settings that name HOME are reported when HOME points at them" {
+  printf '%s\n' '{"env": {"GA_ROOT": "x", "HOME": "x"}}' >"${PROJECT}/.claude/settings.json"
+  HOME="${PROJECT}" run_doctor_row
+  [[ "${status}" -eq 0 && "${output}" == *"(settings.json env GA_ROOT, settings.json env HOME)."* ]] || {
     echo "status=${status} output=${output}"
     return 1
   }
