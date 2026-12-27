@@ -1215,6 +1215,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The secret scan keeps the text it checks out of the environment of the
   commands it starts, also when your shell exports a variable named `text`,
   `marked_text` or `bodies`.
+- The check that warns when a command has left a credential in a secrets file
+  finds the file by a quoted, a `~/` or a relative path too: it looks in the
+  folder of the call and in the folders the command enters with `cd`. A path
+  held in a variable stays outside it (`hooks/detect-secret-file-write.sh`).
 
 ## [1.0.5] - 2026-11-27
 
