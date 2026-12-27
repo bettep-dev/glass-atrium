@@ -93,9 +93,9 @@ class StorePaths:
     def has_work_tree(self) -> bool:
         """True when the install root itself is a git work tree (a release install is not).
 
-        Reads the root's own `.git`, the test lib/ga-doctor.sh routes on. git's own answer also
-        covers a root below someone else's repository: a stage would land in that repository, and
-        `git ls-files` would list only its files into the manifest.
+        Reads the root's own `.git`: git's answer also covers a root below someone else's
+        repository, where a stage would land in that repository and `git ls-files` would list
+        only its files into the manifest.
         """
         return (self.ga_root / ".git").exists()
 

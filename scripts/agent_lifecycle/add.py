@@ -13,7 +13,7 @@ Responsibilities:
         6. glass-atrium agents-only swap (undo: re-run swap)
         7. farm link of the new agent    (undo: unlink)
     Steps 2 and 5 run only when the install root is a git work tree; step 7 only
-    when it is not, since the swap links manifest rows alone.
+    when it is not.
     A forward-step failure rolls back in reverse; a rollback-step failure STOPS,
     writes a recovery marker, and hands off (no 'orphan 0' claim) — the B5
     failed-rollback branch, all owned by the Transaction.
@@ -171,8 +171,7 @@ def _run_add_locked(
     tx.run("write .md", do=_write_md, undo=_trash_md)
 
     # Step 2 — git add (undo = unstage).
-    has_work_tree = paths.has_work_tree
-    if has_work_tree:
+    if paths.has_work_tree:
         tx.run(
             "git add",
             do=lambda: git_add(paths.ga_root, rel_md),
@@ -210,7 +209,7 @@ def _run_add_locked(
     )
 
     # Step 5 — manifest regenerate (undo = regenerate again from prior git state).
-    if has_work_tree:
+    if paths.has_work_tree:
         tx.run(
             "manifest regenerate",
             do=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),
@@ -226,7 +225,7 @@ def _run_add_locked(
     )
 
     # Step 7 — the swap links manifest rows alone, and without a work tree the new agent has none.
-    if not has_work_tree:
+    if not paths.has_work_tree:
         tx.run(
             "farm symlink",
             do=lambda: create_farm_symlink(paths.ga_root, req.name),

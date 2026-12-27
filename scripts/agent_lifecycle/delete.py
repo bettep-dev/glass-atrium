@@ -184,7 +184,7 @@ def _backup_rows(paths: StorePaths, name: str, entry: dict[str, Any]) -> Path:
 
 
 def render_dry_run(paths: StorePaths, auth: DeleteAuthorization) -> str:
-    """Render the dry-run report: the 4 targets + the authorization verdict.
+    """Render the dry-run report: the numbered targets + the authorization verdict.
 
     Mutates nothing — shows every location the delete WOULD touch and whether
     the policy permits it, so the operator sees the full surface first.
@@ -293,8 +293,7 @@ def _run_delete_locked(paths: StorePaths, req: DeleteRequest, *, md_path: Path) 
         # with ADD's git_unstage undo.
         git_unstage(paths.ga_root, rel_md)
 
-    has_work_tree = paths.has_work_tree
-    if has_work_tree:
+    if paths.has_work_tree:
         tx.run("git stage removal", do=_git_stage_removal, undo=_git_unstage_removal)
 
     # Step 2b — DEV only: prune the scope-dev.md roster stanza (reverse of ADD
@@ -339,7 +338,7 @@ def _run_delete_locked(paths: StorePaths, req: DeleteRequest, *, md_path: Path) 
     tx.run("remove registry row", do=_remove_row, undo=_restore_row)
 
     # Step 4 — regenerate manifest from git ls-files (the path drops out).
-    if has_work_tree:
+    if paths.has_work_tree:
         tx.run(
             "manifest regenerate",
             do=lambda: regenerate_manifest(paths.generate_manifest, paths.ga_root),

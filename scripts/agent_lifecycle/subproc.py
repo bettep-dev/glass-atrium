@@ -289,17 +289,11 @@ def restore_farm_symlink(ga_root: Path, name: str) -> None:
     """Reverse-op for prune_farm_symlink: re-link the farm symlink (rollback).
 
     Recreates the link create_farm_symlink builds, replacing whatever is there.
-    Idempotent: a correct symlink already present is a no-op. Only re-links when
-    the GA source .md exists (a restore during rollback runs after the .md is back
-    from ~/.Trash; if it is somehow absent, leave the farm untouched rather than
-    forge a dangling link).
+    Idempotent. Only re-links when the GA source .md exists (a restore during
+    rollback runs after the .md is back from ~/.Trash; if it is somehow absent,
+    leave the farm untouched rather than forge a dangling link).
     """
-    link = farm_symlink_path(ga_root, name)
-    src = (ga_root / "agents" / f"{name}.md").resolve()
-    if link.is_symlink() and link.readlink() == src:
+    if not (ga_root / "agents" / f"{name}.md").exists():
         return
-    if not src.exists():
-        return
-    if link.is_symlink() or link.exists():
-        link.unlink()
+    farm_symlink_path(ga_root, name).unlink(missing_ok=True)
     create_farm_symlink(ga_root, name)
