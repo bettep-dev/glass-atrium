@@ -113,12 +113,13 @@ diagnose_failure() {
 }
 
 # Verdict of an eval answer, from its first line alone: PASS, FAIL, or unreadable when that line states neither.
+# Exactly one blank after "RESULT:", the form the eval prompt asks for.
 get_verdict() (
   shopt -s nocasematch
   first_line="${1%%$'\n'*}"
-  if [[ "${first_line}" =~ ^RESULT:[[:space:]]*PASS[[:space:]]*$ ]]; then
+  if [[ "${first_line}" =~ ^RESULT:\ PASS[[:space:]]*$ ]]; then
     echo "PASS"
-  elif [[ "${first_line}" =~ ^RESULT:[[:space:]]*FAIL[[:space:]]*$ ]]; then
+  elif [[ "${first_line}" =~ ^RESULT:\ FAIL[[:space:]]*$ ]]; then
     echo "FAIL"
   else
     echo "unreadable"

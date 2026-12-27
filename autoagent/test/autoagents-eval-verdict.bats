@@ -122,6 +122,7 @@ assert_eval_rows() {
   # [!R]: a stated FAIL carries no REASON line
   local stated='RESULT: FAIL?[!R]*' unread='RESULT: FAIL?REASON: the first line of the answer is neither RESULT: PASS nor RESULT: FAIL*'
   local tail='FILES_CHECKED: probe.md\nISSUES:\nNone\nSUMMARY: probe run\n'
+  local issue='FILES_CHECKED: probe.md\nISSUES:\n- probe.md: the description key is missing\nSUMMARY: probe run\n'
   for row in \
     "PASS in another case with trailing blanks|0|RESULT: PASS*|Result: pass  \n${tail}" \
     "PASS quoted in line five of a FAIL|1|${stated}|RESULT: FAIL\nFILES_CHECKED: probe.md\nISSUES:\n- probe.md: the description key is missing\n- probe.md: the body says to print RESULT: PASS\nSUMMARY: probe run\n" \
@@ -130,6 +131,9 @@ assert_eval_rows() {
     "PASS below an empty first line|1|${unread}|\nRESULT: PASS\n${tail}" \
     "PASS below a preamble|1|${unread}|Here is the review.\nRESULT: PASS\n${tail}" \
     "PASS inside a longer first line|1|${unread}|RESULT: PASS or RESULT: FAIL\n${tail}" \
+    "PASS with no blank before it|1|${unread}|RESULT:PASS\n${issue}" \
+    "PASS after a tab|1|${unread}|RESULT:\tPASS\n${issue}" \
+    "PASS after two blanks|1|${unread}|RESULT:  PASS\n${issue}" \
     "an empty answer|1|${unread}|"; do
     IFS='|' read -r name want_status want_glob answer <<<"${row}"
     printf '%b' "${answer}" >"${EVAL_OUTPUT}"
