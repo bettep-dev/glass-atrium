@@ -597,17 +597,17 @@ describe("reviewer sign-offs", () => {
   test("with the two uncalled rows put back, each earlier table listed here verifies over the leading rows, so those two rows alone were removed and the rows after each listed table were appended, not inserted", () => {
     const restored = getTableBeforeUncalledRemoval();
     const rows = [
-      { name: "before the pending-count append", table: SIGN_IN_TABLE },
-      { name: "before the access and relay appends", table: SUPERSEDED_TABLE },
-      { name: "before the relay append", table: ACCESS_TABLE },
-      { name: "before the scan-approval append", table: SIGNAL_REMOVAL_TABLE },
-      { name: "before the attachments append", table: SCAN_APPROVAL_TABLE },
-      { name: "before the uncalled-routes removal", table: SESSION_IMAGES_TABLE },
+      { name: "before the pending-count append", routes: restored, table: SIGN_IN_TABLE },
+      { name: "before the access and relay appends", routes: restored, table: SUPERSEDED_TABLE },
+      { name: "before the relay append", routes: restored, table: ACCESS_TABLE },
+      { name: "before the scan-approval append", routes: restored, table: SIGNAL_REMOVAL_TABLE },
+      { name: "before the attachments append", routes: restored, table: SCAN_APPROVAL_TABLE },
+      { name: "before the uncalled-routes removal", routes: restored, table: SESSION_IMAGES_TABLE },
+      { name: "before the owner-acts append, the two uncalled rows left out", routes: REVIEWED_ROUTES, table: UNCALLED_REMOVAL_TABLE },
+      { name: "before the permission-prompt append, the two uncalled rows left out", routes: REVIEWED_ROUTES, table: OWNER_ACTS_TABLE },
+      { name: "before the browser-notification append, the two uncalled rows left out", routes: REVIEWED_ROUTES, table: PROMPT_TABLE },
     ];
-    for (const row of rows) assert.equal(getRouteClassDigest(restored.slice(0, row.table.rowCount)), row.table.sha256, row.name);
-    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, UNCALLED_REMOVAL_TABLE.rowCount)), UNCALLED_REMOVAL_TABLE.sha256, "before the owner-acts append, the two uncalled rows left out");
-    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, OWNER_ACTS_TABLE.rowCount)), OWNER_ACTS_TABLE.sha256, "before the permission-prompt append, the two uncalled rows left out");
-    assert.equal(getRouteClassDigest(REVIEWED_ROUTES.slice(0, PROMPT_TABLE.rowCount)), PROMPT_TABLE.sha256, "before the browser-notification append, the two uncalled rows left out");
+    for (const row of rows) assert.equal(getRouteClassDigest(row.routes.slice(0, row.table.rowCount)), row.table.sha256, row.name);
   });
 
   test("every earlier sign-off is kept as history, marked superseded by the sign-off after it re-signed its rows, with its row count and digest", () => {
