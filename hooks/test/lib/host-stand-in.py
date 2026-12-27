@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Stand-in for the coding host in the suites of the host check: a program in the pseudo-terminal that shows what it was
+started with, keeps every key it gets, and leaves processes behind the way a real host can. The file "mode" beside it
+chooses how it behaves: idle, stubborn, quits, trust, sign-in."""
+import json, os, signal, subprocess, sys, termios, time, tty
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+SCREENS = {"trust": "\x1b[2J\x1b[1;1HQuick\x1b[1;7Hsafety check: Is this a project you created or one you\x1b[2;1H\x1b[1mtrust?\x1b[0m\r\n",
+           "sign-in": "\x1b[2J\x1b[3;1HSelect\x1b[3;8Hlogin\x1b[3;14Hmethod:"}
+
+
+def add_pids(*pids):
+    with open(f"{HERE}/pids", "a") as f:
+        f.write("".join(f"{pid}\n" for pid in pids))
+
+
+def ignore_signals():
+    for name in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, signal.SIG_IGN)
+
+
+def stay():
+    while True:
+        time.sleep(60)
+
+
+def start_helper(role):
+    return subprocess.Popen([sys.executable, os.path.realpath(__file__), role], start_new_session=role == "helper", stdin=subprocess.DEVNULL)
+
+
+# the helper stands in a session of its own and ends, so its child is left without a parent the run knows
+if sys.argv[1:] == ["helper"]:
+    ignore_signals()
+    add_pids(os.getpid(), start_helper("orphan").pid)
+    time.sleep(2.5)
+    open(f"{HERE}/orphaned", "w").close()
+    sys.exit()
+if sys.argv[1:] == ["orphan"]:
+    ignore_signals()
+    stay()
+
+mode = open(f"{HERE}/mode").read().strip()
+# a key that came before this program is kept, not flushed
+tty.setraw(0, termios.TCSANOW)
+add_pids(os.getppid(), os.getpid())
+if mode == "stubborn":
+    ignore_signals()
+    start_helper("helper")
+os.write(1, SCREENS.get(mode, "> ").encode())
+open_files = [fd for fd in range(3, 10) if os.path.exists(f"/dev/fd/{fd}")]
+with open(f"{HERE}/started.new", "w") as f:
+    json.dump({"args": sys.argv[1:], "size": list(os.get_terminal_size()), "names": sorted(os.environ), "folder": os.getcwd(),
+               "open": open_files}, f)
+os.rename(f"{HERE}/started.new", f"{HERE}/started")
+if mode == "quits":
+    sys.exit()
+while True:
+    try:
+        keys = os.read(0, 99)
+    except OSError:
+        keys = b""
+    if not keys:
+        stay()
+    with open(f"{HERE}/typed", "ab") as f:
+        f.write(keys)
