@@ -620,6 +620,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - A device removed on the Remote access page stays out of the Registered devices
   list. It could come back for a few seconds, or until the next refresh, when a
   read of the list that began before the removal was answered after it.
+- Remote access turned off on the Remote access page stays off when a later
+  turn-on is refused. Only a turn-on that was written opens it again.
+- The monitor's log names a broken database connection (`EPIPE`) as an outage
+  and does not show such a system error name as an SQLSTATE.
 - A raw source the wiki compile's model declines leaves the backlog when the
   model reports it with the skip line alone. The skip line now carries the
   input's index and counts as one answered input, with or without a
