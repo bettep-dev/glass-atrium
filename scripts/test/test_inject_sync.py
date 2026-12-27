@@ -58,7 +58,7 @@ from agent_lifecycle.cli import (  # noqa: E402
     main as cli_main,
 )
 from agent_lifecycle.orphan_scan import run_scan  # noqa: E402
-from agent_lifecycle.paths import StorePaths  # noqa: E402
+from agent_lifecycle.paths import StorePaths, trash_path  # noqa: E402
 from agent_lifecycle.readers import (  # noqa: E402
     parse_dev_set_text,
     parse_sql_in_list_text,
@@ -224,7 +224,7 @@ def _redirect_trash(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """Point ~/.Trash into this test's tmp dir and return the redirected dir.
 
     run_delete moves the real .md to ~/.Trash by design (GLOBAL_RULES forbids `rm`
-    on source files), and `delete._trash_path` composes that target from
+    on source files), and `paths.trash_path` composes that target from
     `Path.home()`, which reads $HOME. Redirecting the VARIABLE rather than patching
     the composer keeps the shipped composition — the `.al-deleted-<ts>` tag included
     — under test, while stopping every run of this suite from depositing a file in
@@ -240,11 +240,14 @@ def _redirect_trash(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 def _assert_trashed(trash: Path, paths: StorePaths, name: str) -> None:
-    """The .md left agents/ and landed in the redirected Trash under its delete tag."""
-    landed = sorted(trash.glob(f"{name}.md.al-deleted-*"))
+    """The .md left agents/ for the path trash_path answers, under the delete tag."""
+    landed = list(trash.iterdir())
     assert len(landed) == 1, (
         f"expected exactly one trashed {name}.md, found {[p.name for p in landed]}"
     )
+    stamp = landed[0].name.partition(".al-deleted-")[2]
+    assert stamp, f"no delete tag on {landed[0].name}"
+    assert landed[0] == trash_path(name, f".al-deleted-{stamp}")
     assert not paths.agent_md(name).exists()
 
 

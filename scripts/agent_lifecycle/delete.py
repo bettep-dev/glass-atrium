@@ -33,7 +33,7 @@ from typing import Any  # Any: registry entry is a heterogeneous JSON object
 from . import gate_roster_sync
 from .atomic import load_json
 from .lock import mutation_lock
-from .paths import NON_DEV_BLOCK_LIST, StorePaths
+from .paths import NON_DEV_BLOCK_LIST, StorePaths, trash_path
 from .readers import ReaderError, load_registry_agents, parse_scope_dev_roster
 from .registry_ops import add_entry, remove_entry
 from .stanza import atomic_write_text, insert_name_in_text, remove_name_in_text
@@ -97,12 +97,6 @@ def _is_dev_member(paths: StorePaths, name: str) -> bool:
             f"for {name!r}: {exc} — fail-closed HALT (a swallowed read failure would "
             f"skip the roster prune and leave a dangling half-deleted name)"
         ) from exc
-
-
-def _trash_path(name: str) -> Path:
-    """~/.Trash target for the deleted .md (GLOBAL_RULES: source files use mv, not rm)."""
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    return Path.home() / ".Trash" / f"{name}.md.al-deleted-{ts}"
 
 
 def authorize_delete(paths: StorePaths, name: str) -> DeleteAuthorization:
@@ -269,7 +263,8 @@ def _run_delete_locked(paths: StorePaths, req: DeleteRequest, *, md_path: Path) 
 
     backup = _backup_rows(paths, req.name, entry if isinstance(entry, dict) else {})
     rel_md = f"agents/{req.name}.md"
-    trash_dest = _trash_path(req.name)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    trash_dest = trash_path(req.name, f".al-deleted-{ts}")
 
     tx = Transaction(name=f"delete:{req.name}", marker_dir=paths.ga_root)
 
