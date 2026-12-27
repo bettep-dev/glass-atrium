@@ -1021,7 +1021,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   before, a call with neither flag applied the row unchecked.
 - On apt hosts the installer creates the PostgreSQL role for the OS user as
   `LOGIN CREATEDB NOSUPERUSER`, as it does elsewhere; before, it created a
-  superuser role there. A role that already exists is left as it is.
+  superuser role there. A login role that already exists without the right to
+  create databases is given `CREATEDB`, and the step says so; any other existing
+  role is left as it is.
 - Monitor audit rows of session-side queue routes name the calling session as
   the actor, and session register/deregister calls now write audit rows.
 - The monitor shows a daemon switched off with `glass-atrium daemons off` as Off,
@@ -1057,6 +1059,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
   script under that address, and a machine with no `shasum` or `sha256sum` to
   check it, stop the Homebrew step. The addresses the installer downloads
   from can no longer be changed after `lib/ga-deps.sh` is loaded.
+- The installer downloads the claude CLI's install script to a file and runs it
+  only when the file has the recorded sha256. Another script under that
+  address, a failed download, and a machine with no `shasum` or `sha256sum`
+  install the version-pinned npm package instead, and the step says why.
 - The installer and `glass-atrium update` install the pinned Python libraries
   with `pip install --require-hashes`, from one requirements file per library
   under `lib/python-pins` that lists the sha256 of every file PyPI serves for
@@ -1214,7 +1220,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - Install and update restrict the PostgreSQL cluster Glass Atrium manages to
   the owner's socket when it holds only Glass Atrium's databases, and
   `glass-atrium pg-harden` runs the same step by hand (`GA_PG_HARDEN=0` skips
-  it; `glass-atrium doctor` reports an exposed cluster).
+  it; `glass-atrium doctor` reports an exposed cluster). When the step fails to
+  change the settings or the server does not come back, `pg_hba.conf` and
+  `postgresql.auto.conf` are put back whole, the user's own values included.
 - The secret scan keeps the text it checks out of the environment of the
   commands it starts, also when your shell exports a variable named `text`,
   `marked_text` or `bodies`.
