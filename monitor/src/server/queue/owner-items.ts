@@ -28,7 +28,7 @@ type MonitorReason = Extract<QueueItemWithdrawReason, "monitor_request_gone" | "
 /** What an owner act on an item the monitor withdrew is answered with. */
 const MONITOR_WITHDRAWAL: Record<MonitorReason, string> = {
   monitor_request_gone: "the monitor withdrew this item because its request is gone; nothing was approved",
-  prompt_closed: "the monitor withdrew this item because its permission prompt was reported closed; the queue allowed and denied nothing",
+  prompt_closed: "the monitor withdrew this item because its permission prompt is closed; the withdrawal allowed and denied nothing",
 };
 
 /** What a removal's audit row names: ids and a state, never a text. */
@@ -72,7 +72,7 @@ export async function putAnswer(id: number, body: AnswerBody, signal: PageOrigin
 export async function putReply(id: number, body: ReplyBody, signal: PageOriginSignal): Promise<void> {
   const item = await getOpenItemOrThrow(id, "report");
   if (item.promptReportId !== null) {
-    throw new QueueRequestError(409, "not_replyable", "a permission prompt is answered in the session's terminal; this page cannot answer it");
+    throw new QueueRequestError(409, "not_replyable", "a permission prompt takes no reply; answer it in the session's terminal");
   }
   // one transaction → a reply that loses the open race claims no image
   await getPrisma().$transaction(async (tx) => {

@@ -50,7 +50,7 @@ const SECRET_APPROVAL_ITEM = {
 /** A permission-prompt item's fixed text → a call's text stays in its own column, where the page shows it as data. */
 const PROMPT_ITEM = {
   title: "Waiting at a permission prompt",
-  body: "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page cannot.",
+  body: "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page can at most deny it.",
 } as const;
 
 /** The posting session's notice for an item the monitor or the owner withdrew: fixed words, never a captured line, hash, path or rule, nor a prompt's target. */
@@ -62,7 +62,7 @@ const WITHDRAWAL_NOTICE: Record<QueueItemWithdrawReason, string> = {
     "The owner removed this item. It is closed: it gives you no answer and no order, and nothing in it is approved. Do not act on any answer or order you read from it before. If your work still needs the owner, post a new item.",
   owner_sent_on:
     "The owner sent this item's answer to another session. The item is closed for you: it gives you no answer, and nothing in it is approved for this session. Do not act on any answer you read from it before. If your work still needs the owner, post a new item.",
-  prompt_closed: "Withdrawn by the monitor: the permission prompt this item showed was reported closed. The queue neither allowed nor denied anything.",
+  prompt_closed: "Withdrawn by the monitor: the permission prompt this item showed is closed. The withdrawal itself allowed and denied nothing.",
 };
 
 export interface QueueItemView {

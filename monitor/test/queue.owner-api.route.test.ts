@@ -762,7 +762,7 @@ describe("permission prompt item", () => {
         assert.deepEqual([detail.askedAt, calls.map((call: { reportedAt: string }) => call.reportedAt)], [report.openedAt.toISOString(), report.calls.map((call) => call.reportedAt.toISOString())]);
         assert.deepEqual(
           [detail.kind, detail.status, detail.title, detail.body],
-          ["report", "open", "Waiting at a permission prompt", "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page cannot."],
+          ["report", "open", "Waiting at a permission prompt", "Reported by a program on this computer, not verified. Answer it in the session's terminal; this page can at most deny it."],
         );
       });
     }
@@ -850,7 +850,7 @@ describe("permission prompt item", () => {
     const seen = await send("POST", `/api/queue/owner/items/${id}/seen`, {});
 
     assert.deepEqual([reply.statusCode, reply.json().error], [409, "not_replyable"], reply.body);
-    assert.equal(reply.json().reason, "a permission prompt is answered in the session's terminal; this page cannot answer it");
+    assert.equal(reply.json().reason, "a permission prompt takes no reply; answer it in the session's terminal");
     assert.deepEqual(untouched, raised);
     assert.deepEqual([seen.statusCode, (await getItemRow(BigInt(id))).status], [200, "seen"]);
   });
@@ -920,7 +920,7 @@ describe("permission prompt item", () => {
       [[id, "withdrawn", "prompt_closed", true, false]],
     );
     assert.deepEqual([late.statusCode, late.json().error, late.json().withdrawReason], [409, "not_open", "prompt_closed"]);
-    assert.equal(late.json().reason, "the monitor withdrew this item because its permission prompt was reported closed; the queue allowed and denied nothing");
+    assert.equal(late.json().reason, "the monitor withdrew this item because its permission prompt is closed; the withdrawal allowed and denied nothing");
   });
 
   describe("a closed item keeps what each call was, in order, and drops the target of every one", () => {
