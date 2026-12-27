@@ -4,7 +4,7 @@
 import fastifyCookie from "@fastify/cookie";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 
-import { MUTATION_METHODS, getPageOriginSignal } from "../request-guards.js";
+import { MUTATION_METHODS, STATIC_WILDCARD, getPageOriginSignal, isApiRequest } from "../request-guards.js";
 import { type AuditChangeCarrier, type AuditTarget, deriveResultCode, extractTargetId } from "../middleware/audit-log.js";
 import { FRAME_DENY_HEADERS } from "../response-headers.js";
 import type { DeviceConnections } from "./connections.js";
@@ -68,7 +68,6 @@ interface DeviceState {
 }
 
 const HSTS = "max-age=604800";
-const STATIC_WILDCARD = "/*";
 const SIGN_IN_PAGE = "/sign-in.html";
 const ACTOR_MAX_LENGTH = 64;
 // an unmatched path is caller-chosen → bounded before it reaches the audit payload
@@ -167,7 +166,7 @@ async function admitDevice(
   const { deps, limiters, device, presented } = input;
   const routePath = request.routeOptions.url;
   // an /api/ path no route claims falls through to the static wildcard → never a page file, refused like an unknown route
-  const isUnclaimedApi = routePath === STATIC_WILDCARD && request.url.startsWith("/api/");
+  const isUnclaimedApi = routePath === STATIC_WILDCARD && isApiRequest(request);
   const routeClass = routePath === undefined || isUnclaimedApi ? null : deps.getRouteClass(request.method, routePath);
   if (routeClass !== "page" && routeClass !== "remote-device") {
     const event = { actor: getRemoteActor(device, getSourceAddress(request)), actionKind: "remote.route_denied", result: "blocked" } as const;
@@ -270,7 +269,7 @@ function setRemoteHeaders(request: FastifyRequest, reply: FastifyReply): void {
   // a handler's own CSP (document sandbox, static frame denial) is kept as set
   if (!reply.hasHeader("content-security-policy")) reply.headers(FRAME_DENY_HEADERS);
   // API → never stored; a page file → revalidated each load, so a device never runs a stale shell or sign-in file
-  reply.header("cache-control", request.url.startsWith("/api/") ? "no-store" : "no-cache");
+  reply.header("cache-control", isApiRequest(request) ? "no-store" : "no-cache");
 }
 
 // returned from the async hook → Fastify stops the chain at this reply
