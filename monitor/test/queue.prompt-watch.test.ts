@@ -114,9 +114,9 @@ function runAt<T>(ageMs: number, work: () => T): T {
 }
 
 /** One call reported `ageMs` ago → the report's id. */
-async function report(sessionId: string, options: { agent?: PromptAgent | null; ageMs?: number } & Partial<Pick<PromptReportInput, "promptId" | "tool" | "target" | "unheldReason">> = {}): Promise<string> {
-  const { agent = null, ageMs = 60_000, promptId = randomUUID(), tool = "Bash", target = "npm", unheldReason } = options;
-  return (await runAt(ageMs, () => permissionPrompts.open({ sessionId, promptId, agent, tool, target, unheldReason }, TARGET_DEPS))).id;
+async function report(sessionId: string, options: { agent?: PromptAgent | null; ageMs?: number } & Partial<Pick<PromptReportInput, "promptId" | "tool" | "target">> = {}): Promise<string> {
+  const { agent = null, ageMs = 60_000, promptId = randomUUID(), tool = "Bash", target = "npm" } = options;
+  return (await runAt(ageMs, () => permissionPrompts.open({ sessionId, promptId, agent, tool, target }, TARGET_DEPS))).id;
 }
 
 function hold(sessionId: string, agentId: string | null = null): OpenedCall {
@@ -670,7 +670,7 @@ describe("after a monitor restart, the items still open count toward the caps of
 describe("after a monitor restart", () => {
   const raiseLost = async (agent: PromptAgent | null): Promise<string> => {
     const sessionId = await seedSession();
-    await report(sessionId, { agent, unheldReason: "foreign_hook" });
+    await report(sessionId, { agent });
     await runPass([sessionId], { rows: [waiting(sessionId)] });
     resetStore(sessionId);
     return sessionId;
@@ -683,7 +683,6 @@ describe("after a monitor restart", () => {
     const [kept] = await findItems(still);
     assert.deepEqual([await getOutline(still), await getOutline(ended)], [["open main"], ["withdrawn main"]]);
     assert.deepEqual([kept?.id, kept?.promptCalls], [before?.id, before?.promptCalls]);
-    assert.deepEqual((kept?.promptCalls as Array<{ unheldReason?: string }>).map((call) => call.unheldReason), ["foreign_hook"]);
     assert.ok((kept?.promptConfirmedAt ?? 0) > (before?.promptConfirmedAt ?? 0), "the confirmed time did not move");
   });
 

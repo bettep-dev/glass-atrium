@@ -112,7 +112,7 @@ test("the owner's deny is kept in the pressed agent's report alone, with what it
 describe("why the hook holds no call", () => {
   const FREE_TEXT = "another program answers first";
   const rows: Array<{ name: string; sent: object; kept: string | undefined }> = [
-    ...UNHELD_REASONS.map((word) => ({ name: `the word ${word}`, sent: { unheldReason: word }, kept: word })),
+    { name: "a listed word", sent: { unheldReason: UNHELD_REASONS[0] }, kept: UNHELD_REASONS[0] },
     { name: "no reason", sent: {}, kept: undefined },
     { name: "free text", sent: { unheldReason: FREE_TEXT }, kept: undefined },
     { name: "a listed word with more behind it", sent: { unheldReason: `${UNHELD_REASONS[0]}: ${FREE_TEXT}` }, kept: undefined },

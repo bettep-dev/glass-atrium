@@ -29,7 +29,7 @@ import { QueueRequestError } from "../src/server/queue/errors.js";
 import { type CallCard, HELD_CALL_LIMIT, type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
 import { putPromptItem } from "../src/server/queue/items.js";
 import { putPress } from "../src/server/queue/owner-items.js";
-import { permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { type UnheldReason, permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
 import { registerRequestGuards } from "../src/server/request-guards.js";
 import { type QueueRouteOptions, registerQueueRoutes } from "../src/server/routes/queue.js";
@@ -219,8 +219,8 @@ async function getPromptOnce(itemId: number, isReady: (prompt: PromptBody) => bo
 }
 
 /** The hook's display report of a call of the session's main agent. */
-async function reportCall(sessionId: string, promptId: string, target: string): Promise<void> {
-  assert.equal((await post("/api/queue/permission-prompts", { sessionId, promptId, agent: null, tool: "Bash", target })).statusCode, 200);
+async function reportCall(sessionId: string, promptId: string, target: string, unheldReason?: UnheldReason): Promise<void> {
+  assert.equal((await post("/api/queue/permission-prompts", { sessionId, promptId, agent: null, tool: "Bash", target, unheldReason })).statusCode, 200);
 }
 
 /** What a sweep pass writes: the session's one report as its item. */
@@ -715,7 +715,7 @@ describe("a press on the page of this Mac", () => {
   test("is offered whatever reason for holding nothing a report claims; the reason shows once no call is held", async () => {
     const sessionId = await seedSession();
     const held = await openCall(buildEvent(sessionId));
-    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: null, tool: "Bash", target: "npm", unheldReason: "foreign_hook" });
+    await reportCall(sessionId, randomUUID(), "npm", "foreign_hook");
     const itemId = await writeReportItem(sessionId);
 
     const offered = await getPrompt(itemId);
