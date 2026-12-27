@@ -415,14 +415,14 @@ SHIM
 }
 
 @test "an argument the path guard refuses is reported and removes nothing" {
-  local wt
+  local wt row
   wt="$(add_worktree feat)"
-  local -a rows=('' 'relative/feat' '/')
-  local row
-  for row in "${rows[@]}"; do
+  # The run checks from /, so without its first slash the path still reaches this removable worktree.
+  for row in "${wt#/}" / ''; do
     run bash "${PRUNE_SH}" --apply "${row}"
     [ "${status}" -eq 3 ] || { echo "row '${row}': exit ${status}: ${output}"; return 1; }
-    [[ "${output}" == *"refused: "* ]] || { echo "row '${row}': no refusal: ${output}"; return 1; }
+    [[ "${output}" == *"refused: "*": refused by the path guard"* ]] \
+      || { echo "row '${row}': not refused by the path guard: ${output}"; return 1; }
   done
   [ -d "${wt}" ] || { echo "a refused argument removed a worktree"; return 1; }
 }
