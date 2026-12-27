@@ -150,10 +150,9 @@ export type UpdateRowResult =
 /**
  * Single-statement UPDATE … RETURNING with an atomic compare-and-set guard on the
  * CLIENT-supplied expected_hash (it closes the TOCTOU window between the fast-path
- * check and this write for a writer outside this process; the routes file runs its own
- * writes of one document one at a time). Throws on DB error so the caller triggers
- * the restoreHtmlBody rollback; a guarded-WHERE miss returns a typed cas_conflict
- * (not a throw) so the caller can re-SELECT to resolve delete vs. race.
+ * check and this write for a writer outside this process). Throws on DB error so the
+ * caller triggers the restoreHtmlBody rollback; a guarded-WHERE miss returns a typed
+ * cas_conflict (not a throw) so the caller can re-SELECT to resolve delete vs. race.
  *
  * last_synced_at is fixed NULL (it tracked MD companion sync, now meaningless);
  * md_copy_path is left untouched for legacy-row compatibility.

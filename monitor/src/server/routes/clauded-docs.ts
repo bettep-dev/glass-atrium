@@ -8,8 +8,6 @@
 //     (no background queue, no eventual consistency).
 //   - Order: write HTML → DB insert/update (DB last, so a row never points at a missing path).
 //   - DB: single-statement Prisma $queryRaw — row-level atomicity suffices.
-//   - One document at a time: PUT and DELETE of one id hold its write line from the row read to
-//     the last file step (runDocumentWrite) → a save that lost answers 409 and touches no file.
 //   - FS: temp-file + POSIX rename(2) atomic write. On DB failure, rollback via the pre-write
 //     snapshot (POST = unlink new file, PUT = rewrite prev content).
 //   - md_copy_path stays nullable (deprecated) — rows store NULL; column kept for backcompat.
@@ -1220,7 +1218,8 @@ const writeLines = new Map<number, TurnLine>();
 
 /**
  * Runs the PUT and DELETE work of one document one at a time, in call order → each reads the row
- * and the body file as the one before it left them.
+ * and the body file as the one before it left them, so a save that lost answers 409 and touches
+ * no file.
  * Reach: this process. A write from outside it meets the guarded UPDATE (updateClaudedDocRow).
  */
 async function runDocumentWrite<T>(id: number, work: () => Promise<T>): Promise<T> {
@@ -2302,9 +2301,10 @@ export async function replyUpdateCasConflict(
     await restoreHtmlBody(request.log, restoreArgs);
     return failWithDb(request, reply, "/api/clauded-docs/:id (PUT CAS re-select)", error);
   }
-  if (isSnapshotOutdated(restoreArgs, fresh)) {
+  const { htmlPath, previousHtmlContent } = restoreArgs;
+  if (fresh !== undefined && previousHtmlContent !== null && sha256Hex(previousHtmlContent) !== fresh.content_hash) {
     request.log.warn(
-      { id, htmlPath: restoreArgs.htmlPath, contentHash: fresh?.content_hash },
+      { id, htmlPath, contentHash: fresh.content_hash },
       "PUT lost to a save from outside this process — body file left as it is; if it does not match the row's content_hash, save the document again",
     );
   } else {
@@ -2316,12 +2316,6 @@ export async function replyUpdateCasConflict(
   }
   reply.code(409);
   return { error: "hash_conflict", expected: expectedHash, actual: fresh.content_hash };
-}
-
-/** The row records a body other than the snapshot; false when either is missing. */
-function isSnapshotOutdated(args: HtmlRestoreArgs, row: ClaudedDocDbRow | undefined): boolean {
-  if (args.previousHtmlContent === null || row === undefined) return false;
-  return sha256Hex(args.previousHtmlContent) !== row.content_hash;
 }
 
 /**
