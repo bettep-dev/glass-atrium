@@ -430,11 +430,10 @@ describe("the Mac page's off and a later turn-on", () => {
   }
 
   // arrange → the confirm value the refused turn-on carries
-  const refusals: { name: string; onStep: AccessStepOutcome; arrange: (page: PageSwitch) => Promise<string | null>; expected: AccessStepOutcome | "confirm_stale" }[] = [
-    { name: "a stale confirm value", onStep: "written", arrange: async () => "a-value-no-read-returned", expected: "confirm_stale" },
+  const refusals: { name: string; arrange: (page: PageSwitch) => Promise<string | null>; expected: string }[] = [
+    { name: "a stale confirm value", arrange: async () => "a-value-no-read-returned", expected: "confirm_stale" },
     {
       name: "a network other than the one shown",
-      onStep: "written",
       arrange: async ({ access, network }) => {
         const { confirm } = await access.getConfirmFacts();
         network.current = OFFICE;
@@ -442,11 +441,11 @@ describe("the Mac page's off and a later turn-on", () => {
       },
       expected: "network_changed",
     },
-    { name: "a write step that refuses", onStep: "config_malformed", arrange: async ({ access }) => (await access.getConfirmFacts()).confirm, expected: "config_malformed" },
+    { name: "a write step that refuses", arrange: async ({ access }) => (await access.getConfirmFacts()).confirm, expected: "config_malformed" },
   ];
   for (const row of refusals) {
     test(`a turn-on refused for ${row.name} leaves the off in force, so a later trust opens nothing`, async () => {
-      const page = buildSwitch(async (step) => (step.act === "on" ? row.onStep : "written"));
+      const page = buildSwitch(async (step) => (step.act === "on" ? "config_malformed" : "written"));
       await page.access.close();
       const on = await page.access.turnOn(await row.arrange(page));
       const trust = await page.access.trust((await page.access.getConfirmFacts()).confirm);
