@@ -233,6 +233,8 @@ const PUSH_Q = {
 		failed: { tone: "crit", text: "Notifications are not on. Try again in a minute." },
 		full: { tone: "warn", text: "Not turned on: notifications are already on in 10 browsers. Turn them off in all, then try again.", act: "turnOffAll" },
 		stillOn: { tone: "crit", text: "Notifications are still on. Try again in a minute." },
+		// a failed test's line: no sentence is approved → empty, and nothing reads it
+		notSent: null,
 	},
 	NOTE: {
 		RETRYING: { key: "retrying", tone: "warn", text: "The last notification was not sent. The monitor keeps trying." },
@@ -927,12 +929,6 @@ function usePushQ(readAt) {
 		if (next !== null) setState(next);
 		setAct({ ...PUSH_Q.ACT_REST, ...outcome });
 	};
-	// only a test the monitor took is waited for
-	const sendTest = async () => {
-		const outcome = await putPushQ(state.browser.subscription, true);
-		if (outcome.refusal === undefined) startRest();
-		return outcome;
-	};
 	if (site === "device" || (site === "here" && state === null)) return null;
 	return {
 		...act, isTestResting, kind: state === null ? site : getPushKindQ(state, act.refusal), count: state?.server.count ?? null,
@@ -941,11 +937,11 @@ function usePushQ(readAt) {
 		turnOn: () => run(() => turnOnPushQ(state.server, act.publicKey)),
 		turnOff: () => run(() => turnOffPushQ({ address: state.browser.subscription.endpoint })),
 		turnOffAll: () => run(() => turnOffPushQ({ all: true })),
-		sendAgain: () => run(sendTest),
+		sendAgain: () => { startRest(); return run(() => putPushQ(state.browser.subscription, true)); },
 	};
 }
 
-/** The test's button rests after each test the monitor took. */
+/** The test's button rests after each press, a failed one included. */
 function useTestRestQ() {
 	const [isTestResting, setResting] = useStateQ(false);
 	useEffectQ(() => {

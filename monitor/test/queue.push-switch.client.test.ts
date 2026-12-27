@@ -518,13 +518,14 @@ describe("sending the test again", () => {
     assert.deepEqual(getShownTexts(), ["P4", "P19"]);
   });
 
-  test("a failed press changes no line, leaves the notifications on, and the button does not rest as if a test had gone out", async () => {
+  test("a failed press rests for a minute like any other, changes no line and leaves the notifications on", async () => {
     await openPage(buildOn());
     const before = document.body.textContent;
     page.monitor.refusal = { status: 503, body: { error: "database_unavailable" } };
     await press("Send it again");
-    assert.deepEqual([document.body.textContent, page.browser.steps], [before, []]);
-    assert.deepEqual([getShownTexts(), getButtons("Send it again")[0]?.getAttribute("aria-disabled")], [["P4", "P19"], null]);
+    await press("Send it again");
+    assert.deepEqual([page.monitor.posts.length, getButtons("Send it again")[0]?.getAttribute("aria-disabled")], [1, "true"]);
+    assert.deepEqual([document.body.textContent, getShownTexts(), page.browser.steps], [before, ["P4", "P19"], []]);
   });
 
   test("a press refused for the address itself drops the subscription, though the monitor holds its row", async () => {
