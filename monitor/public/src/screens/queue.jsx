@@ -213,7 +213,7 @@ const PUSH_Q = {
 	WORKER: "/push/worker.js",
 	HEADERS: { "x-glass-atrium-page": "remote-access" },
 	REST_MS: 60_000,
-	ACT_REST: Object.freeze({ isBusy: false, refusal: null, publicKey: null }),
+	ACT_REST: Object.freeze({ isBusy: false, refusal: null, isTest: false, publicKey: null }),
 	// the browser drops a refused address → its next press brings a new one
 	ADDRESS_REFUSALS: new Set(["address_invalid", "host_refused", "keys_invalid", "address_conflict"]),
 	LABEL: { ask: "Turn on notifications", turnOn: "Turn on", cancel: "Cancel", turnOff: "Turn off", turnOffAll: "Turn off in all", sendAgain: "Send it again" },
@@ -233,8 +233,7 @@ const PUSH_Q = {
 		failed: { tone: "crit", text: "Notifications are not on. Try again in a minute." },
 		full: { tone: "warn", text: "Not turned on: notifications are already on in 10 browsers. Turn them off in all, then try again.", act: "turnOffAll" },
 		stillOn: { tone: "crit", text: "Notifications are still on. Try again in a minute." },
-		// a failed test's line: no sentence is approved → empty, and nothing reads it
-		notSent: null,
+		notSent: { tone: "crit", text: "The test was not sent. Try again in a minute." },
 	},
 	NOTE: {
 		RETRYING: { key: "retrying", tone: "warn", text: "The last notification was not sent. The monitor keeps trying." },
@@ -881,8 +880,8 @@ function PushQuestionQ({ push }) {
 }
 
 /** The lines under the head, in order: a refused act, a notification not sent, how many browsers get them, and — while on — what to do when none appears. */
-function getPushNotesQ({ kind, refusal, count }) {
-	const refused = getPushRefusalQ(kind, refusal);
+function getPushNotesQ({ kind, refusal, isTest, count }) {
+	const refused = getPushRefusalQ({ kind, refusal, isTest });
 	// phones among the browsers take words of their own
 	const isSeveral = count !== null && count.all > 1 && count.device === 0 && refused?.act !== "turnOffAll";
 	return [
@@ -893,10 +892,14 @@ function getPushNotesQ({ kind, refusal, count }) {
 	].filter(Boolean);
 }
 
-// a refusal the state's own words already explain (blocked, key file, browser), or a test not sent while they are on → no line
-function getPushRefusalQ(kind, refusal) {
+/**
+ * The line of the last act's refusal; none when the state's own words already explain it (blocked, key file, browser).
+ * @param isTest - while they are on, a failed test alone has a line; a failed turning on may read as on later, once the monitor sends again by itself
+ */
+function getPushRefusalQ({ kind, refusal, isTest }) {
 	if (refusal === "stillOn") return PUSH_Q.REFUSAL.stillOn;
-	return isPushOffQ(kind) ? PUSH_Q.REFUSAL[refusal] : undefined;
+	if (isPushOffQ(kind)) return PUSH_Q.REFUSAL[refusal];
+	return isPushOnQ(kind) && isTest && refusal !== null ? PUSH_Q.REFUSAL.notSent : undefined;
 }
 
 const isPushOnQ = (kind) => kind === "on" || kind === "retrying";
@@ -937,7 +940,7 @@ function usePushQ(readAt) {
 		turnOn: () => run(() => turnOnPushQ(state.server, act.publicKey)),
 		turnOff: () => run(() => turnOffPushQ({ address: state.browser.subscription.endpoint })),
 		turnOffAll: () => run(() => turnOffPushQ({ all: true })),
-		sendAgain: () => { startRest(); return run(() => putPushQ(state.browser.subscription, true)); },
+		sendAgain: () => { startRest(); return run(async () => ({ ...(await putPushQ(state.browser.subscription, true)), isTest: true })); },
 	};
 }
 

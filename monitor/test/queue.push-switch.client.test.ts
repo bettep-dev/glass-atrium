@@ -34,6 +34,7 @@ const TEXT = {
   P22: "Notifications stopped: their key file cannot be used. Run glass-atrium doctor in a terminal.",
   P28: "Notifications do not work in this browser. Use Chrome on this computer.",
   P42: "Notifications are still on. Try again in a minute.",
+  NOT_SENT: "The test was not sent. Try again in a minute.",
 } as const;
 type TextId = keyof typeof TEXT;
 
@@ -518,14 +519,34 @@ describe("sending the test again", () => {
     assert.deepEqual(getShownTexts(), ["P4", "P19"]);
   });
 
-  test("a failed press rests for a minute like any other, changes no line and leaves the notifications on", async () => {
+  test("a failed press rests for a minute like any other and leaves the notifications on", async () => {
     await openPage(buildOn());
-    const before = document.body.textContent;
     page.monitor.refusal = { status: 503, body: { error: "database_unavailable" } };
     await press("Send it again");
     await press("Send it again");
     assert.deepEqual([page.monitor.posts.length, getButtons("Send it again")[0]?.getAttribute("aria-disabled")], [1, "true"]);
-    assert.deepEqual([document.body.textContent, getShownTexts(), page.browser.steps], [before, ["P4", "P19"], []]);
+    assert.deepEqual(page.browser.steps, []);
+  });
+
+  test("the page says that a test was not sent from a failed press until one the monitor takes", async () => {
+    await openPage(buildOn());
+    page.monitor.refusal = { status: 503, body: { error: "database_unavailable" } };
+    await press("Send it again");
+    const failed = getShownTexts();
+    await React.act(async () => page.endRest?.());
+    page.monitor.refusal = null;
+    await press("Send it again");
+    assert.deepEqual([failed, getShownTexts()], [["P4", "P19", "NOT_SENT"], ["P4", "P19"]]);
+  });
+
+  test("a failed turning on is never told as a test that was not sent, even when the monitor starts sending again by itself", async () => {
+    await openPage(buildOn({ trouble: "stopped" }));
+    page.monitor.isDown = true;
+    await press(TEXT.P1);
+    page.monitor.isDown = false;
+    page.monitor.rows[0]!.trouble = null;
+    await checkPage();
+    assert.deepEqual(getShownTexts(), ["P4", "P19"]);
   });
 
   test("a press refused for the address itself drops the subscription, though the monitor holds its row", async () => {
@@ -533,6 +554,7 @@ describe("sending the test again", () => {
     page.monitor.refusal = { status: 409, body: { error: "address_conflict" } };
     await press("Send it again");
     assert.deepEqual([page.browser.subscription, page.browser.isRegistered], [null, false]);
+    assert.deepEqual(getShownTexts(), ["P1", "P7"]);
   });
 });
 
