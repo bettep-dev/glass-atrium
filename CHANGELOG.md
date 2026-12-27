@@ -1022,6 +1022,9 @@ history; `git log <previous-tag>..<tag>` has the full list.
   disagrees, instead of n/a.
 - The `daemons` usage message stays on one line, and the `--load-launchd`
   dry-run summary counts only the jobs it would load.
+- The monitor runs the saves and deletes of one document one at a time: of two
+  saves sent at once one is kept whole and the other answers 409, and a delete
+  beside a save leaves no body file behind.
 
 ### Security
 
