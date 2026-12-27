@@ -2380,7 +2380,7 @@
     "monitor/src/server/route-params.ts": "33e6f68403cf9da9ad744a1fa1fbc705744b1957af7e99d278ad77333189a04e",
     "monitor/src/server/routes/agents.ts": "cb89fe521097a3285e8ba0ce11e0239013cc13e6df32a9d959b331a9730500a3",
     "monitor/src/server/routes/architecture.ts": "339723078c26af5757b89505726292d186e3e9a3c487db8958ac475a7935f5ef",
-    "monitor/src/server/routes/clauded-docs.ts": "6ad1e0cebca090f547a910203098159dc7a393700fcd53f208f2312b58484c60",
+    "monitor/src/server/routes/clauded-docs.ts": "fed8e20513edeb6346935a4b725c0173695e3063d6397d7e487cb5fdefbfb0a2",
     "monitor/src/server/routes/cost.ts": "9e459259edd504318ef64a01174bec7ead4dd5d88275c31f70fa1c5ddb7d3300",
     "monitor/src/server/routes/dashboard.ts": "6e49c69ca876e2d228ceaeeced857ec2b4b54e438d3868a4fbe6d0fe7d5886e4",
     "monitor/src/server/routes/health-detail.ts": "56acde99a627066c7dbb0979c53786f8e69e77582f2c1ebcfb1eb7df413c7ed8",
