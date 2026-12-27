@@ -482,6 +482,13 @@ const RESIGNED_CLAUSES = [
 ];
 // SHA-256 over the `route reason` line of each row the scan-reasons sign-off signed (SCAN_APPROVAL_TABLE), as it signed them
 const SCAN_REASONS_TEXT_SHA256 = "e7ad06220c5631965e7030773338673f245f458aab75ea9213b1e74c060862d6";
+// SHA-256 over each whole reason the browser-notification sign-off signed on a row past that digest's rows, taken from the approved texts
+const SIGNED_PUSH_REASONS = [
+  { route: "GET /api/queue/owner/push", sha256: "61e4f3adb263de35b4e3a0ee9ef2a813cc406d947ab59f00cf89ef1486f3270d" },
+  { route: "POST /api/queue/owner/push/subscribe", sha256: "03d643022e2b2ef918928abd099157827f315f5f2e6d6df7da14a3b849b50400" },
+  { route: "POST /api/queue/owner/push/unsubscribe", sha256: "cd4d09cff4841ec13e16b6507211213511a01d4186b0da1e7acdf37e9f432c38" },
+  { route: "POST /api/queue/permission-prompts", sha256: "81ba491eb23c9f8b1ce453ba6797536712498b375a7764dfac518507900498de" },
+];
 const SIGNED_SCAN_APPROVAL_LINES = [
   "POST /api/queue/scan-approvals agent",
   "POST /api/queue/scan-approvals/consume agent",
@@ -592,6 +599,14 @@ describe("reviewer sign-offs", () => {
     });
     const digest = createHash("sha256").update(reverted.map((entry) => `${entry.route} ${entry.reason}`).join("\n")).digest("hex");
     assert.deepEqual([signedCounts, digest], [RESIGNED_CLAUSES.map(() => 1), SCAN_REASONS_TEXT_SHA256]);
+  });
+
+  test("each reason the browser-notification sign-off signed on a row the scan-reasons digest leaves out is the approved text whole, so one changed character fails", () => {
+    const live = SIGNED_PUSH_REASONS.map(({ route }) => {
+      const reason = REVIEWED_ROUTES.find((entry) => entry.route === route)?.reason ?? "";
+      return { route, sha256: createHash("sha256").update(reason).digest("hex") };
+    });
+    assert.deepEqual(live, SIGNED_PUSH_REASONS);
   });
 
   test("with the two uncalled rows put back, each earlier table listed here verifies over the leading rows, so those two rows alone were removed and the rows after each listed table were appended, not inserted", () => {
