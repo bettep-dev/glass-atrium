@@ -93,9 +93,9 @@ async function mountShell({ fetch = () => new Promise(() => undefined), createRo
     document: {
       getElementById: (id: string) => (id === "main-content" ? main : null),
       querySelector: () => null,
-      documentElement: { setAttribute: () => undefined, style: { setProperty: () => undefined } },
+      documentElement: { setAttribute: () => undefined },
     },
-    useTweaks: () => [{ density: "comfortable", accent: "#3b82f6" }, () => undefined],
+    useTweaks: () => [{ density: "comfortable" }, () => undefined],
     HealthModel: { foldHarness: foldHarness ?? (screens ? readyOnceAnswered : () => ({ status: "loading" })) },
     UI: {
       ...ui,

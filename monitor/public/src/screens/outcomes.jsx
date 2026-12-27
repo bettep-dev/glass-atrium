@@ -13,7 +13,7 @@ import {
   formatDayRange, formatDecimal, formatInt, formatKstDateTime, formatKstDay, formatPct, getAgentDisplayName,
   getChartIndexAtRatio, getChartTicks, getErrorCopy, getFetchError, getFreshnessVerdict, getRegionSummary,
   getRegionView, getRovingIndex, getRowFocusProps, getSharedFailure, getViewState, getWriterCount, getWriterOpenCount,
-  getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionRequest,
+  getWriterTotal, hasFieldValue, isLowSample, outcomeShareTone, putRegionData, putRegionFailure, putRegionKeyRequest,
   resolveResultMeta, reviewFlagReasons, setViewState, watchViewState,
 } from "../ui.js";
 
@@ -29,7 +29,7 @@ const {
 const ATTRIBUTION_SOURCE_BUDGET_TRUNCATION = 'budget-truncation';
 
 // A bookmarked 'all' window is kept as a wire sentinel (route parseDaysParam accepts only {7,30,90,'all'}).
-// filter.days is the tri-state number {7,30,90} | 'all' → buildSearchUrlO's String(filter.days) serialises it as-is.
+// filter.days is the tri-state number {7,30,90} | 'all' → buildLedgerScopeO's String(filter.days) serialises it as-is.
 const OUTCOME_ALL_PERIOD = 'all';
 
 // task_type — core-outcome-record.md enum (9 values). The backend takes one value per axis → FE single-select.
@@ -167,21 +167,24 @@ function resultColorVarO(result, closedAt) {
 
 // Optimistic state of the DWC close toggle (mirrors the clauded-docs doc-status-toggle precedent — pending Set + override Map).
 // Split into pure transition functions so the pending lifecycle stays unit-testable.
-//   begin  → enter pending (duplicate clicks are blocked by the caller's guard)
-//   settle → release pending on both success and failure · records an override only when closedAt is present (stays amber on failure)
-const CLOSURE_STATE_EMPTY = { pendingIds: new Set(), closedOverrides: new Map() };
+//   begin  → enter pending (duplicate clicks are blocked by the caller's guard) · drops the last attempt's failure
+//   settle → release pending on both success and failure · closedAt → an override · failure → kept until the row's next attempt
+const CLOSURE_STATE_EMPTY = { pendingIds: new Set(), closedOverrides: new Map(), failures: new Map() };
 
 function buildClosureState(state, action) {
   const pendingIds = new Set(state.pendingIds);
   const closedOverrides = new Map(state.closedOverrides);
+  const failures = new Map(state.failures);
   if (action.type === 'begin') {
     pendingIds.add(action.id);
-    return { pendingIds, closedOverrides };
+    failures.delete(action.id);
+    return { pendingIds, closedOverrides, failures };
   }
   if (action.type === 'settle') {
     pendingIds.delete(action.id);
     if (action.closedAt) closedOverrides.set(action.id, action.closedAt);
-    return { pendingIds, closedOverrides };
+    if (action.failure) failures.set(action.id, action.failure);
+    return { pendingIds, closedOverrides, failures };
   }
   return state;
 }
@@ -439,16 +442,15 @@ function ScreenOutcomes() {
     if (closureState.pendingIds.has(id)) return;
     setClosureState((prev) => buildClosureState(prev, { type: 'begin', id }));
     let closedAt = null;
+    let failure = null;
     try {
-      const res = await fetch(`/api/outcomes/${id}/close`, { method: 'PATCH', headers: { Accept: 'application/json' } });
-      if (res.ok) {
-        const body = await res.json();
-        closedAt = body && body.closed_at ? body.closed_at : null;
-      }
-    } catch (_e) {
-      // Network failure → no override recorded = the row stays amber (blocks a false closed display).
+      closedAt = (await fetchJsonO(`/api/outcomes/${id}/close`, undefined, 'PATCH'))?.closed_at;
+      if (!closedAt) failure = 'The answer named no closing time.';
+    } catch (err) {
+      failure = errorMessage(err);
     }
-    setClosureState((prev) => buildClosureState(prev, { type: 'settle', id, closedAt }));
+    // no closedAt → no override: the row stays open rather than reading closed on a guess
+    setClosureState((prev) => buildClosureState(prev, { type: 'settle', id, closedAt, failure }));
   }, [closureState.pendingIds]);
 
   const filterAbortRef = useRefO(null);
@@ -503,6 +505,9 @@ function ScreenOutcomes() {
     setPage(0);
   }, []);
 
+  // the key both ledger reads hold their rows under → Needs-you never joins rows read for two different choices
+  const ledgerScope = buildLedgerScopeO(filter, includeAll);
+
   // Explorer fetch — reruns on filter / sort / page / refresh changes.
   useEffectO(() => {
     const searchUrl = buildSearchUrlO(filter, sort, page, PAGE_LIMIT_DEFAULT, includeAll);
@@ -510,7 +515,7 @@ function ScreenOutcomes() {
     filterAbortRef.current?.abort();
     filterAbortRef.current = ctrl;
 
-    setSearchState((s) => putRegionRequest(s, searchUrl, ctrl));
+    setSearchState((s) => putRegionKeyRequest(s, ledgerScope, ctrl));
 
     fetchJsonO(searchUrl, ctrl.signal)
       .then((data) => {
@@ -529,7 +534,7 @@ function ScreenOutcomes() {
 
   // Independent of page — Needs-you is the same whole-window set on every page, so it is not re-requested on a page hop.
   useEffectO(() => {
-    return runRegionFetchO(setNeedsYouState, buildNeedsYouUrlO(filter, sort, PAGE_LIMIT_DEFAULT, includeAll));
+    return runRegionFetchO(setNeedsYouState, buildNeedsYouUrlO(filter, sort, PAGE_LIMIT_DEFAULT, includeAll), { key: ledgerScope });
   }, [filter, sort, refreshTick, includeAll]);
 
   // Analysis fetch — reruns on window change. Separate AbortController → independent of the explorer wave.
@@ -573,7 +578,8 @@ function ScreenOutcomes() {
       onData: markFreshO,
       load: (_url, signal) => fetchAttentionO(analyticsPeriod, signal),
     });
-  }, [analyticsPeriod, refreshTick]);
+    // a landed close → read again: a flagged record still counts once closed, which only the server's predicate settles
+  }, [analyticsPeriod, refreshTick, closureState.closedOverrides.size]);
 
   // Detail fetch — reacts to the active row changing on modal open / nav.
   useEffectO(() => {
@@ -713,7 +719,7 @@ function ScreenOutcomes() {
           needsYou={ledgerNeedsYou}
           needsYouCap={needsYouCap}
           onToggleNeedsYou={() => setNeedsYouExpanded((isExpanded) => !isExpanded)}
-          closure={{ pendingIds: closureState.pendingIds, closedOverrides: closureState.closedOverrides, onMarkClosed: markClosedO }}
+          closure={{ ...closureState, onMarkClosed: markClosedO }}
         />
       </div>
 
@@ -2318,7 +2324,7 @@ function isNeedsYouRowO(row, closedAt) {
 }
 
 // [Needs you, Routine] sections. An empty section is not rendered, heading included (so an empty spot does not read as 0).
-// With windowNeedsYou, Needs-you is the whole-window query result; without it, it falls back to splitting this page.
+// Needs-you = the window query's rows, then this page's own that the query's row limit left out; no window query → this page's split alone.
 // needsYouCap → Needs-you shows its first N rows and counts the rest in hiddenCount; null shows all.
 function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null) {
   const pageNeedsYou = [];
@@ -2327,14 +2333,17 @@ function buildLedgerSectionsO(rows, closure, windowNeedsYou, needsYouCap = null)
     const closedAt = closure?.closedOverrides.get(row.id) ?? row.closed_at ?? null;
     (isNeedsYouRowO(row, closedAt) ? pageNeedsYou : routine).push(row);
   }
-  windowNeedsYou = windowNeedsYou && applyClosureToWindowO(windowNeedsYou, rows, closure);
-  const allNeedsYouRows = windowNeedsYou ? windowNeedsYou.rows : pageNeedsYou;
+  const openWindow = applyClosureToWindowO(windowNeedsYou ?? { rows: [], total: 0 }, rows, closure);
+  const windowIds = new Set(openWindow.rows.map((row) => row.id));
+  const allNeedsYouRows = [...openWindow.rows, ...pageNeedsYou.filter((row) => !windowIds.has(row.id))];
   const needsYouRows = needsYouCap == null ? allNeedsYouRows : allNeedsYouRows.slice(0, needsYouCap);
   const hiddenCount = allNeedsYouRows.length - needsYouRows.length;
-  const needsYouTotal = windowNeedsYou ? windowNeedsYou.total : allNeedsYouRows.length;
-  // shown of total → Needs you counts its window, Routine only this page
+  // the two reads may land apart → the total never reads below the rows held
+  const needsYouTotal = Math.max(openWindow.total, allNeedsYouRows.length);
+  // shown of total → Needs you counts its window, or this page while no window query stands behind it; Routine only this page
+  const needsYouReach = windowNeedsYou ? '' : ' on this page';
   return [
-    { key: 'needs-you', label: 'Needs you', heading: `Needs you · ${formatIntO(needsYouRows.length)} of ${formatIntO(needsYouTotal)}`, rows: needsYouRows, hiddenCount, anchorId: LEDGER_NEEDS_YOU_ID },
+    { key: 'needs-you', label: 'Needs you', heading: `Needs you · ${formatIntO(needsYouRows.length)} of ${formatIntO(needsYouTotal)}${needsYouReach}`, rows: needsYouRows, hiddenCount, anchorId: LEDGER_NEEDS_YOU_ID },
     { key: 'routine',   label: 'Routine',   heading: `Routine · ${formatIntO(routine.length)} of ${formatIntO(rows.length)} on this page`, rows: routine, hiddenCount: 0 },
   ];
 }
@@ -2376,8 +2385,12 @@ function ResultTable({ rows, sort, onSortChange, onRowClick, closure, needsYou, 
   });
   const getRows = (view) => sections.flatMap((section, sectionIndex) => (section.rows.length === 0 ? [] : [
     <LedgerGroupRowO key={`group-${section.key}`} section={section} view={view}/>,
-    ...section.rows.map((row, i) => <ResultTableRow key={row.id} row={row} view={view} onRowClick={onRowClick} closure={closure}
-      isRoutine={section.key === 'routine'} focusProps={getFocusProps(row, rowStarts[sectionIndex] + i)}/>),
+    ...section.rows.flatMap((row, i) => [
+      <ResultTableRow key={row.id} row={row} view={view} onRowClick={onRowClick} closure={closure}
+        isRoutine={section.key === 'routine'} focusProps={getFocusProps(row, rowStarts[sectionIndex] + i)}/>,
+      !row.closed_at && closure?.failures?.has(row.id)
+        && <CloseFailureRowO key={`close-failure-${row.id}`} failure={closure.failures.get(row.id)} view={view}/>,
+    ]),
     section.key === 'needs-you' && <NeedsYouToggleRowO key={`toggle-${section.key}`} section={section} view={view}
       isCapped={needsYouCap != null} onToggle={onToggleNeedsYou}/>,
   ]));
@@ -2584,6 +2597,18 @@ function CloseCaveatActionO({ rowId, isClosing, onClose }) {
       {isClosing ? 'Closing…' : 'Close caveat'}
     </QuietButton>
   }/>;
+}
+
+// The line under a record whose close failed: what happened, the next step, the raw answer behind Details.
+function CloseFailureRowO({ failure, view }) {
+  const { next, detail } = getErrorCopy(failure, 'the close');
+  return (
+    <TableRow view={view}>
+      <TableCell view={view} kind="span">
+        <AlertCard surface="bare" title="Couldn't close this caveat." body={next} details={detail}/>
+      </TableCell>
+    </TableRow>
+  );
 }
 
 const SUMMARY_WIDE_STYLE_O = Object.freeze({ width: '100%', maxWidth: 0 });
@@ -2881,7 +2906,25 @@ function sanitizeMarkdownToHtmlO(markdown) {
   } catch (_e) {
     return null;
   }
-  return purifier.sanitize(raw, getBodySanitizeConfigO());
+  const body = purifier.sanitize(raw, { ...getBodySanitizeConfigO(), RETURN_DOM: true });
+  setBodyLinksO(body);
+  return body.innerHTML;
+}
+
+/**
+ * Following a body link never takes the monitor's own tab.
+ * - an address with no scheme (#notes, src/app.ts) → its words alone: a body has no ids to jump to, and the shell reads # as a screen
+ * - any other → a tab of its own, noopener so that page gets no handle on this one
+ */
+function setBodyLinksO(body) {
+  for (const link of body.querySelectorAll('a, [href]')) {
+    if (/^[a-z][a-z\d+.-]*:/i.test(link.getAttribute('href') ?? '')) {
+      link.setAttribute('target', '_blank');
+      link.setAttribute('rel', 'noopener noreferrer');
+    } else {
+      link.replaceWith(...link.childNodes);
+    }
+  }
 }
 
 // the shared viewer config + no style tag or attribute → nothing paints outside the drawer, which has no style containment;
@@ -3028,14 +3071,18 @@ function setIncludeAllParamO(params, includeAll) {
   return params;
 }
 
+// The records a ledger read matches: window, filters, registry scope — page and sort only slice and order them.
+function buildLedgerScopeO(filter, includeAll) {
+  const params = new URLSearchParams({ days: String(filter.days) });
+  setOptionalAxesO(params, filter);
+  return setIncludeAllParamO(params, includeAll).toString();
+}
+
 function buildSearchUrlO(filter, sort, page, limit, includeAll) {
-  const params = new URLSearchParams();
-  params.set('days',   String(filter.days));
+  const params = new URLSearchParams(buildLedgerScopeO(filter, includeAll));
   params.set('limit',  String(limit));
   params.set('offset', String(page * limit));
   params.set('sort',   sort);
-  setOptionalAxesO(params, filter);
-  setIncludeAllParamO(params, includeAll);
   return `/api/outcomes/search?${params.toString()}`;
 }
 
@@ -3067,22 +3114,23 @@ function extractCanonicalAgentIdsO(summaryData) {
   return out;
 }
 
-async function fetchJsonO(url, signal) {
-  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
+async function fetchJsonO(url, signal, method = 'GET') {
+  const res = await fetch(url, { method, signal, headers: { Accept: 'application/json' } });
   if (!res.ok) throw await getFetchError(res);
   return res.json();
 }
 
 /**
- * One region fetch wave keyed by its URL — held data stays on screen until the answer settles.
+ * One region fetch wave — a refresh of the same key keeps held data on screen until the answer settles, another key drops it.
+ * @param options.key - names what was asked for; defaults to url — pass it where url also carries an order or a page
  * @param options.mapData - payload → region data
  * @param options.onData - runs only when this wave's answer lands (e.g. advancing the stamp time)
  * @param options.load - reads the wave's payload; defaults to one JSON fetch of url
  * @returns cleanup that aborts the wave; a superseded or aborted wave never lands
  */
-function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO } = {}) {
+function runRegionFetchO(setter, url, { mapData, onData, load = fetchJsonO, key = url } = {}) {
   const ctrl = new AbortController();
-  setter((s) => putRegionRequest(s, url, ctrl));
+  setter((s) => putRegionKeyRequest(s, key, ctrl));
 
   load(url, ctrl.signal)
     .then((data) => {

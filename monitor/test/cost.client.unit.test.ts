@@ -90,6 +90,8 @@ interface CostHelpers {
       CARD_SLOTS: Record<"S" | "M" | "L", { rowCount: number; plotPx: number }>;
       INITIAL_REGION_STATE: PanelState;
       formatUsdCompact: (value: number | null) => string;
+      getDisplayTimezone: () => string;
+      setDisplayTimezone: (zone: string) => void;
       getFreshnessState: (input: {
         at: string | null;
         regions: ReadonlyArray<PanelState>;
@@ -1066,6 +1068,13 @@ function getReactPropsAtom(atom: (props: Record<string, unknown>) => unknown) {
 
 const isStat = (n: RenderedNode) => n.type === "div" && n.props.className === "stat";
 
+// each stat of a rendered body as [label, value]
+const readStats = (tree: RenderedNode) => findNodes(tree, isStat).map((stat) => {
+  const [label] = findNodes(stat, (n) => n.props.className === "stat-label");
+  const [value] = findNodes(stat, (n) => typeof n.props.className === "string" && n.props.className.startsWith("stat-value"));
+  return [collectText(label), collectText(value)];
+});
+
 // the spend card's ⓘ body, rendered — the stub Card holds it as a prop
 function renderSpendNotes(tree: RenderedNode): RenderedNode {
   const [card] = findNodes(tree, (n) => n.props.atom === "Card" && n.props.title === "Spend");
@@ -1229,17 +1238,36 @@ test("the log-integrity hint counts two analyzed days in the plural", async () =
   assert.deepEqual([...hints], ["2 days analyzed in the last 30 days · 1,187 events total"]);
 });
 
+describe("log integrity's Last seen counts calendar days in the display zone, the zone the server dates its rows in", () => {
+  const rows = [
+    { name: "west of UTC, today's entry reads today through the evening", zone: "America/New_York", now: "2026-06-02T00:30:00Z", lastSeen: "2026-06-01", word: "today" },
+    { name: "east of UTC, yesterday's entry reads 1d ago from midnight on", zone: "Asia/Seoul", now: "2026-06-01T15:10:00Z", lastSeen: "2026-06-01", word: "1d ago" },
+    { name: "a 23-hour day between the two still counts as a day", zone: "America/New_York", now: "2026-03-09T04:30:00Z", lastSeen: "2026-03-07", word: "2d ago" },
+  ];
+  for (const row of rows) {
+    test(row.name, async (t) => {
+      const ui = cost.window.UI;
+      const zoneBefore = ui.getDisplayTimezone();
+      t.after(() => ui.setDisplayTimezone(zoneBefore));
+      ui.setDisplayTimezone(row.zone);
+      t.mock.timers.enable({ apis: ["Date"], now: Date.parse(row.now) });
+      const mod = await loadCostRender();
+      mod.Date = Date; // the screen's vm has a clock of its own
+      const state = ready({ rows: [{ event_date: row.lastSeen, error_count: 3, total_count: 1187 }] });
+
+      const stats = Object.fromEntries(readStats(renderIn(mod, "ParseErrorBody", { state, days: 30, onRetry: () => {} })));
+
+      assert.equal(stats["Last seen"].trim(), row.word);
+    });
+  }
+});
+
 test("an average turn count drops a trailing .0", () => {
   const { value } = cost.getSessionTurnStat({ avg_turns_per_session: 4, turn_session_count: 10 }, 10);
   assert.strictEqual(value, "4");
 });
 
 describe("an instrumentation card sets its figures in one stat row, never a tile grid", () => {
-  const readStats = (tree: RenderedNode) => findNodes(tree, isStat).map((stat) => {
-    const [label] = findNodes(stat, (n) => n.props.className === "stat-label");
-    const [value] = findNodes(stat, (n) => typeof n.props.className === "string" && n.props.className.startsWith("stat-value"));
-    return [collectText(label), collectText(value)];
-  });
   const rows = [
     {
       name: "log integrity with unreadable entries",

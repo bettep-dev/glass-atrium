@@ -82,7 +82,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
   --surface: 12 10 9;  --elev: 28 25 23;  --sunken: 24 20 17;  --line: 41 37 36;
   --ink: 250 250 249;  --dim: 214 211 209;  --faint: 160 154 150;
   /* interaction */
-  --accent: 96 165 250;       /* fallback — the run-time value is the Tweaks accent (§4.4) */
+  --accent: 96 165 250;       /* the only source — no script writes it (§4.4) */
   --focus-ring: 96 165 250;   /* fixed colour, separate from accent */
   --selected-fill: 214 211 209;  --selected-ink: 12 10 9;
   --pip-empty: 120 113 108;
@@ -184,7 +184,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 | Agent name | `AgentName` | caller `className` (text only) |
 | Numbers | `StatRow` · `StatNotes` · `ToneGlyph` · `HeadStatus` · `Sparkline` · `MiniBars` · `TrendChart` · `Bar` · `BulletBar` | `.stat-row` · `.stat*` · `.tone-glyph` · `.one-line-box` |
 | Table | `Table` · `TableHead` | `.tbl` |
-| Page | `PageHeader` · `SectionLabel` · `EmptyState` | `.section-label` · `.placeholder` + `-icon` · `-title` · `-hint` · `-action` (the atom's own, §7.10) |
+| Page | `PageHeader` · `SectionLabel` · `EmptyState` | `.section-label` · `.placeholder` + `-icon` · `-title` · `-action` (the atom's own, §7.10) |
 | Freshness | `FreshnessStamp` · `RefreshButton` | `.fs-meta` sans tnum `--faint` (§12.2) · `.btn.ghost.sm` |
 | Loading | `LoadingPlaceholder` · `SkeletonRows` | `role="status"` `.fs-meta` `--dim` · inline bar |
 | Error · region | `RegionFailure`(→ `RegionUnavailable` / `RegionCovered`) · `PageErrorBanner`(→ `AlertCard`) · `AlertCard` · `AlarmRow` · `RetryButton` | `.stack` · `.fs-meta` · `.alert-card*` · `.alarm-row*` · `.btn.sm` |
@@ -245,7 +245,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 | `--ink` | body text (not pure white) |
 | `--dim` | captions that are read · secondary text · card meta |
 | `--faint` | true metadata only, such as a timestamp · ID · chart tick (`base.css` → `.card-sub` comment) |
-| `--accent` | interaction (fallback value — §4.4) |
+| `--accent` | interaction (§4.4) — ≥ 4.5:1 on every opaque surface |
 | `--focus-ring` | focus outline — fixed colour, separate from accent |
 | `--selected-fill` / `--selected-ink` | checkbox checked / mixed fill only (`.ctl-checkbox`); toggles mark selection by thumb or edge (§7.6) |
 | `--pip-empty` | empty stage pip — ≥ 3:1 on the opaque surfaces (surface · elev · sunken · elev-2) |
@@ -355,10 +355,10 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 ### 4.4 Accent
 
 - `--accent` is for interaction only (a focused field's border · a selection hint). ≤ 2 per screen (CTA/interaction only, never decoration). Never add a new colour to the categorical palette.
-- **The run-time value comes from Tweaks**: an `App` effect writes `--accent` inline on `<html>` from `tweaks.accent` (default `#3b82f6` = 59 130 246) → the `tokens.css` value is the fallback.
+- **One source**: the page paints the `tokens.css` value; no script writes `--accent` and no control changes it → the contrast the token test measures is the one on screen.
 - Selected and current marks (tab, current page, selected row, checks) never take accent — strong ink (§12.4).
-- Because accent is the user's choice, focus uses `--focus-ring` (a fixed value, ≥ 3:1 on every surface).
-- Body links (`outcomes.jsx` → `.outcome-md a`) = `--ink` text + a `currentColor` underline — accent never paints link text (it is the user's choice, so its contrast is unbounded). The link signal is the underline (not colour alone), and ink is ≥ 15.46 on every surface (§4.1).
+- Focus uses `--focus-ring`, a token of its own (≥ 3:1 on every surface) → a change of accent never moves the ring.
+- Body links (`outcomes.jsx` → `.outcome-md a`) = `--ink` text + a `currentColor` underline — accent never paints link text (it is for interaction only). The link signal is the underline (not colour alone), and ink is ≥ 15.46 on every surface (§4.1).
 
 ---
 
@@ -508,7 +508,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
   - title (`.card-title`, h2): `--fs-title` 600 · -0.005em · ellipsis.
     - `CardHead` `isCompact` → `.card-head--compact`: a viewer's thin header, the title one step down at `--fs-control`.
   - meta (`.card-sub`): `--fs-meta` · `--dim` · Pretendard · one line with an ellipsis · on string meta `CardHead` sets a `title` tooltip. `contain: inline-size` → the meta takes its ellipsis before the controls wrap · `.is-wrap` = the opt-out for structural/interactive meta.
-  - ⓘ (`CardInfo`): `btn ghost sm icon` 32×32 · `aria-label` = `infoLabel` (default "How this is counted") · `aria-describedby` = the title id · `aria-haspopup="dialog"` → `DetailSurface` drawer.
+  - ⓘ (`CardInfo`): `btn ghost sm icon` 32×32 · `aria-label` = `infoLabel` (default "How this is counted") · `title` = the same words (an empty state's ⓘ: its sentence, §7.10) · `aria-describedby` = the title id · `aria-haspopup="dialog"` → `DetailSurface` drawer.
   - actions: right-aligned (ⓘ, then the controls).
 - **S/M/L slot** (`CARD_SLOTS`, `getSlotRows`):
 
@@ -529,7 +529,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - Variants: `.pill--absent` (transparent · `--faint` · no border) · `.pill--meta` (lowercase) · `.pill--count` (sans tabular, §12.2, look → §12.3 Count) · `.pill--ctl-h` (deprecated — a badge never height-matches a control, §12.3) · `.pill--interactive` (`<button>` · min-height `--ctl-min-h` · min-width 24 · a transparent 1px edge no state resizes).
 - **fill** (`Badge fill`): `quiet` (default — the neutral shell above) · `solid` = `.pill--solid`, `--ink` shell + `--surface` text — waits for the owner · `tag` = `.pill--tag`, `--tint-fill` + ink — a fact worth a glance · `warn` = `.pill--warn`, `--tint-warn` + ink, led by an ink `⚠` the atom draws — did not arrive. Every fill is 13 / 600, line 1, 20 high, no border.
   - **Count shape** (`role="count"` with a fill; every nav count takes the tag fill (§7.7)): `.pill--num` — min-width 20, padding 0 6, radius 999, tnum, centred; above 99 it reads `99+` (`window.UI.getBadgeCount`).
-  - Never two solid badges on one row; a badge always holds a word or a number. The accent never fills a badge — it is the owner's run-time choice, so text on it has no guaranteed contrast.
+  - Never two solid badges on one row; a badge always holds a word or a number. The accent never fills a badge — it is for interaction only (§4.4).
 - Never placed on glass (AP-6).
 
 ### 7.4 Button — `.btn`
@@ -593,6 +593,7 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 | `confirm` | centre, small | min(560px, 92vw) · max-h 86vh · `--radius-card` | opacity + scale 0.97→1, 180ms ease-out |
 
 - Surface: `.detail-panel` = opaque `--overlay-surface` + `--shadow-overlay` + 1px `--line` (guarantees text contrast).
+- Type: `.detail-panel` sets the body step (`--fs-body` / 400 / 1.5, `--ink`, §12.2) and `white-space: normal` → the line its ⓘ sits in sets none of these. The drawer is drawn inside that line, so any other inherited text property (family, letter spacing, alignment) still comes from it.
 - head = card-head: min-height `--card-head-h` 48 including its 1px rule · padding-block (48 − `--ctl-min-h` − 1) / 2 = 7.5 · inline 24 · top-aligned, so a one-line head is exactly 48.
   - `.detail-title` `--fs-title` 600 on a 24 line box (1.5 × `--fs-title`) offset 4 = (32 − 24) / 2 → its first line centres on the 32 close button whether a `.detail-sub` (`--fs-meta` `--faint`) follows or the title wraps; a wrapped title keeps normal leading.
   - close = `btn ghost sm icon` 32×32, the one icon-only close class (`CardInfo` and the Documents viewer use the same).
@@ -642,8 +643,8 @@ Each principle comes with a verifiable criterion. Research sources are at the en
 - `EmptyState` = one structure for every empty screen, list and table state, top to bottom on one column (the shape of Geist's Empty State and shadcn/ui's Empty, kept left-aligned on the card column, §12.5):
   - **icon** (`.placeholder-icon`): one bare Lucide glyph, 20, `--dim`, `aria-hidden` — `inbox` for first use, `search-x` for no results, or the caller's `icon` for the thing that is missing (`file-text`, `smartphone`, `chart-line`). Never boxed or tiled (§12.3 Icons) and never an illustration. `--gap-label` 8 below it.
   - **title** (`message`, `.placeholder-title`): what is missing, a few words with no closing period — `--fs-control` 14 / 500 `--ink`. It is the state's first `div`, so its x is the card title's x.
-  - **description** (`hint`, `.placeholder-hint`): one sentence — the window that was read, when the list fills, or the next step — `--fs-meta` 13 `--dim`, `--gap-stack` 4 under the title. Optional: a call site passes one only where it adds something the title does not; a sentence that repeats the title is left out.
-  - **action** (`action` or the no-results `onReset`, `.placeholder-action`): at most one, a quiet or small button with its words, `--gap-label` 8 under the description. An empty state never holds two.
+  - **description** (`hint`): one sentence — the window that was read, when the list fills, or the next step. Never a line on the face: it sits behind an ⓘ after the title (`CardInfo`, §5.3: `btn ghost sm icon`, named `More information`, `aria-describedby` = the title, `--gap-label-inline` after the title, a box one title line tall so the state keeps its height). Hover reads the sentence (`title`), a press opens it in the detail drawer. Optional: a call site passes one only where it adds something the title does not; a sentence that repeats the title is left out, and then no ⓘ is drawn.
+  - **action** (`action` or the no-results `onReset`, `.placeholder-action`): at most one, a quiet or small button with its words, `--gap-label` 8 under the title. An empty state never holds two.
 - No fake SVG illustrations or dummy data. Ask the user for real assets.
 
 ### 7.11 Layout — `SplitRow` · `SplitColumn` · spacing grid
@@ -1102,9 +1103,9 @@ Every monitor design or implementation task satisfies the items below.
 ### 12.5 States — empty, loading, error
 
 - Every list, form and control specs empty, loading, error, invalid, disabled and in-progress.
-- Two empty states, one structure (§7.10): icon 20 dim · title 14/500 ink · an optional description sentence 13 dim · at most one action — stacked and left-aligned on the card column (the card title's x), no border or fill:
-  - **First use**: the title says what is missing, the description when it fills or the action that creates it (`No runs yet` over `The first wiki cycle has not started.`). A window-scoped list names the thing in its title and the window in its description (`No cost events` over `None were recorded in the last 30 days.`).
-  - **No results**: the title `No results` + `No records match these filters.` (or the caller's sentence naming the filters) + Reset filters (quiet, its words kept: an empty state's one action is read, not guessed from a glyph).
+- Two empty states, one structure (§7.10): icon 20 dim · title 14/500 ink, with an ⓘ after it that holds the optional description sentence · at most one action — stacked and left-aligned on the card column (the card title's x), no border or fill:
+  - **First use**: the title says what is missing, the description behind the ⓘ when it fills or the action that creates it (`No runs yet`, ⓘ `The first wiki cycle has not started.`). A window-scoped list names the thing in its title and the window in its description (`No cost events`, ⓘ `None were recorded in the last 30 days.`).
+  - **No results**: the title `No results` (+ an ⓘ with the caller's sentence when it names the filters) + Reset filters (quiet, its words kept: an empty state's one action is read, not guessed from a glyph).
   - A tile's or a chart slot's own one-line reading of nothing (`No spend recorded`, `No data in range`) is a value, not an empty state, and stays one dim line.
 - Loading: skeleton rows at the real row height under the real header (loading marks: §8).
 - In-card error: the alarm-row geometry (§7.9) — glyph on the card column, cause and next step on the content column after it, Retry at the row end on the right card column, one hairline under it when more follows in the card; no tint, no radius.
@@ -1175,7 +1176,7 @@ Every monitor design or implementation task satisfies the items below.
   - A fraction "(182/14,318)" is dropped when the count is already shown.
   - Counting method, sampling window, lane caps, glyph legends → ⓘ (`CardInfo`) — except the System map legend, the key to the canvas, which stays on the page (§7.14).
     - The same holds for a sentence that only says what a section, a column or a control's choices mean (the Pattern ledger's `Live`, `Inert` and `×N`; how the model families of the Models page differ): it is the same in every state, so it sits in the card's ⓘ as `label — sentence`, never as a line or a footnote on the face.
-    - Sentences that stay on the face: a reading of this window's data (`Cycles ran on 5 of the 7 days.`), what an act will do before it is taken (a merge proposal, a turn-off, a delete), a degraded or failed state, an empty state's description (§12.5), and the steps of a setup flow.
+    - Sentences that stay on the face: a reading of this window's data (`Cycles ran on 5 of the 7 days.`), what an act will do before it is taken (a merge proposal, a turn-off, a delete), a degraded or failed state, and the steps of a setup flow. An empty state's description is not one of them: it sits behind the state's ⓘ (§7.10 · §12.5).
   - A source repeated per row ("Read from daemon-config.json" ×6) → once in the card foot.
   - One-row summary rails that re-group the table beside them are removed.
 - **Charts**: only a pattern one number cannot show, typed by the question (trend, comparison, composition, distribution); a sparkline draws a real series or is removed.

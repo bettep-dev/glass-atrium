@@ -2895,6 +2895,9 @@ OUTCOME_SPOOL_DIR="${OUTCOME_SPOOL_DIR:-${HOOK_DATA_DIR}/outcome-spool}"
 OUTCOME_SPOOL_MAX_ENTRIES="${OUTCOME_SPOOL_MAX_ENTRIES:-100}"
 OUTCOME_SPOOL_MAX_AGE_DAYS="${OUTCOME_SPOOL_MAX_AGE_DAYS:-7}"
 OUTCOME_SPOOL_DRAIN_BATCH="${OUTCOME_SPOOL_DRAIN_BATCH:-25}"
+# Far under the drain batch: the writer retries a refused row after a backoff, so one costs many good writes.
+OUTCOME_SPOOL_REFUSED_BATCH="${OUTCOME_SPOOL_REFUSED_BATCH:-5}"
+OUTCOME_SPOOL_REFUSED_DIR="${OUTCOME_SPOOL_DIR}/refused"
 
 # Update the per-agent consecutive-fail counter for a recorded outcome. At the threshold, write a
 # suspension signal at a stable path a SubagentStart reader can consult (T9 AC1); any non-fail
@@ -3034,31 +3037,35 @@ spool_delete() {
 }
 
 # Persist one failed envelope as a spool file. The epoch-second name prefix keeps entries
-# lexically oldest-first for FIFO drain + eviction; mktemp adds the unique suffix.
+# lexically oldest-first for FIFO drain + eviction; mktemp adds the unique suffix. Written under a
+# dot name, renamed when whole → a replay in another session never reads, and refuses, half an envelope.
+# ponytail: a hook killed between the two leaves its dot file; prune those by age if they ever pile up.
 spool_write() {
-  local ts spool_file
+  local ts part
   ts="$(_now_epoch)"
-  spool_file="$(mktemp "${OUTCOME_SPOOL_DIR}/${ts}-XXXXXX" 2>/dev/null)" || return 1
-  printf '%s' "${1}" >"${spool_file}" 2>/dev/null || {
-    # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
-    spool_delete "${spool_file}" || true
-    return 1
-  }
-  return 0
+  part="$(mktemp "${OUTCOME_SPOOL_DIR}/.${ts}-XXXXXX" 2>/dev/null)" || return 1
+  if printf '%s' "${1}" >"${part}" 2>/dev/null \
+    && mv -f -- "${part}" "${OUTCOME_SPOOL_DIR}/${part##*/.}" 2>/dev/null; then
+    return 0
+  fi
+  # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
+  spool_delete "${part}" || true
+  return 1
 }
 
-# Bound the spool: prune entries older than the max age, then evict oldest-first when the count
-# exceeds the max, recording how many were removed (T10 AC3).
+# Bound one folder of spooled envelopes ($1): prune entries older than the max age, then evict
+# oldest-first when the count exceeds the max, recording how many were removed (T10 AC3).
 spool_evict() {
-  [ -d "${OUTCOME_SPOOL_DIR}" ] || return 0
+  local dir="${1}"
+  [ -d "${dir}" ] || return 0
   local now cutoff f prefix aged=0
   local entries=() evicted=0 over i=0
   now="$(_now_epoch)"
   cutoff=$((now - OUTCOME_SPOOL_MAX_AGE_DAYS * 86400))
   # Single directory scan: age-prune numeric-prefix entries past the cutoff AND collect every
   # survivor into entries for the count-bound eviction below (no second glob of the same dir).
-  for f in "${OUTCOME_SPOOL_DIR}"/*; do
-    [ -e "${f}" ] || continue
+  for f in "${dir}"/*; do
+    [ -f "${f}" ] || continue
     prefix="${f##*/}"
     prefix="${prefix%%-*}"
     case "${prefix}" in
@@ -3087,8 +3094,8 @@ spool_evict() {
     emit_error "DATA-072" "warn" \
       "Outcome spool bound exceeded — removed entries oldest-first" \
       "Outcome spool bound exceeded — removed entries oldest-first" \
-      "Spooled outcomes exceeded the age/count bound and were dropped oldest-first" \
-      "Spooled outcomes exceeded the age/count bound and were dropped oldest-first" \
+      "Outcomes in ${dir} exceeded the age/count bound and were dropped oldest-first" \
+      "Outcomes in ${dir} exceeded the age/count bound and were dropped oldest-first" \
       "{\"aged\":${aged},\"evicted\":${evicted}}"
   fi
   return 0
@@ -3106,7 +3113,7 @@ spool_persist() {
     return 0
   fi
   if spool_write "${1}"; then
-    spool_evict
+    spool_evict "${OUTCOME_SPOOL_DIR}"
   else
     # T12 manifest site (verification-result / cross-session state persistence): the spool dir exists
     # (spool_dir_ensure passed) but the entry write itself failed (temp-create refusal / disk full /
@@ -3122,22 +3129,55 @@ spool_persist() {
   return 0
 }
 
+# Take one refused envelope out of the replay path. Named by the time of refusal → the age bound of
+# the refused folder counts from here, not from the outage that spooled the envelope.
+spool_set_aside() {
+  local ts
+  ts="$(_now_epoch)"
+  mkdir -p "${OUTCOME_SPOOL_REFUSED_DIR}" 2>/dev/null \
+    && mv -f -- "${1}" "${OUTCOME_SPOOL_REFUSED_DIR}/${ts}-${1##*/}" 2>/dev/null
+}
+
+# Report the envelopes one replay had refused ($1 = how many), then bound the folder they went to.
+spool_report_refused() {
+  emit_error "DATA-082" "warn" \
+    "Outcome spool replay: ${1} entries refused for their content — the entries behind them went on" \
+    "Outcome spool replay: ${1} entries refused for their content — the entries behind them went on" \
+    "Read them in ${OUTCOME_SPOOL_REFUSED_DIR}; one that could not be moved there stays in the spool" \
+    "Read them in ${OUTCOME_SPOOL_REFUSED_DIR}; one that could not be moved there stays in the spool" \
+    "{\"refused\":${1}}"
+  spool_evict "${OUTCOME_SPOOL_REFUSED_DIR}"
+}
+
 # Replay spooled envelopes after a confirmed live write, removing each ONLY on a confirmed
-# re-write (T10 AC2). Stop at the first failure (DB still down) and cap the batch so a large
-# post-outage backlog cannot blow the hook's sub-second budget.
+# re-write (T10 AC2). The live write proves the DB is up, so a verdict on the envelope itself (writer
+# EXIT_BAD_ENVELOPE 4, EXIT_WRITE_FAILED 6) sets that one aside and the replay goes on; any other
+# failure keeps the entry and ends the replay. Both batches cap the time a backlog costs the hook.
 spool_drain() {
   [ -d "${OUTCOME_SPOOL_DIR}" ] || return 0
-  local f drained=0
+  local f rc drained=0 refused=0
   for f in "${OUTCOME_SPOOL_DIR}"/*; do
-    [ -e "${f}" ] || continue
+    [ -f "${f}" ] || continue
     [ "${drained}" -ge "${OUTCOME_SPOOL_DRAIN_BATCH}" ] && break
-    if "${PG_PYTHON}" "${PG_HELPER}" <"${f}" >/dev/null 2>&1; then
-      # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
-      spool_delete "${f}" && drained=$((drained + 1))
-    else
-      break
-    fi
+    [ "${refused}" -ge "${OUTCOME_SPOOL_REFUSED_BATCH}" ] && break
+    rc=0
+    "${PG_PYTHON}" "${PG_HELPER}" <"${f}" >/dev/null 2>&1 || rc=$?
+    case "${rc}" in
+      0)
+        # shellcheck disable=SC2310  # the status is the result — a failed rm returns it rather than aborting
+        spool_delete "${f}" && drained=$((drained + 1))
+        ;;
+      4 | 6)
+        refused=$((refused + 1))
+        # shellcheck disable=SC2310  # fail-open: an entry that cannot be moved stays in the spool
+        spool_set_aside "${f}" || true
+        ;;
+      *) break ;;
+    esac
   done
+  if [ "${refused}" -gt 0 ]; then
+    spool_report_refused "${refused}"
+  fi
   if [ "${drained}" -gt 0 ]; then
     emit_error "DATA-073" "info" \
       "Outcome spool drained ${drained} entries after write recovery" \

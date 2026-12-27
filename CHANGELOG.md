@@ -13,6 +13,21 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Added
 
+- Any script can take a named lock with `scripts/ga-wait.sh`, wait for it in
+  order of arrival and ask who holds it; agents can read the folder that records
+  the holders but not write it. `--help` lists the forms and exit statuses.
+  `--max-wait` counts from the end of the first try, however long that took.
+- `scripts/ga-wait.sh pid <number>` says whether a process with that number
+  still runs, or with `--max-wait <seconds>` waits for its end; it shows nothing
+  else of the process.
+- A session can ask how loaded this machine is: `scripts/machine-state.sh`
+  answers free, busy, full or under strain, with the reason, every reading, free
+  disk space and the live agents of all sessions and profiles, as text or with
+  `--json`; `--log` writes the readings every ten seconds, one run at a time,
+  and ends after a day.
+  An agent that a restart cut off no longer counts as live, there or in the note
+  at a main-session commit. The limits are the new `[load_limit]` table of
+  `config.toml`; nothing is held or refused.
 - `glass-atrium doctor` reads the project settings of the directory it runs in
   and names a `.claude/settings.json` or `settings.local.json` that can switch
   the hooks off or redirect them. The session-start warning says the same but
@@ -98,16 +113,31 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The Queue page's image viewer zooms and pans: buttons, `+` `-` `0`, the wheel,
   a double-click and a drag on a computer; pinch, double tap and one finger on
   a phone.
-- The Queue page shows a permission prompt that has waited 30 seconds at a
-  terminal: the session, the agent inside it, the tool, and since when. The
-  prompt is still answered at the terminal, and its item goes when the agent
-  goes on. Nothing is shown until the system's answer settings file states the
-  monitor's port: on a Mac `glass-atrium queue-answer port` writes it and leaves
-  answering from the page off. On Linux no such file is read yet, so a waiting
-  prompt is not shown there.
+- The Models page shows each agent's effort level beside its model, says whether
+  the level is your own, the release's or not set, and sets it for the selected
+  agents. An update keeps a level you set; `Release level`, or the level the
+  release ships, follows later releases. A change applies after a session
+  restart.
+- On the Queue page the owner can clear a stuck item. `Remove` ends what an
+  ended session left behind (an open decision, or an answer or order it never
+  confirmed) and, for a session that still runs, an answer or order whose
+  delivery failed. `Send to another session` hands the answer recorded for an
+  ended session to one other live session, once. The item's own session then
+  reads a notice that it is closed and approves nothing, and no longer the
+  answer or order; the receiving session reads that another session wrote the
+  question and that only the owner's answer counts, once. This change carries a
+  database migration.
+- The Queue page shows a permission prompt that waits at a terminal, after
+  about 30 to 60 seconds: the session, the agent inside it, the tool, and since
+  when. The entry is a report and not verified, and an empty page does not
+  prove that nothing waits. The prompt is still answered at the terminal, and
+  its item goes when the agent goes on. Only sessions started after the update
+  report their prompts. If none ever appears, run glass-atrium doctor: it says
+  when the monitor's port is not recorded. On Linux it is not tested yet.
 
 ### Changed
 
+- Relay limits are higher, the same for every session: 60 copies from one session, 20 to one peer and 120 on the whole Mac in a rolling hour, up from 10, 5 and 30. Relays that follow one another with no owner answer in between are refused after the 24th, up from the third.
 - The self-improvement daemon's log lines name the step they come from: a
   refused or repaired diff reads `DIFF GATE` (or `normalization`), the
   stale-diff regeneration `stale-regen` and `single-regen`, the 401 relabel
@@ -230,11 +260,11 @@ history; `git log <previous-tag>..<tag>` has the full list.
   delete are typed as written (no capital, no correction, no earlier entry), and
   a search field shows Search on a phone's action key.
 - Every empty screen, list and table state in the monitor has one structure:
-  an icon, a title that says what is missing, a description sentence where it
-  adds something the title does not (the window that was read, or what fills
-  it) and at most one action. A filtered
-  list that matches nothing reads `No results` over its sentence and keeps its
-  worded Reset filters.
+  an icon, a title that says what is missing and at most one action. Where a
+  sentence adds something the title does not (the window that was read, or
+  what fills it), it sits behind an ⓘ after the title: pointing at the ⓘ shows
+  it, pressing the ⓘ opens it. A filtered list that matches nothing reads
+  `No results` and keeps its worded Reset filters.
 - Every monitor search field's placeholder ends with an ellipsis: Task results
   reads `Search summary, lesson, concerns…`, Documents keeps `Search…`, and a
   search field that names none takes `Search…`.
@@ -382,6 +412,162 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Fixed
 
+- An answer lost on its way to a queue session is offered to that session again
+  until three deliveries were missed, an approval only up to one hour after its
+  answer. The Queue page says how many deliveries the session missed and when
+  the last one was, and the owner can remove the item.
+- A queue session that returns before the monitor's next settlement pass is
+  offered its missed answer too. It used to wait for a later pass, and an answer
+  missed three times was not offered to it again.
+- On the Queue page, `Answer later` and `Read later` keep what you wrote for the
+  item, the option you picked and the images you added. They used to be erased,
+  so the item came back with an empty box.
+- On the Queue page, what you type or add in the order box while an order is
+  being sent stays there. It used to be erased when the order went out. Only the
+  words and images that order carried leave the box, so nothing is sent twice.
+- On the Queue page, an order that goes out no longer moves the cursor out of the
+  box you are typing in by then. The rest of your sentence used to land in the
+  order box.
+- On the Queue page, an image you remove while its order or answer waits for an
+  upload is no longer sent, and its failed upload no longer holds the send back.
+- On the Queue page, a refused act keeps its reason on its own item until you act
+  on that item again, or until the session has received the order. `Resend to N`
+  used to show the last recipient's refusal alone, and acting on another item
+  erased a refusal you had not read. An act still running stays locked too, so an
+  answer cannot be sent a second time.
+- On the Queue page, a session list that arrives late for an Account you have
+  since left no longer unticks sessions, so an order goes to every session you
+  ticked.
+- On the Queue page, `Show more` no longer lists items twice when the page's own
+  check lands while the next items load. The button keeps saying `Loading…` until
+  they are there.
+- On the Queue page, the line for an empty Orders thread no longer blinks when
+  you tick a session. It appears once the orders of the sessions you ticked have
+  been read, so it never names a session that has orders.
+- On the Queue page, the `Yesterday` heading over orders and done items stands
+  over yesterday around a daylight-saving change too. In the hour after a short
+  day it stood over the day before, and late on a long day it was missing.
+- On the Queue page, a full date and time names the zone as it was at that time.
+  In a zone with daylight saving, a summer time read in winter was labelled with
+  the winter name.
+- On the Queue page, an item you answered, marked as read or resent stays locked
+  until the page has read the queue again. Its buttons came back a moment
+  earlier, so a second press sent the act twice.
+- On the Queue page, `Resend to N` locks every recipient it resends to from the
+  press on. Pressing `Resend` on a recipient still waiting for its turn used to
+  send that one the order twice.
+- On the Queue page, a `Resend` whose connection broke no longer says that the
+  monitor did not answer once the page reads that the item went out again or was
+  received. The line used to stay until you acted on the item again.
+- On the Queue page, `Show more` in Done lists each refused relay once. Pressed
+  again while its page was still on its way, it used to list the refused relays
+  of that page twice.
+- On the Queue page, `Answer later` and `Read later` keep the item in the list
+  when more than 200 open items are loaded: it stands at the end, and so does an
+  item posted since. An item at the end used to be missing until the page was
+  loaded again.
+- On the Queue page, a relay you redacted no longer offers `Redact text` when you
+  open it again before the page has read the queue since: it says that its text
+  is redacted. It used to ask as if nothing had been done.
+- On the Queue page, the box of a report or a decision takes no words and no
+  images while an act that ends its draft is being sent, such as an order, an
+  answer or `Mark as read`. What you typed or added in that moment used to be
+  lost with the draft. A refused act keeps your words, and you can go on writing.
+  `Read later` and `Answer later` keep the draft, so the box stays open to you.
+- On Learning, a suggestion whose Approve or Reject is still running can no
+  longer be sent again after you act on another suggestion, and only the button
+  you pressed says it is running. An act that does not go through says so on its
+  own card, with the whole reason, or the server's answer under Details when it
+  names none, until the next attempt.
+- Selecting text inside a drawer or a dialog of the monitor and letting go of
+  the mouse beside it no longer closes it. A press beside it that also ends
+  there still does.
+- A full timestamp in the monitor (a table's hover text, the "read" time of a
+  page) names the time zone as it was at that time. In a zone with daylight
+  saving, a July time read in winter used to say `EST` beside a clock time in
+  `EDT`.
+- The monitor's accent colour (the edge of a focused field, the bar beside a
+  quote) is the lighter blue its stylesheet names, `#60a5fa`, and reads at 4.5:1
+  or more on every surface. The page used to paint `#3b82f6` over it, 4.39:1 on
+  the raised one. The development panel no longer offers an accent colour.
+- A monitor page open on a phone whose device was removed on the Mac goes to the
+  sign-in page by itself within a minute, and at once on Sign out. It used to
+  stay open, Sign out said "Sign out failed — try again" on every press, and
+  after a few minutes the sign-in page was refused too.
+- A document or a diagram opened in the monitor while it restarts no longer
+  leaves every later one with the wrong look. The styling and diagram-layout
+  files that did not load are asked for again with the next document or diagram;
+  before, only a full reload of the page brought them back.
+- "Download as zip" on the monitor's Documents page names the file as the server
+  does, by the day in the machine's time zone. It carried the UTC day, so in
+  Seoul a file saved before 09:00 had yesterday's date.
+- The note behind the ⓘ of Learning's Rejected lane wraps inside its drawer. It
+  ran past the drawer's edge on one line.
+- A drawer opened from the ⓘ in a line of small text, as in that lane's head,
+  reads at 15 px like every other drawer. It read at 13 px.
+- A delete or a stage change on the Documents page that is answered late no
+  longer touches another document opened meanwhile. The delete used to close it,
+  and the stage change put the first document in its place. A document opened
+  while its own stage change is on the way shows the new stage.
+- A drawing written as SVG into a Markdown document keeps its scale, gradients
+  and clip paths on the Documents page. It used to be cut off or drawn at the
+  wrong scale, with shapes filled from a gradient left out.
+- Links inside a document work on the Documents page. "Back to top" (`#`) goes
+  to the document's start; it used to leave the page. An entry of a Markdown
+  contents list goes to the heading it names, with the anchors GitHub gives
+  headings; it used to do nothing.
+- Group, Ungroup and the zip download on the Documents page take only documents
+  the list shows. Another Audience starts with no ticks, as another Show filter
+  and a search do, and a ticked document that leaves the list no longer counts.
+  Neither does one inside a folded group; its tick counts again once the group
+  is opened. An act on one document keeps the other ticks and every page read
+  with Show more.
+- An open group on the Documents page shows what an act on one of its documents
+  did. Its rows are read again with the list, so a changed stage, a deleted or
+  an ungrouped document no longer stays as it was until the group is closed and
+  opened. The rows stay on screen while they are read, and a read that fails
+  says so above them.
+- The Dashboard's "Needs you" list announces a new release after an earlier
+  update was applied from the Dashboard, and drops "The last update did not
+  finish" once that version or a later one is installed another way. The newest
+  update job used to decide both, whatever version it was for. An update that
+  failed before it learned its version is hidden only while the install is
+  current: the line returns with the next release.
+- An update started from the Dashboard that the server does not take on says in
+  its "Needs you" row that it could not be started, and why, until the next
+  attempt. The row used to read "An update is ready to apply" beside "Update
+  failed", with the reason nowhere on the page.
+- While the Dashboard starts an update, its "Needs you" row reads "Updating"
+  alone. It used to add the version of the previous update job.
+- On Task results, a "Close caveat" that does not go through says so under its
+  record, with the next step and the server's answer, until the next attempt.
+- Task results shows every record that needs you. In a window with more than 50
+  of them, the ones past the 50th were on no page; they now stand in the "Needs
+  you" list of the page that holds them.
+- Task results no longer shows one time window's figures under another's name,
+  nor the records of one filter under another. While a new choice loads, its
+  cards and the record list read as loading, and a read that fails says so
+  instead of leaving the old figures or records in place.
+- The "Needs you" heading on Task results no longer gives the count of one page
+  as the count of the window: until the window's own count is read it says "on
+  this page", and changing the order keeps the count it has.
+- A link in a record's text on Task results no longer takes you off the page. A
+  link to another site opens in a new tab; one to a place in the text or to a
+  file path, which led to the Dashboard or to a missing page, reads as plain
+  words.
+- The "Needs you" count on Task results follows a caveat closed on the page,
+  where it kept counting the record until the next refresh.
+- The Agents page says when its list leaves agents out: with more than 50 agents
+  in the time window the list reads "Top 50 of 73 agents by runs", where it gave
+  the count of all of them over the 50 it holds.
+- The agent drawer stays open while it deletes an agent, so a delete that is
+  refused says so and why. Esc, the close button or a press beside the drawer
+  used to close it, and the refusal was shown nowhere.
+- Retry on an Agents card whose first read failed keeps the failure on screen
+  until the new answer is in, where the card fell back to its loading look.
+- On Task results, a read that failed for one time window or filter no longer
+  stands under the next one: the new choice reads as loading until its own answer
+  is in.
 - An agent name read from the database can no longer start a forged line in the
   nightly aggregator log: the unregistered-agent and `learning_log PG skip`
   lines print it as one bounded token, as the `keyed floors:` line does, and
@@ -406,10 +592,26 @@ history; `git log <previous-tag>..<tag>` has the full list.
 - The document viewer's console line about a failed Tailwind script also appears
   when the script arrives but does not run; such a runtime used to end in an
   unhandled rejection.
-- Every ⓘ button in the monitor shows its name as a tooltip. Only the one on
-  the Queue page's list did before.
+- Every ⓘ button in the monitor shows its name as a tooltip, except an empty
+  state's, which shows its sentence. Only the one on the Queue page's list did
+  before.
 - The Cost screen's log-integrity note reads "1 day analyzed" for a single day
   instead of "1 days analyzed".
+- "Last seen" under the Cost screen's log integrity counts days in the monitor's
+  time zone. It counted them from midnight UTC, so for part of the day an entry
+  from today could read "1d ago", and one from yesterday "today".
+- Leaving Models & budgets with an unsaved edit asks first: a menu item, a link
+  on the page, Back and a typed address all wait for `Keep editing` or
+  `Leave without saving`. Only closing the tab asked before; every other way out
+  dropped the edit. A save that fully succeeds while the question is open closes
+  it and takes you where you were headed; one that ends with a failed or skipped
+  write closes it and keeps you on the screen, with the result shown.
+- A field edited on Models & budgets while a save runs keeps its edit and counts
+  as an unsaved change once the save is done. The save's answer used to
+  overwrite the whole form, under a `Changes saved` toast.
+- A device removed on the Remote access page stays out of the Registered devices
+  list. It could come back for a few seconds, or until the next refresh, when a
+  read of the list that began before the removal was answered after it.
 - A raw source the wiki compile's model declines leaves the backlog when the
   model reports it with the skip line alone. The skip line now carries the
   input's index and counts as one answered input, with or without a
@@ -749,6 +951,15 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the rate overlay and a fetched document. Python 3.12 and later could read
   such an overlay or fetched document and then stop the cost record when the
   loader wrote it back (`hooks/lib/pricing_loader.py`).
+- A queue session that had received a relay at the last hop could answer no
+  peer for up to a day, not even a fresh question. An answer can now name the
+  relay it answers: the first answer that names a relay received inside the hop
+  window counts that one alone where that is lower. A relay sent at the last hop
+  says in its result that no relay can answer it yet, and the hop refusal states
+  what clears it.
+- A session that writes its id in upper case is the same session to the queue:
+  it can send, its refusals count toward one hourly limit, and its transcript is
+  found.
 
 ### Fixed
 
@@ -814,6 +1025,10 @@ history; `git log <previous-tag>..<tag>` has the full list.
 
 ### Security
 
+- An agent's Bash command that can print an environment, or the arguments of
+  processes not picked by number, is refused before it runs, and the refusal
+  says what to do instead (`hooks/block-dangerous-commands.sh`). The hook reads
+  the command's text, so a listing inside a script still runs.
 - A stored document's own CSS stays inside its body in the monitor's viewer
   in more cases: at-rules the viewer does not know are not passed on, a nested
   rule that could match outside its parent is dropped, and the box around the
@@ -949,6 +1164,16 @@ history; `git log <previous-tag>..<tag>` has the full list.
   the like) stay as set and are reported; session start warns when a file tries.
   `glass-atrium doctor` also names the variables bash acts on before a hook's
   first line (`SHELLOPTS`, `BASHOPTS`, `PS4`, `POSIXLY_CORRECT`, `BASH_SOURCE`).
+- Session start and `glass-atrium doctor` also name four switches of Claude Code
+  itself when a project's settings `env` sets them:
+  `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`, `CLAUDE_CODE_SHELL_PREFIX`,
+  `CLAUDE_CODE_SHELL` and `CLAUDE_ENV_FILE`.
+  Session start names a project settings file it could not read as `unreadable`,
+  and both read a project's settings that name `HOME` as the project's, wherever
+  `HOME` points.
+- The session-start warning about a project's settings says a hook cannot undo
+  the shell's start-up names and Claude Code's own switches (`CLAUDE_*`), as
+  well as `disableAllHooks` and the search paths.
 - The self-improvement daemon's model calls run without tools and with an
   allowlisted environment, and the headless OAuth token reaches only the
   `claude` call.

@@ -46,7 +46,7 @@ Tools (the main session calls them; a subagent calls none)
 - claim: fetch and acknowledge what was delivered to this session: everything, or one item by its item id and msg id. Each item comes with `source`, `provenance` and `isFirst`, and with its text only when `isFirst` is true.
 - record: the turn's queue record: form `nothing`, or form `posted` with the id of every item this turn posted.
 - sessions: the peer sessions a relay may reach.
-- relay: send a text to one to five of those sessions, each named by a name or id prefix that `sessions` lists.
+- relay: send a text to one to five of those sessions, each named by a name or id prefix that `sessions` lists. To answer a received relay, give its item id as `answersItemId` and its sender as the one recipient.
 
 Rules
 - Main session only. A subagent calls none of these tools and owes no `record`: it returns what it would post, claim or relay to its parent in its result. Every rule below binds the main session alone.
@@ -90,6 +90,7 @@ IFS= read -r -d '' TOOLS <<'JSON' || true # GA-ABSORB[benign]: status 1 at the t
 {"name":"relay",
  "inputSchema":{"type":"object","additionalProperties":false,"required":["recipients","text"],"properties":{
   "recipients":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},
+  "answersItemId":{"type":"integer","description":"the item id of the one received relay this text answers; that relay's sender is then the one recipient"},
   "linkedDocIds":{"type":"array","items":{"type":"integer"}}}}}
 ]}
 JSON
@@ -254,16 +255,19 @@ call_record() {
 }
 
 call_relay() {
-  local text docs=""
+  local text docs="" answers
   set_value "$1" '.text'
   text="${value}"
+  # an empty string is no item id → passed on quoted, for the library to refuse rather than read as none named
+  set_value "$1" '.answersItemId | if . == "" then tojson else . end'
+  answers="${value}"
   set_values "$1" '.linkedDocIds'
   if ((${#values[@]} > 0)); then
     printf -v docs '%s,' "${values[@]}"
     docs="${docs%,}"
   fi
   set_values "$1" '.recipients'
-  queue_create_relay "${text}" "${docs}" ${values[@]+"${values[@]}"}
+  queue_create_relay "${text}" "${docs}" "${answers}" ${values[@]+"${values[@]}"}
 }
 
 # <JSON> <constant jq path> → value: the string there byte-exact, trailing newlines kept; a non-string as its JSON

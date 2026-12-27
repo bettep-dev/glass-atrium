@@ -80,6 +80,7 @@ function buildSessionView(key: SessionKey): OwnerSessionView {
     cwdTail: "Users/owner",
     configDir: null,
     state: key === "pebble" ? "exited" : "live",
+    exitReason: key === "pebble" ? "ended" : null,
     isWaiting: key !== "pebble",
     permissionHint: "default",
     marker: null,
@@ -102,7 +103,7 @@ function buildSessionRow(key: SessionKey, count: OwnerSessionRow["count"], minut
     cwd: view.cwd,
     cwdTail: view.cwdTail,
     state: view.state,
-    exitReason: key === "pebble" ? "ended" : null,
+    exitReason: view.exitReason,
     isWaiting: view.isWaiting,
     lastActivityAt: getAt(minutesAgo),
     count,
@@ -116,9 +117,9 @@ function buildItem(id: number, key: SessionKey, fields: Partial<OwnerItemView>):
   return {
     id, kind: "decision", title: "", body: "", linkedDocIds: [], options: [], recommendedCode: null,
     isApprovalClass: false, status: "open", queuePosition: id, deferCount: 0, nextAttempt: 1,
-    answer: { code: null, text: null }, askedAt: getAt(9), answeredAt: null, deliveredAt: null, closedAt: null, withdrawReason: null, sendId: null,
-    attachments: [], answerRecord: null, isAnsweredOutside: false, session: buildSessionView(key), resumes: [],
-    deviation: null, skipReason: null, canResend: false, relay: null, scanApproval: null, prompt: null,
+    answer: { code: null, text: null }, askedAt: getAt(9), answeredAt: null, deliveredAt: null, closedAt: null, withdrawReason: null, ownerWithdrawnAt: null, sendId: null,
+    attachments: [], answerRecord: null, isAnsweredOutside: false, session: buildSessionView(key), resumes: [], misses: { count: 0, lastAt: null }, isDeliveryWindowOpen: false,
+    deviation: null, skipReason: null, canResend: false, canRemove: false, canSendOn: false, sentOn: { fromId: null, toId: null }, relay: null, scanApproval: null, prompt: null,
     ...fields,
   };
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # pre-compact-transcript-backup.bats — the transcript copy pre-compact.sh keeps in compact-backups:
-# a tail bounded by PRECOMPACT_BACKUP_TAIL_BYTES that starts at a whole line, and a retention step
-# bounded by both the copy count and the kind's total size.
+# a tail bounded by PRECOMPACT_BACKUP_TAIL_BYTES that starts at a whole line, a retention step
+# bounded by both the copy count and the kind's total size, and the session ids it is named after.
 
 HOOKS_DIR="${BATS_TEST_DIRNAME}/.."
 HOOK_SH="${HOOKS_DIR}/pre-compact.sh"
@@ -20,10 +20,10 @@ teardown() {
   if ga_guard_path "${PC_TMP:-}"; then rm -rf -- "${PC_TMP:?}"; fi
 }
 
-# Run the hook on transcript $1 with copy cap $2 bytes; DB read disabled, HOME sandboxed.
+# Run the hook on transcript $1 with copy cap $2 bytes for session $3; DB read disabled, HOME sandboxed.
 run_hook() {
   local payload
-  payload="$(jq -nc --arg t "${1}" '{session_id:"sesBK", trigger:"auto", transcript_path:$t}')"
+  payload="$(jq -nc --arg t "${1}" --arg s "${3:-sesBK}" '{session_id:$s, trigger:"auto", transcript_path:$t}')"
   run env -u GA_DATA_ROOT HOME="${PC_HOME}" PRECOMPACT_DB_DISABLE=1 PRECOMPACT_BACKUP_TAIL_BYTES="${2}" \
     bash -c 'cd "$1" && exec bash "$2" <<<"$3"' _ "${PC_TMP}" "${HOOK_SH}" "${payload}"
 }
@@ -150,6 +150,60 @@ PY
     }
     [ -n "$(new_copy)" ] || {
       echo "${row}: newest copy pruned"
+      return 1
+    }
+  done
+}
+
+# Every path of the sandbox and every file's checksum: a run that touched nothing leaves it unchanged.
+get_sandbox_state() {
+  (cd -- "${PC_TMP}" && find . -print | LC_ALL=C sort && find . -type f -exec cksum {} + | LC_ALL=C sort)
+}
+
+@test "only a path-safe session id is backed up, any other one changes no file" {
+  local sid='3f2a9c1e-7b40-4d8e-9a11-5c6d7e8f9012' stamp='2026-01-02_03-04-05'
+  local own="${PC_TMP}/own.jsonl" other="${PC_TMP}/other.jsonl"
+  make_transcript "${own}" 3 100
+  make_transcript "${other}" 4 100
+  # a fixed clock → the directory below is the one a crafted id's path goes through, so it resolves
+  mkdir -p "${PC_TMP}/bin" "${PC_HOME}/victim" "${BACKUPS}/${stamp}_x"
+  printf '#!/bin/sh\necho %s\n' "${stamp}" >"${PC_TMP}/bin/date"
+  chmod +x "${PC_TMP}/bin/date"
+  export PATH="${PC_TMP}/bin:${PATH}"
+
+  run_hook "${own}" 1000 "${sid}"
+  [[ "${status}" -eq 0 && -z "${output}" ]] || {
+    echo "ordinary id: status ${status}, output: ${output}"
+    return 1
+  }
+  cmp -s "${own}" "${BACKUPS}/${stamp}_${sid}.jsonl" || {
+    echo "ordinary id: transcript not backed up"
+    return 1
+  }
+  grep -qx "session: ${sid}" "${BACKUPS}/${stamp}_${sid}_survival.md" || {
+    echo "ordinary id: no survival packet"
+    return 1
+  }
+
+  local -a rows=(
+    "parent-directory parts|x/../../../victim/settings"
+    "an absolute path|${PC_HOME}/victim/settings"
+    "another session's id with a separator in it|${sid%%-*}/-${sid#*-}"
+    "another session's id with a dot in it|${sid}."
+  )
+  local row name id before after
+  before="$(get_sandbox_state)"
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name id <<<"${row}"
+    run_hook "${other}" 1000 "${id}"
+    after="$(get_sandbox_state)"
+    [[ "${after}" == "${before}" ]] || {
+      echo "${name} changed the sandbox:"
+      diff <(printf '%s\n' "${before}") <(printf '%s\n' "${after}") || true
+      return 1
+    }
+    [[ "${status}" -eq 0 && -z "${output}" ]] || {
+      echo "${name}: status ${status}, output: ${output}"
       return 1
     }
   done

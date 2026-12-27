@@ -113,10 +113,10 @@ describe("reading the listing", () => {
 
   test("the call carries the fixed arguments, the profile's config dir and no other setting of the monitor", async () => {
     const seenPath = path.join(WORK_DIR, "seen");
-    const hostProgramPath = writeClaude(`{ echo "$# $*"; env | cut -d= -f1; echo "dir=$CLAUDE_CONFIG_DIR"; } > '${seenPath}'; echo '[]'`);
+    const claudePath = writeClaude(`{ echo "$# $*"; env | cut -d= -f1; echo "dir=$CLAUDE_CONFIG_DIR"; } > '${seenPath}'; echo '[]'`);
     process.env.ATRIUM_TEST_MONITOR_ONLY = "1";
     try {
-      await readHostListing(hostProgramPath, "/Users/dev/.claude-work");
+      await readHostListing(claudePath, "/Users/dev/.claude-work");
     } finally {
       delete process.env.ATRIUM_TEST_MONITOR_ONLY;
     }
@@ -137,18 +137,18 @@ describe("reading the listing", () => {
   for (const row of unreadable) {
     test(`${row.name} is unreadable`, async (t) => {
       const warned = t.mock.method(logger, "warn", () => undefined);
-      const hostProgramPath = row.getPath();
-      assert.deepEqual(await readHostListing(hostProgramPath, null), { verdict: "unreadable" });
+      const claudePath = row.getPath();
+      assert.deepEqual(await readHostListing(claudePath, null), { verdict: "unreadable" });
       await delay(50);
-      assert.equal(warned.mock.callCount(), hostProgramPath === null ? 0 : 1, "one line per failed call");
+      assert.equal(warned.mock.callCount(), claudePath === null ? 0 : 1, "one line per failed call");
     });
   }
 
   test("a hanging call is unreadable at the time limit, and its processes are gone", async () => {
     const pidPath = path.join(WORK_DIR, "hanging-pid");
-    const hostProgramPath = writeClaude(`${HANG} & echo $! > '${pidPath}'; echo '[]'; wait`);
+    const claudePath = writeClaude(`${HANG} & echo $! > '${pidPath}'; echo '[]'; wait`);
     const startedAt = performance.now();
-    assert.deepEqual(await readHostListing(hostProgramPath, null, { timeoutMs: SHORT_LIMIT_MS }), { verdict: "unreadable" });
+    assert.deepEqual(await readHostListing(claudePath, null, { timeoutMs: SHORT_LIMIT_MS }), { verdict: "unreadable" });
     assert.ok(performance.now() - startedAt < 10_000, "the call outlived its limit");
     const pid = Number(await waitForFile(pidPath));
     for (let attempt = 0; attempt < 100 && isRunning(pid); attempt += 1) await delay(20);
@@ -157,9 +157,9 @@ describe("reading the listing", () => {
 
   test("a process that left the call's group and holds its output open delays no result past the limit", async () => {
     const pidPath = path.join(WORK_DIR, "escaped-pid");
-    const hostProgramPath = writeClaude(`perl -MPOSIX -e 'exit if fork; POSIX::setsid(); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "30"' '${pidPath}' & echo '[]'; exit 0`);
+    const claudePath = writeClaude(`perl -MPOSIX -e 'exit if fork; POSIX::setsid(); open(F, ">", $ARGV[0]); print F $$; close F; exec "sleep", "30"' '${pidPath}' & echo '[]'; exit 0`);
     const startedAt = performance.now();
-    await readHostListing(hostProgramPath, null, { timeoutMs: SHORT_LIMIT_MS });
+    await readHostListing(claudePath, null, { timeoutMs: SHORT_LIMIT_MS });
     const elapsedMs = performance.now() - startedAt;
     const pid = Number(await waitForFile(pidPath));
     if (isRunning(pid)) process.kill(pid, "SIGKILL");
@@ -196,8 +196,8 @@ describe("the read beside the sweep", () => {
 
   test("two providers of the process run one call at a time, and the start of the later one is told as after the earlier one's end", async () => {
     const logPath = path.join(WORK_DIR, "two-providers");
-    const hostProgramPath = writeClaude(`echo start >> '${logPath}'; sleep 0.1; echo end >> '${logPath}'; echo '[]'`);
-    const readers = [new HostStateProvider(hostProgramPath), new HostStateProvider(hostProgramPath)];
+    const claudePath = writeClaude(`echo start >> '${logPath}'; sleep 0.1; echo end >> '${logPath}'; echo '[]'`);
+    const readers = [new HostStateProvider(claudePath), new HostStateProvider(claudePath)];
     const askedMs = performance.now();
     const listings = await Promise.all(readers.map((reader) => new Promise<HostListings>((resolve) => void reader.start([null], async (read) => resolve(read)))));
     assert.deepEqual(readFileSync(logPath, "utf8").trim().split("\n"), ["start", "end", "start", "end"]);
@@ -256,7 +256,7 @@ describe("what a listing says of one waiting agent", () => {
     isComplete: true,
     sessions: new Map([[SESSION.job, { kind, status, waitingFor }]]),
   });
-  const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, wasListed: false, isAlone: true, ...overrides });
+  const buildWait = (overrides: Partial<PromptWait>): PromptWait => ({ sessionId: SESSION.job, agentId: null, tools: ["Bash"], newestCallAt: longAgo, isAlone: true, ...overrides });
 
   // the kinds whose begin and end the host was measured to list
   const confirmed: Array<{ name: string; kind: string; wait: Partial<PromptWait> }> = [
@@ -276,14 +276,14 @@ describe("what a listing says of one waiting agent", () => {
     });
   }
 
-  // why no end: host-state.ts → getWaitVerdict
+  // an agent's dialog may open only after its report → until then the host lists the session at work
   const confirmedOnly: Array<{ name: string; agentId: string }> = [
     { name: "an interactive session's subagent", agentId: AGENT.subagent },
     { name: "an interactive session's teammate", agentId: AGENT.teammate },
   ];
   for (const row of confirmedOnly) {
     test(`${row.name}: a waiting session confirms it, a session no longer waiting does not end it`, () => {
-      const verdicts = ["waiting", "busy", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), buildWait({ agentId: row.agentId, wasListed: true })));
+      const verdicts = ["waiting", "busy", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), buildWait({ agentId: row.agentId })));
       assert.deepEqual(verdicts, ["waiting", "unconfirmed", "unconfirmed"]);
     });
   }
@@ -299,7 +299,6 @@ describe("what a listing says of one waiting agent", () => {
     { name: "a listed kind beside an unmeasured one", kind: "interactive", wait: { agentId: AGENT.subagent, tools: ["Bash", "AskUserQuestion"] } },
     { name: "an agent id in an unknown form", kind: "background", wait: { agentId: "worker/7" } },
     { name: "a session kind the host never listed before", kind: "remote", wait: {} },
-    { name: "a prompt whose tool nothing reported and the host never listed", kind: "background", wait: { tools: [] } },
   ];
   for (const row of unmeasured) {
     test(`${row.name} is neither confirmed nor ended by the listing`, () => {
@@ -314,7 +313,7 @@ describe("what a listing says of one waiting agent", () => {
   });
 
   test("a prompt known from the listing alone ends when the listing stops showing it", () => {
-    const wait = buildWait({ tools: [], wasListed: true });
+    const wait = buildWait({ tools: [] });
     assert.deepEqual(["waiting", "idle"].map((status) => getWaitVerdict(buildListing("interactive", status), wait)), ["waiting", "over"]);
   });
 

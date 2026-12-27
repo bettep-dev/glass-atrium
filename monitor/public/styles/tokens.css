@@ -14,7 +14,7 @@
   --ok:       52 211 153;
   /* hue separated from --accent (Cyan) — resolves the meaning clash */
   --info:     34 211 238;
-  /* focus ring — a fixed colour, not the tweak-driven --accent → ≥3:1 on surface/elev/sunken whatever accent is picked */
+  /* focus ring — its own token, apart from --accent → ≥3:1 on surface/elev/sunken whatever the accent is */
   --focus-ring:       96 165 250;
   --focus-ring-width:  2px;
   --focus-ring-offset: 2px;

@@ -30,9 +30,8 @@ const ORDER_PAGE_LIMIT = { DEFAULT: 30, MAX: 100 } as const;
 /** Rows the owner session list returns at most → also the most sessions the history read takes, as the rail ticks only listed rows. */
 export const SESSION_LIST_LIMIT = 200;
 
-const sessionId = z.uuid();
-// The registry's uuid column matches in any letter case and writes lower case → a store that compares ids as text keeps that one spelling
-const storeSessionId = sessionId.toLowerCase();
+// Postgres uuid ignores letter case → lower-cased on entry, so every text comparison and stored record holds one spelling
+const sessionId = z.uuid().toLowerCase();
 // profile_label VARCHAR(64)
 const profileLabel = z.string().min(1).max(64);
 const optionCode = z.string().regex(/^R[1-9]$/);
@@ -48,9 +47,10 @@ const sessionName = oneLineText(SESSION_NAME_MAX);
 // Postgres uuid ignores letter case → compare lower-cased
 const uniqueIds = (ids: string[]) => new Set(ids.map((id) => id.toLowerCase())).size === ids.length;
 const attachmentIds = z.array(z.uuid()).max(MAX_ATTACHMENTS).refine(uniqueIds, "image ids must be unique").default([]);
+const rowId = z.int().min(1).max(Number.MAX_SAFE_INTEGER);
 const linkedDocIds = (max: number) =>
   z
-    .array(z.int().min(1).max(Number.MAX_SAFE_INTEGER))
+    .array(rowId)
     .max(max)
     .refine((ids) => new Set(ids).size === ids.length, "linked doc ids must be unique")
     .default([]);
@@ -77,7 +77,7 @@ export const nameUpdateBodySchema = z.strictObject({ sessionId, pid, derivedName
 export const registerRouteBodySchema = z.union([registerBodySchema, nameUpdateBodySchema]);
 
 export const deregisterBodySchema = z.strictObject({
-  sessionId: storeSessionId,
+  sessionId,
   pid: pid.optional(),
   socketPath: absolutePath.optional(),
 });
@@ -154,26 +154,23 @@ export const scanApprovalConsumeBodySchema = z.strictObject({ ...scanTarget, has
 
 // The host's own id, kept as written → text a database column takes; an agent's holds its free-text name
 const hostId = oneLineText(PROMPT_LIMIT.NAME_LENGTH).refine((value) => !/\p{Cs}/u.test(value), "must hold no lone surrogate");
-const promptNotice = { sessionId: storeSessionId, promptId: hostId };
 
 /**
- * The hook's report of one call at a permission prompt, or of the host's notification, which names no tool and no agent.
- * `target` is the call's one short field, never its whole input (prompt-target.ts → TARGET_FORM).
+ * The hook's report of one call at a permission prompt.
+ * `target` is the call's one short field, never its whole input: for a shell command the program name alone (prompt-target.ts → TARGET_FORM).
  * No cap on the tool, the agent type and the target: the store shortens the names and withholds an overlong target, as a refusal would hide the prompt.
  */
-export const promptOpenedBodySchema = z.union([
-  z.strictObject({
-    ...promptNotice,
-    // null = the main session, always stated → a report that lost its agent is refused, never taken for the main session's
-    agent: z.strictObject({ id: hostId, type: z.string() }).nullable(),
-    tool: z.string().min(1),
-    target: z.string().optional(),
-  }),
-  z.strictObject(promptNotice),
-]);
+export const promptOpenedBodySchema = z.strictObject({
+  sessionId,
+  promptId: hostId,
+  // null = the main session, always stated → a report that lost its agent is refused, never taken for the main session's
+  agent: z.strictObject({ id: hostId, type: z.string() }).nullable(),
+  tool: z.string().min(1),
+  target: z.string().optional(),
+});
 
 /** The hook's report that one agent waits no longer; null = the main session, always stated. */
-export const promptEndedBodySchema = z.strictObject({ sessionId: storeSessionId, agentId: hostId.nullable() });
+export const promptEndedBodySchema = z.strictObject({ sessionId, agentId: hostId.nullable() });
 
 /**
  * What the held-call store reads from the host's own event: whose call it is (held-calls.ts → getCallAgentOrThrow).
@@ -181,7 +178,7 @@ export const promptEndedBodySchema = z.strictObject({ sessionId: storeSessionId,
  */
 export const permissionRequestEventSchema = z.object({
   hook_event_name: z.literal("PermissionRequest"),
-  session_id: storeSessionId,
+  session_id: sessionId,
   agent_id: hostId.optional(),
 });
 
@@ -214,6 +211,9 @@ export const answerBodySchema = z
 
 export const replyBodySchema = z.strictObject({ text: requiredText(MAX_TEXT), attachmentIds });
 
+// The one receiving session and nothing else → no request supplies a text, a reason, an answer or a second receiver
+export const sendOnBodySchema = z.strictObject({ sessionId });
+
 // Query strings arrive as text → numbers coerced, then bounded
 export const ownerListQuerySchema = z.strictObject({
   profile: profileLabel.optional(),
@@ -242,6 +242,8 @@ export const relayBodySchema = z.strictObject({
   recipients: z.array(sessionName).min(1).max(RELAY_LIMIT.RECIPIENTS),
   text: requiredText(RELAY_TEXT_MAX),
   linkedDocIds: linkedDocIds(RELAY_LIMIT.LINKED_DOCS),
+  // the received relay this text answers; whether the session may name it → relay.ts (getChainPlace)
+  answersItemId: rowId.optional(),
 });
 
 const imageName = oneLineText(IMAGE_NAME_MAX);

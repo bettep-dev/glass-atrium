@@ -56,7 +56,7 @@ async function mountShell(screens: Record<string, () => unknown>) {
         listeners[type] = listener;
       },
       removeEventListener: () => undefined,
-      useTweaks: () => [{ density: "comfortable", accent: "#3b82f6" }, () => undefined],
+      useTweaks: () => [{ density: "comfortable" }, () => undefined],
       HealthModel: { foldHarness: () => ({ status: "loading" }) },
       UI: ui,
       QueueNav: IDLE_QUEUE_NAV,
@@ -86,7 +86,6 @@ describe("a screen that throws while rendering", () => {
     const main = getMain();
     assert.ok(navLabels.includes("Dashboard") && navLabels.includes("Cost & usage"), `the nav stays: ${navLabels.join(", ")}`);
     assert.match(main?.textContent ?? "", /This screen could not be shown/);
-    assert.match(main?.textContent ?? "", /Reload the page to try again\./);
     assert.deepEqual(Array.from(main?.querySelectorAll("button") ?? [], (button) => button.textContent), ["Reload"]);
     assert.equal(document.body.textContent?.includes("reading 'rows'"), false, "no part of the error text is drawn");
   });

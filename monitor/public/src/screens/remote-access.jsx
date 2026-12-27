@@ -4,7 +4,7 @@ import {
   AbsentValue, AlertCard, Badge, Card, Cluster, DetailField, DetailSurface, Disclosure, DisclosureButton, EmptyState,
   ErrorDetails, FreshnessStamp, Icon, LoadingPlaceholder, MachineString, NoWrap, PageHeader, QuietButton, RefreshButton,
   RegionUnavailable, Stack, StatusDot, TONE_GLYPH, Table, TableCell, TableRow, TypeScaleStyle, formatKstDateTime,
-  formatKstTime, getAttachmentName, getFetchError,
+  formatKstTime, getAttachmentName, getFetchError, saveFile,
 } from "../ui.js";
 
 const { useState: useSRA, useEffect: useERA, useCallback: useCRA, useRef: useRRA } = React;
@@ -385,12 +385,6 @@ function canShareFileRA(file) {
 	return file !== null && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] });
 }
 
-function downloadCertificateRA(file) {
-	const url = URL.createObjectURL(file);
-	Object.assign(document.createElement("a"), { href: url, download: file.name }).click();
-	setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
 /**
  * Share sheet where the browser offers one, else a download; a sheet the person closes is no error.
  * A share the browser refuses (canShare true, share rejects, e.g. NotAllowedError for a file type it will not send) saves the same file by download.
@@ -398,7 +392,7 @@ function downloadCertificateRA(file) {
  */
 async function sendCertificateRA(file, isShare) {
 	if (!isShare) {
-		downloadCertificateRA(file);
+		saveFile(file, file.name);
 		return { isSent: false, refusal: null };
 	}
 	try {
@@ -406,7 +400,7 @@ async function sendCertificateRA(file, isShare) {
 		return { isSent: true, refusal: null };
 	} catch (error) {
 		if (error?.name === "AbortError") return { isSent: false, refusal: null };
-		downloadCertificateRA(file);
+		saveFile(file, file.name);
 		return { isSent: false, refusal: String(error?.message || error?.name || error) };
 	}
 }
@@ -419,18 +413,34 @@ function useEmptyKeyRA(count) {
 	return ref.current.key;
 }
 
+/** Starts the page's one read in flight in place of any before it → an answer older than the page never lands. */
+function startReadRA(pendingRef, request, { onLanded, onFailed }) {
+	pendingRef.current = request;
+	const settle = (land) => (answer) => {
+		if (pendingRef.current !== request) return;
+		pendingRef.current = null;
+		land(answer);
+	};
+	request.then(settle(onLanded), settle(onFailed));
+}
+
 function ScreenRemoteAccess() {
 	const [read, setRead] = useSRA({ status: "loading", data: null, error: null, at: null });
+	const pendingRef = useRRA(null);
 	const reload = useCRA(() => {
 		setRead((prev) => ({ ...prev, status: "loading" }));
-		readScreenRA().then(
-			(data) => setRead({ status: "ready", data, error: null, at: new Date().toISOString() }),
-			(error) => setRead((prev) => ({ ...prev, status: "failed", error })),
-		);
+		startReadRA(pendingRef, readScreenRA(), {
+			onLanded: (data) => setRead({ status: "ready", data, error: null, at: new Date().toISOString() }),
+			onFailed: (error) => setRead((prev) => ({ ...prev, status: "failed", error })),
+		});
 	}, []);
-	// a missed poll is retried by the next one; the page's own read reports failures
+	// a poll that fails, or is due while another read runs, is left to the next one; the page's own read reports failures
 	const readDevices = useCRA(() => {
-		readDevicesRA().then(({ devices }) => setRead((prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev)), () => undefined);
+		if (pendingRef.current !== null) return;
+		startReadRA(pendingRef, readDevicesRA(), {
+			onLanded: ({ devices }) => setRead((prev) => (prev.data ? { ...prev, data: { ...prev.data, devices } } : prev)),
+			onFailed: () => undefined,
+		});
 	}, []);
 	useERA(() => reload(), [reload]);
 	return <RemoteAccessPageRA read={read} onReload={reload} onDevicesRead={readDevices} />;

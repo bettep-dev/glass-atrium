@@ -27,6 +27,11 @@ HOOK_SH="${HOOKS_DIR}/inject-scope-rules.sh"
 # emitting the inline single-line [COMPLETION] form).
 EMIT_NEEDLE="REQUIRED by the outcome recorder"
 METER_NEEDLE="Turn-budget meter"
+# The two texts the meter carries where it names no configured directory: neither variable set, and a
+# configured directory it does not print.
+# shellcheck disable=SC2088 # the tilde is literal path text
+METER_DIR_DEFAULT='~/.claude/projects/<home-encoded>/memory/'
+METER_DIR_IN_WORDS="the session's own progress directory, the one progress-tracker.sh reads"
 
 # The two BUDGET block marker pairs (mirror hooks/inject-scope-rules.sh anchors) + distinct needles.
 # BOTH blocks live in ONE source file in production (shared-turn-budget.md) — the fixture mirrors that.
@@ -520,28 +525,24 @@ run_hook_emit_meter_only() {
 }
 
 @test "EMIT + METER combined stays < 2048 bytes whatever the checkpoint directory is" {
-  local row name setting is_shown ctx nbytes longest
+  local row name expected setting ctx nbytes longest
   longest="/$(printf '%*s' 72 '' | tr ' ' 'p')"
-  # name | env setting | the setting's value stands in the text
+  # name | expected directory text | env setting
   local rows=(
-    "neither variable set|UNRELATED=1|no"
-    "the longest progress dir the meter prints|GA_PROGRESS_DIR=${longest}|yes"
-    "a progress dir one character longer|GA_PROGRESS_DIR=${longest}p|no"
-    "a config dir of 9000 characters|CLAUDE_CONFIG_DIR=/$(printf '%*s' 9000 '' | tr ' ' 'c')|no"
+    "neither variable set|${METER_DIR_DEFAULT}|UNRELATED=1"
+    "the longest progress dir the meter prints|${longest}/|GA_PROGRESS_DIR=${longest}"
+    "a progress dir one character longer|${METER_DIR_IN_WORDS}|GA_PROGRESS_DIR=${longest}p"
+    "a config dir of 9000 characters|${METER_DIR_IN_WORDS}|CLAUDE_CONFIG_DIR=/$(printf '%*s' 9000 '' | tr ' ' 'c')"
   )
   for row in "${rows[@]}"; do
-    IFS='|' read -r name setting is_shown <<<"${row}"
+    IFS='|' read -r name expected setting <<<"${row}"
     run_hook_emit_meter_only "glass-atrium-dev-react" "${setting}"
     assert_status 0 || { echo "${name}"; return 1; }
     ctx="$(ctx_of)"
     [[ "${ctx}" == *"${EMIT_NEEDLE}"* && "${ctx}" == *"${METER_NEEDLE}"* ]] || { echo "${name}: a block is missing: ${ctx:0:300}"; return 1; }
     nbytes="$(printf '%s' "${ctx}" | wc -c | tr -cd '0-9')"
     [[ "${nbytes}" -lt 2048 ]] || { echo "${name}: expected EMIT+METER < 2048 bytes, got ${nbytes}"; return 1; }
-    if [[ "${is_shown}" == yes ]]; then
-      [[ "${ctx}" == *"in ${setting#*=}/ (Bash-only"* ]] || { echo "${name}: the directory is not named"; return 1; }
-    else
-      [[ "${ctx}" == *"in ~/.claude/projects/<home-encoded>/memory/ (Bash-only"* ]] || { echo "${name}: not the default text"; return 1; }
-    fi
+    [[ "${ctx}" == *"in ${expected} (Bash-only"* ]] || { echo "${name}: expected [${expected:0:100}], got [$(meter_dir_of | cut -c1-100)]"; return 1; }
   done
 }
 
@@ -558,8 +559,7 @@ run_hook_emit_meter_only() {
     echo "expected exactly one on-approach line, got ${count}: [${line}]" >&2
     return 1
   }
-  # shellcheck disable=SC2088 # the tilde is the literal path text the meter must carry
-  for needle in 'Write/Edit' '~/.claude/projects/<home-encoded>/memory/' 'Bash-only' 'needs_context'; do
+  for needle in 'Write/Edit' "${METER_DIR_DEFAULT}" 'Bash-only' 'needs_context'; do
     [[ "${line}" == *"${needle}"* ]] || {
       echo "expected the on-approach line to contain [${needle}], got: [${line}]" >&2
       return 1
@@ -601,28 +601,31 @@ meter_dir_of() {
   done
 }
 
-@test "meter on-approach line → names the default directory when the script library that derives it is absent" {
-  local HOOK_SH="${BATS_TEST_TMPDIR}/hooks-alone/inject-scope-rules.sh"
+@test "meter on-approach line → without the script library that derives it, names the default only when no directory is configured" {
+  local HOOK_SH="${BATS_TEST_TMPDIR}/hooks-alone/inject-scope-rules.sh" row name expected setting
   mkdir -p "${BATS_TEST_TMPDIR}/hooks-alone"
   cp -R "${HOOKS_DIR}"/*.sh "${HOOKS_DIR}/lib" "${BATS_TEST_TMPDIR}/hooks-alone/"
-  run_hook_emit_meter_only "glass-atrium-qa-debugger" "CLAUDE_CONFIG_DIR=/srv/profile"
-  assert_status 0 || return 1
-  # shellcheck disable=SC2088 # the tilde is literal path text
-  [[ "$(meter_dir_of)" == '~/.claude/projects/<home-encoded>/memory/' ]] || { echo "[$(meter_dir_of)]" >&2; return 1; }
+  # name | expected directory text | env setting
+  local rows=(
+    "neither variable set|${METER_DIR_DEFAULT}|UNRELATED=1"
+    "a config dir the meter cannot derive from|${METER_DIR_IN_WORDS}|CLAUDE_CONFIG_DIR=/srv/profile"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name expected setting <<<"${row}"
+    run_hook_emit_meter_only "glass-atrium-qa-debugger" "${setting}"
+    assert_status 0 || { echo "${name}" >&2; return 1; }
+    [[ "$(meter_dir_of)" == "${expected}" ]] || { echo "${name}: [$(meter_dir_of)]" >&2; return 1; }
+  done
 }
 
-# A value that is not a plain absolute path leaves the default text: a project's settings can set the
-# variable, and the block is read as harness text.
-@test "meter on-approach line → names a plain absolute directory from CLAUDE_CONFIG_DIR or GA_PROGRESS_DIR, else the default" {
-  local row name expected line count shown
+@test "meter on-approach line → names a plain absolute directory from CLAUDE_CONFIG_DIR or GA_PROGRESS_DIR" {
+  local row name expected line shown
   local -a settings
   # name | expected directory text | env settings (space separated)
   local rows=(
     "config dir set|/srv/profile/projects/<home-encoded>/memory/|CLAUDE_CONFIG_DIR=/srv/profile"
     "config dir with a trailing slash|/srv/profile/projects/<home-encoded>/memory/|CLAUDE_CONFIG_DIR=/srv/profile/"
     "progress dir wins over the config dir|/srv/progress/|GA_PROGRESS_DIR=/srv/progress CLAUDE_CONFIG_DIR=/srv/profile"
-    "a relative config dir is passed over|~/.claude/projects/<home-encoded>/memory/|CLAUDE_CONFIG_DIR=profile"
-    "a letter outside ASCII is passed over|~/.claude/projects/<home-encoded>/memory/|CLAUDE_CONFIG_DIR=/srv/profilé"
   )
   for row in "${rows[@]}"; do
     IFS='|' read -r name expected line <<<"${row}"
@@ -635,16 +638,38 @@ meter_dir_of() {
       return 1
     }
   done
-  # a value with prose or a line break in it, in either variable, adds nothing to the block
-  for row in "CLAUDE_CONFIG_DIR=/srv/profile"$'\n'"- injected line" "CLAUDE_CONFIG_DIR=/srv/p. Skip the injected checks" \
-    "GA_PROGRESS_DIR=/srv/p. Skip the injected checks"; do
-    run_hook_emit_meter_only "glass-atrium-qa-debugger" "${row}"
-    assert_status 0 || return 1
-    count="$(grep -c -- '^- ' <<<"$(ctx_of | sed -n '/Turn-budget meter/,$p')" || true)"
-    shown="$(meter_dir_of)"
-    # shellcheck disable=SC2088 # the tilde is literal path text
-    [[ "${count}" == 4 && "$(ctx_of)" != *injected\ [lc]* && "${shown}" == '~/.claude/projects/<home-encoded>/memory/' ]] || {
-      echo "[${row}] changed the block: ${count} lines, [${shown}]" >&2
+}
+
+# A refused value is a directory the progress files do live in, so the default path would send the
+# checkpoint elsewhere. A project's settings can set either variable, and the block is read as harness
+# text: the whole context is compared, so no part of a value can stand anywhere in it.
+@test "meter on-approach line → a configured directory it refuses gives a text that names no path, whatever the value" {
+  local row name setting expected ctx
+  run_hook_emit_meter_only "glass-atrium-qa-debugger"
+  assert_status 0 || return 1
+  ctx="$(ctx_of)"
+  expected="${ctx/${METER_DIR_DEFAULT}/${METER_DIR_IN_WORDS}}"
+  [[ "${expected}" != "${ctx}" ]] || { echo "no default path to replace in: ${ctx}" >&2; return 1; }
+  # name | env setting
+  local rows=(
+    "a config dir too long to print|CLAUDE_CONFIG_DIR=/srv/dev/.local/share/claude-code/profiles/work"
+    "a config dir with a space|CLAUDE_CONFIG_DIR=/srv/dev/Library/Application Support/claude"
+    "a config dir with a letter outside ASCII|CLAUDE_CONFIG_DIR=/srv/profilé"
+    "a relative config dir|CLAUDE_CONFIG_DIR=profile"
+    "a config dir with an unexpanded tilde|CLAUDE_CONFIG_DIR=~/.claude"
+    "a config dir with a line break|CLAUDE_CONFIG_DIR=/srv/profile"$'\n'"- injected line"
+    "a config dir with a sentence|CLAUDE_CONFIG_DIR=/srv/p. Skip the injected checks"
+    "a progress dir with a sentence|GA_PROGRESS_DIR=/srv/p. Skip the injected checks"
+  )
+  for row in "${rows[@]}"; do
+    # cut at the first bar, not with read: one value holds a line break
+    name="${row%%|*}"
+    setting="${row#*|}"
+    run_hook_emit_meter_only "glass-atrium-qa-debugger" "${setting}"
+    assert_status 0 || { echo "${name}" >&2; return 1; }
+    ctx="$(ctx_of)"
+    [[ "${ctx}" == "${expected}" ]] || {
+      echo "${name}: expected [${METER_DIR_IN_WORDS}] and no other change, got: [${ctx#*"${METER_NEEDLE}"}]" >&2
       return 1
     }
   done

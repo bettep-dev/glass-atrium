@@ -21,7 +21,7 @@ import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { logger } from "../src/server/logger.js";
 import { type OpenedCall, heldCalls } from "../src/server/queue/held-calls.js";
 import { HostStateProvider, LISTING_LIMIT } from "../src/server/queue/host-state.js";
-import { type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
+import { PROMPT_LIMIT, type PromptAgent, type PromptReportInput, permissionPrompts } from "../src/server/queue/permission-prompts.js";
 import { getProcessStartTime } from "../src/server/queue/process-start-time.js";
 import { getSweepDeps, startQueueScheduler } from "../src/server/queue/scheduler.js";
 import { type SweepDeps, runSweepPass } from "../src/server/queue/sweep.js";
@@ -114,10 +114,6 @@ async function report(sessionId: string, options: { agent?: PromptAgent | null; 
   return (await runAt(ageMs, () => permissionPrompts.open({ sessionId, promptId, agent, tool, target }, TARGET_DEPS))).id;
 }
 
-function notice(sessionId: string, ageMs = 60_000): void {
-  assert.ok(runAt(ageMs, () => permissionPrompts.openNotice({ sessionId, promptId: randomUUID() })) !== null, "the notice was not recorded");
-}
-
 type HostRow = { sessionId: string; status: string; waitingFor?: string; kind?: string };
 const waiting = (sessionId: string, waitingFor = "permission prompt"): HostRow => ({ sessionId, status: "waiting", waitingFor });
 const idle = (sessionId: string): HostRow => ({ sessionId, status: "idle" });
@@ -129,10 +125,10 @@ function setListing(rows: HostRow[]): void {
 
 /** A host whose call first runs `prelude`, then prints the listing as it stands. */
 function buildHost(prelude = ":", timeoutMs?: number): HostStateProvider {
-  const hostProgramPath = path.join(fixtureRoot, `claude-${randomUUID()}`);
-  writeFileSync(hostProgramPath, `#!/bin/sh\necho "\${CLAUDE_CONFIG_DIR:-default}" >> '${file.calls}'\n${prelude}\ncat '${file.listing}'\n`);
-  chmodSync(hostProgramPath, 0o755);
-  const provider = new HostStateProvider(hostProgramPath, timeoutMs);
+  const claudePath = path.join(fixtureRoot, `claude-${randomUUID()}`);
+  writeFileSync(claudePath, `#!/bin/sh\necho "\${CLAUDE_CONFIG_DIR:-default}" >> '${file.calls}'\n${prelude}\ncat '${file.listing}'\n`);
+  chmodSync(claudePath, 0o755);
+  const provider = new HostStateProvider(claudePath, timeoutMs);
   providers.push(provider);
   return provider;
 }
@@ -272,23 +268,20 @@ describe("a report becomes an item", () => {
     assert.deepEqual(outcomes, [[true], [], [false]]);
   });
 
-  test("a prompt only the host's notification told of is confirmed once the listing names a prompt, and then ends with it", async () => {
-    const sessionId = await seedSession();
-    notice(sessionId);
-    await runPass([sessionId], { rows: [waiting(sessionId, "sandbox request")] });
-    const [raised] = await findItems(sessionId);
-    await runPass([sessionId], { rows: [idle(sessionId)] });
-    assert.deepEqual([raised?.promptCalls, raised?.promptConfirmedAt !== null], [[], true]);
-    assert.deepEqual([await getOutline(sessionId), findReportIds(sessionId)], [["withdrawn unnamed"], []]);
-  });
+  test("a report whose write the database refuses stops no other: those behind it are still raised and withdrawn, and the pass names the one it kept with the error's class and code, never its text", async (t) => {
+    const [refused, standing, over] = [await seedSession(), await seedSession(), await seedSession()];
+    // the route refuses such an id; put in the store directly, it makes the database itself fail this one write
+    const refusedId = await report(refused, { agent: { id: "worker\0", type: "worker" } });
+    await report(over);
+    await runPass([over], { rows: [waiting(over)] });
+    await report(standing);
+    const warn = t.mock.method(logger, "warn", () => undefined);
 
-  test("a notification beside another agent's waiting call is not confirmed by that agent's wait", async () => {
-    const sessionId = await seedSession();
-    await report(sessionId, { agent: SUBAGENT });
-    notice(sessionId);
-    await runPass([sessionId], { rows: [waiting(sessionId)] });
-    const confirmed = new Map((await findItems(sessionId)).map((item) => [item.promptAgentId, item.promptConfirmedAt !== null]));
-    assert.deepEqual(confirmed, new Map([[SUBAGENT.id, true], [null, false]]));
+    await runPass([refused, over, standing], { rows: [waiting(refused), idle(over), waiting(standing)] });
+
+    assert.deepEqual([await getOutline(refused), await getOutline(over), await getOutline(standing)], [[], ["withdrawn main"], ["open main"]]);
+    assert.deepEqual(findReportIds(refused), [refusedId]);
+    assert.deepEqual(warn.mock.calls.map((call) => call.arguments[0]), [{ errorClass: "PrismaClientKnownRequestError", code: "P2010", reportIds: [refusedId] }]);
   });
 
   test("a credential the call held reaches no stored row and no log line of the passes", async (t) => {
@@ -325,7 +318,7 @@ describe("a hanging host call", () => {
 
     assert.equal(hostState.start([], async () => undefined), false, "the call no longer hangs, so this proves nothing");
     assert.deepEqual(await getOutline(crashed), ["withdrawn main"]);
-    assert.equal((await getPrisma().queueItem.findUniqueOrThrow({ where: { id: overdue.id } })).status, "unacked");
+    assert.equal((await getPrisma().queueItem.findUniqueOrThrow({ where: { id: overdue.id } })).status, "answered", "the missed delivery is offered again");
   });
 
   test("ends with the scheduler", async () => {
@@ -466,11 +459,28 @@ describe("a wait that ended", () => {
     assert.deepEqual(await getOutline(sessionId), ["open main", `withdrawn ${SUBAGENT.id}`]);
   });
 
-  test("not by the host's notification of another turn: every named agent's item stays, and the unnamed agent gets its own", async () => {
+  test("neither a later report nor any agent's end touches an item the session or its user wrote, whatever its kind and state", async () => {
     const sessionId = await raise([null, SUBAGENT]);
-    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID() });
-    await runPass([sessionId], { rows: [waiting(sessionId)], aheadMs: 30_000 });
-    assert.deepEqual((await getOutline(sessionId)).sort(), ["open main", `open ${SUBAGENT.id}`, "open unnamed"].sort());
+    const question = { options: [{ code: "R1", label: "Merge", pros: "", cons: "" }, { code: "R2", label: "Wait", pros: "", cons: "" }], recommendedCode: "R1" };
+    const item = { sessionId, title: "Merge the branch?", body: "All 12 suites green." };
+    const answer = { answeredAt: new Date(), answerRoute: "answer", answerSignal: "fetch_metadata" } as const;
+    await getPrisma().queueItem.createMany({
+      data: [
+        { ...item, kind: "report" },
+        { ...item, kind: "report", status: "seen" },
+        { ...item, ...question, kind: "decision" },
+        { ...item, ...question, ...answer, kind: "decision", status: "answered", answerCode: "R1" },
+        { ...item, kind: "message", status: "answered", answeredAt: new Date(), answerRoute: "message", answerSignal: "fetch_metadata" },
+      ],
+    });
+    const findOwn = () => getPrisma().queueItem.findMany({ where: { sessionId, promptReportId: null }, orderBy: { id: "asc" } });
+    const written = await findOwn();
+
+    await post("/api/queue/permission-prompts", { sessionId, promptId: randomUUID(), agent: SUBAGENT, tool: "Skill" });
+    for (const agentId of [null, SUBAGENT.id, TEAMMATE.id]) await postEnd(sessionId, agentId);
+
+    assert.deepEqual([written.length, await findOwn()], [5, written]);
+    assert.deepEqual(await getOutline(sessionId), ["withdrawn main", `withdrawn ${SUBAGENT.id}`]);
   });
 
   test("by the session's end: deregister closes every item and drops every report; another process's deregister closes none", async () => {
@@ -595,6 +605,57 @@ describe("a held call", () => {
   });
 });
 
+describe("after a monitor restart, the items still open count toward the caps of the reports", () => {
+  const buildAgent = (index: number): PromptAgent => ({ id: `worker/${index}`, type: "worker" });
+  // no target to scan → a full machine is raised in moments
+  const reportNamed = (sessionId: string, index: number): Promise<string> => report(sessionId, { agent: buildAgent(index), tool: "Skill" });
+  const countOpen = (sessionIds: string[]): Promise<number> => getPrisma().queueItem.count({ where: { sessionId: { in: sessionIds }, promptReportId: { not: null }, status: "open" } });
+
+  /** Sessions with an item for every agent a session may report, their reports lost. */
+  const raiseFull = async (sessionCount: number): Promise<string[]> => {
+    const sessionIds: string[] = [];
+    for (let i = 0; i < sessionCount; i += 1) sessionIds.push(await seedSession());
+    for (const sessionId of sessionIds) for (let i = 0; i < PROMPT_LIMIT.SESSION_AGENTS; i += 1) await reportNamed(sessionId, i);
+    await runPass(sessionIds);
+    assert.equal(await countOpen(sessionIds), sessionCount * PROMPT_LIMIT.SESSION_AGENTS);
+    sessionIds.forEach(resetStore);
+    return sessionIds;
+  };
+
+  const rows = [
+    { name: "a further agent of a full session", sessionCount: 1, isOtherSession: false },
+    { name: "an agent of another session on a full machine", sessionCount: PROMPT_LIMIT.MACHINE_AGENTS / PROMPT_LIMIT.SESSION_AGENTS, isOtherSession: true },
+  ];
+  for (const row of rows) {
+    test(`${row.name} gets no item until one closes, and the passes say that a prompt is not shown`, async (t) => {
+      const full = await raiseFull(row.sessionCount);
+      const sessionId = row.isOtherSession ? await seedSession() : (full[0] ?? assert.fail("no session was seeded"));
+      const scope = [...new Set([...full, sessionId])];
+      const warn = t.mock.method(logger, "warn", () => undefined);
+      const reportId = await reportNamed(sessionId, PROMPT_LIMIT.SESSION_AGENTS);
+
+      await runPass(scope);
+      const atCap = [await countOpen(scope), findReportIds(sessionId), warn.mock.calls.map((call) => call.arguments[0])];
+      await postEnd(full[0] ?? "", buildAgent(0).id);
+      await runPass(scope);
+
+      const raised = (await findItems(sessionId)).filter((item) => item.promptReportId === reportId);
+      const cap = row.sessionCount * PROMPT_LIMIT.SESSION_AGENTS;
+      assert.deepEqual(atCap, [cap, [reportId], [{ cappedCount: 1 }]]);
+      assert.deepEqual([raised.map((item) => item.status), await countOpen(scope)], [["open"], cap]);
+    });
+  }
+
+  test("an agent that already has an item gets its next prompt's in its place", async () => {
+    const [sessionId = ""] = await raiseFull(1);
+    const reportId = await reportNamed(sessionId, 3);
+    await runPass([sessionId]);
+    const own = (await findItems(sessionId)).filter((item) => item.promptAgentId === buildAgent(3).id);
+    assert.deepEqual(own.map((item) => [item.status, item.withdrawReason, item.promptReportId === reportId]), [["withdrawn", "prompt_closed", false], ["open", null, true]]);
+    assert.equal(await countOpen([sessionId]), PROMPT_LIMIT.SESSION_AGENTS, "every other agent's item stays open");
+  });
+});
+
 describe("after a monitor restart", () => {
   const raiseLost = async (agent: PromptAgent | null): Promise<string> => {
     const sessionId = await seedSession();
@@ -666,13 +727,15 @@ describe("after a monitor restart", () => {
     assert.deepEqual(await getOutline(sessionId), ["open unnamed"]);
   });
 
-  test("the main session's end event leaves an item whose agent nobody named, whether a listing ever showed it or not", async () => {
-    const [listed, silent] = [await seedSession(), await seedSession()];
-    await runPass([listed], { rows: [waiting(listed)], isStart: true });
-    await runPass([listed], { rows: [waiting(listed)], aheadMs: 30_000 });
-    notice(silent);
-    await runPass([silent], { hostState: buildHost("exit 1") });
-    for (const sessionId of [listed, silent]) await postEnd(sessionId, null);
-    assert.deepEqual([await getOutline(listed), await getOutline(silent)], [["open unnamed"], ["open unnamed"]]);
+  test("the main session's end event leaves an item whose agent nobody named; the listing that shows the session past it ends it, though no pass had confirmed it", async () => {
+    const sessionId = await seedSession();
+    permissionPrompts.openListed(sessionId, new Date(Date.now() - 60_000));
+    await runPass([sessionId], { hostState: buildHost("exit 1") });
+    const [raised] = await findItems(sessionId);
+    resetStore(sessionId);
+    await postEnd(sessionId, null);
+    const kept = await getOutline(sessionId);
+    await runPass([sessionId], { rows: [idle(sessionId)] });
+    assert.deepEqual([raised?.promptCalls, raised?.promptConfirmedAt, kept, await getOutline(sessionId)], [[], null, ["open unnamed"], ["withdrawn unnamed"]]);
   });
 });

@@ -1,23 +1,23 @@
-// What a permission-prompt item may show of a call's target: which tools show one, the secret scan over the whole text (a held
-// call's view asks the same scan), then the home-path cut and the length cap. Withheld text goes nowhere: not into the return value, an error or a log line.
+// What a permission-prompt item may show of a call's target: which tools show one, the secret scan over the whole text, then
+// the home-path cut and the length cap. Withheld text goes nowhere: not into the return value, an error or a log line.
 
 import { getCwdSegments, getCwdTail } from "./cwd-tail.js";
 import { INVISIBLE_CHARACTER, getStrippedText } from "./envelope.js";
 import { QueueRequestError } from "./errors.js";
 import { assertTextsClean } from "./post-scan.js";
 
-/** SCANNED_BYTES: texts longer than this together are not scanned → no target is shown · SHOWN_LENGTH: code points an item shows. */
+/** SCANNED_BYTES: a longer target is withheld unscanned · SHOWN_LENGTH: code points an item shows. */
 export const TARGET_LIMIT = { SCANNED_BYTES: 64 * 1024, SHOWN_LENGTH: 300 } as const;
 
 /**
  * The one list of tools whose target is shown, and what the hook reports as it; every other tool shows its name alone, plan
  * approval's text included.
- * - program: a shell command's program name, never its arguments · path: the file · text: the address or the question
+ * - program: a shell command's program name, never its arguments · path: the file · address · question: its text, the one form shown with its line breaks
  */
-const TARGET_FORM: ReadonlyMap<string, "program" | "path" | "text"> = new Map([
+const TARGET_FORM: ReadonlyMap<string, "program" | "path" | "address" | "question"> = new Map([
   ["Bash", "program"],
-  ["AskUserQuestion", "text"],
-  ["WebFetch", "text"],
+  ["AskUserQuestion", "question"],
+  ["WebFetch", "address"],
   ["Read", "path"],
   ["Write", "path"],
   ["Edit", "path"],
@@ -31,8 +31,8 @@ const PROGRAM_NAME = /^\w[\w.+-]{0,63}$/;
 const SECOND_PROGRAM = /[\n\r;&|`]|[$<>]\(/;
 
 const MARK = "\uFFFD";
-// controls but LF and tab, and lone surrogates: Postgres JSON refuses NUL and a lone surrogate
-const UNSHOWABLE = /[^\n\t\P{Cc}]|\p{Cs}/gu;
+// controls and lone surrogates: Postgres JSON refuses NUL and a lone surrogate · inLines keeps LF and tab, inLine marks every line break
+const UNSHOWABLE = { inLine: /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/gu, inLines: /[^\n\t\P{Cc}]|\p{Cs}/gu } as const;
 
 /**
  * Credentials as a command line or an address carries them, which the scanner's table of tokens and assignments does not know.
@@ -86,12 +86,14 @@ export function hasShownTarget(tool: string): boolean {
  * could not run.
  */
 export async function getShownTarget(tool: string, target: string | undefined, deps: TargetDeps): Promise<string | null> {
-  if (target === undefined) return null;
+  if (target === undefined || Buffer.byteLength(target, "utf8") > TARGET_LIMIT.SCANNED_BYTES) return null;
   const form = TARGET_FORM.get(tool);
   if (form === "program" && !PROGRAM_NAME.test(target)) return null;
-  if ((await getTextFinding([target], deps.scannerPath)) !== "clean") return null;
+  const joined = getJoinedText(target);
+  // a set → a text without such lines is scanned once
+  if (hasCredentialPlace(joined) || !(await isClean([...new Set([target, joined])], deps.scannerPath))) return null;
   const cut = form === "path" ? getPathCut(target, deps.homeDir) : getTextCut(target, deps.homeDir);
-  return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH);
+  return getDisplayText(cut, TARGET_LIMIT.SHOWN_LENGTH, form === "question" ? "inLines" : "inLine");
 }
 
 /**
@@ -123,9 +125,9 @@ export async function getTextFinding(texts: readonly string[], scannerPath: stri
   }
 }
 
-/** Caller text as a page shows it: an invisible, reordering or control character as a mark, then cut to `max` code points. */
-export function getDisplayText(text: string, max: number): string {
-  const points = [...text.replace(INVISIBLE_CHARACTER, MARK).replace(UNSHOWABLE, MARK)];
+/** Caller text as a page shows it: an invisible, reordering or control character as a mark, then cut to `max` code points; on one line unless `form` says otherwise. */
+export function getDisplayText(text: string, max: number, form: keyof typeof UNSHOWABLE = "inLine"): string {
+  const points = [...text.replace(INVISIBLE_CHARACTER, MARK).replace(UNSHOWABLE[form], MARK)];
   return points.length <= max ? points.join("") : `${points.slice(0, max - 1).join("")}…`;
 }
 
@@ -141,6 +143,16 @@ function hasCredentialPlace(text: string): boolean {
     const start = text.search(command);
     return start !== -1 && option.test(text.slice(start));
   });
+}
+
+async function isClean(texts: readonly string[], scannerPath: string): Promise<boolean> {
+  try {
+    await assertTextsClean(scannerPath, texts, "permission prompt target");
+    return true;
+  } catch (error) {
+    if (error instanceof QueueRequestError) return false;
+    throw error;
+  }
 }
 
 function getPathCut(target: string, homeDir: string): string {

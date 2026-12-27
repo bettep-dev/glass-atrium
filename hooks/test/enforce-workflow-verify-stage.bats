@@ -267,6 +267,127 @@ agent('glass-atrium-dev-nestjs',{goal:'implement'})"
   assert_trace block-nodecl || return 1
 }
 
+# One row: label|the trace field the double-quoted form owes|script, each @ standing for the quote of a name.
+@test "name literal: a name in backticks is answered as the same name in double quotes" {
+  local -a table=(
+    "dev as the first argument, no declaration|verdict=block-nodecl|log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent(@glass-atrium-dev-nestjs@,{goal:'feasible'}))
+agent(@glass-atrium-dev-nestjs@,{goal:'implement'})"
+    "dev as agentType, no declaration|verdict=block-nodecl|log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent('judge',{agentType:'glass-atrium-qa-code-reviewer'}),agent('feasible',{agentType:@glass-atrium-dev-nestjs@}))
+agent('implement',{agentType:@glass-atrium-dev-nestjs@})"
+    "reviewer of a declared team|verdict=pass|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+parallel(agent(@glass-atrium-qa-code-reviewer@,{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
+agent('glass-atrium-dev-nestjs',{goal:'implement'})"
+    "declared computed dev in a config array|verdict=pass|/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+const BATCHES=[{id:'H1',agent:@glass-atrium-dev-python@}]
+parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'feasible'}))
+for (const b of BATCHES) agent(b.goal,{agentType:b.agent})"
+    "declared computed dev of an upstream team|verdict=pass|/* [AGENT-COMPOSITION]
+verify: upstream ${PLAN_REF}
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+const BATCHES=[{id:'H1',agent:@glass-atrium-dev-python@}]
+for (const b of BATCHES) agent(b.goal,{agentType:b.agent})
+agent('glass-atrium-qa-code-reviewer',{goal:'final review'})"
+    "review read with an empty fallback|advisory=review-fallback|${REVIEW_FALLBACK_PRE}
+const sx = await agent(@glass-atrium-sec-guard@, {goal:'read the diff'})
+const items = sx ? tagged(sx) : []
+await agent('glass-atrium-dev-nestjs', {goal:'fix ' + items.length})"
+    "analysis spawn with no schema|advisory=completion-channel:schema-absent|agent(@glass-atrium-intel-researcher@,{goal:'read the sources'})"
+    "doc agent with a local target|verdict=block-docroute|agent(@glass-atrium-intel-reporter@,{goal:'save the report as ~/reports/q3.md'})"
+  )
+  local row label owed script double backtick dq='"' bt='`'
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    owed="${row%%|*}" script="${row#*|}"
+    : >"${TRACE_LOG}"
+    run_hook "${script//@/${dq}}"
+    run_hook "${script//@/${bt}}"
+    double="$(sed -n 1p "${TRACE_LOG}" | cut -f2-)"
+    backtick="$(sed -n 2p "${TRACE_LOG}" | cut -f2-)"
+    [[ "${double}" == *"${owed}"* ]] || {
+      echo "${label}: double quotes gave ${double}"
+      return 1
+    }
+    [[ "${backtick}" == "${double}" ]] || {
+      echo "${label}: backticks gave ${backtick}, double quotes ${double}"
+      return 1
+    }
+  done
+}
+
+# Markdown in a quoted prompt puts backticks round a name the script never spawns, and a name with a
+# placeholder exists only at run time: neither may open the DEV checks or satisfy one of them.
+@test "name literal: a markdown mention or a name with a placeholder is no agent name" {
+  local computed_team="/* [AGENT-COMPOSITION]
+verify: glass-atrium-qa-code-reviewer, glass-atrium-dev-nestjs
+impl-computed: glass-atrium-dev-python
+[/AGENT-COMPOSITION] */
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')"
+  local mention="parallel(agent('glass-atrium-qa-code-reviewer',{goal:'judge'}),agent('glass-atrium-dev-nestjs',{goal:'ask \`glass-atrium-dev-python\` later"
+  local -a table=(
+    "dev mentioned to a researcher|verdict=pass dev=no|agent('glass-atrium-intel-researcher',{goal:\"read how \`glass-atrium-dev-shell\` works\"})"
+    "analysis agent mentioned as a spawn field|verdict=pass advisory=none|log(\"a spawn sets agentType: \`glass-atrium-intel-researcher\` itself\")"
+    "doc agent mentioned beside a local target|verdict=pass dev=no|agent('glass-atrium-intel-researcher',{goal:'save the notes as ~/reports/q3.md for \`glass-atrium-intel-reporter\` to read'})"
+    "dev name with a placeholder|verdict=pass dev=no|agent(\`glass-atrium-dev-shell\${suffix}\`,{goal:'implement'})"
+    "reviewer mentioned, never spawned|verdict=block-norev dev=yes|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+agent('glass-atrium-dev-nestjs',{goal:'hand the diff to \`glass-atrium-qa-code-reviewer\` later'})"
+    "reviewer mentioned as a spawn field in both kinds of quotes, never spawned|verdict=block-declspawn dev=yes|${DECL_TEAM}
+log('plan-ref: ${PLAN_REF}')
+log('${SIZE_EST}')
+agent('glass-atrium-dev-nestjs',{goal:\"judge the plan; the next step sets agentType: \`'glass-atrium-qa-code-reviewer'\` itself\"})
+agent('glass-atrium-dev-nestjs',{goal:'implement'})"
+    "computed dev mentioned, absent from the data|verdict=block-computed dev=yes|${computed_team}
+${mention}'}))"
+    "computed dev mentioned after a nested template with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`the last, don't wait\` : \`\`}\`)
+${mention}'}))"
+    "computed dev mentioned after a nested template with a URL|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`see https://x.io/a\` : \`\`}
+more text
+\`)
+${mention}'}))"
+    "computed dev mentioned beside a URL, after a nested template with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last ? \`the last, don't wait\` : \`\`}\`)
+${mention}, see https://x.io/a'}))"
+    "computed dev mentioned beside a URL, after a nested template behind a quoted brace|verdict=block-computed dev=yes|${computed_team}
+log(\`batch \${last === '}' ? \`the last, don't wait\` : \`\`}\`)
+${mention}, see https://x.io/a'}))"
+    "computed dev mentioned after a regex with an apostrophe|verdict=block-computed dev=yes|${computed_team}
+if (last) /'/.test(last)
+${mention}'}))"
+  )
+  local row label owed field trace
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    owed="${row%%|*}"
+    : >"${TRACE_LOG}"
+    run_hook "${row#*|}"
+    trace=$'\t'"$(<"${TRACE_LOG}")"$'\t'
+    for field in ${owed}; do
+      [[ "${trace}" == *$'\t'"${field}"$'\t'* ]] || {
+        echo "${label}: owed ${field}, got ${trace}"
+        return 1
+      }
+    done
+  done
+}
+
 # string-residency: a declaration whose ONLY sentinel pair sits inside a JS string literal is treated
 # as ABSENT (the provenance guard keeps a worked example quoted into a prompt inert) → BLOCK_NODECL,
 # and the stderr names string-residency + the /* */ fix.
@@ -687,6 +808,31 @@ log('${SIZE_EST}')
 agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium-dev-shell',{goal:'implement'})"
   assert_outcome warn || return 1
   assert_trace block-upstream || return 1
+}
+
+# (e) the citation is the declared id itself: a longer id that starts with its digits names another plan.
+@test "consistency(e): an upstream id is cited by that id alone, never by a longer id it starts" {
+  local -a table=(
+    "the same id ending a sentence, after a longer one|pass|clauded-docs/123, then clauded-docs/12."
+    "a longer id only|block-upstream|clauded-docs/123"
+  )
+  local row label verdict
+  for row in "${table[@]}"; do
+    label="${row%%|*}" row="${row#*|}"
+    verdict="${row%%|*}"
+    : >"${TRACE_LOG}"
+    run_hook "/* [AGENT-COMPOSITION]
+verify: upstream clauded-docs/12
+impl: glass-atrium-dev-shell
+[/AGENT-COMPOSITION] */
+log('${SIZE_EST}')
+log('plan-ref: ${row#*|}')
+agent('glass-atrium-qa-code-reviewer',{goal:'final review'});agent('glass-atrium-dev-shell',{goal:'implement'})"
+    assert_trace "${verdict}" || {
+      echo "${label}: owed ${verdict}, got $(cat "${TRACE_LOG}")"
+      return 1
+    }
+  done
 }
 
 # PASS shape 1: canonical in-script {qa, dev-nestjs} verify pair gates a same-type dev-nestjs

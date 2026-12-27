@@ -132,6 +132,27 @@ export const BUDGET_DOMAINS: ReadonlyArray<BudgetDomainDef> = [
 // `claude --effort <level>` values, exact lowercase — the CLI's alias spellings stay out so monitor, loader and CLI cannot drift.
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
+// Agent effort write: the release's own line restored — never INHERIT_VALUE, which removes a line on the same route.
+export const RELEASE_EFFORT_VALUE = "release";
+
+// Shown for an agent file's effort value outside EFFORT_LEVELS → the file's own text never reaches a response or audit row.
+export const UNKNOWN_EFFORT_LEVEL = "unknown";
+
+function isEffortLevel(value: unknown): value is (typeof EFFORT_LEVELS)[number] {
+  return EFFORT_LEVELS.some((level) => level === value);
+}
+
+/**
+ * An agent file's parsed effort value as the list, the page-value comparison and the audit row name it.
+ * @returns null when the file holds no effort key
+ */
+export function getEffortLevel(value: unknown): string | null {
+  if (value === undefined) {
+    return null;
+  }
+  return isEffortLevel(value) ? value : UNKNOWN_EFFORT_LEVEL;
+}
+
 /**
  * CLAUDE_CODE_MAX_OUTPUT_TOKENS value.
  * 6-digit ceiling = fat-finger guard only — the CLI silently caps a value above the model's own limit.
@@ -470,7 +491,7 @@ export function validateTierValue(def: TierDomainDef, value: unknown): string | 
     return null;
   }
   if (def.kind === "effort") {
-    return (EFFORT_LEVELS as ReadonlyArray<string>).includes(value)
+    return isEffortLevel(value)
       ? null
       : `must be '${INHERIT_VALUE}' or one of: ${EFFORT_LEVELS.join(", ")}`;
   }

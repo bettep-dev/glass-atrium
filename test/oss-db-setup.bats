@@ -308,7 +308,7 @@ get_script_partial_index_counts() {
   local m
   for m in 20260611000000_init_squashed 20260718000000_restore_squash_lost_partial_indexes \
     20260921000000_split_autoagent_loop_event_identity 20261109000000_add_owner_queue \
-    20261222000000_add_queue_item_prompt; do
+    20261226000000_add_queue_item_prompt; do
     [[ "${output}" == *"${m}"* ]] || { echo "fail text omits ${m}: ${output}"; return 1; }
   done
 }

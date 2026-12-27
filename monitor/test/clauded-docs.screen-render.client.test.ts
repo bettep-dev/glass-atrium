@@ -57,6 +57,7 @@ const SHIPPED_ATOMS = {
   getRowKeyAction: shippedUi.getRowKeyAction,
   getDisplayName: shippedUi.getDisplayName,
   getRegionView: shippedUi.getRegionView,
+  INITIAL_REGION_STATE: shippedUi.INITIAL_REGION_STATE,
   TONE_GLYPH: shippedUi.TONE_GLYPH,
   TONE_ICON: shippedUi.TONE_ICON,
   Card: shippedUi.Card,

@@ -185,7 +185,7 @@ monitor/
     └── src/
         ├── app.jsx             # NAV registry + screen dispatcher
         ├── ui.jsx              # shared UI helpers
-        ├── tweaks-panel.jsx    # theme/density tweaks panel
+        ├── tweaks-panel.jsx    # density tweaks panel
         ├── data/               # pricing.js (TOKEN_RATES static catalog)
         └── screens/            # 9 screens (dashboard/cost/model-config/agents/outcomes/improvement/wiki/architecture/clauded-docs)
 ```

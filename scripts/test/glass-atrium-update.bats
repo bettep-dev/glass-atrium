@@ -1240,48 +1240,11 @@ base goal
 ## Rules
 NEW vendor rules'
 
-# U-A fixture: the same three-anchor shape PLUS frontmatter, where the LIVE body
-# carries an operator `model:` pin the release does NOT ship. Everything outside the
-# EDITABLE regions is rebuilt from the release skeleton, so the pin is exactly what a
-# naive merge drops (skills/glass-atrium-ops-orchestrator-role.md Cost-Tier Selection sanctions it as
-# local-only config that is NEVER ported to git).
-PIN_BASE='---
-name: dev-a
-tools: Read, Write
----
-
-# dev-a
-## Goal
-<!-- EDITABLE:BEGIN -->
-base goal
-<!-- EDITABLE:END -->
-## Rules
-old vendor rules'
-PIN_LOCAL='---
-name: dev-a
-tools: Read, Write
-model: claude-opus-4-8
----
-
-# dev-a
-## Goal
-<!-- EDITABLE:BEGIN -->
-local learned goal
-<!-- EDITABLE:END -->
-## Rules
-old vendor rules'
-PIN_RELEASE='---
-name: dev-a
-tools: Read, Write
----
-
-# dev-a
-## Goal
-<!-- EDITABLE:BEGIN -->
-base goal
-<!-- EDITABLE:END -->
-## Rules
-NEW vendor rules'
+# An agent body: $1 = the frontmatter lines after tools (%b form, may be empty) · $2 = goal · $3 = vendor rule.
+build_agent_body() {
+  printf -- '---\nname: dev-a\ntools: Read, Write\n%b---\n\n# dev-a\n## Goal\n<!-- EDITABLE:BEGIN -->\n%s\n<!-- EDITABLE:END -->\n## Rules\n%s' \
+    "$1" "$2" "$3"
+}
 
 # Pre-verify-policy fixture: local and release each edit a DIFFERENT, non-adjacent
 # line of the SAME EDITABLE region, so the region merges CLEANLY at line level and
@@ -1396,45 +1359,61 @@ run_update() {
     [[ "${output}" == *"release content applied without the daemon pre-verify"* ]]
 }
 
-@test "T19/U-A: a live-only operator model: pin survives the merge (release ships none)" {
-  # The applied INSTALL body must hold the NEW vendor rules AND still carry the
-  # operator pin — the release frontmatter has no model: key, so the pin is
-  # keep-local by doctrine, not vendor-owned content.
-  seed_file "${INSTALL}" "agents/dev-a.md" "${PIN_LOCAL}"
-  seed_base_store "dev-a.md" "${PIN_BASE}"
-  seed_file "${NEWSRC}" "agents/dev-a.md" "${PIN_RELEASE}"
-  write_manifest "${WORK}/manifest.json" "agents/dev-a.md"
+@test "an update keeps an operator's model or effort line, and an agent file without one takes the release's" {
+  # the frontmatter comes from the release, so a merge that carries no line over loses the operator's
+  local row name base live release want body got
+  # frontmatter lines per column: base@install | live | new release | live after the update
+  local -a rows=(
+    "operator model line, the release ships none||model: claude-opus-4-8\n||model: claude-opus-4-8\n"
+    "operator effort line, the release ships none||effort: xhigh\n||effort: xhigh\n"
+    "operator effort line, the release starts shipping one||effort: xhigh\n|effort: high\n|effort: xhigh\n"
+    "operator effort line, the release moves its own|effort: high\n|effort: xhigh\n|effort: max\n|effort: xhigh\n"
+    "operator model and effort lines together|effort: high\n|model: opus\neffort: xhigh\n|effort: max\n|model: opus\neffort: xhigh\n"
+    "no operator effort line, the release moves its own|effort: high\n|effort: high\n|effort: max\n|effort: max\n"
+    "no effort line at all, the release starts shipping one|||effort: high\n|effort: high\n"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name base live release want <<<"${row}"
+    seed_file "${INSTALL}" "agents/dev-a.md" "$(build_agent_body "${live}" "local learned goal" "old vendor rules")"
+    seed_base_store "dev-a.md" "$(build_agent_body "${base}" "base goal" "old vendor rules")"
+    seed_file "${NEWSRC}" "agents/dev-a.md" "$(build_agent_body "${release}" "base goal" "NEW vendor rules")"
+    write_manifest "${WORK}/manifest.json" "agents/dev-a.md"
 
-  run_update
-  [ "$status" -eq 0 ]
-  [[ "$(cat "${INSTALL}/agents/dev-a.md")" == *"model: claude-opus-4-8"* ]] # pin kept
-  [[ "$(cat "${INSTALL}/agents/dev-a.md")" == *"NEW vendor rules"* ]]       # structure taken
-  [[ "$(cat "${INSTALL}/agents/dev-a.md")" == *"local learned goal"* ]]     # region kept
+    run_update
+
+    body="$(cat "${INSTALL}/agents/dev-a.md")"
+    got="$(grep -E '^(model|effort):' <<<"${body}" | sort)"
+    want="$(printf '%b' "${want}" | sort)"
+    [[ "${status}" -eq 0 && "${got}" == "${want}" && "${body}" == *"local learned goal"*"NEW vendor rules"* ]] || {
+      printf '%s: status %s, body after the update:\n%s\n%s\n' "${name}" "${status}" "${body}" "${output}"
+      return 1
+    }
+  done
 }
 
-@test "T19/U-A: a pin-only delta is a no-op (nothing to apply, live body untouched)" {
-  # Release == local except for the pin the release lacks → the candidate collapses
-  # to the local body, so the merge reports no net change and writes nothing.
-  local pin_only_release='---
-name: dev-a
-tools: Read, Write
----
+@test "a release that would change only an operator's own line writes nothing to the agent file" {
+  local row name own base release goal live body
+  # own = the live frontmatter line · base, release = the same line there · goal = the release's region text
+  local -a rows=(
+    "a model line the release does not ship|model: claude-opus-4-8\n|||local learned goal"
+    "an effort line the release moves|effort: xhigh\n|effort: high\n|effort: max\n|base goal"
+  )
+  for row in "${rows[@]}"; do
+    IFS='|' read -r name own base release goal <<<"${row}"
+    live="$(build_agent_body "${own}" "local learned goal" "old vendor rules")"
+    seed_file "${INSTALL}" "agents/dev-a.md" "${live}"
+    seed_base_store "dev-a.md" "$(build_agent_body "${base}" "base goal" "old vendor rules")"
+    seed_file "${NEWSRC}" "agents/dev-a.md" "$(build_agent_body "${release}" "${goal}" "old vendor rules")"
+    write_manifest "${WORK}/manifest.json" "agents/dev-a.md"
 
-# dev-a
-## Goal
-<!-- EDITABLE:BEGIN -->
-local learned goal
-<!-- EDITABLE:END -->
-## Rules
-old vendor rules'
-  seed_file "${INSTALL}" "agents/dev-a.md" "${PIN_LOCAL}"
-  seed_base_store "dev-a.md" "${PIN_BASE}"
-  seed_file "${NEWSRC}" "agents/dev-a.md" "${pin_only_release}"
-  write_manifest "${WORK}/manifest.json" "agents/dev-a.md"
+    run_update
 
-  run_update
-  [ "$status" -eq 0 ]
-  [[ "$(cat "${INSTALL}/agents/dev-a.md")" == "${PIN_LOCAL}" ]] # byte-identical
+    body="$(cat "${INSTALL}/agents/dev-a.md")"
+    [[ "${status}" -eq 0 && "${body}" == "${live}" && "${output}" == *"agents/dev-a.md resolves with no net change"* ]] || {
+      printf '%s: status %s, body after the update:\n%s\n%s\n' "${name}" "${status}" "${body}" "${output}"
+      return 1
+    }
+  done
 }
 
 @test "T19: STRUCTURAL region-count mismatch routes to the agent_lifecycle ceremony (not applied)" {

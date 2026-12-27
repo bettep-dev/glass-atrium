@@ -7,9 +7,10 @@
 # never loads hook-utils.sh, would act on the project's value first, so it sources
 # lib/project-env-drop.sh as its first statement instead.
 #
-# THE RULE (a): in every hooks/*.sh but hook-utils.sh, the first statement after the lines that read
-# nothing — `set`, a literal IFS, a trap, both outputs closed, an export of literal folders — is the
-# hook-utils.sh source or the project-env-drop.sh one. A new hook that starts any other way fails here by name.
+# THE RULE (a): in every hooks/*.sh but hook-utils.sh, the first statement is the hook-utils.sh source or the
+# project-env-drop.sh one. Ahead of it stand only lines that read nothing — `set`, a literal IFS, a trap, both
+# outputs closed, an export of literal folders — and OWN_PATH_LINE, which ends a hook whose environment names
+# the path its loads start from. A new hook that starts any other way fails here by name.
 # THE EFFECT (b): three hooks that read a variable before hook-utils.sh loads, or never load it,
 # act on the user's own value and not on one a project's settings name. Each row has its control:
 # the same variable from the user's own environment is honoured.
@@ -21,6 +22,7 @@ bats_require_minimum_version 1.5.0
 
 HOOKS="$(cd -- "${BATS_TEST_DIRNAME}/.." && pwd)"
 readonly DROP_LINE='[[ ! -r "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh" ]] || source "${BASH_SOURCE[0]%/*}/lib/project-env-drop.sh"'
+readonly OWN_PATH_LINE="[[ \"\$(declare -p BASH_SOURCE)\" == 'declare -a'* ]] || exit 0"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/path-guard.sh
 source "${BATS_TEST_DIRNAME}/../../scripts/lib/path-guard.sh"
 
@@ -45,7 +47,7 @@ name_in_project_settings() {
   printf '{"env":{%s}}\n' "${body}" >"${PROJ}/.claude/settings.json"
 }
 
-# Prints the first statement of hook $1 that is not a line reading nothing.
+# Prints the first statement of hook $1 that is not one of the lines THE RULE lets stand ahead.
 first_statement() {
   local line text
   while IFS= read -r line; do
@@ -56,6 +58,7 @@ first_statement() {
     [[ ! "${text}" =~ ^trap\ \'[^\']*\'\ [A-Z\ ]+$ ]] || continue
     [[ "${text}" != 'exec >/dev/null 2>&1' ]] || continue
     [[ ! "${text}" =~ ^export(\ [A-Z]+=[/:a-z]+)+$ ]] || continue
+    [[ "${text}" != "${OWN_PATH_LINE}" ]] || continue
     printf '%s\n' "${text}"
     return 0
   done <"$1"

@@ -109,7 +109,7 @@ describe("remote access off at 1440px, a turn-on whose network cannot be read", 
   before(async () => { ctx = await openRenderContext(SETUP_OFF, [], { isNetworkUnreadable: true }); });
   after(async () => closeRenderContext(ctx));
 
-  test("the unread-network line stands under the off line at the label gap, on the off line's column", async () => {
+  test("the unread-network line stands under the off title at the label gap, on the title's column", async () => {
     await ctx.page.getByRole("button", { name: "Turn on" }).click();
     await ctx.page.getByRole("alert").waitFor({ timeout: WAIT_TIMEOUT_MS });
 
@@ -117,8 +117,8 @@ describe("remote access off at 1440px, a turn-on whose network cannot be read", 
     const at = await ctx.page.evaluate(() => {
       const alert = document.querySelector("[role=alert]");
       const card = alert?.closest(".card");
-      // the innermost box holding the off line
-      const line = [...(card?.querySelectorAll("div") ?? [])].filter((el) => el.textContent?.startsWith("Turn on to use this monitor")).at(-1);
+      // the innermost box holding the off title, the state's last line
+      const line = [...(card?.querySelectorAll("div") ?? [])].filter((el) => el.textContent?.startsWith("Remote access is off")).at(-1);
       const textBoxes = [line, alert?.querySelector("p")].map((el) => {
         if (!el) return null;
         const range = document.createRange();

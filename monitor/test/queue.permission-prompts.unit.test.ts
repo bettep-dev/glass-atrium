@@ -1,5 +1,5 @@
 // Permission-prompt report store: one report per waiting agent, its bounds, its ends, and what it keeps of a call's target.
-// The permission hook's own copy of the rule on what a report names is held to this server's.
+// The permission hook's own list of tools whose field it names is held to this server's.
 // Runner: npx tsx --test test/queue.permission-prompts.unit.test.ts (no database; the repository's own secret scanner and the
 // system's jq run)
 
@@ -17,19 +17,20 @@ import { promptEndedBodySchema, promptOpenedBodySchema } from "../src/server/que
 import { REPO_SECRET_SCANNER_PATH } from "./lib/scanner-path.js";
 
 const SESSION = { first: "8f3c2a71-5d4e-4b9a-a1c6-0e7f9b2d4c13", second: "1b7d9e02-3c64-4f18-9d25-6a8e0c4f7b31" };
-const TURN = { first: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", second: "8ca67aaf-91d2-4b3c-a7e6-5f0d3b8c2e19", third: "d1f0a6b4-27c9-4a35-b1de-93c5e8f7a062" };
+const TURN = { first: "4c73730f-0c1e-4e55-8f0a-2d9b6c1e7a44", second: "8ca67aaf-91d2-4b3c-a7e6-5f0d3b8c2e19" };
 const SUBAGENT = { id: "a0bb1d717c379c9b5", type: "general-purpose" };
 const TEAMMATE = { id: "aprobe-mate-d50d755b7e5b94a9", type: "probe-mate" };
 const HOME = "/Users/dev";
 const DEPS = { scannerPath: REPO_SECRET_SCANNER_PATH, homeDir: HOME };
 const HOUR_MS = 60 * 60_000;
+const LISTED_AT = new Date("2026-12-22T04:49:14.352Z");
 const TOKEN = { lead: ["gh", "p_"].join(""), tail: "a1".repeat(18) };
 const CREDENTIAL = `${TOKEN.lead}${TOKEN.tail}`;
 // opaque: no vendor shape, so the scanner alone passes it
 const PW = "q7Lm2xWd9f";
 
 function createStore() {
-  const clock = { at: new Date("2026-12-22T04:49:14.352Z") };
+  const clock = { at: LISTED_AT };
   const store = new PermissionPromptRepository(() => clock.at);
   const advance = (ms: number) => {
     clock.at = new Date(clock.at.getTime() + ms);
@@ -41,7 +42,7 @@ function buildInput(overrides: Partial<PromptReportInput> = {}): PromptReportInp
   return { sessionId: SESSION.first, agent: null, promptId: TURN.first, tool: "Bash", target: "npm", ...overrides };
 }
 
-async function getOnlyCall(store: PermissionPromptRepository) {
+function getOnlyCall(store: PermissionPromptRepository) {
   const reports = store.findAll();
   assert.equal(reports.length, 1);
   const [call] = reports[0]?.calls ?? [];
@@ -85,9 +86,9 @@ describe("one report per waiting agent", () => {
   test("a caller changing what it read changes nothing in the store", async () => {
     const { store } = createStore();
     await store.open(buildInput(), DEPS);
-    const call = await getOnlyCall(store);
+    const call = getOnlyCall(store);
     Object.assign(call, { target: "changed" });
-    assert.equal((await getOnlyCall(store)).target, "npm");
+    assert.equal(getOnlyCall(store).target, "npm");
   });
 });
 
@@ -107,42 +108,22 @@ test("the owner's deny is kept in the pressed agent's report alone, with what it
   assert.deepEqual(getPresses(), [[null, { callId: "call-1", card, state: "taken" }], [null, null]]);
 });
 
-describe("a prompt the host only gave notice of", () => {
-  const notice = { sessionId: SESSION.first, promptId: TURN.first };
-
-  test("is held with no agent and no call, apart from the main session's own report", async () => {
+describe("a prompt only the host's listing shows", () => {
+  test("is held with no agent, turn or call, apart from the main session's own report, whose end leaves it", async () => {
     const { store } = createStore();
-    const noticed = store.openNotice(notice);
-    const opened = await store.open(buildInput(), DEPS);
-    assert.equal(opened.replacedId, null);
-    assert.deepEqual(store.findAll().map((report) => [report.id, report.agent, report.calls.length]), [[noticed?.id, null, 0], [opened.id, null, 1]]);
-  });
-
-  test("outlives the main session's end event, which removes that session's own report alone", async () => {
-    const { store } = createStore();
-    const noticed = store.openNotice(notice);
-    assert.equal(store.deleteAgent(SESSION.first, null), null);
+    store.openListed(SESSION.first, LISTED_AT);
     const main = await store.open(buildInput(), DEPS);
-    assert.equal(store.deleteAgent(SESSION.first, null), main.id);
-    assert.deepEqual(store.findAll().map((report) => report.id), [noticed?.id]);
+    const held = store.findAll().map((report) => [report.agent, report.promptId, report.calls.length, report.openedAt]);
+    const endedIds = [store.deleteAgent(SESSION.first, null), store.deleteAgent(SESSION.first, null)];
+    assert.deepEqual([held[0], held.length, main.replacedId], [[null, null, 0, LISTED_AT], 2, null]);
+    assert.deepEqual([endedIds, store.findAll().map((report) => report.calls.length)], [[main.id, null], [0]]);
   });
 
-  test("adds nothing in a turn any agent of the session reported; in a later turn it replaces the earlier notice and no agent's report", async () => {
-    const { store } = createStore();
-    const main = await store.open(buildInput(), DEPS);
-    const subagent = await store.open(buildInput({ agent: SUBAGENT }), DEPS);
-    assert.equal(store.openNotice(notice), null);
-    const second = store.openNotice({ ...notice, promptId: TURN.second });
-    const third = store.openNotice({ ...notice, promptId: TURN.third });
-    assert.deepEqual([second?.replacedId, third?.replacedId], [null, second?.id]);
-    assert.deepEqual(store.findAll().map((report) => [report.id, report.agent, report.promptId]), [[main.id, null, TURN.first], [subagent.id, SUBAGENT, TURN.first], [third?.id, null, TURN.third]]);
-  });
-
-  test("keeps the session cap and the age limit, counted from the notice", async () => {
+  test("keeps the session cap and the age limit, counted from the listing", async () => {
     const { store, advance } = createStore();
-    store.openNotice(notice);
+    store.openListed(SESSION.first, LISTED_AT);
     for (let i = 0; i < PROMPT_LIMIT.SESSION_AGENTS; i += 1) await store.open(buildInput({ sessionId: SESSION.second, agent: { id: `a${i}`, type: "" }, tool: "Skill", target: undefined }), DEPS);
-    assert.throws(() => store.openNotice({ sessionId: SESSION.second, promptId: TURN.second }), getRefusal("prompt_report_cap"));
+    assert.throws(() => store.openListed(SESSION.second, LISTED_AT), getRefusal("prompt_report_cap"));
     advance(PROMPT_LIMIT.KEPT_MS);
     assert.deepEqual(store.findAll(), []);
   });
@@ -249,7 +230,6 @@ describe("what a call shows of its target", () => {
     { name: "a command's program name", tool: "Bash", target: "git", expected: "git" },
     { name: "a program name with a version and a hyphen", tool: "Bash", target: "clang-format-18.1", expected: "clang-format-18.1" },
     { name: "a question's lines", tool: "AskUserQuestion", target: "Which port?\n8080 or 9090", expected: "Which port?\n8080 or 9090" },
-    { name: "a question's text", tool: "AskUserQuestion", target: "Which port should the server use?", expected: "Which port should the server use?" },
     { name: "an address", tool: "WebFetch", target: "https://example.com/guide/start?lang=en", expected: "https://example.com/guide/start?lang=en" },
     { name: "a file outside the home directory, whole", tool: "Write", target: "/srv/app/config/server.ts", expected: "/srv/app/config/server.ts" },
     { name: "a file under the home directory, its last two parts", tool: "Edit", target: `${HOME}/projects/shop/src/cart.ts`, expected: "~/…/src/cart.ts" },
@@ -266,21 +246,30 @@ describe("what a call shows of its target", () => {
     { name: "a login that reads its password from a pipe", tool: "AskUserQuestion", target: "docker login --username dev --password-stdin", expected: "docker login --username dev --password-stdin" },
     { name: "a repository address with the fixed ssh account", tool: "AskUserQuestion", target: "git clone ssh://git@code.example.com/shop.git", expected: "git clone ssh://git@code.example.com/shop.git" },
     { name: "an address with a port and an at sign in its path", tool: "WebFetch", target: "http://localhost:5173/@shop/cart@1.2.js", expected: "http://localhost:5173/@shop/cart@1.2.js" },
+    { name: "a line end and a tab in a file's path, each as a mark", tool: "Read", target: "/srv/app/cart\n.ts\tx\u2028y", expected: "/srv/app/cart\uFFFD.ts\uFFFDx\uFFFDy" },
+    { name: "a line end in an address, as a mark", tool: "WebFetch", target: "https://example.com/a\nb", expected: "https://example.com/a\uFFFDb" },
     { name: "a character that reorders the line, as a mark", tool: "AskUserQuestion", target: "echo \u202Eabc\u0000", expected: "echo \uFFFDabc\uFFFD" },
   ];
   for (const row of shown) {
     test(`shows ${row.name}`, async () => {
       const { store } = createStore();
       await store.open(buildInput({ tool: row.tool, target: row.target }), DEPS);
-      const call = await getOnlyCall(store);
+      const call = getOnlyCall(store);
       assert.deepEqual([call.target, call.isWithheld], [row.expected, false]);
     });
   }
 
+  test("a tool name and an agent type show on one line, a control or reordering character in them as a mark", async () => {
+    const { store } = createStore();
+    await store.open(buildInput({ agent: { id: SUBAGENT.id, type: "general\npurpose\u202E" }, tool: "Skill\tx\u0007" }), DEPS);
+    const [report] = store.findAll();
+    assert.deepEqual([report?.agent?.type, report?.calls[0]?.tool], ["general\uFFFDpurpose\uFFFD", "Skill\uFFFDx\uFFFD"]);
+  });
+
   test("a long target is cut to its shown length after the whole of it was scanned", async () => {
     const { store } = createStore();
     await store.open(buildInput({ tool: "AskUserQuestion", target: "😀".repeat(TARGET_LIMIT.SHOWN_LENGTH + 1) }), DEPS);
-    assert.equal((await getOnlyCall(store)).target, `${"😀".repeat(TARGET_LIMIT.SHOWN_LENGTH - 1)}…`);
+    assert.equal(getOnlyCall(store).target, `${"😀".repeat(TARGET_LIMIT.SHOWN_LENGTH - 1)}…`);
   });
 
   // a report whose hook sent more than the program's name shows nothing of it
@@ -303,7 +292,7 @@ describe("what a call shows of its target", () => {
     test(`a shell call reported with ${row.name} is withheld whole`, async () => {
       const { store } = createStore();
       await store.open(buildInput({ target: row.target }), DEPS);
-      const call = await getOnlyCall(store);
+      const call = getOnlyCall(store);
       assert.deepEqual([call.tool, call.target, call.isWithheld], ["Bash", null, true]);
     });
   }
@@ -317,7 +306,7 @@ describe("what a call shows of its target", () => {
     test(`${row.name} shows its name alone, whatever target it reports`, async () => {
       const { store } = createStore();
       await store.open(buildInput({ tool: row.tool, target: "the plan's own words" }), DEPS);
-      const call = await getOnlyCall(store);
+      const call = getOnlyCall(store);
       assert.deepEqual([call.tool, call.target, call.isWithheld], [row.tool, null, false]);
       assert.ok(!inspect(store, { depth: null, showHidden: true }).includes("own words"));
     });
@@ -334,7 +323,7 @@ describe("what a call shows of its target", () => {
     test(`${row.name} is ${row.isWithheld ? "withheld" : "shown"}`, async () => {
       const { store } = createStore();
       await store.open(buildInput({ tool: "AskUserQuestion", target: row.target }), DEPS);
-      const call = await getOnlyCall(store);
+      const call = getOnlyCall(store);
       assert.deepEqual([call.target === null, call.isWithheld], [row.isWithheld, row.isWithheld]);
     });
   }
@@ -392,7 +381,7 @@ describe("a credential in a call's target", () => {
       await opening;
       held.push(inspect(store, { depth: null, showHidden: true }), inspect(logged.flatMap((mock) => mock.mock.calls.map((call) => call.arguments)), { depth: null }));
       assert.equal(store.findAll().length, 1, "the prompt itself is still reported");
-      assert.equal((await getOnlyCall(store)).target, null);
+      assert.equal(getOnlyCall(store).target, null);
       for (const text of held) assert.ok(!text.includes(TOKEN.tail) && !text.includes(PW), "the credential was kept");
     });
   }
@@ -407,19 +396,19 @@ describe("the permission hook's report, as its own jq program builds it", () => 
     return JSON.parse(execFileSync("/usr/bin/jq", ["-sre", program], { input, encoding: "utf8" }).split("\n")[1] ?? "");
   };
   const getOpened = (tool: string, input: Record<string, unknown>) =>
-    promptOpenedBodySchema.parse(getBody({ hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input })) as { target?: string };
+    promptOpenedBodySchema.parse(getBody({ hook_event_name: "PermissionRequest", tool_name: tool, tool_input: input }));
+
+  test("names a field for the tools this server shows one of, and for no other", () => {
+    const input = { command: "ls", url: "https://example.com/a", file_path: "/a", notebook_path: "/a", questions: [{ question: "a" }] };
+    const tools = ["Bash", "AskUserQuestion", "WebFetch", "Read", "Write", "Edit", "NotebookEdit", "ExitPlanMode", "Skill", "Glob", "WebSearch"];
+    assert.deepEqual(tools.filter((tool) => "target" in getOpened(tool, input)), tools.filter(hasShownTarget));
+  });
 
   test("names a shell call's program where this server shows one, and leaves it out where it shows none", async () => {
     const commands = ["git status", "\tmake\t-j4", "g++ a.cc", "./run", "a=b c", "ls; id", "ls | wc", "cat <(id)", "echo `id`", "-x", "x>y", "ls\r", "1".repeat(64), "1".repeat(65), ""];
     const shown = await Promise.all(commands.map((command) => getShownProgram("Bash", { command }, DEPS)));
     assert.deepEqual(commands.map((command) => getOpened("Bash", { command }).target ?? null), shown);
     assert.ok(shown.includes("git") && shown.includes(null), "the commands show both sides of the rule");
-  });
-
-  test("names a field for the tools this server shows one of, and for no other", () => {
-    const input = { command: "ls", url: "https://example.com/a", file_path: "/a", notebook_path: "/a", questions: [{ question: "a" }] };
-    const tools = ["Bash", "AskUserQuestion", "WebFetch", "Read", "Write", "Edit", "NotebookEdit", "ExitPlanMode", "Skill", "Glob", "WebSearch"];
-    assert.deepEqual(tools.filter((tool) => "target" in getOpened(tool, input)), tools.filter(hasShownTarget));
   });
 
   test("is taken by the end route for the main session and for an agent alike", () => {

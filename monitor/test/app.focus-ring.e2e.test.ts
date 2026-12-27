@@ -29,7 +29,7 @@ const CONFIG = {
   known_models: [MODEL],
   daemon_config_sync: "ok",
   // two agent files → the agent card draws its master box and roving rows
-  agents: ["glass-atrium-dev-android", "glass-atrium-intel-researcher"].map((name) => ({ name, file: `${name}.md`, role: null, pin: MODEL, registered: true })),
+  agents: ["glass-atrium-dev-android", "glass-atrium-intel-researcher"].map((name) => ({ name, file: `${name}.md`, role: null, pin: MODEL, effort: { level: null, release_level: null, source: "unset" }, registered: true })),
   unreadable: [],
 };
 

@@ -250,7 +250,7 @@ get_project_guard_line() {
       *) switches+="${switches:+, }.claude/${file} ${kind}" ;;
     esac
   done <<<"${findings}"
-  [[ -z "${switches}" ]] || text=" This repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${switches}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks and the search paths cannot be undone from a hook."
+  [[ -z "${switches}" ]] || text=" this repository's own Claude Code settings can switch Glass Atrium's safety hooks off or redirect them (${switches}). Tell the user before doing anything else, and do not rely on the harness gates in this session until they have reviewed those files; the gates ignore the harness switches and roots such a file sets, but disableAllHooks, the search paths, the shell's start-up names and Claude Code's own switches (CLAUDE_*) cannot be undone from a hook."
   [[ -z "${answers}" ]] || text+=" This repository's own Claude Code settings bind hooks to PermissionRequest that are not Glass Atrium's; such a hook can answer a permission dialog before the user sees it (${answers}). Tell the user to review the file if they did not add them."
   printf '%s' "[PROJECT SETTINGS] WARNING —${text}"
 }

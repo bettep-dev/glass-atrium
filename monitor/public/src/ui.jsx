@@ -124,27 +124,42 @@ function getBadgeCount(value) {
   return Number.isInteger(value) && value > BADGE_COUNT_CAP ? `${BADGE_COUNT_CAP}+` : value;
 }
 
+let stableIdSeq = 0;
+
+// Element id for an aria reference: the same on every render, shared by no other caller — works without useId (render-harness React stub).
+function useStableId(prefix) {
+  const idRef = useRef(null);
+  if (idRef.current === null) idRef.current = `${prefix}-${++stableIdSeq}`;
+
+  return idRef.current;
+}
+
 // Shared empty-state atom (canonical) — the single SoT for every empty screen, list and table state (design.md §7.10 · §12.5).
-//   One structure, top to bottom on the card column: icon · title · an optional one-sentence description · at most one action.
+//   One structure, top to bottom on the card column: icon · title (+ an ⓘ when there is a description) · at most one action.
 //   icon = a bare decorative Lucide glyph (aria-hidden; default by kind) · message = the title (what is missing) ·
-//   hint = the description (when it fills, or the next step; left out where it would repeat the title) · action = one slot (a quiet button).
-//   The atom owns the type — title 14/500 ink (.placeholder-title) · description 13 dim (.placeholder-hint), not overridden by utility classes.
-//   kind 'no-results' → a fixed title, the fixed sentence unless the caller names the filters, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
+//   hint = the description (when it fills, or the next step; left out where it would repeat the title) — never a line on the face:
+//     it sits behind the ⓘ beside the title (hover reads it, a press opens it in the detail drawer) · action = one slot (a quiet button).
+//   The atom owns the type — title 14/500 ink (.placeholder-title), not overridden by utility classes.
+//   kind 'no-results' → a fixed title, the caller's sentence naming the filters behind the ⓘ, and a quiet reset (only when onReset is given) · 'first-use' → caller's copy.
 const NO_RESULTS_TITLE = 'No results';
-const NO_RESULTS_MESSAGE = 'No records match these filters.';
-const EMPTY_STATE_ICON = { 'first-use': 'inbox', 'no-results': 'search-x' };
-const EMPTY_STATE_ICON_SIZE = 20;
+const EMPTY_STATE = {
+  ICON: { BY_KIND: { 'first-use': 'inbox', 'no-results': 'search-x' }, SIZE: 20 },
+  INFO_LABEL: 'More information',
+};
 
 function EmptyState({ kind = 'first-use', icon, message, hint, action, onReset, role, className='' }) {
   const isNoResults = kind === 'no-results';
   const title = isNoResults ? NO_RESULTS_TITLE : message;
-  const description = isNoResults ? (hint || NO_RESULTS_MESSAGE) : hint;
   const slot = isNoResults && onReset ? <QuietButton onClick={onReset}>Reset filters</QuietButton> : action;
+  const titleId = useStableId('empty-title');
+
   return (
     <div role={role} className={`placeholder ${className}`.trim()}>
-      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE_ICON[kind] || EMPTY_STATE_ICON['first-use']} size={EMPTY_STATE_ICON_SIZE} /></span>
-      <div className="placeholder-title"><DayTokens>{title}</DayTokens></div>
-      {description && <div className="placeholder-hint"><DayTokens>{description}</DayTokens></div>}
+      <span className="placeholder-icon" aria-hidden="true"><Icon name={icon || EMPTY_STATE.ICON.BY_KIND[kind] || EMPTY_STATE.ICON.BY_KIND['first-use']} size={EMPTY_STATE.ICON.SIZE} /></span>
+      <div className="placeholder-title">
+        <span id={titleId}><DayTokens>{title}</DayTokens></span>
+        {hint && <CardInfo label={EMPTY_STATE.INFO_LABEL} title={titleOf(hint)} describedBy={titleId}><DayTokens>{hint}</DayTokens></CardInfo>}
+      </div>
       {slot && <div className="placeholder-action">{slot}</div>}
     </div>
   );
@@ -689,8 +704,6 @@ function LoadingStat({ label, source = label.toLowerCase() }) {
 // Contract: 3 ways to close (X·Esc·backdrop) · focus-trap (entry focus + Tab cycling + trigger restore) ·
 //   body scroll-lock · footer Prev/Next + Arrow bindings when nav is given.
 // Token reuse — z-index/motion/surface colours come from the single tokens.css · base.css SoT (no ad-hoc values).
-// id sequence for element-title aria-labelledby targets — works without useId (render-harness React stub).
-let detailTitleSeq = 0;
 // open surfaces in mount order — the last one owns the keyboard (a confirm over a drawer); a modal one locks body scroll.
 const openSurfaces = [];
 // body overflow before the first modal surface opened; null while no modal surface is open
@@ -714,8 +727,8 @@ function DetailSurface({ open, ...props }) {
 function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, children, labelledBy, suppressOutsideClose, nav, bare = false, panelClassName = '', bodyClassName = '', info, infoLabel = DEFAULT_INFO_LABEL }) {
   const overlayRef = useRef(null);
   const panelRef = useRef(null);
-  const titleIdRef = useRef(null);
-  if (titleIdRef.current === null) titleIdRef.current = `detail-title-${++detailTitleSeq}`;
+  const isBackdropPressRef = useRef(false);
+  const ownTitleId = useStableId('detail-title');
 
   // Mount-only — focus capture/restore + scroll-lock are tied only to the surface lifecycle (open → closed).
   // No onClose/nav dependency — a parent re-render (a new inline onClose) would re-run capture/restore,
@@ -765,15 +778,21 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
 
   // Click-outside blocking option for confirm only — prevents misfires on destructive dialogs.
   const onBackdrop = (variant === 'confirm' && suppressOutsideClose) ? undefined : onClose;
+  // a drag across the panel's edge clicks the overlay too (the common ancestor of its two ends) → a backdrop press has both ends on the overlay
+  const backdropProps = {
+    onMouseDown: (e) => { isBackdropPressRef.current = e.target === e.currentTarget; },
+    onMouseUp: (e) => { if (e.target !== e.currentTarget) isBackdropPressRef.current = false; },
+    onClick: () => { if (isBackdropPressRef.current) onBackdrop?.(); },
+  };
   // non-string title never becomes aria-label → labelledby the rendered title node (bare → hidden node).
   const isElementTitle = title != null && typeof title !== 'string';
-  const titleId = labelledBy || (isElementTitle ? titleIdRef.current : undefined);
+  const titleId = labelledBy || (isElementTitle ? ownTitleId : undefined);
   const dialogProps = titleId ? { 'aria-labelledby': titleId } : { 'aria-label': title };
   const bareTitle = bare && isElementTitle && !labelledBy ? <div id={titleId} hidden>{title}</div> : null;
 
   const closeBtn = <button className="btn ghost sm icon" onClick={onClose} aria-label="Close details" title="Close details"><Icon name="x" size={16}/></button>;
   // the ⓘ is described by the head's title → a string title (the dialog's aria-label) takes an id only for that
-  const headTitleId = titleId || (info ? titleIdRef.current : undefined);
+  const headTitleId = titleId || (info ? ownTitleId : undefined);
   const head = <div className="detail-head">
     <div className="flex-1 min-w-0">
       <div id={headTitleId} className="detail-title">{title}</div>
@@ -800,7 +819,7 @@ function DetailSurfacePanel({ onClose, variant = 'drawer', title, sub, footer, c
   const panelCls = `detail-panel${panelClassName ? ` ${panelClassName}` : ''}`;
   const bodyCls = `detail-body${bare ? ' detail-body--bare' : ''}${bodyClassName ? ` ${bodyClassName}` : ''}`;
 
-  return <div ref={overlayRef} className={`detail-overlay detail-${variant}`} onClick={onBackdrop}>
+  return <div ref={overlayRef} className={`detail-overlay detail-${variant}`} {...backdropProps}>
     <div ref={panelRef} role="dialog" aria-modal="true" tabIndex={-1} {...dialogProps}
          className={panelCls} onClick={(e) => e.stopPropagation()}>
       {bare ? bareTitle : head}
@@ -850,8 +869,6 @@ function isFocusLost(panel) {
   return !active || active === document.body || (panel != null && panel.contains(active));
 }
 
-let popoverSeq = 0;
-
 /**
  * Non-modal popover anchored under a card-head trigger button — the page beside it stays live (no inert, no scroll lock, no trap).
  * @param label - trigger content; also the panel's accessible name when `title` is omitted and `label` is a string
@@ -859,15 +876,13 @@ let popoverSeq = 0;
 function Popover({ label, title, children, className = '' }) {
   const [isOpen, setOpen] = useState(false);
   const rootRef = useRef(null);
-  const idRef = useRef(null);
+  const id = useStableId('popover');
   const panelTitle = title || (typeof label === 'string' ? label : undefined);
-
-  if (idRef.current === null) idRef.current = `popover-${++popoverSeq}`;
 
   return <div ref={rootRef} className={`popover-root ${className}`.trim()}>
     <button type="button" className="btn ghost sm" aria-haspopup="dialog" aria-expanded={isOpen}
-      aria-controls={isOpen ? idRef.current : undefined} onClick={() => setOpen((v) => !v)}>{label}</button>
-    {isOpen && <PopoverPanel id={idRef.current} title={panelTitle} rootRef={rootRef} onClose={() => setOpen(false)}>{children}</PopoverPanel>}
+      aria-controls={isOpen ? id : undefined} onClick={() => setOpen((v) => !v)}>{label}</button>
+    {isOpen && <PopoverPanel id={id} title={panelTitle} rootRef={rootRef} onClose={() => setOpen(false)}>{children}</PopoverPanel>}
   </div>;
 }
 
@@ -979,9 +994,6 @@ function Modal({ title, onClose, children, footer }) {
     title={title} footer={footer}>{children}</DetailSurface>;
 }
 
-// id sequence for the title an info trigger is described by — works without useId (render-harness React stub).
-let cardTitleSeq = 0;
-
 /**
  * One-line card header: title + meta, then the ⓘ trigger and actions on the right.
  * @param info - long explanation moved off the card; opens in the detail drawer
@@ -990,28 +1002,28 @@ let cardTitleSeq = 0;
  * @param mark - a warn mark about the card's content; leads the right group, before ⓘ
  */
 function CardHead({ title, sub, mark, info, infoLabel = DEFAULT_INFO_LABEL, right, isCompact = false }) {
-  const titleIdRef = useRef(null);
-  if (titleIdRef.current === null) titleIdRef.current = `card-title-${++cardTitleSeq}`;
+  const titleId = useStableId('card-title');
 
   return <div className={isCompact ? 'card-head card-head--compact' : 'card-head'}>
     <div className="card-head-text">
-      <h2 id={titleIdRef.current} className="card-title">{title}</h2>
+      <h2 id={titleId} className="card-title">{title}</h2>
       {sub && <span className="card-sub" title={window.UI.titleOf(sub)}>{sub}</span>}
     </div>
     {(mark || info || right) && <div className="ml-auto flex items-center gap-2 shrink-0">
       {mark}
-      {info && <CardInfo label={infoLabel} describedBy={titleIdRef.current}>{info}</CardInfo>}
+      {info && <CardInfo label={infoLabel} describedBy={titleId}>{info}</CardInfo>}
       {right}
     </div>}
   </div>;
 }
 
 // ⓘ trigger: a real button (click + keyboard), named by `label` for a screen reader and for a pointer (its tooltip), described by the title of the card or surface it sits in → opens the detail drawer.
-function CardInfo({ label, describedBy, children }) {
+//   `title` = a tooltip other than the name: the sentence itself, where the drawer holds no more than that.
+function CardInfo({ label, title = label, describedBy, children }) {
   const [isOpen, setOpen] = useState(false);
 
   return <>
-    <button type="button" className="btn ghost sm icon" aria-label={label} title={label} aria-describedby={describedBy}
+    <button type="button" className="btn ghost sm icon" aria-label={label} title={title} aria-describedby={describedBy}
       aria-haspopup="dialog" aria-expanded={isOpen} onClick={() => setOpen(true)}>
       <Icon name="info" size={16} />
     </button>
@@ -1185,7 +1197,6 @@ function DisclosureButton({ isOpen, onToggle, label, controls, className = '' })
 }
 
 const DISCLOSURE_ALERT_TONES = new Set(['warn', 'crit']);
-let disclosureSeq = 0;
 
 // Status cards start open; detail folds start collapsed unless they hold a warn/crit item.
 function getDisclosureOpen(kind, tone) {
@@ -1202,17 +1213,16 @@ function getDisclosureOpen(kind, tone) {
  */
 function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = false, isInline = false, info, infoLabel = DEFAULT_INFO_LABEL, children, className = '' }) {
   const [isOpen, setOpen] = useState(() => getDisclosureOpen(kind, tone));
-  const idRef = useRef(null);
+  const id = useStableId('disclosure');
   const isAlerting = DISCLOSURE_ALERT_TONES.has(tone);
   const Heading = `h${level}`;
   const box = isInline ? '' : `card ${isOpen ? '' : 'is-collapsed'}`;
 
-  if (idRef.current === null) idRef.current = `disclosure-${++disclosureSeq}`;
   useEffect(() => { if (isAlerting) setOpen(true); }, [isAlerting]);
 
-  const titleId = `${idRef.current}-title`;
+  const titleId = `${id}-title`;
   const heading = <Heading className={`m-0 py-1 fs-body font-normal ${isInline ? '' : 'px-4'} ${info ? 'flex-1 min-w-0' : ''}`.replace(/\s+/g, ' ').trim()}>
-    <DisclosureButton isOpen={isOpen} onToggle={() => setOpen((v) => !v)} controls={isOpen ? idRef.current : undefined}
+    <DisclosureButton isOpen={isOpen} onToggle={() => setOpen((v) => !v)} controls={isOpen ? id : undefined}
       className="w-full text-left gap-2"
       label={<><span id={titleId} className="font-medium text-ink">{title}</span>{sub && <span className="text-faint fs-meta ml-2">{sub}</span>}</>} />
   </Heading>;
@@ -1225,7 +1235,7 @@ function Disclosure({ kind = 'detail', title, sub, tone, level = 2, isFlush = fa
         <CardInfo label={infoLabel} describedBy={titleId}>{info}</CardInfo>
       </div>
     </div> : heading}
-    {isOpen && <div id={idRef.current} className={isFlush || isInline ? undefined : 'px-4 pb-4'}>{children}</div>}
+    {isOpen && <div id={id} className={isFlush || isInline ? undefined : 'px-4 pb-4'}>{children}</div>}
   </div>;
 }
 
@@ -1390,8 +1400,6 @@ function getMenuKeyAction(key, index, count) {
   return next === undefined ? undefined : { focus: next };
 }
 
-let menuSeq = 0;
-
 /**
  * Open state + trigger props of a menu button; Enter and Space open through the button's native click, ArrowDown opens too.
  * Wrap trigger and MenuPanel in an element carrying rootRef → a press on the trigger is never an outside press.
@@ -1399,13 +1407,12 @@ let menuSeq = 0;
 function useMenuButton() {
   const [isOpen, setOpen] = useState(false);
   const rootRef = useRef(null);
-  const idRef = useRef(null);
+  const menuId = useStableId('menu');
 
-  if (idRef.current === null) idRef.current = `menu-${++menuSeq}`;
   const triggerProps = {
     'aria-haspopup': 'menu',
     'aria-expanded': isOpen,
-    'aria-controls': isOpen ? idRef.current : undefined,
+    'aria-controls': isOpen ? menuId : undefined,
     onClick: () => setOpen((v) => !v),
     onKeyDown: (event) => {
       if (event.key !== 'ArrowDown' || isOpen) return;
@@ -1413,7 +1420,7 @@ function useMenuButton() {
       setOpen(true);
     },
   };
-  return { isOpen, close: () => setOpen(false), rootRef, menuId: idRef.current, triggerProps };
+  return { isOpen, close: () => setOpen(false), rootRef, menuId, triggerProps };
 }
 
 /**
@@ -2298,16 +2305,18 @@ function setDisplayTimezone(tz) {
 
 function getDisplayTimezone() { return DISPLAY_TIMEZONE; }
 
-// tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9'); otherwise the Intl short name (EDT/GMT+N etc.). No argument → display tz.
-function tzShortLabel(tz) {
-  const zone = tz || DISPLAY_TIMEZONE;
-  if (zone === 'Asia/Seoul') return 'KST';
+/**
+ * Display tz abbreviation label — Asia/Seoul is pinned to the conventional 'KST' (Intl en-US returns 'GMT+9'); otherwise the Intl short name (EDT/GMT+N etc.).
+ * @param at - the moment the label stands beside: a daylight-saving zone has two names; none → now
+ */
+function tzShortLabel(at = new Date()) {
+  if (DISPLAY_TIMEZONE === 'Asia/Seoul') return 'KST';
   try {
-    const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'short' })
-      .formatToParts(new Date());
-    return parts.find((p) => p.type === 'timeZoneName')?.value || zone;
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: DISPLAY_TIMEZONE, timeZoneName: 'short' })
+      .formatToParts(at);
+    return parts.find((p) => p.type === 'timeZoneName')?.value || DISPLAY_TIMEZONE;
   } catch (_e) {
-    return zone;
+    return DISPLAY_TIMEZONE;
   }
 }
 
@@ -2361,10 +2370,8 @@ function formatKstDate(iso) {
 function formatKstFull(iso) {
   const p = kstParts(iso);
   if (!p) return iso || '—';
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${tzShortLabel()}`;
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second} ${tzShortLabel(new Date(iso))}`;
 }
-
-const DAY_RANGE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Server-anchored period → "MM-DD – MM-DD", never re-derived from the browser clock.
@@ -2372,8 +2379,14 @@ const DAY_RANGE_MS = 24 * 60 * 60 * 1000;
  * @param period - { period_start, period_end } as YYYY-MM-DD; period_end is exclusive → the last day shown is the day before it
  */
 function formatDayRange({ period_start: start, period_end: end }) {
-  const last = new Date(Date.parse(`${end}T00:00:00Z`) - DAY_RANGE_MS).toISOString().slice(0, 10);
-  return `${String(start).slice(5, 10)} – ${last.slice(5, 10)}`;
+  return `${String(start).slice(5, 10)} – ${getDayBefore(end).slice(5, 10)}`;
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// YYYY-MM-DD → the calendar's day before, counted in UTC: a display-zone day the clocks change in is 23 or 25 hours long
+function getDayBefore(day) {
+  return new Date(Date.parse(`${day}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
 }
 
 /** One unbreakable token (a date, a range, a clock time, a number with a spaced unit) → the line wraps around it, never inside it. */
@@ -2458,6 +2471,14 @@ function putRegionRequest(state, key, request) {
 
   const hasData = state.data != null;
   return { ...state, status: hasData ? 'ready' : 'loading', busy: true, pendingKey: key, pendingRequest: request };
+}
+
+/**
+ * putRegionRequest for a region whose `key` names what was asked for (window, filter, agent) — data or a failure read for another key never stands under this one.
+ * The region takes its key as the read starts → a first load that failed keeps its error and Retry on screen while the same key is read again.
+ */
+function putRegionKeyRequest(state, key, request) {
+  return putRegionRequest(state.key === key ? state : { ...INITIAL_REGION_STATE, key }, key, request);
 }
 
 /**
@@ -2632,27 +2653,56 @@ function isRemotePage(location = window.location) {
 /**
  * Remote page only: wraps the window's fetch so every same-origin mutation carries the device's CSRF value → no screen sends it itself.
  * The value is read once from the session route; a failed read sends no mutation and is retried by the next one.
+ * Every same-origin request also goes through the device sender, which opens the sign-in page once the device is no longer registered.
  */
 function installRemoteFetch(win = window) {
   if (!isRemotePage(win.location)) return;
   const browserFetch = win.fetch.bind(win);
-  remoteSession = createRemoteSession(browserFetch);
+  const device = createDeviceSender(win.location, browserFetch);
+  remoteSession = createRemoteSession(device.send);
   win.fetch = async (input, init = {}) => {
     const method = String(init.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const url = new URL(input instanceof Request ? input.url : String(input), win.location.origin);
-    if (!MUTATION_METHODS.has(method) || url.origin !== win.location.origin) return browserFetch(input, init);
+    if (url.origin !== win.location.origin) return browserFetch(input, init);
+    if (!MUTATION_METHODS.has(method)) return device.send(input, init);
+    device.leaveIfRefused();
     const { csrf } = await remoteSession.read();
     const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set(REMOTE_PAGE.CSRF_HEADER, csrf);
-    return browserFetch(input, { ...init, headers });
+    return device.send(input, { ...init, headers });
   };
 }
 
-function createRemoteSession(browserFetch) {
+/**
+ * Sends the page's requests until the gate answers one with 401 (device removed on the Mac), which opens the sign-in page.
+ * Every later request gets that answer unsent: a page the owner keeps open over unsaved input goes on polling, and the gate
+ * blocks an address after enough refusals, its sign-in page included (remote/limits.ts → FAILED_SESSION).
+ */
+function createDeviceSender(location, browserFetch) {
+  let refusal = null;
+  const openSignIn = () => location.replace(REMOTE_PAGE.SIGN_IN_URL);
+  return {
+    async send(input, init) {
+      if (refusal !== null) return refusal.clone();
+      const response = await browserFetch(input, init);
+      if (response.status !== 401) return response;
+      // reads sent together are refused together → the first one leaves
+      if (refusal === null) openSignIn();
+      refusal ??= response;
+      return refusal.clone();
+    },
+    /** For an act on a page kept open after the refusal: it asks to leave again, which a background read never does. */
+    leaveIfRefused() {
+      if (refusal !== null) openSignIn();
+    },
+  };
+}
+
+function createRemoteSession(send) {
   let sessionRead = null;
   return {
     read() {
-      sessionRead ??= browserFetch(REMOTE_PAGE.SESSION_URL, { headers: { Accept: "application/json" } })
+      sessionRead ??= send(REMOTE_PAGE.SESSION_URL, { headers: { Accept: "application/json" } })
         .then((res) => (res.ok ? res.json() : Promise.reject(Object.assign(new Error(`remote session read failed: HTTP ${res.status}`), { status: res.status }))))
         .catch((error) => {
           sessionRead = null;
@@ -2823,6 +2873,18 @@ function getAttachmentName(headerValue) {
   }
   const plain = headerValue.match(/filename="?([^";]+)"?/i);
   return plain ? plain[1].trim() : null;
+}
+
+/**
+ * Saves a file the page holds through the browser's download.
+ * The browser starts reading the address after the script that pressed the link has ended → released one task later.
+ * @param file - the Blob or File to save
+ * @param name - the name it is saved under
+ */
+function saveFile(file, name) {
+  const url = URL.createObjectURL(file);
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
 /**
@@ -3630,10 +3692,10 @@ window.UI = {
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
-  getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
-  INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
+  getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
+  INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
-  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, NoWrap, DayTokens, DateRange,
+  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
   BADGE_TONE_META, BADGE_OVERRIDES, resolveBadge,
   DAEMON_STATUS_TONE, daemonStatusTone, daemonStatusLabel,
@@ -3660,10 +3722,10 @@ export {
   FreshnessStamp, getFreshnessState, getFreshnessVerdict, getRegionSummary, getRegionView, hasRegionRows, RefreshButton,
   setShellBridge, getHarnessRead, PHONE_LAYOUT, getPhoneViewport,
   REMOTE_PAGE, isRemotePage, installRemoteFetch, readRemoteSession, installOwnerFetch,
-  getFetchError, getAttachmentName, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
-  INITIAL_REGION_STATE, putRegionRequest, putRegionData, putRegionFailure,
+  getFetchError, getAttachmentName, saveFile, SANITIZE_CONFIG, ErrorDetails, getErrorCopy, FETCH_ERROR_NEXT_STEP, getReadFailureCause, getSharedFailure, getSourceFailures, RegionUnavailable, RegionCovered, getNoticePointer, LAST_KNOWN_TEXT, getHeldCause, RegionFailure, PageErrorBanner, AlertCard, AlarmRow, RetryButton, LoadingPlaceholder, SkeletonRows,
+  INITIAL_REGION_STATE, putRegionRequest, putRegionKeyRequest, putRegionData, putRegionFailure,
   setDisplayTimezone, getDisplayTimezone, tzShortLabel,
-  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, NoWrap, DayTokens, DateRange,
+  formatKstDateTime, formatKstDay, formatKstTime, formatKstDate, formatKstFull, formatDayRange, getDayBefore, NoWrap, DayTokens, DateRange,
   formatUsd, formatUsdCompact, getMoneyColumnFormat, formatSpendSoFar, formatSpendMultiple, formatInt, formatTokenCompact, formatDuration, formatPct, formatDecimal,
   BADGE_TONE_META, BADGE_OVERRIDES, resolveBadge,
   DAEMON_STATUS_TONE, daemonStatusTone, daemonStatusLabel,

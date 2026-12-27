@@ -6,7 +6,7 @@
 // Prereqs (unmet → RED, no skip guard): `npm run build:jsx`, installed chromium. No network: the shell's scripts and fonts are repository copies.
 // App: stripped Fastify serving the row payloads below; every other /api read answers empty.
 
-import test, { after, before, describe } from "node:test";
+import test, { after, afterEach, before, describe } from "node:test";
 import assert from "node:assert/strict";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -178,12 +178,18 @@ async function getFocusedRingBox(page: Page) {
   });
 }
 
-async function openTaskTypeFold(page: Page): Promise<void> {
+// An unmeasured matrix is wide too → a wide one counts as measured only once a narrower page has stacked it.
+async function openTaskTypeFold(page: Page, mode: "stacked" | "wide"): Promise<void> {
   const toggle = page.getByRole("button", { name: /By task type/ });
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
   const fullMatrix = page.getByRole("button", { name: /Full matrix/ });
   if ((await fullMatrix.getAttribute("aria-expanded")) !== "true") await fullMatrix.click();
-  await page.waitForSelector(MATRIX_SELECTOR, { timeout: 30_000 });
+  if (mode === "wide") {
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await page.waitForSelector(`${MATRIX_SELECTOR}[data-table-mode="stacked"]`, { timeout: 30_000 });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await page.waitForSelector(`${MATRIX_SELECTOR}[data-table-mode="${mode}"]`, { timeout: 30_000 });
 }
 
 describe("agents screen at 1024px", () => {
@@ -261,6 +267,149 @@ describe("agents screen at 1024px, charts and Retry", () => {
 
     assert.ok((await getRingHits(ctx.page, box)).some(Boolean), `no ring painted beside ${name}`);
   });
+});
+
+// Agents the owner made, busiest first, as the summary route orders them.
+function getCrew(count: number) {
+  return Array.from({ length: count }, (_, index) => {
+    const name = `crew-${String(index + 1).padStart(3, "0")}`;
+    return { agent_id: name, agent_name: name, origin: "user", status: "active", success_pct: 92, runs: 200 - index, needs_context_count: 0 };
+  });
+}
+
+describe("what the owner reads and can do on the agents screen", () => {
+  let ctx: RenderContext;
+
+  before(async () => {
+    ctx = await openRenderContext();
+  });
+
+  afterEach(() => ctx.page.unrouteAll({ behavior: "ignoreErrors" }));
+
+  after(() => closeRenderContext(ctx));
+
+  async function openCrew(count: number): Promise<void> {
+    const crew = getCrew(count);
+    await ctx.page.route("**/api/agents/summary?*", (route) => {
+      const limit = Number(new URL(route.request().url()).searchParams.get("limit"));
+      return route.fulfill({ json: { agents: crew.slice(0, limit), meta: { total_agents: count } } });
+    });
+    // the address keeps the last test's period → each test opens the page at its defaults
+    await ctx.page.evaluate(() => history.replaceState(null, "", "#agents"));
+    await ctx.page.reload({ waitUntil: "load" });
+    await ctx.page.getByText("crew-001").first().waitFor({ timeout: 30_000 });
+  }
+
+  // Does the act that starts a read (the summary's by default) and holds its answer back → the page as painted while it reads.
+  async function startHeldRead(act: () => Promise<void>, read = "**/api/agents/summary?*"): Promise<void> {
+    const { page } = ctx;
+    await page.route(read, () => new Promise(() => {}));
+    const nextRead = page.waitForRequest(read);
+    await act();
+    await nextRead;
+    // two frames → the render the act started is painted
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  }
+
+  // one summary read answers at most 50 agents, the ones with the most runs, and counts all of them
+  const crewSizes = [
+    { name: "more agents than one read answers", count: 73, inList: /\b50 of 73 agents by runs\b/, inDrawer: /\b1 of 50 listed agents\b/ },
+    { name: "exactly as many agents as one read answers", count: 50, inList: /(?<!of )\b50 agents\b/, inDrawer: /\b1 of 50 agents\b/ },
+  ];
+  for (const row of crewSizes) {
+    test(`${row.name}: the list and the drawer say how many of them are listed`, async () => {
+      await openCrew(row.count);
+      const pageText = await ctx.page.locator("body").innerText();
+
+      assert.equal(new Set(pageText.match(/crew-\d{3}/g)).size, 50, "agents on the page");
+      assert.match(pageText, row.inList);
+
+      await ctx.page.getByText("crew-001").first().click();
+      assert.match(await ctx.page.getByRole("dialog").innerText(), row.inDrawer);
+    });
+  }
+
+  const readActs = [
+    { name: "a refresh keeps the listed agents on screen while it reads", button: "Refresh agent data", isListed: true },
+    { name: "a newly chosen period never stands over the last period's agents while it reads", button: "Last 7d", isListed: false },
+  ];
+  for (const row of readActs) {
+    test(row.name, async () => {
+      const { page } = ctx;
+      await openCrew(1);
+
+      await startHeldRead(() => page.getByRole("button", { name: row.button }).click());
+
+      assert.equal((await page.getByText("crew-001").count()) > 0, row.isListed);
+    });
+  }
+
+  const actsAfterFailure = [
+    { name: "a Retry of a list that never loaded keeps the failure on screen while it reads", button: "Retry", isTold: true },
+    { name: "a newly chosen period never stands under the last period's failure while it reads", button: "Last 7d", isTold: false },
+  ];
+  for (const row of actsAfterFailure) {
+    test(row.name, async () => {
+      const { page } = ctx;
+      const failure = page.locator("#agents-summary").getByText("Couldn't load");
+      await page.route("**/api/agents/summary?*", (route) => route.fulfill({ status: 500, json: { error: "summary read failed" } }));
+      await page.evaluate(() => history.replaceState(null, "", "#agents"));
+      await page.reload({ waitUntil: "load" });
+      await failure.first().waitFor({ timeout: 30_000 });
+
+      await startHeldRead(() => page.getByRole("button", { name: row.button }).first().click());
+
+      assert.equal((await failure.count()) > 0, row.isTold);
+    });
+  }
+
+  test("a step to the next agent never shows the last agent's failed read while the next one's is out", async () => {
+    const { page } = ctx;
+    const drawer = page.getByRole("dialog");
+    const failure = drawer.getByText("Couldn't load recent activity");
+    await openCrew(2);
+    await page.route("**/api/outcomes/search?agent=crew-001&*", (route) => route.fulfill({ status: 500, json: { error: "outcome read failed" } }));
+    await page.getByText("crew-001").first().click();
+    await failure.first().waitFor({ timeout: 5_000 });
+
+    await startHeldRead(() => page.keyboard.press("ArrowDown"), "**/api/outcomes/search?agent=crew-002&*");
+
+    assert.equal(await drawer.getByRole("button", { name: "Delete crew-002" }).count(), 1, "the drawer is on the next agent");
+    assert.equal(await failure.count(), 0, "no failure is told for an agent whose read is still out");
+  });
+
+  const closeActs = [
+    { name: "Escape", close: (page: Page) => page.keyboard.press("Escape") },
+    { name: "the close button in the head", close: (page: Page) => page.getByRole("dialog").getByRole("button", { name: "Close details" }).click({ force: true }) },
+    { name: "a press beside the drawer", close: (page: Page) => page.mouse.click(8, 8) },
+  ];
+  for (const { name, close } of closeActs) {
+    test(`${name} closes the agent drawer only while no delete runs, so a refused delete is told in it`, async () => {
+      const { page } = ctx;
+      const refusal = "crew-001 is still named in the routing table";
+      let refuse = () => {};
+      const isRefused = new Promise<void>((done) => { refuse = done; });
+      await openCrew(1);
+      await page.route("**/api/agents/crew-001", async (route) => {
+        await isRefused;
+        await route.fulfill({ json: { result: "refused", name: "crew-001", reasons: [refusal] } });
+      });
+      const drawer = page.getByRole("dialog");
+      await page.getByText("crew-001").first().click();
+      await drawer.getByRole("button", { name: "Delete crew-001" }).click();
+      await drawer.getByRole("textbox").fill("crew-001");
+      await drawer.getByRole("button", { name: /^Confirm/ }).click();
+      await drawer.getByText("Deleting…").waitFor({ timeout: 5_000 });
+
+      await close(page);
+      assert.equal(await drawer.count(), 1, "the drawer is open while the delete runs");
+      refuse();
+      await drawer.getByText(refusal).waitFor({ timeout: 5_000 });
+
+      await close(page);
+      await drawer.waitFor({ state: "detached", timeout: 5_000 });
+    });
+  }
 });
 
 // Each paired card: its bottom edge, and the empty body under its last table row.
@@ -375,7 +524,7 @@ describe("agents screen at 1440px", () => {
   });
 
   test("the task-type matrix shows every column without a sideways scroll", async () => {
-    await openTaskTypeFold(ctx.page);
+    await openTaskTypeFold(ctx.page, "wide");
     const result = await ctx.page.locator(MATRIX_SELECTOR).evaluate((el) => ({
       mode: el.getAttribute("data-table-mode"),
       overflow: (el.querySelector("table") as HTMLElement).getBoundingClientRect().width - el.clientWidth,
@@ -386,7 +535,7 @@ describe("agents screen at 1440px", () => {
   });
 
   test("every block in the task-type fold starts on the card's one padding column", async () => {
-    await openTaskTypeFold(ctx.page);
+    await openTaskTypeFold(ctx.page, "wide");
     const insets = await ctx.page.evaluate(() => {
       const region = document.querySelector("#agents-success-rates") as HTMLElement;
       const card = region.closest(".card") as HTMLElement;
@@ -429,7 +578,7 @@ describe("agents screen at 1024px, task-type matrix", () => {
   after(() => closeRenderContext(ctx));
 
   test("the full matrix stacks its rows instead of clipping a column past the fold", async () => {
-    await openTaskTypeFold(ctx.page);
+    await openTaskTypeFold(ctx.page, "stacked");
     const result = await ctx.page.locator(MATRIX_SELECTOR).evaluate((el) => ({
       mode: el.getAttribute("data-table-mode"),
       overflow: (el.querySelector("table") as HTMLElement).getBoundingClientRect().width - el.clientWidth,
@@ -455,7 +604,7 @@ describe("agents screen at 1440px, sticky table heads", () => {
 
   for (const row of STICKY_TABLES) {
     test(`${row.name}: the column head sticks to the top of its scroller after a scroll into the body`, async () => {
-      if (row.isFold) await openTaskTypeFold(ctx.page);
+      if (row.isFold) await openTaskTypeFold(ctx.page, "wide");
       if (row.isShowAll) await ctx.page.locator(`#${row.cardId} button`, { hasText: /^Show all/ }).click();
       const result = await ctx.page.evaluate(({ cardId, rowPx }) => {
         const head = document.querySelector(`#${cardId} thead th`) as HTMLElement;

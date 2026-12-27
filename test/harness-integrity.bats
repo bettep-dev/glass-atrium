@@ -40,20 +40,10 @@ sha_hex() {
 }
 
 # A release as shipped: one agent body, two roster files, one plain hook, the manifest over them,
-# and the base@install anchors an update leaves behind.
+# and the base@install anchors an update leaves behind. $1 = a frontmatter line the agent body ships last (optional).
 seed_release() {
-  cat >"${ROOT}/agents/dev-a.md" <<'MD'
----
-name: dev-a
-tools: Read, Grep
-scope: dev
----
-# Dev A
-<!-- EDITABLE:BEGIN -->
-- learned bullet one
-<!-- EDITABLE:END -->
-Vendor rule text.
-MD
+  printf '%s\n' '---' 'name: dev-a' 'tools: Read, Grep' 'scope: dev' ${1:+"$1"} '---' '# Dev A' \
+    '<!-- EDITABLE:BEGIN -->' '- learned bullet one' '<!-- EDITABLE:END -->' 'Vendor rule text.' >"${ROOT}/agents/dev-a.md"
   printf '%s\n' '{' '  "agents": {' '    "dev-a": {' '      "rules": {' '        "scope": "dev"' '      }' '    }' '  }' '}' >"${ROOT}/agent-registry.json"
   printf '%s\n' '#!/usr/bin/env bash' 'readonly DEV_AGENTS=" dev-a "' 'printf "%s\n" "${DEV_AGENTS}"' >"${ROOT}/hooks/inject-scope-rules.sh"
   printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"${ROOT}/hooks/hook-a.sh"
@@ -90,6 +80,10 @@ run_file_drift() {
     "untouched release|true|0"
     "learned bullet inside an EDITABLE region|perl -pi -e 's/^- learned bullet one/- learned bullet two/' agents/dev-a.md|0"
     "live-only model pin|perl -pi -e 's/^scope: dev\$/scope: dev\nmodel: opus/' agents/dev-a.md|0"
+    "live effort line the release does not ship|perl -pi -e 's/^scope: dev\$/scope: dev\neffort: xhigh/' agents/dev-a.md|0"
+    "live effort line differing from the release's|seed_release 'effort: high' && perl -pi -e 's/^effort: high/effort: xhigh/' agents/dev-a.md|0"
+    "live model and effort lines together|seed_release 'effort: high' && perl -pi -e 's/^effort: high/model: opus\neffort: xhigh/' agents/dev-a.md|0"
+    "release effort line removed|seed_release 'effort: high' && perl -ni -e 'print unless /^effort:/' agents/dev-a.md|1"
     "tools allowlist widened|perl -pi -e 's/^tools: Read, Grep/tools: Read, Grep, Bash/' agents/dev-a.md|1"
     "scope identity key changed|perl -pi -e 's/^scope: dev/scope: qa/' agents/dev-a.md|1"
     "vendor text outside the EDITABLE regions changed|perl -pi -e 's/^Vendor rule text\./Rewritten rule./' agents/dev-a.md|1"
@@ -131,14 +125,19 @@ run_file_drift() {
 }
 
 @test "a changed identity key is named in the drift report" {
-  perl -pi -e 's/^tools: Read, Grep/tools: Read, Grep, Bash/' "${ROOT}/agents/dev-a.md"
+  local key
+  for key in name tools scope; do
+    seed_release 'effort: high'
+    # the operator's own two lines stay out of the report
+    KEY="${key}" perl -pi -e 's/^effort: high/model: opus\neffort: xhigh/; s/^(\Q$ENV{KEY}\E: .*)/$1-changed/' "${ROOT}/agents/dev-a.md"
 
-  run_file_drift
+    run_file_drift
 
-  [[ "${stderr}" == *"vendor-owned part changed: agents/dev-a.md (frontmatter identity key(s) changed: tools)"* ]] || {
-    echo "${stderr}"
-    return 1
-  }
+    [[ "${output}" == "1" && "${stderr}" == *"vendor-owned part changed: agents/dev-a.md (frontmatter identity key(s) changed: ${key})"* ]] || {
+      echo "${key}: drift '${output}': ${stderr}"
+      return 1
+    }
+  done
 }
 
 @test "a changed claimed row with no base@install anchor at the release hash reads as unverified drift" {
@@ -488,6 +487,26 @@ run_whole_doctor() {
     IFS=$'\t' read -r _ verdict _ <"${verdict_file}"
     [[ "${verdict}" == "unread" ]] || {
       echo "${name}: verdict '${verdict}', status ${status}: ${output} ${stderr}"
+      return 1
+    }
+  done
+}
+
+@test "the drift remedy names every frontmatter line an update keeps as the operator's" {
+  local key keys remedy
+  keys="$(python3 -I -B -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import editable_merge as em
+print(*em._LOCAL_ONLY_FRONTMATTER_KEYS, *em._BASE_AWARE_FRONTMATTER_KEYS)' "${GA}/autoagent/lib")"
+  [[ -n "${keys}" ]] || return 1
+  printf 'tampered\n' >>"${ROOT}/hooks/hook-a.sh"
+
+  run_whole_doctor
+
+  remedy="$(grep -F 'to restore the listed file(s) from the release' <<<"${output}"$'\n'"${stderr}" || true)"
+  for key in ${keys}; do
+    [[ "${remedy}" == *" ${key}: "* ]] || {
+      echo "'${key}:' missing from the remedy line '${remedy}': ${output} ${stderr}"
       return 1
     }
   done

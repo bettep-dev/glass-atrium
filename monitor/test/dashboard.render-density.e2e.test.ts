@@ -18,7 +18,9 @@ import { chromium } from "playwright";
 
 import { setDisplayZone } from "../src/server/display-zone.js";
 import { openPage } from "./lib/page-open.js";
+import { getRootBlock, getTripletOrFail } from "./lib/css-source.js";
 import { getBelowFloorText } from "./lib/painted-text.js";
+import { contrastRatio, parseColor } from "./lib/wcag-contrast.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = resolve(HERE, "..", "public");
@@ -27,6 +29,7 @@ const PAYLOADS: Record<string, unknown> = JSON.parse(
 );
 
 const STAT_COUNT = 4;
+const SURFACES = ["--elev", "--surface", "--sunken", "--elev-2"];
 
 interface Viewport {
   width: number;
@@ -580,6 +583,26 @@ describe("Type floor on the Dashboard page, shell and Tweaks panel included", ()
     assert.equal(sizes.labels.length, sizes.itemCount, "one label per nav item");
     for (const size of sizes.labels) assert.equal(size, sizes.control, `a nav label draws at ${size}, not ${sizes.control}`);
   });
+});
+
+// tokens.contrast.unit.test.ts measures the stylesheet's accent → it speaks for the page only while the running shell paints that value
+test("the running page paints the stylesheet's accent, at 4.5:1 or more on every surface", async () => {
+  const page = await openDashboard({ width: 1440, height: 900 });
+  const painted = await page.evaluate((tokens) => {
+    const probe = document.body.appendChild(document.createElement("span"));
+    return tokens.map((token) => {
+      probe.style.color = `rgb(var(${token}))`;
+      return getComputedStyle(probe).color;
+    });
+  }, ["--accent", ...SURFACES]);
+  await page.close();
+  const [accent, ...grounds] = painted.map(parseColor);
+  const root = getRootBlock(readFileSync(resolve(PUBLIC_ROOT, "styles", "tokens.css"), "utf8"));
+  for (const [i, ground] of grounds.entries()) {
+    const ratio = contrastRatio(accent, ground);
+    assert.ok(ratio >= 4.5, `accent ${painted[0]} on ${SURFACES[i]} = ${ratio.toFixed(2)}:1 < 4.5:1`);
+  }
+  assert.deepEqual(accent, getTripletOrFail(root, "--accent"));
 });
 
 // At the icon rail a count must never cover its row's icon: two rows told apart only by the icon would read alike.

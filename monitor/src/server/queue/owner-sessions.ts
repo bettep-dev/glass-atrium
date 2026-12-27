@@ -15,7 +15,7 @@ import { ACKABLE, isSessionWaiting } from "./delivery.js";
 import { QueueRequestError } from "./errors.js";
 import { putItemImages } from "./images.js";
 import { type SessionKey, type SessionName, getSessionIdPrefix, getSessionKey, getSessionName } from "./owner-views.js";
-import { lockSessions } from "./registry.js";
+import { getShownState, lockSessions } from "./registry.js";
 import { ITEM_TITLE_MAX, type MessageBody, type OwnerSessionsQuery, SESSION_LIST_LIMIT } from "./schemas.js";
 
 // schema.prisma → QueueItem.sendKey @unique(map:)
@@ -29,6 +29,7 @@ export interface OwnerSessionRow extends SessionName {
   profileLabel: string;
   cwd: string;
   cwdTail: string;
+  /** As shown to the owner (registry.ts → getShownState); the list order and the peers read take the stored one. */
   state: string;
   exitReason: string | null;
   /** A wait poll arrived within the freshness window (delivery.ts → WAIT_FRESH_MS). */
@@ -238,7 +239,8 @@ async function getKeyedSend(sendKey: string): Promise<KeyedSend | null> {
 
 // one key is one composed order, as the page keys it → another text, recipient set or image list under it is refused, never echoed
 function assertSameSend(keyed: KeyedSend, body: MessageBody): void {
-  const getIdSet = (ids: string[]) => ids.map((id) => id.toLowerCase()).sort().join(",");
+  const getIdSet = (ids: string[]) => [...ids].sort().join(",");
+  // image ids arrive in the letter case they were sent in, unlike session ids (schemas.ts)
   const getIdList = (ids: string[]) => ids.map((id) => id.toLowerCase()).join(",");
   const isSame =
     keyed.text === body.text &&
@@ -274,7 +276,7 @@ function toSessionRow(row: ListedSessionRow): OwnerSessionRow {
     profileLabel: row.profileLabel,
     cwd: row.cwd,
     cwdTail: getCwdTail(row.cwd),
-    state: row.state,
+    state: getShownState(row.id, row.state),
     exitReason: row.exitReason,
     isWaiting: isSessionWaiting(row.id),
     lastActivityAt: row.lastActivityAt.toISOString(),

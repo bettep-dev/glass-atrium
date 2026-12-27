@@ -1297,7 +1297,7 @@ test("the drift banner's remedy is pressable and resends the drifted rows' saved
   );
   assert.ok(fileMissing?.budgets, "and every budget key that file consumes");
 
-  // The PUT response reinitializes the form buffer, so an unsaved edit must ride along.
+  // The answer overwrites every field as it was sent, so an unsaved edit must ride along.
   // Save again must reach a rejected knob that has no saved row, or the banner offers a remedy that heals nothing.
   const rejected = buildResync(
     {

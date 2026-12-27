@@ -291,9 +291,8 @@ run_doctor() {
   #    WARNING either way (doctor PASSes on §1-7); a skip (missing tool/generator) stays loud. The one
   #    FAIL is --check's damaged retired record (generate-manifest.sh EXIT_RETIRED_DAMAGED).
   #    A merge-claimed row whose whole-file hash moved is compared on its vendor-owned part only, so
-  #    designed local evolution — daemon-learned EDITABLE-region bullets, an operator `model:` pin, a
-  #    roster file's live rows — stays clean while an identity-key or vendor-text edit reads as drift.
-  #    See manifest_hash_drift. The source-dev --check branch stays STRICT on purpose: there the
+  #    designed local evolution (_get_vendor_part_drift lists it) stays clean while an identity-key or
+  #    vendor-text edit reads as drift. The source-dev --check branch stays STRICT on purpose: there the
   #    whole-file hash IS the regeneration trigger.
   local drift=0
   if [[ -e "${GA_ROOT}/.git" ]]; then
@@ -351,10 +350,10 @@ run_doctor() {
       else
         # Remedy names an action that CLEARS the reported condition: a missing/unreadable file, changed
         # content in an unclaimed row and a changed vendor-owned part of a claimed row are all re-laid
-        # from the release by the updater, which preserves the EDITABLE regions and the live-only
-        # `model:` pins. "Regenerate on the source tree" could not clear it — the source tree has no drift.
+        # from the release by the updater. "Regenerate on the source tree" could not clear it — the source
+        # tree has no drift.
         log "  ---- ${drift} manifest hash drift(s) on this consumer install ----"
-        log "         remedy: run 'glass-atrium update' to restore the listed file(s) from the release (EDITABLE regions + model: pins are preserved)"
+        log "         remedy: run 'glass-atrium update' to restore the listed file(s) from the release (EDITABLE regions + an operator's model: and effort: lines are preserved)"
       fi
     fi
   fi
@@ -1739,7 +1738,14 @@ run_doctor() {
   #     hook off, or change the shell it runs under, before it prints; this read needs no session.
   _doctor_report_project_settings
 
-  # 35. hooks on the permission event that are not this install's own, in the user's settings —
+  # 35. the monitor's port the permission hook reads — registration kind A: without one the hook reports no waiting
+  #     prompt and says nothing, so this row is the only sign of it. An install records the port after its preflight →
+  #     that mode asks nothing. Read-only.
+  local port_pin=0
+  # shellcheck disable=SC2311
+  [[ "${mode}" == "preflight" ]] || port_pin="$(_doctor_report_port_pin)"
+
+  # 36. hooks on the permission event that are not this install's own, in the user's settings —
   #     registration kind B (report-only): its log lines only. Such a hook can answer a permission
   #     dialog first; the project's own files are part of 34. Read-only.
   _doctor_report_permission_hooks
@@ -1751,7 +1757,7 @@ run_doctor() {
     # B (report-only): its log line ONLY — no counter, no total, no breakdown term, exit code
     #   unchanged. C (wording): the existing row's log line only.
     # Parity of the two expressions below is machine-checked by test/doctor-summary-contract.bats.
-    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure + python_env))
+    local warns=$((unbound + drift + undeployed_fresh + inject_drop_warns + launchd_drift + snapshot_stale + snapshot_path_anomaly + data_sep_stale + channel_silent + channel_blind + registry_warns + arbiter_warns + retired_residue + retired_refused + mig_pending + inject_slot_warns + launchd_unloaded + token_leak + canary_warns + missed_cycle + integrity_drift + remote_warns + pg_exposure + python_env + port_pin))
     if [[ "${warns}" -eq 0 ]]; then
       log "== doctor: PASS =="
     else
@@ -1759,7 +1765,7 @@ run_doctor() {
       # term happened to be last, so every downstream glob written against that term broke the next
       # time a category was appended (adding channel-silent did exactly that to
       # doctor-launchd-deploy-drift.bats). Leading, every term is `<n> <name>` and none is special.
-      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure + ${python_env} python-env — see above) =="
+      log "== doctor: PASS (with ${warns} warning(s): ${unbound} dormant-hook + ${drift} manifest-drift + ${undeployed_fresh} fresh-undeployed + ${inject_drop_warns} inject-drop + ${launchd_drift} launchd-drift + ${snapshot_stale} snapshot-stale + ${snapshot_path_anomaly} snapshot-path-anomaly + ${data_sep_stale} data-sep-leftover + ${channel_silent} channel-silent + ${channel_blind} channel-blind + ${registry_warns} registry-reconcile + ${arbiter_warns} arbiter-gap + ${retired_residue} retired-residue + ${retired_refused} retired-refused-key + ${mig_pending} pending-migration + ${inject_slot_warns} inject-slot + ${launchd_unloaded} launchd-unloaded + ${token_leak} token-leak + ${canary_warns} canary-trial + ${missed_cycle} missed-cycle + ${integrity_drift} harness-integrity + ${remote_warns} remote-access + ${pg_exposure} pg-exposure + ${python_env} python-env + ${port_pin} port-pin — see above) =="
     fi
     return 0
   fi
@@ -2218,8 +2224,8 @@ _doctor_report_project_settings() {
   source "${lib}"
   dir="$(project_guard_dir)"
   [[ -f "${dir}/.claude/settings.json" || -f "${dir}/.claude/settings.local.json" ]] || return 0 # GA-ABSORB[benign]: a directory with no project settings has nothing to report
-  # the user's own settings directory is never a project's (the reader applies the same rule)
-  [[ ! "${dir}/.claude" -ef "${HOME}/.claude" ]] || return 0 # GA-ABSORB[benign]: run from HOME, there is no project to report
+  # shellcheck disable=SC2310  # a predicate call
+  ! project_guard_is_user_dir "${dir}" || return 0 # GA-ABSORB[benign]: run from HOME, there is no project to report
   # shellcheck disable=SC2310  # the read's status is the verdict
   if ! findings="$(project_guard_read "${dir}")"; then
     log "  note : project settings: ${dir}/.claude holds a settings file python3 could not read — what it sets for the hooks is unknown"
@@ -2245,7 +2251,33 @@ _doctor_report_project_settings() {
   log "         A session started here may run without the hooks' warning: a file that switches hooks off, or sets the shell's search path or start-up file, takes effect before any hook runs. Review the file before you start a session in this directory."
 }
 
-# §35 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
+# §35 body: the monitor's port as the permission hook reads it — by the hook's own reader, in the install its bindings
+# name, links resolved, whatever GA_DATA_ROOT says here. A home with no such install has nothing to look at, and a missing
+# reader is §4's finding.
+# stdout = 1 when the hook gets no port, the doctor's port-pin warning term, else 0.
+_doctor_report_port_pin() {
+  local lib="${GA_ROOT}/hooks/lib/monitor-port-pin.sh" hooks="${HOME}/.glass-atrium/hooks" pin found=0
+  local why="so no session reports a waiting permission prompt to the Queue page."
+  local fix="run: env -u GA_DATA_ROOT ~/.glass-atrium/scripts/render-monitor-env.sh"
+  if [[ -r "${lib}" && -d "${hooks}" ]]; then
+    # shellcheck source-path=SCRIPTDIR source=../hooks/lib/monitor-port-pin.sh
+    source "${lib}"
+    # shellcheck disable=SC2311  # the folder is there → its parent is
+    pin="$(hook_get_install_root "${hooks}")/data/monitor-port.pin"
+    # shellcheck disable=SC2310  # the status is the verdict
+    if ! hook_get_pinned_port "${pin}" >/dev/null 2>&1; then
+      found=1
+      if [[ -e "${pin}" || -L "${pin}" ]]; then
+        log "  WARN : ${pin} is not used, ${why} It must be a regular file, not a link, that you own, that group and others cannot write, and that holds one port number. If it is a link, remove it. Then ${fix}"
+      else
+        log "  WARN : no monitor port is recorded in ${pin}, ${why} To record it, ${fix}"
+      fi
+    fi
+  fi
+  printf '%d\n' "${found}"
+}
+
+# §36 — the settings files the host reads as the user's: the target home's, its settings.local.json (read by a
 # session started in the home directory, which the project read leaves out), and each profile's that is not a
 # link to the target's. One note per file with a finding and one for profiles left unread, else one ok row
 # that says what no file shows.
@@ -2807,9 +2839,9 @@ _get_batched_hex() {
 }
 
 # Vendor-owned-part comparison for merge-claimed rows whose whole-file hash moved. A whole-file hash
-# cannot tell sanctioned local evolution (EDITABLE-region bullets, a live `model:` pin, a roster's
-# live-added members) from tamper, so each row is compared with those parts removed against its
-# base@install anchor (the release body the updater stores under spine_baseline_dir):
+# cannot tell sanctioned local evolution (EDITABLE-region bullets, the frontmatter lines an update keeps
+# as the operator's, a roster's live-added members) from tamper, so each row is compared with those parts
+# removed against its base@install anchor (the release body the updater stores under spine_baseline_dir):
 #   agent body  → the text outside the EDITABLE regions, frontmatter identity keys included
 #   roster file → the skeleton outside the member slots + every vendor member's value
 # The anchor counts only at the release hash, so a stale or hand-edited anchor reads as unverified,

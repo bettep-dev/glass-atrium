@@ -9,7 +9,7 @@ import type { CallAgent, CallCard } from "./held-calls.js";
 import { type TargetDeps, getDisplayText, getShownTarget, hasShownTarget } from "./prompt-target.js";
 
 /**
- * - AGENT_CALLS: newest calls one report lists · SESSION_AGENTS / MACHINE_AGENTS: reports held at once
+ * - AGENT_CALLS: newest calls one report lists · SESSION_AGENTS / MACHINE_AGENTS: reports held at once, and items open at once (prompt-watch.ts)
  * - KEPT_MS runs from a report's newest call · NAME_LENGTH: code units of an id, code points of a shown name
  * - AGENT_CALLS and NAME_LENGTH are also the prompt CHECK's and columns' limits → queue.schema.test.ts binds them
  */
@@ -27,15 +27,11 @@ export interface PromptAgent {
   readonly type: string;
 }
 
-/** What the host's notification tells of a prompt: neither its tool nor which agent waits. */
-export interface PromptNotice {
+export interface PromptReportInput {
   /** Inside an agent this is the parent session's id. */
   readonly sessionId: string;
-  /** The host's id of the turn, shared by every call and notification in it. */
+  /** The host's id of the turn, shared by every call in it. */
   readonly promptId: string;
-}
-
-export interface PromptReportInput extends PromptNotice {
   /** null → the main session. */
   readonly agent: PromptAgent | null;
   readonly tool: string;
@@ -71,7 +67,7 @@ export interface PromptReport {
   readonly agent: PromptAgent | null;
   /** null → nobody reported the prompt: the host's listing showed it at `openedAt`. */
   readonly promptId: string | null;
-  /** Oldest first; some may already be answered, as no event names an answered call. Empty → a notice: tool and agent unknown. */
+  /** Oldest first; some may already be answered, as no event names an answered call. Empty → only the host's listing showed the prompt: tool and agent unknown. */
   readonly calls: readonly PromptCall[];
   readonly openedAt: Date;
   /** When another agent of the session last began or ended a wait beside this one; null → it always waited alone. */
@@ -84,7 +80,7 @@ export interface OpenedPrompt {
   readonly replacedId: string | null;
 }
 
-/** In-memory store, one report per waiting agent and one per session for the agent a notice leaves unnamed; every access first removes the ones past their age limit. */
+/** In-memory store, one report per waiting agent and one per session for the agent a listing leaves unnamed; every access first removes the ones past their age limit. */
 export class PermissionPromptRepository {
   private readonly reports = new Map<string, PromptReport>();
 
@@ -108,17 +104,6 @@ export class PermissionPromptRepository {
     const opened = previous?.promptId === input.promptId ? this.putCall(previous, call) : this.putReport(input, [call], call.reportedAt, previous);
     if (call.isWithheld) this.putTarget(opened.id, call.id, await getShownTarget(input.tool, input.target, targetDeps));
     return opened;
-  }
-
-  /**
-   * Records a prompt the host only gave notice of: a report with no call, kept apart from every named agent's. The host gives
-   * notice of every prompt, repeats included → null, nothing recorded, when the session has a report of that turn.
-   * @throws QueueRequestError as `open` does
-   */
-  openNotice(notice: PromptNotice): OpenedPrompt | null {
-    const held = this.findBySession(notice.sessionId);
-    if (held.some((report) => report.promptId === notice.promptId)) return null;
-    return this.putReport({ ...notice, agent: null }, [], this.now(), held.find(isNotice) ?? null);
   }
 
   /**
@@ -183,7 +168,8 @@ export class PermissionPromptRepository {
   }
 
   private findByAgent(sessionId: string, agentId: string | null): PromptReport | null {
-    return this.findBySession(sessionId).find((report) => !isNotice(report) && (report.agent?.id ?? null) === agentId) ?? null;
+    // no turn → a listing's report, whose agent nobody named: never taken for the main session's
+    return this.findBySession(sessionId).find((report) => report.promptId !== null && (report.agent?.id ?? null) === agentId) ?? null;
   }
 
   private findBySession(sessionId: string): PromptReport[] {
@@ -239,13 +225,9 @@ export class PermissionPromptRepository {
 /** The monitor process's one store → the routes and the sweep share it. */
 export const permissionPrompts = new PermissionPromptRepository();
 
-/** When the agent last asked: its newest call, or the notice itself where no call was reported. */
+/** When the agent last asked: its newest call, or the listing that showed the prompt where no call was reported. */
 export function getNewestAt(report: { readonly calls: ReadonlyArray<Pick<PromptCall, "reportedAt">>; readonly openedAt: Date }): Date {
   return report.calls.at(-1)?.reportedAt ?? report.openedAt;
-}
-
-function isNotice(report: PromptReport): boolean {
-  return report.calls.length === 0;
 }
 
 function assertIdentity(input: PromptIdentity): void {

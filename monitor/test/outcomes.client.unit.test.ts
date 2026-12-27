@@ -356,6 +356,7 @@ interface RegionState {
   data: unknown;
   error: string | null;
   busy: boolean;
+  key: string | null;
 }
 type RegionSetter = (next: RegionState | ((prev: RegionState) => RegionState)) => void;
 interface RegionSandbox {
@@ -391,7 +392,7 @@ const okResponse = (body: unknown) => ({ ok: true, status: 200, json: async () =
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 // Top-level consts stay lexical in the vm realm, so the 30 s outage threshold is restated here.
 const OUTAGE_MS = 30_000;
-const HELD = { status: "ready", data: { rows: ["held"] }, error: null, busy: false } as RegionState;
+const HELD: RegionState = { status: "ready", data: { rows: ["held"] }, error: null, busy: false, key: "/api/x" };
 
 describe("runRegionFetchO: a refresh never blanks what the page already shows", () => {
   test("held data stays on screen while the refresh is in flight, then the new answer replaces it", async () => {
@@ -673,19 +674,19 @@ describe("buildLedgerSectionsO: each heading counts the rows it shows out of the
   const rows = [{ id: 1, result: "fail" }, { id: 2, result: "blocked" }, { id: 3, result: "done" }];
   const closure = { pendingIds: new Set(), closedOverrides: new Map() };
   const cases = [
-    { name: "a page split with no cap", windowNeedsYou: null, cap: null, needsYouTotal: 2 },
-    { name: "a page split capped below its needs-you rows", windowNeedsYou: null, cap: 1, needsYouTotal: 2 },
+    { name: "a page split with no cap", windowNeedsYou: null, cap: null, needsYouTotal: "2 on this page" },
+    { name: "a page split capped below its needs-you rows", windowNeedsYou: null, cap: 1, needsYouTotal: "2 on this page" },
     {
       name: "a window query larger than the rows it shows",
       windowNeedsYou: { rows: [{ id: 1, result: "fail" }, { id: 9, result: "fail" }], total: 2569 },
       cap: 1,
-      needsYouTotal: 2569,
+      needsYouTotal: "2,569",
     },
   ];
   for (const row of cases) {
     test(row.name, () => {
       const [needsYou, routine] = wording.buildLedgerSectionsO(rows, closure, row.windowNeedsYou, row.cap);
-      assert.equal(needsYou.heading, `Needs you · ${needsYou.rows.length} of ${row.needsYouTotal.toLocaleString("en-US")}`);
+      assert.equal(needsYou.heading, `Needs you · ${needsYou.rows.length} of ${row.needsYouTotal}`);
       assert.equal(routine.heading, `Routine · ${routine.rows.length} of ${rows.length} on this page`);
     });
   }

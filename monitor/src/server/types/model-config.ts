@@ -86,9 +86,28 @@ export interface AgentModel {
   role: string | null;
   // `model:` value cut to the model id pattern; null = no model line (no pin)
   pin: string | null;
+  effort: AgentEffort;
   // false → no agent-registry.json entry for the name
   registered: boolean;
 }
+
+/** An agent file's effort line beside the one the installed release ships; the file's line is the only record of a choice. */
+export interface AgentEffort {
+  // an EFFORT_LEVELS member, UNKNOWN_EFFORT_LEVEL for any other value, null = no effort line
+  level: string | null;
+  // same reading of the release's line; null = the release ships none, the agent is the user's own, or `source` is unverified
+  release_level: string | null;
+  source: AgentEffortSource;
+}
+
+/**
+ * Whose effort line the file holds, judged on the whole line as an update's merge judges it.
+ * - release: the shipped line → later releases move it
+ * - own: the operator's line → updates keep it
+ * - unset: no line → the session's level on the session's own model, else the saved level or default of the model it runs on
+ * - unverified: no release copy at the installed release's hash → neither can be told, and a clear is refused
+ */
+export type AgentEffortSource = "release" | "own" | "unset" | "unverified";
 
 export interface SurfaceResult {
   surface: "daemon-config.json";
@@ -106,15 +125,21 @@ export interface ModelConfigPutBody {
   tiers?: Partial<Record<TierDomainKey, string>>;
 }
 
-/** PUT /api/model-config/agents: one model for every named agent, each with the pin the page last showed. */
+/**
+ * PUT /api/model-config/agents: one model, one effort or both for every named agent.
+ * An entry carries the value the page last showed for each field the request writes, and for no other.
+ */
 export interface AgentPinPutBody {
   // a known_models id, or 'inherit' → no model line
-  model: string;
-  agents: Array<{ name: string; expected_pin: string | null }>;
+  model?: string;
+  // an EFFORT_LEVELS member, or RELEASE_EFFORT_VALUE → the release's own effort line
+  effort?: string;
+  // expected_pin = the row's `pin` · expected_effort = the row's `effort.level`
+  agents: Array<{ name: string; expected_pin?: string | null; expected_effort?: string | null }>;
 }
 
-/** A refusal the page words itself: outside the folder, a write that failed, a write that would not read back as only the model changed. */
-export type AgentPinRefusalCode = AgentFileRefusalCode | "write_failed" | "read_back";
+/** A refusal the page words itself: outside the folder, a write that failed, a write that would not read back as only the named fields changed, a clear with no trusted release copy. */
+export type AgentPinRefusalCode = AgentFileRefusalCode | "write_failed" | "read_back" | "release_unverified";
 
 /** One named agent's outcome; `reason` only on `refused`, `code` beside it when the page has its own words for that refusal. */
 export interface AgentPinResult {

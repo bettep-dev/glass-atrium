@@ -1,25 +1,33 @@
 // Owner queue tables (monitor.queue_*) guards, run by execution against the migrated test database.
 // CI builds that database with `prisma migrate deploy` over the whole chain → a squash that loses the raw-SQL CHECKs
 // or the resume partial unique index turns this red.
-// Every case runs in transactions that never commit → the test database keeps no queue rows.
+// Every case runs in transactions that never commit → the test database keeps no queue rows; a case changing the schema builds and drops a database of its own.
 
-import test, { after, describe } from "node:test";
+import test, { type TestContext, after, describe } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import "dotenv/config";
 
-import { Prisma } from "../src/generated/prisma/client.js";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { Client } from "pg";
+
+import { Prisma, PrismaClient, QueueItemWithdrawReason } from "../src/generated/prisma/client.js";
 import { disconnectPrisma, getPrisma } from "../src/server/db.js";
 import { PROMPT_LIMIT } from "../src/server/queue/permission-prompts.js";
 import { TARGET_LIMIT } from "../src/server/queue/prompt-target.js";
+import { type ClaimableRead, getClaimableWhere, getWaitingCount } from "../src/server/queue/registry.js";
 import { RELAY_TEXT_MAX, registerBodySchema } from "../src/server/queue/schemas.js";
+import { assertTestDatabaseSelected } from "../src/server/test-db-guard.js";
 
 /** Thrown last inside a case's transaction → the transaction rolls back and nothing persists. */
 class Rollback extends Error {}
 
 const SENT_AT = new Date("2026-11-09T08:10:00.000Z");
 const ACK_DEADLINE_AT = new Date("2026-11-09T08:12:00.000Z");
+const MIGRATIONS_DIR = fileURLToPath(new URL("../prisma/migrations", import.meta.url));
 
 after(async () => {
   await disconnectPrisma();
@@ -66,6 +74,28 @@ function buildDecision(sessionId: string): Prisma.QueueItemUncheckedCreateInput 
 function buildReport(sessionId: string): Prisma.QueueItemUncheckedCreateInput {
   return { kind: "report", sessionId, title: "Deploy 70 finished", body: "The monitor restarted and every probe passed." };
 }
+
+/** A decision asking the owner about one scan-approval request. */
+function buildSecretApproval(sessionId: string): Prisma.QueueItemUncheckedCreateInput {
+  return { ...buildDecision(sessionId), isApprovalClass: true, secretRequestId: randomUUID() };
+}
+
+/** An owner order as the send route inserts it: already answered, no answer text. */
+function buildMessage(sessionId: string): Prisma.QueueItemUncheckedCreateInput {
+  return {
+    kind: "message",
+    sessionId,
+    title: "Rebase onto main",
+    body: "Rebase onto main.",
+    status: "answered",
+    answeredAt: SENT_AT,
+    answerRoute: "message",
+    answerSignal: "fetch_metadata",
+  };
+}
+
+const DECISION_ANSWER = { status: "answered", answerCode: "R1", answeredAt: SENT_AT, answerRoute: "answer", answerSignal: "fetch_metadata" } as const;
+const REPORT_REPLY = { status: "answered", answerText: "Merge it after the review.", answeredAt: SENT_AT, answerRoute: "reply", answerSignal: "fetch_metadata" } as const;
 
 function buildDelivery(
   itemId: bigint,
@@ -116,6 +146,35 @@ function getPostgresCause(error: Prisma.PrismaClientKnownRequestError): { code: 
     code: "originalCode" in cause ? cause.originalCode : undefined,
     message: "originalMessage" in cause ? cause.originalMessage : undefined,
   };
+}
+
+/** A new empty database, dropped when the test ends: `sql` runs whole migration files, `prisma` writes typed rows. */
+async function openOwnDatabase(t: TestContext): Promise<{ sql: Client; prisma: PrismaClient }> {
+  assertTestDatabaseSelected();
+  const url = new URL(process.env.DATABASE_URL ?? "");
+  const admin = new Client({ connectionString: url.href });
+  const name = `monitor_test_${randomUUID().replaceAll("-", "")}`;
+  url.pathname = `/${name}`;
+  const sql = new Client({ connectionString: url.href });
+  const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: url.href }) });
+  await admin.connect();
+  t.after(async () => {
+    await Promise.all([sql.end(), prisma.$disconnect()]);
+    await admin.query(`DROP DATABASE IF EXISTS "${name}"`);
+    await admin.end();
+  });
+  await admin.query(`CREATE DATABASE "${name}"`);
+  await sql.connect();
+  return { sql, prisma };
+}
+
+function getMigrationNames(): string[] {
+  return readdirSync(MIGRATIONS_DIR, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? [entry.name] : [])).sort();
+}
+
+/** One file per query → one transaction per file, as Prisma runs it. */
+async function applyMigrations(sql: Client, names: string[]): Promise<void> {
+  for (const name of names) await sql.query(readFileSync(`${MIGRATIONS_DIR}/${name}/migration.sql`, "utf8"));
 }
 
 /** Session + one decision item → the item id the delivery cases hang rows on. */
@@ -372,17 +431,7 @@ describe("monitor.queue_items send key", () => {
     await assert.rejects(
       runRolledBack(async (tx) => {
         const { sessionId } = await tx.queueSession.create({ data: buildSession(41051), select: { sessionId: true } });
-        const message = {
-          kind: "message",
-          sessionId,
-          title: "Rebase onto main",
-          body: "Rebase onto main.",
-          status: "answered",
-          answeredAt: SENT_AT,
-          answerRoute: "message",
-          answerSignal: "fetch_metadata",
-          sendKey: randomUUID(),
-        } as const;
+        const message = { ...buildMessage(sessionId), sendKey: randomUUID() };
         await tx.queueItem.create({ data: { ...message, sendId: randomUUID() } });
         await tx.queueItem.create({ data: { ...message, sendId: randomUUID() } });
       }),
@@ -393,12 +442,7 @@ describe("monitor.queue_items send key", () => {
 
 describe("monitor.queue_items withdraw reason", () => {
   // Raw SQL write of the reason → the enum type and the reason CHECK reach Postgres, not the typed client's own checks.
-  const buildWithdrawnApproval = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({
-    ...buildDecision(sessionId),
-    isApprovalClass: true,
-    secretRequestId: randomUUID(),
-    status: "withdrawn",
-  });
+  const buildWithdrawnApproval = (sessionId: string): Prisma.QueueItemUncheckedCreateInput => ({ ...buildSecretApproval(sessionId), status: "withdrawn" });
   const rows: readonly {
     name: string;
     item: (sessionId: string) => Prisma.QueueItemUncheckedCreateInput;
@@ -436,7 +480,25 @@ describe("monitor.queue_items withdraw reason", () => {
       item: (sessionId) => ({ ...buildWithdrawnApproval(sessionId), answerRoute: "answer", answerSignal: "fetch_metadata" }),
       error: /queue_items_withdraw_reason_check/,
     },
-    { name: "rejects a reason outside the monitor reasons", item: buildWithdrawnApproval, reason: "session_withdrew", error: /invalid input value for enum/ },
+    {
+      name: "rejects the reason on a withdrawn message",
+      item: (sessionId) => ({ ...buildMessage(sessionId), status: "withdrawn" }),
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects a reason outside the stored reasons", item: buildWithdrawnApproval, reason: "session_withdrew", error: /invalid input value for enum/ },
+    {
+      name: "rejects the prompt reason on a withdrawn report whose prompt columns are empty",
+      item: (sessionId) => ({ ...buildReport(sessionId), status: "withdrawn" }),
+      reason: "prompt_closed",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects the prompt reason on a withdrawn secret-approval decision", item: buildWithdrawnApproval, reason: "prompt_closed", error: /queue_items_withdraw_reason_check/ },
+    {
+      name: "rejects the prompt reason on a withdrawn message",
+      item: (sessionId) => ({ ...buildMessage(sessionId), status: "withdrawn" }),
+      reason: "prompt_closed",
+      error: /queue_items_withdraw_reason_check/,
+    },
   ];
 
   for (const row of rows) {
@@ -453,6 +515,29 @@ describe("monitor.queue_items withdraw reason", () => {
       else await assert.rejects(work, row.error);
     });
   }
+});
+
+describe("a withdraw reason this build does not know, as a later release may store", () => {
+  test("is neither counted nor claimed, beside a known one that is", async (t) => {
+    const { sql, prisma } = await openOwnDatabase(t);
+    await applyMigrations(sql, getMigrationNames());
+    const { sessionId } = await prisma.queueSession.create({ data: buildSession(41067), select: { sessionId: true } });
+    const create = (data: Prisma.QueueItemUncheckedCreateInput) => prisma.queueItem.create({ data, select: { id: true } });
+    const known = await create({ ...buildMessage(sessionId), status: "withdrawn", withdrawReason: "owner_removed", ownerWithdrawnAt: SENT_AT });
+    const unknown = await create({ ...buildReport(sessionId), status: "withdrawn" });
+    await sql.query(`ALTER TYPE "monitor"."QueueItemWithdrawReason" ADD VALUE 'later_reason'`);
+    await sql.query(`ALTER TABLE "monitor"."queue_items" DROP CONSTRAINT "queue_items_withdraw_reason_check"`);
+    await sql.query(`UPDATE "monitor"."queue_items" SET "withdraw_reason" = 'later_reason' WHERE "id" = $1`, [String(unknown.id)]);
+    const read = async (kind: ClaimableRead) => ({
+      count: await getWaitingCount(prisma, sessionId, new Date(), kind),
+      claimable: await prisma.queueItem.findMany({ where: await getClaimableWhere(prisma, sessionId, new Date(), kind), select: { id: true } }),
+    });
+
+    const [wake, plain] = [await read("wake"), await read("plain")];
+
+    const expected = { count: { answeredWaiting: 1, relayWaiting: 0, noticeWaiting: 1 }, claimable: [known] };
+    assert.deepEqual([wake, plain], [expected, expected]);
+  });
 });
 
 describe("monitor.queue_items permission prompt", () => {
@@ -487,6 +572,16 @@ describe("monitor.queue_items permission prompt", () => {
     {
       name: "rejects the scan-approval reason on a prompt",
       change: Prisma.sql`"status" = 'withdrawn', "withdraw_reason" = 'monitor_request_gone'`,
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects the owner's removal of a prompt",
+      change: Prisma.sql`"status" = 'withdrawn', "withdraw_reason" = 'owner_removed', "owner_withdrawn_at" = ${SENT_AT}`,
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects the owner's sending on of a prompt",
+      change: Prisma.sql`"status" = 'withdrawn', "withdraw_reason" = 'owner_sent_on', "owner_withdrawn_at" = ${SENT_AT}`,
       error: /queue_items_withdraw_reason_check/,
     },
   ];
@@ -536,6 +631,224 @@ describe("monitor.queue_items permission prompt", () => {
   });
 });
 
+describe("monitor.queue_items owner withdrawal", () => {
+  // Raw SQL write → the reason and its time reach Postgres, not the typed client's own checks.
+  const rows: readonly {
+    name: string;
+    item: (sessionId: string) => Prisma.QueueItemUncheckedCreateInput;
+    reason: "owner_removed" | "owner_sent_on" | "monitor_request_gone" | null;
+    status?: string;
+    actedAt?: Date | null;
+    error?: RegExp;
+  }[] = [
+    { name: "accepts a removal of an unanswered decision", item: buildDecision, reason: "owner_removed" },
+    { name: "accepts a removal of an answered decision", item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER }), reason: "owner_removed" },
+    { name: "accepts a removal of a report with a reply", item: (id) => ({ ...buildReport(id), ...REPORT_REPLY }), reason: "owner_removed" },
+    { name: "accepts a removal of an order", item: buildMessage, reason: "owner_removed" },
+    { name: "accepts a removal of a decision naming a scan-approval request", item: buildSecretApproval, reason: "owner_removed" },
+    { name: "rejects a removal of an item not withdrawn", item: buildMessage, reason: "owner_removed", status: "unacked", error: /queue_items_withdraw_reason_check/ },
+    { name: "accepts sending on an answered decision", item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER }), reason: "owner_sent_on" },
+    { name: "accepts sending on a report with a reply", item: (id) => ({ ...buildReport(id), ...REPORT_REPLY }), reason: "owner_sent_on" },
+    {
+      name: "rejects sending on an item not withdrawn",
+      item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER }),
+      reason: "owner_sent_on",
+      status: "unacked",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects sending on an unanswered decision", item: buildDecision, reason: "owner_sent_on", error: /queue_items_withdraw_reason_check/ },
+    {
+      name: "rejects sending on an answer with no stored record",
+      item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER, answerRoute: null, answerSignal: null }),
+      reason: "owner_sent_on",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    {
+      name: "rejects sending on an answer record with no answer time",
+      item: (id) => ({ ...buildDecision(id), ...DECISION_ANSWER, answeredAt: null }),
+      reason: "owner_sent_on",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects sending on an order", item: buildMessage, reason: "owner_sent_on", error: /queue_items_withdraw_reason_check/ },
+    {
+      name: "rejects sending on an answered decision naming a scan-approval request",
+      item: (id) => ({ ...buildSecretApproval(id), ...DECISION_ANSWER }),
+      reason: "owner_sent_on",
+      error: /queue_items_withdraw_reason_check/,
+    },
+    { name: "rejects an owner reason with no time of the act", item: buildDecision, reason: "owner_removed", actedAt: null, error: /queue_items_owner_withdrawn_check/ },
+    { name: "rejects a time of the act on a session's own withdraw", item: buildDecision, reason: null, error: /queue_items_owner_withdrawn_check/ },
+    { name: "rejects a time of the act on the monitor's withdrawal", item: buildSecretApproval, reason: "monitor_request_gone", error: /queue_items_owner_withdrawn_check/ },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const work = runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41061), select: { sessionId: true } });
+        const { id } = await tx.queueItem.create({ data: row.item(sessionId), select: { id: true } });
+        await tx.$executeRaw`
+          UPDATE "monitor"."queue_items"
+          SET "status" = ${row.status ?? "withdrawn"}::"monitor"."QueueItemStatus",
+              "withdraw_reason" = ${row.reason}::"monitor"."QueueItemWithdrawReason",
+              "owner_withdrawn_at" = ${row.actedAt === undefined ? ACK_DEADLINE_AT : row.actedAt}
+          WHERE "id" = ${id}`;
+      });
+      if (row.error === undefined) await assert.rejects(work, Rollback);
+      else await assert.rejects(work, row.error);
+    });
+  }
+
+  for (const reason of Object.values(QueueItemWithdrawReason)) {
+    test(`rejects ${reason} on a lapsed relay`, async () => {
+      const actedAt = reason.startsWith("owner_") ? SENT_AT : null;
+      await assert.rejects(
+        runRolledBack(async (tx) => {
+          const { relayId } = await createRelay(tx, 41063);
+          await tx.$executeRaw`
+            UPDATE "monitor"."queue_items"
+            SET "status" = 'withdrawn', "relay_closed_at" = ${SENT_AT}, "owner_withdrawn_at" = ${actedAt},
+                "withdraw_reason" = ${reason}::"monitor"."QueueItemWithdrawReason"
+            WHERE "id" = ${relayId}`;
+        }),
+        /queue_items_withdraw_reason_check/,
+      );
+    });
+  }
+
+  test("keeps the time of the act apart from the answer time and the close time", async () => {
+    await assert.rejects(
+      runRolledBack(async (tx) => {
+        const { sessionId } = await tx.queueSession.create({ data: buildSession(41065), select: { sessionId: true } });
+        const { id } = await tx.queueItem.create({ data: { ...buildDecision(sessionId), ...DECISION_ANSWER, status: "unacked" }, select: { id: true } });
+        const stored = await tx.queueItem.update({
+          where: { id },
+          data: { status: "withdrawn", withdrawReason: "owner_removed", ownerWithdrawnAt: ACK_DEADLINE_AT },
+          select: { answeredAt: true, closedAt: true, ownerWithdrawnAt: true },
+        });
+        assert.deepEqual(stored, { answeredAt: SENT_AT, closedAt: SENT_AT, ownerWithdrawnAt: ACK_DEADLINE_AT });
+      }),
+      Rollback,
+    );
+  });
+});
+
+describe("the permission-prompt migration on a queue in use", () => {
+  const PROMPT_MIGRATION = "20261226000000_add_queue_item_prompt";
+  const EMPTY_PROMPT = { prompt_report_id: null, prompt_agent_id: null, prompt_agent_type: null, prompt_calls: null, prompt_confirmed_at: null };
+
+  /** One withdrawn item per reason stored before the migration, the item an answer was sent on as, and one still open. */
+  const seedItems = async (prisma: PrismaClient): Promise<void> => {
+    const { sessionId } = await prisma.queueSession.create({ data: buildSession(41066), select: { sessionId: true } });
+    const byOwner = { status: "withdrawn", ownerWithdrawnAt: ACK_DEADLINE_AT } as const;
+    const create = (data: Prisma.QueueItemUncheckedCreateInput) => prisma.queueItem.create({ data, select: { id: true } });
+    const original = await create({ ...buildDecision(sessionId), ...DECISION_ANSWER, ...byOwner, withdrawReason: "owner_sent_on" });
+    await create({ ...buildDecision(sessionId), ...DECISION_ANSWER, sentOnFromId: original.id });
+    await create({ ...buildMessage(sessionId), ...byOwner, withdrawReason: "owner_removed" });
+    await create({ ...buildSecretApproval(sessionId), status: "withdrawn", withdrawReason: "monitor_request_gone" });
+    await create(buildReport(sessionId));
+  };
+  const findItems = async (sql: Client): Promise<object[]> =>
+    (await sql.query<{ item: object }>(`SELECT to_jsonb(i) AS "item" FROM "monitor"."queue_items" i ORDER BY i."id"`)).rows.map((row) => row.item);
+
+  test("accepts every removed, sent-on and request-gone item as it stands and leaves its prompt columns empty", async (t) => {
+    const { sql, prisma } = await openOwnDatabase(t);
+    await applyMigrations(sql, getMigrationNames().filter((name) => name < PROMPT_MIGRATION));
+    await seedItems(prisma);
+    const before = await findItems(sql);
+
+    await applyMigrations(sql, [PROMPT_MIGRATION]);
+
+    assert.equal(before.length, 5);
+    assert.deepEqual(await findItems(sql), before.map((item) => ({ ...item, ...EMPTY_PROMPT })));
+  });
+});
+
+describe("monitor.queue_items sent-on link", () => {
+  interface LinkIds {
+    originalId: bigint;
+    receiverId: string;
+  }
+
+  /** The former session's answered decision, and the session that receives its answer. */
+  async function createOriginal(tx: Prisma.TransactionClient, pid: number): Promise<LinkIds> {
+    const { sessionId } = await tx.queueSession.create({ data: buildSession(pid), select: { sessionId: true } });
+    const { sessionId: receiverId } = await tx.queueSession.create({ data: buildSession(pid + 1), select: { sessionId: true } });
+    const { id: originalId } = await tx.queueItem.create({
+      data: { ...buildDecision(sessionId), ...DECISION_ANSWER, status: "unacked" },
+      select: { id: true },
+    });
+    return { originalId, receiverId };
+  }
+
+  const buildCopy = (ids: LinkIds): Prisma.QueueItemUncheckedCreateInput => ({
+    ...buildDecision(ids.receiverId),
+    ...DECISION_ANSWER,
+    sentOnFromId: ids.originalId,
+  });
+
+  test("both ends of a link read each other", async () => {
+    await assert.rejects(
+      runRolledBack(async (tx) => {
+        const ids = await createOriginal(tx, 41067);
+        const copy = await tx.queueItem.create({ data: buildCopy(ids), select: { id: true, sentOnFrom: { select: { id: true } } } });
+        const original = await tx.queueItem.findUniqueOrThrow({ where: { id: ids.originalId }, select: { sentOnTo: { select: { id: true } } } });
+        assert.deepEqual([copy.sentOnFrom?.id, original.sentOnTo?.id], [ids.originalId, copy.id]);
+      }),
+      Rollback,
+    );
+  });
+
+  test("a second item sent on from the same original is rejected", async () => {
+    await assert.rejects(
+      runRolledBack(async (tx) => {
+        const ids = await createOriginal(tx, 41067);
+        await tx.queueItem.create({ data: buildCopy(ids) });
+        await tx.queueItem.create({ data: buildCopy(ids) });
+      }),
+      expectUniqueViolation("queue_items_sent_on_from_id_key"),
+    );
+  });
+
+  const rows: readonly { name: string; item: (ids: LinkIds) => Prisma.QueueItemUncheckedCreateInput; error?: RegExp }[] = [
+    {
+      name: "accepts a link on a report with a reply",
+      item: (ids) => ({ ...buildReport(ids.receiverId), ...REPORT_REPLY, sentOnFromId: ids.originalId }),
+    },
+    { name: "rejects a link on an open decision", item: (ids) => ({ ...buildDecision(ids.receiverId), sentOnFromId: ids.originalId }), error: /queue_items_sent_on_check/ },
+    {
+      name: "rejects a link on an answer with no stored record",
+      item: (ids) => ({ ...buildCopy(ids), answerRoute: null, answerSignal: null }),
+      error: /queue_items_sent_on_check/,
+    },
+    { name: "rejects a link on an order", item: (ids) => ({ ...buildMessage(ids.receiverId), sentOnFromId: ids.originalId }), error: /queue_items_sent_on_check/ },
+  ];
+
+  for (const row of rows) {
+    test(row.name, async () => {
+      const work = runRolledBack(async (tx) => tx.queueItem.create({ data: row.item(await createOriginal(tx, 41069)) }));
+      if (row.error === undefined) await assert.rejects(work, Rollback);
+      else await assert.rejects(work, row.error);
+    });
+  }
+
+  const rejectedTargets: readonly { name: string; target: (originalId: bigint) => bigint; error: RegExp }[] = [
+    { name: "rejects an item linked to itself", target: (originalId) => originalId, error: /queue_items_sent_on_check/ },
+    { name: "rejects a link naming no item", target: (originalId) => originalId + 1000000n, error: /queue_items_sent_on_from_id_fkey/ },
+  ];
+
+  for (const row of rejectedTargets) {
+    test(row.name, async () => {
+      await assert.rejects(
+        runRolledBack(async (tx) => {
+          const { originalId } = await createOriginal(tx, 41071);
+          await tx.$executeRaw`UPDATE "monitor"."queue_items" SET "sent_on_from_id" = ${row.target(originalId)} WHERE "id" = ${originalId}`;
+        }),
+        row.error,
+      );
+    });
+  }
+});
+
 interface RelayIds {
   senderId: string;
   recipientId: string;
@@ -567,7 +880,8 @@ async function createRelay(tx: Prisma.TransactionClient, pid: number): Promise<R
 describe("monitor.queue_items relay kind", () => {
   const rows: readonly { name: string; change: ((ids: RelayIds) => Prisma.Sql) | null; error?: RegExp }[] = [
     { name: "accepts a relay from another session naming the relay that set its hop", change: null },
-    { name: "accepts a relay at hop 2", change: () => Prisma.sql`"relay_hop" = 2` },
+    { name: "accepts a relay at the highest hop the column holds, as the table sets no limit", change: () => Prisma.sql`"relay_hop" = 32767` },
+    { name: "accepts a relay at hop 0 naming a parent", change: () => Prisma.sql`"relay_hop" = 0` },
     { name: "accepts a relay at hop 0 with no parent", change: () => Prisma.sql`"relay_hop" = 0, "relay_parent_id" = NULL` },
     {
       name: "accepts a relay fetched, then delivered",
@@ -579,7 +893,6 @@ describe("monitor.queue_items relay kind", () => {
     { name: "rejects a relay with no sender", change: () => Prisma.sql`"from_session_id" = NULL`, error: /queue_items_relay_check/ },
     { name: "rejects a relay with no hop", change: () => Prisma.sql`"relay_hop" = NULL`, error: /queue_items_relay_check/ },
     { name: "rejects a relay to its own sender", change: (ids) => Prisma.sql`"session_id" = ${ids.senderId}::uuid`, error: /queue_items_relay_check/ },
-    { name: "rejects a relay at hop 3", change: () => Prisma.sql`"relay_hop" = 3`, error: /queue_items_relay_check/ },
     { name: "rejects a relay at a negative hop", change: () => Prisma.sql`"relay_hop" = -1`, error: /queue_items_relay_check/ },
     { name: "rejects a relay open to the owner", change: () => Prisma.sql`"status" = 'open'`, error: /queue_items_relay_check/ },
     { name: "rejects a relay marked seen", change: () => Prisma.sql`"status" = 'seen'`, error: /queue_items_relay_check/ },
