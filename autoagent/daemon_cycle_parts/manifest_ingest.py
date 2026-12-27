@@ -102,21 +102,26 @@ def _ingest_manifest_under_lock(
 def _close_manifest_spool(
     spool: Path, *, event_ts: str, binding: DeliveryBinding
 ) -> ManifestSpoolClose:
-    """Final re-read → commit → binding of the rows it added → unlink → the lines-read vs
-    rows-present record."""
+    """Final re-read → commit → binding of the rows it added → the lines-read vs rows-present
+    record → unlink. Raises when that record is not stored: the spool stays for the next cycle."""
     rows, lines_read = _get_manifest_rows(spool.read_bytes(), is_final=True)
     unstored = _get_unstored_deliveries(spool.name, rows)
     rows_present = pg_access._pg_write_spawn_manifest(spool.name, rows)
     bind_manifest_deliveries(spool.name, unstored, binding)
-    spool.unlink()
     close = ManifestSpoolClose(spool=spool.name, lines_read=lines_read, rows_present=rows_present)
+    _write_spool_close(close, event_ts=event_ts)
+    spool.unlink()
     lines_without_row = _get_lines_without_row(close)
     if lines_without_row:
         sys.stderr.write(
             f"[daemon-cycle] WARN: manifest spool {spool.name} closed with "
             f"{lines_without_row} line(s) without a row (unparseable)\n"
         )
-    loop_emit._invoke_pg_helper(
+    return close
+
+
+def _write_spool_close(close: ManifestSpoolClose, *, event_ts: str) -> None:
+    is_stored = loop_emit._invoke_pg_helper(
         {
             "op": "write_autoagent_loop_event",
             "args": {
@@ -127,13 +132,14 @@ def _close_manifest_spool(
                 "changes_added": 0,
                 "changes_removed": 0,
                 "rice": None,
-                "subject": spool.name,
-                "lines_read": lines_read,
-                "lines_without_row": lines_without_row,
+                "subject": close.spool,
+                "lines_read": close.lines_read,
+                "lines_without_row": _get_lines_without_row(close),
             },
         }
     )
-    return close
+    if not is_stored:
+        raise RuntimeError("its close row was not stored")
 
 
 def bind_manifest_deliveries(

@@ -1,7 +1,7 @@
 """Daemon-owned MANIFEST ingest: every hook MANIFEST line lands in core.spawn_manifest once.
 
 ``daemon_cycle.ingest_manifest_log`` renames the live log into a contract-named spool,
-re-reads that spool on the next cycle and unlinks it only after the re-read commits;
+re-reads that spool on the next cycle and unlinks it only after its close row is stored;
 (spool, line offset) is the only position. The unit classes run the real ingest over a
 temp log root with an in-memory table standing in for the database boundary; the live
 class runs the real writer SQL on the ephemeral cluster (``live-pg-ephemeral.bats``).
@@ -451,6 +451,7 @@ class _IngestCase(unittest.TestCase):
         self.ledger = _TrialLedger()
         self.database = _Database(self.table, self.ledger)
         self.events: list[dict[str, object]] = []
+        self.is_event_write_failing = False
         # After the seal, each over a seam it covers or a read only the sealed _pg_connect reaches.
         for name, value in (
             ("HAS_PG_LOOP_WRITE", True),
@@ -473,6 +474,8 @@ class _IngestCase(unittest.TestCase):
         self.addCleanup(ledger_names.stop)
 
     def _record_event(self, **args: object) -> int:
+        if self.is_event_write_failing:
+            raise ConnectionError("server closed the connection unexpectedly")
         self.events.append(args)
         return 0
 
@@ -1858,6 +1861,40 @@ class TestManifestCloseRecord(_IngestCase):
             ("manifest-spool-closed", spool.name, 0, 0, 3, 1),
         )
         self.assertIn("1 line(s) without a row", self.stderr)
+
+    def test_a_spool_whose_close_row_is_not_stored_stays_and_is_not_reported_closed(self) -> None:
+        self._append(self.live_log, _get_line() * 2)
+        self._ingest(_CYCLE_1)
+        (spool,) = self._get_spools()
+        self._append(self.live_log, _get_line("next-cycle"))
+
+        self.is_event_write_failing = True
+        ingest = self._ingest(_CYCLE_2)
+
+        self.assertEqual(self._get_spools(), [spool], "a spool was unlinked without its close row")
+        self.assertTrue(self.live_log.exists(), "the live log was renamed past a pending spool")
+        self.assertEqual(ingest.closed, [])
+        self.assertTrue(ingest.status.startswith("skipped:"), ingest.status)
+        self.assertIn(f"spool {spool.name} kept", self.stderr)
+
+    def test_the_cycle_after_an_unstored_close_row_stores_it_once_and_removes_the_spool(
+        self,
+    ) -> None:
+        self._append(self.live_log, _get_line() * 2)
+        self._ingest(_CYCLE_1)
+        (spool,) = self._get_spools()
+        self.is_event_write_failing = True
+        self._ingest(_CYCLE_2)
+        self.is_event_write_failing = False
+
+        self._ingest(_CYCLE_3)
+
+        self.assertFalse(spool.exists(), "the kept spool was not closed")
+        self.assertEqual(
+            [(event["subject"], event["lines_read"], event["lines_without_row"]) for event in self.events],
+            [(spool.name, 2, 0)],
+        )
+        self.assertEqual(self.table.count(spool.name), 2)
 
     def test_a_nul_bearing_line_is_read_without_a_row_and_its_spool_still_closes(
         self,
