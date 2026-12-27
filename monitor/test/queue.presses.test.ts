@@ -163,7 +163,7 @@ describe("what a press row may hold", () => {
 });
 
 describe("the press record's migration", () => {
-  const sql = readFileSync(new URL("../prisma/migrations/20261223000000_add_queue_presses/migration.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../prisma/migrations/20261229000000_add_queue_presses/migration.sql", import.meta.url), "utf8");
   const reversal = [...sql.matchAll(/^-- {3}(DROP .*;)$/gm)].map(([, statement]) => statement ?? "");
 
   test("its reversal note removes everything it made, and it applies again on what is left", async () => {
